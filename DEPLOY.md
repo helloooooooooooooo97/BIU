@@ -1,6 +1,8 @@
 # BIU 部署指南（Docker 一键部署与多架构模式）
 
-BIU 支持从 **单容器 SQLite 轻量自托管** 无缝平滑演进到 **PostgreSQL 16 + Redis + S3 + 水平扩展 Worker 集群**，全程仅通过环境变量驱动，无需修改任何业务代码或 `cordis.plugins.json`。
+BIU 采用清晰的存储边界架构：**云端部署强制使用 PostgreSQL 16（支持按工作区 Schema 隔离与高并发多副本）**，**本地桌面端（Electron）独占嵌入式 SQLite**。
+
+云端可从 **双容器轻量云端版（Lite: BIU + PostgreSQL 16，无需 Redis/S3）** 无缝平滑演进到 **PostgreSQL 16 + Redis + S3 + 水平扩展 Worker 集群**，全程仅通过环境变量驱动，无需修改任何业务代码或 `cordis.plugins.json`。
 
 ---
 
@@ -8,7 +10,7 @@ BIU 支持从 **单容器 SQLite 轻量自托管** 无缝平滑演进到 **Postg
 
 1. [架构模式总览与一键命令速查](#1-架构模式总览与一键命令速查)
 2. [模式一：Docker Compose 云端标准版（PG + Redis + API + Worker）](#2-模式一docker-compose-云端标准版pg--redis--api--worker)
-3. [模式二：Docker 单容器轻量版（内置 SQLite）](#3-模式二docker-单容器轻量版内置-sqlite)
+3. [模式二：Docker 双容器轻量云端版（Lite: BIU + PostgreSQL 16）](#3-模式二docker-双容器轻量云端版lite-biu--postgresql-16)
 4. [模式三：Docker 云端完整对象存储版（PG + Redis + S3）](#4-模式三docker-云端完整对象存储版pg--redis--s3)
 5. [模式四：连接外部托管云服务（RDS / ElastiCache / AWS S3 / R2 / OSS）](#5-模式四连接外部托管云服务rds--elasticache--aws-s3--r2--oss)
 6. [模式五：宿主机裸机 / PM2 / Systemd 部署](#6-模式五宿主机裸机--pm2--systemd-部署)
@@ -21,10 +23,12 @@ BIU 支持从 **单容器 SQLite 轻量自托管** 无缝平滑演进到 **Postg
 | 部署模式 | 数据库 | 实时总线 / 队列 | 文件与附件 (CAS) | Agent 执行方式 | 一键启动命令 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **1. 云端标准版（默认推荐）** | PostgreSQL 16 | Redis | 共享卷 `biu_blobs` | 独立 `biu-worker`（可水平扩容） | `./scripts/deploy.sh up` 或 `docker compose up -d` |
-| **2. 单容器轻量版** | 内置 SQLite | 进程内内存总线 | 本地卷 `/data` | 进程内直跑 | `./scripts/deploy.sh standalone` |
+| **2. 轻量云端版 (Lite)** | PostgreSQL 16 | 进程内内存总线 | 本地卷 `/data` | 进程内直跑（`cloud-monolith`） | `./scripts/deploy.sh lite` 或 `docker compose -f docker-compose.lite.yml up -d` |
 | **3. 云端完整对象存储版** | PostgreSQL 16 | Redis | S3 对象存储 | 独立 `biu-worker`（无状态可跨机扩容） | `./scripts/deploy.sh s3` |
-| **4. 云端单进程版 (Monolith)** | PostgreSQL 16 | Redis（可选） | 共享卷 / S3 | `biu-api` 进程内合并消费 | `./scripts/deploy.sh monolith` |
+| **4. 云端单进程版 (Monolith + Redis)** | PostgreSQL 16 | Redis | 共享卷 / S3 | `biu-api` 进程内合并消费 | `./scripts/deploy.sh monolith` |
 | **5. 外部托管云设施版** | RDS / Supabase / Neon | ElastiCache / Upstash | AWS S3 / R2 / OSS / COS | `cloud-api` + `cloud-worker` | 配置 `.env` 后运行 `biu-api` + `biu-worker` |
+
+> **存储引擎强约束**：云端模式（`BIU_ONLINE=1` / `BIU_PROFILE=cloud-api|cloud-worker`）启动时**强制校验** `BIU_DATABASE_URL`（或 `DATABASE_URL`）必须为有效的 `postgres://` / `postgresql://` 连接串，未配置时立即 Fail-Fast 退出；SQLite 仅限本地桌面端（`BIU_ONLINE=0` / Electron）使用。
 
 ### `scripts/deploy.sh` 常用运维命令
 
@@ -32,14 +36,14 @@ BIU 支持从 **单容器 SQLite 轻量自托管** 无缝平滑演进到 **Postg
 ./scripts/deploy.sh up            # 一键构建并启动云端标准版（零手动 .env 配置）
 ./scripts/deploy.sh scale 4       # 将 Agent Worker 无缝水平扩容至 4 个副本
 ./scripts/deploy.sh s3            # 一键启动含自建 S3 对象存储的完整云端集群
-./scripts/deploy.sh standalone    # 一键启动单容器 SQLite 轻量版
-./scripts/deploy.sh monolith      # 一键启动 PostgreSQL + 单 biu-api 合并节点模式
+./scripts/deploy.sh lite          # 一键启动轻量双容器版（BIU + PostgreSQL 16，无需 Redis/S3）
+./scripts/deploy.sh monolith      # 一键启动 PostgreSQL + Redis + 单 biu-api 合并节点模式
 ./scripts/deploy.sh status        # 查看容器状态并探测 /healthz 拓扑信息
 ./scripts/deploy.sh logs biu-api  # 实时查看服务日志
 ./scripts/deploy.sh down          # 停止并移除容器（加 -v 可同时清理数据卷）
 ```
 
-也可直接使用 `npm run docker:*` 快捷脚本（如 `npm run docker:up`、`npm run docker:standalone`、`npm run docker:status`、`npm run docker:down`）。
+也可直接使用 `npm run docker:*` 快捷脚本（如 `npm run docker:up`、`npm run docker:lite`、`npm run docker:status`、`npm run docker:down`）。
 
 ---
 
@@ -86,35 +90,22 @@ docker compose up -d
 
 ---
 
-## 3. 模式二：Docker 单容器轻量版（内置 SQLite）
+## 3. 模式二：Docker 双容器轻量云端版（Lite: BIU + PostgreSQL 16）
 
-**适用场景**：个人云笔记/智能体服务器、1C2G 轻量 VPS、内网快速体验，无需部署 PostgreSQL 或 Redis。
+**适用场景**：个人云笔记/智能体服务器、2C4G 轻量 VPS、小团队私有化部署，仅需 2 个容器（`biu` + `postgres:16-alpine`），无需部署 Redis 或 S3。
 
 ### 一键启动
 
 ```bash
-docker compose -f docker-compose.standalone.yml up -d
+docker compose -f docker-compose.lite.yml up -d
 # 或
-./scripts/deploy.sh standalone
-```
-
-也可以直接用单条 `docker run` 启动：
-
-```bash
-docker build -t biu:latest .
-docker run -d \
-  --name biu \
-  -p 3141:3141 \
-  -v biu_standalone_data:/data \
-  -e BIU_SUPER_ADMIN_EMAIL=admin@biu.local \
-  -e BIU_SUPER_ADMIN_PASSWORD=your_strong_password \
-  --restart unless-stopped \
-  biu:latest
+./scripts/deploy.sh lite
 ```
 
 > **特性说明**：
-> - 所有 SQLite 分片库、附件 CAS 文件、已安装插件与自动生成的资产签名密钥均持久化在 `/data` 卷中。
-> - 自定义宿主机端口：`PORT=8080 docker compose -f docker-compose.standalone.yml up -d`。
+> - 运行 `BIU_DEPLOYMENT_MODE=cloud-monolith`，单节点同时承载 HTTP/WS API 与进程内 Agent 执行。
+> - 结构化数据与 Yjs 协同快照全量存储在 PostgreSQL 16（卷 `biu_lite_pgdata`），附件 CAS 文件、插件与签名密钥持久化在 `/data`（卷 `biu_lite_data`），磁盘零 `.sqlite` 文件。
+> - 自定义宿主机端口：`PORT=8080 docker compose -f docker-compose.lite.yml up -d`。
 
 ---
 
@@ -220,7 +211,8 @@ docker run -d --name biu-worker-1 \
 如果不使用 Docker，直接在 Linux / macOS 服务器上裸机运行：
 
 ### 环境要求
-- **Node.js >= 22.5**（推荐使用 Node 22 LTS 或 Node 24；内置原生 `node:sqlite`）
+- **Node.js >= 22.5**（推荐使用 Node 22 LTS 或 Node 24）
+- **PostgreSQL 16+**（云端必选）
 - Linux 生产多租户环境建议安装 `bubblewrap`（Debian/Ubuntu：`sudo apt-get install -y bubblewrap util-linux`）以启用 OS 级命令执行沙箱。
 
 ### 构建与打包
@@ -317,12 +309,13 @@ server {
 
 ### 数据备份速查
 
-- **云端标准版（PostgreSQL）**：
+- **云端标准版（PostgreSQL 16）**：
   ```bash
   docker compose exec -T postgres pg_dump -U biu -Fc biu > biu_$(date +%F).dump
   ```
-- **单容器轻量版（SQLite + 附件卷）**：
+- **轻量云端版（Lite: PostgreSQL 16 + 附件卷）**：
   ```bash
-  docker run --rm -v biu_standalone_data:/data -v "$PWD":/backup node:22-bookworm-slim \
-    tar -czf "/backup/biu_standalone_$(date +%F).tar.gz" -C /data .
+  docker compose -f docker-compose.lite.yml exec -T postgres pg_dump -U biu -Fc biu > biu_lite_$(date +%F).dump
+  docker run --rm -v biu_lite_data:/data -v "$PWD":/backup node:22-bookworm-slim \
+    tar -czf "/backup/biu_lite_assets_$(date +%F).tar.gz" -C /data .
   ```

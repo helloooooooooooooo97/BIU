@@ -50,7 +50,7 @@ test('online mode denies record reads without an account context', () => {
   }
 })
 
-test('an online instance seeds the env super admin with the default password', () => {
+test('an online instance seeds the env super admin with the default password', async () => {
   const previous = process.env.BIU_ONLINE
   process.env.BIU_ONLINE = '1'
   try {
@@ -59,7 +59,7 @@ test('an online instance seeds the env super admin with the default password', (
     assert.equal(admin.email, '97@biu.com')
     assert.equal(admin.mustChangePassword, false)
     assert.equal(collab.isSuperAdmin(admin.id), true)
-    collab.changePassword(admin.id, '123456', 'new-secret', admin.token)
+    await collab.changePasswordAsync(admin.id, '123456', 'new-secret', admin.token)
     assert.throws(() => collab.login('97@biu.com', '123456'), /密码不正确/)
     const db = (collab as unknown as { db: import('node:sqlite').DatabaseSync }).db
     const restarted = new CollabStore(db)
@@ -175,20 +175,20 @@ test('each member loads plugins for themselves', () => {
   assert.equal(collab.hasPluginLoad(bob.id, workspaceA.id, 'page-sandbox'), false)
 })
 
-test('presence drops a heartbeat older than the stale window', () => {
+test('presence drops a heartbeat older than the stale window', async () => {
   const collab = store()
   const ada = collab.register('Ada')
   const avatarDataUrl = 'data:image/png;base64,iVBORw0KGgo='
-  collab.saveAccountProfile(ada.id, { avatar: avatarDataUrl })
+  await collab.saveAccountProfileAsync(ada.id, { avatar: avatarDataUrl })
   const workspace = collab.createWorkspace(ada.id, 'Notes')
-  collab.pulse(ada.id, workspace.id, '/pages', 'p1', 10_000)
-  const rows = collab.presence(ada.id, workspace.id, 10_000)
+  await collab.pulseAsync(ada.id, workspace.id, '/pages', 'p1', 10_000)
+  const rows = await collab.presenceAsync(ada.id, workspace.id, 10_000)
   assert.equal(rows.length, 1)
   assert.equal(rows[0]?.avatar, avatarDataUrl)
-  assert.equal(collab.presence(ada.id, workspace.id, 10_000 + 30_001).length, 0)
+  assert.equal((await collab.presenceAsync(ada.id, workspace.id, 10_000 + 30_001)).length, 0)
 })
 
-test('login accepts the password set at register and rejects the rest', () => {
+test('login accepts the password set at register and rejects the rest', async () => {
   const collab = store()
   const ada = collab.register('', Date.now(), 'secret1', 'Ada@Example.com')
   const signed = collab.login('ada@example.com', 'secret1')
@@ -200,8 +200,8 @@ test('login accepts the password set at register and rejects the rest', () => {
   assert.equal(collab.activeWorkspaceId(), workspaceId)
   assert.equal(collab.listWorkspaces(ada.id)[0]?.name, '我的工作区')
   assert.equal(collab.enter(ada.id), workspaceId)
-  assert.doesNotThrow(() => collab.assertPassword(ada.id, 'secret1'))
-  assert.throws(() => collab.assertPassword(ada.id, 'wrong'), /当前密码不对/)
+  assert.doesNotThrow(async () => await collab.assertPasswordAsync(ada.id, 'secret1'))
+  await assert.rejects(() => collab.assertPasswordAsync(ada.id, 'wrong'), /当前密码不对/)
   const saved = collab.saveWorkspaceProfile(ada.id, { name: '蓝团', avatar: '' })
   assert.equal(saved.name, '蓝团')
   assert.equal(saved.email, 'ada@example.com')
@@ -365,22 +365,22 @@ test('collection ownership reports Notion-aligned 3-state internal scopes plus o
   assert.equal(externalIds.has('with-bob'), false)
 })
 
-test('an account can join as a workspace member through a one-use invite link', () => {
+test('an account can join as a workspace member through a one-use invite link', async () => {
   const collab = store()
   const ada = collab.register('', Date.now(), 'secret1', 'invite-ada@example.com')
   const bob = collab.register('', Date.now(), 'secret1', 'invite-bob@example.com')
   const workspaceId = collab.enter(ada.id)
   collab.enter(bob.id)
-  const invite = collab.createWorkspaceInvite(ada.id, workspaceId, 'viewer')
-  const accepted = collab.acceptWorkspaceInvite(bob.id, invite.token)
+  const invite = await collab.createWorkspaceInviteAsync(ada.id, workspaceId, 'viewer')
+  const accepted = await collab.acceptWorkspaceInviteAsync(bob.id, invite.token)
   assert.equal(accepted.workspaceId, workspaceId)
   const member = collab.members(ada.id, workspaceId).find((row) => row.id === bob.id)
   assert.equal(member?.role, 'viewer')
   assert.equal(member?.member_kind, 'member')
-  assert.throws(() => collab.acceptWorkspaceInvite(bob.id, invite.token), /已过期或已使用/)
+  await assert.rejects(() => collab.acceptWorkspaceInviteAsync(bob.id, invite.token), /已过期或已使用/)
 })
 
-test('a temporary guest gets an expiring identity scoped to one record', () => {
+test('a temporary guest gets an expiring identity scoped to one record', async () => {
   const collab = store()
   const now = Date.now()
   const ada = collab.register('', now, 'secret1', 'guest-ada@example.com')
@@ -391,20 +391,20 @@ test('a temporary guest gets an expiring identity scoped to one record', () => {
       accessMode: 'members',
     })
   })
-  const invite = runWithAccount(ada.id, () =>
-    collab.createGuestInvite(ada.id, '/pages', 'guest-page', 'viewer', 1, now),
+  const invite = await runWithAccount(ada.id, async () =>
+    await collab.createGuestInviteAsync(ada.id, '/pages', 'guest-page', 'viewer', 1, now),
   )
-  const guest = collab.acceptGuestInvite(invite.token, '小访客', now + 1)
+  const guest = await collab.acceptGuestInviteAsync(invite.token, '小访客', now + 1)
   assert.equal(collab.accountByToken(guest.token)?.name, '小访客')
   assert.equal(collab.accountByToken(guest.token, invite.expiresAt + 1), null)
   const member = collab.members(ada.id, workspaceId).find((row) => row.id === guest.id)
   assert.equal(member?.member_kind, 'guest')
   assert.equal(runWithAccount(guest.id, () => collab.canReadRecord('/pages', 'guest-page')), true)
   assert.equal(runWithAccount(guest.id, () => collab.canReadRecord('/pages', 'other-page')), false)
-  assert.throws(() => collab.acceptGuestInvite(invite.token), /已过期或已使用/)
+  await assert.rejects(() => collab.acceptGuestInviteAsync(invite.token), /已过期或已使用/)
 })
 
-test('login sessions are hashed and can be revoked', () => {
+test('login sessions are hashed and can be revoked', async () => {
   const collab = store()
   const registered = collab.register('', Date.now(), 'secret1', 'ada@example.com')
   const previous = process.env.BIU_ONLINE
@@ -414,13 +414,13 @@ test('login sessions are hashed and can be revoked', () => {
   else process.env.BIU_ONLINE = previous
   const loggedIn = collab.login('ada@example.com', 'secret1')
   assert.equal(collab.accountByToken(loggedIn.token)?.id, loggedIn.id)
-  const active = collab.listSessions(loggedIn.id).find((row) => row.revoked_at == null)
+  const active = (await collab.listSessionsAsync(loggedIn.id)).find((row) => row.revoked_at == null)
   assert.ok(active?.expires_at && active.expires_at > Date.now())
-  collab.revokeSession(loggedIn.token)
+  await collab.revokeSessionAsync(loggedIn.token)
   assert.equal(collab.accountByToken(loggedIn.token), null)
 })
 
-test('mcp credentials stay inside one workspace and die with membership', () => {
+test('mcp credentials stay inside one workspace and die with membership', async () => {
   const collab = store()
   const ada = collab.register('', Date.now(), 'secret1', 'ada@example.com')
   const bob = collab.register('', Date.now(), 'secret1', 'bob@example.com')
@@ -428,27 +428,27 @@ test('mcp credentials stay inside one workspace and die with membership', () => 
   const spaceB = collab.createWorkspace(bob.id, 'B')
   collab.addMemberByEmail(ada.id, spaceA.id, 'bob@example.com')
   collab.updateMemberRole(ada.id, spaceA.id, bob.id, 'viewer')
-  const adaToken = collab.issueMcpCredential(ada.id, spaceA.id, { allowedTools: ['db_list'] })
-  const bobToken = collab.issueMcpCredential(bob.id, spaceA.id)
+  const adaToken = await collab.issueMcpCredentialAsync(ada.id, spaceA.id, { allowedTools: ['db_list'] })
+  const bobToken = await collab.issueMcpCredentialAsync(bob.id, spaceA.id)
   const issuedAt = Date.now()
-  const shortLived = collab.issueMcpCredential(ada.id, spaceA.id, { expiresAt: issuedAt + 1_000 }, issuedAt)
-  assert.equal(collab.resolveMcpCredential(adaToken.token)?.workspaceId, spaceA.id)
-  assert.deepEqual(collab.resolveMcpCredential(adaToken.token)?.allowedTools, ['db_list'])
+  const shortLived = await collab.issueMcpCredentialAsync(ada.id, spaceA.id, { expiresAt: issuedAt + 1_000 }, issuedAt)
+  assert.equal((await collab.resolveMcpCredentialAsync(adaToken.token))?.workspaceId, spaceA.id)
+  assert.deepEqual((await collab.resolveMcpCredentialAsync(adaToken.token))?.allowedTools, ['db_list'])
   assert.ok(adaToken.expiresAt > Date.now())
-  assert.equal(collab.listMcpCredentials(ada.id, spaceA.id).length, 2)
-  collab.auditMcp(collab.resolveMcpCredential(adaToken.token)!, 'db_list', true)
-  assert.equal(collab.listMcpAudit(ada.id, spaceA.id)[0]?.tool_name, 'db_list')
-  assert.equal(collab.resolveMcpCredential(bobToken.token)?.role, 'viewer')
-  assert.equal(collab.resolveMcpCredential(shortLived.token, issuedAt + 1_001), null)
-  assert.throws(() => collab.issueMcpCredential(ada.id, spaceB.id), CollabError)
+  assert.equal((await collab.listMcpCredentialsAsync(ada.id, spaceA.id)).length, 2)
+  await collab.auditMcpAsync((await collab.resolveMcpCredentialAsync(adaToken.token))!, 'db_list', true)
+  assert.equal((await collab.listMcpAuditAsync(ada.id, spaceA.id))[0]?.tool_name, 'db_list')
+  assert.equal((await collab.resolveMcpCredentialAsync(bobToken.token))?.role, 'viewer')
+  assert.equal(await collab.resolveMcpCredentialAsync(shortLived.token, issuedAt + 1_001), null)
+  await assert.rejects(() => collab.issueMcpCredentialAsync(ada.id, spaceB.id), CollabError)
   collab.removeMember(ada.id, spaceA.id, bob.id)
-  assert.equal(collab.resolveMcpCredential(bobToken.token), null)
-  assert.equal(collab.resolveMcpCredential(adaToken.token)?.accountId, ada.id)
-  collab.revokeMcpCredential(ada.id, adaToken.id)
-  assert.equal(collab.resolveMcpCredential(adaToken.token), null)
+  assert.equal(await collab.resolveMcpCredentialAsync(bobToken.token), null)
+  assert.equal((await collab.resolveMcpCredentialAsync(adaToken.token))?.accountId, ada.id)
+  await collab.revokeMcpCredentialAsync(ada.id, adaToken.id)
+  assert.equal(await collab.resolveMcpCredentialAsync(adaToken.token), null)
 })
 
-test('cross-workspace matrix denies strangers, viewers who write, and revoked sessions', () => {
+test('cross-workspace matrix denies strangers, viewers who write, and revoked sessions', async () => {
   const previous = process.env.BIU_ONLINE
   process.env.BIU_ONLINE = '1'
   try {
@@ -490,7 +490,7 @@ test('cross-workspace matrix denies strangers, viewers who write, and revoked se
     const first = collab.openSession(ada.id, 'phone')
     const second = collab.openSession(ada.id, 'laptop', now - 1)
     assert.equal(collab.accountByToken(second.token), null)
-    collab.changePassword(ada.id, 'secret1', 'secret2', first.token)
+    await collab.changePasswordAsync(ada.id, 'secret1', 'secret2', first.token)
     assert.equal(collab.accountByToken(first.token)?.id, ada.id)
     assert.throws(() => collab.login('ada@example.com', 'secret1'), CollabError)
     assert.equal(collab.login('ada@example.com', 'secret2').id, ada.id)
@@ -537,7 +537,7 @@ test('LAN visitors reuse the same localStorage device code as a guest member', (
   assert.equal(listed.some((row) => row.id === ada.id), true)
 })
 
-test('activeLocalActor tracks the latest logged-in account and workspacePerson respects request workspace', () => {
+test('activeLocalActor tracks the latest logged-in account and workspacePerson respects request workspace', async () => {
   const collab = store()
   const ada = collab.register('Ada', 1000, 'secret1', 'local-ada@example.com')
   const adaWs = collab.createWorkspace(ada.id, 'Ada空间', 1001)
@@ -554,17 +554,17 @@ test('activeLocalActor tracks the latest logged-in account and workspacePerson r
   )
 
   // Before any login, falls back to the active workspace owner
-  assert.equal(collab.activeLocalActor()?.accountId, bob.id)
+  assert.equal((await collab.activeLocalActorAsync())?.accountId, bob.id)
 
   // Login as Ada -> activeLocalActor resolves Ada
   const adaLogin = collab.login('local-ada@example.com', 'secret1')
-  assert.equal(collab.activeLocalActor()?.accountId, ada.id)
+  assert.equal((await collab.activeLocalActorAsync())?.accountId, ada.id)
 
   // Switch to Bob via login -> activeLocalActor resolves Bob
   const bobLogin = collab.login('local-bob@example.com', 'secret1')
-  assert.equal(collab.activeLocalActor()?.accountId, bob.id)
-  assert.equal(collab.activeLocalActor()?.workspaceId, bobWs.id)
-  assert.equal(collab.activeLocalActor(sharedWs.id)?.workspaceId, sharedWs.id)
+  assert.equal((await collab.activeLocalActorAsync())?.accountId, bob.id)
+  assert.equal((await collab.activeLocalActorAsync())?.workspaceId, bobWs.id)
+  assert.equal((await collab.activeLocalActorAsync(sharedWs.id))?.workspaceId, sharedWs.id)
 
   // workspacePerson respects currentRequestWorkspaceId when actor is a member
   const inShared = runWithAccount(bob.id, () =>
@@ -573,19 +573,19 @@ test('activeLocalActor tracks the latest logged-in account and workspacePerson r
   assert.deepEqual(inShared, { accountId: bob.id, workspaceId: sharedWs.id, name: 'Bob(协作)' })
 
   // Revoking Bob's session falls back to Ada's live session
-  collab.revokeSession(bobLogin.token)
-  assert.equal(collab.activeLocalActor()?.accountId, ada.id)
-  collab.revokeSession(adaLogin.token)
+  await collab.revokeSessionAsync(bobLogin.token)
+  assert.equal((await collab.activeLocalActorAsync())?.accountId, ada.id)
+  await collab.revokeSessionAsync(adaLogin.token)
 })
 
-test('saveAccountProfile updates custom account name and avatar independently of email', () => {
+test('saveAccountProfile updates custom account name and avatar independently of email', async () => {
   const collab = store()
   const ada = collab.register('', 1000, 'secret1', 'ada@example.com')
   assert.equal(ada.name, 'ada@example.com')
   assert.equal(ada.avatar, '')
 
   const session = collab.login('ada@example.com', 'secret1')
-  const updated = collab.saveAccountProfile(ada.id, {
+  const updated = await collab.saveAccountProfileAsync(ada.id, {
     name: 'Ada Lovelace',
     avatar: 'data:image/png;base64,iVBORw0KGgo=',
   })
@@ -597,15 +597,15 @@ test('saveAccountProfile updates custom account name and avatar independently of
   assert.equal(fetched?.name, 'Ada Lovelace')
   assert.equal(fetched?.avatar, 'data:image/png;base64,iVBORw0KGgo=')
 
-  const resetAvatar = collab.saveAccountProfile(ada.id, { avatar: '' })
+  const resetAvatar = await collab.saveAccountProfileAsync(ada.id, { avatar: '' })
   assert.equal(resetAvatar.avatar, '')
   assert.equal(resetAvatar.name, 'Ada Lovelace')
 
-  assert.throws(() => collab.saveAccountProfile(ada.id, { name: '   ' }), /账号名不能为空/)
-  assert.throws(() => collab.saveAccountProfile(ada.id, { avatar: 'https://evil.example/a.png' }), /头像格式不对/)
+  await assert.rejects(() => collab.saveAccountProfileAsync(ada.id, { name: '   ' }), /账号名不能为空/)
+  await assert.rejects(() => collab.saveAccountProfileAsync(ada.id, { avatar: 'https://evil.example/a.png' }), /头像格式不对/)
 })
 
-test('workspacePrefs isolates starredViews, starredRecords, pinnedAgents, and theme/accent/pagePrefs by (workspaceId, accountId)', () => {
+test('workspacePrefs isolates starredViews, starredRecords, pinnedAgents, and theme/accent/pagePrefs by (workspaceId, accountId)', async () => {
   const collab = store()
   const ada = collab.register('Ada', 1000, 'secret1', 'ada-prefs@example.com')
   const bob = collab.register('Bob', 1001, 'secret1', 'bob-prefs@example.com')
@@ -628,7 +628,7 @@ test('workspacePrefs isolates starredViews, starredRecords, pinnedAgents, and th
     },
     ws1.id,
   )
-  collab.setAgentPinned(ada.id, 'agent_1', true, ws1.id)
+  await collab.setAgentPinnedAsync(ada.id, 'agent_1', true, ws1.id)
 
   // Bob in the SAME workspace ws1 sees completely empty prefs (isolated per account)
   const bobWs1 = collab.workspacePrefs(bob.id, ws1.id)
@@ -663,15 +663,15 @@ test('workspacePrefs isolates starredViews, starredRecords, pinnedAgents, and th
     '/tasks': ['t2', 't1'],
   })
 
-  collab.setAgentPinned(ada.id, 'agent_1', false, ws1.id)
+  await collab.setAgentPinnedAsync(ada.id, 'agent_1', false, ws1.id)
   assert.deepEqual(collab.workspacePrefs(ada.id, ws1.id).pinnedAgents, [])
 })
 
-test('single workspace identity: nickname and avatar stay isolated per workspace without duplicate account fallback', () => {
+test('single workspace identity: nickname and avatar stay isolated per workspace without duplicate account fallback', async () => {
   const collab = store()
   const ada = collab.register('GlobalAda', Date.now(), 'secret1', 'single-ada@example.com')
   const bob = collab.register('GlobalBob', Date.now(), 'secret1', 'single-bob@example.com')
-  collab.saveAccountProfile(ada.id, { avatar: 'data:image/png;base64,legacyGlobalAvatar' })
+  await collab.saveAccountProfileAsync(ada.id, { avatar: 'data:image/png;base64,legacyGlobalAvatar' })
   const ws1 = collab.createWorkspace(ada.id, 'Space 1')
   const ws2 = collab.createWorkspace(ada.id, 'Space 2')
   collab.addMemberByEmail(ada.id, ws1.id, bob.email)
@@ -700,8 +700,8 @@ test('single workspace identity: nickname and avatar stay isolated per workspace
   assert.equal(ws2Member?.avatar, 'data:image/png;base64,ws2Avatar')
 
   // Presence reflects workspace nickname (never '未设置' or stale account name)
-  collab.pulse(bob.id, ws1.id, '/pages', 'p1')
-  const present = collab.presence(ada.id, ws1.id)
+  await collab.pulseAsync(bob.id, ws1.id, '/pages', 'p1')
+  const present = await collab.presenceAsync(ada.id, ws1.id)
   assert.equal(present.find((p) => p.accountId === bob.id)?.name, 'GlobalBob')
   assert.equal(collab.memberById(ws1.id, ada.id)?.name, 'Space1Ada')
 })
@@ -753,7 +753,7 @@ test('collectionOwnership and collectionExternalCollaborators propagate inherite
   assert.equal(afterMembers.get('detached'), 'personal')
 })
 
-test('recordAccess, collectionInheritedSources, and collectInheritingDescendants follow Notion additive inheritance and strict detach isolation', () => {
+test('recordAccess, collectionInheritedSources, and collectInheritingDescendants follow Notion additive inheritance and strict detach isolation', async () => {
   const collab = store()
   const ada = collab.register('Ada', Date.now(), 'secret1', 'tree-ada@example.com')
   const bob = collab.register('Bob', Date.now(), 'secret1', 'tree-bob@example.com')
@@ -806,7 +806,7 @@ test('recordAccess, collectionInheritedSources, and collectInheritingDescendants
   )
 
   // 5. Turning OFF inheritance on child-inh drops inherited Bob/Ext & public share while preserving direct grant Carol
-  collab.setRecordInheritance(ada.id, '/pages', 'child-inh', 'custom')
+  await collab.setRecordInheritanceAsync(ada.id, '/pages', 'child-inh', 'custom')
   const detachedChildAccess = collab.recordAccess(ada.id, '/pages', 'child-inh')
   assert.equal(detachedChildAccess.inheritance.mode, 'custom')
   assert.equal(detachedChildAccess.scope, 'shared') // still has direct grant Carol
@@ -818,7 +818,7 @@ test('recordAccess, collectionInheritedSources, and collectInheritingDescendants
   )
 
   // 6. /data composite recordId ('pages::child-inh') resolves cleanly in shareWithEmail and setRecordInheritance
-  collab.setRecordInheritance(ada.id, '/data', 'pages::child-inh', 'inherit')
+  await collab.setRecordInheritanceAsync(ada.id, '/data', 'pages::child-inh', 'inherit')
   assert.equal(collab.recordAccess(ada.id, '/pages', 'child-inh').inheritance.mode, 'inherit')
   collab.shareWithEmail(ada.id, '/data', 'pages::child-inh', bob.email, 'commenter', 'internal')
   assert.equal(
@@ -999,7 +999,7 @@ test('A5-ACL: recordAccess filters out unreadable private ancestors so collabora
   assert.equal(aliceAccess.inheritance.ancestors[0]?.people.some((p) => p.email === 'a5-carol@example.com'), true)
 })
 
-test('A7: CollabStore.sessionIdByToken and isSessionActive reflect logout, revokeSession, and password change immediately', () => {
+test('A7: CollabStore.sessionIdByToken and isSessionActive reflect logout, revokeSession, and password change immediately', async () => {
   const collab = store()
   const alice = collab.register('Alice', Date.now(), 'old-secret-1', 'a7-alice@example.com')
   const ses1 = collab.login('a7-alice@example.com', 'old-secret-1', 'laptop')
@@ -1014,7 +1014,7 @@ test('A7: CollabStore.sessionIdByToken and isSessionActive reflect logout, revok
   assert.equal(collab.isSessionActive(alice.id, sid2), true)
 
   // Logging out ses1 immediately invalidates sid1 while keeping sid2 active
-  collab.revokeSession(ses1.token)
+  await collab.revokeSessionAsync(ses1.token)
   assert.equal(collab.sessionIdByToken(ses1.token), null)
   assert.equal(collab.isSessionActive(alice.id, sid1), false)
   assert.equal(collab.isSessionActive(alice.id, sid2), true)
@@ -1023,12 +1023,12 @@ test('A7: CollabStore.sessionIdByToken and isSessionActive reflect logout, revok
   const ses3 = collab.login('a7-alice@example.com', 'old-secret-1', 'tablet')
   const sid3 = collab.sessionIdByToken(ses3.token)
   assert.ok(sid3)
-  collab.changePassword(alice.id, 'old-secret-1', 'new-secret-2', ses3.token)
+  await collab.changePasswordAsync(alice.id, 'old-secret-1', 'new-secret-2', ses3.token)
   assert.equal(collab.isSessionActive(alice.id, sid2), false)
   assert.equal(collab.isSessionActive(alice.id, sid3), true)
 })
 
-test('R2 authz hardening: shareWithAccount enforces allowExternalShare, listPublicPluginReleases supports includeTakenDown, guest editor works on /pages, removeMember scopes leases to workspace', () => {
+test('R2 authz hardening: shareWithAccount enforces allowExternalShare, listPublicPluginReleases supports includeTakenDown, guest editor works on /pages, removeMember scopes leases to workspace', async () => {
   const db = openAndMigrateBiu(':memory:')
   const collab = new CollabStore(db)
   try {
@@ -1058,19 +1058,19 @@ test('R2 authz hardening: shareWithAccount enforces allowExternalShare, listPubl
     })
 
     // 1. shareWithAccount enforces allowExternalShare for external collaborators
-    collab.updateWorkspacePermissions(ada.id, wsA.id, { collections: { '/pages': { allowExternalShare: false } } })
+    await collab.updateWorkspacePermissionsAsync(ada.id, wsA.id, { collections: { '/pages': { allowExternalShare: false } } })
     assert.throws(
       () => asAdaWsA(() => collab.shareWithAccount(ada.id, '/pages', 'doc-ext', ext.id, 'viewer')),
       /关闭该数据类型的外部分享/,
     )
 
     // Re-enable external share to test guest editor invites
-    collab.updateWorkspacePermissions(ada.id, wsA.id, { collections: { '/pages': { allowExternalShare: true } } })
-    const pageGuestInv = asAdaWsA(() => collab.createGuestInvite(ada.id, ' /pages ', ' doc-guest-edit ', 'editor', 1, 200))
+    await collab.updateWorkspacePermissionsAsync(ada.id, wsA.id, { collections: { '/pages': { allowExternalShare: true } } })
+    const pageGuestInv = await asAdaWsA(async () => await collab.createGuestInviteAsync(ada.id, ' /pages ', ' doc-guest-edit ', 'editor', 1, 200))
     assert.equal(pageGuestInv.collection, '/pages')
     assert.equal(pageGuestInv.recordId, 'doc-guest-edit')
     assert.equal(pageGuestInv.role, 'editor')
-    const pageGuest = collab.acceptGuestInvite(pageGuestInv.token, 'Guest Editor', 201)
+    const pageGuest = await collab.acceptGuestInviteAsync(pageGuestInv.token, 'Guest Editor', 201)
     assert.equal(
       collab.authorization.authorize(
         { type: 'account', accountId: pageGuest.id, workspaceId: wsA.id },
@@ -1082,9 +1082,9 @@ test('R2 authz hardening: shareWithAccount enforces allowExternalShare, listPubl
     )
 
     // Guest invite on /agents must persist effectiveResourceRole = 'viewer' and block editing
-    const agentGuestInv = asAdaWsA(() => collab.createGuestInvite(ada.id, '/agents', 'ag-ws-a', 'editor', 1, 202))
+    const agentGuestInv = await asAdaWsA(async () => await collab.createGuestInviteAsync(ada.id, '/agents', 'ag-ws-a', 'editor', 1, 202))
     assert.equal(agentGuestInv.role, 'viewer')
-    const agentGuest = collab.acceptGuestInvite(agentGuestInv.token, 'Guest Agent Viewer', 203)
+    const agentGuest = await collab.acceptGuestInviteAsync(agentGuestInv.token, 'Guest Agent Viewer', 203)
     assert.equal(
       collab.authorization.authorize(
         { type: 'account', accountId: agentGuest.id, workspaceId: wsA.id },

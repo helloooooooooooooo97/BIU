@@ -163,7 +163,7 @@ describe('host-account stress, chaos & leak hardening', () => {
       core.db.exec('COMMIT')
 
       for (let i = 0; i < totalWs; i += 1) {
-        svc.store.pulse(owner.id, `ws_stress_${i}`, '/pages', `p_${i}`, now + i)
+        await svc.store.pulseAsync(owner.id, `ws_stress_${i}`, '/pages', `p_${i}`, now + i)
       }
       assert.ok(
         core.presenceByWorkspace.size <= MAX_PRESENCE_WORKSPACES,

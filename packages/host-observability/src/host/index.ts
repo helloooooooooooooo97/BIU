@@ -7,8 +7,9 @@ import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { peekSharedSqliteReadPoolStats } from '@biu/host-storage'
 import { getSqliteObserver, setSqliteObserver } from '@biu/host-storage/sqlite'
-import type {
-  CacheStatSnapshot,
+import {
+  getSqlDriverPort,
+  type CacheStatSnapshot,
   ClientRouteFetchItem,
   ClientRouteTraceSample,
   DiagnosticsClientErrorItem,
@@ -81,7 +82,9 @@ import {
   SqlExplainNotFoundError,
   SqlExplainValidationError,
   classifyExplainDetail,
+  executeExplainPlanAsync,
   executeSqliteExplainPlan,
+  parsePostgresExplainPlan,
   prepareReadOnlyExplainSql,
   type PrepareReadOnlyExplainResult,
 } from './sql-explain.ts'
@@ -114,7 +117,9 @@ export {
   SqlExplainNotFoundError,
   SqlExplainValidationError,
   classifyExplainDetail,
+  executeExplainPlanAsync,
   executeSqliteExplainPlan,
+  parsePostgresExplainPlan,
   prepareReadOnlyExplainSql,
 }
 
@@ -2079,8 +2084,12 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     return this.profiler.isCpuProfiling()
   }
 
-  explainSql(sql: string, workspaceId?: string): SqlExplainResult {
+  explainSql(sql: string, workspaceId?: string): SqlExplainResult | Promise<SqlExplainResult> {
     const effectiveWsId = workspaceId?.trim() || currentRequestWorkspaceId().trim() || undefined
+    const sqlDriver = getSqlDriverPort(this.ctx)
+    if (sqlDriver) {
+      return executeExplainPlanAsync(sqlDriver, sql, effectiveWsId)
+    }
     return executeSqliteExplainPlan(sql, effectiveWsId)
   }
 

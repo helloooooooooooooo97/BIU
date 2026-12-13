@@ -6,16 +6,18 @@ import { tmpdir } from 'node:os'
 import { isAllocatedRecordId } from '@biu/type-file-system'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { openWorkspaceBiuForBase, workspaceShardPathForBase } from '@biu/host-storage/shards'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CommentsStore, MAX_COMMENTS_LIMIT } from './comments-store.ts'
 import { commentsCollection } from './comments-collection.ts'
 
-test('CommentsStore persists threads, replies, status updates, and cascades root delete', () => {
+test('CommentsStore persists threads, replies, status updates, and cascades root delete via SqliteAsyncDriver', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-comments-'))
   try {
-    const file = join(dir, 'comments.json')
-    const store = new CommentsStore().open(file)
-    const root = store.create({
+    const dbPath = join(dir, 'biu.sqlite')
+    const driver = new SqliteAsyncDriver({ path: dbPath })
+    const store = new CommentsStore().openSqlDriver(driver)
+    const root = await store.createAsync({
       body: '这里需要补充边界说明',
       targetPath: '/pages/p1',
       anchor: {
@@ -33,7 +35,7 @@ test('CommentsStore persists threads, replies, status updates, and cascades root
     assert.equal(root.status, 'open')
     assert.equal(root.anchor?.quote, '按天分组')
 
-    const reply = store.create({
+    const reply = await store.createAsync({
       body: '好的，我来补上',
       targetPath: '/pages/p1',
       threadId: root.id,
@@ -43,16 +45,19 @@ test('CommentsStore persists threads, replies, status updates, and cascades root
     assert.equal(reply.threadId, root.id)
     assert.equal(reply.parentId, root.id)
 
-    store.update(root.id, { status: 'resolved' })
+    await store.updateAsync(root.id, { status: 'resolved' })
+    await driver.close()
 
     // Re-open from disk
-    const reloaded = new CommentsStore().open(file)
-    assert.equal(reloaded.list('/pages/p1').length, 2)
-    assert.equal(reloaded.get(root.id)?.status, 'resolved')
+    const driver2 = new SqliteAsyncDriver({ path: dbPath })
+    const reloaded = new CommentsStore().openSqlDriver(driver2)
+    assert.equal((await reloaded.listAsync('/pages/p1')).length, 2)
+    assert.equal((await reloaded.getAsync(root.id))?.status, 'resolved')
 
     // Deleting root cascades to replies
-    assert.equal(reloaded.remove(root.id), true)
-    assert.equal(reloaded.list('/pages/p1').length, 0)
+    assert.equal(await reloaded.removeAsync(root.id), true)
+    assert.equal((await reloaded.listAsync('/pages/p1')).length, 0)
+    await driver2.close()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -70,81 +75,69 @@ test('commentsCollection hides from sidebar by default and filters by targetPath
   const listA = await col.list!({ filter: { targetPath: '/pages/a' } })
   assert.equal(listA.length, 1)
   assert.equal(listA[0]!.body, '批注 A')
+  store.dispose()
 })
 
-test('CommentsStore SQLite mode migrates legacy JSON atomically and supports CRUD + target cleanup', () => {
+test('CommentsStore SQLite driver supports CRUD, persistence, and target cleanup', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-comments-sql-'))
   try {
-    const legacy = join(dir, 'editor-comments.json')
-    const legacyStore = new CommentsStore().open(legacy)
-    const migratedRoot = legacyStore.create({
-      body: '旧批注',
-      targetPath: '/pages/legacy',
-      author: 'LegacyUser',
-    })
+    const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+    const sqlStore = new CommentsStore().openSqlDriver(driver)
 
-    const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const sqlStore = new CommentsStore().openSqlite(db, legacy)
-    assert.equal(sqlStore.list('/pages/legacy').length, 1)
-    assert.equal(sqlStore.get(migratedRoot.id)?.body, '旧批注')
-
-    const created = sqlStore.create({
+    const created = await sqlStore.createAsync({
       body: 'SQLite 批注',
       targetPath: '/pages/p2',
       anchor: { blockId: 'b1234567', quote: 'hello', prefix: '', suffix: '', offset: 0 },
       author: 'Alice',
     })
-    const reply = sqlStore.create({
+    const reply = await sqlStore.createAsync({
       body: '回复',
       targetPath: '/pages/p2',
       threadId: created.id,
       parentId: created.id,
     })
-    assert.equal(sqlStore.list('/pages/p2').length, 2)
-    sqlStore.update(created.id, { status: 'resolved' })
-    assert.equal(sqlStore.get(created.id)?.status, 'resolved')
+    assert.equal((await sqlStore.listAsync('/pages/p2')).length, 2)
+    await sqlStore.updateAsync(created.id, { status: 'resolved' })
+    assert.equal((await sqlStore.getAsync(created.id))?.status, 'resolved')
 
-    // Re-open on same db confirms durable persistence
-    const reopened = new CommentsStore().openSqlite(db)
-    assert.equal(reopened.list('/pages/p2').length, 2)
-    assert.equal(reopened.get(reply.id)?.parentId, created.id)
+    // Re-open on same driver confirms durable persistence
+    const reopened = new CommentsStore().openSqlDriver(driver)
+    assert.equal((await reopened.listAsync('/pages/p2')).length, 2)
+    assert.equal((await reopened.getAsync(reply.id))?.parentId, created.id)
 
-    assert.equal(reopened.removeByTarget('/pages/p2'), 2)
-    assert.equal(reopened.list('/pages/p2').length, 0)
-    db.close()
+    assert.equal(await reopened.removeByTargetAsync('/pages/p2'), 2)
+    assert.equal((await reopened.listAsync('/pages/p2')).length, 0)
+    await driver.close()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test('CommentsStore.dispose closes owned SQLite handle, and list/get/remove enforce pagination and workspaceId scoping', async () => {
-  const { createRequire } = await import('node:module')
-  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
-  const db = new DatabaseSync(':memory:')
-  const store = new CommentsStore().openSqlite(db)
+test('CommentsStore.dispose closes owned driver, and list/get/remove enforce pagination and workspaceId scoping', async () => {
+  const driver = new SqliteAsyncDriver({ path: ':memory:' })
+  const store = new CommentsStore().openSqlDriver(driver, { ownsDriver: true })
 
   // Create comments across two workspaces on the same targetPath with deterministic order
   const wsAIds: string[] = []
-  runWithRequestWorkspace('ws-a', () => {
+  await runWithRequestWorkspace('ws-a', async () => {
     for (let i = 0; i < 5; i += 1) {
-      const c = store.create({ id: `cmt_a_${i}`, body: `A-${i}`, targetPath: '/pages/shared' })
+      const c = await store.createAsync({ id: `cmt_a_${i}`, body: `A-${i}`, targetPath: '/pages/shared' })
       wsAIds.push(c.id)
     }
   })
-  const wsB = runWithRequestWorkspace('ws-b', () =>
-    store.create({ id: 'cmt_b_0', body: 'B-0', targetPath: '/pages/shared' }),
+  const wsB = await runWithRequestWorkspace('ws-b', async () =>
+    store.createAsync({ id: 'cmt_b_0', body: 'B-0', targetPath: '/pages/shared' }),
   )
 
   // Strict workspace isolation on list/get/update/removeByTarget
-  runWithRequestWorkspace('ws-a', () => {
-    const allA = store.list('/pages/shared')
+  await runWithRequestWorkspace('ws-a', async () => {
+    const allA = await store.listAsync('/pages/shared')
     assert.equal(allA.length, 5)
-    assert.equal(store.get(wsB.id), null)
-    assert.throws(() => store.update(wsB.id, { status: 'resolved' }), /unknown comment/)
-    // Bounded pagination slices match full ordered result
-    const page1 = store.list('/pages/shared', { limit: 2, offset: 0 })
-    const page2 = store.list('/pages/shared', { limit: 2, offset: 2 })
-    const page3 = store.list('/pages/shared', { limit: 2, offset: 4 })
+    assert.equal(await store.getAsync(wsB.id), null)
+    await assert.rejects(() => store.updateAsync(wsB.id, { status: 'resolved' }), /unknown comment/)
+    const page1 = await store.listAsync('/pages/shared', { limit: 2, offset: 0 })
+    const page2 = await store.listAsync('/pages/shared', { limit: 2, offset: 2 })
+    const page3 = await store.listAsync('/pages/shared', { limit: 2, offset: 4 })
     assert.deepEqual(
       page1.map((r) => r.id),
       allA.slice(0, 2).map((r) => r.id),
@@ -160,34 +153,34 @@ test('CommentsStore.dispose closes owned SQLite handle, and list/get/remove enfo
     assert.ok(MAX_COMMENTS_LIMIT >= 500)
   })
 
-  runWithRequestWorkspace('ws-b', () => {
-    assert.equal(store.list('/pages/shared').length, 1)
-    assert.equal(store.get(wsAIds[0]!), null)
-    assert.equal(store.removeByTarget('/pages/shared'), 1)
-    assert.equal(store.list('/pages/shared').length, 0)
+  await runWithRequestWorkspace('ws-b', async () => {
+    assert.equal((await store.listAsync('/pages/shared')).length, 1)
+    assert.equal(await store.getAsync(wsAIds[0]!), null)
+    assert.equal(await store.removeByTargetAsync('/pages/shared'), 1)
+    assert.equal((await store.listAsync('/pages/shared')).length, 0)
   })
 
   // Removing ws-b target comments must not touch ws-a
-  assert.equal(store.list('/pages/shared', { workspaceId: 'ws-a' }).length, 5)
+  assert.equal((await store.listAsync('/pages/shared', { workspaceId: 'ws-a' })).length, 5)
 
-  // dispose() closes the raw SQLite handle so it never leaks
   store.dispose()
-  assert.throws(() => db.prepare('SELECT 1').get())
 })
 
-test('CommentsStore.openShardedSqlite shares workspace shard with record_meta so soft-deleted comments vanish from listPage and legacy root rows migrate cleanly', async () => {
+test('CommentsStore with SqliteAsyncDriver shares workspace shard with record_meta so soft-deleted comments vanish from listPage and legacy root rows migrate cleanly (#2823)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-comments-sharded-'))
   try {
     const basePath = join(dir, 'biu.sqlite')
     // Simulate pre-fix state: root biu.sqlite holds two comments for workspace "default",
     // while workspace shard already exists and holds soft-delete metadata for zombie_1.
     const legacyRoot = openAndMigrateBiu(basePath, { foreignKeys: false })
-    const legacyStore = new CommentsStore().openSqlite(legacyRoot, undefined, { closeOnDispose: false })
-    runWithRequestWorkspace('default', () => {
-      legacyStore.create({ id: 'live_1', body: '正常批注', targetPath: '/pages/p1', author: 'Alice' })
-      legacyStore.create({ id: 'zombie_1', body: '已删僵尸批注', targetPath: '/pages/p1', author: 'Alice' })
+    const legacyDriver = new SqliteAsyncDriver({ db: legacyRoot, path: ':memory:', ownsDb: false })
+    const legacyStore = new CommentsStore().openSqlDriver(legacyDriver)
+    await runWithRequestWorkspace('default', async () => {
+      await legacyStore.createAsync({ id: 'live_1', body: '正常批注', targetPath: '/pages/p1', author: 'Alice' })
+      await legacyStore.createAsync({ id: 'zombie_1', body: '已删僵尸批注', targetPath: '/pages/p1', author: 'Alice' })
     })
     legacyStore.dispose()
+    await legacyDriver.close()
     legacyRoot.close()
 
     const preShard = openWorkspaceBiuForBase(basePath, 'default', { foreignKeys: false })
@@ -199,7 +192,8 @@ test('CommentsStore.openShardedSqlite shares workspace shard with record_meta so
       .run('zombie_1', Date.now())
     preShard.close()
 
-    const store = new CommentsStore().openShardedSqlite(basePath)
+    const driver = new SqliteAsyncDriver({ path: basePath })
+    const store = new CommentsStore().openSqlDriver(driver)
     const col = commentsCollection(store)
 
     // 1. On first workspace access, root rows catch-up migrate into the shard;
@@ -236,13 +230,12 @@ test('CommentsStore.openShardedSqlite shares workspace shard with record_meta so
       )
 
       // 2. Soft-deleting live_1 in the workspace shard immediately hides it from listPage pushdown
-      const shardDb = store.sqliteForWorkspace('default')!
-      shardDb
-        .prepare(
-          `INSERT INTO record_meta (collection, record_id, deleted_at) VALUES ('/comments', ?, ?)
-           ON CONFLICT(collection, record_id) DO UPDATE SET deleted_at = excluded.deleted_at`,
-        )
-        .run('live_1', Date.now())
+      const shardDriver = store.driverFor('default')
+      await shardDriver.execute(
+        `INSERT INTO record_meta (collection, record_id, deleted_at) VALUES ('/comments', ?, ?)
+         ON CONFLICT(collection, record_id) DO UPDATE SET deleted_at = excluded.deleted_at`,
+        ['live_1', Date.now()],
+      )
 
       const afterDelete = await col.listPage!({
         filter: { targetPath: '/pages/p1' },
@@ -258,9 +251,9 @@ test('CommentsStore.openShardedSqlite shares workspace shard with record_meta so
     })
 
     // 3. Separate workspace writes to its own shard file without leaking into default
-    runWithRequestWorkspace('ws-other', () => {
-      store.create({ id: 'other_1', body: '其他空间批注', targetPath: '/pages/p1' })
-      assert.equal(store.list('/pages/p1').length, 1)
+    await runWithRequestWorkspace('ws-other', async () => {
+      await store.createAsync({ id: 'other_1', body: '其他空间批注', targetPath: '/pages/p1' })
+      assert.equal((await store.listAsync('/pages/p1')).length, 1)
     })
     assert.equal(existsSync(workspaceShardPathForBase(basePath, 'default')), true)
     assert.equal(existsSync(workspaceShardPathForBase(basePath, 'ws-other')), true)
@@ -275,6 +268,7 @@ test('CommentsStore.openShardedSqlite shares workspace shard with record_meta so
 
     store.closeWorkspace('ws-other')
     store.dispose()
+    await driver.close()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

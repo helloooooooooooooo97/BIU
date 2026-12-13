@@ -6,8 +6,9 @@ import { join, resolve } from 'node:path'
 import { Context, Service } from 'cordis'
 import * as tools from '@biu/host-tools'
 import * as systemPrompt from '@biu/host-sessions/system-prompt'
-import { openWorkspaceBiu } from '@biu/host-storage/data-dir'
-import { readEditorDocRecord, writeEditorContent } from '@biu/host-storage/editor-content'
+import { biuSqlitePath } from '@biu/host-storage/data-dir'
+import { deleteEditorContentAsync, readEditorDocRecordAsync, writeEditorContentAsync } from '@biu/host-storage/editor-content'
+import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
 import type { CollectionSpec, Database } from '@biu/type-file-system'
 import * as skills from './index.ts'
 import { packSkillImport, parseFrontmatter, SkillsStore } from './store.ts'
@@ -526,19 +527,15 @@ test('readFileBytesAsync and GET /api/skills/file preserve binary bytes and bloc
 test('SkillsStore uses /skills editor_content key, honors empty notes, falls back to legacy /skills/<ws>, and cleans up on remove', async () => {
   const prevHome = process.env.BIU_HOME
   process.env.BIU_HOME = dir
+  const driver = new SqliteAsyncDriver({ path: biuSqlitePath(dir) })
   try {
-    const store = new SkillsStore(join(dir, 'ws-skills'), 'ws-alpha')
+    const store = new SkillsStore(join(dir, 'ws-skills'), 'ws-alpha', { sql: driver })
     await store.createAsync({ id: 'doc-skill', name: 'Doc', description: 'desc', notes: 'initial body' })
     // Verify canonical /skills collection key is used (not /skills/ws-alpha)
     {
-      const db = openWorkspaceBiu()
-      try {
-        const rec = readEditorDocRecord(db, '/skills', 'doc-skill')
-        assert.equal(rec.body, 'initial body')
-        assert.ok(rec.version >= 1)
-      } finally {
-        db.close()
-      }
+      const rec = await readEditorDocRecordAsync(driver.forWorkspace('ws-alpha'), '/skills', 'doc-skill')
+      assert.equal(rec.body, 'initial body')
+      assert.ok(rec.version >= 1)
     }
 
     // Intentionally emptying notes must NOT fall back to stale markdown file content
@@ -558,31 +555,19 @@ test('SkillsStore uses /skills editor_content key, honors empty notes, falls bac
     // Removing skill deletes its editor_content row
     await store.removeAsync('doc-skill')
     {
-      const db = openWorkspaceBiu()
-      try {
-        const rec = readEditorDocRecord(db, '/skills', 'doc-skill')
-        assert.equal(rec.version, 0)
-        assert.equal(rec.body, '')
-      } finally {
-        db.close()
-      }
+      const rec = await readEditorDocRecordAsync(driver.forWorkspace('ws-alpha'), '/skills', 'doc-skill')
+      assert.equal(rec.version, 0)
+      assert.equal(rec.body, '')
     }
 
     // Legacy /skills/<wsId> fallback works when /skills row is absent
     await store.createAsync({ id: 'legacy-ws', name: 'Legacy', description: 'desc', notes: 'disk' })
-    {
-      const db = openWorkspaceBiu()
-      try {
-        const { deleteEditorContent } = await import('@biu/host-storage/editor-content')
-        deleteEditorContent(db, '/skills', 'legacy-ws')
-        writeEditorContent(db, '/skills/ws-alpha', 'legacy-ws', 'from legacy ws key')
-      } finally {
-        db.close()
-      }
-    }
+    await deleteEditorContentAsync(driver.forWorkspace('ws-alpha'), '/skills', 'legacy-ws')
+    await writeEditorContentAsync(driver.forWorkspace('ws-alpha'), '/skills/ws-alpha', 'legacy-ws', 'from legacy ws key')
     const hydrated = await store.getAsync('legacy-ws')
     assert.equal(hydrated?.notes, 'from legacy ws key')
   } finally {
+    await driver.close()
     if (prevHome === undefined) delete process.env.BIU_HOME
     else process.env.BIU_HOME = prevHome
   }

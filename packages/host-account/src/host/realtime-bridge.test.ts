@@ -51,7 +51,7 @@ test('host-account bridges authorization invalidation over RealtimeBusPort and o
     const ses = accountSvc.store.openSession(ada.id, 'web', null, 1_000)
     accountSvc.store.workspacePermissionPolicy(ws.id)
     assert.equal(accountSvc.store.memberRole(ada.id, ws.id), 'owner')
-    accountSvc.store.pulse(ada.id, ws.id, '/pages', 'p1', 1_500)
+    await accountSvc.store.pulseAsync(ada.id, ws.id, '/pages', 'p1', 1_500)
     assert.equal(accountSvc.store.accountByToken(ses.token, 1_500)?.id, ada.id)
 
     // Mutate SQLite directly as if another node updated DB, then simulate remote biu:authz:invalidate
@@ -81,7 +81,7 @@ test('host-account bridges authorization invalidation over RealtimeBusPort and o
     )
     assert.equal(accountSvc.store.memberRole(ada.id, ws.id), 'admin', 'memberRoleCache must be cleared on remote invalidation')
     assert.equal(accountSvc.store.accountByToken(ses.token, 1_800), null, 'tokenAuthCache must be cleared on remote invalidation')
-    const updatedPresence = accountSvc.store.presence(ada.id, ws.id, 1_800)
+    const updatedPresence = await accountSvc.store.presenceAsync(ada.id, ws.id, 1_800)
     assert.equal(updatedPresence[0]?.name, 'Ada Remote', 'memberDisplayCache & accountBasicCache must be cleared on remote invalidation')
 
     // Cloud mode returns lightweight available=false stub and does NOT mount desktop-only cloud mutation routes

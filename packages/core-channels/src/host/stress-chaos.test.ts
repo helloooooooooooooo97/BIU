@@ -6,7 +6,7 @@ import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { ObservabilityService } from '@biu/host-observability'
 import { ChannelService } from './channels.ts'
 import { resolveMentionedAgents } from './channel-types.ts'
-import type { ChannelSummariesRepo } from './channel-summaries-repo.ts'
+import type { ChannelAsyncOps } from './channel-async-ops.ts'
 import type { ChannelRow } from './channel-types.ts'
 
 describe('core-channels stress, SQL chunking, leak & observability hardening', () => {
@@ -19,7 +19,7 @@ describe('core-channels stress, SQL chunking, leak & observability hardening', (
     }), { db })
 
     try {
-      const detail = service.createChannel({ name: 'Big Org Channel', accessMode: 'workspace' })
+      const detail = await service.createChannel({ name: 'Big Org Channel', accessMode: 'workspace' })
       const channelId = detail.channel.id
 
       const viewerIds: string[] = []
@@ -41,12 +41,12 @@ describe('core-channels stress, SQL chunking, leak & observability hardening', (
       }
       db.exec('COMMIT')
 
-      service.sendMessage(channelId, { text: 'Hello everyone!' })
+      await service.sendMessage(channelId, { text: 'Hello everyone!' })
       const chRow = db.prepare('SELECT * FROM channels WHERE id = ?').get(channelId) as ChannelRow
-      const summariesRepo = (service as unknown as { summaries: ChannelSummariesRepo }).summaries
+      const asyncOps = (service as unknown as { asyncOps: ChannelAsyncOps }).asyncOps
 
       const t0 = performance.now()
-      const map = summariesRepo.buildChannelSummariesForViewers(chRow, viewerIds)
+      const map = await asyncOps.buildChannelSummariesForViewersAsync(chRow, viewerIds)
       const elapsedMs = performance.now() - t0
 
       assert.equal(map.size, 600)
@@ -100,13 +100,13 @@ describe('core-channels stress, SQL chunking, leak & observability hardening', (
     )
 
     try {
-      const detail = service.createChannel({ name: 'Abort Queue Test' })
+      const detail = await service.createChannel({ name: 'Abort Queue Test' })
       const channelId = detail.channel.id
-      service.addMember(channelId, 'agent', 'agent_slow')
+      await service.addMember(channelId, 'agent', 'agent_slow')
 
       const runner = (service as unknown as {
         runner: {
-          enqueueAgentRun: (opts: {
+          enqueueAgentRunAsync: (opts: {
             channelId: string
             workspaceId: string
             agentId: string
@@ -116,13 +116,13 @@ describe('core-channels stress, SQL chunking, leak & observability hardening', (
             text: string
             hopCount: number
             visitedAgents: Set<string>
-          }) => string | null
+          }) => Promise<string | null>
           abortAgentQueue: (ch: string, ag: string) => void
           getQueueStats: () => { activeRuns: number; queuedRuns: number; runLookupSize: number }
         }
       }).runner
 
-      runner.enqueueAgentRun({
+      await runner.enqueueAgentRunAsync({
         channelId,
         workspaceId: '',
         agentId: 'agent_slow',
@@ -133,7 +133,7 @@ describe('core-channels stress, SQL chunking, leak & observability hardening', (
         hopCount: 0,
         visitedAgents: new Set(),
       })
-      runner.enqueueAgentRun({
+      await runner.enqueueAgentRunAsync({
         channelId,
         workspaceId: '',
         agentId: 'agent_slow',

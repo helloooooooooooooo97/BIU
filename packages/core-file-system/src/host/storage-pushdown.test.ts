@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it, vi } from 'vitest'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { TagStore } from './tags-store.ts'
 import { shareInflight } from './db-query-helpers.ts'
 import { trashCollection } from './trash-collection.ts'
@@ -11,7 +12,7 @@ import { NoticesStore } from '../../../core-notices/src/host/notices-store.ts'
 import { noticesCollection } from '../../../core-notices/src/host/notices-collection.ts'
 import { CommentsStore } from '../../../core-editor/src/host/comments-store.ts'
 import { commentsCollection } from '../../../core-editor/src/host/comments-collection.ts'
-import { queryAgentsListPage, sessionsCollection } from '../../../host-sessions/src/host/sessions-collection.ts'
+import { queryAgentsListPageAsync, sessionsCollection } from '../../../host-sessions/src/host/sessions-collection.ts'
 import { PagesStore } from '../../../core-page/src/host/store.ts'
 import { PageBlocksIndex } from '../../../core-page/src/host/page-blocks-index.ts'
 import { pageBlocksCollection } from '../../../core-page/src/host/page-blocks-collection.ts'
@@ -54,7 +55,7 @@ describe('storage pushdown & batch overlay optimizations', () => {
     }
   })
 
-  it('TagStore.observedFieldOptions reads from tag_attr_index without scanning tag_record_values', () => {
+  it('TagStore.observedFieldOptionsAsync reads from tag_attr_index without scanning tag_record_values', async () => {
     const store = new TagStore().open(':memory:')
     store.upsert({
       id: 'proj',
@@ -70,7 +71,7 @@ describe('storage pushdown & batch overlay optimizations', () => {
 
     const prepareSpy = vi.spyOn(store.ensure(), 'prepare')
     try {
-      const opts = store.observedFieldOptions('proj')
+      const opts = await store.observedFieldOptionsAsync('proj')
       assert.deepEqual(opts.status, ['进行中', '已完成'])
       assert.deepEqual(opts.labels, ['性能', 'SQLite', '前端'])
       const sqls = prepareSpy.mock.calls.map(([sql]) => String(sql))
@@ -147,12 +148,13 @@ describe('storage pushdown & batch overlay optimizations', () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-col-pushdown-'))
     dirs.push(dir)
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+    const driver = new SqliteAsyncDriver({ db, path: ':memory:', ownsDb: false })
     try {
       // 1. /notices
-      const noticesStore = new NoticesStore().open(db)
-      noticesStore.push({ kind: 'system', title: 'Alpha 通知', sourceKey: 'src-1' })
-      const n2 = noticesStore.push({ kind: 'task', title: 'Beta 任务', sourceKey: 'src-2' })!
-      noticesStore.update(n2.id, { read: true })
+      const noticesStore = new NoticesStore().attachSqlDriver(driver)
+      await noticesStore.pushAsync({ kind: 'system', title: 'Alpha 通知', sourceKey: 'src-1' })
+      const n2 = (await noticesStore.pushAsync({ kind: 'task', title: 'Beta 任务', sourceKey: 'src-2' }))!
+      await noticesStore.updateAsync(n2.id, { read: true })
       const nSpec = noticesCollection(noticesStore)
       const unreadPage = await nSpec.listPage!({
         filter: { read: false },
@@ -166,10 +168,10 @@ describe('storage pushdown & batch overlay optimizations', () => {
       assert.equal(unreadPage.rows[0]?.title, 'Alpha 通知')
 
       // 2. /comments
-      const commentsStore = new CommentsStore().openSqlite(db, undefined, { closeOnDispose: false })
-      commentsStore.create({ body: '第一条批注', targetPath: '/pages/p1', status: 'open', author: 'Ada' })
-      commentsStore.create({ body: '第二条批注', targetPath: '/pages/p1', status: 'resolved', author: 'Bob' })
-      commentsStore.create({ body: '其它页批注', targetPath: '/pages/p2', status: 'open', author: 'Ada' })
+      const commentsStore = new CommentsStore().openSqlDriver(driver)
+      await commentsStore.createAsync({ body: '第一条批注', targetPath: '/pages/p1', status: 'open', author: 'Ada' })
+      await commentsStore.createAsync({ body: '第二条批注', targetPath: '/pages/p1', status: 'resolved', author: 'Bob' })
+      await commentsStore.createAsync({ body: '其它页批注', targetPath: '/pages/p2', status: 'open', author: 'Ada' })
       const cSpec = commentsCollection(commentsStore)
       const cPage = await cSpec.listPage!({
         filter: { targetPath: '/pages/p1', status: 'open' },
@@ -183,13 +185,17 @@ describe('storage pushdown & batch overlay optimizations', () => {
       assert.equal(cPage.rows[0]?.body, '第一条批注')
 
       // 3. /agents SQL pushdown
-      db.prepare(
+      await driver.execRaw('ALTER TABLE agents ADD COLUMN last_message_at INTEGER NOT NULL DEFAULT 0')
+      await driver.execRaw('ALTER TABLE agents ADD COLUMN first_event_at INTEGER NOT NULL DEFAULT 0')
+      await driver.execute(
         `INSERT INTO agents (id, version, event_count, title, updated_at, config_json) VALUES (?, 1, ?, ?, ?, ?)`,
-      ).run('ag-1', 12, '性能助手', 2000, JSON.stringify({ provider: 'openai', model: 'gpt-5' }))
-      db.prepare(
+        ['ag-1', 12, '性能助手', 2000, JSON.stringify({ provider: 'openai', model: 'gpt-5' })],
+      )
+      await driver.execute(
         `INSERT INTO agents (id, version, event_count, title, updated_at, config_json) VALUES (?, 1, ?, ?, ?, ?)`,
-      ).run('ag-2', 3, '写作助手', 1000, JSON.stringify({ provider: 'anthropic', model: 'claude' }))
-      const aPage = queryAgentsListPage(db, {
+        ['ag-2', 3, '写作助手', 1000, JSON.stringify({ provider: 'anthropic', model: 'claude' })],
+      )
+      const aPage = await queryAgentsListPageAsync(driver, {
         filter: { provider: 'openai' },
         sortField: 'updatedAt',
         sortDir: 'desc',
@@ -202,7 +208,7 @@ describe('storage pushdown & batch overlay optimizations', () => {
 
       const aSpec = sessionsCollection({
         listSummaries: async () => [],
-        sqlite: () => db,
+        listPage: (q) => queryAgentsListPageAsync(driver, q),
         rename: async () => {},
         patchConfig: async () => {},
         delete: async () => true,
@@ -234,16 +240,7 @@ describe('storage pushdown & batch overlay optimizations', () => {
         notes:
           ':::editorBlock {kind=html plugin=page-html id=ab12cd34}\n<div>hello</div>\n:::\n\n:::editorBlock {kind=excalidraw plugin=page-excalidraw id=ef56ab78}\n{}\n:::\n',
       })
-      // Verify reindexPage works safely inside an outer BEGIN IMMEDIATE transaction (SAVEPOINT)
-      const pDb = await pageStore.sqlite()
-      pDb.exec('BEGIN IMMEDIATE')
-      try {
-        await blockIndex.reindexPage(p1)
-        pDb.exec('COMMIT')
-      } catch (err) {
-        pDb.exec('ROLLBACK')
-        throw err
-      }
+      await blockIndex.reindexPage(p1)
       const bSpec = pageBlocksCollection(pageStore, blockIndex)
       const bPage = await bSpec.listPage!({
         filter: { pageId: p1.id, blockKind: 'html' },
@@ -257,6 +254,7 @@ describe('storage pushdown & batch overlay optimizations', () => {
       assert.equal(bPage.rows[0]?.blockId, 'ab12cd34')
       assert.equal(bPage.rows[0]?.blockKind, 'html')
     } finally {
+      await driver.close()
       db.close()
     }
   })

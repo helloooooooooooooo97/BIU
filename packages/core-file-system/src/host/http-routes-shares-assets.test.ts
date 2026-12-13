@@ -157,8 +157,8 @@ test('A1 & A6 HTTP routes: cross-workspace share isolation on /views/pages::all 
       }),
     })
     assert.equal(revokeB.status, 200)
-    assert.equal(shares.get(shareB.token), null)
-    assert.equal(shares.get(shareA.token)?.token, shareA.token)
+    assert.equal(await shares.getAsync(shareB.token), null)
+    assert.equal((await shares.getAsync(shareA.token))?.token, shareA.token)
 
     // 5. A6: Brute-forcing Alice's share password with rotating X-Forwarded-For IPs hits 429 on attempt 21
     for (let i = 1; i <= 20; i += 1) {

@@ -57,7 +57,7 @@
     "docker:build": "docker build -t biu:latest .",
     "docker:up": "bash scripts/deploy.sh up",
     "docker:s3": "bash scripts/deploy.sh s3",
-    "docker:standalone": "bash scripts/deploy.sh standalone",
+    "docker:lite": "bash scripts/deploy.sh lite",
     "docker:monolith": "bash scripts/deploy.sh monolith",
     "docker:down": "bash scripts/deploy.sh down",
     "docker:logs": "bash scripts/deploy.sh logs",

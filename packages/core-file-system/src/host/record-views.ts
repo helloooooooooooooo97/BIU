@@ -1,20 +1,15 @@
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import {
   createSqlParams,
   executeNativeOrFallback,
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { resolveBuiltinFieldKeys, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 import { listedRecordLayouts, normalizeStoredRecordLayouts, parseRecordSandboxes } from '@biu/type-file-system/record-views'
 import { normalizeCollectionPath } from '../paths.ts'
-
-type DatabaseSync = import('node:sqlite').DatabaseSync
 
 export type RecordViewCatalog = {
   views: unknown[]
@@ -26,114 +21,54 @@ const CATALOG_KEYS = ['views', 'propViews', 'layouts'] as const
 
 export class RecordViewsStore {
   private rootDriver: SqlDriverPort | null = null
-  private db: DatabaseSync | null = null
-  private basePath = ':memory:'
-  private shardDbs = new WorkspaceShardLruCache<DatabaseSync>((db) => {
-    try {
-      db.close()
-    } catch {
-      /* ignore */
-    }
-  })
+  private ownsDriver = false
 
-  setSqlDriver(driver: SqlDriverPort | null) {
+  setSqlDriver(driver: SqlDriverPort | null, opts?: { ownsDriver?: boolean }) {
+    this.closeOwnedDriver(driver)
     this.rootDriver = driver
+    this.ownsDriver = Boolean(driver && opts?.ownsDriver)
   }
 
-  private driverFor(workspaceId?: string): SqlDriverPort | null {
-    if (!this.rootDriver) return null
+  private closeOwnedDriver(except?: SqlDriverPort | null) {
+    if (!this.rootDriver || this.rootDriver === except) return
+    const prev = this.rootDriver
+    const owned = this.ownsDriver
+    this.rootDriver = null
+    this.ownsDriver = false
+    if (owned) {
+      void prev.close().catch(() => undefined)
+    }
+  }
+
+  private ensureRootDriver(): SqlDriverPort {
+    if (!this.rootDriver) {
+      this.rootDriver = new SqliteAsyncDriver({ path: ':memory:' })
+      this.ownsDriver = true
+    }
+    return this.rootDriver
+  }
+
+  private driverFor(workspaceId?: string): SqlDriverPort {
+    const root = this.ensureRootDriver()
     const ws = String(workspaceId !== undefined ? workspaceId : currentRequestWorkspaceId()).trim()
-    return typeof this.rootDriver.forWorkspace === 'function' ? this.rootDriver.forWorkspace(ws) : this.rootDriver
+    return ws && typeof root.forWorkspace === 'function' ? root.forWorkspace(ws) : root
   }
 
   open(path = ':memory:') {
-    this.shardDbs.clear()
-    this.basePath = path
-    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
-    this.db = openAndMigrateBiu(path)
+    this.setSqlDriver(new SqliteAsyncDriver({ path }), { ownsDriver: true })
     return this
   }
 
-  closeWorkspace(workspaceId: string) {
-    const ws = workspaceId.trim()
-    if (ws) this.shardDbs.delete(ws)
+  closeWorkspace(_workspaceId: string) {
+    // Workspace shards are managed by SqlDriverPort (SqliteAsyncDriver / PostgresSqlDriver).
   }
 
-  private ensure() {
-    const wsId = currentRequestWorkspaceId().trim()
-    if (this.basePath !== ':memory:' && wsId && isWorkspaceShardingEnabled()) {
-      return this.shardDbs.getOrCreate(wsId, () => openWorkspaceBiuForBase(this.basePath, wsId))
-    }
-    if (!this.db) this.open()
-    return this.db!
-  }
-
-  read(collectionPath: string, recordId: string): RecordViewCatalog {
-    const collection = normalizeCollectionPath(collectionPath)
-    const id = String(recordId ?? '').trim()
-    if (!collection || !id) return { views: [], propViews: [], layouts: [] }
-    const row = this.ensure()
-      .prepare('SELECT views_json, prop_views_json, layouts_json FROM record_views WHERE collection = ? AND record_id = ?')
-      .get(collection, id) as { views_json: string; prop_views_json: string; layouts_json: string } | undefined
-    if (!row) return { views: [], propViews: [], layouts: [] }
-    return {
-      views: parseRecordSandboxes(row.views_json),
-      propViews: parseRecordSandboxes(row.prop_views_json),
-      layouts: normalizeStoredRecordLayouts(row.layouts_json),
-    }
-  }
-
-  readAllForCollection(collectionPath: string): Map<string, RecordViewCatalog> {
-    const collection = normalizeCollectionPath(collectionPath)
-    const out = new Map<string, RecordViewCatalog>()
-    if (!collection) return out
-    const rows = this.ensure()
-      .prepare('SELECT record_id, views_json, prop_views_json, layouts_json FROM record_views WHERE collection = ?')
-      .all(collection) as Array<{ record_id: string; views_json: string; prop_views_json: string; layouts_json: string }>
-    for (const row of rows) {
-      out.set(row.record_id, {
-        views: parseRecordSandboxes(row.views_json),
-        propViews: parseRecordSandboxes(row.prop_views_json),
-        layouts: normalizeStoredRecordLayouts(row.layouts_json),
-      })
-    }
-    return out
-  }
-
-  write(collectionPath: string, recordId: string, patch: Partial<RecordViewCatalog>) {
-    const collection = normalizeCollectionPath(collectionPath)
-    const id = String(recordId ?? '').trim()
-    if (!collection || !id) return this.read(collection, id)
-    const db = this.ensure()
-    db.exec('BEGIN IMMEDIATE')
-    try {
-      const current = this.read(collection, id)
-      const next: RecordViewCatalog = {
-        views: patch.views !== undefined ? parseRecordSandboxes(patch.views) : current.views,
-        propViews: patch.propViews !== undefined ? parseRecordSandboxes(patch.propViews) : current.propViews,
-        layouts: patch.layouts !== undefined ? normalizeStoredRecordLayouts(patch.layouts) : current.layouts,
-      }
-      db
-        .prepare(
-          `INSERT INTO record_views (collection, record_id, views_json, prop_views_json, layouts_json)
-           VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(collection, record_id) DO UPDATE SET
-             views_json = excluded.views_json,
-             prop_views_json = excluded.prop_views_json,
-             layouts_json = excluded.layouts_json`,
-        )
-        .run(collection, id, JSON.stringify(next.views), JSON.stringify(next.propViews), JSON.stringify(next.layouts))
-      db.exec('COMMIT')
-      return next
-    } catch (error) {
-      db.exec('ROLLBACK')
-      throw error
-    }
+  dispose() {
+    this.closeOwnedDriver()
   }
 
   async readAsync(collectionPath: string, recordId: string): Promise<RecordViewCatalog> {
     const driver = this.driverFor()
-    if (!driver) return this.read(collectionPath, recordId)
     const collection = normalizeCollectionPath(collectionPath)
     const id = String(recordId ?? '').trim()
     if (!collection || !id) return { views: [], propViews: [], layouts: [] }
@@ -158,7 +93,6 @@ export class RecordViewsStore {
 
   async readAllForCollectionAsync(collectionPath: string): Promise<Map<string, RecordViewCatalog>> {
     const driver = this.driverFor()
-    if (!driver) return this.readAllForCollection(collectionPath)
     const collection = normalizeCollectionPath(collectionPath)
     const out = new Map<string, RecordViewCatalog>()
     if (!collection) return out
@@ -186,7 +120,6 @@ export class RecordViewsStore {
 
   async writeAsync(collectionPath: string, recordId: string, patch: Partial<RecordViewCatalog>): Promise<RecordViewCatalog> {
     const driver = this.driverFor()
-    if (!driver) return this.write(collectionPath, recordId, patch)
     const collection = normalizeCollectionPath(collectionPath)
     const id = String(recordId ?? '').trim()
     if (!collection || !id) return { views: [], propViews: [], layouts: [] }

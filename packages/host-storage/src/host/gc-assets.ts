@@ -9,7 +9,7 @@ import { isHashedAssetName } from './asset-cas.ts'
 import { parseFrontmatterBody } from './content-refs.ts'
 import { hasEditorContent } from './editor-content.ts'
 import { tableColumnNames, tableNames } from './biu-schema.ts'
-import type { BlobStorePort } from '@biu/host-runtime/ports'
+import type { BlobStorePort, SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { openSqlite } from './sqlite-open.ts'
 import { isPostgresHandle, unwrapSqliteHandle } from './sqlite-pool.ts'
 import { quotePgIdentifier } from './pg-schema.ts'
@@ -20,6 +20,8 @@ export { parseFrontmatterBody }
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
 const ensuredCandidatesDbs = new WeakSet<DatabaseSync>()
+const ensuredCandidatesDrivers = new WeakSet<SqlDriverPort>()
+const ensuringCandidatesDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
 const BLOCK_ASSET_KEY_RE = /"(?:file|dataFile|src|href|bgm|poster|cover|url|audio|video|image|script|tracks)"/
 const HASHED_ASSET_PATTERN = /\b[0-9a-f]{64}\.[a-z0-9]{1,12}\b/gi
 let gcSavepointSeq = 0
@@ -551,8 +553,355 @@ export function listGcCandidates(db: DatabaseSync) {
   }>
 }
 
+async function ensureCandidatesAsync(sql: SqlDriverPort): Promise<void> {
+  if (ensuredCandidatesDrivers.has(sql)) return
+  const inflight = ensuringCandidatesDrivers.get(sql)
+  if (inflight) return inflight
+  const intType = sql.dialect === 'postgres' ? 'BIGINT' : 'INTEGER'
+  const task = sql
+    .execRaw(`
+      CREATE TABLE IF NOT EXISTS gc_candidates (
+        name TEXT PRIMARY KEY,
+        first_seen ${intType} NOT NULL,
+        last_seen ${intType} NOT NULL
+      )
+    `)
+    .then(() => {
+      ensuredCandidatesDrivers.add(sql)
+    })
+    .finally(() => {
+      ensuringCandidatesDrivers.delete(sql)
+    })
+  ensuringCandidatesDrivers.set(sql, task)
+  return task
+}
+
+export async function listGcCandidatesAsync(sql: SqlDriverPort): Promise<
+  Array<{
+    name: string
+    first_seen: number
+    last_seen: number
+  }>
+> {
+  await ensureCandidatesAsync(sql)
+  const rows = await sql.query<{ name: string; first_seen: number | string; last_seen: number | string }>(
+    'SELECT name, first_seen, last_seen FROM gc_candidates ORDER BY first_seen',
+  )
+  return rows.map((row) => ({
+    name: String(row.name),
+    first_seen: Number(row.first_seen),
+    last_seen: Number(row.last_seen),
+  }))
+}
+
+async function discoverPostgresWorkspaceSchemasAsync(sql: SqlDriverPort): Promise<string[]> {
+  const rows = await sql.query<{ nspname?: string }>(
+    `SELECT nspname FROM pg_catalog.pg_namespace
+     WHERE nspname = 'public' OR (nspname LIKE 'ws\\_%' ESCAPE '\\' AND nspname NOT LIKE '%\\_events' ESCAPE '\\')
+     ORDER BY nspname ASC`,
+  )
+  const schemas = new Set<string>()
+  for (const row of rows) {
+    const name = typeof row?.nspname === 'string' ? row.nspname.trim() : ''
+    if (name) schemas.add(name)
+  }
+  return [...schemas].sort()
+}
+
+async function schemaTableNamesAsync(sql: SqlDriverPort, pgSchema?: string): Promise<Set<string>> {
+  if (pgSchema) {
+    const rows = await sql.query<{ name?: string }>(
+      `SELECT tablename AS name FROM pg_catalog.pg_tables WHERE schemaname = ?`,
+      [pgSchema],
+    )
+    const out = new Set<string>()
+    for (const row of rows) {
+      if (typeof row?.name === 'string' && row.name) out.add(row.name)
+    }
+    return out
+  }
+  const rows = await sql.query<{ name?: string }>(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+  const out = new Set<string>()
+  for (const row of rows) {
+    if (typeof row?.name === 'string' && row.name) out.add(row.name)
+  }
+  return out
+}
+
+async function schemaTableColumnNamesAsync(sql: SqlDriverPort, table: string, pgSchema?: string): Promise<string[]> {
+  if (pgSchema) {
+    const rows = await sql.query<{ name?: string }>(
+      `SELECT a.attname AS name
+       FROM pg_catalog.pg_class c
+       INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+       INNER JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+       WHERE n.nspname = ? AND c.relname = ?
+       ORDER BY a.attnum ASC`,
+      [pgSchema, table],
+    )
+    return rows.map((r) => String(r.name ?? '')).filter(Boolean)
+  }
+  const rows = await sql.query<{ name?: string }>(`PRAGMA table_info(${table})`)
+  return rows.map((r) => String(r.name ?? '')).filter(Boolean)
+}
+
+async function scanBodiesAsync(sql: SqlDriverPort, live: Set<string>, pgSchema?: string): Promise<void> {
+  const tables = await schemaTableNamesAsync(sql, pgSchema)
+  const tbl = (name: string) => (pgSchema ? `${quotePgIdentifier(pgSchema)}.${quotePgIdentifier(name)}` : name)
+
+  if (tables.has('content_refs')) {
+    const rows = await sql.query<{ name: string }>(`SELECT name FROM ${tbl('content_refs')}`)
+    for (const row of rows) live.add(row.name)
+  }
+  if (tables.has('editor_content')) {
+    const cols = await schemaTableColumnNamesAsync(sql, 'editor_content', pgSchema)
+    if (cols.includes('doc_json')) {
+      const rows = await sql.query<{ body?: string; doc_json?: string }>(
+        `SELECT body, doc_json FROM ${tbl('editor_content')} WHERE length(body) > 0 OR length(doc_json) > 0`,
+      )
+      for (const row of rows) {
+        if (row.body && mayContainAssetUrl(row.body)) addPrecise(live, row.body)
+        if (row.doc_json) scanDocJsonAssets(row.doc_json, live)
+      }
+    } else if (cols.includes('body')) {
+      const rows = await sql.query<{ body?: string }>(
+        `SELECT body FROM ${tbl('editor_content')} WHERE length(body) > 0`,
+      )
+      for (const row of rows) {
+        if (row.body && mayContainAssetUrl(row.body)) addPrecise(live, row.body)
+      }
+    }
+  }
+  if (tables.has('pages')) {
+    const pageCols = await schemaTableColumnNamesAsync(sql, 'pages', pgSchema)
+    if (pageCols.includes('notes')) {
+      const rows = await sql.query<{ notes?: string }>(`SELECT notes FROM ${tbl('pages')} WHERE length(notes) > 0`)
+      for (const row of rows) {
+        if (row.notes && mayContainAssetUrl(row.notes)) addPrecise(live, row.notes)
+      }
+    }
+  }
+  if (tables.has('editor_blocks')) {
+    const rows = await sql.query<{ kind?: string; plugin?: string; attrs_json?: string; content_json?: string }>(
+      `SELECT kind, plugin, attrs_json, content_json FROM ${tbl('editor_blocks')}
+       WHERE attrs_json NOT IN ('', '{}') OR content_json NOT IN ('', '[]')`,
+    )
+    for (const row of rows) {
+      if (
+        row.attrs_json &&
+        row.attrs_json !== '{}' &&
+        (Boolean(row.kind) || Boolean(row.plugin) || mayContainAssetUrl(row.attrs_json) || BLOCK_ASSET_KEY_RE.test(row.attrs_json))
+      ) {
+        try {
+          const attrs = JSON.parse(row.attrs_json) as Record<string, unknown>
+          for (const name of collectBlockDataAssetNames(row.kind ?? '', row.plugin ?? '', attrs.data ?? attrs)) {
+            live.add(name)
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      if (row.content_json && mayContainAssetUrl(row.content_json)) {
+        for (const name of collectAssetNames(row.content_json)) live.add(name)
+      }
+    }
+  }
+  if (tables.has('page_revisions')) {
+    const revCols = await schemaTableColumnNamesAsync(sql, 'page_revisions', pgSchema)
+    const hasDocJson = revCols.includes('doc_json')
+    const hasBodyEnc = revCols.includes('body_encoding')
+    const hasDocEnc = revCols.includes('doc_encoding')
+    const hasRecordId = revCols.includes('record_id')
+    const hasVersion = revCols.includes('version')
+    const hasId = revCols.includes('id')
+    const selectParts = [
+      hasRecordId ? 'record_id' : `'' AS record_id`,
+      'body',
+      hasBodyEnc ? 'body_encoding' : `'full' AS body_encoding`,
+      hasDocJson ? 'doc_json' : `'' AS doc_json`,
+      hasDocEnc ? 'doc_encoding' : `'full' AS doc_encoding`,
+    ]
+    const orderBy = hasRecordId && hasVersion ? `ORDER BY record_id ASC, version ASC${hasId ? ', id ASC' : ''}` : ''
+    const rows = await sql.query<{
+      record_id?: string
+      body?: string
+      body_encoding?: string
+      doc_json?: string
+      doc_encoding?: string
+    }>(`SELECT ${selectParts.join(', ')} FROM ${tbl('page_revisions')} ${orderBy}`)
+    let curRecordId = ''
+    let curBody = ''
+    let curDoc = ''
+    for (const row of rows) {
+      const recId = String(row.record_id ?? '')
+      if (recId !== curRecordId) {
+        curRecordId = recId
+        curBody = ''
+        curDoc = ''
+      }
+      const rawBody = row.body ?? ''
+      const bodyEnc = row.body_encoding || 'full'
+      if (bodyEnc === 'diff') {
+        addHashedAssetPatterns(live, rawBody)
+        curBody = applyCompactDiff(curBody, rawBody)
+        if (curBody && mayContainAssetUrl(curBody)) addPrecise(live, curBody)
+      } else if (bodyEnc !== 'same') {
+        curBody = rawBody
+        if (curBody && mayContainAssetUrl(curBody)) addPrecise(live, curBody)
+      }
+      if (hasDocJson) {
+        const rawDoc = row.doc_json ?? ''
+        const docEnc = row.doc_encoding || 'full'
+        if (docEnc === 'diff') {
+          addHashedAssetPatterns(live, rawDoc)
+          curDoc = applyCompactDiff(curDoc, rawDoc)
+          scanDocJsonAssets(curDoc, live)
+        } else if (docEnc !== 'same') {
+          curDoc = rawDoc
+          scanDocJsonAssets(curDoc, live)
+        }
+      }
+    }
+  }
+  if (tables.has('channel_messages')) {
+    const chCols = await schemaTableColumnNamesAsync(sql, 'channel_messages', pgSchema)
+    const hasText = chCols.includes('text')
+    const hasAttachments = chCols.includes('attachments_json')
+    const hasDeletedAt = chCols.includes('deleted_at')
+    if (hasText || hasAttachments) {
+      const selectCols = [
+        hasText ? 'text' : `'' AS text`,
+        hasAttachments ? 'attachments_json' : `'[]' AS attachments_json`,
+      ].join(', ')
+      const conds: string[] = []
+      if (hasText) conds.push('length(text) > 0')
+      if (hasAttachments) conds.push(`attachments_json NOT IN ('', '[]')`)
+      const filterSql = hasDeletedAt ? `deleted_at = 0 AND (${conds.join(' OR ')})` : conds.join(' OR ')
+      const rows = await sql.query<{ text?: string; attachments_json?: string }>(
+        `SELECT ${selectCols} FROM ${tbl('channel_messages')} WHERE ${filterSql}`,
+      )
+      for (const row of rows) {
+        if (row.text && mayContainAssetUrl(row.text)) addPrecise(live, row.text)
+        if (row.attachments_json && row.attachments_json !== '[]') {
+          for (const name of collectAssetNames(row.attachments_json)) live.add(name)
+          addHashedAssetPatterns(live, row.attachments_json)
+        }
+      }
+    }
+  }
+  if (tables.has('record_banners')) {
+    const rows = await sql.query<{ html?: string }>(`SELECT html FROM ${tbl('record_banners')} WHERE length(html) > 0`)
+    for (const row of rows) {
+      if (row.html && mayContainAssetUrl(row.html)) {
+        for (const name of collectAssetNames(row.html)) live.add(name)
+      }
+    }
+  }
+  if (tables.has('banner_gallery')) {
+    const rows = await sql.query<{ html?: string }>(`SELECT html FROM ${tbl('banner_gallery')} WHERE length(html) > 0`)
+    for (const row of rows) {
+      if (row.html && mayContainAssetUrl(row.html)) {
+        for (const name of collectAssetNames(row.html)) live.add(name)
+      }
+    }
+  }
+  if (tables.has('block_refs')) {
+    const rows = await sql.query<{ name: string }>(`SELECT name FROM ${tbl('block_refs')}`)
+    for (const row of rows) live.add(row.name)
+  }
+  if (tables.has('attachments')) {
+    const rows = await sql.query<{ name: string }>(`SELECT name FROM ${tbl('attachments')} WHERE kind = 'core'`)
+    for (const row of rows) live.add(row.name)
+  }
+  if (tables.has('record_views')) {
+    const rows = await sql.query<{ views_json?: string; prop_views_json?: string }>(
+      `SELECT views_json, prop_views_json FROM ${tbl('record_views')}
+       WHERE views_json NOT IN ('', '[]') OR prop_views_json NOT IN ('', '[]')`,
+    )
+    for (const row of rows) {
+      for (const name of collectAssetNames({ views: row.views_json, propViews: row.prop_views_json })) live.add(name)
+    }
+  }
+  if (tables.has('saved_views')) {
+    const rows = await sql.query<{ payload_json?: string }>(
+      `SELECT payload_json FROM ${tbl('saved_views')}
+       WHERE payload_json LIKE '%detailViews%' OR payload_json LIKE '%detailPropViews%'`,
+    )
+    for (const row of rows) {
+      if (!row.payload_json) continue
+      try {
+        const parsed = JSON.parse(row.payload_json) as { detailViews?: unknown; detailPropViews?: unknown }
+        for (const name of collectAssetNames({ views: parsed.detailViews, propViews: parsed.detailPropViews })) {
+          live.add(name)
+        }
+      } catch {
+        /* ignore malformed saved_views payload */
+      }
+    }
+  }
+}
+
+export async function liveAssetNamesAsync(
+  sql: SqlDriverPort,
+  opts?: { dataDir?: string; workspace?: string },
+): Promise<Set<string>> {
+  const live = new Set<string>()
+  if (sql.dialect === 'postgres') {
+    for (const schema of await discoverPostgresWorkspaceSchemasAsync(sql)) {
+      await scanBodiesAsync(sql, live, schema)
+    }
+  } else {
+    await scanBodiesAsync(sql, live)
+  }
+  scanSkillFiles(opts?.dataDir, live)
+  scanPluginReadmes(opts?.workspace, live)
+  return live
+}
+
+async function loadExistingCandidatesAsync(sql: SqlDriverPort): Promise<Map<string, number>> {
+  await ensureCandidatesAsync(sql)
+  const rows = await sql.query<{ name: string; first_seen: number | string }>(
+    'SELECT name, first_seen FROM gc_candidates',
+  )
+  const map = new Map<string, number>()
+  for (const row of rows) map.set(String(row.name), Number(row.first_seen))
+  return map
+}
+
+async function deleteGcCandidatesBatchAsync(tx: SqlTx, names: readonly string[]): Promise<void> {
+  if (!names.length) return
+  for (let i = 0; i < names.length; i += GC_BATCH_CHUNK) {
+    const slice = names.slice(i, i + GC_BATCH_CHUNK)
+    const ph = slice.map(() => '?').join(', ')
+    await tx.execute(`DELETE FROM gc_candidates WHERE name IN (${ph})`, slice)
+  }
+}
+
+async function upsertGcCandidatesBatchAsync(
+  tx: SqlTx,
+  items: ReadonlyArray<{ name: string; firstSeen: number }>,
+  now: number,
+): Promise<void> {
+  if (!items.length) return
+  for (let i = 0; i < items.length; i += GC_BATCH_CHUNK) {
+    const slice = items.slice(i, i + GC_BATCH_CHUNK)
+    const values = slice.map(() => '(?, ?, ?)').join(', ')
+    const params: Array<string | number> = []
+    for (const item of slice) {
+      params.push(item.name, item.firstSeen, now)
+    }
+    await tx.execute(
+      `INSERT INTO gc_candidates(name, first_seen, last_seen) VALUES ${values}
+       ON CONFLICT(name) DO UPDATE SET last_seen = excluded.last_seen`,
+      params,
+    )
+  }
+}
+
 export interface GcAssetsOptions {
-  db: DatabaseSync
+  db?: DatabaseSync
+  /** Native async SqlDriverPort (preferred in both desktop SQLite and cloud PostgreSQL 16). */
+  sql?: SqlDriverPort
   /** Additional SQLite handles (e.g. other workspace shards) to scan for live asset references. */
   extraDbs?: DatabaseSync[]
   /** Optional transaction coordinator to serialize gc_candidates updates with async writers. */
@@ -634,8 +983,8 @@ async function listBlobAssetFiles(
   for (const rawKey of keys) {
     const key = String(rawKey ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
     if (!key || key.endsWith('/')) continue
-    // Skip non-asset S3 namespaces (e.g., plugin staging roots/<sha256>/...)
-    if (key.startsWith('roots/')) continue
+    // Skip non-asset S3 namespaces (plugin staging roots/, cloud skills/, and cloud plugin releases/)
+    if (key.startsWith('roots/') || key.startsWith('skills/') || key.startsWith('plugins/')) continue
     let name: string
     if (key.startsWith('name/')) {
       name = key.slice('name/'.length)
@@ -708,6 +1057,7 @@ function buildGcPlanFromFiles(
 }
 
 function planGc(opts: GcAssetsOptions): GcPlan {
+  if (!opts.db) throw new Error('previewGcCasAssets requires a sync DatabaseSync handle; use previewGcCasAssetsAsync with sql')
   const graceMs = opts.graceMs ?? ASSET_GC_GRACE_MS
   const candidateMs = opts.candidateMs ?? ASSET_GC_CANDIDATE_MS
   const fuseRatio = opts.fuseRatio ?? ASSET_GC_FUSE_RATIO
@@ -725,6 +1075,23 @@ async function planGcAsync(opts: GcAssetsOptions): Promise<GcPlan> {
   const fuseRatio = opts.fuseRatio ?? ASSET_GC_FUSE_RATIO
   const fuseMin = opts.fuseMin ?? ASSET_GC_FUSE_MIN
   const now = opts.now ?? Date.now()
+  if (opts.sql) {
+    const liveOpts = { dataDir: opts.dataDir, workspace: opts.workspace }
+    const liveBefore = await liveAssetNamesAsync(opts.sql, liveOpts)
+    const existingCandidates = await loadExistingCandidatesAsync(opts.sql)
+    const files = opts.blob
+      ? await listBlobAssetFiles(opts.blob, {
+          rootDir: resolveGcBlobRootDir(opts),
+          graceMs,
+          now,
+          live: liveBefore,
+          existingCandidates,
+        })
+      : listLocalAssetFiles(opts.assetsDir, graceMs)
+    const live = opts.blob ? await liveAssetNamesAsync(opts.sql, liveOpts) : liveBefore
+    return buildGcPlanFromFiles(files, live, existingCandidates, { now, candidateMs, fuseRatio, fuseMin })
+  }
+  if (!opts.db) throw new Error('gcCasAssetsAsync requires either sql (SqlDriverPort) or db (DatabaseSync)')
   const liveOpts = { dataDir: opts.dataDir, workspace: opts.workspace, extraDbs: opts.extraDbs }
   const liveBefore = liveAssetNames(opts.db, liveOpts)
   const existingCandidates = loadExistingCandidates(opts.db)
@@ -851,12 +1218,66 @@ function upsertGcCandidatesBatch(
 
 export async function gcCasAssetsAsync(opts: GcAssetsOptions) {
   const now = opts.now ?? Date.now()
-  const liveOpts = { dataDir: opts.dataDir, workspace: opts.workspace, extraDbs: opts.extraDbs }
   const plan = await planGcAsync(opts)
+  if (opts.sql) {
+    const sql = opts.sql
+    if (plan.toDrop.length > 0 || plan.toUpsert.length > 0) {
+      await ensureCandidatesAsync(sql)
+      await sql.transaction(async (tx) => {
+        await deleteGcCandidatesBatchAsync(tx, plan.toDrop)
+        await upsertGcCandidatesBatchAsync(tx, plan.toUpsert, now)
+      })
+    }
+    if (plan.fused) {
+      console.warn(
+        `[asset-gc] fuse: skip deleting ${plan.doomed.length}/${plan.files.length} files (${plan.doomed.map((file) => file.name).join(', ')})`,
+      )
+      return { deleted: [] as string[], fused: true, pending: plan.pending.map((file) => file.name) }
+    }
+    const deleted: string[] = []
+    const resurrected: string[] = []
+    const resolvedBlobRootDir = resolveGcBlobRootDir(opts)
+    const blobOpts = resolvedBlobRootDir ? { rootDir: resolvedBlobRootDir } : undefined
+    if (plan.doomed.length > 0) {
+      const liveOpts = { dataDir: opts.dataDir, workspace: opts.workspace }
+      for (const file of plan.doomed) {
+        const latestLive = await liveAssetNamesAsync(sql, liveOpts)
+        if (latestLive.has(file.name)) {
+          resurrected.push(file.name)
+          continue
+        }
+        try {
+          if (opts.blob && file.blobKey !== undefined) {
+            const removed = await opts.blob.delete(file.blobKey, blobOpts)
+            if (removed) {
+              deleted.push(file.name)
+              console.info(`[asset-gc] deleted ${file.name} blobKey=${file.blobKey}`)
+            }
+          } else {
+            await unlink(file.path)
+            deleted.push(file.name)
+            console.info(`[asset-gc] deleted ${file.name} path=${file.path}`)
+          }
+        } catch {
+          /* gone */
+        }
+      }
+    }
+    const toClear = [...deleted, ...resurrected]
+    if (toClear.length > 0) {
+      await sql.transaction(async (tx) => {
+        await deleteGcCandidatesBatchAsync(tx, toClear)
+      })
+    }
+    return { deleted, fused: false, pending: plan.pending.map((file) => file.name) }
+  }
+
+  if (!opts.db) throw new Error('gcCasAssetsAsync requires either sql (SqlDriverPort) or db (DatabaseSync)')
+  const liveOpts = { dataDir: opts.dataDir, workspace: opts.workspace, extraDbs: opts.extraDbs }
   if (plan.toDrop.length > 0 || plan.toUpsert.length > 0) {
     await runGcDbTx(opts.db, opts.runInDbTx, () => {
-      deleteGcCandidatesBatch(opts.db, plan.toDrop)
-      upsertGcCandidatesBatch(opts.db, plan.toUpsert, now)
+      deleteGcCandidatesBatch(opts.db!, plan.toDrop)
+      upsertGcCandidatesBatch(opts.db!, plan.toUpsert, now)
     })
   }
   if (plan.fused) {
@@ -907,7 +1328,7 @@ export async function gcCasAssetsAsync(opts: GcAssetsOptions) {
   const toClear = [...deleted, ...resurrected]
   if (toClear.length > 0) {
     await runGcDbTx(opts.db, opts.runInDbTx, () => {
-      deleteGcCandidatesBatch(opts.db, toClear)
+      deleteGcCandidatesBatch(opts.db!, toClear)
     })
   }
   return { deleted, fused: false, pending: plan.pending.map((file) => file.name) }

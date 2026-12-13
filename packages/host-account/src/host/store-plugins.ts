@@ -73,6 +73,11 @@ export class PluginStore {
     return this.core.sql
   }
 
+  private get activations() {
+    this.core.activations.setSqlDriver(this.sql)
+    return this.core.activations
+  }
+
   getPluginTakedownCacheStats(): CacheStatsSnapshot {
     return {
       size: this.takedownCache?.size ?? 0,
@@ -1073,20 +1078,85 @@ export class PluginStore {
       return false
     }
     if (await this.isPluginTakenDownAsync(cleanId)) return false
-    const rule = await this.sql.queryOne<{ enabled: number }>(
-      `SELECT enabled FROM resource_activations
-       WHERE workspace_id = ? AND resource_kind = 'plugin' AND resource_id = ?
-         AND scope_kind = 'account' AND account_id = ? AND agent_id = ''
-       LIMIT 1`,
-      [workspaceId, cleanId, accountId],
-    )
-    if (rule) return Number(rule.enabled) !== 0
+    const bundle = await this.activations.bundleForAsync({
+      workspaceId,
+      resourceKind: 'plugin',
+      resourceId: cleanId,
+      accountId,
+    })
+    if (bundle.personalRule) return bundle.personalRule.enabled
     const install = (await this.ensureTenantUserInstallsAsync(accountId, workspaceId))?.get(cleanId)
     return Boolean(install?.enabled)
   }
 
   hasPluginLoadAsync(accountId: string, workspaceId: string, pluginId: string): Promise<boolean> {
     return this.canAccessPluginAsync(accountId, workspaceId, pluginId)
+  }
+
+  async listUserPluginInstallsAsync(accountId: string, workspaceId: string): Promise<UserPluginInstallInfo[]> {
+    if (!accountId || !workspaceId) return []
+    const map = await this.ensureTenantUserInstallsAsync(accountId, workspaceId)
+    if (!map) return []
+    const out: UserPluginInstallInfo[] = []
+    for (const entry of map.values()) {
+      if (!(await this.isPluginTakenDownAsync(entry.pluginId))) {
+        out.push(this.cloneInstall(entry))
+      }
+    }
+    return out
+  }
+
+  async hasUserPluginInstallAsync(accountId: string, workspaceId: string, pluginId: string): Promise<boolean> {
+    const cleanId = pluginId.trim()
+    if (!accountId || !workspaceId || !cleanId) return false
+    if (await this.isPluginTakenDownAsync(cleanId)) return false
+    const map = await this.ensureTenantUserInstallsAsync(accountId, workspaceId)
+    return Boolean(map?.has(cleanId))
+  }
+
+  async pinnedPluginVersionAsync(accountId: string, workspaceId: string, pluginId: string): Promise<string | null> {
+    const cleanId = pluginId.trim()
+    if (!accountId || !workspaceId || !cleanId) return null
+    if (await this.isPluginTakenDownAsync(cleanId)) return null
+    const install = (await this.ensureTenantUserInstallsAsync(accountId, workspaceId))?.get(cleanId)
+    if (!install || !install.versionHash) return null
+    return install.versionHash
+  }
+
+  async pluginLoadsForAsync(accountId: string, workspaceId: string): Promise<string[]> {
+    if (!accountId || !workspaceId) return []
+    const out = new Set<string>()
+    for (const install of await this.listUserPluginInstallsAsync(accountId, workspaceId)) {
+      if (install.enabled) out.add(install.pluginId)
+      else out.delete(install.pluginId)
+    }
+    const bundles = await this.activations.bundlesForKindAsync({
+      workspaceId,
+      resourceKind: 'plugin',
+      accountId,
+    })
+    for (const [pluginId, bundle] of bundles.entries()) {
+      if (await this.isPluginTakenDownAsync(pluginId)) {
+        out.delete(pluginId)
+        continue
+      }
+      if (bundle.personalRule) {
+        if (bundle.personalRule.enabled) out.add(pluginId)
+        else out.delete(pluginId)
+      }
+    }
+    return [...out].sort()
+  }
+
+  async forgetPluginLoadsAsync(pluginId: string, workspaceId?: string): Promise<void> {
+    const cleanId = pluginId.trim()
+    if (!cleanId) return
+    const cleanWs = String(workspaceId ?? '').trim()
+    if (cleanWs) {
+      await this.activations.deleteResourceForWorkspaceAsync(cleanWs, 'plugin', cleanId)
+    } else {
+      await this.activations.deleteResourceAsync('plugin', cleanId)
+    }
   }
 
   async setUserPluginInstallEnabledAsync(
@@ -1125,15 +1195,69 @@ export class PluginStore {
       throw new CollabError('该插件已被超级管理员合规下架', 403)
     }
     await this.setUserPluginInstallEnabledAsync(accountId, workspaceId, cleanId, loaded, now)
-    await this.sql.execute(
-      `INSERT INTO resource_activations
-        (workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id, enabled, target_mode, agent_ids_json, updated_by, updated_at)
-       VALUES (?, 'plugin', ?, 'account', ?, '', ?, 'all', '[]', ?, ?)
-       ON CONFLICT(workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id)
-       DO UPDATE SET enabled = excluded.enabled, target_mode = excluded.target_mode,
-                     agent_ids_json = excluded.agent_ids_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-      [workspaceId, cleanId, accountId, loaded ? 1 : 0, accountId, now],
-    )
+    await this.activations.setRuleAsync({
+      workspaceId,
+      resourceKind: 'plugin',
+      resourceId: cleanId,
+      scopeKind: 'account',
+      accountId,
+      enabled: loaded,
+      updatedBy: accountId,
+      now,
+    })
+  }
+
+  async setPluginTakedownAsync(
+    pluginId: string,
+    active: boolean,
+    opts?: { reason?: string; byAccountId?: string; now?: number },
+  ): Promise<void> {
+    const cleanId = pluginId.trim()
+    if (!/^[a-z][a-z0-9-]{1,40}$/.test(cleanId)) throw new CollabError('插件 ID 不合法', 400)
+    const now = opts?.now ?? Date.now()
+    const by = String(opts?.byAccountId ?? '').trim()
+    const reason = String(opts?.reason ?? '').trim()
+    await this.sql.transaction(async (tx) => {
+      if (active) {
+        await tx.execute(
+          `INSERT INTO plugin_takedowns (plugin_id, reason, by_account_id, created_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(plugin_id) DO UPDATE SET
+             reason = excluded.reason,
+             by_account_id = excluded.by_account_id,
+             created_at = excluded.created_at`,
+          [cleanId, reason, by, now],
+        )
+        try {
+          await tx.execute('UPDATE plugin_user_installs SET enabled = 0, updated_at = ? WHERE plugin_id = ?', [
+            now,
+            cleanId,
+          ])
+        } catch {
+          /* table may not exist in older isolated test db */
+        }
+        await tx.execute(`DELETE FROM resource_activations WHERE resource_kind = 'plugin' AND resource_id = ?`, [
+          cleanId,
+        ])
+      } else {
+        await tx.execute('DELETE FROM plugin_takedowns WHERE plugin_id = ?', [cleanId])
+      }
+    })
+    if (active) {
+      this.invalidateUserInstallsCache()
+    }
+    if (this.takedownCache !== null) {
+      if (active) {
+        this.takedownCache.set(cleanId, {
+          pluginId: cleanId,
+          reason,
+          byAccountId: by,
+          createdAt: now,
+        })
+      } else {
+        this.takedownCache.delete(cleanId)
+      }
+    }
   }
 
   async ensurePluginOwnerAssignmentsAsync(pluginId: string, now = Date.now()): Promise<number> {

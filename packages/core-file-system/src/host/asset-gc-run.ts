@@ -4,16 +4,17 @@ import { adoptCasAssets } from '@biu/host-storage/cas'
 import {
   gcCasAssets,
   listGcCandidates,
+  listGcCandidatesAsync,
   previewGcCasAssets,
   previewGcCasAssetsAsync,
   workspaceFromSqlite,
 } from '@biu/host-storage/gc'
-import type { BlobStorePort } from '@biu/host-runtime/ports'
-import { runInSqliteTx } from './sqlite-tx.ts'
+import type { BlobStorePort, SqlDriverPort } from '@biu/host-runtime/ports'
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
 export type GcCasAssetsOpts = Parameters<typeof gcCasAssets>[0] & {
   blob?: BlobStorePort
+  sql?: SqlDriverPort
 }
 
 export type GcCasAssetsResult = Awaited<ReturnType<typeof gcCasAssets>>
@@ -43,21 +44,34 @@ export type AssetGcNoticeSink = {
 }
 
 export type AssetGcHooks = {
-  db: DatabaseSync
+  /** Legacy sync SQLite handle (optional when `sql` is supplied). */
+  db?: DatabaseSync
+  /** Native async SqlDriverPort (desktop SqliteAsyncDriver or cloud PostgresSqlDriver). */
+  sql?: SqlDriverPort
+  /** Optional workspace id used to scope `sql.forWorkspace(workspaceId)`. */
+  workspaceId?: string
   extraDbs?: DatabaseSync[]
   assetsDir: string
-  sqlitePath: string
+  sqlitePath?: string
   notices?: AssetGcNoticeSink
   blob?: BlobStorePort
 }
 
+function resolveWorkspaceSql(hooks: AssetGcHooks): SqlDriverPort | undefined {
+  if (!hooks.sql) return undefined
+  const ws = String(hooks.workspaceId ?? '').trim()
+  return ws ? hooks.sql.forWorkspace(ws) : hooks.sql
+}
+
 function assetGcContext(hooks: AssetGcHooks): GcCasAssetsOpts {
+  const sql = resolveWorkspaceSql(hooks)
+  const isPostgres = sql?.dialect === 'postgres'
   return {
-    db: hooks.db,
+    ...(hooks.db ? { db: hooks.db } : {}),
+    ...(sql ? { sql } : {}),
     ...(hooks.extraDbs?.length ? { extraDbs: hooks.extraDbs } : {}),
-    runInDbTx: runInSqliteTx,
     assetsDir: hooks.assetsDir,
-    ...workspaceFromSqlite(hooks.sqlitePath),
+    ...(!isPostgres && hooks.sqlitePath ? workspaceFromSqlite(hooks.sqlitePath) : {}),
     ...(hooks.blob ? { blob: hooks.blob } : {}),
   }
 }
@@ -67,6 +81,15 @@ const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'])
 function assetMime(db: DatabaseSync, name: string) {
   try {
     const row = db.prepare('SELECT mime FROM attachments WHERE name = ?').get(name) as { mime?: string } | undefined
+    return String(row?.mime ?? '')
+  } catch {
+    return ''
+  }
+}
+
+async function assetMimeAsync(sql: SqlDriverPort, name: string): Promise<string> {
+  try {
+    const row = await sql.queryOne<{ mime?: string }>('SELECT mime FROM attachments WHERE name = ?', [name])
     return String(row?.mime ?? '')
   } catch {
     return ''
@@ -83,6 +106,19 @@ export function assetNoticeFiles(db: DatabaseSync, names: string[]): NoticeFileC
       image: mime.startsWith('image/') || IMAGE_EXT.has(extname(name).toLowerCase()),
     }
   })
+}
+
+export async function assetNoticeFilesAsync(sql: SqlDriverPort, names: string[]): Promise<NoticeFileCard[]> {
+  return Promise.all(
+    names.map(async (name) => {
+      const mime = await assetMimeAsync(sql, name)
+      return {
+        name,
+        href: `/api/db/file/${encodeURIComponent(name)}`,
+        image: mime.startsWith('image/') || IMAGE_EXT.has(extname(name).toLowerCase()),
+      }
+    }),
+  )
 }
 
 const LEGACY_ASSET_GC_NOTICE_KEYS = [
@@ -104,7 +140,20 @@ export function purgeLegacyAssetGcNotices(db: DatabaseSync): number {
   }
 }
 
+export async function purgeLegacyAssetGcNoticesAsync(sql: SqlDriverPort): Promise<number> {
+  try {
+    const res = await sql.execute(
+      `DELETE FROM notices WHERE source_key IN (${LEGACY_ASSET_GC_NOTICE_KEYS.map(() => '?').join(', ')})`,
+      [...LEGACY_ASSET_GC_NOTICE_KEYS],
+    )
+    return Number(res.changes ?? 0)
+  } catch {
+    return 0
+  }
+}
+
 function adoptIfDurable(hooks: AssetGcHooks) {
+  if (hooks.sql?.dialect === 'postgres') return
   if (!hooks.sqlitePath || hooks.sqlitePath === ':memory:') return
   adoptCasAssets(dirname(hooks.sqlitePath))
 }
@@ -114,14 +163,23 @@ export async function runWorkspaceAssetGc(
   opts?: { now?: number; gcModule?: AssetGcModuleLike },
 ) {
   adoptIfDurable(hooks)
-  purgeLegacyAssetGcNotices(hooks.db)
+  const sql = resolveWorkspaceSql(hooks)
+  if (sql) {
+    await purgeLegacyAssetGcNoticesAsync(sql)
+  } else if (hooks.db) {
+    purgeLegacyAssetGcNotices(hooks.db)
+  }
   const gcInput: GcCasAssetsOpts = { ...assetGcContext(hooks), now: opts?.now }
-  const mod = (opts?.gcModule ?? (gcMod as unknown as AssetGcModuleLike))
+  const mod = opts?.gcModule ?? (gcMod as unknown as AssetGcModuleLike)
   const result =
     typeof mod.gcCasAssetsAsync === 'function'
       ? await mod.gcCasAssetsAsync(gcInput)
       : await mod.gcCasAssets(gcInput)
-  const candidates = listGcCandidates(hooks.db)
+  const candidates = sql
+    ? await listGcCandidatesAsync(sql)
+    : hooks.db
+      ? listGcCandidates(hooks.db)
+      : []
   return { ...result, candidates }
 }
 
@@ -142,5 +200,15 @@ export async function previewWorkspaceAssetGc(
 }
 
 export function listWorkspaceGcCandidates(hooks: AssetGcHooks) {
+  const sql = resolveWorkspaceSql(hooks)
+  if (sql) return listGcCandidatesAsync(sql)
+  if (!hooks.db) return []
+  return listGcCandidates(hooks.db)
+}
+
+export async function listWorkspaceGcCandidatesAsync(hooks: AssetGcHooks) {
+  const sql = resolveWorkspaceSql(hooks)
+  if (sql) return listGcCandidatesAsync(sql)
+  if (!hooks.db) return []
   return listGcCandidates(hooks.db)
 }

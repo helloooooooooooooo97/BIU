@@ -286,18 +286,18 @@ export async function installVersionOp(
 
   let targetRef = versionOrHash
   if (isPublicOnly && (!targetRef || targetRef.trim() === '' || targetRef.trim() === 'latest')) {
-    const idx = store.versionStore.readIndex(id)
+    const idx = await store.versionStore.readIndexAsync(id)
     const approvedRels = idx.releases.filter((r) => publicHashes.has(r.codeHash))
     const latestApproved = approvedRels[approvedRels.length - 1]
     if (latestApproved) targetRef = latestApproved.codeHash
   }
 
-  let resolved = store.versionStore.resolveRelease(id, targetRef)
+  let resolved = await store.versionStore.resolveReleaseAsync(id, targetRef)
   if (!resolved) {
     const hit = await store.ensurePacked(id)
     if (hit) {
       await store.ensureLegacyReleaseCaptured(id)
-      resolved = store.versionStore.resolveRelease(id, targetRef)
+      resolved = await store.versionStore.resolveReleaseAsync(id, targetRef)
     }
   }
   if (!resolved) throw new Error(`未找到插件版本：${id}@${targetRef || 'latest'}`)
@@ -419,7 +419,7 @@ export async function openPluginOp(store: PluginStoreInternals, id: string, opts
   if (hasAccountMember) {
     // 用户已锁定版本且不可变快照仍在：直接启动其锁定版本（开发者改版/卸载/收回权限均不受影响）
     if (existingInstall) {
-      const pinnedRel = store.versionStore.resolveRelease(id, existingInstall.versionHash)
+      const pinnedRel = await store.versionStore.resolveReleaseAsync(id, existingInstall.versionHash)
       if (pinnedRel) {
         const installed = await store.installVersion(id, existingInstall.versionHash)
         return installed.listing
@@ -479,7 +479,7 @@ export async function openPluginOp(store: PluginStoreInternals, id: string, opts
 
   const localPin = store.getState().pinnedVersions[id]
   if (localPin) {
-    const pinnedRel = store.versionStore.resolveRelease(id, localPin)
+    const pinnedRel = await store.versionStore.resolveReleaseAsync(id, localPin)
     if (pinnedRel) {
       const installed = await store.installVersion(id, localPin)
       return installed.listing
@@ -585,8 +585,12 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
   ) {
     account.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
   }
-  if (actorWorkspaceId && account?.activations?.deleteResourceForWorkspace) {
+  if (actorWorkspaceId && account?.activations?.deleteResourceForWorkspaceAsync) {
+    await account.activations.deleteResourceForWorkspaceAsync(actorWorkspaceId, 'plugin', id)
+  } else if (actorWorkspaceId && account?.activations?.deleteResourceForWorkspace) {
     account.activations.deleteResourceForWorkspace(actorWorkspaceId, 'plugin', id)
+  } else if (actorWorkspaceId && account?.activations?.deleteResourceAsync) {
+    await account.activations.deleteResourceAsync('plugin', id, actorWorkspaceId)
   } else if (actorWorkspaceId && account?.activations?.deleteResource) {
     account.activations.deleteResource('plugin', id, actorWorkspaceId)
   } else {
@@ -607,13 +611,15 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
   const activeUserVer = account?.anyActiveUserPluginVersion?.(id)
   const hasActiveElsewhere = isPluginActiveAcrossWorkspaces(store, account, id)
   const resolvedActive =
-    (activeUserVer ? store.versionStore.resolveRelease(id, activeUserVer) : null) ??
-    (hasActiveElsewhere ? store.versionStore.resolveRelease(id) : null)
+    (activeUserVer ? await store.versionStore.resolveReleaseAsync(id, activeUserVer) : null) ??
+    (hasActiveElsewhere ? await store.versionStore.resolveReleaseAsync(id) : null)
   const stillActive = Boolean(resolvedActive || hasActiveElsewhere)
   if (stillActive) {
     const currentHub = store.hub()?.snapshot?.()?.plugins?.find((row) => row.id === id)
     if (!currentHub && resolvedActive) {
-      await store.mountFromDisk(resolvedActive.entry.manifest, resolvedActive.dir).catch(() => undefined)
+      const mountDir =
+        (await store.versionStore.materializeReleaseDirAsync(id, resolvedActive.entry.codeHash)) ?? resolvedActive.dir
+      await store.mountFromDisk(resolvedActive.entry.manifest, mountDir).catch(() => undefined)
     }
   } else {
     await store.hub().drop(id)

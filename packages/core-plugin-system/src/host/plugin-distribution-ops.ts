@@ -85,14 +85,14 @@ export async function downloadReleaseZipOp(store: PluginStoreInternals, id: stri
     if (!userInstall && publicHashes.size === 0) throw new Error(`unknown plugin: ${id}`)
     if (!targetVersion || targetVersion === 'latest') {
       if (publicHashes.size > 0) {
-        const idx = store.versionStore.readIndex(id)
+        const idx = await store.versionStore.readIndexAsync(id)
         const approvedRels = idx.releases.filter((r) => publicHashes.has(r.codeHash))
         targetVersion = approvedRels[approvedRels.length - 1]?.codeHash || userInstall?.versionHash || ''
       } else {
         targetVersion = userInstall!.versionHash
       }
     } else {
-      const resolved = store.versionStore.resolveRelease(id, targetVersion)
+      const resolved = await store.versionStore.resolveReleaseAsync(id, targetVersion)
       const allowed = Boolean(
         resolved &&
           (publicHashes.has(resolved.entry.codeHash) ||

@@ -1,6 +1,9 @@
 // @vitest-environment node
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, test } from 'vitest'
 import { Context } from 'cordis'
@@ -8,12 +11,7 @@ import * as Y from 'yjs'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
-import {
-  PostgresSqlDriver,
-  SqliteAsyncDriver,
-  getPgSyncCallCount,
-  resetPgSyncCallCount,
-} from '@biu/host-storage/sql-driver'
+import { PostgresSqlDriver, SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
 import { readEditorDocRecordAsync } from '@biu/host-storage/editor-content'
 import { YJS_DOC_FIELD, yDocToEditorDoc } from '@biu/host-storage/yjs-doc-codec'
 import {
@@ -141,8 +139,6 @@ function makeInMemoryPagesSpec(): CollectionSpec {
 }
 
 async function runFullAsyncSuite(rootDriver: SqlDriverPort, workspaceId: string) {
-  resetPgSyncCallCount()
-
   await runWithRequestWorkspace(workspaceId, async () => {
     const wsDriver = rootDriver.forWorkspace(workspaceId)
 
@@ -376,7 +372,7 @@ async function runFullAsyncSuite(rootDriver: SqlDriverPort, workspaceId: string)
     }
     // 9. Cloud RBAC end-to-end: real CollabStore + AuthorizationService + DatabaseService + YjsWsGateway
     // Passing an unmigrated dummy ':memory:' DatabaseSync guarantees ANY sync DB access in CollabStore /
-    // AuthorizationService explodes immediately (both SQLite and PostgreSQL!), AND getPgSyncCallCount() === 0.
+    // AuthorizationService explodes immediately (both SQLite and PostgreSQL!).
     const dummyDb = new DatabaseSync(':memory:')
     try {
     const collab = new CollabStore(dummyDb, rootDriver)
@@ -385,7 +381,6 @@ async function runFullAsyncSuite(rootDriver: SqlDriverPort, workspaceId: string)
     const alice = await collab.registerAsync('Alice RBAC', Date.now(), 'pass123456', rbacEmail)
     const rbacWs = await collab.createWorkspaceAsync(alice.id, 'RBAC Parity WS')
     const rbacWsDriver = rootDriver.forWorkspace(rbacWs.id)
-    resetPgSyncCallCount()
 
     const rbacCtx = new Context()
     rbacCtx.provide('sqlDriver' as never)
@@ -487,8 +482,20 @@ async function runFullAsyncSuite(rootDriver: SqlDriverPort, workspaceId: string)
       dummyDb.close()
     }
   })
+}
 
-  assert.equal(getPgSyncCallCount(), 0, 'ZERO Atomics.wait / PgDatabaseSync calls allowed on migrated async paths')
+function listSqliteFilesRecursively(rootDir: string): string[] {
+  const found: string[] = []
+  const stack = [rootDir]
+  while (stack.length) {
+    const dir = stack.pop()!
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) stack.push(full)
+      else if (/\.(sqlite|sqlite-wal|sqlite-shm)$/i.test(entry.name)) found.push(full)
+    }
+  }
+  return found
 }
 
 describe('Dual-engine native async stores & Yjs WS gateway (SQLite + PostgreSQL)', () => {
@@ -508,8 +515,13 @@ describe('Dual-engine native async stores & Yjs WS gateway (SQLite + PostgreSQL)
 
   const pgUrl = process.env.BIU_TEST_PG_URL
   test.skipIf(!pgUrl)(
-    'PostgreSQL 16 (PostgresSqlDriver): 100% parity with ZERO Atomics.wait (getPgSyncCallCount === 0)',
+    'PostgreSQL 16 (PostgresSqlDriver): 100% parity with zero SQLite files created under BIU_HOME',
     async () => {
+      const prevHome = process.env.BIU_HOME
+      const prevDbUrl = process.env.DATABASE_URL
+      const pgHome = mkdtempSync(join(tmpdir(), 'biu-pg-dual-stores-'))
+      process.env.BIU_HOME = pgHome
+      process.env.DATABASE_URL = pgUrl!
       const driver = new PostgresSqlDriver(pgUrl!)
       const wsId = `ws_pg_editor_${Date.now()}`
       cleanups.push(async () => {
@@ -519,8 +531,18 @@ describe('Dual-engine native async stores & Yjs WS gateway (SQLite + PostgreSQL)
           /* ignore */
         }
         await driver.close()
+        if (prevHome === undefined) delete process.env.BIU_HOME
+        else process.env.BIU_HOME = prevHome
+        if (prevDbUrl === undefined) delete process.env.DATABASE_URL
+        else process.env.DATABASE_URL = prevDbUrl
+        rmSync(pgHome, { recursive: true, force: true })
       })
       await runFullAsyncSuite(driver, wsId)
+      assert.deepEqual(
+        listSqliteFilesRecursively(pgHome),
+        [],
+        'expected ZERO SQLite files created under BIU_HOME during PostgreSQL execution',
+      )
     },
   )
 })

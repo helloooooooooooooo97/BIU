@@ -16,7 +16,6 @@ import {
   normalizePgParamValue,
   translateSqlForPostgres,
 } from './sql-driver.ts'
-import { receiveMatchingWorkerPacket } from './pg-sync-adapter.ts'
 
 // ============================================================================
 // Lightweight pg.Pool Test Double
@@ -608,7 +607,7 @@ test('translateSqlForPostgres rewrites SQLite implicit rowid pseudocolumn in ORD
   assert.match(scalarMinMax, /LEAST\(muted, \$2\)/)
 })
 
-test('normalizePgParamValue normalizes booleans to 1/0 and bigints matching pg-sync-worker, and PostgresSqlDriver applies SET search_path for custom mainSchema', async () => {
+test('normalizePgParamValue normalizes booleans to 1/0 and bigints, and PostgresSqlDriver applies SET search_path for custom mainSchema', async () => {
   assert.equal(normalizePgParamValue(true), 1)
   assert.equal(normalizePgParamValue(false), 0)
   assert.equal(normalizePgParamValue(42n), 42)
@@ -636,22 +635,37 @@ test('normalizePgParamValue normalizes booleans to 1/0 and bigints matching pg-s
   assert.ok(mock.queries.some((q) => q.sql.includes('UPDATE pages SET pinned = $1') && q.params?.[0] === 0))
 })
 
-test('receiveMatchingWorkerPacket discards stale late reqId packets and returns only matching reqId', async () => {
-  const { MessageChannel } = await import('node:worker_threads')
-  const { port1, port2 } = new MessageChannel()
-  try {
-    port2.postMessage({ reqId: 1, ok: true, data: { tenant: 'stale-tenant' } })
-    port2.postMessage({ reqId: 2, ok: false, error: { message: 'stale-error' } })
-    port2.postMessage({ reqId: 3, ok: true, data: { tenant: 'current-tenant' } })
+test('createConfiguredSqlDriver fails fast in cloud mode without PostgreSQL URL unless sqlitePath is explicitly overridden', async () => {
+  assert.throws(
+    () => createConfiguredSqlDriver({ env: { BIU_ONLINE: '1' } }),
+    /Cloud deployments require PostgreSQL 16/,
+  )
+  assert.throws(
+    () => createConfiguredSqlDriver({ env: { BIU_PROFILE: 'cloud-api' } }),
+    /Cloud deployments require PostgreSQL 16/,
+  )
+  assert.throws(
+    () => createConfiguredSqlDriver({ env: { BIU_PROFILE: 'cloud-worker' } }),
+    /Cloud deployments require PostgreSQL 16/,
+  )
+  assert.throws(
+    () => createConfiguredSqlDriver({ env: { BIU_DEPLOYMENT_MODE: 'cloud-monolith' } }),
+    /Cloud deployments require PostgreSQL 16/,
+  )
+  assert.throws(
+    () => createConfiguredSqlDriver({ env: { BIU_DEPLOYMENT_MODE: 'cloud-split' } }),
+    /Cloud deployments require PostgreSQL 16/,
+  )
 
-    const matched = receiveMatchingWorkerPacket<{ tenant: string }>(port1, 3)
-    assert.ok(matched)
-    assert.equal(matched.reqId, 3)
-    assert.equal(matched.ok, true)
-    assert.deepEqual(matched.data, { tenant: 'current-tenant' })
-    assert.equal(receiveMatchingWorkerPacket(port1, 1), null)
+  // Explicit sqlitePath override remains allowed for unit tests
+  const dir = mkdtempSync(join(tmpdir(), 'sql-driver-override-'))
+  const overrideDriver = createConfiguredSqlDriver({
+    env: { BIU_ONLINE: '1' },
+    sqlitePath: join(dir, 'test.sqlite'),
+  })
+  try {
+    assert.equal(overrideDriver.dialect, 'sqlite')
   } finally {
-    port1.close()
-    port2.close()
+    await overrideDriver.close()
   }
 })

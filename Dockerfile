@@ -14,7 +14,8 @@ COPY electron/host-runtime/package.json ./electron/host-runtime/package.json
 COPY scripts/link-cordis-plugins.mjs ./scripts/link-cordis-plugins.mjs
 COPY packages ./packages
 
-RUN npm ci --no-audit --no-fund
+ARG NPM_REGISTRY=https://registry.npmjs.org
+RUN npm ci --registry="${NPM_REGISTRY}" --no-audit --no-fund
 
 # Copy remaining application source (web/, host/, public/, .plugin-dev/, etc.)
 COPY . .
@@ -30,13 +31,7 @@ RUN npm run build \
          const src = readFileSync(f, "utf8"); \
          if (!src.startsWith("import { createRequire as __biuCreateRequire }")) writeFileSync(f, banner + src); \
        } \
-     ' \
-  && for f in packages/host-storage/src/host/*.mjs; do \
-       [ -f "$f" ] || continue; \
-       base="$(basename "$f")"; \
-       [ -f "pack-cloud-api/host/$base" ] || cp "$f" "pack-cloud-api/host/$base"; \
-       [ -f "pack-cloud-worker/host/$base" ] || cp "$f" "pack-cloud-worker/host/$base"; \
-     done
+     '
 
 # Stage minimal production runtime node_modules (host-runtime externals + cloud drivers)
 RUN node -e ' \
@@ -44,7 +39,7 @@ RUN node -e ' \
   const { cpSync, existsSync, mkdirSync, readFileSync, rmSync } = require("node:fs"); \
   const { join, relative } = require("node:path"); \
   const runtimeDeps = Object.keys(JSON.parse(readFileSync("electron/host-runtime/package.json", "utf8")).dependencies || {}); \
-  const extraDeps = ["pg", "piscina", "ioredis", "@aws-sdk/client-s3", "aws4"]; \
+  const extraDeps = ["pg", "ioredis", "@aws-sdk/client-s3", "aws4"]; \
   const roots = [...new Set([...runtimeDeps, ...extraDeps])]; \
   const ids = roots.map((n) => `#${n}`).join(","); \
   const selector = `:is(${ids}), :is(${ids}) *`; \

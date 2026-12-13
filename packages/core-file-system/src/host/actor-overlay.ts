@@ -141,7 +141,7 @@ export function createCachedActorHost(
 
 /**
  * 异步预热切片内所有涉及的用户 accountId 的 workspacePerson 缓存，
- * 让后续同步 `applyRecordPersonOverlay` 100% 命中内存缓存、零 `Atomics.wait`。
+ * 让后续同步 `applyRecordPersonOverlay` 100% 命中内存缓存。
  */
 export async function createWarmedActorHostAsync(
   base: ActorOverlayHost,

@@ -64,6 +64,19 @@ export interface ResourceActivationStorePort {
     updatedBy?: string
     now?: number
   }): ResourceActivationRow
+  setRuleAsync?(input: {
+    workspaceId: string
+    resourceKind: ActivationResourceKind
+    resourceId: string
+    scopeKind: ActivationScopeKind
+    accountId?: string
+    agentId?: string
+    enabled: boolean
+    targetMode?: ActivationTargetMode
+    agentIds?: string[]
+    updatedBy?: string
+    now?: number
+  }): Promise<ResourceActivationRow>
   clearRule(input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
@@ -72,8 +85,22 @@ export interface ResourceActivationStorePort {
     accountId?: string
     agentId?: string
   }): void
+  clearRuleAsync?(input: {
+    workspaceId: string
+    resourceKind: ActivationResourceKind
+    resourceId: string
+    scopeKind: ActivationScopeKind
+    accountId?: string
+    agentId?: string
+  }): Promise<void>
   deleteResource(resourceKind: ActivationResourceKind, resourceId: string, workspaceId?: string): void
+  deleteResourceAsync?(resourceKind: ActivationResourceKind, resourceId: string, workspaceId?: string): Promise<void>
   deleteResourceForWorkspace(workspaceId: string, resourceKind: ActivationResourceKind, resourceId: string): void
+  deleteResourceForWorkspaceAsync?(
+    workspaceId: string,
+    resourceKind: ActivationResourceKind,
+    resourceId: string,
+  ): Promise<void>
   bundleFor(input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
@@ -81,18 +108,41 @@ export interface ResourceActivationStorePort {
     accountId?: string
     agentOwnerAccountId?: string
   }): ResourceActivationBundle
+  bundleForAsync?(input: {
+    workspaceId: string
+    resourceKind: ActivationResourceKind
+    resourceId: string
+    accountId?: string
+    agentOwnerAccountId?: string
+  }): Promise<ResourceActivationBundle>
   bundlesForKind(input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
     accountId?: string
     agentOwnerAccountId?: string
   }): Map<string, ResourceActivationBundle>
+  bundlesForKindAsync?(input: {
+    workspaceId: string
+    resourceKind: ActivationResourceKind
+    accountId?: string
+    agentOwnerAccountId?: string
+  }): Promise<Map<string, ResourceActivationBundle>>
   hasAnyEnabledRule(workspaceId: string, resourceKind: ActivationResourceKind, resourceId: string): boolean
+  hasAnyEnabledRuleAsync?(
+    workspaceId: string,
+    resourceKind: ActivationResourceKind,
+    resourceId: string,
+  ): Promise<boolean>
   hasAnyEnabledRuleAcrossWorkspaces(
     resourceKind: ActivationResourceKind,
     resourceId: string,
     exclude?: { workspaceId?: string; accountId?: string },
   ): boolean
+  hasAnyEnabledRuleAcrossWorkspacesAsync?(
+    resourceKind: ActivationResourceKind,
+    resourceId: string,
+    exclude?: { workspaceId?: string; accountId?: string },
+  ): Promise<boolean>
 }
 
 export type MaybePromise<T> = T | Promise<T>
@@ -113,8 +163,11 @@ export interface RemoteCloudTargetPort {
 
 export interface AccountStorePort {
   accountByToken?(token: string): { id: string } | null
+  accountByTokenAsync?(token: string): Promise<{ id: string } | null>
   isMember?(accountId: string, workspaceId: string): boolean
+  isMemberAsync?(accountId: string, workspaceId: string): Promise<boolean>
   isSuperAdmin?(accountId: string): boolean
+  isSuperAdminAsync?(accountId: string): Promise<boolean>
   canAccessPlugin?(accountId: string, workspaceId: string, pluginId: string): boolean
   hasUserPluginInstall?(accountId: string, workspaceId: string, pluginId: string): boolean
   pinnedPluginVersion?(accountId: string, workspaceId: string, pluginId: string): string | null
@@ -136,9 +189,12 @@ export interface AccountStorePort {
   }>
   canReadRecord?(collection: string, recordId: string): boolean
   activeWorkspaceId?(): string | null
+  activeWorkspaceIdAsync?(): Promise<string | null>
   accountActiveWorkspace?(accountId: string): string | null
+  accountActiveWorkspaceAsync?(accountId: string): Promise<string | null>
   activeLocalActor?(requestedWorkspaceId?: string): { accountId: string; workspaceId: string } | null
   tenantForRecord?(collection: string, recordId: string): { workspaceId: string; accountId: string } | null
+  tenantForRecordAsync?(collection: string, recordId: string): Promise<{ workspaceId: string; accountId: string } | null>
   resolveMcpCredential?(token: string): McpTenant | null
   auditMcp?(tenant: McpTenant, toolName: string, success: boolean): void
   workspacePrefs?(actorId: string, workspaceId?: string): {
@@ -151,7 +207,9 @@ export interface AccountStorePort {
     pagePrefs?: Record<string, unknown>
   }
   collectionRecordOwners?(workspaceId: string, collection: string): Map<string, string>
+  collectionRecordOwnersAsync?(workspaceId: string, collection: string): Promise<Map<string, string>>
   isRecordTakenByOtherWorkspace?(workspaceId: string, collection: string, recordId: string): boolean
+  isRecordTakenByOtherWorkspaceAsync?(workspaceId: string, collection: string, recordId: string): Promise<boolean>
   memberRole?(accountId: string, workspaceId: string): string | null
   canManageWorkspaceActivation?(accountId: string, workspaceId: string): boolean
   activations?: ResourceActivationStorePort
@@ -168,6 +226,11 @@ export interface AccountAuthorizationPort {
     action: 'resource:read' | 'resource:list' | 'resource:update' | 'resource:delete' | 'resource:create',
     target: { type: 'record'; workspaceId: string; collection: string; recordId: string },
   ): { allowed: boolean; reason?: string }
+  authorizeAsync?(
+    actor: AccountActorPort,
+    action: 'resource:read' | 'resource:list' | 'resource:update' | 'resource:delete' | 'resource:create',
+    target: { type: 'record'; workspaceId: string; collection: string; recordId: string },
+  ): Promise<{ allowed: boolean; reason?: string }>
 }
 
 /**
@@ -299,12 +362,24 @@ export interface McpPort {
     totalToolCount: number
     error?: string
   }>
+  listServersAsync?(): Promise<
+    Array<{
+      id: string
+      status: string
+      enabled: boolean
+      builtin: boolean
+      toolCount: number
+      totalToolCount: number
+      error?: string
+    }>
+  >
   configOf?(id: string): { enabled: boolean }
   syncActivationConnection?(id: string): Promise<void>
 }
 
 export interface SkillsPort {
   list?(): Array<{ id: string; name: string; description: string; source: string; enabled: boolean }>
+  listAsync?(): Promise<Array<{ id: string; name: string; description: string; source: string; enabled: boolean }>>
 }
 
 export interface HttpBroadcastPort {
@@ -1057,7 +1132,7 @@ export interface ObservabilityPort {
   ): () => void
   getDiagnostics(window?: '5m' | '15m' | '60m'): DiagnosticsSnapshot
   renderPrometheusMetrics(): Promise<string>
-  explainSql?(sql: string, workspaceId?: string): SqlExplainResult
+  explainSql?(sql: string, workspaceId?: string): SqlExplainResult | Promise<SqlExplainResult>
 }
 
 function safeGet<T>(ctx: Context, name: string): T | undefined {

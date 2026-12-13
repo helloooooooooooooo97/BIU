@@ -254,12 +254,18 @@ export function formatHostDeploymentSummary(ctx: Context, profile: HostProfile =
 
 function startHost() {
   loadBiuEnv()
+  if (
+    !process.env.BIU_ONLINE &&
+    String(process.env.BIU_PROFILE ?? '').trim().toLowerCase() !== 'desktop' &&
+    String(process.env.BIU_DEPLOYMENT_MODE ?? '').trim().toLowerCase() !== 'desktop'
+  ) {
+    process.env.BIU_ONLINE = '1'
+  }
   validateHostEnv()
   // Default libuv threadpool size before any async FS/crypto/zlib/DNS work initializes the pool.
   if (!process.env.UV_THREADPOOL_SIZE) {
     process.env.UV_THREADPOOL_SIZE = '16'
   }
-  process.env.BIU_ONLINE = process.env.BIU_ONLINE || '1'
 
   const rootDir = findRepoRoot()
   const dataRoot = process.env.BIU_HOME || rootDir
@@ -458,6 +464,13 @@ function runClusterPrimary(workerCount: number) {
 
 if (!process.env.VITEST) {
   loadBiuEnv()
+  if (
+    !process.env.BIU_ONLINE &&
+    String(process.env.BIU_PROFILE ?? '').trim().toLowerCase() !== 'desktop' &&
+    String(process.env.BIU_DEPLOYMENT_MODE ?? '').trim().toLowerCase() !== 'desktop'
+  ) {
+    process.env.BIU_ONLINE = '1'
+  }
   validateHostEnv()
   const workers = resolveClusterWorkerCount()
   if (workers > 1 && cluster.isPrimary) {

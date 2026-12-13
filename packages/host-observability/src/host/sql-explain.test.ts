@@ -1,24 +1,29 @@
 /** @vitest-environment node */
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { Pool } from 'pg'
 import { Context } from 'cordis'
 import { afterEach, describe, test } from 'vitest'
 import { DIAGNOSTICS_CONTRACTS } from '@biu/types/api-contracts'
 import type { Method, RouteContext, RouteHandler, RouteOptions } from '@biu/types/http'
 import { DATA_DIR_NAME, runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { setSqliteObserver } from '@biu/host-storage/sqlite'
+import { PostgresSqlDriver, SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
 import {
   MAX_EXPLAIN_SQL_LENGTH,
   ObservabilityService,
   SqlExplainNotFoundError,
   SqlExplainValidationError,
   classifyExplainDetail,
+  executeExplainPlanAsync,
   executeSqliteExplainPlan,
   normalizeSqlFingerprint,
+  parsePostgresExplainPlan,
   prepareReadOnlyExplainSql,
   registerObservabilityRoutes,
   type SqlExplainResult,
@@ -471,4 +476,202 @@ describe('POST /api/ops/sql/explain HTTP route & RBAC SuperAdmin guard', () => {
       await ctx.fiber.dispose()
     }
   })
+})
+
+const DOCKER_ENV = {
+  ...process.env,
+  PATH: `${process.env.PATH ?? ''}:/usr/local/bin:/opt/homebrew/bin`,
+}
+
+function resolveDockerBin(): string | null {
+  if (process.env.BIU_SKIP_DOCKER_E2E === '1') return null
+  for (const bin of ['/usr/local/bin/docker', 'docker']) {
+    try {
+      execFileSync(bin, ['info', '--format', '{{.ServerVersion}}'], {
+        env: DOCKER_ENV,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 5_000,
+      })
+      return bin
+    } catch {
+      /* try next */
+    }
+  }
+  return null
+}
+
+async function waitForPostgres(pgUrl: string, timeoutMs = 20_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  let lastErr: unknown
+  while (Date.now() < deadline) {
+    const pool = new Pool({ connectionString: pgUrl, max: 1, connectionTimeoutMillis: 2_000 })
+    try {
+      await pool.query('SELECT 1 AS ok')
+      await pool.end()
+      return
+    } catch (err) {
+      lastErr = err
+      await pool.end().catch(() => undefined)
+      await new Promise((r) => setTimeout(r, 200))
+    }
+  }
+  throw new Error(`PostgreSQL did not become ready within ${timeoutMs}ms: ${String(lastErr)}`)
+}
+
+describe('executeExplainPlanAsync & parsePostgresExplainPlan (SqlDriverPort)', () => {
+  test('parsePostgresExplainPlan classifies Seq Scan, Index Scan, and Sort nodes accurately', () => {
+    const steps = parsePostgresExplainPlan([
+      {
+        Plan: {
+          'Node Type': 'Sort',
+          'Sort Key': ['updated_at DESC'],
+          Plans: [
+            {
+              'Node Type': 'Hash Join',
+              'Join Type': 'Inner',
+              Plans: [
+                { 'Node Type': 'Seq Scan', 'Relation Name': 'pages', Alias: 'p' },
+                { 'Node Type': 'Index Only Scan', 'Index Name': 'idx_meta_rec', 'Relation Name': 'record_meta' },
+              ],
+            },
+          ],
+        },
+      },
+    ])
+    assert.equal(steps.length, 4)
+    assert.equal(steps[0]!.parent, 0)
+    assert.equal(steps[0]!.usesTempBTree, true)
+    assert.match(steps[0]!.detail, /Sort.*updated_at DESC/)
+    assert.equal(steps[2]!.isFullScan, true)
+    assert.match(steps[2]!.detail, /Seq Scan on pages p/)
+    assert.equal(steps[3]!.usesIndex, true)
+    assert.match(steps[3]!.detail, /Index Only Scan using idx_meta_rec on record_meta/)
+  })
+
+  test('executeExplainPlanAsync works on SqliteAsyncDriver (EXPLAIN QUERY PLAN)', async () => {
+    const home = makeTempHome()
+    const driver = new SqliteAsyncDriver({ path: join(home, 'biu.sqlite') })
+    try {
+      const fullScan = await executeExplainPlanAsync(
+        driver,
+        'SELECT * FROM pages ORDER BY title DESC',
+      )
+      assert.equal(fullScan.summary.hasFullScan, true)
+      assert.equal(fullScan.summary.hasTempBTree, true)
+
+      const pkLookup = await executeExplainPlanAsync(driver, 'SELECT id, title FROM pages WHERE id = ?')
+      assert.equal(pkLookup.summary.hasFullScan, false)
+      assert.ok(pkLookup.summary.indexCount >= 1)
+    } finally {
+      await driver.close()
+    }
+  })
+
+  const dockerBin = resolveDockerBin()
+
+  test.skipIf(!dockerBin)(
+    'executeExplainPlanAsync and POST /api/ops/sql/explain execute EXPLAIN (FORMAT JSON) natively on PostgreSQL 16',
+    async () => {
+      const containerId = execFileSync(
+        dockerBin!,
+        [
+          'run',
+          '-d',
+          '--rm',
+          '-e',
+          'POSTGRES_USER=biu',
+          '-e',
+          'POSTGRES_PASSWORD=biu',
+          '-e',
+          'POSTGRES_DB=biu_explain_test',
+          '-p',
+          '127.0.0.1::5432',
+          'postgres:16-alpine',
+        ],
+        { env: DOCKER_ENV, encoding: 'utf8', timeout: 20_000 },
+      ).trim()
+      try {
+        const portOut = execFileSync(dockerBin!, ['port', containerId, '5432/tcp'], {
+          env: DOCKER_ENV,
+          encoding: 'utf8',
+          timeout: 5_000,
+        }).trim()
+        const port = Number(/:(\d+)\s*$/.exec(portOut.split(/\r?\n/)[0] ?? '')?.[1] ?? 0)
+        const pgUrl = `postgres://biu:biu@127.0.0.1:${port}/biu_explain_test`
+        await waitForPostgres(pgUrl)
+
+        const pgDriver = new PostgresSqlDriver(pgUrl, { max: 4 })
+        try {
+          const wsDriver = pgDriver.forWorkspace('ws-pg-exp')
+          await wsDriver.execRaw(`
+            CREATE TABLE IF NOT EXISTS explain_items (
+              id TEXT PRIMARY KEY,
+              tag TEXT NOT NULL,
+              score BIGINT NOT NULL,
+              padding TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_explain_items_tag ON explain_items(tag);
+          `)
+          // Seed enough multi-page rows so PG cost-based planner picks Index Scan for PK lookup
+          // and Seq Scan + Sort for unindexed ORDER BY score DESC
+          const pad = 'x'.repeat(400)
+          await wsDriver.execute(
+            `INSERT INTO explain_items (id, tag, score, padding)
+             SELECT 'item-' || g, 'tag-' || g, g, ?
+             FROM generate_series(1, 500) AS g
+             ON CONFLICT DO NOTHING`,
+            [pad],
+          )
+          await wsDriver.execRaw('ANALYZE explain_items')
+
+          const seqSortPlan = await executeExplainPlanAsync(
+            pgDriver,
+            'SELECT id, score FROM explain_items ORDER BY score DESC',
+            'ws-pg-exp',
+          )
+          assert.equal(seqSortPlan.summary.hasFullScan, true)
+          assert.equal(seqSortPlan.summary.hasTempBTree, true)
+          assert.ok(seqSortPlan.steps.some((s) => s.detail.includes('Seq Scan')))
+          assert.ok(seqSortPlan.steps.some((s) => s.detail.includes('Sort')))
+
+          const idxPlan = await executeExplainPlanAsync(
+            pgDriver,
+            "SELECT id FROM explain_items WHERE id = 'item-1'",
+            'ws-pg-exp',
+          )
+          assert.equal(idxPlan.summary.hasFullScan, false)
+          assert.ok(idxPlan.summary.indexCount >= 1)
+
+          // Verify HTTP route wires ObservabilityService -> SqlDriverPort (PostgreSQL) cleanly
+          process.env.BIU_PROFILE = 'desktop'
+          const ctx = new Context()
+          ctx.provide('sqlDriver')
+          ctx.set('sqlDriver', pgDriver)
+          const obs = new ObservabilityService(ctx)
+          const mock = createMockHttp()
+          registerObservabilityRoutes(ctx, mock.http, obs)
+          try {
+            const res = await mock.invoke('POST', '/api/ops/sql/explain', {
+              body: { sql: 'SELECT id, score FROM explain_items ORDER BY score DESC', workspaceId: 'ws-pg-exp' },
+            })
+            assert.equal(res.status, 200)
+            const parsed = DIAGNOSTICS_CONTRACTS.explainSql.response.parse(res.json) as SqlExplainResult
+            assert.equal(parsed.summary.hasFullScan, true)
+            assert.equal(parsed.summary.hasTempBTree, true)
+          } finally {
+            await ctx.fiber.dispose()
+          }
+        } finally {
+          await pgDriver.close()
+        }
+      } finally {
+        try {
+          execFileSync(dockerBin!, ['rm', '-f', containerId], { env: DOCKER_ENV, stdio: 'ignore', timeout: 10_000 })
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    60_000,
+  )
 })

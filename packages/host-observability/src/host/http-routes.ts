@@ -40,7 +40,7 @@ export interface ObservabilityRouteTarget {
   recordClientErrors?(
     errors: ReadonlyArray<Omit<DiagnosticsClientErrorItem, 'ts' | 'level'> & { ts?: number; level?: 'warn' | 'error' }>,
   ): number
-  explainSql?(sql: string, workspaceId?: string): SqlExplainResult
+  explainSql?(sql: string, workspaceId?: string): SqlExplainResult | Promise<SqlExplainResult>
   reset(): void
 }
 
@@ -120,50 +120,60 @@ export function authorizeMetricsTokenOrLoopback(
   return { allowed: false, configuredToken }
 }
 
-function resolveAccountId(ctx: Context, route: RouteContext): string {
+async function resolveAccountIdAsync(ctx: Context, route: RouteContext): Promise<string> {
   const scoped = currentAccountId().trim()
   if (scoped) return scoped
   const token = extractBearerToken(route) || extractCookieToken(route)
   if (!token) return ''
   try {
-    return getAccountPort(ctx)?.store?.accountByToken?.(token)?.id ?? ''
+    const store = getAccountPort(ctx)?.store
+    if (!store) return ''
+    if (typeof store.accountByTokenAsync === 'function') {
+      return (await store.accountByTokenAsync(token))?.id ?? ''
+    }
+    return store.accountByToken?.(token)?.id ?? ''
   } catch {
     return ''
   }
 }
 
-function isSuperAdminAccount(ctx: Context, accountId: string): boolean {
+async function isSuperAdminAccountAsync(ctx: Context, accountId: string): Promise<boolean> {
   if (!accountId) return false
   try {
-    return Boolean(getAccountPort(ctx)?.store?.isSuperAdmin?.(accountId))
+    const store = getAccountPort(ctx)?.store
+    if (!store) return false
+    if (typeof store.isSuperAdminAsync === 'function') {
+      return Boolean(await store.isSuperAdminAsync(accountId))
+    }
+    return Boolean(store.isSuperAdmin?.(accountId))
   } catch {
     return false
   }
 }
 
-function requireOpsAdmin(ctx: Context, route: RouteContext): boolean {
+async function requireOpsAdminAsync(ctx: Context, route: RouteContext): Promise<boolean> {
   if (getRuntimePolicy().authzMode !== 'rbac') return true
-  const accountId = resolveAccountId(ctx, route)
+  const accountId = await resolveAccountIdAsync(ctx, route)
   if (!accountId) {
     route.send(401, { error: '需要登录' })
     return false
   }
-  if (!isSuperAdminAccount(ctx, accountId)) {
+  if (!(await isSuperAdminAccountAsync(ctx, accountId))) {
     route.send(403, { error: '仅超级管理员可访问运维诊断接口' })
     return false
   }
   return true
 }
 
-function authorizeMetricsRequest(ctx: Context, route: RouteContext): boolean {
+async function authorizeMetricsRequestAsync(ctx: Context, route: RouteContext): Promise<boolean> {
   const queryToken = String(route.query.get('token') ?? '').trim()
   const { allowed, configuredToken } = authorizeMetricsTokenOrLoopback(route.req, queryToken)
   if (allowed) {
     return true
   }
 
-  const accountId = resolveAccountId(ctx, route)
-  if (isSuperAdminAccount(ctx, accountId)) {
+  const accountId = await resolveAccountIdAsync(ctx, route)
+  if (await isSuperAdminAccountAsync(ctx, accountId)) {
     return true
   }
 
@@ -213,7 +223,7 @@ export function registerObservabilityRoutes(
     'GET',
     '/metrics',
     async (route) => {
-      if (!authorizeMetricsRequest(ctx, route)) return
+      if (!(await authorizeMetricsRequestAsync(ctx, route))) return
       const payload = Buffer.from(await obs.renderPrometheusMetrics(), 'utf8')
       route.res.writeHead(200, {
         'content-type': 'text/plain; version=0.0.4; charset=utf-8',
@@ -228,8 +238,8 @@ export function registerObservabilityRoutes(
   http.route(
     'GET',
     '/api/ops/diagnostics',
-    (route) => {
-      if (!requireOpsAdmin(ctx, route)) return
+    async (route) => {
+      if (!(await requireOpsAdminAsync(ctx, route))) return
       const window = parseWindow(route.query.get('window'), '15m')
       route.res.setHeader('cache-control', 'no-store')
       route.send(200, obs.getDiagnostics(window))
@@ -240,8 +250,8 @@ export function registerObservabilityRoutes(
   http.route(
     'GET',
     '/api/ops/diagnostics/export',
-    (route) => {
-      if (!requireOpsAdmin(ctx, route)) return
+    async (route) => {
+      if (!(await requireOpsAdminAsync(ctx, route))) return
       const window = parseWindow(route.query.get('window'), '60m')
       const snapshot = obs.getDiagnostics(window)
       const exported = {
@@ -259,8 +269,8 @@ export function registerObservabilityRoutes(
   http.route(
     'GET',
     '/api/ops/traces/:traceId',
-    (route) => {
-      if (!requireOpsAdmin(ctx, route)) return
+    async (route) => {
+      if (!(await requireOpsAdminAsync(ctx, route))) return
       const traceId = String(route.params.traceId ?? '').trim()
       const trace = obs.getTrace(traceId)
       const routeTrace =
@@ -285,7 +295,7 @@ export function registerObservabilityRoutes(
     'POST',
     '/api/ops/profile/cpu',
     async (route) => {
-      if (!requireOpsAdmin(ctx, route)) return
+      if (!(await requireOpsAdminAsync(ctx, route))) return
       if (obs.isCpuProfiling()) {
         route.send(409, { error: 'CPU profiler is already running' })
         return
@@ -321,7 +331,7 @@ export function registerObservabilityRoutes(
     '/api/ops/rum',
     async (route) => {
       if (getRuntimePolicy().authzMode === 'rbac') {
-        const accountId = resolveAccountId(ctx, route)
+        const accountId = await resolveAccountIdAsync(ctx, route)
         if (!accountId) {
           route.send(401, { error: '需要登录' })
           return
@@ -408,7 +418,7 @@ export function registerObservabilityRoutes(
     '/api/ops/client-errors',
     async (route) => {
       if (getRuntimePolicy().authzMode === 'rbac') {
-        const accountId = resolveAccountId(ctx, route)
+        const accountId = await resolveAccountIdAsync(ctx, route)
         if (!accountId) {
           route.send(401, { error: '需要登录' })
           return
@@ -443,7 +453,7 @@ export function registerObservabilityRoutes(
     'POST',
     '/api/ops/sql/explain',
     async (route) => {
-      if (!requireOpsAdmin(ctx, route)) return
+      if (!(await requireOpsAdminAsync(ctx, route))) return
       if (!obs.explainSql) {
         route.send(501, { error: 'SQL explain is not supported on this target' })
         return
@@ -467,16 +477,23 @@ export function registerObservabilityRoutes(
       const bodyWorkspaceId = typeof raw.workspaceId === 'string' ? raw.workspaceId.trim() : ''
       const headerWorkspaceId = String(route.req.headers['x-biu-workspace-id'] ?? '').trim()
       let activeWorkspaceId = ''
-      try {
-        activeWorkspaceId = String(getAccountPort(ctx)?.store?.activeWorkspaceId?.() ?? '').trim()
-      } catch {
-        activeWorkspaceId = ''
+      if (!bodyWorkspaceId && !currentRequestWorkspaceId().trim() && !headerWorkspaceId) {
+        try {
+          const store = getAccountPort(ctx)?.store
+          activeWorkspaceId = String(
+            (typeof store?.activeWorkspaceIdAsync === 'function'
+              ? await store.activeWorkspaceIdAsync()
+              : store?.activeWorkspaceId?.()) ?? '',
+          ).trim()
+        } catch {
+          activeWorkspaceId = ''
+        }
       }
       const resolvedWorkspaceId =
         bodyWorkspaceId || currentRequestWorkspaceId().trim() || headerWorkspaceId || activeWorkspaceId || undefined
 
       try {
-        const result = obs.explainSql(raw.sql, resolvedWorkspaceId)
+        const result = await obs.explainSql(raw.sql, resolvedWorkspaceId)
         route.res.setHeader('cache-control', 'no-store')
         route.send(200, result)
       } catch (error) {
@@ -497,8 +514,8 @@ export function registerObservabilityRoutes(
   http.route(
     'POST',
     '/api/ops/reset',
-    (route) => {
-      if (!requireOpsAdmin(ctx, route)) return
+    async (route) => {
+      if (!(await requireOpsAdminAsync(ctx, route))) return
       obs.reset()
       route.send(200, { ok: true, resetAt: Date.now() })
     },

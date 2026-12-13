@@ -27,7 +27,8 @@ import { openAndMigrateEvents } from './events-migrate.ts'
 import { sharedWorkspaceShardCount } from './sqlite-pool.ts'
 import { readEditorContent, writeEditorContent } from './editor-content.ts'
 import { CollabStore } from '../../../host-account/src/host/store.ts'
-import { ensureSqliteSessionStore } from '../../../host-sessions/src/host/store/sqlite-session-store.ts'
+import { AsyncSqlSessionStore } from '../../../host-sessions/src/host/store/sql-session-store.ts'
+import { SqliteAsyncDriver } from './sqlite-async-driver.ts'
 import { TagStore } from '../../../core-file-system/src/host/tags-store.ts'
 import { SavedViewsStore } from '../../../core-file-system/src/host/saved-views.ts'
 import { NoticesStore } from '../../../core-notices/src/host/notices-store.ts'
@@ -74,18 +75,19 @@ test('both local (BIU_ONLINE=0) and cloud (BIU_ONLINE=1) isolate workspaces into
         assert.equal(runWithRequestWorkspace('ws-alpha', () => scopedBiuSqlitePath()), alphaPath)
         assert.equal(runWithRequestWorkspace('ws-beta', () => scopedEventsSqlitePath()), betaEvents)
 
-        // TagStore + SavedViewsStore + NoticesStore + SqliteSessionStore all physically isolate by workspace
+        // TagStore + SavedViewsStore + NoticesStore + AsyncSqlSessionStore all physically isolate by workspace
         const tags = new TagStore().open(globalPath)
         const views = new SavedViewsStore().open(globalPath)
         views.setWorkspaceResolver(() => currentRequestWorkspaceId())
         const notices = new NoticesStore().open(globalPath)
-        const sessions = await ensureSqliteSessionStore(globalPath, globalEvents)
+        const sessions = new AsyncSqlSessionStore(new SqliteAsyncDriver({ path: globalPath }), true)
+        await sessions.prepare()
 
         try {
           await runWithRequestWorkspace('ws-alpha', async () => {
             tags.upsert({ id: 'tag-a', label: 'AlphaTag', fields: [] })
             views.replace('/pages', [{ id: 'v-a', name: 'AlphaView', mode: 'table' }], 'u1')
-            notices.push({ kind: 'system', title: 'AlphaNotice', sourceKey: 'src-a', accountId: 'u1', workspaceId: 'ws-alpha' })
+            await notices.pushAsync({ kind: 'system', title: 'AlphaNotice', sourceKey: 'src-a', accountId: 'u1', workspaceId: 'ws-alpha' })
             await sessions.save({
               id: 'sess-alpha',
               version: 1,
@@ -96,7 +98,7 @@ test('both local (BIU_ONLINE=0) and cloud (BIU_ONLINE=1) isolate workspaces into
           await runWithRequestWorkspace('ws-beta', async () => {
             tags.upsert({ id: 'tag-b', label: 'BetaTag', fields: [] })
             views.replace('/pages', [{ id: 'v-b', name: 'BetaView', mode: 'table' }], 'u1')
-            notices.push({ kind: 'system', title: 'BetaNotice', sourceKey: 'src-b', accountId: 'u1', workspaceId: 'ws-beta' })
+            await notices.pushAsync({ kind: 'system', title: 'BetaNotice', sourceKey: 'src-b', accountId: 'u1', workspaceId: 'ws-beta' })
             await sessions.save({
               id: 'sess-beta',
               version: 1,
@@ -146,11 +148,11 @@ test('both local (BIU_ONLINE=0) and cloud (BIU_ONLINE=1) isolate workspaces into
             ['sess-beta'],
           )
           assert.equal(
-            runWithAccount('u1', () => runWithRequestWorkspace('ws-alpha', () => notices.list().length)),
+            (await runWithAccount('u1', () => runWithRequestWorkspace('ws-alpha', () => notices.listAsync()))).length,
             1,
           )
           assert.equal(
-            runWithAccount('u1', () => runWithRequestWorkspace('ws-alpha', () => notices.list()[0]?.title)),
+            (await runWithAccount('u1', () => runWithRequestWorkspace('ws-alpha', () => notices.listAsync())))[0]?.title,
             'AlphaNotice',
           )
         } finally {
@@ -279,8 +281,9 @@ test('automatically migrates legacy single-DB workspace rows losslessly into per
         shardA.close()
       }
 
-      // Open sessions via SqliteSessionStore -> triggers legacy events migration too
-      const sessions = await ensureSqliteSessionStore(legacyPath, legacyEventsPath)
+      // Open sessions via AsyncSqlSessionStore -> triggers legacy events migration too
+      const sessions = new AsyncSqlSessionStore(new SqliteAsyncDriver({ path: legacyPath }), true)
+      await sessions.prepare()
       try {
         const recA = await runWithRequestWorkspace(wsA.id, () => sessions.load('ag-a'))
         const recBInA = await runWithRequestWorkspace(wsA.id, () => sessions.load('ag-b'))

@@ -381,4 +381,19 @@ test('summarizeHostDeployment and formatHostDeploymentSummary report active topo
     formatHostDeploymentSummary(ctx, 'cloud-api'),
     'topology=cloud-split profile=cloud-api sql=postgres realtime=redis blob=s3 dispatch=redis',
   )
+
+  // Cloud monolith: PostgreSQL + in-memory realtime + local-fs blob + in-process dispatch
+  const monoCtx = new Context()
+  monoCtx.provide('sqlDriver' as never)
+  monoCtx.provide('realtime' as never)
+  monoCtx.provide('blob' as never)
+  monoCtx.provide('agentDispatch' as never)
+  monoCtx.set('sqlDriver' as never, { dialect: 'postgres', isDistributed: true } as never)
+  monoCtx.set('realtime' as never, { driver: 'memory', isDistributed: false } as never)
+  monoCtx.set('blob' as never, { driver: 'local-fs' } as never)
+  monoCtx.set('agentDispatch' as never, { driver: 'in-process', isDistributed: false } as never)
+  assert.equal(
+    formatHostDeploymentSummary(monoCtx, 'cloud-api'),
+    'topology=cloud-monolith profile=cloud-api sql=postgres realtime=memory blob=local-fs dispatch=in-process',
+  )
 })

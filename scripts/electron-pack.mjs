@@ -80,11 +80,16 @@ function readFilteredManifest(profile = 'desktop') {
   }
 }
 
-function configuredHostEntries(profile = 'desktop') {
+export function configuredHostEntries(profile = 'desktop') {
   const config = readFilteredManifest(profile)
   const refs = [...(config.host ?? []), ...(config.plugins ?? [])]
     .map((item) => item.package)
     .filter(Boolean)
+  for (const specifier of refs) {
+    if (specifier === '@biu/host-drivers-cloud' || specifier.startsWith('@biu/host-drivers-cloud/')) {
+      throw new Error(`desktop Electron build must not bundle cloud driver package: ${specifier}`)
+    }
+  }
   const packageDirs = new Map()
   for (const dir of readdirSync(join(root, 'packages'))) {
     const manifest = join(root, 'packages', dir, 'package.json')

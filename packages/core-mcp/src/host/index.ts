@@ -17,7 +17,13 @@ import {
   dataHome,
 } from '@biu/host-runtime/data-paths'
 import { dataPath } from '@biu/host-storage/data-dir'
-import { bindObservability, getAccountPort, getObservabilityPort } from '@biu/host-runtime/ports'
+import {
+  bindObservability,
+  getAccountPort,
+  getObservabilityPort,
+  getSqlDriverPort,
+  type SqlDriverPort,
+} from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { TenantStateMap } from '@biu/host-runtime/tenant-state'
 import { mcpCollection } from './collection.ts'
@@ -168,6 +174,44 @@ function sanitizeAccountSegment(id: string): string {
 }
 
 const MCP_DIAL_KEYS = ['transport', 'command', 'args', 'env', 'cwd', 'url', 'headers'] as const
+const ensuredMcpSqlDrivers = new WeakSet<SqlDriverPort>()
+const ensuringMcpSqlDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
+
+async function ensureMcpSqlTablesAsync(sql: SqlDriverPort): Promise<void> {
+  if (ensuredMcpSqlDrivers.has(sql)) return
+  const inflight = ensuringMcpSqlDrivers.get(sql)
+  if (inflight) return inflight
+  const intType = sql.dialect === 'postgres' ? 'BIGINT' : 'INTEGER'
+  const task = sql
+    .execRaw(`
+      CREATE TABLE IF NOT EXISTS mcp_servers (
+        workspace_id TEXT NOT NULL,
+        server_id TEXT NOT NULL,
+        config_json TEXT NOT NULL,
+        updated_at ${intType} NOT NULL,
+        PRIMARY KEY (workspace_id, server_id)
+      );
+      CREATE INDEX IF NOT EXISTS mcp_servers_workspace ON mcp_servers(workspace_id, server_id);
+
+      CREATE TABLE IF NOT EXISTS mcp_user_enabled (
+        workspace_id TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        server_id TEXT NOT NULL,
+        enabled ${intType} NOT NULL DEFAULT 0,
+        updated_at ${intType} NOT NULL,
+        PRIMARY KEY (workspace_id, account_id, server_id)
+      );
+      CREATE INDEX IF NOT EXISTS mcp_user_enabled_account ON mcp_user_enabled(workspace_id, account_id);
+    `)
+    .then(() => {
+      ensuredMcpSqlDrivers.add(sql)
+    })
+    .finally(() => {
+      ensuringMcpSqlDrivers.delete(sql)
+    })
+  ensuringMcpSqlDrivers.set(sql, task)
+  return task
+}
 
 export class McpService extends Service {
   private defaultServers = new Map<string, ServerState>()
@@ -181,12 +225,12 @@ export class McpService extends Service {
   private userEnabledCache = new BoundedMap<string, Map<string, boolean>>(MAX_USER_ENABLED_CACHE)
   private userEnabledCacheHits = 0
   private userEnabledCacheMisses = 0
-  private configPath: string
+  private configPathOverride: string | null = null
   private disposed = false
 
   constructor(ctx: Context) {
     super(ctx, 'mcp')
-    this.configPath = mcpConfigPath()
+    this.configPathOverride = process.env.BIU_MCP_CONFIG || null
     this.defaultServers.set('echo', echoState())
     this.allBuckets.add(this.defaultServers)
     this.tenantServers = new TenantStateMap(ctx, {
@@ -258,13 +302,96 @@ export class McpService extends Service {
     return getRuntimePolicy().authzMode === 'rbac'
   }
 
+  private cloudSqlDriver(): SqlDriverPort | null {
+    const sql = getSqlDriverPort(this.ctx)
+    if (!sql) return null
+    if (getRuntimePolicy().hostMode === 'cloud' || sql.dialect === 'postgres') return sql
+    return null
+  }
+
+  private async loadWorkspaceConfigsFromSqlAsync(wsId: string): Promise<Map<string, McpServerConfig>> {
+    const sql = this.cloudSqlDriver()
+    if (!sql) return this.sharedConfigsFor(wsId)
+    await ensureMcpSqlTablesAsync(sql)
+    const rows = await sql.query<{ server_id: string; config_json: string }>(
+      `SELECT server_id, config_json FROM mcp_servers WHERE workspace_id = ? ORDER BY server_id ASC`,
+      [wsId],
+    )
+    const fresh = new Map<string, McpServerConfig>()
+    for (const row of rows) {
+      if (!row.server_id || row.server_id === 'echo') continue
+      try {
+        const parsed = JSON.parse(row.config_json) as unknown
+        const cfg = normalizeServerConfig(row.server_id, parsed)
+        if (cfg) fresh.set(cfg.id, cfg)
+      } catch {
+        /* ignore malformed row */
+      }
+    }
+    this.workspaceConfigs.set(wsId, fresh)
+    this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
+    return fresh
+  }
+
+  private async loadUserEnabledFromSqlAsync(wsId: string, accountId: string): Promise<Map<string, boolean>> {
+    const sql = this.cloudSqlDriver()
+    if (!sql) return this.loadUserEnabledMap(wsId, accountId)
+    await ensureMcpSqlTablesAsync(sql)
+    const rows = await sql.query<{ server_id: string; enabled: number }>(
+      `SELECT server_id, enabled FROM mcp_user_enabled WHERE workspace_id = ? AND account_id = ?`,
+      [wsId, accountId],
+    )
+    const map = new Map<string, boolean>()
+    for (const row of rows) {
+      if (row.server_id) map.set(row.server_id, Number(row.enabled) !== 0)
+    }
+    this.userEnabledCache.set(`${wsId}\0${accountId}`, map)
+    return map
+  }
+
+  private async writeUserEnabledAsync(wsId: string, accountId: string, serverId: string, enabled: boolean) {
+    const sql = this.cloudSqlDriver()
+    if (sql) {
+      await ensureMcpSqlTablesAsync(sql)
+      const now = Date.now()
+      await sql.execute(
+        `INSERT INTO mcp_user_enabled (workspace_id, account_id, server_id, enabled, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (workspace_id, account_id, server_id)
+         DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at`,
+        [wsId, accountId, serverId, enabled ? 1 : 0, now],
+      )
+      const key = `${wsId}\0${accountId}`
+      let map = this.userEnabledCache.get(key)
+      if (!map) {
+        map = new Map<string, boolean>()
+        this.userEnabledCache.set(key, map)
+      }
+      map.set(serverId, enabled)
+      return
+    }
+    this.writeUserEnabled(wsId, accountId, serverId, enabled)
+  }
+
+  private async refreshCloudStateAsync(): Promise<void> {
+    const sql = this.cloudSqlDriver()
+    if (!sql) return
+    const wsId = this.isTenantIsolated() ? this.currentWorkspaceSegment() : 'default'
+    if (this.isTenantIsolated() && !wsId) return
+    await this.loadWorkspaceConfigsFromSqlAsync(wsId)
+    const scope = this.userEnabledScope()
+    if (scope) {
+      await this.loadUserEnabledFromSqlAsync(scope.wsId, scope.accountId)
+    }
+  }
+
   private currentWorkspaceSegment(): string {
     const raw = currentRequestWorkspaceId().trim() || currentTenantScope().workspaceId.trim()
     return sanitizeWorkspaceSegment(raw)
   }
 
   private currentConfigPath(wsId = this.currentWorkspaceSegment()) {
-    if (!this.isTenantIsolated()) return this.configPath
+    if (!this.isTenantIsolated()) return this.configPathOverride ?? (this.configPathOverride = mcpConfigPath())
     if (!wsId) throw new Error('workspace scope is required in cloud runtime')
     return dataPath(dataHome(), 'mcp', `${wsId}.json`)
   }
@@ -297,6 +424,10 @@ export class McpService extends Service {
     }
     this.userEnabledCacheMisses += 1
     const map = new Map<string, boolean>()
+    if (this.cloudSqlDriver()) {
+      this.userEnabledCache.set(key, map)
+      return map
+    }
     const filePath = this.userEnabledFilePath(wsId, accountId)
     try {
       if (existsSync(filePath)) {
@@ -317,11 +448,27 @@ export class McpService extends Service {
   private writeUserEnabled(wsId: string, accountId: string, serverId: string, enabled: boolean) {
     const map = this.loadUserEnabledMap(wsId, accountId)
     map.set(serverId, enabled)
+    if (this.cloudSqlDriver()) {
+      void this.writeUserEnabledAsync(wsId, accountId, serverId, enabled).catch(() => undefined)
+      return
+    }
     writeFileAtomicSync(this.userEnabledFilePath(wsId, accountId), JSON.stringify(Object.fromEntries(map), null, 2))
   }
 
   private isServerOwner(id: string, workspaceId: string, accountId: string): boolean {
     const owners = getAccountPort(this.ctx)?.store?.collectionRecordOwners?.(workspaceId, '/mcp')
+    if (!owners) return true
+    const ownerId = owners.get(id)
+    if (!ownerId) return false
+    return ownerId === accountId
+  }
+
+  private async isServerOwnerAsync(id: string, workspaceId: string, accountId: string): Promise<boolean> {
+    const store = getAccountPort(this.ctx)?.store
+    const owners =
+      typeof store?.collectionRecordOwnersAsync === 'function'
+        ? await store.collectionRecordOwnersAsync(workspaceId, '/mcp')
+        : store?.collectionRecordOwners?.(workspaceId, '/mcp')
     if (!owners) return true
     const ownerId = owners.get(id)
     if (!ownerId) return false
@@ -339,12 +486,41 @@ export class McpService extends Service {
     return false
   }
 
+  private async legacyEnabledForViewerAsync(id: string, config: McpServerConfig): Promise<boolean> {
+    const scope = this.userEnabledScope()
+    if (!scope) return config.enabled
+    const map = this.cloudSqlDriver()
+      ? await this.loadUserEnabledFromSqlAsync(scope.wsId, scope.accountId)
+      : this.loadUserEnabledMap(scope.wsId, scope.accountId)
+    if (map.has(id)) return map.get(id)!
+    if (await this.isServerOwnerAsync(id, scope.rawWorkspaceId, scope.rawAccountId)) {
+      return config.enabled
+    }
+    return false
+  }
+
   private activationContext() {
     const account = getAccountPort(this.ctx)?.store
     const activations = account?.activations
     if (!activations) return null
     const workspaceId =
       currentRequestWorkspaceId().trim() || String(account?.activeWorkspaceId?.() ?? '').trim() || 'default'
+    const accountId = currentAccountId().trim() || 'local'
+    return { account, activations, workspaceId, accountId }
+  }
+
+  private async activationContextAsync() {
+    const account = getAccountPort(this.ctx)?.store
+    const activations = account?.activations
+    if (!activations) return null
+    const workspaceId =
+      currentRequestWorkspaceId().trim() ||
+      String(
+        (typeof account?.activeWorkspaceIdAsync === 'function'
+          ? await account.activeWorkspaceIdAsync()
+          : account?.activeWorkspaceId?.()) ?? '',
+      ).trim() ||
+      'default'
     const accountId = currentAccountId().trim() || 'local'
     return { account, activations, workspaceId, accountId }
   }
@@ -395,12 +571,15 @@ export class McpService extends Service {
   }
 
   async syncActivationConnection(id: string) {
+    await this.refreshCloudStateAsync()
     const state = this.servers.get(id)
     if (!state || state.builtin) return
-    const ctx = this.activationContext()
-    const shouldConnect =
-      this.resolveEnabled(id, state.config) ||
-      Boolean(ctx?.activations.hasAnyEnabledRule(ctx.workspaceId, 'mcp', id))
+    const ctx = await this.activationContextAsync()
+    const hasAnyEnabled =
+      ctx && typeof ctx.activations.hasAnyEnabledRuleAsync === 'function'
+        ? await ctx.activations.hasAnyEnabledRuleAsync(ctx.workspaceId, 'mcp', id)
+        : Boolean(ctx?.activations.hasAnyEnabledRule(ctx.workspaceId, 'mcp', id))
+    const shouldConnect = (await this.resolveEnabledAsync(id, state.config)) || hasAnyEnabled
     this.changed()
     if (shouldConnect) {
       if (!state.connection && !incompleteReason(state.config)) {
@@ -413,6 +592,84 @@ export class McpService extends Service {
     }
   }
 
+  private async resolveServerViewerActivationAsync(
+    id: string,
+    config: McpServerConfig,
+  ): Promise<EffectiveViewerActivation> {
+    const legacy = await this.legacyEnabledForViewerAsync(id, config)
+    const ctx = await this.activationContextAsync()
+    if (!ctx) {
+      return resolveViewerActivation('mcp', emptyActivationBundle(), legacy)
+    }
+    const bundle =
+      typeof ctx.activations.bundleForAsync === 'function'
+        ? await ctx.activations.bundleForAsync({
+            workspaceId: ctx.workspaceId,
+            resourceKind: 'mcp',
+            resourceId: id,
+            accountId: ctx.accountId,
+          })
+        : ctx.activations.bundleFor({
+            workspaceId: ctx.workspaceId,
+            resourceKind: 'mcp',
+            resourceId: id,
+            accountId: ctx.accountId,
+          })
+    return resolveViewerActivation('mcp', bundle, legacy)
+  }
+
+  private async resolveServerAgentActivationAsync(
+    id: string,
+    config: McpServerConfig,
+    sessionId: string,
+  ): Promise<EffectiveAgentActivation> {
+    const legacy = await this.legacyEnabledForViewerAsync(id, config)
+    const ctx = await this.activationContextAsync()
+    if (!ctx) {
+      return resolveAgentActivation('mcp', emptyActivationBundle(), {
+        agentId: sessionId,
+        usePersonalOverride: true,
+        legacyEnabled: legacy,
+      })
+    }
+    const acc = ctx.account as
+      | (typeof ctx.account & {
+          tenantForRecordAsync?: (col: string, recId: string) => Promise<{ workspaceId: string; accountId: string } | null>
+        })
+      | undefined
+    const tenant =
+      typeof acc?.tenantForRecordAsync === 'function'
+        ? await acc.tenantForRecordAsync('/agents', sessionId)
+        : ctx.account?.tenantForRecord?.('/agents', sessionId)
+    const agentOwner = tenant?.accountId?.trim() || ctx.accountId
+    const usePersonalOverride = ctx.accountId === 'local' || ctx.accountId === agentOwner
+    const bundle =
+      typeof ctx.activations.bundleForAsync === 'function'
+        ? await ctx.activations.bundleForAsync({
+            workspaceId: ctx.workspaceId,
+            resourceKind: 'mcp',
+            resourceId: id,
+            accountId: ctx.accountId,
+            agentOwnerAccountId: agentOwner,
+          })
+        : ctx.activations.bundleFor({
+            workspaceId: ctx.workspaceId,
+            resourceKind: 'mcp',
+            resourceId: id,
+            accountId: ctx.accountId,
+            agentOwnerAccountId: agentOwner,
+          })
+    return resolveAgentActivation('mcp', bundle, {
+      agentId: sessionId,
+      usePersonalOverride,
+      legacyEnabled: legacy,
+    })
+  }
+
+  private async resolveEnabledAsync(id: string, config: McpServerConfig): Promise<boolean> {
+    return (await this.resolveServerViewerActivationAsync(id, config)).enabled
+  }
+
   private sharedConfigsFor(wsId: string): Map<string, McpServerConfig> {
     let map = this.workspaceConfigs.get(wsId)
     if (map) {
@@ -421,9 +678,11 @@ export class McpService extends Service {
     }
     this.workspaceConfigsMisses += 1
     map = new Map<string, McpServerConfig>()
-    for (const config of readMcpConfig(this.currentConfigPath(wsId))) {
-      if (config.id === 'echo') continue
-      map.set(config.id, config)
+    if (!this.cloudSqlDriver()) {
+      for (const config of readMcpConfig(this.currentConfigPath(wsId))) {
+        if (config.id === 'echo') continue
+        map.set(config.id, config)
+      }
     }
     this.workspaceConfigs.set(wsId, map)
     this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
@@ -431,6 +690,10 @@ export class McpService extends Service {
   }
 
   private persistWorkspaceShared(wsId: string) {
+    if (this.cloudSqlDriver()) {
+      this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
+      return
+    }
     const configs = [...this.sharedConfigsFor(wsId).values()]
     writeMcpConfig(configs, this.currentConfigPath(wsId))
     this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
@@ -490,18 +753,31 @@ export class McpService extends Service {
     return bucket
   }
 
-  /** 读 .biu/mcp.json 并连上当前账号 enabled 的 server。连接失败只记在行上，不拖住启动。 */
+  /** 读 .biu/mcp.json（或云端 SQL `mcp_servers`）并连上当前账号 enabled 的 server。连接失败只记在行上，不拖住启动。 */
   async restore() {
+    const sql = this.cloudSqlDriver()
     if (this.isTenantIsolated()) {
       const wsId = this.currentWorkspaceSegment()
       if (!wsId) return
-      const fresh = new Map<string, McpServerConfig>()
-      for (const config of readMcpConfig(this.currentConfigPath(wsId))) {
-        if (config.id === 'echo') continue
-        fresh.set(config.id, config)
+      if (sql) {
+        await this.loadWorkspaceConfigsFromSqlAsync(wsId)
+        const scope = this.userEnabledScope()
+        if (scope) await this.loadUserEnabledFromSqlAsync(scope.wsId, scope.accountId)
+      } else {
+        const fresh = new Map<string, McpServerConfig>()
+        for (const config of readMcpConfig(this.currentConfigPath(wsId))) {
+          if (config.id === 'echo') continue
+          fresh.set(config.id, config)
+        }
+        this.workspaceConfigs.set(wsId, fresh)
+        this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
       }
-      this.workspaceConfigs.set(wsId, fresh)
-      this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
+    } else if (sql) {
+      const fresh = await this.loadWorkspaceConfigsFromSqlAsync('default')
+      for (const config of fresh.values()) {
+        if (config.id === 'echo') continue
+        this.defaultServers.set(config.id, createIdleServerState(config))
+      }
     } else {
       for (const config of readMcpConfig(this.currentConfigPath())) {
         if (config.id === 'echo') continue
@@ -510,10 +786,14 @@ export class McpService extends Service {
     }
     const bucket = this.servers
     this.changed()
-    const pending = [...bucket.values()]
-      // 草稿行（字段还没填齐）不去连，留在 idle 等用户补完。
-      .filter((state) => !state.builtin && this.resolveEnabled(state.config.id, state.config) && !incompleteReason(state.config))
-      .map((state) => this.connect(state.config.id).catch(() => undefined))
+    const pending: Promise<unknown>[] = []
+    for (const state of bucket.values()) {
+      if (state.builtin || incompleteReason(state.config)) continue
+      const enabled = sql
+        ? await this.resolveEnabledAsync(state.config.id, state.config)
+        : this.resolveEnabled(state.config.id, state.config)
+      if (enabled) pending.push(this.connect(state.config.id).catch(() => undefined))
+    }
     await Promise.all(pending)
   }
 
@@ -543,11 +823,133 @@ export class McpService extends Service {
     writeMcpConfig(servers, this.currentConfigPath())
   }
 
+  private async mutatePersistedConfigsAsync(op: {
+    deleteId?: string
+    set?: { id: string; config: McpServerConfig; state?: ServerState; initialUserEnabled?: boolean }
+    migrateEnabledFromId?: string
+  }): Promise<void> {
+    const sql = this.cloudSqlDriver()
+    if (!sql) {
+      this.mutatePersistedConfigs(op)
+      return
+    }
+    await ensureMcpSqlTablesAsync(sql)
+    const wsId = this.isTenantIsolated() ? this.currentWorkspaceSegment() : 'default'
+    if (this.isTenantIsolated() && !wsId) throw new Error('workspace scope is required in cloud runtime')
+    const now = Date.now()
+    await sql.transaction(async (tx) => {
+      if (op.deleteId) {
+        await tx.execute(`DELETE FROM mcp_servers WHERE workspace_id = ? AND server_id = ?`, [wsId, op.deleteId])
+      }
+      if (op.set) {
+        await tx.execute(
+          `INSERT INTO mcp_servers (workspace_id, server_id, config_json, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT (workspace_id, server_id)
+           DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at`,
+          [wsId, op.set.id, JSON.stringify(op.set.config), now],
+        )
+      }
+      if (op.migrateEnabledFromId && op.set) {
+        await tx.execute(
+          `UPDATE mcp_user_enabled SET server_id = ?, updated_at = ?
+           WHERE workspace_id = ? AND server_id = ?`,
+          [op.set.id, now, wsId, op.migrateEnabledFromId],
+        )
+      } else if (op.deleteId && !op.set) {
+        await tx.execute(`DELETE FROM mcp_user_enabled WHERE workspace_id = ? AND server_id = ?`, [wsId, op.deleteId])
+      }
+      if (op.set?.initialUserEnabled !== undefined) {
+        const scope = this.userEnabledScope()
+        if (scope) {
+          await tx.execute(
+            `INSERT INTO mcp_user_enabled (workspace_id, account_id, server_id, enabled, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (workspace_id, account_id, server_id)
+             DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at`,
+            [scope.wsId, scope.accountId, op.set.id, op.set.initialUserEnabled ? 1 : 0, now],
+          )
+        }
+      }
+    })
+    // Update local memory caches to match persisted SQL state
+    if (this.isTenantIsolated()) {
+      const shared = this.sharedConfigsFor(wsId)
+      if (op.deleteId) shared.delete(op.deleteId)
+      if (op.set) shared.set(op.set.id, op.set.config)
+      this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
+      if (op.migrateEnabledFromId && op.set) {
+        const fromId = op.migrateEnabledFromId
+        const toId = op.set.id
+        for (const [key, map] of this.userEnabledCache) {
+          if (!key.startsWith(`${wsId}\0`) || !map.has(fromId)) continue
+          const prev = map.get(fromId)!
+          map.delete(fromId)
+          map.set(toId, prev)
+        }
+      } else if (op.deleteId && !op.set) {
+        for (const [key, map] of this.userEnabledCache) {
+          if (key.startsWith(`${wsId}\0`)) map.delete(op.deleteId)
+        }
+      }
+      if (op.set?.initialUserEnabled !== undefined) {
+        const scope = this.userEnabledScope()
+        if (scope) {
+          const map = this.loadUserEnabledMap(scope.wsId, scope.accountId)
+          map.set(op.set.id, op.set.initialUserEnabled)
+        }
+      }
+      if (op.set?.state) {
+        op.set.state.config = op.set.config
+        this.bucketRevisions.set(this.servers, this.workspaceRevisions.get(wsId) ?? 0)
+      } else if (op.deleteId && !op.set) {
+        this.servers.delete(op.deleteId)
+        this.bucketRevisions.set(this.servers, this.workspaceRevisions.get(wsId) ?? 0)
+      } else {
+        this.syncBucketFromWorkspace(this.servers, wsId)
+      }
+    } else {
+      if (op.deleteId) this.defaultServers.delete(op.deleteId)
+      if (op.set) {
+        if (op.set.state) op.set.state.config = op.set.config
+        else this.defaultServers.set(op.set.id, createIdleServerState(op.set.config))
+      }
+    }
+  }
+
   private mutatePersistedConfigs(op: {
     deleteId?: string
     set?: { id: string; config: McpServerConfig; state?: ServerState; initialUserEnabled?: boolean }
     migrateEnabledFromId?: string
   }) {
+    if (this.cloudSqlDriver()) {
+      void this.mutatePersistedConfigsAsync(op).catch(() => undefined)
+      // Also eagerly apply in-memory updates so synchronous callers see the new entry immediately
+      if (this.isTenantIsolated()) {
+        const wsId = this.currentWorkspaceSegment()
+        if (!wsId) throw new Error('workspace scope is required in cloud runtime')
+        const shared = this.sharedConfigsFor(wsId)
+        if (op.deleteId) shared.delete(op.deleteId)
+        if (op.set) shared.set(op.set.id, op.set.config)
+        this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
+        if (op.set?.state) {
+          op.set.state.config = op.set.config
+          this.bucketRevisions.set(this.servers, this.workspaceRevisions.get(wsId) ?? 0)
+        } else if (op.deleteId && !op.set) {
+          this.servers.delete(op.deleteId)
+          this.bucketRevisions.set(this.servers, this.workspaceRevisions.get(wsId) ?? 0)
+        } else {
+          this.syncBucketFromWorkspace(this.servers, wsId)
+        }
+      } else {
+        if (op.deleteId) this.defaultServers.delete(op.deleteId)
+        if (op.set) {
+          if (op.set.state) op.set.state.config = op.set.config
+          else this.defaultServers.set(op.set.id, createIdleServerState(op.set.config))
+        }
+      }
+      return
+    }
     if (this.isTenantIsolated()) {
       const wsId = this.currentWorkspaceSegment()
       if (!wsId) throw new Error('workspace scope is required in cloud runtime')
@@ -791,89 +1193,121 @@ export class McpService extends Service {
     return this.row(state)
   }
 
-  /** 挂载/覆盖一台 server，落盘到共享配置。当前账号 enabled 时立刻连。 */
+  /** 挂载/覆盖一台 server，落盘到共享配置（云端写 SQL `mcp_servers`）。当前账号 enabled 时立刻连。 */
   async upsert(raw: Record<string, unknown> & { id: string }) {
+    await this.refreshCloudStateAsync()
     const config = normalizeServerConfig(raw.id, raw)
     if (!config) throw new Error(`invalid mcp server config: ${raw.id}`)
     assertCloudTransportAllowed(config.transport)
     if (config.id === 'echo') throw new Error('echo is reserved for the built-in server')
     const existing = this.servers.get(config.id)
     if (existing?.connection) await this.disconnect(config.id)
-    this.mutatePersistedConfigs({ set: { id: config.id, config, initialUserEnabled: config.enabled } })
-    if (this.resolveEnabled(config.id, config)) await this.connect(config.id)
-    return this.row(this.require(config.id))
+    await this.mutatePersistedConfigsAsync({ set: { id: config.id, config, initialUserEnabled: config.enabled } })
+    if (await this.resolveEnabledAsync(config.id, config)) await this.connect(config.id)
+    return this.rowAsync(this.require(config.id))
   }
 
-  private hasServerPolicy(id: string, workspaceId: string): boolean {
-    const owners = getAccountPort(this.ctx)?.store?.collectionRecordOwners?.(workspaceId, '/mcp')
+  private async hasServerPolicyAsync(id: string, workspaceId: string): Promise<boolean> {
+    const store = getAccountPort(this.ctx)?.store
+    const owners =
+      typeof store?.collectionRecordOwnersAsync === 'function'
+        ? await store.collectionRecordOwnersAsync(workspaceId, '/mcp')
+        : store?.collectionRecordOwners?.(workspaceId, '/mcp')
     return Boolean(owners?.has(id))
   }
 
   async setEnabled(id: string, enabled: boolean) {
+    await this.refreshCloudStateAsync()
     const state = this.require(id)
     if (state.builtin) throw new Error('built-in echo server is always enabled')
     const scope = this.userEnabledScope()
-    const actCtx = this.activationContext()
+    const actCtx = await this.activationContextAsync()
     if (scope) {
-      if (this.hasServerPolicy(id, scope.rawWorkspaceId) && !this.canReadServer(id)) {
+      if ((await this.hasServerPolicyAsync(id, scope.rawWorkspaceId)) && !(await this.canReadServerAsync(id))) {
         throw new Error(`permission denied: mcp server is private (${id})`)
       }
-      this.writeUserEnabled(scope.wsId, scope.accountId, id, enabled)
+      await this.writeUserEnabledAsync(scope.wsId, scope.accountId, id, enabled)
       if (actCtx) {
-        const current = actCtx.activations.bundleFor({
+        const current =
+          typeof actCtx.activations.bundleForAsync === 'function'
+            ? await actCtx.activations.bundleForAsync({
+                workspaceId: actCtx.workspaceId,
+                resourceKind: 'mcp',
+                resourceId: id,
+                accountId: actCtx.accountId,
+              })
+            : actCtx.activations.bundleFor({
+                workspaceId: actCtx.workspaceId,
+                resourceKind: 'mcp',
+                resourceId: id,
+                accountId: actCtx.accountId,
+              })
+        const rule = {
           workspaceId: actCtx.workspaceId,
-          resourceKind: 'mcp',
+          resourceKind: 'mcp' as const,
           resourceId: id,
-          accountId: actCtx.accountId,
-        })
-        actCtx.activations.setRule({
-          workspaceId: actCtx.workspaceId,
-          resourceKind: 'mcp',
-          resourceId: id,
-          scopeKind: 'account',
+          scopeKind: 'account' as const,
           accountId: actCtx.accountId,
           enabled,
-          targetMode: current.personalRule?.targetMode ?? 'all',
+          targetMode: current.personalRule?.targetMode ?? ('all' as const),
           agentIds: current.personalRule?.agentIds ?? [],
           updatedBy: actCtx.accountId,
-        })
+        }
+        if (typeof actCtx.activations.setRuleAsync === 'function') {
+          await actCtx.activations.setRuleAsync(rule)
+        } else {
+          actCtx.activations.setRule(rule)
+        }
       }
       this.changed()
       if (!enabled) {
-        if (actCtx?.activations.hasAnyEnabledRule(actCtx.workspaceId, 'mcp', id)) {
-          return this.row(this.require(id))
+        const hasAny =
+          actCtx && typeof actCtx.activations.hasAnyEnabledRuleAsync === 'function'
+            ? await actCtx.activations.hasAnyEnabledRuleAsync(actCtx.workspaceId, 'mcp', id)
+            : Boolean(actCtx?.activations.hasAnyEnabledRule(actCtx.workspaceId, 'mcp', id))
+        if (hasAny) {
+          return this.rowAsync(this.require(id))
         }
         return this.disconnect(id)
       }
       return this.connect(id)
     }
     if (actCtx) {
-      const current = actCtx.activations.bundleFor({
-        workspaceId: actCtx.workspaceId,
-        resourceKind: 'mcp',
-        resourceId: id,
-        accountId: actCtx.accountId,
-      })
+      const current =
+        typeof actCtx.activations.bundleForAsync === 'function'
+          ? await actCtx.activations.bundleForAsync({
+              workspaceId: actCtx.workspaceId,
+              resourceKind: 'mcp',
+              resourceId: id,
+              accountId: actCtx.accountId,
+            })
+          : actCtx.activations.bundleFor({
+              workspaceId: actCtx.workspaceId,
+              resourceKind: 'mcp',
+              resourceId: id,
+              accountId: actCtx.accountId,
+            })
       if (current.personalRule) {
-        actCtx.activations.setRule({
+        const rule = {
           workspaceId: actCtx.workspaceId,
-          resourceKind: 'mcp',
+          resourceKind: 'mcp' as const,
           resourceId: id,
-          scopeKind: 'account',
+          scopeKind: 'account' as const,
           accountId: actCtx.accountId,
           enabled,
-          targetMode: current.personalRule?.targetMode ?? 'all',
+          targetMode: current.personalRule?.targetMode ?? ('all' as const),
           agentIds: current.personalRule?.agentIds ?? [],
           updatedBy: actCtx.accountId,
-        })
+        }
+        if (typeof actCtx.activations.setRuleAsync === 'function') {
+          await actCtx.activations.setRuleAsync(rule)
+        } else {
+          actCtx.activations.setRule(rule)
+        }
       }
     }
-    state.config = { ...state.config, enabled }
-    if (this.isTenantIsolated()) {
-      const wsId = this.currentWorkspaceSegment()
-      if (wsId) this.sharedConfigsFor(wsId).set(id, state.config)
-    }
-    this.persist()
+    const nextConfig = { ...state.config, enabled }
+    await this.mutatePersistedConfigsAsync({ set: { id, config: nextConfig, state } })
     if (!enabled) return this.disconnect(id)
     return this.connect(id)
   }
@@ -888,6 +1322,17 @@ export class McpService extends Service {
     }
   }
 
+  async configOfAsync(id: string): Promise<McpServerConfig> {
+    await this.refreshCloudStateAsync()
+    const state = this.require(id)
+    return {
+      ...state.config,
+      enabled: state.builtin ? true : await this.resolveEnabledAsync(id, state.config),
+      args: [...state.config.args],
+      tools: { ...state.config.tools },
+    }
+  }
+
   private isRecordTakenByOtherWorkspace(id: string): boolean {
     if (!this.isTenantIsolated()) return false
     const wsId = currentRequestWorkspaceId().trim()
@@ -895,27 +1340,40 @@ export class McpService extends Service {
     return Boolean(getAccountPort(this.ctx)?.store?.isRecordTakenByOtherWorkspace?.(wsId, '/mcp', id))
   }
 
+  private async isRecordTakenByOtherWorkspaceAsync(id: string): Promise<boolean> {
+    if (!this.isTenantIsolated()) return false
+    const wsId = currentRequestWorkspaceId().trim()
+    if (!wsId) return false
+    const store = getAccountPort(this.ctx)?.store
+    if (!store) return false
+    if (typeof store.isRecordTakenByOtherWorkspaceAsync === 'function') {
+      return Boolean(await store.isRecordTakenByOtherWorkspaceAsync(wsId, '/mcp', id))
+    }
+    return Boolean(store.isRecordTakenByOtherWorkspace?.(wsId, '/mcp', id))
+  }
+
   /** 改 id：迁移配置并按需重连。表格里改「服务器」列走这条。 */
   async rename(id: string, nextId: string) {
+    await this.refreshCloudStateAsync()
     const state = this.require(id)
     if (state.builtin) throw new Error('cannot rename the built-in echo server')
     const wanted = String(nextId ?? '').trim()
-    if (wanted === id) return this.row(state)
+    if (wanted === id) return this.rowAsync(state)
     if (this.servers.has(wanted)) throw new Error(`mcp server already exists: ${wanted}`)
-    if (this.isRecordTakenByOtherWorkspace(wanted)) {
+    if (await this.isRecordTakenByOtherWorkspaceAsync(wanted)) {
       throw new Error(`mcp server already exists: ${wanted}`)
     }
     const config = normalizeServerConfig(wanted, { ...state.config, id: wanted })
     if (!config) throw new Error(`invalid mcp server id: ${nextId}`)
     const wasConnected = Boolean(state.connection)
-    const wasEnabled = this.resolveEnabled(id, state.config)
+    const wasEnabled = await this.resolveEnabledAsync(id, state.config)
     await state.connection?.close()
-    this.mutatePersistedConfigs({ deleteId: id, set: { id: wanted, config }, migrateEnabledFromId: id })
+    await this.mutatePersistedConfigsAsync({ deleteId: id, set: { id: wanted, config }, migrateEnabledFromId: id })
     if (wasConnected || (wasEnabled && !incompleteReason(config))) {
       await this.connect(wanted).catch(() => undefined)
     }
     this.changed()
-    return this.row(this.require(wanted))
+    return this.rowAsync(this.require(wanted))
   }
 
   /**
@@ -923,6 +1381,7 @@ export class McpService extends Service {
    * 这样在表格里改一个 deny 不会白白掐断一条正常连接。
    */
   async patchConfig(id: string, patch: Partial<McpServerConfig>) {
+    await this.refreshCloudStateAsync()
     const state = this.require(id)
     if (state.builtin) throw new Error('cannot edit the built-in echo server')
     const scope = this.userEnabledScope()
@@ -930,11 +1389,11 @@ export class McpService extends Service {
     if (scope && patchKeys.length === 1 && patchKeys[0] === 'enabled') {
       return this.setEnabled(id, patch.enabled !== false).catch((error) => {
         if (isMcpPolicyOrQuotaError(error)) throw error
-        return this.row(this.require(id))
+        return this.rowAsync(this.require(id))
       })
     }
     const before = state.config
-    const beforeEnabled = this.resolveEnabled(id, before)
+    const beforeEnabled = await this.resolveEnabledAsync(id, before)
     const { enabled: nextEnabledRaw, ...sharedPatch } = patch
     const merged = normalizeServerConfig(id, {
       ...before,
@@ -945,10 +1404,10 @@ export class McpService extends Service {
     assertCloudTransportAllowed(merged.transport)
     const redial = MCP_DIAL_KEYS.some((key) => JSON.stringify(before[key]) !== JSON.stringify(merged[key]))
     if (scope && nextEnabledRaw !== undefined) {
-      this.writeUserEnabled(scope.wsId, scope.accountId, id, nextEnabledRaw !== false)
+      await this.writeUserEnabledAsync(scope.wsId, scope.accountId, id, nextEnabledRaw !== false)
     }
-    const effectiveEnabled = this.resolveEnabled(id, merged)
-    this.mutatePersistedConfigs({ set: { id, config: merged, state } })
+    const effectiveEnabled = await this.resolveEnabledAsync(id, merged)
+    await this.mutatePersistedConfigsAsync({ set: { id, config: merged, state } })
     this.changed()
     if (redial) {
       if (state.connection) await this.disconnect(id)
@@ -957,15 +1416,15 @@ export class McpService extends Service {
           if (isMcpPolicyOrQuotaError(error)) throw error
         })
       }
-      return this.row(this.require(id))
+      return this.rowAsync(this.require(id))
     }
     if (effectiveEnabled !== beforeEnabled) {
       return this.setEnabled(id, effectiveEnabled).catch((error) => {
         if (isMcpPolicyOrQuotaError(error)) throw error
-        return this.row(this.require(id))
+        return this.rowAsync(this.require(id))
       })
     }
-    return this.row(this.require(id))
+    return this.rowAsync(this.require(id))
   }
 
   /** 工具选择：只改配置，读时过滤立即生效，不需要重连。 */
@@ -978,15 +1437,33 @@ export class McpService extends Service {
     return this.row(state)
   }
 
+  async setToolFilterAsync(id: string, filter: unknown) {
+    await this.refreshCloudStateAsync()
+    const state = this.require(id)
+    if (state.builtin) throw new Error('cannot filter the built-in echo server')
+    const nextConfig = { ...state.config, tools: normalizeToolFilter(filter) }
+    await this.mutatePersistedConfigsAsync({ set: { id, config: nextConfig, state } })
+    this.changed()
+    return this.rowAsync(state)
+  }
+
   async remove(id: string) {
+    await this.refreshCloudStateAsync()
     const state = this.require(id)
     if (state.builtin) throw new Error('cannot remove built-in echo server')
     state.connectEpoch += 1
     const conn = state.connection
     state.connection = undefined
     await conn?.close()
-    this.mutatePersistedConfigs({ deleteId: id })
-    this.activationContext()?.activations.deleteResource('mcp', id, this.activationContext()?.workspaceId)
+    await this.mutatePersistedConfigsAsync({ deleteId: id })
+    const actCtx = await this.activationContextAsync()
+    if (actCtx) {
+      if (typeof actCtx.activations.deleteResourceAsync === 'function') {
+        await actCtx.activations.deleteResourceAsync('mcp', id, actCtx.workspaceId)
+      } else {
+        actCtx.activations.deleteResource('mcp', id, actCtx.workspaceId)
+      }
+    }
     this.changed()
     return { id, removed: true }
   }
@@ -1002,8 +1479,7 @@ export class McpService extends Service {
     return this.row(state)
   }
 
-  /** 界面「新建」用：先落一行停用的 stdio 草稿，字段在表格里慢慢填。 */
-  draft() {
+  private allocateDraftId(): string {
     let id = 'new-server'
     if (this.isTenantIsolated()) {
       let allocated = ''
@@ -1019,17 +1495,54 @@ export class McpService extends Service {
     } else {
       for (let n = 2; this.servers.has(id); n++) id = `new-server-${n}`
     }
-    const config = normalizeServerConfig(id, { transport: 'stdio', command: '', enabled: false })
+    return id
+  }
+
+  private async allocateDraftIdAsync(): Promise<string> {
+    let id = 'new-server'
+    if (this.isTenantIsolated()) {
+      let allocated = ''
+      for (let attempt = 0; attempt < 64; attempt++) {
+        const candidate = `new-server-${randomBytes(4).toString('hex')}`
+        if (!this.servers.has(candidate) && !(await this.isRecordTakenByOtherWorkspaceAsync(candidate))) {
+          allocated = candidate
+          break
+        }
+      }
+      if (!allocated) throw new Error('could not allocate mcp draft id')
+      id = allocated
+    } else {
+      for (let n = 2; this.servers.has(id); n++) id = `new-server-${n}`
+    }
+    return id
+  }
+
+  /** 界面「新建」用：先落一行停用的草稿（云端默认 http，桌面默认 stdio），字段在表格里慢慢填。 */
+  draft() {
+    const id = this.allocateDraftId()
+    const defaultTransport = getRuntimePolicy().allowHostProcess ? 'stdio' : 'http'
+    const config = normalizeServerConfig(id, { transport: defaultTransport, command: '', url: '', enabled: false })
     if (!config) throw new Error(`cannot create mcp draft: ${id}`)
     this.mutatePersistedConfigs({ set: { id, config, initialUserEnabled: false } })
     this.changed()
     return this.row(this.require(id))
   }
 
+  async draftAsync() {
+    await this.refreshCloudStateAsync()
+    const id = await this.allocateDraftIdAsync()
+    const defaultTransport = getRuntimePolicy().allowHostProcess ? 'stdio' : 'http'
+    const config = normalizeServerConfig(id, { transport: defaultTransport, command: '', url: '', enabled: false })
+    if (!config) throw new Error(`cannot create mcp draft: ${id}`)
+    await this.mutatePersistedConfigsAsync({ set: { id, config, initialUserEnabled: false } })
+    this.changed()
+    return this.rowAsync(this.require(id))
+  }
+
   /** 兼容旧签名：等价于 upsert 一台 stdio server 并连上。 */
   async addStdio(id: string, command: string, args: string[] = [], extra: Record<string, unknown> = {}) {
     await this.upsert({ ...extra, id, command, args, transport: 'stdio' })
-    return this.listTools()
+    return this.listToolsAsync()
   }
 
   private canReadServer(id: string): boolean {
@@ -1037,6 +1550,30 @@ export class McpService extends Service {
     const authz = getAccountPort(this.ctx)?.authorization
     const actor = authz?.currentActor?.()
     if (!authz?.authorize || !actor) return true
+    return authz.authorize(actor, 'resource:read', {
+      type: 'record',
+      workspaceId: actor.workspaceId,
+      collection: '/mcp',
+      recordId: id,
+    }).allowed
+  }
+
+  private async canReadServerAsync(id: string): Promise<boolean> {
+    if (getRuntimePolicy().authzMode !== 'rbac') return true
+    const authz = getAccountPort(this.ctx)?.authorization
+    const actor = authz?.currentActor?.()
+    if (!authz || !actor) return true
+    if (typeof authz.authorizeAsync === 'function') {
+      return (
+        await authz.authorizeAsync(actor, 'resource:read', {
+          type: 'record',
+          workspaceId: actor.workspaceId,
+          collection: '/mcp',
+          recordId: id,
+        })
+      ).allowed
+    }
+    if (!authz.authorize) return true
     return authz.authorize(actor, 'resource:read', {
       type: 'record',
       workspaceId: actor.workspaceId,
@@ -1111,10 +1648,42 @@ export class McpService extends Service {
     }
   }
 
+  private async rowAsync(state: ServerState): Promise<McpServerRow> {
+    const info = state.connection?.serverInfo()
+    const missing = state.builtin ? '' : incompleteReason(state.config)
+    const view = state.builtin ? null : await this.resolveServerViewerActivationAsync(state.config.id, state.config)
+    return {
+      id: state.config.id,
+      transport: state.config.transport,
+      command: state.config.command,
+      args: [...state.config.args],
+      url: state.config.url,
+      cwd: state.config.cwd,
+      enabled: state.builtin ? true : Boolean(view?.enabled),
+      activationScope: state.builtin ? '内置' : (view?.summary ?? '停用'),
+      builtin: state.builtin,
+      status: state.status,
+      error: state.error || missing,
+      serverName: info?.name ?? '',
+      serverVersion: info?.version ?? '',
+      connectedAt: state.connectedAt,
+      toolCount: this.visibleTools(state).length,
+      totalToolCount: state.tools.length,
+      allow: [...state.config.tools.allow],
+      deny: [...state.config.tools.deny],
+    }
+  }
+
   listServers(): McpServerRow[] {
     return [...this.servers.values()]
       .map((state) => this.row(state))
       .sort((a, b) => a.id.localeCompare(b.id))
+  }
+
+  async listServersAsync(): Promise<McpServerRow[]> {
+    await this.refreshCloudStateAsync()
+    const rows = await Promise.all([...this.servers.values()].map((state) => this.rowAsync(state)))
+    return rows.sort((a, b) => a.id.localeCompare(b.id))
   }
 
   listVisibleServers(): McpServerRow[] {
@@ -1129,11 +1698,58 @@ export class McpService extends Service {
     })
   }
 
+  async listVisibleServersAsync(): Promise<McpServerRow[]> {
+    const sessionId = currentSessionId()
+    const all = await this.listServersAsync()
+    const out: McpServerRow[] = []
+    for (const row of all) {
+      if (row.builtin) {
+        out.push(row)
+        continue
+      }
+      if (!(await this.canReadServerAsync(row.id))) continue
+      if (!sessionId) {
+        out.push(row)
+        continue
+      }
+      const state = this.servers.get(row.id)
+      if (!state) continue
+      if ((await this.resolveServerAgentActivationAsync(row.id, state.config, sessionId)).active) {
+        out.push(row)
+      }
+    }
+    return out
+  }
+
+  async listToolsAsync(serverId?: string) {
+    await this.refreshCloudStateAsync()
+    const sessionId = currentSessionId()
+    const candidates = serverId ? [this.require(serverId)] : [...this.servers.values()]
+    const states: ServerState[] = []
+    for (const state of candidates) {
+      if (state.builtin) {
+        states.push(state)
+        continue
+      }
+      if (!(await this.canReadServerAsync(state.config.id))) continue
+      if (sessionId) {
+        const act = await this.resolveServerAgentActivationAsync(state.config.id, state.config, sessionId)
+        if (serverId ? act.active : act.autoInject) states.push(state)
+      } else if (await this.resolveEnabledAsync(state.config.id, state.config)) {
+        states.push(state)
+      }
+    }
+    return states.flatMap((state) =>
+      this.visibleTools(state).map((tool) => ({ server: state.config.id, ...tool })),
+    )
+  }
+
   async call(serverId: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) {
     const obs = getObservabilityPort(this.ctx)
     const started = performance.now()
     try {
       if (signal?.aborted) throw new Error('cancelled')
+      await this.refreshCloudStateAsync()
       const state = this.require(serverId)
       if (state.builtin) {
         if (name !== 'mcp_echo') throw new Error(`unknown mcp tool: ${name}`)
@@ -1146,7 +1762,7 @@ export class McpService extends Service {
         })
         return result
       }
-      if (!this.canReadServer(serverId)) {
+      if (!(await this.canReadServerAsync(serverId))) {
         throw new Error(`permission denied: mcp server is private (${serverId})`)
       }
       // 工具选择是硬约束：被排除的工具即使 Agent 猜到名字也调不动。
@@ -1156,7 +1772,7 @@ export class McpService extends Service {
       const sessionId = currentSessionId()
       let connectError: unknown
       if (sessionId) {
-        const act = this.resolveServerAgentActivation(serverId, state.config, sessionId)
+        const act = await this.resolveServerAgentActivationAsync(serverId, state.config, sessionId)
         if (!act.active) {
           throw new Error(`mcp server disabled for current agent (${act.sourceLabel}): ${serverId}`)
         }
@@ -1165,7 +1781,7 @@ export class McpService extends Service {
             connectError = error
           })
         }
-      } else if (!this.resolveEnabled(serverId, state.config)) {
+      } else if (!(await this.resolveEnabledAsync(serverId, state.config))) {
         throw new Error(`mcp server not connected (disabled for current account): ${serverId}`)
       } else if (!state.connection && state.idleDisconnected && !incompleteReason(state.config)) {
         await this.connect(serverId).catch((error) => {
@@ -1241,7 +1857,7 @@ export function apply(ctx: Context) {
       '列出已挂载的 MCP 服务器及连接状态（status: ready/idle/connecting/error）。toolCount 是工具选择后暴露的数量，totalToolCount 是服务器实际提供的数量。',
     parameters: { type: 'object', properties: {} },
     execution: 'parallel',
-    execute: () => mcp.listVisibleServers(),
+    execute: () => mcp.listVisibleServersAsync(),
   })
   ctx.tools.register({
     name: 'mcp_list',
@@ -1259,11 +1875,11 @@ export function apply(ctx: Context) {
       },
     },
     execution: 'parallel',
-    execute: (args) => {
+    execute: async (args) => {
       const server = String(args.server ?? '').trim()
       const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : ''
       const includeSchema = args.include_schema !== false
-      const listed = mcp.listTools(server || undefined)
+      const listed = await mcp.listToolsAsync(server || undefined)
       const filtered = query
         ? listed.filter(
             (item) =>

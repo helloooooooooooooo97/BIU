@@ -1,6 +1,8 @@
 import { unwrapSqliteHandle } from './sqlite-pool.ts'
 
 export {
+  SQLITE_DESKTOP_ONLY_ERROR,
+  assertSqliteAllowed,
   openSqlite,
   configureSqlite,
   quoteSqlitePath,

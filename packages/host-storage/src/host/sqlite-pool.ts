@@ -1,9 +1,7 @@
 import { statSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { resolvePostgresDatabaseUrl } from './pg-schema.ts'
-import { openPgDatabaseSync } from './pg-sync-adapter.ts'
-import { openSqlite } from './sqlite-open.ts'
+import { assertSqliteAllowed, openSqlite } from './sqlite-open.ts'
 import type { SqlMetricEvent } from '@biu/host-runtime/ports'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
@@ -204,7 +202,7 @@ export function unwrapSqliteHandle(db: DatabaseSync): DatabaseSync {
   return cur
 }
 
-/** Returns `true` when `db` (or its unwrapped target) is backed by `PgDatabaseSync`. */
+/** Returns `true` when `db` (or its unwrapped target) carries the `isPostgres` marker. */
 export function isPostgresHandle(db: DatabaseSync | null | undefined): boolean {
   if (!db) return false
   const raw = unwrapSqliteHandle(db)
@@ -418,42 +416,8 @@ export function openPooledSqlite(
     return wrapPreparedStmtCache(db, MAX_SHARED_STMTS)
   }
 
+  assertSqliteAllowed()
   const resolvedPath = resolve(path)
-  const pgUrl = resolvePostgresDatabaseUrl()
-  if (pgUrl) {
-    const PG_VIRTUAL_INODE = -1
-    const poolKey = `pg:${pgUrl}:${resolvedPath}`
-    const existing = sharedPool.get(poolKey)
-    if (existing && existing.inode === PG_VIRTUAL_INODE) {
-      existing.refCount += 1
-      return wrapSharedHandle(existing)
-    }
-    const alreadyMigrated = migratedInodes.get(poolKey) === PG_VIRTUAL_INODE
-    const raw = openPgDatabaseSync(pgUrl, resolvedPath)
-    if (!alreadyMigrated) {
-      try {
-        migrate(raw)
-      } catch (error) {
-        try {
-          raw.close()
-        } catch {
-          /* ignore */
-        }
-        throw error
-      }
-      migratedInodes.set(poolKey, PG_VIRTUAL_INODE)
-    }
-    const entry: SharedPoolEntry = {
-      key: poolKey,
-      resolvedPath,
-      inode: PG_VIRTUAL_INODE,
-      raw,
-      refCount: 1,
-      stmtCache: new Map(),
-    }
-    sharedPool.set(poolKey, entry)
-    return wrapSharedHandle(entry)
-  }
 
   // Always unify to a single connection handle per .sqlite file with consistent foreign_keys = ON
   // to eliminate dual-handle SQLITE_BUSY lock contention, duplicate page cache, and split stmt caches.

@@ -34,7 +34,7 @@ import {
 import { buildShareSnapshot, computeViewPublicStats, parseViewShareRecordId } from './share-payload.ts'
 import { publicShareUrl } from './share-origin.ts'
 import { readSharePluginWebJsAsync, zipSharePluginSourceAsync } from './share-plugin-pack.ts'
-import type { SharesStore } from './shares-store.ts'
+import type { ShareRecord, SharesStore } from './shares-store.ts'
 import { splitPath } from './db-query-helpers.ts'
 import {
   ASSET_COMPRESS_MIN_BYTES,
@@ -443,7 +443,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     }
     let inheritance: { mode: 'inherit' | 'custom'; hasParent: boolean; parentTitle?: string } | undefined
     let inheritedShare:
-      | (ReturnType<typeof shares.findRecord> & {
+      | (ShareRecord & {
           url: string
           rootUrl: string
           sourceCollection: string
@@ -770,7 +770,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     }
   })
 
-  const shareAllowsPlugin = async (share: NonNullable<ReturnType<SharesStore['get']>>, id: string, recordHint = '') => {
+  const shareAllowsPlugin = async (share: ShareRecord, id: string, recordHint = '') => {
     if (!share.sharePlugins || !isSharePluginId(id)) return false
     const collabStore = resolveShareCollabStore()
     if (collabStore?.isPluginTakenDown?.(id)) return false

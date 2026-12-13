@@ -63,7 +63,7 @@ test('accounts.password_recall never stores plaintext passwords and scrubs legac
     assert.equal(readRecall(bob.id), '')
     const bobLogin = store.login('bob@example.com', 'bobSecret1', 'web')
     assert.equal(readRecall(bob.id), '')
-    store.changePassword(bob.id, 'bobSecret1', 'bobSecret2', bobLogin.token)
+    await store.changePasswordAsync(bob.id, 'bobSecret1', 'bobSecret2', bobLogin.token)
     assert.equal(readRecall(bob.id), '')
   } finally {
     db.close()

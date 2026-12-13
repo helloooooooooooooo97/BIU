@@ -1,8 +1,29 @@
 import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname } from 'node:path'
+import { hasExplicitCloudTopologyEnv, isCloudDeploymentEnv } from '@biu/host-runtime/env'
+import { resolvePostgresDatabaseUrl } from './pg-schema.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
+
+export const SQLITE_DESKTOP_ONLY_ERROR =
+  'SQLite is local desktop-only; cloud runtime must use SqlDriverPort (PostgreSQL)'
+
+/**
+ * Fail-fast guard preventing SQLite handles from opening when PostgreSQL is configured or
+ * in a cloud runtime process.
+ *
+ * Allows Vitest unit tests that toggle only the online RBAC flag without configuring
+ * PostgreSQL or an explicit cloud profile / deployment mode.
+ */
+export function assertSqliteAllowed(env: Record<string, string | undefined> = process.env): void {
+  if (resolvePostgresDatabaseUrl(env as NodeJS.ProcessEnv)) {
+    throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
+  }
+  if (!isCloudDeploymentEnv(env)) return
+  if (env.VITEST && !hasExplicitCloudTopologyEnv(env)) return
+  throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
+}
 
 export const SQLITE_BUSY_TIMEOUT_MS = 5000
 export const SQLITE_WAL_AUTOCHECKPOINT = 1000
@@ -72,9 +93,13 @@ function quarantineSqlite(path: string) {
 }
 
 export function openSqlite(path: string, opts?: { foreignKeys?: boolean; checkpointOnOpen?: boolean }) {
+  const isMemory = !path || path === ':memory:' || path.includes('mode=memory')
+  if (!isMemory) {
+    assertSqliteAllowed()
+  }
   const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
   ensureSqliteDir(path)
-  const recoverable = Boolean(path) && path !== ':memory:' && !path.includes('mode=memory')
+  const recoverable = !isMemory
   const openFresh = () => {
     const db = new DatabaseSync(path)
     configureSqlite(db, opts)

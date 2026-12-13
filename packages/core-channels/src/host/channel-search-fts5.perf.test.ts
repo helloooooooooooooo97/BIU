@@ -9,7 +9,7 @@ import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import { ChannelService } from './channels.ts'
-import { buildChannelFtsMatchQuery } from './channel-messages-repo.ts'
+import { buildChannelFtsMatchQuery } from './channel-types.ts'
 
 function makeSearchTestEnv() {
   const dir = mkdtempSync(join(tmpdir(), 'biu-channels-fts5-'))
@@ -72,55 +72,69 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
     assert.equal(buildChannelFtsMatchQuery('NOT NEAR*'), '"NOT" "NEAR*"')
   })
 
-  it('handles CJK/ASCII/attachment search, short-query fallback, edit/soft-delete/hard-delete trigger sync, and channel permissions', () => {
+  it('handles CJK/ASCII/attachment search, short-query fallback, edit/soft-delete/hard-delete trigger sync, and channel permissions', async () => {
     const env = makeSearchTestEnv()
     try {
       const { db, alice, bob, service, asUser } = env
 
-      const sharedCh = asUser(alice.id, () =>
-        service.createChannel({ name: '研发主群', memberAccountIds: [bob.id] }),
+      const sharedCh = (
+        await asUser(alice.id, () =>
+          service.createChannel({ name: '研发主群', memberAccountIds: [bob.id] }),
+        )
       ).channel
-      const privateCh = asUser(alice.id, () =>
-        service.createChannel({ name: 'Alice 私密频道' }),
+      const privateCh = (
+        await asUser(alice.id, () =>
+          service.createChannel({ name: 'Alice 私密频道' }),
+        )
       ).channel
 
       // 1. Seed mixed messages (CJK, ASCII, quotes, attachments, short tokens, private channel)
-      const mCjk = asUser(alice.id, () =>
-        service.sendMessage(sharedCh.id, { text: '今天下午讨论分布式架构设计评审与灰度上线方案' }),
+      const mCjk = (
+        await asUser(alice.id, () =>
+          service.sendMessage(sharedCh.id, { text: '今天下午讨论分布式架构设计评审与灰度上线方案' }),
+        )
       ).message
-      const mAscii = asUser(bob.id, () =>
-        service.sendMessage(sharedCh.id, { text: 'Deploy Pipeline v2.1-beta "zero-downtime" rollout ready' }),
+      const mAscii = (
+        await asUser(bob.id, () =>
+          service.sendMessage(sharedCh.id, { text: 'Deploy Pipeline v2.1-beta "zero-downtime" rollout ready' }),
+        )
       ).message
-      const mAttach = asUser(alice.id, () =>
-        service.sendMessage(sharedCh.id, {
-          text: '请查收最新文件',
-          attachments: [
-            {
-              id: 'att-q4',
-              name: 'quarterly-report-Q4-财务报表2026.pdf',
-              mime: 'application/pdf',
-              size: 4096,
-              url: '/api/attachments/att-q4',
-              kind: 'file',
-            },
-          ],
-        }),
+      const mAttach = (
+        await asUser(alice.id, () =>
+          service.sendMessage(sharedCh.id, {
+            text: '请查收最新文件',
+            attachments: [
+              {
+                id: 'att-q4',
+                name: 'quarterly-report-Q4-财务报表2026.pdf',
+                mime: 'application/pdf',
+                size: 4096,
+                url: '/api/attachments/att-q4',
+                kind: 'file',
+              },
+            ],
+          }),
+        )
       ).message
-      const mShort = asUser(bob.id, () =>
-        service.sendMessage(sharedCh.id, { text: 'OK 收到，Q4 目标明确' }),
+      const mShort = (
+        await asUser(bob.id, () =>
+          service.sendMessage(sharedCh.id, { text: 'OK 收到，Q4 目标明确' }),
+        )
       ).message
-      const mPrivate = asUser(alice.id, () =>
-        service.sendMessage(privateCh.id, { text: '架构设计评审 绝密预算与 Deploy Pipeline 凭据' }),
+      const mPrivate = (
+        await asUser(alice.id, () =>
+          service.sendMessage(privateCh.id, { text: '架构设计评审 绝密预算与 Deploy Pipeline 凭据' }),
+        )
       ).message
 
       // 2. CJK 3+ char substring search via FTS5 + permission scoping
-      const bobCjk = asUser(bob.id, () => service.searchMessages({ q: '架构设计评审' }))
+      const bobCjk = await asUser(bob.id, () => service.searchMessages({ q: '架构设计评审' }))
       assert.equal(bobCjk.length, 1)
       assert.equal(bobCjk[0]!.id, mCjk.id)
       assert.equal(bobCjk[0]!.channelId, sharedCh.id)
       assert.equal(bobCjk[0]!.channelName, '研发主群')
 
-      const aliceCjk = asUser(alice.id, () => service.searchMessages({ q: '架构设计评审' }))
+      const aliceCjk = await asUser(alice.id, () => service.searchMessages({ q: '架构设计评审' }))
       assert.equal(aliceCjk.length, 2)
       assert.deepEqual(
         new Set(aliceCjk.map((h) => h.id)),
@@ -128,66 +142,66 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
       )
 
       // 3. ASCII case-insensitive + double-quote escaping + senderId/channelId filters
-      const asciiHits = asUser(bob.id, () => service.searchMessages({ q: 'DEPLOY PIPELINE' }))
+      const asciiHits = await asUser(bob.id, () => service.searchMessages({ q: 'DEPLOY PIPELINE' }))
       assert.equal(asciiHits.length, 1)
       assert.equal(asciiHits[0]!.id, mAscii.id)
 
-      const quotedHits = asUser(bob.id, () => service.searchMessages({ q: '"zero-downtime"' }))
+      const quotedHits = await asUser(bob.id, () => service.searchMessages({ q: '"zero-downtime"' }))
       assert.equal(quotedHits.length, 1)
       assert.equal(quotedHits[0]!.id, mAscii.id)
 
-      const senderFiltered = asUser(alice.id, () =>
+      const senderFiltered = await asUser(alice.id, () =>
         service.searchMessages({ q: 'Deploy', senderId: bob.id }),
       )
       assert.equal(senderFiltered.length, 1)
       assert.equal(senderFiltered[0]!.id, mAscii.id)
 
-      const channelFiltered = asUser(alice.id, () =>
+      const channelFiltered = await asUser(alice.id, () =>
         service.searchMessages({ q: '架构设计评审', channelId: privateCh.id }),
       )
       assert.equal(channelFiltered.length, 1)
       assert.equal(channelFiltered[0]!.id, mPrivate.id)
 
       // 4. Attachment filename search (ASCII + CJK)
-      const attAscii = asUser(bob.id, () => service.searchMessages({ q: 'quarterly-report' }))
+      const attAscii = await asUser(bob.id, () => service.searchMessages({ q: 'quarterly-report' }))
       assert.equal(attAscii.length, 1)
       assert.equal(attAscii[0]!.id, mAttach.id)
 
-      const attCjk = asUser(bob.id, () => service.searchMessages({ q: '财务报表2026' }))
+      const attCjk = await asUser(bob.id, () => service.searchMessages({ q: '财务报表2026' }))
       assert.equal(attCjk.length, 1)
       assert.equal(attCjk[0]!.id, mAttach.id)
 
       // 5. Short 1-2 char fallback (uses LIKE cleanly)
-      const shortCjk = asUser(bob.id, () => service.searchMessages({ q: '上线' }))
+      const shortCjk = await asUser(bob.id, () => service.searchMessages({ q: '上线' }))
       assert.equal(shortCjk.length, 1)
       assert.equal(shortCjk[0]!.id, mCjk.id)
 
-      const shortAscii = asUser(bob.id, () => service.searchMessages({ q: 'Q4' }))
+      const shortAscii = await asUser(bob.id, () => service.searchMessages({ q: 'Q4' }))
       assert.deepEqual(
         new Set(shortAscii.map((h) => h.id)),
         new Set([mAttach.id, mShort.id]),
       )
 
       // 6. Message edit trigger sync (old phrase removed, new phrase indexed immediately)
-      asUser(bob.id, () =>
+      await asUser(bob.id, () =>
         service.editMessage(sharedCh.id, mAscii.id, 'Updated Canary Release v3.0-rc1 ready'),
       )
-      assert.equal(asUser(bob.id, () => service.searchMessages({ q: 'v2.1-beta' })).length, 0)
-      const editedHits = asUser(bob.id, () => service.searchMessages({ q: 'v3.0-rc1' }))
+      assert.equal((await asUser(bob.id, () => service.searchMessages({ q: 'v2.1-beta' }))).length, 0)
+      const editedHits = await asUser(bob.id, () => service.searchMessages({ q: 'v3.0-rc1' }))
       assert.equal(editedHits.length, 1)
       assert.equal(editedHits[0]!.id, mAscii.id)
 
       // 7. Soft-delete via recallMessage removes message from search
-      asUser(alice.id, () => service.recallMessage(sharedCh.id, mCjk.id))
-      assert.equal(asUser(bob.id, () => service.searchMessages({ q: '架构设计评审' })).length, 0)
+      await asUser(alice.id, () => service.recallMessage(sharedCh.id, mCjk.id))
+      assert.equal((await asUser(bob.id, () => service.searchMessages({ q: '架构设计评审' }))).length, 0)
 
       // 8. Soft-delete via direct deleted_at update (without clearing text) also excluded
       db.prepare(`UPDATE channel_messages SET deleted_at = ? WHERE id = ?`).run(Date.now(), mAttach.id)
-      assert.equal(asUser(bob.id, () => service.searchMessages({ q: 'quarterly-report' })).length, 0)
+      assert.equal((await asUser(bob.id, () => service.searchMessages({ q: 'quarterly-report' }))).length, 0)
 
       // 9. Hard-delete trigger sync keeps FTS5 consistent
       db.prepare(`DELETE FROM channel_messages WHERE id = ?`).run(mAscii.id)
-      assert.equal(asUser(bob.id, () => service.searchMessages({ q: 'v3.0-rc1' })).length, 0)
+      assert.equal((await asUser(bob.id, () => service.searchMessages({ q: 'v3.0-rc1' }))).length, 0)
 
       // 10. FTS5 external-content integrity-check passes after inserts + updates + recalls + deletes
       db.prepare(`INSERT INTO channel_messages_fts(channel_messages_fts) VALUES('integrity-check')`).run()
@@ -199,7 +213,7 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
         DROP TRIGGER IF EXISTS channel_messages_fts_au;
         DROP TABLE IF EXISTS channel_messages_fts;
       `)
-      const fallbackHits = asUser(alice.id, () => service.searchMessages({ q: '架构设计评审' }))
+      const fallbackHits = await asUser(alice.id, () => service.searchMessages({ q: '架构设计评审' }))
       assert.equal(fallbackHits.length, 1)
       assert.equal(fallbackHits[0]!.id, mPrivate.id)
     } finally {
@@ -207,7 +221,7 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
     }
   })
 
-  it('backfills pre-existing messages idempotently when opening a legacy DB without channel_messages_fts', () => {
+  it('backfills pre-existing messages idempotently when opening a legacy DB without channel_messages_fts', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-fts5-backfill-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
     try {
@@ -249,13 +263,13 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
         { db },
       )
       try {
-        const hitsCjk = runWithAccount(alice.id, () =>
+        const hitsCjk = await runWithAccount(alice.id, () =>
           runWithRequestWorkspace(ws.id, () => service1.searchMessages({ q: '迁移回填验证' })),
         )
         assert.equal(hitsCjk.length, 1)
         assert.equal(hitsCjk[0]!.id, 'msg-legacy-1')
 
-        const hitsAtt = runWithAccount(alice.id, () =>
+        const hitsAtt = await runWithAccount(alice.id, () =>
           runWithRequestWorkspace(ws.id, () => service1.searchMessages({ q: 'architecture-spec-v9' })),
         )
         assert.equal(hitsAtt.length, 1)
@@ -271,7 +285,7 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
         { db },
       )
       try {
-        const hitsAgain = runWithAccount(alice.id, () =>
+        const hitsAgain = await runWithAccount(alice.id, () =>
           runWithRequestWorkspace(ws.id, () => service2.searchMessages({ q: '迁移回填验证' })),
         )
         assert.equal(hitsAgain.length, 1)
@@ -285,16 +299,18 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
     }
   })
 
-  it('benchmarks 10,000 channel messages: FTS5 trigram vastly outperforms legacy LIKE full-table scan on ASCII & CJK', () => {
+  it('benchmarks 10,000 channel messages: FTS5 trigram vastly outperforms legacy LIKE full-table scan on ASCII & CJK', async () => {
     const env = makeSearchTestEnv()
     try {
       const { db, alice, bob, service, asUser } = env
-      const ch = asUser(alice.id, () =>
-        service.createChannel({ name: '10k Perf Channel', memberAccountIds: [bob.id] }),
+      const ch = (
+        await asUser(alice.id, () =>
+          service.createChannel({ name: '10k Perf Channel', memberAccountIds: [bob.id] }),
+        )
       ).channel
 
       // Trigger schema + FTS5 creation once before bulk seed
-      asUser(alice.id, () => service.listMessages(ch.id, alice.id, 1))
+      await asUser(alice.id, () => service.listMessages(ch.id, alice.id, 1))
 
       const TOTAL = 10_000
       const baseTs = 1_700_000_000_000
@@ -423,15 +439,15 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
       // Verify exact result parity & ordering (DESC by created_at/seq)
       const expectedIds = ['m-9999', 'm-7890', 'm-5678', 'm-3456', 'm-1234']
       assert.deepEqual(
-        asUser(alice.id, () => service.searchMessages({ q: asciiQuery })).map((h) => h.id),
+        (await asUser(alice.id, () => service.searchMessages({ q: asciiQuery }))).map((h) => h.id),
         expectedIds,
       )
       assert.deepEqual(
-        asUser(alice.id, () => service.searchMessages({ q: cjkQuery })).map((h) => h.id),
+        (await asUser(alice.id, () => service.searchMessages({ q: cjkQuery }))).map((h) => h.id),
         expectedIds,
       )
       assert.deepEqual(
-        asUser(alice.id, () => service.searchMessages({ q: attQuery })).map((h) => h.id),
+        (await asUser(alice.id, () => service.searchMessages({ q: attQuery }))).map((h) => h.id),
         expectedIds,
       )
       assert.deepEqual(
@@ -455,12 +471,18 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
         return (performance.now() - t0) / ITERATIONS
       }
 
+      const measureAsync = async (fn: () => Promise<unknown>) => {
+        const t0 = performance.now()
+        for (let k = 0; k < ITERATIONS; k += 1) await fn()
+        return (performance.now() - t0) / ITERATIONS
+      }
+
       const asciiLikeMs = measure(() => runLegacyLikeSql(asciiQuery))
       const asciiFtsMs = measure(() => runFtsSql(asciiQuery))
       const cjkLikeMs = measure(() => runLegacyLikeSql(cjkQuery))
       const cjkFtsMs = measure(() => runFtsSql(cjkQuery))
-      const serviceAsciiMs = measure(() => asUser(alice.id, () => service.searchMessages({ q: asciiQuery })))
-      const serviceCjkMs = measure(() => asUser(alice.id, () => service.searchMessages({ q: cjkQuery })))
+      const serviceAsciiMs = await measureAsync(() => asUser(alice.id, () => service.searchMessages({ q: asciiQuery })))
+      const serviceCjkMs = await measureAsync(() => asUser(alice.id, () => service.searchMessages({ q: cjkQuery })))
 
       const asciiSpeedup = asciiLikeMs / Math.max(asciiFtsMs, 0.001)
       const cjkSpeedup = cjkLikeMs / Math.max(cjkFtsMs, 0.001)

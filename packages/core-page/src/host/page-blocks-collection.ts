@@ -1,6 +1,6 @@
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { parsePageBlockRecordId } from '@biu/core-editor/host'
-import { patchEditorBlock, patchEditorBlockAsync } from '@biu/host-storage/editor-content'
+import { patchEditorBlockAsync } from '@biu/host-storage/editor-content'
 import type { PagesStore } from './store.ts'
 import { PageBlocksIndex } from './page-blocks-index.ts'
 
@@ -89,48 +89,23 @@ export function pageBlocksCollection(store: PagesStore, index: PageBlocksIndex):
     update: async (id, patch) => {
       const parsed = parsePageBlockRecordId(id)
       if (!parsed) throw new Error(`unknown pageBlock: ${id}`)
-      const driver = store.sqlDriverForWorkspace?.()
-      if (driver) {
-        if (parsed.collection === '/pages') {
-          const exists = await store.has(parsed.pageId)
-          if (!exists) throw new Error(`unknown page: ${parsed.pageId}`)
-        }
-        const data = asDataObject(patch.data)
-        const extras: Record<string, unknown> = { ...(data ?? {}) }
-        if (typeof patch.title === 'string') extras.title = patch.title
-        else if (patch.replace !== true) delete extras.title
-        if ('deck' in patch) extras.deck = patch.deck
-        if ('width' in patch) extras.width = patch.width
-        if ('height' in patch) extras.height = patch.height
-        await patchEditorBlockAsync(driver, parsed.collection, parsed.pageId, parsed.blockId, {
-          plugin: typeof patch.plugin === 'string' ? patch.plugin : undefined,
-          data: Object.keys(extras).length ? extras : undefined,
-          replace: patch.replace === true,
-        })
-      } else {
-        const db = await store.sqlite()
-        if (parsed.collection === '/pages') {
-          const exists =
-            typeof store.has === 'function'
-              ? await store.has(parsed.pageId)
-              : Boolean(db.prepare('SELECT 1 FROM pages WHERE id = ?').get(parsed.pageId))
-          if (!exists) {
-            throw new Error(`unknown page: ${parsed.pageId}`)
-          }
-        }
-        const data = asDataObject(patch.data)
-        const extras: Record<string, unknown> = { ...(data ?? {}) }
-        if (typeof patch.title === 'string') extras.title = patch.title
-        else if (patch.replace !== true) delete extras.title
-        if ('deck' in patch) extras.deck = patch.deck
-        if ('width' in patch) extras.width = patch.width
-        if ('height' in patch) extras.height = patch.height
-        patchEditorBlock(db, parsed.collection, parsed.pageId, parsed.blockId, {
-          plugin: typeof patch.plugin === 'string' ? patch.plugin : undefined,
-          data: Object.keys(extras).length ? extras : undefined,
-          replace: patch.replace === true,
-        })
+      const driver = await store.ensureDriverForWorkspace()
+      if (parsed.collection === '/pages') {
+        const exists = await store.has(parsed.pageId)
+        if (!exists) throw new Error(`unknown page: ${parsed.pageId}`)
       }
+      const data = asDataObject(patch.data)
+      const extras: Record<string, unknown> = { ...(data ?? {}) }
+      if (typeof patch.title === 'string') extras.title = patch.title
+      else if (patch.replace !== true) delete extras.title
+      if ('deck' in patch) extras.deck = patch.deck
+      if ('width' in patch) extras.width = patch.width
+      if ('height' in patch) extras.height = patch.height
+      await patchEditorBlockAsync(driver, parsed.collection, parsed.pageId, parsed.blockId, {
+        plugin: typeof patch.plugin === 'string' ? patch.plugin : undefined,
+        data: Object.keys(extras).length ? extras : undefined,
+        replace: patch.replace === true,
+      })
       if (parsed.collection === '/pages') {
         const next = await store.update(parsed.pageId, { updatedAt: Date.now() }, { persistContent: false })
         await index.reindexPage(next)

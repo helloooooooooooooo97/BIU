@@ -1054,6 +1054,27 @@ CREATE TABLE IF NOT EXISTS plugin_public_releases (
 );
 CREATE INDEX IF NOT EXISTS plugin_public_releases_plugin
   ON plugin_public_releases(plugin_id, approved_at DESC);
+
+CREATE TABLE IF NOT EXISTS mcp_servers (
+  workspace_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  config_json TEXT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (workspace_id, server_id)
+);
+CREATE INDEX IF NOT EXISTS mcp_servers_workspace
+  ON mcp_servers(workspace_id, server_id);
+
+CREATE TABLE IF NOT EXISTS mcp_user_enabled (
+  workspace_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  enabled BIGINT NOT NULL DEFAULT 0,
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (workspace_id, account_id, server_id)
+);
+CREATE INDEX IF NOT EXISTS mcp_user_enabled_account
+  ON mcp_user_enabled(workspace_id, account_id);
 `.trim()
 
 /**

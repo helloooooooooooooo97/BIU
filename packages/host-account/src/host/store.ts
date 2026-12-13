@@ -107,8 +107,6 @@ export class CollabStore {
         this.workspaces.createWorkspaceAsync(ownerId, name, now, tx),
       listMembers: (actorId, workspaceId, now) => this.workspaces.members(actorId, workspaceId, now),
       listMembersAsync: (actorId, workspaceId, now) => this.workspaces.membersAsync(actorId, workspaceId, now),
-      findMember: (actorId, workspaceId, memberId, now) =>
-        this.workspaces.memberProfile(actorId, workspaceId, memberId, now),
       findMemberAsync: (actorId, workspaceId, memberId, now) =>
         this.workspaces.memberProfileAsync(actorId, workspaceId, memberId, now),
     })
@@ -253,14 +251,6 @@ export class CollabStore {
     return this.core.isExternalShareAllowed(workspaceId, collection)
   }
 
-  getWorkspacePermissions(actorId: string, workspaceId: string) {
-    return this.core.getWorkspacePermissions(actorId, workspaceId)
-  }
-
-  updateWorkspacePermissions(actorId: string, workspaceId: string, patch: unknown, now = Date.now()) {
-    return this.core.updateWorkspacePermissions(actorId, workspaceId, patch, now)
-  }
-
   isSuperAdmin(accountId?: string | null) {
     return this.core.isSuperAdmin(accountId)
   }
@@ -287,19 +277,6 @@ export class CollabStore {
 
   noteActiveAccount(accountId: string, now = Date.now()) {
     return this.core.noteActiveAccount(accountId, now)
-  }
-
-  pulse(actorId: string, workspaceId: string, collection = '', recordId = '', now = Date.now()): PresenceRow {
-    return this.core.pulse(actorId, workspaceId, collection, recordId, now)
-  }
-
-  presence(
-    actorId: string,
-    workspaceId: string,
-    now = Date.now(),
-    filter?: { collection?: string; recordId?: string },
-  ): PresenceRow[] {
-    return this.core.presence(actorId, workspaceId, now, filter)
   }
 
   homeWorkspaceId() {
@@ -360,20 +337,12 @@ export class CollabStore {
     return this.auth.login(email, password, deviceName)
   }
 
-  saveAccountProfile(accountId: string, patch: { name?: string; avatar?: string }): Account {
-    return this.auth.saveAccountProfile(accountId, patch)
-  }
-
-  assertPassword(accountId: string, password: string) {
-    return this.auth.assertPassword(accountId, password)
+  assertPasswordAsync(accountId: string, password: string) {
+    return this.auth.assertPasswordAsync(accountId, password)
   }
 
   changePasswordAsync(accountId: string, currentPassword: string, nextPassword: string, keepToken = '', now = Date.now()) {
     return this.auth.changePasswordAsync(accountId, currentPassword, nextPassword, keepToken, now)
-  }
-
-  changePassword(accountId: string, currentPassword: string, nextPassword: string, keepToken = '', now = Date.now()) {
-    return this.auth.changePassword(accountId, currentPassword, nextPassword, keepToken, now)
   }
 
   enter(accountId: string) {
@@ -382,60 +351,6 @@ export class CollabStore {
 
   openSession(accountId: string, deviceName = '', expiresAt: number | null = null, now = Date.now()) {
     return this.auth.openSession(accountId, deviceName, expiresAt, now)
-  }
-
-  bindKnownSession(accountId: string, token: string, deviceName = '本机', now = Date.now()) {
-    return this.auth.bindKnownSession(accountId, token, deviceName, now)
-  }
-
-  revokeSession(token: string, now = Date.now()) {
-    return this.auth.revokeSession(token, now)
-  }
-
-  listSessions(accountId: string) {
-    return this.auth.listSessions(accountId)
-  }
-
-  revokeSessionById(actorId: string, sessionId: string, now = Date.now()) {
-    return this.auth.revokeSessionById(actorId, sessionId, now)
-  }
-
-  issueMcpCredential(
-    accountId: string,
-    workspaceId: string,
-    options: { allowedTools?: string[]; expiresAt?: number } = {},
-    now = Date.now(),
-  ) {
-    return this.auth.issueMcpCredential(accountId, workspaceId, options, now)
-  }
-
-  listMcpCredentials(accountId: string, workspaceId: string) {
-    return this.auth.listMcpCredentials(accountId, workspaceId)
-  }
-
-  revokeMcpCredential(accountId: string, credentialId: string, now = Date.now()) {
-    return this.auth.revokeMcpCredential(accountId, credentialId, now)
-  }
-
-  resolveMcpCredential(token: string, now = Date.now()) {
-    return this.auth.resolveMcpCredential(token, now)
-  }
-
-  auditMcp(
-    tenant: { credentialId: string; accountId: string; workspaceId: string },
-    toolName: string,
-    success: boolean,
-    now = Date.now(),
-  ) {
-    return this.auth.auditMcp(tenant, toolName, success, now)
-  }
-
-  memberActivity(actorId: string, memberId: string, options: { days?: number; limit?: number; now?: number } = {}) {
-    return this.auth.memberActivity(actorId, memberId, options)
-  }
-
-  listMcpAudit(accountId: string, workspaceId: string, limit = 100) {
-    return this.auth.listMcpAudit(accountId, workspaceId, limit)
   }
 
   tenantForRecord(collection: string, recordId: string) {
@@ -456,10 +371,6 @@ export class CollabStore {
 
   isSessionActive(accountId: string, sessionId: string, now = Date.now()): boolean {
     return this.auth.isSessionActive(accountId, sessionId, now)
-  }
-
-  activeLocalActor(requestedWorkspaceId = '', now = Date.now()): { accountId: string; workspaceId: string } | null {
-    return this.auth.activeLocalActor(requestedWorkspaceId, now)
   }
 
   // ---------------------------------------------------------------------------
@@ -490,42 +401,8 @@ export class CollabStore {
     return this.workspaces.addMemberByEmail(actorId, workspaceId, email, now)
   }
 
-  createWorkspaceInvite(
-    actorId: string,
-    workspaceId: string,
-    role: 'member' | 'viewer' = 'viewer',
-    expiresInHours = 168,
-    now = Date.now(),
-  ) {
-    return this.workspaces.createWorkspaceInvite(actorId, workspaceId, role, expiresInHours, now)
-  }
-
-  acceptWorkspaceInvite(actorId: string, token: string, now = Date.now()) {
-    return this.workspaces.acceptWorkspaceInvite(actorId, token, now)
-  }
-
-  createGuestInvite(
-    actorId: string,
-    collection: string,
-    recordId: string,
-    resourceRole: 'viewer' | 'editor' = 'viewer',
-    expiresInHours = 24,
-    now = Date.now(),
-    viewId = '',
-  ) {
-    return this.workspaces.createGuestInvite(actorId, collection, recordId, resourceRole, expiresInHours, now, viewId)
-  }
-
-  acceptGuestInvite(token: string, displayName = '', now = Date.now()) {
-    return this.workspaces.acceptGuestInvite(token, displayName, now)
-  }
-
   members(actorId: string, workspaceId: string, now = Date.now()) {
     return this.workspaces.members(actorId, workspaceId, now)
-  }
-
-  currentMembers() {
-    return this.workspaces.currentMembers()
   }
 
   rememberLanMember(workspaceId: string, deviceCode: string, now = Date.now()) {
@@ -577,20 +454,12 @@ export class CollabStore {
     return this.workspaces.saveWorkspacePrefs(actorId, patch, requestedWorkspaceId)
   }
 
-  setAgentPinned(actorId: string, agentId: string, pinned: boolean, requestedWorkspaceId = '') {
-    return this.workspaces.setAgentPinned(actorId, agentId, pinned, requestedWorkspaceId)
-  }
-
   upsertPulledWorkspace(input: Parameters<WorkspaceMemberStore['upsertPulledWorkspace']>[0]) {
     return this.workspaces.upsertPulledWorkspace(input)
   }
 
   listWorkspaces(accountId: string): Workspace[] {
     return this.workspaces.listWorkspaces(accountId)
-  }
-
-  canManageWorkspaceActivation(accountId: string, workspaceId: string): boolean {
-    return this.workspaces.canManageWorkspaceActivation(accountId, workspaceId)
   }
 
   // ---------------------------------------------------------------------------
@@ -790,10 +659,6 @@ export class CollabStore {
     return this.recordAccessStore.recordAccess(actorId, collection, recordId, record)
   }
 
-  setRecordInheritance(actorId: string, collection: string, recordId: string, mode: 'inherit' | 'custom') {
-    return this.recordAccessStore.setRecordInheritance(actorId, collection, recordId, mode)
-  }
-
   setRecordAccessMode(
     actorId: string,
     collection: string,
@@ -837,23 +702,8 @@ export class CollabStore {
     return this.recordAccessStore.revokeRecordGrant(actorId, collection, recordId, subjectType, subjectId)
   }
 
-  grantChannel(
-    actorId: string,
-    collection: string,
-    recordId: string,
-    channelId: string,
-    role: ResourceRole,
-    now = Date.now(),
-  ) {
-    return this.recordAccessStore.grantChannel(actorId, collection, recordId, channelId, role, now)
-  }
-
   listGrantableChannels(actorId: string, workspaceId: string) {
     return this.recordAccessStore.listGrantableChannels(actorId, workspaceId)
-  }
-
-  channelBatchParticipants(workspaceId: string, channelId: string) {
-    return this.recordAccessStore.channelBatchParticipants(workspaceId, channelId)
   }
 
   cleanupChannelGrants(workspaceId: string, channelId: string): number {
@@ -941,58 +791,12 @@ export class CollabStore {
     return this.policyGraph.externallySharedRecords(actorId, workspaceId)
   }
 
-  // ---------------------------------------------------------------------------
-  // Access requests
-  // ---------------------------------------------------------------------------
-
-  recordApproverIds(workspaceId: string, collection: string, recordId: string): string[] {
-    return this.accessRequests.recordApproverIds(workspaceId, collection, recordId)
-  }
-
-  createAccessRequest(
-    actorId: string,
-    collection: string,
-    recordId: string,
-    requestedRoleRaw: unknown = 'viewer',
-    noteRaw = '',
-    now = Date.now(),
-  ) {
-    return this.accessRequests.createAccessRequest(actorId, collection, recordId, requestedRoleRaw, noteRaw, now)
-  }
-
-  listAccessRequests(
-    actorId: string,
-    opts: {
-      scope?: 'inbox' | 'mine'
-      status?: AccessRequestStatus | 'all'
-      collection?: string
-      recordId?: string
-      limit?: number
-    } = {},
-  ): AccessRequestRecord[] {
-    return this.accessRequests.listAccessRequests(actorId, opts)
-  }
-
-  decideAccessRequest(
-    actorId: string,
-    requestId: string,
-    decision: 'approve' | 'reject',
-    opts: { grantedRole?: AccessRequestRole; decisionNote?: string } = {},
-    now = Date.now(),
-  ): { request: AccessRequestRecord; approverIds: string[] } {
-    return this.accessRequests.decideAccessRequest(actorId, requestId, decision, opts, now)
-  }
-
-  cancelAccessRequest(actorId: string, requestId: string, now = Date.now()): AccessRequestRecord {
-    return this.accessRequests.cancelAccessRequest(actorId, requestId, now)
-  }
-
   closeWorkspaceShards(): void {
     this.core.closeWorkspaceShards()
   }
 
   // ---------------------------------------------------------------------------
-  // Native Async SqlDriverPort Facade Methods (ZERO Atomics.wait)
+  // Native Async SqlDriverPort Facade Methods
   // ---------------------------------------------------------------------------
 
   ensureReadyAsync(): Promise<void> {

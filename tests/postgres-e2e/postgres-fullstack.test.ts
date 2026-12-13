@@ -11,7 +11,7 @@ import { WebSocket } from 'ws'
 import * as Y from 'yjs'
 import { afterAll, beforeAll, describe, test } from 'vitest'
 import { SqliteReadPool } from '@biu/host-storage/sqlite'
-import { pgWorkspaceEventsSchemaName, pgWorkspaceSchemaName } from '@biu/host-storage/sql-driver'
+import { PostgresSqlDriver, pgWorkspaceEventsSchemaName, pgWorkspaceSchemaName } from '@biu/host-storage/sql-driver'
 import { reconcileEditorDocIntoYDoc, yDocToEditorDoc } from '@biu/host-storage/yjs-doc-codec'
 import type { EditorDoc } from '@biu/type-file-system/editor-doc'
 import {
@@ -25,7 +25,8 @@ import {
 const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)))
 const DOCKER_PATH_ENV = {
   ...process.env,
-  PATH: `/usr/local/bin:/opt/homebrew/bin:${process.env.PATH ?? ''}`,
+  // Append /usr/local/bin to the END of PATH so Node v22.18 stays first in PATH
+  PATH: `${process.env.PATH ?? ''}:/usr/local/bin:/opt/homebrew/bin`,
 }
 
 function resolveDockerBin(): string | null {
@@ -746,7 +747,7 @@ describePgE2E('Real PostgreSQL 16 + Real Redis Full-Stack E2E Verification', () 
     })
   })
 
-  test('c) Pages CRUD, tag-10 attributes, COLLATE NOCASE, json_each, tag_group_values groupPage, and SqliteReadPool -> PG bypass', async () => {
+  test('c) Pages CRUD, tag-10 attributes, COLLATE NOCASE, json_each, tag_group_values groupPage, and hard SqliteReadPool cloud guard', async () => {
     assert.ok(apiHost)
 
     // Create 4 pages with mixed-case titles (specifically testing case-insensitive COLLATE NOCASE ordering:
@@ -904,39 +905,44 @@ describePgE2E('Real PostgreSQL 16 + Real Redis Full-Stack E2E Verification', () 
     assert.equal(listMulti.data.total, 2)
     assert.deepEqual(listMulti.data.items.map((r) => r.id), [idAlpha, idBeta])
 
-    // 4. Exercise `SqliteReadPool` -> Postgres bypass directly against workspace virtual dbPath
+    // 4. Verify hard Cloud-PG-Only separation: SqliteReadPool refuses cloud mode,
+    // while native async PostgresSqlDriver executes workspace queries directly against PG 16.
     const prevDbUrl = process.env.BIU_DATABASE_URL
+    const prevOnline = process.env.BIU_ONLINE
     process.env.BIU_DATABASE_URL = pgUrl
-    const readPool = new SqliteReadPool({ minThreads: 1, maxThreads: 2 })
+    process.env.BIU_ONLINE = '1'
     try {
-      const virtualWsDbPath = join(biuHome, '.biu', 'workspaces', wsA, 'biu.sqlite')
-      const rows = await readPool.queryAll<{ id: string; title: string }>(
-        virtualWsDbPath,
-        `SELECT id, title FROM pages WHERE id IN (SELECT value FROM json_each(?)) ORDER BY title COLLATE NOCASE ASC`,
-        [JSON.stringify([idGamma, idBeta, idAlpha])],
+      assert.throws(
+        () => new SqliteReadPool({ minThreads: 1, maxThreads: 2 }),
+        /SQLite|PostgreSQL|cloud/i,
+        'SqliteReadPool must refuse instantiation in cloud/PostgreSQL mode',
+      )
+    } finally {
+      if (prevDbUrl === undefined) delete process.env.BIU_DATABASE_URL
+      else process.env.BIU_DATABASE_URL = prevDbUrl
+      if (prevOnline === undefined) delete process.env.BIU_ONLINE
+      else process.env.BIU_ONLINE = prevOnline
+    }
+
+    const pgDriver = new PostgresSqlDriver(pgUrl, { max: 4 })
+    try {
+      const wsDriver = pgDriver.forWorkspace(wsA)
+      const rows = await wsDriver.query<{ id: string; title: string }>(
+        `SELECT id, title FROM pages WHERE id = ANY($1::text[]) ORDER BY lower(title) ASC`,
+        [[idGamma, idBeta, idAlpha]],
       )
       assert.deepEqual(
         rows.map((r) => r.title),
         ['Alpha Spec', 'beta worker', 'Gamma Deploy'],
       )
 
-      const one = await readPool.queryOne<{ cnt: number }>(
-        virtualWsDbPath,
-        `SELECT COUNT(*) AS cnt FROM tag_group_values WHERE collection = '/pages' AND field = ? AND value = ?`,
+      const one = await wsDriver.queryOne<{ cnt: number | string }>(
+        `SELECT COUNT(*) AS cnt FROM tag_group_values WHERE collection = '/pages' AND field = $1 AND value = $2`,
         ['tag::tag-10::模块', 'pg'],
       )
       assert.equal(Number(one?.cnt ?? 0), 2)
-
-      const batch = await readPool.queryBatch(virtualWsDbPath, [
-        { sql: `SELECT id FROM pages WHERE id = ?`, params: [idAlpha] },
-        { sql: `SELECT value FROM tag_group_values WHERE record_id = ? ORDER BY value ASC`, params: [idAlpha] },
-      ])
-      assert.equal(batch.length, 2)
-      assert.equal((batch[0] as Array<{ id: string }>)[0]?.id, idAlpha)
     } finally {
-      await readPool.destroy()
-      if (prevDbUrl === undefined) delete process.env.BIU_DATABASE_URL
-      else process.env.BIU_DATABASE_URL = prevDbUrl
+      await pgDriver.close()
     }
 
     collabPage1 = idAlpha

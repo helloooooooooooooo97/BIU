@@ -55,26 +55,26 @@ async function applyPatch(mcp: McpService, id: string, patch: Record<string, unk
   }
   const dial = connectionPatch(patch)
   if (Object.keys(dial).length) await mcp.patchConfig(current, dial)
-  if (('allow' in patch || 'deny' in patch) && !mcp.listServers().find((item) => item.id === current)?.builtin) {
+  if (('allow' in patch || 'deny' in patch) && !(await mcp.listServersAsync()).find((item) => item.id === current)?.builtin) {
     const names = new Set(mcp.catalog(current).map((item) => item.name))
-    const config = mcp.configOf(current)
-    mcp.setToolFilter(current, {
+    const config = await mcp.configOfAsync(current)
+    await mcp.setToolFilterAsync(current, {
       allow: 'allow' in patch ? clipFilterToCatalog(patch.allow, names) : config.tools.allow,
       deny: 'deny' in patch ? clipFilterToCatalog(patch.deny, names) : config.tools.deny,
     })
   }
   if ('enabled' in patch) {
     const enabled = patch.enabled !== false
-    if (enabled !== mcp.configOf(current).enabled) {
+    if (enabled !== (await mcp.configOfAsync(current)).enabled) {
       // 普通连接失败不该让这次编辑整体回滚（状态和原因已落在行上）；权限与配额错误必须向上抛出。
       await mcp.setEnabled(current, enabled).catch((error) => {
         if (isMcpPolicyOrQuotaError(error)) throw error
       })
     }
   }
-  const row = mcp.listServers().find((item) => item.id === current)
+  const row = (await mcp.listServersAsync()).find((item) => item.id === current)
   if (!row) throw new Error(`unknown mcp server: ${current}`)
-  return asRecord(row, row.builtin ? undefined : mcp.configOf(current), mcp.catalog(current))
+  return asRecord(row, row.builtin ? undefined : await mcp.configOfAsync(current), mcp.catalog(current))
 }
 
 /** 表格单元格 → 配置字段。title 单独处理（它是 id）。 */
@@ -97,11 +97,21 @@ function connectionPatch(patch: Record<string, unknown>) {
 }
 
 export function mcpCollection(mcp: McpService): CollectionSpec {
-  const list = () =>
-    mcp.listServers().map((row) => asRecord(row, row.builtin ? undefined : mcp.configOf(row.id), mcp.catalog(row.id)))
-  const find = (id: string) => list().find((row) => row.id === id) ?? null
-  const require = (id: string) => {
-    const row = find(id)
+  const list = async () => {
+    const rows = mcp.listServersAsync ? await mcp.listServersAsync() : mcp.listServers()
+    return Promise.all(
+      rows.map(async (row) =>
+        asRecord(
+          row,
+          row.builtin ? undefined : mcp.configOfAsync ? await mcp.configOfAsync(row.id) : mcp.configOf(row.id),
+          mcp.catalog(row.id),
+        ),
+      ),
+    )
+  }
+  const find = async (id: string) => (await list()).find((row) => row.id === id) ?? null
+  const require = async (id: string) => {
+    const row = await find(id)
     if (!row) throw new Error(`unknown mcp server: ${id}`)
     return row
   }
@@ -194,7 +204,7 @@ export function mcpCollection(mcp: McpService): CollectionSpec {
     create: async (rows) => {
       const out: DbRecord[] = []
       for (const fields of rows) {
-        const draft = mcp.draft()
+        const draft = mcp.draftAsync ? await mcp.draftAsync() : mcp.draft()
         // 新建时一般只拿到空对象；带了字段就顺手填上，省一次编辑。
         if (Object.keys(fields).length) {
           try {
@@ -204,7 +214,7 @@ export function mcpCollection(mcp: McpService): CollectionSpec {
             throw error
           }
         } else {
-          out.push(require(draft.id))
+          out.push(await require(draft.id))
         }
       }
       return out

@@ -3,6 +3,7 @@ import { BoundedMap } from '@biu/web-client/cache'
 import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { unwrapSqliteHandle } from '@biu/host-storage/sqlite'
 import {
@@ -246,7 +247,7 @@ export class TagStore {
   private ensuringGroupDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
   readonly metaStore = new RecordMetaStore(
     () => this.ensure(),
-    () => this.driverFor(),
+    () => this.ensureDriver(),
   )
   private statsVersion = 0
   private deletedRev = 0
@@ -257,6 +258,7 @@ export class TagStore {
   private driverListCache = new BoundedMap<string, TagListCacheEntry>(64)
   private deletedIdsCache = new BoundedMap<string, { rev: number; ids: Set<string> }>(256)
   private listCache = new WeakMap<DatabaseSync, TagListCacheEntry>()
+  private wrappedSqliteDrivers = new WeakMap<DatabaseSync, SqliteAsyncDriver>()
 
   setSqlDriver(driver: SqlDriverPort | null) {
     this.rootDriver = driver
@@ -273,6 +275,31 @@ export class TagStore {
     if (!this.rootDriver) return null
     const ws = String(workspaceId !== undefined ? workspaceId : currentRequestWorkspaceId()).trim()
     return typeof this.rootDriver.forWorkspace === 'function' ? this.rootDriver.forWorkspace(ws) : this.rootDriver
+  }
+
+  /** Always returns a `SqlDriverPort` (using `rootDriver` when attached, or wrapping the open desktop SQLite handle). */
+  ensureDriver(workspaceId?: string): SqlDriverPort {
+    const existing = this.driverFor(workspaceId)
+    if (existing) return existing
+    const db = this.ensure()
+    const raw = unwrapSqliteHandle(db)
+    let wrapped = this.wrappedSqliteDrivers.get(raw)
+    if (!wrapped) {
+      const inner = new SqliteAsyncDriver({ db, path: ':memory:', ownsDb: false, migrate: false })
+      wrapped = new Proxy(inner, {
+        get(target, prop, receiver) {
+          if (prop === 'transaction') {
+            return <T>(fn: (tx: SqlTx) => Promise<T>) =>
+              isSqliteTxOwnedByCurrentContext(db) ? fn(target) : target.transaction(fn)
+          }
+          const value = Reflect.get(target, prop, receiver)
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      })
+      this.wrappedSqliteDrivers.set(raw, wrapped)
+      if (this.initializedDbs.has(raw) || this.initializedDbs.has(db)) this.ensuredGroupDrivers.add(wrapped)
+    }
+    return wrapped
   }
 
   getCacheStats() {
@@ -311,12 +338,13 @@ export class TagStore {
   }
 
   private initTagDb(db: DatabaseSync): DatabaseSync {
-    if (this.initializedDbs.has(db)) return db
+    const raw = unwrapSqliteHandle(db)
+    if (this.initializedDbs.has(raw)) return db
     this.ensureCreatedAtColumn(db)
     this.ensureGroupIndexTables(db)
     this.metaStore.ensureTables(db)
     this.removeCollectedRowIndexes(db)
-    this.initializedDbs.add(db)
+    this.initializedDbs.add(raw)
     return db
   }
 
@@ -503,31 +531,12 @@ export class TagStore {
     return true
   }
 
-  /** On-demand, persistent attribute index. Only indexed fields incur write work. */
-  attributeGroups(collection: string, field: string, visibleIds: string[]) {
-    if (!this.ensureGroupIndex(collection, field)) return null
-    const db = this.ensure()
-    const ids = JSON.stringify([...new Set(visibleIds)])
-    const groups = db.prepare(`SELECT v.value AS key, COUNT(*) AS total FROM json_each(?) a
-      CROSS JOIN tag_group_values v ON a.value = v.record_id
-      WHERE v.collection = ? AND v.field = ? GROUP BY v.value ORDER BY v.value`).all(ids, collection, field) as Array<{ key: string; total: number }>
-    const filled = db.prepare(`SELECT COUNT(DISTINCT v.record_id) AS n FROM json_each(?) a
-      CROSS JOIN tag_group_values v ON a.value = v.record_id WHERE v.collection = ? AND v.field = ?`).get(ids, collection, field) as { n: number }
-    return [...groups.map(row => ({ key: row.key, total: Number(row.total) })), { key: '', total: new Set(visibleIds).size - filled.n }]
-  }
-
   private ensureCreatedAtColumn(db: DatabaseSync) {
     const cols = db.prepare('PRAGMA table_info(tags)').all() as Array<{ name: string }>
     if (!cols.some((col) => col.name === 'created_at')) {
       db.exec(`ALTER TABLE tags ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0`)
     }
     db.exec(`UPDATE tags SET created_at = updated_at WHERE created_at = 0 AND updated_at > 0`)
-  }
-
-  notes(id: string) {
-    const want = String(id ?? '').trim()
-    if (!want) return ''
-    return readEditorContent(this.ensure(), TAGS_COLLECTION_PATH, want)
   }
 
   private dropTagGroupIndexes(tagId: string, fieldKey?: string) {
@@ -546,7 +555,7 @@ export class TagStore {
     const now = Date.now()
     const db = this.ensure()
     const prev = this.get(pack.id)
-    const prevNotes = notes !== undefined && prev ? this.notes(pack.id) : ''
+    const prevNotes = notes !== undefined && prev ? readEditorContent(this.ensure(), TAGS_COLLECTION_PATH, pack.id) : ''
     db.prepare(
         `INSERT INTO tags (id, label, fields_json, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?)
@@ -671,96 +680,6 @@ export class TagStore {
     if (typeof value === 'string' && !value.trim()) return false
     if (Array.isArray(value) && value.length === 0) return false
     return true
-  }
-
-  /** 统计某个标签下各 select / multi-select 字段在历史记录中出现过的值，直接走 tag_attr_index 覆盖索引，零全表扫/JSON.parse。 */
-  observedFieldOptions(tagId: string, limit = 20): Record<string, string[]> {
-    const want = String(tagId ?? '').trim()
-    if (!want) return {}
-    const wsScope = currentRequestWorkspaceId().trim()
-    const cacheKey = `${wsScope}\0${want}\0${limit}`
-    const cached = this.observedOptionsCache.get(cacheKey)
-    if (cached && cached.version === this.statsVersion) return cached.data
-    const pack = this.get(want)
-    if (!pack) return {}
-    const selectFields = pack.fields.filter(
-      (f) => !f.deleted && (f.type === 'select' || f.type === 'multi-select') && !f.enum?.length,
-    )
-    if (!selectFields.length) return {}
-    const multiKeys = new Set(selectFields.filter((f) => f.type === 'multi-select').map((f) => f.key))
-    const keys = selectFields.map((f) => f.key)
-    const placeholders = keys.map(() => '?').join(', ')
-    const rows = this.ensure()
-      .prepare(
-        `SELECT field_key, val_text, COUNT(*) AS cnt
-         FROM tag_attr_index
-         WHERE pack_id = ? AND field_key IN (${placeholders}) AND trim(val_text) != ''
-         GROUP BY field_key, val_text`,
-      )
-      .all(want, ...keys) as Array<{ field_key: string; val_text: string; cnt: number | bigint }>
-    const counts = new Map<string, Map<string, number>>()
-    for (const row of rows) {
-      const n = Number(row.cnt) || 0
-      if (n <= 0) continue
-      const vals = multiKeys.has(row.field_key) ? row.val_text.split(', ') : [row.val_text]
-      for (const rawItem of vals) {
-        const text = rawItem.trim()
-        if (!text) continue
-        let map = counts.get(row.field_key)
-        if (!map) {
-          map = new Map()
-          counts.set(row.field_key, map)
-        }
-        map.set(text, (map.get(text) ?? 0) + n)
-      }
-    }
-    const out: Record<string, string[]> = {}
-    for (const [key, map] of counts) {
-      const sorted = [...map.entries()]
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .slice(0, limit)
-        .map(([val]) => val)
-      if (sorted.length) out[key] = sorted
-    }
-    this.observedOptionsCache.set(cacheKey, { version: this.statsVersion, data: out })
-    return out
-  }
-
-  filledFieldCounts(): Record<string, Record<string, number>> {
-    const wsScope = currentRequestWorkspaceId().trim()
-    const cached = this.filledCountsCache.get(wsScope)
-    if (cached && cached.version === this.statsVersion) {
-      return cached.data
-    }
-    const live = new Map(
-      this.list().map((pack) => [
-        pack.id,
-        new Set(pack.fields.filter((field) => !field.deleted).map((field) => field.key)),
-      ]),
-    )
-    const rows = this.ensure()
-      .prepare(
-        `SELECT a.pack_id, a.field_key, COUNT(*) AS cnt
-         FROM tag_attr_index a
-         WHERE trim(a.val_text) != ''
-           AND NOT EXISTS (
-             SELECT 1 FROM record_meta m
-             WHERE m.collection = a.collection AND m.record_id = a.record_id AND m.deleted_at > 0
-           )
-         GROUP BY a.pack_id, a.field_key`,
-      )
-      .all() as Array<{ pack_id: string; field_key: string; cnt: number | bigint }>
-    const out: Record<string, Record<string, number>> = {}
-    for (const row of rows) {
-      const keep = live.get(row.pack_id)
-      if (keep && !keep.has(row.field_key)) continue
-      const n = Number(row.cnt) || 0
-      if (n <= 0) continue
-      const counts = (out[row.pack_id] ??= {})
-      counts[row.field_key] = n
-    }
-    this.filledCountsCache.set(wsScope, { version: this.statsVersion, data: out })
-    return out
   }
 
   ensure() {
@@ -904,15 +823,6 @@ export class TagStore {
     return row ? packFromRow(row) : null
   }
 
-  entry(idOrLabel: string): TagEntry | null {
-    const want = String(idOrLabel ?? '').trim()
-    if (!want) return null
-    const row = this.ensure()
-      .prepare(`SELECT ${TAG_ROW_SQL} FROM tags WHERE id = ? OR label = ? LIMIT 1`)
-      .get(want, want) as TagRow | undefined
-    return row ? entryFromRow(this.ensure(), row) : null
-  }
-
   replace(tags: unknown[]): CollectionSchemaPack[] {
     const db = this.ensure()
     const next = tags.map((item) => normalizeSchemaPack(item)).filter((item): item is CollectionSchemaPack => Boolean(item))
@@ -947,42 +857,6 @@ export class TagStore {
     this.savePack(pack, nextNotes)
     this.invalidateStatsCache()
     return pack
-  }
-
-  removeTag(id: string): boolean {
-    const db = this.ensure()
-    const want = String(id ?? '').trim()
-    if (!want) return false
-    db.exec('SAVEPOINT tag_remove')
-    try {
-      db.prepare('DELETE FROM tag_stamps WHERE tag_id = ?').run(want)
-      const result = db.prepare('DELETE FROM tags WHERE id = ?').run(want)
-      this.dropTagGroupIndexes(want)
-      db.exec('RELEASE SAVEPOINT tag_remove')
-      this.invalidateStatsCache()
-      return Number(result.changes) > 0
-    } catch (error) {
-      db.exec('ROLLBACK TO SAVEPOINT tag_remove')
-      db.exec('RELEASE SAVEPOINT tag_remove')
-      throw error
-    }
-  }
-
-  stampCounts(): Record<string, number> {
-    const rows = this.ensure()
-      .prepare(
-        `SELECT s.tag_id, COUNT(*) AS n
-         FROM tag_stamps s
-         WHERE NOT EXISTS (
-           SELECT 1 FROM record_meta m
-           WHERE m.collection = s.collection AND m.record_id = s.record_id AND m.deleted_at > 0
-         )
-         GROUP BY s.tag_id`,
-      )
-      .all() as Array<{ tag_id: string; n: number | bigint }>
-    const out: Record<string, number> = {}
-    for (const row of rows) out[row.tag_id] = Number(row.n)
-    return out
   }
 
   indexRecord(collection: string, recordId: string, title: string, tagIds: string[]) {
@@ -1105,8 +979,7 @@ export class TagStore {
     if (opts.banners) {
       const map = new Map<string, PageBanner | null>()
       for (const [col, ids] of byCol) {
-        const batch = this.metaStore.recordBannersBatch(col, ids)
-        for (const [id, val] of batch) map.set(`${col}\0${id}`, val)
+        for (const id of ids) map.set(`${col}\0${id}`, this.metaStore.recordBanner(col, id))
       }
       frame.banners = map
     }
@@ -1300,27 +1173,6 @@ export class TagStore {
     return this.metaStore.recordBanner(collection, recordId)
   }
 
-  recordBannersBatch(collection: string, recordIds: readonly string[]): Map<string, PageBanner | null> {
-    return this.metaStore.recordBannersBatch(collection, recordIds)
-  }
-
-  writeRecordBanner(collection: string, recordId: string, banner: PageBanner | null) {
-    this.invalidatePrefetchKey(collection, recordId, 'banner')
-    return this.metaStore.writeRecordBanner(collection, recordId, banner)
-  }
-
-  rememberBannerGallery(banner: PageBanner, title = '自定义') {
-    this.metaStore.rememberBannerGallery(banner, title)
-  }
-
-  listBannerGallery(): BannerGalleryItem[] {
-    return this.metaStore.listBannerGallery()
-  }
-
-  forgetBannerGallery(id: string) {
-    return this.metaStore.forgetBannerGallery(id)
-  }
-
   writeRecordMeta(
     collection: string,
     recordId: string,
@@ -1377,10 +1229,6 @@ export class TagStore {
     this.invalidatePrefetchKey(collection, recordId, 'meta')
   }
 
-  listDeleted() {
-    return this.metaStore.listDeleted()
-  }
-
   removeRecord(collection: string, recordId: string) {
     const db = this.ensure()
     db.prepare('DELETE FROM tag_stamps WHERE collection = ? AND record_id = ?').run(collection, recordId)
@@ -1393,14 +1241,6 @@ export class TagStore {
     this.invalidatePrefetchKey(collection, recordId, 'both')
   }
 
-  putAttachment(row: { name: string; etag: string; mime: string; bytes: number; kind?: string; storage?: string }) {
-    this.metaStore.putAttachment(row)
-  }
-
-  linkContentRef(collection: string, recordId: string, name: string, source = 'content') {
-    this.metaStore.linkContentRef(collection, recordId, name, source)
-  }
-
   replaceContentRefs(collection: string, recordId: string, content: Iterable<string>, banner: Iterable<string> = []) {
     this.metaStore.replaceContentRefs(collection, recordId, content, banner)
   }
@@ -1409,45 +1249,8 @@ export class TagStore {
     this.metaStore.replaceAssetRefs(collection, recordId, names)
   }
 
-  upsertBlockRef(collection: string, recordId: string, blockId: string, name: string, source: string) {
-    this.metaStore.upsertBlockRef(collection, recordId, blockId, name, source)
-  }
-
-  replaceBlockRefs(
-    collection: string,
-    recordId: string,
-    blockId: string,
-    refs: Array<{ name: string; source: string }>,
-  ) {
-    this.metaStore.replaceBlockRefs(collection, recordId, blockId, refs)
-  }
-
-  dropBlockRefs(collection: string, recordId: string, blockId?: string) {
-    this.metaStore.dropBlockRefs(collection, recordId, blockId)
-  }
-
-  listedAttachmentNames(collection: string, recordId: string): string[] {
-    return this.metaStore.listedAttachmentNames(collection, recordId)
-  }
-
   recordsReferencingAsset(name: string) {
     return this.metaStore.recordsReferencingAsset(name)
-  }
-
-  stampedIds(collection: string, tagIdOrLabel: string): Set<string> {
-    const tag = this.get(tagIdOrLabel)
-    const tagId = tag?.id ?? tagIdOrLabel
-    const rows = this.ensure()
-      .prepare('SELECT record_id FROM tag_stamps WHERE collection = ? AND tag_id = ?')
-      .all(collection, tagId) as Array<{ record_id: string }>
-    return new Set(rows.map((row) => row.record_id))
-  }
-
-  stampedCollections(): string[] {
-    const rows = this.ensure()
-      .prepare('SELECT DISTINCT collection FROM tag_stamps')
-      .all() as Array<{ collection: string }>
-    return rows.map((row) => row.collection).filter(Boolean)
   }
 
   collect(idOrLabel: string): { tag: CollectionSchemaPack | null; items: TagStamp[] } {
@@ -1470,7 +1273,7 @@ export class TagStore {
     }
   }
 
-  // ---- Native Async SqlDriverPort APIs (equal first-class SQLite & PostgreSQL, zero Atomics.wait) ----
+  // ---- Native Async SqlDriverPort APIs (unified SQLite & PostgreSQL) ----
 
   private async readTagNotesBatchAsync(driver: SqlDriverPort, ids: readonly string[]): Promise<Map<string, string>> {
     const out = new Map<string, string>()
@@ -1532,15 +1335,13 @@ export class TagStore {
   }
 
   async ensureListCachedAsync(): Promise<CollectionSchemaPack[]> {
-    const driver = this.driverFor()
-    if (!driver) return this.list()
+    const driver = this.ensureDriver()
     const cached = await this.getDriverListCacheEntryAsync(driver)
     return cached.packs.slice()
   }
 
   async listAsync(query = ''): Promise<CollectionSchemaPack[]> {
-    const driver = this.driverFor()
-    if (!driver) return this.list(query)
+    const driver = this.ensureDriver()
     const q = query.trim().toLowerCase()
     const cached = await this.getDriverListCacheEntryAsync(driver)
     if (!q) return cached.packs.slice()
@@ -1550,8 +1351,7 @@ export class TagStore {
   }
 
   async getAsync(idOrLabel: string): Promise<CollectionSchemaPack | null> {
-    const driver = this.driverFor()
-    if (!driver) return this.get(idOrLabel)
+    const driver = this.ensureDriver()
     const want = String(idOrLabel ?? '').trim()
     if (!want) return null
     const cached = await this.getDriverListCacheEntryAsync(driver)
@@ -1567,16 +1367,14 @@ export class TagStore {
   }
 
   async notesAsync(id: string): Promise<string> {
-    const driver = this.driverFor()
-    if (!driver) return this.notes(id)
+    const driver = this.ensureDriver()
     const want = String(id ?? '').trim()
     if (!want) return ''
     return readEditorContentAsync(driver, TAGS_COLLECTION_PATH, want)
   }
 
   async entryAsync(idOrLabel: string): Promise<TagEntry | null> {
-    const driver = this.driverFor()
-    if (!driver) return this.entry(idOrLabel)
+    const driver = this.ensureDriver()
     await this.ensureGroupIndexTablesAsync(driver)
     const want = String(idOrLabel ?? '').trim()
     if (!want) return null
@@ -1598,8 +1396,7 @@ export class TagStore {
   }
 
   async entriesAsync(query = '', opts?: { ids?: readonly string[]; includeNotes?: boolean }): Promise<TagEntry[]> {
-    const driver = this.driverFor()
-    if (!driver) return this.entries(query, opts)
+    const driver = this.ensureDriver()
     await this.ensureGroupIndexTablesAsync(driver)
     const q = query.trim().toLowerCase()
     const notDeletedClause = `NOT EXISTS (
@@ -1842,8 +1639,7 @@ export class TagStore {
   }
 
   async upsertAsync(raw: unknown, notes?: string): Promise<CollectionSchemaPack> {
-    const driver = this.driverFor()
-    if (!driver) return this.upsert(raw, notes)
+    const driver = this.ensureDriver()
     const pack = normalizeSchemaPack(raw)
     if (!pack) throw new Error('invalid 标签')
     const nextNotes = notes !== undefined ? String(notes) : undefined
@@ -1856,8 +1652,7 @@ export class TagStore {
   }
 
   async replaceAsync(tags: unknown[]): Promise<CollectionSchemaPack[]> {
-    const driver = this.driverFor()
-    if (!driver) return this.replace(tags)
+    const driver = this.ensureDriver()
     const next = tags.map((item) => normalizeSchemaPack(item)).filter((item): item is CollectionSchemaPack => Boolean(item))
     const keep = new Set(next.map((tag) => tag.id))
     for (const tag of next) {
@@ -1878,8 +1673,7 @@ export class TagStore {
   }
 
   async removeTagAsync(id: string): Promise<boolean> {
-    const driver = this.driverFor()
-    if (!driver) return this.removeTag(id)
+    const driver = this.ensureDriver()
     const want = String(id ?? '').trim()
     if (!want) return false
     await this.ensureGroupIndexTablesAsync(driver)
@@ -1896,8 +1690,7 @@ export class TagStore {
   }
 
   async stampCountsAsync(): Promise<Record<string, number>> {
-    const driver = this.driverFor()
-    if (!driver) return this.stampCounts()
+    const driver = this.ensureDriver()
     await this.ensureGroupIndexTablesAsync(driver)
     const rows = await queryNativeOrFallback<{ tag_id: string; n: number | bigint }>(
       driver,
@@ -1915,8 +1708,7 @@ export class TagStore {
   }
 
   async observedFieldOptionsAsync(tagId: string, limit = 20): Promise<Record<string, string[]>> {
-    const driver = this.driverFor()
-    if (!driver) return this.observedFieldOptions(tagId, limit)
+    const driver = this.ensureDriver()
     const want = String(tagId ?? '').trim()
     if (!want) return {}
     const wsScope = currentRequestWorkspaceId().trim()
@@ -1972,8 +1764,7 @@ export class TagStore {
   }
 
   async filledFieldCountsAsync(): Promise<Record<string, Record<string, number>>> {
-    const driver = this.driverFor()
-    if (!driver) return this.filledFieldCounts()
+    const driver = this.ensureDriver()
     const wsScope = currentRequestWorkspaceId().trim()
     const cached = this.filledCountsCache.get(wsScope)
     if (cached && cached.version === this.statsVersion) return cached.data
@@ -2010,11 +1801,7 @@ export class TagStore {
   }
 
   async indexRecordAsync(collection: string, recordId: string, title: string, tagIds: string[]): Promise<void> {
-    const driver = this.driverFor()
-    if (!driver) {
-      this.indexRecord(collection, recordId, title, tagIds)
-      return
-    }
+    const driver = this.ensureDriver()
     const ids = [...new Set(tagIds.map((id) => String(id).trim()).filter(Boolean))]
     await driver.transaction((tx) => this.indexRecordInTxAsync(tx, collection, recordId, title, ids))
   }
@@ -2045,8 +1832,7 @@ export class TagStore {
   }
 
   async recordTagsBatchAsync(collection: string, recordIds: readonly string[]): Promise<Map<string, SchemaFieldValue | null>> {
-    const driver = this.driverFor()
-    if (!driver) return this.recordTagsBatch(collection, recordIds)
+    const driver = this.ensureDriver()
     const out = new Map<string, SchemaFieldValue | null>()
     const unique = [...new Set(recordIds.filter(Boolean))]
     if (!unique.length) return out
@@ -2070,8 +1856,7 @@ export class TagStore {
   }
 
   async recordMetasBatchAsync(collection: string, recordIds: readonly string[]): Promise<Map<string, RecordMetaSnapshot | null>> {
-    const driver = this.driverFor()
-    if (!driver) return this.recordMetasBatch(collection, recordIds)
+    const driver = this.ensureDriver()
     await this.metaStore.ensureTablesAsync(driver)
     const out = new Map<string, RecordMetaSnapshot | null>()
     const unique = [...new Set(recordIds.filter(Boolean))]
@@ -2097,15 +1882,11 @@ export class TagStore {
   }
 
   async recordBannersBatchAsync(collection: string, recordIds: readonly string[]): Promise<Map<string, PageBanner | null>> {
-    const driver = this.driverFor()
+    const driver = this.ensureDriver()
     const out = new Map<string, PageBanner | null>()
     const unique = [...new Set(recordIds.filter(Boolean))]
     if (!unique.length) return out
     for (const id of unique) out.set(id, null)
-    if (!driver) {
-      for (const id of unique) out.set(id, this.metaStore.recordBanner(collection, id))
-      return out
-    }
     const chunkSize = driver.dialect === 'postgres' ? unique.length : BATCH_IN_CHUNK
     for (let i = 0; i < unique.length; i += chunkSize) {
       const slice = unique.slice(i, i + chunkSize)
@@ -2129,7 +1910,7 @@ export class TagStore {
   /**
    * Async request-isolated prefetch of `tag_record_values`, `record_meta`, `record_banners`,
    * plus optional warming of `tags` list cache & `deletedIds` cache so synchronous overlay /
-   * decoration passes run with ZERO `Atomics.wait` on PostgreSQL and zero N+1 queries on SQLite.
+   * decoration passes run with zero N+1 queries on SQLite.
    */
   async withPrefetchedOverlaysAsync<T>(
     pairs: ReadonlyArray<{ collection: string; recordId: string }>,
@@ -2202,8 +1983,7 @@ export class TagStore {
     if (asyncFrame?.tags && asyncFrame.tags.has(key)) {
       return asyncFrame.tags.get(key) ?? null
     }
-    const driver = this.driverFor()
-    if (!driver) return this.recordTag(collection, recordId)
+    const driver = this.ensureDriver()
     const p = createSqlParams(driver.dialect)
     const row = await queryOneNativeOrFallback<{ tag_json: string }>(
       driver,
@@ -2220,8 +2000,7 @@ export class TagStore {
     tag: unknown,
     title: string,
   ): Promise<SchemaFieldValue> {
-    const driver = this.driverFor()
-    if (!driver) return this.writeRecordTag(collection, recordId, tag, title)
+    const driver = this.ensureDriver()
     const packs = await this.listAsync()
     return this.writeRecordTagInternalAsync(driver, collection, recordId, tag, title, packs, false)
   }
@@ -2323,8 +2102,7 @@ export class TagStore {
   }
 
   async ensureGroupIndexAsync(collection: string, field: string): Promise<boolean> {
-    const driver = this.driverFor()
-    if (!driver) return this.ensureGroupIndex(collection, field)
+    const driver = this.ensureDriver()
     const parsed = parseTagFlatColumnKey(field)
     const pack = parsed ? await this.getAsync(parsed.packId) : null
     const spec = parsed && pack?.fields.find((item) => item.key === parsed.fieldKey && !item.deleted)
@@ -2393,8 +2171,7 @@ export class TagStore {
     field: string,
     visibleIds: string[],
   ): Promise<Array<{ key: string; total: number }> | null> {
-    const driver = this.driverFor()
-    if (!driver) return this.attributeGroups(collection, field, visibleIds)
+    const driver = this.ensureDriver()
     if (!(await this.ensureGroupIndexAsync(collection, field))) return null
     const uniqueIds = [...new Set(visibleIds)]
     if (uniqueIds.length === 0) return [{ key: '', total: 0 }]
@@ -2441,11 +2218,7 @@ export class TagStore {
   }
 
   async removeRecordAsync(collection: string, recordId: string): Promise<void> {
-    const driver = this.driverFor()
-    if (!driver) {
-      this.removeRecord(collection, recordId)
-      return
-    }
+    const driver = this.ensureDriver()
     await this.ensureGroupIndexTablesAsync(driver)
     await driver.transaction(async (tx) => {
       for (const table of [
@@ -2473,8 +2246,7 @@ export class TagStore {
   }
 
   async stampedIdsAsync(collection: string, tagIdOrLabel: string): Promise<Set<string>> {
-    const driver = this.driverFor()
-    if (!driver) return this.stampedIds(collection, tagIdOrLabel)
+    const driver = this.ensureDriver()
     const tag = await this.getAsync(tagIdOrLabel)
     const tagId = tag?.id ?? tagIdOrLabel
     const p = createSqlParams(driver.dialect)
@@ -2487,8 +2259,7 @@ export class TagStore {
   }
 
   async stampedCollectionsAsync(): Promise<string[]> {
-    const driver = this.driverFor()
-    if (!driver) return this.stampedCollections()
+    const driver = this.ensureDriver()
     const rows = await queryNativeOrFallback<{ collection: string }>(
       driver,
       'SELECT DISTINCT collection FROM tag_stamps',
@@ -2497,8 +2268,7 @@ export class TagStore {
   }
 
   async collectAsync(idOrLabel: string): Promise<{ tag: CollectionSchemaPack | null; items: TagStamp[] }> {
-    const driver = this.driverFor()
-    if (!driver) return this.collect(idOrLabel)
+    const driver = this.ensureDriver()
     const tag = await this.getAsync(idOrLabel)
     const tagId = tag?.id ?? String(idOrLabel ?? '').trim()
     if (!tagId) return { tag: null, items: [] }

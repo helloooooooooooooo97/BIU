@@ -8,9 +8,9 @@ import { runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { buildShareSnapshot, computeViewPublicStats } from './share-payload.ts'
 import { SharesStore } from './shares-store.ts'
 
-test('shares persist workspaceId and createdBy and support creator revocation', () => {
+test('shares persist workspaceId and createdBy and support creator revocation', async () => {
   const store = new SharesStore().open(':memory:')
-  const recShare = store.upsert({
+  const recShare = await store.upsertAsync({
     kind: 'record',
     collection: '/pages',
     recordId: 'p-1',
@@ -21,7 +21,7 @@ test('shares persist workspaceId and createdBy and support creator revocation', 
   assert.equal(recShare.createdBy, 'alice')
 
   // Updating flags does not overwrite original createdBy
-  const updated = store.upsert({
+  const updated = await store.upsertAsync({
     kind: 'record',
     collection: '/pages',
     recordId: 'p-1',
@@ -33,23 +33,23 @@ test('shares persist workspaceId and createdBy and support creator revocation', 
   assert.equal(updated.allowCopy, false)
 
   // Revoking by creator removes Alice's shares in ws-1
-  store.revokeByCreator('ws-1', 'alice')
-  assert.equal(store.get(recShare.token), null)
+  await store.revokeByCreatorAsync('ws-1', 'alice')
+  assert.equal(await store.getAsync(recShare.token), null)
 
   // Legacy view and rule shares are rejected
-  assert.throws(
-    () => store.upsert({ kind: 'view' as never, collection: '/pages', viewId: 'v-team' }),
+  await assert.rejects(
+    () => store.upsertAsync({ kind: 'view' as never, collection: '/pages', viewId: 'v-team' }),
     /invalid share kind/,
   )
-  assert.throws(
-    () => store.upsert({ kind: 'rule' as never, collection: '/pages', recordId: 'rule_abc' }),
+  await assert.rejects(
+    () => store.upsertAsync({ kind: 'rule' as never, collection: '/pages', recordId: 'rule_abc' }),
     /invalid share kind/,
   )
 })
 
 test('buildShareSnapshot includes active inheriting descendants for record shares and excludes detached subpages', async () => {
   const store = new SharesStore().open(':memory:')
-  const share = store.upsert({
+  const share = await store.upsertAsync({
     kind: 'record',
     collection: '/pages',
     recordId: 'root',
@@ -128,7 +128,7 @@ test('buildShareSnapshot includes active inheriting descendants for record share
 
 test('local LAN view share includes all matching view rows across pages without per-record public links while cloud keeps zero-leak', async () => {
   const store = new SharesStore().open(':memory:')
-  const viewShare = store.upsert({
+  const viewShare = await store.upsertAsync({
     kind: 'record',
     collection: '/views',
     recordId: 'pages::v-all',
@@ -141,7 +141,7 @@ test('local LAN view share includes all matching view rows across pages without 
     title: `页面 ${idx + 1}`,
     status: 'done',
   }))
-  store.upsert({
+  await store.upsertAsync({
     kind: 'record',
     collection: '/pages',
     recordId: 'p-1',
@@ -264,7 +264,7 @@ test('computeViewPublicStats avoids full pagination when local or when no public
   assert.deepEqual(calls[0]!.columns, ['id'])
 
   // When 1 public share exists in first page, stops scanning immediately after finding it
-  store.upsert({ kind: 'record', collection: '/pages', recordId: 'p-5', workspaceId: 'ws1', createdBy: 'u1' })
+  await store.upsertAsync({ kind: 'record', collection: '/pages', recordId: 'p-5', workspaceId: 'ws1', createdBy: 'u1' })
   calls.length = 0
   const cloudOne = await computeViewPublicStats(db as never, savedViews as never, store, 'pages::all', 'u1', 'ws1', undefined, false)
   assert.deepEqual(cloudOne, { matchedCount: 1200, publicCount: 1 })
@@ -289,7 +289,7 @@ test('SharesStore.verifyPasswordAsync runs async scrypt, caches verified digests
     assert.equal(await store.verifyPasswordAsync(created.token, 'secret-pass'), true)
   }
   assert.ok(performance.now() - t0 < 50, 'cached password verifications must avoid repeated scrypt')
-  store.revoke(created.token)
+  await store.revokeAsync(created.token)
   assert.equal(await store.verifyPasswordAsync(created.token, 'secret-pass'), false)
 })
 
@@ -309,23 +309,13 @@ test('SharesStore.verifyPasswordAsync coalesces concurrent cold-cache checks and
   )
   assert.equal(results.every((ok) => ok === true), true)
   const v1 = store.mutationVersion()
-  store.revokeRecord('/pages', 'p-burst')
+  await store.revokeRecordAsync('/pages', 'p-burst')
   assert.ok(store.mutationVersion() > v1)
   assert.equal(await store.verifyPasswordAsync(created.token, 'burst-password'), false)
 })
 
-test('SharesStore.verifyPassword delegates asynchronously and sync upsert rejects plaintext passwords', async () => {
+test('SharesStore.verifyPassword delegates asynchronously to async scrypt', async () => {
   const store = new SharesStore().open(':memory:')
-  assert.throws(
-    () =>
-      store.upsert({
-        kind: 'record',
-        collection: '/pages',
-        recordId: 'p-sync-reject',
-        password: 'blocking-password',
-      }),
-    /upsertAsync/,
-  )
   const created = await store.upsertAsync({
     kind: 'record',
     collection: '/pages',
@@ -365,13 +355,13 @@ test('A1: SharesStore isolates deterministic recordIds across workspaces and mig
     assert.equal(aliceShare.createdBy, 'alice')
     assert.equal(aliceShare.hasPassword, true)
 
-    // 2. Bob in ws-b cannot read Alice's share via findRecord, find, list, or listRecords
-    assert.equal(store.findRecord('/views', 'pages::all', 'ws-b'), null)
-    assert.equal(store.find('record', '/views', '', 'pages::all', 'ws-b'), null)
-    runWithRequestWorkspace('ws-b', () => {
-      assert.equal(store.findRecord('/views', 'pages::all'), null)
-      assert.deepEqual(store.list(), [])
-      assert.deepEqual(store.listRecords('/views'), [])
+    // 2. Bob in ws-b cannot read Alice's share via findRecordAsync, findAsync, listAsync, or listRecordsAsync
+    assert.equal(await store.findRecordAsync('/views', 'pages::all', 'ws-b'), null)
+    assert.equal(await store.findAsync('record', '/views', '', 'pages::all', 'ws-b'), null)
+    await runWithRequestWorkspace('ws-b', async () => {
+      assert.equal(await store.findRecordAsync('/views', 'pages::all'), null)
+      assert.deepEqual(await store.listAsync(), [])
+      assert.deepEqual(await store.listRecordsAsync('/views'), [])
     })
 
     // 3. Bob upserting /views/pages::all with password: null in ws-b creates an isolated row; Alice's row & password stay intact
@@ -388,7 +378,7 @@ test('A1: SharesStore isolates deterministic recordIds across workspaces and mig
     assert.equal(bobShare.createdBy, 'bob')
     assert.equal(bobShare.hasPassword, false)
 
-    const aliceAfterBobUpsert = store.get(aliceShare.token)
+    const aliceAfterBobUpsert = await store.getAsync(aliceShare.token)
     assert.ok(aliceAfterBobUpsert)
     assert.equal(aliceAfterBobUpsert.workspaceId, 'ws-a')
     assert.equal(aliceAfterBobUpsert.createdBy, 'alice')
@@ -397,12 +387,12 @@ test('A1: SharesStore isolates deterministic recordIds across workspaces and mig
     assert.equal(await store.verifyPasswordAsync(aliceShare.token, ''), false)
 
     // 4. Bob revoking /views/pages::all in ws-b only removes Bob's row, never Alice's
-    runWithRequestWorkspace('ws-b', () => {
-      store.revokeRecord('/views', 'pages::all')
+    await runWithRequestWorkspace('ws-b', async () => {
+      await store.revokeRecordAsync('/views', 'pages::all')
     })
-    assert.equal(store.get(bobShare.token), null)
-    assert.equal(store.get(aliceShare.token)?.token, aliceShare.token)
-    assert.equal(store.findRecord('/views', 'pages::all', 'ws-a')?.token, aliceShare.token)
+    assert.equal(await store.getAsync(bobShare.token), null)
+    assert.equal((await store.getAsync(aliceShare.token))?.token, aliceShare.token)
+    assert.equal((await store.findRecordAsync('/views', 'pages::all', 'ws-a'))?.token, aliceShare.token)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -410,7 +400,7 @@ test('A1: SharesStore isolates deterministic recordIds across workspaces and mig
 
 test('computeViewPublicStats skips multi-page scans on /data in cloud mode and reuses head items when matchedCount <= 1', async () => {
   const store = new SharesStore().open(':memory:')
-  store.upsert({ kind: 'record', collection: '/pages', recordId: 'p-1', workspaceId: 'ws1', createdBy: 'u1' })
+  await store.upsertAsync({ kind: 'record', collection: '/pages', recordId: 'p-1', workspaceId: 'ws1', createdBy: 'u1' })
   let listCalls = 0
   const db = {
     stat: async () => ({ kind: 'collection', schema: { fields: { title: { type: 'string' } } } }),
@@ -500,7 +490,7 @@ test('GET /api/db/shares skips computeViewPublicStats on unshared views unless i
   assert.equal(listCalls, 1)
 
   // 3. Once share is enabled, GET without includeStats=1 still returns viewPublicStats
-  shares.upsert({ kind: 'record', collection: '/views', recordId: 'data::all' })
+  await shares.upsertAsync({ kind: 'record', collection: '/views', recordId: 'data::all' })
   listCalls = 0
   const active = await callGet('kind=record&collection=%2Fviews&recordId=data%3A%3Aall')
   assert.equal(active.status, 200)

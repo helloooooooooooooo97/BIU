@@ -5,8 +5,6 @@ import { currentSessionId } from '@biu/host-sessions/scope'
 import type { ContentEditSummary, ContentTurnStoreOpenOptions } from './content-turn-store.ts'
 import { ContentTurnStore } from './content-turn-store.ts'
 
-type DatabaseSync = import('node:sqlite').DatabaseSync
-
 function sameText(left: string, right: string) {
   return left.replace(/\r\n/g, '\n') === right.replace(/\r\n/g, '\n')
 }
@@ -32,18 +30,14 @@ export class ContentTurnService extends Service {
     }, 'contentTurns.store-dispose')
   }
 
-  open(target?: string | DatabaseSync, options?: ContentTurnStoreOpenOptions) {
+  open(target?: string, options?: ContentTurnStoreOpenOptions) {
     const driver = getSqlDriverPort(this.ctx)
-    if (driver && typeof target !== 'object' && target !== ':memory:') {
+    if (driver && target !== ':memory:') {
       this.store.setSqlDriver(driver, options)
       return this
     }
     if (typeof target === 'string' && target !== ':memory:' && target.toLowerCase().endsWith('.json')) {
-      const siblingSqlite = join(dirname(target), 'biu.sqlite')
-      this.store.open(siblingSqlite, {
-        ...options,
-        legacyJsonPath: options?.legacyJsonPath ?? target,
-      })
+      this.store.open(join(dirname(target), 'biu.sqlite'), options)
       return this
     }
     this.store.open(target, options)
@@ -87,16 +81,8 @@ export class ContentTurnService extends Service {
     await this.publishLatest(scope.sessionId, scope.turn)
   }
 
-  summaries(sessionId: string, turn: number): ContentEditSummary[] {
-    return this.store.summaries(sessionId, turn)
-  }
-
   summariesAsync(sessionId: string, turn: number): Promise<ContentEditSummary[]> {
     return this.store.summariesAsync(sessionId, turn)
-  }
-
-  snapshot(sessionId: string, turn: number, path: string) {
-    return this.store.snapshot(sessionId, turn, path)
   }
 
   snapshotAsync(sessionId: string, turn: number, path: string) {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, Service } from 'cordis'
@@ -9,8 +9,6 @@ import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import {
   PostgresSqlDriver,
   SqliteAsyncDriver,
-  getPgSyncCallCount,
-  resetPgSyncCallCount,
 } from '@biu/host-storage/sql-driver'
 import { PagesStore, PageBlocksIndex } from '@biu/core-page/host'
 import { NoticesStore } from '@biu/core-notices/host'
@@ -19,8 +17,21 @@ import { queryAgentsListPageAsync } from '../../../host-sessions/src/host/sessio
 import { SESSION_FORMAT_VERSION } from '@biu/types/session'
 import { ChannelService } from './channels.ts'
 
+function findSqliteFiles(root: string): string[] {
+  const out: string[] = []
+  const stack = [root]
+  while (stack.length) {
+    const dir = stack.pop()!
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, ent.name)
+      if (ent.isDirectory()) stack.push(full)
+      else if (/\.(?:sqlite|db)(?:-(?:wal|shm))?$/i.test(ent.name)) out.push(full)
+    }
+  }
+  return out
+}
+
 async function runFullSuiteAgainstDriver(driver: SqlDriverPort, tmpDir: string, wsId: string) {
-  resetPgSyncCallCount()
 
   // 1. core-page: PagesStore CRUD + listPage + groupPage + PageBlocksIndex
   const pageFs = {
@@ -247,11 +258,13 @@ async function runFullSuiteAgainstDriver(driver: SqlDriverPort, tmpDir: string, 
   )
 
   channels.dispose()
-  assert.equal(getPgSyncCallCount(), 0, 'ZERO Atomics.wait / PgDatabaseSync calls allowed on migrated async paths')
+  if (driver.dialect === 'postgres') {
+    assert.deepEqual(findSqliteFiles(tmpDir), [], 'PostgreSQL mode must create ZERO .sqlite/-wal/-shm files')
+  }
 }
 
 describe('Dual-engine native async SqlDriverPort parity (core-page, core-notices, host-sessions, core-channels)', () => {
-  test('SQLite SqliteAsyncDriver executes all 4 packages natively async with 0 PgDatabaseSync calls', async () => {
+  test('SQLite SqliteAsyncDriver executes all 4 packages natively async', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-dual-sqlite-'))
     const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
     try {
@@ -264,7 +277,7 @@ describe('Dual-engine native async SqlDriverPort parity (core-page, core-notices
 
   const pgUrl = process.env.BIU_TEST_PG_URL?.trim()
   test.skipIf(!pgUrl)(
-    'PostgreSQL 16 PostgresSqlDriver executes all 4 packages natively async with ZERO Atomics.wait',
+    'PostgreSQL 16 PostgresSqlDriver executes all 4 packages natively async with ZERO .sqlite files',
     async () => {
       const dir = mkdtempSync(join(tmpdir(), 'biu-dual-pg-'))
       const driver = new PostgresSqlDriver(pgUrl!)

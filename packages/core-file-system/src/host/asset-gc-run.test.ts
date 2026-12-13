@@ -1,10 +1,18 @@
 /** @vitest-environment node */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { Pool } from 'pg'
 import type { BlobStorePort } from '@biu/host-runtime/ports'
+import { PostgresSqlDriver, SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
 import {
   assetNoticeFiles,
+  assetNoticeFilesAsync,
+  listWorkspaceGcCandidatesAsync,
   previewWorkspaceAssetGc,
   purgeLegacyAssetGcNotices,
   runWorkspaceAssetGc,
@@ -190,3 +198,197 @@ test('previewWorkspaceAssetGc lists S3/BlobStorePort objects asynchronously inst
   assert.deepEqual(preview.doomed, [orphanName])
   db.close()
 })
+
+const DOCKER_ENV = {
+  ...process.env,
+  PATH: `${process.env.PATH ?? ''}:/usr/local/bin:/opt/homebrew/bin`,
+}
+
+function resolveDockerBin(): string | null {
+  if (process.env.BIU_SKIP_DOCKER_E2E === '1') return null
+  for (const bin of ['/usr/local/bin/docker', 'docker']) {
+    try {
+      execFileSync(bin, ['info', '--format', '{{.ServerVersion}}'], {
+        env: DOCKER_ENV,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 5_000,
+      })
+      return bin
+    } catch {
+      /* try next */
+    }
+  }
+  return null
+}
+
+async function waitForPostgres(pgUrl: string, timeoutMs = 20_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  let lastErr: unknown
+  while (Date.now() < deadline) {
+    const pool = new Pool({ connectionString: pgUrl, max: 1, connectionTimeoutMillis: 2_000 })
+    try {
+      await pool.query('SELECT 1 AS ok')
+      await pool.end()
+      return
+    } catch (err) {
+      lastErr = err
+      await pool.end().catch(() => undefined)
+      await new Promise((r) => setTimeout(r, 200))
+    }
+  }
+  throw new Error(`PostgreSQL did not become ready within ${timeoutMs}ms: ${String(lastErr)}`)
+}
+
+test('runWorkspaceAssetGc & previewWorkspaceAssetGc run natively async via SqliteAsyncDriver + BlobStorePort and protect skills/plugins namespaces', async () => {
+  const { hashedAssetName, hashedAssetRel } = await import('@biu/host-storage/cas')
+  const { ASSET_GC_CANDIDATE_MS } = await import('@biu/host-storage/gc')
+  const dir = mkdtempSync(join(tmpdir(), 'biu-gc-sqlite-async-'))
+  const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+  try {
+    const liveName = hashedAssetName(Buffer.from('live-asset-sqlite'), 'live.png')
+    const orphanName = hashedAssetName(Buffer.from('orphan-asset-sqlite'), 'orphan.png')
+    const liveKey = `hash/${hashedAssetRel(liveName).replace(/\\/g, '/')}`
+    const orphanKey = `hash/${hashedAssetRel(orphanName).replace(/\\/g, '/')}`
+    const objects = new Map<string, Buffer>([
+      [liveKey, Buffer.from('live-asset-sqlite')],
+      [orphanKey, Buffer.from('orphan-asset-sqlite')],
+      ['skills/ws-1/demo.md', Buffer.from('# skill')],
+      ['plugins/demo/index.json', Buffer.from('{}')],
+    ])
+    const s3Blob: BlobStorePort = {
+      ...createStubBlob(),
+      driver: 's3',
+      list: async () => [...objects.keys()].sort(),
+      delete: async (k) => objects.delete(k),
+    }
+
+    await driver.execute('INSERT INTO content_refs (collection, record_id, name, source) VALUES (?, ?, ?, ?)', [
+      '/pages',
+      'p1',
+      liveName,
+      'content',
+    ])
+    await driver.execute(
+      'INSERT INTO attachments (name, etag, mime, bytes, kind, storage, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [liveName, 'etag-1', 'image/png', 17, 'asset', 'hash', 1],
+    )
+    const cards = await assetNoticeFilesAsync(driver, [liveName])
+    assert.equal(cards[0]?.image, true)
+
+    const t0 = 1_700_000_000_000
+    // Pass 1 marks orphan as pending candidate
+    const firstRun = await runWorkspaceAssetGc({ sql: driver, assetsDir: '/unused', blob: s3Blob }, { now: t0 })
+    assert.deepEqual(firstRun.deleted, [])
+    assert.deepEqual(firstRun.pending, [orphanName])
+    assert.equal((await listWorkspaceGcCandidatesAsync({ sql: driver, assetsDir: '/unused' })).length, 1)
+
+    // Pass 2 after candidate window deletes ONLY orphan; live asset + skills/ + plugins/ remain untouched!
+    const t1 = t0 + ASSET_GC_CANDIDATE_MS + 5_000
+    const preview = await previewWorkspaceAssetGc({ sql: driver, assetsDir: '/unused', blob: s3Blob }, { now: t1 })
+    assert.deepEqual(preview.doomed, [orphanName])
+    const secondRun = await runWorkspaceAssetGc({ sql: driver, assetsDir: '/unused', blob: s3Blob }, { now: t1 })
+    assert.deepEqual(secondRun.deleted, [orphanName])
+    assert.equal(objects.has(orphanKey), false)
+    assert.equal(objects.has(liveKey), true)
+    assert.equal(objects.has('skills/ws-1/demo.md'), true)
+    assert.equal(objects.has('plugins/demo/index.json'), true)
+  } finally {
+    await driver.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+const dockerBin = resolveDockerBin()
+
+test.skipIf(!dockerBin)(
+  'runWorkspaceAssetGc runs natively async on PostgreSQL 16 + S3 BlobStorePort across workspace schemas without sync DatabaseSync',
+  async () => {
+    const { hashedAssetName, hashedAssetRel } = await import('@biu/host-storage/cas')
+    const { ASSET_GC_CANDIDATE_MS } = await import('@biu/host-storage/gc')
+    const containerId = execFileSync(
+      dockerBin!,
+      [
+        'run',
+        '-d',
+        '--rm',
+        '-e',
+        'POSTGRES_USER=biu',
+        '-e',
+        'POSTGRES_PASSWORD=biu',
+        '-e',
+        'POSTGRES_DB=biu_asset_gc_test',
+        '-p',
+        '127.0.0.1::5432',
+        'postgres:16-alpine',
+      ],
+      { env: DOCKER_ENV, encoding: 'utf8', timeout: 20_000 },
+    ).trim()
+    try {
+      const portOut = execFileSync(dockerBin!, ['port', containerId, '5432/tcp'], {
+        env: DOCKER_ENV,
+        encoding: 'utf8',
+        timeout: 5_000,
+      }).trim()
+      const port = Number(/:(\d+)\s*$/.exec(portOut.split(/\r?\n/)[0] ?? '')?.[1] ?? 0)
+      const pgUrl = `postgres://biu:biu@127.0.0.1:${port}/biu_asset_gc_test`
+      await waitForPostgres(pgUrl)
+
+      const pgDriver = new PostgresSqlDriver(pgUrl, { max: 4 })
+      try {
+        const wsSql = pgDriver.forWorkspace('ws-gc-1')
+        const liveName = hashedAssetName(Buffer.from('live-asset-pg'), 'live.png')
+        const orphanName = hashedAssetName(Buffer.from('orphan-asset-pg'), 'orphan.png')
+        const liveKey = `hash/${hashedAssetRel(liveName).replace(/\\/g, '/')}`
+        const orphanKey = `hash/${hashedAssetRel(orphanName).replace(/\\/g, '/')}`
+        const objects = new Map<string, Buffer>([
+          [liveKey, Buffer.from('live-asset-pg')],
+          [orphanKey, Buffer.from('orphan-asset-pg')],
+          ['skills/ws-gc-1/helper.md', Buffer.from('# skill')],
+          ['plugins/cloud-demo/index.json', Buffer.from('{}')],
+        ])
+        const s3Blob: BlobStorePort = {
+          ...createStubBlob(),
+          driver: 's3',
+          list: async () => [...objects.keys()].sort(),
+          delete: async (k) => objects.delete(k),
+        }
+
+        // Reference liveName inside ws-gc-1 schema (not public!)
+        await wsSql.execute('INSERT INTO content_refs (collection, record_id, name, source) VALUES (?, ?, ?, ?)', [
+          '/pages',
+          'pg-1',
+          liveName,
+          'content',
+        ])
+
+        const t0 = 1_700_000_000_000
+        const pass1 = await runWorkspaceAssetGc(
+          { sql: pgDriver, workspaceId: 'ws-gc-1', assetsDir: '/unused', blob: s3Blob },
+          { now: t0 },
+        )
+        assert.deepEqual(pass1.deleted, [])
+        assert.deepEqual(pass1.pending, [orphanName])
+
+        const t1 = t0 + ASSET_GC_CANDIDATE_MS + 5_000
+        const pass2 = await runWorkspaceAssetGc(
+          { sql: pgDriver, workspaceId: 'ws-gc-1', assetsDir: '/unused', blob: s3Blob },
+          { now: t1 },
+        )
+        assert.deepEqual(pass2.deleted, [orphanName])
+        assert.equal(objects.has(orphanKey), false)
+        assert.equal(objects.has(liveKey), true)
+        assert.equal(objects.has('skills/ws-gc-1/helper.md'), true)
+        assert.equal(objects.has('plugins/cloud-demo/index.json'), true)
+      } finally {
+        await pgDriver.close()
+      }
+    } finally {
+      try {
+        execFileSync(dockerBin!, ['rm', '-f', containerId], { env: DOCKER_ENV, stdio: 'ignore', timeout: 10_000 })
+      } catch {
+        /* ignore */
+      }
+    }
+  },
+  60_000,
+)

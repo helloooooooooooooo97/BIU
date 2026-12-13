@@ -39,7 +39,6 @@ export {
 } from './gc-assets.ts'
 export * from './sql-driver.ts'
 export * from './sql-portable.ts'
-export * from './pg-sync-adapter.ts'
 export * from './activation.ts'
 export * from './pack-editor-assets.ts'
 export * from './data-dir.ts'

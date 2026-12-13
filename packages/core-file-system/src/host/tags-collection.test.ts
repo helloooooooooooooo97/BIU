@@ -61,10 +61,10 @@ test('tagsCollection lists tags with stamp counts and supports create/update/del
 
   const withNotes = await spec.update!(created[0]!.id, { notes: '# 标签说明\n' })
   assert.equal(withNotes.notes, '# 标签说明\n')
-  assert.equal(store.notes('io'), '# 标签说明\n')
+  assert.equal(await store.notesAsync('io'), '# 标签说明\n')
   assert.equal(spec.schema.contentField, 'notes')
   store.upsert({ id: 'io', label: 'I/O', fields: [{ key: 'format', type: 'string', label: '格式' }] })
-  assert.equal(store.notes('io'), '# 标签说明\n')
+  assert.equal(await store.notesAsync('io'), '# 标签说明\n')
 
   await spec.remove!({ ids: [created[0]!.id] })
   assert.equal(store.get('io'), null)

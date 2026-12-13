@@ -106,7 +106,7 @@ test('validateHostEnv validates PostgreSQL, Redis, and deployment mode formats',
     s3Bucket: 'biu-blobs',
   })
 
-  // Rejects invalid schemes and missing hosts
+  // Rejects invalid schemes, missing hosts, and standalone/SQLite cloud configurations
   assert.throws(() => assertValidDatabaseUrl('mysql://root@127.0.0.1:3306/biu'), /Invalid BIU_DATABASE_URL/)
   assert.throws(() => assertValidDatabaseUrl('http://127.0.0.1:5432/biu'), /Invalid BIU_DATABASE_URL/)
   assert.throws(() => assertValidDatabaseUrl('postgres://'), /Invalid BIU_DATABASE_URL/)
@@ -116,4 +116,38 @@ test('validateHostEnv validates PostgreSQL, Redis, and deployment mode formats',
     () => validateHostEnv({ BIU_DEPLOYMENT_MODE: 'invalid-topology' }),
     /Invalid BIU_DEPLOYMENT_MODE/,
   )
+  assert.throws(
+    () => validateHostEnv({ BIU_DEPLOYMENT_MODE: 'standalone' }),
+    /standalone SQLite cloud mode has been removed/i,
+  )
+
+  // Cloud mode strictly requires PostgreSQL 16 (refuses unset or sqlite URLs)
+  assert.throws(() => validateHostEnv({ BIU_ONLINE: '1' }), /Cloud deployments require PostgreSQL 16/)
+  assert.throws(
+    () => validateHostEnv({ BIU_ONLINE: '1', BIU_DATABASE_URL: 'sqlite:/data/biu.sqlite' }),
+    /Cloud deployments require PostgreSQL 16/,
+  )
+  assert.throws(() => validateHostEnv({ BIU_PROFILE: 'cloud-api' }), /Cloud deployments require PostgreSQL 16/)
+  assert.throws(() => validateHostEnv({ BIU_PROFILE: 'cloud-worker' }), /Cloud deployments require PostgreSQL 16/)
+  assert.throws(
+    () => validateHostEnv({ BIU_DEPLOYMENT_MODE: 'cloud-monolith' }),
+    /Cloud deployments require PostgreSQL 16/,
+  )
+  assert.throws(
+    () => validateHostEnv({ BIU_DEPLOYMENT_MODE: 'cloud-split' }),
+    /Cloud deployments require PostgreSQL 16/,
+  )
+
+  // Desktop mode does not require PostgreSQL
+  assert.deepEqual(validateHostEnv({ BIU_ONLINE: '0' }), { databaseUrl: '', redisUrl: '', s3Bucket: '' })
+  assert.deepEqual(validateHostEnv({ BIU_PROFILE: 'desktop', BIU_ONLINE: '1' }), {
+    databaseUrl: '',
+    redisUrl: '',
+    s3Bucket: '',
+  })
+  assert.deepEqual(validateHostEnv({ BIU_DEPLOYMENT_MODE: 'desktop' }), {
+    databaseUrl: '',
+    redisUrl: '',
+    s3Bucket: '',
+  })
 })

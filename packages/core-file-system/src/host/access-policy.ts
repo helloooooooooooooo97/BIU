@@ -876,20 +876,8 @@ export class DatabaseAccessPolicy {
   }
 
   markPublicView(collection: string, recordId: string) {
-    try {
-      const workspaceId = this.resolveWorkspaceId()
-      this.host.shares.upsert({
-        kind: 'record',
-        collection,
-        recordId,
-        password: null,
-        allowCopy: false,
-        ...(workspaceId ? { workspaceId } : {}),
-      })
-      this.clearShareCaches()
-    } catch {
-      /* 分享库还没打开时，列表仍按协作者计算 */
-    }
+    this.clearShareCaches()
+    void this.markPublicViewAsync(collection, recordId)
   }
 
   rememberScope(collection: string, recordId: string, scope: 'personal' | 'workspace' | 'shared') {
@@ -1042,7 +1030,7 @@ export class DatabaseAccessPolicy {
     return accessLabel(decision.allowed ? decision.effectiveRole : null)
   }
 
-  // ---- Native Async SqlDriverPort-backed APIs (ZERO Atomics.wait) ----
+  // ---- Native Async SqlDriverPort-backed APIs ----
 
   private useAsyncAuthz(): boolean {
     return typeof this.host.tags.hasSqlDriver === 'function' && this.host.tags.hasSqlDriver()
@@ -1149,7 +1137,7 @@ export class DatabaseAccessPolicy {
 
   /**
    * 异步预热指定集合的归属、所有者、外部协作者与公开外链缓存，
-   * 使后续同步装饰 / 域划分 / 广播可见性计算 100% 命中内存缓存、零 Atomics.wait。
+   * 使后续同步装饰 / 域划分 / 广播可见性计算 100% 命中内存缓存。
    */
   async warmCollectionOverlayAsync(collection: string, workspaceIdOverride?: string): Promise<void> {
     const workspaceId = workspaceIdOverride ?? (await this.resolveWorkspaceIdAsync())
@@ -1601,25 +1589,14 @@ export class DatabaseAccessPolicy {
   async markPublicViewAsync(collection: string, recordId: string): Promise<void> {
     try {
       const workspaceId = await this.resolveWorkspaceIdAsync()
-      if (typeof this.host.shares.upsertAsync === 'function') {
-        await this.host.shares.upsertAsync({
-          kind: 'record',
-          collection,
-          recordId,
-          password: null,
-          allowCopy: false,
-          ...(workspaceId ? { workspaceId } : {}),
-        })
-      } else {
-        this.host.shares.upsert({
-          kind: 'record',
-          collection,
-          recordId,
-          password: null,
-          allowCopy: false,
-          ...(workspaceId ? { workspaceId } : {}),
-        })
-      }
+      await this.host.shares.upsertAsync({
+        kind: 'record',
+        collection,
+        recordId,
+        password: null,
+        allowCopy: false,
+        ...(workspaceId ? { workspaceId } : {}),
+      })
       this.clearShareCaches()
     } catch {
       /* 分享库还没打开时，列表仍按协作者计算 */

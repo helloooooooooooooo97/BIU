@@ -9,6 +9,7 @@ import { openSqlite } from './sqlite-open.ts'
 import {
   WorkspaceShardLruCache,
   deleteWorkspaceShardForBase,
+  ensureWorkspaceEventsSeeded,
   ensureWorkspaceShardSeeded,
   isWorkspaceShardingEnabled,
   workspaceEventsPathForBase,
@@ -143,6 +144,12 @@ export class SqliteAsyncDriver implements SqlDriverPort {
           this.db = mem
         } else {
           mkdirSync(dirname(targetPath), { recursive: true })
+          if (this.shouldMigrate && this.workspaceId && this.baseSqlitePath && this.baseSqlitePath !== ':memory:') {
+            const baseEventsPath = join(dirname(resolve(this.baseSqlitePath)), 'events.sqlite')
+            if (targetPath !== baseEventsPath) {
+              ensureWorkspaceEventsSeeded(this.workspaceId, targetPath, baseEventsPath, this.baseSqlitePath)
+            }
+          }
           this.db = this.shouldMigrate
             ? openAndMigrateEvents(targetPath)
             : openSqlite(targetPath, { foreignKeys: false })

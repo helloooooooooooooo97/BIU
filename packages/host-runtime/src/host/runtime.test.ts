@@ -178,19 +178,36 @@ test('assertSandboxDriverAllowed fails closed in cloud mode unless explicitly ov
   assert.doesNotThrow(() => assertSandboxDriverAllowed('env-only', cloud))
 })
 
-test('resolveDeploymentTopology classifies desktop, standalone, cloud-monolith, and cloud-split modes', () => {
+test('resolveDeploymentTopology classifies desktop, cloud-monolith, and cloud-split modes and rejects SQLite cloud', () => {
   // 1. Desktop
   assert.equal(resolveDeploymentTopology({ env: { BIU_ONLINE: '0' } }), 'desktop')
   assert.equal(resolveDeploymentTopology({ env: { BIU_PROFILE: 'desktop', BIU_ONLINE: '1' } }), 'desktop')
+  assert.equal(resolveDeploymentTopology({ env: { BIU_DEPLOYMENT_MODE: 'desktop' } }), 'desktop')
 
-  // 2. Standalone (single-container cloud with embedded SQLite + local CAS + in-memory bus)
-  assert.equal(
-    resolveDeploymentTopology({ env: { BIU_ONLINE: '1', BIU_PROFILE: 'cloud-api' } }),
-    'standalone',
+  // 2. Cloud without PostgreSQL fails fast (standalone SQLite cloud mode removed)
+  assert.throws(
+    () => resolveDeploymentTopology({ env: { BIU_ONLINE: '1', BIU_PROFILE: 'cloud-api' } }),
+    /Cloud deployments require PostgreSQL 16/,
   )
-  assert.equal(
-    resolveDeploymentTopology({ env: { BIU_ONLINE: '1', BIU_PROFILE: 'all' } }),
-    'standalone',
+  assert.throws(
+    () => resolveDeploymentTopology({ env: { BIU_ONLINE: '1', BIU_PROFILE: 'all' } }),
+    /Cloud deployments require PostgreSQL 16/,
+  )
+  assert.throws(
+    () => resolveDeploymentTopology({ env: { BIU_ONLINE: '1', BIU_PROFILE: 'cloud-worker' } }),
+    /Cloud deployments require PostgreSQL 16/,
+  )
+  assert.throws(
+    () => resolveDeploymentTopology({ env: { BIU_DEPLOYMENT_MODE: 'standalone' } }),
+    /standalone SQLite cloud mode has been removed/i,
+  )
+  assert.throws(
+    () => resolveDeploymentTopology({ env: { BIU_DEPLOYMENT_MODE: 'cloud-monolith' } }),
+    /Cloud deployments require PostgreSQL 16/,
+  )
+  assert.throws(
+    () => resolveDeploymentTopology({ env: { BIU_DEPLOYMENT_MODE: 'cloud-split' } }),
+    /Cloud deployments require PostgreSQL 16/,
   )
 
   // 3. Cloud-monolith (single service backed by PostgreSQL, with or without Redis/S3)

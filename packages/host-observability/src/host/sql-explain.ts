@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { DATA_DIR_NAME, currentRequestWorkspaceId, dataHome } from '@biu/host-runtime/data-paths'
-import type { SqlExplainResult, SqlExplainStep } from '@biu/host-runtime/ports'
+import type { SqlDriverPort, SqlExplainResult, SqlExplainStep } from '@biu/host-runtime/ports'
 import { safeWorkspaceDirName } from '@biu/host-storage/shards'
 
 type DatabaseSyncType = import('node:sqlite').DatabaseSync
@@ -725,5 +725,206 @@ export function executeSqliteExplainPlan(sql: string, workspaceId?: string): Sql
       hasTempBTree: steps.some((step) => step.usesTempBTree),
       indexCount: steps.filter((step) => step.usesIndex).length,
     },
+  }
+}
+
+interface PgExplainPlanNode {
+  'Node Type'?: unknown
+  'Relation Name'?: unknown
+  Alias?: unknown
+  'Index Name'?: unknown
+  'Join Type'?: unknown
+  'Sort Key'?: unknown
+  'Startup Cost'?: unknown
+  'Total Cost'?: unknown
+  'Plan Rows'?: unknown
+  Plans?: unknown
+}
+
+const PG_INDEX_NODE_TYPES = new Set(['Index Scan', 'Index Only Scan', 'Bitmap Index Scan', 'Tid Scan'])
+const PG_TEMP_SORT_NODE_TYPES = new Set(['Sort', 'Incremental Sort', 'Materialize', 'Hash', 'WindowAgg'])
+const PG_RELATION_MISSING_RE = /relation\s+"?([^"\s]+)"?\s+does\s+not\s+exist/i
+
+function formatPgPlanNodeDetail(node: PgExplainPlanNode): string {
+  const nodeType = String(node['Node Type'] ?? 'Unknown').trim() || 'Unknown'
+  const parts: string[] = [nodeType]
+  if (typeof node['Index Name'] === 'string' && node['Index Name'].trim()) {
+    parts.push(`using ${node['Index Name'].trim()}`)
+  }
+  if (typeof node['Relation Name'] === 'string' && node['Relation Name'].trim()) {
+    const rel = node['Relation Name'].trim()
+    const alias = typeof node.Alias === 'string' && node.Alias.trim() && node.Alias.trim() !== rel ? ` ${node.Alias.trim()}` : ''
+    parts.push(`on ${rel}${alias}`)
+  }
+  if (typeof node['Join Type'] === 'string' && node['Join Type'].trim() && !nodeType.includes(node['Join Type'].trim())) {
+    parts.push(`(${node['Join Type'].trim()})`)
+  }
+  if (Array.isArray(node['Sort Key']) && node['Sort Key'].length > 0) {
+    parts.push(`(Sort Key: ${node['Sort Key'].map(String).join(', ')})`)
+  }
+  return parts.join(' ')
+}
+
+/**
+ * Parses PostgreSQL `EXPLAIN (FORMAT JSON)` output into BIU's dialect-neutral `SqlExplainStep[]`.
+ */
+export function parsePostgresExplainPlan(rawPlan: unknown): SqlExplainStep[] {
+  let parsed: unknown = rawPlan
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed)
+    } catch {
+      return []
+    }
+  }
+  const rootWrapper = Array.isArray(parsed) ? parsed[0] : parsed
+  const rootPlan =
+    rootWrapper && typeof rootWrapper === 'object' && 'Plan' in (rootWrapper as Record<string, unknown>)
+      ? ((rootWrapper as { Plan?: unknown }).Plan as PgExplainPlanNode | undefined)
+      : (rootWrapper as PgExplainPlanNode | undefined)
+  if (!rootPlan || typeof rootPlan !== 'object') return []
+
+  const steps: SqlExplainStep[] = []
+  let nextId = 1
+
+  const visit = (node: PgExplainPlanNode, parentId: number) => {
+    const id = nextId++
+    const nodeType = String(node['Node Type'] ?? '').trim()
+    const detail = formatPgPlanNodeDetail(node)
+    steps.push({
+      id,
+      parent: parentId,
+      detail,
+      isFullScan: nodeType === 'Seq Scan',
+      usesIndex: PG_INDEX_NODE_TYPES.has(nodeType),
+      usesTempBTree: PG_TEMP_SORT_NODE_TYPES.has(nodeType),
+    })
+    if (Array.isArray(node.Plans)) {
+      for (const child of node.Plans) {
+        if (child && typeof child === 'object') {
+          visit(child as PgExplainPlanNode, id)
+        }
+      }
+    }
+  }
+
+  visit(rootPlan, 0)
+  return steps
+}
+
+function buildExplainResult(
+  normalizedSql: string,
+  preparedSql: string,
+  steps: SqlExplainStep[],
+): SqlExplainResult {
+  return {
+    normalizedSql,
+    preparedSql,
+    steps,
+    summary: {
+      hasFullScan: steps.some((step) => step.isFullScan),
+      hasTempBTree: steps.some((step) => step.usesTempBTree),
+      indexCount: steps.filter((step) => step.usesIndex).length,
+    },
+  }
+}
+
+/**
+ * Runs a strictly read-only EXPLAIN against a `SqlDriverPort`:
+ * - `'postgres'`: runs `EXPLAIN (FORMAT JSON)` and maps Seq Scan / Index Scan / Sort nodes to `SqlExplainResult`.
+ * - `'sqlite'`: runs `EXPLAIN QUERY PLAN` and maps steps through `classifyExplainDetail`.
+ */
+export async function executeExplainPlanAsync(
+  driver: SqlDriverPort,
+  sql: string,
+  workspaceId?: string,
+): Promise<SqlExplainResult> {
+  const prepared = prepareReadOnlyExplainSql(sql)
+  if (!prepared.ok) {
+    throw new SqlExplainValidationError(prepared.error)
+  }
+
+  const cleanWsId = String(workspaceId ?? currentRequestWorkspaceId() ?? '').trim()
+
+  if (driver.dialect === 'postgres') {
+    const targetDriver = cleanWsId ? driver.forWorkspace(cleanWsId) : driver
+    const runPgExplain = async (conn: SqlDriverPort, querySql: string) => {
+      const explainSql = `EXPLAIN (FORMAT JSON) ${querySql}`
+      const rows = conn.queryNative
+        ? await conn.queryNative<Record<string, unknown>>(explainSql)
+        : await conn.query<Record<string, unknown>>(explainSql)
+      const first = rows[0]
+      const rawPlan = first ? (first['QUERY PLAN'] ?? Object.values(first)[0]) : null
+      return parsePostgresExplainPlan(rawPlan)
+    }
+
+    const pgSql = prepared.preparedSql.replace(/\beventsdb\s*\./gi, '')
+    try {
+      const steps = await runPgExplain(targetDriver, pgSql)
+      return buildExplainResult(prepared.normalizedSql, prepared.preparedSql, steps)
+    } catch (primaryErr) {
+      const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr)
+      const missingMatch = PG_RELATION_MISSING_RE.exec(primaryMsg)
+      const missingRel = (missingMatch?.[1] ?? '').toLowerCase()
+      if (missingRel === 'events' || EVENTSDB_REF_RE.test(prepared.preparedSql)) {
+        try {
+          const eventsSteps = await runPgExplain(driver.forEvents(cleanWsId || undefined), pgSql)
+          return buildExplainResult(prepared.normalizedSql, prepared.preparedSql, eventsSteps)
+        } catch {
+          /* fall through to primary validation error */
+        }
+      }
+      throw new SqlExplainValidationError(primaryMsg)
+    }
+  }
+
+  // SQLite async SqlDriverPort path
+  const targetDriver = cleanWsId ? driver.forWorkspace(cleanWsId) : driver
+  const runSqliteExplain = async (conn: SqlDriverPort, querySql: string) => {
+    const rows = await conn.query<{ id?: unknown; parent?: unknown; detail?: unknown }>(
+      `EXPLAIN QUERY PLAN ${querySql}`,
+    )
+    return rows.map((row, index) => {
+      const id = typeof row.id === 'number' && Number.isFinite(row.id) ? row.id : index
+      const parent = typeof row.parent === 'number' && Number.isFinite(row.parent) ? row.parent : 0
+      const detail = String(row.detail ?? '')
+      return {
+        id,
+        parent,
+        detail,
+        ...classifyExplainDetail(detail),
+      }
+    })
+  }
+
+  try {
+    const steps = await runSqliteExplain(targetDriver, prepared.preparedSql)
+    return buildExplainResult(prepared.normalizedSql, prepared.preparedSql, steps)
+  } catch (primaryErr) {
+    const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr)
+    const missingTableMatch = NO_SUCH_TABLE_RE.exec(primaryMsg)
+    if (missingTableMatch) {
+      const missingTable = (missingTableMatch[1] ?? '').replace(/^["`[]|["`\]]$/g, '').toLowerCase()
+      if (missingTable === 'events' || missingTable === 'main.events') {
+        try {
+          const steps = await runSqliteExplain(
+            driver.forEvents(cleanWsId || undefined),
+            prepared.preparedSql.replace(/\beventsdb\s*\./gi, ''),
+          )
+          return buildExplainResult(prepared.normalizedSql, prepared.preparedSql, steps)
+        } catch {
+          /* fall through */
+        }
+      }
+      if (cleanWsId) {
+        try {
+          const steps = await runSqliteExplain(driver, prepared.preparedSql)
+          return buildExplainResult(prepared.normalizedSql, prepared.preparedSql, steps)
+        } catch {
+          /* fall through */
+        }
+      }
+    }
+    throw new SqlExplainValidationError(primaryMsg)
   }
 }

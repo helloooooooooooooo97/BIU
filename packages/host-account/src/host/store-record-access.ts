@@ -235,41 +235,6 @@ export class RecordAccessStore {
     }
   }
 
-  setRecordInheritance(
-    actorId: string,
-    collection: string,
-    recordId: string,
-    mode: 'inherit' | 'custom',
-  ) {
-    const workspaceId = this.core.activeWorkspaceId()
-    if (!workspaceId) throw new CollabError('没有工作区', 400)
-    this.core.requireMember(actorId, workspaceId)
-    const target = this.core.resolveRecordTarget(collection, recordId)
-    const resource = { type: 'record' as const, workspaceId, collection: target.collection, recordId: target.recordId }
-    const active = this.core.authorization.currentActor()
-    const actor =
-      active && (active.type === 'agent' || active.type === 'mcp') && active.accountId === actorId
-        ? active
-        : ({ type: 'account' as const, accountId: actorId, workspaceId })
-    try {
-      this.core.authorization.setInheritanceMode(actor, resource, mode)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      if (message.includes('permission denied')) throw new CollabError('没有权限', 403)
-      throw new CollabError(message, 400)
-    }
-    this.core.recordActivity({
-      workspaceId,
-      actorId,
-      category: 'access',
-      action: 'access.inherit',
-      collection: target.collection,
-      recordId: target.recordId,
-      detail: mode === 'inherit' ? '开启继承上级权限' : '断开上级继承，改为独立权限',
-    })
-    return this.recordAccess(actorId, target.collection, target.recordId)
-  }
-
   /**
    * 校验将某个 `/views` 视图从空间全员（members）切回仅受邀（private）时，
    * 该表在 `saved_views` 中仍至少保留 1 个有效的空间视图（忽略已删除旧视图残留的幽灵策略行）。
@@ -579,64 +544,6 @@ export class RecordAccessStore {
     return this.accessRows(workspaceId, target.collection, target.recordId)
   }
 
-  /** 将单条记录动态授权给聊天组（成员入群自动生效、退群/被移出/群解散自动失效）。 */
-  grantChannel(
-    actorId: string,
-    collection: string,
-    recordId: string,
-    channelId: string,
-    role: ResourceRole,
-    now = Date.now(),
-  ) {
-    const workspaceId = this.core.activeWorkspaceId()
-    if (!workspaceId) throw new CollabError('没有工作区', 400)
-    this.core.requireMember(actorId, workspaceId)
-    const normalizedChannelId = channelId.trim()
-    if (!normalizedChannelId) throw new CollabError('聊天组不能为空', 400)
-    const target = this.core.resolveRecordTarget(collection, recordId)
-    if (target.collection === '/notices') {
-      throw new CollabError('该数据类型仅自己可见，不支持分享', 400)
-    }
-    if (target.collection === '/comments' || target.collection === '/editor-blocks') {
-      throw new CollabError('该衍生数据类型权限跟随源记录，不支持独立分享', 400)
-    }
-    const effectiveRole: ResourceRole =
-      target.collection === '/agents' ? this.core.validateAgentShareRole(workspaceId, role, 'internal') : role
-    const owned = this.db
-      .prepare('SELECT 1 AS ok FROM resource_policies WHERE workspace_id = ? AND collection = ? AND record_id = ?')
-      .get(workspaceId, target.collection, target.recordId) as { ok: number } | undefined
-    if (!owned) throw new CollabError('记录不在这个工作区', 404)
-    try {
-      this.core.authorization.grant(
-        actorId,
-        { type: 'record', workspaceId, collection: target.collection, recordId: target.recordId },
-        'channel',
-        normalizedChannelId,
-        effectiveRole,
-        now,
-      )
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      if (msg.includes('INVALID_CHANNEL_SUBJECT')) {
-        throw new CollabError('仅支持授权给当前空间内可见的群聊', 400)
-      }
-      if (msg.includes('permission denied')) throw new CollabError('没有权限', 403)
-      throw new CollabError(msg, 400)
-    }
-    const chName = this.channelName(workspaceId, normalizedChannelId)
-    this.core.recordActivity({
-      workspaceId,
-      actorId,
-      category: 'access',
-      action: 'access.grant',
-      collection: target.collection,
-      recordId: target.recordId,
-      detail: `授权给聊天组「${chName}」（${effectiveRole}）`,
-      now,
-    })
-    return this.accessRows(workspaceId, target.collection, target.recordId)
-  }
-
   /** 列出当前用户在工作区内可用于动态授权的群聊（排除 1v1 私聊）。 */
   listGrantableChannels(
     actorId: string,
@@ -711,47 +618,6 @@ export class RecordAccessStore {
       }))
     } catch {
       return []
-    }
-  }
-
-  /** 解析指定群聊当前命中的成员账号与 Agent 列表（用于一次性批量启停，非动态继承）。 */
-  channelBatchParticipants(
-    workspaceId: string,
-    channelId: string,
-  ): { accountIds: string[]; agentIds: string[] } {
-    if (!workspaceId || !channelId) return { accountIds: [], agentIds: [] }
-    try {
-      const wsDb = this.core.workspaceDataDb(workspaceId)
-      const channel = wsDb
-        .prepare(`SELECT id, access_mode FROM channels WHERE id = ? AND workspace_id = ? LIMIT 1`)
-        .get(channelId, workspaceId) as { id: string; access_mode?: string } | undefined
-      if (!channel) return { accountIds: [], agentIds: [] }
-      const rows = wsDb
-        .prepare(`SELECT member_type, member_id FROM channel_members WHERE channel_id = ?`)
-        .all(channelId) as Array<{ member_type: string; member_id: string }>
-      const accountIds = new Set<string>()
-      const agentIds = new Set<string>()
-      for (const row of rows) {
-        const cleanId = String(row.member_id ?? '').trim()
-        if (!cleanId) continue
-        if (row.member_type === 'agent') agentIds.add(cleanId)
-        else if (row.member_type === 'account' && this.core.isMember(cleanId, workspaceId)) accountIds.add(cleanId)
-      }
-      if (channel.access_mode === 'workspace') {
-        const internal = this.db
-          .prepare(
-            `SELECT account_id FROM workspace_members
-             WHERE workspace_id = ? AND COALESCE(member_kind, 'member') = 'member'`,
-          )
-          .all(workspaceId) as Array<{ account_id: string }>
-        for (const row of internal) {
-          const cleanId = String(row.account_id ?? '').trim()
-          if (cleanId) accountIds.add(cleanId)
-        }
-      }
-      return { accountIds: [...accountIds], agentIds: [...agentIds] }
-    } catch {
-      return { accountIds: [], agentIds: [] }
     }
   }
 
@@ -1309,7 +1175,7 @@ export class RecordAccessStore {
   }
 
   // ---------------------------------------------------------------------------
-  // Native Async SqlDriverPort Record Access & Sharing (ZERO Atomics.wait)
+  // Native Async SqlDriverPort Record Access & Sharing
   // ---------------------------------------------------------------------------
 
   async recordIdsAsync(workspaceId: string, collection: string): Promise<Set<string>> {

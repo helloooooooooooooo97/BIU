@@ -52,12 +52,16 @@ function createFixture() {
   ;(fakeCtx as unknown as { account: { store: CollabStore } }).account = { store }
 
   let llmCalls = 0
-  const service = new ChannelService(fakeCtx, () => ({
-    chat: async () => {
-      llmCalls += 1
-      return { content: 'auto reply', toolCalls: [] }
-    },
-  }))
+  const service = new ChannelService(
+    fakeCtx,
+    () => ({
+      chat: async () => {
+        llmCalls += 1
+        return { content: 'auto reply', toolCalls: [] }
+      },
+    }),
+    { db },
+  )
   const collection = channelsCollection(service)
 
   const asUser = <T>(accountId: string, fn: () => T): T =>
@@ -84,7 +88,7 @@ describe('channelsCollection (/channels)', () => {
     const fx = createFixture()
     try {
       const { alice, bob, carol, service, collection, asUser } = fx
-      const created = asUser(alice.id, () =>
+      const created = await asUser(alice.id, () =>
         service.createChannel({
           name: '项目协作群',
           accessMode: 'private',
@@ -92,8 +96,8 @@ describe('channelsCollection (/channels)', () => {
           agentIds: ['ag-alice'],
         }),
       )
-      asUser(bob.id, () => service.addMember(created.channel.id, 'agent', 'ag-bob'))
-      const dm = asUser(alice.id, () => service.openOrCreateDm(bob.id))
+      await asUser(bob.id, () => service.addMember(created.channel.id, 'agent', 'ag-bob'))
+      const dm = await asUser(alice.id, () => service.openOrCreateDm(bob.id))
 
       // Alice & Bob 可见群聊、私聊及默认空间群；非群成员 Carol 仅可见默认空间群，看不到私有群聊与私聊
       const aliceList = await asUser(alice.id, () => collection.list())
@@ -124,7 +128,7 @@ describe('channelsCollection (/channels)', () => {
       assert.equal(sendRes.viaAgentName, '赤板灵')
 
       // 验证落库消息同时携带用户身份（senderType=account, senderId=alice）与 Agent 身份（viaAgentId/Name），且不触发无限互唤
-      const msgs = asUser(bob.id, () => service.listMessages(created.channel.id))
+      const msgs = await asUser(bob.id, () => service.listMessages(created.channel.id))
       assert.equal(msgs.length, 1)
       assert.equal(msgs[0]?.senderType, 'account')
       assert.equal(msgs[0]?.senderId, alice.id)
@@ -179,7 +183,7 @@ describe('channelsCollection (/channels)', () => {
           data: Buffer.from('TypeError: record not found\n', 'utf8'),
         }),
       )
-      asUser(bob.id, () =>
+      await asUser(bob.id, () =>
         service.sendMessage(created.channel.id, { text: '附上报错图和日志', attachments: [imgAtt, txtAtt] }),
       )
 
@@ -208,22 +212,22 @@ describe('channelsCollection (/channels)', () => {
       )
 
       // 空间默认群聊（空间群）默认包含全部空间成员，且不可删除、不可退出、不可隐藏、不可改为仅受邀成员、不可移除空间成员
-      const wsDefault = asUser(alice.id, () => service.listChannels().find((c) => c.isWorkspaceDefault))
+      const wsDefault = (await asUser(alice.id, () => service.listChannels())).find((c) => c.isWorkspaceDefault)
       assert.ok(wsDefault)
       assert.equal(wsDefault.name, '空间群')
       assert.equal(wsDefault.accessMode, 'workspace')
       assert.equal(wsDefault.canChangeAccessMode, false)
       assert.equal(wsDefault.memberCount, 3)
-      const wsDefaultMembers = asUser(alice.id, () => service.listMembers(wsDefault.id))
+      const wsDefaultMembers = await asUser(alice.id, () => service.listMembers(wsDefault.id))
       const wsMemberIds = wsDefaultMembers.filter((m) => m.memberType === 'account').map((m) => m.memberId)
       assert.equal(wsMemberIds.includes(alice.id), true)
       assert.equal(wsMemberIds.includes(bob.id), true)
       assert.equal(wsMemberIds.includes(carol.id), true)
-      assert.throws(() => asUser(alice.id, () => service.removeMember(wsDefault.id, 'account', bob.id)), /空间群.*不可移除空间成员/)
-      assert.throws(() => asUser(alice.id, () => service.deleteChannel(wsDefault.id)), /空间群.*不可解散或删除/)
-      assert.throws(() => asUser(bob.id, () => service.leaveChannel(wsDefault.id)), /空间群.*不可退出/)
-      assert.throws(() => asUser(alice.id, () => service.updatePreferences(wsDefault.id, { hidden: true })), /空间群.*不可隐藏/)
-      assert.throws(() => asUser(alice.id, () => service.updateChannel(wsDefault.id, { accessMode: 'private' })), /空间群.*访问权限不可改为仅受邀成员/)
+      await assert.rejects(() => asUser(alice.id, () => service.removeMember(wsDefault.id, 'account', bob.id)), /空间群.*不可移除空间成员/)
+      await assert.rejects(() => asUser(alice.id, () => service.deleteChannel(wsDefault.id)), /空间群.*不可解散或删除/)
+      await assert.rejects(() => asUser(bob.id, () => service.leaveChannel(wsDefault.id)), /空间群.*不可退出/)
+      await assert.rejects(() => asUser(alice.id, () => service.updatePreferences(wsDefault.id, { hidden: true })), /空间群.*不可隐藏/)
+      await assert.rejects(() => asUser(alice.id, () => service.updateChannel(wsDefault.id, { accessMode: 'private' })), /空间群.*访问权限不可改为仅受邀成员/)
     } finally {
       fx.cleanup()
     }

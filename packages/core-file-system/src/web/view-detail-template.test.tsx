@@ -107,31 +107,36 @@ describe('view detail templates & per-record inheritance', () => {
     assert.equal(cleared.views.find((v) => v.id === 'v-attack')?.defaultDetailLayoutId, undefined)
   })
 
-  it('round-trips inheritExternalView=false through RecordViewsStore without schema migration', () => {
+  it('round-trips inheritExternalView=false through RecordViewsStore without schema migration', async () => {
     const store = new RecordViewsStore()
     store.open(':memory:')
+    try {
+      // Default record has empty layouts -> inheritExternalView defaults to true
+      const initial = await store.readAsync('/pages', 'p1')
+      assert.equal(parseRecordLayoutInherit(initial.layouts), true)
 
-    // Default record has empty layouts -> inheritExternalView defaults to true
-    const initial = store.read('/pages', 'p1')
-    assert.equal(parseRecordLayoutInherit(initial.layouts), true)
+      // Write inheritExternalView=false metadata alongside custom layout
+      const payload = normalizeStoredRecordLayouts([
+        { id: DEFAULT_RECORD_LAYOUT_ID, inheritExternalView: false },
+        { id: 'custom-1', name: '个人视角', contentViewId: 'doc', propViewId: 'source', sort: 'doc', filterKinds: [] },
+      ])
+      await store.writeAsync('/pages', 'p1', { layouts: payload })
 
-    // Write inheritExternalView=false metadata alongside custom layout
-    const payload = normalizeStoredRecordLayouts([
-      { id: DEFAULT_RECORD_LAYOUT_ID, inheritExternalView: false },
-      { id: 'custom-1', name: '个人视角', contentViewId: 'doc', propViewId: 'source', sort: 'doc', filterKinds: [] },
-    ])
-    store.write('/pages', 'p1', { layouts: payload })
+      const reloaded = await store.readAsync('/pages', 'p1')
+      assert.equal(parseRecordLayoutInherit(reloaded.layouts), false)
+      const listed = listedRecordLayouts(reloaded.layouts)
+      assert.equal(listed[0]?.id, DEFAULT_RECORD_LAYOUT_ID)
+      assert.equal(listed[0]?.inheritExternalView, false)
+      assert.equal(listed[1]?.id, 'custom-1')
 
-    const reloaded = store.read('/pages', 'p1')
-    assert.equal(parseRecordLayoutInherit(reloaded.layouts), false)
-    const listed = listedRecordLayouts(reloaded.layouts)
-    assert.equal(listed[0]?.id, DEFAULT_RECORD_LAYOUT_ID)
-    assert.equal(listed[0]?.inheritExternalView, false)
-    assert.equal(listed[1]?.id, 'custom-1')
-
-    // Turning inherit back on removes the builtin-default metadata entry when name is default
-    store.write('/pages', 'p1', { layouts: [{ id: 'custom-1', name: '个人视角', contentViewId: 'doc', propViewId: 'source', sort: 'doc', filterKinds: [] }] })
-    assert.equal(parseRecordLayoutInherit(store.read('/pages', 'p1').layouts), true)
+      // Turning inherit back on removes the builtin-default metadata entry when name is default
+      await store.writeAsync('/pages', 'p1', {
+        layouts: [{ id: 'custom-1', name: '个人视角', contentViewId: 'doc', propViewId: 'source', sort: 'doc', filterKinds: [] }],
+      })
+      assert.equal(parseRecordLayoutInherit((await store.readAsync('/pages', 'p1')).layouts), true)
+    } finally {
+      store.dispose()
+    }
   })
 
   it('resolves inherited view template when inheritExternalView is ON and falls back to record layout when OFF or in another view', () => {

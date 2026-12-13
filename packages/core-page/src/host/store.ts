@@ -11,15 +11,12 @@ import type {
 } from '@biu/type-file-system'
 import { allocateRecordId, emptySchemaValue, isAssetFileName, isAssignableRecordId, normalizeSchemaValue } from '@biu/type-file-system'
 import {
-  queryPagesGroupPage,
   queryPagesGroupPageAsync,
-  queryPagesListPage,
   queryPagesListPageAsync,
   rowFromSql,
   type SqlPageRow,
-} from './sql-query.ts'
+} from './sql-query-async.ts'
 import { DATA_DIR_NAME, currentRequestWorkspaceId, dataHome, PAGE_DB, PAGE_ROOT } from '@biu/host-runtime/data-paths'
-import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
 import {
   adoptCasAssets,
   contentAddressHash,
@@ -27,17 +24,14 @@ import {
   readDocument,
   writeDocument,
   AssetConflictError,
-  upsertAttachmentRow,
 } from '@biu/host-storage/cas'
 import { upsertAttachmentRowAsync } from '@biu/host-storage'
 import { assetsRootPath, migrateLegacyPageDir } from '@biu/host-storage/data-dir'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
 import {
-  writeEditorContent,
   writeEditorContentAsync,
-  readEditorContent,
   readEditorContentAsync,
-  deleteEditorContent,
   deleteEditorContentAsync,
 } from '@biu/host-storage/editor-content'
 import {
@@ -185,33 +179,27 @@ export class PagesStore {
     return this.blob
   }
 
+  private ownedDriver: SqliteAsyncDriver | null = null
+  private initPromise: Promise<SqlDriverPort> | null = null
+  private baseDirsReady = false
+
   setSqlDriver(driver?: SqlDriverPort) {
     this.sqlDriver = driver
   }
 
   sqlDriverPort(): SqlDriverPort | undefined {
-    return this.sqlDriver
+    return this.sqlDriver ?? this.ownedDriver ?? undefined
   }
 
   sqlDriverForWorkspace(workspaceId?: string): SqlDriverPort | null {
-    if (!this.sqlDriver) return null
+    const base = this.sqlDriver ?? this.ownedDriver
+    if (!base) return null
     const wsId = String(workspaceId ?? currentRequestWorkspaceId() ?? '').trim()
-    if (wsId && typeof this.sqlDriver.forWorkspace === 'function') {
-      return this.sqlDriver.forWorkspace(wsId)
+    if (wsId && typeof base.forWorkspace === 'function') {
+      return base.forWorkspace(wsId)
     }
-    return this.sqlDriver
+    return base
   }
-
-  private db: import('node:sqlite').DatabaseSync | null = null
-  private initPromise: Promise<import('node:sqlite').DatabaseSync> | null = null
-  private baseDirsReady = false
-  private shardDbs = new WorkspaceShardLruCache<import('node:sqlite').DatabaseSync>((db) => {
-    try {
-      db.close()
-    } catch {
-      /* ignore */
-    }
-  })
 
   private async ensureDirs() {
     if (this.baseDirsReady) return
@@ -220,66 +208,48 @@ export class PagesStore {
     this.baseDirsReady = true
   }
 
-  private async openDb(): Promise<import('node:sqlite').DatabaseSync> {
-    const wsId = currentRequestWorkspaceId().trim()
-    if (wsId && isWorkspaceShardingEnabled()) {
-      const hit = this.shardDbs.get(wsId)
-      if (hit) return hit
-      await this.ensureDirs()
-      return this.shardDbs.getOrCreate(wsId, () =>
-        openWorkspaceBiuForBase(this.fs.resolve(PAGE_DB), wsId, { foreignKeys: false }),
-      )
+  async ensureDriverForWorkspace(workspaceId?: string): Promise<SqlDriverPort> {
+    const existing = this.sqlDriverForWorkspace(workspaceId)
+    if (existing) return existing
+    if (this.initPromise) {
+      await this.initPromise
+      return this.sqlDriverForWorkspace(workspaceId)!
     }
-    if (this.db) return this.db
-    if (this.initPromise) return this.initPromise
-    const pending = (async () => {
+    const pending = (async (): Promise<SqlDriverPort> => {
       await this.ensureDirs()
-      const db = openAndMigrateBiu(this.fs.resolve(PAGE_DB), { foreignKeys: false })
+      const driver = new SqliteAsyncDriver({ path: this.fs.resolve(PAGE_DB) })
       try {
-        await this.migrateMarkdown(db)
+        await this.migrateMarkdownAsync(driver)
         adoptCasAssets(this.fs.resolve(DATA_DIR_NAME))
       } catch (error) {
-        try {
-          db.close()
-        } catch {
-          /* ignore */
-        }
+        await driver.close().catch(() => undefined)
         throw error
       }
-      this.db = db
-      return db
+      this.ownedDriver = driver
+      return driver
     })()
     this.initPromise = pending
     try {
-      return await pending
+      await pending
+      return this.sqlDriverForWorkspace(workspaceId)!
     } finally {
       if (this.initPromise === pending) this.initPromise = null
     }
   }
 
-  closeWorkspace(workspaceId: string) {
-    const ws = workspaceId.trim()
-    if (ws) this.shardDbs.delete(ws)
+  closeWorkspace(_workspaceId: string) {
+    // Workspace shards are managed by SqlDriverPort's internal LRU pool.
   }
 
   dispose() {
-    this.shardDbs.clear()
-    const handle = this.db
-    this.db = null
+    const handle = this.ownedDriver
+    this.ownedDriver = null
     if (handle) {
-      try {
-        handle.close()
-      } catch {
-        /* ignore */
-      }
+      void handle.close().catch(() => undefined)
     }
   }
 
-  async sqlite() {
-    return this.openDb()
-  }
-
-  private async migrateMarkdown(db: import('node:sqlite').DatabaseSync) {
+  private async migrateMarkdownAsync(driver: SqlDriverPort) {
     let names: string[] = []
     try {
       names = await this.fs.list(PAGE_ROOT)
@@ -292,30 +262,21 @@ export class PagesStore {
       if (!ID_RE.test(id)) continue
       try {
         const row = rowFromFile(id, await this.fs.read(pageRel(id)))
-        const hit = db.prepare('SELECT id FROM pages WHERE id = ?').get(id) as { id?: string } | undefined
-        if (!hit) this.upsert(row, true, db)
-        else if (!readEditorContent(db, '/pages', id).trim() && row.notes) this.upsert(row, true, db)
+        const p = createSqlParams(driver.dialect)
+        const hit = await queryOneNativeOrFallback<{ id?: string }>(
+          driver,
+          `SELECT id FROM pages WHERE id = ${p.add(id)}`,
+          p.params,
+        )
+        if (!hit) await this.upsertAsync(driver, row, true)
+        else if (!(await readEditorContentAsync(driver, '/pages', id)).trim() && row.notes) {
+          await this.upsertAsync(driver, row, true)
+        }
         await unlink(this.fs.resolve(pageRel(id)))
       } catch {
         /* skip unreadable */
       }
     }
-  }
-
-  private upsert(row: PageRow, writeNotes = true, dbOverride?: import('node:sqlite').DatabaseSync) {
-    const db = dbOverride ?? this.db
-    if (!db) return
-    db.prepare(`
-      INSERT INTO pages (
-        id, title, parent_id,
-        depends_on_json, emoji, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        title=excluded.title,
-        parent_id=excluded.parent_id, depends_on_json=excluded.depends_on_json, emoji=excluded.emoji,
-        updated_at=excluded.updated_at
-    `).run(row.id, row.title, row.parentId, JSON.stringify(row.dependsOn), row.emoji, row.createdAt, row.updatedAt)
-    if (writeNotes) writeEditorContent(db, '/pages', row.id, row.notes, { transaction: false })
   }
 
   private async upsertAsync(driver: SqlDriverPort, row: PageRow, writeNotes = true) {
@@ -351,56 +312,23 @@ export class PagesStore {
   }
 
   async list(ids?: string[]): Promise<PageRow[]> {
-    const driver = this.sqlDriverForWorkspace()
-    if (driver) {
-      if (ids) {
-        const validIds = ids.filter((id) => ID_RE.test(id))
-        if (!validIds.length) return []
-        const uniqueIds = [...new Set(validIds)]
-        const byId = new Map<string, PageRow>()
-        const CHUNK = driver.dialect === 'postgres' ? 5000 : 400
-        for (let i = 0; i < uniqueIds.length; i += CHUNK) {
-          const slice = uniqueIds.slice(i, i + CHUNK)
-          const p = createSqlParams(driver.dialect)
-          const fetched = await queryNativeOrFallback<SqlPageRow>(
-            driver,
-            `SELECT id, title, parent_id,
-              depends_on_json, emoji, created_at, updated_at
-            FROM pages WHERE id ${p.inList(slice, 'text')}`,
-            p.params,
-          )
-          for (const row of fetched) byId.set(row.id, rowFromSql(row))
-        }
-        const rows: PageRow[] = []
-        for (const id of validIds) {
-          const hit = byId.get(id)
-          if (hit) rows.push(hit)
-        }
-        return rows
-      }
-      const listed = await queryNativeOrFallback<SqlPageRow>(
-        driver,
-        `SELECT id, title, parent_id,
-          depends_on_json, emoji, created_at, updated_at
-        FROM pages ORDER BY id`,
-      )
-      return listed.map(rowFromSql)
-    }
-    const db = await this.openDb()
+    const driver = await this.ensureDriverForWorkspace()
     if (ids) {
       const validIds = ids.filter((id) => ID_RE.test(id))
       if (!validIds.length) return []
       const uniqueIds = [...new Set(validIds)]
       const byId = new Map<string, PageRow>()
-      const CHUNK = 400
+      const CHUNK = driver.dialect === 'postgres' ? 5000 : 400
       for (let i = 0; i < uniqueIds.length; i += CHUNK) {
         const slice = uniqueIds.slice(i, i + CHUNK)
-        const placeholders = slice.map(() => '?').join(', ')
-        const fetched = db.prepare(`
-          SELECT id, title, parent_id,
+        const p = createSqlParams(driver.dialect)
+        const fetched = await queryNativeOrFallback<SqlPageRow>(
+          driver,
+          `SELECT id, title, parent_id,
             depends_on_json, emoji, created_at, updated_at
-          FROM pages WHERE id IN (${placeholders})
-        `).all(...slice) as SqlPageRow[]
+          FROM pages WHERE id ${p.inList(slice, 'text')}`,
+          p.params,
+        )
         for (const row of fetched) byId.set(row.id, rowFromSql(row))
       }
       const rows: PageRow[] = []
@@ -410,164 +338,95 @@ export class PagesStore {
       }
       return rows
     }
-    const listed = db.prepare(`
-      SELECT id, title, parent_id,
+    const listed = await queryNativeOrFallback<SqlPageRow>(
+      driver,
+      `SELECT id, title, parent_id,
         depends_on_json, emoji, created_at, updated_at
-      FROM pages ORDER BY id
-    `).all() as SqlPageRow[]
+      FROM pages ORDER BY id`,
+    )
     return listed.map(rowFromSql)
   }
 
   async listPage(query: CollectionListPageQuery): Promise<CollectionListPageResult | null> {
-    const driver = this.sqlDriverForWorkspace()
-    if (driver) return queryPagesListPageAsync(driver, query)
-    const db = await this.openDb()
-    return queryPagesListPage(db, query)
+    const driver = await this.ensureDriverForWorkspace()
+    return queryPagesListPageAsync(driver, query)
   }
 
   async groupPage(query: CollectionGroupQuery): Promise<CollectionGroupBucket[] | null> {
-    const driver = this.sqlDriverForWorkspace()
-    if (driver) return queryPagesGroupPageAsync(driver, query)
-    const db = await this.openDb()
-    return queryPagesGroupPage(db, query)
-  }
-
-  private getMetaSync(db: import('node:sqlite').DatabaseSync, id: string): PageRow | null {
-    if (!ID_RE.test(id)) return null
-    const hit = db.prepare(`
-      SELECT id, title, parent_id,
-        depends_on_json, emoji, created_at, updated_at
-      FROM pages WHERE id = ?
-    `).get(id) as SqlPageRow | undefined
-    return hit ? rowFromSql(hit) : null
+    const driver = await this.ensureDriverForWorkspace()
+    return queryPagesGroupPageAsync(driver, query)
   }
 
   async has(id: string): Promise<boolean> {
     if (!ID_RE.test(id)) return false
-    const driver = this.sqlDriverForWorkspace()
-    if (driver) {
-      const p = createSqlParams(driver.dialect)
-      const row = await queryOneNativeOrFallback<{ ok?: number }>(
-        driver,
-        `SELECT 1 AS ok FROM pages WHERE id = ${p.add(id)}`,
-        p.params,
-      )
-      return Boolean(row)
-    }
-    const db = await this.openDb()
-    return Boolean(db.prepare('SELECT 1 FROM pages WHERE id = ?').get(id))
+    const driver = await this.ensureDriverForWorkspace()
+    const p = createSqlParams(driver.dialect)
+    const row = await queryOneNativeOrFallback<{ ok?: number }>(
+      driver,
+      `SELECT 1 AS ok FROM pages WHERE id = ${p.add(id)}`,
+      p.params,
+    )
+    return Boolean(row)
   }
 
   async get(id: string): Promise<PageRow | null> {
     if (!ID_RE.test(id)) return null
-    const driver = this.sqlDriverForWorkspace()
-    if (driver) {
-      const row = await this.getMetaAsync(driver, id)
-      if (!row) return null
-      row.notes = await readEditorContentAsync(driver, '/pages', id)
-      return row
-    }
-    const db = await this.openDb()
-    const row = this.getMetaSync(db, id)
+    const driver = await this.ensureDriverForWorkspace()
+    const row = await this.getMetaAsync(driver, id)
     if (!row) return null
-    row.notes = readEditorContent(db, '/pages', id)
+    row.notes = await readEditorContentAsync(driver, '/pages', id)
     return row
   }
 
   async update(id: string, patch: Record<string, unknown>, options?: CollectionUpdateOptions): Promise<PageRow> {
-    const driver = this.sqlDriverForWorkspace()
-    if (driver) {
-      const current = await this.getMetaAsync(driver, id)
-      if (!current) throw new Error(`unknown page: ${id}`)
-      const hasNotes = 'notes' in patch
-      const writeNotes = hasNotes && options?.persistContent !== false
-      const next = applyPatch(current, patch)
-      await this.upsertAsync(driver, next, writeNotes)
-      if (options?.persistContent === false || hasNotes) {
-        return next
-      }
-      next.notes = await readEditorContentAsync(driver, '/pages', id)
-      return next
-    }
-    const db = await this.openDb()
-    const current = this.getMetaSync(db, id)
+    const driver = await this.ensureDriverForWorkspace()
+    const current = await this.getMetaAsync(driver, id)
     if (!current) throw new Error(`unknown page: ${id}`)
     const hasNotes = 'notes' in patch
     const writeNotes = hasNotes && options?.persistContent !== false
     const next = applyPatch(current, patch)
-    this.upsert(next, writeNotes, db)
+    await this.upsertAsync(driver, next, writeNotes)
     if (options?.persistContent === false || hasNotes) {
       return next
     }
-    // Metadata/title-only update: avoid double full-content reads by loading notes at most once.
-    next.notes = readEditorContent(db, '/pages', id)
+    next.notes = await readEditorContentAsync(driver, '/pages', id)
     return next
   }
 
   async create(fields: Record<string, unknown> = {}): Promise<PageRow> {
-    const driver = this.sqlDriverForWorkspace()
-    if (driver) {
-      const idExists = async (candidate: string) => {
-        const p = createSqlParams(driver.dialect)
-        const hit = await queryOneNativeOrFallback<{ ok?: number }>(
-          driver,
-          `SELECT 1 AS ok FROM pages WHERE id = ${p.add(candidate)} LIMIT 1`,
-          p.params,
-        )
-        return Boolean(hit)
-      }
-      const requested = typeof fields.id === 'string' ? fields.id.trim() : ''
-      let id =
-        requested && isAssignableRecordId(requested) && ID_RE.test(requested) && !(await idExists(requested))
-          ? requested
-          : allocateRecordId()
-      while (!ID_RE.test(id) || (await idExists(id))) id = allocateRecordId()
-      const ts = Date.now()
-      const row = applyPatch(emptyRow(id, ts), { ...fields })
-      row.id = id
-      row.createdAt = typeof fields.createdAt === 'number' && fields.createdAt > 0 ? fields.createdAt : ts
-      row.updatedAt = typeof fields.updatedAt === 'number' && fields.updatedAt > 0 ? fields.updatedAt : ts
-      if (typeof fields.title === 'string') row.title = fields.title.trim()
-      await this.upsertAsync(driver, row, true)
-      return row
+    const driver = await this.ensureDriverForWorkspace()
+    const idExists = async (candidate: string) => {
+      const p = createSqlParams(driver.dialect)
+      const hit = await queryOneNativeOrFallback<{ ok?: number }>(
+        driver,
+        `SELECT 1 AS ok FROM pages WHERE id = ${p.add(candidate)} LIMIT 1`,
+        p.params,
+      )
+      return Boolean(hit)
     }
-    const db = await this.openDb()
-    const hasIdStmt = db.prepare('SELECT 1 FROM pages WHERE id = ? LIMIT 1')
-    const idExists = (candidate: string) => Boolean(hasIdStmt.get(candidate))
     const requested = typeof fields.id === 'string' ? fields.id.trim() : ''
-    let id = requested && isAssignableRecordId(requested) && ID_RE.test(requested) && !idExists(requested)
-      ? requested
-      : allocateRecordId()
-    while (idExists(id) || !ID_RE.test(id)) id = allocateRecordId()
+    let id =
+      requested && isAssignableRecordId(requested) && ID_RE.test(requested) && !(await idExists(requested))
+        ? requested
+        : allocateRecordId()
+    while (!ID_RE.test(id) || (await idExists(id))) id = allocateRecordId()
     const ts = Date.now()
     const row = applyPatch(emptyRow(id, ts), { ...fields })
     row.id = id
     row.createdAt = typeof fields.createdAt === 'number' && fields.createdAt > 0 ? fields.createdAt : ts
     row.updatedAt = typeof fields.updatedAt === 'number' && fields.updatedAt > 0 ? fields.updatedAt : ts
     if (typeof fields.title === 'string') row.title = fields.title.trim()
-    this.upsert(row, true, db)
+    await this.upsertAsync(driver, row, true)
     return row
   }
 
   async remove(id: string) {
     if (!ID_RE.test(id)) throw new Error(`unknown page: ${id}`)
-    const driver = this.sqlDriverForWorkspace()
-    if (driver) {
-      const p = createSqlParams(driver.dialect)
-      const info = await executeNativeOrFallback(driver, `DELETE FROM pages WHERE id = ${p.add(id)}`, p.params)
-      if (!info.changes) throw new Error(`unknown page: ${id}`)
-      await deleteEditorContentAsync(driver, '/pages', id)
-      try {
-        await unlink(this.fs.resolve(pageRel(id)))
-      } catch {
-        /* leftover markdown */
-      }
-      return
-    }
-    const db = await this.openDb()
-    const info = db.prepare('DELETE FROM pages WHERE id = ?').run(id)
+    const driver = await this.ensureDriverForWorkspace()
+    const p = createSqlParams(driver.dialect)
+    const info = await executeNativeOrFallback(driver, `DELETE FROM pages WHERE id = ${p.add(id)}`, p.params)
     if (!info.changes) throw new Error(`unknown page: ${id}`)
-    deleteEditorContent(db, '/pages', id)
+    await deleteEditorContentAsync(driver, '/pages', id)
     try {
       await unlink(this.fs.resolve(pageRel(id)))
     } catch {
@@ -604,27 +463,15 @@ export class PagesStore {
       writtenEtag = written.etag
       writtenBytes = written.bytes.length
     }
-    const driver = this.sqlDriverForWorkspace()
-    if (driver) {
-      await upsertAttachmentRowAsync(driver, {
-        name: writtenName,
-        etag: writtenEtag,
-        mime,
-        bytes: writtenBytes,
-        kind: 'asset',
-        storage: 'name',
-      })
-    } else {
-      const db = await this.openDb()
-      upsertAttachmentRow(db, {
-        name: writtenName,
-        etag: writtenEtag,
-        mime,
-        bytes: writtenBytes,
-        kind: 'asset',
-        storage: 'name',
-      })
-    }
+    const driver = await this.ensureDriverForWorkspace()
+    await upsertAttachmentRowAsync(driver, {
+      name: writtenName,
+      etag: writtenEtag,
+      mime,
+      bytes: writtenBytes,
+      kind: 'asset',
+      storage: 'name',
+    })
     return { name: writtenName, href: fileUrl(writtenName), etag: writtenEtag }
   }
 
@@ -644,24 +491,25 @@ export class PagesStore {
     }
   }
 
-  private async runGc(opts?: { graceMs?: number; now?: number; candidateMs?: number }) {
-    const db = await this.openDb()
-    const sqlitePath = this.fs.resolve(PAGE_DB)
-    await gcCasAssets({
-      db,
-      assetsDir: this.assetsDir,
-      blob: this.blob,
-      ...workspaceFromSqlite(sqlitePath),
-      graceMs: opts?.graceMs,
-      now: opts?.now,
-      candidateMs: opts?.candidateMs,
-    })
-  }
-
   async gcAssets(opts?: { graceMs?: number; now?: number; candidateMs?: number }) {
-    await this.openDb()
+    const driver = await this.ensureDriverForWorkspace()
+    if (driver.dialect === 'postgres') return
     adoptCasAssets(this.fs.resolve(DATA_DIR_NAME))
-    await this.runGc(opts)
+    const sqlitePath = this.fs.resolve(PAGE_DB)
+    const db = openAndMigrateBiu(sqlitePath, { foreignKeys: false })
+    try {
+      await gcCasAssets({
+        db,
+        assetsDir: this.assetsDir,
+        blob: this.blob,
+        ...workspaceFromSqlite(sqlitePath),
+        graceMs: opts?.graceMs,
+        now: opts?.now,
+        candidateMs: opts?.candidateMs,
+      })
+    } finally {
+      db.close()
+    }
   }
 }
 
