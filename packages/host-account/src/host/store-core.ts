@@ -1,11 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import {
   WorkspaceShardLruCache,
   deleteWorkspaceShardForBase,
   openWorkspaceBiuForBase,
   workspaceShardExistsForBase,
 } from '@biu/host-storage/shards'
+import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { superAdminEmail, superAdminPassword } from '@biu/host-runtime/env'
 import { wrapPreparedStmtCache } from '@biu/host-storage/sqlite'
@@ -24,6 +26,7 @@ import {
   CollabError,
   PRESENCE_STALE_MS,
   hashPassword,
+  hashPasswordAsync,
   id,
   type Account,
   type PresenceRow,
@@ -113,9 +116,13 @@ export function setBounded<K, V>(map: Map<K, V>, key: K, value: V, max: number) 
 
 export class StoreCore {
   readonly db: DatabaseSync
+  readonly sql: SqlDriverPort
+  readonly hasExplicitSqlDriver: boolean
+  readonly isPostgres: boolean
   readonly dbFilePath: string
   readonly authorization: AuthorizationService
   readonly activations: ResourceActivationStore
+  private readyPromise: Promise<void> = Promise.resolve()
   private workspaceShardDbs = new WorkspaceShardLruCache<DatabaseSync>((db) => {
     try {
       db.close()
@@ -185,24 +192,39 @@ export class StoreCore {
     }
   }
 
-  constructor(rawDb: DatabaseSync) {
+  constructor(rawDb: DatabaseSync, sqlDriver?: SqlDriverPort) {
     // 复用高频 SQLite prepared statement，避免 200+ 处鉴权/成员查询每次重复编译 SQL。
     this.db = wrapPreparedStmtCache(rawDb, 512)
+    this.hasExplicitSqlDriver = Boolean(sqlDriver)
+    this.sql = sqlDriver ?? new SqliteAsyncDriver({ db: this.db, ownsDb: false })
+    this.isPostgres = this.sql.dialect === 'postgres'
     let detectedPath = ''
-    try {
-      const dbs = this.db.prepare('PRAGMA database_list').all() as Array<{ name?: string; file?: string }>
-      detectedPath = String(dbs.find((row) => row.name === 'main')?.file ?? '').trim()
-    } catch {
-      detectedPath = ''
+    if (!this.isPostgres) {
+      try {
+        const dbs = this.db.prepare('PRAGMA database_list').all() as Array<{ name?: string; file?: string }>
+        detectedPath = String(dbs.find((row) => row.name === 'main')?.file ?? '').trim()
+      } catch {
+        detectedPath = ''
+      }
     }
     this.dbFilePath = detectedPath
     this.activations = new ResourceActivationStore(this.db)
-    this.authorization = new AuthorizationService(this.db, (accountId) => {
-      const requested = currentRequestWorkspaceId()
-      if (requested && this.isMember(accountId, requested)) return requested
-      return this.accountActiveWorkspace(accountId)
-    })
+    this.authorization = new AuthorizationService(
+      this.db,
+      (accountId) => {
+        const requested = currentRequestWorkspaceId()
+        if (requested && this.isMember(accountId, requested)) return requested
+        return this.accountActiveWorkspace(accountId)
+      },
+      this.sql,
+      async (accountId) => {
+        const requested = currentRequestWorkspaceId()
+        if (requested && (await this.isMemberAsync(accountId, requested))) return requested
+        return this.accountActiveWorkspaceAsync(accountId)
+      },
+    )
     this.authorization.setWorkspaceDbResolver((wsId) => this.workspaceDataDb(wsId))
+    this.authorization.setWorkspaceSqlResolver((wsId) => this.workspaceSql(wsId))
     this.authorization.onInvalidate((scope) => {
       if (!scope?.workspaceId) {
         this.permissionPolicyCache.clear()
@@ -219,12 +241,41 @@ export class StoreCore {
         this.invalidateMembershipCache(scope.workspaceId)
       }
     })
-    this.ensureBuiltInRoot()
-    this.scrubLegacyPasswordRecall()
-    this.ensureActivityTable()
-    this.ensureWorkspaceAvatarColumn()
-    this.ensureWorkspacePermissionPolicyTable()
+    if (this.isPostgres) {
+      // PG_SCHEMA_DDL already provisions all control-plane tables & columns (avatar, activity log, permission policies).
+      this.readyPromise = this.ensureBuiltInRootAsync()
+        .then(() => undefined)
+        .catch(() => undefined)
+    } else {
+      this.ensureBuiltInRoot()
+      this.scrubLegacyPasswordRecall()
+      this.ensureActivityTable()
+      this.ensureWorkspaceAvatarColumn()
+      this.ensureWorkspacePermissionPolicyTable()
+    }
     this.authorization.setWorkspaceAgentShareCap((wsId) => agentShareRoleCeiling(this.workspacePermissionPolicy(wsId)))
+    this.authorization.setWorkspaceAgentShareCapAsync(async (wsId) =>
+      agentShareRoleCeiling(await this.workspacePermissionPolicyAsync(wsId)),
+    )
+  }
+
+  ensureReadyAsync(): Promise<void> {
+    return this.readyPromise
+  }
+
+  /** 返回该工作区的异步 SqlDriverPort（PG 为独立 ws_<id> schema，SQLite 为对应分片或主库）。 */
+  workspaceSql(workspaceId: string): SqlDriverPort {
+    const ws = String(workspaceId ?? '').trim()
+    if (!ws) return this.sql
+    return this.sql.forWorkspace(ws)
+  }
+
+  /** 异步删除该空间的底层工作区分片（PG DROP SCHEMA CASCADE / SQLite 删除分片目录）。 */
+  async dropWorkspaceSql(workspaceId: string): Promise<void> {
+    const ws = String(workspaceId ?? '').trim()
+    if (!ws) return
+    this.workspaceShardDbs.delete(ws)
+    await this.sql.dropWorkspace(ws)
   }
 
   /** 若该空间存在独立分片 SQLite，则返回对应分片连接（读 channels/saved_views）；否则回退主库。 */
@@ -331,6 +382,136 @@ export class StoreCore {
       this.db.exec('ROLLBACK')
       throw error
     }
+  }
+
+  private async ensureBuiltInRootAsync(now = Date.now()): Promise<boolean> {
+    if (getRuntimePolicy().hostMode !== 'cloud') return false
+    const email = superAdminEmail()
+    const existing = await this.sql.queryOne<{ id?: string }>(
+      `SELECT id FROM accounts WHERE lower(email) = ? LIMIT 1`,
+      [email],
+    )
+    const reserved = 'acc_super'
+    const accountId =
+      existing?.id ??
+      ((await this.sql.queryOne<{ ok?: number }>(`SELECT 1 AS ok FROM accounts WHERE id = ?`, [reserved]))
+        ? id('acc')
+        : reserved)
+    const name = email.split('@')[0] || 'BIU'
+    const passwordHash = existing ? '' : await hashPasswordAsync(superAdminPassword())
+    return this.sql.transaction(async (tx) => {
+      if (!existing) {
+        await tx.execute(
+          `INSERT INTO accounts
+            (id, name, token, password_hash, created_at, email, active_workspace_id, must_change_password)
+           VALUES (?, ?, ?, ?, ?, ?, '', 0)
+           ON CONFLICT(id) DO NOTHING`,
+          [accountId, name, randomBytes(24).toString('hex'), passwordHash, now, email],
+        )
+      } else {
+        await tx.execute('UPDATE accounts SET must_change_password = 0 WHERE id = ?', [accountId])
+      }
+      return !existing
+    })
+  }
+
+  async workspacePermissionPolicyAsync(workspaceId: string): Promise<WorkspacePermissionPolicy> {
+    const wsId = String(workspaceId ?? '').trim()
+    if (!wsId) return defaultWorkspacePermissionPolicy()
+    const cached = this.permissionPolicyCache.get(wsId)
+    if (cached) return cached
+    const row = await this.sql.queryOne<{ policy_json?: string }>(
+      'SELECT policy_json FROM workspace_permission_policies WHERE workspace_id = ?',
+      [wsId],
+    )
+    let parsed: unknown = null
+    if (row?.policy_json) {
+      try {
+        parsed = JSON.parse(row.policy_json)
+      } catch {
+        parsed = null
+      }
+    }
+    const policy = normalizeWorkspacePermissionPolicy(parsed)
+    setBounded(this.permissionPolicyCache, wsId, policy, HOT_CACHE_MAX_ENTRIES)
+    return policy
+  }
+
+  async isExternalShareAllowedAsync(workspaceId: string, collection: string): Promise<boolean> {
+    if (!workspaceId) return true
+    return isPolicyExternalShareAllowed(await this.workspacePermissionPolicyAsync(workspaceId), collection)
+  }
+
+  async assertExternalShareAllowedAsync(workspaceId: string, collection: string): Promise<void> {
+    if (!(await this.isExternalShareAllowedAsync(workspaceId, collection))) {
+      throw new CollabError('当前空间已关闭该数据类型的外部分享，请联系管理员在设置 → 工作区 → 权限中开启', 403)
+    }
+  }
+
+  async validateAgentShareRoleAsync(
+    workspaceId: string,
+    role: ResourceRole,
+    collaboratorKind: 'internal' | 'external' | 'guest',
+  ): Promise<ResourceRole> {
+    if (collaboratorKind === 'guest') return 'viewer'
+    if (role === 'manager' || role === 'owner') {
+      throw new CollabError('代理不支持授予「可管理」权限，仅创建者本人可直接对话与操作；他人可通过「可查看（可 Fork）」或「可编辑」协作', 403)
+    }
+    const policy = await this.workspacePermissionPolicyAsync(workspaceId)
+    if (role === 'editor') {
+      if (!isPolicyAgentEditShareAllowed(policy)) {
+        throw new CollabError('当前空间已关闭代理的「可编辑」分享权限', 403)
+      }
+      return 'editor'
+    }
+    return 'viewer'
+  }
+
+  async getWorkspacePermissionsAsync(actorId: string, workspaceId: string) {
+    await this.requireMemberAsync(actorId, workspaceId)
+    const role = await this.memberRoleAsync(actorId, workspaceId)
+    return {
+      workspaceId,
+      policy: await this.workspacePermissionPolicyAsync(workspaceId),
+      canEdit: role === 'owner' || role === 'admin',
+    }
+  }
+
+  async updateWorkspacePermissionsAsync(actorId: string, workspaceId: string, patch: unknown, now = Date.now()) {
+    await this.requireMemberAsync(actorId, workspaceId)
+    const role = await this.memberRoleAsync(actorId, workspaceId)
+    if (role !== 'owner' && role !== 'admin') {
+      throw new CollabError('只有空间所有者或管理员可以修改空间权限设置', 403)
+    }
+    const prev = await this.workspacePermissionPolicyAsync(workspaceId)
+    const next = normalizeWorkspacePermissionPolicy(patch, prev)
+    await this.sql.execute(
+      `INSERT INTO workspace_permission_policies (workspace_id, policy_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(workspace_id) DO UPDATE SET policy_json = excluded.policy_json, updated_at = excluded.updated_at`,
+      [workspaceId, JSON.stringify(next), now],
+    )
+    this.authorization.invalidate(workspaceId, '/agents')
+    setBounded(this.permissionPolicyCache, workspaceId, next, HOT_CACHE_MAX_ENTRIES)
+    this.recordActivity({
+      workspaceId,
+      actorId,
+      category: 'access',
+      action: 'workspace.permissions.update',
+      detail: `更新空间权限设置（外部分享：${next.allowExternalShare ? '开' : '关'}，代理可编辑：${isPolicyAgentEditShareAllowed(next) ? '开' : '关'}）`,
+    })
+    return {
+      workspaceId,
+      policy: next,
+      canEdit: true,
+    }
+  }
+
+  async isSuperAdminAsync(accountId?: string | null): Promise<boolean> {
+    const accId = accountId || currentAccountId()
+    if (!accId) return false
+    const basic = await this.getAccountBasicAsync(accId)
+    return String(basic?.email ?? '').trim().toLowerCase() === superAdminEmail()
   }
 
   workspacePermissionPolicy(workspaceId: string): WorkspacePermissionPolicy {
@@ -464,6 +645,158 @@ export class StoreCore {
   deleteState(key: string) {
     this.db.prepare('DELETE FROM collab_state WHERE key = ?').run(key)
     this.stateValueCache.delete(key)
+  }
+
+  async stateValueAsync(key: string): Promise<string | null> {
+    if (this.stateValueCache.has(key)) {
+      this.stateValueCacheHits += 1
+      return this.stateValueCache.get(key) ?? null
+    }
+    this.stateValueCacheMisses += 1
+    const row = await this.sql.queryOne<{ value?: string }>('SELECT value FROM collab_state WHERE key = ?', [key])
+    const value = row?.value || null
+    setBounded(this.stateValueCache, key, value, HOT_CACHE_MAX_ENTRIES)
+    return value
+  }
+
+  async writeStateAsync(key: string, value: string, tx?: SqlTx): Promise<void> {
+    const conn = tx ?? this.sql
+    await conn.execute(
+      `INSERT INTO collab_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      [key, value],
+    )
+    setBounded(this.stateValueCache, key, value || null, HOT_CACHE_MAX_ENTRIES)
+  }
+
+  async deleteStateAsync(key: string, tx?: SqlTx): Promise<void> {
+    const conn = tx ?? this.sql
+    await conn.execute('DELETE FROM collab_state WHERE key = ?', [key])
+    this.stateValueCache.delete(key)
+  }
+
+  homeWorkspaceIdAsync(): Promise<string | null> {
+    return this.stateValueAsync('home')
+  }
+
+  async activeWorkspaceIdAsync(): Promise<string | null> {
+    const requested = currentRequestWorkspaceId()
+    const caller = currentAccountId()
+    if (requested) {
+      if (caller && !(await this.isMemberAsync(caller, requested))) return null
+      return requested
+    }
+    if (!getRuntimePolicy().allowImplicitActiveWorkspace) return caller ? this.accountActiveWorkspaceAsync(caller) : null
+    if (caller) return this.accountActiveWorkspaceAsync(caller)
+    return this.stateValueAsync('active')
+  }
+
+  async setActiveAsync(actorId: string, workspaceId: string): Promise<string> {
+    await this.requireMemberAsync(actorId, workspaceId)
+    await this.rememberActiveAsync(actorId, workspaceId)
+    return workspaceId
+  }
+
+  async accountActiveWorkspaceAsync(accountId: string): Promise<string | null> {
+    const cleanId = String(accountId ?? '').trim()
+    if (!cleanId) return null
+    if (this.accountActiveWorkspaceCache.has(cleanId)) {
+      this.accountActiveWorkspaceCacheHits += 1
+      return this.accountActiveWorkspaceCache.get(cleanId) ?? null
+    }
+    this.accountActiveWorkspaceCacheMisses += 1
+    const row = await this.sql.queryOne<{ active_workspace_id?: string }>(
+      'SELECT active_workspace_id FROM accounts WHERE id = ?',
+      [cleanId],
+    )
+    const value = row?.active_workspace_id || null
+    setBounded(this.accountActiveWorkspaceCache, cleanId, value, HOT_CACHE_MAX_ENTRIES)
+    return value
+  }
+
+  async getWorkspaceOwnerIdAsync(workspaceId: string): Promise<string | null> {
+    const wsId = String(workspaceId ?? '').trim()
+    if (!wsId) return null
+    if (this.workspaceOwnerCache.has(wsId)) {
+      this.workspaceOwnerCacheHits += 1
+      return this.workspaceOwnerCache.get(wsId) ?? null
+    }
+    this.workspaceOwnerCacheMisses += 1
+    const row = await this.sql.queryOne<{ owner_id?: string | null }>(
+      'SELECT owner_id FROM workspaces WHERE id = ?',
+      [wsId],
+    )
+    const ownerId = row ? String(row.owner_id ?? '') : null
+    setBounded(this.workspaceOwnerCache, wsId, ownerId, HOT_CACHE_MAX_ENTRIES)
+    return ownerId
+  }
+
+  async isRecordTakenByOtherWorkspaceAsync(workspaceId: string, collection: string, recordId: string): Promise<boolean> {
+    if (!workspaceId || !collection || !recordId) return false
+    let loadedWorkspacesState = false
+    if (this.policyWorkspacesState === null) {
+      loadedWorkspacesState = true
+      const rows = await this.sql.query<{ workspace_id: string }>(
+        'SELECT DISTINCT workspace_id FROM resource_policies LIMIT 2',
+      )
+      if (rows.length === 0) {
+        this.policyWorkspacesState = { kind: 'empty' }
+      } else if (rows.length === 1) {
+        this.policyWorkspacesState = { kind: 'single', workspaceId: rows[0]!.workspace_id }
+      } else {
+        this.policyWorkspacesState = { kind: 'multi' }
+      }
+    }
+    if (
+      this.policyWorkspacesState.kind === 'empty' ||
+      (this.policyWorkspacesState.kind === 'single' && this.policyWorkspacesState.workspaceId === workspaceId)
+    ) {
+      if (loadedWorkspacesState) this.recordPolicyCacheMisses += 1
+      else this.recordPolicyCacheHits += 1
+      return false
+    }
+
+    const colKey = `${workspaceId}\0${collection}`
+    const colHasOther = this.collectionHasOtherPolicyCache.get(colKey)
+    if (colHasOther === false) {
+      this.recordPolicyCacheHits += 1
+      return false
+    }
+
+    const recKey = `${workspaceId}\0${collection}\0${recordId}`
+    if (this.recordTakenCache.has(recKey)) {
+      this.recordPolicyCacheHits += 1
+      return this.recordTakenCache.get(recKey)!
+    }
+
+    this.recordPolicyCacheMisses += 1
+    if (colHasOther === undefined) {
+      const otherInCol = await this.sql.queryOne(
+        'SELECT 1 AS ok FROM resource_policies WHERE collection = ? AND workspace_id != ? LIMIT 1',
+        [collection, workspaceId],
+      )
+      if (!otherInCol) {
+        setBounded(this.collectionHasOtherPolicyCache, colKey, false, COLLECTION_POLICY_CACHE_MAX_ENTRIES)
+        return false
+      }
+      setBounded(this.collectionHasOtherPolicyCache, colKey, true, COLLECTION_POLICY_CACHE_MAX_ENTRIES)
+    }
+
+    const elsewhere = await this.sql.queryOne(
+      `SELECT 1 AS ok FROM resource_policies
+       WHERE collection = ? AND record_id = ? AND workspace_id != ? LIMIT 1`,
+      [collection, recordId, workspaceId],
+    )
+    const taken = Boolean(elsewhere)
+    setBounded(this.recordTakenCache, recKey, taken, HOT_CACHE_MAX_ENTRIES)
+    return taken
+  }
+
+  async rememberActiveAsync(accountId: string, workspaceId: string, tx?: SqlTx): Promise<void> {
+    const conn = tx ?? this.sql
+    await conn.execute('UPDATE accounts SET active_workspace_id = ? WHERE id = ?', [workspaceId, accountId])
+    setBounded(this.accountActiveWorkspaceCache, accountId, workspaceId || null, HOT_CACHE_MAX_ENTRIES)
+    const caller = currentAccountId()
+    if (!caller || caller === accountId) await this.writeStateAsync('active', workspaceId, tx)
   }
 
   homeWorkspaceId() {
@@ -1028,6 +1361,201 @@ export class StoreCore {
     return actual
   }
 
+  async getAccountBasicAsync(accountId: string): Promise<CachedAccountBasic | null> {
+    const cleanId = String(accountId ?? '').trim()
+    if (!cleanId) return null
+    if (this.accountBasicCache.has(cleanId)) {
+      this.accountBasicCacheHits += 1
+      return this.accountBasicCache.get(cleanId) ?? null
+    }
+    this.accountBasicCacheMisses += 1
+    const row = await this.sql.queryOne<{ id: string; name: string; email: string; avatar: string; created_at: number }>(
+      `SELECT id, name, COALESCE(email, '') AS email, COALESCE(avatar, '') AS avatar, created_at
+       FROM accounts WHERE id = ?`,
+      [cleanId],
+    )
+    const entry: CachedAccountBasic | null = row
+      ? {
+          id: row.id,
+          name: row.name ?? '',
+          email: row.email ?? '',
+          avatar: row.avatar ?? '',
+          createdAt: Number(row.created_at),
+        }
+      : null
+    setBounded(this.accountBasicCache, cleanId, entry, HOT_CACHE_MAX_ENTRIES)
+    return entry
+  }
+
+  async getMemberDisplayAsync(workspaceId: string, accountId: string): Promise<CachedMemberDisplay | null> {
+    const wsId = String(workspaceId ?? '').trim()
+    const cleanId = String(accountId ?? '').trim()
+    if (!cleanId) return null
+    if (!wsId) {
+      const basic = await this.getAccountBasicAsync(cleanId)
+      if (!basic) return null
+      return {
+        isMember: false,
+        displayName: '',
+        memberAvatar: '',
+        accountName: basic.name,
+        accountEmail: basic.email,
+        accountAvatar: basic.avatar,
+      }
+    }
+    const key = `${wsId}\0${cleanId}`
+    if (this.memberDisplayCache.has(key)) {
+      this.memberDisplayCacheHits += 1
+      return this.memberDisplayCache.get(key) ?? null
+    }
+    this.memberDisplayCacheMisses += 1
+    if (this.accountBasicCache.has(cleanId) && this.accountBasicCache.get(cleanId) === null) {
+      this.accountBasicCacheHits += 1
+      setBounded(this.memberDisplayCache, key, null, HOT_CACHE_MAX_ENTRIES)
+      return null
+    }
+    const row = await this.sql.queryOne<{
+      account_id: string
+      account_name: string | null
+      account_email: string | null
+      account_avatar: string | null
+      created_at: number
+      member_account_id: string | null
+      display_name: string | null
+      member_avatar: string | null
+    }>(
+      `SELECT a.id AS account_id,
+              a.name AS account_name,
+              COALESCE(a.email, '') AS account_email,
+              COALESCE(a.avatar, '') AS account_avatar,
+              a.created_at AS created_at,
+              m.account_id AS member_account_id,
+              COALESCE(m.display_name, '') AS display_name,
+              COALESCE(m.avatar, '') AS member_avatar
+       FROM accounts a
+       LEFT JOIN workspace_members m ON m.workspace_id = ? AND m.account_id = a.id
+       WHERE a.id = ?`,
+      [wsId, cleanId],
+    )
+    if (!row) {
+      setBounded(this.accountBasicCache, cleanId, null, HOT_CACHE_MAX_ENTRIES)
+      setBounded(this.memberDisplayCache, key, null, HOT_CACHE_MAX_ENTRIES)
+      return null
+    }
+    const basic: CachedAccountBasic = {
+      id: row.account_id,
+      name: row.account_name ?? '',
+      email: row.account_email ?? '',
+      avatar: row.account_avatar ?? '',
+      createdAt: Number(row.created_at),
+    }
+    setBounded(this.accountBasicCache, cleanId, basic, HOT_CACHE_MAX_ENTRIES)
+    const entry: CachedMemberDisplay = {
+      isMember: Boolean(row.member_account_id),
+      displayName: row.display_name ?? '',
+      memberAvatar: row.member_avatar ?? '',
+      accountName: basic.name,
+      accountEmail: basic.email,
+      accountAvatar: basic.avatar,
+    }
+    setBounded(this.memberDisplayCache, key, entry, HOT_CACHE_MAX_ENTRIES)
+    return entry
+  }
+
+  async resolveMemberDisplayAsync(workspaceId: string, accountId: string): Promise<{ name: string; avatar: string }> {
+    const entry = await this.getMemberDisplayAsync(workspaceId, accountId)
+    if (!entry) return { name: '未设置', avatar: '' }
+    return {
+      name: entry.displayName || entry.accountName || entry.accountEmail || '未设置',
+      avatar: entry.memberAvatar || entry.accountAvatar || '',
+    }
+  }
+
+  async isMemberAsync(accountId: string, workspaceId: string): Promise<boolean> {
+    return (await this.memberRoleAsync(accountId, workspaceId)) !== null
+  }
+
+  async memberRoleAsync(accountId: string, workspaceId: string): Promise<WorkspaceRole | null> {
+    const key = `${workspaceId}\0${accountId}`
+    if (this.memberRoleCache.has(key)) {
+      this.memberRoleCacheHits += 1
+      return this.memberRoleCache.get(key) ?? null
+    }
+    this.memberRoleCacheMisses += 1
+    const row = await this.sql.queryOne<{ role?: string; member_kind?: string }>(
+      'SELECT role, member_kind FROM workspace_members WHERE workspace_id = ? AND account_id = ?',
+      [workspaceId, accountId],
+    )
+    const role: WorkspaceRole | null =
+      row?.role === 'owner' || row?.role === 'admin' || row?.role === 'member' || row?.role === 'viewer'
+        ? row.role
+        : null
+    const kind: 'member' | 'external' | 'guest' =
+      row?.member_kind === 'external' || row?.member_kind === 'guest' ? row.member_kind : 'member'
+    setBounded(this.memberRoleCache, key, role, HOT_CACHE_MAX_ENTRIES)
+    this.authorization.primeMembershipCache(workspaceId, accountId, { role, kind })
+    return role
+  }
+
+  async memberByIdAsync(workspaceId: string, accountId: string) {
+    const row = await this.sql.queryOne<{
+      id: string
+      name: string
+      display_name: string
+      avatar: string
+      email: string
+      role: WorkspaceRole
+      member_kind: 'member' | 'external' | 'guest'
+      created_at: number
+    }>(
+      `SELECT a.id, COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '未设置') AS name,
+              COALESCE(m.display_name, '') AS display_name,
+              COALESCE(m.avatar, '') AS avatar,
+              COALESCE(a.email, '') AS email,
+              m.role, m.member_kind, m.created_at
+       FROM workspace_members m
+       JOIN accounts a ON a.id = m.account_id
+       WHERE m.workspace_id = ? AND m.account_id = ?`,
+      [workspaceId, accountId],
+    )
+    return row ?? null
+  }
+
+  async requireAccountAsync(accountId: string) {
+    const entry = await this.getAccountBasicAsync(accountId)
+    if (!entry) throw new CollabError('账号不存在', 404)
+    return { id: entry.id, name: entry.name, createdAt: entry.createdAt }
+  }
+
+  async requireMemberAsync(accountId: string, workspaceId: string) {
+    const role = await this.memberRoleAsync(accountId, workspaceId)
+    if (!role) throw new CollabError('不是这个工作区的成员', 403)
+    return role
+  }
+
+  async requireInternalMemberAsync(accountId: string, workspaceId: string) {
+    const row = await this.sql.queryOne<{ role: string; member_kind?: string }>(
+      'SELECT role, member_kind FROM workspace_members WHERE workspace_id = ? AND account_id = ?',
+      [workspaceId, accountId],
+    )
+    if (!row) throw new CollabError('不是这个工作区的成员', 403)
+    if (row.member_kind === 'external' || row.member_kind === 'guest') {
+      throw new CollabError('外部协作者无权访问此空间级接口', 403)
+    }
+    return row.role
+  }
+
+  async requireRoleAsync(accountId: string, workspaceId: string, role: string) {
+    const actual = await this.requireMemberAsync(accountId, workspaceId)
+    if (actual !== role) throw new CollabError('只有所有者可以这样做', 403)
+  }
+
+  async requireManagerAsync(accountId: string, workspaceId: string) {
+    const actual = await this.requireMemberAsync(accountId, workspaceId)
+    if (actual !== 'owner' && actual !== 'admin') throw new CollabError('只有所有者或管理员可以这样做', 403)
+    return actual
+  }
+
   recordKey(collection: string, recordId: string) {
     const normalized = collection.trim()
     const idPart = recordId.trim()
@@ -1116,17 +1644,88 @@ export class StoreCore {
     }
 
     if (this.pendingActivityLog.length >= ACTIVITY_FLUSH_BATCH_SIZE) {
-      this.flushActivityLog()
+      if (this.hasExplicitSqlDriver) void this.flushActivityLogAsync()
+      else this.flushActivityLog()
       return
     }
     if (!this.activityFlushTimer) {
       this.activityFlushTimer = setTimeout(() => {
         this.activityFlushTimer = null
         this.runInBackgroundContext('account:activity-flush', () => {
-          this.flushActivityLog()
+          if (this.hasExplicitSqlDriver) void this.flushActivityLogAsync()
+          else this.flushActivityLog()
         })
       }, ACTIVITY_FLUSH_MS)
       this.activityFlushTimer.unref?.()
+    }
+  }
+
+  /** 异步将缓冲的活动日志在单个 SqlDriverPort 事务中批量落库，零 Atomics.wait。 */
+  async flushActivityLogAsync(): Promise<number> {
+    if (this.activityFlushTimer) {
+      clearTimeout(this.activityFlushTimer)
+      this.activityFlushTimer = null
+    }
+    if (this.pendingActivityLog.length === 0) return 0
+    const batch = this.pendingActivityLog
+    this.pendingActivityLog = []
+    this.pendingActivityUpdateIndex.clear()
+
+    try {
+      await this.sql.transaction(async (tx) => {
+        for (const item of batch) {
+          if (item.action === 'record.update' && item.collection && item.recordId) {
+            const recent = await tx.queryOne<{ id: number; updated_at: number }>(
+              `SELECT id, updated_at FROM workspace_activity_log
+               WHERE workspace_id = ? AND actor_id = ? AND via = ? AND action = 'record.update'
+                 AND collection = ? AND record_id = ?
+               ORDER BY updated_at DESC LIMIT 1`,
+              [item.workspaceId, item.actorId, item.via, item.collection, item.recordId],
+            )
+            if (recent && item.updatedAt - Number(recent.updated_at) <= ACTIVITY_COALESCE_WINDOW_MS) {
+              await tx.execute(
+                `UPDATE workspace_activity_log
+                 SET count = count + ?, updated_at = ?,
+                     record_title = CASE WHEN ? != '' THEN ? ELSE record_title END,
+                     detail = CASE WHEN ? != '' THEN ? ELSE detail END
+                 WHERE id = ?`,
+                [
+                  item.count,
+                  item.updatedAt,
+                  item.recordTitle,
+                  item.recordTitle,
+                  item.detail,
+                  item.detail,
+                  recent.id,
+                ],
+              )
+              continue
+            }
+          }
+          await tx.execute(
+            `INSERT INTO workspace_activity_log
+             (workspace_id, actor_id, via, category, action, collection, record_id, record_title, detail, count, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              item.workspaceId,
+              item.actorId,
+              item.via,
+              item.category,
+              item.action,
+              item.collection,
+              item.recordId,
+              item.recordTitle,
+              item.detail,
+              item.count,
+              item.createdAt,
+              item.updatedAt,
+            ],
+          )
+        }
+      })
+      return batch.length
+    } catch {
+      return 0
     }
   }
 
@@ -1319,6 +1918,100 @@ export class StoreCore {
         if (filterRecordId && entry.recordId !== filterRecordId) continue
       }
       const display = this.resolveMemberDisplay(workspaceId, accountId)
+      rows.push({
+        workspaceId,
+        accountId,
+        name: display.name,
+        avatar: display.avatar,
+        collection: entry.collection,
+        recordId: entry.recordId,
+        seenAt: entry.seenAt,
+      })
+    }
+    if (wsPresence.size === 0) this.presenceByWorkspace.delete(workspaceId)
+    rows.sort((a, b) => b.seenAt - a.seenAt)
+    return rows
+  }
+
+  async pulseAsync(
+    actorId: string,
+    workspaceId: string,
+    collection = '',
+    recordId = '',
+    now = Date.now(),
+  ): Promise<PresenceRow> {
+    await this.requireMemberAsync(actorId, workspaceId)
+    await this.requireAccountAsync(actorId)
+    let wsPresence = this.presenceByWorkspace.get(workspaceId)
+    if (!wsPresence) {
+      if (this.presenceByWorkspace.size >= MAX_PRESENCE_WORKSPACES) {
+        this.pruneStalePresence(now)
+        while (this.presenceByWorkspace.size >= MAX_PRESENCE_WORKSPACES) {
+          const oldestWs = this.presenceByWorkspace.keys().next().value
+          if (oldestWs === undefined) break
+          this.presenceByWorkspace.delete(oldestWs)
+        }
+      }
+      wsPresence = new Map()
+      this.presenceByWorkspace.set(workspaceId, wsPresence)
+    } else {
+      this.presenceByWorkspace.delete(workspaceId)
+      this.presenceByWorkspace.set(workspaceId, wsPresence)
+    }
+    if (wsPresence.has(actorId)) {
+      wsPresence.delete(actorId)
+    } else if (wsPresence.size >= MAX_PRESENCE_PER_WORKSPACE) {
+      const cutoff = now - PRESENCE_STALE_MS
+      for (const [accId, entry] of wsPresence) {
+        if (entry.seenAt < cutoff) wsPresence.delete(accId)
+      }
+      while (wsPresence.size >= MAX_PRESENCE_PER_WORKSPACE) {
+        const oldestAcc = wsPresence.keys().next().value
+        if (oldestAcc === undefined) break
+        wsPresence.delete(oldestAcc)
+      }
+    }
+    wsPresence.set(actorId, {
+      accountId: actorId,
+      collection,
+      recordId,
+      seenAt: now,
+    })
+    const display = await this.resolveMemberDisplayAsync(workspaceId, actorId)
+    return {
+      workspaceId,
+      accountId: actorId,
+      name: display.name,
+      avatar: display.avatar,
+      collection,
+      recordId,
+      seenAt: now,
+    }
+  }
+
+  async presenceAsync(
+    actorId: string,
+    workspaceId: string,
+    now = Date.now(),
+    filter?: { collection?: string; recordId?: string },
+  ): Promise<PresenceRow[]> {
+    await this.requireMemberAsync(actorId, workspaceId)
+    const wsPresence = this.presenceByWorkspace.get(workspaceId)
+    if (!wsPresence || wsPresence.size === 0) return []
+    const cutoff = now - PRESENCE_STALE_MS
+    const filterCollection = filter?.collection?.trim() ?? ''
+    const filterRecordId = filter?.recordId?.trim() ?? ''
+    const rows: PresenceRow[] = []
+    for (const [accountId, entry] of wsPresence) {
+      if (entry.seenAt < cutoff) {
+        wsPresence.delete(accountId)
+        continue
+      }
+      if (filterCollection) {
+        if (entry.collection !== filterCollection) continue
+        if (filterRecordId && entry.recordId !== filterRecordId) continue
+      }
+      const display = await this.resolveMemberDisplayAsync(workspaceId, accountId)
       rows.push({
         workspaceId,
         accountId,

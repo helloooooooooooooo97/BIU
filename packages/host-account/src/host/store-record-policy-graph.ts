@@ -7,6 +7,10 @@ export class RecordPolicyGraphStore {
     return this.core.db
   }
 
+  private get sql() {
+    return this.core.sql
+  }
+
   private directExternalRecordIds(workspaceId: string, collection: string): Set<string> {
     if (!workspaceId || !collection) return new Set()
     const rows = this.db
@@ -328,5 +332,46 @@ export class RecordPolicyGraphStore {
         ).allowed,
       )
       .map((row) => ({ collection: row.collection, record_id: row.record_id }))
+  }
+
+  async collectionRecordOwnersAsync(workspaceId: string, collection: string): Promise<Map<string, string>> {
+    const map = new Map<string, string>()
+    const policies = await this.sql.query<{ record_id: string; owner_account_id: string }>(
+      `SELECT record_id, owner_account_id FROM resource_policies
+       WHERE workspace_id = ? AND collection = ?`,
+      [workspaceId, collection],
+    )
+    for (const row of policies) {
+      if (row.owner_account_id) map.set(row.record_id, row.owner_account_id)
+    }
+    return map
+  }
+
+  async externallySharedRecordsAsync(
+    actorId: string,
+    workspaceId: string,
+  ): Promise<Array<{ collection: string; record_id: string }>> {
+    await this.core.requireInternalMemberAsync(actorId, workspaceId)
+    const rows = await this.sql.query<{ collection: string; record_id: string }>(
+      `SELECT DISTINCT g.collection, g.record_id, g.created_at
+       FROM record_grants g
+       JOIN workspace_members m
+         ON m.workspace_id = g.workspace_id
+        AND m.account_id = g.subject_id
+        AND m.member_kind IN ('external', 'guest')
+       WHERE g.workspace_id = ? AND g.subject_type = 'account'
+       ORDER BY g.created_at DESC`,
+      [workspaceId],
+    )
+    const out: Array<{ collection: string; record_id: string }> = []
+    for (const row of rows) {
+      const decision = await this.core.authorization.authorizeAsync(
+        { type: 'account', accountId: actorId, workspaceId },
+        'resource:read',
+        { type: 'record', workspaceId, collection: row.collection, recordId: row.record_id },
+      )
+      if (decision.allowed) out.push({ collection: row.collection, record_id: row.record_id })
+    }
+    return out
   }
 }

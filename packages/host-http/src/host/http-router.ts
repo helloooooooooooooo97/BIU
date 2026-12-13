@@ -511,6 +511,37 @@ export class HttpRouter {
     return allowed
   }
 
+  private async checkPluginAccessAsync(
+    accountStore:
+      | {
+          canAccessPlugin?: (accountId: string, workspaceId: string, pluginId: string) => boolean
+          canAccessPluginAsync?: (accountId: string, workspaceId: string, pluginId: string) => Promise<boolean>
+        }
+      | undefined,
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+  ): Promise<boolean> {
+    if (!accountStore?.canAccessPluginAsync && !accountStore?.canAccessPlugin) return false
+    if (this.lastPluginAccessStore !== accountStore) {
+      this.pluginAccessCache.clear()
+      this.lastPluginAccessStore = accountStore
+    }
+    const key = `${accountId}\0${workspaceId}\0${pluginId}`
+    const now = Date.now()
+    const cached = this.pluginAccessCache.get(key)
+    if (cached && cached.expiresAt > now) {
+      this.pluginAccessCacheHits += 1
+      return cached.allowed
+    }
+    this.pluginAccessCacheMisses += 1
+    const allowed = accountStore.canAccessPluginAsync
+      ? Boolean(await accountStore.canAccessPluginAsync(accountId, workspaceId, pluginId))
+      : Boolean(accountStore.canAccessPlugin?.(accountId, workspaceId, pluginId))
+    this.pluginAccessCache.set(key, { allowed, expiresAt: now + PLUGIN_ACCESS_CACHE_TTL_MS })
+    return allowed
+  }
+
   addRoute(ctx: Context, method: Method, pattern: string, handler: RouteHandler, options?: RouteOptions) {
     const pluginId = currentPluginId()
     const scope = options?.scope
@@ -867,10 +898,22 @@ export class HttpRouter {
         const { accountToken, legacyToken, token } = extractRequestTokens(req)
         let accountId = ''
         let ticketWorkspace = ''
-        const accountStore = getAccountPort(ctx)?.store
+        const accountStore = getAccountPort(ctx)?.store as
+          | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
+              accountByTokenAsync?: (token: string) => Promise<{ id: string } | null>
+              isSessionActive?: (accountId: string, sessionId: string) => boolean
+              isSessionActiveAsync?: (accountId: string, sessionId: string) => Promise<boolean>
+              activeWorkspaceIdAsync?: () => Promise<string | null>
+              isMemberAsync?: (accountId: string, workspaceId: string) => Promise<boolean>
+              canAccessPluginAsync?: (accountId: string, workspaceId: string, pluginId: string) => Promise<boolean>
+            })
+          | undefined
         if (token) {
           try {
-            accountId = accountStore?.accountByToken?.(token)?.id ?? ''
+            const acc = accountStore?.accountByTokenAsync
+              ? await accountStore.accountByTokenAsync(token)
+              : accountStore?.accountByToken?.(token)
+            accountId = acc?.id ?? ''
           } catch {
             accountId = ''
           }
@@ -880,13 +923,14 @@ export class HttpRouter {
           const verified: { accountId: string; workspaceId: string; sessionId?: string } | null =
             verifyAssetTicket(url.searchParams) ?? (blob ? blob.verifyAssetTicket(url.searchParams) : null)
           if (verified) {
-            const sessionChecker = accountStore as
-              | { isSessionActive?: (accountId: string, sessionId: string) => boolean }
-              | undefined
             const sessionValid =
-              typeof sessionChecker?.isSessionActive === 'function'
-                ? Boolean(verified.sessionId && sessionChecker.isSessionActive(verified.accountId, verified.sessionId))
-                : true
+              typeof accountStore?.isSessionActiveAsync === 'function'
+                ? Boolean(
+                    verified.sessionId && (await accountStore.isSessionActiveAsync(verified.accountId, verified.sessionId)),
+                  )
+                : typeof accountStore?.isSessionActive === 'function'
+                  ? Boolean(verified.sessionId && accountStore.isSessionActive(verified.accountId, verified.sessionId))
+                  : true
             if (sessionValid) {
               accountId = verified.accountId
               ticketWorkspace = verified.workspaceId
@@ -900,7 +944,7 @@ export class HttpRouter {
             `biu_legacy_account=; Path=/; SameSite=Strict${secureFlag}; Max-Age=0`,
           ])
         }
-        const hasAccountSystem = Boolean(accountStore?.accountByToken)
+        const hasAccountSystem = Boolean(accountStore?.accountByTokenAsync || accountStore?.accountByToken)
         const publicApi = isPublicApiRoute(match, method, url.pathname)
         const hostScopedRoute = match.scope === 'host' || isAccountControlRoute(url.pathname) || isOpsRoute(url.pathname)
         if (hasAccountSystem && url.pathname.startsWith('/api/') && !publicApi && !accountId) {
@@ -913,7 +957,10 @@ export class HttpRouter {
         const requestedWorkspace = await runWithAccount(accountId, async () => {
           if (headerWorkspace) return headerWorkspace
           if (!accountId) return ''
-          return String(accountStore?.activeWorkspaceId?.() ?? '').trim()
+          const ws = accountStore?.activeWorkspaceIdAsync
+            ? await accountStore.activeWorkspaceIdAsync()
+            : accountStore?.activeWorkspaceId?.()
+          return String(ws ?? '').trim()
         })
         if (
           hasAccountSystem &&
@@ -933,8 +980,10 @@ export class HttpRouter {
         if (
           accountId &&
           effectiveWorkspace &&
-          accountStore?.isMember &&
-          !accountStore.isMember(accountId, effectiveWorkspace)
+          (accountStore?.isMemberAsync || accountStore?.isMember) &&
+          !(accountStore.isMemberAsync
+            ? await accountStore.isMemberAsync(accountId, effectiveWorkspace)
+            : accountStore.isMember!(accountId, effectiveWorkspace))
         ) {
           if (!hostScopedRoute) {
             recordAuthOnce()
@@ -945,7 +994,7 @@ export class HttpRouter {
           effectiveWorkspace = ''
         }
         if (getRuntimePolicy().authzMode === 'rbac' && match.pluginId && match.scope !== 'public') {
-          const allowed = this.checkPluginAccess(accountStore, accountId, effectiveWorkspace, match.pluginId)
+          const allowed = await this.checkPluginAccessAsync(accountStore, accountId, effectiveWorkspace, match.pluginId)
           if (!allowed) {
             recordAuthOnce()
             context.send(404, { error: 'not found', code: 'NOT_FOUND' })

@@ -160,7 +160,7 @@ function registerAccountHttpRoutes(ctx: Context, account: AccountService) {
       return
     }
     const collection = String(route.query.get('collection') ?? '')
-    const result = account.store.recordAccess(me.id, collection, String(route.query.get('recordId') ?? ''))
+    const result = await account.store.recordAccessAsync(me.id, collection, String(route.query.get('recordId') ?? ''))
     const enriched = result.inheritance ? await enrichInheritanceTitles(ctx, result.inheritance) : null
     route.send(200, enriched ? { ...result, inheritance: enriched } : result)
   })
@@ -196,12 +196,12 @@ function registerAccountHttpRoutes(ctx: Context, account: AccountService) {
     }
     const kind = body.collaboratorKind === 'internal' ? 'internal' : 'external'
     const result = body.memberViewId
-      ? account.store.grantMemberView(me.id, collection, recordId, String(body.memberViewId), role)
+      ? await account.store.grantMemberViewAsync(me.id, collection, recordId, String(body.memberViewId), role)
       : body.channelId
-        ? account.store.grantChannel(me.id, collection, recordId, String(body.channelId), role)
+        ? await account.store.grantChannelAsync(me.id, collection, recordId, String(body.channelId), role)
         : body.accountId
-          ? account.store.shareWithAccount(me.id, collection, recordId, String(body.accountId), role)
-          : account.store.shareWithEmail(me.id, collection, recordId, String(body.email ?? ''), role, kind)
+          ? await account.store.shareWithAccountAsync(me.id, collection, recordId, String(body.accountId), role)
+          : await account.store.shareWithEmailAsync(me.id, collection, recordId, String(body.email ?? ''), role, kind)
     broadcastRecordAccessChange(activeWorkspace, collection, recordId)
     route.send(200, result)
   })
@@ -229,8 +229,8 @@ function registerAccountHttpRoutes(ctx: Context, account: AccountService) {
       return
     }
     const result = accessMode
-      ? account.store.setRecordAccessMode(me.id, collection, recordId, accessMode, memberDefaultRole)
-      : account.store.setRecordInheritance(me.id, collection, recordId, inheritanceMode!)
+      ? await account.store.setRecordAccessModeAsync(me.id, collection, recordId, accessMode, memberDefaultRole)
+      : await account.store.setRecordInheritanceAsync(me.id, collection, recordId, inheritanceMode!)
     broadcastRecordAccessChange(activeWorkspace, collection, recordId)
     route.send(200, result)
   })
@@ -248,7 +248,13 @@ function registerAccountHttpRoutes(ctx: Context, account: AccountService) {
     const recordId = String(body.recordId ?? '')
     const subjectType =
       body.subjectType === 'member_view' ? 'member_view' : body.subjectType === 'channel' ? 'channel' : 'account'
-    const result = account.store.revokeRecordGrant(me.id, collection, recordId, subjectType, String(body.subjectId ?? ''))
+    const result = await account.store.revokeRecordGrantAsync(
+      me.id,
+      collection,
+      recordId,
+      subjectType,
+      String(body.subjectId ?? ''),
+    )
     broadcastRecordAccessChange(activeWorkspace, collection, recordId)
     route.send(200, result)
   })
@@ -263,7 +269,7 @@ function registerAccountHttpRoutes(ctx: Context, account: AccountService) {
       role?: string
       expiresInHours?: number
     }
-    const invite = account.store.createGuestInvite(
+    const invite = await account.store.createGuestInviteAsync(
       me.id,
       String(body.collection ?? ''),
       String(body.recordId ?? ''),
@@ -290,7 +296,7 @@ function registerAccountHttpRoutes(ctx: Context, account: AccountService) {
       requestedRole?: string
       note?: string
     }
-    const result = account.store.createAccessRequest(
+    const result = await account.store.createAccessRequestAsync(
       me.id,
       String(body.collection ?? ''),
       String(body.recordId ?? ''),
@@ -350,7 +356,7 @@ function registerAccountHttpRoutes(ctx: Context, account: AccountService) {
       rawStatus === 'cancelled'
         ? rawStatus
         : 'pending'
-    const items = account.store.listAccessRequests(me.id, {
+    const items = await account.store.listAccessRequestsAsync(me.id, {
       scope: rawScope === 'mine' ? 'mine' : 'inbox',
       status,
       collection: String(route.query.get('collection') ?? '').trim() || undefined,
@@ -379,7 +385,7 @@ function registerAccountHttpRoutes(ctx: Context, account: AccountService) {
       route.send(400, { error: '无效的授予角色', code: ACCOUNT_ERROR_CODES.INVALID_ROLE })
       return
     }
-    const result = account.store.decideAccessRequest(me.id, String(route.params.id ?? ''), body.decision, {
+    const result = await account.store.decideAccessRequestAsync(me.id, String(route.params.id ?? ''), body.decision, {
       ...(grantedRole ? { grantedRole } : {}),
       decisionNote: String(body.decisionNote ?? ''),
     })
@@ -429,7 +435,7 @@ function registerAccountHttpRoutes(ctx: Context, account: AccountService) {
   authedRoute('POST', '/api/account/access-requests/:id/cancel', async (route, me) => {
     const activeWorkspace = resolveScopedWorkspaceId(ctx)
     requireCollaborativeWorkspace(activeWorkspace ?? '')
-    const request = account.store.cancelAccessRequest(me.id, String(route.params.id ?? ''))
+    const request = await account.store.cancelAccessRequestAsync(me.id, String(route.params.id ?? ''))
     getNoticesPort(ctx)?.updateBySource?.(`access-request:${request.id}`, activeWorkspace, (prev) => ({
       read: true,
       content: mergeNoticeContent(prev.content, { status: 'cancelled' }),

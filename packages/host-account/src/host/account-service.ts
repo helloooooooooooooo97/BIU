@@ -5,9 +5,11 @@ import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
   getCloudBridgePort,
   getObservabilityPort,
+  getSqlDriverPort,
   type AccountServicePort,
   type CloudConnectionPort,
   type ObservabilityPort,
+  type SqlDriverPort,
 } from '@biu/host-runtime/ports'
 import { emitTenantRevoked } from '@biu/host-runtime/tenant-state'
 import { CollabError, CollabStore } from './store.ts'
@@ -25,7 +27,7 @@ export type CloudWorkspacesCacheEntry = {
   unavailable: boolean
 }
 
-export type AccountConfig = { sqlitePath?: string }
+export type AccountConfig = { sqlitePath?: string; sqlDriver?: SqlDriverPort }
 
 export type AccountSqliteDb = {
   close(): void
@@ -51,16 +53,22 @@ export class AccountService extends Service implements AccountServicePort {
 
   constructor(ctx: Context, config: AccountConfig = {}) {
     super(ctx, 'account')
+    const registeredDriver = getSqlDriverPort(ctx)
+    const sqlDriver =
+      config.sqlDriver ??
+      (!config.sqlitePath || registeredDriver?.dialect === 'postgres' ? registeredDriver : undefined)
     const db = openAndMigrateBiu(config.sqlitePath ?? biuSqlitePath())
     this.db = db
-    this.store = new CollabStore(db)
+    this.store = new CollabStore(db, sqlDriver)
     this.authorization = this.store.authorization
-    db.exec(`CREATE TABLE IF NOT EXISTS record_place (
-      collection TEXT NOT NULL,
-      record_id TEXT NOT NULL,
-      place TEXT NOT NULL,
-      PRIMARY KEY (collection, record_id)
-    )`)
+    if (sqlDriver?.dialect !== 'postgres') {
+      db.exec(`CREATE TABLE IF NOT EXISTS record_place (
+        collection TEXT NOT NULL,
+        record_id TEXT NOT NULL,
+        place TEXT NOT NULL,
+        PRIMARY KEY (collection, record_id)
+      )`)
+    }
     ctx.on('account/request', (event) => {
       const localAccountId = String((event as { accountId?: string }).accountId ?? '')
       if (!localAccountId) return
@@ -90,8 +98,12 @@ export class AccountService extends Service implements AccountServicePort {
     )
     ctx.effect(
       () => () => {
-        this.store.flushLastSeenUpdates()
-        this.store.closeWorkspaceShards?.()
+        if (this.store.sql.dialect === 'postgres') {
+          void this.store.flushLastSeenUpdatesAsync().catch(() => undefined)
+        } else {
+          this.store.flushLastSeenUpdates()
+          this.store.closeWorkspaceShards?.()
+        }
         db.close()
       },
       'host-account.db',
@@ -253,6 +265,22 @@ export class AccountService extends Service implements AccountServicePort {
          ON CONFLICT(collection, record_id) DO UPDATE SET place = 'local'`,
       )
       .run(collection, id)
+  }
+
+  async isLocalAsync(collection: string, id: string): Promise<boolean> {
+    const row = await this.store.sql.queryOne<{ place?: string }>(
+      'SELECT place FROM record_place WHERE collection = ? AND record_id = ?',
+      [collection, id],
+    )
+    return row?.place === 'local'
+  }
+
+  async markLocalAsync(collection: string, id: string): Promise<void> {
+    await this.store.sql.execute(
+      `INSERT INTO record_place (collection, record_id, place) VALUES (?, ?, 'local')
+       ON CONFLICT(collection, record_id) DO UPDATE SET place = 'local'`,
+      [collection, id],
+    )
   }
 
   /** @deprecated Prefer `getCloudBridgePort(ctx)` (registered only by `@biu/host-account/desktop-cloud-link`). */

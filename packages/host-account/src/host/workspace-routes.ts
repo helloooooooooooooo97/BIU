@@ -12,7 +12,7 @@ import {
 import { asJsonObject, cacheWorkspaceList } from './route-helpers.ts'
 import {
   proxyCloudWorkspaceJson,
-  purgeSessionEvents,
+  purgeSessionEventsAsync,
   relayAccount,
   rememberLogin,
   requestPublicOrigin,
@@ -47,7 +47,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
     '/api/account/workspaces',
     async (route, me) => {
       const bridge = getCloudBridgePort(ctx)
-      const allWorkspaces = account.store.listWorkspaces(me.id)
+      const allWorkspaces = await account.store.listWorkspacesAsync(me.id)
       const local: Array<(typeof allWorkspaces)[number] & { location: 'device' }> = []
       const localCachedCloud: Array<Record<string, unknown>> = []
       for (const workspace of allWorkspaces) {
@@ -155,9 +155,11 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
         }
       }
       if (allowCloudLinking && !activeCloudConn) {
-        const active = account.store.activeWorkspaceId()
+        const active = await account.store.activeWorkspaceIdAsync()
         const device = local[0]
-        if (active && account.workspaceLocation(active) === 'cloud' && device) account.store.setActive(me.id, device.id)
+        if (active && account.workspaceLocation(active) === 'cloud' && device) {
+          await account.store.setActiveAsync(me.id, device.id)
+        }
       }
       route.send(200, {
         workspaces: [...local, ...cloud],
@@ -175,7 +177,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
       const body = asJsonObject<{ name?: string; location?: string }>(await route.json())
       const name = String(body.name ?? '').trim() || (body.location === 'device' ? '本机空间' : '云端空间')
       if (!getRuntimePolicy().allowCloudLinking) {
-        const workspace = account.store.createWorkspace(me.id, name)
+        const workspace = await account.store.createWorkspaceAsync(me.id, name)
         route.send(201, { ...workspace, location: 'cloud' })
         return
       }
@@ -208,7 +210,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
         route.send(201, { ...payload, location: 'cloud' })
         return
       }
-      const workspace = account.store.createWorkspace(me.id, name)
+      const workspace = await account.store.createWorkspaceAsync(me.id, name)
       route.send(201, { ...workspace, location: 'device' })
     },
     { scope: 'host' },
@@ -248,7 +250,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
     }
     route.send(
       200,
-      account.store.updateWorkspace(me.id, route.params.id!, {
+      await account.store.updateWorkspaceAsync(me.id, route.params.id!, {
         ...(body.name !== undefined ? { name: String(body.name) } : {}),
         ...(body.avatar !== undefined ? { avatar: String(body.avatar) } : {}),
       }),
@@ -267,7 +269,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
       route.send(200, proxied.payload)
       return
     }
-    route.send(200, account.store.getWorkspacePermissions(me.id, workspaceId))
+    route.send(200, await account.store.getWorkspacePermissionsAsync(me.id, workspaceId))
   })
 
   authedRoute('PATCH', '/api/account/workspaces/:id/permissions', async (route, me) => {
@@ -285,7 +287,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
       route.send(200, proxied.payload)
       return
     }
-    const result = account.store.updateWorkspacePermissions(me.id, workspaceId, body)
+    const result = await account.store.updateWorkspacePermissionsAsync(me.id, workspaceId, body)
     broadcastAccessChange(workspaceId, 'records')
     route.send(200, result)
   })
@@ -306,22 +308,22 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
       if (!proxied.ok) throw new CollabError(payload.error || '删除云端空间失败', proxied.status)
       account.invalidateCloudWorkspacesCache(me.id)
       try {
-        const deleted = account.store.deleteWorkspace(me.id, workspaceId, confirmName)
+        const deleted = await account.store.deleteWorkspaceAsync(me.id, workspaceId, confirmName)
         emitWorkspaceDeleted(ctx, workspaceId)
-        purgeSessionEvents(deleted.sessionIds)
+        await purgeSessionEventsAsync(ctx, workspaceId, deleted.sessionIds)
         bridge?.purgeWorkspaceCache?.(workspaceId)
         route.send(200, { id: workspaceId, deleted: true, activeWorkspaceId: deleted.activeWorkspaceId })
       } catch {
         bridge?.purgeWorkspaceCache?.(workspaceId)
-        const fallback = account.store.listWorkspaces(me.id).find((ws) => ws.id !== workspaceId)?.id ?? ''
-        if (fallback) account.store.setActive(me.id, fallback)
+        const fallback = (await account.store.listWorkspacesAsync(me.id)).find((ws) => ws.id !== workspaceId)?.id ?? ''
+        if (fallback) await account.store.setActiveAsync(me.id, fallback)
         route.send(200, { id: workspaceId, deleted: true, activeWorkspaceId: fallback })
       }
       return
     }
-    const deleted = account.store.deleteWorkspace(me.id, workspaceId, confirmName)
+    const deleted = await account.store.deleteWorkspaceAsync(me.id, workspaceId, confirmName)
     emitWorkspaceDeleted(ctx, workspaceId)
-    purgeSessionEvents(deleted.sessionIds)
+    await purgeSessionEventsAsync(ctx, workspaceId, deleted.sessionIds)
     route.send(200, { id: deleted.id, deleted: true, activeWorkspaceId: deleted.activeWorkspaceId })
   })
 
@@ -330,7 +332,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
     const body = asJsonObject<{ role?: string; expiresInHours?: number }>(await route.json())
     const role = body.role === 'member' ? 'member' : 'viewer'
     const rawHours = Number(body.expiresInHours ?? 168)
-    const invite = account.store.createWorkspaceInvite(
+    const invite = await account.store.createWorkspaceInviteAsync(
       me.id,
       route.params.id!,
       role,
@@ -382,7 +384,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
         return
       }
       if (!getRuntimePolicy().allowWorkspaceInvites) throw new CollabError('本机空间不提供成员邀请', 403)
-      const result = account.store.acceptWorkspaceInvite(me.id, route.params.token!)
+      const result = await account.store.acceptWorkspaceInviteAsync(me.id, route.params.token!)
       const joinedWorkspaceId = (result as { workspace?: { id?: string } })?.workspace?.id
       ctx.http.broadcast(
         'database',
@@ -397,7 +399,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
   handledRoute('POST', '/api/account/guest-invites/:token/accept', async (route) => {
     if (!getRuntimePolicy().allowWorkspaceInvites) throw new CollabError('本机空间不提供访客邀请', 403)
     const body = asJsonObject<{ name?: string }>(await route.json())
-    const result = account.store.acceptGuestInvite(route.params.token!, String(body.name ?? ''))
+    const result = await account.store.acceptGuestInviteAsync(route.params.token!, String(body.name ?? ''))
     rememberLogin(route, result.token)
     const joinedWorkspaceId =
       (result as { workspaceId?: string; workspace?: { id?: string } })?.workspaceId ??
