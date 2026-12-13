@@ -178,10 +178,12 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
         legacyEnabled = await account.store.hasPluginLoadAsync(actor.accountId, actor.workspaceId, id)
       } else if (kind === 'mcp') {
         const mcp = getMcpPort(ctx)
-        legacyEnabled = Boolean(mcp?.listServers?.().find((s) => s.id === id)?.enabled)
+        const list = mcp?.listServersAsync ? await mcp.listServersAsync() : (mcp?.listServers?.() ?? [])
+        legacyEnabled = Boolean(list.find((s) => s.id === id)?.enabled)
       } else {
         const skills = getSkillsPort(ctx)
-        legacyEnabled = Boolean(skills?.list?.().find((s) => s.id === id)?.enabled)
+        const list = skills?.listAsync ? await skills.listAsync() : (skills?.list?.() ?? [])
+        legacyEnabled = Boolean(list.find((s) => s.id === id)?.enabled)
       }
       const effective = resolveViewerActivation(kind, bundle, legacyEnabled)
       const isPrivate = await isRecordPrivateAsync(actor.workspaceId, actor.rbac, kind, id)
@@ -250,7 +252,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
           agentOwnerAccountId: agentOwner,
         }),
       ])
-      const mcpCandidates = mcpSvc?.listServers?.() ?? []
+      const mcpCandidates = mcpSvc?.listServersAsync ? await mcpSvc.listServersAsync() : (mcpSvc?.listServers?.() ?? [])
       const mcps = []
       for (const row of mcpCandidates) {
         if (!row.builtin && !(await canReadAsync(actor.accountId, actor.workspaceId, actor.rbac, 'mcp', row.id))) {
@@ -294,7 +296,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       }
 
       const skillSvc = getSkillsPort(ctx)
-      const skillCandidates = skillSvc?.list?.() ?? []
+      const skillCandidates = skillSvc?.listAsync ? await skillSvc.listAsync() : (skillSvc?.list?.() ?? [])
       const skills = []
       for (const row of skillCandidates) {
         if (!(await canReadAsync(actor.accountId, actor.workspaceId, actor.rbac, 'skill', row.id))) continue

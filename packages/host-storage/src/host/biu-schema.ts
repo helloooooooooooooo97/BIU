@@ -2,7 +2,7 @@ import { isPostgresHandle, unwrapSqliteHandle } from './sqlite-pool.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-export const LATEST_BIU_SCHEMA = 77
+export const LATEST_BIU_SCHEMA = 78
 
 export const CREATE_CORE_SQL = `
 CREATE TABLE IF NOT EXISTS pages (

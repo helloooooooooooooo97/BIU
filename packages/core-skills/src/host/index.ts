@@ -118,11 +118,29 @@ export class SkillsService extends Service {
     return Boolean(account?.store?.isRecordTakenByOtherWorkspace?.(wsId, '/skills', id))
   }
 
+  private async isIdTakenByOtherWorkspaceAsync(id: string, fallbackWorkspaceId: string): Promise<boolean> {
+    const wsId = currentRequestWorkspaceId().trim() || fallbackWorkspaceId
+    if (!wsId) return false
+    const store = getAccountPort(this.ctx)?.store
+    if (!store) return false
+    if (typeof store.isRecordTakenByOtherWorkspaceAsync === 'function') {
+      return Boolean(await store.isRecordTakenByOtherWorkspaceAsync(wsId, '/skills', id))
+    }
+    return Boolean(store.isRecordTakenByOtherWorkspace?.(wsId, '/skills', id))
+  }
+
   private canReuseSkillDraft(id: string, fallbackWorkspaceId: string): boolean {
     const wsId = currentRequestWorkspaceId().trim() || fallbackWorkspaceId
     const accountId = currentAccountId().trim()
     if (!wsId || !accountId) return true
     return this.isSkillOwner(id, wsId, accountId)
+  }
+
+  private async canReuseSkillDraftAsync(id: string, fallbackWorkspaceId: string): Promise<boolean> {
+    const wsId = currentRequestWorkspaceId().trim() || fallbackWorkspaceId
+    const accountId = currentAccountId().trim()
+    if (!wsId || !accountId) return true
+    return this.isSkillOwnerAsync(id, wsId, accountId)
   }
 
   private cloudBlobStore(): BlobStorePort | null {
@@ -145,7 +163,9 @@ export class SkillsService extends Service {
     if (store) return store
     store = new SkillsStore(workspaceSkillRoot(safe), safe, {
       isIdTaken: (id) => this.isIdTakenByOtherWorkspace(id, rawWorkspaceId),
+      isIdTakenAsync: (id) => this.isIdTakenByOtherWorkspaceAsync(id, rawWorkspaceId),
       canReuseDraft: (id) => this.canReuseSkillDraft(id, rawWorkspaceId),
+      canReuseDraftAsync: (id) => this.canReuseSkillDraftAsync(id, rawWorkspaceId),
       sql: () => getSqlDriverPort(this.ctx),
       blob: () => getBlobPort(this.ctx),
     })

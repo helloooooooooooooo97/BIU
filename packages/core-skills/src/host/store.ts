@@ -5,13 +5,14 @@ import { copyFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, renam
 import { access, copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, posix, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
-import { dataPath } from '@biu/host-storage/data-dir'
+import { biuSqlitePath, dataPath } from '@biu/host-storage/data-dir'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import {
   deleteEditorContentAsync,
   readEditorDocRecordAsync,
   writeEditorContentAsync,
 } from '@biu/host-storage/editor-content'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 
 export type SkillRecord = {
@@ -363,14 +364,30 @@ export async function packSkillImportAsync(files: SkillImportFile[]) {
 }
 
 export type SkillsStoreOptions = {
-  isIdTaken?: (id: string) => boolean
-  canReuseDraft?: (id: string) => boolean
+  isIdTaken?: (id: string) => boolean | Promise<boolean>
+  isIdTakenAsync?: (id: string) => Promise<boolean>
+  canReuseDraft?: (id: string) => boolean | Promise<boolean>
+  canReuseDraftAsync?: (id: string) => Promise<boolean>
   /** Async SQL driver for editor_content persistence (zero sync DatabaseSync calls). */
   sql?: SqlDriverPort | (() => SqlDriverPort | undefined)
   /** Distributed/object BlobStorePort used in cloud mode (zero local disk writes). */
   blob?: BlobStorePort | (() => BlobStorePort | undefined)
   /** Explicit override to force or disable blob-backed storage. */
   useBlob?: boolean
+}
+
+const desktopFallbackSqlDrivers = new Map<string, SqliteAsyncDriver>()
+
+function getDesktopFallbackSqlDriver(): SqlDriverPort | null {
+  const dbUrl = String(process.env.BIU_DATABASE_URL ?? process.env.DATABASE_URL ?? '').trim()
+  if (getRuntimePolicy().hostMode === 'cloud' || /^postgres(?:ql)?:\/\//i.test(dbUrl)) return null
+  const dbPath = biuSqlitePath()
+  let driver = desktopFallbackSqlDrivers.get(dbPath)
+  if (!driver) {
+    driver = new SqliteAsyncDriver({ path: dbPath })
+    desktopFallbackSqlDrivers.set(dbPath, driver)
+  }
+  return driver
 }
 
 export function writeFileAtomicSync(path: string, content: string) {
@@ -417,8 +434,9 @@ export class SkillsStore {
 
   private resolveSqlDriver(): SqlDriverPort | null {
     const raw = typeof this.options?.sql === 'function' ? this.options.sql() : this.options?.sql
-    if (!raw) return null
-    return this.workspaceId ? raw.forWorkspace(this.workspaceId) : raw
+    const effective = raw ?? getDesktopFallbackSqlDriver()
+    if (!effective) return null
+    return this.workspaceId ? effective.forWorkspace(this.workspaceId) : effective
   }
 
   private resolveBlobStore(): BlobStorePort | null {
@@ -451,12 +469,29 @@ export class SkillsStore {
   }
 
   private isExternallyTaken(id: string): boolean {
-    return Boolean(this.options?.isIdTaken?.(id))
+    const res = this.options?.isIdTaken?.(id)
+    return typeof res === 'boolean' ? res : false
+  }
+
+  private async isExternallyTakenAsync(id: string): Promise<boolean> {
+    if (this.options?.isIdTakenAsync) return Boolean(await this.options.isIdTakenAsync(id))
+    if (this.options?.isIdTaken) return Boolean(await this.options.isIdTaken(id))
+    return false
   }
 
   private canReuseBlankDraft(id: string): boolean {
     if (this.isExternallyTaken(id)) return false
-    if (this.options?.canReuseDraft) return this.options.canReuseDraft(id)
+    if (this.options?.canReuseDraft) {
+      const res = this.options.canReuseDraft(id)
+      return typeof res === 'boolean' ? res : false
+    }
+    return true
+  }
+
+  private async canReuseBlankDraftAsync(id: string): Promise<boolean> {
+    if (await this.isExternallyTakenAsync(id)) return false
+    if (this.options?.canReuseDraftAsync) return Boolean(await this.options.canReuseDraftAsync(id))
+    if (this.options?.canReuseDraft) return Boolean(await this.options.canReuseDraft(id))
     return true
   }
 
@@ -874,7 +909,7 @@ export class SkillsStore {
   put(record: SkillRecord, options?: CollectionUpdateOptions) {
     const next = this.normalizePutRecord(record)
     writeFileAtomicSync(skillFile(this.ensureRoot(), next.id), dumpSkill(next))
-    void this.persistEditorContentAsync(next, options)
+    void this.persistEditorContentAsync(next, options).catch(() => undefined)
     this.upsertListedCache(next)
     return next
   }
@@ -917,12 +952,33 @@ export class SkillsStore {
     throw new Error('could not allocate skill id')
   }
 
+  private async allocateIdFromListAsync(base: string, items: SkillRecord[]): Promise<string> {
+    const existingIds = new Set(items.map((item) => item.id))
+    const taken = async (id: string) => existingIds.has(id) || (await this.isExternallyTakenAsync(id))
+    const root = trySkillId(base) || 'new-skill'
+    if (this.workspaceId) {
+      if (root !== 'new-skill' && !(await taken(root))) return root
+      const prefix = root.slice(0, 55).replace(/-+$/g, '') || 'skill'
+      for (let attempt = 0; attempt < 64; attempt++) {
+        const id = `${prefix}-${randomBytes(4).toString('hex')}`
+        if (ID_PATTERN.test(id) && !(await taken(id))) return id
+      }
+      throw new Error('could not allocate skill id')
+    }
+    if (!(await taken(root))) return root
+    for (let n = 2; n < 1000; n++) {
+      const id = `${root}-${n}`.slice(0, 64)
+      if (ID_PATTERN.test(id) && !(await taken(id))) return id
+    }
+    throw new Error('could not allocate skill id')
+  }
+
   private allocateId(base: string) {
     return this.allocateIdFromList(base, this.list())
   }
 
   private async allocateIdAsync(base: string) {
-    return this.allocateIdFromList(base, await this.listAsync())
+    return this.allocateIdFromListAsync(base, await this.listAsync())
   }
 
   private blankDraft() {
@@ -936,7 +992,7 @@ export class SkillsStore {
   private async blankDraftAsync() {
     for (const item of await this.listAsync()) {
       if (item.name !== '新技能' || item.description.trim() || item.notes.trim()) continue
-      if (!this.canReuseBlankDraft(item.id)) continue
+      if (!(await this.canReuseBlankDraftAsync(item.id))) continue
       if ((await this.listFilesAsync(item.id)).length === 0) return item
     }
     return undefined
@@ -1020,7 +1076,7 @@ export class SkillsStore {
       if (existing) return existing
     }
     const id = requested
-      ? this.isExternallyTaken(requested) && !(await this.getAsync(requested))
+      ? (await this.isExternallyTakenAsync(requested)) && !(await this.getAsync(requested))
         ? await this.allocateIdAsync(requested)
         : requested
       : await this.allocateIdAsync(slugify(name) || 'new-skill')
@@ -1136,7 +1192,7 @@ export class SkillsStore {
     } catch {
       /* absent */
     }
-    void this.deleteEditorContentRowAsync(safeId)
+    void this.deleteEditorContentRowAsync(safeId).catch(() => undefined)
     this.removeFromListedCache(safeId)
     return removed
   }

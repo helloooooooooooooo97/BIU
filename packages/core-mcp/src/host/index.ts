@@ -463,6 +463,18 @@ export class McpService extends Service {
     return ownerId === accountId
   }
 
+  private async isServerOwnerAsync(id: string, workspaceId: string, accountId: string): Promise<boolean> {
+    const store = getAccountPort(this.ctx)?.store
+    const owners =
+      typeof store?.collectionRecordOwnersAsync === 'function'
+        ? await store.collectionRecordOwnersAsync(workspaceId, '/mcp')
+        : store?.collectionRecordOwners?.(workspaceId, '/mcp')
+    if (!owners) return true
+    const ownerId = owners.get(id)
+    if (!ownerId) return false
+    return ownerId === accountId
+  }
+
   private legacyEnabledForViewer(id: string, config: McpServerConfig): boolean {
     const scope = this.userEnabledScope()
     if (!scope) return config.enabled
@@ -474,12 +486,41 @@ export class McpService extends Service {
     return false
   }
 
+  private async legacyEnabledForViewerAsync(id: string, config: McpServerConfig): Promise<boolean> {
+    const scope = this.userEnabledScope()
+    if (!scope) return config.enabled
+    const map = this.cloudSqlDriver()
+      ? await this.loadUserEnabledFromSqlAsync(scope.wsId, scope.accountId)
+      : this.loadUserEnabledMap(scope.wsId, scope.accountId)
+    if (map.has(id)) return map.get(id)!
+    if (await this.isServerOwnerAsync(id, scope.rawWorkspaceId, scope.rawAccountId)) {
+      return config.enabled
+    }
+    return false
+  }
+
   private activationContext() {
     const account = getAccountPort(this.ctx)?.store
     const activations = account?.activations
     if (!activations) return null
     const workspaceId =
       currentRequestWorkspaceId().trim() || String(account?.activeWorkspaceId?.() ?? '').trim() || 'default'
+    const accountId = currentAccountId().trim() || 'local'
+    return { account, activations, workspaceId, accountId }
+  }
+
+  private async activationContextAsync() {
+    const account = getAccountPort(this.ctx)?.store
+    const activations = account?.activations
+    if (!activations) return null
+    const workspaceId =
+      currentRequestWorkspaceId().trim() ||
+      String(
+        (typeof account?.activeWorkspaceIdAsync === 'function'
+          ? await account.activeWorkspaceIdAsync()
+          : account?.activeWorkspaceId?.()) ?? '',
+      ).trim() ||
+      'default'
     const accountId = currentAccountId().trim() || 'local'
     return { account, activations, workspaceId, accountId }
   }
@@ -533,7 +574,7 @@ export class McpService extends Service {
     await this.refreshCloudStateAsync()
     const state = this.servers.get(id)
     if (!state || state.builtin) return
-    const ctx = this.activationContext()
+    const ctx = await this.activationContextAsync()
     const hasAnyEnabled =
       ctx && typeof ctx.activations.hasAnyEnabledRuleAsync === 'function'
         ? await ctx.activations.hasAnyEnabledRuleAsync(ctx.workspaceId, 'mcp', id)
@@ -555,12 +596,8 @@ export class McpService extends Service {
     id: string,
     config: McpServerConfig,
   ): Promise<EffectiveViewerActivation> {
-    const scope = this.userEnabledScope()
-    if (scope && this.cloudSqlDriver()) {
-      await this.loadUserEnabledFromSqlAsync(scope.wsId, scope.accountId)
-    }
-    const legacy = this.legacyEnabledForViewer(id, config)
-    const ctx = this.activationContext()
+    const legacy = await this.legacyEnabledForViewerAsync(id, config)
+    const ctx = await this.activationContextAsync()
     if (!ctx) {
       return resolveViewerActivation('mcp', emptyActivationBundle(), legacy)
     }
@@ -586,12 +623,8 @@ export class McpService extends Service {
     config: McpServerConfig,
     sessionId: string,
   ): Promise<EffectiveAgentActivation> {
-    const scope = this.userEnabledScope()
-    if (scope && this.cloudSqlDriver()) {
-      await this.loadUserEnabledFromSqlAsync(scope.wsId, scope.accountId)
-    }
-    const legacy = this.legacyEnabledForViewer(id, config)
-    const ctx = this.activationContext()
+    const legacy = await this.legacyEnabledForViewerAsync(id, config)
+    const ctx = await this.activationContextAsync()
     if (!ctx) {
       return resolveAgentActivation('mcp', emptyActivationBundle(), {
         agentId: sessionId,
@@ -1174,8 +1207,12 @@ export class McpService extends Service {
     return this.rowAsync(this.require(config.id))
   }
 
-  private hasServerPolicy(id: string, workspaceId: string): boolean {
-    const owners = getAccountPort(this.ctx)?.store?.collectionRecordOwners?.(workspaceId, '/mcp')
+  private async hasServerPolicyAsync(id: string, workspaceId: string): Promise<boolean> {
+    const store = getAccountPort(this.ctx)?.store
+    const owners =
+      typeof store?.collectionRecordOwnersAsync === 'function'
+        ? await store.collectionRecordOwnersAsync(workspaceId, '/mcp')
+        : store?.collectionRecordOwners?.(workspaceId, '/mcp')
     return Boolean(owners?.has(id))
   }
 
@@ -1184,9 +1221,9 @@ export class McpService extends Service {
     const state = this.require(id)
     if (state.builtin) throw new Error('built-in echo server is always enabled')
     const scope = this.userEnabledScope()
-    const actCtx = this.activationContext()
+    const actCtx = await this.activationContextAsync()
     if (scope) {
-      if (this.hasServerPolicy(id, scope.rawWorkspaceId) && !this.canReadServer(id)) {
+      if ((await this.hasServerPolicyAsync(id, scope.rawWorkspaceId)) && !(await this.canReadServerAsync(id))) {
         throw new Error(`permission denied: mcp server is private (${id})`)
       }
       await this.writeUserEnabledAsync(scope.wsId, scope.accountId, id, enabled)
@@ -1303,6 +1340,18 @@ export class McpService extends Service {
     return Boolean(getAccountPort(this.ctx)?.store?.isRecordTakenByOtherWorkspace?.(wsId, '/mcp', id))
   }
 
+  private async isRecordTakenByOtherWorkspaceAsync(id: string): Promise<boolean> {
+    if (!this.isTenantIsolated()) return false
+    const wsId = currentRequestWorkspaceId().trim()
+    if (!wsId) return false
+    const store = getAccountPort(this.ctx)?.store
+    if (!store) return false
+    if (typeof store.isRecordTakenByOtherWorkspaceAsync === 'function') {
+      return Boolean(await store.isRecordTakenByOtherWorkspaceAsync(wsId, '/mcp', id))
+    }
+    return Boolean(store.isRecordTakenByOtherWorkspace?.(wsId, '/mcp', id))
+  }
+
   /** 改 id：迁移配置并按需重连。表格里改「服务器」列走这条。 */
   async rename(id: string, nextId: string) {
     await this.refreshCloudStateAsync()
@@ -1311,7 +1360,7 @@ export class McpService extends Service {
     const wanted = String(nextId ?? '').trim()
     if (wanted === id) return this.rowAsync(state)
     if (this.servers.has(wanted)) throw new Error(`mcp server already exists: ${wanted}`)
-    if (this.isRecordTakenByOtherWorkspace(wanted)) {
+    if (await this.isRecordTakenByOtherWorkspaceAsync(wanted)) {
       throw new Error(`mcp server already exists: ${wanted}`)
     }
     const config = normalizeServerConfig(wanted, { ...state.config, id: wanted })
@@ -1407,7 +1456,7 @@ export class McpService extends Service {
     state.connection = undefined
     await conn?.close()
     await this.mutatePersistedConfigsAsync({ deleteId: id })
-    const actCtx = this.activationContext()
+    const actCtx = await this.activationContextAsync()
     if (actCtx) {
       if (typeof actCtx.activations.deleteResourceAsync === 'function') {
         await actCtx.activations.deleteResourceAsync('mcp', id, actCtx.workspaceId)
@@ -1449,6 +1498,25 @@ export class McpService extends Service {
     return id
   }
 
+  private async allocateDraftIdAsync(): Promise<string> {
+    let id = 'new-server'
+    if (this.isTenantIsolated()) {
+      let allocated = ''
+      for (let attempt = 0; attempt < 64; attempt++) {
+        const candidate = `new-server-${randomBytes(4).toString('hex')}`
+        if (!this.servers.has(candidate) && !(await this.isRecordTakenByOtherWorkspaceAsync(candidate))) {
+          allocated = candidate
+          break
+        }
+      }
+      if (!allocated) throw new Error('could not allocate mcp draft id')
+      id = allocated
+    } else {
+      for (let n = 2; this.servers.has(id); n++) id = `new-server-${n}`
+    }
+    return id
+  }
+
   /** 界面「新建」用：先落一行停用的草稿（云端默认 http，桌面默认 stdio），字段在表格里慢慢填。 */
   draft() {
     const id = this.allocateDraftId()
@@ -1462,7 +1530,7 @@ export class McpService extends Service {
 
   async draftAsync() {
     await this.refreshCloudStateAsync()
-    const id = this.allocateDraftId()
+    const id = await this.allocateDraftIdAsync()
     const defaultTransport = getRuntimePolicy().allowHostProcess ? 'stdio' : 'http'
     const config = normalizeServerConfig(id, { transport: defaultTransport, command: '', url: '', enabled: false })
     if (!config) throw new Error(`cannot create mcp draft: ${id}`)
@@ -1474,7 +1542,7 @@ export class McpService extends Service {
   /** 兼容旧签名：等价于 upsert 一台 stdio server 并连上。 */
   async addStdio(id: string, command: string, args: string[] = [], extra: Record<string, unknown> = {}) {
     await this.upsert({ ...extra, id, command, args, transport: 'stdio' })
-    return this.listTools()
+    return this.listToolsAsync()
   }
 
   private canReadServer(id: string): boolean {
@@ -1482,6 +1550,30 @@ export class McpService extends Service {
     const authz = getAccountPort(this.ctx)?.authorization
     const actor = authz?.currentActor?.()
     if (!authz?.authorize || !actor) return true
+    return authz.authorize(actor, 'resource:read', {
+      type: 'record',
+      workspaceId: actor.workspaceId,
+      collection: '/mcp',
+      recordId: id,
+    }).allowed
+  }
+
+  private async canReadServerAsync(id: string): Promise<boolean> {
+    if (getRuntimePolicy().authzMode !== 'rbac') return true
+    const authz = getAccountPort(this.ctx)?.authorization
+    const actor = authz?.currentActor?.()
+    if (!authz || !actor) return true
+    if (typeof authz.authorizeAsync === 'function') {
+      return (
+        await authz.authorizeAsync(actor, 'resource:read', {
+          type: 'record',
+          workspaceId: actor.workspaceId,
+          collection: '/mcp',
+          recordId: id,
+        })
+      ).allowed
+    }
+    if (!authz.authorize) return true
     return authz.authorize(actor, 'resource:read', {
       type: 'record',
       workspaceId: actor.workspaceId,
@@ -1615,7 +1707,7 @@ export class McpService extends Service {
         out.push(row)
         continue
       }
-      if (!this.canReadServer(row.id)) continue
+      if (!(await this.canReadServerAsync(row.id))) continue
       if (!sessionId) {
         out.push(row)
         continue
@@ -1639,7 +1731,7 @@ export class McpService extends Service {
         states.push(state)
         continue
       }
-      if (!this.canReadServer(state.config.id)) continue
+      if (!(await this.canReadServerAsync(state.config.id))) continue
       if (sessionId) {
         const act = await this.resolveServerAgentActivationAsync(state.config.id, state.config, sessionId)
         if (serverId ? act.active : act.autoInject) states.push(state)
@@ -1657,6 +1749,7 @@ export class McpService extends Service {
     const started = performance.now()
     try {
       if (signal?.aborted) throw new Error('cancelled')
+      await this.refreshCloudStateAsync()
       const state = this.require(serverId)
       if (state.builtin) {
         if (name !== 'mcp_echo') throw new Error(`unknown mcp tool: ${name}`)
@@ -1669,7 +1762,7 @@ export class McpService extends Service {
         })
         return result
       }
-      if (!this.canReadServer(serverId)) {
+      if (!(await this.canReadServerAsync(serverId))) {
         throw new Error(`permission denied: mcp server is private (${serverId})`)
       }
       // 工具选择是硬约束：被排除的工具即使 Agent 猜到名字也调不动。
@@ -1679,7 +1772,7 @@ export class McpService extends Service {
       const sessionId = currentSessionId()
       let connectError: unknown
       if (sessionId) {
-        const act = this.resolveServerAgentActivation(serverId, state.config, sessionId)
+        const act = await this.resolveServerAgentActivationAsync(serverId, state.config, sessionId)
         if (!act.active) {
           throw new Error(`mcp server disabled for current agent (${act.sourceLabel}): ${serverId}`)
         }
@@ -1688,7 +1781,7 @@ export class McpService extends Service {
             connectError = error
           })
         }
-      } else if (!this.resolveEnabled(serverId, state.config)) {
+      } else if (!(await this.resolveEnabledAsync(serverId, state.config))) {
         throw new Error(`mcp server not connected (disabled for current account): ${serverId}`)
       } else if (!state.connection && state.idleDisconnected && !incompleteReason(state.config)) {
         await this.connect(serverId).catch((error) => {
