@@ -193,8 +193,8 @@ export async function resolveCurrentPerson(host: ActorOverlayHost): Promise<Pers
 
 export async function stampRecordActor(host: ActorOverlayHost, collection: string, recordId: string) {
   const actor = await resolveCurrentPerson(host)
-  const existing = host.tags.recordMeta(collection, recordId)
-  host.tags.writeRecordMeta(collection, recordId, {
+  const existing = await host.tags.recordMetaAsync(collection, recordId)
+  await host.tags.writeRecordMetaAsync(collection, recordId, {
     ...(existing?.createdBy ? {} : { createdBy: actor }),
     updatedBy: appendPerson(existing?.updatedBy, actor),
   })

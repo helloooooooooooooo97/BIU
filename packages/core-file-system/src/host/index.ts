@@ -1,7 +1,12 @@
 import { BoundedMap } from '@biu/web-client/cache'
 import { biuSqlitePath, dataPath } from '@biu/host-storage/data-dir'
 import { dataHome, currentAccountId } from '@biu/host-runtime/data-paths'
-import { readEditorContent, replaceContentRefs as replaceContentRefsInDb } from '@biu/host-storage/editor-content'
+import {
+  readEditorContent,
+  readEditorContentAsync,
+  replaceContentRefs as replaceContentRefsInDb,
+  replaceContentRefsAsync as replaceContentRefsInDbAsync,
+} from '@biu/host-storage/editor-content'
 import { ASSET_GC_INTERVAL_MS } from '@biu/host-storage/gc'
 import {
   getAccountPort,
@@ -11,7 +16,9 @@ import {
   getObservabilityPort,
   getRealtimePort,
   getSessionsPort,
+  getSqlDriverPort,
   type ObservabilityPort,
+  type SqlDriverPort,
 } from '@biu/host-runtime/ports'
 import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import { getAccountService } from '@biu/host-account'
@@ -187,6 +194,22 @@ export class DatabaseService extends Service implements Database {
 
   constructor(ctx: Context) {
     super(ctx, 'database')
+    const bindSqlDriver = (driver: SqlDriverPort | null) => {
+      this.tags.setSqlDriver(driver)
+      this.shares.setSqlDriver(driver)
+      this.recordViews.setSqlDriver(driver)
+      this.savedViews?.setSqlDriver(driver)
+    }
+    const initialDriver = getSqlDriverPort(ctx)
+    if (initialDriver) bindSqlDriver(initialDriver)
+    ctx.inject(['sqlDriver'], (inner) => {
+      const next = getSqlDriverPort(inner)
+      if (!next) return
+      bindSqlDriver(next)
+      return () => {
+        bindSqlDriver(null)
+      }
+    })
     const initialBlob = getBlobPort(ctx)
     if (initialBlob) this.assets.setBlobStore(initialBlob)
     ctx.inject(['blob'], (inner) => {
@@ -227,6 +250,7 @@ export class DatabaseService extends Service implements Database {
     this.queryEngine = new DatabaseQueryEngine({
       ctx: this.ctx,
       tags: this.tags,
+      shares: this.shares,
       access: this.access,
       getSavedViews: () => this.savedViews,
       getViewCatalog: () => this.viewCatalog,
@@ -257,9 +281,13 @@ export class DatabaseService extends Service implements Database {
       withBanner: (spec, row) => this.withBanner(spec, row),
       stampActor: (collection, recordId) => this.stampActor(collection, recordId),
       persistRecordTag: (spec, recordId, tag, record) => this.persistRecordTag(spec, recordId, tag, record),
+      persistRecordTagAsync: (spec, recordId, tag, record) => this.persistRecordTagAsync(spec, recordId, tag, record),
       indexTagRecord: (spec, record) => this.indexTagRecord(spec, record),
+      indexTagRecordAsync: (spec, record) => this.indexTagRecordAsync(spec, record),
       refreshContentRefs: (spec, record, refreshBody, knownBody, decorated) =>
         this.refreshContentRefs(spec, record, refreshBody, knownBody, decorated),
+      refreshContentRefsAsync: (spec, record, refreshBody, knownBody, decorated) =>
+        this.refreshContentRefsAsync(spec, record, refreshBody, knownBody, decorated),
       notifyContent: (path, version) => this.notifyContent(path, version),
       bump: (path) => this.bump(path),
       actorHost: () => this.actorHost(),
@@ -294,9 +322,13 @@ export class DatabaseService extends Service implements Database {
       withBanner: (spec, row) => this.withBanner(spec, row),
       stampActor: (collection, recordId) => this.stampActor(collection, recordId),
       persistRecordTag: (spec, recordId, tag, record) => this.persistRecordTag(spec, recordId, tag, record),
+      persistRecordTagAsync: (spec, recordId, tag, record) => this.persistRecordTagAsync(spec, recordId, tag, record),
       indexTagRecord: (spec, record) => this.indexTagRecord(spec, record),
+      indexTagRecordAsync: (spec, record) => this.indexTagRecordAsync(spec, record),
       refreshContentRefs: (spec, record, refreshBody, knownBody, decorated) =>
         this.refreshContentRefs(spec, record, refreshBody, knownBody, decorated),
+      refreshContentRefsAsync: (spec, record, refreshBody, knownBody, decorated) =>
+        this.refreshContentRefsAsync(spec, record, refreshBody, knownBody, decorated),
       disposeSessionAgents: (ids) => this.disposeSessionAgents(ids),
       notifyContent: (path) => this.notifyContent(path),
       notifyViewCatalog: (path) => this.notifyViewCatalog(path),
@@ -584,6 +616,20 @@ export class DatabaseService extends Service implements Database {
     }
   }
 
+  async recordTagOwnershipAsync(id: string) {
+    const accountId = currentAccountId().trim()
+    if (!accountId) return
+    const existing = await this.tags.recordMetaAsync(TAGS_COLLECTION_PATH, id)
+    if (!existing?.createdBy?.accountId) {
+      await this.tags.writeRecordMetaAsync(TAGS_COLLECTION_PATH, id, {
+        createdBy: { kind: 'user', accountId, name: accountId },
+      })
+    }
+    if (!this.access.recordOwner(TAGS_COLLECTION_PATH, id)) {
+      this.attachWorkspaceRecord(TAGS_COLLECTION_PATH, id, { accessMode: 'private' })
+    }
+  }
+
   private attachWorkspaceRecord(
     collection: string,
     recordId: string,
@@ -651,6 +697,9 @@ export class DatabaseService extends Service implements Database {
     if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
     const record = await spec.get(parts[1]!)
     if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
+    if (this.tags.hasSqlDriver()) {
+      await this.tags.deletedIdsAsync(spec.path)
+    }
     this.assertLiveRecord(spec, record.id, action, record)
   }
 
@@ -710,6 +759,50 @@ export class DatabaseService extends Service implements Database {
     throw new Error('permission denied: INSUFFICIENT_PERMISSION')
   }
 
+  async requireAssetAsync(name: string, action: 'resource:read' | 'resource:update') {
+    const authorization = this.authorization()
+    if (!authorization) return
+    const actor = authorization.currentActor()
+    if (!actor) throw new Error('permission denied: UNAUTHENTICATED')
+    const refs = await this.tags.recordsReferencingAssetAsync(name)
+    const allowed = refs.some((ref) => {
+      const resource = {
+        type: 'record' as const,
+        workspaceId: actor.workspaceId,
+        collection: ref.collection,
+        recordId: ref.record_id,
+      }
+      return authorization.authorize(actor, action, resource).allowed
+    })
+    if (allowed) return
+    if (refs.length === 0) {
+      const uploader = this.recentAssetUploaders.get(name)
+      if (action === 'resource:read') {
+        if (uploader && uploader.workspaceId === actor.workspaceId && uploader.accountId === actor.accountId) {
+          return
+        }
+        throw new Error('permission denied: INSUFFICIENT_PERMISSION')
+      }
+      if (action === 'resource:update') {
+        if (
+          !isHashedAssetName(name) &&
+          uploader &&
+          uploader.workspaceId === actor.workspaceId &&
+          uploader.accountId !== actor.accountId
+        ) {
+          throw new Error('permission denied: INSUFFICIENT_PERMISSION')
+        }
+        authorization.requireCurrent('resource:create', {
+          type: 'collection',
+          workspaceId: actor.workspaceId,
+          collection: PAGES_COLLECTION_PATH,
+        })
+        return
+      }
+    }
+    throw new Error('permission denied: INSUFFICIENT_PERMISSION')
+  }
+
   /** 校验目标 path 的读写权，并防止用自己有权限的 path 跨页读取或覆写归属于其他记录的文件。 */
   async requireAssetForPath(name: string, path: string, action: 'resource:read' | 'resource:update') {
     await this.requirePath(path, action)
@@ -717,7 +810,7 @@ export class DatabaseService extends Service implements Database {
     if (!authorization) return
     const actor = authorization.currentActor()
     if (!actor) throw new Error('permission denied: UNAUTHENTICATED')
-    const refs = this.tags.recordsReferencingAsset(name)
+    const refs = await this.tags.recordsReferencingAssetAsync(name)
     if (refs.length === 0) {
       const uploader = this.recentAssetUploaders.get(name)
       if (action === 'resource:update') {
@@ -745,7 +838,7 @@ export class DatabaseService extends Service implements Database {
         return
       }
     }
-    this.requireAsset(name, action)
+    await this.requireAssetAsync(name, action)
   }
 
   private disposeSessionAgents(ids: string[]) {
@@ -823,6 +916,20 @@ export class DatabaseService extends Service implements Database {
       return { privateOnly: false, accountId }
     }
     const refs = this.tags.recordsReferencingAsset(name)
+    if (refs.length === 0) {
+      return { privateOnly: true, accountId }
+    }
+    const allPrivate = refs.every((ref) => this.resolveBroadcastPrivacy(`${ref.collection}/${ref.record_id}`).privateOnly)
+    return { privateOnly: allPrivate, accountId }
+  }
+
+  async resolveAssetBroadcastPrivacyAsync(name: string, path?: string): Promise<{ privateOnly: boolean; accountId: string }> {
+    if (path) return this.resolveBroadcastPrivacy(path)
+    const accountId = currentAccountId()
+    if (this.deviceWorkspace() || !this.authorization()) {
+      return { privateOnly: false, accountId }
+    }
+    const refs = await this.tags.recordsReferencingAssetAsync(name)
     if (refs.length === 0) {
       return { privateOnly: true, accountId }
     }
@@ -1104,7 +1211,7 @@ export class DatabaseService extends Service implements Database {
         'asset',
       )
       const insert = db.prepare(
-        'INSERT OR IGNORE INTO content_refs (collection, record_id, name, source) VALUES (?, ?, ?, ?)',
+        'INSERT INTO content_refs (collection, record_id, name, source) VALUES (?, ?, ?, ?) ON CONFLICT (collection, record_id, name, source) DO NOTHING',
       )
       for (const name of assetNames) {
         const file = String(name ?? '').trim()
@@ -1113,6 +1220,37 @@ export class DatabaseService extends Service implements Database {
     } else {
       this.tags.replaceAssetRefs(spec.path, record.id, assetNames)
     }
+  }
+
+  private async refreshContentRefsAsync(
+    spec: CollectionSpec,
+    record: DbRecord,
+    refreshBody = true,
+    knownBody?: string,
+    decorated?: DbRecord,
+  ) {
+    const driver = this.tags.driverFor()
+    if (!driver) {
+      this.refreshContentRefs(spec, record, refreshBody, knownBody, decorated)
+      return
+    }
+    const banner = await this.tags.recordBannerAsync(spec.path, record.id)
+    const properties =
+      decorated ??
+      (await this.tags.withPrefetchedOverlaysAsync(
+        [{ collection: spec.path, recordId: record.id }],
+        { tags: true, meta: true, banners: true, warmList: true },
+        () => this.decorateRecord(spec, record),
+      ))
+    const tag = (await this.tags.recordTagAsync(spec.path, record.id)) ?? properties.tag
+    if (refreshBody) {
+      const body = knownBody !== undefined ? knownBody : await readEditorContentAsync(driver, spec.path, record.id)
+      const contentAssets = assetNamesFromMarkdown(body)
+      const bannerAssets = collectAssetNames(banner)
+      await replaceContentRefsInDbAsync(driver, spec.path, record.id, contentAssets, bannerAssets)
+    }
+    const assetNames = collectAssetNames(properties, tag)
+    await this.tags.replaceAssetRefsAsync(spec.path, record.id, assetNames)
   }
 
   private actorHost(): ActorOverlayHost {
@@ -1191,10 +1329,28 @@ export class DatabaseService extends Service implements Database {
     return next
   }
 
+  private async persistRecordTagAsync(spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) {
+    const next = normalizeSchemaValue(tag)
+    const labelKey = schemaFor(spec).labelField ?? 'title'
+    await this.tags.writeRecordTagAsync(spec.path, recordId, next, String(record[labelKey] ?? record.id))
+    return next
+  }
+
   private indexTagRecord(spec: CollectionSpec, record: DbRecord) {
     if (!schemaFor(spec).fields.tag) return
     const labelKey = schemaFor(spec).labelField ?? 'title'
     this.tags.indexRecord(
+      spec.path,
+      record.id,
+      String(record[labelKey] ?? record.id),
+      normalizeSchemaValue(record.tag).tags,
+    )
+  }
+
+  private async indexTagRecordAsync(spec: CollectionSpec, record: DbRecord) {
+    if (!schemaFor(spec).fields.tag) return
+    const labelKey = schemaFor(spec).labelField ?? 'title'
+    await this.tags.indexRecordAsync(
       spec.path,
       record.id,
       String(record[labelKey] ?? record.id),
@@ -1398,10 +1554,21 @@ export const inject = ['tools']
 
 export function apply(ctx: Context) {
   const db = new DatabaseService(ctx)
-  db.tags.open(biuSqlitePath())
+  const sqlDriver = getSqlDriverPort(ctx)
+  if (sqlDriver) {
+    db.tags.setSqlDriver(sqlDriver)
+  } else {
+    db.tags.open(biuSqlitePath())
+  }
   const assets = db.assets
   const savedViews = new SavedViewsStore()
-  savedViews.open(process.env.VITEST ? ':memory:' : biuSqlitePath())
+  if (sqlDriver && !process.env.VITEST) {
+    savedViews.setSqlDriver(sqlDriver)
+  } else if (sqlDriver && process.env.VITEST) {
+    savedViews.setSqlDriver(sqlDriver)
+  } else {
+    savedViews.open(process.env.VITEST ? ':memory:' : biuSqlitePath())
+  }
   db.savedViews = savedViews
   ctx.on('workspace/deleted', ({ workspaceId }) => {
     if (workspaceId) {
@@ -1411,7 +1578,11 @@ export function apply(ctx: Context) {
     }
     db.purgeWorkspaceCaches()
   })
-  db.recordViews.open(biuSqlitePath())
+  if (sqlDriver) {
+    db.recordViews.setSqlDriver(sqlDriver)
+  } else {
+    db.recordViews.open(biuSqlitePath())
+  }
   const account = getAccountService(ctx)
   savedViews.setWorkspaceResolver(() => resolveScopedWorkspaceId(ctx))
   const authorizeViewRecord = (
@@ -1527,7 +1698,11 @@ export function apply(ctx: Context) {
     return matchListFilterRecord(taggedRow, filter, memberSpec?.schema as never, db.tags.list())
   })
   const shares = db.shares
-  shares.open(process.env.VITEST ? ':memory:' : biuSqlitePath())
+  if (sqlDriver) {
+    shares.setSqlDriver(sqlDriver)
+  } else {
+    shares.open(process.env.VITEST ? ':memory:' : biuSqlitePath())
+  }
   const tags = db.tags
   db.register(dataCollection(() => db.collectionsList()))
   db.register(viewsCollection(savedViews, () => db.collectionsList().map((item) => db.publishCollection(item)), () => currentAccountId()))
@@ -1544,6 +1719,7 @@ export function apply(ctx: Context) {
     blob: getBlobPort(ctx) ?? db.assets.blobStore(),
   })
   const runAssetGcSafely = () => {
+    if (getSqlDriverPort(ctx)?.dialect === 'postgres') return
     const obs = getObservabilityPort(ctx)
     const run = () => runWorkspaceAssetGc(gcHooks())
     const promise = obs?.runWithObsContext ? obs.runWithObsContext('asset-gc', run) : run()
@@ -1591,7 +1767,7 @@ export function apply(ctx: Context) {
           }
         }
       }
-      const file = contentTurns.snapshot(session, turn, path)
+      const file = await contentTurns.snapshotAsync(session, turn, path)
       if (!file) {
         route.send(404, { error: 'missing' })
         return

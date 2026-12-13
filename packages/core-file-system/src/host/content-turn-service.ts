@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { Service, type Context } from 'cordis'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import { dataPath } from '@biu/host-storage/data-dir'
-import { getSessionsPort } from '@biu/host-runtime/ports'
+import { getSessionsPort, getSqlDriverPort } from '@biu/host-runtime/ports'
 import { currentSessionId } from '@biu/host-sessions/scope'
 import type { ContentEditSummary, ContentTurnStoreOpenOptions } from './content-turn-store.ts'
 import { ContentTurnStore } from './content-turn-store.ts'
@@ -20,12 +20,27 @@ export class ContentTurnService extends Service {
 
   constructor(ctx: Context) {
     super(ctx, 'contentTurns')
+    const initialDriver = getSqlDriverPort(ctx)
+    if (initialDriver) this.store.setSqlDriver(initialDriver)
+    ctx.inject(['sqlDriver'], (inner) => {
+      const next = getSqlDriverPort(inner)
+      if (!next) return
+      this.store.setSqlDriver(next)
+      return () => {
+        this.store.setSqlDriver(null)
+      }
+    })
     ctx.effect(() => () => {
       this.store.dispose()
     }, 'contentTurns.store-dispose')
   }
 
   open(target?: string | DatabaseSync, options?: ContentTurnStoreOpenOptions) {
+    const driver = getSqlDriverPort(this.ctx)
+    if (driver && typeof target !== 'object' && target !== ':memory:') {
+      this.store.setSqlDriver(driver, options)
+      return this
+    }
     if (typeof target === 'string' && target !== ':memory:' && target.toLowerCase().endsWith('.json')) {
       const siblingSqlite = join(dirname(target), 'biu.sqlite')
       let shouldUseSqlite = existsSync(siblingSqlite)
@@ -60,28 +75,28 @@ export class ContentTurnService extends Service {
     if (sameText(before, after)) return
     const scope = this.scope()
     if (!scope) return
-    this.store.record({ ...scope, path, title, before, after })
+    await this.store.recordAsync({ ...scope, path, title, before, after })
     await this.publishLatest(scope.sessionId, scope.turn)
   }
 
   async recordCreate(path: string, title: string, _record?: Record<string, unknown>) {
     const scope = this.scope()
     if (!scope) return
-    this.store.recordOp(scope.sessionId, scope.turn, { op: 'create', path, title })
+    await this.store.recordOpAsync(scope.sessionId, scope.turn, { op: 'create', path, title })
     await this.publishLatest(scope.sessionId, scope.turn)
   }
 
   async recordUpdate(path: string, title: string, _before?: Record<string, unknown>, _after?: Record<string, unknown>) {
     const scope = this.scope()
     if (!scope) return
-    this.store.recordOp(scope.sessionId, scope.turn, { op: 'update', path, title })
+    await this.store.recordOpAsync(scope.sessionId, scope.turn, { op: 'update', path, title })
     await this.publishLatest(scope.sessionId, scope.turn)
   }
 
   async recordDelete(path: string, title: string, _record?: Record<string, unknown>) {
     const scope = this.scope()
     if (!scope) return
-    this.store.recordOp(scope.sessionId, scope.turn, { op: 'delete', path, title })
+    await this.store.recordOpAsync(scope.sessionId, scope.turn, { op: 'delete', path, title })
     await this.publishLatest(scope.sessionId, scope.turn)
   }
 
@@ -89,8 +104,16 @@ export class ContentTurnService extends Service {
     return this.store.summaries(sessionId, turn)
   }
 
+  summariesAsync(sessionId: string, turn: number): Promise<ContentEditSummary[]> {
+    return this.store.summariesAsync(sessionId, turn)
+  }
+
   snapshot(sessionId: string, turn: number, path: string) {
     return this.store.snapshot(sessionId, turn, path)
+  }
+
+  snapshotAsync(sessionId: string, turn: number, path: string) {
+    return this.store.snapshotAsync(sessionId, turn, path)
   }
 
   private openTurn(sessionId: string) {
@@ -123,7 +146,7 @@ export class ContentTurnService extends Service {
   }
 
   private async publish(sessionId: string, turn: number) {
-    const files = this.store.summaries(sessionId, turn)
+    const files = await this.store.summariesAsync(sessionId, turn)
     const sessions = getSessionsPort(this.ctx)
     if (!sessions?.append || !files.length) return
     try {

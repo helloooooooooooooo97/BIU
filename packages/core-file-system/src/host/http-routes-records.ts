@@ -1,4 +1,8 @@
-import { EditorContentConflictError, readEditorYjsSnapshot } from '@biu/host-storage/editor-content'
+import {
+  EditorContentConflictError,
+  readEditorYjsSnapshot,
+  readEditorYjsSnapshotAsync,
+} from '@biu/host-storage/editor-content'
 import { blockRowsToDoc, formatBlockTreeOutline } from '@biu/type-file-system/editor-doc'
 import { uint8ToBase64 } from '@biu/type-file-system/yjs-wire'
 import { currentAccountId, currentPromptLocale, currentRequestWorkspaceId, runWithPromptLocale } from '@biu/host-runtime/data-paths'
@@ -144,9 +148,10 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   })
 
   ctx.http.route('GET', '/api/db/list', async (route) => {
-    await sendDatabaseRoute(route, () => {
+    await sendDatabaseRoute(route, async () => {
       const path = route.query.get('path') || '/'
       const rawViewId = (route.query.get('view_id') ?? route.query.get('viewId') ?? '').trim()
+      if (rawViewId) await savedViews.ensureWorkspaceHydratedAsync()
       const viewResolved = rawViewId ? db.resolveViewFilter(path, rawViewId) : null
       let explicitFilter: Record<string, unknown> | undefined
       const raw = route.query.get('filter')
@@ -300,7 +305,9 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
       if (body?.includeSavedViews && normalizedPath && normalizedPath !== '/' && normalizedPath !== VIEWS_COLLECTION_PATH) {
         try {
           await requireSavedViewsPath(normalizedPath)
+          await savedViews.ensureWorkspaceHydratedAsync()
           ensureSeedsForPath(normalizedPath)
+          await savedViews.flushAsync()
           out.savedViews = savedViews.clientViewsFor(normalizedPath, currentAccountId())
         } catch {
           /* omit savedViews if path is not view-accessible */
@@ -310,7 +317,7 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
       if (body?.includeTags) {
         try {
           await db.requirePath(TAGS_COLLECTION_PATH, 'resource:read')
-          const allTags = tags.list('')
+          const allTags = await tags.listAsync('')
           const allowedIds = db.visibleTagIds(
             allTags.map((item) => item.id),
             'resource:read',
@@ -382,7 +389,7 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   ctx.http.route('GET', '/api/db/banner-gallery', (route) =>
     sendDatabaseRoute(route, async () => {
       await db.requirePath(PAGES_COLLECTION_PATH, 'resource:read')
-      return { items: db.tags.listBannerGallery() }
+      return { items: await db.tags.listBannerGalleryAsync() }
     }),
   )
 
@@ -402,7 +409,7 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
         route.send(400, { error: 'id required' })
         return
       }
-      route.send(200, { ok: db.tags.forgetBannerGallery(id) })
+      route.send(200, { ok: await db.tags.forgetBannerGalleryAsync(id) })
     } catch (error) {
       const failure = databaseHttpFailure(error)
       route.send(failure.status, failure.body)
@@ -432,7 +439,10 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
           const recordId = parts[1]!
           const spec = db.collection(collection)
           if (spec && isEditorContentSpec(spec)) {
-            const snap = readEditorYjsSnapshot(tags.ensure(), collection, recordId, { autoGenesis: true })
+            const driver = tags.driverFor()
+            const snap = driver
+              ? await readEditorYjsSnapshotAsync(driver, collection, recordId, { autoGenesis: true })
+              : readEditorYjsSnapshot(tags.ensure(), collection, recordId, { autoGenesis: true })
             if (snap) {
               yjsFields = {
                 yjsSnapshot: uint8ToBase64(snap.state),

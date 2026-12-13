@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import type { Context } from 'cordis'
+import { getSqlDriverPort } from '@biu/host-runtime/ports'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { compileSandboxSource, formatCompileReport } from '@biu/web-sandbox/compile'
@@ -23,7 +24,7 @@ export {
   normalizeCommentStatus,
 } from './comments-store.ts'
 export type { CommentAnchor, CommentInput, CommentListOptions, CommentRow, CommentStatus } from './comments-store.ts'
-export { COMMENTS_COLLECTION_PATH, commentsCollection } from './comments-collection.ts'
+export { COMMENTS_COLLECTION_PATH, commentsCollection, queryCommentsListPageAsync } from './comments-collection.ts'
 export {
   INLINE_EDIT_SYSTEM_PROMPT,
   buildInlineEditUserMessage,
@@ -68,17 +69,22 @@ export function apply(ctx: Context) {
       fsSvc?.workspace?.resolve?.('.biu/editor-comments.json') ?? resolve(process.cwd(), '.biu/editor-comments.json')
     const sqlitePath = fsSvc?.workspace?.resolve?.('.biu/biu.sqlite') ?? biuSqlitePath()
     const store = new CommentsStore()
-    let openedDb: import('node:sqlite').DatabaseSync | null = null
-    try {
-      openedDb = openAndMigrateBiu(sqlitePath)
-      store.openSqlite(openedDb, legacyFile)
-    } catch {
+    const sqlDriver = getSqlDriverPort(inner) ?? getSqlDriverPort(ctx)
+    if (sqlDriver) {
+      store.openSqlDriver(sqlDriver)
+    } else {
+      let openedDb: import('node:sqlite').DatabaseSync | null = null
       try {
-        openedDb?.close()
+        openedDb = openAndMigrateBiu(sqlitePath)
+        store.openSqlite(openedDb, legacyFile)
       } catch {
-        /* ignore */
+        try {
+          openedDb?.close()
+        } catch {
+          /* ignore */
+        }
+        store.open(legacyFile)
       }
-      store.open(legacyFile)
     }
     inner.database.register(commentsCollection(store))
     return () => {

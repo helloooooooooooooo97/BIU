@@ -74,8 +74,8 @@ export function tagsCollection(
     return hit?.label ?? hit?.id ?? path
   }
 
-  const enrichTagFields = (tagId: string, fields: SchemaPackField[]) => {
-    const observed = store.observedFieldOptions(tagId)
+  const enrichTagFieldsAsync = async (tagId: string, fields: SchemaPackField[]) => {
+    const observed = await store.observedFieldOptionsAsync(tagId)
     return fields.map((field) => {
       const opts = observed[field.key]
       const example = tagFieldDefaultExample(field, opts)
@@ -87,13 +87,13 @@ export function tagsCollection(
     })
   }
 
-  const fromEntry = (id: string, stampCount: number) => {
-    const item = store.entry(id)
+  const fromEntryAsync = async (id: string, stampCount: number) => {
+    const item = await store.entryAsync(id)
     if (!item) return asTag(id, id, [], stampCount)
     return asTag(
       item.pack.id,
       item.pack.label,
-      enrichTagFields(item.pack.id, item.pack.fields),
+      await enrichTagFieldsAsync(item.pack.id, item.pack.fields),
       stampCount,
       item.notes,
       item.createdAt,
@@ -101,40 +101,37 @@ export function tagsCollection(
     )
   }
 
-  const tagRows = (ids?: readonly string[]) => {
-    const items = store.entries('', ids?.length ? { ids } : undefined)
+  const tagRowsAsync = async (ids?: readonly string[]) => {
+    const items = await store.entriesAsync('', ids?.length ? { ids } : undefined)
     if (!items.length) return []
-    const counts = store.stampCounts()
-    return items.map((item) =>
-      asTag(
-        item.pack.id,
-        item.pack.label,
-        enrichTagFields(item.pack.id, item.pack.fields),
-        counts[item.pack.id] ?? 0,
-        item.notes,
-        item.createdAt,
-        item.updatedAt,
-      ),
-    )
+    const counts = await store.stampCountsAsync()
+    const out: DbRecord[] = []
+    for (const item of items) {
+      out.push(
+        asTag(
+          item.pack.id,
+          item.pack.label,
+          await enrichTagFieldsAsync(item.pack.id, item.pack.fields),
+          counts[item.pack.id] ?? 0,
+          item.notes,
+          item.createdAt,
+          item.updatedAt,
+        ),
+      )
+    }
+    return out
   }
 
-  const stampRows = (tagId: string) => {
-    const found = store.collect(tagId)
+  const stampRowsAsync = async (tagId: string) => {
+    const found = await store.collectAsync(tagId)
     const id = found.tag?.id ?? tagId
     if (!found.items.length) return []
     const deletedByCol = new Map<string, Set<string>>()
-    const isItemDeleted = (col: string, recId: string) => {
-      if (typeof store.deletedIds === 'function') {
-        let set = deletedByCol.get(col)
-        if (!set) {
-          set = store.deletedIds(col)
-          deletedByCol.set(col, set)
-        }
-        return set.has(recId)
-      }
-      return store.isDeleted(col, recId)
+    const cols = [...new Set(found.items.map((item) => item.collection))]
+    for (const col of cols) {
+      deletedByCol.set(col, await store.deletedIdsAsync(col))
     }
-    const liveItems = found.items.filter((item) => !isItemDeleted(item.collection, item.id))
+    const liveItems = found.items.filter((item) => !deletedByCol.get(item.collection)?.has(item.id))
     if (!liveItems.length) return []
     const build = () =>
       liveItems.map((item) => ({
@@ -146,14 +143,11 @@ export function tagsCollection(
         tagId: id,
         ...recordBuiltinValues({ tag: store.recordTag(item.collection, item.id) }),
       }))
-    if (typeof store.withPrefetchedOverlays === 'function') {
-      return store.withPrefetchedOverlays(
-        liveItems.map((item) => ({ collection: item.collection, recordId: item.id })),
-        { tags: true },
-        build,
-      )
-    }
-    return build()
+    return store.withPrefetchedOverlaysAsync(
+      liveItems.map((item) => ({ collection: item.collection, recordId: item.id })),
+      { tags: true },
+      build,
+    )
   }
 
   return {
@@ -193,9 +187,9 @@ export function tagsCollection(
         tagId: { type: 'string', label: '标签', computed: true },
       },
     },
-    list: (query?: CollectionListQuery) => {
+    list: async (query?: CollectionListQuery) => {
       const tagFilter = String(query?.filter?.tagId ?? '').trim()
-      let listed = tagFilter ? stampRows(tagFilter) : tagRows(query?.ids)
+      let listed = tagFilter ? await stampRowsAsync(tagFilter) : await tagRowsAsync(query?.ids)
       if (query?.ids?.length) {
         const want = new Set(query.ids)
         listed = listed.filter((row) => want.has(row.id))
@@ -206,42 +200,52 @@ export function tagsCollection(
       }
       return listed
     },
-    get: (id) => {
+    get: async (id) => {
       const stamp = parseStampRecordId(id)
       if (stamp) {
-        for (const tag of store.list()) {
-          const hit = stampRows(tag.id).find((row) => row.id === id)
+        for (const tag of await store.listAsync()) {
+          const hit = (await stampRowsAsync(tag.id)).find((row) => row.id === id)
           if (hit) return hit
         }
         return null
       }
-      const pack = store.get(id)
-      if (!pack || store.isDeleted(TAGS_COLLECTION_PATH, pack.id)) return null
-      return fromEntry(pack.id, store.stampCounts()[pack.id] ?? 0)
+      const pack = await store.getAsync(id)
+      if (!pack || (await store.isDeletedAsync(TAGS_COLLECTION_PATH, pack.id))) return null
+      return fromEntryAsync(pack.id, (await store.stampCountsAsync())[pack.id] ?? 0)
     },
-    create: (rows) =>
-      rows.map((fields = {}) => {
-        const title = String(fields.title ?? '').trim() || '未命名标签'
-        const used = new Set([...store.list().map((tag) => tag.id), ...store.deletedIds(TAGS_COLLECTION_PATH)])
+    create: async (rows) => {
+      const out: DbRecord[] = []
+      for (const fields of rows) {
+        const rec = fields ?? {}
+        const title = String(rec.title ?? '').trim() || '未命名标签'
+        const used = new Set([
+          ...(await store.listAsync()).map((tag) => tag.id),
+          ...(await store.deletedIdsAsync(TAGS_COLLECTION_PATH)),
+        ])
         const id = slugTagId(title, used)
-        const pack = store.upsert({ id, label: title, fields: parseAtomicFields(fields.fields) }, fields.notes != null ? String(fields.notes) : '')
-        return fromEntry(pack.id, 0)
-      }),
-    update: (id, patch) => {
+        const pack = await store.upsertAsync(
+          { id, label: title, fields: parseAtomicFields(rec.fields) },
+          rec.notes != null ? String(rec.notes) : '',
+        )
+        out.push(await fromEntryAsync(pack.id, 0))
+      }
+      return out
+    },
+    update: async (id, patch) => {
       if (parseStampRecordId(id)) throw new Error(`cannot update collected row: ${id}`)
-      const current = store.get(id)
+      const current = await store.getAsync(id)
       if (!current) throw new Error(`unknown 标签: ${id}`)
       const label = patch.title != null ? String(patch.title).trim() || current.label : current.label
       const fields = patch.fields != null ? parseAtomicFields(patch.fields, { existingFields: current.fields }) : current.fields
-      const notes = patch.notes != null ? String(patch.notes) : store.notes(current.id)
-      const pack = store.upsert({ id: current.id, label, fields }, notes)
-      return fromEntry(pack.id, store.stampCounts()[pack.id] ?? 0)
+      const notes = patch.notes != null ? String(patch.notes) : await store.notesAsync(current.id)
+      const pack = await store.upsertAsync({ id: current.id, label, fields }, notes)
+      return fromEntryAsync(pack.id, (await store.stampCountsAsync())[pack.id] ?? 0)
     },
-    remove: (query) => {
+    remove: async (query) => {
       const ids = query.ids ?? []
       for (const id of ids) {
         if (parseStampRecordId(id)) throw new Error(`cannot delete collected row: ${id}`)
-        if (!store.removeTag(id)) throw new Error(`unknown 标签: ${id}`)
+        if (!(await store.removeTagAsync(id))) throw new Error(`unknown 标签: ${id}`)
       }
       return ids
     },

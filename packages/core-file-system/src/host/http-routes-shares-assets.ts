@@ -244,14 +244,14 @@ async function sendOpenedAsset(
   })
 }
 
-function linkUploadedAsset(
-  db: { tags: { linkContentRef: (collection: string, recordId: string, name: string, source?: string) => void } },
+async function linkUploadedAssetAsync(
+  db: { tags: { linkContentRefAsync: (collection: string, recordId: string, name: string, source?: string) => Promise<void> } },
   path: string,
   name: string,
 ) {
   const parts = splitPath(path)
   if (parts.length < 2 || !name) return
-  db.tags.linkContentRef(`/${parts[0]}`, parts.slice(1).join('/'), name, 'asset')
+  await db.tags.linkContentRefAsync(`/${parts[0]}`, parts.slice(1).join('/'), name, 'asset')
 }
 
 export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteContext) {
@@ -305,7 +305,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     if (!collection) {
       const items = []
       const listedRecords = new Set<string>()
-      const allShares = shares.list(reqWorkspaceId || undefined)
+      const allShares = await shares.listAsync(reqWorkspaceId || undefined)
       const auth = getAccountService(ctx)?.store?.authorization
       const actor = auth?.currentActor?.()
       const preloadedCols: string[] = []
@@ -405,7 +405,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     }
     const collabStore = resolveShareCollabStore()
     const workspaceId = reqWorkspaceId || collabStore?.activeWorkspaceId?.() || ''
-    const share = shares.findRecord(collection, recordId, reqWorkspaceId || undefined)
+    const share = await shares.findRecordAsync(collection, recordId, reqWorkspaceId || undefined)
     let viewPublicStats: { matchedCount: number; publicCount: number } | undefined
     if (normalizeCollectionPath(collection) === VIEWS_COLLECTION_PATH && recordId) {
       viewPublicStats =
@@ -452,7 +452,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
         const normalizedSelfCollection = normalizeCollectionPath(collection)
         for (let i = info.ancestors.length - 1; i >= 0; i -= 1) {
           const anc = info.ancestors[i]!
-          const ancShare = shares.findRecord(anc.collection, anc.recordId, workspaceId || undefined)
+          const ancShare = await shares.findRecordAsync(anc.collection, anc.recordId, workspaceId || undefined)
           if (!ancShare) continue
           if (workspaceId && ancShare.workspaceId && ancShare.workspaceId !== workspaceId) continue
           let sourceTitle = ''
@@ -539,7 +539,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       }
       const shareWsId = currentRequestWorkspaceId().trim()
       if (body.enabled === false) {
-        shares.revokeRecord(collection, recordId, shareWsId || undefined)
+        await shares.revokeRecordAsync(collection, recordId, shareWsId || undefined)
         db.notifyShareChange()
         notifyViewShare()
         route.send(200, { share: null })
@@ -626,7 +626,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
 
   const serveShareSnapshot = async (route: RouteContext, body?: { password?: string }) => {
     const token = route.params.token ?? ''
-    const share = shares.get(token)
+    const share = await shares.getAsync(token)
     if (!share) {
       route.send(404, { error: 'not found' })
       return
@@ -641,7 +641,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     } catch (error) {
       const msg = String(error)
       if (share.kind === 'record' && /unknown record/.test(msg)) {
-        shares.revoke(token)
+        await shares.revokeAsync(token)
         route.send(404, { error: 'not found' })
         return
       }
@@ -657,7 +657,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
 
   ctx.http.route('GET', '/api/share/:token/content/:recordId', async (route) => {
     const token = route.params.token ?? ''
-    const share = shares.get(token)
+    const share = await shares.getAsync(token)
     if (!share) {
       route.send(404, { error: 'not found' })
       return
@@ -700,7 +700,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
 
   ctx.http.route('GET', '/api/share/:token/file/:name', async (route) => {
     const token = route.params.token ?? ''
-    const share = shares.get(token)
+    const share = await shares.getAsync(token)
     if (!share) {
       route.send(404, { error: 'not found' })
       return
@@ -791,7 +791,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
 
   ctx.http.route('GET', '/api/share/:token/plugin/:id/web.js', async (route) => {
     const token = route.params.token ?? ''
-    const share = shares.get(token)
+    const share = await shares.getAsync(token)
     if (!share) {
       route.send(404, { error: 'not found' })
       return
@@ -841,7 +841,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
 
   ctx.http.route('GET', '/api/share/:token/plugin/:id', async (route) => {
     const token = route.params.token ?? ''
-    const share = shares.get(token)
+    const share = await shares.getAsync(token)
     if (!share) {
       route.send(404, { error: 'not found' })
       return
@@ -878,7 +878,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       const name = route.params.name ?? ''
       const path = route.query.get('path') || String(route.req.headers['x-biu-resource-path'] ?? '')
       if (path) await db.requireAssetForPath(name, path, 'resource:read')
-      else db.requireAsset(name, 'resource:read')
+      else await db.requireAssetAsync(name, 'resource:read')
       const opened = await assets.openAny(name, {
         matchesEtag: (etag) => matchesHttpEtag(route.req.headers['if-none-match'], etag),
       })
@@ -900,7 +900,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       const name = route.params.name ?? ''
       const path = route.query.get('path') || String(route.req.headers['x-biu-resource-path'] ?? '')
       if (path) await db.requireAssetForPath(name, path, 'resource:update')
-      else if (legacyAssetOnly) db.requireAsset(name, 'resource:update')
+      else if (legacyAssetOnly) await db.requireAssetAsync(name, 'resource:update')
       else {
         route.send(400, { error: 'resource path required' })
         return
@@ -909,7 +909,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       const written = isHashedAssetName(name)
         ? await assets.write(name, bytes)
         : await assets.writeDoc(name, bytes, { etag: parseIfMatch(route.req.headers['if-match']) })
-      db.tags.putAttachment({
+      await db.tags.putAttachmentAsync({
         name: written.name,
         etag: written.etag,
         mime: mimeOfAsset(written.name),
@@ -918,10 +918,10 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
         storage: written.storage,
       })
       db.rememberAssetUploader?.(written.name)
-      if (path) linkUploadedAsset(db, path, written.name)
+      if (path) await linkUploadedAssetAsync(db, path, written.name)
       const assetWs = resolveScopedWorkspaceId(ctx)
       const assetAccount = currentAccountId()
-      const assetPrivacy = db.resolveAssetBroadcastPrivacy?.(written.name, path)
+      const assetPrivacy = await db.resolveAssetBroadcastPrivacyAsync?.(written.name, path)
       const targetAccount = assetPrivacy?.accountId || assetAccount
       ctx.http.broadcast?.(
         DATABASE_CHANNEL,
@@ -953,7 +953,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       await db.requireAssetForPath(name, path, 'resource:update')
       const bytes = await route.bytes()
       const written = await assets.write(name, bytes)
-      db.tags.putAttachment({
+      await db.tags.putAttachmentAsync({
         name: written.name,
         etag: written.etag,
         mime: mimeOfAsset(written.name),
@@ -962,10 +962,10 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
         storage: written.storage,
       })
       db.rememberAssetUploader?.(written.name)
-      linkUploadedAsset(db, path, written.name)
+      await linkUploadedAssetAsync(db, path, written.name)
       const assetWs = resolveScopedWorkspaceId(ctx)
       const assetAccount = currentAccountId()
-      const assetPrivacy = db.resolveAssetBroadcastPrivacy?.(written.name, path)
+      const assetPrivacy = await db.resolveAssetBroadcastPrivacyAsync?.(written.name, path)
       const targetAccount = assetPrivacy?.accountId || assetAccount
       ctx.http.broadcast?.(
         DATABASE_CHANNEL,
