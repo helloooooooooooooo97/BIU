@@ -19,7 +19,14 @@ import {
 import type { AppRoute } from './session-route.ts'
 import { mostRecentSessionId } from './session-groups.ts'
 import { markSidebarMascotFresh } from './session-mascot-fresh.ts'
-import { getSessionTurns, getSessionsList, hasAccountToken } from './sessions-list.ts'
+import {
+  getSessionTurns,
+  getSessionsList,
+  hasAccountToken,
+  invalidateSessionTurnsCache,
+  resetSessionsListGet as resetRawSessionsListGet,
+  SESSION_LOAD_TURNS,
+} from './sessions-list.ts'
 import {
   deleteSessionApi,
   fetchApprovalsApi,
@@ -29,6 +36,7 @@ import {
   fetchSessionInboxApi,
   fetchSessionTrajectoryApi,
   fetchSessionUsageTrendApi,
+  invalidateSessionInboxCache,
   patchSessionConfigApi,
   postApprovalDecisionApi,
   postApprovalModeApi,
@@ -143,7 +151,11 @@ export {
   remainingSidebarMascotIntroMs,
   clearSidebarMascotFresh,
 } from './session-mascot-fresh.ts'
-export { SESSION_LOAD_TURNS, resetSessionsListGet } from './sessions-list.ts'
+export { SESSION_LOAD_TURNS }
+export function resetSessionsListGet() {
+  resetRawSessionsListGet()
+  invalidateSessionInboxCache()
+}
 export {
   SESSION_TAIL_TURNS,
   TRAJECTORY_TAIL_TURNS,
@@ -166,6 +178,10 @@ export class SessionViewService extends Service {
   private listeners = new Set<() => void>()
   /** 切会话瞬时缓存：避免每次都等网络才卸掉旧 Chat DOM */
   private cache = new BoundedMap<string, SessionCacheEntry>(SESSION_CACHE_MAX)
+  /** 已通过 GET /api/agents/:id 完成首轮拉取的会话（含 0 轮空会话），避免 nodes=[] 时重复触发 load + inbox 轮询 */
+  private hydratedThreads = new Set<string>()
+  /** 当前正在拉取正文的会话 Promise，供并发 ensureSessionThread / applyRoute 复用同一飞中请求 */
+  private inflightRevalidate = new Map<string, Promise<void>>()
   private loadGen = 0
   /** 右侧检查器或 debug 路由要实时轨迹：与 ConversationView 解耦 */
   private trajectoryLive = false
@@ -221,6 +237,8 @@ export class SessionViewService extends Service {
 
     const unregisterCache = registerWorkspaceCache('web-session-view-service', () => {
       this.cache.clear()
+      this.hydratedThreads.clear()
+      this.inflightRevalidate.clear()
       this.realtime.resetWorkspace()
       this.loadGen += 1
       this.trajGen += 1
@@ -300,7 +318,7 @@ export class SessionViewService extends Service {
           })
           throw error
         }
-      } else if (!this.value.nodes.length) {
+      } else if (!this.value.nodes.length && !this.hydratedThreads.has(route.sessionId)) {
         await this.ensureSessionThread()
       } else if (this.value.view !== route.view) {
         this.replace({
@@ -323,6 +341,7 @@ export class SessionViewService extends Service {
     if (!this.value.sessions.length) await this.refreshSessions()
     const latest = mostRecentSessionId(this.value.sessions.filter((item) => item.id !== skipId))
     if (!latest || this.value.sessionId === latest) return
+    this.hydratedThreads.delete(latest)
     const listedProject = this.value.sessions.find((item) => item.id === latest)?.project
     this.replace({
       sessionId: latest,
@@ -336,7 +355,17 @@ export class SessionViewService extends Service {
     if (!this.value.sessions.length) await this.refreshSessions()
     const latest = mostRecentSessionId(this.value.sessions.filter((item) => item.id !== skipId))
     if (!latest) return
-    if (this.value.sessionId === latest && this.value.nodes.length) return
+    if (
+      this.value.sessionId === latest &&
+      (this.value.nodes.length || this.hydratedThreads.has(latest))
+    ) {
+      return
+    }
+    const inflight = this.value.sessionId === latest ? this.inflightRevalidate.get(latest) : undefined
+    if (inflight) {
+      await inflight
+      return
+    }
     await this.load(latest, { view: 'chat' })
   }
 
@@ -346,13 +375,19 @@ export class SessionViewService extends Service {
       await this.loadMostRecentSession()
       return
     }
-    if (this.value.nodes.length) return
-    await this.load(this.value.sessionId, { view: this.value.view || 'chat' })
+    const sessionId = this.value.sessionId
+    if (this.value.nodes.length || this.hydratedThreads.has(sessionId)) return
+    const inflight = this.inflightRevalidate.get(sessionId)
+    if (inflight) {
+      await inflight
+      return
+    }
+    await this.load(sessionId, { view: this.value.view || 'chat' })
   }
 
   /** 路由指向已删除/不存在的会话：不报 404，回首页并打开最近一条。 */
   private async leaveMissingSession(sessionId: string) {
-    this.cache.delete(sessionId)
+    this.dropCache(sessionId)
     this.realtime.clearBusyHold()
     const busySessions = { ...this.value.busySessions }
     delete busySessions[sessionId]
@@ -373,6 +408,8 @@ export class SessionViewService extends Service {
   }
 
   onSocketReconnect() {
+    invalidateSessionTurnsCache()
+    invalidateSessionInboxCache()
     void this.refreshSessions({ refresh: true })
     if (!this.value.sessionId || this.value.switchingSession) return
     void this.revalidate(this.value.sessionId, this.value.view)
@@ -497,6 +534,7 @@ export class SessionViewService extends Service {
     view: ConversationView,
     listedProject: SessionListItem['project'],
   ) {
+    this.hydratedThreads.delete(sessionId)
     const hasPrevious = Boolean(this.value.sessionId && (this.value.nodes.length > 0 || this.value.events.length > 0))
     this.realtime.setHoldPreviousThread(hasPrevious)
     this.replace({
@@ -564,8 +602,18 @@ export class SessionViewService extends Service {
     if (this.wantsTrajectory(view)) await this.ensureTrajectory()
   }
 
+  private revalidate(sessionId: string, view: ConversationView): Promise<void> {
+    const task = this.runRevalidate(sessionId, view).finally(() => {
+      if (this.inflightRevalidate.get(sessionId) === task) {
+        this.inflightRevalidate.delete(sessionId)
+      }
+    })
+    this.inflightRevalidate.set(sessionId, task)
+    return task
+  }
+
   /** 静默拉取并套用；若当前会话已有已落盘事件则发 afterSeq 增量追赶，服务端返回全量时自动回退。 */
-  private async revalidate(sessionId: string, view: ConversationView) {
+  private async runRevalidate(sessionId: string, view: ConversationView) {
     const gen = this.loadGen
     try {
       const canIncremental =
@@ -589,6 +637,8 @@ export class SessionViewService extends Service {
       }
       const body = got.body
       if (gen !== this.loadGen || this.value.sessionId !== sessionId) return
+      const wasHydrated = this.hydratedThreads.has(sessionId)
+      this.hydratedThreads.add(sessionId)
       const rawEvents = Array.isArray(body.events) ? body.events : []
       const isIncremental =
         afterSeq != null &&
@@ -660,10 +710,11 @@ export class SessionViewService extends Service {
         totalTurns,
       })
       const busyPatch = this.realtime.reconcileBusyFromDetail(sessionId, body, events)
+      const unchangedHydratedEmpty = wasHydrated && events.length === 0 && this.value.events.length === 0
       // 切会话 hold 期间即使 tail「碰巧相同」也必须落地，否则会一直停在上一段画面
       if (
         !this.value.switchingSession &&
-        this.value.nodes.length > 0 &&
+        (this.value.nodes.length > 0 || unchangedHydratedEmpty) &&
         sameTail &&
         body.project?.path === this.value.project?.path &&
         this.value.totalTurns === totalTurns
@@ -697,6 +748,7 @@ export class SessionViewService extends Service {
   }
 
   private applyCached(sessionId: string, cached: SessionCacheEntry, view: ConversationView) {
+    this.hydratedThreads.add(sessionId)
     this.realtime.setHoldPreviousThread(false)
     this.replace({
       sessionId,
@@ -743,6 +795,10 @@ export class SessionViewService extends Service {
 
   private dropCache(id: string) {
     this.cache.delete(id)
+    this.hydratedThreads.delete(id)
+    this.inflightRevalidate.delete(id)
+    invalidateSessionInboxCache(id)
+    invalidateSessionTurnsCache(id)
   }
 
   /** 上滑加载更早 chat turn；返回是否真正拉到了数据 */

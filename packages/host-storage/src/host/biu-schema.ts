@@ -1036,32 +1036,157 @@ export function ensurePagesPerfIndexes(db: DatabaseSync) {
   `)
 }
 
-/** 幂等确保聊天相关表、新增列与索引就绪（先建表、再补齐旧库缺失列、最后建依赖新列的索引）。 */
-export function ensureChannelsSchema(db: DatabaseSync) {
+const CHANNEL_SCHEMA_TABLES = [
+  'channels',
+  'channel_members',
+  'channel_messages',
+  'channel_message_reactions',
+  'channel_saved_messages',
+  'channel_thread_follows',
+  'channel_agent_runs',
+  'channel_webhooks',
+] as const
+
+const CHANNEL_SCHEMA_BASE_INDEXES = [
+  'channels_workspace_updated',
+  'channel_members_lookup',
+  'channel_messages_channel_seq',
+  'channel_messages_ephemeral',
+  'channel_reactions_channel',
+  'channel_saved_account',
+  'channel_thread_follows_lookup',
+  'channel_agent_runs_channel',
+  'channel_webhooks_channel',
+  'channel_webhooks_token',
+] as const
+
+const CHANNEL_SCHEMA_LATE_INDEXES = ['channels_dm_key', 'channel_messages_thread'] as const
+
+const CHANNEL_SCHEMA_LATE_INDEX_SQL = `
+    CREATE INDEX IF NOT EXISTS channels_dm_key ON channels(workspace_id, dm_key);
+    CREATE INDEX IF NOT EXISTS channel_messages_thread ON channel_messages(channel_id, thread_root_id, seq);
+  `
+
+/** 旧库可能缺失、需按需 ALTER 补齐的聊天列（table, column, ddl）。 */
+const CHANNEL_SCHEMA_PATCH_COLUMNS: ReadonlyArray<readonly [string, string, string]> = [
+  ['channels', 'kind', `TEXT NOT NULL DEFAULT 'channel'`],
+  ['channels', 'dm_key', `TEXT NOT NULL DEFAULT ''`],
+  ['channels', 'config_json', `TEXT NOT NULL DEFAULT '{}'`],
+  ['channel_members', 'context_mode', `TEXT NOT NULL DEFAULT 'summary'`],
+  ['channel_members', 'last_read_seq', `INTEGER NOT NULL DEFAULT 0`],
+  ['channel_members', 'muted', `INTEGER NOT NULL DEFAULT 0`],
+  ['channel_members', 'pinned', `INTEGER NOT NULL DEFAULT 0`],
+  ['channel_members', 'hidden_at', `INTEGER NOT NULL DEFAULT 0`],
+  ['channel_messages', 'attachments_json', `TEXT NOT NULL DEFAULT '[]'`],
+  ['channel_messages', 'thread_root_id', `TEXT NOT NULL DEFAULT ''`],
+  ['channel_messages', 'pinned_at', `INTEGER NOT NULL DEFAULT 0`],
+  ['channel_messages', 'pinned_by', `TEXT NOT NULL DEFAULT ''`],
+  ['channel_messages', 'edited_at', `INTEGER NOT NULL DEFAULT 0`],
+  ['channel_messages', 'deleted_at', `INTEGER NOT NULL DEFAULT 0`],
+]
+
+/**
+ * 已确认聊天 schema 就绪的底层连接 → 确认时的 `PRAGMA schema_version`（按 `unwrapSqliteHandle` 解包后的原始句柄记忆）。
+ * 同一物理连接会被 `openPooledSqlite` / `wrapPreparedStmtCache` 包成多个代理，按原始句柄去重才能真正命中；
+ * 任何 DDL（含外部 DROP / 重建旧表）都会递增 schema_version，从而自动触发重新校验。
+ * PostgreSQL 适配层不支持 schema_version，记为 -1（仅按连接记忆）。
+ */
+const ensuredChannelsSchemaDbs = new WeakMap<DatabaseSync, number>()
+
+function sqliteSchemaVersion(db: DatabaseSync): number | null {
+  try {
+    const row = db.prepare('PRAGMA schema_version').get() as { schema_version?: number } | undefined
+    const v = Number(row?.schema_version)
+    return Number.isFinite(v) ? v : null
+  } catch {
+    return null
+  }
+}
+
+function isInsideTransaction(raw: DatabaseSync): boolean {
+  try {
+    return Boolean((raw as unknown as { isTransaction?: boolean }).isTransaction)
+  } catch {
+    return false
+  }
+}
+
+/** 测试 / 外部 DROP 聊天表后可显式清除记忆，令下一次 `ensureChannelsSchema` 重新校验。 */
+export function invalidateChannelsSchemaCache(db: DatabaseSync) {
+  ensuredChannelsSchemaDbs.delete(db)
+  ensuredChannelsSchemaDbs.delete(unwrapSqliteHandle(db))
+}
+
+function ensureChannelsSchemaLegacy(db: DatabaseSync) {
   db.exec(CREATE_CHANNELS_SQL)
   const addColumnIfMissing = (table: string, col: string, ddl: string) => {
     if (!hasTable(db, table)) return
     if (tableColumnNames(db, table).includes(col)) return
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`)
   }
-  addColumnIfMissing('channels', 'kind', `TEXT NOT NULL DEFAULT 'channel'`)
-  addColumnIfMissing('channels', 'dm_key', `TEXT NOT NULL DEFAULT ''`)
-  addColumnIfMissing('channels', 'config_json', `TEXT NOT NULL DEFAULT '{}'`)
-  addColumnIfMissing('channel_members', 'context_mode', `TEXT NOT NULL DEFAULT 'summary'`)
-  addColumnIfMissing('channel_members', 'last_read_seq', `INTEGER NOT NULL DEFAULT 0`)
-  addColumnIfMissing('channel_members', 'muted', `INTEGER NOT NULL DEFAULT 0`)
-  addColumnIfMissing('channel_members', 'pinned', `INTEGER NOT NULL DEFAULT 0`)
-  addColumnIfMissing('channel_members', 'hidden_at', `INTEGER NOT NULL DEFAULT 0`)
-  addColumnIfMissing('channel_messages', 'attachments_json', `TEXT NOT NULL DEFAULT '[]'`)
-  addColumnIfMissing('channel_messages', 'thread_root_id', `TEXT NOT NULL DEFAULT ''`)
-  addColumnIfMissing('channel_messages', 'pinned_at', `INTEGER NOT NULL DEFAULT 0`)
-  addColumnIfMissing('channel_messages', 'pinned_by', `TEXT NOT NULL DEFAULT ''`)
-  addColumnIfMissing('channel_messages', 'edited_at', `INTEGER NOT NULL DEFAULT 0`)
-  addColumnIfMissing('channel_messages', 'deleted_at', `INTEGER NOT NULL DEFAULT 0`)
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS channels_dm_key ON channels(workspace_id, dm_key);
-    CREATE INDEX IF NOT EXISTS channel_messages_thread ON channel_messages(channel_id, thread_root_id, seq);
-  `)
+  for (const [table, col, ddl] of CHANNEL_SCHEMA_PATCH_COLUMNS) addColumnIfMissing(table, col, ddl)
+  db.exec(CHANNEL_SCHEMA_LATE_INDEX_SQL)
+}
+
+/**
+ * 幂等确保聊天相关表、新增列与索引就绪（先建表、再补齐旧库缺失列、最后建依赖新列的索引）。
+ *
+ * 性能：按原始连接记忆（schema 未变时仅 1 次 `PRAGMA schema_version`）；首次校验仅 1 次 `sqlite_master` + 每张需补列的表 1 次
+ * `PRAGMA table_info`，全部就绪时不执行任何 DDL（避免请求路径上的 14x sqlite_master / 15x PRAGMA 风暴）。
+ */
+export function ensureChannelsSchema(db: DatabaseSync) {
+  const raw = unwrapSqliteHandle(db)
+  const pg = isPostgresHandle(db)
+  const memo = ensuredChannelsSchemaDbs.get(raw)
+  if (memo !== undefined) {
+    if (pg || memo < 0) return
+    if (sqliteSchemaVersion(db) === memo) return
+  }
+
+  if (pg) {
+    ensureChannelsSchemaLegacy(db)
+    if (!isInsideTransaction(raw)) ensuredChannelsSchemaDbs.set(raw, -1)
+    return
+  }
+
+  const masterRows = db
+    .prepare(`SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%'`)
+    .all() as Array<{ type: string; name: string }>
+  const tables = new Set<string>()
+  const indexes = new Set<string>()
+  for (const row of masterRows) {
+    if (row.type === 'table') tables.add(row.name)
+    else if (row.type === 'index') indexes.add(row.name)
+  }
+
+  const missingBase =
+    CHANNEL_SCHEMA_TABLES.some((name) => !tables.has(name)) ||
+    CHANNEL_SCHEMA_BASE_INDEXES.some((name) => !indexes.has(name))
+  if (missingBase) db.exec(CREATE_CHANNELS_SQL)
+
+  // 仅对建表前已存在的旧表读取一次列信息（新建表已含全部列，无需 PRAGMA）。
+  const columnsByTable = new Map<string, Set<string>>()
+  for (const [table, col, ddl] of CHANNEL_SCHEMA_PATCH_COLUMNS) {
+    if (!tables.has(table)) continue
+    let cols = columnsByTable.get(table)
+    if (!cols) {
+      cols = new Set(tableColumnNames(db, table))
+      columnsByTable.set(table, cols)
+    }
+    if (cols.has(col)) continue
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`)
+    cols.add(col)
+  }
+
+  if (CHANNEL_SCHEMA_LATE_INDEXES.some((name) => !indexes.has(name))) {
+    db.exec(CHANNEL_SCHEMA_LATE_INDEX_SQL)
+  }
+
+  // 位于外层迁移事务内时不记忆：事务回滚后 DDL 会丢失，下次需重新校验。
+  if (!isInsideTransaction(raw)) {
+    const version = sqliteSchemaVersion(db)
+    if (version !== null) ensuredChannelsSchemaDbs.set(raw, version)
+  }
 }
 
 /** 幂等补齐多用户并发场景高频查询所需二级索引。 */

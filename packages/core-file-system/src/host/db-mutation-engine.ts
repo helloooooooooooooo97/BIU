@@ -478,7 +478,43 @@ export class DatabaseMutationEngine {
     }
   }
 
+  /**
+   * Keep the actor's RBAC collection scan alive for the whole mutation lifecycle (assert → write → decorate →
+   * refreshContentRefs) so `resource_policies` is read once instead of after every refCount drop to zero.
+   * Authorization writes (attach / move) still drop the scan themselves, so this never serves stale grants.
+   */
+  private async withCollectionPreload<T>(collection: string, run: () => Promise<T>): Promise<T> {
+    const authorization = this.host.authorization()
+    const actor = authorization?.currentActor()
+    if (
+      !authorization ||
+      !actor ||
+      typeof authorization.preloadCollection !== 'function' ||
+      typeof authorization.releaseCollection !== 'function'
+    ) {
+      return run()
+    }
+    authorization.preloadCollection(actor.workspaceId, collection, actor.accountId)
+    try {
+      return await run()
+    } finally {
+      authorization.releaseCollection(actor.workspaceId, collection, actor.accountId)
+    }
+  }
+
+  private mutationCollection(path: string): CollectionSpec | undefined {
+    const parts = splitPath(path)
+    if (!parts.length || parts[0] === 'data') return undefined
+    return this.host.collection(`/${parts[0]}`)
+  }
+
   async update(path: string, content: unknown): Promise<{ kind: 'record'; path: string; value: DbRecord }> {
+    const spec = splitPath(path).length === 2 ? this.mutationCollection(path) : undefined
+    if (!spec) return this.updateNow(path, content)
+    return this.withCollectionPreload(spec.path, () => this.updateNow(path, content))
+  }
+
+  private async updateNow(path: string, content: unknown): Promise<{ kind: 'record'; path: string; value: DbRecord }> {
     const parts = splitPath(path)
     if (parts.length === 2 && parts[0] === 'data') {
       const stamp = parseStampRecordId(parts[1]!)
@@ -625,57 +661,89 @@ export class DatabaseMutationEngine {
         : null
     const touchesBodyInPatch = Boolean(bodyKey && bodyKey in patch)
     const editorBacked = isEditorContentSpec(spec)
-    let record =
-      Object.keys(patch).length && spec.update
-        ? await spec.update(
-            parts[1]!,
-            patch,
-            editorBacked && !touchesBodyInPatch ? { persistContent: false } : undefined,
-          )
-        : current
-    if (moving && resource) authorization!.move(actor!, resource, parent)
     const viewOnly =
       !bannerPatch.present &&
       Object.keys(patch).length > 0 &&
       Object.keys(patch).every((key) => ['views', 'propViews', 'layouts'].includes(key))
     const skipSharedMeta = viewOnly || personalEnableOnly
-    if (!skipSharedMeta) await this.host.stampActor(spec.path, record.id)
-    if ('emoji' in patch) {
-      const meta = this.host.tags.writeRecordMeta(spec.path, record.id, {
-        emoji: String(patch.emoji ?? ''),
-      })
-      record = {
-        ...record,
-        ...(meta.emoji !== null ? { emoji: meta.emoji } : {}),
-      }
-    }
-    if ('sortOrder' in patch) {
-      const meta = this.host.tags.writeRecordMeta(spec.path, record.id, {
-        sortOrder: String(patch.sortOrder ?? ''),
-      })
-      record = {
-        ...record,
-        ...(meta.sortOrder !== null ? { sortOrder: meta.sortOrder } : {}),
-      }
-    }
     const persistedTag = Boolean(schema.fields.tag && 'tag' in patch)
-    if (persistedTag) {
-      record = { ...record, tag: this.host.persistRecordTag(spec, record.id, patch.tag, record) }
+    // Record write + actor stamp + meta/tag/banner overlays + tag index + content_refs all land in ONE
+    // SQLite transaction (1 COMMIT / fsync) instead of one implicit commit per savepoint-wrapped helper.
+    // Parent moves touch the account authorization tables, so they keep the previous non-coalesced flow.
+    const persist = async () => {
+      let record =
+        Object.keys(patch).length && spec.update
+          ? await spec.update(
+              parts[1]!,
+              patch,
+              editorBacked && !touchesBodyInPatch ? { persistContent: false } : undefined,
+            )
+          : current
+      if (moving && resource) authorization!.move(actor!, resource, parent)
+      if (!skipSharedMeta) await this.host.stampActor(spec.path, record.id)
+      if ('emoji' in patch) {
+        const meta = this.host.tags.writeRecordMeta(spec.path, record.id, {
+          emoji: String(patch.emoji ?? ''),
+        })
+        record = {
+          ...record,
+          ...(meta.emoji !== null ? { emoji: meta.emoji } : {}),
+        }
+      }
+      if ('sortOrder' in patch) {
+        const meta = this.host.tags.writeRecordMeta(spec.path, record.id, {
+          sortOrder: String(patch.sortOrder ?? ''),
+        })
+        record = {
+          ...record,
+          ...(meta.sortOrder !== null ? { sortOrder: meta.sortOrder } : {}),
+        }
+      }
+      if (persistedTag) {
+        record = { ...record, tag: this.host.persistRecordTag(spec, record.id, patch.tag, record) }
+      }
+      if (bannerPatch.present) {
+        this.host.tags.writeRecordBanner(spec.path, record.id, bannerPatch.value)
+        this.notifyContent(`${spec.path}/${record.id}`)
+      }
+      const decoratedRecord = this.host.decorateRecord(spec, record)
+      const withBannerRecord = this.host.withBanner(spec, decoratedRecord)
+      // persistRecordTag already invoked tags.indexRecord; only re-index when tag wasn't just written (e.g. title changed).
+      if (!skipSharedMeta && !persistedTag) this.host.indexTagRecord(spec, decoratedRecord)
+      const refreshBody = !skipSharedMeta && (bannerPatch.present || touchesBodyInPatch)
+      const knownBody =
+        touchesBodyInPatch && bodyKey && typeof record[bodyKey] === 'string'
+          ? (record[bodyKey] as string)
+          : undefined
+      this.host.refreshContentRefs(spec, withBannerRecord, refreshBody, knownBody, decoratedRecord)
+      // Page field revision joins the same transaction (no separate BEGIN/COMMIT + fsync).
+      if (!skipSharedMeta && Object.keys(patch).length && spec.path === PAGES_COLLECTION_PATH && beforePageFields) {
+        const revTitle = String(record.title ?? record.name ?? record.id).trim() || record.id
+        const afterPageFields = this.host.contentService.snapshotPageFields(spec, record, decoratedRecord)
+        const changes = this.host.contentService.diffPageFields(beforePageFields, afterPageFields)
+        if (changes.length) {
+          const editorDocRecord = readEditorDocRecord(this.host.tags.ensure(), PAGES_COLLECTION_PATH, record.id)
+          const body = knownBody !== undefined ? knownBody : editorDocRecord.body
+          const docJson = editorDocRecord.doc
+            ? JSON.stringify(editorDocRecord.doc)
+            : editorDocRecord.version > 0
+              ? ''
+              : undefined
+          await this.host.contentService.recordPageRevisionSafe({
+            recordId: record.id,
+            op: 'fields',
+            title: String(afterPageFields.title ?? revTitle),
+            body,
+            ...(docJson !== undefined ? { docJson } : {}),
+            fields: afterPageFields,
+            changes,
+          })
+        }
+      }
+      return { record, decoratedRecord, withBannerRecord, knownBody }
     }
-    if (bannerPatch.present) {
-      this.host.tags.writeRecordBanner(spec.path, record.id, bannerPatch.value)
-      this.notifyContent(`${spec.path}/${record.id}`)
-    }
-    const decoratedRecord = this.host.decorateRecord(spec, record)
-    const withBannerRecord = this.host.withBanner(spec, decoratedRecord)
-    // persistRecordTag already invoked tags.indexRecord; only re-index when tag wasn't just written (e.g. title changed).
-    if (!skipSharedMeta && !persistedTag) this.host.indexTagRecord(spec, decoratedRecord)
-    const refreshBody = !skipSharedMeta && (bannerPatch.present || touchesBodyInPatch)
-    const knownBody =
-      touchesBodyInPatch && bodyKey && typeof record[bodyKey] === 'string'
-        ? (record[bodyKey] as string)
-        : undefined
-    this.host.refreshContentRefs(spec, withBannerRecord, refreshBody, knownBody, decoratedRecord)
+    const persisted = moving ? await persist() : await runInSqliteTx(this.host.tags.ensure(), persist)
+    const { record, withBannerRecord } = persisted
     if (viewOnly) this.notifyViewCatalog(`${spec.path}/${record.id}`)
     else {
       const deltaPatch: Record<string, unknown> = {}
@@ -707,28 +775,6 @@ export class DatabaseMutationEngine {
         recordId: record.id,
         recordTitle: title,
       })
-      if (spec.path === PAGES_COLLECTION_PATH && beforePageFields) {
-        const afterPageFields = this.host.contentService.snapshotPageFields(spec, record, decoratedRecord)
-        const changes = this.host.contentService.diffPageFields(beforePageFields, afterPageFields)
-        if (changes.length) {
-          const editorDocRecord = readEditorDocRecord(this.host.tags.ensure(), PAGES_COLLECTION_PATH, record.id)
-          const body = knownBody !== undefined ? knownBody : editorDocRecord.body
-          const docJson = editorDocRecord.doc
-            ? JSON.stringify(editorDocRecord.doc)
-            : editorDocRecord.version > 0
-              ? ''
-              : undefined
-          await this.host.contentService.recordPageRevisionSafe({
-            recordId: record.id,
-            op: 'fields',
-            title: String(afterPageFields.title ?? title),
-            body,
-            ...(docJson !== undefined ? { docJson } : {}),
-            fields: afterPageFields,
-            changes,
-          })
-        }
-      }
     }
     return {
       kind: 'record' as const,
@@ -774,6 +820,16 @@ export class DatabaseMutationEngine {
   }
 
   async create(
+    path: string,
+    content?: unknown,
+    options: { scope?: 'personal' | 'workspace' | 'shared' | 'local' } = {},
+  ) {
+    const spec = splitPath(path).length === 1 ? this.mutationCollection(path) : undefined
+    if (!spec) return this.createNow(path, content, options)
+    return this.withCollectionPreload(spec.path, () => this.createNow(path, content, options))
+  }
+
+  private async createNow(
     path: string,
     content?: unknown,
     options: { scope?: 'personal' | 'workspace' | 'shared' | 'local' } = {},

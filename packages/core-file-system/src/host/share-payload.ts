@@ -6,7 +6,7 @@ import { freezeSchema, type ShareSnapshot } from '../share-snapshot.ts'
 import { collectShareResources } from '../share-resources.ts'
 import type { ShareRecord, SharesStore } from './shares-store.ts'
 import { INSPECTOR_CATALOG_COLLECTION_PATH } from '../catalog-views.ts'
-import { VIEWS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
+import { DATA_COLLECTION_PATH, VIEWS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
 import { matchListFilterRecord, sortRecordsBy } from '../query-logic.ts'
 import { asPublicProfile } from './workspace-profile.ts'
 
@@ -271,9 +271,21 @@ export async function computeViewPublicStats(
   if (includeAllViewRecords) {
     return { matchedCount, publicCount: matchedCount }
   }
-  const publicIds = collectEffectivePublicRecordIds(shares, targetCollection, workspaceId, collabStore)
-  if (matchedCount === 0 || publicIds.size === 0) {
+  const normalizedTarget = normalizeCollectionPath(targetCollection)
+  if (matchedCount === 0 || normalizedTarget === DATA_COLLECTION_PATH) {
     return { matchedCount, publicCount: 0 }
+  }
+  const publicIds = collectEffectivePublicRecordIds(shares, targetCollection, workspaceId, collabStore)
+  if (publicIds.size === 0) {
+    return { matchedCount, publicCount: 0 }
+  }
+  const headItems = head.items ?? []
+  if (headItems.length >= matchedCount) {
+    let headPublicCount = 0
+    for (const row of headItems) {
+      if (publicIds.has(String(row.id ?? ''))) headPublicCount += 1
+    }
+    return { matchedCount, publicCount: headPublicCount }
   }
   let publicCount = 0
   let offset = 0

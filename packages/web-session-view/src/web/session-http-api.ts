@@ -1,8 +1,10 @@
 import { t } from '@biu/public-i18n'
+import { KeyedSingleflight, registerWorkspaceCache } from '@biu/web-client/cache'
 import { callApiResult } from '@biu/web-client/typed-api'
 import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import type { SessionGoal, SessionInspectorBind } from '@biu/types/session'
 import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
+import { invalidateSessionTurnsCache } from './session-seed.ts'
 import type { DerivedMessage, SessionEvent } from './session-project.ts'
 
 ensureSessionViewLocales()
@@ -16,6 +18,21 @@ import type {
   UsageTrend,
   UsageTrendPoint,
 } from './session-state-helpers.ts'
+
+const SESSION_INBOX_HOLD_MS = 800
+const sessionInboxSingleflight = new KeyedSingleflight<string, InboxQueueItem[] | null>()
+
+export function invalidateSessionInboxCache(sessionId?: string): void {
+  if (sessionId) {
+    sessionInboxSingleflight.delete(sessionId)
+    return
+  }
+  sessionInboxSingleflight.clear()
+}
+
+registerWorkspaceCache('web-session-view-inbox', () => {
+  sessionInboxSingleflight.clear()
+})
 
 function sessionErrorMessage(body: Record<string, unknown>, fallback: string): string {
   return typeof body.error === 'string' && body.error ? body.error : fallback
@@ -191,6 +208,8 @@ export async function patchSessionConfigApi(
 }
 
 export async function deleteSessionApi(id: string): Promise<void> {
+  invalidateSessionInboxCache(id)
+  invalidateSessionTurnsCache(id)
   const res = await callApiResult(SESSION_CONTRACTS.remove, {
     params: { id },
     allowEmptyResponse: true,
@@ -217,10 +236,13 @@ export async function postSessionMessageApi(
     inbox?: InboxQueueItem[]
   }
 }> {
+  invalidateSessionInboxCache(sessionId)
+  invalidateSessionTurnsCache(sessionId)
   const res = await callApiResult(SESSION_CONTRACTS.sendMessage, {
     params: { id: sessionId },
     body,
   })
+  invalidateSessionInboxCache(sessionId)
   return {
     ok: res.ok,
     status: res.status,
@@ -239,10 +261,12 @@ export async function postDropInboxItemApi(
   sessionId: string,
   itemId: string,
 ): Promise<{ ok: boolean; status: number; data: { error?: string; inbox?: InboxQueueItem[] } }> {
+  invalidateSessionInboxCache(sessionId)
   const res = await callApiResult(SESSION_CONTRACTS.dropInboxItem, {
     params: { id: sessionId },
     body: { id: itemId },
   })
+  invalidateSessionInboxCache(sessionId)
   return {
     ok: res.ok,
     status: res.status,
@@ -255,10 +279,12 @@ export async function postPatchInboxItemApi(
   itemId: string,
   text: string,
 ): Promise<{ ok: boolean; status: number; data: { error?: string; inbox?: InboxQueueItem[] } }> {
+  invalidateSessionInboxCache(sessionId)
   const res = await callApiResult(SESSION_CONTRACTS.patchInboxItem, {
     params: { id: sessionId },
     body: { id: itemId, text },
   })
+  invalidateSessionInboxCache(sessionId)
   return {
     ok: res.ok,
     status: res.status,
@@ -266,15 +292,31 @@ export async function postPatchInboxItemApi(
   }
 }
 
-export async function fetchSessionInboxApi(sessionId: string): Promise<InboxQueueItem[] | null> {
-  const res = await callApiResult(SESSION_CONTRACTS.getInbox, {
-    params: { id: sessionId },
-  })
-  if (!res.ok) return null
-  return Array.isArray(res.data.inbox) ? (res.data.inbox as InboxQueueItem[]) : []
+export async function fetchSessionInboxApi(
+  sessionId: string,
+  opts?: { refresh?: boolean },
+): Promise<InboxQueueItem[] | null> {
+  if (!sessionId) return null
+  if (opts?.refresh) sessionInboxSingleflight.delete(sessionId)
+  return sessionInboxSingleflight.run(
+    sessionId,
+    async () => {
+      const res = await callApiResult(SESSION_CONTRACTS.getInbox, {
+        params: { id: sessionId },
+      })
+      if (!res.ok) return null
+      return Array.isArray(res.data.inbox) ? (res.data.inbox as InboxQueueItem[]) : []
+    },
+    {
+      holdMs: SESSION_INBOX_HOLD_MS,
+      shouldHold: (got) => got !== null,
+    },
+  ) as Promise<InboxQueueItem[] | null>
 }
 
 export async function postCancelSessionApi(sessionId: string): Promise<void> {
+  invalidateSessionInboxCache(sessionId)
+  invalidateSessionTurnsCache(sessionId)
   await callApiResult(SESSION_CONTRACTS.cancel, {
     params: { id: sessionId },
     allowEmptyResponse: true,
@@ -302,9 +344,12 @@ export async function postFlushInboxApi(
   status: number
   data: { error?: string; flushed?: boolean; inbox?: InboxQueueItem[] }
 }> {
+  invalidateSessionInboxCache(sessionId)
+  invalidateSessionTurnsCache(sessionId)
   const res = await callApiResult(SESSION_CONTRACTS.flushInbox, {
     params: { id: sessionId },
   })
+  invalidateSessionInboxCache(sessionId)
   return {
     ok: res.ok,
     status: res.status,

@@ -1,6 +1,7 @@
 import { currentStorageWorkspaceId, readStorageString, removeStorageKey, writeStorageStringDeferred } from '@biu/web-client/client-storage'
 import { apiFetch } from '@biu/web-client/api-client'
 import {
+  VIEWS_COLLECTION_PATH,
   WORKSPACE_MEMBERS_COLLECTION_PATH,
   normalizeCollectionPath,
 } from '../paths.ts'
@@ -537,6 +538,7 @@ export function savedViewFromRecord(row: Record<string, unknown>): SavedView | n
 }
 
 const viewsPullByKey = new Map<string, Promise<boolean>>()
+const viewsPullStartedAt = new Map<string, number>()
 const pulledViewPaths = new Set<string>()
 let pulledAllViews = false
 
@@ -569,9 +571,12 @@ export function noteLocalSavedViewsWrite(collectionPath: string) {
   if (!path) return
   bumpWriteSeq(path)
   for (const key of [...viewsPullByKey.keys()]) {
-    if (key === '*' || key.split('\0').includes(path)) viewsPullByKey.delete(key)
+    if (key === '*' || key.split('\0').includes(path)) {
+      viewsPullByKey.delete(key)
+      viewsPullStartedAt.delete(key)
+    }
   }
-  invalidateListReads()
+  invalidateListReads(VIEWS_COLLECTION_PATH)
 }
 
 export async function pullSavedViews(
@@ -580,9 +585,16 @@ export async function pullSavedViews(
 ) {
   const key = viewsPullKey(collectionPaths)
   const pending = viewsPullByKey.get(key)
-  if (pending && !opts?.force) return pending
+  if (pending && (!opts?.force || Date.now() - (viewsPullStartedAt.get(key) ?? 0) < 80)) {
+    return pending
+  }
+  const startedAt = Date.now()
+  viewsPullStartedAt.set(key, startedAt)
   const request = pullSavedViewsNow(collectionPaths).finally(() => {
-    if (viewsPullByKey.get(key) === request) viewsPullByKey.delete(key)
+    if (viewsPullByKey.get(key) === request) {
+      viewsPullByKey.delete(key)
+      viewsPullStartedAt.delete(key)
+    }
   })
   viewsPullByKey.set(key, request)
   return request
@@ -736,6 +748,7 @@ registerWorkspaceCache('view-storage', () => {
   routeViewFetchByKey.clear()
   clearCrumbCache()
   viewsPullByKey.clear()
+  viewsPullStartedAt.clear()
   pulledViewPaths.clear()
   pulledAllViews = false
   resetStarredWorkspaceCache()

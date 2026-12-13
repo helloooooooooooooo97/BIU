@@ -521,3 +521,152 @@ test('batch create in the same millisecond produces unique IDs and clearWorkspac
   store.clearWorkspace('ws-1')
   assert.equal(store.viewsFor('/pages', 'alice').length, 0)
 })
+
+test('viewsCollection.get (rowById) resolves a single view in O(1) without seeding or checking RBAC on sibling tables', async () => {
+  const store = new SavedViewsStore().open(':memory:')
+  store.setWorkspaceResolver(() => 'ws-o1')
+
+  const seenChecks: string[] = []
+  const roleChecks: string[] = []
+  const createdSeeds: string[] = []
+  store.setPolicyGuard({
+    canSeeView: (_ws, col, view, acc) => {
+      seenChecks.push(`${col}::${view.id}::${acc}`)
+      return !(col === '/pages' && view.id === 'secret' && acc !== 'alice')
+    },
+    viewRoleFor: (_ws, col, view, acc) => {
+      roleChecks.push(`${col}::${view.id}::${acc}`)
+      return acc === 'alice' ? 'owner' : 'viewer'
+    },
+    shareScopesFor: () => new Map([['pages::all', 'workspace'], ['pages::secret', 'personal']]),
+    onCreated: (_ws, col, view) => {
+      createdSeeds.push(`${col}::${view.id}`)
+    },
+  })
+
+  const tables = Array.from({ length: 20 }, (_, idx) => {
+    const name = idx === 0 ? 'pages' : idx === 1 ? 'data' : `col_${idx}`
+    return {
+      id: name,
+      path: `/${name}`,
+      kind: 'collection' as const,
+      label: `表${name}`,
+      view: { moduleId: name, route: `/${name}`, title: `标题_${name}`, icon: `icon-${name}` },
+    }
+  })
+
+  let actor = 'alice'
+  const spec = viewsCollection(store, () => tables, () => actor)
+
+  // Reading /views/data::all ONLY seeds /data and checks RBAC once on /data::all
+  const dataAll = await spec.get('data::all')
+  assert.ok(dataAll)
+  assert.equal(dataAll.id, 'data::all')
+  assert.equal(dataAll.tablePath, '/data')
+  assert.equal(dataAll.table, '标题_data')
+  assert.equal(dataAll.tableIcon, 'icon-data')
+  assert.equal(dataAll.viewRole, 'owner')
+  assert.deepEqual(createdSeeds, ['/data::all'])
+  assert.deepEqual(seenChecks, ['/data::all::alice'])
+  assert.deepEqual(roleChecks, ['/data::all::alice'])
+
+  // Custom private view on /pages enforces RBAC visibility in O(1)
+  store.applyPatch('/pages', {
+    upsert: [
+      { id: 'all', name: '全部页面' },
+      { id: 'secret', name: '私密视图', accessMode: 'private' },
+    ],
+  }, 'alice')
+  seenChecks.length = 0
+  roleChecks.length = 0
+
+  actor = 'bob'
+  const bobDenied = await spec.get('pages::secret')
+  assert.equal(bobDenied, null)
+  assert.deepEqual(seenChecks, ['/pages::secret::bob'])
+  assert.deepEqual(roleChecks, [])
+
+  const bobAllowed = await spec.get('pages::all')
+  assert.ok(bobAllowed)
+  assert.equal(bobAllowed.viewRole, 'viewer')
+  assert.equal(bobAllowed.shareScope, 'workspace')
+
+  // Unregistered workspace bucket (e.g. /_inspector-catalog) and malformed ids
+  store.applyPatch('/_inspector-catalog', { upsert: [{ id: 'all', name: '目录' }] }, 'alice')
+  actor = 'alice'
+  const unregistered = await spec.get('_inspector-catalog::all')
+  assert.ok(unregistered)
+  assert.equal(unregistered.id, '_inspector-catalog::all')
+  assert.equal(await spec.get('nonexistent-no-delimiter'), null)
+  assert.equal(await spec.get('pages::does-not-exist'), null)
+})
+
+test('GET /api/db/read supports columns projection and includeSchema=0 for light chrome reads', async () => {
+  const { registerDatabaseRecordRoutes } = await import('./http-routes-records.ts')
+  const handlers = new Map<string, (route: unknown) => Promise<void>>()
+  const ctx = {
+    http: {
+      route: (method: string, path: string, handler: (route: unknown) => Promise<void>) => {
+        handlers.set(`${method} ${path}`, handler)
+      },
+    },
+    logger: () => ({ warn() {}, error() {}, info() {} }),
+  }
+  const hugeSandbox = [{ id: 'sb-1', name: 'Huge', code: 'x'.repeat(50_000), data: '' }]
+  const fakeDb = {
+    read: async (path: string) => ({
+      kind: 'record' as const,
+      path,
+      schema: { labelField: 'title', fields: { title: { type: 'string' }, sandboxViews: { type: 'string' } } },
+      value: {
+        id: 'data::all',
+        title: '全部数据',
+        emoji: '📊',
+        banner: { kind: 'color', value: '#123456' },
+        sandboxViews: hugeSandbox,
+        columnViews: { col: { activeId: 'v1' } },
+      },
+    }),
+  }
+  registerDatabaseRecordRoutes({
+    ctx: ctx as never,
+    db: fakeDb as never,
+    savedViews: new SavedViewsStore(),
+    shares: {} as never,
+    tags: {} as never,
+    assets: {} as never,
+    activeDataLocation: () => 'device',
+    ensureSeedsForPath: () => {},
+    requireSavedViewsPath: async () => {},
+  })
+  const readHandler = handlers.get('GET /api/db/read')
+  assert.ok(readHandler)
+
+  const callRead = async (qs: string) => {
+    let status = 0
+    let body: Record<string, unknown> = {}
+    await readHandler({
+      query: new URLSearchParams(qs),
+      req: { headers: {} },
+      send: (code: number, payload: Record<string, unknown>) => {
+        status = code
+        body = payload
+      },
+    })
+    return { status, body }
+  }
+
+  const light = await callRead('path=%2Fviews%2Fdata%3A%3Aall&columns=banner,emoji&includeSchema=0')
+  assert.equal(light.status, 200)
+  assert.equal('schema' in light.body, false)
+  assert.deepEqual(light.body.value, {
+    id: 'data::all',
+    emoji: '📊',
+    banner: { kind: 'color', value: '#123456' },
+  })
+
+  const full = await callRead('path=%2Fviews%2Fdata%3A%3Aall')
+  assert.equal(full.status, 200)
+  assert.ok(full.body.schema)
+  assert.ok((full.body.value as Record<string, unknown>).sandboxViews)
+})

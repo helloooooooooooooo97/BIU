@@ -522,3 +522,62 @@ test('db.create rejects self-parent cycle (parentId === id) and cross-workspace 
     await ctx.fiber.dispose()
   }
 })
+
+test('db.update coalesces record + meta + tag index + content_refs writes into a single COMMIT', async () => {
+  const { setSqliteObserver } = await import('@biu/host-storage/sqlite')
+  const ctx = new Context()
+  const db = new DatabaseService(ctx)
+  db.tags.open(':memory:')
+  db.tags.upsert({ id: 'tag-10', label: '提交', fields: [{ key: '类型', type: 'string' }, { key: '+', type: 'number' }] })
+  const rows = new Map<string, DbRecord>([['p1', { id: 'p1', title: 'P1' }]])
+  const base = pagesSpec(rows)
+  db.register({ ...base, schema: { ...base.schema, builtins: ['all'] } })
+  const seen: string[] = []
+  setSqliteObserver((ev) => {
+    seen.push(ev.sql)
+  })
+  try {
+    await db.update('/pages/p1', {
+      title: 'P1-next',
+      emoji: '🚀',
+      tag: { tags: ['tag-10'], values: { 'tag-10': { 类型: '功能优化', '+': 100 } } },
+    })
+  } finally {
+    setSqliteObserver(null)
+  }
+  try {
+    const commits = seen.filter((sql) => /^\s*COMMIT\b/i.test(sql))
+    assert.equal(commits.length, 1, `expected 1 COMMIT, saw ${commits.length}`)
+    assert.equal(seen.filter((sql) => /SAVEPOINT tag_value_write|SAVEPOINT tag_stamp_write/.test(sql)).length, 0)
+    assert.equal(rows.get('p1')?.title, 'P1-next')
+    assert.equal(db.tags.recordMeta('/pages', 'p1')?.emoji, '🚀')
+    assert.equal(db.tags.recordTag('/pages', 'p1')?.values['tag-10']?.['+'], 100)
+    assert.deepEqual([...db.tags.stampedIds('/pages', 'tag-10')], ['p1'])
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('db.update rolls back overlay writes when a later step in the coalesced transaction fails', async () => {
+  const ctx = new Context()
+  const db = new DatabaseService(ctx)
+  db.tags.open(':memory:')
+  const rows = new Map<string, DbRecord>([['p1', { id: 'p1', title: 'P1' }]])
+  const base = pagesSpec(rows)
+  db.register({ ...base, schema: { ...base.schema, builtins: ['all'] } })
+  const tags = db.tags as unknown as { writeRecordTag: (...args: unknown[]) => unknown }
+  const original = tags.writeRecordTag.bind(db.tags)
+  tags.writeRecordTag = () => {
+    throw new Error('tag write boom')
+  }
+  try {
+    await assert.rejects(
+      db.update('/pages/p1', { emoji: '🔥', tag: { tags: ['x'], values: {} } }),
+      /tag write boom/,
+    )
+    assert.equal(db.tags.recordMeta('/pages', 'p1')?.emoji ?? null, null, 'emoji write must roll back with the tx')
+  } finally {
+    tags.writeRecordTag = original
+    await ctx.fiber.dispose()
+  }
+})
