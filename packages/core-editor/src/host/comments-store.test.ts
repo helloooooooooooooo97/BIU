@@ -1,10 +1,11 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { isAllocatedRecordId } from '@biu/type-file-system'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { openWorkspaceBiuForBase, workspaceShardPathForBase } from '@biu/host-storage/shards'
 import { runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CommentsStore, MAX_COMMENTS_LIMIT } from './comments-store.ts'
 import { commentsCollection } from './comments-collection.ts'
@@ -172,4 +173,109 @@ test('CommentsStore.dispose closes owned SQLite handle, and list/get/remove enfo
   // dispose() closes the raw SQLite handle so it never leaks
   store.dispose()
   assert.throws(() => db.prepare('SELECT 1').get())
+})
+
+test('CommentsStore.openShardedSqlite shares workspace shard with record_meta so soft-deleted comments vanish from listPage and legacy root rows migrate cleanly', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-comments-sharded-'))
+  try {
+    const basePath = join(dir, 'biu.sqlite')
+    // Simulate pre-fix state: root biu.sqlite holds two comments for workspace "default",
+    // while workspace shard already exists and holds soft-delete metadata for zombie_1.
+    const legacyRoot = openAndMigrateBiu(basePath, { foreignKeys: false })
+    const legacyStore = new CommentsStore().openSqlite(legacyRoot, undefined, { closeOnDispose: false })
+    runWithRequestWorkspace('default', () => {
+      legacyStore.create({ id: 'live_1', body: '正常批注', targetPath: '/pages/p1', author: 'Alice' })
+      legacyStore.create({ id: 'zombie_1', body: '已删僵尸批注', targetPath: '/pages/p1', author: 'Alice' })
+    })
+    legacyStore.dispose()
+    legacyRoot.close()
+
+    const preShard = openWorkspaceBiuForBase(basePath, 'default', { foreignKeys: false })
+    preShard
+      .prepare(
+        `INSERT INTO record_meta (collection, record_id, deleted_at) VALUES ('/comments', ?, ?)
+         ON CONFLICT(collection, record_id) DO UPDATE SET deleted_at = excluded.deleted_at`,
+      )
+      .run('zombie_1', Date.now())
+    preShard.close()
+
+    const store = new CommentsStore().openShardedSqlite(basePath)
+    const col = commentsCollection(store)
+
+    // 1. On first workspace access, root rows catch-up migrate into the shard;
+    //    zombie_1 is immediately excluded by shard record_meta.deleted_at, while live_1 stays visible.
+    await runWithRequestWorkspace('default', async () => {
+      const livePage = await col.listPage!({
+        filter: { targetPath: '/pages/p1' },
+        trash: false,
+        sortField: 'createdAt',
+        sortDir: 'asc',
+        limit: 50,
+        offset: 0,
+      })
+      assert.ok(livePage)
+      assert.equal(livePage.total, 1)
+      assert.deepEqual(
+        livePage.rows.map((r) => r.id),
+        ['live_1'],
+      )
+
+      const trashPage = await col.listPage!({
+        filter: { targetPath: '/pages/p1' },
+        trash: true,
+        sortField: 'createdAt',
+        sortDir: 'asc',
+        limit: 50,
+        offset: 0,
+      })
+      assert.ok(trashPage)
+      assert.equal(trashPage.total, 1)
+      assert.deepEqual(
+        trashPage.rows.map((r) => r.id),
+        ['zombie_1'],
+      )
+
+      // 2. Soft-deleting live_1 in the workspace shard immediately hides it from listPage pushdown
+      const shardDb = store.sqliteForWorkspace('default')!
+      shardDb
+        .prepare(
+          `INSERT INTO record_meta (collection, record_id, deleted_at) VALUES ('/comments', ?, ?)
+           ON CONFLICT(collection, record_id) DO UPDATE SET deleted_at = excluded.deleted_at`,
+        )
+        .run('live_1', Date.now())
+
+      const afterDelete = await col.listPage!({
+        filter: { targetPath: '/pages/p1' },
+        trash: false,
+        sortField: 'createdAt',
+        sortDir: 'asc',
+        limit: 50,
+        offset: 0,
+      })
+      assert.ok(afterDelete)
+      assert.equal(afterDelete.total, 0)
+      assert.deepEqual(afterDelete.rows, [])
+    })
+
+    // 3. Separate workspace writes to its own shard file without leaking into default
+    runWithRequestWorkspace('ws-other', () => {
+      store.create({ id: 'other_1', body: '其他空间批注', targetPath: '/pages/p1' })
+      assert.equal(store.list('/pages/p1').length, 1)
+    })
+    assert.equal(existsSync(workspaceShardPathForBase(basePath, 'default')), true)
+    assert.equal(existsSync(workspaceShardPathForBase(basePath, 'ws-other')), true)
+
+    // Root DB no longer holds migrated default workspace rows
+    const checkRoot = openAndMigrateBiu(basePath, { foreignKeys: false })
+    const remainingRoot = checkRoot
+      .prepare(`SELECT COUNT(*) AS cnt FROM editor_comments WHERE workspace_id = 'default'`)
+      .get() as { cnt: number }
+    assert.equal(remainingRoot.cnt, 0)
+    checkRoot.close()
+
+    store.closeWorkspace('ws-other')
+    store.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

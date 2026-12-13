@@ -56,7 +56,10 @@ function commentRowFromSql(row: SqlCommentRow): DbRecord {
 }
 
 function extractCommentsSqlite(store: CommentsStore): DatabaseSync | null {
-  const raw = (store as unknown as { db?: unknown }).db
+  const raw =
+    typeof store.sqliteForWorkspace === 'function'
+      ? store.sqliteForWorkspace()
+      : (store as unknown as { db?: unknown }).db
   if (
     raw &&
     typeof raw === 'object' &&
@@ -90,15 +93,15 @@ export function queryCommentsListPage(
   if (query.trash) {
     if (!hasMeta) return { rows: [], total: 0 }
     where.push(
-      `EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/comments' AND rm.record_id = c.id AND rm.deleted_at IS NOT NULL)`,
+      `EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/comments' AND rm.record_id = c.id AND rm.deleted_at IS NOT NULL AND rm.deleted_at > 0)`,
     )
   } else if (hasMeta) {
     const anyDeleted = db
-      .prepare(`SELECT 1 FROM record_meta WHERE collection = '/comments' AND deleted_at IS NOT NULL LIMIT 1`)
+      .prepare(`SELECT 1 FROM record_meta WHERE collection = '/comments' AND deleted_at IS NOT NULL AND deleted_at > 0 LIMIT 1`)
       .get()
     if (anyDeleted) {
       where.push(
-        `NOT EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/comments' AND rm.record_id = c.id AND rm.deleted_at IS NOT NULL)`,
+        `NOT EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/comments' AND rm.record_id = c.id AND rm.deleted_at IS NOT NULL AND rm.deleted_at > 0)`,
       )
     }
   }
