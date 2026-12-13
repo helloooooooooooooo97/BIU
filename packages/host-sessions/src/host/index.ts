@@ -1576,7 +1576,12 @@ export class SessionsService extends Service {
     const rbac = getRuntimePolicy().authzMode === 'rbac'
     if (rbac && authorization && !actor) return false
     const store = this.collabStore()
-    if (!store?.activeWorkspaceId()) return rbac ? false : true
+    if (!store) return rbac ? false : true
+    const activeWs =
+      typeof store.activeWorkspaceIdAsync === 'function'
+        ? await store.activeWorkspaceIdAsync()
+        : store.activeWorkspaceId()
+    if (!activeWs) return rbac ? false : true
     if (this.viewAccess(id, record)) return true
     const membership = store.membership()
     const key = `/agents\t${id}`
@@ -1678,7 +1683,10 @@ export class SessionsService extends Service {
     const rbac = getRuntimePolicy().authzMode === 'rbac'
     if (rbac && authorization && !actor) return undefined
     const store = this.collabStore()
-    const workspaceId = store?.activeWorkspaceId?.()
+    const workspaceId =
+      typeof store?.activeWorkspaceIdAsync === 'function'
+        ? await store.activeWorkspaceIdAsync()
+        : store?.activeWorkspaceId?.()
     if (!workspaceId) return undefined
     const membership = store?.membership?.()
     const includeUnclaimed = Boolean(membership && !membership.strict && membership.active === membership.home)
@@ -1762,7 +1770,10 @@ export class SessionsService extends Service {
 
   private async attachSessionAsync(id: string) {
     const store = this.collabStore()
-    const workspaceId = store?.activeWorkspaceId()
+    const workspaceId =
+      typeof store?.activeWorkspaceIdAsync === 'function'
+        ? await store.activeWorkspaceIdAsync()
+        : store?.activeWorkspaceId()
     if (!store || !workspaceId) return
     if (typeof store.attachAsync === 'function') {
       await store.attachAsync(workspaceId, '/agents', id)
