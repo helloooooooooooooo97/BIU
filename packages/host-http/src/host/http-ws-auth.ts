@@ -117,7 +117,18 @@ export async function authenticateSocket(ctx: Context, request: IncomingMessage)
   let token = preview ? '' : (url.searchParams.get('token') ?? (bearerToken || cookieToken))
   let workspaceId = preview ? '' : (url.searchParams.get('workspaceId') ?? '')
   let accountId = ''
-  const store = getAccountPort(ctx)?.store
+  const store = getAccountPort(ctx)?.store as
+    | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
+        accountByTokenAsync?: (token: string) => Promise<{ id: string } | null>
+        activeWorkspaceIdAsync?: () => Promise<string | null>
+        isMemberAsync?: (accountId: string, workspaceId: string) => Promise<boolean>
+      })
+    | undefined
+  const resolveAccountIdByToken = async (rawToken: string): Promise<string> => {
+    if (!rawToken) return ''
+    const acc = store?.accountByTokenAsync ? await store.accountByTokenAsync(rawToken) : store?.accountByToken?.(rawToken)
+    return acc?.id ?? ''
+  }
   if (wsTicketRaw) {
     const realtime = getRealtimePort(ctx)
     let consumed
@@ -137,20 +148,32 @@ export async function authenticateSocket(ctx: Context, request: IncomingMessage)
     workspaceId = consumed.workspaceId
     token = consumed.sessionToken
     // Verify underlying session is still active when sessionToken is present
-    if (token && store?.accountByToken && store.accountByToken(token)?.id !== accountId) {
+    if (
+      token &&
+      (store?.accountByTokenAsync || store?.accountByToken) &&
+      (await resolveAccountIdByToken(token)) !== accountId
+    ) {
       return { accountId: '', workspaceId, token: '', error: 4401 as const }
     }
   } else {
     try {
-      accountId = token ? store?.accountByToken?.(token)?.id ?? '' : ''
+      accountId = token ? await resolveAccountIdByToken(token) : ''
     } catch {
       accountId = ''
     }
   }
   if (!workspaceId && accountId) {
-    workspaceId = runWithAccount(accountId, () => String(store?.activeWorkspaceId?.() ?? '').trim())
+    workspaceId = await runWithAccount(accountId, async () => {
+      const ws = store?.activeWorkspaceIdAsync ? await store.activeWorkspaceIdAsync() : store?.activeWorkspaceId?.()
+      return String(ws ?? '').trim()
+    })
   }
-  if (accountId && workspaceId && store?.isMember && !store.isMember(accountId, workspaceId)) {
+  if (
+    accountId &&
+    workspaceId &&
+    (store?.isMemberAsync || store?.isMember) &&
+    !(store.isMemberAsync ? await store.isMemberAsync(accountId, workspaceId) : store.isMember!(accountId, workspaceId))
+  ) {
     return { accountId, workspaceId, token, error: 4403 as const }
   }
   if (getRuntimePolicy().authzMode === 'rbac' && (!accountId || !workspaceId)) {

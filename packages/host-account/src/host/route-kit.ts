@@ -3,7 +3,8 @@ import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
 import { eventsSqlitePath } from '@biu/host-storage/data-dir'
 import { openAndMigrateEvents } from '@biu/host-storage/migrate'
-import { getCloudBridgePort } from '@biu/host-runtime/ports'
+import { createSqlParams, executeNativeOrFallback } from '@biu/host-storage/sql-portable'
+import { getCloudBridgePort, getSqlDriverPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { RouteContext, RouteScope } from '@biu/types/http'
 import { CollabError } from './store.ts'
@@ -91,12 +92,36 @@ export function purgeSessionEvents(sessionIds: string[]) {
   }
 }
 
+export async function purgeSessionEventsAsync(
+  ctx: Context,
+  workspaceId: string,
+  sessionIds: string[],
+): Promise<void> {
+  if (!sessionIds.length) return
+  const driver = getSqlDriverPort(ctx)
+  if (!driver) {
+    purgeSessionEvents(sessionIds)
+    return
+  }
+  // On PostgreSQL, `dropWorkspace(workspaceId)` already dropped the workspace events schema CASCADE;
+  // also clean up any legacy rows in the root events schema without touching SQLite files.
+  const eventsDriver = driver.dialect === 'postgres' ? driver.forEvents() : driver.forEvents(workspaceId)
+  try {
+    const b = createSqlParams(eventsDriver.dialect)
+    const pred = b.inList(sessionIds)
+    await executeNativeOrFallback(eventsDriver, `DELETE FROM events WHERE session_id ${pred}`, b.params)
+  } catch {
+    /* 事件库还没有这张表时，空间记录本身已经删除。 */
+  }
+}
+
 export type RouteMethod = Parameters<Context['http']['route']>[0]
 export type RouteArg = Parameters<Parameters<Context['http']['route']>[2]>[0]
 export type AuthenticatedAccount = NonNullable<ReturnType<AccountService['store']['accountByToken']>>
 
 export type AccountRouteKit = {
   actor: (route: RouteContext) => AuthenticatedAccount
+  actorAsync: (route: RouteContext) => Promise<AuthenticatedAccount>
   requireCollaborativeWorkspace: (workspaceId: string) => void
   handledRoute: (
     method: RouteMethod,
@@ -128,6 +153,14 @@ export function createAccountRouteKit(
     return found
   }
 
+  const actorAsync = async (route: RouteContext): Promise<AuthenticatedAccount> => {
+    const token = bearer(route)
+    const found = token ? await account.store.accountByTokenAsync(token) : null
+    if (!found) throw new CollabError('需要登录', 401)
+    rememberLogin(route, token)
+    return found
+  }
+
   const requireCollaborativeWorkspace = (workspaceId: string) => {
     if (!workspaceId || account.workspaceLocation(workspaceId) !== 'cloud') {
       throw new CollabError('本机空间仅供当前本地账号使用，不提供成员、分享或权限功能', 404)
@@ -149,10 +182,11 @@ export function createAccountRouteKit(
     )
 
   const authedRoute: AccountRouteKit['authedRoute'] = (method, path, fn, options) =>
-    handledRoute(method, path, (route) => fn(route, actor(route)), options)
+    handledRoute(method, path, async (route) => fn(route, await actorAsync(route)), options)
 
   return {
     actor,
+    actorAsync,
     requireCollaborativeWorkspace,
     handledRoute,
     authedRoute,

@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
+import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
 import { currentAccountId } from '@biu/host-runtime/data-paths'
 import {
   collectionScanKey,
@@ -30,30 +32,49 @@ import {
 } from './authorization-types.ts'
 import {
   evaluateDelegatedActor,
+  evaluateDelegatedActorAsync,
   getActorScopeRow,
+  getActorScopeRowAsync,
   resolveCurrentActor,
+  resolveCurrentActorAsync,
   revokeActorScopeRow,
+  revokeActorScopeRowAsync,
   revokeActorScopesByIssuerRow,
+  revokeActorScopesByIssuerRowAsync,
   setActorScopeRow,
+  setActorScopeRowAsync,
 } from './authorization-scopes.ts'
 import {
   createLazyCollectionScan,
   detachPurgedParentRows,
+  detachPurgedParentRowsAsync,
   insertResourcePolicy,
+  insertResourcePolicyAsync,
   isGrantableChannelRow,
+  isGrantableChannelRowAsync,
+  loadCollectionScanAsync,
   matchesChannelRow,
+  matchesChannelRowAsync,
   readMemberRow,
+  readMemberRowAsync,
   resolveDirectRole,
+  resolveDirectRoleAsync,
   upsertRecordGrantRow,
+  upsertRecordGrantRowAsync,
 } from './authorization-grants.ts'
 import {
   collectRoleChain,
+  collectRoleChainAsync,
   computeEffectiveAccessMode,
+  computeEffectiveAccessModeAsync,
   computeInheritanceInfo,
+  computeInheritanceInfoAsync,
   evaluateAccountAuthorization,
+  evaluateAccountAuthorizationAsync,
   findCollectionScan,
   lookupScan,
   type PolicyEvalDeps,
+  type PolicyEvalDepsAsync,
 } from './authorization-policy-eval.ts'
 
 export {
@@ -100,6 +121,7 @@ export class AuthorizationService {
   private memberViewMatcher?: MemberViewMatcher
   private memberViewLockChecker?: MemberViewLockChecker
   private agentShareCap?: (workspaceId: string) => 'viewer' | 'editor'
+  private agentShareCapAsync?: (workspaceId: string) => Promise<'viewer' | 'editor'>
   private memberViewMatchCache = new Map<string, boolean>()
   private membershipCache = new Map<string, MembershipPair>()
   private membershipCacheHits = 0
@@ -111,11 +133,27 @@ export class AuthorizationService {
   private invalidators = new Set<(scope?: AuthorizationInvalidationScope) => void>()
   private batchInvalidateDepth = 0
   private pendingBatchInvalidations = new Map<string, AuthorizationInvalidationScope>()
+  private readonly sql: SqlDriverPort
+  private readonly activeWorkspaceForAsync: (accountId: string) => Promise<string | null>
 
   constructor(
     private db: DatabaseSync,
     private activeWorkspaceFor: (accountId: string) => string | null,
-  ) {}
+    sqlDriver?: SqlDriverPort,
+    activeWorkspaceForAsync?: (accountId: string) => Promise<string | null>,
+  ) {
+    this.sql = sqlDriver ?? new SqliteAsyncDriver({ db: this.db, ownsDb: false })
+    this.activeWorkspaceForAsync =
+      activeWorkspaceForAsync ?? (async (accountId) => this.activeWorkspaceFor(accountId))
+  }
+
+  /** Warm the in-memory membership cache (e.g. from async HTTP/WS auth check) to avoid redundant sync DB lookups. */
+  primeMembershipCache(workspaceId: string, accountId: string, pair: MembershipPair): void {
+    const ws = String(workspaceId ?? '').trim()
+    const acc = String(accountId ?? '').trim()
+    if (!ws || !acc) return
+    setBoundedAuthz(this.membershipCache, `${ws}\0${acc}`, pair, AUTHZ_MEMBERSHIP_CACHE_MAX_ENTRIES)
+  }
 
   getMembershipCacheStats() {
     return {
@@ -209,6 +247,10 @@ export class AuthorizationService {
     this.agentShareCap = fn
     this.scans.clear()
     this.notifyInvalidators()
+  }
+
+  setWorkspaceAgentShareCapAsync(fn: (workspaceId: string) => Promise<'viewer' | 'editor'>) {
+    this.agentShareCapAsync = fn
   }
 
   /** 授权表变了之后通知列表清掉可见行缓存。grant / revoke 都走这里。 */
@@ -661,9 +703,14 @@ export class AuthorizationService {
   }
 
   private workspaceDbResolver?: (workspaceId: string) => DatabaseSync
+  private workspaceSqlResolver?: (workspaceId: string) => SqlDriverPort
 
   setWorkspaceDbResolver(resolver: (workspaceId: string) => DatabaseSync) {
     this.workspaceDbResolver = resolver
+  }
+
+  setWorkspaceSqlResolver(resolver: (workspaceId: string) => SqlDriverPort) {
+    this.workspaceSqlResolver = resolver
   }
 
   /** 动态校验账号当前是否仍在指定群聊中（退群/被移出/群解散或移出空间后立即返回 false）。 */
@@ -768,5 +815,459 @@ export class AuthorizationService {
 
   private membership(accountId: string, workspaceId: string): WorkspaceRole | null {
     return this.membershipPair(accountId, workspaceId).role
+  }
+
+  // ---------------------------------------------------------------------------
+  // Native Async SqlDriverPort RBAC Evaluation & Mutations (ZERO Atomics.wait)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * 异步批量写入授权策略（如批量创建记录）：折叠同 `(workspaceId, collection)` 的失效通知为结束时的一次范围失效，
+   * 不触发同步 `DatabaseSync` 的 `BEGIN IMMEDIATE` / `COMMIT`（PG 零 `Atomics.wait`）。
+   */
+  async runBatchAsync<T>(fn: () => Promise<T>): Promise<T> {
+    this.batchInvalidateDepth += 1
+    try {
+      return await fn()
+    } catch (error) {
+      if (this.batchInvalidateDepth === 1) {
+        this.pendingBatchInvalidations.clear()
+        this.clearLocalCaches()
+        this.notifyInvalidators()
+      }
+      throw error
+    } finally {
+      this.batchInvalidateDepth -= 1
+      if (this.batchInvalidateDepth === 0 && this.pendingBatchInvalidations.size > 0) {
+        const pending = [...this.pendingBatchInvalidations.values()]
+        this.pendingBatchInvalidations.clear()
+        for (const scope of pending) {
+          this.notifyInvalidators(scope)
+        }
+      }
+    }
+  }
+
+  currentActorAsync(): Promise<AuthenticatedActor | null> {
+    return resolveCurrentActorAsync(this.activeWorkspaceForAsync)
+  }
+
+  async setActorScopeAsync(
+    workspaceId: string,
+    actorType: 'agent' | 'mcp' | 'public-link',
+    actorId: string,
+    issuerId: string,
+    scope: ActorScopeRule,
+    now = Date.now(),
+    tx?: SqlTx,
+  ): Promise<void> {
+    await setActorScopeRowAsync(tx ?? this.sql, workspaceId, actorType, actorId, issuerId, scope, now)
+    this.invalidateWorkspace(workspaceId)
+  }
+
+  getActorScopeAsync(
+    workspaceId: string,
+    actorType: 'agent' | 'mcp' | 'public-link',
+    actorId: string,
+  ): Promise<(ActorScopeRule & { issuerId: string }) | null> {
+    return getActorScopeRowAsync(this.sql, workspaceId, actorType, actorId)
+  }
+
+  async revokeActorScopeAsync(
+    workspaceId: string,
+    actorType: 'agent' | 'mcp' | 'public-link',
+    actorId: string,
+    now = Date.now(),
+    tx?: SqlTx,
+  ): Promise<void> {
+    await revokeActorScopeRowAsync(tx ?? this.sql, workspaceId, actorType, actorId, now)
+    this.invalidateWorkspace(workspaceId)
+  }
+
+  async revokeActorScopesByIssuerAsync(
+    workspaceId: string,
+    issuerId: string,
+    now = Date.now(),
+    tx?: SqlTx,
+  ): Promise<void> {
+    await revokeActorScopesByIssuerRowAsync(tx ?? this.sql, workspaceId, issuerId, now)
+    this.invalidateWorkspace(workspaceId)
+  }
+
+  async preloadCollectionAsync(
+    workspaceId: string,
+    collection: string,
+    accountId = currentAccountId(),
+  ): Promise<void> {
+    if (!workspaceId || !collection || !accountId) return
+    const key = collectionScanKey(workspaceId, collection, accountId)
+    const hit = this.scans.get(key)
+    if (hit && hit.hydrated !== false) {
+      hit.refs += 1
+      return
+    }
+    const loaded = await loadCollectionScanAsync(this.sql, workspaceId, collection, accountId, {
+      matchesMemberView: (ws, viewId, acc) => this.matchesMemberView(ws, viewId, acc),
+      matchesChannelAsync: (ws, chId, acc) => this.matchesChannelAsync(ws, chId, acc),
+      getMembershipPairAsync: (acc, ws) => this.membershipPairAsync(acc, ws),
+    })
+    if (hit) {
+      loaded.refs = hit.refs + 1
+    }
+    this.scans.set(key, loaded)
+  }
+
+  async authorizeAsync(actor: Actor | null, action: Action, resource: ResourceRef): Promise<Decision> {
+    if (!actor || actor.type === 'public-link') return { allowed: false, reason: 'UNAUTHENTICATED' }
+    if (actor.workspaceId !== resource.workspaceId) return { allowed: false, reason: 'WRONG_WORKSPACE' }
+
+    if (actor.type === 'agent' || actor.type === 'mcp') {
+      return evaluateDelegatedActorAsync(actor, action, resource, {
+        authorizeAsync: (a, act, res) => this.authorizeAsync(a, act, res),
+        getActorScopeAsync: (ws, t, id) => this.getActorScopeAsync(ws, t, id),
+        effectiveAccessModeAsync: (res) => this.effectiveAccessModeAsync(res),
+      })
+    }
+
+    return evaluateAccountAuthorizationAsync(actor, action, resource, this.policyEvalDepsAsync())
+  }
+
+  async authorizeCurrentAsync(action: Action, resource: ResourceRef): Promise<Decision> {
+    return this.authorizeAsync(await this.currentActorAsync(), action, resource)
+  }
+
+  async requireCurrentAsync(action: Action, resource: ResourceRef): Promise<Decision> {
+    const decision = await this.authorizeCurrentAsync(action, resource)
+    if (!decision.allowed) throw new Error(`permission denied: ${decision.reason}`)
+    return decision
+  }
+
+  effectiveAccessModeAsync(
+    resource: RecordResourceRef,
+    visited = new Set<string>(),
+    depth = 0,
+  ): Promise<'members' | 'private'> {
+    return computeEffectiveAccessModeAsync(resource, (res) => this.policyAsync(res), visited, depth)
+  }
+
+  async attachAsync(
+    actor: Actor,
+    resource: RecordResourceRef,
+    input: ResourcePolicyInput = {},
+    now = Date.now(),
+    options: { skipInvalidate?: boolean; tx?: SqlTx } = {},
+  ): Promise<void> {
+    const accountId = actor.accountId
+    if (!accountId) throw new Error('permission denied: UNAUTHENTICATED')
+    const conn = options.tx ?? this.sql
+    if (await insertResourcePolicyAsync(conn, accountId, resource, input, now)) {
+      await upsertRecordGrantRowAsync(conn, accountId, resource, 'account', accountId, 'owner', now)
+      this.evictPolicyCache(resource.workspaceId, resource.collection, resource.recordId)
+      if (!options.skipInvalidate) {
+        this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
+      } else {
+        this.dropScansOnly(resource.workspaceId, resource.collection)
+      }
+    }
+  }
+
+  async grantAsync(
+    actorId: string,
+    resource: RecordResourceRef,
+    subjectType: GrantSubjectType,
+    subjectId: string,
+    role: ResourceRole,
+    now = Date.now(),
+    options: { skipInvalidate?: boolean; tx?: SqlTx } = {},
+  ): Promise<void> {
+    const active = await this.currentActorAsync()
+    const actor: Actor =
+      active && (active.type === 'agent' || active.type === 'mcp') && active.accountId === actorId
+        ? active
+        : { type: 'account', accountId: actorId, workspaceId: resource.workspaceId }
+    const [decision, policy] = await Promise.all([
+      this.authorizeAsync(actor, 'resource:manage-permissions', resource),
+      this.policyAsync(resource),
+    ])
+    const isOwner = Boolean(policy && policy.owner_account_id === actorId)
+    if (policy && !decision.allowed) {
+      throw new Error('permission denied: INSUFFICIENT_PERMISSION')
+    }
+    if (policy && !isOwner && subjectType === 'account' && subjectId === actorId) {
+      throw new Error('permission denied: CANNOT_MODIFY_OWN_GRANT')
+    }
+    if (subjectType === 'member_view' && !this.isLockedMemberView(resource.workspaceId, subjectId)) {
+      throw new Error('permission denied: LOCKED_MEMBER_VIEW_REQUIRED')
+    }
+    if (subjectType === 'channel' && !(await this.isGrantableChannelAsync(resource.workspaceId, subjectId, actorId))) {
+      throw new Error('permission denied: INVALID_CHANNEL_SUBJECT')
+    }
+    if (policy) {
+      const actorRole: ResourceRole = decision.allowed ? decision.effectiveRole : 'viewer'
+      if (ROLE_RANK[role] > ROLE_RANK[actorRole]) {
+        throw new Error('permission denied: CANNOT_EXCEED_OWN_ROLE')
+      }
+    }
+    const changed = await upsertRecordGrantRowAsync(
+      options.tx ?? this.sql,
+      actorId,
+      resource,
+      subjectType,
+      subjectId,
+      role,
+      now,
+    )
+    if (changed) {
+      if (!options.skipInvalidate) {
+        this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
+      } else {
+        this.dropScansOnly(resource.workspaceId, resource.collection)
+      }
+    }
+  }
+
+  async setAccessModeAsync(
+    actor: Actor,
+    resource: RecordResourceRef,
+    accessMode: 'private' | 'members',
+    memberDefaultRole?: 'viewer' | 'editor',
+    options: { skipInvalidate?: boolean; tx?: SqlTx } = {},
+  ): Promise<{ accessMode: 'private' | 'members'; memberDefaultRole: 'viewer' | 'editor' }> {
+    if (actor.type === 'public-link' || !actor.accountId) {
+      throw new Error('permission denied: UNAUTHENTICATED')
+    }
+    if (actor.workspaceId !== resource.workspaceId) {
+      throw new Error('permission denied: WRONG_WORKSPACE')
+    }
+    const decision = await this.authorizeAsync(actor, 'resource:manage-permissions', resource)
+    if (!decision.allowed) {
+      throw new Error('permission denied: INSUFFICIENT_PERMISSION')
+    }
+    if (accessMode === 'members' && (await this.membershipKindAsync(actor.accountId, resource.workspaceId)) !== 'member') {
+      throw new Error('permission denied: INSUFFICIENT_PERMISSION')
+    }
+    const policy = await this.policyAsync(resource)
+    if (!policy) throw new Error('unknown resource')
+    const nextDefaultRole: 'viewer' | 'editor' =
+      memberDefaultRole ??
+      (accessMode === 'members'
+        ? (policy.access_mode === 'members' ? policy.member_default_role : 'editor')
+        : policy.member_default_role)
+    await (options.tx ?? this.sql).execute(
+      `UPDATE resource_policies
+       SET access_mode = ?, member_default_role = ?
+       WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
+      [accessMode, nextDefaultRole, resource.workspaceId, resource.collection, resource.recordId],
+    )
+    this.evictPolicyCache(resource.workspaceId, resource.collection, resource.recordId)
+    if (!options.skipInvalidate) this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
+    else this.dropScansOnly(resource.workspaceId, resource.collection)
+    return { accessMode, memberDefaultRole: nextDefaultRole }
+  }
+
+  async validateMoveAsync(actor: Actor, resource: RecordResourceRef, parent: RecordResourceRef | null): Promise<void> {
+    const source = await this.authorizeAsync(actor, 'resource:move', resource)
+    if (!source.allowed) throw new Error(`permission denied: ${source.reason}`)
+    if (parent) {
+      const target = await this.authorizeAsync(actor, 'resource:create-child', parent)
+      if (!target.allowed) throw new Error(`permission denied: ${target.reason}`)
+      if (parent.workspaceId !== resource.workspaceId) throw new Error('permission denied: WRONG_WORKSPACE')
+      let cursor: RecordResourceRef | null = parent
+      const seen = new Set<string>()
+      while (cursor) {
+        const key = `${cursor.collection}\t${cursor.recordId}`
+        if (key === `${resource.collection}\t${resource.recordId}`) throw new Error('resource parent cycle')
+        if (seen.has(key)) throw new Error('resource parent cycle')
+        seen.add(key)
+        const policy = await this.policyAsync(cursor)
+        cursor = policy?.parent_record_id
+          ? {
+              type: 'record',
+              workspaceId: cursor.workspaceId,
+              collection: policy.parent_collection || cursor.collection,
+              recordId: policy.parent_record_id,
+            }
+          : null
+      }
+    }
+  }
+
+  async moveAsync(
+    actor: Actor,
+    resource: RecordResourceRef,
+    parent: RecordResourceRef | null,
+    options: { inheritOnExpand?: boolean } = {},
+  ) {
+    await this.validateMoveAsync(actor, resource, parent)
+    const currentPolicy = await this.policyAsync(resource)
+    const currentEffective = await this.effectiveAccessModeAsync(resource)
+    const parentEffective = parent ? await this.effectiveAccessModeAsync(parent) : null
+    const scopeExpanding = Boolean(parent) && currentEffective === 'private' && parentEffective === 'members'
+    const currentMode = normalizeStoredAccessMode(currentPolicy?.access_mode)
+    const nextAccessMode: AccessMode =
+      scopeExpanding && options.inheritOnExpand
+        ? 'inherit'
+        : scopeExpanding && !options.inheritOnExpand
+          ? 'private'
+          : parent
+            ? currentMode
+            : currentMode === 'inherit'
+              ? currentEffective
+              : currentMode
+    await this.sql.execute(
+      `UPDATE resource_policies
+       SET parent_collection = ?, parent_record_id = ?, access_mode = ?
+       WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
+      [
+        parent?.collection ?? '',
+        parent?.recordId ?? '',
+        nextAccessMode,
+        resource.workspaceId,
+        resource.collection,
+        resource.recordId,
+      ],
+    )
+    this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
+    if (parent && (parent.workspaceId !== resource.workspaceId || parent.collection !== resource.collection)) {
+      this.dropScans(parent.workspaceId, parent.collection, parent.recordId)
+    }
+    return {
+      scopeExpanded: scopeExpanding && Boolean(options.inheritOnExpand),
+      preservedPrivate: scopeExpanding && !options.inheritOnExpand,
+    }
+  }
+
+  async setInheritanceModeAsync(
+    actor: Actor,
+    resource: RecordResourceRef,
+    mode: 'inherit' | 'custom',
+  ): Promise<void> {
+    if (actor.type === 'public-link' || !actor.accountId) throw new Error('permission denied: UNAUTHENTICATED')
+    if (actor.workspaceId !== resource.workspaceId) throw new Error('permission denied: WRONG_WORKSPACE')
+    const decision = await this.authorizeAsync(actor, 'resource:manage-permissions', resource)
+    if (!decision.allowed) {
+      throw new Error('permission denied: INSUFFICIENT_PERMISSION')
+    }
+    const policy = await this.policyAsync(resource)
+    if (!policy) throw new Error('unknown resource')
+    if (mode === 'inherit') {
+      if (!policy.parent_record_id) throw new Error('这条内容没有上级记录')
+      await this.sql.execute(
+        `UPDATE resource_policies
+         SET access_mode = 'inherit'
+         WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
+        [resource.workspaceId, resource.collection, resource.recordId],
+      )
+    } else {
+      const effectiveMode = await this.effectiveAccessModeAsync(resource)
+      await this.sql.execute(
+        `UPDATE resource_policies
+         SET access_mode = CASE WHEN access_mode = 'inherit' THEN ? ELSE access_mode END
+         WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
+        [effectiveMode, resource.workspaceId, resource.collection, resource.recordId],
+      )
+    }
+    this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
+  }
+
+  detachPurgedParentsAsync(workspaceId: string, parentCollection: string, parentRecordIds: string[]): Promise<number> {
+    return detachPurgedParentRowsAsync(
+      this.sql,
+      workspaceId,
+      parentCollection,
+      parentRecordIds,
+      (res) => this.effectiveAccessModeAsync(res),
+      (ws, col) => this.dropScans(ws, col),
+    )
+  }
+
+  inheritanceInfoAsync(resource: RecordResourceRef) {
+    return computeInheritanceInfoAsync(resource, (res) => this.policyAsync(res))
+  }
+
+  roleChainAsync(accountId: string, resource: RecordResourceRef) {
+    return collectRoleChainAsync(accountId, resource, this.policyEvalDepsAsync(), new Set(), 0, true)
+  }
+
+  async matchesChannelAsync(workspaceId: string, channelId: string, accountId: string): Promise<boolean> {
+    if (!workspaceId || !channelId || !accountId) return false
+    if (!(await this.membershipAsync(accountId, workspaceId))) return false
+    const wsSql = this.workspaceSqlResolver?.(workspaceId) ?? this.sql.forWorkspace(workspaceId)
+    return matchesChannelRowAsync(this.sql, workspaceId, channelId, accountId, wsSql, true)
+  }
+
+  async isGrantableChannelAsync(workspaceId: string, channelId: string, actorId: string): Promise<boolean> {
+    const wsSql = this.workspaceSqlResolver?.(workspaceId) ?? this.sql.forWorkspace(workspaceId)
+    return isGrantableChannelRowAsync(
+      this.sql,
+      workspaceId,
+      channelId,
+      actorId,
+      (acc, ws) => this.membershipAsync(acc, ws),
+      wsSql,
+    )
+  }
+
+  async membershipKindAsync(accountId: string, workspaceId: string): Promise<'member' | 'external' | 'guest'> {
+    return (await this.membershipPairAsync(accountId, workspaceId)).kind
+  }
+
+  private policyEvalDepsAsync(): PolicyEvalDepsAsync {
+    return {
+      getPolicyAsync: (res) => this.policyAsync(res),
+      getDirectRoleAsync: (acc, res) =>
+        resolveDirectRoleAsync(this.sql, this.scans, acc, res, {
+          matchesMemberView: (ws, viewId, accountId) => this.matchesMemberView(ws, viewId, accountId),
+          matchesChannelAsync: (ws, chId, accountId) => this.matchesChannelAsync(ws, chId, accountId),
+        }),
+      getMembershipPairAsync: (acc, ws) => this.membershipPairAsync(acc, ws),
+      getScanIfHydrated: (ws, col, acc) => {
+        const scan = this.scans.get(collectionScanKey(ws, col, acc))
+        return scan && scan.hydrated !== false ? scan : undefined
+      },
+      agentShareCapAsync: this.agentShareCapAsync ?? (this.agentShareCap ? async (ws) => this.agentShareCap!(ws) : undefined),
+    }
+  }
+
+  private async policyAsync(resource: RecordResourceRef): Promise<PolicyRow | undefined> {
+    for (const scan of this.scans.values()) {
+      if (scan.hydrated !== false && scan.workspaceId === resource.workspaceId && scan.collection === resource.collection) {
+        return scan.policies.get(resource.recordId)
+      }
+    }
+    const cacheKey = `${resource.workspaceId}\0${resource.collection}\0${resource.recordId}`
+    if (this.policyCache.has(cacheKey)) {
+      this.policyCacheHits += 1
+      return this.policyCache.get(cacheKey) ?? undefined
+    }
+    this.policyCacheMisses += 1
+    const row = await this.sql.queryOne<PolicyRow>(
+      `SELECT ${POLICY_SELECT} FROM resource_policies
+       WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
+      [resource.workspaceId, resource.collection, resource.recordId],
+    )
+    setBoundedAuthz(this.policyCache, cacheKey, row ?? null, AUTHZ_POLICY_CACHE_MAX_ENTRIES)
+    return row ?? undefined
+  }
+
+  private async membershipPairAsync(accountId: string, workspaceId: string): Promise<MembershipPair> {
+    for (const scan of this.scans.values()) {
+      if (scan.hydrated !== false && scan.accountId === accountId && scan.workspaceId === workspaceId) {
+        return { role: scan.membership, kind: scan.membershipKind }
+      }
+    }
+    const cacheKey = `${workspaceId}\0${accountId}`
+    if (this.membershipCache.has(cacheKey)) {
+      this.membershipCacheHits += 1
+      return this.membershipCache.get(cacheKey)!
+    }
+    this.membershipCacheMisses += 1
+    const pair = await readMemberRowAsync(this.sql, accountId, workspaceId)
+    setBoundedAuthz(this.membershipCache, cacheKey, pair, AUTHZ_MEMBERSHIP_CACHE_MAX_ENTRIES)
+    return pair
+  }
+
+  private async membershipAsync(accountId: string, workspaceId: string): Promise<WorkspaceRole | null> {
+    return (await this.membershipPairAsync(accountId, workspaceId)).role
   }
 }

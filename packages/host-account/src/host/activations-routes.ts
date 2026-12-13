@@ -31,9 +31,9 @@ function collectionForKind(kind: ActivationResourceKind): '/plugins' | '/mcp' | 
 }
 
 export function registerActivationRoutes(ctx: Context, account: AccountService) {
-  const resolveActor = (route: RouteContext) => {
+  const resolveActorAsync = async (route: RouteContext) => {
     const token = bearer(route)
-    const found = token ? account.store.accountByToken(token) : null
+    const found = token ? await account.store.accountByTokenAsync(token) : null
     const accountId = found?.id || currentAccountId().trim()
     const rbac = getRuntimePolicy().authzMode === 'rbac'
     if (rbac && !accountId) throw new CollabError('需要登录', 401)
@@ -41,34 +41,47 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
     const requestedWs =
       String(route.query.get('workspaceId') ?? '').trim() ||
       currentRequestWorkspaceId().trim() ||
-      (effectiveAccount !== 'local' ? account.store.accountActiveWorkspace(effectiveAccount) ?? '' : '') ||
-      account.store.activeWorkspaceId() ||
+      (effectiveAccount !== 'local' ? ((await account.store.accountActiveWorkspaceAsync(effectiveAccount)) ?? '') : '') ||
+      (await account.store.activeWorkspaceIdAsync()) ||
       ''
     if (rbac && !requestedWs) throw new CollabError('需要空间', 400)
-    if (rbac && !account.store.isMember(effectiveAccount, requestedWs)) {
+    if (rbac && !(await account.store.isMemberAsync(effectiveAccount, requestedWs))) {
       throw new CollabError('不在这个空间', 403)
     }
     const workspaceId = requestedWs || 'default'
     const canManageWorkspace =
-      !rbac || account.store.canManageWorkspaceActivation(effectiveAccount, workspaceId)
+      !rbac || (await account.store.canManageWorkspaceActivationAsync(effectiveAccount, workspaceId))
     return { accountId: effectiveAccount, workspaceId, rbac, canManageWorkspace }
   }
 
-  const canRead = (accountId: string, workspaceId: string, rbac: boolean, kind: ActivationResourceKind, id: string) => {
+  const canReadAsync = async (
+    accountId: string,
+    workspaceId: string,
+    rbac: boolean,
+    kind: ActivationResourceKind,
+    id: string,
+  ) => {
     if (!rbac) return true
     if (kind === 'plugin') {
       const pluginStore = getPluginStorePort(ctx)
       if (pluginStore?.isBuiltin?.(id)) return true
     }
     if (kind === 'mcp' && id === 'echo') return true
-    return account.store.authorization.authorize(
-      { type: 'account', accountId, workspaceId },
-      'resource:read',
-      { type: 'record', workspaceId, collection: collectionForKind(kind), recordId: id },
+    return (
+      await account.store.authorization.authorizeAsync(
+        { type: 'account', accountId, workspaceId },
+        'resource:read',
+        { type: 'record', workspaceId, collection: collectionForKind(kind), recordId: id },
+      )
     ).allowed
   }
 
-  const isRecordPrivate = (workspaceId: string, rbac: boolean, kind: ActivationResourceKind, id: string): boolean => {
+  const isRecordPrivateAsync = async (
+    workspaceId: string,
+    rbac: boolean,
+    kind: ActivationResourceKind,
+    id: string,
+  ): Promise<boolean> => {
     if (!rbac) return false
     if (kind === 'plugin') {
       const pluginStore = getPluginStorePort(ctx)
@@ -76,12 +89,152 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
     }
     if (kind === 'mcp' && id === 'echo') return false
     return (
-      account.store.authorization.effectiveAccessMode({
+      (await account.store.authorization.effectiveAccessModeAsync({
         type: 'record',
         workspaceId,
         collection: collectionForKind(kind),
         recordId: id,
-      }) === 'private'
+      })) === 'private'
+    )
+  }
+
+  const bundleForAsync = async (input: {
+    workspaceId: string
+    resourceKind: ActivationResourceKind
+    resourceId: string
+    accountId?: string
+    agentOwnerAccountId?: string
+  }) => {
+    const rows = await account.store.sql.query<{
+      scope_kind: string
+      account_id: string
+      agent_id: string
+      enabled: number
+      target_mode: string
+      agent_ids_json: string
+      updated_by: string
+      updated_at: number
+    }>(
+      `SELECT scope_kind, account_id, agent_id, enabled, target_mode, agent_ids_json, updated_by, updated_at
+       FROM resource_activations
+       WHERE workspace_id = ? AND resource_kind = ? AND resource_id = ?`,
+      [input.workspaceId, input.resourceKind, input.resourceId],
+    )
+    const bundle = emptyActivationBundle()
+    const acc = String(input.accountId ?? '').trim()
+    const owner = String(input.agentOwnerAccountId ?? acc).trim()
+    for (const r of rows) {
+      if (r.scope_kind === 'account' && r.account_id === acc && !r.agent_id) {
+        let agentIds: string[] = []
+        try {
+          agentIds = normalizeAgentIds(JSON.parse(r.agent_ids_json || '[]'))
+        } catch {
+          agentIds = []
+        }
+        bundle.personalRule = {
+          enabled: Number(r.enabled) !== 0,
+          targetMode: normalizeTargetMode(r.target_mode, input.resourceKind),
+          agentIds,
+          updatedBy: r.updated_by,
+          updatedAt: Number(r.updated_at) || 0,
+        }
+      } else if (r.scope_kind === 'agent' && r.agent_id && (!owner || r.account_id === owner)) {
+        bundle.agentRules.set(r.agent_id, Number(r.enabled) !== 0)
+      }
+    }
+    return bundle
+  }
+
+  const bundlesForKindAsync = async (input: {
+    workspaceId: string
+    resourceKind: ActivationResourceKind
+    accountId?: string
+    agentOwnerAccountId?: string
+  }) => {
+    const rows = await account.store.sql.query<{
+      resource_id: string
+      scope_kind: string
+      account_id: string
+      agent_id: string
+      enabled: number
+      target_mode: string
+      agent_ids_json: string
+      updated_by: string
+      updated_at: number
+    }>(
+      `SELECT resource_id, scope_kind, account_id, agent_id, enabled, target_mode, agent_ids_json, updated_by, updated_at
+       FROM resource_activations
+       WHERE workspace_id = ? AND resource_kind = ?`,
+      [input.workspaceId, input.resourceKind],
+    )
+    const out = new Map<string, ReturnType<typeof emptyActivationBundle>>()
+    const acc = String(input.accountId ?? '').trim()
+    const owner = String(input.agentOwnerAccountId ?? acc).trim()
+    for (const r of rows) {
+      let bundle = out.get(r.resource_id)
+      if (!bundle) {
+        bundle = emptyActivationBundle()
+        out.set(r.resource_id, bundle)
+      }
+      if (r.scope_kind === 'account' && r.account_id === acc && !r.agent_id) {
+        let agentIds: string[] = []
+        try {
+          agentIds = normalizeAgentIds(JSON.parse(r.agent_ids_json || '[]'))
+        } catch {
+          agentIds = []
+        }
+        bundle.personalRule = {
+          enabled: Number(r.enabled) !== 0,
+          targetMode: normalizeTargetMode(r.target_mode, input.resourceKind),
+          agentIds,
+          updatedBy: r.updated_by,
+          updatedAt: Number(r.updated_at) || 0,
+        }
+      } else if (r.scope_kind === 'agent' && r.agent_id && (!owner || r.account_id === owner)) {
+        bundle.agentRules.set(r.agent_id, Number(r.enabled) !== 0)
+      }
+    }
+    return out
+  }
+
+  const setRuleAsync = async (input: {
+    workspaceId: string
+    resourceKind: ActivationResourceKind
+    resourceId: string
+    scopeKind: ActivationScopeKind
+    accountId?: string
+    agentId?: string
+    enabled: boolean
+    targetMode?: ActivationTargetMode
+    agentIds?: string[]
+    updatedBy?: string
+    now?: number
+  }) => {
+    const now = input.now ?? Date.now()
+    const accountId = String(input.accountId ?? '').trim()
+    const agentId = input.scopeKind === 'agent' ? String(input.agentId ?? '').trim() : ''
+    const targetMode = normalizeTargetMode(input.targetMode, input.resourceKind)
+    const agentIds = normalizeAgentIds(input.agentIds)
+    await account.store.sql.execute(
+      `INSERT INTO resource_activations
+        (workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id, enabled, target_mode, agent_ids_json, updated_by, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id)
+       DO UPDATE SET enabled = excluded.enabled, target_mode = excluded.target_mode,
+                     agent_ids_json = excluded.agent_ids_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+      [
+        input.workspaceId,
+        input.resourceKind,
+        input.resourceId,
+        input.scopeKind,
+        accountId,
+        agentId,
+        input.enabled ? 1 : 0,
+        targetMode,
+        JSON.stringify(agentIds),
+        String(input.updatedBy ?? ''),
+        now,
+      ],
     )
   }
 
@@ -107,18 +260,18 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
   // 1. 单个资源启用范围详情（供 /plugins、/mcp、/skills 表格的启用范围浮窗使用）
   ctx.http.route('GET', '/api/activations/resource', async (route) => {
     try {
-      const actor = resolveActor(route)
+      const actor = await resolveActorAsync(route)
       const kind = parseKind(route.query.get('kind'))
       const id = String(route.query.get('id') ?? '').trim()
       if (!kind || !id) {
         route.send(400, { error: '缺少 kind 或 id', code: ACCOUNT_ERROR_CODES.BAD_REQUEST })
         return
       }
-      if (!canRead(actor.accountId, actor.workspaceId, actor.rbac, kind, id)) {
+      if (!(await canReadAsync(actor.accountId, actor.workspaceId, actor.rbac, kind, id))) {
         route.send(404, { error: 'not found', code: ACCOUNT_ERROR_CODES.NOT_FOUND })
         return
       }
-      const bundle = account.store.activations.bundleFor({
+      const bundle = await bundleForAsync({
         workspaceId: actor.workspaceId,
         resourceKind: kind,
         resourceId: id,
@@ -126,7 +279,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       })
       let legacyEnabled = false
       if (kind === 'plugin') {
-        legacyEnabled = account.store.hasPluginLoad(actor.accountId, actor.workspaceId, id)
+        legacyEnabled = await account.store.hasPluginLoadAsync(actor.accountId, actor.workspaceId, id)
       } else if (kind === 'mcp') {
         const mcp = getMcpPort(ctx)
         legacyEnabled = Boolean(mcp?.listServers?.().find((s) => s.id === id)?.enabled)
@@ -135,7 +288,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
         legacyEnabled = Boolean(skills?.list?.().find((s) => s.id === id)?.enabled)
       }
       const effective = resolveViewerActivation(kind, bundle, legacyEnabled)
-      const isPrivate = isRecordPrivate(actor.workspaceId, actor.rbac, kind, id)
+      const isPrivate = await isRecordPrivateAsync(actor.workspaceId, actor.rbac, kind, id)
       const agents = kind === 'plugin' ? [] : await listAgents()
       route.send(200, {
         kind,
@@ -153,17 +306,19 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
   // 2. 单个 Agent 聊天右上角的「能力总览浮窗」接口（展示 MCP + Skills 的有效状态、来源与覆盖开关）
   ctx.http.route('GET', '/api/activations/agent/:agentId', async (route) => {
     try {
-      const actor = resolveActor(route)
+      const actor = await resolveActorAsync(route)
       const agentId = String(route.params.agentId ?? '').trim()
       if (!agentId) {
         route.send(400, { error: '缺少 agentId', code: ACCOUNT_ERROR_CODES.BAD_REQUEST })
         return
       }
       if (actor.rbac) {
-        const readable = account.store.authorization.authorize(
-          { type: 'account', accountId: actor.accountId, workspaceId: actor.workspaceId },
-          'resource:read',
-          { type: 'record', workspaceId: actor.workspaceId, collection: '/agents', recordId: agentId },
+        const readable = (
+          await account.store.authorization.authorizeAsync(
+            { type: 'account', accountId: actor.accountId, workspaceId: actor.workspaceId },
+            'resource:read',
+            { type: 'record', workspaceId: actor.workspaceId, collection: '/agents', recordId: agentId },
+          )
         ).allowed
         if (!readable) {
           route.send(404, { error: 'not found', code: ACCOUNT_ERROR_CODES.NOT_FOUND })
@@ -171,90 +326,99 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
         }
       }
       const agentOwner =
-        account.store.tenantForRecord('/agents', agentId)?.accountId?.trim() || actor.accountId
+        (await account.store.tenantForRecordAsync('/agents', agentId))?.accountId?.trim() || actor.accountId
       const isOwner = !actor.rbac || actor.accountId === 'local' || actor.accountId === agentOwner
       const canEditAgentOverride =
         !actor.rbac ||
         isOwner ||
-        account.store.authorization.authorize(
-          { type: 'account', accountId: actor.accountId, workspaceId: actor.workspaceId },
-          'resource:update',
-          { type: 'record', workspaceId: actor.workspaceId, collection: '/agents', recordId: agentId },
+        (
+          await account.store.authorization.authorizeAsync(
+            { type: 'account', accountId: actor.accountId, workspaceId: actor.workspaceId },
+            'resource:update',
+            { type: 'record', workspaceId: actor.workspaceId, collection: '/agents', recordId: agentId },
+          )
         ).allowed
 
       const mcpSvc = getMcpPort(ctx)
-      const mcpBundles = account.store.activations.bundlesForKind({
-        workspaceId: actor.workspaceId,
-        resourceKind: 'mcp',
-        accountId: actor.accountId,
-        agentOwnerAccountId: agentOwner,
-      })
-      const mcps = (mcpSvc?.listServers?.() ?? [])
-        .filter((row) => row.builtin || canRead(actor.accountId, actor.workspaceId, actor.rbac, 'mcp', row.id))
-        .map((row) => {
-          if (row.builtin) {
-            return {
-              id: row.id,
-              name: row.id,
-              status: row.status,
-              builtin: true,
-              toolCount: row.toolCount,
-              totalToolCount: row.totalToolCount,
-              error: row.error ?? '',
-              active: true,
-              autoInject: true,
-              reason: 'all',
-              sourceLabel: '内置',
-            }
-          }
-          const bundle = mcpBundles.get(row.id) ?? emptyActivationBundle()
-          const resolved = resolveAgentActivation('mcp', bundle, {
-            agentId,
-            usePersonalOverride: isOwner,
-            legacyEnabled: row.enabled,
-          })
-          return {
+      const [mcpBundles, skillBundles] = await Promise.all([
+        bundlesForKindAsync({
+          workspaceId: actor.workspaceId,
+          resourceKind: 'mcp',
+          accountId: actor.accountId,
+          agentOwnerAccountId: agentOwner,
+        }),
+        bundlesForKindAsync({
+          workspaceId: actor.workspaceId,
+          resourceKind: 'skill',
+          accountId: actor.accountId,
+          agentOwnerAccountId: agentOwner,
+        }),
+      ])
+      const mcpCandidates = mcpSvc?.listServers?.() ?? []
+      const mcps = []
+      for (const row of mcpCandidates) {
+        if (!row.builtin && !(await canReadAsync(actor.accountId, actor.workspaceId, actor.rbac, 'mcp', row.id))) {
+          continue
+        }
+        if (row.builtin) {
+          mcps.push({
             id: row.id,
             name: row.id,
             status: row.status,
-            builtin: false,
+            builtin: true,
             toolCount: row.toolCount,
             totalToolCount: row.totalToolCount,
             error: row.error ?? '',
-            active: resolved.active,
-            autoInject: resolved.autoInject,
-            reason: resolved.reason,
-            sourceLabel: resolved.sourceLabel,
-          }
+            active: true,
+            autoInject: true,
+            reason: 'all',
+            sourceLabel: '内置',
+          })
+          continue
+        }
+        const bundle = mcpBundles.get(row.id) ?? emptyActivationBundle()
+        const resolved = resolveAgentActivation('mcp', bundle, {
+          agentId,
+          usePersonalOverride: isOwner,
+          legacyEnabled: row.enabled,
         })
+        mcps.push({
+          id: row.id,
+          name: row.id,
+          status: row.status,
+          builtin: false,
+          toolCount: row.toolCount,
+          totalToolCount: row.totalToolCount,
+          error: row.error ?? '',
+          active: resolved.active,
+          autoInject: resolved.autoInject,
+          reason: resolved.reason,
+          sourceLabel: resolved.sourceLabel,
+        })
+      }
 
       const skillSvc = getSkillsPort(ctx)
-      const skillBundles = account.store.activations.bundlesForKind({
-        workspaceId: actor.workspaceId,
-        resourceKind: 'skill',
-        accountId: actor.accountId,
-        agentOwnerAccountId: agentOwner,
-      })
-      const skills = (skillSvc?.list?.() ?? [])
-        .filter((row) => canRead(actor.accountId, actor.workspaceId, actor.rbac, 'skill', row.id))
-        .map((row) => {
-          const bundle = skillBundles.get(row.id) ?? emptyActivationBundle()
-          const resolved = resolveAgentActivation('skill', bundle, {
-            agentId,
-            usePersonalOverride: isOwner,
-            legacyEnabled: row.enabled,
-          })
-          return {
-            id: row.id,
-            name: row.name,
-            description: row.description,
-            source: row.source,
-            active: resolved.active,
-            autoInject: resolved.autoInject,
-            reason: resolved.reason,
-            sourceLabel: resolved.sourceLabel,
-          }
+      const skillCandidates = skillSvc?.list?.() ?? []
+      const skills = []
+      for (const row of skillCandidates) {
+        if (!(await canReadAsync(actor.accountId, actor.workspaceId, actor.rbac, 'skill', row.id))) continue
+        const bundle = skillBundles.get(row.id) ?? emptyActivationBundle()
+        const resolved = resolveAgentActivation('skill', bundle, {
+          agentId,
+          usePersonalOverride: isOwner,
+          legacyEnabled: row.enabled,
         })
+        skills.push({
+          id: row.id,
+          name: row.name,
+          description: row.description,
+          source: row.source,
+          active: resolved.active,
+          autoInject: resolved.autoInject,
+          reason: resolved.reason,
+          sourceLabel: resolved.sourceLabel,
+        })
+      }
 
       route.send(200, {
         agentId,
@@ -272,7 +436,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
   // 3. 统一修改启用范围 / 个人覆盖 / 单个 Agent 覆盖
   ctx.http.route('POST', '/api/activations/set', async (route) => {
     try {
-      const actor = resolveActor(route)
+      const actor = await resolveActorAsync(route)
       const body = (await route.json().catch(() => ({}))) as {
         resourceKind?: unknown
         resourceId?: unknown
@@ -294,7 +458,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
         })
         return
       }
-      if (!canRead(actor.accountId, actor.workspaceId, actor.rbac, kind, resourceId)) {
+      if (!(await canReadAsync(actor.accountId, actor.workspaceId, actor.rbac, kind, resourceId))) {
         route.send(404, { error: 'not found', code: ACCOUNT_ERROR_CODES.NOT_FOUND })
         return
       }
@@ -302,9 +466,9 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       if (scopeKind === 'account') {
         const wantsEnabled = body.enabled !== false
         if (kind === 'plugin') {
-          account.store.setPluginLoad(actor.accountId, actor.workspaceId, resourceId, wantsEnabled)
+          await account.store.setPluginLoadAsync(actor.accountId, actor.workspaceId, resourceId, wantsEnabled)
         } else {
-          account.store.activations.setRule({
+          await setRuleAsync({
             workspaceId: actor.workspaceId,
             resourceKind: kind,
             resourceId,
@@ -331,14 +495,16 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
           return
         }
         const agentOwner =
-          account.store.tenantForRecord('/agents', agentId)?.accountId?.trim() || actor.accountId
+          (await account.store.tenantForRecordAsync('/agents', agentId))?.accountId?.trim() || actor.accountId
         if (actor.rbac) {
           const editable =
             actor.accountId === agentOwner ||
-            account.store.authorization.authorize(
-              { type: 'account', accountId: actor.accountId, workspaceId: actor.workspaceId },
-              'resource:update',
-              { type: 'record', workspaceId: actor.workspaceId, collection: '/agents', recordId: agentId },
+            (
+              await account.store.authorization.authorizeAsync(
+                { type: 'account', accountId: actor.accountId, workspaceId: actor.workspaceId },
+                'resource:update',
+                { type: 'record', workspaceId: actor.workspaceId, collection: '/agents', recordId: agentId },
+              )
             ).allowed
           if (!editable) {
             route.send(403, { error: '无权修改该代理的能力配置', code: ACCOUNT_ERROR_CODES.PERMISSION_DENIED })
@@ -352,7 +518,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
             : body.override === 'off'
               ? false
               : body.enabled !== false
-        account.store.activations.setRule({
+        await setRuleAsync({
           workspaceId: actor.workspaceId,
           resourceKind: kind,
           resourceId,
@@ -375,7 +541,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       }
       broadcastCollection(collectionForKind(kind))
 
-      const bundle = account.store.activations.bundleFor({
+      const bundle = await bundleForAsync({
         workspaceId: actor.workspaceId,
         resourceKind: kind,
         resourceId,
@@ -384,7 +550,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       const effective = resolveViewerActivation(
         kind,
         bundle,
-        kind === 'plugin' ? account.store.hasPluginLoad(actor.accountId, actor.workspaceId, resourceId) : false,
+        kind === 'plugin' ? await account.store.hasPluginLoadAsync(actor.accountId, actor.workspaceId, resourceId) : false,
       )
       route.send(200, { ok: true, effective })
     } catch (error) {
@@ -395,7 +561,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
   // 4. 非动态一次性批量启停：按群聊、成员视图或 Agent 视图直接批量写入每个成员 / Agent 的独立开关
   ctx.http.route('POST', '/api/activations/batch', async (route) => {
     try {
-      const actor = resolveActor(route)
+      const actor = await resolveActorAsync(route)
       const body = (await route.json().catch(() => ({}))) as {
         resourceKind?: unknown
         resourceId?: unknown
@@ -410,7 +576,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
         route.send(400, { error: '参数无效：需要 resourceKind 与 resourceId', code: ACCOUNT_ERROR_CODES.BAD_REQUEST })
         return
       }
-      if (!canRead(actor.accountId, actor.workspaceId, actor.rbac, kind, resourceId)) {
+      if (!(await canReadAsync(actor.accountId, actor.workspaceId, actor.rbac, kind, resourceId))) {
         route.send(404, { error: 'not found', code: ACCOUNT_ERROR_CODES.NOT_FOUND })
         return
       }
@@ -424,7 +590,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       const targetAgents = new Set<string>(kind === 'plugin' ? [] : toIdList(body.agentIds))
 
       for (const channelId of channelIds) {
-        const participants = account.store.channelBatchParticipants(actor.workspaceId, channelId)
+        const participants = await account.store.channelBatchParticipantsAsync(actor.workspaceId, channelId)
         for (const accId of participants.accountIds) {
           if (actor.canManageWorkspace || accId === actor.accountId) {
             targetAccounts.add(accId)
@@ -448,13 +614,13 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
 
       for (const targetAccountId of targetAccounts) {
         const canTouchAccount = actor.canManageWorkspace || targetAccountId === actor.accountId
-        if (!canTouchAccount || !canRead(targetAccountId, actor.workspaceId, actor.rbac, kind, resourceId)) {
+        if (!canTouchAccount || !(await canReadAsync(targetAccountId, actor.workspaceId, actor.rbac, kind, resourceId))) {
           skipped += 1
           continue
         }
         if (kind === 'plugin') {
-          account.store.setPluginLoad(targetAccountId, actor.workspaceId, resourceId, enabled)
-          account.store.activations.setRule({
+          await account.store.setPluginLoadAsync(targetAccountId, actor.workspaceId, resourceId, enabled)
+          await setRuleAsync({
             workspaceId: actor.workspaceId,
             resourceKind: 'plugin',
             resourceId,
@@ -465,7 +631,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
             updatedBy: actor.accountId,
           })
         } else {
-          account.store.activations.setRule({
+          await setRuleAsync({
             workspaceId: actor.workspaceId,
             resourceKind: kind,
             resourceId,
@@ -482,22 +648,24 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       if (kind !== 'plugin') {
         for (const targetAgentId of targetAgents) {
           const agentOwner =
-            account.store.tenantForRecord('/agents', targetAgentId)?.accountId?.trim() || actor.accountId
+            (await account.store.tenantForRecordAsync('/agents', targetAgentId))?.accountId?.trim() || actor.accountId
           if (actor.rbac) {
             const editable =
               actor.canManageWorkspace ||
               actor.accountId === agentOwner ||
-              account.store.authorization.authorize(
-                { type: 'account', accountId: actor.accountId, workspaceId: actor.workspaceId },
-                'resource:update',
-                { type: 'record', workspaceId: actor.workspaceId, collection: '/agents', recordId: targetAgentId },
+              (
+                await account.store.authorization.authorizeAsync(
+                  { type: 'account', accountId: actor.accountId, workspaceId: actor.workspaceId },
+                  'resource:update',
+                  { type: 'record', workspaceId: actor.workspaceId, collection: '/agents', recordId: targetAgentId },
+                )
               ).allowed
             if (!editable) {
               skipped += 1
               continue
             }
           }
-          account.store.activations.setRule({
+          await setRuleAsync({
             workspaceId: actor.workspaceId,
             resourceKind: kind,
             resourceId,
