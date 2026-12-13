@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   WorkspaceShardLruCache,
@@ -76,11 +77,32 @@ type PolicyWorkspacesState =
   | { kind: 'single'; workspaceId: string }
   | { kind: 'multi' }
 
+/** `resource_policies` 中集合级策略图所需的精简行。 */
+export type CollectionPolicySummary = {
+  record_id: string
+  access_mode: string
+  owner_account_id: string
+  parent_collection: string
+  parent_record_id: string
+}
+
+/** 批量后台任务（如 boot:plugins）期间的集合策略读缓存：同一 (workspace, collection) 只扫一次。 */
+type PolicyReadScope = {
+  policies: Map<string, CollectionPolicySummary[]>
+  /** 作用域结束后置 true：在作用域内创建的长生命周期异步资源（定时器/监听器）仍会继承该 store，必须视为无作用域。 */
+  closed: boolean
+}
+
 export const HOT_CACHE_MAX_ENTRIES = 4096
 export const COLLECTION_POLICY_CACHE_MAX_ENTRIES = 512
 export const RECORD_POLICY_CACHE_MAX_ENTRIES = HOT_CACHE_MAX_ENTRIES * 2 + COLLECTION_POLICY_CACHE_MAX_ENTRIES
 export const TOKEN_AUTH_CACHE_MAX_ENTRIES = 2048
-export const TOKEN_AUTH_CACHE_TTL_MS = 5_000
+/**
+ * 令牌鉴权热缓存 TTL。显式登出 / 吊销 / 改密 / 资料修改 / 远端 biu:authz:invalidate 都会立即驱逐条目，
+ * 且每次命中都会校验 `expiresAt > now`，因此 TTL 仅用于兜底跨节点直写 SQLite 的极端情况。
+ * 5s 时单用户桌面端约 25% 请求落到 auth_sessions JOIN accounts；60s 与 last_seen_at 合并窗口一致。
+ */
+export const TOKEN_AUTH_CACHE_TTL_MS = 60_000
 export const MAX_PRESENCE_WORKSPACES = 1024
 export const MAX_PRESENCE_PER_WORKSPACE = 1024
 const ACTIVITY_FLUSH_MS = 50
@@ -159,6 +181,87 @@ export class StoreCore {
   private pendingActivityUpdateIndex = new Map<string, PendingActivityItem>()
   private activityFlushTimer: ReturnType<typeof setTimeout> | null = null
   private backgroundContextRunner: (<T>(label: string, fn: () => T) => T) | null = null
+  private readonly policyReadScopeStorage = new AsyncLocalStorage<PolicyReadScope>()
+  private readonly activePolicyReadScopes = new Set<PolicyReadScope>()
+
+  /**
+   * 在异步上下文内开启集合策略读缓存：期间 `collectionOwnership` 等对同一 (workspace, collection)
+   * 的 `resource_policies` 全集合扫描只执行一次，`attachAs` 对已存在记录也不再发起写语句。
+   * 任何本进程内的策略 / 授权变更都会同步失效所有活动作用域中受影响的缓存条目。
+   */
+  runWithPolicyReadScope<T>(fn: () => T): T {
+    if (this.activePolicyReadScope()) return fn()
+    const scope: PolicyReadScope = { policies: new Map(), closed: false }
+    const release = () => {
+      scope.closed = true
+      this.activePolicyReadScopes.delete(scope)
+      scope.policies.clear()
+    }
+    this.activePolicyReadScopes.add(scope)
+    let result: T
+    try {
+      result = this.policyReadScopeStorage.run(scope, fn)
+    } catch (error) {
+      release()
+      throw error
+    }
+    if (result && typeof (result as unknown as PromiseLike<unknown>).then === 'function') {
+      ;(result as unknown as PromiseLike<unknown>).then(release, release)
+    } else {
+      release()
+    }
+    return result
+  }
+
+  /** 当前异步上下文中仍在生效的策略读作用域（已关闭的作用域视为不存在，绝不读写其缓存）。 */
+  private activePolicyReadScope(): PolicyReadScope | undefined {
+    const scope = this.policyReadScopeStorage.getStore()
+    return scope && !scope.closed ? scope : undefined
+  }
+
+  hasPolicyReadScope(): boolean {
+    return Boolean(this.activePolicyReadScope())
+  }
+
+  /** 读取集合策略行；处于 `runWithPolicyReadScope` 内时同一 (workspace, collection) 只查询一次。 */
+  collectionPolicySummaries(workspaceId: string, collection: string): CollectionPolicySummary[] {
+    const scope = this.activePolicyReadScope()
+    const key = `${workspaceId}\0${collection}`
+    const hit = scope?.policies.get(key)
+    if (hit) return hit
+    const rows = this.db
+      .prepare(
+        `SELECT record_id, access_mode, owner_account_id, parent_collection, parent_record_id
+         FROM resource_policies
+         WHERE workspace_id = ? AND collection = ?`,
+      )
+      .all(workspaceId, collection) as CollectionPolicySummary[]
+    if (scope && !scope.closed) scope.policies.set(key, rows)
+    return rows
+  }
+
+  /** 仅在已存在作用域缓存时返回该集合的策略行（否则 undefined，不触发查询）。 */
+  peekScopedCollectionPolicies(workspaceId: string, collection: string): CollectionPolicySummary[] | undefined {
+    return this.activePolicyReadScope()?.policies.get(`${workspaceId}\0${collection}`)
+  }
+
+  invalidatePolicyReadScopes(workspaceId?: string, collection?: string) {
+    if (this.activePolicyReadScopes.size === 0) return
+    const ws = String(workspaceId ?? '').trim()
+    const col = String(collection ?? '').trim()
+    for (const scope of this.activePolicyReadScopes) {
+      if (!ws) {
+        scope.policies.clear()
+      } else if (col) {
+        scope.policies.delete(`${ws}\0${col}`)
+      } else {
+        const prefix = `${ws}\0`
+        for (const key of [...scope.policies.keys()]) {
+          if (key.startsWith(prefix)) scope.policies.delete(key)
+        }
+      }
+    }
+  }
 
   setBackgroundContextRunner(runner: (<T>(label: string, fn: () => T) => T) | null): void {
     this.backgroundContextRunner = runner
@@ -203,7 +306,11 @@ export class StoreCore {
       return this.accountActiveWorkspace(accountId)
     })
     this.authorization.setWorkspaceDbResolver((wsId) => this.workspaceDataDb(wsId))
+    this.authorization.onLocalWrite((workspaceId, collection) => {
+      this.invalidatePolicyReadScopes(workspaceId, collection)
+    })
     this.authorization.onInvalidate((scope) => {
+      this.invalidatePolicyReadScopes(scope?.workspaceId, scope?.collection)
       if (!scope?.workspaceId) {
         this.permissionPolicyCache.clear()
         this.workspaceOwnerCache.clear()
@@ -220,7 +327,6 @@ export class StoreCore {
       }
     })
     this.ensureBuiltInRoot()
-    this.scrubLegacyPasswordRecall()
     this.ensureActivityTable()
     this.ensureWorkspaceAvatarColumn()
     this.ensureWorkspacePermissionPolicyTable()
@@ -250,14 +356,6 @@ export class StoreCore {
   closeWorkspaceShards(): void {
     this.flushActivityLog()
     this.workspaceShardDbs.clear()
-  }
-
-  private scrubLegacyPasswordRecall() {
-    const accCols = (this.db.prepare('PRAGMA table_info(accounts)').all() as Array<{ name: string }>).map((c) => c.name)
-    if (!accCols.includes('password_recall')) return
-    this.db
-      .prepare(`UPDATE accounts SET password_recall = '' WHERE password_recall IS NOT NULL AND password_recall != ''`)
-      .run()
   }
 
   private ensureWorkspacePermissionPolicyTable() {
@@ -617,6 +715,12 @@ export class StoreCore {
     this.invalidateRecordPolicyCachesForCollection(workspaceId, collection, recordId)
   }
 
+  /** 记录策略行已存在（未发生写入）：只记入已知缓存，不失效任何跨空间归属缓存。 */
+  noteRecordPolicyKnown(workspaceId: string, collection: string, recordId: string) {
+    if (!workspaceId || !collection || !recordId) return
+    setBounded(this.knownRecordPolicyCache, `${workspaceId}\0${collection}\0${recordId}`, true, HOT_CACHE_MAX_ENTRIES)
+  }
+
   noteRecordPolicyDetached(workspaceId: string, collection: string, recordId: string) {
     if (!workspaceId || !collection || !recordId) return
     this.knownRecordPolicyCache.delete(`${workspaceId}\0${collection}\0${recordId}`)
@@ -703,6 +807,7 @@ export class StoreCore {
   }
 
   clearAllCaches() {
+    this.invalidatePolicyReadScopes()
     this.authorization.clearLocalCaches()
     this.permissionPolicyCache.clear()
     this.memberRoleCache.clear()
@@ -769,6 +874,7 @@ export class StoreCore {
   }
 
   invalidateWorkspaceAuthCaches(workspaceId: string) {
+    this.invalidatePolicyReadScopes(workspaceId)
     this.authorization.evictWorkspaceCaches(workspaceId)
     this.permissionPolicyCache.delete(workspaceId)
     this.workspaceOwnerCache.delete(workspaceId)

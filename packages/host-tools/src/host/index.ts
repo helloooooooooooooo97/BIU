@@ -3,6 +3,7 @@ import { Service, type Context } from 'cordis'
 import { toolNameForApi, stripToolApiName } from './tool-name.ts'
 import { currentAccountId, currentPluginId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getAccountPort } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { TenantStateMap } from '@biu/host-runtime/tenant-state'
 
 export { toolNameForApi, stripToolApiName, TOOL_API_NAME } from './tool-name.ts'
@@ -117,14 +118,23 @@ export function runWithToolPolicy<T>(
   )
 }
 
+type ToolNoteEntry = {
+  text: string
+  pluginId?: string
+}
+
+type PostExecutePayload = { name: string; ok: boolean; detail: string }
+type PostExecuteListener = (payload: PostExecutePayload) => void
+
 export class ToolsService extends Service {
   private tools = new Map<string, ToolSpec>()
   private origins = new Map<string, ToolOrigin>()
   private pluginIds = new Map<string, string>()
   /** 仅用于非 ASCII 工具名到 OpenAI API 安全名的内部映射，不对外提供工具别名。 */
   private sanitizedNames = new Map<string, string>()
-  private notes = new Map<string, string[]>()
+  private notes = new Map<string, ToolNoteEntry[]>()
   private guards: ToolGuard[] = []
+  private postExecuteListeners: PostExecuteListener[] = []
   private modes: TenantStateMap<AgentToolMode>
   /** 极简模式下常驻额外工具（按账号隔离，随租户吊销自动回收）。 */
   private pinnedExtrasMap: TenantStateMap<string[]>
@@ -133,6 +143,20 @@ export class ToolsService extends Service {
     super(ctx, 'tools')
     this.modes = new TenantStateMap(ctx, { granularity: 'account' })
     this.pinnedExtrasMap = new TenantStateMap(ctx, { granularity: 'account' })
+    const postExecuteListeners = this.postExecuteListeners
+    ctx.on('internal/listener', function (this: Context, eventName, listener, options) {
+      if (eventName !== 'tools/post-execute') return
+      const fn = listener as PostExecuteListener
+      const prepend = typeof options === 'boolean' ? options : Boolean((options as { prepend?: boolean } | undefined)?.prepend)
+      return this.effect(() => {
+        if (prepend) postExecuteListeners.unshift(fn)
+        else postExecuteListeners.push(fn)
+        return () => {
+          const idx = postExecuteListeners.indexOf(fn)
+          if (idx >= 0) postExecuteListeners.splice(idx, 1)
+        }
+      }, 'tools.post-execute-listener')
+    })
   }
 
   getMode(): AgentToolMode {
@@ -172,12 +196,19 @@ export class ToolsService extends Service {
     this.ctx.emit('hub/change')
   }
 
+  private canCurrentTenantAccessPlugin(pluginId: string | undefined): boolean {
+    if (!pluginId) return true
+    const accountId = currentAccountId()
+    if (!accountId) {
+      return getRuntimePolicy().authzMode !== 'rbac'
+    }
+    const store = getAccountPort(this.ctx)?.store
+    return Boolean(store?.canAccessPlugin?.(accountId, currentRequestWorkspaceId(), pluginId))
+  }
+
   private visible(name: string) {
     const pluginId = this.pluginIds.get(this.resolveName(name))
-    if (pluginId && currentAccountId()) {
-      const store = getAccountPort(this.ctx)?.store
-      if (!store?.canAccessPlugin?.(currentAccountId(), currentRequestWorkspaceId(), pluginId)) return false
-    }
+    if (!this.canCurrentTenantAccessPlugin(pluginId)) return false
     const policy = toolPolicyStorage.getStore()
     const mode = policy?.mode ?? this.getMode()
     const pinnedExtras = this.pinnedExtrasMap.get() ?? []
@@ -208,13 +239,15 @@ export class ToolsService extends Service {
     const key = String(name ?? '').trim()
     const note = String(text ?? '').trim()
     if (!key || !note) throw new Error('tools.annotate needs name and text')
+    const pluginId = currentPluginId() || undefined
     return this.ctx.effect(() => {
+      const entry: ToolNoteEntry = { text: note, ...(pluginId ? { pluginId } : {}) }
       const list = this.notes.get(key) ?? []
-      list.push(note)
+      list.push(entry)
       this.notes.set(key, list)
       this.ctx.emit('hub/change')
       return () => {
-        const next = (this.notes.get(key) ?? []).filter((item) => item !== note)
+        const next = (this.notes.get(key) ?? []).filter((item) => item !== entry)
         if (next.length) this.notes.set(key, next)
         else this.notes.delete(key)
         this.ctx.emit('hub/change')
@@ -225,7 +258,11 @@ export class ToolsService extends Service {
   private noteTexts(name: string) {
     const canonical = this.resolveName(name)
     const keys = new Set<string>([canonical, name])
-    return [...keys].flatMap((key) => this.notes.get(key) ?? [])
+    return [...keys].flatMap((key) =>
+      (this.notes.get(key) ?? [])
+        .filter((entry) => this.canCurrentTenantAccessPlugin(entry.pluginId))
+        .map((entry) => entry.text),
+    )
   }
 
   private describe(tool: ToolSpec) {
@@ -265,9 +302,10 @@ export class ToolsService extends Service {
     }, 'tools.guard')
   }
 
-  /** 全量目录（不受 mode 过滤），供 slash 菜单。 */
+  /** 全量目录（不受 mode 过滤，但仍强制租户插件隔离），供 slash 菜单。 */
   catalog(): ToolCatalogItem[] {
     return [...this.tools.values()]
+      .filter((tool) => this.canCurrentTenantAccessPlugin(this.pluginIds.get(tool.name)))
       .map((tool) => ({
         name: tool.name,
         description: this.describe(tool),
@@ -331,10 +369,13 @@ export class ToolsService extends Service {
   }
 
   private hasPostExecuteListeners(): boolean {
-    const hooks = (this.ctx.events as unknown as { _hooks?: Record<string, unknown[]> })?._hooks
-    if (!hooks) return true
-    const list = hooks['tools/post-execute']
-    return Array.isArray(list) && list.length > 0
+    return this.postExecuteListeners.length > 0
+  }
+
+  private emitPostExecute(payload: PostExecutePayload): void {
+    for (const listener of [...this.postExecuteListeners]) {
+      listener(payload)
+    }
   }
 
   async invoke(name: string, args: Record<string, unknown> = {}, signal: AbortSignal = new AbortController().signal) {
@@ -352,7 +393,7 @@ export class ToolsService extends Service {
     req = this.ctx.waterfall('tools/pre-execute', req, () => req)
     if (req.deny) {
       if (this.hasPostExecuteListeners()) {
-        this.ctx.emit('tools/post-execute', { name: resolved, ok: false, detail: req.deny })
+        this.emitPostExecute({ name: resolved, ok: false, detail: req.deny })
       }
       throw new Error(req.deny)
     }
@@ -362,12 +403,12 @@ export class ToolsService extends Service {
       validateToolArgs(resolved, tool.parameters, req.args)
       const result = await raceAbort(signal, Promise.resolve(tool.execute(req.args, signal)))
       if (this.hasPostExecuteListeners()) {
-        this.ctx.emit('tools/post-execute', { name: resolved, ok: true, detail: stringifyBounded(result) })
+        this.emitPostExecute({ name: resolved, ok: true, detail: stringifyBounded(result) })
       }
       return result
     } catch (error) {
       if (this.hasPostExecuteListeners()) {
-        this.ctx.emit('tools/post-execute', { name: resolved, ok: false, detail: clipMiddle(String(error), MAX_TOOL_DETAIL_CHARS) })
+        this.emitPostExecute({ name: resolved, ok: false, detail: clipMiddle(String(error), MAX_TOOL_DETAIL_CHARS) })
       }
       throw error
     }

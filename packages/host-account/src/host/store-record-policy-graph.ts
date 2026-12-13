@@ -39,13 +39,7 @@ export class RecordPolicyGraphStore {
       parent_collection: string
       parent_record_id: string
     }
-    const policies = this.db
-      .prepare(
-        `SELECT record_id, access_mode, owner_account_id, parent_collection, parent_record_id
-         FROM resource_policies
-         WHERE workspace_id = ? AND collection = ?`,
-      )
-      .all(workspaceId, collection) as PolicySummary[]
+    const policies = this.core.collectionPolicySummaries(workspaceId, collection) as PolicySummary[]
     const policyById = new Map(policies.map((row) => [row.record_id, row]))
     const crossPolicyCache = new Map<string, PolicySummary | null>()
 
@@ -53,6 +47,12 @@ export class RecordPolicyGraphStore {
       if (col === collection) return policyById.get(recId) ?? null
       const key = `${col}\t${recId}`
       if (crossPolicyCache.has(key)) return crossPolicyCache.get(key) ?? null
+      const scoped = this.core.peekScopedCollectionPolicies(workspaceId, col)
+      if (scoped) {
+        const found = scoped.find((row) => row.record_id === recId) ?? null
+        crossPolicyCache.set(key, found)
+        return found
+      }
       const row = this.db
         .prepare(
           `SELECT record_id, access_mode, owner_account_id, parent_collection, parent_record_id

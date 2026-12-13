@@ -24,7 +24,6 @@ export interface BiuEventMap {
   'biu:open-channel': { channelId: string; keepUrl?: boolean }
   'biu:session-missing': { sessionId: string }
   'biu:expand-chat': undefined
-  'biu:overlay-focus': undefined
   'biu:overlay-closed': undefined
   'biu:composer-focus': Record<string, unknown> | undefined
   'biu:composer-draft': Record<string, unknown> | undefined
@@ -45,10 +44,7 @@ export interface BiuEventMap {
   'biu:inspector-caption': Record<string, unknown> | undefined
   'biu:inspector-opened': string[] | Record<string, unknown> | undefined
   'biu:inspector-pane-closed': string | Record<string, unknown> | undefined
-  'biu:inspector-pin-toggle': { workbenchId?: string; paneId?: string } | Record<string, unknown> | undefined
-  'biu:inspector-split-tab': { workbenchId?: string; paneId?: string; direction?: 'row' | 'column' } | Record<string, unknown> | undefined
   'biu:inspector-width': number | Record<string, unknown> | undefined
-  'biu:inspector-workbench-sync': { workbenchId?: string; focusTab?: string } | Record<string, unknown> | undefined
   'biu:workbench-open': Record<string, unknown> | undefined
   'biu:workbench-close': Record<string, unknown> | undefined
   'biu:workbench-toggle': Record<string, unknown> | undefined

@@ -64,44 +64,6 @@ export function translateSqlForPostgres(sql: string, opts?: TranslateSqlOptions)
   })
 }
 
-export interface UpsertSqlOptions {
-  table: string
-  columns: readonly string[]
-  conflictColumns: readonly string[]
-  updateColumns?: readonly string[]
-  dialect?: SqlDialect
-}
-
-/**
- * Generates a portable `INSERT ... ON CONFLICT ...` statement for either SQLite or PostgreSQL.
- */
-export function upsertSql(opts: UpsertSqlOptions): string {
-  const dialect = opts.dialect ?? 'sqlite'
-  if (opts.columns.length === 0) throw new Error('upsertSql requires at least one column')
-  if (opts.conflictColumns.length === 0) throw new Error('upsertSql requires at least one conflict column')
-
-  const placeholders = opts.columns.map((_, idx) => (dialect === 'postgres' ? `$${idx + 1}` : '?'))
-  const cols = opts.columns.join(', ')
-  const conflict = opts.conflictColumns.join(', ')
-  const updateCols = opts.updateColumns ?? opts.columns.filter((c) => !opts.conflictColumns.includes(c))
-
-  if (updateCols.length === 0) {
-    return `INSERT INTO ${opts.table} (${cols}) VALUES (${placeholders.join(', ')}) ON CONFLICT (${conflict}) DO NOTHING`
-  }
-  const updates = updateCols.map((col) => `${col} = EXCLUDED.${col}`).join(', ')
-  return `INSERT INTO ${opts.table} (${cols}) VALUES (${placeholders.join(', ')}) ON CONFLICT (${conflict}) DO UPDATE SET ${updates}`
-}
-
-/**
- * Returns a SQL expression yielding the current Unix epoch timestamp in milliseconds.
- */
-export function currentTimestampSql(dialect: SqlDialect): string {
-  if (dialect === 'postgres') {
-    return '(EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT'
-  }
-  return "CAST(unixepoch('subsec') * 1000 AS INTEGER)"
-}
-
 export function createPgTypeOverrides(): TypeOverrides {
   const types = new TypeOverrides()
   // OID 20 = int8 (BIGINT): return JS safe integer number
@@ -119,6 +81,11 @@ export const PG_TYPES = createPgTypeOverrides()
 
 export function normalizePgParamValue(val: unknown): unknown {
   if (val === undefined) return null
+  if (typeof val === 'boolean') return val ? 1 : 0
+  if (typeof val === 'bigint') {
+    const num = Number(val)
+    return Number.isSafeInteger(num) ? num : val.toString()
+  }
   if (val instanceof Uint8Array && !Buffer.isBuffer(val)) {
     return Buffer.from(val.buffer, val.byteOffset, val.byteLength)
   }
@@ -294,7 +261,7 @@ function extractPgErrorCode(err: unknown): string | number {
 
 function formatSearchPath(schema: string): string {
   if (schema === 'public') return 'public'
-  return `${quotePgIdentifier(schema)}, public`
+  return quotePgIdentifier(schema)
 }
 
 async function ensureClientSearchPath(client: TaggedPoolClient, desiredSearchPath: string): Promise<void> {
@@ -349,7 +316,7 @@ export class PostgresSqlDriver implements SqlDriverPort {
       new Pool({
         connectionString,
         application_name: 'biu',
-        max: 16,
+        max: 4,
         idleTimeoutMillis: 30_000,
         connectionTimeoutMillis: 10_000,
         allowExitOnIdle: true,
@@ -400,16 +367,22 @@ export class PostgresSqlDriver implements SqlDriverPort {
     let pending = this.state.ensuredCoreSchemas.get(this.mainSchema)
     if (!pending) {
       const schema = this.mainSchema
-      if (schema === 'public') {
+      if (schema === 'public' && this.eventsSchema === 'events') {
         pending = (
           this.state.hasScopedSearchPath
             ? (async () => {
                 const client = (await this.state.pool.connect()) as TaggedPoolClient
+                let destroy = false
                 try {
-                  await ensureClientSearchPath(client, 'public')
+                  try {
+                    await ensureClientSearchPath(client, 'public')
+                  } catch (err) {
+                    destroy = true
+                    throw err
+                  }
                   await client.query(PG_SCHEMA_DDL)
                 } finally {
-                  client.release()
+                  client.release(destroy)
                 }
               })()
             : this.state.pool.query(PG_SCHEMA_DDL).then(() => undefined)
@@ -419,14 +392,30 @@ export class PostgresSqlDriver implements SqlDriverPort {
         })
       } else {
         const desiredPath = this.desiredSearchPath
+        const ensureEventsToo = !this.isScopedView && this.eventsSchema !== 'events'
+        const eventsSchema = this.eventsSchema
         pending = (async () => {
+          if (ensureEventsToo) {
+            await this.state.pool.query(buildPgEventsSchemaDdl(eventsSchema))
+          }
           const client = (await this.state.pool.connect()) as TaggedPoolClient
+          let destroy = false
           try {
-            await client.query(`CREATE SCHEMA IF NOT EXISTS ${quotePgIdentifier(schema)}`)
-            await ensureClientSearchPath(client, desiredPath)
+            if (schema !== 'public') {
+              await client.query(`CREATE SCHEMA IF NOT EXISTS ${quotePgIdentifier(schema)}`)
+            }
+            try {
+              await ensureClientSearchPath(client, desiredPath)
+            } catch (err) {
+              destroy = true
+              throw err
+            }
             await client.query(PG_CORE_TABLES_DDL)
+          } catch (err) {
+            destroy = true
+            throw err
           } finally {
-            client.release()
+            client.release(destroy)
           }
         })().catch((err) => {
           this.state.ensuredCoreSchemas.delete(schema)
@@ -475,11 +464,17 @@ export class PostgresSqlDriver implements SqlDriverPort {
       return fn(this.state.pool)
     }
     const client = (await this.state.pool.connect()) as TaggedPoolClient
+    let destroy = false
     try {
-      await ensureClientSearchPath(client, this.desiredSearchPath)
+      try {
+        await ensureClientSearchPath(client, this.desiredSearchPath)
+      } catch (err) {
+        destroy = true
+        throw err
+      }
       return await fn(client)
     } finally {
-      client.release()
+      client.release(destroy)
     }
   }
 
@@ -641,9 +636,15 @@ export class PostgresSqlDriver implements SqlDriverPort {
     if (queries.length === 0) return []
     await this.ensureSchemaReady()
     const client = (await this.state.pool.connect()) as TaggedPoolClient
+    let destroy = false
     try {
       if (this.state.hasScopedSearchPath || this.mainSchema !== 'public') {
-        await ensureClientSearchPath(client, this.desiredSearchPath)
+        try {
+          await ensureClientSearchPath(client, this.desiredSearchPath)
+        } catch (err) {
+          destroy = true
+          throw err
+        }
       }
       const out = new Array<unknown>(queries.length)
       for (let i = 0; i < queries.length; i++) {
@@ -667,7 +668,7 @@ export class PostgresSqlDriver implements SqlDriverPort {
       }
       return out
     } finally {
-      client.release()
+      client.release(destroy)
     }
   }
 
@@ -686,6 +687,17 @@ export class PostgresSqlDriver implements SqlDriverPort {
   async transaction<T>(fn: (tx: SqlTx) => Promise<T>): Promise<T> {
     await this.ensureSchemaReady()
     const client = (await this.state.pool.connect()) as TaggedPoolClient
+    // Run session-level search_path switch BEFORE BEGIN when switching schemas on a client so:
+    // 1) A rolled-back tx never invalidates `client.__biuSearchPath`, and
+    // 2) Subsequent transactions on the same workspace pay 0 extra roundtrips.
+    if (this.state.hasScopedSearchPath || this.mainSchema !== 'public') {
+      try {
+        await ensureClientSearchPath(client, this.desiredSearchPath)
+      } catch (err) {
+        client.release(true)
+        throw err
+      }
+    }
     let destroy = false
     let active = true
 
@@ -766,12 +778,6 @@ export class PostgresSqlDriver implements SqlDriverPort {
     const obsAtStart = getSqliteObserver()
     const txStart = obsAtStart ? performance.now() : 0
     try {
-      // Run session-level search_path switch BEFORE BEGIN when switching schemas on a client so:
-      // 1) A rolled-back tx never invalidates `client.__biuSearchPath`, and
-      // 2) Subsequent transactions on the same workspace pay 0 extra roundtrips.
-      if (this.state.hasScopedSearchPath || this.mainSchema !== 'public') {
-        await ensureClientSearchPath(client, this.desiredSearchPath)
-      }
       await client.query('BEGIN')
       const result = await fn(tx)
       await client.query('COMMIT')

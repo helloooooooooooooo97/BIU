@@ -3,9 +3,6 @@ import {
   Gauge,
   Histogram,
   Registry,
-  collectDefaultMetrics,
-  type DefaultMetricsCollectorConfiguration,
-  type PrometheusContentType,
 } from 'prom-client'
 import { BoundedMap } from '@biu/web-client/cache'
 
@@ -108,11 +105,6 @@ export function sanitizePrometheusName(raw: string): string {
 
 export type ScrapeCollector = () => Array<{ name: string; help?: string; value: number; labels?: MetricLabels }>
 
-export interface MetricsRegistryOptions {
-  collectDefaultMetrics?: boolean
-  defaultMetricsConfig?: Omit<DefaultMetricsCollectorConfiguration<PrometheusContentType>, 'register'>
-}
-
 interface DynamicGaugeSlot {
   help: string
   labelKey: string
@@ -137,18 +129,7 @@ export class MetricsRegistry {
   readonly promRegistry = new Registry()
   private readonly collectors = new Map<string, ScrapeCollector>()
   private readonly dynamicGauges = new Map<string, DynamicGaugeSlot>()
-  private defaultMetricsEnabled = false
   private inFlightRender: Promise<string> | null = null
-
-  constructor(opts?: MetricsRegistryOptions) {
-    if (opts?.collectDefaultMetrics) this.enableDefaultMetrics(opts.defaultMetricsConfig)
-  }
-
-  enableDefaultMetrics(config?: Omit<DefaultMetricsCollectorConfiguration<PrometheusContentType>, 'register'>): void {
-    if (this.defaultMetricsEnabled) return
-    this.defaultMetricsEnabled = true
-    collectDefaultMetrics({ ...config, register: this.promRegistry })
-  }
 
   getPromRegistry(): Registry {
     return this.promRegistry

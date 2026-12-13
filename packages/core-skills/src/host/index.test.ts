@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Context, Service } from 'cordis'
 import * as tools from '@biu/host-tools'
 import * as systemPrompt from '@biu/host-sessions/system-prompt'
+import { openWorkspaceBiu } from '@biu/host-storage/data-dir'
+import { readEditorDocRecord, writeEditorContent } from '@biu/host-storage/editor-content'
 import type { CollectionSpec, Database } from '@biu/type-file-system'
 import * as skills from './index.ts'
 import { packSkillImport, parseFrontmatter, SkillsStore } from './store.ts'
@@ -469,4 +471,119 @@ test('skills prompt section localizes cleanly for en-US vs zh-CN', async () => {
   const withSkillZh = ctx.systemPrompt.assemble(undefined, { locale: 'zh-CN' })
   assert.match(withSkillZh, /从 GitHub 安装技能/)
   assert.match(withSkillZh, /来源 https:\/\/example\.com\/skills\/release\.md/)
+})
+
+test('readFileBytesAsync and GET /api/skills/file preserve binary bytes and block symlink escapes', async () => {
+  const { ctx, http } = await boot()
+  const store = new SkillsStore()
+  store.create({ id: 'bin-skill', name: 'Binary', description: 'binary assets' })
+  const filesDir = store.filesDir('bin-skill')
+  mkdirSync(filesDir, { recursive: true })
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x80])
+  writeFileSync(join(filesDir, 'icon.png'), pngBytes)
+
+  const outsideSecret = join(dir, 'outside-secret.txt')
+  writeFileSync(outsideSecret, 'SECRET_DATA')
+  symlinkSync(outsideSecret, join(filesDir, 'leak.txt'))
+
+  // Binary bytes preserved exactly without UTF-8 corruption
+  const readRes = await store.readFileBytesAsync('bin-skill', 'icon.png')
+  assert.equal(readRes.bytes.equals(pngBytes), true)
+
+  // Symlink escaping filesDir rejected in both async and sync reads
+  await assert.rejects(() => store.readFileBytesAsync('bin-skill', 'leak.txt'), /unknown skill file/)
+  await assert.rejects(() => store.readFileAsync('bin-skill', 'leak.txt'), /unknown skill file/)
+  assert.throws(() => store.readFile('bin-skill', 'leak.txt'), /unknown skill file/)
+
+  // HTTP route serves raw Buffer bytes
+  const handler = http.routes.get('GET /api/skills/file')!
+  let status = 0
+  let ended: unknown = null
+  const headers: Record<string, string> = {}
+  await handler({
+    query: new URLSearchParams({ id: 'bin-skill', path: 'icon.png' }),
+    res: {
+      writeHead(code: number, h: Record<string, string>) {
+        status = code
+        Object.assign(headers, h)
+      },
+      end(body: unknown) {
+        ended = body
+      },
+    },
+    send(code: number, body: unknown) {
+      status = code
+      ended = body
+    },
+  } as never)
+  assert.equal(status, 200)
+  assert.equal(headers['content-type'], 'image/png')
+  assert.ok(Buffer.isBuffer(ended))
+  assert.equal((ended as Buffer).equals(pngBytes), true)
+  assert.ok(ctx.skills)
+})
+
+test('SkillsStore uses /skills editor_content key, honors empty notes, falls back to legacy /skills/<ws>, and cleans up on remove', async () => {
+  const prevHome = process.env.BIU_HOME
+  process.env.BIU_HOME = dir
+  try {
+    const store = new SkillsStore(join(dir, 'ws-skills'), 'ws-alpha')
+    await store.createAsync({ id: 'doc-skill', name: 'Doc', description: 'desc', notes: 'initial body' })
+    // Verify canonical /skills collection key is used (not /skills/ws-alpha)
+    {
+      const db = openWorkspaceBiu()
+      try {
+        const rec = readEditorDocRecord(db, '/skills', 'doc-skill')
+        assert.equal(rec.body, 'initial body')
+        assert.ok(rec.version >= 1)
+      } finally {
+        db.close()
+      }
+    }
+
+    // Intentionally emptying notes must NOT fall back to stale markdown file content
+    writeFileSync(
+      join(dir, 'ws-skills', 'doc-skill.md'),
+      '---\nname: "Doc"\ndescription: "desc"\nsource: ""\ntags: []\nemoji: ""\nenabled: true\ncreatedAt: 1\nupdatedAt: 1\n---\n\nstale disk text\n',
+    )
+    await store.patchAsync('doc-skill', { notes: '' })
+    // Re-write disk file with stale text to prove editor_content empty row wins
+    writeFileSync(
+      join(dir, 'ws-skills', 'doc-skill.md'),
+      '---\nname: "Doc"\ndescription: "desc"\nsource: ""\ntags: []\nemoji: ""\nenabled: true\ncreatedAt: 1\nupdatedAt: 1\n---\n\nstale disk text\n',
+    )
+    const afterEmpty = await store.getAsync('doc-skill')
+    assert.equal(afterEmpty?.notes, '')
+
+    // Removing skill deletes its editor_content row
+    await store.removeAsync('doc-skill')
+    {
+      const db = openWorkspaceBiu()
+      try {
+        const rec = readEditorDocRecord(db, '/skills', 'doc-skill')
+        assert.equal(rec.version, 0)
+        assert.equal(rec.body, '')
+      } finally {
+        db.close()
+      }
+    }
+
+    // Legacy /skills/<wsId> fallback works when /skills row is absent
+    await store.createAsync({ id: 'legacy-ws', name: 'Legacy', description: 'desc', notes: 'disk' })
+    {
+      const db = openWorkspaceBiu()
+      try {
+        const { deleteEditorContent } = await import('@biu/host-storage/editor-content')
+        deleteEditorContent(db, '/skills', 'legacy-ws')
+        writeEditorContent(db, '/skills/ws-alpha', 'legacy-ws', 'from legacy ws key')
+      } finally {
+        db.close()
+      }
+    }
+    const hydrated = await store.getAsync('legacy-ws')
+    assert.equal(hydrated?.notes, 'from legacy ws key')
+  } finally {
+    if (prevHome === undefined) delete process.env.BIU_HOME
+    else process.env.BIU_HOME = prevHome
+  }
 })

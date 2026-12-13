@@ -173,7 +173,9 @@ export interface UseBrowserViewLifecycleOptions {
   loadedPagesRef: RefObject<Record<string, number>>
   skipColumnReload: RefObject<boolean>
   reloadGen: RefObject<number>
-  reloadRef: RefObject<(opts?: { force?: boolean; reuseGroups?: boolean }) => Promise<boolean>>
+  reloadRef: RefObject<
+    (opts?: { force?: boolean; reuseGroups?: boolean; coalesce?: boolean }) => Promise<boolean>
+  >
   listReadySent: RefObject<boolean>
   confirmedCreates: RefObject<Set<string>>
   hydratePath: RefObject<string>
@@ -715,8 +717,11 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
     void reloadRef.current({ force: true })
   }, [reloadRef, staticSource])
 
+  const listColumnsRef = useRef(listColumns)
+  listColumnsRef.current = listColumns
+
   useEffect(() => {
-    const missingColumns = hasMissingProjectedColumns(loadedColumnsRef.current, listColumns)
+    const missingColumns = hasMissingProjectedColumns(loadedColumnsRef.current, listColumnsRef.current)
     const needsLoad =
       loadedIdentityRef.current !== listIdentityKey ||
       missingColumns ||
@@ -729,9 +734,9 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
     }
     if (!needsLoad && prevNonColumnReloadKeyRef.current === nonColumnReloadKey) return
     if (routeRecordId) return
-    if (!routeViewReadyRef.current && !pendingPathQueryRef.current && !tableHoldRef.current) return
+    if (!routeViewReadyRef.current) return
     assignRef(prevNonColumnReloadKeyRef, nonColumnReloadKey)
-    void reloadRef.current({ force: needsLoad, reuseGroups: !needsLoad })
+    void reloadRef.current({ force: needsLoad, reuseGroups: !needsLoad, coalesce: true })
     if (missingColumns && showTree && treeParentKey && dataPath !== DATA_COLLECTION_PATH) {
       for (const parentId of Object.keys(treeKidsByParentRef.current)) {
         void loadTreeKidsRef.current(parentId, true)
@@ -739,7 +744,6 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
     }
   }, [
     dataPath,
-    listColumns,
     listColumnsKey,
     listIdentityKey,
     listReadySent,
@@ -947,6 +951,10 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
         assignRef(viewsRef, listed)
         setViews((prev) => (sameSavedViews(prev, listed) ? prev : listed))
         const next = view ?? pickViewForRoute(listed, collectionPath, id)
+        // 路由视图已拉到：丢弃按旧兜底视图生成的挂起查询，统一走 applyView，避免先按兜底视图拉一次 list 再按真实视图重拉。
+        if (next && pendingPathQueryRef.current) {
+          assignRef(pendingPathQueryRef, null)
+        }
         if (next) {
           applyViewRef.current(next)
         }
@@ -965,8 +973,10 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
 
   useEffect(() => {
     if (sheet || routeRecordId) return
+    const pendingRouteId = String(routeViewId ?? '').trim()
+    if (pendingRouteId && routeViewNeedsFetch(collectionPath, pendingRouteId)) return
     void syncViewsRef.current()
-  }, [collectionPath, routeRecordId, sheet, syncViewsRef])
+  }, [collectionPath, routeRecordId, routeViewId, sheet, syncViewsRef])
 
   useEffect(() => {
     if (!viewMenuOpen || hasExternalViews) return

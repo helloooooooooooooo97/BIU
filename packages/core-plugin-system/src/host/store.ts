@@ -9,10 +9,10 @@ import { BoundedMap } from '@biu/web-client/cache'
 import { readPluginLocales, type CatalogEntry } from '@biu/host-hub'
 import { getAccountService } from '@biu/host-account'
 import { registerBuiltinPluginLookup } from '@biu/host-account/store'
-import { biuSqlitePath } from '@biu/host-storage/data-dir'
+import { scopedBiuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentAccountId, currentRequestWorkspaceId, DATA_DIR_NAME } from '@biu/host-runtime/data-paths'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { getHttpPort, getObservabilityPort, getRealtimePort, type ObservabilityPort } from '@biu/host-runtime/ports'
+import { bindObservability, getHttpPort, getObservabilityPort, getRealtimePort } from '@biu/host-runtime/ports'
 import {
   findEntryAsync,
   HOST_ENTRIES,
@@ -63,6 +63,8 @@ import {
   writeSandboxFileOp,
 } from './plugin-sandbox-ops.ts'
 import {
+  getInstalledPluginOp,
+  getSandboxSummaryOp,
   liftTakedownOp,
   listInstalledPluginsOp,
   listPublicMarketplaceOp,
@@ -197,6 +199,7 @@ export class PluginStoreService extends Service {
     )
     this.ctx.effect(
       () => async () => {
+        this.versionStore.dispose()
         this.closeContentDbs()
         const hosts = [...this.workerHosts.values()]
         this.workerHosts.clear()
@@ -208,49 +211,20 @@ export class PluginStoreService extends Service {
   }
 
   wireObservability(ctx: Context = this.ctx) {
-    let attachedObs: ObservabilityPort | undefined
-    let detachObs: (() => void) | undefined
-    const bindObs = (obs: ObservabilityPort | undefined) => {
-      if (!obs || obs === attachedObs) return
-      detachObs?.()
-      attachedObs = obs
-      const disposers = [
-        obs.registerCacheStat('pluginStore.builtinCache', () => ({
-          size: this.builtinCache.size,
-          maxSize: MAX_BUILTIN_CACHE_ENTRIES,
-        })),
-        obs.registerCacheStat('pluginStore.workerHosts', () => ({
-          size: this.workerHosts.size,
-          maxSize: 512,
-        })),
-        obs.registerCacheStat('pluginStore.contentDbs', () => ({
-          size: this.contentDbs.size,
-          maxSize: MAX_CONTENT_DB_POOL,
-        })),
-      ]
-      detachObs = () => {
-        for (const d of disposers) d()
-      }
-    }
-    this.ctx.effect(() => {
-      bindObs(getObservabilityPort(ctx))
-      return () => {
-        detachObs?.()
-        detachObs = undefined
-        attachedObs = undefined
-      }
-    }, 'pluginStore.observability')
-    ctx.inject(['observability'], (obsCtx) => {
-      const obs = getObservabilityPort(obsCtx)
-      bindObs(obs)
-      return () => {
-        if (attachedObs === obs) {
-          detachObs?.()
-          detachObs = undefined
-          attachedObs = undefined
-        }
-      }
-    })
+    bindObservability(ctx, 'pluginStore.observability', (obs) => [
+      obs.registerCacheStat('pluginStore.builtinCache', () => ({
+        size: this.builtinCache.size,
+        maxSize: MAX_BUILTIN_CACHE_ENTRIES,
+      })),
+      obs.registerCacheStat('pluginStore.workerHosts', () => ({
+        size: this.workerHosts.size,
+        maxSize: 512,
+      })),
+      obs.registerCacheStat('pluginStore.contentDbs', () => ({
+        size: this.contentDbs.size,
+        maxSize: MAX_CONTENT_DB_POOL,
+      })),
+    ])
   }
 
   private buildInternals(): PluginStoreInternals {
@@ -577,7 +551,7 @@ export class PluginStoreService extends Service {
   }
 
   private hub(): StoreHub {
-    return this.ctx.hub as unknown as StoreHub
+    return this.ctx.hub
   }
 
   private accountStore() {
@@ -607,11 +581,11 @@ export class PluginStoreService extends Service {
 
   private contentSqlitePath() {
     // Explicit/custom plugin roots represent a self-contained instance (also
-    // used by tests). The default root keeps honoring BIU_HOME/Electron data.
+    // used by tests). The default root keeps honoring BIU_HOME/Electron data and workspace sharding.
     if (resolve(this.pluginDir) !== resolve(defaultPluginDir())) {
       return join(dirname(resolve(this.pluginDir)), DATA_DIR_NAME, 'biu.sqlite')
     }
-    return biuSqlitePath()
+    return scopedBiuSqlitePath()
   }
 
   private isEnabled(id: string) {
@@ -819,6 +793,19 @@ export class PluginStoreService extends Service {
     if (account.isRecordTakenByOtherWorkspace?.(workspaceId, '/plugins', id)) return false
     if (this.viewerIsSuperAdmin()) return true
     if (typeof account.authorization?.authorize === 'function') {
+      const recordAttached = Boolean(
+        account.collectionRecordOwners?.(workspaceId, '/plugins')?.has(id) ||
+          account.tenantForRecord?.('/plugins', id),
+      )
+      if (!recordAttached) {
+        return Boolean(
+          account.authorization.authorize(
+            { type: 'account', accountId, workspaceId },
+            'resource:create',
+            { type: 'collection', workspaceId, collection: '/plugins' },
+          ).allowed,
+        )
+      }
       return Boolean(
         account.authorization.authorize(
           { type: 'account', accountId, workspaceId },
@@ -920,7 +907,7 @@ export class PluginStoreService extends Service {
       hasManifest &&
       (hostPluginCodeAllowed() || isBuiltinTarget ? Boolean(hostEntry || webEntry) : Boolean(webEntry) && !hostEntry)
     if (!canPack) return hit
-    if (rbacEnforced() && this.isBuiltin(id) && !this.viewerIsSuperAdmin()) return hit
+    if (rbacEnforced() && !this.viewerCanManageSource(id)) return hit
     await this.pack(id)
     return this.findPluginDir(id)
   }
@@ -1092,6 +1079,14 @@ export class PluginStoreService extends Service {
     return listInstalledPluginsOp(this.internals)
   }
 
+  getInstalledPlugin(id: string): Promise<StoreListing | null> {
+    return getInstalledPluginOp(this.internals, id)
+  }
+
+  getSandboxSummary(id: string) {
+    return getSandboxSummaryOp(this.internals, id)
+  }
+
   listVersions(id: string) {
     return listVersionsOp(this.internals, id)
   }
@@ -1126,7 +1121,8 @@ export class PluginStoreService extends Service {
   }
 
   revokePublicPlugin(id: string, versionOrHash?: string) {
-    return revokePublicPluginOp(this.internals, id, versionOrHash)
+    if (!isSafeId(id)) return revokePublicPluginOp(this.internals, id, versionOrHash)
+    return this.withPluginOpLock(id, () => revokePublicPluginOp(this.internals, id, versionOrHash))
   }
 
   // --- Pack, install, lifecycle & activation ---
@@ -1279,9 +1275,14 @@ export class PluginStoreService extends Service {
         }
       }
     }
+    // 整个 boot:plugins 期间复用集合级 resource_policies 扫描（插件挂载触发的 /views 种子视图、
+    // shareScope 计算等对同一 (workspace, collection) 只扫一次），已存在策略行不再发起冗余写入。
+    const account = this.accountStore() as { runWithPolicyReadScope?: <T>(fn: () => T) => T } | undefined
+    const scopedRun = () =>
+      typeof account?.runWithPolicyReadScope === 'function' ? account.runWithPolicyReadScope(run) : run()
     const obs = getObservabilityPort(this.ctx)
-    if (obs?.runWithObsContext) return obs.runWithObsContext('boot:plugins', run)
-    return run()
+    if (obs?.runWithObsContext) return obs.runWithObsContext('boot:plugins', scopedRun)
+    return scopedRun()
   }
 
   async readInstalledFile(id: string, file: string, requestedVersion?: string | null) {

@@ -1,5 +1,4 @@
 import './overlay-chat.css'
-import { onAppEvent } from '@biu/web-client/app-events'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { ChatPane } from '@biu/biu-ui/chat-pane'
 import { OVERLAY_Z, clampChatOverlayZ } from '@biu/biu-ui/overlay-portal'
@@ -53,11 +52,6 @@ export function OverlayChatWindow({
     if (persist) writeOverlayWinState({ ...geom, layout: 'right' })
     return geom
   }, [])
-
-  useEffect(() => {
-    const onFocus = () => bringFront()
-    return onAppEvent('biu:overlay-focus', onFocus)
-  }, [bringFront])
 
   useEffect(() => {
     const onOutside = (event: PointerEvent) => {

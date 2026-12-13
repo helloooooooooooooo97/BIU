@@ -47,7 +47,7 @@ import { queryRecordBacklinks, type RecordBacklinksResult } from './backlinks.ts
 import { isDataOverviewSource, overviewRecord } from './data-collection.ts'
 import type { SavedViewsStore } from './saved-views.ts'
 import { asIds } from './schema-coerce.ts'
-import { parseStampRecordId } from './tags-collection.ts'
+import { parseStampRecordId, stampRecordId } from './tags-collection.ts'
 import type { TagStore } from './tags-store.ts'
 import {
   STAMP_FIELD_BLOCKLIST,
@@ -203,6 +203,7 @@ export class DatabaseQueryEngine {
   private inflightMatches = new Map<string, Promise<DbRecord[]>>()
   private inflightScans = new Map<string, Promise<DbRecord[]>>()
   private inflightVisible = new Map<string, Promise<VisibleSortedPack>>()
+  private inflightOverview = new Map<string, Promise<Awaited<ReturnType<DatabaseQueryEngine['listDataOverviewNow']>>>>()
   private visibleCache = new BoundedMap<string, VisibleSortedPack>(VISIBLE_CACHE_CAPACITY)
   private visibleCacheTotalRows = 0
   private visibleCacheHits = 0
@@ -281,6 +282,7 @@ export class DatabaseQueryEngine {
       this.inflightMatches.clear()
       this.inflightScans.clear()
       this.inflightVisible.clear()
+      this.inflightOverview.clear()
       this.visibleCache.clear()
       this.visibleCacheTotalRows = 0
       return
@@ -305,6 +307,9 @@ export class DatabaseQueryEngine {
     }
     for (const key of [...this.inflightVisible.keys()]) {
       if (matchVisibleKey(key)) this.inflightVisible.delete(key)
+    }
+    for (const key of [...this.inflightOverview.keys()]) {
+      if (matchVisibleKey(key)) this.inflightOverview.delete(key)
     }
     for (const key of [...this.visibleCache.keys()]) {
       if (matchVisibleKey(key)) {
@@ -351,17 +356,28 @@ export class DatabaseQueryEngine {
     const schema = schemaFor(spec)
     const wantTag = Boolean(schema.fields.tag) && (!need || need.tag || need.shareScope)
     const wantMeta = !need || need.meta || need.people
+    // decorateRecord only reads record_banners when the caller explicitly asked for the `banner` column;
+    // in that case batch-prefetch the whole slice in one IN query instead of one point query per row.
+    const wantBanner = Boolean(need?.banner)
     const packs = !need || need.tag || need.shareScope ? this.host.tags.list() : undefined
     const cachedActorHost = !need || need.people ? createCachedActorHost(this.host.actorHost()) : undefined
     const runMap = () =>
       this.host.access.withReadScope(() =>
         rows.map((row) => this.host.decorateRecord(spec, row, need, packs, cachedActorHost)),
       )
-    if (typeof this.host.tags.withPrefetchedOverlays === 'function' && (wantTag || wantMeta)) {
-      return this.host.tags.withPrefetchedOverlays(
-        this.overlayPairsFor(spec, rows),
-        { tags: wantTag, meta: wantMeta },
-        runMap,
+    if (typeof this.host.tags.withPrefetchedOverlays === 'function' && (wantTag || wantMeta || wantBanner)) {
+      const pairs = this.overlayPairsFor(spec, rows)
+      if (!wantBanner) {
+        return this.host.tags.withPrefetchedOverlays(pairs, { tags: wantTag, meta: wantMeta }, runMap)
+      }
+      // Banners are always keyed by (spec.path, row.id) — see withBanner — so prefetch only those pairs.
+      const bannerPairs = rows
+        .map((row) => ({ collection: spec.path, recordId: String(row.id ?? '') }))
+        .filter((pair) => pair.recordId)
+      return this.host.tags.withPrefetchedOverlays(bannerPairs, { banners: true }, () =>
+        wantTag || wantMeta
+          ? this.host.tags.withPrefetchedOverlays(pairs, { tags: wantTag, meta: wantMeta }, runMap)
+          : runMap(),
       )
     }
     return runMap()
@@ -617,6 +633,29 @@ export class DatabaseQueryEngine {
   }
 
   private async listDataOverview(spec: CollectionSpec, filter?: Record<string, unknown>, page?: ListPage) {
+    const actor = this.host.authorization()?.currentActor()
+    if (shouldBypassActorReadCache(actor)) return this.listDataOverviewNow(spec, filter, page)
+    const workspaceId = actor
+      ? String(actor.workspaceId ?? '').trim()
+      : resolveScopedWorkspaceId(this.host.ctx)
+    const actorKey = actor ? actorCacheKey(actor) : `anon:${currentAccountId()}`
+    const pageKey = JSON.stringify({
+      l: page?.limit ?? null,
+      o: page?.offset ?? null,
+      q: page?.q ?? '',
+      sf: page?.sortField ?? '',
+      sd: page?.sortDir ?? '',
+      s: page?.sorts ?? null,
+      c: page?.columns ?? null,
+    })
+    // Key layout `${collection}\t${workspaceId}\t...` so clearVisibleCaches() drops in-flight overviews on any write.
+    const key = `${DATA_COLLECTION_PATH}\t${workspaceId}\t${actorKey}\t${this.host.deviceWorkspace() ? 1 : 0}\t${JSON.stringify(filter ?? {})}\t${pageKey}`
+    const shared = await shareInflight(this.inflightOverview, key, () => this.listDataOverviewNow(spec, filter, page))
+    // Concurrent callers share one execution; hand each its own top-level envelope + items array.
+    return { ...shared, items: shared.items.slice() }
+  }
+
+  private async listDataOverviewNow(spec: CollectionSpec, filter?: Record<string, unknown>, page?: ListPage) {
     const schema = { ...schemaFor(spec), actions: this.host.overviewRowActions() }
     const { limit, offset } = clampPage(page?.limit, page?.offset)
     const q = page?.q ?? ''
@@ -704,6 +743,26 @@ export class DatabaseQueryEngine {
       !needsPreDecorate &&
       (!page?.sorts || page.sorts.length <= 1) &&
       (sortField === 'title' || sortField === 'updatedAt' || sortField === 'createdAt')
+    // No effective row predicate (mirrors matchListFilterRecord's skip rules) and no keyword:
+    // every visible row matches, so skip per-row matchListFilter / matchQuery across all sources.
+    const noRowFilter =
+      !q.trim() &&
+      !Object.entries(liveFilter ?? {}).some(([key, expected]) => {
+        if (key === '$tree') return Boolean(expected && typeof expected === 'object' && !Array.isArray(expected))
+        if (key.startsWith('$') || key === 'shareScope') return false
+        return expected != null && expected !== ''
+      })
+    const rowMatches = noRowFilter
+      ? () => true
+      : (candidate: DbRecord) => matchListFilter(candidate, liveFilter, schema, packs) && matchQuery(candidate, q, packs)
+    // When sorting only by fields overviewRecord derives cheaply (title / createdAt / updatedAt), rank sources
+    // on a tiny projection and build full overview records only for the top `offset + limit` rows.
+    const liteSortable =
+      noRowFilter &&
+      overviewSortPushable &&
+      normalizeSorts(page?.sorts, sortField, sortDir).every(
+        (rule) => rule.field === 'title' || rule.field === 'updatedAt' || rule.field === 'createdAt',
+      )
     const pushdownFilter = liveFilter ? { ...liveFilter } : undefined
     if (pushdownFilter && overviewTagFilter) delete pushdownFilter.tag
 
@@ -781,16 +840,41 @@ export class DatabaseQueryEngine {
           const decorated = this.decorateSlice(source, visible, null)
           for (const row of decorated) {
             const candidate = overviewRecord(source, row)
-            if (matchListFilter(candidate, liveFilter, schema, packs) && matchQuery(candidate, q, packs)) {
+            if (rowMatches(candidate)) {
               pushedTotal += 1
               gathered.push(candidate)
             }
+          }
+        } else if (liteSortable) {
+          pushedTotal += visible.length
+          const lite = visible.map((row) => {
+            const sourceId = String(row.id ?? '')
+            const createdRaw = Number(row.createdAt)
+            const updatedRaw = Number(row.updatedAt)
+            const createdAt = Number.isFinite(createdRaw) && createdRaw > 0 ? createdRaw : 0
+            const updatedAt = Number.isFinite(updatedRaw) && updatedRaw > 0 ? updatedRaw : createdAt
+            return {
+              id: stampRecordId(source.path, sourceId),
+              title: String(row.title ?? sourceId),
+              createdAt,
+              updatedAt,
+              row,
+            } as DbRecord & { row: DbRecord }
+          })
+          const topK = (sortRecords(lite, sortField, sortDir, page?.sorts) as Array<DbRecord & { row: DbRecord }>).slice(
+            0,
+            offset + limit,
+          )
+          for (const item of topK) {
+            const candidate = overviewRecord(source, item.row)
+            rawByOverviewId.set(String(candidate.id), { source, row: item.row })
+            gathered.push(candidate)
           }
         } else {
           const matchedSource: DbRecord[] = []
           for (const row of visible) {
             const candidate = overviewRecord(source, row)
-            if (matchListFilter(candidate, liveFilter, schema, packs) && matchQuery(candidate, q, packs)) {
+            if (rowMatches(candidate)) {
               rawByOverviewId.set(String(candidate.id), { source, row })
               matchedSource.push(candidate)
             }

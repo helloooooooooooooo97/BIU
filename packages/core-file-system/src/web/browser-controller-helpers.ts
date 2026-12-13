@@ -1,4 +1,4 @@
-import type { CollectionInfo, CollectionSchemaPack, DbRecord, FieldSpec } from '@biu/type-file-system'
+import type { CollectionInfo, CollectionSchema, CollectionSchemaPack, DbRecord, FieldSpec } from '@biu/type-file-system'
 import type { CollectionRowViewType, CollectionViewType } from '@biu/type-file-system/ui'
 import {
   catalogLockFilters,
@@ -47,13 +47,13 @@ export function computeBrowserKeys(params: {
   customView: CollectionViewType | undefined
   groupBy: string
   showTree: boolean
-  schema: { fields: Record<string, FieldSpec> } | undefined
+  schema: CollectionSchema | undefined
   page: number
   groupPages: Record<string, number>
   groupFillKeys: string[]
   listColumnsKey: string
 }) {
-  const treeParentKey = parentFieldKey(params.schema as any)
+  const treeParentKey = parentFieldKey(params.schema)
   const listIdentityKey = `${params.dataPath}\0${params.pageSize}\0${params.fetchQuery}\0${params.sortField}\0${params.sortDir}\0${sortsStateKey(params.sorts)}\0${JSON.stringify(params.queryFilters)}\0${params.activeViewId ?? ''}\0${params.customView ? 'full' : 'proj'}\0${params.groupBy}\0tree:${params.showTree && treeParentKey && params.dataPath !== DATA_COLLECTION_PATH ? treeParentKey : ''}`
   const nonColumnReloadKey = `${listIdentityKey}\0${params.groupBy ? JSON.stringify(params.groupPages) : params.page}\0${params.groupFillKeys.join('\0')}`
   const reloadKey = `${nonColumnReloadKey}\0${params.listColumnsKey}`
@@ -174,7 +174,7 @@ export function deriveCatalogLocksMeta(params: {
 
 export function makeBrowserRecordHelpers(params: {
   collectionPath: string
-  schema: { labelField?: string; fields: Record<string, FieldSpec> } | undefined
+  schema: CollectionSchema | undefined
   pickMode: boolean
   recordKind: string
 }) {
@@ -187,7 +187,7 @@ export function makeBrowserRecordHelpers(params: {
       : EMPTY_PICK
   const cellValueText = (row: DbRecord, key: string, field: FieldSpec) => {
     if (isViewCatalogField(key)) return selectedViewCatalogOption(collectionPath, row, key)?.name ?? ''
-    const raw = parseTagFlatColumnKey(key) ? readTagFlatValue(row, key, tagSourceKey(schema as any)) : row[key]
+    const raw = parseTagFlatColumnKey(key) ? readTagFlatValue(row, key, tagSourceKey(schema)) : row[key]
     return formatField(field, raw)
   }
   const cellPickOf = (row: DbRecord, key: string, field: FieldSpec) =>

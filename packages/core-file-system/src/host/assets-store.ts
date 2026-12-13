@@ -123,6 +123,10 @@ export class FileSystemAssets {
     return this.blob
   }
 
+  private isS3Blob(): boolean {
+    return this.blob?.driver === 's3'
+  }
+
   root() {
     return this.dir
   }
@@ -142,7 +146,7 @@ export class FileSystemAssets {
       const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content)
       const dot = file.lastIndexOf('.')
       const ext = dot > 0 ? file.slice(dot) : ''
-      const stored = await this.blob.putCas(buf, { ext, rootDir: this.casRoot() })
+      const stored = await this.blob.putCas(buf, this.isS3Blob() ? { ext } : { ext, rootDir: this.casRoot() })
       return { name: stored.name, href: assetHref(stored.name), etag: stored.name, bytes: stored.size, storage: 'hash' as const }
     }
     const written = await writeContentAddressed(this.casRoot(), file, content)
@@ -157,7 +161,8 @@ export class FileSystemAssets {
         const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content)
         const nextEtag = contentAddressHash(buf)
         const expected = parseIfMatch(opts?.etag)
-        const existing = await this.blob.get(`name/${file}`, { rootDir: this.dir })
+        const scopeOpts = this.isS3Blob() ? undefined : { rootDir: this.dir }
+        const existing = await this.blob.get(`name/${file}`, scopeOpts)
         const currentEtag = existing ? contentAddressHash(existing) : ''
         if (currentEtag) {
           if (!expected || expected !== currentEtag) {
@@ -166,7 +171,7 @@ export class FileSystemAssets {
         } else if (expected) {
           throw new AssetConflictError('')
         }
-        const meta = await this.blob.put(`name/${file}`, buf, { contentType: mimeOfAsset(file), rootDir: this.dir })
+        const meta = await this.blob.put(`name/${file}`, buf, { contentType: mimeOfAsset(file), ...scopeOpts })
         this.docEtagCache.delete(join(this.docRoot(), file))
         return { name: file, href: assetHref(file), etag: nextEtag, bytes: meta.size, storage: 'name' as const }
       }
@@ -181,7 +186,7 @@ export class FileSystemAssets {
     if (!file || file !== name.replace(/\\/g, '/')) throw new Error('invalid asset')
     if (this.blob) {
       if (!isHashedAssetName(file)) throw new Error(`not found: ${file}`)
-      const bytes = await this.blob.getCas(file, { rootDir: this.casRoot() })
+      const bytes = await this.blob.getCas(file, this.isS3Blob() ? undefined : { rootDir: this.casRoot() })
       if (!bytes) throw new Error(`ENOENT: asset not found: ${file}`)
       return { bytes, type: mimeOfAsset(file), etag: file, storage: 'hash' as const }
     }
@@ -193,7 +198,8 @@ export class FileSystemAssets {
     const file = basename(name)
     if (!file || file !== name.replace(/\\/g, '/')) throw new Error('invalid asset')
     if (this.blob) {
-      const bytes = await this.blob.get(`name/${file}`, { rootDir: this.dir })
+      const scopeOpts = this.isS3Blob() ? undefined : { rootDir: this.dir }
+      const bytes = await this.blob.get(`name/${file}`, scopeOpts)
       if (!bytes) throw new Error(`ENOENT: doc asset not found: ${file}`)
       return { bytes, type: mimeOfAsset(file), etag: contentAddressHash(bytes), storage: 'name' as const }
     }
@@ -276,7 +282,8 @@ export class FileSystemAssets {
       }
       if (!isHashedAssetName(file) && opts?.matchesEtag && typeof this.blob.head === 'function') {
         try {
-          const meta = await this.blob.head(`name/${file}`, { rootDir: this.dir })
+          const scopeOpts = this.isS3Blob() ? undefined : { rootDir: this.dir }
+          const meta = await this.blob.head(`name/${file}`, scopeOpts)
           if (meta?.etag && SHA256_HEX_RE.test(meta.etag) && opts.matchesEtag(`"${meta.etag.toLowerCase()}"`)) {
             return {
               kind: 'not-modified',

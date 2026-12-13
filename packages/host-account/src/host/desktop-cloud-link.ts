@@ -320,27 +320,6 @@ export function apply(ctx: Context) {
       route.send(201, await connectCloud(route, 'register'))
     })
 
-    handledRoute('POST', '/api/account/cloud/sync-create', async (route) => {
-      const local = actor(route)
-      const body = (await route.json().catch(() => ({}))) as { origin?: string }
-      const requestedOrigin = String(body.origin ?? '')
-      if (!local.email) throw new CollabError('本地账号没有可同步的邮箱', 400)
-      const password = account.store.recalledPassword(local.id)
-      if (!password) throw new CollabError('请退出后重新登录一次，就能用本地密码创建云端账号', 400)
-      try {
-        route.send(201, {
-          ...(await connectCloudIdentity(local, 'register', local.email, password, requestedOrigin, local.name)),
-          created: true,
-        })
-      } catch (error) {
-        if (!(error instanceof CollabError) || error.status !== 409) throw error
-        route.send(200, {
-          ...(await connectCloudIdentity(local, 'login', local.email, password, requestedOrigin)),
-          created: false,
-        })
-      }
-    })
-
     authedRoute('POST', '/api/account/cloud/active', async (route, me) => {
       const body = (await route.json()) as { remoteAccountId?: string; origin?: string }
       const connection = cloudBridge.activateCloud(me.id, String(body.origin ?? ''), String(body.remoteAccountId ?? ''))

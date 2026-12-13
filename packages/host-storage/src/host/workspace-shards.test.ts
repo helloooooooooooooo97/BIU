@@ -345,3 +345,94 @@ test('WorkspaceShardLruCache evicts oldest shards and BIU_WORKSPACE_SHARDING=0 f
     }
   })
 })
+
+test('ensureWorkspaceShardSeeded copies Yjs CRDT + page_block_index/cover tables and deleteWorkspaceShard does not evict prefix-matching siblings (ws_1 vs ws_10)', async () => {
+  await withTempHome(async (root) => {
+    const legacyPath = biuSqlitePath(root)
+    mkdirSync(join(root, '.biu'), { recursive: true })
+    const legacyDb = openAndMigrateBiu(legacyPath, { foreignKeys: false })
+    try {
+      const collab = new CollabStore(legacyDb)
+      const alice = collab.register('Alice', Date.now(), 'pass123456', 'alice-yjs@example.com')
+
+      // Seed page + Yjs snapshot/update + page_block_index + page_block_cover for ws_1 and ws_10
+      for (const [wsId, pageId] of [
+        ['ws_1', 'p-1'],
+        ['ws_10', 'p-10'],
+      ] as const) {
+        legacyDb
+          .prepare('INSERT INTO workspaces (id, name, owner_id, created_at) VALUES (?, ?, ?, 100)')
+          .run(wsId, `WS ${wsId}`, alice.id)
+        legacyDb
+          .prepare('INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(pageId, `Title ${wsId}`, null, '[]', '', 100, 100)
+        collab.attachAs(wsId, '/pages', pageId, alice.id)
+        legacyDb
+          .prepare(
+            `INSERT INTO editor_yjs_snapshots (collection, record_id, snapshot_blob, head_seq, compacted_seq, projected_seq, updated_at)
+             VALUES ('/pages', ?, ?, 2, 1, 2, 1000)`,
+          )
+          .run(pageId, Buffer.from(`snap-${wsId}`))
+        legacyDb
+          .prepare(
+            `INSERT INTO editor_yjs_updates (collection, record_id, doc_seq, origin, update_blob, created_at)
+             VALUES ('/pages', ?, 2, 'edit', ?, 1000)`,
+          )
+          .run(pageId, Buffer.from(`upd-${wsId}`))
+        legacyDb
+          .prepare(
+            `INSERT INTO page_block_index (collection, page_id, block_id, kind, plugin, title, page_title, data_json, page_created_at, page_updated_at)
+             VALUES ('/pages', ?, 'blk-1', 'sandbox', '', 'Blk', 'Title', '{}', 100, 100)`,
+          )
+          .run(pageId)
+        legacyDb
+          .prepare(`INSERT INTO page_block_cover (collection, page_id, page_updated_at) VALUES ('/pages', ?, 100)`)
+          .run(pageId)
+      }
+
+      const shard1 = openWorkspaceBiu('ws_1', { parent: root, foreignKeys: false })
+      const shard10 = openWorkspaceBiu('ws_10', { parent: root, foreignKeys: false })
+      try {
+        const snap1 = shard1.prepare(`SELECT record_id, snapshot_blob FROM editor_yjs_snapshots`).all() as Array<{
+          record_id: string
+          snapshot_blob: Uint8Array
+        }>
+        assert.equal(snap1.length, 1)
+        assert.equal(snap1[0]?.record_id, 'p-1')
+        assert.equal(Buffer.from(snap1[0]!.snapshot_blob).toString('utf8'), 'snap-ws_1')
+
+        const upd1 = shard1.prepare(`SELECT record_id, doc_seq FROM editor_yjs_updates`).all() as Array<{
+          record_id: string
+          doc_seq: number
+        }>
+        assert.equal(upd1.length, 1)
+        assert.equal(upd1[0]?.record_id, 'p-1')
+
+        const blk1 = shard1.prepare(`SELECT page_id, block_id FROM page_block_index`).all() as Array<{
+          page_id: string
+          block_id: string
+        }>
+        assert.deepEqual(blk1.map((r) => ({ ...r })), [{ page_id: 'p-1', block_id: 'blk-1' }])
+
+        const cov1 = shard1.prepare(`SELECT page_id FROM page_block_cover`).all() as Array<{ page_id: string }>
+        assert.deepEqual(cov1.map((r) => r.page_id), ['p-1'])
+
+        // Deleting ws_1 must NOT evict ws_10's open handle or seed cache
+        assert.equal(deleteWorkspaceShard('ws_1', root), true)
+        assert.equal(existsSync(workspaceDataDir('ws_1', root)), false)
+        assert.equal(existsSync(workspaceDataDir('ws_10', root)), true)
+        const snap10 = shard10.prepare(`SELECT record_id FROM editor_yjs_snapshots`).all() as Array<{ record_id: string }>
+        assert.deepEqual(snap10.map((r) => r.record_id), ['p-10'])
+      } finally {
+        try {
+          shard1.close()
+        } catch {
+          /* already closed by deleteWorkspaceShard */
+        }
+        shard10.close()
+      }
+    } finally {
+      legacyDb.close()
+    }
+  })
+})

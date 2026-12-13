@@ -92,7 +92,7 @@ if (entryCssMatch) {
     ['.site-hero-copy', 'Marketing site CSS'],
     ['.settings-studio-stage', 'Appearance studio CSS'],
     ['.settings-float', 'Settings modal shell CSS'],
-    ['.settings-perm-section', 'Settings permissions/share modal CSS'],
+    ['.settings-members-section', 'Settings panes CSS'],
     ['.mascot-dance-stage', 'Mascot dance stage CSS'],
     ['.inspector-split-leaf', 'Workbench / session inspector CSS'],
     ['.scfg-float', 'Session config dialog CSS'],
@@ -208,7 +208,7 @@ for (const file of jsFiles) {
 const staticCssChecks = [
   { key: 'fsdb', label: 'fsdb CSS', jsMarker: '.fsdb-data-overview{', cssMarker: '.fsdb-data-overview' },
   { key: 'editor', label: 'core-editor CSS', jsMarker: '.page-editor-loading-icon', cssMarker: '.page-editor-loading-icon' },
-  { key: 'settings-panes', label: 'settings panes CSS', jsMarker: '.settings-perm-section{', cssMarker: '.settings-perm-section' },
+  { key: 'settings-panes', label: 'settings panes CSS', jsMarker: '.settings-members-section{', cssMarker: '.settings-members-section' },
   { key: 'mascot-dance', label: 'mascot dance CSS', jsMarker: '.mascot-dance-stage{', cssMarker: '.mascot-dance-stage' },
   { key: 'workbench', label: 'workbench CSS', jsMarker: '.inspector-split-leaf{', cssMarker: '.inspector-split-leaf' },
   { key: 'chat-thread', label: 'chat thread CSS', jsMarker: '.tool-zoom-overlay{', cssMarker: '.tool-zoom-overlay' },

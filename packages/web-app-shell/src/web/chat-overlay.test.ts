@@ -1,8 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
-  chatColumnWidth,
-  inspectorWidthForExpandedChat,
   allocateShellColumns,
   applyShellColumnCssVars,
   commitShellLayoutSnap,
@@ -10,18 +8,15 @@ import {
   shellLayoutFromEvent,
   shellLayoutFromElement,
   shellColumnStartWidth,
-  CHAT_OVERLAY_ENTER,
   CENTER_MIN,
   INSPECTOR_DEFAULT,
   INSPECTOR_MIN,
   INSPECTOR_OVERLAY_FULL_BELOW,
-  INSPECTOR_OVERLAY_PEEK_GUTTER,
   SIDEBAR_AUTO_HIDE_BELOW,
   SIDEBAR_MAX,
   SIDEBAR_MIN,
   SIDEBAR_DEFAULT,
   SIDEBAR_LABEL_AT,
-  SIDEBAR_RAIL,
   getChatOverlay,
   setChatOverlay,
   closeChatOverlay,
@@ -32,8 +27,6 @@ import {
   toggleOverlayThread,
   setOverlayThread,
   shouldCloseOverlayOnOutside,
-  getOverlayAutohide,
-  setOverlayAutohide,
   clampOverlayWinGeom,
   defaultOverlayWinGeom,
   overlayLayoutGeom,
@@ -44,20 +37,11 @@ import {
   OVERLAY_WIN_MIN_H,
   OVERLAY_WIN_MIN_W,
   inspectorTabDetailFromEvent,
-  inspectorTabFromEvent,
-  requestInspectorAction,
   requestComposerFocus,
   isComposerFocusPending,
   consumeComposerFocusPending,
   focusComposerEditor,
 } from './chat-overlay.ts'
-
-test('collapsed sidebar hides completely instead of keeping an icon rail', () => {
-  assert.equal(
-    chatColumnWidth({ viewportWidth: 1600, inspectorOpen: true, inspectorWidth: 320, sidebarCollapsed: true }),
-    1600 - INSPECTOR_MIN,
-  )
-})
 
 test('manual inspector resize can shrink chat pane down to CENTER_MIN on wide monitors', () => {
   const cols = allocateShellColumns({
@@ -383,23 +367,6 @@ test('shell columns never overflow viewport horizontally across all widths', () 
   }
 })
 
-test('expanding chat clamps inspector so the column is at least ENTER', () => {
-  const next = inspectorWidthForExpandedChat({
-    viewportWidth: 1440,
-    inspectorWidth: 900,
-    sidebarCollapsed: false,
-  })
-  assert.equal(next, 1440 - SIDEBAR_MAX - CHAT_OVERLAY_ENTER)
-  assert.ok(
-    chatColumnWidth({
-      viewportWidth: 1440,
-      inspectorOpen: true,
-      inspectorWidth: next,
-      sidebarCollapsed: false,
-    }) >= CHAT_OVERLAY_ENTER,
-  )
-})
-
 test('overlay starts closed', () => {
   setChatOverlay(false)
   assert.equal(getChatOverlay(), false)
@@ -514,7 +481,6 @@ test('pick opens a compose-only overlay; only the expand control reveals the thr
   openOverlayComposer()
   assert.equal(getChatOverlay(), true)
   assert.equal(getOverlayThread(), false)
-  assert.equal(getOverlayAutohide(), false)
   toggleOverlayThread()
   assert.equal(getOverlayThread(), true)
   setChatOverlay(false)
@@ -618,14 +584,6 @@ test('closing the overlay notifies pick to exit', () => {
   assert.equal(closed, 1)
 })
 
-test('autohide resets when overlay closes', () => {
-  setChatOverlay(true)
-  setOverlayAutohide(true)
-  assert.equal(getOverlayAutohide(), true)
-  setChatOverlay(false)
-  assert.equal(getOverlayAutohide(), false)
-})
-
 test('overlay window geom clamps and docks to the right, bottom-aligned by default', () => {
   const def = defaultOverlayWinGeom(1280, 800)
   assert.equal(OVERLAY_WIN_MIN_W, 420)
@@ -691,9 +649,13 @@ test('saved layout recomputes when the viewport changes', () => {
 })
 
 test('inspector tab event accepts string or { tabId, split, sourcePaneId }', () => {
-  assert.equal(inspectorTabFromEvent(new CustomEvent('biu:inspector-tab', { detail: 'database' })), 'database')
-  assert.equal(inspectorTabFromEvent(new CustomEvent('biu:inspector-tab', { detail: { tabId: 'traj' } })), 'traj')
-  assert.equal(inspectorTabFromEvent(new Event('biu:inspector-tab')), undefined)
+  assert.deepEqual(inspectorTabDetailFromEvent(new CustomEvent('biu:inspector-tab', { detail: 'database' })), {
+    tabId: 'database',
+  })
+  assert.deepEqual(inspectorTabDetailFromEvent(new CustomEvent('biu:inspector-tab', { detail: { tabId: 'traj' } })), {
+    tabId: 'traj',
+  })
+  assert.equal(inspectorTabDetailFromEvent(new Event('biu:inspector-tab')), undefined)
   assert.deepEqual(
     inspectorTabDetailFromEvent(
       new CustomEvent('biu:inspector-tab', {

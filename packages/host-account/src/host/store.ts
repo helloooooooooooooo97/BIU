@@ -97,6 +97,8 @@ export class CollabStore {
       createWorkspace: (ownerId, name, now, ownTransaction) =>
         this.workspaces.createWorkspace(ownerId, name, now, ownTransaction),
       listMembers: (actorId, workspaceId, now) => this.workspaces.members(actorId, workspaceId, now),
+      findMember: (actorId, workspaceId, memberId, now) =>
+        this.workspaces.memberProfile(actorId, workspaceId, memberId, now),
     })
     this.plugins = new PluginStore(this.core)
     this.authorization.onInvalidate((scope) => {
@@ -304,6 +306,10 @@ export class CollabStore {
     this.plugins.invalidateUserInstallsCache(workspaceId)
   }
 
+  invalidateAccountCaches(accountId: string) {
+    this.core.invalidateAccountCaches(accountId)
+  }
+
   invalidateRemoteRecordPolicyCaches(workspaceId: string, collection: string, recordId?: string) {
     this.core.invalidateRemoteRecordPolicyCaches(workspaceId, collection, recordId)
   }
@@ -342,14 +348,6 @@ export class CollabStore {
 
   saveAccountProfile(accountId: string, patch: { name?: string; avatar?: string }): Account {
     return this.auth.saveAccountProfile(accountId, patch)
-  }
-
-  rememberPassword(accountId: string, password: string) {
-    return this.auth.rememberPassword(accountId, password)
-  }
-
-  recalledPassword(accountId: string) {
-    return this.auth.recalledPassword(accountId)
   }
 
   assertPassword(accountId: string, password: string) {
@@ -669,8 +667,8 @@ export class CollabStore {
     return this.plugins.reviewPublicPluginSubmission(submissionId, decision, now)
   }
 
-  listPublicPluginReleases(pluginId?: string) {
-    return this.plugins.listPublicPluginReleases(pluginId)
+  listPublicPluginReleases(pluginId?: string, opts?: { includeTakenDown?: boolean }) {
+    return this.plugins.listPublicPluginReleases(pluginId, opts)
   }
 
   isPublicPlugin(pluginId: string): boolean {
@@ -752,6 +750,22 @@ export class CollabStore {
 
   detachRecord(workspaceId: string, collection: string, recordId: string) {
     return this.recordAccessStore.detachRecord(workspaceId, collection, recordId)
+  }
+
+  /**
+   * 批量后台任务（如 boot:plugins）专用：在 fn 的异步上下文内复用集合级 resource_policies 扫描结果，
+   * 并让 attach / attachAs 对已存在记录跳过冗余写入。任何本地策略/授权变更都会即时失效对应缓存。
+   */
+  runWithPolicyReadScope<T>(fn: () => T): T {
+    return this.core.runWithPolicyReadScope(fn)
+  }
+
+  /**
+   * 批量同步策略注册：fn 内的所有 attach / attachAs / grant 合并到单个 SQLite 写事务（1 次 fsync），
+   * 同 (workspace, collection) 的失效广播折叠为结束时一次，同时启用集合策略读作用域。
+   */
+  runPolicyBatch<T>(fn: () => T): T {
+    return this.core.runWithPolicyReadScope(() => this.core.authorization.runBatch(fn))
   }
 
   canReadRecord(collection: string, recordId: string, record?: Record<string, unknown>, actorId?: string) {

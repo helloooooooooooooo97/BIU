@@ -14,6 +14,7 @@ import {
   runningWindowPluginNeedsWeb,
   startStorePlugin,
   watchInstalledPageBlocks,
+  watchPluginCatalog,
   watchRunningWindowPlugins,
 } from './page-block-plugin.ts'
 
@@ -335,5 +336,53 @@ test('plugin watchers ignore unrelated fsdb:change events and only refetch for /
     stopRunning()
     stopInstalled()
     fetchMock.restore()
+  }
+})
+
+test('watchPluginCatalog merges list fetches, skips closing tabs on 500, and avoids N+1 /api/db/read for alreadyRunning plugins', async () => {
+  resetSlashCatalog()
+  let status = 200
+  const closed: string[] = []
+  const onClose = (event: Event) => {
+    const id = (event as CustomEvent<string>).detail
+    if (id) closed.push(id)
+  }
+  window.addEventListener('biu:workbench-pane-closed', onClose)
+  const fetchMock = stubFetch((url) => {
+    if (url.includes('/api/db/list')) {
+      if (status !== 200) return { status, body: { error: 'transient failure' } }
+      return {
+        status: 200,
+        body: {
+          items: [
+            { id: 'page-merged-toc', title: '目录', installed: true, hasWeb: true, headless: true, tags: ['page'] },
+            { id: 'live-tab-app', title: 'Live', installed: true, running: true, hasWeb: true, tags: ['tool'] },
+          ],
+          total: 2,
+        },
+      }
+    }
+    return { status: 200, body: { value: { installed: true, running: true } } }
+  })
+  const stopListen = listenEnablePageBlockPlugin()
+  const stopWatch = watchPluginCatalog()
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    // Single /api/db/list call and ZERO /api/db/read calls for already-running plugin
+    assert.equal(fetchMock.calls.filter((c) => c.url.includes('/api/db/list')).length, 1)
+    assert.equal(fetchMock.calls.filter((c) => c.url.includes('/api/db/read')).length, 0)
+    assert.equal(filterSlashItems('').some((item) => item.id === 'page-merged-toc'), true)
+
+    // Transient 500 must NOT close open plugin tabs
+    status = 500
+    window.dispatchEvent(new CustomEvent('fsdb:change', { detail: { scope: 'records', path: '/plugins' } }))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(closed, [])
+  } finally {
+    stopWatch()
+    stopListen()
+    fetchMock.restore()
+    window.removeEventListener('biu:workbench-pane-closed', onClose)
+    resetSlashCatalog()
   }
 })

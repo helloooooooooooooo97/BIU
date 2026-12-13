@@ -11,7 +11,7 @@ import {
   type PluginCreateInput,
 } from './plugin-create.ts'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
-import { readEditorContent, writeEditorContent } from '@biu/host-storage/editor-content'
+import { readEditorDocRecord, writeEditorContent } from '@biu/host-storage/editor-content'
 import {
   isDirectory,
   isNotFound,
@@ -75,8 +75,8 @@ export async function readReadmeOp(store: PluginStoreInternals, id: string) {
   if (await pathExists(sqlitePath)) {
     try {
       const db = await store.openContentDb(sqlitePath)
-      const body = readEditorContent(db, '/plugins', id)
-      if (body) return body
+      const rec = readEditorDocRecord(db, '/plugins', id)
+      if (rec.version > 0 || rec.body) return rec.body
       const text = await readDiskReadme(store, id)
       if (!text) return ''
       try {
@@ -99,7 +99,13 @@ export async function writeReadmeOp(
   markdown: string,
   options?: CollectionUpdateOptions,
 ) {
-  if (rbacEnforced()) store.requireBuiltinManager(id)
+  if (rbacEnforced()) {
+    store.requireBuiltinManager(id)
+    store.assertNotTakenByOtherWorkspace(id)
+    if (!store.viewerCanManageSource(id)) {
+      throw new Error('只有插件作者、编辑者或超级管理员可以修改插件介绍')
+    }
+  }
   const text = String(markdown ?? '')
   if (options?.persistContent !== false) {
     const sqlitePath = store.contentSqlitePath()
@@ -135,6 +141,9 @@ export async function initSandboxOp(store: PluginStoreInternals, input: PluginCr
     } else {
       store.requireWorkspaceMember()
       store.assertNotTakenByOtherWorkspace(id)
+      if (!store.viewerCanManageSource(id)) {
+        throw new Error('只有插件作者、编辑者或超级管理员可以修改该插件源码')
+      }
     }
   }
   const name = String(input.name ?? '').trim()
@@ -270,6 +279,9 @@ export async function writeSandboxFileOp(
   if (rbacEnforced()) {
     store.requireBuiltinManager(cleanId)
     store.assertNotTakenByOtherWorkspace(cleanId)
+    if (!store.viewerCanManageSource(cleanId)) {
+      throw new Error('只有插件作者、编辑者或超级管理员可以修改该插件源码')
+    }
   }
   const sandbox = store.sandboxPath(cleanId)
   if (!(await pathExists(sandbox))) throw new Error(`sandbox not found: ${sandbox}`)

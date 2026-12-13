@@ -1,7 +1,6 @@
 import type { Context } from 'cordis'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { getRealtimePort } from '@biu/host-runtime/ports'
-import { emitTenantRevoked } from '@biu/host-runtime/tenant-state'
 import { buildCorsHeaders, matchesIfNoneMatch, sendNotModified } from '@biu/host-http'
 import { parseContractBody, sendValidationError } from '@biu/host-http/contract-route'
 import { ACCOUNT_CONTRACTS } from '@biu/types/api-contracts'
@@ -165,6 +164,23 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     { scope: 'host' },
   )
 
+  const notifySessionRevoked = (accountId: string) => {
+    ctx.http.disconnectRevokedSessions(accountId)
+    const realtime = getRealtimePort(ctx)
+    if (realtime?.isDistributed && typeof realtime.publish === 'function') {
+      try {
+        const pending = realtime.publish('biu:session:revoked', { accountId, ts: Date.now() })
+        if (pending && typeof (pending as Promise<void>).catch === 'function') {
+          ;(pending as Promise<void>).catch((err) => {
+            ctx.logger?.('account')?.warn(`failed to publish session revocation: ${String(err)}`)
+          })
+        }
+      } catch (err) {
+        ctx.logger?.('account')?.warn(`failed to publish session revocation: ${String(err)}`)
+      }
+    }
+  }
+
   ctx.http.route(
     'POST',
     '/api/account/logout',
@@ -174,8 +190,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
       account.store.revokeSession(token)
       if (found) {
         account.invalidateCloudWorkspacesCache(found.id)
-        ctx.http.disconnectRevokedSessions(found.id)
-        emitTenantRevoked(ctx, { accountId: found.id })
+        notifySessionRevoked(found.id)
       }
       const secureFlag = isSecureAccountCookie(route.req) ? '; Secure' : ''
       route.res.setHeader('set-cookie', [
@@ -203,8 +218,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
         String(parsed.data.nextPassword ?? ''),
         bearer(route),
       )
-      ctx.http.disconnectRevokedSessions(me.id)
-      emitTenantRevoked(ctx, { accountId: me.id })
+      notifySessionRevoked(me.id)
       route.send(200, changed)
     },
     { scope: 'host' },
@@ -217,8 +231,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
 
   authedRoute('DELETE', '/api/account/agents/:id', async (route, me) => {
     const revoked = account.store.revokeSessionById(me.id, String(route.params.id ?? ''))
-    ctx.http.disconnectRevokedSessions(me.id)
-    emitTenantRevoked(ctx, { accountId: me.id })
+    notifySessionRevoked(me.id)
     route.send(200, revoked)
   })
 

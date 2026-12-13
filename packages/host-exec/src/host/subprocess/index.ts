@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { Service, type Context } from 'cordis'
 import { currentTenantScope } from '@biu/host-runtime/data-paths'
-import { getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
+import { bindObservability, getObservabilityPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 export { posixShellArgv, posixShellBin, hostShellKind, describeHostRuntime } from './posix-shell.ts'
 
@@ -181,33 +181,9 @@ export class SubprocessService extends Service {
       this.disposeAll()
     }, 'subprocess.dispose')
 
-    let attachedObs: ObservabilityPort | undefined
-    let detachObs: (() => void) | undefined
-    const bindObs = (obs: ObservabilityPort | undefined) => {
-      if (!obs || obs === attachedObs) return
-      detachObs?.()
-      attachedObs = obs
-      detachObs = obs.registerGauge('subprocess', () => this.getGaugeStats())
-    }
-    ctx.effect(() => {
-      bindObs(getObservabilityPort(ctx))
-      return () => {
-        detachObs?.()
-        detachObs = undefined
-        attachedObs = undefined
-      }
-    }, 'subprocess.observability')
-    ctx.inject(['observability'], (obsCtx) => {
-      const obs = getObservabilityPort(obsCtx)
-      bindObs(obs)
-      return () => {
-        if (attachedObs === obs) {
-          detachObs?.()
-          detachObs = undefined
-          attachedObs = undefined
-        }
-      }
-    })
+    bindObservability(ctx, 'subprocess.observability', (obs) =>
+      obs.registerGauge('subprocess', () => this.getGaugeStats()),
+    )
   }
 
   getGaugeStats(): { active: number; limit: number; queued: number } {

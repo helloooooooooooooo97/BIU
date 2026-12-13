@@ -134,47 +134,6 @@ const ZERO_VERSION = () => 0
 
 type CheckSlot = { kind: 'head' | 'gap' | 'row'; id?: string; top: number; h: number }
 
-function rowTopInTable(table: HTMLTableElement, tr: HTMLTableRowElement) {
-  if (tr.dataset.rowTop != null) {
-    const y = Number(tr.dataset.rowTop)
-    if (Number.isFinite(y)) return (table.tHead?.offsetHeight ?? 0) + y + table.clientTop
-  }
-  let top = tr.offsetTop
-  let parent = tr.offsetParent
-  while (parent instanceof HTMLElement && parent !== table && table.contains(parent)) {
-    top += parent.offsetTop + parent.clientTop
-    parent = parent.offsetParent
-  }
-  return top + table.clientTop
-}
-
-export function measureTableCheckSlots(table: HTMLTableElement): CheckSlot[] | null {
-  if (!table.offsetHeight) return null
-  const next: CheckSlot[] = []
-  const head = table.tHead?.rows[0]
-  if (head && head.offsetHeight > 0) next.push({ kind: 'head', top: 0, h: head.offsetHeight })
-  const rows = table.tBodies[0]?.rows
-  if (rows) {
-    for (let i = 0; i < rows.length; i += 1) {
-      const tr = rows[i]!
-      if (
-        tr.classList.contains('fsdb-table-pad') ||
-        tr.classList.contains('fsdb-group-row') ||
-        tr.classList.contains('fsdb-group-pager') ||
-        tr.classList.contains('fsdb-summary-row')
-      ) {
-        continue
-      }
-      const id = tr.dataset.recordId
-      if (!id) continue
-      const h = tr.offsetHeight
-      if (h <= 0) continue
-      next.push({ kind: 'row', id, top: rowTopInTable(table, tr), h })
-    }
-  }
-  return next
-}
-
 export const TableCheckRail = memo(function TableCheckRail({
   tableRef,
   stackRef,
@@ -183,7 +142,6 @@ export const TableCheckRail = memo(function TableCheckRail({
   items,
   nodes,
   margin,
-  isScrolling: _isScrolling = false,
   forceLive,
   paintCheckHover,
   renderHead,
@@ -197,7 +155,6 @@ export const TableCheckRail = memo(function TableCheckRail({
   items: VirtualItem[]
   nodes: TablePaintNode[]
   margin: number
-  isScrolling?: boolean
   forceLive: boolean
   paintCheckHover: (next: string | 'head' | null, force?: boolean) => void
   renderHead: () => ReactNode
@@ -745,6 +702,42 @@ const NativeTableBody = memo(function NativeTableBody({
   )
 })
 
+function renderWindowedColGroupAndHead(
+  columns: { key: string }[],
+  colWindow: TableColumnSlice,
+  paintedColStyle: (index: number) => CSSProperties,
+  chrome: TableChromeBag,
+) {
+  return (
+    <>
+      <colgroup>
+        {columns.slice(0, colWindow.pin).map((col, index) => (
+          <col key={col.key} data-col-key={col.key} style={paintedColStyle(index)} />
+        ))}
+        {colWindow.padLeft > 0 ? <col key="pad-left" style={padColBox(colWindow.padLeft)} /> : null}
+        {columns.slice(colWindow.start, colWindow.end).map((col, index) => (
+          <col key={col.key} data-col-key={col.key} style={paintedColStyle(colWindow.start + index)} />
+        ))}
+        {colWindow.padRight > 0 ? <col key="pad-right" style={padColBox(colWindow.padRight)} /> : null}
+        <col key="fill" className="fsdb-col-fill" />
+      </colgroup>
+      <thead>
+        <tr>
+          {columns.slice(0, colWindow.pin).map((col) => chrome.paintHeadTh(col))}
+          {colWindow.padLeft > 0 ? (
+            <th key="pad-left" className="fsdb-col-pad" aria-hidden style={padColBox(colWindow.padLeft)} />
+          ) : null}
+          {columns.slice(colWindow.start, colWindow.end).map((col) => chrome.paintHeadTh(col))}
+          {colWindow.padRight > 0 ? (
+            <th key="pad-right" className="fsdb-col-pad" aria-hidden style={padColBox(colWindow.padRight)} />
+          ) : null}
+          <th key="fill" className="fsdb-col-fill" aria-hidden />
+        </tr>
+      </thead>
+    </>
+  )
+}
+
 export type WindowedTableProps = {
   columns: { key: string }[]
   columnWidths: Record<string, number>
@@ -757,7 +750,6 @@ export type WindowedTableProps = {
   pickMode: boolean
   resetKey: string
   forceLiveChecks: boolean
-  checkLayoutExtra: string
   paintRef: RefObject<TablePaintBag>
   chromeRef: RefObject<TableChromeBag>
   colWindowRef: RefObject<TableColumnSlice>
@@ -774,7 +766,6 @@ export type WindowedTableProps = {
   activeRowId: string | null
   cellViewStamp?: string
   actionStamp?: string
-  frozen?: boolean
   retainedRowId?: string | null
   retainedRowKey?: string | null
   retainedColumnKey?: string | null
@@ -809,7 +800,6 @@ export const WindowedTable = memo(function WindowedTable({
   activeRowId,
   cellViewStamp,
   actionStamp,
-  frozen: _frozen = false,
   retainedRowId,
   retainedRowKey,
   retainedColumnKey,
@@ -828,7 +818,7 @@ export const WindowedTable = memo(function WindowedTable({
     () => (wrapCells && !resizingCol ? JSON.stringify(columnWidths) : ''),
     [wrapCells, resizingCol, columnWidths],
   )
-  const { virtualizer, items, margin, isScrolling, scrollDirection, revealRow } = useTableViewport({
+  const { virtualizer, items, margin, scrollDirection, revealRow } = useTableViewport({
     nodes,
     wrapCells,
     resetKey,
@@ -901,7 +891,6 @@ export const WindowedTable = memo(function WindowedTable({
       items={items}
       nodes={nodes}
       margin={margin}
-      isScrolling={isScrolling}
       forceLive={forceLiveChecks}
       paintCheckHover={paintCheckHover}
       renderHead={renderCheckHead}
@@ -923,20 +912,7 @@ export const WindowedTable = memo(function WindowedTable({
                 className="tasks-table is-cols-fixed is-grid fsdb-pinned-head-table"
                 style={{ ...colWidthVars, width: pinnedHead.tableWidth, '--fsdb-pin-title': `${columnPx[0] || 240}px` } as CSSProperties}
               >
-                <colgroup>
-                  {columns.slice(0, colWindow.pin).map((col, index) => <col key={col.key} data-col-key={col.key} style={paintedColStyle(index)} />)}
-                  {colWindow.padLeft > 0 ? <col key="pad-left" style={padColBox(colWindow.padLeft)} /> : null}
-                  {columns.slice(colWindow.start, colWindow.end).map((col, index) => <col key={col.key} data-col-key={col.key} style={paintedColStyle(colWindow.start + index)} />)}
-                  {colWindow.padRight > 0 ? <col key="pad-right" style={padColBox(colWindow.padRight)} /> : null}
-                  <col key="fill" className="fsdb-col-fill" />
-                </colgroup>
-                <thead><tr>
-                  {columns.slice(0, colWindow.pin).map((col) => chrome.paintHeadTh(col))}
-                  {colWindow.padLeft > 0 ? <th key="pad-left" className="fsdb-col-pad" aria-hidden style={padColBox(colWindow.padLeft)} /> : null}
-                  {columns.slice(colWindow.start, colWindow.end).map((col) => chrome.paintHeadTh(col))}
-                  {colWindow.padRight > 0 ? <th key="pad-right" className="fsdb-col-pad" aria-hidden style={padColBox(colWindow.padRight)} /> : null}
-                  <th key="fill" className="fsdb-col-fill" aria-hidden />
-                </tr></thead>
+                {renderWindowedColGroupAndHead(columns, colWindow, paintedColStyle, chrome)}
               </table>
             </div>
           </div>
@@ -964,26 +940,7 @@ export const WindowedTable = memo(function WindowedTable({
         onMouseOver={(event) => chromeRef.current.onMouseOver?.(event)}
         onContextMenu={(event) => chromeRef.current.onContextMenu?.(event)}
       >
-        <colgroup>
-          {columns.slice(0, colWindow.pin).map((col, index) => (
-            <col key={col.key} data-col-key={col.key} style={paintedColStyle(index)} />
-          ))}
-          {colWindow.padLeft > 0 ? <col key="pad-left" style={padColBox(colWindow.padLeft)} /> : null}
-          {columns.slice(colWindow.start, colWindow.end).map((col, index) => (
-            <col key={col.key} data-col-key={col.key} style={paintedColStyle(colWindow.start + index)} />
-          ))}
-          {colWindow.padRight > 0 ? <col key="pad-right" style={padColBox(colWindow.padRight)} /> : null}
-          <col key="fill" className="fsdb-col-fill" />
-        </colgroup>
-        <thead>
-          <tr>
-            {columns.slice(0, colWindow.pin).map((col) => chrome.paintHeadTh(col))}
-            {colWindow.padLeft > 0 ? <th key="pad-left" className="fsdb-col-pad" aria-hidden style={padColBox(colWindow.padLeft)} /> : null}
-            {columns.slice(colWindow.start, colWindow.end).map((col) => chrome.paintHeadTh(col))}
-            {colWindow.padRight > 0 ? <th key="pad-right" className="fsdb-col-pad" aria-hidden style={padColBox(colWindow.padRight)} /> : null}
-            <th key="fill" className="fsdb-col-fill" aria-hidden />
-          </tr>
-        </thead>
+        {renderWindowedColGroupAndHead(columns, colWindow, paintedColStyle, chrome)}
         <TablePaintCtx.Provider value={paintRef}>
           {paintBag.describeNativeCell &&
           paintBag.renderPortalCellContent &&

@@ -407,3 +407,104 @@ test('A1: SharesStore isolates deterministic recordIds across workspaces and mig
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('computeViewPublicStats skips multi-page scans on /data in cloud mode and reuses head items when matchedCount <= 1', async () => {
+  const store = new SharesStore().open(':memory:')
+  store.upsert({ kind: 'record', collection: '/pages', recordId: 'p-1', workspaceId: 'ws1', createdBy: 'u1' })
+  let listCalls = 0
+  const db = {
+    stat: async () => ({ kind: 'collection', schema: { fields: { title: { type: 'string' } } } }),
+    list: async (path: string) => {
+      listCalls += 1
+      if (path === '/data') return { items: [{ id: 'pages::p-1' }], total: 500 }
+      return { items: [{ id: 'p-1' }], total: 1 }
+    },
+  }
+  const savedViews = {
+    viewsFor: () => [{ id: 'all', name: '全部', mode: 'table', sortField: 'title', sortDir: 'asc', filters: {}, columns: ['title'] }],
+  }
+
+  const dataStats = await computeViewPublicStats(db as never, savedViews as never, store, 'data::all', 'u1', 'ws1', undefined, false)
+  assert.deepEqual(dataStats, { matchedCount: 500, publicCount: 0 })
+  assert.equal(listCalls, 1)
+
+  listCalls = 0
+  const singlePageStats = await computeViewPublicStats(db as never, savedViews as never, store, 'pages::all', 'u1', 'ws1', undefined, false)
+  assert.deepEqual(singlePageStats, { matchedCount: 1, publicCount: 1 })
+  assert.equal(listCalls, 1)
+})
+
+test('GET /api/db/shares skips computeViewPublicStats on unshared views unless includeStats=1 is requested', async () => {
+  const { registerDatabaseShareAndAssetRoutes } = await import('./http-routes-shares-assets.ts')
+  const handlers = new Map<string, (route: unknown) => Promise<void>>()
+  const ctx = {
+    http: {
+      route: (method: string, path: string, handler: (route: unknown) => Promise<void>) => {
+        handlers.set(`${method} ${path}`, handler)
+      },
+    },
+    get: () => undefined,
+  }
+  const shares = new SharesStore().open(':memory:')
+  let listCalls = 0
+  const fakeDb = {
+    requirePath: async () => {},
+    stat: async () => ({ kind: 'collection', schema: { fields: { title: { type: 'string' } } } }),
+    list: async () => {
+      listCalls += 1
+      return { items: [{ id: 'pages::p-1' }], total: 42 }
+    },
+  }
+  const savedViews = {
+    viewsFor: () => [{ id: 'all', name: '全部数据', mode: 'table', sortField: 'updatedAt', sortDir: 'desc', filters: {}, columns: ['title'] }],
+  }
+  registerDatabaseShareAndAssetRoutes({
+    ctx: ctx as never,
+    db: fakeDb as never,
+    tags: {} as never,
+    savedViews: savedViews as never,
+    shares,
+    assets: {} as never,
+    activeDataLocation: () => 'cloud',
+    ensureSeedsForPath: () => {},
+    requireSavedViewsPath: async () => {},
+  })
+  const getShares = handlers.get('GET /api/db/shares')
+  assert.ok(getShares)
+
+  const callGet = async (qs: string) => {
+    let status = 0
+    let body: Record<string, unknown> = {}
+    await getShares({
+      query: new URLSearchParams(qs),
+      req: { headers: { host: '127.0.0.1:3000' } },
+      send: (code: number, payload: Record<string, unknown>) => {
+        status = code
+        body = payload
+      },
+    })
+    return { status, body }
+  }
+
+  // 1. Passive toolbar check on unshared view: 0 db.list calls!
+  const passive = await callGet('kind=record&collection=%2Fviews&recordId=data%3A%3Aall')
+  assert.equal(passive.status, 200)
+  assert.equal(passive.body.share, null)
+  assert.equal(passive.body.viewPublicStats, undefined)
+  assert.equal(listCalls, 0)
+
+  // 2. Explicit includeStats=1 (SharePanel public tab opened): computes stats
+  const explicit = await callGet('kind=record&collection=%2Fviews&recordId=data%3A%3Aall&includeStats=1')
+  assert.equal(explicit.status, 200)
+  assert.deepEqual(explicit.body.viewPublicStats, { matchedCount: 42, publicCount: 0 })
+  assert.equal(listCalls, 1)
+
+  // 3. Once share is enabled, GET without includeStats=1 still returns viewPublicStats
+  shares.upsert({ kind: 'record', collection: '/views', recordId: 'data::all' })
+  listCalls = 0
+  const active = await callGet('kind=record&collection=%2Fviews&recordId=data%3A%3Aall')
+  assert.equal(active.status, 200)
+  assert.ok(active.body.share)
+  assert.deepEqual(active.body.viewPublicStats, { matchedCount: 42, publicCount: 0 })
+  assert.equal(listCalls, 1)
+})

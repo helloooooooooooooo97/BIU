@@ -1,9 +1,7 @@
 import { test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import {
-  clearScopedStorage,
   flushDeferredStorageWrites,
-  getTrackedScopedStorageKeys,
   readStorageJson,
   readStorageString,
   removeStorageKey,
@@ -12,8 +10,7 @@ import {
   writeStorageStringDeferred,
 } from './client-storage.ts'
 
-test('client-storage reads/writes strings and JSON safely and clears workspace-scoped keys', () => {
-  clearScopedStorage()
+test('client-storage reads/writes strings and JSON safely across local and session areas', () => {
   removeStorageKey('biu.test.global')
   removeStorageKey('biu.test.scoped')
   removeStorageKey('biu.test.sess', 'session')
@@ -25,10 +22,9 @@ test('client-storage reads/writes strings and JSON safely and clears workspace-s
   assert.equal(readStorageString('biu.test.global'), 'keep')
   assert.deepEqual(readStorageJson('biu.test.scoped', { a: 0 }), { a: 1 })
   assert.equal(readStorageString('biu.test.sess', 'session'), 'tmp')
-  assert.deepEqual(getTrackedScopedStorageKeys().sort(), ['biu.test.scoped', 'biu.test.sess'])
 
-  const cleared = clearScopedStorage()
-  assert.deepEqual(cleared.sort(), ['biu.test.scoped', 'biu.test.sess'])
+  removeStorageKey('biu.test.scoped', { scope: 'workspace' })
+  removeStorageKey('biu.test.sess', { area: 'session', scope: 'workspace' })
   assert.equal(readStorageString('biu.test.global'), 'keep')
   assert.equal(readStorageString('biu.test.scoped'), null)
   assert.equal(readStorageString('biu.test.sess', 'session'), null)
@@ -37,7 +33,8 @@ test('client-storage reads/writes strings and JSON safely and clears workspace-s
 })
 
 test('client-storage namespaces workspace-scoped keys by active biu.workspaceId', () => {
-  clearScopedStorage()
+  localStorage.clear()
+  sessionStorage.clear()
   writeStorageString('biu.workspaceId', 'ws_alpha', { area: 'session' })
   assert.equal(writeStorageJson('fsdb.tags', ['a'], { scope: 'workspace' }), true)
   assert.deepEqual(readStorageJson('fsdb.tags', [], { scope: 'workspace' }), ['a'])
@@ -52,8 +49,30 @@ test('client-storage namespaces workspace-scoped keys by active biu.workspaceId'
   writeStorageString('biu.workspaceId', 'ws_alpha', { area: 'session' })
   assert.deepEqual(readStorageJson('fsdb.tags', [], { scope: 'workspace' }), ['a'])
 
-  clearScopedStorage()
-  removeStorageKey('biu.workspaceId', 'session')
+  localStorage.clear()
+  sessionStorage.clear()
+})
+
+test('writeStorageStringDeferred isolates local and session entries sharing the same key', () => {
+  localStorage.clear()
+  sessionStorage.clear()
+  vi.useFakeTimers()
+  try {
+    writeStorageStringDeferred('biu.shared.key', 'local-val', { area: 'local', delayMs: 120 })
+    writeStorageStringDeferred('biu.shared.key', 'session-val', { area: 'session', delayMs: 120 })
+
+    assert.equal(readStorageString('biu.shared.key', 'local'), 'local-val')
+    assert.equal(readStorageString('biu.shared.key', 'session'), 'session-val')
+
+    flushDeferredStorageWrites()
+    assert.equal(localStorage.getItem('biu.shared.key'), 'local-val')
+    assert.equal(sessionStorage.getItem('biu.shared.key'), 'session-val')
+  } finally {
+    flushDeferredStorageWrites()
+    vi.useRealTimers()
+    localStorage.clear()
+    sessionStorage.clear()
+  }
 })
 
 test('writeStorageString skips redundant identical writes and writeStorageStringDeferred coalesces bursts', () => {

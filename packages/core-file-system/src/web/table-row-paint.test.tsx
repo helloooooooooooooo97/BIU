@@ -69,7 +69,6 @@ function Harness({
           pickMode={false}
           resetKey="paint"
           forceLiveChecks={false}
-          checkLayoutExtra=""
           paintRef={paintRef}
           chromeRef={chromeRef}
           colWindowRef={colWindowRef}
@@ -245,8 +244,7 @@ test('repeated tag catalog renames repaint tag cells while keeping non-tag cells
             pickMode={false}
             resetKey="tag-rename"
             forceLiveChecks={false}
-            checkLayoutExtra=""
-            paintRef={paintRef}
+              paintRef={paintRef}
             chromeRef={chromeRef}
             colWindowRef={colWindowRef}
             tableRef={tableRef as RefObject<HTMLTableElement | null>}

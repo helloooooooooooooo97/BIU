@@ -761,6 +761,33 @@ export class SavedViewsStore {
     return out.sort((a, b) => String(a.table).localeCompare(String(b.table)) || String(a.title).localeCompare(String(b.title)))
   }
 
+  rowById(
+    id: string,
+    tables: CollectionInfo[],
+    accountId = '',
+    workspaceId = this.resolveWorkspaceId(),
+  ): DbRecord | null {
+    const rawId = String(id ?? '')
+    if (!rawId) return null
+    const { tablePath, viewId } = parseViewRowId(rawId)
+    if (!tablePath || tablePath === '/' || tablePath === VIEWS_COLLECTION_PATH || !viewId) return null
+    if (viewRecordId(tablePath, viewId) !== rawId) return null
+    const table = tables.find((item) => normalizeCollectionPath(item.path) === tablePath)
+    const stored = table
+      ? this.ensureSeedViews(tablePath, table, workspaceId)
+      : (this.byPath.get(bucketKey(workspaceId, tablePath)) ?? [])
+    const view = stored.find((item) => viewRecordId(tablePath, item.id) === rawId)
+    if (!view) return null
+    if (!this.canAccountSeeView(workspaceId, tablePath, view, accountId)) return null
+    const viewRole =
+      accountId && this.policyGuard?.viewRoleFor
+        ? this.policyGuard.viewRoleFor(workspaceId, tablePath, view, accountId) ?? undefined
+        : undefined
+    const shareScope = workspaceId ? this.policyGuard?.shareScopesFor?.(workspaceId)?.get(rawId) : undefined
+    const label = table ? String(table.view?.title ?? table.label ?? tablePath) : tablePath
+    return asRecord(tablePath, label, view, table?.view?.icon, viewRole, shareScope)
+  }
+
   create(
     fields: Record<string, unknown>,
     tables: CollectionInfo[],
@@ -1353,7 +1380,7 @@ export function viewsCollection(
       },
     },
     list,
-    get: (id) => list().find((row) => row.id === id) ?? null,
+    get: (id) => store.rowById(id, tables(), accountId()),
     update: (id, patch) => store.write(id, patch, accountId(), tables()),
     create: (rows) => rows.map((fields) => store.create(fields, tables(), accountId())),
     remove: async (query) => {

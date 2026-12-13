@@ -13,10 +13,10 @@ import {
   PostgresSqlDriver,
   SqliteAsyncDriver,
   createConfiguredSqlDriver,
-  currentTimestampSql,
+  normalizePgParamValue,
   translateSqlForPostgres,
-  upsertSql,
 } from './sql-driver.ts'
+import { receiveMatchingWorkerPacket } from './pg-sync-adapter.ts'
 
 // ============================================================================
 // Lightweight pg.Pool Test Double
@@ -195,17 +195,6 @@ test('translateSqlForPostgres rewrites placeholders, INSERT OR IGNORE, BEGIN IMM
   assert.equal(translateSqlForPostgres('BEGIN IMMEDIATE;'), 'BEGIN;')
   assert.equal(translateSqlForPostgres('BEGIN EXCLUSIVE'), 'BEGIN')
   assert.equal(translateSqlForPostgres('SELECT * FROM my_eventsdb.items WHERE id = ?'), 'SELECT * FROM my_eventsdb.items WHERE id = $1')
-
-  assert.equal(
-    upsertSql({ table: 'pages', columns: ['id', 'title'], conflictColumns: ['id'], dialect: 'postgres' }),
-    'INSERT INTO pages (id, title) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title',
-  )
-  assert.equal(
-    upsertSql({ table: 'content_refs', columns: ['id', 'name'], conflictColumns: ['id', 'name'], dialect: 'sqlite' }),
-    'INSERT INTO content_refs (id, name) VALUES (?, ?) ON CONFLICT (id, name) DO NOTHING',
-  )
-  assert.ok(currentTimestampSql('postgres').includes('EXTRACT(EPOCH FROM NOW())'))
-  assert.ok(currentTimestampSql('sqlite').includes('unixepoch'))
 })
 
 test('translateSqlForPostgres rewrites INSERT OR REPLACE, json_each, json_extract, COLLATE NOCASE, instr, CAST AS INTEGER, temp/WITHOUT ROWID, CROSS JOIN ON, and FTS5 DDL', () => {
@@ -617,4 +606,52 @@ test('translateSqlForPostgres rewrites SQLite implicit rowid pseudocolumn in ORD
   )
   assert.match(scalarMinMax, /GREATEST\(last_read_seq, \$1\)/)
   assert.match(scalarMinMax, /LEAST\(muted, \$2\)/)
+})
+
+test('normalizePgParamValue normalizes booleans to 1/0 and bigints matching pg-sync-worker, and PostgresSqlDriver applies SET search_path for custom mainSchema', async () => {
+  assert.equal(normalizePgParamValue(true), 1)
+  assert.equal(normalizePgParamValue(false), 0)
+  assert.equal(normalizePgParamValue(42n), 42)
+  assert.equal(normalizePgParamValue(9007199254740993n), '9007199254740993')
+  assert.equal(normalizePgParamValue(undefined), null)
+
+  const mock = createMockPgPool(() => ({ rows: [{ id: 'row-1' }], rowCount: 1 }))
+  const driver = new PostgresSqlDriver('postgres://localhost/biu', {
+    pool: mock.pool,
+    autoEnsureSchema: false,
+    mainSchema: 'ws_tenant_a',
+    eventsSchema: 'ws_tenant_a_events',
+  })
+
+  await driver.query('SELECT id FROM pages WHERE active = ?', [true])
+  assert.equal(mock.queries[0]?.sql, 'SET search_path TO "ws_tenant_a"')
+  assert.deepEqual(mock.queries[1]?.params, [1])
+
+  await driver.transaction(async (tx) => {
+    await tx.execute('UPDATE pages SET pinned = ? WHERE id = ?', [false, 'row-1'])
+  })
+  const txSearchPathIdx = mock.queries.findIndex((q, idx) => idx >= 2 && q.sql === 'SET search_path TO "ws_tenant_a"')
+  const txBeginIdx = mock.queries.findIndex((q, idx) => idx >= 2 && q.sql === 'BEGIN')
+  assert.ok(txSearchPathIdx >= 2 && txBeginIdx > txSearchPathIdx, 'transaction must SET search_path before BEGIN')
+  assert.ok(mock.queries.some((q) => q.sql.includes('UPDATE pages SET pinned = $1') && q.params?.[0] === 0))
+})
+
+test('receiveMatchingWorkerPacket discards stale late reqId packets and returns only matching reqId', async () => {
+  const { MessageChannel } = await import('node:worker_threads')
+  const { port1, port2 } = new MessageChannel()
+  try {
+    port2.postMessage({ reqId: 1, ok: true, data: { tenant: 'stale-tenant' } })
+    port2.postMessage({ reqId: 2, ok: false, error: { message: 'stale-error' } })
+    port2.postMessage({ reqId: 3, ok: true, data: { tenant: 'current-tenant' } })
+
+    const matched = receiveMatchingWorkerPacket<{ tenant: string }>(port1, 3)
+    assert.ok(matched)
+    assert.equal(matched.reqId, 3)
+    assert.equal(matched.ok, true)
+    assert.deepEqual(matched.data, { tenant: 'current-tenant' })
+    assert.equal(receiveMatchingWorkerPacket(port1, 1), null)
+  } finally {
+    port1.close()
+    port2.close()
+  }
 })

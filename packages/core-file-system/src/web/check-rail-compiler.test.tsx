@@ -121,7 +121,6 @@ describe('WindowedTable CheckRail under React 19 Compiler', () => {
               checkHoverRef={checkHoverRef}
               colWindowRef={colWindowRef}
               paintCheckHover={paintCheckHover}
-              checkLayoutExtra=""
               nodes={nodes}
               columns={columns}
               columnWidths={{ title: 200 }}

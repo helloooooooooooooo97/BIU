@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react'
 import { ArrowPathIcon, CpuChipIcon, UserIcon } from '@heroicons/react/16/solid'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
-import { apiFetch } from '@biu/web-client/api-client'
 import { onAppEvents } from '@biu/web-client/app-events'
 import { resolveSessionMascot, SidebarMascot } from '@biu/public-mascot'
 import { asPerson, asPersonList, personKey, type PersonValue } from '@biu/type-file-system'
@@ -63,23 +62,11 @@ function loadMemberDirectory(): Promise<Map<string, MemberPerson>> {
   if (memberDirCache && Date.now() - memberDirLoadedAt < MEMBERS_TTL_MS) return Promise.resolve(memberDirCache)
   if (memberDirInflight) return memberDirInflight
   const startGen = cacheGen
-  const params = new URLSearchParams({
-    path: WORKSPACE_MEMBERS_COLLECTION_PATH,
-    limit: '500',
-    columns: 'title,email,avatar',
-  })
-  const req = apiFetch(`/api/db/list?${params.toString()}`)
-    .then(async (res) => {
-      if (!res.ok) return new Map<string, MemberPerson>()
-      const page = (await res.json()) as { items?: Array<Record<string, unknown>> }
+  const req = loadMembers()
+    .then((rows) => {
       const map = new Map<string, MemberPerson>()
-      for (const item of page?.items ?? []) {
-        const id = String(item?.id ?? '').trim()
-        if (!id) continue
-        const email = String(item.email ?? '').trim()
-        const name = String(item.title ?? '').trim() || String(item.name ?? '').trim() || email || id.slice(0, 8)
-        const avatar = typeof item.avatar === 'string' ? item.avatar.trim() : ''
-        map.set(id, { id, name, email, ...(avatar ? { avatar } : {}) })
+      for (const item of rows) {
+        if (item.id) map.set(item.id, item)
       }
       if (cacheGen === startGen) {
         memberDirCache = map

@@ -45,7 +45,9 @@ export interface UseBrowserSseSyncOptions {
   quietUntilRef: RefObject<number>
   treeKidsByParentRef: RefObject<Record<string, DbRecord[]>>
   loadTreeKidsRef: RefObject<(parentId: string, force?: boolean) => Promise<void>>
-  reloadRef: RefObject<(opts?: { force?: boolean; reuseGroups?: boolean }) => Promise<boolean>>
+  reloadRef: RefObject<
+    (opts?: { force?: boolean; reuseGroups?: boolean; coalesce?: boolean }) => Promise<boolean>
+  >
   syncViewsRef: RefObject<() => Promise<void>>
   deltaView: {
     q: string

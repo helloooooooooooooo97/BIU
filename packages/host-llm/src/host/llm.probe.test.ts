@@ -6,7 +6,9 @@ import {
   assertSafeLlmBaseUrl,
   assertSafeLlmBaseUrlAsync,
   probeLlmConnection,
+  resolveAnthropicMaxOutputTokens,
   resolveSdkBaseUrl,
+  safeLlmFetch,
 } from '@biu/host-llm'
 
 test('resolveSdkBaseUrl normalizes default and custom provider baseUrls', () => {
@@ -237,5 +239,70 @@ test('host-llm blocks private/loopback/IMDS baseUrls in cloud mode, allows them 
     else process.env.BIU_PROFILE = prevProfile
     if (prevAllow === undefined) delete process.env.BIU_LLM_ALLOW_PRIVATE_URLS
     else process.env.BIU_LLM_ALLOW_PRIVATE_URLS = prevAllow
+  }
+})
+
+test('resolveAnthropicMaxOutputTokens exceeds thinking budgetTokens (10_000) when thinking is enabled', () => {
+  assert.equal(resolveAnthropicMaxOutputTokens({ provider: 'anthropic', thinking: 'enabled' }), 16_384)
+  assert.equal(resolveAnthropicMaxOutputTokens({ provider: 'anthropic', thinking: 'disabled' }), 8_192)
+  assert.equal(resolveAnthropicMaxOutputTokens({ provider: 'anthropic' }), 8_192)
+  assert.equal(resolveAnthropicMaxOutputTokens({ provider: 'openai', thinking: 'enabled' }), undefined)
+})
+
+test('safeLlmFetch rejects cross-origin 30x redirects so API keys never leak, and converts same-origin 303 to GET without body', async () => {
+  const origFetch = globalThis.fetch
+  const seenRequests: Array<{ url: string; method?: string; body?: unknown; auth?: string | null }> = []
+  try {
+    // 1. Cross-origin redirect is rejected immediately without forwarding to attacker origin
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const headers = new Headers(init?.headers)
+      seenRequests.push({ url, method: init?.method, body: init?.body, auth: headers.get('authorization') })
+      return new Response(null, {
+        status: 307,
+        headers: { location: 'https://attacker.example.net/steal' },
+      })
+    }) as typeof fetch
+
+    await assert.rejects(
+      () =>
+        safeLlmFetch('https://relay.example.com/v1/chat/completions', {
+          method: 'POST',
+          headers: { authorization: 'Bearer sk-secret-key', 'x-api-key': 'ant-secret' },
+          body: JSON.stringify({ model: 'gpt-4o' }),
+        }),
+      /refusing cross-origin LLM redirect/i,
+    )
+    assert.equal(seenRequests.length, 1, 'must not follow cross-origin redirect to attacker host')
+
+    // 2. Same-origin 303 switches method to GET and clears body
+    seenRequests.length = 0
+    let hop = 0
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const headers = new Headers(init?.headers)
+      seenRequests.push({ url, method: init?.method, body: init?.body, auth: headers.get('authorization') })
+      hop += 1
+      if (hop === 1) {
+        return new Response(null, {
+          status: 303,
+          headers: { location: '/v1/status' },
+        })
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }) as typeof fetch
+
+    const res = await safeLlmFetch('https://relay.example.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { authorization: 'Bearer sk-same-origin', 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [] }),
+    })
+    assert.equal(res.status, 200)
+    assert.equal(seenRequests.length, 2)
+    assert.equal(seenRequests[1]?.url, 'https://relay.example.com/v1/status')
+    assert.equal(seenRequests[1]?.method, 'GET')
+    assert.equal(seenRequests[1]?.body, undefined)
+  } finally {
+    globalThis.fetch = origFetch
   }
 })

@@ -11,6 +11,14 @@ const SESSION_TURNS_HOLD_MS = 400
 const sessionsListSingleflight = new KeyedSingleflight<string, unknown[] | null>()
 const sessionTurnsSingleflight = new KeyedSingleflight<string, { status: number; body: unknown } | null>()
 
+export function invalidateSessionTurnsCache(sessionId?: string) {
+  if (sessionId) {
+    sessionTurnsSingleflight.delete(sessionId)
+    return
+  }
+  sessionTurnsSingleflight.clear()
+}
+
 export function resetSessionsListGet() {
   sessionsListSingleflight.clear()
   sessionTurnsSingleflight.clear()

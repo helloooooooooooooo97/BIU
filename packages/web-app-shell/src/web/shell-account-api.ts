@@ -8,7 +8,6 @@ import { t } from '@biu/public-i18n'
 import {
   ACCOUNT_CONTRACTS,
   type ApiContract,
-  type ContractBody,
   type ContractResponse,
 } from '@biu/types/api-contracts'
 import './locales/index.ts'
@@ -205,57 +204,6 @@ export async function accountFetch(token: string, path: string, init?: RequestIn
     throw err
   }
   return body as Record<string, unknown>
-}
-
-export async function loginAccountApi(
-  body: ContractBody<typeof ACCOUNT_CONTRACTS.login>,
-): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.login>> {
-  return callAccountApi('', ACCOUNT_CONTRACTS.login, { body })
-}
-
-export async function registerAccountApi(
-  body: ContractBody<typeof ACCOUNT_CONTRACTS.register>,
-): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.register>> {
-  return callAccountApi('', ACCOUNT_CONTRACTS.register, { body })
-}
-
-export async function getActiveWorkspaceApi(
-  token: string,
-): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.getActiveWorkspace>> {
-  return callAccountApi(token, ACCOUNT_CONTRACTS.getActiveWorkspace)
-}
-
-export async function setActiveWorkspaceApi(
-  token: string,
-  workspaceId: string,
-): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.setActiveWorkspace>> {
-  return callAccountApi(token, ACCOUNT_CONTRACTS.setActiveWorkspace, { body: { workspaceId } })
-}
-
-export async function listWorkspacesApi(
-  token: string,
-): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.listWorkspaces>> {
-  return callAccountApi(token, ACCOUNT_CONTRACTS.listWorkspaces)
-}
-
-export async function createWorkspaceApi(
-  token: string,
-  body: ContractBody<typeof ACCOUNT_CONTRACTS.createWorkspace>,
-): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.createWorkspace>> {
-  return callAccountApi(token, ACCOUNT_CONTRACTS.createWorkspace, { body })
-}
-
-export async function acceptWorkspaceInviteApi(
-  token: string,
-  inviteToken: string,
-): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.acceptInvite>> {
-  return callAccountApi(token, ACCOUNT_CONTRACTS.acceptInvite, { params: { token: inviteToken } })
-}
-
-export async function getCloudStatusApi(
-  token: string,
-): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.getCloudStatus>> {
-  return callAccountApi(token, ACCOUNT_CONTRACTS.getCloudStatus)
 }
 
 const ACCOUNT_ME_HOLD_MS = 400
