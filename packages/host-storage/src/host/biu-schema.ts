@@ -810,7 +810,28 @@ CREATE INDEX IF NOT EXISTS content_mentions_target ON content_mentions(target_ki
 CREATE INDEX IF NOT EXISTS content_mentions_source ON content_mentions(source_collection, source_id);
 `
 
-const CREATE_LATEST_SQL = `${CREATE_CORE_SQL}\n${CREATE_EDITOR_SQL}\n${CREATE_EDITOR_V2_SQL}\n${CREATE_CHANNELS_SQL}\n${CREATE_ACCESS_REQUESTS_SQL}\n${CREATE_PAGE_REVISIONS_SQL}\n${CREATE_RESOURCE_ACTIVATIONS_SQL}\n${CREATE_PLUGIN_VERSION_STATE_SQL}\n${CREATE_PLUGIN_PUBLIC_SQL}\n${CREATE_NOTICES_AND_CONTENT_TURNS_SQL}\n${CREATE_CONTENT_MENTIONS_SQL}`
+export const CREATE_MCP_SERVERS_SQL = `
+CREATE TABLE IF NOT EXISTS mcp_servers (
+  workspace_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  config_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (workspace_id, server_id)
+);
+CREATE INDEX IF NOT EXISTS mcp_servers_workspace ON mcp_servers(workspace_id, server_id);
+
+CREATE TABLE IF NOT EXISTS mcp_user_enabled (
+  workspace_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (workspace_id, account_id, server_id)
+);
+CREATE INDEX IF NOT EXISTS mcp_user_enabled_account ON mcp_user_enabled(workspace_id, account_id);
+`
+
+const CREATE_LATEST_SQL = `${CREATE_CORE_SQL}\n${CREATE_EDITOR_SQL}\n${CREATE_EDITOR_V2_SQL}\n${CREATE_CHANNELS_SQL}\n${CREATE_ACCESS_REQUESTS_SQL}\n${CREATE_PAGE_REVISIONS_SQL}\n${CREATE_RESOURCE_ACTIVATIONS_SQL}\n${CREATE_PLUGIN_VERSION_STATE_SQL}\n${CREATE_PLUGIN_PUBLIC_SQL}\n${CREATE_NOTICES_AND_CONTENT_TURNS_SQL}\n${CREATE_CONTENT_MENTIONS_SQL}\n${CREATE_MCP_SERVERS_SQL}`
 
 function hasTable(db: DatabaseSync, name: string) {
   return tableNames(db).includes(name)

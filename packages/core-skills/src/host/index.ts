@@ -18,7 +18,14 @@ import {
   currentSessionId,
   normalizePromptLocale,
 } from '@biu/host-runtime/data-paths'
-import { bindObservability, getAccountPort, getObservabilityPort } from '@biu/host-runtime/ports'
+import {
+  bindObservability,
+  getAccountPort,
+  getBlobPort,
+  getObservabilityPort,
+  getSqlDriverPort,
+  type BlobStorePort,
+} from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { skillsCollection } from './collection.ts'
 import {
@@ -54,7 +61,10 @@ export class SkillsService extends Service {
 
   constructor(ctx: Context) {
     super(ctx, 'skills')
-    this.defaultStore = new SkillsStore()
+    this.defaultStore = new SkillsStore(undefined, undefined, {
+      sql: () => getSqlDriverPort(this.ctx),
+      blob: () => getBlobPort(this.ctx),
+    })
     ctx.effect(() => {
       const offDeleted = ctx.on('workspace/deleted', ({ workspaceId }) => {
         const safe = String(workspaceId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '')
@@ -115,6 +125,17 @@ export class SkillsService extends Service {
     return this.isSkillOwner(id, wsId, accountId)
   }
 
+  private cloudBlobStore(): BlobStorePort | null {
+    const blob = getBlobPort(this.ctx)
+    if (!blob) return null
+    if (getRuntimePolicy().hostMode === 'cloud' || blob.driver !== 'local') return blob
+    return null
+  }
+
+  private userEnabledBlobKey(wsId: string, accountId: string): string {
+    return `skills/${wsId}/.user-enabled/${accountId}.json`
+  }
+
   private activeStore(): SkillsStore | null {
     if (getRuntimePolicy().authzMode !== 'rbac') return this.defaultStore
     const rawWorkspaceId = currentRequestWorkspaceId().trim()
@@ -125,6 +146,8 @@ export class SkillsService extends Service {
     store = new SkillsStore(workspaceSkillRoot(safe), safe, {
       isIdTaken: (id) => this.isIdTakenByOtherWorkspace(id, rawWorkspaceId),
       canReuseDraft: (id) => this.canReuseSkillDraft(id, rawWorkspaceId),
+      sql: () => getSqlDriverPort(this.ctx),
+      blob: () => getBlobPort(this.ctx),
     })
     this.workspaceStores.set(safe, store)
     return store
@@ -150,6 +173,38 @@ export class SkillsService extends Service {
     const authz = getAccountPort(this.ctx)?.authorization
     const actor = authz?.currentActor?.()
     if (!authz?.authorize || !actor) return true
+    return authz.authorize(actor, 'resource:read', {
+      type: 'record',
+      workspaceId: actor.workspaceId,
+      collection: '/skills',
+      recordId: id,
+    }).allowed
+  }
+
+  private async canReadSkillAsync(id: string): Promise<boolean> {
+    if (getRuntimePolicy().authzMode !== 'rbac') return true
+    const authz = getAccountPort(this.ctx)?.authorization as
+      | (NonNullable<ReturnType<typeof getAccountPort>>['authorization'] & {
+          authorizeAsync?: (
+            actor: unknown,
+            action: string,
+            target: unknown,
+          ) => Promise<{ allowed: boolean }>
+        })
+      | undefined
+    const actor = authz?.currentActor?.()
+    if (!authz || !actor) return true
+    if (typeof authz.authorizeAsync === 'function') {
+      return (
+        await authz.authorizeAsync(actor, 'resource:read', {
+          type: 'record',
+          workspaceId: actor.workspaceId,
+          collection: '/skills',
+          recordId: id,
+        })
+      ).allowed
+    }
+    if (!authz.authorize) return true
     return authz.authorize(actor, 'resource:read', {
       type: 'record',
       workspaceId: actor.workspaceId,
@@ -204,6 +259,18 @@ export class SkillsService extends Service {
 
   private async loadUserEnabledMapAsync(wsId: string, accountId: string): Promise<Map<string, boolean>> {
     const key = `${wsId}\0${accountId}`
+    const blob = this.cloudBlobStore()
+    if (blob) {
+      let map = new Map<string, boolean>()
+      try {
+        const raw = await blob.get(this.userEnabledBlobKey(wsId, accountId))
+        if (raw) map = this.parseUserEnabledJson(raw.toString('utf8'))
+      } catch {
+        /* 忽略损坏或尚未初始化的个人开关文件 */
+      }
+      this.userEnabledCache.set(key, map)
+      return map
+    }
     const hit = this.userEnabledCache.get(key)
     if (hit) return hit
     let map = new Map<string, boolean>()
@@ -227,13 +294,37 @@ export class SkillsService extends Service {
   private async writeUserEnabledAsync(wsId: string, accountId: string, skillId: string, enabled: boolean) {
     const map = await this.loadUserEnabledMapAsync(wsId, accountId)
     map.set(skillId, enabled)
+    const serialized = JSON.stringify(Object.fromEntries(map), null, 2)
+    const blob = this.cloudBlobStore()
+    if (blob) {
+      await blob.put(this.userEnabledBlobKey(wsId, accountId), serialized, {
+        contentType: 'application/json; charset=utf-8',
+      })
+      return
+    }
     const dir = join(workspaceSkillRoot(wsId), '.user-enabled')
     await mkdir(dir, { recursive: true })
-    await writeFileAtomicAsync(this.userEnabledFilePath(wsId, accountId), JSON.stringify(Object.fromEntries(map), null, 2))
+    await writeFileAtomicAsync(this.userEnabledFilePath(wsId, accountId), serialized)
   }
 
   private isSkillOwner(id: string, workspaceId: string, accountId: string): boolean {
     const owners = getAccountPort(this.ctx)?.store?.collectionRecordOwners?.(workspaceId, '/skills')
+    if (!owners) return true
+    const ownerId = owners.get(id)
+    if (!ownerId) return false
+    return ownerId === accountId
+  }
+
+  private async isSkillOwnerAsync(id: string, workspaceId: string, accountId: string): Promise<boolean> {
+    const store = getAccountPort(this.ctx)?.store as
+      | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
+          collectionRecordOwnersAsync?: (ws: string, col: string) => Promise<Map<string, string>>
+        })
+      | undefined
+    const owners =
+      typeof store?.collectionRecordOwnersAsync === 'function'
+        ? await store.collectionRecordOwnersAsync(workspaceId, '/skills')
+        : store?.collectionRecordOwners?.(workspaceId, '/skills')
     if (!owners) return true
     const ownerId = owners.get(id)
     if (!ownerId) return false
@@ -251,12 +342,44 @@ export class SkillsService extends Service {
     return false
   }
 
+  private async legacyEnabledForViewerAsync(skill: SkillRecord): Promise<boolean> {
+    const scope = this.userEnabledScope()
+    if (!scope) return skill.enabled
+    const map = await this.loadUserEnabledMapAsync(scope.wsId, scope.accountId)
+    if (map.has(skill.id)) return map.get(skill.id)!
+    if (await this.isSkillOwnerAsync(skill.id, scope.rawWorkspaceId, scope.rawAccountId)) {
+      return skill.enabled
+    }
+    return false
+  }
+
   private activationContext() {
     const account = getAccountPort(this.ctx)?.store
     const activations = account?.activations
     if (!activations) return null
     const workspaceId =
       currentRequestWorkspaceId().trim() || String(account?.activeWorkspaceId?.() ?? '').trim() || 'default'
+    const accountId = currentAccountId().trim() || 'local'
+    return { account, activations, workspaceId, accountId }
+  }
+
+  private async activationContextAsync() {
+    const account = getAccountPort(this.ctx)?.store as
+      | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
+          activeWorkspaceIdAsync?: () => Promise<string | null>
+          tenantForRecordAsync?: (col: string, id: string) => Promise<{ workspaceId: string; accountId: string } | null>
+        })
+      | undefined
+    const activations = account?.activations
+    if (!activations) return null
+    const workspaceId =
+      currentRequestWorkspaceId().trim() ||
+      String(
+        (typeof account?.activeWorkspaceIdAsync === 'function'
+          ? await account.activeWorkspaceIdAsync()
+          : account?.activeWorkspaceId?.()) ?? '',
+      ).trim() ||
+      'default'
     const accountId = currentAccountId().trim() || 'local'
     return { account, activations, workspaceId, accountId }
   }
@@ -273,6 +396,29 @@ export class SkillsService extends Service {
       resourceId: skill.id,
       accountId: ctx.accountId,
     })
+    return resolveViewerActivation('skill', bundle, legacy)
+  }
+
+  async resolveSkillViewerActivationAsync(skill: SkillRecord): Promise<EffectiveViewerActivation> {
+    const legacy = await this.legacyEnabledForViewerAsync(skill)
+    const ctx = await this.activationContextAsync()
+    if (!ctx) {
+      return resolveViewerActivation('skill', emptyActivationBundle(), legacy)
+    }
+    const bundle =
+      typeof ctx.activations.bundleForAsync === 'function'
+        ? await ctx.activations.bundleForAsync({
+            workspaceId: ctx.workspaceId,
+            resourceKind: 'skill',
+            resourceId: skill.id,
+            accountId: ctx.accountId,
+          })
+        : ctx.activations.bundleFor({
+            workspaceId: ctx.workspaceId,
+            resourceKind: 'skill',
+            resourceId: skill.id,
+            accountId: ctx.accountId,
+          })
     return resolveViewerActivation('skill', bundle, legacy)
   }
 
@@ -302,8 +448,52 @@ export class SkillsService extends Service {
     })
   }
 
+  async resolveSkillAgentActivationAsync(skill: SkillRecord, sessionId: string): Promise<EffectiveAgentActivation> {
+    const legacy = await this.legacyEnabledForViewerAsync(skill)
+    const ctx = await this.activationContextAsync()
+    if (!ctx) {
+      return resolveAgentActivation('skill', emptyActivationBundle(), {
+        agentId: sessionId,
+        usePersonalOverride: true,
+        legacyEnabled: legacy,
+      })
+    }
+    const tenant =
+      typeof ctx.account?.tenantForRecordAsync === 'function'
+        ? await ctx.account.tenantForRecordAsync('/agents', sessionId)
+        : ctx.account?.tenantForRecord?.('/agents', sessionId)
+    const agentOwner = tenant?.accountId?.trim() || ctx.accountId
+    const usePersonalOverride = ctx.accountId === 'local' || ctx.accountId === agentOwner
+    const bundle =
+      typeof ctx.activations.bundleForAsync === 'function'
+        ? await ctx.activations.bundleForAsync({
+            workspaceId: ctx.workspaceId,
+            resourceKind: 'skill',
+            resourceId: skill.id,
+            accountId: ctx.accountId,
+            agentOwnerAccountId: agentOwner,
+          })
+        : ctx.activations.bundleFor({
+            workspaceId: ctx.workspaceId,
+            resourceKind: 'skill',
+            resourceId: skill.id,
+            accountId: ctx.accountId,
+            agentOwnerAccountId: agentOwner,
+          })
+    return resolveAgentActivation('skill', bundle, {
+      agentId: sessionId,
+      usePersonalOverride,
+      legacyEnabled: legacy,
+    })
+  }
+
   private withAccountEnabled(skill: SkillRecord): SkillRecord & { activationScope?: string } {
     const view = this.resolveSkillViewerActivation(skill)
+    return { ...skill, enabled: view.enabled, activationScope: view.summary }
+  }
+
+  private async withAccountEnabledAsync(skill: SkillRecord): Promise<SkillRecord & { activationScope?: string }> {
+    const view = await this.resolveSkillViewerActivationAsync(skill)
     return { ...skill, enabled: view.enabled, activationScope: view.summary }
   }
 
@@ -319,7 +509,7 @@ export class SkillsService extends Service {
   async listAsync(): Promise<Array<SkillRecord & { activationScope?: string }>> {
     await this.primeUserEnabledScopeAsync()
     const raw = (await this.activeStore()?.listAsync()) ?? []
-    return raw.map((skill) => this.withAccountEnabled(skill))
+    return Promise.all(raw.map((skill) => this.withAccountEnabledAsync(skill)))
   }
 
   listEnabled() {
@@ -338,13 +528,15 @@ export class SkillsService extends Service {
     await this.primeUserEnabledScopeAsync()
     const sessionId = currentSessionId()
     const raw = (await this.activeStore()?.listAsync()) ?? []
-    return raw
-      .filter((skill) => {
-        if (!skill.description.trim() || !this.canReadSkill(skill.id)) return false
-        if (sessionId) return this.resolveSkillAgentActivation(skill, sessionId).autoInject
-        return this.resolveSkillViewerActivation(skill).enabled
-      })
-      .map((skill) => this.withAccountEnabled(skill))
+    const out: Array<SkillRecord & { activationScope?: string }> = []
+    for (const skill of raw) {
+      if (!skill.description.trim() || !(await this.canReadSkillAsync(skill.id))) continue
+      const allowed = sessionId
+        ? (await this.resolveSkillAgentActivationAsync(skill, sessionId)).autoInject
+        : (await this.resolveSkillViewerActivationAsync(skill)).enabled
+      if (allowed) out.push(await this.withAccountEnabledAsync(skill))
+    }
+    return out
   }
 
   summaries(): SkillSummary[] {
@@ -373,7 +565,7 @@ export class SkillsService extends Service {
   async recordOrNullAsync(id: string) {
     await this.primeUserEnabledScopeAsync()
     const skill = (await this.activeStore()?.getAsync(id)) ?? null
-    return skill ? this.withAccountEnabled(skill) : null
+    return skill ? this.withAccountEnabledAsync(skill) : null
   }
 
   /** 只读派生：这条技能目录里已落盘的文件（相对路径，已排序）。 */
@@ -400,12 +592,12 @@ export class SkillsService extends Service {
   }
 
   async fileTextAsync(id: string, path: string): Promise<string> {
-    if (!this.canReadSkill(id)) throw new Error(`permission denied: skill ${id}`)
+    if (!(await this.canReadSkillAsync(id))) throw new Error(`permission denied: skill ${id}`)
     return (await this.requireStore().readFileAsync(id, path)).text
   }
 
   async fileBytesAsync(id: string, path: string): Promise<Buffer> {
-    if (!this.canReadSkill(id)) throw new Error(`permission denied: skill ${id}`)
+    if (!(await this.canReadSkillAsync(id))) throw new Error(`permission denied: skill ${id}`)
     return (await this.requireStore().readFileBytesAsync(id, path)).bytes
   }
 
@@ -423,11 +615,11 @@ export class SkillsService extends Service {
   }
 
   async readAsync(id: string) {
-    if (!this.canReadSkill(id)) throw new Error(`permission denied: skill ${id}`)
+    if (!(await this.canReadSkillAsync(id))) throw new Error(`permission denied: skill ${id}`)
     await this.primeUserEnabledScopeAsync()
     const raw = await this.requireStore().getAsync(id)
     if (!raw) throw new Error(`unknown skill: ${id}`)
-    return this.formatReadSkill(id, raw)
+    return this.formatReadSkillAsync(id, raw)
   }
 
   private formatReadSkill(id: string, raw: SkillRecord) {
@@ -439,6 +631,25 @@ export class SkillsService extends Service {
       }
     }
     const skill = this.withAccountEnabled(raw)
+    return {
+      id: skill.id,
+      name: skill.name,
+      description: skill.description,
+      source: skill.source,
+      enabled: skill.enabled,
+      body: skill.notes,
+    }
+  }
+
+  private async formatReadSkillAsync(id: string, raw: SkillRecord) {
+    const sessionId = currentSessionId()
+    if (sessionId) {
+      const act = await this.resolveSkillAgentActivationAsync(raw, sessionId)
+      if (act.reason === 'agent-off') {
+        throw new Error(`技能 ${id} 已在当前代理中停用`)
+      }
+    }
+    const skill = await this.withAccountEnabledAsync(raw)
     return {
       id: skill.id,
       name: skill.name,
@@ -462,7 +673,7 @@ export class SkillsService extends Service {
     const scope = this.userEnabledScope()
     if (scope) await this.writeUserEnabledAsync(scope.wsId, scope.accountId, created.id, created.enabled)
     this.changed()
-    return this.withAccountEnabled(created)
+    return this.withAccountEnabledAsync(created)
   }
 
   import(input: SkillImportInput) {
@@ -478,7 +689,7 @@ export class SkillsService extends Service {
     const scope = this.userEnabledScope()
     if (scope) await this.writeUserEnabledAsync(scope.wsId, scope.accountId, created.id, created.enabled)
     this.changed()
-    return this.withAccountEnabled(created)
+    return this.withAccountEnabledAsync(created)
   }
 
   async migrateLegacyDirectories(): Promise<number> {
@@ -537,11 +748,11 @@ export class SkillsService extends Service {
         ? await this.requireStore().patchAsync(id, sharedPatch, options)
         : existing
       this.changed()
-      return this.withAccountEnabled(next)
+      return this.withAccountEnabledAsync(next)
     }
     const next = await this.requireStore().patchAsync(id, patch, options)
     this.changed()
-    return this.withAccountEnabled(next)
+    return this.withAccountEnabledAsync(next)
   }
 
   setEnabled(id: string, enabled: boolean) {
@@ -562,17 +773,17 @@ export class SkillsService extends Service {
 
   async setEnabledAsync(id: string, enabled: boolean) {
     const scope = this.userEnabledScope()
-    const actCtx = this.activationContext()
+    const actCtx = await this.activationContextAsync()
     if (scope) {
-      if (!this.canReadSkill(id)) throw new Error(`permission denied: skill ${id}`)
+      if (!(await this.canReadSkillAsync(id))) throw new Error(`permission denied: skill ${id}`)
       const existing = await this.requireStore().getAsync(id)
       if (!existing) throw new Error(`unknown skill: ${id}`)
       await this.writeUserEnabledAsync(scope.wsId, scope.accountId, id, enabled)
-      this.syncPersonalActivationRule(actCtx, id, enabled, false)
+      await this.syncPersonalActivationRuleAsync(actCtx, id, enabled, false)
       this.changed()
-      return this.withAccountEnabled(existing)
+      return this.withAccountEnabledAsync(existing)
     }
-    this.syncPersonalActivationRule(actCtx, id, enabled, true)
+    await this.syncPersonalActivationRuleAsync(actCtx, id, enabled, true)
     return this.patchAsync(id, { enabled })
   }
 
@@ -603,6 +814,46 @@ export class SkillsService extends Service {
     })
   }
 
+  private async syncPersonalActivationRuleAsync(
+    actCtx: Awaited<ReturnType<SkillsService['activationContextAsync']>>,
+    id: string,
+    enabled: boolean,
+    onlyIfPersonalRuleExists: boolean,
+  ) {
+    if (!actCtx) return
+    const current =
+      typeof actCtx.activations.bundleForAsync === 'function'
+        ? await actCtx.activations.bundleForAsync({
+            workspaceId: actCtx.workspaceId,
+            resourceKind: 'skill',
+            resourceId: id,
+            accountId: actCtx.accountId,
+          })
+        : actCtx.activations.bundleFor({
+            workspaceId: actCtx.workspaceId,
+            resourceKind: 'skill',
+            resourceId: id,
+            accountId: actCtx.accountId,
+          })
+    if (onlyIfPersonalRuleExists && !current.personalRule) return
+    const payload = {
+      workspaceId: actCtx.workspaceId,
+      resourceKind: 'skill' as const,
+      resourceId: id,
+      scopeKind: 'account' as const,
+      accountId: actCtx.accountId,
+      enabled,
+      targetMode: current.personalRule?.targetMode ?? ('all' as const),
+      agentIds: current.personalRule?.agentIds ?? [],
+      updatedBy: actCtx.accountId,
+    }
+    if (typeof actCtx.activations.setRuleAsync === 'function') {
+      await actCtx.activations.setRuleAsync(payload)
+    } else {
+      actCtx.activations.setRule(payload)
+    }
+  }
+
   private afterRemove(id: string) {
     const ws = currentRequestWorkspaceId().trim()
     const safeWs = ws ? sanitizeSkillWorkspaceId(ws) : ''
@@ -616,6 +867,25 @@ export class SkillsService extends Service {
     this.changed()
   }
 
+  private async afterRemoveAsync(id: string) {
+    const ws = currentRequestWorkspaceId().trim()
+    const safeWs = ws ? sanitizeSkillWorkspaceId(ws) : ''
+    if (safeWs) {
+      for (const [key, map] of this.userEnabledCache) {
+        if (key.startsWith(`${safeWs}\0`)) map.delete(id)
+      }
+    }
+    const actCtx = await this.activationContextAsync()
+    if (actCtx) {
+      if (typeof actCtx.activations.deleteResourceAsync === 'function') {
+        await actCtx.activations.deleteResourceAsync('skill', id, actCtx.workspaceId)
+      } else {
+        actCtx.activations.deleteResource('skill', id, actCtx.workspaceId)
+      }
+    }
+    this.changed()
+  }
+
   remove(id: string) {
     const removed = this.requireStore().remove(id)
     if (removed) this.afterRemove(id)
@@ -624,7 +894,7 @@ export class SkillsService extends Service {
 
   async removeAsync(id: string) {
     const removed = await this.requireStore().removeAsync(id)
-    if (removed) this.afterRemove(id)
+    if (removed) await this.afterRemoveAsync(id)
     return removed
   }
 

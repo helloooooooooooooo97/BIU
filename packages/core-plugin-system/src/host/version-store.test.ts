@@ -1,7 +1,7 @@
 /** @vitest-environment node */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, Service } from 'cordis'
@@ -10,6 +10,7 @@ import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-
 import { CollabStore } from '@biu/host-account/store'
 import { buildZipArchiveAsync } from './zip.ts'
 import { PluginStoreService } from './store.ts'
+import { PluginVersionStore } from './version-store.ts'
 
 function stubHub(ctx: Context) {
   const mounted = new Map<string, { id: string; web?: string; enabled: boolean; state: string }>()
@@ -598,5 +599,113 @@ test('uninstallMyInstall falls back to activeWorkspaceId when request workspace 
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('PluginVersionStore cloud BlobStorePort shares releases, sources, zips, and takedowns across stateless pods without shared PVC', async () => {
+  const podADir = await mkdtemp(join(tmpdir(), 'biu-plug-pod-a-'))
+  const podBDir = await mkdtemp(join(tmpdir(), 'biu-plug-pod-b-'))
+  const prevOnline = process.env.BIU_ONLINE
+  process.env.BIU_ONLINE = '1'
+  try {
+    const objects = new Map<string, Buffer>()
+    const sharedBlob = {
+      driver: 's3',
+      async put(key: string, data: Buffer | Uint8Array | string) {
+        const buf = Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(data)
+        objects.set(key, buf)
+        return { key, size: buf.length, updatedAt: Date.now() }
+      },
+      async get(key: string) {
+        const buf = objects.get(key)
+        return buf ? Buffer.from(buf) : null
+      },
+      async head(key: string) {
+        const buf = objects.get(key)
+        return buf ? { key, size: buf.length, updatedAt: Date.now() } : null
+      },
+      async delete(key: string) {
+        return objects.delete(key)
+      },
+      async list(prefix = '') {
+        return [...objects.keys()].filter((k) => !prefix || k.startsWith(prefix)).sort()
+      },
+      async putCas() {
+        throw new Error('unused')
+      },
+      async getCas() {
+        return null
+      },
+      signAssetTicket() {
+        return { uid: '', ws: '', exp: 0, sig: '' }
+      },
+      verifyAssetTicket() {
+        return null
+      },
+      resolveDownloadUrl(name: string) {
+        return `/api/db/file/${name}`
+      },
+    }
+
+    const podAVersions = new PluginVersionStore(join(podADir, '.plugin-versions'), { blob: sharedBlob })
+    const podBVersions = new PluginVersionStore(join(podBDir, '.plugin-versions'), { blob: sharedBlob })
+    assert.equal(podAVersions.isBlobBacked(), true)
+    assert.equal(podBVersions.isBlobBacked(), true)
+
+    // Pod A captures a source snapshot and a packed release from temporary staging dirs
+    const srcStaging = join(podADir, 'sandbox')
+    const relStaging = join(podADir, 'packed')
+    await mkdir(srcStaging, { recursive: true })
+    await mkdir(relStaging, { recursive: true })
+    await writeFile(join(srcStaging, 'web.tsx'), 'export default function CloudPlugin() { return null }\n')
+    const manifest = {
+      id: 'cloud-widget',
+      name: 'Cloud Widget',
+      description: 'Shared across pods',
+      blurb: 'Cloud widget blurb',
+      tags: ['cloud'],
+      author: 'dev-1',
+      authorUrl: '',
+      createdAt: Date.now(),
+    }
+    await writeFile(join(relStaging, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+    await writeFile(join(relStaging, 'web.js'), 'export default "cloud-widget-v1";\n')
+
+    const srcSnap = await podAVersions.captureSourceSnapshot('cloud-widget', srcStaging, { actorId: 'dev-1' })
+    assert.ok(srcSnap?.created)
+    const relSnap = await podAVersions.captureReleaseSnapshot('cloud-widget', relStaging, 'a1b2c3d4e5f6', {
+      manifest,
+      sourceHash: srcSnap!.entry.sourceHash,
+      actorId: 'dev-1',
+    })
+    assert.equal(relSnap.created, true)
+    assert.ok(objects.has('plugins/cloud-widget/index.json'))
+    assert.ok(objects.has('plugins/cloud-widget/releases/a1b2c3d4e5f6/web.js'))
+
+    // Pod B (completely separate filesystem!) immediately resolves, reads files, builds zip, and materializes release
+    assert.deepEqual(await podBVersions.listPluginIdsWithReleasesAsync(), ['cloud-widget'])
+    const resolvedOnB = await podBVersions.resolveReleaseAsync('cloud-widget', 'v1')
+    assert.equal(resolvedOnB?.entry.codeHash, 'a1b2c3d4e5f6')
+    const webJsOnB = await podBVersions.readReleaseFile('cloud-widget', 'a1b2c3d4e5f6', 'web.js')
+    assert.equal(webJsOnB, 'export default "cloud-widget-v1";\n')
+
+    const zipOnB = await podBVersions.buildReleaseZip('cloud-widget', 'v1', { includeSource: true })
+    assert.ok(zipOnB.buffer.length > 0)
+    assert.equal(zipOnB.entry.codeHash, 'a1b2c3d4e5f6')
+
+    const materialized = await podBVersions.materializeReleaseDirAsync('cloud-widget', 'a1b2c3d4e5f6')
+    assert.ok(materialized)
+    assert.equal(await readFile(join(materialized!, 'web.js'), 'utf8'), 'export default "cloud-widget-v1";\n')
+
+    // Takedown on Pod A is visible immediately on Pod B
+    await podAVersions.setTakedownAsync('cloud-widget', true, { reason: 'policy', by: 'admin-1' })
+    const tdOnB = await podBVersions.getTakedownAsync('cloud-widget')
+    assert.equal(tdOnB?.active, true)
+    assert.equal(tdOnB?.reason, 'policy')
+  } finally {
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+    await rm(podADir, { recursive: true, force: true })
+    await rm(podBDir, { recursive: true, force: true })
   }
 })

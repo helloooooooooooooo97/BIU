@@ -98,104 +98,25 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
     )
   }
 
-  const bundleForAsync = async (input: {
+  const activations = () => {
+    account.store.activations.setSqlDriver(account.store.sql)
+    return account.store.activations
+  }
+
+  const bundleForAsync = (input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
     resourceId: string
     accountId?: string
     agentOwnerAccountId?: string
-  }) => {
-    const rows = await account.store.sql.query<{
-      scope_kind: string
-      account_id: string
-      agent_id: string
-      enabled: number
-      target_mode: string
-      agent_ids_json: string
-      updated_by: string
-      updated_at: number
-    }>(
-      `SELECT scope_kind, account_id, agent_id, enabled, target_mode, agent_ids_json, updated_by, updated_at
-       FROM resource_activations
-       WHERE workspace_id = ? AND resource_kind = ? AND resource_id = ?`,
-      [input.workspaceId, input.resourceKind, input.resourceId],
-    )
-    const bundle = emptyActivationBundle()
-    const acc = String(input.accountId ?? '').trim()
-    const owner = String(input.agentOwnerAccountId ?? acc).trim()
-    for (const r of rows) {
-      if (r.scope_kind === 'account' && r.account_id === acc && !r.agent_id) {
-        let agentIds: string[] = []
-        try {
-          agentIds = normalizeAgentIds(JSON.parse(r.agent_ids_json || '[]'))
-        } catch {
-          agentIds = []
-        }
-        bundle.personalRule = {
-          enabled: Number(r.enabled) !== 0,
-          targetMode: normalizeTargetMode(r.target_mode, input.resourceKind),
-          agentIds,
-          updatedBy: r.updated_by,
-          updatedAt: Number(r.updated_at) || 0,
-        }
-      } else if (r.scope_kind === 'agent' && r.agent_id && (!owner || r.account_id === owner)) {
-        bundle.agentRules.set(r.agent_id, Number(r.enabled) !== 0)
-      }
-    }
-    return bundle
-  }
+  }) => activations().bundleForAsync(input)
 
-  const bundlesForKindAsync = async (input: {
+  const bundlesForKindAsync = (input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
     accountId?: string
     agentOwnerAccountId?: string
-  }) => {
-    const rows = await account.store.sql.query<{
-      resource_id: string
-      scope_kind: string
-      account_id: string
-      agent_id: string
-      enabled: number
-      target_mode: string
-      agent_ids_json: string
-      updated_by: string
-      updated_at: number
-    }>(
-      `SELECT resource_id, scope_kind, account_id, agent_id, enabled, target_mode, agent_ids_json, updated_by, updated_at
-       FROM resource_activations
-       WHERE workspace_id = ? AND resource_kind = ?`,
-      [input.workspaceId, input.resourceKind],
-    )
-    const out = new Map<string, ReturnType<typeof emptyActivationBundle>>()
-    const acc = String(input.accountId ?? '').trim()
-    const owner = String(input.agentOwnerAccountId ?? acc).trim()
-    for (const r of rows) {
-      let bundle = out.get(r.resource_id)
-      if (!bundle) {
-        bundle = emptyActivationBundle()
-        out.set(r.resource_id, bundle)
-      }
-      if (r.scope_kind === 'account' && r.account_id === acc && !r.agent_id) {
-        let agentIds: string[] = []
-        try {
-          agentIds = normalizeAgentIds(JSON.parse(r.agent_ids_json || '[]'))
-        } catch {
-          agentIds = []
-        }
-        bundle.personalRule = {
-          enabled: Number(r.enabled) !== 0,
-          targetMode: normalizeTargetMode(r.target_mode, input.resourceKind),
-          agentIds,
-          updatedBy: r.updated_by,
-          updatedAt: Number(r.updated_at) || 0,
-        }
-      } else if (r.scope_kind === 'agent' && r.agent_id && (!owner || r.account_id === owner)) {
-        bundle.agentRules.set(r.agent_id, Number(r.enabled) !== 0)
-      }
-    }
-    return out
-  }
+  }) => activations().bundlesForKindAsync(input)
 
   const setRuleAsync = async (input: {
     workspaceId: string
@@ -210,32 +131,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
     updatedBy?: string
     now?: number
   }) => {
-    const now = input.now ?? Date.now()
-    const accountId = String(input.accountId ?? '').trim()
-    const agentId = input.scopeKind === 'agent' ? String(input.agentId ?? '').trim() : ''
-    const targetMode = normalizeTargetMode(input.targetMode, input.resourceKind)
-    const agentIds = normalizeAgentIds(input.agentIds)
-    await account.store.sql.execute(
-      `INSERT INTO resource_activations
-        (workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id, enabled, target_mode, agent_ids_json, updated_by, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id)
-       DO UPDATE SET enabled = excluded.enabled, target_mode = excluded.target_mode,
-                     agent_ids_json = excluded.agent_ids_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-      [
-        input.workspaceId,
-        input.resourceKind,
-        input.resourceId,
-        input.scopeKind,
-        accountId,
-        agentId,
-        input.enabled ? 1 : 0,
-        targetMode,
-        JSON.stringify(agentIds),
-        String(input.updatedBy ?? ''),
-        now,
-      ],
-    )
+    await activations().setRuleAsync(input)
   }
 
   const listAgents = async (): Promise<Array<{ id: string; title: string }>> => {

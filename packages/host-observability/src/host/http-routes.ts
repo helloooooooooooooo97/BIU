@@ -40,7 +40,7 @@ export interface ObservabilityRouteTarget {
   recordClientErrors?(
     errors: ReadonlyArray<Omit<DiagnosticsClientErrorItem, 'ts' | 'level'> & { ts?: number; level?: 'warn' | 'error' }>,
   ): number
-  explainSql?(sql: string, workspaceId?: string): SqlExplainResult
+  explainSql?(sql: string, workspaceId?: string): SqlExplainResult | Promise<SqlExplainResult>
   reset(): void
 }
 
@@ -476,7 +476,7 @@ export function registerObservabilityRoutes(
         bodyWorkspaceId || currentRequestWorkspaceId().trim() || headerWorkspaceId || activeWorkspaceId || undefined
 
       try {
-        const result = obs.explainSql(raw.sql, resolvedWorkspaceId)
+        const result = await obs.explainSql(raw.sql, resolvedWorkspaceId)
         route.res.setHeader('cache-control', 'no-store')
         route.send(200, result)
       } catch (error) {

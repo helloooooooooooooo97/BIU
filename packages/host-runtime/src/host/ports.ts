@@ -64,6 +64,19 @@ export interface ResourceActivationStorePort {
     updatedBy?: string
     now?: number
   }): ResourceActivationRow
+  setRuleAsync?(input: {
+    workspaceId: string
+    resourceKind: ActivationResourceKind
+    resourceId: string
+    scopeKind: ActivationScopeKind
+    accountId?: string
+    agentId?: string
+    enabled: boolean
+    targetMode?: ActivationTargetMode
+    agentIds?: string[]
+    updatedBy?: string
+    now?: number
+  }): Promise<ResourceActivationRow>
   clearRule(input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
@@ -72,8 +85,22 @@ export interface ResourceActivationStorePort {
     accountId?: string
     agentId?: string
   }): void
+  clearRuleAsync?(input: {
+    workspaceId: string
+    resourceKind: ActivationResourceKind
+    resourceId: string
+    scopeKind: ActivationScopeKind
+    accountId?: string
+    agentId?: string
+  }): Promise<void>
   deleteResource(resourceKind: ActivationResourceKind, resourceId: string, workspaceId?: string): void
+  deleteResourceAsync?(resourceKind: ActivationResourceKind, resourceId: string, workspaceId?: string): Promise<void>
   deleteResourceForWorkspace(workspaceId: string, resourceKind: ActivationResourceKind, resourceId: string): void
+  deleteResourceForWorkspaceAsync?(
+    workspaceId: string,
+    resourceKind: ActivationResourceKind,
+    resourceId: string,
+  ): Promise<void>
   bundleFor(input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
@@ -81,18 +108,41 @@ export interface ResourceActivationStorePort {
     accountId?: string
     agentOwnerAccountId?: string
   }): ResourceActivationBundle
+  bundleForAsync?(input: {
+    workspaceId: string
+    resourceKind: ActivationResourceKind
+    resourceId: string
+    accountId?: string
+    agentOwnerAccountId?: string
+  }): Promise<ResourceActivationBundle>
   bundlesForKind(input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
     accountId?: string
     agentOwnerAccountId?: string
   }): Map<string, ResourceActivationBundle>
+  bundlesForKindAsync?(input: {
+    workspaceId: string
+    resourceKind: ActivationResourceKind
+    accountId?: string
+    agentOwnerAccountId?: string
+  }): Promise<Map<string, ResourceActivationBundle>>
   hasAnyEnabledRule(workspaceId: string, resourceKind: ActivationResourceKind, resourceId: string): boolean
+  hasAnyEnabledRuleAsync?(
+    workspaceId: string,
+    resourceKind: ActivationResourceKind,
+    resourceId: string,
+  ): Promise<boolean>
   hasAnyEnabledRuleAcrossWorkspaces(
     resourceKind: ActivationResourceKind,
     resourceId: string,
     exclude?: { workspaceId?: string; accountId?: string },
   ): boolean
+  hasAnyEnabledRuleAcrossWorkspacesAsync?(
+    resourceKind: ActivationResourceKind,
+    resourceId: string,
+    exclude?: { workspaceId?: string; accountId?: string },
+  ): Promise<boolean>
 }
 
 export type MaybePromise<T> = T | Promise<T>
@@ -1057,7 +1107,7 @@ export interface ObservabilityPort {
   ): () => void
   getDiagnostics(window?: '5m' | '15m' | '60m'): DiagnosticsSnapshot
   renderPrometheusMetrics(): Promise<string>
-  explainSql?(sql: string, workspaceId?: string): SqlExplainResult
+  explainSql?(sql: string, workspaceId?: string): SqlExplainResult | Promise<SqlExplainResult>
 }
 
 function safeGet<T>(ctx: Context, name: string): T | undefined {

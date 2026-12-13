@@ -10,12 +10,7 @@ import { afterAll, describe, test } from 'vitest'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import {
-  PostgresSqlDriver,
-  SqliteAsyncDriver,
-  getPgSyncCallCount,
-  resetPgSyncCallCount,
-} from '@biu/host-storage/sql-driver'
+import { PostgresSqlDriver, SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
 import { CollabStore } from './store.ts'
 
 const DOCKER_ENV = {
@@ -58,7 +53,7 @@ async function waitForPostgres(pgUrl: string, timeoutMs = 20_000): Promise<void>
   throw new Error(`PostgreSQL did not become ready within ${timeoutMs}ms: ${String(lastErr)}`)
 }
 
-async function runFullAccountAsyncWorkload(store: CollabStore, assertZeroPgSync = false) {
+async function runFullAccountAsyncWorkload(store: CollabStore, assertZeroSyncDb?: () => void) {
   await store.ensureReadyAsync()
 
   // 1. Register + login + token auth + session management + password change
@@ -208,11 +203,48 @@ async function runFullAccountAsyncWorkload(store: CollabStore, assertZeroPgSync 
       assert.equal(person?.accountId, alice.id)
       assert.equal(person?.name, 'Alice Nick')
 
-      // Plugin load + access check
+      // Plugin load + access check + native async ResourceActivationStore CRUD
       await store.setPluginLoadAsync(alice.id, ws.id, 'demo-plugin', true)
       assert.equal(await store.canAccessPluginAsync(alice.id, ws.id, 'demo-plugin'), true)
       await store.setPluginLoadAsync(alice.id, ws.id, 'demo-plugin', false)
       assert.equal(await store.canAccessPluginAsync(alice.id, ws.id, 'demo-plugin'), false)
+
+      store.activations.setSqlDriver(store.sql)
+      await store.activations.setRuleAsync({
+        workspaceId: ws.id,
+        resourceKind: 'skill',
+        resourceId: 'deploy-skill',
+        scopeKind: 'account',
+        accountId: alice.id,
+        enabled: true,
+        targetMode: 'selected',
+        agentIds: ['ag_1'],
+        updatedBy: alice.id,
+      })
+      const actBundle = await store.activations.bundleForAsync({
+        workspaceId: ws.id,
+        resourceKind: 'skill',
+        resourceId: 'deploy-skill',
+        accountId: alice.id,
+      })
+      assert.equal(actBundle.personalRule?.enabled, true)
+      assert.deepEqual(actBundle.personalRule?.agentIds, ['ag_1'])
+      const kindBundles = await store.activations.bundlesForKindAsync({
+        workspaceId: ws.id,
+        resourceKind: 'skill',
+        accountId: alice.id,
+      })
+      assert.equal(kindBundles.get('deploy-skill')?.personalRule?.enabled, true)
+      assert.equal(await store.activations.hasAnyEnabledRuleAsync(ws.id, 'skill', 'deploy-skill'), true)
+      assert.equal(await store.activations.hasAnyEnabledRuleAcrossWorkspacesAsync('skill', 'deploy-skill'), true)
+      await store.activations.clearRuleAsync({
+        workspaceId: ws.id,
+        resourceKind: 'skill',
+        resourceId: 'deploy-skill',
+        scopeKind: 'account',
+        accountId: alice.id,
+      })
+      assert.equal(await store.activations.hasAnyEnabledRuleAsync(ws.id, 'skill', 'deploy-skill'), false)
 
       // Presence + prefs + MCP credentials + activity flush
       await store.pulseAsync(alice.id, ws.id, '/pages', 'pg_dual_1')
@@ -247,8 +279,8 @@ async function runFullAccountAsyncWorkload(store: CollabStore, assertZeroPgSync 
   await store.revokeSessionAsync(aliceLogin.token)
   assert.equal(await store.accountByTokenAsync(aliceLogin.token), null)
 
-  if (assertZeroPgSync) {
-    assert.equal(getPgSyncCallCount(), 0, 'expected ZERO Atomics.wait / PgDatabaseSync calls during async PG workload')
+  if (assertZeroSyncDb) {
+    assertZeroSyncDb()
   }
 }
 
@@ -281,7 +313,7 @@ describe('host-account native async SqlDriverPort dual-engine parity', () => {
     const driver: SqlDriverPort = new SqliteAsyncDriver({ path: dbPath })
     const store = new CollabStore(rawDb, driver)
     try {
-      await runFullAccountAsyncWorkload(store, false)
+      await runFullAccountAsyncWorkload(store)
     } finally {
       await driver.close()
       rawDb.close()
@@ -322,17 +354,30 @@ describe('host-account native async SqlDriverPort dual-engine parity', () => {
       await waitForPostgres(pgUrl)
 
       const pgDriver = new PostgresSqlDriver(pgUrl, { max: 8 })
-      // Use a dummy in-memory SQLite handle only to satisfy legacy constructor signature;
-      // ALL async calls must go through pgDriver with ZERO calls to rawDb or PgDatabaseSync!
-      const dummyDb = new DatabaseSync(':memory:')
+      // Wrap a dummy in-memory SQLite handle so any accidental sync DatabaseSync call fails the test!
+      const rawDummyDb = new DatabaseSync(':memory:')
+      let syncDbCalls = 0
+      const trackedDummyDb = new Proxy(rawDummyDb, {
+        get(target, prop, receiver) {
+          if (prop === 'prepare' || prop === 'exec') {
+            return (...args: unknown[]) => {
+              syncDbCalls += 1
+              throw new Error(`unexpected sync DatabaseSync.${String(prop)} call in PostgresSqlDriver mode: ${String(args[0] ?? '')}`)
+            }
+          }
+          const val = Reflect.get(target, prop, receiver)
+          return typeof val === 'function' ? val.bind(target) : val
+        },
+      })
       try {
         await pgDriver.queryOne('SELECT 1 AS ok')
-        resetPgSyncCallCount()
-        const store = new CollabStore(dummyDb, pgDriver)
-        await runFullAccountAsyncWorkload(store, true)
+        const store = new CollabStore(trackedDummyDb, pgDriver)
+        await runFullAccountAsyncWorkload(store, () => {
+          assert.equal(syncDbCalls, 0, 'expected ZERO sync DatabaseSync calls during async PG workload')
+        })
       } finally {
         await pgDriver.close()
-        dummyDb.close()
+        rawDummyDb.close()
       }
     },
     60_000,

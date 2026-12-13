@@ -1,12 +1,17 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
+import type { BlobStorePort, SqlDriverPort } from '@biu/host-runtime/ports'
 import { randomBytes } from 'node:crypto'
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { access, copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, posix, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
-import { biuSqlitePath, dataPath, openWorkspaceBiu } from '@biu/host-storage/data-dir'
+import { dataPath } from '@biu/host-storage/data-dir'
 import { dataHome } from '@biu/host-runtime/data-paths'
-import { deleteEditorContent, readEditorDocRecord, writeEditorContent } from '@biu/host-storage/editor-content'
+import {
+  deleteEditorContentAsync,
+  readEditorDocRecordAsync,
+  writeEditorContentAsync,
+} from '@biu/host-storage/editor-content'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 
 export type SkillRecord = {
@@ -360,6 +365,12 @@ export async function packSkillImportAsync(files: SkillImportFile[]) {
 export type SkillsStoreOptions = {
   isIdTaken?: (id: string) => boolean
   canReuseDraft?: (id: string) => boolean
+  /** Async SQL driver for editor_content persistence (zero sync DatabaseSync calls). */
+  sql?: SqlDriverPort | (() => SqlDriverPort | undefined)
+  /** Distributed/object BlobStorePort used in cloud mode (zero local disk writes). */
+  blob?: BlobStorePort | (() => BlobStorePort | undefined)
+  /** Explicit override to force or disable blob-backed storage. */
+  useBlob?: boolean
 }
 
 export function writeFileAtomicSync(path: string, content: string) {
@@ -403,6 +414,41 @@ export class SkillsStore {
     private workspaceId?: string,
     private options?: SkillsStoreOptions,
   ) {}
+
+  private resolveSqlDriver(): SqlDriverPort | null {
+    const raw = typeof this.options?.sql === 'function' ? this.options.sql() : this.options?.sql
+    if (!raw) return null
+    return this.workspaceId ? raw.forWorkspace(this.workspaceId) : raw
+  }
+
+  private resolveBlobStore(): BlobStorePort | null {
+    const raw = typeof this.options?.blob === 'function' ? this.options.blob() : this.options?.blob
+    if (!raw) return null
+    if (this.options?.useBlob !== undefined) return this.options.useBlob ? raw : null
+    if (getRuntimePolicy().hostMode === 'cloud' || raw.driver !== 'local') return raw
+    return null
+  }
+
+  isBlobBacked(): boolean {
+    return this.resolveBlobStore() !== null
+  }
+
+  private blobWorkspacePrefix(): string {
+    const ws = this.workspaceId ? sanitizeSkillWorkspaceId(this.workspaceId) : 'default'
+    return `skills/${ws}/`
+  }
+
+  private blobSkillKey(id: string): string {
+    return `${this.blobWorkspacePrefix()}${assertSkillId(id)}.md`
+  }
+
+  private blobSkillFilesPrefix(id: string): string {
+    return `${this.blobWorkspacePrefix()}${assertSkillId(id)}/`
+  }
+
+  private blobSkillFileKey(id: string, rel: string): string {
+    return `${this.blobSkillFilesPrefix(id)}${assertSkillRelPath(rel)}`
+  }
 
   private isExternallyTaken(id: string): boolean {
     return Boolean(this.options?.isIdTaken?.(id))
@@ -453,6 +499,22 @@ export class SkillsStore {
 
   async listFilesAsync(id: string) {
     await this.requireAsync(id)
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      const prefix = this.blobSkillFilesPrefix(id)
+      const keys = await blob.list(prefix)
+      const out: string[] = []
+      for (const rawKey of keys) {
+        const key = String(rawKey ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
+        if (!key.startsWith(prefix)) continue
+        const rel = key.slice(prefix.length)
+        if (!rel || rel.endsWith('/') || rel === LEGACY_MIGRATED) continue
+        if (rel.split('/').some((seg) => SKIP_DIR.has(seg))) continue
+        out.push(rel)
+        if (out.length >= MAX_FILES) break
+      }
+      return out.sort()
+    }
     return walkFilesAsync(await this.filesDirAsync(id))
   }
 
@@ -475,6 +537,12 @@ export class SkillsStore {
   async readFileBytesAsync(id: string, rel: string): Promise<{ path: string; bytes: Buffer }> {
     await this.requireAsync(id)
     const safe = assertSkillRelPath(rel)
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      const bytes = await blob.get(this.blobSkillFileKey(id, safe))
+      if (!bytes) throw new Error(`unknown skill file: ${id}/${safe}`)
+      return { path: safe, bytes }
+    }
     const dir = await this.filesDirAsync(id)
     const full = join(dir, ...safe.split('/'))
     try {
@@ -495,9 +563,21 @@ export class SkillsStore {
 
   private async writeFileUnlockedAsync(id: string, rel: string, input: string | { content?: string; from?: string }) {
     const safe = assertSkillRelPath(rel)
+    const from = typeof input === 'object' ? String(input.from ?? '').trim() : ''
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      if (from) {
+        const sourcePath = await assertSkillSourcePathAsync(from)
+        const data = await readFile(sourcePath)
+        await blob.put(this.blobSkillFileKey(id, safe), data)
+        return { path: safe, from }
+      }
+      const content = typeof input === 'string' ? input : String(input.content ?? '')
+      await blob.put(this.blobSkillFileKey(id, safe), Buffer.from(content, 'utf8'))
+      return { path: safe }
+    }
     const dest = join(await this.filesDirAsync(id), ...safe.split('/'))
     await mkdir(join(dest, '..'), { recursive: true })
-    const from = typeof input === 'object' ? String(input.from ?? '').trim() : ''
     if (from) {
       await copyFile(await assertSkillSourcePathAsync(from), dest)
       return { path: safe, from }
@@ -512,7 +592,28 @@ export class SkillsStore {
     return this.writeFileUnlockedAsync(id, rel, input)
   }
 
+  private async deleteBlobFilesAsync(blob: BlobStorePort, id: string): Promise<number> {
+    const prefix = this.blobSkillFilesPrefix(id)
+    const keys = await blob.list(prefix)
+    let deleted = 0
+    for (const key of keys) {
+      if (await blob.delete(key)) deleted += 1
+    }
+    return deleted
+  }
+
   private async stageFilesAsync(id: string, files: SkillImportFile[]) {
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      await this.deleteBlobFilesAsync(blob, id)
+      try {
+        for (const file of files) await this.writeFileUnlockedAsync(id, file.path, file)
+      } catch (error) {
+        await this.deleteBlobFilesAsync(blob, id).catch(() => undefined)
+        throw error
+      }
+      return
+    }
     const dir = await this.filesDirAsync(id)
     await rm(dir, { recursive: true, force: true })
     try {
@@ -524,6 +625,13 @@ export class SkillsStore {
   }
 
   async replaceFilesAsync(id: string, files: SkillImportFile[]) {
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      await this.requireAsync(id)
+      await this.deleteBlobFilesAsync(blob, id)
+      for (const file of files) await this.writeFileUnlockedAsync(id, file.path, file)
+      return this.listFilesAsync(id)
+    }
     const dir = await this.filesDirAsync(id)
     await rm(dir, { recursive: true, force: true })
     for (const file of files) await this.writeFileAsync(id, file.path, file)
@@ -586,6 +694,12 @@ export class SkillsStore {
 
   private async requireAsync(id: string) {
     const safeId = assertSkillId(id)
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      const exists = (await blob.head(this.blobSkillKey(safeId))) ?? (await blob.get(this.blobSkillKey(safeId)))
+      if (!exists) throw new Error(`unknown skill: ${id}`)
+      return
+    }
     if (this.listed?.some((item) => item.id === safeId)) return
     const file = skillFile(this.root, safeId)
     let isFile = false
@@ -621,6 +735,16 @@ export class SkillsStore {
   }
 
   private async readFileRecordAsync(id: string): Promise<SkillRecord | null> {
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      try {
+        const buf = await blob.get(this.blobSkillKey(id))
+        if (!buf) return null
+        return loadSkill(assertSkillId(id), buf.toString('utf8'))
+      } catch {
+        return null
+      }
+    }
     try {
       return loadSkill(id, await readFile(skillFile(this.root, id), 'utf8'))
     } catch {
@@ -628,25 +752,22 @@ export class SkillsStore {
     }
   }
 
-  private hydrateEditorContent(loaded: SkillRecord): SkillRecord {
+  private async hydrateEditorContentAsync(loaded: SkillRecord): Promise<SkillRecord> {
+    const sql = this.resolveSqlDriver()
+    if (!sql) return loaded
     try {
-      const db = openWorkspaceBiu()
-      try {
-        const rec = readEditorDocRecord(db, this.editorCollectionPath(), loaded.id)
-        if (rec.version > 0 || rec.body) {
-          loaded.notes = rec.body
-        } else {
-          const legacyPath = this.legacyWorkspaceEditorCollectionPath()
-          if (legacyPath) {
-            const legacy = readEditorDocRecord(db, legacyPath, loaded.id)
-            if (legacy.version > 0 || legacy.body) loaded.notes = legacy.body
-          }
+      const rec = await readEditorDocRecordAsync(sql, this.editorCollectionPath(), loaded.id)
+      if (rec.version > 0 || rec.body) {
+        loaded.notes = rec.body
+      } else {
+        const legacyPath = this.legacyWorkspaceEditorCollectionPath()
+        if (legacyPath) {
+          const legacy = await readEditorDocRecordAsync(sql, legacyPath, loaded.id)
+          if (legacy.version > 0 || legacy.body) loaded.notes = legacy.body
         }
-      } finally {
-        db.close()
       }
     } catch (error) {
-      console.warn('[skills] failed to read editor content from sqlite', loaded.id, error)
+      console.warn('[skills] failed to read editor content from sqlDriver', loaded.id, error)
     }
     return loaded
   }
@@ -666,23 +787,20 @@ export class SkillsStore {
     }
   }
 
-  private persistEditorContent(next: SkillRecord, options?: CollectionUpdateOptions) {
-    if (options?.persistContent !== false) {
-      try {
-        const db = openWorkspaceBiu()
-        try {
-          writeEditorContent(db, this.editorCollectionPath(), next.id, next.notes)
-        } finally {
-          db.close()
-        }
-      } catch (error) {
-        console.warn('[skills] failed to persist editor content to sqlite', next.id, error)
-      }
+  private async persistEditorContentAsync(next: SkillRecord, options?: CollectionUpdateOptions): Promise<void> {
+    if (options?.persistContent === false) return
+    const sql = this.resolveSqlDriver()
+    if (!sql) return
+    try {
+      await writeEditorContentAsync(sql, this.editorCollectionPath(), next.id, next.notes)
+    } catch (error) {
+      console.warn('[skills] failed to persist editor content to sqlDriver', next.id, error)
     }
   }
 
   list(): SkillRecord[] {
     if (this.listed) return this.listed
+    if (this.resolveBlobStore()) return []
     let names: string[]
     try {
       names = readdirSync(this.root)
@@ -702,10 +820,27 @@ export class SkillsStore {
   get(id: string) {
     const loaded = this.readFileRecord(id)
     if (!loaded) return null
-    return this.hydrateEditorContent(loaded)
+    return loaded
   }
 
   async listAsync(): Promise<SkillRecord[]> {
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      const prefix = this.blobWorkspacePrefix()
+      const keys = await blob.list(prefix)
+      const ids: string[] = []
+      for (const rawKey of keys) {
+        const key = String(rawKey ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
+        if (!key.startsWith(prefix)) continue
+        const rel = key.slice(prefix.length)
+        if (!rel || rel.includes('/') || !rel.endsWith('.md')) continue
+        ids.push(rel.slice(0, -3))
+      }
+      const records = await Promise.all(ids.map((id) => this.readFileRecordAsync(id)))
+      const sorted = sortSkillRecords(records.filter((item): item is SkillRecord => Boolean(item)))
+      this.listed = sorted
+      return sorted
+    }
     if (this.listed) return this.listed
     if (this.listPending) return this.listPending
     const startSeq = this.mutationSeq
@@ -733,21 +868,28 @@ export class SkillsStore {
   async getAsync(id: string): Promise<SkillRecord | null> {
     const loaded = await this.readFileRecordAsync(id)
     if (!loaded) return null
-    return this.hydrateEditorContent(loaded)
+    return this.hydrateEditorContentAsync(loaded)
   }
 
   put(record: SkillRecord, options?: CollectionUpdateOptions) {
     const next = this.normalizePutRecord(record)
     writeFileAtomicSync(skillFile(this.ensureRoot(), next.id), dumpSkill(next))
-    this.persistEditorContent(next, options)
+    void this.persistEditorContentAsync(next, options)
     this.upsertListedCache(next)
     return next
   }
 
   async putAsync(record: SkillRecord, options?: CollectionUpdateOptions) {
     const next = this.normalizePutRecord(record)
-    await writeFileAtomicAsync(skillFile(await this.ensureRootAsync(), next.id), dumpSkill(next))
-    this.persistEditorContent(next, options)
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      await blob.put(this.blobSkillKey(next.id), dumpSkill(next), {
+        contentType: 'text/markdown; charset=utf-8',
+      })
+    } else {
+      await writeFileAtomicAsync(skillFile(await this.ensureRootAsync(), next.id), dumpSkill(next))
+    }
+    await this.persistEditorContentAsync(next, options)
     this.upsertListedCache(next)
     return next
   }
@@ -965,18 +1107,15 @@ export class SkillsStore {
     return this.putAsync(this.applyPatch(current, patch), options)
   }
 
-  private deleteEditorContentRow(safeId: string) {
+  private async deleteEditorContentRowAsync(safeId: string): Promise<void> {
+    const sql = this.resolveSqlDriver()
+    if (!sql) return
     try {
-      const db = openWorkspaceBiu()
-      try {
-        deleteEditorContent(db, this.editorCollectionPath(), safeId)
-        const legacyPath = this.legacyWorkspaceEditorCollectionPath()
-        if (legacyPath) deleteEditorContent(db, legacyPath, safeId)
-      } finally {
-        db.close()
-      }
+      await deleteEditorContentAsync(sql, this.editorCollectionPath(), safeId)
+      const legacyPath = this.legacyWorkspaceEditorCollectionPath()
+      if (legacyPath) await deleteEditorContentAsync(sql, legacyPath, safeId)
     } catch (error) {
-      console.warn('[skills] failed to delete editor content from sqlite', safeId, error)
+      console.warn('[skills] failed to delete editor content from sqlDriver', safeId, error)
     }
   }
 
@@ -997,29 +1136,35 @@ export class SkillsStore {
     } catch {
       /* absent */
     }
-    this.deleteEditorContentRow(safeId)
+    void this.deleteEditorContentRowAsync(safeId)
     this.removeFromListedCache(safeId)
     return removed
   }
 
   async removeAsync(id: string) {
     const safeId = assertSkillId(id)
-    const file = skillFile(this.root, safeId)
-    const dir = join(this.root, safeId)
+    const blob = this.resolveBlobStore()
     let removed = false
-    try {
-      await rm(file)
-      removed = true
-    } catch {
-      /* absent */
+    if (blob) {
+      if (await blob.delete(this.blobSkillKey(safeId))) removed = true
+      if ((await this.deleteBlobFilesAsync(blob, safeId)) > 0) removed = true
+    } else {
+      const file = skillFile(this.root, safeId)
+      const dir = join(this.root, safeId)
+      try {
+        await rm(file)
+        removed = true
+      } catch {
+        /* absent */
+      }
+      try {
+        await rm(dir, { recursive: true })
+        removed = true
+      } catch {
+        /* absent */
+      }
     }
-    try {
-      await rm(dir, { recursive: true })
-      removed = true
-    } catch {
-      /* absent */
-    }
-    this.deleteEditorContentRow(safeId)
+    await this.deleteEditorContentRowAsync(safeId)
     this.removeFromListedCache(safeId)
     return removed
   }

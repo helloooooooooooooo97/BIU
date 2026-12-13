@@ -14,6 +14,7 @@ import { currentAccountId, currentRequestWorkspaceId, DATA_DIR_NAME } from '@biu
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import {
   bindObservability,
+  getBlobPort,
   getHttpPort,
   getObservabilityPort,
   getRealtimePort,
@@ -199,7 +200,9 @@ export class PluginStoreService extends Service {
       (process.env.BIU_PLUGIN_VERSIONS_DIR && resolve(pluginDir) === resolve(defaultPluginDir())
         ? defaultVersionsDir()
         : join(dirname(resolve(pluginDir)), '.plugin-versions'))
-    this.versionStore = new PluginVersionStore(this.versionsDir)
+    this.versionStore = new PluginVersionStore(this.versionsDir, {
+      blob: () => getBlobPort(this.ctx),
+    })
     this.internals = this.buildInternals()
     this.ctx.effect(
       () => registerBuiltinPluginLookup((id) => this.isBuiltin(id)),
@@ -1176,8 +1179,12 @@ export class PluginStoreService extends Service {
           await this.mountInstalled(id).catch(() => undefined)
         } else {
           const activeVer = account?.anyActiveUserPluginVersion?.(id)
-          const resolved = activeVer ? this.versionStore.resolveRelease(id, activeVer) : null
-          if (resolved) await this.mountFromDisk(resolved.entry.manifest, resolved.dir).catch(() => undefined)
+          const resolved = activeVer ? await this.versionStore.resolveReleaseAsync(id, activeVer) : null
+          if (resolved) {
+            const mountDir =
+              (await this.versionStore.materializeReleaseDirAsync(id, resolved.entry.codeHash)) ?? resolved.dir
+            await this.mountFromDisk(resolved.entry.manifest, mountDir).catch(() => undefined)
+          }
         }
       } else {
         await this.hub().drop(id).catch(() => undefined)
@@ -1269,8 +1276,10 @@ export class PluginStoreService extends Service {
           if (!hit) {
             const activeVer =
               this.accountStore()?.anyActiveUserPluginVersion?.(id) || this.state.pinnedVersions[id] || null
-            const resolved = activeVer ? this.versionStore.resolveRelease(id, activeVer) : null
-            if (resolved) hit = resolved.dir
+            const resolved = activeVer ? await this.versionStore.resolveReleaseAsync(id, activeVer) : null
+            if (resolved) {
+              hit = (await this.versionStore.materializeReleaseDirAsync(id, resolved.entry.codeHash)) ?? resolved.dir
+            }
           }
           if (!hit) continue
           const manifest = await readManifest(hit)

@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, join, posix, resolve, sep } from 'node:path'
+import type { BlobStorePort } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { BoundedMap } from '@biu/web-client/cache'
 import type { StoreManifestFields } from './plugin-create.ts'
 import { pathExists } from './plugin-manifest-io.ts'
@@ -134,6 +136,13 @@ type CachedIndexEntry = {
   size: number
 }
 
+export interface PluginVersionStoreOptions {
+  /** Distributed/object BlobStorePort used in cloud mode so multiple pods share plugin releases without a shared PVC. */
+  blob?: BlobStorePort | (() => BlobStorePort | undefined)
+  /** Explicit override to force or disable blob-backed release storage. */
+  useBlob?: boolean
+}
+
 export class PluginVersionStore {
   private readonly indexCache = new BoundedMap<string, CachedIndexEntry>(MAX_INDEX_CACHE_ENTRIES)
   private readonly verifiedReleaseDirs = new Set<string>()
@@ -141,7 +150,47 @@ export class PluginVersionStore {
   private dirWatcher: FSWatcher | null = null
   private watcherAttempted = false
 
-  constructor(readonly versionsDir: string) {}
+  constructor(
+    readonly versionsDir: string,
+    private readonly options?: PluginVersionStoreOptions,
+  ) {}
+
+  private resolveBlobStore(): BlobStorePort | null {
+    const raw = typeof this.options?.blob === 'function' ? this.options.blob() : this.options?.blob
+    if (!raw) return null
+    if (this.options?.useBlob !== undefined) return this.options.useBlob ? raw : null
+    if (getRuntimePolicy().hostMode === 'cloud' || raw.driver !== 'local') return raw
+    return null
+  }
+
+  isBlobBacked(): boolean {
+    return this.resolveBlobStore() !== null
+  }
+
+  private blobIndexKey(pluginId: string): string {
+    if (!isSafePluginId(pluginId)) throw new Error(`invalid plugin id: ${pluginId}`)
+    return `plugins/${pluginId}/index.json`
+  }
+
+  private blobReleasePrefix(pluginId: string, codeHash: string): string {
+    if (!isSafePluginId(pluginId)) throw new Error(`invalid plugin id: ${pluginId}`)
+    if (!isSafeHash(codeHash)) throw new Error(`invalid release hash: ${codeHash}`)
+    return `plugins/${pluginId}/releases/${codeHash}/`
+  }
+
+  private blobSourcePrefix(pluginId: string, sourceHash: string): string {
+    if (!isSafePluginId(pluginId)) throw new Error(`invalid plugin id: ${pluginId}`)
+    if (!isSafeHash(sourceHash)) throw new Error(`invalid source hash: ${sourceHash}`)
+    return `plugins/${pluginId}/sources/${sourceHash}/`
+  }
+
+  private normalizeSafeRelPath(rel: string): string | null {
+    const normalized = posix.normalize(String(rel ?? '').replace(/\\/g, '/')).replace(/^\/+/, '')
+    if (!normalized || normalized === '.' || normalized.startsWith('../') || normalized.includes('/../')) {
+      return null
+    }
+    return normalized
+  }
 
   private withPluginLock<T>(pluginId: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.pluginLocks.get(pluginId) ?? Promise.resolve()
@@ -299,6 +348,18 @@ export class PluginVersionStore {
 
   async readIndexAsync(pluginId: string): Promise<PluginVersionIndex> {
     if (!isSafePluginId(pluginId)) return emptyIndex(pluginId)
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      let parsed: PluginVersionIndex
+      try {
+        const buf = await blob.get(this.blobIndexKey(pluginId))
+        parsed = buf ? this.parseIndexRaw(pluginId, buf.toString('utf8')) : emptyIndex(pluginId)
+      } catch {
+        parsed = emptyIndex(pluginId)
+      }
+      this.cacheIndex(pluginId, parsed, -1, -1)
+      return parsed
+    }
     const cached = this.indexCache.get(pluginId)
     if (cached) return cached.index
     this.ensureWatcher()
@@ -338,6 +399,14 @@ export class PluginVersionStore {
   }
 
   private async writeIndexAsync(index: PluginVersionIndex) {
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      await blob.put(this.blobIndexKey(index.pluginId), `${JSON.stringify(index, null, 2)}\n`, {
+        contentType: 'application/json; charset=utf-8',
+      })
+      this.cacheIndex(index.pluginId, structuredClone(index), -1, -1)
+      return
+    }
     const file = this.indexPath(index.pluginId)
     await mkdir(dirname(file), { recursive: true })
     const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
@@ -368,8 +437,42 @@ export class PluginVersionStore {
       const { sourceHash, files, totalBytes } = await computeSourceTreeHash(sandboxDir)
       if (files.length === 0) return null
       const index = structuredClone(await this.readIndexAsync(pluginId))
-      const dest = this.sourceDir(pluginId, sourceHash)
       const existing = index.sources.find((item) => item.sourceHash === sourceHash)
+      const blob = this.resolveBlobStore()
+      if (blob) {
+        const prefix = this.blobSourcePrefix(pluginId, sourceHash)
+        const existingKeys = await blob.list(prefix)
+        if (existing && existingKeys.length > 0) {
+          return { created: false, entry: existing }
+        }
+        if (existingKeys.length === 0) {
+          for (const item of files) {
+            const safeRel = this.normalizeSafeRelPath(item.rel)
+            if (!safeRel) continue
+            await blob.put(`${prefix}${safeRel}`, await readFile(item.full))
+          }
+        }
+        if (existing) {
+          return { created: false, entry: existing }
+        }
+        const seq = index.nextSourceSeq
+        const entry: SourceSnapshotEntry = {
+          seq,
+          label: `s${seq}`,
+          sourceHash,
+          createdAt: opts?.now ?? Date.now(),
+          ...(opts?.actorId ? { actorId: opts.actorId } : {}),
+          fileCount: files.length,
+          bytes: totalBytes,
+          files: files.map((f) => f.rel),
+          ...(opts?.note ? { note: opts.note } : {}),
+        }
+        index.nextSourceSeq = seq + 1
+        index.sources.push(entry)
+        await this.writeIndexAsync(index)
+        return { created: true, entry }
+      }
+      const dest = this.sourceDir(pluginId, sourceHash)
       const destExists = await pathExists(dest)
       if (existing && destExists) {
         return { created: false, entry: existing }
@@ -436,6 +539,52 @@ export class PluginVersionStore {
       const index = structuredClone(await this.readIndexAsync(pluginId))
       const dest = this.releaseDir(pluginId, codeHash)
       const existing = index.releases.find((item) => item.codeHash === codeHash)
+      const blob = this.resolveBlobStore()
+
+      if (blob) {
+        const prefix = this.blobReleasePrefix(pluginId, codeHash)
+        const files = await collectFiles(packedDir, SKIP_DIRS)
+        const filteredFiles = files.filter((f) => !SKIP_RELEASE_NAMES.has(f.rel.split('/')[0] ?? ''))
+        const hasManifestBlob = Boolean(await blob.head(`${prefix}manifest.json`))
+        const hasEntryBlob = Boolean(
+          (await blob.head(`${prefix}web.js`)) || (await blob.head(`${prefix}host.js`)),
+        )
+        if (!hasManifestBlob || !hasEntryBlob) {
+          for (const item of filteredFiles) {
+            const safeRel = this.normalizeSafeRelPath(item.rel)
+            if (!safeRel) continue
+            await blob.put(`${prefix}${safeRel}`, await readFile(item.full))
+          }
+        }
+        const hasWeb = filteredFiles.some((f) => f.rel === 'web.js')
+        const hasHost = filteredFiles.some((f) => f.rel === 'host.js')
+        const bytes = filteredFiles.reduce((sum, f) => sum + f.bytes, 0)
+        if (opts.moveSource && resolve(packedDir) !== resolve(dest)) {
+          await rm(packedDir, { recursive: true, force: true })
+        }
+        if (existing) {
+          return { created: false, entry: existing, dir: dest }
+        }
+        const seq = index.nextReleaseSeq
+        const entry: ReleaseSnapshotEntry = {
+          seq,
+          label: `v${seq}`,
+          codeHash,
+          ...(opts.sourceHash ? { sourceHash: opts.sourceHash } : {}),
+          createdAt: opts.now ?? Date.now(),
+          ...(opts.actorId ? { actorId: opts.actorId } : {}),
+          hasWeb,
+          hasHost,
+          bytes,
+          manifest: opts.manifest,
+          ...(opts.note ? { note: opts.note } : {}),
+        }
+        index.nextReleaseSeq = seq + 1
+        index.releases.push(entry)
+        await this.writeIndexAsync(index)
+        return { created: true, entry, dir: dest }
+      }
+
       const destHealthy =
         (await pathExists(dest)) &&
         (await pathExists(join(dest, 'manifest.json'))) &&
@@ -532,11 +681,63 @@ export class PluginVersionStore {
     const hit = this.pickReleaseEntry(await this.readIndexAsync(pluginId), versionOrHash)
     if (!hit) return null
     const dir = this.releaseDir(pluginId, hit.codeHash)
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      const prefix = this.blobReleasePrefix(pluginId, hit.codeHash)
+      const existsInBlob = Boolean(await blob.head(`${prefix}manifest.json`))
+      if (!existsInBlob && !(await pathExists(dir))) return null
+      return { entry: hit, dir }
+    }
     if (!this.verifiedReleaseDirs.has(dir)) {
       if (!(await pathExists(dir))) return null
       this.rememberReleaseDir(dir)
     }
     return { entry: hit, dir }
+  }
+
+  /**
+   * Hydrates an immutable content-addressed release from BlobStorePort into the local cache dir
+   * when a pod needs a filesystem directory (e.g. to mount/execute a plugin worker).
+   */
+  async materializeReleaseDirAsync(pluginId: string, codeHash: string): Promise<string | null> {
+    if (!isSafePluginId(pluginId) || !isSafeHash(codeHash)) return null
+    const dest = this.releaseDir(pluginId, codeHash)
+    const blob = this.resolveBlobStore()
+    if (!blob) {
+      return (await pathExists(dest)) ? dest : null
+    }
+    if (
+      (await pathExists(join(dest, 'manifest.json'))) &&
+      ((await pathExists(join(dest, 'web.js'))) || (await pathExists(join(dest, 'host.js'))))
+    ) {
+      return dest
+    }
+    const prefix = this.blobReleasePrefix(pluginId, codeHash)
+    const keys = await blob.list(prefix)
+    if (keys.length === 0) return null
+    const staging = `${dest}.tmp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+    await mkdir(staging, { recursive: true })
+    try {
+      for (const rawKey of keys) {
+        const key = String(rawKey ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
+        if (!key.startsWith(prefix)) continue
+        const rel = this.normalizeSafeRelPath(key.slice(prefix.length))
+        if (!rel) continue
+        const data = await blob.get(key)
+        if (!data) continue
+        const target = join(staging, ...rel.split('/'))
+        await mkdir(dirname(target), { recursive: true })
+        await writeFile(target, data)
+      }
+      await mkdir(dirname(dest), { recursive: true })
+      await rm(dest, { recursive: true, force: true })
+      await rename(staging, dest)
+      this.rememberReleaseDir(dest)
+      return dest
+    } catch (error) {
+      await rm(staging, { recursive: true, force: true }).catch(() => undefined)
+      throw error
+    }
   }
 
   private pickSourceEntry(
@@ -581,6 +782,12 @@ export class PluginVersionStore {
     }
     if (!hit) return null
     const dir = this.sourceDir(pluginId, hit.sourceHash)
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      const keys = await blob.list(this.blobSourcePrefix(pluginId, hit.sourceHash))
+      if (keys.length === 0 && !(await pathExists(dir))) return null
+      return { entry: hit, dir }
+    }
     if (!(await pathExists(dir))) return null
     return { entry: hit, dir }
   }
@@ -594,6 +801,23 @@ export class PluginVersionStore {
     for (const entry of await readdir(sandboxDir, { withFileTypes: true })) {
       if (SKIP_DIRS.has(entry.name)) continue
       await rm(join(sandboxDir, entry.name), { recursive: true, force: true })
+    }
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      const prefix = this.blobSourcePrefix(pluginId, resolved.entry.sourceHash)
+      const keys = await blob.list(prefix)
+      for (const rawKey of keys) {
+        const key = String(rawKey ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
+        if (!key.startsWith(prefix)) continue
+        const rel = this.normalizeSafeRelPath(key.slice(prefix.length))
+        if (!rel) continue
+        const data = await blob.get(key)
+        if (!data) continue
+        const target = join(sandboxDir, ...rel.split('/'))
+        await mkdir(dirname(target), { recursive: true })
+        await writeFile(target, data)
+      }
+      return resolved.entry
     }
     const files = await collectFiles(resolved.dir, SKIP_DIRS)
     for (const item of files) {
@@ -617,26 +841,55 @@ export class PluginVersionStore {
   }> {
     const resolved = await this.resolveReleaseAsync(pluginId, versionOrHash)
     if (!resolved) throw new Error(`未找到可下载的插件版本：${versionOrHash || 'latest'}`)
-    const files = await collectFiles(resolved.dir, SKIP_DIRS)
     const rootName = `${pluginId}-${resolved.entry.label}-${resolved.entry.codeHash}`
     const zipEntries: ZipEntry[] = []
-    for (const item of files) {
-      if (opts?.includeHost === false && item.rel.toLowerCase() === 'host.js') continue
-      zipEntries.push({
-        path: `${rootName}/${item.rel}`,
-        data: await readFile(item.full),
-      })
-    }
-    // 作者/超管下载且关联了不可变源码快照时，一并附带 source/ 目录便于离线查看与二次开发
-    if (opts?.includeSource && resolved.entry.sourceHash) {
-      const srcDir = this.sourceDir(pluginId, resolved.entry.sourceHash)
-      if (await pathExists(srcDir)) {
-        const srcFiles = await collectFiles(srcDir, SKIP_DIRS)
-        for (const item of srcFiles) {
-          zipEntries.push({
-            path: `${rootName}/source/${item.rel}`,
-            data: await readFile(item.full),
-          })
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      const relPrefix = this.blobReleasePrefix(pluginId, resolved.entry.codeHash)
+      const relKeys = (await blob.list(relPrefix)).sort()
+      for (const rawKey of relKeys) {
+        const key = String(rawKey ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
+        if (!key.startsWith(relPrefix)) continue
+        const rel = this.normalizeSafeRelPath(key.slice(relPrefix.length))
+        if (!rel) continue
+        if (opts?.includeHost === false && rel.toLowerCase() === 'host.js') continue
+        const data = await blob.get(key)
+        if (!data) continue
+        zipEntries.push({ path: `${rootName}/${rel}`, data })
+      }
+      if (opts?.includeSource && resolved.entry.sourceHash) {
+        const srcPrefix = this.blobSourcePrefix(pluginId, resolved.entry.sourceHash)
+        const srcKeys = (await blob.list(srcPrefix)).sort()
+        for (const rawKey of srcKeys) {
+          const key = String(rawKey ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
+          if (!key.startsWith(srcPrefix)) continue
+          const rel = this.normalizeSafeRelPath(key.slice(srcPrefix.length))
+          if (!rel) continue
+          const data = await blob.get(key)
+          if (!data) continue
+          zipEntries.push({ path: `${rootName}/source/${rel}`, data })
+        }
+      }
+    } else {
+      const files = await collectFiles(resolved.dir, SKIP_DIRS)
+      for (const item of files) {
+        if (opts?.includeHost === false && item.rel.toLowerCase() === 'host.js') continue
+        zipEntries.push({
+          path: `${rootName}/${item.rel}`,
+          data: await readFile(item.full),
+        })
+      }
+      // 作者/超管下载且关联了不可变源码快照时，一并附带 source/ 目录便于离线查看与二次开发
+      if (opts?.includeSource && resolved.entry.sourceHash) {
+        const srcDir = this.sourceDir(pluginId, resolved.entry.sourceHash)
+        if (await pathExists(srcDir)) {
+          const srcFiles = await collectFiles(srcDir, SKIP_DIRS)
+          for (const item of srcFiles) {
+            zipEntries.push({
+              path: `${rootName}/source/${item.rel}`,
+              data: await readFile(item.full),
+            })
+          }
         }
       }
     }
@@ -653,6 +906,13 @@ export class PluginVersionStore {
   /** 读取指定发布版本内的单个允许文件（manifest.json / web.js / host.js）。 */
   async readReleaseFile(pluginId: string, codeHash: string, file: string): Promise<string | null> {
     if (!isSafePluginId(pluginId) || !isSafeHash(codeHash)) return null
+    const safeRel = this.normalizeSafeRelPath(file)
+    if (!safeRel) return null
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      const data = await blob.get(`${this.blobReleasePrefix(pluginId, codeHash)}${safeRel}`)
+      return data ? data.toString('utf8') : null
+    }
     const dir = this.releaseDir(pluginId, codeHash)
     const rootAbs = resolve(dir)
     const full = resolve(rootAbs, file)
@@ -778,6 +1038,23 @@ export class PluginVersionStore {
         hit.manifest = { ...hit.manifest, builtin: true }
         await this.writeIndexAsync(index)
       }
+      const blob = this.resolveBlobStore()
+      if (blob) {
+        const key = `${this.blobReleasePrefix(pluginId, codeHash)}manifest.json`
+        try {
+          const buf = await blob.get(key)
+          if (buf) {
+            const raw = JSON.parse(buf.toString('utf8')) as Record<string, unknown>
+            raw.builtin = true
+            await blob.put(key, `${JSON.stringify(raw, null, 2)}\n`, {
+              contentType: 'application/json; charset=utf-8',
+            })
+          }
+        } catch {
+          /* ignore */
+        }
+        return
+      }
       const manifestFile = join(this.releaseDir(pluginId, codeHash), 'manifest.json')
       try {
         const raw = JSON.parse(await readFile(manifestFile, 'utf8')) as Record<string, unknown>
@@ -806,6 +1083,24 @@ export class PluginVersionStore {
   }
 
   async listPluginIdsWithReleasesAsync(): Promise<string[]> {
+    const blob = this.resolveBlobStore()
+    if (blob) {
+      const keys = await blob.list('plugins/')
+      const ids = new Set<string>()
+      for (const rawKey of keys) {
+        const key = String(rawKey ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
+        if (!key.startsWith('plugins/')) continue
+        const seg = key.slice('plugins/'.length).split('/')[0] ?? ''
+        if (isSafePluginId(seg)) ids.add(seg)
+      }
+      const checked = await Promise.all(
+        [...ids].sort().map(async (name) => {
+          const idx = await this.readIndexAsync(name)
+          return idx.releases.length > 0 || idx.takedown?.active ? name : null
+        }),
+      )
+      return checked.filter((name): name is string => name !== null)
+    }
     let entries: string[]
     try {
       entries = (await readdir(this.versionsDir)).sort()

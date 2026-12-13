@@ -1,13 +1,20 @@
 /** @vitest-environment node */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { Pool } from 'pg'
 import {
   ResourceActivationStore,
   resolveAgentActivation,
   resolveViewerActivation,
 } from './activation.ts'
 import { createLatestSchema } from './biu-schema.ts'
+import { PostgresSqlDriver } from './pg-driver.ts'
+import { SqliteAsyncDriver } from './sqlite-async-driver.ts'
 
 test('ResourceActivationStore & resolvers apply independent personal and per-agent switches without workspace inheritance', () => {
   const db = new DatabaseSync(':memory:')
@@ -256,3 +263,185 @@ test('C7: deleteResourceForWorkspace isolates deletion to one workspace and hasA
     db.close()
   }
 })
+
+async function exerciseAsyncActivationStore(store: ResourceActivationStore) {
+  await store.setRuleAsync({
+    workspaceId: 'ws-a',
+    resourceKind: 'skill',
+    resourceId: 'deploy-guide',
+    scopeKind: 'account',
+    accountId: 'bob',
+    enabled: true,
+    targetMode: 'selected',
+    agentIds: ['ag-1'],
+    updatedBy: 'bob',
+  })
+  await store.setRuleAsync({
+    workspaceId: 'ws-a',
+    resourceKind: 'skill',
+    resourceId: 'deploy-guide',
+    scopeKind: 'agent',
+    accountId: 'alice',
+    agentId: 'ag-2',
+    enabled: false,
+    updatedBy: 'alice',
+  })
+  await store.setRuleAsync({
+    workspaceId: 'ws-b',
+    resourceKind: 'skill',
+    resourceId: 'deploy-guide',
+    scopeKind: 'account',
+    accountId: 'carol',
+    enabled: true,
+    updatedBy: 'carol',
+  })
+
+  const bundle = await store.bundleForAsync({
+    workspaceId: 'ws-a',
+    resourceKind: 'skill',
+    resourceId: 'deploy-guide',
+    accountId: 'bob',
+    agentOwnerAccountId: 'alice',
+  })
+  assert.equal(bundle.personalRule?.enabled, true)
+  assert.equal(bundle.personalRule?.targetMode, 'selected')
+  assert.deepEqual(bundle.personalRule?.agentIds, ['ag-1'])
+  assert.equal(bundle.agentRules.get('ag-2'), false)
+
+  const byKind = await store.bundlesForKindAsync({
+    workspaceId: 'ws-a',
+    resourceKind: 'skill',
+    accountId: 'bob',
+    agentOwnerAccountId: 'alice',
+  })
+  assert.equal(byKind.get('deploy-guide')?.personalRule?.enabled, true)
+  assert.equal(byKind.get('deploy-guide')?.agentRules.get('ag-2'), false)
+
+  assert.equal(await store.hasAnyEnabledRuleAsync('ws-a', 'skill', 'deploy-guide'), true)
+  assert.equal(
+    await store.hasAnyEnabledRuleAcrossWorkspacesAsync('skill', 'deploy-guide', { workspaceId: 'ws-a' }),
+    true,
+  )
+
+  await store.deleteResourceForWorkspaceAsync('ws-a', 'skill', 'deploy-guide')
+  assert.equal(await store.hasAnyEnabledRuleAsync('ws-a', 'skill', 'deploy-guide'), false)
+  assert.equal(await store.hasAnyEnabledRuleAsync('ws-b', 'skill', 'deploy-guide'), true)
+  assert.equal(
+    await store.hasAnyEnabledRuleAcrossWorkspacesAsync('skill', 'deploy-guide', { workspaceId: 'ws-b' }),
+    false,
+  )
+
+  await store.clearRuleAsync({
+    workspaceId: 'ws-b',
+    resourceKind: 'skill',
+    resourceId: 'deploy-guide',
+    scopeKind: 'account',
+    accountId: 'carol',
+  })
+  assert.equal(await store.hasAnyEnabledRuleAcrossWorkspacesAsync('skill', 'deploy-guide'), false)
+
+  // Calling sync methods on SqlDriverPort-only instance must fail loudly
+  assert.throws(() => store.hasAnyEnabledRule('ws-a', 'skill', 'deploy-guide'), /use \*Async methods/)
+}
+
+test('ResourceActivationStore runs natively async via SqliteAsyncDriver without sync DatabaseSync', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-act-sqlite-'))
+  const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+  try {
+    const store = new ResourceActivationStore(driver)
+    await exerciseAsyncActivationStore(store)
+  } finally {
+    await driver.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+const DOCKER_ENV = {
+  ...process.env,
+  PATH: `${process.env.PATH ?? ''}:/usr/local/bin:/opt/homebrew/bin`,
+}
+
+function resolveDockerBin(): string | null {
+  if (process.env.BIU_SKIP_DOCKER_E2E === '1') return null
+  for (const bin of ['/usr/local/bin/docker', 'docker']) {
+    try {
+      execFileSync(bin, ['info', '--format', '{{.ServerVersion}}'], {
+        env: DOCKER_ENV,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 5_000,
+      })
+      return bin
+    } catch {
+      /* try next */
+    }
+  }
+  return null
+}
+
+async function waitForPostgres(pgUrl: string, timeoutMs = 20_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  let lastErr: unknown
+  while (Date.now() < deadline) {
+    const pool = new Pool({ connectionString: pgUrl, max: 1, connectionTimeoutMillis: 2_000 })
+    try {
+      await pool.query('SELECT 1 AS ok')
+      await pool.end()
+      return
+    } catch (err) {
+      lastErr = err
+      await pool.end().catch(() => undefined)
+      await new Promise((r) => setTimeout(r, 200))
+    }
+  }
+  throw new Error(`PostgreSQL did not become ready within ${timeoutMs}ms: ${String(lastErr)}`)
+}
+
+const dockerBin = resolveDockerBin()
+
+test.skipIf(!dockerBin)(
+  'ResourceActivationStore runs natively async via PostgresSqlDriver on PostgreSQL 16',
+  async () => {
+    const containerId = execFileSync(
+      dockerBin!,
+      [
+        'run',
+        '-d',
+        '--rm',
+        '-e',
+        'POSTGRES_USER=biu',
+        '-e',
+        'POSTGRES_PASSWORD=biu',
+        '-e',
+        'POSTGRES_DB=biu_activation_test',
+        '-p',
+        '127.0.0.1::5432',
+        'postgres:16-alpine',
+      ],
+      { env: DOCKER_ENV, encoding: 'utf8', timeout: 20_000 },
+    ).trim()
+    try {
+      const portOut = execFileSync(dockerBin!, ['port', containerId, '5432/tcp'], {
+        env: DOCKER_ENV,
+        encoding: 'utf8',
+        timeout: 5_000,
+      }).trim()
+      const port = Number(/:(\d+)\s*$/.exec(portOut.split(/\r?\n/)[0] ?? '')?.[1] ?? 0)
+      const pgUrl = `postgres://biu:biu@127.0.0.1:${port}/biu_activation_test`
+      await waitForPostgres(pgUrl)
+      const driver = new PostgresSqlDriver(pgUrl, { max: 4 })
+      try {
+        const store = new ResourceActivationStore(driver)
+        await exerciseAsyncActivationStore(store)
+      } finally {
+        await driver.close()
+      }
+    } finally {
+      try {
+        execFileSync(dockerBin!, ['rm', '-f', containerId], { env: DOCKER_ENV, stdio: 'ignore', timeout: 10_000 })
+      } catch {
+        /* ignore */
+      }
+    }
+  },
+  60_000,
+)
