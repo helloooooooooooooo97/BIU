@@ -9,6 +9,7 @@ import {
 } from '@biu/host-llm'
 import { runWithAccount, runWithActorContext, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { getBlobPort, getChatPort, getObservabilityPort } from '@biu/host-runtime/ports'
+import { createSqlParams, executeNativeOrFallback } from '@biu/host-storage/sql-portable'
 import { liftToolImages } from '@biu/host-sessions'
 import { runWithSession } from '@biu/host-sessions/scope'
 import { normalizeAgentMode, runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
@@ -334,6 +335,151 @@ export class ChannelAgentRunner {
     return runId
   }
 
+  async enqueueAgentRunAsync(opts: EnqueueAgentRunInput): Promise<string | null> {
+    if (!this.dbHandle.hasSqlDriver()) {
+      return this.enqueueAgentRun(opts)
+    }
+    const sessions = this.access.ctx.sessions as
+      | { peekSummaryAsync?: (id: string) => Promise<{ title?: string } | null>; peekSummary?: (id: string) => { title?: string } | null }
+      | undefined
+    const summary =
+      typeof sessions?.peekSummaryAsync === 'function'
+        ? await sessions.peekSummaryAsync(opts.agentId)
+        : sessions?.peekSummary?.(opts.agentId)
+    const accStore = this.access.accountStore() as
+      | (ReturnType<ChannelAccessHelper['accountStore']> & {
+          tenantForRecordAsync?: (collection: string, recordId: string) => Promise<{ accountId?: string } | null | undefined>
+        })
+      | undefined
+    const tenant =
+      typeof accStore?.tenantForRecordAsync === 'function'
+        ? await accStore.tenantForRecordAsync('/agents', opts.agentId)
+        : accStore?.tenantForRecord?.('/agents', opts.agentId)
+    const ownerAccountId = tenant?.accountId || 'local'
+    void summary
+
+    const key = channelQueueKey(opts.channelId, opts.agentId)
+    let state = this.queues.get(key)
+    if (!state) {
+      state = { active: null, queue: [], status: 'queued', stepLabel: '', events: [] }
+      this.queues.set(key, state)
+    }
+
+    const tail = state.queue.at(-1)
+    if (
+      tail &&
+      tail.invokerId === opts.invokerId &&
+      (tail.threadRootId ?? '') === (opts.threadRootId ?? '') &&
+      tail.hopCount === 0 &&
+      opts.hopCount === 0
+    ) {
+      tail.messages.push({ id: opts.originMessageId, senderName: opts.senderName, text: opts.text })
+      return tail.runId
+    }
+
+    if (state.queue.length >= MAX_CHANNEL_QUEUE_PER_AGENT) {
+      return null
+    }
+
+    const runId = allocateRecordId()
+    const now = Date.now()
+    const driver = this.dbHandle.driver(opts.workspaceId)
+    const p = createSqlParams(driver.dialect)
+    await executeNativeOrFallback(
+      driver,
+      `INSERT INTO channel_agent_runs
+        (id, channel_id, agent_id, agent_owner_id, invoker_id, origin_message_id, reply_message_id, status, events_json, error, created_at, finished_at)
+       VALUES (${p.add(runId)}, ${p.add(opts.channelId)}, ${p.add(opts.agentId)}, ${p.add(ownerAccountId)}, ${p.add(opts.invokerId)}, ${p.add(opts.originMessageId)}, '', 'queued', '[]', '', ${p.add(now)}, 0)`,
+      p.params,
+    )
+
+    const job: QueuedJob = {
+      runId,
+      channelId: opts.channelId,
+      workspaceId: opts.workspaceId,
+      agentId: opts.agentId,
+      agentOwnerId: ownerAccountId,
+      invokerId: opts.invokerId,
+      originMessageId: opts.originMessageId,
+      ...(opts.threadRootId ? { threadRootId: opts.threadRootId } : {}),
+      hopCount: opts.hopCount,
+      visitedAgents: new Set(opts.visitedAgents),
+      messages: [{ id: opts.originMessageId, senderName: opts.senderName, text: opts.text }],
+      abort: new AbortController(),
+    }
+    this.runLookup.set(runId, job)
+    state.queue.push(job)
+
+    if (!state.active) {
+      const obs = getObservabilityPort(this.access.ctx)
+      const startDrain = () => this.drainAgentQueue(key)
+      void (obs?.runWithObsContext ? obs.runWithObsContext('channels:agent-run', startDrain) : startDrain())
+    }
+    return runId
+  }
+
+  snapshotLiveActivities(channelId: string): Array<{
+    runId: string
+    agentId: string
+    agentOwnerId: string
+    invokerId: string
+    originMessageId: string
+    status: ChannelRunStatus
+    queueCount: number
+    stepLabel: string
+  }> {
+    const out: Array<{
+      runId: string
+      agentId: string
+      agentOwnerId: string
+      invokerId: string
+      originMessageId: string
+      status: ChannelRunStatus
+      queueCount: number
+      stepLabel: string
+    }> = []
+    for (const [key, state] of this.queues) {
+      if (!key.startsWith(`${channelId}\0`)) continue
+      const job = state.active ?? state.queue[0]
+      if (!job) continue
+      out.push({
+        runId: job.runId,
+        agentId: job.agentId,
+        agentOwnerId: job.agentOwnerId,
+        invokerId: job.invokerId,
+        originMessageId: job.originMessageId,
+        status: state.active ? state.status : 'queued',
+        queueCount: state.queue.length,
+        stepLabel: state.active ? state.stepLabel : `排队中（${state.queue.length}）`,
+      })
+    }
+    return out
+  }
+
+  snapshotLiveRunState(channelId: string, agentId: string, runId: string): { status: ChannelRunStatus; events: ChannelRunEvent[] } | null {
+    const state = this.queues.get(channelQueueKey(channelId, agentId))
+    if (!state || state.active?.runId !== runId) return null
+    return { status: state.status, events: [...state.events] }
+  }
+
+  cancelLiveRun(channelId: string, runId: string): { found: boolean; removedFromQueue: boolean } {
+    const job = this.runLookup.get(runId)
+    if (!job) return { found: false, removedFromQueue: false }
+    job.abort.abort()
+    const key = channelQueueKey(channelId, job.agentId)
+    const state = this.queues.get(key)
+    let removedFromQueue = false
+    if (state) {
+      const idx = state.queue.findIndex((item) => item.runId === runId)
+      if (idx >= 0) {
+        state.queue.splice(idx, 1)
+        this.runLookup.delete(runId)
+        removedFromQueue = true
+      }
+    }
+    return { found: true, removedFromQueue }
+  }
+
   private async drainAgentQueue(key: string) {
     const state = this.queues.get(key)
     if (!state || state.active) return
@@ -421,7 +567,7 @@ export class ChannelAgentRunner {
                  AND (id = ? OR thread_root_id = ?)
                ORDER BY seq DESC
                LIMIT ?
-             ) ORDER BY seq ASC`,
+             ) AS sub ORDER BY seq ASC`,
           )
           .all(job.channelId, job.threadRootId, job.threadRootId, MAX_CHANNEL_HISTORY_MESSAGES) as MessageRow[])
       : (db
@@ -431,7 +577,7 @@ export class ChannelAgentRunner {
                WHERE channel_id = ? AND thread_root_id = '' AND ephemeral_to = '' AND deleted_at = 0
                ORDER BY seq DESC
                LIMIT ?
-             ) ORDER BY seq ASC`,
+             ) AS sub ORDER BY seq ASC`,
           )
           .all(job.channelId, MAX_CHANNEL_HISTORY_MESSAGES) as MessageRow[])
 
@@ -802,6 +948,24 @@ export class ChannelAgentRunner {
     runId: string,
     patch: { status?: ChannelRunStatus; replyMessageId?: string; events?: ChannelRunEvent[]; error?: string; finishedAt?: number },
   ) {
+    if (this.dbHandle.hasSqlDriver()) {
+      const driver = this.dbHandle.driver()
+      const p = createSqlParams(driver.dialect)
+      const sets: string[] = []
+      if (patch.status !== undefined) sets.push(`status = ${p.add(patch.status)}`)
+      if (patch.replyMessageId !== undefined) sets.push(`reply_message_id = ${p.add(patch.replyMessageId)}`)
+      if (patch.events !== undefined) sets.push(`events_json = ${p.add(JSON.stringify(patch.events))}`)
+      if (patch.error !== undefined) sets.push(`error = ${p.add(patch.error)}`)
+      if (patch.finishedAt !== undefined) sets.push(`finished_at = ${p.add(patch.finishedAt)}`)
+      if (!sets.length) return
+      const idPh = p.add(runId)
+      void executeNativeOrFallback(
+        driver,
+        `UPDATE channel_agent_runs SET ${sets.join(', ')} WHERE id = ${idPh}`,
+        p.params,
+      ).catch(() => undefined)
+      return
+    }
     const sets: string[] = []
     const vals: Array<string | number> = []
     if (patch.status !== undefined) {

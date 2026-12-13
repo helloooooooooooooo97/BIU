@@ -336,10 +336,17 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
     let preloadCalls = 0
     let releaseCalls = 0
     const origPreload = collab.authorization.preloadCollection.bind(collab.authorization)
+    const origPreloadAsync = collab.authorization.preloadCollectionAsync?.bind(collab.authorization)
     const origRelease = collab.authorization.releaseCollection.bind(collab.authorization)
     collab.authorization.preloadCollection = (wsId, col, accId) => {
       preloadCalls += 1
       return origPreload(wsId, col, accId)
+    }
+    if (origPreloadAsync) {
+      collab.authorization.preloadCollectionAsync = async (wsId, col, accId) => {
+        preloadCalls += 1
+        return origPreloadAsync(wsId, col, accId)
+      }
     }
     collab.authorization.releaseCollection = (wsId, col, accId) => {
       releaseCalls += 1

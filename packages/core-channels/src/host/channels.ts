@@ -5,7 +5,7 @@ import type { CollectionSpec } from '@biu/type-file-system'
 import { allocateRecordId } from '@biu/type-file-system'
 import type { LlmConfig } from '@biu/host-llm'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
-import { getNoticesPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
+import { getNoticesPort, getObservabilityPort, getSqlDriverPort, type ObservabilityPort } from '@biu/host-runtime/ports'
 import type { TenantRevokedEvent } from '@biu/host-runtime/tenant-state'
 import {
   buildDefaultChannelName,
@@ -39,6 +39,7 @@ import { channelsCollection } from './channels-collection.ts'
 import { ChannelAccessHelper } from './channel-access.ts'
 import { ChannelAgentRunner, currentChannelRunContext } from './channel-agent-runner.ts'
 import { ChannelAttachmentStore } from './channel-attachments.ts'
+import { ChannelAsyncOps } from './channel-async-ops.ts'
 import { ChannelDbHandle, runInImmediateTransaction } from './channel-db.ts'
 import { createChannelLlmResolver, registerChannelHttpRoutes } from './channel-http-routes.ts'
 import { ChannelMembersRepo } from './channel-members-repo.ts'
@@ -108,6 +109,7 @@ export class ChannelService {
   private readonly messages: ChannelMessagesRepo
   private readonly webhooks: ChannelWebhooksRepo
   private readonly runner: ChannelAgentRunner
+  private readonly asyncOps: ChannelAsyncOps
   private readonly autoNamedAttempted = new Set<string>()
   private readonly defaultChannelSynced = new WeakMap<DatabaseSync, Map<string, WorkspaceDefaultSyncState>>()
   private readonly pendingMemberReads = new Map<string, PendingMemberReadBatch>()
@@ -122,7 +124,23 @@ export class ChannelService {
     private resolveLlmClient: ChannelLlmResolver,
     opts?: { db?: DatabaseSync },
   ) {
-    this.dbHandle = new ChannelDbHandle(opts?.db ?? null)
+    this.dbHandle = new ChannelDbHandle(opts?.db ?? null, opts?.db ? null : (getSqlDriverPort(ctx) ?? null))
+    if (!opts?.db && typeof ctx.inject === 'function') {
+      const injectedDriver = ctx.inject(['sqlDriver'], (innerCtx) => {
+        const next = getSqlDriverPort(innerCtx)
+        if (!next) return
+        this.dbHandle.setSqlDriver(next)
+        return () => {
+          this.dbHandle.setSqlDriver(null)
+        }
+      }) as { dispose?: () => unknown } | (() => unknown) | undefined
+      if (injectedDriver) {
+        this.disposeCallbacks.push(() => {
+          if (typeof injectedDriver === 'function') injectedDriver()
+          else if (typeof injectedDriver.dispose === 'function') injectedDriver.dispose()
+        })
+      }
+    }
     this.access = new ChannelAccessHelper(ctx, this.dbHandle)
     this.attachments = new ChannelAttachmentStore(() => this.dbHandle.hasOverride() || Boolean(process.env.VITEST))
     this.summaries = new ChannelSummariesRepo(this.dbHandle, this.access)
@@ -141,6 +159,20 @@ export class ChannelService {
     this.webhooks = new ChannelWebhooksRepo(this.dbHandle, this.access, {
       insertMessage: (input) => this.messages.insertMessage(input),
       enqueueAgentRun: (runOpts) => this.runner.enqueueAgentRun(runOpts),
+    })
+    this.asyncOps = new ChannelAsyncOps(this.dbHandle, this.access, this.runner, {
+      maybeScheduleAutoName: (channelId, row, accountId) => this.maybeScheduleAutoName(channelId, row, accountId),
+      abortChannelQueues: (channelId) => this.runner.abortChannelQueues(channelId),
+      abortAgentQueue: (channelId, agentId) => this.runner.abortAgentQueue(channelId, agentId),
+      onChannelDeletedCleanup: (channelId) => {
+        this.autoNamedAttempted.delete(channelId)
+        const pendingReads = this.pendingMemberReads.get(channelId)
+        if (pendingReads) {
+          clearTimeout(pendingReads.timer)
+          this.pendingMemberReads.delete(channelId)
+        }
+        this.typingWindowByChannel.delete(channelId)
+      },
     })
 
     const offApprovals = this.runner.wireApprovals()
@@ -241,6 +273,10 @@ export class ChannelService {
     if (typeof this.ctx.on !== 'function') return
     const off = this.ctx.on('database/change', (changedPath?: string) => {
       if (changedPath && changedPath !== '/agents' && !changedPath.startsWith('/agents/')) return
+      if (this.dbHandle.hasSqlDriver()) {
+        void this.asyncOps.pruneDeletedAgentsAsync().catch(() => undefined)
+        return
+      }
       try {
         this.pruneDeletedAgents()
       } catch {
@@ -254,6 +290,15 @@ export class ChannelService {
     if (typeof this.ctx.on !== 'function') return
     const offRevoked = this.ctx.on('tenant/revoked', (payload: TenantRevokedEvent) => {
       if (!payload?.accountId) return
+      if (this.dbHandle.hasSqlDriver()) {
+        void this.asyncOps
+          .pruneRemovedWorkspaceMembersAsync({
+            accountId: payload.accountId,
+            ...(payload.workspaceId?.trim() ? { workspaceId: payload.workspaceId.trim() } : {}),
+          })
+          .catch(() => undefined)
+        return
+      }
       try {
         this.invalidateDefaultChannelSync(payload.workspaceId?.trim() || undefined)
         this.handleTenantRevoked(payload)
@@ -263,6 +308,7 @@ export class ChannelService {
     })
     if (typeof offRevoked === 'function') this.disposeCallbacks.push(offRevoked)
     const offWsDeleted = this.ctx.on('workspace/deleted', (payload?: { workspaceId?: string }) => {
+      if (this.dbHandle.hasSqlDriver()) return
       this.invalidateDefaultChannelSync(payload?.workspaceId?.trim() || undefined)
     })
     if (typeof offWsDeleted === 'function') this.disposeCallbacks.push(offWsDeleted)
@@ -314,7 +360,11 @@ export class ChannelService {
 
   async saveUpload(channelId: string, input: { name: string; mime?: string; data: Uint8Array }): Promise<ChannelAttachment> {
     const { accountId } = this.access.currentActorIds()
-    this.access.requireChannelRow(channelId, accountId)
+    if (this.dbHandle.hasSqlDriver()) {
+      await this.asyncOps.requireChannelRowAsync(channelId, accountId)
+    } else {
+      this.access.requireChannelRow(channelId, accountId)
+    }
     return this.attachments.saveUpload(channelId, input)
   }
 
@@ -324,7 +374,11 @@ export class ChannelService {
 
   async readUpload(channelId: string, fileId: string): Promise<{ name: string; mime: string; data: Uint8Array } | null> {
     const { accountId } = this.access.currentActorIds()
-    this.access.requireChannelRow(channelId, accountId)
+    if (this.dbHandle.hasSqlDriver()) {
+      await this.asyncOps.requireChannelRowAsync(channelId, accountId)
+    } else {
+      this.access.requireChannelRow(channelId, accountId)
+    }
     return this.attachments.readUpload(channelId, fileId)
   }
 
@@ -452,13 +506,15 @@ export class ChannelService {
           const existing = db.prepare(`SELECT id FROM channels WHERE id = ? LIMIT 1`).get(defaultId)
           if (!existing) {
             db.prepare(
-              `INSERT OR IGNORE INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, config_json, created_by, created_at, updated_at)
-               VALUES (?, ?, 'channel', '', '空间群', '', 'workspace', ?, ?, ?, 0)`,
+              `INSERT INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, config_json, created_by, created_at, updated_at)
+               VALUES (?, ?, 'channel', '', '空间群', '', 'workspace', ?, ?, ?, 0)
+               ON CONFLICT DO NOTHING`,
             ).run(defaultId, workspaceId, JSON.stringify({ workspaceDefault: true }), accountId || 'system', now)
           }
           const insertMember = db.prepare(
-            `INSERT OR IGNORE INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
-             VALUES (?, 'account', ?, ?, 'system', ?)`,
+            `INSERT INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
+             VALUES (?, 'account', ?, ?, 'system', ?)
+             ON CONFLICT DO NOTHING`,
           )
           for (const m of channelExists ? missingMembers : internalMembers) {
             insertMember.run(defaultId, m.id, m.role, now)
@@ -473,14 +529,16 @@ export class ChannelService {
         const existing = db.prepare(`SELECT id FROM channels WHERE id = ? LIMIT 1`).get(defaultId)
         if (!existing) {
           db.prepare(
-            `INSERT OR IGNORE INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, config_json, created_by, created_at, updated_at)
-             VALUES (?, ?, 'channel', '', '空间群', '', 'workspace', ?, ?, ?, 0)`,
+            `INSERT INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, config_json, created_by, created_at, updated_at)
+             VALUES (?, ?, 'channel', '', '空间群', '', 'workspace', ?, ?, ?, 0)
+             ON CONFLICT DO NOTHING`,
           ).run(defaultId, workspaceId, JSON.stringify({ workspaceDefault: true }), accountId || 'system', now)
         }
         if (accountId) {
           db.prepare(
-            `INSERT OR IGNORE INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
-             VALUES (?, 'account', ?, 'owner', 'system', ?)`,
+            `INSERT INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
+             VALUES (?, 'account', ?, 'owner', 'system', ?)
+             ON CONFLICT DO NOTHING`,
           ).run(defaultId, accountId, now)
         }
       })
@@ -516,7 +574,7 @@ export class ChannelService {
         .prepare(
           `SELECT * FROM channel_members
            WHERE channel_id IN (${placeholders})
-           ORDER BY added_at ASC, rowid ASC`,
+           ORDER BY added_at ASC, member_type ASC, member_id ASC`,
         )
         .all(...chunk) as MemberRow[]
       for (const m of chunkRows) allMembers.push(m)
@@ -634,8 +692,9 @@ export class ChannelService {
     let finalSeq = prevSeq
     if (!existingMember) {
       db.prepare(
-        `INSERT OR IGNORE INTO channel_members (channel_id, member_type, member_id, role, last_read_seq, added_by, added_at)
-         VALUES (?, 'account', ?, 'member', ?, ?, ?)`,
+        `INSERT INTO channel_members (channel_id, member_type, member_id, role, last_read_seq, added_by, added_at)
+         VALUES (?, 'account', ?, 'member', ?, ?, ?)
+         ON CONFLICT DO NOTHING`,
       ).run(channelId, accountId, targetSeq, accountId, Date.now())
       const updatedRow = db
         .prepare(
@@ -646,9 +705,9 @@ export class ChannelService {
     } else if (targetSeq > prevSeq) {
       db.prepare(
         `UPDATE channel_members
-         SET last_read_seq = MAX(last_read_seq, ?)
+         SET last_read_seq = CASE WHEN last_read_seq > ? THEN last_read_seq ELSE ? END
          WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`,
-      ).run(targetSeq, channelId, accountId)
+      ).run(targetSeq, targetSeq, channelId, accountId)
       const updatedRow = db
         .prepare(
           `SELECT last_read_seq FROM channel_members WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`,
@@ -725,8 +784,9 @@ export class ChannelService {
     ).run(id, workspaceId, dmKey, peerLabel, accountId, now, now)
 
     const addMemberStmt = db.prepare(
-      `INSERT OR IGNORE INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
-       VALUES (?, 'account', ?, ?, ?, ?)`,
+      `INSERT INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
+       VALUES (?, 'account', ?, ?, ?, ?)
+       ON CONFLICT DO NOTHING`,
     )
     addMemberStmt.run(id, accountId, 'owner', accountId, now)
     if (target !== accountId) {
@@ -797,15 +857,17 @@ export class ChannelService {
     ).run(id, workspaceId, kind, name, topic, accessMode, configJson, accountId, now, now)
 
     const addMemberStmt = db.prepare(
-      `INSERT OR IGNORE INTO channel_members (channel_id, member_type, member_id, role, context_mode, added_by, added_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO channel_members (channel_id, member_type, member_id, role, context_mode, added_by, added_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT DO NOTHING`,
     )
-    addMemberStmt.run(id, 'account', accountId, 'owner', 'summary', accountId, now)
+    let memberTs = now
+    addMemberStmt.run(id, 'account', accountId, 'owner', 'summary', accountId, memberTs++)
     for (const clean of cleanHumanIds) {
-      addMemberStmt.run(id, 'account', clean, 'member', 'summary', accountId, now)
+      addMemberStmt.run(id, 'account', clean, 'member', 'summary', accountId, memberTs++)
     }
     for (const clean of cleanAgentIds) {
-      addMemberStmt.run(id, 'agent', clean, 'member', agentContextMode, accountId, now)
+      addMemberStmt.run(id, 'agent', clean, 'member', agentContextMode, accountId, memberTs++)
     }
 
     const detail = this.getChannelDetail(id)
@@ -901,6 +963,7 @@ export class ChannelService {
 
   private maybeScheduleAutoName(channelId: string, row: ChannelRow, accountId: string) {
     if (row.kind === 'dm' || this.autoNamedAttempted.has(channelId)) return
+    if (this.dbHandle.hasSqlDriver()) return
     const countRow = this.db()
       .prepare(`SELECT COUNT(*) AS cnt FROM channel_messages WHERE channel_id = ? AND ephemeral_to = '' AND sender_type IN ('account', 'agent')`)
       .get(channelId) as { cnt?: number } | undefined
@@ -1043,8 +1106,9 @@ export class ChannelService {
     const db = this.db()
     if (!this.access.isChannelMember(channelId, accountId)) {
       db.prepare(
-        `INSERT OR IGNORE INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
-         VALUES (?, 'account', ?, 'member', ?, ?)`,
+        `INSERT INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
+         VALUES (?, 'account', ?, 'member', ?, ?)
+         ON CONFLICT DO NOTHING`,
       ).run(channelId, accountId, accountId, Date.now())
     }
     if (typeof patch.muted === 'boolean') {
@@ -1326,8 +1390,9 @@ export class ChannelService {
     if (channel.access_mode === 'workspace' && !this.access.isChannelMember(channelId, accountId)) {
       this.db()
         .prepare(
-          `INSERT OR IGNORE INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
-           VALUES (?, 'account', ?, 'member', ?, ?)`,
+          `INSERT INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
+           VALUES (?, 'account', ?, 'member', ?, ?)
+           ON CONFLICT DO NOTHING`,
         )
         .run(channelId, accountId, accountId, Date.now())
     }
@@ -1454,6 +1519,281 @@ export class ChannelService {
 
   cancelRun(channelId: string, runId: string): { ok: true; runId: string } {
     return this.runner.cancelRun(channelId, runId)
+  }
+
+  // --- Native Async SqlDriverPort Entry Points (used by HTTP routes & /channels collection) ---
+
+  async listChannelsAsync(): Promise<ChannelSummary[]> {
+    return this.dbHandle.hasSqlDriver() ? this.asyncOps.listChannelsAsync() : this.listChannels()
+  }
+
+  async createChannelAsync(input: Parameters<ChannelService['createChannel']>[0]): Promise<ChannelDetailPayload> {
+    return this.dbHandle.hasSqlDriver() ? this.asyncOps.createChannelAsync(input) : this.createChannel(input)
+  }
+
+  async openOrCreateDmAsync(targetAccountId: string): Promise<ChannelDetailPayload> {
+    return this.dbHandle.hasSqlDriver() ? this.asyncOps.openOrCreateDmAsync(targetAccountId) : this.openOrCreateDm(targetAccountId)
+  }
+
+  async updateChannelAsync(
+    channelId: string,
+    patch: Parameters<ChannelService['updateChannel']>[1],
+  ): Promise<ChannelSummary> {
+    return this.dbHandle.hasSqlDriver() ? this.asyncOps.updateChannelAsync(channelId, patch) : this.updateChannel(channelId, patch)
+  }
+
+  async deleteChannelAsync(channelId: string): Promise<{ ok: true; id: string }> {
+    return this.dbHandle.hasSqlDriver() ? this.asyncOps.deleteChannelAsync(channelId) : this.deleteChannel(channelId)
+  }
+
+  async getChannelDetailAsync(channelId: string, limit = 100): Promise<ChannelDetailPayload> {
+    return this.dbHandle.hasSqlDriver() ? this.asyncOps.getChannelDetailAsync(channelId, limit) : this.getChannelDetail(channelId, limit)
+  }
+
+  async updatePreferencesAsync(
+    channelId: string,
+    patch: { muted?: boolean; pinned?: boolean; hidden?: boolean },
+  ): Promise<ChannelSummary> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.updatePreferencesAsync(channelId, patch)
+      : this.updatePreferences(channelId, patch)
+  }
+
+  async leaveChannelAsync(channelId: string): Promise<{ ok: true; channelId: string }> {
+    return this.dbHandle.hasSqlDriver() ? this.asyncOps.leaveChannelAsync(channelId) : this.leaveChannel(channelId)
+  }
+
+  async notifyTypingAsync(channelId: string): Promise<{ ok: true }> {
+    return this.dbHandle.hasSqlDriver() ? this.asyncOps.notifyTypingAsync(channelId) : this.notifyTyping(channelId)
+  }
+
+  async markReadAsync(channelId: string, upToSeq?: number): Promise<{ ok: true; channelId: string; lastReadSeq: number }> {
+    return this.dbHandle.hasSqlDriver() ? this.asyncOps.markReadAsync(channelId, upToSeq) : this.markRead(channelId, upToSeq)
+  }
+
+  async addMemberAsync(
+    channelId: string,
+    memberType: ChannelMemberType,
+    memberId: string,
+    contextMode?: ChannelAgentContextMode,
+  ): Promise<ChannelMemberView[]> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.addMemberAsync(channelId, memberType, memberId, contextMode)
+      : this.addMember(channelId, memberType, memberId, contextMode)
+  }
+
+  async addMembersAsync(
+    channelId: string,
+    memberType: ChannelMemberType,
+    memberIds: string[],
+    contextMode?: ChannelAgentContextMode,
+  ): Promise<{ members: ChannelMemberView[]; addedIds: string[] }> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.addMembersAsync(channelId, memberType, memberIds, contextMode)
+      : this.addMembers(channelId, memberType, memberIds, contextMode)
+  }
+
+  async updateAgentContextModeAsync(
+    channelId: string,
+    agentId: string,
+    contextMode: ChannelAgentContextMode,
+  ): Promise<ChannelMemberView[]> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.updateAgentContextModeAsync(channelId, agentId, contextMode)
+      : this.updateAgentContextMode(channelId, agentId, contextMode)
+  }
+
+  async removeMemberAsync(
+    channelId: string,
+    memberType: ChannelMemberType,
+    memberId: string,
+  ): Promise<ChannelMemberView[]> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.removeMemberAsync(channelId, memberType, memberId)
+      : this.removeMember(channelId, memberType, memberId)
+  }
+
+  async listMembersAsync(
+    channelId: string,
+    viewerAccountId = this.access.currentActorIds().accountId,
+    workspaceId?: string,
+  ): Promise<ChannelMemberView[]> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.listMembersAsync(channelId, viewerAccountId, workspaceId)
+      : this.listMembers(channelId, viewerAccountId, workspaceId)
+  }
+
+  async listMessagesPageAsync(
+    channelId: string,
+    viewerAccountId = this.access.currentActorIds().accountId,
+    limit = 100,
+    beforeSeq?: number,
+  ): Promise<{ messages: ChannelMessageView[]; hasMore: boolean }> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.listMessagesPageAsync(channelId, viewerAccountId, limit, beforeSeq)
+      : this.listMessagesPage(channelId, viewerAccountId, limit, beforeSeq)
+  }
+
+  async listMessagesAroundAsync(
+    channelId: string,
+    aroundMsgId: string,
+    viewerAccountId = this.access.currentActorIds().accountId,
+    limit = 60,
+  ): Promise<{ messages: ChannelMessageView[]; hasMore: boolean }> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.listMessagesAroundAsync(channelId, aroundMsgId, viewerAccountId, limit)
+      : this.listMessagesAround(channelId, aroundMsgId, viewerAccountId, limit)
+  }
+
+  async getThreadAsync(channelId: string, rootMsgId: string): Promise<ChannelThreadPayload> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.getThreadAsync(channelId, rootMsgId)
+      : this.getThread(channelId, rootMsgId)
+  }
+
+  async setThreadFollowAsync(channelId: string, rootMsgId: string, follow: boolean) {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.setThreadFollowAsync(channelId, rootMsgId, follow)
+      : this.setThreadFollow(channelId, rootMsgId, follow)
+  }
+
+  async editMessageAsync(channelId: string, messageId: string, text: string): Promise<ChannelMessageView> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.editMessageAsync(channelId, messageId, text)
+      : this.editMessage(channelId, messageId, text)
+  }
+
+  async updateForumPostAsync(
+    channelId: string,
+    messageId: string,
+    patch: Parameters<ChannelService['updateForumPost']>[2],
+  ): Promise<ChannelMessageView> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.updateForumPostAsync(channelId, messageId, patch)
+      : this.updateForumPost(channelId, messageId, patch)
+  }
+
+  async recallMessageAsync(channelId: string, messageId: string): Promise<ChannelMessageView> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.recallMessageAsync(channelId, messageId)
+      : this.recallMessage(channelId, messageId)
+  }
+
+  async toggleReactionAsync(
+    channelId: string,
+    messageId: string,
+    emoji: string,
+  ): Promise<{ channelId: string; messageId: string; reactions: ChannelReactionSummary[] }> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.toggleReactionAsync(channelId, messageId, emoji)
+      : this.toggleReaction(channelId, messageId, emoji)
+  }
+
+  async togglePinMessageAsync(channelId: string, messageId: string): Promise<ChannelMessageView> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.togglePinMessageAsync(channelId, messageId)
+      : this.togglePinMessage(channelId, messageId)
+  }
+
+  async listPinnedMessagesAsync(channelId: string): Promise<ChannelMessageView[]> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.listPinnedMessagesAsync(channelId)
+      : this.listPinnedMessages(channelId)
+  }
+
+  async toggleSaveMessageAsync(
+    channelId: string,
+    messageId: string,
+  ): Promise<{ ok: true; saved: boolean; messageId: string }> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.toggleSaveMessageAsync(channelId, messageId)
+      : this.toggleSaveMessage(channelId, messageId)
+  }
+
+  async listSavedMessagesAsync(): Promise<ChannelSavedMessageView[]> {
+    return this.dbHandle.hasSqlDriver() ? this.asyncOps.listSavedMessagesAsync() : this.listSavedMessages()
+  }
+
+  async searchMessagesAsync(opts: {
+    q: string
+    channelId?: string
+    senderId?: string
+    limit?: number
+  }): Promise<ChannelSearchHit[]> {
+    return this.dbHandle.hasSqlDriver() ? this.asyncOps.searchMessagesAsync(opts) : this.searchMessages(opts)
+  }
+
+  async sendMessageAsync(
+    channelId: string,
+    input: Parameters<ChannelService['sendMessage']>[1],
+  ): Promise<{ message: ChannelMessageView; triggeredRunIds: string[] }> {
+    return this.dbHandle.hasSqlDriver() ? this.asyncOps.sendMessageAsync(channelId, input) : this.sendMessage(channelId, input)
+  }
+
+  async listWebhooksAsync(channelId: string): Promise<ChannelWebhookView[]> {
+    return this.dbHandle.hasSqlDriver() ? this.asyncOps.listWebhooksAsync(channelId) : this.listWebhooks(channelId)
+  }
+
+  async createWebhookAsync(channelId: string, input: { name: string; autoTriggerAgentId?: string }): Promise<ChannelWebhookView> {
+    return this.dbHandle.hasSqlDriver() ? this.asyncOps.createWebhookAsync(channelId, input) : this.createWebhook(channelId, input)
+  }
+
+  async updateWebhookAsync(
+    channelId: string,
+    webhookId: string,
+    patch: { name?: string; enabled?: boolean; autoTriggerAgentId?: string },
+  ): Promise<ChannelWebhookView> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.updateWebhookAsync(channelId, webhookId, patch)
+      : this.updateWebhook(channelId, webhookId, patch)
+  }
+
+  async rotateWebhookTokenAsync(channelId: string, webhookId: string): Promise<ChannelWebhookView> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.rotateWebhookTokenAsync(channelId, webhookId)
+      : this.rotateWebhookToken(channelId, webhookId)
+  }
+
+  async deleteWebhookAsync(channelId: string, webhookId: string): Promise<{ ok: true; id: string }> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.deleteWebhookAsync(channelId, webhookId)
+      : this.deleteWebhook(channelId, webhookId)
+  }
+
+  async testWebhookAsync(channelId: string, webhookId: string): Promise<{ message: ChannelMessageView; triggeredRunIds: string[] }> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.testWebhookAsync(channelId, webhookId)
+      : this.testWebhook(channelId, webhookId)
+  }
+
+  async receiveWebhookByTokenAsync(
+    rawToken: string,
+    payload: Parameters<ChannelService['receiveWebhookByToken']>[1],
+  ): Promise<{ ok: true; message: ChannelMessageView; triggeredRunIds: string[] }> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.receiveWebhookByTokenAsync(rawToken, payload)
+      : this.receiveWebhookByToken(rawToken, payload)
+  }
+
+  async listActivitiesAsync(
+    channelId: string,
+    viewerAccountId = this.access.currentActorIds().accountId,
+  ): Promise<ChannelAgentActivity[]> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.listActivitiesAsync(channelId, viewerAccountId)
+      : this.listActivities(channelId, viewerAccountId)
+  }
+
+  async getRunDetailAsync(channelId: string, runId: string): Promise<ChannelRunDetail> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.getRunDetailAsync(channelId, runId)
+      : this.getRunDetail(channelId, runId)
+  }
+
+  async cancelRunAsync(channelId: string, runId: string): Promise<{ ok: true; runId: string }> {
+    return this.dbHandle.hasSqlDriver()
+      ? this.asyncOps.cancelRunAsync(channelId, runId)
+      : this.cancelRun(channelId, runId)
   }
 }
 

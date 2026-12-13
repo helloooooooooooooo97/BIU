@@ -597,7 +597,8 @@ class SqliteSessionStore implements SessionStore {
       `INSERT INTO ${eventsTable} (session_id, seq, ts, type, event_json) VALUES (?, ?, ?, ?, ?)`,
     )
     const upsertEvent = c.prepareCached(
-      `INSERT OR REPLACE INTO ${eventsTable} (session_id, seq, ts, type, event_json) VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO ${eventsTable} (session_id, seq, ts, type, event_json) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(session_id, seq) DO UPDATE SET ts = EXCLUDED.ts, type = EXCLUDED.type, event_json = EXCLUDED.event_json`,
     )
     const upsertSession = c.prepareCached(`
       INSERT INTO agents (id, version, project_json, mascot_json, config_json, event_count, title, updated_at, last_message_at, first_event_at)

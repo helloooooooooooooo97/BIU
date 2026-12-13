@@ -12,7 +12,15 @@ import { registerBuiltinPluginLookup } from '@biu/host-account/store'
 import { scopedBiuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentAccountId, currentRequestWorkspaceId, DATA_DIR_NAME } from '@biu/host-runtime/data-paths'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { bindObservability, getHttpPort, getObservabilityPort, getRealtimePort } from '@biu/host-runtime/ports'
+import {
+  bindObservability,
+  getHttpPort,
+  getObservabilityPort,
+  getRealtimePort,
+  getSqlDriverPort,
+  type ObservabilityPort,
+  type SqlDriverPort,
+} from '@biu/host-runtime/ports'
 import {
   findEntryAsync,
   HOST_ENTRIES,
@@ -244,6 +252,7 @@ export class PluginStoreService extends Service {
       hub: () => this.hub(),
       accountStore: () => this.accountStore(),
       contentSqlitePath: () => this.contentSqlitePath(),
+      contentSqlDriver: () => this.contentSqlDriver(),
       openContentDb: (sqlitePath) => this.openContentDb(sqlitePath),
       invalidateContentDb: (sqlitePath) => this.invalidateContentDb(sqlitePath),
       isEnabled: (id) => this.isEnabled(id),
@@ -319,6 +328,16 @@ export class PluginStoreService extends Service {
       }
     }, CONTENT_DB_IDLE_MS)
     entry.timer.unref?.()
+  }
+
+  private contentSqlDriver(): SqlDriverPort | null {
+    const driver = getSqlDriverPort(this.ctx)
+    if (!driver) return null
+    const wsId = currentRequestWorkspaceId().trim()
+    if (wsId && typeof driver.forWorkspace === 'function') {
+      return driver.forWorkspace(wsId)
+    }
+    return driver
   }
 
   private async openContentDb(sqlitePath: string): Promise<DatabaseSync> {

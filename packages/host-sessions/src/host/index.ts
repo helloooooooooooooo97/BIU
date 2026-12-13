@@ -55,6 +55,7 @@ import { rebuildHealedEvents, type RebuildHealedEventsOptions } from './session-
 import {
   formatUserMessagesForTitle,
   lastUserMessages,
+  queryAgentsListPageAsync,
   sanitizeGeneratedTitle,
   sessionsCollection,
   titlePromptForLocale,
@@ -494,8 +495,9 @@ export class SessionsService extends Service {
   }
 
   private summaryCacheScopeKey(): string {
-    const filter = this.workspaceSummaryFilter()
     const reqWs = currentRequestWorkspaceId().trim()
+    if (reqWs && getRuntimePolicy().authzMode === 'rbac') return reqWs
+    const filter = this.workspaceSummaryFilter()
     const wsId = reqWs || filter?.workspaceId?.trim() || ''
     if (!wsId) return ''
     const includeUnclaimed =
@@ -503,8 +505,19 @@ export class SessionsService extends Service {
     return includeUnclaimed ? `${wsId}\0+u` : wsId
   }
 
-  private getSummaryFromCache(id: string): SessionSummary | undefined {
-    const scope = this.summaryCacheScopeKey()
+  private async summaryCacheScopeKeyAsync(): Promise<string> {
+    const reqWs = currentRequestWorkspaceId().trim()
+    if (reqWs && getRuntimePolicy().authzMode === 'rbac') return reqWs
+    const filter = await this.workspaceSummaryFilterAsync()
+    const wsId = reqWs || filter?.workspaceId?.trim() || ''
+    if (!wsId) return ''
+    const includeUnclaimed =
+      Boolean(filter?.includeUnclaimed) && (!reqWs || filter?.workspaceId?.trim() === reqWs)
+    return includeUnclaimed ? `${wsId}\0+u` : wsId
+  }
+
+  private getSummaryFromCache(id: string, explicitScope?: string): SessionSummary | undefined {
+    const scope = explicitScope ?? this.summaryCacheScopeKey()
     const hit = this.summaryCache.get(id)
     if (!hit || hit.scope !== scope) return undefined
     this.summaryCache.delete(id)
@@ -646,7 +659,9 @@ export class SessionsService extends Service {
       inner.database.register(
         sessionsCollection({
           listSummaries: () => this.listSummaries(),
+          listPage: (query) => this.listPage(query),
           peekSummary: (id) => this.peekSummary(id),
+          peekSummaryAsync: (id) => this.peekSummaryAsync(id),
           rename: (id, title) => this.rename(id, title),
           patchConfig: (id, patch) => this.patchConfig(id, patch),
           delete: (id) => this.delete(id),
@@ -706,7 +721,7 @@ export class SessionsService extends Service {
       ...(seeded ? { config: seeded } : {}),
     }
     await this.persist(record)
-    this.attachSession(record.id)
+    await this.attachSessionAsync(record.id)
     await getDatabasePort(this.ctx)?.touchActor?.('/agents', record.id)
     return record
   }
@@ -775,7 +790,7 @@ export class SessionsService extends Service {
         : mascotFromSessionId(loaded.id)
     const healed = await this.healOpenTurnsOnLoad(loaded)
     this.setCache(id, healed)
-    this.attachSession(id)
+    await this.attachSessionAsync(id)
     return healed
   }
 
@@ -848,8 +863,9 @@ export class SessionsService extends Service {
     await this.saveRecord(record)
     const stamped = Number((record as { updatedAt?: number }).updatedAt)
     const updatedAt = Number.isFinite(stamped) && stamped > 0 ? stamped : Date.now()
-    this.setSummaryCache(record.id, recordToSessionSummary(record, updatedAt))
-    this.attachSession(record.id)
+    const scope = await this.summaryCacheScopeKeyAsync()
+    this.setSummaryCache(record.id, recordToSessionSummary(record, updatedAt), scope)
+    await this.attachSessionAsync(record.id)
     await getDatabasePort(this.ctx)?.touchActor?.('/agents', record.id)
     return record
   }
@@ -1469,7 +1485,7 @@ export class SessionsService extends Service {
       }),
     }
     await this.persist(record)
-    this.attachSession(record.id)
+    await this.attachSessionAsync(record.id)
     await getDatabasePort(this.ctx)?.touchActor?.('/agents', record.id)
     return record
   }
@@ -1526,6 +1542,56 @@ export class SessionsService extends Service {
     return store.canReadRecord('/agents', id)
   }
 
+  private async recordReadableAsync(id: string): Promise<boolean> {
+    const store = this.collabStore()
+    if (!store) return true
+    if (typeof store.canReadRecordAsync === 'function') {
+      return store.canReadRecordAsync('/agents', id)
+    }
+    if (typeof store.canReadRecord !== 'function') return true
+    return store.canReadRecord('/agents', id)
+  }
+
+  /** Native async workspace & RBAC visibility check (avoids sync PgDatabaseSync calls). */
+  async inWorkspaceAsync(id: string, record?: { id?: unknown }): Promise<boolean> {
+    const authorization = this.authorization()
+    const actor =
+      typeof authorization?.currentActorAsync === 'function'
+        ? await authorization.currentActorAsync()
+        : authorization?.currentActor()
+    if (authorization && actor) {
+      const resource = {
+        type: 'record' as const,
+        workspaceId: actor.workspaceId,
+        collection: '/agents',
+        recordId: id,
+      }
+      const allowed =
+        typeof authorization.authorizeAsync === 'function'
+          ? (await authorization.authorizeAsync(actor, 'resource:read', resource)).allowed
+          : authorization.authorize(actor, 'resource:read', resource).allowed
+      if (allowed) return true
+      return this.viewAccess(id, record)
+    }
+    const rbac = getRuntimePolicy().authzMode === 'rbac'
+    if (rbac && authorization && !actor) return false
+    const store = this.collabStore()
+    if (!store) return rbac ? false : true
+    const activeWs =
+      typeof store.activeWorkspaceIdAsync === 'function'
+        ? await store.activeWorkspaceIdAsync()
+        : store.activeWorkspaceId()
+    if (!activeWs) return rbac ? false : true
+    if (this.viewAccess(id, record)) return true
+    const membership = store.membership()
+    const key = `/agents\t${id}`
+    if (membership.mine.has(key)) return this.recordReadableAsync(id)
+    if (membership.any.has(key)) return false
+    if (membership.strict) return false
+    if (membership.active !== membership.home) return false
+    return this.recordReadableAsync(id)
+  }
+
   /**
    * 同步读一条会话的轻量摘要：优先走专用轻量 `summaryCache`，其次在役会话缓存，最后按 id 单行查并回填 `summaryCache`。
    * 页面表格的创建人/编辑人列靠它拿 title + mascot，
@@ -1553,6 +1619,42 @@ export class SessionsService extends Service {
     return null
   }
 
+  async peekSummaryAsync(id: string): Promise<SessionSummary | null> {
+    const scope = await this.summaryCacheScopeKeyAsync()
+    const summaryHit = this.getSummaryFromCache(id, scope)
+    if (summaryHit) {
+      this.summaryCacheHits += 1
+      return cloneSummary(summaryHit)
+    }
+    const cached = this.cache.get(id)
+    if (cached) {
+      this.summaryCacheHits += 1
+      const summary = recordToSessionSummary(cached)
+      this.setSummaryCache(id, summary, scope)
+      return cloneSummary(summary)
+    }
+    this.summaryCacheMisses += 1
+    const store = this.ctx.sessionStore as { peekSummaryAsync?: (id: string) => Promise<SessionSummary | undefined> }
+    const loaded =
+      typeof store.peekSummaryAsync === 'function'
+        ? (await store.peekSummaryAsync(id)) ?? null
+        : this.ctx.sessionStore.peekSummary?.(id) ?? null
+    if (loaded) {
+      this.setSummaryCache(id, loaded, scope)
+      return cloneSummary(loaded)
+    }
+    return null
+  }
+
+  async listPage(query: import('@biu/type-file-system').CollectionListPageQuery) {
+    const store = this.ctx.sessionStore as {
+      sqlDriverForWorkspace?: (ws?: string) => import('@biu/host-runtime/ports').SqlDriverPort | null
+    }
+    const driver = typeof store.sqlDriverForWorkspace === 'function' ? store.sqlDriverForWorkspace() : null
+    if (!driver) return null
+    return queryAgentsListPageAsync(driver, query)
+  }
+
   private workspaceSummaryFilter(): SessionSummaryFilter | undefined {
     const authorization = this.authorization()
     const actor = authorization?.currentActor()
@@ -1569,26 +1671,60 @@ export class SessionsService extends Service {
     return { workspaceId, includeUnclaimed }
   }
 
-  async listSummaries() {
-    const filter = !this.hasCustomViewAccess ? this.workspaceSummaryFilter() : undefined
+  private async workspaceSummaryFilterAsync(): Promise<SessionSummaryFilter | undefined> {
     const authorization = this.authorization()
-    const actor = authorization?.currentActor()
+    const actor =
+      typeof authorization?.currentActorAsync === 'function'
+        ? await authorization.currentActorAsync()
+        : authorization?.currentActor()
+    if (authorization && actor?.workspaceId) {
+      return { workspaceId: actor.workspaceId, includeUnclaimed: false }
+    }
+    const rbac = getRuntimePolicy().authzMode === 'rbac'
+    if (rbac && authorization && !actor) return undefined
+    const store = this.collabStore()
+    const workspaceId =
+      typeof store?.activeWorkspaceIdAsync === 'function'
+        ? await store.activeWorkspaceIdAsync()
+        : store?.activeWorkspaceId?.()
+    if (!workspaceId) return undefined
+    const membership = store?.membership?.()
+    const includeUnclaimed = Boolean(membership && !membership.strict && membership.active === membership.home)
+    return { workspaceId, includeUnclaimed }
+  }
+
+  async listSummaries() {
+    const filter = !this.hasCustomViewAccess ? await this.workspaceSummaryFilterAsync() : undefined
+    const authorization = this.authorization()
+    const actor =
+      typeof authorization?.currentActorAsync === 'function'
+        ? await authorization.currentActorAsync()
+        : authorization?.currentActor()
     const preloadedActor =
-      authorization && actor?.workspaceId && typeof authorization.preloadCollection === 'function'
+      authorization &&
+      actor?.workspaceId &&
+      (typeof authorization.preloadCollectionAsync === 'function' ||
+        typeof authorization.preloadCollection === 'function')
         ? actor
         : null
     if (preloadedActor && authorization) {
-      authorization.preloadCollection(preloadedActor.workspaceId, '/agents', preloadedActor.accountId)
+      if (typeof authorization.preloadCollectionAsync === 'function') {
+        await authorization.preloadCollectionAsync(preloadedActor.workspaceId, '/agents', preloadedActor.accountId)
+      } else {
+        authorization.preloadCollection(preloadedActor.workspaceId, '/agents', preloadedActor.accountId)
+      }
     }
     let items: SessionSummary[]
     try {
       const listed = await this.ctx.sessionStore.listSummaries(filter)
-      items = listed.filter((item) => this.inWorkspace(item.id, item))
+      const visibility = await Promise.all(listed.map((item) => this.inWorkspaceAsync(item.id, item)))
+      items = listed.filter((_item, idx) => visibility[idx])
     } finally {
       if (preloadedActor && authorization && typeof authorization.releaseCollection === 'function') {
         authorization.releaseCollection(preloadedActor.workspaceId, '/agents', preloadedActor.accountId)
       }
     }
+    const scope = await this.summaryCacheScopeKeyAsync()
     const out: SessionSummary[] = []
     for (const item of items) {
       const cached = this.cache.get(item.id)
@@ -1596,14 +1732,14 @@ export class SessionsService extends Service {
         ...item,
         mascot: item.mascot && isSessionMascot(item.mascot) ? item.mascot : cached?.mascot,
       })
-      this.setSummaryCache(next.id, next)
+      this.setSummaryCache(next.id, next, scope)
       out.push(next)
     }
     return out
   }
 
   private async collectUsedMascots(): Promise<AssignedMascot[]> {
-    const items = await this.ctx.sessionStore.listSummaries(this.workspaceSummaryFilter())
+    const items = await this.ctx.sessionStore.listSummaries(await this.workspaceSummaryFilterAsync())
     const used: AssignedMascot[] = []
     for (const item of items) {
       if (item.mascot && isSessionMascot(item.mascot)) used.push(item.mascot)
@@ -1629,6 +1765,20 @@ export class SessionsService extends Service {
     const store = this.collabStore()
     const workspaceId = store?.activeWorkspaceId()
     if (!store || !workspaceId) return
+    store.attach(workspaceId, '/agents', id)
+  }
+
+  private async attachSessionAsync(id: string) {
+    const store = this.collabStore()
+    const workspaceId =
+      typeof store?.activeWorkspaceIdAsync === 'function'
+        ? await store.activeWorkspaceIdAsync()
+        : store?.activeWorkspaceId()
+    if (!store || !workspaceId) return
+    if (typeof store.attachAsync === 'function') {
+      await store.attachAsync(workspaceId, '/agents', id)
+      return
+    }
     store.attach(workspaceId, '/agents', id)
   }
 
@@ -1672,7 +1822,8 @@ export class SessionsService extends Service {
     await this.saveRecord(record)
     const stamped = Number((record as { updatedAt?: number }).updatedAt)
     const updatedAt = Number.isFinite(stamped) && stamped > 0 ? stamped : Date.now()
-    this.setSummaryCache(record.id, recordToSessionSummary(record, updatedAt))
+    const scope = await this.summaryCacheScopeKeyAsync()
+    this.setSummaryCache(record.id, recordToSessionSummary(record, updatedAt), scope)
     const rt = getRealtimePort(this.ctx)
     if (rt?.isDistributed === true) {
       try {

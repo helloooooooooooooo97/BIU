@@ -64,9 +64,9 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
     route.send(status, { error: msg })
   }
 
-  ctx.http.route('GET', '/api/channels', (route) => {
+  ctx.http.route('GET', '/api/channels', async (route) => {
     try {
-      route.send(200, { channels: service.listChannels() })
+      route.send(200, { channels: await service.listChannelsAsync() })
     } catch (error) {
       sendError(route, error)
     }
@@ -84,16 +84,19 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
         agentIds?: string[]
         agentContextMode?: ChannelAgentContextMode
       }
-      route.send(200, service.createChannel({
-        name: body?.name ?? '',
-        topic: body?.topic,
-        kind: body?.kind,
-        accessMode: body?.accessMode,
-        forumTags: body?.forumTags,
-        memberAccountIds: body?.memberAccountIds,
-        agentIds: body?.agentIds,
-        agentContextMode: body?.agentContextMode,
-      }))
+      route.send(
+        200,
+        await service.createChannelAsync({
+          name: body?.name ?? '',
+          topic: body?.topic,
+          kind: body?.kind,
+          accessMode: body?.accessMode,
+          forumTags: body?.forumTags,
+          memberAccountIds: body?.memberAccountIds,
+          agentIds: body?.agentIds,
+          agentContextMode: body?.agentContextMode,
+        }),
+      )
     } catch (error) {
       sendError(route, error)
     }
@@ -102,20 +105,20 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
   ctx.http.route('POST', '/api/channels/dm', async (route) => {
     try {
       const body = (await route.json()) as { targetAccountId?: string }
-      route.send(200, service.openOrCreateDm(body?.targetAccountId ?? ''))
+      route.send(200, await service.openOrCreateDmAsync(body?.targetAccountId ?? ''))
     } catch (error) {
       sendError(route, error)
     }
   })
 
-  ctx.http.route('GET', '/api/channels/search', (route) => {
+  ctx.http.route('GET', '/api/channels/search', async (route) => {
     try {
       const q = String(route.query?.get('q') ?? '').trim()
       const channelId = String(route.query?.get('channelId') ?? '').trim() || undefined
       const senderId = String(route.query?.get('senderId') ?? '').trim() || undefined
       const limit = Number(route.query?.get('limit') ?? 20)
       route.send(200, {
-        hits: service.searchMessages({
+        hits: await service.searchMessagesAsync({
           q,
           channelId,
           senderId,
@@ -127,18 +130,18 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
     }
   })
 
-  ctx.http.route('GET', '/api/channels/saved', (route) => {
+  ctx.http.route('GET', '/api/channels/saved', async (route) => {
     try {
-      route.send(200, { items: service.listSavedMessages() })
+      route.send(200, { items: await service.listSavedMessagesAsync() })
     } catch (error) {
       sendError(route, error)
     }
   })
 
-  ctx.http.route('GET', '/api/channels/:id', (route) => {
+  ctx.http.route('GET', '/api/channels/:id', async (route) => {
     try {
       const limit = Number(route.query?.get('limit') ?? 100)
-      route.send(200, service.getChannelDetail(route.params.id, Number.isFinite(limit) ? limit : 100))
+      route.send(200, await service.getChannelDetailAsync(route.params.id, Number.isFinite(limit) ? limit : 100))
     } catch (error) {
       sendError(route, error)
     }
@@ -153,7 +156,7 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
         kind?: GroupChannelKind
         forumTags?: string[]
       }
-      route.send(200, { channel: service.updateChannel(route.params.id, body ?? {}) })
+      route.send(200, { channel: await service.updateChannelAsync(route.params.id, body ?? {}) })
     } catch (error) {
       sendError(route, error)
     }
@@ -168,9 +171,9 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
     }
   })
 
-  ctx.http.route('DELETE', '/api/channels/:id', (route) => {
+  ctx.http.route('DELETE', '/api/channels/:id', async (route) => {
     try {
-      route.send(200, service.deleteChannel(route.params.id))
+      route.send(200, await service.deleteChannelAsync(route.params.id))
     } catch (error) {
       sendError(route, error)
     }
@@ -186,12 +189,12 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
       }
       const memberType: ChannelMemberType = body?.memberType === 'agent' ? 'agent' : 'account'
       if (Array.isArray(body?.memberIds)) {
-        route.send(200, service.addMembers(route.params.id, memberType, body.memberIds, body?.contextMode))
+        route.send(200, await service.addMembersAsync(route.params.id, memberType, body.memberIds, body?.contextMode))
         return
       }
       route.send(
         200,
-        { members: service.addMember(route.params.id, memberType, body?.memberId ?? '', body?.contextMode) },
+        { members: await service.addMemberAsync(route.params.id, memberType, body?.memberId ?? '', body?.contextMode) },
       )
     } catch (error) {
       sendError(route, error)
@@ -204,7 +207,7 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
       route.send(
         200,
         {
-          members: service.updateAgentContextMode(
+          members: await service.updateAgentContextModeAsync(
             route.params.id,
             safeDecodePathParam(route.params.agentId),
             normalizeAgentContextMode(body?.contextMode),
@@ -226,10 +229,13 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
     }
   })
 
-  ctx.http.route('DELETE', '/api/channels/:id/members/:type/:memberId', (route) => {
+  ctx.http.route('DELETE', '/api/channels/:id/members/:type/:memberId', async (route) => {
     try {
       const memberType: ChannelMemberType = route.params.type === 'agent' ? 'agent' : 'account'
-      route.send(200, { members: service.removeMember(route.params.id, memberType, safeDecodePathParam(route.params.memberId)) })
+      route.send(
+        200,
+        { members: await service.removeMemberAsync(route.params.id, memberType, safeDecodePathParam(route.params.memberId)) },
+      )
     } catch (error) {
       sendError(route, error)
     }
@@ -238,7 +244,7 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
   ctx.http.route('POST', '/api/channels/:id/read', async (route) => {
     try {
       const body = (await route.json().catch(() => ({}))) as { seq?: number }
-      route.send(200, service.markRead(route.params.id, body?.seq))
+      route.send(200, await service.markReadAsync(route.params.id, body?.seq))
     } catch (error) {
       sendError(route, error)
     }
@@ -247,31 +253,31 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
   ctx.http.route('PATCH', '/api/channels/:id/preferences', async (route) => {
     try {
       const body = (await route.json()) as { muted?: boolean; pinned?: boolean; hidden?: boolean }
-      route.send(200, { channel: service.updatePreferences(route.params.id, body ?? {}) })
+      route.send(200, { channel: await service.updatePreferencesAsync(route.params.id, body ?? {}) })
     } catch (error) {
       sendError(route, error)
     }
   })
 
-  ctx.http.route('POST', '/api/channels/:id/leave', (route) => {
+  ctx.http.route('POST', '/api/channels/:id/leave', async (route) => {
     try {
-      route.send(200, service.leaveChannel(route.params.id))
+      route.send(200, await service.leaveChannelAsync(route.params.id))
     } catch (error) {
       sendError(route, error)
     }
   })
 
-  ctx.http.route('POST', '/api/channels/:id/typing', (route) => {
+  ctx.http.route('POST', '/api/channels/:id/typing', async (route) => {
     try {
-      route.send(200, service.notifyTyping(route.params.id))
+      route.send(200, await service.notifyTypingAsync(route.params.id))
     } catch (error) {
       sendError(route, error)
     }
   })
 
-  ctx.http.route('GET', '/api/channels/:id/pins', (route) => {
+  ctx.http.route('GET', '/api/channels/:id/pins', async (route) => {
     try {
-      route.send(200, { messages: service.listPinnedMessages(route.params.id) })
+      route.send(200, { messages: await service.listPinnedMessagesAsync(route.params.id) })
     } catch (error) {
       sendError(route, error)
     }
@@ -310,17 +316,17 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
     }
   })
 
-  ctx.http.route('GET', '/api/channels/:id/messages', (route) => {
+  ctx.http.route('GET', '/api/channels/:id/messages', async (route) => {
     try {
       const limit = Number(route.query?.get('limit') ?? 100)
       const aroundMsgId = String(route.query?.get('aroundMsgId') ?? '').trim()
       if (aroundMsgId) {
-        const page = service.listMessagesAround(route.params.id, aroundMsgId, undefined, Number.isFinite(limit) ? limit : 60)
+        const page = await service.listMessagesAroundAsync(route.params.id, aroundMsgId, undefined, Number.isFinite(limit) ? limit : 60)
         return route.send(200, { messages: page.messages, hasMore: page.hasMore })
       }
       const beforeRaw = route.query?.get('beforeSeq')
       const beforeSeq = beforeRaw != null && beforeRaw !== '' && Number.isFinite(Number(beforeRaw)) ? Number(beforeRaw) : undefined
-      const page = service.listMessagesPage(route.params.id, undefined, Number.isFinite(limit) ? limit : 100, beforeSeq)
+      const page = await service.listMessagesPageAsync(route.params.id, undefined, Number.isFinite(limit) ? limit : 100, beforeSeq)
       route.send(200, { messages: page.messages, hasMore: page.hasMore })
     } catch (error) {
       sendError(route, error)
@@ -339,24 +345,27 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
         postTags?: string[]
         postStatus?: ForumPostStatus
       }
-      route.send(200, service.sendMessage(route.params.id, {
-        text: body?.text ?? '',
-        replyToId: body?.replyToId,
-        threadRootId: body?.threadRootId,
-        mentions: body?.mentions,
-        attachments: body?.attachments,
-        postTitle: body?.postTitle,
-        postTags: body?.postTags,
-        postStatus: body?.postStatus,
-      }))
+      route.send(
+        200,
+        await service.sendMessageAsync(route.params.id, {
+          text: body?.text ?? '',
+          replyToId: body?.replyToId,
+          threadRootId: body?.threadRootId,
+          mentions: body?.mentions,
+          attachments: body?.attachments,
+          postTitle: body?.postTitle,
+          postTags: body?.postTags,
+          postStatus: body?.postStatus,
+        }),
+      )
     } catch (error) {
       sendError(route, error)
     }
   })
 
-  ctx.http.route('GET', '/api/channels/:id/threads/:rootMsgId', (route) => {
+  ctx.http.route('GET', '/api/channels/:id/threads/:rootMsgId', async (route) => {
     try {
-      route.send(200, service.getThread(route.params.id, route.params.rootMsgId))
+      route.send(200, await service.getThreadAsync(route.params.id, route.params.rootMsgId))
     } catch (error) {
       sendError(route, error)
     }
@@ -365,7 +374,7 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
   ctx.http.route('POST', '/api/channels/:id/threads/:rootMsgId/follow', async (route) => {
     try {
       const body = (await route.json().catch(() => ({}))) as { follow?: boolean }
-      route.send(200, service.setThreadFollow(route.params.id, route.params.rootMsgId, Boolean(body?.follow)))
+      route.send(200, await service.setThreadFollowAsync(route.params.id, route.params.rootMsgId, Boolean(body?.follow)))
     } catch (error) {
       sendError(route, error)
     }
@@ -392,22 +401,22 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
       const isForumPatch =
         body?.postTitle !== undefined || body?.postTags !== undefined || body?.postStatus !== undefined
       const message = isForumPatch
-        ? service.updateForumPost(route.params.id, route.params.msgId, {
+        ? await service.updateForumPostAsync(route.params.id, route.params.msgId, {
             ...(body?.text !== undefined ? { text: body.text } : {}),
             ...(body?.postTitle !== undefined ? { postTitle: body.postTitle } : {}),
             ...(body?.postTags !== undefined ? { postTags: body.postTags } : {}),
             ...(body?.postStatus !== undefined ? { postStatus: body.postStatus } : {}),
           })
-        : service.editMessage(route.params.id, route.params.msgId, body?.text ?? '')
+        : await service.editMessageAsync(route.params.id, route.params.msgId, body?.text ?? '')
       route.send(200, { message })
     } catch (error) {
       sendError(route, error)
     }
   })
 
-  ctx.http.route('DELETE', '/api/channels/:id/messages/:msgId', (route) => {
+  ctx.http.route('DELETE', '/api/channels/:id/messages/:msgId', async (route) => {
     try {
-      const message = service.recallMessage(route.params.id, route.params.msgId)
+      const message = await service.recallMessageAsync(route.params.id, route.params.msgId)
       route.send(200, { message })
     } catch (error) {
       sendError(route, error)
@@ -417,48 +426,48 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
   ctx.http.route('POST', '/api/channels/:id/messages/:msgId/reactions', async (route) => {
     try {
       const body = (await route.json()) as { emoji?: string }
-      route.send(200, service.toggleReaction(route.params.id, route.params.msgId, body?.emoji ?? ''))
+      route.send(200, await service.toggleReactionAsync(route.params.id, route.params.msgId, body?.emoji ?? ''))
     } catch (error) {
       sendError(route, error)
     }
   })
 
-  ctx.http.route('POST', '/api/channels/:id/messages/:msgId/pin', (route) => {
+  ctx.http.route('POST', '/api/channels/:id/messages/:msgId/pin', async (route) => {
     try {
-      route.send(200, { message: service.togglePinMessage(route.params.id, route.params.msgId) })
+      route.send(200, { message: await service.togglePinMessageAsync(route.params.id, route.params.msgId) })
     } catch (error) {
       sendError(route, error)
     }
   })
 
-  ctx.http.route('POST', '/api/channels/:id/messages/:msgId/save', (route) => {
+  ctx.http.route('POST', '/api/channels/:id/messages/:msgId/save', async (route) => {
     try {
-      route.send(200, service.toggleSaveMessage(route.params.id, route.params.msgId))
+      route.send(200, await service.toggleSaveMessageAsync(route.params.id, route.params.msgId))
     } catch (error) {
       sendError(route, error)
     }
   })
 
-  ctx.http.route('GET', '/api/channels/:id/runs/:runId', (route) => {
+  ctx.http.route('GET', '/api/channels/:id/runs/:runId', async (route) => {
     try {
-      route.send(200, { run: service.getRunDetail(route.params.id, route.params.runId) })
+      route.send(200, { run: await service.getRunDetailAsync(route.params.id, route.params.runId) })
     } catch (error) {
       sendError(route, error)
     }
   })
 
-  ctx.http.route('POST', '/api/channels/:id/runs/:runId/cancel', (route) => {
+  ctx.http.route('POST', '/api/channels/:id/runs/:runId/cancel', async (route) => {
     try {
-      route.send(200, service.cancelRun(route.params.id, route.params.runId))
+      route.send(200, await service.cancelRunAsync(route.params.id, route.params.runId))
     } catch (error) {
       sendError(route, error)
     }
   })
 
   // === Incoming Webhooks 管理（需登录） ===
-  ctx.http.route('GET', '/api/channels/:id/webhooks', (route) => {
+  ctx.http.route('GET', '/api/channels/:id/webhooks', async (route) => {
     try {
-      route.send(200, { webhooks: service.listWebhooks(route.params.id) })
+      route.send(200, { webhooks: await service.listWebhooksAsync(route.params.id) })
     } catch (error) {
       sendError(route, error)
     }
@@ -467,7 +476,7 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
   ctx.http.route('POST', '/api/channels/:id/webhooks', async (route) => {
     try {
       const body = (await route.json()) as { name?: string; autoTriggerAgentId?: string }
-      const webhook = service.createWebhook(route.params.id, {
+      const webhook = await service.createWebhookAsync(route.params.id, {
         name: body?.name ?? '',
         autoTriggerAgentId: body?.autoTriggerAgentId,
       })
@@ -480,33 +489,33 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
   ctx.http.route('PATCH', '/api/channels/:id/webhooks/:webhookId', async (route) => {
     try {
       const body = (await route.json()) as { name?: string; enabled?: boolean; autoTriggerAgentId?: string }
-      const webhook = service.updateWebhook(route.params.id, route.params.webhookId, body ?? {})
+      const webhook = await service.updateWebhookAsync(route.params.id, route.params.webhookId, body ?? {})
       route.send(200, { webhook })
     } catch (error) {
       sendError(route, error)
     }
   })
 
-  ctx.http.route('POST', '/api/channels/:id/webhooks/:webhookId/rotate', (route) => {
+  ctx.http.route('POST', '/api/channels/:id/webhooks/:webhookId/rotate', async (route) => {
     try {
-      const webhook = service.rotateWebhookToken(route.params.id, route.params.webhookId)
+      const webhook = await service.rotateWebhookTokenAsync(route.params.id, route.params.webhookId)
       route.send(200, { webhook })
     } catch (error) {
       sendError(route, error)
     }
   })
 
-  ctx.http.route('POST', '/api/channels/:id/webhooks/:webhookId/test', (route) => {
+  ctx.http.route('POST', '/api/channels/:id/webhooks/:webhookId/test', async (route) => {
     try {
-      route.send(200, service.testWebhook(route.params.id, route.params.webhookId))
+      route.send(200, await service.testWebhookAsync(route.params.id, route.params.webhookId))
     } catch (error) {
       sendError(route, error)
     }
   })
 
-  ctx.http.route('DELETE', '/api/channels/:id/webhooks/:webhookId', (route) => {
+  ctx.http.route('DELETE', '/api/channels/:id/webhooks/:webhookId', async (route) => {
     try {
-      route.send(200, service.deleteWebhook(route.params.id, route.params.webhookId))
+      route.send(200, await service.deleteWebhookAsync(route.params.id, route.params.webhookId))
     } catch (error) {
       sendError(route, error)
     }
@@ -559,7 +568,7 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
             }
           }
         }
-        const result = service.receiveWebhookByToken(route.params.token, payload)
+        const result = await service.receiveWebhookByTokenAsync(route.params.token, payload)
         route.send(200, result)
       } catch (error) {
         sendError(route, error)
