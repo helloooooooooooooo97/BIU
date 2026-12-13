@@ -160,7 +160,7 @@ test('member activity aggregates heatmap, coalesces rapid updates, and is transp
   })
 
   // Bob 作为普通空间成员可以透明查看 Ada 的活动统计与热力图
-  const summary = store.memberActivity(bob.id, ada.id, { days: 14, now })
+  const summary = await store.memberActivityAsync(bob.id, ada.id, { days: 14, now })
   assert.equal(summary.member.status, 'online')
   assert.equal(summary.stats.totalEvents, 5)
   assert.equal(summary.stats.activeDays, 2)

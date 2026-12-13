@@ -94,10 +94,8 @@ export type DatabaseMutationHost = {
   authorization: () => AuthorizationService | undefined
   deviceWorkspace: () => boolean
   markDeviceRecord: (collection: string, id: string) => void
-  rememberScope: (collection: string, recordId: string, scope: 'personal' | 'workspace' | 'shared') => void
-  rememberScopeAsync?: (collection: string, recordId: string, scope: 'personal' | 'workspace' | 'shared') => Promise<void>
-  markPublicView: (collection: string, recordId: string) => void
-  markPublicViewAsync?: (collection: string, recordId: string) => Promise<void>
+  rememberScopeAsync: (collection: string, recordId: string, scope: 'personal' | 'workspace' | 'shared') => Promise<void>
+  markPublicViewAsync: (collection: string, recordId: string) => Promise<void>
   attachWorkspaceRecord: (
     collection: string,
     recordId: string,
@@ -448,9 +446,9 @@ export class DatabaseMutationEngine {
         // 同步分享范围（personal / workspace / shared）
         const shareScope = String(rec.shareScope ?? '').trim()
         if (shareScope === 'shared') {
-          this.host.markPublicView(spec.path, id)
+          await this.host.markPublicViewAsync(spec.path, id)
         } else if (shareScope === 'workspace' || shareScope === 'personal') {
-          this.host.rememberScope(spec.path, id, shareScope)
+          await this.host.rememberScopeAsync(spec.path, id, shareScope)
         }
       } catch (error) {
         console.warn('[replica] skip', path, id, error)
@@ -1228,17 +1226,7 @@ export class DatabaseMutationEngine {
         if (spec.path !== WORKSPACE_MEMBERS_COLLECTION_PATH && spec.path !== COMMENTS_COLLECTION_PATH) {
           const shared = !personalOnly && options.scope === 'shared' && !parentRecordId
           if (shared) {
-            if (this.host.shares.hasSqlDriver()) {
-              await this.host.shares.upsertAsync({
-                kind: 'record',
-                collection: spec.path,
-                recordId: record.id,
-                password: null,
-                allowCopy: false,
-              })
-            } else {
-              this.host.markPublicView(spec.path, record.id)
-            }
+            await this.host.markPublicViewAsync(spec.path, record.id)
           }
         }
         await this.host.stampActor(spec.path, record.id)
@@ -1668,7 +1656,6 @@ export class DatabaseMutationEngine {
           await runInSqliteTx(tagsDb, () => {
             for (const id of normalIds) {
               this.host.tags.markDeleted(spec.path, id, at)
-              this.host.shares.revokeRecord(spec.path, id)
               if (
                 spec.path === PLUGINS_COLLECTION_PATH &&
                 actorAccountId &&
@@ -1680,6 +1667,9 @@ export class DatabaseMutationEngine {
               }
             }
           })
+          for (const id of normalIds) {
+            await this.host.shares.revokeRecordAsync(spec.path, id)
+          }
         }
       }
       if (ids.length >= 1 && ids.length <= 4 && !detachedRows.length) {
@@ -1778,13 +1768,14 @@ export class DatabaseMutationEngine {
         }
       }
     }
+    const revDriver = driver ?? this.host.tags.ensureDriver()
     if (driver) {
       for (const id of ids) {
         await this.host.tags.removeRecordAsync(spec.path, id)
         await this.host.shares.revokeRecordAsync(spec.path, id)
         if (spec.path === PAGES_COLLECTION_PATH) {
           try {
-            await this.host.revisions.deleteForRecordAsync(driver, id)
+            await this.host.revisions.deleteForRecordAsync(revDriver, id)
           } catch {
             /* ignore */
           }
@@ -1795,16 +1786,20 @@ export class DatabaseMutationEngine {
       await runInSqliteTx(tagsDb, () => {
         for (const id of ids) {
           this.host.tags.removeRecord(spec.path, id)
-          this.host.shares.revokeRecord(spec.path, id)
-          if (spec.path === PAGES_COLLECTION_PATH) {
-            try {
-              this.host.revisions.deleteForRecord(tagsDb, id)
-            } catch {
-              /* ignore */
-            }
-          }
         }
       })
+      for (const id of ids) {
+        await this.host.shares.revokeRecordAsync(spec.path, id)
+      }
+      if (spec.path === PAGES_COLLECTION_PATH) {
+        for (const id of ids) {
+          try {
+            await this.host.revisions.deleteForRecordAsync(revDriver, id)
+          } catch {
+            /* ignore */
+          }
+        }
+      }
     }
     if (ids.length >= 1 && ids.length <= 4 && !parentKey && spec.path !== VIEWS_COLLECTION_PATH) {
       const rev = Date.now()

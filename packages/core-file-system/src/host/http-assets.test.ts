@@ -280,8 +280,8 @@ test('GET /api/db/shares skips unreadable shares without destructively revoking 
   })
 
   try {
-    const created = db.shares.upsert({ kind: 'record', collection: '/pages', recordId: 'p1', allowCopy: false })
-    assert.ok(db.shares.get(created.token))
+    const created = await db.shares.upsertAsync({ kind: 'record', collection: '/pages', recordId: 'p1', allowCopy: false })
+    assert.ok(await db.shares.getAsync(created.token))
 
     // Simulate transient db.read failure during GET /api/db/shares
     const origRead = db.read.bind(db)
@@ -306,7 +306,7 @@ test('GET /api/db/shares skips unreadable shares without destructively revoking 
     assert.equal(sent.status, 200)
     assert.deepEqual(sent.body, { shares: [] })
     assert.ok(
-      db.shares.get(created.token),
+      await db.shares.getAsync(created.token),
       'GET /api/db/shares MUST NOT destructively revoke persisted share tokens when db.read fails',
     )
 

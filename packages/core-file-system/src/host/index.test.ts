@@ -2463,13 +2463,13 @@ test('shared create is a public view link', async () => {
   // Notion 对齐：公开链接正交于内部三态（hasExternal = true，不覆写内部私人状态）
   assert.equal(created.items[0]?.value.shareScope, '私人')
   assert.equal(created.items[0]?.value.hasExternal, true)
-  const link = db.shares.find('record', '/docs', '', 'pub')
+  const link = await db.shares.findAsync('record', '/docs', '', 'pub')
   assert.ok(link)
   assert.equal(link?.hasPassword, false)
   assert.equal(link?.allowCopy, false)
   const listed = asCollection(await runWithAccount(ada.id, () => db.list('/docs', { $scope: 'personal' })))
   assert.deepEqual(listed.items.map((row) => row.title), ['公开'])
-  db.shares.revokeRecord('/docs', 'pub')
+  await db.shares.revokeRecordAsync('/docs', 'pub')
   db.notifyShareChange()
   const closed = asCollection(await runWithAccount(ada.id, () => db.list('/docs')))
   assert.equal(closed.items[0]?.shareScope, '私人')
@@ -2539,7 +2539,7 @@ test('device workspace share column is only personal or shared', async () => {
     if (shared.kind === 'created') {
       const id = String(shared.items[0]?.value.id)
       assert.equal(localIds.has(id), true)
-      assert.ok(db.shares.findRecord('/docs', id))
+      assert.ok(await db.shares.findRecordAsync('/docs', id))
     }
     rows.set('side-created', { id: 'side-created', title: '旁路创建' })
     await runWithAccount(ada.id, () => db.touchActor('/docs', 'side-created'))
@@ -3460,14 +3460,14 @@ test('a lan record share marks the shared record without affecting other records
   })
   const scopeOf = (items: DbRecord[], title: string) => items.find((row) => row.title === title)?.shareScope
   assert.equal(scopeOf((await db.list('/docs')).items, '进行中'), '私人')
-  db.shares.upsert({ kind: 'record', collection: '/docs', recordId: 'done1' })
+  await db.shares.upsertAsync({ kind: 'record', collection: '/docs', recordId: 'done1' })
   const listed = await db.list('/docs')
   assert.equal(scopeOf(listed.items, '进行中'), '私人')
   assert.equal(scopeOf(listed.items, '已完成'), '共享')
   const roleOf = (items: DbRecord[], title: string) => items.find((row) => row.title === title)?.shareRole
   assert.equal(roleOf(listed.items, '进行中'), '管理')
   assert.equal(roleOf(listed.items, '已完成'), '管理')
-  db.shares.revokeRecord('/docs', 'done1')
+  await db.shares.revokeRecordAsync('/docs', 'done1')
   assert.equal(scopeOf((await db.list('/docs')).items, '已完成'), '私人')
 })
 
@@ -3516,7 +3516,7 @@ test('$scope packs follow shareScope labels for public and lan shares', async ()
 
   await runWithAccount(ada.id, () => db.create('/docs', [{ title: '只私人' }], { scope: 'personal' }))
   await runWithAccount(ada.id, () => db.create('/docs', [{ title: '公开链接' }], { scope: 'personal' }))
-  db.shares.upsert({ kind: 'record', collection: '/docs', recordId: 'd2' })
+  await db.shares.upsertAsync({ kind: 'record', collection: '/docs', recordId: 'd2' })
   db.notifyShareChange()
 
   const titles = (listed: { items: DbRecord[] }) => listed.items.map((row) => row.title).sort()
@@ -3718,7 +3718,7 @@ test('collection list preloads authorization scans and releases them', () => {
   assert.match(host, /databaseChannelPayload\('asset'/)
   assert.match(host, /if \(viewOnly\) this\.notifyViewCatalog\(`\$\{spec\.path\}\/\$\{record\.id\}`\)/)
   assert.doesNotMatch(host, /db\.bump\(\)\s*\n\s*route\.send\(200, \{ ok: true, tags: tags\.list\(\), filled:/)
-  assert.match(host, /listRecords\((?:collection|targetCollection)\)/)
+  assert.match(host, /listRecords(?:Async|Cached)?\((?:collection|targetCollection)\)/)
   assert.match(host, /shareInflight/)
   assert.match(host, /queueMicrotask\(\(\) =>/)
   assert.match(host, /inflightVisible\.clear\(\)/)

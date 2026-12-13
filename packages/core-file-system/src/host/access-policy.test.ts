@@ -27,7 +27,7 @@ describe('DatabaseAccessPolicy Notion 3-state visibility & orthogonal external a
     const host = {
       tags: { list: () => [] } as unknown as AccessPolicyHost['tags'],
       shares: {
-        listRecords: () => (options.publicShareIds ?? []).map((recordId) => ({ recordId })),
+        listRecordsCached: () => (options.publicShareIds ?? []).map((recordId) => ({ recordId })),
       } as unknown as AccessPolicyHost['shares'],
       collabStore: () => store,
       authorization: () => authorization as unknown as ReturnType<AccessPolicyHost['authorization']>,
@@ -130,8 +130,7 @@ describe('DatabaseAccessPolicy Notion 3-state visibility & orthogonal external a
     const host = {
       tags: { list: () => [] } as unknown as AccessPolicyHost['tags'],
       shares: {
-        list: () => [{ kind: 'record', collection: '/pages', recordId: 'parent', workspaceId: 'ws-1' }],
-        listRecords: () => [{ kind: 'record', collection: '/pages', recordId: 'parent', workspaceId: 'ws-1' }],
+        listRecordsCached: () => [{ kind: 'record', collection: '/pages', recordId: 'parent', workspaceId: 'ws-1' }],
       } as unknown as AccessPolicyHost['shares'],
       collabStore: () => store,
       authorization: () => authorization as unknown as ReturnType<AccessPolicyHost['authorization']>,

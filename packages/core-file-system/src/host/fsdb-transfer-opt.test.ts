@@ -381,7 +381,7 @@ test('cloud blob driver short-circuits 304 before readAny for content-addressed 
     },
   }
   const assets = new FileSystemAssets(root, cloudBlob)
-  db.tags.linkContentRef('/pages', 'p1', hashedName, 'asset')
+  await db.tags.linkContentRefAsync('/pages', 'p1', hashedName, 'asset')
 
   registerDatabaseHttpRoutes(ctx, db, {
     savedViews: new SavedViewsStore(),
@@ -470,7 +470,7 @@ test('compresses compressible assets (skipping Range) and compresses share plugi
     assert.ok(Buffer.byteLength(bigJson, 'utf8') >= 2048)
     srv.pages.set('p1', { id: 'p1', title: 'Asset Page', notes: '', updatedAt: Date.now() })
     const stored = await srv.assets.write('scene.json', bigJson)
-    srv.db.tags.linkContentRef('/pages', 'p1', stored.name, 'asset')
+    await srv.db.tags.linkContentRefAsync('/pages', 'p1', stored.name, 'asset')
 
     // Compressed full asset (use raw http to inspect content-encoding cleanly before fetch auto-decompression)
     const { request } = await import('node:http')

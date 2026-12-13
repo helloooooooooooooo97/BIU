@@ -954,7 +954,7 @@ export async function executeEditDoc(
   const kind = String(args.kind ?? '') === 'core' ? 'core' : 'asset'
   const blockId = String(args.block_id ?? args.blockId ?? '').trim()
   const source = String(args.source ?? (blockId ? `block:${blockId}` : 'doc')).trim() || 'doc'
-  host.tags.putAttachment({
+  await host.tags.putAttachmentAsync({
     name: written.name,
     etag: written.etag,
     mime: mimeOfAsset(written.name),
@@ -962,7 +962,7 @@ export async function executeEditDoc(
     kind,
     storage: 'name',
   })
-  if (blockId) host.tags.upsertBlockRef(spec.path, record.id, blockId, written.name, source)
+  if (blockId) await host.tags.upsertBlockRefAsync(spec.path, record.id, blockId, written.name, source)
   broadcastAssetChange(host, recPath, written.name, written.etag)
   const locus = mutationLocus(command === 'find_replace' ? 'str_replace' : command, base, nextText, patch)
   return {
