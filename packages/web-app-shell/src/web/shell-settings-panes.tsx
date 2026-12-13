@@ -138,46 +138,53 @@ export function useShellSettings() {
     setSettingsOpen(true)
   }, [])
 
+  const syncProfileAndAdmin = useCallback((isLive: () => boolean) => {
+    void getWorkspaceProfile()
+      .then((profile) => {
+        if (!isLive()) return
+        const next = profile?.dataLocation === 'cloud' ? 'cloud' : 'device'
+        setWorkspaceLocation(next)
+        if (next === 'device') setSettingsTab((current) => (current === 'members' ? 'workspace' : current))
+      })
+      .catch(() => {
+        if (isLive()) setWorkspaceLocation('device')
+      })
+    void getAccountMe(readAccountToken())
+      .then((raw) => {
+        if (!isLive() || !raw) return
+        const me = raw as { isSuperAdmin?: boolean; online?: boolean }
+        const nextAdmin = Boolean(me.isSuperAdmin || me.online === false)
+        setIsSuperAdmin(nextAdmin)
+        if (!nextAdmin) {
+          setSettingsTab((current) =>
+            current === 'public-plugins' || current === 'diagnostics' ? 'account' : current,
+          )
+        }
+      })
+      .catch(() => undefined)
+  }, [])
+
   useEffect(() => {
     let live = true
-    const syncLocation = () => {
-      void getWorkspaceProfile()
-        .then((profile) => {
-          if (!live) return
-          const next = profile?.dataLocation === 'cloud' ? 'cloud' : 'device'
-          setWorkspaceLocation(next)
-          if (next === 'device') setSettingsTab((current) => (current === 'members' ? 'workspace' : current))
-        })
-        .catch(() => {
-          if (live) setWorkspaceLocation('device')
-        })
-    }
-    const syncAdmin = () => {
-      void getAccountMe(readAccountToken())
-        .then((raw) => {
-          if (!live || !raw) return
-          const me = raw as { isSuperAdmin?: boolean; online?: boolean }
-          const nextAdmin = Boolean(me.isSuperAdmin || me.online === false)
-          setIsSuperAdmin(nextAdmin)
-          if (!nextAdmin) {
-            setSettingsTab((current) =>
-              current === 'public-plugins' || current === 'diagnostics' ? 'account' : current,
-            )
-          }
-        })
-        .catch(() => undefined)
-    }
-    syncLocation()
-    syncAdmin()
+    const isLive = () => live
+    syncProfileAndAdmin(isLive)
     const stop = onAppEvents(['biu:account-token', 'biu:workspace-profile'], () => {
-      syncLocation()
-      syncAdmin()
+      syncProfileAndAdmin(isLive)
     })
     return () => {
       live = false
       stop()
     }
-  }, [settingsOpen])
+  }, [syncProfileAndAdmin])
+
+  useEffect(() => {
+    if (!settingsOpen) return
+    let live = true
+    syncProfileAndAdmin(() => live)
+    return () => {
+      live = false
+    }
+  }, [settingsOpen, syncProfileAndAdmin])
 
   return {
     settingsOpen,
@@ -195,17 +202,15 @@ export function ShellSettingsNav({
   onSelectTab,
   workspaceLocation,
   isSuperAdmin,
-  extraLabels,
 }: {
   settingsTab: string
   onSelectTab: (tab: string) => void
   workspaceLocation: 'device' | 'cloud'
   isSuperAdmin: boolean
-  extraLabels?: { mcp?: { key: string; label: string }; shortcuts?: { key: string; label: string } }
 }) {
   const t = useT('shell')
-  const mcpItem = extraLabels?.mcp ?? { key: 'mcp', label: t('settings.nav.item.mcp') }
-  const shortcutsItem = extraLabels?.shortcuts ?? { key: 'shortcuts', label: t('settings.nav.item.shortcuts') }
+  const mcpItem = { key: 'mcp', label: t('settings.nav.item.mcp') }
+  const shortcutsItem = { key: 'shortcuts', label: t('settings.nav.item.shortcuts') }
   const sections = [
     {
       group: t('settings.nav.group.account'),

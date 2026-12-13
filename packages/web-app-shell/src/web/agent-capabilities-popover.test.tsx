@@ -2,9 +2,9 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { AgentCapabilitiesPopover } from './agent-capabilities-popover.tsx'
+import { AgentCapabilitiesPanel } from './agent-capabilities-popover.tsx'
 
-test('AgentCapabilitiesPopover shows tabbed MCP & skill lists with direct switches and no inheritance UI', async () => {
+test('AgentCapabilitiesPanel shows tabbed MCP & skill lists with direct switches and no inheritance UI', async () => {
   const prevFetch = globalThis.fetch
   const mutations: Array<Record<string, unknown>> = []
   let mcpActive = false
@@ -66,18 +66,17 @@ test('AgentCapabilitiesPopover shows tabbed MCP & skill lists with direct switch
   try {
     const view = render(
       <MemoryRouter>
-        <AgentCapabilitiesPopover useSessionView={(sel) => sel({ sessionId: 'ag-1' })} />
+        <AgentCapabilitiesPanel sessionId="ag-1" active />
       </MemoryRouter>,
     )
 
-    fireEvent.click(view.getByTestId('agent-capabilities-toggle'))
     await waitFor(() => {
-      assert.ok(view.getByTestId('agent-capabilities-popover'))
+      assert.ok(view.getByTestId('agent-capabilities-section'))
       assert.ok(view.getByTestId('agent-cap-mcp-prod-db'))
     })
 
     // 不再显示「恢复继承」或「本代理已屏蔽」等继承文案
-    assert.equal(view.getByTestId('agent-capabilities-popover').textContent?.includes('恢复继承'), false)
+    assert.equal(view.getByTestId('agent-capabilities-section').textContent?.includes('恢复继承'), false)
 
     // 1. 直接打开 MCP 开关
     fireEvent.click(view.getByTestId('agent-cap-mcp-toggle-prod-db'))

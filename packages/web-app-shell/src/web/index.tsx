@@ -42,7 +42,6 @@ import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import { AuthGate } from './shell-auth-gate.tsx'
 import { getThemeVersion, readLayout, subscribeTheme } from './theme.ts'
 import { ShellDataService } from './data-bridge.ts'
-import { WorkbenchService } from './workbench-store.ts'
 import { chromeIcon } from './chrome-icon.ts'
 import { ChatDockStack, ChatStage } from '@biu/biu-ui/chat-pane'
 import {
@@ -119,36 +118,30 @@ const AgentMainPanels = memo(function AgentMainPanels({
     if (el) el.scrollTop = el.scrollHeight
   }, [overlayOpen])
 
-  const centerStage = <ChatStage variant="center">{renderSlot('stage')}</ChatStage>
-  const overlayStage = (
-    <ChatStage variant="pane" stageRef={stageRef}>
-      {renderSlot('stage')}
-    </ChatStage>
-  )
-  const centerDock = (
-    <ChatDockStack>
-      {renderSlot('dock')}
-      {renderSlot('composer')}
-    </ChatDockStack>
-  )
-  const overlayDock = (
-    <ChatDockStack>
-      {renderSlot('dock')}
-      {renderSlot('composer')}
-    </ChatDockStack>
-  )
-
+  const mountCenter = (showCenter || heldCenter) && !overlayOpen
   const overlayNode =
     overlayMounted && overlayOpen && !showCenter
       ? createPortal(
           <Suspense fallback={null}>
-            <OverlayChatWindow header={header} thread={overlayStage} dock={overlayDock} />
+            <OverlayChatWindow
+              header={header}
+              thread={
+                <ChatStage variant="pane" stageRef={stageRef}>
+                  {renderSlot('stage')}
+                </ChatStage>
+              }
+              dock={
+                <ChatDockStack>
+                  {renderSlot('dock')}
+                  {renderSlot('composer')}
+                </ChatDockStack>
+              }
+            />
           </Suspense>,
           document.body,
         )
       : null
 
-  const mountCenter = (showCenter || heldCenter) && !overlayOpen
   if (!mountCenter) return overlayNode
 
   return (
@@ -166,9 +159,12 @@ const AgentMainPanels = memo(function AgentMainPanels({
         ) : (
           <div className="absolute inset-0 z-1 flex min-h-0 overflow-hidden">
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-              {centerStage}
+              <ChatStage variant="center">{renderSlot('stage')}</ChatStage>
               <div className="chat-composer-dock pointer-events-none absolute inset-x-0 bottom-0 bg-transparent px-[var(--biu-pad-page)] pb-[calc(1rem+5px)]">
-                {centerDock}
+                <ChatDockStack>
+                  {renderSlot('dock')}
+                  {renderSlot('composer')}
+                </ChatDockStack>
               </div>
               {renderSlot('stage-aside')}
             </div>
@@ -733,10 +729,6 @@ function Shell(props: SlotProps) {
           onSelectTab={setSettingsTab}
           workspaceLocation={workspaceLocation}
           isSuperAdmin={isSuperAdmin}
-          extraLabels={{
-            mcp: { key: 'mcp', label: t('settings.nav.item.mcp') },
-            shortcuts: { key: 'shortcuts', label: t('settings.nav.item.shortcuts') },
-          }}
         />
         <div className="settings-body">
           <button
@@ -776,7 +768,6 @@ function Shell(props: SlotProps) {
 
 export function apply(ctx: Context) {
   new ShellDataService(ctx)
-  new WorkbenchService(ctx)
   const shellProps = {
     useSnapshot: bindSnapshot(ctx.snapshot as SnapshotService),
     useSessionView: bindSessionView(ctx.sessionView as SessionViewService),

@@ -555,13 +555,13 @@ function FilterRuleRow({
   )
 }
 
-export const GROUP_GRAIN_OPTIONS: ReadonlyArray<{ value: GroupGrain; label: string }> = [
-  { value: 'day', label: '按天' },
-  { value: 'week', label: '按周' },
-  { value: 'month', label: '按月' },
-  { value: 'quarter', label: '按季度' },
-  { value: 'year', label: '按年' },
-  { value: 'relative', label: '相对时间' },
+export const GROUP_GRAIN_OPTIONS: ReadonlyArray<{ value: GroupGrain; labelKey: string }> = [
+  { value: 'day', labelKey: 'query.group.grain.day' },
+  { value: 'week', labelKey: 'query.group.grain.week' },
+  { value: 'month', labelKey: 'query.group.grain.month' },
+  { value: 'quarter', labelKey: 'query.group.grain.quarter' },
+  { value: 'year', labelKey: 'query.group.grain.year' },
+  { value: 'relative', labelKey: 'query.group.grain.relative' },
 ]
 export type GroupMenuBucket = { key: string; label: string; count: number }
 
@@ -699,7 +699,7 @@ export function GroupQueryMenu({
 }) {
   const locale = useLocale()
   const t = useT(FS_NAMESPACE)
-  const [openAcc, setOpenAcc] = useState<'field' | 'grain' | 'sort' | null>(null)
+  const [openAcc, setOpenAcc] = useState<'grain' | 'sort' | null>(null)
   const [savedGroupBy, setSavedGroupBy] = useState('')
   const [savedGroupConfig, setSavedGroupConfig] = useState<GroupConfig | undefined>(undefined)
   const [savedGroups, setSavedGroups] = useState<GroupMenuBucket[]>([])
@@ -761,7 +761,7 @@ export function GroupQueryMenu({
   ]
   const grainOptions = GROUP_GRAIN_OPTIONS.map((item) => ({
     value: item.value,
-    label: t(`query.group.grain.${item.value}`),
+    label: t(item.labelKey),
   }))
   const groupSortOptions = GROUP_SORT_KEYS.map((item) => ({
     value: item.value,

@@ -95,7 +95,7 @@ let defaultProfileInflight: Promise<ShellWorkspaceProfile | null> | null = null
 
 async function defaultGetWorkspaceProfile(): Promise<ShellWorkspaceProfile | null> {
   if (defaultProfileInflight) return defaultProfileInflight
-  defaultProfileInflight = (async () => {
+  const req = (async () => {
     try {
       const res = await apiFetch('/api/profile')
       if (!res.ok) return null
@@ -104,7 +104,12 @@ async function defaultGetWorkspaceProfile(): Promise<ShellWorkspaceProfile | nul
       return null
     }
   })()
-  return defaultProfileInflight
+  defaultProfileInflight = req
+  const result = await req
+  if (result == null && defaultProfileInflight === req) {
+    defaultProfileInflight = null
+  }
+  return result
 }
 
 function defaultResetWorkspaceProfileGet() {
@@ -391,10 +396,6 @@ declare module 'cordis' {
 
 function activeStore(): ShellDataStore {
   return activeShellData?.store ?? fallbackStore
-}
-
-export function getShellDataService(): ShellDataService | null {
-  return activeShellData
 }
 
 /**

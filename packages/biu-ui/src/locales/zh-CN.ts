@@ -1,12 +1,4 @@
 export const zhCN = {
-  // RenderBoundary
-  'renderBoundary.unknownSource': '未知来源',
-  'renderBoundary.fallbackLabel': '这块内容',
-  'renderBoundary.chunkError': '页面资源已更新或加载失败，请刷新页面',
-  'renderBoundary.renderFailed': '渲染失败：{message}',
-  'renderBoundary.reloadPage': '刷新页面',
-  'renderBoundary.retry': '重试',
-
   // AttachmentList
   'attachment.download': '下载',
   'attachment.downloadItem': '下载 {name}',

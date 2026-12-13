@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import { localizeDefaultRecordTitle, localizeSeededViewName } from '../shared/locales/index.ts'
 import { runWithFinally } from '@biu/web-client/async-utils'
@@ -75,6 +75,54 @@ type InheritedAncestor = {
   channels?: Array<Omit<AccessChannel, 'canEdit' | 'canRevoke'>>
 }
 
+const RESOURCE_ROLE_KEYS = {
+  plugin: {
+    viewer: 'share.access.pluginViewerHint',
+    commenter: 'share.access.pluginCommenterHint',
+    editor: 'share.access.pluginEditorHint',
+    manager: 'share.access.pluginManagerHint',
+    defaultViewer: 'share.access.pluginDefaultViewerHint',
+    defaultEditor: 'share.access.pluginDefaultEditorHint',
+    rolesLead: 'share.access.pluginRolesLead',
+    rolesViewer: 'share.access.pluginRolesViewer',
+    rolesEditor: 'share.access.pluginRolesEditor',
+    rolesManager: 'share.access.pluginRolesManager',
+  },
+  mcp: {
+    viewer: 'share.access.mcpViewerHint',
+    commenter: 'share.access.mcpCommenterHint',
+    editor: 'share.access.mcpEditorHint',
+    manager: 'share.access.mcpManagerHint',
+    defaultViewer: 'share.access.mcpDefaultViewerHint',
+    defaultEditor: 'share.access.mcpDefaultEditorHint',
+    rolesLead: 'share.access.mcpRolesLead',
+    rolesViewer: 'share.access.mcpRolesViewer',
+    rolesEditor: 'share.access.mcpRolesEditor',
+    rolesManager: 'share.access.mcpRolesManager',
+  },
+  skill: {
+    viewer: 'share.access.skillViewerHint',
+    commenter: 'share.access.skillCommenterHint',
+    editor: 'share.access.skillEditorHint',
+    manager: 'share.access.skillManagerHint',
+    defaultViewer: 'share.access.skillDefaultViewerHint',
+    defaultEditor: 'share.access.skillDefaultEditorHint',
+    rolesLead: 'share.access.skillRolesLead',
+    rolesViewer: 'share.access.skillRolesViewer',
+    rolesEditor: 'share.access.skillRolesEditor',
+    rolesManager: 'share.access.skillRolesManager',
+  },
+} as const
+
+type ResourceRoleKind = keyof typeof RESOURCE_ROLE_KEYS
+
+function resourceRoleKindForCollection(collection: string): ResourceRoleKind | null {
+  if (collection === '/plugins') return 'plugin'
+  if (collection === '/mcp') return 'mcp'
+  if (collection === '/skills') return 'skill'
+  return null
+}
+
 export function WorkspaceAccess({
   collection,
   recordId,
@@ -119,9 +167,8 @@ export function WorkspaceAccess({
   >(null)
   const [memberPickerOpen, setMemberPickerOpen] = useState(false)
   const isAgentCollection = collection === '/agents'
-  const isPluginCollection = collection === '/plugins'
-  const isMcpCollection = collection === '/mcp'
-  const isSkillCollection = collection === '/skills'
+  const resourceRoleKind = resourceRoleKindForCollection(collection)
+  const resourceRoleKeys = resourceRoleKind ? RESOURCE_ROLE_KEYS[resourceRoleKind] : null
   const [policy, setPolicy] = useState<{
     allowExternalShare: boolean
     allowAgentEditShare: boolean
@@ -135,34 +182,16 @@ export function WorkspaceAccess({
       ? [{ value: 'editor' as ShareRole, label: t('share.role.editor'), hint: t('share.access.agentEditorHint') }]
       : []),
   ]
-  const pluginRoleOptions: ReadonlyArray<{ value: ShareRole; label: string; hint: string }> = [
-    { value: 'viewer', label: t('share.role.viewer'), hint: t('share.access.pluginViewerHint') },
-    { value: 'commenter', label: t('share.role.commenter'), hint: t('share.access.pluginCommenterHint') },
-    { value: 'editor', label: t('share.role.editor'), hint: t('share.access.pluginEditorHint') },
-    { value: 'manager', label: t('share.role.manager'), hint: t('share.access.pluginManagerHint') },
-  ]
-  const mcpRoleOptions: ReadonlyArray<{ value: ShareRole; label: string; hint: string }> = [
-    { value: 'viewer', label: t('share.role.viewer'), hint: t('share.access.mcpViewerHint') },
-    { value: 'commenter', label: t('share.role.commenter'), hint: t('share.access.mcpCommenterHint') },
-    { value: 'editor', label: t('share.role.editor'), hint: t('share.access.mcpEditorHint') },
-    { value: 'manager', label: t('share.role.manager'), hint: t('share.access.mcpManagerHint') },
-  ]
-  const skillRoleOptions: ReadonlyArray<{ value: ShareRole; label: string; hint: string }> = [
-    { value: 'viewer', label: t('share.role.viewer'), hint: t('share.access.skillViewerHint') },
-    { value: 'commenter', label: t('share.role.commenter'), hint: t('share.access.skillCommenterHint') },
-    { value: 'editor', label: t('share.role.editor'), hint: t('share.access.skillEditorHint') },
-    { value: 'manager', label: t('share.role.manager'), hint: t('share.access.skillManagerHint') },
-  ]
-  const effectiveRoleOptions = isAgentCollection
+  const effectiveRoleOptions: ReadonlyArray<{ value: ShareRole; label: string; hint?: string }> = isAgentCollection
     ? agentRoleOptions
-    : isPluginCollection
-      ? pluginRoleOptions
-      : isMcpCollection
-        ? mcpRoleOptions
-        : isSkillCollection
-          ? skillRoleOptions
-          : getRoleOptions(t)
-  const effectiveExternalRoleOptions = effectiveRoleOptions
+    : resourceRoleKeys
+      ? [
+          { value: 'viewer', label: t('share.role.viewer'), hint: t(resourceRoleKeys.viewer) },
+          { value: 'commenter', label: t('share.role.commenter'), hint: t(resourceRoleKeys.commenter) },
+          { value: 'editor', label: t('share.role.editor'), hint: t(resourceRoleKeys.editor) },
+          { value: 'manager', label: t('share.role.manager'), hint: t(resourceRoleKeys.manager) },
+        ]
+      : getRoleOptions(t)
   const effectiveMemberDefaultRoleOptions = isAgentCollection
     ? [
         { value: 'viewer' as const, label: t('share.role.viewer'), hint: t('share.access.agentViewerHint') },
@@ -170,22 +199,12 @@ export function WorkspaceAccess({
           ? [{ value: 'editor' as const, label: t('share.role.editor'), hint: t('share.access.agentEditorHint') }]
           : []),
       ]
-    : isPluginCollection
+    : resourceRoleKeys
       ? [
-          { value: 'viewer' as const, label: t('share.role.viewer'), hint: t('share.access.pluginDefaultViewerHint') },
-          { value: 'editor' as const, label: t('share.role.editor'), hint: t('share.access.pluginDefaultEditorHint') },
+          { value: 'viewer' as const, label: t('share.role.viewer'), hint: t(resourceRoleKeys.defaultViewer) },
+          { value: 'editor' as const, label: t('share.role.editor'), hint: t(resourceRoleKeys.defaultEditor) },
         ]
-      : isMcpCollection
-        ? [
-            { value: 'viewer' as const, label: t('share.role.viewer'), hint: t('share.access.mcpDefaultViewerHint') },
-            { value: 'editor' as const, label: t('share.role.editor'), hint: t('share.access.mcpDefaultEditorHint') },
-          ]
-        : isSkillCollection
-          ? [
-              { value: 'viewer' as const, label: t('share.role.viewer'), hint: t('share.access.skillDefaultViewerHint') },
-              { value: 'editor' as const, label: t('share.role.editor'), hint: t('share.access.skillDefaultEditorHint') },
-            ]
-          : getMemberDefaultRoleOptions(t)
+      : getMemberDefaultRoleOptions(t)
   const [role, setRole] = useState<ShareRole>(isAgentCollection ? 'viewer' : 'editor')
   const [externalRole, setExternalRole] = useState<ShareRole>(isAgentCollection ? 'viewer' : 'editor')
   const [guestUrl, setGuestUrl] = useState('')
@@ -201,8 +220,18 @@ export function WorkspaceAccess({
   const [requestRoles, setRequestRoles] = useState<Record<string, AccessRequestRole>>({})
   const [requestBusyId, setRequestBusyId] = useState('')
   const [error, setError] = useState('')
+  const guestCopiedTimerRef = useRef<number | null>(null)
+  const memberPickerBlurTimerRef = useRef<number | null>(null)
 
-  async function load() {
+  useEffect(
+    () => () => {
+      if (guestCopiedTimerRef.current != null) window.clearTimeout(guestCopiedTimerRef.current)
+      if (memberPickerBlurTimerRef.current != null) window.clearTimeout(memberPickerBlurTimerRef.current)
+    },
+    [],
+  )
+
+  async function load(isCancelled?: () => boolean) {
     const data = await fetchRecordAccess<{
       scope?: 'personal' | 'workspace' | 'shared'
       hasExternalCollaborator?: boolean
@@ -225,6 +254,7 @@ export function WorkspaceAccess({
         ancestors?: InheritedAncestor[]
       }
     }>(collection, recordId)
+    if (isCancelled?.()) return
     setScope(data.scope ?? 'personal')
     setHasExternalCollaborator(Boolean(data.hasExternalCollaborator))
     setAccessMode(data.accessMode ?? (data.scope === 'workspace' ? 'members' : 'private'))
@@ -238,6 +268,7 @@ export function WorkspaceAccess({
     if (data.canManage !== false) {
       void fetchAccessRequests({ scope: 'inbox', status: 'pending', collection, recordId })
         .then((res) => {
+          if (isCancelled?.()) return
           const items = res.items ?? []
           setPendingRequests(items)
           setRequestRoles((prev) => {
@@ -248,7 +279,9 @@ export function WorkspaceAccess({
             return next
           })
         })
-        .catch(() => setPendingRequests([]))
+        .catch(() => {
+          if (!isCancelled?.()) setPendingRequests([])
+        })
     } else {
       setPendingRequests([])
     }
@@ -272,16 +305,21 @@ export function WorkspaceAccess({
   }
 
   useEffect(() => {
-    void load().catch((error) => {
+    let cancelled = false
+    const isCancelled = () => cancelled
+    void load(isCancelled).catch((error) => {
+      if (cancelled) return
       console.warn('[share-popover] load grants failed', collection, error)
       setPeople([])
     })
     void fetchMemberViews()
       .then((res) => {
+        if (cancelled) return
         setAvailableMemberViews(Array.isArray(res.views) ? res.views : [])
         setAvailableChannels(Array.isArray(res.channels) ? res.channels : [])
       })
       .catch((error) => {
+        if (cancelled) return
         console.warn('[share-popover] load member views failed', error)
         setAvailableMemberViews([])
         setAvailableChannels([])
@@ -292,6 +330,7 @@ export function WorkspaceAccess({
       columns: ['title', 'name', 'avatar', 'email', 'role', 'membershipKind'],
     })
       .then((page) => {
+        if (cancelled) return
         setWorkspaceMembers(page.items.flatMap((row) => {
           const id = String(row.id ?? '').trim()
           const email = String(row.email ?? '').trim()
@@ -307,9 +346,13 @@ export function WorkspaceAccess({
         }))
       })
       .catch((error) => {
+        if (cancelled) return
         console.warn('[share-popover] load workspace members failed', error)
         setWorkspaceMembers([])
       })
+    return () => {
+      cancelled = true
+    }
   }, [collection, recordId])
 
   function grant(
@@ -457,7 +500,11 @@ export function WorkspaceAccess({
         const ok = await copyTextToClipboard(url)
         if (ok) {
           setGuestCopied(true)
-          window.setTimeout(() => setGuestCopied(false), 1600)
+          if (guestCopiedTimerRef.current != null) window.clearTimeout(guestCopiedTimerRef.current)
+          guestCopiedTimerRef.current = window.setTimeout(() => {
+            guestCopiedTimerRef.current = null
+            setGuestCopied(false)
+          }, 1600)
         }
         emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
       })
@@ -468,7 +515,6 @@ export function WorkspaceAccess({
 
   const internalPeople = people.filter((row) => row.memberKind === 'member')
   const externalPeople = people.filter((row) => row.memberKind === 'external' || row.memberKind === 'guest')
-  const shownScope = scope
   const grantedAccountIds = new Set(people.map((row) => row.id))
   const grantedViewIds = new Set(memberViews.map((row) => row.id))
   const grantedChannelIds = new Set(channels.map((row) => row.id))
@@ -500,7 +546,7 @@ export function WorkspaceAccess({
   const externalRoleSelect = (
     <ShareSelect
       value={externalRole}
-      options={effectiveExternalRoleOptions}
+      options={effectiveRoleOptions}
       ariaLabel={t('share.access.externalRoleAria')}
       placement="bottom-end"
       minMenuWidth={208}
@@ -511,7 +557,7 @@ export function WorkspaceAccess({
   const internalCount = internalPeople.length + memberViews.length + channels.length
   const externalCount = externalPeople.length
 
-  const isMembersOpen = accessMode === 'members' || (accessMode === 'inherit' && shownScope === 'workspace')
+  const isMembersOpen = accessMode === 'members' || (accessMode === 'inherit' && scope === 'workspace')
   const inheritedEntries = (() => {
     if (inheritance.mode !== 'inherit' || !inheritance.ancestors.length) return []
     const rank = (r: string) =>
@@ -587,7 +633,7 @@ export function WorkspaceAccess({
       <div className="fsdb-share-collab-summary">
         <span>{t('share.access.visibilityScope')}</span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <strong className={`fsdb-share-scope is-${shownScope}`} data-testid="fsdb-share-scope"><ScopeMark scope={shownScope} /></strong>
+          <strong className={`fsdb-share-scope is-${scope}`} data-testid="fsdb-share-scope"><ScopeMark scope={scope} /></strong>
           {hasExternalCollaborator ? (
             <span
               data-testid="fsdb-share-external-pill"
@@ -616,46 +662,18 @@ export function WorkspaceAccess({
           {t('share.access.agentRolesEditor')}
         </div>
       ) : null}
-      {isPluginCollection ? (
+      {resourceRoleKind && resourceRoleKeys ? (
         <div
           style={{ fontSize: 12, color: 'var(--biu-color-text-muted)', marginTop: 4, lineHeight: 1.5 }}
-          data-testid="fsdb-share-plugin-roles-hint"
+          data-testid={`fsdb-share-${resourceRoleKind}-roles-hint`}
         >
-          {t('share.access.pluginRolesLead')}
+          {t(resourceRoleKeys.rolesLead)}
           <strong>{t('share.role.viewer')}</strong>
-          {t('share.access.pluginRolesViewer')}
+          {t(resourceRoleKeys.rolesViewer)}
           <strong>{t('share.role.editor')}</strong>
-          {t('share.access.pluginRolesEditor')}
+          {t(resourceRoleKeys.rolesEditor)}
           <strong>{t('share.role.manager')}</strong>
-          {t('share.access.pluginRolesManager')}
-        </div>
-      ) : null}
-      {isMcpCollection ? (
-        <div
-          style={{ fontSize: 12, color: 'var(--biu-color-text-muted)', marginTop: 4, lineHeight: 1.5 }}
-          data-testid="fsdb-share-mcp-roles-hint"
-        >
-          {t('share.access.mcpRolesLead')}
-          <strong>{t('share.role.viewer')}</strong>
-          {t('share.access.mcpRolesViewer')}
-          <strong>{t('share.role.editor')}</strong>
-          {t('share.access.mcpRolesEditor')}
-          <strong>{t('share.role.manager')}</strong>
-          {t('share.access.mcpRolesManager')}
-        </div>
-      ) : null}
-      {isSkillCollection ? (
-        <div
-          style={{ fontSize: 12, color: 'var(--biu-color-text-muted)', marginTop: 4, lineHeight: 1.5 }}
-          data-testid="fsdb-share-skill-roles-hint"
-        >
-          {t('share.access.skillRolesLead')}
-          <strong>{t('share.role.viewer')}</strong>
-          {t('share.access.skillRolesViewer')}
-          <strong>{t('share.role.editor')}</strong>
-          {t('share.access.skillRolesEditor')}
-          <strong>{t('share.role.manager')}</strong>
-          {t('share.access.skillRolesManager')}
+          {t(resourceRoleKeys.rolesManager)}
         </div>
       ) : null}
       {statusNotice ? (
@@ -1053,7 +1071,13 @@ export function WorkspaceAccess({
                 placeholder={t('share.access.searchPlaceholder')}
                 data-testid="fsdb-share-member-search"
                 onFocus={() => setMemberPickerOpen(true)}
-                onBlur={() => window.setTimeout(() => setMemberPickerOpen(false), 120)}
+                onBlur={() => {
+                  if (memberPickerBlurTimerRef.current != null) window.clearTimeout(memberPickerBlurTimerRef.current)
+                  memberPickerBlurTimerRef.current = window.setTimeout(() => {
+                    memberPickerBlurTimerRef.current = null
+                    setMemberPickerOpen(false)
+                  }, 120)
+                }}
                 onChange={(event) => {
                   setMemberQuery(event.target.value)
                   setSelectedTarget(null)
@@ -1177,7 +1201,7 @@ export function WorkspaceAccess({
                   <ShareSelect
                     inline
                     value={row.role as ShareRole}
-                    options={effectiveExternalRoleOptions}
+                    options={effectiveRoleOptions}
                     ariaLabel={t('share.access.adjustRoleAria', { name: row.name })}
                     placement="bottom-end"
                     minMenuWidth={208}

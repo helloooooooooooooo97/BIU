@@ -297,7 +297,6 @@ test('virtual table anti-flicker guards stay intact', () => {
           pickMode: false,
           resetKey: 'rk',
           forceLiveChecks: false,
-          checkLayoutExtra: '',
           paintRef,
           chromeRef,
           colWindowRef,

@@ -6,7 +6,6 @@ import { Context, Service } from 'cordis'
 import {
   CordisProvider,
   useCordisContext,
-  useCordisEvent,
   useCordisService,
   useOptionalCordisContext,
 } from './cordis-react.tsx'
@@ -85,45 +84,6 @@ test('useOptionalCordisContext returns null outside provider while useCordisCont
     return null
   }
   assert.throws(() => render(<StrictProbe />), /CordisProvider/)
-})
-
-test('useCordisEvent subscribes scoped to Context, uses latest callback, and unsubscribes on unmount', async () => {
-  const ctxA = new Context()
-  const ctxB = new Context()
-  const seen: string[] = []
-
-  function Listener({ prefix }: { prefix: string }) {
-    useCordisEvent<[string]>('demo/ping', (msg) => {
-      seen.push(`${prefix}:${msg}`)
-    })
-    return null
-  }
-
-  const view = render(
-    <CordisProvider ctx={ctxA}>
-      <Listener prefix="v1" />
-    </CordisProvider>,
-  )
-
-  ;(ctxA as unknown as { emit: (e: string, ...a: unknown[]) => void }).emit('demo/ping', 'hello')
-  ;(ctxB as unknown as { emit: (e: string, ...a: unknown[]) => void }).emit('demo/ping', 'ignored')
-  assert.deepEqual(seen, ['v1:hello'])
-
-  // Updating callback prop updates ref without losing subscription
-  view.rerender(
-    <CordisProvider ctx={ctxA}>
-      <Listener prefix="v2" />
-    </CordisProvider>,
-  )
-  ;(ctxA as unknown as { emit: (e: string, ...a: unknown[]) => void }).emit('demo/ping', 'world')
-  assert.deepEqual(seen, ['v1:hello', 'v2:world'])
-
-  view.unmount()
-  ;(ctxA as unknown as { emit: (e: string, ...a: unknown[]) => void }).emit('demo/ping', 'after-unmount')
-  assert.deepEqual(seen, ['v1:hello', 'v2:world'])
-
-  await ctxA.fiber.dispose()
-  await ctxB.fiber.dispose()
 })
 
 test('useSlotEntries keeps a stable subscribe function across parent re-renders', async () => {

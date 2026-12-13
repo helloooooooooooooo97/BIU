@@ -29,7 +29,6 @@ export const zhCN = {
   'color.ink.blue': '蓝',
   'color.ink.purple': '紫',
   'color.ink.red': '红',
-  'color.wash.none': '无',
   'color.wash.gray': '灰',
   'color.wash.cream': '米',
   'color.wash.peach': '桃',

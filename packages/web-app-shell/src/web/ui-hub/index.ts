@@ -176,16 +176,11 @@ export function orderUiPlugins<T extends { id: string }>(rows: T[]): T[] {
 function isWorkbenchLayoutVisible(): boolean {
   if (typeof window === 'undefined' || !window.location) return true
   const pathname = window.location.pathname || '/'
-  if (
-    pathname.startsWith('/w/') ||
-    pathname.includes('/w/') ||
-    pathname.startsWith('/database') ||
-    pathname.startsWith('/pages')
-  ) {
+  if (pathname.includes('/w/') || pathname.startsWith('/database') || pathname.startsWith('/pages')) {
     return true
   }
   if (typeof document !== 'undefined') {
-    if (document.querySelector('.workbench, .shell-inspector, .shell-left, [data-workbench-open="1"]')) {
+    if (document.querySelector('.app-shell.is-inspector-open, [data-testid="inspector-panel"]:not(.is-closed)')) {
       return true
     }
   }

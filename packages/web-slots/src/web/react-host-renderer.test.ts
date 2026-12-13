@@ -25,7 +25,7 @@ test('shell renderer keeps the auth boundary through SlotOutlet', async () => {
   await ctx.plugin(projectView)
   await ctx.plugin(snapshot)
   await ctx.plugin(shell)
-  const html = renderToStaticMarkup(renderRoot(ctx.slots, ctx.appModules))
+  const html = renderToStaticMarkup(renderRoot(ctx.slots))
   assert.doesNotMatch(html, /Activity bar/)
   assert.match(html, /data-testid="auth-gate"/)
 })
@@ -33,9 +33,8 @@ test('shell renderer keeps the auth boundary through SlotOutlet', async () => {
 test('renderRoot delegates root rendering to SlotOutlet and reacts to late root slot fills', async () => {
   const ctx = new Context()
   await ctx.plugin(slots)
-  await ctx.plugin(appModules)
 
-  const view = render(createElement('div', null, renderRoot(ctx.slots, ctx.appModules, ctx)))
+  const view = render(createElement('div', null, renderRoot(ctx.slots, ctx)))
   assert.equal(view.container.querySelector('[data-testid="late-root"]'), null)
 
   let disposeRoot: (() => void) | undefined

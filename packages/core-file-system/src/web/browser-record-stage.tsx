@@ -52,7 +52,6 @@ export type BrowserRecordStageProps = {
   cellViewStamp?: string
   actionStamp?: string
   pickedCount: number
-  checkLayoutExtra: string
   tablePaintRef: RefObject<TablePaintBag>
   tableChromeRef: RefObject<TableChromeBag>
   colWindowRef: RefObject<TableColumnSlice>
@@ -151,7 +150,6 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
     cellViewStamp,
     actionStamp,
     pickedCount,
-    checkLayoutExtra,
     tablePaintRef,
     tableChromeRef,
     colWindowRef,
@@ -278,7 +276,6 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
                     pickMode={pickMode}
                     resetKey={held?.resetKey ?? tableResetKey}
                     forceLiveChecks={!held && pickedCount > 0}
-                    checkLayoutExtra={held?.checkLayoutExtra ?? checkLayoutExtra}
                     paintRef={tablePaintRef}
                     chromeRef={tableChromeRef}
                     colWindowRef={colWindowRef}
@@ -292,7 +289,6 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
                     renderCheckRow={renderCheckRow}
                     checkStore={checkStore}
                     onVisibleRange={onVisibleRange}
-                    frozen={Boolean(held)}
                     activeRowId={detailId}
                     cellViewStamp={cellViewStamp}
                     actionStamp={actionStamp}

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { ArrowsUpDownIcon, PhotoIcon, SparklesIcon, Square2StackIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import { apiFetch } from '@biu/web-client/api-client'
+import { runWithFinally } from '@biu/web-client/async-utils'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import {
   BANNER_STYLE_IDS,
@@ -24,14 +25,6 @@ import {
 } from '../page-banner.ts'
 import { readJson } from './db-client.ts'
 import { FS_NAMESPACE, fsT } from './locales/index.ts'
-
-async function runBannerWithFinally(task: () => Promise<void>, onFinally: () => void) {
-  try {
-    await task()
-  } finally {
-    onFinally()
-  }
-}
 
 type GalleryTab = 'gallery' | 'stock' | 'upload' | 'link'
 
@@ -543,7 +536,6 @@ function BannerGallery({
 }) {
   const t = useT(FS_NAMESPACE)
   const [mine, setMine] = useState<BannerGalleryItem[]>([])
-  const [mineTick, setMineTick] = useState(0)
   const [stockQuery, setStockQuery] = useState('')
   const [stockItems, setStockItems] = useState<StockSearchItem[]>(() =>
     searchCuratedPhotoPresets('').map((p) => ({
@@ -598,7 +590,7 @@ function BannerGallery({
     return () => {
       cancelled = true
     }
-  }, [tab, mineTick])
+  }, [tab])
 
   useEffect(() => {
     if (tab !== 'stock') return
@@ -653,7 +645,7 @@ function BannerGallery({
     }
     setUploadError('')
     setUploading(true)
-    await runBannerWithFinally(
+    await runWithFinally(
       async () => {
         try {
           const url = await uploadBannerImage(file, path)
@@ -713,16 +705,16 @@ function BannerGallery({
     <>
       <div className="fsdb-banner-pop-bar">
         <div className="fsdb-banner-pop-tabs" role="tablist" aria-label={t('banner.gallery.tabsAria')}>
-          <button type="button" role="tab" aria-pressed={tab === 'gallery'} aria-selected={tab === 'gallery'} onClick={() => onTab('gallery')}>
+          <button type="button" role="tab" aria-selected={tab === 'gallery'} onClick={() => onTab('gallery')}>
             {t('banner.gallery.tabGallery')}
           </button>
-          <button type="button" role="tab" aria-pressed={tab === 'stock'} aria-selected={tab === 'stock'} onClick={() => onTab('stock')}>
+          <button type="button" role="tab" aria-selected={tab === 'stock'} onClick={() => onTab('stock')}>
             {t('banner.gallery.tabStock')}
           </button>
-          <button type="button" role="tab" aria-pressed={tab === 'upload'} aria-selected={tab === 'upload'} onClick={() => onTab('upload')}>
+          <button type="button" role="tab" aria-selected={tab === 'upload'} onClick={() => onTab('upload')}>
             {t('banner.gallery.tabUpload')}
           </button>
-          <button type="button" role="tab" aria-pressed={tab === 'link'} aria-selected={tab === 'link'} onClick={() => onTab('link')}>
+          <button type="button" role="tab" aria-selected={tab === 'link'} onClick={() => onTab('link')}>
             {t('banner.gallery.tabLink')}
           </button>
         </div>
@@ -820,7 +812,6 @@ function BannerGallery({
                             body: JSON.stringify({ id: item.id }),
                           }).then(() => {
                             setMine((prev) => prev.filter((entry) => entry.id !== item.id))
-                            setMineTick((n) => n + 1)
                           })
                         }}
                       >

@@ -1,4 +1,3 @@
-import { useCallback } from 'react'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
@@ -37,10 +36,4 @@ export function getSidebarPersist(key: string): string | null {
 
 export function setSidebarPersist(key: string, value: string) {
   useSidebarPersistStore.getState().setValue(key, value)
-}
-
-export function useSidebarPersistedState(key: string, fallback: string) {
-  const stored = useSidebarPersistStore((state) => state.values[key])
-  const set = useCallback((next: string) => setSidebarPersist(key, next), [key])
-  return [stored ?? fallback, set] as const
 }
