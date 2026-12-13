@@ -14,16 +14,16 @@ import { asJsonObject, bearer, fail } from './route-helpers.ts'
 import { buildAccountCookie, isSecureAccountCookie, rememberLogin, type AccountRouteKit } from './route-kit.ts'
 
 export function registerAuthRoutes(ctx: Context, account: AccountService, kit: AccountRouteKit) {
-  const { actor, handledRoute, authedRoute } = kit
+  const { actorAsync, handledRoute, authedRoute } = kit
 
   // 云端模式不加载 @biu/host-account/desktop-cloud-link，仅保留只读探测端点告知前端无需云端桥接。
   if (!getRuntimePolicy().allowCloudLinking) {
     ctx.http.route(
       'GET',
       '/api/account/cloud/endpoint',
-      (route) => {
+      async (route) => {
         const requested = String(route.query.get('workspaceId') ?? '').trim()
-        route.send(200, { mode: 'local', workspaceId: requested || account.store.activeWorkspaceId() || '' })
+        route.send(200, { mode: 'local', workspaceId: requested || (await account.store.activeWorkspaceIdAsync()) || '' })
       },
       { scope: 'host' },
     )
@@ -41,8 +41,8 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     'GET',
     '/api/account/active',
     async (route) => {
-      actor(route)
-      const workspaceId = account.store.activeWorkspaceId()
+      await actorAsync(route)
+      const workspaceId = await account.store.activeWorkspaceIdAsync()
       route.send(200, {
         workspaceId,
         ...(workspaceId ? { location: account.workspaceLocation(workspaceId) } : {}),
@@ -60,7 +60,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
         sendValidationError(route, parsed.issues)
         return
       }
-      const workspaceId = account.store.setActive(me.id, String(parsed.data.workspaceId ?? ''))
+      const workspaceId = await account.store.setActiveAsync(me.id, String(parsed.data.workspaceId ?? ''))
       route.send(200, { workspaceId, location: account.workspaceLocation(workspaceId) })
     },
     { scope: 'host' },
@@ -109,8 +109,11 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
         if (!password.trim()) throw new CollabError('密码不能为空', 400)
         if (!email.trim()) throw new CollabError('邮箱不能为空', 400)
         const created = await account.store.registerAsync(name, Date.now(), password, email)
-        const workspaceId = account.store.enter(created.id)
-        const session = account.store.openSession(created.id, String(route.req.headers['user-agent'] ?? '浏览器').slice(0, 120))
+        const workspaceId = await account.store.enterAsync(created.id)
+        const session = await account.store.openSessionAsync(
+          created.id,
+          String(route.req.headers['user-agent'] ?? '浏览器').slice(0, 120),
+        )
         rememberLogin(route, session.token)
         ctx.http.broadcast('database', { ts: Date.now(), scope: 'records', path: '/workspace-members' }, workspaceId, created.id)
         route.send(201, {
@@ -145,7 +148,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
           String(parsed.data.password ?? ''),
           String(route.req.headers['user-agent'] ?? '浏览器'),
         )
-        const workspaceId = account.store.enter(found.id)
+        const workspaceId = await account.store.enterAsync(found.id)
         rememberLogin(route, found.token)
         ctx.http.broadcast('database', { ts: Date.now(), scope: 'records', path: '/workspace-members' }, workspaceId, found.id)
         route.send(200, {
@@ -186,8 +189,8 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     '/api/account/logout',
     async (route) => {
       const token = bearer(route)
-      const found = token ? account.store.accountByToken(token) : null
-      account.store.revokeSession(token)
+      const found = token ? await account.store.accountByTokenAsync(token) : null
+      await account.store.revokeSessionAsync(token)
       if (found) {
         account.invalidateCloudWorkspacesCache(found.id)
         notifySessionRevoked(found.id)
@@ -225,12 +228,12 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
   )
 
   authedRoute('GET', '/api/account/agents', async (route, me) => {
-    const agents = account.store.listSessions(me.id)
+    const agents = await account.store.listSessionsAsync(me.id)
     route.send(200, { agents, sessions: agents })
   })
 
   authedRoute('DELETE', '/api/account/agents/:id', async (route, me) => {
-    const revoked = account.store.revokeSessionById(me.id, String(route.params.id ?? ''))
+    const revoked = await account.store.revokeSessionByIdAsync(me.id, String(route.params.id ?? ''))
     notifySessionRevoked(me.id)
     route.send(200, revoked)
   })
@@ -244,7 +247,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     const allowedTools = Array.isArray(body.allowedTools) ? body.allowedTools.map(String) : []
     route.send(
       201,
-      account.store.issueMcpCredential(me.id, workspaceId, {
+      await account.store.issueMcpCredentialAsync(me.id, workspaceId, {
         allowedTools,
         expiresAt: Date.now() + hours * 60 * 60 * 1000,
       }),
@@ -254,12 +257,12 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
   authedRoute('GET', '/api/account/mcp/credentials', async (route, me) => {
     const workspaceId = String(route.query.get('workspaceId') ?? '').trim()
     if (!workspaceId) throw new CollabError('需要空间', 400)
-    route.send(200, { credentials: account.store.listMcpCredentials(me.id, workspaceId) })
+    route.send(200, { credentials: await account.store.listMcpCredentialsAsync(me.id, workspaceId) })
   })
 
   authedRoute('DELETE', '/api/account/mcp/credentials/:id', async (route, me) => {
     const credentialId = String(route.params.id ?? '')
-    route.send(200, account.store.revokeMcpCredential(me.id, credentialId))
+    route.send(200, await account.store.revokeMcpCredentialAsync(me.id, credentialId))
   })
 
   authedRoute('GET', '/api/account/mcp/audit', async (route, me) => {
@@ -267,7 +270,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     if (!workspaceId) throw new CollabError('需要空间', 400)
     const limit = Number(route.query.get('limit') ?? 100)
     route.send(200, {
-      events: account.store.listMcpAudit(me.id, workspaceId, limit),
+      events: await account.store.listMcpAuditAsync(me.id, workspaceId, limit),
     })
   })
 
@@ -275,7 +278,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
   ctx.http.route(
     'GET',
     '/api/account/avatar/:accountId',
-    (route) => {
+    async (route) => {
       const accountId = String(route.params.accountId ?? '').trim()
       const workspaceId = String(route.query.get('ws') ?? '').trim()
       const version = String(route.query.get('v') ?? '').trim()
@@ -285,10 +288,10 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
       }
       let rawAvatar = ''
       if (workspaceId) {
-        rawAvatar = account.store.publicMemberProfile(workspaceId, accountId)?.avatar?.trim() ?? ''
+        rawAvatar = (await account.store.publicMemberProfileAsync(workspaceId, accountId))?.avatar?.trim() ?? ''
       }
       if (!rawAvatar) {
-        rawAvatar = account.store.publicMemberProfile('', accountId)?.avatar?.trim() ?? ''
+        rawAvatar = (await account.store.publicMemberProfileAsync('', accountId))?.avatar?.trim() ?? ''
       }
       const decoded = decodeBase64AvatarDataUrl(rawAvatar)
       if (!decoded) {
@@ -321,7 +324,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     async (route, me) => {
       let wp: { workspaceId?: string; name: string; fallbackName?: string; avatar: string } | null = null
       try {
-        wp = account.store.workspaceProfile(me.id)
+        wp = await account.store.workspaceProfileAsync(me.id)
       } catch {
         /* 无活跃空间时回退全局账号 */
       }
@@ -332,7 +335,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
         name: wp ? (wp.name || wp.fallbackName || me.name) : me.name,
         avatar: toAccountAvatarUrl(rawAvatar ?? '', me.id, avatarWorkspaceId),
         online: getRuntimePolicy().hostMode === 'cloud',
-        isSuperAdmin: account.store.isSuperAdmin(me.id),
+        isSuperAdmin: await account.store.isSuperAdminAsync(me.id),
       })
     },
     { scope: 'host' },
@@ -347,21 +350,21 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
         sendValidationError(route, parsed.issues)
         return
       }
-      const updated = account.store.saveAccountProfile(me.id, {
+      const updated = await account.store.saveAccountProfileAsync(me.id, {
         ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
         ...(parsed.data.avatar !== undefined ? { avatar: parsed.data.avatar } : {}),
       })
       route.send(200, {
         ...updated,
         online: getRuntimePolicy().hostMode === 'cloud',
-        isSuperAdmin: account.store.isSuperAdmin(me.id),
+        isSuperAdmin: await account.store.isSuperAdminAsync(me.id),
       })
     },
     { scope: 'host' },
   )
 
   authedRoute('GET', '/api/account/workspace-profile', async (route, me) => {
-    route.send(200, account.store.workspaceProfile(me.id))
+    route.send(200, await account.store.workspaceProfileAsync(me.id))
   })
 
   authedRoute('POST', '/api/account/workspace-profile', async (route, me) => {
@@ -370,7 +373,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
       sendValidationError(route, parsed.issues)
       return
     }
-    const saved = account.store.saveWorkspaceProfile(me.id, {
+    const saved = await account.store.saveWorkspaceProfileAsync(me.id, {
       ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
       ...(parsed.data.avatar !== undefined ? { avatar: parsed.data.avatar } : {}),
     })
@@ -379,7 +382,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
   })
 
   authedRoute('GET', '/api/account/starred', async (route, me) => {
-    const prefs = account.store.workspacePrefs(me.id)
+    const prefs = await account.store.workspacePrefsAsync(me.id)
     route.send(200, {
       workspaceId: prefs.workspaceId,
       starredViews: prefs.starredViews,
@@ -396,7 +399,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
       pinnedAgents?: unknown
       viewOrder?: unknown
     }>(await route.json())
-    const saved = account.store.saveWorkspacePrefs(me.id, body)
+    const saved = await account.store.saveWorkspacePrefsAsync(me.id, body)
     route.send(200, {
       workspaceId: saved.workspaceId,
       starredViews: saved.starredViews,
@@ -412,7 +415,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
       sendValidationError(route, parsed.issues)
       return
     }
-    const saved = account.store.setAgentPinned(me.id, String(route.params.id ?? ''), Boolean(parsed.data.pinned))
+    const saved = await account.store.setAgentPinnedAsync(me.id, String(route.params.id ?? ''), Boolean(parsed.data.pinned))
     route.send(200, {
       id: String(route.params.id ?? ''),
       pinned: saved.pinnedAgents.includes(String(route.params.id ?? '')),

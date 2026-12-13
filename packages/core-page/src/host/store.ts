@@ -10,7 +10,14 @@ import type {
   SchemaFieldValue,
 } from '@biu/type-file-system'
 import { allocateRecordId, emptySchemaValue, isAssetFileName, isAssignableRecordId, normalizeSchemaValue } from '@biu/type-file-system'
-import { queryPagesGroupPage, queryPagesListPage, rowFromSql, type SqlPageRow } from './sql-query.ts'
+import {
+  queryPagesGroupPage,
+  queryPagesGroupPageAsync,
+  queryPagesListPage,
+  queryPagesListPageAsync,
+  rowFromSql,
+  type SqlPageRow,
+} from './sql-query.ts'
 import { DATA_DIR_NAME, currentRequestWorkspaceId, dataHome, PAGE_DB, PAGE_ROOT } from '@biu/host-runtime/data-paths'
 import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
 import {
@@ -22,11 +29,25 @@ import {
   AssetConflictError,
   upsertAttachmentRow,
 } from '@biu/host-storage/cas'
+import { upsertAttachmentRowAsync } from '@biu/host-storage'
 import { assetsRootPath, migrateLegacyPageDir } from '@biu/host-storage/data-dir'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { writeEditorContent, readEditorContent, deleteEditorContent } from '@biu/host-storage/editor-content'
+import {
+  writeEditorContent,
+  writeEditorContentAsync,
+  readEditorContent,
+  readEditorContentAsync,
+  deleteEditorContent,
+  deleteEditorContentAsync,
+} from '@biu/host-storage/editor-content'
+import {
+  createSqlParams,
+  executeNativeOrFallback,
+  queryNativeOrFallback,
+  queryOneNativeOrFallback,
+} from '@biu/host-storage/sql-portable'
 import { gcCasAssets, ASSET_GC_GRACE_MS as SHARED_ASSET_GC_GRACE_MS, workspaceFromSqlite } from '@biu/host-storage/gc'
-import type { BlobStorePort } from '@biu/host-runtime/ports'
+import type { BlobStorePort, SqlDriverPort } from '@biu/host-runtime/ports'
 import { splitMarkdown } from './markdown.ts'
 
 export { PAGE_ROOT, PAGE_DB, PAGE_ASSETS } from '@biu/host-runtime/data-paths'
@@ -153,6 +174,7 @@ export class PagesStore {
     private fs: WorkspaceFs,
     private assetsDir = assetsRootPath(dataHome()),
     private blob?: BlobStorePort,
+    private sqlDriver?: SqlDriverPort,
   ) {}
 
   setBlobStore(blob?: BlobStorePort) {
@@ -161,6 +183,23 @@ export class PagesStore {
 
   blobStore(): BlobStorePort | undefined {
     return this.blob
+  }
+
+  setSqlDriver(driver?: SqlDriverPort) {
+    this.sqlDriver = driver
+  }
+
+  sqlDriverPort(): SqlDriverPort | undefined {
+    return this.sqlDriver
+  }
+
+  sqlDriverForWorkspace(workspaceId?: string): SqlDriverPort | null {
+    if (!this.sqlDriver) return null
+    const wsId = String(workspaceId ?? currentRequestWorkspaceId() ?? '').trim()
+    if (wsId && typeof this.sqlDriver.forWorkspace === 'function') {
+      return this.sqlDriver.forWorkspace(wsId)
+    }
+    return this.sqlDriver
   }
 
   private db: import('node:sqlite').DatabaseSync | null = null
@@ -279,7 +318,74 @@ export class PagesStore {
     if (writeNotes) writeEditorContent(db, '/pages', row.id, row.notes, { transaction: false })
   }
 
+  private async upsertAsync(driver: SqlDriverPort, row: PageRow, writeNotes = true) {
+    const p = createSqlParams(driver.dialect)
+    await executeNativeOrFallback(
+      driver,
+      `INSERT INTO pages (
+        id, title, parent_id,
+        depends_on_json, emoji, created_at, updated_at
+      ) VALUES (${p.add(row.id)}, ${p.add(row.title)}, ${p.add(row.parentId)}, ${p.add(JSON.stringify(row.dependsOn))}, ${p.add(row.emoji)}, ${p.add(row.createdAt)}, ${p.add(row.updatedAt)})
+      ON CONFLICT(id) DO UPDATE SET
+        title=EXCLUDED.title,
+        parent_id=EXCLUDED.parent_id, depends_on_json=EXCLUDED.depends_on_json, emoji=EXCLUDED.emoji,
+        updated_at=EXCLUDED.updated_at`,
+      p.params,
+    )
+    if (writeNotes) {
+      await writeEditorContentAsync(driver, '/pages', row.id, row.notes)
+    }
+  }
+
+  private async getMetaAsync(driver: SqlDriverPort, id: string): Promise<PageRow | null> {
+    if (!ID_RE.test(id)) return null
+    const p = createSqlParams(driver.dialect)
+    const hit = await queryOneNativeOrFallback<SqlPageRow>(
+      driver,
+      `SELECT id, title, parent_id,
+        depends_on_json, emoji, created_at, updated_at
+      FROM pages WHERE id = ${p.add(id)}`,
+      p.params,
+    )
+    return hit ? rowFromSql(hit) : null
+  }
+
   async list(ids?: string[]): Promise<PageRow[]> {
+    const driver = this.sqlDriverForWorkspace()
+    if (driver) {
+      if (ids) {
+        const validIds = ids.filter((id) => ID_RE.test(id))
+        if (!validIds.length) return []
+        const uniqueIds = [...new Set(validIds)]
+        const byId = new Map<string, PageRow>()
+        const CHUNK = driver.dialect === 'postgres' ? 5000 : 400
+        for (let i = 0; i < uniqueIds.length; i += CHUNK) {
+          const slice = uniqueIds.slice(i, i + CHUNK)
+          const p = createSqlParams(driver.dialect)
+          const fetched = await queryNativeOrFallback<SqlPageRow>(
+            driver,
+            `SELECT id, title, parent_id,
+              depends_on_json, emoji, created_at, updated_at
+            FROM pages WHERE id ${p.inList(slice, 'text')}`,
+            p.params,
+          )
+          for (const row of fetched) byId.set(row.id, rowFromSql(row))
+        }
+        const rows: PageRow[] = []
+        for (const id of validIds) {
+          const hit = byId.get(id)
+          if (hit) rows.push(hit)
+        }
+        return rows
+      }
+      const listed = await queryNativeOrFallback<SqlPageRow>(
+        driver,
+        `SELECT id, title, parent_id,
+          depends_on_json, emoji, created_at, updated_at
+        FROM pages ORDER BY id`,
+      )
+      return listed.map(rowFromSql)
+    }
     const db = await this.openDb()
     if (ids) {
       const validIds = ids.filter((id) => ID_RE.test(id))
@@ -313,11 +419,15 @@ export class PagesStore {
   }
 
   async listPage(query: CollectionListPageQuery): Promise<CollectionListPageResult | null> {
+    const driver = this.sqlDriverForWorkspace()
+    if (driver) return queryPagesListPageAsync(driver, query)
     const db = await this.openDb()
     return queryPagesListPage(db, query)
   }
 
   async groupPage(query: CollectionGroupQuery): Promise<CollectionGroupBucket[] | null> {
+    const driver = this.sqlDriverForWorkspace()
+    if (driver) return queryPagesGroupPageAsync(driver, query)
     const db = await this.openDb()
     return queryPagesGroupPage(db, query)
   }
@@ -334,12 +444,29 @@ export class PagesStore {
 
   async has(id: string): Promise<boolean> {
     if (!ID_RE.test(id)) return false
+    const driver = this.sqlDriverForWorkspace()
+    if (driver) {
+      const p = createSqlParams(driver.dialect)
+      const row = await queryOneNativeOrFallback<{ ok?: number }>(
+        driver,
+        `SELECT 1 AS ok FROM pages WHERE id = ${p.add(id)}`,
+        p.params,
+      )
+      return Boolean(row)
+    }
     const db = await this.openDb()
     return Boolean(db.prepare('SELECT 1 FROM pages WHERE id = ?').get(id))
   }
 
   async get(id: string): Promise<PageRow | null> {
     if (!ID_RE.test(id)) return null
+    const driver = this.sqlDriverForWorkspace()
+    if (driver) {
+      const row = await this.getMetaAsync(driver, id)
+      if (!row) return null
+      row.notes = await readEditorContentAsync(driver, '/pages', id)
+      return row
+    }
     const db = await this.openDb()
     const row = this.getMetaSync(db, id)
     if (!row) return null
@@ -348,6 +475,20 @@ export class PagesStore {
   }
 
   async update(id: string, patch: Record<string, unknown>, options?: CollectionUpdateOptions): Promise<PageRow> {
+    const driver = this.sqlDriverForWorkspace()
+    if (driver) {
+      const current = await this.getMetaAsync(driver, id)
+      if (!current) throw new Error(`unknown page: ${id}`)
+      const hasNotes = 'notes' in patch
+      const writeNotes = hasNotes && options?.persistContent !== false
+      const next = applyPatch(current, patch)
+      await this.upsertAsync(driver, next, writeNotes)
+      if (options?.persistContent === false || hasNotes) {
+        return next
+      }
+      next.notes = await readEditorContentAsync(driver, '/pages', id)
+      return next
+    }
     const db = await this.openDb()
     const current = this.getMetaSync(db, id)
     if (!current) throw new Error(`unknown page: ${id}`)
@@ -364,6 +505,32 @@ export class PagesStore {
   }
 
   async create(fields: Record<string, unknown> = {}): Promise<PageRow> {
+    const driver = this.sqlDriverForWorkspace()
+    if (driver) {
+      const idExists = async (candidate: string) => {
+        const p = createSqlParams(driver.dialect)
+        const hit = await queryOneNativeOrFallback<{ ok?: number }>(
+          driver,
+          `SELECT 1 AS ok FROM pages WHERE id = ${p.add(candidate)} LIMIT 1`,
+          p.params,
+        )
+        return Boolean(hit)
+      }
+      const requested = typeof fields.id === 'string' ? fields.id.trim() : ''
+      let id =
+        requested && isAssignableRecordId(requested) && ID_RE.test(requested) && !(await idExists(requested))
+          ? requested
+          : allocateRecordId()
+      while (!ID_RE.test(id) || (await idExists(id))) id = allocateRecordId()
+      const ts = Date.now()
+      const row = applyPatch(emptyRow(id, ts), { ...fields })
+      row.id = id
+      row.createdAt = typeof fields.createdAt === 'number' && fields.createdAt > 0 ? fields.createdAt : ts
+      row.updatedAt = typeof fields.updatedAt === 'number' && fields.updatedAt > 0 ? fields.updatedAt : ts
+      if (typeof fields.title === 'string') row.title = fields.title.trim()
+      await this.upsertAsync(driver, row, true)
+      return row
+    }
     const db = await this.openDb()
     const hasIdStmt = db.prepare('SELECT 1 FROM pages WHERE id = ? LIMIT 1')
     const idExists = (candidate: string) => Boolean(hasIdStmt.get(candidate))
@@ -384,6 +551,19 @@ export class PagesStore {
 
   async remove(id: string) {
     if (!ID_RE.test(id)) throw new Error(`unknown page: ${id}`)
+    const driver = this.sqlDriverForWorkspace()
+    if (driver) {
+      const p = createSqlParams(driver.dialect)
+      const info = await executeNativeOrFallback(driver, `DELETE FROM pages WHERE id = ${p.add(id)}`, p.params)
+      if (!info.changes) throw new Error(`unknown page: ${id}`)
+      await deleteEditorContentAsync(driver, '/pages', id)
+      try {
+        await unlink(this.fs.resolve(pageRel(id)))
+      } catch {
+        /* leftover markdown */
+      }
+      return
+    }
     const db = await this.openDb()
     const info = db.prepare('DELETE FROM pages WHERE id = ?').run(id)
     if (!info.changes) throw new Error(`unknown page: ${id}`)
@@ -424,15 +604,27 @@ export class PagesStore {
       writtenEtag = written.etag
       writtenBytes = written.bytes.length
     }
-    const db = await this.openDb()
-    upsertAttachmentRow(db, {
-      name: writtenName,
-      etag: writtenEtag,
-      mime,
-      bytes: writtenBytes,
-      kind: 'asset',
-      storage: 'name',
-    })
+    const driver = this.sqlDriverForWorkspace()
+    if (driver) {
+      await upsertAttachmentRowAsync(driver, {
+        name: writtenName,
+        etag: writtenEtag,
+        mime,
+        bytes: writtenBytes,
+        kind: 'asset',
+        storage: 'name',
+      })
+    } else {
+      const db = await this.openDb()
+      upsertAttachmentRow(db, {
+        name: writtenName,
+        etag: writtenEtag,
+        mime,
+        bytes: writtenBytes,
+        kind: 'asset',
+        storage: 'name',
+      })
+    }
     return { name: writtenName, href: fileUrl(writtenName), etag: writtenEtag }
   }
 

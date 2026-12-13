@@ -1,9 +1,22 @@
+import { existsSync, mkdirSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import type { SQLInputValue } from 'node:sqlite'
 import { openAndMigrateBiu, type MigrateCtx } from './biu-migrate.ts'
 import { biuSqlitePath } from './data-dir.ts'
+import { migrateEvents, openAndMigrateEvents } from './events-migrate.ts'
 import { openSqlite } from './sqlite-open.ts'
+import {
+  WorkspaceShardLruCache,
+  deleteWorkspaceShardForBase,
+  ensureWorkspaceShardSeeded,
+  isWorkspaceShardingEnabled,
+  workspaceEventsPathForBase,
+  workspaceShardPathForBase,
+} from './workspace-shards.ts'
 import type {
+  SqlBatchQuery,
+  SqlBatchStatement,
   SqlDialect,
   SqlDriverPort,
   SqlHealthResult,
@@ -25,6 +38,13 @@ export interface SqliteAsyncDriverOptions {
   migrate?: boolean
   /** Optional migration context passed to `openAndMigrateBiu`. */
   migrateCtx?: MigrateCtx
+}
+
+interface SqliteChildDriverConfig extends SqliteAsyncDriverOptions {
+  kind: 'workspace' | 'events'
+  workspaceId?: string
+  baseSqlitePath: string
+  root: SqliteAsyncDriver
 }
 
 function toSqliteParam(value: unknown): SQLInputValue {
@@ -59,7 +79,7 @@ function normalizeRowId(raw: number | bigint | undefined): number | string | und
 
 /**
  * Zero-config single-node `SqlDriverPort` implementation backed by `node:sqlite`
- * (`openAndMigrateBiu` / pooled `DatabaseSync`).
+ * (`openAndMigrateBiu` / pooled `DatabaseSync`), with LRU workspace-shard and events-shard scoping.
  */
 export class SqliteAsyncDriver implements SqlDriverPort {
   readonly driver = 'sqlite'
@@ -70,16 +90,44 @@ export class SqliteAsyncDriver implements SqlDriverPort {
   private readonly shouldMigrate: boolean
   private readonly migrateCtx?: MigrateCtx
   private readonly ownsDb: boolean
+  private readonly kind: 'root' | 'workspace' | 'events'
+  private readonly workspaceId: string
+  private readonly baseSqlitePath?: string
+  private readonly root: SqliteAsyncDriver
+  private readonly workspaceCache: WorkspaceShardLruCache<SqliteAsyncDriver> | null
+  private readonly eventsCache: WorkspaceShardLruCache<SqliteAsyncDriver> | null
   private db: DatabaseSync | null
   private closed = false
   private txTail: Promise<void> = Promise.resolve()
 
-  constructor(opts: SqliteAsyncDriverOptions = {}) {
-    this.sqlitePath = opts.path
-    this.shouldMigrate = opts.migrate !== false
-    this.migrateCtx = opts.migrateCtx
-    this.db = opts.db ?? null
-    this.ownsDb = opts.db ? opts.ownsDb === true : true
+  constructor(opts: SqliteAsyncDriverOptions = {}, internal?: SqliteChildDriverConfig) {
+    this.sqlitePath = internal?.path ?? opts.path
+    this.shouldMigrate = (internal?.migrate ?? opts.migrate) !== false
+    this.migrateCtx = internal?.migrateCtx ?? opts.migrateCtx
+    this.db = internal?.db ?? opts.db ?? null
+    this.ownsDb = this.db ? (internal?.ownsDb ?? opts.ownsDb) === true : true
+    this.kind = internal?.kind ?? 'root'
+    this.workspaceId = internal?.workspaceId ?? ''
+    this.baseSqlitePath = internal?.baseSqlitePath
+    this.root = internal?.root ?? this
+    if (this.kind === 'root') {
+      this.workspaceCache = new WorkspaceShardLruCache<SqliteAsyncDriver>((child) => {
+        void child.close().catch(() => undefined)
+      })
+      this.eventsCache = new WorkspaceShardLruCache<SqliteAsyncDriver>((child) => {
+        void child.close().catch(() => undefined)
+      })
+    } else {
+      this.workspaceCache = null
+      this.eventsCache = null
+    }
+  }
+
+  private resolveBaseSqlitePath(): string {
+    if (this.kind !== 'root') {
+      return this.root.resolveBaseSqlitePath()
+    }
+    return this.sqlitePath ?? biuSqlitePath()
   }
 
   private getDb(): DatabaseSync {
@@ -88,9 +136,36 @@ export class SqliteAsyncDriver implements SqlDriverPort {
     }
     if (!this.db) {
       const targetPath = this.sqlitePath ?? biuSqlitePath()
-      this.db = this.shouldMigrate
-        ? openAndMigrateBiu(targetPath, this.migrateCtx)
-        : openSqlite(targetPath)
+      if (this.kind === 'events') {
+        if (targetPath === ':memory:') {
+          const mem = openSqlite(':memory:', { foreignKeys: false })
+          if (this.shouldMigrate) migrateEvents(mem)
+          this.db = mem
+        } else {
+          mkdirSync(dirname(targetPath), { recursive: true })
+          this.db = this.shouldMigrate
+            ? openAndMigrateEvents(targetPath)
+            : openSqlite(targetPath, { foreignKeys: false })
+        }
+      } else {
+        if (targetPath !== ':memory:') {
+          mkdirSync(dirname(targetPath), { recursive: true })
+        }
+        const handle = this.shouldMigrate
+          ? openAndMigrateBiu(targetPath, this.migrateCtx)
+          : openSqlite(targetPath)
+        if (
+          this.kind === 'workspace' &&
+          this.shouldMigrate &&
+          this.workspaceId &&
+          this.baseSqlitePath &&
+          targetPath !== this.baseSqlitePath &&
+          targetPath !== ':memory:'
+        ) {
+          ensureWorkspaceShardSeeded(handle, this.workspaceId, targetPath, this.baseSqlitePath)
+        }
+        this.db = handle
+      }
     }
     return this.db
   }
@@ -132,6 +207,112 @@ export class SqliteAsyncDriver implements SqlDriverPort {
     }
   }
 
+  forWorkspace(workspaceId: string): SqlDriverPort {
+    const ws = String(workspaceId ?? '').trim()
+    const root = this.root
+    if (!ws) return root
+    const basePath = root.resolveBaseSqlitePath()
+    if (!basePath || basePath === ':memory:' || !isWorkspaceShardingEnabled()) {
+      return root
+    }
+    const targetPath = workspaceShardPathForBase(basePath, ws)
+    if (targetPath === basePath) return root
+    const cacheKey = resolve(targetPath)
+    return root.workspaceCache!.getOrCreate(
+      cacheKey,
+      () =>
+        new SqliteAsyncDriver(
+          {},
+          {
+            kind: 'workspace',
+            path: targetPath,
+            workspaceId: ws,
+            baseSqlitePath: basePath,
+            migrate: root.shouldMigrate,
+            migrateCtx: root.migrateCtx,
+            root,
+          },
+        ),
+    )
+  }
+
+  forEvents(workspaceId?: string): SqlDriverPort {
+    const ws = String(workspaceId ?? '').trim()
+    const root = this.root
+    const basePath = root.resolveBaseSqlitePath()
+    if (!basePath || basePath === ':memory:') {
+      const memKey = ws ? `:memory:events:${ws}` : ':memory:events'
+      return root.eventsCache!.getOrCreate(
+        memKey,
+        () =>
+          new SqliteAsyncDriver(
+            {},
+            {
+              kind: 'events',
+              path: ':memory:',
+              workspaceId: ws,
+              baseSqlitePath: ':memory:',
+              migrate: root.shouldMigrate,
+              root,
+            },
+          ),
+      )
+    }
+    const baseEventsPath = join(dirname(resolve(basePath)), 'events.sqlite')
+    const targetEventsPath = workspaceEventsPathForBase(baseEventsPath, ws)
+    const cacheKey = resolve(targetEventsPath)
+    return root.eventsCache!.getOrCreate(
+      cacheKey,
+      () =>
+        new SqliteAsyncDriver(
+          {},
+          {
+            kind: 'events',
+            path: targetEventsPath,
+            workspaceId: ws,
+            baseSqlitePath: basePath,
+            migrate: root.shouldMigrate,
+            root,
+          },
+        ),
+    )
+  }
+
+  async hasWorkspace(workspaceId: string): Promise<boolean> {
+    const ws = String(workspaceId ?? '').trim()
+    if (!ws) return false
+    const basePath = this.root.resolveBaseSqlitePath()
+    if (!basePath || basePath === ':memory:' || !isWorkspaceShardingEnabled()) return false
+    const targetPath = workspaceShardPathForBase(basePath, ws)
+    if (targetPath === basePath) return false
+    return existsSync(targetPath)
+  }
+
+  async dropWorkspace(workspaceId: string): Promise<void> {
+    const ws = String(workspaceId ?? '').trim()
+    if (!ws) return
+    const root = this.root
+    const basePath = root.resolveBaseSqlitePath()
+    if (!basePath || basePath === ':memory:') return
+
+    const shardPath = workspaceShardPathForBase(basePath, ws)
+    const shardKey = resolve(shardPath)
+    const baseEventsPath = join(dirname(resolve(basePath)), 'events.sqlite')
+    const eventsKey = resolve(workspaceEventsPathForBase(baseEventsPath, ws))
+
+    const wsDriver = root.workspaceCache?.get(shardKey)
+    if (wsDriver) {
+      root.workspaceCache!.delete(shardKey)
+      await wsDriver.close()
+    }
+    const evDriver = root.eventsCache?.get(eventsKey)
+    if (evDriver) {
+      root.eventsCache!.delete(eventsKey)
+      await evDriver.close()
+    }
+    deleteWorkspaceShardForBase(basePath, ws)
+  }
+
   async query<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]> {
     return this.enqueueExclusive(() => this.runQuerySync<T>(this.getDb(), sql, params))
   }
@@ -144,9 +325,48 @@ export class SqliteAsyncDriver implements SqlDriverPort {
     return this.enqueueExclusive(() => this.runExecuteSync(this.getDb(), sql, params))
   }
 
+  queryNative<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]> {
+    return this.query<T>(sql, params)
+  }
+
+  queryOneNative<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T | null> {
+    return this.queryOne<T>(sql, params)
+  }
+
+  executeNative(sql: string, params?: readonly unknown[]): Promise<SqlRunResult> {
+    return this.execute(sql, params)
+  }
+
   async execRaw(sql: string): Promise<void> {
     return this.enqueueExclusive(() => {
       this.getDb().exec(sql)
+    })
+  }
+
+  async queryBatch(queries: readonly SqlBatchQuery[]): Promise<unknown[]> {
+    if (queries.length === 0) return []
+    return this.enqueueExclusive(() => {
+      const db = this.getDb()
+      const out = new Array<unknown>(queries.length)
+      for (let i = 0; i < queries.length; i++) {
+        const q = queries[i]!
+        out[i] = q.single
+          ? this.runQueryOneSync(db, q.sql, q.params)
+          : this.runQuerySync(db, q.sql, q.params)
+      }
+      return out
+    })
+  }
+
+  async executeBatch(statements: readonly SqlBatchStatement[]): Promise<SqlRunResult[]> {
+    if (statements.length === 0) return []
+    return this.transaction(async (tx) => {
+      const out = new Array<SqlRunResult>(statements.length)
+      for (let i = 0; i < statements.length; i++) {
+        const stmt = statements[i]!
+        out[i] = await tx.execute(stmt.sql, stmt.params)
+      }
+      return out
     })
   }
 
@@ -157,20 +377,26 @@ export class SqliteAsyncDriver implements SqlDriverPort {
       const ensureActive = () => {
         if (!active) throw new Error('SQLite transaction has already completed')
       }
+      const queryFn = async <R = SqlRow>(sql: string, params?: readonly unknown[]) => {
+        ensureActive()
+        return this.runQuerySync<R>(db, sql, params)
+      }
+      const queryOneFn = async <R = SqlRow>(sql: string, params?: readonly unknown[]) => {
+        ensureActive()
+        return this.runQueryOneSync<R>(db, sql, params)
+      }
+      const executeFn = async (sql: string, params?: readonly unknown[]) => {
+        ensureActive()
+        return this.runExecuteSync(db, sql, params)
+      }
       const tx: SqlTx = {
         dialect: 'sqlite',
-        query: async <R = SqlRow>(sql: string, params?: readonly unknown[]) => {
-          ensureActive()
-          return this.runQuerySync<R>(db, sql, params)
-        },
-        queryOne: async <R = SqlRow>(sql: string, params?: readonly unknown[]) => {
-          ensureActive()
-          return this.runQueryOneSync<R>(db, sql, params)
-        },
-        execute: async (sql: string, params?: readonly unknown[]) => {
-          ensureActive()
-          return this.runExecuteSync(db, sql, params)
-        },
+        query: queryFn,
+        queryOne: queryOneFn,
+        execute: executeFn,
+        queryNative: queryFn,
+        queryOneNative: queryOneFn,
+        executeNative: executeFn,
         execRaw: async (sql: string) => {
           ensureActive()
           db.exec(sql)
@@ -215,6 +441,10 @@ export class SqliteAsyncDriver implements SqlDriverPort {
 
   async close(): Promise<void> {
     if (this.closed) return
+    if (this.kind === 'root') {
+      this.workspaceCache?.clear()
+      this.eventsCache?.clear()
+    }
     await this.enqueueExclusive(() => {
       if (this.closed) return
       this.closed = true

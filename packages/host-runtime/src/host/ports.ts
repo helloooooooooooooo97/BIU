@@ -494,12 +494,26 @@ export interface SqlHealthResult {
   error?: string
 }
 
+export interface SqlBatchQuery {
+  sql: string
+  params?: readonly unknown[]
+  single?: boolean
+}
+
+export interface SqlBatchStatement {
+  sql: string
+  params?: readonly unknown[]
+}
+
 export interface SqlTx {
   readonly dialect: SqlDialect
   query<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]>
   queryOne<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T | null>
   execute(sql: string, params?: readonly unknown[]): Promise<SqlRunResult>
   execRaw(sql: string): Promise<void>
+  queryNative?<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]>
+  queryOneNative?<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T | null>
+  executeNative?(sql: string, params?: readonly unknown[]): Promise<SqlRunResult>
 }
 
 export interface SqlDriverPort {
@@ -511,6 +525,15 @@ export interface SqlDriverPort {
   execute(sql: string, params?: readonly unknown[]): Promise<SqlRunResult>
   execRaw(sql: string): Promise<void>
   transaction<T>(fn: (tx: SqlTx) => Promise<T>): Promise<T>
+  forWorkspace(workspaceId: string): SqlDriverPort
+  forEvents(workspaceId?: string): SqlDriverPort
+  hasWorkspace(workspaceId: string): Promise<boolean>
+  dropWorkspace(workspaceId: string): Promise<void>
+  queryBatch?(queries: readonly SqlBatchQuery[]): Promise<unknown[]>
+  executeBatch?(statements: readonly SqlBatchStatement[]): Promise<SqlRunResult[]>
+  queryNative?<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]>
+  queryOneNative?<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T | null>
+  executeNative?(sql: string, params?: readonly unknown[]): Promise<SqlRunResult>
   healthCheck(): Promise<SqlHealthResult>
   close(): Promise<void>
 }

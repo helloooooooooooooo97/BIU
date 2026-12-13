@@ -142,7 +142,7 @@ export class ChannelSummariesRepo {
           .prepare(
             `SELECT * FROM channel_members
              WHERE channel_id IN (${mPlaceholders})
-             ORDER BY added_at ASC, rowid ASC`,
+             ORDER BY added_at ASC, member_type ASC, member_id ASC`,
           )
           .all(...idChunk) as MemberRow[]
         for (const m of allMembers) {
@@ -529,8 +529,9 @@ export class ChannelSummariesRepo {
       this.dbHandle
         .db()
         .prepare(
-          `INSERT OR IGNORE INTO channel_thread_follows (channel_id, root_message_id, account_id, state, updated_at)
-           VALUES (?, ?, ?, ?, ?)`,
+          `INSERT INTO channel_thread_follows (channel_id, root_message_id, account_id, state, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT DO NOTHING`,
         )
         .run(channelId, rootMsgId, accountId, state, now)
       return
@@ -553,7 +554,7 @@ export class ChannelSummariesRepo {
     const db = this.dbHandle.db()
 
     const memRows = db
-      .prepare(`SELECT * FROM channel_members WHERE channel_id = ? ORDER BY added_at ASC, rowid ASC`)
+      .prepare(`SELECT * FROM channel_members WHERE channel_id = ? ORDER BY added_at ASC, member_type ASC, member_id ASC`)
       .all(ch.id) as MemberRow[]
     let humanCount = 0
     let agentCount = 0

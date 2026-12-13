@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
@@ -8,15 +9,28 @@ import {
   runWithAccount,
   runWithRequestWorkspace,
 } from '@biu/host-runtime/data-paths'
-import { getRealtimePort, type RealtimeBusPort, type RealtimeMessage } from '@biu/host-runtime/ports'
+import {
+  getRealtimePort,
+  getSqlDriverPort,
+  type RealtimeBusPort,
+  type RealtimeMessage,
+  type SqlDriverPort,
+} from '@biu/host-runtime/ports'
 import { resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import {
   YjsRoomManager,
   registerYjsRoomManager,
+  registerYjsRoomManagerForDriver,
   type YjsRoomManagerOptions,
   type YjsRoomUpdateEvent,
 } from '@biu/host-storage/yjs-room-manager'
-import { loadYjsDocState, readYjsWatermarks } from '@biu/host-storage/yjs-storage'
+import {
+  loadYjsDocState,
+  loadYjsDocStateAsync,
+  readYjsWatermarks,
+  readYjsWatermarksAsync,
+} from '@biu/host-storage/yjs-storage'
+import { createSqlParams, queryNativeOrFallback } from '@biu/host-storage/sql-portable'
 import {
   YJS_WIRE_MSG,
   base64ToUint8,
@@ -59,6 +73,8 @@ export interface YjsWsGatewayOptions {
   projectDebounceMs?: number
   /** Optional explicit `RealtimeBusPort` override (defaults to `getRealtimePort(ctx)`). */
   realtime?: RealtimeBusPort | null
+  /** Optional explicit `SqlDriverPort` override (defaults to `getSqlDriverPort(ctx)`). */
+  sqlDriver?: SqlDriverPort | null
   /** Whether to register on `ctx.http.ws`. Defaults to `true` when `ctx.http?.ws` is a function. */
   mountHttpWs?: boolean
 }
@@ -80,6 +96,8 @@ export interface YjsWsGatewayHandle {
   revokeDocAccess(docPath: string, opts?: RevokeDocAccessOptions): number
   /** Immediately flush any pending debounced `projectRoom` timers. */
   flushPendingProjections(): void
+  /** Immediately flush any pending debounced projections and await async projection completion. */
+  flushPendingProjectionsAsync(): Promise<void>
   /** Tear down gateway, timers, realtime subscriptions, and `YjsRoomManager`. */
   dispose(): void
 }
@@ -103,7 +121,8 @@ type DocSubscription = {
   collection: string
   recordId: string
   workspaceId: string
-  sqliteDb: DatabaseSync
+  sqlDriver?: SqlDriverPort
+  sqliteDb?: DatabaseSync
   writable: boolean
   unsubscribeRoom: () => void
 }
@@ -128,16 +147,19 @@ type ActiveDocChannel = {
   collection: string
   recordId: string
   workspaceId: string
-  sqliteDb: DatabaseSync
+  sqlDriver?: SqlDriverPort
+  sqliteDb?: DatabaseSync
   clients: Set<ClientSession>
   peerAwareness: Map<ClientSession, PeerAwarenessState>
   remoteAwareness: Map<number, { clock: number; payload: Uint8Array }>
+  writeChain: Promise<void>
   unsubscribeRealtime?: () => void
 }
 
 type PendingProjection = {
   timer: ReturnType<typeof setTimeout>
-  sqliteDb: DatabaseSync
+  sqlDriver?: SqlDriverPort
+  sqliteDb?: DatabaseSync
   collection: string
   recordId: string
   workspaceId: string
@@ -145,6 +167,7 @@ type PendingProjection = {
 }
 
 const activeGateways = new Set<YjsWsGatewayHandle>()
+const activeSenderStorage = new AsyncLocalStorage<ClientSession>()
 
 function normalizeDocPath(raw: string): string {
   const parts = splitPath(raw)
@@ -240,16 +263,29 @@ export function createYjsWsGateway(
   const projectDebounceMs = Math.max(0, Math.floor(opts?.projectDebounceMs ?? DEFAULT_PROJECT_DEBOUNCE_MS))
 
   const registeredDbs = new Set<DatabaseSync>()
+  const registeredDrivers = new Set<SqlDriverPort>()
   const clients = new Set<ClientSession>()
   const docChannels = new Map<string, ActiveDocChannel>()
   const pendingProjections = new Map<string, PendingProjection>()
+  const inflightProjections = new Set<Promise<void>>()
 
   let disposed = false
-  let activeSenderClient: ClientSession | null = null
 
   const resolveRealtime = (): RealtimeBusPort | undefined => {
     if (opts?.realtime !== undefined) return opts.realtime ?? undefined
     return getRealtimePort(ctx)
+  }
+
+  const resolveRootSqlDriver = (): SqlDriverPort | undefined => {
+    if (opts?.sqlDriver !== undefined) return opts.sqlDriver ?? undefined
+    return getSqlDriverPort(ctx)
+  }
+
+  const resolveWorkspaceSqlDriver = (workspaceId: string): SqlDriverPort | undefined => {
+    const root = resolveRootSqlDriver()
+    if (!root) return undefined
+    const ws = String(workspaceId ?? '').trim()
+    return typeof root.forWorkspace === 'function' ? root.forWorkspace(ws) : root
   }
 
   const ensureRoomManagerRegistered = (sqliteDb: DatabaseSync): void => {
@@ -258,12 +294,24 @@ export function createYjsWsGateway(
     registeredDbs.add(sqliteDb)
   }
 
-  // Register immediately for the default workspace DB handle so non-WS writes
+  const ensureDriverRoomManagerRegistered = (driver: SqlDriverPort): void => {
+    if (registeredDrivers.has(driver)) return
+    registerYjsRoomManagerForDriver(driver, roomManager)
+    registeredDrivers.add(driver)
+  }
+
+  // Register immediately for the default DB handle so non-WS writes
   // (e.g. mutateEditorBlock, writeEditorContent, readEditorYjsSnapshot) see the room manager.
-  try {
-    ensureRoomManagerRegistered(tags.ensure())
-  } catch {
-    /* tags store may open lazily in isolated tests */
+  // When SqlDriverPort is mounted, register on the async driver and avoid touching sync DatabaseSync!
+  const initialSqlDriver = resolveRootSqlDriver()
+  if (initialSqlDriver) {
+    ensureDriverRoomManagerRegistered(initialSqlDriver)
+  } else {
+    try {
+      ensureRoomManagerRegistered(tags.ensure())
+    } catch {
+      /* tags store may open lazily in isolated tests */
+    }
   }
 
   const publishRealtime = (realtime: RealtimeBusPort, channel: string, payload: YjsRealtimeBusPayload) => {
@@ -280,11 +328,42 @@ export function createYjsWsGateway(
     }
   }
 
-  const runProjectionNow = (key: string, pending: PendingProjection) => {
+  const enqueueChannelWrite = <T>(channelKey: string, task: () => Promise<T>): Promise<T> => {
+    const channel = docChannels.get(channelKey)
+    if (!channel) return task()
+    const run = channel.writeChain.then(task, task)
+    channel.writeChain = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }
+
+  const runProjectionNow = (key: string, pending: PendingProjection): Promise<void> | void => {
     pendingProjections.delete(key)
+    if (pending.sqlDriver) {
+      const driver = pending.sqlDriver
+      const p = enqueueChannelWrite(key, async () => {
+        try {
+          await runInTenantContext(pending.accountId, pending.workspaceId, () =>
+            roomManager.projectRoomAsync(driver, pending.collection, pending.recordId),
+          )
+        } catch (err) {
+          ctx.logger?.('database')?.warn(
+            `yjs projectRoomAsync failed (${pending.collection}/${pending.recordId}): ${String(err)}`,
+          )
+        }
+      })
+      inflightProjections.add(p)
+      void p.finally(() => {
+        inflightProjections.delete(p)
+      })
+      return p
+    }
+    if (!pending.sqliteDb) return
     try {
       runInTenantContext(pending.accountId, pending.workspaceId, () => {
-        roomManager.projectRoom(pending.sqliteDb, pending.collection, pending.recordId)
+        roomManager.projectRoom(pending.sqliteDb!, pending.collection, pending.recordId)
       })
     } catch (err) {
       ctx.logger?.('database')?.warn(
@@ -300,8 +379,9 @@ export function createYjsWsGateway(
     if (existing) clearTimeout(existing.timer)
     const entry: PendingProjection = {
       timer: setTimeout(() => {
-        runProjectionNow(key, entry)
+        void runProjectionNow(key, entry)
       }, projectDebounceMs),
+      sqlDriver: sub.sqlDriver,
       sqliteDb: sub.sqliteDb,
       collection: sub.collection,
       recordId: sub.recordId,
@@ -316,7 +396,7 @@ export function createYjsWsGateway(
     const pending = pendingProjections.get(channelKey)
     if (!pending) return
     clearTimeout(pending.timer)
-    runProjectionNow(channelKey, pending)
+    void runProjectionNow(channelKey, pending)
   }
 
   const handleRealtimeBusMessage = (
@@ -355,6 +435,66 @@ export function createYjsWsGateway(
 
     const encodedUpdates = Array.isArray(payload.updates) ? payload.updates : []
     if (encodedUpdates.length === 0) return
+
+    const relayDedupPatches = (res: { deduped: boolean; broadcastUpdates: Uint8Array[]; headSeq: number }) => {
+      // If merging concurrent cross-pod edits introduced a duplicate/missing blockId,
+      // relay ONLY the server-dedup follow-up patch back across the bus so every pod converges
+      // with globally unique blockIds (terminates in 1 round since unique IDs yield deduped=false).
+      if (res.deduped && res.broadcastUpdates.length > 1) {
+        const dedupPatches = res.broadcastUpdates.slice(1)
+        const realtime = resolveRealtime()
+        if (realtime && typeof realtime.publish === 'function') {
+          const busChannel = makeRealtimeChannel(channel.workspaceId, channel.docPath)
+          publishRealtime(realtime, busChannel, {
+            kind: 'update',
+            gatewayId,
+            docPath: channel.docPath,
+            collection: channel.collection,
+            recordId: channel.recordId,
+            workspaceId: channel.workspaceId,
+            origin: 'server-dedup',
+            updates: dedupPatches.map((u) => uint8ToBase64(u)),
+            headSeq: res.headSeq,
+          })
+        }
+      }
+    }
+
+    if (channel.sqlDriver) {
+      const driver = channel.sqlDriver
+      if (!roomManager.hasRoomAsync(driver, channel.collection, channel.recordId)) return
+      const decodedList: Uint8Array[] = []
+      for (const rawB64 of encodedUpdates) {
+        if (typeof rawB64 !== 'string') continue
+        const bytes = base64ToUint8(rawB64)
+        if (bytes && bytes.byteLength > 0) decodedList.push(bytes)
+      }
+      if (decodedList.length === 0) return
+      void enqueueChannelWrite(channel.channelKey, async () => {
+        for (const bytes of decodedList) {
+          if (disposed) return
+          if (!roomManager.hasRoomAsync(driver, channel.collection, channel.recordId)) return
+          try {
+            const res = await roomManager.applyUpdateAsync(
+              driver,
+              channel.collection,
+              channel.recordId,
+              bytes,
+              'remote-bus',
+              { skipPersist: true, persistDedupOnly: true },
+            )
+            relayDedupPatches(res)
+          } catch (err) {
+            ctx.logger?.('database')?.warn(
+              `yjs remote-bus applyUpdateAsync failed (${channel.docPath}): ${String(err)}`,
+            )
+          }
+        }
+      })
+      return
+    }
+
+    if (!channel.sqliteDb) return
     if (!roomManager.hasRoom(channel.sqliteDb, channel.collection, channel.recordId)) return
 
     for (const rawB64 of encodedUpdates) {
@@ -370,27 +510,7 @@ export function createYjsWsGateway(
           'remote-bus',
           { skipPersist: true, persistDedupOnly: true },
         )
-        // If merging concurrent cross-pod edits introduced a duplicate/missing blockId,
-        // relay ONLY the server-dedup follow-up patch back across the bus so every pod converges
-        // with globally unique blockIds (terminates in 1 round since unique IDs yield deduped=false).
-        if (res.deduped && res.broadcastUpdates.length > 1) {
-          const dedupPatches = res.broadcastUpdates.slice(1)
-          const realtime = resolveRealtime()
-          if (realtime && typeof realtime.publish === 'function') {
-            const busChannel = makeRealtimeChannel(channel.workspaceId, channel.docPath)
-            publishRealtime(realtime, busChannel, {
-              kind: 'update',
-              gatewayId,
-              docPath: channel.docPath,
-              collection: channel.collection,
-              recordId: channel.recordId,
-              workspaceId: channel.workspaceId,
-              origin: 'server-dedup',
-              updates: dedupPatches.map((u) => uint8ToBase64(u)),
-              headSeq: res.headSeq,
-            })
-          }
-        }
+        relayDedupPatches(res)
       } catch (err) {
         ctx.logger?.('database')?.warn(
           `yjs remote-bus applyUpdate failed (${channel.docPath}): ${String(err)}`,
@@ -404,12 +524,13 @@ export function createYjsWsGateway(
     docPath: string,
     collection: string,
     recordId: string,
-    sqliteDb: DatabaseSync,
+    backend: { sqlDriver?: SqlDriverPort; sqliteDb?: DatabaseSync },
   ): ActiveDocChannel => {
     const channelKey = makeDocChannelKey(workspaceId, docPath)
     let channel = docChannels.get(channelKey)
     if (channel) {
-      channel.sqliteDb = sqliteDb
+      if (backend.sqlDriver) channel.sqlDriver = backend.sqlDriver
+      if (backend.sqliteDb) channel.sqliteDb = backend.sqliteDb
       return channel
     }
     channel = {
@@ -418,10 +539,12 @@ export function createYjsWsGateway(
       collection,
       recordId,
       workspaceId,
-      sqliteDb,
+      sqlDriver: backend.sqlDriver,
+      sqliteDb: backend.sqliteDb,
       clients: new Set(),
       peerAwareness: new Map(),
       remoteAwareness: new Map(),
+      writeChain: Promise.resolve(),
     }
     const realtime = resolveRealtime()
     if (realtime && typeof realtime.subscribe === 'function') {
@@ -535,7 +658,11 @@ export function createYjsWsGateway(
     try {
       await db.requirePath(docPath, 'resource:read')
     } catch (error) {
-      if (tags.isDeleted(collection, recordId)) {
+      const deleted =
+        typeof (tags as { isDeletedAsync?: (col: string, id: string) => Promise<boolean> }).isDeletedAsync === 'function'
+          ? await (tags as { isDeletedAsync: (col: string, id: string) => Promise<boolean> }).isDeletedAsync(collection, recordId)
+          : tags.isDeleted(collection, recordId)
+      if (deleted) {
         sendPermissionError(client.socket, docPath, 'not-found', `record deleted: ${docPath}`)
         return
       }
@@ -561,73 +688,9 @@ export function createYjsWsGateway(
       removeSubscription(client, docPath)
     }
 
-    const sqliteDb = tags.ensure()
-    ensureRoomManagerRegistered(sqliteDb)
-    const room = roomManager.openRoom(sqliteDb, collection, recordId)
-
-    // Multi-pod stale room catch-up: if this pod had cached the YjsRoom while idle
-    // (unsubscribed from Redis after cleanupDocChannelIfEmpty) and another pod persisted
-    // newer updates to SQLite/Postgres, catch up before serving SUBSCRIBED.
-    const watermarks = readYjsWatermarks(sqliteDb, collection, recordId)
-    if (watermarks && watermarks.headSeq > room.headSeq) {
-      if (watermarks.compactedSeq > room.headSeq) {
-        const loaded = loadYjsDocState(sqliteDb, collection, recordId, { autoGenesis: false })
-        try {
-          if (loaded.mergedSnapshot.byteLength > 0) {
-            roomManager.applyUpdate(sqliteDb, collection, recordId, loaded.mergedSnapshot, 'remote-sync', {
-              skipPersist: true,
-              skipDedup: true,
-            })
-          }
-          room.headSeq = Math.max(room.headSeq, loaded.headSeq)
-          room.compactedSeq = Math.max(room.compactedSeq, loaded.compactedSeq)
-          room.projectedSeq = Math.max(room.projectedSeq, loaded.projectedSeq)
-        } finally {
-          loaded.ydoc.destroy()
-        }
-      } else {
-        const missingRows = sqliteDb
-          .prepare(
-            `SELECT doc_seq, update_blob
-             FROM editor_yjs_updates
-             WHERE collection = ? AND record_id = ? AND doc_seq > ?
-             ORDER BY doc_seq ASC`,
-          )
-          .all(collection, recordId, room.headSeq) as Array<{ doc_seq: number; update_blob: unknown }>
-        for (const row of missingRows) {
-          const blob = toUint8Array(row.update_blob)
-          if (blob && blob.byteLength > 0) {
-            roomManager.applyUpdate(sqliteDb, collection, recordId, blob, 'remote-sync', {
-              skipPersist: true,
-              skipDedup: true,
-            })
-          }
-          const seq = Number(row.doc_seq)
-          if (Number.isFinite(seq) && seq > room.headSeq) {
-            room.headSeq = seq
-          }
-        }
-        room.headSeq = Math.max(room.headSeq, watermarks.headSeq)
-        room.compactedSeq = Math.max(room.compactedSeq, watermarks.compactedSeq)
-        room.projectedSeq = Math.max(room.projectedSeq, watermarks.projectedSeq)
-      }
-    }
-
-    const encoded = roomManager.getEncodedState(sqliteDb, collection, recordId)
-    let diffUpdate: Uint8Array
-    if (stateVector.byteLength > 0) {
-      try {
-        diffUpdate = roomManager.encodeDiff(sqliteDb, collection, recordId, stateVector)
-      } catch {
-        diffUpdate = encoded.state
-      }
-    } else {
-      diffUpdate = encoded.state
-    }
-
     const listener = (event: YjsRoomUpdateEvent) => {
       if (disposed || client.closed || client.socket.readyState !== WS_OPEN) return
-      const isSender = activeSenderClient === client
+      const isSender = activeSenderStorage.getStore() === client
       // Skip echoing the sender's own update back to itself; if server-side blockId
       // deduplication produced follow-up patches, still deliver those to keep sender converged.
       const updatesToSend = isSender
@@ -656,8 +719,146 @@ export function createYjsWsGateway(
       }
     }
 
-    const unsubscribeRoom = roomManager.subscribe(sqliteDb, collection, recordId, listener)
-    const channel = getOrCreateDocChannel(client.workspaceId, docPath, collection, recordId, sqliteDb)
+    const wsDriver = resolveWorkspaceSqlDriver(client.workspaceId)
+    let encoded: { state: Uint8Array; stateVector: Uint8Array; headSeq: number }
+    let diffUpdate: Uint8Array
+    let unsubscribeRoom: () => void
+    let sqliteDb: DatabaseSync | undefined
+
+    if (wsDriver) {
+      ensureDriverRoomManagerRegistered(wsDriver)
+      const room = await roomManager.openRoomAsync(wsDriver, collection, recordId)
+      if (disposed || client.closed || client.socket.readyState !== WS_OPEN) return
+
+      // Multi-pod stale room catch-up (native async, zero Atomics.wait):
+      // if this pod had cached the YjsRoom while idle and another pod persisted newer updates,
+      // catch up from PostgreSQL/SQLite before serving SUBSCRIBED.
+      const watermarks = await readYjsWatermarksAsync(wsDriver, collection, recordId)
+      if (watermarks && watermarks.headSeq > room.headSeq) {
+        if (watermarks.compactedSeq > room.headSeq) {
+          const loaded = await loadYjsDocStateAsync(wsDriver, collection, recordId, { autoGenesis: false })
+          try {
+            if (loaded.mergedSnapshot.byteLength > 0) {
+              await roomManager.applyUpdateAsync(wsDriver, collection, recordId, loaded.mergedSnapshot, 'remote-sync', {
+                skipPersist: true,
+                skipDedup: true,
+              })
+            }
+            room.headSeq = Math.max(room.headSeq, loaded.headSeq)
+            room.compactedSeq = Math.max(room.compactedSeq, loaded.compactedSeq)
+            room.projectedSeq = Math.max(room.projectedSeq, loaded.projectedSeq)
+          } finally {
+            loaded.ydoc.destroy()
+          }
+        } else {
+          const p = createSqlParams(wsDriver.dialect)
+          const missingRows = await queryNativeOrFallback<{ doc_seq: number; update_blob: unknown }>(
+            wsDriver,
+            `SELECT doc_seq, update_blob
+             FROM editor_yjs_updates
+             WHERE collection = ${p.add(collection)} AND record_id = ${p.add(recordId)} AND doc_seq > ${p.add(room.headSeq)}
+             ORDER BY doc_seq ASC`,
+            p.params,
+          )
+          for (const row of missingRows) {
+            const blob = toUint8Array(row.update_blob)
+            if (blob && blob.byteLength > 0) {
+              await roomManager.applyUpdateAsync(wsDriver, collection, recordId, blob, 'remote-sync', {
+                skipPersist: true,
+                skipDedup: true,
+              })
+            }
+            const seq = Number(row.doc_seq)
+            if (Number.isFinite(seq) && seq > room.headSeq) {
+              room.headSeq = seq
+            }
+          }
+          room.headSeq = Math.max(room.headSeq, watermarks.headSeq)
+          room.compactedSeq = Math.max(room.compactedSeq, watermarks.compactedSeq)
+          room.projectedSeq = Math.max(room.projectedSeq, watermarks.projectedSeq)
+        }
+      }
+      if (disposed || client.closed || client.socket.readyState !== WS_OPEN) return
+
+      encoded = await roomManager.getEncodedStateAsync(wsDriver, collection, recordId)
+      if (stateVector.byteLength > 0) {
+        try {
+          diffUpdate = await roomManager.encodeDiffAsync(wsDriver, collection, recordId, stateVector)
+        } catch {
+          diffUpdate = encoded.state
+        }
+      } else {
+        diffUpdate = encoded.state
+      }
+      unsubscribeRoom = await roomManager.subscribeAsync(wsDriver, collection, recordId, listener)
+    } else {
+      sqliteDb = tags.ensure()
+      ensureRoomManagerRegistered(sqliteDb)
+      const room = roomManager.openRoom(sqliteDb, collection, recordId)
+
+      // Multi-pod stale room catch-up (legacy sync fallback).
+      const watermarks = readYjsWatermarks(sqliteDb, collection, recordId)
+      if (watermarks && watermarks.headSeq > room.headSeq) {
+        if (watermarks.compactedSeq > room.headSeq) {
+          const loaded = loadYjsDocState(sqliteDb, collection, recordId, { autoGenesis: false })
+          try {
+            if (loaded.mergedSnapshot.byteLength > 0) {
+              roomManager.applyUpdate(sqliteDb, collection, recordId, loaded.mergedSnapshot, 'remote-sync', {
+                skipPersist: true,
+                skipDedup: true,
+              })
+            }
+            room.headSeq = Math.max(room.headSeq, loaded.headSeq)
+            room.compactedSeq = Math.max(room.compactedSeq, loaded.compactedSeq)
+            room.projectedSeq = Math.max(room.projectedSeq, loaded.projectedSeq)
+          } finally {
+            loaded.ydoc.destroy()
+          }
+        } else {
+          const missingRows = sqliteDb
+            .prepare(
+              `SELECT doc_seq, update_blob
+               FROM editor_yjs_updates
+               WHERE collection = ? AND record_id = ? AND doc_seq > ?
+               ORDER BY doc_seq ASC`,
+            )
+            .all(collection, recordId, room.headSeq) as Array<{ doc_seq: number; update_blob: unknown }>
+          for (const row of missingRows) {
+            const blob = toUint8Array(row.update_blob)
+            if (blob && blob.byteLength > 0) {
+              roomManager.applyUpdate(sqliteDb, collection, recordId, blob, 'remote-sync', {
+                skipPersist: true,
+                skipDedup: true,
+              })
+            }
+            const seq = Number(row.doc_seq)
+            if (Number.isFinite(seq) && seq > room.headSeq) {
+              room.headSeq = seq
+            }
+          }
+          room.headSeq = Math.max(room.headSeq, watermarks.headSeq)
+          room.compactedSeq = Math.max(room.compactedSeq, watermarks.compactedSeq)
+          room.projectedSeq = Math.max(room.projectedSeq, watermarks.projectedSeq)
+        }
+      }
+
+      encoded = roomManager.getEncodedState(sqliteDb, collection, recordId)
+      if (stateVector.byteLength > 0) {
+        try {
+          diffUpdate = roomManager.encodeDiff(sqliteDb, collection, recordId, stateVector)
+        } catch {
+          diffUpdate = encoded.state
+        }
+      } else {
+        diffUpdate = encoded.state
+      }
+      unsubscribeRoom = roomManager.subscribe(sqliteDb, collection, recordId, listener)
+    }
+
+    const channel = getOrCreateDocChannel(client.workspaceId, docPath, collection, recordId, {
+      sqlDriver: wsDriver,
+      sqliteDb,
+    })
     channel.clients.add(client)
 
     const sub: DocSubscription = {
@@ -666,6 +867,7 @@ export function createYjsWsGateway(
       collection,
       recordId,
       workspaceId: client.workspaceId,
+      sqlDriver: wsDriver,
       sqliteDb,
       writable,
       unsubscribeRoom,
@@ -705,11 +907,11 @@ export function createYjsWsGateway(
     }
   }
 
-  const handleSyncUpdate = (client: ClientSession, rawDocPath: string, update: Uint8Array) => {
+  const handleSyncUpdate = async (client: ClientSession, rawDocPath: string, update: Uint8Array) => {
     const docPath = normalizeDocPath(rawDocPath)
     const sub = client.subs.get(docPath)
 
-    // Invariant I9: strict write-permission boundary — drop immediately without touching Room or SQLite.
+    // Invariant I9: strict write-permission boundary — drop immediately without touching Room or DB.
     if (!sub || sub.writable !== true) {
       sendPermissionError(
         client.socket,
@@ -722,13 +924,24 @@ export function createYjsWsGateway(
 
     let res: ReturnType<YjsRoomManager['applyUpdate']>
     try {
-      activeSenderClient = client
-      res = roomManager.applyUpdate(sub.sqliteDb, sub.collection, sub.recordId, update, 'ws')
+      if (sub.sqlDriver) {
+        const driver = sub.sqlDriver
+        res = await enqueueChannelWrite(sub.channelKey, () =>
+          activeSenderStorage.run(client, () =>
+            roomManager.applyUpdateAsync(driver, sub.collection, sub.recordId, update, 'ws'),
+          ),
+        )
+      } else if (sub.sqliteDb) {
+        const sqliteDb = sub.sqliteDb
+        res = activeSenderStorage.run(client, () =>
+          roomManager.applyUpdate(sqliteDb, sub.collection, sub.recordId, update, 'ws'),
+        )
+      } else {
+        return
+      }
     } catch (err) {
       ctx.logger?.('database')?.warn(`yjs applyUpdate failed (${docPath}): ${String(err)}`)
       return
-    } finally {
-      activeSenderClient = null
     }
 
     sendFrame(client.socket, {
@@ -823,7 +1036,7 @@ export function createYjsWsGateway(
         removeSubscription(client, normalizeDocPath(frame.docPath))
         break
       case YJS_WIRE_MSG.SYNC_UPDATE:
-        handleSyncUpdate(client, frame.docPath, frame.update)
+        await handleSyncUpdate(client, frame.docPath, frame.update)
         break
       case YJS_WIRE_MSG.AWARENESS:
         handleAwareness(client, frame.docPath, frame.payload)
@@ -898,17 +1111,34 @@ export function createYjsWsGateway(
   const flushPendingProjections = () => {
     for (const [key, pending] of [...pendingProjections.entries()]) {
       clearTimeout(pending.timer)
-      runProjectionNow(key, pending)
+      void runProjectionNow(key, pending)
     }
+  }
+
+  const flushPendingProjectionsAsync = async () => {
+    const triggered: Array<Promise<void>> = []
+    for (const [key, pending] of [...pendingProjections.entries()]) {
+      clearTimeout(pending.timer)
+      const res = runProjectionNow(key, pending)
+      if (res) triggered.push(res)
+    }
+    const all = [...new Set([...triggered, ...inflightProjections])]
+    if (all.length > 0) await Promise.allSettled(all)
   }
 
   const idleEvictTimer =
     !process.env.VITEST && ownsRoomManager
       ? setInterval(() => {
-          try {
-            roomManager.evictIdle()
-          } catch {
-            /* ignore */
+          if (registeredDrivers.size > 0) {
+            void roomManager.evictIdleAsync().catch(() => {
+              /* ignore */
+            })
+          } else {
+            try {
+              roomManager.evictIdle()
+            } catch {
+              /* ignore */
+            }
           }
         }, DEFAULT_IDLE_EVICT_INTERVAL_MS)
       : null
@@ -1083,11 +1313,27 @@ export function createYjsWsGateway(
     }
     registeredDbs.clear()
 
-    if (ownsRoomManager) {
+    const hadDrivers = registeredDrivers.size > 0
+    for (const driver of registeredDrivers) {
       try {
-        roomManager.dispose()
+        registerYjsRoomManagerForDriver(driver, null)
       } catch {
         /* ignore */
+      }
+    }
+    registeredDrivers.clear()
+
+    if (ownsRoomManager) {
+      if (hadDrivers) {
+        void roomManager.disposeAsync().catch(() => {
+          /* ignore */
+        })
+      } else {
+        try {
+          roomManager.dispose()
+        } catch {
+          /* ignore */
+        }
       }
     }
   }
@@ -1098,6 +1344,7 @@ export function createYjsWsGateway(
     attachSocket,
     revokeDocAccess: revokeLocal,
     flushPendingProjections,
+    flushPendingProjectionsAsync,
     dispose,
   }
 

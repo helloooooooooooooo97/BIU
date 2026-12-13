@@ -246,10 +246,10 @@ export function channelsCollection(service: ChannelService): CollectionSpec {
         content: { type: 'string', label: '近期聊天记录' },
       },
     },
-    list: async () => service.listChannels().map((ch) => summaryToRecord(ch)),
+    list: async () => (await service.listChannelsAsync()).map((ch) => summaryToRecord(ch)),
     get: async (id) => {
       try {
-        const detail = service.getChannelDetail(id, 40)
+        const detail = await service.getChannelDetailAsync(id, 40)
         return summaryToRecord(detail.channel, formatChannelContent(detail))
       } catch {
         return null
@@ -293,7 +293,7 @@ export function channelsCollection(service: ChannelService): CollectionSpec {
           const postTags = normalizeForumTags(args?.postTags)
           const mentions = normalizeMentionsArg(args?.mentions)
           const viaAgentId = resolveCurrentAgentId()
-          const res = service.sendMessage(id, {
+          const res = await service.sendMessageAsync(id, {
             text,
             ...(replyToId ? { replyToId } : {}),
             ...(threadRootId ? { threadRootId } : {}),
@@ -332,7 +332,7 @@ export function channelsCollection(service: ChannelService): CollectionSpec {
         run: async (id, _record, args) => {
           const limit = Math.min(100, Math.max(1, Number(args?.limit) || 30))
           const beforeSeq = args?.beforeSeq != null && Number.isFinite(Number(args.beforeSeq)) ? Number(args.beforeSeq) : undefined
-          const page = service.listMessagesPage(id, undefined, limit, beforeSeq)
+          const page = await service.listMessagesPageAsync(id, undefined, limit, beforeSeq)
           return {
             ok: true,
             channelId: id,
@@ -428,7 +428,7 @@ export function channelsCollection(service: ChannelService): CollectionSpec {
           const q = String(args?.q ?? '').trim()
           if (!q) throw new Error('搜索关键词不能为空')
           const limit = Math.min(50, Math.max(1, Number(args?.limit) || 20))
-          const hits = service.searchMessages({ channelId: id, q, limit })
+          const hits = await service.searchMessagesAsync({ channelId: id, q, limit })
           return {
             ok: true,
             channelId: id,
@@ -451,9 +451,9 @@ export function channelsCollection(service: ChannelService): CollectionSpec {
         requiredAction: 'resource:update',
         description: '将该频道的最新消息标记为已读。',
         run: async (id) => {
-          const detail = service.getChannelDetail(id, 1)
+          const detail = await service.getChannelDetailAsync(id, 1)
           const latestSeq = detail.messages.at(-1)?.seq ?? 0
-          return service.markRead(id, latestSeq)
+          return service.markReadAsync(id, latestSeq)
         },
       },
     ],

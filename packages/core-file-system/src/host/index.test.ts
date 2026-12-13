@@ -3710,7 +3710,7 @@ test('collection list preloads authorization scans and releases them', () => {
   assert.match(host, /notifyTagCatalog\(\)/)
   assert.match(host, /notifyViewCatalog\(/)
   assert.match(host, /notifyContent\(`\$\{spec\.path\}\/\$\{record\.id\}`\)/)
-  assert.match(host, /writeRecordBanner\(spec\.path, record\.id, bannerPatch\.value\)\s*\n\s*this\.notifyContent\(`\$\{spec\.path\}\/\$\{record\.id\}`\)/)
+  assert.match(host, /writeRecordBanner(?:Async)?\(spec\.path, record\.id, bannerPatch\.value\)\s*\n\s*(?:if \(this\.host\.notifyContentAsync\) await this\.host\.notifyContentAsync|this\.notifyContent)\(`\$\{spec\.path\}\/\$\{record\.id\}`\)/)
   assert.match(host, /databaseChannelPayload\('tags'\)/)
   assert.match(host, /databaseChannelPayload\('views'/)
   assert.match(host, /databaseChannelPayload\('content'/)
@@ -3725,7 +3725,7 @@ test('collection list preloads authorization scans and releases them', () => {
   assert.match(host, /visibleCache\.clear\(\)/)
   assert.match(host, /specListQuery\(query\)/)
   assert.match(host, /listDecorateNeed/)
-  assert.match(host, /decorateSlice\(spec, sorted.slice\(offset, offset \+ limit\), columnKeys\)/)
+  assert.match(host, /decorateSlice(?:Async)?\(spec, sorted.slice\(offset, offset \+ limit\), columnKeys\)/)
   assert.match(
     host,
     /try \{\s*const overlay = listNeedsMatchOverlay\(liveFilter, q, sortField, page\?\.sorts\)[\s\S]*?\} finally \{\s*if \(auth && actor\) \{[\s\S]*?releaseCollection\(actor\.workspaceId, spec\.path, actor\.accountId\)/,

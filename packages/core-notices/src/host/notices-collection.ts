@@ -2,8 +2,8 @@ import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { noticeToRecord, type NoticesStore } from './notices-store.ts'
 
 export function noticesCollection(store: NoticesStore): CollectionSpec {
-  const asRecord = (id: string): DbRecord | null => {
-    const row = store.get(id)
+  const asRecordAsync = async (id: string): Promise<DbRecord | null> => {
+    const row = await store.getAsync(id)
     return row ? noticeToRecord(row) : null
   }
   return {
@@ -32,17 +32,17 @@ export function noticesCollection(store: NoticesStore): CollectionSpec {
         sourceKey: { type: 'string', label: '来源' },
       },
     },
-    list: async () => store.list().map((row) => noticeToRecord(row)),
-    listPage: async (query) => store.listPage(query),
-    get: async (id) => asRecord(id),
+    list: async () => (await store.listAsync()).map((row) => noticeToRecord(row)),
+    listPage: async (query) => store.listPageAsync(query),
+    get: async (id) => asRecordAsync(id),
     update: async (id, patch) => {
       const read =
         patch.read === undefined ? undefined : patch.read === true || patch.read === 'true' || patch.read === 1
-      return noticeToRecord(store.update(id, read === undefined ? {} : { read }))
+      return noticeToRecord(await store.updateAsync(id, read === undefined ? {} : { read }))
     },
     remove: async (query) => {
       const ids = query.ids ?? []
-      for (const id of ids) store.remove(id)
+      for (const id of ids) await store.removeAsync(id)
       return ids
     },
   }

@@ -47,24 +47,36 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
       if (singlePath) {
         const normalized = normalizeCollectionPath(singlePath)
         await requireSavedViewsPath(normalized)
-        ensureSeedsForPath(normalized)
-        route.send(200, { views: savedViews.clientViewsFor(normalized, accountId) })
+        const views = await savedViews.runWithWarmedPolicyAsync(accountId, async () => {
+          ensureSeedsForPath(normalized)
+          await savedViews.flushAsync()
+          return savedViews.clientViewsFor(normalized, accountId)
+        })
+        route.send(200, { views })
         return
       }
       const rawPaths = String(route.query.get('paths') ?? '').trim()
       const requestedPaths = rawPaths
         ? rawPaths.split(',').map((p) => normalizeCollectionPath(p)).filter((p) => p && p !== '/' && p !== VIEWS_COLLECTION_PATH)
         : db.collectionsList().map((spec) => normalizeCollectionPath(spec.path)).filter((p) => p && p !== '/' && p !== VIEWS_COLLECTION_PATH)
-      const viewsByPath: Record<string, StoredView[]> = {}
+      const allowedPaths: string[] = []
       for (const path of new Set(requestedPaths)) {
         try {
           await requireSavedViewsPath(path)
+          allowedPaths.push(path)
         } catch {
           continue
         }
-        ensureSeedsForPath(path)
-        viewsByPath[path] = savedViews.clientViewsFor(path, accountId)
       }
+      const viewsByPath = await savedViews.runWithWarmedPolicyAsync(accountId, async () => {
+        const out: Record<string, StoredView[]> = {}
+        for (const path of allowedPaths) {
+          ensureSeedsForPath(path)
+          out[path] = savedViews.clientViewsFor(path, accountId)
+        }
+        await savedViews.flushAsync()
+        return out
+      })
       route.send(200, { viewsByPath })
     } catch (error) {
       const failure = databaseHttpFailure(error)
@@ -89,17 +101,21 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         const path = normalizeCollectionPath(String(body?.path ?? ''))
         const accountId = currentAccountId()
         await requireSavedViewsPath(path)
-        ensureSeedsForPath(path)
         const removals = (body.remove ?? []).map(String).filter(Boolean)
-        let views: StoredView[] = []
-        if (body.replace === true || (body.upsert === undefined && body.remove === undefined)) {
-          const next = Array.isArray(body.views) ? body.views : []
-          savedViews.replace(path, next, accountId)
-          views = savedViews.clientViewsFor(path, accountId)
-        } else {
-          const result = savedViews.applyPatch(path, { upsert: body.upsert ?? [], remove: removals }, accountId)
-          views = result.views
-        }
+        const views = await savedViews.runWithWarmedPolicyAsync(accountId, async () => {
+          ensureSeedsForPath(path)
+          let out: StoredView[] = []
+          if (body.replace === true || (body.upsert === undefined && body.remove === undefined)) {
+            const next = Array.isArray(body.views) ? body.views : []
+            savedViews.replace(path, next, accountId)
+            out = savedViews.clientViewsFor(path, accountId)
+          } else {
+            const result = savedViews.applyPatch(path, { upsert: body.upsert ?? [], remove: removals }, accountId)
+            out = result.views
+          }
+          await savedViews.flushAsync()
+          return out
+        })
         db.notifyViewCatalog(path)
         route.send(200, { ok: true, views })
       } catch (error) {
@@ -138,13 +154,13 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
       const record = rawRecord.value ? { id: recordId, ...rawRecord.value } : { id: recordId }
       const target = resolveScopeTarget(collection, recordId, record)
       const recordTitle = String(record.title ?? record.name ?? '').trim() || target.id
-      const publicShares: NonNullable<BuildAccessExplanationInput['publicShares']> = shares
-        .listRecords(target.collection)
-        .map((share) => ({
-          kind: 'record' as const,
-          collection: share.collection,
-          recordId: share.recordId,
-        }))
+      const publicShares: NonNullable<BuildAccessExplanationInput['publicShares']> = (
+        await shares.listRecordsAsync(target.collection)
+      ).map((share) => ({
+        kind: 'record' as const,
+        collection: share.collection,
+        recordId: share.recordId,
+      }))
       let access: BuildAccessExplanationInput['access']
       const recordTitles: Record<string, string> = {
         [`${target.collection}\t${target.id}`]: recordTitle,
@@ -152,8 +168,12 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
       if (!localOnly) {
         const account = getAccountService(ctx)
         const actorId = currentAccountId()
-        if (actorId && account?.store?.recordAccess) {
-          access = account.store.recordAccess(actorId, target.collection, target.id, record) as NonNullable<BuildAccessExplanationInput['access']>
+        if (actorId && (account?.store?.recordAccessAsync || account?.store?.recordAccess)) {
+          access = (
+            account.store.recordAccessAsync
+              ? await account.store.recordAccessAsync(actorId, target.collection, target.id, record)
+              : account.store.recordAccess(actorId, target.collection, target.id, record)
+          ) as NonNullable<BuildAccessExplanationInput['access']>
           const refs = new Map<string, { collection: string; recordId: string }>()
           for (const anc of access.inheritance?.ancestors ?? []) {
             refs.set(`${anc.collection}\t${anc.recordId}`, { collection: anc.collection, recordId: anc.recordId })
@@ -162,7 +182,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
           for (const anc of access.inheritance?.ancestors ?? []) {
             if (!anc.collection || seenShareCollections.has(anc.collection)) continue
             seenShareCollections.add(anc.collection)
-            for (const share of shares.listRecords(anc.collection)) {
+            for (const share of await shares.listRecordsAsync(anc.collection)) {
               publicShares.push({
                 kind: 'record',
                 collection: share.collection,
@@ -218,8 +238,11 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         return
       }
       const q = route.query.get('q') || ''
-      const allTags = tags.list(q)
-      const allowedIds = db.visibleTagIds(
+      const allTags = await tags.listAsync(q)
+      if (tags.hasSqlDriver()) {
+        await tags.deletedIdsAsync(TAGS_COLLECTION_PATH)
+      }
+      const allowedIds = await db.visibleTagIdsAsync(
         allTags.map((item) => item.id),
         'resource:read',
       )
@@ -228,7 +251,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         tags: visibleTags,
       }
       if (route.query.get('filled')) {
-        const allFilled = tags.filledFieldCounts()
+        const allFilled = await tags.filledFieldCountsAsync()
         const filteredFilled: Record<string, Record<string, number>> = {}
         for (const [tagId, counts] of Object.entries(allFilled)) {
           if (allowedIds.has(tagId)) filteredFilled[tagId] = counts
@@ -248,19 +271,26 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         await db.requirePath(TAGS_COLLECTION_PATH, 'resource:update')
         const listed = Array.isArray(body.tags) ? body.tags : []
         const rbac = getRuntimePolicy().authzMode === 'rbac'
+        if (tags.hasSqlDriver()) {
+          await tags.deletedIdsAsync(TAGS_COLLECTION_PATH)
+        }
         for (const item of listed) {
           const pack = normalizeSchemaPack(item)
           if (!pack) continue
-          if (rbac && tags.get(pack.id) && !db.visibleTagIds([pack.id], 'resource:update').has(pack.id)) {
+          if (
+            rbac &&
+            (await tags.getAsync(pack.id)) &&
+            !(await db.visibleTagIdsAsync([pack.id], 'resource:update')).has(pack.id)
+          ) {
             route.send(403, { error: `无权修改标签定义: ${pack.id}` })
             return
           }
-          tags.upsert(pack)
-          db.recordTagOwnership(pack.id)
+          await tags.upsertAsync(pack)
+          await db.recordTagOwnershipAsync(pack.id)
         }
         db.notifyTagCatalog()
-        const allTags = tags.list()
-        const allowedIds = db.visibleTagIds(
+        const allTags = await tags.listAsync()
+        const allowedIds = await db.visibleTagIdsAsync(
           allTags.map((item) => item.id),
           'resource:read',
         )
@@ -331,7 +361,10 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         route.send(200, { views: [], channels: [] })
         return
       }
+      await savedViews.ensureWorkspaceHydratedAsync(workspaceId)
+      if (db.tags.hasSqlDriver()) await db.tags.ensureListCachedAsync()
       const visibleViews = savedViews.listMemberViews(workspaceId, actorId)
+      await savedViews.flushAsync()
       const items = visibleViews.map((view) => {
         const isLocked = Boolean(view.locked)
         const matched = resolveMemberViewMatches(account, actorId, workspaceId, view)
@@ -363,7 +396,10 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
       }
       const account = getAccountService(ctx)
       const { actorId, workspaceId } = resolveWorkspaceContext(account)
+      await savedViews.ensureWorkspaceHydratedAsync(workspaceId)
+      if (db.tags.hasSqlDriver()) await db.tags.ensureListCachedAsync()
       const visible = savedViews.listMemberViews(workspaceId, actorId)
+      await savedViews.flushAsync()
       const view = visible.find((item) => String(item.id) === viewId)
       if (!view) {
         route.send(404, { error: 'member view not found' })
@@ -408,11 +444,15 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
           route.send(403, { error: 'permission denied' })
           return
         }
-        const role = account.store.memberRole?.(actorId, workspaceId)
+        const role = account.store.memberRoleAsync
+          ? await account.store.memberRoleAsync(actorId, workspaceId)
+          : account.store.memberRole?.(actorId, workspaceId)
         if (role !== 'owner' && role !== 'admin') {
           route.send(403, { error: 'permission denied: MEMBER_LOCKED_VIEW_ADMIN_ONLY' })
           return
         }
+        await savedViews.ensureWorkspaceHydratedAsync(workspaceId)
+        if (db.tags.hasSqlDriver()) await db.tags.ensureListCachedAsync()
         const view = savedViews.getMemberView(workspaceId, viewId)
         if (!view) {
           route.send(404, { error: 'member view not found' })
@@ -442,6 +482,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         if (action === 'delete') {
           savedViews.remove(`${WORKSPACE_MEMBERS_COLLECTION_PATH}::${viewId}`, actorId, [], workspaceId)
         }
+        await savedViews.flushAsync()
         db.notifyViewCatalog(WORKSPACE_MEMBERS_COLLECTION_PATH)
         db.notifyShareChange()
         route.send(200, { ok: true, action, mode, ...transition })
@@ -471,6 +512,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
       body?.filter && typeof body.filter === 'object' && !Array.isArray(body.filter) ? { ...body.filter } : undefined
     let q = typeof body?.q === 'string' ? body.q : ''
     if (body?.viewId) {
+      await savedViews.ensureWorkspaceHydratedAsync()
       const actorId = currentAccountId()
       const view = savedViews.viewsFor(collection, actorId).find((item) => String(item.id) === String(body.viewId))
       if (view) {

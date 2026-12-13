@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import type { ResourceActivationStore } from '@biu/host-storage/activation'
 import type { AuthorizationService, ResourcePolicyInput, ResourceRole, WorkspaceRole } from './authorization.ts'
 import {
@@ -73,6 +74,7 @@ export {
 export class CollabStore {
   readonly authorization: AuthorizationService
   readonly activations: ResourceActivationStore
+  readonly sql: SqlDriverPort
 
   private readonly db: DatabaseSync
   private readonly core: StoreCore
@@ -83,22 +85,32 @@ export class CollabStore {
   private readonly policyGraph: RecordPolicyGraphStore
   private readonly accessRequests: AccessRequestStore
 
-  constructor(rawDb: DatabaseSync) {
-    this.core = new StoreCore(rawDb)
+  constructor(rawDb: DatabaseSync, sqlDriver?: SqlDriverPort) {
+    this.core = new StoreCore(rawDb, sqlDriver)
     this.db = this.core.db
+    this.sql = this.core.sql
     this.authorization = this.core.authorization
     this.activations = this.core.activations
     this.workspaces = new WorkspaceMemberStore(this.core, {
       revokeMcpForMember: (accountId, workspaceId, now) => this.auth.revokeMcpForMember(accountId, workspaceId, now),
+      revokeMcpForMemberAsync: (accountId, workspaceId, now, tx) =>
+        this.auth.revokeMcpForMemberAsync(accountId, workspaceId, now, tx),
       flushLastSeenUpdates: () => this.auth.flushLastSeenUpdates(),
+      flushLastSeenUpdatesAsync: () => this.auth.flushLastSeenUpdatesAsync(),
     })
     this.auth = new AuthSessionStore(this.core, {
       listWorkspaces: (accountId) => this.workspaces.listWorkspaces(accountId),
+      listWorkspacesAsync: (accountId) => this.workspaces.listWorkspacesAsync(accountId),
       createWorkspace: (ownerId, name, now, ownTransaction) =>
         this.workspaces.createWorkspace(ownerId, name, now, ownTransaction),
+      createWorkspaceAsync: (ownerId, name, now, tx) =>
+        this.workspaces.createWorkspaceAsync(ownerId, name, now, tx),
       listMembers: (actorId, workspaceId, now) => this.workspaces.members(actorId, workspaceId, now),
+      listMembersAsync: (actorId, workspaceId, now) => this.workspaces.membersAsync(actorId, workspaceId, now),
       findMember: (actorId, workspaceId, memberId, now) =>
         this.workspaces.memberProfile(actorId, workspaceId, memberId, now),
+      findMemberAsync: (actorId, workspaceId, memberId, now) =>
+        this.workspaces.memberProfileAsync(actorId, workspaceId, memberId, now),
     })
     this.plugins = new PluginStore(this.core)
     this.authorization.onInvalidate((scope) => {
@@ -115,6 +127,8 @@ export class CollabStore {
     this.recordAccessStore = new RecordAccessStore(this.core, {
       cleanupExternalMembership: (workspaceId, accountId) =>
         this.workspaces.cleanupExternalMembership(workspaceId, accountId),
+      cleanupExternalMembershipAsync: (workspaceId, accountId, tx) =>
+        this.workspaces.cleanupExternalMembershipAsync(workspaceId, accountId, tx),
     })
     this.policyGraph = new RecordPolicyGraphStore(this.core)
     this.accessRequests = new AccessRequestStore(this.core)
@@ -975,5 +989,479 @@ export class CollabStore {
 
   closeWorkspaceShards(): void {
     this.core.closeWorkspaceShards()
+  }
+
+  // ---------------------------------------------------------------------------
+  // Native Async SqlDriverPort Facade Methods (ZERO Atomics.wait)
+  // ---------------------------------------------------------------------------
+
+  ensureReadyAsync(): Promise<void> {
+    return this.core.ensureReadyAsync()
+  }
+
+  workspacePermissionPolicyAsync(workspaceId: string): Promise<WorkspacePermissionPolicy> {
+    return this.core.workspacePermissionPolicyAsync(workspaceId)
+  }
+
+  isExternalShareAllowedAsync(workspaceId: string, collection: string): Promise<boolean> {
+    return this.core.isExternalShareAllowedAsync(workspaceId, collection)
+  }
+
+  getWorkspacePermissionsAsync(actorId: string, workspaceId: string) {
+    return this.core.getWorkspacePermissionsAsync(actorId, workspaceId)
+  }
+
+  updateWorkspacePermissionsAsync(actorId: string, workspaceId: string, patch: unknown, now = Date.now()) {
+    return this.core.updateWorkspacePermissionsAsync(actorId, workspaceId, patch, now)
+  }
+
+  isSuperAdminAsync(accountId?: string | null): Promise<boolean> {
+    return this.core.isSuperAdminAsync(accountId)
+  }
+
+  activeWorkspaceIdAsync(): Promise<string | null> {
+    return this.core.activeWorkspaceIdAsync()
+  }
+
+  isMemberAsync(accountId: string, workspaceId: string): Promise<boolean> {
+    return this.core.isMemberAsync(accountId, workspaceId)
+  }
+
+  memberRoleAsync(accountId: string, workspaceId: string): Promise<WorkspaceRole | null> {
+    return this.core.memberRoleAsync(accountId, workspaceId)
+  }
+
+  memberByIdAsync(workspaceId: string, accountId: string) {
+    return this.core.memberByIdAsync(workspaceId, accountId)
+  }
+
+  pulseAsync(actorId: string, workspaceId: string, collection = '', recordId = '', now = Date.now()): Promise<PresenceRow> {
+    return this.core.pulseAsync(actorId, workspaceId, collection, recordId, now)
+  }
+
+  presenceAsync(
+    actorId: string,
+    workspaceId: string,
+    now = Date.now(),
+    filter?: { collection?: string; recordId?: string },
+  ): Promise<PresenceRow[]> {
+    return this.core.presenceAsync(actorId, workspaceId, now, filter)
+  }
+
+  homeWorkspaceIdAsync(): Promise<string | null> {
+    return this.core.homeWorkspaceIdAsync()
+  }
+
+  flushLastSeenUpdatesAsync(): Promise<number> {
+    return this.auth.flushLastSeenUpdatesAsync()
+  }
+
+  flushActivityLogAsync(): Promise<number> {
+    return this.core.flushActivityLogAsync()
+  }
+
+  setActiveAsync(actorId: string, workspaceId: string): Promise<string> {
+    return this.core.setActiveAsync(actorId, workspaceId)
+  }
+
+  accountActiveWorkspaceAsync(accountId: string): Promise<string | null> {
+    return this.core.accountActiveWorkspaceAsync(accountId)
+  }
+
+  saveAccountProfileAsync(accountId: string, patch: { name?: string; avatar?: string }): Promise<Account> {
+    return this.auth.saveAccountProfileAsync(accountId, patch)
+  }
+
+  enterAsync(accountId: string): Promise<string> {
+    return this.auth.enterAsync(accountId)
+  }
+
+  openSessionAsync(accountId: string, deviceName = '', expiresAt: number | null = null, now = Date.now()) {
+    return this.auth.openSessionAsync(accountId, deviceName, expiresAt, now)
+  }
+
+  bindKnownSessionAsync(accountId: string, token: string, deviceName = '本机', now = Date.now()): Promise<void> {
+    return this.auth.bindKnownSessionAsync(accountId, token, deviceName, now)
+  }
+
+  revokeSessionAsync(token: string, now = Date.now()): Promise<void> {
+    return this.auth.revokeSessionAsync(token, now)
+  }
+
+  listSessionsAsync(accountId: string) {
+    return this.auth.listSessionsAsync(accountId)
+  }
+
+  revokeSessionByIdAsync(actorId: string, sessionId: string, now = Date.now()) {
+    return this.auth.revokeSessionByIdAsync(actorId, sessionId, now)
+  }
+
+  issueMcpCredentialAsync(
+    accountId: string,
+    workspaceId: string,
+    options: { allowedTools?: string[]; expiresAt?: number } = {},
+    now = Date.now(),
+  ) {
+    return this.auth.issueMcpCredentialAsync(accountId, workspaceId, options, now)
+  }
+
+  listMcpCredentialsAsync(accountId: string, workspaceId: string) {
+    return this.auth.listMcpCredentialsAsync(accountId, workspaceId)
+  }
+
+  revokeMcpCredentialAsync(accountId: string, credentialId: string, now = Date.now()) {
+    return this.auth.revokeMcpCredentialAsync(accountId, credentialId, now)
+  }
+
+  resolveMcpCredentialAsync(token: string, now = Date.now()) {
+    return this.auth.resolveMcpCredentialAsync(token, now)
+  }
+
+  auditMcpAsync(
+    tenant: { credentialId: string; accountId: string; workspaceId: string },
+    toolName: string,
+    success: boolean,
+    now = Date.now(),
+  ) {
+    return this.auth.auditMcpAsync(tenant, toolName, success, now)
+  }
+
+  memberActivityAsync(actorId: string, memberId: string, options: { days?: number; limit?: number; now?: number } = {}) {
+    return this.auth.memberActivityAsync(actorId, memberId, options)
+  }
+
+  listMcpAuditAsync(accountId: string, workspaceId: string, limit = 100) {
+    return this.auth.listMcpAuditAsync(accountId, workspaceId, limit)
+  }
+
+  tenantForRecordAsync(collection: string, recordId: string) {
+    return this.auth.tenantForRecordAsync(collection, recordId)
+  }
+
+  accountByTokenAsync(token: string, now = Date.now()): Promise<Account | null> {
+    return this.auth.accountByTokenAsync(token, now)
+  }
+
+  sessionIdByTokenAsync(token: string, now = Date.now()): Promise<string | null> {
+    return this.auth.sessionIdByTokenAsync(token, now)
+  }
+
+  isSessionActiveAsync(accountId: string, sessionId: string, now = Date.now()): Promise<boolean> {
+    return this.auth.isSessionActiveAsync(accountId, sessionId, now)
+  }
+
+  activeLocalActorAsync(requestedWorkspaceId = '', now = Date.now()) {
+    return this.auth.activeLocalActorAsync(requestedWorkspaceId, now)
+  }
+
+  createWorkspaceAsync(ownerId: string, name: string, now = Date.now()): Promise<Workspace> {
+    return this.workspaces.createWorkspaceAsync(ownerId, name, now)
+  }
+
+  updateWorkspaceAsync(actorId: string, workspaceId: string, patch: { name?: string; avatar?: string }): Promise<Workspace> {
+    return this.workspaces.updateWorkspaceAsync(actorId, workspaceId, patch)
+  }
+
+  deleteWorkspaceAsync(actorId: string, workspaceId: string, confirmName: string) {
+    return this.workspaces.deleteWorkspaceAsync(actorId, workspaceId, confirmName)
+  }
+
+  addMemberAsync(actorId: string, workspaceId: string, accountId: string, now = Date.now()) {
+    return this.workspaces.addMemberAsync(actorId, workspaceId, accountId, now)
+  }
+
+  addMemberByEmailAsync(actorId: string, workspaceId: string, email: string, now = Date.now()) {
+    return this.workspaces.addMemberByEmailAsync(actorId, workspaceId, email, now)
+  }
+
+  createWorkspaceInviteAsync(
+    actorId: string,
+    workspaceId: string,
+    role: 'member' | 'viewer' = 'viewer',
+    expiresInHours = 168,
+    now = Date.now(),
+  ) {
+    return this.workspaces.createWorkspaceInviteAsync(actorId, workspaceId, role, expiresInHours, now)
+  }
+
+  acceptWorkspaceInviteAsync(actorId: string, token: string, now = Date.now()) {
+    return this.workspaces.acceptWorkspaceInviteAsync(actorId, token, now)
+  }
+
+  createGuestInviteAsync(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    resourceRole: 'viewer' | 'editor' = 'viewer',
+    expiresInHours = 24,
+    now = Date.now(),
+    viewId = '',
+  ) {
+    return this.workspaces.createGuestInviteAsync(actorId, collection, recordId, resourceRole, expiresInHours, now, viewId)
+  }
+
+  acceptGuestInviteAsync(token: string, displayName = '', now = Date.now()) {
+    return this.workspaces.acceptGuestInviteAsync(token, displayName, now)
+  }
+
+  membersAsync(actorId: string, workspaceId: string, now = Date.now()) {
+    return this.workspaces.membersAsync(actorId, workspaceId, now)
+  }
+
+  currentMembersAsync() {
+    return this.workspaces.currentMembersAsync()
+  }
+
+  removeMemberAsync(
+    actorId: string,
+    workspaceId: string,
+    accountId: string,
+    options: { transferToAccountId?: string; transferAccessRules?: boolean } = {},
+  ) {
+    return this.workspaces.removeMemberAsync(actorId, workspaceId, accountId, options)
+  }
+
+  updateMemberRoleAsync(actorId: string, workspaceId: string, accountId: string, role: WorkspaceRole) {
+    return this.workspaces.updateMemberRoleAsync(actorId, workspaceId, accountId, role)
+  }
+
+  workspaceOwnerIdAsync(workspaceId: string): Promise<string | null> {
+    return this.workspaces.workspaceOwnerIdAsync(workspaceId)
+  }
+
+  workspaceProfileAsync(actorId: string) {
+    return this.workspaces.workspaceProfileAsync(actorId)
+  }
+
+  workspacePersonAsync(actorId: string) {
+    return this.workspaces.workspacePersonAsync(actorId)
+  }
+
+  publicMemberProfileAsync(workspaceId: string, accountId: string) {
+    return this.workspaces.publicMemberProfileAsync(workspaceId, accountId)
+  }
+
+  saveWorkspaceProfileAsync(actorId: string, patch: { name?: string; avatar?: string }) {
+    return this.workspaces.saveWorkspaceProfileAsync(actorId, patch)
+  }
+
+  workspacePrefsAsync(actorId: string, requestedWorkspaceId = '') {
+    return this.workspaces.workspacePrefsAsync(actorId, requestedWorkspaceId)
+  }
+
+  saveWorkspacePrefsAsync(
+    actorId: string,
+    patch: Parameters<WorkspaceMemberStore['saveWorkspacePrefsAsync']>[1],
+    requestedWorkspaceId = '',
+  ) {
+    return this.workspaces.saveWorkspacePrefsAsync(actorId, patch, requestedWorkspaceId)
+  }
+
+  setAgentPinnedAsync(actorId: string, agentId: string, pinned: boolean, requestedWorkspaceId = '') {
+    return this.workspaces.setAgentPinnedAsync(actorId, agentId, pinned, requestedWorkspaceId)
+  }
+
+  listWorkspacesAsync(accountId: string): Promise<Workspace[]> {
+    return this.workspaces.listWorkspacesAsync(accountId)
+  }
+
+  canManageWorkspaceActivationAsync(accountId: string, workspaceId: string): Promise<boolean> {
+    return this.workspaces.canManageWorkspaceActivationAsync(accountId, workspaceId)
+  }
+
+  canAccessPluginAsync(accountId: string, workspaceId: string, pluginId: string): Promise<boolean> {
+    return this.plugins.canAccessPluginAsync(accountId, workspaceId, pluginId)
+  }
+
+  hasPluginLoadAsync(accountId: string, workspaceId: string, pluginId: string): Promise<boolean> {
+    return this.plugins.hasPluginLoadAsync(accountId, workspaceId, pluginId)
+  }
+
+  setPluginLoadAsync(accountId: string, workspaceId: string, pluginId: string, loaded: boolean, now = Date.now()) {
+    return this.plugins.setPluginLoadAsync(accountId, workspaceId, pluginId, loaded, now)
+  }
+
+  recordIdsAsync(workspaceId: string, collection: string): Promise<Set<string>> {
+    return this.recordAccessStore.recordIdsAsync(workspaceId, collection)
+  }
+
+  isRecordTakenByOtherWorkspaceAsync(workspaceId: string, collection: string, recordId: string): Promise<boolean> {
+    return this.recordAccessStore.isRecordTakenByOtherWorkspaceAsync(workspaceId, collection, recordId)
+  }
+
+  attachAsync(
+    workspaceId: string,
+    collection: string,
+    recordId: string,
+    now = Date.now(),
+    policy: ResourcePolicyInput = {},
+  ): Promise<void> {
+    return this.recordAccessStore.attachAsync(workspaceId, collection, recordId, now, policy)
+  }
+
+  attachAsAsync(
+    workspaceId: string,
+    collection: string,
+    recordId: string,
+    ownerAccountId: string,
+    policy: ResourcePolicyInput = {},
+    now = Date.now(),
+  ): Promise<void> {
+    return this.recordAccessStore.attachAsAsync(workspaceId, collection, recordId, ownerAccountId, policy, now)
+  }
+
+  detachRecordAsync(workspaceId: string, collection: string, recordId: string): Promise<void> {
+    return this.recordAccessStore.detachRecordAsync(workspaceId, collection, recordId)
+  }
+
+  canReadRecordAsync(collection: string, recordId: string, record?: Record<string, unknown>, actorId?: string) {
+    return this.recordAccessStore.canReadRecordAsync(collection, recordId, record, actorId)
+  }
+
+  recordAccessAsync(actorId: string, collection: string, recordId: string, record?: Record<string, unknown>) {
+    return this.recordAccessStore.recordAccessAsync(actorId, collection, recordId, record)
+  }
+
+  setRecordInheritanceAsync(actorId: string, collection: string, recordId: string, mode: 'inherit' | 'custom') {
+    return this.recordAccessStore.setRecordInheritanceAsync(actorId, collection, recordId, mode)
+  }
+
+  setRecordAccessModeAsync(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    accessMode: 'private' | 'members',
+    memberDefaultRole?: 'viewer' | 'editor',
+  ) {
+    return this.recordAccessStore.setRecordAccessModeAsync(actorId, collection, recordId, accessMode, memberDefaultRole)
+  }
+
+  shareWithEmailAsync(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    email: string,
+    role: ResourceRole = 'editor',
+    collaboratorKind: 'internal' | 'external' = 'external',
+    now = Date.now(),
+  ) {
+    return this.recordAccessStore.shareWithEmailAsync(actorId, collection, recordId, email, role, collaboratorKind, now)
+  }
+
+  shareWithAccountAsync(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    targetAccountId: string,
+    role: ResourceRole = 'editor',
+    now = Date.now(),
+  ) {
+    return this.recordAccessStore.shareWithAccountAsync(actorId, collection, recordId, targetAccountId, role, now)
+  }
+
+  revokeRecordGrantAsync(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    subjectType: 'account' | 'member_view' | 'channel',
+    subjectId: string,
+  ) {
+    return this.recordAccessStore.revokeRecordGrantAsync(actorId, collection, recordId, subjectType, subjectId)
+  }
+
+  grantChannelAsync(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    channelId: string,
+    role: ResourceRole,
+    now = Date.now(),
+  ) {
+    return this.recordAccessStore.grantChannelAsync(actorId, collection, recordId, channelId, role, now)
+  }
+
+  grantMemberViewAsync(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    viewId: string,
+    role: ResourceRole,
+    now = Date.now(),
+  ) {
+    return this.recordAccessStore.grantMemberViewAsync(actorId, collection, recordId, viewId, role, now)
+  }
+
+  channelBatchParticipantsAsync(workspaceId: string, channelId: string) {
+    return this.recordAccessStore.channelBatchParticipantsAsync(workspaceId, channelId)
+  }
+
+  collectionExternalSharedIdsAsync(workspaceId: string, collection: string): Promise<Set<string>> {
+    return this.policyGraph.collectionExternalSharedIdsAsync(workspaceId, collection)
+  }
+
+  collectionOwnershipAsync(workspaceId: string, collection: string) {
+    return this.policyGraph.collectionOwnershipAsync(workspaceId, collection)
+  }
+
+  collectionExternalCollaboratorsAsync(workspaceId: string, collection: string): Promise<Set<string>> {
+    return this.policyGraph.collectionExternalCollaboratorsAsync(workspaceId, collection)
+  }
+
+  recordInheritanceAsync(workspaceId: string, collection: string, recordId: string) {
+    return this.policyGraph.recordInheritanceAsync(workspaceId, collection, recordId)
+  }
+
+  collectionInheritedSourcesAsync(workspaceId: string, collection: string, directKeys: ReadonlySet<string>) {
+    return this.policyGraph.collectionInheritedSourcesAsync(workspaceId, collection, directKeys)
+  }
+
+  collectionRecordOwnersAsync(workspaceId: string, collection: string) {
+    return this.policyGraph.collectionRecordOwnersAsync(workspaceId, collection)
+  }
+
+  externallySharedRecordsAsync(actorId: string, workspaceId: string) {
+    return this.policyGraph.externallySharedRecordsAsync(actorId, workspaceId)
+  }
+
+  recordApproverIdsAsync(workspaceId: string, collection: string, recordId: string): Promise<string[]> {
+    return this.accessRequests.recordApproverIdsAsync(workspaceId, collection, recordId)
+  }
+
+  createAccessRequestAsync(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    requestedRoleRaw: unknown = 'viewer',
+    noteRaw = '',
+    now = Date.now(),
+  ) {
+    return this.accessRequests.createAccessRequestAsync(actorId, collection, recordId, requestedRoleRaw, noteRaw, now)
+  }
+
+  listAccessRequestsAsync(
+    actorId: string,
+    opts: {
+      scope?: 'inbox' | 'mine'
+      status?: AccessRequestStatus | 'all'
+      collection?: string
+      recordId?: string
+      limit?: number
+    } = {},
+  ): Promise<AccessRequestRecord[]> {
+    return this.accessRequests.listAccessRequestsAsync(actorId, opts)
+  }
+
+  decideAccessRequestAsync(
+    actorId: string,
+    requestId: string,
+    decision: 'approve' | 'reject',
+    opts: { grantedRole?: AccessRequestRole; decisionNote?: string } = {},
+    now = Date.now(),
+  ): Promise<{ request: AccessRequestRecord; approverIds: string[] }> {
+    return this.accessRequests.decideAccessRequestAsync(actorId, requestId, decision, opts, now)
+  }
+
+  cancelAccessRequestAsync(actorId: string, requestId: string, now = Date.now()): Promise<AccessRequestRecord> {
+    return this.accessRequests.cancelAccessRequestAsync(actorId, requestId, now)
   }
 }

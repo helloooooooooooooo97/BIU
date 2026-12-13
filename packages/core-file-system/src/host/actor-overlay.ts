@@ -50,6 +50,7 @@ export type ActorOverlayHost = {
   tags: TagStore
   collection(pathOrId: string): CollectionSpec | undefined
   workspacePerson(accountId: string): { accountId: string; workspaceId: string; name: string } | null | undefined
+  workspacePersonAsync?(accountId: string): Promise<{ accountId: string; workspaceId: string; name: string } | null | undefined>
   sessionsService(): { peek?: (id: string) => unknown; get?: (id: string) => Promise<unknown> } | undefined
   accountService(): {
     markLocal?: (collection: string, id: string) => void
@@ -63,8 +64,13 @@ export type ActorOverlayHost = {
  * - 将 N×2 次 `workspacePerson(accountId)` 点查收敛为每个唯一账号 1 次；
  * - 将 N 次 `sessions.peek(sessionId)` 点查收敛为每个唯一代理 1 次。
  */
-export function createCachedActorHost(base: ActorOverlayHost): ActorOverlayHost {
-  const personCache = new Map<string, ReturnType<ActorOverlayHost['workspacePerson']>>()
+export function createCachedActorHost(
+  base: ActorOverlayHost,
+  prewarmedPeople?: Map<string, ReturnType<ActorOverlayHost['workspacePerson']>>,
+): ActorOverlayHost {
+  const personCache = prewarmedPeople
+    ? new Map(prewarmedPeople)
+    : new Map<string, ReturnType<ActorOverlayHost['workspacePerson']>>()
   const sessionPeekCache = new Map<string, unknown>()
   let agentsColLoaded = false
   let agentsColCached: CollectionSpec | undefined
@@ -120,9 +126,64 @@ export function createCachedActorHost(base: ActorOverlayHost): ActorOverlayHost 
       personCache.set(accountId, resolved)
       return resolved
     },
+    workspacePersonAsync: base.workspacePersonAsync
+      ? async (accountId) => {
+          if (personCache.has(accountId)) return personCache.get(accountId)
+          const resolved = await base.workspacePersonAsync!(accountId)
+          personCache.set(accountId, resolved)
+          return resolved
+        }
+      : undefined,
     sessionsService: wrappedSessionsSvc,
     accountService: () => base.accountService(),
   }
+}
+
+/**
+ * 异步预热切片内所有涉及的用户 accountId 的 workspacePerson 缓存，
+ * 让后续同步 `applyRecordPersonOverlay` 100% 命中内存缓存、零 `Atomics.wait`。
+ */
+export async function createWarmedActorHostAsync(
+  base: ActorOverlayHost,
+  spec: CollectionSpec,
+  rows: readonly DbRecord[],
+): Promise<ActorOverlayHost> {
+  if (!base.workspacePersonAsync || !rows.length) {
+    return createCachedActorHost(base)
+  }
+  const enabled = resolveBuiltinFieldKeys(spec.schema?.builtins, spec.schema?.fields)
+  if (!enabled.has('createdBy') && !enabled.has('updatedBy')) {
+    return createCachedActorHost(base)
+  }
+  const accountIds = new Set<string>()
+  const collectPerson = (person: PersonValue | null | undefined) => {
+    if (person?.kind === 'user' && person.accountId) accountIds.add(person.accountId)
+  }
+  const metaMap = await base.tags.recordMetasBatchAsync(
+    spec.path,
+    rows.map((r) => String(r.id ?? '')).filter(Boolean),
+  )
+  for (const row of rows) {
+    if (isBuiltinPluginRow(spec.path, row)) continue
+    const meta = metaMap.get(String(row.id ?? ''))
+    collectPerson(meta?.createdBy)
+    if (meta?.updatedBy) {
+      for (const p of asPersonList(meta.updatedBy)) collectPerson(p)
+    }
+    const rawCreatedBy = typeof row.createdBy === 'string' ? row.createdBy.trim() : ''
+    if (rawCreatedBy) accountIds.add(rawCreatedBy)
+    else collectPerson(asPerson(row.createdBy))
+    for (const p of asPersonList(row.updatedBy)) collectPerson(p)
+  }
+  const prewarmed = new Map<string, ReturnType<ActorOverlayHost['workspacePerson']>>()
+  if (accountIds.size > 0) {
+    await Promise.all(
+      [...accountIds].map(async (id) => {
+        prewarmed.set(id, await base.workspacePersonAsync!(id))
+      }),
+    )
+  }
+  return createCachedActorHost(base, prewarmed)
 }
 
 /**
@@ -177,7 +238,11 @@ export async function resolveCurrentPerson(host: ActorOverlayHost): Promise<Pers
   const sid = currentSessionId()?.trim()
   if (!sid) {
     const accountId = currentAccountId()
-    const member = accountId ? host.workspacePerson(accountId) : null
+    const member = accountId
+      ? host.workspacePersonAsync
+        ? await host.workspacePersonAsync(accountId)
+        : host.workspacePerson(accountId)
+      : null
     if (member?.name) return { kind: 'user', name: member.name, accountId }
     const name = readWorkspaceProfile().name.trim() || '用户'
     return { kind: 'user', name }
@@ -193,8 +258,8 @@ export async function resolveCurrentPerson(host: ActorOverlayHost): Promise<Pers
 
 export async function stampRecordActor(host: ActorOverlayHost, collection: string, recordId: string) {
   const actor = await resolveCurrentPerson(host)
-  const existing = host.tags.recordMeta(collection, recordId)
-  host.tags.writeRecordMeta(collection, recordId, {
+  const existing = await host.tags.recordMetaAsync(collection, recordId)
+  await host.tags.writeRecordMetaAsync(collection, recordId, {
     ...(existing?.createdBy ? {} : { createdBy: actor }),
     updatedBy: appendPerson(existing?.updatedBy, actor),
   })

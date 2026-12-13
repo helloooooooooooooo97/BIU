@@ -27,11 +27,11 @@ function audienceRecord(record: DbRecord): DbRecord {
   return { ...record, shareRole: '查看' }
 }
 
-function resolveShareOwner(
+async function resolveShareOwnerAsync(
   snap: Omit<ShareSnapshot, 'resources' | 'pluginIds' | 'sharePlugins' | 'allowCopy'>,
   share: ShareRecord,
   opts?: ShareSnapshotOpts,
-): ShareSnapshot['owner'] {
+): Promise<ShareSnapshot['owner']> {
   const wsId = share.workspaceId || opts?.workspaceId || ''
   let creatorAccountId = ''
   let creatorName = ''
@@ -54,8 +54,12 @@ function resolveShareOwner(
   if (!creatorAccountId && share.createdBy) {
     creatorAccountId = share.createdBy.trim()
   }
-  if (creatorAccountId && opts?.collabStore?.publicMemberProfile) {
-    const member = opts.collabStore.publicMemberProfile(wsId, creatorAccountId)
+  if (creatorAccountId) {
+    const member = opts?.collabStore?.publicMemberProfileAsync
+      ? await opts.collabStore.publicMemberProfileAsync(wsId, creatorAccountId)
+      : opts?.collabStore?.publicMemberProfile
+        ? opts.collabStore.publicMemberProfile(wsId, creatorAccountId)
+        : null
     if (member && (member.name || member.avatar)) {
       return {
         accountId: member.accountId,
@@ -75,11 +79,11 @@ function resolveShareOwner(
   return profile.name || profile.avatar ? { name: profile.displayName, avatar: profile.avatar } : undefined
 }
 
-function withResources(
+async function withResourcesAsync(
   snap: Omit<ShareSnapshot, 'resources' | 'pluginIds' | 'sharePlugins' | 'allowCopy'>,
   share: ShareRecord,
   opts?: ShareSnapshotOpts,
-): ShareSnapshot {
+): Promise<ShareSnapshot> {
   const resources = collectShareResources(snap.records, snap.contents, {
     skipIds: snap.records.map((row) => String(row.id)),
     includeRecords: false,
@@ -90,7 +94,7 @@ function withResources(
     pluginIds: resources.pluginIds,
     sharePlugins: share.sharePlugins,
     allowCopy: share.allowCopy,
-    owner: resolveShareOwner(snap, share, opts),
+    owner: await resolveShareOwnerAsync(snap, share, opts),
   }
 }
 
@@ -100,6 +104,11 @@ export type ShareCollabStore = {
     collection: string,
     directKeys: ReadonlySet<string>,
   ): Map<string, { collection: string; recordId: string }>
+  collectionInheritedSourcesAsync?(
+    workspaceId: string,
+    collection: string,
+    directKeys: ReadonlySet<string>,
+  ): Promise<Map<string, { collection: string; recordId: string }>>
   collectInheritingDescendants?(
     workspaceId: string,
     collection: string,
@@ -110,6 +119,10 @@ export type ShareCollabStore = {
     workspaceId: string,
     accountId: string,
   ): { accountId: string; name: string; avatar: string } | null
+  publicMemberProfileAsync?(
+    workspaceId: string,
+    accountId: string,
+  ): Promise<{ accountId: string; name: string; avatar: string } | null>
 }
 
 export type ShareSnapshotOpts = {
@@ -150,11 +163,54 @@ export function collectEffectivePublicRecordIds(
   return ids
 }
 
-function shareTagCatalog(
-  db: { tags?: { list: () => CollectionSchemaPack[] } },
+export async function collectEffectivePublicRecordIdsAsync(
+  shares:
+    | (Pick<SharesStore, 'listRecords'> &
+        Partial<Pick<SharesStore, 'list' | 'listAsync' | 'listRecordsAsync'>>)
+    | undefined,
+  targetCollection: string,
+  workspaceId: string | undefined,
+  collabStore?: ShareCollabStore,
+): Promise<Set<string>> {
+  const ids = new Set<string>()
+  if (!shares) return ids
+  const directKeys = new Set<string>()
+  const allShares =
+    typeof shares.listAsync === 'function'
+      ? (await shares.listAsync()).filter((item) => item.kind === 'record')
+      : typeof shares.listRecordsAsync === 'function'
+        ? await shares.listRecordsAsync(targetCollection)
+        : typeof shares.list === 'function'
+          ? shares.list().filter((item) => item.kind === 'record')
+          : shares.listRecords(targetCollection)
+  for (const item of allShares) {
+    if (workspaceId && item.workspaceId && item.workspaceId !== workspaceId) continue
+    const recordId = String(item.recordId ?? '').trim()
+    if (!recordId) continue
+    const shareCol = item.collection || targetCollection
+    directKeys.add(`${shareCol}\t${recordId}`)
+    if (shareCol === targetCollection) ids.add(recordId)
+  }
+  if (workspaceId && directKeys.size > 0) {
+    const inherited = collabStore?.collectionInheritedSourcesAsync
+      ? await collabStore.collectionInheritedSourcesAsync(workspaceId, targetCollection, directKeys)
+      : collabStore?.collectionInheritedSources
+        ? collabStore.collectionInheritedSources(workspaceId, targetCollection, directKeys)
+        : null
+    if (inherited) {
+      for (const recordId of inherited.keys()) {
+        ids.add(recordId)
+      }
+    }
+  }
+  return ids
+}
+
+async function shareTagCatalogAsync(
+  db: { tags?: { list: () => CollectionSchemaPack[]; listAsync?: () => Promise<CollectionSchemaPack[]> } },
   records: DbRecord[],
-): CollectionSchemaPack[] {
-  const catalog = db.tags?.list() ?? []
+): Promise<CollectionSchemaPack[]> {
+  const catalog = db.tags?.listAsync ? await db.tags.listAsync() : (db.tags?.list() ?? [])
   if (!catalog.length) return []
   const used = new Set<string>()
   for (const row of records) {
@@ -275,7 +331,7 @@ export async function computeViewPublicStats(
   if (matchedCount === 0 || normalizedTarget === DATA_COLLECTION_PATH) {
     return { matchedCount, publicCount: 0 }
   }
-  const publicIds = collectEffectivePublicRecordIds(shares, targetCollection, workspaceId, collabStore)
+  const publicIds = await collectEffectivePublicRecordIdsAsync(shares, targetCollection, workspaceId, collabStore)
   if (publicIds.size === 0) {
     return { matchedCount, publicCount: 0 }
   }
@@ -319,7 +375,9 @@ export async function computeViewPublicStats(
 }
 
 export async function buildShareSnapshot(
-  db: Pick<Database, 'stat' | 'list' | 'read' | 'content'> & { tags?: { list: () => CollectionSchemaPack[] } },
+  db: Pick<Database, 'stat' | 'list' | 'read' | 'content'> & {
+    tags?: { list: () => CollectionSchemaPack[]; listAsync?: () => Promise<CollectionSchemaPack[]> }
+  },
   savedViews: SavedViewsStore,
   share: ShareRecord,
   opts?: ShareSnapshotOpts,
@@ -366,13 +424,13 @@ export async function buildShareSnapshot(
       const listed = await listAllViewRows(db, targetCollection, view)
       matchedRows.push(...listed.items)
     } else if (!isVirtualCatalog) {
-      const publicRecordIds = collectEffectivePublicRecordIds(
+      const publicRecordIds = await collectEffectivePublicRecordIdsAsync(
         opts?.shares,
         targetCollection,
         share.workspaceId || opts?.workspaceId,
         opts?.collabStore,
       )
-      const packs = db.tags?.list() ?? []
+      const packs = db.tags?.listAsync ? await db.tags.listAsync() : (db.tags?.list() ?? [])
       for (const publicId of publicRecordIds) {
         if (!publicId) continue
         try {
@@ -413,7 +471,7 @@ export async function buildShareSnapshot(
       }
     }
     const contentField = schema.contentField ?? 'notes'
-    return withResources({
+    return withResourcesAsync({
       kind: 'view',
       collection: targetCollection,
       viewId: view.id,
@@ -425,7 +483,7 @@ export async function buildShareSnapshot(
       records: sorted.map((row) => audienceRecord({ ...row, [contentField]: undefined })),
       contents,
       assets: [...assetSet],
-      tags: shareTagCatalog(db, sorted),
+      tags: await shareTagCatalogAsync(db, sorted),
     }, share, opts)
   }
 
@@ -478,7 +536,7 @@ export async function buildShareSnapshot(
       }
     }
     const contentField = schema.contentField ?? 'notes'
-    return withResources({
+    return withResourcesAsync({
       kind: 'record',
       collection: share.collection,
       viewId: share.viewId,
@@ -490,7 +548,7 @@ export async function buildShareSnapshot(
       contents,
       assets: [...assetSet],
       banner: record.banner ?? null,
-      tags: shareTagCatalog(db, allRecords),
+      tags: await shareTagCatalogAsync(db, allRecords),
     }, share, opts)
   }
   throw new Error('unsupported share kind')

@@ -544,6 +544,7 @@ CREATE TABLE IF NOT EXISTS record_meta (
   collection TEXT NOT NULL,
   record_id TEXT NOT NULL,
   emoji TEXT,
+  sort_order TEXT,
   tags_json TEXT,
   created_by_json TEXT,
   updated_by_json TEXT,

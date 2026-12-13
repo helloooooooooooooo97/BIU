@@ -5,6 +5,13 @@ import type {
   DbRecord,
 } from '@biu/type-file-system'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import type { SqlDriverPort } from '@biu/host-runtime/ports'
+import {
+  caseInsensitiveOrderSql,
+  createSqlParams,
+  queryNativeOrFallback,
+  queryOneNativeOrFallback,
+} from '@biu/host-storage/sql-portable'
 import {
   commentToRecord,
   normalizeCommentAnchor,
@@ -196,9 +203,132 @@ export function queryCommentsListPage(
   return { rows: sqlRows.map(commentRowFromSql), total }
 }
 
+/** Native async SQLite + PostgreSQL pushdown pagination for `/comments` (zero `sqlite_master`, `json_each`, or `COLLATE NOCASE`). */
+export async function queryCommentsListPageAsync(
+  driver: SqlDriverPort,
+  query: CollectionListPageQuery,
+): Promise<CollectionListPageResult | null> {
+  if (query.tagId) return null
+
+  const p = createSqlParams(driver.dialect)
+  const where: string[] = []
+
+  const ws = currentRequestWorkspaceId().trim()
+  if (ws) {
+    where.push(`c.workspace_id = ${p.add(ws)}`)
+  }
+
+  let hasMeta = false
+  let anyDeleted = false
+  try {
+    const delRow = await queryOneNativeOrFallback(
+      driver,
+      `SELECT 1 FROM record_meta WHERE collection = '/comments' AND deleted_at IS NOT NULL AND deleted_at > 0 LIMIT 1`,
+    )
+    hasMeta = true
+    anyDeleted = Boolean(delRow)
+  } catch {
+    hasMeta = false
+  }
+  if (query.trash) {
+    if (!hasMeta) return { rows: [], total: 0 }
+    where.push(
+      `EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/comments' AND rm.record_id = c.id AND rm.deleted_at IS NOT NULL AND rm.deleted_at > 0)`,
+    )
+  } else if (hasMeta && anyDeleted) {
+    where.push(
+      `NOT EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/comments' AND rm.record_id = c.id AND rm.deleted_at IS NOT NULL AND rm.deleted_at > 0)`,
+    )
+  }
+
+  if (query.ids?.length) {
+    where.push(`c.id ${p.inList(query.ids)}`)
+  }
+
+  const q = String(query.q ?? '').trim().toLowerCase()
+  if (q) {
+    const pat = `%${q.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')}%`
+    const p1 = p.add(pat)
+    const p2 = p.add(pat)
+    const p3 = p.add(pat)
+    const p4 = p.add(pat)
+    const p5 = p.add(pat)
+    where.push(
+      `(lower(c.id) LIKE ${p1} ESCAPE '\\' OR lower(c.title) LIKE ${p2} ESCAPE '\\' OR lower(c.body) LIKE ${p3} ESCAPE '\\' OR lower(c.author) LIKE ${p4} ESCAPE '\\' OR lower(c.target_path) LIKE ${p5} ESCAPE '\\')`,
+    )
+  }
+
+  if (query.filter) {
+    for (const [key, rawVal] of Object.entries(query.filter)) {
+      if (rawVal === undefined || rawVal === '') continue
+      if (key === 'tag') continue
+      if (key === '$tree' || key === '$treeRoot' || key.startsWith('$')) return null
+      if (typeof rawVal !== 'string') return null
+      if (key === 'id') {
+        where.push(`c.id = ${p.add(rawVal)}`)
+      } else if (key === 'targetPath') {
+        where.push(`c.target_path = ${p.add(rawVal)}`)
+      } else if (key === 'threadId') {
+        where.push(`c.thread_id = ${p.add(rawVal)}`)
+      } else if (key === 'parentId') {
+        where.push(`c.parent_id = ${p.add(rawVal)}`)
+      } else if (key === 'status') {
+        where.push(`c.status = ${p.add(rawVal)}`)
+      } else if (key === 'author') {
+        where.push(`c.author = ${p.add(rawVal)}`)
+      } else if (key === 'title') {
+        where.push(`c.title = ${p.add(rawVal)}`)
+      } else {
+        return null
+      }
+    }
+  }
+
+  const specs = query.sorts?.length ? query.sorts : [{ field: query.sortField, dir: query.sortDir }]
+  const orderTerms: string[] = []
+  for (const spec of specs) {
+    const dir: 'ASC' | 'DESC' = spec.dir === 'desc' ? 'DESC' : 'ASC'
+    const field = spec.field.trim() || 'createdAt'
+    if (field === 'createdAt') orderTerms.push(`c.created_at ${dir}`)
+    else if (field === 'updatedAt') orderTerms.push(`c.updated_at ${dir}`)
+    else if (field === 'title') orderTerms.push(caseInsensitiveOrderSql(driver.dialect, 'c.title', dir))
+    else if (field === 'targetPath') orderTerms.push(`c.target_path ${dir}`)
+    else if (field === 'status') orderTerms.push(`c.status ${dir}`)
+    else if (field === 'author') orderTerms.push(caseInsensitiveOrderSql(driver.dialect, 'c.author', dir))
+    else if (field === 'threadId') orderTerms.push(`c.thread_id ${dir}`)
+    else if (field === 'id') orderTerms.push(`c.id ${dir}`)
+    else return null
+  }
+  const tieDir = specs[0]?.dir === 'desc' ? 'DESC' : 'ASC'
+  orderTerms.push(`c.id ${tieDir}`)
+
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+  const countRow = await queryOneNativeOrFallback<{ total?: number }>(
+    driver,
+    `SELECT COUNT(*) AS total FROM editor_comments c ${whereSql}`,
+    p.params,
+  )
+  const total = Number(countRow?.total ?? 0)
+  if (total === 0 || query.offset >= total) return { rows: [], total }
+
+  const limitPh = p.add(query.limit)
+  const offsetPh = p.add(query.offset)
+  const sqlRows = await queryNativeOrFallback<SqlCommentRow>(
+    driver,
+    `SELECT c.id, c.title, c.body, c.target_path, c.thread_id, c.parent_id, c.status, c.anchor_json, c.author, c.workspace_id, c.created_at, c.updated_at
+     FROM editor_comments c
+     ${whereSql}
+     ORDER BY ${orderTerms.join(', ')}
+     LIMIT ${limitPh} OFFSET ${offsetPh}`,
+    p.params,
+  )
+
+  return { rows: sqlRows.map(commentRowFromSql), total }
+}
+
 export function commentsCollection(store: CommentsStore): CollectionSpec {
-  const asRecord = (id: string): DbRecord | null => {
-    const row = store.get(id)
+  const asRecordAsync = async (id: string): Promise<DbRecord | null> => {
+    const row = await store.getAsync(id)
     return row ? commentToRecord(row) : null
   }
   return {
@@ -236,18 +366,20 @@ export function commentsCollection(store: CommentsStore): CollectionSpec {
         query?.filter && typeof query.filter.targetPath === 'string'
           ? query.filter.targetPath
           : undefined
-      return store.list(target).map((row) => commentToRecord(row))
+      return (await store.listAsync(target)).map((row) => commentToRecord(row))
     },
     listPage: async (query) => {
+      const driver = store.driverFor()
+      if (driver) return queryCommentsListPageAsync(driver, query)
       const db = extractCommentsSqlite(store)
       if (!db) return null
       return queryCommentsListPage(db, query)
     },
-    get: async (id) => asRecord(id),
+    get: async (id) => asRecordAsync(id),
     create: async (rows) => {
       const out: DbRecord[] = []
       for (const fields of rows) {
-        const created = store.create({
+        const created = await store.createAsync({
           id: typeof fields.id === 'string' ? fields.id : undefined,
           body: String(fields.body ?? fields.title ?? ''),
           targetPath: String(fields.targetPath ?? ''),
@@ -262,7 +394,7 @@ export function commentsCollection(store: CommentsStore): CollectionSpec {
       return out
     },
     update: async (id, patch) => {
-      const updated = store.update(id, {
+      const updated = await store.updateAsync(id, {
         ...(patch.body !== undefined ? { body: String(patch.body) } : {}),
         ...(patch.status !== undefined ? { status: normalizeCommentStatus(patch.status) } : {}),
         ...(patch.anchor !== undefined ? { anchor: normalizeCommentAnchor(patch.anchor) } : {}),
@@ -273,7 +405,7 @@ export function commentsCollection(store: CommentsStore): CollectionSpec {
       const ids = typeof query === 'string' ? [query] : (query?.ids ?? [])
       const removed: string[] = []
       for (const id of ids) {
-        if (store.remove(id)) removed.push(id)
+        if (await store.removeAsync(id)) removed.push(id)
       }
       return removed
     },

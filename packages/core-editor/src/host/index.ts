@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import type { Context } from 'cordis'
+import { getSqlDriverPort } from '@biu/host-runtime/ports'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { compileSandboxSource, formatCompileReport } from '@biu/web-sandbox/compile'
 import {
@@ -22,7 +23,7 @@ export {
   normalizeCommentStatus,
 } from './comments-store.ts'
 export type { CommentAnchor, CommentInput, CommentListOptions, CommentRow, CommentStatus } from './comments-store.ts'
-export { COMMENTS_COLLECTION_PATH, commentsCollection } from './comments-collection.ts'
+export { COMMENTS_COLLECTION_PATH, commentsCollection, queryCommentsListPageAsync } from './comments-collection.ts'
 export {
   INLINE_EDIT_SYSTEM_PROMPT,
   buildInlineEditUserMessage,
@@ -67,10 +68,15 @@ export function apply(ctx: Context) {
       fsSvc?.workspace?.resolve?.('.biu/editor-comments.json') ?? resolve(process.cwd(), '.biu/editor-comments.json')
     const sqlitePath = fsSvc?.workspace?.resolve?.('.biu/biu.sqlite') ?? biuSqlitePath()
     const store = new CommentsStore()
-    try {
-      store.openShardedSqlite(sqlitePath, legacyFile)
-    } catch {
-      store.open(legacyFile)
+    const sqlDriver = getSqlDriverPort(inner) ?? getSqlDriverPort(ctx)
+    if (sqlDriver) {
+      store.openSqlDriver(sqlDriver)
+    } else {
+      try {
+        store.openShardedSqlite(sqlitePath, legacyFile)
+      } catch {
+        store.open(legacyFile)
+      }
     }
     inner.database.register(commentsCollection(store))
     const offWsDeleted = inner.on('workspace/deleted', ({ workspaceId }) => {

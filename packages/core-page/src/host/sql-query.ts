@@ -1451,3 +1451,5 @@ export function queryPagesGroupPage(
 
   return rows.map((row) => ({ key: String(row.bucket_key ?? ''), count: Number(row.cnt ?? 0) }))
 }
+
+export { queryPagesListPageAsync, queryPagesGroupPageAsync } from './sql-query-async.ts'

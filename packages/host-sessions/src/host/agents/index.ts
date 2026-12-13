@@ -331,7 +331,18 @@ export class AgentsService extends Service {
       }
     }
 
-    const tenant = getAccountPort(this.ctx)?.store?.tenantForRecord?.('/agents', id)
+    const accStore = getAccountPort(this.ctx)?.store as
+      | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
+          tenantForRecordAsync?: (
+            collection: string,
+            recordId: string,
+          ) => Promise<{ accountId?: string; workspaceId?: string } | null | undefined>
+        })
+      | undefined
+    const tenant =
+      typeof accStore?.tenantForRecordAsync === 'function'
+        ? await accStore.tenantForRecordAsync('/agents', id)
+        : accStore?.tenantForRecord?.('/agents', id)
     const live: LiveAgent = {
       inbox: [],
       abort: new AbortController(),

@@ -42,10 +42,11 @@ import {
   resolveScopeTarget,
   shouldBypassActorReadCache,
 } from './access-policy.ts'
-import { applyRecordPersonOverlay, createCachedActorHost, type ActorOverlayHost } from './actor-overlay.ts'
+import { applyRecordPersonOverlay, createWarmedActorHostAsync, type ActorOverlayHost } from './actor-overlay.ts'
 import { queryRecordBacklinks, type RecordBacklinksResult } from './backlinks.ts'
 import { isDataOverviewSource, overviewRecord } from './data-collection.ts'
 import type { SavedViewsStore } from './saved-views.ts'
+import type { SharesStore } from './shares-store.ts'
 import { asIds } from './schema-coerce.ts'
 import { parseStampRecordId, stampRecordId } from './tags-collection.ts'
 import type { TagStore } from './tags-store.ts'
@@ -75,6 +76,7 @@ import {
 export type DatabaseQueryHost = {
   ctx: Context
   tags: TagStore
+  shares?: SharesStore
   access: DatabaseAccessPolicy
   getSavedViews: () => SavedViewsStore | undefined
   getViewCatalog: () =>
@@ -88,12 +90,19 @@ export type DatabaseQueryHost = {
   deviceWorkspace: () => boolean
   overviewRowActions: () => CollectionActionInfo[]
   schemaForCurrent: (spec: CollectionSpec, schema?: CollectionSchema) => CollectionSchema
+  schemaForCurrentAsync?: (spec: CollectionSpec, schema?: CollectionSchema) => Promise<CollectionSchema>
   visibleRecords: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
     collection: string,
     rows: T[],
     action?: PermissionAction,
   ) => T[]
+  visibleRecordsAsync?: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
+    collection: string,
+    rows: T[],
+    action?: PermissionAction,
+  ) => Promise<T[]>
   assertLiveRecord: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => void
+  assertLiveRecordAsync?: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => Promise<void>
   decorateRecord: (
     spec: CollectionSpec,
     row: DbRecord,
@@ -101,6 +110,13 @@ export type DatabaseQueryHost = {
     packs?: ReturnType<TagStore['list']>,
     actorHost?: ActorOverlayHost,
   ) => DbRecord
+  decorateRecordAsync?: (
+    spec: CollectionSpec,
+    row: DbRecord,
+    need?: ListDecorateNeed | null,
+    packs?: ReturnType<TagStore['list']>,
+    actorHost?: ActorOverlayHost,
+  ) => Promise<DbRecord>
   withBanner: (spec: CollectionSpec, row: DbRecord) => DbRecord
   applyTagOverlay: (spec: CollectionSpec, row: DbRecord, packs?: ReturnType<TagStore['list']>) => DbRecord
   applyMetaOverlay: (spec: CollectionSpec, row: DbRecord) => DbRecord
@@ -109,8 +125,9 @@ export type DatabaseQueryHost = {
 
 type PreviewStatusHost = {
   collection: (pathOrId: string) => CollectionSpec | undefined
-  tags: Pick<TagStore, 'isDeleted'>
-  access: Pick<DatabaseAccessPolicy, 'workspaceMembership'>
+  tags: Pick<TagStore, 'isDeleted'> & Partial<Pick<TagStore, 'isDeletedAsync' | 'hasSqlDriver'>>
+  access: Pick<DatabaseAccessPolicy, 'workspaceMembership'> &
+    Partial<Pick<DatabaseAccessPolicy, 'isRecordInWorkspaceAsync'>>
   authorization: () => AuthorizationService | undefined
 }
 
@@ -130,11 +147,16 @@ async function computePreviewStatus(
     return { status: 'deleted' }
   }
   const authorization = host.authorization()
-  const actor = authorization?.currentActor()
+  const actor = authorization
+    ? host.tags.hasSqlDriver?.() && typeof authorization.currentActorAsync === 'function'
+      ? await authorization.currentActorAsync()
+      : authorization.currentActor()
+    : null
   if (authorization && !actor) {
     throw new Error('permission denied: UNAUTHENTICATED')
   }
-  const membership = host.access.workspaceMembership()
+  const membership =
+    typeof host.access.isRecordInWorkspaceAsync === 'function' ? null : host.access.workspaceMembership()
 
   const checkRecord = async (
     col: string,
@@ -143,16 +165,28 @@ async function computePreviewStatus(
     const spec = host.collection(col)
     if (!spec) return 'deleted'
     const rec = await spec.get(id)
-    if (!rec || host.tags.isDeleted(col, id)) return 'deleted'
-    if (membership && !isRecordInWorkspace(membership, col, id)) return 'deleted'
+    const deleted =
+      typeof host.tags.isDeletedAsync === 'function'
+        ? await host.tags.isDeletedAsync(col, id)
+        : host.tags.isDeleted(col, id)
+    if (!rec || deleted) return 'deleted'
+    if (typeof host.access.isRecordInWorkspaceAsync === 'function') {
+      if (!(await host.access.isRecordInWorkspaceAsync(col, id))) return 'deleted'
+    } else if (membership && !isRecordInWorkspace(membership, col, id)) {
+      return 'deleted'
+    }
     if (authorization && actor) {
-      const decision = authorization.authorize(actor, 'resource:read', {
-        type: 'record',
+      const resource = {
+        type: 'record' as const,
         workspaceId: actor.workspaceId,
         collection: col,
         recordId: id,
         record: rec as Record<string, unknown>,
-      })
+      }
+      const decision =
+        typeof authorization.authorizeAsync === 'function'
+          ? await authorization.authorizeAsync(actor, 'resource:read', resource)
+          : authorization.authorize(actor, 'resource:read', resource)
       if (!decision.allowed) return 'forbidden'
     }
     return 'accessible'
@@ -326,10 +360,11 @@ export class DatabaseQueryEngine {
     const rows = await spec.list(query)
     const idSet = query.ids?.length ? new Set(query.ids) : null
     const listed = idSet ? rows.filter((row) => idSet.has(row.id)) : rows
+    const deleted = await this.host.tags.deletedIdsAsync(spec.path)
     const { live, trash } = partitionCollectionRowsByTrash(
       spec.path,
       listed,
-      this.host.tags.deletedIds(spec.path),
+      deleted,
       this.host.collabStore(),
     )
     return query.trash ? trash : live
@@ -350,7 +385,7 @@ export class DatabaseQueryEngine {
     return pairs
   }
 
-  private decorateSlice(spec: CollectionSpec, rows: DbRecord[], wanted?: string[] | null) {
+  private async decorateSliceAsync(spec: CollectionSpec, rows: DbRecord[], wanted?: string[] | null) {
     if (!rows.length) return []
     const need = listDecorateNeed(wanted)
     const schema = schemaFor(spec)
@@ -359,28 +394,59 @@ export class DatabaseQueryEngine {
     // decorateRecord only reads record_banners when the caller explicitly asked for the `banner` column;
     // in that case batch-prefetch the whole slice in one IN query instead of one point query per row.
     const wantBanner = Boolean(need?.banner)
-    const packs = !need || need.tag || need.shareScope ? this.host.tags.list() : undefined
-    const cachedActorHost = !need || need.people ? createCachedActorHost(this.host.actorHost()) : undefined
-    const runMap = () =>
-      this.host.access.withReadScope(() =>
-        rows.map((row) => this.host.decorateRecord(spec, row, need, packs, cachedActorHost)),
-      )
-    if (typeof this.host.tags.withPrefetchedOverlays === 'function' && (wantTag || wantMeta || wantBanner)) {
-      const pairs = this.overlayPairsFor(spec, rows)
-      if (!wantBanner) {
-        return this.host.tags.withPrefetchedOverlays(pairs, { tags: wantTag, meta: wantMeta }, runMap)
-      }
-      // Banners are always keyed by (spec.path, row.id) — see withBanner — so prefetch only those pairs.
-      const bannerPairs = rows
-        .map((row) => ({ collection: spec.path, recordId: String(row.id ?? '') }))
-        .filter((pair) => pair.recordId)
-      return this.host.tags.withPrefetchedOverlays(bannerPairs, { banners: true }, () =>
-        wantTag || wantMeta
-          ? this.host.tags.withPrefetchedOverlays(pairs, { tags: wantTag, meta: wantMeta }, runMap)
-          : runMap(),
-      )
+    const packs = !need || need.tag || need.shareScope ? await this.host.tags.listAsync() : undefined
+    if (this.host.shares?.hasSqlDriver()) {
+      await this.host.shares.listRecordsAsync(spec.path)
     }
-    return runMap()
+    if (!need || need.shareScope || need.shareRole) {
+      await this.host.access.warmCollectionOverlayAsync(spec.path)
+    }
+    const cachedActorHost = !need || need.people ? await createWarmedActorHostAsync(this.host.actorHost(), spec, rows) : undefined
+    const auth = !need || need.shareRole ? this.host.authorization() : undefined
+    const actor = auth
+      ? typeof auth.currentActorAsync === 'function'
+        ? await auth.currentActorAsync()
+        : auth.currentActor()
+      : null
+    if (auth && actor) {
+      if (this.host.tags.hasSqlDriver() && typeof auth.preloadCollectionAsync === 'function') {
+        await auth.preloadCollectionAsync(actor.workspaceId, spec.path, actor.accountId)
+      } else {
+        auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
+      }
+    }
+    try {
+      const runMapAsync = async () => {
+        if (this.host.decorateRecordAsync) {
+          return Promise.all(
+            rows.map((row) => this.host.decorateRecordAsync!(spec, row, need, packs, cachedActorHost)),
+          )
+        }
+        return this.host.access.withReadScope(() =>
+          rows.map((row) => this.host.decorateRecord(spec, row, need, packs, cachedActorHost)),
+        )
+      }
+      if (wantTag || wantMeta || wantBanner) {
+        const pairs = this.overlayPairsFor(spec, rows)
+        if (!wantBanner) {
+          return await this.host.tags.withPrefetchedOverlaysAsync(pairs, { tags: wantTag, meta: wantMeta }, runMapAsync)
+        }
+        // Banners are always keyed by (spec.path, row.id) — see withBanner — so prefetch only those pairs.
+        const bannerPairs = rows
+          .map((row) => ({ collection: spec.path, recordId: String(row.id ?? '') }))
+          .filter((pair) => pair.recordId)
+        return await this.host.tags.withPrefetchedOverlaysAsync(bannerPairs, { banners: true }, () =>
+          wantTag || wantMeta
+            ? this.host.tags.withPrefetchedOverlaysAsync(pairs, { tags: wantTag, meta: wantMeta }, runMapAsync)
+            : runMapAsync(),
+        )
+      }
+      return await runMapAsync()
+    } finally {
+      if (auth && actor) {
+        auth.releaseCollection(actor.workspaceId, spec.path, actor.accountId)
+      }
+    }
   }
 
   async matchCollectionRows(
@@ -390,7 +456,12 @@ export class DatabaseQueryEngine {
     q: string,
     overlay = true,
   ) {
-    const actor = this.host.authorization()?.currentActor()
+    const auth = this.host.authorization()
+    const actor = auth
+      ? this.host.tags.hasSqlDriver() && typeof auth.currentActorAsync === 'function'
+        ? await auth.currentActorAsync()
+        : auth.currentActor()
+      : null
     const workspaceId = resolveScopedWorkspaceId(this.host.ctx) || String(actor?.workspaceId ?? '').trim()
     const actorSuffix =
       spec.path === SKILLS_COLLECTION_PATH ||
@@ -404,9 +475,14 @@ export class DatabaseQueryEngine {
     return shareInflight(this.inflightMatches, key, () => this.matchCollectionRowsNow(spec, query, filter, q, overlay))
   }
 
-  private scanCollectionRows(spec: CollectionSpec, query: CollectionListQuery, overlay: boolean) {
+  private async scanCollectionRows(spec: CollectionSpec, query: CollectionListQuery, overlay: boolean) {
     const load = specListQuery(query)
-    const actor = this.host.authorization()?.currentActor()
+    const auth = this.host.authorization()
+    const actor = auth
+      ? this.host.tags.hasSqlDriver() && typeof auth.currentActorAsync === 'function'
+        ? await auth.currentActorAsync()
+        : auth.currentActor()
+      : null
     const workspaceId = resolveScopedWorkspaceId(this.host.ctx) || String(actor?.workspaceId ?? '').trim()
     const actorSuffix =
       spec.path === SKILLS_COLLECTION_PATH ||
@@ -429,7 +505,7 @@ export class DatabaseQueryEngine {
     )
   }
 
-  private preloadRelatedCollections(
+  private async preloadRelatedCollectionsAsync(
     specPath: string,
     rows: DbRecord[],
     auth: AuthorizationService,
@@ -451,21 +527,29 @@ export class DatabaseQueryEngine {
       if (!target.collection || seen.has(target.collection)) continue
       seen.add(target.collection)
       extraScans.push(target.collection)
-      auth.preloadCollection(workspaceId, target.collection, accountId)
+      if (typeof auth.preloadCollectionAsync === 'function') {
+        await auth.preloadCollectionAsync(workspaceId, target.collection, accountId)
+      } else {
+        auth.preloadCollection(workspaceId, target.collection, accountId)
+      }
     }
-    if (hasTagDefinitions && typeof this.host.tags.stampedCollections === 'function') {
-      for (const col of this.host.tags.stampedCollections()) {
+    if (hasTagDefinitions && typeof this.host.tags.stampedCollectionsAsync === 'function') {
+      for (const col of await this.host.tags.stampedCollectionsAsync()) {
         if (!col || seen.has(col)) continue
         seen.add(col)
         extraScans.push(col)
-        auth.preloadCollection(workspaceId, col, accountId)
+        if (typeof auth.preloadCollectionAsync === 'function') {
+          await auth.preloadCollectionAsync(workspaceId, col, accountId)
+        } else {
+          auth.preloadCollection(workspaceId, col, accountId)
+        }
       }
     }
     return extraScans
   }
 
   /** 并发的分组页共用一次授权和排序。组筛选、$scope 在内存里切。 */
-  private visibleSortedCollectionRows(
+  private async visibleSortedCollectionRows(
     spec: CollectionSpec,
     query: CollectionListQuery,
     sortField: string,
@@ -482,7 +566,12 @@ export class DatabaseQueryEngine {
     ) {
       return this.visibleSortedCollectionRowsNow(spec, query, sortField, sortDir, sorts, overlay)
     }
-    const actor = this.host.authorization()?.currentActor()
+    const auth = this.host.authorization()
+    const actor = auth
+      ? this.host.tags.hasSqlDriver() && typeof auth.currentActorAsync === 'function'
+        ? await auth.currentActorAsync()
+        : auth.currentActor()
+      : null
     const actorWorkspaceId = actor
       ? String(actor.workspaceId ?? '').trim()
       : resolveScopedWorkspaceId(this.host.ctx)
@@ -519,15 +608,35 @@ export class DatabaseQueryEngine {
   ) {
     const tagFilter = spec.path === TAGS_COLLECTION_PATH ? String(query.filter?.tagId ?? '').trim() : ''
     const auth = this.host.authorization()
-    const actor = auth?.currentActor()
-    if (auth && actor) auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
+    const actor = auth
+      ? typeof auth.currentActorAsync === 'function'
+        ? await auth.currentActorAsync()
+        : auth.currentActor()
+      : null
+    if (auth && actor) {
+      if (this.host.tags.hasSqlDriver() && typeof auth.preloadCollectionAsync === 'function') {
+        await auth.preloadCollectionAsync(actor.workspaceId, spec.path, actor.accountId)
+      } else {
+        auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
+      }
+    }
     let extraScans: string[] = []
     try {
       const rows = await this.scanCollectionRows(spec, query, Boolean(tagFilter || overlay))
-      if (tagFilter) await this.hydrateTagStamps(rows, this.host.tags.get(tagFilter))
-      if (auth && actor) extraScans = this.preloadRelatedCollections(spec.path, rows, auth, actor)
-      const visible = sortRecords(this.host.visibleRecords(spec.path, rows), sortField, sortDir, sorts)
-      return this.partitionVisibleRows(spec.path, visible)
+      if (tagFilter) await this.hydrateTagStamps(rows, await this.host.tags.getAsync(tagFilter))
+      if (auth && actor) extraScans = await this.preloadRelatedCollectionsAsync(spec.path, rows, auth, actor)
+      if (this.host.tags.hasSqlDriver()) {
+        await this.host.tags.deletedIdsAsync(spec.path)
+        await this.host.tags.ensureListCachedAsync()
+      }
+      if (this.host.shares?.hasSqlDriver()) {
+        await this.host.shares.listRecordsAsync(spec.path)
+      }
+      const visibleRaw = this.host.visibleRecordsAsync
+        ? await this.host.visibleRecordsAsync(spec.path, rows)
+        : this.host.visibleRecords(spec.path, rows)
+      const visible = sortRecords(visibleRaw, sortField, sortDir, sorts)
+      return await this.partitionVisibleRowsAsync(spec.path, visible)
     } finally {
       if (auth && actor) {
         for (const collection of extraScans) {
@@ -538,17 +647,22 @@ export class DatabaseQueryEngine {
     }
   }
 
-  private partitionVisibleRows(collection: string, rows: DbRecord[]): VisibleSortedPack {
+  private async partitionVisibleRowsAsync(collection: string, rows: DbRecord[]): Promise<VisibleSortedPack> {
     const authorization = this.host.authorization()
-    const actor = authorization?.currentActor()
+    const actor = authorization
+      ? typeof authorization.currentActorAsync === 'function'
+        ? await authorization.currentActorAsync()
+        : authorization.currentActor()
+      : null
     if (!authorization || !actor) {
       return { rows, personal: rows, workspace: rows, shared: rows }
     }
+    await this.host.access.warmCollectionOverlayAsync(collection, actor.workspaceId)
+    const isExternal = await this.host.access.isCurrentActorExternalAsync()
     return this.host.access.withReadScope(() => {
       const personal: DbRecord[] = []
       const workspace: DbRecord[] = []
       const shared: DbRecord[] = []
-      const isExternal = this.host.access.isCurrentActorExternal()
       for (const row of rows) {
         const bucket = this.host.access.scopeBucketFor(collection, row, isExternal)
         if (bucket.workspace) workspace.push(row)
@@ -564,8 +678,8 @@ export class DatabaseQueryEngine {
     if (!overlay || !rows.length) return rows
     const schema = schemaFor(spec)
     const wantTag = Boolean(schema.fields.tag)
-    const packs = wantTag ? this.host.tags.list() : undefined
-    const cachedActorHost = createCachedActorHost(this.host.actorHost())
+    const packs = wantTag ? await this.host.tags.listAsync() : undefined
+    const cachedActorHost = await createWarmedActorHostAsync(this.host.actorHost(), spec, rows)
     const runMap = () =>
       rows.map((row) =>
         this.host.applyMetaOverlay(
@@ -573,14 +687,11 @@ export class DatabaseQueryEngine {
           applyRecordPersonOverlay(cachedActorHost, spec, this.host.applyTagOverlay(spec, row, packs)),
         ),
       )
-    if (typeof this.host.tags.withPrefetchedOverlays === 'function') {
-      return this.host.tags.withPrefetchedOverlays(
-        this.overlayPairsFor(spec, rows),
-        { tags: wantTag, meta: true },
-        runMap,
-      )
-    }
-    return runMap()
+    return this.host.tags.withPrefetchedOverlaysAsync(
+      this.overlayPairsFor(spec, rows),
+      { tags: wantTag, meta: true },
+      runMap,
+    )
   }
 
   private async matchCollectionRowsNow(
@@ -591,12 +702,22 @@ export class DatabaseQueryEngine {
     overlay = true,
   ) {
     let schema = schemaFor(spec)
-    const packs = this.host.tags.list()
+    const packs = await this.host.tags.listAsync()
     const tagFilter = spec.path === TAGS_COLLECTION_PATH ? String(filter?.tagId ?? '').trim() : ''
-    const tagPack = tagFilter ? this.host.tags.get(tagFilter) : null
+    const tagPack = tagFilter ? await this.host.tags.getAsync(tagFilter) : null
     const auth = this.host.authorization()
-    const actor = auth?.currentActor()
-    if (auth && actor) auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
+    const actor = auth
+      ? typeof auth.currentActorAsync === 'function'
+        ? await auth.currentActorAsync()
+        : auth.currentActor()
+      : null
+    if (auth && actor) {
+      if (this.host.tags.hasSqlDriver() && typeof auth.preloadCollectionAsync === 'function') {
+        await auth.preloadCollectionAsync(actor.workspaceId, spec.path, actor.accountId)
+      } else {
+        auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
+      }
+    }
     try {
       const rows = await this.scanCollectionRows(spec, query, Boolean(tagFilter || overlay))
       if (tagFilter) {
@@ -633,7 +754,12 @@ export class DatabaseQueryEngine {
   }
 
   private async listDataOverview(spec: CollectionSpec, filter?: Record<string, unknown>, page?: ListPage) {
-    const actor = this.host.authorization()?.currentActor()
+    const auth = this.host.authorization()
+    const actor = auth
+      ? this.host.tags.hasSqlDriver() && typeof auth.currentActorAsync === 'function'
+        ? await auth.currentActorAsync()
+        : auth.currentActor()
+      : null
     if (shouldBypassActorReadCache(actor)) return this.listDataOverviewNow(spec, filter, page)
     const workspaceId = actor
       ? String(actor.workspaceId ?? '').trim()
@@ -716,9 +842,13 @@ export class DatabaseQueryEngine {
     })()
     const query: CollectionListQuery = { q: '', trash: false }
     const auth = this.host.authorization()
-    const actor = auth?.currentActor()
+    const actor = auth
+      ? this.host.tags.hasSqlDriver() && typeof auth.currentActorAsync === 'function'
+        ? await auth.currentActorAsync()
+        : auth.currentActor()
+      : null
     const overviewTagFilter = typeof liveFilter?.tag === 'string' && liveFilter.tag !== '' ? liveFilter.tag : ''
-    const overviewTagId = overviewTagFilter ? (this.host.tags.get(overviewTagFilter)?.id ?? overviewTagFilter) : undefined
+    const overviewTagId = overviewTagFilter ? ((await this.host.tags.getAsync(overviewTagFilter))?.id ?? overviewTagFilter) : undefined
     const candidateSources = this.host.collectionsList().filter((source) => {
       if (!isDataOverviewSource(source.path)) return false
       if (tableFilter && tableFilter !== '/' && source.path !== tableFilter) return false
@@ -732,8 +862,8 @@ export class DatabaseQueryEngine {
     const stampedTagCollections =
       overviewTagId &&
       candidateSources.some((source) => Boolean(source.listPage)) &&
-      typeof this.host.tags.collect === 'function'
-        ? new Set(this.host.tags.collect(overviewTagId).items.map((item) => item.collection))
+      typeof this.host.tags.collectAsync === 'function'
+        ? new Set((await this.host.tags.collectAsync(overviewTagId)).items.map((item) => item.collection))
         : null
     const sources = stampedTagCollections
       ? candidateSources.filter((source) => !source.listPage || stampedTagCollections.has(source.path))
@@ -766,7 +896,7 @@ export class DatabaseQueryEngine {
     const pushdownFilter = liveFilter ? { ...liveFilter } : undefined
     if (pushdownFilter && overviewTagFilter) delete pushdownFilter.tag
 
-    const packs = this.host.tags.list()
+    const packs = await this.host.tags.listAsync()
     const gathered: DbRecord[] = []
     const rawByOverviewId = new Map<string, { source: CollectionSpec; row: DbRecord }>()
     let pushedTotal = 0
@@ -774,11 +904,15 @@ export class DatabaseQueryEngine {
     const singleSourceDirect = sources.length === 1 && overviewSortPushable
     const preloadedSources: string[] = []
     const preloadedSet = new Set<string>()
-    const ensurePreloaded = (colPath: string) => {
+    const ensurePreloaded = async (colPath: string) => {
       if (auth && actor && !preloadedSet.has(colPath)) {
         preloadedSet.add(colPath)
         preloadedSources.push(colPath)
-        auth.preloadCollection(actor.workspaceId, colPath, actor.accountId)
+        if (this.host.tags.hasSqlDriver() && typeof auth.preloadCollectionAsync === 'function') {
+          await auth.preloadCollectionAsync(actor.workspaceId, colPath, actor.accountId)
+        } else {
+          auth.preloadCollection(actor.workspaceId, colPath, actor.accountId)
+        }
       }
     }
 
@@ -788,7 +922,8 @@ export class DatabaseQueryEngine {
           let pushdownIds: string[] | undefined
           let canPushdown = !auth || !actor
           if (!canPushdown) {
-            const rbacIds = this.host.access.resolvePushdownAllowedIds(source.path, scopeFilter, false)
+            if (this.host.shares?.hasSqlDriver()) await this.host.shares.listRecordsAsync(source.path)
+            const rbacIds = await this.host.access.resolvePushdownAllowedIdsAsync(source.path, scopeFilter, false)
             if (rbacIds !== null) {
               canPushdown = true
               pushdownIds = rbacIds
@@ -803,7 +938,7 @@ export class DatabaseQueryEngine {
             const sourceSorts = page?.sorts?.map((rule) =>
               rule.field === 'title' ? { ...rule, field: source.schema?.labelField?.trim() || 'title' } : rule,
             )
-            this.ensureFilterGroupIndexes(source.path, pushdownFilter)
+            await this.ensureFilterGroupIndexesAsync(source.path, pushdownFilter)
             const pushed = await source.listPage({
               ids: pushdownIds,
               q: '',
@@ -829,7 +964,7 @@ export class DatabaseQueryEngine {
           }
         }
 
-        ensurePreloaded(source.path)
+        await ensurePreloaded(source.path)
         const pack = await this.visibleSortedCollectionRows(source, query, sortField, sortDir, page?.sorts, overlay)
         let visible = scopeFilter ? pack[scopeFilter] : pack.rows
         if (overviewTagId && visible.length > 0) {
@@ -837,7 +972,7 @@ export class DatabaseQueryEngine {
         }
         if (!visible.length) continue
         if (needsPreDecorate) {
-          const decorated = this.decorateSlice(source, visible, null)
+          const decorated = await this.decorateSliceAsync(source, visible, null)
           for (const row of decorated) {
             const candidate = overviewRecord(source, row)
             if (rowMatches(candidate)) {
@@ -909,8 +1044,8 @@ export class DatabaseQueryEngine {
         }
         const decoratedSlice = [...sliced]
         for (const { source, entries } of grouped.values()) {
-          ensurePreloaded(source.path)
-          const decoratedRows = this.decorateSlice(
+          await ensurePreloaded(source.path)
+          const decoratedRows = await this.decorateSliceAsync(
             source,
             entries.map((entry) => entry.row),
             columnKeys,
@@ -927,7 +1062,9 @@ export class DatabaseQueryEngine {
         id: spec.id,
         label: spec.label ?? spec.id,
         view: spec.view ?? null,
-        schema: this.host.schemaForCurrent(spec, schema),
+        schema: this.host.schemaForCurrentAsync
+          ? await this.host.schemaForCurrentAsync(spec, schema)
+          : this.host.schemaForCurrent(spec, schema),
         total,
         offset,
         limit,
@@ -951,8 +1088,9 @@ export class DatabaseQueryEngine {
   }
 
   /** 为筛选条件中涉及的多值/人员标签属性按需预热持久化倒排表 `tag_group_values`，支撑全 SQL 下推过滤。 */
-  private ensureFilterGroupIndexes(collectionPath: string, filter?: Record<string, unknown>) {
+  private async ensureFilterGroupIndexesAsync(collectionPath: string, filter?: Record<string, unknown>) {
     if (!filter) return
+    await this.host.tags.ensureListCachedAsync()
     const candidates = new Set<string>()
     const collectField = (field: string) => {
       const parsed = parseTagFlatColumnKey(field)
@@ -981,7 +1119,7 @@ export class DatabaseQueryEngine {
       else if (!key.startsWith('$')) collectField(key)
     }
     for (const field of candidates) {
-      this.host.tags.ensureGroupIndex(collectionPath, field)
+      await this.host.tags.ensureGroupIndexAsync(collectionPath, field)
     }
   }
 
@@ -992,9 +1130,8 @@ export class DatabaseQueryEngine {
     const parsed = parseTagFlatColumnKey(field)
     const spec = this.host.collection(normalizeCollectionPath(path))
     if (!spec || spec.path === DATA_COLLECTION_PATH || !parsed) return { groups: null }
-    const tagFieldSpec = this.host.tags
-      .get(parsed.packId)
-      ?.fields.find((item) => item.key === parsed.fieldKey && !item.deleted)
+    const tagPack = await this.host.tags.getAsync(parsed.packId)
+    const tagFieldSpec = tagPack?.fields.find((item) => item.key === parsed.fieldKey && !item.deleted)
     const tagStrategy = tagFieldSpec ? strategyForField(tagFieldSpec) : null
     if (
       !tagFieldSpec ||
@@ -1015,14 +1152,19 @@ export class DatabaseQueryEngine {
     const query: CollectionListQuery = { q, filter: liveFilter, trash }
     if (ids?.length) query.ids = ids
     const auth = this.host.authorization()
-    const actor = auth?.currentActor()
+    const actor = auth
+      ? this.host.tags.hasSqlDriver() && typeof auth.currentActorAsync === 'function'
+        ? await auth.currentActorAsync()
+        : auth.currentActor()
+      : null
     const tagId = typeof liveFilter.tag === 'string' && liveFilter.tag !== '' ? liveFilter.tag : undefined
     const isMultiGroupKind = ['multi-select', 'multi-ref', 'person', 'tag'].includes(tagStrategy.kind)
     if (spec.groupPage) {
       let groupIds: string[] | undefined = ids?.length ? ids : undefined
       let canPushdown = !auth || !actor
       if (!canPushdown) {
-        const rbacIds = this.host.access.resolvePushdownAllowedIds(spec.path, scope, trash)
+        if (this.host.shares?.hasSqlDriver()) await this.host.shares.listRecordsAsync(spec.path)
+        const rbacIds = await this.host.access.resolvePushdownAllowedIdsAsync(spec.path, scope, trash)
         if (rbacIds !== null) {
           canPushdown = true
           if (groupIds) {
@@ -1038,9 +1180,9 @@ export class DatabaseQueryEngine {
       }
       if (canPushdown) {
         if (isMultiGroupKind) {
-          this.host.tags.ensureGroupIndex(spec.path, field)
+          await this.host.tags.ensureGroupIndexAsync(spec.path, field)
         }
-        this.ensureFilterGroupIndexes(spec.path, liveFilter)
+        await this.ensureFilterGroupIndexesAsync(spec.path, liveFilter)
         const pushed = await spec.groupPage({
           field,
           ids: groupIds,
@@ -1056,14 +1198,20 @@ export class DatabaseQueryEngine {
         }
       }
     }
-    if (auth && actor) auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
+    if (auth && actor) {
+      if (this.host.tags.hasSqlDriver() && typeof auth.preloadCollectionAsync === 'function') {
+        await auth.preloadCollectionAsync(actor.workspaceId, spec.path, actor.accountId)
+      } else {
+        auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
+      }
+    }
     try {
       const pack = await this.visibleSortedCollectionRows(spec, query, 'id', 'asc', undefined, true)
       const visible = scope === 'personal' || scope === 'workspace' || scope === 'shared' ? pack[scope] : pack.rows
       const schema = schemaFor(spec)
-      const packs = this.host.tags.list()
+      const packs = await this.host.tags.listAsync()
       const matching = visible.filter((row) => matchListFilter(row, liveFilter, schema, packs) && matchQuery(row, q, packs))
-      return { groups: this.host.tags.attributeGroups(spec.path, field, matching.map((row) => row.id)) }
+      return { groups: await this.host.tags.attributeGroupsAsync(spec.path, field, matching.map((row) => row.id)) }
     } finally {
       if (auth && actor) auth.releaseCollection(actor.workspaceId, spec.path, actor.accountId)
     }
@@ -1103,8 +1251,12 @@ export class DatabaseQueryEngine {
     }
     const query: CollectionListQuery = { q, filter: liveFilter, trash }
     if (idFilter?.length) query.ids = idFilter
+    const currentSchemaAsync = () =>
+      this.host.schemaForCurrentAsync
+        ? this.host.schemaForCurrentAsync(spec, schema)
+        : Promise.resolve(this.host.schemaForCurrent(spec, schema))
     if (schemaFilter && schema.fields.tag && spec.path !== TAGS_COLLECTION_PATH) {
-      const stamped = this.host.tags.stampedIds(spec.path, schemaFilter)
+      const stamped = await this.host.tags.stampedIdsAsync(spec.path, schemaFilter)
       if (!stamped.size) {
         return {
           kind: 'collection' as const,
@@ -1112,7 +1264,7 @@ export class DatabaseQueryEngine {
           id: spec.id,
           label: spec.label ?? spec.id,
           view: spec.view ?? null,
-          schema: this.host.schemaForCurrent(spec, schema),
+          schema: await currentSchemaAsync(),
           total: 0,
           offset,
           limit,
@@ -1122,25 +1274,36 @@ export class DatabaseQueryEngine {
       query.ids = [...stamped]
     }
     const auth = this.host.authorization()
-    const actor = auth?.currentActor()
+    const actor = auth
+      ? typeof auth.currentActorAsync === 'function'
+        ? await auth.currentActorAsync()
+        : auth.currentActor()
+      : null
     if (spec.listPage && spec.path !== TAGS_COLLECTION_PATH) {
       let pushdownIds: string[] | undefined = idFilter?.length ? idFilter : undefined
       let canPushdown = !auth || !actor
       if (!canPushdown && auth && actor) {
         if (spec.path === NOTICES_COLLECTION_PATH && !scopeFilter) {
-          const allowed = auth.authorize(actor, 'resource:read', {
-            type: 'collection',
-            workspaceId: actor.workspaceId,
-            collection: NOTICES_COLLECTION_PATH,
-          }).allowed
-          if (!allowed) {
+          const dec =
+            typeof auth.authorizeAsync === 'function'
+              ? await auth.authorizeAsync(actor, 'resource:read', {
+                  type: 'collection',
+                  workspaceId: actor.workspaceId,
+                  collection: NOTICES_COLLECTION_PATH,
+                })
+              : auth.authorize(actor, 'resource:read', {
+                  type: 'collection',
+                  workspaceId: actor.workspaceId,
+                  collection: NOTICES_COLLECTION_PATH,
+                })
+          if (!dec.allowed) {
             return {
               kind: 'collection' as const,
               path: spec.path,
               id: spec.id,
               label: spec.label ?? spec.id,
               view: spec.view ?? null,
-              schema: this.host.schemaForCurrent(spec, schema),
+              schema: await currentSchemaAsync(),
               total: 0,
               offset,
               limit,
@@ -1156,20 +1319,28 @@ export class DatabaseQueryEngine {
         ) {
           const target = resolveScopeTarget(COMMENTS_COLLECTION_PATH, '', { targetPath: liveFilter.targetPath })
           if (target.collection !== COMMENTS_COLLECTION_PATH && target.id) {
-            const allowed = auth.authorize(actor, 'resource:read', {
-              type: 'record',
-              workspaceId: actor.workspaceId,
-              collection: target.collection,
-              recordId: target.id,
-            }).allowed
-            if (!allowed) {
+            const dec =
+              typeof auth.authorizeAsync === 'function'
+                ? await auth.authorizeAsync(actor, 'resource:read', {
+                    type: 'record',
+                    workspaceId: actor.workspaceId,
+                    collection: target.collection,
+                    recordId: target.id,
+                  })
+                : auth.authorize(actor, 'resource:read', {
+                    type: 'record',
+                    workspaceId: actor.workspaceId,
+                    collection: target.collection,
+                    recordId: target.id,
+                  })
+            if (!dec.allowed) {
               return {
                 kind: 'collection' as const,
                 path: spec.path,
                 id: spec.id,
                 label: spec.label ?? spec.id,
                 view: spec.view ?? null,
-                schema: this.host.schemaForCurrent(spec, schema),
+                schema: await currentSchemaAsync(),
                 total: 0,
                 offset,
                 limit,
@@ -1188,20 +1359,28 @@ export class DatabaseQueryEngine {
             typeof liveFilter.collection === 'string' && liveFilter.collection.trim()
               ? liveFilter.collection.trim()
               : PAGES_COLLECTION_PATH
-          const allowed = auth.authorize(actor, 'resource:read', {
-            type: 'record',
-            workspaceId: actor.workspaceId,
-            collection: parentCol,
-            recordId: liveFilter.pageId.trim(),
-          }).allowed
-          if (!allowed) {
+          const dec =
+            typeof auth.authorizeAsync === 'function'
+              ? await auth.authorizeAsync(actor, 'resource:read', {
+                  type: 'record',
+                  workspaceId: actor.workspaceId,
+                  collection: parentCol,
+                  recordId: liveFilter.pageId.trim(),
+                })
+              : auth.authorize(actor, 'resource:read', {
+                  type: 'record',
+                  workspaceId: actor.workspaceId,
+                  collection: parentCol,
+                  recordId: liveFilter.pageId.trim(),
+                })
+          if (!dec.allowed) {
             return {
               kind: 'collection' as const,
               path: spec.path,
               id: spec.id,
               label: spec.label ?? spec.id,
               view: spec.view ?? null,
-              schema: this.host.schemaForCurrent(spec, schema),
+              schema: await currentSchemaAsync(),
               total: 0,
               offset,
               limit,
@@ -1210,7 +1389,8 @@ export class DatabaseQueryEngine {
           }
           canPushdown = true
         } else {
-          const rbacIds = this.host.access.resolvePushdownAllowedIds(spec.path, scopeFilter, trash)
+          if (this.host.shares?.hasSqlDriver()) await this.host.shares.listRecordsAsync(spec.path)
+          const rbacIds = await this.host.access.resolvePushdownAllowedIdsAsync(spec.path, scopeFilter, trash)
           if (rbacIds !== null) {
             canPushdown = true
             if (pushdownIds) {
@@ -1226,7 +1406,7 @@ export class DatabaseQueryEngine {
                 id: spec.id,
                 label: spec.label ?? spec.id,
                 view: spec.view ?? null,
-                schema: this.host.schemaForCurrent(spec, schema),
+                schema: await currentSchemaAsync(),
                 total: 0,
                 offset,
                 limit,
@@ -1240,7 +1420,7 @@ export class DatabaseQueryEngine {
         const pageFilter = treeRootField
           ? { ...(liveFilter ?? {}), $treeRoot: treeRootField }
           : liveFilter
-        this.ensureFilterGroupIndexes(spec.path, pageFilter)
+        await this.ensureFilterGroupIndexesAsync(spec.path, pageFilter)
         const pushed = await spec.listPage({
           ids: pushdownIds,
           q,
@@ -1254,14 +1434,14 @@ export class DatabaseQueryEngine {
           offset,
         })
         if (pushed) {
-          const slice = this.decorateSlice(spec, pushed.rows, columnKeys)
+          const slice = await this.decorateSliceAsync(spec, pushed.rows, columnKeys)
           return {
             kind: 'collection' as const,
             path: spec.path,
             id: spec.id,
             label: spec.label ?? spec.id,
             view: spec.view ?? null,
-            schema: this.host.schemaForCurrent(spec, schema),
+            schema: await currentSchemaAsync(),
             total: pushed.total,
             offset,
             limit,
@@ -1278,25 +1458,31 @@ export class DatabaseQueryEngine {
         }
       }
     }
-    if (auth && actor) auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
+    if (auth && actor) {
+      if (this.host.tags.hasSqlDriver() && typeof auth.preloadCollectionAsync === 'function') {
+        await auth.preloadCollectionAsync(actor.workspaceId, spec.path, actor.accountId)
+      } else {
+        auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
+      }
+    }
     try {
       const overlay = listNeedsMatchOverlay(liveFilter, q, sortField, page?.sorts)
       const pack = await this.visibleSortedCollectionRows(spec, query, sortField, sortDir, page?.sorts, overlay)
       const visible = scopeFilter ? pack[scopeFilter] : pack.rows
       const tagFilter = spec.path === TAGS_COLLECTION_PATH ? String(filter?.tagId ?? '').trim() : ''
-      if (tagFilter) schema = schemaWithTagPack(schema, this.host.tags.get(tagFilter))
-      const packs = this.host.tags.list()
+      if (tagFilter) schema = schemaWithTagPack(schema, await this.host.tags.getAsync(tagFilter))
+      const packs = await this.host.tags.listAsync()
       const matched = visible.filter((row) => matchListFilter(row, liveFilter, schema, packs) && matchQuery(row, q, packs))
       const sorted = treeRootField ? selectTreeRootRows(matched, treeRootField) : matched
       const total = sorted.length
-      const slice = this.decorateSlice(spec, sorted.slice(offset, offset + limit), columnKeys)
+      const slice = await this.decorateSliceAsync(spec, sorted.slice(offset, offset + limit), columnKeys)
       return {
         kind: 'collection' as const,
         path: spec.path,
         id: spec.id,
         label: spec.label ?? spec.id,
         view: spec.view ?? null,
-        schema: this.host.schemaForCurrent(spec, schema),
+        schema: await currentSchemaAsync(),
         total,
         offset,
         limit,
@@ -1336,22 +1522,46 @@ export class DatabaseQueryEngine {
         id: spec.id,
         label: spec.label ?? spec.id,
         view: spec.view ?? null,
-        schema: this.host.schemaForCurrent(spec),
+        schema: this.host.schemaForCurrentAsync
+          ? await this.host.schemaForCurrentAsync(spec)
+          : this.host.schemaForCurrent(spec),
         caps,
       }
     }
     if (parts.length === 2) {
       const record = await spec.get(parts[1]!)
       if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
-      this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+      if (this.host.tags.hasSqlDriver()) {
+        await this.host.tags.deletedIdsAsync(spec.path)
+      }
+      if (this.host.shares?.hasSqlDriver()) {
+        await this.host.shares.listRecordsAsync(spec.path)
+      }
+      if (this.host.assertLiveRecordAsync) {
+        await this.host.assertLiveRecordAsync(spec, record.id, 'resource:read', record)
+      } else {
+        this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+      }
+      const value = await this.host.tags.withPrefetchedOverlaysAsync(
+        [{ collection: spec.path, recordId: record.id }],
+        { tags: true, meta: true, banners: true, warmList: true },
+        async () => {
+          const dec = this.host.decorateRecordAsync
+            ? await this.host.decorateRecordAsync(spec, record)
+            : this.host.decorateRecord(spec, record)
+          return withoutContent(spec, this.host.withBanner(spec, dec))
+        },
+      )
       return {
         kind: 'record' as const,
         path: `${spec.path}/${record.id}`,
         id: spec.id,
         label: spec.label ?? spec.id,
-        schema: this.host.schemaForCurrent(spec),
+        schema: this.host.schemaForCurrentAsync
+          ? await this.host.schemaForCurrentAsync(spec)
+          : this.host.schemaForCurrent(spec),
         caps,
-        value: withoutContent(spec, this.host.withBanner(spec, this.host.decorateRecord(spec, record))),
+        value,
       }
     }
     throw new Error(`path too deep: ${normalizeCollectionPath(path)}`)
@@ -1366,18 +1576,39 @@ export class DatabaseQueryEngine {
     if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
     const record = await spec.get(parts[1]!)
     if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
-    this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
-    const decorated = withoutContent(spec, this.host.withBanner(spec, this.host.decorateRecord(spec, record)))
+    if (this.host.tags.hasSqlDriver()) {
+      await this.host.tags.deletedIdsAsync(spec.path)
+    }
+    if (this.host.shares?.hasSqlDriver()) {
+      await this.host.shares.listRecordsAsync(spec.path)
+    }
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, record.id, 'resource:read', record)
+    } else {
+      this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+    }
+    const decorated = await this.host.tags.withPrefetchedOverlaysAsync(
+      [{ collection: spec.path, recordId: record.id }],
+      { tags: true, meta: true, banners: true, warmList: true },
+      async () => {
+        const dec = this.host.decorateRecordAsync
+          ? await this.host.decorateRecordAsync(spec, record)
+          : this.host.decorateRecord(spec, record)
+        return withoutContent(spec, this.host.withBanner(spec, dec))
+      },
+    )
     return {
       kind: 'record' as const,
       path: `${spec.path}/${record.id}`,
-      schema: this.host.schemaForCurrent(spec),
+      schema: this.host.schemaForCurrentAsync
+        ? await this.host.schemaForCurrentAsync(spec)
+        : this.host.schemaForCurrent(spec),
       value: decorated,
     }
   }
 
   async collectTag(id: string) {
-    const found = this.host.tags.collect(id)
+    const found = await this.host.tags.collectAsync(id)
     const labels = new Map(this.host.collectionsList().map((spec) => [spec.path, spec.label ?? spec.id]))
     if (!found.items.length) return { tag: found.tag, items: [] }
     const byCol = new Map<string, string[]>()
@@ -1388,14 +1619,27 @@ export class DatabaseQueryEngine {
     }
     const allowedKeys = new Set<string>()
     const auth = this.host.authorization()
-    const actor = auth?.currentActor()
+    const actor = auth
+      ? this.host.tags.hasSqlDriver() && typeof auth.currentActorAsync === 'function'
+        ? await auth.currentActorAsync()
+        : auth.currentActor()
+      : null
     for (const [col, ids] of byCol) {
-      const deleted = this.host.tags.deletedIds(col)
+      const deleted = await this.host.tags.deletedIdsAsync(col)
       const liveIds = deleted.size ? ids.filter((recId) => !deleted.has(recId)) : ids
       if (!liveIds.length) continue
-      if (auth && actor) auth.preloadCollection(actor.workspaceId, col, actor.accountId)
+      if (auth && actor) {
+        if (this.host.tags.hasSqlDriver() && typeof auth.preloadCollectionAsync === 'function') {
+          await auth.preloadCollectionAsync(actor.workspaceId, col, actor.accountId)
+        } else {
+          auth.preloadCollection(actor.workspaceId, col, actor.accountId)
+        }
+      }
       try {
-        for (const row of this.host.visibleRecords(col, liveIds.map((recId) => ({ id: recId })))) {
+        const visible = this.host.visibleRecordsAsync
+          ? await this.host.visibleRecordsAsync(col, liveIds.map((recId) => ({ id: recId })))
+          : this.host.visibleRecords(col, liveIds.map((recId) => ({ id: recId })))
+        for (const row of visible) {
           allowedKeys.add(`${col}\0${String(row.id ?? '')}`)
         }
       } finally {

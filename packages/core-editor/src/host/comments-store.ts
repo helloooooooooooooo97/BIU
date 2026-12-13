@@ -6,6 +6,13 @@ import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
 import { CREATE_EDITOR_V2_SQL } from '@biu/host-storage/sqlite'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import type { SqlDriverPort } from '@biu/host-runtime/ports'
+import {
+  createSqlParams,
+  executeNativeOrFallback,
+  queryNativeOrFallback,
+  queryOneNativeOrFallback,
+} from '@biu/host-storage/sql-portable'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 type SQLInputValue = import('node:sqlite').SQLInputValue
@@ -181,6 +188,7 @@ export function commentToRecord(row: CommentRow): DbRecord {
 }
 
 export class CommentsStore {
+  private rootDriver: SqlDriverPort | null = null
   private db: DatabaseSync | null = null
   private ownsDb = false
   private baseSqlitePath = ''
@@ -195,6 +203,26 @@ export class CommentsStore {
       /* ignore already-closed shard handle */
     }
   })
+
+  openSqlDriver(driver: SqlDriverPort | null) {
+    this.closeOwnedDb()
+    this.db = null
+    this.ownsDb = false
+    this.rootDriver = driver
+    this.file = ''
+    this.rows = []
+    return this
+  }
+
+  hasSqlDriver(): boolean {
+    return Boolean(this.rootDriver)
+  }
+
+  driverFor(explicitWorkspaceId?: string): SqlDriverPort | null {
+    if (!this.rootDriver) return null
+    const ws = this.resolveWorkspaceId(explicitWorkspaceId)
+    return typeof this.rootDriver.forWorkspace === 'function' ? this.rootDriver.forWorkspace(ws) : this.rootDriver
+  }
 
   private closeOwnedDb(except?: DatabaseSync | null) {
     this.shardDbs.clear()
@@ -711,6 +739,229 @@ export class CommentsStore {
     const removed = before - this.rows.length
     if (removed > 0) this.persist()
     return removed
+  }
+
+  private ensuredDrivers = new WeakSet<SqlDriverPort>()
+  private ensuringDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
+
+  private async ensureDriverColumnAsync(driver: SqlDriverPort): Promise<void> {
+    if (driver.dialect === 'postgres' || this.ensuredDrivers.has(driver)) return
+    let pending = this.ensuringDrivers.get(driver)
+    if (!pending) {
+      pending = (async () => {
+        const cols = await driver.query<{ name: string }>('PRAGMA table_info(editor_comments)')
+        if (cols.length > 0 && !cols.some((col) => col.name === 'workspace_id')) {
+          await driver.execRaw(`ALTER TABLE editor_comments ADD COLUMN workspace_id TEXT NOT NULL DEFAULT ''`)
+        }
+        await driver.execRaw(
+          'CREATE INDEX IF NOT EXISTS editor_comments_ws_target ON editor_comments(workspace_id, target_path, created_at)',
+        )
+        this.ensuredDrivers.add(driver)
+      })().finally(() => {
+        this.ensuringDrivers.delete(driver)
+      })
+      this.ensuringDrivers.set(driver, pending)
+    }
+    await pending
+  }
+
+  // ---- Native Async SqlDriverPort APIs (zero Atomics.wait) ----
+
+  async listAsync(targetPath?: string, opts?: CommentListOptions): Promise<CommentRow[]> {
+    const driver = this.driverFor(opts?.workspaceId)
+    if (!driver) return this.list(targetPath, opts)
+    await this.ensureDriverColumnAsync(driver)
+    const norm = targetPath ? targetPath.trim() : ''
+    const ws = this.resolveWorkspaceId(opts?.workspaceId)
+    const { limit, offset } = this.clampListPage(opts)
+    const p = createSqlParams(driver.dialect)
+    const clauses: string[] = []
+    if (norm) clauses.push(`target_path = ${p.add(norm)}`)
+    if (ws) clauses.push(`workspace_id = ${p.add(ws)}`)
+    const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
+    const rows = await queryNativeOrFallback<SqlCommentRow>(
+      driver,
+      `SELECT id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, workspace_id, created_at, updated_at
+       FROM editor_comments ${whereSql} ORDER BY created_at ASC, id ASC LIMIT ${p.add(limit)} OFFSET ${p.add(offset)}`,
+      p.params,
+    )
+    return rows.map(rowFromSql)
+  }
+
+  async getAsync(id: string, opts?: { workspaceId?: string }): Promise<CommentRow | null> {
+    const driver = this.driverFor(opts?.workspaceId)
+    if (!driver) return this.get(id, opts)
+    await this.ensureDriverColumnAsync(driver)
+    const ws = this.resolveWorkspaceId(opts?.workspaceId)
+    const p = createSqlParams(driver.dialect)
+    const row = await queryOneNativeOrFallback<SqlCommentRow>(
+      driver,
+      `SELECT id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, workspace_id, created_at, updated_at
+       FROM editor_comments WHERE id = ${p.add(id)}`,
+      p.params,
+    )
+    if (!row) return null
+    const parsed = rowFromSql(row)
+    if (ws && (parsed.workspaceId ?? '') !== ws) return null
+    return parsed
+  }
+
+  async createAsync(input: CommentInput): Promise<CommentRow> {
+    const driver = this.driverFor(input.workspaceId)
+    if (!driver) return this.create(input)
+    await this.ensureDriverColumnAsync(driver)
+    const now = Date.now()
+    const body = String(input.body ?? '').trim()
+    const targetPath = String(input.targetPath ?? '').trim()
+    const parentId = String(input.parentId ?? '').trim()
+    const anchor = normalizeCommentAnchor(input.anchor)
+    const workspaceId = this.resolveWorkspaceId(input.workspaceId)
+
+    const existsId = async (candidate: string) => {
+      const p = createSqlParams(driver.dialect)
+      const hit = await queryOneNativeOrFallback(
+        driver,
+        `SELECT 1 FROM editor_comments WHERE id = ${p.add(candidate)} LIMIT 1`,
+        p.params,
+      )
+      return Boolean(hit)
+    }
+
+    const requested = typeof input.id === 'string' ? input.id.trim() : ''
+    let id = requested && isAssignableRecordId(requested) && !(await existsId(requested)) ? requested : allocateRecordId()
+    while (await existsId(id)) id = allocateRecordId()
+    const threadId = String(input.threadId ?? '').trim() || parentId || id
+    const row: CommentRow = {
+      id,
+      title: summarizeBody(body),
+      body,
+      targetPath,
+      threadId,
+      parentId,
+      status: normalizeCommentStatus(input.status),
+      anchor,
+      author: String(input.author ?? '').trim() || '用户',
+      ...(workspaceId ? { workspaceId } : {}),
+      createdAt: now,
+      updatedAt: now,
+    }
+    const p = createSqlParams(driver.dialect)
+    await executeNativeOrFallback(
+      driver,
+      `INSERT INTO editor_comments (
+         id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, workspace_id, created_at, updated_at
+       ) VALUES (${p.addMany([
+         row.id,
+         row.title,
+         row.body,
+         row.targetPath,
+         row.threadId,
+         row.parentId,
+         row.status,
+         row.anchor ? JSON.stringify(row.anchor) : '',
+         row.author,
+         workspaceId,
+         row.createdAt,
+         row.updatedAt,
+       ])})`,
+      p.params,
+    )
+    return row
+  }
+
+  async updateAsync(
+    id: string,
+    patch: {
+      body?: string
+      status?: CommentStatus
+      anchor?: CommentAnchor | string | null
+    },
+    opts?: { workspaceId?: string },
+  ): Promise<CommentRow> {
+    const driver = this.driverFor(opts?.workspaceId)
+    if (!driver) return this.update(id, patch, opts)
+    const cur = await this.getAsync(id, opts)
+    if (!cur) throw new Error(`unknown comment: ${id}`)
+    const body = patch.body !== undefined ? String(patch.body).trim() : cur.body
+    const status = patch.status !== undefined ? normalizeCommentStatus(patch.status) : cur.status
+    const anchor = patch.anchor !== undefined ? normalizeCommentAnchor(patch.anchor) : cur.anchor
+    const next: CommentRow = {
+      ...cur,
+      title: summarizeBody(body),
+      body,
+      status,
+      anchor,
+      updatedAt: Date.now(),
+    }
+    const p = createSqlParams(driver.dialect)
+    await executeNativeOrFallback(
+      driver,
+      `UPDATE editor_comments
+       SET title = ${p.add(next.title)}, body = ${p.add(next.body)}, status = ${p.add(next.status)},
+           anchor_json = ${p.add(next.anchor ? JSON.stringify(next.anchor) : '')}, updated_at = ${p.add(next.updatedAt)}
+       WHERE id = ${p.add(id)}`,
+      p.params,
+    )
+    return next
+  }
+
+  async removeAsync(id: string, opts?: { workspaceId?: string }): Promise<boolean> {
+    const driver = this.driverFor(opts?.workspaceId)
+    if (!driver) return this.remove(id, opts)
+    const ws = this.resolveWorkspaceId(opts?.workspaceId)
+    const target = await this.getAsync(id, opts)
+    if (!target) return false
+    const isRoot = !target.parentId && target.threadId === target.id
+    const p = createSqlParams(driver.dialect)
+    if (isRoot) {
+      if (ws) {
+        await executeNativeOrFallback(
+          driver,
+          `DELETE FROM editor_comments WHERE (id = ${p.add(id)} OR thread_id = ${p.add(id)}) AND workspace_id = ${p.add(ws)}`,
+          p.params,
+        )
+      } else {
+        await executeNativeOrFallback(
+          driver,
+          `DELETE FROM editor_comments WHERE id = ${p.add(id)} OR thread_id = ${p.add(id)}`,
+          p.params,
+        )
+      }
+    } else if (ws) {
+      await executeNativeOrFallback(
+        driver,
+        `DELETE FROM editor_comments WHERE id = ${p.add(id)} AND workspace_id = ${p.add(ws)}`,
+        p.params,
+      )
+    } else {
+      await executeNativeOrFallback(
+        driver,
+        `DELETE FROM editor_comments WHERE id = ${p.add(id)}`,
+        p.params,
+      )
+    }
+    return true
+  }
+
+  async removeByTargetAsync(targetPath: string, opts?: { workspaceId?: string }): Promise<number> {
+    const driver = this.driverFor(opts?.workspaceId)
+    if (!driver) return this.removeByTarget(targetPath, opts)
+    const norm = targetPath.trim()
+    if (!norm) return 0
+    const ws = this.resolveWorkspaceId(opts?.workspaceId)
+    const p = createSqlParams(driver.dialect)
+    const info = ws
+      ? await executeNativeOrFallback(
+          driver,
+          `DELETE FROM editor_comments WHERE target_path = ${p.add(norm)} AND workspace_id = ${p.add(ws)}`,
+          p.params,
+        )
+      : await executeNativeOrFallback(
+          driver,
+          `DELETE FROM editor_comments WHERE target_path = ${p.add(norm)}`,
+          p.params,
+        )
+    return Number(info.changes) || 0
   }
 
   private fromRaw(item: unknown): CommentRow | null {

@@ -103,39 +103,71 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput, opts?:
       const store = account?.store as
         | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
             canUpdateRecord?: (collection: string, recordId: string) => boolean
+            tenantForRecordAsync?: (collection: string, recordId: string) => Promise<{ accountId: string; workspaceId: string } | null>
+            canReadRecordAsync?: (collection: string, recordId: string) => Promise<boolean>
+            activeWorkspaceIdAsync?: () => Promise<string | null>
             authorization?: NonNullable<ReturnType<typeof getAccountPort>>['authorization']
           })
         | undefined
-      const authorization = account?.authorization ?? store?.authorization
-      const tenant = store?.tenantForRecord?.('/agents', sessionId)
+      const authorization = (account?.authorization ?? store?.authorization) as
+        | (NonNullable<NonNullable<ReturnType<typeof getAccountPort>>['authorization']> & {
+            currentActorAsync?: () => Promise<
+              ReturnType<NonNullable<NonNullable<NonNullable<ReturnType<typeof getAccountPort>>['authorization']>['currentActor']>>
+            >
+            authorizeAsync?: (
+              actor: NonNullable<
+                ReturnType<NonNullable<NonNullable<NonNullable<ReturnType<typeof getAccountPort>>['authorization']>['currentActor']>>
+              >,
+              action: string,
+              resource: { type: 'record'; workspaceId: string; collection: string; recordId: string },
+            ) => Promise<{ allowed: boolean }>
+          })
+        | undefined
+      const tenant = store?.tenantForRecordAsync
+        ? await store.tenantForRecordAsync('/agents', sessionId)
+        : store?.tenantForRecord?.('/agents', sessionId)
       const requestWs = currentRequestWorkspaceId().trim()
       const workspaceMismatch = Boolean(tenant?.workspaceId && requestWs && tenant.workspaceId !== requestWs)
 
       let writable = false
       if (typeof store?.canUpdateRecord === 'function') {
         writable = Boolean(store.canUpdateRecord('/agents', sessionId))
-      } else if (authorization?.authorize) {
-        const workspaceId = requestWs || tenant?.workspaceId || String(store?.activeWorkspaceId?.() ?? '').trim()
+      } else if (authorization?.authorizeAsync || authorization?.authorize) {
+        const workspaceId =
+          requestWs ||
+          tenant?.workspaceId ||
+          String(
+            store?.activeWorkspaceIdAsync
+              ? ((await store.activeWorkspaceIdAsync()) ?? '')
+              : (store?.activeWorkspaceId?.() ?? ''),
+          ).trim()
         const actor =
-          authorization.currentActor?.() ??
+          (typeof authorization.currentActorAsync === 'function'
+            ? await authorization.currentActorAsync()
+            : authorization.currentActor?.()) ??
           (workspaceId ? ({ type: 'account', accountId, workspaceId } as const) : null)
-        writable = Boolean(
-          actor &&
-            workspaceId &&
-            authorization.authorize(actor, 'resource:update', {
-              type: 'record',
-              workspaceId,
-              collection: '/agents',
-              recordId: sessionId,
-            }).allowed,
-        )
+        if (actor && workspaceId) {
+          const decision = authorization.authorizeAsync
+            ? await authorization.authorizeAsync(actor, 'resource:update', {
+                type: 'record',
+                workspaceId,
+                collection: '/agents',
+                recordId: sessionId,
+              })
+            : authorization.authorize!(actor, 'resource:update', {
+                type: 'record',
+                workspaceId,
+                collection: '/agents',
+                recordId: sessionId,
+              })
+          writable = Boolean(decision.allowed)
+        }
       } else {
         // Fallback for lightweight stores without canUpdateRecord/authorization: require ownership, never read-only viewer access
-        writable = Boolean(
-          store?.canReadRecord?.('/agents', sessionId) &&
-            tenant?.accountId &&
-            tenant.accountId === accountId,
-        )
+        const canRead = store?.canReadRecordAsync
+          ? await store.canReadRecordAsync('/agents', sessionId)
+          : store?.canReadRecord?.('/agents', sessionId)
+        writable = Boolean(canRead && tenant?.accountId && tenant.accountId === accountId)
       }
 
       if (!writable || workspaceMismatch) {

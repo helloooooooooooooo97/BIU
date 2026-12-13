@@ -1,6 +1,13 @@
 import { performance } from 'node:perf_hooks'
 import { Pool, TypeOverrides, type PoolClient, type PoolConfig, type QueryResult } from 'pg'
-import { PG_CORE_TABLES_DDL, PG_SCHEMA_DDL, buildPgEventsSchemaDdl } from './pg-schema.ts'
+import {
+  PG_CORE_TABLES_DDL,
+  PG_SCHEMA_DDL,
+  buildPgEventsSchemaDdl,
+  pgWorkspaceEventsSchemaName,
+  pgWorkspaceSchemaName,
+  quotePgIdentifier,
+} from './pg-schema.ts'
 import {
   parsePgSchemaTableMeta,
   parseSqliteControlCommand,
@@ -8,7 +15,10 @@ import {
   translateSql,
 } from './pg-sql-translate.mjs'
 import { getSqliteObserver } from './sqlite-pool.ts'
+import { safeWorkspaceDirName } from './workspace-shards.ts'
 import type {
+  SqlBatchQuery,
+  SqlBatchStatement,
   SqlDialect,
   SqlDriverPort,
   SqlHealthResult,
@@ -24,6 +34,18 @@ export interface TranslateSqlOptions {
 }
 
 export const BIU_PG_TABLE_META = parsePgSchemaTableMeta(PG_SCHEMA_DDL)
+
+/** Fast-path detector for SQLite control commands (`PRAGMA`, `ATTACH`, `DETACH`). */
+const PG_CONTROL_CMD_RE = /^\s*(?:PRAGMA|ATTACH|DETACH)\b/i
+
+/**
+ * Fast-path detector for SQLite-specific syntax that requires translation.
+ * Native portable PostgreSQL SQL (`$1..$N`, `INSERT ... ON CONFLICT DO UPDATE`, `= ANY($1::text[])`,
+ * `lower(...)`, `GREATEST(...)`, `strpos(...)`, `CAST(... AS BIGINT)`) fails this single regex test
+ * in nanoseconds and bypasses full tokenization & regex rewriting completely.
+ */
+const PG_SQLITE_SYNTAX_RE =
+  /\?|\bINSERT\s+OR\b|\bBEGIN\s+(?:IMMEDIATE|EXCLUSIVE|DEFERRED)\b|\b(?:eventsdb|temp)\.|\bWITHOUT\s+ROWID\b|\b(?:json_each|json_extract|instr|sqlite_master)\b|\bCOLLATE\s+NOCASE\b|\bCROSS\s+JOIN\b|\browid\b|\bAS\s+INTEGER\b|\b(?:CREATE\s+VIRTUAL\s+TABLE|CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER|DROP\s+TRIGGER|VACUUM|pages_fts|channel_messages_fts)\b|\b(?:MAX|MIN)\s*\([^)]*,/i
 
 /**
  * Translates SQLite-flavored SQL into PostgreSQL-compatible SQL:
@@ -196,6 +218,27 @@ export interface PostgresSqlDriverOptions extends Omit<PoolConfig, 'connectionSt
   eventsSchema?: string
 }
 
+type TaggedPoolClient = PoolClient & { __biuSearchPath?: string }
+
+interface PgSharedPoolState {
+  readonly pool: Pool
+  readonly autoEnsureSchema: boolean
+  readonly ensuredCoreSchemas: Map<string, Promise<void>>
+  readonly ensuredEventSchemas: Map<string, Promise<void>>
+  readonly workspaceDrivers: Map<string, PostgresSqlDriver>
+  readonly eventsDrivers: Map<string, PostgresSqlDriver>
+  hasScopedSearchPath: boolean
+  closed: boolean
+}
+
+interface PgScopedChildConfig {
+  state: PgSharedPoolState
+  root: PostgresSqlDriver
+  mainSchema: string
+  eventsSchema: string
+  isEventsOnly: boolean
+}
+
 function toRunResult(res: Pick<QueryResult, 'rows' | 'rowCount'>): SqlRunResult {
   const first = res.rows?.[0] as Record<string, unknown> | undefined
   const rowid = first?.id ?? first?.rowid
@@ -216,27 +259,59 @@ function extractPgErrorCode(err: unknown): string | number {
   return 'PG_ERROR'
 }
 
-type TaggedPoolClient = PoolClient & { __biuSearchPath?: string }
+function formatSearchPath(schema: string): string {
+  if (schema === 'public') return 'public'
+  return quotePgIdentifier(schema)
+}
+
+async function ensureClientSearchPath(client: TaggedPoolClient, desiredSearchPath: string): Promise<void> {
+  // Fresh PostgreSQL connections start on default search_path (`"$user", public`),
+  // so `public` requires zero roundtrips on untouched connections.
+  if (client.__biuSearchPath === undefined && desiredSearchPath === 'public') {
+    client.__biuSearchPath = 'public'
+    return
+  }
+  if (client.__biuSearchPath === desiredSearchPath) return
+  await client.query(`SET search_path TO ${desiredSearchPath}`)
+  client.__biuSearchPath = desiredSearchPath
+}
 
 /**
  * Distributed PostgreSQL `SqlDriverPort` backed directly by `pg.Pool`.
+ * Supports lightweight schema-scoped workspace & events views sharing the same `pg.Pool`
+ * with cached per-client `search_path` (zero extra roundtrips on warm connections) and
+ * zero-regex native SQL fast paths.
  */
 export class PostgresSqlDriver implements SqlDriverPort {
   readonly driver = 'postgres'
   readonly dialect: SqlDialect = 'postgres'
   readonly isDistributed = true
 
-  private readonly pool: Pool
-  private readonly autoEnsureSchema: boolean
-  private readonly mainSchema: string
-  private readonly eventsSchema: string
-  private schemaReadyPromise: Promise<void> | null = null
-  private schemaEnsured = false
-  private closed = false
+  private readonly state: PgSharedPoolState
+  private readonly root: PostgresSqlDriver
+  private readonly isScopedView: boolean
+  readonly mainSchema: string
+  readonly eventsSchema: string
+  private readonly isEventsOnly: boolean
+  private readonly desiredSearchPath: string
 
-  constructor(connectionString: string, opts: PostgresSqlDriverOptions = {}) {
+  constructor(connectionString: string, opts: PostgresSqlDriverOptions = {}, scoped?: PgScopedChildConfig) {
+    if (scoped) {
+      this.state = scoped.state
+      this.root = scoped.root
+      this.isScopedView = true
+      this.mainSchema = scoped.mainSchema
+      this.eventsSchema = scoped.eventsSchema
+      this.isEventsOnly = scoped.isEventsOnly
+      this.desiredSearchPath = formatSearchPath(scoped.mainSchema)
+      if (scoped.mainSchema !== 'public') {
+        this.state.hasScopedSearchPath = true
+      }
+      return
+    }
+
     const { autoEnsureSchema = true, pool, mainSchema = 'public', eventsSchema = 'events', ...poolConfig } = opts
-    this.pool =
+    const resolvedPool =
       pool ??
       new Pool({
         connectionString,
@@ -248,56 +323,93 @@ export class PostgresSqlDriver implements SqlDriverPort {
         types: PG_TYPES,
         ...poolConfig,
       })
-    this.pool.on?.('error', () => {
+    resolvedPool.on?.('error', () => {
       // pg.Pool evicts broken idle clients automatically; keep a listener so Node never crashes.
     })
-    this.autoEnsureSchema = autoEnsureSchema
+    this.state = {
+      pool: resolvedPool,
+      autoEnsureSchema,
+      ensuredCoreSchemas: new Map(),
+      ensuredEventSchemas: new Map(),
+      workspaceDrivers: new Map(),
+      eventsDrivers: new Map(),
+      hasScopedSearchPath: mainSchema !== 'public',
+      closed: false,
+    }
+    this.root = this
+    this.isScopedView = false
     this.mainSchema = mainSchema
     this.eventsSchema = eventsSchema
-  }
-
-  private async applySearchPath(client: TaggedPoolClient): Promise<void> {
-    const desired = quoteIdent(this.mainSchema)
-    if (client.__biuSearchPath !== desired) {
-      await client.query(`SET search_path TO ${desired}`)
-      client.__biuSearchPath = desired
-    }
-  }
-
-  private async withSchemaQueryable<R>(fn: (queryable: Pick<PoolClient, 'query'>) => Promise<R>): Promise<R> {
-    if (this.mainSchema === 'public') {
-      return fn(this.pool)
-    }
-    const client = (await this.pool.connect()) as TaggedPoolClient
-    let destroy = false
-    try {
-      try {
-        await this.applySearchPath(client)
-      } catch (err) {
-        destroy = true
-        throw err
-      }
-      return await fn(client)
-    } finally {
-      client.release(destroy)
-    }
+    this.isEventsOnly = false
+    this.desiredSearchPath = formatSearchPath(mainSchema)
   }
 
   private async ensureSchemaReady(): Promise<void> {
-    if (!this.autoEnsureSchema || this.schemaEnsured) return
-    if (!this.schemaReadyPromise) {
-      this.schemaReadyPromise = (async () => {
-        if (this.mainSchema === 'public' && this.eventsSchema === 'events') {
-          await this.pool.query(PG_SCHEMA_DDL)
-        } else {
-          await this.pool.query(buildPgEventsSchemaDdl(this.eventsSchema))
-          const client = (await this.pool.connect()) as TaggedPoolClient
+    if (!this.state.autoEnsureSchema) return
+
+    if (this.isEventsOnly) {
+      let pending = this.state.ensuredEventSchemas.get(this.mainSchema)
+      if (!pending) {
+        const schema = this.mainSchema
+        pending = this.state.pool
+          .query(buildPgEventsSchemaDdl(schema))
+          .then(() => undefined)
+          .catch((err) => {
+            this.state.ensuredEventSchemas.delete(schema)
+            throw err
+          })
+        this.state.ensuredEventSchemas.set(schema, pending)
+      }
+      await pending
+      return
+    }
+
+    let pending = this.state.ensuredCoreSchemas.get(this.mainSchema)
+    if (!pending) {
+      const schema = this.mainSchema
+      if (schema === 'public' && this.eventsSchema === 'events') {
+        pending = (
+          this.state.hasScopedSearchPath
+            ? (async () => {
+                const client = (await this.state.pool.connect()) as TaggedPoolClient
+                let destroy = false
+                try {
+                  try {
+                    await ensureClientSearchPath(client, 'public')
+                  } catch (err) {
+                    destroy = true
+                    throw err
+                  }
+                  await client.query(PG_SCHEMA_DDL)
+                } finally {
+                  client.release(destroy)
+                }
+              })()
+            : this.state.pool.query(PG_SCHEMA_DDL).then(() => undefined)
+        ).catch((err) => {
+          this.state.ensuredCoreSchemas.delete(schema)
+          throw err
+        })
+      } else {
+        const desiredPath = this.desiredSearchPath
+        const ensureEventsToo = !this.isScopedView && this.eventsSchema !== 'events'
+        const eventsSchema = this.eventsSchema
+        pending = (async () => {
+          if (ensureEventsToo) {
+            await this.state.pool.query(buildPgEventsSchemaDdl(eventsSchema))
+          }
+          const client = (await this.state.pool.connect()) as TaggedPoolClient
           let destroy = false
           try {
-            if (this.mainSchema !== 'public') {
-              await client.query(`CREATE SCHEMA IF NOT EXISTS ${quoteIdent(this.mainSchema)}`)
+            if (schema !== 'public') {
+              await client.query(`CREATE SCHEMA IF NOT EXISTS ${quotePgIdentifier(schema)}`)
             }
-            await this.applySearchPath(client)
+            try {
+              await ensureClientSearchPath(client, desiredPath)
+            } catch (err) {
+              destroy = true
+              throw err
+            }
             await client.query(PG_CORE_TABLES_DDL)
           } catch (err) {
             destroy = true
@@ -305,14 +417,21 @@ export class PostgresSqlDriver implements SqlDriverPort {
           } finally {
             client.release(destroy)
           }
-        }
-        this.schemaEnsured = true
-      })().catch((err) => {
-        this.schemaReadyPromise = null
-        throw err
-      })
+        })().catch((err) => {
+          this.state.ensuredCoreSchemas.delete(schema)
+          throw err
+        })
+      }
+      this.state.ensuredCoreSchemas.set(schema, pending)
     }
-    await this.schemaReadyPromise
+    await pending
+  }
+
+  private prepareSql(sql: string, native: boolean): string {
+    if (native || !PG_SQLITE_SYNTAX_RE.test(sql)) {
+      return sql
+    }
+    return translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
   }
 
   private async runObserved<R>(op: SqlMetricEvent['op'], sql: string, fn: () => Promise<R>): Promise<R> {
@@ -339,73 +458,241 @@ export class PostgresSqlDriver implements SqlDriverPort {
     }
   }
 
-  async query<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]> {
+  private async withQueryable<R>(fn: (queryable: Pick<PoolClient, 'query'>) => Promise<R>): Promise<R> {
+    // Fast direct pool execution when only `public` schema has ever been used on this pool.
+    if (this.mainSchema === 'public' && !this.state.hasScopedSearchPath) {
+      return fn(this.state.pool)
+    }
+    const client = (await this.state.pool.connect()) as TaggedPoolClient
+    let destroy = false
+    try {
+      try {
+        await ensureClientSearchPath(client, this.desiredSearchPath)
+      } catch (err) {
+        destroy = true
+        throw err
+      }
+      return await fn(client)
+    } finally {
+      client.release(destroy)
+    }
+  }
+
+  forWorkspace(workspaceId: string): SqlDriverPort {
+    const ws = String(workspaceId ?? '').trim()
+    if (!ws) return this.root
+    const wsDir = safeWorkspaceDirName(ws)
+    const wsSchema = pgWorkspaceSchemaName(wsDir)
+    const wsEventsSchema = pgWorkspaceEventsSchemaName(wsDir)
+    const existing = this.state.workspaceDrivers.get(wsSchema)
+    if (existing) return existing
+    const child = new PostgresSqlDriver('', {}, {
+      state: this.state,
+      root: this.root,
+      mainSchema: wsSchema,
+      eventsSchema: wsEventsSchema,
+      isEventsOnly: false,
+    })
+    this.state.workspaceDrivers.set(wsSchema, child)
+    return child
+  }
+
+  forEvents(workspaceId?: string): SqlDriverPort {
+    const ws = String(workspaceId ?? '').trim()
+    const evSchema = ws ? pgWorkspaceEventsSchemaName(safeWorkspaceDirName(ws)) : 'events'
+    const existing = this.state.eventsDrivers.get(evSchema)
+    if (existing) return existing
+    const child = new PostgresSqlDriver('', {}, {
+      state: this.state,
+      root: this.root,
+      mainSchema: evSchema,
+      eventsSchema: evSchema,
+      isEventsOnly: true,
+    })
+    this.state.eventsDrivers.set(evSchema, child)
+    return child
+  }
+
+  async hasWorkspace(workspaceId: string): Promise<boolean> {
+    const ws = String(workspaceId ?? '').trim()
+    if (!ws) return false
+    const wsSchema = pgWorkspaceSchemaName(safeWorkspaceDirName(ws))
+    const res = await this.state.pool.query(
+      'SELECT 1 AS ok FROM pg_catalog.pg_namespace WHERE nspname = $1 LIMIT 1',
+      [wsSchema],
+    )
+    return res.rows.length > 0
+  }
+
+  async dropWorkspace(workspaceId: string): Promise<void> {
+    const ws = String(workspaceId ?? '').trim()
+    if (!ws) return
+    const wsDir = safeWorkspaceDirName(ws)
+    const wsSchema = pgWorkspaceSchemaName(wsDir)
+    const wsEventsSchema = pgWorkspaceEventsSchemaName(wsDir)
+    this.state.workspaceDrivers.delete(wsSchema)
+    this.state.eventsDrivers.delete(wsEventsSchema)
+    this.state.ensuredCoreSchemas.delete(wsSchema)
+    this.state.ensuredEventSchemas.delete(wsEventsSchema)
+    await this.state.pool.query(
+      `DROP SCHEMA IF EXISTS ${quotePgIdentifier(wsSchema)} CASCADE; DROP SCHEMA IF EXISTS ${quotePgIdentifier(wsEventsSchema)} CASCADE`,
+    )
+  }
+
+  private async runQuery<T>(sql: string, params: readonly unknown[] | undefined, native: boolean): Promise<T[]> {
     await this.ensureSchemaReady()
-    return this.withSchemaQueryable(async (queryable) => {
-      const ctrl = await emulatePgControlCommand(queryable, sql, {
-        mainSchema: this.mainSchema,
-        eventsSchema: this.eventsSchema,
-      })
-      if (ctrl.handled) return ctrl.rows as T[]
-      const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
-      const res = await this.runObserved('all', translated, () =>
-        queryable.query(translated, normalizePgParams(params)),
+    return this.withQueryable(async (q) => {
+      if (!native && PG_CONTROL_CMD_RE.test(sql)) {
+        const ctrl = await emulatePgControlCommand(q, sql, {
+          mainSchema: this.mainSchema,
+          eventsSchema: this.eventsSchema,
+        })
+        if (ctrl.handled) return ctrl.rows as T[]
+      }
+      const prepared = this.prepareSql(sql, native)
+      const res = await this.runObserved('all', prepared, () =>
+        q.query(prepared, normalizePgParams(params)),
       )
       return res.rows as T[]
     })
   }
 
-  async queryOne<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T | null> {
+  private async runQueryOne<T>(sql: string, params: readonly unknown[] | undefined, native: boolean): Promise<T | null> {
     await this.ensureSchemaReady()
-    return this.withSchemaQueryable(async (queryable) => {
-      const ctrl = await emulatePgControlCommand(queryable, sql, {
-        mainSchema: this.mainSchema,
-        eventsSchema: this.eventsSchema,
-      })
-      if (ctrl.handled) return ((ctrl.rows[0] as T | undefined) ?? null)
-      const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
-      const res = await this.runObserved('get', translated, () =>
-        queryable.query(translated, normalizePgParams(params)),
+    return this.withQueryable(async (q) => {
+      if (!native && PG_CONTROL_CMD_RE.test(sql)) {
+        const ctrl = await emulatePgControlCommand(q, sql, {
+          mainSchema: this.mainSchema,
+          eventsSchema: this.eventsSchema,
+        })
+        if (ctrl.handled) return ((ctrl.rows[0] as T | undefined) ?? null)
+      }
+      const prepared = this.prepareSql(sql, native)
+      const res = await this.runObserved('get', prepared, () =>
+        q.query(prepared, normalizePgParams(params)),
       )
       return (res.rows[0] as T | undefined) ?? null
     })
   }
 
-  async execute(sql: string, params?: readonly unknown[]): Promise<SqlRunResult> {
+  private async runExecute(sql: string, params: readonly unknown[] | undefined, native: boolean): Promise<SqlRunResult> {
     await this.ensureSchemaReady()
-    return this.withSchemaQueryable(async (queryable) => {
-      const ctrl = await emulatePgControlCommand(queryable, sql, {
-        mainSchema: this.mainSchema,
-        eventsSchema: this.eventsSchema,
-      })
-      if (ctrl.handled) return { changes: 0 }
-      const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
-      const res = await this.runObserved('run', translated, () =>
-        queryable.query(translated, normalizePgParams(params)),
+    return this.withQueryable(async (q) => {
+      if (!native && PG_CONTROL_CMD_RE.test(sql)) {
+        const ctrl = await emulatePgControlCommand(q, sql, {
+          mainSchema: this.mainSchema,
+          eventsSchema: this.eventsSchema,
+        })
+        if (ctrl.handled) return { changes: 0 }
+      }
+      const prepared = this.prepareSql(sql, native)
+      const res = await this.runObserved('run', prepared, () =>
+        q.query(prepared, normalizePgParams(params)),
       )
       return toRunResult(res)
     })
   }
 
+  query<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]> {
+    return this.runQuery<T>(sql, params, false)
+  }
+
+  queryOne<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T | null> {
+    return this.runQueryOne<T>(sql, params, false)
+  }
+
+  execute(sql: string, params?: readonly unknown[]): Promise<SqlRunResult> {
+    return this.runExecute(sql, params, false)
+  }
+
+  queryNative<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]> {
+    return this.runQuery<T>(sql, params, true)
+  }
+
+  queryOneNative<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T | null> {
+    return this.runQueryOne<T>(sql, params, true)
+  }
+
+  executeNative(sql: string, params?: readonly unknown[]): Promise<SqlRunResult> {
+    return this.runExecute(sql, params, true)
+  }
+
   async execRaw(sql: string): Promise<void> {
     await this.ensureSchemaReady()
-    await this.withSchemaQueryable(async (queryable) => {
-      const ctrl = await emulatePgControlCommand(queryable, sql, {
-        mainSchema: this.mainSchema,
-        eventsSchema: this.eventsSchema,
-      })
-      if (ctrl.handled) return
-      const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
-      await this.runObserved('exec', translated, () => queryable.query(translated))
+    await this.withQueryable(async (q) => {
+      if (PG_CONTROL_CMD_RE.test(sql)) {
+        const ctrl = await emulatePgControlCommand(q, sql, {
+          mainSchema: this.mainSchema,
+          eventsSchema: this.eventsSchema,
+        })
+        if (ctrl.handled) return
+      }
+      const prepared = this.prepareSql(sql, false)
+      await this.runObserved('exec', prepared, () => q.query(prepared))
+    })
+  }
+
+  async queryBatch(queries: readonly SqlBatchQuery[]): Promise<unknown[]> {
+    if (queries.length === 0) return []
+    await this.ensureSchemaReady()
+    const client = (await this.state.pool.connect()) as TaggedPoolClient
+    let destroy = false
+    try {
+      if (this.state.hasScopedSearchPath || this.mainSchema !== 'public') {
+        try {
+          await ensureClientSearchPath(client, this.desiredSearchPath)
+        } catch (err) {
+          destroy = true
+          throw err
+        }
+      }
+      const out = new Array<unknown>(queries.length)
+      for (let i = 0; i < queries.length; i++) {
+        const q = queries[i]!
+        if (PG_CONTROL_CMD_RE.test(q.sql)) {
+          const ctrl = await emulatePgControlCommand(client, q.sql, {
+            mainSchema: this.mainSchema,
+            eventsSchema: this.eventsSchema,
+          })
+          if (ctrl.handled) {
+            out[i] = q.single ? (ctrl.rows[0] ?? null) : ctrl.rows
+            continue
+          }
+        }
+        const prepared = this.prepareSql(q.sql, false)
+        const op = q.single ? 'get' : 'all'
+        const res = await this.runObserved(op, prepared, () =>
+          client.query(prepared, normalizePgParams(q.params)),
+        )
+        out[i] = q.single ? (res.rows[0] ?? null) : res.rows
+      }
+      return out
+    } finally {
+      client.release(destroy)
+    }
+  }
+
+  async executeBatch(statements: readonly SqlBatchStatement[]): Promise<SqlRunResult[]> {
+    if (statements.length === 0) return []
+    return this.transaction(async (tx) => {
+      const out = new Array<SqlRunResult>(statements.length)
+      for (let i = 0; i < statements.length; i++) {
+        const stmt = statements[i]!
+        out[i] = await tx.execute(stmt.sql, stmt.params)
+      }
+      return out
     })
   }
 
   async transaction<T>(fn: (tx: SqlTx) => Promise<T>): Promise<T> {
     await this.ensureSchemaReady()
-    const client = (await this.pool.connect()) as TaggedPoolClient
-    if (this.mainSchema !== 'public') {
+    const client = (await this.state.pool.connect()) as TaggedPoolClient
+    // Run session-level search_path switch BEFORE BEGIN when switching schemas on a client so:
+    // 1) A rolled-back tx never invalidates `client.__biuSearchPath`, and
+    // 2) Subsequent transactions on the same workspace pay 0 extra roundtrips.
+    if (this.state.hasScopedSearchPath || this.mainSchema !== 'public') {
       try {
-        await this.applySearchPath(client)
+        await ensureClientSearchPath(client, this.desiredSearchPath)
       } catch (err) {
         client.release(true)
         throw err
@@ -418,56 +705,73 @@ export class PostgresSqlDriver implements SqlDriverPort {
       if (!active) throw new Error('PostgreSQL transaction has already completed')
     }
 
-    const tx: SqlTx = {
-      dialect: 'postgres',
-      query: async <R = SqlRow>(sql: string, params?: readonly unknown[]) => {
-        ensureActive()
+    const txQuery = async <R = SqlRow>(sql: string, params: readonly unknown[] | undefined, native: boolean) => {
+      ensureActive()
+      if (!native && PG_CONTROL_CMD_RE.test(sql)) {
         const ctrl = await emulatePgControlCommand(client, sql, {
           mainSchema: this.mainSchema,
           eventsSchema: this.eventsSchema,
         })
         if (ctrl.handled) return ctrl.rows as R[]
-        const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
-        const res = await this.runObserved('all', translated, () =>
-          client.query(translated, normalizePgParams(params)),
-        )
-        return res.rows as R[]
-      },
-      queryOne: async <R = SqlRow>(sql: string, params?: readonly unknown[]) => {
-        ensureActive()
+      }
+      const prepared = this.prepareSql(sql, native)
+      const res = await this.runObserved('all', prepared, () =>
+        client.query(prepared, normalizePgParams(params)),
+      )
+      return res.rows as R[]
+    }
+
+    const txQueryOne = async <R = SqlRow>(sql: string, params: readonly unknown[] | undefined, native: boolean) => {
+      ensureActive()
+      if (!native && PG_CONTROL_CMD_RE.test(sql)) {
         const ctrl = await emulatePgControlCommand(client, sql, {
           mainSchema: this.mainSchema,
           eventsSchema: this.eventsSchema,
         })
         if (ctrl.handled) return (ctrl.rows[0] as R | undefined) ?? null
-        const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
-        const res = await this.runObserved('get', translated, () =>
-          client.query(translated, normalizePgParams(params)),
-        )
-        return (res.rows[0] as R | undefined) ?? null
-      },
-      execute: async (sql: string, params?: readonly unknown[]) => {
-        ensureActive()
+      }
+      const prepared = this.prepareSql(sql, native)
+      const res = await this.runObserved('get', prepared, () =>
+        client.query(prepared, normalizePgParams(params)),
+      )
+      return (res.rows[0] as R | undefined) ?? null
+    }
+
+    const txExecute = async (sql: string, params: readonly unknown[] | undefined, native: boolean) => {
+      ensureActive()
+      if (!native && PG_CONTROL_CMD_RE.test(sql)) {
         const ctrl = await emulatePgControlCommand(client, sql, {
           mainSchema: this.mainSchema,
           eventsSchema: this.eventsSchema,
         })
         if (ctrl.handled) return { changes: 0 }
-        const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
-        const res = await this.runObserved('run', translated, () =>
-          client.query(translated, normalizePgParams(params)),
-        )
-        return toRunResult(res)
-      },
+      }
+      const prepared = this.prepareSql(sql, native)
+      const res = await this.runObserved('run', prepared, () =>
+        client.query(prepared, normalizePgParams(params)),
+      )
+      return toRunResult(res)
+    }
+
+    const tx: SqlTx = {
+      dialect: 'postgres',
+      query: <R = SqlRow>(sql: string, params?: readonly unknown[]) => txQuery<R>(sql, params, false),
+      queryOne: <R = SqlRow>(sql: string, params?: readonly unknown[]) => txQueryOne<R>(sql, params, false),
+      execute: (sql: string, params?: readonly unknown[]) => txExecute(sql, params, false),
+      queryNative: <R = SqlRow>(sql: string, params?: readonly unknown[]) => txQuery<R>(sql, params, true),
+      queryOneNative: <R = SqlRow>(sql: string, params?: readonly unknown[]) => txQueryOne<R>(sql, params, true),
+      executeNative: (sql: string, params?: readonly unknown[]) => txExecute(sql, params, true),
       execRaw: async (sql: string) => {
         ensureActive()
-        const ctrl = await emulatePgControlCommand(client, sql, {
-          mainSchema: this.mainSchema,
-          eventsSchema: this.eventsSchema,
-        })
-        if (ctrl.handled) return
-        const translated = translateSqlForPostgres(sql, { eventsSchema: this.eventsSchema })
-        await this.runObserved('exec', translated, () => client.query(translated))
+        if (PG_CONTROL_CMD_RE.test(sql)) {
+          const ctrl = await emulatePgControlCommand(client, sql, {
+            mainSchema: this.mainSchema,
+            eventsSchema: this.eventsSchema,
+          })
+          if (ctrl.handled) return
+        }
+        const prepared = this.prepareSql(sql, false)
+        await this.runObserved('exec', prepared, () => client.query(prepared))
       },
     }
 
@@ -524,7 +828,7 @@ export class PostgresSqlDriver implements SqlDriverPort {
   async healthCheck(): Promise<SqlHealthResult> {
     const start = performance.now()
     try {
-      await this.pool.query('SELECT 1 AS ok')
+      await this.state.pool.query('SELECT 1 AS ok')
       return {
         ok: true,
         dialect: 'postgres',
@@ -541,8 +845,14 @@ export class PostgresSqlDriver implements SqlDriverPort {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return
-    this.closed = true
-    await this.pool.end()
+    // Scoped workspace/events views share the root pool and never tear it down.
+    if (this.isScopedView) return
+    if (this.state.closed) return
+    this.state.closed = true
+    this.state.workspaceDrivers.clear()
+    this.state.eventsDrivers.clear()
+    this.state.ensuredCoreSchemas.clear()
+    this.state.ensuredEventSchemas.clear()
+    await this.state.pool.end()
   }
 }

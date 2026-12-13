@@ -1,4 +1,8 @@
-import { EditorContentConflictError, readEditorYjsSnapshot } from '@biu/host-storage/editor-content'
+import {
+  EditorContentConflictError,
+  readEditorYjsSnapshot,
+  readEditorYjsSnapshotAsync,
+} from '@biu/host-storage/editor-content'
 import { blockRowsToDoc, formatBlockTreeOutline } from '@biu/type-file-system/editor-doc'
 import { uint8ToBase64 } from '@biu/type-file-system/yjs-wire'
 import { currentAccountId, currentPromptLocale, currentRequestWorkspaceId, runWithPromptLocale } from '@biu/host-runtime/data-paths'
@@ -37,11 +41,19 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
       const account = getAccountService(ctx)
       const policy = getRuntimePolicy()
       const workspaceId =
-        currentRequestWorkspaceId() || (policy.allowImplicitActiveWorkspace ? account?.store?.activeWorkspaceId() : '') || ''
+        currentRequestWorkspaceId() ||
+        (policy.allowImplicitActiveWorkspace
+          ? account?.store?.activeWorkspaceIdAsync
+            ? await account.store.activeWorkspaceIdAsync()
+            : account?.store?.activeWorkspaceId()
+          : '') ||
+        ''
       if (workspaceId && account?.workspaceLocation) dataLocation = account.workspaceLocation(workspaceId)
       const actorId = currentAccountId()
-      if (actorId && workspaceId && account?.store?.workspacePrefs) {
-        const prefs = account.store.workspacePrefs(actorId, workspaceId)
+      if (actorId && workspaceId && (account?.store?.workspacePrefsAsync || account?.store?.workspacePrefs)) {
+        const prefs = account.store.workspacePrefsAsync
+          ? await account.store.workspacePrefsAsync(actorId, workspaceId)
+          : account.store.workspacePrefs(actorId, workspaceId)
         accountPrefs = {
           starredViews: prefs.starredViews,
           starredRecords: prefs.starredRecords,
@@ -87,22 +99,27 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
       if (actorId) {
         const account = getAccountService(ctx)
         const workspaceId =
-          resolvedWorkspaceId || (policy.allowImplicitActiveWorkspace ? account?.store?.activeWorkspaceId() : '') || ''
+          resolvedWorkspaceId ||
+          (policy.allowImplicitActiveWorkspace
+            ? account?.store?.activeWorkspaceIdAsync
+              ? await account.store.activeWorkspaceIdAsync()
+              : account?.store?.activeWorkspaceId()
+            : '') ||
+          ''
         resolvedWorkspaceId = workspaceId
-        if (workspaceId && account?.store?.saveWorkspacePrefs) {
-          const saved = account.store.saveWorkspacePrefs(
-            actorId,
-            {
-              ...(body.theme === 'dark' || body.theme === 'light' ? { theme: body.theme } : {}),
-              ...(typeof body.accent === 'string' ? { accent: body.accent } : {}),
-              ...(body.pagePrefs !== undefined ? { pagePrefs: body.pagePrefs } : {}),
-              ...(body.starredViews !== undefined ? { starredViews: body.starredViews } : {}),
-              ...(body.starredRecords !== undefined ? { starredRecords: body.starredRecords } : {}),
-              ...(body.pinnedAgents !== undefined ? { pinnedAgents: body.pinnedAgents } : {}),
-              ...(body.viewOrder !== undefined ? { viewOrder: body.viewOrder } : {}),
-            },
-            workspaceId,
-          )
+        if (workspaceId && (account?.store?.saveWorkspacePrefsAsync || account?.store?.saveWorkspacePrefs)) {
+          const prefsPatch = {
+            ...(body.theme === 'dark' || body.theme === 'light' ? { theme: body.theme } : {}),
+            ...(typeof body.accent === 'string' ? { accent: body.accent } : {}),
+            ...(body.pagePrefs !== undefined ? { pagePrefs: body.pagePrefs } : {}),
+            ...(body.starredViews !== undefined ? { starredViews: body.starredViews } : {}),
+            ...(body.starredRecords !== undefined ? { starredRecords: body.starredRecords } : {}),
+            ...(body.pinnedAgents !== undefined ? { pinnedAgents: body.pinnedAgents } : {}),
+            ...(body.viewOrder !== undefined ? { viewOrder: body.viewOrder } : {}),
+          }
+          const saved = account.store.saveWorkspacePrefsAsync
+            ? await account.store.saveWorkspacePrefsAsync(actorId, prefsPatch, workspaceId)
+            : account.store.saveWorkspacePrefs(actorId, prefsPatch, workspaceId)
           savedAccountPrefs = {
             starredViews: saved.starredViews,
             starredRecords: saved.starredRecords,
@@ -144,9 +161,10 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   })
 
   ctx.http.route('GET', '/api/db/list', async (route) => {
-    await sendDatabaseRoute(route, () => {
+    await sendDatabaseRoute(route, async () => {
       const path = route.query.get('path') || '/'
       const rawViewId = (route.query.get('view_id') ?? route.query.get('viewId') ?? '').trim()
+      if (rawViewId) await savedViews.ensureWorkspaceHydratedAsync()
       const viewResolved = rawViewId ? db.resolveViewFilter(path, rawViewId) : null
       let explicitFilter: Record<string, unknown> | undefined
       const raw = route.query.get('filter')
@@ -300,8 +318,12 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
       if (body?.includeSavedViews && normalizedPath && normalizedPath !== '/' && normalizedPath !== VIEWS_COLLECTION_PATH) {
         try {
           await requireSavedViewsPath(normalizedPath)
-          ensureSeedsForPath(normalizedPath)
-          out.savedViews = savedViews.clientViewsFor(normalizedPath, currentAccountId())
+          const accountId = currentAccountId()
+          out.savedViews = await savedViews.runWithWarmedPolicyAsync(accountId, async () => {
+            ensureSeedsForPath(normalizedPath)
+            await savedViews.flushAsync()
+            return savedViews.clientViewsFor(normalizedPath, accountId)
+          })
         } catch {
           /* omit savedViews if path is not view-accessible */
         }
@@ -310,8 +332,8 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
       if (body?.includeTags) {
         try {
           await db.requirePath(TAGS_COLLECTION_PATH, 'resource:read')
-          const allTags = tags.list('')
-          const allowedIds = db.visibleTagIds(
+          const allTags = await tags.listAsync('')
+          const allowedIds = await db.visibleTagIdsAsync(
             allTags.map((item) => item.id),
             'resource:read',
           )
@@ -403,7 +425,7 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   ctx.http.route('GET', '/api/db/banner-gallery', (route) =>
     sendDatabaseRoute(route, async () => {
       await db.requirePath(PAGES_COLLECTION_PATH, 'resource:read')
-      return { items: db.tags.listBannerGallery() }
+      return { items: await db.tags.listBannerGalleryAsync() }
     }),
   )
 
@@ -423,7 +445,7 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
         route.send(400, { error: 'id required' })
         return
       }
-      route.send(200, { ok: db.tags.forgetBannerGallery(id) })
+      route.send(200, { ok: await db.tags.forgetBannerGalleryAsync(id) })
     } catch (error) {
       const failure = databaseHttpFailure(error)
       route.send(failure.status, failure.body)
@@ -453,7 +475,10 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
           const recordId = parts[1]!
           const spec = db.collection(collection)
           if (spec && isEditorContentSpec(spec)) {
-            const snap = readEditorYjsSnapshot(tags.ensure(), collection, recordId, { autoGenesis: true })
+            const driver = tags.driverFor()
+            const snap = driver
+              ? await readEditorYjsSnapshotAsync(driver, collection, recordId, { autoGenesis: true })
+              : readEditorYjsSnapshot(tags.ensure(), collection, recordId, { autoGenesis: true })
             if (snap) {
               yjsFields = {
                 yjsSnapshot: uint8ToBase64(snap.state),

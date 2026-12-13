@@ -1,9 +1,13 @@
 import { currentAccountId } from '@biu/host-runtime/data-paths'
 import {
   listEditorBlocks,
+  listEditorBlocksAsync,
   mutateEditorBlock,
+  mutateEditorBlockAsync,
   readEditorDocRecord,
+  readEditorDocRecordAsync,
   writeEditorContent,
+  writeEditorContentAsync,
   type EditorBlockMutation,
   type StructuredColumnsInput,
   type StructuredTableInput,
@@ -79,14 +83,20 @@ export type DatabaseContentHost = {
   collection: (pathOrId: string) => CollectionSpec | undefined
   rewriteOverviewRecordPath: (path: string) => string
   assertLiveRecord: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => void
+  assertLiveRecordAsync?: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => Promise<void>
   collectionCanUpdate: (spec: CollectionSpec) => boolean
   decorateRecord: (spec: CollectionSpec, row: DbRecord) => DbRecord
+  decorateRecordAsync?: (spec: CollectionSpec, row: DbRecord) => Promise<DbRecord>
   withBanner: (spec: CollectionSpec, row: DbRecord) => DbRecord
   stampActor: (collection: string, recordId: string) => Promise<void>
   persistRecordTag: (spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) => unknown
+  persistRecordTagAsync?: (spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) => Promise<unknown>
   indexTagRecord: (spec: CollectionSpec, record: DbRecord) => void
+  indexTagRecordAsync?: (spec: CollectionSpec, record: DbRecord) => Promise<void>
   refreshContentRefs: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean, knownBody?: string, decorated?: DbRecord) => void
+  refreshContentRefsAsync?: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean, knownBody?: string, decorated?: DbRecord) => Promise<void>
   notifyContent: (path: string, version?: number) => void
+  notifyContentAsync?: (path: string, version?: number) => Promise<void>
   bump: (path?: string) => void
   actorHost: () => ActorOverlayHost
   logMemberActivity: (input: {
@@ -148,10 +158,18 @@ export class DatabaseContentRevisions {
     const field = schema.contentField ?? 'content'
     const record = await this.getRecordShallow(spec, parts[1]!)
     if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
-    this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+    const driver = this.host.tags.driverFor()
+    if (driver) await this.host.tags.deletedIdsAsync(spec.path)
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, record.id, 'resource:read', record)
+    } else {
+      this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+    }
     if (!schema.fields[field]) throw new Error(`no content field: ${field}`)
     const editorContent = isEditorContentSpec(spec)
-      ? readEditorDocRecord(this.host.tags.ensure(), spec.path, record.id)
+      ? driver
+        ? await readEditorDocRecordAsync(driver, spec.path, record.id)
+        : readEditorDocRecord(this.host.tags.ensure(), spec.path, record.id)
       : null
     const value = editorContent ? editorContent.body : (record[field] ?? null)
     return {
@@ -178,7 +196,7 @@ export class DatabaseContentRevisions {
     const normalized = normalizeCollectionPath(path)
     // If the current AsyncLocalStorage context already owns the exclusive SQLite tx (e.g. create()),
     // run directly inside it to avoid AB-BA deadlock with serializeContentWrite.
-    if (isSqliteTxOwnedByCurrentContext(this.host.tags.ensure())) {
+    if (!this.host.tags.hasSqlDriver() && isSqliteTxOwnedByCurrentContext(this.host.tags.ensure())) {
       return this.writeContentNow(path, value, expectedVersion, opts)
     }
     return this.serializeContentWrite(normalized, () => this.writeContentNow(path, value, expectedVersion, opts))
@@ -211,7 +229,13 @@ export class DatabaseContentRevisions {
     const field = schema.contentField ?? 'content'
     const existing = await this.getRecordShallow(spec, parts[1]!)
     if (!existing) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
-    this.host.assertLiveRecord(spec, existing.id, 'resource:update', existing)
+    const driver = this.host.tags.driverFor()
+    if (driver) await this.host.tags.deletedIdsAsync(spec.path)
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, existing.id, 'resource:update', existing)
+    } else {
+      this.host.assertLiveRecord(spec, existing.id, 'resource:update', existing)
+    }
     if (!schema.fields[field]) throw new Error(`no content field: ${field}`)
     const payload = isEditorContentPayload(value) ? value : null
     const rawValue = payload ? payload.body : value
@@ -226,17 +250,27 @@ export class DatabaseContentRevisions {
     let editorContent: { body: string; version: number; doc?: EditorDoc | null; format: 'doc-v1' | 'markdown' } | null = null
     const editorBacked = isEditorContentSpec(spec)
     if (editorBacked) {
-      const db = this.host.tags.ensure()
-      const written = await runInSqliteTx(db, () =>
-        writeEditorContent(db, spec.path, parts[1]!, String(persisted ?? ''), {
-          transaction: false,
-          expectedVersion: force ? undefined : expectedVersion,
-          doc,
-          baseDoc,
-          patch: docPatch,
-          skipMerge: force,
-        }),
-      )
+      const written = driver
+        ? await writeEditorContentAsync(driver, spec.path, parts[1]!, String(persisted ?? ''), {
+            expectedVersion: force ? undefined : expectedVersion,
+            doc,
+            baseDoc,
+            patch: docPatch,
+            skipMerge: force,
+          })
+        : await (() => {
+            const db = this.host.tags.ensure()
+            return runInSqliteTx(db, () =>
+              writeEditorContent(db, spec.path, parts[1]!, String(persisted ?? ''), {
+                transaction: false,
+                expectedVersion: force ? undefined : expectedVersion,
+                doc,
+                baseDoc,
+                patch: docPatch,
+                skipMerge: force,
+              }),
+            )
+          })()
       merged = Boolean(written.merged)
       editorContent = {
         body: written.body,
@@ -253,11 +287,29 @@ export class DatabaseContentRevisions {
     // writeEditorContent already synced content_refs (markdown + doc AST + banner) & block_refs transactionally,
     // and content-only writes do not alter record properties — avoid duplicate decorateRecord + replaceContentRefs.
     if (!editorBacked) {
-      this.host.refreshContentRefs(spec, this.host.withBanner(spec, record), true)
+      if (driver && this.host.refreshContentRefsAsync) {
+        await this.host.tags.withPrefetchedOverlaysAsync(
+          [{ collection: spec.path, recordId: record.id }],
+          { tags: true, meta: true, banners: true, warmList: true },
+          () => this.host.refreshContentRefsAsync!(spec, this.host.withBanner(spec, record), true),
+        )
+      } else {
+        this.host.refreshContentRefs(spec, this.host.withBanner(spec, record), true)
+      }
     }
-    this.host.notifyContent(`${spec.path}/${record.id}`, editorContent?.version)
+    if (this.host.notifyContentAsync) {
+      await this.host.notifyContentAsync(`${spec.path}/${record.id}`, editorContent?.version)
+    } else {
+      this.host.notifyContent(`${spec.path}/${record.id}`, editorContent?.version)
+    }
     if (spec.path === PAGES_COLLECTION_PATH && !opts?.skipRevision) {
-      const fields = this.snapshotPageFields(spec, record)
+      const fields = driver
+        ? await this.host.tags.withPrefetchedOverlaysAsync(
+            [{ collection: spec.path, recordId: record.id }],
+            { tags: true, meta: true, warmList: true },
+            () => this.snapshotPageFields(spec, record),
+          )
+        : this.snapshotPageFields(spec, record)
       const rawNextBody = editorContent ? editorContent.body : String(record[field] ?? '')
       const nextBody =
         !rawNextBody && editorContent?.doc && editorContent.doc.content.length > 0
@@ -299,7 +351,32 @@ export class DatabaseContentRevisions {
     if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
     const record = await this.getRecordShallow(spec, parts[1]!)
     if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
-    this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+    const driver = this.host.tags.driverFor()
+    if (driver) await this.host.tags.deletedIdsAsync(spec.path)
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, record.id, 'resource:read', record)
+    } else {
+      this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+    }
+    if (driver) {
+      const rows = await listEditorBlocksAsync(driver, spec.path, record.id)
+      if (rows.length > 0) {
+        const hasLegacyFlatContainer = rows.some(
+          (row) => row.content.length > 0 && LEGACY_FLAT_CONTAINER_TYPES.has(row.type),
+        )
+        if (!hasLegacyFlatContainer) return rows
+        const stored = await readEditorDocRecordAsync(driver, spec.path, record.id)
+        if (stored.doc) return docToBlockRows(stored.doc)
+        return rows
+      }
+      const stored = await readEditorDocRecordAsync(driver, spec.path, record.id)
+      if (stored.doc && stored.doc.content.length > 0) {
+        return docToBlockRows(stored.doc)
+      }
+      if (!stored.body) return []
+      const parsed = parseMarkdownBlocks(stored.body)
+      return docToBlockRows(parsed.doc, (node) => parsed.rawBlocks.get(editorNodeBlockId(node)) ?? '')
+    }
     const db = this.host.tags.ensure()
     const rows = listEditorBlocks(db, spec.path, record.id)
     if (rows.length > 0) {
@@ -336,18 +413,18 @@ export class DatabaseContentRevisions {
       if (!spec.update) throw new Error(`collection cannot update: ${spec.path}`)
       const existing = await this.getRecordShallow(spec, parts[1]!)
       if (!existing) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
+      const driver = this.host.tags.driverFor()
+      if (driver) await this.host.tags.deletedIdsAsync(spec.path)
       this.host.assertLiveRecord(spec, existing.id, 'resource:update', existing)
-      const db = this.host.tags.ensure()
       let blockId = input.blockId ?? ''
       let parentId = ''
       let rank: number | undefined
       let version: number | undefined
-      const latest = await runInSqliteTx(db, () => {
-        let mutation: EditorBlockMutation
+      const buildMutation = (): EditorBlockMutation => {
         if (input.op === 'delete_block') {
-          mutation = { op: 'delete_block', blockId: String(input.blockId ?? '') }
+          return { op: 'delete_block', blockId: String(input.blockId ?? '') }
         } else if (input.op === 'replace_block') {
-          mutation = {
+          return {
             op: 'replace_block',
             blockId: String(input.blockId ?? ''),
             markdown: input.markdown,
@@ -356,7 +433,7 @@ export class DatabaseContentRevisions {
             table: input.table,
           }
         } else if (input.op === 'move_block') {
-          mutation = {
+          return {
             op: 'move_block',
             blockId: String(input.blockId ?? ''),
             targetParentId: input.targetParentId ?? input.parentId,
@@ -364,7 +441,7 @@ export class DatabaseContentRevisions {
           }
         } else if (input.op === 'patch_block') {
           if (!input.blockId) throw new Error('block_id is required for patch_block')
-          mutation = {
+          return {
             op: 'patch_block',
             blockId: input.blockId,
             attrs: input.attrs,
@@ -372,38 +449,71 @@ export class DatabaseContentRevisions {
             plugin: input.plugin,
             replace: input.replace,
           }
-        } else {
-          mutation = {
-            op: 'insert_block',
-            parentId: input.parentId,
-            afterBlockId: input.afterBlockId,
-            markdown: input.markdown,
-            node: input.node,
-            columns: input.columns,
-            table: input.table,
-          }
         }
-        const res = mutateEditorBlock(db, spec.path, existing.id, mutation, {
-          expectedVersion,
-          transaction: false,
-        })
-        blockId = res.blockId
-        parentId = res.parentId
-        rank = res.rank
-        version = res.version
-        return readEditorDocRecord(db, spec.path, existing.id)
-      })
+        return {
+          op: 'insert_block',
+          parentId: input.parentId,
+          afterBlockId: input.afterBlockId,
+          markdown: input.markdown,
+          node: input.node,
+          columns: input.columns,
+          table: input.table,
+        }
+      }
+      const latest = driver
+        ? await (async () => {
+            const res = await mutateEditorBlockAsync(driver, spec.path, existing.id, buildMutation(), {
+              expectedVersion,
+            })
+            blockId = res.blockId
+            parentId = res.parentId
+            rank = res.rank
+            version = res.version
+            return readEditorDocRecordAsync(driver, spec.path, existing.id)
+          })()
+        : await (() => {
+            const db = this.host.tags.ensure()
+            return runInSqliteTx(db, () => {
+              const res = mutateEditorBlock(db, spec.path, existing.id, buildMutation(), {
+                expectedVersion,
+                transaction: false,
+              })
+              blockId = res.blockId
+              parentId = res.parentId
+              rank = res.rank
+              version = res.version
+              return readEditorDocRecord(db, spec.path, existing.id)
+            })
+          })()
       const schema = schemaFor(spec)
       const field = schema.contentField ?? 'content'
       const record = await spec.update(existing.id, { [field]: latest.body }, { persistContent: false })
       await this.host.stampActor(spec.path, record.id)
       // mutateEditorBlock invokes writeEditorContent which already updated content_refs & block_refs.
       if (!isEditorContentSpec(spec)) {
-        this.host.refreshContentRefs(spec, this.host.withBanner(spec, record), true, latest.body)
+        if (driver && this.host.refreshContentRefsAsync) {
+          await this.host.tags.withPrefetchedOverlaysAsync(
+            [{ collection: spec.path, recordId: record.id }],
+            { tags: true, meta: true, banners: true, warmList: true },
+            () => this.host.refreshContentRefsAsync!(spec, this.host.withBanner(spec, record), true, latest.body),
+          )
+        } else {
+          this.host.refreshContentRefs(spec, this.host.withBanner(spec, record), true, latest.body)
+        }
       }
-      this.host.notifyContent(`${spec.path}/${record.id}`, version ?? latest.version)
+      if (this.host.notifyContentAsync) {
+        await this.host.notifyContentAsync(`${spec.path}/${record.id}`, version ?? latest.version)
+      } else {
+        this.host.notifyContent(`${spec.path}/${record.id}`, version ?? latest.version)
+      }
       if (spec.path === PAGES_COLLECTION_PATH) {
-        const fields = this.snapshotPageFields(spec, record)
+        const fields = driver
+          ? await this.host.tags.withPrefetchedOverlaysAsync(
+              [{ collection: spec.path, recordId: record.id }],
+              { tags: true, meta: true, warmList: true },
+              () => this.snapshotPageFields(spec, record),
+            )
+          : this.snapshotPageFields(spec, record)
         await this.recordPageRevisionSafe({
           recordId: record.id,
           op: 'content',
@@ -508,6 +618,10 @@ export class DatabaseContentRevisions {
   }) {
     try {
       const actor = await this.currentRevisionActor()
+      const driver = this.host.tags.driverFor()
+      if (driver) {
+        return await this.host.revisions.recordAsync(driver, { ...input, actor })
+      }
       return this.host.revisions.record(this.host.tags.ensure(), { ...input, actor })
     } catch {
       /* 历史记录失败不影响主写入流程 */
@@ -520,7 +634,14 @@ export class DatabaseContentRevisions {
     if (!spec) throw new Error(`unknown collection: ${PAGES_COLLECTION_PATH}`)
     const current = await this.getRecordShallow(spec, recordId)
     if (!current) throw new Error(`unknown record: ${PAGES_COLLECTION_PATH}/${recordId}`)
-    this.host.assertLiveRecord(spec, current.id, 'resource:read', current)
+    const driver = this.host.tags.driverFor()
+    if (driver) await this.host.tags.deletedIdsAsync(spec.path)
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, current.id, 'resource:read', current)
+    } else {
+      this.host.assertLiveRecord(spec, current.id, 'resource:read', current)
+    }
+    if (driver) return this.host.revisions.listAsync(driver, current.id, opts)
     return this.host.revisions.list(this.host.tags.ensure(), current.id, opts)
   }
 
@@ -529,8 +650,16 @@ export class DatabaseContentRevisions {
     if (!spec) throw new Error(`unknown collection: ${PAGES_COLLECTION_PATH}`)
     const current = await this.getRecordShallow(spec, recordId)
     if (!current) throw new Error(`unknown record: ${PAGES_COLLECTION_PATH}/${recordId}`)
-    this.host.assertLiveRecord(spec, current.id, 'resource:read', current)
-    const rev = this.host.revisions.get(this.host.tags.ensure(), current.id, revisionId)
+    const driver = this.host.tags.driverFor()
+    if (driver) await this.host.tags.deletedIdsAsync(spec.path)
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, current.id, 'resource:read', current)
+    } else {
+      this.host.assertLiveRecord(spec, current.id, 'resource:read', current)
+    }
+    const rev = driver
+      ? await this.host.revisions.getAsync(driver, current.id, revisionId)
+      : this.host.revisions.get(this.host.tags.ensure(), current.id, revisionId)
     if (!rev) throw new Error(`unknown record: revision/${revisionId}`)
     return rev
   }
@@ -540,11 +669,30 @@ export class DatabaseContentRevisions {
     if (!spec || !spec.update) throw new Error(`unknown collection: ${PAGES_COLLECTION_PATH}`)
     const current = await this.getRecordShallow(spec, recordId)
     if (!current) throw new Error(`unknown record: ${PAGES_COLLECTION_PATH}/${recordId}`)
-    this.host.assertLiveRecord(spec, current.id, 'resource:update', current)
-    const rev = this.host.revisions.get(this.host.tags.ensure(), current.id, revisionId)
+    const driver = this.host.tags.driverFor()
+    if (driver) await this.host.tags.deletedIdsAsync(spec.path)
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, current.id, 'resource:update', current)
+    } else {
+      this.host.assertLiveRecord(spec, current.id, 'resource:update', current)
+    }
+    const rev = driver
+      ? await this.host.revisions.getAsync(driver, current.id, revisionId)
+      : this.host.revisions.get(this.host.tags.ensure(), current.id, revisionId)
     if (!rev) throw new Error(`unknown record: revision/${revisionId}`)
 
-    const beforeFields = this.snapshotPageFields(spec, current)
+    const beforeFields = driver
+      ? await this.host.tags.withPrefetchedOverlaysAsync(
+          [{ collection: spec.path, recordId: current.id }],
+          { tags: true, meta: true, warmList: true },
+          async () => {
+            const dec = this.host.decorateRecordAsync
+              ? await this.host.decorateRecordAsync(spec, current)
+              : this.host.decorateRecord(spec, current)
+            return this.snapshotPageFields(spec, current, dec)
+          },
+        )
+      : this.snapshotPageFields(spec, current)
     const restoredFields = rev.fields ?? {}
     const updatePatch: Record<string, unknown> = {}
     if (typeof restoredFields.title === 'string' && restoredFields.title.trim()) {
@@ -568,12 +716,19 @@ export class DatabaseContentRevisions {
 
     let record = Object.keys(updatePatch).length ? await spec.update(current.id, updatePatch) : current
     if (typeof restoredFields.emoji === 'string') {
-      const meta = this.host.tags.writeRecordMeta(spec.path, record.id, { emoji: restoredFields.emoji })
+      const meta = driver
+        ? await this.host.tags.writeRecordMetaAsync(spec.path, record.id, { emoji: restoredFields.emoji })
+        : this.host.tags.writeRecordMeta(spec.path, record.id, { emoji: restoredFields.emoji })
       record = { ...record, ...(meta.emoji !== null ? { emoji: meta.emoji } : {}) }
     }
     if (restoredFields.tag !== undefined) {
-      const pruned = pruneSchemaValue(normalizeSchemaValue(restoredFields.tag), this.host.tags.list())
-      record = { ...record, tag: this.host.persistRecordTag(spec, record.id, pruned, record) }
+      const packs = driver ? await this.host.tags.listAsync() : this.host.tags.list()
+      const pruned = pruneSchemaValue(normalizeSchemaValue(restoredFields.tag), packs)
+      const persistedTag =
+        driver && this.host.persistRecordTagAsync
+          ? await this.host.persistRecordTagAsync(spec, record.id, pruned, record)
+          : this.host.persistRecordTag(spec, record.id, pruned, record)
+      record = { ...record, tag: persistedTag }
     }
 
     let restoredDoc: EditorDoc | null = null
@@ -593,12 +748,37 @@ export class DatabaseContentRevisions {
       force: true,
     })
     await this.host.stampActor(spec.path, record.id)
-    const decoratedRecord = this.host.decorateRecord(spec, record)
-    const withBannerRecord = this.host.withBanner(spec, decoratedRecord)
+    const decoratedRecord = driver
+      ? await this.host.tags.withPrefetchedOverlaysAsync(
+          [{ collection: spec.path, recordId: record.id }],
+          { tags: true, meta: true, banners: true, warmList: true },
+          () =>
+            this.host.decorateRecordAsync
+              ? this.host.decorateRecordAsync(spec, record)
+              : this.host.decorateRecord(spec, record),
+        )
+      : this.host.decorateRecordAsync
+        ? await this.host.decorateRecordAsync(spec, record)
+        : this.host.decorateRecord(spec, record)
+    const withBannerRecord = driver
+      ? await this.host.tags.withPrefetchedOverlaysAsync(
+          [{ collection: spec.path, recordId: record.id }],
+          { banners: true },
+          () => this.host.withBanner(spec, decoratedRecord),
+        )
+      : this.host.withBanner(spec, decoratedRecord)
     if (restoredFields.tag === undefined) {
-      this.host.indexTagRecord(spec, decoratedRecord)
+      if (driver && this.host.indexTagRecordAsync) {
+        await this.host.indexTagRecordAsync(spec, decoratedRecord)
+      } else {
+        this.host.indexTagRecord(spec, decoratedRecord)
+      }
     }
-    this.host.refreshContentRefs(spec, withBannerRecord, !isEditorContentSpec(spec), effectiveRevBody, decoratedRecord)
+    if (driver && this.host.refreshContentRefsAsync) {
+      await this.host.refreshContentRefsAsync(spec, withBannerRecord, !isEditorContentSpec(spec), effectiveRevBody, decoratedRecord)
+    } else {
+      this.host.refreshContentRefs(spec, withBannerRecord, !isEditorContentSpec(spec), effectiveRevBody, decoratedRecord)
+    }
     this.host.bump(spec.path)
 
     const afterFields = this.snapshotPageFields(spec, record, decoratedRecord)
