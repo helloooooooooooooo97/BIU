@@ -130,13 +130,10 @@ export {
   useSidebarPersistStore,
   getSidebarPersist,
   setSidebarPersist,
-  useSidebarPersistedState,
   SIDEBAR_PERSIST,
 } from './sidebar-persist.ts'
 export {
   subscribeChatOutline,
-  getChatOutlineOpen,
-  setChatOutlineOpen,
   getChatOutlineFilter,
   setChatOutlineFilter,
   deriveChatOutline,

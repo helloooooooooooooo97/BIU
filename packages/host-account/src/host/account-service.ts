@@ -6,11 +6,10 @@ import {
   getCloudBridgePort,
   getObservabilityPort,
   type AccountServicePort,
-  type CloudConnectionPort,
   type ObservabilityPort,
 } from '@biu/host-runtime/ports'
 import { emitTenantRevoked } from '@biu/host-runtime/tenant-state'
-import { CollabError, CollabStore } from './store.ts'
+import { CollabStore } from './store.ts'
 import { setBounded, type CacheStatsSnapshot } from './store-core.ts'
 import type { AuthorizationService } from './authorization.ts'
 import { workspaceMembersCollection } from './workspace-members-collection.ts'
@@ -261,40 +260,8 @@ export class AccountService extends Service implements AccountServicePort {
     return getCloudBridgePort(this.ctx)?.workspaceLocation(workspaceId) ?? 'device'
   }
 
-  /** @deprecated Prefer `getCloudBridgePort(ctx)?.configuredCloudOrigin()`. */
-  configuredCloudOrigin(): string {
-    return getCloudBridgePort(this.ctx)?.configuredCloudOrigin() ?? ''
-  }
-
-  /** @deprecated Prefer `getCloudBridgePort(ctx)?.setConfiguredCloudOrigin()`. */
-  setConfiguredCloudOrigin(raw: string): string {
-    const bridge = getCloudBridgePort(this.ctx)
-    if (!bridge) throw new CollabError('服务端不能配置远程云端地址', 400)
-    return bridge.setConfiguredCloudOrigin(raw)
-  }
-
-  /** @deprecated Prefer `getCloudBridgePort(ctx)?.cloudConnection()`. */
-  cloudConnection(localAccountId: string): CloudConnectionPort | null {
-    return getCloudBridgePort(this.ctx)?.cloudConnection(localAccountId) ?? null
-  }
-
   /** @deprecated Prefer `getCloudBridgePort(ctx)?.linkedCloud()`. */
   linkedCloud(localAccountId?: string) {
     return getCloudBridgePort(this.ctx)?.linkedCloud(localAccountId) ?? null
-  }
-
-  /** @deprecated Prefer `getCloudBridgePort(ctx)?.resolveCloudTarget()`. */
-  resolveCloudTarget(workspaceId = '', localAccountId?: string) {
-    return getCloudBridgePort(this.ctx)?.resolveCloudTarget(workspaceId, localAccountId) ?? null
-  }
-
-  /** @deprecated Prefer `getCloudBridgePort(ctx)?.markCloudWorkspace()`. */
-  markCloudWorkspace(workspaceId: string) {
-    getCloudBridgePort(this.ctx)?.markCloudWorkspace(workspaceId)
-  }
-
-  /** @deprecated Prefer `getCloudBridgePort(ctx)?.purgeWorkspaceCache()`. */
-  purgeWorkspaceCache(workspaceId: string) {
-    getCloudBridgePort(this.ctx)?.purgeWorkspaceCache?.(workspaceId)
   }
 }

@@ -750,18 +750,23 @@ export class PluginStore {
     }
   }
 
-  listPublicPluginReleases(pluginId?: string): PublicPluginReleaseInfo[] {
+  listPublicPluginReleases(
+    pluginId?: string,
+    opts?: { includeTakenDown?: boolean },
+  ): PublicPluginReleaseInfo[] {
+    const includeTakenDown = opts?.includeTakenDown === true
     if (pluginId !== undefined) {
       const cleanId = pluginId.trim()
-      if (!cleanId || this.isPluginTakenDown(cleanId)) return []
+      if (!cleanId || (!includeTakenDown && this.isPluginTakenDown(cleanId))) return []
       return this.getRawPublicReleasesForPlugin(cleanId).map((item) => this.cloneRelease(item))
     }
     const wasLoaded = this.publicReleasesByPlugin !== null
     if (this.ensurePublicReleasesLoaded() && this.publicReleasesComplete && this.publicReleasesAll) {
       if (wasLoaded) this.publicReleasesCacheHits += 1
-      return this.publicReleasesAll
-        .filter((item) => !this.isPluginTakenDown(item.pluginId))
-        .map((item) => this.cloneRelease(item))
+      const items = includeTakenDown
+        ? this.publicReleasesAll
+        : this.publicReleasesAll.filter((item) => !this.isPluginTakenDown(item.pluginId))
+      return items.map((item) => this.cloneRelease(item))
     }
     if (wasLoaded) this.publicReleasesCacheMisses += 1
     try {
@@ -780,9 +785,8 @@ export class PluginStore {
         approved_by: string
         approved_at: number
       }>
-      return rows
-        .filter((row) => !this.isPluginTakenDown(row.plugin_id))
-        .map((row) => this.mapPublicReleaseRow(row))
+      const filtered = includeTakenDown ? rows : rows.filter((row) => !this.isPluginTakenDown(row.plugin_id))
+      return filtered.map((row) => this.mapPublicReleaseRow(row))
     } catch {
       return []
     }

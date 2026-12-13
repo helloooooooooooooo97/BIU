@@ -15,6 +15,7 @@ import { createPortal } from 'react-dom'
 import { compileHtmlSource } from '@biu/web-sandbox/html-compile'
 import { createPageBlockId } from '../../page-block-fence.ts'
 import { tEditor } from '../locales/index.ts'
+import { HeightGrip, NavTitle, cssBoxSize, field, hold } from '../page-block-chrome.tsx'
 import { BASIC_BLOCK_TYPE, type BlockEditorService, type PageBlockViewProps } from '../service.ts'
 import {
   assetEtag,
@@ -26,7 +27,6 @@ import {
 import {
   bindHtmlSlide,
   collectHtmlSlides,
-  cssBoxSize,
   htmlDeckEnabled,
   htmlDeckIndex,
   htmlDeckKeyAction,
@@ -184,20 +184,6 @@ function HtmlSandbox({
   )
 }
 
-function selectBorder(_on?: boolean) {
-  return 'none'
-}
-
-const field = {
-  width: '100%',
-  boxSizing: 'border-box' as const,
-  border: 'none',
-  outline: 'none',
-  background: 'transparent',
-  color: 'inherit',
-  font: 'inherit',
-}
-
 /** 源码编辑区。草稿在本地，避免每次回车写回 pageBlock 把光标甩到最后。 */
 function SourceEditor({
   html,
@@ -299,61 +285,8 @@ function HtmlKindIcon() {
   )
 }
 
-function hold(event: { preventDefault: () => void }) {
-  event.preventDefault()
-}
-
 function htmlBlockTitle(data: Record<string, unknown>, fallback: string) {
   return String(data.title ?? '').trim() || fallback
-}
-
-function NavTitle({
-  value,
-  readOnly,
-  testId,
-  onCommit,
-}: {
-  value: string
-  readOnly?: boolean
-  testId: string
-  onCommit?: (next: string) => void
-}) {
-  const [draft, setDraft] = useState(value)
-  useEffect(() => {
-    setDraft(value)
-  }, [value])
-  const commit = () => {
-    const next = draft.trim()
-    if (!next || next === value) {
-      setDraft(value)
-      return
-    }
-    onCommit?.(next)
-  }
-  return (
-    <input
-      className="page-block-expand-nav-title"
-      data-testid={testId}
-      data-biu-ignore
-      readOnly={readOnly || !onCommit}
-      value={draft}
-      placeholder={tEditor('common.title')}
-      aria-label={tEditor('common.title')}
-      onMouseDown={(event) => event.stopPropagation()}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') {
-          event.preventDefault()
-          event.currentTarget.blur()
-        }
-        if (event.key === 'Escape') {
-          setDraft(value)
-          event.currentTarget.blur()
-        }
-      }}
-    />
-  )
 }
 
 function HtmlDeckOverlay({
@@ -573,71 +506,6 @@ function useHtmlDeck(
   return { start, overlay }
 }
 
-function HeightGrip({
-  boxRef,
-  onHeight,
-}: {
-  boxRef: { current: HTMLElement | null }
-  onHeight: (height: number) => void
-}) {
-  const onHeightRef = useRef(onHeight)
-  const cleanupRef = useRef<(() => void) | null>(null)
-
-  useEffect(() => {
-    onHeightRef.current = onHeight
-  }, [onHeight])
-
-  useEffect(() => () => cleanupRef.current?.(), [])
-
-  return (
-    <button
-      type="button"
-      data-testid="html-size-grip"
-      data-biu-ignore
-      tabIndex={-1}
-      title={tEditor('html.resizeHeight')}
-      aria-label={tEditor('html.resizeHeight')}
-      onPointerDown={(event) => {
-        event.preventDefault()
-        event.stopPropagation()
-        const box = boxRef.current
-        if (!box) return
-        cleanupRef.current?.()
-        const start = { y: event.clientY, h: box.offsetHeight }
-        const move = (moveEvent: PointerEvent) => {
-          moveEvent.preventDefault()
-          onHeightRef.current(Math.max(160, Math.round(start.h + moveEvent.clientY - start.y)))
-        }
-        const up = () => {
-          window.removeEventListener('pointermove', move)
-          window.removeEventListener('pointerup', up)
-          window.removeEventListener('pointercancel', up)
-          cleanupRef.current = null
-        }
-        window.addEventListener('pointermove', move)
-        window.addEventListener('pointerup', up)
-        window.addEventListener('pointercancel', up)
-        cleanupRef.current = up
-      }}
-      style={{
-        appearance: 'none',
-        position: 'absolute',
-        left: 0,
-        right: 0,
-        bottom: 0,
-        zIndex: 18,
-        height: 10,
-        margin: 0,
-        padding: 0,
-        cursor: 'ns-resize',
-        border: 'none',
-        borderRadius: 0,
-        background: 'transparent',
-      }}
-    />
-  )
-}
-
 function HtmlSideBar({
   editing,
   setEditing,
@@ -761,7 +629,7 @@ export function HtmlDirectCard({ data, update, writable, selected }: PageBlockVi
   const fillHost = fill && (height == null || height === '')
   const sized = (width != null && width !== '') || (height != null && height !== '') || fillHost
   const deckOn = htmlDeckEnabled(data.deck)
-  const title = htmlBlockTitle(data, '静态HTML')
+  const title = htmlBlockTitle(data, tEditor('html.staticLabel'))
   const [editing, setEditing] = useState(false)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const deck = useHtmlDeck(hostRef, 'html', html, { width, height, deck: deckOn, title })
@@ -788,7 +656,7 @@ export function HtmlDirectCard({ data, update, writable, selected }: PageBlockVi
           maxWidth: '100%',
           overflow: 'visible',
           boxSizing: 'border-box',
-          border: selectBorder(selected),
+          border: 'none',
           borderRadius: 0,
         }}
       >
@@ -831,7 +699,14 @@ export function HtmlDirectCard({ data, update, writable, selected }: PageBlockVi
             dangerouslySetInnerHTML={{ __html: stamped }}
           />
         )}
-        {ro || editing ? null : <HeightGrip boxRef={hostRef} onHeight={(nextHeight) => update({ height: nextHeight })} />}
+        {ro || editing ? null : (
+          <HeightGrip
+            boxRef={hostRef}
+            testId="html-size-grip"
+            label={tEditor('html.resizeHeight')}
+            onHeight={(nextHeight) => update({ height: nextHeight })}
+          />
+        )}
         {deck.overlay}
       </div>
     </ReUI>
@@ -907,7 +782,7 @@ export function HtmlFrameCard({ data, update, writable, selected }: PageBlockVie
   const html = source.html
   const height = Number(data.height) || 400
   const deckOn = htmlDeckEnabled(data.deck)
-  const title = htmlBlockTitle(data, '动态HTML')
+  const title = htmlBlockTitle(data, tEditor('html.dynamicLabel'))
   const [editing, setEditing] = useState(false)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const deck = useHtmlDeck(hostRef, 'htmlframe', html, { height, deck: deckOn, title })
@@ -927,7 +802,7 @@ export function HtmlFrameCard({ data, update, writable, selected }: PageBlockVie
           height,
           overflow: 'visible',
           boxSizing: 'border-box',
-          border: selectBorder(selected),
+          border: 'none',
           borderRadius: 0,
         }}
       >
@@ -955,7 +830,14 @@ export function HtmlFrameCard({ data, update, writable, selected }: PageBlockVie
             }}
           />
         )}
-        {ro || editing ? null : <HeightGrip boxRef={hostRef} onHeight={(nextHeight) => update({ height: nextHeight })} />}
+        {ro || editing ? null : (
+          <HeightGrip
+            boxRef={hostRef}
+            testId="html-size-grip"
+            label={tEditor('html.resizeHeight')}
+            onHeight={(nextHeight) => update({ height: nextHeight })}
+          />
+        )}
         {deck.overlay}
       </div>
     </ReUI>

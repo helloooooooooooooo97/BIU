@@ -6,7 +6,7 @@ import { isAbsolute, join, posix, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { biuSqlitePath, dataPath, openWorkspaceBiu } from '@biu/host-storage/data-dir'
 import { dataHome } from '@biu/host-runtime/data-paths'
-import { readEditorContent, writeEditorContent } from '@biu/host-storage/editor-content'
+import { deleteEditorContent, readEditorDocRecord, writeEditorContent } from '@biu/host-storage/editor-content'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 
 export type SkillRecord = {
@@ -362,7 +362,7 @@ export type SkillsStoreOptions = {
   canReuseDraft?: (id: string) => boolean
 }
 
-function writeFileAtomicSync(path: string, content: string) {
+export function writeFileAtomicSync(path: string, content: string) {
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
   try {
     writeFileSync(tmp, content, 'utf8')
@@ -377,7 +377,7 @@ function writeFileAtomicSync(path: string, content: string) {
   }
 }
 
-async function writeFileAtomicAsync(path: string, content: string) {
+export async function writeFileAtomicAsync(path: string, content: string) {
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
   try {
     await writeFile(tmp, content, 'utf8')
@@ -415,7 +415,11 @@ export class SkillsStore {
   }
 
   private editorCollectionPath() {
-    return this.workspaceId ? `/skills/${this.workspaceId}` : '/skills'
+    return '/skills'
+  }
+
+  private legacyWorkspaceEditorCollectionPath() {
+    return this.workspaceId ? `/skills/${this.workspaceId}` : null
   }
 
   private ensureRoot() {
@@ -455,26 +459,38 @@ export class SkillsStore {
   readFile(id: string, rel: string) {
     this.require(id)
     const safe = assertSkillRelPath(rel)
-    const full = join(this.filesDir(id), ...safe.split('/'))
+    const dir = this.filesDir(id)
+    const full = join(dir, ...safe.split('/'))
     try {
-      if (!statSync(full).isFile()) throw new Error('not a file')
-      return { path: safe, text: readFileSync(full, 'utf8') }
+      const realRoot = realpathSync(dir)
+      const realFull = realpathSync(full)
+      if (!isInside(realRoot, realFull)) throw new Error('outside skill directory')
+      if (!statSync(realFull).isFile()) throw new Error('not a file')
+      return { path: safe, text: readFileSync(realFull, 'utf8') }
+    } catch {
+      throw new Error(`unknown skill file: ${id}/${safe}`)
+    }
+  }
+
+  async readFileBytesAsync(id: string, rel: string): Promise<{ path: string; bytes: Buffer }> {
+    await this.requireAsync(id)
+    const safe = assertSkillRelPath(rel)
+    const dir = await this.filesDirAsync(id)
+    const full = join(dir, ...safe.split('/'))
+    try {
+      const [realRoot, realFull] = await Promise.all([realpath(dir), realpath(full)])
+      if (!isInside(realRoot, realFull)) throw new Error(`unknown skill file: ${id}/${safe}`)
+      const st = await stat(realFull)
+      if (!st.isFile()) throw new Error(`unknown skill file: ${id}/${safe}`)
+      return { path: safe, bytes: await readFile(realFull) }
     } catch {
       throw new Error(`unknown skill file: ${id}/${safe}`)
     }
   }
 
   async readFileAsync(id: string, rel: string) {
-    await this.requireAsync(id)
-    const safe = assertSkillRelPath(rel)
-    const full = join(await this.filesDirAsync(id), ...safe.split('/'))
-    try {
-      const st = await stat(full)
-      if (!st.isFile()) throw new Error(`unknown skill file: ${id}/${safe}`)
-      return { path: safe, text: await readFile(full, 'utf8') }
-    } catch {
-      throw new Error(`unknown skill file: ${id}/${safe}`)
-    }
+    const { path, bytes } = await this.readFileBytesAsync(id, rel)
+    return { path, text: bytes.toString('utf8') }
   }
 
   private async writeFileUnlockedAsync(id: string, rel: string, input: string | { content?: string; from?: string }) {
@@ -514,8 +530,7 @@ export class SkillsStore {
     return this.listFilesAsync(id)
   }
 
-  writeFile(id: string, rel: string, input: string | { content?: string; from?: string }) {
-    this.require(id)
+  private writeFileUnlockedSync(id: string, rel: string, input: string | { content?: string; from?: string }) {
     const safe = assertSkillRelPath(rel)
     const dest = join(this.filesDir(id), ...safe.split('/'))
     mkdirSync(join(dest, '..'), { recursive: true })
@@ -527,6 +542,26 @@ export class SkillsStore {
     const content = typeof input === 'string' ? input : String(input.content ?? '')
     writeFileSync(dest, content)
     return { path: safe }
+  }
+
+  private stageFilesSync(id: string, files: SkillImportFile[]) {
+    const dir = this.filesDir(id)
+    rmSync(dir, { recursive: true, force: true })
+    try {
+      for (const file of files) this.writeFileUnlockedSync(id, file.path, file)
+    } catch (error) {
+      try {
+        rmSync(dir, { recursive: true, force: true })
+      } catch {
+        /* ignore */
+      }
+      throw error
+    }
+  }
+
+  writeFile(id: string, rel: string, input: string | { content?: string; from?: string }) {
+    this.require(id)
+    return this.writeFileUnlockedSync(id, rel, input)
   }
 
   replaceFiles(id: string, files: SkillImportFile[]) {
@@ -597,8 +632,16 @@ export class SkillsStore {
     try {
       const db = openWorkspaceBiu()
       try {
-        const body = readEditorContent(db, this.editorCollectionPath(), loaded.id)
-        if (body) loaded.notes = body
+        const rec = readEditorDocRecord(db, this.editorCollectionPath(), loaded.id)
+        if (rec.version > 0 || rec.body) {
+          loaded.notes = rec.body
+        } else {
+          const legacyPath = this.legacyWorkspaceEditorCollectionPath()
+          if (legacyPath) {
+            const legacy = readEditorDocRecord(db, legacyPath, loaded.id)
+            if (legacy.version > 0 || legacy.body) loaded.notes = legacy.body
+          }
+        }
       } finally {
         db.close()
       }
@@ -785,20 +828,32 @@ export class SkillsStore {
       : this.allocateId(slugify(name) || 'new-skill')
     if (this.get(id)) throw new Error(`skill already exists: ${id}`)
     const now = Date.now()
-    const created = this.put({
-      id,
-      name,
-      description,
-      source: String(input.source ?? '').trim(),
-      tags: asStringList(input.tags),
-      emoji: String(input.emoji ?? '').trim(),
-      enabled: input.draft || !description ? false : input.enabled !== false,
-      notes: notes,
-      createdAt: now,
-      updatedAt: now,
-    })
-    if (input.files?.length) this.replaceFiles(id, input.files)
-    return created
+    // Stage accompanying skill files BEFORE atomically publishing `<id>.md` so concurrent readers
+    // never observe a newly created skill with an incomplete file tree.
+    if (input.files?.length) this.stageFilesSync(id, input.files)
+    try {
+      return this.put({
+        id,
+        name,
+        description,
+        source: String(input.source ?? '').trim(),
+        tags: asStringList(input.tags),
+        emoji: String(input.emoji ?? '').trim(),
+        enabled: input.draft || !description ? false : input.enabled !== false,
+        notes: notes,
+        createdAt: now,
+        updatedAt: now,
+      })
+    } catch (error) {
+      if (input.files?.length) {
+        try {
+          rmSync(this.filesDir(id), { recursive: true, force: true })
+        } catch {
+          /* ignore */
+        }
+      }
+      throw error
+    }
   }
 
   async createAsync(input: {
@@ -910,9 +965,25 @@ export class SkillsStore {
     return this.putAsync(this.applyPatch(current, patch), options)
   }
 
+  private deleteEditorContentRow(safeId: string) {
+    try {
+      const db = openWorkspaceBiu()
+      try {
+        deleteEditorContent(db, this.editorCollectionPath(), safeId)
+        const legacyPath = this.legacyWorkspaceEditorCollectionPath()
+        if (legacyPath) deleteEditorContent(db, legacyPath, safeId)
+      } finally {
+        db.close()
+      }
+    } catch (error) {
+      console.warn('[skills] failed to delete editor content from sqlite', safeId, error)
+    }
+  }
+
   remove(id: string) {
-    const file = skillFile(this.root, id)
-    const dir = join(this.root, assertSkillId(id))
+    const safeId = assertSkillId(id)
+    const file = skillFile(this.root, safeId)
+    const dir = join(this.root, safeId)
     let removed = false
     try {
       rmSync(file)
@@ -926,13 +997,15 @@ export class SkillsStore {
     } catch {
       /* absent */
     }
-    this.removeFromListedCache(id)
+    this.deleteEditorContentRow(safeId)
+    this.removeFromListedCache(safeId)
     return removed
   }
 
   async removeAsync(id: string) {
-    const file = skillFile(this.root, id)
-    const dir = join(this.root, assertSkillId(id))
+    const safeId = assertSkillId(id)
+    const file = skillFile(this.root, safeId)
+    const dir = join(this.root, safeId)
     let removed = false
     try {
       await rm(file)
@@ -946,7 +1019,8 @@ export class SkillsStore {
     } catch {
       /* absent */
     }
-    this.removeFromListedCache(id)
+    this.deleteEditorContentRow(safeId)
+    this.removeFromListedCache(safeId)
     return removed
   }
 }

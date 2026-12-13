@@ -102,9 +102,19 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
         applyingRemote = false
       }
     })
+    const unsubSessionRevoked = realtime.subscribe<{ accountId?: unknown }>('biu:session:revoked', (message) => {
+      if (message.originNodeId && message.originNodeId === realtime.nodeId) return
+      const accountId =
+        message.payload && typeof message.payload === 'object' && typeof message.payload.accountId === 'string'
+          ? message.payload.accountId.trim()
+          : ''
+      if (!accountId) return
+      account.store.invalidateAccountCaches(accountId)
+    })
     return () => {
       unsubLocal()
       unsubRemote()
+      unsubSessionRevoked()
     }
   }, 'account.authz.realtime-bridge')
 

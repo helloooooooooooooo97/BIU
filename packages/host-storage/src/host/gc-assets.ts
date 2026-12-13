@@ -11,7 +11,8 @@ import { hasEditorContent } from './editor-content.ts'
 import { tableColumnNames, tableNames } from './biu-schema.ts'
 import type { BlobStorePort } from '@biu/host-runtime/ports'
 import { openSqlite } from './sqlite-open.ts'
-import { unwrapSqliteHandle } from './sqlite-pool.ts'
+import { isPostgresHandle, unwrapSqliteHandle } from './sqlite-pool.ts'
+import { quotePgIdentifier } from './pg-schema.ts'
 import { WORKSPACES_DIR_NAME } from './workspace-shards.ts'
 
 export { parseFrontmatterBody }
@@ -230,18 +231,67 @@ function scanPluginReadmes(workspace: string | undefined, live: Set<string>) {
   }
 }
 
-function scanBodies(db: DatabaseSync, live: Set<string>) {
-  const tables = new Set(tableNames(db))
+function discoverPostgresWorkspaceSchemas(db: DatabaseSync): string[] {
+  try {
+    const rows = db
+      .prepare(
+        `SELECT nspname FROM pg_catalog.pg_namespace
+         WHERE nspname = 'public' OR (nspname LIKE 'ws\\_%' ESCAPE '\\' AND nspname NOT LIKE '%\\_events' ESCAPE '\\')
+         ORDER BY nspname ASC`,
+      )
+      .all() as Array<{ nspname?: string }>
+    const schemas = new Set<string>()
+    for (const row of rows) {
+      const name = typeof row?.nspname === 'string' ? row.nspname.trim() : ''
+      if (name) schemas.add(name)
+    }
+    return [...schemas].sort()
+  } catch (error) {
+    throw new Error(`[asset-gc] failed to list PostgreSQL workspace schemas: ${String(error)}`)
+  }
+}
+
+function schemaTableNames(db: DatabaseSync, pgSchema?: string): Set<string> {
+  if (!pgSchema) return new Set(tableNames(db))
+  const rows = db
+    .prepare(`SELECT tablename AS name FROM pg_catalog.pg_tables WHERE schemaname = ?`)
+    .all(pgSchema) as Array<{ name?: string }>
+  const out = new Set<string>()
+  for (const row of rows) {
+    if (typeof row?.name === 'string' && row.name) out.add(row.name)
+  }
+  return out
+}
+
+function schemaTableColumnNames(db: DatabaseSync, table: string, pgSchema?: string): string[] {
+  if (!pgSchema) return tableColumnNames(db, table)
+  const rows = db
+    .prepare(
+      `SELECT a.attname AS name
+       FROM pg_catalog.pg_class c
+       INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+       INNER JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+       WHERE n.nspname = ? AND c.relname = ?
+       ORDER BY a.attnum ASC`,
+    )
+    .all(pgSchema, table) as Array<{ name?: string }>
+  return rows.map((r) => String(r.name ?? '')).filter(Boolean)
+}
+
+function scanBodies(db: DatabaseSync, live: Set<string>, pgSchema?: string) {
+  const tables = schemaTableNames(db, pgSchema)
+  const tbl = (name: string) => (pgSchema ? `${quotePgIdentifier(pgSchema)}.${quotePgIdentifier(name)}` : name)
+
   if (tables.has('content_refs')) {
-    for (const row of db.prepare('SELECT name FROM content_refs').iterate() as Iterable<{ name: string }>) {
+    for (const row of db.prepare(`SELECT name FROM ${tbl('content_refs')}`).iterate() as Iterable<{ name: string }>) {
       live.add(row.name)
     }
   }
-  if (hasEditorContent(db)) {
-    const cols = tableColumnNames(db, 'editor_content')
+  if (pgSchema ? tables.has('editor_content') : hasEditorContent(db)) {
+    const cols = schemaTableColumnNames(db, 'editor_content', pgSchema)
     if (cols.includes('doc_json')) {
       for (const row of db
-        .prepare(`SELECT body, doc_json FROM editor_content WHERE length(body) > 0 OR length(doc_json) > 0`)
+        .prepare(`SELECT body, doc_json FROM ${tbl('editor_content')} WHERE length(body) > 0 OR length(doc_json) > 0`)
         .iterate() as Iterable<{ body?: string; doc_json?: string }>) {
         if (row.body && mayContainAssetUrl(row.body)) addPrecise(live, row.body)
         if (row.doc_json && (mayContainAssetUrl(row.doc_json) || row.doc_json.includes('"editorBlock"'))) {
@@ -255,18 +305,28 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
           }
         }
       }
-    } else {
+    } else if (cols.includes('body')) {
       for (const row of db
-        .prepare(`SELECT body FROM editor_content WHERE length(body) > 0`)
+        .prepare(`SELECT body FROM ${tbl('editor_content')} WHERE length(body) > 0`)
         .iterate() as Iterable<{ body?: string }>) {
         if (row.body && mayContainAssetUrl(row.body)) addPrecise(live, row.body)
+      }
+    }
+  }
+  if (tables.has('pages')) {
+    const pageCols = schemaTableColumnNames(db, 'pages', pgSchema)
+    if (pageCols.includes('notes')) {
+      for (const row of db
+        .prepare(`SELECT notes FROM ${tbl('pages')} WHERE length(notes) > 0`)
+        .iterate() as Iterable<{ notes?: string }>) {
+        if (row.notes && mayContainAssetUrl(row.notes)) addPrecise(live, row.notes)
       }
     }
   }
   if (tables.has('editor_blocks')) {
     for (const row of db
       .prepare(
-        `SELECT kind, plugin, attrs_json, content_json FROM editor_blocks
+        `SELECT kind, plugin, attrs_json, content_json FROM ${tbl('editor_blocks')}
          WHERE attrs_json NOT IN ('', '{}') OR content_json NOT IN ('', '[]')`,
       )
       .iterate() as Iterable<{ kind?: string; plugin?: string; attrs_json?: string; content_json?: string }>) {
@@ -290,7 +350,7 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
     }
   }
   if (tables.has('page_revisions')) {
-    const revCols = tableColumnNames(db, 'page_revisions')
+    const revCols = schemaTableColumnNames(db, 'page_revisions', pgSchema)
     const hasDocJson = revCols.includes('doc_json')
     const hasBodyEnc = revCols.includes('body_encoding')
     const hasDocEnc = revCols.includes('doc_encoding')
@@ -305,7 +365,7 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
       hasDocEnc ? 'doc_encoding' : `'full' AS doc_encoding`,
     ]
     const orderBy = hasRecordId && hasVersion ? `ORDER BY record_id ASC, version ASC${hasId ? ', id ASC' : ''}` : ''
-    const sql = `SELECT ${selectParts.join(', ')} FROM page_revisions ${orderBy}`
+    const sql = `SELECT ${selectParts.join(', ')} FROM ${tbl('page_revisions')} ${orderBy}`
     let curRecordId = ''
     let curBody = ''
     let curDoc = ''
@@ -350,9 +410,34 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
       }
     }
   }
+  if (tables.has('channel_messages')) {
+    const chCols = schemaTableColumnNames(db, 'channel_messages', pgSchema)
+    const hasText = chCols.includes('text')
+    const hasAttachments = chCols.includes('attachments_json')
+    const hasDeletedAt = chCols.includes('deleted_at')
+    if (hasText || hasAttachments) {
+      const selectCols = [
+        hasText ? 'text' : `'' AS text`,
+        hasAttachments ? 'attachments_json' : `'[]' AS attachments_json`,
+      ].join(', ')
+      const conds: string[] = []
+      if (hasText) conds.push('length(text) > 0')
+      if (hasAttachments) conds.push(`attachments_json NOT IN ('', '[]')`)
+      const filterSql = hasDeletedAt ? `deleted_at = 0 AND (${conds.join(' OR ')})` : conds.join(' OR ')
+      for (const row of db
+        .prepare(`SELECT ${selectCols} FROM ${tbl('channel_messages')} WHERE ${filterSql}`)
+        .iterate() as Iterable<{ text?: string; attachments_json?: string }>) {
+        if (row.text && mayContainAssetUrl(row.text)) addPrecise(live, row.text)
+        if (row.attachments_json && row.attachments_json !== '[]') {
+          for (const name of collectAssetNames(row.attachments_json)) live.add(name)
+          addHashedAssetPatterns(live, row.attachments_json)
+        }
+      }
+    }
+  }
   if (tables.has('record_banners')) {
     for (const row of db
-      .prepare(`SELECT html FROM record_banners WHERE length(html) > 0`)
+      .prepare(`SELECT html FROM ${tbl('record_banners')} WHERE length(html) > 0`)
       .iterate() as Iterable<{ html?: string }>) {
       if (row.html && mayContainAssetUrl(row.html)) {
         for (const name of collectAssetNames(row.html)) live.add(name)
@@ -361,7 +446,7 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
   }
   if (tables.has('banner_gallery')) {
     for (const row of db
-      .prepare(`SELECT html FROM banner_gallery WHERE length(html) > 0`)
+      .prepare(`SELECT html FROM ${tbl('banner_gallery')} WHERE length(html) > 0`)
       .iterate() as Iterable<{ html?: string }>) {
       if (row.html && mayContainAssetUrl(row.html)) {
         for (const name of collectAssetNames(row.html)) live.add(name)
@@ -369,19 +454,19 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
     }
   }
   if (tables.has('block_refs')) {
-    for (const row of db.prepare('SELECT name FROM block_refs').iterate() as Iterable<{ name: string }>) {
+    for (const row of db.prepare(`SELECT name FROM ${tbl('block_refs')}`).iterate() as Iterable<{ name: string }>) {
       live.add(row.name)
     }
   }
   if (tables.has('attachments')) {
-    for (const row of db.prepare(`SELECT name FROM attachments WHERE kind = 'core'`).iterate() as Iterable<{ name: string }>) {
+    for (const row of db.prepare(`SELECT name FROM ${tbl('attachments')} WHERE kind = 'core'`).iterate() as Iterable<{ name: string }>) {
       live.add(row.name)
     }
   }
   if (tables.has('record_views')) {
     for (const row of db
       .prepare(
-        `SELECT views_json, prop_views_json FROM record_views
+        `SELECT views_json, prop_views_json FROM ${tbl('record_views')}
          WHERE views_json NOT IN ('', '[]') OR prop_views_json NOT IN ('', '[]')`,
       )
       .iterate() as Iterable<{ views_json?: string; prop_views_json?: string }>) {
@@ -391,7 +476,7 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
   if (tables.has('saved_views')) {
     for (const row of db
       .prepare(
-        `SELECT payload_json FROM saved_views
+        `SELECT payload_json FROM ${tbl('saved_views')}
          WHERE payload_json LIKE '%detailViews%' OR payload_json LIKE '%detailPropViews%'`,
       )
       .iterate() as Iterable<{ payload_json?: string }>) {
@@ -417,10 +502,23 @@ export function liveAssetNames(
   for (const extra of opts?.extraDbs ?? []) {
     if (extra && extra !== db) scanBodies(extra, live)
   }
-  const dbFile = resolveDbFilePath(db)
   const rootDataDir = resolveRootDataDir(db, opts?.dataDir)
-  for (const shardPath of discoverShardSqlitePaths(rootDataDir, dbFile)) {
-    scanExternalSqlitePath(shardPath, live)
+  if (isPostgresHandle(db)) {
+    const rawMainSchema = (unwrapSqliteHandle(db) as unknown as { mainSchema?: unknown }).mainSchema
+    const currentSchema = typeof rawMainSchema === 'string' ? rawMainSchema.trim() : ''
+    for (const schema of discoverPostgresWorkspaceSchemas(db)) {
+      if (schema === currentSchema) continue
+      try {
+        scanBodies(db, live, schema)
+      } catch (error) {
+        throw new Error(`[asset-gc] failed to scan PostgreSQL schema ${schema}: ${String(error)}`)
+      }
+    }
+  } else {
+    const dbFile = resolveDbFilePath(db)
+    for (const shardPath of discoverShardSqlitePaths(rootDataDir, dbFile)) {
+      scanExternalSqlitePath(shardPath, live)
+    }
   }
   scanSkillFiles(opts?.dataDir, live)
   if (rootDataDir && (!opts?.dataDir || resolve(opts.dataDir) !== rootDataDir)) {
@@ -511,6 +609,15 @@ function listLocalAssetFiles(assetsDir: string | undefined, graceMs: number): Li
   ]
 }
 
+function resolveGcBlobRootDir(
+  opts: Pick<GcAssetsOptions, 'blob' | 'blobRootDir' | 'assetsDir'>,
+): string | undefined {
+  if (opts.blobRootDir !== undefined) return opts.blobRootDir || undefined
+  // On S3, assets live under canonical hash/ and name/ keys directly under the bucket prefix (no pod-local rootDir).
+  if (opts.blob?.driver === 's3') return undefined
+  return opts.assetsDir || undefined
+}
+
 async function listBlobAssetFiles(
   blob: BlobStorePort,
   opts: {
@@ -527,7 +634,17 @@ async function listBlobAssetFiles(
   for (const rawKey of keys) {
     const key = String(rawKey ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
     if (!key || key.endsWith('/')) continue
-    const name = basename(key)
+    // Skip non-asset S3 namespaces (e.g., plugin staging roots/<sha256>/...)
+    if (key.startsWith('roots/')) continue
+    let name: string
+    if (key.startsWith('name/')) {
+      name = key.slice('name/'.length)
+      if (!name || name.includes('/')) continue
+    } else if (key.startsWith('hash/')) {
+      name = basename(key)
+    } else {
+      name = basename(key)
+    }
     if (!name || name === '.gitkeep' || name.includes('.biu-tmp-')) continue
     if (isHashedAssetName(name)) {
       files.push({
@@ -613,7 +730,7 @@ async function planGcAsync(opts: GcAssetsOptions): Promise<GcPlan> {
   const existingCandidates = loadExistingCandidates(opts.db)
   const files = opts.blob
     ? await listBlobAssetFiles(opts.blob, {
-        rootDir: opts.blobRootDir ?? opts.assetsDir,
+        rootDir: resolveGcBlobRootDir(opts),
         graceMs,
         now,
         live: liveBefore,
@@ -648,6 +765,25 @@ export async function previewGcCasAssetsAsync(opts: GcAssetsOptions) {
 }
 
 function dbMutationFingerprint(db: DatabaseSync): string {
+  if (isPostgresHandle(db)) {
+    try {
+      const row = db
+        .prepare(
+          `SELECT
+             (COALESCE(xact_commit, 0) + COALESCE(xact_rollback, 0)) AS xacts,
+             (COALESCE(tup_inserted, 0) + COALESCE(tup_updated, 0) + COALESCE(tup_deleted, 0)) AS tups
+           FROM pg_catalog.pg_stat_database
+           WHERE datname = current_database()`,
+        )
+        .get() as { xacts?: number | string; tups?: number | string } | undefined
+      if (row && (row.xacts !== undefined || row.tups !== undefined)) {
+        return `pg:${row.xacts ?? 0}:${row.tups ?? 0}`
+      }
+    } catch {
+      /* fall through to unique token so PG re-scans safely on every yield */
+    }
+    return `pg-uncached:${Date.now()}:${Math.random()}`
+  }
   try {
     const row = db
       .prepare('SELECT (SELECT data_version FROM pragma_data_version) AS dv, total_changes() AS tc')
@@ -731,11 +867,12 @@ export async function gcCasAssetsAsync(opts: GcAssetsOptions) {
   }
   const deleted: string[] = []
   const resurrected: string[] = []
-  const blobOpts = (opts.blobRootDir ?? opts.assetsDir) ? { rootDir: opts.blobRootDir ?? opts.assetsDir } : undefined
+  const resolvedBlobRootDir = resolveGcBlobRootDir(opts)
+  const blobOpts = resolvedBlobRootDir ? { rootDir: resolvedBlobRootDir } : undefined
   if (plan.doomed.length > 0) {
-    const dbFile = resolveDbFilePath(opts.db)
-    const rootDataDir = resolveRootDataDir(opts.db, opts.dataDir)
-    const shardPaths = discoverShardSqlitePaths(rootDataDir, dbFile)
+    const shardPaths = isPostgresHandle(opts.db)
+      ? []
+      : discoverShardSqlitePaths(resolveRootDataDir(opts.db, opts.dataDir), resolveDbFilePath(opts.db))
     // Snapshot live references once right before the delete loop, then only re-scan if any DB/shard actually mutates
     // across async unlink/blob.delete yields (eliminating O(D*N) full-database scans while preserving TOCTOU safety).
     let lastFingerprint = liveScanFingerprint(opts.db, liveOpts, shardPaths)

@@ -1,8 +1,8 @@
 import { t } from '@biu/public-i18n'
 import { KeyedSingleflight, registerWorkspaceCache } from '@biu/web-client/cache'
 import { callApiResult } from '@biu/web-client/typed-api'
-import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
-import type { SessionGoal, SessionInspectorBind } from '@biu/types/session'
+import { SESSION_CONTRACTS, type ContractBody } from '@biu/types/api-contracts'
+import type { SessionGoal } from '@biu/types/session'
 import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
 import { invalidateSessionTurnsCache } from './session-seed.ts'
 import type { DerivedMessage, SessionEvent } from './session-project.ts'
@@ -196,15 +196,21 @@ export async function postPinSessionApi(id: string, pinned: boolean): Promise<vo
 
 export async function patchSessionConfigApi(
   id: string,
-  patch: { title?: string | null; inspector?: SessionInspectorBind | null },
-  errorPrefix: string,
+  patch: ContractBody<typeof SESSION_CONTRACTS.updateConfig>,
+  errorPrefix?: string,
 ): Promise<void> {
   const res = await callApiResult(SESSION_CONTRACTS.updateConfig, {
     params: { id },
     body: patch,
     allowEmptyResponse: true,
   })
-  if (!res.ok) throw new Error(`${errorPrefix} HTTP ${res.status}`)
+  if (!res.ok) {
+    throw new Error(
+      errorPrefix
+        ? `${errorPrefix} HTTP ${res.status}`
+        : t('error.saveConfig', { status: res.status }, { ns: SESSION_VIEW_I18N_NS }),
+    )
+  }
 }
 
 export async function deleteSessionApi(id: string): Promise<void> {

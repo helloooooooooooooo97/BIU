@@ -85,10 +85,6 @@ export const EmbeddedChatComposer = memo(function EmbeddedChatComposer({
 })
 
 export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
-  return <BoundChatComposer {...props} />
-})
-
-const BoundChatComposer = memo(function BoundChatComposer(props: SlotProps) {
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
   const sessionView = props.sessionView as SessionViewService
   const sessionSource = sessionView ?? useSessionView
@@ -129,7 +125,6 @@ const ChatComposerCore = memo(function ChatComposerCore({
   const locale = useLocale()
   const formRef = useRef<HTMLFormElement>(null)
   const pickKeysRef = useRef(new Set<string>())
-  const pendingRef = useRef(false)
   const activeDraftSessionRef = useRef<string | null>(null)
   const restoringDraftRef = useRef(false)
   const [expanded, setExpanded] = useState(false)
@@ -142,8 +137,14 @@ const ChatComposerCore = memo(function ChatComposerCore({
   const navigate = useNavigate()
   const location = useLocation()
 
-  const { canSubmit, cancelCanSubmitTimer, flushDraftTimer, resetCanSubmit, scheduleCanSubmitValue, scheduleDraftWrite } =
-    useComposerTimers()
+  const {
+    canSubmit,
+    cancelCanSubmitTimer,
+    cancelDraftTimer,
+    resetCanSubmit,
+    scheduleCanSubmitValue,
+    scheduleDraftWrite,
+  } = useComposerTimers()
 
   const {
     catalog, setCatalog, modelOption, modelBusy, thinking, reasoningEffort, contextWindow,
@@ -167,10 +168,6 @@ const ChatComposerCore = memo(function ChatComposerCore({
     setModelOpen(false)
     setConfigOpen(true)
   }
-
-  useLayoutEffect(() => {
-    pendingRef.current = pending
-  }, [pending])
 
   function scheduleCanSubmit(value: string, tools?: string[], picks?: number, imageCount?: number) {
     const resolvedTools = tools ?? picked
@@ -200,6 +197,13 @@ const ChatComposerCore = memo(function ChatComposerCore({
   useLayoutEffect(() => {
     live.current = { filtered, pick, pickRefs, pendingImages, picked, catalog, route: location.pathname, target, embed }
   })
+
+  useEffect(
+    () => () => {
+      revokePendingImages(live.current.pendingImages)
+    },
+    [],
+  )
 
   const extensions = useMemo(
     () => [...composerDocExtensions(), composerPlaceholderExtension(), slashExtension],
@@ -266,7 +270,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
     },
     onCreate: ({ editor: created }) => {
       if (!live.current.embed && isComposerFocusPending()) {
-        focusComposerEditor(created as unknown as Parameters<typeof focusComposerEditor>[0])
+        focusComposerEditor(created)
       }
     },
     onUpdate: ({ editor: ed }) => {
@@ -295,20 +299,20 @@ const ChatComposerCore = memo(function ChatComposerCore({
   useEffect(() => {
     if (embed) return
     return onAppEvent('biu:composer-focus', () => {
-      focusComposerEditor(editorRef.current as unknown as Parameters<typeof focusComposerEditor>[0])
+      focusComposerEditor(editorRef.current)
     })
   }, [embed])
 
   useEffect(() => {
     if (embed || !composerEditorReady(editor)) return
-    if (isComposerFocusPending()) focusComposerEditor(editor as unknown as Parameters<typeof focusComposerEditor>[0])
+    if (isComposerFocusPending()) focusComposerEditor(editor)
   }, [embed, editor])
 
   useEffect(() => {
     if (!composerEditorReady(editor)) return
     const prevId = activeDraftSessionRef.current
     const switching = Boolean(prevId && prevId !== sessionId)
-    flushDraftTimer()
+    cancelDraftTimer()
     if (switching && prevId) {
       const prevPacked = serializeComposer(editor)
       if (prevPacked.text.trim()) writeDraft(prevId, prevPacked.text)
@@ -339,9 +343,9 @@ const ChatComposerCore = memo(function ChatComposerCore({
       pickKeysRef.current = collectPickKeys(editor)
     })
     if (!embedLatestRef.current && isComposerFocusPending()) {
-      focusComposerEditor(editor as unknown as Parameters<typeof focusComposerEditor>[0])
+      focusComposerEditor(editor)
     }
-  }, [sessionId, editor, flushDraftTimer])
+  }, [sessionId, editor, cancelDraftTimer])
 
   useEffect(() => {
     if (!composerEditorReady(editor)) return
@@ -407,7 +411,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
 
   function clearInput() {
     resetCanSubmit()
-    flushDraftTimer()
+    cancelDraftTimer()
     runComposerCommands(editor, (ed) => ed.commands.clearContent(true))
     closeSlash(editor)
     setPicked([])
@@ -478,7 +482,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
     const id = embed ? target.sessionId : (sessionView?.get().sessionId ?? target.sessionId)
     if (id) {
       clearDraft(id)
-      flushDraftTimer()
+      cancelDraftTimer()
     }
     if (!embed && id && shouldNavigateToSession(location.pathname, id)) navigate(`/agents/${id}`)
   }

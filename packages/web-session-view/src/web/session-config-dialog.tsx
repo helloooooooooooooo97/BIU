@@ -21,6 +21,7 @@ import {
   useSessionViewValue,
   type SessionViewService,
 } from './index.ts'
+import { patchSessionConfigApi } from './session-http-api.ts'
 import { ChatOutlineFilterFields } from './chat-outline-fields.tsx'
 import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
 
@@ -37,12 +38,6 @@ interface InspectorTool {
   source: ToolSourceId
   active: boolean
   configurable: boolean
-}
-
-interface InspectorSource {
-  id: ToolSourceId
-  label: string
-  description: string
 }
 
 interface SessionConfigFields {
@@ -65,7 +60,6 @@ interface InspectorPayload {
   defaults?: SessionConfigFields & { agentMode: AgentMode; extraTools: string[]; provider: ChatProvider; model: string; systemPrompt: string }
   config?: SessionConfigFields | null
   effective?: SessionConfigFields & { agentMode: AgentMode; extraTools: string[]; provider: ChatProvider; model: string; systemPrompt: string }
-  sources: InspectorSource[]
   tools: InspectorTool[]
   contextWindow?: '200k' | '1m'
   contextWindowTokens?: number
@@ -171,28 +165,6 @@ async function fetchSessionInspectorPayload(
     })
     if (!res.ok) return { ok: false, error: `Error: HTTP ${res.status}` }
     return { ok: true, body: res.data as unknown as InspectorPayload }
-  } catch (err) {
-    return { ok: false, error: String(err) }
-  }
-}
-
-async function patchSessionConfigRequest(
-  sessionId: string,
-  patch: ContractBody<typeof SESSION_CONTRACTS.updateConfig>,
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  try {
-    const res = await callApiResult(SESSION_CONTRACTS.updateConfig, {
-      params: { id: sessionId },
-      body: patch,
-      allowEmptyResponse: true,
-    })
-    if (!res.ok) {
-      return {
-        ok: false,
-        error: translate('error.saveConfig', { status: res.status }, { ns: SESSION_VIEW_I18N_NS }),
-      }
-    }
-    return { ok: true }
   } catch (err) {
     return { ok: false, error: String(err) }
   }
@@ -331,14 +303,15 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
     if (!sessionId) return
     setBusy(true)
     setError('')
-    const result = await patchSessionConfigRequest(sessionId, patch)
-    if (result.ok) {
+    try {
+      await patchSessionConfigApi(sessionId, patch)
       await refresh()
       void sessionView.refreshSessions({ refresh: true })
-    } else {
-      setError(result.error)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
     }
-    setBusy(false)
   }
 
   function toggleExtra(name: string, checked: boolean) {

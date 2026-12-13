@@ -38,27 +38,7 @@ import {
   type PluginStoreInternals,
 } from './plugin-store-types.ts'
 
-/** 写入打包产物文件：提供 BlobStorePort 时走 blob.put，未提供时回退到本地 fs.writeFile。 */
-export async function writePluginPackAsset(
-  stagingDir: string,
-  relKey: string,
-  data: string | Buffer | Uint8Array,
-  opts?: { contentType?: string; blob?: BlobStorePort },
-): Promise<void> {
-  const cleanStagingDir = String(stagingDir ?? '').trim()
-  if (!cleanStagingDir) {
-    throw new Error('stagingDir is required for writePluginPackAsset')
-  }
-  if (opts?.blob) {
-    await opts.blob.put(relKey, data, { contentType: opts.contentType, rootDir: cleanStagingDir })
-    return
-  }
-  const dest = join(cleanStagingDir, relKey)
-  await mkdir(dirname(dest), { recursive: true })
-  await writeFile(dest, data)
-}
-
-/** 复制 README 引用的编辑器附件到插件包：提供 BlobStorePort 时走 blob 读写，未提供时回退本地 fs。 */
+/** 复制 README 引用的编辑器附件到插件包本地 staging/assets：提供 BlobStorePort 时仅从 blob 读取源附件，产物始终落本地 staging 磁盘。 */
 export async function copyReferencedPluginAssets(opts: {
   body: string
   assetsDir: string
@@ -97,7 +77,12 @@ export async function copyReferencedPluginAssets(opts: {
         (await blob.get(name))
     }
     if (!bytes) throw new Error(`pack missing asset: ${name}`)
-    await blob.put(`assets/${name}`, bytes, { rootDir: cleanDestDir })
+    const target = join(cleanDestDir, 'assets', name)
+    if (!isPathInside(cleanDestDir, target)) {
+      throw new Error(`invalid packed asset name: ${name}`)
+    }
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, bytes)
     next = rewritePackedAssetName(next, name, `assets/${name}`)
   }
   return next
@@ -144,6 +129,9 @@ export async function packLockedOp(
   if (rbacEnforced()) {
     store.requireBuiltinManager(id)
     store.assertNotTakenByOtherWorkspace(id)
+    if (!store.viewerCanManageSource(id)) {
+      throw new Error('只有插件作者、编辑者或超级管理员可以打包该插件')
+    }
   }
   store.assertNotTakenDown(id)
   const sandbox = store.sandboxPath(id)
@@ -174,10 +162,7 @@ export async function packLockedOp(
   let packedManifest = manifest
   try {
     if (hostEntry) {
-      await writePluginPackAsset(staging, 'host.js', await bundleStoreEntry(hostEntry, 'host', manifest.id), {
-        contentType: 'text/javascript; charset=utf-8',
-        blob,
-      })
+      await writeFile(join(staging, 'host.js'), await bundleStoreEntry(hostEntry, 'host', manifest.id))
     }
     if (webEntry) {
       const bundled = await bundleAndVerifyWebEntry(webEntry, { id: manifest.id, headless: manifest.headless })
@@ -194,15 +179,9 @@ export async function packLockedOp(
           },
         }
       }
-      await writePluginPackAsset(staging, 'web.js', bundled.code, {
-        contentType: 'text/javascript; charset=utf-8',
-        blob,
-      })
+      await writeFile(join(staging, 'web.js'), bundled.code)
     }
-    await writePluginPackAsset(staging, 'manifest.json', `${JSON.stringify(packedManifest, null, 2)}\n`, {
-      contentType: 'application/json; charset=utf-8',
-      blob,
-    })
+    await writeFile(join(staging, 'manifest.json'), `${JSON.stringify(packedManifest, null, 2)}\n`)
     if (hostEntry) await copyPluginRuntimeDependenciesAsync(sandbox, staging)
     let readme = await store.readReadme(id)
     if (!readme.trim()) readme = `# ${packedManifest.name}\n\n${packedManifest.blurb.trim()}\n`
@@ -212,10 +191,7 @@ export async function packLockedOp(
       destDir: staging,
       blob,
     })
-    await writePluginPackAsset(staging, README_FILE, packed, {
-      contentType: 'text/markdown; charset=utf-8',
-      blob,
-    })
+    await writeFile(join(staging, README_FILE), packed)
     await copyPackedMedia(sandbox, staging)
     await copyPluginLocales(sandbox, staging)
   } catch (error) {
@@ -590,6 +566,9 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
   if (rbacEnforced()) {
     store.requireBuiltinManager(id)
     store.assertNotTakenByOtherWorkspace(id)
+    if (!store.viewerCanManageSource(id)) {
+      throw new Error('只有插件作者、编辑者或超级管理员可以卸载该插件')
+    }
   }
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
   const account = store.accountStore()

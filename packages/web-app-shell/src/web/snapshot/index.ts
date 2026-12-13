@@ -2,7 +2,7 @@ import ReconnectingWebSocket from 'partysocket/ws'
 import { openDB, type IDBPDatabase } from 'idb'
 import { subscribeLocale } from '@biu/public-i18n'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
-import { isStorageAvailable, readAccountToken, readActiveWorkspaceId } from '@biu/web-client/storage'
+import { readActiveWorkspaceId } from '@biu/web-client/storage'
 import { apiFetch } from '@biu/web-client/api-client'
 import { onAppEvent } from '@biu/web-client/app-events'
 import { reportClientError } from '@biu/web-client/event-log'
@@ -10,6 +10,17 @@ import { recordPerfSample } from '@biu/web-client/perf-rum'
 import { getWorkspaceEndpoint, resolveWorkspaceWsUrl, subscribeWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import { useSyncExternalStore } from 'react'
 import { Service, type Context } from 'cordis'
+import {
+  consumeSeededSnapshot,
+  currentSnapshotScopeKey,
+  hasAccountToken,
+  isLandingPreview,
+  resetSnapshotSeed,
+  seedSnapshotFetch,
+  snapshotRequestHeaders,
+} from './snapshot-seed.ts'
+
+export { resetSnapshotSeed, seedSnapshotFetch }
 
 export interface PluginRow {
   id: string
@@ -42,15 +53,7 @@ const empty: Snapshot = { seq: 0, plugins: [], collections: [] }
 const SNAPSHOT_IDB_NAME = 'keyval-store'
 const SNAPSHOT_IDB_STORE = 'keyval'
 const SNAPSHOT_IDB_PREFIX = 'biu:snapshot:v1:'
-const SNAPSHOT_SEED_KEY = Symbol.for('biu.snapshotSeed')
-const SNAPSHOT_SEED_MAX_AGE_MS = 15_000
 const MAX_TRACKED_WS_CURSORS = 32
-
-type SnapshotSeedEntry = {
-  scopeKey: string
-  createdAt: number
-  promise: Promise<Response | null>
-}
 
 let snapshotDbPromise: Promise<IDBPDatabase | null> | null = null
 
@@ -83,45 +86,6 @@ async function idbSet(key: string, value: unknown): Promise<void> {
   await db.put(SNAPSHOT_IDB_STORE, value, key)
 }
 
-function getSnapshotSeedBag(): Record<symbol, SnapshotSeedEntry | undefined> {
-  return globalThis as Record<symbol, SnapshotSeedEntry | undefined>
-}
-
-export function resetSnapshotSeed(): void {
-  delete getSnapshotSeedBag()[SNAPSHOT_SEED_KEY]
-}
-
-registerWorkspaceCache('web-snapshot-seed', resetSnapshotSeed)
-
-function currentSnapshotScopeKey(): string {
-  const ep = getWorkspaceEndpoint()
-  const ws = ep.workspaceId || readCurrentWorkspaceId()
-  return `${ep.mode}|${ep.origin}|${ws}`
-}
-
-export function seedSnapshotFetch(): void {
-  if (typeof window === 'undefined') return
-  if (!hasAccountToken() && !isLandingPreview()) return
-  const scopeKey = currentSnapshotScopeKey()
-  const bag = getSnapshotSeedBag()
-  const existing = bag[SNAPSHOT_SEED_KEY]
-  const now = Date.now()
-  if (existing && existing.scopeKey === scopeKey && now - existing.createdAt <= SNAPSHOT_SEED_MAX_AGE_MS) {
-    return
-  }
-  const promise = apiFetch('/api/snapshot', { headers: snapshotRequestHeaders() }).catch(() => null)
-  bag[SNAPSHOT_SEED_KEY] = { scopeKey, createdAt: now, promise }
-}
-
-function consumeSeededSnapshot(scopeKey: string): Promise<Response | null> | null {
-  const bag = getSnapshotSeedBag()
-  const entry = bag[SNAPSHOT_SEED_KEY]
-  delete bag[SNAPSHOT_SEED_KEY]
-  if (!entry || entry.scopeKey !== scopeKey) return null
-  if (Date.now() - entry.createdAt > SNAPSHOT_SEED_MAX_AGE_MS) return null
-  return entry.promise
-}
-
 async function readCachedSnapshot(scopeKey: string): Promise<Snapshot | null> {
   if (typeof indexedDB === 'undefined' || !scopeKey) return null
   try {
@@ -145,35 +109,6 @@ function writeCachedSnapshot(scopeKey: string, snapshot: Snapshot): void {
     plugins: snapshot.plugins,
     collections: Array.isArray(snapshot.collections) ? snapshot.collections : [],
   }).catch(() => undefined)
-}
-
-function hasAccountToken() {
-  if (!isStorageAvailable('local')) return true
-  return Boolean(readAccountToken())
-}
-
-function isLandingPreview() {
-  if (typeof window === 'undefined') return false
-  return new URLSearchParams(window.location.search).get('landingPreview') === '1'
-}
-
-function readCurrentWorkspaceId() {
-  return readActiveWorkspaceId()
-}
-
-/** 快照比 shell 的 fetch 包装更早上；自己带上空间，避免本机第一次 /api/snapshot 没有 workspaceId。 */
-function snapshotRequestHeaders(): HeadersInit {
-  const headers: Record<string, string> = {}
-  if (typeof window === 'undefined' || isLandingPreview()) return headers
-  try {
-    const workspaceId = readCurrentWorkspaceId()
-    if (workspaceId) headers['x-biu-workspace-id'] = workspaceId
-    const token = readAccountToken()
-    if (token) headers.authorization = `Bearer ${token}`
-  } catch {
-    /* ignore */
-  }
-  return headers
 }
 
 export class SnapshotService extends Service {
@@ -374,7 +309,7 @@ export class SnapshotService extends Service {
 
   private currentScopeKey(): string {
     const ep = getWorkspaceEndpoint()
-    const ws = ep.workspaceId || readCurrentWorkspaceId()
+    const ws = ep.workspaceId || readActiveWorkspaceId()
     return `${ep.mode}|${ep.origin}|${ws}`
   }
 
@@ -388,7 +323,7 @@ export class SnapshotService extends Service {
   private emitReconnectEvent(reason: 'reconnect' | 'sync-reset', afterSeq?: number): void {
     const detail = {
       reason,
-      workspaceId: readCurrentWorkspaceId(),
+      workspaceId: readActiveWorkspaceId(),
       ...(typeof afterSeq === 'number' && afterSeq > 0 ? { afterSeq } : {}),
     }
     this.dispatch('ws/reconnect', detail)
@@ -536,7 +471,7 @@ export class SnapshotService extends Service {
       const ws = new ReconnectingWebSocket(
         async () => {
           const preview = isLandingPreview()
-          const workspaceId = preview ? '' : readCurrentWorkspaceId()
+          const workspaceId = preview ? '' : readActiveWorkspaceId()
           const scopeKey = this.currentScopeKey()
           const afterSeq = preview ? undefined : this.lastWsSeqByEndpoint.get(scopeKey)
           this.activeWsScopeKey = scopeKey

@@ -1,4 +1,3 @@
-import { Service, type Context } from 'cordis'
 import { t } from '@biu/public-i18n'
 import './locales/index.ts'
 import { emitAppEvent } from '@biu/web-client/app-events'
@@ -6,8 +5,6 @@ import { registerWorkspaceCache } from '@biu/web-client/cache'
 import { readStorageString, writeStorageString, writeStorageStringDeferred } from '@biu/web-client/client-storage'
 import { createExternalStore } from '@biu/web-client/external-store'
 import { normalizeInspectorBind, type SessionInspectorBind } from '@biu/types/session'
-import { getInspectorCaption } from './inspector-captions.ts'
-import { nextRepeatableTabId, slotTabId } from './inspector-panels.ts'
 
 export const INDEPENDENT_INSPECTOR_BIND_KEY = 'biu.inspector.independent.bind'
 export const INSPECTOR_MODE_STORAGE_KEY = 'biu.inspector.mode'
@@ -86,45 +83,6 @@ export function reorderOpenedTabsRespectingPins(
   if (srcPinned !== tgtPinned) return normalized
   const nextOpened = reorderOpenedTabs(normalized.opened, sourceId, targetId, position)
   return orderOpenedTabsWithPinned(nextOpened, normalized.pinned)
-}
-
-const KNOWN_COLLECTION_LABEL_KEYS: Record<string, string> = {
-  '/data': 'workbench.store.col.data',
-  '/pages': 'workbench.store.col.pages',
-  '/agents': 'workbench.store.col.agents',
-  '/channels': 'workbench.store.col.channels',
-  '/tags': 'workbench.store.col.tags',
-  '/plugins': 'workbench.store.col.plugins',
-  '/skills': 'workbench.store.col.skills',
-  '/mcp': 'workbench.store.col.mcp',
-  '/workspace-members': 'workbench.store.col.members',
-  '/views': 'workbench.store.col.views',
-  '/page-blocks': 'workbench.store.col.pageBlocks',
-}
-
-/** 读取标签页对应的实时 caption（先匹配具体实例 ID，再回退到槽位基 ID 如 catalog）。 */
-export function workbenchTabCaption(paneId: string) {
-  return getInspectorCaption(paneId) ?? getInspectorCaption(slotTabId(paneId))
-}
-
-/** 为侧栏二级标签页生成可读名称：优先读取已挂载标签页的实时 caption，否则回退到集合本地化名称或路径末段。 */
-export function workbenchTabLabel(paneId: string): string {
-  const caption = workbenchTabCaption(paneId)
-  if (caption?.label?.trim()) return caption.label.trim()
-  const base = slotTabId(paneId)
-  if (!base || base === 'catalog') return t('shell:workbench.tabs.home')
-  if (base === 'observability') return t('shell:workbench.tabs.observability')
-  if (base.startsWith('database:')) {
-    const path = base.slice('database:'.length)
-    const labelKey = KNOWN_COLLECTION_LABEL_KEYS[path]
-    if (labelKey) return t(`shell:${labelKey}`)
-    const seg = path.split('/').filter(Boolean).pop()
-    return seg || t('shell:workbench.store.col.data')
-  }
-  if (base.startsWith('plugin:')) {
-    return base.slice('plugin:'.length) || t('shell:workbench.tabs.plugin')
-  }
-  return base
 }
 
 export function readInspectorMode(): InspectorFollowMode {
@@ -258,6 +216,8 @@ function initWorkbenchState(): WorkbenchStoreState {
 }
 
 const workbenchStore = createExternalStore<WorkbenchStoreState>(initWorkbenchState)
+// 非标签页元信息（如 dbPaths）变更时暂存在独立缓存，避免就地修改 store 快照对象或触发无意义重渲染。
+const latestBindOverlay = new Map<string, SessionInspectorBind>()
 
 function ensureState(): WorkbenchStoreState {
   return workbenchStore.getSnapshot()
@@ -273,13 +233,12 @@ function commit(
   workbenchStore.set(next)
 }
 
-registerWorkspaceCache('workbench-store', () => {
+function resetStore() {
+  latestBindOverlay.clear()
   workbenchStore.reset()
-})
-
-function subscribeWorkbenches(listener: () => void): () => void {
-  return workbenchStore.subscribe(listener)
 }
+
+registerWorkspaceCache('workbench-store', resetStore)
 
 export function getWorkbenchState(): WorkbenchStoreState {
   return workbenchStore.getSnapshot()
@@ -312,93 +271,22 @@ export function setWorkbenchMode(mode: InspectorFollowMode) {
   )
 }
 
-function nextWorkbenchName(existing: CustomWorkbench[]): string {
-  const used = new Set(existing.map((item) => item.name.trim()))
-  let n = existing.length + 1
-  while (used.has(t('shell:workbench.store.newWorkbenchName', { n }))) n += 1
-  return t('shell:workbench.store.newWorkbenchName', { n })
-}
-
-export function createCustomWorkbench(customName?: string): CustomWorkbench {
-  const cur = ensureState()
-  const now = Date.now()
-  const name = (customName ?? '').trim() || nextWorkbenchName(cur.workbenches)
-  const id = `wb-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-  const created: CustomWorkbench = {
-    id,
-    name,
-    createdAt: now,
-    updatedAt: now,
-  }
-  const workbenches = [...cur.workbenches, created]
-  commit(
-    {
-      ...cur,
-      mode: 'independent',
-      activeWorkbenchId: id,
-      workbenches,
-    },
-    { persistMode: true, persistList: true, persistActive: true },
-  )
-  writeLegacyIndependentBind(undefined)
-  requestOpenInspectorPane()
-  return created
-}
-
-export function renameCustomWorkbench(id: string, nextName: string): boolean {
-  const trimmed = nextName.trim()
-  if (!trimmed) return false
-  const cur = ensureState()
-  const idx = cur.workbenches.findIndex((item) => item.id === id)
-  if (idx < 0 || cur.workbenches[idx]!.name === trimmed) return false
-  const workbenches = cur.workbenches.map((item) =>
-    item.id === id ? { ...item, name: trimmed, updatedAt: Date.now() } : item,
-  )
-  commit({ ...cur, workbenches }, { persistList: true })
-  return true
-}
-
-export function deleteCustomWorkbench(id: string): boolean {
-  const cur = ensureState()
-  if (!cur.workbenches.some((item) => item.id === id)) return false
-  const workbenches = cur.workbenches.filter((item) => item.id !== id)
-  let nextMode = cur.mode
-  let nextActive = cur.activeWorkbenchId
-  if (nextActive === id) {
-    if (workbenches.length > 0) {
-      nextActive = workbenches[0]!.id
-    } else {
-      nextActive = ''
-      nextMode = 'follow'
-    }
-  }
-  commit(
-    {
-      ...cur,
-      mode: nextMode,
-      activeWorkbenchId: nextActive,
-      workbenches,
-    },
-    { persistMode: nextMode !== cur.mode, persistList: true, persistActive: nextActive !== cur.activeWorkbenchId },
-  )
-  return true
-}
-
 export function selectCustomWorkbench(id: string, targetTabId?: string) {
   const cur = ensureState()
   const target = cur.workbenches.find((item) => item.id === id)
   if (!target) return
   const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
   let workbenches = cur.workbenches
-  let nextBind = target.bind
+  let nextBind = latestBindOverlay.get(target.id) ?? target.bind
   let listChanged = false
   if (targetTabId && !alreadyHere) {
-    const prevOpened = target.bind?.opened ?? []
+    const prevOpened = nextBind?.opened ?? []
     nextBind = {
-      ...(target.bind ?? {}),
+      ...(nextBind ?? {}),
       tab: targetTabId,
       opened: prevOpened.includes(targetTabId) ? prevOpened : [...prevOpened, targetTabId],
     }
+    latestBindOverlay.set(target.id, nextBind)
     workbenches = cur.workbenches.map((item) =>
       item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
     )
@@ -443,46 +331,11 @@ export function openDefaultWorkbench() {
   selectCustomWorkbench(target.id)
 }
 
-/** 向指定自定义工作台新增一个「数据目录」标签页并激活该工作台。 */
-export function addCatalogTabToWorkbench(id: string): string | null {
-  const cur = ensureState()
-  const target = cur.workbenches.find((item) => item.id === id)
-  if (!target) return null
-  const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
-  const instanceId = nextRepeatableTabId('catalog')
-  const prevOpened = target.bind?.opened ?? []
-  const nextOpened = prevOpened.length === 0 ? ['catalog', instanceId] : [...prevOpened, instanceId]
-  const nextBind: SessionInspectorBind = {
-    ...(target.bind ?? {}),
-    tab: instanceId,
-    opened: nextOpened,
-  }
-  const workbenches = cur.workbenches.map((item) =>
-    item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
-  )
-  commit(
-    {
-      ...cur,
-      mode: 'independent',
-      activeWorkbenchId: target.id,
-      workbenches,
-    },
-    { persistMode: cur.mode !== 'independent', persistList: true, persistActive: cur.activeWorkbenchId !== target.id },
-  )
-  writeLegacyIndependentBind(nextBind)
-  requestOpenInspectorPane()
-  if (alreadyHere) {
-    if (prevOpened.length === 0) {
-      emitAppEvent('biu:inspector-tab', 'catalog')
-    }
-    emitAppEvent('biu:inspector-tab', instanceId)
-  }
-  return instanceId
-}
-
 export function getCustomWorkbenchBind(id?: string): SessionInspectorBind | undefined {
   const cur = ensureState()
   const targetId = id || cur.activeWorkbenchId
+  const overlay = latestBindOverlay.get(targetId)
+  if (overlay) return overlay
   const hit = cur.workbenches.find((item) => item.id === targetId)
   return hit?.bind ?? (targetId === DEFAULT_CUSTOM_WORKBENCH_ID ? readLegacyIndependentBind() : undefined)
 }
@@ -492,7 +345,7 @@ export function saveCustomWorkbenchBind(id: string, bind: SessionInspectorBind) 
   const normalized = normalizeInspectorBind(bind) ?? {}
   let workbenches = cur.workbenches
   const idx = workbenches.findIndex((item) => item.id === id)
-  const prevBind = idx >= 0 ? workbenches[idx]!.bind : undefined
+  const prevBind = latestBindOverlay.get(id) ?? (idx >= 0 ? workbenches[idx]!.bind : undefined)
   const tabsChanged =
     !prevBind ||
     (prevBind.tab ?? '') !== (normalized.tab ?? '') ||
@@ -507,255 +360,17 @@ export function saveCustomWorkbenchBind(id: string, bind: SessionInspectorBind) 
   } else {
     return
   }
+  latestBindOverlay.set(id, normalized)
   writeStoredWorkbenches(workbenches)
   if (cur.activeWorkbenchId === id) {
     writeLegacyIndependentBind(normalized)
   }
-  // 当打开的标签页列表或激活标签变更时通知订阅者，让侧栏「浏览」二级标签列表实时同步
+  // 当打开的标签页列表或激活标签变更时通知订阅者；仅 dbPaths 等元信息变化时仅更新 latestBindOverlay，不就地改写快照。
   if (tabsChanged) {
     workbenchStore.set({ ...cur, workbenches })
-  } else {
-    // 仅更新内部 bind（如 dbPaths）而不触发无意义的侧栏重渲染
-    Object.assign(cur, { workbenches })
-  }
-}
-
-/** 切换自定义工作台内某标签页的固定状态（侧栏与顶栏双向同步）。 */
-export function toggleCustomWorkbenchTabPin(workbenchId: string, paneId: string) {
-  const cur = ensureState()
-  const target = cur.workbenches.find((item) => item.id === workbenchId)
-  if (!target) return
-  const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
-  const prevOpened = target.bind?.opened?.length ? [...target.bind.opened] : [paneId]
-  if (!prevOpened.includes(paneId)) prevOpened.push(paneId)
-  const prevPinned = target.bind?.pinned ?? []
-  const nextPinnedRaw = prevPinned.includes(paneId)
-    ? prevPinned.filter((id) => id !== paneId)
-    : [...prevPinned, paneId]
-  const ordered = orderOpenedTabsWithPinned(prevOpened, nextPinnedRaw)
-  const nextBind: SessionInspectorBind = {
-    ...(target.bind ?? {}),
-    opened: ordered.opened,
-    pinned: ordered.pinned,
-  }
-  const workbenches = cur.workbenches.map((item) =>
-    item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
-  )
-  commit({ ...cur, workbenches }, { persistList: true })
-  if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
-  if (alreadyHere) {
-    emitAppEvent('biu:inspector-pin-toggle', { workbenchId: target.id, paneId })
-    emitAppEvent('biu:inspector-workbench-sync', { workbenchId: target.id })
-  }
-}
-
-/** 复制自定义工作台内的标签页（保留数据库路径，插在原标签页之后并激活）。 */
-export function duplicateCustomWorkbenchTab(workbenchId: string, paneId: string): string | null {
-  const cur = ensureState()
-  const target = cur.workbenches.find((item) => item.id === workbenchId)
-  if (!target) return null
-  const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
-  const prevOpened = target.bind?.opened?.length ? [...target.bind.opened] : [paneId]
-  if (!prevOpened.includes(paneId)) prevOpened.push(paneId)
-  const base = slotTabId(paneId) || 'catalog'
-  const cloneId = nextRepeatableTabId(base)
-  const idx = prevOpened.indexOf(paneId)
-  const nextOpenedRaw = [...prevOpened]
-  nextOpenedRaw.splice(idx >= 0 ? idx + 1 : nextOpenedRaw.length, 0, cloneId)
-  const ordered = orderOpenedTabsWithPinned(nextOpenedRaw, target.bind?.pinned ?? [])
-  const nextDbPaths = target.bind?.dbPaths ? { ...target.bind.dbPaths } : undefined
-  if (nextDbPaths && nextDbPaths[paneId]) {
-    nextDbPaths[cloneId] = nextDbPaths[paneId]
-  }
-  const nextBind: SessionInspectorBind = {
-    ...(target.bind ?? {}),
-    tab: cloneId,
-    opened: ordered.opened,
-    pinned: ordered.pinned,
-    ...(nextDbPaths ? { dbPaths: nextDbPaths } : {}),
-  }
-  const workbenches = cur.workbenches.map((item) =>
-    item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
-  )
-  commit(
-    {
-      ...cur,
-      mode: 'independent',
-      activeWorkbenchId: target.id,
-      workbenches,
-    },
-    { persistMode: cur.mode !== 'independent', persistList: true, persistActive: cur.activeWorkbenchId !== target.id },
-  )
-  writeLegacyIndependentBind(nextBind)
-  requestOpenInspectorPane()
-  if (alreadyHere) {
-    emitAppEvent('biu:inspector-workbench-sync', { workbenchId: target.id, focusTab: cloneId })
-  }
-  return cloneId
-}
-
-/** 拖拽调整自定义工作台内标签页顺序（严格保持固定区在上方、非固定区在下方）。 */
-export function reorderCustomWorkbenchTabs(
-  workbenchId: string,
-  sourceId: string,
-  targetId: string,
-  position: 'before' | 'after',
-) {
-  const cur = ensureState()
-  const target = cur.workbenches.find((item) => item.id === workbenchId)
-  if (!target) return
-  const prevOpened = target.bind?.opened?.length ? [...target.bind.opened] : []
-  if (prevOpened.length < 2) return
-  const ordered = reorderOpenedTabsRespectingPins(prevOpened, target.bind?.pinned ?? [], sourceId, targetId, position)
-  if (sameStringArray(prevOpened, ordered.opened)) return
-  const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
-  const nextBind: SessionInspectorBind = {
-    ...(target.bind ?? {}),
-    opened: ordered.opened,
-    pinned: ordered.pinned,
-  }
-  const workbenches = cur.workbenches.map((item) =>
-    item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
-  )
-  commit({ ...cur, workbenches }, { persistList: true })
-  if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
-  if (alreadyHere) {
-    emitAppEvent('biu:inspector-workbench-sync', { workbenchId: target.id })
-  }
-}
-
-/** 关闭自定义工作台内除指定标签页和固定标签页之外的其他所有标签页。 */
-export function closeOtherCustomWorkbenchTabs(workbenchId: string, keepPaneId: string) {
-  const cur = ensureState()
-  const target = cur.workbenches.find((item) => item.id === workbenchId)
-  if (!target) return
-  const prevOpened = target.bind?.opened ?? []
-  const pinnedSet = new Set(target.bind?.pinned ?? [])
-  const removed = prevOpened.filter((id) => id !== keepPaneId && !pinnedSet.has(id))
-  if (!removed.length) return
-  const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
-  const nextOpened = prevOpened.filter((id) => id === keepPaneId || pinnedSet.has(id))
-  const nextTab = nextOpened.includes(target.bind?.tab ?? '') ? (target.bind?.tab ?? '') : keepPaneId
-  const nextBind: SessionInspectorBind = {
-    ...(target.bind ?? {}),
-    tab: nextTab,
-    opened: nextOpened,
-    pinned: (target.bind?.pinned ?? []).filter((id) => nextOpened.includes(id)),
-  }
-  const workbenches = cur.workbenches.map((item) =>
-    item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
-  )
-  commit({ ...cur, workbenches }, { persistList: true })
-  if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
-  if (alreadyHere) {
-    emitAppEvent('biu:inspector-workbench-sync', { workbenchId: target.id })
-    for (const id of removed) {
-      emitAppEvent('biu:inspector-pane-closed', id)
-    }
-  }
-}
-
-/** 关闭自定义工作台内位于指定标签页之后（侧栏下方 / 顶栏右侧）的所有非固定标签页。 */
-export function closeCustomWorkbenchTabsAfter(workbenchId: string, pivotPaneId: string) {
-  const cur = ensureState()
-  const target = cur.workbenches.find((item) => item.id === workbenchId)
-  if (!target) return
-  const ordered = orderOpenedTabsWithPinned(target.bind?.opened ?? [], target.bind?.pinned ?? [])
-  const idx = ordered.opened.indexOf(pivotPaneId)
-  if (idx < 0) return
-  const pinnedSet = new Set(ordered.pinned)
-  const removed = ordered.opened.slice(idx + 1).filter((id) => !pinnedSet.has(id))
-  if (!removed.length) return
-  const removedSet = new Set(removed)
-  const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
-  const nextOpened = ordered.opened.filter((id) => !removedSet.has(id))
-  const nextTab = nextOpened.includes(target.bind?.tab ?? '') ? (target.bind?.tab ?? '') : pivotPaneId
-  const nextBind: SessionInspectorBind = {
-    ...(target.bind ?? {}),
-    tab: nextTab,
-    opened: nextOpened,
-    pinned: ordered.pinned.filter((id) => nextOpened.includes(id)),
-  }
-  const workbenches = cur.workbenches.map((item) =>
-    item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
-  )
-  commit({ ...cur, workbenches }, { persistList: true })
-  if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
-  if (alreadyHere) {
-    emitAppEvent('biu:inspector-workbench-sync', { workbenchId: target.id })
-    for (const id of removed) {
-      emitAppEvent('biu:inspector-pane-closed', id)
-    }
-  }
-}
-
-/** 从侧栏对指定工作台的标签页触发向右/向下分栏（先激活对应工作台再拆分）。 */
-export function splitCustomWorkbenchTab(workbenchId: string, paneId: string, direction: 'row' | 'column') {
-  selectCustomWorkbench(workbenchId, paneId)
-  if (typeof window !== 'undefined') {
-    window.setTimeout(() => {
-      emitAppEvent('biu:inspector-split-tab', { workbenchId, paneId, direction })
-    }, 0)
-  }
-}
-
-/** 关闭自定义工作台内某个非固定标签页（侧栏与顶栏双向同步）。 */
-export function closeCustomWorkbenchTab(workbenchId: string, paneId: string) {
-  const cur = ensureState()
-  const target = cur.workbenches.find((item) => item.id === workbenchId)
-  if (!target) return
-  const prevPinned = target.bind?.pinned ?? []
-  if (prevPinned.includes(paneId)) return
-  const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
-  const prevOpened = target.bind?.opened ?? []
-  const nextOpened = prevOpened.filter((id) => id !== paneId)
-  const nextTab = target.bind?.tab === paneId ? (nextOpened.at(-1) ?? '') : (target.bind?.tab ?? '')
-  const nextBind: SessionInspectorBind = {
-    ...(target.bind ?? {}),
-    tab: nextTab,
-    opened: nextOpened,
-    pinned: prevPinned.filter((id) => nextOpened.includes(id)),
-  }
-  const workbenches = cur.workbenches.map((item) =>
-    item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
-  )
-  commit({ ...cur, workbenches }, { persistList: true })
-  if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
-  if (alreadyHere) {
-    emitAppEvent('biu:inspector-pane-closed', paneId)
   }
 }
 
 export function resetWorkbenchStoreForTests() {
-  workbenchStore.reset()
-}
-
-/**
- * Cordis 4 Service wrapper for workbench state, exposing typed DI (`ctx.workbench`)
- * while preserving backwards-compatible module exports during gradual migration.
- */
-export class WorkbenchService extends Service {
-  constructor(ctx: Context) {
-    super(ctx, 'workbench')
-  }
-
-  getState = getWorkbenchState
-  subscribe = subscribeWorkbenches
-  setMode = setWorkbenchMode
-  selectCustomWorkbench = selectCustomWorkbench
-  createCustomWorkbench = createCustomWorkbench
-  renameCustomWorkbench = renameCustomWorkbench
-  deleteCustomWorkbench = deleteCustomWorkbench
-  saveCustomWorkbenchBind = saveCustomWorkbenchBind
-  getCustomWorkbenchBind = getCustomWorkbenchBind
-  closeCustomWorkbenchTab = closeCustomWorkbenchTab
-  duplicateCustomWorkbenchTab = duplicateCustomWorkbenchTab
-  togglePinCustomWorkbenchTab = toggleCustomWorkbenchTabPin
-  splitCustomWorkbenchTab = splitCustomWorkbenchTab
-}
-
-declare module 'cordis' {
-  interface Context {
-    workbench: WorkbenchService
-  }
+  resetStore()
 }

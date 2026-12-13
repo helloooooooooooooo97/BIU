@@ -130,7 +130,7 @@ function getPool(connectionString) {
   let pool = pools.get(connectionString)
   if (!pool) {
     const rawMax = Number.parseInt(String(process.env.BIU_PG_POOL_MAX ?? ''), 10)
-    const max = Number.isFinite(rawMax) && rawMax > 0 ? Math.max(8, rawMax) : 20
+    const max = Number.isFinite(rawMax) && rawMax > 0 ? Math.max(4, rawMax) : 20
     pool = new Pool({
       connectionString,
       application_name: 'biu-sync',
@@ -553,14 +553,15 @@ async function executeSingleStatement(handle, stmtSql, params, mode) {
   }
 
   const createsTempTable = /^CREATE\s+TEMP(?:ORARY)?\s+TABLE\b/i.test(trimmed)
+  const isOnCommitDrop = createsTempTable && /\bON\s+COMMIT\s+DROP\b/i.test(trimmed)
+  const wasPinned = handle.client !== null
   const { client, ephemeral } = await acquireHandleClient(handle, createsTempTable || isInTx(handle))
-  if (createsTempTable) {
-    handle.hasTempTable = true
-  }
+  let querySucceeded = false
 
   try {
     const ctrl = await runControlCommand(client, handle, trimmed)
     if (ctrl) {
+      querySucceeded = true
       return ctrl
     }
 
@@ -586,6 +587,10 @@ async function executeSingleStatement(handle, stmtSql, params, mode) {
     }
 
     const res = await client.query(translated, normalizeParams(params))
+    querySucceeded = true
+    if (createsTempTable && !(isOnCommitDrop && isInTx(handle))) {
+      handle.hasTempTable = true
+    }
     const changes = res.rowCount ?? 0
     const firstRow = res.rows?.[0]
     const rawId = firstRow?.id ?? firstRow?.rowid
@@ -604,6 +609,8 @@ async function executeSingleStatement(handle, stmtSql, params, mode) {
   } finally {
     if (ephemeral) {
       client.release()
+    } else if (!querySucceeded && !wasPinned && !isInTx(handle) && !handle.hasTempTable) {
+      maybeReleasePinnedClient(handle)
     }
   }
 }
@@ -649,15 +656,18 @@ async function handleRequest(msg) {
       handles.delete(msg.handleId)
       if (handle.client) {
         const c = handle.client
+        let destroyClient = handle.hasTempTable
         handle.client = null
         if (isInTx(handle)) {
           c.__biuSearchPath = undefined
-          await c.query('ROLLBACK').catch(() => undefined)
+          await c.query('ROLLBACK').catch(() => {
+            destroyClient = true
+          })
         }
         handle.inExplicitTx = false
         handle.autoSavepointRoot = null
         handle.hasTempTable = false
-        c.release()
+        c.release(destroyClient)
       }
       return { closed: true, inTx: false }
     }

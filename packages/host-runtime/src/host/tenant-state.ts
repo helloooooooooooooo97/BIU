@@ -1,5 +1,62 @@
 import type { Context } from 'cordis'
 import { currentTenantScope, type TenantScope } from './data-paths.ts'
+import { getRealtimePort } from './ports.ts'
+
+export const REALTIME_TENANT_REVOKED_CHANNEL = 'biu:tenant:revoked'
+export const REALTIME_WORKSPACE_DELETED_CHANNEL = 'biu:workspace:deleted'
+
+const boundRealtimeRoots = new WeakSet<Context>()
+
+function attachRealtimeBridgeFor(ctx: Context): boolean {
+  const root = ctx.root ?? ctx
+  if (boundRealtimeRoots.has(root)) return true
+  const realtime = getRealtimePort(ctx)
+  if (!realtime?.isDistributed || typeof realtime.subscribe !== 'function') return false
+  boundRealtimeRoots.add(root)
+  root.effect(() => {
+    const unsubRevoked = realtime.subscribe<TenantRevokedEvent>(REALTIME_TENANT_REVOKED_CHANNEL, (msg) => {
+      if (msg.originNodeId && msg.originNodeId === realtime.nodeId) return
+      const payload = msg.payload
+      if (!payload || typeof payload !== 'object' || typeof payload.accountId !== 'string' || !payload.accountId) {
+        return
+      }
+      root.emit('tenant/revoked', payload)
+    })
+    const unsubDeleted = realtime.subscribe<WorkspaceDeletedEvent>(REALTIME_WORKSPACE_DELETED_CHANNEL, (msg) => {
+      if (msg.originNodeId && msg.originNodeId === realtime.nodeId) return
+      const workspaceId =
+        msg.payload && typeof msg.payload === 'object' && typeof msg.payload.workspaceId === 'string'
+          ? msg.payload.workspaceId
+          : ''
+      if (!workspaceId) return
+      root.emit('workspace/deleted', { workspaceId })
+    })
+    return () => {
+      try {
+        unsubRevoked()
+      } catch {
+        /* ignore */
+      }
+      try {
+        unsubDeleted()
+      } catch {
+        /* ignore */
+      }
+      boundRealtimeRoots.delete(root)
+    }
+  }, 'tenant-lifecycle.realtime-bridge')
+  return true
+}
+
+/** 绑定分布式 RealtimeBusPort 的跨节点租户吊销与空间删除订阅（幂等，每个 root Context 仅绑定一次）。 */
+export function bindTenantLifecycleRealtime(ctx: Context): void {
+  if (attachRealtimeBridgeFor(ctx)) return
+  const root = ctx.root ?? ctx
+  if (boundRealtimeRoots.has(root)) return
+  root.inject(['realtime' as never], (inner) => {
+    attachRealtimeBridgeFor(inner)
+  })
+}
 
 export interface TenantRevokedEvent {
   accountId: string
@@ -44,6 +101,7 @@ export class TenantStateMap<T> {
   constructor(ctx: Context, options: TenantStateMapOptions<T> = {}) {
     this.granularity = options.granularity ?? 'tenant'
     this.onDispose = options.onDispose
+    bindTenantLifecycleRealtime(ctx)
 
     ctx.effect(() => {
       const offRevoked = ctx.on('tenant/revoked', (payload) => {
@@ -126,14 +184,36 @@ export class TenantStateMap<T> {
   }
 }
 
-/** 触发租户吊销事件（用于会话注销、成员被移出空间等场景，联动回收各服务内存状态与子进程）。 */
+/** 触发租户吊销事件（用于成员被移出空间、账号注销等场景，联动回收各服务内存状态与子进程，并在分布式模式下跨节点广播）。 */
 export function emitTenantRevoked(ctx: Context, payload: TenantRevokedEvent) {
   if (!payload.accountId) return
   ctx.emit('tenant/revoked', payload)
+  const realtime = getRealtimePort(ctx)
+  if (realtime?.isDistributed && typeof realtime.publish === 'function') {
+    try {
+      const pending = realtime.publish(REALTIME_TENANT_REVOKED_CHANNEL, payload)
+      if (pending && typeof (pending as Promise<void>).catch === 'function') {
+        ;(pending as Promise<void>).catch(() => undefined)
+      }
+    } catch {
+      /* ignore publish errors */
+    }
+  }
 }
 
-/** 触发空间删除事件，联动回收该空间下所有租户内存状态与子进程。 */
+/** 触发空间删除事件，联动回收该空间下所有租户内存状态与子进程（分布式模式下跨节点广播）。 */
 export function emitWorkspaceDeleted(ctx: Context, workspaceId: string) {
   if (!workspaceId) return
   ctx.emit('workspace/deleted', { workspaceId })
+  const realtime = getRealtimePort(ctx)
+  if (realtime?.isDistributed && typeof realtime.publish === 'function') {
+    try {
+      const pending = realtime.publish(REALTIME_WORKSPACE_DELETED_CHANNEL, { workspaceId })
+      if (pending && typeof (pending as Promise<void>).catch === 'function') {
+        ;(pending as Promise<void>).catch(() => undefined)
+      }
+    } catch {
+      /* ignore publish errors */
+    }
+  }
 }

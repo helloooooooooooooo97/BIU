@@ -12,6 +12,7 @@ import {
 } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { getAccountPort, getObservabilityPort, getRealtimePort, type RealtimeBusPort } from '@biu/host-runtime/ports'
+import { bindTenantLifecycleRealtime } from '@biu/host-runtime/tenant-state'
 import {
   GLOBAL_BROADCAST_EVENTS,
   WS_HEARTBEAT_INTERVAL_MS,
@@ -199,6 +200,7 @@ export class HttpWsHub {
   private socketsByAccount = new Map<string, Set<WebSocket>>()
   private unboundSockets = new Set<WebSocket>()
   private customSockets = new Set<WebSocket>()
+  private customSocketsByAccount = new Map<string, Set<WebSocket>>()
   private customSocketsByServer = new Map<WebSocketServer, Set<WebSocket>>()
   private customSocketServer = new WeakMap<WebSocket, WebSocketServer>()
   private customSocketMeta = new WeakMap<WebSocket, SocketMeta>()
@@ -449,6 +451,18 @@ export class HttpWsHub {
       this.clearAuthzCaches()
       this.onAuthzOrPluginsInvalidated?.()
     })
+    const unsubSessionRevoked = realtime?.subscribe<{ accountId?: unknown }>('biu:session:revoked', (message) => {
+      if (message.originNodeId && message.originNodeId === realtime.nodeId) return
+      const accountId =
+        message.payload && typeof message.payload === 'object' && typeof message.payload.accountId === 'string'
+          ? message.payload.accountId.trim()
+          : ''
+      if (!accountId) return
+      const store = getAccountPort(this.ctx)?.store as { invalidateAccountCaches?: (id: string) => void } | undefined
+      store?.invalidateAccountCaches?.(accountId)
+      this.disconnectRevokedSessions(accountId)
+    })
+    bindTenantLifecycleRealtime(this.ctx)
     const unsubAccountReq = this.ctx.on('account/request', (payload: { accountId?: string; token?: string }) => {
       if (payload?.token && payload?.accountId) {
         this.markTokenRecentlyValidated(payload.token, payload.accountId)
@@ -544,6 +558,7 @@ export class HttpWsHub {
       unsubAccount?.()
       unsubAccounts?.()
       unsubAuthz?.()
+      unsubSessionRevoked?.()
       unsubAccountReq?.()
       this.clearSessionChunkBuffers()
       clearInterval(heartbeatTimer)
@@ -564,6 +579,7 @@ export class HttpWsHub {
         }
       }
       this.customSocketsByServer.clear()
+      this.customSocketsByAccount.clear()
       server.off('upgrade', onUpgrade)
       hub.close()
       this.wsServers.delete('/ws')
@@ -572,8 +588,14 @@ export class HttpWsHub {
 
   /** 在已有 HTTP 服务上再挂一条 WebSocket 路径（和 /ws 共用一条 upgrade 分发，互不 abort）。 */
   registerWsPath(path: string, handler: (socket: WebSocket, request: IncomingMessage) => void) {
+    if (this.wsServers.has(path)) {
+      throw new Error(`WebSocket path "${path}" is already registered`)
+    }
     const pluginId = currentPluginId()
     return this.ctx.effect(() => {
+      if (this.wsServers.has(path)) {
+        throw new Error(`WebSocket path "${path}" is already registered`)
+      }
       const wss = new WebSocketServer({
         noServer: true,
         maxPayload: WS_MAX_PAYLOAD_BYTES,
@@ -812,6 +834,25 @@ export class HttpWsHub {
   }
 
   private registerCustomSocket(socket: WebSocket, wss: WebSocketServer, meta: SocketMeta) {
+    if (getRuntimePolicy().enforceTenantQuotas && meta.accountId) {
+      const existing = this.customSocketsByAccount.get(meta.accountId)
+      const cap = maxWsPerAccount()
+      if (existing && existing.size >= cap) {
+        const oldest = existing.values().next().value as WebSocket | undefined
+        if (oldest) {
+          this.unregisterCustomSocket(oldest)
+          try {
+            oldest.close(4429, 'too many connections')
+          } catch {
+            try {
+              oldest.terminate()
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+      }
+    }
     this.customSockets.add(socket)
     this.customSocketServer.set(socket, wss)
     this.customSocketMeta.set(socket, meta)
@@ -822,9 +863,18 @@ export class HttpWsHub {
       this.customSocketsByServer.set(wss, bucket)
     }
     bucket.add(socket)
+    if (meta.accountId) {
+      let accountBucket = this.customSocketsByAccount.get(meta.accountId)
+      if (!accountBucket) {
+        accountBucket = new Set()
+        this.customSocketsByAccount.set(meta.accountId, accountBucket)
+      }
+      accountBucket.add(socket)
+    }
   }
 
   private unregisterCustomSocket(socket: WebSocket) {
+    const meta = this.customSocketMeta.get(socket)
     this.customSockets.delete(socket)
     this.socketAlive.delete(socket)
     const wss = this.customSocketServer.get(socket)
@@ -833,6 +883,11 @@ export class HttpWsHub {
       bucket?.delete(socket)
       if (bucket && bucket.size === 0) this.customSocketsByServer.delete(wss)
       this.customSocketServer.delete(socket)
+    }
+    if (meta?.accountId) {
+      const accountBucket = this.customSocketsByAccount.get(meta.accountId)
+      accountBucket?.delete(socket)
+      if (accountBucket && accountBucket.size === 0) this.customSocketsByAccount.delete(meta.accountId)
     }
     this.customSocketMeta.delete(socket)
   }
@@ -1006,6 +1061,73 @@ export class HttpWsHub {
           /* ignore */
         }
         continue
+      }
+      const meta = this.customSocketMeta.get(socket)
+      if (meta?.accountId && meta.workspaceId && store) {
+        let tokenValid = true
+        let didDbCheck = false
+        if (meta.token && store.accountByToken) {
+          let resolvedId = tokenAccountCache.get(meta.token)
+          if (resolvedId === undefined) {
+            const recent = this.recentlyValidatedTokens.get(meta.token)
+            if (recent && recent.accountId === meta.accountId && now - recent.verifiedAt < SWEEP_REAUTH_INTERVAL_MS) {
+              resolvedId = recent.accountId
+              tokenAccountCache.set(meta.token, resolvedId)
+            } else if (dbReauthsThisTick < SWEEP_MAX_REAUTH_PER_TICK) {
+              resolvedId = store.accountByToken(meta.token)?.id ?? null
+              tokenAccountCache.set(meta.token, resolvedId)
+              didDbCheck = true
+              if (resolvedId === meta.accountId) {
+                this.markTokenRecentlyValidated(meta.token, meta.accountId, now)
+              } else {
+                this.recentlyValidatedTokens.delete(meta.token)
+              }
+            }
+          }
+          if (resolvedId !== undefined) {
+            tokenValid = resolvedId === meta.accountId
+          }
+        }
+        let isMember = true
+        if (tokenValid && store.isMember) {
+          const memberKey = `${meta.accountId}\0${meta.workspaceId}`
+          let cached = memberCache.get(memberKey)
+          if (cached === undefined) {
+            const recentMember = this.recentlyValidatedMembers.get(memberKey)
+            if (recentMember !== undefined && now - recentMember < SWEEP_REAUTH_INTERVAL_MS) {
+              cached = true
+              memberCache.set(memberKey, true)
+            } else if (didDbCheck || dbReauthsThisTick < SWEEP_MAX_REAUTH_PER_TICK) {
+              cached = Boolean(store.isMember(meta.accountId, meta.workspaceId))
+              memberCache.set(memberKey, cached)
+              didDbCheck = true
+              if (cached) {
+                this.markMemberRecentlyValidated(memberKey, now)
+              } else {
+                this.recentlyValidatedMembers.delete(memberKey)
+              }
+            }
+          }
+          if (cached !== undefined) {
+            isMember = cached
+          }
+        }
+        if (didDbCheck) {
+          dbReauthsThisTick += 1
+        }
+        if (!tokenValid || !isMember) {
+          this.unregisterCustomSocket(socket)
+          try {
+            socket.close(4403, 'membership revoked')
+          } catch {
+            try {
+              socket.terminate()
+            } catch {
+              /* ignore */
+            }
+          }
+          continue
+        }
       }
       this.socketAlive.set(socket, false)
       this.pingSocketSafely(socket, () => {

@@ -11,6 +11,7 @@ const DEFAULT_WORKER_CONCURRENCY = 8
 const DEFAULT_BRPOP_TIMEOUT_SEC = 2
 const DEFAULT_LOCK_RETRY_MS = 50
 const MIN_LOCK_RENEW_INTERVAL_MS = 50
+const CANCEL_TOMBSTONE_TTL_MS = 60_000
 
 export const RENEW_LOCK_LUA = `
 if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -98,8 +99,9 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
   private slotWaiters: Array<() => void> = []
   private pendingDispatches = new Map<string, (err: Error) => void>()
   private replyHandlers = new Map<string, (raw: string) => void>()
-  private activeSessions = new Set<string>()
-  private cancelledSessions = new Set<string>()
+  private activeJobsBySession = new Map<string, Set<string>>()
+  private cancelledJobIds = new Set<string>()
+  private lastEventTs = 0
 
   constructor(ctx: Context, config?: RedisAgentDispatchConfig) {
     super(ctx, 'agentDispatch')
@@ -238,9 +240,9 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     activeWorkers: number
   } {
     const connected =
-      this.isClientConnected(this.cmd, this.cmdConnected) ||
-      this.isClientConnected(this.sub, this.subConnected) ||
-      (this.pop ? this.isClientConnected(this.pop, this.popConnected) : false)
+      this.isClientConnected(this.cmd, this.cmdConnected) &&
+      this.isClientConnected(this.sub, this.subConnected) &&
+      (!this.pop || this.isClientConnected(this.pop, this.popConnected))
         ? 1
         : 0
     return {
@@ -264,8 +266,55 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     return `${this.prefix}dispatch:cancel`
   }
 
+  private cancelTsKey(sessionId: string) {
+    return `${this.prefix}dispatch:cancel-ts:${sessionId}`
+  }
+
   private lockKey(sessionId: string) {
     return `${this.prefix}dispatch:lock:${sessionId}`
+  }
+
+  private nextMonotonicTs(): number {
+    this.lastEventTs = Math.max(Date.now(), this.lastEventTs + 1)
+    return this.lastEventTs
+  }
+
+  private trackActiveJob(sessionId: string, jobId: string): void {
+    let set = this.activeJobsBySession.get(sessionId)
+    if (!set) {
+      set = new Set()
+      this.activeJobsBySession.set(sessionId, set)
+    }
+    set.add(jobId)
+  }
+
+  private untrackActiveJob(sessionId: string, jobId: string): void {
+    const set = this.activeJobsBySession.get(sessionId)
+    if (set) {
+      set.delete(jobId)
+      if (set.size === 0) this.activeJobsBySession.delete(sessionId)
+    }
+    this.cancelledJobIds.delete(jobId)
+  }
+
+  private markSessionActiveJobsCancelled(sessionId: string): void {
+    const set = this.activeJobsBySession.get(sessionId)
+    if (!set) return
+    for (const jobId of set) {
+      this.cancelledJobIds.add(jobId)
+    }
+  }
+
+  private async isCancelledByTombstone(sessionId: string, enqueuedAt: number): Promise<boolean> {
+    if (this.disposed) return false
+    try {
+      const raw = await this.cmd.get(this.cancelTsKey(sessionId))
+      if (!raw) return false
+      const cancelTs = Number(raw)
+      return Number.isFinite(cancelTs) && cancelTs >= enqueuedAt
+    } catch {
+      return false
+    }
   }
 
   private handleCancelMessage(raw: string): void {
@@ -277,7 +326,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     }
     const id = String(payload?.sessionId ?? '').trim()
     if (!id) return
-    if (this.activeSessions.has(id)) this.cancelledSessions.add(id)
+    this.markSessionActiveJobsCancelled(id)
     getAgentsPort(this.ctx)?.get?.(id)?.cancel?.()
   }
 
@@ -321,7 +370,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
       ...(input.locale ? { locale: input.locale } : {}),
       ...(traceId ? { traceId } : {}),
       ...(clientRoute ? { clientRoute } : {}),
-      enqueuedAt: Date.now(),
+      enqueuedAt: this.nextMonotonicTs(),
     }
 
     let settled = false
@@ -380,12 +429,18 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     const id = String(sessionId ?? '').trim()
     if (!id) return false
 
-    if (this.activeSessions.has(id)) this.cancelledSessions.add(id)
+    this.markSessionActiveJobsCancelled(id)
     const localHandle = getAgentsPort(this.ctx)?.get?.(id)
     localHandle?.cancel?.()
     if (this.disposed) return Boolean(localHandle)
 
-    const signal: DispatchCancelPayload = { sessionId: id, ts: Date.now() }
+    const ts = this.nextMonotonicTs()
+    const signal: DispatchCancelPayload = { sessionId: id, ts }
+    try {
+      await this.cmd.set(this.cancelTsKey(id), String(ts), 'PX', CANCEL_TOMBSTONE_TTL_MS)
+    } catch {
+      /* best-effort tombstone; pubsub cancel still follows */
+    }
     await this.cmd.publish(this.cancelChannel(), JSON.stringify(signal))
     return true
   }
@@ -492,31 +547,34 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     clientRoute?: string
   }): Promise<{ text: string; sessionId: string; steps?: number }> {
     const owner = `local:${randomUUID()}`
+    const enqueuedAt = this.nextMonotonicTs()
     let lockAcquired = false
     let stopRenewal: (() => void) | null = null
-    const status = (this.cmd as unknown as { status?: string }).status
-    const redisDisconnected = status === 'end' || status === 'close'
-    if (!redisDisconnected) {
-      let redisFailed = false
-      try {
-        lockAcquired = await this.acquireSessionLock(input.sessionId, owner)
-      } catch {
-        // Redis unreachable during local fallback: degrade gracefully to local execution.
-        redisFailed = true
-      }
-      if (!redisFailed && !lockAcquired) {
-        throw new Error(`could not acquire distributed session lock for ${input.sessionId}`)
-      }
-    }
+    this.trackActiveJob(input.sessionId, owner)
     try {
+      const status = (this.cmd as unknown as { status?: string }).status
+      const redisDisconnected = status === 'end' || status === 'close'
+      if (!redisDisconnected) {
+        let redisFailed = false
+        try {
+          lockAcquired = await this.acquireSessionLock(input.sessionId, owner)
+        } catch {
+          // Redis unreachable during local fallback: degrade gracefully to local execution.
+          redisFailed = true
+        }
+        if (!redisFailed && !lockAcquired) {
+          throw new Error(`could not acquire distributed session lock for ${input.sessionId}`)
+        }
+      }
+      if (this.cancelledJobIds.has(owner) || (await this.isCancelledByTombstone(input.sessionId, enqueuedAt))) {
+        return { text: '', sessionId: input.sessionId, steps: 0 }
+      }
       if (lockAcquired) {
         stopRenewal = this.startLockLeaseRenewal(input.sessionId, owner)
       }
-      this.activeSessions.add(input.sessionId)
-      return await this.executeTurnLocally(input)
+      return await this.executeTurnLocally({ ...input, jobId: owner })
     } finally {
-      this.activeSessions.delete(input.sessionId)
-      this.cancelledSessions.delete(input.sessionId)
+      this.untrackActiveJob(input.sessionId, owner)
       stopRenewal?.()
       if (lockAcquired) await this.releaseSessionLock(input.sessionId, owner)
     }
@@ -526,7 +584,17 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     const replyCh = this.replyChannel(job.jobId)
     let lockAcquired = false
     let stopRenewal: (() => void) | null = null
+    // Register active job BEFORE lock acquisition so cancels arriving while queued or waiting for lock are never lost.
+    this.trackActiveJob(job.sessionId, job.jobId)
     try {
+      if (this.cancelledJobIds.has(job.jobId) || (await this.isCancelledByTombstone(job.sessionId, job.enqueuedAt))) {
+        await this.publishReply(replyCh, {
+          ok: true,
+          result: { text: '', sessionId: job.sessionId, steps: 0 },
+        })
+        return
+      }
+
       lockAcquired = await this.acquireSessionLock(job.sessionId, job.jobId)
       if (!lockAcquired) {
         this.errorCount += 1
@@ -537,9 +605,17 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
         return
       }
 
+      if (this.cancelledJobIds.has(job.jobId) || (await this.isCancelledByTombstone(job.sessionId, job.enqueuedAt))) {
+        await this.publishReply(replyCh, {
+          ok: true,
+          result: { text: '', sessionId: job.sessionId, steps: 0 },
+        })
+        return
+      }
+
       stopRenewal = this.startLockLeaseRenewal(job.sessionId, job.jobId)
-      this.activeSessions.add(job.sessionId)
       const result = await this.executeTurnLocally({
+        jobId: job.jobId,
         sessionId: job.sessionId,
         prompt: job.prompt,
         workspaceId: job.workspaceId,
@@ -553,8 +629,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
       this.errorCount += 1
       await this.publishReply(replyCh, { ok: false, error: error instanceof Error ? error.message : String(error) })
     } finally {
-      this.activeSessions.delete(job.sessionId)
-      this.cancelledSessions.delete(job.sessionId)
+      this.untrackActiveJob(job.sessionId, job.jobId)
       stopRenewal?.()
       if (lockAcquired) await this.releaseSessionLock(job.sessionId, job.jobId)
     }
@@ -570,6 +645,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
   }
 
   private async executeTurnLocally(input: {
+    jobId: string
     sessionId: string
     prompt: string
     workspaceId?: string
@@ -584,7 +660,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     }
 
     const execute = async () => {
-      if (this.cancelledSessions.has(input.sessionId)) {
+      if (this.cancelledJobIds.has(input.jobId)) {
         return { text: '', sessionId: input.sessionId, steps: 0 }
       }
       const existing = agents.get?.(input.sessionId)
@@ -592,7 +668,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
       if (!handle || typeof handle.send !== 'function') {
         throw new Error(`unable to resolve agent handle for session: ${input.sessionId}`)
       }
-      if (this.cancelledSessions.has(input.sessionId)) {
+      if (this.cancelledJobIds.has(input.jobId)) {
         handle.cancel?.()
         return { text: '', sessionId: handle.sessionId || input.sessionId, steps: 0 }
       }

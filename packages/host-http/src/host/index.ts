@@ -34,7 +34,6 @@ import {
   isSecureCookieRequest,
   maxBodyBytesForPath,
   readBody,
-  rewriteLegacyAgentApi,
   sendNotModified,
   shouldSanitizeHttpError,
 } from './http-router.ts'
@@ -55,7 +54,6 @@ import {
   MAX_REQUEST_ID_LENGTH,
   OVERFLOW_ROUTE_KEY,
   REQUEST_ID_HEADER,
-  createStructuredLogger,
   generateRequestId,
   getCurrentRequestId,
   getCurrentRequestLocale,
@@ -73,8 +71,6 @@ import {
   type LogLevel,
   type RequestContext,
   type RouteMetricsSnapshot,
-  type StructuredLogger,
-  type StructuredLoggerOptions,
   type WsStatsSnapshot,
 } from './observability.ts'
 import {
@@ -226,7 +222,6 @@ export {
   SUPPORTED_LOCALES,
   buildCorsHeaders,
   buildSecurityHeaders,
-  createStructuredLogger,
   deliverTenantEvent,
   encodeHttpPayload,
   encodeHttpPayloadAsync,
@@ -251,7 +246,6 @@ export {
   readBody,
   resolveLogLevel,
   resolveRequestId,
-  rewriteLegacyAgentApi,
   runWithRequestContext,
   sanitizeRequestId,
   sendNotModified,
@@ -262,8 +256,6 @@ export {
   type LogLevel,
   type RequestContext,
   type RouteMetricsSnapshot,
-  type StructuredLogger,
-  type StructuredLoggerOptions,
   type SupportedLocale,
   type WsStatsSnapshot,
 }
@@ -633,7 +625,10 @@ export class HttpService extends Service {
         }
         const { token } = extractRequestTokens(route.req)
         const accountStore = getAccountPort(this.ctx)?.store as
-          | { sessionIdByToken?: (token: string) => string | null }
+          | {
+              sessionIdByToken?: (token: string) => string | null
+              isSessionActive?: (accountId: string, sessionId: string) => boolean
+            }
           | undefined
         const sessionId =
           token && typeof accountStore?.sessionIdByToken === 'function'
@@ -641,6 +636,10 @@ export class HttpService extends Service {
             : ''
         if (sessionId) {
           route.send(200, signAssetTicket({ accountId, workspaceId, sessionId }))
+          return
+        }
+        if (typeof accountStore?.isSessionActive === 'function') {
+          route.send(401, { error: '会话无效，无法签发资源票据', code: 'UNAUTHORIZED' })
           return
         }
         const blob = getBlobPort(this.ctx)

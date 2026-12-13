@@ -1,5 +1,4 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
@@ -71,10 +70,6 @@ function isDatabaseSync(value: unknown): value is DatabaseSync {
       typeof (value as DatabaseSync).prepare === 'function' &&
       typeof (value as DatabaseSync).exec === 'function',
   )
-}
-
-function isStandaloneJsonPath(path: string) {
-  return path.toLowerCase().endsWith('.json')
 }
 
 function fileRowId(sessionId: string, turn: number, path: string) {
@@ -279,7 +274,6 @@ function importLegacyContentTurnsJson(db: DatabaseSync, legacyJsonPath: string) 
 }
 
 export class ContentTurnStore {
-  private file = ''
   private db: DatabaseSync | null = null
   private baseSqlitePath = ''
   private shardDbs = new WorkspaceShardLruCache<DatabaseSync>((db) => {
@@ -294,10 +288,6 @@ export class ContentTurnStore {
   private maxAgeMs = MAX_CONTENT_TURN_AGE_MS
   private sqlWriteCount = 0
   private data: StoreShape = { sessions: {} }
-  private flushTimer: ReturnType<typeof setTimeout> | null = null
-  private flushInFlight: Promise<void> | null = null
-  private flushDirty = false
-  private flushSeq = 0
 
   private closeDb() {
     this.shardDbs.clear()
@@ -327,11 +317,6 @@ export class ContentTurnStore {
   }
 
   open(target?: string | DatabaseSync, options?: ContentTurnStoreOpenOptions) {
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer)
-      this.flushTimer = null
-    }
-    this.flushDirty = false
     this.closeDb()
     this.data = { sessions: {} }
     this.sqlWriteCount = 0
@@ -341,7 +326,6 @@ export class ContentTurnStore {
     if (isDatabaseSync(target)) {
       this.db = target
       this.ownsDb = false
-      this.file = ''
       target.exec(ENSURE_CONTENT_TURNS_SQL)
       if (options?.legacyJsonPath) {
         importLegacyContentTurnsJson(target, options.legacyJsonPath)
@@ -351,25 +335,6 @@ export class ContentTurnStore {
 
     const path = target ?? biuSqlitePath()
     if (path === ':memory:') {
-      this.file = ':memory:'
-      return this
-    }
-
-    if (isStandaloneJsonPath(path)) {
-      this.file = path
-      try {
-        const raw = JSON.parse(readFileSync(path, 'utf8')) as { sessions?: Record<string, Record<string, unknown>> }
-        const sessions: StoreShape['sessions'] = {}
-        for (const [sid, turns] of Object.entries(raw?.sessions ?? {})) {
-          sessions[sid] = {}
-          for (const [turn, bucket] of Object.entries(turns ?? {})) {
-            sessions[sid]![turn] = asBucket(bucket)
-          }
-        }
-        this.data = { sessions }
-      } catch {
-        this.data = { sessions: {} }
-      }
       return this
     }
 
@@ -382,7 +347,6 @@ export class ContentTurnStore {
     this.db = db
     this.baseSqlitePath = sqliteTarget
     this.ownsDb = true
-    this.file = ''
     const legacyPath =
       options?.legacyJsonPath !== undefined
         ? options.legacyJsonPath
@@ -454,7 +418,6 @@ export class ContentTurnStore {
       after: input.after,
     }
     this.trim(sid)
-    this.flush()
   }
 
   recordOp(sessionId: string, turn: number, op: TurnOp) {
@@ -495,7 +458,6 @@ export class ContentTurnStore {
     if (bucket.ops.some((row) => row.op === op.op && row.path === op.path)) return
     bucket.ops.push({ op: op.op, path: op.path, title: op.title })
     this.trim(sid)
-    this.flush()
   }
 
   summaries(sessionId: string, turn: number): ContentEditSummary[] {
@@ -656,63 +618,9 @@ export class ContentTurnStore {
     }
   }
 
-  private flush() {
-    if (this.db || !this.file || this.file === ':memory:') return
-    this.flushDirty = true
-    if (this.flushTimer) return
-    this.flushTimer = setTimeout(() => {
-      this.flushTimer = null
-      void this.drainFlush()
-    }, 200)
-    this.flushTimer.unref?.()
-  }
-
-  async flushNow() {
-    if (this.db) return
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer)
-      this.flushTimer = null
-    }
-    if (this.flushInFlight) await this.flushInFlight
-    if (this.flushDirty) await this.drainFlush()
-  }
-
-  private async drainFlush() {
-    if (this.db || this.flushInFlight) return this.flushInFlight
-    const targetFile = this.file
-    if (!targetFile || targetFile === ':memory:') return
-    this.flushInFlight = (async () => {
-      while (this.flushDirty) {
-        this.flushDirty = false
-        const tmpFile = `${targetFile}.${process.pid}.${++this.flushSeq}.tmp`
-        try {
-          const payload = JSON.stringify(this.data)
-          await mkdir(dirname(targetFile), { recursive: true })
-          await writeFile(tmpFile, payload, 'utf8')
-          await rename(tmpFile, targetFile)
-        } catch {
-          await unlink(tmpFile).catch(() => {})
-          /* non-fatal persistence error */
-        }
-      }
-    })().finally(() => {
-      this.flushInFlight = null
-      if (this.flushDirty) void this.drainFlush()
-    })
-    await this.flushInFlight
-  }
-
   dispose() {
     if (this.db) {
       this.closeDb()
-      return
-    }
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer)
-      this.flushTimer = null
-    }
-    if (this.flushDirty) {
-      void this.drainFlush()
     }
   }
 }

@@ -129,15 +129,6 @@
   max-width: 620px;
 }
 
-.settings-pane-title {
-  margin: 0;
-  color: var(--biu-color-text);
-  font-size: var(--biu-font-size-5);
-  font-weight: var(--biu-font-weight-semibold);
-  letter-spacing: -0.015em;
-  line-height: 1.35;
-}
-
 .settings-pane-lead {
   margin: 4px 0 16px;
 }

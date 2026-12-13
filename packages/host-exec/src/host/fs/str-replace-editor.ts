@@ -55,7 +55,8 @@ async function strReplace(fs: FsService, abs: string, rel: string, oldStr: unkno
   const occurrences = countOccurrences(content, oldStr)
   if (occurrences === 0) throw new Error(`old_str not found in ${rel}`)
   if (occurrences > 1) throw new Error(`old_str is not unique in ${rel} (${occurrences} matches)`)
-  const next = content.replace(oldStr, typeof newStr === 'string' ? newStr : '')
+  const replacement = typeof newStr === 'string' ? newStr : ''
+  const next = content.replace(oldStr, () => replacement)
   await fs.write(rel, next)
   return `The file ${rel} has been edited. Please review the changes and make sure they are correct.`
 }

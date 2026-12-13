@@ -1,6 +1,6 @@
 import { BoundedMap } from '@biu/web-client/cache'
-import { biuSqlitePath, dataPath } from '@biu/host-storage/data-dir'
-import { dataHome, currentAccountId } from '@biu/host-runtime/data-paths'
+import { biuSqlitePath } from '@biu/host-storage/data-dir'
+import { currentAccountId } from '@biu/host-runtime/data-paths'
 import { readEditorContent, replaceContentRefs as replaceContentRefsInDb } from '@biu/host-storage/editor-content'
 import { ASSET_GC_INTERVAL_MS } from '@biu/host-storage/gc'
 import {
@@ -1566,7 +1566,7 @@ export function apply(ctx: Context) {
     return () => clearInterval(tick)
   }, 'core-file-system.asset-gc')
   const contentTurns = new ContentTurnService(ctx).open(
-    process.env.VITEST ? ':memory:' : dataPath(dataHome(), 'content-turns.json'),
+    process.env.VITEST ? ':memory:' : biuSqlitePath(),
   )
   registerDatabaseTools(ctx, db)
 

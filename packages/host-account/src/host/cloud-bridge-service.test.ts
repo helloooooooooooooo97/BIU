@@ -41,9 +41,7 @@ test('host-account activates without http service (cloud-worker profile) and phy
     const ada = accountSvc.store.register('Ada', Date.now(), 'secret1', 'ada-worker@example.com')
     const ws = accountSvc.store.createWorkspace(ada.id, 'Worker Space')
     assert.equal(accountSvc.workspaceLocation(ws.id), 'cloud')
-    assert.equal(accountSvc.cloudConnection(ada.id), null)
     assert.equal(accountSvc.linkedCloud(ada.id), null)
-    assert.equal(accountSvc.resolveCloudTarget(ws.id, ada.id), null)
   } finally {
     await ctx.fiber.dispose()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
@@ -87,19 +85,13 @@ test('desktop-cloud-link registers CloudBridgePort in desktop mode and omits it 
     assert.equal(bridge.linkedCloud(ada.id)?.origin, 'https://cloud.biu.example')
     assert.equal(bridge.listCloudConnections(ada.id).length, 1)
 
-    // Deprecated delegators on AccountService forward cleanly to CloudBridgePort
-    assert.equal(accountSvc.cloudConnection(ada.id)?.token, 'tok_remote_1')
+    // Remaining workspaceLocation delegator on AccountService forwards cleanly to CloudBridgePort
     assert.equal(accountSvc.workspaceLocation(localWs.id), 'device')
 
     bridge.markCloudWorkspace('ws_cloud_1')
     assert.equal(bridge.workspaceLocation('ws_cloud_1'), 'cloud')
     assert.equal(accountSvc.workspaceLocation('ws_cloud_1'), 'cloud')
     assert.deepEqual(bridge.resolveCloudTarget('ws_cloud_1', ada.id), {
-      origin: 'https://cloud.biu.example',
-      token: 'tok_remote_1',
-      workspaceId: 'ws_cloud_1',
-    })
-    assert.deepEqual(accountSvc.resolveCloudTarget('ws_cloud_1', ada.id), {
       origin: 'https://cloud.biu.example',
       token: 'tok_remote_1',
       workspaceId: 'ws_cloud_1',
