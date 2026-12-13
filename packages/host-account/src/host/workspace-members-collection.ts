@@ -60,15 +60,16 @@ export function workspaceMembersCollection(
   exposeView = true,
   onMemberRemoved?: (info: { accountId: string; workspaceId: string; removedChannelIds: string[] }) => void,
 ): CollectionSpec {
-  const rows = () => {
-    const workspaceId = store.activeWorkspaceId()
+  const rowsAsync = async () => {
+    const workspaceId = await store.activeWorkspaceIdAsync()
     if (!workspaceId) return []
     const actorId = currentAccountId()
-    const actorRole = actorId ? (store.memberRole(actorId, workspaceId) ?? '') : ''
-    return store.currentMembers().map((row) => asRecord(row, canRemoveMember(actorId, actorRole, row), workspaceId))
+    const actorRole = actorId ? ((await store.memberRoleAsync(actorId, workspaceId)) ?? '') : ''
+    const members = await store.currentMembersAsync()
+    return members.map((row) => asRecord(row, canRemoveMember(actorId, actorRole, row), workspaceId))
   }
   const list = async (query?: CollectionListQuery) => {
-    let items = rows()
+    let items = await rowsAsync()
     if (query?.ids?.length) {
       const wanted = new Set(query.ids)
       items = items.filter((row) => wanted.has(row.id))
@@ -79,9 +80,9 @@ export function workspaceMembersCollection(
     }
     return items
   }
-  const identity = () => {
+  const identityAsync = async () => {
     const actorId = currentAccountId()
-    const workspaceId = store.activeWorkspaceId()
+    const workspaceId = await store.activeWorkspaceIdAsync()
     if (!actorId || !workspaceId) throw new Error('permission denied: UNAUTHENTICATED')
     return { actorId, workspaceId, collaborative: collaborativeWorkspace(workspaceId) }
   }
@@ -154,10 +155,10 @@ export function workspaceMembersCollection(
           properties: { email: { type: 'string', description: '待加入成员的登录邮箱' } },
           required: ['email'],
         },
-        run: (_id, _record, args = {}) => {
-          const { actorId, workspaceId, collaborative } = identity()
+        run: async (_id, _record, args = {}) => {
+          const { actorId, workspaceId, collaborative } = await identityAsync()
           if (!collaborative) throw new Error('本机空间不提供邮箱邀请，局域网访问者会自动出现在成员列表')
-          return store.addMemberByEmail(actorId, workspaceId, String(args.email ?? ''))
+          return store.addMemberByEmailAsync(actorId, workspaceId, String(args.email ?? ''))
         },
       },
       {
@@ -173,14 +174,14 @@ export function workspaceMembersCollection(
       },
     ],
     list,
-    get: async (id) => rows().find((row) => row.id === id) ?? null,
+    get: async (id) => (await rowsAsync()).find((row) => row.id === id) ?? null,
     create: async (records) => {
-      const { actorId, workspaceId, collaborative } = identity()
+      const { actorId, workspaceId, collaborative } = await identityAsync()
       if (!collaborative) throw new Error('本机空间不提供邮箱邀请，局域网访问者会自动出现在成员列表')
       const created: DbRecord[] = []
       for (const record of records) {
         const email = String(record.email ?? '').trim()
-        const members = store.addMemberByEmail(actorId, workspaceId, email)
+        const members = await store.addMemberByEmailAsync(actorId, workspaceId, email)
         const member = members.find((row) => row.email === email.toLowerCase())
         if (!member) throw new Error('member was not created')
         created.push(asRecord(member))
@@ -188,10 +189,10 @@ export function workspaceMembersCollection(
       return created
     },
     update: async (id, patch) => {
-      const { actorId, workspaceId, collaborative } = identity()
+      const { actorId, workspaceId, collaborative } = await identityAsync()
       if (!collaborative) throw new Error('本机空间不能改成员角色')
       if (!('role' in patch)) {
-        const current = rows().find((row) => row.id === id)
+        const current = (await rowsAsync()).find((row) => row.id === id)
         if (!current) throw new Error('member not found')
         return current
       }
@@ -199,13 +200,13 @@ export function workspaceMembersCollection(
       if (role !== 'owner' && role !== 'admin' && role !== 'member' && role !== 'viewer') {
         throw new Error('role must be owner, admin, member or viewer')
       }
-      return asRecord(store.updateMemberRole(actorId, workspaceId, id, role))
+      return asRecord(await store.updateMemberRoleAsync(actorId, workspaceId, id, role))
     },
     remove: async (query) => {
-      const { actorId, workspaceId } = identity()
+      const { actorId, workspaceId } = await identityAsync()
       const ids = query.ids ?? []
       for (const id of ids) {
-        const removed = store.removeMember(actorId, workspaceId, id)
+        const removed = await store.removeMemberAsync(actorId, workspaceId, id)
         onMemberRemoved?.({
           accountId: id,
           workspaceId,

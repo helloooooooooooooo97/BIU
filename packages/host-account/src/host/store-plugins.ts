@@ -69,6 +69,10 @@ export class PluginStore {
     return this.core.db
   }
 
+  private get sql() {
+    return this.core.sql
+  }
+
   getPluginTakedownCacheStats(): CacheStatsSnapshot {
     return {
       size: this.takedownCache?.size ?? 0,
@@ -940,10 +944,11 @@ export class PluginStore {
     if (existing) return 0
     const inserted = this.db
       .prepare(
-        `INSERT OR IGNORE INTO plugin_assignments
+        `INSERT INTO plugin_assignments
           (workspace_id, plugin_id, plugin_version, subject_type, subject_id, created_by, created_at)
          SELECT w.id, ?, '', 'account', w.owner_id, w.owner_id, ?
-         FROM workspaces w`,
+         FROM workspaces w
+         ON CONFLICT DO NOTHING`,
       )
       .run(pluginId, now)
     return Number(inserted.changes)
@@ -967,5 +972,180 @@ export class PluginStore {
       this.db.exec('ROLLBACK')
       throw error
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Native Async SqlDriverPort Plugin Hot Paths (ZERO Atomics.wait)
+  // ---------------------------------------------------------------------------
+
+  private async ensureTakedownCacheAsync(): Promise<Map<string, PluginTakedownInfo> | null> {
+    if (this.takedownCache !== null) {
+      this.takedownCacheHits += 1
+      return this.takedownCache
+    }
+    this.takedownCacheMisses += 1
+    try {
+      const rows = await this.sql.query<{
+        plugin_id: string
+        reason: string
+        by_account_id: string
+        created_at: number
+      }>('SELECT plugin_id, reason, by_account_id, created_at FROM plugin_takedowns')
+      const map = new Map<string, PluginTakedownInfo>()
+      for (const row of rows) {
+        map.set(row.plugin_id, {
+          pluginId: row.plugin_id,
+          reason: row.reason,
+          byAccountId: row.by_account_id,
+          createdAt: Number(row.created_at) || 0,
+        })
+      }
+      this.takedownCache = map
+      return map
+    } catch {
+      return null
+    }
+  }
+
+  async isPluginTakenDownAsync(pluginId: string): Promise<boolean> {
+    const cleanId = pluginId.trim()
+    if (!cleanId) return false
+    const map = await this.ensureTakedownCacheAsync()
+    return map ? map.has(cleanId) : false
+  }
+
+  private async ensureTenantUserInstallsAsync(
+    accountId: string,
+    workspaceId: string,
+  ): Promise<Map<string, UserPluginInstallInfo> | null> {
+    const cleanAcc = accountId.trim()
+    const cleanWs = workspaceId.trim()
+    if (!cleanAcc || !cleanWs) return null
+    const key = `${cleanWs}\0${cleanAcc}`
+    const cached = this.userInstallsByTenantCache.get(key)
+    if (cached !== undefined) {
+      this.userInstallsCacheHits += 1
+      return cached
+    }
+    this.userInstallsCacheMisses += 1
+    try {
+      const rows = await this.sql.query<{
+        plugin_id: string
+        version_hash: string
+        version_label: string
+        manifest_json: string
+        enabled: number
+        installed_at: number
+        updated_at: number
+      }>(
+        `SELECT plugin_id, version_hash, version_label, manifest_json, enabled, installed_at, updated_at
+         FROM plugin_user_installs
+         WHERE workspace_id = ? AND account_id = ?
+         ORDER BY plugin_id`,
+        [cleanWs, cleanAcc],
+      )
+      const map = new Map<string, UserPluginInstallInfo>()
+      for (const row of rows) {
+        map.set(row.plugin_id, {
+          pluginId: row.plugin_id,
+          versionHash: row.version_hash,
+          versionLabel: row.version_label,
+          manifest: this.parseManifestJson(row.manifest_json),
+          enabled: Number(row.enabled) !== 0,
+          installedAt: Number(row.installed_at) || 0,
+          updatedAt: Number(row.updated_at) || 0,
+        })
+      }
+      setBounded(this.userInstallsByTenantCache, key, map, HOT_CACHE_MAX_ENTRIES)
+      return map
+    } catch {
+      return null
+    }
+  }
+
+  async canAccessPluginAsync(accountId: string, workspaceId: string, pluginId: string): Promise<boolean> {
+    const cleanId = pluginId.trim()
+    if (!accountId || !workspaceId || !cleanId || !(await this.core.isMemberAsync(accountId, workspaceId))) {
+      return false
+    }
+    if (await this.isPluginTakenDownAsync(cleanId)) return false
+    const rule = await this.sql.queryOne<{ enabled: number }>(
+      `SELECT enabled FROM resource_activations
+       WHERE workspace_id = ? AND resource_kind = 'plugin' AND resource_id = ?
+         AND scope_kind = 'account' AND account_id = ? AND agent_id = ''
+       LIMIT 1`,
+      [workspaceId, cleanId, accountId],
+    )
+    if (rule) return Number(rule.enabled) !== 0
+    const install = (await this.ensureTenantUserInstallsAsync(accountId, workspaceId))?.get(cleanId)
+    return Boolean(install?.enabled)
+  }
+
+  hasPluginLoadAsync(accountId: string, workspaceId: string, pluginId: string): Promise<boolean> {
+    return this.canAccessPluginAsync(accountId, workspaceId, pluginId)
+  }
+
+  async setUserPluginInstallEnabledAsync(
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+    enabled: boolean,
+    now = Date.now(),
+  ): Promise<void> {
+    const cleanId = pluginId.trim()
+    if (!accountId || !workspaceId || !cleanId) return
+    try {
+      await this.sql.execute(
+        `UPDATE plugin_user_installs
+         SET enabled = ?, updated_at = ?
+         WHERE workspace_id = ? AND account_id = ? AND plugin_id = ?`,
+        [enabled ? 1 : 0, now, workspaceId, accountId, cleanId],
+      )
+    } catch {
+      /* ignore if table absent */
+    }
+    this.invalidateUserInstallsCache(workspaceId, accountId)
+  }
+
+  async setPluginLoadAsync(
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+    loaded: boolean,
+    now = Date.now(),
+  ): Promise<void> {
+    await this.core.requireMemberAsync(accountId, workspaceId)
+    const cleanId = pluginId.trim()
+    if (!/^[a-z][a-z0-9-]{1,40}$/.test(cleanId)) throw new CollabError('插件 ID 不合法', 400)
+    if (loaded && (await this.isPluginTakenDownAsync(cleanId))) {
+      throw new CollabError('该插件已被超级管理员合规下架', 403)
+    }
+    await this.setUserPluginInstallEnabledAsync(accountId, workspaceId, cleanId, loaded, now)
+    await this.sql.execute(
+      `INSERT INTO resource_activations
+        (workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id, enabled, target_mode, agent_ids_json, updated_by, updated_at)
+       VALUES (?, 'plugin', ?, 'account', ?, '', ?, 'all', '[]', ?, ?)
+       ON CONFLICT(workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id)
+       DO UPDATE SET enabled = excluded.enabled, target_mode = excluded.target_mode,
+                     agent_ids_json = excluded.agent_ids_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+      [workspaceId, cleanId, accountId, loaded ? 1 : 0, accountId, now],
+    )
+  }
+
+  async ensurePluginOwnerAssignmentsAsync(pluginId: string, now = Date.now()): Promise<number> {
+    const existing = await this.sql.queryOne<{ ok?: number }>(
+      'SELECT 1 AS ok FROM plugin_assignments WHERE plugin_id = ? LIMIT 1',
+      [pluginId],
+    )
+    if (existing) return 0
+    const inserted = await this.sql.execute(
+      `INSERT INTO plugin_assignments
+        (workspace_id, plugin_id, plugin_version, subject_type, subject_id, created_by, created_at)
+       SELECT w.id, ?, '', 'account', w.owner_id, w.owner_id, ?
+       FROM workspaces w
+       ON CONFLICT DO NOTHING`,
+      [pluginId, now],
+    )
+    return Number(inserted.changes)
   }
 }
