@@ -281,9 +281,12 @@ test('PostgresSqlDriver workspace scoping shares one pool, switches search_path 
   const setPathCountAfter = executed.filter((q) => q.sql.startsWith('SET search_path')).length
   assert.equal(setPathCountAfter, 1)
 
-  // Switching to root public switches search_path once
+  // Switching to root public pins search_path=public BEFORE running PG_SCHEMA_DDL and queries
   await driver.queryOne('SELECT id FROM accounts WHERE id = $1', ['acc1'])
-  assert.ok(executed.some((q) => q.sql === 'SET search_path TO public'))
+  const setPublicIdx = executed.findIndex((q) => q.sql === 'SET search_path TO public')
+  const publicDdlIdx = executed.findIndex((q) => q.sql.includes('CREATE SCHEMA IF NOT EXISTS events'))
+  assert.ok(setPublicIdx >= 0, 'must switch search_path back to public')
+  assert.ok(publicDdlIdx > setPublicIdx, 'public PG_SCHEMA_DDL must run AFTER SET search_path TO public')
 
   // Events driver & hasWorkspace & dropWorkspace
   const evA = driver.forEvents('ws_alpha')
