@@ -501,11 +501,13 @@ CREATE TABLE IF NOT EXISTS editor_comments (
   status TEXT NOT NULL DEFAULT 'open',
   anchor_json TEXT NOT NULL DEFAULT '',
   author TEXT NOT NULL DEFAULT '用户',
+  workspace_id TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS editor_comments_target ON editor_comments(target_path, created_at);
 CREATE INDEX IF NOT EXISTS editor_comments_thread ON editor_comments(thread_id, created_at);
+CREATE INDEX IF NOT EXISTS editor_comments_ws_target ON editor_comments(workspace_id, target_path, created_at);
 ${CREATE_EDITOR_YJS_SQL}`
 
 export const CREATE_CHANNELS_SQL = `
