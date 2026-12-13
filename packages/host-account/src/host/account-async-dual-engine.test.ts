@@ -188,6 +188,27 @@ async function runFullAccountAsyncWorkload(store: CollabStore, assertZeroPgSync 
       assert.equal((await store.accountByTokenAsync(guest.token))?.id, guest.id)
       assert.equal(await store.canReadRecordAsync('/pages', 'pg_dual_1', undefined, guest.id), true)
 
+      // Policy graph async helpers + workspacePersonAsync + runBatchAsync
+      await store.authorization.runBatchAsync(async () => {
+        await store.attachAsync(ws.id, '/pages', 'pg_dual_2', Date.now(), { accessMode: 'members' })
+        await store.attachAsync(ws.id, '/pages', 'pg_dual_3', Date.now(), {
+          accessMode: 'inherit',
+          parentCollection: '/pages',
+          parentRecordId: 'pg_dual_1',
+        })
+      })
+      const ownership = await store.collectionOwnershipAsync(ws.id, '/pages')
+      assert.equal(ownership.get('pg_dual_1'), 'shared')
+      assert.equal(ownership.get('pg_dual_2'), 'workspace')
+      assert.equal(ownership.get('pg_dual_3'), 'shared')
+      const extCollabs = await store.collectionExternalCollaboratorsAsync(ws.id, '/pages')
+      assert.equal(extCollabs.has('pg_dual_1'), true)
+      assert.equal(extCollabs.has('pg_dual_3'), true)
+      assert.equal(extCollabs.has('pg_dual_2'), false)
+      const person = await store.workspacePersonAsync(alice.id)
+      assert.equal(person?.accountId, alice.id)
+      assert.equal(person?.name, 'Alice Nick')
+
       // Plugin load + access check
       await store.setPluginLoadAsync(alice.id, ws.id, 'demo-plugin', true)
       assert.equal(await store.canAccessPluginAsync(alice.id, ws.id, 'demo-plugin'), true)

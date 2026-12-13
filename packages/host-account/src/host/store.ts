@@ -1217,6 +1217,10 @@ export class CollabStore {
     return this.workspaces.workspaceProfileAsync(actorId)
   }
 
+  workspacePersonAsync(actorId: string) {
+    return this.workspaces.workspacePersonAsync(actorId)
+  }
+
   publicMemberProfileAsync(workspaceId: string, accountId: string) {
     return this.workspaces.publicMemberProfileAsync(workspaceId, accountId)
   }
@@ -1373,6 +1377,26 @@ export class CollabStore {
 
   channelBatchParticipantsAsync(workspaceId: string, channelId: string) {
     return this.recordAccessStore.channelBatchParticipantsAsync(workspaceId, channelId)
+  }
+
+  collectionExternalSharedIdsAsync(workspaceId: string, collection: string): Promise<Set<string>> {
+    return this.policyGraph.collectionExternalSharedIdsAsync(workspaceId, collection)
+  }
+
+  collectionOwnershipAsync(workspaceId: string, collection: string) {
+    return this.policyGraph.collectionOwnershipAsync(workspaceId, collection)
+  }
+
+  collectionExternalCollaboratorsAsync(workspaceId: string, collection: string): Promise<Set<string>> {
+    return this.policyGraph.collectionExternalCollaboratorsAsync(workspaceId, collection)
+  }
+
+  recordInheritanceAsync(workspaceId: string, collection: string, recordId: string) {
+    return this.policyGraph.recordInheritanceAsync(workspaceId, collection, recordId)
+  }
+
+  collectionInheritedSourcesAsync(workspaceId: string, collection: string, directKeys: ReadonlySet<string>) {
+    return this.policyGraph.collectionInheritedSourcesAsync(workspaceId, collection, directKeys)
   }
 
   collectionRecordOwnersAsync(workspaceId: string, collection: string) {

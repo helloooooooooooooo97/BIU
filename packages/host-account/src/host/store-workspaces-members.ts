@@ -1852,6 +1852,33 @@ export class WorkspaceMemberStore {
     }
   }
 
+  async workspacePersonAsync(
+    actorId: string,
+  ): Promise<{ accountId: string; workspaceId: string; name: string; avatar?: string } | null> {
+    const requested = currentRequestWorkspaceId()
+    const workspaceId =
+      requested && (await this.core.isMemberAsync(actorId, requested))
+        ? requested
+        : await this.core.accountActiveWorkspaceAsync(actorId)
+    if (workspaceId) {
+      const entry = await this.core.getMemberDisplayAsync(workspaceId, actorId)
+      if (!entry) return null
+      if (entry.isMember) {
+        const name = entry.displayName || entry.accountName || entry.accountEmail || '用户'
+        const avatar = entry.memberAvatar.trim()
+        return { accountId: actorId, workspaceId, name, ...(avatar ? { avatar } : {}) }
+      }
+      const name = entry.accountName || entry.accountEmail || '用户'
+      const avatar = entry.accountAvatar.trim()
+      return { accountId: actorId, workspaceId, name, ...(avatar ? { avatar } : {}) }
+    }
+    const account = await this.core.getAccountBasicAsync(actorId)
+    if (!account) return null
+    const name = account.name || account.email || '用户'
+    const avatar = account.avatar.trim()
+    return { accountId: actorId, workspaceId: workspaceId ?? '', name, ...(avatar ? { avatar } : {}) }
+  }
+
   async publicMemberProfileAsync(
     workspaceId: string,
     accountId: string,

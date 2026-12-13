@@ -821,6 +821,33 @@ export class AuthorizationService {
   // Native Async SqlDriverPort RBAC Evaluation & Mutations (ZERO Atomics.wait)
   // ---------------------------------------------------------------------------
 
+  /**
+   * 异步批量写入授权策略（如批量创建记录）：折叠同 `(workspaceId, collection)` 的失效通知为结束时的一次范围失效，
+   * 不触发同步 `DatabaseSync` 的 `BEGIN IMMEDIATE` / `COMMIT`（PG 零 `Atomics.wait`）。
+   */
+  async runBatchAsync<T>(fn: () => Promise<T>): Promise<T> {
+    this.batchInvalidateDepth += 1
+    try {
+      return await fn()
+    } catch (error) {
+      if (this.batchInvalidateDepth === 1) {
+        this.pendingBatchInvalidations.clear()
+        this.clearLocalCaches()
+        this.notifyInvalidators()
+      }
+      throw error
+    } finally {
+      this.batchInvalidateDepth -= 1
+      if (this.batchInvalidateDepth === 0 && this.pendingBatchInvalidations.size > 0) {
+        const pending = [...this.pendingBatchInvalidations.values()]
+        this.pendingBatchInvalidations.clear()
+        for (const scope of pending) {
+          this.notifyInvalidators(scope)
+        }
+      }
+    }
+  }
+
   currentActorAsync(): Promise<AuthenticatedActor | null> {
     return resolveCurrentActorAsync(this.activeWorkspaceForAsync)
   }
