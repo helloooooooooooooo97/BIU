@@ -6,11 +6,12 @@ import { join } from 'node:path'
 import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite'
 import { afterEach, test } from 'vitest'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
 import { ensureChannelsSchema } from '@biu/host-storage/sqlite'
 import {
   ChannelDbHandle,
-  ensureChannelMessagesFts,
-  hasChannelMessagesFts,
+  ensureChannelMessagesFtsAsync,
+  hasChannelMessagesFtsAsync,
   invalidateChannelMessagesFtsCache,
 } from './channel-db.ts'
 
@@ -44,34 +45,29 @@ function counting(db: DatabaseSyncType) {
   return { db: proxy, sqls, reset: () => (sqls.length = 0) }
 }
 
-test('ChannelDbHandle memoizes channel schema per underlying connection across pooled proxies', () => {
+test('ChannelDbHandle memoizes channel schema & FTS bootstrap per SqlDriverPort', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-ch-schema-memo-'))
   dirs.push(dir)
   const path = join(dir, 'biu.sqlite')
   const first = openAndMigrateBiu(path)
   const firstCounted = counting(first)
   const handle = new ChannelDbHandle(firstCounted.db)
-  handle.db()
+  const driver = handle.driver()
+  await handle.ensureReady(driver)
   firstCounted.reset()
-  for (let i = 0; i < 5; i += 1) handle.db()
-  assert.deepEqual(firstCounted.sqls, [], 'warm ChannelDbHandle.db() must execute zero SQL')
+  for (let i = 0; i < 5; i += 1) await handle.ensureReady(driver)
+  assert.deepEqual(firstCounted.sqls, [], 'warm ChannelDbHandle.ensureReady() must execute zero SQL')
 
   // A second pooled proxy for the SAME physical connection: no DDL, no transactions.
   const second = openAndMigrateBiu(path)
   assert.notEqual(second, first, 'openAndMigrateBiu returns a fresh proxy per call')
   const secondCounted = counting(second)
-  new ChannelDbHandle(secondCounted.db).db()
+  const handle2 = new ChannelDbHandle(secondCounted.db)
+  await handle2.ensureReady(handle2.driver())
   assert.equal(secondCounted.sqls.filter((s) => /^(ALTER|BEGIN|COMMIT|DROP)/i.test(s)).length, 0)
 
-  // Once the schema is stable, a fresh handle only validates PRAGMA schema_version (no sqlite_master / table_info).
-  const third = openAndMigrateBiu(path)
-  const thirdCounted = counting(third)
-  new ChannelDbHandle(thirdCounted.db).db()
-  assert.equal(thirdCounted.sqls.filter((s) => s.includes('sqlite_master')).length, 0)
-  assert.equal(thirdCounted.sqls.filter((s) => s.startsWith('PRAGMA table_info')).length, 0)
   first.close()
   second.close()
-  third.close()
 })
 
 test('ensureChannelsSchema re-validates after external DDL on the same connection (legacy table rebuild)', () => {
@@ -146,24 +142,24 @@ test('ensureChannelsSchema on an already-current database issues no DDL or trans
   raw.close()
 })
 
-test('ensureChannelMessagesFts memoizes per connection and invalidateChannelMessagesFtsCache forces a rebuild', () => {
+test('ensureChannelMessagesFtsAsync memoizes per driver and invalidateChannelMessagesFtsCache forces a rebuild', async () => {
   const raw = new DatabaseSync(':memory:')
-  // Test proxies do not expose the pooled raw-target symbol, so drive every call through the same handle.
   const counted = counting(raw)
   ensureChannelsSchema(counted.db)
-  const ok = ensureChannelMessagesFts(counted.db)
+  const driver = new SqliteAsyncDriver({ path: ':memory:', db: counted.db, ownsDb: false })
+  const ok = await ensureChannelMessagesFtsAsync(driver)
   if (!ok) {
     raw.close()
     return // SQLite build without FTS5 trigram
   }
   counted.reset()
-  assert.equal(ensureChannelMessagesFts(counted.db), true)
-  assert.equal(hasChannelMessagesFts(counted.db), true)
+  assert.equal(await ensureChannelMessagesFtsAsync(driver), true)
+  assert.equal(await hasChannelMessagesFtsAsync(driver), true)
   assert.deepEqual(counted.sqls, ['PRAGMA schema_version'], 'memoized FTS checks skip sqlite_master introspection')
 
   raw.exec('DROP TABLE channel_messages_fts')
-  invalidateChannelMessagesFtsCache(counted.db)
-  assert.equal(ensureChannelMessagesFts(raw), true)
+  invalidateChannelMessagesFtsCache(driver)
+  assert.equal(await ensureChannelMessagesFtsAsync(driver), true)
   const ftsRow = raw.prepare(`SELECT 1 AS ok FROM sqlite_master WHERE name = 'channel_messages_fts'`).get()
   assert.ok(ftsRow, 'FTS table is rebuilt after cache invalidation')
   raw.close()

@@ -15,6 +15,7 @@ import {
 } from './page-blocks-index.ts'
 
 export { PAGE_ROOT, PAGE_ASSETS, ASSET_GC_GRACE_MS, PagesStore } from './store.ts'
+export { queryPagesListPageAsync, queryPagesGroupPageAsync } from './sql-query-async.ts'
 export { pageBlocksCollection } from './page-blocks-collection.ts'
 export { PageBlocksIndex, PAGE_BLOCK_TICK_MS, PAGE_BLOCK_MAX_IDLE_TICK_MS } from './page-blocks-index.ts'
 

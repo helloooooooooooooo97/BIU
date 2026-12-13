@@ -5,7 +5,7 @@ import { noticesCollection } from './notices-collection.ts'
 
 test('notices collection exposes an agent blurb and writable read flag', async () => {
   const store = new NoticesStore().open(':memory:')
-  store.push({ kind: 'approval', title: '需要审批：bash', sourceKey: 'approval:1' })
+  await store.pushAsync({ kind: 'approval', title: '需要审批：bash', sourceKey: 'approval:1' })
   const spec = noticesCollection(store)
   assert.equal(spec.path, '/notices')
   assert.match(String(spec.view?.blurb), /db_list \/notices/)

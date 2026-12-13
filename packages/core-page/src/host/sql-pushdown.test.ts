@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'vitest'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { queryPagesGroupPage, queryPagesListPage } from './sql-query.ts'
+import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
+import { queryPagesGroupPageAsync, queryPagesListPageAsync } from './sql-query-async.ts'
 import { PagesStore } from './store.ts'
 
 const temps: string[] = []
@@ -30,6 +31,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
   it('pushes down sort, pagination, trash, FTS5 search, tag_attr_index filter/sort, and SQL GROUP BY', async () => {
     const dir = makeTempDir()
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'), { foreignKeys: false })
+    const driver = new SqliteAsyncDriver({ db, ownsDb: false })
 
     try {
       const insertPage = db.prepare(
@@ -62,7 +64,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       insertAttr.run('tag-10', '+', 'p3', '576', 576)
 
       // 1. Default non-trash list sorted by updatedAt DESC (excludes p4)
-      const res1 = queryPagesListPage(db, {
+      const res1 = await queryPagesListPageAsync(driver, {
         sortField: 'updatedAt',
         sortDir: 'desc',
         limit: 2,
@@ -73,7 +75,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       assert.deepEqual(res1.rows.map((r) => r.id), ['p2', 'p3'])
 
       // 2. Trash mode returns only p4
-      const trashRes = queryPagesListPage(db, {
+      const trashRes = await queryPagesListPageAsync(driver, {
         trash: true,
         sortField: 'updatedAt',
         sortDir: 'desc',
@@ -85,7 +87,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       assert.deepEqual(trashRes.rows.map((r) => r.id), ['p4'])
 
       // 3. FTS5 search
-      const ftsRes = queryPagesListPage(db, {
+      const ftsRes = await queryPagesListPageAsync(driver, {
         q: '粘贴',
         sortField: 'updatedAt',
         sortDir: 'desc',
@@ -97,7 +99,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       assert.deepEqual(ftsRes.rows.map((r) => r.id), ['p1'])
 
       // 4. Filter by dynamic tag attribute (`tag::tag-10::项目 = BIU`) + sort by numeric `tag::tag-10::+` DESC
-      const attrRes = queryPagesListPage(db, {
+      const attrRes = await queryPagesListPageAsync(driver, {
         tagId: 'tag-10',
         filter: { 'tag::tag-10::项目': 'BIU' },
         sortField: 'tag::tag-10::+',
@@ -110,7 +112,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       assert.deepEqual(attrRes.rows.map((r) => r.id), ['p1', 'p2'])
 
       // 5. SQL GROUP BY on dynamic tag attribute
-      const groups = queryPagesGroupPage(db, {
+      const groups = await queryPagesGroupPageAsync(driver, {
         field: 'tag::tag-10::项目',
         tagId: 'tag-10',
       })
@@ -122,7 +124,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
 
       // 5b. SQL GROUP BY rejects datetime grain suffixes and non-discrete tag field types (datetime / number / multi-select)
       assert.equal(
-        queryPagesGroupPage(db, {
+        await queryPagesGroupPageAsync(driver, {
           field: 'tag::tag-10::提交时间::day',
           tagId: 'tag-10',
         }),
@@ -142,11 +144,11 @@ describe('Phase 1 SQL pushdown correctness', () => {
         1000,
         1000,
       )
-      assert.ok(queryPagesGroupPage(db, { field: 'tag::tag-10::项目', tagId: 'tag-10' }))
-      assert.equal(queryPagesGroupPage(db, { field: 'tag::tag-10::提交时间', tagId: 'tag-10' }), null)
-      assert.equal(queryPagesGroupPage(db, { field: 'tag::tag-10::+', tagId: 'tag-10' }), null)
+      assert.ok(await queryPagesGroupPageAsync(driver, { field: 'tag::tag-10::项目', tagId: 'tag-10' }))
+      assert.equal(await queryPagesGroupPageAsync(driver, { field: 'tag::tag-10::提交时间', tagId: 'tag-10' }), null)
+      assert.equal(await queryPagesGroupPageAsync(driver, { field: 'tag::tag-10::+', tagId: 'tag-10' }), null)
       // Unindexed multi-select returns null safely until tag_group_fields/tag_group_values is populated
-      assert.equal(queryPagesGroupPage(db, { field: 'tag::tag-10::标签', tagId: 'tag-10' }), null)
+      assert.equal(await queryPagesGroupPageAsync(driver, { field: 'tag::tag-10::标签', tagId: 'tag-10' }), null)
 
       // 5c. SQL GROUP BY & WHERE pushdown for multi-select & person via tag_group_values
       db.prepare(
@@ -189,13 +191,13 @@ describe('Phase 1 SQL pushdown correctness', () => {
       insGroupVal.run(personField, 'p1', 's1')
       insGroupVal.run(personField, 'p2', 'user:acc_1')
 
-      const multiGroups = queryPagesGroupPage(db, { field: multiField, tagId: 'tag-10' })
+      const multiGroups = await queryPagesGroupPageAsync(driver, { field: multiField, tagId: 'tag-10' })
       assert.deepEqual(multiGroups, [
         { key: 'host', count: 2 },
         { key: '', count: 1 },
         { key: 'web', count: 1 },
       ])
-      const personGroups = queryPagesGroupPage(db, { field: personField, tagId: 'tag-10' })
+      const personGroups = await queryPagesGroupPageAsync(driver, { field: personField, tagId: 'tag-10' })
       assert.deepEqual(personGroups, [
         { key: 'user:acc_1', count: 2 },
         { key: '', count: 1 },
@@ -203,7 +205,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       ])
 
       // Flat equality filter on multi-select & person (both user:id and agent sessionId) pushes down via tag_group_values
-      const multiWebRows = queryPagesListPage(db, {
+      const multiWebRows = await queryPagesListPageAsync(driver, {
         tagId: 'tag-10',
         filter: { [multiField]: 'web' },
         sortField: 'updatedAt',
@@ -214,7 +216,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       assert.ok(multiWebRows)
       assert.deepEqual(multiWebRows.rows.map((r) => r.id), ['p1'])
 
-      const personAccRows = queryPagesListPage(db, {
+      const personAccRows = await queryPagesListPageAsync(driver, {
         tagId: 'tag-10',
         filter: { [personField]: 'user:acc_1' },
         sortField: 'updatedAt',
@@ -225,7 +227,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       assert.ok(personAccRows)
       assert.deepEqual(personAccRows.rows.map((r) => r.id), ['p2', 'p1'])
 
-      const personAgentRows = queryPagesListPage(db, {
+      const personAgentRows = await queryPagesListPageAsync(driver, {
         tagId: 'tag-10',
         filter: { [personField]: 's1' },
         sortField: 'updatedAt',
@@ -237,7 +239,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       assert.deepEqual(personAgentRows.rows.map((r) => r.id), ['p1'])
 
       // $tree is_empty / eq / neq on person pushes down via tag_group_values; raw name filter safely falls back to null
-      const personEmptyRows = queryPagesListPage(db, {
+      const personEmptyRows = await queryPagesListPageAsync(driver, {
         tagId: 'tag-10',
         filter: {
           $tree: {
@@ -254,7 +256,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       assert.ok(personEmptyRows)
       assert.deepEqual(personEmptyRows.rows.map((r) => r.id), ['p3'])
 
-      const personNeqRows = queryPagesListPage(db, {
+      const personNeqRows = await queryPagesListPageAsync(driver, {
         tagId: 'tag-10',
         filter: {
           $tree: {
@@ -273,7 +275,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
 
       // Raw display name filter (without ':' canonical prefix) returns null for JS name-match fallback
       assert.equal(
-        queryPagesListPage(db, {
+        await queryPagesListPageAsync(driver, {
           tagId: 'tag-10',
           filter: { [personField]: '97' },
           sortField: 'updatedAt',
@@ -286,7 +288,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
 
       // 6. Graceful fallback (returns null) for unsupported $tree or unknown columns
       assert.equal(
-        queryPagesListPage(db, {
+        await queryPagesListPageAsync(driver, {
           filter: { $tree: { op: 'and', rules: [] } },
           sortField: 'updatedAt',
           sortDir: 'desc',
@@ -296,7 +298,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
         null,
       )
       assert.equal(
-        queryPagesListPage(db, {
+        await queryPagesListPageAsync(driver, {
           sortField: 'createdBy',
           sortDir: 'desc',
           limit: 10,
@@ -307,7 +309,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
 
       // 7. FTS5 update/delete trigger sync & synced editor_content body search
       db.prepare(`UPDATE pages SET title = '全新检索词 Alpha99' WHERE id = 'p2'`).run()
-      const updatedFts = queryPagesListPage(db, {
+      const updatedFts = await queryPagesListPageAsync(driver, {
         q: 'Alpha99',
         sortField: 'updatedAt',
         sortDir: 'desc',
@@ -318,7 +320,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       assert.deepEqual(updatedFts.rows.map((r) => r.id), ['p2'])
 
       // CJK 3+ char FTS5 trigram search on title
-      const cjkTitleFts = queryPagesListPage(db, {
+      const cjkTitleFts = await queryPagesListPageAsync(driver, {
         q: '多维表格',
         sortField: 'updatedAt',
         sortDir: 'desc',
@@ -333,7 +335,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
         `INSERT INTO editor_content (collection, record_id, body, updated_at, version)
          VALUES ('/pages', 'p3', '这是一段包含量子计算架构设计的正文内容', 5000, 1)`,
       ).run()
-      const bodyFts = queryPagesListPage(db, {
+      const bodyFts = await queryPagesListPageAsync(driver, {
         q: '量子计算',
         sortField: 'updatedAt',
         sortDir: 'desc',
@@ -344,7 +346,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       assert.deepEqual(bodyFts.rows.map((r) => r.id), ['p3'])
 
       // 8. $tree filter tree SQL pushdown (AND/OR groups, contains, gt, tag, tag::pack::field)
-      const treeRes = queryPagesListPage(db, {
+      const treeRes = await queryPagesListPageAsync(driver, {
         filter: {
           $tree: {
             kind: 'group',
@@ -372,7 +374,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       assert.deepEqual(treeRes.rows.map((r) => r.id), ['p3', 'p1'])
 
       // 9. $treeRoot SQL pushdown: p3 has parent p1 -> hidden in root list unless p1 is excluded or search matches p3
-      const rootRes = queryPagesListPage(db, {
+      const rootRes = await queryPagesListPageAsync(driver, {
         filter: { $treeRoot: 'parentId' },
         sortField: 'updatedAt',
         sortDir: 'desc',
@@ -383,7 +385,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       assert.deepEqual(rootRes.rows.map((r) => r.id), ['p2', 'p1'])
 
       // When RBAC ids exclude p1, p3 is promoted to root in SQL
-      const promotedRootRes = queryPagesListPage(db, {
+      const promotedRootRes = await queryPagesListPageAsync(driver, {
         ids: ['p2', 'p3'],
         filter: { $treeRoot: 'parentId' },
         sortField: 'updatedAt',
@@ -395,7 +397,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       assert.deepEqual(promotedRootRes.rows.map((r) => r.id), ['p2', 'p3'])
 
       // Search in tree mode promotes matching child p3 whose parent p1 doesn't match
-      const searchTreeRes = queryPagesListPage(db, {
+      const searchTreeRes = await queryPagesListPageAsync(driver, {
         q: '数据库块',
         filter: { $treeRoot: 'parentId' },
         sortField: 'updatedAt',
@@ -407,7 +409,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       assert.deepEqual(searchTreeRes.rows.map((r) => r.id), ['p3'])
 
       // 10. Keyset cursor pagination ($cursor)
-      const cursorPage = queryPagesListPage(db, {
+      const cursorPage = await queryPagesListPageAsync(driver, {
         filter: { $cursor: { value: 5000, id: 'p2' } },
         sortField: 'updatedAt',
         sortDir: 'desc',

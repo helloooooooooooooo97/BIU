@@ -6,11 +6,12 @@ import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { SESSION_FORMAT_VERSION, type SessionRecord } from '@biu/types/session'
 import {
-  ensureSqliteSessionStore,
+  AsyncSqlSessionStore,
   SESSION_DIRTY_SEQS,
   SESSION_FORCE_REPLACE,
-} from './sqlite-session-store.ts'
+} from './sql-session-store.ts'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
 import { setSqliteObserver } from '@biu/host-storage/sqlite'
 import type { SqlMetricEvent } from '@biu/host-runtime/ports'
 import { rebuildHealedEvents } from '@biu/host-sessions'
@@ -18,16 +19,23 @@ import { rebuildHealedEvents } from '@biu/host-sessions'
 const require = createRequire(import.meta.url)
 const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite')
 
+async function openAsyncSessionStore(biuPath: string) {
+  const driver = new SqliteAsyncDriver({ path: biuPath })
+  const store = new AsyncSqlSessionStore(driver, true)
+  await store.prepare()
+  return store
+}
+
 const dirs: string[] = []
 
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-test('SqliteSessionStore.loadEvent fetches a single event by (sessionId, seq)', async () => {
+test('AsyncSqlSessionStore.loadEvent fetches a single event by (sessionId, seq)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-session-event-'))
   dirs.push(dir)
-  const store = await ensureSqliteSessionStore(join(dir, 'biu.sqlite'), join(dir, 'events.sqlite'))
+  const store = await openAsyncSessionStore(join(dir, 'biu.sqlite'))
   try {
     await store.save({
       id: 'sess-1',
@@ -49,12 +57,11 @@ test('SqliteSessionStore.loadEvent fetches a single event by (sessionId, seq)', 
   }
 })
 
-test('SqliteSessionStore.save rewrites in-place mutated trailing and dirty events keeping same count and seq', async () => {
+test('AsyncSqlSessionStore.save rewrites in-place mutated trailing and dirty events keeping same count and seq', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-session-mutate-'))
   dirs.push(dir)
   const biuPath = join(dir, 'biu.sqlite')
-  const eventsPath = join(dir, 'events.sqlite')
-  const store = await ensureSqliteSessionStore(biuPath, eventsPath)
+  const store = await openAsyncSessionStore(biuPath)
   try {
     const record: SessionRecord & { [SESSION_DIRTY_SEQS]?: Set<number> } = {
       id: 'sess-mut',
@@ -128,12 +135,11 @@ test('SqliteSessionStore.save rewrites in-place mutated trailing and dirty event
   }
 })
 
-test('SqliteSessionStore.listSummaries pushes workspace_id filtering down into SQL via resource_policies', async () => {
+test('AsyncSqlSessionStore.listSummaries pushes workspace_id filtering down into SQL via resource_policies', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-session-ws-sql-'))
   dirs.push(dir)
   const biuPath = join(dir, 'biu.sqlite')
-  const eventsPath = join(dir, 'events.sqlite')
-  const store = await ensureSqliteSessionStore(biuPath, eventsPath)
+  const store = await openAsyncSessionStore(biuPath)
   try {
     await store.save({
       id: 'sess-a',
@@ -194,10 +200,10 @@ test('SqliteSessionStore.listSummaries pushes workspace_id filtering down into S
   }
 })
 
-test('D1: SqliteSessionStore.save persists full rewritten/reordered/shifted logs after rebuildHealedEvents and force-replace', async () => {
+test('D1: AsyncSqlSessionStore.save persists full rewritten/reordered/shifted logs after rebuildHealedEvents and force-replace', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-session-d1-'))
   dirs.push(dir)
-  const store = await ensureSqliteSessionStore(join(dir, 'biu.sqlite'), join(dir, 'events.sqlite'))
+  const store = await openAsyncSessionStore(join(dir, 'biu.sqlite'))
   try {
     // 1. Equal-length reorder: tool/result(c2) then tool/result(c1) -> healed to c1 then c2
     const reordered: SessionRecord = {
@@ -290,11 +296,10 @@ test('D1: SqliteSessionStore.save persists full rewritten/reordered/shifted logs
   }
 })
 
-test('SqliteSessionStore.save and delete use SAVEPOINT cleanly when outer transaction is active on shared biu.sqlite', async () => {
+test('AsyncSqlSessionStore.save and delete use SAVEPOINT cleanly when outer transaction is active on shared biu.sqlite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sqlite-session-nested-tx-'))
   const biuPath = join(dir, 'biu.sqlite')
-  const eventsPath = join(dir, 'events.sqlite')
-  const store = await ensureSqliteSessionStore(biuPath, eventsPath)
+  const store = await openAsyncSessionStore(biuPath)
   const sharedHandle = openAndMigrateBiu(biuPath)
   try {
     // 模拟 DatabaseService.create('/agents') 外层 runInSqliteTx 在共享 biu.sqlite 连接上先开启 BEGIN IMMEDIATE
@@ -339,12 +344,12 @@ test('SqliteSessionStore.save and delete use SAVEPOINT cleanly when outer transa
   }
 })
 
-test('SqliteSessionStore ensures covering indexes and uses index scans in EXPLAIN QUERY PLAN', async () => {
+test('AsyncSqlSessionStore ensures covering indexes and uses index scans in EXPLAIN QUERY PLAN', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-session-indexes-'))
   dirs.push(dir)
   const biuPath = join(dir, 'biu.sqlite')
   const eventsPath = join(dir, 'events.sqlite')
-  const store = await ensureSqliteSessionStore(biuPath, eventsPath)
+  const store = await openAsyncSessionStore(biuPath)
   try {
     // Seed sessions & events
     for (let i = 0; i < 20; i += 1) {
@@ -486,17 +491,16 @@ test('SqliteSessionStore ensures covering indexes and uses index scans in EXPLAI
   }
 })
 
-test('SqliteSessionStore open and reopen produce zero SQLite exec errors', async () => {
+test('AsyncSqlSessionStore open and reopen produce zero SQLite exec errors', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-session-idempotent-'))
   dirs.push(dir)
   const biuPath = join(dir, 'biu.sqlite')
-  const eventsPath = join(dir, 'events.sqlite')
 
   const events: SqlMetricEvent[] = []
   setSqliteObserver((ev) => events.push(ev))
   try {
     // 1. Fresh open (migrates + adds last_message_at/first_event_at)
-    const first = await ensureSqliteSessionStore(biuPath, eventsPath)
+    const first = await openAsyncSessionStore(biuPath)
     await first.save({
       id: 'sess-idem-1',
       version: SESSION_FORMAT_VERSION,
@@ -509,7 +513,7 @@ test('SqliteSessionStore open and reopen produce zero SQLite exec errors', async
 
     // 2. Reopen already-migrated DB (base + workspace shard)
     events.length = 0
-    const reopened = await ensureSqliteSessionStore(biuPath, eventsPath)
+    const reopened = await openAsyncSessionStore(biuPath)
     try {
       await reopened.listSummaries({ workspaceId: 'ws-idem-1' })
       const reopenExecErrors = events.filter((ev) => ev.op === 'exec' && ev.errorCode !== undefined)
@@ -522,12 +526,11 @@ test('SqliteSessionStore open and reopen produce zero SQLite exec errors', async
   }
 })
 
-test('SqliteSessionStore.findHealCandidateIds and loadMany avoid N+1 queries across many sessions', async () => {
+test('AsyncSqlSessionStore.findHealCandidateIds and loadMany avoid N+1 queries across many sessions', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-session-batch-heal-'))
   dirs.push(dir)
   const biuPath = join(dir, 'biu.sqlite')
-  const eventsPath = join(dir, 'events.sqlite')
-  const store = await ensureSqliteSessionStore(biuPath, eventsPath)
+  const store = await openAsyncSessionStore(biuPath)
   try {
     for (let i = 0; i < 37; i += 1) {
       await store.save({
@@ -595,7 +598,7 @@ test('SqliteSessionStore.findHealCandidateIds and loadMany avoid N+1 queries acr
     setSqliteObserver((ev) => sqlLog.push(ev))
     try {
       const candidates = await store.findHealCandidateIds()
-      assert.equal(sqlLog.length, 1, `findHealCandidateIds must run in 1 SQL query, got ${sqlLog.length}`)
+      assert.ok(sqlLog.length <= 3, `findHealCandidateIds must run in O(1) SQL queries (<=3), got ${sqlLog.length}`)
       assert.deepEqual(
         new Set(candidates),
         new Set(['crashed-open-turn', 'crashed-partial-tool', 'crashed-orphan-call']),

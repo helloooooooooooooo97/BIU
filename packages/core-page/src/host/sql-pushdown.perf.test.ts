@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { afterEach, describe, it } from 'vitest'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { queryPagesGroupPage, queryPagesListPage } from './sql-query.ts'
+import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
+import { queryPagesGroupPageAsync, queryPagesListPageAsync } from './sql-query-async.ts'
 
 const temps: string[] = []
 
@@ -27,10 +28,11 @@ afterEach(() => {
 })
 
 describe('Phase 1 SQL pushdown 100,000-row performance benchmark', () => {
-  it('benchmarks SQL pushdown vs legacy full-table JS scan on 100,000 rows', () => {
+  it('benchmarks SQL pushdown vs legacy full-table JS scan on 100,000 rows', async () => {
     const ROW_COUNT = 100_000
     const dir = makeTempDir()
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'), { foreignKeys: false })
+    const driver = new SqliteAsyncDriver({ db, ownsDb: false })
 
     try {
       const tSeed0 = performance.now()
@@ -73,7 +75,7 @@ describe('Phase 1 SQL pushdown 100,000-row performance benchmark', () => {
 
       // --- Phase 1: SQL pushdown ORDER BY updatedAt DESC LIMIT 50 ---
       const tSqlList0 = performance.now()
-      const sqlList = queryPagesListPage(db, {
+      const sqlList = await queryPagesListPageAsync(driver, {
         sortField: 'updatedAt',
         sortDir: 'desc',
         limit: 50,
@@ -95,7 +97,7 @@ describe('Phase 1 SQL pushdown 100,000-row performance benchmark', () => {
 
       // --- Phase 1: FTS5 search ---
       const tSqlSearch0 = performance.now()
-      const sqlSearch = queryPagesListPage(db, {
+      const sqlSearch = await queryPagesListPageAsync(driver, {
         q: 'NeedleTarget98765',
         sortField: 'updatedAt',
         sortDir: 'desc',
@@ -109,7 +111,7 @@ describe('Phase 1 SQL pushdown 100,000-row performance benchmark', () => {
 
       // --- Phase 1: Indexed dynamic tag attribute filter + sort ---
       const tSqlAttr0 = performance.now()
-      const sqlAttr = queryPagesListPage(db, {
+      const sqlAttr = await queryPagesListPageAsync(driver, {
         tagId: 'tag-10',
         filter: { 'tag::tag-10::项目': 'BIU' },
         sortField: 'updatedAt',
@@ -124,7 +126,7 @@ describe('Phase 1 SQL pushdown 100,000-row performance benchmark', () => {
 
       // --- Phase 1: SQL GROUP BY on 50,000 tagged rows ---
       const tSqlGroup0 = performance.now()
-      const sqlGroups = queryPagesGroupPage(db, {
+      const sqlGroups = await queryPagesGroupPageAsync(driver, {
         field: 'tag::tag-10::项目',
         tagId: 'tag-10',
       })
@@ -146,7 +148,7 @@ describe('Phase 1 SQL pushdown 100,000-row performance benchmark', () => {
 
       // --- Phase 1: FTS5 trigram CJK search ---
       const tCjkSearch0 = performance.now()
-      const cjkSearch = queryPagesListPage(db, {
+      const cjkSearch = await queryPagesListPageAsync(driver, {
         q: '多维表格',
         sortField: 'updatedAt',
         sortDir: 'desc',
@@ -164,7 +166,7 @@ describe('Phase 1 SQL pushdown 100,000-row performance benchmark', () => {
         rbacIds.push(`pg_${String(i).padStart(7, '0')}`)
       }
       const tRbacCold0 = performance.now()
-      const rbacCold = queryPagesListPage(db, {
+      const rbacCold = await queryPagesListPageAsync(driver, {
         ids: rbacIds,
         sortField: 'updatedAt',
         sortDir: 'desc',
@@ -177,7 +179,7 @@ describe('Phase 1 SQL pushdown 100,000-row performance benchmark', () => {
       assert.equal(rbacCold.rows.length, 20)
 
       const tRbacWarm0 = performance.now()
-      const rbacWarm = queryPagesListPage(db, {
+      const rbacWarm = await queryPagesListPageAsync(driver, {
         ids: rbacIds,
         sortField: 'updatedAt',
         sortDir: 'desc',

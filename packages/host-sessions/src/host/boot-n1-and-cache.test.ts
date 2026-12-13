@@ -245,7 +245,11 @@ describe('boot N+1 elimination, obs attribution, and sessions.cache hit/miss sta
         item.sql,
       ),
     )
-    const batchAgentLoads = observedSql.filter((item) => /FROM\s+agents\s+WHERE\s+id\s+IN/i.test(item.sql))
+    const batchAgentLoads = observedSql.filter((item) =>
+      /SELECT\s+id,\s*version,\s*project_json,\s*mascot_json,\s*config_json\s+FROM\s+agents\s+WHERE\s+id\s+IN/i.test(
+        item.sql,
+      ),
+    )
     const batchEventLoads = observedSql.filter((item) => /FROM\s+(?:eventsdb\.)?events\s+WHERE\s+session_id\s+IN/i.test(item.sql))
 
     assert.equal(singleAgentLoads.length, 0, 'must not run N+1 single-agent load queries')

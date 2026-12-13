@@ -13,7 +13,42 @@ import type {
   CollectionListPageQuery,
   CollectionListPageResult,
 } from '@biu/type-file-system'
-import { rowFromSql, type SqlPageRow } from './sql-query.ts'
+import { emptySchemaValue } from '@biu/type-file-system'
+import type { PageRow } from './store.ts'
+
+export type SqlPageRow = {
+  id: string
+  title: string
+  parent_id: string | null
+  depends_on_json: string
+  emoji: string
+  created_at: number
+  updated_at: number
+}
+
+function parseJsonList(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : []
+  } catch {
+    return []
+  }
+}
+
+export function rowFromSql(row: SqlPageRow): PageRow {
+  return {
+    id: row.id,
+    title: row.title,
+    tags: [],
+    notes: '',
+    parentId: row.parent_id == null || row.parent_id === '' ? null : String(row.parent_id),
+    dependsOn: parseJsonList(row.depends_on_json ?? '[]'),
+    tag: emptySchemaValue(),
+    emoji: row.emoji ?? '',
+    createdAt: Number(row.created_at) || 0,
+    updatedAt: Number(row.updated_at) || 0,
+  }
+}
 
 const ID_RE = /^[A-Za-z0-9._-]+$/
 const TAG_FLAT_PREFIX = 'tag::'
@@ -103,6 +138,9 @@ function compileFrag(dialect: SqlDialect, f: SqlFrag): { sql: string; params: un
     if (atom.kind === 'param') {
       params.push(atom.value)
       out += placeholder(dialect, params.length)
+    } else if (dialect === 'sqlite' && atom.values.length > 250 && (atom.pgType ?? 'text') === 'text') {
+      params.push(JSON.stringify(atom.values))
+      out += `IN (SELECT value FROM json_each(${placeholder(dialect, params.length)}))`
     } else {
       const res = inListSql(dialect, atom.values, params.length + 1, atom.pgType ?? 'text')
       for (const item of res.params) params.push(item)

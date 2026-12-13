@@ -4,7 +4,6 @@ import {
   currentRequestWorkspaceId,
   runWithAccount,
   runWithRequestWorkspace,
-  type ActorRoomContext,
 } from '@biu/host-runtime/data-paths'
 import { getAccountPort, getHttpPort, getRealtimePort } from '@biu/host-runtime/ports'
 import type { SessionGoalStatus } from '@biu/types/session'
@@ -15,8 +14,6 @@ import {
   type AccountStoreLike,
   type AgentMeta,
   type ChannelProfile,
-  type ChannelRow,
-  type MemberRow,
 } from './channel-types.ts'
 
 /** Actor identity, profile/agent metadata resolution, RBAC checks, and broadcast primitives. */
@@ -28,7 +25,7 @@ export class ChannelAccessHelper {
 
   currentActorIds() {
     const accountId = currentAccountId().trim()
-    const store = getAccountPort(this.ctx)?.store
+    const store = this.accountStore()
     const workspaceId =
       currentRequestWorkspaceId().trim() ||
       (accountId ? store?.activeWorkspaceId?.() ?? '' : '') ||
@@ -37,7 +34,14 @@ export class ChannelAccessHelper {
   }
 
   accountStore(): AccountStoreLike | undefined {
-    return getAccountPort(this.ctx)?.store as AccountStoreLike | undefined
+    const port = getAccountPort(this.ctx)
+    if (port?.store) return port.store as AccountStoreLike
+    try {
+      const direct = (this.ctx as unknown as { account?: { store?: unknown } }).account
+      return direct?.store as AccountStoreLike | undefined
+    } catch {
+      return undefined
+    }
   }
 
   resolveAccountProfiles(
@@ -80,25 +84,10 @@ export class ChannelAccessHelper {
     }
 
     if (needDbIds.length > 0) {
-      const dbById = new Map<string, { name?: string; email?: string; avatar?: string }>()
-      try {
-        for (let i = 0; i < needDbIds.length; i += 400) {
-          const chunk = needDbIds.slice(i, i + 400)
-          const ph = chunk.map(() => '?').join(', ')
-          const rows = this.dbHandle
-            .db()
-            .prepare(`SELECT id, name, email, avatar FROM accounts WHERE id IN (${ph})`)
-            .all(...chunk) as Array<{ id: string; name?: string; email?: string; avatar?: string }>
-          for (const r of rows) dbById.set(r.id, r)
-        }
-      } catch {
-        /* accounts table absent in minimal test db */
-      }
       for (const id of needDbIds) {
         const cur = partial.get(id)
-        const dbRow = dbById.get(id)
-        const name = cur?.name || dbRow?.name?.trim() || dbRow?.email?.trim() || id.slice(0, 8)
-        const avatar = toAvatarUrl(cur?.avatar || dbRow?.avatar?.trim() || undefined, id, ws)
+        const name = cur?.name || id.slice(0, 8)
+        const avatar = toAvatarUrl(cur?.avatar || undefined, id, ws)
         out.set(id, { name, ...(avatar ? { avatar } : {}) })
       }
     }
@@ -115,16 +104,6 @@ export class ChannelAccessHelper {
     }
     const person = store?.workspacePerson?.(accountId)
     if (person?.name) return person.name
-    try {
-      const row = this.dbHandle
-        .db()
-        .prepare('SELECT name, email FROM accounts WHERE id = ?')
-        .get(accountId) as { name?: string; email?: string } | undefined
-      if (row?.name?.trim()) return row.name.trim()
-      if (row?.email?.trim()) return row.email.trim()
-    } catch {
-      /* ignore */
-    }
     return accountId.slice(0, 8)
   }
 
@@ -138,46 +117,32 @@ export class ChannelAccessHelper {
     }
     const person = store?.workspacePerson?.(accountId)
     if (person?.avatar?.trim()) return toAvatarUrl(person.avatar.trim(), accountId, ws)
-    try {
-      const row = this.dbHandle
-        .db()
-        .prepare('SELECT avatar FROM accounts WHERE id = ?')
-        .get(accountId) as { avatar?: string } | undefined
-      return toAvatarUrl(row?.avatar?.trim() || undefined, accountId, ws)
-    } catch {
-      return undefined
-    }
+    return undefined
   }
 
-  webhookLabel(webhookId: string, fallbackName?: string): string {
+  webhookLabel(_webhookId: string, fallbackName?: string): string {
     const cleanFallback = String(fallbackName ?? '').trim()
     if (cleanFallback) return cleanFallback
-    if (webhookId) {
-      const row = this.dbHandle
-        .db()
-        .prepare(`SELECT name FROM channel_webhooks WHERE id = ?`)
-        .get(webhookId) as { name?: string } | undefined
-      if (row?.name?.trim()) return row.name.trim()
-    }
     return 'Webhook'
   }
 
   agentMeta(agentId: string): AgentMeta {
-    const summary = this.ctx.sessions?.peekSummary?.(agentId)
-    const tenant = this.accountStore()?.tenantForRecord?.('/agents', agentId)
-    let ownerAccountId = tenant?.accountId ?? ''
-    if (!ownerAccountId) {
-      try {
-        const policy = this.dbHandle
-          .db()
-          .prepare(`SELECT owner_account_id FROM resource_policies WHERE collection = '/agents' AND record_id = ? LIMIT 1`)
-          .get(agentId) as { owner_account_id?: string } | undefined
-        ownerAccountId = policy?.owner_account_id ?? ''
-      } catch {
-        /* ignore */
-      }
+    let summary:
+      | {
+          title?: string
+          mascot?: AgentMeta['mascot']
+          config?: { systemPrompt?: string; model?: string }
+          project?: { name?: string; path?: string }
+        }
+      | null
+      | undefined
+    try {
+      summary = this.ctx.sessions?.peekSummary?.(agentId)
+    } catch {
+      summary = undefined
     }
-    if (!ownerAccountId) ownerAccountId = 'local'
+    const tenant = this.accountStore()?.tenantForRecord?.('/agents', agentId)
+    const ownerAccountId = tenant?.accountId || 'local'
     return {
       name: summary?.title?.trim() || agentId,
       ...(summary?.mascot ? { mascot: summary.mascot } : {}),
@@ -252,102 +217,6 @@ export class ChannelAccessHelper {
     return role === 'viewer' || kind === 'guest'
   }
 
-  isChannelMember(channelId: string, accountId: string): MemberRow | null {
-    const row = this.dbHandle
-      .db()
-      .prepare(`SELECT * FROM channel_members WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`)
-      .get(channelId, accountId) as MemberRow | undefined
-    return row ?? null
-  }
-
-  canReadChannel(channel: ChannelRow, accountId: string): boolean {
-    if (accountId === 'local' || !channel.workspace_id) return true
-    const store = this.accountStore()
-    if (store?.isMember && !store.isMember(accountId, channel.workspace_id)) return false
-    if (channel.access_mode === 'workspace') {
-      if (this.isInternalWorkspaceMember(accountId, channel.workspace_id)) return true
-      return Boolean(this.isChannelMember(channel.id, accountId))
-    }
-    return Boolean(this.isChannelMember(channel.id, accountId))
-  }
-
-  canManageChannel(channel: ChannelRow, accountId: string): boolean {
-    if (accountId === 'local' || !channel.workspace_id) return true
-    if (this.isReadOnlyWorkspaceAccount(accountId, channel.workspace_id)) return false
-    if (channel.created_by === accountId) return true
-    const mem = this.isChannelMember(channel.id, accountId)
-    if (mem && (mem.role === 'owner' || mem.role === 'admin')) return true
-    if (channel.access_mode === 'workspace') {
-      return this.isWorkspaceAdmin(accountId, channel.workspace_id)
-    }
-    return false
-  }
-
-  requireChannelRow(channelId: string, accountId: string): ChannelRow {
-    const row = this.dbHandle
-      .db()
-      .prepare(`SELECT * FROM channels WHERE id = ?`)
-      .get(channelId) as ChannelRow | undefined
-    if (!row || !this.canReadChannel(row, accountId)) {
-      throw new Error('unknown channel')
-    }
-    return row
-  }
-
-  channelHumanAccountIds(channelId: string, workspaceId: string, isWorkspaceChannel: boolean): string[] {
-    const store = workspaceId ? this.accountStore() : undefined
-    const db = this.dbHandle.db()
-    const explicit = (
-      db
-        .prepare(`SELECT member_id FROM channel_members WHERE channel_id = ? AND member_type = 'account'`)
-        .all(channelId) as Array<{ member_id: string }>
-    )
-      .map((r) => r.member_id)
-      .filter((id) => id === 'local' || !store?.isMember || store.isMember(id, workspaceId))
-    if (!isWorkspaceChannel || !workspaceId) return [...new Set(explicit)]
-    const all = new Set(explicit)
-    try {
-      const wsMembers = db
-        .prepare(`SELECT account_id FROM workspace_members WHERE workspace_id = ?`)
-        .all(workspaceId) as Array<{ account_id: string }>
-      for (const row of wsMembers) {
-        if (!row.account_id) continue
-        if (this.isInternalWorkspaceMember(row.account_id, workspaceId)) {
-          all.add(row.account_id)
-        }
-      }
-    } catch {
-      /* ignore */
-    }
-    return [...all]
-  }
-
-  buildRoomContext(channelId: string, workspaceId: string): ActorRoomContext {
-    const ch = this.dbHandle
-      .db()
-      .prepare(`SELECT access_mode FROM channels WHERE id = ?`)
-      .get(channelId) as { access_mode?: string } | undefined
-    const audience = this.channelHumanAccountIds(channelId, workspaceId, ch?.access_mode === 'workspace')
-    const store = this.accountStore()
-    let hasExternalMember = false
-    if (workspaceId && store?.authorization?.membershipKind) {
-      for (const accId of audience) {
-        if (accId === 'local') continue
-        const kind = store.authorization.membershipKind(accId, workspaceId)
-        if (kind === 'external' || kind === 'guest') {
-          hasExternalMember = true
-          break
-        }
-      }
-    }
-    return {
-      channelId,
-      denyPersonal: true,
-      hasExternalMember,
-      audienceAccountIds: audience.filter((id) => id && id !== 'local'),
-    }
-  }
-
   private httpPort() {
     const port = getHttpPort(this.ctx)
     if (port) return port
@@ -420,15 +289,6 @@ export class ChannelAccessHelper {
       out.push(accId)
     }
     return out
-  }
-
-  broadcastToChannel(channelId: string, workspaceId: string, type: string, payload: Record<string, unknown>) {
-    const ch = this.dbHandle
-      .db()
-      .prepare(`SELECT access_mode FROM channels WHERE id = ?`)
-      .get(channelId) as { access_mode?: string } | undefined
-    const accounts = this.channelHumanAccountIds(channelId, workspaceId, ch?.access_mode === 'workspace')
-    this.broadcastToAccounts(accounts, workspaceId, type, payload)
   }
 
   broadcastToAccounts(accounts: string[], workspaceId: string, type: string, payload: Record<string, unknown>) {

@@ -39,7 +39,7 @@ test('notices plugin registers /notices when database is present', async () => {
   assert.equal(routes.includes('/api/db/notices/read-all'), true)
   const svc = ctx.get('notices')
   assert.ok(svc)
-  svc.push({ kind: 'channel', title: '@了你', sourceKey: 'channel-mention:c1', accountId: 'acct-bob', workspaceId: 'ws-1' })
+  await svc.pushAsync({ kind: 'channel', title: '@了你', sourceKey: 'channel-mention:c1', accountId: 'acct-bob', workspaceId: 'ws-1' })
   assert.deepEqual(accountEvents, [{ accountId: 'acct-bob', type: 'notices/change' }])
   assert.deepEqual(workspaceBroadcasts, [], 'account-scoped notice push must not double-broadcast database channel')
 })

@@ -27,7 +27,26 @@ import {
   sqlRowToSessionSummary,
   type SqlSessionSummaryRow as SessionRow,
 } from '../session-summary.ts'
-import { SESSION_DIRTY_SEQS, SESSION_FORCE_REPLACE } from './sqlite-session-store.ts'
+/**
+ * 原地修改历史事件（例如工具流式 `partial: true` 最终写回）但未改变事件总数/末条 seq 时，
+ * 可在 record 上标记待重写的 seq 集合，由 `AsyncSqlSessionStore.save()` 精准 upsert 后清除。
+ */
+export const SESSION_DIRTY_SEQS = Symbol.for('biu.session.dirtySeqs')
+
+/**
+ * 重建整条事件日志（例如 `healOpenLog`、`SessionsService.replace`），强制 `AsyncSqlSessionStore.save()`
+ * 走全量 `replaceAll()`，避免因为事件总数/末条 seq 恰好未变而被增量写入路径跳过。
+ */
+export const SESSION_FORCE_REPLACE = Symbol.for('biu.session.forceReplace')
+
+function cloneSessionSummary(summary: SessionSummary): SessionSummary {
+  return {
+    ...summary,
+    ...(summary.project ? { project: { ...summary.project } } : {}),
+    ...(summary.mascot ? { mascot: { ...summary.mascot } } : {}),
+    ...(summary.config ? { config: { ...summary.config } } : {}),
+  }
+}
 
 type RecordWithDirtySeqs = SessionRecord & {
   [SESSION_DIRTY_SEQS]?: Set<number>
@@ -54,10 +73,28 @@ export class AsyncSqlSessionStore implements SessionStore {
   private sqliteSchemaReady = new WeakSet<SqlDriverPort>()
   private sqliteEventsSchemaReady = new WeakSet<SqlDriverPort>()
 
-  constructor(private readonly rootDriver: SqlDriverPort) {}
+  constructor(
+    private readonly rootDriver: SqlDriverPort,
+    private readonly ownsDriver = false,
+  ) {}
+
+  async prepare(): Promise<void> {
+    await this.ensureDriversReady(this.rootDriver, this.eventsDriverForWorkspace('', false))
+  }
 
   private async ensureDriversReady(wsDriver: SqlDriverPort, evDriver?: SqlDriverPort): Promise<void> {
     if (wsDriver.dialect === 'sqlite' && !this.sqliteSchemaReady.has(wsDriver)) {
+      const legacySessions = await wsDriver.queryOne<{ name?: string }>(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sessions' LIMIT 1`,
+      )
+      if (legacySessions?.name === 'sessions') {
+        const hasAgents = await wsDriver.queryOne<{ name?: string }>(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'agents' LIMIT 1`,
+        )
+        if (!hasAgents?.name) {
+          await wsDriver.execRaw('ALTER TABLE sessions RENAME TO agents')
+        }
+      }
       await wsDriver.execRaw(`
         CREATE TABLE IF NOT EXISTS agents (
           id TEXT PRIMARY KEY,
@@ -84,6 +121,13 @@ export class AsyncSqlSessionStore implements SessionStore {
         await wsDriver.execRaw(
           'CREATE INDEX IF NOT EXISTS agents_last_message_at ON agents(last_message_at DESC, updated_at DESC)',
         )
+        if (cols.has('type')) {
+          try {
+            await wsDriver.execRaw('ALTER TABLE agents DROP COLUMN type')
+          } catch {
+            /* older sqlite without DROP COLUMN */
+          }
+        }
       }
       this.sqliteSchemaReady.add(wsDriver)
     }
@@ -179,7 +223,7 @@ export class AsyncSqlSessionStore implements SessionStore {
     if (this.summaryMemo.size > 4096) {
       this.summaryMemo.clear()
     }
-    this.summaryMemo.set(this.memoKey(wsId, summary.id), summary)
+    this.summaryMemo.set(this.memoKey(wsId, summary.id), cloneSessionSummary(summary))
   }
 
   private forgetSummary(wsId: string, id: string) {
@@ -194,6 +238,15 @@ export class AsyncSqlSessionStore implements SessionStore {
         this.rootDriver,
         `SELECT 1 AS ok FROM resource_policies LIMIT 1`,
       )
+      if (this.rootDriver.dialect === 'sqlite') {
+        try {
+          await this.rootDriver.execRaw(
+            'CREATE INDEX IF NOT EXISTS resource_policies_lookup ON resource_policies(collection, record_id)',
+          )
+        } catch {
+          /* read-only db */
+        }
+      }
       this.baseHasResourcePolicies = true
     } catch {
       this.baseHasResourcePolicies = false
@@ -464,40 +517,31 @@ export class AsyncSqlSessionStore implements SessionStore {
     const partialCond = `${strposSql(dialect, 'e.event_json', `'"partial":true'`)} > 0`
     const toolCallsCond = `${strposSql(dialect, 'e.event_json', `'"tool_calls"'`)} > 0`
 
-    const [openRows, tailRows] = await Promise.all([
-      queryNativeOrFallback<{ session_id: string }>(
-        evDriver,
-        `SELECT session_id
-         FROM events
-         WHERE type IN ('turn/start', 'turn/end', 'step/start', 'step/end')
-         GROUP BY session_id
-         HAVING
-           COALESCE(MAX(CASE WHEN type = 'turn/start' THEN seq END), -1) > COALESCE(MAX(CASE WHEN type = 'turn/end' THEN seq END), -1)
-           OR (
-             COALESCE(MAX(CASE WHEN type = 'step/start' THEN seq END), -1) > COALESCE(MAX(CASE WHEN type = 'step/end' THEN seq END), -1)
-             AND COALESCE(MAX(CASE WHEN type = 'step/start' THEN seq END), -1) > COALESCE(MAX(CASE WHEN type = 'turn/end' THEN seq END), -1)
-           )`,
-      ),
-      queryNativeOrFallback<{ session_id: string }>(
-        evDriver,
-        `SELECT e.session_id
-         FROM events e
-         INNER JOIN (
-           SELECT session_id, MAX(seq) AS max_seq FROM events GROUP BY session_id
-         ) latest ON latest.session_id = e.session_id AND latest.max_seq = e.seq
-         WHERE (e.type = 'tool/result' AND ${partialCond})
-            OR (e.type = 'assistant/message' AND ${toolCallsCond})
-            OR e.type IN ('turn/start', 'step/start', 'tool/call')`,
-      ),
-    ])
+    const rows = await queryNativeOrFallback<{ session_id: string }>(
+      evDriver,
+      `SELECT session_id
+       FROM events
+       WHERE type IN ('turn/start', 'turn/end', 'step/start', 'step/end')
+       GROUP BY session_id
+       HAVING
+         COALESCE(MAX(CASE WHEN type = 'turn/start' THEN seq END), -1) > COALESCE(MAX(CASE WHEN type = 'turn/end' THEN seq END), -1)
+         OR (
+           COALESCE(MAX(CASE WHEN type = 'step/start' THEN seq END), -1) > COALESCE(MAX(CASE WHEN type = 'step/end' THEN seq END), -1)
+           AND COALESCE(MAX(CASE WHEN type = 'step/start' THEN seq END), -1) > COALESCE(MAX(CASE WHEN type = 'turn/end' THEN seq END), -1)
+         )
+       UNION
+       SELECT e.session_id
+       FROM events e
+       INNER JOIN (
+         SELECT session_id, MAX(seq) AS max_seq FROM events GROUP BY session_id
+       ) latest ON latest.session_id = e.session_id AND latest.max_seq = e.seq
+       WHERE (e.type = 'tool/result' AND ${partialCond})
+          OR (e.type = 'assistant/message' AND ${toolCallsCond})
+          OR e.type IN ('turn/start', 'step/start', 'tool/call')`,
+    )
 
-    const candidateSet = new Set<string>()
-    for (const r of openRows) candidateSet.add(r.session_id)
-    for (const r of tailRows) candidateSet.add(r.session_id)
-    if (candidateSet.size === 0) return []
-
-    // Filter to existing agents in the workspace DB
-    const candidates = [...candidateSet]
+    if (rows.length === 0) return []
+    const candidates = rows.map((r) => r.session_id)
     const p = createSqlParams(wsDriver.dialect)
     const liveAgents = await queryNativeOrFallback<{ id: string }>(
       wsDriver,
@@ -864,11 +908,12 @@ export class AsyncSqlSessionStore implements SessionStore {
     return summary
   }
 
-  /** Non-blocking synchronous cache lookup (never triggers `Atomics.wait`). */
+  /** Non-blocking synchronous cache lookup. */
   peekSummary(id: string): SessionSummary | undefined {
     const filter = this.resolveFilter()
     const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
-    return this.summaryMemo.get(this.memoKey(wsId, id)) ?? this.summaryMemo.get(this.memoKey('', id))
+    const hit = this.summaryMemo.get(this.memoKey(wsId, id)) ?? this.summaryMemo.get(this.memoKey('', id))
+    return hit ? cloneSessionSummary(hit) : undefined
   }
 
   async delete(id: string): Promise<boolean> {
@@ -902,5 +947,8 @@ export class AsyncSqlSessionStore implements SessionStore {
 
   close() {
     this.summaryMemo.clear()
+    if (this.ownsDriver) {
+      void this.rootDriver.close().catch(() => undefined)
+    }
   }
 }

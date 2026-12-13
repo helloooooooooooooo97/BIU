@@ -7,9 +7,9 @@ import {
   type LlmContentPart,
   type LlmMessage,
 } from '@biu/host-llm'
-import { runWithAccount, runWithActorContext, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { runWithAccount, runWithActorContext, runWithRequestWorkspace, type ActorRoomContext } from '@biu/host-runtime/data-paths'
 import { getBlobPort, getChatPort, getObservabilityPort } from '@biu/host-runtime/ports'
-import { createSqlParams, executeNativeOrFallback } from '@biu/host-storage/sql-portable'
+import { createSqlParams, executeNativeOrFallback, queryNativeOrFallback, queryOneNativeOrFallback } from '@biu/host-storage/sql-portable'
 import { liftToolImages } from '@biu/host-sessions'
 import { runWithSession } from '@biu/host-sessions/scope'
 import { normalizeAgentMode, runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
@@ -18,17 +18,15 @@ import {
   normalizeChannelKind,
   type ChannelAgentActivity,
   type ChannelAttachment,
+  type ChannelMemberView,
   type ChannelMessageMeta,
   type ChannelMessageView,
-  type ChannelRunDetail,
   type ChannelRunEvent,
   type ChannelRunStatus,
 } from '../shared/channel-types.ts'
 import type { ChannelAccessHelper } from './channel-access.ts'
 import type { ChannelAttachmentStore } from './channel-attachments.ts'
 import type { ChannelDbHandle } from './channel-db.ts'
-import type { ChannelMembersRepo } from './channel-members-repo.ts'
-import type { InsertMessageInput } from './channel-messages-repo.ts'
 import {
   MAX_CHANNEL_HANDOFF_HOPS,
   MAX_CHANNEL_HISTORY_MESSAGES,
@@ -47,11 +45,11 @@ import {
   type ApprovalsLike,
   type ChannelLlmResolver,
   type ChannelRow,
+  type EnqueueAgentRunInput,
+  type InsertMessageInput,
   type MessageRow,
   type QueuedJob,
-  type RunRow,
 } from './channel-types.ts'
-import type { EnqueueAgentRunInput } from './channel-webhooks-repo.ts'
 
 export type ActiveChannelRunContext = {
   channelId: string
@@ -67,13 +65,17 @@ export function currentChannelRunContext(): ActiveChannelRunContext | null {
 }
 
 export type ChannelAgentRunnerCallbacks = {
-  insertMessage: (input: InsertMessageInput) => ChannelMessageView
+  insertMessage: (input: InsertMessageInput, workspaceId?: string) => Promise<ChannelMessageView>
   updateApprovalMessageStatus: (
     channelId: string,
     approvalId: string,
     status: 'allowed' | 'denied',
     targetAccountId: string,
-  ) => void
+    workspaceId?: string,
+  ) => Promise<void>
+  listMembers: (channelId: string, viewerAccountId?: string, workspaceId?: string) => Promise<ChannelMemberView[]>
+  channelHumanAccountIds: (channelId: string, workspaceId: string, isWorkspaceChannel: boolean) => Promise<string[]>
+  buildRoomContext: (channelId: string, workspaceId: string) => Promise<ActorRoomContext>
 }
 
 /** Manages per-agent channel run queues, multimodal LLM execution, approvals wiring, and activity broadcasting. */
@@ -86,7 +88,6 @@ export class ChannelAgentRunner {
     private readonly dbHandle: ChannelDbHandle,
     private readonly access: ChannelAccessHelper,
     private readonly attachments: ChannelAttachmentStore,
-    private readonly members: ChannelMembersRepo,
     private readonly resolveLlmClient: ChannelLlmResolver,
     private readonly callbacks: ChannelAgentRunnerCallbacks,
   ) {}
@@ -121,29 +122,34 @@ export class ChannelAgentRunner {
             text: `等待 ${ownerName} 审批工具 ${payload.name}`,
           })
         }
-        this.updateRunRow(job.runId, { status: 'waiting_approval' })
+        this.updateRunRow(job.runId, { status: 'waiting_approval' }, job.workspaceId)
         const targetOwner = payload.accountId || job.agentOwnerId
-        this.callbacks.insertMessage({
-          channelId: job.channelId,
-          senderType: 'system',
-          senderId: job.agentId,
-          replyToId: job.originMessageId,
-          text: `${invokerName} 在群里触发了敏感工具 \`${payload.name}\`，仅你可以批准或拒绝。`,
-          mentions: [],
-          traceId: job.runId,
-          ephemeralTo: targetOwner,
-          meta: {
-            kind: 'approval',
-            approvalId: payload.id,
-            toolName: payload.name,
-            args: payload.args,
-            status: 'pending',
-            runId: job.runId,
-            agentId: job.agentId,
-            invokerId: job.invokerId,
-            invokerName,
-          },
-        })
+        void this.callbacks
+          .insertMessage(
+            {
+              channelId: job.channelId,
+              senderType: 'system',
+              senderId: job.agentId,
+              replyToId: job.originMessageId,
+              text: `${invokerName} 在群里触发了敏感工具 \`${payload.name}\`，仅你可以批准或拒绝。`,
+              mentions: [],
+              traceId: job.runId,
+              ephemeralTo: targetOwner,
+              meta: {
+                kind: 'approval',
+                approvalId: payload.id,
+                toolName: payload.name,
+                args: payload.args,
+                status: 'pending',
+                runId: job.runId,
+                agentId: job.agentId,
+                invokerId: job.invokerId,
+                invokerName,
+              },
+            },
+            job.workspaceId,
+          )
+          .catch(() => undefined)
         this.broadcastActivities(job.channelId, job.workspaceId)
       })
 
@@ -156,13 +162,16 @@ export class ChannelAgentRunner {
           state.status = 'running'
           state.stepLabel = payload.allow ? '审批已通过，继续执行…' : '审批已拒绝，正在回复…'
         }
-        this.updateRunRow(job.runId, { status: 'running' })
-        this.callbacks.updateApprovalMessageStatus(
-          job.channelId,
-          payload.id,
-          payload.allow ? 'allowed' : 'denied',
-          payload.accountId,
-        )
+        this.updateRunRow(job.runId, { status: 'running' }, job.workspaceId)
+        void this.callbacks
+          .updateApprovalMessageStatus(
+            job.channelId,
+            payload.id,
+            payload.allow ? 'allowed' : 'denied',
+            payload.accountId,
+            job.workspaceId,
+          )
+          .catch(() => undefined)
         this.broadcastActivities(job.channelId, job.workspaceId)
       })
 
@@ -227,7 +236,7 @@ export class ChannelAgentRunner {
       job.abort.abort()
       this.runLookup.delete(job.runId)
       try {
-        this.updateRunRow(job.runId, { status: 'cancelled', finishedAt: now })
+        this.updateRunRow(job.runId, { status: 'cancelled', finishedAt: now }, job.workspaceId)
       } catch {
         /* ignore if db closed */
       }
@@ -263,8 +272,42 @@ export class ChannelAgentRunner {
     this.runLookup.clear()
   }
 
-  enqueueAgentRun(opts: EnqueueAgentRunInput): string | null {
+  async enqueueAgentRunAsync(opts: EnqueueAgentRunInput): Promise<string | null> {
     const meta = this.access.agentMeta(opts.agentId)
+    const sessions = this.access.ctx.sessions as
+      | { peekSummaryAsync?: (id: string) => Promise<{ title?: string } | null>; peekSummary?: (id: string) => { title?: string } | null }
+      | undefined
+    const summary =
+      typeof sessions?.peekSummaryAsync === 'function'
+        ? await sessions.peekSummaryAsync(opts.agentId)
+        : sessions?.peekSummary?.(opts.agentId)
+    const accStore = this.access.accountStore?.() as
+      | (ReturnType<ChannelAccessHelper['accountStore']> & {
+          tenantForRecordAsync?: (collection: string, recordId: string) => Promise<{ accountId?: string } | null | undefined>
+        })
+      | undefined
+    const tenant =
+      typeof accStore?.tenantForRecordAsync === 'function'
+        ? await accStore.tenantForRecordAsync('/agents', opts.agentId)
+        : accStore?.tenantForRecord?.('/agents', opts.agentId)
+    let ownerAccountId = tenant?.accountId || (meta.ownerAccountId !== 'local' ? meta.ownerAccountId : '')
+    if (!ownerAccountId) {
+      try {
+        const ctrl = this.dbHandle.rootDriver() ?? this.dbHandle.driver(opts.workspaceId)
+        const pOwner = createSqlParams(ctrl.dialect)
+        const policy = await queryOneNativeOrFallback<{ owner_account_id?: string }>(
+          ctrl,
+          `SELECT owner_account_id FROM resource_policies WHERE collection = '/agents' AND record_id = ${pOwner.add(opts.agentId)} LIMIT 1`,
+          pOwner.params,
+        )
+        ownerAccountId = policy?.owner_account_id ?? ''
+      } catch {
+        /* ignore */
+      }
+    }
+    if (!ownerAccountId) ownerAccountId = meta.ownerAccountId || 'local'
+    const agentDisplayName = String(summary?.title || meta.name || opts.agentId)
+
     const key = channelQueueKey(opts.channelId, opts.agentId)
     let state = this.queues.get(key)
     if (!state) {
@@ -286,104 +329,25 @@ export class ChannelAgentRunner {
     }
 
     if (state.queue.length >= MAX_CHANNEL_QUEUE_PER_AGENT) {
-      this.callbacks.insertMessage({
-        channelId: opts.channelId,
-        senderType: 'system',
-        senderId: opts.agentId,
-        replyToId: opts.originMessageId,
-        text: `${meta.name} 当前排队已满（${MAX_CHANNEL_QUEUE_PER_AGENT} 条），请稍后再试。`,
-        ephemeralTo: opts.invokerId,
-        meta: { kind: 'info', agentId: opts.agentId },
-      })
-      return null
-    }
-
-    const runId = allocateRecordId()
-    const now = Date.now()
-    this.dbHandle
-      .db()
-      .prepare(
-        `INSERT INTO channel_agent_runs
-          (id, channel_id, agent_id, agent_owner_id, invoker_id, origin_message_id, reply_message_id, status, events_json, error, created_at, finished_at)
-         VALUES (?, ?, ?, ?, ?, ?, '', 'queued', '[]', '', ?, 0)`,
+      await this.callbacks.insertMessage(
+        {
+          channelId: opts.channelId,
+          senderType: 'system',
+          senderId: opts.agentId,
+          replyToId: opts.originMessageId,
+          text: `${agentDisplayName} 当前排队已满（${MAX_CHANNEL_QUEUE_PER_AGENT} 条），请稍后再试。`,
+          ephemeralTo: opts.invokerId,
+          meta: { kind: 'info', agentId: opts.agentId },
+        },
+        opts.workspaceId,
       )
-      .run(runId, opts.channelId, opts.agentId, meta.ownerAccountId, opts.invokerId, opts.originMessageId, now)
-
-    const job: QueuedJob = {
-      runId,
-      channelId: opts.channelId,
-      workspaceId: opts.workspaceId,
-      agentId: opts.agentId,
-      agentOwnerId: meta.ownerAccountId,
-      invokerId: opts.invokerId,
-      originMessageId: opts.originMessageId,
-      ...(opts.threadRootId ? { threadRootId: opts.threadRootId } : {}),
-      hopCount: opts.hopCount,
-      visitedAgents: new Set(opts.visitedAgents),
-      messages: [{ id: opts.originMessageId, senderName: opts.senderName, text: opts.text }],
-      abort: new AbortController(),
-    }
-    this.runLookup.set(runId, job)
-    state.queue.push(job)
-    this.broadcastActivities(opts.channelId, opts.workspaceId)
-
-    if (!state.active) {
-      const obs = getObservabilityPort(this.access.ctx)
-      const startDrain = () => this.drainAgentQueue(key)
-      void (obs?.runWithObsContext ? obs.runWithObsContext('channels:agent-run', startDrain) : startDrain())
-    }
-    return runId
-  }
-
-  async enqueueAgentRunAsync(opts: EnqueueAgentRunInput): Promise<string | null> {
-    if (!this.dbHandle.hasSqlDriver()) {
-      return this.enqueueAgentRun(opts)
-    }
-    const sessions = this.access.ctx.sessions as
-      | { peekSummaryAsync?: (id: string) => Promise<{ title?: string } | null>; peekSummary?: (id: string) => { title?: string } | null }
-      | undefined
-    const summary =
-      typeof sessions?.peekSummaryAsync === 'function'
-        ? await sessions.peekSummaryAsync(opts.agentId)
-        : sessions?.peekSummary?.(opts.agentId)
-    const accStore = this.access.accountStore() as
-      | (ReturnType<ChannelAccessHelper['accountStore']> & {
-          tenantForRecordAsync?: (collection: string, recordId: string) => Promise<{ accountId?: string } | null | undefined>
-        })
-      | undefined
-    const tenant =
-      typeof accStore?.tenantForRecordAsync === 'function'
-        ? await accStore.tenantForRecordAsync('/agents', opts.agentId)
-        : accStore?.tenantForRecord?.('/agents', opts.agentId)
-    const ownerAccountId = tenant?.accountId || 'local'
-    void summary
-
-    const key = channelQueueKey(opts.channelId, opts.agentId)
-    let state = this.queues.get(key)
-    if (!state) {
-      state = { active: null, queue: [], status: 'queued', stepLabel: '', events: [] }
-      this.queues.set(key, state)
-    }
-
-    const tail = state.queue.at(-1)
-    if (
-      tail &&
-      tail.invokerId === opts.invokerId &&
-      (tail.threadRootId ?? '') === (opts.threadRootId ?? '') &&
-      tail.hopCount === 0 &&
-      opts.hopCount === 0
-    ) {
-      tail.messages.push({ id: opts.originMessageId, senderName: opts.senderName, text: opts.text })
-      return tail.runId
-    }
-
-    if (state.queue.length >= MAX_CHANNEL_QUEUE_PER_AGENT) {
       return null
     }
 
     const runId = allocateRecordId()
     const now = Date.now()
     const driver = this.dbHandle.driver(opts.workspaceId)
+    await this.dbHandle.ensureReady(driver)
     const p = createSqlParams(driver.dialect)
     await executeNativeOrFallback(
       driver,
@@ -409,6 +373,7 @@ export class ChannelAgentRunner {
     }
     this.runLookup.set(runId, job)
     state.queue.push(job)
+    this.broadcastActivities(opts.channelId, opts.workspaceId)
 
     if (!state.active) {
       const obs = getObservabilityPort(this.access.ctx)
@@ -487,7 +452,7 @@ export class ChannelAgentRunner {
       while (state.queue.length > 0) {
         const job = state.queue.shift()!
         if (job.abort.signal.aborted) {
-          this.updateRunRow(job.runId, { status: 'cancelled', finishedAt: Date.now() })
+          this.updateRunRow(job.runId, { status: 'cancelled', finishedAt: Date.now() }, job.workspaceId)
           this.runLookup.delete(job.runId)
           continue
         }
@@ -495,7 +460,7 @@ export class ChannelAgentRunner {
         state.status = 'running'
         state.stepLabel = '正在思考…'
         state.events = []
-        this.updateRunRow(job.runId, { status: 'running' })
+        this.updateRunRow(job.runId, { status: 'running' }, job.workspaceId)
         this.broadcastActivities(job.channelId, job.workspaceId)
 
         try {
@@ -509,18 +474,27 @@ export class ChannelAgentRunner {
             kind: cancelled ? 'cancelled' : 'error',
             text: cancelled ? '已取消本次回复' : `执行出错：${errMsg}`,
           })
-          this.updateRunRow(job.runId, { status, error: errMsg, events: state.events, finishedAt: Date.now() })
+          this.updateRunRow(
+            job.runId,
+            { status, error: errMsg, events: state.events, finishedAt: Date.now() },
+            job.workspaceId,
+          )
           if (!cancelled) {
-            this.callbacks.insertMessage({
-              channelId: job.channelId,
-              senderType: 'system',
-              senderId: job.agentId,
-              replyToId: job.originMessageId,
-              text: `执行失败：${errMsg.slice(0, 300)}`,
-              traceId: job.runId,
-              ephemeralTo: job.invokerId,
-              meta: { kind: 'info', runId: job.runId, agentId: job.agentId },
-            })
+            await this.callbacks
+              .insertMessage(
+                {
+                  channelId: job.channelId,
+                  senderType: 'system',
+                  senderId: job.agentId,
+                  replyToId: job.originMessageId,
+                  text: `执行失败：${errMsg.slice(0, 300)}`,
+                  traceId: job.runId,
+                  ephemeralTo: job.invokerId,
+                  meta: { kind: 'info', runId: job.runId, agentId: job.agentId },
+                },
+                job.workspaceId,
+              )
+              .catch(() => undefined)
           }
         } finally {
           state.active = null
@@ -537,11 +511,17 @@ export class ChannelAgentRunner {
   }
 
   private async executeJob(job: QueuedJob, state: AgentQueueState) {
-    const db = this.dbHandle.db()
-    const channel = db.prepare(`SELECT * FROM channels WHERE id = ?`).get(job.channelId) as ChannelRow | undefined
+    const driver = this.dbHandle.driver(job.workspaceId)
+    await this.dbHandle.ensureReady(driver)
+    const pCh = createSqlParams(driver.dialect)
+    const channel = await queryOneNativeOrFallback<ChannelRow>(
+      driver,
+      `SELECT * FROM channels WHERE id = ${pCh.add(job.channelId)}`,
+      pCh.params,
+    )
     if (!channel) return
     const meta = this.access.agentMeta(job.agentId)
-    const members = this.members.listMembers(job.channelId, job.agentOwnerId, channel.workspace_id)
+    const members = await this.callbacks.listMembers(job.channelId, job.agentOwnerId, channel.workspace_id)
     const humanNames = members.filter((m) => m.memberType === 'account').map((m) => m.name)
     const agentNames = members.filter((m) => m.memberType === 'agent').map((m) => m.name)
     const invokerName = this.access.accountLabel(job.invokerId, channel.workspace_id)
@@ -549,37 +529,41 @@ export class ChannelAgentRunner {
     const invokerIsOwner =
       job.agentOwnerId === 'local' || job.invokerId === 'local' || job.invokerId === job.agentOwnerId
 
-    const agentMemberRow = db
-      .prepare(`SELECT context_mode FROM channel_members WHERE channel_id = ? AND member_type = 'agent' AND member_id = ?`)
-      .get(job.channelId, job.agentId) as { context_mode?: string } | undefined
+    const pMem = createSqlParams(driver.dialect)
+    const agentMemberRow = await queryOneNativeOrFallback<{ context_mode?: string }>(
+      driver,
+      `SELECT context_mode FROM channel_members WHERE channel_id = ${pMem.add(job.channelId)} AND member_type = 'agent' AND member_id = ${pMem.add(job.agentId)}`,
+      pMem.params,
+    )
     const contextMode = normalizeAgentContextMode(agentMemberRow?.context_mode)
     const readonlyProjection =
       contextMode === 'summary'
         ? await this.access.buildAgentReadonlyProjection(job.agentId, job.agentOwnerId, channel.workspace_id)
         : ''
 
+    const pHist = createSqlParams(driver.dialect)
     const historyRows = job.threadRootId
-      ? (db
-          .prepare(
-            `SELECT * FROM (
-               SELECT * FROM channel_messages
-               WHERE channel_id = ? AND ephemeral_to = '' AND deleted_at = 0
-                 AND (id = ? OR thread_root_id = ?)
-               ORDER BY seq DESC
-               LIMIT ?
-             ) AS sub ORDER BY seq ASC`,
-          )
-          .all(job.channelId, job.threadRootId, job.threadRootId, MAX_CHANNEL_HISTORY_MESSAGES) as MessageRow[])
-      : (db
-          .prepare(
-            `SELECT * FROM (
-               SELECT * FROM channel_messages
-               WHERE channel_id = ? AND thread_root_id = '' AND ephemeral_to = '' AND deleted_at = 0
-               ORDER BY seq DESC
-               LIMIT ?
-             ) AS sub ORDER BY seq ASC`,
-          )
-          .all(job.channelId, MAX_CHANNEL_HISTORY_MESSAGES) as MessageRow[])
+      ? await queryNativeOrFallback<MessageRow>(
+          driver,
+          `SELECT * FROM (
+             SELECT * FROM channel_messages
+             WHERE channel_id = ${pHist.add(job.channelId)} AND ephemeral_to = '' AND deleted_at = 0
+               AND (id = ${pHist.add(job.threadRootId)} OR thread_root_id = ${pHist.add(job.threadRootId)})
+             ORDER BY seq DESC
+             LIMIT ${pHist.add(MAX_CHANNEL_HISTORY_MESSAGES)}
+           ) AS sub ORDER BY seq ASC`,
+          pHist.params,
+        )
+      : await queryNativeOrFallback<MessageRow>(
+          driver,
+          `SELECT * FROM (
+             SELECT * FROM channel_messages
+             WHERE channel_id = ${pHist.add(job.channelId)} AND thread_root_id = '' AND ephemeral_to = '' AND deleted_at = 0
+             ORDER BY seq DESC
+             LIMIT ${pHist.add(MAX_CHANNEL_HISTORY_MESSAGES)}
+           ) AS sub ORDER BY seq ASC`,
+          pHist.params,
+        )
 
     const channelKind = normalizeChannelKind(channel.kind)
     const channelModeHint =
@@ -672,7 +656,7 @@ export class ChannelAgentRunner {
       })
     }
 
-    const roomContext = this.access.buildRoomContext(job.channelId, job.workspaceId)
+    const roomContext = await this.callbacks.buildRoomContext(job.channelId, job.workspaceId)
     const runAccount = job.agentOwnerId && job.agentOwnerId !== 'local' ? job.agentOwnerId : ''
     const runInvoker = job.invokerId && job.invokerId !== 'local' ? job.invokerId : runAccount
     const actorCtx =
@@ -880,32 +864,38 @@ export class ChannelAgentRunner {
     if (!finalText) finalText = '（已完成操作）'
     this.pushRunEvent(job, state, { ts: Date.now(), kind: 'done', text: finalText })
 
-    const replyMsg = this.callbacks.insertMessage({
-      channelId: job.channelId,
-      senderType: 'agent',
-      senderId: job.agentId,
-      replyToId: job.originMessageId,
-      ...(job.threadRootId ? { threadRootId: job.threadRootId } : {}),
-      text: finalText,
-      traceId: job.runId,
-    })
+    const replyMsg = await this.callbacks.insertMessage(
+      {
+        channelId: job.channelId,
+        senderType: 'agent',
+        senderId: job.agentId,
+        replyToId: job.originMessageId,
+        ...(job.threadRootId ? { threadRootId: job.threadRootId } : {}),
+        text: finalText,
+        traceId: job.runId,
+      },
+      job.workspaceId,
+    )
 
-    this.updateRunRow(job.runId, {
-      status: 'done',
-      replyMessageId: replyMsg.id,
-      events: state.events,
-      finishedAt: Date.now(),
-    })
+    this.updateRunRow(
+      job.runId,
+      {
+        status: 'done',
+        replyMessageId: replyMsg.id,
+        events: state.events,
+        finishedAt: Date.now(),
+      },
+      job.workspaceId,
+    )
 
     if (job.hopCount < MAX_CHANNEL_HANDOFF_HOPS) {
       const nextVisited = new Set([...job.visitedAgents, job.agentId])
-      const peerAgents = this.members
-        .listMembers(job.channelId, job.agentOwnerId)
+      const peerAgents = (await this.callbacks.listMembers(job.channelId, job.agentOwnerId, job.workspaceId))
         .filter((m) => m.memberType === 'agent' && !nextVisited.has(m.memberId))
         .map((m) => ({ id: m.memberId, name: m.name }))
       const { agentIds: handoffTargets } = resolveMentionedAgents(finalText, [], peerAgents)
       for (const targetAgentId of handoffTargets) {
-        this.enqueueAgentRun({
+        await this.enqueueAgentRunAsync({
           channelId: job.channelId,
           workspaceId: job.workspaceId,
           agentId: targetAgentId,
@@ -947,53 +937,23 @@ export class ChannelAgentRunner {
   private updateRunRow(
     runId: string,
     patch: { status?: ChannelRunStatus; replyMessageId?: string; events?: ChannelRunEvent[]; error?: string; finishedAt?: number },
+    workspaceId?: string,
   ) {
-    if (this.dbHandle.hasSqlDriver()) {
-      const driver = this.dbHandle.driver()
-      const p = createSqlParams(driver.dialect)
-      const sets: string[] = []
-      if (patch.status !== undefined) sets.push(`status = ${p.add(patch.status)}`)
-      if (patch.replyMessageId !== undefined) sets.push(`reply_message_id = ${p.add(patch.replyMessageId)}`)
-      if (patch.events !== undefined) sets.push(`events_json = ${p.add(JSON.stringify(patch.events))}`)
-      if (patch.error !== undefined) sets.push(`error = ${p.add(patch.error)}`)
-      if (patch.finishedAt !== undefined) sets.push(`finished_at = ${p.add(patch.finishedAt)}`)
-      if (!sets.length) return
-      const idPh = p.add(runId)
-      void executeNativeOrFallback(
-        driver,
-        `UPDATE channel_agent_runs SET ${sets.join(', ')} WHERE id = ${idPh}`,
-        p.params,
-      ).catch(() => undefined)
-      return
-    }
+    const driver = this.dbHandle.driver(workspaceId)
+    const p = createSqlParams(driver.dialect)
     const sets: string[] = []
-    const vals: Array<string | number> = []
-    if (patch.status !== undefined) {
-      sets.push('status = ?')
-      vals.push(patch.status)
-    }
-    if (patch.replyMessageId !== undefined) {
-      sets.push('reply_message_id = ?')
-      vals.push(patch.replyMessageId)
-    }
-    if (patch.events !== undefined) {
-      sets.push('events_json = ?')
-      vals.push(JSON.stringify(patch.events))
-    }
-    if (patch.error !== undefined) {
-      sets.push('error = ?')
-      vals.push(patch.error)
-    }
-    if (patch.finishedAt !== undefined) {
-      sets.push('finished_at = ?')
-      vals.push(patch.finishedAt)
-    }
+    if (patch.status !== undefined) sets.push(`status = ${p.add(patch.status)}`)
+    if (patch.replyMessageId !== undefined) sets.push(`reply_message_id = ${p.add(patch.replyMessageId)}`)
+    if (patch.events !== undefined) sets.push(`events_json = ${p.add(JSON.stringify(patch.events))}`)
+    if (patch.error !== undefined) sets.push(`error = ${p.add(patch.error)}`)
+    if (patch.finishedAt !== undefined) sets.push(`finished_at = ${p.add(patch.finishedAt)}`)
     if (!sets.length) return
-    vals.push(runId)
-    this.dbHandle
-      .db()
-      .prepare(`UPDATE channel_agent_runs SET ${sets.join(', ')} WHERE id = ?`)
-      .run(...vals)
+    const idPh = p.add(runId)
+    void executeNativeOrFallback(
+      driver,
+      `UPDATE channel_agent_runs SET ${sets.join(', ')} WHERE id = ${idPh}`,
+      p.params,
+    ).catch(() => undefined)
   }
 
   private projectBaseActivities(
@@ -1025,109 +985,31 @@ export class ChannelAgentRunner {
     return out
   }
 
-  listActivities(channelId: string, viewerAccountId = this.access.currentActorIds().accountId): ChannelAgentActivity[] {
-    const channel = this.access.requireChannelRow(channelId, viewerAccountId)
-    const isAdmin = this.access.canManageChannel(channel, viewerAccountId)
-    return this.projectBaseActivities(channelId, channel.workspace_id).map((base) => ({
-      ...base,
-      canCancel:
-        viewerAccountId === 'local' ||
-        viewerAccountId === base.invokerId ||
-        viewerAccountId === base.agentOwnerId ||
-        isAdmin,
-    }))
-  }
-
-  getRunDetail(channelId: string, runId: string): ChannelRunDetail {
-    const { accountId } = this.access.currentActorIds()
-    const channel = this.access.requireChannelRow(channelId, accountId)
-    const row = this.dbHandle
-      .db()
-      .prepare(`SELECT * FROM channel_agent_runs WHERE id = ? AND channel_id = ?`)
-      .get(runId, channelId) as RunRow | undefined
-    if (!row) throw new Error('unknown run')
-
-    const isOwner = accountId === 'local' || row.agent_owner_id === accountId || row.agent_owner_id === 'local'
-    const isInvoker = row.invoker_id === accountId
-    const viewerRole: 'owner' | 'invoker' | 'member' = isOwner ? 'owner' : isInvoker ? 'invoker' : 'member'
-    const state = this.queues.get(channelQueueKey(channelId, row.agent_id))
-    const liveEvents = state?.active?.runId === runId ? state.events : null
-    const rawEvents = liveEvents ?? safeJsonParse<ChannelRunEvent[]>(row.events_json, [])
-    const meta = this.access.agentMeta(row.agent_id)
-    const status = (state?.active?.runId === runId ? state.status : row.status) as ChannelRunStatus
-
-    return {
-      id: row.id,
-      channelId: row.channel_id,
-      agentId: row.agent_id,
-      agentName: meta.name,
-      ...(meta.mascot ? { agentMascot: meta.mascot } : {}),
-      agentOwnerId: row.agent_owner_id,
-      agentOwnerName: this.access.accountLabel(row.agent_owner_id),
-      invokerId: row.invoker_id,
-      invokerName: this.access.accountLabel(row.invoker_id),
-      originMessageId: row.origin_message_id,
-      replyMessageId: row.reply_message_id,
-      status,
-      viewerRole,
-      canCancel:
-        (status === 'queued' || status === 'running' || status === 'waiting_approval') &&
-        (isOwner || isInvoker || this.access.canManageChannel(channel, accountId)),
-      events: redactChannelRunEvents(rawEvents, viewerRole),
-      error: viewerRole === 'member' && row.error ? '执行失败' : row.error,
-      createdAt: row.created_at,
-      finishedAt: row.finished_at,
-    }
-  }
-
-  cancelRun(channelId: string, runId: string): { ok: true; runId: string } {
-    const { accountId } = this.access.currentActorIds()
-    const channel = this.access.requireChannelRow(channelId, accountId)
-    const row = this.dbHandle
-      .db()
-      .prepare(`SELECT * FROM channel_agent_runs WHERE id = ? AND channel_id = ?`)
-      .get(runId, channelId) as RunRow | undefined
-    if (!row) throw new Error('unknown run')
-
-    const allowed =
-      accountId === 'local' ||
-      row.invoker_id === accountId ||
-      row.agent_owner_id === accountId ||
-      this.access.canManageChannel(channel, accountId)
-    if (!allowed) {
-      throw new Error('permission denied: 仅本次触发者、Agent 归属人或群主可中止')
-    }
-
-    const job = this.runLookup.get(runId)
-    if (job) {
-      job.abort.abort()
-      const key = channelQueueKey(channelId, job.agentId)
-      const state = this.queues.get(key)
-      if (state) {
-        const idx = state.queue.findIndex((item) => item.runId === runId)
-        if (idx >= 0) {
-          state.queue.splice(idx, 1)
-          this.updateRunRow(runId, { status: 'cancelled', finishedAt: Date.now() })
-          this.runLookup.delete(runId)
-        }
-      }
-      this.broadcastActivities(channelId, channel.workspace_id)
-    } else if (row.status === 'queued' || row.status === 'running' || row.status === 'waiting_approval') {
-      this.updateRunRow(runId, { status: 'cancelled', finishedAt: Date.now() })
-    }
-    return { ok: true, runId }
-  }
-
   broadcastActivities(channelId: string, workspaceId: string) {
+    void this.broadcastActivitiesAsync(channelId, workspaceId).catch(() => undefined)
+  }
+
+  async broadcastActivitiesAsync(channelId: string, workspaceId: string): Promise<void> {
     if (!this.access.hasBroadcastSink()) return
-    const db = this.dbHandle.db()
-    const ch = db.prepare(`SELECT * FROM channels WHERE id = ?`).get(channelId) as ChannelRow | undefined
-    const accounts = this.access.channelHumanAccountIds(channelId, workspaceId, ch?.access_mode === 'workspace')
+    const driver = this.dbHandle.driver(workspaceId)
+    await this.dbHandle.ensureReady(driver)
+    const pCh = createSqlParams(driver.dialect)
+    const ch = await queryOneNativeOrFallback<ChannelRow>(
+      driver,
+      `SELECT * FROM channels WHERE id = ${pCh.add(channelId)}`,
+      pCh.params,
+    )
+    const accounts = await this.callbacks.channelHumanAccountIds(
+      channelId,
+      workspaceId,
+      ch?.access_mode === 'workspace',
+    )
+    const baseActivities = this.projectBaseActivities(channelId, workspaceId)
     const hasRealAccounts = accounts.some((id) => id && id !== 'local')
     if (!hasRealAccounts) {
       this.access.broadcastWorkspace(
         'channel/agent-status',
-        { channelId, activities: this.listActivities(channelId, 'local') },
+        { channelId, activities: baseActivities.map((base) => ({ ...base, canCancel: true })) },
         workspaceId,
         '',
       )
@@ -1136,22 +1018,18 @@ export class ChannelAgentRunner {
     const reachable = this.access.filterReachableRealAccounts(accounts)
     if (reachable.length === 0) return
 
-    const baseActivities = this.projectBaseActivities(channelId, workspaceId)
-
     if (baseActivities.length === 0) {
       this.access.broadcastToAccounts(reachable, workspaceId, 'channel/agent-status', { channelId, activities: [] })
       return
     }
 
-    const channelAdminIds = new Set(
-      (
-        db
-          .prepare(
-            `SELECT member_id FROM channel_members WHERE channel_id = ? AND member_type = 'account' AND role IN ('owner', 'admin')`,
-          )
-          .all(channelId) as Array<{ member_id: string }>
-      ).map((r) => r.member_id),
+    const pAdm = createSqlParams(driver.dialect)
+    const adminRows = await queryNativeOrFallback<{ member_id: string }>(
+      driver,
+      `SELECT member_id FROM channel_members WHERE channel_id = ${pAdm.add(channelId)} AND member_type = 'account' AND role IN ('owner', 'admin')`,
+      pAdm.params,
     )
+    const channelAdminIds = new Set(adminRows.map((r) => r.member_id))
 
     const grouped = new Map<string, { accounts: string[]; activities: ChannelAgentActivity[] }>()
     for (const accId of reachable) {

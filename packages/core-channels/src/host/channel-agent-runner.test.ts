@@ -11,7 +11,6 @@ import type { ChannelAccessHelper } from './channel-access.ts'
 import type { ChannelAttachmentStore } from './channel-attachments.ts'
 import { ChannelAgentRunner } from './channel-agent-runner.ts'
 import { ChannelDbHandle } from './channel-db.ts'
-import type { ChannelMembersRepo } from './channel-members-repo.ts'
 import { ChannelService } from './channels.ts'
 import { MAX_TOOL_DETAIL_CHARS, serializeToolDetailBounded } from './channel-types.ts'
 import { runWithToolOrigin, ToolsService } from '@biu/host-tools'
@@ -78,19 +77,20 @@ test('ChannelAgentRunner passes BlobStorePort into liftToolImages for tool artif
       invoke: async () => ({ artifacts: [{ name: 'chart.png', mime: 'image/png' }] }),
     } as never)
 
-    const db = dbHandle.db()
+    const driver = dbHandle.driver('ws-1')
+    await dbHandle.ensureReady(driver)
     const now = Date.now()
-    db.prepare(
+    await driver.execute(
       `INSERT INTO channels (id, workspace_id, name, topic, kind, access_mode, created_by, created_at, updated_at)
        VALUES (?, ?, ?, '', 'text', 'workspace', 'local', ?, ?)`,
-    ).run('ch-1', 'ws-1', 'general', now, now)
+      ['ch-1', 'ws-1', 'general', now, now],
+    )
 
     const access = {
       ctx,
       agentMeta: () => ({ id: agentId, name: 'Bot', ownerAccountId: 'local', systemPrompt: '' }),
       accountLabel: () => 'User',
       webhookLabel: () => 'Webhook',
-      buildRoomContext: () => ({ channelId: 'ch-1', workspaceId: 'ws-1', memberIds: [] }),
       buildAgentReadonlyProjection: async () => '',
       hasBroadcastSink: () => false,
       broadcastToAccounts: () => {},
@@ -100,10 +100,6 @@ test('ChannelAgentRunner passes BlobStorePort into liftToolImages for tool artif
       readUpload: async () => null,
       extractToolChannelImageParts: async () => [],
     } as unknown as ChannelAttachmentStore
-
-    const members = {
-      listMembers: () => [],
-    } as unknown as ChannelMembersRepo
 
     let llmStep = 0
     let secondCallMessages: LlmMessage[] = []
@@ -130,10 +126,9 @@ test('ChannelAgentRunner passes BlobStorePort into liftToolImages for tool artif
       dbHandle,
       access,
       attachments,
-      members,
       () => llm,
       {
-        insertMessage: (input) => {
+        insertMessage: async (input) => {
           if (input.senderType === 'system') {
             finishDone(new Error(`channel agent run failed: ${input.text}`))
           } else {
@@ -155,11 +150,19 @@ test('ChannelAgentRunner passes BlobStorePort into liftToolImages for tool artif
             createdAt: Date.now(),
           }
         },
-        updateApprovalMessageStatus: () => {},
+        updateApprovalMessageStatus: async () => {},
+        listMembers: async () => [],
+        channelHumanAccountIds: async () => [],
+        buildRoomContext: async () => ({
+          channelId: 'ch-1',
+          denyPersonal: true,
+          hasExternalMember: false,
+          audienceAccountIds: [],
+        }),
       },
     )
 
-    const runId = runner.enqueueAgentRun({
+    const runId = await runner.enqueueAgentRunAsync({
       channelId: 'ch-1',
       workspaceId: 'ws-1',
       agentId,
@@ -200,19 +203,20 @@ test('D4: unwinding cancelled drainAgentQueue never deletes a newer live queue s
       invoke: async () => ({}),
     } as never)
 
-    const db = dbHandle.db()
+    const driver = dbHandle.driver('ws-1')
+    await dbHandle.ensureReady(driver)
     const now = Date.now()
-    db.prepare(
+    await driver.execute(
       `INSERT INTO channels (id, workspace_id, name, topic, kind, access_mode, created_by, created_at, updated_at)
        VALUES (?, ?, ?, '', 'text', 'workspace', 'local', ?, ?)`,
-    ).run('ch-d4', 'ws-1', 'general', now, now)
+      ['ch-d4', 'ws-1', 'general', now, now],
+    )
 
     const access = {
       ctx,
       agentMeta: () => ({ id: 'agent-d4', name: 'Bot', ownerAccountId: 'local', systemPrompt: '' }),
       accountLabel: () => 'User',
       webhookLabel: () => 'Webhook',
-      buildRoomContext: () => ({ channelId: 'ch-d4', workspaceId: 'ws-1', memberIds: [] }),
       buildAgentReadonlyProjection: async () => '',
       hasBroadcastSink: () => false,
       broadcastToAccounts: () => {},
@@ -222,10 +226,6 @@ test('D4: unwinding cancelled drainAgentQueue never deletes a newer live queue s
       readUpload: async () => null,
       extractToolChannelImageParts: async () => [],
     } as unknown as ChannelAttachmentStore
-
-    const members = {
-      listMembers: () => [],
-    } as unknown as ChannelMembersRepo
 
     let callIndex = 0
     let activeNonCancelledCount = 0
@@ -280,10 +280,9 @@ test('D4: unwinding cancelled drainAgentQueue never deletes a newer live queue s
       dbHandle,
       access,
       attachments,
-      members,
       () => llm,
       {
-        insertMessage: (input) => {
+        insertMessage: async (input) => {
           if (input.senderType === 'agent') {
             completedLiveReplies += 1
             if (completedLiveReplies === 2) allDone()
@@ -304,12 +303,20 @@ test('D4: unwinding cancelled drainAgentQueue never deletes a newer live queue s
             createdAt: Date.now(),
           }
         },
-        updateApprovalMessageStatus: () => {},
+        updateApprovalMessageStatus: async () => {},
+        listMembers: async () => [],
+        channelHumanAccountIds: async () => [],
+        buildRoomContext: async () => ({
+          channelId: 'ch-d4',
+          denyPersonal: true,
+          hasExternalMember: false,
+          audienceAccountIds: [],
+        }),
       },
     )
 
     // 1. Start job1 (drain1)
-    runner.enqueueAgentRun({
+    await runner.enqueueAgentRunAsync({
       channelId: 'ch-d4',
       workspaceId: 'ws-1',
       agentId: 'agent-d4',
@@ -324,7 +331,7 @@ test('D4: unwinding cancelled drainAgentQueue never deletes a newer live queue s
 
     // 2. Abort queue (deletes state1 from map) and enqueue job2 (creates state2 + drain2)
     runner.abortAgentQueue('ch-d4', 'agent-d4')
-    runner.enqueueAgentRun({
+    await runner.enqueueAgentRunAsync({
       channelId: 'ch-d4',
       workspaceId: 'ws-1',
       agentId: 'agent-d4',
@@ -342,7 +349,7 @@ test('D4: unwinding cancelled drainAgentQueue never deletes a newer live queue s
     await new Promise((r) => setTimeout(r, 20))
 
     // 4. Enqueue job3 while job2 is still running — must queue into state2, NOT spawn concurrent drain3!
-    runner.enqueueAgentRun({
+    await runner.enqueueAgentRunAsync({
       channelId: 'ch-d4',
       workspaceId: 'ws-1',
       agentId: 'agent-d4',
@@ -409,19 +416,20 @@ test('ChannelAgentRunner aligns tool policy with AgentLoop (minimal strips store
       },
     } as never)
 
-    const db = dbHandle.db()
+    const driver = dbHandle.driver('ws-1')
+    await dbHandle.ensureReady(driver)
     const now = Date.now()
-    db.prepare(
+    await driver.execute(
       `INSERT INTO channels (id, workspace_id, name, topic, kind, access_mode, created_by, created_at, updated_at)
        VALUES (?, ?, ?, '', 'channel', 'workspace', 'local', ?, ?)`,
-    ).run('ch-pol', 'ws-1', 'general', now, now)
+      ['ch-pol', 'ws-1', 'general', now, now],
+    )
 
     const access = {
       ctx,
       agentMeta: (id: string) => ({ id, name: id, ownerAccountId: 'local', systemPrompt: '' }),
       accountLabel: () => 'User',
       webhookLabel: () => 'Webhook',
-      buildRoomContext: () => ({ channelId: 'ch-pol', denyPersonal: true, hasExternalMember: false, audienceAccountIds: [] }),
       buildAgentReadonlyProjection: async () => '',
       hasBroadcastSink: () => false,
       broadcastToAccounts: () => {},
@@ -431,10 +439,6 @@ test('ChannelAgentRunner aligns tool policy with AgentLoop (minimal strips store
       readUpload: async () => null,
       extractToolChannelImageParts: async () => [],
     } as unknown as ChannelAttachmentStore
-
-    const members = {
-      listMembers: () => [],
-    } as unknown as ChannelMembersRepo
 
     const runAndCaptureTools = async (agentId: string): Promise<string[]> => {
       let seenToolNames: string[] = []
@@ -446,7 +450,6 @@ test('ChannelAgentRunner aligns tool policy with AgentLoop (minimal strips store
         dbHandle,
         access,
         attachments,
-        members,
         () => ({
           async chat(_msgs, schemas) {
             seenToolNames = ((schemas ?? []) as Array<{ function: { name: string } }>)
@@ -456,7 +459,7 @@ test('ChannelAgentRunner aligns tool policy with AgentLoop (minimal strips store
           },
         }),
         {
-          insertMessage: (input) => {
+          insertMessage: async (input) => {
             done()
             return {
               id: `msg-${agentId}`,
@@ -473,10 +476,18 @@ test('ChannelAgentRunner aligns tool policy with AgentLoop (minimal strips store
               createdAt: Date.now(),
             }
           },
-          updateApprovalMessageStatus: () => {},
+          updateApprovalMessageStatus: async () => {},
+          listMembers: async () => [],
+          channelHumanAccountIds: async () => [],
+          buildRoomContext: async () => ({
+            channelId: 'ch-pol',
+            denyPersonal: true,
+            hasExternalMember: false,
+            audienceAccountIds: [],
+          }),
         },
       )
-      runner.enqueueAgentRun({
+      await runner.enqueueAgentRunAsync({
         channelId: 'ch-pol',
         workspaceId: 'ws-1',
         agentId,

@@ -1,28 +1,34 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { isAllocatedRecordId } from '@biu/type-file-system'
+import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
 import { NoticesStore } from './notices-store.ts'
 
-test('notices store dedupes unread source keys and marks read', () => {
-  const store = new NoticesStore().open(':memory:')
-  const first = store.push({ kind: 'task', title: '任务完成：A', sourceKey: 'task:a:done', href: '/database/tasks/record/a' })
+test('notices store dedupes unread source keys and marks read', async () => {
+  const store = new NoticesStore().attachSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }))
+  const first = await store.pushAsync({
+    kind: 'task',
+    title: '任务完成：A',
+    sourceKey: 'task:a:done',
+    href: '/database/tasks/record/a',
+  })
   assert.equal(isAllocatedRecordId(first!.id), true)
-  const again = store.push({ kind: 'task', title: '任务完成：A（改）', sourceKey: 'task:a:done' })
+  const again = await store.pushAsync({ kind: 'task', title: '任务完成：A（改）', sourceKey: 'task:a:done' })
   assert.equal(first?.id, again?.id)
-  assert.equal(store.list().length, 1)
-  assert.equal(store.list()[0]?.title, '任务完成：A（改）')
-  store.update(first!.id, { read: true })
-  const next = store.push({ kind: 'task', title: '任务完成：A 再一次', sourceKey: 'task:a:done' })
+  assert.equal((await store.listAsync()).length, 1)
+  assert.equal((await store.listAsync())[0]?.title, '任务完成：A（改）')
+  await store.updateAsync(first!.id, { read: true })
+  const next = await store.pushAsync({ kind: 'task', title: '任务完成：A 再一次', sourceKey: 'task:a:done' })
   assert.notEqual(next?.id, first?.id)
-  assert.equal(store.list().length, 2)
-  assert.equal(store.markSourceRead('task:a:done'), 1)
-  assert.equal(store.list().every((row) => row.read), true)
+  assert.equal((await store.listAsync()).length, 2)
+  assert.equal(await store.markSourceReadAsync('task:a:done'), 1)
+  assert.equal((await store.listAsync()).every((row) => row.read), true)
 })
 
-test('notice content stays off the summary and survives a refresh of the same source', () => {
-  const store = new NoticesStore().open(':memory:')
+test('notice content stays off the summary and survives a refresh of the same source', async () => {
+  const store = new NoticesStore().attachSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }))
   const files = [{ name: 'cover.png', href: '/api/db/file/cover.png', image: true }]
-  const row = store.push({
+  const row = await store.pushAsync({
     kind: 'session',
     title: '有 1 个附件没人用了',
     body: '页面和记录都不再用到下面这些文件。',
@@ -31,7 +37,7 @@ test('notice content stays off the summary and survives a refresh of the same so
   })
   assert.equal(row?.body, '页面和记录都不再用到下面这些文件。')
   assert.deepEqual(row?.content, files)
-  const again = store.push({
+  const again = await store.pushAsync({
     kind: 'session',
     title: '有 2 个附件没人用了',
     body: '页面和记录都不再用到下面这些文件。',
@@ -42,34 +48,30 @@ test('notice content stays off the summary and survives a refresh of the same so
   assert.equal(Array.isArray(again?.content) && again.content.length, 2)
 })
 
-test('notices store clear drops every row', () => {
-  const store = new NoticesStore().open(':memory:')
-  store.push({ kind: 'task', title: 'A', sourceKey: 'task:a:done' })
-  store.push({ kind: 'session', title: 'B', sourceKey: 'session:1' })
-  assert.equal(store.clear(), 2)
-  assert.equal(store.list().length, 0)
-  assert.equal(store.clear(), 0)
+test('notices store clear drops every row', async () => {
+  const store = new NoticesStore().attachSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }))
+  await store.pushAsync({ kind: 'task', title: 'A', sourceKey: 'task:a:done' })
+  await store.pushAsync({ kind: 'session', title: 'B', sourceKey: 'session:1' })
+  assert.equal(await store.clearAsync(), 2)
+  assert.equal((await store.listAsync()).length, 0)
+  assert.equal(await store.clearAsync(), 0)
 })
 
-test('notices store markAllRead preserves history and re-pushed unread floats to top', () => {
-  const store = new NoticesStore().open(':memory:')
-  const first = store.push({ kind: 'channel', title: '群 A 提及', sourceKey: 'channel-mention:a' })!
-  first.createdAt = 1000
-  first.updatedAt = 1000
-  const second = store.push({ kind: 'channel', title: '群 B 提及', sourceKey: 'channel-mention:b' })!
-  second.createdAt = 2000
-  second.updatedAt = 2000
-  assert.equal(store.list()[0]?.id, second.id)
+test('notices store markAllRead preserves history and re-pushed unread floats to top', async () => {
+  const store = new NoticesStore().attachSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }))
+  const first = (await store.pushAsync({ kind: 'channel', title: '群 A 提及', sourceKey: 'channel-mention:a' }))!
+  const second = (await store.pushAsync({ kind: 'channel', title: '群 B 提及', sourceKey: 'channel-mention:b' }))!
+  assert.equal((await store.listAsync())[0]?.id, second.id)
 
   // 群 A 再次被 @，合并更新后按 updatedAt 浮到顶部
-  store.push({ kind: 'channel', title: '群 A 新提及', sourceKey: 'channel-mention:a' })
-  assert.equal(store.list()[0]?.id, first.id)
+  await store.pushAsync({ kind: 'channel', title: '群 A 新提及', sourceKey: 'channel-mention:a' })
+  assert.equal((await store.listAsync())[0]?.id, first.id)
 
   // markAllRead 仅标为已读，不删除历史记录
-  assert.equal(store.markAllRead(), 2)
-  assert.equal(store.list().length, 2)
-  assert.equal(store.list().every((row) => row.read), true)
-  assert.equal(store.markAllRead(), 0)
+  assert.equal(await store.markAllReadAsync(), 2)
+  assert.equal((await store.listAsync()).length, 2)
+  assert.equal((await store.listAsync()).every((row) => row.read), true)
+  assert.equal(await store.markAllReadAsync(), 0)
 })
 
 test('notices service does not write on turn/end', async () => {
@@ -103,7 +105,7 @@ test('object notice content persists to disk and updateBySource updates all appr
       note: '需要编辑',
       status: 'pending',
     }
-    store.push({
+    await store.pushAsync({
       kind: 'approval',
       sourceKey: 'access-request:areq_123',
       title: 'Bob 申请权限',
@@ -111,7 +113,7 @@ test('object notice content persists to disk and updateBySource updates all appr
       workspaceId: 'ws-1',
       content: payload,
     })
-    store.push({
+    await store.pushAsync({
       kind: 'approval',
       sourceKey: 'access-request:areq_123',
       title: 'Bob 申请权限',
@@ -119,14 +121,14 @@ test('object notice content persists to disk and updateBySource updates all appr
       workspaceId: 'ws-1',
       content: payload,
     })
-    const touched = store.updateBySource('access-request:areq_123', 'ws-1', (prev) => ({
+    const touched = await store.updateBySourceAsync('access-request:areq_123', 'ws-1', (prev) => ({
       read: true,
       content: { ...(prev.content as Record<string, unknown>), status: 'approved', grantedRole: 'viewer' },
     }))
     assert.equal(touched.length, 2)
 
     const reloaded = new NoticesStore().open(file)
-    const adaList = runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => reloaded.list()))
+    const adaList = await runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => reloaded.listAsync()))
     assert.equal(adaList.length, 1)
     assert.equal(adaList[0]?.read, true)
     assert.deepEqual((adaList[0]?.content as { status?: string; grantedRole?: string })?.status, 'approved')
@@ -138,22 +140,22 @@ test('object notice content persists to disk and updateBySource updates all appr
   }
 })
 
-test('dedupeRead suppresses duplicate unread notices when read notice content is unchanged', () => {
-  const store = new NoticesStore().open(':memory:')
+test('dedupeRead suppresses duplicate unread notices when read notice content is unchanged', async () => {
+  const store = new NoticesStore().attachSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }))
   const files = [{ name: 'orphan.png', href: '/api/db/file/orphan.png', image: true }]
-  const first = store.push({
+  const first = (await store.pushAsync({
     kind: 'system',
     title: '有 1 个附件没人用了',
     body: '页面和记录都不再用到下面这些文件。',
     sourceKey: 'asset-gc:candidates',
     content: files,
     dedupeRead: true,
-  })!
+  }))!
   assert.equal(first.read, false)
-  store.update(first.id, { read: true })
+  await store.updateAsync(first.id, { read: true })
 
   // 内容与标题未变化时不再重复弹出未读
-  const dup = store.push({
+  const dup = await store.pushAsync({
     kind: 'system',
     title: '有 1 个附件没人用了',
     body: '页面和记录都不再用到下面这些文件。',
@@ -162,11 +164,11 @@ test('dedupeRead suppresses duplicate unread notices when read notice content is
     dedupeRead: true,
   })
   assert.equal(dup, null)
-  assert.equal(store.list().length, 1)
-  assert.equal(store.list()[0]?.read, true)
+  assert.equal((await store.listAsync()).length, 1)
+  assert.equal((await store.listAsync())[0]?.read, true)
 
   // 候选集合发生变化时再创建新的未读提醒
-  const changed = store.push({
+  const changed = await store.pushAsync({
     kind: 'system',
     title: '有 2 个附件没人用了',
     body: '页面和记录都不再用到下面这些文件。',
@@ -176,7 +178,7 @@ test('dedupeRead suppresses duplicate unread notices when read notice content is
   })
   assert.ok(changed)
   assert.equal(changed.read, false)
-  assert.equal(store.list().length, 2)
+  assert.equal((await store.listAsync()).length, 2)
 })
 
 test('NoticesStore indexes by accountId/sourceKey for 200 concurrent accounts and persists across SQLite reopen', async () => {
@@ -191,7 +193,7 @@ test('NoticesStore indexes by accountId/sourceKey for 200 concurrent accounts an
     // Seed 200 accounts x 5 notices = 1000 rows
     for (let u = 0; u < 200; u += 1) {
       for (let k = 0; k < 5; k += 1) {
-        store.push({
+        await store.pushAsync({
           kind: 'task',
           title: `Task ${k} for user ${u}`,
           sourceKey: `task:${k}`,
@@ -202,22 +204,22 @@ test('NoticesStore indexes by accountId/sourceKey for 200 concurrent accounts an
     }
 
     // Per-account operations stay isolated and accurate
-    runWithAccount('acc-42', () =>
-      runWithRequestWorkspace('ws-main', () => {
-        const listed = store.list()
+    await runWithAccount('acc-42', () =>
+      runWithRequestWorkspace('ws-main', async () => {
+        const listed = await store.listAsync()
         assert.equal(listed.length, 5)
-        assert.equal(store.get(listed[0]!.id)?.accountId, 'acc-42')
-        assert.equal(store.markSourceRead('task:0'), 1)
-        assert.equal(store.markAllRead(), 4)
-        store.remove(listed[0]!.id)
-        assert.equal(store.list().length, 4)
+        assert.equal((await store.getAsync(listed[0]!.id))?.accountId, 'acc-42')
+        assert.equal(await store.markSourceReadAsync('task:0'), 1)
+        assert.equal(await store.markAllReadAsync(), 4)
+        await store.removeAsync(listed[0]!.id)
+        assert.equal((await store.listAsync()).length, 4)
       }),
     )
 
     // Another account is completely unaffected
-    runWithAccount('acc-99', () =>
-      runWithRequestWorkspace('ws-main', () => {
-        const listed = store.list()
+    await runWithAccount('acc-99', () =>
+      runWithRequestWorkspace('ws-main', async () => {
+        const listed = await store.listAsync()
         assert.equal(listed.length, 5)
         assert.equal(listed.every((row) => !row.read), true)
       }),
@@ -225,14 +227,14 @@ test('NoticesStore indexes by accountId/sourceKey for 200 concurrent accounts an
 
     store.dispose()
     const reopened = new NoticesStore().open(file)
-    runWithAccount('acc-42', () =>
-      runWithRequestWorkspace('ws-main', () => {
-        assert.equal(reopened.list().length, 4)
+    await runWithAccount('acc-42', () =>
+      runWithRequestWorkspace('ws-main', async () => {
+        assert.equal((await reopened.listAsync()).length, 4)
       }),
     )
-    runWithAccount('acc-99', () =>
-      runWithRequestWorkspace('ws-main', () => {
-        assert.equal(reopened.list().length, 5)
+    await runWithAccount('acc-99', () =>
+      runWithRequestWorkspace('ws-main', async () => {
+        assert.equal((await reopened.listAsync()).length, 5)
       }),
     )
     reopened.dispose()
@@ -300,7 +302,7 @@ test('NoticesStore SQLite backing auto-imports legacy notices.json once and pers
     )
 
     const store = new NoticesStore().open(sqliteFile)
-    const adaInitial = runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => store.list()))
+    const adaInitial = await runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => store.listAsync()))
     assert.equal(adaInitial.length, 2)
     assert.equal(adaInitial[0]?.id, 'legacy-1')
     assert.equal(adaInitial[0]?.read, false)
@@ -310,9 +312,9 @@ test('NoticesStore SQLite backing auto-imports legacy notices.json once and pers
     assert.equal(adaInitial[1]?.read, true)
 
     // dedupeRead respects imported read notice
-    const suppressed = runWithAccount('ada', () =>
+    const suppressed = await runWithAccount('ada', () =>
       runWithRequestWorkspace('ws-1', () =>
-        store.push({
+        store.pushAsync({
           kind: 'system',
           title: '有 1 个附件没人用了',
           body: '清理建议',
@@ -325,33 +327,42 @@ test('NoticesStore SQLite backing auto-imports legacy notices.json once and pers
     assert.equal(suppressed, null)
 
     // updateBySource updates approver payload & persists across reopen
-    const touched = store.updateBySource('access-request:legacy-1', 'ws-1', (prev) => ({
+    const touched = await store.updateBySourceAsync('access-request:legacy-1', 'ws-1', (prev) => ({
       read: true,
       content: { ...(prev.content as Record<string, unknown>), status: 'approved' },
     }))
     assert.equal(touched.length, 1)
 
     // Bob's notice is isolated and markSourceRead works
-    assert.equal(runWithAccount('bob', () => runWithRequestWorkspace('ws-1', () => store.markSourceRead('task:t1'))), 1)
+    assert.equal(
+      await runWithAccount('bob', () => runWithRequestWorkspace('ws-1', () => store.markSourceReadAsync('task:t1'))),
+      1,
+    )
 
     store.dispose()
 
     // Reopen SQLite and verify persistence
     const reopened = new NoticesStore().open(sqliteFile)
-    const adaAfter = runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => reopened.list()))
+    const adaAfter = await runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => reopened.listAsync()))
     assert.equal(adaAfter.length, 2)
     const approved = adaAfter.find((row) => row.id === 'legacy-1')
     assert.equal(approved?.read, true)
     assert.equal((approved?.content as { status?: string })?.status, 'approved')
 
     // Clear all notices for ada and bob, then reopen — legacy JSON must NOT re-import
-    assert.equal(runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => reopened.clear())), 2)
-    assert.equal(runWithAccount('bob', () => runWithRequestWorkspace('ws-1', () => reopened.clear())), 1)
+    assert.equal(await runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => reopened.clearAsync())), 2)
+    assert.equal(await runWithAccount('bob', () => runWithRequestWorkspace('ws-1', () => reopened.clearAsync())), 1)
     reopened.dispose()
 
     const reopenedAfterClear = new NoticesStore().open(sqliteFile)
-    assert.equal(runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => reopenedAfterClear.list().length)), 0)
-    assert.equal(runWithAccount('bob', () => runWithRequestWorkspace('ws-1', () => reopenedAfterClear.list().length)), 0)
+    assert.equal(
+      (await runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => reopenedAfterClear.listAsync()))).length,
+      0,
+    )
+    assert.equal(
+      (await runWithAccount('bob', () => runWithRequestWorkspace('ws-1', () => reopenedAfterClear.listAsync()))).length,
+      0,
+    )
     reopenedAfterClear.dispose()
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -366,17 +377,17 @@ test('NoticesStore SQLite mode enforces per-account SQL cap (dropping oldest rea
   const store = new NoticesStore().open(db)
 
   // Push MAX_NOTICES_PER_ACCOUNT + 10 notices for acct-a (mark the first 20 read)
-  runWithAccount('acct-a', () =>
-    runWithRequestWorkspace('ws-1', () => {
+  await runWithAccount('acct-a', () =>
+    runWithRequestWorkspace('ws-1', async () => {
       for (let i = 0; i < MAX_NOTICES_PER_ACCOUNT + 10; i += 1) {
-        const row = store.push({
+        const row = (await store.pushAsync({
           kind: 'task',
           title: `Notice ${i}`,
           sourceKey: `task:${i}`,
-        })!
-        if (i < 20) store.update(row.id, { read: true })
+        }))!
+        if (i < 20) await store.updateAsync(row.id, { read: true })
       }
-      const listed = store.list()
+      const listed = await store.listAsync()
       assert.equal(listed.length, MAX_NOTICES_PER_ACCOUNT)
       // All unread notices (MAX_NOTICES_PER_ACCOUNT - 10 = 70 of them) survive; oldest read ones were evicted first
       const unreadCount = listed.filter((r) => !r.read).length
@@ -385,10 +396,10 @@ test('NoticesStore SQLite mode enforces per-account SQL cap (dropping oldest rea
   )
 
   // Another account in the same SQLite DB is unaffected
-  runWithAccount('acct-b', () =>
-    runWithRequestWorkspace('ws-1', () => {
-      store.push({ kind: 'task', title: 'Bob Notice', sourceKey: 'bob:1' })
-      assert.equal(store.list().length, 1)
+  await runWithAccount('acct-b', () =>
+    runWithRequestWorkspace('ws-1', async () => {
+      await store.pushAsync({ kind: 'task', title: 'Bob Notice', sourceKey: 'bob:1' })
+      assert.equal((await store.listAsync()).length, 1)
     }),
   )
 

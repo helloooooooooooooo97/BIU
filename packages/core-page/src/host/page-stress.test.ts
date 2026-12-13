@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
 import { closeAllSharedSqliteConnections, setSqliteObserver } from '@biu/host-storage/sqlite'
 import { runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { SqlProfiler } from '@biu/host-observability'
-import { queryPagesListPage } from './sql-query.ts'
+import { queryPagesListPageAsync } from './sql-query-async.ts'
 import { PagesStore, type WorkspaceFs } from './store.ts'
 import { PageBlocksIndex } from './page-blocks-index.ts'
 
@@ -44,11 +45,13 @@ afterEach(() => {
 })
 
 describe('core-page stress, concurrency & correctness regressions', () => {
-  it('1. ensureTempPushdownIds does not leak stale temp IDs across two pooled handles to the same DB', () => {
+  it('1. queryPagesListPageAsync does not leak stale IDs across two pooled handles to the same DB', async () => {
     const dir = makeTempDir('biu-page-tempid-')
     const dbPath = join(dir, 'biu.sqlite')
     const h1 = openAndMigrateBiu(dbPath)
     const h2 = openAndMigrateBiu(dbPath)
+    const d1 = new SqliteAsyncDriver({ db: h1, ownsDb: false })
+    const d2 = new SqliteAsyncDriver({ db: h2, ownsDb: false })
 
     h1.exec('BEGIN IMMEDIATE')
     for (let i = 0; i < 600; i += 1) {
@@ -58,21 +61,18 @@ describe('core-page stress, concurrency & correctness regressions', () => {
     }
     h1.exec('COMMIT')
 
-    // >250 IDs triggers temp._biu_pushdown_ids
     const idsA = Array.from({ length: 300 }, (_, i) => `p_${i}`)
     const idsB = Array.from({ length: 300 }, (_, i) => `p_${300 + i}`)
 
-    const resA1 = queryPagesListPage(h1, { ids: idsA, sortField: 'id', sortDir: 'asc', limit: 10, offset: 0 })
+    const resA1 = await queryPagesListPageAsync(d1, { ids: idsA, sortField: 'id', sortDir: 'asc', limit: 10, offset: 0 })
     expect(resA1?.total).toBe(300)
     expect(resA1?.rows[0]?.id).toBe('p_0')
 
-    // Handle h2 queries idsB on the SAME underlying pooled SQLite connection, overwriting temp._biu_pushdown_ids
-    const resB = queryPagesListPage(h2, { ids: idsB, sortField: 'id', sortDir: 'asc', limit: 10, offset: 0 })
+    const resB = await queryPagesListPageAsync(d2, { ids: idsB, sortField: 'id', sortDir: 'asc', limit: 10, offset: 0 })
     expect(resB?.total).toBe(300)
     expect(resB?.rows[0]?.id).toBe('p_300')
 
-    // Now h1 queries idsA again — MUST return p_0..p_299, NOT h2's p_300..p_599!
-    const resA2 = queryPagesListPage(h1, { ids: idsA, sortField: 'id', sortDir: 'asc', limit: 10, offset: 0 })
+    const resA2 = await queryPagesListPageAsync(d1, { ids: idsA, sortField: 'id', sortDir: 'asc', limit: 10, offset: 0 })
     expect(resA2?.total).toBe(300)
     expect(resA2?.rows[0]?.id).toBe('p_0')
     expect(resA2?.rows.every((r) => idsA.includes(String(r.id)))).toBe(true)
@@ -81,10 +81,11 @@ describe('core-page stress, concurrency & correctness regressions', () => {
     h2.close()
   })
 
-  it('2. $treeRoot SQL pushdown does not vanish cyclic parent_id chains (matches in-memory selectTreeRootRows)', () => {
+  it('2. $treeRoot SQL pushdown does not vanish cyclic parent_id chains (matches in-memory selectTreeRootRows)', async () => {
     const dir = makeTempDir('biu-page-cycle-')
     const dbPath = join(dir, 'biu.sqlite')
     const db = openAndMigrateBiu(dbPath)
+    const driver = new SqliteAsyncDriver({ db, ownsDb: false })
 
     // Create a 2-node cycle A <-> B and a normal root C
     db.prepare(
@@ -97,7 +98,7 @@ describe('core-page stress, concurrency & correctness regressions', () => {
       'INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, ?)',
     ).run('p_c', 'Normal Root', '[]', '', 1002, 1002)
 
-    const res = queryPagesListPage(db, {
+    const res = await queryPagesListPageAsync(driver, {
       filter: { $treeRoot: 'parentId' },
       sortField: 'id',
       sortDir: 'asc',
@@ -115,17 +116,18 @@ describe('core-page stress, concurrency & correctness regressions', () => {
   it('3. PagesStore.list(ids) handles >1000 IDs cleanly via chunking without SQL variable overflow or stmt thrash', async () => {
     const dir = makeTempDir('biu-page-listids-')
     const store = new PagesStore(makeFs(dir), join(dir, '.biu/assets'))
-    const db = await store.sqlite()
-    db.exec('BEGIN IMMEDIATE')
+    const driver = await store.ensureDriverForWorkspace()
     const allIds: string[] = []
-    for (let i = 0; i < 1500; i += 1) {
-      const id = `pg_${String(i).padStart(4, '0')}`
-      allIds.push(id)
-      db.prepare(
-        'INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, ?)',
-      ).run(id, `Title ${i}`, '[]', '', 1000 + i, 1000 + i)
-    }
-    db.exec('COMMIT')
+    await driver.transaction(async (tx) => {
+      for (let i = 0; i < 1500; i += 1) {
+        const id = `pg_${String(i).padStart(4, '0')}`
+        allIds.push(id)
+        await tx.execute(
+          'INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, ?)',
+          [id, `Title ${i}`, '[]', '', 1000 + i, 1000 + i],
+        )
+      }
+    })
 
     // Pass 1500 IDs (and also test 35000 IDs with duplicates/non-existent to exceed SQLITE_MAX_VARIABLE_NUMBER=32766)
     const hugeIds = [...allIds, ...Array.from({ length: 34000 }, (_, i) => `missing_${i}`)]
