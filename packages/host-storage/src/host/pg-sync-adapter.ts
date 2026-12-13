@@ -89,7 +89,36 @@ interface WorkerResponsePacket<T = Record<string, unknown>> {
 
 const PG_SYNC_TIMEOUT_MS = 60_000
 
+let pgSyncCallCount = 0
+let pgSyncCallsByOp: Record<string, number> = Object.create(null)
+
+/**
+ * Returns the cumulative number of synchronous `Atomics.wait` roundtrips made through
+ * `PgDatabaseSync` (`callPgWorkerSync`) since process start or last `resetPgSyncCallCount()`.
+ */
+export function getPgSyncCallCount(): number {
+  return pgSyncCallCount
+}
+
+/**
+ * Returns detailed counts of `PgDatabaseSync` calls broken down by worker operation (`open`, `get`, `all`, `run`, `exec`, etc.).
+ */
+export function getPgSyncCallStats(): { total: number; byOp: Record<string, number> } {
+  return { total: pgSyncCallCount, byOp: { ...pgSyncCallsByOp } }
+}
+
+/**
+ * Resets the `PgDatabaseSync` synchronous call counters to 0 (for quantitative hot-path audits and tests).
+ */
+export function resetPgSyncCallCount(): void {
+  pgSyncCallCount = 0
+  pgSyncCallsByOp = Object.create(null)
+}
+
 function callPgWorkerSync<T = Record<string, unknown>>(payload: Record<string, unknown>): T {
+  pgSyncCallCount += 1
+  const opKey = typeof payload.op === 'string' && payload.op ? payload.op : 'unknown'
+  pgSyncCallsByOp[opKey] = (pgSyncCallsByOp[opKey] ?? 0) + 1
   const bridge = getOrCreateBridge()
   const reqId = bridge.nextReqId++
 

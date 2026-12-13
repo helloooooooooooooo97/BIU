@@ -1,7 +1,14 @@
+import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { editorNodeBlockId, type EditorDoc, type EditorNode } from '@biu/type-file-system/editor-doc'
 import { unwrapSqliteHandle } from './sqlite-pool.ts'
+import {
+  executeBatchInsert,
+  executeNativeOrFallback,
+  queryNativeOrFallback,
+} from './sql-portable.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
+type SqlConn = SqlDriverPort | SqlTx
 
 export type IndexedMentionKind = 'page' | 'block' | 'tag' | 'session'
 
@@ -372,6 +379,108 @@ export function listContentMentionsForTarget(
     snippet: string
     updated_at: number
   }>
+  return rows.map((r) => ({
+    sourceCollection: r.source_collection,
+    sourceId: r.source_id,
+    targetKind: r.target_kind as IndexedMentionKind,
+    targetId: r.target_id,
+    occurrence: Number(r.occurrence) || 0,
+    blockId: String(r.block_id ?? ''),
+    snippet: String(r.snippet ?? ''),
+    updatedAt: Number(r.updated_at) || 0,
+  }))
+}
+
+export async function replaceContentMentionsAsync(
+  conn: SqlConn,
+  sourceCollection: string,
+  sourceId: string,
+  mentions: readonly ExtractedContentMention[],
+  updatedAt = Date.now(),
+  opts?: { skipDelete?: boolean },
+): Promise<void> {
+  const d = conn.dialect
+  if (!opts?.skipDelete) {
+    const delSql =
+      d === 'postgres'
+        ? 'DELETE FROM content_mentions WHERE source_collection = $1 AND source_id = $2'
+        : 'DELETE FROM content_mentions WHERE source_collection = ? AND source_id = ?'
+    await executeNativeOrFallback(conn, delSql, [sourceCollection, sourceId])
+  }
+  if (!mentions.length) return
+  await executeBatchInsert(conn, {
+    table: 'content_mentions',
+    columns: [
+      'source_collection',
+      'source_id',
+      'target_kind',
+      'target_id',
+      'occurrence',
+      'block_id',
+      'snippet',
+      'updated_at',
+    ],
+    rows: mentions,
+    mapRow: (item) => [
+      sourceCollection,
+      sourceId,
+      item.targetKind,
+      item.targetId,
+      item.occurrence,
+      item.blockId,
+      item.snippet,
+      updatedAt,
+    ],
+    conflictColumns: ['source_collection', 'source_id', 'target_kind', 'target_id', 'occurrence'],
+    updateColumns: ['block_id', 'snippet', 'updated_at'],
+  })
+}
+
+export async function deleteContentMentionsForSourceAsync(
+  conn: SqlConn,
+  sourceCollection: string,
+  sourceId: string,
+): Promise<void> {
+  const delSql =
+    conn.dialect === 'postgres'
+      ? 'DELETE FROM content_mentions WHERE source_collection = $1 AND source_id = $2'
+      : 'DELETE FROM content_mentions WHERE source_collection = ? AND source_id = ?'
+  await executeNativeOrFallback(conn, delSql, [sourceCollection, sourceId])
+}
+
+export async function listContentMentionsForTargetAsync(
+  conn: SqlConn,
+  targetKind: IndexedMentionKind,
+  targetId: string,
+): Promise<ContentMentionRow[]> {
+  const sql =
+    conn.dialect === 'postgres'
+      ? `SELECT m.source_collection, m.source_id, m.target_kind, m.target_id, m.occurrence, m.block_id, m.snippet, m.updated_at
+         FROM content_mentions m
+         WHERE m.target_kind = $1 AND m.target_id = $2
+           AND NOT EXISTS (
+             SELECT 1 FROM record_meta rm
+             WHERE rm.collection = m.source_collection AND rm.record_id = m.source_id AND rm.deleted_at > 0
+           )
+         ORDER BY m.updated_at DESC, m.source_collection ASC, m.source_id ASC, m.occurrence ASC`
+      : `SELECT m.source_collection, m.source_id, m.target_kind, m.target_id, m.occurrence, m.block_id, m.snippet, m.updated_at
+         FROM content_mentions m
+         WHERE m.target_kind = ? AND m.target_id = ?
+           AND NOT EXISTS (
+             SELECT 1 FROM record_meta rm
+             WHERE rm.collection = m.source_collection AND rm.record_id = m.source_id AND rm.deleted_at > 0
+           )
+         ORDER BY m.updated_at DESC, m.source_collection ASC, m.source_id ASC, m.occurrence ASC`
+  const rows = await queryNativeOrFallback<{
+    source_collection: string
+    source_id: string
+    target_kind: string
+    target_id: string
+    occurrence: number
+    block_id: string
+    snippet: string
+    updated_at: number
+  }>(conn, sql, [targetKind, targetId])
   return rows.map((r) => ({
     sourceCollection: r.source_collection,
     sourceId: r.source_id,

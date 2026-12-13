@@ -1,5 +1,6 @@
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
+import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import type { EditorDoc } from '@biu/type-file-system/editor-doc'
 import type * as Y from 'yjs'
 import { unwrapSqliteHandle } from './sqlite-pool.ts'
@@ -65,9 +66,31 @@ export interface YjsRoomManagerRegistryHandle {
     recordId: string,
     opts?: { skipFlush?: boolean },
   ): boolean
+  hasRoomAsync?(driver: SqlDriverPort, collection: string, recordId: string): boolean
+  getRoomAsync?(driver: SqlDriverPort, collection: string, recordId: string): YjsRoom | null
+  getEncodedStateAsync?(
+    driver: SqlDriverPort,
+    collection: string,
+    recordId: string,
+  ): Promise<{ state: Uint8Array; stateVector: Uint8Array; headSeq: number }>
+  reconcileActiveRoomFromExternalWriteInTxAsync?(
+    driver: SqlDriverPort,
+    tx: SqlTx,
+    collection: string,
+    recordId: string,
+    nextDoc: EditorDoc,
+    origin: string,
+  ): Promise<DeferredExternalWriteReconcileResult | null>
+  evictRoomAsync?(
+    driver: SqlDriverPort,
+    collection: string,
+    recordId: string,
+    opts?: { skipFlush?: boolean },
+  ): Promise<boolean>
 }
 
 const roomManagersByRawDb = new WeakMap<DatabaseSync, YjsRoomManagerRegistryHandle>()
+const roomManagersByDriver = new WeakMap<SqlDriverPort, YjsRoomManagerRegistryHandle>()
 
 export function registerYjsRoomManagerHandle(
   db: DatabaseSync,
@@ -84,4 +107,21 @@ export function registerYjsRoomManagerHandle(
 export function getYjsRoomManagerHandle(db: DatabaseSync): YjsRoomManagerRegistryHandle | null {
   const raw = unwrapSqliteHandle(db)
   return roomManagersByRawDb.get(raw) ?? null
+}
+
+export function registerYjsRoomManagerForDriverHandle(
+  driver: SqlDriverPort,
+  manager: YjsRoomManagerRegistryHandle | null,
+): void {
+  if (!manager) {
+    roomManagersByDriver.delete(driver)
+    return
+  }
+  roomManagersByDriver.set(driver, manager)
+}
+
+export function getYjsRoomManagerForDriverHandle(
+  driver: SqlDriverPort,
+): YjsRoomManagerRegistryHandle | null {
+  return roomManagersByDriver.get(driver) ?? null
 }
