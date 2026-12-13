@@ -11,8 +11,10 @@ import {
 import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { compileSandboxSource, looksLikeJsx, sandboxModuleFile } from '@biu/web-sandbox/compile'
+import { SandboxKindIcon } from '@biu/web-sandbox/kind-icon'
 import { useT } from '@biu/public-i18n/react'
 import { createPageBlockId } from '../../page-block-fence.ts'
+import { HeightGrip, NavTitle, cssBoxSize, field, hold } from '../page-block-chrome.tsx'
 import { BASIC_BLOCK_TYPE, type BlockEditorService } from '../service.ts'
 import { EDITOR_I18N_NS, tEditor } from '../locales/index.ts'
 import {
@@ -307,78 +309,9 @@ type BlockProps = {
   selected?: boolean
 }
 
-const field = {
-  width: '100%',
-  boxSizing: 'border-box' as const,
-  border: 'none',
-  outline: 'none',
-  background: 'transparent',
-  color: 'inherit',
-  font: 'inherit',
-}
-
 const LazySourceEditor = lazy(() =>
   import('./source-editor.tsx').then((m) => ({ default: m.SourceEditor })),
 )
-
-function hold(event: { preventDefault: () => void }) {
-  event.preventDefault()
-}
-
-function NavTitle({
-  value,
-  readOnly,
-  onCommit,
-}: {
-  value: string
-  readOnly?: boolean
-  onCommit: (next: string) => void
-}) {
-  const t = useT(EDITOR_I18N_NS)
-  const [draft, setDraft] = useState(value)
-  useEffect(() => {
-    setDraft(value)
-  }, [value])
-  const commit = () => {
-    const next = draft.trim()
-    if (!next || next === value) {
-      setDraft(value)
-      return
-    }
-    onCommit(next)
-  }
-  return (
-    <input
-      className="page-block-expand-nav-title"
-      data-testid="sandbox-title"
-      data-biu-ignore
-      readOnly={readOnly}
-      value={draft}
-      placeholder={t('common.title')}
-      aria-label={t('common.title')}
-      onMouseDown={(event) => event.stopPropagation()}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') {
-          event.preventDefault()
-          event.currentTarget.blur()
-        }
-        if (event.key === 'Escape') {
-          setDraft(value)
-          event.currentTarget.blur()
-        }
-      }}
-    />
-  )
-}
-
-function cssBoxSize(value: unknown): string | undefined {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return `${Math.round(value)}px`
-  if (typeof value !== 'string') return undefined
-  const text = value.trim()
-  return text || undefined
-}
 
 function sandboxLooksFillLayout(source: string) {
   const head = source.trim().slice(0, 1600)
@@ -389,81 +322,6 @@ function sandboxLooksFillLayout(source: string) {
 }
 
 const SANDBOX_DEFAULT_HEIGHT = 280
-
-function HeightGrip({
-  boxRef,
-  onHeight,
-}: {
-  boxRef: { current: HTMLElement | null }
-  onHeight: (height: number) => void
-}) {
-  const t = useT(EDITOR_I18N_NS)
-  const onHeightRef = useRef(onHeight)
-  const cleanupRef = useRef<(() => void) | null>(null)
-  useEffect(() => {
-    onHeightRef.current = onHeight
-  }, [onHeight])
-  useEffect(() => () => cleanupRef.current?.(), [])
-  return (
-    <button
-      type="button"
-      data-testid="sandbox-size-grip"
-      data-biu-ignore
-      tabIndex={-1}
-      title={t('sandbox.dragHeight')}
-      aria-label={t('sandbox.dragHeight')}
-      onPointerDown={(event) => {
-        event.preventDefault()
-        event.stopPropagation()
-        const box = boxRef.current
-        if (!box) return
-        cleanupRef.current?.()
-        const start = { y: event.clientY, h: box.offsetHeight }
-        const move = (moveEvent: PointerEvent) => {
-          moveEvent.preventDefault()
-          onHeightRef.current(Math.max(160, Math.round(start.h + moveEvent.clientY - start.y)))
-        }
-        const up = () => {
-          window.removeEventListener('pointermove', move)
-          window.removeEventListener('pointerup', up)
-          window.removeEventListener('pointercancel', up)
-          cleanupRef.current = null
-        }
-        window.addEventListener('pointermove', move)
-        window.addEventListener('pointerup', up)
-        window.addEventListener('pointercancel', up)
-        cleanupRef.current = up
-      }}
-      style={{
-        appearance: 'none',
-        position: 'absolute',
-        left: 0,
-        right: 0,
-        bottom: 0,
-        zIndex: 18,
-        height: 10,
-        margin: 0,
-        padding: 0,
-        cursor: 'ns-resize',
-        border: 'none',
-        borderRadius: 0,
-        background: 'transparent',
-      }}
-    />
-  )
-}
-
-function SandboxKindIcon() {
-  return (
-    <svg viewBox="0 0 16 16" width="14" height="14" fill="var(--biu-color-ink-purple)" aria-hidden>
-      <path
-        fillRule="evenodd"
-        clipRule="evenodd"
-        d="M7.628 1.349a.75.75 0 0 1 .744 0l1.247.712a.75.75 0 1 1-.744 1.303L8 2.864l-.875.5a.75.75 0 0 1-.744-1.303l1.247-.712ZM4.65 3.914a.75.75 0 0 1-.279 1.023L4.262 5l.11.063a.75.75 0 0 1-.744 1.302l-.13-.073A.75.75 0 0 1 2 6.25V5a.75.75 0 0 1 .378-.651l1.25-.714a.75.75 0 0 1 1.023.279Zm6.698 0a.75.75 0 0 1 1.023-.28l1.25.715A.75.75 0 0 1 14 5v1.25a.75.75 0 0 1-1.499.042l-.129.073a.75.75 0 0 1-.744-1.302l.11-.063-.11-.063a.75.75 0 0 1-.28-1.023ZM6.102 6.915a.75.75 0 0 1 1.023-.279l.875.5.875-.5a.75.75 0 0 1 .744 1.303l-.869.496v.815a.75.75 0 0 1-1.5 0v-.815l-.869-.496a.75.75 0 0 1-.28-1.024ZM2.75 9a.75.75 0 0 1 .75.75v.815l.872.498a.75.75 0 0 1-.744 1.303l-1.25-.715A.75.75 0 0 1 2 11V9.75A.75.75 0 0 1 2.75 9Zm10.5 0a.75.75 0 0 1 .75.75V11a.75.75 0 0 1-.378.651l-1.25.715a.75.75 0 0 1-.744-1.303l.872-.498V9.75a.75.75 0 0 1 .75-.75Zm-4.501 3.708.126-.072a.75.75 0 0 1 .744 1.303l-1.247.712a.75.75 0 0 1-.744 0L6.38 13.94a.75.75 0 0 1 .744-1.303l.126.072a.75.75 0 0 1 1.498 0Z"
-      />
-    </svg>
-  )
-}
 
 function SandboxTools({
   tab,
@@ -554,7 +412,7 @@ function SandboxBar({
       <div className="page-block-expand-nav-type" data-testid="sandbox-type-icon" title={t('sandbox.label')} aria-label={t('sandbox.label')}>
         <SandboxKindIcon />
       </div>
-      <NavTitle value={title} readOnly={ro} onCommit={onTitle} />
+      <NavTitle value={title} readOnly={ro} testId="sandbox-title" onCommit={onTitle} />
       <div className="page-block-expand-nav-tools">{tools}</div>
     </div>
   )
@@ -737,7 +595,14 @@ export function SandboxCard({ data, update, writable, selected: nodeSelected }: 
             </Suspense>
           </div>
         ) : null}
-        {ro || expanded ? null : <HeightGrip boxRef={hostRef} onHeight={(next) => update({ height: next })} />}
+        {ro || expanded ? null : (
+          <HeightGrip
+            boxRef={hostRef}
+            testId="sandbox-size-grip"
+            label={t('sandbox.dragHeight')}
+            onHeight={(next) => update({ height: next })}
+          />
+        )}
       </div>
     </div>
   )

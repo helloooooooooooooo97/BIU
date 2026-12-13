@@ -74,7 +74,12 @@ export type BacklinksQueryHost = {
     collection: string,
     rows: T[],
   ) => T[]
+  visibleRecordsAsync?: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
+    collection: string,
+    rows: T[],
+  ) => Promise<T[]>
   assertLiveRecord: (spec: CollectionSpec, id: string, action: 'resource:read', row?: DbRecord) => void
+  assertLiveRecordAsync?: (spec: CollectionSpec, id: string, action: 'resource:read', row?: DbRecord) => Promise<void>
 }
 
 const knownTablesByDb = new WeakMap<object, Set<string>>()
@@ -240,17 +245,30 @@ function createScopedBacklinkResolver(
     if (!live.length) return colMap
 
     const auth = host.authorization?.()
-    const actor = auth?.currentActor()
+    const useAsync = host.tags.hasSqlDriver()
+    const actor = auth
+      ? useAsync && typeof auth.currentActorAsync === 'function'
+        ? await auth.currentActorAsync()
+        : auth.currentActor()
+      : null
     let visible: DbRecord[]
     if (auth && actor) {
-      auth.preloadCollection(actor.workspaceId, collection, actor.accountId)
+      if (useAsync && typeof auth.preloadCollectionAsync === 'function') {
+        await auth.preloadCollectionAsync(actor.workspaceId, collection, actor.accountId)
+      } else {
+        auth.preloadCollection(actor.workspaceId, collection, actor.accountId)
+      }
       try {
-        visible = host.visibleRecords(collection, live)
+        visible = host.visibleRecordsAsync
+          ? await host.visibleRecordsAsync(collection, live)
+          : host.visibleRecords(collection, live)
       } finally {
         auth.releaseCollection(actor.workspaceId, collection, actor.accountId)
       }
     } else {
-      visible = host.visibleRecords(collection, live)
+      visible = host.visibleRecordsAsync
+        ? await host.visibleRecordsAsync(collection, live)
+        : host.visibleRecords(collection, live)
     }
 
     for (const row of visible) {
@@ -640,7 +658,11 @@ export async function queryRecordBacklinks(
   if (driver) {
     await host.tags.deletedIdsAsync(collection)
   }
-  host.assertLiveRecord(spec, recordId, 'resource:read', targetRow)
+  if (host.assertLiveRecordAsync) {
+    await host.assertLiveRecordAsync(spec, recordId, 'resource:read', targetRow)
+  } else {
+    host.assertLiveRecord(spec, recordId, 'resource:read', targetRow)
+  }
 
   const labels = collectionLabelMap(host)
   const resolver = createScopedBacklinkResolver(host, { collection, recordId, row: targetRow })

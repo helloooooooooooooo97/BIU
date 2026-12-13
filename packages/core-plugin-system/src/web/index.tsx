@@ -13,8 +13,7 @@ import {
   listenEnablePageBlockPlugin,
   PLUGIN_TAB_OPEN_EVENT,
   pluginWorkbenchTabId,
-  watchInstalledPageBlocks,
-  watchRunningWindowPlugins,
+  watchPluginCatalog,
 } from './page-block-plugin.ts'
 import { listingIsHeadless } from '../shell.ts'
 
@@ -241,8 +240,7 @@ export function apply(ctx: Context) {
   const ui = ctx.databaseUi
   ctx.effect(() => ui.decorate('/plugins', pluginsChrome).dispose)
   ctx.effect(() => listenEnablePageBlockPlugin())
-  ctx.effect(() => watchInstalledPageBlocks())
-  ctx.effect(() => watchRunningWindowPlugins())
+  ctx.effect(() => watchPluginCatalog())
   slots.place('root-overlays', PluginWorkbenchTabsBridge, {
     key: 'plugin-workbench-tabs-bridge',
     order: 20,

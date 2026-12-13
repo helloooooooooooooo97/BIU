@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { onAppEvents } from '@biu/web-client/app-events'
-import { callApi, callApiResult } from '@biu/web-client/typed-api'
+import { apiJson } from '@biu/web-client/api-client'
+import { buildContractPath, callApi, callApiResult } from '@biu/web-client/typed-api'
 import { ACCOUNT_CONTRACTS, AUTHZ_CONTRACTS } from '@biu/types/api-contracts'
 import type { AccessExplanation } from '../access-explanation.ts'
 import { withClientTabHeaders } from './db-client.ts'
@@ -119,10 +120,28 @@ export type AuthzChannelSummary = {
   grantCount?: number
 }
 
-export function fetchRecordShare<T>(collection: string, recordId: string, opts?: { fresh?: boolean }): Promise<T> {
+export function fetchRecordShare<T>(
+  collection: string,
+  recordId: string,
+  opts?: { fresh?: boolean; includeStats?: boolean },
+): Promise<T> {
+  const dedupe = {
+    fresh: opts?.fresh,
+    dedupeHoldMs: AUTHZ_DEDUPE_HOLD_MS,
+    shareInflightWhenFresh: true,
+  }
+  if (opts?.includeStats) {
+    const path = buildContractPath(AUTHZ_CONTRACTS.getShare.path, undefined, {
+      kind: 'record',
+      collection,
+      recordId,
+      includeStats: '1',
+    })
+    return apiJson<T>(path, undefined, dedupe)
+  }
   return callApi(AUTHZ_CONTRACTS.getShare, {
     query: { kind: 'record', collection, recordId },
-    dedupe: { fresh: opts?.fresh, dedupeHoldMs: AUTHZ_DEDUPE_HOLD_MS },
+    dedupe,
   }) as Promise<T>
 }
 

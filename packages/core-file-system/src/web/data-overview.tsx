@@ -1,3 +1,4 @@
+import { useCallback, useMemo } from 'react'
 import type { CollectionInfo } from '@biu/type-file-system'
 import { useT } from '@biu/public-i18n/react'
 import { FS_NAMESPACE } from './locales/index.ts'
@@ -51,6 +52,22 @@ export function DataOverview({
   inspectorPaneId?: string
 }) {
   const t = useT(FS_NAMESPACE)
+  const chrome = useMemo(
+    () => ({
+      ...dataChrome,
+      cells: {
+        table: ({ record }: { record: Parameters<typeof SourceTableCell>[0]['record'] }) => (
+          <SourceTableCell record={record} tables={tables} onOpenTable={onOpenTable} />
+        ),
+      },
+      Action: SourceAction,
+    }),
+    [onOpenTable, tables],
+  )
+  const resolveOverviewViews = useCallback(
+    (path: string, user: SavedView[]) => viewsForRegisteredCollection(path, tables, user),
+    [tables],
+  )
   return (
     <div className="fsdb-data-overview" data-testid="fsdb-data-overview">
       <CollectionBrowser
@@ -58,15 +75,7 @@ export function DataOverview({
         collectionPath={DATA_COLLECTION_PATH}
         title={t('browser.data')}
         blurb=""
-        chrome={{
-          ...dataChrome,
-          cells: {
-            table: ({ record }) => (
-              <SourceTableCell record={record} tables={tables} onOpenTable={onOpenTable} />
-            ),
-          },
-          Action: SourceAction,
-        }}
+        chrome={chrome}
         embed={embed}
         inspectorPaneId={inspectorPaneId}
         tables={tables}
@@ -87,7 +96,7 @@ export function DataOverview({
             stamp?.recordId ?? recordId,
           )
         }}
-        resolveViews={(path, user) => viewsForRegisteredCollection(path, tables, user)}
+        resolveViews={resolveOverviewViews}
         expandedViewKey={expandedViewKey}
         onExpandedViewKeyChange={onExpandedViewKeyChange}
       />

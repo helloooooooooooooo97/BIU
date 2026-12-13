@@ -1,8 +1,6 @@
 import { Service, type Context } from 'cordis'
-import { posixShellArgv } from './posix-shell.ts'
 import { currentTenantScope } from '@biu/host-runtime/data-paths'
-import { getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
-import '@biu/host-runtime/tenant-state'
+import { bindObservability, getObservabilityPort } from '@biu/host-runtime/ports'
 
 export const DEFAULT_JOB_HISTORY_TTL_MS = 10 * 60_000
 export const DEFAULT_JOB_PRUNE_INTERVAL_MS = 60_000
@@ -102,33 +100,9 @@ export class JobsService extends Service {
       }
     }, 'jobs.tenant-lifecycle')
 
-    let attachedObs: ObservabilityPort | undefined
-    let detachObs: (() => void) | undefined
-    const bindObs = (obs: ObservabilityPort | undefined) => {
-      if (!obs || obs === attachedObs) return
-      detachObs?.()
-      attachedObs = obs
-      detachObs = obs.registerGauge('jobs', () => this.getGaugeStats())
-    }
-    ctx.effect(() => {
-      bindObs(getObservabilityPort(ctx))
-      return () => {
-        detachObs?.()
-        detachObs = undefined
-        attachedObs = undefined
-      }
-    }, 'jobs.observability')
-    ctx.inject(['observability'], (obsCtx) => {
-      const obs = getObservabilityPort(obsCtx)
-      bindObs(obs)
-      return () => {
-        if (attachedObs === obs) {
-          detachObs?.()
-          detachObs = undefined
-          attachedObs = undefined
-        }
-      }
-    })
+    bindObservability(ctx, 'jobs.observability', (obs) =>
+      obs.registerGauge('jobs', () => this.getGaugeStats()),
+    )
   }
 
   getGaugeStats(): { active: number; retained: number } {
@@ -206,7 +180,10 @@ export class JobsService extends Service {
       }
     }
 
-    const id = crypto.randomUUID().slice(0, 8)
+    let id = crypto.randomUUID().slice(0, 8)
+    while (this.jobs.has(id)) {
+      id = crypto.randomUUID().slice(0, 8)
+    }
     const abort = new AbortController()
     const job: Job = { id, tenantKey: key, accountId, workspaceId, argv, status: 'running', abort }
     this.jobs.set(id, job)
@@ -282,21 +259,27 @@ export function apply(ctx: Context) {
       properties: { argv: { type: 'array', items: { type: 'string' } } },
       required: ['argv'],
     },
-    execute: (args) =>
-      jobs.start(
-        Array.isArray(args.argv) ? args.argv.map(String) : posixShellArgv(String(args.command ?? 'true')),
-      ),
+    execute: (args) => {
+      if (!Array.isArray(args.argv) || args.argv.length === 0) {
+        throw new Error('argv must be a non-empty string array')
+      }
+      return jobs.start(args.argv.map(String))
+    },
   })
   ctx.tools.register({
     name: 'job_list',
     description: '列出后台任务',
     parameters: { type: 'object', properties: {} },
+    execution: 'parallel',
+    annotations: { readOnly: true },
     execute: () => jobs.list(),
   })
   ctx.tools.register({
     name: 'job_collect',
     description: '读取后台任务结果',
     parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+    execution: 'parallel',
+    annotations: { readOnly: true },
     execute: (args) => jobs.collect(String(args.id)),
   })
   ctx.tools.register({

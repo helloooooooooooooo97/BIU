@@ -10,7 +10,6 @@ import { VisibleColumnsFlyout } from './column-order-menu.tsx'
 import { colWidthStyle } from './saved-view.ts'
 import { startTableColumnResize } from './table-col-resize.ts'
 import { tablePinColClass, tablePinCount } from './table-window.ts'
-import { measureTableCheckSlots } from './windowed-table.tsx'
 
 afterEach(() => {
   cleanup()
@@ -529,47 +528,6 @@ test('share page portals sit above the share overlay', () => {
   assert.doesNotMatch(css, /\.fsdb-share-page \.tasks-table-wrap/)
   assert.match(css, /\.fsdb-share-page \.fsdb-right-body:has\(\.tasks-main \.fsdb-workspace\)\{overflow:auto\}/)
   assert.doesNotMatch(css, /\.fsdb-share-page \.tasks-table\{width/)
-})
-
-test('measureTableCheckSlots aligns grouped rows directly from tr.offsetTop and skips group headers/pagers', () => {
-  const table = document.createElement('table')
-  const thead = document.createElement('thead')
-  const headTr = document.createElement('tr')
-  thead.appendChild(headTr)
-  const tbody = document.createElement('tbody')
-  const padTr = document.createElement('tr')
-  padTr.className = 'fsdb-table-pad'
-  const groupHead = document.createElement('tr')
-  groupHead.className = 'fsdb-group-row'
-  const row1 = document.createElement('tr')
-  row1.dataset.recordId = 'r-1'
-  const groupPager = document.createElement('tr')
-  groupPager.className = 'fsdb-group-pager'
-  const row2 = document.createElement('tr')
-  row2.dataset.recordId = 'r-2'
-  tbody.append(padTr, groupHead, row1, groupPager, row2)
-  table.append(thead, tbody)
-
-  const defineBox = (el: HTMLElement, top: number, height: number, parent?: HTMLElement | null) => {
-    Object.defineProperty(el, 'offsetTop', { configurable: true, value: top })
-    Object.defineProperty(el, 'offsetHeight', { configurable: true, value: height })
-    if (parent !== undefined) Object.defineProperty(el, 'offsetParent', { configurable: true, value: parent })
-  }
-  Object.defineProperty(table, 'clientTop', { configurable: true, value: 1 })
-  defineBox(table, 0, 260)
-  defineBox(headTr, 0, 36, table)
-  defineBox(padTr, 36, 40, table)
-  defineBox(groupHead, 76, 33, table)
-  defineBox(row1, 109, 37, table)
-  defineBox(groupPager, 146, 41, table)
-  defineBox(row2, 187, 39, table)
-
-  assert.deepEqual(measureTableCheckSlots(table), [
-    { kind: 'head', top: 0, h: 36 },
-    { kind: 'row', id: 'r-1', top: 110, h: 37 },
-    { kind: 'row', id: 'r-2', top: 188, h: 39 },
-  ])
-  assert.match(css, /\.fsdb-page \.tasks-table tbody tr\[data-record-id\]\{height:32px\}/)
 })
 
 test('dragging a pinned header resize handle updates both pinned header and main table columns immediately', () => {

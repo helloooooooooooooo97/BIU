@@ -270,7 +270,7 @@ function AccessRequestNoticeCard({ payload }: { payload: AccessRequestNoticePayl
 
 function NoticeContent({ value }: FsContentProps) {
   const accessReq = parseAccessRequestNotice(value)
-  if (accessReq) return <AccessRequestNoticeCard payload={accessReq} />
+  if (accessReq) return <AccessRequestNoticeCard key={`${accessReq.requestId}:${accessReq.status}`} payload={accessReq} />
   const files = noticeFiles(value)
   if (!files.length) return null
   return (

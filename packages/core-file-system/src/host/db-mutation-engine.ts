@@ -599,7 +599,49 @@ export class DatabaseMutationEngine {
     }
   }
 
+  /**
+   * Keep the actor's RBAC collection scan alive for the whole mutation lifecycle (assert → write → decorate →
+   * refreshContentRefs) so `resource_policies` is read once instead of after every refCount drop to zero.
+   * Authorization writes (attach / move) still drop the scan themselves, so this never serves stale grants.
+   */
+  private async withCollectionPreload<T>(collection: string, run: () => Promise<T>): Promise<T> {
+    const authorization = this.host.authorization()
+    if (!authorization || typeof authorization.releaseCollection !== 'function') {
+      return run()
+    }
+    const useAsync = this.host.tags.hasSqlDriver()
+    const actor =
+      useAsync && typeof authorization.currentActorAsync === 'function'
+        ? await authorization.currentActorAsync()
+        : authorization.currentActor()
+    if (!actor) return run()
+    if (useAsync && typeof authorization.preloadCollectionAsync === 'function') {
+      await authorization.preloadCollectionAsync(actor.workspaceId, collection, actor.accountId)
+    } else if (typeof authorization.preloadCollection === 'function') {
+      authorization.preloadCollection(actor.workspaceId, collection, actor.accountId)
+    } else {
+      return run()
+    }
+    try {
+      return await run()
+    } finally {
+      authorization.releaseCollection(actor.workspaceId, collection, actor.accountId)
+    }
+  }
+
+  private mutationCollection(path: string): CollectionSpec | undefined {
+    const parts = splitPath(path)
+    if (!parts.length || parts[0] === 'data') return undefined
+    return this.host.collection(`/${parts[0]}`)
+  }
+
   async update(path: string, content: unknown): Promise<{ kind: 'record'; path: string; value: DbRecord }> {
+    const spec = splitPath(path).length === 2 ? this.mutationCollection(path) : undefined
+    if (!spec) return this.updateNow(path, content)
+    return this.withCollectionPreload(spec.path, () => this.updateNow(path, content))
+  }
+
+  private async updateNow(path: string, content: unknown): Promise<{ kind: 'record'; path: string; value: DbRecord }> {
     const parts = splitPath(path)
     if (parts.length === 2 && parts[0] === 'data') {
       const stamp = parseStampRecordId(parts[1]!)
@@ -770,7 +812,11 @@ export class DatabaseMutationEngine {
     const patch = pickWritablePatch(schema, raw)
     await assertSameTableLinks(spec, patch, parts[1])
     const authorization = this.host.authorization()
-    const actor = authorization?.currentActor()
+    const actor = authorization
+      ? this.host.tags.hasSqlDriver() && typeof authorization.currentActorAsync === 'function'
+        ? await authorization.currentActorAsync()
+        : authorization.currentActor()
+      : null
     const parentField = spec.schema.parentField
     const hasParentPatch = Boolean(parentField && parentField in patch)
     const nextParentId = hasParentPatch ? String(patch[parentField!] ?? '').trim() : ''
@@ -805,89 +851,123 @@ export class DatabaseMutationEngine {
         : null
     const touchesBodyInPatch = Boolean(bodyKey && bodyKey in patch)
     const editorBacked = isEditorContentSpec(spec)
-    let record =
-      Object.keys(patch).length && spec.update
-        ? await spec.update(
-            parts[1]!,
-            patch,
-            editorBacked && !touchesBodyInPatch ? { persistContent: false } : undefined,
-          )
-        : current
-    if (moving && resource) {
-      if (typeof authorization!.moveAsync === 'function') {
-        await authorization!.moveAsync(actor!, resource, parent)
-      } else {
-        authorization!.move(actor!, resource, parent)
-      }
-    }
     const viewOnly =
       !bannerPatch.present &&
       Object.keys(patch).length > 0 &&
       Object.keys(patch).every((key) => ['views', 'propViews', 'layouts'].includes(key))
     const skipSharedMeta = viewOnly || personalEnableOnly
-    if (!skipSharedMeta) await this.host.stampActor(spec.path, record.id)
-    if ('emoji' in patch) {
-      const meta = await this.host.tags.writeRecordMetaAsync(spec.path, record.id, {
-        emoji: String(patch.emoji ?? ''),
-      })
-      record = {
-        ...record,
-        ...(meta.emoji !== null ? { emoji: meta.emoji } : {}),
-      }
-    }
-    if ('sortOrder' in patch) {
-      const meta = await this.host.tags.writeRecordMetaAsync(spec.path, record.id, {
-        sortOrder: String(patch.sortOrder ?? ''),
-      })
-      record = {
-        ...record,
-        ...(meta.sortOrder !== null ? { sortOrder: meta.sortOrder } : {}),
-      }
-    }
     const persistedTag = Boolean(schema.fields.tag && 'tag' in patch)
-    if (persistedTag) {
-      const persisted =
-        driver && this.host.persistRecordTagAsync
-          ? await this.host.persistRecordTagAsync(spec, record.id, patch.tag, record)
-          : this.host.persistRecordTag(spec, record.id, patch.tag, record)
-      record = { ...record, tag: persisted }
-    }
-    if (bannerPatch.present) {
-      await this.host.tags.writeRecordBannerAsync(spec.path, record.id, bannerPatch.value)
-      if (this.host.notifyContentAsync) await this.host.notifyContentAsync(`${spec.path}/${record.id}`)
-      else this.notifyContent(`${spec.path}/${record.id}`)
-    }
-    const decorateUpdated = async () => {
-      const dec = this.host.decorateRecordAsync
-        ? await this.host.decorateRecordAsync(spec, record)
-        : this.host.decorateRecord(spec, record)
-      return { decoratedRecord: dec, withBannerRecord: this.host.withBanner(spec, dec) }
-    }
-    const { decoratedRecord, withBannerRecord } = driver
-      ? await this.host.tags.withPrefetchedOverlaysAsync(
-          [{ collection: spec.path, recordId: record.id }],
-          { tags: true, meta: true, banners: true, warmList: true },
-          decorateUpdated,
-        )
-      : await decorateUpdated()
-    // persistRecordTag already invoked tags.indexRecord; only re-index when tag wasn't just written (e.g. title changed).
-    if (!skipSharedMeta && !persistedTag) {
-      if (driver && this.host.indexTagRecordAsync) {
-        await this.host.indexTagRecordAsync(spec, decoratedRecord)
-      } else {
-        this.host.indexTagRecord(spec, decoratedRecord)
+    // Record write + actor stamp + meta/tag/banner overlays + tag index + content_refs + page field revision:
+    // - On legacy sync SQLite (!driver && !moving), coalesce into ONE SQLite tx (1 COMMIT / fsync).
+    // - On native async SqlDriverPort (driver), run 100% natively async without touching tags.ensure().
+    const persist = async () => {
+      let record =
+        Object.keys(patch).length && spec.update
+          ? await spec.update(
+              parts[1]!,
+              patch,
+              editorBacked && !touchesBodyInPatch ? { persistContent: false } : undefined,
+            )
+          : current
+      if (moving && resource) {
+        if (typeof authorization!.moveAsync === 'function') {
+          await authorization!.moveAsync(actor!, resource, parent)
+        } else {
+          authorization!.move(actor!, resource, parent)
+        }
       }
+      if (!skipSharedMeta) await this.host.stampActor(spec.path, record.id)
+      if ('emoji' in patch) {
+        const meta = await this.host.tags.writeRecordMetaAsync(spec.path, record.id, {
+          emoji: String(patch.emoji ?? ''),
+        })
+        record = {
+          ...record,
+          ...(meta.emoji !== null ? { emoji: meta.emoji } : {}),
+        }
+      }
+      if ('sortOrder' in patch) {
+        const meta = await this.host.tags.writeRecordMetaAsync(spec.path, record.id, {
+          sortOrder: String(patch.sortOrder ?? ''),
+        })
+        record = {
+          ...record,
+          ...(meta.sortOrder !== null ? { sortOrder: meta.sortOrder } : {}),
+        }
+      }
+      if (persistedTag) {
+        const persisted =
+          driver && this.host.persistRecordTagAsync
+            ? await this.host.persistRecordTagAsync(spec, record.id, patch.tag, record)
+            : this.host.persistRecordTag(spec, record.id, patch.tag, record)
+        record = { ...record, tag: persisted }
+      }
+      if (bannerPatch.present) {
+        await this.host.tags.writeRecordBannerAsync(spec.path, record.id, bannerPatch.value)
+        if (this.host.notifyContentAsync) await this.host.notifyContentAsync(`${spec.path}/${record.id}`)
+        else this.notifyContent(`${spec.path}/${record.id}`)
+      }
+      const decorateUpdated = async () => {
+        const dec = this.host.decorateRecordAsync
+          ? await this.host.decorateRecordAsync(spec, record)
+          : this.host.decorateRecord(spec, record)
+        return { decoratedRecord: dec, withBannerRecord: this.host.withBanner(spec, dec) }
+      }
+      const { decoratedRecord, withBannerRecord } = driver
+        ? await this.host.tags.withPrefetchedOverlaysAsync(
+            [{ collection: spec.path, recordId: record.id }],
+            { tags: true, meta: true, banners: true, warmList: true },
+            decorateUpdated,
+          )
+        : await decorateUpdated()
+      // persistRecordTag already invoked tags.indexRecord; only re-index when tag wasn't just written (e.g. title changed).
+      if (!skipSharedMeta && !persistedTag) {
+        if (driver && this.host.indexTagRecordAsync) {
+          await this.host.indexTagRecordAsync(spec, decoratedRecord)
+        } else {
+          this.host.indexTagRecord(spec, decoratedRecord)
+        }
+      }
+      const refreshBody = !skipSharedMeta && (bannerPatch.present || touchesBodyInPatch)
+      const knownBody =
+        touchesBodyInPatch && bodyKey && typeof record[bodyKey] === 'string'
+          ? (record[bodyKey] as string)
+          : undefined
+      if (driver && this.host.refreshContentRefsAsync) {
+        await this.host.refreshContentRefsAsync(spec, withBannerRecord, refreshBody, knownBody, decoratedRecord)
+      } else {
+        this.host.refreshContentRefs(spec, withBannerRecord, refreshBody, knownBody, decoratedRecord)
+      }
+      // Page field revision joins the same transaction on SQLite (and runs natively async on SqlDriverPort).
+      if (!skipSharedMeta && Object.keys(patch).length && spec.path === PAGES_COLLECTION_PATH && beforePageFields) {
+        const revTitle = String(record.title ?? record.name ?? record.id).trim() || record.id
+        const afterPageFields = this.host.contentService.snapshotPageFields(spec, record, decoratedRecord)
+        const changes = this.host.contentService.diffPageFields(beforePageFields, afterPageFields)
+        if (changes.length) {
+          const editorDocRecord = driver
+            ? await readEditorDocRecordAsync(driver, PAGES_COLLECTION_PATH, record.id)
+            : readEditorDocRecord(this.host.tags.ensure(), PAGES_COLLECTION_PATH, record.id)
+          const body = knownBody !== undefined ? knownBody : editorDocRecord.body
+          const docJson = editorDocRecord.doc
+            ? JSON.stringify(editorDocRecord.doc)
+            : editorDocRecord.version > 0
+              ? ''
+              : undefined
+          await this.host.contentService.recordPageRevisionSafe({
+            recordId: record.id,
+            op: 'fields',
+            title: String(afterPageFields.title ?? revTitle),
+            body,
+            ...(docJson !== undefined ? { docJson } : {}),
+            fields: afterPageFields,
+            changes,
+          })
+        }
+      }
+      return { record, decoratedRecord, withBannerRecord, knownBody }
     }
-    const refreshBody = !skipSharedMeta && (bannerPatch.present || touchesBodyInPatch)
-    const knownBody =
-      touchesBodyInPatch && bodyKey && typeof record[bodyKey] === 'string'
-        ? (record[bodyKey] as string)
-        : undefined
-    if (driver && this.host.refreshContentRefsAsync) {
-      await this.host.refreshContentRefsAsync(spec, withBannerRecord, refreshBody, knownBody, decoratedRecord)
-    } else {
-      this.host.refreshContentRefs(spec, withBannerRecord, refreshBody, knownBody, decoratedRecord)
-    }
+    const persisted = driver || moving ? await persist() : await runInSqliteTx(this.host.tags.ensure(), persist)
+    const { record, withBannerRecord } = persisted
     if (viewOnly) this.notifyViewCatalog(`${spec.path}/${record.id}`)
     else {
       const deltaPatch: Record<string, unknown> = {}
@@ -924,30 +1004,6 @@ export class DatabaseMutationEngine {
         recordId: record.id,
         recordTitle: title,
       })
-      if (spec.path === PAGES_COLLECTION_PATH && beforePageFields) {
-        const afterPageFields = this.host.contentService.snapshotPageFields(spec, record, decoratedRecord)
-        const changes = this.host.contentService.diffPageFields(beforePageFields, afterPageFields)
-        if (changes.length) {
-          const editorDocRecord = driver
-            ? await readEditorDocRecordAsync(driver, PAGES_COLLECTION_PATH, record.id)
-            : readEditorDocRecord(this.host.tags.ensure(), PAGES_COLLECTION_PATH, record.id)
-          const body = knownBody !== undefined ? knownBody : editorDocRecord.body
-          const docJson = editorDocRecord.doc
-            ? JSON.stringify(editorDocRecord.doc)
-            : editorDocRecord.version > 0
-              ? ''
-              : undefined
-          await this.host.contentService.recordPageRevisionSafe({
-            recordId: record.id,
-            op: 'fields',
-            title: String(afterPageFields.title ?? title),
-            body,
-            ...(docJson !== undefined ? { docJson } : {}),
-            fields: afterPageFields,
-            changes,
-          })
-        }
-      }
     }
     return {
       kind: 'record' as const,
@@ -1012,6 +1068,16 @@ export class DatabaseMutationEngine {
   }
 
   async create(
+    path: string,
+    content?: unknown,
+    options: { scope?: 'personal' | 'workspace' | 'shared' | 'local' } = {},
+  ) {
+    const spec = splitPath(path).length === 1 ? this.mutationCollection(path) : undefined
+    if (!spec) return this.createNow(path, content, options)
+    return this.withCollectionPreload(spec.path, () => this.createNow(path, content, options))
+  }
+
+  private async createNow(
     path: string,
     content?: unknown,
     options: { scope?: 'personal' | 'workspace' | 'shared' | 'local' } = {},
@@ -1665,7 +1731,12 @@ export class DatabaseMutationEngine {
     // 彻底删除父记录后，系统级解绑所有因权限不足等原因幸存的子记录（清空 parentId 与 parent_record_id），杜绝死链接。
     if (parentKey && ids.length) {
       const authorization = this.host.authorization()
-      const workspaceId = authorization?.currentActor()?.workspaceId || resolveScopedWorkspaceId(this.host.ctx)
+      const actor = authorization
+        ? this.host.tags.hasSqlDriver() && typeof authorization.currentActorAsync === 'function'
+          ? await authorization.currentActorAsync()
+          : authorization.currentActor()
+        : null
+      const workspaceId = actor?.workspaceId || resolveScopedWorkspaceId(this.host.ctx)
       if (authorization && workspaceId) {
         if (typeof authorization.detachPurgedParentsAsync === 'function') {
           await authorization.detachPurgedParentsAsync(workspaceId, spec.path, ids)

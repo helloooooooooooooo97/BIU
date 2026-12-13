@@ -4,6 +4,7 @@ import { DRAFT_DEBOUNCE_MS, INPUT_DEBOUNCE_MS, clearDraft, writeDraft } from './
 export function useComposerTimers() {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingDraftRef = useRef<{ targetId: string; text: string } | null>(null)
   const canSubmitRef = useRef(false)
   const [canSubmit, setCanSubmit] = useState(false)
 
@@ -14,11 +15,24 @@ export function useComposerTimers() {
     }
   }, [])
 
+  const cancelDraftTimer = useCallback(() => {
+    if (draftTimerRef.current != null) {
+      clearTimeout(draftTimerRef.current)
+      draftTimerRef.current = null
+    }
+    pendingDraftRef.current = null
+  }, [])
+
   const flushDraftTimer = useCallback(() => {
     if (draftTimerRef.current != null) {
       clearTimeout(draftTimerRef.current)
       draftTimerRef.current = null
     }
+    const pending = pendingDraftRef.current
+    pendingDraftRef.current = null
+    if (!pending) return
+    if (pending.text.trim()) writeDraft(pending.targetId, pending.text)
+    else clearDraft(pending.targetId)
   }, [])
 
   const resetCanSubmit = useCallback(() => {
@@ -48,11 +62,20 @@ export function useComposerTimers() {
 
   const scheduleDraftWrite = useCallback(
     (targetId: string, text: string) => {
-      flushDraftTimer()
+      if (pendingDraftRef.current && pendingDraftRef.current.targetId !== targetId) {
+        flushDraftTimer()
+      } else if (draftTimerRef.current != null) {
+        clearTimeout(draftTimerRef.current)
+        draftTimerRef.current = null
+      }
+      pendingDraftRef.current = { targetId, text }
       draftTimerRef.current = setTimeout(() => {
         draftTimerRef.current = null
-        if (text.trim()) writeDraft(targetId, text)
-        else clearDraft(targetId)
+        const pending = pendingDraftRef.current
+        pendingDraftRef.current = null
+        if (!pending) return
+        if (pending.text.trim()) writeDraft(pending.targetId, pending.text)
+        else clearDraft(pending.targetId)
       }, DRAFT_DEBOUNCE_MS)
     },
     [flushDraftTimer],
@@ -69,6 +92,7 @@ export function useComposerTimers() {
   return {
     canSubmit,
     cancelCanSubmitTimer,
+    cancelDraftTimer,
     flushDraftTimer,
     resetCanSubmit,
     scheduleCanSubmitValue,

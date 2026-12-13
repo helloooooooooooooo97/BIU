@@ -2,6 +2,8 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { allocateRecordId, isAssignableRecordId, recordBuiltinValues, type DbRecord } from '@biu/type-file-system'
+import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
 import { CREATE_EDITOR_V2_SQL } from '@biu/host-storage/sqlite'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
@@ -189,8 +191,18 @@ export class CommentsStore {
   private rootDriver: SqlDriverPort | null = null
   private db: DatabaseSync | null = null
   private ownsDb = false
+  private baseSqlitePath = ''
   private file = ''
   private rows: CommentRow[] = []
+  private ensuredDbs = new WeakSet<DatabaseSync>()
+  private migratedWorkspaces = new Set<string>()
+  private shardDbs = new WorkspaceShardLruCache<DatabaseSync>((shard) => {
+    try {
+      shard.close()
+    } catch {
+      /* ignore already-closed shard handle */
+    }
+  })
 
   openSqlDriver(driver: SqlDriverPort | null) {
     this.closeOwnedDb()
@@ -213,6 +225,9 @@ export class CommentsStore {
   }
 
   private closeOwnedDb(except?: DatabaseSync | null) {
+    this.shardDbs.clear()
+    this.migratedWorkspaces.clear()
+    this.baseSqlitePath = ''
     if (!this.db || this.db === except) return
     const prev = this.db
     const owned = this.ownsDb
@@ -227,12 +242,98 @@ export class CommentsStore {
     }
   }
 
-  private ensureWorkspaceColumn(db: DatabaseSync) {
+  private ensureWorkspaceColumn(db: DatabaseSync, shardWorkspaceId?: string) {
+    if (this.ensuredDbs.has(db)) return
+    db.exec(CREATE_EDITOR_V2_SQL)
     const cols = db.prepare('PRAGMA table_info(editor_comments)').all() as Array<{ name: string }>
     if (cols.length > 0 && !cols.some((col) => col.name === 'workspace_id')) {
       db.exec(`ALTER TABLE editor_comments ADD COLUMN workspace_id TEXT NOT NULL DEFAULT ''`)
     }
     db.exec('CREATE INDEX IF NOT EXISTS editor_comments_ws_target ON editor_comments(workspace_id, target_path, created_at)')
+    if (shardWorkspaceId) {
+      db.prepare(`UPDATE editor_comments SET workspace_id = ? WHERE workspace_id = ''`).run(shardWorkspaceId)
+    }
+    this.ensuredDbs.add(db)
+  }
+
+  private migrateRootRowsToShard(workspaceId: string, shardDb: DatabaseSync) {
+    if (this.migratedWorkspaces.has(workspaceId)) return
+    this.migratedWorkspaces.add(workspaceId)
+    const rootDb = this.db
+    if (!rootDb || rootDb === shardDb) return
+    let legacyRows: SqlCommentRow[]
+    try {
+      legacyRows = rootDb
+        .prepare(
+          `SELECT id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, workspace_id, created_at, updated_at
+           FROM editor_comments WHERE workspace_id = ?`,
+        )
+        .all(workspaceId) as SqlCommentRow[]
+    } catch {
+      return
+    }
+    if (!legacyRows.length) return
+    const insert = shardDb.prepare(
+      `INSERT INTO editor_comments (
+         id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, workspace_id, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET workspace_id = excluded.workspace_id WHERE editor_comments.workspace_id = ''`,
+    )
+    shardDb.exec('BEGIN IMMEDIATE')
+    try {
+      for (const row of legacyRows) {
+        insert.run(
+          row.id,
+          row.title,
+          row.body,
+          row.target_path,
+          row.thread_id,
+          row.parent_id,
+          row.status,
+          row.anchor_json,
+          row.author,
+          row.workspace_id ?? workspaceId,
+          row.created_at,
+          row.updated_at,
+        )
+      }
+      shardDb.exec('COMMIT')
+    } catch {
+      try {
+        shardDb.exec('ROLLBACK')
+      } catch {
+        /* ignore rollback failure */
+      }
+      this.migratedWorkspaces.delete(workspaceId)
+      return
+    }
+    try {
+      rootDb.prepare('DELETE FROM editor_comments WHERE workspace_id = ?').run(workspaceId)
+    } catch {
+      /* best-effort cleanup of migrated root rows */
+    }
+  }
+
+  /** 返回当前请求（或显式指定）工作区对应的 SQLite 句柄：开启按空间拆库时自动路由到空间分片，与 `record_meta` 同库。 */
+  sqliteForWorkspace(explicit?: string): DatabaseSync | null {
+    const ws = this.resolveWorkspaceId(explicit)
+    if (this.baseSqlitePath && this.baseSqlitePath !== ':memory:' && ws && isWorkspaceShardingEnabled()) {
+      const shardDb = this.shardDbs.getOrCreate(ws, () => {
+        const opened = openWorkspaceBiuForBase(this.baseSqlitePath, ws, { foreignKeys: false })
+        this.ensureWorkspaceColumn(opened, ws)
+        return opened
+      })
+      this.migrateRootRowsToShard(ws, shardDb)
+      return shardDb
+    }
+    return this.db
+  }
+
+  closeWorkspace(workspaceId: string) {
+    const ws = String(workspaceId ?? '').trim()
+    if (!ws) return
+    this.shardDbs.delete(ws)
+    this.migratedWorkspaces.delete(ws)
   }
 
   private resolveWorkspaceId(explicit?: string) {
@@ -250,13 +351,17 @@ export class CommentsStore {
   }
 
   /** Primary Route A storage: SQLite WAL transactional `editor_comments` table (auto-migrates legacy JSON). */
-  openSqlite(db: DatabaseSync, legacyJsonPath?: string, opts?: { closeOnDispose?: boolean }) {
+  openSqlite(
+    db: DatabaseSync,
+    legacyJsonPath?: string,
+    opts?: { closeOnDispose?: boolean; baseSqlitePath?: string },
+  ) {
     this.closeOwnedDb(db)
     this.db = db
     this.ownsDb = opts?.closeOnDispose ?? true
+    this.baseSqlitePath = opts?.baseSqlitePath ?? ''
     this.file = ''
     this.rows = []
-    db.exec(CREATE_EDITOR_V2_SQL)
     this.ensureWorkspaceColumn(db)
     if (legacyJsonPath) {
       this.migrateLegacyJson(db, legacyJsonPath)
@@ -264,13 +369,32 @@ export class CommentsStore {
     return this
   }
 
-  async openSqliteAsync(db: DatabaseSync, legacyJsonPath?: string, opts?: { closeOnDispose?: boolean }) {
+  /** Workspace-sharded SQLite entry point matching PageStore / TagStore / NoticesStore. */
+  openShardedSqlite(baseSqlitePath: string, legacyJsonPath?: string) {
+    const rootDb = openAndMigrateBiu(baseSqlitePath, { foreignKeys: false })
+    try {
+      return this.openSqlite(rootDb, legacyJsonPath, { closeOnDispose: true, baseSqlitePath })
+    } catch (error) {
+      try {
+        rootDb.close()
+      } catch {
+        /* ignore close error */
+      }
+      throw error
+    }
+  }
+
+  async openSqliteAsync(
+    db: DatabaseSync,
+    legacyJsonPath?: string,
+    opts?: { closeOnDispose?: boolean; baseSqlitePath?: string },
+  ) {
     this.closeOwnedDb(db)
     this.db = db
     this.ownsDb = opts?.closeOnDispose ?? true
+    this.baseSqlitePath = opts?.baseSqlitePath ?? ''
     this.file = ''
     this.rows = []
-    db.exec(CREATE_EDITOR_V2_SQL)
     this.ensureWorkspaceColumn(db)
     if (legacyJsonPath) {
       await this.migrateLegacyJsonAsync(db, legacyJsonPath)
@@ -380,7 +504,8 @@ export class CommentsStore {
     const norm = targetPath ? targetPath.trim() : ''
     const ws = this.resolveWorkspaceId(opts?.workspaceId)
     const { limit, offset } = this.clampListPage(opts)
-    if (this.db) {
+    const db = this.sqliteForWorkspace(opts?.workspaceId)
+    if (db) {
       const clauses: string[] = []
       const params: SQLInputValue[] = []
       if (norm) {
@@ -392,7 +517,7 @@ export class CommentsStore {
         params.push(ws)
       }
       const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
-      const rows = this.db
+      const rows = db
         .prepare(
           `SELECT id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, workspace_id, created_at, updated_at
            FROM editor_comments ${whereSql} ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?`,
@@ -410,8 +535,9 @@ export class CommentsStore {
 
   get(id: string, opts?: { workspaceId?: string }): CommentRow | null {
     const ws = this.resolveWorkspaceId(opts?.workspaceId)
-    if (this.db) {
-      const row = this.db
+    const db = this.sqliteForWorkspace(opts?.workspaceId)
+    if (db) {
+      const row = db
         .prepare(
           `SELECT id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, workspace_id, created_at, updated_at
            FROM editor_comments WHERE id = ?`,
@@ -436,8 +562,9 @@ export class CommentsStore {
     const anchor = normalizeCommentAnchor(input.anchor)
     const workspaceId = this.resolveWorkspaceId(input.workspaceId)
 
-    if (this.db) {
-      const hasStmt = this.db.prepare('SELECT 1 FROM editor_comments WHERE id = ? LIMIT 1')
+    const db = this.sqliteForWorkspace(input.workspaceId)
+    if (db) {
+      const hasStmt = db.prepare('SELECT 1 FROM editor_comments WHERE id = ? LIMIT 1')
       const requested = typeof input.id === 'string' ? input.id.trim() : ''
       let id = requested && isAssignableRecordId(requested) && !hasStmt.get(requested) ? requested : allocateRecordId()
       while (hasStmt.get(id)) id = allocateRecordId()
@@ -456,7 +583,7 @@ export class CommentsStore {
         createdAt: now,
         updatedAt: now,
       }
-      this.db
+      db
         .prepare(
           `INSERT INTO editor_comments (
              id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, workspace_id, created_at, updated_at
@@ -511,7 +638,8 @@ export class CommentsStore {
     opts?: { workspaceId?: string },
   ): CommentRow {
     const ws = this.resolveWorkspaceId(opts?.workspaceId)
-    if (this.db) {
+    const db = this.sqliteForWorkspace(opts?.workspaceId)
+    if (db) {
       const cur = this.get(id, opts)
       if (!cur) throw new Error(`unknown comment: ${id}`)
       const body = patch.body !== undefined ? String(patch.body).trim() : cur.body
@@ -525,7 +653,7 @@ export class CommentsStore {
         anchor,
         updatedAt: Date.now(),
       }
-      this.db
+      db
         .prepare(
           `UPDATE editor_comments
            SET title = ?, body = ?, status = ?, anchor_json = ?, updated_at = ?
@@ -556,21 +684,22 @@ export class CommentsStore {
 
   remove(id: string, opts?: { workspaceId?: string }): boolean {
     const ws = this.resolveWorkspaceId(opts?.workspaceId)
-    if (this.db) {
+    const db = this.sqliteForWorkspace(opts?.workspaceId)
+    if (db) {
       const target = this.get(id, opts)
       if (!target) return false
       const isRoot = !target.parentId && target.threadId === target.id
       if (isRoot) {
         if (ws) {
-          this.db.prepare('DELETE FROM editor_comments WHERE (id = ? OR thread_id = ?) AND workspace_id = ?').run(id, id, ws)
+          db.prepare('DELETE FROM editor_comments WHERE (id = ? OR thread_id = ?) AND workspace_id = ?').run(id, id, ws)
         } else {
-          this.db.prepare('DELETE FROM editor_comments WHERE id = ? OR thread_id = ?').run(id, id)
+          db.prepare('DELETE FROM editor_comments WHERE id = ? OR thread_id = ?').run(id, id)
         }
       } else {
         if (ws) {
-          this.db.prepare('DELETE FROM editor_comments WHERE id = ? AND workspace_id = ?').run(id, ws)
+          db.prepare('DELETE FROM editor_comments WHERE id = ? AND workspace_id = ?').run(id, ws)
         } else {
-          this.db.prepare('DELETE FROM editor_comments WHERE id = ?').run(id)
+          db.prepare('DELETE FROM editor_comments WHERE id = ?').run(id)
         }
       }
       return true
@@ -594,10 +723,11 @@ export class CommentsStore {
     const norm = targetPath.trim()
     if (!norm) return 0
     const ws = this.resolveWorkspaceId(opts?.workspaceId)
-    if (this.db) {
+    const db = this.sqliteForWorkspace(opts?.workspaceId)
+    if (db) {
       const info = ws
-        ? this.db.prepare('DELETE FROM editor_comments WHERE target_path = ? AND workspace_id = ?').run(norm, ws)
-        : this.db.prepare('DELETE FROM editor_comments WHERE target_path = ?').run(norm)
+        ? db.prepare('DELETE FROM editor_comments WHERE target_path = ? AND workspace_id = ?').run(norm, ws)
+        : db.prepare('DELETE FROM editor_comments WHERE target_path = ?').run(norm)
       return Number(info.changes) || 0
     }
     const before = this.rows.length

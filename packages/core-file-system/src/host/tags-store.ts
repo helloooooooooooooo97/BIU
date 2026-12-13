@@ -35,6 +35,7 @@ import { TAGS_COLLECTION_PATH } from '../paths.ts'
 import { strategyForField } from '../shared/group-strategies.ts'
 import { parseStoredBanner, type BannerGalleryItem, type PageBanner } from '../page-banner.ts'
 import { RecordMetaStore, parseMetaRow, type RawRecordMetaRow, type RecordMetaSnapshot } from './record-meta-store.ts'
+import { isSqliteTxOwnedByCurrentContext } from './sqlite-tx.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
@@ -216,6 +217,17 @@ function buildAttrIndexRows(
   }
   return rows
 }
+
+/**
+ * Only skip nested SAVEPOINTs when THIS async context owns the outer transaction (runInSqliteTx), whose
+ * COMMIT / ROLLBACK then covers atomicity. A raw `isTransaction` alone is not enough: another request's
+ * async tx may be open on the shared connection, and partial writes must still roll back via the savepoint.
+ */
+function inSqliteTransaction(db: DatabaseSync): boolean {
+  return isSqliteTxOwnedByCurrentContext(db)
+}
+
+const ATTR_INSERT_CHUNK = 100
 
 /** 分面目录由 File System 管：目录 + 跨表倒排，查询不扫全表。 */
 export class TagStore {
@@ -976,6 +988,10 @@ export class TagStore {
   indexRecord(collection: string, recordId: string, title: string, tagIds: string[]) {
     const db = this.ensure()
     const ids = [...new Set(tagIds.map((id) => String(id).trim()).filter(Boolean))]
+    if (inSqliteTransaction(db)) {
+      this.writeStampRows(db, collection, recordId, title, ids)
+      return
+    }
     db.exec('SAVEPOINT tag_stamp_write')
     try {
       db.prepare('DELETE FROM tag_stamps WHERE collection = ? AND record_id = ?').run(collection, recordId)
@@ -989,6 +1005,15 @@ export class TagStore {
       db.exec('RELEASE tag_stamp_write')
       throw error
     }
+  }
+
+  private writeStampRows(db: DatabaseSync, collection: string, recordId: string, title: string, ids: string[]) {
+    db.prepare('DELETE FROM tag_stamps WHERE collection = ? AND record_id = ?').run(collection, recordId)
+    if (!ids.length) return
+    const placeholders = ids.map(() => '(?, ?, ?, ?)').join(', ')
+    const params: string[] = []
+    for (const tagId of ids) params.push(tagId, collection, recordId, title)
+    db.prepare(`INSERT INTO tag_stamps (tag_id, collection, record_id, title) VALUES ${placeholders}`).run(...params)
   }
 
   recordTagsBatch(collection: string, recordIds: readonly string[]): Map<string, SchemaFieldValue | null> {
@@ -1045,10 +1070,10 @@ export class TagStore {
    */
   withPrefetchedOverlays<T>(
     pairs: ReadonlyArray<{ collection: string; recordId: string }>,
-    opts: { tags?: boolean; meta?: boolean },
+    opts: { tags?: boolean; meta?: boolean; banners?: boolean },
     fn: () => T,
   ): T {
-    if (!pairs.length || (!opts.tags && !opts.meta)) return fn()
+    if (!pairs.length || (!opts.tags && !opts.meta && !opts.banners)) return fn()
     const byCol = new Map<string, string[]>()
     for (const pair of pairs) {
       if (!pair.collection || !pair.recordId) continue
@@ -1076,6 +1101,14 @@ export class TagStore {
         for (const [id, val] of batch) map.set(`${col}\0${id}`, val)
       }
       frame.meta = map
+    }
+    if (opts.banners) {
+      const map = new Map<string, PageBanner | null>()
+      for (const [col, ids] of byCol) {
+        const batch = this.metaStore.recordBannersBatch(col, ids)
+        for (const [id, val] of batch) map.set(`${col}\0${id}`, val)
+      }
+      frame.banners = map
     }
     this.prefetchStack.push(frame)
     try {
@@ -1118,6 +1151,26 @@ export class TagStore {
   ) {
     const value = retainArchivedSchemaValue(tag, packs)
     const db = this.ensure()
+    if (inSqliteTransaction(db)) {
+      // Already inside an outer transaction (create/update/batch): the outer COMMIT / ROLLBACK owns atomicity,
+      // so skip the nested SAVEPOINT round-trips and write tag values + stamps + attr/group indexes directly.
+      const ids = isEmptySchemaValue(value) ? [] : [...new Set(value.tags.map((id) => String(id).trim()).filter(Boolean))]
+      if (isEmptySchemaValue(value)) {
+        db.prepare('DELETE FROM tag_record_values WHERE collection = ? AND record_id = ?').run(collection, recordId)
+      } else {
+        db.prepare(
+          `INSERT INTO tag_record_values (collection, record_id, tag_json)
+           VALUES (?, ?, ?)
+           ON CONFLICT(collection, record_id) DO UPDATE SET tag_json = excluded.tag_json`,
+        ).run(collection, recordId, JSON.stringify(value))
+      }
+      this.writeStampRows(db, collection, recordId, title, ids)
+      this.syncAttrIndexRecord(collection, recordId, value, db)
+      this.updateGroupRecord(collection, recordId, value)
+      if (!skipStatsInvalidate) this.invalidateStatsCache()
+      this.invalidatePrefetchKey(collection, recordId, 'tags')
+      return value
+    }
     db.exec('SAVEPOINT tag_value_write')
     let committed = false
     try {
@@ -1162,10 +1215,7 @@ export class TagStore {
     const db = targetDb ?? this.ensure()
     db.prepare('DELETE FROM tag_attr_index WHERE collection = ? AND record_id = ?').run(collection, recordId)
     if (!value.tags.length) return
-    const insert = db.prepare(
-      `INSERT OR REPLACE INTO tag_attr_index (collection, pack_id, field_key, record_id, val_text, val_num)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    )
+    const pending: Array<[string, string, string, number | null]> = []
     for (const packId of value.tags) {
       const bag = value.values[packId]
       if (!bag || typeof bag !== 'object') continue
@@ -1197,8 +1247,21 @@ export class TagStore {
           }
         }
         if (!valText.trim() && valNum === null) continue
-        insert.run(collection, packId, fieldKey, recordId, valText, valNum)
+        pending.push([packId, fieldKey, valText, valNum])
       }
+    }
+    // Multi-row INSERT: one statement per 100 attributes instead of one per field.
+    for (let i = 0; i < pending.length; i += ATTR_INSERT_CHUNK) {
+      const slice = pending.slice(i, i + ATTR_INSERT_CHUNK)
+      const placeholders = slice.map(() => '(?, ?, ?, ?, ?, ?)').join(', ')
+      const params: Array<string | number | null> = []
+      for (const [packId, fieldKey, valText, valNum] of slice) {
+        params.push(collection, packId, fieldKey, recordId, valText, valNum)
+      }
+      db.prepare(
+        `INSERT OR REPLACE INTO tag_attr_index (collection, pack_id, field_key, record_id, val_text, val_num)
+         VALUES ${placeholders}`,
+      ).run(...params)
     }
   }
 
@@ -1237,7 +1300,12 @@ export class TagStore {
     return this.metaStore.recordBanner(collection, recordId)
   }
 
+  recordBannersBatch(collection: string, recordIds: readonly string[]): Map<string, PageBanner | null> {
+    return this.metaStore.recordBannersBatch(collection, recordIds)
+  }
+
   writeRecordBanner(collection: string, recordId: string, banner: PageBanner | null) {
+    this.invalidatePrefetchKey(collection, recordId, 'banner')
     return this.metaStore.writeRecordBanner(collection, recordId, banner)
   }
 

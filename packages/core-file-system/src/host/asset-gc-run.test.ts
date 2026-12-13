@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import type { BlobStorePort } from '@biu/host-runtime/ports'
 import {
   assetNoticeFiles,
+  previewWorkspaceAssetGc,
   purgeLegacyAssetGcNotices,
   runWorkspaceAssetGc,
   type GcCasAssetsOpts,
@@ -154,5 +155,38 @@ test('runWorkspaceAssetGc never pushes candidate/deleted/fuse notices and purges
     [{ id: 'n-keep', source_key: 'channel:mention:1' }],
   )
   assert.equal(purgeLegacyAssetGcNotices(db), 0)
+  db.close()
+})
+
+test('previewWorkspaceAssetGc lists S3/BlobStorePort objects asynchronously instead of returning 0', async () => {
+  const { hashedAssetName, hashedAssetRel } = await import('@biu/host-storage/cas')
+  const { ASSET_GC_CANDIDATE_MS } = await import('@biu/host-storage/gc')
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE attachments (name TEXT PRIMARY KEY, mime TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'asset');
+    CREATE TABLE gc_candidates (name TEXT PRIMARY KEY, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL);
+  `)
+  const orphanName = hashedAssetName(Buffer.from('s3-preview-orphan'), 'o.png')
+  const orphanKey = `hash/${hashedAssetRel(orphanName).replace(/\\/g, '/')}`
+  const now = 1_700_000_000_000
+  db.prepare('INSERT INTO gc_candidates (name, first_seen, last_seen) VALUES (?, ?, ?)').run(orphanName, now, now)
+
+  const s3Blob: BlobStorePort = {
+    ...createStubBlob(),
+    driver: 's3',
+    list: async () => [orphanKey],
+  }
+
+  const preview = await previewWorkspaceAssetGc(
+    {
+      db,
+      assetsDir: '/nonexistent/pod/assets',
+      sqlitePath: ':memory:',
+      blob: s3Blob,
+    },
+    { now: now + ASSET_GC_CANDIDATE_MS + 1000 },
+  )
+  assert.equal(preview.files, 1)
+  assert.deepEqual(preview.doomed, [orphanName])
   db.close()
 })

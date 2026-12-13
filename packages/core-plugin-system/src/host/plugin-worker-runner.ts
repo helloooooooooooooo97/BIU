@@ -393,9 +393,10 @@ if (data && data.port) {
         }
       },
       annotate(name: string, note: string) {
-        const op = trackOp(rpcCall('tools', 'annotate', [name, note]))
+        const handlerId = nextHandlerId++
+        void trackOp(rpcCall('tools', 'annotate', [name, note, handlerId]))
         return () => {
-          void op.catch(() => undefined)
+          void rpcCall('tools', 'unannotate', [handlerId]).catch(() => undefined)
         }
       },
       schemas() {
@@ -513,8 +514,12 @@ if (data && data.port) {
       }
       return () => undefined
     },
-    on(_event: string, _listener: unknown) {
-      return () => undefined
+    on(eventName: string) {
+      throw new WorkerCapabilityError(
+        pluginId,
+        `on:${String(eventName)}`,
+        `subscribing to host event "${String(eventName)}" is not permitted from isolated store plugins`,
+      )
     },
     emit(eventName: string) {
       throw new WorkerCapabilityError(

@@ -61,7 +61,6 @@ export interface UseBrowserTableBindingsOptions {
   freezeTitle: boolean
   tablePaintNodes: TablePaintNode[]
   tableResetKey: string
-  checkLayoutExtra: string
   error: string
   crumbs: Crumb[]
   compositeCellKeys: Set<string>
@@ -136,7 +135,6 @@ export function useBrowserTableBindings(opts: UseBrowserTableBindingsOptions) {
     freezeTitle,
     tablePaintNodes,
     tableResetKey,
-    checkLayoutExtra,
     error,
     crumbs,
     compositeCellKeys,
@@ -405,7 +403,6 @@ export function useBrowserTableBindings(opts: UseBrowserTableBindingsOptions) {
         freezeTitle,
         nodes: tablePaintNodes,
         resetKey: tableResetKey,
-        checkLayoutExtra,
       }
     }
   })

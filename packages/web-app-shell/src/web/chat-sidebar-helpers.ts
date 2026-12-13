@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react'
 import { getLocale, t } from '@biu/public-i18n'
 import { apiFetch } from '@biu/web-client/api-client'
 import { onAppEvents } from '@biu/web-client/app-events'
+import { hydrateWorkspaceProfile } from '@biu/web-client/workspace-profile'
 import { TIME_BUCKET_ORDER, timeBucketForTimestamp } from '@biu/biu-ui/sidebar-filter-menu'
 import './locales/index.ts'
+import { getAccountMe, readAccountToken } from './shell-account-api.ts'
 import {
   buildSidebarSections,
   compareSessionRows,
@@ -23,16 +25,6 @@ export type AgentSidebarPrefs = {
   status: string
   starred: string
   showTime: boolean
-}
-
-export function setMoveDragPayload(dt: DataTransfer | null | undefined, paneId: string) {
-  if (!dt) return
-  try {
-    dt.setData('text/plain', paneId)
-    dt.effectAllowed = 'move'
-  } catch {
-    /* ignore */
-  }
 }
 
 export function resolveSidebarGroupProjectPath(
@@ -71,8 +63,8 @@ export function useCloudSessionCreators(isCloud: boolean) {
         columns: 'title,email,avatar',
       })
       void Promise.all([
-        apiFetch('/api/account/workspace-profile').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        apiFetch('/api/account/me').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        hydrateWorkspaceProfile().catch(() => null),
+        getAccountMe(readAccountToken()).catch(() => null),
         apiFetch(`/api/db/list?${params.toString()}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
       ]).then(([wp, me, listed]) => {
         if (cancelled) return

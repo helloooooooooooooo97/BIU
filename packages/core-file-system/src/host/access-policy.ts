@@ -29,6 +29,8 @@ export type WorkspaceMembership = {
 export type WorkspaceFiles = {
   activeWorkspaceId(): string | null
   activeWorkspaceIdAsync?(): Promise<string | null>
+  homeWorkspaceId?(): string | null
+  homeWorkspaceIdAsync?(): Promise<string | null>
   workspacePerson?(accountId: string): { accountId: string; workspaceId: string; name: string } | null
   workspacePersonAsync?(accountId: string): Promise<{ accountId: string; workspaceId: string; name: string } | null>
   membership(): WorkspaceMembership
@@ -1197,6 +1199,29 @@ export class DatabaseAccessPolicy {
       return store.isRecordTakenByOtherWorkspace(workspaceId, collection, id)
     }
     return false
+  }
+
+  async isRecordInWorkspaceAsync(collection: string, id: string): Promise<boolean> {
+    const store = this.host.collabStore()
+    if (!store) return true
+    if (!this.useAsyncAuthz()) {
+      const membership = this.workspaceMembership()
+      return !membership || isRecordInWorkspace(membership, collection, id)
+    }
+    const workspaceId = await this.resolveWorkspaceIdAsync()
+    if (!workspaceId) return true
+    const ownershipMap = await this.getOwnershipMapAsync(workspaceId, collection)
+    if (ownershipMap) {
+      if (ownershipMap.has(id)) return true
+      if (currentAccountId()) return false
+      const home = store.homeWorkspaceIdAsync
+        ? await store.homeWorkspaceIdAsync()
+        : store.homeWorkspaceId?.() ?? null
+      if (workspaceId !== home) return false
+      return !(await this.isRecordTakenByOtherWorkspaceAsync(collection, id))
+    }
+    const membership = this.workspaceMembership()
+    return !membership || isRecordInWorkspace(membership, collection, id)
   }
 
   async isCurrentActorExternalAsync(): Promise<boolean> {

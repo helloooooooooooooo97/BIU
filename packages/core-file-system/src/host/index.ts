@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { BoundedMap } from '@biu/web-client/cache'
-import { biuSqlitePath, dataPath } from '@biu/host-storage/data-dir'
-import { dataHome, currentAccountId } from '@biu/host-runtime/data-paths'
+import { biuSqlitePath } from '@biu/host-storage/data-dir'
+import { currentAccountId } from '@biu/host-runtime/data-paths'
 import {
   readEditorContent,
   readEditorContentAsync,
@@ -838,12 +838,18 @@ export class DatabaseService extends Service implements Database {
   rememberAssetUploader(name: string) {
     const file = String(name ?? '').trim()
     if (!file) return
-    const authorization = this.authorization()
-    const actor = authorization?.currentActor()
-    const accountId = actor?.accountId || currentAccountId()
-    const workspaceId = actor?.workspaceId || resolveScopedWorkspaceId(this.ctx)
+    const accountId = currentAccountId()
+    const workspaceId = resolveScopedWorkspaceId(this.ctx)
     if (accountId && workspaceId) {
       this.recentAssetUploaders.set(file, { accountId, workspaceId })
+      return
+    }
+    const authorization = this.authorization()
+    const actor = authorization?.currentActor()
+    const fallbackAccountId = actor?.accountId || accountId
+    const fallbackWorkspaceId = actor?.workspaceId || workspaceId
+    if (fallbackAccountId && fallbackWorkspaceId) {
+      this.recentAssetUploaders.set(file, { accountId: fallbackAccountId, workspaceId: fallbackWorkspaceId })
     }
   }
 
@@ -959,7 +965,10 @@ export class DatabaseService extends Service implements Database {
     await this.requirePath(path, action)
     const authorization = this.authorization()
     if (!authorization) return
-    const actor = authorization.currentActor()
+    const actor =
+      this.tags.hasSqlDriver() && typeof authorization.currentActorAsync === 'function'
+        ? await authorization.currentActorAsync()
+        : authorization.currentActor()
     if (!actor) throw new Error('permission denied: UNAUTHENTICATED')
     const refs = await this.tags.recordsReferencingAssetAsync(name)
     if (refs.length === 0) {
@@ -2151,7 +2160,7 @@ export function apply(ctx: Context) {
     return () => clearInterval(tick)
   }, 'core-file-system.asset-gc')
   const contentTurns = new ContentTurnService(ctx).open(
-    process.env.VITEST ? ':memory:' : dataPath(dataHome(), 'content-turns.json'),
+    process.env.VITEST ? ':memory:' : biuSqlitePath(),
   )
   registerDatabaseTools(ctx, db)
 

@@ -286,13 +286,14 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     if (query) return query
     return String(body?.password ?? '')
   }
-  const rememberShareLan = (route: { req: { headers: IncomingMessage['headers'] } }) => {
+  const rememberShareLan = (route: { req: { headers: IncomingMessage['headers'] } }, shareWorkspaceId?: string) => {
     if (getRuntimePolicy().hostMode === 'cloud') return
     const code = String(route.req.headers['x-lan-member'] ?? '').trim()
     if (!code) return
     try {
       const account = getAccountService(ctx)
-      const workspaceId = account?.store?.activeWorkspaceId?.() ?? ''
+      const workspaceId = String(shareWorkspaceId ?? '').trim() || (account?.store?.activeWorkspaceId?.() ?? '')
+      if (!workspaceId) return
       account?.store?.rememberLanMember?.(workspaceId, code)
     } catch {
       /* 没有账号库时分享页仍可打开 */
@@ -424,7 +425,10 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     const workspaceId = reqWorkspaceId || collabStore?.activeWorkspaceId?.() || ''
     const share = await shares.findRecordAsync(collection, recordId, reqWorkspaceId || undefined)
     let viewPublicStats: { matchedCount: number; publicCount: number } | undefined
-    if (normalizeCollectionPath(collection) === VIEWS_COLLECTION_PATH && recordId) {
+    const rawIncludeStats = route.query.get('includeStats') ?? route.query.get('stats')
+    const wantViewStats =
+      Boolean(share) || rawIncludeStats === '1' || rawIncludeStats === 'true'
+    if (wantViewStats && normalizeCollectionPath(collection) === VIEWS_COLLECTION_PATH && recordId) {
       viewPublicStats =
         (await computeViewPublicStats(
           db,
@@ -649,7 +653,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       return
     }
     if (!(await verifySharePassword(route, token, share, body))) return
-    rememberShareLan(route)
+    rememberShareLan(route, share.workspaceId)
     try {
       const snapshot = await runInShareContext(share, () =>
         buildShareSnapshot(db, savedViews, share, shareSnapshotOpts(route.query, share)),
@@ -912,54 +916,10 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     }
   }
 
-  const putDbFile = async (route: Parameters<Parameters<typeof ctx.http.route>[2]>[0], legacyAssetOnly = false) => {
-    try {
-      const name = route.params.name ?? ''
-      const path = route.query.get('path') || String(route.req.headers['x-biu-resource-path'] ?? '')
-      if (path) await db.requireAssetForPath(name, path, 'resource:update')
-      else if (legacyAssetOnly) await db.requireAssetAsync(name, 'resource:update')
-      else {
-        route.send(400, { error: 'resource path required' })
-        return
-      }
-      const bytes = await route.bytes()
-      const written = isHashedAssetName(name)
-        ? await assets.write(name, bytes)
-        : await assets.writeDoc(name, bytes, { etag: parseIfMatch(route.req.headers['if-match']) })
-      await db.tags.putAttachmentAsync({
-        name: written.name,
-        etag: written.etag,
-        mime: mimeOfAsset(written.name),
-        bytes: written.bytes,
-        kind: 'asset',
-        storage: written.storage,
-      })
-      db.rememberAssetUploader?.(written.name)
-      if (path) await linkUploadedAssetAsync(db, path, written.name)
-      const assetWs = resolveScopedWorkspaceId(ctx)
-      const assetAccount = currentAccountId()
-      const assetPrivacy = await db.resolveAssetBroadcastPrivacyAsync?.(written.name, path)
-      const targetAccount = assetPrivacy?.accountId || assetAccount
-      ctx.http.broadcast?.(
-        DATABASE_CHANNEL,
-        databaseChannelPayload('asset', {
-          asset: { name: written.name, etag: written.etag },
-          ...(assetPrivacy?.privateOnly ? { private: true } : {}),
-        }),
-        assetWs || undefined,
-        targetAccount || undefined,
-      )
-      route.send(200, { ok: true, ...written })
-    } catch (error) {
-      if (error instanceof AssetConflictError) {
-        route.send(409, { error: 'etag conflict', etag: error.etag })
-        return
-      }
-      route.send(400, { error: String(error) })
-    }
-  }
-
-  const putHashFile: Parameters<typeof ctx.http.route>[2] = async (route) => {
+  const writeUploadedAsset = async (
+    route: Parameters<Parameters<typeof ctx.http.route>[2]>[0],
+    mode: 'doc' | 'hash',
+  ) => {
     try {
       const name = route.params.name ?? ''
       const path = route.query.get('path') || String(route.req.headers['x-biu-resource-path'] ?? '')
@@ -969,7 +929,10 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       }
       await db.requireAssetForPath(name, path, 'resource:update')
       const bytes = await route.bytes()
-      const written = await assets.write(name, bytes)
+      const written =
+        mode === 'hash' || isHashedAssetName(name)
+          ? await assets.write(name, bytes)
+          : await assets.writeDoc(name, bytes, { etag: parseIfMatch(route.req.headers['if-match']) })
       await db.tags.putAttachmentAsync({
         name: written.name,
         etag: written.etag,
@@ -995,16 +958,18 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       )
       route.send(200, { ok: true, ...written })
     } catch (error) {
+      if (mode === 'doc' && error instanceof AssetConflictError) {
+        route.send(409, { error: 'etag conflict', etag: error.etag })
+        return
+      }
       route.send(400, { error: String(error) })
     }
   }
 
-  ctx.http.route('PUT', '/api/db/file/hash/:name', putHashFile)
+  ctx.http.route('PUT', '/api/db/file/hash/:name', (route) => writeUploadedAsset(route, 'hash'))
   ctx.http.route('GET', '/api/db/file/:name', serveDbFile)
-  ctx.http.route('PUT', '/api/db/file/:name', putDbFile)
-  // Compatibility aliases share authorization, ETag handling and attachment tracking.
+  ctx.http.route('PUT', '/api/db/file/:name', (route) => writeUploadedAsset(route, 'doc'))
+  // Read-only compatibility aliases share authorization and ETag handling.
   ctx.http.route('GET', '/api/page/file/:name', serveDbFile)
-  ctx.http.route('PUT', '/api/page/file/:name', (route) => putDbFile(route, true))
   ctx.http.route('GET', '/api/doc/file/:name', serveDbFile)
-  ctx.http.route('PUT', '/api/doc/file/:name', putDbFile)
 }

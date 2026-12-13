@@ -1,8 +1,6 @@
 import { createExternalStore } from '@biu/web-client/external-store'
-import { t, type TranslateFn } from '@biu/public-i18n'
 import { useSyncExternalStore, type ComponentType } from 'react'
 import { Service, type Context } from 'cordis'
-import './locales/index.ts'
 
 function normalizePath(pathname: string) {
   if (!pathname || pathname === '/') return '/'
@@ -21,29 +19,11 @@ export type AppModule = {
   Icon?: ComponentType<{ className?: string }>
 }
 
-export function resolveAppModuleLabel(
-  mod: Pick<AppModule, 'label' | 'labelKey'>,
-  translate: TranslateFn = t,
-): string {
-  if (!mod.labelKey) return mod.label
-  return translate(mod.labelKey, undefined, { fallback: mod.label })
-}
-
-export function resolveAppModuleDescription(
-  mod: Pick<AppModule, 'description' | 'descriptionKey'>,
-  translate: TranslateFn = t,
-): string | undefined {
-  if (!mod.descriptionKey) return mod.description
-  return translate(mod.descriptionKey, undefined, { fallback: mod.description ?? mod.descriptionKey })
-}
-
 const AGENT: AppModule = {
   id: 'agent',
   label: 'Agent',
-  labelKey: 'slots:module.agent.label',
   path: '/',
   description: 'Session chat, tools, and debug event log',
-  descriptionKey: 'slots:module.agent.description',
   order: 0,
 }
 

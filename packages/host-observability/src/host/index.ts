@@ -64,8 +64,7 @@ import { RuntimeCollector } from './runtime-collector.ts'
 import { TenantHotspotTracker } from './tenant-hotspot.ts'
 import { ProfilerBusyError, RuntimeProfiler, clampProfileDurationSec } from './profiler.ts'
 import {
-  constantTimeEquals,
-  isMetricsRequestLoopback,
+  authorizeMetricsTokenOrLoopback,
   registerObservabilityRoutes,
   type HttpRouteRegistrar,
 } from './http-routes.ts'
@@ -521,7 +520,6 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         },
       },
     )
-    this.runtimeCollector.enablePromDefaultMetrics()
 
     // Register core internal observability caches so utilization is always visible
     this.registerCacheStat('obs:sql-fingerprints', () => getFingerprintCacheStats())
@@ -655,10 +653,12 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   }
 
   recordAuthMs(ms: number): void {
+    if (!this.activeTrace()) return
     this.traceStore.recordAuthMs(ms)
   }
 
   recordCompressMs(ms: number): void {
+    if (!this.activeTrace()) return
     this.traceStore.recordCompressMs(ms)
   }
 
@@ -697,6 +697,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   }
 
   setTraceWorkspace(workspaceId: string): void {
+    if (!this.activeTrace()) return
     this.traceStore.setTraceWorkspace(workspaceId)
   }
 
@@ -2168,20 +2169,8 @@ export function startWorkerMetricsServer(
       }
 
       if (method === 'GET' && url.pathname === '/metrics') {
-        const configuredToken = String(process.env.BIU_METRICS_TOKEN ?? '').trim()
-        const authHeader = String(req.headers.authorization ?? '')
-        const bearer = /^Bearer\s+(\S+)$/i.exec(authHeader)?.[1] ?? ''
         const queryToken = String(url.searchParams.get('token') ?? '').trim()
-
-        let allowed = false
-        if (configuredToken) {
-          const candidate = bearer || queryToken
-          if (candidate && constantTimeEquals(candidate, configuredToken)) {
-            allowed = true
-          }
-        } else if (isMetricsRequestLoopback(req)) {
-          allowed = true
-        }
+        const { allowed, configuredToken } = authorizeMetricsTokenOrLoopback(req, queryToken)
 
         if (!allowed) {
           const errPayload = Buffer.from(

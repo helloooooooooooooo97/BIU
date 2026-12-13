@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ContentTurnStore, MAX_CONTENT_TURN_SESSIONS } from './content-turn-store.ts'
@@ -63,10 +63,10 @@ test('summaries count lines and omit create ops', () => {
   assert.equal(sum.filter((row) => row.kind === 'create').length, 0)
 })
 
-test('ContentTurnStore retains 200+ concurrent user sessions and persists atomically via temp+rename', async () => {
+test('ContentTurnStore retains 200+ concurrent user sessions and persists across SQLite reopen', async () => {
   assert.ok(MAX_CONTENT_TURN_SESSIONS >= 256)
   const dir = mkdtempSync(join(tmpdir(), 'biu-content-turns-'))
-  const file = join(dir, 'content-turns.json')
+  const file = join(dir, 'biu.sqlite')
   try {
     const store = new ContentTurnStore().open(file)
     for (let i = 0; i < 220; i += 1) {
@@ -82,14 +82,12 @@ test('ContentTurnStore retains 200+ concurrent user sessions and persists atomic
     // All 220 sessions survive without premature eviction
     assert.equal(store.snapshot('sess-0', 1, '/pages/p-0')?.after, 'a\nline-0\n')
     assert.equal(store.snapshot('sess-219', 1, '/pages/p-219')?.after, 'a\nline-219\n')
-
-    // Concurrent flushes remain serialized and leave valid JSON with no leftover .tmp files
-    await Promise.all([store.flushNow(), store.flushNow(), store.flushNow()])
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { sessions: Record<string, unknown> }
-    assert.equal(Object.keys(parsed.sessions).length, 220)
-    const files = readdirSync(dir)
-    assert.equal(files.some((name) => name.endsWith('.tmp')), false)
     store.dispose()
+
+    const reopened = new ContentTurnStore().open(file)
+    assert.equal(reopened.snapshot('sess-0', 1, '/pages/p-0')?.after, 'a\nline-0\n')
+    assert.equal(reopened.snapshot('sess-219', 1, '/pages/p-219')?.after, 'a\nline-219\n')
+    reopened.dispose()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

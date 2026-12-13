@@ -1,8 +1,6 @@
 import {
-  clearScopedStorage,
   currentStorageWorkspaceId,
   flushDeferredStorageWrites,
-  getTrackedScopedStorageKeys,
   readStorageJson,
   readStorageString,
   removeStorageKey,
@@ -15,10 +13,8 @@ import {
 } from './client-storage.ts'
 
 export {
-  clearScopedStorage,
   currentStorageWorkspaceId,
   flushDeferredStorageWrites,
-  getTrackedScopedStorageKeys,
   readStorageJson,
   readStorageString,
   removeStorageKey,
@@ -49,7 +45,7 @@ export function isStorageAvailable(area: StorageArea = 'local'): boolean {
  * Preserves existing `biu.workspaceId` persisted keys without migration breakage.
  */
 export function readActiveWorkspaceId(): string {
-  return readStorageString('biu.workspaceId', 'session')?.trim() || readStorageString('biu.workspaceId')?.trim() || ''
+  return currentStorageWorkspaceId()
 }
 
 /**
@@ -57,53 +53,4 @@ export function readActiveWorkspaceId(): string {
  */
 export function readAccountToken(): string {
   return readStorageString('biu.account.token')?.trim() || ''
-}
-
-export interface TypedStorageSpec<T> {
-  key: string
-  fallback: T
-  area?: StorageArea
-  scope?: StorageScope
-  validate?: (value: unknown) => value is T
-}
-
-export interface TypedStorageHandle<T> {
-  readonly key: string
-  get(): T
-  set(value: T): boolean
-  setDeferred(value: T, delayMs?: number): void
-  remove(): boolean
-}
-
-/**
- * Creates a typed, try-catch safe storage handle backed by `client-storage`.
- * Supports optional `scope: 'workspace'` namespacing so switching workspaces or
- * logging out can clear workspace-scoped keys via `clearScopedStorage()`.
- */
-export function createTypedStorage<T>(spec: TypedStorageSpec<T>): TypedStorageHandle<T> {
-  const area: StorageArea = spec.area ?? 'local'
-  const scope: StorageScope = spec.scope ?? 'global'
-  const readOpts: StorageReadOptions = { area, scope }
-
-  return {
-    key: spec.key,
-    get(): T {
-      const value = readStorageJson<unknown>(spec.key, spec.fallback, readOpts)
-      if (spec.validate && !spec.validate(value)) return spec.fallback
-      return value as T
-    },
-    set(value: T): boolean {
-      return writeStorageJson(spec.key, value, { area, scope })
-    },
-    setDeferred(value: T, delayMs?: number): void {
-      try {
-        writeStorageStringDeferred(spec.key, JSON.stringify(value), { area, scope, delayMs })
-      } catch {
-        /* ignore non-serializable values */
-      }
-    },
-    remove(): boolean {
-      return removeStorageKey(spec.key, readOpts)
-    },
-  }
 }

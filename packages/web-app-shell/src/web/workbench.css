@@ -453,13 +453,6 @@
   flex-direction: column;
 }
 
-.inspector-split-child {
-  display: flex;
-  min-height: 0;
-  min-width: 0;
-  overflow: hidden;
-}
-
 .inspector-split-leaf {
   position: relative;
   display: flex;
@@ -980,37 +973,12 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
   display: none;
 }
 
-.inspector-more,
 .inspector-add {
   position: relative;
   flex: none;
   z-index: 4;
   display: flex;
   align-items: center;
-}
-
-.inspector-more-menu.is-fixed {
-  position: fixed;
-  z-index: 140;
-}
-
-.inspector-more-menu {
-  width: max-content;
-  max-height: min(70vh, 480px);
-  overflow: auto;
-  border: var(--biu-stroke-width) solid var(--biu-color-border-popover);
-  border-radius: var(--biu-radius-popover);
-  background: var(--biu-color-bg-popover);
-  padding: 4px;
-  box-shadow: var(--biu-shadow-popover);
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.inspector-more-menu .fsdb-detail-more-item {
-  width: auto;
-  white-space: nowrap;
 }
 
 .inspector-add-menu.is-fixed {
@@ -1034,23 +1002,6 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
   display: flex;
   flex-direction: column;
   gap: 4px;
-}
-
-.inspector-add-owner {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 2px 8px 6px;
-  color: var(--biu-color-text);
-  font-size: var(--biu-font-size-4);
-  font-weight: var(--biu-font-weight-semibold);
-  line-height: 1.3;
-}
-
-.inspector-add-owner.has-open {
-  margin-bottom: 2px;
-  padding-bottom: 8px;
-  border-bottom: var(--biu-stroke-width) solid var(--biu-color-border);
 }
 
 .inspector-add-row {
@@ -1118,15 +1069,6 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
   cursor: pointer;
 }
 
-.inspector-add-foot {
-  border-top: var(--biu-stroke-width) solid var(--biu-color-border);
-  margin-top: 4px;
-  padding-top: 4px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 .inspector-catalog-item.is-active {
   color: var(--biu-color-icon-active);
 }
@@ -1168,7 +1110,6 @@ html:not(.dark) .inspector-tab.is-active .fsdb-crumb-btn:hover {
 }
 
 html:not(.dark) .inspector-add-menu,
-html:not(.dark) .inspector-add-owner,
 html:not(.dark) .inspector-add-row,
 html:not(.dark) .inspector-add-row-main,
 html:not(.dark) .inspector-add-row.is-active .inspector-add-row-main,

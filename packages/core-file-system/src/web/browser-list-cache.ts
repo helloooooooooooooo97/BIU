@@ -893,7 +893,6 @@ export type TableHoldSnap = {
   freezeTitle: boolean
   nodes: TablePaintNode[]
   resetKey: string
-  checkLayoutExtra: string
   schema?: CollectionSchema
 }
 
@@ -907,7 +906,6 @@ export function emptyListHold(prev: TableHoldSnap | null, view: SavedView | null
     freezeTitle: !!view?.freezeTitle,
     nodes: EMPTY_HOLD_NODES,
     resetKey: listHoldResetKey(view, path),
-    checkLayoutExtra: '',
   }
 }
 
@@ -988,7 +986,6 @@ export function listHoldFromCache(cached: ListCacheSnap, view: SavedView | null,
     freezeTitle: !!view?.freezeTitle,
     nodes,
     resetKey: listHoldResetKey(view, path),
-    checkLayoutExtra: '',
     schema,
   }
 }

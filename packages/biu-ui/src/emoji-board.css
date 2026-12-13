@@ -42,14 +42,6 @@
   background: var(--biu-color-bg-hover);
 }
 
-.fsdb-emoji-picker-foot {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: var(--biu-stroke-width) solid color-mix(in srgb, var(--biu-color-border) 55%, transparent);
-}
-
 .fsdb-emoji-picker-clear {
   display: grid;
   place-items: center;

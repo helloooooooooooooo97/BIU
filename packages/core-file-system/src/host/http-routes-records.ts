@@ -390,7 +390,28 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   })
 
   ctx.http.route('GET', '/api/db/read', async (route) => {
-    await sendDatabaseRoute(route, () => db.read(route.query.get('path') || '/'))
+    await sendDatabaseRoute(route, async () => {
+      const result = await db.read(route.query.get('path') || '/')
+      if (!result || typeof result !== 'object' || !('kind' in result) || result.kind !== 'record') {
+        return result
+      }
+      const rawIncludeSchema = route.query.get('includeSchema')
+      const omitSchema = rawIncludeSchema === '0' || rawIncludeSchema === 'false'
+      const columns = parseListColumnsParam(route.query.get('columns'))
+      if (!omitSchema && !columns?.length) return result
+      const out: Record<string, unknown> = { ...(result as Record<string, unknown>) }
+      if (omitSchema) delete out.schema
+      if (columns?.length && out.value && typeof out.value === 'object' && !Array.isArray(out.value)) {
+        const src = out.value as Record<string, unknown>
+        const projected: Record<string, unknown> = {}
+        if ('id' in src) projected.id = src.id
+        for (const col of columns) {
+          if (col in src) projected[col] = src[col]
+        }
+        out.value = projected
+      }
+      return out
+    })
   })
 
   ctx.http.route('GET', '/api/db/preview-status', async (route) => {

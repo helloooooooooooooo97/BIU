@@ -55,6 +55,10 @@ const VIRTUAL_WEB = 'virtual:cordis-web-runtime'
 const RESOLVED_WEB = `\0${VIRTUAL_WEB}`
 const PACKAGED_MODULES = Symbol.for('biu.packagedHostModules')
 
+type PackagedGlobal = typeof globalThis & {
+  [PACKAGED_MODULES]?: Record<string, () => Promise<unknown>>
+}
+
 export function pluginWebSpecifier(item: CordisPluginEntry): string | undefined {
   return item.web
 }
@@ -118,49 +122,55 @@ export function allConfiguredEntries(root: string): CordisPluginEntry[] {
   return [...(config.host ?? []), ...(config.web ?? []), ...(config.plugins ?? [])]
 }
 
-const WORKSPACE_PKG_DIR_CACHE_MAX = 32
-const workspacePkgDirCache = new Map<string, { mtimeMs: number; dirs: Map<string, string> }>()
+const WORKSPACE_PKG_INDEX_CACHE_MAX = 32
+const workspacePkgIndexCache = new Map<string, { mtimeMs: number; index: Map<string, WorkspacePackageMeta> }>()
 
-function loadWorkspacePkgDirMap(root: string): Map<string, string> | null {
+function readWorkspacePackageIndex(root: string): Map<string, WorkspacePackageMeta> {
   const base = join(root, 'packages')
   let mtimeMs: number
   try {
     mtimeMs = statSync(base).mtimeMs
   } catch {
-    workspacePkgDirCache.delete(root)
-    return null
+    workspacePkgIndexCache.delete(root)
+    return new Map()
   }
-  const cached = workspacePkgDirCache.get(root)
-  if (cached && cached.mtimeMs === mtimeMs) return cached.dirs
-  const dirs = new Map<string, string>()
+  const cached = workspacePkgIndexCache.get(root)
+  if (cached && cached.mtimeMs === mtimeMs) return cached.index
+  const map = new Map<string, WorkspacePackageMeta>()
   for (const dir of readdirSync(base)) {
-    const pkgFile = join(base, dir, 'package.json')
+    const pkgDir = join(base, dir)
+    const pkgFile = join(pkgDir, 'package.json')
     if (!existsSync(pkgFile)) continue
     try {
-      const pkg = JSON.parse(readFileSync(pkgFile, 'utf8')) as { name?: string }
-      if (pkg.name) dirs.set(pkg.name, join(base, dir))
+      const pkgMtime = statSync(pkgFile).mtimeMs
+      const pkg = JSON.parse(readFileSync(pkgFile, 'utf8')) as {
+        name?: string
+        exports?: unknown
+        main?: string
+      }
+      if (!pkg.name) continue
+      map.set(pkg.name, { dir: pkgDir, pkgFile, mtimeMs: pkgMtime, exports: pkg.exports, main: pkg.main })
     } catch {
       /* skip corrupt package.json */
     }
   }
-  if (workspacePkgDirCache.size >= WORKSPACE_PKG_DIR_CACHE_MAX) {
-    const oldest = workspacePkgDirCache.keys().next().value
-    if (oldest !== undefined) workspacePkgDirCache.delete(oldest)
+  if (workspacePkgIndexCache.size >= WORKSPACE_PKG_INDEX_CACHE_MAX) {
+    const oldest = workspacePkgIndexCache.keys().next().value
+    if (oldest !== undefined) workspacePkgIndexCache.delete(oldest)
   }
-  workspacePkgDirCache.set(root, { mtimeMs, dirs })
-  return dirs
+  workspacePkgIndexCache.set(root, { mtimeMs, index: map })
+  return map
 }
 
 export function findWorkspacePackageDir(root: string, packageName: string): string | null {
   const { name } = splitPackageRef(packageName)
-  const dirs = loadWorkspacePkgDirMap(root)
-  if (!dirs) return null
-  const hit = dirs.get(name)
-  if (hit && existsSync(join(hit, 'package.json'))) return hit
+  const index = readWorkspacePackageIndex(root)
+  const hit = index.get(name)
+  if (hit && existsSync(hit.pkgFile)) return hit.dir
   if (hit) {
     // Package directory was deleted without bumping parent mtime on some FS — invalidate once and re-scan.
-    workspacePkgDirCache.delete(root)
-    return loadWorkspacePkgDirMap(root)?.get(name) ?? null
+    workspacePkgIndexCache.delete(root)
+    return readWorkspacePackageIndex(root).get(name)?.dir ?? null
   }
   return null
 }
@@ -177,16 +187,19 @@ function exportRel(
 export function packageEntryFile(pkgDir: string, specifier = '.'): string {
   const { subpath } = specifier.startsWith('.') || specifier === '.' ? { subpath: specifier } : splitPackageRef(specifier)
   const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')) as {
-    exports?: Record<string, string | { default?: string; import?: string }>
+    exports?: unknown
     main?: string
   }
   const key = subpath === '.' ? '.' : subpath
-  const rel = exportRel(pkg.exports?.[key], pkg.main || 'src/index.ts')
+  const rel = resolveExportSubpath(pkg.exports, pkg.main, key)
+  if (!rel) {
+    throw new Error(`subpath "${key}" is not exported by ${pkgDir}`)
+  }
   return join(pkgDir, rel)
 }
 
 export async function importConfiguredPackage(root: string, packageName: string) {
-  const packaged = (globalThis as any)[PACKAGED_MODULES] as Record<string, () => Promise<unknown>> | undefined
+  const packaged = (globalThis as PackagedGlobal)[PACKAGED_MODULES]
   if (packaged && Object.prototype.hasOwnProperty.call(packaged, packageName)) {
     return packaged[packageName]()
   }
@@ -315,30 +328,6 @@ function resolveExportSubpath(exportsField: unknown, mainField: string | undefin
   return null
 }
 
-function readWorkspacePackageIndex(root: string): Map<string, WorkspacePackageMeta> {
-  const map = new Map<string, WorkspacePackageMeta>()
-  const base = join(root, 'packages')
-  if (!existsSync(base)) return map
-  for (const dir of readdirSync(base)) {
-    const pkgDir = join(base, dir)
-    const pkgFile = join(pkgDir, 'package.json')
-    if (!existsSync(pkgFile)) continue
-    try {
-      const mtimeMs = statSync(pkgFile).mtimeMs
-      const pkg = JSON.parse(readFileSync(pkgFile, 'utf8')) as {
-        name?: string
-        exports?: unknown
-        main?: string
-      }
-      if (!pkg.name) continue
-      map.set(pkg.name, { dir: pkgDir, pkgFile, mtimeMs, exports: pkg.exports, main: pkg.main })
-    } catch {
-      /* skip */
-    }
-  }
-  return map
-}
-
 function resolveWithIndex(
   index: Map<string, WorkspacePackageMeta>,
   specifier: string,
@@ -397,6 +386,7 @@ export function cordisPluginsVite(root = process.cwd()): VitePlugin {
       if (resolved) return resolved
       // 若开发期新增了 packages/* 目录，按需刷新一次索引再试
       if (id.startsWith('@biu/')) {
+        workspacePkgIndexCache.delete(root)
         workspaceIndex = readWorkspacePackageIndex(root)
         return resolveWithIndex(workspaceIndex, id)
       }
@@ -405,9 +395,11 @@ export function cordisPluginsVite(root = process.cwd()): VitePlugin {
     load(id) {
       if (id === RESOLVED_UI) {
         const lines: string[] = []
+        const seenWeb = new Set<string>()
         for (const item of allConfiguredEntries(root)) {
           const web = pluginWebSpecifier(item)
-          if (!web) continue
+          if (!web || seenWeb.has(web)) continue
+          seenWeb.add(web)
           const dir = findWorkspacePackageDir(root, web)
           if (!dir) {
             console.warn(`[cordis-plugins] web package missing: ${web}`)

@@ -16,7 +16,6 @@ export type ChatOutlineItem = {
   level: 2
 }
 
-const OPEN_KEY = 'cordis.chatOutline.open'
 const FILTER_KEY = 'cordis.chatOutline.filter'
 
 const outlineStore = createExternalStore<number>(0)
@@ -27,23 +26,6 @@ function emitOutlineChange() {
 
 export function subscribeChatOutline(fn: () => void) {
   return outlineStore.subscribe(fn)
-}
-
-export function getChatOutlineOpen(): boolean {
-  try {
-    return readStorageString(OPEN_KEY) === '1'
-  } catch {
-    return false
-  }
-}
-
-export function setChatOutlineOpen(open: boolean) {
-  try {
-    writeStorageString(OPEN_KEY, open ? '1' : '0')
-  } catch {
-    /* ignore */
-  }
-  emitOutlineChange()
 }
 
 export function getChatOutlineFilter(): ChatOutlineFilter {
