@@ -4,7 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { extractHtmlContentAndImages, extForImage, isImageContentType, looksLikeImageUrl } from './html.ts'
-import { loadRaw, webImageDir, type ResolvedTarget } from './http.ts'
+import { loadRaw, pruneWebImageDir, sniffImageMime, webImageDir, type ResolvedTarget } from './http.ts'
 import { WebError, type WebFetchProvider, type WebFetchRequest, type WebFetchResult } from './types.ts'
 
 export { webImageDir }
@@ -85,18 +85,29 @@ export function isPrivateIp(rawIp: string): boolean {
     const h = expandIpv6Hextets(ip)
     if (!h) return true
     const allZeroPrefix = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0
-    // :: (unspecified) and ::1 (loopback)
-    if (allZeroPrefix && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true
+    // ::/96 (unspecified ::, loopback ::1, and deprecated IPv4-compatible ::a.b.c.d)
+    if (allZeroPrefix && h[5] === 0) return true
     // ::ffff:0:0/96 (IPv4-mapped IPv6, both dotted and hex forms)
     if (allZeroPrefix && h[5] === 0xffff) {
       const v4 = `${h[6]! >> 8}.${h[6]! & 0xff}.${h[7]! >> 8}.${h[7]! & 0xff}`
       return isPrivateIpv4(v4)
+    }
+    // ::ffff:0:0:0/96 (IPv4-translated IPv6, RFC 2765)
+    if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
+      return true
     }
     // 64:ff9b::/96 (NAT64 well-known prefix embedding IPv4)
     if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
       const v4 = `${h[6]! >> 8}.${h[6]! & 0xff}.${h[7]! >> 8}.${h[7]! & 0xff}`
       return isPrivateIpv4(v4)
     }
+    // 2002::/16 (6to4 embedding IPv4 in hextets 1..2)
+    if (h[0] === 0x2002) {
+      const v4 = `${h[1]! >> 8}.${h[1]! & 0xff}.${h[2]! >> 8}.${h[2]! & 0xff}`
+      return isPrivateIpv4(v4)
+    }
+    // 2001::/32 (Teredo tunneling)
+    if (h[0] === 0x2001 && h[1] === 0) return true
     // fc00::/7 (unique local)
     if ((h[0]! & 0xfe00) === 0xfc00) return true
     // fe80::/10 (link-local)
@@ -184,19 +195,8 @@ async function saveImageFile(url: string, mime: string, bytes: Buffer) {
   const hash = createHash('sha1').update(bytes).digest('hex').slice(0, 12)
   const dest = join(dir, `${hash}${extForImage(mime, url)}`)
   await writeFile(dest, bytes)
+  void pruneWebImageDir(dir).catch(() => undefined)
   return dest
-}
-
-function sniffImageMime(bytes: Buffer): string | null {
-  if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'image/png'
-  if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg'
-  if (bytes[0] === 0x47 && bytes[1] === 0x49) return 'image/gif'
-  if (bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') {
-    return 'image/webp'
-  }
-  const head = bytes.toString('utf8', 0, Math.min(256, bytes.length)).trimStart()
-  if (head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg'))) return 'image/svg+xml'
-  return null
 }
 
 function sniffOrFallback(bytes: Buffer, url: string) {

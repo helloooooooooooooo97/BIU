@@ -11,7 +11,7 @@ import {
   readHostAppVersion,
   type FetchLike,
 } from './github-registry.ts'
-import type { ReleaseSnapshotEntry, TakedownRecord } from './version-store.ts'
+import type { PluginVersionIndex, ReleaseSnapshotEntry, TakedownRecord } from './version-store.ts'
 import {
   hashInstalledPluginCode,
   isDirectory,
@@ -29,6 +29,7 @@ import {
   type PluginStoreInternals,
   type PluginVersionsResult,
   type SandboxSummary,
+  type StoreAccountStore,
   type StoreListing,
   type StoreManifest,
 } from './plugin-store-types.ts'
@@ -76,6 +77,121 @@ export function buildDetachedListing(
   }
 }
 
+type UserPluginInstallRow = NonNullable<
+  ReturnType<NonNullable<StoreAccountStore['getUserPluginInstall']>>
+>
+type PublicPluginReleaseRow = ReturnType<
+  NonNullable<StoreAccountStore['listPublicPluginReleases']>
+>[number]
+
+function applyLocalViewerOverlay(
+  item: StoreListing,
+  pinned: string | undefined,
+  vIndex: PluginVersionIndex,
+  bundle: ReturnType<typeof emptyActivationBundle> | undefined,
+): StoreListing {
+  const pinnedRel = pinned ? vIndex.releases.find((r) => r.codeHash === pinned) : undefined
+  const base = pinned
+    ? {
+        ...item,
+        codeVersion: pinned,
+        pinnedVersion: pinned,
+        ...(pinnedRel ? { versionLabel: pinnedRel.label } : {}),
+      }
+    : item
+  if (!bundle) return base
+  const view = resolveViewerActivation('plugin', bundle, base.enabled)
+  return { ...base, enabled: view.enabled, running: view.enabled, activationScope: view.summary }
+}
+
+function applyAccountViewerOverlay(
+  store: PluginStoreInternals,
+  item: StoreListing,
+  vIndex: PluginVersionIndex,
+  install: UserPluginInstallRow | null | undefined,
+  isLoaded: boolean,
+  bundle: ReturnType<typeof emptyActivationBundle>,
+): StoreListing {
+  const view = resolveViewerActivation('plugin', bundle, isLoaded)
+  const pinnedRel = install ? vIndex.releases.find((r) => r.codeHash === install.versionHash) : undefined
+  const canReadSource = store.viewerCanReadSourceRecord(item.id)
+  const publicHashes = store.approvedPublicHashesFor(item.id)
+  const isPublicOnly = !item.builtin && publicHashes.size > 0 && rbacEnforced() && !canReadSource
+  const approvedRels = isPublicOnly ? vIndex.releases.filter((r) => publicHashes.has(r.codeHash)) : []
+  const latestPublicRel = approvedRels[approvedRels.length - 1]
+  const detached = Boolean(install && rbacEnforced() && !canReadSource && !isPublicOnly)
+  return {
+    ...item,
+    enabled: isLoaded,
+    running: isLoaded,
+    activationScope: view.summary,
+    ...(!item.builtin && publicHashes.size > 0
+      ? { publicPlugin: true, publicVersionCount: publicHashes.size }
+      : {}),
+    ...(install
+      ? {
+          codeVersion: install.versionHash,
+          pinnedVersion: install.versionHash,
+          versionLabel: pinnedRel?.label || install.versionLabel || item.versionLabel,
+        }
+      : isPublicOnly && latestPublicRel
+        ? {
+            codeVersion: latestPublicRel.codeHash,
+            versionLabel: latestPublicRel.label,
+          }
+        : {}),
+    ...(isPublicOnly && latestPublicRel
+      ? {
+          latestVersion: latestPublicRel.codeHash,
+          latestVersionLabel: latestPublicRel.label,
+          versionCount: approvedRels.length,
+        }
+      : {}),
+    ...(detached
+      ? {
+          detached: true,
+          latestVersion: install!.versionHash,
+          latestVersionLabel: pinnedRel?.label || install!.versionLabel || item.versionLabel,
+          versionCount: 1,
+        }
+      : {}),
+  }
+}
+
+function buildPublicOnlyListing(
+  store: PluginStoreInternals,
+  pub: PublicPluginReleaseRow,
+  resolved: { entry: ReleaseSnapshotEntry; dir: string },
+  isLoaded: boolean,
+  bundle: ReturnType<typeof emptyActivationBundle>,
+  lastRunAt: number | null,
+): StoreListing {
+  const view = resolveViewerActivation('plugin', bundle, isLoaded)
+  const publicHashes = store.approvedPublicHashesFor(pub.pluginId)
+  const manifest = resolved.entry.manifest
+  return {
+    ...manifest,
+    author: manifest.author || pub.authorName,
+    publicPlugin: true,
+    publicVersionCount: publicHashes.size,
+    enabled: isLoaded,
+    running: isLoaded,
+    activationScope: view.summary,
+    bytes: resolved.entry.bytes,
+    createdAt: listingCreatedAt(manifest.createdAt) || pub.approvedAt,
+    updatedAt: pub.approvedAt,
+    lastRunAt,
+    hasHost: resolved.entry.hasHost,
+    hasWeb: resolved.entry.hasWeb,
+    codeVersion: resolved.entry.codeHash,
+    versionLabel: resolved.entry.label,
+    latestVersion: resolved.entry.codeHash,
+    latestVersionLabel: resolved.entry.label,
+    versionCount: publicHashes.size,
+    ...(manifest.headless ? { headless: true } : {}),
+  }
+}
+
 /** 每个账号、空间一份加载与锁定版本记录。进程里的 host 仍只挂一份，没人加载时才卸下。 */
 export function withViewerLoads(store: PluginStoreInternals, items: StoreListing[]): StoreListing[] {
   const account = store.accountStore()
@@ -96,21 +212,9 @@ export function withViewerLoads(store: PluginStoreInternals, items: StoreListing
       .filter((item) => !item.takedown || isSuperAdmin)
       .map((item) => {
         existingIds.add(item.id)
-        const pinned = state.pinnedVersions[item.id]
         const vIndex = store.versionStore.readIndex(item.id)
-        const pinnedRel = pinned ? vIndex.releases.find((r) => r.codeHash === pinned) : undefined
-        const base = pinned
-          ? {
-              ...item,
-              codeVersion: pinned,
-              pinnedVersion: pinned,
-              ...(pinnedRel ? { versionLabel: pinnedRel.label } : {}),
-            }
-          : item
-        if (!bundles) return base
-        const bundle = bundles.get(item.id) ?? emptyActivationBundle()
-        const view = resolveViewerActivation('plugin', bundle, base.enabled)
-        return { ...base, enabled: view.enabled, running: view.enabled, activationScope: view.summary }
+        const bundle = bundles ? (bundles.get(item.id) ?? emptyActivationBundle()) : undefined
+        return applyLocalViewerOverlay(item, state.pinnedVersions[item.id], vIndex, bundle)
       })
     for (const [id, pinnedHash] of Object.entries(state.pinnedVersions)) {
       if (existingIds.has(id)) continue
@@ -134,54 +238,10 @@ export function withViewerLoads(store: PluginStoreInternals, items: StoreListing
   for (const item of items) {
     if (item.takedown && !isSuperAdmin) continue
     seen.add(item.id)
-    const install = userInstalls.get(item.id)
     const isLoaded = !item.takedown && loaded.has(item.id)
     const bundle = bundles?.get(item.id) ?? emptyActivationBundle()
-    const view = resolveViewerActivation('plugin', bundle, isLoaded)
     const vIndex = store.versionStore.readIndex(item.id)
-    const pinnedRel = install ? vIndex.releases.find((r) => r.codeHash === install.versionHash) : undefined
-    const canReadSource = store.viewerCanReadSourceRecord(item.id)
-    const publicHashes = store.approvedPublicHashesFor(item.id)
-    const isPublicOnly = !item.builtin && publicHashes.size > 0 && rbacEnforced() && !canReadSource
-    const approvedRels = isPublicOnly ? vIndex.releases.filter((r) => publicHashes.has(r.codeHash)) : []
-    const latestPublicRel = approvedRels[approvedRels.length - 1]
-    const detached = Boolean(install && rbacEnforced() && !canReadSource && !isPublicOnly)
-    result.push({
-      ...item,
-      enabled: isLoaded,
-      running: isLoaded,
-      activationScope: view.summary,
-      ...(!item.builtin && publicHashes.size > 0
-        ? { publicPlugin: true, publicVersionCount: publicHashes.size }
-        : {}),
-      ...(install
-        ? {
-            codeVersion: install.versionHash,
-            pinnedVersion: install.versionHash,
-            versionLabel: pinnedRel?.label || install.versionLabel || item.versionLabel,
-          }
-        : isPublicOnly && latestPublicRel
-          ? {
-              codeVersion: latestPublicRel.codeHash,
-              versionLabel: latestPublicRel.label,
-            }
-          : {}),
-      ...(isPublicOnly && latestPublicRel
-        ? {
-            latestVersion: latestPublicRel.codeHash,
-            latestVersionLabel: latestPublicRel.label,
-            versionCount: approvedRels.length,
-          }
-        : {}),
-      ...(detached
-        ? {
-            detached: true,
-            latestVersion: install!.versionHash,
-            latestVersionLabel: pinnedRel?.label || install!.versionLabel || item.versionLabel,
-            versionCount: 1,
-          }
-        : {}),
-    })
+    result.push(applyAccountViewerOverlay(store, item, vIndex, userInstalls.get(item.id), isLoaded, bundle))
   }
   // 开发者已卸载/删除发布槽位，但用户仍保留自己的锁定安装版本：继续展示为独立快照
   for (const install of userInstalls.values()) {
@@ -210,30 +270,7 @@ export function withViewerLoads(store: PluginStoreInternals, items: StoreListing
     if (!resolved) continue
     const isLoaded = loaded.has(pub.pluginId)
     const bundle = bundles?.get(pub.pluginId) ?? emptyActivationBundle()
-    const view = resolveViewerActivation('plugin', bundle, isLoaded)
-    const publicHashes = store.approvedPublicHashesFor(pub.pluginId)
-    const manifest = resolved.entry.manifest
-    result.push({
-      ...manifest,
-      author: manifest.author || pub.authorName,
-      publicPlugin: true,
-      publicVersionCount: publicHashes.size,
-      enabled: isLoaded,
-      running: isLoaded,
-      activationScope: view.summary,
-      bytes: resolved.entry.bytes,
-      createdAt: listingCreatedAt(manifest.createdAt) || pub.approvedAt,
-      updatedAt: pub.approvedAt,
-      lastRunAt: state.lastRunAt[pub.pluginId] ?? null,
-      hasHost: resolved.entry.hasHost,
-      hasWeb: resolved.entry.hasWeb,
-      codeVersion: resolved.entry.codeHash,
-      versionLabel: resolved.entry.label,
-      latestVersion: resolved.entry.codeHash,
-      latestVersionLabel: resolved.entry.label,
-      versionCount: publicHashes.size,
-      ...(manifest.headless ? { headless: true } : {}),
-    })
+    result.push(buildPublicOnlyListing(store, pub, resolved, isLoaded, bundle, state.lastRunAt[pub.pluginId] ?? null))
   }
   return result
 }
@@ -353,21 +390,9 @@ export async function getInstalledPluginOp(store: PluginStoreInternals, id: stri
     })
     if (base) {
       if (base.takedown && !isSuperAdmin) return null
-      const pinned = state.pinnedVersions[id]
       const vIndex = await store.versionStore.readIndexAsync(id)
-      const pinnedRel = pinned ? vIndex.releases.find((r) => r.codeHash === pinned) : undefined
-      const row = pinned
-        ? {
-            ...base,
-            codeVersion: pinned,
-            pinnedVersion: pinned,
-            ...(pinnedRel ? { versionLabel: pinnedRel.label } : {}),
-          }
-        : base
-      if (!bundles) return row
-      const bundle = bundles.get(id) ?? emptyActivationBundle()
-      const view = resolveViewerActivation('plugin', bundle, row.enabled)
-      return { ...row, enabled: view.enabled, running: view.enabled, activationScope: view.summary }
+      const bundle = bundles ? (bundles.get(id) ?? emptyActivationBundle()) : undefined
+      return applyLocalViewerOverlay(base, state.pinnedVersions[id], vIndex, bundle)
     }
     const pinnedHash = state.pinnedVersions[id]
     if (!pinnedHash) return null
@@ -386,51 +411,8 @@ export async function getInstalledPluginOp(store: PluginStoreInternals, id: stri
     if (base.takedown && !isSuperAdmin) return null
     const isLoaded = !base.takedown && loaded.has(id)
     const bundle = bundles?.get(id) ?? emptyActivationBundle()
-    const view = resolveViewerActivation('plugin', bundle, isLoaded)
     const vIndex = await store.versionStore.readIndexAsync(id)
-    const pinnedRel = install ? vIndex.releases.find((r) => r.codeHash === install.versionHash) : undefined
-    const canReadSource = store.viewerCanReadSourceRecord(id)
-    const publicHashes = store.approvedPublicHashesFor(id)
-    const isPublicOnly = !base.builtin && publicHashes.size > 0 && rbacEnforced() && !canReadSource
-    const approvedRels = isPublicOnly ? vIndex.releases.filter((r) => publicHashes.has(r.codeHash)) : []
-    const latestPublicRel = approvedRels[approvedRels.length - 1]
-    const detached = Boolean(install && rbacEnforced() && !canReadSource && !isPublicOnly)
-    return {
-      ...base,
-      enabled: isLoaded,
-      running: isLoaded,
-      activationScope: view.summary,
-      ...(!base.builtin && publicHashes.size > 0
-        ? { publicPlugin: true, publicVersionCount: publicHashes.size }
-        : {}),
-      ...(install
-        ? {
-            codeVersion: install.versionHash,
-            pinnedVersion: install.versionHash,
-            versionLabel: pinnedRel?.label || install.versionLabel || base.versionLabel,
-          }
-        : isPublicOnly && latestPublicRel
-          ? {
-              codeVersion: latestPublicRel.codeHash,
-              versionLabel: latestPublicRel.label,
-            }
-          : {}),
-      ...(isPublicOnly && latestPublicRel
-        ? {
-            latestVersion: latestPublicRel.codeHash,
-            latestVersionLabel: latestPublicRel.label,
-            versionCount: approvedRels.length,
-          }
-        : {}),
-      ...(detached
-        ? {
-            detached: true,
-            latestVersion: install!.versionHash,
-            latestVersionLabel: pinnedRel?.label || install!.versionLabel || base.versionLabel,
-            versionCount: 1,
-          }
-        : {}),
-    }
+    return applyAccountViewerOverlay(store, base, vIndex, install, isLoaded, bundle)
   }
 
   if (install) {
@@ -450,36 +432,13 @@ export async function getInstalledPluginOp(store: PluginStoreInternals, id: stri
     return { ...detached, activationScope: view.summary }
   }
 
-  const pub = (account?.listPublicPluginReleases?.() ?? []).find((entry) => entry.pluginId === id)
+  const pub = account?.listPublicPluginReleases?.(id)?.[0]
   if (!pub) return null
   const resolved = await store.versionStore.resolveReleaseAsync(id, pub.versionHash)
   if (!resolved) return null
   const isLoaded = loaded.has(id)
   const bundle = bundles?.get(id) ?? emptyActivationBundle()
-  const view = resolveViewerActivation('plugin', bundle, isLoaded)
-  const publicHashes = store.approvedPublicHashesFor(id)
-  const manifest = resolved.entry.manifest
-  return {
-    ...manifest,
-    author: manifest.author || pub.authorName,
-    publicPlugin: true,
-    publicVersionCount: publicHashes.size,
-    enabled: isLoaded,
-    running: isLoaded,
-    activationScope: view.summary,
-    bytes: resolved.entry.bytes,
-    createdAt: listingCreatedAt(manifest.createdAt) || pub.approvedAt,
-    updatedAt: pub.approvedAt,
-    lastRunAt: state.lastRunAt[id] ?? null,
-    hasHost: resolved.entry.hasHost,
-    hasWeb: resolved.entry.hasWeb,
-    codeVersion: resolved.entry.codeHash,
-    versionLabel: resolved.entry.label,
-    latestVersion: resolved.entry.codeHash,
-    latestVersionLabel: resolved.entry.label,
-    versionCount: publicHashes.size,
-    ...(manifest.headless ? { headless: true } : {}),
-  }
+  return buildPublicOnlyListing(store, pub, resolved, isLoaded, bundle, state.lastRunAt[id] ?? null)
 }
 
 /** O(1) single-sandbox lookup without scanning the entire `.plugin-dev/` directory. */
@@ -887,7 +846,10 @@ export async function listPublicPluginAdminDataOp(store: PluginStoreInternals) {
   }
   const account = store.accountStore()
   const submissions = account?.listPublicPluginSubmissions?.() ?? []
-  const releases = account?.listPublicPluginReleases?.() ?? []
+  const listPublicReleases = account?.listPublicPluginReleases as
+    | ((pluginId?: string, opts?: { includeTakenDown?: boolean }) => PublicPluginReleaseRow[])
+    | undefined
+  const releases = listPublicReleases?.call(account, undefined, { includeTakenDown: true }) ?? []
   const grouped = new Map<
     string,
     {
@@ -955,26 +917,35 @@ export async function reviewPublicPluginSubmissionOp(
     throw new Error('当前运行环境未启用账号服务')
   }
   const reviewerId = currentAccountId() || 'superadmin'
-  const reviewed = account.reviewPublicPluginSubmission(submissionId, {
-    approve: opts.approve,
-    promoteBuiltin: opts.promoteBuiltin,
-    reviewNote: opts.reviewNote,
-    reviewerId,
-  })
-  if (opts.approve && opts.promoteBuiltin) {
-    store.versionStore.markReleaseBuiltin(reviewed.pluginId, reviewed.versionHash)
-    const sandboxManifest = join(store.sandboxPath(reviewed.pluginId), 'manifest.json')
-    try {
-      const raw = JSON.parse(await readFile(sandboxManifest, 'utf8')) as Record<string, unknown>
-      raw.builtin = true
-      await writeFile(sandboxManifest, `${JSON.stringify(raw, null, 2)}\n`)
-    } catch {
-      /* ignore */
+  const runReview = async () => {
+    const reviewed = account.reviewPublicPluginSubmission(submissionId, {
+      approve: opts.approve,
+      promoteBuiltin: opts.promoteBuiltin,
+      reviewNote: opts.reviewNote,
+      reviewerId,
+    })
+    if (opts.approve && opts.promoteBuiltin) {
+      await store.withPluginOpLock(reviewed.pluginId, async () => {
+        await store.versionStore.markReleaseBuiltinAsync(reviewed.pluginId, reviewed.versionHash)
+        const sandboxManifest = join(store.sandboxPath(reviewed.pluginId), 'manifest.json')
+        try {
+          const raw = JSON.parse(await readFile(sandboxManifest, 'utf8')) as Record<string, unknown>
+          raw.builtin = true
+          await writeFile(sandboxManifest, `${JSON.stringify(raw, null, 2)}\n`)
+        } catch {
+          /* ignore */
+        }
+      })
     }
+    store.invalidateList()
+    store.broadcastPluginUpdate()
+    return reviewed
   }
-  store.invalidateList()
-  store.broadcastPluginUpdate()
-  return reviewed
+  const existingSub = account.listPublicPluginSubmissions?.().find((s) => s.id === submissionId)
+  if (existingSub && isSafeId(existingSub.pluginId)) {
+    return store.withPluginOpLock(existingSub.pluginId, runReview)
+  }
+  return runReview()
 }
 
 /** 超级管理员撤销公共插件上架状态（不影响已安装用户的独立锁定快照）。 */
@@ -987,15 +958,19 @@ export async function revokePublicPluginOp(
   if (rbacEnforced() && !store.viewerIsSuperAdmin()) {
     throw new Error('只有超级管理员可以撤销公共插件上架')
   }
-  const clean = String(versionOrHash ?? '').trim()
-  const targetHash = clean ? store.versionStore.resolveRelease(id, clean)?.entry.codeHash || clean : ''
-  const account = store.accountStore()
-  if (account?.revokePublicPlugin) {
-    account.revokePublicPlugin(id, targetHash || undefined, currentAccountId() || 'superadmin')
-  } else {
-    store.versionStore.setPublicRelease(id, targetHash, false)
-  }
-  store.invalidateList()
-  store.broadcastPluginUpdate()
-  return { id, revokedVersion: targetHash || '*' }
+  return store.withPluginOpLock(id, async () => {
+    const clean = String(versionOrHash ?? '').trim()
+    const targetHash = clean
+      ? (await store.versionStore.resolveReleaseAsync(id, clean))?.entry.codeHash || clean
+      : ''
+    const account = store.accountStore()
+    if (account?.revokePublicPlugin) {
+      account.revokePublicPlugin(id, targetHash || undefined, currentAccountId() || 'superadmin')
+    } else {
+      await store.versionStore.setPublicReleaseAsync(id, targetHash, false)
+    }
+    store.invalidateList()
+    store.broadcastPluginUpdate()
+    return { id, revokedVersion: targetHash || '*' }
+  })
 }

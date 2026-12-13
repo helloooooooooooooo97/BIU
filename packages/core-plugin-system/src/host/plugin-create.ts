@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
-import { chmod, cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { dirname, extname, join, resolve } from 'node:path'
 import type { Plugin as EsbuildPlugin } from 'esbuild'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
+  isPathInside,
   parseTags,
   pathExists,
   type PluginCreateInput,
@@ -57,10 +58,23 @@ function mimeForAsset(file: string) {
   return 'application/octet-stream'
 }
 
-async function inlineCssUrlsAsync(css: string, cssFile: string): Promise<string> {
+export const MAX_INLINE_CSS_ASSET_BYTES = 256 * 1024
+
+export async function inlineCssUrlsAsync(
+  css: string,
+  cssFile: string,
+  sandboxRoot?: string,
+): Promise<string> {
   const regex = /url\((['"]?)(\.[^'")]+)\1\)/g
   const matches = [...css.matchAll(regex)]
   if (!matches.length) return css
+  const rootBase = sandboxRoot ?? (await pluginRootAsync(dirname(cssFile)))
+  let realRoot: string
+  try {
+    realRoot = await realpath(rootBase)
+  } catch {
+    return css
+  }
   let out = ''
   let lastIndex = 0
   for (const m of matches) {
@@ -74,8 +88,22 @@ async function inlineCssUrlsAsync(css: string, cssFile: string): Promise<string>
     } else {
       const file = resolve(dirname(cssFile), cleanRel)
       try {
-        const buf = await readFile(file)
-        out += `url(data:${mimeForAsset(file)};base64,${buf.toString('base64')})`
+        const realFile = await realpath(file)
+        if (!isPathInside(realRoot, realFile)) {
+          out += all
+        } else {
+          const info = await stat(realFile)
+          if (!info.isFile() || info.size > MAX_INLINE_CSS_ASSET_BYTES) {
+            out += all
+          } else {
+            const buf = await readFile(realFile)
+            if (buf.length > MAX_INLINE_CSS_ASSET_BYTES) {
+              out += all
+            } else {
+              out += `url(data:${mimeForAsset(realFile)};base64,${buf.toString('base64')})`
+            }
+          }
+        }
       } catch {
         out += all
       }
@@ -299,7 +327,7 @@ function buildReuiShim() {
   return namedFrom('globalThis.ReUI', REUI_EXPORTS)
 }
 
-function storeBundlePlugins(kind: 'host' | 'web'): EsbuildPlugin[] {
+function storeBundlePlugins(kind: 'host' | 'web', sandbox: string): EsbuildPlugin[] {
   const plugins: EsbuildPlugin[] = [
     {
       name: 'store-no-biu',
@@ -347,7 +375,7 @@ function storeBundlePlugins(kind: 'host' | 'web'): EsbuildPlugin[] {
     name: 'store-css',
     setup(build) {
       build.onLoad({ filter: /\.css$/ }, async (args) => {
-        const css = await inlineCssUrlsAsync(await readFile(args.path, 'utf8'), args.path)
+        const css = await inlineCssUrlsAsync(await readFile(args.path, 'utf8'), args.path, sandbox)
         // 必须用整路径哈希：base64 截断 24 只覆盖到 `/Users/…/Document`，
         // page-excalidraw 与 page-terminal 等会撞同一个 style id，后加载的 CSS 被跳过。
         const id = `store-css-${createHash('sha256').update(args.path).digest('base64url').slice(0, 16)}`
@@ -652,7 +680,7 @@ async function bundleStoreEntryDetailed(entryFile: string, kind: 'host' | 'web',
       'process.env.IS_PREACT': 'false',
     },
     conditions: ['production', 'import', 'module', 'browser', 'default'],
-    plugins: storeBundlePlugins(kind),
+    plugins: storeBundlePlugins(kind, sandbox),
     // 原生模块不能打进 host.js，由插件 pack 到自己的 node_modules。
     external: kind === 'host' ? await pluginExternalDependenciesAsync(sandbox) : [],
   })

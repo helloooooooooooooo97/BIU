@@ -1,14 +1,14 @@
 /** @vitest-environment node */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Context } from 'cordis'
 import { PluginStoreService } from './index.ts'
-import { withPluginPackLock } from './plugin-create.ts'
+import { inlineCssUrlsAsync, MAX_INLINE_CSS_ASSET_BYTES, withPluginPackLock } from './plugin-create.ts'
 import { pluginsCollection } from './collection.ts'
 import type { PluginStoreService as Store } from './store.ts'
 
@@ -613,4 +613,38 @@ test('excalidraw board onChange does not setState', async () => {
   assert.match(src, /host\.expanded = false/)
   assert.match(src, /export const inject/)
   assert.match(src, /View: Board/)
+})
+
+test('inlineCssUrlsAsync inlines small in-sandbox assets and blocks traversal, symlinks, and oversized files', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'plugin-css-inline-'))
+  try {
+    const outsideSecret = join(dir, 'secret.txt')
+    await writeFile(outsideSecret, 'TOP_SECRET_HOST_DATA')
+
+    const sandbox = join(dir, 'sandbox')
+    await mkdir(join(sandbox, 'web'), { recursive: true })
+    await writeFile(join(sandbox, 'manifest.json'), JSON.stringify({ id: 'css-test', name: 'CSS' }))
+
+    const smallPng = Buffer.from([0x89, 0x50, 0x4e, 0x47])
+    await writeFile(join(sandbox, 'web', 'ok.png'), smallPng)
+    await writeFile(join(sandbox, 'web', 'huge.png'), Buffer.alloc(MAX_INLINE_CSS_ASSET_BYTES + 1, 0x41))
+    await symlink(outsideSecret, join(sandbox, 'web', 'escape-link.png'))
+
+    const cssFile = join(sandbox, 'web', 'style.css')
+    const css = [
+      `.ok { background: url('./ok.png'); }`,
+      `.trav { background: url('../../secret.txt'); }`,
+      `.sym { background: url('./escape-link.png'); }`,
+      `.huge { background: url('./huge.png'); }`,
+    ].join('\n')
+
+    const out = await inlineCssUrlsAsync(css, cssFile, sandbox)
+    assert.match(out, /data:image\/png;base64,iVBORw==/)
+    assert.doesNotMatch(out, /VE9QX1NFQ1JFVF9IT1NUX0RBVEE/)
+    assert.match(out, /url\('\.\.\/\.\.\/secret\.txt'\)/)
+    assert.match(out, /url\('\.\/escape-link\.png'\)/)
+    assert.match(out, /url\('\.\/huge\.png'\)/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

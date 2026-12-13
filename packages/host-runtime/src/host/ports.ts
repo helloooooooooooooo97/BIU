@@ -121,6 +121,19 @@ export interface AccountStorePort {
   isPluginTakenDown?(pluginId: string): boolean
   isPublicPlugin?(pluginId: string): boolean
   isPublicPluginRelease?(pluginId: string, versionHash: string): boolean
+  listPublicPluginReleases?(
+    pluginId?: string,
+    opts?: { includeTakenDown?: boolean },
+  ): Array<{
+    pluginId: string
+    versionHash: string
+    versionLabel: string
+    authorAccountId: string
+    authorName: string
+    manifest: Record<string, unknown>
+    approvedBy: string
+    approvedAt: number
+  }>
   canReadRecord?(collection: string, recordId: string): boolean
   activeWorkspaceId?(): string | null
   accountActiveWorkspace?(accountId: string): string | null
@@ -162,11 +175,6 @@ export interface AccountAuthorizationPort {
  * Keeps sync `AccountStorePort` intact for zero breakage at existing synchronous call sites.
  */
 export type AsyncAccountStorePort = AsyncifyPort<AccountStorePort>
-
-/**
- * Async-ready authorization contract matching `AccountAuthorizationPort` with `MaybePromise<T>` returns.
- */
-export type AsyncAuthorizationPort = AsyncifyPort<AccountAuthorizationPort>
 
 /**
  * Wraps a synchronous (or already async) `AccountStorePort` into an `AsyncAccountStorePort`

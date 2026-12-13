@@ -1,7 +1,7 @@
 import { Service, type Context } from 'cordis'
 import type { ToolRequest } from '../index.ts'
 import { currentActorContext, currentTenantScope } from '@biu/host-runtime/data-paths'
-import { getNoticesPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
+import { bindObservability } from '@biu/host-runtime/ports'
 import { TenantStateMap } from '@biu/host-runtime/tenant-state'
 
 const DEFAULT_HOLD_TIMEOUT_MS = 60_000
@@ -76,33 +76,9 @@ export class ApprovalsService extends Service {
       }
     }, 'approvals.tenant-lifecycle')
 
-    let attachedObs: ObservabilityPort | undefined
-    let detachObs: (() => void) | undefined
-    const bindObs = (obs: ObservabilityPort | undefined) => {
-      if (!obs || obs === attachedObs) return
-      detachObs?.()
-      attachedObs = obs
-      detachObs = obs.registerGauge('approvals', () => ({ pending: this.pending.size }))
-    }
-    ctx.effect(() => {
-      bindObs(getObservabilityPort(ctx))
-      return () => {
-        detachObs?.()
-        detachObs = undefined
-        attachedObs = undefined
-      }
-    }, 'approvals.observability')
-    ctx.inject(['observability'], (obsCtx) => {
-      const obs = getObservabilityPort(obsCtx)
-      bindObs(obs)
-      return () => {
-        if (attachedObs === obs) {
-          detachObs?.()
-          detachObs = undefined
-          attachedObs = undefined
-        }
-      }
-    })
+    bindObservability(ctx, 'approvals.observability', (obs) =>
+      obs.registerGauge('approvals', () => ({ pending: this.pending.size })),
+    )
     ctx.tools.guard(async (req, signal) => {
       if (signal?.aborted) throw new Error('cancelled')
       const actor = currentActorContext()
@@ -205,7 +181,7 @@ export class ApprovalsService extends Service {
   private matchesCurrentTenant(item: { accountId: string; workspaceId: string }) {
     const { accountId, workspaceId } = currentTenantScope()
     if (item.accountId !== accountId) return false
-    if (item.workspaceId && workspaceId && item.workspaceId !== workspaceId) return false
+    if (item.workspaceId && item.workspaceId !== workspaceId) return false
     return true
   }
 
@@ -228,7 +204,6 @@ export class ApprovalsService extends Service {
         /* ignore */
       }
     }
-    getNoticesPort(this.ctx)?.markSourceRead?.(`approval:${id}`)
     return { ok: true }
   }
 }

@@ -94,8 +94,30 @@ export function isMetricsRequestLoopback(
   const firstForwarded = (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim()
   if (firstForwarded && !isLoopbackAddress(firstForwarded)) return false
   const remote = req.socket?.remoteAddress
-  if (remote === undefined) return req.socket === undefined
+  if (!req.socket || remote === undefined) return false
   return isLoopbackAddress(remote)
+}
+
+export function authorizeMetricsTokenOrLoopback(
+  req: Pick<IncomingMessage, 'headers'> & { socket?: { remoteAddress?: string } },
+  queryToken = '',
+): { allowed: boolean; configuredToken: string } {
+  const configuredToken = String(process.env.BIU_METRICS_TOKEN ?? '').trim()
+  const authHeader = String(req.headers?.authorization ?? '')
+  const bearer = /^Bearer\s+(\S+)$/i.exec(authHeader)?.[1] ?? ''
+
+  if (configuredToken) {
+    const candidate = bearer || queryToken.trim()
+    if (candidate && constantTimeEquals(candidate, configuredToken)) {
+      return { allowed: true, configuredToken }
+    }
+  }
+
+  if (getRuntimePolicy().authzMode !== 'rbac' && isMetricsRequestLoopback(req)) {
+    return { allowed: true, configuredToken }
+  }
+
+  return { allowed: false, configuredToken }
 }
 
 function resolveAccountId(ctx: Context, route: RouteContext): string {
@@ -134,23 +156,14 @@ function requireOpsAdmin(ctx: Context, route: RouteContext): boolean {
 }
 
 function authorizeMetricsRequest(ctx: Context, route: RouteContext): boolean {
-  const configuredToken = String(process.env.BIU_METRICS_TOKEN ?? '').trim()
-  const bearer = extractBearerToken(route)
   const queryToken = String(route.query.get('token') ?? '').trim()
-
-  if (configuredToken) {
-    const candidate = bearer || queryToken
-    if (candidate && constantTimeEquals(candidate, configuredToken)) {
-      return true
-    }
+  const { allowed, configuredToken } = authorizeMetricsTokenOrLoopback(route.req, queryToken)
+  if (allowed) {
+    return true
   }
 
   const accountId = resolveAccountId(ctx, route)
   if (isSuperAdminAccount(ctx, accountId)) {
-    return true
-  }
-
-  if (getRuntimePolicy().authzMode !== 'rbac' && isMetricsRequestLoopback(route.req)) {
     return true
   }
 
