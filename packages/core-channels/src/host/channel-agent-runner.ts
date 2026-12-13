@@ -346,7 +346,15 @@ export class ChannelAgentRunner {
       typeof sessions?.peekSummaryAsync === 'function'
         ? await sessions.peekSummaryAsync(opts.agentId)
         : sessions?.peekSummary?.(opts.agentId)
-    const tenant = this.access.accountStore()?.tenantForRecord?.('/agents', opts.agentId)
+    const accStore = this.access.accountStore() as
+      | (ReturnType<ChannelAccessHelper['accountStore']> & {
+          tenantForRecordAsync?: (collection: string, recordId: string) => Promise<{ accountId?: string } | null | undefined>
+        })
+      | undefined
+    const tenant =
+      typeof accStore?.tenantForRecordAsync === 'function'
+        ? await accStore.tenantForRecordAsync('/agents', opts.agentId)
+        : accStore?.tenantForRecord?.('/agents', opts.agentId)
     const ownerAccountId = tenant?.accountId || 'local'
     void summary
 

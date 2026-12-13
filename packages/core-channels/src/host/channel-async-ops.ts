@@ -156,6 +156,77 @@ export class ChannelAsyncOps {
     return this.dbHandle.rootDriver() ?? this.dbHandle.driver()
   }
 
+  private asyncAccountStore() {
+    return this.access.accountStore() as
+      | (ReturnType<ChannelAccessHelper['accountStore']> & {
+          publicMemberProfileAsync?: (
+            workspaceId: string,
+            accountId: string,
+          ) => Promise<{ name?: string; avatar?: string } | null | undefined>
+          workspacePersonAsync?: (
+            actorId: string,
+          ) => Promise<{ name?: string; avatar?: string } | null | undefined>
+          tenantForRecordAsync?: (
+            collection: string,
+            recordId: string,
+          ) => Promise<{ accountId?: string; workspaceId?: string } | null | undefined>
+          isMemberAsync?: (accountId: string, workspaceId: string) => Promise<boolean>
+          cleanupChannelGrantsAsync?: (wsId: string, channelId: string) => Promise<void>
+          authorization?: {
+            invalidateAll?: () => void
+            membership?: (accountId: string, workspaceId: string) => string | null | undefined
+            membershipAsync?: (accountId: string, workspaceId: string) => Promise<string | null | undefined>
+            membershipKind?: (accountId: string, workspaceId: string) => string | null | undefined
+            membershipKindAsync?: (accountId: string, workspaceId: string) => Promise<string | null | undefined>
+          }
+        })
+      | undefined
+  }
+
+  private async isMemberAsync(accountId: string, workspaceId: string): Promise<boolean> {
+    const store = this.asyncAccountStore()
+    if (!store) return true
+    if (typeof store.isMemberAsync === 'function') return store.isMemberAsync(accountId, workspaceId)
+    if (typeof store.isMember === 'function') return store.isMember(accountId, workspaceId)
+    return true
+  }
+
+  private async isWorkspaceAdminAsync(accountId: string, workspaceId: string): Promise<boolean> {
+    if (!workspaceId || accountId === 'local') return true
+    const auth = this.asyncAccountStore()?.authorization
+    const role =
+      typeof auth?.membershipAsync === 'function'
+        ? await auth.membershipAsync(accountId, workspaceId)
+        : auth?.membership?.(accountId, workspaceId)
+    return role === 'owner' || role === 'admin'
+  }
+
+  private async isInternalWorkspaceMemberAsync(accountId: string, workspaceId: string): Promise<boolean> {
+    if (!workspaceId || accountId === 'local') return true
+    if (!(await this.isMemberAsync(accountId, workspaceId))) return false
+    const auth = this.asyncAccountStore()?.authorization
+    const kind =
+      typeof auth?.membershipKindAsync === 'function'
+        ? await auth.membershipKindAsync(accountId, workspaceId)
+        : auth?.membershipKind?.(accountId, workspaceId)
+    if (kind === 'external' || kind === 'guest') return false
+    return true
+  }
+
+  private async isReadOnlyWorkspaceAccountAsync(accountId: string, workspaceId: string): Promise<boolean> {
+    if (!workspaceId || accountId === 'local') return false
+    const auth = this.asyncAccountStore()?.authorization
+    const role =
+      typeof auth?.membershipAsync === 'function'
+        ? await auth.membershipAsync(accountId, workspaceId)
+        : auth?.membership?.(accountId, workspaceId)
+    const kind =
+      typeof auth?.membershipKindAsync === 'function'
+        ? await auth.membershipKindAsync(accountId, workspaceId)
+        : auth?.membershipKind?.(accountId, workspaceId)
+    return role === 'viewer' || kind === 'guest'
+  }
+
   // --- Access / Profile Helpers ---
 
   async resolveAccountProfilesAsync(
@@ -164,7 +235,7 @@ export class ChannelAsyncOps {
     existing?: Map<string, ChannelProfile>,
   ): Promise<Map<string, ChannelProfile>> {
     const out = existing ?? new Map<string, ChannelProfile>()
-    const store = this.access.accountStore()
+    const store = this.asyncAccountStore()
     const ws = workspaceId || this.access.currentActorIds().workspaceId
     const needDbIds: string[] = []
     const partial = new Map<string, { name?: string; avatar?: string }>()
@@ -178,13 +249,19 @@ export class ChannelAsyncOps {
       }
       let name = ''
       let avatar = ''
-      if (ws && store?.publicMemberProfile) {
-        const pub = store.publicMemberProfile(ws, id)
+      if (ws && (store?.publicMemberProfileAsync || store?.publicMemberProfile)) {
+        const pub =
+          typeof store.publicMemberProfileAsync === 'function'
+            ? await store.publicMemberProfileAsync(ws, id)
+            : store.publicMemberProfile?.(ws, id)
         if (pub?.name?.trim()) name = pub.name.trim()
         if (pub?.avatar?.trim()) avatar = pub.avatar.trim()
       }
       if (!name || !avatar) {
-        const person = store?.workspacePerson?.(id)
+        const person =
+          typeof store?.workspacePersonAsync === 'function'
+            ? await store.workspacePersonAsync(id)
+            : store?.workspacePerson?.(id)
         if (!name && person?.name) name = person.name
         if (!avatar && person?.avatar?.trim()) avatar = person.avatar.trim()
       }
@@ -257,7 +334,11 @@ export class ChannelAsyncOps {
       typeof sessions?.peekSummaryAsync === 'function'
         ? await sessions.peekSummaryAsync(agentId)
         : sessions?.peekSummary?.(agentId)
-    const tenant = this.access.accountStore()?.tenantForRecord?.('/agents', agentId)
+    const accStore = this.asyncAccountStore()
+    const tenant =
+      typeof accStore?.tenantForRecordAsync === 'function'
+        ? await accStore.tenantForRecordAsync('/agents', agentId)
+        : accStore?.tenantForRecord?.('/agents', agentId)
     let ownerAccountId = tenant?.accountId ?? ''
     if (!ownerAccountId) {
       try {
@@ -297,10 +378,9 @@ export class ChannelAsyncOps {
 
   async canReadChannelAsync(channel: ChannelRow, accountId: string): Promise<boolean> {
     if (accountId === 'local' || !channel.workspace_id) return true
-    const store = this.access.accountStore()
-    if (store?.isMember && !store.isMember(accountId, channel.workspace_id)) return false
+    if (!(await this.isMemberAsync(accountId, channel.workspace_id))) return false
     if (channel.access_mode === 'workspace') {
-      if (this.access.isInternalWorkspaceMember(accountId, channel.workspace_id)) return true
+      if (await this.isInternalWorkspaceMemberAsync(accountId, channel.workspace_id)) return true
       return Boolean(await this.isChannelMemberAsync(channel.id, accountId, channel.workspace_id))
     }
     return Boolean(await this.isChannelMemberAsync(channel.id, accountId, channel.workspace_id))
@@ -308,12 +388,12 @@ export class ChannelAsyncOps {
 
   async canManageChannelAsync(channel: ChannelRow, accountId: string): Promise<boolean> {
     if (accountId === 'local' || !channel.workspace_id) return true
-    if (this.access.isReadOnlyWorkspaceAccount(accountId, channel.workspace_id)) return false
+    if (await this.isReadOnlyWorkspaceAccountAsync(accountId, channel.workspace_id)) return false
     if (channel.created_by === accountId) return true
     const mem = await this.isChannelMemberAsync(channel.id, accountId, channel.workspace_id)
     if (mem && (mem.role === 'owner' || mem.role === 'admin')) return true
     if (channel.access_mode === 'workspace') {
-      return this.access.isWorkspaceAdmin(accountId, channel.workspace_id)
+      return this.isWorkspaceAdminAsync(accountId, channel.workspace_id)
     }
     return false
   }
@@ -337,7 +417,6 @@ export class ChannelAsyncOps {
     workspaceId: string,
     isWorkspaceChannel: boolean,
   ): Promise<string[]> {
-    const store = workspaceId ? this.access.accountStore() : undefined
     const driver = this.wsDriver(workspaceId)
     const p = createSqlParams(driver.dialect)
     const explicitRows = await queryNativeOrFallback<{ member_id: string }>(
@@ -345,9 +424,13 @@ export class ChannelAsyncOps {
       `SELECT member_id FROM channel_members WHERE channel_id = ${p.add(channelId)} AND member_type = 'account'`,
       p.params,
     )
-    const explicit = explicitRows
-      .map((r) => r.member_id)
-      .filter((id) => id === 'local' || !store?.isMember || store.isMember(id, workspaceId))
+    const explicit: string[] = []
+    for (const r of explicitRows) {
+      if (!r.member_id) continue
+      if (r.member_id === 'local' || !workspaceId || (await this.isMemberAsync(r.member_id, workspaceId))) {
+        explicit.push(r.member_id)
+      }
+    }
     if (!isWorkspaceChannel || !workspaceId) return [...new Set(explicit)]
     const all = new Set(explicit)
     try {
@@ -360,7 +443,7 @@ export class ChannelAsyncOps {
       )
       for (const row of wsMembers) {
         if (!row.account_id) continue
-        if (this.access.isInternalWorkspaceMember(row.account_id, workspaceId)) {
+        if (await this.isInternalWorkspaceMemberAsync(row.account_id, workspaceId)) {
           all.add(row.account_id)
         }
       }
@@ -477,7 +560,7 @@ export class ChannelAsyncOps {
     const { accountId } = this.access.currentActorIds()
     const row = await this.requireChannelRowAsync(channelId, accountId)
     if (row.kind === 'dm') throw new Error('私聊不支持添加成员')
-    if (this.access.isReadOnlyWorkspaceAccount(accountId, row.workspace_id)) {
+    if (await this.isReadOnlyWorkspaceAccountAsync(accountId, row.workspace_id)) {
       throw new Error('permission denied: 只读成员或访客无权添加聊天成员')
     }
     if (memberType === 'account' && !(await this.canManageChannelAsync(row, accountId))) {
@@ -492,8 +575,7 @@ export class ChannelAsyncOps {
         throw new Error('permission denied: 只能将自己拥有的 Agent 加入聊天')
       }
     } else if (row.workspace_id && accountId !== 'local') {
-      const store = this.access.accountStore()
-      if (store?.isMember && !store.isMember(cleanId, row.workspace_id)) {
+      if (!(await this.isMemberAsync(cleanId, row.workspace_id))) {
         throw new Error('permission denied: 只能邀请当前空间的成员')
       }
     }
@@ -525,7 +607,7 @@ export class ChannelAsyncOps {
     const { accountId } = this.access.currentActorIds()
     const row = await this.requireChannelRowAsync(channelId, accountId)
     if (row.kind === 'dm') throw new Error('私聊不支持添加成员')
-    if (this.access.isReadOnlyWorkspaceAccount(accountId, row.workspace_id)) {
+    if (await this.isReadOnlyWorkspaceAccountAsync(accountId, row.workspace_id)) {
       throw new Error('permission denied: 只读成员或访客无权添加聊天成员')
     }
     if (memberType === 'account' && !(await this.canManageChannelAsync(row, accountId))) {
@@ -539,7 +621,6 @@ export class ChannelAsyncOps {
     if (uniqueIds.length === 0) {
       return { members: await this.listMembersAsync(channelId, accountId, row.workspace_id), addedIds: [] }
     }
-    const store = this.access.accountStore()
     for (const cleanId of uniqueIds) {
       if (memberType === 'agent') {
         const meta = await this.agentMetaAsync(cleanId)
@@ -547,7 +628,7 @@ export class ChannelAsyncOps {
           throw new Error('permission denied: 只能将自己拥有的 Agent 加入聊天')
         }
       } else if (row.workspace_id && accountId !== 'local') {
-        if (store?.isMember && !store.isMember(cleanId, row.workspace_id)) {
+        if (!(await this.isMemberAsync(cleanId, row.workspace_id))) {
           throw new Error('permission denied: 只能邀请当前空间的成员')
         }
       }
@@ -695,8 +776,8 @@ export class ChannelAsyncOps {
     workspaceId?: string
     accountId?: string
   }): Promise<string[]> {
-    const store = this.access.accountStore()
-    if (!store?.isMember) return []
+    const store = this.asyncAccountStore()
+    if (!store?.isMemberAsync && !store?.isMember) return []
     const ws = opts?.workspaceId?.trim() || this.access.currentActorIds().workspaceId
     if (!ws) return []
     const driver = this.wsDriver(ws)
@@ -712,7 +793,12 @@ export class ChannelAsyncOps {
        WHERE ${conds.join(' AND ')}`,
       p.params,
     )
-    const stale = rows.filter((r) => r.member_id && r.member_id !== 'local' && !store.isMember!(r.member_id, ws))
+    const stale: Array<{ channel_id: string; member_id: string }> = []
+    for (const r of rows) {
+      if (r.member_id && r.member_id !== 'local' && !(await this.isMemberAsync(r.member_id, ws))) {
+        stale.push(r)
+      }
+    }
     if (stale.length === 0) return []
     const affected = new Set<string>()
     for (const r of stale) {
@@ -1041,7 +1127,7 @@ export class ChannelAsyncOps {
         )
         let cnt = 0
         for (const wm of wsMembers) {
-          if (wm.account_id && this.access.isInternalWorkspaceMember(wm.account_id, wsId)) cnt += 1
+          if (wm.account_id && (await this.isInternalWorkspaceMemberAsync(wm.account_id, wsId))) cnt += 1
         }
         if (cnt > 0) wsInternalCount = cnt
       } catch {
@@ -1106,20 +1192,18 @@ export class ChannelAsyncOps {
 
       const effectiveHumanCount =
         accessMode === 'workspace' && wsInternalCount !== null ? Math.max(humans.length, wsInternalCount) : humans.length
+      const isReadOnly = await this.isReadOnlyWorkspaceAccountAsync(viewerAccountId, row.workspace_id)
+      const isWsAdmin = accessMode === 'workspace' ? await this.isWorkspaceAdminAsync(viewerAccountId, row.workspace_id) : false
+      const isInternalViewer = await this.isInternalWorkspaceMemberAsync(viewerAccountId, row.workspace_id)
       const canManage =
         viewerAccountId === 'local' ||
         !row.workspace_id ||
-        (!this.access.isReadOnlyWorkspaceAccount(viewerAccountId, row.workspace_id) &&
+        (!isReadOnly &&
           (row.created_by === viewerAccountId ||
             Boolean(viewerMem && (viewerMem.role === 'owner' || viewerMem.role === 'admin')) ||
-            (accessMode === 'workspace' && this.access.isWorkspaceAdmin(viewerAccountId, row.workspace_id))))
-      const isReadOnly = this.access.isReadOnlyWorkspaceAccount(viewerAccountId, row.workspace_id)
+            isWsAdmin))
       const canPost = !isReadOnly && (kind !== 'announcement' || canManage)
-      const canChangeAccessMode =
-        !isDefault &&
-        kind !== 'dm' &&
-        canManage &&
-        this.access.isInternalWorkspaceMember(viewerAccountId, row.workspace_id)
+      const canChangeAccessMode = !isDefault && kind !== 'dm' && canManage && isInternalViewer
 
       const threads = threadsByChannel.get(row.id)
       out.push({
@@ -2362,7 +2446,12 @@ export class ChannelAsyncOps {
         `SELECT account_id, role FROM workspace_members WHERE workspace_id = ${pw.add(workspaceId)}`,
         pw.params,
       )
-      wsMembers = allWs.filter((m) => m.account_id && this.access.isInternalWorkspaceMember(m.account_id, workspaceId))
+      wsMembers = []
+      for (const m of allWs) {
+        if (m.account_id && (await this.isInternalWorkspaceMemberAsync(m.account_id, workspaceId))) {
+          wsMembers.push(m)
+        }
+      }
       wsMemberCount = wsMembers.length
     } catch {
       wsMemberCount = null
@@ -2467,7 +2556,7 @@ export class ChannelAsyncOps {
     }
 
     const isInternal =
-      accountId === 'local' || !workspaceId ? true : this.access.isInternalWorkspaceMember(accountId, workspaceId)
+      accountId === 'local' || !workspaceId ? true : await this.isInternalWorkspaceMemberAsync(accountId, workspaceId)
     const readable = rows.filter((row) => {
       if (hiddenChannelSet.has(row.id)) return false
       if (accountId === 'local' || !row.workspace_id) return true
@@ -2576,8 +2665,7 @@ export class ChannelAsyncOps {
     const target = String(targetAccountId ?? '').trim()
     if (!target) throw new Error('目标成员 ID 不能为空')
     if (workspaceId && accountId !== 'local') {
-      const store = this.access.accountStore()
-      if (store?.isMember && !store.isMember(target, workspaceId)) {
+      if (!(await this.isMemberAsync(target, workspaceId))) {
         throw new Error('permission denied: 该用户不是当前空间成员')
       }
     }
@@ -2642,12 +2730,12 @@ export class ChannelAsyncOps {
     agentContextMode?: ChannelAgentContextMode
   }): Promise<ChannelDetailPayload> {
     const { accountId, workspaceId } = this.access.currentActorIds()
-    if (this.access.isReadOnlyWorkspaceAccount(accountId, workspaceId)) {
+    if (await this.isReadOnlyWorkspaceAccountAsync(accountId, workspaceId)) {
       throw new Error('permission denied: 只读成员或访客无法新建聊天')
     }
     const kind = normalizeGroupChannelKind(input.kind)
     const accessMode: ChannelAccessMode = input.accessMode === 'workspace' ? 'workspace' : 'private'
-    if (accessMode === 'workspace' && !this.access.isInternalWorkspaceMember(accountId, workspaceId)) {
+    if (accessMode === 'workspace' && !(await this.isInternalWorkspaceMemberAsync(accountId, workspaceId))) {
       throw new Error('permission denied: 仅空间内部成员可创建空间全员可见的聊天')
     }
     const agentContextMode = normalizeAgentContextMode(input.agentContextMode)
@@ -2760,7 +2848,7 @@ export class ChannelAsyncOps {
     if (isWorkspaceDefaultRow(row) && patch.accessMode !== undefined && nextMode !== 'workspace') {
       throw new Error('空间群为空间默认群聊，访问权限不可改为仅受邀成员')
     }
-    if (nextMode === 'workspace' && !this.access.isInternalWorkspaceMember(accountId, row.workspace_id)) {
+    if (nextMode === 'workspace' && !(await this.isInternalWorkspaceMemberAsync(accountId, row.workspace_id))) {
       throw new Error('permission denied: 仅空间内部成员可将聊天设为空间全员可见')
     }
     const prevAudience = await this.channelHumanAccountIdsAsync(channelId, row.workspace_id, row.access_mode === 'workspace')
@@ -2979,7 +3067,7 @@ export class ChannelAsyncOps {
   ): Promise<{ message: ChannelMessageView; triggeredRunIds: string[] }> {
     const { accountId } = this.access.currentActorIds()
     const channel = await this.requireChannelRowAsync(channelId, accountId)
-    if (this.access.isReadOnlyWorkspaceAccount(accountId, channel.workspace_id)) {
+    if (await this.isReadOnlyWorkspaceAccountAsync(accountId, channel.workspace_id)) {
       throw new Error('permission denied: 只读成员或访客无权在聊天中发言')
     }
     const channelKind = normalizeChannelKind(channel.kind)

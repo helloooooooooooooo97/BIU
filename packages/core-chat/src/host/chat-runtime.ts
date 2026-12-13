@@ -117,7 +117,15 @@ export function liveSessionItems<T extends { id: string }>(ctx: Context, items: 
 
 export async function openSessionHttpPayload(ctx: Context, id: string, limitTurns: number) {
   const record = await ctx.sessions.get(id)
-  if (!record || !ctx.sessions.inWorkspace(id)) return { status: 404 as const, body: { error: 'unknown session' } }
+  const sessions = ctx.sessions as typeof ctx.sessions & {
+    inWorkspaceAsync?: (sessionId: string) => Promise<boolean>
+  }
+  const inWs = record
+    ? typeof sessions.inWorkspaceAsync === 'function'
+      ? await sessions.inWorkspaceAsync(id)
+      : sessions.inWorkspace(id)
+    : false
+  if (!record || !inWs) return { status: 404 as const, body: { error: 'unknown session' } }
   if (databaseOf(ctx)?.tags.isDeleted('/agents', record.id)) {
     return { status: 404 as const, body: { error: 'unknown session' } }
   }

@@ -37,12 +37,21 @@ import type { ChatMessage } from './chat-types.ts'
 import type { ChatService } from './index.ts'
 
 export function createSessionAccessHelpers(ctx: Context) {
-  const visibleSession = async (id: string): Promise<SessionRecord | null> => {
-    const record = await ctx.sessions.get(id)
-    return record && ctx.sessions.inWorkspace(id) ? record : null
+  const isInWorkspace = async (id: string): Promise<boolean> => {
+    const sessions = ctx.sessions as typeof ctx.sessions & {
+      inWorkspaceAsync?: (sessionId: string) => Promise<boolean>
+    }
+    return typeof sessions.inWorkspaceAsync === 'function'
+      ? sessions.inWorkspaceAsync(id)
+      : sessions.inWorkspace(id)
   }
 
-  const checkSessionAction = (id: string, action: 'resource:update' | 'resource:manage-permissions') => {
+  const visibleSession = async (id: string): Promise<SessionRecord | null> => {
+    const record = await ctx.sessions.get(id)
+    return record && (await isInWorkspace(id)) ? record : null
+  }
+
+  const checkSessionAction = async (id: string, action: 'resource:update' | 'resource:manage-permissions') => {
     const account = getAccountPort(ctx) as
       | (ReturnType<typeof getAccountPort> & {
           authorization?: {
@@ -52,18 +61,27 @@ export function createSessionAccessHelpers(ctx: Context) {
               action: string,
               resource: { type: 'record'; workspaceId: string; collection: string; recordId: string },
             ) => { allowed: boolean }
+            authorizeAsync?: (
+              actor: { accountId: string; workspaceId: string },
+              action: string,
+              resource: { type: 'record'; workspaceId: string; collection: string; recordId: string },
+            ) => Promise<{ allowed: boolean }>
           }
         })
       | undefined
     const auth = account?.authorization
     const actor = auth?.currentActor?.()
-    if (!auth?.authorize || !actor) return true
-    return auth.authorize(actor, action, {
-      type: 'record',
+    if ((!auth?.authorizeAsync && !auth?.authorize) || !actor) return true
+    const resource = {
+      type: 'record' as const,
       workspaceId: actor.workspaceId,
       collection: '/agents',
       recordId: id,
-    }).allowed
+    }
+    if (typeof auth.authorizeAsync === 'function') {
+      return (await auth.authorizeAsync(actor, action, resource)).allowed
+    }
+    return auth.authorize!(actor, action, resource).allowed
   }
 
   const canWriteSession = (id: string) => checkSessionAction(id, 'resource:update')
@@ -75,7 +93,7 @@ export function createSessionAccessHelpers(ctx: Context) {
       route.send(404, { error: 'unknown session' })
       return null
     }
-    if (!canWriteSession(id)) {
+    if (!(await canWriteSession(id))) {
       route.send(403, { error: '需要「可编辑」或更高权限才能修改代理名称与配置' })
       return null
     }
@@ -88,7 +106,7 @@ export function createSessionAccessHelpers(ctx: Context) {
       route.send(404, { error: 'unknown session' })
       return null
     }
-    if (!canManageSession(id)) {
+    if (!(await canManageSession(id))) {
       route.send(403, { error: '只有代理创建者本人可直接对话或操作此代理；可点击 Fork 复制为自己的代理' })
       return null
     }
@@ -406,7 +424,14 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         return
       }
       const id = route.params.id
-      if (!ctx.sessions.inWorkspace(id) || databaseOf(ctx)?.tags.isDeleted('/agents', id)) {
+      const sessions = ctx.sessions as typeof ctx.sessions & {
+        inWorkspaceAsync?: (sessionId: string) => Promise<boolean>
+      }
+      const inWs =
+        typeof sessions.inWorkspaceAsync === 'function'
+          ? await sessions.inWorkspaceAsync(id)
+          : sessions.inWorkspace(id)
+      if (!inWs || databaseOf(ctx)?.tags.isDeleted('/agents', id)) {
         route.send(404, { error: 'unknown session' })
         return
       }
@@ -572,7 +597,14 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     if (!Number.isFinite(seq)) return route.send(400, { error: 'invalid seq' })
     const summary = ctx.sessions.peekSummary?.(route.params.id)
     if (summary !== undefined) {
-      if (!ctx.sessions.inWorkspace(route.params.id)) return route.send(404, { error: 'unknown session' })
+      const sessions = ctx.sessions as typeof ctx.sessions & {
+        inWorkspaceAsync?: (sessionId: string) => Promise<boolean>
+      }
+      const inWs =
+        typeof sessions.inWorkspaceAsync === 'function'
+          ? await sessions.inWorkspaceAsync(route.params.id)
+          : sessions.inWorkspace(route.params.id)
+      if (!inWs) return route.send(404, { error: 'unknown session' })
       const event = await ctx.sessions.getEvent(route.params.id, seq)
       if (!event) return route.send(404, { error: 'unknown event' })
       route.send(200, { id: route.params.id, event })

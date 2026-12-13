@@ -709,7 +709,7 @@ export class SessionsService extends Service {
       ...(seeded ? { config: seeded } : {}),
     }
     await this.persist(record)
-    this.attachSession(record.id)
+    await this.attachSessionAsync(record.id)
     await getDatabasePort(this.ctx)?.touchActor?.('/agents', record.id)
     return record
   }
@@ -778,7 +778,7 @@ export class SessionsService extends Service {
         : mascotFromSessionId(loaded.id)
     const healed = await this.healOpenTurnsOnLoad(loaded)
     this.setCache(id, healed)
-    this.attachSession(id)
+    await this.attachSessionAsync(id)
     return healed
   }
 
@@ -852,7 +852,7 @@ export class SessionsService extends Service {
     const stamped = Number((record as { updatedAt?: number }).updatedAt)
     const updatedAt = Number.isFinite(stamped) && stamped > 0 ? stamped : Date.now()
     this.setSummaryCache(record.id, recordToSessionSummary(record, updatedAt))
-    this.attachSession(record.id)
+    await this.attachSessionAsync(record.id)
     await getDatabasePort(this.ctx)?.touchActor?.('/agents', record.id)
     return record
   }
@@ -1472,7 +1472,7 @@ export class SessionsService extends Service {
       }),
     }
     await this.persist(record)
-    this.attachSession(record.id)
+    await this.attachSessionAsync(record.id)
     await getDatabasePort(this.ctx)?.touchActor?.('/agents', record.id)
     return record
   }
@@ -1527,6 +1527,48 @@ export class SessionsService extends Service {
     const store = this.collabStore()
     if (!store || typeof store.canReadRecord !== 'function') return true
     return store.canReadRecord('/agents', id)
+  }
+
+  private async recordReadableAsync(id: string): Promise<boolean> {
+    const store = this.collabStore()
+    if (!store) return true
+    if (typeof store.canReadRecordAsync === 'function') {
+      return store.canReadRecordAsync('/agents', id)
+    }
+    if (typeof store.canReadRecord !== 'function') return true
+    return store.canReadRecord('/agents', id)
+  }
+
+  /** Native async workspace & RBAC visibility check (avoids sync PgDatabaseSync calls). */
+  async inWorkspaceAsync(id: string, record?: { id?: unknown }): Promise<boolean> {
+    const authorization = this.authorization()
+    const actor = authorization?.currentActor()
+    if (authorization && actor) {
+      const resource = {
+        type: 'record' as const,
+        workspaceId: actor.workspaceId,
+        collection: '/agents',
+        recordId: id,
+      }
+      const allowed =
+        typeof authorization.authorizeAsync === 'function'
+          ? (await authorization.authorizeAsync(actor, 'resource:read', resource)).allowed
+          : authorization.authorize(actor, 'resource:read', resource).allowed
+      if (allowed) return true
+      return this.viewAccess(id, record)
+    }
+    const rbac = getRuntimePolicy().authzMode === 'rbac'
+    if (rbac && authorization && !actor) return false
+    const store = this.collabStore()
+    if (!store?.activeWorkspaceId()) return rbac ? false : true
+    if (this.viewAccess(id, record)) return true
+    const membership = store.membership()
+    const key = `/agents\t${id}`
+    if (membership.mine.has(key)) return this.recordReadableAsync(id)
+    if (membership.any.has(key)) return false
+    if (membership.strict) return false
+    if (membership.active !== membership.home) return false
+    return this.recordReadableAsync(id)
   }
 
   /**
@@ -1612,16 +1654,24 @@ export class SessionsService extends Service {
     const authorization = this.authorization()
     const actor = authorization?.currentActor()
     const preloadedActor =
-      authorization && actor?.workspaceId && typeof authorization.preloadCollection === 'function'
+      authorization &&
+      actor?.workspaceId &&
+      (typeof authorization.preloadCollectionAsync === 'function' ||
+        typeof authorization.preloadCollection === 'function')
         ? actor
         : null
     if (preloadedActor && authorization) {
-      authorization.preloadCollection(preloadedActor.workspaceId, '/agents', preloadedActor.accountId)
+      if (typeof authorization.preloadCollectionAsync === 'function') {
+        await authorization.preloadCollectionAsync(preloadedActor.workspaceId, '/agents', preloadedActor.accountId)
+      } else {
+        authorization.preloadCollection(preloadedActor.workspaceId, '/agents', preloadedActor.accountId)
+      }
     }
     let items: SessionSummary[]
     try {
       const listed = await this.ctx.sessionStore.listSummaries(filter)
-      items = listed.filter((item) => this.inWorkspace(item.id, item))
+      const visibility = await Promise.all(listed.map((item) => this.inWorkspaceAsync(item.id, item)))
+      items = listed.filter((_item, idx) => visibility[idx])
     } finally {
       if (preloadedActor && authorization && typeof authorization.releaseCollection === 'function') {
         authorization.releaseCollection(preloadedActor.workspaceId, '/agents', preloadedActor.accountId)
@@ -1667,6 +1717,17 @@ export class SessionsService extends Service {
     const store = this.collabStore()
     const workspaceId = store?.activeWorkspaceId()
     if (!store || !workspaceId) return
+    store.attach(workspaceId, '/agents', id)
+  }
+
+  private async attachSessionAsync(id: string) {
+    const store = this.collabStore()
+    const workspaceId = store?.activeWorkspaceId()
+    if (!store || !workspaceId) return
+    if (typeof store.attachAsync === 'function') {
+      await store.attachAsync(workspaceId, '/agents', id)
+      return
+    }
     store.attach(workspaceId, '/agents', id)
   }
 
