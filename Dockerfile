@@ -14,7 +14,8 @@ COPY electron/host-runtime/package.json ./electron/host-runtime/package.json
 COPY scripts/link-cordis-plugins.mjs ./scripts/link-cordis-plugins.mjs
 COPY packages ./packages
 
-RUN npm ci --no-audit --no-fund
+ARG NPM_REGISTRY=https://registry.npmjs.org
+RUN npm ci --registry="${NPM_REGISTRY}" --no-audit --no-fund
 
 # Copy remaining application source (web/, host/, public/, .plugin-dev/, etc.)
 COPY . .
