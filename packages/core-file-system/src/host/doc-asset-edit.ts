@@ -90,6 +90,12 @@ export type DocAssetEditHost = {
     action?: 'resource:read' | 'resource:update' | 'resource:list',
     record?: { id?: unknown },
   ): void
+  assertLiveRecordAsync?(
+    spec: CollectionSpec,
+    id: string,
+    action?: 'resource:read' | 'resource:update' | 'resource:list',
+    record?: { id?: unknown },
+  ): Promise<void>
   tags: TagStore
   assets: FileSystemAssets
   recordContentEdit?: (path: string, before: string, after: string, title: string) => Promise<void>
@@ -744,11 +750,14 @@ export async function executeEditAsset(
   if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
   const from = String(args.from ?? '').trim()
   const command = String(args.command ?? (args.value != null || from ? 'write' : 'view'))
-  host.assertLiveRecord(spec, record.id, command === 'view' ? 'resource:read' : 'resource:update', record)
-  const names = new Set([
-    ...collectAssetNames(record, host.tags.recordBanner(spec.path, record.id)),
-    ...host.tags.listedAttachmentNames(spec.path, record.id),
-  ])
+  if (host.assertLiveRecordAsync) {
+    await host.assertLiveRecordAsync(spec, record.id, command === 'view' ? 'resource:read' : 'resource:update', record)
+  } else {
+    host.assertLiveRecord(spec, record.id, command === 'view' ? 'resource:read' : 'resource:update', record)
+  }
+  const banner = await host.tags.recordBannerAsync(spec.path, record.id)
+  const listedNames = await host.tags.listedAttachmentNamesAsync(spec.path, record.id)
+  const names = new Set([...collectAssetNames(record, banner), ...listedNames])
   const file = String(args.name ?? '')
     .trim()
     .replace(/^assets\//, '')
@@ -800,7 +809,7 @@ export async function executeEditAsset(
   const kind = String(args.kind ?? '') === 'core' ? 'core' : 'asset'
   const blockId = String(args.block_id ?? args.blockId ?? '').trim()
   const source = String(args.source ?? (blockId ? `block:${blockId}` : 'asset')).trim() || 'asset'
-  host.tags.putAttachment({
+  await host.tags.putAttachmentAsync({
     name: written.name,
     etag: written.etag,
     mime: mimeOfAsset(written.name),
@@ -816,9 +825,16 @@ export async function executeEditAsset(
       if (!isAssetFileName(name)) return []
       return [{ name, source: String(rec.source ?? source) }]
     })
-    if (blockId) host.tags.replaceBlockRefs(spec.path, record.id, blockId, refs.length ? refs : [{ name: written.name, source }])
+    if (blockId) {
+      await host.tags.replaceBlockRefsAsync(
+        spec.path,
+        record.id,
+        blockId,
+        refs.length ? refs : [{ name: written.name, source }],
+      )
+    }
   } else if (blockId) {
-    host.tags.upsertBlockRef(spec.path, record.id, blockId, written.name, source)
+    await host.tags.upsertBlockRefAsync(spec.path, record.id, blockId, written.name, source)
   }
   broadcastAssetChange(host, recPath, written.name, written.etag)
   return { kind: 'asset' as const, ok: true as const, path: recPath, name: written.name, etag: written.etag, storage: 'hash' as const }
@@ -836,11 +852,14 @@ export async function executeEditDoc(
   const record = (await spec.get(parts[1]!)) as DbRecord | null
   if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
   const command = resolveContentCommand(args)
-  host.assertLiveRecord(spec, record.id, command === 'view' ? 'resource:read' : 'resource:update', record)
-  const names = new Set([
-    ...collectAssetNames(record, host.tags.recordBanner(spec.path, record.id)),
-    ...host.tags.listedAttachmentNames(spec.path, record.id),
-  ])
+  if (host.assertLiveRecordAsync) {
+    await host.assertLiveRecordAsync(spec, record.id, command === 'view' ? 'resource:read' : 'resource:update', record)
+  } else {
+    host.assertLiveRecord(spec, record.id, command === 'view' ? 'resource:read' : 'resource:update', record)
+  }
+  const banner = await host.tags.recordBannerAsync(spec.path, record.id)
+  const listedNames = await host.tags.listedAttachmentNamesAsync(spec.path, record.id)
+  const names = new Set([...collectAssetNames(record, banner), ...listedNames])
   const file = String(args.name ?? '')
     .trim()
     .replace(/^assets\//, '')

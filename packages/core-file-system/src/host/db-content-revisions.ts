@@ -83,8 +83,10 @@ export type DatabaseContentHost = {
   collection: (pathOrId: string) => CollectionSpec | undefined
   rewriteOverviewRecordPath: (path: string) => string
   assertLiveRecord: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => void
+  assertLiveRecordAsync?: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => Promise<void>
   collectionCanUpdate: (spec: CollectionSpec) => boolean
   decorateRecord: (spec: CollectionSpec, row: DbRecord) => DbRecord
+  decorateRecordAsync?: (spec: CollectionSpec, row: DbRecord) => Promise<DbRecord>
   withBanner: (spec: CollectionSpec, row: DbRecord) => DbRecord
   stampActor: (collection: string, recordId: string) => Promise<void>
   persistRecordTag: (spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) => unknown
@@ -94,6 +96,7 @@ export type DatabaseContentHost = {
   refreshContentRefs: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean, knownBody?: string, decorated?: DbRecord) => void
   refreshContentRefsAsync?: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean, knownBody?: string, decorated?: DbRecord) => Promise<void>
   notifyContent: (path: string, version?: number) => void
+  notifyContentAsync?: (path: string, version?: number) => Promise<void>
   bump: (path?: string) => void
   actorHost: () => ActorOverlayHost
   logMemberActivity: (input: {
@@ -157,7 +160,11 @@ export class DatabaseContentRevisions {
     if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
     const driver = this.host.tags.driverFor()
     if (driver) await this.host.tags.deletedIdsAsync(spec.path)
-    this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, record.id, 'resource:read', record)
+    } else {
+      this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+    }
     if (!schema.fields[field]) throw new Error(`no content field: ${field}`)
     const editorContent = isEditorContentSpec(spec)
       ? driver
@@ -224,7 +231,11 @@ export class DatabaseContentRevisions {
     if (!existing) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
     const driver = this.host.tags.driverFor()
     if (driver) await this.host.tags.deletedIdsAsync(spec.path)
-    this.host.assertLiveRecord(spec, existing.id, 'resource:update', existing)
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, existing.id, 'resource:update', existing)
+    } else {
+      this.host.assertLiveRecord(spec, existing.id, 'resource:update', existing)
+    }
     if (!schema.fields[field]) throw new Error(`no content field: ${field}`)
     const payload = isEditorContentPayload(value) ? value : null
     const rawValue = payload ? payload.body : value
@@ -286,7 +297,11 @@ export class DatabaseContentRevisions {
         this.host.refreshContentRefs(spec, this.host.withBanner(spec, record), true)
       }
     }
-    this.host.notifyContent(`${spec.path}/${record.id}`, editorContent?.version)
+    if (this.host.notifyContentAsync) {
+      await this.host.notifyContentAsync(`${spec.path}/${record.id}`, editorContent?.version)
+    } else {
+      this.host.notifyContent(`${spec.path}/${record.id}`, editorContent?.version)
+    }
     if (spec.path === PAGES_COLLECTION_PATH && !opts?.skipRevision) {
       const fields = driver
         ? await this.host.tags.withPrefetchedOverlaysAsync(
@@ -338,7 +353,11 @@ export class DatabaseContentRevisions {
     if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
     const driver = this.host.tags.driverFor()
     if (driver) await this.host.tags.deletedIdsAsync(spec.path)
-    this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, record.id, 'resource:read', record)
+    } else {
+      this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+    }
     if (driver) {
       const rows = await listEditorBlocksAsync(driver, spec.path, record.id)
       if (rows.length > 0) {
@@ -482,7 +501,11 @@ export class DatabaseContentRevisions {
           this.host.refreshContentRefs(spec, this.host.withBanner(spec, record), true, latest.body)
         }
       }
-      this.host.notifyContent(`${spec.path}/${record.id}`, version ?? latest.version)
+      if (this.host.notifyContentAsync) {
+        await this.host.notifyContentAsync(`${spec.path}/${record.id}`, version ?? latest.version)
+      } else {
+        this.host.notifyContent(`${spec.path}/${record.id}`, version ?? latest.version)
+      }
       if (spec.path === PAGES_COLLECTION_PATH) {
         const fields = driver
           ? await this.host.tags.withPrefetchedOverlaysAsync(
@@ -613,7 +636,11 @@ export class DatabaseContentRevisions {
     if (!current) throw new Error(`unknown record: ${PAGES_COLLECTION_PATH}/${recordId}`)
     const driver = this.host.tags.driverFor()
     if (driver) await this.host.tags.deletedIdsAsync(spec.path)
-    this.host.assertLiveRecord(spec, current.id, 'resource:read', current)
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, current.id, 'resource:read', current)
+    } else {
+      this.host.assertLiveRecord(spec, current.id, 'resource:read', current)
+    }
     if (driver) return this.host.revisions.listAsync(driver, current.id, opts)
     return this.host.revisions.list(this.host.tags.ensure(), current.id, opts)
   }
@@ -625,7 +652,11 @@ export class DatabaseContentRevisions {
     if (!current) throw new Error(`unknown record: ${PAGES_COLLECTION_PATH}/${recordId}`)
     const driver = this.host.tags.driverFor()
     if (driver) await this.host.tags.deletedIdsAsync(spec.path)
-    this.host.assertLiveRecord(spec, current.id, 'resource:read', current)
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, current.id, 'resource:read', current)
+    } else {
+      this.host.assertLiveRecord(spec, current.id, 'resource:read', current)
+    }
     const rev = driver
       ? await this.host.revisions.getAsync(driver, current.id, revisionId)
       : this.host.revisions.get(this.host.tags.ensure(), current.id, revisionId)
@@ -640,7 +671,11 @@ export class DatabaseContentRevisions {
     if (!current) throw new Error(`unknown record: ${PAGES_COLLECTION_PATH}/${recordId}`)
     const driver = this.host.tags.driverFor()
     if (driver) await this.host.tags.deletedIdsAsync(spec.path)
-    this.host.assertLiveRecord(spec, current.id, 'resource:update', current)
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, current.id, 'resource:update', current)
+    } else {
+      this.host.assertLiveRecord(spec, current.id, 'resource:update', current)
+    }
     const rev = driver
       ? await this.host.revisions.getAsync(driver, current.id, revisionId)
       : this.host.revisions.get(this.host.tags.ensure(), current.id, revisionId)

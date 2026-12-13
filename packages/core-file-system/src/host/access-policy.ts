@@ -15,7 +15,7 @@ import {
   splitResourcePath,
 } from '../paths.ts'
 import type { SharesStore } from './shares-store.ts'
-import { collectEffectivePublicRecordIds } from './share-payload.ts'
+import { collectEffectivePublicRecordIds, collectEffectivePublicRecordIdsAsync } from './share-payload.ts'
 import { parseStampRecordId } from './tags-collection.ts'
 import type { TagStore } from './tags-store.ts'
 
@@ -28,7 +28,9 @@ export type WorkspaceMembership = {
 
 export type WorkspaceFiles = {
   activeWorkspaceId(): string | null
+  activeWorkspaceIdAsync?(): Promise<string | null>
   workspacePerson?(accountId: string): { accountId: string; workspaceId: string; name: string } | null
+  workspacePersonAsync?(accountId: string): Promise<{ accountId: string; workspaceId: string; name: string } | null>
   membership(): WorkspaceMembership
   attach(
     workspaceId: string,
@@ -42,13 +44,32 @@ export type WorkspaceFiles = {
       parentRecordId?: string
     },
   ): void
+  attachAsync?(
+    workspaceId: string,
+    collection: string,
+    recordId: string,
+    now?: number,
+    policy?: {
+      accessMode?: 'inherit' | 'private' | 'members'
+      memberDefaultRole?: 'viewer' | 'editor'
+      parentCollection?: string
+      parentRecordId?: string
+    },
+  ): Promise<void>
   collectionOwnership?(workspaceId: string, collection: string): Map<string, 'personal' | 'workspace' | 'shared'>
+  collectionOwnershipAsync?(workspaceId: string, collection: string): Promise<Map<string, 'personal' | 'workspace' | 'shared'>>
   collectionExternalCollaborators?(workspaceId: string, collection: string): Set<string>
+  collectionExternalCollaboratorsAsync?(workspaceId: string, collection: string): Promise<Set<string>>
   collectionInheritedSources?(
     workspaceId: string,
     collection: string,
     directKeys: ReadonlySet<string>,
   ): Map<string, { collection: string; recordId: string }>
+  collectionInheritedSourcesAsync?(
+    workspaceId: string,
+    collection: string,
+    directKeys: ReadonlySet<string>,
+  ): Promise<Map<string, { collection: string; recordId: string }>>
   recordInheritance?(
     workspaceId: string,
     collection: string,
@@ -59,6 +80,16 @@ export type WorkspaceFiles = {
     parent: { collection: string; recordId: string } | null
     ancestors: Array<{ collection: string; recordId: string }>
   }
+  recordInheritanceAsync?(
+    workspaceId: string,
+    collection: string,
+    recordId: string,
+  ): Promise<{
+    mode: 'inherit' | 'custom'
+    hasParent: boolean
+    parent: { collection: string; recordId: string } | null
+    ancestors: Array<{ collection: string; recordId: string }>
+  }>
   collectInheritingDescendants?(
     workspaceId: string,
     collection: string,
@@ -66,10 +97,14 @@ export type WorkspaceFiles = {
     maxCount?: number,
   ): Array<{ collection: string; recordId: string; parentCollection: string; parentRecordId: string }>
   collectionRecordOwners?(workspaceId: string, collection: string): Map<string, string>
+  collectionRecordOwnersAsync?(workspaceId: string, collection: string): Promise<Map<string, string>>
   isRecordTakenByOtherWorkspace?(workspaceId: string, collection: string, recordId: string): boolean
+  isRecordTakenByOtherWorkspaceAsync?(workspaceId: string, collection: string, recordId: string): Promise<boolean>
   isMember?(accountId: string, workspaceId: string): boolean
+  isMemberAsync?(accountId: string, workspaceId: string): Promise<boolean>
   members?(accountId: string, workspaceId: string): Array<{ id: string; member_kind?: string }>
   isSuperAdmin?(accountId?: string | null): boolean
+  isSuperAdminAsync?(accountId?: string | null): Promise<boolean>
   hasUserPluginInstall?(accountId: string, workspaceId: string, pluginId: string): boolean
   isPluginTakenDown?(pluginId: string): boolean
   isPublicPlugin?(pluginId: string): boolean
@@ -1002,6 +1037,679 @@ export class DatabaseAccessPolicy {
       recordId: target.id,
       record: record as Record<string, unknown>,
     })
+    return accessLabel(decision.allowed ? decision.effectiveRole : null)
+  }
+
+  // ---- Native Async SqlDriverPort-backed APIs (ZERO Atomics.wait) ----
+
+  private useAsyncAuthz(): boolean {
+    return typeof this.host.tags.hasSqlDriver === 'function' && this.host.tags.hasSqlDriver()
+  }
+
+  private async currentActorAsync(
+    authorization?: AuthorizationService,
+  ): Promise<ReturnType<AuthorizationService['currentActor']>> {
+    const auth = authorization ?? this.host.authorization()
+    if (!auth) return null
+    if (this.useAsyncAuthz() && typeof auth.currentActorAsync === 'function') {
+      return auth.currentActorAsync()
+    }
+    return auth.currentActor()
+  }
+
+  private async resolveWorkspaceIdAsync(): Promise<string> {
+    const fromRequest = currentRequestWorkspaceId().trim()
+    if (fromRequest) return fromRequest
+    const actor = await this.currentActorAsync()
+    const fromActor = actor?.workspaceId?.trim()
+    if (fromActor) return fromActor
+    if (getRuntimePolicy().allowImplicitActiveWorkspace) {
+      const store = this.host.collabStore()
+      if (store?.activeWorkspaceIdAsync) {
+        return String((await store.activeWorkspaceIdAsync()) ?? '').trim()
+      }
+      return String(store?.activeWorkspaceId?.() ?? '').trim()
+    }
+    return ''
+  }
+
+  private async getOwnershipMapAsync(
+    workspaceId: string,
+    collection: string,
+  ): Promise<Map<string, 'personal' | 'workspace' | 'shared'> | null> {
+    const store = this.host.collabStore()
+    if (!workspaceId || (!store?.collectionOwnershipAsync && !store?.collectionOwnership)) return null
+    const key = `${workspaceId}\t${collection}`
+    let map = this.ownershipCache.get(key)
+    if (!map) {
+      map = store.collectionOwnershipAsync
+        ? await store.collectionOwnershipAsync(workspaceId, collection)
+        : store.collectionOwnership!(workspaceId, collection)
+      this.ownershipCache.set(key, map)
+    }
+    return map
+  }
+
+  private async getOwnerMapAsync(workspaceId: string, collection: string): Promise<Map<string, string> | null> {
+    const store = this.host.collabStore()
+    if (!workspaceId || (!store?.collectionRecordOwnersAsync && !store?.collectionRecordOwners)) return null
+    const key = `${workspaceId}\t${collection}`
+    let map = this.ownerCache.get(key)
+    if (!map) {
+      map = store.collectionRecordOwnersAsync
+        ? await store.collectionRecordOwnersAsync(workspaceId, collection)
+        : store.collectionRecordOwners!(workspaceId, collection)
+      this.ownerCache.set(key, map)
+    }
+    return map
+  }
+
+  private async getExternalCollaboratorsAsync(workspaceId: string, collection: string): Promise<Set<string> | null> {
+    const store = this.host.collabStore()
+    if (!workspaceId || (!store?.collectionExternalCollaboratorsAsync && !store?.collectionExternalCollaborators)) {
+      return null
+    }
+    const key = `${workspaceId}\t${collection}`
+    let set = this.externalCollaboratorCache.get(key)
+    if (!set) {
+      set = store.collectionExternalCollaboratorsAsync
+        ? await store.collectionExternalCollaboratorsAsync(workspaceId, collection)
+        : store.collectionExternalCollaborators!(workspaceId, collection)
+      this.externalCollaboratorCache.set(key, set)
+    }
+    return set
+  }
+
+  async recordShareIdsAsync(collection: string, workspaceIdOverride?: string): Promise<Set<string>> {
+    const sharesVer = typeof this.host.shares?.mutationVersion === 'function' ? this.host.shares.mutationVersion() : -1
+    if (sharesVer !== this.lastSharesVersion) {
+      this.recordShareCache.clear()
+      this.lastSharesVersion = sharesVer
+    }
+    const workspaceId = workspaceIdOverride ?? (await this.resolveWorkspaceIdAsync())
+    const key = `${workspaceId}\t${collection}`
+    const cached = this.recordShareCache.get(key)
+    if (cached) return cached
+    let ids = new Set<string>()
+    try {
+      ids = await collectEffectivePublicRecordIdsAsync(
+        this.host.shares,
+        collection,
+        workspaceId,
+        this.host.collabStore() ?? undefined,
+      )
+    } catch {
+      /* 分享库还没打开时按无分享处理 */
+    }
+    this.recordShareCache.set(key, ids)
+    return ids
+  }
+
+  /**
+   * 异步预热指定集合的归属、所有者、外部协作者与公开外链缓存，
+   * 使后续同步装饰 / 域划分 / 广播可见性计算 100% 命中内存缓存、零 Atomics.wait。
+   */
+  async warmCollectionOverlayAsync(collection: string, workspaceIdOverride?: string): Promise<void> {
+    const workspaceId = workspaceIdOverride ?? (await this.resolveWorkspaceIdAsync())
+    if (!workspaceId) return
+    await Promise.all([
+      this.getOwnershipMapAsync(workspaceId, collection),
+      this.getOwnerMapAsync(workspaceId, collection),
+      this.getExternalCollaboratorsAsync(workspaceId, collection),
+      this.recordShareIdsAsync(collection, workspaceId),
+    ])
+  }
+
+  async ownershipOfAsync(collection: string, id: string): Promise<'personal' | 'workspace' | 'shared'> {
+    const workspaceId = await this.resolveWorkspaceIdAsync()
+    const map = await this.getOwnershipMapAsync(workspaceId, collection)
+    if (!map) return 'personal'
+    return map.get(id) ?? 'personal'
+  }
+
+  async recordOwnerAsync(collection: string, id: string): Promise<string> {
+    const workspaceId = await this.resolveWorkspaceIdAsync()
+    const map = await this.getOwnerMapAsync(workspaceId, collection)
+    if (!map) return ''
+    return map.get(id) ?? ''
+  }
+
+  async hasExternalCollaboratorAsync(collection: string, id: string): Promise<boolean> {
+    const workspaceId = await this.resolveWorkspaceIdAsync()
+    const set = await this.getExternalCollaboratorsAsync(workspaceId, collection)
+    return set ? set.has(id) : false
+  }
+
+  async hasExternalAccessAsync(collection: string, id: string): Promise<boolean> {
+    const shareIds = await this.recordShareIdsAsync(collection)
+    if (shareIds.has(id)) return true
+    return this.hasExternalCollaboratorAsync(collection, id)
+  }
+
+  async isRecordTakenByOtherWorkspaceAsync(collection: string, id: string): Promise<boolean> {
+    const store = this.host.collabStore()
+    const workspaceId = await this.resolveWorkspaceIdAsync()
+    if (!workspaceId) return false
+    if (store?.isRecordTakenByOtherWorkspaceAsync) {
+      return store.isRecordTakenByOtherWorkspaceAsync(workspaceId, collection, id)
+    }
+    if (store?.isRecordTakenByOtherWorkspace) {
+      return store.isRecordTakenByOtherWorkspace(workspaceId, collection, id)
+    }
+    return false
+  }
+
+  async isCurrentActorExternalAsync(): Promise<boolean> {
+    if (this.host.deviceWorkspace()) return false
+    const authorization = this.host.authorization()
+    const actor = await this.currentActorAsync(authorization)
+    if (!authorization || !actor?.workspaceId || !actor.accountId) return false
+    if (typeof authorization.membershipKindAsync === 'function') {
+      return (await authorization.membershipKindAsync(actor.accountId, actor.workspaceId)) !== 'member'
+    }
+    if (typeof authorization.membershipKind !== 'function') return false
+    return authorization.membershipKind(actor.accountId, actor.workspaceId) !== 'member'
+  }
+
+  async resolvePushdownAllowedIdsAsync(
+    collection: string,
+    scope: 'personal' | 'workspace' | 'shared' | '' = '',
+    trash = false,
+  ): Promise<string[] | null> {
+    if (
+      collection === COMMENTS_COLLECTION_PATH ||
+      collection === EDITOR_BLOCKS_COLLECTION_PATH ||
+      collection === TRASH_COLLECTION_PATH ||
+      collection === TAGS_COLLECTION_PATH ||
+      collection === DATA_COLLECTION_PATH ||
+      collection === CHANNELS_COLLECTION_PATH
+    ) {
+      return null
+    }
+    const authorization = this.host.authorization()
+    const actor = await this.currentActorAsync(authorization)
+    if (!authorization || !actor) return null
+
+    const sharesVer = typeof this.host.shares?.mutationVersion === 'function' ? this.host.shares.mutationVersion() : -1
+    const device = this.host.deviceWorkspace()
+    const bypassCache = shouldBypassActorReadCache(actor)
+    const snapKey = `${actor.workspaceId}\t${collection}\t${this.actorCacheKey(actor)}`
+    let snapshot = bypassCache ? undefined : this.pushdownAuthzCache.get(snapKey)
+    if (snapshot && device && snapshot.sharesVersion !== sharesVer) {
+      snapshot = undefined
+    }
+
+    if (!snapshot) {
+      const ownershipMap = await this.getOwnershipMapAsync(actor.workspaceId, collection)
+      const ownerMap = ownershipMap ? null : await this.getOwnerMapAsync(actor.workspaceId, collection)
+      const candidateMap = ownershipMap ?? ownerMap
+      if (!candidateMap) return null
+
+      if (this.useAsyncAuthz() && typeof authorization.preloadCollectionAsync === 'function') {
+        await authorization.preloadCollectionAsync(actor.workspaceId, collection, actor.accountId)
+      } else {
+        authorization.preloadCollection(actor.workspaceId, collection, actor.accountId)
+      }
+      try {
+        const isExternal = await this.isCurrentActorExternalAsync()
+        const publicShareIds = device ? await this.recordShareIdsAsync(collection, actor.workspaceId) : null
+        let cachedOwners: Map<string, string> | null = ownerMap
+        const all: string[] = []
+        const personal: string[] = []
+        const workspace: string[] = []
+        const shared: string[] = []
+        const useAsyncAuth = this.useAsyncAuthz() && typeof authorization.authorizeAsync === 'function'
+
+        for (const id of candidateMap.keys()) {
+          const resource = {
+            type: 'record' as const,
+            workspaceId: actor.workspaceId,
+            collection,
+            recordId: id,
+          }
+          const decision = useAsyncAuth
+            ? await authorization.authorizeAsync(actor, 'resource:read', resource)
+            : authorization.authorize(actor, 'resource:read', resource)
+          if (!decision.allowed) continue
+          all.push(id)
+
+          if (device) {
+            workspace.push(id)
+            if (publicShareIds?.has(id)) shared.push(id)
+            else personal.push(id)
+            continue
+          }
+
+          const stored = ownershipMap?.get(id) ?? 'personal'
+          if (stored === 'workspace') {
+            if (isExternal) shared.push(id)
+            else workspace.push(id)
+          } else if (stored === 'shared') {
+            shared.push(id)
+          } else {
+            if (cachedOwners === null) {
+              cachedOwners = await this.getOwnerMapAsync(actor.workspaceId, collection)
+            }
+            const ownerId = cachedOwners?.get(id) ?? ''
+            if (ownerId && ownerId !== actor.accountId) shared.push(id)
+            else personal.push(id)
+          }
+        }
+
+        snapshot = {
+          all,
+          personal,
+          workspace,
+          shared,
+          sharesVersion: sharesVer,
+          filteredCache: new Map(),
+        }
+        if (!bypassCache) {
+          this.pushdownAuthzCache.set(snapKey, snapshot)
+        }
+      } finally {
+        authorization.releaseCollection(actor.workspaceId, collection, actor.accountId)
+      }
+    }
+
+    const baseIds = scope ? snapshot[scope] : snapshot.all
+    if (baseIds.length === 0) return baseIds
+
+    const deletedRev =
+      typeof (this.host.tags as { deletedRevision?: () => number }).deletedRevision === 'function'
+        ? (this.host.tags as { deletedRevision: () => number }).deletedRevision()
+        : -1
+    const filterKey = `${scope}\0${trash ? 1 : 0}`
+    if (deletedRev >= 0) {
+      const cached = snapshot.filteredCache.get(filterKey)
+      if (cached && cached.deletedRev === deletedRev) return cached.ids
+    }
+
+    const deleted =
+      typeof this.host.tags.deletedIdsAsync === 'function'
+        ? await this.host.tags.deletedIdsAsync(collection)
+        : typeof this.host.tags.deletedIds === 'function'
+          ? this.host.tags.deletedIds(collection)
+          : null
+    let result: string[]
+    if (deleted) {
+      if (deleted.size === 0) {
+        result = trash ? [] : baseIds
+      } else if (trash) {
+        result = baseIds.filter((id) => deleted.has(id))
+      } else {
+        result = baseIds.filter((id) => !deleted.has(id))
+      }
+    } else {
+      result = []
+      for (const id of baseIds) {
+        const isDel =
+          typeof this.host.tags.isDeletedAsync === 'function'
+            ? await this.host.tags.isDeletedAsync(collection, id)
+            : this.host.tags.isDeleted(collection, id)
+        if (trash ? isDel : !isDel) result.push(id)
+      }
+    }
+
+    if (deletedRev >= 0) {
+      snapshot.filteredCache.set(filterKey, { deletedRev, ids: result })
+    }
+    return result
+  }
+
+  async indexTagVisibleAsync(id: string, accountId: string): Promise<boolean> {
+    const found =
+      typeof this.host.tags.collectAsync === 'function'
+        ? await this.host.tags.collectAsync(id)
+        : this.host.tags.collect(id)
+    if (found.items.length > 0) {
+      const byCol = new Map<string, string[]>()
+      for (const item of found.items) {
+        if (item.collection === TAGS_COLLECTION_PATH) continue
+        const list = byCol.get(item.collection) ?? []
+        list.push(item.id)
+        byCol.set(item.collection, list)
+      }
+      const auth = this.host.authorization()
+      const actor = await this.currentActorAsync(auth)
+      for (const [col, ids] of byCol) {
+        const deleted =
+          typeof this.host.tags.deletedIdsAsync === 'function'
+            ? await this.host.tags.deletedIdsAsync(col)
+            : typeof this.host.tags.deletedIds === 'function'
+              ? this.host.tags.deletedIds(col)
+              : null
+        const liveIds = deleted
+          ? deleted.size
+            ? ids.filter((recId) => !deleted.has(recId))
+            : ids
+          : ids.filter((recId) => !this.host.tags.isDeleted(col, recId))
+        if (!liveIds.length) continue
+        if (auth && actor) {
+          if (this.useAsyncAuthz() && typeof auth.preloadCollectionAsync === 'function') {
+            await auth.preloadCollectionAsync(actor.workspaceId, col, actor.accountId)
+          } else {
+            auth.preloadCollection(actor.workspaceId, col, actor.accountId)
+          }
+        }
+        try {
+          const visible = await this.visibleRecordsAsync(
+            col,
+            liveIds.map((recId) => ({ id: recId })),
+          )
+          if (visible.length > 0) return true
+        } finally {
+          if (auth && actor) auth.releaseCollection(actor.workspaceId, col, actor.accountId)
+        }
+      }
+    }
+    const meta =
+      typeof this.host.tags.recordMetaAsync === 'function'
+        ? await this.host.tags.recordMetaAsync(TAGS_COLLECTION_PATH, id)
+        : this.host.tags.recordMeta(TAGS_COLLECTION_PATH, id)
+    const createdBy = meta?.createdBy?.accountId
+    if (createdBy) return createdBy === accountId
+    if (getRuntimePolicy().authzMode === 'rbac') return false
+    const tag =
+      typeof this.host.tags.getAsync === 'function' ? await this.host.tags.getAsync(id) : this.host.tags.get(id)
+    return Boolean(tag)
+  }
+
+  private async canActOnCommentAsync(
+    authorization: AuthorizationService,
+    actor: NonNullable<ReturnType<AuthorizationService['currentActor']>>,
+    commentId: string,
+    action: PermissionAction,
+    targetResource: {
+      type: 'record'
+      workspaceId: string
+      collection: string
+      recordId: string
+      record?: Record<string, unknown>
+    },
+  ): Promise<boolean> {
+    if (action === 'resource:share' || action === 'resource:manage-permissions') {
+      return false
+    }
+    if (targetResource.collection === COMMENTS_COLLECTION_PATH) {
+      return false
+    }
+    const useAsyncAuth = this.useAsyncAuthz() && typeof authorization.authorizeAsync === 'function'
+    const primary = useAsyncAuth
+      ? await authorization.authorizeAsync(actor, action, targetResource)
+      : authorization.authorize(actor, action, targetResource)
+    if (primary.allowed) return true
+    if (action === 'resource:update' || action === 'resource:delete') {
+      const meta =
+        typeof this.host.tags.recordMetaAsync === 'function'
+          ? await this.host.tags.recordMetaAsync(COMMENTS_COLLECTION_PATH, commentId)
+          : this.host.tags.recordMeta(COMMENTS_COLLECTION_PATH, commentId)
+      const authorId = meta?.createdBy?.accountId
+      if (authorId && authorId === actor.accountId) {
+        const commentDec = useAsyncAuth
+          ? await authorization.authorizeAsync(actor, 'resource:comment', targetResource)
+          : authorization.authorize(actor, 'resource:comment', targetResource)
+        return commentDec.allowed
+      }
+    }
+    return false
+  }
+
+  async visibleRecordsAsync<
+    T extends {
+      id?: unknown
+      pageId?: unknown
+      collection?: unknown
+      sessionId?: unknown
+      sourceId?: unknown
+      tablePath?: unknown
+      targetPath?: unknown
+    },
+  >(collection: string, rows: T[], action: PermissionAction = 'resource:read'): Promise<T[]> {
+    if (collection === '/views' && (action === 'resource:read' || action === 'resource:list')) {
+      return rows
+    }
+    const authorization = this.host.authorization()
+    const actor = await this.currentActorAsync(authorization)
+    if (authorization && actor) {
+      const collabStore = this.host.collabStore()
+      const isSuperAdmin = collabStore?.isSuperAdminAsync
+        ? await collabStore.isSuperAdminAsync(actor.accountId)
+        : Boolean(collabStore?.isSuperAdmin?.(actor.accountId))
+      const useAsyncAuth = this.useAsyncAuthz() && typeof authorization.authorizeAsync === 'function'
+      const out: T[] = []
+      for (const row of rows) {
+        const rowId = String(row.id ?? '')
+        if (collection === PLUGINS_COLLECTION_PATH && rowId) {
+          if (collabStore?.isPluginTakenDown?.(rowId)) {
+            if (isSuperAdmin) out.push(row)
+            continue
+          }
+          if (
+            (action === 'resource:read' || action === 'resource:list') &&
+            (collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, rowId) ||
+              collabStore?.isPublicPlugin?.(rowId))
+          ) {
+            out.push(row)
+            continue
+          }
+          if (
+            action === 'resource:delete' &&
+            (row as { detached?: unknown }).detached === true &&
+            collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, rowId)
+          ) {
+            out.push(row)
+            continue
+          }
+        }
+        if (isBuiltinPluginRow(collection, row as { builtin?: unknown })) {
+          if (action === 'resource:read' || action === 'resource:list') out.push(row)
+          continue
+        }
+        const target = resolveScopeTarget(collection, rowId, row)
+        const resource = {
+          type: 'record' as const,
+          workspaceId: actor.workspaceId,
+          collection: target.collection,
+          recordId: target.id,
+          record: row as Record<string, unknown>,
+        }
+        if (collection === COMMENTS_COLLECTION_PATH) {
+          if (await this.canActOnCommentAsync(authorization, actor, rowId, action, resource)) out.push(row)
+          continue
+        }
+        if (collection === TAGS_COLLECTION_PATH && !String(row.sourceId ?? '') && !String(row.tablePath ?? '')) {
+          const dec = useAsyncAuth
+            ? await authorization.authorizeAsync(actor, action, resource)
+            : authorization.authorize(actor, action, resource)
+          if (dec.allowed) {
+            out.push(row)
+            continue
+          }
+          if (
+            (action === 'resource:read' || action === 'resource:list') &&
+            (await this.indexTagVisibleAsync(rowId, actor.accountId))
+          ) {
+            out.push(row)
+          }
+          continue
+        }
+        const dec = useAsyncAuth
+          ? await authorization.authorizeAsync(actor, action, resource)
+          : authorization.authorize(actor, action, resource)
+        if (dec.allowed) out.push(row)
+      }
+      return out
+    }
+    return this.visibleRecords(collection, rows, action)
+  }
+
+  async attachWorkspaceRecordAsync(
+    collection: string,
+    recordId: string,
+    policy?: {
+      accessMode?: 'inherit' | 'private' | 'members'
+      memberDefaultRole?: 'viewer' | 'editor'
+      parentCollection?: string
+      parentRecordId?: string
+    },
+  ): Promise<void> {
+    const store = this.host.collabStore()
+    const workspaceId = await this.resolveWorkspaceIdAsync()
+    if (!store || !workspaceId) return
+    if (store.attachAsync) {
+      await store.attachAsync(workspaceId, collection, recordId, Date.now(), policy)
+    } else {
+      store.attach(workspaceId, collection, recordId, Date.now(), policy)
+    }
+    const key = `${workspaceId}\t${collection}`
+    this.ownerCache.delete(key)
+    this.ownershipCache.delete(key)
+    this.externalCollaboratorCache.delete(key)
+    this.recordShareCache.delete(key)
+    const snapPrefix = `${key}\t`
+    for (const k of [...this.pushdownAuthzCache.keys()]) {
+      if (k.startsWith(snapPrefix)) this.pushdownAuthzCache.delete(k)
+    }
+  }
+
+  async markPublicViewAsync(collection: string, recordId: string): Promise<void> {
+    try {
+      const workspaceId = await this.resolveWorkspaceIdAsync()
+      if (typeof this.host.shares.upsertAsync === 'function') {
+        await this.host.shares.upsertAsync({
+          kind: 'record',
+          collection,
+          recordId,
+          password: null,
+          allowCopy: false,
+          ...(workspaceId ? { workspaceId } : {}),
+        })
+      } else {
+        this.host.shares.upsert({
+          kind: 'record',
+          collection,
+          recordId,
+          password: null,
+          allowCopy: false,
+          ...(workspaceId ? { workspaceId } : {}),
+        })
+      }
+      this.clearShareCaches()
+    } catch {
+      /* 分享库还没打开时，列表仍按协作者计算 */
+    }
+  }
+
+  async rememberScopeAsync(
+    collection: string,
+    recordId: string,
+    scope: 'personal' | 'workspace' | 'shared',
+  ): Promise<void> {
+    if (scope === 'shared') {
+      const device = this.host.deviceWorkspace()
+      await this.attachWorkspaceRecordAsync(collection, recordId, {
+        accessMode: device ? 'private' : 'members',
+        ...(!device ? { memberDefaultRole: 'viewer' as const } : {}),
+      })
+      await this.markPublicViewAsync(collection, recordId)
+      return
+    }
+    await this.attachWorkspaceRecordAsync(collection, recordId, {
+      accessMode: scope === 'workspace' ? 'members' : 'private',
+      ...(scope === 'workspace' ? { memberDefaultRole: 'editor' as const } : {}),
+    })
+  }
+
+  async assertLiveRecordAsync(
+    spec: CollectionSpec,
+    id: string,
+    action: PermissionAction = 'resource:read',
+    record?: { id?: unknown },
+  ): Promise<void> {
+    const collabStore = this.host.collabStore()
+    const authorization = this.host.authorization()
+    const actor = await this.currentActorAsync(authorization)
+    if (spec.path === PLUGINS_COLLECTION_PATH) {
+      if (collabStore?.isPluginTakenDown?.(id)) {
+        const isAdmin = collabStore?.isSuperAdminAsync
+          ? await collabStore.isSuperAdminAsync(currentAccountId())
+          : Boolean(collabStore?.isSuperAdmin?.(currentAccountId()))
+        if (this.host.deviceWorkspace() || isAdmin) return
+        throw new Error('该插件已被超级管理员合规下架')
+      }
+      if (
+        (action === 'resource:read' || action === 'resource:list') &&
+        actor &&
+        (collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, id) ||
+          collabStore?.isPublicPlugin?.(id))
+      ) {
+        return
+      }
+    }
+    if (isBuiltinPluginRecord(spec, id, record)) {
+      if (action === 'resource:read' || action === 'resource:list') return
+      const isAdmin = collabStore?.isSuperAdminAsync
+        ? await collabStore.isSuperAdminAsync(currentAccountId())
+        : Boolean(collabStore?.isSuperAdmin?.(currentAccountId()))
+      if (this.host.deviceWorkspace() || isAdmin) return
+      throw new Error('permission denied: INSUFFICIENT_PERMISSION')
+    }
+    const isDel =
+      typeof this.host.tags.isDeletedAsync === 'function'
+        ? await this.host.tags.isDeletedAsync(spec.path, id)
+        : this.host.tags.isDeleted(spec.path, id)
+    if (isDel) throw new Error(`unknown record: ${spec.path}/${id}`)
+    if (authorization && actor) {
+      const target = resolveScopeTarget(spec.path, id, record)
+      const resource = {
+        type: 'record' as const,
+        workspaceId: actor.workspaceId,
+        collection: target.collection,
+        recordId: target.id,
+        ...(record ? { record: record as Record<string, unknown> } : {}),
+      }
+      if (spec.path === COMMENTS_COLLECTION_PATH) {
+        if (!(await this.canActOnCommentAsync(authorization, actor, id, action, resource))) {
+          throw new Error(`unknown record: ${spec.path}/${id}`)
+        }
+        return
+      }
+      const decision =
+        this.useAsyncAuthz() && typeof authorization.authorizeAsync === 'function'
+          ? await authorization.authorizeAsync(actor, action, resource)
+          : authorization.authorize(actor, action, resource)
+      if (!decision.allowed) {
+        if (
+          spec.path === TAGS_COLLECTION_PATH &&
+          (action === 'resource:read' || action === 'resource:list') &&
+          (await this.indexTagVisibleAsync(id, actor.accountId))
+        ) {
+          return
+        }
+        throw new Error(`unknown record: ${spec.path}/${id}`)
+      }
+      return
+    }
+    this.assertLiveRecord(spec, id, action, record)
+  }
+
+  async shareRoleLabelAsync(spec: CollectionSpec, record: DbRecord): Promise<string> {
+    const authorization = this.host.authorization()
+    const actor = await this.currentActorAsync(authorization)
+    if (!authorization || !actor) return '管理'
+    const target = resolveScopeTarget(spec.path, String(record.id ?? ''), record)
+    const resource = {
+      type: 'record' as const,
+      workspaceId: actor.workspaceId,
+      collection: target.collection,
+      recordId: target.id,
+      record: record as Record<string, unknown>,
+    }
+    const decision =
+      this.useAsyncAuthz() && typeof authorization.authorizeAsync === 'function'
+        ? await authorization.authorizeAsync(actor, 'resource:read', resource)
+        : authorization.authorize(actor, 'resource:read', resource)
     return accessLabel(decision.allowed ? decision.effectiveRole : null)
   }
 }

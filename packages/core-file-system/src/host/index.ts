@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { BoundedMap } from '@biu/web-client/cache'
 import { biuSqlitePath, dataPath } from '@biu/host-storage/data-dir'
 import { dataHome, currentAccountId } from '@biu/host-runtime/data-paths'
@@ -68,6 +69,7 @@ import {
 } from './access-policy.ts'
 import {
   applyRecordPersonOverlay,
+  createWarmedActorHostAsync,
   stampRecordActor,
   touchRecordActor,
   type ActorOverlayHost,
@@ -262,9 +264,14 @@ export class DatabaseService extends Service implements Database {
       deviceWorkspace: () => this.deviceWorkspace(),
       overviewRowActions: () => this.overviewRowActions(),
       schemaForCurrent: (spec, schema) => this.schemaForCurrent(spec, schema),
+      schemaForCurrentAsync: (spec, schema) => this.schemaForCurrentAsync(spec, schema),
       visibleRecords: (collection, rows, action) => this.visibleRecords(collection, rows, action),
+      visibleRecordsAsync: (collection, rows, action) => this.visibleRecordsAsync(collection, rows, action),
       assertLiveRecord: (spec, id, action, record) => this.assertLiveRecord(spec, id, action, record),
+      assertLiveRecordAsync: (spec, id, action, record) => this.assertLiveRecordAsync(spec, id, action, record),
       decorateRecord: (spec, row, need, packs, actorHost) => this.decorateRecord(spec, row, need, packs, actorHost),
+      decorateRecordAsync: (spec, row, need, packs, actorHost) =>
+        this.decorateRecordAsync(spec, row, need, packs, actorHost),
       withBanner: (spec, row) => this.withBanner(spec, row),
       applyTagOverlay: (spec, row, packs) => this.applyTagOverlay(spec, row, packs),
       applyMetaOverlay: (spec, row) => this.applyMetaOverlay(spec, row),
@@ -276,8 +283,10 @@ export class DatabaseService extends Service implements Database {
       collection: (pathOrId) => this.collection(pathOrId),
       rewriteOverviewRecordPath: (path) => this.rewriteOverviewRecordPath(path),
       assertLiveRecord: (spec, id, action, record) => this.assertLiveRecord(spec, id, action, record),
+      assertLiveRecordAsync: (spec, id, action, record) => this.assertLiveRecordAsync(spec, id, action, record),
       collectionCanUpdate: (spec) => this.collectionCanUpdate(spec),
       decorateRecord: (spec, row) => this.decorateRecord(spec, row),
+      decorateRecordAsync: (spec, row) => this.decorateRecordAsync(spec, row),
       withBanner: (spec, row) => this.withBanner(spec, row),
       stampActor: (collection, recordId) => this.stampActor(collection, recordId),
       persistRecordTag: (spec, recordId, tag, record) => this.persistRecordTag(spec, recordId, tag, record),
@@ -289,6 +298,7 @@ export class DatabaseService extends Service implements Database {
       refreshContentRefsAsync: (spec, record, refreshBody, knownBody, decorated) =>
         this.refreshContentRefsAsync(spec, record, refreshBody, knownBody, decorated),
       notifyContent: (path, version) => this.notifyContent(path, version),
+      notifyContentAsync: (path, version) => this.notifyContentAsync(path, version),
       bump: (path) => this.bump(path),
       actorHost: () => this.actorHost(),
       logMemberActivity: (input) => this.logMemberActivity(input),
@@ -310,15 +320,23 @@ export class DatabaseService extends Service implements Database {
       deviceWorkspace: () => this.deviceWorkspace(),
       markDeviceRecord: (collection, id) => this.markDeviceRecord(collection, id),
       rememberScope: (collection, recordId, scope) => this.rememberScope(collection, recordId, scope),
+      rememberScopeAsync: (collection, recordId, scope) => this.rememberScopeAsync(collection, recordId, scope),
       markPublicView: (collection, recordId) => this.markPublicView(collection, recordId),
+      markPublicViewAsync: (collection, recordId) => this.markPublicViewAsync(collection, recordId),
       attachWorkspaceRecord: (collection, recordId, policy) => this.attachWorkspaceRecord(collection, recordId, policy),
+      attachWorkspaceRecordAsync: (collection, recordId, policy) =>
+        this.attachWorkspaceRecordAsync(collection, recordId, policy),
       stampPluginCreateScope: (recordId, args) => this.stampPluginCreateScope(recordId, args),
+      stampPluginCreateScopeAsync: (recordId, args) => this.stampPluginCreateScopeAsync(recordId, args),
       rewriteOverviewRecordPath: (path) => this.rewriteOverviewRecordPath(path),
       requirePath: (path, action) => this.requirePath(path, action),
       visibleRecords: (collection, rows, action) => this.visibleRecords(collection, rows, action),
+      visibleRecordsAsync: (collection, rows, action) => this.visibleRecordsAsync(collection, rows, action),
       assertLiveRecord: (spec, id, action, record) => this.assertLiveRecord(spec, id, action, record),
+      assertLiveRecordAsync: (spec, id, action, record) => this.assertLiveRecordAsync(spec, id, action, record),
       collectionCanUpdate: (spec) => this.collectionCanUpdate(spec),
       decorateRecord: (spec, row) => this.decorateRecord(spec, row),
+      decorateRecordAsync: (spec, row) => this.decorateRecordAsync(spec, row),
       withBanner: (spec, row) => this.withBanner(spec, row),
       stampActor: (collection, recordId) => this.stampActor(collection, recordId),
       persistRecordTag: (spec, recordId, tag, record) => this.persistRecordTag(spec, recordId, tag, record),
@@ -331,9 +349,12 @@ export class DatabaseService extends Service implements Database {
         this.refreshContentRefsAsync(spec, record, refreshBody, knownBody, decorated),
       disposeSessionAgents: (ids) => this.disposeSessionAgents(ids),
       notifyContent: (path) => this.notifyContent(path),
+      notifyContentAsync: (path) => this.notifyContentAsync(path),
       notifyViewCatalog: (path) => this.notifyViewCatalog(path),
       deltaBroadcastVisibility: (collectionPath, recordId, row) =>
         this.deltaBroadcastVisibility(collectionPath, recordId, row),
+      deltaBroadcastVisibilityAsync: (collectionPath, recordId, row) =>
+        this.deltaBroadcastVisibilityAsync(collectionPath, recordId, row),
       bump: (path, delta, opts) => this.bump(path, delta, opts),
       withBatchBump: async (run) => {
         this.batchBumpDepth += 1
@@ -584,12 +605,74 @@ export class DatabaseService extends Service implements Database {
     }
   }
 
+  private async schemaForCurrentAsync(spec: CollectionSpec, schema = schemaFor(spec)): Promise<CollectionSchema> {
+    if (spec.path === DATA_COLLECTION_PATH) schema = { ...schema, actions: this.overviewRowActions() }
+    schema = this.withOverviewTableSelect(spec, schema)
+    schema = this.withLocationShareScope(schema)
+    const authorization = this.authorization()
+    const actor = authorization
+      ? typeof authorization.currentActorAsync === 'function'
+        ? await authorization.currentActorAsync()
+        : authorization.currentActor()
+      : null
+    if (!authorization || !actor) return schema
+    const resource = { type: 'collection' as const, workspaceId: actor.workspaceId, collection: spec.path }
+    const useAsyncAuth = typeof authorization.authorizeAsync === 'function'
+    const [upd, crt, del] = useAsyncAuth
+      ? await Promise.all([
+          authorization.authorizeAsync(actor, 'resource:update', resource),
+          authorization.authorizeAsync(actor, 'resource:create', resource),
+          authorization.authorizeAsync(actor, 'resource:delete', resource),
+        ])
+      : [
+          authorization.authorize(actor, 'resource:update', resource),
+          authorization.authorize(actor, 'resource:create', resource),
+          authorization.authorize(actor, 'resource:delete', resource),
+        ]
+    const canUpdate = upd.allowed
+    const canCreate = crt.allowed
+    const canDelete = del.allowed
+    if (canUpdate && canCreate && canDelete) return schema
+    return {
+      ...schema,
+      fields: canUpdate
+        ? schema.fields
+        : (Object.fromEntries(
+            Object.entries(schema.fields).map(([key, field]) => [key, { ...field, writable: false }]),
+          ) as CollectionSchema['fields']),
+      records: {
+        ...schema.records,
+        update: Boolean(schema.records?.update && canUpdate),
+        create: Boolean(schema.records?.create && canCreate),
+        delete: Boolean(schema.records?.delete && canDelete),
+      },
+    }
+  }
+
   private visibleRecords<T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
     collection: string,
     rows: T[],
     action: PermissionAction = 'resource:read',
   ) {
     return this.access.visibleRecords(collection, rows, action)
+  }
+
+  private visibleRecordsAsync<T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
+    collection: string,
+    rows: T[],
+    action: PermissionAction = 'resource:read',
+  ): Promise<T[]> {
+    return this.access.visibleRecordsAsync(collection, rows, action)
+  }
+
+  async visibleTagIdsAsync(ids: string[], action: PermissionAction = 'resource:read'): Promise<Set<string>> {
+    if (!ids.length) return new Set()
+    const visible = await this.visibleRecordsAsync(
+      TAGS_COLLECTION_PATH,
+      ids.map((id) => ({ id })),
+      action,
+    )
+    return new Set(visible.map((row) => String(row.id ?? '')))
   }
 
   visibleTagIds(ids: string[], action: PermissionAction = 'resource:read'): Set<string> {
@@ -625,8 +708,8 @@ export class DatabaseService extends Service implements Database {
         createdBy: { kind: 'user', accountId, name: accountId },
       })
     }
-    if (!this.access.recordOwner(TAGS_COLLECTION_PATH, id)) {
-      this.attachWorkspaceRecord(TAGS_COLLECTION_PATH, id, { accessMode: 'private' })
+    if (!(await this.access.recordOwnerAsync(TAGS_COLLECTION_PATH, id))) {
+      await this.attachWorkspaceRecordAsync(TAGS_COLLECTION_PATH, id, { accessMode: 'private' })
     }
   }
 
@@ -641,6 +724,19 @@ export class DatabaseService extends Service implements Database {
     },
   ) {
     this.access.attachWorkspaceRecord(collection, recordId, policy)
+  }
+
+  private attachWorkspaceRecordAsync(
+    collection: string,
+    recordId: string,
+    policy?: {
+      accessMode?: 'inherit' | 'private' | 'members'
+      memberDefaultRole?: 'viewer' | 'editor'
+      parentCollection?: string
+      parentRecordId?: string
+    },
+  ): Promise<void> {
+    return this.access.attachWorkspaceRecordAsync(collection, recordId, policy)
   }
 
   private pluginCreateScope(args?: Record<string, unknown>): 'personal' | 'workspace' | 'shared' {
@@ -658,12 +754,27 @@ export class DatabaseService extends Service implements Database {
     if ((raw === 'local' || this.deviceWorkspace()) && scope !== 'shared') this.markDeviceRecord(PLUGINS_COLLECTION_PATH, recordId)
   }
 
+  private async stampPluginCreateScopeAsync(recordId: string, args?: Record<string, unknown>): Promise<void> {
+    const scope = this.pluginCreateScope(args)
+    await this.rememberScopeAsync(PLUGINS_COLLECTION_PATH, recordId, scope)
+    const raw = String(args?.scope ?? '').trim()
+    if ((raw === 'local' || this.deviceWorkspace()) && scope !== 'shared') this.markDeviceRecord(PLUGINS_COLLECTION_PATH, recordId)
+  }
+
   rememberScope(collection: string, recordId: string, scope: 'personal' | 'workspace' | 'shared') {
     this.access.rememberScope(collection, recordId, scope)
   }
 
+  rememberScopeAsync(collection: string, recordId: string, scope: 'personal' | 'workspace' | 'shared'): Promise<void> {
+    return this.access.rememberScopeAsync(collection, recordId, scope)
+  }
+
   markPublicView(collection: string, recordId: string) {
     this.access.markPublicView(collection, recordId)
+  }
+
+  markPublicViewAsync(collection: string, recordId: string): Promise<void> {
+    return this.access.markPublicViewAsync(collection, recordId)
   }
 
   private assertLiveRecord(
@@ -675,20 +786,41 @@ export class DatabaseService extends Service implements Database {
     this.access.assertLiveRecord(spec, id, action, record)
   }
 
+  private assertLiveRecordAsync(
+    spec: CollectionSpec,
+    id: string,
+    action: PermissionAction = 'resource:read',
+    record?: { id?: unknown },
+  ): Promise<void> {
+    return this.access.assertLiveRecordAsync(spec, id, action, record)
+  }
+
   async requirePath(path: string, action: PermissionAction) {
     const parts = splitPath(path)
     if (parts.length === 1) {
       const spec = this.collection(`/${parts[0]}`)
       if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
       const authorization = this.authorization()
-      const actor = authorization?.currentActor()
+      const actor = authorization
+        ? typeof authorization.currentActorAsync === 'function'
+          ? await authorization.currentActorAsync()
+          : authorization.currentActor()
+        : null
       if (authorization && !actor) throw new Error('permission denied: UNAUTHENTICATED')
       if (authorization) {
-        authorization.requireCurrent(action, {
-          type: 'collection',
-          workspaceId: actor!.workspaceId,
-          collection: spec.path,
-        })
+        if (typeof authorization.requireCurrentAsync === 'function') {
+          await authorization.requireCurrentAsync(action, {
+            type: 'collection',
+            workspaceId: actor!.workspaceId,
+            collection: spec.path,
+          })
+        } else {
+          authorization.requireCurrent(action, {
+            type: 'collection',
+            workspaceId: actor!.workspaceId,
+            collection: spec.path,
+          })
+        }
       }
       return
     }
@@ -700,7 +832,7 @@ export class DatabaseService extends Service implements Database {
     if (this.tags.hasSqlDriver()) {
       await this.tags.deletedIdsAsync(spec.path)
     }
-    this.assertLiveRecord(spec, record.id, action, record)
+    await this.assertLiveRecordAsync(spec, record.id, action, record)
   }
 
   rememberAssetUploader(name: string) {
@@ -762,18 +894,29 @@ export class DatabaseService extends Service implements Database {
   async requireAssetAsync(name: string, action: 'resource:read' | 'resource:update') {
     const authorization = this.authorization()
     if (!authorization) return
-    const actor = authorization.currentActor()
+    const actor =
+      typeof authorization.currentActorAsync === 'function'
+        ? await authorization.currentActorAsync()
+        : authorization.currentActor()
     if (!actor) throw new Error('permission denied: UNAUTHENTICATED')
     const refs = await this.tags.recordsReferencingAssetAsync(name)
-    const allowed = refs.some((ref) => {
+    const useAsyncAuth = typeof authorization.authorizeAsync === 'function'
+    let allowed = false
+    for (const ref of refs) {
       const resource = {
         type: 'record' as const,
         workspaceId: actor.workspaceId,
         collection: ref.collection,
         recordId: ref.record_id,
       }
-      return authorization.authorize(actor, action, resource).allowed
-    })
+      const dec = useAsyncAuth
+        ? await authorization.authorizeAsync(actor, action, resource)
+        : authorization.authorize(actor, action, resource)
+      if (dec.allowed) {
+        allowed = true
+        break
+      }
+    }
     if (allowed) return
     if (refs.length === 0) {
       const uploader = this.recentAssetUploaders.get(name)
@@ -792,11 +935,19 @@ export class DatabaseService extends Service implements Database {
         ) {
           throw new Error('permission denied: INSUFFICIENT_PERMISSION')
         }
-        authorization.requireCurrent('resource:create', {
-          type: 'collection',
-          workspaceId: actor.workspaceId,
-          collection: PAGES_COLLECTION_PATH,
-        })
+        if (typeof authorization.requireCurrentAsync === 'function') {
+          await authorization.requireCurrentAsync('resource:create', {
+            type: 'collection',
+            workspaceId: actor.workspaceId,
+            collection: PAGES_COLLECTION_PATH,
+          })
+        } else {
+          authorization.requireCurrent('resource:create', {
+            type: 'collection',
+            workspaceId: actor.workspaceId,
+            collection: PAGES_COLLECTION_PATH,
+          })
+        }
         return
       }
     }
@@ -923,8 +1074,27 @@ export class DatabaseService extends Service implements Database {
     return { privateOnly: allPrivate, accountId }
   }
 
+  async resolveBroadcastPrivacyAsync(path?: string): Promise<{ privateOnly: boolean; accountId: string }> {
+    const accountId = currentAccountId()
+    if (this.deviceWorkspace() || !this.authorization()) {
+      return { privateOnly: false, accountId }
+    }
+    const clean = String(path ?? '').trim()
+    if (!clean) return { privateOnly: false, accountId }
+    const parts = splitPath(clean)
+    if (parts.length < 2) return { privateOnly: false, accountId }
+    const collection = normalizeCollectionPath(`/${parts[0]}`)
+    const recordId = parts.slice(1).join('/')
+    const vis = await this.deltaBroadcastVisibilityAsync(collection, recordId)
+    if (vis === 'private' || (vis === 'fallback' && (await this.access.ownershipOfAsync(collection, recordId)) === 'personal')) {
+      const ownerId = accountId || (await this.access.recordOwnerAsync(collection, recordId))
+      return { privateOnly: true, accountId: ownerId }
+    }
+    return { privateOnly: false, accountId }
+  }
+
   async resolveAssetBroadcastPrivacyAsync(name: string, path?: string): Promise<{ privateOnly: boolean; accountId: string }> {
-    if (path) return this.resolveBroadcastPrivacy(path)
+    if (path) return this.resolveBroadcastPrivacyAsync(path)
     const accountId = currentAccountId()
     if (this.deviceWorkspace() || !this.authorization()) {
       return { privateOnly: false, accountId }
@@ -933,8 +1103,30 @@ export class DatabaseService extends Service implements Database {
     if (refs.length === 0) {
       return { privateOnly: true, accountId }
     }
-    const allPrivate = refs.every((ref) => this.resolveBroadcastPrivacy(`${ref.collection}/${ref.record_id}`).privateOnly)
+    const results = await Promise.all(
+      refs.map((ref) => this.resolveBroadcastPrivacyAsync(`${ref.collection}/${ref.record_id}`)),
+    )
+    const allPrivate = results.every((r) => r.privateOnly)
     return { privateOnly: allPrivate, accountId }
+  }
+
+  async notifyContentAsync(path: string, version?: number): Promise<void> {
+    const workspaceId = resolveScopedWorkspaceId(this.ctx)
+    const originClientId = currentOriginClientId()
+    const { privateOnly, accountId } = await this.resolveBroadcastPrivacyAsync(path)
+    const base = databaseChannelPayload('content', {
+      path,
+      ...(privateOnly ? { private: true } : {}),
+    })
+    const payload =
+      originClientId || (typeof version === 'number' && Number.isInteger(version) && version > 0)
+        ? {
+            ...base,
+            ...(originClientId ? { originClientId } : {}),
+            ...(typeof version === 'number' && Number.isInteger(version) && version > 0 ? { version } : {}),
+          }
+        : base
+    broadcastDatabaseEvent(this.ctx, DATABASE_CHANNEL, payload, workspaceId || undefined, accountId || undefined)
   }
 
   notifyContent(path: string, version?: number) {
@@ -993,6 +1185,25 @@ export class DatabaseService extends Service implements Database {
     try {
       if (this.access.hasExternalAccess(collectionPath, recordId)) return 'fallback'
       const stored = this.access.ownershipOf(collectionPath, recordId)
+      const label = this.access.shareScopeLabel(collectionPath, recordId, row ?? ({ id: recordId } as DbRecord), stored)
+      if (label === '空间') return 'workspace'
+      if (label === '私人') return 'private'
+      return 'fallback'
+    } catch {
+      return 'fallback'
+    }
+  }
+
+  private async deltaBroadcastVisibilityAsync(
+    collectionPath: string,
+    recordId: string,
+    row?: DbRecord,
+  ): Promise<'workspace' | 'private' | 'fallback'> {
+    if (this.deviceWorkspace() || !this.authorization()) return 'workspace'
+    try {
+      await this.access.warmCollectionOverlayAsync(collectionPath)
+      if (await this.access.hasExternalAccessAsync(collectionPath, recordId)) return 'fallback'
+      const stored = await this.access.ownershipOfAsync(collectionPath, recordId)
       const label = this.access.shareScopeLabel(collectionPath, recordId, row ?? ({ id: recordId } as DbRecord), stored)
       if (label === '空间') return 'workspace'
       if (label === '私人') return 'private'
@@ -1087,6 +1298,21 @@ export class DatabaseService extends Service implements Database {
                   tenant.accountId || undefined,
                 )
               }
+            } else if (targetPath !== col && this.tags.hasSqlDriver()) {
+              void this.resolveBroadcastPrivacyAsync(targetPath).then((targetPrivacy) => {
+                broadcastDatabaseEvent(
+                  this.ctx,
+                  DATABASE_CHANNEL,
+                  withOrigin(
+                    databaseChannelPayload('records', {
+                      path: targetPath,
+                      ...(targetPrivacy?.privateOnly ? { private: true } : {}),
+                    }),
+                  ),
+                  tenant.workspaceId || undefined,
+                  (targetPrivacy?.privateOnly ? targetPrivacy.accountId || tenant.accountId : tenant.accountId) || undefined,
+                )
+              })
             } else {
               const targetPrivacy = targetPath !== col ? this.resolveBroadcastPrivacy(targetPath) : null
               broadcastDatabaseEvent(
@@ -1173,6 +1399,50 @@ export class DatabaseService extends Service implements Database {
     })
   }
 
+  private async decorateRecordAsync(
+    spec: CollectionSpec,
+    row: DbRecord,
+    need: ListDecorateNeed | null = null,
+    packs?: ReturnType<TagStore['list']>,
+    actorHost?: ActorOverlayHost,
+  ): Promise<DbRecord> {
+    const resolvedPacks =
+      packs ?? (!need || need.tag || need.shareScope ? await this.tags.listAsync() : undefined)
+    const resolvedActorHost =
+      actorHost ?? (!need || need.people ? await createWarmedActorHostAsync(this.actorHost(), spec, [row]) : undefined)
+    const withTag = !need || need.tag || need.shareScope ? this.applyTagOverlay(spec, row, resolvedPacks) : row
+    const withPeople = !need || need.people ? this.applyPersonOverlay(spec, withTag, resolvedActorHost) : withTag
+    const withMeta = !need || need.meta ? this.applyMetaOverlay(spec, withPeople) : withPeople
+    const maybeBanner = (target: DbRecord) => (need?.banner ? this.withBanner(spec, target) : target)
+    if (isSystemCollection(spec.path) || isIndexCollection(spec.path) || isPersonalOnlyCollection(spec.path)) {
+      return maybeBanner(withMeta)
+    }
+    if (isBuiltinPluginRow(spec.path, row)) {
+      return maybeBanner({
+        ...withMeta,
+        ...(!need || need.shareScope ? { shareScope: '共享' } : {}),
+        ...(!need || need.shareRole ? { shareRole: '查看' } : {}),
+      })
+    }
+    const wantScope = !need || need.shareScope
+    const wantRole = !need || need.shareRole
+    const recordId = String(row.id ?? '')
+    const scopeTarget = wantScope ? resolveScopeTarget(spec.path, recordId, withMeta) : null
+    const stored = scopeTarget ? await this.access.ownershipOfAsync(scopeTarget.collection, scopeTarget.id) : 'personal'
+    const hasExternal = scopeTarget ? await this.access.hasExternalAccessAsync(scopeTarget.collection, scopeTarget.id) : false
+    const shareRole = wantRole ? await this.access.shareRoleLabelAsync(spec, withMeta) : undefined
+    return maybeBanner({
+      ...withMeta,
+      ...(scopeTarget
+        ? {
+            shareScope: this.access.shareScopeLabel(scopeTarget.collection, scopeTarget.id, withMeta, stored),
+            ...(hasExternal ? { hasExternal: true } : {}),
+          }
+        : {}),
+      ...(wantRole ? { shareRole } : {}),
+    })
+  }
+
   private withBanner(spec: CollectionSpec, row: DbRecord): DbRecord {
     const banner = this.tags.recordBanner(spec.path, row.id)
     const next = { ...row }
@@ -1240,7 +1510,7 @@ export class DatabaseService extends Service implements Database {
       (await this.tags.withPrefetchedOverlaysAsync(
         [{ collection: spec.path, recordId: record.id }],
         { tags: true, meta: true, banners: true, warmList: true },
-        () => this.decorateRecord(spec, record),
+        () => this.decorateRecordAsync(spec, record),
       ))
     const tag = (await this.tags.recordTagAsync(spec.path, record.id)) ?? properties.tag
     if (refreshBody) {
@@ -1258,6 +1528,11 @@ export class DatabaseService extends Service implements Database {
       tags: this.tags,
       collection: (pathOrId) => this.collection(pathOrId),
       workspacePerson: (accountId) => this.collabStore()?.workspacePerson?.(accountId),
+      workspacePersonAsync: (accountId) => {
+        const store = this.collabStore()
+        if (store?.workspacePersonAsync) return store.workspacePersonAsync(accountId)
+        return Promise.resolve(store?.workspacePerson?.(accountId))
+      },
       sessionsService: () => getSessionsPort(this.ctx),
       accountService: () => getAccountService(this.ctx),
     }
@@ -1523,6 +1798,7 @@ export class DatabaseService extends Service implements Database {
       mutateContentBlock: (path, input, expectedVersion) => this.mutateContentBlock(path, input, expectedVersion),
       contentTitle: (path) => this.contentTitle(path),
       assertLiveRecord: (spec, id, action, record) => this.assertLiveRecord(spec, id, action, record),
+      assertLiveRecordAsync: (spec, id, action, record) => this.assertLiveRecordAsync(spec, id, action, record),
       tags: this.tags,
       assets: this.assets,
       recordContentEdit: async (path, before, after, title) => {
@@ -1585,6 +1861,18 @@ export function apply(ctx: Context) {
   }
   const account = getAccountService(ctx)
   savedViews.setWorkspaceResolver(() => resolveScopedWorkspaceId(ctx))
+  type WarmedViewPolicyFrame = {
+    workspaceId: string
+    accountId: string
+    workspaceOwner: string | null
+    isWorkspaceAdmin: boolean
+    isInternalMember: boolean
+    shareScopes: Map<string, 'personal' | 'workspace' | 'shared'>
+    externalSharedIds: Set<string>
+    decisions: Map<string, { allowed: boolean; effectiveRole?: 'owner' | 'manager' | 'editor' | 'commenter' | 'viewer' }>
+    pendingEffects: Array<Promise<unknown>>
+  }
+  const viewPolicyAls = new AsyncLocalStorage<WarmedViewPolicyFrame>()
   const authorizeViewRecord = (
     workspaceId: string,
     collection: string,
@@ -1597,6 +1885,11 @@ export function apply(ctx: Context) {
     }
     const recId = viewRecordId(collection, view.id)
     if (!recId) return { allowed: false as const, effectiveRole: 'viewer' as const }
+    const frame = viewPolicyAls.getStore()
+    if (frame && frame.workspaceId === workspaceId && frame.accountId === accountId) {
+      const hit = frame.decisions.get(`${action}\0${recId}`)
+      if (hit) return hit
+    }
     return account.authorization.authorize(
       { type: 'account', accountId, workspaceId },
       action,
@@ -1604,15 +1897,108 @@ export function apply(ctx: Context) {
     )
   }
   savedViews.setPolicyGuard({
-    workspaceOwner: (workspaceId) => account?.store?.workspaceOwnerId?.(workspaceId) ?? null,
+    withWarmedPolicy: async (workspaceId, accountId, viewIds, fn) => {
+      if (!account?.store || !workspaceId) return await fn()
+      const store = account.store
+      const auth = account.authorization
+      const [ownerId, role, member, shareScopes, externalSet, shareRows] = await Promise.all([
+        store.workspaceOwnerIdAsync ? store.workspaceOwnerIdAsync(workspaceId) : Promise.resolve(store.workspaceOwnerId?.(workspaceId) ?? null),
+        accountId
+          ? store.memberRoleAsync
+            ? store.memberRoleAsync(accountId, workspaceId)
+            : Promise.resolve(store.memberRole?.(accountId, workspaceId) ?? null)
+          : Promise.resolve(null),
+        accountId
+          ? store.memberByIdAsync
+            ? store.memberByIdAsync(workspaceId, accountId)
+            : Promise.resolve(store.memberById?.(workspaceId, accountId) ?? null)
+          : Promise.resolve(null),
+        store.collectionOwnershipAsync
+          ? store.collectionOwnershipAsync(workspaceId, VIEWS_COLLECTION_PATH)
+          : Promise.resolve(store.collectionOwnership?.(workspaceId, VIEWS_COLLECTION_PATH) ?? new Map()),
+        store.collectionExternalSharedIdsAsync
+          ? store.collectionExternalSharedIdsAsync(workspaceId, VIEWS_COLLECTION_PATH)
+          : Promise.resolve(store.collectionExternalSharedIds?.(workspaceId, VIEWS_COLLECTION_PATH) ?? new Set<string>()),
+        db.shares.listRecordsAsync(VIEWS_COLLECTION_PATH, workspaceId),
+      ])
+      const externalSharedIds = new Set<string>(externalSet)
+      for (const share of shareRows) {
+        if (!share.workspaceId || share.workspaceId === workspaceId) {
+          if (share.recordId) externalSharedIds.add(share.recordId)
+        }
+      }
+      const decisions = new Map<
+        string,
+        { allowed: boolean; effectiveRole?: 'owner' | 'manager' | 'editor' | 'commenter' | 'viewer' }
+      >()
+      if (auth && accountId && viewIds.length > 0) {
+        const uniqueIds = [...new Set(viewIds)]
+        if (typeof auth.preloadCollectionAsync === 'function') {
+          await auth.preloadCollectionAsync(workspaceId, VIEWS_COLLECTION_PATH, accountId)
+        }
+        try {
+          const actor = { type: 'account' as const, accountId, workspaceId }
+          const actions = [
+            'resource:read',
+            'resource:update',
+            'resource:manage-permissions',
+            'resource:delete',
+          ] as const
+          await Promise.all(
+            uniqueIds.flatMap((recId) =>
+              actions.map(async (act) => {
+                const res = {
+                  type: 'record' as const,
+                  workspaceId,
+                  collection: VIEWS_COLLECTION_PATH,
+                  recordId: recId,
+                }
+                const dec =
+                  typeof auth.authorizeAsync === 'function'
+                    ? await auth.authorizeAsync(actor, act, res)
+                    : auth.authorize(actor, act, res)
+                decisions.set(`${act}\0${recId}`, dec.allowed ? { allowed: true, effectiveRole: dec.effectiveRole } : { allowed: false })
+              }),
+            ),
+          )
+        } finally {
+          auth.releaseCollection(workspaceId, VIEWS_COLLECTION_PATH, accountId)
+        }
+      }
+      const frame: WarmedViewPolicyFrame = {
+        workspaceId,
+        accountId,
+        workspaceOwner: ownerId,
+        isWorkspaceAdmin: !accountId || ownerId === accountId || role === 'owner' || role === 'admin',
+        isInternalMember: !accountId || !member || member.member_kind === 'member',
+        shareScopes,
+        externalSharedIds,
+        decisions,
+        pendingEffects: [],
+      }
+      const result = await viewPolicyAls.run(frame, fn)
+      if (frame.pendingEffects.length > 0) {
+        await Promise.all(frame.pendingEffects)
+      }
+      return result
+    },
+    workspaceOwner: (workspaceId) => {
+      const frame = viewPolicyAls.getStore()
+      if (frame && frame.workspaceId === workspaceId) return frame.workspaceOwner
+      return account?.store?.workspaceOwnerId?.(workspaceId) ?? null
+    },
     isWorkspaceAdmin: (workspaceId, accountId) => {
       if (!account?.store || !workspaceId || !accountId) return true
+      const frame = viewPolicyAls.getStore()
+      if (frame && frame.workspaceId === workspaceId && frame.accountId === accountId) return frame.isWorkspaceAdmin
       if (account.store.workspaceOwnerId?.(workspaceId) === accountId) return true
       const role = account.store.memberRole?.(accountId, workspaceId)
       return role === 'owner' || role === 'admin'
     },
     isInternalMember: (workspaceId, accountId) => {
       if (!account?.store || !workspaceId || !accountId) return true
+      const frame = viewPolicyAls.getStore()
+      if (frame && frame.workspaceId === workspaceId && frame.accountId === accountId) return frame.isInternalMember
       const member = account.store.memberById?.(workspaceId, accountId)
       return !member || member.member_kind === 'member'
     },
@@ -1632,11 +2018,16 @@ export function apply(ctx: Context) {
       authorizeViewRecord(workspaceId, collection, view, accountId, 'resource:delete').allowed,
     viewRoleFor: (workspaceId, collection, view, accountId) => {
       const decision = authorizeViewRecord(workspaceId, collection, view, accountId, 'resource:read')
-      return decision.allowed ? decision.effectiveRole : null
+      return decision.allowed ? (decision.effectiveRole ?? null) : null
     },
-    shareScopesFor: (workspaceId) =>
-      account?.store?.collectionOwnership?.(workspaceId, VIEWS_COLLECTION_PATH) ?? new Map(),
+    shareScopesFor: (workspaceId) => {
+      const frame = viewPolicyAls.getStore()
+      if (frame && frame.workspaceId === workspaceId) return frame.shareScopes
+      return account?.store?.collectionOwnership?.(workspaceId, VIEWS_COLLECTION_PATH) ?? new Map()
+    },
     externalSharedIdsFor: (workspaceId) => {
+      const frame = viewPolicyAls.getStore()
+      if (frame && frame.workspaceId === workspaceId) return frame.externalSharedIds
       const set = new Set<string>(
         account?.store?.collectionExternalSharedIds?.(workspaceId, VIEWS_COLLECTION_PATH) ?? [],
       )
@@ -1648,19 +2039,33 @@ export function apply(ctx: Context) {
       return set
     },
     onCreated: (workspaceId, collection, view, ownerAccountId, initialPolicy) => {
-      if (!workspaceId || !account?.store?.attachAs) return
+      if (!workspaceId || !account?.store) return
       const recId = viewRecordId(collection, view.id)
       if (!recId) return
-      const ownerId = ownerAccountId || account.store.workspaceOwnerId?.(workspaceId) || ''
+      const frame = viewPolicyAls.getStore()
+      const ownerId = ownerAccountId || (frame && frame.workspaceId === workspaceId ? frame.workspaceOwner : account.store.workspaceOwnerId?.(workspaceId)) || ''
       if (!ownerId) return
-      account.store.attachAs(workspaceId, VIEWS_COLLECTION_PATH, recId, ownerId, {
-        accessMode: initialPolicy?.accessMode ?? 'private',
-        memberDefaultRole: initialPolicy?.memberDefaultRole ?? 'viewer',
-      })
+      const policy = {
+        accessMode: initialPolicy?.accessMode ?? ('private' as const),
+        memberDefaultRole: initialPolicy?.memberDefaultRole ?? ('viewer' as const),
+      }
+      if (frame && frame.workspaceId === workspaceId && account.store.attachAsAsync) {
+        frame.pendingEffects.push(account.store.attachAsAsync(workspaceId, VIEWS_COLLECTION_PATH, recId, ownerId, policy))
+        return
+      }
+      account.store.attachAs?.(workspaceId, VIEWS_COLLECTION_PATH, recId, ownerId, policy)
     },
     onRemoved: (workspaceId, collection, viewId) => {
       const recId = viewRecordId(collection, viewId)
       if (!recId) return
+      const frame = viewPolicyAls.getStore()
+      if (frame && frame.workspaceId === workspaceId) {
+        if (workspaceId && account?.store?.detachRecordAsync) {
+          frame.pendingEffects.push(account.store.detachRecordAsync(workspaceId, VIEWS_COLLECTION_PATH, recId))
+        }
+        frame.pendingEffects.push(db.shares.revokeRecordAsync(VIEWS_COLLECTION_PATH, recId, workspaceId || undefined))
+        return
+      }
       if (workspaceId) {
         account?.store?.detachRecord?.(workspaceId, VIEWS_COLLECTION_PATH, recId)
       }
@@ -1753,7 +2158,18 @@ export function apply(ctx: Context) {
       const path = String(route.query.get('path') ?? '').trim()
       if (getRuntimePolicy().authzMode === 'rbac') {
         const accountId = currentAccountId().trim()
-        const canReadSession = Boolean(accountId && session && getAccountPort(httpCtx)?.store?.canReadRecord?.('/agents', session))
+        const accStore = getAccountPort(httpCtx)?.store as
+          | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
+              canReadRecordAsync?: (collection: string, recordId: string) => Promise<boolean>
+            })
+          | undefined
+        const canReadSession = Boolean(
+          accountId &&
+            session &&
+            (accStore?.canReadRecordAsync
+              ? await accStore.canReadRecordAsync('/agents', session)
+              : accStore?.canReadRecord?.('/agents', session)),
+        )
         if (!canReadSession) {
           route.send(403, { error: '无权访问该会话的内容变更快照' })
           return

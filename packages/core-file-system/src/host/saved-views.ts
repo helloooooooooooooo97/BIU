@@ -94,6 +94,12 @@ export type PolicyViewGuard = {
     policy?: InitialViewPolicy,
   ): void
   onRemoved?(workspaceId: string, collection: string, viewId: string): void
+  withWarmedPolicy?<T>(
+    workspaceId: string,
+    accountId: string,
+    viewIds: readonly string[],
+    fn: () => Promise<T> | T,
+  ): Promise<T>
 }
 
 type ViewRow = {
@@ -217,6 +223,33 @@ export class SavedViewsStore {
 
   setPolicyGuard(guard: PolicyViewGuard) {
     this.policyGuard = guard
+  }
+
+  /**
+   * 异步预热 policyGuard 所需的授权/归属/分享缓存并在隔离作用域内执行回调，
+   * 让同步 `viewsFor` / `clientViewsFor` / `applyPatch` / `replace` / `ensureSeedViews` 零 Atomics.wait。
+   */
+  async runWithWarmedPolicyAsync<T>(
+    accountId: string,
+    fn: () => Promise<T> | T,
+    explicitWorkspaceId?: string,
+  ): Promise<T> {
+    const ws = (explicitWorkspaceId !== undefined ? explicitWorkspaceId : (this.workspaceResolver?.() ?? '')).trim()
+    await this.ensureWorkspaceHydratedAsync(ws)
+    if (!this.policyGuard?.withWarmedPolicy || !ws) {
+      return await fn()
+    }
+    const prefix = `${ws}\t`
+    const recIds: string[] = []
+    for (const [key, list] of this.byPath) {
+      if (!key.startsWith(prefix)) continue
+      const col = key.slice(prefix.length)
+      for (const view of list) {
+        const recId = viewRecordId(col, view.id)
+        if (recId) recIds.push(recId)
+      }
+    }
+    return this.policyGuard.withWarmedPolicy(ws, accountId, recIds, fn)
   }
 
   private isShardedWorkspace(workspaceId: string): boolean {
@@ -1497,15 +1530,15 @@ export function viewsCollection(
     },
     list: () => {
       if (!store.hasSqlDriver()) return list()
-      return store.ensureWorkspaceHydratedAsync().then(() => list())
+      return store.runWithWarmedPolicyAsync(accountId(), () => list())
     },
     get: (id) => {
       if (!store.hasSqlDriver()) return list().find((row) => row.id === id) ?? null
-      return store.ensureWorkspaceHydratedAsync().then(() => list().find((row) => row.id === id) ?? null)
+      return store.runWithWarmedPolicyAsync(accountId(), () => list().find((row) => row.id === id) ?? null)
     },
     update: (id, patch) => {
       if (!store.hasSqlDriver()) return store.write(id, patch, accountId(), tables())
-      return store.ensureWorkspaceHydratedAsync().then(async () => {
+      return store.runWithWarmedPolicyAsync(accountId(), async () => {
         const row = store.write(id, patch, accountId(), tables())
         await store.flushAsync()
         return row
@@ -1513,18 +1546,19 @@ export function viewsCollection(
     },
     create: (rows) => {
       if (!store.hasSqlDriver()) return rows.map((fields) => store.create(fields, tables(), accountId()))
-      return store.ensureWorkspaceHydratedAsync().then(async () => {
+      return store.runWithWarmedPolicyAsync(accountId(), async () => {
         const created = rows.map((fields) => store.create(fields, tables(), accountId()))
         await store.flushAsync()
         return created
       })
     },
     remove: async (query) => {
-      await store.ensureWorkspaceHydratedAsync()
-      const ids = query.ids ?? []
-      for (const id of ids) store.remove(id, accountId())
-      await store.flushAsync()
-      return ids
+      return store.runWithWarmedPolicyAsync(accountId(), async () => {
+        const ids = query.ids ?? []
+        for (const id of ids) store.remove(id, accountId())
+        await store.flushAsync()
+        return ids
+      })
     },
   }
 }

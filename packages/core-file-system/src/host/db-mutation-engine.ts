@@ -95,7 +95,9 @@ export type DatabaseMutationHost = {
   deviceWorkspace: () => boolean
   markDeviceRecord: (collection: string, id: string) => void
   rememberScope: (collection: string, recordId: string, scope: 'personal' | 'workspace' | 'shared') => void
+  rememberScopeAsync?: (collection: string, recordId: string, scope: 'personal' | 'workspace' | 'shared') => Promise<void>
   markPublicView: (collection: string, recordId: string) => void
+  markPublicViewAsync?: (collection: string, recordId: string) => Promise<void>
   attachWorkspaceRecord: (
     collection: string,
     recordId: string,
@@ -106,7 +108,18 @@ export type DatabaseMutationHost = {
       parentRecordId?: string
     },
   ) => void
+  attachWorkspaceRecordAsync?: (
+    collection: string,
+    recordId: string,
+    policy?: {
+      accessMode?: 'inherit' | 'private' | 'members'
+      memberDefaultRole?: 'viewer' | 'editor'
+      parentCollection?: string
+      parentRecordId?: string
+    },
+  ) => Promise<void>
   stampPluginCreateScope: (recordId: string, args?: Record<string, unknown>) => void
+  stampPluginCreateScopeAsync?: (recordId: string, args?: Record<string, unknown>) => Promise<void>
   rewriteOverviewRecordPath: (path: string) => string
   requirePath: (path: string, action: PermissionAction) => Promise<void>
   visibleRecords: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
@@ -114,9 +127,16 @@ export type DatabaseMutationHost = {
     rows: T[],
     action?: PermissionAction,
   ) => T[]
+  visibleRecordsAsync?: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
+    collection: string,
+    rows: T[],
+    action?: PermissionAction,
+  ) => Promise<T[]>
   assertLiveRecord: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => void
+  assertLiveRecordAsync?: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => Promise<void>
   collectionCanUpdate: (spec: CollectionSpec) => boolean
   decorateRecord: (spec: CollectionSpec, row: DbRecord) => DbRecord
+  decorateRecordAsync?: (spec: CollectionSpec, row: DbRecord) => Promise<DbRecord>
   withBanner: (spec: CollectionSpec, row: DbRecord) => DbRecord
   stampActor: (collection: string, recordId: string) => Promise<void>
   persistRecordTag: (spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) => unknown
@@ -127,8 +147,10 @@ export type DatabaseMutationHost = {
   refreshContentRefsAsync?: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean, knownBody?: string, decorated?: DbRecord) => Promise<void>
   disposeSessionAgents: (ids: string[]) => void
   notifyContent: (path: string) => void
+  notifyContentAsync?: (path: string) => Promise<void>
   notifyViewCatalog: (path?: string) => void
   deltaBroadcastVisibility: (collectionPath: string, recordId: string, row?: DbRecord) => 'workspace' | 'private' | 'fallback'
+  deltaBroadcastVisibilityAsync?: (collectionPath: string, recordId: string, row?: DbRecord) => Promise<'workspace' | 'private' | 'fallback'>
   bump: (path?: string, delta?: FsdbRecordDelta, opts?: { privateDelta?: boolean; workspaceId?: string }) => void
   withBatchBump: <T>(run: () => Promise<T>) => Promise<T>
   list: (path: string, filter?: Record<string, unknown>, page?: ListPage) => ReturnType<DatabaseQueryEngine['list']>
@@ -614,18 +636,24 @@ export class DatabaseMutationEngine {
       await this.host.tags.ensureListCachedAsync()
       if (this.host.shares.hasSqlDriver()) await this.host.shares.listRecordsAsync(spec.path)
     }
-    this.host.assertLiveRecord(spec, current.id, personalEnableOnly ? 'resource:read' : 'resource:update', current)
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, current.id, personalEnableOnly ? 'resource:read' : 'resource:update', current)
+    } else {
+      this.host.assertLiveRecord(spec, current.id, personalEnableOnly ? 'resource:read' : 'resource:update', current)
+    }
     const bannerPatch = takeBannerPatch(raw)
     let decoratedCurrentCache: DbRecord | null = null
     const getDecoratedCurrentAsync = async () => {
       if (decoratedCurrentCache) return decoratedCurrentCache
+      const runDecorate = () =>
+        this.host.decorateRecordAsync ? this.host.decorateRecordAsync(spec, current) : Promise.resolve(this.host.decorateRecord(spec, current))
       decoratedCurrentCache = driver
         ? await this.host.tags.withPrefetchedOverlaysAsync(
             [{ collection: spec.path, recordId: current.id }],
             { tags: true, meta: true, banners: true, warmList: true },
-            () => this.host.decorateRecord(spec, current),
+            runDecorate,
           )
-        : this.host.decorateRecord(spec, current)
+        : await runDecorate()
       return decoratedCurrentCache
     }
     if ('tag' in raw && schema.fields.tag) {
@@ -690,7 +718,8 @@ export class DatabaseMutationEngine {
               () => this.host.withBanner(spec, next),
             )
           : this.host.withBanner(spec, next)
-        this.notifyContent(`${spec.path}/${current.id}`)
+        if (this.host.notifyContentAsync) await this.host.notifyContentAsync(`${spec.path}/${current.id}`)
+        else this.notifyContent(`${spec.path}/${current.id}`)
       }
       if (driver && this.host.refreshContentRefsAsync) {
         await this.host.refreshContentRefsAsync(spec, next, bannerPatch.present, undefined, next)
@@ -701,7 +730,9 @@ export class DatabaseMutationEngine {
       const fastAfterPatch: Record<string, unknown> = {}
       for (const key of Object.keys(raw)) fastAfterPatch[key] = next[key] ?? null
       if (next.updatedAt !== undefined) fastAfterPatch.updatedAt = next.updatedAt
-      const fastVis = this.host.deltaBroadcastVisibility(spec.path, current.id, next)
+      const fastVis = this.host.deltaBroadcastVisibilityAsync
+        ? await this.host.deltaBroadcastVisibilityAsync(spec.path, current.id, next)
+        : this.host.deltaBroadcastVisibility(spec.path, current.id, next)
       if (fastVis !== 'fallback') {
         this.host.bump(
           spec.path,
@@ -751,10 +782,20 @@ export class DatabaseMutationEngine {
     const parent = actor && parentRecordId
       ? { type: 'record' as const, workspaceId: actor.workspaceId, collection: spec.path, recordId: parentRecordId }
       : null
-    if (moving && resource) authorization!.validateMove(actor!, resource, parent)
+    if (moving && resource) {
+      if (typeof authorization!.validateMoveAsync === 'function') {
+        await authorization!.validateMoveAsync(actor!, resource, parent)
+      } else {
+        authorization!.validateMove(actor!, resource, parent)
+      }
+    }
     if (nextParentId) {
-      this.host.assertLiveRecord(spec, nextParentId, 'resource:read')
-      if (this.host.access.isRecordTakenByOtherWorkspace(spec.path, nextParentId)) {
+      if (this.host.assertLiveRecordAsync) {
+        await this.host.assertLiveRecordAsync(spec, nextParentId, 'resource:read')
+      } else {
+        this.host.assertLiveRecord(spec, nextParentId, 'resource:read')
+      }
+      if (await this.host.access.isRecordTakenByOtherWorkspaceAsync(spec.path, nextParentId)) {
         throw new Error(`unknown record: ${spec.path}/${nextParentId}`)
       }
     }
@@ -772,7 +813,13 @@ export class DatabaseMutationEngine {
             editorBacked && !touchesBodyInPatch ? { persistContent: false } : undefined,
           )
         : current
-    if (moving && resource) authorization!.move(actor!, resource, parent)
+    if (moving && resource) {
+      if (typeof authorization!.moveAsync === 'function') {
+        await authorization!.moveAsync(actor!, resource, parent)
+      } else {
+        authorization!.move(actor!, resource, parent)
+      }
+    }
     const viewOnly =
       !bannerPatch.present &&
       Object.keys(patch).length > 0 &&
@@ -807,21 +854,22 @@ export class DatabaseMutationEngine {
     }
     if (bannerPatch.present) {
       await this.host.tags.writeRecordBannerAsync(spec.path, record.id, bannerPatch.value)
-      this.notifyContent(`${spec.path}/${record.id}`)
+      if (this.host.notifyContentAsync) await this.host.notifyContentAsync(`${spec.path}/${record.id}`)
+      else this.notifyContent(`${spec.path}/${record.id}`)
+    }
+    const decorateUpdated = async () => {
+      const dec = this.host.decorateRecordAsync
+        ? await this.host.decorateRecordAsync(spec, record)
+        : this.host.decorateRecord(spec, record)
+      return { decoratedRecord: dec, withBannerRecord: this.host.withBanner(spec, dec) }
     }
     const { decoratedRecord, withBannerRecord } = driver
       ? await this.host.tags.withPrefetchedOverlaysAsync(
           [{ collection: spec.path, recordId: record.id }],
           { tags: true, meta: true, banners: true, warmList: true },
-          () => {
-            const dec = this.host.decorateRecord(spec, record)
-            return { decoratedRecord: dec, withBannerRecord: this.host.withBanner(spec, dec) }
-          },
+          decorateUpdated,
         )
-      : (() => {
-          const dec = this.host.decorateRecord(spec, record)
-          return { decoratedRecord: dec, withBannerRecord: this.host.withBanner(spec, dec) }
-        })()
+      : await decorateUpdated()
     // persistRecordTag already invoked tags.indexRecord; only re-index when tag wasn't just written (e.g. title changed).
     if (!skipSharedMeta && !persistedTag) {
       if (driver && this.host.indexTagRecordAsync) {
@@ -845,7 +893,12 @@ export class DatabaseMutationEngine {
       const deltaPatch: Record<string, unknown> = {}
       for (const key of Object.keys(patch)) deltaPatch[key] = record[key] ?? null
       if (record.updatedAt !== undefined) deltaPatch.updatedAt = record.updatedAt
-      const vis = !moving && !personalEnableOnly ? this.host.deltaBroadcastVisibility(spec.path, record.id, record) : 'fallback'
+      const vis =
+        !moving && !personalEnableOnly
+          ? this.host.deltaBroadcastVisibilityAsync
+            ? await this.host.deltaBroadcastVisibilityAsync(spec.path, record.id, record)
+            : this.host.deltaBroadcastVisibility(spec.path, record.id, record)
+          : 'fallback'
       if (vis !== 'fallback' && Object.keys(deltaPatch).length > 0) {
         this.host.bump(
           spec.path,
@@ -918,14 +971,25 @@ export class DatabaseMutationEngine {
     if (!current) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
     const driver = this.host.tags.driverFor()
     if (driver) await this.host.tags.deletedIdsAsync(spec.path)
-    this.host.assertLiveRecord(spec, current.id, 'resource:update', current)
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, current.id, 'resource:update', current)
+    } else {
+      this.host.assertLiveRecord(spec, current.id, 'resource:update', current)
+    }
+    const readDecoratedTag = async () =>
+      normalizeSchemaValue(
+        (this.host.decorateRecordAsync
+          ? await this.host.decorateRecordAsync(spec, current)
+          : this.host.decorateRecord(spec, current)
+        ).tag,
+      )
     const overlay = driver
       ? await this.host.tags.withPrefetchedOverlaysAsync(
           [{ collection: spec.path, recordId: current.id }],
           { tags: true, meta: true, warmList: true },
-          () => normalizeSchemaValue(this.host.decorateRecord(spec, current).tag),
+          readDecoratedTag,
         )
-      : normalizeSchemaValue(this.host.decorateRecord(spec, current).tag)
+      : await readDecoratedTag()
     let id = String(tagId ?? '').trim()
     if (!id) {
       if (overlay.tags.length !== 1) throw new Error('sandbox patch needs a tag id')
@@ -958,17 +1022,29 @@ export class DatabaseMutationEngine {
     if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
     if (!spec.records?.create || !spec.create) throw new Error(`collection cannot create: ${spec.path}`)
     const authorization = this.host.authorization()
-    const actor = authorization?.currentActor()
+    const actor = authorization
+      ? typeof authorization.currentActorAsync === 'function'
+        ? await authorization.currentActorAsync()
+        : authorization.currentActor()
+      : null
     if (spec.path === COMMENTS_COLLECTION_PATH) {
       if (authorization && !actor && getRuntimePolicy().authzMode === 'rbac') {
         throw new Error('permission denied: UNAUTHENTICATED')
       }
     } else if (authorization && actor) {
-      authorization.requireCurrent('resource:create', {
-        type: 'collection',
-        workspaceId: actor.workspaceId,
-        collection: spec.path,
-      })
+      if (typeof authorization.requireCurrentAsync === 'function') {
+        await authorization.requireCurrentAsync('resource:create', {
+          type: 'collection',
+          workspaceId: actor.workspaceId,
+          collection: spec.path,
+        })
+      } else {
+        authorization.requireCurrent('resource:create', {
+          type: 'collection',
+          workspaceId: actor.workspaceId,
+          collection: spec.path,
+        })
+      }
     }
     const schema = schemaFor(spec)
     const bodyKey = spec.schema.contentField
@@ -1011,17 +1087,29 @@ export class DatabaseMutationEngine {
             throw new Error('cannot link a record to itself')
           }
           if (authorization && actor) {
-            const target = authorization.authorize(actor, 'resource:create-child', {
-              type: 'record',
-              workspaceId: actor.workspaceId,
-              collection: spec.path,
-              recordId: parentRecordId,
-            })
+            const target =
+              typeof authorization.authorizeAsync === 'function'
+                ? await authorization.authorizeAsync(actor, 'resource:create-child', {
+                    type: 'record',
+                    workspaceId: actor.workspaceId,
+                    collection: spec.path,
+                    recordId: parentRecordId,
+                  })
+                : authorization.authorize(actor, 'resource:create-child', {
+                    type: 'record',
+                    workspaceId: actor.workspaceId,
+                    collection: spec.path,
+                    recordId: parentRecordId,
+                  })
             if (!target.allowed) throw new Error(`permission denied: ${target.reason}`)
           }
           if (this.host.tags.hasSqlDriver()) await this.host.tags.deletedIdsAsync(spec.path)
-          this.host.assertLiveRecord(spec, parentRecordId, 'resource:read')
-          if (this.host.access.isRecordTakenByOtherWorkspace(spec.path, parentRecordId)) {
+          if (this.host.assertLiveRecordAsync) {
+            await this.host.assertLiveRecordAsync(spec, parentRecordId, 'resource:read')
+          } else {
+            this.host.assertLiveRecord(spec, parentRecordId, 'resource:read')
+          }
+          if (await this.host.access.isRecordTakenByOtherWorkspaceAsync(spec.path, parentRecordId)) {
             throw new Error(`unknown record: ${spec.path}/${parentRecordId}`)
           }
         }
@@ -1118,19 +1206,19 @@ export class DatabaseMutationEngine {
           )
           persistedBody = typeof written.value === 'string' ? written.value : initialBody
         }
+        const decorateCreated = async () => {
+          const dec = this.host.decorateRecordAsync
+            ? await this.host.decorateRecordAsync(spec, record)
+            : this.host.decorateRecord(spec, record)
+          return { decoratedRecord: dec, withBannerRecord: this.host.withBanner(spec, dec) }
+        }
         const { decoratedRecord, withBannerRecord } = driver
           ? await this.host.tags.withPrefetchedOverlaysAsync(
               [{ collection: spec.path, recordId: record.id }],
               { tags: true, meta: true, banners: true, warmList: true },
-              () => {
-                const dec = this.host.decorateRecord(spec, record)
-                return { decoratedRecord: dec, withBannerRecord: this.host.withBanner(spec, dec) }
-              },
+              decorateCreated,
             )
-          : (() => {
-              const dec = this.host.decorateRecord(spec, record)
-              return { decoratedRecord: dec, withBannerRecord: this.host.withBanner(spec, dec) }
-            })()
+          : await decorateCreated()
         // persistRecordTag already invoked tags.indexRecord; only index if tag field wasn't persisted above
         if (!schema.fields.tag) {
           if (driver && this.host.indexTagRecordAsync) {
@@ -1180,21 +1268,43 @@ export class DatabaseMutationEngine {
         // Keep account DB attaches in their own single transaction to avoid cross-connection lock contention
         // on dual-handle / sharded SQLite setups, while batching all 500 creates into 1 tx per DB.
         const created = tagsDb ? await runInSqliteTx(tagsDb, () => spec.create!(payloads)) : await spec.create!(payloads)
-        const attachAll = () => {
+        const attachAllAsync = async () => {
           for (const record of created) {
             const parentRecordId = parentField ? String(record[parentField] ?? '').trim() : ''
             const workspaceOwned = !personalOnly && options.scope === 'workspace' && !device
             const local = options.scope === 'local' && !parentRecordId
-            this.host.attachWorkspaceRecord(spec.path, record.id, {
-              accessMode: personalOnly ? 'private' : parentRecordId ? 'inherit' : workspaceOwned ? 'members' : 'private',
+            const policy = {
+              accessMode: personalOnly ? ('private' as const) : parentRecordId ? ('inherit' as const) : workspaceOwned ? ('members' as const) : ('private' as const),
               ...(workspaceOwned ? { memberDefaultRole: 'editor' as const } : {}),
               ...(!personalOnly && parentRecordId ? { parentCollection: spec.path, parentRecordId } : {}),
-            })
+            }
+            if (this.host.attachWorkspaceRecordAsync) {
+              await this.host.attachWorkspaceRecordAsync(spec.path, record.id, policy)
+            } else {
+              this.host.attachWorkspaceRecord(spec.path, record.id, policy)
+            }
             if (local || device) this.host.markDeviceRecord(spec.path, record.id)
           }
         }
-        if (authorization) authorization.runBatch(attachAll)
-        else attachAll()
+        if (authorization && typeof authorization.runBatchAsync === 'function') {
+          await authorization.runBatchAsync(attachAllAsync)
+        } else if (authorization && !this.host.attachWorkspaceRecordAsync) {
+          authorization.runBatch(() => {
+            for (const record of created) {
+              const parentRecordId = parentField ? String(record[parentField] ?? '').trim() : ''
+              const workspaceOwned = !personalOnly && options.scope === 'workspace' && !device
+              const local = options.scope === 'local' && !parentRecordId
+              this.host.attachWorkspaceRecord(spec.path, record.id, {
+                accessMode: personalOnly ? 'private' : parentRecordId ? 'inherit' : workspaceOwned ? 'members' : 'private',
+                ...(workspaceOwned ? { memberDefaultRole: 'editor' as const } : {}),
+                ...(!personalOnly && parentRecordId ? { parentCollection: spec.path, parentRecordId } : {}),
+              })
+              if (local || device) this.host.markDeviceRecord(spec.path, record.id)
+            }
+          })
+        } else {
+          await attachAllAsync()
+        }
         if (tagsDb) {
           await runInSqliteTx(tagsDb, () => runPostCreate(created))
         } else {
@@ -1248,13 +1358,22 @@ export class DatabaseMutationEngine {
       await this.host.tags.deletedIdsAsync(spec.path)
       if (this.host.shares.hasSqlDriver()) await this.host.shares.listRecordsAsync(spec.path)
     }
-    this.host.assertLiveRecord(spec, raw.id, 'resource:read', raw)
+    if (this.host.assertLiveRecordAsync) {
+      await this.host.assertLiveRecordAsync(spec, raw.id, 'resource:read', raw)
+    } else {
+      this.host.assertLiveRecord(spec, raw.id, 'resource:read', raw)
+    }
 
     const schema = schemaFor(spec)
     const visible = (await this.host.tags.withPrefetchedOverlaysAsync(
       [{ collection: spec.path, recordId: raw.id }],
       { tags: true, meta: true, banners: true, warmList: true },
-      () => withoutContent(spec, this.host.withBanner(spec, this.host.decorateRecord(spec, raw))),
+      async () => {
+        const dec = this.host.decorateRecordAsync
+          ? await this.host.decorateRecordAsync(spec, raw)
+          : this.host.decorateRecord(spec, raw)
+        return withoutContent(spec, this.host.withBanner(spec, dec))
+      },
     )) as Record<string, unknown>
     const payload: Record<string, unknown> = {}
     const parentField = spec.schema.parentField
@@ -1354,7 +1473,9 @@ export class DatabaseMutationEngine {
       await this.host.tags.ensureListCachedAsync()
       if (this.host.shares.hasSqlDriver()) await this.host.shares.listRecordsAsync(spec.path)
     }
-    const direct = this.host.visibleRecords(spec.path, targetRows, 'resource:delete')
+    const direct = this.host.visibleRecordsAsync
+      ? await this.host.visibleRecordsAsync(spec.path, targetRows, 'resource:delete')
+      : this.host.visibleRecords(spec.path, targetRows, 'resource:delete')
     let matched = direct
     const parentKey = spec.schema.parentField || (schema.fields.parentId ? 'parentId' : '')
     const sqlBackedPages = Boolean(
@@ -1376,9 +1497,10 @@ export class DatabaseMutationEngine {
                   return [...trash, ...live.filter((row) => !seen.has(String(row.id)))]
                 })()
             : live
-          const allowedIds = new Set(
-            this.host.visibleRecords(spec.path, pool, 'resource:delete').map((row) => String(row.id)),
-          )
+          const allowedRows = this.host.visibleRecordsAsync
+            ? await this.host.visibleRecordsAsync(spec.path, pool, 'resource:delete')
+            : this.host.visibleRecords(spec.path, pool, 'resource:delete')
+          const allowedIds = new Set(allowedRows.map((row) => String(row.id)))
           const descendants = collectCascadeDescendants(
             pool,
             direct.map((row) => String(row.id)),
@@ -1480,7 +1602,9 @@ export class DatabaseMutationEngine {
         for (const row of matched) {
           const id = String(row.id ?? '')
           if (!id) continue
-          const vis = this.host.deltaBroadcastVisibility(spec.path, id, row)
+          const vis = this.host.deltaBroadcastVisibilityAsync
+          ? await this.host.deltaBroadcastVisibilityAsync(spec.path, id, row)
+          : this.host.deltaBroadcastVisibility(spec.path, id, row)
           if (vis !== 'fallback') {
             this.host.bump(
               spec.path,
@@ -1524,7 +1648,11 @@ export class DatabaseMutationEngine {
       const authorization = this.host.authorization()
       const workspaceId = authorization?.currentActor()?.workspaceId || resolveScopedWorkspaceId(this.host.ctx)
       if (authorization && workspaceId) {
-        authorization.detachPurgedParents(workspaceId, spec.path, ids)
+        if (typeof authorization.detachPurgedParentsAsync === 'function') {
+          await authorization.detachPurgedParentsAsync(workspaceId, spec.path, ids)
+        } else {
+          authorization.detachPurgedParents(workspaceId, spec.path, ids)
+        }
       }
       if (spec.update) {
         const purgedSet = new Set(ids.map(String))
@@ -1593,7 +1721,9 @@ export class DatabaseMutationEngine {
       for (const row of matched) {
         const id = String(row.id ?? '')
         if (!id) continue
-        const vis = this.host.deltaBroadcastVisibility(spec.path, id, row)
+        const vis = this.host.deltaBroadcastVisibilityAsync
+          ? await this.host.deltaBroadcastVisibilityAsync(spec.path, id, row)
+          : this.host.deltaBroadcastVisibility(spec.path, id, row)
         if (vis !== 'fallback') {
           this.host.bump(
             spec.path,
@@ -1628,7 +1758,9 @@ export class DatabaseMutationEngine {
           query.filter,
           query.q ?? '',
         )
-    const direct = this.host.visibleRecords(spec.path, trashMatches, 'resource:restore')
+    const direct = this.host.visibleRecordsAsync
+      ? await this.host.visibleRecordsAsync(spec.path, trashMatches, 'resource:restore')
+      : this.host.visibleRecords(spec.path, trashMatches, 'resource:restore')
     let matched = direct
     const schema = schemaFor(spec)
     const parentKey = spec.schema.parentField || (schema.fields.parentId ? 'parentId' : '')
@@ -1636,9 +1768,10 @@ export class DatabaseMutationEngine {
       const hidden = await this.host.tags.deletedIdsAsync(spec.path)
       if (hidden.size > direct.length) {
         const trashPool = (await this.partitionRowsByTrashAsync(spec, await this.fetchRowsByIds(spec, [...hidden]))).trash
-        const allowedIds = new Set(
-          this.host.visibleRecords(spec.path, trashPool, 'resource:restore').map((row) => String(row.id)),
-        )
+        const allowedRestore = this.host.visibleRecordsAsync
+          ? await this.host.visibleRecordsAsync(spec.path, trashPool, 'resource:restore')
+          : this.host.visibleRecords(spec.path, trashPool, 'resource:restore')
+        const allowedIds = new Set(allowedRestore.map((row) => String(row.id)))
         const metaBatch = await this.host.tags.recordMetasBatchAsync(
           spec.path,
           [...direct.map((row) => String(row.id)), ...trashPool.map((row) => String(row.id))],
@@ -1696,7 +1829,11 @@ export class DatabaseMutationEngine {
     }
 
     const authorization = this.host.authorization()
-    const actor = authorization?.currentActor()
+    const actor = authorization
+      ? typeof authorization.currentActorAsync === 'function'
+        ? await authorization.currentActorAsync()
+        : authorization.currentActor()
+      : null
     const membership = !authorization || !actor ? this.host.access.workspaceMembership() : null
     const recordMapByCol = new Map<string, Map<string, DbRecord>>()
     const preloadedCols: string[] = []
@@ -1706,7 +1843,11 @@ export class DatabaseMutationEngine {
         const spec = this.host.collection(col)
         if (!spec) continue
         if (authorization && actor) {
-          authorization.preloadCollection(actor.workspaceId, col, actor.accountId)
+          if (typeof authorization.preloadCollectionAsync === 'function') {
+            await authorization.preloadCollectionAsync(actor.workspaceId, col, actor.accountId)
+          } else {
+            authorization.preloadCollection(actor.workspaceId, col, actor.accountId)
+          }
           preloadedCols.push(col)
         }
         const fetched = await this.fetchRowsByIds(spec, ids)
@@ -1728,18 +1869,28 @@ export class DatabaseMutationEngine {
         if (!record) continue
         if (isBuiltinPluginRow(row.collection, record as { builtin?: unknown })) continue
         if (authorization && actor) {
+          const store = this.host.collabStore()
           const pluginTrash =
             row.collection === PLUGINS_COLLECTION_PATH &&
-            Boolean(this.host.collabStore()?.isMember?.(actor.accountId, actor.workspaceId))
-          if (
-            !pluginTrash &&
-            !authorization.authorize(actor, 'resource:read', {
-              type: 'record',
-              workspaceId: actor.workspaceId,
-              collection: row.collection,
-              recordId: row.record_id,
-            }).allowed
-          ) {
+            (store?.isMemberAsync
+              ? await store.isMemberAsync(actor.accountId, actor.workspaceId)
+              : Boolean(store?.isMember?.(actor.accountId, actor.workspaceId)))
+          const dec = pluginTrash
+            ? { allowed: true }
+            : typeof authorization.authorizeAsync === 'function'
+              ? await authorization.authorizeAsync(actor, 'resource:read', {
+                  type: 'record',
+                  workspaceId: actor.workspaceId,
+                  collection: row.collection,
+                  recordId: row.record_id,
+                })
+              : authorization.authorize(actor, 'resource:read', {
+                  type: 'record',
+                  workspaceId: actor.workspaceId,
+                  collection: row.collection,
+                  recordId: row.record_id,
+                })
+          if (!dec.allowed) {
             continue
           }
         } else if (membership && !isRecordInWorkspace(membership, row.collection, row.record_id)) {
@@ -1748,28 +1899,32 @@ export class DatabaseMutationEngine {
         candidates.push({ row, spec, record })
       }
 
-      const buildItems = () =>
-        candidates.map(({ row, spec, record }) => {
-          const decorated = this.host.decorateRecord(spec, record)
-          const title = String(decorated.title ?? decorated.name ?? record.id).trim() || record.id
-          return {
-            id: record.id,
-            path: `${spec.path}/${record.id}`,
-            collection: spec.path,
-            collectionLabel: spec.label ?? spec.id,
-            title,
-            deletedAt: row.deleted_at,
-          }
-        })
+      const buildItemsAsync = async () =>
+        Promise.all(
+          candidates.map(async ({ row, spec, record }) => {
+            const decorated = this.host.decorateRecordAsync
+              ? await this.host.decorateRecordAsync(spec, record)
+              : this.host.decorateRecord(spec, record)
+            const title = String(decorated.title ?? decorated.name ?? record.id).trim() || record.id
+            return {
+              id: record.id,
+              path: `${spec.path}/${record.id}`,
+              collection: spec.path,
+              collectionLabel: spec.label ?? spec.id,
+              title,
+              deletedAt: row.deleted_at,
+            }
+          }),
+        )
 
       const items =
         candidates.length > 0
           ? await this.host.tags.withPrefetchedOverlaysAsync(
               candidates.map(({ row }) => ({ collection: row.collection, recordId: row.record_id })),
               { tags: true, meta: true, warmList: true },
-              buildItems,
+              buildItemsAsync,
             )
-          : buildItems()
+          : await buildItemsAsync()
       return { kind: 'trash' as const, items }
     } finally {
       if (authorization && actor) {
@@ -1820,26 +1975,38 @@ export class DatabaseMutationEngine {
     if (this.host.tags.hasSqlDriver()) {
       await this.host.tags.deletedIdsAsync(spec.path)
     }
+    const assertLive = (id: string, act: PermissionAction, rec?: { id?: unknown }) =>
+      this.host.assertLiveRecordAsync
+        ? this.host.assertLiveRecordAsync(spec, id, act, rec)
+        : Promise.resolve(this.host.assertLiveRecord(spec, id, act, rec))
     if (pluginTakedown) {
-      if (!this.host.deviceWorkspace() && !this.host.collabStore()?.isSuperAdmin?.(currentAccountId())) {
+      const store = this.host.collabStore()
+      const isAdmin = store?.isSuperAdminAsync
+        ? await store.isSuperAdminAsync(currentAccountId())
+        : Boolean(store?.isSuperAdmin?.(currentAccountId()))
+      if (!this.host.deviceWorkspace() && !isAdmin) {
         throw new Error('只有超级管理员可以执行合规下架操作')
       }
     } else if (pluginAuthor) {
       await this.host.requirePath(spec.path, 'resource:read')
-      if (!builtinPlugin && this.host.access.isRecordTakenByOtherWorkspace(spec.path, record.id)) {
+      if (!builtinPlugin && (await this.host.access.isRecordTakenByOtherWorkspaceAsync(spec.path, record.id))) {
         throw new Error(`unknown record: ${spec.path}/${record.id}`)
       }
       if (loaded && !builtinPlugin) {
-        const owner = this.host.access.recordOwner(spec.path, record.id)
-        if (!owner) this.host.stampPluginCreateScope(record.id, args)
-        else this.host.assertLiveRecord(spec, record.id, 'resource:update', record)
+        const owner = await this.host.access.recordOwnerAsync(spec.path, record.id)
+        if (!owner) {
+          if (this.host.stampPluginCreateScopeAsync) await this.host.stampPluginCreateScopeAsync(record.id, args)
+          else this.host.stampPluginCreateScope(record.id, args)
+        } else {
+          await assertLive(record.id, 'resource:update', record)
+        }
       } else if (loaded && builtinPlugin) {
-        this.host.assertLiveRecord(spec, record.id, 'resource:update', record)
+        await assertLive(record.id, 'resource:update', record)
       }
     } else if (personalLoad) {
-      this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+      await assertLive(record.id, 'resource:read', record)
     } else if (loaded || !action.allowMissing) {
-      this.host.assertLiveRecord(spec, record.id, (action.requiredAction ?? 'resource:update') as PermissionAction, record)
+      await assertLive(record.id, (action.requiredAction ?? 'resource:update') as PermissionAction, record)
     } else {
       await this.host.requirePath(spec.path, (action.requiredAction ?? 'resource:update') as PermissionAction)
     }
@@ -1853,18 +2020,29 @@ export class DatabaseMutationEngine {
       const childId = String((result as { id?: unknown }).id ?? '').trim()
       if (childId && spec.path !== WORKSPACE_MEMBERS_COLLECTION_PATH) {
         await this.host.stampActor(spec.path, childId)
-        this.host.attachWorkspaceRecord(spec.path, childId, {
-          accessMode: 'inherit',
+        const childPolicy = {
+          accessMode: 'inherit' as const,
           parentCollection: spec.path,
           parentRecordId: parts[1]!,
-        })
+        }
+        if (this.host.attachWorkspaceRecordAsync) {
+          await this.host.attachWorkspaceRecordAsync(spec.path, childId, childPolicy)
+        } else {
+          this.host.attachWorkspaceRecord(spec.path, childId, childPolicy)
+        }
       }
     }
     const afterRun =
       spec.path === PLUGINS_COLLECTION_PATH ? ((await spec.get(parts[1]!)) ?? record) : null
     const isNowBuiltin = builtinPlugin || (afterRun != null && isBuiltinPluginRecord(spec, parts[1]!, afterRun))
-    if (spec.path === PLUGINS_COLLECTION_PATH && actionId === 'sandbox' && !isNowBuiltin && !this.host.access.recordOwner(spec.path, parts[1]!)) {
-      this.host.stampPluginCreateScope(parts[1]!, args)
+    if (
+      spec.path === PLUGINS_COLLECTION_PATH &&
+      actionId === 'sandbox' &&
+      !isNowBuiltin &&
+      !(await this.host.access.recordOwnerAsync(spec.path, parts[1]!))
+    ) {
+      if (this.host.stampPluginCreateScopeAsync) await this.host.stampPluginCreateScopeAsync(parts[1]!, args)
+      else this.host.stampPluginCreateScope(parts[1]!, args)
     }
     if (
       spec.path === PLUGINS_COLLECTION_PATH &&

@@ -307,18 +307,23 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       const listedRecords = new Set<string>()
       const allShares = await shares.listAsync(reqWorkspaceId || undefined)
       const auth = getAccountService(ctx)?.store?.authorization
-      const actor = auth?.currentActor?.()
+      const actor =
+        typeof auth?.currentActorAsync === 'function' ? await auth.currentActorAsync() : auth?.currentActor?.()
       const preloadedCols: string[] = []
-      const preloadCol = (col: string) => {
+      const preloadCol = async (col: string) => {
         if (auth && actor && col && !preloadedCols.includes(col)) {
           preloadedCols.push(col)
-          auth.preloadCollection(actor.workspaceId, col, actor.accountId)
+          if (typeof auth.preloadCollectionAsync === 'function') {
+            await auth.preloadCollectionAsync(actor.workspaceId, col, actor.accountId)
+          } else {
+            auth.preloadCollection(actor.workspaceId, col, actor.accountId)
+          }
         }
       }
       try {
         for (const share of allShares) {
           if (reqWorkspaceId && share.workspaceId && share.workspaceId !== reqWorkspaceId) continue
-          preloadCol(share.collection)
+          await preloadCol(share.collection)
           try {
             await db.requirePath(
               share.kind === 'record' ? `${share.collection}/${share.recordId}` : share.collection,
@@ -353,14 +358,26 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
                 accountId: string,
                 workspaceId: string,
               ) => Array<{ collection: string; record_id: string }>
+              externallySharedRecordsAsync?: (
+                accountId: string,
+                workspaceId: string,
+              ) => Promise<Array<{ collection: string; record_id: string }>>
             }
           }
         }).account
-        if (activeDataLocation() === 'cloud' && accountId && workspaceId && account?.store?.externallySharedRecords) {
-          for (const record of account.store.externallySharedRecords(accountId, workspaceId)) {
+        if (
+          activeDataLocation() === 'cloud' &&
+          accountId &&
+          workspaceId &&
+          (account?.store?.externallySharedRecordsAsync || account?.store?.externallySharedRecords)
+        ) {
+          const extRecords = account.store.externallySharedRecordsAsync
+            ? await account.store.externallySharedRecordsAsync(accountId, workspaceId)
+            : account.store.externallySharedRecords!(accountId, workspaceId)
+          for (const record of extRecords) {
             const key = `${record.collection}\t${record.record_id}`
             if (listedRecords.has(key)) continue
-            preloadCol(record.collection)
+            await preloadCol(record.collection)
             try {
               const got = (await db.read(`${record.collection}/${record.record_id}`)) as {
                 value?: { title?: unknown; name?: unknown }

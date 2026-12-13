@@ -3710,7 +3710,7 @@ test('collection list preloads authorization scans and releases them', () => {
   assert.match(host, /notifyTagCatalog\(\)/)
   assert.match(host, /notifyViewCatalog\(/)
   assert.match(host, /notifyContent\(`\$\{spec\.path\}\/\$\{record\.id\}`\)/)
-  assert.match(host, /writeRecordBanner(?:Async)?\(spec\.path, record\.id, bannerPatch\.value\)\s*\n\s*this\.notifyContent\(`\$\{spec\.path\}\/\$\{record\.id\}`\)/)
+  assert.match(host, /writeRecordBanner(?:Async)?\(spec\.path, record\.id, bannerPatch\.value\)\s*\n\s*(?:if \(this\.host\.notifyContentAsync\) await this\.host\.notifyContentAsync|this\.notifyContent)\(`\$\{spec\.path\}\/\$\{record\.id\}`\)/)
   assert.match(host, /databaseChannelPayload\('tags'\)/)
   assert.match(host, /databaseChannelPayload\('views'/)
   assert.match(host, /databaseChannelPayload\('content'/)

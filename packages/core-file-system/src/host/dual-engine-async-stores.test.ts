@@ -1,9 +1,12 @@
+// @vitest-environment node
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, test } from 'vitest'
 import { Context } from 'cordis'
 import * as Y from 'yjs'
-import { runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { CollabStore } from '@biu/host-account/store'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import {
   PostgresSqlDriver,
@@ -371,6 +374,118 @@ async function runFullAsyncSuite(rootDriver: SqlDriverPort, workspaceId: string)
     } finally {
       gateway.dispose()
     }
+    // 9. Cloud RBAC end-to-end: real CollabStore + AuthorizationService + DatabaseService + YjsWsGateway
+    // Passing an unmigrated dummy ':memory:' DatabaseSync guarantees ANY sync DB access in CollabStore /
+    // AuthorizationService explodes immediately (both SQLite and PostgreSQL!), AND getPgSyncCallCount() === 0.
+    const dummyDb = new DatabaseSync(':memory:')
+    try {
+    const collab = new CollabStore(dummyDb, rootDriver)
+    await collab.ensureReadyAsync()
+    const rbacEmail = `alice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}@rbac-dual.test`
+    const alice = await collab.registerAsync('Alice RBAC', Date.now(), 'pass123456', rbacEmail)
+    const rbacWs = await collab.createWorkspaceAsync(alice.id, 'RBAC Parity WS')
+    const rbacWsDriver = rootDriver.forWorkspace(rbacWs.id)
+    resetPgSyncCallCount()
+
+    const rbacCtx = new Context()
+    rbacCtx.provide('sqlDriver' as never)
+    rbacCtx.set('sqlDriver' as never, rootDriver as never)
+    rbacCtx.provide('account' as never)
+    rbacCtx.set(
+      'account' as never,
+      {
+        store: collab,
+        authorization: collab.authorization,
+        workspaceLocation: () => 'cloud' as const,
+      } as never,
+    )
+    const rbacDb = new DatabaseService(rbacCtx)
+    rbacDb.register(makeInMemoryPagesSpec())
+
+    await runWithAccount(alice.id, () =>
+      runWithRequestWorkspace(rbacWs.id, async () => {
+        await rbacDb.tags.upsertAsync({
+          id: 'tag-rbac',
+          label: '状态',
+          fields: [{ key: 'stage', label: '阶段', type: 'select', enum: ['Todo', 'Done'] }],
+        })
+        await rbacDb.recordTagOwnershipAsync('tag-rbac')
+
+        const createdRbac = await rbacDb.create('/pages', {
+          id: 'rbac-p1',
+          title: 'RBAC Page',
+          content: 'Initial RBAC content',
+          tag: { tags: ['tag-rbac'], values: { 'tag-rbac': { stage: 'Todo' } } },
+        })
+        assert.equal(createdRbac.kind, 'created')
+
+        const listedAll = await rbacDb.list('/pages')
+        assert.equal(listedAll.total, 1)
+        const listedPersonal = await rbacDb.list('/pages', { $scope: 'personal' })
+        assert.equal(listedPersonal.total, 1)
+
+        const statRes = await rbacDb.stat('/pages/rbac-p1')
+        assert.equal(statRes.kind, 'record')
+        const readRes = await rbacDb.read('/pages/rbac-p1')
+        assert.equal(readRes.kind, 'record')
+
+        const updatedRbac = await rbacDb.update('/pages/rbac-p1', {
+          title: 'RBAC Page Edited',
+          tag: { tags: ['tag-rbac'], values: { 'tag-rbac': { stage: 'Done' } } },
+        })
+        assert.equal(updatedRbac.value.title, 'RBAC Page Edited')
+
+        const grpRes = await rbacDb.attributeGroups('/pages', 'tag::tag-rbac::stage')
+        assert.ok(grpRes.groups?.some((g) => g.key === 'Done' && g.total === 1))
+
+        await rbacDb.remove('/pages', { ids: ['rbac-p1'] })
+        const trashRes = await rbacDb.listTrash()
+        assert.equal(trashRes.items.length, 1)
+        await rbacDb.restore('/pages', { ids: ['rbac-p1'] })
+
+        const rbacGateway = createYjsWsGateway(
+          { ctx: rbacCtx, db: rbacDb, tags: rbacDb.tags },
+          { mountHttpWs: false, projectDebounceMs: 10 },
+        )
+        try {
+          const sock = new MockWsSocket()
+          rbacGateway.attachSocket(sock, { accountId: alice.id, workspaceId: rbacWs.id })
+          sock.sendFromClient({
+            type: YJS_WIRE_MSG.SUBSCRIBE,
+            docPath: '/pages/rbac-p1',
+            stateVector: new Uint8Array(0),
+          })
+          const sub = await sock.waitForFrame((f) => f.type === YJS_WIRE_MSG.SUBSCRIBED)
+          assert.equal(sub.type, YJS_WIRE_MSG.SUBSCRIBED)
+
+          const doc = new Y.Doc()
+          Y.applyUpdate(doc, sub.diffUpdate)
+          const sv = Y.encodeStateVector(doc)
+          const para = new Y.XmlElement('paragraph')
+          para.setAttribute('blockId', 'blk-rbac-1')
+          para.insert(0, [new Y.XmlText('RBAC Yjs edit')])
+          doc.getXmlFragment(YJS_DOC_FIELD).insert(doc.getXmlFragment(YJS_DOC_FIELD).length, [para])
+          sock.sendFromClient({
+            type: YJS_WIRE_MSG.SYNC_UPDATE,
+            docPath: '/pages/rbac-p1',
+            update: Y.encodeStateAsUpdate(doc, sv),
+          })
+          await sock.waitForFrame((f) => f.type === YJS_WIRE_MSG.SYNC_ACK)
+          await rbacGateway.flushPendingProjectionsAsync()
+          const projected = await readEditorDocRecordAsync(rbacWsDriver, '/pages', 'rbac-p1')
+          assert.ok(projected.body.includes('RBAC Yjs edit'))
+          doc.destroy()
+        } finally {
+          rbacGateway.dispose()
+        }
+      }),
+    )
+    if (rootDriver.dropWorkspace) {
+      await rootDriver.dropWorkspace(rbacWs.id).catch(() => undefined)
+    }
+    } finally {
+      dummyDb.close()
+    }
   })
 
   assert.equal(getPgSyncCallCount(), 0, 'ZERO Atomics.wait / PgDatabaseSync calls allowed on migrated async paths')
@@ -396,8 +511,6 @@ describe('Dual-engine native async stores & Yjs WS gateway (SQLite + PostgreSQL)
     'PostgreSQL 16 (PostgresSqlDriver): 100% parity with ZERO Atomics.wait (getPgSyncCallCount === 0)',
     async () => {
       const driver = new PostgresSqlDriver(pgUrl!)
-      // Warm public schema before any workspace schema runs (workaround until pg-driver.ts ensureSchemaReady pins search_path=public)
-      await driver.queryOne('SELECT 1 AS ok')
       const wsId = `ws_pg_editor_${Date.now()}`
       cleanups.push(async () => {
         try {
