@@ -1,6 +1,5 @@
-import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path'
 import { Service, type Context } from 'cordis'
 import { currentSessionId } from '@biu/host-sessions/scope'
 import { cloudUserWorkRoot, resolveCloudProjectSync } from '@biu/host-runtime/cloud-folders'
@@ -15,85 +14,12 @@ import {
   runStrReplaceEditor,
 } from './str-replace-editor.ts'
 
+import { assertPathInsideRoot } from '../symlink-guard.ts'
+
 const SANDBOX_VIRTUAL_WORKSPACE = '/workspace'
-const MAX_SYMLINK_DEPTH = 40
-
-function isInsideRoot(rootReal: string, target: string): boolean {
-  const rel = relative(rootReal, target)
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
-}
-
-/** Resolve the deepest existing ancestor via realpathSync and re-attach any non-existent suffix. */
-function resolveWithExistingAncestor(targetPath: string): string {
-  const abs = resolve(targetPath)
-  const tail: string[] = []
-  let cursor = abs
-  while (true) {
-    try {
-      const real = realpathSync(cursor)
-      return tail.length ? resolve(real, ...tail.reverse()) : real
-    } catch {
-      const parent = dirname(cursor)
-      if (parent === cursor) return abs
-      tail.push(basename(cursor))
-      cursor = parent
-    }
-  }
-}
-
-function assertPathPrefixInsideRoot(rootReal: string, targetPath: string, depth: number): void {
-  if (depth > MAX_SYMLINK_DEPTH) {
-    throw new Error('path escapes workspace')
-  }
-  const normalizedTarget = resolveWithExistingAncestor(targetPath)
-  if (!isInsideRoot(rootReal, normalizedTarget)) {
-    throw new Error('path escapes workspace')
-  }
-  const rel = relative(rootReal, normalizedTarget)
-  if (!rel) return
-  const segments = rel.split(/[\\/]+/).filter(Boolean)
-  let current = rootReal
-  for (let i = 0; i < segments.length; i += 1) {
-    const candidate = join(current, segments[i]!)
-    let st
-    try {
-      st = lstatSync(candidate)
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
-        // Remaining components do not exist yet; current ancestor is verified inside rootReal.
-        return
-      }
-      throw new Error('path escapes workspace')
-    }
-    if (st.isSymbolicLink()) {
-      let linkTarget: string
-      try {
-        linkTarget = readlinkSync(candidate)
-      } catch {
-        throw new Error('path escapes workspace')
-      }
-      const resolvedLink = isAbsolute(linkTarget)
-        ? resolve(linkTarget)
-        : resolve(dirname(candidate), linkTarget)
-      const rest = segments.slice(i + 1)
-      const nextPath = rest.length ? resolve(resolvedLink, ...rest) : resolvedLink
-      assertPathPrefixInsideRoot(rootReal, nextPath, depth + 1)
-      return
-    }
-    current = candidate
-  }
-}
 
 function assertNoSymlinkEscape(root: string, full: string) {
-  if (!existsSync(root)) return
-  const rootReal = realpathSync(root)
-  const rel = relative(root, full)
-  if (rel.startsWith('..') || isAbsolute(rel)) {
-    throw new Error('path escapes workspace')
-  }
-  const targetUnderRealRoot = rel ? resolve(rootReal, rel) : rootReal
-  assertPathPrefixInsideRoot(rootReal, targetUnderRealRoot, 0)
+  assertPathInsideRoot(root, full, 'path escapes workspace')
 }
 
 export class FsService extends Service {

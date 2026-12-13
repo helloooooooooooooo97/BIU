@@ -1,12 +1,4 @@
 export const enUS = {
-  // RenderBoundary
-  'renderBoundary.unknownSource': 'Unknown source',
-  'renderBoundary.fallbackLabel': 'This section',
-  'renderBoundary.chunkError': 'Page assets were updated or failed to load. Please refresh the page',
-  'renderBoundary.renderFailed': 'Render failed: {message}',
-  'renderBoundary.reloadPage': 'Refresh page',
-  'renderBoundary.retry': 'Retry',
-
   // AttachmentList
   'attachment.download': 'Download',
   'attachment.downloadItem': 'Download {name}',

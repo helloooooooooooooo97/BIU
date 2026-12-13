@@ -3,10 +3,10 @@ import type { LookupFunction } from 'node:net'
 import { isIP } from 'node:net'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { mkdir, readFile, stat, unlink } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { currentRequestWorkspaceId, currentTenantScope } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { combineSignals, fetchHeaders, looksLikeImageUrl } from './html.ts'
 import { WebError } from './types.ts'
@@ -16,9 +16,13 @@ const NATIVE_FETCH = globalThis.fetch
 const MAX_REDIRECTS = 5
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 export const DEFAULT_MAX_WEB_CONCURRENCY = 16
+export const DEFAULT_MAX_TENANT_WEB_CONCURRENCY = 6
 export const DEFAULT_MAX_WEB_QUEUE = 128
 export const DEFAULT_WEB_QUEUE_TIMEOUT_MS = 15_000
 export const DEFAULT_MAX_WEB_RESPONSE_BYTES = 10 * 1024 * 1024
+export const DEFAULT_WEB_IMAGE_TTL_MS = 60 * 60 * 1000
+export const DEFAULT_WEB_IMAGE_MAX_BYTES = 128 * 1024 * 1024
+const WEB_IMAGE_PRUNE_INTERVAL_MS = 30_000
 const MAX_CURL_STDERR_BYTES = 8 * 1024
 const CURL_KILL_GRACE_MS = 800
 const CURL_FILE_WATCH_MS = 250
@@ -32,6 +36,12 @@ function positiveIntEnv(name: string, fallback: number): number {
 
 export function maxWebConcurrency(): number {
   return positiveIntEnv('BIU_WEB_MAX_CONCURRENCY', DEFAULT_MAX_WEB_CONCURRENCY)
+}
+
+export function maxTenantWebConcurrency(): number {
+  const raw = Number(process.env.BIU_WEB_TENANT_CONCURRENCY)
+  if (Number.isInteger(raw) && raw > 0) return raw
+  return getRuntimePolicy().enforceTenantQuotas ? DEFAULT_MAX_TENANT_WEB_CONCURRENCY : 0
 }
 
 export function maxWebQueue(): number {
@@ -48,12 +58,15 @@ export function maxWebResponseBytes(): number {
 
 export class WebConcurrencyLimiter {
   private active = 0
+  private tenantActive = new Map<string, number>()
   private queue: Array<{
     resolve: (release: () => void) => void
     reject: (error: Error) => void
     signal?: AbortSignal
     onAbort?: () => void
     timer?: ReturnType<typeof setTimeout>
+    tenantKey?: string
+    tenantLimit?: number
   }> = []
 
   get activeCount() {
@@ -64,18 +77,40 @@ export class WebConcurrencyLimiter {
     return this.queue.length
   }
 
+  private canStartTenant(tenantKey?: string, tenantLimit?: number): boolean {
+    if (!tenantKey || !tenantLimit || tenantLimit <= 0) return true
+    return (this.tenantActive.get(tenantKey) ?? 0) < tenantLimit
+  }
+
+  private incrementTenant(tenantKey?: string): void {
+    if (!tenantKey) return
+    this.tenantActive.set(tenantKey, (this.tenantActive.get(tenantKey) ?? 0) + 1)
+  }
+
+  private decrementTenant(tenantKey?: string): void {
+    if (!tenantKey) return
+    const next = (this.tenantActive.get(tenantKey) ?? 0) - 1
+    if (next <= 0) this.tenantActive.delete(tenantKey)
+    else this.tenantActive.set(tenantKey, next)
+  }
+
   acquire(
     limit: number,
     signal?: AbortSignal,
-    opts?: { maxQueue?: number; queueTimeoutMs?: number },
+    opts?: { maxQueue?: number; queueTimeoutMs?: number; tenantKey?: string; tenantLimit?: number },
   ): Promise<() => void> {
-    if (limit <= 0) return Promise.resolve(() => {})
+    const tenantKey = opts?.tenantKey?.trim() || undefined
+    const tenantLimit =
+      typeof opts?.tenantLimit === 'number' && opts.tenantLimit > 0 ? Math.floor(opts.tenantLimit) : 0
+    if (limit <= 0 && tenantLimit <= 0) return Promise.resolve(() => {})
     if (signal?.aborted) {
       return Promise.reject(new WebError('WEB_ABORTED', 'aborted while waiting for web request slot'))
     }
-    if (this.active < limit) {
+    const globalAvailable = limit <= 0 || this.active < limit
+    if (globalAvailable && this.canStartTenant(tenantKey, tenantLimit)) {
       this.active += 1
-      return Promise.resolve(this.makeRelease(limit))
+      this.incrementTenant(tenantKey)
+      return Promise.resolve(this.makeRelease(limit, tenantKey))
     }
     const maxQueue = opts?.maxQueue ?? maxWebQueue()
     if (maxQueue > 0 && this.queue.length >= maxQueue) {
@@ -83,7 +118,13 @@ export class WebConcurrencyLimiter {
     }
     const timeoutMs = opts?.queueTimeoutMs ?? webQueueTimeoutMs()
     return new Promise((resolve, reject) => {
-      const entry: (typeof this.queue)[number] = { resolve, reject, signal }
+      const entry: (typeof this.queue)[number] = {
+        resolve,
+        reject,
+        signal,
+        tenantKey,
+        tenantLimit,
+      }
       const removeEntry = () => {
         const idx = this.queue.indexOf(entry)
         if (idx >= 0) this.queue.splice(idx, 1)
@@ -109,19 +150,32 @@ export class WebConcurrencyLimiter {
     })
   }
 
-  private makeRelease(limit: number) {
+  private makeRelease(limit: number, tenantKey?: string) {
     let released = false
     return () => {
       if (released) return
       released = true
       this.active = Math.max(0, this.active - 1)
-      while (this.active < limit && this.queue.length > 0) {
-        const next = this.queue.shift()!
+      this.decrementTenant(tenantKey)
+      for (let i = 0; i < this.queue.length; ) {
+        if (limit > 0 && this.active >= limit) break
+        const next = this.queue[i]!
+        if (next.signal?.aborted) {
+          this.queue.splice(i, 1)
+          if (next.timer) clearTimeout(next.timer)
+          if (next.signal && next.onAbort) next.signal.removeEventListener('abort', next.onAbort)
+          continue
+        }
+        if (!this.canStartTenant(next.tenantKey, next.tenantLimit)) {
+          i += 1
+          continue
+        }
+        this.queue.splice(i, 1)
         if (next.timer) clearTimeout(next.timer)
         if (next.signal && next.onAbort) next.signal.removeEventListener('abort', next.onAbort)
-        if (next.signal?.aborted) continue
         this.active += 1
-        next.resolve(this.makeRelease(limit))
+        this.incrementTenant(next.tenantKey)
+        next.resolve(this.makeRelease(limit, next.tenantKey))
         break
       }
     }
@@ -167,7 +221,10 @@ function isWebTimeoutError(error: unknown, callerSignal?: AbortSignal): boolean 
 }
 
 async function withWebSlot<T>(signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
-  const release = await webHttpLimiter.acquire(maxWebConcurrency(), signal)
+  const tenantLimit = maxTenantWebConcurrency()
+  const release = await webHttpLimiter.acquire(maxWebConcurrency(), signal, {
+    ...(tenantLimit > 0 ? { tenantKey: currentTenantScope().key, tenantLimit } : {}),
+  })
   try {
     return await fn()
   } finally {
@@ -209,14 +266,83 @@ export async function readResponseBytesCapped(res: Response, maxBytes: number): 
   return bytes
 }
 
+export function webImageDirForWorkspace(workspaceId: string): string | null {
+  const safe = String(workspaceId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '')
+  if (!safe) return null
+  return join(tmpdir(), 'biu-web', 'workspaces', safe)
+}
+
+export async function removeWorkspaceWebImageDir(workspaceId: string): Promise<void> {
+  const dir = webImageDirForWorkspace(workspaceId)
+  if (!dir) return
+  await rm(dir, { recursive: true, force: true })
+}
+
+const lastPrunedAt = new Map<string, number>()
+
+export async function pruneWebImageDir(
+  dir: string,
+  opts?: { maxAgeMs?: number; maxTotalBytes?: number; now?: number; force?: boolean },
+): Promise<{ removed: number; remainingBytes: number }> {
+  const now = opts?.now ?? Date.now()
+  if (!opts?.force) {
+    const prev = lastPrunedAt.get(dir) ?? 0
+    if (now - prev < WEB_IMAGE_PRUNE_INTERVAL_MS) {
+      return { removed: 0, remainingBytes: 0 }
+    }
+  }
+  lastPrunedAt.set(dir, now)
+  if (lastPrunedAt.size > 256) {
+    const oldest = lastPrunedAt.keys().next().value
+    if (oldest !== undefined) lastPrunedAt.delete(oldest)
+  }
+
+  const maxAgeMs = opts?.maxAgeMs ?? positiveIntEnv('BIU_WEB_IMAGE_TTL_MS', DEFAULT_WEB_IMAGE_TTL_MS)
+  const maxTotalBytes = opts?.maxTotalBytes ?? positiveIntEnv('BIU_WEB_IMAGE_MAX_BYTES', DEFAULT_WEB_IMAGE_MAX_BYTES)
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return { removed: 0, remainingBytes: 0 }
+  }
+  const files: Array<{ path: string; size: number; mtimeMs: number }> = []
+  let removed = 0
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    const full = join(dir, entry.name)
+    try {
+      const info = await stat(full)
+      if (maxAgeMs > 0 && now - info.mtimeMs > maxAgeMs) {
+        await unlink(full).catch(() => undefined)
+        removed += 1
+      } else {
+        files.push({ path: full, size: info.size, mtimeMs: info.mtimeMs })
+      }
+    } catch {
+      /* file vanished concurrently */
+    }
+  }
+  let totalBytes = files.reduce((acc, item) => acc + item.size, 0)
+  if (maxTotalBytes > 0 && totalBytes > maxTotalBytes) {
+    files.sort((a, b) => a.mtimeMs - b.mtimeMs)
+    for (const file of files) {
+      if (totalBytes <= maxTotalBytes) break
+      await unlink(file.path).catch(() => undefined)
+      totalBytes = Math.max(0, totalBytes - file.size)
+      removed += 1
+    }
+  }
+  return { removed, remainingBytes: totalBytes }
+}
+
 export function webImageDir(): string {
   const base = join(tmpdir(), 'biu-web')
   if (!getRuntimePolicy().isolateWorkspaceDirs) return base
-  const workspaceId = currentRequestWorkspaceId().trim().replace(/[^a-zA-Z0-9_-]/g, '')
-  if (!workspaceId) {
+  const dir = webImageDirForWorkspace(currentRequestWorkspaceId())
+  if (!dir) {
     throw new WebError('WEB_PROVIDER_ERROR', '云端模式缺少工作区上下文，拒绝写入网页临时缓存')
   }
-  return join(base, 'workspaces', workspaceId)
+  return dir
 }
 
 function curlAvailable() {
@@ -683,13 +809,16 @@ export type LoadRawResult = {
   truncated?: boolean
 }
 
-function sniffImageType(bytes: Buffer, url: string) {
+export function sniffImageMime(bytes: Buffer): string | null {
   if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'image/png'
   if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg'
   if (bytes[0] === 0x47 && bytes[1] === 0x49) return 'image/gif'
-  if (bytes.toString('ascii', 0, 16).includes('WEBP')) return 'image/webp'
-  if (bytes.toString('utf8', 0, 200).includes('<svg')) return 'image/svg+xml'
-  return url
+  if (bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') {
+    return 'image/webp'
+  }
+  const head = bytes.toString('utf8', 0, Math.min(256, bytes.length)).trimStart()
+  if (head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg'))) return 'image/svg+xml'
+  return null
 }
 
 function isCurlTimeoutError(error: unknown): boolean {
@@ -715,7 +844,7 @@ async function readPartialHtmlOnTimeout(dest: string, maxBytes: number): Promise
   if (bytes.byteLength < PARTIAL_HTML_MIN_BYTES || bytes.byteLength > maxBytes) {
     return null
   }
-  if (sniffImageType(bytes, '').startsWith('image/')) {
+  if (sniffImageMime(bytes)) {
     return null
   }
   const probe = bytes.subarray(0, Math.min(PARTIAL_BINARY_SNIFF_BYTES, bytes.byteLength))
@@ -805,11 +934,11 @@ export async function loadRaw(url: string, init: LoadRawOptions = {}): Promise<L
           throw new WebError('WEB_PROVIDER_ERROR', `response too large: ${fileInfo.size} bytes (max ${maxBytes})`)
         }
         const bytes = await readFile(dest)
-        const sniffed = sniffImageType(bytes, '')
+        const sniffed = sniffImageMime(bytes)
         return {
           status,
           url: finalUrl,
-          type: type || (sniffed.startsWith('image/') ? sniffed : ''),
+          type: type || sniffed || '',
           bytes,
         }
       } finally {

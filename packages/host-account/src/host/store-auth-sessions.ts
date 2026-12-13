@@ -21,45 +21,28 @@ import {
   type Workspace,
 } from './store-types.ts'
 
+export type AuthMemberSummary = {
+  id: string
+  name: string
+  display_name: string
+  avatar: string
+  email: string
+  role: string
+  member_kind: 'member' | 'external' | 'guest'
+  created_at: number
+  last_active_at: number
+  status: 'online' | 'active' | 'expired'
+}
+
 export type AuthSessionDeps = {
   listWorkspaces: (accountId: string) => Workspace[]
   listWorkspacesAsync: (accountId: string) => Promise<Workspace[]>
   createWorkspace: (ownerId: string, name: string, now?: number, ownTransaction?: boolean) => Workspace
   createWorkspaceAsync: (ownerId: string, name: string, now?: number, tx?: SqlTx) => Promise<Workspace>
-  listMembers: (
-    actorId: string,
-    workspaceId: string,
-    now?: number,
-  ) => Array<{
-    id: string
-    name: string
-    display_name: string
-    avatar: string
-    email: string
-    role: string
-    member_kind: 'member' | 'external' | 'guest'
-    created_at: number
-    last_active_at: number
-    status: 'online' | 'active' | 'expired'
-  }>
-  listMembersAsync: (
-    actorId: string,
-    workspaceId: string,
-    now?: number,
-  ) => Promise<
-    Array<{
-      id: string
-      name: string
-      display_name: string
-      avatar: string
-      email: string
-      role: string
-      member_kind: 'member' | 'external' | 'guest'
-      created_at: number
-      last_active_at: number
-      status: 'online' | 'active' | 'expired'
-    }>
-  >
+  listMembers: (actorId: string, workspaceId: string, now?: number) => AuthMemberSummary[]
+  listMembersAsync: (actorId: string, workspaceId: string, now?: number) => Promise<AuthMemberSummary[]>
+  findMember?: (actorId: string, workspaceId: string, memberId: string, now?: number) => AuthMemberSummary | null
+  findMemberAsync?: (actorId: string, workspaceId: string, memberId: string, now?: number) => Promise<AuthMemberSummary | null>
 }
 
 const LAST_SEEN_TOUCH_MS = 60_000
@@ -246,13 +229,9 @@ export class AuthSessionStore {
     if (!row.password_hash || !(await verifyPasswordAsync(password, row.password_hash))) {
       throw new CollabError('密码不正确', 401)
     }
-    const session = await this.sql.transaction(async (tx) => {
-      const opened = await this.openSessionAsync(row.id, deviceName.slice(0, 120), null, Date.now(), tx)
-      if (row.password_recall) {
-        await tx.execute('UPDATE accounts SET password_recall = ? WHERE id = ?', ['', row.id])
-      }
-      return opened
-    })
+    const session = await this.sql.transaction(async (tx) =>
+      this.openSessionAsync(row.id, deviceName.slice(0, 120), null, Date.now(), tx),
+    )
     this.core.noteActiveAccount(row.id)
     setBounded(
       this.core.accountBasicCache,
@@ -331,9 +310,6 @@ export class AuthSessionStore {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       session = this.openSession(row.id, deviceName.slice(0, 120))
-      if (row.password_recall) {
-        this.rememberPassword(row.id, '')
-      }
       this.db.exec('COMMIT')
     } catch (error) {
       try {
@@ -393,14 +369,6 @@ export class AuthSessionStore {
       createdAt: row.created_at,
       mustChangePassword: Boolean(row.must_change_password),
     }
-  }
-
-  rememberPassword(accountId: string, _password = '') {
-    this.db.prepare('UPDATE accounts SET password_recall = ? WHERE id = ?').run('', accountId)
-  }
-
-  recalledPassword(_accountId: string) {
-    return ''
   }
 
   async assertPasswordAsync(accountId: string, password: string): Promise<void> {
@@ -671,14 +639,16 @@ export class AuthSessionStore {
     const now = options.now ?? Date.now()
     const days = Math.max(7, Math.min(365, Math.floor(options.days ?? 182)))
     const limit = Math.max(10, Math.min(200, Math.floor(options.limit ?? 80)))
-    const members = this.deps.listMembers(actorId, workspaceId, now)
-    const target = members.find((item) => item.id === memberId)
+    const target = this.deps.findMember
+      ? this.deps.findMember(actorId, workspaceId, memberId, now)
+      : (this.deps.listMembers(actorId, workspaceId, now).find((item) => item.id === memberId) ?? null)
     if (!target) throw new CollabError('成员不存在', 404)
 
     const dayMs = 24 * 60 * 60 * 1000
     const startDate = new Date(now - (days - 1) * dayMs)
     startDate.setHours(0, 0, 0, 0)
     const since = startDate.getTime()
+    const scanLimit = Math.max(limit * 20, 2000)
 
     this.core.flushActivityLog()
     const rawRows = this.db
@@ -686,9 +656,10 @@ export class AuthSessionStore {
         `SELECT id, via, category, action, collection, record_id, record_title, detail, count, created_at, updated_at
          FROM workspace_activity_log
          WHERE workspace_id = ? AND actor_id = ? AND updated_at >= ?
-         ORDER BY updated_at DESC`,
+         ORDER BY updated_at DESC
+         LIMIT ?`,
       )
-      .all(workspaceId, memberId, since) as Array<{
+      .all(workspaceId, memberId, since, scanLimit) as Array<{
       id: number
       via: 'user' | 'agent' | 'mcp'
       category: 'data' | 'access' | 'member' | 'session' | 'automation'
@@ -1324,14 +1295,16 @@ export class AuthSessionStore {
     const now = options.now ?? Date.now()
     const days = Math.max(7, Math.min(365, Math.floor(options.days ?? 182)))
     const limit = Math.max(10, Math.min(200, Math.floor(options.limit ?? 80)))
-    const members = await this.deps.listMembersAsync(actorId, workspaceId, now)
-    const target = members.find((item) => item.id === memberId)
+    const target = this.deps.findMemberAsync
+      ? await this.deps.findMemberAsync(actorId, workspaceId, memberId, now)
+      : ((await this.deps.listMembersAsync(actorId, workspaceId, now)).find((item) => item.id === memberId) ?? null)
     if (!target) throw new CollabError('成员不存在', 404)
 
     const dayMs = 24 * 60 * 60 * 1000
     const startDate = new Date(now - (days - 1) * dayMs)
     startDate.setHours(0, 0, 0, 0)
     const since = startDate.getTime()
+    const scanLimit = Math.max(limit * 20, 2000)
 
     await this.core.flushActivityLogAsync()
     const rawRows = await this.sql.query<{
@@ -1350,8 +1323,9 @@ export class AuthSessionStore {
       `SELECT id, via, category, action, collection, record_id, record_title, detail, count, created_at, updated_at
        FROM workspace_activity_log
        WHERE workspace_id = ? AND actor_id = ? AND updated_at >= ?
-       ORDER BY updated_at DESC`,
-      [workspaceId, memberId, since],
+       ORDER BY updated_at DESC
+       LIMIT ?`,
+      [workspaceId, memberId, since, scanLimit],
     )
     const isAdminOrSelf = actorId === memberId || actorRole === 'owner' || actorRole === 'admin'
     const rows: typeof rawRows = []

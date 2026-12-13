@@ -4,7 +4,13 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { removeStorageKey } from '@biu/web-client/client-storage'
 import { resetClientLogs } from '@biu/web-client/event-log'
 import { resetPerfRum, stopPerfRum } from '@biu/web-client/perf-rum'
-import { DiagnosticsE2eTracesTab } from './e2e-traces-tab.tsx'
+import {
+  DiagnosticsE2eTracesTab,
+  buildE2eDataset,
+  buildE2eRouteAggregations,
+  computeBarStyle,
+  computeGroupBarLayout,
+} from './e2e-traces-tab.tsx'
 import { ObservabilityWorkbenchTab } from './index.tsx'
 import { clampZoomWindow, computeCriticalPath, computeZoomedBarStyle } from './span-utils.ts'
 import type { ClientRouteTraceSample, DiagnosticsSnapshot } from './types.ts'
@@ -813,6 +819,211 @@ describe('DiagnosticsE2eTracesTab & Cross-Tab Correlation', () => {
       fireEvent.click(view.getByTestId('diag-e2e-filter-this-sql'))
       assert.ok(view.getByTestId('diag-e2e-sql-filter-pill'))
       assert.equal(view.queryByTestId('diag-e2e-unlinked-item-tr_direct_cron'), null)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('computes realistic effective duration/offsets without squashing waterfall bars and renders per-navigation Avg/Max SQL in Route Aggregation table', async () => {
+    const now = 1_760_000_000_000
+    const routeTraces: ClientRouteTraceSample[] = [
+      {
+        navId: 'nav_premature_01',
+        route: '/w/:id/pages/:id',
+        rawPath: '/w/ws_1/pages/pg_1',
+        trigger: 'push',
+        startedAt: now - 5_000,
+        durationMs: 2, // Prematurely settled on client before +320ms lazy fetch
+        fetchCount: 0,
+        errorCount: 0,
+      },
+      {
+        navId: 'nav_visit_02',
+        route: '/w/:id/pages/:id',
+        rawPath: '/w/ws_1/pages/pg_2',
+        trigger: 'push',
+        startedAt: now - 3_000,
+        durationMs: 120,
+        fetchCount: 1,
+        errorCount: 0,
+        fetches: [
+          {
+            traceId: 'tr_trailing_span',
+            method: 'GET',
+            path: '/api/db/read',
+            status: 200,
+            startOffsetMs: 15,
+            durationMs: 60,
+          },
+        ],
+      },
+      {
+        navId: 'nav_visit_03',
+        route: '/w/:id/pages/:id',
+        rawPath: '/w/ws_1/pages/pg_3',
+        trigger: 'push',
+        startedAt: now - 1_000,
+        durationMs: 180,
+        fetchCount: 1,
+        errorCount: 0,
+        fetches: [
+          {
+            traceId: 'tr_heavy_sql',
+            method: 'GET',
+            path: '/api/db/list',
+            status: 200,
+            startOffsetMs: 10,
+            durationMs: 160,
+          },
+        ],
+      },
+    ]
+
+    const snapshot = makeE2eSnapshot({
+      routeTraces,
+      recentTraces: [
+        {
+          traceId: 'tr_delayed_320',
+          parentTraceId: 'nav_premature_01',
+          clientRoute: '/w/:id/pages/:id',
+          kind: 'http',
+          ts: now - 5_000 + 320,
+          method: 'GET',
+          pattern: '/api/db/read',
+          status: 200,
+          workspaceId: 'ws_1',
+          totalMs: 85,
+          authMs: 2,
+          sqlMs: 18,
+          sqlCount: 4,
+          compressMs: 1,
+          nPlusOne: false,
+          topSql: [],
+        },
+        {
+          traceId: 'tr_trailing_span',
+          parentTraceId: 'nav_visit_02',
+          clientRoute: '/w/:id/pages/:id',
+          kind: 'http',
+          ts: now - 3_000 + 15,
+          method: 'GET',
+          pattern: '/api/db/read',
+          status: 200,
+          workspaceId: 'ws_1',
+          totalMs: 65,
+          authMs: 2,
+          sqlMs: 40,
+          sqlCount: 10,
+          compressMs: 1,
+          nPlusOne: false,
+          topSql: [],
+          spans: [
+            {
+              spanId: 'sp_trailing_flush',
+              kind: 'storage',
+              name: 'async.audit_flush',
+              startOffsetMs: 45,
+              durationMs: 195, // Extends to 45 + 195 = 240ms (> 60ms fetch & > 120ms rt.durationMs)
+              status: 'ok',
+            },
+          ],
+        },
+        {
+          traceId: 'tr_far_late_poll',
+          parentTraceId: 'nav_visit_02',
+          clientRoute: '/w/:id/pages/:id',
+          kind: 'http',
+          ts: now - 3_000 + 3_400, // Far-delayed post-settle poll (+3.4s)
+          method: 'GET',
+          pattern: '/api/agents/:id/inbox',
+          status: 200,
+          workspaceId: 'ws_1',
+          totalMs: 30,
+          authMs: 1,
+          sqlMs: 2,
+          sqlCount: 0,
+          compressMs: 0,
+          nPlusOne: false,
+          topSql: [],
+        },
+        {
+          traceId: 'tr_heavy_sql',
+          parentTraceId: 'nav_visit_03',
+          clientRoute: '/w/:id/pages/:id',
+          kind: 'http',
+          ts: now - 1_000 + 10,
+          method: 'GET',
+          pattern: '/api/db/list',
+          status: 200,
+          workspaceId: 'ws_1',
+          totalMs: 155,
+          authMs: 3,
+          sqlMs: 110,
+          sqlCount: 22,
+          compressMs: 4,
+          nPlusOne: true,
+          topSql: [],
+        },
+      ],
+      slowTraces: [],
+      rum: { totalSamples: 0, metrics: {}, byRoute: [] },
+      recentLogs: [],
+      clientErrors: [],
+    })
+
+    const dataset = buildE2eDataset(
+      snapshot.routeTraces ?? [],
+      snapshot.recentTraces ?? [],
+      snapshot.recentLogs ?? [],
+      snapshot.clientErrors ?? [],
+    )
+    const entry1 = dataset.entries.find((e) => e.navId === 'nav_premature_01')!
+    assert.ok(entry1)
+    // Realistic +320ms offset preserved (NOT clamped to max(2, 85) = 85ms) and effective duration expanded to 320 + 85 = 405ms
+    assert.equal(entry1.fetchRows[0]?.fetch.startOffsetMs, 320)
+    assert.equal(entry1.durationMs, 405)
+
+    const entry2 = dataset.entries.find((e) => e.navId === 'nav_visit_02')!
+    assert.ok(entry2)
+    // Trailing internal span (15 + 45 + 195 = 255ms) expands effective duration to 255ms, while +3400ms late poll is marked trailingAsync so it doesn't blow up entry2.durationMs to 3430ms
+    assert.equal(entry2.fetchRows[0]?.effectiveDurationMs, 240)
+    assert.equal(entry2.fetchRows[1]?.trailingAsync, true)
+    assert.equal(entry2.durationMs, 255)
+
+    // Primary bar width on 255ms timeline is ~94% (never squashed to 1.5%), and far-trailing +3400ms group maps cleanly onto [65%..100%] (35% width, never squashed to 1.5%)
+    const primaryBar = computeBarStyle(15, 240, 255)
+    assert.ok(Number.parseFloat(primaryBar.width) > 85)
+    const trailingGroup = computeGroupBarLayout(3_400, 30, 255)
+    assert.equal(trailingGroup.overflowed, true)
+    assert.equal(trailingGroup.parentStyle.left, '65.00%')
+    assert.equal(trailingGroup.parentStyle.width, '35.00%')
+    const trailingChild = trailingGroup.childStyle(5, 15)
+    assert.ok(Number.parseFloat(trailingChild.width) >= 15)
+
+    // Route Aggregation across 3 visits (SQL counts: 4, 10, 22 -> Avg = 12, Max = 22, Total = 36)
+    const agg = buildE2eRouteAggregations(dataset.entries)
+    assert.equal(agg.length, 1)
+    assert.equal(agg[0]?.route, '/w/:id/pages/:id')
+    assert.equal(agg[0]?.visits, 3)
+    assert.equal(agg[0]?.avgSqlPerNav, 12)
+    assert.equal(agg[0]?.maxSqlPerNav, 22)
+    assert.equal(agg[0]?.totalSqlCount, 36)
+
+    // Render UI and verify Route Aggregation Summary Table displays Avg SQL / Max SQL per nav clearly
+    const origFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify(snapshot), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      const view = render(<ObservabilityWorkbenchTab paneId="observability" active={true} />)
+      await waitFor(() => assert.ok(view.queryByTestId('diag-e2e-route-summary-table')))
+      assert.equal(view.getByTestId('diag-e2e-route-avg-sql-/w/:id/pages/:id').textContent, '12')
+      assert.equal(view.getByTestId('diag-e2e-route-max-sql-/w/:id/pages/:id').textContent, '22')
+      assert.match(view.getByTestId('diag-e2e-route-total-sql-/w/:id/pages/:id').textContent ?? '', /\(36\)/)
     } finally {
       globalThis.fetch = origFetch
     }

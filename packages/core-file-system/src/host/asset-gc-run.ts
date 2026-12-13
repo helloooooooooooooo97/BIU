@@ -1,7 +1,13 @@
 import { dirname, extname } from 'node:path'
 import * as gcMod from '@biu/host-storage/gc'
 import { adoptCasAssets } from '@biu/host-storage/cas'
-import { gcCasAssets, listGcCandidates, previewGcCasAssets, workspaceFromSqlite } from '@biu/host-storage/gc'
+import {
+  gcCasAssets,
+  listGcCandidates,
+  previewGcCasAssets,
+  previewGcCasAssetsAsync,
+  workspaceFromSqlite,
+} from '@biu/host-storage/gc'
 import type { BlobStorePort } from '@biu/host-runtime/ports'
 import { runInSqliteTx } from './sqlite-tx.ts'
 type DatabaseSync = import('node:sqlite').DatabaseSync
@@ -16,6 +22,7 @@ export type AssetGcModuleLike = {
   gcCasAssets: (opts: GcCasAssetsOpts) => Promise<GcCasAssetsResult>
   gcCasAssetsAsync?: (opts: GcCasAssetsOpts) => Promise<GcCasAssetsResult>
   previewGcCasAssets?: (opts: GcCasAssetsOpts) => ReturnType<typeof previewGcCasAssets>
+  previewGcCasAssetsAsync?: (opts: GcCasAssetsOpts) => ReturnType<typeof previewGcCasAssetsAsync>
 }
 
 export type NoticeFileCard = {
@@ -118,10 +125,20 @@ export async function runWorkspaceAssetGc(
   return { ...result, candidates }
 }
 
-export function previewWorkspaceAssetGc(hooks: AssetGcHooks, opts?: { now?: number }) {
+export async function previewWorkspaceAssetGc(
+  hooks: AssetGcHooks,
+  opts?: { now?: number; gcModule?: AssetGcModuleLike },
+) {
   adoptIfDurable(hooks)
   const gcInput: GcCasAssetsOpts = { ...assetGcContext(hooks), now: opts?.now }
-  return (previewGcCasAssets as (input: GcCasAssetsOpts) => ReturnType<typeof previewGcCasAssets>)(gcInput)
+  const mod = opts?.gcModule ?? (gcMod as unknown as AssetGcModuleLike)
+  if (gcInput.blob && typeof mod.previewGcCasAssetsAsync === 'function') {
+    return mod.previewGcCasAssetsAsync(gcInput)
+  }
+  if (typeof mod.previewGcCasAssetsAsync === 'function') {
+    return mod.previewGcCasAssetsAsync(gcInput)
+  }
+  return (mod.previewGcCasAssets ?? previewGcCasAssets)(gcInput)
 }
 
 export function listWorkspaceGcCandidates(hooks: AssetGcHooks) {

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
-import { useRef, useState, type ReactNode } from 'react'
-import { WorkbenchStagePane as InspectorStagePane } from './workbench.tsx'
+import { useState } from 'react'
+import { WorkbenchStagePane } from './workbench.tsx'
 
 /**
  * 右侧边栏的舞台和 session-inspector 一样：已打开的页面全部挂着，
@@ -9,21 +9,21 @@ import { WorkbenchStagePane as InspectorStagePane } from './workbench.tsx'
  */
 const renders = new Map<string, number>()
 
-function Page({ id }: { id: string }) {
-  renders.set(id, (renders.get(id) ?? 0) + 1)
+function Page({ paneId }: { paneId: string }) {
+  renders.set(paneId, (renders.get(paneId) ?? 0) + 1)
   return (
-    <article data-page={id}>
-      <h1>页面 {id}</h1>
+    <article data-page={paneId}>
+      <h1>页面 {paneId}</h1>
       <p>正文正文正文正文正文</p>
     </article>
   )
 }
 
-function Stage({ ids, active, paintRef }: { ids: string[]; active: string; paintRef: { current: (id: string) => ReactNode } }) {
+function Stage({ ids, active }: { ids: string[]; active: string }) {
   return (
     <div className="inspector-stage">
       {ids.map((id) => (
-        <InspectorStagePane key={id} paneId={id} active={id === active} paintRef={paintRef} />
+        <WorkbenchStagePane key={id} paneId={id} active={id === active} component={Page} />
       ))}
     </div>
   )
@@ -39,8 +39,6 @@ function Harness({ count }: { count: number }) {
     setIds(next)
     if (active === id) setActive(next.at(-1) ?? '')
   }
-  const paintRef = useRef<(id: string) => ReactNode>(() => null)
-  paintRef.current = (id) => <Page id={id} />
   return (
     <div>
       <button type="button" onClick={() => setActive(ids[Math.min(ids.length - 1, 1)] ?? ids[0])}>switch</button>
@@ -48,7 +46,7 @@ function Harness({ count }: { count: number }) {
       <button type="button" onClick={() => close(active)}>close-active</button>
       <button type="button" onClick={() => close(ids.find((id) => id !== active) ?? '')}>close-hidden</button>
       <span data-rev={rev} />
-      <Stage ids={ids} active={active} paintRef={paintRef} />
+      <Stage ids={ids} active={active} />
     </div>
   )
 }

@@ -224,7 +224,7 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
     reconnects: number
   } {
     const connected =
-      this.isClientConnected(this.cmd, this.cmdConnected) || this.isClientConnected(this.sub, this.subConnected)
+      this.isClientConnected(this.cmd, this.cmdConnected) && this.isClientConnected(this.sub, this.subConnected)
         ? 1
         : 0
     return {

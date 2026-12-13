@@ -40,6 +40,9 @@ export async function rollbackSourceOp(
   if (rbacEnforced()) {
     store.requireBuiltinManager(id)
     store.assertNotTakenByOtherWorkspace(id)
+    if (!store.viewerCanManageSource(id)) {
+      throw new Error('只有插件作者、编辑者或超级管理员可以回溯该插件源码')
+    }
   }
   store.assertNotTakenDown(id)
   const sandbox = store.sandboxPath(id)
@@ -166,6 +169,9 @@ export async function importPluginZipOp(
     }
     if (rbacEnforced() && !isSuperAdmin) {
       store.assertNotTakenByOtherWorkspace(id)
+      if (!store.viewerCanManageSource(id)) {
+        throw new Error('只有插件作者、编辑者或超级管理员可以导入覆盖该插件')
+      }
     }
     store.assertNotTakenDown(id)
 

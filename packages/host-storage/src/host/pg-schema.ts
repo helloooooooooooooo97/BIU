@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
 import { basename, resolve } from 'node:path'
-import type { SqlDriverPort } from '@biu/host-runtime/ports'
 
 export function quotePgIdentifier(ident: string): string {
   return `"${String(ident).replace(/"/g, '""')}"`
@@ -545,6 +544,7 @@ CREATE TABLE IF NOT EXISTS record_meta (
   collection TEXT NOT NULL,
   record_id TEXT NOT NULL,
   emoji TEXT,
+  sort_order TEXT,
   tags_json TEXT,
   created_by_json TEXT,
   updated_by_json TEXT,
@@ -1060,10 +1060,3 @@ CREATE INDEX IF NOT EXISTS plugin_public_releases_plugin
  * Idempotent PostgreSQL DDL mirroring BIU's complete relational schema (`public` + `events`).
  */
 export const PG_SCHEMA_DDL = `${buildPgEventsSchemaDdl('events')}\n\n${PG_CORE_TABLES_DDL}`.trim()
-
-/**
- * Ensures BIU's PostgreSQL schema and indexes exist idempotently.
- */
-export async function ensurePostgresSchema(driver: Pick<SqlDriverPort, 'execRaw'>): Promise<void> {
-  await driver.execRaw(PG_SCHEMA_DDL)
-}

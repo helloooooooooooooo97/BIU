@@ -202,14 +202,16 @@ function SkillLibraryView({ rows, onOpen }: FsViewProps) {
                 >
                   {String(row.description ?? '') || t('card.noDescription')}
                 </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 12, color: 'var(--biu-color-text-subtle)', fontSize: 12 }}>
-                  <span>{files ? t('card.extraFiles', { count: files }) : t('card.onlySkillMd')}</span>
-                  {tags.slice(0, 2).map((tag) => (
-                    <span key={tag} style={{ padding: '2px 6px', borderRadius: 999, background: 'var(--biu-color-bg-hover)' }}>
-                      {tag}
-                    </span>
-                  ))}
-                </span>
+                {files > 0 || tags.length > 0 ? (
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 12, color: 'var(--biu-color-text-subtle)', fontSize: 12 }}>
+                    {files > 0 ? <span>{t('card.extraFiles', { count: files })}</span> : null}
+                    {tags.slice(0, 2).map((tag) => (
+                      <span key={tag} style={{ padding: '2px 6px', borderRadius: 999, background: 'var(--biu-color-bg-hover)' }}>
+                        {tag}
+                      </span>
+                    ))}
+                  </span>
+                ) : null}
               </button>
             )
           })}

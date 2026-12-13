@@ -499,3 +499,142 @@ test('B2: liveAssetNames extracts assets from delta-encoded page_revisions (body
     db.close()
   }
 })
+
+test('PG mode: liveAssetNames and gcCasAssetsAsync scan all ws_% and public schemas (excluding %_events) and detect concurrent writes via pg_stat_database fingerprint', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'gc-pg-cross-schema-'))
+  const wsADb = openAndMigrateBiu(join(root, 'ws_a.sqlite'))
+  const wsBDb = openAndMigrateBiu(join(root, 'ws_b.sqlite'))
+  const publicDb = openAndMigrateBiu(join(root, 'public.sqlite'))
+
+  try {
+    const assetA = hashedAssetName(Buffer.from('pg-ws-a'), 'a.png')
+    const assetBEditor = hashedAssetName(Buffer.from('pg-ws-b-editor'), 'b1.png')
+    const assetBChannel = hashedAssetName(Buffer.from('pg-ws-b-channel'), 'b2.png')
+    const assetPublic = hashedAssetName(Buffer.from('pg-public'), 'pub.png')
+    const orphan1 = hashedAssetName(Buffer.from('pg-orphan-1'), 'o1.png')
+    const orphan2Reup = hashedAssetName(Buffer.from('pg-orphan-2-reup'), 'o2.png')
+
+    writeEditorContent(wsADb, '/pages', 'pa1', `![a](/api/db/file/${assetA})`)
+    writeEditorContent(wsBDb, '/pages', 'pb1', `![b](/api/db/file/${assetBEditor})`)
+    wsBDb
+      .prepare(
+        `INSERT INTO channel_messages (id, channel_id, seq, sender_type, sender_id, text, attachments_json, created_at)
+         VALUES ('m1', 'ch1', 1, 'user', 'u1', ?, '[]', 1000)`,
+      )
+      .run(`see ![ch](/api/db/file/${assetBChannel})`)
+    publicDb
+      .prepare(`INSERT INTO content_refs (collection, record_id, name, source) VALUES ('/pages', 'p0', ?, 'body')`)
+      .run(assetPublic)
+
+    const schemaDbs: Record<string, ReturnType<typeof openAndMigrateBiu>> = {
+      ws_a: wsADb,
+      ws_b: wsBDb,
+      public: publicDb,
+    }
+    let pgXactCommit = 10
+    let pgTupInserted = 5
+
+    // Minimal simulated PG handle wrapping wsADb with pg_catalog.* & cross-schema qualified query routing
+    const pgDb = new Proxy(wsADb, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'symbol') return undefined
+        if (prop === 'isPostgres') return true
+        if (prop === 'mainSchema') return 'ws_a'
+        if (prop === 'prepare') {
+          return (sql: string) => {
+            if (sql.includes('pg_catalog.pg_attribute')) {
+              return {
+                all: (schema: string, table: string) => {
+                  const sdb = schemaDbs[schema]
+                  if (!sdb) return []
+                  return (sdb.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((r) => ({
+                    name: r.name,
+                  }))
+                },
+              }
+            }
+            if (sql.includes('pg_catalog.pg_namespace')) {
+              const rows = [{ nspname: 'public' }, { nspname: 'ws_a' }, { nspname: 'ws_b' }]
+              return { all: () => rows, get: () => rows[0], iterate: () => rows[Symbol.iterator]() }
+            }
+            if (sql.includes('pg_catalog.pg_tables')) {
+              return {
+                all: (schema: string) => {
+                  const sdb = schemaDbs[schema]
+                  if (!sdb) return []
+                  return sdb
+                    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+                    .all()
+                },
+              }
+            }
+            if (sql.includes('pg_catalog.pg_stat_database')) {
+              return {
+                get: () => ({ xacts: pgXactCommit, tups: pgTupInserted }),
+              }
+            }
+            // Route schema-qualified `"ws_b"."table"` / `"public"."table"` queries to their corresponding shard DB
+            const qMatch = /FROM\s+"([^"]+)"\."([^"]+)"/.exec(sql)
+            if (qMatch && qMatch[1] && schemaDbs[qMatch[1]]) {
+              const rewritten = sql.replace(`"${qMatch[1]}"."${qMatch[2]}"`, qMatch[2]!)
+              return schemaDbs[qMatch[1]]!.prepare(rewritten)
+            }
+            return target.prepare(sql)
+          }
+        }
+        const val = Reflect.get(target, prop, receiver)
+        return typeof val === 'function' ? val.bind(target) : val
+      },
+    })
+
+    // 1. liveAssetNames from ws_a PG handle protects ws_a, ws_b (editor + channel_messages), and public assets
+    const live = liveAssetNames(pgDb)
+    assert.equal(live.has(assetA), true)
+    assert.equal(live.has(assetBEditor), true)
+    assert.equal(live.has(assetBChannel), true)
+    assert.equal(live.has(assetPublic), true)
+
+    // 2. S3 GC from ws_a protects other PG schemas AND detects concurrent write via pg_stat_database during delete loop
+    const s3 = createMockS3BlobStore()
+    const now = Date.now()
+    for (const name of [assetA, assetBEditor, assetBChannel, assetPublic, orphan1, orphan2Reup]) {
+      s3.objects.set(`hash/${hashedAssetRel(name).replace(/\\/g, '/')}`, { data: Buffer.from(name), updatedAt: now })
+    }
+    const pass1 = await gcCasAssetsAsync({ db: pgDb, blob: s3.blob, now, fuseMin: 99 })
+    assert.deepEqual([...pass1.pending].sort(), [orphan1, orphan2Reup].sort())
+
+    // Simulate concurrent upload into ws_b while deleting the first doomed orphan
+    const origDelete = s3.blob.delete.bind(s3.blob)
+    let triggered = false
+    const raceBlob: BlobStorePort = {
+      ...s3.blob,
+      async delete(key, opts) {
+        const res = await origDelete(key, opts)
+        if (!triggered) {
+          triggered = true
+          const survivor = key.endsWith(orphan1) ? orphan2Reup : orphan1
+          writeEditorContent(wsBDb, '/pages', 'pb-new', `![reup](/api/db/file/${survivor})`)
+          pgXactCommit += 1
+          pgTupInserted += 1
+        }
+        return res
+      },
+    }
+
+    const pass2 = await gcCasAssetsAsync({
+      db: pgDb,
+      blob: raceBlob,
+      now: now + ASSET_GC_CANDIDATE_MS + 1000,
+      fuseMin: 99,
+    })
+    assert.equal(triggered, true)
+    assert.equal(pass2.deleted.length, 1, 'concurrently re-uploaded asset in ws_b must be spared via pg_stat_database fingerprint')
+    for (const liveName of [assetA, assetBEditor, assetBChannel, assetPublic]) {
+      assert.equal(s3.objects.has(`hash/${hashedAssetRel(liveName).replace(/\\/g, '/')}`), true)
+    }
+  } finally {
+    wsADb.close()
+    wsBDb.close()
+    publicDb.close()
+  }
+})

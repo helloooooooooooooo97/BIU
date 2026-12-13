@@ -92,7 +92,6 @@ export interface HomeWidgetLayoutItem {
 }
 
 export const HOME_WIDGET_LAYOUT_STORAGE_KEY = 'biu:home-widget-layout:v1'
-export const HOME_WIDGET_DND_MIME = 'application/x-biu-home-widget'
 export const HOME_CANVAS_DROPPABLE_ID = 'home-canvas-dropzone'
 export const HOME_LIBRARY_DRAG_PREFIX = 'library:'
 
@@ -356,25 +355,4 @@ export function toggleHomeWidgetSpan(
 export interface HomeWidgetDragPayload {
   id: string
   origin: 'canvas' | 'library'
-}
-
-export function encodeHomeWidgetDragPayload(payload: HomeWidgetDragPayload): string {
-  return JSON.stringify(payload)
-}
-
-export function decodeHomeWidgetDragPayload(raw: string): HomeWidgetDragPayload | null {
-  if (!raw) return null
-  try {
-    const parsed = JSON.parse(raw) as Partial<HomeWidgetDragPayload>
-    if (typeof parsed.id === 'string' && parsed.id.trim()) {
-      return {
-        id: parsed.id.trim(),
-        origin: parsed.origin === 'library' ? 'library' : 'canvas',
-      }
-    }
-  } catch {
-    const trimmed = raw.trim()
-    if (trimmed) return { id: trimmed, origin: 'canvas' }
-  }
-  return null
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
+import { getAccountService } from '@biu/host-account'
 import {
   currentAccountId,
   currentRequestWorkspaceId,
@@ -15,6 +16,7 @@ import {
   type YjsRoomManagerOptions,
   type YjsRoomUpdateEvent,
 } from '@biu/host-storage/yjs-room-manager'
+import { loadYjsDocState, readYjsWatermarks } from '@biu/host-storage/yjs-storage'
 import {
   YJS_WIRE_MSG,
   base64ToUint8,
@@ -561,7 +563,55 @@ export function createYjsWsGateway(
 
     const sqliteDb = tags.ensure()
     ensureRoomManagerRegistered(sqliteDb)
-    roomManager.openRoom(sqliteDb, collection, recordId)
+    const room = roomManager.openRoom(sqliteDb, collection, recordId)
+
+    // Multi-pod stale room catch-up: if this pod had cached the YjsRoom while idle
+    // (unsubscribed from Redis after cleanupDocChannelIfEmpty) and another pod persisted
+    // newer updates to SQLite/Postgres, catch up before serving SUBSCRIBED.
+    const watermarks = readYjsWatermarks(sqliteDb, collection, recordId)
+    if (watermarks && watermarks.headSeq > room.headSeq) {
+      if (watermarks.compactedSeq > room.headSeq) {
+        const loaded = loadYjsDocState(sqliteDb, collection, recordId, { autoGenesis: false })
+        try {
+          if (loaded.mergedSnapshot.byteLength > 0) {
+            roomManager.applyUpdate(sqliteDb, collection, recordId, loaded.mergedSnapshot, 'remote-sync', {
+              skipPersist: true,
+              skipDedup: true,
+            })
+          }
+          room.headSeq = Math.max(room.headSeq, loaded.headSeq)
+          room.compactedSeq = Math.max(room.compactedSeq, loaded.compactedSeq)
+          room.projectedSeq = Math.max(room.projectedSeq, loaded.projectedSeq)
+        } finally {
+          loaded.ydoc.destroy()
+        }
+      } else {
+        const missingRows = sqliteDb
+          .prepare(
+            `SELECT doc_seq, update_blob
+             FROM editor_yjs_updates
+             WHERE collection = ? AND record_id = ? AND doc_seq > ?
+             ORDER BY doc_seq ASC`,
+          )
+          .all(collection, recordId, room.headSeq) as Array<{ doc_seq: number; update_blob: unknown }>
+        for (const row of missingRows) {
+          const blob = toUint8Array(row.update_blob)
+          if (blob && blob.byteLength > 0) {
+            roomManager.applyUpdate(sqliteDb, collection, recordId, blob, 'remote-sync', {
+              skipPersist: true,
+              skipDedup: true,
+            })
+          }
+          const seq = Number(row.doc_seq)
+          if (Number.isFinite(seq) && seq > room.headSeq) {
+            room.headSeq = seq
+          }
+        }
+        room.headSeq = Math.max(room.headSeq, watermarks.headSeq)
+        room.compactedSeq = Math.max(room.compactedSeq, watermarks.compactedSeq)
+        room.projectedSeq = Math.max(room.projectedSeq, watermarks.projectedSeq)
+      }
+    }
 
     const encoded = roomManager.getEncodedState(sqliteDb, collection, recordId)
     let diffUpdate: Uint8Array
@@ -864,6 +914,118 @@ export function createYjsWsGateway(
       : null
   idleEvictTimer?.unref?.()
 
+  const revalidateSubscriptions = (scope?: {
+    workspaceId?: string
+    collection?: string
+    recordId?: string
+  }) => {
+    if (disposed || clients.size === 0) return
+    const targetWorkspace = scope?.workspaceId?.trim() || ''
+    const targetCollection = scope?.collection?.trim() || ''
+    const targetRecordId = scope?.recordId?.trim() || ''
+
+    for (const client of [...clients]) {
+      if (client.closed || client.socket.readyState !== WS_OPEN) continue
+      if (targetWorkspace && client.workspaceId !== targetWorkspace) continue
+      const matchingSubs = [...client.subs.values()].filter((sub) => {
+        if (targetCollection && sub.collection !== targetCollection) return false
+        if (targetRecordId && sub.recordId !== targetRecordId) return false
+        return true
+      })
+      if (matchingSubs.length === 0) continue
+
+      client.queue = client.queue
+        .then(() =>
+          runInTenantContext(client.accountId, client.workspaceId, async () => {
+            for (const sub of matchingSubs) {
+              if (disposed || client.closed || client.socket.readyState !== WS_OPEN) return
+              if (client.subs.get(sub.docPath) !== sub) continue
+              let canRead = true
+              try {
+                await db.requirePath(sub.docPath, 'resource:read')
+              } catch {
+                canRead = false
+              }
+              if (disposed || client.closed || client.socket.readyState !== WS_OPEN) return
+              if (client.subs.get(sub.docPath) !== sub) continue
+              if (!canRead) {
+                removeSubscription(client, sub.docPath)
+                sendPermissionError(client.socket, sub.docPath, 'revoked', 'document access revoked')
+                continue
+              }
+              const spec = db.collection(sub.collection)
+              let canWrite = false
+              if (typeof spec?.update === 'function') {
+                try {
+                  await db.requirePath(sub.docPath, 'resource:update')
+                  canWrite = true
+                } catch {
+                  canWrite = false
+                }
+              }
+              if (disposed || client.closed || client.socket.readyState !== WS_OPEN) return
+              if (client.subs.get(sub.docPath) !== sub) continue
+              const wasWritable = sub.writable
+              sub.writable = canWrite
+              if (wasWritable && !canWrite) {
+                sendPermissionError(client.socket, sub.docPath, 'read-only', 'document write access revoked')
+              }
+            }
+          }),
+        )
+        .catch((err) => {
+          ctx.logger?.('database')?.warn(`yjs authz revalidation failed: ${String(err)}`)
+        })
+    }
+  }
+
+  let boundAuth: ReturnType<typeof getAccountService> extends { authorization: infer A } | undefined ? A | null : unknown = null
+  let unbindAuth: (() => void) | undefined
+  const bindAuthorization = () => {
+    const auth = getAccountService(ctx)?.authorization
+    if (!auth || auth === boundAuth || typeof auth.onInvalidate !== 'function') return
+    unbindAuth?.()
+    boundAuth = auth
+    unbindAuth = auth.onInvalidate((scope) => {
+      revalidateSubscriptions(scope)
+    })
+  }
+  bindAuthorization()
+  ctx.inject(['account'], () => {
+    bindAuthorization()
+    return () => {
+      unbindAuth?.()
+      unbindAuth = undefined
+      boundAuth = null
+    }
+  })
+
+  let unsubAuthzRealtime: (() => void) | undefined
+  const initialRealtime = resolveRealtime()
+  if (initialRealtime && typeof initialRealtime.subscribe === 'function') {
+    try {
+      unsubAuthzRealtime = initialRealtime.subscribe<{
+        workspaceId?: unknown
+        collection?: unknown
+        recordId?: unknown
+      }>('biu:authz:invalidate', (message) => {
+        if (disposed) return
+        if (boundAuth && message.originNodeId && message.originNodeId === initialRealtime.nodeId) return
+        const payload = message?.payload && typeof message.payload === 'object' ? message.payload : {}
+        const workspaceId = typeof payload.workspaceId === 'string' ? payload.workspaceId.trim() : ''
+        const collection = typeof payload.collection === 'string' ? payload.collection.trim() : ''
+        const recordId = typeof payload.recordId === 'string' ? payload.recordId.trim() : ''
+        revalidateSubscriptions({
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(collection ? { collection } : {}),
+          ...(recordId ? { recordId } : {}),
+        })
+      })
+    } catch (err) {
+      ctx.logger?.('database')?.warn(`yjs authz realtime subscribe failed: ${String(err)}`)
+    }
+  }
+
   let unmountWs: (() => void) | undefined
 
   const dispose = () => {
@@ -872,6 +1034,21 @@ export function createYjsWsGateway(
     activeGateways.delete(handle)
 
     if (idleEvictTimer) clearInterval(idleEvictTimer)
+
+    try {
+      unbindAuth?.()
+    } catch {
+      /* ignore */
+    }
+    unbindAuth = undefined
+    boundAuth = null
+
+    try {
+      unsubAuthzRealtime?.()
+    } catch {
+      /* ignore */
+    }
+    unsubAuthzRealtime = undefined
 
     try {
       unmountWs?.()

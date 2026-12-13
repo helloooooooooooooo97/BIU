@@ -1,4 +1,4 @@
-import { callApiResult } from '@biu/web-client/typed-api'
+import { callApi, callApiResult } from '@biu/web-client/typed-api'
 import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { runWithFinally } from '@biu/web-client/async-utils'
@@ -449,11 +449,11 @@ export function SessionRecordChat({
       .then((body) => {
         apply(body as { events?: unknown; busy?: unknown; hasMore?: unknown } | null)
         if (body && (body as { busy?: unknown }).busy) {
-          void callApiResult(SESSION_CONTRACTS.getInbox, {
+          void callApi(SESSION_CONTRACTS.getInbox, {
             params: { id: sessionId },
             signal: ac.signal,
+            dedupe: { dedupeHoldMs: 800 },
           })
-            .then((res) => (res.ok ? res.data : null))
             .then((data) => {
               if (data && Array.isArray(data.inbox)) setLocalInbox(data.inbox as InboxQueueItem[])
             })

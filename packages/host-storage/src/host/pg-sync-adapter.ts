@@ -115,6 +115,21 @@ export function resetPgSyncCallCount(): void {
   pgSyncCallsByOp = Object.create(null)
 }
 
+export function receiveMatchingWorkerPacket<T = Record<string, unknown>>(
+  port: MessagePort,
+  reqId: number,
+): WorkerResponsePacket<T> | null {
+  let received = receiveMessageOnPort(port)
+  while (received !== undefined) {
+    const packet = received.message as WorkerResponsePacket<T> | undefined
+    if (packet && packet.reqId === reqId) {
+      return packet
+    }
+    received = receiveMessageOnPort(port)
+  }
+  return null
+}
+
 function callPgWorkerSync<T = Record<string, unknown>>(payload: Record<string, unknown>): T {
   pgSyncCallCount += 1
   const opKey = typeof payload.op === 'string' && payload.op ? payload.op : 'unknown'
@@ -132,12 +147,33 @@ function callPgWorkerSync<T = Record<string, unknown>>(payload: Record<string, u
   bridge.port.postMessage({ ...payload, reqId })
 
   const deadline = Date.now() + PG_SYNC_TIMEOUT_MS
-  while (true) {
+  let packet: WorkerResponsePacket<T> | null = null
+  while (!packet) {
+    packet = receiveMatchingWorkerPacket<T>(bridge.port, reqId)
+    if (packet) break
+
     const state = Atomics.load(bridge.signal, 0)
-    if (state === 1) break
     if (state === -1 || bridge.exited) {
       throw bridge.exitError ?? new Error('pg-sync-worker terminated unexpectedly')
     }
+    if (state === 1) {
+      const signaledReqId = Atomics.load(bridge.signal, 1)
+      if (signaledReqId === reqId) {
+        let spins = 0
+        while (!packet && spins < 10_000) {
+          spins += 1
+          packet = receiveMatchingWorkerPacket<T>(bridge.port, reqId)
+        }
+        if (packet) break
+        throw new Error('pg-sync-worker signaled completion without a response packet')
+      }
+      // Late signal from an earlier timed-out request: discard any queued stale packets and keep waiting for reqId.
+      packet = receiveMatchingWorkerPacket<T>(bridge.port, reqId)
+      if (packet) break
+      Atomics.compareExchange(bridge.signal, 0, 1, 0)
+      continue
+    }
+
     const remaining = deadline - Date.now()
     if (remaining <= 0) {
       throw new Error(`PostgreSQL synchronous query timed out after ${PG_SYNC_TIMEOUT_MS}ms`)
@@ -145,17 +181,6 @@ function callPgWorkerSync<T = Record<string, unknown>>(payload: Record<string, u
     Atomics.wait(bridge.signal, 0, 0, Math.min(remaining, 1_000))
   }
 
-  let received = receiveMessageOnPort(bridge.port)
-  let spins = 0
-  while (!received && spins < 10_000) {
-    spins += 1
-    received = receiveMessageOnPort(bridge.port)
-  }
-  if (!received) {
-    throw new Error('pg-sync-worker signaled completion without a response packet')
-  }
-
-  const packet = received.message as WorkerResponsePacket<T>
   if (!packet.ok) {
     const err = new Error(packet.error?.message || 'PostgreSQL query error') as Error & {
       code?: string | number

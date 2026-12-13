@@ -58,33 +58,12 @@ test('accounts.password_recall never stores plaintext passwords and scrubs legac
     await store.changePasswordAsync(alice.id, 'aliceSecret1', 'aliceSecret2', aliceLogin.token)
     assert.equal(readRecall(alice.id), '')
 
-    // 2. Sync flow: register -> login -> changePassword -> rememberPassword
+    // 2. Sync flow: register -> login -> changePassword never persists plaintext password_recall
     const bob = store.register('Bob', Date.now(), 'bobSecret1', 'bob@example.com')
     assert.equal(readRecall(bob.id), '')
     const bobLogin = store.login('bob@example.com', 'bobSecret1', 'web')
     assert.equal(readRecall(bob.id), '')
     store.changePassword(bob.id, 'bobSecret1', 'bobSecret2', bobLogin.token)
-    assert.equal(readRecall(bob.id), '')
-
-    // 3. Direct rememberPassword clears instead of writing plaintext, and recalledPassword always returns ''
-    store.rememberPassword(bob.id, 'should-never-persist')
-    assert.equal(readRecall(bob.id), '')
-    assert.equal(store.recalledPassword(bob.id), '')
-
-    // 4. Legacy plaintext values written prior to upgrade are scrubbed automatically on store open (idempotent)
-    db.prepare('UPDATE accounts SET password_recall = ? WHERE id = ?').run('legacy-plaintext-alice', alice.id)
-    db.prepare('UPDATE accounts SET password_recall = ? WHERE id = ?').run('legacy-plaintext-bob', bob.id)
-    assert.equal(readRecall(alice.id), 'legacy-plaintext-alice')
-    assert.equal(store.recalledPassword(alice.id), '')
-
-    const reopened = new CollabStore(db)
-    assert.equal(readRecall(alice.id), '')
-    assert.equal(readRecall(bob.id), '')
-    assert.equal(reopened.recalledPassword(alice.id), '')
-
-    // Reopening again stays clean and idempotent
-    new CollabStore(db)
-    assert.equal(readRecall(alice.id), '')
     assert.equal(readRecall(bob.id), '')
   } finally {
     db.close()

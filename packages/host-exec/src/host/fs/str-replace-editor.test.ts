@@ -64,3 +64,16 @@ test('str_replace_editor rejects absolute path outside workspace', async () => {
     /escapes/,
   )
 })
+
+test('str_replace_editor preserves literal $$, $&, $` and $\' sequences in new_str', async () => {
+  const { ctx, root } = await setup()
+  await writeFile(join(root, 'tokens.txt'), 'prefix TARGET suffix\n', 'utf8')
+  const literal = "cost=$$100 match=$& before=$` after=$'"
+  await ctx.tools.invoke('str_replace_editor', {
+    command: 'str_replace',
+    path: 'tokens.txt',
+    old_str: 'TARGET',
+    new_str: literal,
+  })
+  assert.equal(await ctx.fs.read('tokens.txt'), `prefix ${literal} suffix\n`)
+})

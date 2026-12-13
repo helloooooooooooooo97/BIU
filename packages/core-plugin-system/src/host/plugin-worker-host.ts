@@ -78,7 +78,7 @@ const STRIPPED_REQUEST_HEADERS = new Set([
 /** Explicit per-service RPC method whitelist (strictly scoped to STORE_ALLOWED_SERVICES). */
 export const PLUGIN_WORKER_SERVICE_METHODS: Readonly<Record<string, ReadonlySet<string>>> = {
   http: new Set(['route', 'unroute', 'broadcast', 'broadcastWorkspace']),
-  tools: new Set(['register', 'unregister', 'annotate', 'schemas', 'list', 'originOf']),
+  tools: new Set(['register', 'unregister', 'annotate', 'unannotate', 'schemas', 'list', 'originOf']),
   database: new Set([
     'collectionsList',
     'stat',
@@ -349,6 +349,7 @@ export class PluginWorkerHost {
   private pendingPings = new Map<number, PendingPing>()
   private routeDisposers = new Map<number, DisposerFn>()
   private toolDisposers = new Map<number, DisposerFn>()
+  private annotateDisposers = new Map<number, DisposerFn>()
   private miscDisposers: DisposerFn[] = []
 
   private bootPromise: Promise<void> | null = null
@@ -771,6 +772,7 @@ export class PluginWorkerHost {
           }) => DisposerFn
           annotate?: (name: string, note: string) => DisposerFn
           schemas?: () => unknown
+          names?: () => string[]
           list?: () => unknown
           originOf?: (name: string) => unknown
           invoke?: (name: string, toolArgs: Record<string, unknown>) => unknown
@@ -835,23 +837,48 @@ export class PluginWorkerHost {
     }
 
     if (method === 'annotate') {
-      if (this.miscDisposers.length >= this.maxTrackedHandlers) {
+      const [name, note, rawHandlerId] = args as [string, string, number?]
+      const hasHandlerId = rawHandlerId !== undefined && Number.isFinite(Number(rawHandlerId))
+      const handlerId = hasHandlerId ? Number(rawHandlerId) : -1
+      const trackedCount = this.annotateDisposers.size + this.miscDisposers.length
+      if (!(hasHandlerId && this.annotateDisposers.has(handlerId)) && trackedCount >= this.maxTrackedHandlers) {
         throw new StoreCapabilityError(
           this.pluginId,
           'tools.annotate:limit',
           `tool annotation limit exceeded (max ${this.maxTrackedHandlers})`,
         )
       }
-      const [name, note] = args as [string, string]
       const disposer = tools.annotate?.(name, note)
       if (typeof disposer === 'function') {
-        this.miscDisposers.push(disposer)
+        if (hasHandlerId) {
+          const prev = this.annotateDisposers.get(handlerId)
+          if (prev) {
+            try {
+              prev()
+            } catch {
+              /* ignore */
+            }
+          }
+          this.annotateDisposers.set(handlerId, disposer)
+        } else {
+          this.miscDisposers.push(disposer)
+        }
+      }
+      return { ok: true, ...(hasHandlerId ? { handlerId } : {}) }
+    }
+
+    if (method === 'unannotate') {
+      const handlerId = Number(args[0])
+      const disposer = this.annotateDisposers.get(handlerId)
+      if (disposer) {
+        this.annotateDisposers.delete(handlerId)
+        disposer()
       }
       return { ok: true }
     }
 
     if (method === 'schemas') return tools.schemas?.() ?? []
-    if (method === 'list') return tools.list?.() ?? []
+    if (method === 'list') return tools.names?.() ?? tools.list?.() ?? []
     if (method === 'originOf') return tools.originOf?.(String(args[0] ?? ''))
 
     throw new StoreCapabilityError(this.pluginId, `tools.${method}`, 'unsupported tools RPC method')
@@ -1063,6 +1090,15 @@ export class PluginWorkerHost {
       }
     }
     this.toolDisposers.clear()
+
+    for (const [, fn] of [...this.annotateDisposers.entries()]) {
+      try {
+        fn()
+      } catch {
+        /* ignore */
+      }
+    }
+    this.annotateDisposers.clear()
 
     const misc = [...this.miscDisposers]
     this.miscDisposers.length = 0

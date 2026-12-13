@@ -165,6 +165,28 @@ export class RecordMetaStore {
     return parseStoredBanner(row.kind, row.html)
   }
 
+  /** 批量读取一页记录的横幅：N 次 `record_banners` 点查收敛为每 500 条 1 次 IN 查询。 */
+  recordBannersBatch(collection: string, recordIds: readonly string[]): Map<string, PageBanner | null> {
+    const out = new Map<string, PageBanner | null>()
+    const unique = [...new Set(recordIds.filter(Boolean))]
+    if (!collection || !unique.length) return out
+    for (const id of unique) out.set(id, null)
+    const db = this.ensureDb()
+    const CHUNK = 500
+    for (let i = 0; i < unique.length; i += CHUNK) {
+      const slice = unique.slice(i, i + CHUNK)
+      const ph = slice.map(() => '?').join(', ')
+      const rows = db
+        .prepare(`SELECT record_id, kind, html FROM record_banners WHERE collection = ? AND record_id IN (${ph})`)
+        .all(collection, ...slice) as Array<{ record_id: string; kind?: string; html?: string }>
+      for (const row of rows) {
+        if (typeof row.html !== 'string' || !row.html.trim()) continue
+        out.set(row.record_id, parseStoredBanner(row.kind, row.html))
+      }
+    }
+    return out
+  }
+
   writeRecordBanner(collection: string, recordId: string, banner: PageBanner | null) {
     const db = this.ensureDb()
     if (!banner) {

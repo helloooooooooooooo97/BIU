@@ -1,13 +1,9 @@
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { readStorageString, writeStorageString, writeStorageStringDeferred } from '@biu/web-client/client-storage'
 
-/** 聊天列窄于此时自动弹出覆盖对话框（px）。不自动收回。 */
-export const CHAT_OVERLAY_ENTER = 420
 export const SIDEBAR_MAX = 360
 /** 默认就是能正常看会话名的宽度，不是图标细条。 */
 export const SIDEBAR_DEFAULT = 240
-/** 收起/最小模式留下的 VS Code 式图标轨宽度。 */
-export const SIDEBAR_RAIL = 48
 /** 再窄就收到图标轨；这个宽度仍显示文字。 */
 export const SIDEBAR_MIN = 160
 /** 到这个宽度就显示文字标签（会话名、「添加聊天」等）。 */
@@ -23,8 +19,6 @@ export const SIDEBAR_AUTO_HIDE_BELOW = 768
 /** 视口放不下中栏 + 检查器分屏（< 720px）时，检查器浮层直接铺满全宽，不再露出被截断的另一版面残边（px）。 */
 export const INSPECTOR_OVERLAY_FULL_BELOW = CENTER_MIN + INSPECTOR_MIN
 export const INSPECTOR_OVERLAY_PEEK_GUTTER = 48
-const RAIL = 0
-const SIDEBAR = SIDEBAR_MAX
 
 export type ShellLeftMode = 'none' | 'docked' | 'rail' | 'hidden'
 export type ShellInspectorMode = 'closed' | 'split' | 'overlay'
@@ -69,7 +63,7 @@ export function allocateShellColumns(opts: {
   chatCollapsed?: boolean
   holdCenter?: number | null
 }): ShellColumns {
-  const rail = opts.railWidth ?? RAIL
+  const rail = opts.railWidth ?? 0
   const available = Math.max(0, Math.round(opts.viewportWidth - rail))
   const desiredLeft = opts.leftPane ? clampSidebarWidth(opts.leftWidth ?? SIDEBAR_DEFAULT) : 0
   const rawInspector = Number(opts.inspectorWidth)
@@ -296,34 +290,7 @@ export function shellColumnStartWidth(
   return fallback
 }
 
-export function chatColumnWidth(opts: {
-  viewportWidth: number
-  inspectorOpen: boolean
-  inspectorWidth: number
-  sidebarCollapsed: boolean
-}) {
-  return allocateShellColumns({
-    viewportWidth: opts.viewportWidth,
-    leftPane: true,
-    leftWidth: opts.sidebarCollapsed ? 0 : SIDEBAR_MAX,
-    inspectorOpen: opts.inspectorOpen,
-    inspectorWidth: opts.inspectorWidth,
-  }).center
-}
-
-/** 放大聊天：把检查器收到能给聊天列至少 ENTER 宽度。 */
-export function inspectorWidthForExpandedChat(opts: {
-  viewportWidth: number
-  inspectorWidth: number
-  sidebarCollapsed: boolean
-}) {
-  const side = opts.sidebarCollapsed ? 0 : SIDEBAR
-  const maxInspector = opts.viewportWidth - RAIL - side - CHAT_OVERLAY_ENTER
-  return Math.min(opts.inspectorWidth, Math.max(INSPECTOR_MIN, Math.round(maxInspector)))
-}
-
 let overlay = false
-let autohide = false
 const OVERLAY_THREAD_KEY = 'cordis.overlay.thread'
 let overlayThread = false
 let overlayThreadReady = false
@@ -379,7 +346,6 @@ export function setChatOverlay(next: boolean) {
   if (overlay === next) return
   overlay = next
   if (!next) {
-    setOverlayAutohide(false)
     notifyOverlayClosed()
   }
   emit()
@@ -433,15 +399,35 @@ export function shouldCloseOverlayOnOutside(target: EventTarget | null) {
 }
 
 let composerFocusPending = false
+let composerFocusRafId: number | null = null
+let composerFocusTimers: number[] = []
+
+function cancelComposerFocusTimers() {
+  if (typeof window === 'undefined') return
+  if (composerFocusRafId != null) {
+    window.cancelAnimationFrame(composerFocusRafId)
+    composerFocusRafId = null
+  }
+  if (composerFocusTimers.length) {
+    for (const id of composerFocusTimers) window.clearTimeout(id)
+    composerFocusTimers = []
+  }
+}
 
 /** 已挂载的输入框听事件；尚未建好的实例靠 pending，等 editor 就绪后再 focus。不要同步派发——点小人时旧实例正在卸、新实例还是 null。 */
 export function requestComposerFocus() {
   composerFocusPending = true
   if (typeof window === 'undefined') return
+  cancelComposerFocusTimers()
   const fire = () => emitAppEvent('biu:composer-focus')
-  requestAnimationFrame(fire)
-  window.setTimeout(fire, 40)
-  window.setTimeout(fire, 200)
+  composerFocusRafId = window.requestAnimationFrame(() => {
+    composerFocusRafId = null
+    fire()
+  })
+  composerFocusTimers = [
+    window.setTimeout(fire, 40),
+    window.setTimeout(fire, 200),
+  ]
 }
 
 export function isComposerFocusPending() {
@@ -451,12 +437,13 @@ export function isComposerFocusPending() {
 export function consumeComposerFocusPending() {
   const pending = composerFocusPending
   composerFocusPending = false
+  cancelComposerFocusTimers()
   return pending
 }
 
-type ComposerFocusTarget = {
+export type ComposerFocusTarget = {
   isDestroyed?: boolean
-  commands?: { focus?: (where?: string) => unknown }
+  commands?: { focus?: (position?: 'end') => unknown }
 } | null | undefined
 
 /** editor 未就绪或已 destroy（commandManager 已空）时不要读 .commands。 */
@@ -506,7 +493,6 @@ export function openOverlayComposer(opts?: { revealThread?: boolean }) {
     return
   }
   setChatOverlay(true)
-  setOverlayAutohide(false)
   if (opts?.revealThread) setOverlayThread(true)
   requestComposerFocus()
 }
@@ -514,13 +500,6 @@ export function openOverlayComposer(opts?: { revealThread?: boolean }) {
 export function revealOverlayThread() {
   if (!overlay) return
   setOverlayThread(true)
-}
-
-export function getOverlayAutohide() {
-  return autohide
-}
-export function setOverlayAutohide(next: boolean) {
-  autohide = next
 }
 
 export function requestInspectorClose() {
@@ -552,10 +531,6 @@ export function inspectorTabDetailFromEvent(event: Event): InspectorTabEventDeta
     }
   }
   return undefined
-}
-
-export function inspectorTabFromEvent(event: Event): string | undefined {
-  return inspectorTabDetailFromEvent(event)?.tabId
 }
 
 export const OVERLAY_CHAT_HEIGHT_MIN = 96
@@ -652,9 +627,6 @@ export function writeOverlayWinState(state: OverlayWinState): void {
   } catch {
     /* ignore */
   }
-}
-export function requestOverlayFocus() {
-  emitAppEvent('biu:overlay-focus')
 }
 function openPickOverlay() {
   if (isChatPagePath(window.location.pathname)) {

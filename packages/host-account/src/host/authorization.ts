@@ -131,6 +131,7 @@ export class AuthorizationService {
   private policyCacheMisses = 0
   private scans = new Map<string, CollectionScan>()
   private invalidators = new Set<(scope?: AuthorizationInvalidationScope) => void>()
+  private localWriteListeners = new Set<(workspaceId?: string, collection?: string) => void>()
   private batchInvalidateDepth = 0
   private pendingBatchInvalidations = new Map<string, AuthorizationInvalidationScope>()
   private readonly sql: SqlDriverPort
@@ -224,6 +225,7 @@ export class AuthorizationService {
       this.clearLocalCaches()
       return
     }
+    this.notifyLocalWrite(ws)
     for (const [key, scan] of this.scans) {
       if (scan.workspaceId === ws) this.scans.delete(key)
     }
@@ -236,6 +238,7 @@ export class AuthorizationService {
   }
 
   clearLocalCaches() {
+    this.notifyLocalWrite()
     this.scans.clear()
     this.memberViewMatchCache.clear()
     this.membershipCache.clear()
@@ -258,6 +261,55 @@ export class AuthorizationService {
     this.invalidators.add(fn)
     return () => {
       this.invalidators.delete(fn)
+    }
+  }
+
+  /**
+   * 本地策略 / 授权写入钩子：与 onInvalidate 不同，即使调用方传入 `skipInvalidate`（延后统一广播）
+   * 也会同步触发，供进程内读缓存（如批量任务的集合策略作用域缓存）立即失效。
+   */
+  onLocalWrite(fn: (workspaceId?: string, collection?: string) => void) {
+    this.localWriteListeners.add(fn)
+    return () => {
+      this.localWriteListeners.delete(fn)
+    }
+  }
+
+  private notifyLocalWrite(workspaceId?: string, collection?: string) {
+    for (const fn of this.localWriteListeners) {
+      try {
+        fn(workspaceId, collection)
+      } catch {
+        /* listener failure must never break authorization writes */
+      }
+    }
+  }
+
+  /**
+   * 在单个 SQLite 写事务内执行若干条写语句（已处于 runBatch / 外层事务时直接复用），
+   * 把 autocommit 下的 N 次 fsync 合并为 1 次。
+   */
+  private runInWriteTx<T>(fn: () => T): T {
+    if (this.batchInvalidateDepth > 0 || Boolean((this.db as unknown as { isTransaction?: boolean }).isTransaction)) {
+      return fn()
+    }
+    try {
+      this.db.exec('BEGIN IMMEDIATE')
+    } catch (error) {
+      if (/within a transaction/i.test(String(error))) return fn()
+      throw error
+    }
+    try {
+      const result = fn()
+      this.db.exec('COMMIT')
+      return result
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
+      throw error
     }
   }
 
@@ -459,11 +511,16 @@ export class AuthorizationService {
     input: ResourcePolicyInput = {},
     now = Date.now(),
     options: { skipInvalidate?: boolean } = {},
-  ) {
+  ): boolean {
     const accountId = actor.accountId
     if (!accountId) throw new Error('permission denied: UNAUTHENTICATED')
-    if (insertResourcePolicy(this.db, accountId, resource, input, now)) {
-      upsertRecordGrantRow(this.db, accountId, resource, 'account', accountId, 'owner', now)
+    // 策略行 + owner 授权行合并为单个写事务；记录已存在时 ON CONFLICT DO NOTHING 不写任何页且跳过失效广播。
+    const inserted = this.runInWriteTx(() =>
+      insertResourcePolicy(this.db, accountId, resource, input, now)
+        ? (upsertRecordGrantRow(this.db, accountId, resource, 'account', accountId, 'owner', now), true)
+        : false,
+    )
+    if (inserted) {
       this.evictPolicyCache(resource.workspaceId, resource.collection, resource.recordId)
       if (!options.skipInvalidate) {
         this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
@@ -471,6 +528,7 @@ export class AuthorizationService {
         this.dropScansOnly(resource.workspaceId, resource.collection)
       }
     }
+    return inserted
   }
 
   grant(
@@ -746,6 +804,7 @@ export class AuthorizationService {
   }
 
   private dropScansOnly(workspaceId: string, collection: string) {
+    this.notifyLocalWrite(workspaceId, collection)
     for (const [key, scan] of this.scans) {
       if (scan.workspaceId === workspaceId && scan.collection === collection) this.scans.delete(key)
     }
@@ -956,12 +1015,18 @@ export class AuthorizationService {
     input: ResourcePolicyInput = {},
     now = Date.now(),
     options: { skipInvalidate?: boolean; tx?: SqlTx } = {},
-  ): Promise<void> {
+  ): Promise<boolean> {
     const accountId = actor.accountId
     if (!accountId) throw new Error('permission denied: UNAUTHENTICATED')
-    const conn = options.tx ?? this.sql
-    if (await insertResourcePolicyAsync(conn, accountId, resource, input, now)) {
-      await upsertRecordGrantRowAsync(conn, accountId, resource, 'account', accountId, 'owner', now)
+    const write = async (conn: SqlDriverPort | SqlTx): Promise<boolean> => {
+      if (await insertResourcePolicyAsync(conn, accountId, resource, input, now)) {
+        await upsertRecordGrantRowAsync(conn, accountId, resource, 'account', accountId, 'owner', now)
+        return true
+      }
+      return false
+    }
+    const inserted = options.tx ? await write(options.tx) : await this.sql.transaction(write)
+    if (inserted) {
       this.evictPolicyCache(resource.workspaceId, resource.collection, resource.recordId)
       if (!options.skipInvalidate) {
         this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
@@ -969,6 +1034,7 @@ export class AuthorizationService {
         this.dropScansOnly(resource.workspaceId, resource.collection)
       }
     }
+    return inserted
   }
 
   async grantAsync(

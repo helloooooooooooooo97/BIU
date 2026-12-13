@@ -1,7 +1,6 @@
 import { resolve } from 'node:path'
 import type { Context } from 'cordis'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { compileSandboxSource, formatCompileReport } from '@biu/web-sandbox/compile'
 import {
   compileHtmlSource,
@@ -68,20 +67,17 @@ export function apply(ctx: Context) {
       fsSvc?.workspace?.resolve?.('.biu/editor-comments.json') ?? resolve(process.cwd(), '.biu/editor-comments.json')
     const sqlitePath = fsSvc?.workspace?.resolve?.('.biu/biu.sqlite') ?? biuSqlitePath()
     const store = new CommentsStore()
-    let openedDb: import('node:sqlite').DatabaseSync | null = null
     try {
-      openedDb = openAndMigrateBiu(sqlitePath)
-      store.openSqlite(openedDb, legacyFile)
+      store.openShardedSqlite(sqlitePath, legacyFile)
     } catch {
-      try {
-        openedDb?.close()
-      } catch {
-        /* ignore */
-      }
       store.open(legacyFile)
     }
     inner.database.register(commentsCollection(store))
+    const offWsDeleted = inner.on('workspace/deleted', ({ workspaceId }) => {
+      store.closeWorkspace(workspaceId)
+    })
     return () => {
+      offWsDeleted()
       store.dispose()
     }
   })

@@ -135,6 +135,15 @@ async function runDualEngineParitySuite(
     assert.equal((await ev.query('SELECT seq FROM events')).length, 1)
     assert.equal((await evOther.query('SELECT seq FROM events')).length, 0)
 
+    // 1b. Root public schema initializes cleanly even when a workspace-scoped driver ran first,
+    //     and PostgreSQL record_meta includes sort_order out-of-the-box.
+    const rootShares = await driver.query('SELECT token FROM shares LIMIT 1')
+    assert.ok(Array.isArray(rootShares))
+    if (ws.dialect === 'postgres') {
+      const metaSortCheck = await ws.query('SELECT sort_order FROM record_meta LIMIT 1')
+      assert.ok(Array.isArray(metaSortCheck))
+    }
+
     // 2. Async Batched editor-content write / read / refs / block_refs / mentions / conflict / patch / mutate
     await upsertAttachmentRowAsync(ws, {
       name: 'card-v1.png',

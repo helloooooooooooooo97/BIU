@@ -1,9 +1,9 @@
-import { readStorageString, removeStorageKey, writeStorageString } from '@biu/web-client/client-storage'
+import { currentStorageWorkspaceId, removeStorageKey, writeStorageString } from '@biu/web-client/client-storage'
 
 export const WORKSPACE_KEY = 'biu.workspaceId'
 
 export function readWorkspaceId() {
-  return readStorageString(WORKSPACE_KEY, 'session') || readStorageString(WORKSPACE_KEY, 'local') || ''
+  return currentStorageWorkspaceId()
 }
 
 export function writeSessionWorkspaceId(id: string) {

@@ -13,7 +13,7 @@ import {
   isObservabilitySelfApiPath,
   normalizeClientRoute,
   resetRouteTraces,
-  ROUTE_LAZY_ACTION_IDLE_MS,
+  ROUTE_NAV_INITIAL_QUIET_MS,
   ROUTE_SETTLE_MAX_MS,
   ROUTE_SETTLE_QUIET_MS,
   sanitizeRawRoutePath,
@@ -88,8 +88,12 @@ describe('@biu/web-client/route-trace', () => {
     assert.match(initialCtx.navId, /^[0-9a-f]{16}$/)
     assert.equal(initialCtx.route, '/w/:id/pages/:id')
 
-    // Settle initial navigation
+    // 0-fetch navigation must NOT settle at 250ms; it waits ROUTE_NAV_INITIAL_QUIET_MS (450ms) after frameReady
     vi.advanceTimersByTime(ROUTE_SETTLE_QUIET_MS + 50)
+    assert.equal(getRouteTracesSnapshot({ includeActive: false }).length, 0)
+
+    // Settle initial 0-fetch navigation after ROUTE_NAV_INITIAL_QUIET_MS
+    vi.advanceTimersByTime(ROUTE_NAV_INITIAL_QUIET_MS)
     let snap = getRouteTracesSnapshot({ includeActive: false })
     assert.equal(snap.length, 1)
     assert.equal(snap[0]?.navId, initialCtx.navId)
@@ -100,15 +104,15 @@ describe('@biu/web-client/route-trace', () => {
 
     // replaceState that only changes query/hash must NOT create a new route trace
     window.history.replaceState({}, '', '/w/550e8400-e29b-41d4-a716-446655440000/pages/42?tab=comments#bottom')
-    vi.advanceTimersByTime(ROUTE_SETTLE_QUIET_MS + 50)
+    vi.advanceTimersByTime(ROUTE_NAV_INITIAL_QUIET_MS + 50)
     assert.equal(getRouteTracesSnapshot({ includeActive: false }).length, 1)
     assert.equal(getCurrentRouteTraceContext()?.navId, initialCtx.navId)
 
     // Switching to /observability or /settings/diagnostics must NOT emit or overwrite business route traces
     window.history.pushState({}, '', '/observability')
-    vi.advanceTimersByTime(ROUTE_SETTLE_QUIET_MS + 50)
+    vi.advanceTimersByTime(ROUTE_NAV_INITIAL_QUIET_MS + 50)
     window.history.pushState({}, '', '/w/ws-1/diagnostics')
-    vi.advanceTimersByTime(ROUTE_SETTLE_QUIET_MS + 50)
+    vi.advanceTimersByTime(ROUTE_NAV_INITIAL_QUIET_MS + 50)
     assert.equal(getRouteTracesSnapshot().length, 1)
     assert.equal(getCurrentRouteTraceContext()?.navId, initialCtx.navId)
 
@@ -117,14 +121,14 @@ describe('@biu/web-client/route-trace', () => {
     const pushCtx = getCurrentRouteTraceContext()
     assert.ok(pushCtx && pushCtx.navId !== initialCtx.navId)
     assert.equal(pushCtx.route, '/channels/general')
-    vi.advanceTimersByTime(ROUTE_SETTLE_QUIET_MS + 50)
+    vi.advanceTimersByTime(ROUTE_NAV_INITIAL_QUIET_MS + 50)
 
     // replaceState to a different pathname creates a 'replace' trace
     window.history.replaceState({}, '', '/agents/999')
     const replaceCtx = getCurrentRouteTraceContext()
     assert.ok(replaceCtx && replaceCtx.navId !== pushCtx.navId)
     assert.equal(replaceCtx.route, '/agents/:id')
-    vi.advanceTimersByTime(ROUTE_SETTLE_QUIET_MS + 50)
+    vi.advanceTimersByTime(ROUTE_NAV_INITIAL_QUIET_MS + 50)
 
     // popstate to another pathname creates a 'popstate' trace
     const origStop = stopA
@@ -133,7 +137,7 @@ describe('@biu/web-client/route-trace', () => {
     stopRouteTracer()
     window.history.replaceState({}, '', '/agents/999')
     startRouteTracer()
-    vi.advanceTimersByTime(ROUTE_SETTLE_QUIET_MS + 50)
+    vi.advanceTimersByTime(ROUTE_NAV_INITIAL_QUIET_MS + 50)
     const beforePopCount = getRouteTracesSnapshot({ includeActive: false }).length
 
     // Simulate browser updating location on back navigation without going through pushState wrapper:
@@ -141,7 +145,7 @@ describe('@biu/web-client/route-trace', () => {
     // Let's use History.prototype.replaceState directly to mimic native browser back URL update!
     History.prototype.replaceState.call(window.history, {}, '', '/pages/777')
     window.dispatchEvent(new PopStateEvent('popstate'))
-    vi.advanceTimersByTime(ROUTE_SETTLE_QUIET_MS + 50)
+    vi.advanceTimersByTime(ROUTE_NAV_INITIAL_QUIET_MS + 50)
 
     snap = getRouteTracesSnapshot({ includeActive: false })
     assert.equal(snap.length, beforePopCount + 1)
@@ -311,45 +315,72 @@ describe('@biu/web-client/route-trace', () => {
     }
   })
 
-  it('keeps settled navId active for post-settle fetches and lazily opens an action trace >5s after settle', async () => {
+  it('captures +320ms delayed useEffect fetches in navigation trace and opens distinct action traces for post-settle requests without leaking closed navIds', async () => {
     vi.useFakeTimers()
     window.history.replaceState({}, '', '/channels/team')
     startRouteTracer()
     const initialNavId = getCurrentRouteTraceContext()?.navId
     assert.ok(initialNavId)
 
-    // Settle initial route trace
-    vi.advanceTimersByTime(ROUTE_SETTLE_QUIET_MS + 50)
-    assert.equal(getRouteTracesSnapshot({ includeActive: false }).length, 1)
-
-    const seenParentIds: Array<string | null> = []
+    const seenRequests: Array<{ url: string; parentTraceId: string | null }> = []
     const origFetch = globalThis.fetch
-    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
-      seenParentIds.push(new Headers(init?.headers).get('x-parent-trace-id'))
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      vi.advanceTimersByTime(45)
+      seenRequests.push({
+        url: String(input),
+        parentTraceId: new Headers(init?.headers).get('x-parent-trace-id'),
+      })
       return new Response(JSON.stringify({ ok: true }), { status: 200 })
     }) as typeof fetch
 
     try {
-      // Fetch 1s after settle (<= 5s): reuses settled initialNavId
-      vi.advanceTimersByTime(1_000)
+      // 1. Delayed lazy chunk / React useEffect fetch at +320ms (> 250ms, < 450ms) MUST attach to initial navigation trace
+      vi.advanceTimersByTime(320)
+      assert.equal(getRouteTracesSnapshot({ includeActive: false }).length, 0)
       await apiFetch('/api/channels/team/messages')
-      assert.equal(seenParentIds[0], initialNavId)
+      assert.equal(seenRequests[0]?.parentTraceId, initialNavId)
 
-      // Fetch >5s after settle: lazily creates a new 'action' route trace!
-      vi.advanceTimersByTime(ROUTE_LAZY_ACTION_IDLE_MS + 500)
+      // Once fetchCount > 0 and inflightCount === 0, navigation settles after standard 250ms ROUTE_SETTLE_QUIET_MS
+      vi.advanceTimersByTime(ROUTE_SETTLE_QUIET_MS + 30)
+      let settled = getRouteTracesSnapshot({ includeActive: false })
+      assert.equal(settled.length, 1)
+      assert.equal(settled[0]?.navId, initialNavId)
+      assert.equal(settled[0]?.trigger, 'initial')
+      assert.equal(settled[0]?.fetchCount, 1)
+      assert.ok((settled[0]?.durationMs ?? 0) >= 360)
+
+      // While idle, getCurrentRouteTraceContext still preserves the last settled route context for RUM/error attribution
+      assert.equal(getCurrentRouteTraceContext()?.route, '/channels/team')
+      assert.equal(getCurrentRouteTraceContext()?.navId, initialNavId)
+
+      // 2. Post-settle mutation at +1250ms (~600ms after settle) MUST immediately open a distinct 'action' trace
+      // and NEVER stamp the already-settled navigation's navId onto x-parent-trace-id!
+      vi.advanceTimersByTime(605)
+      await apiFetch('/api/db/saved-views', { method: 'POST' })
+      const firstActionNavId = seenRequests[1]?.parentTraceId
+      assert.ok(firstActionNavId && firstActionNavId !== initialNavId)
+      assert.match(firstActionNavId, /^[0-9a-f]{16}$/)
+
+      // Another request in the same burst (within 250ms quiet window) coalesces into the same open 'action' trace
+      vi.advanceTimersByTime(80)
       await apiFetch('/api/channels/team/send', { method: 'POST' })
-      const lazyActionNavId = seenParentIds[1]
-      assert.ok(lazyActionNavId && lazyActionNavId !== initialNavId)
-      assert.match(lazyActionNavId, /^[0-9a-f]{16}$/)
+      assert.equal(seenRequests[2]?.parentTraceId, firstActionNavId)
 
-      vi.advanceTimersByTime(ROUTE_SETTLE_QUIET_MS + 50)
-      const allTraces = getRouteTracesSnapshot({ includeActive: false })
-      assert.equal(allTraces.length, 2)
-      assert.equal(allTraces[0]?.navId, lazyActionNavId)
-      assert.equal(allTraces[0]?.trigger, 'action')
-      assert.equal(allTraces[0]?.fetchCount, 1)
-      assert.equal(allTraces[0]?.fetches?.[0]?.method, 'POST')
-      assert.equal(allTraces[0]?.fetches?.[0]?.path, '/api/channels/team/send')
+      vi.advanceTimersByTime(ROUTE_SETTLE_QUIET_MS + 30)
+      settled = getRouteTracesSnapshot({ includeActive: false })
+      assert.equal(settled.length, 2)
+      assert.equal(settled[0]?.navId, firstActionNavId)
+      assert.equal(settled[0]?.trigger, 'action')
+      assert.equal(settled[0]?.fetchCount, 2)
+      assert.ok((settled[0]?.durationMs ?? 0) >= 170)
+      // Initial navigation trace remains immutable (fetchCount still 1)
+      assert.equal(settled[1]?.navId, initialNavId)
+      assert.equal(settled[1]?.fetchCount, 1)
+
+      // 3. Background fetch while viewing /observability must NOT stamp a closed business navId onto x-parent-trace-id
+      window.history.pushState({}, '', '/observability')
+      await apiFetch('/api/channels/team/poll')
+      assert.equal(seenRequests[3]?.parentTraceId, null)
     } finally {
       globalThis.fetch = origFetch
     }

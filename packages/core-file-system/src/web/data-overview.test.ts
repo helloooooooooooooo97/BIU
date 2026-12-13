@@ -102,11 +102,13 @@ test('data overview reuses CollectionBrowser, renders SourceTableCell, and opens
   })
 
   // DataOverview mounts CollectionBrowser inside [data-testid="fsdb-data-overview"]
+  const { REQUIRED_RECORD_FIELDS } = await import('@biu/type-file-system')
   const overviewStat = {
     path: DATA_COLLECTION_PATH,
     label: '数据',
     schema: {
       fields: {
+        ...REQUIRED_RECORD_FIELDS,
         title: { type: 'string', label: '标题', writable: true },
         table: { type: 'string', label: '来源' },
       },
@@ -207,4 +209,160 @@ test('data overview reuses CollectionBrowser, renders SourceTableCell, and opens
 
   const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(css, /\.fsdb-data-overview\{display:flex;min-width:0;min-height:0;flex:1/)
+})
+
+test('DataOverview entering /data/view/all coalesces list & saved-views fetches across re-renders and uses light chrome read', async () => {
+  const { resetWorkspaceClientCaches } = await import('./workspace-client-store.ts')
+  const { invalidateListReads, invalidateStatCache } = await import('./db-client.ts')
+  resetWorkspaceClientCaches()
+  invalidateListReads()
+  invalidateStatCache()
+
+  const prevRO = globalThis.ResizeObserver
+  const prevCSS = globalThis.CSS
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver
+  globalThis.CSS = {
+    supports: () => false,
+    escape: (s: string) => s,
+  } as unknown as typeof CSS
+
+  const { REQUIRED_RECORD_FIELDS } = await import('@biu/type-file-system')
+  const overviewStat = {
+    path: DATA_COLLECTION_PATH,
+    label: '数据',
+    schema: {
+      fields: {
+        ...REQUIRED_RECORD_FIELDS,
+        title: { type: 'string', label: '标题', writable: true },
+        table: { type: 'string', label: '来源' },
+      },
+    },
+  }
+  const overviewItems = [
+    {
+      id: '/pages::p1',
+      title: '首页',
+      tablePath: '/pages',
+      sourceId: 'p1',
+      tableIcon: 'doc',
+      createdAt: 1,
+      updatedAt: 2,
+    },
+  ]
+  const overviewSavedViews = [
+    {
+      id: 'all',
+      name: '全部数据',
+      mode: 'table',
+      sortField: 'updatedAt',
+      sortDir: 'desc',
+      filters: {},
+      columns: ['title', 'actions', 'table'],
+    },
+  ]
+
+  const listUrls: string[] = []
+  const readUrls: string[] = []
+  const savedViewsUrls: string[] = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input)
+    if (url.includes('/api/db/view-bootstrap')) {
+      return new Response(JSON.stringify({ error: 'not found' }), {
+        status: 404,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (url.includes('/api/db/saved-views')) {
+      savedViewsUrls.push(url)
+      await new Promise((r) => setTimeout(r, 6))
+      return new Response(JSON.stringify({ views: overviewSavedViews }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (url.includes('/api/db/stat')) {
+      return new Response(JSON.stringify(overviewStat), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (url.includes('/api/db/read')) {
+      readUrls.push(url)
+      return new Response(
+        JSON.stringify({ kind: 'record', path: '/views/data::all', value: { id: 'data::all', emoji: '📊', banner: null } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.includes('/api/db/list')) {
+      listUrls.push(url)
+      await new Promise((r) => setTimeout(r, 40))
+      return new Response(
+        JSON.stringify({ items: overviewItems, total: 1, schema: overviewStat.schema }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ views: [], items: [], total: 0, share: null }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  try {
+    const tables: CollectionInfo[] = [
+      { path: '/pages', label: '页面', view: { icon: 'doc' } } as unknown as CollectionInfo,
+      {
+        path: DATA_COLLECTION_PATH,
+        label: '数据',
+        seedViews: defaultSeedViewsForCollection({ path: DATA_COLLECTION_PATH, label: '数据' }),
+      } as unknown as CollectionInfo,
+    ]
+    const noop = () => undefined
+    const view = render(
+      createElement(DataOverview, {
+        tables,
+        routeViewId: 'all',
+        embed: true,
+        onOpenTable: noop,
+        onOpenView: noop,
+        onOpenRecord: noop,
+      }),
+    )
+    // Trigger an immediate parent re-render 6ms later while list fetch is still in flight
+    await new Promise((r) => setTimeout(r, 6))
+    view.rerender(
+      createElement(DataOverview, {
+        tables,
+        routeViewId: 'all',
+        embed: true,
+        onOpenTable: noop,
+        onOpenView: noop,
+        onOpenRecord: noop,
+      }),
+    )
+
+    const root = view.getByTestId('fsdb-data-overview')
+    await waitFor(() => {
+      assert.equal(Boolean(root.querySelector('.fsdb-page[data-list-ready="1"]')), true)
+    })
+
+    const dataListCalls = listUrls.filter((u) => u.includes('path=%2Fdata'))
+    assert.equal(dataListCalls.length, 1, `expected single /api/db/list for /data, got ${dataListCalls.length}: ${dataListCalls.join(', ')}`)
+    assert.equal(
+      readUrls.some((u) => u.includes('path=%2Fviews%2Fdata%3A%3Aall') && u.includes('columns=banner,emoji') && u.includes('includeSchema=0')),
+      true,
+      `expected light chrome /api/db/read with columns=banner,emoji&includeSchema=0, got: ${readUrls.join(', ')}`,
+    )
+    const dataSavedViewsCalls = savedViewsUrls.filter((u) => u.includes('path=%2Fdata'))
+    assert.equal(dataSavedViewsCalls.length, 1, `expected single /api/db/saved-views?path=%2Fdata, got ${dataSavedViewsCalls.length}`)
+  } finally {
+    globalThis.ResizeObserver = prevRO
+    globalThis.CSS = prevCSS
+    resetWorkspaceClientCaches()
+    invalidateListReads()
+    invalidateStatCache()
+  }
 })

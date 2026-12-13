@@ -1,17 +1,14 @@
 import { apiFetch } from '@biu/web-client/api-client'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { useT } from '@biu/public-i18n/react'
-import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { ensureStyleTag } from '@biu/biu-ui/style-tag'
 import './locales/index.ts'
 import {
   AcademicCapIcon,
   ArrowTopRightOnSquareIcon,
   LinkIcon,
-  Squares2X2Icon,
 } from '@heroicons/react/16/solid'
 import { useCallback, useEffect, useState } from 'react'
-import { useSessionViewValue, type BoundSessionViewHook } from '@biu/web-session-view'
 
 interface AgentMcpCapability {
   id: string
@@ -346,47 +343,5 @@ export function AgentCapabilitiesPanel({
         )
       ) : null}
     </div>
-  )
-}
-
-export function AgentCapabilitiesPopover({
-  useSessionView,
-}: {
-  useSessionView: <S>(sel: (state: { sessionId: string | null }) => S) => S
-}) {
-  ensureStyle()
-  const t = useT('shell')
-  const sessionId = useSessionViewValue(useSessionView as BoundSessionViewHook, (state) => state.sessionId)
-  const [open, setOpen] = useState(false)
-
-  if (!sessionId) return null
-
-  return (
-    <HeadlessPopover
-      open={open}
-      onOpenChange={setOpen}
-      side="bottom"
-      align="end"
-      sideOffset={6}
-      trigger={
-        <button
-          type="button"
-          className={`chat-view-header-expand${open ? ' is-active' : ''}`}
-          title={t('agentCap.buttonTitle')}
-          aria-label={t('agentCap.buttonAria')}
-          aria-expanded={open}
-          data-testid="agent-capabilities-toggle"
-        >
-          <Squares2X2Icon className="size-[15px]" aria-hidden />
-        </button>
-      }
-    >
-      <AgentCapabilitiesPanel
-        sessionId={sessionId}
-        active={open}
-        variant="popover"
-        onNavigateAway={() => setOpen(false)}
-      />
-    </HeadlessPopover>
   )
 }

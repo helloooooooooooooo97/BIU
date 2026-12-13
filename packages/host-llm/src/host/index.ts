@@ -235,19 +235,28 @@ function resolveTimeoutMs(override: number | undefined, envKey: string, fallback
   return v !== undefined && Number.isFinite(v) && v >= 0 ? Math.floor(v) : fallback
 }
 
-async function safeLlmFetch(
+export function resolveAnthropicMaxOutputTokens(
+  config: Pick<LlmConfig, 'provider' | 'thinking'>,
+): number | undefined {
+  if (config.provider !== 'anthropic') return undefined
+  return config.thinking === 'enabled' ? 16_384 : 8_192
+}
+
+export async function safeLlmFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
   lookupFn?: LlmDnsLookupFn,
 ): Promise<Response> {
-  if (!shouldEnforceLlmSsrfGuard()) {
-    return globalThis.fetch(input, init)
-  }
   let currentUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-  await assertSafeLlmBaseUrlAsync(currentUrl, { lookup: lookupFn })
+  const initialOrigin = new URL(currentUrl).origin
+  const enforceSsrf = shouldEnforceLlmSsrfGuard()
+  if (enforceSsrf) {
+    await assertSafeLlmBaseUrlAsync(currentUrl, { lookup: lookupFn })
+  }
+  let currentInit: RequestInit | undefined = init
   for (let hop = 0; hop <= LLM_MAX_REDIRECTS; hop += 1) {
     const res = await globalThis.fetch(hop === 0 ? input : currentUrl, {
-      ...init,
+      ...currentInit,
       redirect: 'manual',
     })
     if (LLM_REDIRECT_STATUSES.has(res.status)) {
@@ -257,9 +266,25 @@ async function safeLlmFetch(
       if (hop >= LLM_MAX_REDIRECTS) {
         throw new Error(`too many LLM redirects (max ${LLM_MAX_REDIRECTS})`)
       }
-      const nextUrl = new URL(location, currentUrl).href
-      await assertSafeLlmBaseUrlAsync(nextUrl, { lookup: lookupFn })
-      currentUrl = nextUrl
+      const nextParsed = new URL(location, currentUrl)
+      if (enforceSsrf) {
+        await assertSafeLlmBaseUrlAsync(nextParsed.href, { lookup: lookupFn })
+      }
+      if (nextParsed.origin !== initialOrigin) {
+        throw new Error(`refusing cross-origin LLM redirect from ${initialOrigin} to ${nextParsed.origin}`)
+      }
+      if (res.status === 303) {
+        const nextHeaders = new Headers(currentInit?.headers)
+        nextHeaders.delete('content-length')
+        nextHeaders.delete('content-type')
+        currentInit = {
+          ...currentInit,
+          method: 'GET',
+          body: undefined,
+          headers: nextHeaders,
+        }
+      }
+      currentUrl = nextParsed.href
       continue
     }
     return res
@@ -793,19 +818,19 @@ export class LlmService extends Service {
         const modelId = config.provider === 'deepseek' && hasImage ? DEEPSEEK_VISION_MODEL : config.model
         const firstByteTimeoutMs = resolveTimeoutMs(options?.firstByteTimeoutMs, 'BIU_LLM_FIRST_BYTE_TIMEOUT_MS', DEFAULT_LLM_FIRST_BYTE_TIMEOUT_MS)
         const model = createSdkModel(config, modelId, createFirstByteFetch(firstByteTimeoutMs))
+        const maxOutputTokens = resolveAnthropicMaxOutputTokens(config)
 
-        ctx.emit('llm/request', { model: config.model, provider: config.provider })
         this.inFlight += 1
         try {
           const reply = await chatWithModel(model, messages, {
             protocol,
             tools,
             providerOptions: buildSdkProviderOptions(config),
-            ...(protocol === 'anthropic' ? { maxOutputTokens: 4096 } : {}),
+            ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
             signal,
             chatOptions: {
               ...options,
-              onDelta: async (text) => { markFirstToken(); ctx.emit('llm/stream', { text }); await options?.onDelta?.(text) },
+              onDelta: async (text) => { markFirstToken(); await options?.onDelta?.(text) },
               onReasoningDelta: async (text) => { markFirstToken(); await options?.onReasoningDelta?.(text) },
               onToolDelta: async (call) => { markFirstToken(); await options?.onToolDelta?.(call) },
             },

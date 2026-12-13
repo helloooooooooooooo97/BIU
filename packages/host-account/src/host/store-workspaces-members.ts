@@ -94,66 +94,68 @@ export class WorkspaceMemberStore {
     const tables = this.db
       .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
       .all() as Array<{ name: string }>
-    const columnsOf = (table: string) =>
-      (this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((column) => column.name)
+    const tableSet = new Set<string>()
+    const tableColumns = new Map<string, Set<string>>()
+    for (const table of tables) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table.name)) continue
+      tableSet.add(table.name)
+      const cols = (this.db.prepare(`PRAGMA table_info(${table.name})`).all() as Array<{ name: string }>).map(
+        (column) => column.name,
+      )
+      tableColumns.set(table.name, new Set(cols))
+    }
     const sessionIds = records.filter((record) => record.collection === '/agents').map((record) => record.record_id)
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      for (const table of tables) {
-        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table.name)) continue
-        const columns = columnsOf(table.name)
-        if (table.name === 'auth_sessions' && columns.includes('workspace_id')) {
+      for (const [tableName, columns] of tableColumns) {
+        if (tableName === 'auth_sessions' && columns.has('workspace_id')) {
           this.db.prepare('UPDATE auth_sessions SET workspace_id = ? WHERE workspace_id = ?').run('', workspaceId)
           continue
         }
-        if (!columns.includes('workspace_id')) continue
-        this.db.prepare(`DELETE FROM ${table.name} WHERE workspace_id = ?`).run(workspaceId)
+        if (!columns.has('workspace_id')) continue
+        this.db.prepare(`DELETE FROM ${tableName} WHERE workspace_id = ?`).run(workspaceId)
       }
       const direct: Record<string, string> = {
         '/pages': 'pages',
-        '/tasks': 'tasks',
         '/agents': 'agents',
         '/tags': 'tags',
       }
       for (const [collection, table] of Object.entries(direct)) {
-        if (!tables.some((item) => item.name === table)) continue
+        if (!tableSet.has(table)) continue
         const stmt = this.db.prepare(`DELETE FROM ${table} WHERE id = ?`)
         for (const record of records) {
           if (record.collection === collection) stmt.run(record.record_id)
         }
       }
-      for (const table of tables) {
-        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table.name)) continue
-        const columns = columnsOf(table.name)
-        if (!columns.includes('record_id')) continue
-        const hasCollection = columns.includes('collection')
+      for (const [tableName, columns] of tableColumns) {
+        if (!columns.has('record_id')) continue
+        const hasCollection = columns.has('collection')
         const stmt = this.db.prepare(
           hasCollection
-            ? `DELETE FROM ${table.name} WHERE collection = ? AND record_id = ?`
-            : `DELETE FROM ${table.name} WHERE record_id = ?`,
+            ? `DELETE FROM ${tableName} WHERE collection = ? AND record_id = ?`
+            : `DELETE FROM ${tableName} WHERE record_id = ?`,
         )
         for (const record of records) {
           if (hasCollection) stmt.run(record.collection, record.record_id)
           else stmt.run(record.record_id)
         }
       }
-      for (const table of tables) {
-        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table.name)) continue
-        if (!columnsOf(table.name).includes('page_id')) continue
-        const stmt = this.db.prepare(`DELETE FROM ${table.name} WHERE page_id = ?`)
+      for (const [tableName, columns] of tableColumns) {
+        if (!columns.has('page_id')) continue
+        const stmt = this.db.prepare(`DELETE FROM ${tableName} WHERE page_id = ?`)
         for (const record of records) {
           if (record.collection === '/pages') stmt.run(record.record_id)
         }
       }
-      if (tables.some((item) => item.name === 'tag_stamps')) {
+      if (tableSet.has('tag_stamps')) {
         const stmt = this.db.prepare('DELETE FROM tag_stamps WHERE tag_id = ?')
         for (const record of records) {
           if (record.collection === '/tags') stmt.run(record.record_id)
         }
       }
-      if (tables.some((item) => item.name === 'shares')) {
-        const shareCols = this.db.prepare('PRAGMA table_info(shares)').all() as Array<{ name: string }>
-        if (shareCols.some((c) => c.name === 'workspace_id')) {
+      if (tableSet.has('shares')) {
+        const shareCols = tableColumns.get('shares')
+        if (shareCols?.has('workspace_id')) {
           this.db.prepare('DELETE FROM shares WHERE workspace_id = ?').run(workspaceId)
           const stmt = this.db.prepare(`DELETE FROM shares WHERE workspace_id = '' AND (record_id = ? OR view_id = ?)`)
           for (const record of records) stmt.run(record.record_id, record.record_id)
@@ -298,8 +300,8 @@ export class WorkspaceMemberStore {
       token: raw,
       workspaceId,
       kind: 'guest' as const,
-      collection,
-      recordId,
+      collection: targetResource.collection,
+      recordId: targetResource.recordId,
       viewId: '',
       role: effectiveResourceRole,
       expiresAt: now + Math.max(1, Math.min(24 * 30, expiresInHours)) * 60 * 60 * 1000,
@@ -315,10 +317,10 @@ export class WorkspaceMemberStore {
         invite.id,
         tokenHash(raw),
         workspaceId,
-        collection,
-        recordId,
+        targetResource.collection,
+        targetResource.recordId,
         '',
-        resourceRole,
+        effectiveResourceRole,
         invite.expiresAt,
         actorId,
         now,
@@ -457,6 +459,70 @@ export class WorkspaceMemberStore {
     })
   }
 
+  memberProfile(actorId: string, workspaceId: string, memberId: string, now = Date.now()) {
+    this.core.requireMember(actorId, workspaceId)
+    this.deps.flushLastSeenUpdates?.()
+    const row = this.db
+      .prepare(
+        `SELECT a.id,
+                COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '未设置') AS name,
+                COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '') AS display_name,
+                COALESCE(m.avatar, '') AS avatar,
+                COALESCE(a.email, '') AS email, m.role, m.member_kind, m.created_at,
+                COALESCE((
+                  SELECT MAX(COALESCE(s.last_seen_at, s.created_at, 0))
+                  FROM auth_sessions s
+                  WHERE s.account_id = a.id AND s.revoked_at IS NULL
+                ), 0) AS auth_seen_at,
+                COALESCE((
+                  SELECT MAX(COALESCE(g.last_seen_at, g.created_at, 0))
+                  FROM guest_sessions g
+                  WHERE g.account_id = a.id AND g.workspace_id = m.workspace_id
+                ), 0) AS guest_seen_at,
+                COALESCE((
+                  SELECT MAX(g.expires_at)
+                  FROM guest_sessions g
+                  WHERE g.account_id = a.id AND g.workspace_id = m.workspace_id AND g.revoked_at IS NULL
+                ), 0) AS guest_expires_at,
+                COALESCE((
+                  SELECT MAX(l.updated_at)
+                  FROM workspace_activity_log l
+                  WHERE l.workspace_id = m.workspace_id AND l.actor_id = a.id
+                ), 0) AS activity_at
+         FROM workspace_members m
+         JOIN accounts a ON a.id = m.account_id
+         WHERE m.workspace_id = ? AND m.account_id = ?
+         LIMIT 1`,
+      )
+      .get(workspaceId, memberId) as
+      | {
+          id: string
+          name: string
+          display_name: string
+          avatar: string
+          email: string
+          role: string
+          member_kind: 'member' | 'external' | 'guest'
+          created_at: number
+          auth_seen_at: number
+          guest_seen_at: number
+          guest_expires_at: number
+          activity_at: number
+        }
+      | undefined
+    if (!row) return null
+    const ONLINE_WINDOW_MS = 5 * 60 * 1000
+    const { auth_seen_at, guest_seen_at, guest_expires_at, activity_at, ...rest } = row
+    const last_active_at = Math.max(auth_seen_at, guest_seen_at, activity_at, rest.created_at)
+    const status: 'online' | 'active' | 'expired' =
+      rest.member_kind === 'guest' && guest_expires_at > 0 && guest_expires_at < now
+        ? 'expired'
+        : last_active_at > rest.created_at && now - last_active_at <= ONLINE_WINDOW_MS
+          ? 'online'
+          : 'active'
+    return { ...rest, last_active_at, status }
+  }
+
   currentMembers() {
     const actorId = currentAccountId()
     const workspaceId = this.core.activeWorkspaceId()
@@ -470,6 +536,19 @@ export class WorkspaceMemberStore {
     if (!workspaceId || raw.length < 8 || !/^[0-9a-zA-Z._-]+$/.test(raw)) return null
     const accountId = `lan_${createHash('sha256').update(`lan-member:${raw}`).digest('hex').slice(0, 22)}`
     const name = `局域网 ${accountId.slice(4, 12)}`
+    // Skip opening a write transaction on repeat GET /api/share/:token when the lan_* member is already active.
+    const existing = this.db
+      .prepare(
+        `SELECT gs.expires_at, gs.revoked_at
+         FROM workspace_members wm
+         JOIN guest_sessions gs ON gs.account_id = wm.account_id AND gs.workspace_id = wm.workspace_id
+         WHERE wm.workspace_id = ? AND wm.account_id = ?
+         LIMIT 1`,
+      )
+      .get(workspaceId, accountId) as { expires_at?: number | null; revoked_at?: number | null } | undefined
+    if (existing && !existing.revoked_at && (!existing.expires_at || Number(existing.expires_at) > now)) {
+      return { id: accountId, name }
+    }
     const token = `lan.${createHash('sha256').update(`lan-token:${raw}`).digest('hex').slice(0, 40)}`
     const sessionId = `gss_${accountId.slice(4)}`
     const expiresAt = now + 400 * 24 * 60 * 60 * 1000
@@ -534,7 +613,6 @@ export class WorkspaceMemberStore {
       )
       .all(workspaceId, accountId) as Array<{ collection: string; record_id: string; access_mode?: string }>
     const now = Date.now()
-    let removedChannelIds: string[] = []
     this.db.exec('BEGIN IMMEDIATE')
     try {
       // 1. 批量转交离职成员名下记录的所有权给接收人
@@ -545,16 +623,17 @@ export class WorkspaceMemberStore {
              WHERE workspace_id = ? AND owner_account_id = ?`,
           )
           .run(transferTo, workspaceId, accountId)
-        for (const rec of ownedPolicies) {
-          this.db
-            .prepare(
-              `INSERT INTO record_grants
-                (workspace_id, collection, record_id, subject_type, subject_id, role, effect, granted_by, created_at)
-               VALUES (?, ?, ?, 'account', ?, 'owner', 'allow', ?, ?)
-               ON CONFLICT(workspace_id, collection, record_id, subject_type, subject_id)
-               DO UPDATE SET role = 'owner', effect = 'allow', granted_by = excluded.granted_by, created_at = excluded.created_at`,
-            )
-            .run(workspaceId, rec.collection, rec.record_id, transferTo, actorId, now)
+        if (ownedPolicies.length > 0) {
+          const upsertOwnerGrant = this.db.prepare(
+            `INSERT INTO record_grants
+              (workspace_id, collection, record_id, subject_type, subject_id, role, effect, granted_by, created_at)
+             VALUES (?, ?, ?, 'account', ?, 'owner', 'allow', ?, ?)
+             ON CONFLICT(workspace_id, collection, record_id, subject_type, subject_id)
+             DO UPDATE SET role = 'owner', effect = 'allow', granted_by = excluded.granted_by, created_at = excluded.created_at`,
+          )
+          for (const rec of ownedPolicies) {
+            upsertOwnerGrant.run(workspaceId, rec.collection, rec.record_id, transferTo, actorId, now)
+          }
         }
       }
       // 2. 清理个人授权与插件分发
@@ -570,16 +649,21 @@ export class WorkspaceMemberStore {
            WHERE workspace_id = ? AND subject_type = 'account' AND subject_id = ?`,
         )
         .run(workspaceId, accountId)
-      // 3. 清理实时编辑锁、Agent 执行租约、以及该成员签发的 Agent/MCP/外链 Scope
+      // 3. 清理实时编辑锁、本空间 Agent 执行租约、以及该成员签发的 Agent/MCP/外链 Scope
       this.db
         .prepare('DELETE FROM edit_locks WHERE workspace_id = ? AND account_id = ?')
         .run(workspaceId, accountId)
       this.db
-        .prepare('DELETE FROM session_execution_leases WHERE account_id = ?')
-        .run(accountId)
+        .prepare(
+          `DELETE FROM session_execution_leases
+           WHERE account_id = ?
+             AND session_id IN (
+               SELECT record_id FROM resource_policies
+               WHERE workspace_id = ? AND collection = '/agents'
+             )`,
+        )
+        .run(accountId, workspaceId)
       this.core.authorization.revokeActorScopesByIssuer(workspaceId, accountId, now)
-      // 4. 将离职成员从该空间的所有群聊成员表中移出（保留历史消息与 1v1 私聊上下文）
-      removedChannelIds = this.cleanupMemberChannels(workspaceId, accountId, transferTo)
       this.db
         .prepare('DELETE FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
         .run(workspaceId, accountId)
@@ -593,6 +677,8 @@ export class WorkspaceMemberStore {
       this.db.exec('ROLLBACK')
       throw error
     }
+    // 4. 在主库事务提交后再清理独立分片 wsDb 中的群聊成员关系，避免主库回滚时已对分片造成不可逆写入
+    const removedChannelIds = this.cleanupMemberChannels(workspaceId, accountId, transferTo)
     this.core.invalidateMemberCache(workspaceId, accountId)
     this.core.clearMemberPresence(workspaceId, accountId)
     if (target.member_kind === 'guest') {
@@ -930,36 +1016,19 @@ export class WorkspaceMemberStore {
     const name = input.name.trim() || '在线'
     const now = input.createdAt || Date.now()
     let wrote = false
-    let existing: { id: string; name?: string; avatar?: string } | undefined
-    try {
-      existing = this.db
-        .prepare(`SELECT id, name, COALESCE(avatar, '') AS avatar FROM workspaces WHERE id = ?`)
-        .get(cleanId) as { id: string; name?: string; avatar?: string } | undefined
-    } catch {
-      existing = this.db.prepare('SELECT id, name FROM workspaces WHERE id = ?').get(cleanId) as
-        | { id: string; name?: string }
-        | undefined
-    }
+    const existing = this.db
+      .prepare(`SELECT id, name, COALESCE(avatar, '') AS avatar FROM workspaces WHERE id = ?`)
+      .get(cleanId) as { id: string; name?: string; avatar?: string } | undefined
     if (!existing) {
       const ownerId = input.ownerId || input.accountId
-      try {
-        this.db
-          .prepare('INSERT INTO workspaces (id, name, owner_id, created_at, avatar) VALUES (?, ?, ?, ?, ?)')
-          .run(cleanId, name, ownerId, now, input.avatar ?? '')
-      } catch {
-        this.db
-          .prepare('INSERT INTO workspaces (id, name, owner_id, created_at) VALUES (?, ?, ?, ?)')
-          .run(cleanId, name, ownerId, now)
-      }
+      this.db
+        .prepare('INSERT INTO workspaces (id, name, owner_id, created_at, avatar) VALUES (?, ?, ?, ?, ?)')
+        .run(cleanId, name, ownerId, now, input.avatar ?? '')
       this.core.setWorkspaceOwnerCache(cleanId, ownerId)
       wrote = true
     } else if (input.avatar !== undefined) {
       if (existing.name !== name || (existing.avatar ?? '') !== input.avatar) {
-        try {
-          this.db.prepare('UPDATE workspaces SET name = ?, avatar = ? WHERE id = ?').run(name, input.avatar, cleanId)
-        } catch {
-          this.db.prepare('UPDATE workspaces SET name = ? WHERE id = ?').run(name, cleanId)
-        }
+        this.db.prepare('UPDATE workspaces SET name = ?, avatar = ? WHERE id = ?').run(name, input.avatar, cleanId)
         wrote = true
       }
     } else if (existing.name !== name) {
@@ -982,35 +1051,22 @@ export class WorkspaceMemberStore {
   }
 
   listWorkspaces(accountId: string): Workspace[] {
-    let rows: Array<{ id: string; name: string; avatar?: string; owner_id: string; created_at: number; role: WorkspaceRole }> = []
-    try {
-      rows = this.db
-        .prepare(
-          `SELECT w.id, w.name, COALESCE(w.avatar, '') AS avatar, w.owner_id, w.created_at, m.role
-           FROM workspace_members m
-           JOIN workspaces w ON w.id = m.workspace_id
-           WHERE m.account_id = ?
-           ORDER BY w.created_at`,
-        )
-        .all(accountId) as Array<{
-        id: string
-        name: string
-        avatar?: string
-        owner_id: string
-        created_at: number
-        role: WorkspaceRole
-      }>
-    } catch {
-      rows = this.db
-        .prepare(
-          `SELECT w.id, w.name, w.owner_id, w.created_at, m.role
-           FROM workspace_members m
-           JOIN workspaces w ON w.id = m.workspace_id
-           WHERE m.account_id = ?
-           ORDER BY w.created_at`,
-        )
-        .all(accountId) as Array<{ id: string; name: string; owner_id: string; created_at: number; role: WorkspaceRole }>
-    }
+    const rows = this.db
+      .prepare(
+        `SELECT w.id, w.name, COALESCE(w.avatar, '') AS avatar, w.owner_id, w.created_at, m.role
+         FROM workspace_members m
+         JOIN workspaces w ON w.id = m.workspace_id
+         WHERE m.account_id = ?
+         ORDER BY w.created_at`,
+      )
+      .all(accountId) as Array<{
+      id: string
+      name: string
+      avatar?: string
+      owner_id: string
+      created_at: number
+      role: WorkspaceRole
+    }>
     return rows.map((row) => ({
       id: row.id,
       name: row.name,
@@ -1492,8 +1548,8 @@ export class WorkspaceMemberStore {
       token: raw,
       workspaceId,
       kind: 'guest' as const,
-      collection,
-      recordId,
+      collection: targetResource.collection,
+      recordId: targetResource.recordId,
       viewId: '',
       role: effectiveResourceRole,
       expiresAt: now + Math.max(1, Math.min(24 * 30, expiresInHours)) * 60 * 60 * 1000,
@@ -1507,10 +1563,10 @@ export class WorkspaceMemberStore {
         invite.id,
         tokenHash(raw),
         workspaceId,
-        collection,
-        recordId,
+        targetResource.collection,
+        targetResource.recordId,
         '',
-        resourceRole,
+        effectiveResourceRole,
         invite.expiresAt,
         actorId,
         now,
@@ -1638,6 +1694,68 @@ export class WorkspaceMemberStore {
     })
   }
 
+  async memberProfileAsync(actorId: string, workspaceId: string, memberId: string, now = Date.now()) {
+    await this.core.requireMemberAsync(actorId, workspaceId)
+    await this.deps.flushLastSeenUpdatesAsync?.()
+    const row = await this.sql.queryOne<{
+      id: string
+      name: string
+      display_name: string
+      avatar: string
+      email: string
+      role: string
+      member_kind: 'member' | 'external' | 'guest'
+      created_at: number
+      auth_seen_at: number
+      guest_seen_at: number
+      guest_expires_at: number
+      activity_at: number
+    }>(
+      `SELECT a.id,
+              COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '未设置') AS name,
+              COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '') AS display_name,
+              COALESCE(m.avatar, '') AS avatar,
+              COALESCE(a.email, '') AS email, m.role, m.member_kind, m.created_at,
+              COALESCE((
+                SELECT MAX(COALESCE(s.last_seen_at, s.created_at, 0))
+                FROM auth_sessions s
+                WHERE s.account_id = a.id AND s.revoked_at IS NULL
+              ), 0) AS auth_seen_at,
+              COALESCE((
+                SELECT MAX(COALESCE(g.last_seen_at, g.created_at, 0))
+                FROM guest_sessions g
+                WHERE g.account_id = a.id AND g.workspace_id = m.workspace_id
+              ), 0) AS guest_seen_at,
+              COALESCE((
+                SELECT MAX(g.expires_at)
+                FROM guest_sessions g
+                WHERE g.account_id = a.id AND g.workspace_id = m.workspace_id AND g.revoked_at IS NULL
+              ), 0) AS guest_expires_at,
+              COALESCE((
+                SELECT MAX(l.updated_at)
+                FROM workspace_activity_log l
+                WHERE l.workspace_id = m.workspace_id AND l.actor_id = a.id
+              ), 0) AS activity_at
+       FROM workspace_members m
+       JOIN accounts a ON a.id = m.account_id
+       WHERE m.workspace_id = ? AND m.account_id = ?
+       LIMIT 1`,
+      [workspaceId, memberId],
+    )
+    if (!row) return null
+    const ONLINE_WINDOW_MS = 5 * 60 * 1000
+    const { auth_seen_at, guest_seen_at, guest_expires_at, activity_at, ...rest } = row
+    const createdAt = Number(rest.created_at)
+    const last_active_at = Math.max(Number(auth_seen_at), Number(guest_seen_at), Number(activity_at), createdAt)
+    const status: 'online' | 'active' | 'expired' =
+      rest.member_kind === 'guest' && Number(guest_expires_at) > 0 && Number(guest_expires_at) < now
+        ? 'expired'
+        : last_active_at > createdAt && now - last_active_at <= ONLINE_WINDOW_MS
+          ? 'online'
+          : 'active'
+    return { ...rest, created_at: createdAt, last_active_at, status }
+  }
+
   async currentMembersAsync() {
     const actorId = currentAccountId()
     const workspaceId = await this.core.activeWorkspaceIdAsync()
@@ -1761,7 +1879,15 @@ export class WorkspaceMemberStore {
         [workspaceId, accountId],
       )
       await tx.execute('DELETE FROM edit_locks WHERE workspace_id = ? AND account_id = ?', [workspaceId, accountId])
-      await tx.execute('DELETE FROM session_execution_leases WHERE account_id = ?', [accountId])
+      await tx.execute(
+        `DELETE FROM session_execution_leases
+         WHERE account_id = ?
+           AND session_id IN (
+             SELECT record_id FROM resource_policies
+             WHERE workspace_id = ? AND collection = '/agents'
+           )`,
+        [accountId, workspaceId],
+      )
       await this.core.authorization.revokeActorScopesByIssuerAsync(workspaceId, accountId, now, tx)
       await tx.execute('DELETE FROM workspace_members WHERE workspace_id = ? AND account_id = ?', [
         workspaceId,

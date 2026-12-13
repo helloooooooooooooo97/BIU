@@ -310,7 +310,6 @@ describe('NativeRowPool unit tests', () => {
             pickMode={false}
             resetKey="native-click"
             forceLiveChecks={false}
-            checkLayoutExtra=""
             paintRef={paintRef}
             chromeRef={chromeRef}
             colWindowRef={colWindowRef}
@@ -393,7 +392,6 @@ describe('NativeRowPool unit tests', () => {
           pickMode={false}
           resetKey="portal-native-switch"
           forceLiveChecks={false}
-          checkLayoutExtra=""
           paintRef={paintRef}
           chromeRef={chromeRef}
           colWindowRef={colWindowRef}
@@ -506,7 +504,6 @@ describe('Before vs After benchmark: React TableBody vs NativeRowPool + Portal H
             pickMode={false}
             resetKey={`bench-${mode}`}
             forceLiveChecks={false}
-            checkLayoutExtra=""
             paintRef={paintRef}
             chromeRef={chromeRef}
             colWindowRef={colWindowRef}
@@ -652,7 +649,6 @@ describe('Before vs After benchmark: React TableBody vs NativeRowPool + Portal H
             pickMode={false}
             resetKey="action-stamp-test"
             forceLiveChecks={false}
-            checkLayoutExtra=""
             paintRef={paintRef}
             chromeRef={chromeRef}
             colWindowRef={colWindowRef}
@@ -764,7 +760,6 @@ describe('Before vs After benchmark: React TableBody vs NativeRowPool + Portal H
             pickMode={false}
             resetKey="native-title-zero-portal"
             forceLiveChecks={false}
-            checkLayoutExtra=""
             paintRef={paintRef}
             chromeRef={chromeRef}
             colWindowRef={colWindowRef}
@@ -890,8 +885,7 @@ describe('Before vs After benchmark: React TableBody vs NativeRowPool + Portal H
               pickMode={false}
               resetKey="zero-reflow-check-rail"
               forceLiveChecks
-              checkLayoutExtra=""
-              paintRef={paintRef}
+                paintRef={paintRef}
               chromeRef={chromeRef}
               colWindowRef={colWindowRef}
               tableRef={tableRef}
@@ -1138,7 +1132,6 @@ describe('Before vs After benchmark: React TableBody vs NativeRowPool + Portal H
             pickMode={false}
             resetKey="tree-child-open"
             forceLiveChecks={false}
-            checkLayoutExtra=""
             paintRef={paintRef}
             chromeRef={chromeRef}
             colWindowRef={colWindowRef}

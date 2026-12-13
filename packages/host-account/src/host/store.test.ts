@@ -1027,3 +1027,112 @@ test('A7: CollabStore.sessionIdByToken and isSessionActive reflect logout, revok
   assert.equal(collab.isSessionActive(alice.id, sid2), false)
   assert.equal(collab.isSessionActive(alice.id, sid3), true)
 })
+
+test('R2 authz hardening: shareWithAccount enforces allowExternalShare, listPublicPluginReleases supports includeTakenDown, guest editor works on /pages, removeMember scopes leases to workspace', () => {
+  const db = openAndMigrateBiu(':memory:')
+  const collab = new CollabStore(db)
+  try {
+    const ada = collab.register('Ada', 100, 'secret1', 'r2-ada@example.com')
+    const ext = collab.register('Ext', 101, 'secret1', 'r2-ext@example.com')
+    const bob = collab.register('Bob', 102, 'secret1', 'r2-bob@example.com')
+    const wsA = collab.createWorkspace(ada.id, 'WS A', 103)
+    const wsB = collab.createWorkspace(ada.id, 'WS B', 104)
+    collab.addMemberByEmail(ada.id, wsA.id, ext.email)
+    collab.addMemberByEmail(ada.id, wsA.id, bob.email)
+    collab.addMemberByEmail(ada.id, wsB.id, bob.email)
+    db.prepare(`UPDATE workspace_members SET member_kind = 'external' WHERE workspace_id = ? AND account_id = ?`).run(
+      wsA.id,
+      ext.id,
+    )
+
+    const asAdaWsA = <T>(fn: () => T) => runWithAccount(ada.id, () => runWithRequestWorkspace(wsA.id, fn))
+    const asAdaWsB = <T>(fn: () => T) => runWithAccount(ada.id, () => runWithRequestWorkspace(wsB.id, fn))
+
+    asAdaWsA(() => {
+      collab.attach(wsA.id, '/pages', 'doc-ext', 110, { accessMode: 'private' })
+      collab.attach(wsA.id, '/pages', 'doc-guest-edit', 111, { accessMode: 'private' })
+      collab.attach(wsA.id, '/agents', 'ag-ws-a', 112, { accessMode: 'private' })
+    })
+    asAdaWsB(() => {
+      collab.attach(wsB.id, '/agents', 'ag-ws-b', 113, { accessMode: 'private' })
+    })
+
+    // 1. shareWithAccount enforces allowExternalShare for external collaborators
+    collab.updateWorkspacePermissions(ada.id, wsA.id, { collections: { '/pages': { allowExternalShare: false } } })
+    assert.throws(
+      () => asAdaWsA(() => collab.shareWithAccount(ada.id, '/pages', 'doc-ext', ext.id, 'viewer')),
+      /关闭该数据类型的外部分享/,
+    )
+
+    // Re-enable external share to test guest editor invites
+    collab.updateWorkspacePermissions(ada.id, wsA.id, { collections: { '/pages': { allowExternalShare: true } } })
+    const pageGuestInv = asAdaWsA(() => collab.createGuestInvite(ada.id, ' /pages ', ' doc-guest-edit ', 'editor', 1, 200))
+    assert.equal(pageGuestInv.collection, '/pages')
+    assert.equal(pageGuestInv.recordId, 'doc-guest-edit')
+    assert.equal(pageGuestInv.role, 'editor')
+    const pageGuest = collab.acceptGuestInvite(pageGuestInv.token, 'Guest Editor', 201)
+    assert.equal(
+      collab.authorization.authorize(
+        { type: 'account', accountId: pageGuest.id, workspaceId: wsA.id },
+        'resource:update',
+        { type: 'record', workspaceId: wsA.id, collection: '/pages', recordId: 'doc-guest-edit' },
+      ).allowed,
+      true,
+      'guest with explicit editor grant on /pages must be allowed to edit',
+    )
+
+    // Guest invite on /agents must persist effectiveResourceRole = 'viewer' and block editing
+    const agentGuestInv = asAdaWsA(() => collab.createGuestInvite(ada.id, '/agents', 'ag-ws-a', 'editor', 1, 202))
+    assert.equal(agentGuestInv.role, 'viewer')
+    const agentGuest = collab.acceptGuestInvite(agentGuestInv.token, 'Guest Agent Viewer', 203)
+    assert.equal(
+      collab.authorization.authorize(
+        { type: 'account', accountId: agentGuest.id, workspaceId: wsA.id },
+        'resource:update',
+        { type: 'record', workspaceId: wsA.id, collection: '/agents', recordId: 'ag-ws-a' },
+      ).allowed,
+      false,
+      'guest on /agents must stay capped at viewer',
+    )
+
+    // 2. listPublicPluginReleases(pluginId?, { includeTakenDown: true }) exposes taken-down plugins for SuperAdmin
+    const sub = collab.submitPublicPlugin({
+      pluginId: 'r2-pub-plug',
+      versionHash: 'a'.repeat(64),
+      versionLabel: '1.0.0',
+      workspaceId: wsA.id,
+      submittedBy: ada.id,
+      manifest: { id: 'r2-pub-plug', name: 'R2 Plug' },
+    })
+    collab.reviewPublicPluginSubmission(sub.id, { approve: true, reviewerId: ada.id })
+    assert.equal(collab.listPublicPluginReleases().some((r) => r.pluginId === 'r2-pub-plug'), true)
+    collab.setPluginTakedown('r2-pub-plug', true, { byAccountId: ada.id, reason: 'test takedown' })
+    assert.equal(collab.listPublicPluginReleases().some((r) => r.pluginId === 'r2-pub-plug'), false)
+    assert.equal(collab.listPublicPluginReleases('r2-pub-plug').length, 0)
+    assert.equal(
+      collab.listPublicPluginReleases(undefined, { includeTakenDown: true }).some((r) => r.pluginId === 'r2-pub-plug'),
+      true,
+    )
+    assert.equal(collab.listPublicPluginReleases('r2-pub-plug', { includeTakenDown: true }).length, 1)
+
+    // 3. removeMember deletes session_execution_leases ONLY for workspace sessions, preserving leases in other workspaces
+    db.prepare(
+      `INSERT INTO session_execution_leases (session_id, account_id, lease_id, executor_id, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run('ag-ws-a', bob.id, 'lease-a', 'exec-1', 999_999, 100)
+    db.prepare(
+      `INSERT INTO session_execution_leases (session_id, account_id, lease_id, executor_id, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run('ag-ws-b', bob.id, 'lease-b', 'exec-1', 999_999, 100)
+
+    collab.removeMember(ada.id, wsA.id, bob.id)
+    const remainingLeases = (
+      db.prepare('SELECT session_id FROM session_execution_leases WHERE account_id = ?').all(bob.id) as Array<{
+        session_id: string
+      }>
+    ).map((r) => r.session_id)
+    assert.deepEqual(remainingLeases, ['ag-ws-b'])
+  } finally {
+    db.close()
+  }
+})

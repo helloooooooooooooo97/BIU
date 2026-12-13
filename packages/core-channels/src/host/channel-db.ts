@@ -5,13 +5,37 @@ import type { DatabaseSync } from 'node:sqlite'
 import { LRUCache } from 'lru-cache'
 import { biuSqlitePath, scopedBiuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
-import { ensureChannelsSchema, isPostgresHandle } from '@biu/host-storage/sqlite'
+import { ensureChannelsSchema, isPostgresHandle, unwrapSqliteHandle } from '@biu/host-storage/sqlite'
 import { maxOpenWorkspaceShards, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
 
 const PROD_INODE_RECHECK_MS = 60_000
 let savepointSeq = 0
 const activeTxDepth = new WeakMap<DatabaseSync, number>()
+/**
+ * FTS5 可用性按「原始连接」记忆：同一物理连接会被连接池 / 语句缓存包成多个代理对象，
+ * 以代理为键会导致每个新代理都重新查询 sqlite_master。
+ */
 const channelMessagesFtsReady = new WeakMap<DatabaseSync, boolean>()
+/** 已完成 `ensureChannelMessagesFts` 校验的原始连接 → 校验时的 `PRAGMA schema_version`（DDL 变化后自动重新校验）。 */
+const channelMessagesFtsEnsured = new WeakMap<DatabaseSync, number>()
+
+function readSchemaVersion(db: DatabaseSync): number | null {
+  try {
+    const row = db.prepare('PRAGMA schema_version').get() as { schema_version?: number } | undefined
+    const v = Number(row?.schema_version)
+    return Number.isFinite(v) ? v : null
+  } catch {
+    return null
+  }
+}
+
+function rawHandle(db: DatabaseSync): DatabaseSync {
+  try {
+    return unwrapSqliteHandle(db)
+  } catch {
+    return db
+  }
+}
 
 const CHANNEL_MESSAGES_FTS_TRIGGERS_SQL = `
   CREATE TRIGGER IF NOT EXISTS channel_messages_fts_ai AFTER INSERT ON channel_messages BEGIN
@@ -36,16 +60,29 @@ const CHANNEL_MESSAGES_FTS_TRIGGERS_SQL = `
  * Returns `false` if SQLite FTS5 trigram is unavailable or the database is read-only.
  */
 export function ensureChannelMessagesFts(db: DatabaseSync): boolean {
+  const raw = rawHandle(db)
   if (isPostgresHandle(db)) {
-    channelMessagesFtsReady.set(db, false)
+    channelMessagesFtsReady.set(raw, false)
     return false
   }
+  const ensuredAt = channelMessagesFtsEnsured.get(raw)
+  if (ensuredAt !== undefined) {
+    const cached = channelMessagesFtsReady.get(raw)
+    if (cached !== undefined && readSchemaVersion(db) === ensuredAt) return cached
+  }
+  const ready = ensureChannelMessagesFtsUncached(db, raw)
+  const version = readSchemaVersion(db)
+  if (version !== null) channelMessagesFtsEnsured.set(raw, version)
+  return ready
+}
+
+function ensureChannelMessagesFtsUncached(db: DatabaseSync, raw: DatabaseSync): boolean {
   try {
     const hasMessagesTable = Boolean(
       db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'channel_messages' LIMIT 1`).get(),
     )
     if (!hasMessagesTable) {
-      channelMessagesFtsReady.set(db, false)
+      channelMessagesFtsReady.set(raw, false)
       return false
     }
 
@@ -71,7 +108,7 @@ export function ensureChannelMessagesFts(db: DatabaseSync): boolean {
       if (Number(trigRow?.cnt ?? 0) < 3) {
         db.exec(CHANNEL_MESSAGES_FTS_TRIGGERS_SQL)
       }
-      channelMessagesFtsReady.set(db, true)
+      channelMessagesFtsReady.set(raw, true)
       return true
     }
 
@@ -93,38 +130,45 @@ export function ensureChannelMessagesFts(db: DatabaseSync): boolean {
         SELECT rowid, text, attachments_json FROM channel_messages;
       `)
     })
-    channelMessagesFtsReady.set(db, true)
+    channelMessagesFtsReady.set(raw, true)
     return true
   } catch {
-    channelMessagesFtsReady.set(db, false)
+    channelMessagesFtsReady.set(raw, false)
     return false
   }
 }
 
 /** Returns whether `channel_messages_fts` (trigram) is available on `db`. */
 export function hasChannelMessagesFts(db: DatabaseSync): boolean {
+  const raw = rawHandle(db)
   if (isPostgresHandle(db)) {
-    channelMessagesFtsReady.set(db, false)
+    channelMessagesFtsReady.set(raw, false)
     return false
   }
-  const cached = channelMessagesFtsReady.get(db)
+  const cached = channelMessagesFtsReady.get(raw)
   if (cached !== undefined) return cached
   try {
     const ftsRow = db
       .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'channel_messages_fts' LIMIT 1`)
       .get() as { sql?: string } | undefined
     const ready = Boolean(ftsRow?.sql && /\btrigram\b/i.test(ftsRow.sql))
-    channelMessagesFtsReady.set(db, ready)
+    channelMessagesFtsReady.set(raw, ready)
     return ready
   } catch {
-    channelMessagesFtsReady.set(db, false)
+    channelMessagesFtsReady.set(raw, false)
     return false
   }
 }
 
 /** Clears the cached FTS5 availability flag for `db` (e.g. if the virtual table was dropped externally). */
 export function invalidateChannelMessagesFtsCache(db: DatabaseSync): void {
-  channelMessagesFtsReady.delete(db)
+  const raw = rawHandle(db)
+  channelMessagesFtsReady.delete(raw)
+  channelMessagesFtsEnsured.delete(raw)
+  if (raw !== db) {
+    channelMessagesFtsReady.delete(db)
+    channelMessagesFtsEnsured.delete(db)
+  }
 }
 
 /** Runs `fn` inside a single `BEGIN IMMEDIATE ... COMMIT` transaction (or SAVEPOINT if already in a transaction). */
@@ -195,6 +239,7 @@ type CachedChannelDb = {
 
 /** Manages SQLite connection caching (by path + inode) and one-time channel schema/index bootstrap. */
 export class ChannelDbHandle {
+  /** 已完成聊天 schema + 索引 + FTS 引导的原始连接（按解包后的句柄记忆，连接池重开的新代理直接命中）。 */
   private schemaReady = new WeakSet<DatabaseSync>()
   private cachedDbByPath = new LRUCache<string, CachedChannelDb>({
     max: Math.max(256, maxOpenWorkspaceShards()),
@@ -286,17 +331,15 @@ export class ChannelDbHandle {
         }
       }
     }
-    if (!this.schemaReady.has(conn)) {
+    const raw = rawHandle(conn)
+    if (!this.schemaReady.has(raw)) {
+      // ensureChannelsSchema 已负责补齐 channels.config_json 等旧库缺失列，并按原始连接 + schema_version 记忆。
       ensureChannelsSchema(conn)
-      const cols = (conn.prepare(`PRAGMA table_info(channels)`).all() as Array<{ name: string }>).map((c) => c.name)
-      if (cols.length > 0 && !cols.includes('config_json')) {
-        conn.exec(`ALTER TABLE channels ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}'`)
-      }
       conn.exec(
         `CREATE INDEX IF NOT EXISTS idx_channel_messages_ch_created ON channel_messages(channel_id, created_at DESC, seq DESC)`,
       )
       ensureChannelMessagesFts(conn)
-      this.schemaReady.add(conn)
+      this.schemaReady.add(raw)
     }
     return conn
   }

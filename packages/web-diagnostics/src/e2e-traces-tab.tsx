@@ -17,7 +17,7 @@ import {
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
-import { useT } from '@biu/public-i18n/react'
+import { useLocale, useT } from '@biu/public-i18n/react'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { fetchTraceById } from './api.ts'
 import { ensureE2eProStyles } from './e2e-styles.ts'
@@ -66,15 +66,18 @@ const MAX_LEFT_PANE_WIDTH = 480
 const DEFAULT_LEFT_PANE_WIDTH = 310
 const SYNTHETIC_CLOCK_DRIFT_MS = 86_400_000
 
-interface JoinedFetchRow {
+export interface JoinedFetchRow {
   key: string
   fetch: ClientRouteFetchItem
+  clientDurationMs: number
+  effectiveDurationMs: number
+  trailingAsync?: boolean
   trace?: DiagnosticsTraceItem
   spans: DiagnosticsTraceSpan[]
   synthesizedSpans: boolean
 }
 
-interface E2eTimelineEntry {
+export interface E2eTimelineEntry {
   id: string
   kind: 'route' | 'unlinked'
   routeGroup: string
@@ -83,6 +86,7 @@ interface E2eTimelineEntry {
   rawPath?: string
   trigger: ClientRouteTraceSample['trigger'] | 'direct'
   startedAt: number
+  clientDurationMs?: number
   durationMs: number
   fetchRows: JoinedFetchRow[]
   linkedTraces: DiagnosticsTraceItem[]
@@ -119,6 +123,19 @@ interface WaterfallHoverBarInfo {
   isCritical?: boolean
 }
 
+export interface E2eRouteAggregationRow {
+  route: string
+  visits: number
+  p50Ms: number
+  p95Ms: number
+  avgApiPerNav: number
+  avgSqlPerNav: number
+  maxSqlPerNav: number
+  avgSqlMsPerNav: number
+  totalSqlCount: number
+  errorVisits: number
+}
+
 type InspectedNode =
   | { kind: 'entry' }
   | { kind: 'fetch'; fetchKey: string }
@@ -132,40 +149,193 @@ function clampNumber(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
 
+const clampPct = clampNumber
+
 function formatSharePct(partMs: number, totalMs: number): number {
   const safeTotal = Math.max(0.1, totalMs)
   const pct = (Math.max(0, partMs) / safeTotal) * 100
   return Math.min(100, Math.round(pct * 10) / 10)
 }
 
+function round1(value: number): number {
+  return Math.round(value * 10) / 10
+}
+
+export function computeBarStyle(
+  startOffsetMs: number,
+  durationMs: number,
+  timelineMs: number,
+): { left: string; width: string } {
+  const safeTotal = Math.max(timelineMs, 0.1)
+  const leftPct = clampPct((Math.max(0, startOffsetMs) / safeTotal) * 100, 0, 98.5)
+  const rawWidthPct = (Math.max(0.1, durationMs) / safeTotal) * 100
+  const widthPct = clampPct(rawWidthPct, 1.5, 100 - leftPct)
+  return {
+    left: `${leftPct.toFixed(2)}%`,
+    width: `${widthPct.toFixed(2)}%`,
+  }
+}
+
+export function computeGroupBarLayout(
+  groupStartMs: number,
+  groupDurationMs: number,
+  timelineMs: number,
+): {
+  overflowed: boolean
+  parentStyle: { left: string; width: string }
+  childStyle: (spanStartOffsetMs: number, spanDurationMs: number) => { left: string; width: string }
+} {
+  const safeTimeline = Math.max(timelineMs, 0.1)
+  const safeStart = Math.max(0, groupStartMs)
+  const safeDur = Math.max(0.1, groupDurationMs)
+  if (safeStart + safeDur <= safeTimeline * 1.001) {
+    return {
+      overflowed: false,
+      parentStyle: computeBarStyle(safeStart, safeDur, safeTimeline),
+      childStyle: (spStart, spDur) =>
+        computeBarStyle(safeStart + Math.max(0, spStart), spDur, safeTimeline),
+    }
+  }
+  if (safeStart < safeTimeline * 0.65) {
+    const localTotal = safeStart + safeDur
+    return {
+      overflowed: true,
+      parentStyle: computeBarStyle(safeStart, safeDur, localTotal),
+      childStyle: (spStart, spDur) =>
+        computeBarStyle(safeStart + Math.max(0, spStart), spDur, localTotal),
+    }
+  }
+  const tailStartPct = 65
+  const tailSpanPct = 35
+  return {
+    overflowed: true,
+    parentStyle: {
+      left: `${tailStartPct.toFixed(2)}%`,
+      width: `${tailSpanPct.toFixed(2)}%`,
+    },
+    childStyle: (spStart, spDur) => {
+      const relStart = clampPct(Math.max(0, spStart) / safeDur, 0, 0.96)
+      const leftPct = tailStartPct + relStart * tailSpanPct
+      const widthPct = clampPct((Math.max(0.1, spDur) / safeDur) * tailSpanPct, 1.5, 100 - leftPct)
+      return {
+        left: `${leftPct.toFixed(2)}%`,
+        width: `${widthPct.toFixed(2)}%`,
+      }
+    },
+  }
+}
+
 function buildJoinedFetchRow(
   key: string,
   fetchItem: ClientRouteFetchItem,
   trace: DiagnosticsTraceItem | undefined,
+  trailingAsync = false,
 ): JoinedFetchRow {
+  const clientDurationMs = Math.max(0, fetchItem.durationMs)
   if (!trace) {
     return {
       key,
       fetch: fetchItem,
+      clientDurationMs,
+      effectiveDurationMs: clientDurationMs,
+      ...(trailingAsync ? { trailingAsync: true } : {}),
       spans: [],
       synthesizedSpans: false,
     }
   }
   const resolved = resolveTraceSpans(trace)
+  let maxSpanEnd = 0
+  for (const sp of resolved.spans) {
+    const spEnd = Math.max(0, sp.startOffsetMs) + Math.max(0, sp.durationMs)
+    if (spEnd > maxSpanEnd) maxSpanEnd = spEnd
+  }
+  const effectiveDurationMs = round1(Math.max(clientDurationMs, trace.totalMs, maxSpanEnd))
   return {
     key,
     fetch: {
       ...fetchItem,
+      durationMs: effectiveDurationMs,
       status: fetchItem.status ?? trace.status,
       error: Boolean(fetchItem.error || (fetchItem.status ?? trace.status) >= 400),
     },
+    clientDurationMs,
+    effectiveDurationMs,
+    ...(trailingAsync ? { trailingAsync: true } : {}),
     trace,
     spans: resolved.spans,
     synthesizedSpans: resolved.synthesized,
   }
 }
 
-function buildE2eDataset(
+export function buildE2eRouteAggregations(entries: readonly E2eTimelineEntry[]): E2eRouteAggregationRow[] {
+  const grouped = new Map<
+    string,
+    {
+      durations: number[]
+      sqlCounts: number[]
+      totalApi: number
+      totalSql: number
+      totalSqlMs: number
+      errorVisits: number
+    }
+  >()
+
+  for (const entry of entries) {
+    if (entry.kind !== 'route') continue
+    const route = entry.route || '/'
+    let bucket = grouped.get(route)
+    if (!bucket) {
+      bucket = {
+        durations: [],
+        sqlCounts: [],
+        totalApi: 0,
+        totalSql: 0,
+        totalSqlMs: 0,
+        errorVisits: 0,
+      }
+      grouped.set(route, bucket)
+    }
+    bucket.durations.push(entry.durationMs)
+    bucket.sqlCounts.push(entry.totalSqlCount)
+    bucket.totalApi += entry.totalApiCount
+    bucket.totalSql += entry.totalSqlCount
+    bucket.totalSqlMs += entry.totalSqlMs
+    if (entry.errorCount > 0) bucket.errorVisits += 1
+  }
+
+  const rows: E2eRouteAggregationRow[] = []
+  for (const [route, bucket] of grouped.entries()) {
+    const visits = bucket.durations.length
+    if (visits === 0) continue
+    let maxSqlPerNav = 0
+    for (const c of bucket.sqlCounts) {
+      if (c > maxSqlPerNav) maxSqlPerNav = c
+    }
+    rows.push({
+      route,
+      visits,
+      p50Ms: round1(computePercentile(bucket.durations, 50) ?? 0),
+      p95Ms: round1(computePercentile(bucket.durations, 95) ?? 0),
+      avgApiPerNav: round1(bucket.totalApi / visits),
+      avgSqlPerNav: round1(bucket.totalSql / visits),
+      maxSqlPerNav,
+      avgSqlMsPerNav: round1(bucket.totalSqlMs / visits),
+      totalSqlCount: bucket.totalSql,
+      errorVisits: bucket.errorVisits,
+    })
+  }
+
+  return rows.sort(
+    (a, b) =>
+      b.maxSqlPerNav - a.maxSqlPerNav ||
+      b.avgSqlPerNav - a.avgSqlPerNav ||
+      b.p95Ms - a.p95Ms ||
+      b.visits - a.visits ||
+      a.route.localeCompare(b.route),
+  )
+}
+
+export function buildE2eDataset(
   routeTraces: readonly ClientRouteTraceSample[],
   backendTraces: readonly DiagnosticsTraceItem[],
   serverLogs: readonly DiagnosticsServerLogItem[],
@@ -230,13 +400,30 @@ function buildE2eDataset(
       fetchRows.push(buildJoinedFetchRow(`${navId}:f:${i}:${tid ?? f.path}`, f, trace))
     }
 
+    let clientSyncWindowMs = Math.max(0, rt.durationMs)
+    for (const row of fetchRows) {
+      clientSyncWindowMs = Math.max(
+        clientSyncWindowMs,
+        Math.max(0, row.fetch.startOffsetMs) + row.effectiveDurationMs,
+      )
+    }
+
     const derivedAgentTraces: DiagnosticsTraceItem[] = []
     for (const tr of linkedMap.values()) {
       if (matchedInFetchRows.has(tr.traceId)) continue
       if (tr.kind === 'agent' || tr.kind === 'task') {
         derivedAgentTraces.push(tr)
       } else {
-        const approxOffset = Math.max(0, Math.min(Math.max(rt.durationMs, tr.totalMs), tr.ts - rt.startedAt))
+        const rawDelta = tr.ts - rt.startedAt
+        const approxOffset =
+          !Number.isFinite(rawDelta) || rawDelta < 0
+            ? 0
+            : rawDelta > 30_000
+              ? clientSyncWindowMs
+              : round1(rawDelta)
+        const isTrailingAsync =
+          clientSyncWindowMs >= 20 &&
+          approxOffset > Math.max(clientSyncWindowMs * 3, clientSyncWindowMs + 1_000)
         fetchRows.push(
           buildJoinedFetchRow(
             `${navId}:b:${tr.traceId}`,
@@ -245,11 +432,12 @@ function buildE2eDataset(
               method: tr.method,
               path: tr.pattern,
               status: tr.status,
-              startOffsetMs: Number.isFinite(approxOffset) ? approxOffset : 0,
+              startOffsetMs: approxOffset,
               durationMs: tr.totalMs,
               error: tr.status >= 400,
             },
             tr,
+            isTrailingAsync,
           ),
         )
       }
@@ -257,6 +445,17 @@ function buildE2eDataset(
 
     fetchRows.sort((a, b) => a.fetch.startOffsetMs - b.fetch.startOffsetMs)
     derivedAgentTraces.sort((a, b) => a.ts - b.ts)
+
+    let effectiveRouteDurationMs = Math.max(0, rt.durationMs)
+    for (const row of fetchRows) {
+      if (!row.trailingAsync) {
+        effectiveRouteDurationMs = Math.max(
+          effectiveRouteDurationMs,
+          Math.max(0, row.fetch.startOffsetMs) + row.effectiveDurationMs,
+        )
+      }
+    }
+    effectiveRouteDurationMs = round1(effectiveRouteDurationMs)
 
     const allLinkedTraces = [...linkedMap.values()]
     const linkedTraceIdSet = new Set<string>(allLinkedTraces.map((tr) => tr.traceId))
@@ -308,7 +507,8 @@ function buildE2eDataset(
       rawPath: rt.rawPath,
       trigger: rt.trigger,
       startedAt: rt.startedAt,
-      durationMs: rt.durationMs,
+      clientDurationMs: rt.durationMs,
+      durationMs: effectiveRouteDurationMs,
       fetchRows,
       linkedTraces: allLinkedTraces,
       derivedAgentTraces,
@@ -318,7 +518,7 @@ function buildE2eDataset(
       totalSqlCount,
       totalSqlMs,
       errorCount,
-      hasSlow: rt.durationMs >= SLOW_ROUTE_LATENCY_MS || hasSlowTrace,
+      hasSlow: effectiveRouteDurationMs >= SLOW_ROUTE_LATENCY_MS || hasSlowTrace,
       hasSql: totalSqlCount > 0 || hasSpanSql,
       hasAgent: hasSpanAgent,
     })
@@ -1382,7 +1582,8 @@ export function DiagnosticsE2eTracesTab({
 }: DiagnosticsE2eTracesTabProps) {
   ensureE2eProStyles()
   const t = useT(DIAGNOSTICS_I18N_NS)
-
+  const locale = useLocale()
+  const isEn = locale === 'en-US'
   const [searchText, setSearchText] = useState(() => initialSqlFilter?.trim() ?? '')
   const [activeSqlFilter, setActiveSqlFilter] = useState(() => initialSqlFilter?.trim() ?? '')
   const [filterMode, setFilterMode] = useState<E2eFilterMode>('all')
@@ -1515,6 +1716,7 @@ export function DiagnosticsE2eTracesTab({
   }
 
   const routeOnlyEntries = entries.filter((e) => e.kind === 'route')
+  const routeAggregations = buildE2eRouteAggregations(routeOnlyEntries)
   const p95RouteMs = computePercentile(
     routeOnlyEntries.map((e) => e.durationMs),
     95,
@@ -1756,30 +1958,37 @@ export function DiagnosticsE2eTracesTab({
     return t('e2e.filterAll')
   }
 
-  // Compute waterfall scale and critical path for activeEntry
+  // Compute waterfall scale and critical path for activeEntry without squashing primary bars when trailing async work runs much later
   let timelineMs = 1
   let slowestFetchIdx = -1
   if (activeEntry) {
-    let maxSyncEnd = Math.max(activeEntry.durationMs, 1)
+    let coreSyncEnd = Math.max(activeEntry.durationMs, 1)
+    let maxAllSyncEnd = coreSyncEnd
     let slowestDur = -1
     for (let i = 0; i < activeEntry.fetchRows.length; i += 1) {
       const row = activeEntry.fetchRows[i]!
-      const dur = Math.max(row.fetch.durationMs, row.trace?.totalMs ?? 0)
+      const dur = row.effectiveDurationMs
       if (dur > slowestDur) {
         slowestDur = dur
         slowestFetchIdx = i
       }
-      maxSyncEnd = Math.max(maxSyncEnd, row.fetch.startOffsetMs + dur)
-      for (const sp of row.spans) {
-        maxSyncEnd = Math.max(maxSyncEnd, row.fetch.startOffsetMs + sp.startOffsetMs + sp.durationMs)
+      const rowEnd = Math.max(0, row.fetch.startOffsetMs) + dur
+      maxAllSyncEnd = Math.max(maxAllSyncEnd, rowEnd)
+      if (!row.trailingAsync) {
+        coreSyncEnd = Math.max(coreSyncEnd, rowEnd)
       }
     }
-    let maxAsyncEnd = maxSyncEnd
+    const syncTimelineMs = maxAllSyncEnd <= coreSyncEnd * 3 ? maxAllSyncEnd : coreSyncEnd
+    let maxAsyncEnd = syncTimelineMs
     for (const ag of activeEntry.derivedAgentTraces) {
       const offset = Math.max(0, ag.ts - activeEntry.startedAt)
-      maxAsyncEnd = Math.max(maxAsyncEnd, offset + ag.totalMs)
+      let agDur = Math.max(0, ag.totalMs)
+      for (const sp of resolveTraceSpans(ag).spans) {
+        agDur = Math.max(agDur, Math.max(0, sp.startOffsetMs) + Math.max(0, sp.durationMs))
+      }
+      maxAsyncEnd = Math.max(maxAsyncEnd, offset + agDur)
     }
-    timelineMs = maxAsyncEnd <= maxSyncEnd * 4 ? maxAsyncEnd : maxSyncEnd
+    timelineMs = maxAsyncEnd <= syncTimelineMs * 3 ? maxAsyncEnd : syncTimelineMs
   }
 
   const activeZoom =
@@ -2105,6 +2314,88 @@ export function DiagnosticsE2eTracesTab({
           onToggleSort={handleToggleMatrixSort}
           onSelectRoute={handleSelectMatrixRoute}
         />
+      ) : null}
+
+      {/* Route Aggregation Summary Table (Per-Navigation SQL & Latency) */}
+      {routeAggregations.length > 0 ? (
+        <div className="biu-diag-section" data-testid="diag-e2e-route-summary">
+          <div className="biu-diag-section-head">
+            <h4 className="biu-diag-section-title">
+              {isEn ? 'Route Aggregation (Per-Navigation SQL & Latency)' : '路由聚合统计（单次导航 SQL 与延迟）'}
+            </h4>
+            <span className="biu-diag-muted">
+              {isEn
+                ? `${routeAggregations.length} routes · click a row to filter`
+                : `${routeAggregations.length} 条路由 · 点击行可按路由筛选`}
+            </span>
+          </div>
+          <div className="biu-diag-table-wrap">
+            <table className="biu-diag-table" data-testid="diag-e2e-route-summary-table">
+              <thead>
+                <tr>
+                  <th>{isEn ? 'Route' : '前端路由'}</th>
+                  <th className="is-num">{isEn ? 'Visits' : '访问次数'}</th>
+                  <th className="is-num">P50</th>
+                  <th className="is-num">P95</th>
+                  <th className="is-num">{isEn ? 'Avg API / Nav' : '均 API / 次'}</th>
+                  <th className="is-num">{isEn ? 'Avg SQL / Nav' : '均 SQL / 次'}</th>
+                  <th className="is-num">{isEn ? 'Max SQL / Nav' : '峰值 SQL / 次'}</th>
+                  <th className="is-num">{isEn ? 'Avg SQL Time (Total)' : '均 SQL 耗时（累计）'}</th>
+                  <th className="is-num">{isEn ? 'Errors' : '异常'}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {routeAggregations.map((row) => {
+                  const isFiltered = routeFilter === row.route
+                  return (
+                    <tr
+                      key={row.route}
+                      data-testid={`diag-e2e-route-agg-${row.route}`}
+                      style={{
+                        cursor: 'pointer',
+                        ...(isFiltered ? { background: 'var(--biu-color-bg-hover)' } : {}),
+                      }}
+                      onClick={() => setRouteFilter((prev) => (prev === row.route ? '' : row.route))}
+                    >
+                      <td>
+                        <span className="biu-diag-code">{row.route}</span>
+                      </td>
+                      <td className="is-num">{formatCount(row.visits)}</td>
+                      <td className="is-num">{formatMs(row.p50Ms)}</td>
+                      <td className="is-num">
+                        <strong>{formatMs(row.p95Ms)}</strong>
+                      </td>
+                      <td className="is-num">{row.avgApiPerNav}</td>
+                      <td className="is-num" data-testid={`diag-e2e-route-avg-sql-${row.route}`}>
+                        {row.avgSqlPerNav}
+                      </td>
+                      <td className="is-num" data-testid={`diag-e2e-route-max-sql-${row.route}`}>
+                        {row.maxSqlPerNav >= 20 ? (
+                          <span className={`biu-diag-tag is-${row.maxSqlPerNav >= 50 ? 'danger' : 'warn'}`}>
+                            {formatCount(row.maxSqlPerNav)}
+                          </span>
+                        ) : (
+                          formatCount(row.maxSqlPerNav)
+                        )}
+                      </td>
+                      <td className="is-num" data-testid={`diag-e2e-route-total-sql-${row.route}`}>
+                        {formatMs(row.avgSqlMsPerNav)}{' '}
+                        <span className="biu-diag-muted">({formatCount(row.totalSqlCount)})</span>
+                      </td>
+                      <td className="is-num">
+                        {row.errorVisits > 0 ? (
+                          <span className="biu-diag-tag is-danger">{formatCount(row.errorVisits)}</span>
+                        ) : (
+                          '0'
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
       ) : null}
 
       {/* Filter Toolbar */}
@@ -2451,7 +2742,8 @@ export function DiagnosticsE2eTracesTab({
                       inspectedNode.kind === 'fetch' && inspectedNode.fetchKey === row.key
                     const status = row.fetch.status ?? row.trace?.status
                     const isErr = Boolean(row.fetch.error || (status !== undefined && status >= 400))
-                    const dur = Math.max(row.fetch.durationMs, row.trace?.totalMs ?? 0)
+                    const dur = row.effectiveDurationMs
+                    const rowLayout = computeGroupBarLayout(row.fetch.startOffsetMs, dur, timelineMs)
                     const isFetchCritical = showCriticalPath && criticalPath.criticalFetchKeys.has(row.key)
                     const isFetchDimmed = showCriticalPath && !isFetchCritical
 
@@ -2522,14 +2814,22 @@ export function DiagnosticsE2eTracesTab({
                               className={`biu-diag-gantt-bar is-fetch${isErr ? ' is-error' : ''}${
                                 isFetchCritical ? ' is-critical' : ''
                               }`}
-                              style={computeZoomedBarStyle(
-                                row.fetch.startOffsetMs,
-                                dur,
-                                viewStartMs,
-                                viewEndMs,
-                              )}
+                              style={
+                                !activeZoom && rowLayout.overflowed
+                                  ? rowLayout.parentStyle
+                                  : computeZoomedBarStyle(
+                                      row.fetch.startOffsetMs,
+                                      dur,
+                                      viewStartMs,
+                                      viewEndMs,
+                                    )
+                              }
                             />
-                            <span className="biu-diag-gantt-dur">{formatMs(dur)}</span>
+                            <span className="biu-diag-gantt-dur">
+                              {rowLayout.overflowed
+                                ? `+${formatMs(row.fetch.startOffsetMs)} · ${formatMs(dur)}`
+                                : formatMs(dur)}
+                            </span>
                           </div>
                         </div>
 
@@ -2598,12 +2898,16 @@ export function DiagnosticsE2eTracesTab({
                                       className={`biu-diag-gantt-bar ${spanKindClass(span.kind)}${
                                         span.status === 'error' ? ' is-error' : ''
                                       }${isSpanCritical ? ' is-critical' : ''}`}
-                                      style={computeZoomedBarStyle(
-                                        absStart,
-                                        span.durationMs,
-                                        viewStartMs,
-                                        viewEndMs,
-                                      )}
+                                      style={
+                                        !activeZoom && rowLayout.overflowed
+                                          ? rowLayout.childStyle(span.startOffsetMs, span.durationMs)
+                                          : computeZoomedBarStyle(
+                                              absStart,
+                                              span.durationMs,
+                                              viewStartMs,
+                                              viewEndMs,
+                                            )
+                                      }
                                     />
                                     <span className="biu-diag-gantt-dur">{formatMs(span.durationMs)}</span>
                                   </div>
@@ -2634,6 +2938,11 @@ export function DiagnosticsE2eTracesTab({
                     {activeEntry.derivedAgentTraces.map((ag) => {
                       const agOffset = Math.max(0, ag.ts - activeEntry.startedAt)
                       const agSpans = resolveTraceSpans(ag).spans
+                      let agDur = Math.max(0, ag.totalMs)
+                      for (const sp of agSpans) {
+                        agDur = Math.max(agDur, Math.max(0, sp.startOffsetMs) + Math.max(0, sp.durationMs))
+                      }
+                      const agLayout = computeGroupBarLayout(agOffset, agDur, timelineMs)
                       const isAgSelected = inspectedNode.kind === 'agent' && inspectedNode.traceId === ag.traceId
                       return (
                         <div key={ag.traceId} className="biu-diag-section" style={{ gap: 2 }}>
@@ -2668,9 +2977,15 @@ export function DiagnosticsE2eTracesTab({
                             <div className="biu-diag-gantt-track">
                               <div
                                 className={`biu-diag-gantt-bar is-agent${ag.status >= 400 ? ' is-error' : ''}`}
-                                style={computeZoomedBarStyle(agOffset, ag.totalMs, viewStartMs, viewEndMs)}
+                                style={
+                                  !activeZoom && agLayout.overflowed
+                                    ? agLayout.parentStyle
+                                    : computeZoomedBarStyle(agOffset, agDur, viewStartMs, viewEndMs)
+                                }
                               />
-                              <span className="biu-diag-gantt-dur">{formatMs(ag.totalMs)}</span>
+                              <span className="biu-diag-gantt-dur">
+                                {agLayout.overflowed ? `+${formatMs(agOffset)} · ${formatMs(agDur)}` : formatMs(agDur)}
+                              </span>
                             </div>
                           </div>
 
@@ -2728,12 +3043,16 @@ export function DiagnosticsE2eTracesTab({
                                     className={`biu-diag-gantt-bar ${spanKindClass(sp.kind)}${
                                       sp.status === 'error' ? ' is-error' : ''
                                     }`}
-                                    style={computeZoomedBarStyle(
-                                      agOffset + sp.startOffsetMs,
-                                      sp.durationMs,
-                                      viewStartMs,
-                                      viewEndMs,
-                                    )}
+                                    style={
+                                      !activeZoom && agLayout.overflowed
+                                        ? agLayout.childStyle(sp.startOffsetMs, sp.durationMs)
+                                        : computeZoomedBarStyle(
+                                            agOffset + sp.startOffsetMs,
+                                            sp.durationMs,
+                                            viewStartMs,
+                                            viewEndMs,
+                                          )
+                                    }
                                   />
                                   <span className="biu-diag-gantt-dur">{formatMs(sp.durationMs)}</span>
                                 </div>

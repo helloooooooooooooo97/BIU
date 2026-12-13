@@ -61,13 +61,28 @@ export class RecordAccessStore {
     if (this.core.hasKnownRecordPolicy(workspaceId, collection, recordId)) {
       return
     }
-    this.core.authorization.attach(
+    if (this.isPolicyRowInReadScope(workspaceId, collection, recordId)) return
+    const inserted = this.core.authorization.attach(
       { type: 'account', accountId: recordOwner, workspaceId },
       { type: 'record', workspaceId, collection, recordId },
       policy,
       now,
     )
-    this.core.noteRecordPolicyAttached(workspaceId, collection, recordId)
+    this.notePolicyAttachResult(workspaceId, collection, recordId, inserted)
+  }
+
+  /** 批量作用域内若该集合策略已被扫描且记录已存在，直接标记已知并跳过冗余写入。 */
+  private isPolicyRowInReadScope(workspaceId: string, collection: string, recordId: string): boolean {
+    const scoped = this.core.peekScopedCollectionPolicies(workspaceId, collection)
+    if (!scoped || !scoped.some((row) => row.record_id === recordId)) return false
+    this.core.noteRecordPolicyKnown(workspaceId, collection, recordId)
+    return true
+  }
+
+  /** 仅在真正插入新策略行时失效跨空间归属缓存；记录已存在时只记为已知。 */
+  private notePolicyAttachResult(workspaceId: string, collection: string, recordId: string, inserted: boolean) {
+    if (inserted) this.core.noteRecordPolicyAttached(workspaceId, collection, recordId)
+    else this.core.noteRecordPolicyKnown(workspaceId, collection, recordId)
   }
 
   /** 以显式 owner 挂载记录归属与策略（用于 /views 视图创建与默认种子视图懒初始化）。 */
@@ -87,13 +102,14 @@ export class RecordAccessStore {
     if (this.core.hasKnownRecordPolicy(workspaceId, collection, recordId)) {
       return
     }
-    this.core.authorization.attach(
+    if (this.isPolicyRowInReadScope(workspaceId, collection, recordId)) return
+    const inserted = this.core.authorization.attach(
       { type: 'account', accountId: recordOwner, workspaceId },
       { type: 'record', workspaceId, collection, recordId },
       policy,
       now,
     )
-    this.core.noteRecordPolicyAttached(workspaceId, collection, recordId)
+    this.notePolicyAttachResult(workspaceId, collection, recordId, inserted)
   }
 
   /** 移除记录在工作区内的归属、策略与定向授权（用于删除视图等硬删场景）。 */
@@ -486,6 +502,9 @@ export class RecordAccessStore {
       throw new CollabError('对方不是当前空间的成员或外部协作者', 409)
     }
     const collabKind: 'internal' | 'external' = membership.member_kind === 'member' ? 'internal' : 'external'
+    if (collabKind === 'external') {
+      this.core.assertExternalShareAllowed(workspaceId, target.collection)
+    }
     const effectiveRole: ResourceRole =
       target.collection === '/agents' ? this.core.validateAgentShareRole(workspaceId, role, collabKind) : role
     const resource = { type: 'record' as const, workspaceId, collection: target.collection, recordId: target.recordId }
@@ -669,23 +688,27 @@ export class RecordAccessStore {
         name: string
         access_mode: string
       }>
-      const memberRowsStmt = wsDb.prepare(
-        `SELECT member_id FROM channel_members WHERE channel_id = ? AND member_type = 'account'`,
-      )
-      return rows.map((r) => {
-        const cmRows = memberRowsStmt.all(r.id) as Array<{ member_id: string }>
-        let memberCount = 0
-        for (const cm of cmRows) {
-          if (wsMemberIds.has(cm.member_id)) memberCount += 1
-        }
-        return {
-          id: r.id,
-          name: String(r.name || r.id).trim(),
-          memberCount,
-          accessMode: r.access_mode === 'workspace' ? 'workspace' : 'private',
-          grantCount: grantCounts.get(r.id) ?? 0,
-        }
-      })
+      if (rows.length === 0) return []
+      const channelIds = rows.map((r) => r.id)
+      const placeholders = channelIds.map(() => '?').join(', ')
+      const cmRows = wsDb
+        .prepare(
+          `SELECT channel_id, member_id FROM channel_members
+           WHERE channel_id IN (${placeholders}) AND member_type = 'account'`,
+        )
+        .all(...channelIds) as Array<{ channel_id: string; member_id: string }>
+      const memberCounts = new Map<string, number>()
+      for (const cm of cmRows) {
+        if (!wsMemberIds.has(cm.member_id)) continue
+        memberCounts.set(cm.channel_id, (memberCounts.get(cm.channel_id) ?? 0) + 1)
+      }
+      return rows.map((r) => ({
+        id: r.id,
+        name: String(r.name || r.id).trim(),
+        memberCount: memberCounts.get(r.id) ?? 0,
+        accessMode: r.access_mode === 'workspace' ? 'workspace' : 'private',
+        grantCount: grantCounts.get(r.id) ?? 0,
+      }))
     } catch {
       return []
     }
@@ -1319,13 +1342,14 @@ export class RecordAccessStore {
     if (this.core.hasKnownRecordPolicy(workspaceId, collection, recordId)) {
       return
     }
-    await this.core.authorization.attachAsync(
+    if (this.isPolicyRowInReadScope(workspaceId, collection, recordId)) return
+    const inserted = await this.core.authorization.attachAsync(
       { type: 'account', accountId: recordOwner, workspaceId },
       { type: 'record', workspaceId, collection, recordId },
       policy,
       now,
     )
-    this.core.noteRecordPolicyAttached(workspaceId, collection, recordId)
+    this.notePolicyAttachResult(workspaceId, collection, recordId, inserted)
   }
 
   async attachAsAsync(
@@ -1344,13 +1368,14 @@ export class RecordAccessStore {
     if (this.core.hasKnownRecordPolicy(workspaceId, collection, recordId)) {
       return
     }
-    await this.core.authorization.attachAsync(
+    if (this.isPolicyRowInReadScope(workspaceId, collection, recordId)) return
+    const inserted = await this.core.authorization.attachAsync(
       { type: 'account', accountId: recordOwner, workspaceId },
       { type: 'record', workspaceId, collection, recordId },
       policy,
       now,
     )
-    this.core.noteRecordPolicyAttached(workspaceId, collection, recordId)
+    this.notePolicyAttachResult(workspaceId, collection, recordId, inserted)
   }
 
   async detachRecordAsync(workspaceId: string, collection: string, recordId: string): Promise<void> {
@@ -1894,6 +1919,9 @@ export class RecordAccessStore {
       throw new CollabError('对方不是当前空间的成员或外部协作者', 409)
     }
     const collabKind: 'internal' | 'external' = membership.member_kind === 'member' ? 'internal' : 'external'
+    if (collabKind === 'external') {
+      await this.core.assertExternalShareAllowedAsync(workspaceId, target.collection)
+    }
     const effectiveRole: ResourceRole =
       target.collection === '/agents'
         ? await this.core.validateAgentShareRoleAsync(workspaceId, role, collabKind)

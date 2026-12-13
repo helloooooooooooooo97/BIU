@@ -1,7 +1,6 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
-import { randomBytes } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Service, type Context } from 'cordis'
 import { BoundedMap } from '@biu/web-client/cache'
@@ -19,7 +18,7 @@ import {
   currentSessionId,
   normalizePromptLocale,
 } from '@biu/host-runtime/data-paths'
-import { getAccountPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
+import { bindObservability, getAccountPort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { skillsCollection } from './collection.ts'
 import {
@@ -28,6 +27,8 @@ import {
   sanitizeSkillWorkspaceId,
   SkillsStore,
   workspaceSkillRoot,
+  writeFileAtomicAsync,
+  writeFileAtomicSync,
   type SkillImportInput,
   type SkillRecord,
 } from './store.ts'
@@ -44,32 +45,6 @@ const MAX_USER_ENABLED_CACHE = 512
 
 function sanitizeAccountSegment(id: string): string {
   return id.trim().replace(/[^a-zA-Z0-9_-]/g, '')
-}
-
-function writeFileAtomicSync(path: string, content: string) {
-  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-  try {
-    writeFileSync(tmp, content, 'utf8')
-    renameSync(tmp, path)
-  } catch (error) {
-    try {
-      rmSync(tmp, { force: true })
-    } catch {
-      /* ignore */
-    }
-    throw error
-  }
-}
-
-async function writeFileAtomicAsync(path: string, content: string) {
-  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-  try {
-    await writeFile(tmp, content, 'utf8')
-    await rename(tmp, path)
-  } catch (error) {
-    await rm(tmp, { force: true }).catch(() => undefined)
-    throw error
-  }
 }
 
 export class SkillsService extends Service {
@@ -114,45 +89,16 @@ export class SkillsService extends Service {
       inner.database.register(skillsCollection(this))
     })
 
-    let attachedObs: ObservabilityPort | undefined
-    let detachObs: (() => void) | undefined
-    const bindObs = (obs: ObservabilityPort | undefined) => {
-      if (!obs || obs === attachedObs) return
-      detachObs?.()
-      attachedObs = obs
-      const disposers = [
-        obs.registerCacheStat('skills.workspaceStores', () => ({
-          size: this.workspaceStores.size,
-          maxSize: MAX_WORKSPACE_STORES_CACHE,
-        })),
-        obs.registerCacheStat('skills.userEnabledCache', () => ({
-          size: this.userEnabledCache.size,
-          maxSize: MAX_USER_ENABLED_CACHE,
-        })),
-      ]
-      detachObs = () => {
-        for (const d of disposers) d()
-      }
-    }
-    ctx.effect(() => {
-      bindObs(getObservabilityPort(ctx))
-      return () => {
-        detachObs?.()
-        detachObs = undefined
-        attachedObs = undefined
-      }
-    }, 'skills.observability')
-    ctx.inject(['observability'], (obsCtx) => {
-      const obs = getObservabilityPort(obsCtx)
-      bindObs(obs)
-      return () => {
-        if (attachedObs === obs) {
-          detachObs?.()
-          detachObs = undefined
-          attachedObs = undefined
-        }
-      }
-    })
+    bindObservability(ctx, 'skills.observability', (obs) => [
+      obs.registerCacheStat('skills.workspaceStores', () => ({
+        size: this.workspaceStores.size,
+        maxSize: MAX_WORKSPACE_STORES_CACHE,
+      })),
+      obs.registerCacheStat('skills.userEnabledCache', () => ({
+        size: this.userEnabledCache.size,
+        maxSize: MAX_USER_ENABLED_CACHE,
+      })),
+    ])
   }
 
   private isIdTakenByOtherWorkspace(id: string, fallbackWorkspaceId: string): boolean {
@@ -356,10 +302,6 @@ export class SkillsService extends Service {
     })
   }
 
-  private resolveEnabled(skill: SkillRecord): boolean {
-    return this.resolveSkillViewerActivation(skill).enabled
-  }
-
   private withAccountEnabled(skill: SkillRecord): SkillRecord & { activationScope?: string } {
     const view = this.resolveSkillViewerActivation(skill)
     return { ...skill, enabled: view.enabled, activationScope: view.summary }
@@ -460,6 +402,11 @@ export class SkillsService extends Service {
   async fileTextAsync(id: string, path: string): Promise<string> {
     if (!this.canReadSkill(id)) throw new Error(`permission denied: skill ${id}`)
     return (await this.requireStore().readFileAsync(id, path)).text
+  }
+
+  async fileBytesAsync(id: string, path: string): Promise<Buffer> {
+    if (!this.canReadSkill(id)) throw new Error(`permission denied: skill ${id}`)
+    return (await this.requireStore().readFileBytesAsync(id, path)).bytes
   }
 
   record(id: string) {
@@ -822,7 +769,7 @@ export function apply(ctx: Context) {
           route.send(400, { error: 'id and path are required' })
           return
         }
-        const file = await skills.fileTextAsync(id, path)
+        const file = await skills.fileBytesAsync(id, path)
         const name = path.split('/').pop() ?? path
         route.res.writeHead(200, {
           'content-type': skillFileMime(name),

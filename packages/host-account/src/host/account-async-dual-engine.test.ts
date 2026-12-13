@@ -13,7 +13,6 @@ import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import {
   PostgresSqlDriver,
   SqliteAsyncDriver,
-  ensurePostgresSchema,
   getPgSyncCallCount,
   resetPgSyncCallCount,
 } from '@biu/host-storage/sql-driver'
@@ -327,7 +326,7 @@ describe('host-account native async SqlDriverPort dual-engine parity', () => {
       // ALL async calls must go through pgDriver with ZERO calls to rawDb or PgDatabaseSync!
       const dummyDb = new DatabaseSync(':memory:')
       try {
-        await ensurePostgresSchema(pgDriver)
+        await pgDriver.queryOne('SELECT 1 AS ok')
         resetPgSyncCallCount()
         const store = new CollabStore(dummyDb, pgDriver)
         await runFullAccountAsyncWorkload(store, true)
