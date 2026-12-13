@@ -19,15 +19,21 @@ import {
 import { buildDefaultChannelName } from '../shared/channel-types.ts'
 import { inject as coreChannelsInject } from './index.ts'
 
-function waitFor(check: () => boolean, timeoutMs = 2500): Promise<void> {
+function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 2500): Promise<void> {
   const start = Date.now()
   return new Promise((resolve, reject) => {
-    const tick = () => {
-      if (check()) return resolve()
+    const tick = async () => {
+      try {
+        if (await check()) return resolve()
+      } catch (err) {
+        return reject(err)
+      }
       if (Date.now() - start > timeoutMs) return reject(new Error('waitFor timed out'))
-      setTimeout(tick, 15)
+      setTimeout(() => {
+        void tick()
+      }, 15)
     }
-    tick()
+    void tick()
   })
 }
 
@@ -253,27 +259,27 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
     try {
-      const created = asUser(alice.id, () =>
+      const created = await asUser(alice.id, () =>
         svc.createChannel({ name: '研发群', memberAccountIds: [bob.id], agentIds: ['ag-alice'] }),
       )
 
       // Bob 不能把 Alice 的 Agent 拉进群，也不能替 Alice 拉；但 Bob 可以拉自己的 ag-bob
-      assert.throws(() => asUser(bob.id, () => svc.addMember(created.channel.id, 'agent', 'ag-alice')), /只能将自己创建的 Agent/)
-      asUser(bob.id, () => svc.addMember(created.channel.id, 'agent', 'ag-bob'))
+      await assert.rejects(() => asUser(bob.id, () => svc.addMember(created.channel.id, 'agent', 'ag-alice')), /只能将自己创建的 Agent/)
+      await asUser(bob.id, () => svc.addMember(created.channel.id, 'agent', 'ag-bob'))
 
       // 无 @ 的普通人类消息：Agent 严格保持静默
-      const plain = asUser(bob.id, () => svc.sendMessage(created.channel.id, { text: '大家好，今天发布顺利吗？' }))
+      const plain = await asUser(bob.id, () => svc.sendMessage(created.channel.id, { text: '大家好，今天发布顺利吗？' }))
       assert.equal(plain.triggeredRunIds.length, 0)
       assert.equal(calls.length, 0)
 
       // 显式 @研发助手：只唤醒 ag-alice
-      const single = asUser(bob.id, () => svc.sendMessage(created.channel.id, { text: '@研发助手 帮我看下 PR' }))
+      const single = await asUser(bob.id, () => svc.sendMessage(created.channel.id, { text: '@研发助手 帮我看下 PR' }))
       assert.equal(single.triggeredRunIds.length, 1)
       await waitFor(() => calls.length === 1)
       assert.deepEqual(calls, ['ag-alice'])
 
       // @所有人：同时唤醒两个群内 Agent
-      const all = asUser(alice.id, () => svc.sendMessage(created.channel.id, { text: '@所有人 同步一下进展' }))
+      const all = await asUser(alice.id, () => svc.sendMessage(created.channel.id, { text: '@所有人 同步一下进展' }))
       assert.equal(all.triggeredRunIds.length, 2)
       await waitFor(() => calls.length === 3)
       assert.equal(calls.includes('ag-bob'), true)
@@ -349,7 +355,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
     try {
-      const ch = asUser(alice.id, () =>
+      const ch = await asUser(alice.id, () =>
         svc.createChannel({
           name: '内容协作群',
           memberAccountIds: [bob.id, carol.id],
@@ -358,23 +364,23 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       )
 
       // Bob 先 @研究员（卡在第一个 Turn）
-      const bobSend = asUser(bob.id, () => svc.sendMessage(ch.channel.id, { text: '@研究员 调研一下方案' }))
+      const bobSend = await asUser(bob.id, () => svc.sendMessage(ch.channel.id, { text: '@研究员 调研一下方案' }))
       await waitFor(() => firstStarted)
 
       // Carol 无权取消 Bob 触发的 Turn
-      assert.throws(
+      await assert.rejects(
         () => asUser(carol.id, () => svc.cancelRun(ch.channel.id, bobSend.triggeredRunIds[0]!)),
         /permission denied/,
       )
 
       // 期间 Bob 再连发一条 @研究员（同人 → 合并进同一排队槽? 此时 Bob 第一条已在跑，新一条进队列）
-      const bobFollow1 = asUser(bob.id, () => svc.sendMessage(ch.channel.id, { text: '@研究员 补充条件 1' }))
-      const bobFollow2 = asUser(bob.id, () => svc.sendMessage(ch.channel.id, { text: '@研究员 补充条件 2' }))
+      const bobFollow1 = await asUser(bob.id, () => svc.sendMessage(ch.channel.id, { text: '@研究员 补充条件 1' }))
+      const bobFollow2 = await asUser(bob.id, () => svc.sendMessage(ch.channel.id, { text: '@研究员 补充条件 2' }))
       // 同人连续排队合并为同一个 runId
       assert.equal(bobFollow1.triggeredRunIds[0], bobFollow2.triggeredRunIds[0])
 
       // Carol 也 @研究员（不同人 → 绝不合并，必须分配独立 runId！）
-      const carolSend = asUser(carol.id, () => svc.sendMessage(ch.channel.id, { text: '@研究员 帮我也查一个' }))
+      const carolSend = await asUser(carol.id, () => svc.sendMessage(ch.channel.id, { text: '@研究员 帮我也查一个' }))
       assert.notEqual(carolSend.triggeredRunIds[0], bobFollow1.triggeredRunIds[0])
 
       // 放行第一轮 → 触发受控 Handoff 到 @撰稿人（且透传 invokerId = bob.id，不会反 @ 死循环）
@@ -387,9 +393,9 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
       // 验证不同角色读取 run detail 的脱敏级别
       const firstRunId = bobSend.triggeredRunIds[0]!
-      const ownerView = asUser(alice.id, () => svc.getRunDetail(ch.channel.id, firstRunId))
-      const invokerView = asUser(bob.id, () => svc.getRunDetail(ch.channel.id, firstRunId))
-      const memberView = asUser(carol.id, () => svc.getRunDetail(ch.channel.id, firstRunId))
+      const ownerView = await asUser(alice.id, () => svc.getRunDetail(ch.channel.id, firstRunId))
+      const invokerView = await asUser(bob.id, () => svc.getRunDetail(ch.channel.id, firstRunId))
+      const memberView = await asUser(carol.id, () => svc.getRunDetail(ch.channel.id, firstRunId))
       assert.equal(ownerView.viewerRole, 'owner')
       assert.equal(ownerView.events.some((e) => e.kind === 'thinking'), true)
       assert.equal(invokerView.viewerRole, 'invoker')
@@ -403,19 +409,19 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     }
   })
 
-  it('reuses 1v1 human DM rooms and hides DMs from third parties', () => {
+  it('reuses 1v1 human DM rooms and hides DMs from third parties', async () => {
     const env = makeFakeEnv()
     try {
       const { alice, bob, carol, service, asUser } = env
-      const dm1 = asUser(alice.id, () => service.openOrCreateDm(bob.id))
-      const dm2 = asUser(bob.id, () => service.openOrCreateDm(alice.id))
+      const dm1 = await asUser(alice.id, () => service.openOrCreateDm(bob.id))
+      const dm2 = await asUser(bob.id, () => service.openOrCreateDm(alice.id))
       assert.equal(dm1.channel.id, dm2.channel.id)
       assert.equal(dm1.channel.kind, 'dm')
       assert.equal(dm1.channel.name, 'Bob')
       assert.equal(dm2.channel.name, 'Alice')
 
       // Carol 无权访问 Alice 和 Bob 的私聊
-      assert.throws(() => asUser(carol.id, () => service.getChannelDetail(dm1.channel.id)), /unknown channel/)
+      await assert.rejects(() => asUser(carol.id, () => service.getChannelDetail(dm1.channel.id)), /unknown channel/)
     } finally {
       env.cleanup()
     }
@@ -496,12 +502,12 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
     try {
       await waitFor(() => holder.service !== null)
-      const created = holder.service!.createChannel({ name: '研发', agentIds: ['ag-real'] })
-      const sent = holder.service!.sendMessage(created.channel.id, { text: '@青拱星 你好' })
+      const created = await holder.service!.createChannel({ name: '研发', agentIds: ['ag-real'] })
+      const sent = await holder.service!.sendMessage(created.channel.id, { text: '@青拱星 你好' })
       assert.equal(sent.triggeredRunIds.length, 1)
 
-      await waitFor(() => {
-        const msgs = holder.service!.listMessages(created.channel.id)
+      await waitFor(async () => {
+        const msgs = await holder.service!.listMessages(created.channel.id)
         return msgs.some((m) => m.senderType === 'agent' && m.text.includes('来自真实 llm.forConfig 的回复'))
       })
       assert.equal(llmCalls.length, 1)
@@ -569,22 +575,22 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       assert.equal(asUser(bob.id, () => store.workspacePerson(bob.id)?.avatar), bobAvatar)
 
       // 1v1 DM 的 peerAvatar、成员列表头像、消息发送者头像必须全部与空间头像一致
-      const dm = asUser(alice.id, () => svc.openOrCreateDm(bob.id))
+      const dm = await asUser(alice.id, () => svc.openOrCreateDm(bob.id))
       assert.equal(dm.channel.peerAvatar, bobAvatar)
       assert.equal(dm.members.find((m) => m.memberId === alice.id)?.avatar, aliceAvatar)
       assert.equal(dm.members.find((m) => m.memberId === bob.id)?.avatar, bobAvatar)
 
-      const sentDm = asUser(alice.id, () => svc.sendMessage(dm.channel.id, { text: '你好 97' }))
+      const sentDm = await asUser(alice.id, () => svc.sendMessage(dm.channel.id, { text: '你好 97' }))
       assert.equal(sentDm.message.senderAvatar, aliceAvatar)
 
       // Agent 执行报错的 system ephemeral 消息必须带上 Agent 的 mascot，不能掉成人类默认头像
-      const ch = asUser(alice.id, () => svc.createChannel({ name: '研发', agentIds: ['ag-fail'] }))
-      asUser(alice.id, () => svc.sendMessage(ch.channel.id, { text: '@青拱星 测试报错' }))
-      await waitFor(() => {
-        const msgs = asUser(alice.id, () => svc.listMessages(ch.channel.id))
+      const ch = await asUser(alice.id, () => svc.createChannel({ name: '研发', agentIds: ['ag-fail'] }))
+      await asUser(alice.id, () => svc.sendMessage(ch.channel.id, { text: '@青拱星 测试报错' }))
+      await waitFor(async () => {
+        const msgs = await asUser(alice.id, () => svc.listMessages(ch.channel.id))
         return msgs.some((m) => m.senderType === 'system' && m.text.includes('upstream boom'))
       })
-      const sysErr = asUser(alice.id, () => svc.listMessages(ch.channel.id)).find((m) => m.senderType === 'system')
+      const sysErr = (await asUser(alice.id, () => svc.listMessages(ch.channel.id))).find((m) => m.senderType === 'system')
       assert.deepEqual(sysErr?.senderMascot, { shape: 'capsule', color: '#14b8a6' })
     } finally {
       svc.dispose()
@@ -638,25 +644,25 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
     try {
       // 不传 name 时，默认按「人类成员优先在前 + Agent」拼接
-      const created = asUser(alice.id, () =>
+      const created = await asUser(alice.id, () =>
         svc.createChannel({ memberAccountIds: [bob.id], agentIds: ['ag-red'] }),
       )
       assert.equal(created.channel.name, 'Alice、Bob、赤板灵')
 
       // 发两条消息后，默认名聊天自动根据内容取名
-      asUser(alice.id, () => svc.sendMessage(created.channel.id, { text: '支付回调今天偶尔 502' }))
-      asUser(bob.id, () => svc.sendMessage(created.channel.id, { text: '我查下网关日志定位一下' }))
+      await asUser(alice.id, () => svc.sendMessage(created.channel.id, { text: '支付回调今天偶尔 502' }))
+      await asUser(bob.id, () => svc.sendMessage(created.channel.id, { text: '我查下网关日志定位一下' }))
 
-      await waitFor(() => asUser(alice.id, () => svc.getChannelDetail(created.channel.id).channel.name) === '支付接口排查')
+      await waitFor(async () => (await asUser(alice.id, async () => (await svc.getChannelDetail(created.channel.id)).channel.name)) === '支付接口排查')
 
       // 手动命名的聊天不会被自动覆盖
-      const manual = asUser(alice.id, () =>
+      const manual = await asUser(alice.id, () =>
         svc.createChannel({ name: '固定群名', memberAccountIds: [bob.id] }),
       )
-      asUser(alice.id, () => svc.sendMessage(manual.channel.id, { text: '第一条' }))
-      asUser(bob.id, () => svc.sendMessage(manual.channel.id, { text: '第二条' }))
+      await asUser(alice.id, () => svc.sendMessage(manual.channel.id, { text: '第一条' }))
+      await asUser(bob.id, () => svc.sendMessage(manual.channel.id, { text: '第二条' }))
       await new Promise((r) => setTimeout(r, 80))
-      assert.equal(asUser(alice.id, () => svc.getChannelDetail(manual.channel.id).channel.name), '固定群名')
+      assert.equal(await asUser(alice.id, async () => (await svc.getChannelDetail(manual.channel.id)).channel.name), '固定群名')
 
       // 但主动触发 autoNameChannel 仍可根据内容生成标题
       const renamed = await asUser(alice.id, () => svc.autoNameChannel(manual.channel.id))
@@ -725,7 +731,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
     try {
-      const created = asUser(alice.id, () =>
+      const created = await asUser(alice.id, () =>
         svc.createChannel({
           name: '清理测试群',
           memberAccountIds: [bob.id],
@@ -733,15 +739,15 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
         }),
       )
       // 让 ag-soft 发一条历史消息
-      asUser(alice.id, () =>
+      await asUser(alice.id, () =>
         svc.sendMessage(created.channel.id, {
           text: '@软删助手 说句话',
           mentions: [{ kind: 'agent', id: 'ag-soft', label: '软删助手' }],
         }),
       )
-      await waitFor(() =>
-        asUser(alice.id, () =>
-          svc.getChannelDetail(created.channel.id).messages.some((m) => m.senderType === 'agent' && m.senderId === 'ag-soft'),
+      await waitFor(async () =>
+        await asUser(alice.id, async () =>
+          (await svc.getChannelDetail(created.channel.id)).messages.some((m) => m.senderType === 'agent' && m.senderId === 'ag-soft'),
         ),
       )
 
@@ -749,8 +755,9 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       db.prepare(`INSERT INTO record_meta (collection, record_id, deleted_at) VALUES ('/agents', ?, ?)`).run('ag-soft', Date.now())
       broadcasts.length = 0
       for (const fn of dbChangeListeners) fn()
+      await waitFor(() => broadcasts.some((b) => b.type === 'channel/members'))
 
-      const afterSoft = asUser(alice.id, () => svc.getChannelDetail(created.channel.id))
+      const afterSoft = await asUser(alice.id, () => svc.getChannelDetail(created.channel.id))
       const softAgentIds = afterSoft.members.filter((m) => m.memberType === 'agent').map((m) => m.memberId)
       assert.deepEqual(softAgentIds.sort(), ['ag-hard', 'ag-keep'])
       assert.ok(broadcasts.some((b) => b.type === 'channel/members'))
@@ -758,7 +765,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
       // 2. 硬删除 ag-hard（session 被彻底移除），读取成员列表时自动兜底清理
       agents.delete('ag-hard')
-      const afterHard = asUser(alice.id, () => svc.getChannelDetail(created.channel.id))
+      const afterHard = await asUser(alice.id, () => svc.getChannelDetail(created.channel.id))
       const hardAgentIds = afterHard.members.filter((m) => m.memberType === 'agent').map((m) => m.memberId)
       assert.deepEqual(hardAgentIds, ['ag-keep'])
     } finally {
@@ -841,13 +848,13 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
     try {
       // 默认创建为 summary（单向只读投影）
-      const ch = asUser(alice.id, () =>
+      const ch = await asUser(alice.id, () =>
         svc.createChannel({ name: '排障群', memberAccountIds: [bob.id], agentIds: ['ag-diag'] }),
       )
       assert.equal(ch.members.find((m) => m.memberId === 'ag-diag')?.contextMode, 'summary')
 
       // Bob（非归属人）在群里 @ Alice 的 Agent
-      asUser(bob.id, () => svc.sendMessage(ch.channel.id, { text: '@项目问题诊断 同步一下刚才排查的结论' }))
+      await asUser(bob.id, () => svc.sendMessage(ch.channel.id, { text: '@项目问题诊断 同步一下刚才排查的结论' }))
       await waitFor(() => capturedPrompts.length === 1)
 
       // 1. 系统提示词单向投影了项目和 1v1 摘要 + 防干扰护栏
@@ -861,7 +868,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       assert.equal(appendedTo1v1.length, 0)
 
       // 4. 非归属人（Bob）不能切换 Alice 的 Agent 的上下文模式，也不能向其 1v1 同步写回
-      assert.throws(
+      await assert.rejects(
         () => asUser(bob.id, () => svc.updateAgentContextMode(ch.channel.id, 'ag-diag', 'isolated')),
         /permission denied/,
       )
@@ -871,17 +878,17 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       )
 
       // 5. 归属人（Alice）切换为 isolated（仅群聊隔离）后，再次 @ 不再注入 1v1 背景
-      const updatedMembers = asUser(alice.id, () => svc.updateAgentContextMode(ch.channel.id, 'ag-diag', 'isolated'))
+      const updatedMembers = await asUser(alice.id, () => svc.updateAgentContextMode(ch.channel.id, 'ag-diag', 'isolated'))
       assert.equal(updatedMembers.find((m) => m.memberId === 'ag-diag')?.contextMode, 'isolated')
 
-      asUser(alice.id, () => svc.sendMessage(ch.channel.id, { text: '@项目问题诊断 现在呢？' }))
+      await asUser(alice.id, () => svc.sendMessage(ch.channel.id, { text: '@项目问题诊断 现在呢？' }))
       await waitFor(() => capturedPrompts.length === 2)
       assert.equal(capturedPrompts[1]!.system.includes('【主工作台只读背景'), false)
       assert.ok(capturedPrompts[1]!.users.some((u) => u.includes('[Alice · 归属人]:')))
       assert.equal(appendedTo1v1.length, 0)
 
       // 6. 归属人（Alice）手动同步某条群聊结论回 1v1 主工作台 → 成功写入
-      const agentReplyMsg = asUser(alice.id, () => svc.listMessages(ch.channel.id)).find((m) => m.senderType === 'agent')
+      const agentReplyMsg = (await asUser(alice.id, () => svc.listMessages(ch.channel.id))).find((m) => m.senderType === 'agent')
       assert.ok(agentReplyMsg)
       const syncRes = await asUser(alice.id, () => svc.syncChannelToAgent(ch.channel.id, 'ag-diag', agentReplyMsg.id))
       assert.equal(syncRes.ok, true)
@@ -941,36 +948,36 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
     try {
-      const created = asUser(alice.id, () =>
+      const created = await asUser(alice.id, () =>
         svc.createChannel({ name: '研发协作', memberAccountIds: [bob.id, carol.id] }),
       )
       const chId = created.channel.id
 
       // 1. Alice 发消息 @Bob，Bob 收到未读数 + @提及数 + 通知中心推送
-      const m1 = asUser(alice.id, () => svc.sendMessage(chId, { text: '你好 @Bob 请看下报错' })).message
-      const m2 = asUser(alice.id, () => svc.sendMessage(chId, { text: '第二条跟进消息' })).message
+      const m1 = (await asUser(alice.id, () => svc.sendMessage(chId, { text: '你好 @Bob 请看下报错' }))).message
+      const m2 = (await asUser(alice.id, () => svc.sendMessage(chId, { text: '第二条跟进消息' }))).message
 
       assert.equal(pushedNotices.length, 1)
       assert.equal(pushedNotices[0]!.accountId, bob.id)
       assert.ok(String(pushedNotices[0]!.href).includes(`/channels/${chId}?msg=${m1.id}`))
 
-      const bobListBefore = asUser(bob.id, () => svc.listChannels())
+      const bobListBefore = await asUser(bob.id, () => svc.listChannels())
       assert.equal(bobListBefore[0]!.unreadCount, 2)
       assert.equal(bobListBefore[0]!.mentionCount, 1)
 
-      const detailBeforeRead = asUser(alice.id, () => svc.getChannelDetail(chId))
+      const detailBeforeRead = await asUser(alice.id, () => svc.getChannelDetail(chId))
       assert.equal(detailBeforeRead.members.find((m) => m.memberId === alice.id)?.lastReadSeq, m2.seq)
       assert.equal(detailBeforeRead.members.find((m) => m.memberId === bob.id)?.lastReadSeq, 0)
       assert.equal(detailBeforeRead.members.find((m) => m.memberId === carol.id)?.lastReadSeq, 0)
 
       // Bob 标记已读 → 未读清零并同步清除通知，同时更新群成员已读游标
-      const marked = asUser(bob.id, () => svc.markRead(chId))
+      const marked = await asUser(bob.id, () => svc.markRead(chId))
       assert.equal(marked.lastReadSeq, m2.seq)
       assert.ok(readNoticeSources.includes(`channel-mention:${chId}`))
-      const bobListAfter = asUser(bob.id, () => svc.listChannels())
+      const bobListAfter = await asUser(bob.id, () => svc.listChannels())
       assert.equal(bobListAfter[0]!.unreadCount, 0)
       assert.equal(bobListAfter[0]!.mentionCount, 0)
-      const detailAfterRead = asUser(alice.id, () => svc.getChannelDetail(chId))
+      const detailAfterRead = await asUser(alice.id, () => svc.getChannelDetail(chId))
       assert.equal(detailAfterRead.members.find((m) => m.memberId === bob.id)?.lastReadSeq, m2.seq)
       assert.equal(detailAfterRead.members.find((m) => m.memberId === carol.id)?.lastReadSeq, 0)
 
@@ -983,32 +990,32 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       assert.ok(loadedAtt)
       assert.equal(loadedAtt.mime, 'image/png')
 
-      const m3 = asUser(bob.id, () => svc.sendMessage(chId, { text: '', attachments: [att] })).message
+      const m3 = (await asUser(bob.id, () => svc.sendMessage(chId, { text: '', attachments: [att] }))).message
       assert.equal(m3.attachments?.length, 1)
       assert.equal(m3.attachments?.[0]!.name, 'error.png')
 
       // 3. 消息编辑与撤回权限
-      assert.throws(() => asUser(alice.id, () => svc.editMessage(chId, m3.id, '篡改')), /permission denied/)
-      const edited = asUser(alice.id, () => svc.editMessage(chId, m1.id, '你好 @Bob 已补充日志'))
+      await assert.rejects(() => asUser(alice.id, () => svc.editMessage(chId, m3.id, '篡改')), /permission denied/)
+      const edited = await asUser(alice.id, () => svc.editMessage(chId, m1.id, '你好 @Bob 已补充日志'))
       assert.equal(edited.text, '你好 @Bob 已补充日志')
       assert.ok((edited.editedAt ?? 0) > 0)
 
       // 普通成员 Carol 不能撤回 Bob 的消息，但群主 Alice 可以，发送者 Bob 也可以
-      assert.throws(() => asUser(carol.id, () => svc.recallMessage(chId, m3.id)), /permission denied/)
-      const recalled = asUser(bob.id, () => svc.recallMessage(chId, m3.id))
+      await assert.rejects(() => asUser(carol.id, () => svc.recallMessage(chId, m3.id)), /permission denied/)
+      const recalled = await asUser(bob.id, () => svc.recallMessage(chId, m3.id))
       assert.equal(recalled.text, '')
       assert.ok((recalled.deletedAt ?? 0) > 0)
       assert.equal(recalled.attachments, undefined)
-      assert.throws(() => asUser(bob.id, () => svc.editMessage(chId, m3.id, '再改')), /已撤回/)
+      await assert.rejects(() => asUser(bob.id, () => svc.editMessage(chId, m3.id, '再改')), /已撤回/)
 
       // 4. 游标分页（beforeSeq）
-      const m4 = asUser(alice.id, () => svc.sendMessage(chId, { text: '第四条' })).message
-      const page1 = asUser(alice.id, () => svc.listMessagesPage(chId, alice.id, 2))
+      const m4 = (await asUser(alice.id, () => svc.sendMessage(chId, { text: '第四条' }))).message
+      const page1 = await asUser(alice.id, () => svc.listMessagesPage(chId, alice.id, 2))
       assert.equal(page1.messages.length, 2)
       assert.equal(page1.hasMore, true)
       assert.equal(page1.messages[1]!.id, m4.id)
 
-      const page2 = asUser(alice.id, () => svc.listMessagesPage(chId, alice.id, 2, page1.messages[0]!.seq))
+      const page2 = await asUser(alice.id, () => svc.listMessagesPage(chId, alice.id, 2, page1.messages[0]!.seq))
       assert.equal(page2.messages.length, 2)
       assert.equal(page2.hasMore, false)
       assert.equal(page2.messages[0]!.id, m1.id)
@@ -1049,54 +1056,54 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
     try {
-      const ch = asUser(alice.id, () => svc.createChannel({ name: '发布群', memberAccountIds: [bob.id] }))
+      const ch = await asUser(alice.id, () => svc.createChannel({ name: '发布群', memberAccountIds: [bob.id] }))
       const chId = ch.channel.id
-      const ch2 = asUser(alice.id, () => svc.createChannel({ name: '私密群' })) // Bob 不在内
+      const ch2 = await asUser(alice.id, () => svc.createChannel({ name: '私密群' })) // Bob 不在内
 
-      const m1 = asUser(alice.id, () => svc.sendMessage(chId, { text: '版本 v2.1 上线检查清单' })).message
-      asUser(alice.id, () => svc.sendMessage(ch2.channel.id, { text: '版本 v2.1 内部机密密码' }))
+      const m1 = (await asUser(alice.id, () => svc.sendMessage(chId, { text: '版本 v2.1 上线检查清单' }))).message
+      await asUser(alice.id, () => svc.sendMessage(ch2.channel.id, { text: '版本 v2.1 内部机密密码' }))
 
       // 1. Emoji Reactions 累加与切换
-      const r1 = asUser(alice.id, () => svc.toggleReaction(chId, m1.id, '👍'))
+      const r1 = await asUser(alice.id, () => svc.toggleReaction(chId, m1.id, '👍'))
       assert.equal(r1.reactions.length, 1)
       assert.equal(r1.reactions[0]!.count, 1)
-      const r2 = asUser(bob.id, () => svc.toggleReaction(chId, m1.id, '👍'))
+      const r2 = await asUser(bob.id, () => svc.toggleReaction(chId, m1.id, '👍'))
       assert.equal(r2.reactions[0]!.count, 2)
       assert.equal(r2.reactions[0]!.reactedByMe, true)
-      const r3 = asUser(bob.id, () => svc.toggleReaction(chId, m1.id, '👍'))
+      const r3 = await asUser(bob.id, () => svc.toggleReaction(chId, m1.id, '👍'))
       assert.equal(r3.reactions[0]!.count, 1)
 
       // 2. 置顶消息与个人收藏
-      const pinned = asUser(bob.id, () => svc.togglePinMessage(chId, m1.id))
+      const pinned = await asUser(bob.id, () => svc.togglePinMessage(chId, m1.id))
       assert.ok((pinned.pinnedAt ?? 0) > 0)
-      assert.equal(asUser(alice.id, () => svc.listPinnedMessages(chId)).length, 1)
+      assert.equal((await asUser(alice.id, () => svc.listPinnedMessages(chId))).length, 1)
 
-      const saved = asUser(bob.id, () => svc.toggleSaveMessage(chId, m1.id))
+      const saved = await asUser(bob.id, () => svc.toggleSaveMessage(chId, m1.id))
       assert.equal(saved.saved, true)
-      assert.equal(asUser(bob.id, () => svc.listSavedMessages()).length, 1)
-      assert.equal(asUser(alice.id, () => svc.listSavedMessages()).length, 0)
+      assert.equal((await asUser(bob.id, () => svc.listSavedMessages())).length, 1)
+      assert.equal((await asUser(alice.id, () => svc.listSavedMessages())).length, 0)
 
       // 3. 跨聊天搜索（权限隔离：Bob 搜不到不在其中的私密群消息）
-      const bobHits = asUser(bob.id, () => svc.searchMessages({ q: 'v2.1' }))
+      const bobHits = await asUser(bob.id, () => svc.searchMessages({ q: 'v2.1' }))
       assert.equal(bobHits.length, 1)
       assert.equal(bobHits[0]!.channelId, chId)
-      const aliceHits = asUser(alice.id, () => svc.searchMessages({ q: 'v2.1' }))
+      const aliceHits = await asUser(alice.id, () => svc.searchMessages({ q: 'v2.1' }))
       assert.equal(aliceHits.length, 2)
 
       // 4. 偏好设置（置顶聊天、免打扰）与正在输入广播
-      const pref = asUser(bob.id, () => svc.updatePreferences(chId, { pinned: true, muted: true }))
+      const pref = await asUser(bob.id, () => svc.updatePreferences(chId, { pinned: true, muted: true }))
       assert.equal(pref.pinned, true)
       assert.equal(pref.muted, true)
 
       broadcasts.length = 0
-      asUser(alice.id, () => svc.notifyTyping(chId))
+      await asUser(alice.id, () => svc.notifyTyping(chId))
       assert.ok(broadcasts.some((b) => b.type === 'channel/typing'))
 
       // 5. 退群：群主不能退群，普通成员 Bob 可以主动退群
-      assert.throws(() => asUser(alice.id, () => svc.leaveChannel(chId)), /群主不能直接退群/)
-      const left = asUser(bob.id, () => svc.leaveChannel(chId))
+      await assert.rejects(() => asUser(alice.id, () => svc.leaveChannel(chId)), /群主不能直接退群/)
+      const left = await asUser(bob.id, () => svc.leaveChannel(chId))
       assert.equal(left.ok, true)
-      assert.equal(asUser(bob.id, () => svc.listChannels()).some((c) => c.id === chId), false)
+      assert.equal((await asUser(bob.id, () => svc.listChannels())).some((c) => c.id === chId), false)
     } finally {
       svc.dispose()
       db.close()
@@ -1148,26 +1155,26 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
     try {
-      const ch = asUser(alice.id, () =>
+      const ch = await asUser(alice.id, () =>
         svc.createChannel({ name: '架构群', memberAccountIds: [bob.id], agentIds: ['ag-thread'] }),
       )
       const chId = ch.channel.id
 
       // 主聊天流两条独立消息
-      const rootMsg = asUser(alice.id, () => svc.sendMessage(chId, { text: '讨论一下数据库分库方案' })).message
-      asUser(bob.id, () => svc.sendMessage(chId, { text: '无关闲聊：中午吃什么？' }))
+      const rootMsg = (await asUser(alice.id, () => svc.sendMessage(chId, { text: '讨论一下数据库分库方案' }))).message
+      await asUser(bob.id, () => svc.sendMessage(chId, { text: '无关闲聊：中午吃什么？' }))
 
       // 在 rootMsg 下发起 Thread 回复并 @架构助手
-      const tReply = asUser(bob.id, () =>
+      const tReply = (await asUser(bob.id, () =>
         svc.sendMessage(chId, { text: '@架构助手 读写分离怎么设计？', threadRootId: rootMsg.id }),
-      ).message
+      )).message
       assert.equal(tReply.threadRootId, rootMsg.id)
 
       await waitFor(() => capturedThreadPrompts.length === 1)
-      await waitFor(() => asUser(alice.id, () => svc.getThread(chId, rootMsg.id).replies.length) === 2)
+      await waitFor(async () => (await asUser(alice.id, async () => (await svc.getThread(chId, rootMsg.id)).replies.length)) === 2)
 
       // 1. Thread 回复不会污染主信息流，但主信息流的 rootMsg 带上了 threadSummary
-      const mainMessages = asUser(alice.id, () => svc.listMessages(chId))
+      const mainMessages = await asUser(alice.id, () => svc.listMessages(chId))
       assert.equal(mainMessages.length, 2)
       const hydratedRoot = mainMessages.find((m) => m.id === rootMsg.id)!
       assert.equal(hydratedRoot.threadSummary?.replyCount, 2)
@@ -1179,13 +1186,13 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       assert.ok(capturedThreadPrompts[0]!.users.some((u) => u.includes('数据库分库方案')))
       assert.equal(capturedThreadPrompts[0]!.users.some((u) => u.includes('中午吃什么')), false)
 
-      const thread = asUser(alice.id, () => svc.getThread(chId, rootMsg.id))
+      const thread = await asUser(alice.id, () => svc.getThread(chId, rootMsg.id))
       assert.equal(thread.replies.length, 2)
       assert.equal(thread.replies[1]!.senderType, 'agent')
       assert.equal(thread.replies[1]!.threadRootId, rootMsg.id)
 
       // 2.5 侧边栏摘要自动附带活跃子讨论串列表（供左侧展开/收起二级节点）
-      const listed = asUser(alice.id, () => svc.listChannels())
+      const listed = await asUser(alice.id, () => svc.listChannels())
       const summaryThreads = listed.find((c) => c.id === chId)?.threads ?? []
       assert.equal(summaryThreads.length, 1)
       assert.equal(summaryThreads[0]!.rootId, rootMsg.id)
@@ -1203,7 +1210,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     }
   })
 
-  it('upgrades legacy channel tables missing thread_root_id and new columns before creating indexes', () => {
+  it('upgrades legacy channel tables missing thread_root_id and new columns before creating indexes', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-legacy-upgrade-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
     // 模拟旧版存量数据库：channel_messages 缺少 thread_root_id/attachments_json/pinned_at 等新列
@@ -1265,12 +1272,12 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
     try {
-      const created = asUser(alice.id, () => svc.createChannel({ name: '升级后的新聊天' }))
+      const created = await asUser(alice.id, () => svc.createChannel({ name: '升级后的新聊天' }))
       assert.equal(created.channel.name, '升级后的新聊天')
-      const m1 = asUser(alice.id, () => svc.sendMessage(created.channel.id, { text: '首条消息' })).message
-      const reply = asUser(alice.id, () =>
+      const m1 = (await asUser(alice.id, () => svc.sendMessage(created.channel.id, { text: '首条消息' }))).message
+      const reply = (await asUser(alice.id, () =>
         svc.sendMessage(created.channel.id, { text: '讨论串回复', threadRootId: m1.id }),
-      ).message
+      )).message
       assert.equal(reply.threadRootId, m1.id)
     } finally {
       svc.dispose()
@@ -1279,7 +1286,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     }
   })
 
-  it('supports personal channel hide/auto-unhide, per-user thread follow/unfollow, auto-follow rules, and recall cleanup', () => {
+  it('supports personal channel hide/auto-unhide, per-user thread follow/unfollow, auto-follow rules, and recall cleanup', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-follow-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
     const store = new CollabStore(db)
@@ -1308,72 +1315,72 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
     try {
       // 1. 1v1 私聊隐藏仅影响自己，不影响对方；对方发新消息或重新打开私聊自动浮现
-      const dm = asUser(alice.id, () => svc.openOrCreateDm(bob.id))
-      asUser(alice.id, () => svc.sendMessage(dm.channel.id, { text: '先同步个事' }))
-      const hiddenDm = asUser(alice.id, () => svc.updatePreferences(dm.channel.id, { hidden: true }))
+      const dm = await asUser(alice.id, () => svc.openOrCreateDm(bob.id))
+      await asUser(alice.id, () => svc.sendMessage(dm.channel.id, { text: '先同步个事' }))
+      const hiddenDm = await asUser(alice.id, () => svc.updatePreferences(dm.channel.id, { hidden: true }))
       assert.equal(hiddenDm.hidden, true)
-      assert.equal(asUser(alice.id, () => svc.listChannels()).some((c) => c.id === dm.channel.id), false)
-      assert.equal(asUser(bob.id, () => svc.listChannels()).some((c) => c.id === dm.channel.id), true)
+      assert.equal((await asUser(alice.id, () => svc.listChannels())).some((c) => c.id === dm.channel.id), false)
+      assert.equal((await asUser(bob.id, () => svc.listChannels())).some((c) => c.id === dm.channel.id), true)
 
       // 对方发新消息后自动浮现回 Alice 的侧边栏，且历史消息完整保留
-      asUser(bob.id, () => svc.sendMessage(dm.channel.id, { text: '收到啦' }))
-      assert.equal(asUser(alice.id, () => svc.listChannels()).some((c) => c.id === dm.channel.id), true)
-      assert.equal(asUser(alice.id, () => svc.listMessages(dm.channel.id)).length, 2)
+      await asUser(bob.id, () => svc.sendMessage(dm.channel.id, { text: '收到啦' }))
+      assert.equal((await asUser(alice.id, () => svc.listChannels())).some((c) => c.id === dm.channel.id), true)
+      assert.equal((await asUser(alice.id, () => svc.listMessages(dm.channel.id))).length, 2)
 
       // 再次隐藏后通过 openOrCreateDm 重开也能自动浮现
-      asUser(alice.id, () => svc.updatePreferences(dm.channel.id, { hidden: true }))
-      assert.equal(asUser(alice.id, () => svc.listChannels()).some((c) => c.id === dm.channel.id), false)
-      asUser(alice.id, () => svc.openOrCreateDm(bob.id))
-      assert.equal(asUser(alice.id, () => svc.listChannels()).some((c) => c.id === dm.channel.id), true)
+      await asUser(alice.id, () => svc.updatePreferences(dm.channel.id, { hidden: true }))
+      assert.equal((await asUser(alice.id, () => svc.listChannels())).some((c) => c.id === dm.channel.id), false)
+      await asUser(alice.id, () => svc.openOrCreateDm(bob.id))
+      assert.equal((await asUser(alice.id, () => svc.listChannels())).some((c) => c.id === dm.channel.id), true)
 
       // 2. 多人聊天子讨论串：只有已 Follow 的用户才在侧边栏展示
-      const ch = asUser(alice.id, () =>
+      const ch = await asUser(alice.id, () =>
         svc.createChannel({ name: '产品评审', memberAccountIds: [bob.id, carol.id] }),
       )
       const chId = ch.channel.id
-      const rootMsg = asUser(alice.id, () => svc.sendMessage(chId, { text: '讨论一下侧边栏交互' })).message
-      const r1 = asUser(bob.id, () => svc.sendMessage(chId, { text: '我建议按 Follow 展示', threadRootId: rootMsg.id })).message
+      const rootMsg = (await asUser(alice.id, () => svc.sendMessage(chId, { text: '讨论一下侧边栏交互' }))).message
+      const r1 = (await asUser(bob.id, () => svc.sendMessage(chId, { text: '我建议按 Follow 展示', threadRootId: rootMsg.id }))).message
 
       // Alice（根消息作者）与 Bob（回复者）自动 Follow，Carol（未参与）不显示
-      assert.equal(asUser(alice.id, () => svc.listChannels().find((c) => c.id === chId)?.threads?.length ?? 0), 1)
-      assert.equal(asUser(bob.id, () => svc.listChannels().find((c) => c.id === chId)?.threads?.length ?? 0), 1)
-      assert.equal(asUser(carol.id, () => svc.listChannels().find((c) => c.id === chId)?.threads?.length ?? 0), 0)
-      assert.equal(asUser(carol.id, () => svc.getThread(chId, rootMsg.id).following), false)
+      assert.equal(await asUser(alice.id, async () => (await svc.listChannels()).find((c) => c.id === chId)?.threads?.length ?? 0), 1)
+      assert.equal(await asUser(bob.id, async () => (await svc.listChannels()).find((c) => c.id === chId)?.threads?.length ?? 0), 1)
+      assert.equal(await asUser(carol.id, async () => (await svc.listChannels()).find((c) => c.id === chId)?.threads?.length ?? 0), 0)
+      assert.equal(await asUser(carol.id, async () => (await svc.getThread(chId, rootMsg.id)).following), false)
 
       // Alice 手动取消关注 → 从 Alice 侧栏消失；Bob 再发普通回复不会打扰重新拉回
-      const unfollowed = asUser(alice.id, () => svc.setThreadFollow(chId, rootMsg.id, false))
+      const unfollowed = await asUser(alice.id, () => svc.setThreadFollow(chId, rootMsg.id, false))
       assert.equal(unfollowed.following, false)
-      assert.equal(asUser(alice.id, () => svc.listChannels().find((c) => c.id === chId)?.threads?.length ?? 0), 0)
-      const r2 = asUser(bob.id, () => svc.sendMessage(chId, { text: '再补充一点细节', threadRootId: rootMsg.id })).message
-      assert.equal(asUser(alice.id, () => svc.listChannels().find((c) => c.id === chId)?.threads?.length ?? 0), 0)
+      assert.equal(await asUser(alice.id, async () => (await svc.listChannels()).find((c) => c.id === chId)?.threads?.length ?? 0), 0)
+      const r2 = (await asUser(bob.id, () => svc.sendMessage(chId, { text: '再补充一点细节', threadRootId: rootMsg.id }))).message
+      assert.equal(await asUser(alice.id, async () => (await svc.listChannels()).find((c) => c.id === chId)?.threads?.length ?? 0), 0)
 
       // Bob 在串内显式 @Alice → 重新自动 Follow，避免漏掉呼唤
-      const r3 = asUser(bob.id, () =>
+      const r3 = (await asUser(bob.id, () =>
         svc.sendMessage(chId, {
           text: '@Alice 看下这个方案',
           threadRootId: rootMsg.id,
           mentions: [{ kind: 'account', id: alice.id, label: 'Alice' }],
         }),
-      ).message
-      assert.equal(asUser(alice.id, () => svc.listChannels().find((c) => c.id === chId)?.threads?.length ?? 0), 1)
+      )).message
+      assert.equal(await asUser(alice.id, async () => (await svc.listChannels()).find((c) => c.id === chId)?.threads?.length ?? 0), 1)
 
       // Carol 主动点击关注 → 立刻出现在 Carol 侧栏
-      asUser(carol.id, () => svc.setThreadFollow(chId, rootMsg.id, true))
-      assert.equal(asUser(carol.id, () => svc.listChannels().find((c) => c.id === chId)?.threads?.length ?? 0), 1)
+      await asUser(carol.id, () => svc.setThreadFollow(chId, rootMsg.id, true))
+      assert.equal(await asUser(carol.id, async () => (await svc.listChannels()).find((c) => c.id === chId)?.threads?.length ?? 0), 1)
 
       // 撤回串内全部回复 → 有效回复归零，自动从所有人侧栏消失
-      asUser(bob.id, () => svc.recallMessage(chId, r1.id))
-      asUser(bob.id, () => svc.recallMessage(chId, r2.id))
-      asUser(bob.id, () => svc.recallMessage(chId, r3.id))
-      assert.equal(asUser(alice.id, () => svc.listChannels().find((c) => c.id === chId)?.threads?.length ?? 0), 0)
-      assert.equal(asUser(carol.id, () => svc.listChannels().find((c) => c.id === chId)?.threads?.length ?? 0), 0)
+      await asUser(bob.id, () => svc.recallMessage(chId, r1.id))
+      await asUser(bob.id, () => svc.recallMessage(chId, r2.id))
+      await asUser(bob.id, () => svc.recallMessage(chId, r3.id))
+      assert.equal(await asUser(alice.id, async () => (await svc.listChannels()).find((c) => c.id === chId)?.threads?.length ?? 0), 0)
+      assert.equal(await asUser(carol.id, async () => (await svc.listChannels()).find((c) => c.id === chId)?.threads?.length ?? 0), 0)
 
       // 3. 1v1 私聊禁止硬加第 3 位人类成员；群内普通成员也能拉入其他空间成员
-      assert.throws(() => asUser(alice.id, () => svc.addMember(dm.channel.id, 'account', carol.id)), /1v1 私聊不支持添加新成员/)
-      const soloCh = asUser(alice.id, () => svc.createChannel({ name: '邀请测试群', memberAccountIds: [bob.id] }))
-      const invitedMembers = asUser(bob.id, () => svc.addMember(soloCh.channel.id, 'account', carol.id))
+      await assert.rejects(() => asUser(alice.id, () => svc.addMember(dm.channel.id, 'account', carol.id)), /1v1 私聊不支持添加新成员/)
+      const soloCh = await asUser(alice.id, () => svc.createChannel({ name: '邀请测试群', memberAccountIds: [bob.id] }))
+      const invitedMembers = await asUser(bob.id, () => svc.addMember(soloCh.channel.id, 'account', carol.id))
       assert.equal(invitedMembers.some((m) => m.memberType === 'account' && m.memberId === carol.id), true)
-      assert.equal(asUser(carol.id, () => svc.listChannels()).some((c) => c.id === soloCh.channel.id), true)
+      assert.equal((await asUser(carol.id, () => svc.listChannels())).some((c) => c.id === soloCh.channel.id), true)
     } finally {
       svc.dispose()
       db.close()
@@ -1428,16 +1435,16 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const asUser = <T,>(uid: string, fn: () => T) => runWithAccount(uid, () => runWithRequestWorkspace(ws.id, fn))
 
     try {
-      const dm = asUser(alice.id, () => svc.openOrCreateDm(bob.id))
-      assert.throws(() => asUser(alice.id, () => svc.createWebhook(dm.channel.id, { name: 'GitHub' })), /私聊暂不支持创建 Webhook/)
+      const dm = await asUser(alice.id, () => svc.openOrCreateDm(bob.id))
+      await assert.rejects(() => asUser(alice.id, () => svc.createWebhook(dm.channel.id, { name: 'GitHub' })), /私聊暂不支持创建 Webhook/)
 
-      const created = asUser(alice.id, () =>
+      const created = await asUser(alice.id, () =>
         svc.createChannel({ name: '监控告警群', memberAccountIds: [bob.id, carol.id], agentIds: ['ag-ops'] }),
       )
       const chId = created.channel.id
 
       // 1. Bob（普通成员）创建自己的 Webhook，仅 Bob 与群主 Alice 可见密钥，Carol（非管理员）仅透明可见名称且无密钥
-      const wh = asUser(bob.id, () => svc.createWebhook(chId, { name: 'Sentry 告警', autoTriggerAgentId: 'ag-ops' }))
+      const wh = await asUser(bob.id, () => svc.createWebhook(chId, { name: 'Sentry 告警', autoTriggerAgentId: 'ag-ops' }))
       assert.equal(wh.name, 'Sentry 告警')
       assert.equal(wh.enabled, true)
       assert.ok(wh.token.startsWith('wh_'))
@@ -1445,23 +1452,23 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       assert.equal(wh.autoTriggerAgentId, 'ag-ops')
       assert.equal(wh.canManage, true)
 
-      const carolView = asUser(carol.id, () => svc.listWebhooks(chId))[0]!
+      const carolView = (await asUser(carol.id, () => svc.listWebhooks(chId)))[0]!
       assert.equal(carolView.name, 'Sentry 告警')
       assert.equal(carolView.canManage, false)
       assert.equal(carolView.token, '')
       assert.equal(carolView.url, '')
-      assert.throws(() => asUser(carol.id, () => svc.deleteWebhook(chId, wh.id)), /permission denied/)
+      await assert.rejects(() => asUser(carol.id, () => svc.deleteWebhook(chId, wh.id)), /permission denied/)
 
-      const aliceView = asUser(alice.id, () => svc.listWebhooks(chId))[0]!
+      const aliceView = (await asUser(alice.id, () => svc.listWebhooks(chId)))[0]!
       assert.equal(aliceView.canManage, true)
       assert.equal(aliceView.token, wh.token)
 
       // Webhook 不进入群成员列表（不可被 @）
-      const members = asUser(alice.id, () => svc.listMembers(chId))
+      const members = await asUser(alice.id, () => svc.listMembers(chId))
       assert.equal(members.some((m) => m.memberId === wh.id), false)
 
       // 2. 免登录通过公开 token 推送消息（兼容 Slack text / Discord content + username / title）
-      const delivered = svc.receiveWebhookByToken(wh.token, {
+      const delivered = await svc.receiveWebhookByToken(wh.token, {
         title: 'API 502 突增',
         content: '边缘节点响应超时',
         username: 'Sentry Prod',
@@ -1483,31 +1490,31 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       assert.ok(llmCalls[0]!.userText.includes('Webhook · Sentry Prod'))
 
       // lastUsedAt 已更新，且支持原始 JSON 载荷兜底
-      assert.ok(asUser(bob.id, () => svc.listWebhooks(chId))[0]!.lastUsedAt > 0)
-      const rawDelivered = svc.receiveWebhookByToken(wh.token, { rawBody: { event: 'deploy.succeeded', env: 'prod' } })
+      assert.ok((await asUser(bob.id, () => svc.listWebhooks(chId)))[0]!.lastUsedAt > 0)
+      const rawDelivered = await svc.receiveWebhookByToken(wh.token, { rawBody: { event: 'deploy.succeeded', env: 'prod' } })
       assert.ok(rawDelivered.message.text.includes('deploy.succeeded'))
 
       // 3. 一键测试推送
-      const tested = asUser(bob.id, () => svc.testWebhook(chId, wh.id))
+      const tested = await asUser(bob.id, () => svc.testWebhook(chId, wh.id))
       assert.equal(tested.message.senderType, 'webhook')
       assert.ok(tested.message.text.includes('连通性测试'))
 
       // 4. 停用后拒收；重新启用并重置密钥后旧密钥失效、新密钥可用
-      asUser(alice.id, () => svc.updateWebhook(chId, wh.id, { enabled: false }))
-      assert.throws(() => svc.receiveWebhookByToken(wh.token, { text: 'should fail' }), /已停用/)
-      asUser(alice.id, () => svc.updateWebhook(chId, wh.id, { enabled: true }))
-      const rotated = asUser(alice.id, () => svc.rotateWebhookToken(chId, wh.id))
+      await asUser(alice.id, () => svc.updateWebhook(chId, wh.id, { enabled: false }))
+      await assert.rejects(() => svc.receiveWebhookByToken(wh.token, { text: 'should fail' }), /已停用/)
+      await asUser(alice.id, () => svc.updateWebhook(chId, wh.id, { enabled: true }))
+      const rotated = await asUser(alice.id, () => svc.rotateWebhookToken(chId, wh.id))
       assert.notEqual(rotated.token, wh.token)
-      assert.throws(() => svc.receiveWebhookByToken(wh.token, { text: 'old token' }), /无效的 Webhook/)
-      const afterRotate = svc.receiveWebhookByToken(rotated.token, { text: '新密钥可用' })
+      await assert.rejects(() => svc.receiveWebhookByToken(wh.token, { text: 'old token' }), /无效的 Webhook/)
+      const afterRotate = await svc.receiveWebhookByToken(rotated.token, { text: '新密钥可用' })
       assert.equal(afterRotate.message.text, '新密钥可用')
 
       // 5. 移除被绑定的 Agent 自动清理 autoTriggerAgentId；删除 Webhook 后失效
-      asUser(alice.id, () => svc.removeMember(chId, 'agent', 'ag-ops'))
-      assert.equal(asUser(alice.id, () => svc.listWebhooks(chId))[0]!.autoTriggerAgentId, undefined)
-      asUser(bob.id, () => svc.deleteWebhook(chId, wh.id))
-      assert.equal(asUser(alice.id, () => svc.listWebhooks(chId)).length, 0)
-      assert.throws(() => svc.receiveWebhookByToken(rotated.token, { text: 'deleted' }), /无效的 Webhook/)
+      await asUser(alice.id, () => svc.removeMember(chId, 'agent', 'ag-ops'))
+      assert.equal((await asUser(alice.id, () => svc.listWebhooks(chId)))[0]!.autoTriggerAgentId, undefined)
+      await asUser(bob.id, () => svc.deleteWebhook(chId, wh.id))
+      assert.equal((await asUser(alice.id, () => svc.listWebhooks(chId))).length, 0)
+      await assert.rejects(() => svc.receiveWebhookByToken(rotated.token, { text: 'deleted' }), /无效的 Webhook/)
       await new Promise((r) => setTimeout(r, 30))
     } finally {
       svc.dispose()
@@ -1537,7 +1544,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
     try {
       // 1. 公告频道：群主可发顶层公告，普通成员禁止发顶层消息，但允许在公告下发 Thread 回复与表情回应
-      const ann = asUser(alice.id, () =>
+      const ann = await asUser(alice.id, () =>
         svc.createChannel({
           name: '产品发版公告',
           kind: 'announcement',
@@ -1548,30 +1555,30 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       assert.equal(ann.channel.kind, 'announcement')
       assert.equal(ann.channel.canPost, true)
 
-      const bobAnnDetail = asUser(bob.id, () => svc.getChannelDetail(ann.channel.id))
+      const bobAnnDetail = await asUser(bob.id, () => svc.getChannelDetail(ann.channel.id))
       assert.equal(bobAnnDetail.channel.kind, 'announcement')
       assert.equal(bobAnnDetail.channel.canPost, false)
 
-      const annPost = asUser(alice.id, () => svc.sendMessage(ann.channel.id, { text: 'v2.5 正式发布！' }))
+      const annPost = await asUser(alice.id, () => svc.sendMessage(ann.channel.id, { text: 'v2.5 正式发布！' }))
       assert.equal(annPost.message.text, 'v2.5 正式发布！')
 
-      assert.throws(
+      await assert.rejects(
         () => asUser(bob.id, () => svc.sendMessage(ann.channel.id, { text: '普通成员尝试直接发公告' })),
         /permission denied.*公告频道仅群主或管理员可发布公告/,
       )
 
-      const bobReply = asUser(bob.id, () =>
+      const bobReply = await asUser(bob.id, () =>
         svc.sendMessage(ann.channel.id, {
           text: '收到，请问移动端什么时候同步？',
           threadRootId: annPost.message.id,
         }),
       )
       assert.equal(bobReply.message.threadRootId, annPost.message.id)
-      const reaction = asUser(bob.id, () => svc.toggleReaction(ann.channel.id, annPost.message.id, '🎉'))
+      const reaction = await asUser(bob.id, () => svc.toggleReaction(ann.channel.id, annPost.message.id, '🎉'))
       assert.equal(reaction.reactions[0]?.emoji, '🎉')
 
       // 2. 论坛频道：发帖写入结构化标题/标签/状态；发帖时 @Agent 自动把回复落入该帖子讨论串，不生成新帖子
-      const forum = asUser(alice.id, () =>
+      const forum = await asUser(alice.id, () =>
         svc.createChannel({
           name: '技术方案讨论',
           kind: 'forum',
@@ -1584,7 +1591,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       assert.equal(forum.channel.kind, 'forum')
       assert.deepEqual(forum.channel.forumTags, ['架构', '性能'])
 
-      const createdPost = asUser(bob.id, () =>
+      const createdPost = await asUser(bob.id, () =>
         svc.sendMessage(forum.channel.id, {
           postTitle: '首屏加载耗时优化方案',
           postTags: ['性能', '架构'],
@@ -1598,7 +1605,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
       const deadline = Date.now() + 3000
       while (Date.now() < deadline) {
-        const th = asUser(bob.id, () => svc.getThread(forum.channel.id, createdPost.message.id))
+        const th = await asUser(bob.id, () => svc.getThread(forum.channel.id, createdPost.message.id))
         if (th.replies.length > 0) break
         await new Promise((r) => setTimeout(r, 20))
       }
@@ -1606,33 +1613,33 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       assert.ok(llmCalls[0]!.userText.includes('【帖子：首屏加载耗时优化方案】'))
 
       // 顶层帖子依然只有 1 篇，Agent 回复落在帖子 Thread 下
-      const forumTopMsgs = asUser(bob.id, () => svc.listMessages(forum.channel.id))
+      const forumTopMsgs = await asUser(bob.id, () => svc.listMessages(forum.channel.id))
       assert.equal(forumTopMsgs.length, 1)
       assert.equal(forumTopMsgs[0]!.threadSummary?.replyCount, 1)
-      const threadPayload = asUser(bob.id, () => svc.getThread(forum.channel.id, createdPost.message.id))
+      const threadPayload = await asUser(bob.id, () => svc.getThread(forum.channel.id, createdPost.message.id))
       assert.equal(threadPayload.replies[0]?.senderType, 'agent')
       assert.equal(threadPayload.replies[0]?.threadRootId, createdPost.message.id)
 
       // 侧边栏子讨论串优先展示帖子标题
-      const bobSummary = asUser(bob.id, () => svc.getChannelDetail(forum.channel.id)).channel
+      const bobSummary = (await asUser(bob.id, () => svc.getChannelDetail(forum.channel.id))).channel
       assert.equal(bobSummary.threads?.[0]?.title, '首屏加载耗时优化方案')
 
       // 3. 帖子状态更新与权限控制：非作者普通成员不可改，作者/管理员可标为已解决/关闭；关闭后禁止新回复
-      assert.throws(
+      await assert.rejects(
         () => asUser(carol.id, () => svc.updateForumPost(forum.channel.id, createdPost.message.id, { postStatus: 'resolved' })),
         /permission denied/,
       )
-      const resolvedPost = asUser(bob.id, () =>
+      const resolvedPost = await asUser(bob.id, () =>
         svc.updateForumPost(forum.channel.id, createdPost.message.id, { postStatus: 'resolved', postTags: ['性能'] }),
       )
       assert.equal(resolvedPost.meta?.postStatus, 'resolved')
       assert.deepEqual(resolvedPost.meta?.postTags, ['性能'])
 
-      const closedPost = asUser(alice.id, () =>
+      const closedPost = await asUser(alice.id, () =>
         svc.updateForumPost(forum.channel.id, createdPost.message.id, { postStatus: 'closed' }),
       )
       assert.equal(closedPost.meta?.postStatus, 'closed')
-      assert.throws(
+      await assert.rejects(
         () =>
           asUser(bob.id, () =>
             svc.sendMessage(forum.channel.id, { text: '已关闭后尝试回复', threadRootId: createdPost.message.id }),
@@ -1641,16 +1648,16 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       )
 
       // 4. 群主可在不同频道模式间无缝切换（底层数据保留），但私聊不支持切换
-      const switched = asUser(alice.id, () => svc.updateChannel(ann.channel.id, { kind: 'forum' }))
+      const switched = await asUser(alice.id, () => svc.updateChannel(ann.channel.id, { kind: 'forum' }))
       assert.equal(switched.kind, 'forum')
-      const dm = asUser(alice.id, () => svc.openOrCreateDm(bob.id))
-      assert.throws(() => asUser(alice.id, () => svc.updateChannel(dm.channel.id, { kind: 'announcement' })), /私聊不支持切换/)
+      const dm = await asUser(alice.id, () => svc.openOrCreateDm(bob.id))
+      await assert.rejects(() => asUser(alice.id, () => svc.updateChannel(dm.channel.id, { kind: 'announcement' })), /私聊不支持切换/)
     } finally {
       env.cleanup()
     }
   })
 
-  it('batch-imports members and own agents statically via addMembers, skipping existing and forbidden entries with a single broadcast', () => {
+  it('batch-imports members and own agents statically via addMembers, skipping existing and forbidden entries with a single broadcast', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-batch-add-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
     const store = new CollabStore(db)
@@ -1703,14 +1710,14 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const asUser = <T,>(uid: string, fn: () => T) => runWithAccount(uid, () => runWithRequestWorkspace(ws.id, fn))
 
     try {
-      const created = asUser(alice.id, () =>
+      const created = await asUser(alice.id, () =>
         svc.createChannel({ name: '批量导入测试群', memberAccountIds: [bob.id], agentIds: ['ag-a1'] }),
       )
       const chId = created.channel.id
       broadcasts.length = 0
 
       // 批量静态导入人类成员：bob 已在群内跳过，outsider 非本空间成员跳过，carol 正常导入
-      const humanRes = asUser(alice.id, () =>
+      const humanRes = await asUser(alice.id, () =>
         svc.addMembers(chId, 'account', [bob.id, carol.id, carol.id, outsider.id]),
       )
       assert.deepEqual(humanRes.addedIds, [carol.id])
@@ -1724,7 +1731,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
       // 批量静态导入 Agent：ag-a1 已在群内跳过，ag-bob 他人归属跳过，ag-a2 正常导入
       broadcasts.length = 0
-      const agentRes = asUser(alice.id, () =>
+      const agentRes = await asUser(alice.id, () =>
         svc.addMembers(chId, 'agent', ['ag-a1', 'ag-a2', 'ag-bob']),
       )
       assert.deepEqual(agentRes.addedIds, ['ag-a2'])
@@ -1734,8 +1741,8 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       assert.equal(agentRes.members.some((m) => m.memberType === 'agent' && m.memberId === 'ag-bob'), false)
 
       // 1v1 私聊拒绝批量导入人类成员
-      const dm = asUser(alice.id, () => svc.openOrCreateDm(bob.id))
-      assert.throws(() => asUser(alice.id, () => svc.addMembers(dm.channel.id, 'account', [carol.id])), /1v1 私聊/)
+      const dm = await asUser(alice.id, () => svc.openOrCreateDm(bob.id))
+      await assert.rejects(() => asUser(alice.id, () => svc.addMembers(dm.channel.id, 'account', [carol.id])), /1v1 私聊/)
     } finally {
       svc.dispose()
       db.close()
@@ -1743,7 +1750,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     }
   })
 
-  it('aligns channel shareScope (personal/shared/workspace), external/guest isolation, private-channel admin boundary, and viewer read-only rules with AuthorizationService', () => {
+  it('aligns channel shareScope (personal/shared/workspace), external/guest isolation, private-channel admin boundary, and viewer read-only rules with AuthorizationService', async () => {
     const env = makeFakeEnv({
       agents: [{ id: 'ag-solo', title: '个人助手', ownerAccountId: '' }],
     })
@@ -1761,72 +1768,72 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
     try {
       // 1. shareScope 自动计算：仅自己+自己 Agent -> personal；拉入他人 -> shared；移出他人 -> 回到 personal；切换空间全员 -> workspace
-      const solo = asUser(alice.id, () =>
+      const solo = await asUser(alice.id, () =>
         svc.createChannel({ name: '我的多Agent工作群', accessMode: 'private', agentIds: ['ag-solo'] }),
       )
       assert.equal(solo.channel.shareScope, 'personal')
       assert.equal(solo.channel.canChangeAccessMode, true)
 
-      asUser(alice.id, () => svc.addMember(solo.channel.id, 'account', bob.id))
-      assert.equal(asUser(alice.id, () => svc.getChannelDetail(solo.channel.id)).channel.shareScope, 'shared')
+      await asUser(alice.id, () => svc.addMember(solo.channel.id, 'account', bob.id))
+      assert.equal((await asUser(alice.id, () => svc.getChannelDetail(solo.channel.id))).channel.shareScope, 'shared')
 
-      asUser(alice.id, () => svc.removeMember(solo.channel.id, 'account', bob.id))
-      assert.equal(asUser(alice.id, () => svc.getChannelDetail(solo.channel.id)).channel.shareScope, 'personal')
+      await asUser(alice.id, () => svc.removeMember(solo.channel.id, 'account', bob.id))
+      assert.equal((await asUser(alice.id, () => svc.getChannelDetail(solo.channel.id))).channel.shareScope, 'personal')
 
-      const wsWide = asUser(alice.id, () => svc.updateChannel(solo.channel.id, { accessMode: 'workspace' }))
+      const wsWide = await asUser(alice.id, () => svc.updateChannel(solo.channel.id, { accessMode: 'workspace' }))
       assert.equal(wsWide.shareScope, 'workspace')
 
       // 2. 空间全员频道严格仅对内部成员可见：carol(member) 可见，ext(external) 与 guest(guest) 不可见，除非显式受邀
-      assert.ok(asUser(carol.id, () => svc.listChannels()).some((c) => c.id === solo.channel.id))
-      assert.equal(asUser(ext.id, () => svc.listChannels()).some((c) => c.id === solo.channel.id), false)
-      assert.equal(asUser(guest.id, () => svc.listChannels()).some((c) => c.id === solo.channel.id), false)
-      assert.throws(() => asUser(ext.id, () => svc.getChannelDetail(solo.channel.id)), /unknown channel/)
+      assert.ok((await asUser(carol.id, () => svc.listChannels())).some((c) => c.id === solo.channel.id))
+      assert.equal((await asUser(ext.id, () => svc.listChannels())).some((c) => c.id === solo.channel.id), false)
+      assert.equal((await asUser(guest.id, () => svc.listChannels())).some((c) => c.id === solo.channel.id), false)
+      await assert.rejects(() => asUser(ext.id, () => svc.getChannelDetail(solo.channel.id)), /unknown channel/)
 
       // 外部协作者与访客不得创建或切换为「空间全员」
-      assert.throws(
+      await assert.rejects(
         () => asUser(ext.id, () => svc.createChannel({ name: '外部试图公开', accessMode: 'workspace' })),
         /permission denied.*内部成员/,
       )
-      const extPrivate = asUser(ext.id, () => svc.createChannel({ name: '外部定向群', accessMode: 'private' }))
+      const extPrivate = await asUser(ext.id, () => svc.createChannel({ name: '外部定向群', accessMode: 'private' }))
       assert.equal(extPrivate.channel.canChangeAccessMode, false)
-      assert.throws(
+      await assert.rejects(
         () => asUser(ext.id, () => svc.updateChannel(extPrivate.channel.id, { accessMode: 'workspace' })),
         /permission denied.*内部成员/,
       )
 
       // 显式邀请外部协作者进入空间频道后，外部协作者可见并可参与
-      asUser(alice.id, () => svc.addMember(solo.channel.id, 'account', ext.id))
-      assert.ok(asUser(ext.id, () => svc.listChannels()).some((c) => c.id === solo.channel.id))
+      await asUser(alice.id, () => svc.addMember(solo.channel.id, 'account', ext.id))
+      assert.ok((await asUser(ext.id, () => svc.listChannels())).some((c) => c.id === solo.channel.id))
 
       // 3. 非空间全员（仅受邀）频道不让空间管理员越权接管；切换为空间全员后空间管理员才继承管理权
-      const bobShared = asUser(bob.id, () =>
+      const bobShared = await asUser(bob.id, () =>
         svc.createChannel({ name: 'Bob 的定向群', accessMode: 'private', memberAccountIds: [alice.id] }),
       )
       assert.equal(bobShared.channel.shareScope, 'shared')
-      const aliceInBobShared = asUser(alice.id, () => svc.getChannelDetail(bobShared.channel.id))
+      const aliceInBobShared = await asUser(alice.id, () => svc.getChannelDetail(bobShared.channel.id))
       assert.equal(aliceInBobShared.channel.canManage, false)
       assert.equal(aliceInBobShared.canManageMembers, false)
-      assert.throws(
+      await assert.rejects(
         () => asUser(alice.id, () => svc.updateChannel(bobShared.channel.id, { name: '强行改名' })),
         /permission denied/,
       )
 
-      asUser(bob.id, () => svc.updateChannel(bobShared.channel.id, { accessMode: 'workspace' }))
-      const aliceAfterWs = asUser(alice.id, () => svc.getChannelDetail(bobShared.channel.id))
+      await asUser(bob.id, () => svc.updateChannel(bobShared.channel.id, { accessMode: 'workspace' }))
+      const aliceAfterWs = await asUser(alice.id, () => svc.getChannelDetail(bobShared.channel.id))
       assert.equal(aliceAfterWs.channel.canManage, true)
 
       // 4. 空间只读角色（viewer / guest）不可新建频道、不可发言，但可读取可见频道
-      assert.throws(() => asUser(viewer.id, () => svc.createChannel({ name: 'viewer尝试建群' })), /permission denied.*只读/)
-      assert.throws(() => asUser(guest.id, () => svc.createChannel({ name: 'guest尝试建群' })), /permission denied.*只读/)
-      const viewerDetail = asUser(viewer.id, () => svc.getChannelDetail(solo.channel.id))
+      await assert.rejects(() => asUser(viewer.id, () => svc.createChannel({ name: 'viewer尝试建群' })), /permission denied.*只读/)
+      await assert.rejects(() => asUser(guest.id, () => svc.createChannel({ name: 'guest尝试建群' })), /permission denied.*只读/)
+      const viewerDetail = await asUser(viewer.id, () => svc.getChannelDetail(solo.channel.id))
       assert.equal(viewerDetail.channel.canPost, false)
-      assert.throws(
+      await assert.rejects(
         () => asUser(viewer.id, () => svc.sendMessage(solo.channel.id, { text: 'viewer 发言' })),
         /permission denied.*只读/,
       )
-      asUser(alice.id, () => svc.addMember(solo.channel.id, 'account', guest.id))
-      assert.equal(asUser(guest.id, () => svc.getChannelDetail(solo.channel.id)).channel.canPost, false)
-      assert.throws(
+      await asUser(alice.id, () => svc.addMember(solo.channel.id, 'account', guest.id))
+      assert.equal((await asUser(guest.id, () => svc.getChannelDetail(solo.channel.id))).channel.canPost, false)
+      await assert.rejects(
         () => asUser(guest.id, () => svc.sendMessage(solo.channel.id, { text: 'guest 发言' })),
         /permission denied.*只读/,
       )
@@ -1835,7 +1842,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     }
   })
 
-  it('dynamically syncs record_grants bound to a channel when members join, leave, are removed, or channel is disbanded', () => {
+  it('dynamically syncs record_grants bound to a channel when members join, leave, are removed, or channel is disbanded', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-dyn-authz-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
     const store = new CollabStore(db)
@@ -1863,7 +1870,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
     try {
-      const grp = asUser(alice.id, () => svc.createChannel({ name: '产品核心群', memberAccountIds: [bob.id] }))
+      const grp = await asUser(alice.id, () => svc.createChannel({ name: '产品核心群', memberAccountIds: [bob.id] }))
       const chId = grp.channel.id
       const resRef = { type: 'record' as const, workspaceId: ws.id, collection: '/pages', recordId: 'p-secret' }
       store.authorization.attach({ type: 'account', accountId: alice.id, workspaceId: ws.id }, resRef, { accessMode: 'private' })
@@ -1890,26 +1897,26 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       )
 
       // Bob 主动退群 → 权限立即失效
-      asUser(bob.id, () => svc.leaveChannel(chId))
+      await asUser(bob.id, () => svc.leaveChannel(chId))
       assert.equal(
         store.authorization.authorize({ type: 'account', accountId: bob.id, workspaceId: ws.id }, 'resource:read', resRef).allowed,
         false,
       )
 
       // Carol 入群 → 立刻获得权限；被移出群 → 权限立即失效
-      asUser(alice.id, () => svc.addMember(chId, 'account', carol.id))
+      await asUser(alice.id, () => svc.addMember(chId, 'account', carol.id))
       assert.equal(
         store.authorization.authorize({ type: 'account', accountId: carol.id, workspaceId: ws.id }, 'resource:update', resRef).allowed,
         true,
       )
-      asUser(alice.id, () => svc.removeMember(chId, 'account', carol.id))
+      await asUser(alice.id, () => svc.removeMember(chId, 'account', carol.id))
       assert.equal(
         store.authorization.authorize({ type: 'account', accountId: carol.id, workspaceId: ws.id }, 'resource:read', resRef).allowed,
         false,
       )
 
       // 群解散 → 动态授权记录一并清理
-      asUser(alice.id, () => svc.deleteChannel(chId))
+      await asUser(alice.id, () => svc.deleteChannel(chId))
       const leftover = db
         .prepare(`SELECT COUNT(*) AS cnt FROM record_grants WHERE subject_type = 'channel' AND subject_id = ?`)
         .get(chId) as { cnt: number }
@@ -1921,7 +1928,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     }
   })
 
-  it('includes up to 3 stacked participant previews (other humans + agents) on group summaries and omits them on DM', () => {
+  it('includes up to 3 stacked participant previews (other humans + agents) on group summaries and omits them on DM', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-participants-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
     const store = new CollabStore(db)
@@ -1957,14 +1964,14 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
     try {
       // 4 humans + 1 agent -> Alice sees [Bob, Carol, agent-alpha] (2 other humans + 1 agent, capped at 3)
-      const grp = asUser(alice.id, () =>
+      const grp = await asUser(alice.id, () =>
         svc.createChannel({
           name: '项目大群',
           memberAccountIds: [bob.id, carol.id, dave.id],
           agentIds: ['agent-alpha'],
         }),
       )
-      const listed = asUser(alice.id, () => svc.listChannels())
+      const listed = await asUser(alice.id, () => svc.listChannels())
       const grpSummary = listed.find((c) => c.id === grp.channel.id)
       assert.ok(grpSummary?.participants)
       assert.equal(grpSummary.participants.length, 3)
@@ -1975,8 +1982,8 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       assert.equal(grpSummary.participants[2]?.name, '研发助手')
 
       // DM omits participants preview (left icon is already peer avatar)
-      const dm = asUser(alice.id, () => svc.openOrCreateDm(bob.id))
-      const dmSummary = asUser(alice.id, () => svc.listChannels()).find((c) => c.id === dm.channel.id)
+      const dm = await asUser(alice.id, () => svc.openOrCreateDm(bob.id))
+      const dmSummary = (await asUser(alice.id, () => svc.listChannels())).find((c) => c.id === dm.channel.id)
       assert.equal(dmSummary?.participants, undefined)
     } finally {
       svc.dispose()
@@ -2056,7 +2063,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
     try {
-      const ch = asUser(alice.id, () =>
+      const ch = await asUser(alice.id, () =>
         svc.createChannel({
           name: '排查群',
           memberAccountIds: [bob.id],
@@ -2068,13 +2075,13 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       // 1. Bob 上传截图并在群里 @视觉助手 -> 模型直接收到多模态 image_url
       const att = await asUser(bob.id, () => svc.saveUpload(ch.channel.id, { name: 'error.png', mime: 'image/png', data: tinyPng }))
       toolFileId = att.id
-      const sent1 = asUser(bob.id, () =>
+      const sent1 = await asUser(bob.id, () =>
         svc.sendMessage(ch.channel.id, {
           text: '@视觉助手 帮我看下这张报错截图',
           attachments: [att],
         }),
       )
-      await waitFor(() => asUser(alice.id, () => svc.getRunDetail(ch.channel.id, sent1.triggeredRunIds[0]!))?.status === 'done')
+      await waitFor(async () => (await asUser(alice.id, () => svc.getRunDetail(ch.channel.id, sent1.triggeredRunIds[0]!)))?.status === 'done')
 
       assert.equal(capturedCalls.length, 1)
       const userWithImg = capturedCalls[0]!.find((m) => m.role === 'user' && Array.isArray(m.content))
@@ -2088,10 +2095,10 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       // 2. 纯文本模型拒收 image_url 时自动剥离图片降级重试并成功回复
       capturedCalls.length = 0
       mode = 'reject-vision'
-      const sent2 = asUser(alice.id, () =>
+      const sent2 = await asUser(alice.id, () =>
         svc.sendMessage(ch.channel.id, { text: '@视觉助手 再确认下' }),
       )
-      await waitFor(() => asUser(alice.id, () => svc.getRunDetail(ch.channel.id, sent2.triggeredRunIds[0]!))?.status === 'done')
+      await waitFor(async () => (await asUser(alice.id, () => svc.getRunDetail(ch.channel.id, sent2.triggeredRunIds[0]!)))?.status === 'done')
       assert.equal(capturedCalls.length, 2)
       assert.equal(capturedCalls[0]!.some((m) => Array.isArray(m.content)), true)
       assert.equal(capturedCalls[1]!.some((m) => Array.isArray(m.content)), false)
@@ -2099,10 +2106,10 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       // 3. 工具返回 channelAttachment 时，tool 消息在群聊循环里同样自动提升为 image_url
       capturedCalls.length = 0
       mode = 'tool-image'
-      const sent3 = asUser(alice.id, () =>
+      const sent3 = await asUser(alice.id, () =>
         svc.sendMessage(ch.channel.id, { text: '@视觉助手 调用工具读附件' }),
       )
-      await waitFor(() => asUser(alice.id, () => svc.getRunDetail(ch.channel.id, sent3.triggeredRunIds[0]!))?.status === 'done')
+      await waitFor(async () => (await asUser(alice.id, () => svc.getRunDetail(ch.channel.id, sent3.triggeredRunIds[0]!)))?.status === 'done')
       assert.equal(capturedCalls.length, 2)
       const toolMsg = capturedCalls[1]!.find((m) => m.role === 'tool')
       assert.ok(toolMsg && Array.isArray(toolMsg.content), 'expected tool message to lift channelAttachment image')
@@ -2116,7 +2123,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     }
   })
 
-  it('removes departed workspace members from group channels immediately and heals legacy orphaned rows while preserving history and DM peers', () => {
+  it('removes departed workspace members from group channels immediately and heals legacy orphaned rows while preserving history and DM peers', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-removed-member-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
     const store = new CollabStore(db)
@@ -2159,22 +2166,22 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
     try {
       // 创建一个群聊（Bob、Carol 都在）+ 一个由 Carol 创建的群聊 + 一个 Alice-Bob 私聊
-      const group = asUser(alice.id, () =>
+      const group = await asUser(alice.id, () =>
         svc.createChannel({ name: '研发群', memberAccountIds: [bob.id, carol.id] }),
       )
-      const carolOwnedGroup = asUser(carol.id, () =>
+      const carolOwnedGroup = await asUser(carol.id, () =>
         svc.createChannel({ name: 'Carol 建的群', memberAccountIds: [alice.id] }),
       )
-      const dm = asUser(alice.id, () => svc.openOrCreateDm(bob.id))
+      const dm = await asUser(alice.id, () => svc.openOrCreateDm(bob.id))
 
-      asUser(bob.id, () => svc.sendMessage(group.channel.id, { text: 'Bob 的历史消息' }))
-      asUser(carol.id, () => svc.sendMessage(carolOwnedGroup.channel.id, { text: 'Carol 的历史消息' }))
+      await asUser(bob.id, () => svc.sendMessage(group.channel.id, { text: 'Bob 的历史消息' }))
+      await asUser(carol.id, () => svc.sendMessage(carolOwnedGroup.channel.id, { text: 'Carol 的历史消息' }))
 
       // 1. 仅账号注销（无 workspaceId 且仍是空间成员）不应将用户踢出群聊
       broadcasts.length = 0
       for (const fn of revokedListeners) fn({ accountId: bob.id })
       assert.ok(
-        asUser(alice.id, () => svc.listMembers(group.channel.id)).some((m) => m.memberId === bob.id),
+        (await asUser(alice.id, () => svc.listMembers(group.channel.id))).some((m) => m.memberId === bob.id),
         'logout revocation should keep active workspace member in group',
       )
 
@@ -2185,8 +2192,13 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       for (const fn of revokedListeners) {
         fn({ accountId: bob.id, workspaceId: ws.id, affectedChannelIds: removed.removedChannelIds })
       }
+      await waitFor(
+        () =>
+          broadcasts.some((b) => b.accountId === alice.id && b.type === 'channel/members' && b.payload?.channelId === group.channel.id) &&
+          broadcasts.some((b) => b.accountId === bob.id && b.type === 'channel/deleted' && b.payload?.id === group.channel.id),
+      )
 
-      const afterBobRemoved = asUser(alice.id, () => svc.getChannelDetail(group.channel.id))
+      const afterBobRemoved = await asUser(alice.id, () => svc.getChannelDetail(group.channel.id))
       assert.deepEqual(
         afterBobRemoved.members.filter((m) => m.memberType === 'account').map((m) => m.memberId).sort(),
         [alice.id, carol.id].sort(),
@@ -2202,9 +2214,9 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       )
 
       // 被移除的 Bob 不可再读群聊或私聊，但 Alice 侧私聊仍保留 Bob 作为 peer
-      assert.throws(() => asUser(bob.id, () => svc.getChannelDetail(group.channel.id)), /unknown channel/)
-      assert.throws(() => asUser(bob.id, () => svc.getChannelDetail(dm.channel.id)), /unknown channel/)
-      const aliceDm = asUser(alice.id, () => svc.getChannelDetail(dm.channel.id))
+      await assert.rejects(() => asUser(bob.id, () => svc.getChannelDetail(group.channel.id)), /unknown channel/)
+      await assert.rejects(() => asUser(bob.id, () => svc.getChannelDetail(dm.channel.id)), /unknown channel/)
+      const aliceDm = await asUser(alice.id, () => svc.getChannelDetail(dm.channel.id))
       assert.equal(aliceDm.channel.peerAccountId, bob.id)
 
       // 3. 模拟存量脏数据：Carol 已被移出 workspace_members，但历史遗留仍留在 channel_members 中（且为群主）
@@ -2212,14 +2224,14 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       broadcasts.length = 0
 
       // 仅调用 listChannels() 就应自动兜底清理整个空间的存量残留，并完成群主移交
-      const summaries = asUser(alice.id, () => svc.listChannels())
+      const summaries = await asUser(alice.id, () => svc.listChannels())
       const groupSummary = summaries.find((c) => c.id === group.channel.id)
       const carolGroupSummary = summaries.find((c) => c.id === carolOwnedGroup.channel.id)
       assert.equal(groupSummary?.memberCount, 1)
       assert.equal(carolGroupSummary?.memberCount, 1)
       assert.equal(carolGroupSummary?.createdBy, alice.id)
 
-      const healedDetail = asUser(alice.id, () => svc.getChannelDetail(carolOwnedGroup.channel.id))
+      const healedDetail = await asUser(alice.id, () => svc.getChannelDetail(carolOwnedGroup.channel.id))
       assert.deepEqual(
         healedDetail.members.filter((m) => m.memberType === 'account').map((m) => ({ id: m.memberId, role: m.role })),
         [{ id: alice.id, role: 'owner' }],
@@ -2274,7 +2286,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
           },
         ],
         invoke: async (_name: string, args: Record<string, unknown>) => {
-          svc.sendMessage(channelId, { text: String(args.text ?? '') })
+          await svc.sendMessage(channelId, { text: String(args.text ?? '') })
           return { ok: true }
         },
       },
@@ -2302,9 +2314,9 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     )
 
     try {
-      const ch = asAlice(() => svc.createChannel({ name: '互跳群', agentIds: ['ag-a', 'ag-b'] }))
+      const ch = await asAlice(() => svc.createChannel({ name: '互跳群', agentIds: ['ag-a', 'ag-b'] }))
       channelId = ch.channel.id
-      asAlice(() => svc.sendMessage(channelId, { text: '@AgentA start' }))
+      await asAlice(() => svc.sendMessage(channelId, { text: '@AgentA start' }))
       await waitFor(() => agentRunCount >= 2, 2000)
       await new Promise((r) => setTimeout(r, 150))
       assert.equal(agentRunCount, 2)
@@ -2336,7 +2348,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     assert.equal(achievedSummary.includes('已归档的历史目标'), false)
   })
 
-  it('batch-hydrates listSavedMessages and searchMessages across group and DM channels without N+1 SQL storms', () => {
+  it('batch-hydrates listSavedMessages and searchMessages across group and DM channels without N+1 SQL storms', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-batch-hydrate-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
     const store = new CollabStore(db)
@@ -2373,19 +2385,19 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       runWithAccount(uid, () => runWithRequestWorkspace(ws.id, fn))
 
     try {
-      const chA = asUser(alice.id, () => svc.createChannel({ name: '研发频道', memberAccountIds: [bob.id] }))
-      const chB = asUser(alice.id, () => svc.createChannel({ name: '运维频道', memberAccountIds: [bob.id] }))
-      const dm = asUser(alice.id, () => svc.openOrCreateDm(bob.id))
+      const chA = await asUser(alice.id, () => svc.createChannel({ name: '研发频道', memberAccountIds: [bob.id] }))
+      const chB = await asUser(alice.id, () => svc.createChannel({ name: '运维频道', memberAccountIds: [bob.id] }))
+      const dm = await asUser(alice.id, () => svc.openOrCreateDm(bob.id))
 
       for (let i = 0; i < 15; i += 1) {
         const target = i % 3 === 0 ? chA.channel.id : i % 3 === 1 ? chB.channel.id : dm.channel.id
-        const sent = asUser(bob.id, () => svc.sendMessage(target, { text: `batch-needle-${i} payload` }))
-        asUser(alice.id, () => svc.toggleReaction(target, sent.message.id, '👍'))
-        asUser(alice.id, () => svc.toggleSaveMessage(target, sent.message.id))
+        const sent = await asUser(bob.id, () => svc.sendMessage(target, { text: `batch-needle-${i} payload` }))
+        await asUser(alice.id, () => svc.toggleReaction(target, sent.message.id, '👍'))
+        await asUser(alice.id, () => svc.toggleSaveMessage(target, sent.message.id))
       }
 
       prepareCount = 0
-      const saved = asUser(alice.id, () => svc.listSavedMessages())
+      const saved = await asUser(alice.id, () => svc.listSavedMessages())
       assert.equal(saved.length, 15)
       assert.ok(prepareCount <= 15, `expected bounded SQL queries for 15 saved messages, got ${prepareCount}`)
       assert.ok(saved.some((s) => s.channelName === '研发频道'))
@@ -2395,7 +2407,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       assert.equal(saved[0]?.message.savedByMe, true)
 
       prepareCount = 0
-      const hits = asUser(alice.id, () => svc.searchMessages({ q: 'batch-needle', limit: 20 }))
+      const hits = await asUser(alice.id, () => svc.searchMessages({ q: 'batch-needle', limit: 20 }))
       assert.equal(hits.length, 15)
       assert.ok(prepareCount <= 15, `expected bounded SQL queries for 15 search hits, got ${prepareCount}`)
       assert.ok(hits.some((h) => h.channelName === 'Bob' && h.channelKind === 'dm'))

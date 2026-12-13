@@ -1552,7 +1552,7 @@ export class SessionsService extends Service {
     return store.canReadRecord('/agents', id)
   }
 
-  /** Native async workspace & RBAC visibility check (avoids sync PgDatabaseSync calls). */
+  /** Native async workspace & RBAC visibility check via SqlDriverPort. */
   async inWorkspaceAsync(id: string, record?: { id?: unknown }): Promise<boolean> {
     const authorization = this.authorization()
     const actor =

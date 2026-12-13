@@ -7,13 +7,14 @@ import { afterEach, describe, it } from 'vitest'
 import { Context } from 'cordis'
 import { ObservabilityService } from '@biu/host-observability'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
 import { setSqliteObserver } from '@biu/host-storage/sqlite'
-import { deleteEditorContent, writeEditorContent } from '@biu/host-storage/editor-content'
+import { deleteEditorContentAsync, writeEditorContentAsync } from '@biu/host-storage/editor-content'
 import type { SqlMetricEvent } from '@biu/host-runtime/ports'
 import { PagesStore, type WorkspaceFs } from './store.ts'
 import { PageBlocksIndex } from './page-blocks-index.ts'
 import { pageBlocksCollection } from './page-blocks-collection.ts'
-import { queryPagesGroupPage, queryPagesListPage } from './sql-query.ts'
+import { queryPagesGroupPageAsync, queryPagesListPageAsync } from './sql-query-async.ts'
 
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
 
@@ -80,7 +81,7 @@ describe('core-page concurrency and caching fixes', () => {
     const store = new PagesStore(fs, join(dir, 'assets'))
 
     // 20 concurrent cold-start calls share one initPromise and return the exact same handle
-    const handles = await Promise.all(Array.from({ length: 20 }, () => store.sqlite()))
+    const handles = await Promise.all(Array.from({ length: 20 }, () => store.ensureDriverForWorkspace()))
     const first = handles[0]!
     assert.ok(handles.every((h) => h === first))
     assert.equal(dotResolves, 1)
@@ -92,7 +93,7 @@ describe('core-page concurrency and caching fixes', () => {
     await store.get('missing')
     assert.equal(dotResolves, 1)
     assert.equal(listCalls, 1)
-    first.close()
+    store.dispose()
   })
 
   it('PagesStore.update avoids double full-content reads on metadata updates and skips reads when persistContent is false', async () => {
@@ -107,30 +108,22 @@ describe('core-page concurrency and caching fixes', () => {
 
     let counting = false
     let contentReads = 0
-    const proto = DatabaseSync.prototype
-    const origPrepare = proto.prepare
-    proto.prepare = function patchedPrepare(sql: string) {
-      const stmt = origPrepare.call(this, sql)
-      if (/SELECT[\s\S]+FROM\s+editor_content\b/i.test(sql)) {
-        const origGet = stmt.get.bind(stmt)
-        stmt.get = ((...args: Parameters<typeof stmt.get>) => {
-          if (counting) contentReads += 1
-          return origGet(...args)
-        }) as typeof stmt.get
+    setSqliteObserver((ev) => {
+      if (counting && (ev.op === 'get' || ev.op === 'all') && /SELECT[\s\S]+FROM\s+editor_content\b/i.test(ev.sql)) {
+        contentReads += 1
       }
-      return stmt
-    }
+    })
     try {
       const created = await store.create({ title: 'Initial', notes: '# Body\nLine 2' })
-      const db = await store.sqlite()
+      await store.ensureDriverForWorkspace()
 
-      // Metadata-only update: exactly 1 content read (eliminates redundant pre+post double full-content read)
+      // Metadata-only update: at most 1 content read (0 when served from content cache; never double-reads)
       counting = true
       contentReads = 0
       const renamed = await store.update(created.id, { title: 'Renamed' })
       assert.equal(renamed.title, 'Renamed')
       assert.equal(renamed.notes, '# Body\nLine 2')
-      assert.equal(contentReads, 1)
+      assert.ok(contentReads <= 1, `expected <= 1 editor_content read, got ${contentReads}`)
 
       // persistContent: false update: 0 content reads
       contentReads = 0
@@ -138,9 +131,9 @@ describe('core-page concurrency and caching fixes', () => {
       assert.equal(metaOnly.title, 'Renamed')
       assert.equal(contentReads, 0)
 
-      db.close()
+      store.dispose()
     } finally {
-      proto.prepare = origPrepare
+      setSqliteObserver(null)
     }
   })
 
@@ -159,7 +152,7 @@ describe('core-page concurrency and caching fixes', () => {
     })
     const index = new PageBlocksIndex(store, { syncFreshMs: 5_000 })
     const col = pageBlocksCollection(store, index)
-    const db = await store.sqlite()
+    await store.ensureDriverForWorkspace()
 
     let fullScans = 0
     await spySqlitePrepare(
@@ -184,7 +177,7 @@ describe('core-page concurrency and caching fixes', () => {
       },
     )
 
-    db.close()
+    store.dispose()
   })
 
   it('PageBlocksIndex.sync performs zero SQLite writes and skips full table scans when idle, while still detecting mutations', async () => {
@@ -201,7 +194,7 @@ describe('core-page concurrency and caching fixes', () => {
       notes: ':::editorBlock {kind=sandbox plugin=page-sandbox id=idle1111}\n<div>v1</div>\n:::\n',
     })
     const index = new PageBlocksIndex(store, { syncFreshMs: 5_000 })
-    const db = await store.sqlite()
+    const driver = await store.ensureDriverForWorkspace()
 
     const events: SqlMetricEvent[] = []
     setSqliteObserver((ev) => events.push(ev))
@@ -246,19 +239,18 @@ describe('core-page concurrency and caching fixes', () => {
       assert.equal(afterReindex.dirty, 0)
       assert.equal(events.filter((ev) => ev.op === 'run').length, 0)
 
-      // Delete + replace with the EXACT SAME updated_at timestamp is still detected via rowid change
-      const sameTs = Number(
-        (
-          db
-            .prepare(`SELECT updated_at FROM editor_content WHERE collection = '/pages' AND record_id = ?`)
-            .get(created.id) as { updated_at: number }
-        ).updated_at,
+      // Delete + replace with the EXACT SAME updated_at timestamp is still detected via fingerprint change
+      const sameTsRow = await driver.queryOne<{ updated_at: number }>(
+        `SELECT updated_at FROM editor_content WHERE collection = '/pages' AND record_id = ?`,
+        [created.id],
       )
-      db.prepare(`DELETE FROM editor_content WHERE collection = '/pages' AND record_id = ?`).run(created.id)
-      db.prepare(
+      const sameTs = Number(sameTsRow?.updated_at)
+      await driver.execute(`DELETE FROM editor_content WHERE collection = '/pages' AND record_id = ?`, [created.id])
+      await driver.execute(
         `INSERT INTO editor_content (collection, record_id, body, updated_at, version, format, doc_json)
          VALUES ('/pages', 'replaced-page', ':::editorBlock {kind=sandbox plugin=page-sandbox id=repl3333}\n<div>v3</div>\n:::\n', ?, 1, 'markdown', '')`,
-      ).run(sameTs)
+        [sameTs],
+      )
       const afterReplace = await index.sync(70_000)
       assert.equal(afterReplace.scanned, 1)
       assert.equal(afterReplace.dirty, 1)
@@ -267,8 +259,8 @@ describe('core-page concurrency and caching fixes', () => {
       assert.equal(listed.some((row) => row.blockId === 'idle1111'), false)
 
       // Direct non-page editor_content update is also detected after idle
-      writeEditorContent(
-        db,
+      await writeEditorContentAsync(
+        driver,
         '/skills',
         's-idle',
         ':::editorBlock {kind=sandbox plugin=page-sandbox id=skil4444}\n<div>skill</div>\n:::\n',
@@ -278,7 +270,7 @@ describe('core-page concurrency and caching fixes', () => {
       assert.equal((await index.list()).some((row) => row.blockId === 'skil4444'), true)
 
       // Deletion cleans up cover and subsequent idle tick returns to 0 writes
-      deleteEditorContent(db, '/skills', 's-idle')
+      await deleteEditorContentAsync(driver, '/skills', 's-idle')
       await index.sync(100_000)
       events.length = 0
       await index.sync(115_000)
@@ -286,13 +278,14 @@ describe('core-page concurrency and caching fixes', () => {
       assert.equal(events.filter((ev) => ev.op === 'exec' && ev.errorCode !== undefined).length, 0)
     } finally {
       setSqliteObserver(null)
-      db.close()
+      store.dispose()
     }
   })
 
-  it('sql-query caches hasTable(db, name) per DatabaseSync handle without re-querying sqlite_master', () => {
+  it('sql-query-async caches hasTableAsync per SqlDriverPort without re-querying sqlite_master', async () => {
     const dir = makeTempDir('biu-sql-table-cache-')
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'), { foreignKeys: false })
+    const driver = new SqliteAsyncDriver({ db, ownsDb: false })
     try {
       db.prepare(
         `INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at)
@@ -300,12 +293,12 @@ describe('core-page concurrency and caching fixes', () => {
       ).run()
 
       let masterChecks = 0
-      spySqlitePrepare(
+      await spySqlitePrepare(
         (sql) => {
           if (sql.includes('sqlite_master')) masterChecks += 1
         },
-        () => {
-          const r1 = queryPagesListPage(db, {
+        async () => {
+          const r1 = await queryPagesListPageAsync(driver, {
             q: 'Hello',
             tagId: 'tag-1',
             filter: { 'tag::tag-1::status': 'open' },
@@ -320,7 +313,7 @@ describe('core-page concurrency and caching fixes', () => {
 
           // Subsequent 20 queries + group queries hit WeakMap cache with 0 additional sqlite_master lookups
           for (let i = 0; i < 20; i += 1) {
-            queryPagesListPage(db, {
+            await queryPagesListPageAsync(driver, {
               q: 'Hello',
               tagId: 'tag-1',
               filter: { 'tag::tag-1::status': 'open' },
@@ -329,7 +322,7 @@ describe('core-page concurrency and caching fixes', () => {
               limit: 10,
               offset: 0,
             })
-            queryPagesGroupPage(db, { field: 'tag::tag-1::status', tagId: 'tag-1' })
+            await queryPagesGroupPageAsync(driver, { field: 'tag::tag-1::status', tagId: 'tag-1' })
           }
           assert.equal(masterChecks, afterFirst)
         },
@@ -339,9 +332,10 @@ describe('core-page concurrency and caching fixes', () => {
     }
   })
 
-  it('queryPagesListPage uses O(deleted) covering count fast-path and handles orphan deleted record_meta rows accurately', () => {
+  it('queryPagesListPageAsync handles orphan deleted record_meta rows accurately', async () => {
     const dir = makeTempDir('biu-sql-deleted-count-')
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'), { foreignKeys: false })
+    const driver = new SqliteAsyncDriver({ db, ownsDb: false })
     try {
       const ins = db.prepare(
         `INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at)
@@ -352,7 +346,7 @@ describe('core-page concurrency and caching fixes', () => {
       db.prepare(`INSERT INTO record_meta (collection, record_id, deleted_at) VALUES ('/pages', 'p2', 9999)`).run()
       db.prepare(`INSERT INTO record_meta (collection, record_id, deleted_at) VALUES ('/pages', 'ghost-page', 9999)`).run()
 
-      const res = queryPagesListPage(db, {
+      const res = await queryPagesListPageAsync(driver, {
         sortField: 'updatedAt',
         sortDir: 'desc',
         limit: 10,
@@ -385,7 +379,7 @@ describe('core-page concurrency and caching fixes', () => {
       })
     }
     const index = new PageBlocksIndex(store, { yieldBudgetMs: 0 })
-    const db = await store.sqlite()
+    await store.ensureDriverForWorkspace()
     try {
       let interleavedRan = false
       const syncPromise = index.sync(50_000)
@@ -396,7 +390,7 @@ describe('core-page concurrency and caching fixes', () => {
       assert.equal(result.scanned, 4)
       assert.equal(interleavedRan, true, 'expected macrotask to run during multi-page reindex')
     } finally {
-      db.close()
+      store.dispose()
     }
   })
 
@@ -418,7 +412,7 @@ describe('core-page concurrency and caching fixes', () => {
     const index = new PageBlocksIndex(store, {
       getObservability: () => obs,
     })
-    const db = await store.sqlite()
+    await store.ensureDriverForWorkspace()
     try {
       obs.reset()
       const res = await index.sync(60_000)
@@ -433,7 +427,7 @@ describe('core-page concurrency and caching fixes', () => {
       assert.ok(indexQuery, 'expected page_block_index SQL to be recorded')
       assert.equal(indexQuery.lastRoute, 'task:page-blocks-index.sync')
     } finally {
-      db.close()
+      store.dispose()
       await ctx.fiber.dispose()
     }
   })

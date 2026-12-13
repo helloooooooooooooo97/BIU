@@ -1,12 +1,11 @@
-import { biuSqlitePath, eventsSqlitePath } from '@biu/host-storage/data-dir'
-import { isPostgresDatabaseUrl } from '@biu/host-storage/sql-driver'
+import { biuSqlitePath } from '@biu/host-storage/data-dir'
+import { SqliteAsyncDriver, isPostgresDatabaseUrl } from '@biu/host-storage/sql-driver'
 import { getObservabilityPort, getSqlDriverPort, type SqlDriverPort } from '@biu/host-runtime/ports'
 import { Service, type Context } from 'cordis'
 import type { SessionMascot, SessionRecord, SessionStore, SessionSummary, SessionSummaryFilter } from '@biu/types/session'
 import { findOpenTurnStep, findOrphanToolCalls } from '../session-heal.ts'
 import { recordToSessionSummary } from '../session-summary.ts'
-import { SESSION_DIRTY_SEQS, SESSION_FORCE_REPLACE } from './sqlite-session-store.ts'
-import { AsyncSqlSessionStore } from './sql-session-store.ts'
+import { AsyncSqlSessionStore, SESSION_DIRTY_SEQS, SESSION_FORCE_REPLACE } from './sql-session-store.ts'
 
 export { SESSION_DIRTY_SEQS, SESSION_FORCE_REPLACE, AsyncSqlSessionStore, type SessionSummaryFilter }
 
@@ -220,7 +219,6 @@ export async function apply(
     const envDriver = process.env.CORDIS_SESSION_STORE as SessionStoreDriver | undefined
     const driver = config.driver ?? (envDriver === 'memory' || envDriver === 'sqlite' ? envDriver : 'sqlite')
     const sqlitePath = config.path ?? biuSqlitePath()
-    const eventsPath = config.eventsPath ?? (config.path ? undefined : eventsSqlitePath())
 
     let inner: SessionStore
     const sqlDriver = driver !== 'memory' && !config.path ? getSqlDriverPort(ctx) : undefined
@@ -228,14 +226,20 @@ export async function apply(
       inner = new MemorySessionStore()
     } else if (sqlDriver) {
       inner = new AsyncSqlSessionStore(sqlDriver)
-    } else if (!config.path && isPostgresDatabaseUrl(process.env.BIU_DATABASE_URL)) {
-      // Wait for sqlDriver injection rather than opening PgDatabaseSync + ATTACH DATABASE
+    } else if (!config.path && isPostgresDatabaseUrl(process.env.BIU_DATABASE_URL || process.env.DATABASE_URL)) {
+      // Wait for sqlDriver injection in PostgreSQL cloud deployments
       inner = new MemorySessionStore()
     } else {
-      const { ensureSqliteSessionStore } = await import('./sqlite-session-store.ts')
-      inner = await ensureSqliteSessionStore(sqlitePath, eventsPath)
+      const localDriver = new SqliteAsyncDriver({ path: sqlitePath })
+      const store = new AsyncSqlSessionStore(localDriver, true)
+      await store.prepare()
+      inner = store
     }
     const svc = new SessionStoreService(ctx, inner)
+    ctx.effect(() => () => {
+      const current = (svc as unknown as { inner?: { close?: () => void } }).inner
+      current?.close?.()
+    }, 'session-store.dispose')
     if (driver !== 'memory' && !config.path) {
       ctx.inject(['sqlDriver'], (innerCtx) => {
         const nextDriver = getSqlDriverPort(innerCtx)

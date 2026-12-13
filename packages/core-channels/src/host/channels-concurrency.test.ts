@@ -100,12 +100,12 @@ afterEach(() => {
 })
 
 describe('core-channels concurrency & scale protections', () => {
-  it('ensureWorkspaceDefaultChannel uses lightweight workspace_members query, caches sync, and re-syncs when membership changes', () => {
+  it('ensureWorkspaceDefaultChannel uses lightweight workspace_members query, caches sync, and re-syncs when membership changes', async () => {
     const { db, svc, getStoreMembersCalls } = makeLargeWorkspaceFixture(60)
     try {
       const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace('ws-1', fn))
 
-      const first = asUser('acc-000', () => svc.listChannels())
+      const first = await asUser('acc-000', () => svc.listChannels())
       assert.equal(getStoreMembersCalls(), 0, 'must not call heavy store.members() when workspace_members table exists')
       assert.equal(first.length, 1)
       assert.equal(first[0]!.memberCount, 60, 'all 60 internal members synced, excluding external')
@@ -120,14 +120,14 @@ describe('core-channels concurrency & scale protections', () => {
 
       try {
         for (let i = 0; i < 10; i++) {
-          const list = asUser(`acc-00${i % 5}`, () => svc.listChannels())
+          const list = await asUser(`acc-00${i % 5}`, () => svc.listChannels())
           assert.equal(list.length, 1)
         }
         assert.equal(insertWrites, 0, 'cached default-channel sync must perform 0 INSERTs on steady-state reads')
 
         // Adding a new internal workspace member triggers a clean re-sync
         db.prepare(`INSERT INTO workspace_members VALUES ('ws-1', 'acc-new', 'member', 'member')`).run()
-        const afterJoin = asUser('acc-000', () => svc.listChannels())
+        const afterJoin = await asUser('acc-000', () => svc.listChannels())
         assert.equal(afterJoin[0]!.memberCount, 61)
         assert.equal(getStoreMembersCalls(), 0)
       } finally {
@@ -139,13 +139,13 @@ describe('core-channels concurrency & scale protections', () => {
     }
   })
 
-  it('wraps insertMessage (including @everyone thread follows) in a single BEGIN IMMEDIATE transaction', () => {
+  it('wraps insertMessage (including @everyone thread follows) in a single transaction', async () => {
     const { db, svc } = makeLargeWorkspaceFixture(50)
     try {
       const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace('ws-1', fn))
-      const channels = asUser('acc-000', () => svc.listChannels())
+      const channels = await asUser('acc-000', () => svc.listChannels())
       const chId = channels[0]!.id
-      const root = asUser('acc-000', () => svc.sendMessage(chId, { text: 'root post' })).message
+      const root = (await asUser('acc-000', () => svc.sendMessage(chId, { text: 'root post' }))).message
 
       const execSql: string[] = []
       const origExec = db.exec.bind(db)
@@ -155,12 +155,14 @@ describe('core-channels concurrency & scale protections', () => {
       }) as typeof db.exec
 
       try {
-        const reply = asUser('acc-001', () =>
-          svc.sendMessage(chId, {
-            text: '@所有人 请查看',
-            threadRootId: root.id,
-            mentions: [{ kind: 'everyone', id: 'everyone', label: '所有人' }],
-          }),
+        const reply = (
+          await asUser('acc-001', () =>
+            svc.sendMessage(chId, {
+              text: '@所有人 请查看',
+              threadRootId: root.id,
+              mentions: [{ kind: 'everyone', id: 'everyone', label: '所有人' }],
+            }),
+          )
         ).message
         assert.equal(reply.seq, root.seq + 1)
         assert.deepEqual(execSql, ['BEGIN IMMEDIATE', 'COMMIT'])
@@ -180,18 +182,18 @@ describe('core-channels concurrency & scale protections', () => {
     }
   })
 
-  it('coalesces and caps markRead and notifyTyping broadcasts in large channels to avoid O(N^2) storms', () => {
+  it('coalesces and caps markRead and notifyTyping broadcasts in large channels to avoid O(N^2) storms', async () => {
     vi.useFakeTimers()
     const { db, svc, members, broadcasts } = makeLargeWorkspaceFixture(40)
     try {
       const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace('ws-1', fn))
-      const chId = asUser('acc-000', () => svc.listChannels())[0]!.id
-      asUser('acc-000', () => svc.sendMessage(chId, { text: 'announcement' }))
+      const chId = (await asUser('acc-000', () => svc.listChannels()))[0]!.id
+      await asUser('acc-000', () => svc.sendMessage(chId, { text: 'announcement' }))
       broadcasts.length = 0
 
       // All 40 members mark read concurrently
       for (const m of members) {
-        asUser(m.id, () => svc.markRead(chId))
+        await asUser(m.id, () => svc.markRead(chId))
       }
       const personalReads = broadcasts.filter((b) => b.type === 'channel/read')
       assert.equal(personalReads.length, 40, 'every reader gets immediate personal channel/read')
@@ -205,28 +207,28 @@ describe('core-channels concurrency & scale protections', () => {
 
       // Calling markRead again with unchanged seq emits no further member-read
       broadcasts.length = 0
-      asUser('acc-001', () => svc.markRead(chId))
+      await asUser('acc-001', () => svc.markRead(chId))
       vi.advanceTimersByTime(2000)
       assert.equal(broadcasts.filter((b) => b.type === 'channel/member-read').length, 0)
 
       // 20 concurrent typers in a 40-member channel are capped per window
       broadcasts.length = 0
       for (let i = 0; i < 20; i++) {
-        asUser(members[i]!.id, () => svc.notifyTyping(chId))
+        await asUser(members[i]!.id, () => svc.notifyTyping(chId))
       }
       const typingEvents = broadcasts.filter((b) => b.type === 'channel/typing')
       assert.equal(typingEvents.length, 3, 'large channel caps typing broadcasts per window')
 
       // Same user rapid typing in a small channel is also throttled
-      const small = asUser('acc-000', () =>
+      const small = await asUser('acc-000', () =>
         svc.createChannel({ name: 'Small', memberAccountIds: ['acc-001'] }),
       )
       broadcasts.length = 0
-      asUser('acc-000', () => svc.notifyTyping(small.channel.id))
-      asUser('acc-000', () => svc.notifyTyping(small.channel.id))
+      await asUser('acc-000', () => svc.notifyTyping(small.channel.id))
+      await asUser('acc-000', () => svc.notifyTyping(small.channel.id))
       assert.equal(broadcasts.filter((b) => b.type === 'channel/typing').length, 1)
       vi.advanceTimersByTime(2600)
-      asUser('acc-000', () => svc.notifyTyping(small.channel.id))
+      await asUser('acc-000', () => svc.notifyTyping(small.channel.id))
       assert.equal(broadcasts.filter((b) => b.type === 'channel/typing').length, 2)
     } finally {
       svc.dispose()
@@ -254,18 +256,17 @@ describe('core-channels concurrency & scale protections', () => {
     }
   })
 
-  it('ChannelDbHandle caches SQLite connection on production hot path without reopening', () => {
+  it('ChannelDbHandle caches SqlDriverPort without reopening', () => {
     const prevHome = process.env.BIU_HOME
     const prevVitest = process.env.VITEST
     const tempHome = mkdtempSync(join(tmpdir(), 'biu-channel-db-cache-'))
     process.env.BIU_HOME = tempHome
-    // Seed sqlite file
     openAndMigrateBiu(join(tempHome, '.biu', 'biu.sqlite')).close()
     delete process.env.VITEST
     const handle = new ChannelDbHandle(null)
     try {
-      const conn1 = handle.db()
-      const conn2 = handle.db()
+      const conn1 = handle.driver()
+      const conn2 = handle.driver()
       assert.equal(conn1, conn2)
     } finally {
       handle.dispose()

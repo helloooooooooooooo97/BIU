@@ -20,7 +20,7 @@ function dumpMarkdown(matter: Record<string, unknown>, body: string): string {
   return `---\n${yaml}\n---\n${body}`
 }
 import { hashedAssetName, hashedAssetRel } from '@biu/host-storage/cas'
-import { writeEditorContent } from '@biu/host-storage/editor-content'
+import { writeEditorContentAsync } from '@biu/host-storage/editor-content'
 import { assetNamesFromBlock, collectAssetNames } from '@biu/type-file-system'
 import { ASSET_GC_GRACE_MS, PAGE_DB, PAGE_ROOT, PageAssetConflictError, PagesStore } from './store.ts'
 import { PageBlocksIndex } from './page-blocks-index.ts'
@@ -145,11 +145,11 @@ test('page plugin stores pages in SQLite under .biu', async () => {
   const store = new PagesStore(ctx.fs.workspace as never, assetsDir)
   const asset = await store.writeAsset('board.json', '{\n  "elements": []\n}\n')
   assert.equal(asset.name, 'board.json')
-  const ledgers = await store.sqlite()
-  const boardRow = ledgers.prepare('SELECT storage, kind FROM attachments WHERE name = ?').get('board.json') as {
-    storage: string
-    kind: string
-  }
+  const ledgers = await store.ensureDriverForWorkspace()
+  const boardRow = (await ledgers.queryOne<{ storage: string; kind: string }>(
+    'SELECT storage, kind FROM attachments WHERE name = ?',
+    ['board.json'],
+  ))!
   assert.equal(boardRow.storage, 'name')
   assert.equal(boardRow.kind, 'asset')
   const diskAsset = await readFile(join(assetsDir, 'name', 'board.json'), 'utf8')
@@ -375,9 +375,9 @@ test('page-block index keeps non-page editor bodies', async () => {
   await ctx.plugin(fsPlugin, { root })
   const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets/page'))
   const index = new PageBlocksIndex(store, { hotWindowMs: 60_000, hotLimit: 8, warmLimit: 8 })
-  const db = await store.sqlite()
-  writeEditorContent(
-    db,
+  const driver = await store.ensureDriverForWorkspace()
+  await writeEditorContentAsync(
+    driver,
     '/skills',
     's1',
     ':::editorBlock {kind=sandbox plugin=page-sandbox id=skillblk1}\n<div>skill</div>\n:::\n',
@@ -425,8 +425,8 @@ test('pages sqlite keeps notes as the body, not markdown files', async () => {
   assert.equal(listed[0]?.notes, '')
   const loaded = await store.get('legacy')
   assert.equal(loaded?.notes, '只在 sqlite 里的正文\n')
-  const sqlite = await store.sqlite()
-  const cols = (sqlite.prepare('PRAGMA table_info(pages)').all() as Array<{ name: string }>).map((col) => col.name)
+  const driver = await store.ensureDriverForWorkspace()
+  const cols = (await driver.query<{ name: string }>('PRAGMA table_info(pages)')).map((col) => col.name)
   assert.equal(cols.includes('notes'), false)
   assert.equal(cols.includes('tags_json'), false)
   assert.equal(cols.includes('tag_json'), false)
@@ -600,8 +600,8 @@ test('adding and deleting page and property views preserves editor content witho
   const index = new PageBlocksIndex(store, { hotWindowMs: 60_000, hotLimit: 0, warmLimit: 0 })
   const spec = wrapCollectionRecordViews((await import('./index.ts')).pagesCollection(store, index), new RecordViewsStore().open())
   const row = await store.create({ title: '视图', notes: '# 正文\n保留内容' })
-  const db = await store.sqlite()
-  db.exec(`CREATE TRIGGER reject_body_rewrite BEFORE UPDATE ON editor_content
+  const driver = await store.ensureDriverForWorkspace()
+  await driver.execRaw(`CREATE TRIGGER reject_body_rewrite BEFORE UPDATE ON editor_content
     BEGIN SELECT RAISE(ABORT, 'view edits must not rewrite content'); END`)
   for (const field of ['views', 'propViews']) {
     const view = { id: 'custom', name: '测试视图', kind: 'sandbox', file: 'custom.jsx', dataFile: 'custom.json' }

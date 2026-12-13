@@ -442,14 +442,14 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
       assert.equal(ctx.sessions.peekSummary(s2.id)?.title, 'Replaced 2')
       assert.equal(ctx.sessions.peekSummary(s2.id)?.eventCount, 1)
 
-      // evictDerivedCaches invalidates summaryCache entry; next peekSummary reloads once from SQLite and caches again
+      // evictDerivedCaches invalidates summaryCache entry; next peekSummaryAsync reloads once from SQLite and caches again
       ;(ctx.sessions as unknown as { evictDerivedCaches: (id: string) => void }).evictDerivedCaches(s1.id)
       sqlLog.length = 0
       setSqliteObserver((ev) => sqlLog.push(ev))
-      assert.equal(ctx.sessions.peekSummary(s1.id)?.title, 'Initial 1')
+      assert.equal((await ctx.sessions.peekSummaryAsync(s1.id))?.title, 'Initial 1')
       assert.equal(ctx.sessions.peekSummary(s1.id)?.title, 'Initial 1')
       setSqliteObserver(null)
-      assert.equal(sqlLog.length, 1, 'cold peekSummary after evictDerivedCaches hits SQLite once then serves from summaryCache')
+      assert.equal(sqlLog.length, 1, 'cold peekSummaryAsync after evictDerivedCaches hits SQLite once then serves from summaryCache')
 
       // delete() invalidates summaryCache and deletes from store
       await ctx.sessions.delete(s2.id)

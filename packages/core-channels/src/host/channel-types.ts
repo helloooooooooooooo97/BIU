@@ -7,8 +7,10 @@ import {
   type ChannelAgentContextMode,
   type ChannelAttachment,
   type ChannelMention,
+  type ChannelMessageMeta,
   type ChannelRunEvent,
   type ChannelRunStatus,
+  type ChannelSenderType,
 } from '../shared/channel-types.ts'
 
 export const MAX_CHANNEL_HANDOFF_HOPS = 3
@@ -624,4 +626,48 @@ export function redactChannelRunEvents(
     }
   }
   return summary
+}
+
+export type InsertMessageInput = {
+  channelId: string
+  senderType: ChannelSenderType
+  senderId: string
+  replyToId?: string
+  threadRootId?: string
+  text: string
+  mentions?: ChannelMention[]
+  attachments?: ChannelAttachment[]
+  traceId?: string
+  ephemeralTo?: string
+  meta?: ChannelMessageMeta
+}
+
+export type EnqueueAgentRunInput = {
+  channelId: string
+  workspaceId: string
+  agentId: string
+  invokerId: string
+  originMessageId: string
+  threadRootId?: string
+  senderName: string
+  text: string
+  hopCount: number
+  visitedAgents: Set<string>
+}
+
+/**
+ * Converts a user search string into a safe SQLite FTS5 `trigram` MATCH expression.
+ * Uses FTS5 double-quote escaping (`"` -> `""`) so punctuation, quotes, CJK, and ASCII
+ * substrings all match safely. Returns `null` when any token has fewer than 3 codepoints
+ * (FTS5 trigram minimum) or contains NUL bytes, signaling callers to fall back to `LIKE`.
+ */
+export function buildChannelFtsMatchQuery(raw: string): string | null {
+  if (!raw || raw.includes('\0')) return null
+  const tokens = raw
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length > 0)
+  if (tokens.length === 0) return null
+  if (tokens.some((t) => [...t].length < 3)) return null
+  return tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(' ')
 }

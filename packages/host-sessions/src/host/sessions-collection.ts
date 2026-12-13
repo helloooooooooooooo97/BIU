@@ -62,7 +62,7 @@ type SessionRecordLike = {
 type SessionsLike = {
   listSummaries: () => Promise<SessionSummary[]>
   listPage?: (query: CollectionListPageQuery) => Promise<CollectionListPageResult | null> | CollectionListPageResult | null
-  sqlite?: () => import('node:sqlite').DatabaseSync | null | undefined
+  sqlDriver?: () => SqlDriverPort | null | undefined
   rename: (id: string, title: string) => Promise<unknown>
   patchConfig: (id: string, patch: SessionConfig) => Promise<unknown>
   delete: (id: string) => Promise<boolean>
@@ -250,172 +250,6 @@ function sessionProgress(record: SessionRecordLike, opts: { afterSeq?: number; t
       totalTokens: usageTotalTokens,
     },
   }
-}
-
-/** `/agents` 集合的 SQL 下推分页查询：在 `agents` 表索引层完成过滤、排序与分页，仅对命中的 limit 行做 JSON 解析。 */
-export function queryAgentsListPage(
-  db: import('node:sqlite').DatabaseSync,
-  query: CollectionListPageQuery,
-): CollectionListPageResult | null {
-  const joins: string[] = []
-  const joinParams: import('node:sqlite').SQLInputValue[] = []
-  const where: string[] = []
-  const params: import('node:sqlite').SQLInputValue[] = []
-
-  const hasTable = (name: string) =>
-    Boolean(db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1`).get(name))
-
-  const hasMeta = hasTable('record_meta')
-  if (query.trash) {
-    if (!hasMeta) return { rows: [], total: 0 }
-    joins.push(`INNER JOIN record_meta rm ON rm.collection = '/agents' AND rm.record_id = a.id AND rm.deleted_at IS NOT NULL`)
-  } else if (hasMeta) {
-    const anyDeleted = db
-      .prepare(`SELECT 1 FROM record_meta WHERE collection = '/agents' AND deleted_at IS NOT NULL LIMIT 1`)
-      .get()
-    if (anyDeleted) {
-      where.push(
-        `NOT EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/agents' AND rm.record_id = a.id AND rm.deleted_at IS NOT NULL)`,
-      )
-    }
-  }
-
-  if (query.tagId) {
-    if (!hasTable('tag_stamps')) return null
-    joins.push(`INNER JOIN tag_stamps ts ON ts.collection = '/agents' AND ts.record_id = a.id AND ts.tag_id = ?`)
-    joinParams.push(query.tagId)
-  }
-
-  if (query.ids?.length) {
-    if (query.ids.length <= 250) {
-      where.push(`a.id IN (${query.ids.map(() => '?').join(', ')})`)
-      params.push(...query.ids)
-    } else {
-      where.push(`a.id IN (SELECT value FROM json_each(?))`)
-      params.push(JSON.stringify(query.ids))
-    }
-  }
-
-  const q = String(query.q ?? '').trim().toLowerCase()
-  if (q) {
-    const pat = `%${q.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')}%`
-    where.push(
-      `(lower(a.id) LIKE ? ESCAPE '\\' OR lower(a.title) LIKE ? ESCAPE '\\' OR lower(COALESCE(a.project_json, '')) LIKE ? ESCAPE '\\')`,
-    )
-    params.push(pat, pat, pat)
-  }
-
-  if (query.filter) {
-    let attrIdx = 0
-    for (const [key, rawVal] of Object.entries(query.filter)) {
-      if (rawVal === undefined || rawVal === '') continue
-      if (key === 'tag') continue
-      if (key === '$tree' || key === '$treeRoot' || key.startsWith('$')) return null
-      if (key === 'id' && typeof rawVal === 'string') {
-        where.push('a.id = ?')
-        params.push(rawVal)
-        continue
-      }
-      if (key === 'title' && typeof rawVal === 'string') {
-        where.push('a.title = ?')
-        params.push(rawVal)
-        continue
-      }
-      if (key === 'eventCount') {
-        const n = Number(rawVal)
-        if (!Number.isFinite(n)) return null
-        where.push('a.event_count = ?')
-        params.push(n)
-        continue
-      }
-      if (key === 'provider' && typeof rawVal === 'string') {
-        where.push(`json_extract(a.config_json, '$.provider') = ?`)
-        params.push(rawVal)
-        continue
-      }
-      if (key === 'model' && typeof rawVal === 'string') {
-        where.push(`json_extract(a.config_json, '$.model') = ?`)
-        params.push(rawVal)
-        continue
-      }
-      if (key === 'agentMode' && typeof rawVal === 'string') {
-        where.push(`json_extract(a.config_json, '$.agentMode') = ?`)
-        params.push(rawVal)
-        continue
-      }
-      if (key === 'projectPath' && typeof rawVal === 'string') {
-        where.push(`COALESCE(json_extract(a.project_json, '$.path'), '') = ?`)
-        params.push(rawVal)
-        continue
-      }
-      if (key.startsWith('tag::')) {
-        const rest = key.slice(5)
-        const split = rest.indexOf('::')
-        if (split <= 0 || !hasTable('tag_attr_index')) return null
-        if (typeof rawVal !== 'string' && typeof rawVal !== 'number' && typeof rawVal !== 'boolean') return null
-        const packId = rest.slice(0, split)
-        const fieldKey = rest.slice(split + 2)
-        const alias = `ai_${attrIdx++}`
-        joins.push(
-          `INNER JOIN tag_attr_index ${alias} ON ${alias}.collection = '/agents' AND ${alias}.pack_id = ? AND ${alias}.field_key = ? AND ${alias}.record_id = a.id`,
-        )
-        joinParams.push(packId, fieldKey)
-        if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
-          where.push(`${alias}.val_num = ?`)
-          params.push(rawVal)
-        } else {
-          where.push(`${alias}.val_text = ?`)
-          params.push(typeof rawVal === 'boolean' ? (rawVal ? 'true' : 'false') : String(rawVal))
-        }
-        continue
-      }
-      return null
-    }
-  }
-
-  const specs = query.sorts?.length ? query.sorts : [{ field: query.sortField, dir: query.sortDir }]
-  const orderTerms: string[] = []
-  for (const spec of specs) {
-    const dir = spec.dir === 'desc' ? 'DESC' : 'ASC'
-    const field = spec.field.trim() || 'updatedAt'
-    if (field === 'updatedAt') orderTerms.push(`a.updated_at ${dir}`)
-    else if (field === 'createdAt') orderTerms.push(`COALESCE(CAST(json_extract(a.config_json, '$.createdAt') AS INTEGER), a.updated_at) ${dir}`)
-    else if (field === 'title') orderTerms.push(`a.title COLLATE NOCASE ${dir}`)
-    else if (field === 'eventCount') orderTerms.push(`a.event_count ${dir}`)
-    else if (field === 'id') orderTerms.push(`a.id ${dir}`)
-    else return null
-  }
-  const tieDir = specs[0]?.dir === 'desc' ? 'DESC' : 'ASC'
-  orderTerms.push(`a.id ${tieDir}`)
-
-  const joinSql = joins.join('\n')
-  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
-  const countRow = db
-    .prepare(`SELECT COUNT(*) AS total FROM agents a ${joinSql} ${whereSql}`)
-    .get(...joinParams, ...params) as { total?: number } | undefined
-  const total = Number(countRow?.total ?? 0)
-  if (total === 0 || query.offset >= total) return { rows: [], total }
-
-  const agentCols = new Set(
-    (db.prepare('PRAGMA table_info(agents)').all() as Array<{ name: string }>).map((r) => r.name),
-  )
-  const extraCols = [
-    agentCols.has('last_message_at') ? ', a.last_message_at' : '',
-    agentCols.has('first_event_at') ? ', a.first_event_at' : '',
-  ].join('')
-
-  const sqlRows = db
-    .prepare(
-      `SELECT a.id, a.version, a.project_json, a.mascot_json, a.config_json, a.event_count, a.title, a.updated_at${extraCols}
-       FROM agents a
-       ${joinSql}
-       ${whereSql}
-       ORDER BY ${orderTerms.join(', ')}
-       LIMIT ? OFFSET ?`,
-    )
-    .all(...joinParams, ...params, query.limit, query.offset) as SqlSessionSummaryRow[]
-
-  return { rows: sqlRows.map((row) => asRecord(sqlRowToSessionSummary(row))), total }
 }
 
 /**
@@ -657,9 +491,9 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       if (typeof sessions.listPage === 'function') {
         return sessions.listPage(query)
       }
-      const db = sessions.sqlite?.()
-      if (db) {
-        return queryAgentsListPage(db, query)
+      const driver = sessions.sqlDriver?.()
+      if (driver) {
+        return queryAgentsListPageAsync(driver, query)
       }
       // Without direct SQLite access, only push down pre-authorized ID-scoped requests (trash already resolved by RBAC)
       if (!query.ids?.length || query.trash || query.tagId) return null

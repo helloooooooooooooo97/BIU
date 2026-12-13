@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
   allocateRecordId,
@@ -7,11 +7,10 @@ import {
   type CollectionListPageResult,
   type DbRecord,
 } from '@biu/type-file-system'
-import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentTenantScope } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
 import {
   caseInsensitiveOrderSql,
   createSqlParams,
@@ -184,32 +183,12 @@ function deserializeSqlRow(raw: SqlNoticeRow): NoticeRow | null {
   }
 }
 
-function hasCollabStateTable(db: DatabaseSync): boolean {
-  return Boolean(db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'collab_state'`).get())
-}
-
-function runSavepoint<T>(db: DatabaseSync, name: string, fn: () => T): T {
-  db.exec(`SAVEPOINT ${name}`)
-  try {
-    const result = fn()
-    db.exec(`RELEASE SAVEPOINT ${name}`)
-    return result
-  } catch (error) {
-    try {
-      db.exec(`ROLLBACK TO SAVEPOINT ${name}`)
-      db.exec(`RELEASE SAVEPOINT ${name}`)
-    } catch {
-      /* ignore rollback error */
-    }
-    throw error
-  }
-}
-
 export class NoticesStore {
-  private db: DatabaseSync | null = null
   private sqlDriver: SqlDriverPort | null = null
-  private ownsDb = false
-  private baseSqlitePath = ''
+  private ownsDriver = false
+  private pendingLegacyJsonPath = ''
+  private legacyImportDone = false
+  private sqliteSchemaReady = new WeakSet<SqlDriverPort>()
   private lastTimestamp = 0
 
   private nextTimestamp(): number {
@@ -217,33 +196,24 @@ export class NoticesStore {
     this.lastTimestamp = now > this.lastTimestamp ? now : this.lastTimestamp + 1
     return this.lastTimestamp
   }
-  private shardDbs = new WorkspaceShardLruCache<DatabaseSync>((db) => {
-    try {
-      db.close()
-    } catch {
-      /* ignore */
-    }
-  })
 
-  private closeDb() {
-    this.shardDbs.clear()
-    this.baseSqlitePath = ''
-    if (this.db && this.ownsDb) {
-      try {
-        this.db.close()
-      } catch {
-        /* ignore close error */
-      }
+  private closeDriver() {
+    const prev = this.sqlDriver
+    const owned = this.ownsDriver
+    this.sqlDriver = null
+    this.ownsDriver = false
+    this.pendingLegacyJsonPath = ''
+    this.legacyImportDone = false
+    if (prev && owned) {
+      void prev.close().catch(() => undefined)
     }
-    this.db = null
-    this.ownsDb = false
   }
 
   attachSqlDriver(driver: SqlDriverPort | null) {
+    if (this.sqlDriver === driver) return this
+    this.closeDriver()
     this.sqlDriver = driver
-    if (driver) {
-      this.closeDb()
-    }
+    this.ownsDriver = false
     return this
   }
 
@@ -251,50 +221,70 @@ export class NoticesStore {
     return this.sqlDriver !== null
   }
 
-  private driverFor(workspaceId?: string): SqlDriverPort | null {
-    if (!this.sqlDriver) return null
-    const ws = String(workspaceId ?? currentTenantScope().workspaceId ?? '').trim()
-    if (ws && typeof this.sqlDriver.forWorkspace === 'function') {
-      return this.sqlDriver.forWorkspace(ws)
+  open(target?: string | DatabaseSync, options?: NoticesStoreOpenOptions) {
+    this.closeDriver()
+
+    if (isDatabaseSync(target)) {
+      this.sqlDriver = new SqliteAsyncDriver({ path: ':memory:', db: target, ownsDb: false })
+      this.ownsDriver = false
+      this.pendingLegacyJsonPath = options?.legacyJsonPath ?? ''
+      return this
     }
-    return this.sqlDriver
+
+    const path = target ?? biuSqlitePath()
+    const sqliteTarget = path === 'sqlite::memory:' ? ':memory:' : path
+    this.sqlDriver = new SqliteAsyncDriver({ path: sqliteTarget })
+    this.ownsDriver = true
+    this.pendingLegacyJsonPath =
+      options?.legacyJsonPath !== undefined
+        ? options.legacyJsonPath
+        : sqliteTarget !== ':memory:'
+          ? join(dirname(sqliteTarget), 'notices.json')
+          : ''
+    return this
   }
 
-  private ensureDb(): DatabaseSync {
-    if (!this.db) {
-      this.open(':memory:')
+  private async ensureSchemaFor(driver: SqlDriverPort): Promise<void> {
+    if (driver.dialect === 'sqlite' && !this.sqliteSchemaReady.has(driver)) {
+      await driver.execRaw(ENSURE_NOTICES_SQL)
+      this.sqliteSchemaReady.add(driver)
     }
-    return this.db!
   }
 
-  private dbFor(workspaceId?: string): DatabaseSync {
-    const base = this.ensureDb()
-    const ws = String(workspaceId ?? currentTenantScope().workspaceId ?? '').trim()
-    if (this.baseSqlitePath && this.baseSqlitePath !== ':memory:' && ws && isWorkspaceShardingEnabled()) {
-      return this.shardDbs.getOrCreate(ws, () => {
-        const shardDb = openWorkspaceBiuForBase(this.baseSqlitePath, ws, { foreignKeys: false })
-        shardDb.exec(ENSURE_NOTICES_SQL)
-        return shardDb
-      })
-    }
-    return base
-  }
+  private async importLegacyNoticesJsonIfNeeded(): Promise<void> {
+    if (this.legacyImportDone || !this.pendingLegacyJsonPath || !this.sqlDriver) return
+    this.legacyImportDone = true
+    const legacyJsonPath = this.pendingLegacyJsonPath
+    const baseDriver = this.sqlDriver
+    await this.ensureSchemaFor(baseDriver)
 
-  private importLegacyNoticesJson(baseDb: DatabaseSync, legacyJsonPath: string) {
-    if (!legacyJsonPath) return
-    const collabStateReady = hasCollabStateTable(baseDb)
+    let collabStateReady = false
+    try {
+      await queryOneNativeOrFallback<{ ok?: number }>(baseDriver, `SELECT 1 AS ok FROM collab_state LIMIT 1`)
+      collabStateReady = true
+    } catch {
+      collabStateReady = false
+    }
+
     if (collabStateReady) {
-      const marker = baseDb.prepare(`SELECT value FROM collab_state WHERE key = ?`).get(LEGACY_IMPORT_KEY) as
-        | { value?: string }
-        | undefined
+      const pMark = createSqlParams(baseDriver.dialect)
+      const marker = await queryOneNativeOrFallback<{ value?: string }>(
+        baseDriver,
+        `SELECT value FROM collab_state WHERE key = ${pMark.add(LEGACY_IMPORT_KEY)}`,
+        pMark.params,
+      )
       if (marker?.value) return
     }
-    const existing = baseDb.prepare(`SELECT 1 FROM notices LIMIT 1`).get()
+
+    const existing = await queryOneNativeOrFallback<{ ok?: number }>(baseDriver, `SELECT 1 AS ok FROM notices LIMIT 1`)
     if (existing) {
       if (collabStateReady) {
-        baseDb.prepare(`INSERT OR REPLACE INTO collab_state (key, value) VALUES (?, ?)`).run(
-          LEGACY_IMPORT_KEY,
-          JSON.stringify({ importedAt: Date.now(), skipped: 'table_not_empty' }),
+        const pSkip = createSqlParams(baseDriver.dialect)
+        await executeNativeOrFallback(
+          baseDriver,
+          `INSERT INTO collab_state (key, value) VALUES (${pSkip.add(LEGACY_IMPORT_KEY)}, ${pSkip.add(JSON.stringify({ importedAt: Date.now(), skipped: 'table_not_empty' }))})
+           ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value`,
+          pSkip.params,
         )
       }
       return
@@ -320,43 +310,42 @@ export class NoticesStore {
     }
 
     try {
-      const rowsByDb = new Map<DatabaseSync, NoticeRow[]>()
+      const rowsByDriver = new Map<SqlDriverPort, NoticeRow[]>()
       for (const row of rows) {
-        const targetDb = this.dbFor(row.workspaceId)
-        let bucket = rowsByDb.get(targetDb)
+        const ws = (row.workspaceId ?? '').trim()
+        const targetDriver =
+          ws && typeof baseDriver.forWorkspace === 'function' ? baseDriver.forWorkspace(ws) : baseDriver
+        let bucket = rowsByDriver.get(targetDriver)
         if (!bucket) {
           bucket = []
-          rowsByDb.set(targetDb, bucket)
+          rowsByDriver.set(targetDriver, bucket)
         }
         bucket.push(row)
       }
 
-      for (const [targetDb, bucket] of rowsByDb) {
-        runSavepoint(targetDb, 'biu_notices_import', () => {
-          const insert = targetDb.prepare(
-            `INSERT OR IGNORE INTO notices
-              (id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
+      for (const [targetDriver, bucket] of rowsByDriver) {
+        await this.ensureSchemaFor(targetDriver)
+        await targetDriver.transaction(async (tx) => {
           for (const row of bucket) {
-            insert.run(
-              row.id,
-              row.accountId ?? '',
-              row.workspaceId ?? '',
-              row.sourceKey,
-              row.read ? 1 : 0,
-              row.createdAt,
-              row.updatedAt,
-              serializePayload(row),
+            const pIns = createSqlParams(tx.dialect)
+            await executeNativeOrFallback(
+              tx,
+              `INSERT INTO notices (id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json)
+               VALUES (${pIns.add(row.id)}, ${pIns.add(row.accountId ?? '')}, ${pIns.add(row.workspaceId ?? '')}, ${pIns.add(row.sourceKey)}, ${pIns.add(row.read ? 1 : 0)}, ${pIns.add(row.createdAt)}, ${pIns.add(row.updatedAt)}, ${pIns.add(serializePayload(row))})
+               ON CONFLICT(id) DO NOTHING`,
+              pIns.params,
             )
           }
         })
       }
 
       if (collabStateReady) {
-        baseDb.prepare(`INSERT OR REPLACE INTO collab_state (key, value) VALUES (?, ?)`).run(
-          LEGACY_IMPORT_KEY,
-          JSON.stringify({ importedAt: Date.now(), count: rows.length }),
+        const pDone = createSqlParams(baseDriver.dialect)
+        await executeNativeOrFallback(
+          baseDriver,
+          `INSERT INTO collab_state (key, value) VALUES (${pDone.add(LEGACY_IMPORT_KEY)}, ${pDone.add(JSON.stringify({ importedAt: Date.now(), count: rows.length }))})
+           ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value`,
+          pDone.params,
         )
       }
     } catch (error) {
@@ -364,440 +353,21 @@ export class NoticesStore {
     }
   }
 
-  open(target?: string | DatabaseSync, options?: NoticesStoreOpenOptions) {
-    this.closeDb()
-
-    if (isDatabaseSync(target)) {
-      this.db = target
-      this.ownsDb = false
-      target.exec(ENSURE_NOTICES_SQL)
-      if (options?.legacyJsonPath) {
-        this.importLegacyNoticesJson(target, options.legacyJsonPath)
-      }
-      return this
+  private async driverFor(workspaceId?: string): Promise<SqlDriverPort> {
+    if (!this.sqlDriver) {
+      this.open(':memory:')
     }
-
-    const path = target ?? biuSqlitePath()
-    const sqliteTarget = path === 'sqlite::memory:' ? ':memory:' : path
-    if (sqliteTarget !== ':memory:') {
-      mkdirSync(dirname(sqliteTarget), { recursive: true })
-    }
-    const db = openAndMigrateBiu(sqliteTarget, { foreignKeys: false })
-    db.exec(ENSURE_NOTICES_SQL)
-    this.db = db
-    this.baseSqlitePath = sqliteTarget
-    this.ownsDb = true
-    const legacyPath =
-      options?.legacyJsonPath !== undefined
-        ? options.legacyJsonPath
-        : sqliteTarget !== ':memory:'
-          ? join(dirname(sqliteTarget), 'notices.json')
-          : ''
-    if (legacyPath) {
-      this.importLegacyNoticesJson(db, legacyPath)
-    }
-    return this
-  }
-
-  private sqlWorkspaceClause(workspaceId: string): { clause: string; params: string[] } {
-    if (workspaceId) {
-      return { clause: `(workspace_id = ? OR workspace_id = '')`, params: [workspaceId] }
-    }
-    return { clause: `workspace_id = ''`, params: [] }
-  }
-
-  list() {
-    const scope = currentTenantScope()
-    const db = this.dbFor(scope.workspaceId)
-    const ws = this.sqlWorkspaceClause(scope.workspaceId)
-    const rows = db
-      .prepare(
-        `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
-         FROM notices
-         WHERE account_id = ? AND ${ws.clause}
-         ORDER BY updated_at DESC, created_at DESC, id DESC`,
-      )
-      .all(scope.accountId, ...ws.params) as SqlNoticeRow[]
-    const out: NoticeRow[] = []
-    for (const raw of rows) {
-      const row = deserializeSqlRow(raw)
-      if (row) out.push(row)
-    }
-    return out
-  }
-
-  /** `/notices` 集合的 SQL 下推分页查询：在 SQLite 索引层完成租户隔离、已读/来源筛选、排序与分页。 */
-  listPage(query: CollectionListPageQuery): CollectionListPageResult | null {
-    if (query.tagId) return null
-    const scope = currentTenantScope()
-    const db = this.dbFor(scope.workspaceId)
-
-    const where: string[] = ['n.account_id = ?']
-    const params: import('node:sqlite').SQLInputValue[] = [scope.accountId]
-    const ws = this.sqlWorkspaceClause(scope.workspaceId)
-    where.push(ws.clause.replace(/workspace_id/g, 'n.workspace_id'))
-    params.push(...ws.params)
-
-    const hasMeta = Boolean(
-      db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'record_meta' LIMIT 1`).get(),
-    )
-    if (query.trash) {
-      if (!hasMeta) return { rows: [], total: 0 }
-      where.push(
-        `EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/notices' AND rm.record_id = n.id AND rm.deleted_at IS NOT NULL)`,
-      )
-    } else if (hasMeta) {
-      const anyDeleted = db
-        .prepare(`SELECT 1 FROM record_meta WHERE collection = '/notices' AND deleted_at IS NOT NULL LIMIT 1`)
-        .get()
-      if (anyDeleted) {
-        where.push(
-          `NOT EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/notices' AND rm.record_id = n.id AND rm.deleted_at IS NOT NULL)`,
-        )
-      }
-    }
-
-    if (query.ids?.length) {
-      if (query.ids.length <= 250) {
-        where.push(`n.id IN (${query.ids.map(() => '?').join(', ')})`)
-        params.push(...query.ids)
-      } else {
-        where.push(`n.id IN (SELECT value FROM json_each(?))`)
-        params.push(JSON.stringify(query.ids))
-      }
-    }
-
-    const q = String(query.q ?? '').trim().toLowerCase()
-    if (q) {
-      const pat = `%${q.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')}%`
-      where.push(
-        `(lower(n.id) LIKE ? ESCAPE '\\' OR lower(n.source_key) LIKE ? ESCAPE '\\' OR lower(n.payload_json) LIKE ? ESCAPE '\\')`,
-      )
-      params.push(pat, pat, pat)
-    }
-
-    if (query.filter) {
-      for (const [key, rawVal] of Object.entries(query.filter)) {
-        if (rawVal === undefined || rawVal === '') continue
-        if (key === 'tag') continue
-        if (key === '$tree' || key === '$treeRoot' || key.startsWith('$')) return null
-        if (key === 'id' && typeof rawVal === 'string') {
-          where.push('n.id = ?')
-          params.push(rawVal)
-          continue
-        }
-        if (key === 'sourceKey' && typeof rawVal === 'string') {
-          where.push('n.source_key = ?')
-          params.push(rawVal)
-          continue
-        }
-        if (key === 'read') {
-          if (rawVal === true || rawVal === 'true' || rawVal === 1 || rawVal === '1') {
-            where.push('n.read = 1')
-          } else if (rawVal === false || rawVal === 'false' || rawVal === 0 || rawVal === '0') {
-            where.push('n.read = 0')
-          } else {
-            return null
-          }
-          continue
-        }
-        if (key === 'kind' && typeof rawVal === 'string') {
-          where.push(`json_extract(n.payload_json, '$.kind') = ?`)
-          params.push(rawVal)
-          continue
-        }
-        if (key === 'title' && typeof rawVal === 'string') {
-          where.push(`json_extract(n.payload_json, '$.title') = ?`)
-          params.push(rawVal)
-          continue
-        }
-        return null
-      }
-    }
-
-    const specs = query.sorts?.length ? query.sorts : [{ field: query.sortField, dir: query.sortDir }]
-    const orderTerms: string[] = []
-    for (const spec of specs) {
-      const dir = spec.dir === 'desc' ? 'DESC' : 'ASC'
-      const field = spec.field.trim() || 'updatedAt'
-      if (field === 'updatedAt') orderTerms.push(`n.updated_at ${dir}`)
-      else if (field === 'createdAt') orderTerms.push(`n.created_at ${dir}`)
-      else if (field === 'read') orderTerms.push(`n.read ${dir}`)
-      else if (field === 'sourceKey') orderTerms.push(`n.source_key COLLATE NOCASE ${dir}`)
-      else if (field === 'id') orderTerms.push(`n.id ${dir}`)
-      else if (field === 'title') orderTerms.push(`COALESCE(json_extract(n.payload_json, '$.title'), '') COLLATE NOCASE ${dir}`)
-      else if (field === 'kind') orderTerms.push(`COALESCE(json_extract(n.payload_json, '$.kind'), '') COLLATE NOCASE ${dir}`)
-      else return null
-    }
-    const tieDir = specs[0]?.dir === 'desc' ? 'DESC' : 'ASC'
-    orderTerms.push(`n.id ${tieDir}`)
-
-    const whereSql = `WHERE ${where.join(' AND ')}`
-    const countRow = db
-      .prepare(`SELECT COUNT(*) AS total FROM notices n ${whereSql}`)
-      .get(...params) as { total?: number } | undefined
-    const total = Number(countRow?.total ?? 0)
-    if (total === 0 || query.offset >= total) return { rows: [], total }
-
-    const sqlRows = db
-      .prepare(
-        `SELECT n.id, n.account_id, n.workspace_id, n.source_key, n.read, n.created_at, n.updated_at, n.payload_json
-         FROM notices n
-         ${whereSql}
-         ORDER BY ${orderTerms.join(', ')}
-         LIMIT ? OFFSET ?`,
-      )
-      .all(...params, query.limit, query.offset) as SqlNoticeRow[]
-
-    const out: DbRecord[] = []
-    for (const raw of sqlRows) {
-      const row = deserializeSqlRow(raw)
-      if (row) out.push(noticeToRecord(row))
-    }
-    return { rows: out, total }
-  }
-
-  get(id: string) {
-    const scope = currentTenantScope()
-    const db = this.dbFor(scope.workspaceId)
-    const ws = this.sqlWorkspaceClause(scope.workspaceId)
-    const raw = db
-      .prepare(
-        `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
-         FROM notices
-         WHERE id = ? AND account_id = ? AND ${ws.clause}`,
-      )
-      .get(id, scope.accountId, ...ws.params) as SqlNoticeRow | undefined
-    return raw ? deserializeSqlRow(raw) : null
-  }
-
-  push(input: NoticeInput) {
-    const title = input.title.trim()
-    const sourceKey = input.sourceKey.trim()
-    if (!title || !sourceKey) return null
-    const scope = currentTenantScope()
-    const accountId = (input.accountId ?? scope.accountId).trim()
-    const workspaceId = (input.workspaceId ?? scope.workspaceId).trim()
-    const db = this.dbFor(workspaceId)
-    return this.pushSql(db, { ...input, title, sourceKey, accountId, workspaceId })
-  }
-
-  private pushSql(
-    db: DatabaseSync,
-    input: NoticeInput & { title: string; sourceKey: string; accountId: string; workspaceId: string },
-  ): NoticeRow | null {
-    const { title, sourceKey, accountId, workspaceId } = input
-    const ws = this.sqlWorkspaceClause(workspaceId)
-    const existingUnreadRaw = db
-      .prepare(
-        `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
-         FROM notices
-         WHERE account_id = ? AND source_key = ? AND read = 0 AND ${ws.clause}
-         ORDER BY updated_at DESC, created_at DESC, id DESC
-         LIMIT 1`,
-      )
-      .get(accountId, sourceKey, ...ws.params) as SqlNoticeRow | undefined
-
-    if (existingUnreadRaw) {
-      const unread = deserializeSqlRow(existingUnreadRaw)
-      if (unread) {
-        unread.title = title
-        unread.body = input.body?.trim() || unread.body
-        unread.href = input.href?.trim() || unread.href
-        if (input.content !== undefined) unread.content = input.content
-        const maxRow = db
-          .prepare(`SELECT MAX(updated_at) AS max_ts FROM notices WHERE account_id = ? AND ${ws.clause}`)
-          .get(accountId, ...ws.params) as { max_ts?: number | null } | undefined
-        unread.updatedAt = Math.max(this.nextTimestamp(), Number(maxRow?.max_ts ?? 0) + 1)
-        this.lastTimestamp = Math.max(this.lastTimestamp, unread.updatedAt)
-        db.prepare(`UPDATE notices SET updated_at = ?, payload_json = ? WHERE id = ?`).run(
-          unread.updatedAt,
-          serializePayload(unread),
-          unread.id,
-        )
-        return unread
-      }
-    }
-
-    const body = input.body?.trim() || ''
-    if (input.dedupeRead) {
-      const latestRaw = db
-        .prepare(
-          `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
-           FROM notices
-           WHERE account_id = ? AND source_key = ? AND ${ws.clause}
-           ORDER BY updated_at DESC, created_at DESC, id DESC
-           LIMIT 1`,
-        )
-        .get(accountId, sourceKey, ...ws.params) as SqlNoticeRow | undefined
-      const latest = latestRaw ? deserializeSqlRow(latestRaw) : null
-      if (
-        latest &&
-        latest.read &&
-        latest.title === title &&
-        latest.body === body &&
-        JSON.stringify(latest.content ?? null) === JSON.stringify(input.content ?? null)
-      ) {
-        return null
-      }
-    }
-
-    const now = this.nextTimestamp()
-    const checkId = db.prepare(`SELECT 1 FROM notices WHERE id = ?`)
-    let id = allocateRecordId()
-    while (checkId.get(id)) id = allocateRecordId()
-
-    const row: NoticeRow = {
-      id,
-      title,
-      body,
-      kind: input.kind,
-      read: false,
-      href: input.href?.trim() || '',
-      sourceKey,
-      ...(accountId ? { accountId } : {}),
-      ...(workspaceId ? { workspaceId } : {}),
-      ...(input.content !== undefined ? { content: input.content } : {}),
-      createdAt: now,
-      updatedAt: now,
-    }
-
-    runSavepoint(db, 'biu_notice_push', () => {
-      db.prepare(
-        `INSERT INTO notices (id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json)
-         VALUES (?, ?, ?, ?, 0, ?, ?, ?)`,
-      ).run(id, accountId, workspaceId, sourceKey, now, now, serializePayload(row))
-
-      db.prepare(
-        `DELETE FROM notices
-         WHERE account_id = ? AND workspace_id = ?
-           AND id NOT IN (
-             SELECT id FROM notices
-             WHERE account_id = ? AND workspace_id = ?
-             ORDER BY read ASC, updated_at DESC, created_at DESC, id DESC
-             LIMIT ?
-           )`,
-      ).run(accountId, workspaceId, accountId, workspaceId, MAX_NOTICES)
-    })
-
-    return row
-  }
-
-  update(id: string, patch: { read?: boolean }) {
-    const db = this.dbFor()
-    const row = this.get(id)
-    if (!row) throw new Error('unknown notice')
-    if (patch.read !== undefined) row.read = Boolean(patch.read)
-    row.updatedAt = Date.now()
-    db.prepare(`UPDATE notices SET read = ?, updated_at = ? WHERE id = ?`).run(
-      row.read ? 1 : 0,
-      row.updatedAt,
-      row.id,
-    )
-    return row
-  }
-
-  remove(id: string) {
-    const db = this.dbFor()
-    const target = this.get(id)
-    if (!target) throw new Error('unknown notice')
-    db.prepare(`DELETE FROM notices WHERE id = ?`).run(target.id)
-  }
-
-  markSourceRead(sourceKey: string) {
-    const key = sourceKey.trim()
-    if (!key) return 0
-    const scope = currentTenantScope()
-    const db = this.dbFor(scope.workspaceId)
-    const ws = this.sqlWorkspaceClause(scope.workspaceId)
-    const now = Date.now()
-    const res = db
-      .prepare(
-        `UPDATE notices SET read = 1, updated_at = ?
-         WHERE source_key = ? AND account_id = ? AND read = 0 AND ${ws.clause}`,
-      )
-      .run(now, key, scope.accountId, ...ws.params)
-    return Number(res.changes) || 0
-  }
-
-  /** 按 sourceKey + workspaceId 同步更新全部相关接收人的通知（用于审批被处理/撤回后同步状态）。 */
-  updateBySource(
-    sourceKey: string,
-    workspaceId: string,
-    updater: (prev: NoticeRow) => Partial<Pick<NoticeRow, 'title' | 'body' | 'content' | 'read'>>,
-  ): Array<{ accountId: string; workspaceId: string }> {
-    const key = sourceKey.trim()
-    const ws = workspaceId.trim()
-    if (!key) return []
-    const db = this.dbFor(ws)
-    const rawRows = (
-      ws
-        ? db
-            .prepare(
-              `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
-               FROM notices
-               WHERE source_key = ? AND workspace_id = ?`,
-            )
-            .all(key, ws)
-        : db
-            .prepare(
-              `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
-               FROM notices
-               WHERE source_key = ?`,
-            )
-            .all(key)
-    ) as SqlNoticeRow[]
-    if (rawRows.length === 0) return []
-    const touched: Array<{ accountId: string; workspaceId: string }> = []
-    const now = Date.now()
-    runSavepoint(db, 'biu_notice_update_source', () => {
-      const updateStmt = db.prepare(
-        `UPDATE notices SET read = ?, updated_at = ?, payload_json = ? WHERE id = ?`,
-      )
-      for (const raw of rawRows) {
-        const row = deserializeSqlRow(raw)
-        if (!row) continue
-        const patch = updater(row)
-        if (patch.title !== undefined) row.title = patch.title
-        if (patch.body !== undefined) row.body = patch.body
-        if (patch.content !== undefined) row.content = patch.content
-        if (patch.read !== undefined) row.read = patch.read
-        row.updatedAt = now
-        updateStmt.run(row.read ? 1 : 0, row.updatedAt, serializePayload(row), row.id)
-        touched.push({ accountId: row.accountId ?? '', workspaceId: row.workspaceId ?? '' })
-      }
-    })
-    return touched
-  }
-
-  markAllRead() {
-    const scope = currentTenantScope()
-    const db = this.dbFor(scope.workspaceId)
-    const ws = this.sqlWorkspaceClause(scope.workspaceId)
-    const now = Date.now()
-    const res = db
-      .prepare(
-        `UPDATE notices SET read = 1, updated_at = ?
-         WHERE account_id = ? AND read = 0 AND ${ws.clause}`,
-      )
-      .run(now, scope.accountId, ...ws.params)
-    return Number(res.changes) || 0
-  }
-
-  clear() {
-    const scope = currentTenantScope()
-    const db = this.dbFor(scope.workspaceId)
-    const ws = this.sqlWorkspaceClause(scope.workspaceId)
-    const res = db
-      .prepare(`DELETE FROM notices WHERE account_id = ? AND ${ws.clause}`)
-      .run(scope.accountId, ...ws.params)
-    return Number(res.changes) || 0
+    await this.importLegacyNoticesJsonIfNeeded()
+    const base = this.sqlDriver!
+    const ws = String(workspaceId ?? currentTenantScope().workspaceId ?? '').trim()
+    const driver = ws && typeof base.forWorkspace === 'function' ? base.forWorkspace(ws) : base
+    await this.ensureSchemaFor(driver)
+    return driver
   }
 
   async listAsync(): Promise<NoticeRow[]> {
     const scope = currentTenantScope()
-    const driver = this.driverFor(scope.workspaceId)
-    if (!driver) return this.list()
+    const driver = await this.driverFor(scope.workspaceId)
     const p = createSqlParams(driver.dialect)
     const acctPh = p.add(scope.accountId)
     const wsClause = scope.workspaceId
@@ -822,8 +392,7 @@ export class NoticesStore {
   async listPageAsync(query: CollectionListPageQuery): Promise<CollectionListPageResult | null> {
     if (query.tagId) return null
     const scope = currentTenantScope()
-    const driver = this.driverFor(scope.workspaceId)
-    if (!driver) return this.listPage(query)
+    const driver = await this.driverFor(scope.workspaceId)
 
     const dialect = driver.dialect
     const p = createSqlParams(dialect)
@@ -961,8 +530,7 @@ export class NoticesStore {
 
   async getAsync(id: string): Promise<NoticeRow | null> {
     const scope = currentTenantScope()
-    const driver = this.driverFor(scope.workspaceId)
-    if (!driver) return this.get(id)
+    const driver = await this.driverFor(scope.workspaceId)
     const p = createSqlParams(driver.dialect)
     const idPh = p.add(id)
     const acctPh = p.add(scope.accountId)
@@ -986,8 +554,7 @@ export class NoticesStore {
     const scope = currentTenantScope()
     const accountId = (input.accountId ?? scope.accountId).trim()
     const workspaceId = (input.workspaceId ?? scope.workspaceId).trim()
-    const driver = this.driverFor(workspaceId)
-    if (!driver) return this.push(input)
+    const driver = await this.driverFor(workspaceId)
 
     const dialect = driver.dialect
     const pUnread = createSqlParams(dialect)
@@ -1121,8 +688,7 @@ export class NoticesStore {
 
   async updateAsync(id: string, patch: { read?: boolean }): Promise<NoticeRow> {
     const scope = currentTenantScope()
-    const driver = this.driverFor(scope.workspaceId)
-    if (!driver) return this.update(id, patch)
+    const driver = await this.driverFor(scope.workspaceId)
     const row = await this.getAsync(id)
     if (!row) throw new Error('unknown notice')
     if (patch.read !== undefined) row.read = Boolean(patch.read)
@@ -1138,11 +704,7 @@ export class NoticesStore {
 
   async removeAsync(id: string): Promise<void> {
     const scope = currentTenantScope()
-    const driver = this.driverFor(scope.workspaceId)
-    if (!driver) {
-      this.remove(id)
-      return
-    }
+    const driver = await this.driverFor(scope.workspaceId)
     const target = await this.getAsync(id)
     if (!target) throw new Error('unknown notice')
     const p = createSqlParams(driver.dialect)
@@ -1153,8 +715,7 @@ export class NoticesStore {
     const key = sourceKey.trim()
     if (!key) return 0
     const scope = currentTenantScope()
-    const driver = this.driverFor(scope.workspaceId)
-    if (!driver) return this.markSourceRead(sourceKey)
+    const driver = await this.driverFor(scope.workspaceId)
     const p = createSqlParams(driver.dialect)
     const nowPh = p.add(Date.now())
     const keyPh = p.add(key)
@@ -1179,8 +740,7 @@ export class NoticesStore {
     const key = sourceKey.trim()
     const ws = workspaceId.trim()
     if (!key) return []
-    const driver = this.driverFor(ws)
-    if (!driver) return this.updateBySource(sourceKey, workspaceId, updater)
+    const driver = await this.driverFor(ws)
     const pSel = createSqlParams(driver.dialect)
     const rawRows = ws
       ? await queryNativeOrFallback<SqlNoticeRow>(
@@ -1224,8 +784,7 @@ export class NoticesStore {
 
   async markAllReadAsync(): Promise<number> {
     const scope = currentTenantScope()
-    const driver = this.driverFor(scope.workspaceId)
-    if (!driver) return this.markAllRead()
+    const driver = await this.driverFor(scope.workspaceId)
     const p = createSqlParams(driver.dialect)
     const nowPh = p.add(Date.now())
     const acctPh = p.add(scope.accountId)
@@ -1243,8 +802,7 @@ export class NoticesStore {
 
   async clearAsync(): Promise<number> {
     const scope = currentTenantScope()
-    const driver = this.driverFor(scope.workspaceId)
-    if (!driver) return this.clear()
+    const driver = await this.driverFor(scope.workspaceId)
     const p = createSqlParams(driver.dialect)
     const acctPh = p.add(scope.accountId)
     const wsClause = scope.workspaceId
@@ -1259,6 +817,6 @@ export class NoticesStore {
   }
 
   dispose() {
-    this.closeDb()
+    this.closeDriver()
   }
 }

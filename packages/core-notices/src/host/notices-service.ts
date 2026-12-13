@@ -58,21 +58,16 @@ export class NoticesService extends Service {
   }
 
   push(input: NoticeInput) {
-    if (this.store.hasSqlDriver()) {
-      return this.pushAsync(input).catch((err) => {
-        console.warn('[notices-service] async push failed', err)
-        return null
-      })
-    }
-    const row = this.store.push(input)
-    if (row) this.bump(row.workspaceId, row.accountId)
-    return row
+    return this.pushAsync(input).catch((err) => {
+      console.warn('[notices-service] async push failed', err)
+      return null
+    })
   }
 
   async updateBySourceAsync(
     sourceKey: string,
     workspaceId: string,
-    updater: Parameters<NoticesStore['updateBySource']>[2],
+    updater: Parameters<NoticesStore['updateBySourceAsync']>[2],
   ) {
     const touched = await this.store.updateBySourceAsync(sourceKey, workspaceId, updater)
     const seen = new Set<string>()
@@ -88,23 +83,12 @@ export class NoticesService extends Service {
   updateBySource(
     sourceKey: string,
     workspaceId: string,
-    updater: Parameters<NoticesStore['updateBySource']>[2],
+    updater: Parameters<NoticesStore['updateBySourceAsync']>[2],
   ) {
-    if (this.store.hasSqlDriver()) {
-      void this.updateBySourceAsync(sourceKey, workspaceId, updater).catch((err) => {
-        console.warn('[notices-service] async updateBySource failed', err)
-      })
-      return 0
-    }
-    const touched = this.store.updateBySource(sourceKey, workspaceId, updater)
-    const seen = new Set<string>()
-    for (const target of touched) {
-      const k = `${target.workspaceId}\0${target.accountId}`
-      if (seen.has(k)) continue
-      seen.add(k)
-      this.bump(target.workspaceId, target.accountId)
-    }
-    return touched.length
+    void this.updateBySourceAsync(sourceKey, workspaceId, updater).catch((err) => {
+      console.warn('[notices-service] async updateBySource failed', err)
+    })
+    return 0
   }
 
   async markSourceReadAsync(sourceKey: string) {
@@ -114,15 +98,10 @@ export class NoticesService extends Service {
   }
 
   markSourceRead(sourceKey: string) {
-    if (this.store.hasSqlDriver()) {
-      return this.markSourceReadAsync(sourceKey).catch((err) => {
-        console.warn('[notices-service] async markSourceRead failed', err)
-        return 0
-      })
-    }
-    const n = this.store.markSourceRead(sourceKey)
-    if (n) this.bump()
-    return n
+    return this.markSourceReadAsync(sourceKey).catch((err) => {
+      console.warn('[notices-service] async markSourceRead failed', err)
+      return 0
+    })
   }
 
   async markAllReadAsync() {
@@ -132,15 +111,10 @@ export class NoticesService extends Service {
   }
 
   markAllRead() {
-    if (this.store.hasSqlDriver()) {
-      void this.markAllReadAsync().catch((err) => {
-        console.warn('[notices-service] async markAllRead failed', err)
-      })
-      return 0
-    }
-    const n = this.store.markAllRead()
-    if (n) this.bump()
-    return n
+    void this.markAllReadAsync().catch((err) => {
+      console.warn('[notices-service] async markAllRead failed', err)
+    })
+    return 0
   }
 
   async clearAsync() {
@@ -150,15 +124,10 @@ export class NoticesService extends Service {
   }
 
   clear() {
-    if (this.store.hasSqlDriver()) {
-      void this.clearAsync().catch((err) => {
-        console.warn('[notices-service] async clear failed', err)
-      })
-      return 0
-    }
-    const n = this.store.clear()
-    if (n) this.bump()
-    return n
+    void this.clearAsync().catch((err) => {
+      console.warn('[notices-service] async clear failed', err)
+    })
+    return 0
   }
 
   private bump(targetWorkspaceId?: string, targetAccountId?: string) {

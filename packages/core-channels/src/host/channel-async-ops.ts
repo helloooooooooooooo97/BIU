@@ -1,4 +1,4 @@
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { runWithAccount, runWithRequestWorkspace, type ActorRoomContext } from '@biu/host-runtime/data-paths'
 import { getNoticesPort, type SqlDriverPort, type SqlTx } from '@biu/host-runtime/ports'
 import {
   castBigIntSql,
@@ -48,10 +48,14 @@ import {
 } from '../shared/channel-types.ts'
 import type { ChannelAccessHelper } from './channel-access.ts'
 import { currentChannelRunContext, type ChannelAgentRunner } from './channel-agent-runner.ts'
-import type { ChannelDbHandle } from './channel-db.ts'
-import type { InsertMessageInput } from './channel-messages-repo.ts'
+import {
+  hasChannelMessagesFtsAsync,
+  invalidateChannelMessagesFtsCache,
+  type ChannelDbHandle,
+} from './channel-db.ts'
 import {
   MAX_CHANNEL_HANDOFF_HOPS,
+  buildChannelFtsMatchQuery,
   deriveForumPostTitle,
   formatIncomingWebhookText,
   generateWebhookToken,
@@ -64,8 +68,10 @@ import {
   webhookPathForToken,
   type AgentMeta,
   type ChannelConfigJson,
+  type ChannelLlmResolver,
   type ChannelProfile,
   type ChannelRow,
+  type InsertMessageInput,
   type MemberRow,
   type MessageRow,
   type RunRow,
@@ -131,12 +137,18 @@ export type ChannelAsyncCallbacks = {
   abortChannelQueues: (channelId: string) => void
   abortAgentQueue: (channelId: string, agentId: string) => void
   onChannelDeletedCleanup: (channelId: string) => void
+  emitMemberRead?: (
+    channelId: string,
+    workspaceId: string,
+    audience: string[],
+    update: { accountId: string; lastReadSeq: number; name: string; avatar?: string },
+  ) => void
+  shouldEmitTyping?: (channelId: string, accountId: string, audienceSize: number) => boolean
 }
 
 /**
  * Native async `SqlDriverPort` engine for `core-channels` (equal first-class SQLite + PostgreSQL).
- * Zero `PgDatabaseSync`, zero `Atomics.wait`, zero `rowid`, zero 2-arg `MAX()`, zero `INSERT OR IGNORE`,
- * zero FTS5 DDL errors on PostgreSQL.
+ * Zero `rowid`, zero 2-arg `MAX()`, zero `INSERT OR IGNORE`, zero FTS5 DDL errors on PostgreSQL.
  */
 export class ChannelAsyncOps {
   private readonly defaultChannelSynced = new WeakMap<SqlDriverPort, Map<string, { wsMemberCount: number | null; syncedAccountIds: Set<string> }>>()
@@ -147,6 +159,18 @@ export class ChannelAsyncOps {
     private readonly runner: ChannelAgentRunner,
     private readonly callbacks: ChannelAsyncCallbacks,
   ) {}
+
+  invalidateDefaultChannelSync(workspaceId?: string) {
+    try {
+      const driver = this.wsDriver(workspaceId)
+      const map = this.defaultChannelSynced.get(driver)
+      if (!map) return
+      if (workspaceId) map.delete(workspaceId)
+      else map.clear()
+    } catch {
+      /* ignore if driver not ready */
+    }
+  }
 
   private wsDriver(workspaceId?: string): SqlDriverPort {
     return this.dbHandle.driver(workspaceId)
@@ -314,7 +338,7 @@ export class ChannelAsyncOps {
   }
 
   async agentMetaAsync(agentId: string): Promise<AgentMeta> {
-    const sessions = this.access.ctx.sessions as
+    let sessions:
       | {
           peekSummaryAsync?: (id: string) => Promise<{
             title?: string
@@ -330,6 +354,11 @@ export class ChannelAsyncOps {
           } | null
         }
       | undefined
+    try {
+      sessions = this.access.ctx.sessions as typeof sessions
+    } catch {
+      sessions = undefined
+    }
     const summary =
       typeof sessions?.peekSummaryAsync === 'function'
         ? await sessions.peekSummaryAsync(agentId)
@@ -523,6 +552,7 @@ export class ChannelAsyncOps {
           addedAt: r.added_at,
           name: prof?.name || (r.member_id === 'local' ? '本地用户' : r.member_id.slice(0, 8)),
           ...(prof?.avatar ? { avatar: prof.avatar } : {}),
+          isOwn: r.member_id === viewerAccountId,
           lastReadSeq: Number(r.last_read_seq ?? 0),
         })
       }
@@ -559,12 +589,9 @@ export class ChannelAsyncOps {
   ): Promise<ChannelMemberView[]> {
     const { accountId } = this.access.currentActorIds()
     const row = await this.requireChannelRowAsync(channelId, accountId)
-    if (row.kind === 'dm') throw new Error('私聊不支持添加成员')
+    if (row.kind === 'dm') throw new Error('1v1 私聊不支持添加新成员')
     if (await this.isReadOnlyWorkspaceAccountAsync(accountId, row.workspace_id)) {
       throw new Error('permission denied: 只读成员或访客无权添加聊天成员')
-    }
-    if (memberType === 'account' && !(await this.canManageChannelAsync(row, accountId))) {
-      throw new Error('permission denied: 仅群主或管理员可邀请成员')
     }
     const cleanId = String(memberId ?? '').trim()
     if (!cleanId) throw new Error('memberId 不能为空')
@@ -572,7 +599,7 @@ export class ChannelAsyncOps {
     if (memberType === 'agent') {
       const meta = await this.agentMetaAsync(cleanId)
       if (accountId !== 'local' && meta.ownerAccountId !== 'local' && meta.ownerAccountId !== accountId) {
-        throw new Error('permission denied: 只能将自己拥有的 Agent 加入聊天')
+        throw new Error('permission denied: 只能将自己创建的 Agent 加入聊天')
       }
     } else if (row.workspace_id && accountId !== 'local') {
       if (!(await this.isMemberAsync(cleanId, row.workspace_id))) {
@@ -603,15 +630,17 @@ export class ChannelAsyncOps {
     memberType: ChannelMemberType,
     memberIds: string[],
     contextMode?: ChannelAgentContextMode,
-  ): Promise<{ members: ChannelMemberView[]; addedIds: string[] }> {
+  ): Promise<{
+    members: ChannelMemberView[]
+    addedIds: string[]
+    skippedExistingIds: string[]
+    skippedForbiddenIds: string[]
+  }> {
     const { accountId } = this.access.currentActorIds()
     const row = await this.requireChannelRowAsync(channelId, accountId)
-    if (row.kind === 'dm') throw new Error('私聊不支持添加成员')
+    if (row.kind === 'dm') throw new Error('1v1 私聊不支持添加新成员')
     if (await this.isReadOnlyWorkspaceAccountAsync(accountId, row.workspace_id)) {
       throw new Error('permission denied: 只读成员或访客无权添加聊天成员')
-    }
-    if (memberType === 'account' && !(await this.canManageChannelAsync(row, accountId))) {
-      throw new Error('permission denied: 仅群主或管理员可邀请成员')
     }
     const uniqueIds: string[] = []
     for (const raw of memberIds) {
@@ -619,18 +648,43 @@ export class ChannelAsyncOps {
       if (clean && !uniqueIds.includes(clean)) uniqueIds.push(clean)
     }
     if (uniqueIds.length === 0) {
-      return { members: await this.listMembersAsync(channelId, accountId, row.workspace_id), addedIds: [] }
+      return {
+        members: await this.listMembersAsync(channelId, accountId, row.workspace_id),
+        addedIds: [],
+        skippedExistingIds: [],
+        skippedForbiddenIds: [],
+      }
     }
+    const existingRows = await this.loadMemberRowsAsync(channelId, row.workspace_id)
+    const existingIds = new Set(existingRows.filter((r) => r.member_type === memberType).map((r) => r.member_id))
+    const toAdd: string[] = []
+    const skippedExistingIds: string[] = []
+    const skippedForbiddenIds: string[] = []
     for (const cleanId of uniqueIds) {
+      if (existingIds.has(cleanId)) {
+        skippedExistingIds.push(cleanId)
+        continue
+      }
       if (memberType === 'agent') {
         const meta = await this.agentMetaAsync(cleanId)
         if (accountId !== 'local' && meta.ownerAccountId !== 'local' && meta.ownerAccountId !== accountId) {
-          throw new Error('permission denied: 只能将自己拥有的 Agent 加入聊天')
+          skippedForbiddenIds.push(cleanId)
+          continue
         }
       } else if (row.workspace_id && accountId !== 'local') {
         if (!(await this.isMemberAsync(cleanId, row.workspace_id))) {
-          throw new Error('permission denied: 只能邀请当前空间的成员')
+          skippedForbiddenIds.push(cleanId)
+          continue
         }
+      }
+      toAdd.push(cleanId)
+    }
+    if (toAdd.length === 0) {
+      return {
+        members: await this.listMembersAsync(channelId, accountId, row.workspace_id),
+        addedIds: [],
+        skippedExistingIds,
+        skippedForbiddenIds,
       }
     }
     const effectiveContextMode: ChannelAgentContextMode =
@@ -641,15 +695,18 @@ export class ChannelAsyncOps {
       await executeBatchInsert(tx, {
         table: 'channel_members',
         columns: ['channel_id', 'member_type', 'member_id', 'role', 'context_mode', 'added_by', 'added_at', 'hidden_at'],
-        rows: uniqueIds.map((cleanId, idx) => [channelId, memberType, cleanId, 'member', effectiveContextMode, accountId, now + idx, 0]),
+        rows: toAdd.map((cleanId, idx) => [channelId, memberType, cleanId, 'member', effectiveContextMode, accountId, now + idx, 0]),
         conflictColumns: ['channel_id', 'member_type', 'member_id'],
         updateColumns: ['hidden_at'],
       })
     })
+    if (memberType === 'account') {
+      this.access.accountStore()?.authorization?.invalidateAll?.()
+    }
     const members = await this.listMembersAsync(channelId, accountId, row.workspace_id)
     await this.broadcastToChannelAsync(channelId, row.workspace_id, 'channel/members', { channelId, members })
     await this.broadcastChannelSummaryPerViewerAsync(row)
-    return { members, addedIds: uniqueIds }
+    return { members, addedIds: toAdd, skippedExistingIds, skippedForbiddenIds }
   }
 
   async updateAgentContextModeAsync(
@@ -689,6 +746,9 @@ export class ChannelAsyncOps {
     const { accountId } = this.access.currentActorIds()
     const row = await this.requireChannelRowAsync(channelId, accountId)
     if (row.kind === 'dm') throw new Error('私聊不支持移除成员')
+    if (memberType === 'account' && isWorkspaceDefaultRow(row)) {
+      throw new Error('空间群为默认群聊，不可移除空间成员')
+    }
     if (memberType === 'account' && memberId === row.created_by && accountId !== 'local') {
       throw new Error('不能移除群主')
     }
@@ -717,6 +777,13 @@ export class ChannelAsyncOps {
         pf.params,
       )
       this.access.accountStore()?.authorization?.invalidateAll?.()
+    } else if (memberType === 'agent') {
+      const pw = createSqlParams(driver.dialect)
+      await executeNativeOrFallback(
+        driver,
+        `UPDATE channel_webhooks SET auto_trigger_agent_id = '' WHERE channel_id = ${pw.add(channelId)} AND auto_trigger_agent_id = ${pw.add(memberId)}`,
+        pw.params,
+      )
     }
     const members = await this.listMembersAsync(channelId, accountId, row.workspace_id)
     await this.broadcastToChannelAsync(channelId, row.workspace_id, 'channel/members', { channelId, members })
@@ -728,10 +795,14 @@ export class ChannelAsyncOps {
   }
 
   async pruneDeletedAgentsAsync(channelId?: string): Promise<string[]> {
-    const sessions = this.access.ctx.sessions as
+    let sessions:
       | { peekSummaryAsync?: (id: string) => Promise<unknown>; peekSummary?: (id: string) => unknown }
       | undefined
-    if (!sessions) return []
+    try {
+      sessions = this.access.ctx.sessions as typeof sessions
+    } catch {
+      sessions = undefined
+    }
     const driver = this.wsDriver()
     const agentRows = channelId
       ? await (() => {
@@ -747,13 +818,31 @@ export class ChannelAsyncOps {
           `SELECT channel_id, member_id FROM channel_members WHERE member_type = 'agent'`,
         )
     if (agentRows.length === 0) return []
+    const uniqueAgentIds = [...new Set(agentRows.map((r) => r.member_id))]
     const dead = new Set<string>()
-    for (const id of new Set(agentRows.map((r) => r.member_id))) {
-      const found =
-        typeof sessions.peekSummaryAsync === 'function'
-          ? await sessions.peekSummaryAsync(id)
-          : sessions.peekSummary?.(id)
-      if (!found) dead.add(id)
+    try {
+      const ctrl = this.controlDriver()
+      const pm = createSqlParams(ctrl.dialect)
+      const softDeleted = await queryNativeOrFallback<{ record_id: string }>(
+        ctrl,
+        `SELECT record_id FROM record_meta WHERE collection = '/agents' AND deleted_at IS NOT NULL AND record_id ${pm.inList(uniqueAgentIds, 'text')}`,
+        pm.params,
+      )
+      for (const sd of softDeleted) {
+        if (sd.record_id) dead.add(sd.record_id)
+      }
+    } catch {
+      /* record_meta absent in minimal test db */
+    }
+    if (sessions) {
+      for (const id of uniqueAgentIds) {
+        if (dead.has(id)) continue
+        const found =
+          typeof sessions.peekSummaryAsync === 'function'
+            ? await sessions.peekSummaryAsync(id)
+            : sessions.peekSummary?.(id)
+        if (!found) dead.add(id)
+      }
     }
     if (dead.size === 0) return []
     const affectedChannels = new Set<string>()
@@ -765,8 +854,26 @@ export class ChannelAsyncOps {
         `DELETE FROM channel_members WHERE channel_id = ${p.add(r.channel_id)} AND member_type = 'agent' AND member_id = ${p.add(r.member_id)}`,
         p.params,
       )
+      const pw = createSqlParams(driver.dialect)
+      await executeNativeOrFallback(
+        driver,
+        `UPDATE channel_webhooks SET auto_trigger_agent_id = '' WHERE channel_id = ${pw.add(r.channel_id)} AND auto_trigger_agent_id = ${pw.add(r.member_id)}`,
+        pw.params,
+      )
       this.callbacks.abortAgentQueue(r.channel_id, r.member_id)
       affectedChannels.add(r.channel_id)
+    }
+    for (const chId of affectedChannels) {
+      const pch = createSqlParams(driver.dialect)
+      const ch = await queryOneNativeOrFallback<ChannelRow>(
+        driver,
+        `SELECT * FROM channels WHERE id = ${pch.add(chId)}`,
+        pch.params,
+      )
+      if (!ch) continue
+      const members = await this.listMembersAsync(chId, ch.created_by || 'local', ch.workspace_id)
+      await this.broadcastToChannelAsync(chId, ch.workspace_id, 'channel/members', { channelId: chId, members })
+      await this.broadcastChannelSummaryPerViewerAsync(ch)
     }
     return [...affectedChannels]
   }
@@ -775,6 +882,7 @@ export class ChannelAsyncOps {
     channelId?: string
     workspaceId?: string
     accountId?: string
+    affectedChannelIds?: string[]
   }): Promise<string[]> {
     const store = this.asyncAccountStore()
     if (!store?.isMemberAsync && !store?.isMember) return []
@@ -782,25 +890,43 @@ export class ChannelAsyncOps {
     if (!ws) return []
     const driver = this.wsDriver(ws)
     const p = createSqlParams(driver.dialect)
-    const conds = [`c.workspace_id = ${p.add(ws)}`, `m.member_type = 'account'`]
+    const conds = [`c.workspace_id = ${p.add(ws)}`, `c.kind != 'dm'`, `m.member_type = 'account'`]
     if (opts?.channelId) conds.push(`m.channel_id = ${p.add(opts.channelId)}`)
     if (opts?.accountId) conds.push(`m.member_id = ${p.add(opts.accountId)}`)
-    const rows = await queryNativeOrFallback<{ channel_id: string; member_id: string }>(
+    const rows = await queryNativeOrFallback<{ channel_id: string; member_id: string; created_by: string }>(
       driver,
-      `SELECT m.channel_id, m.member_id
+      `SELECT m.channel_id, m.member_id, c.created_by
        FROM channel_members m
        INNER JOIN channels c ON c.id = m.channel_id
        WHERE ${conds.join(' AND ')}`,
       p.params,
     )
-    const stale: Array<{ channel_id: string; member_id: string }> = []
-    for (const r of rows) {
-      if (r.member_id && r.member_id !== 'local' && !(await this.isMemberAsync(r.member_id, ws))) {
-        stale.push(r)
+    // Cross-check workspace_members table directly (when populated) so legacy/external SQL deletions
+    // are healed even if CollabStore.memberRoleCache still holds a cached role.
+    let sqlMembers: Set<string> | null = null
+    try {
+      const ctrl = this.controlDriver()
+      const pw = createSqlParams(ctrl.dialect)
+      const wsRows = await queryNativeOrFallback<{ account_id: string }>(
+        ctrl,
+        `SELECT account_id FROM workspace_members WHERE workspace_id = ${pw.add(ws)}`,
+        pw.params,
+      )
+      if (wsRows.length > 0) {
+        sqlMembers = new Set(wsRows.map((r) => r.account_id))
       }
+    } catch {
+      sqlMembers = null
     }
-    if (stale.length === 0) return []
+    const stale: Array<{ channel_id: string; member_id: string; created_by: string }> = []
+    for (const r of rows) {
+      if (!r.member_id || r.member_id === 'local') continue
+      const stillInWs = sqlMembers ? sqlMembers.has(r.member_id) : await this.isMemberAsync(r.member_id, ws)
+      if (!stillInWs) stale.push(r)
+    }
     const affected = new Set<string>()
+    const removedPairs = new Map<string, Set<string>>()
+    const ownerHandoverChannels = new Set<string>()
     for (const r of stale) {
       const pd = createSqlParams(driver.dialect)
       await executeNativeOrFallback(
@@ -815,6 +941,68 @@ export class ChannelAsyncOps {
         pf.params,
       )
       affected.add(r.channel_id)
+      if (r.created_by === r.member_id) ownerHandoverChannels.add(r.channel_id)
+      let set = removedPairs.get(r.channel_id)
+      if (!set) {
+        set = new Set()
+        removedPairs.set(r.channel_id, set)
+      }
+      set.add(r.member_id)
+    }
+    for (const chId of ownerHandoverChannels) {
+      const pNext = createSqlParams(driver.dialect)
+      const nextOwner = await queryOneNativeOrFallback<{ member_id: string }>(
+        driver,
+        `SELECT member_id FROM channel_members
+         WHERE channel_id = ${pNext.add(chId)} AND member_type = 'account'
+         ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, added_at ASC
+         LIMIT 1`,
+        pNext.params,
+      )
+      if (nextOwner?.member_id) {
+        const pu1 = createSqlParams(driver.dialect)
+        await executeNativeOrFallback(
+          driver,
+          `UPDATE channel_members SET role = 'owner' WHERE channel_id = ${pu1.add(chId)} AND member_type = 'account' AND member_id = ${pu1.add(nextOwner.member_id)}`,
+          pu1.params,
+        )
+        const pu2 = createSqlParams(driver.dialect)
+        await executeNativeOrFallback(
+          driver,
+          `UPDATE channels SET created_by = ${pu2.add(nextOwner.member_id)} WHERE id = ${pu2.add(chId)}`,
+          pu2.params,
+        )
+      }
+    }
+    for (const extraChId of opts?.affectedChannelIds ?? []) {
+      if (!extraChId) continue
+      affected.add(extraChId)
+      if (opts?.accountId) {
+        let set = removedPairs.get(extraChId)
+        if (!set) {
+          set = new Set()
+          removedPairs.set(extraChId, set)
+        }
+        set.add(opts.accountId)
+      }
+    }
+    if (affected.size === 0) return []
+    this.access.accountStore()?.authorization?.invalidateAll?.()
+    for (const chId of affected) {
+      const pch = createSqlParams(driver.dialect)
+      const ch = await queryOneNativeOrFallback<ChannelRow>(
+        driver,
+        `SELECT * FROM channels WHERE id = ${pch.add(chId)}`,
+        pch.params,
+      )
+      if (!ch || ch.kind === 'dm') continue
+      const members = await this.listMembersAsync(chId, ch.created_by || 'local', ch.workspace_id)
+      await this.broadcastToChannelAsync(chId, ch.workspace_id, 'channel/members', { channelId: chId, members })
+      await this.broadcastChannelSummaryPerViewerAsync(ch)
+      const removedForCh = [...(removedPairs.get(chId) ?? [])]
+      if (removedForCh.length > 0) {
+        this.access.broadcastToAccounts(removedForCh, ch.workspace_id, 'channel/deleted', { id: chId })
+      }
     }
     return [...affected]
   }
@@ -1092,11 +1280,15 @@ export class ChannelAsyncOps {
           threadsByChannel.set(tr.channel_id, list)
         }
         if (list.length >= 12) continue
-        const title = previewLastMessageText({
-          text: tr.root_text,
-          attachments_json: tr.root_attachments,
-          meta_json: tr.root_meta,
-        }) || '话题讨论'
+        const rootMeta = safeJsonParse<ChannelMessageMeta>(tr.root_meta, {})
+        const title =
+          String(rootMeta.postTitle ?? '').trim() ||
+          previewLastMessageText({
+            text: tr.root_text,
+            attachments_json: tr.root_attachments,
+            meta_json: tr.root_meta,
+          }) ||
+          '话题讨论'
         list.push({
           rootId: tr.root_id,
           title,
@@ -1164,29 +1356,37 @@ export class ChannelAsyncOps {
 
       const participants: ChannelParticipantPreview[] = []
       if (kind !== 'dm') {
-        const orderedHumans = [
-          ...humans.filter((m) => m.member_id !== viewerAccountId),
-          ...humans.filter((m) => m.member_id === viewerAccountId),
-        ]
-        for (const hm of orderedHumans) {
-          if (participants.length >= 3) break
-          const prof = profiles.get(hm.member_id)
-          participants.push({
-            memberType: 'account',
-            memberId: hm.member_id,
-            name: prof?.name || hm.member_id.slice(0, 8),
-            ...(prof?.avatar ? { avatar: prof.avatar } : {}),
-          })
+        const otherHumans = humans.filter((m) => m.member_id !== viewerAccountId)
+        const selfRows = humans.filter((m) => m.member_id === viewerAccountId)
+        const max = 3
+        const humanQuota = agents.length > 0 ? Math.max(1, max - 1) : max
+        const picked: MemberRow[] = []
+        picked.push(...otherHumans.slice(0, humanQuota))
+        picked.push(...agents.slice(0, Math.max(0, max - picked.length)))
+        if (picked.length < max) {
+          picked.push(...otherHumans.slice(humanQuota, humanQuota + (max - picked.length)))
         }
-        for (const ag of agents) {
-          if (participants.length >= 3) break
-          const meta = await this.agentMetaAsync(ag.member_id)
-          participants.push({
-            memberType: 'agent',
-            memberId: ag.member_id,
-            name: meta.name,
-            ...(meta.mascot ? { mascot: meta.mascot } : {}),
-          })
+        if (picked.length < max) {
+          picked.push(...selfRows.slice(0, max - picked.length))
+        }
+        for (const pRow of picked) {
+          if (pRow.member_type === 'agent') {
+            const meta = await this.agentMetaAsync(pRow.member_id)
+            participants.push({
+              memberType: 'agent',
+              memberId: pRow.member_id,
+              name: meta.name,
+              ...(meta.mascot ? { mascot: meta.mascot } : {}),
+            })
+          } else {
+            const prof = profiles.get(pRow.member_id)
+            participants.push({
+              memberType: 'account',
+              memberId: pRow.member_id,
+              name: prof?.name || pRow.member_id.slice(0, 8),
+              ...(prof?.avatar ? { avatar: prof.avatar } : {}),
+            })
+          }
         }
       }
 
@@ -1390,6 +1590,7 @@ export class ChannelAsyncOps {
       parsedMetaById.set(r.id, meta)
       if (r.sender_type === 'account' && r.sender_id) accountIds.add(r.sender_id)
       if (r.sender_type === 'agent' && r.sender_id) agentIds.add(r.sender_id)
+      if (r.sender_type === 'system' && r.sender_id) agentIds.add(r.sender_id)
       if (r.sender_type === 'webhook' && r.sender_id && !meta.webhookName) webhookIds.add(r.sender_id)
       if (r.pinned_by) accountIds.add(r.pinned_by)
       if (meta.viaAgentId) agentIds.add(String(meta.viaAgentId).trim())
@@ -1448,6 +1649,10 @@ export class ChannelAsyncOps {
         senderAvatar = getAvatar(row.sender_id)
       } else if (row.sender_type === 'webhook') {
         senderName = getWebhook(row.sender_id, meta.webhookName)
+      } else if (row.sender_id) {
+        const am = getAgent(row.sender_id)
+        senderName = am.name
+        senderMascot = am.mascot
       }
 
       let replyPreview: ChannelMessageView['replyPreview'] = null
@@ -1590,6 +1795,7 @@ export class ChannelAsyncOps {
     const safeLimit = Math.min(200, Math.max(1, Number(limit) || 100))
     const fetchLimit = safeLimit + 1
     const driver = this.wsDriver(ch.workspace_id)
+    await this.dbHandle.ensureReady(driver)
     const p = createSqlParams(driver.dialect)
     const rowsDesc =
       typeof beforeSeq === 'number' && Number.isFinite(beforeSeq) && beforeSeq > 0
@@ -2323,29 +2529,62 @@ export class ChannelAsyncOps {
     const channelIds = readableChannels.map((c) => c.id)
     const trimmedSenderId = opts.senderId?.trim() || ''
 
-    const pattern = `%${q.toLowerCase().replace(/[%_\\]/g, '\\$&')}%`
-    const p = createSqlParams(driver.dialect)
-    const inClause = p.inList(channelIds, 'text')
-    const pat1 = p.add(pattern)
-    const pat2 = p.add(pattern)
-    const senderClause = trimmedSenderId ? ` AND m.sender_id = ${p.add(trimmedSenderId)}` : ''
-    const limPh = p.add(safeLimit)
+    let rows: MessageRow[] | null = null
+    if (driver.dialect === 'sqlite') {
+      await this.dbHandle.ensureReady(driver)
+      const ftsQuery = buildChannelFtsMatchQuery(q)
+      if (ftsQuery && (await hasChannelMessagesFtsAsync(driver))) {
+        try {
+          const pf = createSqlParams('sqlite')
+          const ftsIn = pf.inList(channelIds, 'text')
+          const matchPh = pf.add(ftsQuery)
+          const ftsSenderClause = trimmedSenderId ? ` AND m.sender_id = ${pf.add(trimmedSenderId)}` : ''
+          const ftsLim = pf.add(safeLimit)
+          rows = await queryNativeOrFallback<MessageRow>(
+            driver,
+            `SELECT m.* FROM channel_messages_fts f
+             JOIN channel_messages m ON m.rowid = f.rowid
+             WHERE m.channel_id ${ftsIn}
+               AND m.ephemeral_to = ''
+               AND m.deleted_at = 0
+               AND channel_messages_fts MATCH ${matchPh}
+               ${ftsSenderClause}
+             ORDER BY m.created_at DESC, m.seq DESC
+             LIMIT ${ftsLim}`,
+            pf.params,
+          )
+        } catch {
+          invalidateChannelMessagesFtsCache(driver)
+          rows = null
+        }
+      }
+    }
 
-    const rows = await queryNativeOrFallback<MessageRow>(
-      driver,
-      `SELECT m.* FROM channel_messages m
-       WHERE m.channel_id ${inClause}
-         AND m.ephemeral_to = ''
-         AND m.deleted_at = 0
-         AND (
-           lower(m.text) LIKE ${pat1} ESCAPE '\\'
-           OR (m.attachments_json != '' AND m.attachments_json != '[]' AND lower(m.attachments_json) LIKE ${pat2} ESCAPE '\\')
-         )
-         ${senderClause}
-       ORDER BY m.created_at DESC, m.seq DESC
-       LIMIT ${limPh}`,
-      p.params,
-    )
+    if (!rows) {
+      const pattern = `%${q.toLowerCase().replace(/[%_\\]/g, '\\$&')}%`
+      const p = createSqlParams(driver.dialect)
+      const inClause = p.inList(channelIds, 'text')
+      const pat1 = p.add(pattern)
+      const pat2 = p.add(pattern)
+      const senderClause = trimmedSenderId ? ` AND m.sender_id = ${p.add(trimmedSenderId)}` : ''
+      const limPh = p.add(safeLimit)
+
+      rows = await queryNativeOrFallback<MessageRow>(
+        driver,
+        `SELECT m.* FROM channel_messages m
+         WHERE m.channel_id ${inClause}
+           AND m.ephemeral_to = ''
+           AND m.deleted_at = 0
+           AND (
+             lower(m.text) LIKE ${pat1} ESCAPE '\\'
+             OR (m.attachments_json != '' AND m.attachments_json != '[]' AND lower(m.attachments_json) LIKE ${pat2} ESCAPE '\\')
+           )
+           ${senderClause}
+         ORDER BY m.created_at DESC, m.seq DESC
+         LIMIT ${limPh}`,
+        p.params,
+      )
+    }
     if (rows.length === 0) return []
     const visibleRows = rows.filter((r) => rowById.has(r.channel_id))
     if (visibleRows.length === 0) return []
@@ -2404,7 +2643,9 @@ export class ChannelAsyncOps {
     }
     if (targetIds.size === 0) return
     const preview = message.text.replace(/\s+/g, ' ').trim().slice(0, 140) || '在群聊中提及了你'
-    const href = `/channels/${encodeURIComponent(channel.id)}${message.threadRootId ? `?thread=${encodeURIComponent(message.threadRootId)}` : ''}`
+    const href = message.threadRootId
+      ? `/channels/${encodeURIComponent(channel.id)}?thread=${encodeURIComponent(message.threadRootId)}&msg=${encodeURIComponent(message.id)}`
+      : `/channels/${encodeURIComponent(channel.id)}?msg=${encodeURIComponent(message.id)}`
     for (const targetAccountId of targetIds) {
       if (!targetAccountId || targetAccountId === 'local') continue
       const payload = {
@@ -2430,6 +2671,7 @@ export class ChannelAsyncOps {
   async ensureWorkspaceDefaultChannelAsync(workspaceId: string, accountId: string): Promise<void> {
     if (!workspaceId) return
     const driver = this.wsDriver(workspaceId)
+    await this.dbHandle.ensureReady(driver)
     let byWs = this.defaultChannelSynced.get(driver)
     if (!byWs) {
       byWs = new Map()
@@ -2455,6 +2697,27 @@ export class ChannelAsyncOps {
       wsMemberCount = wsMembers.length
     } catch {
       wsMemberCount = null
+    }
+    if (!wsMembers || wsMembers.length === 0) {
+      const acc = this.asyncAccountStore() as
+        | { listMembers?: (wsId: string) => Array<{ accountId: string; role: string }> }
+        | null
+      if (typeof acc?.listMembers === 'function') {
+        try {
+          const fromStore = acc.listMembers(workspaceId)
+          if (Array.isArray(fromStore) && fromStore.length > 0) {
+            wsMembers = []
+            for (const m of fromStore) {
+              if (m.accountId && (await this.isInternalWorkspaceMemberAsync(m.accountId, workspaceId))) {
+                wsMembers.push({ account_id: m.accountId, role: m.role })
+              }
+            }
+            wsMemberCount = wsMembers.length
+          }
+        } catch {
+          /* ignore */
+        }
+      }
     }
     if (
       prev &&
@@ -2670,13 +2933,22 @@ export class ChannelAsyncOps {
       const readerName = await this.accountLabelAsync(accountId, row.workspace_id)
       const audience = await this.channelHumanAccountIdsAsync(channelId, row.workspace_id, row.access_mode === 'workspace')
       if (audience.length > 0) {
-        this.access.broadcastToAccounts(audience, row.workspace_id, 'channel/member-read', {
-          channelId,
-          accountId,
-          lastReadSeq: finalSeq,
-          name: readerName,
-          ...(readerAvatar ? { avatar: readerAvatar } : {}),
-        })
+        if (this.callbacks.emitMemberRead) {
+          this.callbacks.emitMemberRead(channelId, row.workspace_id, audience, {
+            accountId,
+            lastReadSeq: finalSeq,
+            name: readerName,
+            ...(readerAvatar ? { avatar: readerAvatar } : {}),
+          })
+        } else {
+          this.access.broadcastToAccounts(audience, row.workspace_id, 'channel/member-read', {
+            channelId,
+            accountId,
+            lastReadSeq: finalSeq,
+            name: readerName,
+            ...(readerAvatar ? { avatar: readerAvatar } : {}),
+          })
+        }
       }
     }
     return { ok: true, channelId, lastReadSeq: finalSeq }
@@ -2694,6 +2966,7 @@ export class ChannelAsyncOps {
     const pair = [accountId, target].sort()
     const dmKey = `${pair[0]}\0${pair[1]}`
     const driver = this.wsDriver(workspaceId)
+    await this.dbHandle.ensureReady(driver)
     const pEx = createSqlParams(driver.dialect)
     const existing = await queryOneNativeOrFallback<ChannelRow>(
       driver,
@@ -2963,6 +3236,7 @@ export class ChannelAsyncOps {
   async getChannelDetailAsync(channelId: string, limit = 100): Promise<ChannelDetailPayload> {
     const { accountId } = this.access.currentActorIds()
     const row = await this.requireChannelRowAsync(channelId, accountId)
+    await this.pruneDeletedAgentsAsync(channelId)
     const sharedProfiles = new Map<string, ChannelProfile>()
     const memberRows = await this.loadMemberRowsAsync(channelId, row.workspace_id)
     const members = await this.mapMemberRowsAsync(memberRows, accountId, row.workspace_id, sharedProfiles)
@@ -3062,6 +3336,9 @@ export class ChannelAsyncOps {
       (id) => id !== accountId,
     )
     if (others.length === 0) return { ok: true }
+    if (this.callbacks.shouldEmitTyping && !this.callbacks.shouldEmitTyping(channelId, accountId, others.length + 1)) {
+      return { ok: true }
+    }
     const accountName = await this.accountLabelAsync(accountId, row.workspace_id)
     this.access.broadcastToAccounts(others, row.workspace_id, 'channel/typing', {
       channelId,
@@ -3626,5 +3903,371 @@ export class ChannelAsyncOps {
       )
     }
     return { ok: true, runId }
+  }
+
+  async buildRoomContextAsync(channelId: string, workspaceId: string): Promise<ActorRoomContext> {
+    const driver = this.wsDriver(workspaceId)
+    const p = createSqlParams(driver.dialect)
+    const ch = await queryOneNativeOrFallback<{ access_mode?: string }>(
+      driver,
+      `SELECT access_mode FROM channels WHERE id = ${p.add(channelId)}`,
+      p.params,
+    )
+    const audience = await this.channelHumanAccountIdsAsync(channelId, workspaceId, ch?.access_mode === 'workspace')
+    const store = this.asyncAccountStore()
+    let hasExternalMember = false
+    if (workspaceId && store?.authorization) {
+      for (const accId of audience) {
+        if (accId === 'local') continue
+        const kind =
+          typeof store.authorization.membershipKindAsync === 'function'
+            ? await store.authorization.membershipKindAsync(accId, workspaceId)
+            : store.authorization.membershipKind?.(accId, workspaceId)
+        if (kind === 'external' || kind === 'guest') {
+          hasExternalMember = true
+          break
+        }
+      }
+    }
+    return {
+      channelId,
+      denyPersonal: true,
+      hasExternalMember,
+      audienceAccountIds: audience.filter((id) => id && id !== 'local'),
+    }
+  }
+
+  async updateApprovalMessageStatusAsync(
+    channelId: string,
+    approvalId: string,
+    status: 'allowed' | 'denied',
+    targetAccountId: string,
+    workspaceId?: string,
+  ): Promise<void> {
+    const driver = this.wsDriver(workspaceId)
+    const p = createSqlParams(driver.dialect)
+    const rows = await queryNativeOrFallback<MessageRow>(
+      driver,
+      `SELECT * FROM channel_messages WHERE channel_id = ${p.add(channelId)} AND ephemeral_to != '' ORDER BY seq DESC LIMIT 30`,
+      p.params,
+    )
+    for (const row of rows) {
+      const meta = safeJsonParse<ChannelMessageMeta>(row.meta_json, {})
+      if (meta.kind === 'approval' && meta.approvalId === approvalId) {
+        meta.status = status
+        const nextMetaJson = JSON.stringify(meta)
+        const pu = createSqlParams(driver.dialect)
+        await executeNativeOrFallback(
+          driver,
+          `UPDATE channel_messages SET meta_json = ${pu.add(nextMetaJson)} WHERE id = ${pu.add(row.id)}`,
+          pu.params,
+        )
+        const pCh = createSqlParams(driver.dialect)
+        const ch = await queryOneNativeOrFallback<ChannelRow>(
+          driver,
+          `SELECT * FROM channels WHERE id = ${pCh.add(channelId)}`,
+          pCh.params,
+        )
+        const updated = await this.hydrateMessageAsync({ ...row, meta_json: nextMetaJson }, undefined, ch?.workspace_id ?? workspaceId)
+        if (ch) {
+          this.access.broadcastToAccounts([targetAccountId || row.ephemeral_to], ch.workspace_id, 'channel/message-updated', {
+            message: updated,
+          })
+        }
+        break
+      }
+    }
+  }
+
+  async defaultNameForChannelAsync(channelId: string, workspaceId?: string): Promise<string> {
+    const rows = await this.loadMemberRowsAsync(channelId, workspaceId)
+    const humanNames: string[] = []
+    const agentNames: string[] = []
+    for (const r of rows) {
+      if (r.member_type === 'agent') {
+        agentNames.push((await this.agentMetaAsync(r.member_id)).name)
+      } else {
+        humanNames.push(await this.accountLabelAsync(r.member_id, workspaceId))
+      }
+    }
+    return buildDefaultChannelName(humanNames, agentNames)
+  }
+
+  async syncChannelToAgentAsync(
+    channelId: string,
+    agentId: string,
+    messageId?: string,
+  ): Promise<{ ok: true; agentId: string; syncedText: string }> {
+    const { accountId } = this.access.currentActorIds()
+    const row = await this.requireChannelRowAsync(channelId, accountId)
+    const cleanAgentId = String(agentId ?? '').trim()
+    if (!cleanAgentId) throw new Error('Agent ID 不能为空')
+    const meta = await this.agentMetaAsync(cleanAgentId)
+    const isOwner = accountId === 'local' || meta.ownerAccountId === 'local' || meta.ownerAccountId === accountId
+    if (!isOwner) {
+      throw new Error('permission denied: 仅 Agent 归属人可将群聊结论同步回自己的 Agent')
+    }
+
+    const driver = this.wsDriver(row.workspace_id)
+    let noteBody = ''
+    const cleanMsgId = String(messageId ?? '').trim()
+    if (cleanMsgId) {
+      const p = createSqlParams(driver.dialect)
+      const target = await queryOneNativeOrFallback<MessageRow>(
+        driver,
+        `SELECT * FROM channel_messages WHERE id = ${p.add(cleanMsgId)} AND channel_id = ${p.add(channelId)} AND ephemeral_to = ''`,
+        p.params,
+      )
+      if (!target) throw new Error('未找到对应的群聊消息')
+      const speaker =
+        target.sender_type === 'agent'
+          ? (await this.agentMetaAsync(target.sender_id)).name
+          : target.sender_type === 'account'
+            ? await this.accountLabelAsync(target.sender_id, row.workspace_id)
+            : '系统'
+      noteBody = `[来自聊天「#${row.name}」的同步结论 · ${speaker}]\n${target.text.trim()}`
+    } else {
+      const p = createSqlParams(driver.dialect)
+      const recent = await queryNativeOrFallback<MessageRow>(
+        driver,
+        `SELECT * FROM (
+           SELECT * FROM channel_messages
+           WHERE channel_id = ${p.add(channelId)} AND ephemeral_to = '' AND sender_type IN ('account', 'agent')
+           ORDER BY seq DESC LIMIT 10
+         ) AS sub ORDER BY seq ASC`,
+        p.params,
+      )
+      if (recent.length === 0) throw new Error('当前聊天暂无可同步的消息')
+      const lines: string[] = []
+      for (const m of recent) {
+        const speaker =
+          m.sender_type === 'agent'
+            ? (await this.agentMetaAsync(m.sender_id)).name
+            : await this.accountLabelAsync(m.sender_id, row.workspace_id)
+        lines.push(`- ${speaker}: ${m.text.replace(/\s+/g, ' ').trim().slice(0, 220)}`)
+      }
+      noteBody = `[来自聊天「#${row.name}」的手动同步摘要]\n${lines.join('\n')}`
+    }
+
+    const sessions = this.access.ctx.sessions as
+      | { append?: (id: string, body: { type: 'user/message'; text: string; kind: 'inject' }) => Promise<unknown> }
+      | undefined
+    if (typeof sessions?.append !== 'function') {
+      throw new Error('当前环境不支持写回代理会话')
+    }
+    await sessions.append(cleanAgentId, {
+      type: 'user/message',
+      text: noteBody,
+      kind: 'inject',
+    })
+    return { ok: true, agentId: cleanAgentId, syncedText: noteBody }
+  }
+
+  async summarizeChannelAsync(
+    channelId: string,
+    resolveLlmClient: ChannelLlmResolver,
+    opts?: { unreadOnly?: boolean },
+  ): Promise<{ summary: string; messageCount: number; scopeLabel: string }> {
+    const { accountId } = this.access.currentActorIds()
+    const ch = await this.requireChannelRowAsync(channelId, accountId)
+    const driver = this.wsDriver(ch.workspace_id)
+    const pm = createSqlParams(driver.dialect)
+    const memberRow = await queryOneNativeOrFallback<{ last_read_seq?: number }>(
+      driver,
+      `SELECT last_read_seq FROM channel_members WHERE channel_id = ${pm.add(channelId)} AND member_type = 'account' AND member_id = ${pm.add(accountId)}`,
+      pm.params,
+    )
+    const lastReadSeq = Number(memberRow?.last_read_seq ?? 0)
+    let rows: MessageRow[] = []
+    let scopeLabel = '近期消息'
+    if (opts?.unreadOnly && lastReadSeq > 0) {
+      const pu = createSqlParams(driver.dialect)
+      rows = await queryNativeOrFallback<MessageRow>(
+        driver,
+        `SELECT * FROM channel_messages
+         WHERE channel_id = ${pu.add(channelId)} AND ephemeral_to = '' AND deleted_at = 0 AND seq > ${pu.add(lastReadSeq)}
+         ORDER BY seq ASC LIMIT 40`,
+        pu.params,
+      )
+      if (rows.length > 0) scopeLabel = '未读消息'
+    }
+    if (rows.length === 0) {
+      const pr = createSqlParams(driver.dialect)
+      rows = await queryNativeOrFallback<MessageRow>(
+        driver,
+        `SELECT * FROM (
+           SELECT * FROM channel_messages
+           WHERE channel_id = ${pr.add(channelId)} AND ephemeral_to = '' AND deleted_at = 0
+           ORDER BY seq DESC LIMIT 30
+         ) AS sub ORDER BY seq ASC`,
+        pr.params,
+      )
+    }
+    if (rows.length === 0) {
+      return { summary: '当前聊天暂无可总结的消息。', messageCount: 0, scopeLabel }
+    }
+    const speakers: string[] = []
+    for (const r of rows) {
+      const rMeta = safeJsonParse<ChannelMessageMeta>(r.meta_json, {})
+      if (r.sender_type === 'agent') speakers.push((await this.agentMetaAsync(r.sender_id)).name)
+      else if (r.sender_type === 'account') speakers.push(await this.accountLabelAsync(r.sender_id, ch.workspace_id))
+      else if (r.sender_type === 'webhook') speakers.push(this.access.webhookLabel(r.sender_id, rMeta.webhookName))
+      else speakers.push('系统')
+    }
+    const viewerName = await this.accountLabelAsync(accountId, ch.workspace_id)
+    const transcript = rows
+      .map((r, idx) => {
+        const threadTag = r.thread_root_id ? '[话题回复] ' : ''
+        return `- ${threadTag}${speakers[idx]}: ${r.text.replace(/\s+/g, ' ').trim().slice(0, 260)}`
+      })
+      .join('\n')
+
+    try {
+      const llm = resolveLlmClient('', accountId, accountId)
+      const res = await llm.chat(
+        [
+          {
+            role: 'system',
+            content: `你是 BIU 聊天总结助手。请为「${viewerName}」总结聊天「#${ch.name}」的${scopeLabel}，输出简洁清晰的 Markdown，包含：\n1. 核心结论与进展\n2. 待办与负责人\n3. 与「${viewerName}」直接相关或被 @ 提及的事项（如有）。`,
+          },
+          { role: 'user', content: transcript },
+        ],
+        [],
+      )
+      const raw = String(res?.content ?? '').trim()
+      if (raw && !raw.startsWith('未配置 API Key')) {
+        return { summary: raw, messageCount: rows.length, scopeLabel }
+      }
+    } catch {
+      /* fallback below */
+    }
+    const offset = Math.max(0, rows.length - 8)
+    const fallbackLines = rows.slice(offset).map((r, i) => {
+      return `- **${speakers[offset + i]}**：${r.text.replace(/\s+/g, ' ').trim().slice(0, 140) || '[附件]'}`
+    })
+    return {
+      summary: `### #${ch.name} · ${scopeLabel}摘要（共 ${rows.length} 条）\n\n${fallbackLines.join('\n')}`,
+      messageCount: rows.length,
+      scopeLabel,
+    }
+  }
+
+  async autoNameChannelAsync(channelId: string, resolveLlmClient: ChannelLlmResolver): Promise<ChannelSummary> {
+    const { accountId } = this.access.currentActorIds()
+    const row = await this.requireChannelRowAsync(channelId, accountId)
+    if (row.kind === 'dm') return this.toSummaryAsync(row, accountId)
+    const driver = this.wsDriver(row.workspace_id)
+    const p = createSqlParams(driver.dialect)
+    const msgs = await queryNativeOrFallback<{ sender_type: string; sender_id: string; text: string }>(
+      driver,
+      `SELECT sender_type, sender_id, text FROM channel_messages
+       WHERE channel_id = ${p.add(channelId)} AND ephemeral_to = '' AND sender_type IN ('account', 'agent')
+       ORDER BY seq ASC LIMIT 12`,
+      p.params,
+    )
+    if (msgs.length === 0) {
+      const fallback = await this.defaultNameForChannelAsync(channelId, row.workspace_id)
+      return this.applyChannelAutoNameAsync(channelId, row, accountId, fallback)
+    }
+
+    const lines: string[] = []
+    for (const m of msgs) {
+      const who =
+        m.sender_type === 'agent'
+          ? (await this.agentMetaAsync(m.sender_id)).name
+          : await this.accountLabelAsync(m.sender_id, row.workspace_id)
+      lines.push(`${who}: ${m.text.slice(0, 200)}`)
+    }
+    const transcript = lines.join('\n')
+
+    const fallbackFromText = async () => {
+      const first = msgs.find((m) => m.text.trim())?.text ?? ''
+      const stripped = first
+        .replace(/@[^\s@]+/g, ' ')
+        .replace(/[`*_#>\[\]()]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (!stripped) return this.defaultNameForChannelAsync(channelId, row.workspace_id)
+      return stripped.length > 16 ? `${stripped.slice(0, 16)}…` : stripped
+    }
+
+    let generated = ''
+    try {
+      const llm = resolveLlmClient('', accountId, accountId)
+      const res = await llm.chat(
+        [
+          {
+            role: 'system',
+            content:
+              '你是聊天命名助手。请根据聊天记录生成一个简短准确的中文标题（4到12个字），不要加引号、书名号或多余解释，只输出标题本身。',
+          },
+          { role: 'user', content: transcript },
+        ],
+        [],
+      )
+      const raw = String(res?.content ?? '')
+        .split(/\r?\n/)[0]
+        ?.replace(/^[\s"'「」『』《》【】#*-]+|[\s"'「」『』《》【】。，,.!?！？]+$/g, '')
+        .trim()
+      if (raw && !raw.startsWith('未配置 API Key')) {
+        generated = raw.slice(0, 24)
+      }
+    } catch {
+      /* fallback below */
+    }
+
+    const nextName = generated || (await fallbackFromText())
+    return this.applyChannelAutoNameAsync(channelId, row, accountId, nextName)
+  }
+
+  private async applyChannelAutoNameAsync(
+    channelId: string,
+    row: ChannelRow,
+    accountId: string,
+    nextName: string,
+  ): Promise<ChannelSummary> {
+    const clean = nextName.trim().slice(0, 80)
+    if (!clean || clean === row.name) return this.toSummaryAsync(row, accountId)
+    const driver = this.wsDriver(row.workspace_id)
+    const now = Date.now()
+    const p = createSqlParams(driver.dialect)
+    await executeNativeOrFallback(
+      driver,
+      `UPDATE channels SET name = ${p.add(clean)}, updated_at = ${p.add(now)} WHERE id = ${p.add(channelId)}`,
+      p.params,
+    )
+    const updatedRow = await this.requireChannelRowAsync(channelId, accountId, row.workspace_id)
+    const updated = await this.toSummaryAsync(updatedRow, accountId)
+    await this.broadcastToChannelAsync(channelId, row.workspace_id, 'channel/updated', { channel: updated })
+    return updated
+  }
+
+  async shouldAutoNameChannelAsync(channelId: string, row: ChannelRow): Promise<boolean> {
+    if (row.kind === 'dm') return false
+    const driver = this.wsDriver(row.workspace_id)
+    const p = createSqlParams(driver.dialect)
+    const countRow = await queryOneNativeOrFallback<{ cnt?: number }>(
+      driver,
+      `SELECT COUNT(*) AS cnt FROM channel_messages WHERE channel_id = ${p.add(channelId)} AND ephemeral_to = '' AND sender_type IN ('account', 'agent')`,
+      p.params,
+    )
+    if (Number(countRow?.cnt ?? 0) < 2) return false
+    const expectedDefault = await this.defaultNameForChannelAsync(channelId, row.workspace_id)
+    return row.name === expectedDefault
+  }
+
+  async buildChannelSummariesForViewersAsync(
+    ch: ChannelRow,
+    viewerAccountIds: string[],
+  ): Promise<Map<string, ChannelSummary>> {
+    const unique = [...new Set(viewerAccountIds.filter(Boolean))]
+    const out = new Map<string, ChannelSummary>()
+    if (unique.length === 0) return out
+    const memberRows = await this.loadMemberRowsAsync(ch.id, ch.workspace_id)
+    const profiles = new Map<string, ChannelProfile>()
+    for (const accId of unique) {
+      out.set(accId, await this.toSummaryAsync(ch, accId, memberRows, profiles))
+    }
+    return out
   }
 }
