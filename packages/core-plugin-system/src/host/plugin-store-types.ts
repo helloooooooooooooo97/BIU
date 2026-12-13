@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import type { Context } from 'cordis'
 import type { CatalogEntry, PluginContributes } from '@biu/host-hub'
 import type { getAccountService } from '@biu/host-account'
@@ -210,6 +211,7 @@ export interface PluginStoreInternals {
   hub(): StoreHub
   accountStore(): StoreAccountStore | undefined
   contentSqlitePath(): string
+  contentSqlDriver?(): SqlDriverPort | null
   openContentDb(sqlitePath: string): Promise<DatabaseSync>
   invalidateContentDb(sqlitePath: string): void
   isEnabled(id: string): boolean

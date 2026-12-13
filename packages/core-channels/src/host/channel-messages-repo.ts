@@ -609,7 +609,7 @@ export class ChannelMessagesRepo {
              SELECT * FROM channel_messages
              WHERE channel_id = ? AND ephemeral_to = '' AND deleted_at = 0
              ORDER BY seq DESC LIMIT 30
-           ) ORDER BY seq ASC`,
+           ) AS sub ORDER BY seq ASC`,
         )
         .all(channelId) as MessageRow[]
     }
@@ -717,9 +717,9 @@ export class ChannelMessagesRepo {
         if (input.senderType === 'account' && input.senderId && !threadRootId) {
           db.prepare(
             `UPDATE channel_members
-             SET last_read_seq = MAX(last_read_seq, ?)
+             SET last_read_seq = CASE WHEN last_read_seq > ? THEN last_read_seq ELSE ? END
              WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`,
-          ).run(seq, input.channelId, input.senderId)
+          ).run(seq, seq, input.channelId, input.senderId)
         }
         if (threadRootId) {
           if (input.senderType === 'account' && input.senderId) {
@@ -740,8 +740,9 @@ export class ChannelMessagesRepo {
             const chMeta = db.prepare(`SELECT * FROM channels WHERE id = ?`).get(input.channelId) as ChannelRow | undefined
             if (chMeta) {
               const followIgnoreStmt = db.prepare(
-                `INSERT OR IGNORE INTO channel_thread_follows (channel_id, root_message_id, account_id, state, updated_at)
-                 VALUES (?, ?, ?, 'follow', ?)`,
+                `INSERT INTO channel_thread_follows (channel_id, root_message_id, account_id, state, updated_at)
+                 VALUES (?, ?, ?, 'follow', ?)
+                 ON CONFLICT DO NOTHING`,
               )
               for (const hid of this.access.channelHumanAccountIds(chMeta.id, chMeta.workspace_id, chMeta.access_mode === 'workspace')) {
                 if (hid) followIgnoreStmt.run(input.channelId, threadRootId, hid, now)
@@ -1010,7 +1011,7 @@ export class ChannelMessagesRepo {
         .prepare(
           `SELECT channel_id, member_id FROM channel_members
            WHERE channel_id IN (${ph}) AND member_type = 'account'
-           ORDER BY added_at ASC, rowid ASC`,
+           ORDER BY added_at ASC, member_type ASC, member_id ASC`,
         )
         .all(...dmIds) as Array<{ channel_id: string; member_id: string }>
       const membersByCh = new Map<string, string[]>()

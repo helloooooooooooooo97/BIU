@@ -1,12 +1,14 @@
 import { biuSqlitePath, eventsSqlitePath } from '@biu/host-storage/data-dir'
-import { getObservabilityPort } from '@biu/host-runtime/ports'
+import { isPostgresDatabaseUrl } from '@biu/host-storage/sql-driver'
+import { getObservabilityPort, getSqlDriverPort, type SqlDriverPort } from '@biu/host-runtime/ports'
 import { Service, type Context } from 'cordis'
-import type { SessionRecord, SessionStore, SessionSummaryFilter } from '@biu/types/session'
+import type { SessionMascot, SessionRecord, SessionStore, SessionSummary, SessionSummaryFilter } from '@biu/types/session'
 import { findOpenTurnStep, findOrphanToolCalls } from '../session-heal.ts'
 import { recordToSessionSummary } from '../session-summary.ts'
 import { SESSION_DIRTY_SEQS, SESSION_FORCE_REPLACE } from './sqlite-session-store.ts'
+import { AsyncSqlSessionStore } from './sql-session-store.ts'
 
-export { SESSION_DIRTY_SEQS, SESSION_FORCE_REPLACE, type SessionSummaryFilter }
+export { SESSION_DIRTY_SEQS, SESSION_FORCE_REPLACE, AsyncSqlSessionStore, type SessionSummaryFilter }
 
 export class MemorySessionStore implements SessionStore {
   private records = new Map<string, SessionRecord>()
@@ -75,24 +77,84 @@ export class SessionStoreService extends Service implements SessionStore {
   loadEventsAfter?: SessionStore['loadEventsAfter']
   patchMascot?: SessionStore['patchMascot']
   setWorkspaceFilterResolver?: SessionStore['setWorkspaceFilterResolver']
+  private workspaceFilterResolver: (() => SessionSummaryFilter | undefined) | null = null
 
   constructor(
     ctx: Context,
     private inner: SessionStore,
   ) {
     super(ctx, 'sessionStore')
+    this.bindInnerMethods(inner)
+  }
+
+  private bindInnerMethods(inner: SessionStore) {
     if (typeof inner.loadEventsAfter === 'function') {
       const loadAfter = inner.loadEventsAfter.bind(inner)
       this.loadEventsAfter = (sessionId, sinceSeq) => loadAfter(sessionId, sinceSeq)
+    } else {
+      this.loadEventsAfter = undefined
     }
     if (typeof inner.patchMascot === 'function') {
       const patch = inner.patchMascot.bind(inner)
       this.patchMascot = (id, mascot, workspaceId) => patch(id, mascot, workspaceId)
+    } else {
+      this.patchMascot = undefined
     }
     if (typeof inner.setWorkspaceFilterResolver === 'function') {
       const setResolver = inner.setWorkspaceFilterResolver.bind(inner)
-      this.setWorkspaceFilterResolver = (resolver) => setResolver(resolver)
+      this.setWorkspaceFilterResolver = (resolver) => {
+        this.workspaceFilterResolver = resolver
+        setResolver(resolver)
+      }
+      if (this.workspaceFilterResolver) setResolver(this.workspaceFilterResolver)
+    } else {
+      this.setWorkspaceFilterResolver = undefined
     }
+  }
+
+  attachSqlDriver(driver: SqlDriverPort) {
+    const next = new AsyncSqlSessionStore(driver)
+    const prev = this.inner as { close?: () => void }
+    this.inner = next
+    this.bindInnerMethods(next)
+    if (typeof prev.close === 'function' && prev !== next) {
+      try {
+        prev.close()
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  sqlDriverForWorkspace(workspaceId?: string): SqlDriverPort | null {
+    const inner = this.inner as { sqlDriverForWorkspace?: (ws?: string) => SqlDriverPort }
+    return typeof inner.sqlDriverForWorkspace === 'function' ? inner.sqlDriverForWorkspace(workspaceId) : null
+  }
+
+  async peekSummaryAsync(id: string): Promise<SessionSummary | undefined> {
+    const inner = this.inner as { peekSummaryAsync?: (id: string) => Promise<SessionSummary | undefined> }
+    if (typeof inner.peekSummaryAsync === 'function') {
+      return inner.peekSummaryAsync(id)
+    }
+    return this.inner.peekSummary?.(id)
+  }
+
+  async patchMascotAsync(
+    id: string,
+    mascot: SessionMascot,
+    workspaceId?: string | SessionSummaryFilter,
+  ): Promise<boolean> {
+    const inner = this.inner as {
+      patchMascotAsync?: (
+        id: string,
+        mascot: SessionMascot,
+        workspaceId?: string | SessionSummaryFilter,
+      ) => Promise<boolean>
+    }
+    if (typeof inner.patchMascotAsync === 'function') {
+      return inner.patchMascotAsync(id, mascot, workspaceId)
+    }
+    return Boolean(this.inner.patchMascot?.(id, mascot, workspaceId))
   }
 
   load(id: string) {
@@ -161,13 +223,27 @@ export async function apply(
     const eventsPath = config.eventsPath ?? (config.path ? undefined : eventsSqlitePath())
 
     let inner: SessionStore
+    const sqlDriver = driver !== 'memory' && !config.path ? getSqlDriverPort(ctx) : undefined
     if (driver === 'memory') {
+      inner = new MemorySessionStore()
+    } else if (sqlDriver) {
+      inner = new AsyncSqlSessionStore(sqlDriver)
+    } else if (!config.path && isPostgresDatabaseUrl(process.env.BIU_DATABASE_URL)) {
+      // Wait for sqlDriver injection rather than opening PgDatabaseSync + ATTACH DATABASE
       inner = new MemorySessionStore()
     } else {
       const { ensureSqliteSessionStore } = await import('./sqlite-session-store.ts')
       inner = await ensureSqliteSessionStore(sqlitePath, eventsPath)
     }
-    new SessionStoreService(ctx, inner)
+    const svc = new SessionStoreService(ctx, inner)
+    if (driver !== 'memory' && !config.path) {
+      ctx.inject(['sqlDriver'], (innerCtx) => {
+        const nextDriver = getSqlDriverPort(innerCtx)
+        if (nextDriver && !svc.sqlDriverForWorkspace()) {
+          svc.attachSqlDriver(nextDriver)
+        }
+      })
+    }
   }
   const obs = getObservabilityPort(ctx)
   if (obs?.runWithObsContext) {

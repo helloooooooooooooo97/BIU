@@ -216,7 +216,7 @@ export class ChannelMembersRepo {
     const nextOwnerStmt = db.prepare(
       `SELECT member_id FROM channel_members
        WHERE channel_id = ? AND member_type = 'account'
-       ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END ASC, added_at ASC, rowid ASC
+       ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END ASC, added_at ASC, member_type ASC, member_id ASC
        LIMIT 1`,
     )
     const updateCreator = db.prepare(`UPDATE channels SET created_by = ? WHERE id = ?`)
@@ -301,7 +301,7 @@ export class ChannelMembersRepo {
       .prepare(
         `SELECT member_type, member_id FROM channel_members
          WHERE channel_id = ?
-         ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END ASC, added_at ASC, rowid ASC`,
+         ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END ASC, added_at ASC, member_type ASC, member_id ASC`,
       )
       .all(channelId) as Array<{ member_type: string; member_id: string }>
     const humans: string[] = []
@@ -507,7 +507,7 @@ export class ChannelMembersRepo {
              SELECT * FROM channel_messages
              WHERE channel_id = ? AND ephemeral_to = '' AND sender_type IN ('account', 'agent')
              ORDER BY seq DESC LIMIT 10
-           ) ORDER BY seq ASC`,
+           ) AS sub ORDER BY seq ASC`,
         )
         .all(channelId) as MessageRow[]
       if (recent.length === 0) throw new Error('当前聊天暂无可同步的消息')
@@ -644,7 +644,7 @@ export class ChannelMembersRepo {
     }
     const db = this.dbHandle.db()
     let rows = db
-      .prepare(`SELECT * FROM channel_members WHERE channel_id = ? ORDER BY added_at ASC, rowid ASC`)
+      .prepare(`SELECT * FROM channel_members WHERE channel_id = ? ORDER BY added_at ASC, member_type ASC, member_id ASC`)
       .all(channelId) as MemberRow[]
     if (!skipPrune && rows.some((r) => r.member_type === 'agent')) {
       const pruned = this.pruneDeletedAgents(channelId)

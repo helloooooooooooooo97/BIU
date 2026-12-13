@@ -2,6 +2,7 @@ import { statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { LRUCache } from 'lru-cache'
 import { biuSqlitePath, scopedBiuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
@@ -208,10 +209,36 @@ export class ChannelDbHandle {
   })
   private disposed = false
 
-  constructor(private dbOverride: DatabaseSync | null) {}
+  constructor(
+    private dbOverride: DatabaseSync | null,
+    private sqlDriver: SqlDriverPort | null = null,
+  ) {}
 
   hasOverride(): boolean {
     return this.dbOverride !== null
+  }
+
+  setSqlDriver(driver: SqlDriverPort | null) {
+    this.sqlDriver = driver
+  }
+
+  hasSqlDriver(): boolean {
+    return this.dbOverride === null && this.sqlDriver !== null
+  }
+
+  rootDriver(): SqlDriverPort | null {
+    return this.dbOverride === null ? this.sqlDriver : null
+  }
+
+  driver(workspaceId?: string): SqlDriverPort {
+    if (!this.sqlDriver) {
+      throw new Error('ChannelDbHandle: sqlDriver not configured')
+    }
+    const wsId = String(workspaceId ?? currentRequestWorkspaceId() ?? '').trim()
+    if (wsId && typeof this.sqlDriver.forWorkspace === 'function') {
+      return this.sqlDriver.forWorkspace(wsId)
+    }
+    return this.sqlDriver
   }
 
   private scheduleAsyncInodeRecheck(sqlitePath: string, entry: CachedChannelDb, now: number) {

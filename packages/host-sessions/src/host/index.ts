@@ -55,6 +55,7 @@ import { rebuildHealedEvents, type RebuildHealedEventsOptions } from './session-
 import {
   formatUserMessagesForTitle,
   lastUserMessages,
+  queryAgentsListPageAsync,
   sanitizeGeneratedTitle,
   sessionsCollection,
   titlePromptForLocale,
@@ -646,7 +647,9 @@ export class SessionsService extends Service {
       inner.database.register(
         sessionsCollection({
           listSummaries: () => this.listSummaries(),
+          listPage: (query) => this.listPage(query),
           peekSummary: (id) => this.peekSummary(id),
+          peekSummaryAsync: (id) => this.peekSummaryAsync(id),
           rename: (id, title) => this.rename(id, title),
           patchConfig: (id, patch) => this.patchConfig(id, patch),
           delete: (id) => this.delete(id),
@@ -1551,6 +1554,41 @@ export class SessionsService extends Service {
       return cloneSummary(loaded)
     }
     return null
+  }
+
+  async peekSummaryAsync(id: string): Promise<SessionSummary | null> {
+    const summaryHit = this.getSummaryFromCache(id)
+    if (summaryHit) {
+      this.summaryCacheHits += 1
+      return cloneSummary(summaryHit)
+    }
+    const cached = this.cache.get(id)
+    if (cached) {
+      this.summaryCacheHits += 1
+      const summary = recordToSessionSummary(cached)
+      this.setSummaryCache(id, summary)
+      return cloneSummary(summary)
+    }
+    this.summaryCacheMisses += 1
+    const store = this.ctx.sessionStore as { peekSummaryAsync?: (id: string) => Promise<SessionSummary | undefined> }
+    const loaded =
+      typeof store.peekSummaryAsync === 'function'
+        ? (await store.peekSummaryAsync(id)) ?? null
+        : this.ctx.sessionStore.peekSummary?.(id) ?? null
+    if (loaded) {
+      this.setSummaryCache(id, loaded)
+      return cloneSummary(loaded)
+    }
+    return null
+  }
+
+  async listPage(query: import('@biu/type-file-system').CollectionListPageQuery) {
+    const store = this.ctx.sessionStore as {
+      sqlDriverForWorkspace?: (ws?: string) => import('@biu/host-runtime/ports').SqlDriverPort | null
+    }
+    const driver = typeof store.sqlDriverForWorkspace === 'function' ? store.sqlDriverForWorkspace() : null
+    if (!driver) return null
+    return queryAgentsListPageAsync(driver, query)
   }
 
   private workspaceSummaryFilter(): SessionSummaryFilter | undefined {

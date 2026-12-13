@@ -2,7 +2,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve as pathResolve, sep } from 'node:path'
 import { assetsRootPath, migrateLegacyPageDir } from '@biu/host-storage/data-dir'
 import { dataHome } from '@biu/host-runtime/data-paths'
-import { getBlobPort, getFsPort, getObservabilityPort, type FsPort } from '@biu/host-runtime/ports'
+import { getBlobPort, getFsPort, getObservabilityPort, getSqlDriverPort, type FsPort } from '@biu/host-runtime/ports'
 import type { Context } from 'cordis'
 import type { CollectionSpec } from '@biu/type-file-system'
 import { PagesStore, type WorkspaceFs } from './store.ts'
@@ -152,7 +152,15 @@ export function apply(ctx: Context) {
     write: (rel, content) => (activeHostFs ? activeHostFs.writeIn(root, rel, content) : fallbackFs.write(rel, content)),
     list: (rel) => (activeHostFs ? activeHostFs.listIn(root, rel ?? '.') : fallbackFs.list(rel)),
   }
-  const store = new PagesStore(fs, assetsRootPath(root), getBlobPort(ctx))
+  const store = new PagesStore(fs, assetsRootPath(root), getBlobPort(ctx), getSqlDriverPort(ctx))
+  ctx.inject(['sqlDriver'], (inner) => {
+    const next = getSqlDriverPort(inner)
+    if (!next) return
+    store.setSqlDriver(next)
+    return () => {
+      if (store.sqlDriverPort() === next) store.setSqlDriver(undefined)
+    }
+  })
   ctx.inject(['blob'], (inner) => {
     const next = getBlobPort(inner)
     if (!next) return

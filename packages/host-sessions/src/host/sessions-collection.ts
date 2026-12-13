@@ -5,6 +5,15 @@ import type {
   DbRecord,
 } from '@biu/type-file-system'
 import { hostCtxBudget } from '@biu/host-runtime/env'
+import type { SqlDriverPort } from '@biu/host-runtime/ports'
+import {
+  caseInsensitiveOrderSql,
+  castBigIntSql,
+  createSqlParams,
+  jsonFieldTextSql,
+  queryNativeOrFallback,
+  queryOneNativeOrFallback,
+} from '@biu/host-storage/sql-portable'
 import { recordBuiltinValues, normalizeSchemaValue } from '@biu/type-file-system'
 import {
   isSessionCompactPoint,
@@ -67,6 +76,7 @@ type SessionsLike = {
    * 创建人/编辑人列只要 title + mascot，走这个就不会把整条会话日志读进内存。
    */
   peekSummary?: (id: string) => SessionSummary | null | undefined
+  peekSummaryAsync?: (id: string) => Promise<SessionSummary | null | undefined>
   /** 根据用户消息起标题；不要把这次调用写进该 session 的时间线。 */
   suggestTitle?: (id: string, messages: UserTitleMessage[], locale?: string | null) => Promise<string>
   /** 向指定代理发送一条消息并驱动回合。 */
@@ -408,6 +418,192 @@ export function queryAgentsListPage(
   return { rows: sqlRows.map((row) => asRecord(sqlRowToSessionSummary(row))), total }
 }
 
+/**
+ * Native async `SqlDriverPort` pushdown query for `/agents` (equal first-class SQLite + PostgreSQL).
+ * Zero `sqlite_master`, `PRAGMA table_info`, `json_each`, `json_extract`, or 32-bit `CAST(... AS INTEGER)`.
+ */
+export async function queryAgentsListPageAsync(
+  driver: SqlDriverPort,
+  query: CollectionListPageQuery,
+): Promise<CollectionListPageResult | null> {
+  const dialect = driver.dialect
+  const joinSqls: string[] = []
+  const joinParams: unknown[] = []
+  const whereSqls: string[] = []
+  const whereParams: unknown[] = []
+
+  // Build fragments cleanly so positional `?` (SQLite) and `$1..$N` (PG) are always aligned
+  const addJoin = (sqlWithQ: string, ...vals: unknown[]) => {
+    joinSqls.push(sqlWithQ)
+    joinParams.push(...vals)
+  }
+  const addWhere = (sqlWithQ: string, ...vals: unknown[]) => {
+    whereSqls.push(sqlWithQ)
+    whereParams.push(...vals)
+  }
+
+  let hasMeta = true
+  let anyDeleted = false
+  try {
+    const hit = await queryOneNativeOrFallback<{ ok?: number }>(
+      driver,
+      `SELECT 1 AS ok FROM record_meta WHERE collection = '/agents' AND deleted_at IS NOT NULL LIMIT 1`,
+    )
+    anyDeleted = Boolean(hit)
+  } catch {
+    hasMeta = false
+  }
+
+  if (query.trash) {
+    if (!hasMeta) return { rows: [], total: 0 }
+    addJoin(`INNER JOIN record_meta rm ON rm.collection = '/agents' AND rm.record_id = a.id AND rm.deleted_at IS NOT NULL`)
+  } else if (hasMeta && anyDeleted) {
+    addWhere(
+      `NOT EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/agents' AND rm.record_id = a.id AND rm.deleted_at IS NOT NULL)`,
+    )
+  }
+
+  if (query.tagId) {
+    addJoin(`INNER JOIN tag_stamps ts ON ts.collection = '/agents' AND ts.record_id = a.id AND ts.tag_id = ?`, query.tagId)
+  }
+
+  let idsFilter: string[] | null = null
+  if (query.ids?.length) {
+    idsFilter = query.ids
+  }
+
+  const q = String(query.q ?? '').trim().toLowerCase()
+  if (q) {
+    const pat = `%${q.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')}%`
+    addWhere(
+      `(lower(a.id) LIKE ? ESCAPE '\\' OR lower(a.title) LIKE ? ESCAPE '\\' OR lower(COALESCE(a.project_json, '')) LIKE ? ESCAPE '\\')`,
+      pat,
+      pat,
+      pat,
+    )
+  }
+
+  if (query.filter) {
+    let attrIdx = 0
+    for (const [key, rawVal] of Object.entries(query.filter)) {
+      if (rawVal === undefined || rawVal === '') continue
+      if (key === 'tag') continue
+      if (key === '$tree' || key === '$treeRoot' || key.startsWith('$')) return null
+      if (key === 'id' && typeof rawVal === 'string') {
+        addWhere('a.id = ?', rawVal)
+        continue
+      }
+      if (key === 'title' && typeof rawVal === 'string') {
+        addWhere('a.title = ?', rawVal)
+        continue
+      }
+      if (key === 'eventCount') {
+        const n = Number(rawVal)
+        if (!Number.isFinite(n)) return null
+        addWhere('a.event_count = ?', n)
+        continue
+      }
+      if (key === 'provider' && typeof rawVal === 'string') {
+        addWhere(`${jsonFieldTextSql(dialect, 'a.config_json', 'provider')} = ?`, rawVal)
+        continue
+      }
+      if (key === 'model' && typeof rawVal === 'string') {
+        addWhere(`${jsonFieldTextSql(dialect, 'a.config_json', 'model')} = ?`, rawVal)
+        continue
+      }
+      if (key === 'agentMode' && typeof rawVal === 'string') {
+        addWhere(`${jsonFieldTextSql(dialect, 'a.config_json', 'agentMode')} = ?`, rawVal)
+        continue
+      }
+      if (key === 'projectPath' && typeof rawVal === 'string') {
+        addWhere(`COALESCE(${jsonFieldTextSql(dialect, 'a.project_json', 'path')}, '') = ?`, rawVal)
+        continue
+      }
+      if (key.startsWith('tag::')) {
+        const rest = key.slice(5)
+        const split = rest.indexOf('::')
+        if (split <= 0) return null
+        if (typeof rawVal !== 'string' && typeof rawVal !== 'number' && typeof rawVal !== 'boolean') return null
+        const packId = rest.slice(0, split)
+        const fieldKey = rest.slice(split + 2)
+        const alias = `ai_${attrIdx++}`
+        addJoin(
+          `INNER JOIN tag_attr_index ${alias} ON ${alias}.collection = '/agents' AND ${alias}.pack_id = ? AND ${alias}.field_key = ? AND ${alias}.record_id = a.id`,
+          packId,
+          fieldKey,
+        )
+        if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+          addWhere(`${alias}.val_num = ?`, rawVal)
+        } else {
+          addWhere(
+            `${alias}.val_text = ?`,
+            typeof rawVal === 'boolean' ? (rawVal ? 'true' : 'false') : String(rawVal),
+          )
+        }
+        continue
+      }
+      return null
+    }
+  }
+
+  const specs = query.sorts?.length ? query.sorts : [{ field: query.sortField, dir: query.sortDir }]
+  const orderTerms: string[] = []
+  for (const spec of specs) {
+    const dir = spec.dir === 'desc' ? 'DESC' : 'ASC'
+    const field = spec.field.trim() || 'updatedAt'
+    if (field === 'updatedAt') orderTerms.push(`a.updated_at ${dir}`)
+    else if (field === 'createdAt') {
+      orderTerms.push(
+        `COALESCE(${castBigIntSql(dialect, jsonFieldTextSql(dialect, 'a.config_json', 'createdAt'))}, a.updated_at) ${dir}`,
+      )
+    } else if (field === 'title') orderTerms.push(caseInsensitiveOrderSql(dialect, 'a.title', dir))
+    else if (field === 'eventCount') orderTerms.push(`a.event_count ${dir}`)
+    else if (field === 'id') orderTerms.push(`a.id ${dir}`)
+    else return null
+  }
+  const tieDir = specs[0]?.dir === 'desc' ? 'DESC' : 'ASC'
+  orderTerms.push(`a.id ${tieDir}`)
+
+  // Render portable placeholders in exact left-to-right textual order: joins -> where -> ids -> limit/offset
+  const p = createSqlParams(dialect)
+  const bindQs = (sqlWithQ: string, vals: readonly unknown[]) => {
+    let idx = 0
+    return sqlWithQ.replace(/\?/g, () => p.add(vals[idx++]))
+  }
+  const renderedJoins = bindQs(joinSqls.join('\n'), joinParams)
+  const renderedWhereParts: string[] = []
+  if (whereSqls.length > 0) {
+    renderedWhereParts.push(bindQs(whereSqls.join(' AND '), whereParams))
+  }
+  if (idsFilter) {
+    renderedWhereParts.push(`a.id ${p.inList(idsFilter, 'text')}`)
+  }
+  const whereClause = renderedWhereParts.length ? `WHERE ${renderedWhereParts.join(' AND ')}` : ''
+
+  const countRow = await queryOneNativeOrFallback<{ total?: number }>(
+    driver,
+    `SELECT COUNT(*) AS total FROM agents a ${renderedJoins} ${whereClause}`,
+    p.params,
+  )
+  const total = Number(countRow?.total ?? 0)
+  if (total === 0 || query.offset >= total) return { rows: [], total }
+
+  const limPh = p.add(query.limit)
+  const offPh = p.add(query.offset)
+  const sqlRows = await queryNativeOrFallback<SqlSessionSummaryRow>(
+    driver,
+    `SELECT a.id, a.version, a.project_json, a.mascot_json, a.config_json, a.event_count, a.title, a.updated_at, a.last_message_at, a.first_event_at
+     FROM agents a
+     ${renderedJoins}
+     ${whereClause}
+     ORDER BY ${orderTerms.join(', ')}
+     LIMIT ${limPh} OFFSET ${offPh}`,
+    p.params,
+  )
+
+  return { rows: sqlRows.map((row) => asRecord(sqlRowToSessionSummary(row))), total }
+}
+
 function summarySortValue(row: SessionSummary, field: string): number | string {
   if (field === 'updatedAt') return Number(row.updatedAt) || 0
   if (field === 'createdAt') return sessionCreatedAt(row)
@@ -529,7 +725,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
     get: async (id) => {
       // 只有真正要读正文（events）时才 require；列表投影只需要摘要字段。
       // 不要在这里 await list()：那是全表重列 + 逐条 mascot 迁移，会把表格卡住。
-      const peeked = sessions.peekSummary?.(id)
+      const peeked = sessions.peekSummaryAsync ? await sessions.peekSummaryAsync(id) : sessions.peekSummary?.(id)
       if (peeked) return asRecord(peeked)
       const row = (await list()).find((item) => item.id === id) ?? null
       if (!row) return null
@@ -569,7 +765,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         const path = String(patch.projectPath ?? '').trim()
         await sessions.setProject(id, path ? { path } : null)
       }
-      const peeked = sessions.peekSummary?.(id)
+      const peeked = sessions.peekSummaryAsync ? await sessions.peekSummaryAsync(id) : sessions.peekSummary?.(id)
       const next = peeked ? asRecord(peeked) : (await list()).find((row) => row.id === id)
       if (!next) throw new Error(`unknown session: ${id}`)
       return next
@@ -582,7 +778,9 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
               ...(typeof fields.id === 'string' && fields.id.trim() ? { id: fields.id.trim() } : {}),
               ...(typeof fields.title === 'string' ? { title: fields.title } : {}),
             })
-            const peeked = sessions.peekSummary?.(rec.id)
+            const peeked = sessions.peekSummaryAsync
+              ? await sessions.peekSummaryAsync(rec.id)
+              : sessions.peekSummary?.(rec.id)
             const next = peeked ? asRecord(peeked) : (await list()).find((row) => row.id === rec.id)
             if (!next) throw new Error(`unknown session: ${rec.id}`)
             out.push(next)
