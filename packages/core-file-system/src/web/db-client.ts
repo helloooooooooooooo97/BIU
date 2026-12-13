@@ -117,6 +117,10 @@ class ScopedSingleflight<V> {
     }
   }
 
+  deleteKey(scope: string, key: string): void {
+    this.byScope.get(scope)?.delete(key)
+  }
+
   clear(): void {
     for (const sf of this.byScope.values()) sf.clear()
     this.byScope.clear()
@@ -159,14 +163,18 @@ function listGenFor(collection: string | null): string {
   return `${globalListReadGen}:${colGen}`
 }
 
+export function currentListReadGen(path?: string | null): string {
+  return listGenFor(normalizeCollectionScope(path))
+}
+
 function bumpCollectionGen(collection: string) {
   collectionListGen.set(collection, (collectionListGen.get(collection) ?? 0) + 1)
 }
 
 function matchesInvalidationScope(entryCollection: string, scope: string): boolean {
   if (entryCollection === scope) return true
-  // Derived /data overview aggregates across user collections
-  if (scope !== '/data' && scope !== '/trash' && entryCollection === '/data') return true
+  // Derived /data overview aggregates across user collections (not /trash or /views)
+  if (scope !== '/data' && scope !== '/trash' && scope !== '/views' && entryCollection === '/data') return true
   return false
 }
 
@@ -314,13 +322,23 @@ export function invalidateListReads(collection?: string) {
     return
   }
   bumpCollectionGen(scope)
-  if (scope !== '/data' && scope !== '/trash') bumpCollectionGen('/data')
+  if (scope !== '/data' && scope !== '/trash' && scope !== '/views') bumpCollectionGen('/data')
   deleteScopedCacheEntries(groupedBatchCache, scope)
   groupedBatchInflight.invalidateScope(scope)
   deleteScopedCacheEntries(listReadCache, scope)
   listReadInflight.invalidateScope(scope)
   bootstrapInflight.invalidateScope(scope)
 }
+
+type SharedListAbortState = {
+  ctrl: AbortController
+  signalCallers: number
+  hasUnpinnedCaller: boolean
+  settled: boolean
+  dropInflight: () => void
+}
+
+const listAbortStates = new WeakMap<Promise<ListPage>, SharedListAbortState>()
 
 export async function listCollection(opts: {
   path: string
@@ -369,12 +387,16 @@ export async function listCollection(opts: {
   }
 
   const startGen = listGenFor(scope)
+  let createdCtrl: AbortController | null = null
   const req = listReadInflight.run(
     scope,
     cacheKey,
-    () =>
-      callApi(FSDB_CONTRACTS.list, {
+    () => {
+      const ctrl = new AbortController()
+      createdCtrl = ctrl
+      return callApi(FSDB_CONTRACTS.list, {
         query,
+        signal: ctrl.signal,
         dedupe: {
           fresh: true,
           dedupeHoldMs: 0,
@@ -390,9 +412,52 @@ export async function listCollection(opts: {
           listReadCache.set(cacheKey, { collection: scope, value: page })
         }
         return page
-      }),
+      })
+    },
     { fresh: opts.fresh, shareInflightWhenFresh: true },
   )
+  let abortState = listAbortStates.get(req)
+  if (!abortState && createdCtrl) {
+    const state: SharedListAbortState = {
+      ctrl: createdCtrl,
+      signalCallers: 0,
+      hasUnpinnedCaller: false,
+      settled: false,
+      dropInflight: () => listReadInflight.deleteKey(scope, cacheKey),
+    }
+    listAbortStates.set(req, state)
+    abortState = state
+    void req.then(
+      () => {
+        state.settled = true
+      },
+      () => {
+        state.settled = true
+      },
+    )
+  }
+  if (abortState && !abortState.settled) {
+    if (!opts.signal) {
+      abortState.hasUnpinnedCaller = true
+    } else {
+      abortState.signalCallers += 1
+      const stateRef = abortState
+      const onCallerAbort = () => {
+        if (stateRef.settled) return
+        stateRef.signalCallers = Math.max(0, stateRef.signalCallers - 1)
+        if (stateRef.signalCallers === 0 && !stateRef.hasUnpinnedCaller) {
+          stateRef.settled = true
+          stateRef.dropInflight()
+          stateRef.ctrl.abort()
+        }
+      }
+      opts.signal.addEventListener('abort', onCallerAbort, { once: true })
+      void req.then(
+        () => opts.signal?.removeEventListener('abort', onCallerAbort),
+        () => opts.signal?.removeEventListener('abort', onCallerAbort),
+      )
+    }
+  }
   return withAbortSignal(req, opts.signal)
 }
 

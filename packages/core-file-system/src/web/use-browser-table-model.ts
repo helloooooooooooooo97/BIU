@@ -265,14 +265,17 @@ function deriveViewColumnsMeta(params: {
     ]
     const visibleCols = requested.filter(
       (key) =>
-        !schema ||
-        allowed.has(key) ||
-        Boolean(parseTagFlatColumnKey(key)) ||
-        key === 'shareScope' ||
-        key === 'shareRole' ||
-        cellKeys.includes(key),
+        key !== 'actions' &&
+        (!schema ||
+          allowed.has(key) ||
+          Boolean(parseTagFlatColumnKey(key)) ||
+          key === 'shareScope' ||
+          key === 'shareRole' ||
+          cellKeys.includes(key)),
     )
-    const cols = visibleCols.length ? visibleCols : [...(columnKeys.length ? columnKeys : ['title']), ...cellKeys]
+    const cols = visibleCols.length
+      ? visibleCols
+      : [...(columnKeys.filter((k) => k !== 'actions').length ? columnKeys.filter((k) => k !== 'actions') : ['title']), ...cellKeys]
     if (cols.length) {
       const queryKeys = [...collectQueryFields(sorts, filterTree, schema?.labelField ?? 'title')]
       listColumns = listProjectionKeys({ schema, columns: [...cols, ...queryKeys], groupBy })

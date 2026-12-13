@@ -407,7 +407,10 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     const workspaceId = reqWorkspaceId || collabStore?.activeWorkspaceId?.() || ''
     const share = shares.findRecord(collection, recordId, reqWorkspaceId || undefined)
     let viewPublicStats: { matchedCount: number; publicCount: number } | undefined
-    if (normalizeCollectionPath(collection) === VIEWS_COLLECTION_PATH && recordId) {
+    const rawIncludeStats = route.query.get('includeStats') ?? route.query.get('stats')
+    const wantViewStats =
+      Boolean(share) || rawIncludeStats === '1' || rawIncludeStats === 'true'
+    if (wantViewStats && normalizeCollectionPath(collection) === VIEWS_COLLECTION_PATH && recordId) {
       viewPublicStats =
         (await computeViewPublicStats(
           db,

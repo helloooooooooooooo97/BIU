@@ -311,7 +311,11 @@ export function SharePanel({
   }
 
   async function refreshPublicShare() {
-    const data = await fetchRecordShare<SharePayload & { allowExternalShare?: boolean }>(target.collection, target.recordId, { fresh: true })
+    const data = await fetchRecordShare<SharePayload & { allowExternalShare?: boolean }>(
+      target.collection,
+      target.recordId,
+      { fresh: true, includeStats: target.collection === VIEWS_COLLECTION_PATH },
+    )
     applyPayload(data)
     setAllowExternalShare(data.allowExternalShare !== false)
     setInheritedShare(data.inheritedShare ?? null)
@@ -322,7 +326,11 @@ export function SharePanel({
   useEffect(() => {
     if (tab !== 'public') return
     let gone = false
-    void fetchRecordShare<SharePayload & { allowExternalShare?: boolean }>(target.collection, target.recordId, { fresh: true }).then((data) => {
+    void fetchRecordShare<SharePayload & { allowExternalShare?: boolean }>(
+      target.collection,
+      target.recordId,
+      { fresh: true, includeStats: target.collection === VIEWS_COLLECTION_PATH },
+    ).then((data) => {
       if (gone) return
       applyPayload(data)
       setAllowExternalShare(data.allowExternalShare !== false)

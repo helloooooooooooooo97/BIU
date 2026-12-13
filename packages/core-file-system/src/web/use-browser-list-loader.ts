@@ -51,6 +51,7 @@ import {
 import { hasHydratedTags, hydrateTagsFromBootstrap } from './tag-catalog.ts'
 import {
   bootstrapCollectionView,
+  currentListReadGen,
   isAbortError,
   listCollection,
   listGroupedCollectionBatch,
@@ -267,9 +268,9 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
     setError,
   } = opts
 
-  const reloadRef = useRef<(reloadOpts?: { force?: boolean; reuseGroups?: boolean }) => Promise<boolean>>(
-    async () => true,
-  )
+  const reloadRef = useRef<
+    (reloadOpts?: { force?: boolean; reuseGroups?: boolean; coalesce?: boolean }) => Promise<boolean>
+  >(async () => true)
   const listAbortRef = useRef<AbortController | null>(null)
   const prefetchAbortRef = useRef<AbortController | null>(null)
   const prefetchInflightRef = useRef<Set<string>>(new Set())
@@ -360,12 +361,21 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
   }, [])
 
   const reload = useCallback(
-    async (reloadOpts?: { force?: boolean; reuseGroups?: boolean }) => {
+    async (reloadOpts?: { force?: boolean; reuseGroups?: boolean; coalesce?: boolean }) => {
       const waitingHold = Boolean(pendingPathQueryRef.current || tableHoldRef.current)
       if (!reloadOpts?.force && !waitingHold && !routeViewReadyRef.current) return true
       if (!reloadOpts?.force && Date.now() < quietUntil.current) return true
+      const pendingSnap = pendingPathQueryRef.current
+      const switchingSnap = Boolean(pendingSnap || tableHoldRef.current)
+      const snapSorts = withManualOrderSorts(pendingSnap?.sorts ?? sorts, schemaRef.current?.labelField ?? 'title')
+      const snapGroupBy = pendingSnap?.groupBy ?? groupBy
+      const snapColumns = pendingSnap?.listColumns ?? listColumns
+      const snapTree = (pendingSnap?.tree ?? showTree) && dataPath !== DATA_COLLECTION_PATH
+      const snapGroupPages = switchingSnap || reloadOpts?.force ? {} : groupPagesRef.current
+      const snapFillKeys = switchingSnap || reloadOpts?.force ? [] : groupFillKeys
+      const effectiveReloadKey = `${dataPath}\0${pageSize}\0${pendingSnap?.fetchQuery ?? fetchQuery}\0${snapSorts[0]?.field ?? (pendingSnap?.sortField ?? sortField)}\0${snapSorts[0]?.dir ?? (pendingSnap?.sortDir ?? sortDir)}\0${sortsStateKey(snapSorts)}\0${JSON.stringify(pendingSnap?.queryFilters ?? queryFilters)}\0${pendingSnap?.activeViewId ?? activeViewId ?? ''}\0${customView ? 'full' : 'proj'}\0${snapGroupBy}\0tree:${snapTree ? '1' : '0'}\0${snapGroupBy ? JSON.stringify(snapGroupPages) : (switchingSnap ? 0 : page)}\0${snapFillKeys.join('\0')}\0${snapColumns?.join('\0') ?? ''}\0gen:${currentListReadGen(dataPath)}`
       const hit = reloadInflightRef.current
-      if (!reloadOpts?.force && hit?.key === reloadKey) return hit.promise
+      if ((!reloadOpts?.force || reloadOpts?.coalesce) && hit?.key === effectiveReloadKey) return hit.promise
       listAbortRef.current?.abort()
       const controller = new AbortController()
       listAbortRef.current = controller
@@ -769,7 +779,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
           return false
         }
       })()
-      reloadInflightRef.current = { key: reloadKey, promise }
+      reloadInflightRef.current = { key: effectiveReloadKey, promise }
       try {
         return await promise
       } finally {

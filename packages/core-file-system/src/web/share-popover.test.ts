@@ -9,7 +9,7 @@ import { buildAccessExplanation } from '../access-explanation.ts'
 import { SHARE_ROLE_ENUM, accessLabel, roleActionLabel } from '../shared/authz-labels.ts'
 import { ShareRoleDetail, ShareScopeDetail } from './share-chain-detail.tsx'
 import { ROLE_OPTIONS, ShareSelect, ShareToggle } from './share-controls.tsx'
-import { SharePanel, ShareRoleLabel, ShareScopeLabel } from './share-popover.tsx'
+import { ShareButton, SharePanel, ShareRoleLabel, ShareScopeLabel } from './share-popover.tsx'
 
 afterEach(() => {
   cleanup()
@@ -313,4 +313,39 @@ test('access explanation, commenter role labels, and share CSS invariants stay c
   )
   assert.match(css, /\.fsdb-scope-tag\.is-workspace,[\s\S]*?--biu-tag:var\(--biu-color-ink-green\)/)
   assert.match(css, /\.fsdb-scope-tag\.is-comment/)
+})
+
+test('ShareButton passive view check omits includeStats while SharePanel public tab requests includeStats=1 for /views', async () => {
+  const requests = mockShareApis()
+  const target = { kind: 'record' as const, collection: '/views', recordId: 'data::all', title: '全部数据' }
+
+  const btnView = render(createElement(ShareButton, { target, localOnly: false }))
+  await waitFor(() => {
+    assert.equal(
+      requests.some((r) => r.url.includes('/api/db/shares') && !r.url.includes('includeStats')),
+      true,
+    )
+  })
+  assert.equal(
+    requests.some((r) => r.url.includes('includeStats=1')),
+    false,
+    'passive toolbar ShareButton mount must not trigger viewPublicStats scan',
+  )
+  btnView.unmount()
+
+  const panelRequests = mockShareApis()
+  render(
+    createElement(SharePanel, {
+      target,
+      embedded: true,
+      localOnly: false,
+      defaultTab: 'public',
+    }),
+  )
+  await waitFor(() => {
+    assert.equal(
+      panelRequests.some((r) => r.url.includes('/api/db/shares') && r.url.includes('includeStats=1')),
+      true,
+    )
+  })
 })

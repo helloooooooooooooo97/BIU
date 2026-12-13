@@ -1279,9 +1279,14 @@ export class PluginStoreService extends Service {
         }
       }
     }
+    // 整个 boot:plugins 期间复用集合级 resource_policies 扫描（插件挂载触发的 /views 种子视图、
+    // shareScope 计算等对同一 (workspace, collection) 只扫一次），已存在策略行不再发起冗余写入。
+    const account = this.accountStore() as { runWithPolicyReadScope?: <T>(fn: () => T) => T } | undefined
+    const scopedRun = () =>
+      typeof account?.runWithPolicyReadScope === 'function' ? account.runWithPolicyReadScope(run) : run()
     const obs = getObservabilityPort(this.ctx)
-    if (obs?.runWithObsContext) return obs.runWithObsContext('boot:plugins', run)
-    return run()
+    if (obs?.runWithObsContext) return obs.runWithObsContext('boot:plugins', scopedRun)
+    return scopedRun()
   }
 
   async readInstalledFile(id: string, file: string, requestedVersion?: string | null) {

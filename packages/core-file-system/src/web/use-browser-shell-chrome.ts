@@ -222,7 +222,7 @@ export function useBrowserShellChrome(opts: UseBrowserShellChromeOptions) {
         setViewEmoji('')
       }
       void readJson<{ value?: { banner?: unknown; emoji?: unknown } }>(
-        `/api/db/read?path=${encodeURIComponent(path)}`,
+        `/api/db/read?path=${encodeURIComponent(path)}&columns=banner,emoji&includeSchema=0`,
         undefined,
         { fresh: true },
       )

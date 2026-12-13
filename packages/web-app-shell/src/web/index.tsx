@@ -357,8 +357,15 @@ function Shell(props: SlotProps) {
     applyChatCollapsed(false)
   }, [applyChatCollapsed, location.pathname, pluginModules])
 
+  const lastAppliedRouteKeyRef = useRef<string>('')
+  const lastAppliedSessionViewRef = useRef(sessionView)
+
   // 单向：URL → sessionView。插件还没挂上时不要把未知模块路径当成首页。
   useEffect(() => {
+    if (lastAppliedSessionViewRef.current !== sessionView) {
+      lastAppliedSessionViewRef.current = sessionView
+      lastAppliedRouteKeyRef.current = ''
+    }
     const waitingOnNav =
       !navReady &&
       location.pathname !== '/' &&
@@ -367,8 +374,18 @@ function Shell(props: SlotProps) {
       !location.pathname.startsWith('/channels/')
     if (waitingOnNav) return
     const route = parseAppPath(location.pathname, pluginModules)
-    if (route.kind === 'auth' || route.kind === 'channel') return
-    void sessionView.applyRoute(route).catch(() => undefined)
+    if (route.kind === 'auth' || route.kind === 'channel') {
+      lastAppliedRouteKeyRef.current = `${route.kind}:${location.pathname}`
+      return
+    }
+    const routeKey = JSON.stringify(route)
+    if (lastAppliedRouteKeyRef.current === routeKey) return
+    lastAppliedRouteKeyRef.current = routeKey
+    void sessionView.applyRoute(route).catch(() => {
+      if (lastAppliedRouteKeyRef.current === routeKey) {
+        lastAppliedRouteKeyRef.current = ''
+      }
+    })
   }, [location.pathname, navReady, sessionView, appModules.version()])
 
   useEffect(() => {
