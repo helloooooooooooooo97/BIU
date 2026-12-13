@@ -9,7 +9,7 @@ import { setSqliteObserver } from '@biu/host-storage/sqlite'
 import { TagStore } from './tags-store.ts'
 import { runInSqliteTx } from './sqlite-tx.ts'
 
-test('tag schema writes mark the pack and leave record bags for read-time prune', () => {
+test('tag schema writes mark the pack and leave record bags for read-time prune', async () => {
   const source = readFileSync(resolve(import.meta.dirname, './tags-store.ts'), 'utf8')
   assert.match(source, /FROM tag_stamps s/)
   const host = readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8')
@@ -23,7 +23,7 @@ test('tag schema writes mark the pack and leave record bags for read-time prune'
   assert.doesNotMatch(routes, /db\.bump\(\)\s*\n\s*route\.send\(200, \{ ok: true, tags:/)
 })
 
-test('TagStore keeps packs in sqlite including nested tag types', () => {
+test('TagStore keeps packs in sqlite including nested tag types', async () => {
   const store = new TagStore()
   store.replace([
     {
@@ -44,17 +44,17 @@ test('TagStore keeps packs in sqlite including nested tag types', () => {
   assert.equal(store.list('nope').length, 0)
 })
 
-test('TagStore writes createdAt on insert and keeps it across updates', () => {
+test('TagStore writes createdAt on insert and keeps it across updates', async () => {
   const store = new TagStore()
   const before = Date.now()
   store.upsert({ id: 'dp', label: '动态规划', fields: [] })
-  const first = store.entry('dp')
+  const first = await store.entryAsync('dp')
   assert.ok(first)
   assert.ok(first!.createdAt >= before)
   assert.ok(first!.updatedAt >= first!.createdAt)
   const createdAt = first!.createdAt
   store.upsert({ id: 'dp', label: 'DP', fields: [{ key: 'complexity', type: 'string' }] })
-  const again = store.entry('dp')
+  const again = await store.entryAsync('dp')
   assert.equal(again?.createdAt, createdAt)
   assert.ok((again?.updatedAt ?? 0) >= first!.updatedAt)
 })
@@ -67,7 +67,7 @@ test('sqlite file round-trips tag catalog and stamp index', async () => {
   store.replace([{ id: 'dp', label: '动态规划', fields: [{ key: 'complexity', type: 'string' }] }])
   store.indexRecord('/pages', 'home', '首页', ['dp'])
   store.indexRecord('/notes', 'n1', '草稿', ['dp'])
-  store.writeRecordBanner('/pages', 'home', { kind: 'html', html: '<section>cover</section>' })
+  await store.writeRecordBannerAsync('/pages', 'home', { kind: 'html', html: '<section>cover</section>' })
 
   const again = new TagStore()
   again.open(path)
@@ -76,15 +76,15 @@ test('sqlite file round-trips tag catalog and stamp index', async () => {
   const collected = again.collect('动态规划')
   assert.equal(collected.tag?.id, 'dp')
   assert.deepEqual(collected.items.map((item) => item.path).sort(), ['/notes/n1', '/pages/home'])
-  assert.equal(again.stampedIds('/pages', 'dp').has('home'), true)
-  assert.equal(again.stampCounts().dp, 2)
+  assert.equal((await again.stampedIdsAsync('/pages', 'dp')).has('home'), true)
+  assert.equal((await again.stampCountsAsync()).dp, 2)
   again.upsert({ id: 'dp', label: 'DP', fields: [{ key: 'complexity', type: 'string' }] })
   assert.equal(again.get('dp')?.label, 'DP')
   again.upsert({ id: 'dp', label: 'DP', fields: [{ key: 'complexity', type: 'string' }] }, '# 说明')
-  assert.equal(again.notes('dp'), '# 说明')
+  assert.equal(await again.notesAsync('dp'), '# 说明')
   again.upsert({ id: 'dp', label: 'DP2', fields: [{ key: 'complexity', type: 'string' }] })
-  assert.equal(again.notes('dp'), '# 说明')
-  assert.equal(again.removeTag('dp'), true)
+  assert.equal(await again.notesAsync('dp'), '# 说明')
+  assert.equal(await again.removeTagAsync('dp'), true)
   assert.equal(again.list().length, 0)
 })
 
@@ -93,13 +93,13 @@ test('sqlite stores tag overlay for records that cannot update', async () => {
   const store = new TagStore()
   store.writeRecordTag('/plugins', 'demo', { tags: ['dp'], values: { dp: { complexity: 'O(n)' } } }, 'Demo')
   assert.deepEqual(store.recordTag('/plugins', 'demo')?.tags, ['dp'])
-  assert.equal(store.stampedIds('/plugins', 'dp').has('demo'), true)
+  assert.equal((await store.stampedIdsAsync('/plugins', 'dp')).has('demo'), true)
   store.removeRecord('/plugins', 'demo')
   assert.equal(store.recordTag('/plugins', 'demo'), null)
-  assert.equal(store.stampedIds('/plugins', 'dp').has('demo'), false)
+  assert.equal((await store.stampedIdsAsync('/plugins', 'dp')).has('demo'), false)
 })
 
-test('upserting a soft-deleted tag id brings it back', () => {
+test('upserting a soft-deleted tag id brings it back', async () => {
   const store = new TagStore()
   store.upsert({ id: 'tag-6', label: '未命名标签', fields: [] })
   store.markDeleted('/tags', 'tag-6')
@@ -110,7 +110,7 @@ test('upserting a soft-deleted tag id brings it back', () => {
   assert.equal(store.get('tag-6')?.label, '新标签')
 })
 
-test('removing a tag field leaves record bags until read prunes them', () => {
+test('removing a tag field leaves record bags until read prunes them', async () => {
   const store = new TagStore()
   store.upsert({
     id: 'tag-13',
@@ -161,7 +161,7 @@ test('empty tag overlay is not stored', async () => {
   assert.equal(store.recordTag('/pages', 'p1'), null)
 })
 
-test('sqlite stores emoji and tags overlay without wiping the other', () => {
+test('sqlite stores emoji and tags overlay without wiping the other', async () => {
   const store = new TagStore()
   store.writeRecordMeta('/plugins', 'demo', { emoji: '🔌' })
   assert.equal(store.recordMeta('/plugins', 'demo')?.emoji, '🔌')
@@ -177,46 +177,46 @@ test('sqlite stores emoji and tags overlay without wiping the other', () => {
   assert.equal(store.recordMeta('/plugins', 'demo'), null)
 })
 
-test('sqlite stores html banner in its own table without wrapping json', () => {
+test('sqlite stores html banner in its own table without wrapping json', async () => {
   const store = new TagStore()
   store.writeRecordMeta('/pages', 'home', { emoji: '🏠' })
-  store.writeRecordBanner('/pages', 'home', { kind: 'htmlframe', html: '<div>live</div>' })
+  await store.writeRecordBannerAsync('/pages', 'home', { kind: 'htmlframe', html: '<div>live</div>' })
   assert.equal(store.recordMeta('/pages', 'home')?.emoji, '🏠')
   assert.deepEqual(store.recordBanner('/pages', 'home'), { kind: 'htmlframe', html: '<div>live</div>' })
-  store.writeRecordBanner('/pages', 'home', null)
+  await store.writeRecordBannerAsync('/pages', 'home', null)
   assert.equal(store.recordBanner('/pages', 'home'), null)
   assert.equal(store.recordMeta('/pages', 'home')?.emoji, '🏠')
-  store.writeRecordBanner('/pages', 'home', { kind: 'html', html: '<div>custom-cover</div>' })
-  assert.equal(store.listBannerGallery().some((item) => item.html?.includes('custom-cover')), true)
-  const mine = store.listBannerGallery().find((item) => item.html?.includes('custom-cover'))
+  await store.writeRecordBannerAsync('/pages', 'home', { kind: 'html', html: '<div>custom-cover</div>' })
+  assert.equal((await store.listBannerGalleryAsync()).some((item) => item.html?.includes('custom-cover')), true)
+  const mine = (await store.listBannerGalleryAsync()).find((item) => item.html?.includes('custom-cover'))
   assert.ok(mine)
-  assert.equal(store.forgetBannerGallery(mine.id), true)
-  assert.equal(store.listBannerGallery().some((item) => item.html?.includes('custom-cover')), false)
+  assert.equal(await store.forgetBannerGalleryAsync(mine.id), true)
+  assert.equal((await store.listBannerGalleryAsync()).some((item) => item.html?.includes('custom-cover')), false)
   assert.deepEqual(store.recordBanner('/pages', 'home'), { kind: 'html', html: '<div>custom-cover</div>' })
 })
 
-test('attachments and refs live next to record_meta', () => {
+test('attachments and refs live next to record_meta', async () => {
   const store = new TagStore()
-  store.putAttachment({ name: 'ab'.repeat(32) + '.png', etag: 'ab'.repeat(32) + '.png', mime: 'image/png', bytes: 4, kind: 'asset' })
-  store.linkContentRef('/pages', 'p1', 'fresh.png', 'asset')
+  await store.putAttachmentAsync({ name: 'ab'.repeat(32) + '.png', etag: 'ab'.repeat(32) + '.png', mime: 'image/png', bytes: 4, kind: 'asset' })
+  await store.linkContentRefAsync('/pages', 'p1', 'fresh.png', 'asset')
   const linked = store.recordsReferencingAsset('fresh.png')
   assert.equal(linked.length, 1)
   assert.equal(linked[0]?.collection, '/pages')
   assert.equal(linked[0]?.record_id, 'p1')
   store.replaceContentRefs('/pages', 'p1', ['hero.png'], ['cover.png'])
-  store.replaceBlockRefs('/pages', 'p1', 'e4945888', [{ name: 'ab'.repeat(32) + '.html', source: 'block:e4945888:core' }])
+  await store.replaceBlockRefsAsync('/pages', 'p1', 'e4945888', [{ name: 'ab'.repeat(32) + '.html', source: 'block:e4945888:core' }])
   assert.deepEqual(
-    store.listedAttachmentNames('/pages', 'p1'),
+    await store.listedAttachmentNamesAsync('/pages', 'p1'),
     ['ab'.repeat(32) + '.html', 'cover.png', 'fresh.png', 'hero.png'].sort(),
   )
   store.replaceAssetRefs('/pages', 'p1', ['tag-file.md'])
   assert.ok(store.recordsReferencingAsset('tag-file.md').length)
   assert.equal(store.recordsReferencingAsset('fresh.png').length, 0)
   store.removeRecord('/pages', 'p1')
-  assert.deepEqual(store.listedAttachmentNames('/pages', 'p1'), [])
+  assert.deepEqual(await store.listedAttachmentNamesAsync('/pages', 'p1'), [])
 })
 
-test('removing a pack field keeps stamped records and prunes leftovers on read', () => {
+test('removing a pack field keeps stamped records and prunes leftovers on read', async () => {
   const store = new TagStore()
   store.upsert({
     id: 'dp',
@@ -229,7 +229,7 @@ test('removing a pack field keeps stamped records and prunes leftovers on read',
   store.writeRecordTag('/pages', 'p1', { tags: ['dp'], values: { dp: { complexity: 'O(n)', year: 2016 } } }, '页一')
   store.writeRecordTag('/pages', 'p2', { tags: ['dp'], values: { dp: { complexity: 'O(1)' } } }, '页二')
   store.writeRecordTag('/notes', 'n1', { tags: ['dp'], values: { dp: { year: 2020 } } }, '笔记')
-  assert.deepEqual(store.filledFieldCounts(), { dp: { complexity: 2, year: 2 } })
+  assert.deepEqual(await store.filledFieldCountsAsync(), { dp: { complexity: 2, year: 2 } })
   const before = store.ensure().prepare('SELECT tag_json FROM tag_record_values WHERE record_id = ?').get('p1') as {
     tag_json: string
   }
@@ -248,9 +248,9 @@ test('removing a pack field keeps stamped records and prunes leftovers on read',
   assert.equal(store.recordTag('/pages', 'p1')?.values.dp.year, 2016)
   assert.deepEqual(store.recordTag('/pages', 'p1')?.tags, ['dp'])
   assert.equal(store.recordTag('/pages', 'p2')?.values.dp.complexity, 'O(1)')
-  assert.equal(store.stampedIds('/pages', 'dp').has('p1'), true)
-  assert.equal(store.stampedIds('/pages', 'dp').has('p2'), true)
-  assert.deepEqual(store.filledFieldCounts(), { dp: { year: 2 } })
+  assert.equal((await store.stampedIdsAsync('/pages', 'dp')).has('p1'), true)
+  assert.equal((await store.stampedIdsAsync('/pages', 'dp')).has('p2'), true)
+  assert.deepEqual(await store.filledFieldCountsAsync(), { dp: { year: 2 } })
 })
 
 test('preset banners are not copied into the custom gallery and image banners persist positionY', async () => {
@@ -258,18 +258,18 @@ test('preset banners are not copied into the custom gallery and image banners pe
   const store = new TagStore()
   const photoSample = presetsByStyle('photo')[0]!
   const htmlSample = presetsByStyle('gradient')[0]!
-  store.writeRecordBanner('/pages', 'home', { kind: 'image', url: photoSample.url!, positionY: 42 })
-  assert.equal(store.listBannerGallery().length, 0)
+  await store.writeRecordBannerAsync('/pages', 'home', { kind: 'image', url: photoSample.url!, positionY: 42 })
+  assert.equal((await store.listBannerGalleryAsync()).length, 0)
   assert.equal(store.recordBanner('/pages', 'home')?.kind, 'image')
   assert.equal((store.recordBanner('/pages', 'home') as { positionY?: number } | null)?.positionY, 42)
 
-  store.writeRecordBanner('/pages', 'home', { kind: 'html', html: htmlSample.html! })
-  assert.equal(store.listBannerGallery().length, 0)
-  store.rememberBannerGallery({ kind: 'html', html: htmlSample.html! })
-  assert.equal(store.listBannerGallery().length, 0)
+  await store.writeRecordBannerAsync('/pages', 'home', { kind: 'html', html: htmlSample.html! })
+  assert.equal((await store.listBannerGalleryAsync()).length, 0)
+  await store.rememberBannerGalleryAsync({ kind: 'html', html: htmlSample.html! })
+  assert.equal((await store.listBannerGalleryAsync()).length, 0)
 
   // Custom uploaded/linked image banner IS saved into the personal gallery.
-  store.writeRecordBanner('/pages', 'custom-img', {
+  await store.writeRecordBannerAsync('/pages', 'custom-img', {
     kind: 'image',
     url: '/api/db/file/cover-custom.webp',
     positionY: 64,
@@ -282,7 +282,7 @@ test('preset banners are not copied into the custom gallery and image banners pe
     positionY: 64,
     credit: '本地上传',
   })
-  assert.equal(store.listBannerGallery().some((item) => item.kind === 'image' && item.url === '/api/db/file/cover-custom.webp'), true)
+  assert.equal((await store.listBannerGalleryAsync()).some((item) => item.kind === 'image' && item.url === '/api/db/file/cover-custom.webp'), true)
 })
 
 
@@ -296,31 +296,31 @@ test('custom attribute grouping index is lazy, persistent and incrementally main
   store.writeRecordTag('/pages', 'a', tag(['compute', 'compute', 'supply']), 'A')
   store.writeRecordTag('/pages', 'b', tag(['compute']), 'B')
   assert.equal(store.ensure().prepare('SELECT COUNT(*) AS n FROM tag_group_fields').get()!.n, 0)
-  assert.deepEqual(store.attributeGroups('/pages', field, ['a', 'b', 'empty']), [
+  assert.deepEqual(await store.attributeGroupsAsync('/pages', field, ['a', 'b', 'empty']), [
     { key: 'compute', total: 2 }, { key: 'supply', total: 1 }, { key: '', total: 1 },
   ])
   const changes = store.ensure().prepare('SELECT total_changes() AS n').get()!.n
-  assert.deepEqual(store.attributeGroups('/pages', field, ['b']), [{ key: 'compute', total: 1 }, { key: '', total: 0 }])
+  assert.deepEqual(await store.attributeGroupsAsync('/pages', field, ['b']), [{ key: 'compute', total: 1 }, { key: '', total: 0 }])
   assert.equal(store.ensure().prepare('SELECT total_changes() AS n').get()!.n, changes)
   const reopened = new TagStore().open(path)
-  assert.deepEqual(reopened.attributeGroups('/pages', field, ['a']), [
+  assert.deepEqual(await reopened.attributeGroupsAsync('/pages', field, ['a']), [
     { key: 'compute', total: 1 }, { key: 'supply', total: 1 }, { key: '', total: 0 },
   ])
   reopened.writeRecordTag('/pages', 'a', tag(['new']), 'A')
   reopened.writeRecordTag('/pages', 'b', { tags: [], values: {} }, 'B')
-  assert.deepEqual(reopened.attributeGroups('/pages', field, ['a', 'b']), [{ key: 'new', total: 1 }, { key: '', total: 1 }])
+  assert.deepEqual(await reopened.attributeGroupsAsync('/pages', field, ['a', 'b']), [{ key: 'new', total: 1 }, { key: '', total: 1 }])
   reopened.removeRecord('/pages', 'a')
-  assert.deepEqual(reopened.attributeGroups('/pages', field, ['b']), [{ key: '', total: 1 }])
+  assert.deepEqual(await reopened.attributeGroupsAsync('/pages', field, ['b']), [{ key: '', total: 1 }])
   reopened.upsert({ id: 'security', label: '安全项目', fields: [{ key: 'lane', type: 'select' }] })
   assert.equal(reopened.ensure().prepare('SELECT COUNT(*) AS n FROM tag_group_fields').get()!.n, 0)
   reopened.writeRecordTag('/pages', 'b', { tags: ['security'], values: { security: { lane: 'changed' } } }, 'B')
-  assert.deepEqual(reopened.attributeGroups('/pages', field, ['b']), [{ key: 'changed', total: 1 }, { key: '', total: 0 }])
-  reopened.removeTag('security')
+  assert.deepEqual(await reopened.attributeGroupsAsync('/pages', field, ['b']), [{ key: 'changed', total: 1 }, { key: '', total: 0 }])
+  await reopened.removeTagAsync('security')
   assert.equal(reopened.ensure().prepare('SELECT COUNT(*) AS n FROM tag_group_values').get()!.n, 0)
 })
 
 
-test('schema reads and edits skip editor content and preserve notes', () => {
+test('schema reads and edits skip editor content and preserve notes', async () => {
   const store = new TagStore()
   store.upsert({ id: 'fast', label: '性能', fields: [] }, '# 保留正文')
   store.upsert({ id: 'hidden', label: '隐藏', fields: [] })
@@ -336,7 +336,7 @@ test('schema reads and edits skip editor content and preserve notes', () => {
   } finally {
     prepare.mockRestore()
   }
-  assert.equal(store.notes('fast'), '# 保留正文')
+  assert.equal(await store.notesAsync('fast'), '# 保留正文')
   assert.deepEqual(store.get('fast')?.fields, [])
 })
 
@@ -360,10 +360,10 @@ test('opening a store repairs recursively indexed collected rows without changin
   assert.equal(repaired.get('stress')?.label, '性能压测')
   assert.equal(repaired.recordTag('/tags', 'pages::p1'), null)
   assert.equal(repaired.ensure().prepare("SELECT COUNT(*) AS n FROM tag_group_values WHERE collection = '/tags'").get()?.n, 0)
-  assert.deepEqual(new TagStore().open(path).stampCounts(), { stress: 1 })
+  assert.deepEqual(await new TagStore().open(path).stampCountsAsync(), { stress: 1 })
 })
 
-test('renaming a tag field label or migrating its key preserves all existing record values', () => {
+test('renaming a tag field label or migrating its key preserves all existing record values', async () => {
   const store = new TagStore()
   store.upsert({
     id: 'req',
@@ -417,7 +417,7 @@ test('renaming a tag field label or migrating its key preserves all existing rec
   assert.equal(store.recordTag('/pages', 'p1')?.values.req['9988776'], undefined)
 })
 
-test('observedFieldOptions aggregates select values sorted by frequency', () => {
+test('observedFieldOptions aggregates select values sorted by frequency', async () => {
   const store = new TagStore()
   store.upsert({
     id: 'req',
@@ -431,7 +431,7 @@ test('observedFieldOptions aggregates select values sorted by frequency', () => 
   store.writeRecordTag('/pages', 'p1', { tags: ['req'], values: { req: { type: 'feature' } } }, '一')
   store.writeRecordTag('/pages', 'p2', { tags: ['req'], values: { req: { type: 'bug' } } }, '二')
   store.writeRecordTag('/pages', 'p3', { tags: ['req'], values: { req: { type: 'feature' } } }, '三')
-  const observed = store.observedFieldOptions('req')
+  const observed = await store.observedFieldOptionsAsync('req')
   assert.deepEqual(observed, { type: ['feature', 'bug'] })
 })
 
@@ -479,31 +479,31 @@ test('sharded TagStore.ensure backfills tag_attr_index without re-entrant nested
   }
 })
 
-test('stampCounts and filledFieldCounts exclude soft-deleted records and restore them when undeleted', () => {
+test('stampCounts and filledFieldCounts exclude soft-deleted records and restore them when undeleted', async () => {
   const store = new TagStore()
   store.upsert({ id: 'fish', label: '鱼获', fields: [{ key: 'status', type: 'string', label: '状态' }] })
   store.writeRecordTag('/pages', 'p1', { tags: ['fish'], values: { fish: { status: 'done' } } }, '记录1')
   store.writeRecordTag('/pages', 'p2', { tags: ['fish'], values: { fish: { status: 'todo' } } }, '记录2')
-  assert.equal(store.stampCounts().fish, 2)
-  assert.equal(store.filledFieldCounts().fish?.status, 2)
+  assert.equal((await store.stampCountsAsync()).fish, 2)
+  assert.equal((await store.filledFieldCountsAsync()).fish?.status, 2)
 
   store.markDeleted('/pages', 'p1')
-  assert.equal(store.stampCounts().fish, 1)
-  assert.equal(store.filledFieldCounts().fish?.status, 1)
+  assert.equal((await store.stampCountsAsync()).fish, 1)
+  assert.equal((await store.filledFieldCountsAsync()).fish?.status, 1)
 
   store.markDeleted('/pages', 'p2')
-  assert.equal(store.stampCounts().fish ?? 0, 0)
-  assert.equal(store.filledFieldCounts().fish?.status ?? 0, 0)
+  assert.equal((await store.stampCountsAsync()).fish ?? 0, 0)
+  assert.equal((await store.filledFieldCountsAsync()).fish?.status ?? 0, 0)
 
   store.restoreDeleted('/pages', 'p1')
-  assert.equal(store.stampCounts().fish, 1)
-  assert.equal(store.filledFieldCounts().fish?.status, 1)
+  assert.equal((await store.stampCountsAsync()).fish, 1)
+  assert.equal((await store.filledFieldCountsAsync()).fish?.status, 1)
 })
 
-test('withPrefetchedOverlays batches record_banners into one IN query and serves recordBanner from the frame', () => {
+test('withPrefetchedOverlays batches record_banners into one IN query and serves recordBanner from the frame', async () => {
   const store = new TagStore()
   for (let i = 0; i < 8; i += 1) {
-    if (i % 2 === 0) store.writeRecordBanner('/pages', `p${i}`, { kind: 'html', html: `<div>cover-${i}</div>` })
+    if (i % 2 === 0) await store.writeRecordBannerAsync('/pages', `p${i}`, { kind: 'html', html: `<div>cover-${i}</div>` })
   }
   const seen: string[] = []
   setSqliteObserver((ev) => {
@@ -511,10 +511,10 @@ test('withPrefetchedOverlays batches record_banners into one IN query and serves
   })
   try {
     const ids = Array.from({ length: 8 }, (_, i) => `p${i}`)
-    const banners = store.withPrefetchedOverlays(
+    const banners = await store.withPrefetchedOverlaysAsync(
       ids.map((recordId) => ({ collection: '/pages', recordId })),
       { banners: true },
-      () => ids.map((id) => store.recordBanner('/pages', id)),
+      async () => ids.map((id) => store.recordBanner('/pages', id)),
     )
     assert.deepEqual(banners[0], { kind: 'html', html: '<div>cover-0</div>' })
     assert.equal(banners[1], null)
@@ -526,9 +526,9 @@ test('withPrefetchedOverlays batches record_banners into one IN query and serves
     setSqliteObserver(null)
   }
   // writes invalidate the prefetched key so a nested read sees the new banner
-  store.withPrefetchedOverlays([{ collection: '/pages', recordId: 'p1' }], { banners: true }, () => {
+  await store.withPrefetchedOverlaysAsync([{ collection: '/pages', recordId: 'p1' }], { banners: true }, async () => {
     assert.equal(store.recordBanner('/pages', 'p1'), null)
-    store.writeRecordBanner('/pages', 'p1', { kind: 'html', html: '<div>late</div>' })
+    await store.writeRecordBannerAsync('/pages', 'p1', { kind: 'html', html: '<div>late</div>' })
     assert.deepEqual(store.recordBanner('/pages', 'p1'), { kind: 'html', html: '<div>late</div>' })
   })
 })
@@ -570,11 +570,11 @@ test('writeRecordTag inside a context-owned runInSqliteTx skips nested savepoint
     .all('/pages', 'p1') as Array<{ field_key: string; val_text: string; val_num: number | null }>
   assert.equal(attrs.length, 3)
   assert.equal(attrs.find((row) => row.field_key === '+')?.val_num, 100)
-  assert.deepEqual([...store.stampedIds('/pages', 'tag-10')], ['p1'])
+  assert.deepEqual([...(await store.stampedIdsAsync('/pages', 'tag-10'))], ['p1'])
   assert.equal(store.recordTag('/pages', 'p1')?.values['tag-10']?.['优先级'], 'P1')
 })
 
-test('writeRecordTag inside a raw transaction NOT owned by this context keeps its savepoint for partial-failure rollback', () => {
+test('writeRecordTag inside a raw transaction NOT owned by this context keeps its savepoint for partial-failure rollback', async () => {
   const store = new TagStore()
   store.replace([{ id: 'tag-10', label: '提交', fields: [{ key: '类型', type: 'string' }] }])
   const db = store.ensure()

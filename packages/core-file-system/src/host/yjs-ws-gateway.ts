@@ -730,7 +730,7 @@ export function createYjsWsGateway(
       const room = await roomManager.openRoomAsync(wsDriver, collection, recordId)
       if (disposed || client.closed || client.socket.readyState !== WS_OPEN) return
 
-      // Multi-pod stale room catch-up (native async, zero Atomics.wait):
+      // Multi-pod stale room catch-up (native async SqlDriverPort):
       // if this pod had cached the YjsRoom while idle and another pod persisted newer updates,
       // catch up from PostgreSQL/SQLite before serving SUBSCRIBED.
       const watermarks = await readYjsWatermarksAsync(wsDriver, collection, recordId)

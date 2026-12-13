@@ -315,10 +315,8 @@ export class StoreCore {
     // 复用高频 SQLite prepared statement，避免 200+ 处鉴权/成员查询每次重复编译 SQL。
     this.db = wrapPreparedStmtCache(rawDb, 512)
     this.hasExplicitSqlDriver = Boolean(sqlDriver)
-    this.sql = sqlDriver ?? new SqliteAsyncDriver({ db: this.db, ownsDb: false })
-    this.isPostgres = this.sql.dialect === 'postgres'
     let detectedPath = ''
-    if (!this.isPostgres) {
+    if (!sqlDriver || sqlDriver.dialect !== 'postgres') {
       try {
         const dbs = this.db.prepare('PRAGMA database_list').all() as Array<{ name?: string; file?: string }>
         detectedPath = String(dbs.find((row) => row.name === 'main')?.file ?? '').trim()
@@ -327,7 +325,13 @@ export class StoreCore {
       }
     }
     this.dbFilePath = detectedPath
-    this.activations = new ResourceActivationStore(this.db)
+    this.sql = sqlDriver ?? new SqliteAsyncDriver({ db: this.db, path: detectedPath || ':memory:', ownsDb: false })
+    this.isPostgres = this.sql.dialect === 'postgres'
+    const ActivationsCtor = ResourceActivationStore as unknown as new (
+      db: DatabaseSync,
+      sql?: SqlDriverPort | null,
+    ) => ResourceActivationStore
+    this.activations = new ActivationsCtor(this.db, this.sql)
     this.authorization = new AuthorizationService(
       this.db,
       (accountId) => {
@@ -679,47 +683,6 @@ export class StoreCore {
     return 'viewer'
   }
 
-  getWorkspacePermissions(actorId: string, workspaceId: string) {
-    this.requireMember(actorId, workspaceId)
-    const role = this.memberRole(actorId, workspaceId)
-    return {
-      workspaceId,
-      policy: this.workspacePermissionPolicy(workspaceId),
-      canEdit: role === 'owner' || role === 'admin',
-    }
-  }
-
-  updateWorkspacePermissions(actorId: string, workspaceId: string, patch: unknown, now = Date.now()) {
-    this.requireMember(actorId, workspaceId)
-    const role = this.memberRole(actorId, workspaceId)
-    if (role !== 'owner' && role !== 'admin') {
-      throw new CollabError('只有空间所有者或管理员可以修改空间权限设置', 403)
-    }
-    const prev = this.workspacePermissionPolicy(workspaceId)
-    const next = normalizeWorkspacePermissionPolicy(patch, prev)
-    this.db
-      .prepare(
-        `INSERT INTO workspace_permission_policies (workspace_id, policy_json, updated_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(workspace_id) DO UPDATE SET policy_json = excluded.policy_json, updated_at = excluded.updated_at`,
-      )
-      .run(workspaceId, JSON.stringify(next), now)
-    this.authorization.invalidate(workspaceId, '/agents')
-    setBounded(this.permissionPolicyCache, workspaceId, next, HOT_CACHE_MAX_ENTRIES)
-    this.recordActivity({
-      workspaceId,
-      actorId,
-      category: 'access',
-      action: 'workspace.permissions.update',
-      detail: `更新空间权限设置（外部分享：${next.allowExternalShare ? '开' : '关'}，代理可编辑：${isPolicyAgentEditShareAllowed(next) ? '开' : '关'}）`,
-    })
-    return {
-      workspaceId,
-      policy: next,
-      canEdit: true,
-    }
-  }
-
   isSuperAdmin(accountId?: string | null) {
     const accId = accountId || currentAccountId()
     if (!accId) return false
@@ -754,11 +717,6 @@ export class StoreCore {
       .prepare(`INSERT INTO collab_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
       .run(key, value)
     setBounded(this.stateValueCache, key, value || null, HOT_CACHE_MAX_ENTRIES)
-  }
-
-  deleteState(key: string) {
-    this.db.prepare('DELETE FROM collab_state WHERE key = ?').run(key)
-    this.stateValueCache.delete(key)
   }
 
   async stateValueAsync(key: string): Promise<string | null> {
@@ -1390,15 +1348,6 @@ export class StoreCore {
     return entry
   }
 
-  resolveMemberDisplay(workspaceId: string, accountId: string): { name: string; avatar: string } {
-    const entry = this.getMemberDisplay(workspaceId, accountId)
-    if (!entry) return { name: '未设置', avatar: '' }
-    return {
-      name: entry.displayName || entry.accountName || entry.accountEmail || '未设置',
-      avatar: entry.memberAvatar || entry.accountAvatar || '',
-    }
-  }
-
   isMember(accountId: string, workspaceId: string) {
     return this.memberRole(accountId, workspaceId) !== null
   }
@@ -1782,7 +1731,7 @@ export class StoreCore {
     }
   }
 
-  /** 异步将缓冲的活动日志在单个 SqlDriverPort 事务中批量落库，零 Atomics.wait。 */
+  /** 异步将缓冲的活动日志在单个 SqlDriverPort 事务中批量落库。 */
   async flushActivityLogAsync(): Promise<number> {
     if (this.activityFlushTimer) {
       clearTimeout(this.activityFlushTimer)
@@ -1958,101 +1907,6 @@ export class StoreCore {
       }
       if (wsPresence.size === 0) this.presenceByWorkspace.delete(wsId)
     }
-  }
-
-  pulse(
-    actorId: string,
-    workspaceId: string,
-    collection = '',
-    recordId = '',
-    now = Date.now(),
-  ): PresenceRow {
-    this.requireMember(actorId, workspaceId)
-    this.requireAccount(actorId)
-    let wsPresence = this.presenceByWorkspace.get(workspaceId)
-    if (!wsPresence) {
-      if (this.presenceByWorkspace.size >= MAX_PRESENCE_WORKSPACES) {
-        this.pruneStalePresence(now)
-        while (this.presenceByWorkspace.size >= MAX_PRESENCE_WORKSPACES) {
-          const oldestWs = this.presenceByWorkspace.keys().next().value
-          if (oldestWs === undefined) break
-          this.presenceByWorkspace.delete(oldestWs)
-        }
-      }
-      wsPresence = new Map()
-      this.presenceByWorkspace.set(workspaceId, wsPresence)
-    } else {
-      // Touch workspace LRU order
-      this.presenceByWorkspace.delete(workspaceId)
-      this.presenceByWorkspace.set(workspaceId, wsPresence)
-    }
-    if (wsPresence.has(actorId)) {
-      wsPresence.delete(actorId)
-    } else if (wsPresence.size >= MAX_PRESENCE_PER_WORKSPACE) {
-      const cutoff = now - PRESENCE_STALE_MS
-      for (const [accId, entry] of wsPresence) {
-        if (entry.seenAt < cutoff) wsPresence.delete(accId)
-      }
-      while (wsPresence.size >= MAX_PRESENCE_PER_WORKSPACE) {
-        const oldestAcc = wsPresence.keys().next().value
-        if (oldestAcc === undefined) break
-        wsPresence.delete(oldestAcc)
-      }
-    }
-    wsPresence.set(actorId, {
-      accountId: actorId,
-      collection,
-      recordId,
-      seenAt: now,
-    })
-    const display = this.resolveMemberDisplay(workspaceId, actorId)
-    return {
-      workspaceId,
-      accountId: actorId,
-      name: display.name,
-      avatar: display.avatar,
-      collection,
-      recordId,
-      seenAt: now,
-    }
-  }
-
-  presence(
-    actorId: string,
-    workspaceId: string,
-    now = Date.now(),
-    filter?: { collection?: string; recordId?: string },
-  ): PresenceRow[] {
-    this.requireMember(actorId, workspaceId)
-    const wsPresence = this.presenceByWorkspace.get(workspaceId)
-    if (!wsPresence || wsPresence.size === 0) return []
-    const cutoff = now - PRESENCE_STALE_MS
-    const filterCollection = filter?.collection?.trim() ?? ''
-    const filterRecordId = filter?.recordId?.trim() ?? ''
-    const rows: PresenceRow[] = []
-    for (const [accountId, entry] of wsPresence) {
-      if (entry.seenAt < cutoff) {
-        wsPresence.delete(accountId)
-        continue
-      }
-      if (filterCollection) {
-        if (entry.collection !== filterCollection) continue
-        if (filterRecordId && entry.recordId !== filterRecordId) continue
-      }
-      const display = this.resolveMemberDisplay(workspaceId, accountId)
-      rows.push({
-        workspaceId,
-        accountId,
-        name: display.name,
-        avatar: display.avatar,
-        collection: entry.collection,
-        recordId: entry.recordId,
-        seenAt: entry.seenAt,
-      })
-    }
-    if (wsPresence.size === 0) this.presenceByWorkspace.delete(workspaceId)
-    rows.sort((a, b) => b.seenAt - a.seenAt)
-    return rows
   }
 
   async pulseAsync(

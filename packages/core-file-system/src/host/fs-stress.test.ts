@@ -195,17 +195,17 @@ describe('core-file-system stress, chaos & perf regressions', () => {
     expect(elapsedMs).toBeLessThan(50)
   })
 
-  it('6. PageRevisionStore handles 160 revisions (exceeding MAX_REVISIONS_PER_PAGE=150) cleanly and materializes oldest kept row', () => {
+  it('6. PageRevisionStore handles 160 revisions (exceeding MAX_REVISIONS_PER_PAGE=150) cleanly and materializes oldest kept row', async () => {
     const dir = makeTempDir('biu-revisions-stress-')
     const dbPath = join(dir, 'biu.sqlite')
     const tags = new TagStore().open(dbPath)
-    const db = tags.ensure()
+    const driver = tags.ensureDriver()
     const revStore = new PageRevisionStore()
     const actor = { kind: 'user' as const, id: 'u1', name: 'Alice' }
 
     const t0 = performance.now()
     for (let i = 1; i <= 165; i += 1) {
-      revStore.record(db, {
+      await revStore.recordAsync(driver, {
         recordId: 'p_1',
         op: i === 1 ? 'create' : 'content',
         actor,
@@ -218,10 +218,10 @@ describe('core-file-system stress, chaos & perf regressions', () => {
     const elapsedMs = performance.now() - t0
     console.log('[METRIC PageRevisionStore x165]', { elapsedMs: Math.round(elapsedMs * 100) / 100 })
 
-    const listed = revStore.list(db, 'p_1', { limit: 200 })
+    const listed = await revStore.listAsync(driver, 'p_1', { limit: 200 })
     expect(listed.total).toBe(150)
     const oldest = listed.items[listed.items.length - 1]!
-    const detail = revStore.get(db, 'p_1', oldest.id)
+    const detail = await revStore.getAsync(driver, 'p_1', oldest.id)
     expect(detail?.body).toContain(`Revision content number ${oldest.version}`)
   })
 })

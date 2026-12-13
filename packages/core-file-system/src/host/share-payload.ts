@@ -135,7 +135,7 @@ export type ShareSnapshotOpts = {
 }
 
 export function collectEffectivePublicRecordIds(
-  shares: Pick<SharesStore, 'listRecords'> & Partial<Pick<SharesStore, 'list'>> | undefined,
+  shares: Partial<Pick<SharesStore, 'listRecordsCached'>> | undefined,
   targetCollection: string,
   workspaceId: string | undefined,
   collabStore?: ShareCollabStore,
@@ -143,9 +143,7 @@ export function collectEffectivePublicRecordIds(
   const ids = new Set<string>()
   if (!shares) return ids
   const directKeys = new Set<string>()
-  const allShares = typeof shares.list === 'function'
-    ? shares.list().filter((item) => item.kind === 'record')
-    : shares.listRecords(targetCollection)
+  const allShares = shares.listRecordsCached?.(targetCollection) ?? []
   for (const item of allShares) {
     if (workspaceId && item.workspaceId && item.workspaceId !== workspaceId) continue
     const recordId = String(item.recordId ?? '').trim()
@@ -164,10 +162,7 @@ export function collectEffectivePublicRecordIds(
 }
 
 export async function collectEffectivePublicRecordIdsAsync(
-  shares:
-    | (Pick<SharesStore, 'listRecords'> &
-        Partial<Pick<SharesStore, 'list' | 'listAsync' | 'listRecordsAsync'>>)
-    | undefined,
+  shares: Partial<Pick<SharesStore, 'listAsync' | 'listRecordsAsync' | 'listRecordsCached'>> | undefined,
   targetCollection: string,
   workspaceId: string | undefined,
   collabStore?: ShareCollabStore,
@@ -180,9 +175,7 @@ export async function collectEffectivePublicRecordIdsAsync(
       ? (await shares.listAsync()).filter((item) => item.kind === 'record')
       : typeof shares.listRecordsAsync === 'function'
         ? await shares.listRecordsAsync(targetCollection)
-        : typeof shares.list === 'function'
-          ? shares.list().filter((item) => item.kind === 'record')
-          : shares.listRecords(targetCollection)
+        : (shares.listRecordsCached?.(targetCollection) ?? [])
   for (const item of allShares) {
     if (workspaceId && item.workspaceId && item.workspaceId !== workspaceId) continue
     const recordId = String(item.recordId ?? '').trim()

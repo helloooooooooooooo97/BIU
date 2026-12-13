@@ -396,7 +396,7 @@ test('B6: purging a trashed parent preserves restored live children and detaches
       'precious restored content',
       'surviving live child content must be intact',
     )
-    assert.ok(dbSql.revisions.list(dbSql.tags.ensure(), 'child-restored').total >= 1, 'surviving live child revisions must be intact')
+    assert.ok((await dbSql.revisions.listAsync(dbSql.tags.ensureDriver(), 'child-restored')).total >= 1, 'surviving live child revisions must be intact')
   } finally {
     await ctxSql.fiber.dispose()
   }
@@ -552,7 +552,7 @@ test('db.update coalesces record + meta + tag index + content_refs writes into a
     assert.equal(rows.get('p1')?.title, 'P1-next')
     assert.equal(db.tags.recordMeta('/pages', 'p1')?.emoji, '🚀')
     assert.equal(db.tags.recordTag('/pages', 'p1')?.values['tag-10']?.['+'], 100)
-    assert.deepEqual([...db.tags.stampedIds('/pages', 'tag-10')], ['p1'])
+    assert.deepEqual([...(await db.tags.stampedIdsAsync('/pages', 'tag-10'))], ['p1'])
   } finally {
     await ctx.fiber.dispose()
   }

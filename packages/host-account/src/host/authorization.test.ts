@@ -360,7 +360,7 @@ test('isLockedMemberView fails closed when no lock checker is registered', () =>
   )
 })
 
-test('notices stays personal-only while mcp supports standard 3-state sharing', () => {
+test('notices stays personal-only while mcp supports standard 3-state sharing', async () => {
   const { store, auth, workspace, ada, bob, actor } = setup()
   const asAda = <T>(op: () => T) => runWithAccount(ada.id, () => runWithRequestWorkspace(workspace.id, op))
 
@@ -379,7 +379,7 @@ test('notices stays personal-only while mcp supports standard 3-state sharing', 
   assert.equal(auth.authorize(actor(bob.id), 'resource:read', ownNotice).allowed, false)
   assert.throws(() => asAda(() => store.shareWithEmail(ada.id, '/notices', 'n1', bob.email, 'viewer')), /不支持分享/)
   assert.throws(() => asAda(() => store.setRecordAccessMode(ada.id, '/notices', 'n1', 'members', 'viewer')), /不支持分享/)
-  assert.throws(() => asAda(() => store.createGuestInvite(ada.id, '/notices', 'n1', 'viewer')), /不支持分享/)
+  await assert.rejects(() => asAda(() => store.createGuestInviteAsync(ada.id, '/notices', 'n1', 'viewer')), /不支持分享/)
   assert.throws(
     () =>
       asAda(() =>
@@ -408,7 +408,7 @@ test('notices stays personal-only while mcp supports standard 3-state sharing', 
   assert.equal(auth.authorize(actor(bob.id), 'resource:update', mcpRec).allowed, true)
 })
 
-test('agents support viewer and editor tiers only, block manager sharing, and respect external share switches', () => {
+test('agents support viewer and editor tiers only, block manager sharing, and respect external share switches', async () => {
   const { store, auth, workspace, ada, bob, actor } = setup()
   const asAda = <T>(op: () => T) => runWithAccount(ada.id, () => runWithRequestWorkspace(workspace.id, op))
   const agentRec = { type: 'record' as const, workspaceId: workspace.id, collection: '/agents', recordId: 'ag-1' }
@@ -434,15 +434,15 @@ test('agents support viewer and editor tiers only, block manager sharing, and re
   )
 
   // Turning off allowEditShare clamps existing editor grants down to viewer
-  asAda(() => store.updateWorkspacePermissions(ada.id, workspace.id, { collections: { '/agents': { allowEditShare: false } } }))
+  await asAda(() => store.updateWorkspacePermissionsAsync(ada.id, workspace.id, { collections: { '/agents': { allowEditShare: false } } }))
   assert.equal(auth.authorize(actor(bob.id), 'resource:update', agentRec).allowed, false)
   assert.equal(auth.authorize(actor(bob.id), 'resource:read', agentRec).allowed, true)
 
   // 3. Disabling external share blocks guest invites & external collaborators
-  asAda(() => store.updateWorkspacePermissions(ada.id, workspace.id, { allowExternalShare: false }))
+  await asAda(() => store.updateWorkspacePermissionsAsync(ada.id, workspace.id, { allowExternalShare: false }))
   assert.equal(store.isExternalShareAllowed(workspace.id, '/pages'), false)
-  assert.throws(
-    () => asAda(() => store.createGuestInvite(ada.id, '/agents', 'ag-1', 'viewer')),
+  await assert.rejects(
+    () => asAda(() => store.createGuestInviteAsync(ada.id, '/agents', 'ag-1', 'viewer')),
     /已关闭该数据类型的外部分享/,
   )
 })
@@ -467,7 +467,7 @@ test('A3: setActorScope, revokeActorScope, and revokeActorScopesByIssuer immedia
   }
 })
 
-test('A4: demoted workspace viewer and restricted/revoked delegated actors cannot bypass grant or setInheritanceMode via isOwner', () => {
+test('A4: demoted workspace viewer and restricted/revoked delegated actors cannot bypass grant or setInheritanceMode via isOwner', async () => {
   const { store, auth, workspace, ada, bob, cara, actor, page } = setup()
   const asBob = <T>(op: () => T) => runWithAccount(bob.id, () => runWithRequestWorkspace(workspace.id, op))
 
@@ -497,8 +497,8 @@ test('A4: demoted workspace viewer and restricted/revoked delegated actors canno
     () => auth.setInheritanceMode(actor(bob.id), page('p-child'), 'inherit'),
     /INSUFFICIENT_PERMISSION/,
   )
-  assert.throws(
-    () => asBob(() => store.setRecordInheritance(bob.id, '/pages', 'p-child', 'inherit')),
+  await assert.rejects(
+    () => asBob(() => store.setRecordInheritanceAsync(bob.id, '/pages', 'p-child', 'inherit')),
     /没有权限/,
   )
 

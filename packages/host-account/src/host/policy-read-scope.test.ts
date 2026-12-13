@@ -184,7 +184,7 @@ test('attach of an already-attached record skips writes and invalidation; new at
   assert.equal(execLog.filter((s) => s === 'BEGIN IMMEDIATE').length, 1)
 })
 
-test('tokenAuthCache TTL keeps desktop sessions warm while explicit revocation still evicts immediately', () => {
+test('tokenAuthCache TTL keeps desktop sessions warm while explicit revocation still evicts immediately', async () => {
   assert.ok(TOKEN_AUTH_CACHE_TTL_MS >= 30_000)
   const { collab, executed, reset } = setup()
   const ada = collab.register('Ada', 1_000, 'secret123', 'ada-ttl@example.com')
@@ -196,6 +196,6 @@ test('tokenAuthCache TTL keeps desktop sessions warm while explicit revocation s
     assert.equal(collab.accountByToken(ses.token, t)?.id, ada.id)
   }
   assert.equal(executed.filter((s) => s.includes('FROM auth_sessions')).length, 0)
-  collab.revokeSession(ses.token, 30_000)
+  await collab.revokeSessionAsync(ses.token, 30_000)
   assert.equal(collab.accountByToken(ses.token, 30_001), null)
 })

@@ -268,7 +268,7 @@ test('StoreCore micro-batches workspace_activity_log inserts into a single trans
     )
 
     // Reading memberActivity flushes buffered entries in a single BEGIN IMMEDIATE transaction
-    const summary = store.memberActivity(ada.id, ada.id, { days: 7, now: now + 500 })
+    const summary = await store.memberActivityAsync(ada.id, ada.id, { days: 7, now: now + 500 })
     assert.equal(
       execLog.filter((s) => s === 'BEGIN IMMEDIATE').length,
       1,

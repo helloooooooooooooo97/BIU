@@ -227,7 +227,7 @@ export class SavedViewsStore {
 
   /**
    * 异步预热 policyGuard 所需的授权/归属/分享缓存并在隔离作用域内执行回调，
-   * 让同步 `viewsFor` / `clientViewsFor` / `applyPatch` / `replace` / `ensureSeedViews` 零 Atomics.wait。
+   * 让同步 `viewsFor` / `clientViewsFor` / `applyPatch` / `replace` / `ensureSeedViews` 命中内存缓存。
    */
   async runWithWarmedPolicyAsync<T>(
     accountId: string,

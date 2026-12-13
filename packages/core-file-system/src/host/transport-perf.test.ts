@@ -406,7 +406,7 @@ test('Benchmark 3: Asset streaming, HTTP Range (206), 304 ETag, and Share asset 
     const mediaBytes = Buffer.alloc(2 * 1024 * 1024, 0x61) // 2MB
     for (let i = 0; i < 1024; i++) mediaBytes[i] = i % 256
     const stored = await srv.assets.write('video.mp4', mediaBytes)
-    srv.db.tags.linkContentRef('/pages', 'p1', stored.name, 'content')
+    await srv.db.tags.linkContentRefAsync('/pages', 'p1', stored.name, 'content')
 
     // Full download (200)
     const fullRes = await fetch(`${srv.baseUrl}/api/db/file/${stored.name}?path=/pages/p1`)
@@ -448,7 +448,7 @@ test('Benchmark 3: Asset streaming, HTTP Range (206), 304 ETag, and Share asset 
     }
     const mdWithImages = assetNames.map((n, i) => `![img${i}](/api/db/file/${n})`).join('\n\n')
     await srv.db.writeContent('/pages/p1', mdWithImages)
-    const share = srv.db.shares.upsert({ kind: 'record', collection: '/pages', recordId: 'p1' })
+    const share = await srv.db.shares.upsertAsync({ kind: 'record', collection: '/pages', recordId: 'p1' })
 
     const tFirst0 = performance.now()
     const s0 = await fetch(`${srv.baseUrl}/api/share/${share.token}/file/${assetNames[0]}?record=p1`)

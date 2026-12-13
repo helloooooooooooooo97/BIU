@@ -319,9 +319,7 @@ export class DatabaseService extends Service implements Database {
       authorization: () => this.authorization(),
       deviceWorkspace: () => this.deviceWorkspace(),
       markDeviceRecord: (collection, id) => this.markDeviceRecord(collection, id),
-      rememberScope: (collection, recordId, scope) => this.rememberScope(collection, recordId, scope),
       rememberScopeAsync: (collection, recordId, scope) => this.rememberScopeAsync(collection, recordId, scope),
-      markPublicView: (collection, recordId) => this.markPublicView(collection, recordId),
       markPublicViewAsync: (collection, recordId) => this.markPublicViewAsync(collection, recordId),
       attachWorkspaceRecord: (collection, recordId, policy) => this.attachWorkspaceRecord(collection, recordId, policy),
       attachWorkspaceRecordAsync: (collection, recordId, policy) =>
@@ -2044,7 +2042,7 @@ export function apply(ctx: Context) {
       const set = new Set<string>(
         account?.store?.collectionExternalSharedIds?.(workspaceId, VIEWS_COLLECTION_PATH) ?? [],
       )
-      for (const share of db.shares.listRecords(VIEWS_COLLECTION_PATH)) {
+      for (const share of db.shares.listRecordsCached(VIEWS_COLLECTION_PATH)) {
         if (!share.workspaceId || share.workspaceId === workspaceId) {
           if (share.recordId) set.add(share.recordId)
         }
@@ -2082,7 +2080,7 @@ export function apply(ctx: Context) {
       if (workspaceId) {
         account?.store?.detachRecord?.(workspaceId, VIEWS_COLLECTION_PATH, recId)
       }
-      db.shares.revokeRecord(VIEWS_COLLECTION_PATH, recId)
+      void db.shares.revokeRecordAsync(VIEWS_COLLECTION_PATH, recId)
     },
   })
   const activeDataLocation = (): 'device' | 'cloud' => {
@@ -2130,14 +2128,17 @@ export function apply(ctx: Context) {
     label: item.label ?? item.id,
   }))))
   const sqlitePath = biuSqlitePath()
-  const gcHooks = () => ({
-    db: db.tags.ensure(),
-    assetsDir: db.assets.root(),
-    sqlitePath,
-    blob: getBlobPort(ctx) ?? db.assets.blobStore(),
-  })
+  const gcHooks = () => {
+    const sql = getSqlDriverPort(ctx)
+    return {
+      db: sql?.dialect === 'postgres' ? (undefined as unknown as ReturnType<TagStore['ensure']>) : db.tags.ensure(),
+      sql: sql ?? db.tags.ensureDriver(),
+      assetsDir: db.assets.root(),
+      sqlitePath,
+      blob: getBlobPort(ctx) ?? db.assets.blobStore(),
+    }
+  }
   const runAssetGcSafely = () => {
-    if (getSqlDriverPort(ctx)?.dialect === 'postgres') return
     const obs = getObservabilityPort(ctx)
     const run = () => runWorkspaceAssetGc(gcHooks())
     const promise = obs?.runWithObsContext ? obs.runWithObsContext('asset-gc', run) : run()

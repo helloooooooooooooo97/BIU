@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { CollabStore } from './store.ts'
 
-test('CollabStore plugin activation is strictly per-account without workspace default inheritance', () => {
+test('CollabStore plugin activation is strictly per-account without workspace default inheritance', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-act-plugin-'))
   const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
   try {
@@ -17,8 +17,8 @@ test('CollabStore plugin activation is strictly per-account without workspace de
     const bob = store.register('Bob', Date.now(), 'secret123', 'bob@example.com')
     store.addMember(alice.id, ws.id, bob.id)
 
-    assert.equal(store.canManageWorkspaceActivation(alice.id, ws.id), true)
-    assert.equal(store.canManageWorkspaceActivation(bob.id, ws.id), false)
+    assert.equal(await store.canManageWorkspaceActivationAsync(alice.id, ws.id), true)
+    assert.equal(await store.canManageWorkspaceActivationAsync(bob.id, ws.id), false)
 
     // Alice 开启插件：只影响 Alice，不自动继承给 Bob
     store.setPluginLoad(alice.id, ws.id, 'page-poll', true)
@@ -41,7 +41,7 @@ test('CollabStore plugin activation is strictly per-account without workspace de
   }
 })
 
-test('CollabStore.channelBatchParticipants resolves both account members and channel agents for non-dynamic batch activation', () => {
+test('CollabStore.channelBatchParticipantsAsync resolves both account members and channel agents for non-dynamic batch activation', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-act-batch-'))
   const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
   try {
@@ -63,7 +63,7 @@ test('CollabStore.channelBatchParticipants resolves both account members and cha
               (?, 'agent', ?, 'member', ?, ?)`,
     ).run('ch-dev', alice.id, alice.id, now, 'ch-dev', bob.id, alice.id, now, 'ch-dev', 'ag-reviewer', alice.id, now)
 
-    const resolved = store.channelBatchParticipants(ws.id, 'ch-dev')
+    const resolved = await store.channelBatchParticipantsAsync(ws.id, 'ch-dev')
     assert.deepEqual(resolved.accountIds.sort(), [alice.id, bob.id].sort())
     assert.deepEqual(resolved.agentIds, ['ag-reviewer'])
   } finally {

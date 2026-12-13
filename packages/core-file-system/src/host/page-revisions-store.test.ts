@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { Context } from 'cordis'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { writeEditorContent } from '@biu/host-storage/editor-content'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
 import { collapseDiffContext, lineDiff } from '@biu/types/text-diff'
@@ -22,13 +23,14 @@ test('lineDiff and collapseDiffContext produce accurate line hunks', () => {
   if (hunks[0]?.kind === 'collapse') assert.equal(hunks[0].count, 3)
 })
 
-test('PageRevisionStore coalesces same-user edits within window and splits on actor change or restore', () => {
+test('PageRevisionStore coalesces same-user edits within window and splits on actor change or restore', async () => {
   const db = openAndMigrateBiu(':memory:')
+  const driver = new SqliteAsyncDriver({ db, path: ':memory:', ownsDb: false })
   const store = new PageRevisionStore()
   const userA = { kind: 'user' as const, id: 'u-a', name: 'Alice' }
   const agent = { kind: 'agent' as const, id: 'sess-1', name: '小助手', sessionId: 'sess-1' }
 
-  const v1 = store.record(db, {
+  const v1 = (await store.recordAsync(driver, {
     recordId: 'p1',
     op: 'create',
     actor: userA,
@@ -36,12 +38,12 @@ test('PageRevisionStore coalesces same-user edits within window and splits on ac
     body: '第一行',
     fields: { title: '初稿' },
     now: 1_000,
-  })!
+  }))!
   assert.equal(v1.version, 1)
   assert.equal(v1.summary, '创建了页面')
 
   // 用户在创建后马上编辑正文 -> 不和 create 合并，生成 #2
-  const v2 = store.record(db, {
+  const v2 = (await store.recordAsync(driver, {
     recordId: 'p1',
     op: 'content',
     actor: userA,
@@ -49,12 +51,12 @@ test('PageRevisionStore coalesces same-user edits within window and splits on ac
     body: '第一行\n第二行',
     fields: { title: '初稿' },
     now: 2_000,
-  })!
+  }))!
   assert.equal(v2.version, 2)
   assert.equal(v2.addedLines, 1)
 
   // 同用户在 5 分钟内再改标题 + 正文 -> 合并进 #2
-  const v2Merged = store.record(db, {
+  const v2Merged = (await store.recordAsync(driver, {
     recordId: 'p1',
     op: 'fields',
     actor: userA,
@@ -63,7 +65,7 @@ test('PageRevisionStore coalesces same-user edits within window and splits on ac
     fields: { title: '架构设计' },
     changes: [{ field: 'title', label: '标题', before: '初稿', after: '架构设计' }],
     now: 60_000,
-  })!
+  }))!
   assert.equal(v2Merged.version, 2)
   assert.equal(v2Merged.op, 'mixed')
   assert.equal(v2Merged.addedLines, 2)
@@ -71,7 +73,7 @@ test('PageRevisionStore coalesces same-user edits within window and splits on ac
   assert.match(v2Merged.summary, /编辑了正文/)
 
   // 切换到 Agent 编辑 -> 立即新起 #3
-  const v3 = store.record(db, {
+  const v3 = (await store.recordAsync(driver, {
     recordId: 'p1',
     op: 'content',
     actor: agent,
@@ -79,18 +81,18 @@ test('PageRevisionStore coalesces same-user edits within window and splits on ac
     body: '第一行\nAgent 润色\n第三行',
     fields: { title: '架构设计' },
     now: 65_000,
-  })!
+  }))!
   assert.equal(v3.version, 3)
   assert.equal(v3.actorKind, 'agent')
   assert.equal(v3.actorName, '小助手')
 
-  const detail3 = store.get(db, 'p1', v3.id)!
+  const detail3 = (await store.getAsync(driver, 'p1', v3.id))!
   assert.equal(detail3.prevVersion, 2)
   assert.equal(detail3.prevBody, '第一行\n第二行\n第三行')
   assert.equal(detail3.body, '第一行\nAgent 润色\n第三行')
 
   // 恢复操作始终新起版本 #4
-  const v4 = store.record(db, {
+  const v4 = (await store.recordAsync(driver, {
     recordId: 'p1',
     op: 'restore',
     actor: userA,
@@ -99,16 +101,17 @@ test('PageRevisionStore coalesces same-user edits within window and splits on ac
     fields: { title: '初稿' },
     restoreFromVersion: 1,
     now: 70_000,
-  })!
+  }))!
   assert.equal(v4.version, 4)
   assert.equal(v4.summary, '恢复到版本 #1')
 
-  const listed = store.list(db, 'p1')
+  const listed = await store.listAsync(driver, 'p1')
   assert.equal(listed.total, 4)
   assert.deepEqual(
     listed.items.map((item) => item.version),
     [4, 3, 2, 1],
   )
+  await driver.close()
   db.close()
 })
 
@@ -219,11 +222,12 @@ test('DatabaseService records /pages create, field/tag updates, content edits, r
 
   // 彻底删除页面时同步清理历史版本
   await db.remove('/pages', { ids: [pageId], purge: true })
-  assert.equal(db.revisions.list(db.tags.ensure(), pageId).total, 0)
+  assert.equal((await db.revisions.listAsync(db.tags.ensureDriver(), pageId)).total, 0)
 })
 
-test('PageRevisionStore stores compact fast-diff deltas, deduplicates unchanged bodies, and preserves lossless reads across checkpoints and pruning', () => {
+test('PageRevisionStore stores compact fast-diff deltas, deduplicates unchanged bodies, and preserves lossless reads across checkpoints and pruning', async () => {
   const db = openAndMigrateBiu(':memory:')
+  const driver = new SqliteAsyncDriver({ db, path: ':memory:', ownsDb: false })
   const store = new PageRevisionStore()
   const userA = { kind: 'user' as const, id: 'u-a', name: 'Alice' }
   const userB = { kind: 'user' as const, id: 'u-b', name: 'Bob' }
@@ -237,7 +241,7 @@ test('PageRevisionStore stores compact fast-diff deltas, deduplicates unchanged 
 
     const v1Body = baseLines.join('\n')
     const v1Doc = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: v1Body }] }] })
-    const r1 = store.record(db, {
+    const r1 = (await store.recordAsync(driver, {
       recordId: 'delta-page',
       op: 'create',
       actor: userA,
@@ -246,7 +250,7 @@ test('PageRevisionStore stores compact fast-diff deltas, deduplicates unchanged 
       docJson: v1Doc,
       fields: { title: '大文档' },
       now: 1_000,
-    })!
+    }))!
     expectedBodies.push(v1Body)
     expectedDocs.push(v1Doc)
     revIds.push(r1.id)
@@ -255,10 +259,9 @@ test('PageRevisionStore stores compact fast-diff deltas, deduplicates unchanged 
     for (let step = 2; step <= 25; step += 1) {
       const actor = step % 2 === 0 ? userB : userA
       if (step % 5 === 0) {
-        // Pure field-only edit: body & docJson unchanged -> stored as 'same' (0 bytes!)
         const sameBody = curLines.join('\n')
         const sameDoc = expectedDocs[expectedDocs.length - 1]!
-        const rec = store.record(db, {
+        const rec = (await store.recordAsync(driver, {
           recordId: 'delta-page',
           op: 'fields',
           actor,
@@ -268,16 +271,15 @@ test('PageRevisionStore stores compact fast-diff deltas, deduplicates unchanged 
           fields: { title: `大文档 v${step}` },
           changes: [{ field: 'title', label: '标题', before: `v${step - 1}`, after: `v${step}` }],
           now: step * 1_000,
-        })!
+        }))!
         expectedBodies.push(sameBody)
         expectedDocs.push(sameDoc)
         revIds.push(rec.id)
       } else {
-        // Small localized edit in a 6KB document -> stored as compact fast-diff delta
         curLines[step % curLines.length] = `第 ${step} 次修改 ✨ 更新后的中文段落内容`
         const nextBody = curLines.join('\n')
         const nextDoc = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: nextBody }] }] })
-        const rec = store.record(db, {
+        const rec = (await store.recordAsync(driver, {
           recordId: 'delta-page',
           op: 'content',
           actor,
@@ -286,14 +288,13 @@ test('PageRevisionStore stores compact fast-diff deltas, deduplicates unchanged 
           docJson: nextDoc,
           fields: { title: `大文档 v${step}` },
           now: step * 1_000,
-        })!
+        }))!
         expectedBodies.push(nextBody)
         expectedDocs.push(nextDoc)
         revIds.push(rec.id)
       }
     }
 
-    // Verify storage footprint is dramatically smaller than storing 25 full copies
     const rawRows = db
       .prepare(`SELECT version, body, body_encoding, doc_json, doc_encoding FROM page_revisions WHERE record_id = 'delta-page' ORDER BY version ASC`)
       .all() as Array<{ version: number; body: string; body_encoding: string; doc_json: string; doc_encoding: string }>
@@ -311,22 +312,20 @@ test('PageRevisionStore stores compact fast-diff deltas, deduplicates unchanged 
       `delta storage (${totalStoredBytes}B) should be <20% of full snapshot storage (${naiveFullBytes}B)`,
     )
 
-    // Verify every single revision reconstructs body, prevBody, and docJson byte-for-byte identically
     for (let i = 0; i < revIds.length; i += 1) {
-      const detail = store.get(db, 'delta-page', revIds[i]!)!
+      const detail = (await store.getAsync(driver, 'delta-page', revIds[i]!))!
       assert.equal(detail.version, i + 1)
       assert.equal(detail.body, expectedBodies[i], `mismatch body at v${i + 1}`)
       assert.equal(detail.docJson, expectedDocs[i], `mismatch docJson at v${i + 1}`)
       assert.equal(detail.prevBody, i === 0 ? '' : expectedBodies[i - 1], `mismatch prevBody at v${i + 1}`)
     }
 
-    // 2. Test pruning past MAX_REVISIONS_PER_PAGE (150): oldest surviving row must materialize to 'full'
     const pruneBodies = new Map<number, string>()
     let text = '基础长文档内容\n' + '行数据内容测试'.repeat(60)
     for (let v = 1; v <= 160; v += 1) {
       const actor = v % 2 === 0 ? userB : userA
       text = `${text.slice(0, 200)}[v${v}]${text.slice(200)}`
-      const rec = store.record(db, {
+      const rec = (await store.recordAsync(driver, {
         recordId: 'prune-page',
         op: v === 1 ? 'create' : 'content',
         actor,
@@ -334,11 +333,11 @@ test('PageRevisionStore stores compact fast-diff deltas, deduplicates unchanged 
         body: text,
         fields: { title: `P${v}` },
         now: v * 1_000,
-      })!
+      }))!
       pruneBodies.set(rec.version, text)
     }
 
-    const listedPruned = store.list(db, 'prune-page', { limit: 200 })
+    const listedPruned = await store.listAsync(driver, 'prune-page', { limit: 200 })
     assert.equal(listedPruned.total, 150)
     const oldest = listedPruned.items[listedPruned.items.length - 1]!
     assert.equal(oldest.version, 11)
@@ -347,18 +346,19 @@ test('PageRevisionStore stores compact fast-diff deltas, deduplicates unchanged 
       .get(oldest.id) as { body_encoding: string }
     assert.equal(oldestRow.body_encoding, 'full', 'pruning must materialize oldest surviving row to full')
 
-    // Reconstruct boundary (v11), mid-chain (v15), and latest (v160) after pruning
     for (const checkItem of [oldest, listedPruned.items[listedPruned.items.length - 5]!, listedPruned.items[0]!]) {
-      const detail = store.get(db, 'prune-page', checkItem.id)!
+      const detail = (await store.getAsync(driver, 'prune-page', checkItem.id))!
       assert.equal(detail.body, pruneBodies.get(checkItem.version), `post-prune mismatch at v${checkItem.version}`)
     }
   } finally {
+    await driver.close()
     db.close()
   }
 })
 
-test('B5: PageRevisionStore.record preserves doc_json AST when op=fields omits docJson (both coalesced and outside coalesce window)', () => {
+test('B5: PageRevisionStore.recordAsync preserves doc_json AST when op=fields omits docJson (both coalesced and outside coalesce window)', async () => {
   const db = openAndMigrateBiu(':memory:')
+  const driver = new SqliteAsyncDriver({ db, path: ':memory:', ownsDb: false })
   const store = new PageRevisionStore()
   const alice = { kind: 'user' as const, id: 'alice', name: 'Alice' }
   const richDoc = JSON.stringify({
@@ -370,7 +370,7 @@ test('B5: PageRevisionStore.record preserves doc_json AST when op=fields omits d
   })
 
   try {
-    store.record(db, {
+    await store.recordAsync(driver, {
       recordId: 'p-ast',
       op: 'create',
       actor: alice,
@@ -380,8 +380,7 @@ test('B5: PageRevisionStore.record preserves doc_json AST when op=fields omits d
       now: 1_000,
     })
 
-    // Save rich doc-v1 content at t=10_000 (version 2)
-    const rev2 = store.record(db, {
+    const rev2 = (await store.recordAsync(driver, {
       recordId: 'p-ast',
       op: 'content',
       actor: alice,
@@ -390,11 +389,10 @@ test('B5: PageRevisionStore.record preserves doc_json AST when op=fields omits d
       docJson: richDoc,
       fields: { title: 'v1' },
       now: 10_000,
-    })!
+    }))!
     assert.equal(rev2.version, 2)
 
-    // Within 5-minute coalesce window (t=12_000): title rename omits docJson -> MUST NOT wipe doc_json!
-    const coalesced = store.record(db, {
+    const coalesced = (await store.recordAsync(driver, {
       recordId: 'p-ast',
       op: 'fields',
       actor: alice,
@@ -403,12 +401,11 @@ test('B5: PageRevisionStore.record preserves doc_json AST when op=fields omits d
       fields: { title: 'Renamed Title' },
       changes: [{ field: 'title', label: '标题', before: 'v1', after: 'Renamed Title' }],
       now: 12_000,
-    })!
+    }))!
     assert.equal(coalesced.id, rev2.id, 'must coalesce into version 2')
-    assert.equal(store.get(db, 'p-ast', rev2.id)?.docJson, richDoc, 'coalesced fields edit must preserve doc_json AST')
+    assert.equal((await store.getAsync(driver, 'p-ast', rev2.id))?.docJson, richDoc, 'coalesced fields edit must preserve doc_json AST')
 
-    // Outside 5-minute coalesce window (t=400_000): field edit omits docJson -> new version MUST also preserve doc_json!
-    const rev3 = store.record(db, {
+    const rev3 = (await store.recordAsync(driver, {
       recordId: 'p-ast',
       op: 'fields',
       actor: alice,
@@ -417,10 +414,11 @@ test('B5: PageRevisionStore.record preserves doc_json AST when op=fields omits d
       fields: { title: 'Renamed Again' },
       changes: [{ field: 'title', label: '标题', before: 'Renamed Title', after: 'Renamed Again' }],
       now: 400_000,
-    })!
+    }))!
     assert.equal(rev3.version, 3)
-    assert.equal(store.get(db, 'p-ast', rev3.id)?.docJson, richDoc, 'non-coalesced fields edit must preserve doc_json AST')
+    assert.equal((await store.getAsync(driver, 'p-ast', rev3.id))?.docJson, richDoc, 'non-coalesced fields edit must preserve doc_json AST')
   } finally {
+    await driver.close()
     db.close()
   }
 })

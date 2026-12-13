@@ -247,7 +247,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         'resource:read',
       )
       const visibleTags = allTags.filter((item) => allowedIds.has(item.id))
-      const payload: { tags: ReturnType<typeof tags.list>; filled?: ReturnType<typeof tags.filledFieldCounts> } = {
+      const payload: { tags: ReturnType<typeof tags.list>; filled?: Awaited<ReturnType<typeof tags.filledFieldCountsAsync>> } = {
         tags: visibleTags,
       }
       if (route.query.get('filled')) {

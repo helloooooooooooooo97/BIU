@@ -618,11 +618,8 @@ export class DatabaseContentRevisions {
   }) {
     try {
       const actor = await this.currentRevisionActor()
-      const driver = this.host.tags.driverFor()
-      if (driver) {
-        return await this.host.revisions.recordAsync(driver, { ...input, actor })
-      }
-      return this.host.revisions.record(this.host.tags.ensure(), { ...input, actor })
+      const useOuterTx = !this.host.tags.hasSqlDriver() && isSqliteTxOwnedByCurrentContext(this.host.tags.ensure())
+      return await this.host.revisions.recordAsync(this.host.tags.ensureDriver(), { ...input, actor }, { useOuterTx })
     } catch {
       /* 历史记录失败不影响主写入流程 */
       return null
@@ -641,8 +638,7 @@ export class DatabaseContentRevisions {
     } else {
       this.host.assertLiveRecord(spec, current.id, 'resource:read', current)
     }
-    if (driver) return this.host.revisions.listAsync(driver, current.id, opts)
-    return this.host.revisions.list(this.host.tags.ensure(), current.id, opts)
+    return this.host.revisions.listAsync(this.host.tags.ensureDriver(), current.id, opts)
   }
 
   async getPageRevision(recordId: string, revisionId: number) {
@@ -657,9 +653,7 @@ export class DatabaseContentRevisions {
     } else {
       this.host.assertLiveRecord(spec, current.id, 'resource:read', current)
     }
-    const rev = driver
-      ? await this.host.revisions.getAsync(driver, current.id, revisionId)
-      : this.host.revisions.get(this.host.tags.ensure(), current.id, revisionId)
+    const rev = await this.host.revisions.getAsync(this.host.tags.ensureDriver(), current.id, revisionId)
     if (!rev) throw new Error(`unknown record: revision/${revisionId}`)
     return rev
   }
@@ -676,9 +670,7 @@ export class DatabaseContentRevisions {
     } else {
       this.host.assertLiveRecord(spec, current.id, 'resource:update', current)
     }
-    const rev = driver
-      ? await this.host.revisions.getAsync(driver, current.id, revisionId)
-      : this.host.revisions.get(this.host.tags.ensure(), current.id, revisionId)
+    const rev = await this.host.revisions.getAsync(this.host.tags.ensureDriver(), current.id, revisionId)
     if (!rev) throw new Error(`unknown record: revision/${revisionId}`)
 
     const beforeFields = driver

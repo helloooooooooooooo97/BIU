@@ -95,11 +95,11 @@ export class RecordMetaStore {
 
   constructor(
     private readonly ensureDb: () => DatabaseSync,
-    private readonly resolveDriver?: () => SqlDriverPort | null,
+    private readonly resolveDriver: () => SqlDriverPort,
   ) {}
 
-  private driver(): SqlDriverPort | null {
-    return this.resolveDriver?.() ?? null
+  private driver(): SqlDriverPort {
+    return this.resolveDriver()
   }
 
   async ensureTablesAsync(driver: SqlDriverPort): Promise<void> {
@@ -210,80 +210,6 @@ export class RecordMetaStore {
     return parseStoredBanner(row.kind, row.html)
   }
 
-  /** 批量读取一页记录的横幅：N 次 `record_banners` 点查收敛为每 500 条 1 次 IN 查询。 */
-  recordBannersBatch(collection: string, recordIds: readonly string[]): Map<string, PageBanner | null> {
-    const out = new Map<string, PageBanner | null>()
-    const unique = [...new Set(recordIds.filter(Boolean))]
-    if (!collection || !unique.length) return out
-    for (const id of unique) out.set(id, null)
-    const db = this.ensureDb()
-    const CHUNK = 500
-    for (let i = 0; i < unique.length; i += CHUNK) {
-      const slice = unique.slice(i, i + CHUNK)
-      const ph = slice.map(() => '?').join(', ')
-      const rows = db
-        .prepare(`SELECT record_id, kind, html FROM record_banners WHERE collection = ? AND record_id IN (${ph})`)
-        .all(collection, ...slice) as Array<{ record_id: string; kind?: string; html?: string }>
-      for (const row of rows) {
-        if (typeof row.html !== 'string' || !row.html.trim()) continue
-        out.set(row.record_id, parseStoredBanner(row.kind, row.html))
-      }
-    }
-    return out
-  }
-
-  writeRecordBanner(collection: string, recordId: string, banner: PageBanner | null) {
-    const db = this.ensureDb()
-    if (!banner) {
-      db.prepare('DELETE FROM record_banners WHERE collection = ? AND record_id = ?').run(collection, recordId)
-      return null
-    }
-    const serialized = serializeBannerStorage(banner)
-    db.prepare(
-      `INSERT INTO record_banners (collection, record_id, kind, html)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(collection, record_id) DO UPDATE SET kind = excluded.kind, html = excluded.html`,
-    ).run(collection, recordId, serialized.kind, serialized.raw)
-    if (!isBannerPreset(banner)) this.rememberBannerGallery(banner)
-    return this.recordBanner(collection, recordId)
-  }
-
-  rememberBannerGallery(banner: PageBanner, title = '自定义') {
-    if (isBannerPreset(banner)) return
-    const serialized = serializeBannerStorage(banner)
-    const raw = serialized.raw.trim()
-    if (!raw) return
-    const keySource = banner.kind === 'image' ? banner.url.trim() : raw
-    const id = bannerGalleryId(serialized.kind, keySource)
-    const resolvedTitle =
-      title === '自定义' && banner.kind === 'image' && banner.credit?.trim() ? banner.credit.trim() : title
-    this.ensureDb()
-      .prepare(
-        `INSERT INTO banner_gallery (id, kind, style, title, html, created_at)
-         VALUES (?, ?, 'mine', ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, html = excluded.html, title = excluded.title`,
-      )
-      .run(id, serialized.kind, resolvedTitle, raw, Date.now())
-  }
-
-  listBannerGallery(): BannerGalleryItem[] {
-    const rows = this.ensureDb()
-      .prepare('SELECT id, kind, style, title, html FROM banner_gallery ORDER BY created_at DESC')
-      .all() as Array<{ id: string; kind: string; style: string; title: string; html: string }>
-    return rows.flatMap((row) => {
-      const parsed = parseStoredBanner(row.kind, row.html)
-      if (!parsed || isBannerPreset(parsed)) return []
-      return [bannerToGalleryItem(row.id, row.style || 'mine', row.title || '自定义', parsed)]
-    })
-  }
-
-  forgetBannerGallery(id: string) {
-    const key = id.trim()
-    if (!key) return false
-    const result = this.ensureDb().prepare('DELETE FROM banner_gallery WHERE id = ?').run(key)
-    return Number(result.changes) > 0
-  }
-
   deletedIds(collection: string) {
     const rows = this.ensureDb()
       .prepare('SELECT record_id FROM record_meta WHERE collection = ? AND deleted_at IS NOT NULL AND deleted_at > 0')
@@ -314,34 +240,12 @@ export class RecordMetaStore {
       .run(collection, recordId)
   }
 
-  listDeleted() {
-    return this.ensureDb()
-      .prepare(
-        `SELECT collection, record_id, deleted_at FROM record_meta
-         WHERE deleted_at IS NOT NULL AND deleted_at > 0
-         ORDER BY deleted_at DESC`,
-      )
-      .all() as Array<{ collection: string; record_id: string; deleted_at: number }>
-  }
-
   removeRecordMetaRows(collection: string, recordId: string) {
     const db = this.ensureDb()
     db.prepare('DELETE FROM record_meta WHERE collection = ? AND record_id = ?').run(collection, recordId)
     db.prepare('DELETE FROM record_banners WHERE collection = ? AND record_id = ?').run(collection, recordId)
     db.prepare('DELETE FROM content_refs WHERE collection = ? AND record_id = ?').run(collection, recordId)
     db.prepare('DELETE FROM block_refs WHERE collection = ? AND record_id = ?').run(collection, recordId)
-  }
-
-  putAttachment(row: { name: string; etag: string; mime: string; bytes: number; kind?: string; storage?: string }) {
-    upsertAttachmentRow(this.ensureDb(), row)
-  }
-
-  linkContentRef(collection: string, recordId: string, name: string, source = 'content') {
-    const file = String(name ?? '').trim()
-    if (!file || !collection || !recordId) return
-    this.ensureDb()
-      .prepare('INSERT OR IGNORE INTO content_refs (collection, record_id, name, source) VALUES (?, ?, ?, ?)')
-      .run(collection, recordId, file, source)
   }
 
   replaceContentRefs(collection: string, recordId: string, content: Iterable<string>, banner: Iterable<string> = []) {
@@ -369,62 +273,6 @@ export class RecordMetaStore {
     })
   }
 
-  upsertBlockRef(collection: string, recordId: string, blockId: string, name: string, source: string) {
-    this.ensureDb()
-      .prepare(
-        `INSERT INTO block_refs (collection, record_id, block_id, name, source)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(collection, record_id, block_id, name, source) DO NOTHING`,
-      )
-      .run(collection, recordId, blockId, name, source)
-  }
-
-  replaceBlockRefs(
-    collection: string,
-    recordId: string,
-    blockId: string,
-    refs: Array<{ name: string; source: string }>,
-  ) {
-    const db = this.ensureDb()
-    runInSqliteSyncTx(db, () => {
-      db.prepare('DELETE FROM block_refs WHERE collection = ? AND record_id = ? AND block_id = ?').run(
-        collection,
-        recordId,
-        blockId,
-      )
-      const insert = db.prepare(
-        'INSERT INTO block_refs (collection, record_id, block_id, name, source) VALUES (?, ?, ?, ?, ?)',
-      )
-      for (const ref of refs) insert.run(collection, recordId, blockId, ref.name, ref.source)
-    })
-  }
-
-  dropBlockRefs(collection: string, recordId: string, blockId?: string) {
-    if (blockId) {
-      this.ensureDb()
-        .prepare('DELETE FROM block_refs WHERE collection = ? AND record_id = ? AND block_id = ?')
-        .run(collection, recordId, blockId)
-      return
-    }
-    this.ensureDb().prepare('DELETE FROM block_refs WHERE collection = ? AND record_id = ?').run(collection, recordId)
-  }
-
-  listedAttachmentNames(collection: string, recordId: string): string[] {
-    const db = this.ensureDb()
-    const names = new Set<string>()
-    for (const row of db
-      .prepare('SELECT name FROM content_refs WHERE collection = ? AND record_id = ?')
-      .all(collection, recordId) as Array<{ name: string }>) {
-      names.add(row.name)
-    }
-    for (const row of db
-      .prepare('SELECT name FROM block_refs WHERE collection = ? AND record_id = ?')
-      .all(collection, recordId) as Array<{ name: string }>) {
-      names.add(row.name)
-    }
-    return [...names].sort()
-  }
-
   recordsReferencingAsset(name: string) {
     const file = String(name ?? '').trim()
     const linked = this.ensureDb()
@@ -441,11 +289,10 @@ export class RecordMetaStore {
     return rows.filter((row) => collectAssetNames(row.tag_json).has(file))
   }
 
-  // ---- Native Async SqlDriverPort APIs (zero Atomics.wait) ----
+  // ---- Native Async SqlDriverPort APIs (unified SQLite & PostgreSQL) ----
 
   async recordMetaAsync(collection: string, recordId: string): Promise<RecordMetaSnapshot | null> {
     const driver = this.driver()
-    if (!driver) return this.recordMeta(collection, recordId)
     await this.ensureTablesAsync(driver)
     const p = createSqlParams(driver.dialect)
     const row = await queryOneNativeOrFallback<RawRecordMetaRow>(
@@ -469,7 +316,6 @@ export class RecordMetaStore {
     },
   ): Promise<{ emoji: string | null; sortOrder: string | null; tags: string[] | null; createdBy: PersonValue | null; updatedBy: PersonValue[] }> {
     const driver = this.driver()
-    if (!driver) return this.writeRecordMeta(collection, recordId, patch)
     await this.ensureTablesAsync(driver)
     const p = createSqlParams(driver.dialect)
     const sql = `INSERT INTO record_meta (collection, record_id, emoji, sort_order, tags_json, created_by_json, updated_by_json)
@@ -500,7 +346,6 @@ export class RecordMetaStore {
 
   async recordBannerAsync(collection: string, recordId: string): Promise<PageBanner | null> {
     const driver = this.driver()
-    if (!driver) return this.recordBanner(collection, recordId)
     const p = createSqlParams(driver.dialect)
     const row = await queryOneNativeOrFallback<{ kind?: string; html?: string }>(
       driver,
@@ -513,7 +358,6 @@ export class RecordMetaStore {
 
   async writeRecordBannerAsync(collection: string, recordId: string, banner: PageBanner | null): Promise<PageBanner | null> {
     const driver = this.driver()
-    if (!driver) return this.writeRecordBanner(collection, recordId, banner)
     if (!banner) {
       const p = createSqlParams(driver.dialect)
       await executeNativeOrFallback(
@@ -538,10 +382,6 @@ export class RecordMetaStore {
 
   async rememberBannerGalleryAsync(banner: PageBanner, title = '自定义'): Promise<void> {
     const driver = this.driver()
-    if (!driver) {
-      this.rememberBannerGallery(banner, title)
-      return
-    }
     if (isBannerPreset(banner)) return
     const serialized = serializeBannerStorage(banner)
     const raw = serialized.raw.trim()
@@ -562,7 +402,6 @@ export class RecordMetaStore {
 
   async listBannerGalleryAsync(): Promise<BannerGalleryItem[]> {
     const driver = this.driver()
-    if (!driver) return this.listBannerGallery()
     const rows = await queryNativeOrFallback<{ id: string; kind: string; style: string; title: string; html: string }>(
       driver,
       'SELECT id, kind, style, title, html FROM banner_gallery ORDER BY created_at DESC',
@@ -576,7 +415,6 @@ export class RecordMetaStore {
 
   async forgetBannerGalleryAsync(id: string): Promise<boolean> {
     const driver = this.driver()
-    if (!driver) return this.forgetBannerGallery(id)
     const key = id.trim()
     if (!key) return false
     const p = createSqlParams(driver.dialect)
@@ -590,7 +428,6 @@ export class RecordMetaStore {
 
   async deletedIdsAsync(collection: string): Promise<Set<string>> {
     const driver = this.driver()
-    if (!driver) return this.deletedIds(collection)
     await this.ensureTablesAsync(driver)
     const p = createSqlParams(driver.dialect)
     const rows = await queryNativeOrFallback<{ record_id: string }>(
@@ -603,7 +440,6 @@ export class RecordMetaStore {
 
   async isDeletedAsync(collection: string, recordId: string): Promise<boolean> {
     const driver = this.driver()
-    if (!driver) return this.isDeleted(collection, recordId)
     await this.ensureTablesAsync(driver)
     const p = createSqlParams(driver.dialect)
     const row = await queryOneNativeOrFallback<{ deleted_at?: number | null }>(
@@ -616,10 +452,6 @@ export class RecordMetaStore {
 
   async markDeletedAsync(collection: string, recordId: string, at = Date.now()): Promise<void> {
     const driver = this.driver()
-    if (!driver) {
-      this.markDeleted(collection, recordId, at)
-      return
-    }
     await this.ensureTablesAsync(driver)
     const p = createSqlParams(driver.dialect)
     await executeNativeOrFallback(
@@ -633,10 +465,6 @@ export class RecordMetaStore {
 
   async restoreDeletedAsync(collection: string, recordId: string): Promise<void> {
     const driver = this.driver()
-    if (!driver) {
-      this.restoreDeleted(collection, recordId)
-      return
-    }
     await this.ensureTablesAsync(driver)
     const p = createSqlParams(driver.dialect)
     await executeNativeOrFallback(
@@ -648,7 +476,6 @@ export class RecordMetaStore {
 
   async listDeletedAsync(): Promise<Array<{ collection: string; record_id: string; deleted_at: number }>> {
     const driver = this.driver()
-    if (!driver) return this.listDeleted()
     await this.ensureTablesAsync(driver)
     return queryNativeOrFallback<{ collection: string; record_id: string; deleted_at: number }>(
       driver,
@@ -660,10 +487,6 @@ export class RecordMetaStore {
 
   async removeRecordMetaRowsAsync(collection: string, recordId: string): Promise<void> {
     const driver = this.driver()
-    if (!driver) {
-      this.removeRecordMetaRows(collection, recordId)
-      return
-    }
     await driver.transaction(async (tx) => {
       for (const table of ['record_meta', 'record_banners', 'content_refs', 'block_refs']) {
         const p = createSqlParams(tx.dialect)
@@ -678,19 +501,11 @@ export class RecordMetaStore {
 
   async putAttachmentAsync(row: { name: string; etag: string; mime: string; bytes: number; kind?: string; storage?: string }): Promise<void> {
     const driver = this.driver()
-    if (!driver) {
-      this.putAttachment(row)
-      return
-    }
     await upsertAttachmentRowAsync(driver, row)
   }
 
   async linkContentRefAsync(collection: string, recordId: string, name: string, source = 'content'): Promise<void> {
     const driver = this.driver()
-    if (!driver) {
-      this.linkContentRef(collection, recordId, name, source)
-      return
-    }
     const file = String(name ?? '').trim()
     if (!file || !collection || !recordId) return
     const p = createSqlParams(driver.dialect)
@@ -710,19 +525,11 @@ export class RecordMetaStore {
     banner: Iterable<string> = [],
   ): Promise<void> {
     const driver = this.driver()
-    if (!driver) {
-      this.replaceContentRefs(collection, recordId, content, banner)
-      return
-    }
     await replaceContentRefsRowsAsync(driver, collection, recordId, content, banner)
   }
 
   async replaceAssetRefsAsync(collection: string, recordId: string, names: Iterable<string>): Promise<void> {
     const driver = this.driver()
-    if (!driver) {
-      this.replaceAssetRefs(collection, recordId, names)
-      return
-    }
     const clean = [...new Set([...names].map((n) => String(n ?? '').trim()).filter(Boolean))]
     await driver.transaction(async (tx) => {
       const p = createSqlParams(tx.dialect)
@@ -746,10 +553,6 @@ export class RecordMetaStore {
 
   async upsertBlockRefAsync(collection: string, recordId: string, blockId: string, name: string, source: string): Promise<void> {
     const driver = this.driver()
-    if (!driver) {
-      this.upsertBlockRef(collection, recordId, blockId, name, source)
-      return
-    }
     const p = createSqlParams(driver.dialect)
     await executeNativeOrFallback(
       driver,
@@ -767,10 +570,6 @@ export class RecordMetaStore {
     refs: Array<{ name: string; source: string }>,
   ): Promise<void> {
     const driver = this.driver()
-    if (!driver) {
-      this.replaceBlockRefs(collection, recordId, blockId, refs)
-      return
-    }
     await driver.transaction(async (tx) => {
       const p = createSqlParams(tx.dialect)
       await executeNativeOrFallback(
@@ -793,10 +592,6 @@ export class RecordMetaStore {
 
   async dropBlockRefsAsync(collection: string, recordId: string, blockId?: string): Promise<void> {
     const driver = this.driver()
-    if (!driver) {
-      this.dropBlockRefs(collection, recordId, blockId)
-      return
-    }
     const p = createSqlParams(driver.dialect)
     if (blockId) {
       await executeNativeOrFallback(
@@ -815,7 +610,6 @@ export class RecordMetaStore {
 
   async listedAttachmentNamesAsync(collection: string, recordId: string): Promise<string[]> {
     const driver = this.driver()
-    if (!driver) return this.listedAttachmentNames(collection, recordId)
     const names = new Set<string>()
     const p1 = createSqlParams(driver.dialect)
     const contentRows = await queryNativeOrFallback<{ name: string }>(
@@ -836,7 +630,6 @@ export class RecordMetaStore {
 
   async recordsReferencingAssetAsync(name: string): Promise<Array<{ collection: string; record_id: string }>> {
     const driver = this.driver()
-    if (!driver) return this.recordsReferencingAsset(name)
     const file = String(name ?? '').trim()
     const p1 = createSqlParams(driver.dialect)
     const linked = await queryNativeOrFallback<{ collection: string; record_id: string }>(

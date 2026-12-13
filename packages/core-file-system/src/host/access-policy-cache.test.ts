@@ -64,7 +64,7 @@ describe('DatabaseAccessPolicy multi-tenant bounded LRU caches', () => {
     assert.equal(ownerCalls, 10)
   })
 
-  it('isolates recordShareIds by workspaceId', () => {
+  it('isolates recordShareIdsAsync by workspaceId', async () => {
     const sharesByWs: Record<string, Array<{ recordId: string }>> = {
       'ws-a': [{ recordId: 'shared-in-a' }],
       'ws-b': [{ recordId: 'shared-in-b' }],
@@ -77,7 +77,7 @@ describe('DatabaseAccessPolicy multi-tenant bounded LRU caches', () => {
     const host = {
       tags: {} as AccessPolicyHost['tags'],
       shares: {
-        listRecords: () => sharesByWs[currentRequestWorkspaceId()] ?? [],
+        listRecordsAsync: async () => sharesByWs[currentRequestWorkspaceId()] ?? [],
       } as unknown as AccessPolicyHost['shares'],
       collabStore: () => store,
       authorization: () => undefined,
@@ -86,20 +86,20 @@ describe('DatabaseAccessPolicy multi-tenant bounded LRU caches', () => {
 
     const policy = new DatabaseAccessPolicy(host)
 
-    runWithRequestWorkspace('ws-a', () => {
-      const ids = policy.recordShareIds('/pages')
+    await runWithRequestWorkspace('ws-a', async () => {
+      const ids = await policy.recordShareIdsAsync('/pages')
       assert.equal(ids.has('shared-in-a'), true)
       assert.equal(ids.has('shared-in-b'), false)
     })
 
-    runWithRequestWorkspace('ws-b', () => {
-      const ids = policy.recordShareIds('/pages')
+    await runWithRequestWorkspace('ws-b', async () => {
+      const ids = await policy.recordShareIdsAsync('/pages')
       assert.equal(ids.has('shared-in-b'), true)
       assert.equal(ids.has('shared-in-a'), false)
     })
   })
 
-  it('markPublicView immediately invalidates recordShareIds cache', () => {
+  it('markPublicViewAsync immediately invalidates recordShareIdsAsync cache', async () => {
     const records: Array<{ kind: string; collection: string; recordId: string }> = []
     const store: WorkspaceFiles = {
       activeWorkspaceId: () => 'ws-a',
@@ -109,10 +109,11 @@ describe('DatabaseAccessPolicy multi-tenant bounded LRU caches', () => {
     const host = {
       tags: {} as AccessPolicyHost['tags'],
       shares: {
-        list: () => records,
-        listRecords: () => records,
-        upsert: (entry: { kind: string; collection: string; recordId: string }) => {
+        listAsync: async () => records,
+        listRecordsAsync: async () => records,
+        upsertAsync: async (entry: { kind: string; collection: string; recordId: string }) => {
           records.push(entry)
+          return entry
         },
       } as unknown as AccessPolicyHost['shares'],
       collabStore: () => store,
@@ -121,10 +122,10 @@ describe('DatabaseAccessPolicy multi-tenant bounded LRU caches', () => {
     } as unknown as AccessPolicyHost
 
     const policy = new DatabaseAccessPolicy(host)
-    runWithRequestWorkspace('ws-a', () => {
-      assert.equal(policy.hasPublicShare('/pages', 'p1'), false)
-      policy.markPublicView('/pages', 'p1')
-      assert.equal(policy.hasPublicShare('/pages', 'p1'), true)
+    await runWithRequestWorkspace('ws-a', async () => {
+      assert.equal((await policy.recordShareIdsAsync('/pages')).has('p1'), false)
+      await policy.markPublicViewAsync('/pages', 'p1')
+      assert.equal((await policy.recordShareIdsAsync('/pages')).has('p1'), true)
     })
   })
 

@@ -877,12 +877,12 @@ export class AuthorizationService {
   }
 
   // ---------------------------------------------------------------------------
-  // Native Async SqlDriverPort RBAC Evaluation & Mutations (ZERO Atomics.wait)
+  // Native Async SqlDriverPort RBAC Evaluation & Mutations
   // ---------------------------------------------------------------------------
 
   /**
    * 异步批量写入授权策略（如批量创建记录）：折叠同 `(workspaceId, collection)` 的失效通知为结束时的一次范围失效，
-   * 不触发同步 `DatabaseSync` 的 `BEGIN IMMEDIATE` / `COMMIT`（PG 零 `Atomics.wait`）。
+   * 统一走异步 `SqlDriverPort` 事务。
    */
   async runBatchAsync<T>(fn: () => Promise<T>): Promise<T> {
     this.batchInvalidateDepth += 1

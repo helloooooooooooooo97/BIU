@@ -73,7 +73,7 @@ function setup() {
   }
 }
 
-test('presence pulse and read run purely in memory with zero SQLite writes or hot-path reads', () => {
+test('presence pulse and read run purely in memory with zero SQLite writes or hot-path reads', async () => {
   const { collab, rawDb, resetSqlCount, getSqlCount } = setup()
   const ada = collab.register('Ada')
   const bob = collab.register('Bob')
@@ -81,9 +81,9 @@ test('presence pulse and read run purely in memory with zero SQLite writes or ho
   collab.addMember(ada.id, ws.id, bob.id)
 
   // First heartbeat warms membership + display caches
-  const first = collab.pulse(ada.id, ws.id, '/pages', 'p1', 10_000)
+  const first = await collab.pulseAsync(ada.id, ws.id, '/pages', 'p1', 10_000)
   assert.equal(first.name, 'Ada')
-  collab.pulse(bob.id, ws.id, '/pages', 'p1', 10_500)
+  await collab.pulseAsync(bob.id, ws.id, '/pages', 'p1', 10_500)
 
   // Verify zero rows were written to SQLite presence table
   const dbRows = rawDb.prepare('SELECT COUNT(*) AS n FROM presence').get() as { n: number }
@@ -91,8 +91,8 @@ test('presence pulse and read run purely in memory with zero SQLite writes or ho
 
   // Steady-state heartbeats and reads hit zero SQLite queries
   resetSqlCount()
-  collab.pulse(ada.id, ws.id, '/pages', 'p2', 12_000)
-  const list = collab.presence(bob.id, ws.id, 12_000)
+  await collab.pulseAsync(ada.id, ws.id, '/pages', 'p2', 12_000)
+  const list = await collab.presenceAsync(bob.id, ws.id, 12_000)
   assert.equal(getSqlCount(), 0)
   assert.deepEqual(
     list.map((r) => [r.accountId, r.recordId]),
@@ -106,16 +106,16 @@ test('presence pulse and read run purely in memory with zero SQLite writes or ho
   runWithRequestWorkspace(ws.id, () => {
     collab.saveWorkspaceProfile(bob.id, { name: 'Bob-WS' })
   })
-  const renamed = collab.presence(ada.id, ws.id, 12_000)
+  const renamed = await collab.presenceAsync(ada.id, ws.id, 12_000)
   assert.equal(renamed.find((r) => r.accountId === bob.id)?.name, 'Bob-WS')
 
   // Removing a member clears their presence entry immediately
   collab.removeMember(ada.id, ws.id, bob.id)
-  const afterRemove = collab.presence(ada.id, ws.id, 12_000)
+  const afterRemove = await collab.presenceAsync(ada.id, ws.id, 12_000)
   assert.deepEqual(afterRemove.map((r) => r.accountId), [ada.id])
 
   // Stale heartbeats expire accurately
-  assert.equal(collab.presence(ada.id, ws.id, 12_000 + PRESENCE_STALE_MS + 1).length, 0)
+  assert.equal((await collab.presenceAsync(ada.id, ws.id, 12_000 + PRESENCE_STALE_MS + 1)).length, 0)
 })
 
 test('membership role cache eliminates repeat SQLite reads and invalidates cleanly on role/member mutations', () => {
@@ -150,7 +150,7 @@ test('membership role cache eliminates repeat SQLite reads and invalidates clean
   assert.equal(collab.memberRole(bob.id, ws.id), null)
 })
 
-test('accountByToken caches hot auth lookups and immediately invalidates on revoke, password change, or profile edit', () => {
+test('accountByToken caches hot auth lookups and immediately invalidates on revoke, password change, or profile edit', async () => {
   const { collab, resetSqlCount, getSqlCount } = setup()
   const ada = collab.register('Ada', 1_000, 'secret123', 'ada@example.com')
   const s1 = collab.openSession(ada.id, 'laptop', null, 1_000)
@@ -168,16 +168,16 @@ test('accountByToken caches hot auth lookups and immediately invalidates on revo
   assert.equal(getSqlCount(), 0)
 
   // Profile update invalidates token cache immediately
-  collab.saveAccountProfile(ada.id, { name: 'Ada Lovelace' })
+  await collab.saveAccountProfileAsync(ada.id, { name: 'Ada Lovelace' })
   assert.equal(collab.accountByToken(s1.token, 2_100)?.name, 'Ada Lovelace')
 
   // Revoking session by token invalidates immediately
-  collab.revokeSession(s1.token, 2_200)
+  await collab.revokeSessionAsync(s1.token, 2_200)
   assert.equal(collab.accountByToken(s1.token, 2_300), null)
 
   // Warm s2, then revoke by sessionId -> invalidates immediately
   assert.equal(collab.accountByToken(s2.token, 2_400)?.id, ada.id)
-  collab.revokeSessionById(ada.id, s2.id, 2_500)
+  await collab.revokeSessionByIdAsync(ada.id, s2.id, 2_500)
   assert.equal(collab.accountByToken(s2.token, 2_600), null)
 
   // Password change keeps current token and invalidates other cached tokens
@@ -185,12 +185,12 @@ test('accountByToken caches hot auth lookups and immediately invalidates on revo
   const s4 = collab.openSession(ada.id, 'drop', null, 3_000)
   assert.equal(collab.accountByToken(s3.token, 3_100)?.id, ada.id)
   assert.equal(collab.accountByToken(s4.token, 3_100)?.id, ada.id)
-  collab.changePassword(ada.id, 'secret123', 'newsecret123', s3.token, 3_200)
+  await collab.changePasswordAsync(ada.id, 'secret123', 'newsecret123', s3.token, 3_200)
   assert.equal(collab.accountByToken(s3.token, 3_300)?.id, ada.id)
   assert.equal(collab.accountByToken(s4.token, 3_300), null)
 })
 
-test('200-collaborator steady-state auth + membership + presence workload completes with zero SQL writes in <50ms', () => {
+test('200-collaborator steady-state auth + membership + presence workload completes with zero SQL writes in <50ms', async () => {
   const { collab, resetSqlCount, getSqlCount, getSqlWrites, getExecLog } = setup()
   const owner = collab.register('Owner')
   const ws = collab.createWorkspace(owner.id, 'SmallTeam200')
@@ -205,7 +205,7 @@ test('200-collaborator steady-state auth + membership + presence workload comple
   // Warm all 200 users
   for (const u of users) {
     assert.equal(collab.accountByToken(u.token, 10_100)?.id, u.id)
-    collab.pulse(u.id, ws.id, '/pages', 'home', 10_100)
+    await collab.pulseAsync(u.id, ws.id, '/pages', 'home', 10_100)
   }
 
   // Measure steady-state round for all 200 users
@@ -214,9 +214,9 @@ test('200-collaborator steady-state auth + membership + presence workload comple
   for (const u of users) {
     assert.equal(collab.accountByToken(u.token, 11_000)?.id, u.id)
     assert.equal(collab.isMember(u.id, ws.id), true)
-    collab.pulse(u.id, ws.id, '/pages', 'home', 11_000)
+    await collab.pulseAsync(u.id, ws.id, '/pages', 'home', 11_000)
   }
-  const present = collab.presence(owner.id, ws.id, 11_000)
+  const present = await collab.presenceAsync(owner.id, ws.id, 11_000)
   const elapsedMs = performance.now() - t0
 
   assert.equal(present.length, 200)
@@ -336,7 +336,7 @@ test('stateValue, workspacePrefs, and accountActiveWorkspace caches eliminate re
   assert.equal(collab.getActiveWorkspaceCacheStats().size, 0)
 })
 
-test('workspacePerson, publicMemberProfile, workspaceProfile, and isSuperAdmin use memberDisplayCache & accountBasicCache including negative caching', () => {
+test('workspacePerson, publicMemberProfile, workspaceProfile, and isSuperAdmin use memberDisplayCache & accountBasicCache including negative caching', async () => {
   const { collab, resetSqlCount, getSqlCount } = setup()
   const ada = collab.register('Ada', 1_000, 'secret123', 'ada-display@example.com')
   const outsider = collab.register('Outsider', 1_000, 'secret123', 'outsider@example.com')
@@ -378,7 +378,7 @@ test('workspacePerson, publicMemberProfile, workspaceProfile, and isSuperAdmin u
   assert.equal(runWithRequestWorkspace(ws.id, () => collab.workspacePerson(ada.id))?.name, 'Ada WS')
   assert.equal(collab.publicMemberProfile(ws.id, ada.id)?.name, 'Ada WS')
 
-  collab.saveAccountProfile(outsider.id, { name: 'Outsider Renamed' })
+  await collab.saveAccountProfileAsync(outsider.id, { name: 'Outsider Renamed' })
   assert.equal(collab.publicMemberProfile(ws.id, outsider.id)?.name, 'Outsider Renamed')
 })
 

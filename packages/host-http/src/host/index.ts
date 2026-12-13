@@ -616,7 +616,7 @@ export class HttpService extends Service {
     this.route(
       'GET',
       '/api/asset-ticket',
-      (route) => {
+      async (route) => {
         const accountId = currentAccountId()
         const workspaceId = currentRequestWorkspaceId()
         if (!accountId || !workspaceId) {
@@ -627,18 +627,26 @@ export class HttpService extends Service {
         const accountStore = getAccountPort(this.ctx)?.store as
           | {
               sessionIdByToken?: (token: string) => string | null
+              sessionIdByTokenAsync?: (token: string) => Promise<string | null>
               isSessionActive?: (accountId: string, sessionId: string) => boolean
+              isSessionActiveAsync?: (accountId: string, sessionId: string) => Promise<boolean>
             }
           | undefined
-        const sessionId =
-          token && typeof accountStore?.sessionIdByToken === 'function'
-            ? (accountStore.sessionIdByToken(token) ?? '')
-            : ''
+        const sessionId = token
+          ? typeof accountStore?.sessionIdByTokenAsync === 'function'
+            ? ((await accountStore.sessionIdByTokenAsync(token)) ?? '')
+            : typeof accountStore?.sessionIdByToken === 'function'
+              ? (accountStore.sessionIdByToken(token) ?? '')
+              : ''
+          : ''
         if (sessionId) {
           route.send(200, signAssetTicket({ accountId, workspaceId, sessionId }))
           return
         }
-        if (typeof accountStore?.isSessionActive === 'function') {
+        if (
+          typeof accountStore?.isSessionActiveAsync === 'function' ||
+          typeof accountStore?.isSessionActive === 'function'
+        ) {
           route.send(401, { error: '会话无效，无法签发资源票据', code: 'UNAUTHORIZED' })
           return
         }

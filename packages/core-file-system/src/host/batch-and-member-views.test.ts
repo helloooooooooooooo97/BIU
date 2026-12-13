@@ -189,7 +189,7 @@ async function setupHttpEnv(dataLocation: 'cloud' | 'device' = 'cloud') {
     onRemoved: (wsId, col, viewId) => {
       const recId = viewRecordId(col, viewId)
       collab.detachRecord(wsId, '/views', recId)
-      db.shares.revokeRecord('/views', recId)
+      void db.shares.revokeRecordAsync('/views', recId)
     },
   })
   collab.authorization.setMemberViewLockChecker((wsId, viewId) => savedViews.isLockedMemberView(wsId, viewId))

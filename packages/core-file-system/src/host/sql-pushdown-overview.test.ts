@@ -6,15 +6,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
 import { closeAllSharedBiuConnections, openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import * as tools from '@biu/host-tools'
 import * as accountPlugin from '@biu/host-account'
 import * as fsPlugin from './index.ts'
-import { queryPagesListPage } from '../../../core-page/src/host/sql-query.ts'
+import { queryPagesListPageAsync } from '../../../core-page/src/host/sql-query-async.ts'
 import type { CollectionListPageQuery, CollectionSpec, DbRecord } from '@biu/type-file-system'
 
-test('queryPagesListPage supports >5000 RBAC ids via json_each without falling back to null', () => {
+test('queryPagesListPageAsync supports >5000 RBAC ids without falling back to null', async () => {
   const db = openAndMigrateBiu(':memory:', { foreignKeys: false })
+  const driver = new SqliteAsyncDriver({ db, path: ':memory:', ownsDb: false })
   try {
     const insert = db.prepare(
       'INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -28,19 +30,20 @@ test('queryPagesListPage supports >5000 RBAC ids via json_each without falling b
     }
     db.exec('COMMIT')
 
-    const res = queryPagesListPage(db, {
+    const res = await queryPagesListPageAsync(driver, {
       ids: allowedIds,
       sortField: 'updatedAt',
       sortDir: 'desc',
       limit: 20,
       offset: 10,
     })
-    assert.ok(res, 'queryPagesListPage must not return null when ids.length > 5000')
+    assert.ok(res, 'queryPagesListPageAsync must not return null when ids.length > 5000')
     assert.equal(res.total, 5200)
     assert.equal(res.rows.length, 20)
     assert.equal(res.rows[0]?.id, 'pg-05189')
     assert.equal(res.rows[19]?.id, 'pg-05170')
   } finally {
+    await driver.close()
     db.close()
   }
 })

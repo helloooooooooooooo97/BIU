@@ -21,7 +21,7 @@ function setupStore() {
   }
 }
 
-test('access request lifecycle: submit, deduplicate pending, approve with role adjustment, and reject concurrent re-approval', () => {
+test('access request lifecycle: submit, deduplicate pending, approve with role adjustment, and reject concurrent re-approval', async () => {
   const { store, cleanup } = setupStore()
   try {
     const ada = store.register('Ada', 1, 'secret1', 'ada@example.com')
@@ -46,7 +46,9 @@ test('access request lifecycle: submit, deduplicate pending, approve with role a
     )
 
     // Bob submits viewer request
-    const first = runWithAccount(bob.id, () => store.createAccessRequest(bob.id, '/pages', 'doc-1', 'viewer', '请开只读', 100))
+    const first = await runWithAccount(bob.id, () =>
+      store.createAccessRequestAsync(bob.id, '/pages', 'doc-1', 'viewer', '请开只读', 100),
+    )
     assert.equal(first.submitted, true)
     assert.equal(first.delivered, true)
     assert.equal(first.updated, false)
@@ -55,35 +57,37 @@ test('access request lifecycle: submit, deduplicate pending, approve with role a
     assert.deepEqual(first.approverIds, [ada.id, cara.id])
 
     // Duplicate pending request updates in place instead of creating a second row
-    const second = runWithAccount(bob.id, () => store.createAccessRequest(bob.id, '/pages', 'doc-1', 'editor', '改申请编辑', 110))
+    const second = await runWithAccount(bob.id, () =>
+      store.createAccessRequestAsync(bob.id, '/pages', 'doc-1', 'editor', '改申请编辑', 110),
+    )
     assert.equal(second.updated, true)
     assert.equal(second.request?.id, first.request?.id)
     assert.equal(second.request?.requestedRole, 'editor')
     assert.equal(second.request?.note, '改申请编辑')
 
     // Inbox visibility: Ada (owner) and Cara (manager) see it; Bob does not
-    assert.equal(runWithAccount(ada.id, () => store.listAccessRequests(ada.id, { scope: 'inbox' })).length, 1)
-    assert.equal(runWithAccount(cara.id, () => store.listAccessRequests(cara.id, { scope: 'inbox' })).length, 1)
-    assert.equal(runWithAccount(bob.id, () => store.listAccessRequests(bob.id, { scope: 'inbox' })).length, 0)
-    assert.equal(runWithAccount(bob.id, () => store.listAccessRequests(bob.id, { scope: 'mine' })).length, 1)
+    assert.equal((await runWithAccount(ada.id, () => store.listAccessRequestsAsync(ada.id, { scope: 'inbox' }))).length, 1)
+    assert.equal((await runWithAccount(cara.id, () => store.listAccessRequestsAsync(cara.id, { scope: 'inbox' }))).length, 1)
+    assert.equal((await runWithAccount(bob.id, () => store.listAccessRequestsAsync(bob.id, { scope: 'inbox' }))).length, 0)
+    assert.equal((await runWithAccount(bob.id, () => store.listAccessRequestsAsync(bob.id, { scope: 'mine' }))).length, 1)
 
     // Bob cannot self-approve
-    assert.throws(
-      () => runWithAccount(bob.id, () => store.decideAccessRequest(bob.id, first.request!.id, 'approve')),
+    await assert.rejects(
+      () => runWithAccount(bob.id, () => store.decideAccessRequestAsync(bob.id, first.request!.id, 'approve')),
       /没有审批/,
     )
 
     // Cara approves and downgrades grantedRole to viewer
-    const approved = runWithAccount(cara.id, () =>
-      store.decideAccessRequest(cara.id, first.request!.id, 'approve', { grantedRole: 'viewer', decisionNote: '先给查看' }, 120),
+    const approved = await runWithAccount(cara.id, () =>
+      store.decideAccessRequestAsync(cara.id, first.request!.id, 'approve', { grantedRole: 'viewer', decisionNote: '先给查看' }, 120),
     )
     assert.equal(approved.request.status, 'approved')
     assert.equal(approved.request.grantedRole, 'viewer')
     assert.equal(approved.request.handledBy, cara.id)
 
     // Second decision on the same request is rejected (idempotency / concurrency guard)
-    assert.throws(
-      () => runWithAccount(ada.id, () => store.decideAccessRequest(ada.id, first.request!.id, 'reject')),
+    await assert.rejects(
+      () => runWithAccount(ada.id, () => store.decideAccessRequestAsync(ada.id, first.request!.id, 'reject')),
       /已被处理/,
     )
 
@@ -96,24 +100,26 @@ test('access request lifecycle: submit, deduplicate pending, approve with role a
     assert.equal(authRead.allowed, true)
     assert.equal(authRead.allowed && authRead.effectiveRole, 'viewer')
 
-    assert.throws(
-      () => runWithAccount(bob.id, () => store.createAccessRequest(bob.id, '/pages', 'doc-1', 'viewer')),
+    await assert.rejects(
+      () => runWithAccount(bob.id, () => store.createAccessRequestAsync(bob.id, '/pages', 'doc-1', 'viewer')),
       /已经拥有该权限/,
     )
-    const upgrade = runWithAccount(bob.id, () => store.createAccessRequest(bob.id, '/pages', 'doc-1', 'editor', '需要修改', 130))
+    const upgrade = await runWithAccount(bob.id, () =>
+      store.createAccessRequestAsync(bob.id, '/pages', 'doc-1', 'editor', '需要修改', 130),
+    )
     assert.equal(upgrade.delivered, true)
     assert.equal(upgrade.updated, false)
     assert.notEqual(upgrade.request?.id, first.request?.id)
 
     // Bob can cancel his own pending upgrade request
-    const cancelled = runWithAccount(bob.id, () => store.cancelAccessRequest(bob.id, upgrade.request!.id, 140))
+    const cancelled = await runWithAccount(bob.id, () => store.cancelAccessRequestAsync(bob.id, upgrade.request!.id, 140))
     assert.equal(cancelled.status, 'cancelled')
   } finally {
     cleanup()
   }
 })
 
-test('access request enforces oracle protection, external share policy, guest/viewer caps, and /agents ceiling', () => {
+test('access request enforces oracle protection, external share policy, guest/viewer caps, and /agents ceiling', async () => {
   const { db, store, cleanup } = setupStore()
   try {
     const ada = store.register('Ada', 1, 'secret1', 'guard-ada@example.com')
@@ -136,43 +142,43 @@ test('access request enforces oracle protection, external share policy, guest/vi
     runWithAccount(ada.id, () => store.attach(wsA.id, '/plugins', 'plug-1', 10, { accessMode: 'private' }))
 
     // Non-existent record or record in another workspace: silent submitted=true, delivered=false (no oracle)
-    const missing = runWithAccount(bob.id, () => store.createAccessRequest(bob.id, '/pages', 'no-such-id', 'viewer'))
+    const missing = await runWithAccount(bob.id, () => store.createAccessRequestAsync(bob.id, '/pages', 'no-such-id', 'viewer'))
     assert.equal(missing.submitted, true)
     assert.equal(missing.delivered, false)
     assert.equal(missing.request, null)
 
     store.setActive(bob.id, wsB.id)
-    const crossWs = runWithAccount(bob.id, () => store.createAccessRequest(bob.id, '/plugins', 'plug-1', 'viewer'))
+    const crossWs = await runWithAccount(bob.id, () => store.createAccessRequestAsync(bob.id, '/plugins', 'plug-1', 'viewer'))
     assert.equal(crossWs.submitted, true)
     assert.equal(crossWs.delivered, false)
     assert.equal(crossWs.request, null)
     store.setActive(bob.id, wsA.id)
 
     // Personal-only /notices collection rejected
-    assert.throws(
-      () => runWithAccount(bob.id, () => store.createAccessRequest(bob.id, '/notices', 'n-1', 'viewer')),
+    await assert.rejects(
+      () => runWithAccount(bob.id, () => store.createAccessRequestAsync(bob.id, '/notices', 'n-1', 'viewer')),
       /不支持权限申请/,
     )
 
     // Workspace viewer cannot request editor
-    assert.throws(
-      () => runWithAccount(viewerUser.id, () => store.createAccessRequest(viewerUser.id, '/plugins', 'plug-1', 'editor')),
+    await assert.rejects(
+      () => runWithAccount(viewerUser.id, () => store.createAccessRequestAsync(viewerUser.id, '/plugins', 'plug-1', 'editor')),
       /最高仅可申请可查看/,
     )
 
     // /agents respects allowEditShare=false
-    store.updateWorkspacePermissions(ada.id, wsA.id, { collections: { '/agents': { allowEditShare: false } } })
-    assert.throws(
-      () => runWithAccount(bob.id, () => store.createAccessRequest(bob.id, '/agents', 'ag-1', 'editor')),
+    await store.updateWorkspacePermissionsAsync(ada.id, wsA.id, { collections: { '/agents': { allowEditShare: false } } })
+    await assert.rejects(
+      () => runWithAccount(bob.id, () => store.createAccessRequestAsync(bob.id, '/agents', 'ag-1', 'editor')),
       /关闭代理可编辑分享/,
     )
-    const agentViewReq = runWithAccount(bob.id, () => store.createAccessRequest(bob.id, '/agents', 'ag-1', 'viewer'))
+    const agentViewReq = await runWithAccount(bob.id, () => store.createAccessRequestAsync(bob.id, '/agents', 'ag-1', 'viewer'))
     assert.equal(agentViewReq.delivered, true)
 
     // External collaborator blocked when allowExternalShare=false
-    store.updateWorkspacePermissions(ada.id, wsA.id, { collections: { '/plugins': { allowExternalShare: false } } })
-    assert.throws(
-      () => runWithAccount(ext.id, () => store.createAccessRequest(ext.id, '/plugins', 'plug-1', 'viewer')),
+    await store.updateWorkspacePermissionsAsync(ada.id, wsA.id, { collections: { '/plugins': { allowExternalShare: false } } })
+    await assert.rejects(
+      () => runWithAccount(ext.id, () => store.createAccessRequestAsync(ext.id, '/plugins', 'plug-1', 'viewer')),
       /禁止对外分享/,
     )
   } finally {

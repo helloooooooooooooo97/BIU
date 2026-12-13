@@ -207,196 +207,6 @@ export class WorkspaceMemberStore {
     return this.addMember(actorId, workspaceId, row.id, now)
   }
 
-  createWorkspaceInvite(
-    actorId: string,
-    workspaceId: string,
-    role: 'member' | 'viewer' = 'viewer',
-    expiresInHours = 168,
-    now = Date.now(),
-  ) {
-    this.core.requireManager(actorId, workspaceId)
-    if (role !== 'member' && role !== 'viewer') throw new CollabError('邀请角色只能是成员或访客', 400)
-    const raw = inviteToken()
-    const invite = {
-      id: id('inv'),
-      token: raw,
-      workspaceId,
-      kind: 'workspace' as const,
-      role,
-      expiresAt: now + Math.max(1, Math.min(24 * 30, expiresInHours)) * 60 * 60 * 1000,
-    }
-    this.db
-      .prepare(
-        `INSERT INTO workspace_invites
-          (id, token_hash, workspace_id, kind, role, collection, record_id, resource_role,
-           expires_at, max_uses, use_count, created_by, created_at)
-         VALUES (?, ?, ?, 'workspace', ?, '', '', 'viewer', ?, 1, 0, ?, ?)`,
-      )
-      .run(invite.id, tokenHash(raw), workspaceId, role, invite.expiresAt, actorId, now)
-    return invite
-  }
-
-  acceptWorkspaceInvite(actorId: string, token: string, now = Date.now()) {
-    this.core.requireAccount(actorId)
-    const guest = this.db.prepare('SELECT 1 AS ok FROM guest_sessions WHERE account_id = ?').get(actorId)
-    if (guest) throw new CollabError('临时访客不能加入其他空间', 403)
-    const invite = this.validInvite(token, 'workspace', now)
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
-      this.db
-        .prepare(
-          `INSERT INTO workspace_members (workspace_id, account_id, role, member_kind, created_at)
-           VALUES (?, ?, ?, 'member', ?)
-           ON CONFLICT(workspace_id, account_id) DO UPDATE SET
-             role = CASE WHEN workspace_members.member_kind = 'external' AND workspace_members.role != 'owner' THEN excluded.role ELSE workspace_members.role END,
-             member_kind = CASE WHEN workspace_members.member_kind = 'external' THEN 'member' ELSE workspace_members.member_kind END`,
-        )
-        .run(invite.workspace_id, actorId, invite.role, now)
-      this.core.authorization.invalidateWorkspace(invite.workspace_id)
-      this.useInvite(invite.id)
-      this.core.rememberActive(actorId, invite.workspace_id)
-      this.db.exec('COMMIT')
-    } catch (error) {
-      this.db.exec('ROLLBACK')
-      this.core.accountActiveWorkspaceCache.delete(actorId)
-      this.core.stateValueCache.delete('active')
-      throw error
-    }
-    this.core.invalidateMemberCache(invite.workspace_id, actorId)
-    return { workspaceId: invite.workspace_id, role: invite.role }
-  }
-
-  createGuestInvite(
-    actorId: string,
-    collection: string,
-    recordId: string,
-    resourceRole: 'viewer' | 'editor' = 'viewer',
-    expiresInHours = 24,
-    now = Date.now(),
-    viewId = '',
-  ) {
-    const workspaceId = this.core.activeWorkspaceId()
-    if (!workspaceId) throw new CollabError('没有工作区', 400)
-    if (viewId.trim()) throw new CollabError('视图不支持独立访客邀请，请使用访问规则分享', 400)
-    const targetResource = { type: 'record' as const, workspaceId, ...this.core.recordKey(collection, recordId) }
-    if (targetResource.collection === '/notices') {
-      throw new CollabError('该数据类型仅自己可见，不支持分享', 400)
-    }
-    if (targetResource.collection === '/comments' || targetResource.collection === '/editor-blocks') {
-      throw new CollabError('该衍生数据类型权限跟随源记录，不支持独立分享', 400)
-    }
-    this.core.assertExternalShareAllowed(workspaceId, targetResource.collection)
-    const effectiveResourceRole: 'viewer' | 'editor' =
-      targetResource.collection === '/agents' ? 'viewer' : resourceRole
-    const decision = this.core.authorization.authorize(
-      { type: 'account', accountId: actorId, workspaceId },
-      'resource:manage-permissions',
-      targetResource,
-    )
-    if (!decision.allowed) throw new CollabError('没有权限', 403)
-    const raw = inviteToken()
-    const invite = {
-      id: id('inv'),
-      token: raw,
-      workspaceId,
-      kind: 'guest' as const,
-      collection: targetResource.collection,
-      recordId: targetResource.recordId,
-      viewId: '',
-      role: effectiveResourceRole,
-      expiresAt: now + Math.max(1, Math.min(24 * 30, expiresInHours)) * 60 * 60 * 1000,
-    }
-    this.db
-      .prepare(
-        `INSERT INTO workspace_invites
-          (id, token_hash, workspace_id, kind, role, collection, record_id, view_id, resource_role,
-           expires_at, max_uses, use_count, created_by, created_at)
-         VALUES (?, ?, ?, 'guest', 'viewer', ?, ?, ?, ?, ?, 1, 0, ?, ?)`,
-      )
-      .run(
-        invite.id,
-        tokenHash(raw),
-        workspaceId,
-        targetResource.collection,
-        targetResource.recordId,
-        '',
-        effectiveResourceRole,
-        invite.expiresAt,
-        actorId,
-        now,
-      )
-    return invite
-  }
-
-  acceptGuestInvite(token: string, displayName = '', now = Date.now()) {
-    const invite = this.validInvite(token, 'guest', now)
-    const accountId = id('guest')
-    const sessionId = id('gss')
-    const accountToken = randomBytes(24).toString('hex')
-    const name = displayName.trim().slice(0, 40) || `临时访客-${accountId.slice(-4)}`
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
-      this.db
-        .prepare(
-          `INSERT INTO accounts (id, name, token, password_hash, created_at, email, active_workspace_id)
-           VALUES (?, ?, ?, '', ?, NULL, ?)`,
-        )
-        .run(accountId, name, accountToken, now, invite.workspace_id)
-      this.db
-        .prepare(
-          `INSERT INTO workspace_members
-            (workspace_id, account_id, role, member_kind, created_at, display_name)
-           VALUES (?, ?, 'viewer', 'guest', ?, ?)`,
-        )
-        .run(invite.workspace_id, accountId, now, name)
-      this.db
-        .prepare(
-          `INSERT INTO guest_sessions
-            (id, account_id, workspace_id, expires_at, created_at, last_seen_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .run(sessionId, accountId, invite.workspace_id, invite.expires_at, now, now)
-      const grantCollection = invite.collection
-      const grantRecordId = invite.record_id
-      this.db
-        .prepare(
-          `INSERT INTO record_grants
-            (workspace_id, collection, record_id, subject_type, subject_id, role, granted_by, created_at)
-           VALUES (?, ?, ?, 'account', ?, ?, ?, ?)
-           ON CONFLICT(workspace_id, collection, record_id, subject_type, subject_id)
-           DO UPDATE SET role = excluded.role, granted_by = excluded.granted_by, created_at = excluded.created_at`,
-        )
-        .run(
-          invite.workspace_id,
-          grantCollection,
-          grantRecordId,
-          accountId,
-          invite.resource_role,
-          invite.created_by,
-          now,
-        )
-      this.core.authorization.invalidate(invite.workspace_id, grantCollection)
-      this.useInvite(invite.id)
-      this.db.exec('COMMIT')
-    } catch (error) {
-      this.db.exec('ROLLBACK')
-      throw error
-    }
-    this.core.invalidateAccountCaches(accountId)
-    this.core.invalidateMemberCache(invite.workspace_id, accountId)
-    return {
-      id: accountId,
-      name,
-      email: '',
-      token: accountToken,
-      workspaceId: invite.workspace_id,
-      expiresAt: invite.expires_at,
-      collection: invite.collection,
-      recordId: invite.record_id,
-      viewId: invite.view_id,
-    }
-  }
-
   members(actorId: string, workspaceId: string, now = Date.now()) {
     this.core.requireMember(actorId, workspaceId)
     this.deps.flushLastSeenUpdates?.()
@@ -457,77 +267,6 @@ export class WorkspaceMemberStore {
             : 'active'
       return { ...row, last_active_at, status }
     })
-  }
-
-  memberProfile(actorId: string, workspaceId: string, memberId: string, now = Date.now()) {
-    this.core.requireMember(actorId, workspaceId)
-    this.deps.flushLastSeenUpdates?.()
-    const row = this.db
-      .prepare(
-        `SELECT a.id,
-                COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '未设置') AS name,
-                COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '') AS display_name,
-                COALESCE(m.avatar, '') AS avatar,
-                COALESCE(a.email, '') AS email, m.role, m.member_kind, m.created_at,
-                COALESCE((
-                  SELECT MAX(COALESCE(s.last_seen_at, s.created_at, 0))
-                  FROM auth_sessions s
-                  WHERE s.account_id = a.id AND s.revoked_at IS NULL
-                ), 0) AS auth_seen_at,
-                COALESCE((
-                  SELECT MAX(COALESCE(g.last_seen_at, g.created_at, 0))
-                  FROM guest_sessions g
-                  WHERE g.account_id = a.id AND g.workspace_id = m.workspace_id
-                ), 0) AS guest_seen_at,
-                COALESCE((
-                  SELECT MAX(g.expires_at)
-                  FROM guest_sessions g
-                  WHERE g.account_id = a.id AND g.workspace_id = m.workspace_id AND g.revoked_at IS NULL
-                ), 0) AS guest_expires_at,
-                COALESCE((
-                  SELECT MAX(l.updated_at)
-                  FROM workspace_activity_log l
-                  WHERE l.workspace_id = m.workspace_id AND l.actor_id = a.id
-                ), 0) AS activity_at
-         FROM workspace_members m
-         JOIN accounts a ON a.id = m.account_id
-         WHERE m.workspace_id = ? AND m.account_id = ?
-         LIMIT 1`,
-      )
-      .get(workspaceId, memberId) as
-      | {
-          id: string
-          name: string
-          display_name: string
-          avatar: string
-          email: string
-          role: string
-          member_kind: 'member' | 'external' | 'guest'
-          created_at: number
-          auth_seen_at: number
-          guest_seen_at: number
-          guest_expires_at: number
-          activity_at: number
-        }
-      | undefined
-    if (!row) return null
-    const ONLINE_WINDOW_MS = 5 * 60 * 1000
-    const { auth_seen_at, guest_seen_at, guest_expires_at, activity_at, ...rest } = row
-    const last_active_at = Math.max(auth_seen_at, guest_seen_at, activity_at, rest.created_at)
-    const status: 'online' | 'active' | 'expired' =
-      rest.member_kind === 'guest' && guest_expires_at > 0 && guest_expires_at < now
-        ? 'expired'
-        : last_active_at > rest.created_at && now - last_active_at <= ONLINE_WINDOW_MS
-          ? 'online'
-          : 'active'
-    return { ...rest, last_active_at, status }
-  }
-
-  currentMembers() {
-    const actorId = currentAccountId()
-    const workspaceId = this.core.activeWorkspaceId()
-    if (!actorId || !workspaceId) return []
-    return this.members(actorId, workspaceId)
   }
 
   /** 局域网分享访客：浏览器 localStorage 随机码稳定对应一名访客。 */
@@ -991,16 +730,6 @@ export class WorkspaceMemberStore {
     return { workspaceId: current.workspaceId, ...next }
   }
 
-  setAgentPinned(actorId: string, agentId: string, pinned: boolean, requestedWorkspaceId = '') {
-    const cleanId = String(agentId ?? '').trim()
-    if (!cleanId) throw new CollabError('需要代理 ID', 400)
-    const current = this.workspacePrefs(actorId, requestedWorkspaceId)
-    const nextPinned = pinned
-      ? [...current.pinnedAgents.filter((item) => item !== cleanId), cleanId]
-      : current.pinnedAgents.filter((item) => item !== cleanId)
-    return this.saveWorkspacePrefs(actorId, { pinnedAgents: nextPinned }, current.workspaceId)
-  }
-
   /** 远程工作区在本机留一份成员关系，方便文件权限查询。 */
   upsertPulledWorkspace(input: {
     accountId: string
@@ -1075,13 +804,6 @@ export class WorkspaceMemberStore {
       role: row.role,
       createdAt: row.created_at,
     }))
-  }
-
-  canManageWorkspaceActivation(accountId: string, workspaceId: string): boolean {
-    if (!accountId || !workspaceId) return false
-    if (this.core.isSuperAdmin(accountId)) return true
-    const role = this.core.memberRole(accountId, workspaceId)
-    return role === 'owner' || role === 'admin'
   }
 
   /**
@@ -1192,49 +914,8 @@ export class WorkspaceMemberStore {
     this.deps.revokeMcpForMember(accountId, workspaceId)
   }
 
-  private validInvite(token: string, kind: 'workspace' | 'guest', now: number) {
-    const normalized = token.trim()
-    if (!normalized) throw new CollabError('邀请链接无效', 400)
-    const row = this.db
-      .prepare(
-        `SELECT id, workspace_id, kind, role, collection, record_id, view_id, resource_role,
-                expires_at, max_uses, use_count, created_by, revoked_at
-         FROM workspace_invites
-         WHERE token_hash = ? AND kind = ?`,
-      )
-      .get(tokenHash(normalized), kind) as
-      | {
-          id: string
-          workspace_id: string
-          kind: string
-          role: WorkspaceRole
-          collection: string
-          record_id: string
-          view_id: string
-          resource_role: ResourceRole
-          expires_at: number
-          max_uses: number
-          use_count: number
-          created_by: string
-          revoked_at: number | null
-        }
-      | undefined
-    if (!row) throw new CollabError('邀请链接无效', 404)
-    if (row.revoked_at || row.expires_at <= now || row.use_count >= row.max_uses) {
-      throw new CollabError('邀请链接已过期或已使用', 410)
-    }
-    return row
-  }
-
-  private useInvite(inviteId: string) {
-    const result = this.db
-      .prepare('UPDATE workspace_invites SET use_count = use_count + 1 WHERE id = ? AND use_count < max_uses')
-      .run(inviteId)
-    if (!result.changes) throw new CollabError('邀请链接已使用', 410)
-  }
-
   // ---------------------------------------------------------------------------
-  // Native Async SqlDriverPort Workspace & Member Methods (ZERO Atomics.wait)
+  // Native Async SqlDriverPort Workspace & Member Methods
   // ---------------------------------------------------------------------------
 
   async createWorkspaceAsync(ownerId: string, name: string, now = Date.now(), externalTx?: SqlTx): Promise<Workspace> {
