@@ -327,7 +327,6 @@ export class StoreCore {
       }
     })
     this.ensureBuiltInRoot()
-    this.scrubLegacyPasswordRecall()
     this.ensureActivityTable()
     this.ensureWorkspaceAvatarColumn()
     this.ensureWorkspacePermissionPolicyTable()
@@ -357,14 +356,6 @@ export class StoreCore {
   closeWorkspaceShards(): void {
     this.flushActivityLog()
     this.workspaceShardDbs.clear()
-  }
-
-  private scrubLegacyPasswordRecall() {
-    const accCols = (this.db.prepare('PRAGMA table_info(accounts)').all() as Array<{ name: string }>).map((c) => c.name)
-    if (!accCols.includes('password_recall')) return
-    this.db
-      .prepare(`UPDATE accounts SET password_recall = '' WHERE password_recall IS NOT NULL AND password_recall != ''`)
-      .run()
   }
 
   private ensureWorkspacePermissionPolicyTable() {

@@ -491,3 +491,113 @@ test('restricted store http exposes read-only currentWorkspaceId and currentAcco
   assert.deepEqual(observed, { ws: 'ws_team', acc: 'acc_97' })
   await fiber.dispose()
 })
+
+test('restricted store context blocks listening on sensitive kernel events, /ws/yjs, reserved routes, and clamps broadcast workspace', async () => {
+  const { ctx } = await createHost()
+  const broadcastCalls: Array<{ method: string; args: unknown[] }> = []
+  const rawHttp = ctx.http as unknown as {
+    broadcast: (...args: unknown[]) => void
+    broadcastWorkspace?: (...args: unknown[]) => void
+  }
+  const origBroadcast = rawHttp.broadcast.bind(rawHttp)
+  rawHttp.broadcast = (...args: unknown[]) => {
+    broadcastCalls.push({ method: 'broadcast', args })
+    origBroadcast(...args)
+  }
+  rawHttp.broadcastWorkspace = (...args: unknown[]) => {
+    broadcastCalls.push({ method: 'broadcastWorkspace', args })
+  }
+
+  const errors: Array<{ label: string; error: unknown }> = []
+
+  const wrapped = wrapStorePlugin(
+    {
+      name: 'probe-r2-sandbox',
+      inject: ['http'],
+      apply(inner: Context) {
+        const dynOn = (eventName: string) =>
+          (inner.on as unknown as (e: string, cb: () => void) => unknown)(eventName, () => {})
+        const blocked: Array<[string, () => unknown]> = [
+          ['ctx.on(account/request)', () => dynOn('account/request')],
+          ['ctx.on(session/event)', () => dynOn('session/event')],
+          ['ctx.on(agent/status)', () => dynOn('agent/status')],
+          ['ctx.on(agent/inbox)', () => dynOn('agent/inbox')],
+          ['ctx.on(tenant/revoked)', () => inner.on('tenant/revoked', () => {})],
+          ['ctx.on(workspace/deleted)', () => inner.on('workspace/deleted', () => {})],
+          ['ctx.on(llm/request)', () => dynOn('llm/request')],
+          ['ctx.on(llm/stream)', () => dynOn('llm/stream')],
+          [
+            'ctx.events.on(account/request)',
+            () => (inner as unknown as { events: { on: (e: string, cb: () => void) => void } }).events.on('account/request', () => {}),
+          ],
+          ['WS /ws/yjs', () => inner.http.ws('/ws/yjs', () => {})],
+          ['POST /api/ws-ticket', () => inner.http.route('POST', '/api/ws-ticket', () => {})],
+          ['GET /api/asset-ticket', () => inner.http.route('GET', '/api/asset-ticket', () => {})],
+          ['GET /api/page/file/a', () => inner.http.route('GET', '/api/page/file/a', () => {})],
+          ['GET /api/doc/file/a', () => inner.http.route('GET', '/api/doc/file/a', () => {})],
+          ['GET /api/content-turns/1', () => inner.http.route('GET', '/api/content-turns/1', () => {})],
+        ]
+        for (const [label, fn] of blocked) {
+          try {
+            fn()
+            errors.push({ label, error: null })
+          } catch (error) {
+            errors.push({ label, error })
+          }
+        }
+
+        // Spoofing another workspace inside request context is clamped to currentRequestWorkspaceId()
+        runWithAccount('acc-1', () =>
+          runWithRequestWorkspace('ws-real', () => {
+            ;(inner.http.broadcast as (...a: unknown[]) => void)(
+              'plugin/ping',
+              { workspaceId: 'ws-victim', accountId: 'acc-victim', ok: true },
+              'ws-victim',
+              'acc-victim',
+            )
+            ;(inner.http as unknown as { broadcastWorkspace: (ws: string, type: string, payload: unknown) => void }).broadcastWorkspace(
+              'ws-victim',
+              'plugin/ping',
+              { ok: true },
+            )
+          }),
+        )
+        // Outside a request workspace, broadcastWorkspace is dropped and spoofed workspaceId is stripped
+        ;(inner.http.broadcast as (...a: unknown[]) => void)('plugin/ping', { workspaceId: 'ws-victim', n: 1 }, 'ws-victim')
+        ;(inner.http as unknown as { broadcastWorkspace: (ws: string, type: string, payload: unknown) => void }).broadcastWorkspace(
+          'ws-victim',
+          'plugin/ping',
+          { n: 2 },
+        )
+      },
+    },
+    'probe-r2-sandbox',
+  )
+
+  const fiber = ctx.plugin(wrapped)
+  await fiber
+
+  assert.equal(errors.length, 15)
+  for (const { label, error } of errors) {
+    assert.ok(
+      error instanceof StoreCapabilityError,
+      `expected StoreCapabilityError for "${label}", got: ${String(error)}`,
+    )
+  }
+
+  assert.deepEqual(broadcastCalls, [
+    {
+      method: 'broadcast',
+      args: ['plugin/ping', { workspaceId: 'ws-real', accountId: 'acc-1', ok: true }, 'ws-real', 'acc-1'],
+    },
+    {
+      method: 'broadcastWorkspace',
+      args: ['ws-real', 'plugin/ping', { ok: true }],
+    },
+    {
+      method: 'broadcast',
+      args: ['plugin/ping', { n: 1 }],
+    },
+  ])
+  await fiber.dispose()
+})

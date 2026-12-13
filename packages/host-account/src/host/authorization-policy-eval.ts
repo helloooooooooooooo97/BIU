@@ -329,8 +329,16 @@ export function evaluateAccountAuthorization(
   const resolved = computeEffectiveRole(actor.accountId, resource, deps, new Set(), 0)
   if (resolved && 'reason' in resolved) return resolved
   if (!resolved) return { allowed: false, reason: 'PRIVATE_RESOURCE' }
-  let cappedRole: ResourceRole =
-    membership === 'viewer' || memberKind === 'guest' ? 'viewer' : resolved.effectiveRole
+  const guestExplicitEditor =
+    memberKind === 'guest' &&
+    resource.collection !== '/agents' &&
+    resolved.source === 'direct-grant' &&
+    resolved.effectiveRole === 'editor'
+  let cappedRole: ResourceRole = guestExplicitEditor
+    ? 'editor'
+    : membership === 'viewer' || memberKind === 'guest'
+      ? 'viewer'
+      : resolved.effectiveRole
   // /agents 仅支持可查看（看记录+Fork）与可编辑（改名/改配置，不可对话）；非创建者绝不允许 manager，不能替他人代理发消息执行
   if (resource.collection === '/agents' && resolved.source !== 'ownership') {
     const cap: ResourceRole = deps.agentShareCap ? deps.agentShareCap(resource.workspaceId) : 'editor'

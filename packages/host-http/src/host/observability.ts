@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import pino, { type Logger as PinoLogger } from 'pino'
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from 'prom-client'
 import type { ObservabilityPort } from '@biu/host-runtime/ports'
 
@@ -92,69 +91,9 @@ export function getCurrentRequestLocale(fallback: SupportedLocale = DEFAULT_LOCA
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 
-export interface StructuredLoggerOptions {
-  minLevel?: LogLevel
-  write?: (line: string) => void
-  now?: () => Date
-}
-
-export interface StructuredLogger {
-  debug(msg: string, fields?: Record<string, unknown>): void
-  info(msg: string, fields?: Record<string, unknown>): void
-  warn(msg: string, fields?: Record<string, unknown>): void
-  error(msg: string | Error, fields?: Record<string, unknown>): void
-  child(subScope: string): StructuredLogger
-}
-
 export function resolveLogLevel(): LogLevel {
   const raw = String(process.env.BIU_LOG_LEVEL ?? '').trim().toLowerCase()
   return raw === 'debug' || raw === 'info' || raw === 'warn' || raw === 'error' ? raw : 'info'
-}
-
-/**
- * Create a structured JSON logger backed directly by `pino`,
- * automatically injecting `scope` and the active AsyncLocalStorage `requestId`.
- *
- * @deprecated Use Cordis `ctx.logger(scope)` instead; host logs are unified and exported via `attachHostLoggerExporter`.
- */
-export function createStructuredLogger(scope: string, options?: StructuredLoggerOptions): StructuredLogger {
-  const now = options?.now ?? (() => new Date())
-  const stream = options?.write
-    ? { write: (chunk: string) => options.write!(chunk.endsWith('\n') ? chunk.slice(0, -1) : chunk) }
-    : undefined
-
-  const root = pino(
-    {
-      base: null,
-      level: options?.minLevel ?? resolveLogLevel(),
-      timestamp: () => `,"ts":${JSON.stringify(now().toISOString())}`,
-      formatters: { level: (label) => ({ level: label }) },
-      serializers: { err: pino.stdSerializers.err, error: pino.stdSerializers.err },
-      mixin: () => {
-        const requestId = getCurrentRequestId()
-        return requestId ? { requestId } : {}
-      },
-    },
-    stream,
-  )
-
-  const wrap = (currentScope: string, instance: PinoLogger): StructuredLogger => ({
-    debug: (msg, fields) => (fields ? instance.debug(fields, msg) : instance.debug(msg)),
-    info: (msg, fields) => (fields ? instance.info(fields, msg) : instance.info(msg)),
-    warn: (msg, fields) => (fields ? instance.warn(fields, msg) : instance.warn(msg)),
-    error: (msg, fields) =>
-      msg instanceof Error
-        ? instance.error({ err: msg, ...fields }, msg.message || msg.name)
-        : fields
-          ? instance.error(fields, msg)
-          : instance.error(msg),
-    child: (subScope) => {
-      const next = `${currentScope}:${subScope}`
-      return wrap(next, root.child({ scope: next }))
-    },
-  })
-
-  return wrap(scope, root.child({ scope }))
 }
 
 const UUID_SEG_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

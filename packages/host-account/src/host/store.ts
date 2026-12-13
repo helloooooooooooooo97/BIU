@@ -97,6 +97,8 @@ export class CollabStore {
       createWorkspace: (ownerId, name, now, ownTransaction) =>
         this.workspaces.createWorkspace(ownerId, name, now, ownTransaction),
       listMembers: (actorId, workspaceId, now) => this.workspaces.members(actorId, workspaceId, now),
+      findMember: (actorId, workspaceId, memberId, now) =>
+        this.workspaces.memberProfile(actorId, workspaceId, memberId, now),
     })
     this.plugins = new PluginStore(this.core)
     this.authorization.onInvalidate((scope) => {
@@ -304,6 +306,10 @@ export class CollabStore {
     this.plugins.invalidateUserInstallsCache(workspaceId)
   }
 
+  invalidateAccountCaches(accountId: string) {
+    this.core.invalidateAccountCaches(accountId)
+  }
+
   invalidateRemoteRecordPolicyCaches(workspaceId: string, collection: string, recordId?: string) {
     this.core.invalidateRemoteRecordPolicyCaches(workspaceId, collection, recordId)
   }
@@ -342,14 +348,6 @@ export class CollabStore {
 
   saveAccountProfile(accountId: string, patch: { name?: string; avatar?: string }): Account {
     return this.auth.saveAccountProfile(accountId, patch)
-  }
-
-  rememberPassword(accountId: string, password: string) {
-    return this.auth.rememberPassword(accountId, password)
-  }
-
-  recalledPassword(accountId: string) {
-    return this.auth.recalledPassword(accountId)
   }
 
   assertPassword(accountId: string, password: string) {
@@ -669,8 +667,8 @@ export class CollabStore {
     return this.plugins.reviewPublicPluginSubmission(submissionId, decision, now)
   }
 
-  listPublicPluginReleases(pluginId?: string) {
-    return this.plugins.listPublicPluginReleases(pluginId)
+  listPublicPluginReleases(pluginId?: string, opts?: { includeTakenDown?: boolean }) {
+    return this.plugins.listPublicPluginReleases(pluginId, opts)
   }
 
   isPublicPlugin(pluginId: string): boolean {
