@@ -15,8 +15,6 @@ import {
   castBigIntSql,
   createSqlParams,
   executeBatchInsert,
-  getPgSyncCallCount,
-  getPgSyncCallStats,
   greatestSql,
   inListSql,
   jsonFieldTextSql,
@@ -24,7 +22,6 @@ import {
   notInListSql,
   placeholder,
   placeholders,
-  resetPgSyncCallCount,
   strposSql,
   toByteParam,
   toUint8Array,
@@ -300,10 +297,4 @@ test('PostgresSqlDriver workspace scoping shares one pool, switches search_path 
 
   await driver.close()
   assert.equal(endCalls, 1)
-})
-
-test('pg-sync observability counters reset and report cleanly', () => {
-  resetPgSyncCallCount()
-  assert.equal(getPgSyncCallCount(), 0)
-  assert.deepEqual(getPgSyncCallStats(), { total: 0, byOp: {} })
 })

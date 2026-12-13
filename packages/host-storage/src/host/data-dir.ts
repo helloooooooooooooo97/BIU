@@ -9,10 +9,12 @@ import {
   currentRequestWorkspaceId,
   dataHome,
 } from '@biu/host-runtime/data-paths'
+import { hasExplicitCloudTopologyEnv, isCloudDeploymentEnv } from '@biu/host-runtime/env'
 import { adoptTwoSqlite } from './sqlite-two.ts'
 import { adoptCasAssets } from './adopt-cas-assets.ts'
 import { openAndMigrateBiu } from './biu-migrate.ts'
 import { resolvePostgresDatabaseUrl } from './pg-schema.ts'
+import { assertSqliteAllowed } from './sqlite-open.ts'
 import {
   deleteWorkspaceShardForBase,
   openWorkspaceBiuForBase,
@@ -21,6 +23,12 @@ import {
   workspaceShardExistsForBase,
   workspaceShardPathForBase,
 } from './workspace-shards.ts'
+
+function isCloudNoSqliteMode(): boolean {
+  if (resolvePostgresDatabaseUrl()) return true
+  if (!isCloudDeploymentEnv()) return false
+  return !process.env.VITEST || hasExplicitCloudTopologyEnv()
+}
 
 function mergeDir(src: string, dest: string) {
   mkdirSync(dest, { recursive: true })
@@ -112,10 +120,9 @@ function dataDirSnapshot(
     const parentStat = statSync(parent, { bigint: true })
     const folder = statSync(dir, { bigint: true })
     if (!parentStat.isDirectory() || !folder.isDirectory()) return undefined
-    const pgUrl = resolvePostgresDatabaseUrl()
-    if (pgUrl) {
+    if (isCloudNoSqliteMode()) {
       return {
-        identity: `${folder.dev}:${folder.ino}:${folder.birthtimeNs}:pg`,
+        identity: `${folder.dev}:${folder.ino}:${folder.birthtimeNs}:cloud`,
         parentSig: `${parentStat.dev}:${parentStat.ino}:${parentStat.nlink}:${parentStat.mtimeNs}:${parentStat.ctimeNs}`,
         destSig: `${folder.dev}:${folder.ino}:${folder.nlink}:${folder.mtimeNs}:${folder.ctimeNs}`,
       }
@@ -156,6 +163,11 @@ function hasLegacyData(parent: string, dir: string) {
 export function migrateDataDir(parent: string): string {
   initializedDataDirs.delete(resolve(parent))
   const dest = join(parent, DATA_DIR_NAME)
+  if (isCloudNoSqliteMode()) {
+    mkdirSync(dest, { recursive: true })
+    rememberInitializedDataDir(parent, dest)
+    return dest
+  }
   const src = join(parent, LEGACY_DATA_DIR_NAME)
   if (existsSync(src)) {
     if (!existsSync(dest)) {
@@ -262,11 +274,12 @@ export function workspaceShardExists(workspaceId: string, parent = dataHome()): 
   return workspaceShardExistsForBase(biuSqlitePath(parent), workspaceId)
 }
 
-/** 打开当前或指定空间的 `biu.sqlite` 分片（自动完成迁移与旧单库无损回填）。 */
+/** 打开当前或指定空间的 `biu.sqlite` 分片（仅限本地桌面模式；云端必须使用 SqlDriverPort）。 */
 export function openWorkspaceBiu(
   workspaceId = currentRequestWorkspaceId(),
   opts?: { parent?: string; foreignKeys?: boolean; checkpointOnOpen?: boolean },
 ) {
+  assertSqliteAllowed()
   return openWorkspaceBiuForBase(biuSqlitePath(opts?.parent ?? dataHome()), workspaceId, opts)
 }
 

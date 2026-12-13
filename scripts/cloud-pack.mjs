@@ -24,6 +24,7 @@ const VALID_CLOUD_PROFILES = new Set(['cloud-api', 'cloud-worker'])
  */
 export const CLOUD_DYNAMIC_DRIVER_SPECIFIERS = [
   '@biu/host-drivers-cloud',
+  '@biu/host-drivers-cloud/postgres',
   '@biu/host-drivers-cloud/redis',
   '@biu/host-drivers-cloud/agent-dispatch',
   '@biu/host-drivers-cloud/s3',
@@ -58,8 +59,13 @@ function matchesProfile(item, profile) {
 
 export function readCloudManifest(profile) {
   const config = JSON.parse(readFileSync(join(root, 'cordis.plugins.json'), 'utf8'))
+  const host = (config.host ?? [])
+    .filter((item) => matchesProfile(item, profile))
+    .map((item) =>
+      item.id === 'driver-sql' ? { ...item, package: '@biu/host-drivers-cloud/postgres' } : { ...item },
+    )
   return {
-    host: (config.host ?? []).filter((item) => matchesProfile(item, profile)),
+    host,
     web: profile === 'cloud-api' ? (config.web ?? []).filter((item) => matchesProfile(item, profile)) : [],
     plugins: (config.plugins ?? []).filter((item) => matchesProfile(item, profile)),
   }
@@ -103,30 +109,14 @@ export function configuredEntries(manifest, repoRoot = root) {
   })
 }
 
-async function bundleStorageWorkerFiles(esbuildBuild, outHostDir, repoRoot = root) {
-  const storageHostDir = join(repoRoot, 'packages', 'host-storage', 'src', 'host')
-  if (!existsSync(storageHostDir)) return []
-  const workerFiles = readdirSync(storageHostDir)
-    .filter((file) => file.endsWith('.mjs'))
-    .sort()
-  for (const workerFile of workerFiles) {
-    const srcPath = join(storageHostDir, workerFile)
-    const dstPath = join(outHostDir, workerFile)
-    await esbuildBuild({
-      entryPoints: [srcPath],
-      outfile: dstPath,
-      bundle: true,
-      platform: 'node',
-      format: 'esm',
-      target: 'node24',
-      banner: { js: ESM_CJS_REQUIRE_BANNER },
-      sourcemap: false,
-      legalComments: 'none',
-      external: EXTERNAL_RUNTIME_PACKAGES,
-      logLevel: 'info',
-    })
-  }
-  return workerFiles
+/**
+ * Cloud builds run exclusively on PostgreSQL 16 (`PostgresSqlDriver`).
+ * SQLite read workers (`sqlite-read-worker.mjs`) are desktop-only and must never be
+ * bundled into `pack-cloud-api` or `pack-cloud-worker`. `pg-sql-translate.mjs` is
+ * statically imported by `pg-driver.ts` and bundled inline into `host/index.mjs`.
+ */
+async function bundleStorageWorkerFiles() {
+  return []
 }
 
 export async function packCloud(profile = parseProfile(), options = {}) {
@@ -173,7 +163,7 @@ export async function packCloud(profile = parseProfile(), options = {}) {
     external: EXTERNAL_RUNTIME_PACKAGES,
     logLevel: 'info',
   })
-  const workerFiles = await bundleStorageWorkerFiles(build, join(outDir, 'host'), repoRoot)
+  const workerFiles = await bundleStorageWorkerFiles()
   console.log(
     `[cloud-pack] built ${profile} -> ${outDir} (${entries.length} packages, ${workerFiles.length} storage workers)`,
   )

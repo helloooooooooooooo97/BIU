@@ -16,3 +16,7 @@ export {
   RedisAgentDispatchDriver,
   type RedisAgentDispatchConfig,
 } from './redis-agent-dispatch.ts'
+export {
+  PostgresDriverService,
+  type PostgresDriverPluginConfig,
+} from './postgres-driver-plugin.ts'

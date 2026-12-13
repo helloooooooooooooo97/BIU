@@ -38,6 +38,25 @@ export type AccountSqliteDb = {
   }
 }
 
+type DatabaseSync = import('node:sqlite').DatabaseSync
+
+const PG_SYNC_DISABLED_ERROR =
+  'SQLite sync database handle is not available in PostgreSQL mode; use SqlDriverPort async methods'
+
+function createPostgresSyncGuardDb(): DatabaseSync {
+  return {
+    isPostgres: true,
+    isOpen: true,
+    close() {},
+    exec() {
+      throw new Error(PG_SYNC_DISABLED_ERROR)
+    },
+    prepare() {
+      throw new Error(PG_SYNC_DISABLED_ERROR)
+    },
+  } as unknown as DatabaseSync
+}
+
 export class AccountService extends Service implements AccountServicePort {
   store: CollabStore
   authorization: AuthorizationService
@@ -56,7 +75,10 @@ export class AccountService extends Service implements AccountServicePort {
     const sqlDriver =
       config.sqlDriver ??
       (!config.sqlitePath || registeredDriver?.dialect === 'postgres' ? registeredDriver : undefined)
-    const db = openAndMigrateBiu(config.sqlitePath ?? biuSqlitePath())
+    const db =
+      sqlDriver?.dialect === 'postgres'
+        ? createPostgresSyncGuardDb()
+        : openAndMigrateBiu(config.sqlitePath ?? biuSqlitePath())
     this.db = db
     this.store = new CollabStore(db, sqlDriver)
     this.authorization = this.store.authorization

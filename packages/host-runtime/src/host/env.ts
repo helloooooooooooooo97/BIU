@@ -61,6 +61,43 @@ export function resolveDatabaseUrl(env: Record<string, string | undefined> = pro
   return String(env.BIU_DATABASE_URL ?? '').trim() || String(env.DATABASE_URL ?? '').trim()
 }
 
+export function isPostgresUrl(raw: string | undefined): boolean {
+  return /^postgres(?:ql)?:\/\//i.test(String(raw ?? '').trim())
+}
+
+export const CLOUD_POSTGRES_REQUIRED_ERROR =
+  'Cloud deployments require PostgreSQL 16: set BIU_DATABASE_URL (or DATABASE_URL) to a valid postgres:// or postgresql:// connection URL. ' +
+  'SQLite is local desktop-only (set BIU_ONLINE=0 or BIU_PROFILE=desktop for local desktop mode).'
+
+/**
+ * True when an explicit cloud profile (`cloud-api` / `cloud-worker`) or cloud deployment mode
+ * (`cloud-monolith` / `cloud-split` / `monolith` / `split`) is configured in `env`.
+ */
+export function hasExplicitCloudTopologyEnv(env: Record<string, string | undefined> = process.env): boolean {
+  const mode = String(env.BIU_DEPLOYMENT_MODE ?? '').trim().toLowerCase()
+  if (mode === 'monolith' || mode === 'cloud-monolith' || mode === 'split' || mode === 'cloud-split') {
+    return true
+  }
+  const profile = String(env.BIU_PROFILE ?? '').trim().toLowerCase()
+  return profile === 'cloud-api' || profile === 'cloud-worker'
+}
+
+/**
+ * True when the environment targets a cloud deployment (`BIU_ONLINE=1`, `BIU_PROFILE=cloud-api|cloud-worker`,
+ * or `BIU_DEPLOYMENT_MODE=cloud-monolith|cloud-split`), unless explicitly forced to desktop mode.
+ */
+export function isCloudDeploymentEnv(env: Record<string, string | undefined> = process.env): boolean {
+  const mode = String(env.BIU_DEPLOYMENT_MODE ?? '').trim().toLowerCase()
+  if (mode === 'desktop') return false
+  if (mode === 'monolith' || mode === 'cloud-monolith' || mode === 'split' || mode === 'cloud-split') {
+    return true
+  }
+  const profile = String(env.BIU_PROFILE ?? '').trim().toLowerCase()
+  if (profile === 'desktop') return false
+  if (profile === 'cloud-api' || profile === 'cloud-worker') return true
+  return env.BIU_ONLINE === '1'
+}
+
 export function resolveRedisUrl(env: Record<string, string | undefined> = process.env): string {
   return String(env.BIU_REDIS_URL ?? '').trim() || String(env.REDIS_URL ?? '').trim()
 }
@@ -105,7 +142,6 @@ export function assertValidRedisUrl(raw: string | undefined): void {
 
 const VALID_DEPLOYMENT_MODES = new Set([
   'desktop',
-  'standalone',
   'monolith',
   'cloud-monolith',
   'split',
@@ -121,6 +157,7 @@ export interface ValidatedHostEnv {
 /**
  * Normalizes fallback aliases (`DATABASE_URL` / `REDIS_URL`) and validates configured cloud
  * connection URLs and deployment mode flags at startup before host plugins boot.
+ * Enforces the hard boundary: Cloud deployments REQUIRE PostgreSQL 16; SQLite is desktop-only.
  */
 export function validateHostEnv(env: Record<string, string | undefined> = process.env): ValidatedHostEnv {
   applyCloudEnvAliases(env)
@@ -129,12 +166,23 @@ export function validateHostEnv(env: Record<string, string | undefined> = proces
   const s3Bucket = String(env.BIU_S3_BUCKET ?? '').trim()
   const deploymentMode = String(env.BIU_DEPLOYMENT_MODE ?? '').trim().toLowerCase()
 
-  assertValidDatabaseUrl(databaseUrl)
-  assertValidRedisUrl(redisUrl)
+  if (deploymentMode === 'standalone') {
+    throw new Error(
+      'Invalid BIU_DEPLOYMENT_MODE "standalone": standalone SQLite cloud mode has been removed. ' +
+        'Cloud deployments require PostgreSQL 16 (use cloud-monolith or cloud-split; SQLite is desktop-only).',
+    )
+  }
   if (deploymentMode && !VALID_DEPLOYMENT_MODES.has(deploymentMode)) {
     throw new Error(
-      `Invalid BIU_DEPLOYMENT_MODE "${env.BIU_DEPLOYMENT_MODE}": expected desktop, standalone, cloud-monolith, or cloud-split`,
+      `Invalid BIU_DEPLOYMENT_MODE "${env.BIU_DEPLOYMENT_MODE}": expected desktop, cloud-monolith, or cloud-split`,
     )
+  }
+
+  assertValidDatabaseUrl(databaseUrl)
+  assertValidRedisUrl(redisUrl)
+
+  if (isCloudDeploymentEnv(env) && !isPostgresUrl(databaseUrl)) {
+    throw new Error(CLOUD_POSTGRES_REQUIRED_ERROR)
   }
 
   return { databaseUrl, redisUrl, s3Bucket }

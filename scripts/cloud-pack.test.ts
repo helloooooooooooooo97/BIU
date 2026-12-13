@@ -1,11 +1,10 @@
 // @vitest-environment node
 import assert from 'node:assert/strict'
 import { execFileSync, fork } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { afterEach, test } from 'vitest'
 import {
   CLOUD_DYNAMIC_DRIVER_SPECIFIERS,
@@ -14,6 +13,7 @@ import {
   packCloud,
   readCloudManifest,
 } from './cloud-pack.mjs'
+import { configuredHostEntries as configuredDesktopHostEntries } from './electron-pack.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
 const tempDirs: string[] = []
@@ -39,7 +39,102 @@ async function allocateFreePort(): Promise<number> {
   })
 }
 
-test('configuredEntries always includes all @biu/host-drivers-cloud/* dynamic entrypoints for cloud-api and cloud-worker', () => {
+function listAllSqliteFiles(dir: string): string[] {
+  if (!existsSync(dir)) return []
+  const found: string[] = []
+  for (const ent of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, ent.name)
+    if (ent.isDirectory()) {
+      found.push(...listAllSqliteFiles(full))
+    } else if (ent.name.includes('.sqlite')) {
+      found.push(full)
+    }
+  }
+  return found
+}
+
+function resolveDockerBin(): string | null {
+  const env = { ...process.env, PATH: `${process.env.PATH ?? ''}:/usr/local/bin` }
+  try {
+    execFileSync('docker', ['info'], { env, stdio: 'ignore', timeout: 5_000 })
+    return 'docker'
+  } catch {
+    return null
+  }
+}
+
+async function startDisposablePostgres16(): Promise<{ url: string; stop: () => void } | null> {
+  const existingUrl = String(process.env.BIU_TEST_PG_URL ?? '').trim()
+  if (existingUrl) {
+    return { url: existingUrl, stop: () => undefined }
+  }
+  const docker = resolveDockerBin()
+  if (!docker) return null
+
+  const env = { ...process.env, PATH: `${process.env.PATH ?? ''}:/usr/local/bin` }
+  const port = await allocateFreePort()
+  const containerName = `biu-cloud-pack-pg16-${process.pid}-${Date.now()}`
+  try {
+    execFileSync(
+      docker,
+      [
+        'run',
+        '-d',
+        '--rm',
+        '--name',
+        containerName,
+        '-e',
+        'POSTGRES_USER=biu',
+        '-e',
+        'POSTGRES_PASSWORD=biu_pack_secret',
+        '-e',
+        'POSTGRES_DB=biu',
+        '-p',
+        `127.0.0.1:${port}:5432`,
+        'postgres:16-alpine',
+      ],
+      { env, stdio: 'pipe', timeout: 20_000 },
+    )
+  } catch {
+    return null
+  }
+
+  const stop = () => {
+    try {
+      execFileSync(docker, ['rm', '-f', containerName], { env, stdio: 'ignore', timeout: 10_000 })
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // Wait for PG 16 TCP readiness (`pg_isready -h 127.0.0.1`)
+  const deadline = Date.now() + 25_000
+  let ready = false
+  while (Date.now() < deadline) {
+    try {
+      execFileSync(docker, ['exec', containerName, 'pg_isready', '-h', '127.0.0.1', '-U', 'biu', '-d', 'biu'], {
+        env,
+        stdio: 'ignore',
+        timeout: 3_000,
+      })
+      ready = true
+      break
+    } catch {
+      await new Promise((r) => setTimeout(r, 300))
+    }
+  }
+  if (!ready) {
+    stop()
+    throw new Error('Disposable PostgreSQL 16 container failed to become ready within 25s')
+  }
+
+  return {
+    url: `postgres://biu:biu_pack_secret@127.0.0.1:${port}/biu`,
+    stop,
+  }
+}
+
+test('configuredEntries enforces physical Cloud/Desktop SQL driver split across cloud-pack and electron-pack', () => {
   for (const profile of ['cloud-api', 'cloud-worker'] as const) {
     const manifest = readCloudManifest(profile)
     const entries = configuredEntries(manifest, REPO_ROOT)
@@ -49,6 +144,12 @@ test('configuredEntries always includes all @biu/host-drivers-cloud/* dynamic en
       assert.ok(specifiers.has(cloudDriver), `${profile} missing dynamic cloud driver ${cloudDriver}`)
     }
 
+    assert.equal(specifiers.has('@biu/host-drivers-cloud/postgres'), true)
+    assert.equal(
+      specifiers.has('@biu/host-drivers-local/sqlite'),
+      false,
+      `${profile} must NEVER bundle local desktop SQLite driver`,
+    )
     assert.equal(specifiers.has('@biu/host-lsp'), false, `${profile} must exclude desktop-only @biu/host-lsp`)
     assert.equal(
       specifiers.has('@biu/host-account/desktop-cloud-link'),
@@ -57,11 +158,23 @@ test('configuredEntries always includes all @biu/host-drivers-cloud/* dynamic en
     )
     assert.equal(specifiers.has('@biu/host-http'), profile === 'cloud-api')
   }
+
+  // Desktop Electron build must include @biu/host-drivers-local/sqlite and ZERO @biu/host-drivers-cloud packages
+  const desktopEntries = configuredDesktopHostEntries('desktop')
+  const desktopSpecifiers = new Set(desktopEntries.map((e: { specifier: string }) => e.specifier))
+  assert.equal(desktopSpecifiers.has('@biu/host-drivers-local/sqlite'), true)
+  for (const spec of desktopSpecifiers) {
+    assert.equal(
+      spec === '@biu/host-drivers-cloud' || spec.startsWith('@biu/host-drivers-cloud/'),
+      false,
+      `desktop Electron build must NOT bundle cloud driver: ${spec}`,
+    )
+  }
 })
 
 test(
-  'packCloud builds pack-cloud-api and pack-cloud-worker with ESM CJS require shim, bundled workers, and boots packed runtime cleanly',
-  { timeout: 60_000 },
+  'packCloud excludes SQLite/pg-sync workers, fails fast without PostgreSQL, and boots cloud-monolith & cloud-split against real PostgreSQL 16',
+  { timeout: 90_000 },
   async () => {
     const workDir = mkdtempSync(join(tmpdir(), 'biu-cloud-pack-test-'))
     tempDirs.push(workDir)
@@ -81,199 +194,85 @@ test(
       const bundleCode = readFileSync(indexPath, 'utf8')
       assert.ok(
         bundleCode.startsWith(ESM_CJS_REQUIRE_BANNER),
-        'bundled host/index.mjs must include ESM createRequire banner for CJS deps (pg, ioredis, piscina)',
+        'bundled host/index.mjs must include ESM createRequire banner for CJS deps (pg, ioredis)',
       )
       for (const spec of CLOUD_DYNAMIC_DRIVER_SPECIFIERS) {
         assert.ok(bundleCode.includes(spec), `bundle must register ${spec} in packagedHostModules`)
       }
 
-      // Verify storage worker .mjs files (e.g. sqlite-read-worker.mjs, pg-sync-worker.mjs if present) are bundled into host/
-      assert.ok(packed.workerFiles.includes('sqlite-read-worker.mjs'))
-      for (const workerFile of packed.workerFiles) {
-        assert.ok(existsSync(join(packed.outDir, 'host', workerFile)))
-      }
+      // Gate (a): Neither pg-sync-worker.mjs nor sqlite-read-worker.mjs exists in packed cloud artifacts
+      assert.equal(existsSync(join(packed.outDir, 'host', 'pg-sync-worker.mjs')), false)
+      assert.equal(existsSync(join(packed.outDir, 'host', 'sqlite-read-worker.mjs')), false)
+      assert.equal(packed.workerFiles.includes('pg-sync-worker.mjs'), false)
+      assert.equal(packed.workerFiles.includes('sqlite-read-worker.mjs'), false)
     }
-
-    // 1. Execute the bundled sqlite-read-worker.mjs in a fresh Node subprocess to prove worker execution works from pack-cloud-api/host/
-    const sampleDbPath = join(workDir, 'worker-probe.sqlite')
-    const workerUrl = pathToFileURL(join(apiOut, 'host', 'sqlite-read-worker.mjs')).href
-    const workerOutJson = execFileSync(
-      process.execPath,
-      [
-        '--input-type=module',
-        '-e',
-        [
-          `import { DatabaseSync } from 'node:sqlite'`,
-          `const db = new DatabaseSync(${JSON.stringify(sampleDbPath)})`,
-          `db.exec('CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (42);')`,
-          `db.close()`,
-          `const mod = await import(${JSON.stringify(workerUrl)})`,
-          `const row = mod.default({ dbPath: ${JSON.stringify(sampleDbPath)}, op: 'get', sql: 'SELECT n FROM t' })`,
-          `mod.default({ dbPath: ${JSON.stringify(sampleDbPath)}, op: 'close' })`,
-          `process.stdout.write(JSON.stringify(row))`,
-        ].join('\n'),
-      ],
-      { cwd: apiOut, encoding: 'utf8' },
-    )
-    assert.deepEqual(JSON.parse(workerOutJson), { n: 42 })
 
     // Link runtime node_modules so packed bundle resolves externalized runtime deps (cordis, ws, yaml, esbuild, mcp sdk)
     symlinkSync(join(REPO_ROOT, 'node_modules'), join(apiOut, 'node_modules'), 'dir')
 
-    // 2. Boot packed cloud-api in standalone mode (embedded SQLite + memory bus + local-fs blob) and verify /healthz
-    const standalonePort = await allocateFreePort()
-    const standaloneHome = join(workDir, 'standalone-home')
-    const standaloneEnv: NodeJS.ProcessEnv = {
+    const baseEnv: NodeJS.ProcessEnv = {
       ...process.env,
-      PORT: String(standalonePort),
       SHARE_PORT: '0',
       HTTP_HOST: '127.0.0.1',
-      BIU_HOME: standaloneHome,
       BIU_CONTAINER_SANDBOX: '1',
-    }
-    delete standaloneEnv.VITEST
-    delete standaloneEnv.BIU_DATABASE_URL
-    delete standaloneEnv.DATABASE_URL
-    delete standaloneEnv.BIU_REDIS_URL
-    delete standaloneEnv.REDIS_URL
-    delete standaloneEnv.BIU_S3_BUCKET
-
-    const childStandalone = fork(join(apiOut, 'host', 'index.mjs'), [], {
-      cwd: apiOut,
-      env: standaloneEnv,
-      stdio: 'pipe',
-    })
-    let standaloneStderr = ''
-    childStandalone.stderr?.on('data', (chunk) => {
-      standaloneStderr += String(chunk)
-    })
-
-    try {
-      await new Promise<void>((resolveReady, rejectReady) => {
-        const timer = setTimeout(() => {
-          rejectReady(new Error(`packed cloud-api standalone boot timed out. stderr=${standaloneStderr}`))
-        }, 15_000)
-        childStandalone.on('message', (msg: unknown) => {
-          if (msg && typeof msg === 'object' && (msg as { type?: string }).type === 'biu:host-ready') {
-            clearTimeout(timer)
-            resolveReady()
-          }
-        })
-        childStandalone.once('exit', (code) => {
-          clearTimeout(timer)
-          rejectReady(new Error(`packed cloud-api exited early (${code}): ${standaloneStderr}`))
-        })
-      })
-
-      const res = await fetch(`http://127.0.0.1:${standalonePort}/healthz`)
-      assert.equal(res.status, 200)
-      const health = (await res.json()) as {
-        ok: boolean
-        profile: string
-        topology: string
-        dialect: string
-        sql: { dialect: string; ok: boolean }
-        realtime: { driver: string; ok: boolean }
-        blob: { driver: string }
-        agentDispatch: { driver: string }
-      }
-      assert.equal(health.ok, true)
-      assert.equal(health.profile, 'cloud-api')
-      assert.equal(health.topology, 'standalone')
-      assert.equal(health.dialect, 'sqlite')
-      assert.equal(health.sql.dialect, 'sqlite')
-      assert.equal(health.sql.ok, true)
-      assert.equal(health.realtime.driver, 'memory')
-      assert.equal(health.blob.driver, 'local-fs')
-      assert.equal(health.agentDispatch.driver, 'in-process')
-    } finally {
-      if (childStandalone.exitCode === null && childStandalone.signalCode === null) {
-        childStandalone.kill('SIGTERM')
-        await new Promise((r) => childStandalone.once('exit', r))
-      }
-    }
-
-    // 3a. Boot packed cloud-api with Redis + S3 env flags against closed local ports to prove dynamic cloud driver
-    //     loading from packagedHostModules AND CJS require() inside bundled `ioredis` / `@aws-sdk/client-s3`!
-    const closedPort = await allocateFreePort()
-    const cloudDriverPort = await allocateFreePort()
-    const cloudEnv: NodeJS.ProcessEnv = {
-      ...standaloneEnv,
-      PORT: String(cloudDriverPort),
-      BIU_HOME: join(workDir, 'cloud-drivers-home'),
-      REDIS_URL: `redis://127.0.0.1:${closedPort}`,
-      BIU_S3_BUCKET: 'test-packed-bucket',
-      BIU_S3_ENDPOINT: `http://127.0.0.1:${closedPort}`,
-      BIU_S3_ACCESS_KEY_ID: 'minio',
-      BIU_S3_SECRET_ACCESS_KEY: 'miniosecret',
       BIU_ASSET_SIGN_SECRET: 'packed-test-asset-secret-32bytes!!',
+      BIU_SECRET_KEY: 'packed-test-master-secret-32bytes!!',
     }
+    delete baseEnv.VITEST
+    delete baseEnv.BIU_DATABASE_URL
+    delete baseEnv.DATABASE_URL
+    delete baseEnv.BIU_REDIS_URL
+    delete baseEnv.REDIS_URL
+    delete baseEnv.BIU_S3_BUCKET
+    delete baseEnv.BIU_DEPLOYMENT_MODE
 
-    const childCloud = fork(join(apiOut, 'host', 'index.mjs'), [], {
+    // Gate (b): Booting packed cloud-api WITHOUT DATABASE_URL must fail fast with a clear PostgreSQL-required error
+    const noPgPort = await allocateFreePort()
+    const noPgHome = join(workDir, 'no-pg-home')
+    const childNoPg = fork(join(apiOut, 'host', 'index.mjs'), [], {
       cwd: apiOut,
-      env: cloudEnv,
+      env: {
+        ...baseEnv,
+        PORT: String(noPgPort),
+        BIU_HOME: noPgHome,
+      },
       stdio: 'pipe',
     })
-    let cloudStderr = ''
-    childCloud.stderr?.on('data', (chunk) => {
-      cloudStderr += String(chunk)
+    let noPgStderr = ''
+    childNoPg.stderr?.on('data', (chunk) => {
+      noPgStderr += String(chunk)
     })
-
     try {
-      await new Promise<void>((resolveReady, rejectReady) => {
+      const exitCode = await new Promise<number | null>((resolveExit, rejectExit) => {
         const timer = setTimeout(() => {
-          rejectReady(new Error(`packed cloud-api Redis/S3 boot timed out. stderr=${cloudStderr}`))
+          rejectExit(new Error(`packed cloud-api without DATABASE_URL did not fail fast. stderr=${noPgStderr}`))
         }, 15_000)
-        childCloud.on('message', (msg: unknown) => {
-          if (msg && typeof msg === 'object' && (msg as { type?: string }).type === 'biu:host-ready') {
-            clearTimeout(timer)
-            resolveReady()
-          }
-        })
-        childCloud.once('exit', (code) => {
+        childNoPg.once('exit', (code) => {
           clearTimeout(timer)
-          rejectReady(new Error(`packed cloud-api Redis/S3 exited early (${code}): ${cloudStderr}`))
+          resolveExit(code)
         })
       })
-
-      assert.equal(cloudStderr.includes('Dynamic require of'), false)
-      const res = await fetch(`http://127.0.0.1:${cloudDriverPort}/healthz`)
-      const body = (await res.json()) as {
-        ok: boolean
-        profile: string
-        topology: string
-        dialect: string
-        sql: { dialect: string; ok: boolean }
-        realtime: { driver: string; ok: boolean }
-        blob: { driver: string }
-        agentDispatch: { driver: string }
-      }
-      assert.equal(body.ok, false) // closed Redis port probed cleanly -> 503
-      assert.equal(res.status, 503)
-      assert.equal(body.profile, 'cloud-api')
-      assert.equal(body.topology, 'cloud-split')
-      assert.equal(body.dialect, 'sqlite')
-      assert.equal(body.realtime.driver, 'redis')
-      assert.equal(body.realtime.ok, false)
-      assert.equal(body.blob.driver, 's3')
-      assert.equal(body.agentDispatch.driver, 'redis')
+      assert.notEqual(exitCode, 0, 'cloud-api without DATABASE_URL must exit non-zero')
+      assert.match(noPgStderr, /Cloud deployments require PostgreSQL 16/i)
+      assert.deepEqual(listAllSqliteFiles(noPgHome), [], 'must not create any .sqlite files on failed boot')
     } finally {
-      if (childCloud.exitCode === null && childCloud.signalCode === null) {
-        childCloud.kill('SIGTERM')
-        await new Promise((r) => childCloud.once('exit', r))
+      if (childNoPg.exitCode === null && childNoPg.signalCode === null) {
+        childNoPg.kill('SIGTERM')
+        await new Promise((r) => childNoPg.once('exit', r))
       }
     }
 
-    // 3b. Boot packed cloud-api with DATABASE_URL=postgres://... pointing to a closed port to verify
-    //     bundled `pg` + `pg-sync-worker.mjs` resolve and execute cleanly (failing closed on ECONNREFUSED
-    //     with zero `Dynamic require` or missing worker module errors).
+    // Closed PG port probe: bundled `pg` resolves cleanly without Dynamic require / ERR_MODULE_NOT_FOUND,
+    // and /healthz probes PostgreSQL cleanly (503 with sql.ok = false, dialect = 'postgres').
+    const closedPort = await allocateFreePort()
     const pgProbePort = await allocateFreePort()
+    const pgClosedHome = join(workDir, 'cloud-pg-closed-home')
     const childPgClosed = fork(join(apiOut, 'host', 'index.mjs'), [], {
       cwd: apiOut,
       env: {
-        ...standaloneEnv,
+        ...baseEnv,
         PORT: String(pgProbePort),
-        BIU_HOME: join(workDir, 'cloud-pg-closed-home'),
+        BIU_HOME: pgClosedHome,
         DATABASE_URL: `postgres://biu:secret@127.0.0.1:${closedPort}/biu`,
       },
       stdio: 'pipe',
@@ -283,24 +282,184 @@ test(
       pgClosedStderr += String(chunk)
     })
     try {
-      const exitCode = await new Promise<number | null>((resolveExit, rejectExit) => {
+      await new Promise<void>((resolveReady, rejectReady) => {
         const timer = setTimeout(() => {
-          rejectExit(new Error(`packed cloud-api closed-PG probe timed out. stderr=${pgClosedStderr}`))
+          rejectReady(new Error(`packed cloud-api closed-PG probe timed out. stderr=${pgClosedStderr}`))
         }, 15_000)
+        childPgClosed.on('message', (msg: unknown) => {
+          if (msg && typeof msg === 'object' && (msg as { type?: string }).type === 'biu:host-ready') {
+            clearTimeout(timer)
+            resolveReady()
+          }
+        })
         childPgClosed.once('exit', (code) => {
           clearTimeout(timer)
-          resolveExit(code)
+          rejectReady(new Error(`packed cloud-api closed-PG exited early (${code}): ${pgClosedStderr}`))
         })
       })
-      assert.notEqual(exitCode, 0)
       assert.equal(pgClosedStderr.includes('Dynamic require of'), false)
       assert.equal(pgClosedStderr.includes('ERR_MODULE_NOT_FOUND'), false)
-      assert.match(pgClosedStderr, /ECONNREFUSED|boot failed/i)
+      const res = await fetch(`http://127.0.0.1:${pgProbePort}/healthz`)
+      assert.equal(res.status, 503)
+      const body = (await res.json()) as {
+        ok: boolean
+        dialect: string
+        topology: string
+        sql: { dialect: string; ok: boolean }
+      }
+      assert.equal(body.ok, false)
+      assert.equal(body.dialect, 'postgres')
+      assert.equal(body.topology, 'cloud-monolith')
+      assert.equal(body.sql.dialect, 'postgres')
+      assert.equal(body.sql.ok, false)
+      assert.deepEqual(listAllSqliteFiles(pgClosedHome), [], 'closed-PG probe must create ZERO .sqlite files')
     } finally {
       if (childPgClosed.exitCode === null && childPgClosed.signalCode === null) {
         childPgClosed.kill('SIGTERM')
         await new Promise((r) => childPgClosed.once('exit', r))
       }
+    }
+
+    // Gate (c): Boot packed cloud-api against real OrbStack PostgreSQL 16 (cloud-monolith + cloud-split with Redis)
+    const pg = await startDisposablePostgres16()
+    if (!pg) {
+      return
+    }
+    try {
+      // (c1) cloud-monolith: PG 16 + zero Redis/S3 -> dialect: "postgres", topology: "cloud-monolith", 0 .sqlite files
+      const monolithPort = await allocateFreePort()
+      const monolithHome = join(workDir, 'cloud-monolith-home')
+      const childMonolith = fork(join(apiOut, 'host', 'index.mjs'), [], {
+        cwd: apiOut,
+        env: {
+          ...baseEnv,
+          PORT: String(monolithPort),
+          BIU_HOME: monolithHome,
+          DATABASE_URL: pg.url,
+        },
+        stdio: 'pipe',
+      })
+      let monolithStderr = ''
+      childMonolith.stderr?.on('data', (chunk) => {
+        monolithStderr += String(chunk)
+      })
+      try {
+        await new Promise<void>((resolveReady, rejectReady) => {
+          const timer = setTimeout(() => {
+            rejectReady(new Error(`packed cloud-api cloud-monolith boot timed out. stderr=${monolithStderr}`))
+          }, 20_000)
+          childMonolith.on('message', (msg: unknown) => {
+            if (msg && typeof msg === 'object' && (msg as { type?: string }).type === 'biu:host-ready') {
+              clearTimeout(timer)
+              resolveReady()
+            }
+          })
+          childMonolith.once('exit', (code) => {
+            clearTimeout(timer)
+            rejectReady(new Error(`packed cloud-api cloud-monolith exited early (${code}): ${monolithStderr}`))
+          })
+        })
+
+        const res = await fetch(`http://127.0.0.1:${monolithPort}/healthz`)
+        assert.equal(res.status, 200)
+        const health = (await res.json()) as {
+          ok: boolean
+          profile: string
+          topology: string
+          dialect: string
+          sql: { dialect: string; ok: boolean }
+          realtime: { driver: string; ok: boolean }
+          blob: { driver: string }
+          agentDispatch: { driver: string }
+        }
+        assert.equal(health.ok, true)
+        assert.equal(health.profile, 'cloud-api')
+        assert.equal(health.topology, 'cloud-monolith')
+        assert.equal(health.dialect, 'postgres')
+        assert.equal(health.sql.dialect, 'postgres')
+        assert.equal(health.sql.ok, true)
+        assert.equal(health.realtime.driver, 'memory')
+        assert.equal(health.blob.driver, 'local-fs')
+        assert.equal(health.agentDispatch.driver, 'in-process')
+        assert.deepEqual(listAllSqliteFiles(monolithHome), [], 'cloud-monolith must create ZERO .sqlite files')
+      } finally {
+        if (childMonolith.exitCode === null && childMonolith.signalCode === null) {
+          childMonolith.kill('SIGTERM')
+          await new Promise((r) => childMonolith.once('exit', r))
+        }
+      }
+
+      // (c2) cloud-split: PG 16 + Redis + S3 flags -> dialect: "postgres", topology: "cloud-split", 0 .sqlite files
+      const splitPort = await allocateFreePort()
+      const splitHome = join(workDir, 'cloud-split-home')
+      const childSplit = fork(join(apiOut, 'host', 'index.mjs'), [], {
+        cwd: apiOut,
+        env: {
+          ...baseEnv,
+          PORT: String(splitPort),
+          BIU_HOME: splitHome,
+          DATABASE_URL: pg.url,
+          REDIS_URL: `redis://127.0.0.1:${closedPort}`,
+          BIU_S3_BUCKET: 'test-packed-bucket',
+          BIU_S3_ENDPOINT: `http://127.0.0.1:${closedPort}`,
+          BIU_S3_ACCESS_KEY_ID: 'minio',
+          BIU_S3_SECRET_ACCESS_KEY: 'miniosecret',
+        },
+        stdio: 'pipe',
+      })
+      let splitStderr = ''
+      childSplit.stderr?.on('data', (chunk) => {
+        splitStderr += String(chunk)
+      })
+      try {
+        await new Promise<void>((resolveReady, rejectReady) => {
+          const timer = setTimeout(() => {
+            rejectReady(new Error(`packed cloud-api cloud-split boot timed out. stderr=${splitStderr}`))
+          }, 20_000)
+          childSplit.on('message', (msg: unknown) => {
+            if (msg && typeof msg === 'object' && (msg as { type?: string }).type === 'biu:host-ready') {
+              clearTimeout(timer)
+              resolveReady()
+            }
+          })
+          childSplit.once('exit', (code) => {
+            clearTimeout(timer)
+            rejectReady(new Error(`packed cloud-api cloud-split exited early (${code}): ${splitStderr}`))
+          })
+        })
+
+        assert.equal(splitStderr.includes('Dynamic require of'), false)
+        const res = await fetch(`http://127.0.0.1:${splitPort}/healthz`)
+        assert.equal(res.status, 503) // closed Redis port probed cleanly
+        const body = (await res.json()) as {
+          ok: boolean
+          profile: string
+          topology: string
+          dialect: string
+          sql: { dialect: string; ok: boolean }
+          realtime: { driver: string; ok: boolean }
+          blob: { driver: string }
+          agentDispatch: { driver: string }
+        }
+        assert.equal(body.ok, false)
+        assert.equal(body.profile, 'cloud-api')
+        assert.equal(body.topology, 'cloud-split')
+        assert.equal(body.dialect, 'postgres')
+        assert.equal(body.sql.dialect, 'postgres')
+        assert.equal(body.sql.ok, true)
+        assert.equal(body.realtime.driver, 'redis')
+        assert.equal(body.realtime.ok, false)
+        assert.equal(body.blob.driver, 's3')
+        assert.equal(body.agentDispatch.driver, 'redis')
+        assert.deepEqual(listAllSqliteFiles(splitHome), [], 'cloud-split must create ZERO .sqlite files')
+      } finally {
+        if (childSplit.exitCode === null && childSplit.signalCode === null) {
+          childSplit.kill('SIGTERM')
+          await new Promise((r) => childSplit.once('exit', r))
+        }
+      }
+    } finally {
+      pg.stop()
     }
   },
 )

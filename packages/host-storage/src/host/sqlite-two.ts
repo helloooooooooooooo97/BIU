@@ -1,6 +1,6 @@
 import { existsSync, rmSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
-import { openSqlite, quoteSqlitePath } from './sqlite-open.ts'
+import { assertSqliteAllowed, openSqlite, quoteSqlitePath } from './sqlite-open.ts'
 import { migrateEvents } from './events-migrate.ts'
 
 const DATA_DIR_NAME = '.biu'
@@ -84,8 +84,9 @@ function copyTables(dest: DatabaseSync, srcFile: string, destFile: string, opts:
   }
 }
 
-/** Merge leftover per-module sqlite files into biu.sqlite + events.sqlite. */
+/** Merge leftover per-module sqlite files into biu.sqlite + events.sqlite (local desktop only). */
 export function adoptTwoSqlite(dataDirPath: string) {
+  assertSqliteAllowed()
   const biu = join(dataDirPath, basename(BIU_SQLITE))
   const events = join(dataDirPath, basename(EVENTS_SQLITE))
   const pages = join(dataDirPath, basename(LEGACY_PAGE_SQLITE))

@@ -1,6 +1,5 @@
 /**
- * Self-contained SQLite-to-PostgreSQL SQL dialect & metadata translator shared across
- * `PostgresSqlDriver`, `SqliteReadPool`, and `pg-sync-worker.mjs` (`PgDatabaseSync`).
+ * Self-contained SQLite-to-PostgreSQL SQL dialect & metadata translator used by `PostgresSqlDriver`.
  */
 
 /**

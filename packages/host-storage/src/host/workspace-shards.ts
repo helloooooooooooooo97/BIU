@@ -4,13 +4,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { openAndMigrateBiu } from './biu-migrate.ts'
 import { openAndMigrateEvents } from './events-migrate.ts'
-import {
-  pgWorkspaceEventsSchemaName,
-  pgWorkspaceSchemaName,
-  resolvePgSchemasForSqlitePath,
-  resolvePostgresDatabaseUrl,
-} from './pg-schema.ts'
-import { pgDropWorkspaceSchemasSync, pgSchemaExistsSync } from './pg-sync-adapter.ts'
+import { assertSqliteAllowed } from './sqlite-open.ts'
 import { closeSharedSqliteConnectionsByPrefix } from './sqlite-pool.ts'
 
 export const WORKSPACES_DIR_NAME = 'workspaces'
@@ -72,16 +66,11 @@ export function workspaceEventsPathForBase(baseEventsPath: string, workspaceId?:
   return join(dir, file)
 }
 
-/** 判断某空间的分片 `biu.sqlite`（或 PostgreSQL 空间独立 schema）是否已就绪（供控制面决定是否从空间分片读取 channels/saved_views）。 */
+/** 判断某空间的分片 `biu.sqlite` 是否已就绪（仅限本地桌面 SQLite 模式）。 */
 export function workspaceShardExistsForBase(baseSqlitePath: string, workspaceId?: string): boolean {
   const ws = String(workspaceId ?? '').trim()
   if (!baseSqlitePath || baseSqlitePath === ':memory:' || !ws || !isWorkspaceShardingEnabled()) return false
   const targetPath = workspaceShardPathForBase(baseSqlitePath, ws)
-  const pgUrl = resolvePostgresDatabaseUrl()
-  if (pgUrl) {
-    const { mainSchema } = resolvePgSchemasForSqlitePath(targetPath)
-    return pgSchemaExistsSync(pgUrl, mainSchema)
-  }
   return existsSync(targetPath)
 }
 
@@ -292,8 +281,7 @@ export function ensureWorkspaceShardSeeded(
     return false
   }
 
-  const pgUrl = resolvePostgresDatabaseUrl()
-  const hasLegacyBase = pgUrl ? pgSchemaExistsSync(pgUrl, 'public') : existsSync(resolvedLegacy)
+  const hasLegacyBase = existsSync(resolvedLegacy)
   if (!hasLegacyBase) {
     markShardSeeded(shardDb, 'seeded_from_legacy', ws)
     seededShards.add(memKey)
@@ -476,19 +464,15 @@ export function ensureWorkspaceEventsSeeded(
   const memKey = `${resolvedShard}\0${ws}`
   if (seededEventShards.has(memKey)) return false
 
-  const pgUrl = resolvePostgresDatabaseUrl()
-  if (!pgUrl) {
-    mkdirSync(dirname(resolvedShard), { recursive: true })
-  }
+  assertSqliteAllowed()
+  mkdirSync(dirname(resolvedShard), { recursive: true })
   const shardEventsDb = openAndMigrateEvents(resolvedShard)
   try {
     if (isShardSeeded(shardEventsDb, 'seeded_events_from_legacy')) {
       seededEventShards.add(memKey)
       return false
     }
-    const hasLegacy = pgUrl
-      ? pgSchemaExistsSync(pgUrl, 'events') && pgSchemaExistsSync(pgUrl, 'public')
-      : existsSync(resolvedLegacyEvents) && existsSync(resolve(legacyBiuPath))
+    const hasLegacy = existsSync(resolvedLegacyEvents) && existsSync(resolve(legacyBiuPath))
     if (!hasLegacy) {
       markShardSeeded(shardEventsDb, 'seeded_events_from_legacy', ws)
       seededEventShards.add(memKey)
@@ -558,9 +542,12 @@ export function openWorkspaceBiuForBase(
   workspaceId?: string,
   opts?: { foreignKeys?: boolean; checkpointOnOpen?: boolean },
 ): DatabaseSync {
+  if (baseSqlitePath !== ':memory:') {
+    assertSqliteAllowed()
+  }
   const ws = String(workspaceId ?? '').trim()
   const targetPath = workspaceShardPathForBase(baseSqlitePath, ws)
-  if (targetPath !== ':memory:' && !resolvePostgresDatabaseUrl()) {
+  if (targetPath !== ':memory:') {
     mkdirSync(dirname(targetPath), { recursive: true })
   }
   const db = openAndMigrateBiu(targetPath, {
@@ -573,7 +560,7 @@ export function openWorkspaceBiuForBase(
   return db
 }
 
-/** 关闭并删除指定空间的全部 SQLite 分片文件与目录（PostgreSQL 模式下同步级联删除对应空间 schema）。 */
+/** 关闭并删除指定空间的全部 SQLite 分片文件与目录（仅限本地桌面 SQLite 模式）。 */
 export function deleteWorkspaceShardForBase(baseSqlitePath: string, workspaceId: string): boolean {
   const ws = String(workspaceId ?? '').trim()
   if (!baseSqlitePath || baseSqlitePath === ':memory:' || !ws) return false
@@ -587,16 +574,7 @@ export function deleteWorkspaceShardForBase(baseSqlitePath: string, workspaceId:
   for (const key of [...seededEventShards]) {
     if (key.startsWith(dirPrefix)) seededEventShards.delete(key)
   }
-  const pgUrl = resolvePostgresDatabaseUrl()
-  let droppedPg = false
-  if (pgUrl) {
-    const wsDir = safeWorkspaceDirName(ws)
-    droppedPg = pgDropWorkspaceSchemasSync(pgUrl, [
-      pgWorkspaceSchemaName(wsDir),
-      pgWorkspaceEventsSchemaName(wsDir),
-    ])
-  }
-  if (!existsSync(resolvedDir)) return droppedPg
+  if (!existsSync(resolvedDir)) return false
   rmSync(resolvedDir, { recursive: true, force: true })
   return true
 }

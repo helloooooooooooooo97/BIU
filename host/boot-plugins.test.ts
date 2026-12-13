@@ -14,6 +14,7 @@ const BASE_HOST_ENTRIES: readonly CordisPluginEntry[] = [
   { id: 'driver-realtime', package: '@biu/host-drivers-local/realtime', togglable: false, enabled: true },
   { id: 'driver-blob', package: '@biu/host-drivers-local/blob', togglable: false, enabled: true },
   { id: 'driver-agent-dispatch', package: '@biu/host-drivers-local/agent-dispatch', togglable: false, enabled: true },
+  { id: 'driver-sql', package: '@biu/host-drivers-local/sqlite', togglable: false, enabled: true },
   { id: 'http', package: '@biu/host-http', togglable: false, enabled: true, profiles: ['desktop', 'cloud-api'] },
 ]
 
@@ -25,6 +26,7 @@ test('resolveConfiguredHostEntries keeps zero-config local drivers when cloud en
       ['driver-realtime', '@biu/host-drivers-local/realtime'],
       ['driver-blob', '@biu/host-drivers-local/blob'],
       ['driver-agent-dispatch', '@biu/host-drivers-local/agent-dispatch'],
+      ['driver-sql', '@biu/host-drivers-local/sqlite'],
       ['http', '@biu/host-http'],
     ],
   )
@@ -34,6 +36,28 @@ test('resolveConfiguredHostEntries keeps zero-config local drivers when cloud en
     BIU_S3_BUCKET: '\t\n',
   })
   assert.deepEqual(whitespace, resolved)
+})
+
+test('resolveConfiguredHostEntries swaps driver-sql to PostgreSQL cloud driver in cloud mode or when DATABASE_URL is postgres://', () => {
+  for (const env of [
+    { BIU_ONLINE: '1' },
+    { BIU_PROFILE: 'cloud-api' },
+    { BIU_PROFILE: 'cloud-worker' },
+    { BIU_DEPLOYMENT_MODE: 'cloud-monolith' },
+    { DATABASE_URL: 'postgres://biu:pw@pg:5432/biu' },
+    { BIU_DATABASE_URL: 'postgresql://biu:pw@pg:5432/biu' },
+  ]) {
+    const resolved = resolveConfiguredHostEntries(BASE_HOST_ENTRIES, env)
+    assert.equal(
+      resolved.find((e) => e.id === 'driver-sql')?.package,
+      '@biu/host-drivers-cloud/postgres',
+      `expected @biu/host-drivers-cloud/postgres for env ${JSON.stringify(env)}`,
+    )
+  }
+
+  // Desktop stays on SQLite
+  const desktop = resolveConfiguredHostEntries(BASE_HOST_ENTRIES, { BIU_ONLINE: '0' })
+  assert.equal(desktop.find((e) => e.id === 'driver-sql')?.package, '@biu/host-drivers-local/sqlite')
 })
 
 test('resolveConfiguredHostEntries swaps realtime and agent-dispatch to Redis cloud drivers when BIU_REDIS_URL is set', () => {
@@ -46,6 +70,7 @@ test('resolveConfiguredHostEntries swaps realtime and agent-dispatch to Redis cl
       ['driver-realtime', '@biu/host-drivers-cloud/redis'],
       ['driver-blob', '@biu/host-drivers-local/blob'],
       ['driver-agent-dispatch', '@biu/host-drivers-cloud/agent-dispatch'],
+      ['driver-sql', '@biu/host-drivers-local/sqlite'],
       ['http', '@biu/host-http'],
     ],
   )
@@ -70,13 +95,16 @@ test('resolveConfiguredHostEntries swaps blob driver to S3 cloud driver when BIU
       ['driver-realtime', '@biu/host-drivers-local/realtime'],
       ['driver-blob', '@biu/host-drivers-cloud/s3'],
       ['driver-agent-dispatch', '@biu/host-drivers-local/agent-dispatch'],
+      ['driver-sql', '@biu/host-drivers-local/sqlite'],
       ['http', '@biu/host-http'],
     ],
   )
 })
 
-test('resolveConfiguredHostEntries swaps all three drivers when both BIU_REDIS_URL and BIU_S3_BUCKET are set', () => {
+test('resolveConfiguredHostEntries swaps all four drivers when cloud PG + Redis + S3 are set', () => {
   const resolved = resolveConfiguredHostEntries(BASE_HOST_ENTRIES, {
+    BIU_ONLINE: '1',
+    BIU_DATABASE_URL: 'postgres://biu:pw@pg:5432/biu',
     BIU_REDIS_URL: 'rediss://cache.internal:6379',
     BIU_S3_BUCKET: 'prod-assets',
   })
@@ -86,6 +114,7 @@ test('resolveConfiguredHostEntries swaps all three drivers when both BIU_REDIS_U
       ['driver-realtime', '@biu/host-drivers-cloud/redis'],
       ['driver-blob', '@biu/host-drivers-cloud/s3'],
       ['driver-agent-dispatch', '@biu/host-drivers-cloud/agent-dispatch'],
+      ['driver-sql', '@biu/host-drivers-cloud/postgres'],
       ['http', '@biu/host-http'],
     ],
   )
@@ -103,22 +132,27 @@ test('loadAndRegisterHostPlugins passes env-swapped cloud driver specifiers to i
       return { name: pkg, apply() {} }
     },
     {
+      BIU_ONLINE: '1',
+      BIU_DATABASE_URL: 'postgres://biu:pw@pg:5432/biu',
       BIU_REDIS_URL: 'redis://127.0.0.1:6379',
       BIU_S3_BUCKET: 'biu-prod',
     },
   )
 
-  assert.deepEqual(ids, ['driver-realtime', 'driver-blob', 'driver-agent-dispatch', 'http'])
+  assert.deepEqual(ids, ['driver-realtime', 'driver-blob', 'driver-agent-dispatch', 'driver-sql', 'http'])
   assert.deepEqual(imported, [
     '@biu/host-drivers-cloud/redis',
     '@biu/host-drivers-cloud/s3',
     '@biu/host-drivers-cloud/agent-dispatch',
+    '@biu/host-drivers-cloud/postgres',
     '@biu/host-http',
   ])
 })
 
-test('workspace package resolver resolves all @biu/host-drivers-cloud entrypoints', () => {
+test('workspace package resolver resolves all @biu/host-drivers-local and @biu/host-drivers-cloud entrypoints', () => {
+  assert.ok(resolveWorkspacePackageSpecifier(REPO_ROOT, '@biu/host-drivers-local/sqlite')?.endsWith('/packages/host-drivers-local/src/host/sqlite-driver-plugin.ts'))
   assert.ok(resolveWorkspacePackageSpecifier(REPO_ROOT, '@biu/host-drivers-cloud')?.endsWith('/packages/host-drivers-cloud/src/host/index.ts'))
+  assert.ok(resolveWorkspacePackageSpecifier(REPO_ROOT, '@biu/host-drivers-cloud/postgres')?.endsWith('/packages/host-drivers-cloud/src/host/postgres-driver-plugin.ts'))
   assert.ok(resolveWorkspacePackageSpecifier(REPO_ROOT, '@biu/host-drivers-cloud/s3')?.endsWith('/packages/host-drivers-cloud/src/host/s3-blob.ts'))
   assert.ok(resolveWorkspacePackageSpecifier(REPO_ROOT, '@biu/host-drivers-cloud/redis')?.endsWith('/packages/host-drivers-cloud/src/host/redis-realtime.ts'))
   assert.ok(resolveWorkspacePackageSpecifier(REPO_ROOT, '@biu/host-drivers-cloud/agent-dispatch')?.endsWith('/packages/host-drivers-cloud/src/host/redis-agent-dispatch.ts'))

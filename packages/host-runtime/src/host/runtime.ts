@@ -1,11 +1,20 @@
 import type { Context } from 'cordis'
-import { resolveDatabaseUrl, resolveRedisUrl } from './env.ts'
+import {
+  CLOUD_POSTGRES_REQUIRED_ERROR,
+  hasExplicitCloudTopologyEnv,
+  isCloudDeploymentEnv,
+  isPostgresUrl,
+  resolveDatabaseUrl,
+  resolveRedisUrl,
+} from './env.ts'
 import { currentRequestWorkspaceId, isOnlineRuntime } from './data-paths.ts'
 import { getAccountPort, type AccountServicePort, type SqlDialect } from './ports.ts'
 
+export { CLOUD_POSTGRES_REQUIRED_ERROR, hasExplicitCloudTopologyEnv, isCloudDeploymentEnv }
+
 export type HostProfile = 'desktop' | 'cloud-api' | 'cloud-worker' | 'all'
 export type ConcreteHostProfile = Exclude<HostProfile, 'all'>
-export type DeploymentTopology = 'desktop' | 'standalone' | 'cloud-monolith' | 'cloud-split'
+export type DeploymentTopology = 'desktop' | 'cloud-monolith' | 'cloud-split'
 
 const VALID_HOST_PROFILES = new Set<HostProfile>(['desktop', 'cloud-api', 'cloud-worker', 'all'])
 
@@ -159,42 +168,53 @@ export interface ResolveDeploymentTopologyOptions {
 }
 
 /**
- * Classifies the active BIU runtime into one of the 4 supported deployment topologies:
- * - `desktop`: local desktop runtime (`BIU_ONLINE=0` / `BIU_PROFILE=desktop`).
- * - `standalone`: single-container / single-VPS self-hosted cloud mode using embedded SQLite + local disk CAS + memory bus.
- * - `cloud-monolith`: single cloud service backed by external PostgreSQL (+ optional Redis/S3) executing HTTP + agents together.
- * - `cloud-split`: horizontally scaled `cloud-api` web/API replicas + headless `cloud-worker` replicas sharing PostgreSQL + Redis.
+ * Classifies the active BIU runtime into one of the 3 supported deployment topologies:
+ * - `desktop`: local desktop runtime (`BIU_ONLINE=0` / `BIU_PROFILE=desktop`), backed by SQLite.
+ * - `cloud-monolith`: single cloud service backed by PostgreSQL 16 (+ optional Redis/S3) executing HTTP + agents together.
+ * - `cloud-split`: horizontally scaled `cloud-api` web/API replicas + headless `cloud-worker` replicas sharing PostgreSQL 16 + Redis.
+ *
+ * Cloud topologies fail fast when PostgreSQL is not configured (SQLite is desktop-only).
  */
 export function resolveDeploymentTopology(opts: ResolveDeploymentTopologyOptions = {}): DeploymentTopology {
   const env = opts.env ?? process.env
   const explicitMode = String(env.BIU_DEPLOYMENT_MODE ?? '').trim().toLowerCase()
   if (explicitMode === 'desktop') return 'desktop'
-  if (explicitMode === 'standalone') return 'standalone'
-  if (explicitMode === 'monolith' || explicitMode === 'cloud-monolith') return 'cloud-monolith'
-  if (explicitMode === 'split' || explicitMode === 'cloud-split') return 'cloud-split'
-
-  const rawProfile = opts.profile ?? resolveHostProfile(env)
-  const online = env.BIU_ONLINE !== undefined ? env.BIU_ONLINE === '1' : isOnlineRuntime()
-  const effectiveProfile: ConcreteHostProfile =
-    rawProfile === 'all' ? (online ? 'cloud-api' : 'desktop') : rawProfile
-
-  if (effectiveProfile === 'desktop') return 'desktop'
-  if (effectiveProfile === 'cloud-worker') return 'cloud-split'
+  if (explicitMode === 'standalone') {
+    throw new Error(
+      'Invalid BIU_DEPLOYMENT_MODE "standalone": standalone SQLite cloud mode has been removed. ' +
+        'Cloud deployments require PostgreSQL 16 (use cloud-monolith or cloud-split; SQLite is desktop-only).',
+    )
+  }
 
   const hasPostgres =
     opts.sqlDialect !== undefined
       ? opts.sqlDialect === 'postgres'
-      : Boolean(opts.sqlDistributed) || /^postgres(?:ql)?:\/\//i.test(resolveDatabaseUrl(env))
+      : Boolean(opts.sqlDistributed) || isPostgresUrl(resolveDatabaseUrl(env))
+
+  if (explicitMode === 'monolith' || explicitMode === 'cloud-monolith') {
+    if (!hasPostgres) throw new Error(CLOUD_POSTGRES_REQUIRED_ERROR)
+    return 'cloud-monolith'
+  }
+  if (explicitMode === 'split' || explicitMode === 'cloud-split') {
+    if (!hasPostgres) throw new Error(CLOUD_POSTGRES_REQUIRED_ERROR)
+    return 'cloud-split'
+  }
+
+  const rawProfile = opts.profile ?? resolveHostProfile(env)
+  const online = env.BIU_ONLINE !== undefined ? env.BIU_ONLINE === '1' : opts.env ? false : isOnlineRuntime()
+  const effectiveProfile: ConcreteHostProfile =
+    rawProfile === 'all' ? (online ? 'cloud-api' : 'desktop') : rawProfile
+
+  if (effectiveProfile === 'desktop') return 'desktop'
+
+  if (!hasPostgres) {
+    throw new Error(CLOUD_POSTGRES_REQUIRED_ERROR)
+  }
+
+  if (effectiveProfile === 'cloud-worker') return 'cloud-split'
+
   const hasDistributedDispatch =
     opts.agentDispatchDistributed !== undefined ? opts.agentDispatchDistributed : Boolean(resolveRedisUrl(env))
-  const hasDistributedRealtime =
-    opts.realtimeDistributed !== undefined ? opts.realtimeDistributed : Boolean(resolveRedisUrl(env))
-  const hasS3 =
-    opts.blobDriver !== undefined ? opts.blobDriver === 's3' : Boolean(String(env.BIU_S3_BUCKET ?? '').trim())
-
-  if (!hasPostgres && !hasDistributedRealtime && !hasDistributedDispatch && !hasS3) {
-    return 'standalone'
-  }
 
   const runsAgentInProcess =
     !hasDistributedDispatch ||

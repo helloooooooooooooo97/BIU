@@ -27,13 +27,13 @@ Usage:
   ./scripts/deploy.sh <command> [options]
 
 Commands:
-  up [--no-build]          Start default Cloud Stack (PostgreSQL 16 + Redis + biu-api + biu-worker)
+  up|cloud [--no-build]    Start default Cloud Split Stack (PostgreSQL 16 + Redis + biu-api + biu-worker)
   s3 [--no-build]          Start full S3 Cloud Stack (PostgreSQL 16 + Redis + S3 Storage + biu-api + biu-worker)
-  standalone [--no-build]  Start single-container Standalone Mode (Embedded SQLite + Local Disk CAS)
+  lite [--no-build]        Start lightweight Cloud Monolith Stack (PostgreSQL 16 + single biu container, zero Redis/S3)
   monolith [--no-build]    Start Cloud Monolith Mode (PostgreSQL 16 + Redis + single biu-api, 0 separate workers)
   scale <n>                Horizontally scale biu-worker replicas to <n>
   down [-v|--volumes]      Stop and remove running BIU containers (pass -v to also remove data volumes)
-  logs [service...]        Tail container logs (auto-detects cloud or standalone stack)
+  logs [service...]        Tail container logs (auto-detects cloud or lite stack)
   status                   Show container status and probe /healthz endpoint
   build                    Build production BIU Docker image
   help                     Show this help message
@@ -42,15 +42,15 @@ Examples:
   ./scripts/deploy.sh up
   ./scripts/deploy.sh scale 4
   ./scripts/deploy.sh s3
-  ./scripts/deploy.sh standalone
+  ./scripts/deploy.sh lite
   ./scripts/deploy.sh status
   ./scripts/deploy.sh down
 EOF
 }
 
-is_standalone_running() {
+is_lite_running() {
   local ids
-  ids="$(docker compose -f docker-compose.standalone.yml ps -q 2>/dev/null || true)"
+  ids="$(docker compose -f docker-compose.lite.yml ps -q 2>/dev/null || true)"
   [ -n "$ids" ]
 }
 
@@ -92,7 +92,7 @@ CMD="${1:-up}"
 shift || true
 
 case "$CMD" in
-  up)
+  up|cloud)
     BUILD_FLAG="$(resolve_build_flag "${1:-}")"
     echo "[biu-deploy] Starting Cloud Stack (PostgreSQL 16 + Redis + biu-api + biu-worker)..."
     # shellcheck disable=SC2086
@@ -110,11 +110,11 @@ case "$CMD" in
     echo "[biu-deploy] S3 API: http://127.0.0.1:${S3_API_PORT:-9000} | S3 Console: http://127.0.0.1:${S3_CONSOLE_PORT:-9001}"
     ;;
 
-  standalone)
+  lite)
     BUILD_FLAG="$(resolve_build_flag "${1:-}")"
-    echo "[biu-deploy] Starting Single-Container Standalone Mode (SQLite + Local Disk)..."
+    echo "[biu-deploy] Starting Lightweight Cloud Monolith Stack (BIU + PostgreSQL 16, zero Redis/S3)..."
     # shellcheck disable=SC2086
-    docker compose -f docker-compose.standalone.yml up -d $BUILD_FLAG
+    docker compose -f docker-compose.lite.yml up -d $BUILD_FLAG
     wait_for_health "$HOST_PORT"
     ;;
 
@@ -145,18 +145,18 @@ case "$CMD" in
     if is_cloud_running; then
       docker compose --profile s3 down --remove-orphans "$@"
     fi
-    if is_standalone_running; then
-      docker compose -f docker-compose.standalone.yml down --remove-orphans "$@"
+    if is_lite_running; then
+      docker compose -f docker-compose.lite.yml down --remove-orphans "$@"
     fi
     # Ensure clean teardown even when containers are in exited state
     docker compose --profile s3 down --remove-orphans "$@" >/dev/null 2>&1 || true
-    docker compose -f docker-compose.standalone.yml down --remove-orphans "$@" >/dev/null 2>&1 || true
+    docker compose -f docker-compose.lite.yml down --remove-orphans "$@" >/dev/null 2>&1 || true
     echo "[biu-deploy] All stacks stopped."
     ;;
 
   logs)
-    if is_standalone_running && ! is_cloud_running; then
-      exec docker compose -f docker-compose.standalone.yml logs -f "$@"
+    if is_lite_running && ! is_cloud_running; then
+      exec docker compose -f docker-compose.lite.yml logs -f "$@"
     else
       exec docker compose --profile s3 logs -f "$@"
     fi
@@ -165,10 +165,10 @@ case "$CMD" in
   status)
     echo "=== Cloud Stack (docker-compose.yml) ==="
     docker compose --profile s3 ps
-    if is_standalone_running; then
+    if is_lite_running; then
       echo ""
-      echo "=== Standalone Stack (docker-compose.standalone.yml) ==="
-      docker compose -f docker-compose.standalone.yml ps
+      echo "=== Lite Cloud Stack (docker-compose.lite.yml) ==="
+      docker compose -f docker-compose.lite.yml ps
     fi
     echo ""
     echo "=== Live Health Probe (http://127.0.0.1:${HOST_PORT}/healthz) ==="

@@ -1,23 +1,48 @@
 # ==============================================================================
-# BIU Lightweight Single-Container Deployment (Embedded SQLite + Local Disk CAS)
+# BIU Lightweight Cloud Monolith Deployment (BIU + PostgreSQL 16, Zero Redis/S3)
 #
-# Zero external dependencies (no PostgreSQL / Redis / S3 required).
-# Ideal for personal VPS, homelab, or instant evaluation:
-#   docker compose -f docker-compose.standalone.yml up -d
+# Ideal for personal VPS, homelab, or small team self-hosting with full
+# PostgreSQL 16 persistence and zero Redis/S3 operational overhead:
+#   docker compose -f docker-compose.lite.yml up -d
+#   # or: ./scripts/deploy.sh lite
 # ==============================================================================
 
 services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-biu}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-biu_cloud_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-biu}
+    volumes:
+      - biu_lite_pgdata:/var/lib/postgresql/data
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER:-biu}\" -d \"$${POSTGRES_DB:-biu}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - biu-lite-net
+
   biu:
     build:
       context: .
       dockerfile: Dockerfile
     image: ${BIU_IMAGE:-biu:latest}
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "${BIU_BIND_HOST:-0.0.0.0}:${BIU_HOST_PORT:-${PORT:-3141}}:${PORT:-3141}"
     environment:
       BIU_ONLINE: "1"
       BIU_PROFILE: cloud-api
+      BIU_DEPLOYMENT_MODE: cloud-monolith
       PORT: ${PORT:-3141}
       HTTP_HOST: "0.0.0.0"
       BIU_HOME: /data
@@ -26,6 +51,8 @@ services:
       BIU_SUPER_ADMIN_PASSWORD: ${BIU_SUPER_ADMIN_PASSWORD:-biu_admin_change_me}
       BIU_ASSET_SIGN_SECRET: ${BIU_ASSET_SIGN_SECRET:-}
       BIU_SECRET_KEY: ${BIU_SECRET_KEY:-}
+      BIU_DATABASE_URL: ${BIU_DATABASE_URL:-postgres://${POSTGRES_USER:-biu}:${POSTGRES_PASSWORD:-biu_cloud_secret}@postgres:5432/${POSTGRES_DB:-biu}}
+      BIU_PG_POOL_MAX: ${BIU_PG_POOL_MAX:-16}
       BIU_LOG_FORMAT: ${BIU_LOG_FORMAT:-text}
       BIU_LOG_LEVEL: ${BIU_LOG_LEVEL:-info}
       BIU_METRICS_TOKEN: ${BIU_METRICS_TOKEN:-}
@@ -34,13 +61,20 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     volumes:
-      - biu_standalone_data:/data
+      - biu_lite_data:/data
     healthcheck:
       test: ["CMD", "/usr/local/bin/docker-entrypoint.sh", "--healthcheck"]
       interval: 5s
       timeout: 5s
       retries: 12
       start_period: 10s
+    networks:
+      - biu-lite-net
 
 volumes:
-  biu_standalone_data:
+  biu_lite_pgdata:
+  biu_lite_data:
+
+networks:
+  biu-lite-net:
+    driver: bridge

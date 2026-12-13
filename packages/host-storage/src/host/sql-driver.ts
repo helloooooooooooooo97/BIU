@@ -1,4 +1,5 @@
 import { Service, type Context } from 'cordis'
+import { CLOUD_POSTGRES_REQUIRED_ERROR, isCloudDeploymentEnv } from '@biu/host-runtime/env'
 import { PostgresSqlDriver, type PostgresSqlDriverOptions } from './pg-driver.ts'
 import { SqliteAsyncDriver, type SqliteAsyncDriverOptions } from './sqlite-async-driver.ts'
 import type {
@@ -37,11 +38,6 @@ export {
   resolvePostgresDatabaseUrl,
   type PgResolvedSchemas,
 } from './pg-schema.ts'
-export {
-  getPgSyncCallCount,
-  getPgSyncCallStats,
-  resetPgSyncCallCount,
-} from './pg-sync-adapter.ts'
 export * from './sql-portable.ts'
 import { resolvePostgresDatabaseUrl } from './pg-schema.ts'
 
@@ -61,7 +57,8 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
 /**
  * Selects the configured `SqlDriverPort` implementation:
  * - When `BIU_DATABASE_URL` (or `DATABASE_URL`) starts with `postgres://` or `postgresql://`, returns `PostgresSqlDriver`.
- * - Otherwise (default zero-config single-node mode), returns `SqliteAsyncDriver`.
+ * - When running in cloud mode without PostgreSQL (and without an explicit test `sqlitePath` override), fails fast.
+ * - Otherwise (local desktop mode), returns `SqliteAsyncDriver`.
  */
 export function createConfiguredSqlDriver(opts: CreateSqlDriverOptions = {}): SqlDriverPort {
   const env = opts.env ?? process.env
@@ -72,6 +69,9 @@ export function createConfiguredSqlDriver(opts: CreateSqlDriverOptions = {}): Sq
       ...opts.pgOptions,
       max,
     })
+  }
+  if (!opts.sqlitePath && isCloudDeploymentEnv(env)) {
+    throw new Error(CLOUD_POSTGRES_REQUIRED_ERROR)
   }
   return new SqliteAsyncDriver({
     ...opts.sqliteOptions,

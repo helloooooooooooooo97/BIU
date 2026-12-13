@@ -25,8 +25,6 @@ import {
 import {
   PostgresSqlDriver,
   SqliteAsyncDriver,
-  getPgSyncCallCount,
-  resetPgSyncCallCount,
 } from './sql-driver.ts'
 import { upsertAttachmentRowAsync } from './content-refs.ts'
 import { YjsRoomManager, registerYjsRoomManagerForDriver } from './yjs-room-manager.ts'
@@ -103,8 +101,6 @@ async function runDualEngineParitySuite(
   const ws2Id = `ws_parity_other_${Date.now()}`
 
   try {
-    resetPgSyncCallCount()
-
     // 1. Workspace & Events Scoping + Isolation
     assert.equal(await driver.hasWorkspace(wsId), false, `${engineName}: workspace absent before first use`)
     const ws = driver.forWorkspace(wsId)
@@ -323,16 +319,13 @@ async function runDualEngineParitySuite(
     await driver.dropWorkspace(wsId)
     await driver.dropWorkspace(ws2Id)
     assert.equal(await driver.hasWorkspace(wsId), false)
-
-    // ZERO PgDatabaseSync Atomics.wait calls!
-    assert.equal(getPgSyncCallCount(), 0, `${engineName}: must execute with 0 PgDatabaseSync Atomics.wait calls`)
   } finally {
     await cleanup()
   }
 }
 
 describe('Dual-Engine Async SqlDriverPort Parity & Performance', () => {
-  test('SQLite (SqliteAsyncDriver) passes full async parity suite with 0 PgSync calls', async () => {
+  test('SQLite (SqliteAsyncDriver) passes full async parity suite', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dual-engine-sqlite-'))
     await runDualEngineParitySuite('sqlite', async () => {
       const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
@@ -345,7 +338,7 @@ describe('Dual-Engine Async SqlDriverPort Parity & Performance', () => {
 
   const pgUrl = process.env.BIU_TEST_PG_URL?.trim() || ''
   test.skipIf(!pgUrl)(
-    'PostgreSQL 16 (PostgresSqlDriver) passes full async parity suite with 0 Atomics.wait AND writeEditorContentAsync P50 < 5ms',
+    'PostgreSQL 16 (PostgresSqlDriver) passes full async parity suite AND writeEditorContentAsync P50 < 5ms',
     async () => {
       await runDualEngineParitySuite('postgres', async () => {
         const driver = new PostgresSqlDriver(pgUrl, { max: 16 })
@@ -359,7 +352,6 @@ describe('Dual-Engine Async SqlDriverPort Parity & Performance', () => {
       const driver = new PostgresSqlDriver(pgUrl, { max: 16 })
       const benchWsId = `ws_bench_${Date.now()}`
       try {
-        resetPgSyncCallCount()
         const ws = driver.forWorkspace(benchWsId)
         const warmupDoc = buildRichEditorDoc(20, 'warm')
         await writeEditorContentAsync(ws, '/pages', 'bench-page', '![w](assets/w.png)', {
@@ -384,10 +376,9 @@ describe('Dual-Engine Async SqlDriverPort Parity & Performance', () => {
         const p50 = latenciesMs[Math.floor(latenciesMs.length * 0.5)]!
         const p95 = latenciesMs[Math.floor(latenciesMs.length * 0.95)]!
         console.log(
-          `[bench] PG16 writeEditorContentAsync (20 blocks + refs + mentions): P50=${p50.toFixed(2)}ms P95=${p95.toFixed(2)}ms pgSyncCalls=${getPgSyncCallCount()}`,
+          `[bench] PG16 writeEditorContentAsync (20 blocks + refs + mentions): P50=${p50.toFixed(2)}ms P95=${p95.toFixed(2)}ms`,
         )
 
-        assert.equal(getPgSyncCallCount(), 0, 'Benchmark must execute with 0 PgDatabaseSync Atomics.wait calls')
         assert.ok(p50 < 5, `Expected writeEditorContentAsync P50 < 5ms on PG16, got ${p50.toFixed(2)}ms`)
       } finally {
         await driver.dropWorkspace(benchWsId)
