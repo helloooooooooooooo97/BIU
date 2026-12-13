@@ -165,7 +165,13 @@ test('S3BlobDriver performs CRUD, paginated list, CAS deduplication, and path tr
   assert.deepEqual(await blob.getCas(cas1.name), pngBytes)
   assert.equal(await blob.getCas('../escape.png'), null)
   assert.equal(await blob.getCas('not-a-hash.png'), null)
-  assert.ok(mock.objects.has(`tenant-a/${hashedAssetRel(cas1.name).replace(/\\/g, '/')}`))
+  assert.ok(mock.objects.has(`tenant-a/hash/${hashedAssetRel(cas1.name).replace(/\\/g, '/')}`))
+
+  // Legacy unprefixed CAS key remains readable via getCas fallback
+  const legacyBytes = Buffer.from('legacy-unprefixed-cas')
+  const legacyName = hashedAssetName(legacyBytes, 'legacy.txt')
+  await blob.put(hashedAssetRel(legacyName).replace(/\\/g, '/'), legacyBytes)
+  assert.deepEqual(await blob.getCas(legacyName), legacyBytes)
 
   // Delete + error formatting
   assert.equal(await blob.delete('docs/a.txt'), true)
@@ -212,17 +218,22 @@ test('S3BlobDriver supports ticket signing, presigned GET URLs, CDN URLs, and co
   cleanups.push(() => ctxPresign.fiber.dispose())
   const presignBlob = getBlobPort(ctxPresign) as unknown as s3Plugin.S3BlobDriver
   const presignedUrl = presignBlob.resolveDownloadUrl(stored.name, ticket)
-  assert.match(presignedUrl, /^https:\/\/s3\.internal\.test\/biu-presign\/biu\//)
+  assert.match(presignedUrl, /^https:\/\/s3\.internal\.test\/biu-presign\/biu\/hash\//)
+  assert.ok(presignedUrl.includes(`/biu/hash/${casRelKey}`))
   assert.match(presignedUrl, /X-Amz-Algorithm=AWS4-HMAC-SHA256/)
   assert.match(presignedUrl, /X-Amz-Expires=180/)
   assert.match(presignedUrl, /X-Amz-Signature=[a-f0-9]{64}/)
+
+  const presignedNamedUrl = presignBlob.resolveDownloadUrl('board.excalidraw', ticket)
+  assert.ok(presignedNamedUrl.includes('/biu/name/board.excalidraw'))
 
   // Public CDN URL mode
   const ctxCdn = new Context()
   await ctxCdn.plugin(s3Plugin, { ...baseConfig, publicUrl: 'https://cdn.biu.example/' })
   cleanups.push(() => ctxCdn.fiber.dispose())
   const cdnBlob = getBlobPort(ctxCdn) as unknown as s3Plugin.S3BlobDriver
-  assert.equal(cdnBlob.resolveDownloadUrl(stored.name), `https://cdn.biu.example/biu/${casRelKey}`)
+  assert.equal(cdnBlob.resolveDownloadUrl(stored.name), `https://cdn.biu.example/biu/hash/${casRelKey}`)
+  assert.equal(cdnBlob.resolveDownloadUrl('board.excalidraw'), 'https://cdn.biu.example/biu/name/board.excalidraw')
 
   // Config validation
   assert.throws(() => s3Plugin.resolveS3Config({}, {}), /BIU_S3_BUCKET is required/)

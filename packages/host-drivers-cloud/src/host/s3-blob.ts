@@ -259,9 +259,14 @@ export class S3BlobDriver extends Service implements BlobStorePort {
   }
 
   private resolveObjectRelKey(name: string): string {
-    const normalized = String(name ?? '').replace(/\\/g, '/')
+    const normalized = String(name ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
     const file = basename(normalized)
-    return file === normalized && isHashedAssetName(file) ? hashedAssetRel(file).replace(/\\/g, '/') : normalizeBlobKey(name)
+    if (file === normalized) {
+      return isHashedAssetName(file)
+        ? `hash/${hashedAssetRel(file).replace(/\\/g, '/')}`
+        : `name/${normalizeBlobKey(file)}`
+    }
+    return normalizeBlobKey(normalized)
   }
 
   private computeSignature(uid: string, ws: string, exp: number): string {
@@ -385,7 +390,7 @@ export class S3BlobDriver extends Service implements BlobStorePort {
     const ext = dot > 0 ? file.slice(dot).toLowerCase() : ''
     if (ext && !/^\.[a-z0-9]{1,12}$/.test(ext)) throw new Error('invalid asset')
     const name = `${hash}${ext}`
-    const relKey = hashedAssetRel(name).replace(/\\/g, '/')
+    const relKey = `hash/${hashedAssetRel(name).replace(/\\/g, '/')}`
     const scopeOpts = opts?.rootDir ? { rootDir: opts.rootDir } : undefined
     if (!(await this.head(relKey, scopeOpts))) await this.put(relKey, buf, scopeOpts)
     return { hash, name, size: buf.length }
@@ -396,7 +401,12 @@ export class S3BlobDriver extends Service implements BlobStorePort {
     const file = basename(normalized)
     if (!file || file !== normalized || !isHashedAssetName(file)) return null
     const scopeOpts = opts?.rootDir ? { rootDir: opts.rootDir } : undefined
-    return (await this.get(hashedAssetRel(file).replace(/\\/g, '/'), scopeOpts)) ?? this.get(file, scopeOpts)
+    const sharded = hashedAssetRel(file).replace(/\\/g, '/')
+    return (
+      (await this.get(`hash/${sharded}`, scopeOpts)) ??
+      (await this.get(sharded, scopeOpts)) ??
+      this.get(file, scopeOpts)
+    )
   }
 
   signAssetTicket(input: { accountId: string; workspaceId: string; ttlMs?: number; now?: number }): BlobSignedTicket {

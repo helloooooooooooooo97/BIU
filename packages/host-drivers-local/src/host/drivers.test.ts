@@ -205,6 +205,41 @@ test('LocalAgentDispatchDriver dispatches turns via agents port with tenant scop
   assert.equal(cancelledCount, 1)
   assert.equal(dispatch.cancelSessionTurn?.('sess-missing'), false)
   assert.equal(dispatch.cancelSessionTurn?.('   '), false)
+
+  // Observability trace propagation (runWithTrace + traceId/clientRoute)
+  const localTraces: Array<{
+    method: string
+    pattern: string
+    workspaceId?: string
+    parentTraceId?: string
+    clientRoute?: string
+    kind?: string
+  }> = []
+  ctx.provide('observability' as never, {
+    currentTrace: () => ({ traceId: 'http-trace-99', clientRoute: '/w/:id/pages', kind: 'http' }),
+    runWithTrace: (meta: (typeof localTraces)[number], fn: () => unknown) => {
+      localTraces.push(meta)
+      return fn()
+    },
+    registerGauge: () => () => {},
+  } as never)
+
+  const traced = await dispatch.dispatchSessionTurn({
+    sessionId: 'sess-42',
+    prompt: 'traced-ping',
+    workspaceId: 'ws-7',
+  })
+  assert.equal(traced.text, 'echo:traced-ping')
+  assert.deepEqual(localTraces, [
+    {
+      method: 'AGENT',
+      pattern: 'agent:turn',
+      workspaceId: 'ws-7',
+      parentTraceId: 'http-trace-99',
+      clientRoute: '/w/:id/pages',
+      kind: 'agent',
+    },
+  ])
 })
 
 test('toAsyncAccountStore wraps sync AccountStorePort methods into Promises while preserving properties', async () => {

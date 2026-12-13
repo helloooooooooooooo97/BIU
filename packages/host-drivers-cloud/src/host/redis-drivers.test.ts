@@ -459,8 +459,10 @@ test('RedisRealtimeDriver and RedisAgentDispatchDriver register observability ga
     reconnects: 0,
   })
 
-  // Simulate connect + reconnect events
+  // Simulate connect + reconnect events: both cmd and sub must be connected for connected=1
   createdRealtimeClients[0]!.emit('ready')
+  assert.equal(readRt()?.connected, 0, 'only cmd connected must report connected=0 until sub is also ready')
+  createdRealtimeClients[1]!.emit('ready')
   assert.equal(readRt()?.connected, 1)
   createdRealtimeClients[0]!.emit('reconnecting')
   assert.equal(readRt()?.connected, 0)
@@ -556,6 +558,8 @@ test('RedisRealtimeDriver and RedisAgentDispatchDriver register observability ga
   assert.ok(workerObs.gauges.has('redisDispatch'))
 
   createdDispatchClients[0]!.emit('ready')
+  assert.equal(readApiDisp()?.connected, 0, 'only cmd ready must report connected=0 until sub is also ready')
+  createdDispatchClients[1]!.emit('ready')
   assert.equal(readApiDisp()?.connected, 1)
 
   const pending = getAgentDispatchPort(apiCtx)!.dispatchSessionTurn({ sessionId: 'obs-sess', prompt: 'hold' })

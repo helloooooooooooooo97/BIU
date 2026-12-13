@@ -406,3 +406,80 @@ test('propagates active traceId & clientRoute across Redis dispatch queue into w
     kind: 'agent',
   })
 })
+
+test('cancel arriving while job is queued or awaiting session lock aborts queued job without aborting a newer turn', async () => {
+  const broker = new MockRedisBroker()
+  const apiCtx = new Context()
+  await apiCtx.plugin(redisDispatchPlugin, {
+    url: 'redis://mock:6379',
+    prefix: 'cancel-race:',
+    workerEnabled: false,
+    dispatchTimeoutMs: 5_000,
+    createClient: broker.createClient,
+  })
+  cleanups.push(() => apiCtx.fiber.dispose())
+
+  const sentPrompts: string[] = []
+  const apiDispatch = getAgentDispatchPort(apiCtx)!
+
+  // 1. Enqueue job BEFORE any worker is listening, then cancel while queued in Redis
+  const queuedPromise = apiDispatch.dispatchSessionTurn({
+    sessionId: 'sess-queued-cancel',
+    prompt: 'queued-do-not-run',
+  })
+  await new Promise((r) => setTimeout(r, 10))
+  await apiDispatch.cancelSessionTurn?.('sess-queued-cancel')
+
+  // Now start worker — it pops the already-cancelled job and must skip execution via dispatch:cancel-ts tombstone
+  const workerCtx = new Context()
+  workerCtx.provide('agents' as never, {
+    get: () => undefined,
+    create: async (id: string) => ({
+      sessionId: id,
+      send: async (prompt: string) => {
+        sentPrompts.push(prompt)
+        return { text: `ran:${prompt}`, steps: [1] }
+      },
+      cancel: () => {},
+    }),
+  } as never)
+  await workerCtx.plugin(redisDispatchPlugin, {
+    url: 'redis://mock:6379',
+    prefix: 'cancel-race:',
+    workerEnabled: true,
+    lockRetryMs: 10,
+    createClient: broker.createClient,
+  })
+  cleanups.push(() => workerCtx.fiber.dispose())
+
+  const cancelledRes = await queuedPromise
+  assert.equal(cancelledRes.text, '')
+  assert.equal(cancelledRes.steps, 0)
+  assert.deepEqual(sentPrompts, [], 'cancelled queued job must never invoke handle.send')
+
+  // 2. A newer turn dispatched AFTER the cancel must NOT be aborted by the stale cancel tombstone
+  const newerRes = await apiDispatch.dispatchSessionTurn({
+    sessionId: 'sess-queued-cancel',
+    prompt: 'fresh-turn-after-cancel',
+  })
+  assert.equal(newerRes.text, 'ran:fresh-turn-after-cancel')
+  assert.deepEqual(sentPrompts, ['fresh-turn-after-cancel'])
+
+  // 3. Cancel arriving while worker is blocked awaiting acquireSessionLock aborts the waiting job
+  const holder = broker.createClient()
+  await holder.set('cancel-race:dispatch:lock:sess-lock-wait', 'other-holder', 'PX', 10_000, 'NX')
+  const lockWaitPromise = apiDispatch.dispatchSessionTurn({
+    sessionId: 'sess-lock-wait',
+    prompt: 'blocked-on-lock',
+  })
+  await new Promise((r) => setTimeout(r, 25))
+  await apiDispatch.cancelSessionTurn?.('sess-lock-wait')
+  await new Promise((r) => setTimeout(r, 15))
+  // Release external lock so worker acquires it and sees jobId cancellation
+  broker.kv.delete('cancel-race:dispatch:lock:sess-lock-wait')
+
+  const lockWaitRes = await lockWaitPromise
+  assert.equal(lockWaitRes.text, '')
+  assert.equal(lockWaitRes.steps, 0)
+  assert.deepEqual(sentPrompts, ['fresh-turn-after-cancel'], 'job cancelled while awaiting lock must never run')
+})
