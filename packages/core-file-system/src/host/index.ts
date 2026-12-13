@@ -1130,6 +1130,10 @@ export class DatabaseService extends Service implements Database {
   }
 
   notifyContent(path: string, version?: number) {
+    if (this.tags.hasSqlDriver()) {
+      void this.notifyContentAsync(path, version)
+      return
+    }
     // visibleCache 不保存 Markdown 正文，自动保存正文无需清空全空间列表缓存
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
     const originClientId = currentOriginClientId()

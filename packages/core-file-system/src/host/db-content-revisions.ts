@@ -685,7 +685,12 @@ export class DatabaseContentRevisions {
       ? await this.host.tags.withPrefetchedOverlaysAsync(
           [{ collection: spec.path, recordId: current.id }],
           { tags: true, meta: true, warmList: true },
-          () => this.snapshotPageFields(spec, current),
+          async () => {
+            const dec = this.host.decorateRecordAsync
+              ? await this.host.decorateRecordAsync(spec, current)
+              : this.host.decorateRecord(spec, current)
+            return this.snapshotPageFields(spec, current, dec)
+          },
         )
       : this.snapshotPageFields(spec, current)
     const restoredFields = rev.fields ?? {}
@@ -747,9 +752,14 @@ export class DatabaseContentRevisions {
       ? await this.host.tags.withPrefetchedOverlaysAsync(
           [{ collection: spec.path, recordId: record.id }],
           { tags: true, meta: true, banners: true, warmList: true },
-          () => this.host.decorateRecord(spec, record),
+          () =>
+            this.host.decorateRecordAsync
+              ? this.host.decorateRecordAsync(spec, record)
+              : this.host.decorateRecord(spec, record),
         )
-      : this.host.decorateRecord(spec, record)
+      : this.host.decorateRecordAsync
+        ? await this.host.decorateRecordAsync(spec, record)
+        : this.host.decorateRecord(spec, record)
     const withBannerRecord = driver
       ? await this.host.tags.withPrefetchedOverlaysAsync(
           [{ collection: spec.path, recordId: record.id }],

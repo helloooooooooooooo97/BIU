@@ -1522,9 +1522,10 @@ export class DatabaseMutationEngine {
             pool = [...trashPool, ...livePool.filter((row) => !seenPool.has(String(row.id)))]
           }
         }
-        const allowedIds = new Set(
-          this.host.visibleRecords(spec.path, pool, 'resource:delete').map((row) => String(row.id)),
-        )
+        const allowedPoolRows = this.host.visibleRecordsAsync
+          ? await this.host.visibleRecordsAsync(spec.path, pool, 'resource:delete')
+          : this.host.visibleRecords(spec.path, pool, 'resource:delete')
+        const allowedIds = new Set(allowedPoolRows.map((row) => String(row.id)))
         const descendants = collectCascadeDescendants(
           pool,
           direct.map((row) => String(row.id)),
@@ -1543,7 +1544,10 @@ export class DatabaseMutationEngine {
       { tags: true, meta: true, banners: true, warmList: true },
       async () => {
         for (const row of matched) {
-          const rec = withoutContent(spec, this.host.withBanner(spec, this.host.decorateRecord(spec, row)))
+          const decorated = this.host.decorateRecordAsync
+            ? await this.host.decorateRecordAsync(spec, row)
+            : this.host.decorateRecord(spec, row)
+          const rec = withoutContent(spec, this.host.withBanner(spec, decorated))
           const title = String(rec.title ?? rec.name ?? row.id).trim() || row.id
           await this.host.ctx.get('contentTurns')?.recordDelete(`${spec.path}/${row.id}`, title, rec)
         }
@@ -1559,20 +1563,35 @@ export class DatabaseMutationEngine {
       }
       const at = Date.now()
       const collab = spec.path === PLUGINS_COLLECTION_PATH ? this.host.collabStore() : undefined
-      const actor = spec.path === PLUGINS_COLLECTION_PATH ? this.host.authorization()?.currentActor() : null
+      const authForPlugin = spec.path === PLUGINS_COLLECTION_PATH ? this.host.authorization() : undefined
+      const actor = authForPlugin
+        ? typeof authForPlugin.currentActorAsync === 'function'
+          ? await authForPlugin.currentActorAsync()
+          : authForPlugin.currentActor()
+        : null
       const actorAccountId = actor?.accountId || currentAccountId()
       const actorWorkspaceId =
-        actor?.workspaceId || currentRequestWorkspaceId() || String(collab?.activeWorkspaceId?.() ?? '').trim()
+        actor?.workspaceId ||
+        currentRequestWorkspaceId() ||
+        String(
+          collab?.activeWorkspaceIdAsync
+            ? ((await collab.activeWorkspaceIdAsync()) ?? '')
+            : (collab?.activeWorkspaceId?.() ?? ''),
+        ).trim()
       if (normalIds.length > 0) {
         if (driver) {
+          const isMember =
+            spec.path === PLUGINS_COLLECTION_PATH && actorAccountId && actorWorkspaceId
+              ? collab?.isMemberAsync
+                ? await collab.isMemberAsync(actorAccountId, actorWorkspaceId)
+                : Boolean(collab?.isMember?.(actorAccountId, actorWorkspaceId))
+              : false
           for (const id of normalIds) {
             await this.host.tags.markDeletedAsync(spec.path, id, at)
             await this.host.shares.revokeRecordAsync(spec.path, id)
             if (
               spec.path === PLUGINS_COLLECTION_PATH &&
-              actorAccountId &&
-              actorWorkspaceId &&
-              collab?.isMember?.(actorAccountId, actorWorkspaceId) &&
+              isMember &&
               collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
             ) {
               collab.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
