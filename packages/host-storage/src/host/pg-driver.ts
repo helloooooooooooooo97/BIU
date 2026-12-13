@@ -401,13 +401,22 @@ export class PostgresSqlDriver implements SqlDriverPort {
     if (!pending) {
       const schema = this.mainSchema
       if (schema === 'public') {
-        pending = this.state.pool
-          .query(PG_SCHEMA_DDL)
-          .then(() => undefined)
-          .catch((err) => {
-            this.state.ensuredCoreSchemas.delete(schema)
-            throw err
-          })
+        pending = (
+          this.state.hasScopedSearchPath
+            ? (async () => {
+                const client = (await this.state.pool.connect()) as TaggedPoolClient
+                try {
+                  await ensureClientSearchPath(client, 'public')
+                  await client.query(PG_SCHEMA_DDL)
+                } finally {
+                  client.release()
+                }
+              })()
+            : this.state.pool.query(PG_SCHEMA_DDL).then(() => undefined)
+        ).catch((err) => {
+          this.state.ensuredCoreSchemas.delete(schema)
+          throw err
+        })
       } else {
         const desiredPath = this.desiredSearchPath
         pending = (async () => {
