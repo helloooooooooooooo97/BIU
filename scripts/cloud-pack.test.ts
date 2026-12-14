@@ -9,11 +9,15 @@ import { afterEach, test } from 'vitest'
 import {
   CLOUD_DYNAMIC_DRIVER_SPECIFIERS,
   ESM_CJS_REQUIRE_BANNER,
+  assertCloudBundleIsolation,
   configuredEntries,
   packCloud,
   readCloudManifest,
 } from './cloud-pack.mjs'
-import { configuredHostEntries as configuredDesktopHostEntries } from './electron-pack.mjs'
+import {
+  assertDesktopBundleHasNoCloudOrPg,
+  configuredHostEntries as configuredDesktopHostEntries,
+} from './electron-pack.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
 const tempDirs: string[] = []
@@ -134,6 +138,118 @@ async function startDisposablePostgres16(): Promise<{ url: string; stop: () => v
   }
 }
 
+test('assertDesktopBundleHasNoCloudOrPg rejects cloud drivers and PostgreSQL modules in esbuild metafile', () => {
+  const cleanDesktopMetafile = {
+    inputs: {
+      'host/index.ts': { bytes: 100, imports: [] },
+      'packages/host-drivers-local/src/host/sqlite-driver-plugin.ts': { bytes: 200, imports: [] },
+      'packages/host-storage/src/host/sqlite-async-driver.ts': { bytes: 300, imports: [] },
+      'packages/host-storage/src/host/sqlite-open.ts': { bytes: 150, imports: [] },
+    },
+    outputs: {
+      'pack-host/host/index.mjs': {
+        imports: [{ path: 'cordis', kind: 'import-statement', external: true }],
+      },
+    },
+  }
+  const cleanResult = assertDesktopBundleHasNoCloudOrPg(cleanDesktopMetafile)
+  assert.equal(cleanResult.checkedInputs, 4)
+
+  const forbiddenInputs = [
+    'packages/host-drivers-cloud/src/host/postgres-driver-plugin.ts',
+    'packages/host-drivers-cloud/src/host/s3-blob.ts',
+    'node_modules/pg/lib/index.js',
+    'packages/host-storage/node_modules/pg/esm/index.mjs',
+    'packages/host-storage/src/host/pg-driver.ts',
+    'packages/host-storage/src/host/pg-schema.ts',
+    'packages/host-storage/src/host/pg-migrate.ts',
+    'packages/host-storage/src/host/pg-sql-translate.mjs',
+    'packages\\host-storage\\src\\host\\pg-driver.ts',
+  ]
+  for (const badInput of forbiddenInputs) {
+    assert.throws(
+      () =>
+        assertDesktopBundleHasNoCloudOrPg({
+          inputs: {
+            'host/index.ts': { bytes: 100, imports: [] },
+            [badInput]: { bytes: 50, imports: [] },
+          },
+        }),
+      /desktop Electron host bundle must not include cloud drivers or PostgreSQL modules/i,
+      `expected desktop isolation check to reject ${badInput}`,
+    )
+  }
+
+  assert.throws(
+    () =>
+      assertDesktopBundleHasNoCloudOrPg({
+        inputs: { 'host/index.ts': { bytes: 100, imports: [] } },
+        outputs: {
+          'pack-host/host/index.mjs': {
+            imports: [{ path: 'pg', kind: 'import-statement', external: true }],
+          },
+        },
+      }),
+    /external:pg/,
+  )
+
+  assert.throws(() => assertDesktopBundleHasNoCloudOrPg(null), /metafile is missing inputs/i)
+})
+
+test('assertCloudBundleIsolation rejects local SQLite driver/workers and requires pg-driver in esbuild metafile', () => {
+  const cleanCloudMetafile = {
+    inputs: {
+      'host/index.ts': { bytes: 100, imports: [] },
+      'packages/host-drivers-cloud/src/host/postgres-driver-plugin.ts': { bytes: 200, imports: [] },
+      'packages/host-drivers-local/src/host/realtime-memory.ts': { bytes: 120, imports: [] },
+      'packages/host-drivers-local/src/host/blob-fs.ts': { bytes: 120, imports: [] },
+      'packages/host-storage/src/host/pg-driver.ts': { bytes: 400, imports: [] },
+      'packages/host-storage/src/host/pg-sql-translate.mjs': { bytes: 300, imports: [] },
+    },
+    outputs: {
+      'pack-cloud-api/host/index.mjs': {
+        imports: [{ path: 'cordis', kind: 'import-statement', external: true }],
+      },
+    },
+  }
+  const cleanResult = assertCloudBundleIsolation(cleanCloudMetafile)
+  assert.equal(cleanResult.checkedInputs, 6)
+  assert.equal(cleanResult.hasPgDriver, true)
+
+  const forbiddenInputs = [
+    '@biu/host-drivers-local/sqlite',
+    'packages/host-drivers-local/src/host/sqlite-driver-plugin.ts',
+    'packages\\host-drivers-local\\src\\host\\sqlite-driver-plugin.ts',
+    'packages/host-storage/src/host/sqlite-read-worker.mjs',
+    'packages/host-storage/src/host/pg-sync-worker.mjs',
+  ]
+  for (const badInput of forbiddenInputs) {
+    assert.throws(
+      () =>
+        assertCloudBundleIsolation({
+          inputs: {
+            'packages/host-storage/src/host/pg-driver.ts': { bytes: 400, imports: [] },
+            [badInput]: { bytes: 50, imports: [] },
+          },
+        }),
+      /cloud host bundle must not include local SQLite driver or worker modules/i,
+      `expected cloud isolation check to reject ${badInput}`,
+    )
+  }
+
+  assert.throws(
+    () =>
+      assertCloudBundleIsolation({
+        inputs: {
+          'host/index.ts': { bytes: 100, imports: [] },
+        },
+      }),
+    /must include PostgreSQL driver \(pg-driver\.ts\)/i,
+  )
+
+  assert.throws(() => assertCloudBundleIsolation(undefined), /metafile is missing inputs/i)
+})
+
 test('configuredEntries enforces physical Cloud/Desktop SQL driver split across cloud-pack and electron-pack', () => {
   for (const profile of ['cloud-api', 'cloud-worker'] as const) {
     const manifest = readCloudManifest(profile)
@@ -200,11 +316,15 @@ test(
         assert.ok(bundleCode.includes(spec), `bundle must register ${spec} in packagedHostModules`)
       }
 
-      // Gate (a): Neither pg-sync-worker.mjs nor sqlite-read-worker.mjs exists in packed cloud artifacts
+      // Gate (a): Neither pg-sync-worker.mjs nor sqlite-read-worker.mjs exists in packed cloud artifacts,
+      // and esbuild metafile proves pg-driver is bundled without sqlite-driver-plugin / sqlite-read-worker.
       assert.equal(existsSync(join(packed.outDir, 'host', 'pg-sync-worker.mjs')), false)
       assert.equal(existsSync(join(packed.outDir, 'host', 'sqlite-read-worker.mjs')), false)
       assert.equal(packed.workerFiles.includes('pg-sync-worker.mjs'), false)
       assert.equal(packed.workerFiles.includes('sqlite-read-worker.mjs'), false)
+      const metaCheck = assertCloudBundleIsolation(packed.metafile)
+      assert.equal(metaCheck.hasPgDriver, true)
+      assert.ok(metaCheck.checkedInputs > 0)
     }
 
     // Link runtime node_modules so packed bundle resolves externalized runtime deps (cordis, ws, yaml, esbuild, mcp sdk)

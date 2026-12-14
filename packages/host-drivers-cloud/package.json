@@ -18,7 +18,8 @@
     "@biu/host-storage": "0.1.0",
     "aws4": "^1.13.2",
     "cordis": "4.0.0-rc.8",
-    "ioredis": "^6.1.1"
+    "ioredis": "^6.1.1",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/aws4": "^1.11.6"
