@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-storage/sqlite'
+import { SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-runtime/env'
 import type { RouteContext } from '@biu/types/http'
 import { ACCOUNT_ERROR_CODES, inferCollabErrorCode } from './error-codes.ts'
 import { CollabError } from './store-types.ts'

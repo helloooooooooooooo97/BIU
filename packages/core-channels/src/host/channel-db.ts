@@ -3,7 +3,7 @@ import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
-import { CREATE_CHANNELS_SQL, ensureChannelsSchema } from '@biu/host-storage/sqlite'
+import { ensureChannelsSchema } from '@biu/host-storage/sqlite'
 
 const channelMessagesFtsReady = new WeakMap<SqlDriverPort, boolean>()
 const channelMessagesFtsEnsured = new WeakMap<SqlDriverPort, number>()
@@ -201,6 +201,7 @@ export class ChannelDbHandle {
 
   async ensureReady(driver: SqlDriverPort): Promise<void> {
     if (driver.dialect !== 'sqlite' || this.sqliteSchemaReady.has(driver)) return
+    const { CREATE_CHANNELS_SQL } = await import('@biu/host-storage/sqlite')
     await driver.execRaw(CREATE_CHANNELS_SQL)
     await ensureChannelMessagesFtsAsync(driver)
     this.sqliteSchemaReady.add(driver)

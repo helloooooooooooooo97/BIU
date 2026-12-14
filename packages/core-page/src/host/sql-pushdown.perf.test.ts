@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { afterEach, describe, it } from 'vitest'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { queryPagesGroupPageAsync, queryPagesListPageAsync } from './sql-query-async.ts'
 
 const temps: string[] = []

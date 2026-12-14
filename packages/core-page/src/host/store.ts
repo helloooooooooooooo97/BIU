@@ -18,7 +18,6 @@ import {
 } from './sql-query-async.ts'
 import { DATA_DIR_NAME, currentRequestWorkspaceId, dataHome, PAGE_DB, PAGE_ROOT } from '@biu/host-runtime/data-paths'
 import {
-  adoptCasAssets,
   contentAddressHash,
   parseIfMatch,
   readDocument,
@@ -27,8 +26,6 @@ import {
   AssetConflictError,
 } from '@biu/host-storage/cas'
 import { assetsRootPath, migrateLegacyPageDir } from '@biu/host-storage/data-dir'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import {
   writeEditorContentAsync,
   readEditorContentAsync,
@@ -184,7 +181,7 @@ export class PagesStore {
     return this.blob
   }
 
-  private ownedDriver: SqliteAsyncDriver | null = null
+  private ownedDriver: SqlDriverPort | null = null
   private initPromise: Promise<SqlDriverPort> | null = null
   private baseDirsReady = false
 
@@ -222,6 +219,10 @@ export class PagesStore {
     }
     const pending = (async (): Promise<SqlDriverPort> => {
       await this.ensureDirs()
+      const [{ SqliteAsyncDriver }, { adoptCasAssets }] = await Promise.all([
+        import('@biu/host-storage/sqlite-driver'),
+        import('@biu/host-storage/cas'),
+      ])
       const driver = new SqliteAsyncDriver({ path: this.fs.resolve(PAGE_DB) })
       try {
         await this.migrateMarkdownAsync(driver)
@@ -508,6 +509,10 @@ export class PagesStore {
         candidateMs: opts?.candidateMs,
       })
     }
+    const [{ adoptCasAssets }, { openAndMigrateBiu }] = await Promise.all([
+      import('@biu/host-storage/cas'),
+      import('@biu/host-storage/migrate'),
+    ])
     adoptCasAssets(this.fs.resolve(DATA_DIR_NAME))
     const sqlitePath = this.fs.resolve(PAGE_DB)
     const db = openAndMigrateBiu(sqlitePath, { foreignKeys: false })

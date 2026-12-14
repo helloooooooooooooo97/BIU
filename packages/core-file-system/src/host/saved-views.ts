@@ -9,7 +9,7 @@ import {
 } from '@biu/host-storage/shards'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-storage/sqlite'
+import { assertSqliteAllowed, SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-runtime/env'
 import {
   createSqlParams,
   executeBatchInsert,
@@ -479,6 +479,7 @@ export class SavedViewsStore {
     if (this.rootDriver?.dialect === 'postgres') {
       throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
     }
+    assertSqliteAllowed()
     this.shardDbs.clear()
     this.hydratedWorkspaces.clear()
     this.basePath = path
