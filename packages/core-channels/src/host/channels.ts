@@ -1,5 +1,5 @@
 import type { Context } from 'cordis'
-import type { DatabaseSync } from 'node:sqlite'
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import { BoundedMap } from '@biu/web-client/cache'
 import type { CollectionSpec } from '@biu/type-file-system'
@@ -89,7 +89,7 @@ export class ChannelService {
   constructor(
     private ctx: Context,
     private resolveLlmClient: ChannelLlmResolver,
-    opts?: { db?: DatabaseSync; sqlDriver?: SqlDriverPort },
+    opts?: { db?: SqliteDbHandle; sqlDriver?: SqlDriverPort },
   ) {
     this.dbHandle = new ChannelDbHandle(opts?.db ?? null, opts?.sqlDriver ?? (opts?.db ? null : (getSqlDriverPort(ctx) ?? null)))
     if (!opts?.db && !opts?.sqlDriver && typeof ctx.inject === 'function') {

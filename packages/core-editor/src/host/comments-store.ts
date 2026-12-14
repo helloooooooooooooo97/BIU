@@ -7,7 +7,7 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
-import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
+import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 
 export const DEFAULT_COMMENTS_LIMIT = 500
 export const MAX_COMMENTS_LIMIT = 2000
@@ -194,7 +194,7 @@ export class CommentsStore {
 
   private ensureRootDriver(): SqlDriverPort {
     if (!this.rootDriver) {
-      this.rootDriver = new SqliteAsyncDriver({ path: ':memory:' })
+      this.rootDriver = requireLocalSqliteBridge('core-editor').createDriver({ path: ':memory:' })
       this.ownsDriver = true
     }
     return this.rootDriver

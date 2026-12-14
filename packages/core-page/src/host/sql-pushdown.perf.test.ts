@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { afterEach, describe, it } from 'vitest'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { queryPagesGroupPageAsync, queryPagesListPageAsync } from './sql-query-async.ts'
 

@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite'
 import { afterEach, test } from 'vitest'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
-import { ensureChannelsSchema } from '@biu/host-storage/sqlite'
+import { ensureChannelsSchema } from '@biu/host-drivers-local/sqlite-raw'
 import {
   ChannelDbHandle,
   ensureChannelMessagesFtsAsync,

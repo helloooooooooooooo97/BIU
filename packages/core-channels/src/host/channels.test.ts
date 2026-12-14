@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { Context } from 'cordis'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { runWithAccount, runWithActorContext, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import {

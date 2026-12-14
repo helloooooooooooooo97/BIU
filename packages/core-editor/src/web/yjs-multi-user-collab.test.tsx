@@ -7,8 +7,8 @@ import { absolutePositionToRelativePosition, ySyncPluginKey } from '@tiptap/y-ti
 import { Context } from 'cordis'
 import * as Y from 'yjs'
 import { removeAwarenessStates, type Awareness } from 'y-protocols/awareness'
-import { openSqlite } from '@biu/host-storage/sqlite'
-import { migrateBiu } from '@biu/host-storage/migrate'
+import { openSqlite } from '@biu/host-drivers-local/sqlite-raw'
+import { migrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import {
   listEditorBlocks,
   mutateEditorBlock,

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 import { Context } from 'cordis'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { ObservabilityService } from '@biu/host-observability'
 import { ChannelService } from './channels.ts'
 import { resolveMentionedAgents } from './channel-types.ts'

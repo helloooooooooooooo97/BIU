@@ -1,9 +1,7 @@
-import type { DatabaseSync } from 'node:sqlite'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
+import { requireLocalSqliteBridge, type SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
-import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
-import { ensureChannelsSchema } from '@biu/host-storage/sqlite'
 
 const channelMessagesFtsReady = new WeakMap<SqlDriverPort, boolean>()
 const channelMessagesFtsEnsured = new WeakMap<SqlDriverPort, number>()
@@ -142,7 +140,7 @@ export function invalidateChannelMessagesFtsCache(driver: SqlDriverPort): void {
 
 /**
  * Unified `SqlDriverPort` handle for `core-channels` (equal first-class SQLite + PostgreSQL).
- * Desktop tests may pass a raw `DatabaseSync` handle, which is transparently wrapped in `SqliteAsyncDriver`.
+ * Desktop tests may pass a raw `SqliteDbHandle`, which is transparently wrapped via the local SQLite bridge.
  */
 export class ChannelDbHandle {
   private readonly override: boolean
@@ -150,10 +148,11 @@ export class ChannelDbHandle {
   private ownsDriver = false
   private sqliteSchemaReady = new WeakSet<SqlDriverPort>()
 
-  constructor(dbOverride: DatabaseSync | null, sqlDriver: SqlDriverPort | null = null) {
+  constructor(dbOverride: SqliteDbHandle | null, sqlDriver: SqlDriverPort | null = null) {
     if (dbOverride) {
-      ensureChannelsSchema(dbOverride)
-      this.sqlDriver = new SqliteAsyncDriver({ path: ':memory:', db: dbOverride, ownsDb: false })
+      const bridge = requireLocalSqliteBridge('core-channels')
+      bridge.ensureChannelsSchema(dbOverride)
+      this.sqlDriver = bridge.createDriver({ path: ':memory:', db: dbOverride, ownsDb: false })
       this.override = true
     } else {
       this.sqlDriver = sqlDriver
@@ -184,7 +183,7 @@ export class ChannelDbHandle {
 
   private ensureBaseDriver(): SqlDriverPort {
     if (!this.sqlDriver) {
-      this.sqlDriver = new SqliteAsyncDriver({ path: biuSqlitePath() })
+      this.sqlDriver = requireLocalSqliteBridge('core-channels').createDriver({ path: biuSqlitePath() })
       this.ownsDriver = true
     }
     return this.sqlDriver
@@ -201,8 +200,8 @@ export class ChannelDbHandle {
 
   async ensureReady(driver: SqlDriverPort): Promise<void> {
     if (driver.dialect !== 'sqlite' || this.sqliteSchemaReady.has(driver)) return
-    const { CREATE_CHANNELS_SQL } = await import('@biu/host-storage/sqlite')
-    await driver.execRaw(CREATE_CHANNELS_SQL)
+    const { createChannelsSql } = requireLocalSqliteBridge('core-channels')
+    await driver.execRaw(createChannelsSql)
     await ensureChannelMessagesFtsAsync(driver)
     this.sqliteSchemaReady.add(driver)
   }
