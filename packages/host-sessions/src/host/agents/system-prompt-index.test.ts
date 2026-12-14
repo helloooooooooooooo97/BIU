@@ -117,3 +117,43 @@ test('assemble executes section callbacks inside runWithPromptLocale, strengthen
   assert.match(zhOverride, /中文分段正文/)
   assert.match(zhOverride, /可用工具会随插件装卸变化/)
 })
+
+test('assembleAsync prefers async section resolvers, preserves locale across awaits, and never calls sync fallback', async () => {
+  const ctx = new Context()
+  await ctx.plugin(tools)
+  await ctx.plugin(systemPrompt)
+
+  let syncCalled = 0
+  let asyncCalled = 0
+  let seenLocaleAfterAwait: string | undefined
+
+  ctx.systemPrompt.register('z-async', {
+    sync: () => {
+      syncCalled += 1
+      throw new Error('sync resolver must not be invoked by assembleAsync')
+    },
+    async: async (locale) => {
+      asyncCalled += 1
+      await Promise.resolve()
+      seenLocaleAfterAwait = currentPromptLocale()
+      return locale === 'en-US' ? 'Async English section' : '异步中文段落'
+    },
+  })
+  ctx.systemPrompt.register('a-static', '头部')
+
+  const enPrompt = await ctx.systemPrompt.assembleAsync(undefined, { locale: 'en-US' })
+  assert.equal(syncCalled, 0)
+  assert.equal(asyncCalled, 1)
+  assert.equal(seenLocaleAfterAwait, 'en-US')
+  assert.match(enPrompt, /头部[\s\S]*Async English section/)
+  assert.match(enPrompt, /You are an assistant in the BIU workspace/)
+  assert.match(enPrompt, /Available tools change as plugins load or unload/)
+
+  const zhPrompt = await runWithPromptLocale('en-US', () =>
+    ctx.systemPrompt.assembleAsync(undefined, { locale: 'zh-CN' }),
+  )
+  assert.equal(syncCalled, 0)
+  assert.equal(asyncCalled, 2)
+  assert.equal(seenLocaleAfterAwait, 'zh-CN')
+  assert.match(zhPrompt, /异步中文段落/)
+})

@@ -139,9 +139,18 @@ function createBiuMcpServer(ctx: Context) {
     }
     const args = (rawArgs as Record<string, unknown> | undefined) ?? {}
     const tenant = currentMcpTenant()
-    const audit = (success: boolean) => {
+    const audit = async (success: boolean) => {
       if (!tenant) return
-      getAccountPort(ctx)?.store?.auditMcp?.(tenant, name, success)
+      const store = getAccountPort(ctx)?.store as
+        | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
+            auditMcpAsync?: (t: McpTenant, toolName: string, ok: boolean) => Promise<void>
+          })
+        | undefined
+      if (typeof store?.auditMcpAsync === 'function') {
+        await store.auditMcpAsync(tenant, name, success)
+        return
+      }
+      store?.auditMcp?.(tenant, name, success)
     }
     try {
       if (tenant && !tenant.allowedTools.includes(name)) {
@@ -173,10 +182,10 @@ function createBiuMcpServer(ctx: Context) {
             ),
           )
         : await invoke()
-      audit(true)
+      await audit(true)
       return { content: [{ type: 'text' as const, text: stringify(result) }] }
     } catch (error) {
-      audit(false)
+      await audit(false)
       return {
         content: [{ type: 'text' as const, text: String(error instanceof Error ? error.message : error) }],
         isError: true,
@@ -238,17 +247,25 @@ export function applyHostServer(ctx: Context) {
     }
   }
 
-  function mcpTenant(route: RouteContext) {
+  async function mcpTenantAsync(route: RouteContext) {
     const got = bearerToken(route.req.headers.authorization)
-    const store = getAccountPort(ctx)?.store
-    const credential = got ? store?.resolveMcpCredential?.(got) : null
+    const store = getAccountPort(ctx)?.store as
+      | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
+          resolveMcpCredentialAsync?: (token: string) => Promise<McpTenant | null>
+        })
+      | undefined
+    const credential = got
+      ? typeof store?.resolveMcpCredentialAsync === 'function'
+        ? await store.resolveMcpCredentialAsync(got)
+        : store?.resolveMcpCredential?.(got)
+      : null
     if (credential) return credential
     if (tokensMatch(got, token) && getRuntimePolicy().authzMode !== 'rbac') return null
     route.send(401, { error: 'mcp token required — 使用绑定空间的凭证' })
     return false as const
   }
 
-  ctx.http.route('GET', '/api/mcp/info', (route) => {
+  ctx.http.route('GET', '/api/mcp/info', async (route) => {
     applyCors(route)
     if (getRuntimePolicy().hostMode === 'cloud') {
       const accountId = currentAccountId()
@@ -256,12 +273,16 @@ export function applyHostServer(ctx: Context) {
       if (!accountId) return route.send(401, { error: '需要登录' })
       if (!workspaceId) return route.send(400, { error: '需要空间' })
       const store = getAccountPort(ctx)?.store
-      if (!store?.isMember?.(accountId, workspaceId)) return route.send(403, { error: '不在这个空间' })
+      const member =
+        typeof store?.isMemberAsync === 'function'
+          ? await store.isMemberAsync(accountId, workspaceId)
+          : Boolean(store?.isMember?.(accountId, workspaceId))
+      if (!member) return route.send(403, { error: '不在这个空间' })
       const { token: _token, clients: _clients, ...safe } = payload()
       return route.send(200, { ...safe, token: '', online: true, workspaceId })
     }
-    if (!isLoopbackAddress(route.req.socket.remoteAddress) && mcpTenant(route) === false) return
-    const actor = localActor(route)
+    if (!isLoopbackAddress(route.req.socket.remoteAddress) && (await mcpTenantAsync(route)) === false) return
+    const actor = await localActorAsync(route)
     const workspaceId = actor?.workspaceId || ''
     const cloudBridge = getCloudBridgePort(ctx)
     const account = getAccountPort(ctx)
@@ -287,7 +308,7 @@ export function applyHostServer(ctx: Context) {
     route.send(200, payload(workspaceId || undefined))
   })
 
-  ctx.http.route('POST', '/api/mcp/rotate', (route) => {
+  ctx.http.route('POST', '/api/mcp/rotate', async (route) => {
     applyCors(route)
     if (getRuntimePolicy().hostMode === 'cloud') {
       route.send(410, { error: '在线模式请使用空间 MCP 凭证' })
@@ -301,33 +322,48 @@ export function applyHostServer(ctx: Context) {
       route.send(410, { error: '云端空间请使用空间 MCP 凭证' })
       return
     }
-    if (mcpTenant(route) === false) return
+    if ((await mcpTenantAsync(route)) === false) return
     token = rotateMcpToken(path)
     route.send(200, payload())
   })
 
-  function localActor(route: RouteContext) {
+  async function localActorAsync(route: RouteContext) {
     const headerWorkspace = String(route.req.headers['x-biu-workspace-id'] ?? '').trim()
-    const store = getAccountPort(ctx)?.store
+    const store = getAccountPort(ctx)?.store as
+      | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
+          activeLocalActorAsync?: (requestedWorkspaceId?: string) => Promise<{ accountId: string; workspaceId: string } | null>
+        })
+      | undefined
     const existingAccount = currentAccountId()
     if (existingAccount) {
-      const workspaceId =
-        headerWorkspace && store?.isMember?.(existingAccount, headerWorkspace)
-          ? headerWorkspace
-          : currentRequestWorkspaceId() ||
-            store?.accountActiveWorkspace?.(existingAccount) ||
-            store?.activeWorkspaceId?.() ||
-            ''
+      const headerAllowed = headerWorkspace
+        ? typeof store?.isMemberAsync === 'function'
+          ? await store.isMemberAsync(existingAccount, headerWorkspace)
+          : Boolean(store?.isMember?.(existingAccount, headerWorkspace))
+        : false
+      const workspaceId = headerAllowed
+        ? headerWorkspace
+        : currentRequestWorkspaceId() ||
+          (typeof store?.accountActiveWorkspaceAsync === 'function'
+            ? await store.accountActiveWorkspaceAsync(existingAccount)
+            : store?.accountActiveWorkspace?.(existingAccount)) ||
+          (typeof store?.activeWorkspaceIdAsync === 'function'
+            ? await store.activeWorkspaceIdAsync()
+            : store?.activeWorkspaceId?.()) ||
+          ''
       return { accountId: existingAccount, workspaceId }
+    }
+    if (typeof store?.activeLocalActorAsync === 'function') {
+      return (await store.activeLocalActorAsync(headerWorkspace)) ?? null
     }
     return store?.activeLocalActor?.(headerWorkspace) ?? null
   }
 
   const handle = async (route: RouteContext) => {
     applyCors(route)
-    const tenant = mcpTenant(route)
+    const tenant = await mcpTenantAsync(route)
     if (tenant === false) return
-    const actor = tenant ? null : localActor(route)
+    const actor = tenant ? null : await localActorAsync(route)
     const method = (route.req.method ?? 'GET').toUpperCase()
     let parsed: unknown
     if (method === 'POST') {
