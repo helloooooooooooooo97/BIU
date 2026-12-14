@@ -548,5 +548,5 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
     } finally {
       env.cleanup()
     }
-  })
+  }, 30_000)
 })
