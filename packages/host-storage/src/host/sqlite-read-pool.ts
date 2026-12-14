@@ -4,6 +4,7 @@ import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import Piscina from 'piscina'
 import { assertSqliteAllowed } from './sqlite-open.ts'
+import { registerSqliteReadPoolStatsProvider } from './sql-observer.ts'
 import { getSqliteObserver } from './sqlite-pool.ts'
 
 export interface SqliteReadPoolOptions {
@@ -197,6 +198,8 @@ export function peekSharedSqliteReadPoolStats(): SqliteReadPoolStats | null {
   const stats = sharedPool.stats()
   return stats.destroyed ? null : stats
 }
+
+registerSqliteReadPoolStatsProvider(peekSharedSqliteReadPoolStats)
 
 export async function destroySharedSqliteReadPool(): Promise<void> {
   if (!sharedPool) return

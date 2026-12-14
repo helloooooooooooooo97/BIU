@@ -15,8 +15,8 @@ import {
   quoteIdent,
   translateSql,
 } from './pg-sql-translate.mjs'
-import { getSqlObserver } from './sql-observer.ts'
-import { safeWorkspaceDirName } from './workspace-name.ts'
+import { getSqlObserver } from '@biu/host-storage/sql-observer'
+import { safeWorkspaceDirName } from '@biu/host-storage/workspace-name'
 import type {
   SqlBatchQuery,
   SqlBatchStatement,
@@ -208,6 +208,8 @@ export async function emulatePgControlCommand(
   }
 }
 
+export const DEFAULT_PG_POOL_MAX = 20
+
 export interface PostgresSqlDriverOptions extends Omit<PoolConfig, 'connectionString'> {
   /** Automatically run idempotent BIU PostgreSQL DDL on first connect (default: true). */
   autoEnsureSchema?: boolean
@@ -317,7 +319,7 @@ export class PostgresSqlDriver implements SqlDriverPort {
       new Pool({
         connectionString,
         application_name: 'biu',
-        max: 4,
+        max: DEFAULT_PG_POOL_MAX,
         idleTimeoutMillis: 30_000,
         connectionTimeoutMillis: 10_000,
         allowExitOnIdle: true,

@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Pool, PoolClient, QueryResult } from 'pg'
 import { test } from 'vitest'
+import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
+import { SqliteAsyncDriver } from './sqlite-async-driver.ts'
 import {
   BATCH_INSERT_MAX_PARAMS,
-  PostgresSqlDriver,
-  SqliteAsyncDriver,
   batchInsertSql,
   buildBatchInsertChunks,
   caseInsensitiveCmpSql,
@@ -25,7 +25,7 @@ import {
   strposSql,
   toByteParam,
   toUint8Array,
-} from './sql-driver.ts'
+} from './sql-portable.ts'
 
 test('sql-portable generates dialect-aware placeholders, predicates, JSON extracts, and scalar helpers', () => {
   assert.equal(placeholder('sqlite', 1), '?')

@@ -12,8 +12,10 @@ import { afterEach, describe, test } from 'vitest'
 import { DIAGNOSTICS_CONTRACTS } from '@biu/types/api-contracts'
 import type { Method, RouteContext, RouteHandler, RouteOptions } from '@biu/types/http'
 import { DATA_DIR_NAME, runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
-import { SQLITE_DESKTOP_ONLY_ERROR, setSqliteObserver } from '@biu/host-storage/sqlite'
-import { PostgresSqlDriver, SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
+import { SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-runtime/env'
+import { setSqlObserver } from '@biu/host-storage/sql-observer'
+import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import {
   MAX_EXPLAIN_SQL_LENGTH,
   ObservabilityService,
@@ -39,7 +41,7 @@ function makeTempHome(): string {
 }
 
 afterEach(() => {
-  setSqliteObserver(null)
+  setSqlObserver(null)
   for (const key of [
     'BIU_HOME',
     'BIU_PROFILE',
@@ -284,7 +286,7 @@ describe('executeSqliteExplainPlan & classifyExplainDetail', () => {
 
     // Ensure explain execution does not emit self-noise to sqlite observer
     let observedCount = 0
-    setSqliteObserver(() => {
+    setSqlObserver(() => {
       observedCount += 1
     })
 

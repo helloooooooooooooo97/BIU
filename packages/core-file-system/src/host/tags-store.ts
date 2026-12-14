@@ -5,7 +5,8 @@ import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { SQLITE_DESKTOP_ONLY_ERROR, unwrapSqliteHandle } from '@biu/host-storage/sqlite'
+import { assertSqliteAllowed, SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-runtime/env'
+import { unwrapSqliteHandle } from '@biu/host-storage/sqlite'
 import {
   writeEditorContent,
   readEditorContent,
@@ -352,6 +353,7 @@ export class TagStore {
     if (this.rootDriver?.dialect === 'postgres') {
       throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
     }
+    assertSqliteAllowed()
     this.shardDbs.clear()
     if (this.db) {
       try {

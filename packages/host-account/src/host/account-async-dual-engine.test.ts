@@ -10,7 +10,8 @@ import { afterAll, describe, test } from 'vitest'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { PostgresSqlDriver, SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
+import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { CollabStore } from './store.ts'
 
 const DOCKER_ENV = {

@@ -11,8 +11,7 @@ import { getAccountService } from '@biu/host-account'
 import { registerBuiltinPluginLookup } from '@biu/host-account/store'
 import { scopedBiuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentAccountId, currentRequestWorkspaceId, DATA_DIR_NAME } from '@biu/host-runtime/data-paths'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-storage/sqlite'
+import { assertSqliteAllowed, SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-runtime/env'
 import {
   bindObservability,
   getBlobPort,
@@ -273,13 +272,20 @@ export class PluginStoreService extends Service {
       takedownInfo: (id) => this.takedownInfo(id),
       assertNotTakenDown: (id) => this.assertNotTakenDown(id),
       viewerIsSuperAdmin: () => this.viewerIsSuperAdmin(),
+      viewerIsSuperAdminAsync: () => this.viewerIsSuperAdminAsync(),
       viewerHasOwnInstall: (id) => this.viewerHasOwnInstall(id),
       viewerCanReadSourceRecord: (id) => this.viewerCanReadSourceRecord(id),
+      viewerCanReadSourceRecordAsync: (id) => this.viewerCanReadSourceRecordAsync(id),
       viewerCanManageSource: (id) => this.viewerCanManageSource(id),
+      viewerCanManageSourceAsync: (id) => this.viewerCanManageSourceAsync(id),
       requireBuiltinManager: (id) => this.requireBuiltinManager(id),
+      requireBuiltinManagerAsync: (id) => this.requireBuiltinManagerAsync(id),
       assertNotTakenByOtherWorkspace: (id) => this.assertNotTakenByOtherWorkspace(id),
+      assertNotTakenByOtherWorkspaceAsync: (id) => this.assertNotTakenByOtherWorkspaceAsync(id),
       requireWorkspaceMember: () => this.requireWorkspaceMember(),
+      requireWorkspaceMemberAsync: () => this.requireWorkspaceMemberAsync(),
       canSeeSandboxes: () => this.canSeeSandboxes(),
+      canSeeSandboxesAsync: () => this.canSeeSandboxesAsync(),
       ensureLegacyReleaseCaptured: (id) => this.ensureLegacyReleaseCaptured(id),
       ensurePacked: (id) => this.ensurePacked(id),
       findPluginDir: (id) => this.findPluginDir(id),
@@ -348,6 +354,7 @@ export class PluginStoreService extends Service {
     if (getSqlDriverPort(this.ctx)?.dialect === 'postgres') {
       throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
     }
+    assertSqliteAllowed()
     const key = resolve(sqlitePath)
     const cached = this.contentDbs.get(key)
     if (cached) {
@@ -374,6 +381,7 @@ export class PluginStoreService extends Service {
         break
       }
     }
+    const { openAndMigrateBiu } = await import('@biu/host-storage/migrate')
     const conn = openAndMigrateBiu(key)
     let ino = 0
     try {
@@ -505,7 +513,7 @@ export class PluginStoreService extends Service {
     this.sandboxNotifyTimer = setTimeout(() => {
       this.sandboxNotifyTimer = null
       const obs = getObservabilityPort(this.ctx)
-      const runFlush = () => {
+      const runFlush = async () => {
         const changedIds = [...this.pendingSandboxIds]
         const unknown = this.pendingSandboxUnknown
         this.pendingSandboxIds.clear()
@@ -530,7 +538,10 @@ export class PluginStoreService extends Service {
                 needsGlobal = true
                 break
               }
-              const tenant = account?.tenantForRecord?.('/plugins', id)
+              const tenant =
+                typeof account?.tenantForRecordAsync === 'function'
+                  ? await account.tenantForRecordAsync('/plugins', id)
+                  : account?.tenantForRecord?.('/plugins', id)
               const wsId = tenant?.workspaceId?.trim() ?? ''
               if (wsId) {
                 targetWorkspaces.add(wsId)
@@ -570,8 +581,8 @@ export class PluginStoreService extends Service {
           void realtime?.publish?.('biu:ws:broadcast', { type: 'database', payload })
         }
       }
-      if (obs?.runWithObsContext) obs.runWithObsContext('plugins:sandbox-watch', runFlush)
-      else runFlush()
+      if (obs?.runWithObsContext) void obs.runWithObsContext('plugins:sandbox-watch', runFlush)
+      else void runFlush()
     }, 120)
     this.sandboxNotifyTimer.unref?.()
   }
@@ -809,6 +820,52 @@ export class PluginStoreService extends Service {
     return true
   }
 
+  async viewerCanReadSourceRecordAsync(id: string): Promise<boolean> {
+    if (!rbacEnforced() || (await this.viewerIsSuperAdminAsync()) || this.isBuiltin(id)) return true
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const account = this.accountStore()
+    if (!accountId || !workspaceId || !account) return false
+    const isMember =
+      typeof account.isMemberAsync === 'function'
+        ? await account.isMemberAsync(accountId, workspaceId)
+        : account.isMember?.(accountId, workspaceId)
+    if (!isMember) return false
+    const takenByOther =
+      typeof account.isRecordTakenByOtherWorkspaceAsync === 'function'
+        ? await account.isRecordTakenByOtherWorkspaceAsync(workspaceId, '/plugins', id)
+        : account.isRecordTakenByOtherWorkspace?.(workspaceId, '/plugins', id)
+    if (takenByOther) return false
+    if (typeof account.authorization?.authorizeAsync === 'function') {
+      return Boolean(
+        (
+          await account.authorization.authorizeAsync(
+            { type: 'account', accountId, workspaceId },
+            'resource:read',
+            { type: 'record', workspaceId, collection: '/plugins', recordId: id },
+          )
+        ).allowed,
+      )
+    }
+    if (typeof account.authorization?.authorize === 'function') {
+      return Boolean(
+        account.authorization.authorize(
+          { type: 'account', accountId, workspaceId },
+          'resource:read',
+          { type: 'record', workspaceId, collection: '/plugins', recordId: id },
+        ).allowed,
+      )
+    }
+    if (typeof account.canReadRecordAsync === 'function') {
+      return Boolean(await account.canReadRecordAsync('/plugins', id))
+    }
+    if (typeof account.canReadRecord === 'function') {
+      return Boolean(account.canReadRecord('/plugins', id))
+    }
+    // 单元测试 stub 账户未挂载授权表时，默认工作区成员可读本空间插件
+    return true
+  }
+
   viewerCanManageSource(id: string): boolean {
     if (!rbacEnforced()) return true
     if (this.isBuiltin(id)) return this.viewerIsSuperAdmin()
@@ -843,6 +900,81 @@ export class PluginStoreService extends Service {
     return true
   }
 
+  async viewerCanManageSourceAsync(id: string): Promise<boolean> {
+    if (!rbacEnforced()) return true
+    if (this.isBuiltin(id)) return this.viewerIsSuperAdminAsync()
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const account = this.accountStore()
+    if (!accountId || !workspaceId || !account) return false
+    const isMember =
+      typeof account.isMemberAsync === 'function'
+        ? await account.isMemberAsync(accountId, workspaceId)
+        : account.isMember?.(accountId, workspaceId)
+    if (!isMember) return false
+    const takenByOther =
+      typeof account.isRecordTakenByOtherWorkspaceAsync === 'function'
+        ? await account.isRecordTakenByOtherWorkspaceAsync(workspaceId, '/plugins', id)
+        : account.isRecordTakenByOtherWorkspace?.(workspaceId, '/plugins', id)
+    if (takenByOther) return false
+    if (await this.viewerIsSuperAdminAsync()) return true
+    const hasAuthorizeAsync = typeof account.authorization?.authorizeAsync === 'function'
+    const hasAuthorizeSync = typeof account.authorization?.authorize === 'function'
+    if (hasAuthorizeAsync || hasAuthorizeSync) {
+      const owners =
+        typeof account.collectionRecordOwnersAsync === 'function'
+          ? await account.collectionRecordOwnersAsync(workspaceId, '/plugins')
+          : account.collectionRecordOwners?.(workspaceId, '/plugins')
+      const hasOwner = Boolean(owners?.has(id))
+      const recordAttached =
+        hasOwner ||
+        Boolean(
+          typeof account.tenantForRecordAsync === 'function'
+            ? await account.tenantForRecordAsync('/plugins', id)
+            : account.tenantForRecord?.('/plugins', id),
+        )
+      if (!recordAttached) {
+        if (hasAuthorizeAsync) {
+          return Boolean(
+            (
+              await account.authorization!.authorizeAsync(
+                { type: 'account', accountId, workspaceId },
+                'resource:create',
+                { type: 'collection', workspaceId, collection: '/plugins' },
+              )
+            ).allowed,
+          )
+        }
+        return Boolean(
+          account.authorization!.authorize(
+            { type: 'account', accountId, workspaceId },
+            'resource:create',
+            { type: 'collection', workspaceId, collection: '/plugins' },
+          ).allowed,
+        )
+      }
+      if (hasAuthorizeAsync) {
+        return Boolean(
+          (
+            await account.authorization!.authorizeAsync(
+              { type: 'account', accountId, workspaceId },
+              'resource:update',
+              { type: 'record', workspaceId, collection: '/plugins', recordId: id },
+            )
+          ).allowed,
+        )
+      }
+      return Boolean(
+        account.authorization!.authorize(
+          { type: 'account', accountId, workspaceId },
+          'resource:update',
+          { type: 'record', workspaceId, collection: '/plugins', recordId: id },
+        ).allowed,
+      )
+    }
+    return true
+  }
+
   pluginPath(id: string) {
     return join(this.pluginDir, id)
   }
@@ -857,6 +989,17 @@ export class PluginStoreService extends Service {
     return Boolean(accountId && this.accountStore()?.isSuperAdmin?.(accountId))
   }
 
+  async viewerIsSuperAdminAsync(): Promise<boolean> {
+    if (!rbacEnforced()) return true
+    const accountId = currentAccountId()
+    const account = this.accountStore()
+    if (!accountId || !account) return false
+    if (typeof account.isSuperAdminAsync === 'function') {
+      return Boolean(await account.isSuperAdminAsync(accountId))
+    }
+    return Boolean(account.isSuperAdmin?.(accountId))
+  }
+
   /** 内置插件的安装、卸载、源码与介绍只有超级管理员能改。 */
   private requireBuiltinManager(id: string) {
     if (!rbacEnforced()) return
@@ -865,6 +1008,15 @@ export class PluginStoreService extends Service {
       return
     }
     if (!this.viewerIsSuperAdmin()) throw new Error('只有超级管理员可以更改内置插件')
+  }
+
+  private async requireBuiltinManagerAsync(id: string): Promise<void> {
+    if (!rbacEnforced()) return
+    if (!this.isBuiltin(id)) {
+      await this.requireWorkspaceMemberAsync()
+      return
+    }
+    if (!(await this.viewerIsSuperAdminAsync())) throw new Error('只有超级管理员可以更改内置插件')
   }
 
   /** 云端多工作区下禁止修改或覆写已被其他空间占用的非内置插件 ID。 */
@@ -877,6 +1029,20 @@ export class PluginStoreService extends Service {
     }
   }
 
+  private async assertNotTakenByOtherWorkspaceAsync(id: string): Promise<void> {
+    if (!rbacEnforced() || this.isBuiltin(id)) return
+    const workspaceId = currentRequestWorkspaceId().trim()
+    if (!workspaceId) return
+    const account = this.accountStore()
+    const taken =
+      typeof account?.isRecordTakenByOtherWorkspaceAsync === 'function'
+        ? await account.isRecordTakenByOtherWorkspaceAsync(workspaceId, '/plugins', id)
+        : account?.isRecordTakenByOtherWorkspace?.(workspaceId, '/plugins', id)
+    if (taken) {
+      throw new Error(`该插件 ID 已被其他空间占用：${id}`)
+    }
+  }
+
   /** 线上：空间成员即可打包。改沙箱源码仍要写权限。 */
   private requireWorkspaceMember() {
     const accountId = currentAccountId()
@@ -885,12 +1051,38 @@ export class PluginStoreService extends Service {
     if (!accountId || !workspaceId || !account?.isMember?.(accountId, workspaceId)) throw new Error('需要登录')
   }
 
+  private async requireWorkspaceMemberAsync(): Promise<void> {
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const account = this.accountStore()
+    const isMember =
+      accountId && workspaceId && account
+        ? typeof account.isMemberAsync === 'function'
+          ? await account.isMemberAsync(accountId, workspaceId)
+          : account.isMember?.(accountId, workspaceId)
+        : false
+    if (!isMember) throw new Error('需要登录')
+  }
+
   /** 空间成员看得到 .plugin-dev；实例草稿权限仍单独放行。 */
   private canSeeSandboxes() {
     if (!rbacEnforced()) return true
     const accountId = currentAccountId()
     const workspaceId = currentRequestWorkspaceId()
     return Boolean(accountId && workspaceId && this.accountStore()?.isMember?.(accountId, workspaceId))
+  }
+
+  private async canSeeSandboxesAsync(): Promise<boolean> {
+    if (!rbacEnforced()) return true
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const account = this.accountStore()
+    if (!accountId || !workspaceId || !account) return false
+    return Boolean(
+      typeof account.isMemberAsync === 'function'
+        ? await account.isMemberAsync(accountId, workspaceId)
+        : account.isMember?.(accountId, workspaceId),
+    )
   }
 
   private warnReadme(error: unknown) {
@@ -933,7 +1125,7 @@ export class PluginStoreService extends Service {
       hasManifest &&
       (hostPluginCodeAllowed() || isBuiltinTarget ? Boolean(hostEntry || webEntry) : Boolean(webEntry) && !hostEntry)
     if (!canPack) return hit
-    if (rbacEnforced() && !this.viewerCanManageSource(id)) return hit
+    if (rbacEnforced() && !(await this.viewerCanManageSourceAsync(id))) return hit
     await this.pack(id)
     return this.findPluginDir(id)
   }
@@ -1056,16 +1248,27 @@ export class PluginStoreService extends Service {
    * 本机打开插件写的是 plugin_loads，不一定写 store.json；
    * 页面用动态 import 拉 web.js，不走带 Authorization 的 fetch。
    */
-  private canReadInstalled(id: string) {
+  private async canReadInstalledAsync(id: string): Promise<boolean> {
     if (this.isTakenDown(id)) return false
     const account = this.accountStore()
     const accountId = currentAccountId()
     const workspaceId = currentRequestWorkspaceId()
     if (rbacEnforced()) {
-      return Boolean(accountId && workspaceId && account?.canAccessPlugin?.(accountId, workspaceId, id))
+      if (!accountId || !workspaceId || !account) return false
+      return Boolean(
+        typeof account.canAccessPluginAsync === 'function'
+          ? await account.canAccessPluginAsync(accountId, workspaceId, id)
+          : account.canAccessPlugin?.(accountId, workspaceId, id),
+      )
     }
     if (this.isEnabled(id) || Boolean(this.state.pinnedVersions[id])) return true
-    if (accountId && workspaceId && account?.canAccessPlugin?.(accountId, workspaceId, id)) return true
+    if (accountId && workspaceId && account) {
+      const allowed =
+        typeof account.canAccessPluginAsync === 'function'
+          ? await account.canAccessPluginAsync(accountId, workspaceId, id)
+          : account.canAccessPlugin?.(accountId, workspaceId, id)
+      if (allowed) return true
+    }
     return Boolean(account?.loadedPluginIds?.().includes(id))
   }
 
@@ -1321,7 +1524,7 @@ export class PluginStoreService extends Service {
     if (!isSafeId(id) || !ALLOWED_FILES.has(file)) throw new Error('not found')
     if (this.isTakenDown(id)) throw new Error('not found')
     if (file === 'host.js' && !hostPluginCodeAllowed() && !this.isBuiltin(id)) throw new Error('not found')
-    if (!this.canReadInstalled(id)) throw new Error('not found')
+    if (!(await this.canReadInstalledAsync(id))) throw new Error('not found')
 
     const accountId = currentAccountId()
     const workspaceId = currentRequestWorkspaceId()
@@ -1332,7 +1535,7 @@ export class PluginStoreService extends Service {
 
     const cleanRequested = String(requestedVersion ?? '').trim().toLowerCase()
     const requestedHash = /^[0-9a-f]{6,64}$/.test(cleanRequested) ? cleanRequested : null
-    const canReadSource = !rbacEnforced() || this.viewerCanReadSourceRecord(id)
+    const canReadSource = !rbacEnforced() || (await this.viewerCanReadSourceRecordAsync(id))
     const publicHashes = canReadSource ? null : this.approvedPublicHashesFor(id)
     if (requestedHash && !canReadSource) {
       const allowedRequested =

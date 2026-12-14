@@ -69,6 +69,9 @@ export const CLOUD_POSTGRES_REQUIRED_ERROR =
   'Cloud deployments require PostgreSQL 16: set BIU_DATABASE_URL (or DATABASE_URL) to a valid postgres:// or postgresql:// connection URL. ' +
   'SQLite is local desktop-only (set BIU_ONLINE=0 or BIU_PROFILE=desktop for local desktop mode).'
 
+export const SQLITE_DESKTOP_ONLY_ERROR =
+  'SQLite is local desktop-only; cloud runtime must use SqlDriverPort (PostgreSQL)'
+
 /**
  * True when an explicit cloud profile (`cloud-api` / `cloud-worker`) or cloud deployment mode
  * (`cloud-monolith` / `cloud-split` / `monolith` / `split`) is configured in `env`.
@@ -96,6 +99,22 @@ export function isCloudDeploymentEnv(env: Record<string, string | undefined> = p
   if (profile === 'desktop') return false
   if (profile === 'cloud-api' || profile === 'cloud-worker') return true
   return env.BIU_ONLINE === '1'
+}
+
+/**
+ * Fail-fast guard preventing SQLite handles from opening when PostgreSQL is configured or
+ * in a cloud runtime process.
+ *
+ * Allows Vitest unit tests that toggle only the online RBAC flag without configuring
+ * PostgreSQL or an explicit cloud profile / deployment mode.
+ */
+export function assertSqliteAllowed(env: Record<string, string | undefined> = process.env): void {
+  if (isPostgresUrl(resolveDatabaseUrl(env))) {
+    throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
+  }
+  if (!isCloudDeploymentEnv(env)) return
+  if (env.VITEST && !hasExplicitCloudTopologyEnv(env)) return
+  throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
 }
 
 export function resolveRedisUrl(env: Record<string, string | undefined> = process.env): string {

@@ -228,13 +228,20 @@ export interface PluginStoreInternals {
   takedownInfo(id: string): TakedownRecord | null
   assertNotTakenDown(id: string): void
   viewerIsSuperAdmin(): boolean
+  viewerIsSuperAdminAsync(): Promise<boolean>
   viewerHasOwnInstall(id: string): boolean
   viewerCanReadSourceRecord(id: string): boolean
+  viewerCanReadSourceRecordAsync(id: string): Promise<boolean>
   viewerCanManageSource(id: string): boolean
+  viewerCanManageSourceAsync(id: string): Promise<boolean>
   requireBuiltinManager(id: string): void
+  requireBuiltinManagerAsync(id: string): Promise<void>
   assertNotTakenByOtherWorkspace(id: string): void
+  assertNotTakenByOtherWorkspaceAsync(id: string): Promise<void>
   requireWorkspaceMember(): void
+  requireWorkspaceMemberAsync(): Promise<void>
   canSeeSandboxes(): boolean
+  canSeeSandboxesAsync(): Promise<boolean>
   ensureLegacyReleaseCaptured(id: string): Promise<ReleaseSnapshotEntry | null>
   ensurePacked(id: string): Promise<string | null>
   findPluginDir(id: string): Promise<string | null>

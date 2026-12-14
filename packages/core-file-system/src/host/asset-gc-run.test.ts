@@ -8,7 +8,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Pool } from 'pg'
 import type { BlobStorePort } from '@biu/host-runtime/ports'
-import { PostgresSqlDriver, SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
+import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import {
   assetNoticeFiles,
   assetNoticeFilesAsync,

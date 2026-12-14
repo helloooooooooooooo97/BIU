@@ -6,10 +6,8 @@ import { Context, Service } from 'cordis'
 import { describe, test } from 'vitest'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
-import {
-  PostgresSqlDriver,
-  SqliteAsyncDriver,
-} from '@biu/host-storage/sql-driver'
+import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { PagesStore, PageBlocksIndex } from '@biu/core-page/host'
 import { NoticesStore } from '@biu/core-notices/host'
 import { AsyncSqlSessionStore } from '@biu/host-sessions/store'

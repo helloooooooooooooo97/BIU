@@ -12,7 +12,8 @@ import { WebSocket } from 'ws'
 import * as Y from 'yjs'
 import { afterAll, beforeAll, describe, test } from 'vitest'
 import { writeEditorContentAsync } from '@biu/host-storage/editor-content'
-import { PostgresSqlDriver, SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
+import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { reconcileEditorDocIntoYDoc, yDocToEditorDoc } from '@biu/host-storage/yjs-doc-codec'
 import {
   appendYjsUpdateAsync,

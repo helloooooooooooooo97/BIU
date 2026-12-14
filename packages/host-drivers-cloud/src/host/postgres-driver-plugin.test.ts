@@ -3,6 +3,7 @@ import { Context } from 'cordis'
 import type { Pool, PoolClient, QueryResult } from 'pg'
 import { test } from 'vitest'
 import { getSqlDriverPort } from '@biu/host-runtime/ports'
+import { DEFAULT_PG_POOL_MAX, PostgresSqlDriver } from './pg-driver.ts'
 import * as postgresDriverPlugin from './postgres-driver-plugin.ts'
 
 function createMockPgPool() {
@@ -65,5 +66,42 @@ test('@biu/host-drivers-cloud/postgres refuses to boot without a valid PostgreSQ
       () => new postgresDriverPlugin.PostgresDriverService(ctx, { env }),
       /Cloud deployments require PostgreSQL 16/,
     )
+  }
+})
+
+test('@biu/host-drivers-cloud/postgres and PostgresSqlDriver default BIU_PG_POOL_MAX to 20 and honor env overrides', async () => {
+  assert.equal(DEFAULT_PG_POOL_MAX, 20)
+  assert.equal(postgresDriverPlugin.DEFAULT_PG_POOL_MAX, 20)
+
+  const directDriver = new PostgresSqlDriver('postgres://biu:secret@127.0.0.1:5432/biu', {
+    autoEnsureSchema: false,
+  })
+  const ctxDefault = new Context()
+  const svcDefault = new postgresDriverPlugin.PostgresDriverService(ctxDefault, {
+    env: { DATABASE_URL: 'postgres://biu:secret@127.0.0.1:5432/biu' },
+    pgOptions: { autoEnsureSchema: false },
+  })
+  const ctxOverride = new Context()
+  const svcOverride = new postgresDriverPlugin.PostgresDriverService(ctxOverride, {
+    env: {
+      DATABASE_URL: 'postgres://biu:secret@127.0.0.1:5432/biu',
+      BIU_PG_POOL_MAX: '10',
+    },
+    pgOptions: { autoEnsureSchema: false },
+  })
+
+  try {
+    const getPoolMax = (driver: unknown): number | undefined => {
+      const inner = (driver as { inner?: unknown }).inner ?? driver
+      const state = (inner as { state?: { pool?: { options?: { max?: number } } } }).state
+      return state?.pool?.options?.max
+    }
+    assert.equal(getPoolMax(directDriver), 20)
+    assert.equal(getPoolMax(svcDefault), 20)
+    assert.equal(getPoolMax(svcOverride), 10)
+  } finally {
+    await directDriver.close()
+    await svcDefault.close()
+    await svcOverride.close()
   }
 })

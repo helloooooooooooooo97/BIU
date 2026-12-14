@@ -22,10 +22,8 @@ import {
   readEditorYjsSnapshotAsync,
   writeEditorContentAsync,
 } from './editor-content.ts'
-import {
-  PostgresSqlDriver,
-  SqliteAsyncDriver,
-} from './sql-driver.ts'
+import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
+import { SqliteAsyncDriver } from './sqlite-async-driver.ts'
 import { upsertAttachmentRowAsync } from './content-refs.ts'
 import { YjsRoomManager, registerYjsRoomManagerForDriver } from './yjs-room-manager.ts'
 import {

@@ -1,12 +1,21 @@
 /** @vitest-environment node */
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Pool, PoolClient, QueryResult } from 'pg'
 import { describe, test } from 'vitest'
-import { createLatestSchema, tableColumnNames, tableNames } from './biu-schema.ts'
-import { migrateEvents } from './events-migrate.ts'
+import {
+  createLatestSchema,
+  getSqliteObserver,
+  openSqlite,
+  setSqliteObserver,
+  tableColumnNames,
+  tableNames,
+} from '@biu/host-storage/sqlite'
+import { migrateEvents } from '@biu/host-storage/migrate'
+import { getSqlObserver, setSqlObserver } from '@biu/host-storage/sql-observer'
+import { WORKSPACES_DIR_NAME, safeWorkspaceDirName } from '@biu/host-storage/workspace-name'
 import { PostgresSqlDriver } from './pg-driver.ts'
 import {
   LATEST_PG_SCHEMA_VERSION,
@@ -20,12 +29,10 @@ import {
 } from './pg-migrate.ts'
 import { PG_CORE_TABLES_DDL, PG_SCHEMA_DDL, buildPgEventsSchemaDdl } from './pg-schema.ts'
 import { parsePgSchemaTableMeta } from './pg-sql-translate.mjs'
-import { getSqlObserver, setSqlObserver } from './sql-observer.ts'
-import { openSqlite } from './sqlite-open.ts'
-import { getSqliteObserver, setSqliteObserver } from './sqlite-pool.ts'
-import { WORKSPACES_DIR_NAME, safeWorkspaceDirName } from './workspace-name.ts'
 
-const HOST_DIR = dirname(fileURLToPath(import.meta.url))
+const CLOUD_HOST_DIR = dirname(fileURLToPath(import.meta.url))
+const STORAGE_HOST_DIR = resolve(CLOUD_HOST_DIR, '../../../host-storage/src/host')
+const STORAGE_PKG_JSON = resolve(CLOUD_HOST_DIR, '../../../host-storage/package.json')
 
 interface RecordedPgCall {
   sql: string
@@ -243,10 +250,11 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
 })
 
 describe('PostgreSQL vs SQLite static decoupling & schema parity', () => {
-  test('PG modules have zero SQLite imports and SQLite modules have zero PG imports', () => {
-    const files = readdirSync(HOST_DIR).filter((f) => !f.endsWith('.test.ts') && !f.endsWith('.d.mts'))
-    const importSpecifiers = (file: string): string[] => {
-      const src = readFileSync(join(HOST_DIR, file), 'utf8')
+  test('PG modules have zero SQLite imports and host-storage has zero PG imports or pg-* files', () => {
+    const cloudFiles = readdirSync(CLOUD_HOST_DIR).filter((f) => !f.endsWith('.test.ts') && !f.endsWith('.d.mts'))
+    const storageFiles = readdirSync(STORAGE_HOST_DIR).filter((f) => !f.endsWith('.test.ts') && !f.endsWith('.d.mts'))
+    const importSpecifiers = (dir: string, file: string): string[] => {
+      const src = readFileSync(join(dir, file), 'utf8')
       const specs: string[] = []
       for (const m of src.matchAll(/\b(?:import|export)\s+(?:type\s+)?[\s\S]*?\bfrom\s+['"]([^'"]+)['"]/g)) {
         if (m[1]) specs.push(m[1])
@@ -265,38 +273,39 @@ describe('PostgreSQL vs SQLite static decoupling & schema parity', () => {
       /biu-migrate/,
       /biu-schema/,
       /events-migrate/,
+      /^piscina$/,
     ]
-    for (const file of files.filter((f) => f.startsWith('pg-'))) {
-      for (const spec of importSpecifiers(file)) {
+    for (const file of cloudFiles) {
+      for (const spec of importSpecifiers(CLOUD_HOST_DIR, file)) {
         for (const re of forbiddenForPg) {
-          assert.equal(re.test(spec), false, `PG module ${file} must not import SQLite module "${spec}"`)
+          assert.equal(re.test(spec), false, `Cloud/PG module ${file} must not import SQLite module "${spec}"`)
         }
       }
     }
 
-    const sqliteFiles = files.filter(
-      (f) =>
-        f.startsWith('sqlite-') ||
-        f === 'sqlite.ts' ||
-        f === 'biu-migrate.ts' ||
-        f === 'biu-schema.ts' ||
-        f === 'events-migrate.ts' ||
-        f === 'workspace-shards.ts' ||
-        f === 'data-dir.ts' ||
-        f === 'gc-assets.ts',
+    // host-storage must contain zero pg-* files and zero "pg" dependency
+    assert.deepEqual(
+      readdirSync(STORAGE_HOST_DIR).filter((f) => f.startsWith('pg-')),
+      [],
+      'packages/host-storage/src/host/ must contain zero pg-* files',
     )
-    const forbiddenForSqlite = [/^pg$/, /pg-driver/, /pg-schema/, /pg-migrate/, /pg-sql-translate/]
-    for (const file of sqliteFiles) {
-      for (const spec of importSpecifiers(file)) {
-        for (const re of forbiddenForSqlite) {
-          assert.equal(re.test(spec), false, `SQLite module ${file} must not import PG module "${spec}"`)
+    const storagePkg = JSON.parse(readFileSync(STORAGE_PKG_JSON, 'utf8')) as {
+      dependencies?: Record<string, string>
+    }
+    assert.equal(storagePkg.dependencies?.pg, undefined, 'packages/host-storage/package.json must not depend on pg')
+
+    const forbiddenForStorage = [/^pg$/, /pg-driver/, /pg-schema/, /pg-migrate/, /pg-sql-translate/, /@biu\/host-drivers-cloud/]
+    for (const file of storageFiles) {
+      for (const spec of importSpecifiers(STORAGE_HOST_DIR, file)) {
+        for (const re of forbiddenForStorage) {
+          assert.equal(re.test(spec), false, `host-storage module ${file} must not import PG module "${spec}"`)
         }
       }
     }
 
     // Dialect-neutral shared helpers must import neither pg nor SQLite/fs
     for (const neutral of ['sql-observer.ts', 'workspace-name.ts']) {
-      for (const spec of importSpecifiers(neutral)) {
+      for (const spec of importSpecifiers(STORAGE_HOST_DIR, neutral)) {
         assert.equal(/^pg$|^node:sqlite$|^node:fs|sqlite-|pg-/.test(spec), false, `${neutral} must stay dialect-neutral (found "${spec}")`)
       }
     }

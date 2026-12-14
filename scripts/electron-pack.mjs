@@ -119,6 +119,14 @@ const DESKTOP_FORBIDDEN_INPUT_RULES = [
     test: (p) => /(?:^|\/)node_modules\/pg\//.test(p),
   },
   {
+    label: 'node_modules/ioredis/',
+    test: (p) => /(?:^|\/)node_modules\/ioredis\//.test(p),
+  },
+  {
+    label: 'node_modules/@aws-sdk/',
+    test: (p) => /(?:^|\/)node_modules\/@aws-sdk\//.test(p),
+  },
+  {
     label: 'pg-driver.ts',
     test: (p) => /(?:^|\/)pg-driver\.ts$/.test(p),
   },
@@ -159,6 +167,10 @@ export function assertDesktopBundleHasNoCloudOrPg(metafile) {
         if (
           spec === 'pg' ||
           spec.startsWith('pg/') ||
+          spec === 'ioredis' ||
+          spec.startsWith('ioredis/') ||
+          spec === '@aws-sdk' ||
+          spec.startsWith('@aws-sdk/') ||
           spec === '@biu/host-drivers-cloud' ||
           spec.startsWith('@biu/host-drivers-cloud/') ||
           spec === '@biu/host-storage/pg-driver' ||

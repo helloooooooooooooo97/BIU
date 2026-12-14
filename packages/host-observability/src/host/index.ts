@@ -5,7 +5,11 @@ import type { Counter, Histogram } from 'prom-client'
 import { BoundedMap } from '@biu/web-client/cache'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
-import { peekSharedSqliteReadPoolStats, getSqliteObserver, setSqliteObserver } from '@biu/host-storage/sqlite'
+import {
+  getSharedSqliteReadPoolStatsSnapshot,
+  getSqlObserver,
+  setSqlObserver,
+} from '@biu/host-storage/sql-observer'
 import {
   getSqlDriverPort,
   type CacheStatSnapshot,
@@ -541,7 +545,7 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     this.registerCacheStat('obs:rum-marks', () => ({ size: this.rumMarks.size, maxSize: this.rumMarks.maxSize }))
     this.registerCacheStat('obs:prom-sanitized-names', () => getSanitizedNameCacheStats())
     this.registerGauge('sqliteReadPool', (): Record<string, number> => {
-      const stats = peekSharedSqliteReadPoolStats()
+      const stats = getSharedSqliteReadPoolStatsSnapshot()
       if (!stats) return {}
       return {
         threads: stats.threads,
@@ -553,17 +557,17 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     // Register dynamic Prometheus scrape collectors for runtime + registered gauges + caches
     this.registry.registerCollector('runtime-and-gauges', () => this.collectDynamicPrometheusSamples())
 
-    // Mount SQLite observer, runtime collector, and auto outbound fetch instrumentation under Cordis lifecycle
+    // Mount SQL observer, runtime collector, and auto outbound fetch instrumentation under Cordis lifecycle
     ctx.effect(() => {
       const observer = (ev: SqlMetricEvent) => this.handleSqliteEvent(ev)
-      setSqliteObserver(observer)
+      setSqlObserver(observer)
       this.runtimeCollector.start()
       if (shouldAutoInstallFetchInstrumentation(process.env, opts?.autoInstallFetch)) {
         this.installFetchInstrumentation()
       }
       return () => {
-        if (getSqliteObserver() === observer) {
-          setSqliteObserver(null)
+        if (getSqlObserver() === observer) {
+          setSqlObserver(null)
         }
         if (this.fetchInstrumentationCleanup) {
           this.fetchInstrumentationCleanup()

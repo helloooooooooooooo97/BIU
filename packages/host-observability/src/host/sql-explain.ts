@@ -3,9 +3,9 @@ import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { DATA_DIR_NAME, currentRequestWorkspaceId, dataHome } from '@biu/host-runtime/data-paths'
+import { assertSqliteAllowed } from '@biu/host-runtime/env'
 import type { SqlDriverPort, SqlExplainResult, SqlExplainStep } from '@biu/host-runtime/ports'
-import { safeWorkspaceDirName } from '@biu/host-storage/shards'
-import { assertSqliteAllowed } from '@biu/host-storage/sqlite'
+import { safeWorkspaceDirName } from '@biu/host-storage/workspace-name'
 
 type DatabaseSyncType = import('node:sqlite').DatabaseSync
 const nodeRequire = createRequire(import.meta.url)

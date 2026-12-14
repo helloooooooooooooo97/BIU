@@ -130,6 +130,7 @@ services:
       BIU_ASSET_SIGN_SECRET: ${BIU_ASSET_SIGN_SECRET:-biu-cloud-default-asset-sign-secret-change-in-production}
       BIU_SECRET_KEY: ${BIU_SECRET_KEY:-biu-cloud-default-master-secret-key-change-in-production}
       BIU_DATABASE_URL: ${BIU_DATABASE_URL:-postgres://${POSTGRES_USER:-biu}:${POSTGRES_PASSWORD:-biu_cloud_secret}@postgres:5432/${POSTGRES_DB:-biu}}
+      # Per-worker pool sizing override (driver default BIU_PG_POOL_MAX is 20 per node)
       BIU_PG_POOL_MAX: ${BIU_PG_POOL_MAX:-10}
       BIU_REDIS_URL: ${BIU_REDIS_URL:-redis://redis:6379/0}
       BIU_REDIS_PREFIX: ${BIU_REDIS_PREFIX:-biu:}

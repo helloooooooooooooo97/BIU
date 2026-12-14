@@ -1,6 +1,6 @@
 # BIU 部署指南（Docker 一键部署与多架构模式）
 
-BIU 采用清晰的存储边界架构：**云端部署强制使用 PostgreSQL 16（支持按工作区 Schema 隔离与高并发多副本）**，**本地桌面端（Electron）独占嵌入式 SQLite**。
+BIU 采用清晰的存储边界架构：**云端部署强制使用 PostgreSQL 16（驱动位于 `@biu/host-drivers-cloud/postgres`，支持按工作区 Schema 隔离与高并发多副本）**，**本地桌面端（Electron）独占嵌入式 SQLite（`@biu/host-drivers-local/sqlite`）**。
 
 云端可从 **双容器轻量云端版（Lite: BIU + PostgreSQL 16，无需 Redis/S3）** 无缝平滑演进到 **PostgreSQL 16 + Redis + S3 + 水平扩展 Worker 集群**，全程仅通过环境变量驱动，无需修改任何业务代码或 `cordis.plugins.json`。
 
@@ -135,12 +135,12 @@ BIU_S3_BUCKET=biu-assets docker compose --profile s3 up -d
 
 ### 关键环境变量配置示例
 
-#### 1) 托管 PostgreSQL（AWS RDS / Supabase / Neon / 阿里云 RDS）
+#### 1) 托管 PostgreSQL 16（AWS RDS / Supabase / Neon / 阿里云 RDS，由 `@biu/host-drivers-cloud/postgres` 驱动）
 ```bash
 BIU_DATABASE_URL=postgres://biu_user:strong_pass@pg-prod.cluster-xxx.rds.amazonaws.com:5432/biu?sslmode=require
 BIU_PG_POOL_MAX=20
 ```
-*(注：也兼容标准 `DATABASE_URL` 别名。)*
+*(注：也兼容标准 `DATABASE_URL` 别名；`BIU_PG_POOL_MAX` 默认为 `20`，横向扩容多个 `cloud-worker` 副本时可按需调低单 Worker 连接上限，例如 `docker-compose.yml` 中 `biu-worker` 示例值为 `10`。)*
 
 #### 2) 托管 Redis（AWS ElastiCache / Upstash / 阿里云 Tair，支持 `rediss://` TLS）
 ```bash

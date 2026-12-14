@@ -2,7 +2,7 @@
 
 BIU runs **zero-config single-node by default** (SQLite + in-memory realtime bus + local filesystem blob store + in-process agent dispatch). As your deployment grows, you can progressively enable Redis, S3/OSS object storage, PostgreSQL, and split `cloud-api` + `cloud-worker` topologies purely via environment variables—no code changes or `cordis.plugins.json` edits required.
 
-All cloud drivers in `@biu/host-drivers-cloud` are implemented with **zero external npm dependencies** (pure Node.js `node:net`, `node:tls`, `node:crypto`, and native `fetch`).
+The PostgreSQL 16 cloud SQL driver lives in `@biu/host-drivers-cloud/postgres` (backed by `pg`), while the Redis and S3 cloud drivers (`@biu/host-drivers-cloud/redis`, `@biu/host-drivers-cloud/agent-dispatch`, `@biu/host-drivers-cloud/s3`) have **zero external npm dependencies** (pure Node.js `node:net`, `node:tls`, `node:crypto`, and native `fetch`).
 
 ---
 
@@ -10,21 +10,23 @@ All cloud drivers in `@biu/host-drivers-cloud` are implemented with **zero exter
 
 | Deployment Tier | Database | Realtime / Rate-Limit / Locks | Blob / CAS Assets | Agent Execution | Required Env Vars |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Tier 0: Single-Node (Default)** | Local SQLite | `@biu/host-drivers-local/realtime` (In-memory) | `@biu/host-drivers-local/blob` (Local FS) | `@biu/host-drivers-local/agent-dispatch` (In-process) | None |
-| **Tier 1: Single-Node + Object Storage** | Local SQLite | In-memory | `@biu/host-drivers-cloud/s3` (S3/OSS/R2/MinIO) | In-process | `BIU_S3_BUCKET` + credentials |
-| **Tier 2: Multi-Node Shared Bus** | PostgreSQL (`BIU_DATABASE_URL`) | `@biu/host-drivers-cloud/redis` (Redis Pub/Sub + Lua) | `@biu/host-drivers-cloud/s3` | Local fallback or Worker | `BIU_REDIS_URL`, `BIU_S3_BUCKET`, `BIU_DATABASE_URL` |
-| **Tier 3: Split `cloud-api` + `cloud-worker`** | PostgreSQL (`BIU_DATABASE_URL`) | `@biu/host-drivers-cloud/redis` | `@biu/host-drivers-cloud/s3` | `@biu/host-drivers-cloud/agent-dispatch` (`cloud-api` → Redis queue → `cloud-worker`) | Same + `BIU_PROFILE=cloud-api` / `cloud-worker` |
+| **Tier 0: Single-Node (Default)** | Local SQLite (`@biu/host-drivers-local/sqlite`) | `@biu/host-drivers-local/realtime` (In-memory) | `@biu/host-drivers-local/blob` (Local FS) | `@biu/host-drivers-local/agent-dispatch` (In-process) | None |
+| **Tier 1: Single-Node + Object Storage** | Local SQLite (`@biu/host-drivers-local/sqlite`) | In-memory | `@biu/host-drivers-cloud/s3` (S3/OSS/R2/MinIO) | In-process | `BIU_S3_BUCKET` + credentials |
+| **Tier 2: Multi-Node Shared Bus** | PostgreSQL 16 (`@biu/host-drivers-cloud/postgres`, `BIU_DATABASE_URL`) | `@biu/host-drivers-cloud/redis` (Redis Pub/Sub + Lua) | `@biu/host-drivers-cloud/s3` | Local fallback or Worker | `BIU_REDIS_URL`, `BIU_S3_BUCKET`, `BIU_DATABASE_URL` |
+| **Tier 3: Split `cloud-api` + `cloud-worker`** | PostgreSQL 16 (`@biu/host-drivers-cloud/postgres`, `BIU_DATABASE_URL`) | `@biu/host-drivers-cloud/redis` | `@biu/host-drivers-cloud/s3` | `@biu/host-drivers-cloud/agent-dispatch` (`cloud-api` → Redis queue → `cloud-worker`) | Same + `BIU_PROFILE=cloud-api` / `cloud-worker` |
 
 ### Automatic Env-Driven Driver Switching
 
 At host startup, `resolveConfiguredHostEntries` in `host/boot-plugins.ts` inspects `process.env` before importing driver modules:
 
+- **Cloud mode (`BIU_ONLINE=1` / `cloud-api` / `cloud-worker`) or `BIU_DATABASE_URL=postgres://...`** → swaps:
+  - `driver-sql` → `@biu/host-drivers-cloud/postgres`
 - **`BIU_REDIS_URL` set** → transparently swaps:
   - `driver-realtime` → `@biu/host-drivers-cloud/redis`
   - `driver-agent-dispatch` → `@biu/host-drivers-cloud/agent-dispatch`
 - **`BIU_S3_BUCKET` set** → transparently swaps:
   - `driver-blob` → `@biu/host-drivers-cloud/s3`
-- **Neither set** → keeps `@biu/host-drivers-local/*` untouched.
+- **Desktop / local mode with none set** → keeps `@biu/host-drivers-local/*` untouched.
 
 ---
 
@@ -107,8 +109,8 @@ BIU_S3_PRESIGN_REDIRECT=1
 
 | Category | Variable | Default | Description |
 | :--- | :--- | :--- | :--- |
-| **PostgreSQL** | `BIU_DATABASE_URL` | *(unset → SQLite)* | Shared PostgreSQL connection URI for multi-node state. |
-| **PostgreSQL** | `BIU_PG_POOL_MAX` | `20` | Max PostgreSQL connection pool size per node. |
+| **PostgreSQL** | `BIU_DATABASE_URL` | *(unset → desktop SQLite)* | Shared PostgreSQL 16 connection URI (`@biu/host-drivers-cloud/postgres`). Required in cloud deployments. |
+| **PostgreSQL** | `BIU_PG_POOL_MAX` | `20` | Max PostgreSQL connection pool size per node (`cloud-worker` Compose replicas override to `10` as a per-worker sizing example). |
 | **Plugin Isolation** | `BIU_PLUGIN_ISOLATION` | `off` | Third-party plugin isolation mode (`off` / `worker`). |
 | **Plugin Isolation** | `BIU_PLUGIN_WORKER_MAX_HEAP_MB` | `256` | V8 old-generation heap cap (MB) per isolated plugin worker. |
 | **Sandbox Quotas** | `BIU_SANDBOX_MAX_MEM_MB` | `1024` | Memory limit (MB) enforced on sandboxed command executions. |

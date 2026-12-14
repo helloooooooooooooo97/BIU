@@ -303,8 +303,13 @@ export function registerPluginStoreRoutes(ctx: Context, store: PluginStoreServic
     const locale = parseRequestLocale(route.req)
     route.res.setHeader('vary', mergeVaryHeader(route.res.getHeader('vary'), 'Accept-Language, X-Biu-Locale'))
     const account = getAccountService(ctx)?.store
-    const canManagePackages =
-      !rbacEnforced() || Boolean(accountId && workspaceId && account?.isMember?.(accountId, workspaceId))
+    const isMember =
+      accountId && workspaceId && account
+        ? typeof account.isMemberAsync === 'function'
+          ? await account.isMemberAsync(accountId, workspaceId)
+          : account.isMember?.(accountId, workspaceId)
+        : false
+    const canManagePackages = !rbacEnforced() || Boolean(isMember)
     const visible = (await store.list()).filter((item) => !item.builtin && !store.isBuiltin(item.id))
     const plugins = await Promise.all(
       visible.map(async (item) => {
@@ -312,6 +317,13 @@ export function registerPluginStoreRoutes(ctx: Context, store: PluginStoreServic
           (await readPluginLocales(store.pluginPath(item.id))) ??
           (await readPluginLocales(store.sandboxPath(item.id)))
         const localized = localizePluginMetadata({ name: item.name, blurb: item.blurb, locales }, locale)
+        const assigned = Boolean(
+          accountId && workspaceId && account
+            ? typeof account.canAccessPluginAsync === 'function'
+              ? await account.canAccessPluginAsync(accountId, workspaceId, item.id)
+              : account.canAccessPlugin?.(accountId, workspaceId, item.id)
+            : false,
+        )
         return {
           id: item.id,
           name: localized.name,
@@ -324,7 +336,7 @@ export function registerPluginStoreRoutes(ctx: Context, store: PluginStoreServic
           hasWeb: item.hasWeb,
           hasHost: item.hasHost,
           available: item.enabled,
-          assigned: Boolean(account?.canAccessPlugin?.(accountId, workspaceId, item.id)),
+          assigned,
           ...(canManagePackages ? { running: item.running, bytes: item.bytes, updatedAt: item.updatedAt } : {}),
         }
       }),

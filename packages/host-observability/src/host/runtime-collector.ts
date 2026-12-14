@@ -13,7 +13,7 @@ import v8 from 'node:v8'
 import { collectDefaultMetrics, type Registry } from 'prom-client'
 import { DATA_DIR_NAME, dataHome } from '@biu/host-runtime/data-paths'
 import { isPostgresUrl, resolveDatabaseUrl } from '@biu/host-runtime/env'
-import { sharedSqlitePoolStats } from '@biu/host-storage/sqlite'
+import { getSharedSqlitePoolStatsSnapshot } from '@biu/host-storage/sql-observer'
 import type { DiagnosticsSnapshot } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { RingBuffer, computePercentile, round2 } from './metrics-registry.ts'
@@ -550,14 +550,14 @@ export class RuntimeCollector {
   }
 
   getDbFilesSnapshot(): DiagnosticsSnapshot['runtime']['dbFiles'] {
-    const pool = sharedSqlitePoolStats()
+    const pool = getSharedSqlitePoolStatsSnapshot()
     return { ...this.dbFiles, poolConnections: pool.connections, poolRefs: pool.totalRefs }
   }
 
   getRuntimeSnapshot(): DiagnosticsSnapshot['runtime'] {
     const mem = process.memoryUsage()
     const cpu = process.cpuUsage()
-    const pool = sharedSqlitePoolStats()
+    const pool = getSharedSqlitePoolStatsSnapshot()
     const heapLimitBytes = v8.getHeapStatistics().heap_size_limit
     const heapUsageRatio = heapLimitBytes > 0 ? round2(mem.heapUsed / heapLimitBytes) : 0
     const recentPoints = this.timeseries.toArray().slice(-180) // up to last 15m
