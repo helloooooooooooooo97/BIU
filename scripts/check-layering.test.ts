@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, existsSync } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, extname, join, relative, resolve } from 'node:path'
 import ts from 'typescript'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
@@ -589,5 +589,219 @@ test('intra-package runtime cycles: 0 in foundation packages and ratchet ceiling
     allCycles.length <= MAX_INTRA_PACKAGE_RUNTIME_CYCLES,
     `Intra-package runtime import cycle count (${allCycles.length}) exceeded ratchet ceiling MAX_INTRA_PACKAGE_RUNTIME_CYCLES (${MAX_INTRA_PACKAGE_RUNTIME_CYCLES}).\n` +
       `Detected cycles:\n${allCycles.join('\n')}`,
+  )
+})
+
+const SOURCE_SEPARATION_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs'])
+
+function walkNonTestSourceFiles(dir: string, out: string[] = []): string[] {
+  if (!existsSync(dir)) return out
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'out') continue
+      walkNonTestSourceFiles(join(dir, entry.name), out)
+    } else if (entry.isFile()) {
+      const ext = extname(entry.name)
+      if (!SOURCE_SEPARATION_EXTS.has(ext)) continue
+      if (entry.name.includes('.test.') || entry.name.includes('.spec.')) continue
+      if (entry.name.endsWith('.d.ts') || entry.name.endsWith('.d.mts') || entry.name.endsWith('.d.cts')) continue
+      out.push(join(dir, entry.name))
+    }
+  }
+  return out
+}
+
+function extractAstModuleSpecifiers(filePath: string, text: string): string[] {
+  const ext = extname(filePath)
+  const kind =
+    ext === '.tsx'
+      ? ts.ScriptKind.TSX
+      : ext === '.js' || ext === '.mjs' || ext === '.cjs'
+        ? ts.ScriptKind.JS
+        : ts.ScriptKind.TS
+  const sf = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true, kind)
+  const specs: string[] = []
+  const visit = (node: ts.Node) => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      specs.push(node.moduleSpecifier.text)
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      specs.push(node.moduleSpecifier.text)
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      ts.isStringLiteral(node.moduleReference.expression)
+    ) {
+      specs.push(node.moduleReference.expression.text)
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteral(node.argument.literal)
+    ) {
+      specs.push(node.argument.literal.text)
+    } else if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+      const firstArg = node.arguments[0]
+      if (ts.isStringLiteralLike(firstArg)) {
+        if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+          specs.push(firstArg.text)
+        } else if (ts.isIdentifier(node.expression) && /^(?:node)?require$/i.test(node.expression.text)) {
+          specs.push(firstArg.text)
+        } else if (
+          ts.isCallExpression(node.expression) &&
+          ts.isIdentifier(node.expression.expression) &&
+          node.expression.expression.text === 'createRequire'
+        ) {
+          specs.push(firstArg.text)
+        }
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return specs
+}
+
+function collectPackagesAndHostNonTestSources(): string[] {
+  const files: string[] = []
+  for (const pkg of readdirSync(PACKAGES_DIR)) {
+    walkNonTestSourceFiles(join(PACKAGES_DIR, pkg, 'src'), files)
+  }
+  walkNonTestSourceFiles(join(REPO_ROOT, 'host'), files)
+  return files
+}
+
+test('source separation (Gate 1): local SQLite driver isolation — only packages/host-drivers-local may import @biu/host-drivers-local*, node:sqlite, or piscina', () => {
+  const violations: string[] = []
+  for (const file of collectPackagesAndHostNonTestSources()) {
+    const rel = relative(REPO_ROOT, file).replace(/\\/g, '/')
+    if (rel.startsWith('packages/host-drivers-local/')) continue
+    const text = readFileSync(file, 'utf8')
+    for (const spec of extractAstModuleSpecifiers(file, text)) {
+      if (
+        spec === '@biu/host-drivers-local' ||
+        spec.startsWith('@biu/host-drivers-local/') ||
+        spec === 'node:sqlite' ||
+        spec === 'piscina' ||
+        spec.startsWith('piscina/')
+      ) {
+        violations.push(`${rel} -> ${spec}`)
+      }
+    }
+  }
+  violations.sort()
+  assert.deepEqual(
+    violations,
+    [],
+    `Only packages/host-drivers-local/** may import @biu/host-drivers-local*, node:sqlite, or piscina (use @biu/host-runtime/sqlite-bridge or SqlDriverPort instead):\n${violations.join('\n')}`,
+  )
+})
+
+test('source separation (Gate 2): cloud driver isolation — only packages/host-drivers-cloud may import @biu/host-drivers-cloud*, pg, ioredis, or @aws-sdk/*', () => {
+  const violations: string[] = []
+  for (const file of collectPackagesAndHostNonTestSources()) {
+    const rel = relative(REPO_ROOT, file).replace(/\\/g, '/')
+    if (rel.startsWith('packages/host-drivers-cloud/')) continue
+    const text = readFileSync(file, 'utf8')
+    for (const spec of extractAstModuleSpecifiers(file, text)) {
+      if (
+        spec === '@biu/host-drivers-cloud' ||
+        spec.startsWith('@biu/host-drivers-cloud/') ||
+        spec === 'pg' ||
+        spec.startsWith('pg/') ||
+        spec === 'ioredis' ||
+        spec.startsWith('ioredis/') ||
+        spec === '@aws-sdk' ||
+        spec.startsWith('@aws-sdk/')
+      ) {
+        violations.push(`${rel} -> ${spec}`)
+      }
+    }
+  }
+  violations.sort()
+  assert.deepEqual(
+    violations,
+    [],
+    `Only packages/host-drivers-cloud/** may import @biu/host-drivers-cloud*, pg, ioredis, or @aws-sdk/*:\n${violations.join('\n')}`,
+  )
+})
+
+const DRIVER_DEP_BANNED_HOST_PACKAGES = new Set([
+  'host-account',
+  'host-sessions',
+  'host-storage',
+  'host-observability',
+  'host-http',
+  'host-hub',
+  'host-runtime',
+  'host-tools',
+  'host-llm',
+  'host-exec',
+  'host-web',
+  'host-lsp',
+  'host-mcp',
+])
+
+test('source separation (Gate 3): package.json driver dependency ban — no business or shared package may depend on @biu/host-drivers-local or @biu/host-drivers-cloud', () => {
+  const violations: string[] = []
+  for (const dir of readdirSync(PACKAGES_DIR).sort()) {
+    if (!dir.startsWith('core-') && !dir.startsWith('cap-') && !DRIVER_DEP_BANNED_HOST_PACKAGES.has(dir)) {
+      continue
+    }
+    const pkgPath = join(PACKAGES_DIR, dir, 'package.json')
+    if (!existsSync(pkgPath)) continue
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
+      dependencies?: Record<string, string>
+    }
+    const deps = pkg.dependencies ?? {}
+    if ('@biu/host-drivers-local' in deps) {
+      violations.push(`packages/${dir}/package.json -> dependencies["@biu/host-drivers-local"]`)
+    }
+    if ('@biu/host-drivers-cloud' in deps) {
+      violations.push(`packages/${dir}/package.json -> dependencies["@biu/host-drivers-cloud"]`)
+    }
+  }
+  assert.deepEqual(
+    violations,
+    [],
+    `Business and shared packages must not declare @biu/host-drivers-local or @biu/host-drivers-cloud in package.json dependencies:\n${violations.join('\n')}`,
+  )
+})
+
+const HOST_STORAGE_FORBIDDEN_IMPL_FILES_RE =
+  /^(?:sqlite-.*\.|sqlite\.|biu-migrate\.|biu-schema\.|events-migrate\.|workspace-shards\.|adopt-cas-assets\.|pg-.*\.)(?:ts|mts|js|mjs|cjs)$/
+
+test('source separation (Gate 4): host-storage dialect neutrality — no SQLite/PG exports or implementation files in packages/host-storage', () => {
+  const violations: string[] = []
+  const hostStoragePkg = JSON.parse(
+    readFileSync(join(PACKAGES_DIR, 'host-storage', 'package.json'), 'utf8'),
+  ) as {
+    exports?: Record<string, unknown>
+    dependencies?: Record<string, string>
+  }
+  const exportsObj = hostStoragePkg.exports ?? {}
+  for (const forbiddenExport of ['./sqlite', './sqlite-driver', './migrate', './shards']) {
+    if (forbiddenExport in exportsObj) {
+      violations.push(`packages/host-storage/package.json -> forbidden export "${forbiddenExport}"`)
+    }
+  }
+  for (const key of Object.keys(exportsObj)) {
+    if (key.startsWith('./sqlite') && !['./sqlite', './sqlite-driver'].includes(key)) {
+      violations.push(`packages/host-storage/package.json -> forbidden export "${key}"`)
+    }
+  }
+
+  const hostStorageHostDir = join(PACKAGES_DIR, 'host-storage', 'src', 'host')
+  for (const file of walkNonTestSourceFiles(hostStorageHostDir)) {
+    const rel = relative(hostStorageHostDir, file).replace(/\\/g, '/')
+    const base = rel.split('/').pop() ?? ''
+    if (HOST_STORAGE_FORBIDDEN_IMPL_FILES_RE.test(base)) {
+      violations.push(`packages/host-storage/src/host/${rel} -> dialect-specific implementation file must live in host-drivers-local or host-drivers-cloud`)
+    }
+  }
+
+  violations.sort()
+  assert.deepEqual(
+    violations,
+    [],
+    `packages/host-storage must remain dialect-neutral (zero SQLite/PG exports or implementation files):\n${violations.join('\n')}`,
   )
 })

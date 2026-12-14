@@ -229,7 +229,7 @@ test('abstraction boundary (Gate 1): no non-test source file outside host-driver
   assert.deepEqual(
     violations,
     [],
-    `Non-test source files outside packages/host-drivers-cloud/ must not statically pull pg or PG driver entrypoints (use @biu/host-runtime/ports or @biu/host-drivers-local/sqlite-driver instead):\n${violations.join('\n')}`,
+    `Non-test source files outside packages/host-drivers-cloud/ must not statically pull pg or PG driver entrypoints (use @biu/host-runtime/ports or @biu/host-runtime/sqlite-bridge instead):\n${violations.join('\n')}`,
   )
 })
 
@@ -324,17 +324,29 @@ test('abstraction boundary (Gate 3): host-drivers-local and host-storage must ne
     for (const spec of extractModuleSpecifiers(sf)) {
       const stem = specifierStem(spec)
       if (
+        spec === 'node:sqlite' ||
         spec === 'piscina' ||
         spec.startsWith('piscina/') ||
         spec === '@biu/host-drivers-local' ||
         spec.startsWith('@biu/host-drivers-local/') ||
-        spec === '@biu/host-storage/sqlite-driver' ||
+        spec.startsWith('@biu/host-storage/sqlite') ||
+        spec === '@biu/host-storage/migrate' ||
+        spec === '@biu/host-storage/shards' ||
+        stem === 'sqlite' ||
         stem === 'sqlite-async-driver' ||
         stem === 'sqlite-read-pool' ||
-        stem === 'sqlite-read-worker'
+        stem === 'sqlite-read-worker' ||
+        stem === 'sqlite-open' ||
+        stem === 'sqlite-pool' ||
+        stem === 'sqlite-two' ||
+        stem === 'biu-migrate' ||
+        stem === 'biu-schema' ||
+        stem === 'events-migrate' ||
+        stem === 'workspace-shards' ||
+        stem === 'adopt-cas-assets'
       ) {
         violations.push(
-          `${toPosix(relative(REPO_ROOT, file))} -> ${spec} (SqliteAsyncDriver/piscina/read-pool belong in host-drivers-local)`,
+          `${toPosix(relative(REPO_ROOT, file))} -> ${spec} (SQLite/piscina/read-pool belong in host-drivers-local)`,
         )
       }
     }
@@ -349,8 +361,12 @@ test('abstraction boundary (Gate 3): host-drivers-local and host-storage must ne
   if (hostStoragePkg.dependencies && 'piscina' in hostStoragePkg.dependencies) {
     violations.push('packages/host-storage/package.json -> dependencies.piscina must be removed')
   }
-  if (hostStoragePkg.exports && './sqlite-driver' in hostStoragePkg.exports) {
-    violations.push('packages/host-storage/package.json -> exports["./sqlite-driver"] must live in @biu/host-drivers-local')
+  for (const forbiddenExport of ['./sqlite', './sqlite-driver', './migrate', './shards']) {
+    if (hostStoragePkg.exports && forbiddenExport in hostStoragePkg.exports) {
+      violations.push(
+        `packages/host-storage/package.json -> exports[${JSON.stringify(forbiddenExport)}] must live in @biu/host-drivers-local`,
+      )
+    }
   }
 
   if (existsSync(HOST_STORAGE_DIR)) {
@@ -358,10 +374,12 @@ test('abstraction boundary (Gate 3): host-drivers-local and host-storage must ne
       if (entry.isFile() && /^pg-.*\.(?:ts|mts|js|mjs|cjs)$/.test(entry.name)) {
         violations.push(`packages/host-storage/src/host/${entry.name} -> must live in packages/host-drivers-cloud/`)
       }
-      if (entry.isFile() && /^sqlite-read-(?:pool|worker)/.test(entry.name)) {
-        violations.push(`packages/host-storage/src/host/${entry.name} -> must live in packages/host-drivers-local/`)
-      }
-      if (entry.isFile() && /^sqlite-async-driver/.test(entry.name)) {
+      if (
+        entry.isFile() &&
+        /^(?:sqlite\.|sqlite-.*\.|biu-migrate\.|biu-schema\.|events-migrate\.|workspace-shards\.|adopt-cas-assets\.)(?:ts|mts|js|mjs|cjs)$/.test(
+          entry.name,
+        )
+      ) {
         violations.push(`packages/host-storage/src/host/${entry.name} -> must live in packages/host-drivers-local/`)
       }
     }
@@ -433,7 +451,7 @@ test('abstraction boundary (Gate 3): host-drivers-local and host-storage must ne
 
 test('abstraction boundary (Gate 4): direct new DatabaseSync(...) outside sqlite-open/sqlite-read-worker requires assertSqliteAllowed()', () => {
   const allowlisted = new Set([
-    'packages/host-storage/src/host/sqlite-open.ts',
+    'packages/host-drivers-local/src/host/sqlite/sqlite-open.ts',
     'packages/host-drivers-local/src/host/sqlite-read-worker.mjs',
   ])
   const violations: string[] = []
@@ -485,9 +503,11 @@ test('build-time bundle isolation: desktop Electron host bundle contains zero ho
   assert.ok(result.metafile && Object.keys(result.metafile.inputs).length > 0)
 })
 
-test('build-time bundle isolation: cloud-api and cloud-worker bundles contain zero desktop SQLite or piscina modules', async () => {
+test('build-time bundle isolation: cloud-api and cloud-worker bundles contain zero desktop SQLite, stub, or piscina modules', async () => {
   for (const profile of ['cloud-api', 'cloud-worker'] as const) {
     const result = await packCloud(profile, { write: false, logLevel: 'silent' })
     assert.ok(result.metafile && Object.keys(result.metafile.inputs).length > 0)
+    const stubInputs = Object.keys(result.metafile.inputs).filter((p) => p.includes('biu-cloud-sqlite-stub'))
+    assert.deepEqual(stubInputs, [], `${profile} bundle must contain ZERO virtual SQLite stub inputs`)
   }
 })
