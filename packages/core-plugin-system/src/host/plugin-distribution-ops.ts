@@ -38,9 +38,9 @@ export async function rollbackSourceOp(
 ) {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
   if (rbacEnforced()) {
-    store.requireBuiltinManager(id)
-    store.assertNotTakenByOtherWorkspace(id)
-    if (!store.viewerCanManageSource(id)) {
+    await store.requireBuiltinManagerAsync(id)
+    await store.assertNotTakenByOtherWorkspaceAsync(id)
+    if (!(await store.viewerCanManageSourceAsync(id))) {
       throw new Error('只有插件作者、编辑者或超级管理员可以回溯该插件源码')
     }
   }
@@ -63,7 +63,7 @@ export async function rollbackSourceOp(
 /** 下载指定不可变发布版本为标准 .zip 包；已安装用户即使在开发者删除/收回权限后仍可下载自己的锁定版本。 */
 export async function downloadReleaseZipOp(store: PluginStoreInternals, id: string, versionOrHash?: string) {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
-  const isSuperAdmin = store.viewerIsSuperAdmin()
+  const isSuperAdmin = await store.viewerIsSuperAdminAsync()
   const td = store.takedownInfo(id)
   if (td?.active && !isSuperAdmin) {
     throw new Error(`该插件已被超级管理员合规下架${td.reason ? `：${td.reason}` : ''}`)
@@ -73,11 +73,14 @@ export async function downloadReleaseZipOp(store: PluginStoreInternals, id: stri
   const accountId = currentAccountId()
   const workspaceId = currentRequestWorkspaceId()
   const account = store.accountStore()
-  const userInstall =
-    accountId && workspaceId && account?.isMember?.(accountId, workspaceId)
-      ? account.getUserPluginInstall?.(accountId, workspaceId, id) ?? null
-      : null
-  const canReadSource = store.viewerCanReadSourceRecord(id)
+  const isMember =
+    accountId && workspaceId && account
+      ? typeof account.isMemberAsync === 'function'
+        ? await account.isMemberAsync(accountId, workspaceId)
+        : account.isMember?.(accountId, workspaceId)
+      : false
+  const userInstall = isMember ? account?.getUserPluginInstall?.(accountId, workspaceId, id) ?? null : null
+  const canReadSource = await store.viewerCanReadSourceRecordAsync(id)
   const publicHashes = store.approvedPublicHashesFor(id)
 
   let targetVersion = String(versionOrHash ?? '').trim()
@@ -104,7 +107,7 @@ export async function downloadReleaseZipOp(store: PluginStoreInternals, id: stri
     }
   }
 
-  const canIncludeSource = store.viewerCanManageSource(id)
+  const canIncludeSource = await store.viewerCanManageSourceAsync(id)
   const includeHost = hostPluginCodeAllowed() || store.isBuiltin(id)
   return store.versionStore.buildReleaseZip(id, targetVersion || undefined, {
     includeSource: canIncludeSource,
@@ -123,7 +126,7 @@ export async function importPluginZipOp(
   zipBuffer: Buffer,
   opts?: { pluginId?: string; submitPublic?: boolean; note?: string; stripUntrustedBuiltin?: boolean },
 ) {
-  if (rbacEnforced()) store.requireWorkspaceMember()
+  if (rbacEnforced()) await store.requireWorkspaceMemberAsync()
   const rawEntries = await parseZipArchiveAsync(zipBuffer)
   if (rawEntries.length === 0) throw new Error('ZIP 压缩包为空')
 
@@ -155,7 +158,7 @@ export async function importPluginZipOp(
   rawManifest.id = id
 
   return store.withPluginOpLock(id, async () => {
-    const isSuperAdmin = store.viewerIsSuperAdmin()
+    const isSuperAdmin = await store.viewerIsSuperAdminAsync()
     if (opts?.stripUntrustedBuiltin && rawManifest.builtin === true && (!isSuperAdmin || !store.isBuiltin(id))) {
       delete rawManifest.builtin
     }
@@ -168,8 +171,8 @@ export async function importPluginZipOp(
       throw new Error('只有超级管理员可以更改内置插件')
     }
     if (rbacEnforced() && !isSuperAdmin) {
-      store.assertNotTakenByOtherWorkspace(id)
-      if (!store.viewerCanManageSource(id)) {
+      await store.assertNotTakenByOtherWorkspaceAsync(id)
+      if (!(await store.viewerCanManageSourceAsync(id))) {
         throw new Error('只有插件作者、编辑者或超级管理员可以导入覆盖该插件')
       }
     }
@@ -339,11 +342,20 @@ export async function importPluginZipOp(
 
     // 为当前上传者所在工作区绑定记录归属（非内置且尚无归属时）
     if (accountId && workspaceId && !isBuiltinTarget) {
-      const owners = account?.collectionRecordOwners?.(workspaceId, '/plugins')
+      const owners =
+        typeof account?.collectionRecordOwnersAsync === 'function'
+          ? await account.collectionRecordOwnersAsync(workspaceId, '/plugins')
+          : account?.collectionRecordOwners?.(workspaceId, '/plugins')
       if (!owners?.has(id)) {
-        account?.attach?.(workspaceId, '/plugins', id, Date.now(), {
-          accessMode: 'private',
-        })
+        if (typeof account?.attachAsync === 'function') {
+          await account.attachAsync(workspaceId, '/plugins', id, Date.now(), {
+            accessMode: 'private',
+          })
+        } else {
+          account?.attach?.(workspaceId, '/plugins', id, Date.now(), {
+            accessMode: 'private',
+          })
+        }
       }
     }
 
@@ -436,7 +448,7 @@ export async function importFromGitHubOp(
     fetcher?: FetchLike
   },
 ) {
-  if (rbacEnforced()) store.requireWorkspaceMember()
+  if (rbacEnforced()) await store.requireWorkspaceMemberAsync()
   const downloaded = await fetchGitHubPluginZip(input.url, {
     expectedSha256: input.sha256,
     requireSha256: false,

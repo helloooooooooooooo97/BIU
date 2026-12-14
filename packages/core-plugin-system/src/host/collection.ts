@@ -86,11 +86,11 @@ function asSandboxRecord(row: SandboxListing, store: PluginStoreService): DbReco
   })
 }
 
-function mergeLifecycle(
+async function mergeLifecycleAsync(
   installed: StoreListing | undefined,
   sandbox: SandboxListing | undefined,
   store: PluginStoreService,
-): DbRecord {
+): Promise<DbRecord> {
   const builtin = Boolean(installed?.builtin || sandbox?.builtin)
   const official = builtin
     ? { builtin: true, author: BIU_OFFICIAL_NAME, authorUrl: BIU_GITHUB, createdBy: BIU_OFFICIAL, updatedBy: [BIU_OFFICIAL] }
@@ -100,9 +100,13 @@ function mergeLifecycle(
     !installed?.detached &&
     (!builtin
       ? targetId
-        ? store.viewerCanManageSource?.(targetId) !== false
+        ? (typeof store.viewerCanManageSourceAsync === 'function'
+            ? await store.viewerCanManageSourceAsync(targetId)
+            : store.viewerCanManageSource?.(targetId)) !== false
         : true
-      : store.viewerIsSuperAdmin?.() !== false)
+      : (typeof store.viewerIsSuperAdminAsync === 'function'
+          ? await store.viewerIsSuperAdminAsync()
+          : store.viewerIsSuperAdmin?.()) !== false)
   if (installed && sandbox) {
     return omitEmpty({
       ...asInstalledRecord(installed, store),
@@ -127,9 +131,11 @@ export function pluginsCollection(store: PluginStoreService): CollectionSpec {
     const ids = new Set([...installed.map((row) => row.id), ...sandboxes.map((row) => row.id)])
     const byInstalled = new Map(installed.map((row) => [row.id, row]))
     const bySandbox = new Map(sandboxes.map((row) => [row.id, row]))
-    return [...ids]
-      .sort()
-      .map((id) => mergeLifecycle(byInstalled.get(id), bySandbox.get(id), store))
+    return Promise.all(
+      [...ids]
+        .sort()
+        .map((id) => mergeLifecycleAsync(byInstalled.get(id), bySandbox.get(id), store)),
+    )
   }
   const find = async (id: string) => {
     let row: DbRecord | null = null
@@ -139,7 +145,7 @@ export function pluginsCollection(store: PluginStoreService): CollectionSpec {
         store.getSandboxSummary(id),
       ])
       if (!installed && !sandbox) return null
-      row = mergeLifecycle(installed ?? undefined, sandbox ?? undefined, store)
+      row = await mergeLifecycleAsync(installed ?? undefined, sandbox ?? undefined, store)
     } else {
       row = (await list()).find((item) => item.id === id) ?? null
       if (!row) return null

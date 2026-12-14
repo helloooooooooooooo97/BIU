@@ -125,9 +125,9 @@ export async function writeReadmeOp(
   options?: CollectionUpdateOptions,
 ) {
   if (rbacEnforced()) {
-    store.requireBuiltinManager(id)
-    store.assertNotTakenByOtherWorkspace(id)
-    if (!store.viewerCanManageSource(id)) {
+    await store.requireBuiltinManagerAsync(id)
+    await store.assertNotTakenByOtherWorkspaceAsync(id)
+    if (!(await store.viewerCanManageSourceAsync(id))) {
       throw new Error('只有插件作者、编辑者或超级管理员可以修改插件介绍')
     }
   }
@@ -167,11 +167,11 @@ export async function initSandboxOp(store: PluginStoreInternals, input: PluginCr
   const id = String(input.id ?? '').trim()
   if (rbacEnforced()) {
     if (input.builtin === true || store.isBuiltin(id)) {
-      if (!store.viewerIsSuperAdmin()) throw new Error('只有超级管理员可以更改内置插件')
+      if (!(await store.viewerIsSuperAdminAsync())) throw new Error('只有超级管理员可以更改内置插件')
     } else {
-      store.requireWorkspaceMember()
-      store.assertNotTakenByOtherWorkspace(id)
-      if (!store.viewerCanManageSource(id)) {
+      await store.requireWorkspaceMemberAsync()
+      await store.assertNotTakenByOtherWorkspaceAsync(id)
+      if (!(await store.viewerCanManageSourceAsync(id))) {
         throw new Error('只有插件作者、编辑者或超级管理员可以修改该插件源码')
       }
     }
@@ -243,8 +243,8 @@ export async function listSandboxFilesOp(
   const cleanId = String(id ?? '').trim()
   if (!isSafeId(cleanId)) throw new Error(`invalid plugin id: ${cleanId}`)
   if (rbacEnforced()) {
-    store.requireWorkspaceMember()
-    store.assertNotTakenByOtherWorkspace(cleanId)
+    await store.requireWorkspaceMemberAsync()
+    await store.assertNotTakenByOtherWorkspaceAsync(cleanId)
   }
   const sandbox = store.sandboxPath(cleanId)
   if (!(await pathExists(sandbox))) throw new Error(`sandbox not found: ${sandbox}`)
@@ -276,8 +276,8 @@ export async function readSandboxFileOp(
   const cleanId = String(id ?? '').trim()
   if (!isSafeId(cleanId)) throw new Error(`invalid plugin id: ${cleanId}`)
   if (rbacEnforced()) {
-    store.requireWorkspaceMember()
-    store.assertNotTakenByOtherWorkspace(cleanId)
+    await store.requireWorkspaceMemberAsync()
+    await store.assertNotTakenByOtherWorkspaceAsync(cleanId)
   }
   const sandbox = store.sandboxPath(cleanId)
   if (!(await pathExists(sandbox))) throw new Error(`sandbox not found: ${sandbox}`)
@@ -307,9 +307,9 @@ export async function writeSandboxFileOp(
   const cleanId = String(id ?? '').trim()
   if (!isSafeId(cleanId)) throw new Error(`invalid plugin id: ${cleanId}`)
   if (rbacEnforced()) {
-    store.requireBuiltinManager(cleanId)
-    store.assertNotTakenByOtherWorkspace(cleanId)
-    if (!store.viewerCanManageSource(cleanId)) {
+    await store.requireBuiltinManagerAsync(cleanId)
+    await store.assertNotTakenByOtherWorkspaceAsync(cleanId)
+    if (!(await store.viewerCanManageSourceAsync(cleanId))) {
       throw new Error('只有插件作者、编辑者或超级管理员可以修改该插件源码')
     }
   }
@@ -341,7 +341,7 @@ export async function writeSandboxFileOp(
   }
   validateJsonIfNeeded(rel, opts.content, {
     pluginId: cleanId,
-    allowBuiltinMutation: !rbacEnforced() || store.viewerIsSuperAdmin(),
+    allowBuiltinMutation: !rbacEnforced() || (await store.viewerIsSuperAdminAsync()),
   })
   await mkdir(dirname(full), { recursive: true })
   await writeFile(full, opts.content)
@@ -358,7 +358,7 @@ export async function writeSandboxFileOp(
 }
 
 export async function listSandboxesOp(store: PluginStoreInternals): Promise<SandboxSummary[]> {
-  const canReadDrafts = store.canSeeSandboxes()
+  const canReadDrafts = await store.canSeeSandboxesAsync()
   const names = (await pathExists(store.sandboxDir)) ? await readdir(store.sandboxDir) : []
   const items: SandboxSummary[] = []
   for (const name of names.sort()) {

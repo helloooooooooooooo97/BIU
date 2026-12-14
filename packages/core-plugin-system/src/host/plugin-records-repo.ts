@@ -42,10 +42,11 @@ export function buildDetachedListing(
   fallbackManifest: Record<string, unknown>,
   enabled: boolean,
   updatedAt: number,
+  isSuperAdmin?: boolean,
 ): StoreListing | null {
   const resolved = store.versionStore.resolveRelease(pluginId, versionHash)
   const td = store.takedownInfo(pluginId)
-  if (td?.active && !store.viewerIsSuperAdmin()) return null
+  if (td?.active && !(isSuperAdmin ?? store.viewerIsSuperAdmin())) return null
   const manifestObj = resolved?.entry.manifest ?? (fallbackManifest as Partial<StoreManifest>)
   const name = String(manifestObj?.name ?? pluginId).trim() || pluginId
   const blurb = String(manifestObj?.blurb ?? '').trim() || name
@@ -104,17 +105,17 @@ function applyLocalViewerOverlay(
   return { ...base, enabled: view.enabled, running: view.enabled, activationScope: view.summary }
 }
 
-function applyAccountViewerOverlay(
+async function applyAccountViewerOverlay(
   store: PluginStoreInternals,
   item: StoreListing,
   vIndex: PluginVersionIndex,
   install: UserPluginInstallRow | null | undefined,
   isLoaded: boolean,
   bundle: ReturnType<typeof emptyActivationBundle>,
-): StoreListing {
+): Promise<StoreListing> {
   const view = resolveViewerActivation('plugin', bundle, isLoaded)
   const pinnedRel = install ? vIndex.releases.find((r) => r.codeHash === install.versionHash) : undefined
-  const canReadSource = store.viewerCanReadSourceRecord(item.id)
+  const canReadSource = await store.viewerCanReadSourceRecordAsync(item.id)
   const publicHashes = store.approvedPublicHashesFor(item.id)
   const isPublicOnly = !item.builtin && publicHashes.size > 0 && rbacEnforced() && !canReadSource
   const approvedRels = isPublicOnly ? vIndex.releases.filter((r) => publicHashes.has(r.codeHash)) : []
@@ -193,20 +194,33 @@ function buildPublicOnlyListing(
 }
 
 /** 每个账号、空间一份加载与锁定版本记录。进程里的 host 仍只挂一份，没人加载时才卸下。 */
-export function withViewerLoads(store: PluginStoreInternals, items: StoreListing[]): StoreListing[] {
+export async function withViewerLoads(store: PluginStoreInternals, items: StoreListing[]): Promise<StoreListing[]> {
   const account = store.accountStore()
   const accountId = currentAccountId()
-  const workspaceId = currentRequestWorkspaceId() || String(account?.activeWorkspaceId?.() ?? '').trim()
-  const isSuperAdmin = store.viewerIsSuperAdmin()
+  const reqWorkspaceId = currentRequestWorkspaceId()
+  const activeWs = reqWorkspaceId
+    ? reqWorkspaceId
+    : typeof account?.activeWorkspaceIdAsync === 'function'
+      ? await account.activeWorkspaceIdAsync()
+      : account?.activeWorkspaceId?.()
+  const workspaceId = String(activeWs ?? '').trim()
+  const isSuperAdmin = await store.viewerIsSuperAdminAsync()
   const state = store.getState()
 
   if (!accountId || !workspaceId) {
     const activations = account?.activations
-    const bundles = activations?.bundlesForKind({
-      workspaceId: workspaceId || 'default',
-      resourceKind: 'plugin',
-      accountId: accountId || 'local',
-    })
+    const bundles =
+      typeof activations?.bundlesForKindAsync === 'function'
+        ? await activations.bundlesForKindAsync({
+            workspaceId: workspaceId || 'default',
+            resourceKind: 'plugin',
+            accountId: accountId || 'local',
+          })
+        : activations?.bundlesForKind({
+            workspaceId: workspaceId || 'default',
+            resourceKind: 'plugin',
+            accountId: accountId || 'local',
+          })
     const existingIds = new Set<string>()
     const mapped = items
       .filter((item) => !item.takedown || isSuperAdmin)
@@ -218,7 +232,7 @@ export function withViewerLoads(store: PluginStoreInternals, items: StoreListing
       })
     for (const [id, pinnedHash] of Object.entries(state.pinnedVersions)) {
       if (existingIds.has(id)) continue
-      const detached = buildDetachedListing(store, id, pinnedHash, '', {}, store.isEnabled(id), Date.now())
+      const detached = buildDetachedListing(store, id, pinnedHash, '', {}, store.isEnabled(id), Date.now(), isSuperAdmin)
       if (detached) mapped.push(detached)
     }
     return mapped
@@ -228,11 +242,18 @@ export function withViewerLoads(store: PluginStoreInternals, items: StoreListing
   const userInstalls = new Map(
     (account?.listUserPluginInstalls?.(accountId, workspaceId) ?? []).map((row) => [row.pluginId, row]),
   )
-  const bundles = account?.activations?.bundlesForKind({
-    workspaceId,
-    resourceKind: 'plugin',
-    accountId,
-  })
+  const bundles =
+    typeof account?.activations?.bundlesForKindAsync === 'function'
+      ? await account.activations.bundlesForKindAsync({
+          workspaceId,
+          resourceKind: 'plugin',
+          accountId,
+        })
+      : account?.activations?.bundlesForKind({
+          workspaceId,
+          resourceKind: 'plugin',
+          accountId,
+        })
   const seen = new Set<string>()
   const result: StoreListing[] = []
   for (const item of items) {
@@ -241,7 +262,7 @@ export function withViewerLoads(store: PluginStoreInternals, items: StoreListing
     const isLoaded = !item.takedown && loaded.has(item.id)
     const bundle = bundles?.get(item.id) ?? emptyActivationBundle()
     const vIndex = store.versionStore.readIndex(item.id)
-    result.push(applyAccountViewerOverlay(store, item, vIndex, userInstalls.get(item.id), isLoaded, bundle))
+    result.push(await applyAccountViewerOverlay(store, item, vIndex, userInstalls.get(item.id), isLoaded, bundle))
   }
   // 开发者已卸载/删除发布槽位，但用户仍保留自己的锁定安装版本：继续展示为独立快照
   for (const install of userInstalls.values()) {
@@ -256,6 +277,7 @@ export function withViewerLoads(store: PluginStoreInternals, items: StoreListing
       install.manifest,
       isLoaded,
       install.updatedAt || install.installedAt,
+      isSuperAdmin,
     )
     if (!detached) continue
     const bundle = bundles?.get(install.pluginId) ?? emptyActivationBundle()
@@ -377,17 +399,30 @@ export async function getInstalledPluginOp(store: PluginStoreInternals, id: stri
   }
   const account = store.accountStore()
   const accountId = currentAccountId()
-  const workspaceId = currentRequestWorkspaceId() || String(account?.activeWorkspaceId?.() ?? '').trim()
-  const isSuperAdmin = store.viewerIsSuperAdmin()
+  const reqWorkspaceId = currentRequestWorkspaceId()
+  const activeWs = reqWorkspaceId
+    ? reqWorkspaceId
+    : typeof account?.activeWorkspaceIdAsync === 'function'
+      ? await account.activeWorkspaceIdAsync()
+      : account?.activeWorkspaceId?.()
+  const workspaceId = String(activeWs ?? '').trim()
+  const isSuperAdmin = await store.viewerIsSuperAdminAsync()
   const state = store.getState()
 
   if (!accountId || !workspaceId) {
     const activations = account?.activations
-    const bundles = activations?.bundlesForKind({
-      workspaceId: workspaceId || 'default',
-      resourceKind: 'plugin',
-      accountId: accountId || 'local',
-    })
+    const bundles =
+      typeof activations?.bundlesForKindAsync === 'function'
+        ? await activations.bundlesForKindAsync({
+            workspaceId: workspaceId || 'default',
+            resourceKind: 'plugin',
+            accountId: accountId || 'local',
+          })
+        : activations?.bundlesForKind({
+            workspaceId: workspaceId || 'default',
+            resourceKind: 'plugin',
+            accountId: accountId || 'local',
+          })
     if (base) {
       if (base.takedown && !isSuperAdmin) return null
       const vIndex = await store.versionStore.readIndexAsync(id)
@@ -396,15 +431,22 @@ export async function getInstalledPluginOp(store: PluginStoreInternals, id: stri
     }
     const pinnedHash = state.pinnedVersions[id]
     if (!pinnedHash) return null
-    return buildDetachedListing(store, id, pinnedHash, '', {}, store.isEnabled(id), Date.now())
+    return buildDetachedListing(store, id, pinnedHash, '', {}, store.isEnabled(id), Date.now(), isSuperAdmin)
   }
 
   const loaded = new Set(account?.pluginLoadsFor?.(accountId, workspaceId) ?? [])
-  const bundles = account?.activations?.bundlesForKind({
-    workspaceId,
-    resourceKind: 'plugin',
-    accountId,
-  })
+  const bundles =
+    typeof account?.activations?.bundlesForKindAsync === 'function'
+      ? await account.activations.bundlesForKindAsync({
+          workspaceId,
+          resourceKind: 'plugin',
+          accountId,
+        })
+      : account?.activations?.bundlesForKind({
+          workspaceId,
+          resourceKind: 'plugin',
+          accountId,
+        })
   const install = account?.getUserPluginInstall?.(accountId, workspaceId, id) ?? null
 
   if (base) {
@@ -425,6 +467,7 @@ export async function getInstalledPluginOp(store: PluginStoreInternals, id: stri
       install.manifest,
       isLoaded,
       install.updatedAt || install.installedAt,
+      isSuperAdmin,
     )
     if (!detached) return null
     const bundle = bundles?.get(id) ?? emptyActivationBundle()
@@ -449,7 +492,7 @@ export async function getSandboxSummaryOp(store: PluginStoreInternals, id: strin
     if (!(await isDirectory(dir))) return null
     if (!(await pathExists(join(dir, 'manifest.json')))) return null
     const manifest = await readManifest(dir)
-    if (!manifest.builtin && !store.canSeeSandboxes()) return null
+    if (!manifest.builtin && !(await store.canSeeSandboxesAsync())) return null
     const [stats, hostEntry, webEntry] = await Promise.all([
       pluginDirStats(dir),
       findEntryAsync(dir, HOST_ENTRIES),
@@ -478,7 +521,7 @@ export async function getSandboxSummaryOp(store: PluginStoreInternals, id: strin
 /** 列出插件的可安装版本（releases）与源码快照（sources，仅作者/超管可见）。 */
 export async function listVersionsOp(store: PluginStoreInternals, id: string): Promise<PluginVersionsResult> {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
-  const isSuperAdmin = store.viewerIsSuperAdmin()
+  const isSuperAdmin = await store.viewerIsSuperAdminAsync()
   const td = store.takedownInfo(id)
   if (td?.active && !isSuperAdmin) {
     throw new Error(`该插件已被超级管理员合规下架${td.reason ? `：${td.reason}` : ''}`)
@@ -492,7 +535,14 @@ export async function listVersionsOp(store: PluginStoreInternals, id: string): P
   const accountId = currentAccountId()
   const workspaceId = currentRequestWorkspaceId()
   const account = store.accountStore()
-  const hasAccountMember = Boolean(accountId && workspaceId && account?.isMember?.(accountId, workspaceId))
+  const hasAccountMember = Boolean(
+    accountId &&
+      workspaceId &&
+      account &&
+      (typeof account.isMemberAsync === 'function'
+        ? await account.isMemberAsync(accountId, workspaceId)
+        : account.isMember?.(accountId, workspaceId)),
+  )
   const userInstall = hasAccountMember
     ? account?.getUserPluginInstall?.(accountId, workspaceId, id) ?? null
     : null
@@ -500,7 +550,7 @@ export async function listVersionsOp(store: PluginStoreInternals, id: string): P
   const installedHash = userInstall?.versionHash || localPin || null
 
   const hasPublishedDir = Boolean(await store.findPluginDir(id))
-  const canReadSource = store.viewerCanReadSourceRecord(id)
+  const canReadSource = await store.viewerCanReadSourceRecordAsync(id)
   const publicHashes = store.approvedPublicHashesFor(id)
   const isPublic = !store.isBuiltin(id) && publicHashes.size > 0
   if (rbacEnforced() && !canReadSource && !userInstall && publicHashes.size === 0) {
@@ -508,7 +558,7 @@ export async function listVersionsOp(store: PluginStoreInternals, id: string): P
   }
   const isPublicOnly = rbacEnforced() && !canReadSource && publicHashes.size > 0
   const detached = Boolean(installedHash && !isPublicOnly && (!hasPublishedDir || (rbacEnforced() && !canReadSource)))
-  const canManageSource = !detached && !isPublicOnly && store.viewerCanManageSource(id)
+  const canManageSource = !detached && !isPublicOnly && (await store.viewerCanManageSourceAsync(id))
 
   const submissionsByHash = new Map<string, { status: 'pending' | 'approved' | 'rejected' | 'revoked'; reviewNote: string }>()
   for (const sub of account?.listPublicPluginSubmissions?.({ pluginId: id }) ?? []) {
@@ -755,7 +805,7 @@ export async function listPublicMarketplaceOp(
 /** 超级管理员合规强制下架：立即停用并拦截所有用户（含已锁定副本）的运行与下载。 */
 export async function takedownPluginOp(store: PluginStoreInternals, id: string, reason = '') {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
-  if (rbacEnforced() && !store.viewerIsSuperAdmin()) {
+  if (rbacEnforced() && !(await store.viewerIsSuperAdminAsync())) {
     throw new Error('只有超级管理员可以执行合规下架')
   }
   const by = currentAccountId() || 'superadmin'
@@ -779,7 +829,7 @@ export async function takedownPluginOp(store: PluginStoreInternals, id: string, 
 /** 超级管理员解除合规下架。 */
 export async function liftTakedownOp(store: PluginStoreInternals, id: string) {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
-  if (rbacEnforced() && !store.viewerIsSuperAdmin()) {
+  if (rbacEnforced() && !(await store.viewerIsSuperAdminAsync())) {
     throw new Error('只有超级管理员可以解除合规下架')
   }
   const by = currentAccountId() || 'superadmin'
@@ -811,18 +861,24 @@ export async function submitPublicPluginOp(
     throw new Error('当前运行环境未启用账号服务，无法提交公共插件审核')
   }
   const accountId = currentAccountId()
-  const workspaceId = currentRequestWorkspaceId() || String(account.activeWorkspaceId?.() ?? '').trim()
+  const reqWorkspaceId = currentRequestWorkspaceId()
+  const activeWs = reqWorkspaceId
+    ? reqWorkspaceId
+    : typeof account.activeWorkspaceIdAsync === 'function'
+      ? await account.activeWorkspaceIdAsync()
+      : account.activeWorkspaceId?.()
+  const workspaceId = String(activeWs ?? '').trim()
   if (rbacEnforced()) {
-    store.requireWorkspaceMember()
-    store.assertNotTakenByOtherWorkspace(id)
-    if (!store.viewerCanManageSource(id)) {
+    await store.requireWorkspaceMemberAsync()
+    await store.assertNotTakenByOtherWorkspaceAsync(id)
+    if (!(await store.viewerCanManageSourceAsync(id))) {
       throw new Error('只有插件作者、编辑者或超级管理员可以提交公共插件审核')
     }
   }
   await store.ensureLegacyReleaseCaptured(id)
   const resolved = store.versionStore.resolveRelease(id, versionOrHash)
   if (!resolved) throw new Error(`请先打包生成可用版本后再投稿：${id}`)
-  if (resolved.entry.hasHost && !store.viewerIsSuperAdmin()) {
+  if (resolved.entry.hasHost && !(await store.viewerIsSuperAdminAsync())) {
     throw new Error('公共插件必须为纯前端插件（不能包含服务端 host.js 代码）')
   }
   const sub = account.submitPublicPlugin({
@@ -841,7 +897,7 @@ export async function submitPublicPluginOp(
 
 /** 超级管理员在「设置 → 公共插件」查看待审核投稿与全站已上架公共插件。 */
 export async function listPublicPluginAdminDataOp(store: PluginStoreInternals) {
-  if (rbacEnforced() && !store.viewerIsSuperAdmin()) {
+  if (rbacEnforced() && !(await store.viewerIsSuperAdminAsync())) {
     throw new Error('只有超级管理员可以查看公共插件管理面板')
   }
   const account = store.accountStore()
@@ -909,7 +965,7 @@ export async function reviewPublicPluginSubmissionOp(
   submissionId: string,
   opts: { approve: boolean; promoteBuiltin?: boolean; reviewNote?: string },
 ) {
-  if (rbacEnforced() && !store.viewerIsSuperAdmin()) {
+  if (rbacEnforced() && !(await store.viewerIsSuperAdminAsync())) {
     throw new Error('只有超级管理员可以审批公共插件投稿')
   }
   const account = store.accountStore()
@@ -955,7 +1011,7 @@ export async function revokePublicPluginOp(
   versionOrHash?: string,
 ) {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
-  if (rbacEnforced() && !store.viewerIsSuperAdmin()) {
+  if (rbacEnforced() && !(await store.viewerIsSuperAdminAsync())) {
     throw new Error('只有超级管理员可以撤销公共插件上架')
   }
   return store.withPluginOpLock(id, async () => {

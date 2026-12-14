@@ -113,6 +113,13 @@ test('C1: installVersion vs takedownPlugin race and setPluginLoad failure rollba
       }
       return origSetPluginLoad(...args)
     }) as typeof account.setPluginLoad
+    const origSetPluginLoadAsync = account.setPluginLoadAsync.bind(account)
+    account.setPluginLoadAsync = (async (...args: Parameters<typeof account.setPluginLoadAsync>) => {
+      if (args[3] === true) {
+        throw new Error('simulated 403 setPluginLoad failure')
+      }
+      return origSetPluginLoadAsync(...args)
+    }) as typeof account.setPluginLoadAsync
 
     await runWithAccount(alice.id, () =>
       runWithRequestWorkspace(ws.id, async () => {

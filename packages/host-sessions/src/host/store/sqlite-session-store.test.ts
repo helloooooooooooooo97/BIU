@@ -11,7 +11,7 @@ import {
   SESSION_FORCE_REPLACE,
 } from './sql-session-store.ts'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { setSqliteObserver } from '@biu/host-storage/sqlite'
 import type { SqlMetricEvent } from '@biu/host-runtime/ports'
 import { rebuildHealedEvents } from '@biu/host-sessions'
