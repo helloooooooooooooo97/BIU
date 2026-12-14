@@ -32,7 +32,14 @@ import {
 } from '@biu/types/session'
 import type { ChatConfigPatch } from './chat-config.ts'
 import { IMMUTABLE_PRIVATE_CACHE_CONTROL, sendBinaryResponse } from './binary-http.ts'
-import { computeTurnStats, databaseOf, liveSessionItems, openSessionHttpPayload, type TurnStat } from './chat-runtime.ts'
+import {
+  computeTurnStats,
+  databaseOf,
+  isSessionDeletedAsync,
+  liveSessionItemsAsync,
+  openSessionHttpPayload,
+  type TurnStat,
+} from './chat-runtime.ts'
 import type { ChatMessage } from './chat-types.ts'
 import type { ChatService } from './index.ts'
 
@@ -355,7 +362,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   ctx.http.route('GET', '/api/agents', async (route) => {
     const requestLocale = resolveRoutePromptLocale(route.req?.headers)
     await runWithPromptLocale(requestLocale, () => ctx.sessions.ensureDefaultSession())
-    let items = liveSessionItems(ctx, await ctx.sessions.listSummaries())
+    let items = await liveSessionItemsAsync(ctx, await ctx.sessions.listSummaries())
     let pinnedSet: Set<string> | null = null
     let ownerMap: Map<string, string> | null = null
     let accountId = ''
@@ -384,7 +391,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       await ctx.sessions.create(undefined, {
         ...(requestLocale ? { locale: requestLocale } : {}),
       })
-      items = liveSessionItems(ctx, await ctx.sessions.listSummaries())
+      items = await liveSessionItemsAsync(ctx, await ctx.sessions.listSummaries())
       if (accountId && ownerMap) {
         try {
           const store = getAccountPort(ctx)?.store
@@ -440,7 +447,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         typeof sessions.inWorkspaceAsync === 'function'
           ? await sessions.inWorkspaceAsync(id)
           : sessions.inWorkspace(id)
-      if (!inWs || databaseOf(ctx)?.tags.isDeleted('/agents', id)) {
+      if (!inWs || (await isSessionDeletedAsync(ctx, id))) {
         route.send(404, { error: 'unknown session' })
         return
       }
@@ -739,7 +746,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     const record = await requireManageableSession(id, route)
     if (!record) return
     const db = databaseOf(ctx)
-    if (db?.tags.isDeleted('/agents', id)) return route.send(404, { error: 'unknown session' })
+    if (await isSessionDeletedAsync(ctx, id)) return route.send(404, { error: 'unknown session' })
     ctx.agents.get(id)?.dispose()
     if (db?.remove) {
       await db.remove('/agents', { ids: [id] })

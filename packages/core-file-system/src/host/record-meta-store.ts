@@ -425,8 +425,8 @@ export class RecordMetaStore {
     return Number(result.changes) > 0
   }
 
-  async deletedIdsAsync(collection: string): Promise<Set<string>> {
-    const driver = this.driver()
+  async deletedIdsAsync(collection: string, driverOverride?: SqlDriverPort): Promise<Set<string>> {
+    const driver = driverOverride ?? this.driver()
     await this.ensureTablesAsync(driver)
     const p = createSqlParams(driver.dialect)
     const rows = await queryNativeOrFallback<{ record_id: string }>(
@@ -435,6 +435,33 @@ export class RecordMetaStore {
       p.params,
     )
     return new Set(rows.map((row) => row.record_id))
+  }
+
+  /**
+   * Single-query split of `record_meta` for a collection into soft-deleted IDs (`deleted_at > 0`)
+   * and explicitly live IDs (rows present in this shard with `deleted_at IS NULL` or `<= 0`).
+   * Used on desktop sharded SQLite so an explicit live/restored row in the workspace shard
+   * always overrides a stale soft-delete marker in the legacy base SQLite file.
+   */
+  async deletedStateAsync(
+    collection: string,
+    driverOverride?: SqlDriverPort,
+  ): Promise<{ deleted: Set<string>; explicitlyLive: Set<string> }> {
+    const driver = driverOverride ?? this.driver()
+    await this.ensureTablesAsync(driver)
+    const p = createSqlParams(driver.dialect)
+    const rows = await queryNativeOrFallback<{ record_id: string; deleted_at?: number | null }>(
+      driver,
+      `SELECT record_id, deleted_at FROM record_meta WHERE collection = ${p.add(collection)}`,
+      p.params,
+    )
+    const deleted = new Set<string>()
+    const explicitlyLive = new Set<string>()
+    for (const row of rows) {
+      if (Number(row.deleted_at) > 0) deleted.add(row.record_id)
+      else explicitlyLive.add(row.record_id)
+    }
+    return { deleted, explicitlyLive }
   }
 
   async isDeletedAsync(collection: string, recordId: string): Promise<boolean> {
@@ -462,8 +489,8 @@ export class RecordMetaStore {
     )
   }
 
-  async restoreDeletedAsync(collection: string, recordId: string): Promise<void> {
-    const driver = this.driver()
+  async restoreDeletedAsync(collection: string, recordId: string, driverOverride?: SqlDriverPort): Promise<void> {
+    const driver = driverOverride ?? this.driver()
     await this.ensureTablesAsync(driver)
     const p = createSqlParams(driver.dialect)
     await executeNativeOrFallback(
