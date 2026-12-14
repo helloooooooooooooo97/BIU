@@ -34,6 +34,7 @@ test('stop selects the dev tree and leaves make, the shell, and other vites', ()
 test('package hosts and other checkouts are left alone', () => {
   assert.equal(isStopSeed('node packages/host-http/src/host/index.ts'), false)
   assert.equal(isStopSeed('node node_modules/tsx/dist/cli.mjs host/index.ts'), true)
+  assert.equal(isStopSeed('node scripts/run-cloud-host.mjs'), true)
   const processes = [
     { pid: 93, ppid: 1, command: 'node node_modules/tsx/dist/cli.mjs host/index.ts' },
     { pid: 94, ppid: 1, command: 'node packages/host-http/src/host/index.ts' },
