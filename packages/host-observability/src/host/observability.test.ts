@@ -11,6 +11,7 @@ import { closeAllSharedBiuConnections, openAndMigrateBiu } from '@biu/host-stora
 import { runWithAccount } from '@biu/host-runtime/data-paths'
 import { getObservabilityPort, type DiagnosticsSnapshot, type SqlMetricEvent } from '@biu/host-runtime/ports'
 import { getSqliteObserver, setSqliteObserver } from '@biu/host-storage/sqlite'
+import { registerPgPoolStatsProvider } from '@biu/host-storage/sql-observer'
 import {
   MetricsRegistry,
   ObservabilityService,
@@ -29,6 +30,7 @@ const savedEnv = { ...process.env }
 
 afterEach(() => {
   setSqliteObserver(null)
+  registerPgPoolStatsProvider(null)
   closeAllSharedBiuConnections()
   for (const key of [
     'BIU_ONLINE',
@@ -816,6 +818,69 @@ describe('ObservabilityService & HTTP routes', () => {
       assert.deepEqual(resetSnap.gc.byKind, {})
       assert.deepEqual(resetSnap.libuvQueueMs, { latest: 0, p95: 0, max: 0 })
     } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  test('exposes live pgPool Prometheus gauge and reflects PG pool counts in runtime dbFiles snapshot while keeping SQLite fallback unchanged', async () => {
+    const ctx = new Context()
+    const obs = new ObservabilityService(ctx)
+    const dir = mkdtempSync(join(tmpdir(), 'biu-obs-pgpool-'))
+    const dbFile = join(dir, 'biu.sqlite')
+
+    try {
+      // 1. Unregistered PG pool -> pgPool gauge emits nothing; SQLite pool stats remain unchanged
+      registerPgPoolStatsProvider(null)
+      const db = openAndMigrateBiu(dbFile)
+      try {
+        const sqliteDbFiles = obs.runtimeCollector.getDbFilesSnapshot()
+        const sqliteRuntime = obs.runtimeCollector.getRuntimeSnapshot()
+        assert.ok(sqliteDbFiles.poolConnections >= 1)
+        assert.ok(sqliteDbFiles.poolRefs >= 1)
+        assert.equal(sqliteRuntime.dbFiles.poolConnections, sqliteDbFiles.poolConnections)
+        assert.equal(sqliteRuntime.dbFiles.poolRefs, sqliteDbFiles.poolRefs)
+
+        const promWithoutPg = await obs.renderPrometheusMetrics()
+        assert.ok(!promWithoutPg.includes('biu_pgPool_'))
+
+        // 2. Registered live PG pool -> pgPool gauge & runtime dbFiles reflect PG pool metrics
+        let stats = { totalCount: 8, idleCount: 5, waitingCount: 2, max: 20 }
+        registerPgPoolStatsProvider(() => stats)
+
+        const pgDbFiles = obs.runtimeCollector.getDbFilesSnapshot()
+        const pgRuntime = obs.runtimeCollector.getRuntimeSnapshot()
+        assert.equal(pgDbFiles.poolConnections, 8)
+        assert.equal(pgDbFiles.poolRefs, 3)
+        assert.equal(pgRuntime.dbFiles.poolConnections, 8)
+        assert.equal(pgRuntime.dbFiles.poolRefs, 3)
+
+        const promWithPg = await obs.renderPrometheusMetrics()
+        assert.match(promWithPg, /biu_pgPool_totalCount 8/)
+        assert.match(promWithPg, /biu_pgPool_idleCount 5/)
+        assert.match(promWithPg, /biu_pgPool_activeCount 3/)
+        assert.match(promWithPg, /biu_pgPool_waitingCount 2/)
+        assert.match(promWithPg, /biu_pgPool_max 20/)
+        assert.match(promWithPg, /biu_sqlite_pool_connections 8/)
+        assert.match(promWithPg, /biu_sqlite_pool_refs 3/)
+
+        // 3. Edge case: idleCount > totalCount clamps activeCount and poolRefs to 0
+        stats = { totalCount: 2, idleCount: 5, waitingCount: 0, max: 20 }
+        assert.equal(obs.runtimeCollector.getDbFilesSnapshot().poolRefs, 0)
+        const promClamped = await obs.renderPrometheusMetrics()
+        assert.match(promClamped, /biu_pgPool_activeCount 0/)
+
+        // 4. Unregistering cleans up pgPool gauge and restores SQLite fallback
+        registerPgPoolStatsProvider(null)
+        const promAfterClose = await obs.renderPrometheusMetrics()
+        assert.ok(!promAfterClose.includes('biu_pgPool_'))
+        assert.equal(obs.runtimeCollector.getDbFilesSnapshot().poolConnections, sqliteDbFiles.poolConnections)
+      } finally {
+        db.close()
+      }
+    } finally {
+      registerPgPoolStatsProvider(null)
+      closeAllSharedBiuConnections()
+      rmSync(dir, { recursive: true, force: true })
       await ctx.fiber.dispose()
     }
   })

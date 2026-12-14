@@ -6,6 +6,7 @@ import { BoundedMap } from '@biu/web-client/cache'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
+  getPgPoolStatsSnapshot,
   getSharedSqliteReadPoolStatsSnapshot,
   getSqlObserver,
   setSqlObserver,
@@ -551,6 +552,17 @@ export class ObservabilityService extends Service implements ObservabilityPort {
         threads: stats.threads,
         completed: stats.completed,
         queueSize: stats.queueSize,
+      }
+    })
+    this.registerGauge('pgPool', (): Record<string, number> => {
+      const stats = getPgPoolStatsSnapshot()
+      if (!stats) return {}
+      return {
+        totalCount: stats.totalCount,
+        idleCount: stats.idleCount,
+        activeCount: Math.max(0, stats.totalCount - stats.idleCount),
+        waitingCount: stats.waitingCount,
+        max: stats.max,
       }
     })
 

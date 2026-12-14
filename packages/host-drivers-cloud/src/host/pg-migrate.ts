@@ -112,6 +112,43 @@ CREATE TABLE IF NOT EXISTS ${qSchema}.mcp_user_enabled (
 CREATE INDEX IF NOT EXISTS mcp_user_enabled_account ON ${qSchema}.mcp_user_enabled(workspace_id, account_id);
 `.trim(),
   },
+  {
+    version: 6,
+    name: 'pg_trgm_search_indexes',
+    buildSql: (qSchema) =>
+      `
+DO $$
+BEGIN
+  CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public;
+EXCEPTION
+  WHEN insufficient_privilege OR undefined_file OR feature_not_supported OR duplicate_object OR unique_violation THEN
+    NULL;
+END $$;
+DO $$
+DECLARE
+  prev_search_path TEXT;
+  trgm_nsp TEXT;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') THEN
+    SELECT n.nspname INTO trgm_nsp
+    FROM pg_extension e
+    JOIN pg_namespace n ON n.oid = e.extnamespace
+    WHERE e.extname = 'pg_trgm';
+    prev_search_path := current_setting('search_path');
+    PERFORM set_config(
+      'search_path',
+      CASE WHEN prev_search_path = '' THEN quote_ident(trgm_nsp) ELSE quote_ident(trgm_nsp) || ', ' || prev_search_path END,
+      true
+    );
+    CREATE INDEX IF NOT EXISTS pages_title_trgm_idx ON ${qSchema}.pages USING GIN (lower(title) gin_trgm_ops);
+    CREATE INDEX IF NOT EXISTS editor_content_body_trgm_idx ON ${qSchema}.editor_content USING GIN (lower(body) gin_trgm_ops);
+    CREATE INDEX IF NOT EXISTS channel_messages_text_trgm_idx ON ${qSchema}.channel_messages USING GIN (lower(text) gin_trgm_ops);
+    CREATE INDEX IF NOT EXISTS channel_messages_attachments_trgm_idx ON ${qSchema}.channel_messages USING GIN (lower(attachments_json) gin_trgm_ops);
+    PERFORM set_config('search_path', prev_search_path, true);
+  END IF;
+END $$;
+`.trim(),
+  },
 ] as const
 
 export const LATEST_PG_SCHEMA_VERSION = PG_CORE_MIGRATIONS[PG_CORE_MIGRATIONS.length - 1]!.version

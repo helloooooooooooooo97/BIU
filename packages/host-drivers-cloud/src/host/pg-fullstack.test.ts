@@ -26,9 +26,12 @@ import {
   loadYjsDocStateAsync,
   markYjsProjectedAsync,
 } from '@biu/host-storage/yjs-storage'
+import { getPgPoolStatsSnapshot } from '@biu/host-storage/sql-observer'
+import { safeWorkspaceDirName } from '@biu/host-storage/workspace-name'
 import { YJS_DOC_FIELD, yDocToEditorDoc } from '@biu/host-storage/yjs-doc-codec'
 import { PG_TYPES, PostgresSqlDriver } from './pg-driver.ts'
-import { resolvePgSchemasForSqlitePath } from './pg-schema.ts'
+import { LATEST_PG_SCHEMA_VERSION, ensurePgCoreMigrations } from './pg-migrate.ts'
+import { pgWorkspaceSchemaName, resolvePgSchemasForSqlitePath } from './pg-schema.ts'
 
 const TEST_PG_URL = String(process.env.BIU_TEST_PG_URL ?? '').trim()
 
@@ -224,11 +227,63 @@ describe('PostgreSQL 16 Full-Stack Async Storage Engine & Hard Cloud/Desktop Sep
           const rolledBack = await wsA.queryOne('SELECT id FROM pages WHERE id = $1', ['page-rolled-back'])
           assert.equal(rolledBack, null)
 
-          // 7. Workspace drop cleans PG schemas cleanly
+          // 7. Verify Migration v6 pg_trgm extension + GIN trigram indexes in pg_indexes, and live pg.Pool stats
+          const extRes = await adminPool.query<{ extname: string; nspname: string }>(
+            `SELECT e.extname, n.nspname
+             FROM pg_extension e
+             JOIN pg_namespace n ON n.oid = e.extnamespace
+             WHERE e.extname = 'pg_trgm'`,
+          )
+          assert.equal(extRes.rows.length, 1)
+          assert.equal(extRes.rows[0]?.nspname, 'public', 'pg_trgm must be installed in public, not an ephemeral workspace schema')
+
+          const wsASchema = pgWorkspaceSchemaName(safeWorkspaceDirName(wsAId))
+          const idxRes = await adminPool.query<{ indexname: string; indexdef: string }>(
+            `SELECT indexname, indexdef
+             FROM pg_indexes
+             WHERE schemaname = $1
+               AND indexname IN (
+                 'pages_title_trgm_idx',
+                 'editor_content_body_trgm_idx',
+                 'channel_messages_text_trgm_idx',
+                 'channel_messages_attachments_trgm_idx'
+               )
+             ORDER BY indexname`,
+            [wsASchema],
+          )
+          assert.deepEqual(
+            idxRes.rows.map((r) => r.indexname),
+            [
+              'channel_messages_attachments_trgm_idx',
+              'channel_messages_text_trgm_idx',
+              'editor_content_body_trgm_idx',
+              'pages_title_trgm_idx',
+            ],
+          )
+          for (const row of idxRes.rows) {
+            assert.match(row.indexdef, /USING gin/i)
+            assert.match(row.indexdef, /gin_trgm_ops/i)
+          }
+
+          // Re-running ensurePgCoreMigrations on wsA is an idempotent no-op
+          const migRetry = await ensurePgCoreMigrations(adminPool, wsASchema)
+          assert.equal(migRetry.fromVersion, LATEST_PG_SCHEMA_VERSION)
+          assert.equal(migRetry.toVersion, LATEST_PG_SCHEMA_VERSION)
+          assert.deepEqual(migRetry.appliedVersions, [])
+
+          // Live pg.Pool stats provider reflects active pool while open
+          const poolStats = getPgPoolStatsSnapshot()
+          assert.ok(poolStats !== null)
+          assert.equal(poolStats.max, 8)
+          assert.ok(poolStats.totalCount >= 1)
+
+          // 8. Workspace drop cleans PG schemas cleanly without dropping public pg_trgm
           await pgDriver.dropWorkspace(wsBId)
           assert.equal(await pgDriver.hasWorkspace(wsBId), false)
+          const extAfterDrop = await adminPool.query("SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'")
+          assert.equal(extAfterDrop.rows.length, 1)
 
-          // 8. CRITICAL: dataDir() works without creating any .sqlite files on disk
+          // 9. CRITICAL: dataDir() works without creating any .sqlite files on disk
           dataDir(root)
           assert.deepEqual(listAllSqliteFiles(root), [])
         })
@@ -236,6 +291,7 @@ describe('PostgreSQL 16 Full-Stack Async Storage Engine & Hard Cloud/Desktop Sep
         await pgDriver.dropWorkspace(wsAId).catch(() => undefined)
         await pgDriver.dropWorkspace(wsBId).catch(() => undefined)
         await pgDriver.close().catch(() => undefined)
+        assert.equal(getPgPoolStatsSnapshot(), null)
         await adminPool.end().catch(() => undefined)
         invalidateDataDirCache()
         if (prevDbUrl === undefined) delete process.env.BIU_DATABASE_URL

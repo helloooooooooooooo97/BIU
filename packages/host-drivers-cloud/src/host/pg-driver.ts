@@ -15,7 +15,12 @@ import {
   quoteIdent,
   translateSql,
 } from './pg-sql-translate.mjs'
-import { getSqlObserver } from '@biu/host-storage/sql-observer'
+import {
+  getPgPoolStatsProvider,
+  getSqlObserver,
+  registerPgPoolStatsProvider,
+  type PgPoolStatsSnapshot,
+} from '@biu/host-storage/sql-observer'
 import { safeWorkspaceDirName } from '@biu/host-storage/workspace-name'
 import type {
   SqlBatchQuery,
@@ -297,6 +302,7 @@ export class PostgresSqlDriver implements SqlDriverPort {
   readonly eventsSchema: string
   private readonly isEventsOnly: boolean
   private readonly desiredSearchPath: string
+  private readonly poolStatsProvider: (() => PgPoolStatsSnapshot | null) | null
 
   constructor(connectionString: string, opts: PostgresSqlDriverOptions = {}, scoped?: PgScopedChildConfig) {
     if (scoped) {
@@ -307,6 +313,7 @@ export class PostgresSqlDriver implements SqlDriverPort {
       this.eventsSchema = scoped.eventsSchema
       this.isEventsOnly = scoped.isEventsOnly
       this.desiredSearchPath = formatSearchPath(scoped.mainSchema)
+      this.poolStatsProvider = null
       if (scoped.mainSchema !== 'public') {
         this.state.hasScopedSearchPath = true
       }
@@ -314,6 +321,10 @@ export class PostgresSqlDriver implements SqlDriverPort {
     }
 
     const { autoEnsureSchema = true, pool, mainSchema = 'public', eventsSchema = 'events', ...poolConfig } = opts
+    const poolOptionsMax = (pool as unknown as { options?: { max?: unknown } } | undefined)?.options?.max
+    const rawMax = poolConfig.max ?? poolOptionsMax ?? DEFAULT_PG_POOL_MAX
+    const resolvedMax =
+      typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 0 ? rawMax : DEFAULT_PG_POOL_MAX
     const resolvedPool =
       pool ??
       new Pool({
@@ -345,6 +356,24 @@ export class PostgresSqlDriver implements SqlDriverPort {
     this.eventsSchema = eventsSchema
     this.isEventsOnly = false
     this.desiredSearchPath = formatSearchPath(mainSchema)
+
+    const safeCount = (val: unknown): number =>
+      typeof val === 'number' && Number.isFinite(val) && val >= 0 ? val : 0
+    this.poolStatsProvider = (): PgPoolStatsSnapshot | null => {
+      if (this.state.closed) return null
+      const p = this.state.pool as unknown as {
+        totalCount?: unknown
+        idleCount?: unknown
+        waitingCount?: unknown
+      }
+      return {
+        totalCount: safeCount(p.totalCount),
+        idleCount: safeCount(p.idleCount),
+        waitingCount: safeCount(p.waitingCount),
+        max: resolvedMax,
+      }
+    }
+    registerPgPoolStatsProvider(this.poolStatsProvider)
   }
 
   private async ensureSchemaReady(): Promise<void> {
@@ -860,6 +889,9 @@ export class PostgresSqlDriver implements SqlDriverPort {
     if (this.isScopedView) return
     if (this.state.closed) return
     this.state.closed = true
+    if (this.poolStatsProvider && getPgPoolStatsProvider() === this.poolStatsProvider) {
+      registerPgPoolStatsProvider(null)
+    }
     this.state.workspaceDrivers.clear()
     this.state.eventsDrivers.clear()
     this.state.ensuredCoreSchemas.clear()
