@@ -12,7 +12,7 @@ import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-
 import { CollabStore } from '@biu/host-account/store'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
-import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { readEditorDocRecordAsync } from '@biu/host-storage/editor-content'
 import { YJS_DOC_FIELD, yDocToEditorDoc } from '@biu/host-storage/yjs-doc-codec'
 import {

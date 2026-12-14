@@ -7,7 +7,7 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
-import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { diffLineStats } from './line-diff.ts'
 
 export type ContentTurnFile = {

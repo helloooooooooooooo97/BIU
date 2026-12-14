@@ -1,7 +1,7 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { isAllocatedRecordId } from '@biu/type-file-system'
-import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { NoticesStore } from './notices-store.ts'
 
 test('notices store dedupes unread source keys and marks read', async () => {

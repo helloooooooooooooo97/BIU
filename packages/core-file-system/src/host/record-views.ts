@@ -6,7 +6,7 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
-import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { resolveBuiltinFieldKeys, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 import { listedRecordLayouts, normalizeStoredRecordLayouts, parseRecordSandboxes } from '@biu/type-file-system/record-views'
 import { normalizeCollectionPath } from '../paths.ts'

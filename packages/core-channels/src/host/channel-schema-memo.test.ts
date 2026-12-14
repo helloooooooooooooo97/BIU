@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite'
 import { afterEach, test } from 'vitest'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { ensureChannelsSchema } from '@biu/host-storage/sqlite'
 import {
   ChannelDbHandle,
