@@ -1,6 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite'
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
-import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
+import { requireLocalSqliteBridge, type SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import { currentAccountId } from '@biu/host-runtime/data-paths'
 import {
   collectionScanKey,
@@ -144,12 +143,14 @@ export class AuthorizationService {
   private readonly activeWorkspaceForAsync: (accountId: string) => Promise<string | null>
 
   constructor(
-    private db: DatabaseSync,
+    private db: SqliteDbHandle,
     private activeWorkspaceFor: (accountId: string) => string | null,
     sqlDriver?: SqlDriverPort,
     activeWorkspaceForAsync?: (accountId: string) => Promise<string | null>,
   ) {
-    this.sql = sqlDriver ?? new SqliteAsyncDriver({ db: this.db, ownsDb: false })
+    this.sql =
+      sqlDriver ??
+      requireLocalSqliteBridge('host-account:authorization').createDriver({ db: this.db, ownsDb: false })
     this.activeWorkspaceForAsync =
       activeWorkspaceForAsync ?? (async (accountId) => this.activeWorkspaceFor(accountId))
   }
@@ -797,10 +798,10 @@ export class AuthorizationService {
     return collectRoleChain(accountId, resource, this.policyEvalDeps(), new Set(), 0, true)
   }
 
-  private workspaceDbResolver?: (workspaceId: string) => DatabaseSync
+  private workspaceDbResolver?: (workspaceId: string) => SqliteDbHandle
   private workspaceSqlResolver?: (workspaceId: string) => SqlDriverPort
 
-  setWorkspaceDbResolver(resolver: (workspaceId: string) => DatabaseSync) {
+  setWorkspaceDbResolver(resolver: (workspaceId: string) => SqliteDbHandle) {
     this.workspaceDbResolver = resolver
   }
 

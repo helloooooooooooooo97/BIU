@@ -16,7 +16,7 @@ import {
   invalidateDataDirCache,
   openWorkspaceBiu,
 } from '@biu/host-storage/data-dir'
-import { openAndMigrateBiu, openAndMigrateEvents } from '@biu/host-storage/migrate'
+import { openAndMigrateBiu, openAndMigrateEvents } from '@biu/host-drivers-local/sqlite-migrate'
 import { readEditorDocRecordAsync, writeEditorContentAsync } from '@biu/host-storage/editor-content'
 import { SqliteReadPool } from '@biu/host-drivers-local/sqlite-read-pool'
 import {

@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import {
   collectionScanKey,
@@ -17,7 +17,7 @@ import {
   type WorkspaceRole,
 } from './authorization-types.ts'
 
-export function readMemberRow(db: DatabaseSync, accountId: string, workspaceId: string): MembershipPair {
+export function readMemberRow(db: SqliteDbHandle, accountId: string, workspaceId: string): MembershipPair {
   const row = db
     .prepare('SELECT role, member_kind FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
     .get(workspaceId, accountId) as { role?: string; member_kind?: string } | undefined
@@ -32,11 +32,11 @@ export function readMemberRow(db: DatabaseSync, accountId: string, workspaceId: 
 
 /** 动态校验账号当前是否仍在指定群聊中（退群/被移出/群解散或移出空间后立即返回 false）。 */
 export function matchesChannelRow(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   workspaceId: string,
   channelId: string,
   accountId: string,
-  channelDb: DatabaseSync = db,
+  channelDb: SqliteDbHandle = db,
   skipWorkspaceMemberCheck = false,
 ): boolean {
   if (!workspaceId || !channelId || !accountId) return false
@@ -69,12 +69,12 @@ export function matchesChannelRow(
 
 /** 校验聊天组是否允许作为动态授权对象：必须同空间、非私聊，且授权人对该群可见（群成员、空间公开群或空间管理员）。 */
 export function isGrantableChannelRow(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   workspaceId: string,
   channelId: string,
   actorId: string,
   membershipOf: (accountId: string, workspaceId: string) => WorkspaceRole | null,
-  channelDb: DatabaseSync = db,
+  channelDb: SqliteDbHandle = db,
 ): boolean {
   if (!workspaceId || !channelId || !actorId) return false
   try {
@@ -95,7 +95,7 @@ export function isGrantableChannelRow(
 }
 
 export function loadCollectionScan(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   workspaceId: string,
   collection: string,
   accountId: string,
@@ -163,7 +163,7 @@ export function loadCollectionScan(
 }
 
 export function createLazyCollectionScan(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   workspaceId: string,
   collection: string,
   accountId: string,
@@ -211,7 +211,7 @@ export function scanGrantsForRecord(scan: CollectionScan, recordId: string): Sca
 }
 
 export function queryDirectGrantsRows(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   accountId: string,
   resource: RecordResourceRef,
   matchers: {
@@ -240,7 +240,7 @@ export function queryDirectGrantsRows(
 }
 
 export function resolveDirectRole(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   scans: Map<string, CollectionScan>,
   accountId: string,
   resource: RecordResourceRef,
@@ -265,7 +265,7 @@ export function resolveDirectRole(
 }
 
 export function insertResourcePolicy(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   accountId: string,
   resource: RecordResourceRef,
   input: ResourcePolicyInput,
@@ -300,7 +300,7 @@ export function insertResourcePolicy(
 }
 
 export function upsertRecordGrantRow(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   actorId: string,
   resource: RecordResourceRef,
   subjectType: GrantSubjectType,
@@ -331,7 +331,7 @@ export function upsertRecordGrantRow(
 }
 
 export function detachPurgedParentRows(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   workspaceId: string,
   parentCollection: string,
   parentRecordIds: string[],

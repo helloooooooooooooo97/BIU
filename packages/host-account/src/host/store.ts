@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import type { ResourceActivationStore } from '@biu/host-storage/activation'
 import type { AuthorizationService, ResourcePolicyInput, ResourceRole, WorkspaceRole } from './authorization.ts'
@@ -76,7 +76,7 @@ export class CollabStore {
   readonly activations: ResourceActivationStore
   readonly sql: SqlDriverPort
 
-  private readonly db: DatabaseSync
+  private readonly db: SqliteDbHandle
   private readonly core: StoreCore
   private readonly auth: AuthSessionStore
   private readonly workspaces: WorkspaceMemberStore
@@ -85,7 +85,7 @@ export class CollabStore {
   private readonly policyGraph: RecordPolicyGraphStore
   private readonly accessRequests: AccessRequestStore
 
-  constructor(rawDb: DatabaseSync, sqlDriver?: SqlDriverPort) {
+  constructor(rawDb: SqliteDbHandle, sqlDriver?: SqlDriverPort) {
     this.core = new StoreCore(rawDb, sqlDriver)
     this.db = this.core.db
     this.sql = this.core.sql
