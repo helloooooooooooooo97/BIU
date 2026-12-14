@@ -64,7 +64,7 @@ type SessionsLike = {
   listPage?: (query: CollectionListPageQuery) => Promise<CollectionListPageResult | null> | CollectionListPageResult | null
   sqlDriver?: () => SqlDriverPort | null | undefined
   rename: (id: string, title: string) => Promise<unknown>
-  patchConfig: (id: string, patch: SessionConfig) => Promise<unknown>
+  patchConfig: (id: string, patch: Omit<SessionConfig, 'maxSteps'> & { maxSteps?: number | null }) => Promise<unknown>
   delete: (id: string) => Promise<boolean>
   create?: (opts?: { id?: string; title?: string; config?: SessionConfig }) => Promise<{ id: string }>
   require?: (id: string) => Promise<SessionRecordLike>
@@ -114,6 +114,7 @@ function asRecord(row: SessionSummary): DbRecord {
     agentMode: row.config?.agentMode ?? '',
     extraTools: Array.isArray(row.config?.extraTools) ? row.config.extraTools.map(String) : [],
     autoCompactInputTokens: row.config?.autoCompactInputTokens ?? 0,
+    maxSteps: row.config?.maxSteps ?? 0,
     mascot,
     mascotName: nameFromSessionMascot(mascot),
     mascotShape: mascot.shape,
@@ -479,6 +480,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         agentMode: { type: 'select', label: '模式', enum: ['standard', 'file', 'minimal'], writable: true },
         extraTools: { type: 'multi-select', label: '额外工具', writable: true },
         autoCompactInputTokens: { type: 'number', label: '自动压缩上限', writable: true },
+        maxSteps: { type: 'number', label: '单回合最大步数', writable: true },
         updatedAt: { type: 'datetime', label: '更新时间', sortable: true },
         mascotName: { type: 'string', label: '形象', computed: true },
         mascotShape: { type: 'select', label: '外形', enum: [...GROK_SHAPES], computed: true },
@@ -578,7 +580,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
     },
     update: async (id, patch) => {
       if (typeof patch.title === 'string') await sessions.rename(id, patch.title)
-      const config: SessionConfig = {}
+      const config: Omit<SessionConfig, 'maxSteps'> & { maxSteps?: number | null } = {}
       if ('emoji' in patch) config.emoji = String(patch.emoji ?? '')
       if ('tag' in patch) config.tag = normalizeSchemaValue(patch.tag)
       if (typeof patch.createdAt === 'number') config.createdAt = patch.createdAt
@@ -593,6 +595,11 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       if ('autoCompactInputTokens' in patch) {
         const n = Number(patch.autoCompactInputTokens)
         config.autoCompactInputTokens = Number.isFinite(n) ? Math.floor(n) : 0
+      }
+      if ('maxSteps' in patch) {
+        // 0 / 空 = 清空会话级上限（传 null，确保经 JSON 序列化不丢失键）；正数 = 每回合硬上限。
+        const n = Number(patch.maxSteps)
+        config.maxSteps = Number.isFinite(n) && n > 0 ? Math.floor(n) : null
       }
       if (Object.keys(config).length) await sessions.patchConfig(id, config)
       if ('projectPath' in patch && sessions.setProject) {

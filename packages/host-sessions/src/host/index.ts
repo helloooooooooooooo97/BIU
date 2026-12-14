@@ -1,5 +1,6 @@
 import { Service, type Context } from 'cordis'
 import { getAccountService } from '@biu/host-account'
+import { isVitestRuntime } from '@biu/host-runtime/env'
 import { cloudUserWorkRoot, resolveCloudFolderPhysical } from '@biu/host-runtime/cloud-folders'
 import { currentPromptLocale, currentRequestWorkspaceId, normalizePromptLocale } from '@biu/host-runtime/data-paths'
 import {
@@ -297,7 +298,7 @@ export function hasDefaultSessionTitle(
 const DEFAULT_MAX_SESSION_CACHE = 256
 const DEFAULT_MAX_SESSION_CACHE_BYTES = 64 * 1024 * 1024
 const DEFAULT_MAX_SUMMARY_CACHE = 2048
-const STREAM_PERSIST_MS = process.env.VITEST ? 80 : 400
+const STREAM_PERSIST_MS = isVitestRuntime() ? 80 : 400
 const SESSION_DIRTY_SEQS = Symbol.for('biu.session.dirtySeqs')
 const SESSION_FORCE_REPLACE = Symbol.for('biu.session.forceReplace')
 const DEFAULT_VIEW_ACCESS = (_id: string, _record?: { id?: unknown }) => false
@@ -1019,11 +1020,12 @@ export class SessionsService extends Service {
   /** 合并写入会话配置；传 null/空字符串可清除 title / systemPrompt。 */
   async patchConfig(
     id: string,
-    patch: Omit<SessionConfig, 'title' | 'systemPrompt' | 'inspector' | 'goal'> & {
+    patch: Omit<SessionConfig, 'title' | 'systemPrompt' | 'inspector' | 'goal' | 'maxSteps'> & {
       title?: string | null
       systemPrompt?: string | null
       inspector?: SessionConfig['inspector'] | null
       goal?: SessionConfig['goal'] | null
+      maxSteps?: number | null
     },
   ) {
     const record = await this.require(id)

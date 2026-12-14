@@ -11,7 +11,7 @@ import { getAccountService } from '@biu/host-account'
 import { registerBuiltinPluginLookup } from '@biu/host-account/store'
 import { scopedBiuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentAccountId, currentRequestWorkspaceId, DATA_DIR_NAME } from '@biu/host-runtime/data-paths'
-import { assertSqliteAllowed, SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-runtime/env'
+import { assertSqliteAllowed, isVitestRuntime, SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-runtime/env'
 import {
   bindObservability,
   getBlobPort,
@@ -358,7 +358,7 @@ export class PluginStoreService extends Service {
     const key = resolve(sqlitePath)
     const cached = this.contentDbs.get(key)
     if (cached) {
-      if (process.env.VITEST) {
+      if (isVitestRuntime()) {
         let curIno = 0
         try {
           curIno = (await stat(key)).ino
@@ -429,7 +429,7 @@ export class PluginStoreService extends Service {
     if (!/^[a-z][a-z0-9-]{1,40}$/.test(id)) return false
     const now = Date.now()
     const cached = this.builtinCache.get(id)
-    const isVitest = Boolean(process.env.VITEST)
+    const isVitest = isVitestRuntime()
     if (cached && !isVitest && now - cached.checkedAt < BUILTIN_CACHE_TTL_MS) {
       return cached.value
     }

@@ -7,7 +7,8 @@
   "description": "Core-Plugin System：已安装插件、安装卸载、运行窗口与 File System 入口",
   "exports": {
     "./host": "./src/host/index.ts",
-    "./web": "./src/web/index.tsx"
+    "./web": "./src/web/index.tsx",
+    "./chrome": "./src/web/chrome.tsx"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.8",

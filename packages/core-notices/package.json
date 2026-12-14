@@ -15,6 +15,7 @@
     "react": "^19.1.1"
   },
   "dependencies": {
+    "@biu/host-drivers-local": "0.1.0",
     "@biu/host-runtime": "0.1.0",
     "@biu/host-storage": "0.1.0",
     "@biu/public-i18n": "0.1.0",

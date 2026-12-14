@@ -22,12 +22,21 @@
     "./sandbox-biu": "./src/web/sandbox-biu.ts",
     "./sandbox-host-shell": "./src/web/sandbox-host-shell.tsx",
     "./person-cell": "./src/web/person-cell.tsx",
-    "./mention-markup": "./src/mention-markup.ts"
+    "./mention-markup": "./src/mention-markup.ts",
+    "./share-snapshot": "./src/share-snapshot.ts",
+    "./page-prefs": "./src/shared/page-prefs.ts",
+    "./page-width": "./src/web/page-width.ts",
+    "./share-page": "./src/web/share-page.tsx",
+    "./database-path": "./src/web/database-path.ts",
+    "./tag-chrome": "./src/web/tag-chrome.tsx",
+    "./views-chrome": "./src/web/views-chrome.ts",
+    "./page-blocks-chrome": "./src/web/page-blocks-chrome.ts"
   },
   "dependencies": {
     "@biu/biu-ui": "0.1.0",
     "@biu/core-pick": "0.1.0",
     "@biu/host-account": "0.1.0",
+    "@biu/host-drivers-local": "0.1.0",
     "@biu/host-http": "0.1.0",
     "@biu/host-runtime": "0.1.0",
     "@biu/host-sessions": "0.1.0",

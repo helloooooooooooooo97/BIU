@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { BoundedMap } from '@biu/web-client/cache'
+import { isVitestRuntime } from '@biu/host-runtime/env'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentAccountId } from '@biu/host-runtime/data-paths'
 import {
@@ -1828,12 +1829,10 @@ export function apply(ctx: Context) {
   }
   const assets = db.assets
   const savedViews = new SavedViewsStore()
-  if (sqlDriver && !process.env.VITEST) {
-    savedViews.setSqlDriver(sqlDriver)
-  } else if (sqlDriver && process.env.VITEST) {
+  if (sqlDriver) {
     savedViews.setSqlDriver(sqlDriver)
   } else {
-    savedViews.open(process.env.VITEST ? ':memory:' : biuSqlitePath())
+    savedViews.open(isVitestRuntime() ? ':memory:' : biuSqlitePath())
   }
   db.savedViews = savedViews
   ctx.on('workspace/deleted', ({ workspaceId }) => {
@@ -2170,7 +2169,7 @@ export function apply(ctx: Context) {
   if (sqlDriver) {
     shares.setSqlDriver(sqlDriver)
   } else {
-    shares.open(process.env.VITEST ? ':memory:' : biuSqlitePath())
+    shares.open(isVitestRuntime() ? ':memory:' : biuSqlitePath())
   }
   const tags = db.tags
   db.register(dataCollection(() => db.collectionsList()))
@@ -2201,20 +2200,20 @@ export function apply(ctx: Context) {
   }
   db.register(trashCollection(db, gcHooks))
   db.recycleAssets = () => {
-    if (process.env.VITEST) return
+    if (isVitestRuntime()) return
     runAssetGcSafely()
   }
   ctx.effect(() => {
-    if (!process.env.VITEST) runAssetGcSafely()
+    if (!isVitestRuntime()) runAssetGcSafely()
     const tick = setInterval(() => {
-      if (process.env.VITEST) return
+      if (isVitestRuntime()) return
       runAssetGcSafely()
     }, ASSET_GC_INTERVAL_MS)
     tick.unref()
     return () => clearInterval(tick)
   }, 'core-file-system.asset-gc')
   const contentTurns = new ContentTurnService(ctx).open(
-    process.env.VITEST ? ':memory:' : biuSqlitePath(),
+    isVitestRuntime() ? ':memory:' : biuSqlitePath(),
   )
   registerDatabaseTools(ctx, db)
 

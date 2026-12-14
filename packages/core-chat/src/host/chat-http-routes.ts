@@ -304,6 +304,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         tags?: string[]
         pinned?: boolean
         autoCompactInputTokens?: number | null
+        maxSteps?: number | null
         inspector?: SessionConfig['inspector'] | null
       } = {}
       if (typeof payload.title === 'string' || payload.title === null) patch.title = payload.title as string | null
@@ -324,6 +325,12 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       if (typeof payload.autoCompactInputTokens === 'number') {
         const cap = chat.contextWindowFor(route.params.id) === '1m' ? 1_000_000 : 200_000
         patch.autoCompactInputTokens = Math.min(Math.max(1, Math.floor(payload.autoCompactInputTokens)), cap)
+      }
+      if (payload.maxSteps === null || (typeof payload.maxSteps === 'number' && payload.maxSteps <= 0)) {
+        patch.maxSteps = null
+      } else if (typeof payload.maxSteps === 'number' && Number.isFinite(payload.maxSteps)) {
+        // 0 / 负数 = 不限制（无限步），正数 = 每回合硬上限（与 SessionConfig 语义一致）。
+        patch.maxSteps = Math.floor(payload.maxSteps)
       }
       if (payload.inspector === null) patch.inspector = null
       else if (payload.inspector && typeof payload.inspector === 'object' && !Array.isArray(payload.inspector)) {

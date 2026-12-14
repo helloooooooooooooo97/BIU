@@ -11,6 +11,7 @@ import {
   hasExplicitCloudTopologyEnv,
   isCloudDeploymentEnv,
   isPostgresUrl,
+  isVitestRuntime,
   resolveDatabaseUrl,
 } from '@biu/host-runtime/env'
 import { WORKSPACES_DIR_NAME, safeWorkspaceDirName } from './workspace-name.ts'
@@ -18,7 +19,7 @@ import { WORKSPACES_DIR_NAME, safeWorkspaceDirName } from './workspace-name.ts'
 export function isCloudNoSqliteMode(): boolean {
   if (isPostgresUrl(resolveDatabaseUrl())) return true
   if (!isCloudDeploymentEnv()) return false
-  return !process.env.VITEST || hasExplicitCloudTopologyEnv()
+  return !isVitestRuntime() || hasExplicitCloudTopologyEnv()
 }
 
 // Resolving a runtime path must not rescan assets or rewrite the SQLite ledger.
@@ -51,7 +52,7 @@ function dataDirRevalidateMs(): number {
     const parsed = Number(raw)
     if (Number.isFinite(parsed) && parsed >= 0) return parsed
   }
-  if (process.env.VITEST) return 0
+  if (isVitestRuntime()) return 0
   return DEFAULT_DATA_DIR_REVALIDATE_MS
 }
 

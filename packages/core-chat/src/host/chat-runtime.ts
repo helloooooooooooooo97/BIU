@@ -259,6 +259,9 @@ export function resolveEffectiveSessionConfig(ctx: Context, config: ChatConfig, 
       typeof sessionConfig?.systemPrompt === 'string' ? sessionConfig.systemPrompt : defaultsView.systemPrompt,
     agentMode: sessionConfig?.agentMode ?? defaultsView.agentMode,
     extraTools: sessionConfig?.extraTools ? [...sessionConfig.extraTools] : [...defaultsView.extraTools],
+    ...(typeof sessionConfig?.maxSteps === 'number' && sessionConfig.maxSteps > 0
+      ? { maxSteps: sessionConfig.maxSteps }
+      : {}),
     ...(sessionConfig?.title ? { title: sessionConfig.title } : {}),
   }
   return { defaults: defaultsView, config: sessionConfig, effective }

@@ -115,11 +115,11 @@ test('renders Notion Home with greeting, recently visited cards, compact shortcu
     expect(view.getByTestId('workbench-home-search-input')).toBeTruthy()
     expect(view.getByTestId('workbench-home-grid')).toBeTruthy()
 
-    // Recently visited cards + widgets hydrate from /pages, /views, /notices and local sessions
+    // 最近改动只收页面：视图与代理会话不再进这一栏
     await waitFor(() => {
       expect(view.getByTestId('workbench-home-recent-page-p-home-1')).toBeTruthy()
-      expect(view.getByTestId('workbench-home-recent-view-v-1')).toBeTruthy()
-      expect(view.getByTestId('workbench-home-recent-session-s-1')).toBeTruthy()
+      expect(view.queryByTestId('workbench-home-recent-view-v-1')).toBeNull()
+      expect(view.queryByTestId('workbench-home-recent-session-s-1')).toBeNull()
       expect(view.getByTestId('workbench-home-pages-widget').textContent).toContain('Notion Home 设计笔记')
       expect(view.getByTestId('workbench-home-activity-widget').textContent).toContain('PR #2601 已合并')
     })
@@ -464,14 +464,9 @@ test('recent visited cards render image and html banners when records have banne
     expect(plainCard.querySelector('img.workbench-home-recent-cover-img')).toBeNull()
     expect(plainCard.querySelector('iframe.workbench-home-recent-cover-frame')).toBeNull()
 
-    const viewCard = view.getByTestId('workbench-home-recent-view-v-html')
-    const iframe = viewCard.querySelector('iframe.workbench-home-recent-cover-frame')
-    expect(iframe).toBeTruthy()
-
-    const sessionCard = view.getByTestId('workbench-home-recent-session-s-banner')
-    const sessionImg = sessionCard.querySelector('img.workbench-home-recent-cover-img') as HTMLImageElement | null
-    expect(sessionImg?.getAttribute('src')).toBe('https://example.com/agent-cover.jpg')
-    expect(sessionImg?.style.objectPosition).toBe('50% 60%')
+    // 视图与代理会话不再作为最近改动卡片渲染
+    expect(view.queryByTestId('workbench-home-recent-view-v-html')).toBeNull()
+    expect(view.queryByTestId('workbench-home-recent-session-s-banner')).toBeNull()
   })
 
   expect(seenUrls.some((u) => u.includes('path=%2Fpages') && u.includes('banner'))).toBe(true)

@@ -1,7 +1,9 @@
 import { bindObservability, getBlobPort, getChatPort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { Service, type Context } from 'cordis'
 import { hostCtxBudget } from '@biu/host-runtime/env'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { currentAccountId, currentActorContext, runWithActorContext } from '@biu/host-runtime/data-paths'
+import { MAX_SESSION_STEPS_CEILING } from '@biu/types/session'
 import type { AssistantReply, ChatOptions, LlmClient, LlmConfig, LlmMessage, LlmUsage } from '@biu/host-llm'
 import { classifyLlmError, messagesHaveImages, omitImageContent, omitRejectedImages } from '@biu/host-llm'
 import { runWithSession } from '../session-scope.ts'
@@ -13,7 +15,17 @@ import { runWithToolPolicy, runWithToolProgress, stringifyBounded, type AgentToo
 
 /** 工具结果写入事件日志( tool/result )时统一上限字符数；超长裁剪，避免上下文被单次工具输出撑爆。 */
 export const MAX_TOOL_RESULT_CHARS = 16_000
-export const DEFAULT_MAX_AGENT_STEPS = 64
+/**
+ * 每回合最大 agent 步数默认策略：
+ * - 本地桌面模式（desktop）：默认不限制（`Infinity`），支持长任务自主推进；
+ * - 云端多租户模式（cloud，`enforceTenantQuotas=true`）：默认保留安全兜底上限（128 步），
+ *   防止语义死循环导致 token 失控或长时间占死 worker 槽位；
+ * 均可通过 session config `maxSteps`（`/agents` 表）或 `BIU_AGENT_MAX_STEPS` 显式覆盖。
+ */
+export const DEFAULT_MAX_AGENT_STEPS = Number.POSITIVE_INFINITY
+export const DEFAULT_CLOUD_MAX_AGENT_STEPS = 128
+// 天花板定义在 @biu/types/session，避免两处常量各写 10_000、值不一致时出现"配置写了不生效"。
+export const MAX_AGENT_STEPS_CEILING = MAX_SESSION_STEPS_CEILING
 const DEFAULT_TOOL_CONCURRENCY = 4
 
 type ReplyToolCall = AssistantReply['toolCalls'][number]
@@ -24,7 +36,7 @@ export interface AgentLoopPluginConfig {
   toolConcurrency?: number
   /** 上下文 token/字符裁剪预算（默认读 `BIU_CTX_BUDGET`）。 */
   ctxBudget?: number
-  /** 单回合最大工具循环步数上限（默认读 `BIU_AGENT_MAX_STEPS` 或 64），防止失控工具死循环。 */
+  /** 单回合最大工具循环步数上限（默认桌面无限步、云端 128 步，或读 `BIU_AGENT_MAX_STEPS` / 会话 `maxSteps`）。 */
   maxSteps?: number
   /** 连续重复触发相同工具失败的熔断阈值（默认读 `BIU_AGENT_MAX_REPEAT_FAILURES` 或 5，设 0 关闭）。 */
   maxRepeatFailures?: number
@@ -62,10 +74,31 @@ function toolConcurrency(override?: number) {
   return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 32) : DEFAULT_TOOL_CONCURRENCY
 }
 
-function resolveMaxSteps(override?: number) {
-  const raw = override ?? Number(process.env.BIU_AGENT_MAX_STEPS ?? DEFAULT_MAX_AGENT_STEPS)
-  const configured = Number(raw)
-  return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 1000) : DEFAULT_MAX_AGENT_STEPS
+/**
+ * 解析每回合最大步数。优先级：
+ * 1. `override`（构造 AgentLoop 时显式传入，或来自 session config 的 `maxSteps`）
+ * 2. 环境变量 `BIU_AGENT_MAX_STEPS`（运维/CI 兜底；设为 `infinity` / `unlimited` 可显式解除云端默认上限）
+ * 3. 兜底默认值：本地桌面 `Infinity`（不限制），云端多租户 `DEFAULT_CLOUD_MAX_AGENT_STEPS`（128）。
+ */
+export function resolveMaxSteps(override?: number, opts?: { cloudDefault?: boolean }): number {
+  const defaultLimit =
+    (opts?.cloudDefault ?? getRuntimePolicy().enforceTenantQuotas)
+      ? DEFAULT_CLOUD_MAX_AGENT_STEPS
+      : DEFAULT_MAX_AGENT_STEPS
+  const fromOverride = override === undefined ? NaN : Number(override)
+  if (Number.isFinite(fromOverride) && fromOverride > 0) {
+    return Math.min(Math.floor(fromOverride), MAX_AGENT_STEPS_CEILING)
+  }
+  const rawEnv = process.env.BIU_AGENT_MAX_STEPS
+  if (rawEnv !== undefined && rawEnv.trim() !== '') {
+    const clean = rawEnv.trim().toLowerCase()
+    if (clean === 'infinity' || clean === 'unlimited') return Number.POSITIVE_INFINITY
+    const fromEnv = Number(clean)
+    if (Number.isFinite(fromEnv) && fromEnv > 0) {
+      return Math.min(Math.floor(fromEnv), MAX_AGENT_STEPS_CEILING)
+    }
+  }
+  return defaultLimit
 }
 
 async function mapConcurrent<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
@@ -429,7 +462,9 @@ export class AgentLoop implements AgentRunner {
       chunkTimer.unref?.()
     }
 
-    const maxSteps = resolveMaxSteps(this.options.maxSteps)
+    // 会话级配置（/agents 表 maxSteps 列）优先；未设则回落到 options/env，再没有即无限步。
+    const sessionMaxSteps = record?.config?.maxSteps
+    const maxSteps = resolveMaxSteps(sessionMaxSteps ?? this.options.maxSteps)
     const maxRepeatFailures = resolveMaxRepeatFailures(this.options.maxRepeatFailures)
     let lastFailureSig = ''
     let repeatFailureStreak = 0
@@ -440,7 +475,7 @@ export class AgentLoop implements AgentRunner {
           await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
           throw new Error('cancelled')
         }
-        if (step >= maxSteps) {
+        if (Number.isFinite(maxSteps) && step >= maxSteps) {
           const text = `已达到单回合最大步数上限（${maxSteps} 步），已自动停止。`
           await this.appendMany(session, [
             { type: 'assistant/message', text },

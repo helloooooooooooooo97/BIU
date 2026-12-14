@@ -453,17 +453,12 @@
 }
 
 .workbench-home.has-backdrop-image .workbench-home-recent-card,
-.workbench-home.has-backdrop-image .workbench-home-shortcut-group,
 .workbench-home.has-backdrop-image .workbench-home-widget,
 .workbench-home.has-backdrop-image .workbench-home-fav-empty,
 .workbench-home.has-backdrop-image .workbench-home-canvas-empty {
   background: color-mix(in srgb, var(--biu-color-bg-subtle) 78%, transparent);
   backdrop-filter: blur(16px) saturate(1.2);
   -webkit-backdrop-filter: blur(16px) saturate(1.2);
-}
-
-.workbench-home.has-backdrop-image .workbench-home-shortcut {
-  background: color-mix(in srgb, var(--biu-color-bg-elevated) 84%, transparent);
 }
 
 .workbench-home.has-backdrop-image .workbench-home-recent-card:hover {
@@ -1007,7 +1002,7 @@
   padding: 12px;
   border: 0;
   border-radius: 14px;
-  background: var(--biu-color-bg-subtle);
+  background: transparent;
   box-shadow: none;
 }
 
@@ -1074,7 +1069,7 @@
   gap: 8px;
   border: 0;
   border-radius: 10px;
-  background: var(--biu-color-bg-elevated);
+  background: transparent;
   box-shadow: none;
   color: var(--biu-color-text);
   cursor: pointer;

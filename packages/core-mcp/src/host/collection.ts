@@ -1,6 +1,6 @@
 import { recordBuiltinValues, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 import { envToList, headersToList, listToEnv, listToHeaders, type McpServerConfig } from './config.ts'
-import { isMcpPolicyOrQuotaError, type McpServerRow, type McpService } from './index.ts'
+import { isMcpPolicyOrQuotaError, type McpCollectionHost, type McpServerRow } from './types.ts'
 
 function asRecord(
   row: McpServerRow,
@@ -43,7 +43,7 @@ export function clipFilterToCatalog(list: unknown, names: Set<string>) {
  * 把表格里的编辑分派到各自的入口：改连接参数会重连，改开关只连/断，
  * 改工具选择完全不动连接。一次 patch 里混着改也能按这个顺序落地。
  */
-async function applyPatch(mcp: McpService, id: string, patch: Record<string, unknown>) {
+async function applyPatch(mcp: McpCollectionHost, id: string, patch: Record<string, unknown>) {
   let current = id
   if ('title' in patch) {
     const wanted = String(patch.title ?? '').trim()
@@ -96,7 +96,7 @@ function connectionPatch(patch: Record<string, unknown>) {
   return next
 }
 
-export function mcpCollection(mcp: McpService): CollectionSpec {
+export function mcpCollection(mcp: McpCollectionHost): CollectionSpec {
   const list = async () => {
     const rows = mcp.listServersAsync ? await mcp.listServersAsync() : mcp.listServers()
     return Promise.all(

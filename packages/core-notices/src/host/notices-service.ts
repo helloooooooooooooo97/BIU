@@ -1,6 +1,6 @@
 import { Service, type Context } from 'cordis'
 import { biuSqlitePath, dataPath } from '@biu/host-storage/data-dir'
-import { isPostgresUrl, resolveDatabaseUrl } from '@biu/host-runtime/env'
+import { isPostgresUrl, isVitestRuntime, resolveDatabaseUrl } from '@biu/host-runtime/env'
 import { currentTenantScope, dataHome } from '@biu/host-runtime/data-paths'
 import { getHttpPort, getSqlDriverPort } from '@biu/host-runtime/ports'
 import { noticesCollection } from './notices-collection.ts'
@@ -151,8 +151,8 @@ export function apply(ctx: Context) {
   const service = new NoticesService(ctx)
   if (!service.store.hasSqlDriver() && !isPostgresUrl(resolveDatabaseUrl())) {
     service.open(
-      process.env.VITEST ? ':memory:' : biuSqlitePath(),
-      process.env.VITEST ? undefined : { legacyJsonPath: dataPath(dataHome(), 'notices.json') },
+      isVitestRuntime() ? ':memory:' : biuSqlitePath(),
+      isVitestRuntime() ? undefined : { legacyJsonPath: dataPath(dataHome(), 'notices.json') },
     )
   }
 }

@@ -10,7 +10,8 @@
     "./dialog": "./src/web/session-config-dialog.tsx",
     "./folder-glyph": "./src/web/folder-glyph.tsx",
     "./trash-glyph": "./src/web/trash-glyph.tsx",
-    "./sidebar-row": "./src/web/sidebar-row.tsx"
+    "./sidebar-row": "./src/web/sidebar-row.tsx",
+    "./session-seed": "./src/web/session-seed.ts"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.8",

@@ -165,6 +165,29 @@ test('unified entrypoints: no relative imports escaping package root', () => {
   )
 })
 
+test('unified entrypoints: web/ shell must not deep-import package internals', () => {
+  // web/ 是装配层（只做入口与装配），必须通过 @biu/<pkg>/<export> 消费各包；
+  // 直接写 ../packages/<pkg>/src/... 会绕过 package.json exports 契约，
+  // 让「改了包内部路径就全局炸」的耦合重新长回来。
+  const webDir = join(REPO_ROOT, 'web')
+  const escapes: string[] = []
+  for (const file of walkTsFiles(webDir)) {
+    const text = readFileSync(file, 'utf8')
+    for (const spec of extractImportSpecs(text)) {
+      if (!spec.startsWith('.')) continue
+      const target = resolve(file, '..', spec)
+      if (target.startsWith(join(REPO_ROOT, 'packages') + '/')) {
+        escapes.push(`${relative(REPO_ROOT, file)} -> ${spec}`)
+      }
+    }
+  }
+  assert.deepEqual(
+    escapes,
+    [],
+    `web/ shell must import packages via their exports (e.g. @biu/core-file-system/database-path), not by relative path into packages/:\n${escapes.join('\n')}`,
+  )
+})
+
 test('unidirectional dependencies: package source import graph is acyclic (DAG)', () => {
   const { nameToDir, dirToName } = loadPackageNameMap()
   const graph = new Map<string, string[]>()

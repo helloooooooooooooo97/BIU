@@ -1,5 +1,6 @@
 import type { Context } from 'cordis'
 import type { DatabaseSync } from 'node:sqlite'
+import { isVitestRuntime } from '@biu/host-runtime/env'
 import { BoundedMap } from '@biu/web-client/cache'
 import type { CollectionSpec } from '@biu/type-file-system'
 import type { LlmConfig } from '@biu/host-llm'
@@ -108,7 +109,7 @@ export class ChannelService {
       }
     }
     this.access = new ChannelAccessHelper(ctx, this.dbHandle)
-    this.attachments = new ChannelAttachmentStore(() => this.dbHandle.hasOverride() || Boolean(process.env.VITEST))
+    this.attachments = new ChannelAttachmentStore(() => this.dbHandle.hasOverride() || isVitestRuntime())
     this.runner = new ChannelAgentRunner(this.dbHandle, this.access, this.attachments, resolveLlmClient, {
       insertMessage: (input, workspaceId) => this.asyncOps.insertMessageAsync(input, workspaceId),
       updateApprovalMessageStatus: (channelId, approvalId, status, targetAccountId, workspaceId) =>

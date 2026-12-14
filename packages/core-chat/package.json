@@ -15,7 +15,8 @@
     "./image-thumbs": "./src/web/image-thumbs.tsx",
     "./markdown": "./src/web/markdown.tsx",
     "./composer.css": "./src/web/composer.css",
-    "./chat-dock.css": "./src/web/chat-dock.css"
+    "./chat-dock.css": "./src/web/chat-dock.css",
+    "./sessions-chrome": "./src/web/sessions-chrome.tsx"
   },
   "dependencies": {
     "@biu/biu-ui": "0.1.0",

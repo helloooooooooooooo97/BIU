@@ -98,7 +98,7 @@ export interface UseBrowserDetailControllerOptions {
   contentVersions: RefObject<Map<string, number>>
   contentBaseDocs?: RefObject<Map<string, EditorDoc>>
   contentWriteQueueRef: RefObject<KeyedSerialQueue | null>
-  bumpContentGen: () => number
+  bumpContentGen: () => void
   sourceRecordPath: (row: DbRecord | null, id: string) => string
   applyPendingDetailPatches: (row: DbRecord) => DbRecord
   pullDetailBody: (pullOpts?: { fresh?: boolean }) => void

@@ -1,4 +1,5 @@
 import * as Y from 'yjs'
+import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 
 export const YJS_DRAFT_DB_NAME = 'biu-yjs-drafts-v1'
 export const YJS_DRAFT_STORE_NAME = 'drafts'
@@ -14,7 +15,14 @@ export type ApplyDraftSafelyResult = {
   quarantined: boolean
 }
 
-const memoryStore = new Map<string, YjsDraftRecord>()
+/** 无 IndexedDB 环境下的兜底草稿缓存：LRU 上界，避免长期会话累积无界内存。 */
+const MEMORY_DRAFT_LIMIT = 64
+const memoryStore = new BoundedMap<string, YjsDraftRecord>(MEMORY_DRAFT_LIMIT)
+
+// 内存兜底草稿属"本工作区临时状态"，切工作区时必须清空，避免上一工作区的未保存草稿泄漏到新工作区。
+registerWorkspaceCache('core-editor:yjs-idb-draft:memoryStore', () => {
+  memoryStore.clear()
+})
 
 let cachedFactory: IDBFactory | null = null
 let cachedDbPromise: Promise<IDBDatabase | null> | null = null

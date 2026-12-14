@@ -31,6 +31,44 @@ import { fieldPickAttrs, pickDomAttrs, recordPickKind, recordSourcePath } from '
 import { type SavedView } from './saved-view.ts'
 import { crumbRecordLabel } from './sidebar-preview.ts'
 import { isViewCatalogField, selectedViewCatalogOption } from './view-catalog.ts'
+import type { CollectionChrome } from '@biu/type-file-system/ui'
+import type { GroupBucket } from './fields.ts'
+import type { encodeListFilter } from '../query-logic.ts'
+import type { EditorContentConflictState, EditorDoc } from '@biu/type-file-system/editor-doc'
+import type { PagePrefs, PageWidth } from './page-width.ts'
+import type { ColumnHeaderMenuTarget } from './column-header-menu.tsx'
+import type { buildTableIconLookup } from './browser-table-paint.tsx'
+import type { StaticCollectionSource } from './static-collection.ts'
+import type { TableEditHistory } from './table-edit-history.ts'
+import type { TableCellCursor } from './table-keys.ts'
+import type { StatResult } from './browser-list-cache.ts'
+import type {
+  ApplyViewDisplayFn,
+  BrowserNavCallbacks,
+  BulkUiBag,
+  ControllerBags,
+  CellSelectionBag,
+  ControllerSettersBag,
+  DataActionsBag,
+  DetailCallback,
+  DetailCtrlBag,
+  DetailLoaderBag,
+  DetailStateBag,
+  MutationsBag,
+  OpenViewFn,
+  PatchActiveViewFn,
+  PopoversBag,
+  RowReorderBag,
+  ShellChromeBag,
+  TableModelBag,
+  TableNavBag,
+  TableNavCallbacks,
+  ViewActionsBag,
+  ViewConfigBag,
+  ViewCrudBag,
+  ViewLifecycleBag,
+  ViewLifecycleCallbacks,
+} from './browser-controller-bags.ts'
 
 const EMPTY_SANDBOX_VIEWS: TableSandboxItem[] = []
 const EMPTY_PICK = {}
@@ -204,8 +242,8 @@ export function makeBrowserRecordHelpers(params: {
 }
 
 export function buildViewDisplaySetterBag(
-  viewConfig: any,
-  setQuery: any,
+  viewConfig: ViewConfigBag,
+  setQuery: (next: string) => void,
 ) {
   return {
     setMode: viewConfig.setMode,
@@ -242,7 +280,7 @@ export function buildTableModelNonRef(
     sheet: boolean
     hasExternalViews: boolean
     sheetPack: CollectionSchemaPack | undefined
-    chrome: any
+    chrome: CollectionChrome | undefined
     customView: CollectionViewType | undefined
     query: string
     lockedFilterKeys: string[]
@@ -251,17 +289,15 @@ export function buildTableModelNonRef(
     treeKidsByParent: Record<string, DbRecord[]>
     groupPages: Record<string, number>
   },
-  data: { stat: any; items: DbRecord[]; total: number; page: number },
-  groupBuckets: any[],
-  viewConfig: any,
-  bulkUi: any,
-  shellChrome: any,
-  setters: {
-    setResizingCol: any
-    setTreeKidsByParent: any
-    setCollapsedGroups: any
-    setGroupFillKeys: any
-  },
+  data: { stat: StatResult | null; items: DbRecord[]; total: number; page: number },
+  groupBuckets: GroupBucket[],
+  viewConfig: ViewConfigBag,
+  bulkUi: BulkUiBag,
+  shellChrome: ShellChromeBag,
+  setters: Pick<
+    ControllerSettersBag,
+    'setResizingCol' | 'setTreeKidsByParent' | 'setCollapsedGroups' | 'setGroupFillKeys'
+  >,
 ) {
   return {
     collectionPath: p.collectionPath,
@@ -324,19 +360,29 @@ export function buildListLoaderNonRef(
     sheet: boolean
     sheetPack: CollectionSchemaPack | undefined
     tables: CollectionInfo[]
-    queryFilters: any
+    queryFilters: ReturnType<typeof encodeListFilter>
     groupFillKeys: string[]
     listIdentityKey: string
     reloadKey: string
     page: number
   },
-  viewConfig: any,
-  shellChrome: any,
-  tableModel: any,
-  detailLoader: any,
-  applyViewDisplay: any,
-  dataActions: any,
-  setters: any,
+  viewConfig: ViewConfigBag,
+  shellChrome: ShellChromeBag,
+  tableModel: TableModelBag,
+  detailLoader: DetailLoaderBag,
+  applyViewDisplay: ApplyViewDisplayFn,
+  dataActions: DataActionsBag,
+  setters: Pick<
+    ControllerSettersBag,
+    | 'setViews'
+    | 'setActiveViewId'
+    | 'setGroupPages'
+    | 'setGroupFillKeys'
+    | 'setCollapsed'
+    | 'setTreeKidsByParent'
+    | 'setCollapsedGroups'
+    | 'setDetailRow'
+  >,
 ) {
   return {
     collectionPath: p.collectionPath,
@@ -390,7 +436,7 @@ export function buildViewLifecycleNonRef(
     sheet: boolean
     hasExternalViews: boolean
     sheetPack: CollectionSchemaPack | undefined
-    staticSource: any
+    staticSource: StaticCollectionSource | undefined
     lockedFilters: Record<string, string>
     routeRecordId: string | null
     routeViewId: string | undefined
@@ -402,19 +448,27 @@ export function buildViewLifecycleNonRef(
     queryFiltersKey: string
     keys: ReturnType<typeof computeBrowserKeys>
     caps: ReturnType<typeof deriveBrowserCapabilities>
-    onOpenView: any
+    onOpenView: ((viewId: string) => void) | undefined
   },
-  viewConfig: any,
-  popovers: any,
-  shellChrome: any,
-  tableModel: any,
-  cbs: {
-    peekBrowserCache: any
-    paintListedViews: any
-    applyViewDisplay: any
-  },
-  dataActions: any,
-  setters: any,
+  viewConfig: ViewConfigBag,
+  popovers: PopoversBag,
+  shellChrome: ShellChromeBag,
+  tableModel: TableModelBag,
+  cbs: ViewLifecycleCallbacks,
+  dataActions: DataActionsBag,
+  setters: Pick<
+    ControllerSettersBag,
+    | 'setViews'
+    | 'setActiveViewId'
+    | 'setRouteViewReady'
+    | 'setQuery'
+    | 'setGroupPages'
+    | 'setGroupFillKeys'
+    | 'setCollapsedGroups'
+    | 'setCollapsed'
+    | 'setTreeKidsByParent'
+    | 'setDetailRow'
+  >,
 ) {
   return {
     collectionPath: p.collectionPath,
@@ -507,12 +561,12 @@ export function buildViewActionsNonRef(
     activeView: SavedView | undefined
     sandboxViews: TableSandboxItem[]
   },
-  viewConfig: any,
-  tableModel: any,
-  patchActiveView: any,
-  dataActions: any,
-  setters: any,
-  bulkUi: any,
+  viewConfig: ViewConfigBag,
+  tableModel: TableModelBag,
+  patchActiveView: PatchActiveViewFn,
+  dataActions: DataActionsBag,
+  setters: Pick<ControllerSettersBag, 'setQuery' | 'setTreeKidsByParent'>,
+  bulkUi: BulkUiBag,
 ) {
   return {
     collectionPath: p.collectionPath,
@@ -556,13 +610,13 @@ export function buildViewActionsNonRef(
   }
 }
 
-export function buildDetailCtrlNonRef(
+export function buildDetailCtrlNonRef<OriginNav = unknown>(
   p: {
     collectionPath: string
     dataPath: string
     title: string
     tables: CollectionInfo[]
-    chrome: any
+    chrome: CollectionChrome | undefined
     isDataOverview: boolean
     crumbFromData: boolean
     nested: boolean
@@ -576,21 +630,24 @@ export function buildDetailCtrlNonRef(
     items: DbRecord[]
     total: number
     page: number
-    queryFilters: any
+    queryFilters: ReturnType<typeof encodeListFilter>
     routeViewReady: boolean
     hasStaticSource: boolean
-    onOpenTable: any
-    onOpenRecord: any
-    onCloseRecord: any
-    onCrumbTarget: any
+    onOpenTable: BrowserNavCallbacks['onOpenTable']
+    onOpenRecord: BrowserNavCallbacks['onOpenRecord']
+    onCloseRecord: BrowserNavCallbacks['onCloseRecord']
+    onCrumbTarget: BrowserNavCallbacks['onCrumbTarget']
   },
-  viewConfig: any,
-  shellChrome: any,
-  tableModel: any,
-  detailState: any,
-  detailLoader: any,
-  dataActions: any,
-  setters: any,
+  viewConfig: ViewConfigBag,
+  shellChrome: ShellChromeBag,
+  tableModel: TableModelBag,
+  detailState: DetailStateBag<OriginNav>,
+  detailLoader: DetailLoaderBag,
+  dataActions: DataActionsBag,
+  setters: Pick<
+    ControllerSettersBag,
+    'setDetailDoc' | 'setDetailYjsSnapshot' | 'setDetailConflict' | 'setCellPop'
+  >,
 ) {
   return {
     collectionPath: p.collectionPath,
@@ -651,7 +708,7 @@ export function buildDetailCtrlNonRef(
   }
 }
 
-export function buildMutationsNonRef(
+export function buildMutationsNonRef<OriginNav = unknown>(
   p: {
     collectionPath: string
     dataPath: string
@@ -661,21 +718,31 @@ export function buildMutationsNonRef(
     activeViewId: string | null
     routeViewId: string | undefined
     catalogLocks: Record<string, string>
-    tableEditHistory: any
-    reload: any
-    onCloseRecord: any
+    tableEditHistory: TableEditHistory
+    reload: (opts?: { force?: boolean; silent?: boolean }) => Promise<boolean>
+    onCloseRecord: BrowserNavCallbacks['onCloseRecord']
     caps: ReturnType<typeof deriveBrowserCapabilities>
   },
-  viewConfig: any,
-  shellChrome: any,
-  tableModel: any,
-  detailCtrl: any,
-  detailState: any,
-  detailLoader: any,
-  viewActions: any,
-  bulkUi: any,
-  dataActions: any,
-  setters: any,
+  viewConfig: ViewConfigBag,
+  shellChrome: ShellChromeBag,
+  tableModel: TableModelBag,
+  detailCtrl: DetailCtrlBag,
+  detailState: DetailStateBag<OriginNav>,
+  detailLoader: DetailLoaderBag,
+  viewActions: ViewActionsBag,
+  bulkUi: BulkUiBag,
+  dataActions: DataActionsBag,
+  setters: Pick<
+    ControllerSettersBag,
+    | 'setDetailDoc'
+    | 'setDetailConflict'
+    | 'setGroupPages'
+    | 'setCollapsedGroups'
+    | 'setCollapsed'
+    | 'setTreeKidsByParent'
+    | 'setActingKey'
+    | 'setCreatingGroup'
+  >,
 ) {
   return {
     collectionPath: p.collectionPath,
@@ -740,25 +807,25 @@ export function buildTableNavNonRef(
     title: string
     activeViewId: string | null
     items: DbRecord[]
-    cellPop: any
+    cellPop: (TableCellCursor & { seed?: string }) | null
     collapsed: Record<string, boolean>
     openOnRowClick: boolean
-    tableEditHistory: any
+    tableEditHistory: TableEditHistory
     caps: ReturnType<typeof deriveBrowserCapabilities>
     helpers: ReturnType<typeof makeBrowserRecordHelpers>
-    openRow: any
-    cellFieldWritable: any
-    markCellOn: any
-    jumpTag: any
+    openRow: TableNavCallbacks['openRow']
+    cellFieldWritable: TableNavCallbacks['cellFieldWritable']
+    markCellOn: TableNavCallbacks['markCellOn']
+    jumpTag: TableNavCallbacks['jumpTag']
   },
-  shellChrome: any,
-  tableModel: any,
-  detailCtrl: any,
-  bulkUi: any,
-  mutations: any,
-  cellSelection: any,
-  dataActions: any,
-  setters: any,
+  shellChrome: ShellChromeBag,
+  tableModel: TableModelBag,
+  detailCtrl: DetailCtrlBag,
+  bulkUi: BulkUiBag,
+  mutations: MutationsBag,
+  cellSelection: CellSelectionBag,
+  dataActions: DataActionsBag,
+  setters: Pick<ControllerSettersBag, 'setCellPop' | 'setCellPickEpoch' | 'setCollapsed'>,
 ) {
   return {
     sheet: p.sheet,
@@ -805,33 +872,8 @@ export function buildTableNavNonRef(
 }
 
 export function assembleControllerState<
-  TDetailState extends {
-    openDetailId: any
-    setOpenDetailId: any
-    detailRow: any
-    setDetailRow: any
-    detailBody: any
-    detailBodyStatus: any
-    detailBodyError: any
-    draft: any
-    setDraft: any
-    acting: any
-  },
-  TBags extends {
-    viewConfig: any
-    popovers: any
-    bulkUi: any
-    shellChrome: any
-    tableModel: any
-    lifecycle: any
-    viewCrud: any
-    viewActions: any
-    detailCtrl: any
-    rowReorder: any
-    mutations: any
-    cellSelection: any
-    tableNav: any
-  },
+  TOriginNav = unknown,
+  TBags extends ControllerBags = ControllerBags,
 >(
   core: {
     nested: boolean
@@ -847,8 +889,8 @@ export function assembleControllerState<
     customView: CollectionViewType | undefined
     rowView: CollectionRowViewType | undefined
     viewerAccountId: string | null | undefined
-    pageWidth: any
-    pagePrefs: any
+    pageWidth: PageWidth
+    pagePrefs: PagePrefs
     searchExpanded: boolean
     bindToolbar: (node: HTMLDivElement | null) => void
     query: string
@@ -856,24 +898,24 @@ export function assembleControllerState<
     total: number
     error: string
     page: number
-    setPage: any
-    setGroupPages: any
+    setPage: DataActionsBag['setPage']
+    setGroupPages: ControllerSettersBag['setGroupPages']
     collapsed: Record<string, boolean>
-    setCollapsed: any
+    setCollapsed: ControllerSettersBag['setCollapsed']
     collapsedGroups: Record<string, boolean>
-    setCollapsedGroups: any
+    setCollapsedGroups: ControllerSettersBag['setCollapsedGroups']
     creatingGroup: string | null
-    colHeaderMenu: any
-    setColHeaderMenu: any
+    colHeaderMenu: ColumnHeaderMenuTarget | null
+    setColHeaderMenu: ControllerSettersBag['setColHeaderMenu']
     resizingCol: string | null
-    cellPop: any
-    setCellPop: any
+    cellPop: (TableCellCursor & { seed?: string }) | null
+    setCellPop: ControllerSettersBag['setCellPop']
     cellAnchorEl: HTMLElement | null
-    detailDoc: any
+    detailDoc: EditorDoc | null
     detailYjsSnapshot: string | null
-    detailConflict: any
+    detailConflict: EditorContentConflictState | null
     actingKey: { rowId: string; actionId: string } | null
-    tableIcons: any
+    tableIcons: ReturnType<typeof buildTableIconLookup>
     openRow: (row: DbRecord) => void
     reload: (opts?: { force?: boolean; silent?: boolean }) => Promise<boolean>
     refreshOpenDetail: () => void
@@ -881,7 +923,7 @@ export function assembleControllerState<
   locksMeta: ReturnType<typeof deriveCatalogLocksMeta>,
   caps: ReturnType<typeof deriveBrowserCapabilities>,
   helpers: ReturnType<typeof makeBrowserRecordHelpers>,
-  detailState: TDetailState,
+  detailState: DetailStateBag<TOriginNav>,
   bags: TBags,
 ) {
   return {
