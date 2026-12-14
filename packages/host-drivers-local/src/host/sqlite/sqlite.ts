@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { unwrapSqliteHandle } from './sqlite-pool.ts'
 
 export {
@@ -50,6 +51,7 @@ type SqliteSyncTxFrame = {
 
 let sqliteSavepointSeq = 0
 const sqliteTxStack: SqliteSyncTxFrame[] = []
+const sqliteTxContextStore = new AsyncLocalStorage<Set<unknown>>()
 
 function flushTxCallbacks(callbacks: Array<() => void>): void {
   for (const fn of callbacks) {
@@ -70,7 +72,29 @@ export function isSqliteInTransaction(db: DatabaseSync): boolean {
   }
 }
 
-export function scheduleAfterSqliteCommit(fn: () => void): void {
+export function isSqliteTxOwnedByCurrentContext(db: unknown): boolean {
+  if (!db) return false
+  const store = sqliteTxContextStore.getStore()
+  if (!store) return false
+  const raw = unwrapSqliteHandle(db as DatabaseSync)
+  return store.has(raw)
+}
+
+export function runWithSqliteTxContext<T>(db: unknown, fn: () => T): T {
+  if (!db) return fn()
+  const raw = unwrapSqliteHandle(db as DatabaseSync)
+  const current = sqliteTxContextStore.getStore()
+  if (current?.has(raw)) return fn()
+  const next = new Set<unknown>(current)
+  next.add(raw)
+  return sqliteTxContextStore.run(next, fn)
+}
+
+export function scheduleAfterSqliteCommit(fn: () => void): void
+export function scheduleAfterSqliteCommit(db: unknown, fn: () => void): void
+export function scheduleAfterSqliteCommit(arg1: unknown, arg2?: () => void): void {
+  const fn = typeof arg1 === 'function' ? (arg1 as () => void) : arg2
+  if (!fn) return
   const top = sqliteTxStack[sqliteTxStack.length - 1]
   if (top) {
     top.afterCommit.push(fn)
@@ -79,18 +103,30 @@ export function scheduleAfterSqliteCommit(fn: () => void): void {
   }
 }
 
-export function registerSqliteTxRollback(fn: () => void): void {
+export function registerSqliteTxRollback(fn: () => void): void
+export function registerSqliteTxRollback(db: unknown, fn: () => void): void
+export function registerSqliteTxRollback(arg1: unknown, arg2?: () => void): void {
+  const fn = typeof arg1 === 'function' ? (arg1 as () => void) : arg2
+  if (!fn) return
   const top = sqliteTxStack[sqliteTxStack.length - 1]
   if (top) {
     top.onRollback.push(fn)
   }
 }
 
+export function runSqliteSyncTx<T>(db: DatabaseSync, run: () => T): T
 export function runSqliteSyncTx<T>(
   db: DatabaseSync,
   transaction: boolean | undefined,
   run: () => T,
+): T
+export function runSqliteSyncTx<T>(
+  db: DatabaseSync,
+  transactionOrRun: boolean | undefined | (() => T),
+  maybeRun?: () => T,
 ): T {
+  const transaction = typeof transactionOrRun === 'function' ? true : transactionOrRun
+  const run = typeof transactionOrRun === 'function' ? transactionOrRun : maybeRun!
   if (transaction === false) return run()
   if (isSqliteInTransaction(db)) {
     const sp = `biu_sp_${++sqliteSavepointSeq}`
@@ -98,7 +134,7 @@ export function runSqliteSyncTx<T>(
     sqliteTxStack.push(frame)
     db.exec(`SAVEPOINT ${sp}`)
     try {
-      const res = run()
+      const res = runWithSqliteTxContext(db, run)
       db.exec(`RELEASE SAVEPOINT ${sp}`)
       sqliteTxStack.pop()
       const parent = sqliteTxStack[sqliteTxStack.length - 1]
@@ -125,7 +161,7 @@ export function runSqliteSyncTx<T>(
   sqliteTxStack.push(frame)
   db.exec('BEGIN IMMEDIATE')
   try {
-    const res = run()
+    const res = runWithSqliteTxContext(db, run)
     db.exec('COMMIT')
     sqliteTxStack.pop()
     flushTxCallbacks(frame.afterCommit)

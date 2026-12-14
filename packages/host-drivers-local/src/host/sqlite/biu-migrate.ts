@@ -4,9 +4,8 @@ import { basename, dirname, join } from 'node:path'
 import { openPooledSqlite, sharedSqlitePoolStats, closeAllSharedSqliteConnections } from './sqlite-pool.ts'
 import { assertSqliteVersion, getSchemaVersion, isEmptyDatabase, quoteSqlitePath, setSchemaVersion } from './sqlite-open.ts'
 import { CREATE_ACCESS_REQUESTS_SQL, CREATE_CONTENT_MENTIONS_SQL, CREATE_CORE_SQL, CREATE_EDITOR_YJS_SQL, CREATE_MCP_SERVERS_SQL, CREATE_NOTICES_AND_CONTENT_TURNS_SQL, CREATE_PAGE_REVISIONS_SQL, CREATE_PLUGIN_PUBLIC_SQL, CREATE_PLUGIN_VERSION_STATE_SQL, CREATE_RESOURCE_ACTIVATIONS_SQL, LATEST_BIU_SCHEMA, createLatestSchema, dropLegacyEditorColumns, ensureChannelsSchema, ensureConcurrencyPerfIndexes, ensureEditorBlockStorageSchema, ensurePagesPerfIndexes, hasRequiredAssetTables, markBiuAssetSchemaReady, rebuildPageBlockCollectionKeys, tableColumnNames, tableNames } from './biu-schema.ts'
-import { backfillContentMentions } from './content-mentions.ts'
-import { copyLegacyBodies, rebuildContentRefs } from './editor-content.ts'
-import { parseFrontmatterBody } from './content-refs.ts'
+import { parseFrontmatterBody } from '@biu/host-storage/cas'
+import { backfillContentMentions, copyLegacyBodies, rebuildContentRefs } from '@biu/host-storage/editor-content'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 

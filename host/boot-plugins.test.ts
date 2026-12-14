@@ -5,7 +5,7 @@ import { Context } from 'cordis'
 import * as observabilityPlugin from '@biu/host-observability'
 import { resolveWorkspacePackageSpecifier, type CordisPluginEntry } from '@biu/host-plugin-loader'
 import { getObservabilityPort } from '@biu/host-runtime/ports'
-import { getSqliteObserver } from '@biu/host-storage/sqlite'
+import { getSqlObserver as getSqliteObserver } from '@biu/host-storage/sql-observer'
 import { loadAndRegisterHostPlugins, resolveConfiguredHostEntries } from './boot-plugins.ts'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')

@@ -1,4 +1,6 @@
-type DatabaseSync = import('node:sqlite').DatabaseSync
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
+
+type DatabaseSync = SqliteDbHandle
 
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import {
@@ -7,8 +9,13 @@ import {
   type EditorDoc,
 } from '@biu/type-file-system/editor-doc'
 import * as Y from 'yjs'
-import { tableColumnNames, tableNames } from './biu-schema.ts'
-import { isSqliteInTransaction, runSqliteSyncTx, unwrapSqliteHandle } from './sqlite.ts'
+import {
+  inspectTableColumnNames as tableColumnNames,
+  inspectTableNames as tableNames,
+  isDbInTransaction as isSqliteInTransaction,
+  runDbSyncTx as runSqliteSyncTx,
+  unwrapHandle as unwrapSqliteHandle,
+} from './bridge-helpers.ts'
 import {
   executeNativeOrFallback,
   placeholders,

@@ -1,13 +1,14 @@
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { editorNodeBlockId, type EditorDoc, type EditorNode } from '@biu/type-file-system/editor-doc'
-import { unwrapSqliteHandle } from './sqlite-pool.ts'
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
+import { unwrapHandle as unwrapSqliteHandle } from './bridge-helpers.ts'
 import {
   executeBatchInsert,
   executeNativeOrFallback,
   queryNativeOrFallback,
 } from './sql-portable.ts'
 
-type DatabaseSync = import('node:sqlite').DatabaseSync
+type DatabaseSync = SqliteDbHandle
 type SqlConn = SqlDriverPort | SqlTx
 
 export type IndexedMentionKind = 'page' | 'block' | 'tag' | 'session'

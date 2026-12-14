@@ -11,8 +11,8 @@ import {
   sharedSqlitePoolStats,
 } from './sqlite.ts'
 import { openAndMigrateBiu } from './biu-migrate.ts'
-import { writeEditorContent, extractContentMentions } from './editor-content.ts'
-import { gcCasAssetsAsync } from './gc-assets.ts'
+import { writeEditorContent, extractContentMentions } from '@biu/host-storage/editor-content'
+import { gcCasAssetsAsync } from '@biu/host-storage/gc'
 import { SqlProfiler } from '@biu/host-observability'
 
 const tempDirs: string[] = []

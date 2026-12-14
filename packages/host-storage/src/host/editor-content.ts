@@ -1,4 +1,6 @@
-type DatabaseSync = import('node:sqlite').DatabaseSync
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
+
+type DatabaseSync = SqliteDbHandle
 
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { assetNamesFromMarkdown, collectAssetNames } from '@biu/type-file-system/asset-ref'
@@ -52,7 +54,14 @@ import {
   type ExtractedContentMention,
   type IndexedMentionKind,
 } from './content-mentions.ts'
-import { tableColumnNames, tableNames } from './biu-schema.ts'
+import {
+  inspectTableColumnNames as tableColumnNames,
+  inspectTableNames as tableNames,
+  registerDbTxRollback as registerSqliteTxRollback,
+  runDbSyncTx as runSqliteSyncTx,
+  scheduleAfterDbCommit as scheduleAfterSqliteCommit,
+  unwrapHandle as unwrapSqliteHandle,
+} from './bridge-helpers.ts'
 import {
   executeBatchInsert,
   executeNativeOrFallback,
@@ -61,12 +70,6 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from './sql-portable.ts'
-import {
-  registerSqliteTxRollback,
-  runSqliteSyncTx,
-  scheduleAfterSqliteCommit,
-  unwrapSqliteHandle,
-} from './sqlite.ts'
 import { reconcileEditorDocIntoYDoc, yDocToEditorDoc } from './yjs-doc-codec.ts'
 import {
   getYjsRoomManagerForDriverHandle,

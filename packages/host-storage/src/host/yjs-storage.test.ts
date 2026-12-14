@@ -7,7 +7,8 @@ import fc from 'fast-check'
 import * as Y from 'yjs'
 import { editorSchema } from '@biu/type-file-system/editor-schema'
 import { normalizeEditorDoc, type EditorDoc } from '@biu/type-file-system/editor-doc'
-import { openAndMigrateBiu } from './biu-migrate.ts'
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
+import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { writeEditorContent } from './editor-content.ts'
 import {
   YJS_DOC_FIELD,
@@ -26,7 +27,7 @@ import {
   readYjsWatermarks,
 } from './yjs-storage.ts'
 
-function withTempDb<T>(fn: (db: import('node:sqlite').DatabaseSync) => T): T {
+function withTempDb<T>(fn: (db: SqliteDbHandle) => T): T {
   const dir = mkdtempSync(join(tmpdir(), 'yjs-storage-test-'))
   const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
   try {
@@ -72,7 +73,7 @@ function makeTextEditUpdate(baseSnapshot: Uint8Array, blockIndex: number, textTo
   }
 }
 
-function countUpdateRows(db: import('node:sqlite').DatabaseSync, collection: string, recordId: string): number {
+function countUpdateRows(db: SqliteDbHandle, collection: string, recordId: string): number {
   const row = db
     .prepare('SELECT COUNT(*) AS c FROM editor_yjs_updates WHERE collection = ? AND record_id = ?')
     .get(collection, recordId) as { c: number }

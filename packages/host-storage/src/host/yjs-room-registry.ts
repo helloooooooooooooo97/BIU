@@ -1,9 +1,11 @@
-type DatabaseSync = import('node:sqlite').DatabaseSync
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
+
+type DatabaseSync = SqliteDbHandle
 
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import type { EditorDoc } from '@biu/type-file-system/editor-doc'
 import type * as Y from 'yjs'
-import { unwrapSqliteHandle } from './sqlite-pool.ts'
+import { unwrapHandle as unwrapSqliteHandle } from './bridge-helpers.ts'
 
 export type YjsRoomUpdateEvent = {
   collection: string

@@ -7,7 +7,7 @@ import {
   registerSqlitePoolStatsProvider,
   setSqlObserver,
   type SqlObserver,
-} from './sql-observer.ts'
+} from '@biu/host-storage/sql-observer'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 type StatementSync = ReturnType<DatabaseSync['prepare']>

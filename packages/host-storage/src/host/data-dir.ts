@@ -9,21 +9,24 @@ import {
   currentRequestWorkspaceId,
   dataHome,
 } from '@biu/host-runtime/data-paths'
-import { adoptTwoSqlite } from './sqlite-two.ts'
-import { adoptCasAssets } from './adopt-cas-assets.ts'
-import { openAndMigrateBiu } from './biu-migrate.ts'
+import { assertSqliteAllowed } from '@biu/host-runtime/env'
+import {
+  getLocalSqliteBridge,
+  requireLocalSqliteBridge,
+  type SqliteDbHandle,
+} from '@biu/host-runtime/sqlite-bridge'
 import {
   assetsRootPath,
   biuSqlitePath,
   dataDir,
   dataPath,
   eventsSqlitePath,
+  getDataDirInitializer,
   globalBiuSqlitePath,
   globalEventsSqlitePath,
   invalidateDataDirCache,
   isCloudNoSqliteMode,
   profilePath,
-  registerDataDirInitializer,
   rememberInitializedDataDir,
   scopedBiuSqlitePath,
   scopedEventsSqlitePath,
@@ -31,12 +34,6 @@ import {
   workspaceDataDir,
   workspaceEventsSqlitePath,
 } from './data-dir-paths.ts'
-import { assertSqliteAllowed } from './sqlite-open.ts'
-import {
-  deleteWorkspaceShardForBase,
-  openWorkspaceBiuForBase,
-  workspaceShardExistsForBase,
-} from './workspace-shards.ts'
 
 export {
   assetsRootPath,
@@ -107,7 +104,11 @@ export function migrateLegacyPageDir(fromRoot: string, toRoot = fromRoot) {
   rmSync(src, { recursive: true, force: true })
 }
 
-/** Rename leftover `.cordis` to `.biu`. If both exist, move unique files then drop the old dir. */
+/**
+ * Initialize or migrate `<parent>/.biu`.
+ * Delegates desktop SQLite/CAS adoption to the registered desktop initializer when loaded;
+ * in cloud/pure mode creates `<parent>/.biu` without touching SQLite.
+ */
 export function migrateDataDir(parent: string): string {
   invalidateDataDirCache(parent)
   const dest = join(parent, DATA_DIR_NAME)
@@ -115,6 +116,10 @@ export function migrateDataDir(parent: string): string {
     mkdirSync(dest, { recursive: true })
     rememberInitializedDataDir(parent, dest)
     return dest
+  }
+  const initializer = getDataDirInitializer()
+  if (initializer) {
+    return initializer(parent)
   }
   const src = join(parent, LEGACY_DATA_DIR_NAME)
   if (existsSync(src)) {
@@ -126,43 +131,32 @@ export function migrateDataDir(parent: string): string {
     }
   }
   migrateLegacyPageDir(parent)
-  adoptTwoSqlite(dest)
-  adoptCasAssets(dest)
   mkdirSync(dest, { recursive: true })
-  let db: ReturnType<typeof openAndMigrateBiu> | undefined
-  let initialized = false
-  try {
-    db = openAndMigrateBiu(join(dest, 'biu.sqlite'), { dataDir: dest, workspace: parent })
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-    initialized = true
-  } catch {
-    /* dummy sqlite from tests */
-  } finally {
-    db?.close()
-  }
-  if (initialized) rememberInitializedDataDir(parent, dest)
+  rememberInitializedDataDir(parent, dest)
   return dest
 }
 
-registerDataDirInitializer(migrateDataDir)
-
 /** 判断指定空间的分片库文件是否已存在。 */
 export function workspaceShardExists(workspaceId: string, parent = dataHome()): boolean {
-  return workspaceShardExistsForBase(biuSqlitePath(parent), workspaceId)
+  return getLocalSqliteBridge()?.workspaceShardExistsForBase(biuSqlitePath(parent), workspaceId) ?? false
 }
 
 /** 打开当前或指定空间的 `biu.sqlite` 分片（仅限本地桌面模式；云端必须使用 SqlDriverPort）。 */
 export function openWorkspaceBiu(
   workspaceId = currentRequestWorkspaceId(),
   opts?: { parent?: string; foreignKeys?: boolean; checkpointOnOpen?: boolean },
-) {
+): SqliteDbHandle {
   assertSqliteAllowed()
-  return openWorkspaceBiuForBase(biuSqlitePath(opts?.parent ?? dataHome()), workspaceId, opts)
+  return requireLocalSqliteBridge('openWorkspaceBiu').openWorkspaceBiuForBase(
+    biuSqlitePath(opts?.parent ?? dataHome()),
+    workspaceId,
+    opts,
+  )
 }
 
 /** 关闭并物理删除指定空间的 SQLite 分片目录。 */
 export function deleteWorkspaceShard(workspaceId: string, parent = dataHome()): boolean {
-  return deleteWorkspaceShardForBase(biuSqlitePath(parent), workspaceId)
+  return getLocalSqliteBridge()?.deleteWorkspaceShardForBase(biuSqlitePath(parent), workspaceId) ?? false
 }
 
 /** WAL 的 -shm / -wal 会在检查点之后消失。两边同时迁移时，列目录和复制之间它可能已经没了。 */

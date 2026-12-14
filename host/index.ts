@@ -22,6 +22,7 @@ import {
   type RequestTraceContext,
   type SqlDialect,
 } from '@biu/host-runtime/ports'
+import { getLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { lanIPv4, printReadyBanner } from './banner.ts'
 import { loadAndRegisterHostPlugins } from './boot-plugins.ts'
 import './types.ts'
@@ -323,8 +324,7 @@ function startHost() {
       const closeSqlite = shouldCloseSharedSqliteOnShutdown(ctx)
       await ctx.fiber.dispose()
       if (closeSqlite) {
-        const { closeAllSharedBiuConnections } = await import('@biu/host-storage/migrate')
-        closeAllSharedBiuConnections()
+        getLocalSqliteBridge()?.closeAllSharedBiuConnections()
       }
     } catch (error) {
       ctx.logger('boot').error('shutdown error', error)

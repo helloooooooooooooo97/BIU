@@ -46,6 +46,10 @@ export function registerDataDirInitializer(initializer: ((parent: string) => str
   initializedDataDirs.clear()
 }
 
+export function getDataDirInitializer(): ((parent: string) => string) | null {
+  return dataDirInitializer
+}
+
 function dataDirRevalidateMs(): number {
   const raw = process.env.BIU_DATA_DIR_REVALIDATE_MS
   if (raw !== undefined && raw !== '') {

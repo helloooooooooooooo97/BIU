@@ -18,8 +18,8 @@ import { assertBiuMigrationLog, BIU_MIGRATIONS, migrateBiu, openAndMigrateBiu } 
 import { getSchemaVersion, openSqlite, setSchemaVersion } from './sqlite-open.ts'
 import { setSqliteObserver } from './sqlite-pool.ts'
 import type { SqlMetricEvent } from '@biu/host-runtime/ports'
-import { readEditorContent, writeEditorContent } from './editor-content.ts'
-import { liveAssetNames } from './gc-assets.ts'
+import { readEditorContent, writeEditorContent } from '@biu/host-storage/editor-content'
+import { liveAssetNames } from '@biu/host-storage/gc'
 
 test('empty database fast path matches upgraded v1 fixture', () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-mig-'))

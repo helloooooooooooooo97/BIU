@@ -1,12 +1,12 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import { mkdirSync, writeFileSync, readFileSync, existsSync, mkdtempSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { openSqlite } from '@biu/host-drivers-local/sqlite-raw'
 import { DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, LEGACY_PAGE_ROOT, PAGE_DB, PAGE_ROOT, dataHome, isOnlineRuntime, runWithWorkspace } from '@biu/host-runtime/data-paths'
 import { adoptPackedUserData, biuSqlitePath, dataDir, dataPath, invalidateDataDirCache, migrateDataDir, migrateLegacyPageDir, profilePath } from './data-dir.ts'
-import { adoptCasAssets } from './adopt-cas-assets.ts'
+import { adoptCasAssets } from './cas.ts'
 import { hashedAssetName, hashedAssetRel } from './asset-cas.ts'
 
 test('runtime mode helpers read BIU_ONLINE lazily', () => {
@@ -217,7 +217,6 @@ test('adoptPackedUserData keeps the dev checkout database when copying into a de
 })
 
 test('migrateDataDir folds leftover asset layers into CAS and rewrites refs', () => {
-  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
   const root = mkdtempSync(join(tmpdir(), 'biu-cas-'))
   const biu = join(root, DATA_DIR_NAME)
   mkdirSync(join(biu, 'assets', 'page'), { recursive: true })
@@ -226,7 +225,7 @@ test('migrateDataDir folds leftover asset layers into CAS and rewrites refs', ()
   writeFileSync(join(biu, 'assets', 'page', 'hero.png'), 'hero')
   writeFileSync(join(biu, 'assets', 'db', 'board.json'), '{}')
   writeFileSync(join(biu, 'page', 'assets', 'hero.png'), 'hero')
-  const db = new DatabaseSync(join(biu, 'biu.sqlite'))
+  const db = openSqlite(join(biu, 'biu.sqlite'))
   db.exec(`
     CREATE TABLE pages (id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '', parent_id TEXT, depends_on_json TEXT NOT NULL DEFAULT '[]', emoji TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
     CREATE TABLE attachments (name TEXT PRIMARY KEY, etag TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'asset', created_at INTEGER NOT NULL);
@@ -243,7 +242,7 @@ test('migrateDataDir folds leftover asset layers into CAS and rewrites refs', ()
   assert.equal(readFileSync(join(biu, 'assets', 'hash', hashedAssetRel(hashed)), 'utf8'), 'hero')
   assert.equal(existsSync(join(biu, 'assets', 'page')), false)
   assert.equal(existsSync(join(biu, 'page', 'assets')), false)
-  const again = new DatabaseSync(join(biu, 'biu.sqlite'))
+  const again = openSqlite(join(biu, 'biu.sqlite'))
   const body = (again.prepare('SELECT body FROM editor_content WHERE record_id = ?').get('p1') as { body: string }).body
   assert.match(body, new RegExp(`/api/db/file/${hashed}`))
   assert.equal(body.includes('hero.png'), false)
@@ -262,12 +261,11 @@ test('migrateDataDir folds leftover asset layers into CAS and rewrites refs', ()
 })
 
 test('adoptCasAssets ledgers doc files and block_refs from page_block_index', () => {
-  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
   const root = mkdtempSync(join(tmpdir(), 'biu-doc-ledger-'))
   const biu = join(root, DATA_DIR_NAME)
   mkdirSync(join(biu, 'assets', 'doc'), { recursive: true })
   writeFileSync(join(biu, 'assets', 'doc', '画板-edd9.json'), '{"ok":1}')
-  const db = new DatabaseSync(join(biu, 'biu.sqlite'))
+  const db = openSqlite(join(biu, 'biu.sqlite'))
   db.exec(`
     CREATE TABLE pages (id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '', parent_id TEXT, depends_on_json TEXT NOT NULL DEFAULT '[]', emoji TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
     CREATE TABLE page_block_index (
@@ -283,7 +281,7 @@ test('adoptCasAssets ledgers doc files and block_refs from page_block_index', ()
   ).run(JSON.stringify({ assets: ['画板-edd9.json'] }))
   db.close()
   adoptCasAssets(biu)
-  const again = new DatabaseSync(join(biu, 'biu.sqlite'))
+  const again = openSqlite(join(biu, 'biu.sqlite'))
   const att = again.prepare('SELECT storage, kind, bytes FROM attachments WHERE name = ?').get('画板-edd9.json') as {
     storage: string
     kind: string
@@ -300,7 +298,6 @@ test('adoptCasAssets ledgers doc files and block_refs from page_block_index', ()
 })
 
 test('data directory path reads do not rebuild existing attachment metadata', () => {
-  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
   const root = mkdtempSync(join(tmpdir(), 'biu-dir-hot-'))
   const dir = dataDir(root)
   const bytes = Buffer.from('asset')
@@ -308,7 +305,7 @@ test('data directory path reads do not rebuild existing attachment metadata', ()
   const file = join(dir, 'assets', 'hash', hashedAssetRel(name))
   mkdirSync(join(file, '..'), { recursive: true })
   writeFileSync(file, bytes)
-  const db = new DatabaseSync(join(dir, 'biu.sqlite'))
+  const db = openSqlite(join(dir, 'biu.sqlite'))
   try {
     db.prepare(
       'INSERT INTO attachments (name, etag, mime, bytes, kind, storage, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -325,14 +322,13 @@ test('data directory path reads do not rebuild existing attachment metadata', ()
 })
 
 test('data directory initialization runs again after the SQLite file is replaced', () => {
-  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
   const root = mkdtempSync(join(tmpdir(), 'biu-dir-db-replace-'))
   const dir = dataDir(root)
   const file = join(dir, 'biu.sqlite')
   renameSync(file, join(root, 'before.sqlite'))
-  new DatabaseSync(file).close()
+  openSqlite(file).close()
   assert.equal(dataDir(root), dir)
-  const db = new DatabaseSync(file)
+  const db = openSqlite(file)
   try {
     assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'editor_content'").get())
   } finally {

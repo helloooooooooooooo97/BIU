@@ -1,5 +1,5 @@
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
-import { ensureBiuAssetSchema } from './biu-schema.ts'
+import { requireLocalSqliteBridge, type SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import {
   executeBatchInsert,
   executeNativeOrFallback,
@@ -7,13 +7,13 @@ import {
   placeholders,
 } from './sql-portable.ts'
 
-type DatabaseSync = import('node:sqlite').DatabaseSync
+type DatabaseSync = SqliteDbHandle
 type SqlConn = SqlDriverPort | SqlTx
 
 export const ASSET_NAME_RE = /^[\p{L}\p{N}._-]+$/u
 
 export function ensureRefTables(db: DatabaseSync) {
-  ensureBiuAssetSchema(db)
+  requireLocalSqliteBridge('ensureRefTables').ensureBiuAssetSchema(db)
 }
 
 export const UPSERT_ATTACHMENT_SQL = `INSERT INTO attachments (name, etag, mime, bytes, kind, storage, created_at)

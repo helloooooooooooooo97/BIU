@@ -5,19 +5,19 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { openSqlite } from '@biu/host-drivers-local/sqlite-raw'
+import { createLatestSchema } from '@biu/host-drivers-local/sqlite-migrate'
 import { Pool } from 'pg'
 import {
   ResourceActivationStore,
   resolveAgentActivation,
   resolveViewerActivation,
 } from './activation.ts'
-import { createLatestSchema } from './biu-schema.ts'
 import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 
 test('ResourceActivationStore & resolvers apply independent personal and per-agent switches without workspace inheritance', () => {
-  const db = new DatabaseSync(':memory:')
+  const db = openSqlite(':memory:')
   try {
     createLatestSchema(db)
     const store = new ResourceActivationStore(db)
@@ -143,7 +143,7 @@ test('ResourceActivationStore & resolvers apply independent personal and per-age
 })
 
 test('ResourceActivationStore caches DDL per handle via WeakSet and filters bundlesForKind by account_id in SQL', () => {
-  const rawDb = new DatabaseSync(':memory:')
+  const rawDb = openSqlite(':memory:')
   const execCalls: string[] = []
   const querySqls: string[] = []
   const trackedDb = new Proxy(rawDb, {
@@ -218,7 +218,7 @@ test('ResourceActivationStore caches DDL per handle via WeakSet and filters bund
 })
 
 test('C7: deleteResourceForWorkspace isolates deletion to one workspace and hasAnyEnabledRuleAcrossWorkspaces checks cross-workspace state', () => {
-  const db = new DatabaseSync(':memory:')
+  const db = openSqlite(':memory:')
   try {
     createLatestSchema(db)
     const store = new ResourceActivationStore(db)

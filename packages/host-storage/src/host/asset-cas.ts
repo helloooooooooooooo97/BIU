@@ -1,8 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 
 const HASH_RE = /^[a-f0-9]{64}(?:\.[a-z0-9]{1,12})?$/i
+const HEX2_RE = /^[0-9a-f]{2}$/i
+const ASSET_NAME_RE = /^[\p{L}\p{N}._-]+$/u
 let atomicTmpSeq = 0
 const docWriteQueues = new Map<string, Promise<void>>()
 
@@ -133,4 +136,88 @@ export async function readDocument(root: string, name: string) {
   const path = join(root, file)
   const bytes = await readFile(path)
   return { bytes, path, etag: contentAddressHash(bytes) }
+}
+
+export function listCasAssetFiles(root: string): Array<{ name: string; path: string; mtimeMs: number; size: number }> {
+  const out: Array<{ name: string; path: string; mtimeMs: number; size: number }> = []
+  if (!existsSync(root)) return out
+  for (const abEntry of readdirSync(root, { withFileTypes: true })) {
+    const ab = abEntry.name
+    if (!HEX2_RE.test(ab)) continue
+    const abDir = join(root, ab)
+    if (!abEntry.isDirectory()) {
+      if (!abEntry.isSymbolicLink()) continue
+      try {
+        if (!statSync(abDir).isDirectory()) continue
+      } catch {
+        continue
+      }
+    }
+    for (const cdEntry of readdirSync(abDir, { withFileTypes: true })) {
+      const cd = cdEntry.name
+      if (!HEX2_RE.test(cd)) continue
+      const cdDir = join(abDir, cd)
+      if (!cdEntry.isDirectory()) {
+        if (!cdEntry.isSymbolicLink()) continue
+        try {
+          if (!statSync(cdDir).isDirectory()) continue
+        } catch {
+          continue
+        }
+      }
+      for (const fileEntry of readdirSync(cdDir, { withFileTypes: true })) {
+        const name = fileEntry.name
+        if (!isHashedAssetName(name)) continue
+        if (!fileEntry.isFile() && !fileEntry.isSymbolicLink()) continue
+        const path = join(cdDir, name)
+        try {
+          const fileStat = statSync(path)
+          if (!fileStat.isFile()) continue
+          out.push({ name, path, mtimeMs: fileStat.mtimeMs, size: fileStat.size })
+        } catch {
+          /* removed concurrently */
+        }
+      }
+    }
+  }
+  return out
+}
+
+export function listDocAssetFiles(root: string): Array<{ name: string; path: string; mtimeMs: number; size: number }> {
+  const out: Array<{ name: string; path: string; mtimeMs: number; size: number }> = []
+  if (!existsSync(root)) return out
+  try {
+    if (!statSync(root).isDirectory()) return out
+  } catch {
+    return out
+  }
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const name = entry.name
+    if (name === '.gitkeep') continue
+    if (!entry.isFile() && !entry.isSymbolicLink()) continue
+    const path = join(root, name)
+    try {
+      const fileStat = statSync(path)
+      if (!fileStat.isFile()) continue
+      out.push({ name, path, mtimeMs: fileStat.mtimeMs, size: fileStat.size })
+    } catch {
+      /* removed concurrently */
+    }
+  }
+  return out
+}
+
+export function rewriteAssetText(text: string, map: Map<string, string>) {
+  let out = text
+  const keys = [...map.keys()].sort((a, b) => b.length - a.length)
+  for (const from of keys) {
+    const to = map.get(from)
+    if (!to || from === to) continue
+    if (!ASSET_NAME_RE.test(from)) continue
+    out = out.split(`/api/page/file/${from}`).join(`/api/db/file/${to}`)
+    out = out.split(`/api/db/file/${from}`).join(`/api/db/file/${to}`)
+    out = out.split(`.page/assets/${from}`).join(`/api/db/file/${to}`)
+    out = out.split(`assets/${from}`).join(`/api/db/file/${to}`)
+  }
+  return out
 }
