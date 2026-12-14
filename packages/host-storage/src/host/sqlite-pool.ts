@@ -2,7 +2,12 @@ import { statSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { assertSqliteAllowed, openSqlite } from './sqlite-open.ts'
-import { getSqlObserver, setSqlObserver, type SqlObserver } from './sql-observer.ts'
+import {
+  getSqlObserver,
+  registerSqlitePoolStatsProvider,
+  setSqlObserver,
+  type SqlObserver,
+} from './sql-observer.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 type StatementSync = ReturnType<DatabaseSync['prepare']>
@@ -341,6 +346,8 @@ export function sharedSqlitePoolStats() {
   }
   return { connections: sharedPool.size, totalRefs }
 }
+
+registerSqlitePoolStatsProvider(sharedSqlitePoolStats)
 
 export function sharedSqliteStmtCacheStats() {
   let totalStmts = 0

@@ -39,8 +39,10 @@ export {
   workspaceFromSqlite,
   type GcAssetsOptions,
 } from './gc-assets.ts'
-export * from './sql-driver.ts'
-export * from './pg-migrate.ts'
+export {
+  SqliteAsyncDriver,
+  type SqliteAsyncDriverOptions,
+} from './sqlite-async-driver.ts'
 export * from './sql-portable.ts'
 export * from './activation.ts'
 export * from './pack-editor-assets.ts'

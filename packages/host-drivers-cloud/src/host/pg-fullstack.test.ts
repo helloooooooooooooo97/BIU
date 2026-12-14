@@ -7,6 +7,7 @@ import { Pool } from 'pg'
 import { describe, test } from 'vitest'
 import * as Y from 'yjs'
 import { runWithWorkspace } from '@biu/host-runtime/data-paths'
+import { SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-runtime/env'
 import {
   assetsRootPath,
   biuSqlitePath,
@@ -14,21 +15,20 @@ import {
   eventsSqlitePath,
   invalidateDataDirCache,
   openWorkspaceBiu,
-} from './data-dir.ts'
-import { openAndMigrateBiu } from './biu-migrate.ts'
-import { openAndMigrateEvents } from './events-migrate.ts'
-import { readEditorDocRecordAsync, writeEditorContentAsync } from './editor-content.ts'
-import { PG_TYPES, PostgresSqlDriver, resolvePgSchemasForSqlitePath } from './sql-driver.ts'
-import { SQLITE_DESKTOP_ONLY_ERROR } from './sqlite-open.ts'
-import { SqliteReadPool } from './sqlite-read-pool.ts'
+} from '@biu/host-storage/data-dir'
+import { openAndMigrateBiu, openAndMigrateEvents } from '@biu/host-storage/migrate'
+import { readEditorDocRecordAsync, writeEditorContentAsync } from '@biu/host-storage/editor-content'
+import { SqliteReadPool } from '@biu/host-storage/sqlite'
 import {
   appendYjsUpdateAsync,
   compactYjsDocAsync,
   ensureYjsGenesisAsync,
   loadYjsDocStateAsync,
   markYjsProjectedAsync,
-} from './yjs-storage.ts'
-import { YJS_DOC_FIELD, yDocToEditorDoc } from './yjs-doc-codec.ts'
+} from '@biu/host-storage/yjs-storage'
+import { YJS_DOC_FIELD, yDocToEditorDoc } from '@biu/host-storage/yjs-doc-codec'
+import { PG_TYPES, PostgresSqlDriver } from './pg-driver.ts'
+import { resolvePgSchemasForSqlitePath } from './pg-schema.ts'
 
 const TEST_PG_URL = String(process.env.BIU_TEST_PG_URL ?? '').trim()
 

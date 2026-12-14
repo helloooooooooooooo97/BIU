@@ -8,6 +8,10 @@
   "exports": {
     ".": "./src/host/index.ts",
     "./postgres": "./src/host/postgres-driver-plugin.ts",
+    "./pg-driver": "./src/host/pg-driver.ts",
+    "./pg-schema": "./src/host/pg-schema.ts",
+    "./pg-migrate": "./src/host/pg-migrate.ts",
+    "./pg-sql-translate": "./src/host/pg-sql-translate.mjs",
     "./s3": "./src/host/s3-blob.ts",
     "./redis": "./src/host/redis-realtime.ts",
     "./agent-dispatch": "./src/host/redis-agent-dispatch.ts"

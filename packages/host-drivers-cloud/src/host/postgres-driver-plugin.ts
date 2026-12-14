@@ -10,7 +10,13 @@ import type {
   SqlRunResult,
   SqlTx,
 } from '@biu/host-runtime/ports'
-import { PostgresSqlDriver, type PostgresSqlDriverOptions } from '@biu/host-storage/pg-driver'
+import {
+  DEFAULT_PG_POOL_MAX,
+  PostgresSqlDriver,
+  type PostgresSqlDriverOptions,
+} from './pg-driver.ts'
+
+export { DEFAULT_PG_POOL_MAX }
 
 export interface PostgresDriverPluginConfig {
   env?: NodeJS.ProcessEnv
@@ -38,7 +44,7 @@ export class PostgresDriverService extends Service implements SqlDriverPort {
     if (!isPostgresUrl(databaseUrl)) {
       throw new Error(CLOUD_POSTGRES_REQUIRED_ERROR)
     }
-    const max = config?.pgOptions?.max ?? parsePositiveInt(env.BIU_PG_POOL_MAX, 4)
+    const max = config?.pgOptions?.max ?? parsePositiveInt(env.BIU_PG_POOL_MAX, DEFAULT_PG_POOL_MAX)
     this.inner = new PostgresSqlDriver(databaseUrl, {
       ...config?.pgOptions,
       max,

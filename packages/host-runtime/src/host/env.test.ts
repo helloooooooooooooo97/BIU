@@ -4,7 +4,9 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  SQLITE_DESKTOP_ONLY_ERROR,
   applyCloudEnvAliases,
+  assertSqliteAllowed,
   assertValidDatabaseUrl,
   assertValidRedisUrl,
   loadBiuEnv,
@@ -150,4 +152,20 @@ test('validateHostEnv validates PostgreSQL, Redis, and deployment mode formats',
     redisUrl: '',
     s3Bucket: '',
   })
+})
+
+test('assertSqliteAllowed enforces desktop-only SQLite boundary consistently', () => {
+  assert.doesNotThrow(() => assertSqliteAllowed({}))
+  assert.doesNotThrow(() => assertSqliteAllowed({ BIU_ONLINE: '0' }))
+  assert.doesNotThrow(() => assertSqliteAllowed({ BIU_PROFILE: 'desktop', BIU_ONLINE: '1' }))
+  assert.doesNotThrow(() => assertSqliteAllowed({ BIU_ONLINE: '1', VITEST: 'true' }))
+
+  const expected = new RegExp(SQLITE_DESKTOP_ONLY_ERROR.replace(/[()]/g, '\\$&'))
+  assert.throws(() => assertSqliteAllowed({ BIU_DATABASE_URL: 'postgres://biu@127.0.0.1:5432/biu' }), expected)
+  assert.throws(() => assertSqliteAllowed({ DATABASE_URL: 'postgresql://biu@127.0.0.1:5432/biu', VITEST: 'true' }), expected)
+  assert.throws(() => assertSqliteAllowed({ BIU_ONLINE: '1' }), expected)
+  assert.throws(() => assertSqliteAllowed({ BIU_PROFILE: 'cloud-api', VITEST: 'true' }), expected)
+  assert.throws(() => assertSqliteAllowed({ BIU_PROFILE: 'cloud-worker', VITEST: 'true' }), expected)
+  assert.throws(() => assertSqliteAllowed({ BIU_DEPLOYMENT_MODE: 'cloud-monolith', VITEST: 'true' }), expected)
+  assert.throws(() => assertSqliteAllowed({ BIU_DEPLOYMENT_MODE: 'cloud-split', VITEST: 'true' }), expected)
 })
