@@ -9,7 +9,6 @@ export {
   scheduleAfterSqliteCommit,
 } from './sqlite.ts'
 export * from './sqlite-two.ts'
-export * from './sqlite-read-pool.ts'
 export * from './biu-schema.ts'
 export * from './biu-migrate.ts'
 export * from './events-migrate.ts'

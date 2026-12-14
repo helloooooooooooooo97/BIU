@@ -225,8 +225,11 @@ test('assertCloudBundleIsolation rejects local SQLite driver, SQLite storage, pi
 
   const forbiddenInputs = [
     '@biu/host-drivers-local/sqlite',
+    '@biu/host-drivers-local/sqlite-read-pool',
     'packages/host-drivers-local/src/host/sqlite-driver-plugin.ts',
     'packages\\host-drivers-local\\src\\host\\sqlite-driver-plugin.ts',
+    'packages/host-drivers-local/src/host/sqlite-read-pool.ts',
+    'packages/host-drivers-local/src/host/sqlite-read-worker.mjs',
     'packages/host-storage/src/host/sqlite-async-driver.ts',
     'packages/host-storage/src/host/sqlite-open.ts',
     'packages/host-storage/src/host/sqlite-pool.ts',
@@ -257,7 +260,12 @@ test('assertCloudBundleIsolation rejects local SQLite driver, SQLite storage, pi
     )
   }
 
-  for (const badExternal of ['piscina', '@biu/host-storage/sqlite', '@biu/host-drivers-local/sqlite']) {
+  for (const badExternal of [
+    'piscina',
+    '@biu/host-storage/sqlite',
+    '@biu/host-drivers-local/sqlite',
+    '@biu/host-drivers-local/sqlite-read-pool',
+  ]) {
     assert.throws(
       () =>
         assertCloudBundleIsolation({

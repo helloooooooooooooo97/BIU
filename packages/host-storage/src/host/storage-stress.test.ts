@@ -3,12 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync, utimesSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { SqliteReadPool } from '@biu/host-drivers-local'
 import {
   openPooledSqlite,
   closeAllSharedSqliteConnections,
   setSqliteObserver,
   sharedSqlitePoolStats,
-  SqliteReadPool,
 } from './sqlite.ts'
 import { openAndMigrateBiu } from './biu-migrate.ts'
 import { writeEditorContent, extractContentMentions } from './editor-content.ts'

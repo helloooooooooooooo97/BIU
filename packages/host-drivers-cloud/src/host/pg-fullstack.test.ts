@@ -18,7 +18,7 @@ import {
 } from '@biu/host-storage/data-dir'
 import { openAndMigrateBiu, openAndMigrateEvents } from '@biu/host-storage/migrate'
 import { readEditorDocRecordAsync, writeEditorContentAsync } from '@biu/host-storage/editor-content'
-import { SqliteReadPool } from '@biu/host-storage/sqlite'
+import { SqliteReadPool } from '@biu/host-drivers-local/sqlite-read-pool'
 import {
   appendYjsUpdateAsync,
   compactYjsDocAsync,

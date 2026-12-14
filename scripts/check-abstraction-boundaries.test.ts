@@ -281,7 +281,7 @@ test('abstraction boundary (Gate 2): packages/host-drivers-cloud must never impo
   )
 })
 
-test('abstraction boundary (Gate 3): host-drivers-local and host-storage must never import PostgreSQL or bundle pg', () => {
+test('abstraction boundary (Gate 3): host-drivers-local and host-storage must never import PostgreSQL, and host-storage must have zero pg/piscina or sqlite-read-pool files', () => {
   const forbiddenStems = new Set(['pg-driver', 'pg-schema', 'pg-migrate', 'pg-sql-translate'])
   const forbiddenSpecifiers = new Set([
     'pg',
@@ -291,12 +291,13 @@ test('abstraction boundary (Gate 3): host-drivers-local and host-storage must ne
     '@biu/host-storage/sql-driver',
   ])
 
-  const localAndStorageFiles: string[] = []
-  walkAllRuntimeSourceFiles(join(PACKAGES_DIR, 'host-drivers-local'), localAndStorageFiles)
-  walkAllRuntimeSourceFiles(join(PACKAGES_DIR, 'host-storage'), localAndStorageFiles)
+  const localFiles: string[] = []
+  const storageFiles: string[] = []
+  walkAllRuntimeSourceFiles(join(PACKAGES_DIR, 'host-drivers-local'), localFiles)
+  walkAllRuntimeSourceFiles(join(PACKAGES_DIR, 'host-storage'), storageFiles)
 
   const violations: string[] = []
-  for (const file of localAndStorageFiles) {
+  for (const file of [...localFiles, ...storageFiles]) {
     const text = readFileSync(file, 'utf8')
     const sf = parseSourceFile(file, text)
     for (const spec of extractModuleSpecifiers(sf)) {
@@ -314,17 +315,39 @@ test('abstraction boundary (Gate 3): host-drivers-local and host-storage must ne
     }
   }
 
+  for (const file of storageFiles) {
+    const text = readFileSync(file, 'utf8')
+    const sf = parseSourceFile(file, text)
+    for (const spec of extractModuleSpecifiers(sf)) {
+      const stem = specifierStem(spec)
+      if (
+        spec === 'piscina' ||
+        spec.startsWith('piscina/') ||
+        stem === 'sqlite-read-pool' ||
+        stem === 'sqlite-read-worker'
+      ) {
+        violations.push(`${toPosix(relative(REPO_ROOT, file))} -> ${spec} (piscina/read-pool belongs in host-drivers-local)`)
+      }
+    }
+  }
+
   const hostStoragePkg = JSON.parse(
     readFileSync(join(PACKAGES_DIR, 'host-storage', 'package.json'), 'utf8'),
   ) as { dependencies?: Record<string, string> }
   if (hostStoragePkg.dependencies && 'pg' in hostStoragePkg.dependencies) {
     violations.push('packages/host-storage/package.json -> dependencies.pg must be removed')
   }
+  if (hostStoragePkg.dependencies && 'piscina' in hostStoragePkg.dependencies) {
+    violations.push('packages/host-storage/package.json -> dependencies.piscina must be removed')
+  }
 
   if (existsSync(HOST_STORAGE_DIR)) {
     for (const entry of readdirSync(HOST_STORAGE_DIR, { withFileTypes: true })) {
       if (entry.isFile() && /^pg-.*\.(?:ts|mts|js|mjs|cjs)$/.test(entry.name)) {
         violations.push(`packages/host-storage/src/host/${entry.name} -> must live in packages/host-drivers-cloud/`)
+      }
+      if (entry.isFile() && /^sqlite-read-(?:pool|worker)/.test(entry.name)) {
+        violations.push(`packages/host-storage/src/host/${entry.name} -> must live in packages/host-drivers-local/`)
       }
     }
   }
@@ -334,14 +357,14 @@ test('abstraction boundary (Gate 3): host-drivers-local and host-storage must ne
   assert.deepEqual(
     violations,
     [],
-    `packages/host-drivers-local and packages/host-storage must never depend on PostgreSQL:\n${violations.join('\n')}`,
+    `packages/host-drivers-local and packages/host-storage boundary violations (zero PG, zero piscina/read-pool in host-storage):\n${violations.join('\n')}`,
   )
 })
 
 test('abstraction boundary (Gate 4): direct new DatabaseSync(...) outside sqlite-open/sqlite-read-worker requires assertSqliteAllowed()', () => {
   const allowlisted = new Set([
     'packages/host-storage/src/host/sqlite-open.ts',
-    'packages/host-storage/src/host/sqlite-read-worker.mjs',
+    'packages/host-drivers-local/src/host/sqlite-read-worker.mjs',
   ])
   const violations: string[] = []
 

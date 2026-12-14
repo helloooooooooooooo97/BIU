@@ -6,3 +6,12 @@ export {
   SQLITE_PLUGIN_CLOUD_FORBIDDEN_ERROR,
   type SqliteDriverPluginConfig,
 } from './sqlite-driver-plugin.ts'
+export {
+  SqliteReadPool,
+  getSharedSqliteReadPool,
+  peekSharedSqliteReadPoolStats,
+  destroySharedSqliteReadPool,
+  type SqliteReadPoolOptions,
+  type SqliteBatchQuery,
+  type SqliteReadPoolStats,
+} from './sqlite-read-pool.ts'

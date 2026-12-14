@@ -29,15 +29,6 @@ export {
 } from './sqlite-pool.ts'
 export { BIU_SQLITE, EVENTS_SQLITE, adoptTwoSqlite } from './sqlite-two.ts'
 export {
-  SqliteReadPool,
-  getSharedSqliteReadPool,
-  peekSharedSqliteReadPoolStats,
-  destroySharedSqliteReadPool,
-  type SqliteReadPoolOptions,
-  type SqliteBatchQuery,
-  type SqliteReadPoolStats,
-} from './sqlite-read-pool.ts'
-export {
   ensureBiuAssetSchema,
   ensureChannelsSchema,
   ensureEditorBlockStorageSchema,

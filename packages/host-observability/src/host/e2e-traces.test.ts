@@ -4,7 +4,7 @@ import { Context } from 'cordis'
 import { afterEach, describe, test } from 'vitest'
 import type { Method, RouteContext, RouteHandler, RouteOptions } from '@biu/types/http'
 import type { ClientRouteTraceSample, DiagnosticsSnapshot } from '@biu/host-runtime/ports'
-import { destroySharedSqliteReadPool, getSharedSqliteReadPool } from '@biu/host-storage'
+import { destroySharedSqliteReadPool, getSharedSqliteReadPool } from '@biu/host-drivers-local/sqlite-read-pool'
 import { setSqliteObserver } from '@biu/host-storage/sqlite'
 import type { HttpRouteRegistrar } from './http-routes.ts'
 import {
