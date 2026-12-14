@@ -86,6 +86,27 @@ export function hasExplicitCloudTopologyEnv(env: Record<string, string | undefin
 }
 
 /**
+ * True when the environment explicitly targets local desktop mode
+ * (`BIU_DEPLOYMENT_MODE=desktop`, `BIU_PROFILE=desktop`, or `BIU_ONLINE=0`
+ * without an overriding cloud profile/deployment mode).
+ *
+ * Used so desktop processes launched alongside cloud processes (`start:both`,
+ * `make dev`, `make rebuild`) stay strictly on local SQLite / in-memory drivers
+ * even when shared `.env` or parent shell defines `BIU_DATABASE_URL` / `BIU_REDIS_URL`.
+ */
+export function isExplicitDesktopEnv(env: Record<string, string | undefined> = process.env): boolean {
+  const mode = String(env.BIU_DEPLOYMENT_MODE ?? '').trim().toLowerCase()
+  if (mode === 'desktop') return true
+  if (mode === 'monolith' || mode === 'cloud-monolith' || mode === 'split' || mode === 'cloud-split') {
+    return false
+  }
+  const profile = String(env.BIU_PROFILE ?? '').trim().toLowerCase()
+  if (profile === 'desktop') return true
+  if (profile === 'cloud-api' || profile === 'cloud-worker') return false
+  return String(env.BIU_ONLINE ?? '').trim() === '0'
+}
+
+/**
  * True when the environment targets a cloud deployment (`BIU_ONLINE=1`, `BIU_PROFILE=cloud-api|cloud-worker`,
  * or `BIU_DEPLOYMENT_MODE=cloud-monolith|cloud-split`), unless explicitly forced to desktop mode.
  */
@@ -105,10 +126,15 @@ export function isCloudDeploymentEnv(env: Record<string, string | undefined> = p
  * Fail-fast guard preventing SQLite handles from opening when PostgreSQL is configured or
  * in a cloud runtime process.
  *
- * Allows Vitest unit tests that toggle only the online RBAC flag without configuring
+ * Explicit desktop mode (`BIU_ONLINE=0`, `BIU_PROFILE=desktop`, `BIU_DEPLOYMENT_MODE=desktop`)
+ * always permits SQLite even when a shared `.env` / parent shell sets `BIU_DATABASE_URL` for
+ * a sibling cloud process.
+ *
+ * Also allows Vitest unit tests that toggle only the online RBAC flag without configuring
  * PostgreSQL or an explicit cloud profile / deployment mode.
  */
 export function assertSqliteAllowed(env: Record<string, string | undefined> = process.env): void {
+  if (isExplicitDesktopEnv(env)) return
   if (isPostgresUrl(resolveDatabaseUrl(env))) {
     throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
   }

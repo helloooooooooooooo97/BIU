@@ -1,5 +1,5 @@
 import { Service, type Context } from 'cordis'
-import { isCloudDeploymentEnv, isPostgresUrl, resolveDatabaseUrl } from '@biu/host-runtime/env'
+import { isCloudDeploymentEnv, isExplicitDesktopEnv, isPostgresUrl, resolveDatabaseUrl } from '@biu/host-runtime/env'
 import type {
   SqlBatchQuery,
   SqlBatchStatement,
@@ -31,7 +31,7 @@ export class SqliteDriverService extends Service implements SqlDriverPort {
   constructor(ctx: Context, config?: SqliteDriverPluginConfig) {
     super(ctx, 'sqlDriver')
     const env = config?.env ?? process.env
-    if (isCloudDeploymentEnv(env) || isPostgresUrl(resolveDatabaseUrl(env))) {
+    if (!isExplicitDesktopEnv(env) && (isCloudDeploymentEnv(env) || isPostgresUrl(resolveDatabaseUrl(env)))) {
       throw new Error(SQLITE_PLUGIN_CLOUD_FORBIDDEN_ERROR)
     }
     this.inner = new SqliteAsyncDriver({

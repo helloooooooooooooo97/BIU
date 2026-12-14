@@ -157,6 +157,9 @@ test('validateHostEnv validates PostgreSQL, Redis, and deployment mode formats',
 test('assertSqliteAllowed enforces desktop-only SQLite boundary consistently', () => {
   assert.doesNotThrow(() => assertSqliteAllowed({}))
   assert.doesNotThrow(() => assertSqliteAllowed({ BIU_ONLINE: '0' }))
+  assert.doesNotThrow(() => assertSqliteAllowed({ BIU_ONLINE: '0', BIU_DATABASE_URL: 'postgres://biu@127.0.0.1:5432/biu' }))
+  assert.doesNotThrow(() => assertSqliteAllowed({ BIU_PROFILE: 'desktop', BIU_ONLINE: '1', DATABASE_URL: 'postgresql://biu@127.0.0.1:5432/biu' }))
+  assert.doesNotThrow(() => assertSqliteAllowed({ BIU_DEPLOYMENT_MODE: 'desktop', BIU_DATABASE_URL: 'postgres://biu@127.0.0.1:5432/biu' }))
   assert.doesNotThrow(() => assertSqliteAllowed({ BIU_PROFILE: 'desktop', BIU_ONLINE: '1' }))
   assert.doesNotThrow(() => assertSqliteAllowed({ BIU_ONLINE: '1', VITEST: 'true' }))
 
