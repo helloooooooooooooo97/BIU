@@ -19,5 +19,7 @@ export {
 export {
   ensureRefTables,
   upsertAttachmentRow,
+  upsertAttachmentRowAsync,
   replacePageBlockRefs,
+  replacePageBlockRefsAsync,
 } from './content-refs.ts'

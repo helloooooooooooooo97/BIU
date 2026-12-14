@@ -12,7 +12,7 @@ import {
   readEditorDocRecordAsync,
   writeEditorContentAsync,
 } from '@biu/host-storage/editor-content'
-import { replacePageBlockRefsAsync } from '@biu/host-storage'
+import { replacePageBlockRefsAsync } from '@biu/host-storage/cas'
 import {
   caseInsensitiveOrderSql,
   createSqlParams,

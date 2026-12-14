@@ -22,10 +22,10 @@ import {
   contentAddressHash,
   parseIfMatch,
   readDocument,
+  upsertAttachmentRowAsync,
   writeDocument,
   AssetConflictError,
 } from '@biu/host-storage/cas'
-import { upsertAttachmentRowAsync } from '@biu/host-storage'
 import { assetsRootPath, migrateLegacyPageDir } from '@biu/host-storage/data-dir'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'

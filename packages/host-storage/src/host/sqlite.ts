@@ -31,6 +31,7 @@ export { BIU_SQLITE, EVENTS_SQLITE, adoptTwoSqlite } from './sqlite-two.ts'
 export {
   SqliteReadPool,
   getSharedSqliteReadPool,
+  peekSharedSqliteReadPoolStats,
   destroySharedSqliteReadPool,
   type SqliteReadPoolOptions,
   type SqliteBatchQuery,

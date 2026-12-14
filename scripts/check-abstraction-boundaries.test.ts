@@ -202,6 +202,7 @@ test('abstraction boundary: no isOnlineRuntime or BIU_ONLINE references outside 
 
 test('abstraction boundary (Gate 1): no non-test source file outside host-storage/host-drivers-cloud may import pg or host-storage PG/sql-driver entrypoints', () => {
   const forbiddenExact = new Set([
+    '@biu/host-storage',
     '@biu/host-storage/sql-driver',
     '@biu/host-storage/pg-driver',
     '@biu/host-storage/pg-schema',
