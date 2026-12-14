@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
+import { requireLocalSqliteBridge, type SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import { Service, type Context, type Plugin } from 'cordis'
 import { BoundedMap } from '@biu/web-client/cache'
 import { readPluginLocales, type CatalogEntry } from '@biu/host-hub'
@@ -157,7 +157,7 @@ type BuiltinCacheEntry = {
 }
 
 type PooledContentDb = {
-  conn: DatabaseSync
+  conn: SqliteDbHandle
   ino: number
   timer: ReturnType<typeof setTimeout>
 }
@@ -350,7 +350,7 @@ export class PluginStoreService extends Service {
     return driver
   }
 
-  private async openContentDb(sqlitePath: string): Promise<DatabaseSync> {
+  private async openContentDb(sqlitePath: string): Promise<SqliteDbHandle> {
     if (getSqlDriverPort(this.ctx)?.dialect === 'postgres') {
       throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
     }
@@ -381,8 +381,7 @@ export class PluginStoreService extends Service {
         break
       }
     }
-    const { openAndMigrateBiu } = await import('@biu/host-storage/migrate')
-    const conn = openAndMigrateBiu(key)
+    const conn = requireLocalSqliteBridge('core-plugin-system').openAndMigrateBiu(key)
     let ino = 0
     try {
       ino = (await stat(key)).ino

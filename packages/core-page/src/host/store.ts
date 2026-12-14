@@ -44,6 +44,7 @@ import {
   workspaceFromSqlite,
 } from '@biu/host-storage/gc'
 import type { BlobStorePort, SqlDriverPort } from '@biu/host-runtime/ports'
+import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { splitMarkdown } from './markdown.ts'
 
 export { PAGE_ROOT, PAGE_DB, PAGE_ASSETS } from '@biu/host-runtime/data-paths'
@@ -219,14 +220,11 @@ export class PagesStore {
     }
     const pending = (async (): Promise<SqlDriverPort> => {
       await this.ensureDirs()
-      const [{ SqliteAsyncDriver }, { adoptCasAssets }] = await Promise.all([
-        import('@biu/host-drivers-local/sqlite-driver'),
-        import('@biu/host-storage/cas'),
-      ])
-      const driver = new SqliteAsyncDriver({ path: this.fs.resolve(PAGE_DB) })
+      const bridge = requireLocalSqliteBridge('core-page')
+      const driver = bridge.createDriver({ path: this.fs.resolve(PAGE_DB) })
       try {
         await this.migrateMarkdownAsync(driver)
-        adoptCasAssets(this.fs.resolve(DATA_DIR_NAME))
+        bridge.adoptCasAssets(this.fs.resolve(DATA_DIR_NAME))
       } catch (error) {
         await driver.close().catch(() => undefined)
         throw error
@@ -509,13 +507,10 @@ export class PagesStore {
         candidateMs: opts?.candidateMs,
       })
     }
-    const [{ adoptCasAssets }, { openAndMigrateBiu }] = await Promise.all([
-      import('@biu/host-storage/cas'),
-      import('@biu/host-storage/migrate'),
-    ])
-    adoptCasAssets(this.fs.resolve(DATA_DIR_NAME))
+    const bridge = requireLocalSqliteBridge('core-page')
+    bridge.adoptCasAssets(this.fs.resolve(DATA_DIR_NAME))
     const sqlitePath = this.fs.resolve(PAGE_DB)
-    const db = openAndMigrateBiu(sqlitePath, { foreignKeys: false })
+    const db = bridge.openAndMigrateBiu(sqlitePath, { foreignKeys: false })
     try {
       return await gcCasAssets({
         db,

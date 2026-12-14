@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
 import { DATA_DIR_NAME } from '@biu/host-runtime/data-paths'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { readEditorContent, writeEditorContent } from '@biu/host-storage/editor-content'
 import { PluginStoreService } from './index.ts'
 

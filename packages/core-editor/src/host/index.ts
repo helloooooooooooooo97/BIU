@@ -1,7 +1,7 @@
 import type { Context } from 'cordis'
 import { getSqlDriverPort } from '@biu/host-runtime/ports'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
-import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
+import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { compileSandboxSource, formatCompileReport } from '@biu/web-sandbox/compile'
 import {
   compileHtmlSource,
@@ -70,7 +70,9 @@ export function apply(ctx: Context) {
     if (sqlDriver) {
       store.openSqlDriver(sqlDriver)
     } else {
-      store.openSqlDriver(new SqliteAsyncDriver({ path: sqlitePath }), { ownsDriver: true })
+      store.openSqlDriver(requireLocalSqliteBridge('core-editor').createDriver({ path: sqlitePath }), {
+        ownsDriver: true,
+      })
     }
     inner.database.register(commentsCollection(store))
     const offWsDeleted = inner.on('workspace/deleted', ({ workspaceId }) => {

@@ -10,7 +10,7 @@ import {
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentTenantScope } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
-import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
+import { requireLocalSqliteBridge, type SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import {
   caseInsensitiveOrderSql,
   createSqlParams,
@@ -19,8 +19,6 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
-
-type DatabaseSync = import('node:sqlite').DatabaseSync
 
 export const NOTICE_KINDS = ['approval', 'task', 'session', 'channel', 'system'] as const
 export type NoticeKind = (typeof NOTICE_KINDS)[number]
@@ -93,12 +91,12 @@ function asKind(value: unknown): NoticeKind {
   return NOTICE_KINDS.includes(value as NoticeKind) ? (value as NoticeKind) : 'session'
 }
 
-function isDatabaseSync(value: unknown): value is DatabaseSync {
+function isSqliteDbHandle(value: unknown): value is SqliteDbHandle {
   return Boolean(
     value &&
       typeof value === 'object' &&
-      typeof (value as DatabaseSync).prepare === 'function' &&
-      typeof (value as DatabaseSync).exec === 'function',
+      typeof (value as SqliteDbHandle).prepare === 'function' &&
+      typeof (value as SqliteDbHandle).exec === 'function',
   )
 }
 
@@ -221,11 +219,15 @@ export class NoticesStore {
     return this.sqlDriver !== null
   }
 
-  open(target?: string | DatabaseSync, options?: NoticesStoreOpenOptions) {
+  open(target?: string | SqliteDbHandle, options?: NoticesStoreOpenOptions) {
     this.closeDriver()
 
-    if (isDatabaseSync(target)) {
-      this.sqlDriver = new SqliteAsyncDriver({ path: ':memory:', db: target, ownsDb: false })
+    if (isSqliteDbHandle(target)) {
+      this.sqlDriver = requireLocalSqliteBridge('core-notices').createDriver({
+        path: ':memory:',
+        db: target,
+        ownsDb: false,
+      })
       this.ownsDriver = false
       this.pendingLegacyJsonPath = options?.legacyJsonPath ?? ''
       return this
@@ -233,7 +235,7 @@ export class NoticesStore {
 
     const path = target ?? biuSqlitePath()
     const sqliteTarget = path === 'sqlite::memory:' ? ':memory:' : path
-    this.sqlDriver = new SqliteAsyncDriver({ path: sqliteTarget })
+    this.sqlDriver = requireLocalSqliteBridge('core-notices').createDriver({ path: sqliteTarget })
     this.ownsDriver = true
     this.pendingLegacyJsonPath =
       options?.legacyJsonPath !== undefined
