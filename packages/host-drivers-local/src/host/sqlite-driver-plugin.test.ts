@@ -54,3 +54,16 @@ test('@biu/host-drivers-local/sqlite refuses to boot in cloud mode or when Postg
     )
   }
 })
+
+test('@biu/host-drivers-local/sqlite boots in explicit desktop mode even if shared .env defines BIU_DATABASE_URL', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-sqlite-plugin-desktop-env-'))
+  dirs.push(dir)
+  const ctx = new Context()
+  const fork = ctx.plugin(sqliteDriverPlugin, {
+    env: { BIU_ONLINE: '0', BIU_DATABASE_URL: 'postgresql://biu:pw@127.0.0.1:54329/biu' },
+    sqlitePath: join(dir, 'desktop.sqlite'),
+  })
+  await fork
+  assert.equal(getSqlDriverPort(ctx)?.dialect, 'sqlite')
+  await fork.dispose()
+})

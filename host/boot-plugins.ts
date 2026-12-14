@@ -1,6 +1,6 @@
 import type { Context } from 'cordis'
 import { importConfiguredPackage, type CordisPluginEntry } from '@biu/host-plugin-loader'
-import { isCloudDeploymentEnv, isPostgresUrl, resolveDatabaseUrl } from '@biu/host-runtime/env'
+import { isCloudDeploymentEnv, isExplicitDesktopEnv, isPostgresUrl, resolveDatabaseUrl } from '@biu/host-runtime/env'
 import { getObservabilityPort } from '@biu/host-runtime/ports'
 
 export type PackageImporter = (rootDir: string, packageName: string) => Promise<unknown>
@@ -24,6 +24,9 @@ export function resolveConfiguredHostEntries(
   entries: readonly CordisPluginEntry[],
   env: Record<string, string | undefined> = process.env,
 ): CordisPluginEntry[] {
+  if (isExplicitDesktopEnv(env)) {
+    return entries.map((entry) => ({ ...entry }))
+  }
   const usePostgresSql = isCloudDeploymentEnv(env) || isPostgresUrl(resolveDatabaseUrl(env))
   const hasRedis = Boolean(String(env.BIU_REDIS_URL ?? '').trim() || String(env.REDIS_URL ?? '').trim())
   const hasS3 = Boolean(String(env.BIU_S3_BUCKET ?? '').trim())

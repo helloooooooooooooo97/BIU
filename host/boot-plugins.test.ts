@@ -149,6 +149,19 @@ test('loadAndRegisterHostPlugins passes env-swapped cloud driver specifiers to i
   ])
 })
 
+test('resolveConfiguredHostEntries keeps local drivers in explicit desktop mode even when cloud env vars are set in shared .env', () => {
+  const resolved = resolveConfiguredHostEntries(BASE_HOST_ENTRIES, {
+    BIU_ONLINE: '0',
+    BIU_DATABASE_URL: 'postgresql://biu:pw@127.0.0.1:54329/biu',
+    BIU_REDIS_URL: 'redis://127.0.0.1:6379',
+    BIU_S3_BUCKET: 'biu-prod',
+  })
+  assert.deepEqual(
+    resolved.map((e) => e.package),
+    BASE_HOST_ENTRIES.map((e) => e.package),
+  )
+})
+
 test('workspace package resolver resolves all @biu/host-drivers-local and @biu/host-drivers-cloud entrypoints', () => {
   assert.ok(resolveWorkspacePackageSpecifier(REPO_ROOT, '@biu/host-drivers-local/sqlite')?.endsWith('/packages/host-drivers-local/src/host/sqlite-driver-plugin.ts'))
   assert.ok(resolveWorkspacePackageSpecifier(REPO_ROOT, '@biu/host-drivers-cloud')?.endsWith('/packages/host-drivers-cloud/src/host/index.ts'))
