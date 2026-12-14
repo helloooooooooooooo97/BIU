@@ -4,10 +4,15 @@ import { Context } from 'cordis'
 import { join } from 'node:path'
 import { readCordisConfig, findRepoRoot } from '@biu/host-plugin-loader'
 import { resolveDeploymentTopology, resolveHostProfile, type HostProfile } from '@biu/host-runtime/runtime'
-import { closeAllSharedBiuConnections } from '@biu/host-storage/migrate'
 import { adoptPackedUserData } from '@biu/host-storage/data-dir'
 import { isOnlineRuntime } from '@biu/host-runtime/data-paths'
-import { loadBiuEnv, resolveDatabaseUrl, validateHostEnv } from '@biu/host-runtime/env'
+import {
+  isCloudDeploymentEnv,
+  isPostgresUrl,
+  loadBiuEnv,
+  resolveDatabaseUrl,
+  validateHostEnv,
+} from '@biu/host-runtime/env'
 import {
   getAgentDispatchPort,
   getBlobPort,
@@ -222,13 +227,21 @@ export function installUncaughtExceptionMonitor(
   }
 }
 
+export function shouldCloseSharedSqliteOnShutdown(
+  ctx: Context,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const sqlDriver = getSqlDriverPort(ctx)
+  if (sqlDriver) return sqlDriver.dialect === 'sqlite'
+  return !isPostgresUrl(resolveDatabaseUrl(env)) && !isCloudDeploymentEnv(env)
+}
+
 export function summarizeHostDeployment(ctx: Context, profile: HostProfile = resolveHostProfile()) {
   const sqlDriver = getSqlDriverPort(ctx)
   const realtime = getRealtimePort(ctx)
   const blob = getBlobPort(ctx)
   const agentDispatch = getAgentDispatchPort(ctx)
-  const sqlDialect: SqlDialect =
-    sqlDriver?.dialect ?? (/^postgres(?:ql)?:\/\//i.test(resolveDatabaseUrl()) ? 'postgres' : 'sqlite')
+  const sqlDialect: SqlDialect = sqlDriver?.dialect ?? (isPostgresUrl(resolveDatabaseUrl()) ? 'postgres' : 'sqlite')
   const topology = resolveDeploymentTopology({
     profile,
     sqlDialect,
@@ -307,8 +320,12 @@ function startHost() {
           })
         }
       }
+      const closeSqlite = shouldCloseSharedSqliteOnShutdown(ctx)
       await ctx.fiber.dispose()
-      closeAllSharedBiuConnections()
+      if (closeSqlite) {
+        const { closeAllSharedBiuConnections } = await import('@biu/host-storage/migrate')
+        closeAllSharedBiuConnections()
+      }
     } catch (error) {
       ctx.logger('boot').error('shutdown error', error)
     } finally {

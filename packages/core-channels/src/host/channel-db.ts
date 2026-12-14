@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
-import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { CREATE_CHANNELS_SQL, ensureChannelsSchema } from '@biu/host-storage/sqlite'
 
 const channelMessagesFtsReady = new WeakMap<SqlDriverPort, boolean>()

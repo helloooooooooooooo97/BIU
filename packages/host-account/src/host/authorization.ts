@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
-import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { currentAccountId } from '@biu/host-runtime/data-paths'
 import {
   collectionScanKey,

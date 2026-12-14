@@ -5,12 +5,10 @@ import { pathToFileURL } from 'node:url'
 import { DATA_DIR_NAME, currentRequestWorkspaceId, dataHome } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort, SqlExplainResult, SqlExplainStep } from '@biu/host-runtime/ports'
 import { safeWorkspaceDirName } from '@biu/host-storage/shards'
+import { assertSqliteAllowed } from '@biu/host-storage/sqlite'
 
 type DatabaseSyncType = import('node:sqlite').DatabaseSync
 const nodeRequire = createRequire(import.meta.url)
-const { DatabaseSync } = nodeRequire('node:sqlite') as {
-  DatabaseSync: new (location: string, options?: { readOnly?: boolean }) => DatabaseSyncType
-}
 
 export type { SqlExplainResult, SqlExplainStep }
 
@@ -625,6 +623,10 @@ function runReadOnlyExplainOnDb(
   preparedSql: string,
   eventsPath?: string,
 ): Array<{ id?: unknown; parent?: unknown; detail?: unknown }> {
+  assertSqliteAllowed()
+  const { DatabaseSync } = nodeRequire('node:sqlite') as {
+    DatabaseSync: new (location: string, options?: { readOnly?: boolean }) => DatabaseSyncType
+  }
   const db = new DatabaseSync(dbPath, { readOnly: true })
   try {
     if (
@@ -657,6 +659,7 @@ function runReadOnlyExplainOnDb(
  * and SQLite C-engine level that zero mutations can ever occur.
  */
 export function executeSqliteExplainPlan(sql: string, workspaceId?: string): SqlExplainResult {
+  assertSqliteAllowed()
   const prepared = prepareReadOnlyExplainSql(sql)
   if (!prepared.ok) {
     throw new SqlExplainValidationError(prepared.error)

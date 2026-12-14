@@ -5,7 +5,7 @@ import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { unwrapSqliteHandle } from '@biu/host-storage/sqlite'
+import { SQLITE_DESKTOP_ONLY_ERROR, unwrapSqliteHandle } from '@biu/host-storage/sqlite'
 import {
   writeEditorContent,
   readEditorContent,
@@ -349,6 +349,9 @@ export class TagStore {
   }
 
   open(path = ':memory:') {
+    if (this.rootDriver?.dialect === 'postgres') {
+      throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
+    }
     this.shardDbs.clear()
     if (this.db) {
       try {
@@ -683,6 +686,9 @@ export class TagStore {
   }
 
   ensure() {
+    if (this.rootDriver?.dialect === 'postgres') {
+      throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
+    }
     const wsId = currentRequestWorkspaceId().trim()
     if (this.basePath !== ':memory:' && wsId && isWorkspaceShardingEnabled()) {
       return this.shardDbs.getOrCreate(wsId, () => {

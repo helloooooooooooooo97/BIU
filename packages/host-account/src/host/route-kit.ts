@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
 import { eventsSqlitePath } from '@biu/host-storage/data-dir'
 import { openAndMigrateEvents } from '@biu/host-storage/migrate'
+import { assertSqliteAllowed } from '@biu/host-storage/sqlite'
 import { createSqlParams, executeNativeOrFallback } from '@biu/host-storage/sql-portable'
 import { getCloudBridgePort, getSqlDriverPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
@@ -78,6 +79,7 @@ export async function relayAccount(
 }
 
 export function purgeSessionEvents(sessionIds: string[]) {
+  assertSqliteAllowed()
   if (!sessionIds.length) return
   const path = eventsSqlitePath()
   if (!existsSync(path)) return

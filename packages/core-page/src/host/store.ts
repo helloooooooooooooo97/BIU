@@ -28,7 +28,7 @@ import {
 import { upsertAttachmentRowAsync } from '@biu/host-storage'
 import { assetsRootPath, migrateLegacyPageDir } from '@biu/host-storage/data-dir'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import {
   writeEditorContentAsync,
   readEditorContentAsync,
@@ -40,7 +40,12 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
-import { gcCasAssets, ASSET_GC_GRACE_MS as SHARED_ASSET_GC_GRACE_MS, workspaceFromSqlite } from '@biu/host-storage/gc'
+import {
+  gcCasAssets,
+  gcCasAssetsAsync,
+  ASSET_GC_GRACE_MS as SHARED_ASSET_GC_GRACE_MS,
+  workspaceFromSqlite,
+} from '@biu/host-storage/gc'
 import type { BlobStorePort, SqlDriverPort } from '@biu/host-runtime/ports'
 import { splitMarkdown } from './markdown.ts'
 
@@ -493,12 +498,21 @@ export class PagesStore {
 
   async gcAssets(opts?: { graceMs?: number; now?: number; candidateMs?: number }) {
     const driver = await this.ensureDriverForWorkspace()
-    if (driver.dialect === 'postgres') return
+    if (driver.dialect === 'postgres') {
+      return gcCasAssetsAsync({
+        sql: driver,
+        assetsDir: this.assetsDir,
+        blob: this.blob,
+        graceMs: opts?.graceMs,
+        now: opts?.now,
+        candidateMs: opts?.candidateMs,
+      })
+    }
     adoptCasAssets(this.fs.resolve(DATA_DIR_NAME))
     const sqlitePath = this.fs.resolve(PAGE_DB)
     const db = openAndMigrateBiu(sqlitePath, { foreignKeys: false })
     try {
-      await gcCasAssets({
+      return await gcCasAssets({
         db,
         assetsDir: this.assetsDir,
         blob: this.blob,

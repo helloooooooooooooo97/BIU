@@ -9,6 +9,7 @@ import {
 } from '@biu/host-storage/shards'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-storage/sqlite'
 import {
   createSqlParams,
   executeBatchInsert,
@@ -257,6 +258,7 @@ export class SavedViewsStore {
   }
 
   private dbForWorkspace(workspaceId: string): DatabaseSync | null {
+    if (this.rootDriver?.dialect === 'postgres') return null
     const ws = workspaceId.trim()
     if (this.isShardedWorkspace(ws)) {
       return this.shardDbs.getOrCreate(ws, () =>
@@ -474,6 +476,9 @@ export class SavedViewsStore {
   }
 
   open(path = ':memory:') {
+    if (this.rootDriver?.dialect === 'postgres') {
+      throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
+    }
     this.shardDbs.clear()
     this.hydratedWorkspaces.clear()
     this.basePath = path

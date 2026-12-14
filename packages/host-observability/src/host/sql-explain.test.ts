@@ -12,7 +12,7 @@ import { afterEach, describe, test } from 'vitest'
 import { DIAGNOSTICS_CONTRACTS } from '@biu/types/api-contracts'
 import type { Method, RouteContext, RouteHandler, RouteOptions } from '@biu/types/http'
 import { DATA_DIR_NAME, runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
-import { setSqliteObserver } from '@biu/host-storage/sqlite'
+import { SQLITE_DESKTOP_ONLY_ERROR, setSqliteObserver } from '@biu/host-storage/sqlite'
 import { PostgresSqlDriver, SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
 import {
   MAX_EXPLAIN_SQL_LENGTH,
@@ -40,7 +40,14 @@ function makeTempHome(): string {
 
 afterEach(() => {
   setSqliteObserver(null)
-  for (const key of ['BIU_HOME', 'BIU_PROFILE', 'BIU_ONLINE']) {
+  for (const key of [
+    'BIU_HOME',
+    'BIU_PROFILE',
+    'BIU_ONLINE',
+    'DATABASE_URL',
+    'BIU_DATABASE_URL',
+    'BIU_DEPLOYMENT_MODE',
+  ]) {
     if (savedEnv[key] === undefined) delete process.env[key]
     else process.env[key] = savedEnv[key]
   }
@@ -355,13 +362,44 @@ describe('executeSqliteExplainPlan & classifyExplainDetail', () => {
 
     assert.equal(observedCount, 0)
   })
+
+  test('executeSqliteExplainPlan throws SQLITE_DESKTOP_ONLY_ERROR in PostgreSQL or cloud deployment mode', () => {
+    const home = makeTempHome()
+    process.env.BIU_HOME = home
+    const rootDir = join(home, DATA_DIR_NAME)
+    mkdirSync(rootDir, { recursive: true })
+    const rootDb = new DatabaseSync(join(rootDir, 'biu.sqlite'))
+    rootDb.exec('CREATE TABLE pages (id TEXT PRIMARY KEY)')
+    rootDb.close()
+
+    process.env.DATABASE_URL = 'postgres://biu:biu@127.0.0.1:5432/biu'
+    assert.throws(
+      () => executeSqliteExplainPlan('SELECT id FROM pages'),
+      (err: unknown) => err instanceof Error && err.message === SQLITE_DESKTOP_ONLY_ERROR,
+    )
+    delete process.env.DATABASE_URL
+
+    process.env.BIU_DEPLOYMENT_MODE = 'cloud-monolith'
+    assert.throws(
+      () => executeSqliteExplainPlan('SELECT id FROM pages'),
+      (err: unknown) => err instanceof Error && err.message === SQLITE_DESKTOP_ONLY_ERROR,
+    )
+    delete process.env.BIU_DEPLOYMENT_MODE
+
+    process.env.BIU_PROFILE = 'cloud-api'
+    assert.throws(
+      () => executeSqliteExplainPlan('SELECT id FROM pages'),
+      (err: unknown) => err instanceof Error && err.message === SQLITE_DESKTOP_ONLY_ERROR,
+    )
+  })
 })
 
 describe('POST /api/ops/sql/explain HTTP route & RBAC SuperAdmin guard', () => {
   test('enforces RBAC SuperAdmin auth, returns 404 before DB init, 400 on invalid/unsafe SQL, and 200 matching DIAGNOSTICS_CONTRACTS.explainSql', async () => {
     const home = makeTempHome()
     process.env.BIU_HOME = home
-    process.env.BIU_PROFILE = 'cloud-api'
+    delete process.env.BIU_PROFILE
+    process.env.BIU_ONLINE = '1'
 
     const ctx = new Context()
     ctx.provide('account', {

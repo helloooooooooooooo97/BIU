@@ -8,7 +8,7 @@ import {
   openWorkspaceBiuForBase,
   workspaceShardExistsForBase,
 } from '@biu/host-storage/shards'
-import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { superAdminEmail, superAdminPassword } from '@biu/host-runtime/env'
 import { wrapPreparedStmtCache } from '@biu/host-storage/sqlite'

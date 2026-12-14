@@ -13,6 +13,7 @@ import {
   resolveDrainDelayMs,
   resolveHostLogLevel,
   shouldAdoptPackedUserData,
+  shouldCloseSharedSqliteOnShutdown,
   summarizeHostDeployment,
 } from './index.ts'
 
@@ -396,4 +397,24 @@ test('summarizeHostDeployment and formatHostDeploymentSummary report active topo
     formatHostDeploymentSummary(monoCtx, 'cloud-api'),
     'topology=cloud-monolith profile=cloud-api sql=postgres realtime=memory blob=local-fs dispatch=in-process',
   )
+})
+
+test('shouldCloseSharedSqliteOnShutdown skips SQLite shutdown in PostgreSQL and cloud modes and avoids static migrate import', () => {
+  const src = readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8')
+  assert.doesNotMatch(src, /^import\s+.*from\s+['"]@biu\/host-storage\/migrate['"]/m)
+
+  const pgCtx = new Context()
+  pgCtx.provide('sqlDriver' as never)
+  pgCtx.set('sqlDriver' as never, { dialect: 'postgres', isDistributed: true } as never)
+  assert.equal(shouldCloseSharedSqliteOnShutdown(pgCtx, { BIU_PROFILE: 'desktop' }), false)
+
+  const sqliteCtx = new Context()
+  sqliteCtx.provide('sqlDriver' as never)
+  sqliteCtx.set('sqlDriver' as never, { dialect: 'sqlite', isDistributed: false } as never)
+  assert.equal(shouldCloseSharedSqliteOnShutdown(sqliteCtx, { BIU_PROFILE: 'desktop' }), true)
+
+  const bareCtx = new Context()
+  assert.equal(shouldCloseSharedSqliteOnShutdown(bareCtx, { DATABASE_URL: 'postgres://u:p@localhost/biu' }), false)
+  assert.equal(shouldCloseSharedSqliteOnShutdown(bareCtx, { BIU_PROFILE: 'cloud-api' }), false)
+  assert.equal(shouldCloseSharedSqliteOnShutdown(bareCtx, { BIU_PROFILE: 'desktop' }), true)
 })
