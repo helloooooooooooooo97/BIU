@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, extname, join, relative, resolve } from 'node:path'
 import ts from 'typescript'
 import { test } from 'vitest'
+import { packCloud } from './cloud-pack.mjs'
 import { compilePackagedHost } from './electron-pack.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
@@ -200,23 +201,25 @@ test('abstraction boundary: no isOnlineRuntime or BIU_ONLINE references outside 
   )
 })
 
-test('abstraction boundary (Gate 1): no non-test source file outside host-storage/host-drivers-cloud may import pg or host-storage PG/sql-driver entrypoints', () => {
+test('abstraction boundary (Gate 1): no non-test source file outside host-drivers-cloud may import pg or PG/sql-driver entrypoints', () => {
   const forbiddenExact = new Set([
     '@biu/host-storage',
     '@biu/host-storage/sql-driver',
-    '@biu/host-storage/pg-driver',
-    '@biu/host-storage/pg-schema',
-    '@biu/host-storage/pg-migrate',
     'pg',
   ])
   const violations: string[] = []
-  const files = collectRuntimeSourceFiles(new Set(['host-storage', 'host-drivers-cloud']))
+  const files = collectRuntimeSourceFiles(new Set(['host-drivers-cloud']))
 
   for (const file of files) {
     const text = readFileSync(file, 'utf8')
     const sf = parseSourceFile(file, text)
     for (const spec of extractModuleSpecifiers(sf)) {
-      if (forbiddenExact.has(spec) || spec.startsWith('pg/')) {
+      if (
+        forbiddenExact.has(spec) ||
+        spec.startsWith('pg/') ||
+        spec.startsWith('@biu/host-drivers-cloud/pg-') ||
+        spec.startsWith('@biu/host-storage/pg-')
+      ) {
         violations.push(`${toPosix(relative(REPO_ROOT, file))} -> ${spec}`)
       }
     }
@@ -226,51 +229,43 @@ test('abstraction boundary (Gate 1): no non-test source file outside host-storag
   assert.deepEqual(
     violations,
     [],
-    `Non-test source files outside packages/host-storage/ and packages/host-drivers-cloud/ must not statically pull pg or PG driver entrypoints (use @biu/host-runtime/ports or @biu/host-storage/sqlite-driver instead):\n${violations.join('\n')}`,
+    `Non-test source files outside packages/host-drivers-cloud/ must not statically pull pg or PG driver entrypoints (use @biu/host-runtime/ports or @biu/host-storage/sqlite-driver instead):\n${violations.join('\n')}`,
   )
 })
 
-test('abstraction boundary (Gate 2): PostgreSQL modules must never import SQLite modules', () => {
+test('abstraction boundary (Gate 2): packages/host-drivers-cloud must never import SQLite or piscina modules', () => {
   const forbiddenStems = new Set([
-    'sqlite-open',
-    'sqlite-pool',
-    'sqlite-async-driver',
-    'sqlite-two',
-    'sqlite-read-pool',
-    'sqlite-read-worker',
+    'sqlite',
     'biu-migrate',
     'biu-schema',
     'events-migrate',
     'workspace-shards',
+    'adopt-cas-assets',
   ])
   const forbiddenSpecifiers = new Set([
     'node:sqlite',
+    'piscina',
     '@biu/host-storage/sqlite',
     '@biu/host-storage/sqlite-driver',
     '@biu/host-storage/migrate',
     '@biu/host-storage/shards',
   ])
 
-  const pgFiles: string[] = []
-  walkAllRuntimeSourceFiles(join(PACKAGES_DIR, 'host-drivers-cloud'), pgFiles)
-  if (existsSync(HOST_STORAGE_DIR)) {
-    for (const entry of readdirSync(HOST_STORAGE_DIR, { withFileTypes: true })) {
-      if (entry.isFile() && isNonTestRuntimeSource(entry.name) && entry.name.startsWith('pg-')) {
-        pgFiles.push(join(HOST_STORAGE_DIR, entry.name))
-      }
-    }
-  }
+  const cloudFiles: string[] = []
+  walkAllRuntimeSourceFiles(join(PACKAGES_DIR, 'host-drivers-cloud'), cloudFiles)
 
   const violations: string[] = []
-  for (const file of pgFiles) {
+  for (const file of cloudFiles) {
     const text = readFileSync(file, 'utf8')
     const sf = parseSourceFile(file, text)
     for (const spec of extractModuleSpecifiers(sf)) {
       const stem = specifierStem(spec)
       if (
         forbiddenSpecifiers.has(spec) ||
+        spec.startsWith('piscina/') ||
         spec === '@biu/host-drivers-local' ||
         spec.startsWith('@biu/host-drivers-local/') ||
+        stem.startsWith('sqlite-') ||
         forbiddenStems.has(stem)
       ) {
         violations.push(`${toPosix(relative(REPO_ROOT, file))} -> ${spec}`)
@@ -282,11 +277,11 @@ test('abstraction boundary (Gate 2): PostgreSQL modules must never import SQLite
   assert.deepEqual(
     violations,
     [],
-    `PostgreSQL modules must never import SQLite modules:\n${violations.join('\n')}`,
+    `packages/host-drivers-cloud must never import SQLite or piscina modules:\n${violations.join('\n')}`,
   )
 })
 
-test('abstraction boundary (Gate 3): SQLite modules must never import PostgreSQL modules', () => {
+test('abstraction boundary (Gate 3): host-drivers-local and host-storage must never import PostgreSQL or bundle pg', () => {
   const forbiddenStems = new Set(['pg-driver', 'pg-schema', 'pg-migrate', 'pg-sql-translate'])
   const forbiddenSpecifiers = new Set([
     'pg',
@@ -295,29 +290,13 @@ test('abstraction boundary (Gate 3): SQLite modules must never import PostgreSQL
     '@biu/host-storage/pg-migrate',
     '@biu/host-storage/sql-driver',
   ])
-  const extraSqliteStorageFiles = new Set([
-    'biu-migrate.ts',
-    'biu-schema.ts',
-    'events-migrate.ts',
-    'workspace-shards.ts',
-  ])
 
-  const sqliteFiles: string[] = []
-  walkAllRuntimeSourceFiles(join(PACKAGES_DIR, 'host-drivers-local'), sqliteFiles)
-  if (existsSync(HOST_STORAGE_DIR)) {
-    for (const entry of readdirSync(HOST_STORAGE_DIR, { withFileTypes: true })) {
-      if (
-        entry.isFile() &&
-        isNonTestRuntimeSource(entry.name) &&
-        (entry.name.startsWith('sqlite-') || extraSqliteStorageFiles.has(entry.name))
-      ) {
-        sqliteFiles.push(join(HOST_STORAGE_DIR, entry.name))
-      }
-    }
-  }
+  const localAndStorageFiles: string[] = []
+  walkAllRuntimeSourceFiles(join(PACKAGES_DIR, 'host-drivers-local'), localAndStorageFiles)
+  walkAllRuntimeSourceFiles(join(PACKAGES_DIR, 'host-storage'), localAndStorageFiles)
 
   const violations: string[] = []
-  for (const file of sqliteFiles) {
+  for (const file of localAndStorageFiles) {
     const text = readFileSync(file, 'utf8')
     const sf = parseSourceFile(file, text)
     for (const spec of extractModuleSpecifiers(sf)) {
@@ -327,18 +306,35 @@ test('abstraction boundary (Gate 3): SQLite modules must never import PostgreSQL
         spec.startsWith('pg/') ||
         spec === '@biu/host-drivers-cloud' ||
         spec.startsWith('@biu/host-drivers-cloud/') ||
+        spec.startsWith('@biu/host-storage/pg-') ||
         forbiddenStems.has(stem)
       ) {
         violations.push(`${toPosix(relative(REPO_ROOT, file))} -> ${spec}`)
       }
     }
   }
+
+  const hostStoragePkg = JSON.parse(
+    readFileSync(join(PACKAGES_DIR, 'host-storage', 'package.json'), 'utf8'),
+  ) as { dependencies?: Record<string, string> }
+  if (hostStoragePkg.dependencies && 'pg' in hostStoragePkg.dependencies) {
+    violations.push('packages/host-storage/package.json -> dependencies.pg must be removed')
+  }
+
+  if (existsSync(HOST_STORAGE_DIR)) {
+    for (const entry of readdirSync(HOST_STORAGE_DIR, { withFileTypes: true })) {
+      if (entry.isFile() && /^pg-.*\.(?:ts|mts|js|mjs|cjs)$/.test(entry.name)) {
+        violations.push(`packages/host-storage/src/host/${entry.name} -> must live in packages/host-drivers-cloud/`)
+      }
+    }
+  }
+
   violations.sort()
 
   assert.deepEqual(
     violations,
     [],
-    `SQLite modules must never import PostgreSQL modules:\n${violations.join('\n')}`,
+    `packages/host-drivers-local and packages/host-storage must never depend on PostgreSQL:\n${violations.join('\n')}`,
   )
 })
 
@@ -394,4 +390,11 @@ test('abstraction boundary (Gate 4): direct new DatabaseSync(...) outside sqlite
 test('build-time bundle isolation: desktop Electron host bundle contains zero host-drivers-cloud or PostgreSQL modules', async () => {
   const result = await compilePackagedHost({ write: false, logLevel: 'silent' })
   assert.ok(result.metafile && Object.keys(result.metafile.inputs).length > 0)
+})
+
+test('build-time bundle isolation: cloud-api and cloud-worker bundles contain zero desktop SQLite or piscina modules', async () => {
+  for (const profile of ['cloud-api', 'cloud-worker'] as const) {
+    const result = await packCloud(profile, { write: false, logLevel: 'silent' })
+    assert.ok(result.metafile && Object.keys(result.metafile.inputs).length > 0)
+  }
 })

@@ -160,6 +160,9 @@ test('assertDesktopBundleHasNoCloudOrPg rejects cloud drivers and PostgreSQL mod
     'packages/host-drivers-cloud/src/host/s3-blob.ts',
     'node_modules/pg/lib/index.js',
     'packages/host-storage/node_modules/pg/esm/index.mjs',
+    'node_modules/ioredis/built/index.js',
+    'node_modules/@aws-sdk/client-s3/dist-es/index.js',
+    'packages/host-drivers-cloud/src/host/pg-driver.ts',
     'packages/host-storage/src/host/pg-driver.ts',
     'packages/host-storage/src/host/pg-schema.ts',
     'packages/host-storage/src/host/pg-migrate.ts',
@@ -180,31 +183,35 @@ test('assertDesktopBundleHasNoCloudOrPg rejects cloud drivers and PostgreSQL mod
     )
   }
 
-  assert.throws(
-    () =>
-      assertDesktopBundleHasNoCloudOrPg({
-        inputs: { 'host/index.ts': { bytes: 100, imports: [] } },
-        outputs: {
-          'pack-host/host/index.mjs': {
-            imports: [{ path: 'pg', kind: 'import-statement', external: true }],
+  for (const badExternal of ['pg', 'ioredis', '@aws-sdk/client-s3']) {
+    assert.throws(
+      () =>
+        assertDesktopBundleHasNoCloudOrPg({
+          inputs: { 'host/index.ts': { bytes: 100, imports: [] } },
+          outputs: {
+            'pack-host/host/index.mjs': {
+              imports: [{ path: badExternal, kind: 'import-statement', external: true }],
+            },
           },
-        },
-      }),
-    /external:pg/,
-  )
+        }),
+      new RegExp(`external:${badExternal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`),
+    )
+  }
 
   assert.throws(() => assertDesktopBundleHasNoCloudOrPg(null), /metafile is missing inputs/i)
 })
 
-test('assertCloudBundleIsolation rejects local SQLite driver/workers and requires pg-driver in esbuild metafile', () => {
+test('assertCloudBundleIsolation rejects local SQLite driver, SQLite storage, piscina, and workers and requires pg-driver in esbuild metafile', () => {
   const cleanCloudMetafile = {
     inputs: {
       'host/index.ts': { bytes: 100, imports: [] },
       'packages/host-drivers-cloud/src/host/postgres-driver-plugin.ts': { bytes: 200, imports: [] },
       'packages/host-drivers-local/src/host/realtime-memory.ts': { bytes: 120, imports: [] },
       'packages/host-drivers-local/src/host/blob-fs.ts': { bytes: 120, imports: [] },
-      'packages/host-storage/src/host/pg-driver.ts': { bytes: 400, imports: [] },
-      'packages/host-storage/src/host/pg-sql-translate.mjs': { bytes: 300, imports: [] },
+      'packages/host-drivers-cloud/src/host/pg-driver.ts': { bytes: 400, imports: [] },
+      'packages/host-drivers-cloud/src/host/pg-sql-translate.mjs': { bytes: 300, imports: [] },
+      'biu-cloud-sqlite-stub:host-storage-sqlite': { bytes: 80, imports: [] },
+      'biu-cloud-sqlite-stub:core-fs-sqlite-tx': { bytes: 40, imports: [] },
     },
     outputs: {
       'pack-cloud-api/host/index.mjs': {
@@ -213,14 +220,27 @@ test('assertCloudBundleIsolation rejects local SQLite driver/workers and require
     },
   }
   const cleanResult = assertCloudBundleIsolation(cleanCloudMetafile)
-  assert.equal(cleanResult.checkedInputs, 6)
+  assert.equal(cleanResult.checkedInputs, 8)
   assert.equal(cleanResult.hasPgDriver, true)
 
   const forbiddenInputs = [
     '@biu/host-drivers-local/sqlite',
     'packages/host-drivers-local/src/host/sqlite-driver-plugin.ts',
     'packages\\host-drivers-local\\src\\host\\sqlite-driver-plugin.ts',
+    'packages/host-storage/src/host/sqlite-async-driver.ts',
+    'packages/host-storage/src/host/sqlite-open.ts',
+    'packages/host-storage/src/host/sqlite-pool.ts',
+    'packages/host-storage/src/host/sqlite-read-pool.ts',
     'packages/host-storage/src/host/sqlite-read-worker.mjs',
+    'packages/host-storage/src/host/sqlite-two.ts',
+    'packages/host-storage/src/host/sqlite.ts',
+    'packages/host-storage/src/host/biu-migrate.ts',
+    'packages/host-storage/src/host/biu-schema.ts',
+    'packages/host-storage/src/host/events-migrate.ts',
+    'packages/host-storage/src/host/workspace-shards.ts',
+    'packages/host-storage/src/host/adopt-cas-assets.ts',
+    'packages/core-file-system/src/host/sqlite-tx.ts',
+    'node_modules/piscina/dist/index.js',
     'packages/host-storage/src/host/pg-sync-worker.mjs',
   ]
   for (const badInput of forbiddenInputs) {
@@ -228,12 +248,29 @@ test('assertCloudBundleIsolation rejects local SQLite driver/workers and require
       () =>
         assertCloudBundleIsolation({
           inputs: {
-            'packages/host-storage/src/host/pg-driver.ts': { bytes: 400, imports: [] },
+            'packages/host-drivers-cloud/src/host/pg-driver.ts': { bytes: 400, imports: [] },
             [badInput]: { bytes: 50, imports: [] },
           },
         }),
-      /cloud host bundle must not include local SQLite driver or worker modules/i,
+      /cloud host bundle must not include local SQLite driver, SQLite storage, piscina, or worker modules/i,
       `expected cloud isolation check to reject ${badInput}`,
+    )
+  }
+
+  for (const badExternal of ['piscina', '@biu/host-storage/sqlite', '@biu/host-drivers-local/sqlite']) {
+    assert.throws(
+      () =>
+        assertCloudBundleIsolation({
+          inputs: {
+            'packages/host-drivers-cloud/src/host/pg-driver.ts': { bytes: 400, imports: [] },
+          },
+          outputs: {
+            'pack-cloud-api/host/index.mjs': {
+              imports: [{ path: badExternal, kind: 'import-statement', external: true }],
+            },
+          },
+        }),
+      new RegExp(`external:${badExternal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`),
     )
   }
 
