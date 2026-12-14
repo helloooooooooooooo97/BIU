@@ -13,7 +13,8 @@ import {
   readEditorContent,
   writeEditorContent,
 } from '@biu/host-storage/editor-content'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
+import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import { DatabaseService } from './index.ts'
@@ -79,7 +80,7 @@ function pagesSpec(
   }
 }
 
-function sqlBackedPagesSpec(db: import('node:sqlite').DatabaseSync): CollectionSpec {
+function sqlBackedPagesSpec(db: SqliteDbHandle): CollectionSpec {
   return {
     id: 'pages',
     path: '/pages',
@@ -524,7 +525,7 @@ test('db.create rejects self-parent cycle (parentId === id) and cross-workspace 
 })
 
 test('db.update coalesces record + meta + tag index + content_refs writes into a single COMMIT', async () => {
-  const { setSqliteObserver } = await import('@biu/host-storage/sqlite')
+  const { setSqliteObserver } = await import('@biu/host-drivers-local/sqlite-raw')
   const ctx = new Context()
   const db = new DatabaseService(ctx)
   db.tags.open(':memory:')

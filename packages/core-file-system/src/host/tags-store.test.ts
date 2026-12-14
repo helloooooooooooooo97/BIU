@@ -5,7 +5,7 @@ import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pruneSchemaValue } from '@biu/type-file-system'
-import { setSqliteObserver } from '@biu/host-storage/sqlite'
+import { setSqliteObserver } from '@biu/host-drivers-local/sqlite-raw'
 import { TagStore } from './tags-store.ts'
 import { runInSqliteTx } from './sqlite-tx.ts'
 
@@ -437,7 +437,7 @@ test('observedFieldOptions aggregates select values sorted by frequency', async 
 
 test('sharded TagStore.ensure backfills tag_attr_index without re-entrant nested transaction error', async () => {
   const { rm } = await import('node:fs/promises')
-  const { openWorkspaceBiuForBase } = await import('@biu/host-storage/shards')
+  const { openWorkspaceBiuForBase } = await import('@biu/host-drivers-local/sqlite-shards')
   const { runWithRequestWorkspace } = await import('@biu/host-runtime/data-paths')
   const dir = await mkdtemp(join(tmpdir(), 'tag-shard-backfill-'))
   const basePath = join(dir, 'biu.sqlite')

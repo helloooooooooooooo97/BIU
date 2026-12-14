@@ -18,6 +18,7 @@ import {
   type SqlDriverPort,
 } from '@biu/host-runtime/ports'
 import { resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import {
   YjsRoomManager,
   registerYjsRoomManager,
@@ -47,8 +48,6 @@ import { isEditorContentSpec, splitPath } from './db-query-helpers.ts'
 import type { DatabaseHttpRouteContext } from './http-routes-shared.ts'
 import type { DatabaseService } from './index.ts'
 import type { TagStore } from './tags-store.ts'
-
-type DatabaseSync = import('node:sqlite').DatabaseSync
 
 const WS_OPEN = 1
 const DEFAULT_PROJECT_DEBOUNCE_MS = 300
@@ -123,7 +122,7 @@ type DocSubscription = {
   recordId: string
   workspaceId: string
   sqlDriver?: SqlDriverPort
-  sqliteDb?: DatabaseSync
+  sqliteDb?: SqliteDbHandle
   writable: boolean
   unsubscribeRoom: () => void
 }
@@ -149,7 +148,7 @@ type ActiveDocChannel = {
   recordId: string
   workspaceId: string
   sqlDriver?: SqlDriverPort
-  sqliteDb?: DatabaseSync
+  sqliteDb?: SqliteDbHandle
   clients: Set<ClientSession>
   peerAwareness: Map<ClientSession, PeerAwarenessState>
   remoteAwareness: Map<number, { clock: number; payload: Uint8Array }>
@@ -160,7 +159,7 @@ type ActiveDocChannel = {
 type PendingProjection = {
   timer: ReturnType<typeof setTimeout>
   sqlDriver?: SqlDriverPort
-  sqliteDb?: DatabaseSync
+  sqliteDb?: SqliteDbHandle
   collection: string
   recordId: string
   workspaceId: string
@@ -263,7 +262,7 @@ export function createYjsWsGateway(
   const ownsRoomManager = !opts?.roomManager
   const projectDebounceMs = Math.max(0, Math.floor(opts?.projectDebounceMs ?? DEFAULT_PROJECT_DEBOUNCE_MS))
 
-  const registeredDbs = new Set<DatabaseSync>()
+  const registeredDbs = new Set<SqliteDbHandle>()
   const registeredDrivers = new Set<SqlDriverPort>()
   const clients = new Set<ClientSession>()
   const docChannels = new Map<string, ActiveDocChannel>()
@@ -289,7 +288,7 @@ export function createYjsWsGateway(
     return typeof root.forWorkspace === 'function' ? root.forWorkspace(ws) : root
   }
 
-  const ensureRoomManagerRegistered = (sqliteDb: DatabaseSync): void => {
+  const ensureRoomManagerRegistered = (sqliteDb: SqliteDbHandle): void => {
     if (registeredDbs.has(sqliteDb)) return
     registerYjsRoomManager(sqliteDb, roomManager)
     registeredDbs.add(sqliteDb)
@@ -525,7 +524,7 @@ export function createYjsWsGateway(
     docPath: string,
     collection: string,
     recordId: string,
-    backend: { sqlDriver?: SqlDriverPort; sqliteDb?: DatabaseSync },
+    backend: { sqlDriver?: SqlDriverPort; sqliteDb?: SqliteDbHandle },
   ): ActiveDocChannel => {
     const channelKey = makeDocChannelKey(workspaceId, docPath)
     let channel = docChannels.get(channelKey)
@@ -724,7 +723,7 @@ export function createYjsWsGateway(
     let encoded: { state: Uint8Array; stateVector: Uint8Array; headSeq: number }
     let diffUpdate: Uint8Array
     let unsubscribeRoom: () => void
-    let sqliteDb: DatabaseSync | undefined
+    let sqliteDb: SqliteDbHandle | undefined
 
     if (wsDriver) {
       ensureDriverRoomManagerRegistered(wsDriver)

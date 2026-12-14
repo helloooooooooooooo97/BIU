@@ -7,6 +7,9 @@ import { adaptTagFieldValue, isLossyFieldTypeChange, retainArchivedSchemaValue }
 import { inferPackFieldType } from '../shared/fields.ts'
 import { coerceTagPatch } from '../host/schema-coerce.ts'
 import { TagStore } from '../host/tags-store.ts'
+import { installLocalSqliteBridge } from '@biu/host-drivers-local/sqlite-bridge'
+
+installLocalSqliteBridge()
 import { DefaultCell } from './fsdb-cells.tsx'
 import { SchemaFieldEditor, TagPackEditor } from './schema-field.tsx'
 import { persistTags } from './tag-catalog.ts'

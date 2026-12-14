@@ -10,6 +10,9 @@ import { createBrowserViewCrud } from './use-browser-view-crud.ts'
 import { ViewOrderMenu } from './view-order-menu.tsx'
 import { mergeSavedViewLists, savedViewFromRecord } from './view-storage.ts'
 import { SavedViewsStore } from '../host/saved-views.ts'
+import { installLocalSqliteBridge } from '@biu/host-drivers-local/sqlite-bridge'
+
+installLocalSqliteBridge()
 
 afterEach(() => {
   cleanup()

@@ -3,12 +3,12 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
   WorkspaceShardLruCache,
-  isWorkspaceShardingEnabled,
+  getLocalSqliteBridge,
   maxOpenWorkspaceShards,
-  openWorkspaceBiuForBase,
-} from '@biu/host-storage/shards'
+  requireLocalSqliteBridge,
+  type SqliteDbHandle,
+} from '@biu/host-runtime/sqlite-bridge'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { assertSqliteAllowed, SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-runtime/env'
 import {
   createSqlParams,
@@ -59,7 +59,9 @@ import {
 } from '../query-logic.ts'
 import { runInSqliteSyncTx } from './sqlite-tx.ts'
 
-type DatabaseSync = import('node:sqlite').DatabaseSync
+function isWorkspaceShardingEnabled(): boolean {
+  return getLocalSqliteBridge()?.isWorkspaceShardingEnabled() ?? false
+}
 
 export type StoredView = Partial<SavedView> &
   Pick<SavedView, 'id' | 'name'> & {
@@ -142,9 +144,9 @@ export class SavedViewsStore {
   private byPath = new Map<string, StoredView[]>()
   private rootDriver: SqlDriverPort | null = null
   private persistChain: Promise<void> = Promise.resolve()
-  private db: DatabaseSync | null = null
+  private db: SqliteDbHandle | null = null
   private basePath = ':memory:'
-  private shardDbs = new WorkspaceShardLruCache<DatabaseSync>((db, wsId) => {
+  private shardDbs = new WorkspaceShardLruCache<SqliteDbHandle>((db, wsId) => {
     const prefix = `${wsId}\t`
     for (const key of [...this.byPath.keys()]) {
       if (key.startsWith(prefix)) this.byPath.delete(key)
@@ -257,12 +259,14 @@ export class SavedViewsStore {
     return Boolean(workspaceId.trim() && this.basePath !== ':memory:' && isWorkspaceShardingEnabled())
   }
 
-  private dbForWorkspace(workspaceId: string): DatabaseSync | null {
+  private dbForWorkspace(workspaceId: string): SqliteDbHandle | null {
     if (this.rootDriver?.dialect === 'postgres') return null
     const ws = workspaceId.trim()
     if (this.isShardedWorkspace(ws)) {
       return this.shardDbs.getOrCreate(ws, () =>
-        openWorkspaceBiuForBase(this.basePath, ws, { foreignKeys: false }),
+        requireLocalSqliteBridge('core-file-system:saved-views').openWorkspaceBiuForBase(this.basePath, ws, {
+          foreignKeys: false,
+        }),
       )
     }
     return this.db
@@ -484,7 +488,9 @@ export class SavedViewsStore {
     this.hydratedWorkspaces.clear()
     this.basePath = path
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
-    this.db = openAndMigrateBiu(path, { foreignKeys: false })
+    this.db = requireLocalSqliteBridge('core-file-system:saved-views').openAndMigrateBiu(path, {
+      foreignKeys: false,
+    })
     this.hydrate()
     return this
   }
@@ -495,7 +501,7 @@ export class SavedViewsStore {
     this.hydrateFromDb(this.db)
   }
 
-  private hydrateFromDb(db: DatabaseSync, onlyWorkspaceId?: string) {
+  private hydrateFromDb(db: SqliteDbHandle, onlyWorkspaceId?: string) {
     const whereSql = onlyWorkspaceId ? ' WHERE workspace_id = ?' : ''
     const params = onlyWorkspaceId ? [onlyWorkspaceId] : []
     const rows = db

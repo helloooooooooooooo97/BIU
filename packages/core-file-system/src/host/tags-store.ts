@@ -1,12 +1,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { BoundedMap } from '@biu/web-client/cache'
-import { WorkspaceShardLruCache, isWorkspaceShardingEnabled, openWorkspaceBiuForBase } from '@biu/host-storage/shards'
+import {
+  WorkspaceShardLruCache,
+  getLocalSqliteBridge,
+  requireLocalSqliteBridge,
+  type SqliteDbHandle,
+} from '@biu/host-runtime/sqlite-bridge'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
-import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
 import { assertSqliteAllowed, SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-runtime/env'
-import { unwrapSqliteHandle } from '@biu/host-storage/sqlite'
 import {
   writeEditorContent,
   readEditorContent,
@@ -39,7 +41,13 @@ import { parseStoredBanner, type BannerGalleryItem, type PageBanner } from '../p
 import { RecordMetaStore, parseMetaRow, type RawRecordMetaRow, type RecordMetaSnapshot } from './record-meta-store.ts'
 import { isSqliteTxOwnedByCurrentContext } from './sqlite-tx.ts'
 
-type DatabaseSync = import('node:sqlite').DatabaseSync
+function isWorkspaceShardingEnabled(): boolean {
+  return getLocalSqliteBridge()?.isWorkspaceShardingEnabled() ?? false
+}
+
+function unwrapSqliteHandle<T>(db: T): T {
+  return getLocalSqliteBridge()?.unwrapSqliteHandle(db) ?? db
+}
 
 export type TagStamp = {
   collection: string
@@ -92,7 +100,7 @@ function packFromRow(row: TagRow): CollectionSchemaPack | null {
   return normalizeSchemaPack({ id: row.id, label: row.label, fields })
 }
 
-function entryFromRow(db: DatabaseSync, row: TagRow, preloadedNotes?: string): TagEntry | null {
+function entryFromRow(db: SqliteDbHandle, row: TagRow, preloadedNotes?: string): TagEntry | null {
   const pack = packFromRow(row)
   if (!pack) return null
   const updated = Number(row.updated_at) || 0
@@ -107,7 +115,7 @@ function entryFromRow(db: DatabaseSync, row: TagRow, preloadedNotes?: string): T
   }
 }
 
-function readTagNotesBatch(db: DatabaseSync, ids: readonly string[]): Map<string, string> {
+function readTagNotesBatch(db: SqliteDbHandle, ids: readonly string[]): Map<string, string> {
   const out = new Map<string, string>()
   const unique = [...new Set(ids.filter(Boolean))]
   if (!unique.length) return out
@@ -225,7 +233,7 @@ function buildAttrIndexRows(
  * COMMIT / ROLLBACK then covers atomicity. A raw `isTransaction` alone is not enough: another request's
  * async tx may be open on the shared connection, and partial writes must still roll back via the savepoint.
  */
-function inSqliteTransaction(db: DatabaseSync): boolean {
+function inSqliteTransaction(db: SqliteDbHandle): boolean {
   return isSqliteTxOwnedByCurrentContext(db)
 }
 
@@ -234,16 +242,16 @@ const ATTR_INSERT_CHUNK = 100
 /** 分面目录由 File System 管：目录 + 跨表倒排，查询不扫全表。 */
 export class TagStore {
   private rootDriver: SqlDriverPort | null = null
-  private db: DatabaseSync | null = null
+  private db: SqliteDbHandle | null = null
   private basePath = ':memory:'
-  private shardDbs = new WorkspaceShardLruCache<DatabaseSync>((db) => {
+  private shardDbs = new WorkspaceShardLruCache<SqliteDbHandle>((db) => {
     try {
       db.close()
     } catch {
       /* ignore */
     }
   })
-  private initializedDbs = new WeakSet<DatabaseSync>()
+  private initializedDbs = new WeakSet<SqliteDbHandle>()
   private ensuredGroupDrivers = new WeakSet<SqlDriverPort>()
   private ensuringGroupDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
   readonly metaStore = new RecordMetaStore(
@@ -259,8 +267,8 @@ export class TagStore {
   private observedOptionsCache = new BoundedMap<string, { version: number; data: Record<string, string[]> }>(256)
   private driverListCache = new BoundedMap<string, TagListCacheEntry>(64)
   private deletedIdsCache = new BoundedMap<string, { rev: number; ids: Set<string> }>(256)
-  private listCache = new WeakMap<DatabaseSync, TagListCacheEntry>()
-  private wrappedSqliteDrivers = new WeakMap<DatabaseSync, SqliteAsyncDriver>()
+  private listCache = new WeakMap<SqliteDbHandle, TagListCacheEntry>()
+  private wrappedSqliteDrivers = new WeakMap<SqliteDbHandle, SqlDriverPort>()
 
   setSqlDriver(driver: SqlDriverPort | null) {
     this.rootDriver = driver
@@ -308,7 +316,12 @@ export class TagStore {
     const raw = unwrapSqliteHandle(db)
     let wrapped = this.wrappedSqliteDrivers.get(raw)
     if (!wrapped) {
-      const inner = new SqliteAsyncDriver({ db, path: ':memory:', ownsDb: false, migrate: false })
+      const inner = requireLocalSqliteBridge('core-file-system:tags-store').createDriver({
+        db,
+        path: ':memory:',
+        ownsDb: false,
+        migrate: false,
+      })
       wrapped = new Proxy(inner, {
         get(target, prop, receiver) {
           if (prop === 'transaction') {
@@ -360,7 +373,7 @@ export class TagStore {
     }
   }
 
-  private initTagDb(db: DatabaseSync): DatabaseSync {
+  private initTagDb(db: SqliteDbHandle): SqliteDbHandle {
     const raw = unwrapSqliteHandle(db)
     if (this.initializedDbs.has(raw)) return db
     this.ensureCreatedAtColumn(db)
@@ -387,7 +400,7 @@ export class TagStore {
     }
     this.basePath = path
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
-    this.db = openAndMigrateBiu(path)
+    this.db = requireLocalSqliteBridge('core-file-system:tags-store').openAndMigrateBiu(path)
     this.deletedRev += 1
     this.invalidateStatsCache()
     this.initTagDb(this.db)
@@ -419,7 +432,7 @@ export class TagStore {
   }
 
   /** Repair old read-side indexing of synthetic /tags/<collection>::<id> rows. */
-  private removeCollectedRowIndexes(db: DatabaseSync) {
+  private removeCollectedRowIndexes(db: SqliteDbHandle) {
     // These rows are derived projections; real tag definitions and all source
     // records are retained, including any legacy tag definition with this ID.
     db.exec('SAVEPOINT repair_collected_tag_indexes')
@@ -436,7 +449,7 @@ export class TagStore {
     }
   }
 
-  private ensureGroupIndexTables(db: DatabaseSync) {
+  private ensureGroupIndexTables(db: SqliteDbHandle) {
     db.exec(`
       CREATE TABLE IF NOT EXISTS tag_group_fields (
         collection TEXT NOT NULL, field TEXT NOT NULL, signature TEXT NOT NULL,
@@ -469,7 +482,7 @@ export class TagStore {
     }
   }
 
-  private backfillAttrIndex(db: DatabaseSync) {
+  private backfillAttrIndex(db: SqliteDbHandle) {
     const rows = db.prepare('SELECT collection, record_id, tag_json FROM tag_record_values').all() as Array<{
       collection: string
       record_id: string
@@ -558,7 +571,7 @@ export class TagStore {
     return true
   }
 
-  private ensureCreatedAtColumn(db: DatabaseSync) {
+  private ensureCreatedAtColumn(db: SqliteDbHandle) {
     const cols = db.prepare('PRAGMA table_info(tags)').all() as Array<{ name: string }>
     if (!cols.some((col) => col.name === 'created_at')) {
       db.exec(`ALTER TABLE tags ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0`)
@@ -716,7 +729,10 @@ export class TagStore {
     const wsId = currentRequestWorkspaceId().trim()
     if (this.basePath !== ':memory:' && wsId && isWorkspaceShardingEnabled()) {
       return this.shardDbs.getOrCreate(wsId, () => {
-        const shardDb = openWorkspaceBiuForBase(this.basePath, wsId)
+        const shardDb = requireLocalSqliteBridge('core-file-system:tags-store').openWorkspaceBiuForBase(
+          this.basePath,
+          wsId,
+        )
         return this.initTagDb(shardDb)
       })
     }
@@ -724,7 +740,7 @@ export class TagStore {
     return this.db!
   }
 
-  private getListCacheEntry(db: DatabaseSync) {
+  private getListCacheEntry(db: SqliteDbHandle) {
     const raw = unwrapSqliteHandle(db)
     let cached = this.listCache.get(raw)
     if (!cached || cached.version !== this.statsVersion) {
@@ -911,7 +927,7 @@ export class TagStore {
     }
   }
 
-  private writeStampRows(db: DatabaseSync, collection: string, recordId: string, title: string, ids: string[]) {
+  private writeStampRows(db: SqliteDbHandle, collection: string, recordId: string, title: string, ids: string[]) {
     db.prepare('DELETE FROM tag_stamps WHERE collection = ? AND record_id = ?').run(collection, recordId)
     if (!ids.length) return
     const placeholders = ids.map(() => '(?, ?, ?, ?)').join(', ')
@@ -1114,7 +1130,7 @@ export class TagStore {
     }
   }
 
-  private syncAttrIndexRecord(collection: string, recordId: string, value: SchemaFieldValue, targetDb?: DatabaseSync) {
+  private syncAttrIndexRecord(collection: string, recordId: string, value: SchemaFieldValue, targetDb?: SqliteDbHandle) {
     const db = targetDb ?? this.ensure()
     db.prepare('DELETE FROM tag_attr_index WHERE collection = ? AND record_id = ?').run(collection, recordId)
     if (!value.tags.length) return
