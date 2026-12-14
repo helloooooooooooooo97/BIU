@@ -164,8 +164,7 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
     await sendDatabaseRoute(route, async () => {
       const path = route.query.get('path') || '/'
       const rawViewId = (route.query.get('view_id') ?? route.query.get('viewId') ?? '').trim()
-      if (rawViewId) await savedViews.ensureWorkspaceHydratedAsync()
-      const viewResolved = rawViewId ? db.resolveViewFilter(path, rawViewId) : null
+      const viewResolved = rawViewId ? await db.resolveViewFilterAsync(path, rawViewId) : null
       let explicitFilter: Record<string, unknown> | undefined
       const raw = route.query.get('filter')
       if (raw) {

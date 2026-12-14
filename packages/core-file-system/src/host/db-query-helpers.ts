@@ -554,8 +554,11 @@ export function clampPage(limit?: number, offset?: number) {
 
 export type TrashPartitionCollabStore = {
   activeWorkspaceId?: () => string | null | undefined
+  activeWorkspaceIdAsync?: () => Promise<string | null | undefined>
   isPublicPlugin?: (pluginId: string) => boolean
+  isPublicPluginAsync?: (pluginId: string) => Promise<boolean>
   hasUserPluginInstall?: (accountId: string, workspaceId: string, pluginId: string) => boolean
+  hasUserPluginInstallAsync?: (accountId: string, workspaceId: string, pluginId: string) => Promise<boolean>
 }
 
 export function partitionCollectionRowsByTrash(
@@ -583,6 +586,50 @@ export function partitionCollectionRowsByTrash(
     if (deletedIds.has(id) && !isBuiltinPluginRow(collectionPath, row)) {
       trash.push(row)
       if (keepUserInstalledPlugin(row)) live.push(row)
+    } else {
+      live.push(row)
+    }
+  }
+  return { live, trash }
+}
+
+export async function partitionCollectionRowsByTrashAsync(
+  collectionPath: string,
+  rows: DbRecord[],
+  deletedIds: ReadonlySet<string>,
+  collab?: TrashPartitionCollabStore,
+): Promise<{ live: DbRecord[]; trash: DbRecord[] }> {
+  const actorAccountId = currentAccountId()
+  const reqWs = currentRequestWorkspaceId()
+  const actorWorkspaceId =
+    reqWs ||
+    String(
+      collab?.activeWorkspaceIdAsync
+        ? ((await collab.activeWorkspaceIdAsync()) ?? '')
+        : (collab?.activeWorkspaceId?.() ?? ''),
+    ).trim()
+  const keepUserInstalledPluginAsync = async (row: Record<string, unknown>): Promise<boolean> => {
+    if (collectionPath !== PLUGINS_COLLECTION_PATH) return false
+    if (row.detached === true || row.publicPlugin === true) return true
+    const id = String(row.id ?? '')
+    const isPub = collab?.isPublicPluginAsync
+      ? await collab.isPublicPluginAsync(id)
+      : Boolean(collab?.isPublicPlugin?.(id))
+    if (isPub) return true
+    if (actorAccountId && actorWorkspaceId) {
+      return collab?.hasUserPluginInstallAsync
+        ? await collab.hasUserPluginInstallAsync(actorAccountId, actorWorkspaceId, id)
+        : Boolean(collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id))
+    }
+    return false
+  }
+  const live: DbRecord[] = []
+  const trash: DbRecord[] = []
+  for (const row of rows) {
+    const id = String(row.id ?? '')
+    if (deletedIds.has(id) && !isBuiltinPluginRow(collectionPath, row)) {
+      trash.push(row)
+      if (await keepUserInstalledPluginAsync(row)) live.push(row)
     } else {
       live.push(row)
     }

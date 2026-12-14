@@ -2,6 +2,7 @@ import type { SqlTx } from '@biu/host-runtime/ports'
 import { currentAccountId } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { ROLE_RANK, type ResourcePolicyInput, type ResourceRole } from './authorization.ts'
+import { upsertRecordGrantRowAsync } from './authorization-grants.ts'
 import type { StoreCore } from './store-core.ts'
 import {
   CollabError,
@@ -1555,13 +1556,17 @@ export class RecordAccessStore {
     return this.recordAccessAsync(actorId, target.collection, target.recordId)
   }
 
-  private async assertWorkspaceViewRemainsForPrivatizeAsync(workspaceId: string, recordId: string): Promise<void> {
+  private async assertWorkspaceViewRemainsForPrivatizeAsync(
+    workspaceId: string,
+    recordId: string,
+    conn: SqlTx | StoreCore['sql'] = this.sql,
+  ): Promise<void> {
     const sep = recordId.indexOf('::')
     if (sep <= 0) return
     const tableName = recordId.slice(0, sep)
     const tablePrefix = `${tableName}::`
     const collectionPath = `/${tableName}`
-    const current = await this.sql.queryOne<{ access_mode?: string }>(
+    const current = await conn.queryOne<{ access_mode?: string }>(
       `SELECT access_mode FROM resource_policies
        WHERE workspace_id = ? AND collection = '/views' AND record_id = ?`,
       [workspaceId, recordId],
@@ -1585,7 +1590,7 @@ export class RecordAccessStore {
 
     let count = 0
     if (savedViewIds) {
-      const policyRows = await this.sql.query<{ record_id: string }>(
+      const policyRows = await conn.query<{ record_id: string }>(
         `SELECT record_id FROM resource_policies
          WHERE workspace_id = ? AND collection = '/views'
            AND substr(record_id, 1, ?) = ?
@@ -1596,7 +1601,7 @@ export class RecordAccessStore {
         if (savedViewIds.has(p.record_id.slice(tablePrefix.length))) count += 1
       }
     } else {
-      const row = await this.sql.queryOne<{ cnt?: number }>(
+      const row = await conn.queryOne<{ cnt?: number }>(
         `SELECT COUNT(*) AS cnt FROM resource_policies
          WHERE workspace_id = ? AND collection = '/views'
            AND substr(record_id, 1, ?) = ?
@@ -2023,6 +2028,537 @@ export class RecordAccessStore {
       return { accountIds: [...accountIds], agentIds: [...agentIds] }
     } catch {
       return { accountIds: [], agentIds: [] }
+    }
+  }
+
+  async listGrantableChannelsAsync(
+    actorId: string,
+    workspaceId: string,
+  ): Promise<Array<{ id: string; name: string; memberCount: number; accessMode: 'private' | 'workspace'; grantCount: number }>> {
+    if (!workspaceId || !actorId) return []
+    try {
+      const wsSql = this.core.workspaceSql(workspaceId)
+      const [memberRow, wsMemberRows, grantRows] = await Promise.all([
+        this.sql.queryOne<{ role?: string }>(
+          `SELECT role FROM workspace_members WHERE workspace_id = ? AND account_id = ? LIMIT 1`,
+          [workspaceId, actorId],
+        ),
+        this.sql.query<{ account_id: string }>(
+          `SELECT account_id FROM workspace_members WHERE workspace_id = ?`,
+          [workspaceId],
+        ),
+        this.sql.query<{ subject_id: string; cnt: number }>(
+          `SELECT subject_id, COUNT(*) AS cnt FROM record_grants
+           WHERE workspace_id = ? AND subject_type = 'channel'
+           GROUP BY subject_id`,
+          [workspaceId],
+        ),
+      ])
+      const isWsAdmin = memberRow?.role === 'owner' || memberRow?.role === 'admin'
+      const wsMemberIds = new Set(wsMemberRows.map((r) => r.account_id))
+      const grantCounts = new Map<string, number>()
+      for (const g of grantRows) grantCounts.set(g.subject_id, Number(g.cnt ?? 0))
+
+      const rows = await wsSql.query<{ id: string; name: string; access_mode: string }>(
+        `SELECT c.id, c.name, c.access_mode
+         FROM channels c
+         WHERE c.workspace_id = ?
+           AND COALESCE(c.kind, 'channel') != 'dm'
+           AND (
+             ? = 1
+             OR c.access_mode = 'workspace'
+             OR EXISTS (
+               SELECT 1 FROM channel_members cm2
+               WHERE cm2.channel_id = c.id AND cm2.member_type = 'account' AND cm2.member_id = ?
+             )
+           )
+         ORDER BY c.updated_at DESC, c.created_at DESC
+         LIMIT 200`,
+        [workspaceId, isWsAdmin ? 1 : 0, actorId],
+      )
+      if (rows.length === 0) return []
+      const channelIds = rows.map((r) => r.id)
+      const placeholders = channelIds.map(() => '?').join(', ')
+      const cmRows = await wsSql.query<{ channel_id: string; member_id: string }>(
+        `SELECT channel_id, member_id FROM channel_members
+         WHERE channel_id IN (${placeholders}) AND member_type = 'account'`,
+        channelIds,
+      )
+      const memberCounts = new Map<string, number>()
+      for (const cm of cmRows) {
+        if (!wsMemberIds.has(cm.member_id)) continue
+        memberCounts.set(cm.channel_id, (memberCounts.get(cm.channel_id) ?? 0) + 1)
+      }
+      return rows.map((r) => ({
+        id: r.id,
+        name: String(r.name || r.id).trim(),
+        memberCount: memberCounts.get(r.id) ?? 0,
+        accessMode: r.access_mode === 'workspace' ? 'workspace' : 'private',
+        grantCount: grantCounts.get(r.id) ?? 0,
+      }))
+    } catch {
+      return []
+    }
+  }
+
+  async cleanupChannelGrantsAsync(workspaceId: string, channelId: string): Promise<number> {
+    if (!channelId) return 0
+    const removed = workspaceId
+      ? await this.sql.execute(
+          `DELETE FROM record_grants
+           WHERE workspace_id = ? AND subject_type = 'channel' AND subject_id = ?`,
+          [workspaceId, channelId],
+        )
+      : await this.sql.execute(
+          `DELETE FROM record_grants
+           WHERE subject_type = 'channel' AND subject_id = ?`,
+          [channelId],
+        )
+    if (workspaceId) this.core.authorization.invalidateWorkspace(workspaceId)
+    else this.core.authorization.invalidateAll()
+    return Number(removed.changes ?? 0)
+  }
+
+  async memberViewGrantCountAsync(workspaceId: string, viewId: string): Promise<number> {
+    if (!workspaceId || !viewId) return 0
+    const row = await this.sql.queryOne<{ cnt?: number }>(
+      `SELECT COUNT(*) AS cnt FROM record_grants
+       WHERE workspace_id = ? AND subject_type = 'member_view' AND subject_id = ?`,
+      [workspaceId, viewId],
+    )
+    return Number(row?.cnt ?? 0)
+  }
+
+  async memberViewGrantCountsAsync(workspaceId: string): Promise<Map<string, number>> {
+    const out = new Map<string, number>()
+    if (!workspaceId) return out
+    const rows = await this.sql.query<{ subject_id: string; cnt: number }>(
+      `SELECT subject_id, COUNT(*) AS cnt FROM record_grants
+       WHERE workspace_id = ? AND subject_type = 'member_view'
+       GROUP BY subject_id`,
+      [workspaceId],
+    )
+    for (const row of rows) {
+      if (row.subject_id) out.set(row.subject_id, Number(row.cnt ?? 0))
+    }
+    return out
+  }
+
+  async freezeMemberViewGrantsAsync(
+    actorId: string,
+    workspaceId: string,
+    viewId: string,
+    memberIds: string[],
+    now = Date.now(),
+  ): Promise<{ frozenRecords: number; expandedGrants: number }> {
+    await this.core.requireManagerAsync(actorId, workspaceId)
+    const normalizedViewId = viewId.trim()
+    if (!normalizedViewId) return { frozenRecords: 0, expandedGrants: 0 }
+    const refs = await this.sql.query<{
+      collection: string
+      record_id: string
+      role: ResourceRole
+      granted_by: string
+    }>(
+      `SELECT collection, record_id, role, granted_by
+       FROM record_grants
+       WHERE workspace_id = ? AND subject_type = 'member_view' AND subject_id = ?`,
+      [workspaceId, normalizedViewId],
+    )
+    if (!refs.length) return { frozenRecords: 0, expandedGrants: 0 }
+    const uniqueMembers = [...new Set(memberIds.map((m) => m.trim()).filter(Boolean))]
+    let expandedGrants = 0
+    await this.sql.transaction(async (tx) => {
+      for (const ref of refs) {
+        const ownerRow = await tx.queryOne<{ owner_account_id?: string }>(
+          `SELECT owner_account_id FROM resource_policies
+           WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
+          [workspaceId, ref.collection, ref.record_id],
+        )
+        for (const memberId of uniqueMembers) {
+          if (ownerRow?.owner_account_id && memberId === ownerRow.owner_account_id) continue
+          const existing = await tx.queryOne<{ role: string }>(
+            `SELECT role FROM record_grants
+             WHERE workspace_id = ? AND collection = ? AND record_id = ? AND subject_type = 'account' AND subject_id = ?`,
+            [workspaceId, ref.collection, ref.record_id, memberId],
+          )
+          if (!existing) {
+            await tx.execute(
+              `INSERT INTO record_grants
+                (workspace_id, collection, record_id, subject_type, subject_id, role, granted_by, created_at)
+               VALUES (?, ?, ?, 'account', ?, ?, ?, ?)`,
+              [workspaceId, ref.collection, ref.record_id, memberId, ref.role, actorId, now],
+            )
+            expandedGrants += 1
+          } else if ((ROLE_RANK[ref.role] ?? 0) > (ROLE_RANK[existing.role as ResourceRole] ?? 0)) {
+            await tx.execute(
+              `UPDATE record_grants SET role = ?, granted_by = ?, created_at = ?
+               WHERE workspace_id = ? AND collection = ? AND record_id = ? AND subject_type = 'account' AND subject_id = ?`,
+              [ref.role, actorId, now, workspaceId, ref.collection, ref.record_id, memberId],
+            )
+            expandedGrants += 1
+          }
+        }
+      }
+      await tx.execute(
+        `DELETE FROM record_grants
+         WHERE workspace_id = ? AND subject_type = 'member_view' AND subject_id = ?`,
+        [workspaceId, normalizedViewId],
+      )
+    })
+    this.core.authorization.invalidateWorkspace(workspaceId)
+    return { frozenRecords: refs.length, expandedGrants }
+  }
+
+  async revokeAllMemberViewGrantsAsync(
+    actorId: string,
+    workspaceId: string,
+    viewId: string,
+  ): Promise<{ revokedRecords: number }> {
+    await this.core.requireManagerAsync(actorId, workspaceId)
+    const normalizedViewId = viewId.trim()
+    if (!normalizedViewId) return { revokedRecords: 0 }
+    const res = await this.sql.execute(
+      `DELETE FROM record_grants
+       WHERE workspace_id = ? AND subject_type = 'member_view' AND subject_id = ?`,
+      [workspaceId, normalizedViewId],
+    )
+    this.core.authorization.invalidateWorkspace(workspaceId)
+    return { revokedRecords: Number(res.changes) }
+  }
+
+  async previewBatchRecordPermissionsAsync(
+    actorId: string,
+    collection: string,
+    recordIds: string[],
+  ): Promise<BatchPermissionPreviewResult> {
+    const workspaceId = await this.core.activeWorkspaceIdAsync()
+    if (!workspaceId) throw new CollabError('没有工作区', 400)
+    await this.core.requireMemberAsync(actorId, workspaceId)
+    const normalizedCol = collection.trim()
+    if (!normalizedCol.startsWith('/')) throw new CollabError('集合路径不合法', 400)
+    const uniqueIds = [...new Set(recordIds.map((item) => String(item ?? '').trim()).filter(Boolean))]
+    if (!uniqueIds.length) {
+      return { collection: normalizedCol, totalCount: 0, manageableCount: 0, skippedCount: 0, manageableIds: [] }
+    }
+    const actor = { type: 'account' as const, accountId: actorId, workspaceId }
+    await this.core.authorization.preloadCollectionAsync(workspaceId, normalizedCol, actorId)
+    try {
+      const manageableIds: string[] = []
+      for (const rawId of uniqueIds) {
+        const target = this.core.resolveRecordTarget(normalizedCol, rawId)
+        const decision = await this.core.authorization.authorizeAsync(actor, 'resource:manage-permissions', {
+          type: 'record',
+          workspaceId,
+          collection: target.collection,
+          recordId: target.recordId,
+        })
+        if (decision.allowed) manageableIds.push(rawId)
+      }
+      return {
+        collection: normalizedCol,
+        totalCount: uniqueIds.length,
+        manageableCount: manageableIds.length,
+        skippedCount: uniqueIds.length - manageableIds.length,
+        manageableIds,
+      }
+    } finally {
+      this.core.authorization.releaseCollection(workspaceId, normalizedCol, actorId)
+    }
+  }
+
+  async batchUpdateRecordPermissionsAsync(
+    actorId: string,
+    input: BatchPermissionApplyInput,
+    now = Date.now(),
+  ): Promise<BatchPermissionApplyResult> {
+    const workspaceId = await this.core.activeWorkspaceIdAsync()
+    if (!workspaceId) throw new CollabError('没有工作区', 400)
+    await this.core.requireMemberAsync(actorId, workspaceId)
+    const normalizedCol = input.collection.trim()
+    if (!normalizedCol.startsWith('/')) throw new CollabError('集合路径不合法', 400)
+    if (normalizedCol === '/notices') {
+      throw new CollabError('该数据类型仅自己可见，不支持分享', 400)
+    }
+    if (normalizedCol === '/comments' || normalizedCol === '/editor-blocks') {
+      throw new CollabError('该衍生数据类型权限跟随源记录，不支持独立分享', 400)
+    }
+    if (normalizedCol === '/agents') {
+      if (input.mode === 'grant' && input.role) {
+        const validated = await this.core.validateAgentShareRoleAsync(workspaceId, input.role, 'internal')
+        input = { ...input, role: validated }
+      }
+      if (input.mode === 'access_mode' && input.accessMode === 'members') {
+        if (input.memberDefaultRole === 'editor') {
+          const validated = await this.core.validateAgentShareRoleAsync(workspaceId, 'editor', 'internal')
+          input = { ...input, memberDefaultRole: validated === 'editor' ? 'editor' : 'viewer' }
+        } else {
+          input = { ...input, memberDefaultRole: 'viewer' }
+        }
+      }
+    }
+    const uniqueIds = [...new Set((input.recordIds ?? []).map((item) => String(item ?? '').trim()).filter(Boolean))]
+    if (!uniqueIds.length) {
+      return { collection: normalizedCol, totalCount: 0, updatedCount: 0, skippedCount: 0, updatedIds: [] }
+    }
+    const actor = { type: 'account' as const, accountId: actorId, workspaceId }
+    const subjects: BatchPermissionSubject[] = (input.subjects ?? [])
+      .map((s) => ({ subjectType: s.subjectType, subjectId: String(s.subjectId ?? '').trim() }))
+      .filter(
+        (s): s is BatchPermissionSubject =>
+          (s.subjectType === 'account' || s.subjectType === 'member_view' || s.subjectType === 'channel') &&
+          Boolean(s.subjectId),
+      )
+
+    if (input.mode === 'grant') {
+      if (!subjects.length) throw new CollabError('请至少选择一个协作者、成员视图或聊天组', 400)
+      if (!input.role || !['viewer', 'commenter', 'editor', 'manager'].includes(input.role)) {
+        throw new CollabError('不支持的权限角色', 400)
+      }
+      for (const s of subjects) {
+        if (
+          s.subjectType === 'member_view' &&
+          !(await this.core.authorization.isLockedMemberViewAsync(workspaceId, s.subjectId))
+        ) {
+          throw new CollabError('只有管理员锁定的成员视图可以作为动态组授权', 400)
+        }
+        if (
+          s.subjectType === 'channel' &&
+          !(await this.core.authorization.isGrantableChannelAsync(workspaceId, s.subjectId, actorId))
+        ) {
+          throw new CollabError('仅支持授权给当前空间内可见的群聊', 400)
+        }
+      }
+    } else if (input.mode === 'revoke') {
+      if (!subjects.length) throw new CollabError('请至少选择一个要移除的协作者、成员视图或聊天组', 400)
+    } else if (input.mode === 'access_mode') {
+      if (input.accessMode !== 'private' && input.accessMode !== 'members') {
+        throw new CollabError('不支持的访问模式', 400)
+      }
+    } else {
+      throw new CollabError('不支持的批量授权动作', 400)
+    }
+
+    const activeActor = await this.core.authorization.currentActorAsync()
+    const authActor =
+      activeActor && (activeActor.type === 'agent' || activeActor.type === 'mcp') && activeActor.accountId === actorId
+        ? activeActor
+        : actor
+
+    // Pre-check permissions, policies, and view invariants BEFORE opening the write transaction
+    // so we never issue out-of-transaction queries on `this.sql` / `wsSql` while holding `tx`
+    // (prevents single-connection SQLite deadlocks and PG connection-pool exhaustion).
+    const manageable: Array<{
+      rawId: string
+      target: { collection: string; recordId: string }
+      resource: { type: 'record'; workspaceId: string; collection: string; recordId: string }
+      effectiveRole: ResourceRole
+      ownerId: string
+      currentAccessMode: string
+      currentMemberDefaultRole: 'viewer' | 'editor'
+    }> = []
+    if (input.mode === 'access_mode' && input.accessMode === 'members') {
+      if ((await this.core.authorization.membershipKindAsync(actorId, workspaceId)) !== 'member') {
+        return {
+          collection: normalizedCol,
+          totalCount: uniqueIds.length,
+          updatedCount: 0,
+          skippedCount: uniqueIds.length,
+          updatedIds: [],
+        }
+      }
+    }
+    await this.core.authorization.preloadCollectionAsync(workspaceId, normalizedCol, actorId)
+    try {
+      for (const rawId of uniqueIds) {
+        const target = this.core.resolveRecordTarget(normalizedCol, rawId)
+        const resource = {
+          type: 'record' as const,
+          workspaceId,
+          collection: target.collection,
+          recordId: target.recordId,
+        }
+        const decision = await this.core.authorization.authorizeAsync(authActor, 'resource:manage-permissions', resource)
+        if (!decision.allowed) continue
+        const policyRow = await this.sql.queryOne<{
+          owner_account_id?: string
+          access_mode?: string
+          member_default_role?: 'viewer' | 'editor'
+        }>(
+          `SELECT owner_account_id, access_mode, member_default_role FROM resource_policies
+           WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
+          [workspaceId, target.collection, target.recordId],
+        )
+        if (input.mode === 'access_mode' && !policyRow) continue
+        manageable.push({
+          rawId,
+          target,
+          resource,
+          effectiveRole: decision.effectiveRole,
+          ownerId: policyRow?.owner_account_id ?? '',
+          currentAccessMode: policyRow?.access_mode ?? 'private',
+          currentMemberDefaultRole: policyRow?.member_default_role === 'editor' ? 'editor' : 'viewer',
+        })
+      }
+    } finally {
+      this.core.authorization.releaseCollection(workspaceId, normalizedCol, actorId)
+    }
+
+    // For /views privatize checks, prefetch saved_views IDs per table outside `this.sql.transaction`
+    const savedViewIdsByTable = new Map<string, Set<string> | null>()
+    if (input.mode === 'access_mode' && input.accessMode === 'private') {
+      for (const item of manageable) {
+        if (item.target.collection !== '/views') continue
+        const sep = item.target.recordId.indexOf('::')
+        if (sep <= 0) continue
+        const tableName = item.target.recordId.slice(0, sep)
+        if (savedViewIdsByTable.has(tableName)) continue
+        try {
+          const wsSql = this.core.workspaceSql(workspaceId)
+          const svRows = await wsSql.query<{ view_id: string }>(
+            `SELECT view_id FROM saved_views
+             WHERE (workspace_id = ? OR workspace_id = '') AND collection = ?`,
+            [workspaceId, `/${tableName}`],
+          )
+          savedViewIdsByTable.set(tableName, svRows.length > 0 ? new Set(svRows.map((r) => String(r.view_id))) : null)
+        } catch {
+          savedViewIdsByTable.set(tableName, null)
+        }
+      }
+    }
+
+    const touchedCollections = new Set<string>([normalizedCol])
+    const updatedIds: string[] = []
+    const revokedAccountIds = new Set<string>()
+    await this.sql.transaction(async (tx) => {
+      for (const item of manageable) {
+        const { rawId, target, resource, effectiveRole, ownerId } = item
+        if (input.mode === 'access_mode') {
+          if (target.collection === '/views' && input.accessMode === 'private') {
+            const sep = target.recordId.indexOf('::')
+            if (sep > 0) {
+              const tableName = target.recordId.slice(0, sep)
+              const tablePrefix = `${tableName}::`
+              const curRow = await tx.queryOne<{ access_mode?: string }>(
+                `SELECT access_mode FROM resource_policies
+                 WHERE workspace_id = ? AND collection = '/views' AND record_id = ?`,
+                [workspaceId, target.recordId],
+              )
+              if (curRow?.access_mode === 'members') {
+                const svIds = savedViewIdsByTable.get(tableName) ?? null
+                let count = 0
+                if (svIds) {
+                  const pRows = await tx.query<{ record_id: string }>(
+                    `SELECT record_id FROM resource_policies
+                     WHERE workspace_id = ? AND collection = '/views'
+                       AND substr(record_id, 1, ?) = ?
+                       AND access_mode = 'members'`,
+                    [workspaceId, tablePrefix.length, tablePrefix],
+                  )
+                  for (const p of pRows) {
+                    if (svIds.has(p.record_id.slice(tablePrefix.length))) count += 1
+                  }
+                } else {
+                  const cRow = await tx.queryOne<{ cnt?: number }>(
+                    `SELECT COUNT(*) AS cnt FROM resource_policies
+                     WHERE workspace_id = ? AND collection = '/views'
+                       AND substr(record_id, 1, ?) = ?
+                       AND access_mode = 'members'`,
+                    [workspaceId, tablePrefix.length, tablePrefix],
+                  )
+                  count = Number(cRow?.cnt ?? 0)
+                }
+                if (count <= 1) continue
+              }
+            }
+          }
+          const nextDefaultRole: 'viewer' | 'editor' =
+            input.memberDefaultRole ??
+            (input.accessMode === 'members'
+              ? item.currentAccessMode === 'members'
+                ? item.currentMemberDefaultRole
+                : 'editor'
+              : item.currentMemberDefaultRole)
+          await tx.execute(
+            `UPDATE resource_policies
+             SET access_mode = ?, member_default_role = ?
+             WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
+            [input.accessMode!, nextDefaultRole, workspaceId, target.collection, target.recordId],
+          )
+          this.core.authorization.evictPolicyCache(workspaceId, target.collection, target.recordId)
+          touchedCollections.add(target.collection)
+          updatedIds.push(rawId)
+          continue
+        }
+
+        let recordChanged = false
+        for (const subject of subjects) {
+          if (subject.subjectType === 'account' && (subject.subjectId === ownerId || subject.subjectId === actorId)) {
+            continue
+          }
+          if (input.mode === 'grant') {
+            if (ownerId && ROLE_RANK[input.role!] > ROLE_RANK[effectiveRole]) {
+              continue
+            }
+            await upsertRecordGrantRowAsync(
+              tx,
+              actorId,
+              resource,
+              subject.subjectType,
+              subject.subjectId,
+              input.role!,
+              now,
+            )
+            recordChanged = true
+          } else {
+            const removed = await tx.execute(
+              `DELETE FROM record_grants
+               WHERE workspace_id = ? AND collection = ? AND record_id = ?
+                 AND subject_type = ? AND subject_id = ?`,
+              [workspaceId, target.collection, target.recordId, subject.subjectType, subject.subjectId],
+            )
+            if (Number(removed.changes) > 0) {
+              recordChanged = true
+              if (subject.subjectType === 'account') revokedAccountIds.add(subject.subjectId)
+            }
+          }
+        }
+        if (recordChanged) {
+          touchedCollections.add(target.collection)
+          updatedIds.push(rawId)
+        }
+      }
+      for (const accountId of revokedAccountIds) {
+        await this.deps.cleanupExternalMembershipAsync?.(workspaceId, accountId, tx)
+      }
+    })
+
+    for (const col of touchedCollections) {
+      this.core.authorization.invalidate(workspaceId, col)
+    }
+    if (updatedIds.length > 0) {
+      const detail =
+        input.mode === 'access_mode'
+          ? `批量修改 ${updatedIds.length} 条记录为${input.accessMode === 'members' ? '空间全员可见' : '仅受邀人员可见'}`
+          : input.mode === 'grant'
+            ? `批量授权 ${updatedIds.length} 条记录（${input.role}）`
+            : `批量移除 ${updatedIds.length} 条记录的协作者`
+      this.core.recordActivity({
+        workspaceId,
+        actorId,
+        category: 'access',
+        action: 'access.batch',
+        collection: normalizedCol,
+        detail,
+        now,
+      })
+    }
+    return {
+      collection: normalizedCol,
+      totalCount: uniqueIds.length,
+      updatedCount: updatedIds.length,
+      skippedCount: uniqueIds.length - updatedIds.length,
+      updatedIds,
     }
   }
 }

@@ -98,6 +98,12 @@ export type WorkspaceFiles = {
     rootRecordId: string,
     maxCount?: number,
   ): Array<{ collection: string; recordId: string; parentCollection: string; parentRecordId: string }>
+  collectInheritingDescendantsAsync?(
+    workspaceId: string,
+    collection: string,
+    rootRecordId: string,
+    maxCount?: number,
+  ): Promise<Array<{ collection: string; recordId: string; parentCollection: string; parentRecordId: string }>>
   collectionRecordOwners?(workspaceId: string, collection: string): Map<string, string>
   collectionRecordOwnersAsync?(workspaceId: string, collection: string): Promise<Map<string, string>>
   isRecordTakenByOtherWorkspace?(workspaceId: string, collection: string, recordId: string): boolean
@@ -108,8 +114,12 @@ export type WorkspaceFiles = {
   isSuperAdmin?(accountId?: string | null): boolean
   isSuperAdminAsync?(accountId?: string | null): Promise<boolean>
   hasUserPluginInstall?(accountId: string, workspaceId: string, pluginId: string): boolean
+  hasUserPluginInstallAsync?(accountId: string, workspaceId: string, pluginId: string): Promise<boolean>
   isPluginTakenDown?(pluginId: string): boolean
+  isPluginTakenDownAsync?(pluginId: string): Promise<boolean>
   isPublicPlugin?(pluginId: string): boolean
+  isPublicPluginAsync?(pluginId: string): Promise<boolean>
+  sql?: { dialect?: string }
 }
 
 import { accessLabel, SHARE_SCOPE_LABEL } from '../shared/authz-labels.ts'
@@ -802,12 +812,13 @@ export class DatabaseAccessPolicy {
     collection: string,
     row: { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown },
     isExternal = this.isCurrentActorExternal(),
+    resolvedActor?: ReturnType<AuthorizationService['currentActor']>,
   ): { personal: boolean; workspace: boolean; shared: boolean } {
     if (isBuiltinPluginRow(collection, row as { builtin?: unknown })) {
       return { personal: false, workspace: false, shared: true }
     }
     const authorization = this.host.authorization()
-    const actor = authorization?.currentActor()
+    const actor = resolvedActor !== undefined ? resolvedActor : authorization?.currentActor()
     if (!authorization || !actor) {
       return { personal: true, workspace: true, shared: true }
     }
@@ -820,7 +831,9 @@ export class DatabaseAccessPolicy {
         : { personal: true, workspace: true, shared: false }
     }
     const target = resolveScopeTarget(collection, id, row)
-    const stored = this.ownershipOf(target.collection, target.id)
+    const wsId = actor.workspaceId || this.resolveWorkspaceId()
+    const ownershipMap = wsId ? this.ownershipCache.get(`${wsId}\t${target.collection}`) : undefined
+    const stored = ownershipMap ? (ownershipMap.get(target.id) ?? 'personal') : this.ownershipOf(target.collection, target.id)
     if (stored === 'workspace') {
       if (isExternal) return { personal: false, workspace: false, shared: true }
       return { personal: false, workspace: true, shared: false }
@@ -828,7 +841,8 @@ export class DatabaseAccessPolicy {
     if (stored === 'shared') {
       return { personal: false, workspace: false, shared: true }
     }
-    const ownerId = this.recordOwner(target.collection, target.id)
+    const ownerMap = wsId ? this.ownerCache.get(`${wsId}\t${target.collection}`) : undefined
+    const ownerId = ownerMap ? (ownerMap.get(target.id) ?? '') : this.recordOwner(target.collection, target.id)
     if (ownerId && ownerId !== actor.accountId) {
       return { personal: false, workspace: false, shared: true }
     }
@@ -1033,7 +1047,8 @@ export class DatabaseAccessPolicy {
   // ---- Native Async SqlDriverPort-backed APIs ----
 
   private useAsyncAuthz(): boolean {
-    return typeof this.host.tags.hasSqlDriver === 'function' && this.host.tags.hasSqlDriver()
+    if (typeof this.host.tags.hasSqlDriver === 'function' && this.host.tags.hasSqlDriver()) return true
+    return this.host.collabStore()?.sql?.dialect === 'postgres'
   }
 
   private async currentActorAsync(
@@ -1494,25 +1509,35 @@ export class DatabaseAccessPolicy {
       for (const row of rows) {
         const rowId = String(row.id ?? '')
         if (collection === PLUGINS_COLLECTION_PATH && rowId) {
-          if (collabStore?.isPluginTakenDown?.(rowId)) {
+          const takenDown = collabStore?.isPluginTakenDownAsync
+            ? await collabStore.isPluginTakenDownAsync(rowId)
+            : Boolean(collabStore?.isPluginTakenDown?.(rowId))
+          if (takenDown) {
             if (isSuperAdmin) out.push(row)
             continue
           }
-          if (
-            (action === 'resource:read' || action === 'resource:list') &&
-            (collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, rowId) ||
-              collabStore?.isPublicPlugin?.(rowId))
-          ) {
-            out.push(row)
-            continue
+          if (action === 'resource:read' || action === 'resource:list') {
+            const installed = collabStore?.hasUserPluginInstallAsync
+              ? await collabStore.hasUserPluginInstallAsync(actor.accountId, actor.workspaceId, rowId)
+              : Boolean(collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, rowId))
+            const isPublic = installed
+              ? false
+              : collabStore?.isPublicPluginAsync
+                ? await collabStore.isPublicPluginAsync(rowId)
+                : Boolean(collabStore?.isPublicPlugin?.(rowId))
+            if (installed || isPublic) {
+              out.push(row)
+              continue
+            }
           }
-          if (
-            action === 'resource:delete' &&
-            (row as { detached?: unknown }).detached === true &&
-            collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, rowId)
-          ) {
-            out.push(row)
-            continue
+          if (action === 'resource:delete' && (row as { detached?: unknown }).detached === true) {
+            const installed = collabStore?.hasUserPluginInstallAsync
+              ? await collabStore.hasUserPluginInstallAsync(actor.accountId, actor.workspaceId, rowId)
+              : Boolean(collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, rowId))
+            if (installed) {
+              out.push(row)
+              continue
+            }
           }
         }
         if (isBuiltinPluginRow(collection, row as { builtin?: unknown })) {
@@ -1551,6 +1576,39 @@ export class DatabaseAccessPolicy {
           ? await authorization.authorizeAsync(actor, action, resource)
           : authorization.authorize(actor, action, resource)
         if (dec.allowed) out.push(row)
+      }
+      return out
+    }
+    const rbac = getRuntimePolicy().authzMode === 'rbac'
+    if (rbac && authorization && !actor) {
+      return rows.filter(
+        (row) => isBuiltinPluginRow(collection, row as { builtin?: unknown }) && (action === 'resource:read' || action === 'resource:list'),
+      )
+    }
+    if (this.useAsyncAuthz()) {
+      const store = this.host.collabStore()
+      if (!store) {
+        if (rbac) {
+          return rows.filter(
+            (row) =>
+              isBuiltinPluginRow(collection, row as { builtin?: unknown }) &&
+              (action === 'resource:read' || action === 'resource:list'),
+          )
+        }
+        return rows
+      }
+      const out: T[] = []
+      for (const row of rows) {
+        if (collection === CHANNELS_COLLECTION_PATH) {
+          out.push(row)
+          continue
+        }
+        if (isBuiltinPluginRow(collection, row as { builtin?: unknown })) {
+          if (action === 'resource:read' || action === 'resource:list') out.push(row)
+          continue
+        }
+        const target = resolveScopeTarget(collection, String(row.id ?? ''), row)
+        if (await this.isRecordInWorkspaceAsync(target.collection, target.id)) out.push(row)
       }
       return out
     }
@@ -1633,20 +1691,28 @@ export class DatabaseAccessPolicy {
     const authorization = this.host.authorization()
     const actor = await this.currentActorAsync(authorization)
     if (spec.path === PLUGINS_COLLECTION_PATH) {
-      if (collabStore?.isPluginTakenDown?.(id)) {
+      const takenDown = collabStore?.isPluginTakenDownAsync
+        ? await collabStore.isPluginTakenDownAsync(id)
+        : Boolean(collabStore?.isPluginTakenDown?.(id))
+      if (takenDown) {
         const isAdmin = collabStore?.isSuperAdminAsync
           ? await collabStore.isSuperAdminAsync(currentAccountId())
           : Boolean(collabStore?.isSuperAdmin?.(currentAccountId()))
         if (this.host.deviceWorkspace() || isAdmin) return
         throw new Error('该插件已被超级管理员合规下架')
       }
-      if (
-        (action === 'resource:read' || action === 'resource:list') &&
-        actor &&
-        (collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, id) ||
-          collabStore?.isPublicPlugin?.(id))
-      ) {
-        return
+      if ((action === 'resource:read' || action === 'resource:list') && actor) {
+        const installed = collabStore?.hasUserPluginInstallAsync
+          ? await collabStore.hasUserPluginInstallAsync(actor.accountId, actor.workspaceId, id)
+          : Boolean(collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, id))
+        const isPublic = installed
+          ? false
+          : collabStore?.isPublicPluginAsync
+            ? await collabStore.isPublicPluginAsync(id)
+            : Boolean(collabStore?.isPublicPlugin?.(id))
+        if (installed || isPublic) {
+          return
+        }
       }
     }
     if (isBuiltinPluginRecord(spec, id, record)) {
@@ -1689,6 +1755,22 @@ export class DatabaseAccessPolicy {
         ) {
           return
         }
+        throw new Error(`unknown record: ${spec.path}/${id}`)
+      }
+      return
+    }
+    const rbac = getRuntimePolicy().authzMode === 'rbac'
+    if (rbac && authorization && !actor) {
+      throw new Error(`unknown record: ${spec.path}/${id}`)
+    }
+    if (this.useAsyncAuthz()) {
+      if (!collabStore) {
+        if (rbac) throw new Error(`unknown record: ${spec.path}/${id}`)
+        return
+      }
+      if (spec.path === CHANNELS_COLLECTION_PATH) return
+      const target = resolveScopeTarget(spec.path, id, record)
+      if (!(await this.isRecordInWorkspaceAsync(target.collection, target.id))) {
         throw new Error(`unknown record: ${spec.path}/${id}`)
       }
       return

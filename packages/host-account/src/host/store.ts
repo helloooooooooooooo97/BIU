@@ -1085,6 +1085,22 @@ export class CollabStore {
     return this.plugins.setPluginLoadAsync(accountId, workspaceId, pluginId, loaded, now)
   }
 
+  isPluginTakenDownAsync(pluginId: string): Promise<boolean> {
+    return this.plugins.isPluginTakenDownAsync(pluginId)
+  }
+
+  hasUserPluginInstallAsync(accountId: string, workspaceId: string, pluginId: string): Promise<boolean> {
+    return this.plugins.hasUserPluginInstallAsync(accountId, workspaceId, pluginId)
+  }
+
+  isPublicPluginAsync(pluginId: string): Promise<boolean> {
+    return this.plugins.isPublicPluginAsync(pluginId)
+  }
+
+  removeUserPluginInstallAsync(accountId: string, workspaceId: string, pluginId: string): Promise<void> {
+    return this.plugins.removeUserPluginInstallAsync(accountId, workspaceId, pluginId)
+  }
+
   recordIdsAsync(workspaceId: string, collection: string): Promise<Set<string>> {
     return this.recordAccessStore.recordIdsAsync(workspaceId, collection)
   }
@@ -1199,6 +1215,44 @@ export class CollabStore {
     return this.recordAccessStore.channelBatchParticipantsAsync(workspaceId, channelId)
   }
 
+  listGrantableChannelsAsync(actorId: string, workspaceId: string) {
+    return this.recordAccessStore.listGrantableChannelsAsync(actorId, workspaceId)
+  }
+
+  cleanupChannelGrantsAsync(workspaceId: string, channelId: string): Promise<number> {
+    return this.recordAccessStore.cleanupChannelGrantsAsync(workspaceId, channelId)
+  }
+
+  memberViewGrantCountAsync(workspaceId: string, viewId: string): Promise<number> {
+    return this.recordAccessStore.memberViewGrantCountAsync(workspaceId, viewId)
+  }
+
+  memberViewGrantCountsAsync(workspaceId: string): Promise<Map<string, number>> {
+    return this.recordAccessStore.memberViewGrantCountsAsync(workspaceId)
+  }
+
+  freezeMemberViewGrantsAsync(
+    actorId: string,
+    workspaceId: string,
+    viewId: string,
+    memberIds: string[],
+    now = Date.now(),
+  ) {
+    return this.recordAccessStore.freezeMemberViewGrantsAsync(actorId, workspaceId, viewId, memberIds, now)
+  }
+
+  revokeAllMemberViewGrantsAsync(actorId: string, workspaceId: string, viewId: string) {
+    return this.recordAccessStore.revokeAllMemberViewGrantsAsync(actorId, workspaceId, viewId)
+  }
+
+  previewBatchRecordPermissionsAsync(actorId: string, collection: string, recordIds: string[]) {
+    return this.recordAccessStore.previewBatchRecordPermissionsAsync(actorId, collection, recordIds)
+  }
+
+  batchUpdateRecordPermissionsAsync(actorId: string, input: BatchPermissionApplyInput, now = Date.now()) {
+    return this.recordAccessStore.batchUpdateRecordPermissionsAsync(actorId, input, now)
+  }
+
   collectionExternalSharedIdsAsync(workspaceId: string, collection: string): Promise<Set<string>> {
     return this.policyGraph.collectionExternalSharedIdsAsync(workspaceId, collection)
   }
@@ -1217,6 +1271,10 @@ export class CollabStore {
 
   collectionInheritedSourcesAsync(workspaceId: string, collection: string, directKeys: ReadonlySet<string>) {
     return this.policyGraph.collectionInheritedSourcesAsync(workspaceId, collection, directKeys)
+  }
+
+  collectInheritingDescendantsAsync(workspaceId: string, collection: string, rootRecordId: string, maxCount = 2000) {
+    return this.policyGraph.collectInheritingDescendantsAsync(workspaceId, collection, rootRecordId, maxCount)
   }
 
   collectionRecordOwnersAsync(workspaceId: string, collection: string) {

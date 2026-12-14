@@ -54,7 +54,7 @@ import {
   HARD_DELETE_PATHS,
   collectCascadeDescendants,
   isEditorContentSpec,
-  partitionCollectionRowsByTrash,
+  partitionCollectionRowsByTrashAsync,
   rowIdOfView,
   schemaFor,
   splitPath,
@@ -86,7 +86,13 @@ export type DatabaseMutationHost = {
   access: DatabaseAccessPolicy
   query: DatabaseQueryEngine
   contentService: DatabaseContentRevisions
-  getViewCatalog: () => { remove?(id: string, accountId?: string): unknown } | undefined
+  getViewCatalog: () =>
+    | {
+        remove?(id: string, accountId?: string): unknown
+        runWithWarmedPolicyAsync?<T>(accountId: string, fn: () => Promise<T> | T, explicitWorkspaceId?: string): Promise<T>
+        flushAsync?(): Promise<void>
+      }
+    | undefined
   getRecycleAssets: () => (() => void) | undefined
   collection: (pathOrId: string) => CollectionSpec | undefined
   collections: () => Iterable<CollectionSpec>
@@ -199,9 +205,13 @@ export class DatabaseMutationEngine {
     return rows.filter((row) => idSet.has(String(row.id)))
   }
 
+  private useAsyncAuthz(): boolean {
+    return this.host.tags.hasSqlDriver() || this.host.collabStore()?.sql?.dialect === 'postgres'
+  }
+
   private async partitionRowsByTrashAsync(spec: CollectionSpec, rows: DbRecord[]): Promise<{ live: DbRecord[]; trash: DbRecord[] }> {
     const deleted = await this.host.tags.deletedIdsAsync(spec.path)
-    return partitionCollectionRowsByTrash(spec.path, rows, deleted, this.host.collabStore())
+    return partitionCollectionRowsByTrashAsync(spec.path, rows, deleted, this.host.collabStore())
   }
 
   private async isSqlBackedPagesAsync(sampleId: string): Promise<boolean> {
@@ -515,7 +525,7 @@ export class DatabaseMutationEngine {
         matched = explicitIds.length
         targets = explicitIds.slice(0, maxRecords).map((id) => ({ id, fields: options.fields! }))
       } else {
-        const viewResolved = hasView ? this.host.query.resolveViewFilter(colPath, options.viewId!) : null
+        const viewResolved = hasView ? await this.host.query.resolveViewFilterAsync(colPath, options.viewId!) : null
         const mergedFilter: Record<string, unknown> = {
           ...(viewResolved?.filter ?? {}),
           ...(options.filter ?? {}),
@@ -607,7 +617,7 @@ export class DatabaseMutationEngine {
     if (!authorization || typeof authorization.releaseCollection !== 'function') {
       return run()
     }
-    const useAsync = this.host.tags.hasSqlDriver()
+    const useAsync = this.useAsyncAuthz()
     const actor =
       useAsync && typeof authorization.currentActorAsync === 'function'
         ? await authorization.currentActorAsync()
@@ -811,7 +821,7 @@ export class DatabaseMutationEngine {
     await assertSameTableLinks(spec, patch, parts[1])
     const authorization = this.host.authorization()
     const actor = authorization
-      ? this.host.tags.hasSqlDriver() && typeof authorization.currentActorAsync === 'function'
+      ? this.useAsyncAuthz() && typeof authorization.currentActorAsync === 'function'
         ? await authorization.currentActorAsync()
         : authorization.currentActor()
       : null
@@ -1643,12 +1653,17 @@ export class DatabaseMutationEngine {
           for (const id of normalIds) {
             await this.host.tags.markDeletedAsync(spec.path, id, at)
             await this.host.shares.revokeRecordAsync(spec.path, id)
-            if (
-              spec.path === PLUGINS_COLLECTION_PATH &&
-              isMember &&
-              collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
-            ) {
-              collab.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
+            if (spec.path === PLUGINS_COLLECTION_PATH && isMember) {
+              const installed = collab?.hasUserPluginInstallAsync
+                ? await collab.hasUserPluginInstallAsync(actorAccountId, actorWorkspaceId, id)
+                : Boolean(collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id))
+              if (installed) {
+                if (collab?.removeUserPluginInstallAsync) {
+                  await collab.removeUserPluginInstallAsync(actorAccountId, actorWorkspaceId, id)
+                } else {
+                  collab?.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
+                }
+              }
             }
           }
         } else {
@@ -1722,7 +1737,7 @@ export class DatabaseMutationEngine {
     if (parentKey && ids.length) {
       const authorization = this.host.authorization()
       const actor = authorization
-        ? this.host.tags.hasSqlDriver() && typeof authorization.currentActorAsync === 'function'
+        ? this.useAsyncAuthz() && typeof authorization.currentActorAsync === 'function'
           ? await authorization.currentActorAsync()
           : authorization.currentActor()
         : null
@@ -1760,11 +1775,24 @@ export class DatabaseMutationEngine {
     // 视图是硬删除：/views 只是 savedViews 现生成的一层行，删行必须连视图本体一起删，
     // 否则下一次列表/侧边栏拉取会把它原样吐回来（表现为「删掉的视图自己弹出来」）。
     if (spec.path === VIEWS_COLLECTION_PATH) {
-      for (const key of viewRowKeys(matched)) {
-        try {
-          this.host.getViewCatalog()?.remove?.(rowIdOfView(key.collection, key.viewId), currentAccountId())
-        } catch {
-          /* 视图本体已不在（前端删视图时先走 /api/db/saved-views 整份覆盖） */
+      const viewCatalog = this.host.getViewCatalog()
+      const keys = viewRowKeys(matched)
+      if (viewCatalog?.remove && keys.length > 0) {
+        const accountId = currentAccountId()
+        const removeViews = async () => {
+          for (const key of keys) {
+            try {
+              viewCatalog.remove?.(rowIdOfView(key.collection, key.viewId), accountId)
+            } catch {
+              /* 视图本体已不在（前端删视图时先走 /api/db/saved-views 整份覆盖） */
+            }
+          }
+          await viewCatalog.flushAsync?.()
+        }
+        if (viewCatalog.runWithWarmedPolicyAsync) {
+          await viewCatalog.runWithWarmedPolicyAsync(accountId, removeViews)
+        } else {
+          await removeViews()
         }
       }
     }
@@ -1919,7 +1947,8 @@ export class DatabaseMutationEngine {
         ? await authorization.currentActorAsync()
         : authorization.currentActor()
       : null
-    const membership = !authorization || !actor ? this.host.access.workspaceMembership() : null
+    const useAsyncMembership = !authorization || !actor ? this.useAsyncAuthz() : false
+    const membership = !authorization || !actor ? (useAsyncMembership ? null : this.host.access.workspaceMembership()) : null
     const recordMapByCol = new Map<string, Map<string, DbRecord>>()
     const preloadedCols: string[] = []
 
@@ -1976,6 +2005,10 @@ export class DatabaseMutationEngine {
                   recordId: row.record_id,
                 })
           if (!dec.allowed) {
+            continue
+          }
+        } else if (useAsyncMembership) {
+          if (!(await this.host.access.isRecordInWorkspaceAsync(row.collection, row.record_id))) {
             continue
           }
         } else if (membership && !isRecordInWorkspace(membership, row.collection, row.record_id)) {

@@ -71,10 +71,21 @@ export type MemberViewMatcher = (
   accountId: string,
 ) => boolean
 
+export type MemberViewMatcherAsync = (
+  workspaceId: string,
+  viewId: string,
+  accountId: string,
+) => Promise<boolean>
+
 export type MemberViewLockChecker = (
   workspaceId: string,
   viewId: string,
 ) => boolean
+
+export type MemberViewLockCheckerAsync = (
+  workspaceId: string,
+  viewId: string,
+) => Promise<boolean>
 
 export type Decision =
   | {

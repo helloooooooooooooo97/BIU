@@ -59,7 +59,7 @@ import {
   listedColumnKeys,
   matchListFilter,
   matchQuery,
-  partitionCollectionRowsByTrash,
+  partitionCollectionRowsByTrashAsync,
   pickListedFields,
   schemaFor,
   schemaWithTagPack,
@@ -148,7 +148,7 @@ async function computePreviewStatus(
   }
   const authorization = host.authorization()
   const actor = authorization
-    ? host.tags.hasSqlDriver?.() && typeof authorization.currentActorAsync === 'function'
+    ? typeof authorization.currentActorAsync === 'function'
       ? await authorization.currentActorAsync()
       : authorization.currentActor()
     : null
@@ -356,12 +356,16 @@ export class DatabaseQueryEngine {
     }
   }
 
+  private useAsyncAuthz(): boolean {
+    return this.host.tags.hasSqlDriver() || this.host.collabStore()?.sql?.dialect === 'postgres'
+  }
+
   async loadCollectionRows(spec: CollectionSpec, query: CollectionListQuery) {
     const rows = await spec.list(query)
     const idSet = query.ids?.length ? new Set(query.ids) : null
     const listed = idSet ? rows.filter((row) => idSet.has(row.id)) : rows
     const deleted = await this.host.tags.deletedIdsAsync(spec.path)
-    const { live, trash } = partitionCollectionRowsByTrash(
+    const { live, trash } = await partitionCollectionRowsByTrashAsync(
       spec.path,
       listed,
       deleted,
@@ -409,7 +413,7 @@ export class DatabaseQueryEngine {
         : auth.currentActor()
       : null
     if (auth && actor) {
-      if (this.host.tags.hasSqlDriver() && typeof auth.preloadCollectionAsync === 'function') {
+      if (this.useAsyncAuthz() && typeof auth.preloadCollectionAsync === 'function') {
         await auth.preloadCollectionAsync(actor.workspaceId, spec.path, actor.accountId)
       } else {
         auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
@@ -458,7 +462,7 @@ export class DatabaseQueryEngine {
   ) {
     const auth = this.host.authorization()
     const actor = auth
-      ? this.host.tags.hasSqlDriver() && typeof auth.currentActorAsync === 'function'
+      ? this.useAsyncAuthz() && typeof auth.currentActorAsync === 'function'
         ? await auth.currentActorAsync()
         : auth.currentActor()
       : null
@@ -479,7 +483,7 @@ export class DatabaseQueryEngine {
     const load = specListQuery(query)
     const auth = this.host.authorization()
     const actor = auth
-      ? this.host.tags.hasSqlDriver() && typeof auth.currentActorAsync === 'function'
+      ? this.useAsyncAuthz() && typeof auth.currentActorAsync === 'function'
         ? await auth.currentActorAsync()
         : auth.currentActor()
       : null
@@ -568,7 +572,7 @@ export class DatabaseQueryEngine {
     }
     const auth = this.host.authorization()
     const actor = auth
-      ? this.host.tags.hasSqlDriver() && typeof auth.currentActorAsync === 'function'
+      ? this.useAsyncAuthz() && typeof auth.currentActorAsync === 'function'
         ? await auth.currentActorAsync()
         : auth.currentActor()
       : null
@@ -614,7 +618,7 @@ export class DatabaseQueryEngine {
         : auth.currentActor()
       : null
     if (auth && actor) {
-      if (this.host.tags.hasSqlDriver() && typeof auth.preloadCollectionAsync === 'function') {
+      if (this.useAsyncAuthz() && typeof auth.preloadCollectionAsync === 'function') {
         await auth.preloadCollectionAsync(actor.workspaceId, spec.path, actor.accountId)
       } else {
         auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
@@ -658,13 +662,25 @@ export class DatabaseQueryEngine {
       return { rows, personal: rows, workspace: rows, shared: rows }
     }
     await this.host.access.warmCollectionOverlayAsync(collection, actor.workspaceId)
+    if (this.listRemapsRecords(collection)) {
+      const extraCols = new Set<string>()
+      for (const row of rows) {
+        const target = resolveScopeTarget(collection, String(row.id ?? ''), row)
+        if (target.collection && target.collection !== collection) extraCols.add(target.collection)
+      }
+      if (extraCols.size > 0) {
+        await Promise.all(
+          [...extraCols].map((col) => this.host.access.warmCollectionOverlayAsync(col, actor.workspaceId)),
+        )
+      }
+    }
     const isExternal = await this.host.access.isCurrentActorExternalAsync()
     return this.host.access.withReadScope(() => {
       const personal: DbRecord[] = []
       const workspace: DbRecord[] = []
       const shared: DbRecord[] = []
       for (const row of rows) {
-        const bucket = this.host.access.scopeBucketFor(collection, row, isExternal)
+        const bucket = this.host.access.scopeBucketFor(collection, row, isExternal, actor)
         if (bucket.workspace) workspace.push(row)
         if (bucket.personal) personal.push(row)
         if (bucket.shared) shared.push(row)
@@ -712,7 +728,7 @@ export class DatabaseQueryEngine {
         : auth.currentActor()
       : null
     if (auth && actor) {
-      if (this.host.tags.hasSqlDriver() && typeof auth.preloadCollectionAsync === 'function') {
+      if (this.useAsyncAuthz() && typeof auth.preloadCollectionAsync === 'function') {
         await auth.preloadCollectionAsync(actor.workspaceId, spec.path, actor.accountId)
       } else {
         auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
@@ -756,7 +772,7 @@ export class DatabaseQueryEngine {
   private async listDataOverview(spec: CollectionSpec, filter?: Record<string, unknown>, page?: ListPage) {
     const auth = this.host.authorization()
     const actor = auth
-      ? this.host.tags.hasSqlDriver() && typeof auth.currentActorAsync === 'function'
+      ? this.useAsyncAuthz() && typeof auth.currentActorAsync === 'function'
         ? await auth.currentActorAsync()
         : auth.currentActor()
       : null
@@ -843,7 +859,7 @@ export class DatabaseQueryEngine {
     const query: CollectionListQuery = { q: '', trash: false }
     const auth = this.host.authorization()
     const actor = auth
-      ? this.host.tags.hasSqlDriver() && typeof auth.currentActorAsync === 'function'
+      ? this.useAsyncAuthz() && typeof auth.currentActorAsync === 'function'
         ? await auth.currentActorAsync()
         : auth.currentActor()
       : null
@@ -908,7 +924,7 @@ export class DatabaseQueryEngine {
       if (auth && actor && !preloadedSet.has(colPath)) {
         preloadedSet.add(colPath)
         preloadedSources.push(colPath)
-        if (this.host.tags.hasSqlDriver() && typeof auth.preloadCollectionAsync === 'function') {
+        if (this.useAsyncAuthz() && typeof auth.preloadCollectionAsync === 'function') {
           await auth.preloadCollectionAsync(actor.workspaceId, colPath, actor.accountId)
         } else {
           auth.preloadCollection(actor.workspaceId, colPath, actor.accountId)
@@ -1153,7 +1169,7 @@ export class DatabaseQueryEngine {
     if (ids?.length) query.ids = ids
     const auth = this.host.authorization()
     const actor = auth
-      ? this.host.tags.hasSqlDriver() && typeof auth.currentActorAsync === 'function'
+      ? this.useAsyncAuthz() && typeof auth.currentActorAsync === 'function'
         ? await auth.currentActorAsync()
         : auth.currentActor()
       : null
@@ -1199,7 +1215,7 @@ export class DatabaseQueryEngine {
       }
     }
     if (auth && actor) {
-      if (this.host.tags.hasSqlDriver() && typeof auth.preloadCollectionAsync === 'function') {
+      if (this.useAsyncAuthz() && typeof auth.preloadCollectionAsync === 'function') {
         await auth.preloadCollectionAsync(actor.workspaceId, spec.path, actor.accountId)
       } else {
         auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
@@ -1459,7 +1475,7 @@ export class DatabaseQueryEngine {
       }
     }
     if (auth && actor) {
-      if (this.host.tags.hasSqlDriver() && typeof auth.preloadCollectionAsync === 'function') {
+      if (this.useAsyncAuthz() && typeof auth.preloadCollectionAsync === 'function') {
         await auth.preloadCollectionAsync(actor.workspaceId, spec.path, actor.accountId)
       } else {
         auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
@@ -1620,7 +1636,7 @@ export class DatabaseQueryEngine {
     const allowedKeys = new Set<string>()
     const auth = this.host.authorization()
     const actor = auth
-      ? this.host.tags.hasSqlDriver() && typeof auth.currentActorAsync === 'function'
+      ? this.useAsyncAuthz() && typeof auth.currentActorAsync === 'function'
         ? await auth.currentActorAsync()
         : auth.currentActor()
       : null
@@ -1629,7 +1645,7 @@ export class DatabaseQueryEngine {
       const liveIds = deleted.size ? ids.filter((recId) => !deleted.has(recId)) : ids
       if (!liveIds.length) continue
       if (auth && actor) {
-        if (this.host.tags.hasSqlDriver() && typeof auth.preloadCollectionAsync === 'function') {
+        if (this.useAsyncAuthz() && typeof auth.preloadCollectionAsync === 'function') {
           await auth.preloadCollectionAsync(actor.workspaceId, col, actor.accountId)
         } else {
           auth.preloadCollection(actor.workspaceId, col, actor.accountId)
@@ -1705,5 +1721,22 @@ export class DatabaseQueryEngine {
       ...(typeof hit.sortField === 'string' && hit.sortField ? { sortField: hit.sortField } : {}),
       ...(hit.sortDir === 'desc' || hit.sortDir === 'asc' ? { sortDir: hit.sortDir } : {}),
     }
+  }
+
+  async resolveViewFilterAsync(collectionPath: string, viewId: string): Promise<{
+    viewId: string
+    viewName: string
+    filter: Record<string, unknown>
+    q?: string
+    sortField?: string
+    sortDir?: 'asc' | 'desc'
+  }> {
+    const savedViews = this.host.getSavedViews()
+    if (!savedViews) return this.resolveViewFilter(collectionPath, viewId)
+    return savedViews.runWithWarmedPolicyAsync(currentAccountId(), async () => {
+      const resolved = this.resolveViewFilter(collectionPath, viewId)
+      await savedViews.flushAsync()
+      return resolved
+    })
   }
 }

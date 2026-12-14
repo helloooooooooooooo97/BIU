@@ -1276,4 +1276,108 @@ export class PluginStore {
     )
     return Number(inserted.changes)
   }
+
+  private async ensurePublicReleasesLoadedAsync(): Promise<boolean> {
+    if (this.publicReleasesByPlugin !== null) return true
+    this.publicReleasesCacheMisses += 1
+    try {
+      const rows = await this.sql.query<{
+        plugin_id: string
+        version_hash: string
+        version_label: string
+        author_account_id: string
+        author_name: string
+        manifest_json: string
+        approved_by: string
+        approved_at: number
+      }>(
+        `SELECT plugin_id, version_hash, version_label, author_account_id, author_name, manifest_json, approved_by, approved_at
+         FROM plugin_public_releases
+         ORDER BY approved_at DESC
+         LIMIT ?`,
+        [HOT_CACHE_MAX_ENTRIES + 1],
+      )
+      if (rows.length <= HOT_CACHE_MAX_ENTRIES) {
+        const byPlugin = new Map<string, PublicPluginReleaseInfo[]>()
+        const all: PublicPluginReleaseInfo[] = []
+        for (const row of rows) {
+          const item = this.mapPublicReleaseRow(row)
+          all.push(item)
+          let list = byPlugin.get(item.pluginId)
+          if (!list) {
+            list = []
+            byPlugin.set(item.pluginId, list)
+          }
+          list.push(item)
+        }
+        this.publicReleasesByPlugin = byPlugin
+        this.publicReleasesAll = all
+        this.publicReleasesComplete = true
+      } else {
+        this.publicReleasesByPlugin = new Map()
+        this.publicReleasesAll = null
+        this.publicReleasesComplete = false
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private async getRawPublicReleasesForPluginAsync(cleanId: string): Promise<PublicPluginReleaseInfo[]> {
+    const wasLoaded = this.publicReleasesByPlugin !== null
+    if (!(await this.ensurePublicReleasesLoadedAsync())) return []
+    if (this.publicReleasesComplete) {
+      if (wasLoaded) this.publicReleasesCacheHits += 1
+      return this.publicReleasesByPlugin!.get(cleanId) ?? []
+    }
+    const fallbackHit = this.publicReleasesPerPluginFallback.get(cleanId)
+    if (fallbackHit !== undefined) {
+      this.publicReleasesCacheHits += 1
+      return fallbackHit
+    }
+    if (wasLoaded) this.publicReleasesCacheMisses += 1
+    try {
+      const rows = await this.sql.query<{
+        plugin_id: string
+        version_hash: string
+        version_label: string
+        author_account_id: string
+        author_name: string
+        manifest_json: string
+        approved_by: string
+        approved_at: number
+      }>(
+        `SELECT plugin_id, version_hash, version_label, author_account_id, author_name, manifest_json, approved_by, approved_at
+         FROM plugin_public_releases WHERE plugin_id = ? ORDER BY approved_at DESC`,
+        [cleanId],
+      )
+      const list = rows.map((row) => this.mapPublicReleaseRow(row))
+      setBounded(this.publicReleasesPerPluginFallback, cleanId, list, HOT_CACHE_MAX_ENTRIES)
+      return list
+    } catch {
+      return []
+    }
+  }
+
+  async isPublicPluginAsync(pluginId: string): Promise<boolean> {
+    const cleanId = pluginId.trim()
+    if (!cleanId || (await this.isPluginTakenDownAsync(cleanId))) return false
+    return (await this.getRawPublicReleasesForPluginAsync(cleanId)).length > 0
+  }
+
+  async removeUserPluginInstallAsync(accountId: string, workspaceId: string, pluginId: string): Promise<void> {
+    await this.core.requireMemberAsync(accountId, workspaceId)
+    const cleanId = pluginId.trim()
+    if (!/^[a-z][a-z0-9-]{1,40}$/.test(cleanId)) throw new CollabError('插件 ID 不合法', 400)
+    try {
+      await this.sql.execute(
+        'DELETE FROM plugin_user_installs WHERE workspace_id = ? AND account_id = ? AND plugin_id = ?',
+        [workspaceId, accountId, cleanId],
+      )
+    } catch {
+      /* ignore */
+    }
+    this.invalidateUserInstallsCache(workspaceId, accountId)
+  }
 }
