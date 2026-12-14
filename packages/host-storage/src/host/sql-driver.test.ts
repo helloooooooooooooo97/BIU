@@ -7,9 +7,9 @@ import {
   getSharedSqlitePoolStatsSnapshot,
   getSharedSqliteReadPoolStatsSnapshot,
 } from './sql-observer.ts'
+import { peekSharedSqliteReadPoolStats } from '@biu/host-drivers-local'
 import { SqliteAsyncDriver } from './sqlite-async-driver.ts'
 import { sharedSqlitePoolStats } from './sqlite-pool.ts'
-import { peekSharedSqliteReadPoolStats } from './sqlite-read-pool.ts'
 
 test('SqliteAsyncDriver supports CRUD, typed params, transactions, rollback, and healthCheck', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sql-driver-sqlite-'))

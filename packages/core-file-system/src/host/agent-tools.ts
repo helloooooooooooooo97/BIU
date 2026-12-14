@@ -55,6 +55,17 @@ export type DatabaseToolsTarget = {
     sortField?: string
     sortDir?: 'asc' | 'desc'
   }
+  resolveViewFilterAsync?(
+    collectionPath: string,
+    viewId: string,
+  ): Promise<{
+    viewId: string
+    viewName: string
+    filter: Record<string, unknown>
+    q?: string
+    sortField?: string
+    sortDir?: 'asc' | 'desc'
+  }>
   batchUpdate?(
     collectionPath: string,
     options: {
@@ -204,13 +215,17 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
     },
     execution: 'parallel',
     annotations: { readOnly: true, idempotent: true },
-    execute: (args) => {
+    execute: async (args) => {
       const path = String(args.path)
       const countOnly = args.count_only === true
       const rawViewId = args.view_id ?? args.viewId
       const viewResolved =
-        typeof rawViewId === 'string' && rawViewId.trim() && db.resolveViewFilter
-          ? db.resolveViewFilter(path, rawViewId.trim())
+        typeof rawViewId === 'string' && rawViewId.trim()
+          ? db.resolveViewFilterAsync
+            ? await db.resolveViewFilterAsync(path, rawViewId.trim())
+            : db.resolveViewFilter
+              ? db.resolveViewFilter(path, rawViewId.trim())
+              : null
           : null
       const explicitFilter = asFilter(args.filter)
       const mergedFilter =

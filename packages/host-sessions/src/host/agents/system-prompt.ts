@@ -29,8 +29,24 @@ export function formatReplyLanguageHint(locale?: string | null): string {
   return '回复语言偏好：用户当前界面语言为简体中文（zh-CN）。当用户未明确使用或指定其他语言时（包括无明确语言特征的符号/标点/数字等输入），默认使用简体中文回复；若用户使用其他语言提问，请跟随用户的语言回复。'
 }
 
+export type PromptSectionSyncFn = (locale?: PromptLocale | null) => string
+export type PromptSectionAsyncFn = (locale?: PromptLocale | null) => Promise<string> | string
+
+export type PromptSectionSource =
+  | string
+  | PromptSectionSyncFn
+  | {
+      sync?: PromptSectionSyncFn
+      async: PromptSectionAsyncFn
+    }
+
+type RegisteredSection = {
+  sync?: PromptSectionSyncFn
+  async?: PromptSectionAsyncFn
+}
+
 export class SystemPromptService extends Service {
-  private sections = new Map<string, (locale?: PromptLocale | null) => string>()
+  private sections = new Map<string, RegisteredSection>()
   private defaultLocale: PromptLocale | null = null
 
   constructor(ctx: Context) {
@@ -45,35 +61,41 @@ export class SystemPromptService extends Service {
     return this.defaultLocale
   }
 
-  register(id: string, source: string | ((locale?: PromptLocale | null) => string)) {
+  register(id: string, source: PromptSectionSource) {
+    const entry: RegisteredSection =
+      typeof source === 'string'
+        ? { sync: () => source, async: () => source }
+        : typeof source === 'function'
+          ? { sync: source, async: source }
+          : { sync: source.sync, async: source.async }
     return this.ctx.effect(() => {
-      this.sections.set(id, typeof source === 'string' ? () => source : source)
+      this.sections.set(id, entry)
       return () => this.sections.delete(id)
     }, `systemPrompt.register ${id}`)
   }
 
-  assemble(live?: LiveUiContext, options?: AssemblePromptOptions) {
-    const resolvedLocale =
+  private resolveLocale(live?: LiveUiContext, options?: AssemblePromptOptions): PromptLocale | null {
+    return (
       normalizePromptLocale(options?.locale) ??
       normalizePromptLocale((live as LiveUiContextWithLocale | undefined)?.locale) ??
       currentPromptLocale() ??
       this.defaultLocale
-    const parts = runWithPromptLocale(resolvedLocale, () =>
-      [...this.sections.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([id, source]) => {
-          const text = source(resolvedLocale).trim()
-          if (
-            id === 'base' &&
-            resolvedLocale === 'en-US' &&
-            text === DEFAULT_BASE_PROMPT_ZH
-          ) {
-            return DEFAULT_BASE_PROMPT_EN
-          }
-          return text
-        })
-        .filter(Boolean),
     )
+  }
+
+  private normalizeSectionText(id: string, raw: string, resolvedLocale: PromptLocale | null): string {
+    const text = raw.trim()
+    if (
+      id === 'base' &&
+      resolvedLocale === 'en-US' &&
+      text === DEFAULT_BASE_PROMPT_ZH
+    ) {
+      return DEFAULT_BASE_PROMPT_EN
+    }
+    return text
+  }
+
+  private finalizeParts(parts: string[], live: LiveUiContext | undefined, resolvedLocale: PromptLocale | null): string {
     const tools = this.ctx.tools?.names() ?? []
     if (resolvedLocale === 'en-US') {
       parts.push(
@@ -87,6 +109,39 @@ export class SystemPromptService extends Service {
     const ui = formatLiveUiContext(live, resolvedLocale)
     if (ui) parts.push(ui)
     return parts.join('\n')
+  }
+
+  assemble(live?: LiveUiContext, options?: AssemblePromptOptions) {
+    const resolvedLocale = this.resolveLocale(live, options)
+    const parts = runWithPromptLocale(resolvedLocale, () =>
+      [...this.sections.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([id, entry]) => {
+          if (!entry.sync) return ''
+          return this.normalizeSectionText(id, entry.sync(resolvedLocale), resolvedLocale)
+        })
+        .filter(Boolean),
+    )
+    return this.finalizeParts(parts, live, resolvedLocale)
+  }
+
+  async assembleAsync(live?: LiveUiContext, options?: AssemblePromptOptions): Promise<string> {
+    const resolvedLocale = this.resolveLocale(live, options)
+    const parts = await runWithPromptLocale(resolvedLocale, async () => {
+      const sorted = [...this.sections.entries()].sort(([a], [b]) => a.localeCompare(b))
+      const out: string[] = []
+      for (const [id, entry] of sorted) {
+        const raw = entry.async
+          ? await entry.async(resolvedLocale)
+          : entry.sync
+            ? entry.sync(resolvedLocale)
+            : ''
+        const text = this.normalizeSectionText(id, raw, resolvedLocale)
+        if (text) out.push(text)
+      }
+      return out
+    })
+    return this.finalizeParts(parts, live, resolvedLocale)
   }
 }
 

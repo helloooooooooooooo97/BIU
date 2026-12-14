@@ -3,9 +3,8 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import Piscina from 'piscina'
-import { assertSqliteAllowed } from './sqlite-open.ts'
-import { registerSqliteReadPoolStatsProvider } from './sql-observer.ts'
-import { getSqliteObserver } from './sqlite-pool.ts'
+import { assertSqliteAllowed } from '@biu/host-runtime/env'
+import { getSqlObserver, registerSqliteReadPoolStatsProvider } from '@biu/host-storage/sql-observer'
 
 export interface SqliteReadPoolOptions {
   minThreads?: number
@@ -82,7 +81,7 @@ export class SqliteReadPool {
   }
 
   private async runObserved<T>(sql: string, op: 'all' | 'get', fn: () => Promise<T>): Promise<T> {
-    const obs = getSqliteObserver()
+    const obs = getSqlObserver()
     if (!obs) return fn()
     const start = performance.now()
     try {

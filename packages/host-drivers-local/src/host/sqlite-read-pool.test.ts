@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, test } from 'vitest'
+import { openSqlite } from '@biu/host-storage/sqlite'
 import { SqliteReadPool } from './sqlite-read-pool.ts'
 
 const dirs: string[] = []
@@ -20,8 +20,7 @@ describe('SqliteReadPool (piscina worker_threads)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-read-pool-'))
     dirs.push(dir)
     const dbPath = join(dir, 'test.sqlite')
-    const db = new DatabaseSync(dbPath)
-    db.exec('PRAGMA journal_mode = WAL')
+    const db = openSqlite(dbPath)
     db.exec(`
       CREATE TABLE docs (id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL);
       CREATE VIRTUAL TABLE docs_fts USING fts5(title, body, content='docs', content_rowid='id');

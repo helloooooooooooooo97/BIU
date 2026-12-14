@@ -266,9 +266,20 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     }
     return activeDataLocation() === 'device'
   }
-  const shareSnapshotOpts = (query: URLSearchParams, share?: { workspaceId?: string }) => {
+  const resolveShareWorkspaceIdAsync = async (
+    collabStore: ReturnType<typeof resolveShareCollabStore>,
+    explicitWs?: string,
+  ): Promise<string> => {
+    const direct = String(explicitWs ?? '').trim() || currentRequestWorkspaceId().trim()
+    if (direct) return direct
+    if (collabStore?.activeWorkspaceIdAsync) {
+      return String((await collabStore.activeWorkspaceIdAsync()) ?? '').trim()
+    }
+    return String(collabStore?.activeWorkspaceId?.() ?? '').trim()
+  }
+  const shareSnapshotOptsAsync = async (query: URLSearchParams, share?: { workspaceId?: string }) => {
     const collabStore = resolveShareCollabStore()
-    const workspaceId = share?.workspaceId || currentRequestWorkspaceId() || collabStore?.activeWorkspaceId?.() || ''
+    const workspaceId = await resolveShareWorkspaceIdAsync(collabStore, share?.workspaceId)
     const includeAllViewRecords = isLocalDeviceShare(workspaceId)
     if (query.get('contents') === 'all') {
       return { contentIds: 'all' as const, shares, collabStore, workspaceId, includeAllViewRecords }
@@ -422,7 +433,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       return
     }
     const collabStore = resolveShareCollabStore()
-    const workspaceId = reqWorkspaceId || collabStore?.activeWorkspaceId?.() || ''
+    const workspaceId = await resolveShareWorkspaceIdAsync(collabStore, reqWorkspaceId)
     const share = await shares.findRecordAsync(collection, recordId, reqWorkspaceId || undefined)
     let viewPublicStats: { matchedCount: number; publicCount: number } | undefined
     const rawIncludeStats = route.query.get('includeStats') ?? route.query.get('stats')
@@ -451,8 +462,15 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
           sourceTitle: string
         })
       | null = null
-    if (activeDataLocation() === 'cloud' && workspaceId && collabStore?.recordInheritance && recordId) {
-      const info = collabStore.recordInheritance(workspaceId, collection, recordId)
+    if (
+      activeDataLocation() === 'cloud' &&
+      workspaceId &&
+      (collabStore?.recordInheritanceAsync || collabStore?.recordInheritance) &&
+      recordId
+    ) {
+      const info = collabStore.recordInheritanceAsync
+        ? await collabStore.recordInheritanceAsync(workspaceId, collection, recordId)
+        : collabStore.recordInheritance!(workspaceId, collection, recordId)
       let parentTitle = ''
       if (info.parent) {
         try {
@@ -506,10 +524,13 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       normalizeCollectionPath(collection) === VIEWS_COLLECTION_PATH
         ? (parseViewShareRecordId(recordId)?.targetCollection || collection)
         : collection
+    const extStore = getAccountService(ctx)?.store
     const allowExternalShare =
       !workspaceId || isLocalDeviceShare(workspaceId)
         ? true
-        : (getAccountService(ctx)?.store?.isExternalShareAllowed?.(workspaceId, effectiveExternalCollection) ?? true)
+        : extStore?.isExternalShareAllowedAsync
+          ? await extStore.isExternalShareAllowedAsync(workspaceId, effectiveExternalCollection)
+          : (extStore?.isExternalShareAllowed?.(workspaceId, effectiveExternalCollection) ?? true)
     route.send(200, {
       share: share ? { ...share, url: publicShareUrl(route.req, share.token) } : null,
       allowExternalShare,
@@ -566,11 +587,14 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
         route.send(200, { share: null })
         return
       }
-      if (
-        shareWsId &&
-        !isLocalDeviceShare(shareWsId) &&
-        getAccountService(ctx)?.store?.isExternalShareAllowed?.(shareWsId, policyCollection) === false
-      ) {
+      const postExtStore = getAccountService(ctx)?.store
+      const extAllowed =
+        !shareWsId || isLocalDeviceShare(shareWsId)
+          ? true
+          : postExtStore?.isExternalShareAllowedAsync
+            ? await postExtStore.isExternalShareAllowedAsync(shareWsId, policyCollection)
+            : (postExtStore?.isExternalShareAllowed?.(shareWsId, policyCollection) ?? true)
+      if (!extAllowed) {
         route.send(403, { error: '当前空间已关闭该数据类型的外部分享，请联系管理员在设置 → 工作区 → 权限中开启' })
         return
       }
@@ -655,8 +679,9 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     if (!(await verifySharePassword(route, token, share, body))) return
     rememberShareLan(route, share.workspaceId)
     try {
+      const snapOpts = await shareSnapshotOptsAsync(route.query, share)
       const snapshot = await runInShareContext(share, () =>
-        buildShareSnapshot(db, savedViews, share, shareSnapshotOpts(route.query, share)),
+        buildShareSnapshot(db, savedViews, share, snapOpts),
       )
       route.send(200, snapshot)
     } catch (error) {
@@ -687,7 +712,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     const recordId = route.params.recordId ?? ''
     try {
       const collabStore = resolveShareCollabStore()
-      const workspaceId = share.workspaceId || currentRequestWorkspaceId() || collabStore?.activeWorkspaceId?.() || ''
+      const workspaceId = await resolveShareWorkspaceIdAsync(collabStore, share.workspaceId)
       const includeAllViewRecords = isLocalDeviceShare(workspaceId)
       const snapshot = await runInShareContext(share, () =>
         buildShareSnapshot(db, savedViews, share, {
@@ -730,7 +755,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     try {
       const record = route.query.get('record') || ''
       const collabStore = resolveShareCollabStore()
-      const workspaceId = share.workspaceId || currentRequestWorkspaceId() || collabStore?.activeWorkspaceId?.() || ''
+      const workspaceId = await resolveShareWorkspaceIdAsync(collabStore, share.workspaceId)
       const includeAllViewRecords = isLocalDeviceShare(workspaceId)
       const cacheKey = `${token}\0${record}\0${workspaceId}\0${share.updatedAt ?? 0}`
       const gen = db.cacheGeneration()
@@ -773,10 +798,13 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
   const shareAllowsPlugin = async (share: ShareRecord, id: string, recordHint = '') => {
     if (!share.sharePlugins || !isSharePluginId(id)) return false
     const collabStore = resolveShareCollabStore()
-    if (collabStore?.isPluginTakenDown?.(id)) return false
+    const takenDown = collabStore?.isPluginTakenDownAsync
+      ? await collabStore.isPluginTakenDownAsync(id)
+      : Boolean(collabStore?.isPluginTakenDown?.(id))
+    if (takenDown) return false
     const pluginStore = getPluginStorePort(ctx)
     if (pluginStore?.isTakenDown?.(id)) return false
-    const workspaceId = share.workspaceId || currentRequestWorkspaceId() || collabStore?.activeWorkspaceId?.() || ''
+    const workspaceId = await resolveShareWorkspaceIdAsync(collabStore, share.workspaceId)
     const includeAllViewRecords = isLocalDeviceShare(workspaceId)
     const snapshot = await runInShareContext(share, () =>
       buildShareSnapshot(db, savedViews, share, {

@@ -245,15 +245,14 @@ function createScopedBacklinkResolver(
     if (!live.length) return colMap
 
     const auth = host.authorization?.()
-    const useAsync = host.tags.hasSqlDriver()
     const actor = auth
-      ? useAsync && typeof auth.currentActorAsync === 'function'
+      ? typeof auth.currentActorAsync === 'function'
         ? await auth.currentActorAsync()
         : auth.currentActor()
       : null
     let visible: DbRecord[]
     if (auth && actor) {
-      if (useAsync && typeof auth.preloadCollectionAsync === 'function') {
+      if (typeof auth.preloadCollectionAsync === 'function') {
         await auth.preloadCollectionAsync(actor.workspaceId, collection, actor.accountId)
       } else {
         auth.preloadCollection(actor.workspaceId, collection, actor.accountId)

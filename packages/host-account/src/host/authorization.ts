@@ -21,7 +21,9 @@ import {
   type Decision,
   type GrantSubjectType,
   type MemberViewLockChecker,
+  type MemberViewLockCheckerAsync,
   type MemberViewMatcher,
+  type MemberViewMatcherAsync,
   type MembershipPair,
   type PolicyRow,
   type RecordResourceRef,
@@ -92,7 +94,9 @@ export {
   type Decision,
   type GrantSubjectType,
   type MemberViewLockChecker,
+  type MemberViewLockCheckerAsync,
   type MemberViewMatcher,
+  type MemberViewMatcherAsync,
   type ResourcePolicyInput,
   type ResourceRef,
   type ResourceRole,
@@ -119,7 +123,9 @@ function setBoundedAuthz<K, V>(map: Map<K, V>, key: K, value: V, max: number) {
 
 export class AuthorizationService {
   private memberViewMatcher?: MemberViewMatcher
+  private memberViewMatcherAsync?: MemberViewMatcherAsync
   private memberViewLockChecker?: MemberViewLockChecker
+  private memberViewLockCheckerAsync?: MemberViewLockCheckerAsync
   private agentShareCap?: (workspaceId: string) => 'viewer' | 'editor'
   private agentShareCapAsync?: (workspaceId: string) => Promise<'viewer' | 'editor'>
   private memberViewMatchCache = new Map<string, boolean>()
@@ -386,14 +392,32 @@ export class AuthorizationService {
     this.memberViewMatchCache.clear()
   }
 
+  /** 注册异步 `/workspace-members` 管理员锁定视图匹配器（PG / SqlDriverPort 路径使用，避免同步 SQLite）。 */
+  setMemberViewMatcherAsync(matcher: MemberViewMatcherAsync) {
+    this.memberViewMatcherAsync = matcher
+    this.memberViewMatchCache.clear()
+  }
+
   /** 注册 `/workspace-members` 锁定视图校验器，防止对非锁定视图建立动态授权。 */
   setMemberViewLockChecker(checker: MemberViewLockChecker) {
     this.memberViewLockChecker = checker
   }
 
+  /** 注册异步 `/workspace-members` 锁定视图校验器（确保 PG 视图水合后再校验）。 */
+  setMemberViewLockCheckerAsync(checker: MemberViewLockCheckerAsync) {
+    this.memberViewLockCheckerAsync = checker
+  }
+
   isLockedMemberView(workspaceId: string, viewId: string): boolean {
     if (!this.memberViewLockChecker) return false
     return this.memberViewLockChecker(workspaceId, viewId)
+  }
+
+  async isLockedMemberViewAsync(workspaceId: string, viewId: string): Promise<boolean> {
+    if (this.memberViewLockCheckerAsync) {
+      return Boolean(await this.memberViewLockCheckerAsync(workspaceId, viewId))
+    }
+    return this.isLockedMemberView(workspaceId, viewId)
   }
 
   matchesMemberView(workspaceId: string, viewId: string, accountId: string): boolean {
@@ -402,6 +426,19 @@ export class AuthorizationService {
     const cached = this.memberViewMatchCache.get(key)
     if (cached !== undefined) return cached
     const matched = Boolean(this.memberViewMatcher(workspaceId, viewId, accountId))
+    setBoundedAuthz(this.memberViewMatchCache, key, matched, 4096)
+    return matched
+  }
+
+  async matchesMemberViewAsync(workspaceId: string, viewId: string, accountId: string): Promise<boolean> {
+    if (!workspaceId || !viewId || !accountId) return false
+    if (!this.memberViewMatcherAsync && !this.memberViewMatcher) return false
+    const key = `${workspaceId}\t${viewId}\t${accountId}`
+    const cached = this.memberViewMatchCache.get(key)
+    if (cached !== undefined) return cached
+    const matched = this.memberViewMatcherAsync
+      ? Boolean(await this.memberViewMatcherAsync(workspaceId, viewId, accountId))
+      : Boolean(this.memberViewMatcher!(workspaceId, viewId, accountId))
     setBoundedAuthz(this.memberViewMatchCache, key, matched, 4096)
     return matched
   }
@@ -966,7 +1003,7 @@ export class AuthorizationService {
       return
     }
     const loaded = await loadCollectionScanAsync(this.sql, workspaceId, collection, accountId, {
-      matchesMemberView: (ws, viewId, acc) => this.matchesMemberView(ws, viewId, acc),
+      matchesMemberViewAsync: (ws, viewId, acc) => this.matchesMemberViewAsync(ws, viewId, acc),
       matchesChannelAsync: (ws, chId, acc) => this.matchesChannelAsync(ws, chId, acc),
       getMembershipPairAsync: (acc, ws) => this.membershipPairAsync(acc, ws),
     })
@@ -1062,7 +1099,7 @@ export class AuthorizationService {
     if (policy && !isOwner && subjectType === 'account' && subjectId === actorId) {
       throw new Error('permission denied: CANNOT_MODIFY_OWN_GRANT')
     }
-    if (subjectType === 'member_view' && !this.isLockedMemberView(resource.workspaceId, subjectId)) {
+    if (subjectType === 'member_view' && !(await this.isLockedMemberViewAsync(resource.workspaceId, subjectId))) {
       throw new Error('permission denied: LOCKED_MEMBER_VIEW_REQUIRED')
     }
     if (subjectType === 'channel' && !(await this.isGrantableChannelAsync(resource.workspaceId, subjectId, actorId))) {
@@ -1283,7 +1320,7 @@ export class AuthorizationService {
       getPolicyAsync: (res) => this.policyAsync(res),
       getDirectRoleAsync: (acc, res) =>
         resolveDirectRoleAsync(this.sql, this.scans, acc, res, {
-          matchesMemberView: (ws, viewId, accountId) => this.matchesMemberView(ws, viewId, accountId),
+          matchesMemberViewAsync: (ws, viewId, accountId) => this.matchesMemberViewAsync(ws, viewId, accountId),
           matchesChannelAsync: (ws, chId, accountId) => this.matchesChannelAsync(ws, chId, accountId),
         }),
       getMembershipPairAsync: (acc, ws) => this.membershipPairAsync(acc, ws),

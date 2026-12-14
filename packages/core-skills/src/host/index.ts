@@ -24,6 +24,7 @@ import {
   getBlobPort,
   getObservabilityPort,
   getSqlDriverPort,
+  type AccountActorPort,
   type BlobStorePort,
 } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
@@ -93,7 +94,10 @@ export class SkillsService extends Service {
       }
     }, 'skills.workspace-cleanup')
     ctx.inject(['systemPrompt'], (inner) => {
-      inner.systemPrompt.register('skills', () => this.promptSection())
+      inner.systemPrompt.register('skills', {
+        sync: (locale) => this.promptSection(locale),
+        async: (locale) => this.promptSectionAsync(locale),
+      })
     })
     ctx.inject(['database'], (inner) => {
       inner.database.register(skillsCollection(this))
@@ -205,14 +209,18 @@ export class SkillsService extends Service {
     if (getRuntimePolicy().authzMode !== 'rbac') return true
     const authz = getAccountPort(this.ctx)?.authorization as
       | (NonNullable<ReturnType<typeof getAccountPort>>['authorization'] & {
+          currentActorAsync?: () => Promise<AccountActorPort | null>
           authorizeAsync?: (
-            actor: unknown,
+            actor: AccountActorPort,
             action: string,
             target: unknown,
           ) => Promise<{ allowed: boolean }>
         })
       | undefined
-    const actor = authz?.currentActor?.()
+    const actor =
+      typeof authz?.currentActorAsync === 'function'
+        ? await authz.currentActorAsync()
+        : authz?.currentActor?.()
     if (!authz || !actor) return true
     if (typeof authz.authorizeAsync === 'function') {
       return (
@@ -918,7 +926,7 @@ export class SkillsService extends Service {
     return removed
   }
 
-  promptSection(locale?: string | null) {
+  private formatPromptSection(skills: SkillRecord[], manual: SkillRecord[], locale?: string | null): string {
     const isEn = (normalizePromptLocale(locale) ?? currentPromptLocale()) === 'en-US'
     const howto = isEn
       ? [
@@ -931,20 +939,6 @@ export class SkillsService extends Service {
           '纯正文只写 notes。额外文件用 bash 直接读写技能目录 .biu/skill/<id>/；已落盘的文件见记录的 fileList 字段。',
           'source 写上游 URL（仓库或具体 md），版权可追溯。',
         ]
-    const sessionId = currentSessionId()
-    const raw = this.activeStore()?.list() ?? []
-    const skills: SkillRecord[] = []
-    const manual: SkillRecord[] = []
-    for (const skill of raw) {
-      if (!skill.description.trim() || !this.canReadSkill(skill.id)) continue
-      if (sessionId) {
-        const act = this.resolveSkillAgentActivation(skill, sessionId)
-        if (act.autoInject) skills.push(skill)
-        else if (act.active) manual.push(skill)
-      } else if (this.resolveSkillViewerActivation(skill).enabled) {
-        skills.push(skill)
-      }
-    }
     const lines = skills.map((skill) => {
       if (isEn) {
         const src = skill.source ? ` (source: ${skill.source})` : ''
@@ -978,6 +972,43 @@ export class SkillsService extends Service {
       ...manualLine,
       '</available_skills>',
     ].join('\n')
+  }
+
+  promptSection(locale?: string | null) {
+    const sessionId = currentSessionId()
+    const raw = this.activeStore()?.list() ?? []
+    const skills: SkillRecord[] = []
+    const manual: SkillRecord[] = []
+    for (const skill of raw) {
+      if (!skill.description.trim() || !this.canReadSkill(skill.id)) continue
+      if (sessionId) {
+        const act = this.resolveSkillAgentActivation(skill, sessionId)
+        if (act.autoInject) skills.push(skill)
+        else if (act.active) manual.push(skill)
+      } else if (this.resolveSkillViewerActivation(skill).enabled) {
+        skills.push(skill)
+      }
+    }
+    return this.formatPromptSection(skills, manual, locale)
+  }
+
+  async promptSectionAsync(locale?: string | null): Promise<string> {
+    await this.primeUserEnabledScopeAsync()
+    const sessionId = currentSessionId()
+    const raw = (await this.activeStore()?.listAsync()) ?? []
+    const skills: SkillRecord[] = []
+    const manual: SkillRecord[] = []
+    for (const skill of raw) {
+      if (!skill.description.trim() || !(await this.canReadSkillAsync(skill.id))) continue
+      if (sessionId) {
+        const act = await this.resolveSkillAgentActivationAsync(skill, sessionId)
+        if (act.autoInject) skills.push(skill)
+        else if (act.active) manual.push(skill)
+      } else if ((await this.resolveSkillViewerActivationAsync(skill)).enabled) {
+        skills.push(skill)
+      }
+    }
+    return this.formatPromptSection(skills, manual, locale)
   }
 }
 

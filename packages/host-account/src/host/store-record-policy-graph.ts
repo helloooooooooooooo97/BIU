@@ -597,4 +597,46 @@ export class RecordPolicyGraphStore {
     }
     return out
   }
+
+  async collectInheritingDescendantsAsync(
+    workspaceId: string,
+    collection: string,
+    rootRecordId: string,
+    maxCount = 2000,
+  ): Promise<Array<{ collection: string; recordId: string; parentCollection: string; parentRecordId: string }>> {
+    const out: Array<{ collection: string; recordId: string; parentCollection: string; parentRecordId: string }> = []
+    const visited = new Set<string>([`${collection}\t${rootRecordId}`])
+    const queue: Array<{ collection: string; recordId: string }> = [{ collection, recordId: rootRecordId }]
+    while (queue.length > 0 && out.length < maxCount) {
+      const current = queue.shift()!
+      const children = await this.sql.query<{
+        collection: string
+        record_id: string
+        parent_collection: string
+        parent_record_id: string
+      }>(
+        `SELECT collection, record_id, parent_collection, parent_record_id
+         FROM resource_policies
+         WHERE workspace_id = ?
+           AND access_mode = 'inherit'
+           AND parent_record_id = ?
+           AND (parent_collection = ? OR (parent_collection = '' AND collection = ?))`,
+        [workspaceId, current.recordId, current.collection, current.collection],
+      )
+      for (const child of children) {
+        const key = `${child.collection}\t${child.record_id}`
+        if (visited.has(key)) continue
+        visited.add(key)
+        out.push({
+          collection: child.collection,
+          recordId: child.record_id,
+          parentCollection: child.parent_collection || current.collection,
+          parentRecordId: child.parent_record_id,
+        })
+        if (out.length >= maxCount) break
+        queue.push({ collection: child.collection, recordId: child.record_id })
+      }
+    }
+    return out
+  }
 }

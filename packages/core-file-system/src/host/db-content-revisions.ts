@@ -307,9 +307,9 @@ export class DatabaseContentRevisions {
         ? await this.host.tags.withPrefetchedOverlaysAsync(
             [{ collection: spec.path, recordId: record.id }],
             { tags: true, meta: true, warmList: true },
-            () => this.snapshotPageFields(spec, record),
+            () => this.snapshotPageFieldsAsync(spec, record),
           )
-        : this.snapshotPageFields(spec, record)
+        : await this.snapshotPageFieldsAsync(spec, record)
       const rawNextBody = editorContent ? editorContent.body : String(record[field] ?? '')
       const nextBody =
         !rawNextBody && editorContent?.doc && editorContent.doc.content.length > 0
@@ -415,7 +415,11 @@ export class DatabaseContentRevisions {
       if (!existing) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
       const driver = this.host.tags.driverFor()
       if (driver) await this.host.tags.deletedIdsAsync(spec.path)
-      this.host.assertLiveRecord(spec, existing.id, 'resource:update', existing)
+      if (this.host.assertLiveRecordAsync) {
+        await this.host.assertLiveRecordAsync(spec, existing.id, 'resource:update', existing)
+      } else {
+        this.host.assertLiveRecord(spec, existing.id, 'resource:update', existing)
+      }
       let blockId = input.blockId ?? ''
       let parentId = ''
       let rank: number | undefined
@@ -511,9 +515,9 @@ export class DatabaseContentRevisions {
           ? await this.host.tags.withPrefetchedOverlaysAsync(
               [{ collection: spec.path, recordId: record.id }],
               { tags: true, meta: true, warmList: true },
-              () => this.snapshotPageFields(spec, record),
+              () => this.snapshotPageFieldsAsync(spec, record),
             )
-          : this.snapshotPageFields(spec, record)
+          : await this.snapshotPageFieldsAsync(spec, record)
         await this.recordPageRevisionSafe({
           recordId: record.id,
           op: 'content',
@@ -537,6 +541,15 @@ export class DatabaseContentRevisions {
       dependsOn: Array.isArray(resolved.dependsOn) ? resolved.dependsOn.map(String) : [],
       tag,
     }
+  }
+
+  async snapshotPageFieldsAsync(spec: CollectionSpec, row: DbRecord, decorated?: DbRecord): Promise<Record<string, unknown>> {
+    const resolved =
+      decorated ??
+      (this.host.decorateRecordAsync
+        ? await this.host.decorateRecordAsync(spec, row)
+        : this.host.decorateRecord(spec, row))
+    return this.snapshotPageFields(spec, row, resolved)
   }
 
   diffPageFields(before: Record<string, unknown>, after: Record<string, unknown>): PageRevisionFieldChange[] {

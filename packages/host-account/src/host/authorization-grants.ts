@@ -464,7 +464,7 @@ export async function loadCollectionScanAsync(
   collection: string,
   accountId: string,
   matchers: {
-    matchesMemberView: (workspaceId: string, viewId: string, accountId: string) => boolean
+    matchesMemberViewAsync: (workspaceId: string, viewId: string, accountId: string) => Promise<boolean>
     matchesChannelAsync: (workspaceId: string, channelId: string, accountId: string) => Promise<boolean>
     getMembershipPairAsync?: (accountId: string, workspaceId: string) => Promise<MembershipPair>
   },
@@ -500,7 +500,7 @@ export async function loadCollectionScanAsync(
   }
   const matchedMemberViews = new Set<string>()
   for (const viewId of referencedMemberViews) {
-    if (matchers.matchesMemberView(workspaceId, viewId, accountId)) {
+    if (await matchers.matchesMemberViewAsync(workspaceId, viewId, accountId)) {
       matchedMemberViews.add(viewId)
     }
   }
@@ -534,7 +534,7 @@ export async function queryDirectGrantsRowsAsync(
   accountId: string,
   resource: RecordResourceRef,
   matchers: {
-    matchesMemberView: (workspaceId: string, viewId: string, accountId: string) => boolean
+    matchesMemberViewAsync: (workspaceId: string, viewId: string, accountId: string) => Promise<boolean>
     matchesChannelAsync: (workspaceId: string, channelId: string, accountId: string) => Promise<boolean>
   },
 ): Promise<ScanGrant[]> {
@@ -553,7 +553,7 @@ export async function queryDirectGrantsRowsAsync(
   const out: ScanGrant[] = []
   for (const row of rows) {
     if (row.subject_type === 'member_view') {
-      if (matchers.matchesMemberView(resource.workspaceId, row.subject_id, accountId)) out.push(row)
+      if (await matchers.matchesMemberViewAsync(resource.workspaceId, row.subject_id, accountId)) out.push(row)
     } else if (row.subject_type === 'channel') {
       if (await matchers.matchesChannelAsync(resource.workspaceId, row.subject_id, accountId)) out.push(row)
     } else {
@@ -569,7 +569,7 @@ export async function resolveDirectRoleAsync(
   accountId: string,
   resource: RecordResourceRef,
   matchers: {
-    matchesMemberView: (workspaceId: string, viewId: string, accountId: string) => boolean
+    matchesMemberViewAsync: (workspaceId: string, viewId: string, accountId: string) => Promise<boolean>
     matchesChannelAsync: (workspaceId: string, channelId: string, accountId: string) => Promise<boolean>
   },
 ) {

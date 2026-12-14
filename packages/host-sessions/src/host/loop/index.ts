@@ -273,6 +273,11 @@ export class AgentLoop implements AgentRunner {
       normalizePromptLocale((live as ({ locale?: string | null } | undefined))?.locale) ??
       currentPromptLocale() ??
       normalizePromptLocale(record?.config?.locale)
+    const systemPromptOptions = promptLocale ? { locale: promptLocale } : undefined
+    const systemPromptText =
+      typeof this.ctx.systemPrompt.assembleAsync === 'function'
+        ? await this.ctx.systemPrompt.assembleAsync(live, systemPromptOptions)
+        : this.ctx.systemPrompt.assemble(live, systemPromptOptions)
     await this.appendMany(session, [
       ...req.messages.map((item) => ({
         type: 'user/message' as const,
@@ -283,7 +288,7 @@ export class AgentLoop implements AgentRunner {
       })),
       {
         type: 'system/prompt' as const,
-        text: this.ctx.systemPrompt.assemble(live, promptLocale ? { locale: promptLocale } : undefined),
+        text: systemPromptText,
       },
     ])
 

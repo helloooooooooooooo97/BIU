@@ -22,6 +22,7 @@ import {
   getAccountPort,
   getObservabilityPort,
   getSqlDriverPort,
+  type AccountActorPort,
   type SqlDriverPort,
 } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
@@ -789,9 +790,7 @@ export class McpService extends Service {
     const pending: Promise<unknown>[] = []
     for (const state of bucket.values()) {
       if (state.builtin || incompleteReason(state.config)) continue
-      const enabled = sql
-        ? await this.resolveEnabledAsync(state.config.id, state.config)
-        : this.resolveEnabled(state.config.id, state.config)
+      const enabled = await this.resolveEnabledAsync(state.config.id, state.config)
       if (enabled) pending.push(this.connect(state.config.id).catch(() => undefined))
     }
     await Promise.all(pending)
@@ -1092,7 +1091,7 @@ export class McpService extends Service {
   async connect(id: string) {
     const bucket = this.servers
     const state = this.require(id)
-    if (state.builtin) return this.row(state)
+    if (state.builtin) return this.rowAsync(state)
     const inflightKey = `${currentTenantScope().key}\0${id}`
     const existing = this.inFlightConnects.get(inflightKey)
     if (existing) return existing
@@ -1175,7 +1174,7 @@ export class McpService extends Service {
       throw error
     }
     this.changed()
-    return this.row(state)
+    return this.rowAsync(state)
   }
 
   async disconnect(id: string) {
@@ -1190,7 +1189,7 @@ export class McpService extends Service {
     state.idleDisconnected = false
     await conn?.close()
     this.changed()
-    return this.row(state)
+    return this.rowAsync(state)
   }
 
   /** 挂载/覆盖一台 server，落盘到共享配置（云端写 SQL `mcp_servers`）。当前账号 enabled 时立刻连。 */
@@ -1471,12 +1470,12 @@ export class McpService extends Service {
   /** 重新拉取工具清单（server 端热更新了工具时用）。 */
   async refresh(id: string) {
     const state = this.require(id)
-    if (state.builtin) return this.row(state)
+    if (state.builtin) return this.rowAsync(state)
     if (!state.connection) return this.connect(id)
     state.lastUsedAt = Date.now()
     state.tools = await state.connection.listTools()
     this.changed()
-    return this.row(state)
+    return this.rowAsync(state)
   }
 
   private allocateDraftId(): string {
@@ -1560,8 +1559,15 @@ export class McpService extends Service {
 
   private async canReadServerAsync(id: string): Promise<boolean> {
     if (getRuntimePolicy().authzMode !== 'rbac') return true
-    const authz = getAccountPort(this.ctx)?.authorization
-    const actor = authz?.currentActor?.()
+    const authz = getAccountPort(this.ctx)?.authorization as
+      | (NonNullable<ReturnType<typeof getAccountPort>>['authorization'] & {
+          currentActorAsync?: () => Promise<AccountActorPort | null>
+        })
+      | undefined
+    const actor =
+      typeof authz?.currentActorAsync === 'function'
+        ? await authz.currentActorAsync()
+        : authz?.currentActor?.()
     if (!authz || !actor) return true
     if (typeof authz.authorizeAsync === 'function') {
       return (

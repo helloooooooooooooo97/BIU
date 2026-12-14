@@ -115,6 +115,12 @@ export type ShareCollabStore = {
     rootRecordId: string,
     maxCount?: number,
   ): Array<{ collection: string; recordId: string; parentCollection: string; parentRecordId: string }>
+  collectInheritingDescendantsAsync?(
+    workspaceId: string,
+    collection: string,
+    rootRecordId: string,
+    maxCount?: number,
+  ): Promise<Array<{ collection: string; recordId: string; parentCollection: string; parentRecordId: string }>>
   publicMemberProfile?(
     workspaceId: string,
     accountId: string,
@@ -300,7 +306,11 @@ export async function computeViewPublicStats(
   const parsed = parseViewShareRecordId(viewRecordId)
   if (!parsed) return null
   const { targetCollection, viewId } = parsed
-  const view = savedViews.viewsFor(targetCollection, accountId, workspaceId).find((v) => String(v.id) === viewId)
+  const findView = () => savedViews.viewsFor(targetCollection, accountId, workspaceId).find((v) => String(v.id) === viewId)
+  const view =
+    typeof savedViews.runWithWarmedPolicyAsync === 'function'
+      ? await savedViews.runWithWarmedPolicyAsync(accountId, findView, workspaceId)
+      : findView()
   if (!view) return null
   const filter = viewFilterObject(view)
   const filterArg = Object.keys(filter).length ? filter : undefined
@@ -382,7 +392,11 @@ export async function buildShareSnapshot(
     const parsed = parseViewShareRecordId(share.recordId)
     if (!parsed) throw new Error('unknown record')
     const { targetCollection, viewId } = parsed
-    const views = savedViews.viewsFor(targetCollection, share.createdBy ?? '', share.workspaceId)
+    const loadViews = () => savedViews.viewsFor(targetCollection, share.createdBy ?? '', share.workspaceId)
+    const views =
+      typeof savedViews.runWithWarmedPolicyAsync === 'function'
+        ? await savedViews.runWithWarmedPolicyAsync(share.createdBy ?? '', loadViews, share.workspaceId)
+        : loadViews()
     const view = views.find((item) => String(item.id) === viewId)
     if (!view) throw new Error('unknown record')
     let targetStat: ReturnType<typeof asStat>
@@ -491,8 +505,10 @@ export async function buildShareSnapshot(
     const allRecords: DbRecord[] = [record]
     const seenIds = new Set<string>([String(record.id)])
     const wsId = share.workspaceId || opts?.workspaceId || ''
-    if (wsId && opts?.collabStore?.collectInheritingDescendants) {
-      const descendants = opts.collabStore.collectInheritingDescendants(wsId, share.collection, record.id)
+    if (wsId && (opts?.collabStore?.collectInheritingDescendantsAsync || opts?.collabStore?.collectInheritingDescendants)) {
+      const descendants = opts.collabStore.collectInheritingDescendantsAsync
+        ? await opts.collabStore.collectInheritingDescendantsAsync(wsId, share.collection, record.id)
+        : opts.collabStore.collectInheritingDescendants!(wsId, share.collection, record.id)
       for (const desc of descendants) {
         if (desc.collection !== share.collection) continue
         if (seenIds.has(desc.recordId)) continue
