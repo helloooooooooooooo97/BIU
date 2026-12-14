@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { DatabaseService } from './index.ts'
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { runWithAccount } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 

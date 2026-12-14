@@ -249,7 +249,7 @@ test('S3 three-way key alignment: FileSystemAssets write/read, presign/CDN URLs,
   } = await import('@aws-sdk/client-s3')
   const { S3BlobDriver } = await import('../../../host-drivers-cloud/src/host/s3-blob.ts')
   const { ASSET_GC_CANDIDATE_MS, ASSET_GC_GRACE_MS, gcCasAssetsAsync, previewGcCasAssetsAsync } = await import('@biu/host-storage/gc')
-  const { openAndMigrateBiu } = await import('@biu/host-storage/migrate')
+  const { openAndMigrateBiu } = await import('@biu/host-drivers-local/sqlite-migrate')
   const { writeEditorContent } = await import('@biu/host-storage/editor-content')
 
   const objects = new Map<string, { body: Buffer; contentType: string; metadata?: Record<string, string>; lastModified: Date }>()

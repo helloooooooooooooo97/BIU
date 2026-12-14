@@ -16,6 +16,9 @@ import { emptyFilterGroup } from '../query-logic.ts'
 import { normalizeSavedView, type SavedView } from '../shared/saved-view.ts'
 import { SavedViewsStore } from '../host/saved-views.ts'
 import { RecordViewsStore } from '../host/record-views.ts'
+import { installLocalSqliteBridge } from '@biu/host-drivers-local/sqlite-bridge'
+
+installLocalSqliteBridge()
 import { buildListChromeLock } from './browser-chrome-locks.ts'
 import { ViewSettingsMenu } from './view-settings-menu.tsx'
 import { RecordProperties } from './record-prop-host.tsx'

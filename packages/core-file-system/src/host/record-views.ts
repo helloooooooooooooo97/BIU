@@ -6,7 +6,7 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
-import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
+import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { resolveBuiltinFieldKeys, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 import { listedRecordLayouts, normalizeStoredRecordLayouts, parseRecordSandboxes } from '@biu/type-file-system/record-views'
 import { normalizeCollectionPath } from '../paths.ts'
@@ -42,7 +42,7 @@ export class RecordViewsStore {
 
   private ensureRootDriver(): SqlDriverPort {
     if (!this.rootDriver) {
-      this.rootDriver = new SqliteAsyncDriver({ path: ':memory:' })
+      this.rootDriver = requireLocalSqliteBridge('core-file-system:record-views').createDriver({ path: ':memory:' })
       this.ownsDriver = true
     }
     return this.rootDriver
@@ -55,7 +55,10 @@ export class RecordViewsStore {
   }
 
   open(path = ':memory:') {
-    this.setSqlDriver(new SqliteAsyncDriver({ path }), { ownsDriver: true })
+    this.setSqlDriver(
+      requireLocalSqliteBridge('core-file-system:record-views').createDriver({ path }),
+      { ownsDriver: true },
+    )
     return this
   }
 

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { unwrapSqliteHandle } from '@biu/host-storage/sqlite'
+import { getLocalSqliteBridge, type SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 
-type SqliteDb = import('node:sqlite').DatabaseSync
+type SqliteDb = SqliteDbHandle
 
 const sqliteDbFileCache = new WeakMap<object, string>()
 const sqliteTxQueuesByPath = new Map<string, Promise<void>>()
@@ -34,7 +34,8 @@ function resolveSqliteLockKey(db: SqliteDb): string | object {
 }
 
 function isRawSqliteTransaction(db: SqliteDb): boolean {
-  const raw = unwrapSqliteHandle(db)
+  const bridge = getLocalSqliteBridge()
+  const raw = bridge ? bridge.unwrapSqliteHandle(db) : db
   try {
     return Boolean((raw as unknown as { isTransaction?: boolean }).isTransaction)
   } catch {
