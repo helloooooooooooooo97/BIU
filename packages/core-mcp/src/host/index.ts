@@ -42,8 +42,14 @@ import {
   type McpServerConfig,
   type McpToolFilter,
 } from './config.ts'
+import {
+  CLOUD_STDIO_ERROR,
+  isMcpPolicyOrQuotaError,
+  type McpServerRow,
+  type McpStatus,
+} from './types.ts'
 
-const CLOUD_STDIO_ERROR = 'stdio MCP servers are disabled in cloud runtime'
+export { CLOUD_STDIO_ERROR, isMcpPolicyOrQuotaError, type McpServerRow, type McpStatus } from './types.ts'
 export const DEFAULT_MAX_TENANT_MCP_CONNECTIONS = 10
 export const DEFAULT_MAX_GLOBAL_MCP_CONNECTIONS = 100
 export const DEFAULT_MCP_IDLE_TIMEOUT_MS = 30 * 60_000
@@ -76,41 +82,6 @@ function assertCloudTransportAllowed(transport: McpServerConfig['transport']) {
   if (!getRuntimePolicy().allowHostProcess && transport === 'stdio') {
     throw new Error(CLOUD_STDIO_ERROR)
   }
-}
-
-export function isMcpPolicyOrQuotaError(error: unknown): boolean {
-  const msg = String(error instanceof Error ? error.message : error)
-  return (
-    msg.includes('permission denied:') ||
-    msg.includes('connection limit reached') ||
-    msg.includes(CLOUD_STDIO_ERROR) ||
-    msg.includes('built-in echo server') ||
-    msg.includes('workspace scope is required')
-  )
-}
-
-export type McpStatus = 'idle' | 'connecting' | 'ready' | 'error'
-
-export type McpServerRow = {
-  id: string
-  transport: McpServerConfig['transport']
-  command: string
-  args: string[]
-  url: string
-  cwd: string
-  enabled: boolean
-  activationScope?: string
-  builtin: boolean
-  status: McpStatus
-  error: string
-  serverName: string
-  serverVersion: string
-  connectedAt: number
-  /** 过滤后暴露给 Agent 的工具数 / 服务器实际提供的工具数 */
-  toolCount: number
-  totalToolCount: number
-  allow: string[]
-  deny: string[]
 }
 
 /** 进程内 echo：不依赖子进程，让 MCP 这条缝在没有任何外部 server 时也可自检。 */

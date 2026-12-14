@@ -11,7 +11,15 @@ import * as sessions from '@biu/host-sessions'
 import { persistPastedImages } from '@biu/host-sessions/artifacts'
 import * as tools from '@biu/host-tools'
 import * as systemPrompt from '@biu/host-sessions/system-prompt'
-import { AgentLoop, MAX_TOOL_RESULT_CHARS, truncateToolResult, type AgentTurn } from '@biu/host-sessions/loop'
+import {
+  AgentLoop,
+  DEFAULT_CLOUD_MAX_AGENT_STEPS,
+  DEFAULT_MAX_AGENT_STEPS,
+  MAX_TOOL_RESULT_CHARS,
+  resolveMaxSteps,
+  truncateToolResult,
+  type AgentTurn,
+} from '@biu/host-sessions/loop'
 import type { AssistantReply, LlmClient, LlmMessage } from '@biu/host-llm'
 
 class ScriptedLlm implements LlmClient {
@@ -957,6 +965,59 @@ test('AgentLoop maxSteps guardrail stops runaway tool loops cleanly', async () =
   }
 })
 
+test('AgentLoop defaults to unlimited steps when session config has no maxSteps', async () => {
+  const { ctx, sessionId } = await spine()
+  let calls = 0
+  ctx.tools.register({
+    name: 'ping-unlimited',
+    description: 'ping',
+    parameters: { type: 'object', properties: {} },
+    execute: () => `pong-${++calls}`,
+  })
+  // 第 N 步后主动收尾：证明循环不会被默认 64 步天花板提前打断。
+  const CHURN = 70
+  const infiniteLlm: LlmClient = {
+    async chat() {
+      if (calls >= CHURN) return { content: 'done', toolCalls: [] }
+      return {
+        content: 'looping',
+        toolCalls: [{ id: `call-${calls + 1}`, name: 'ping-unlimited', arguments: '{}' }],
+      }
+    },
+  }
+  const loop = new AgentLoop(ctx, infiniteLlm, sessionId, new AbortController().signal)
+  const turn = await loop.run([{ kind: 'wake', text: 'no cap' }])
+  assert.equal(calls, CHURN, '默认不限制步数时应跑过旧的 64 步天花板')
+  assert.equal(turn.halt, undefined)
+  assert.equal(turn.text, 'done')
+})
+
+test('AgentLoop honors per-agent session config maxSteps over the global default', async () => {
+  const { ctx, sessionId } = await spine()
+  await ctx.sessions.patchConfig(sessionId, { maxSteps: 4 })
+  assert.equal((await ctx.sessions.require(sessionId)).config?.maxSteps, 4)
+  let calls = 0
+  ctx.tools.register({
+    name: 'ping-session-cap',
+    description: 'ping',
+    parameters: { type: 'object', properties: {} },
+    execute: () => `pong-${++calls}`,
+  })
+  const infiniteLlm: LlmClient = {
+    async chat() {
+      return {
+        content: 'looping',
+        toolCalls: [{ id: `call-${calls + 1}`, name: 'ping-session-cap', arguments: '{}' }],
+      }
+    },
+  }
+  const loop = new AgentLoop(ctx, infiniteLlm, sessionId, new AbortController().signal)
+  const turn = await loop.run([{ kind: 'wake', text: 'capped' }])
+  assert.equal(calls, 4)
+  assert.equal(turn.halt, true)
+  assert.match(turn.text, /最大步数上限（4 步）/)
+})
+
 test('AgentLoop respects BIU_AGENT_MAX_STEPS env override', async () => {
   const prev = process.env.BIU_AGENT_MAX_STEPS
   process.env.BIU_AGENT_MAX_STEPS = '2'
@@ -1027,4 +1088,23 @@ test('first completed reply forwards en-US prompt locale to system/prompt and au
     { path: `/agents/${sessionId}`, action: 'rename', args: { onlyIfUnchanged: true, locale: 'en-US' } },
   ])
   assert.equal((await ctx.sessions.require(sessionId)).config?.title, 'Quick Help')
+})
+
+test('resolveMaxSteps defaults to Infinity on desktop and safe ceiling (128) in cloud multi-tenant mode', () => {
+  const prevEnv = process.env.BIU_AGENT_MAX_STEPS
+  delete process.env.BIU_AGENT_MAX_STEPS
+  try {
+    assert.equal(resolveMaxSteps(undefined, { cloudDefault: false }), DEFAULT_MAX_AGENT_STEPS)
+    assert.equal(resolveMaxSteps(0, { cloudDefault: false }), DEFAULT_MAX_AGENT_STEPS)
+    assert.equal(resolveMaxSteps(undefined, { cloudDefault: true }), DEFAULT_CLOUD_MAX_AGENT_STEPS)
+    assert.equal(resolveMaxSteps(0, { cloudDefault: true }), DEFAULT_CLOUD_MAX_AGENT_STEPS)
+    assert.equal(resolveMaxSteps(50, { cloudDefault: true }), 50)
+    process.env.BIU_AGENT_MAX_STEPS = '250'
+    assert.equal(resolveMaxSteps(undefined, { cloudDefault: true }), 250)
+    process.env.BIU_AGENT_MAX_STEPS = 'unlimited'
+    assert.equal(resolveMaxSteps(undefined, { cloudDefault: true }), Number.POSITIVE_INFINITY)
+  } finally {
+    if (prevEnv === undefined) delete process.env.BIU_AGENT_MAX_STEPS
+    else process.env.BIU_AGENT_MAX_STEPS = prevEnv
+  }
 })

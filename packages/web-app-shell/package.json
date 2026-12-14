@@ -14,7 +14,8 @@
     "./data-bridge": "./src/web/data-bridge.ts",
     "./home-widgets": "./src/web/home-widgets.ts",
     "./ui-hub": "./src/web/ui-hub/index.ts",
-    "./snapshot": "./src/web/snapshot/index.ts"
+    "./snapshot": "./src/web/snapshot/index.ts",
+    "./snapshot-seed": "./src/web/snapshot/snapshot-seed.ts"
   },
   "dependencies": {
     "@biu/biu-ui": "0.1.0",

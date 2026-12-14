@@ -163,6 +163,11 @@ export interface SessionConfig {
   omitImageSeqs?: number[]
   /** 会话创建/使用的界面语言偏好，作为无请求头时的系统提示与自动命名兜底。 */
   locale?: 'zh-CN' | 'en-US'
+  /**
+   * 每回合（turn）最多允许的 agent 步数（一次 LLM 调用 + 工具执行算一步）。
+   * 未设 / 0 = 不限制（默认，无限步）。正整数表示硬上限，到顶即自动停止并落一条 assistant 消息。
+   */
+  maxSteps?: number
 }
 
 /** 检查器打开的页签和各栏库路径，跟这条 session 走。开合/宽度/跟随只记本机。 */
@@ -254,6 +259,14 @@ function normalizeAutoCompactInputTokens(value: unknown): number | undefined {
   return Math.min(10_000_000, Math.floor(n))
 }
 
+/** 每回合最大 agent 步数：未设 / 非正数 / 非数字 = 不限制（返回 undefined）。 */
+export const MAX_SESSION_STEPS_CEILING = 10_000
+function normalizeMaxSteps(value: unknown): number | undefined {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN
+  if (!Number.isFinite(n) || n <= 0) return undefined
+  return Math.min(MAX_SESSION_STEPS_CEILING, Math.floor(n))
+}
+
 export function mergeInspectorBind(
   base: SessionInspectorBind | undefined,
   patch: SessionInspectorBind,
@@ -305,6 +318,8 @@ export function normalizeSessionConfig(value: unknown): SessionConfig | undefine
   if (inspector) next.inspector = inspector
   const autoCompact = normalizeAutoCompactInputTokens(raw.autoCompactInputTokens)
   if (autoCompact) next.autoCompactInputTokens = autoCompact
+  const maxSteps = normalizeMaxSteps(raw.maxSteps)
+  if (maxSteps) next.maxSteps = maxSteps
   if (raw.skipLlmImages === true) next.skipLlmImages = true
   if (Array.isArray(raw.omitImageSeqs)) {
     const seqs = [...new Set(raw.omitImageSeqs.filter((seq): seq is number => Number.isInteger(seq) && seq >= 0))]
@@ -318,13 +333,17 @@ export function normalizeSessionConfig(value: unknown): SessionConfig | undefine
 
 export function mergeSessionConfig(
   base: SessionConfig | undefined,
-  patch: Omit<SessionConfig, 'title' | 'systemPrompt' | 'inspector' | 'goal' | 'skipLlmImages' | 'locale'> & {
+  patch: Omit<
+    SessionConfig,
+    'title' | 'systemPrompt' | 'inspector' | 'goal' | 'skipLlmImages' | 'locale' | 'maxSteps'
+  > & {
     title?: string | null
     systemPrompt?: string | null
     inspector?: SessionInspectorBind | null
     goal?: SessionGoal | null
     skipLlmImages?: boolean | null
     locale?: string | null
+    maxSteps?: number | null
   },
 ): SessionConfig | undefined {
   const next: SessionConfig = { ...(base ?? {}) }
@@ -404,6 +423,11 @@ export function mergeSessionConfig(
     const locale = normalizeSessionLocale(patch.locale)
     if (locale) next.locale = locale
     else delete next.locale
+  }
+  if ('maxSteps' in patch) {
+    const maxSteps = normalizeMaxSteps(patch.maxSteps)
+    if (maxSteps) next.maxSteps = maxSteps
+    else delete next.maxSteps
   }
   delete (next as { tags?: unknown }).tags
   return Object.keys(next).length ? next : undefined

@@ -1654,6 +1654,7 @@ export const SESSION_CONTRACTS = {
         tag: z.optional(z.unknown()),
         pinned: z.optional(z.boolean()),
         autoCompactInputTokens: z.optional(z.number()),
+        maxSteps: z.optional(z.nullable(z.number())),
       }),
     response: z.record(z.string(), z.unknown()),
   }),

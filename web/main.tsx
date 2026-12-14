@@ -7,11 +7,11 @@ import { installGlobalClientErrorReporter, reportClientError } from '@biu/web-cl
 import { seedBootRouteContext } from '@biu/web-client/obs-bridge'
 import { readStorageString } from '@biu/web-client/client-storage'
 import { applyStoredTheme } from '@biu/web-app-shell/theme'
-import { parseSharePath } from '../packages/core-file-system/src/share-snapshot.ts'
-import { DEFAULT_PAGE_PREFS, parsePagePrefs } from '../packages/core-file-system/src/shared/page-prefs.ts'
-import { seedSnapshotFetch } from '../packages/web-app-shell/src/web/snapshot/snapshot-seed.ts'
-import { seedHomeSessionFetches } from '../packages/web-session-view/src/web/session-seed.ts'
-import { seedChannelFetches } from '../packages/core-channels/src/web/channel-seed.ts'
+import { parseSharePath } from '@biu/core-file-system/share-snapshot'
+import { DEFAULT_PAGE_PREFS, parsePagePrefs } from '@biu/core-file-system/page-prefs'
+import { seedSnapshotFetch } from '@biu/web-app-shell/snapshot-seed'
+import { seedHomeSessionFetches } from '@biu/web-session-view/session-seed'
+import { seedChannelFetches } from '@biu/core-channels/channel-seed'
 import { webRuntimeLoaders } from 'virtual:cordis-web-runtime'
 
 export { seedSnapshotFetch }

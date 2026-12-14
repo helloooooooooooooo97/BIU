@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { isVitestRuntime } from '@biu/host-runtime/env'
 import { BoundedMap } from '@biu/web-client/cache'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import { searchCuratedPhotoPresets, type BannerPreset } from '../banner-presets.ts'
@@ -62,7 +63,7 @@ const searchCache = new BoundedMap<string, CacheEntry>(MAX_CACHE_ENTRIES)
 let diskCacheLoadedPath = ''
 
 function defaultCacheFilePath(): string | null {
-  if (process.env.VITEST) return null
+  if (isVitestRuntime()) return null
   try {
     return join(dataHome(), 'banner-search-cache.json')
   } catch {

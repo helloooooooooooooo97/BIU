@@ -2118,43 +2118,22 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     [pinnedAgents, starredRecords, starredViews],
   )
 
+  // 最近改动只收页面：不再混入视图与代理会话。
   const recentVisited = useMemo<RecentVisitedCard[]>(() => {
-    const cards: RecentVisitedCard[] = [
-      ...recentPages.map((page) => ({
-        key: `page:${page.id}`,
-        kind: 'page' as const,
-        id: page.id,
-        title: page.title === '未命名页面' ? t('workbench.home.unnamedPage') : page.title,
-        emoji: page.emoji,
-        banner: page.banner,
-        updatedAt: page.updatedAt,
-        record: page.record,
-      })),
-      ...recentViews.map((view) => ({
-        key: `view:${view.id}`,
-        kind: 'view' as const,
-        id: view.id,
-        title: localizeBuiltinViewTitle(view.title, view.tablePath, view.viewId, locale),
-        tablePath: view.tablePath,
-        viewId: view.viewId,
-        banner: view.banner,
-        updatedAt: view.updatedAt,
-        record: view.record,
-      })),
-      ...sessions.slice(0, 6).map((session) => ({
-        key: `session:${session.id}`,
-        kind: 'session' as const,
-        id: session.id,
-        title: localizeSessionMascotTitle(session.title, session.mascot, locale) || session.title || session.id,
-        mascot: session.mascot,
-        banner: agentBanners[session.id],
-        updatedAt: session.updatedAt ?? 0,
-      })),
-    ]
+    const cards: RecentVisitedCard[] = recentPages.map((page) => ({
+      key: `page:${page.id}`,
+      kind: 'page' as const,
+      id: page.id,
+      title: page.title === '未命名页面' ? t('workbench.home.unnamedPage') : page.title,
+      emoji: page.emoji,
+      banner: page.banner,
+      updatedAt: page.updatedAt,
+      record: page.record,
+    }))
     return cards
       .sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
-      .slice(0, 10)
-  }, [agentBanners, locale, recentPages, recentViews, sessions, t])
+      .slice(0, 12)
+  }, [recentPages, t])
 
   const handleOpenDirectoryClick = useCallback(
     (event: MouseEvent) => {

@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
+import { isVitestRuntime } from '@biu/host-runtime/env'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -154,7 +155,7 @@ export async function resolveSafeHttpUrl(raw: string, lookupFn?: DnsLookupFn): P
     return { url, hostname: host, port, address: host, family: ipVersion === 6 ? 6 : 4 }
   }
   // In Vitest without an explicit lookup mock, skip live DNS so mocked-fetch tests remain offline.
-  if (!lookupFn && process.env.VITEST === 'true') {
+  if (!lookupFn && isVitestRuntime()) {
     return { url, hostname: host, port }
   }
   const resolveHost = lookupFn ?? defaultDnsLookup

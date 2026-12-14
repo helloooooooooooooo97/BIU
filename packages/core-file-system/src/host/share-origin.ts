@@ -1,6 +1,12 @@
 import { networkInterfaces } from 'node:os'
 import type { IncomingMessage } from 'node:http'
-import { hostPort, hostSharePort, hostShareProxyUi, hostSharePublicUrl } from '@biu/host-runtime/env'
+import {
+  hostPort,
+  hostSharePort,
+  hostShareProxyUi,
+  hostSharePublicUrl,
+  isVitestRuntime,
+} from '@biu/host-runtime/env'
 
 function firstLanIPv4() {
   for (const addrs of Object.values(networkInterfaces())) {
@@ -14,7 +20,7 @@ function firstLanIPv4() {
 function resolvedSharePort() {
   const raw = hostSharePort()
   if (raw !== undefined && raw !== '') return Number(raw)
-  if (process.env.VITEST) return 0
+  if (isVitestRuntime()) return 0
   return hostPort()
 }
 

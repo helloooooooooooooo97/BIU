@@ -1,5 +1,6 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve as pathResolve, sep } from 'node:path'
+import { isVitestRuntime } from '@biu/host-runtime/env'
 import { assetsRootPath, migrateLegacyPageDir } from '@biu/host-storage/data-dir'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import { getBlobPort, getFsPort, getObservabilityPort, getSqlDriverPort, type FsPort } from '@biu/host-runtime/ports'
@@ -144,7 +145,7 @@ export function apply(ctx: Context) {
     }
   })
   const workspaceRoot = activeHostFs ? activeHostFs.workspace.resolve('.') : dataHome()
-  const root = process.env.VITEST ? workspaceRoot : dataHome()
+  const root = isVitestRuntime() ? workspaceRoot : dataHome()
   if (root !== workspaceRoot) migrateLegacyPageDir(workspaceRoot, root)
   const fallbackFs = localWorkspaceFs(root)
   const fs: WorkspaceFs = {

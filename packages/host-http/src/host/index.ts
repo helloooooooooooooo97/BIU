@@ -4,7 +4,9 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { Service, type Context } from 'cordis'
 import type { WebSocket } from 'ws'
-import { hostPort, hostSharePort, resolveDatabaseUrl } from '@biu/host-runtime/env'
+import { hostPort, hostSharePort, resolveDatabaseUrl,
+  isVitestRuntime,
+} from '@biu/host-runtime/env'
 import { HUB_CHANGE, type Method, type RouteHandler, type RouteOptions } from '@biu/types/http'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy, resolveDeploymentTopology, type DeploymentTopology, type HostProfile } from '@biu/host-runtime/runtime'
@@ -274,7 +276,7 @@ export type HttpListenConfig = {
 function defaultSharePort(port: number) {
   const raw = hostSharePort()
   if (raw !== undefined && raw !== '') return Number(raw)
-  if (process.env.VITEST) return 0
+  if (isVitestRuntime()) return 0
   return port
 }
 
@@ -758,7 +760,7 @@ export class HttpService extends Service {
             if (hardTimer) clearTimeout(hardTimer)
             resolve()
           }
-          const graceMs = parseNonNegativeIntEnv('BIU_HTTP_SHUTDOWN_GRACE_MS', process.env.VITEST ? 500 : 5_000)
+          const graceMs = parseNonNegativeIntEnv('BIU_HTTP_SHUTDOWN_GRACE_MS', isVitestRuntime() ? 500 : 5_000)
           const hardTimer =
             graceMs > 0
               ? setTimeout(() => {

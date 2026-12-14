@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
+import { isVitestRuntime } from '@biu/host-runtime/env'
 import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
 import { getAccountService } from '@biu/host-account'
@@ -1127,7 +1128,7 @@ export function createYjsWsGateway(
   }
 
   const idleEvictTimer =
-    !process.env.VITEST && ownsRoomManager
+    !isVitestRuntime() && ownsRoomManager
       ? setInterval(() => {
           if (registeredDrivers.size > 0) {
             void roomManager.evictIdleAsync().catch(() => {

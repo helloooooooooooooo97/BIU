@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import type { LookupFunction } from 'node:net'
+import { isVitestRuntime } from '@biu/host-runtime/env'
 import { isIP } from 'node:net'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
@@ -537,7 +538,7 @@ async function fetchText(url: string, init: LoadTextOptions) {
 
 export async function loadText(url: string, init: LoadTextOptions = {}) {
   const maxBytes = init.maxBytes ?? maxWebResponseBytes()
-  if (process.env.VITEST === 'true' && !init.forceCurl) return fetchText(url, { ...init, maxBytes })
+  if (isVitestRuntime() && !init.forceCurl) return fetchText(url, { ...init, maxBytes })
   const method = init.method ?? 'GET'
   if (init.forceCurl || (await hasCurl())) {
     const argv = [
@@ -856,7 +857,7 @@ async function readPartialHtmlOnTimeout(dest: string, maxBytes: number): Promise
 
 export async function loadRaw(url: string, init: LoadRawOptions = {}): Promise<LoadRawResult> {
   const maxBytes = init.maxBytes ?? maxWebResponseBytes()
-  if (process.env.VITEST === 'true' && !init.forceCurl) return fetchRaw(url, { ...init, maxBytes })
+  if (isVitestRuntime() && !init.forceCurl) return fetchRaw(url, { ...init, maxBytes })
   if (init.forceCurl || (await hasCurl())) {
     const dir = webImageDir()
     await mkdir(dir, { recursive: true })

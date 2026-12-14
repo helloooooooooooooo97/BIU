@@ -331,3 +331,11 @@ export const DEFAULT_PLUGIN_REGISTRY_URL =
 export function hostPluginRegistryUrl(): string {
   return hostEnvString('BIU_PLUGIN_REGISTRY_URL', DEFAULT_PLUGIN_REGISTRY_URL)
 }
+
+/**
+ * True when running under Vitest. Centralized so business plugins never branch on the raw
+ * test-runner env var directly.
+ */
+export function isVitestRuntime(): boolean {
+  return Boolean(process.env.VITEST)
+}

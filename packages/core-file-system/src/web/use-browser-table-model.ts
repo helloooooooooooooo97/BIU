@@ -94,7 +94,7 @@ export interface UseBrowserTableModelOptions {
   freezeTitle: boolean
   freezeUntil: string
   groupBy: string
-  groupConfig: GroupConfig
+  groupConfig: GroupConfig | undefined
   groupBuckets: GroupBucket[]
   groupPages: Record<string, number>
   showTree: boolean

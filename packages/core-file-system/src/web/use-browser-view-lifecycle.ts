@@ -120,7 +120,7 @@ export interface UseBrowserViewLifecycleOptions {
   columnViews: Record<string, ColumnViewConfig>
   sandboxViews: TableSandboxItem[]
   groupBy: string
-  groupConfig: GroupConfig
+  groupConfig: GroupConfig | undefined
   showTree: boolean
   treeParentKey: string | null
   wrapCells: boolean
@@ -202,7 +202,7 @@ export interface UseBrowserViewLifecycleOptions {
   setFilterTree: Dispatch<SetStateAction<FilterGroup>>
   setSorts: Dispatch<SetStateAction<SortRule[]>>
   setGroupBy: Dispatch<SetStateAction<string>>
-  setGroupConfig: Dispatch<SetStateAction<GroupConfig>>
+  setGroupConfig: Dispatch<SetStateAction<GroupConfig | undefined>>
   setGroupPages: Dispatch<SetStateAction<Record<string, number>>>
   setGroupFillKeys: Dispatch<SetStateAction<string[]>>
   setCollapsedGroups: Dispatch<SetStateAction<Record<string, boolean>>>
