@@ -14,7 +14,13 @@ import {
   tableNames,
 } from '@biu/host-storage/sqlite'
 import { migrateEvents } from '@biu/host-storage/migrate'
-import { getSqlObserver, setSqlObserver } from '@biu/host-storage/sql-observer'
+import {
+  getPgPoolStatsProvider,
+  getPgPoolStatsSnapshot,
+  getSqlObserver,
+  registerPgPoolStatsProvider,
+  setSqlObserver,
+} from '@biu/host-storage/sql-observer'
 import { WORKSPACES_DIR_NAME, safeWorkspaceDirName } from '@biu/host-storage/workspace-name'
 import { PostgresSqlDriver } from './pg-driver.ts'
 import {
@@ -110,7 +116,9 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
   test('PG_CORE_MIGRATIONS versions are unique, positive, and strictly increasing', () => {
     assertPgMigrationLog()
     assert.equal(PG_CORE_MIGRATIONS.at(-1)?.version, LATEST_PG_SCHEMA_VERSION)
-    assert.ok(LATEST_PG_SCHEMA_VERSION >= 5)
+    assert.ok(LATEST_PG_SCHEMA_VERSION >= 6)
+    const v6 = PG_CORE_MIGRATIONS.find((m) => m.version === 6)
+    assert.equal(v6?.name, 'pg_trgm_search_indexes')
     assert.throws(() => assertPgMigrationLog([{ version: 0 }]), /Invalid PostgreSQL migration version/)
     assert.throws(() => assertPgMigrationLog([{ version: 1 }, { version: 1 }]), /Duplicate PostgreSQL migration version/)
     assert.throws(() => assertPgMigrationLog([{ version: 3 }, { version: 2 }]), /strictly increasing/)
@@ -140,6 +148,13 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
     assert.ok(mock.queries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS public.editor_yjs_snapshots')))
     assert.ok(mock.queries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS public.mcp_servers')))
     assert.ok(mock.queries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS public.mcp_user_enabled')))
+    assert.ok(mock.queries.some((q) => q.sql.includes('CREATE EXTENSION IF NOT EXISTS pg_trgm')))
+    assert.ok(mock.queries.some((q) => q.sql.includes('insufficient_privilege OR undefined_file OR feature_not_supported')))
+    assert.ok(mock.queries.some((q) => q.sql.includes("IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') THEN")))
+    assert.ok(mock.queries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS pages_title_trgm_idx ON public.pages USING GIN (lower(title) gin_trgm_ops)')))
+    assert.ok(mock.queries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS editor_content_body_trgm_idx ON public.editor_content USING GIN (lower(body) gin_trgm_ops)')))
+    assert.ok(mock.queries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS channel_messages_text_trgm_idx ON public.channel_messages USING GIN (lower(text) gin_trgm_ops)')))
+    assert.ok(mock.queries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS channel_messages_attachments_trgm_idx ON public.channel_messages USING GIN (lower(attachments_json) gin_trgm_ops)')))
 
     // 2. Second run is a zero-DDL no-op (only reads pg_schema_version)
     const countBeforeNoop = mock.queries.length
@@ -163,7 +178,20 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
     const wsQueries = mock.queries.slice(countBeforeWs)
     assert.ok(wsQueries.some((q) => q.sql.includes('ALTER TABLE "ws_tenant_a".record_meta ADD COLUMN IF NOT EXISTS sort_order')))
     assert.ok(wsQueries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS "ws_tenant_a".mcp_servers')))
+    assert.ok(wsQueries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS pages_title_trgm_idx ON "ws_tenant_a".pages USING GIN (lower(title) gin_trgm_ops)')))
+    assert.ok(wsQueries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS editor_content_body_trgm_idx ON "ws_tenant_a".editor_content USING GIN (lower(body) gin_trgm_ops)')))
+    assert.ok(wsQueries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS channel_messages_text_trgm_idx ON "ws_tenant_a".channel_messages USING GIN (lower(text) gin_trgm_ops)')))
+    assert.ok(wsQueries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS channel_messages_attachments_trgm_idx ON "ws_tenant_a".channel_messages USING GIN (lower(attachments_json) gin_trgm_ops)')))
     assert.ok(!wsQueries.some((q) => q.sql.includes('agents ADD COLUMN')))
+
+    // 4. Incremental v5 -> v6 upgrade applies only Migration v6 and is idempotent on re-run
+    await setPgSchemaVersion(queryable, 5, 'ws_v5_upgrade')
+    const r4 = await ensurePgCoreMigrations(queryable, 'ws_v5_upgrade')
+    assert.equal(r4.fromVersion, 5)
+    assert.equal(r4.toVersion, LATEST_PG_SCHEMA_VERSION)
+    assert.deepEqual(r4.appliedVersions, [6])
+    const r5 = await ensurePgCoreMigrations(queryable, 'ws_v5_upgrade')
+    assert.deepEqual(r5.appliedVersions, [])
   })
 
   test('ensurePgCoreMigrations handles legacy schemas missing biu_schema_meta and resumes cleanly after mid-run failure', async () => {
@@ -246,6 +274,18 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
     assert.equal(WORKSPACES_DIR_NAME, 'workspaces')
     assert.equal(safeWorkspaceDirName('ws_abc123'), 'ws_abc123')
     assert.match(safeWorkspaceDirName('../bad/ws'), /^[a-zA-Z0-9._-]+_[0-9a-f]{12}$/)
+
+    const prevPgPoolProvider = getPgPoolStatsProvider()
+    try {
+      registerPgPoolStatsProvider(null)
+      assert.equal(getPgPoolStatsSnapshot(), null)
+      registerPgPoolStatsProvider(() => ({ totalCount: 4, idleCount: 1, waitingCount: 0, max: 20 }))
+      assert.deepEqual(getPgPoolStatsSnapshot(), { totalCount: 4, idleCount: 1, waitingCount: 0, max: 20 })
+      registerPgPoolStatsProvider(null)
+      assert.equal(getPgPoolStatsSnapshot(), null)
+    } finally {
+      registerPgPoolStatsProvider(prevPgPoolProvider)
+    }
   })
 })
 

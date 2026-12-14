@@ -11,7 +11,7 @@ import {
   runWithRequestWorkspace,
   runWithSession,
 } from '@biu/host-runtime/data-paths'
-import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import * as systemPromptPlugin from '@biu/host-sessions/system-prompt'
 import * as skillsPlugin from './index.ts'
 import type { SkillsService } from './index.ts'

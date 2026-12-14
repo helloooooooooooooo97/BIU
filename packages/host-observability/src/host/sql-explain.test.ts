@@ -15,7 +15,7 @@ import { DATA_DIR_NAME, runWithAccount, runWithRequestWorkspace } from '@biu/hos
 import { SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-runtime/env'
 import { setSqlObserver } from '@biu/host-storage/sql-observer'
 import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
-import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import {
   MAX_EXPLAIN_SQL_LENGTH,
   ObservabilityService,

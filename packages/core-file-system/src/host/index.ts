@@ -683,20 +683,6 @@ export class DatabaseService extends Service implements Database {
     return new Set(visible.map((row) => String(row.id ?? '')))
   }
 
-  recordTagOwnership(id: string) {
-    const accountId = currentAccountId().trim()
-    if (!accountId) return
-    const existing = this.tags.recordMeta(TAGS_COLLECTION_PATH, id)
-    if (!existing?.createdBy?.accountId) {
-      this.tags.writeRecordMeta(TAGS_COLLECTION_PATH, id, {
-        createdBy: { kind: 'user', accountId, name: accountId },
-      })
-    }
-    if (!this.access.recordOwner(TAGS_COLLECTION_PATH, id)) {
-      this.attachWorkspaceRecord(TAGS_COLLECTION_PATH, id, { accessMode: 'private' })
-    }
-  }
-
   async recordTagOwnershipAsync(id: string) {
     const accountId = currentAccountId().trim()
     if (!accountId) return
@@ -765,10 +751,6 @@ export class DatabaseService extends Service implements Database {
 
   rememberScopeAsync(collection: string, recordId: string, scope: 'personal' | 'workspace' | 'shared'): Promise<void> {
     return this.access.rememberScopeAsync(collection, recordId, scope)
-  }
-
-  markPublicView(collection: string, recordId: string) {
-    this.access.markPublicView(collection, recordId)
   }
 
   markPublicViewAsync(collection: string, recordId: string): Promise<void> {
@@ -1071,20 +1053,6 @@ export class DatabaseService extends Service implements Database {
       return { privateOnly: true, accountId: ownerId }
     }
     return { privateOnly: false, accountId }
-  }
-
-  resolveAssetBroadcastPrivacy(name: string, path?: string): { privateOnly: boolean; accountId: string } {
-    if (path) return this.resolveBroadcastPrivacy(path)
-    const accountId = currentAccountId()
-    if (this.deviceWorkspace() || !this.authorization()) {
-      return { privateOnly: false, accountId }
-    }
-    const refs = this.tags.recordsReferencingAsset(name)
-    if (refs.length === 0) {
-      return { privateOnly: true, accountId }
-    }
-    const allPrivate = refs.every((ref) => this.resolveBroadcastPrivacy(`${ref.collection}/${ref.record_id}`).privateOnly)
-    return { privateOnly: allPrivate, accountId }
   }
 
   async resolveBroadcastPrivacyAsync(path?: string): Promise<{ privateOnly: boolean; accountId: string }> {

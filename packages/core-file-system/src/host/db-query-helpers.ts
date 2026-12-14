@@ -561,38 +561,6 @@ export type TrashPartitionCollabStore = {
   hasUserPluginInstallAsync?: (accountId: string, workspaceId: string, pluginId: string) => Promise<boolean>
 }
 
-export function partitionCollectionRowsByTrash(
-  collectionPath: string,
-  rows: DbRecord[],
-  deletedIds: ReadonlySet<string>,
-  collab?: TrashPartitionCollabStore,
-): { live: DbRecord[]; trash: DbRecord[] } {
-  const actorAccountId = currentAccountId()
-  const actorWorkspaceId = currentRequestWorkspaceId() || String(collab?.activeWorkspaceId?.() ?? '').trim()
-  const keepUserInstalledPlugin = (row: Record<string, unknown>) =>
-    collectionPath === PLUGINS_COLLECTION_PATH &&
-    Boolean(
-      row.detached === true ||
-        row.publicPlugin === true ||
-        collab?.isPublicPlugin?.(String(row.id ?? '')) ||
-        (actorAccountId &&
-          actorWorkspaceId &&
-          collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, String(row.id ?? ''))),
-    )
-  const live: DbRecord[] = []
-  const trash: DbRecord[] = []
-  for (const row of rows) {
-    const id = String(row.id ?? '')
-    if (deletedIds.has(id) && !isBuiltinPluginRow(collectionPath, row)) {
-      trash.push(row)
-      if (keepUserInstalledPlugin(row)) live.push(row)
-    } else {
-      live.push(row)
-    }
-  }
-  return { live, trash }
-}
-
 export async function partitionCollectionRowsByTrashAsync(
   collectionPath: string,
   rows: DbRecord[],

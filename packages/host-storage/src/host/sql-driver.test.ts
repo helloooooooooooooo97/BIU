@@ -8,7 +8,7 @@ import {
   getSharedSqliteReadPoolStatsSnapshot,
 } from './sql-observer.ts'
 import { peekSharedSqliteReadPoolStats } from '@biu/host-drivers-local'
-import { SqliteAsyncDriver } from './sqlite-async-driver.ts'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { sharedSqlitePoolStats } from './sqlite-pool.ts'
 
 test('SqliteAsyncDriver supports CRUD, typed params, transactions, rollback, and healthCheck', async () => {

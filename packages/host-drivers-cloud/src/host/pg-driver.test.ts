@@ -2,8 +2,15 @@ import assert from 'node:assert/strict'
 import type { Pool, PoolClient, QueryResult } from 'pg'
 import { test } from 'vitest'
 import type { SqlMetricEvent } from '@biu/host-runtime/ports'
-import { getSqlObserver, setSqlObserver } from '@biu/host-storage/sql-observer'
 import {
+  getPgPoolStatsProvider,
+  getPgPoolStatsSnapshot,
+  getSqlObserver,
+  registerPgPoolStatsProvider,
+  setSqlObserver,
+} from '@biu/host-storage/sql-observer'
+import {
+  DEFAULT_PG_POOL_MAX,
   PostgresSqlDriver,
   normalizePgParamValue,
   translateSqlForPostgres,
@@ -472,4 +479,92 @@ test('normalizePgParamValue normalizes booleans to 1/0 and bigints, and Postgres
   const txBeginIdx = mock.queries.findIndex((q, idx) => idx >= 2 && q.sql === 'BEGIN')
   assert.ok(txSearchPathIdx >= 2 && txBeginIdx > txSearchPathIdx, 'transaction must SET search_path before BEGIN')
   assert.ok(mock.queries.some((q) => q.sql.includes('UPDATE pages SET pinned = $1') && q.params?.[0] === 0))
+  await driver.close()
+})
+
+test('PostgresSqlDriver registers live pg.Pool stats provider on construction and unregisters cleanly on close()', async () => {
+  const prevProvider = getPgPoolStatsProvider()
+  registerPgPoolStatsProvider(null)
+  try {
+    assert.equal(getPgPoolStatsSnapshot(), null)
+
+    // 1. Mocked pool without numeric counters safely reports zeros and defaults max
+    const bareMock = createMockPgPool()
+    const bareDriver = new PostgresSqlDriver('postgres://localhost/biu', {
+      pool: bareMock.pool,
+      autoEnsureSchema: false,
+    })
+    assert.deepEqual(getPgPoolStatsSnapshot(), {
+      totalCount: 0,
+      idleCount: 0,
+      waitingCount: 0,
+      max: DEFAULT_PG_POOL_MAX,
+    })
+    await bareDriver.close()
+    assert.equal(getPgPoolStatsSnapshot(), null)
+
+    // 2. Pool with live numeric counters reflects updates in real time; scoped views do not unregister root
+    const livePool = Object.assign(createMockPgPool().pool as unknown as Record<string, unknown>, {
+      totalCount: 6,
+      idleCount: 4,
+      waitingCount: 1,
+    }) as unknown as Pool
+    const driverA = new PostgresSqlDriver('postgres://localhost/biu', {
+      pool: livePool,
+      max: 16,
+      autoEnsureSchema: false,
+    })
+    assert.deepEqual(getPgPoolStatsSnapshot(), {
+      totalCount: 6,
+      idleCount: 4,
+      waitingCount: 1,
+      max: 16,
+    })
+
+    // Closing a scoped workspace view must NOT unregister root stats
+    const wsView = driverA.forWorkspace('ws-pool-obs')
+    const evView = driverA.forEvents('ws-pool-obs')
+    await wsView.close()
+    await evView.close()
+    ;(livePool as unknown as { totalCount: number; idleCount: number; waitingCount: number }).totalCount = 10
+    ;(livePool as unknown as { totalCount: number; idleCount: number; waitingCount: number }).idleCount = 2
+    ;(livePool as unknown as { totalCount: number; idleCount: number; waitingCount: number }).waitingCount = 3
+    assert.deepEqual(getPgPoolStatsSnapshot(), {
+      totalCount: 10,
+      idleCount: 2,
+      waitingCount: 3,
+      max: 16,
+    })
+
+    // 3. A newer root driver supersedes the provider; closing the older driver must NOT clobber the newer one
+    const livePoolB = Object.assign(createMockPgPool().pool as unknown as Record<string, unknown>, {
+      totalCount: 3,
+      idleCount: 3,
+      waitingCount: 0,
+      options: { max: 32 },
+    }) as unknown as Pool
+    const driverB = new PostgresSqlDriver('postgres://localhost/biu', {
+      pool: livePoolB,
+      autoEnsureSchema: false,
+    })
+    assert.deepEqual(getPgPoolStatsSnapshot(), {
+      totalCount: 3,
+      idleCount: 3,
+      waitingCount: 0,
+      max: 32,
+    })
+
+    await driverA.close()
+    assert.deepEqual(getPgPoolStatsSnapshot(), {
+      totalCount: 3,
+      idleCount: 3,
+      waitingCount: 0,
+      max: 32,
+    })
+
+    await driverB.close()
+    assert.equal(getPgPoolStatsSnapshot(), null)
+  } finally {
+    registerPgPoolStatsProvider(prevProvider)
+  }
 })

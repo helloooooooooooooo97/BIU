@@ -11,7 +11,7 @@ import type { BlobStorePort, SqlDriverPort } from '@biu/host-runtime/ports'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { readEditorDocRecordAsync } from '@biu/host-storage/editor-content'
 import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
-import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import * as skillsPlugin from './index.ts'
 import type { SkillsService } from './index.ts'
 

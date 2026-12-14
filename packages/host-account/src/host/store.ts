@@ -357,10 +357,6 @@ export class CollabStore {
     return this.auth.tenantForRecord(collection, recordId)
   }
 
-  revokeMcpForMember(accountId: string, workspaceId: string, now = Date.now()) {
-    return this.auth.revokeMcpForMember(accountId, workspaceId, now)
-  }
-
   accountByToken(token: string, now = Date.now()): Account | null {
     return this.auth.accountByToken(token, now)
   }
@@ -379,10 +375,6 @@ export class CollabStore {
 
   createWorkspace(ownerId: string, name: string, now = Date.now(), ownTransaction = true): Workspace {
     return this.workspaces.createWorkspace(ownerId, name, now, ownTransaction)
-  }
-
-  updateWorkspace(actorId: string, workspaceId: string, patch: { name?: string; avatar?: string }): Workspace {
-    return this.workspaces.updateWorkspace(actorId, workspaceId, patch)
   }
 
   renameWorkspace(actorId: string, workspaceId: string, name: string): Workspace {
@@ -588,10 +580,6 @@ export class CollabStore {
 
   setPluginLoad(accountId: string, workspaceId: string, pluginId: string, loaded: boolean, now = Date.now()) {
     return this.plugins.setPluginLoad(accountId, workspaceId, pluginId, loaded, now)
-  }
-
-  ensurePluginOwnerAssignments(pluginId: string, now = Date.now()) {
-    return this.plugins.ensurePluginOwnerAssignments(pluginId, now)
   }
 
   removePluginPackage(_actorId: string, pluginId: string) {

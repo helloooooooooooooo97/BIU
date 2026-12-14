@@ -7,6 +7,10 @@ export {
   type SqliteDriverPluginConfig,
 } from './sqlite-driver-plugin.ts'
 export {
+  SqliteAsyncDriver,
+  type SqliteAsyncDriverOptions,
+} from './sqlite-async-driver.ts'
+export {
   SqliteReadPool,
   getSharedSqliteReadPool,
   peekSharedSqliteReadPoolStats,

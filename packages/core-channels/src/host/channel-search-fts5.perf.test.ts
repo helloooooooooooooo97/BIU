@@ -459,36 +459,72 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
         expectedIds,
       )
 
-      // Warm up caches
-      runFtsSql(asciiQuery)
-      runLegacyLikeSql(asciiQuery)
+      // Warm up SQLite page caches, prepared statements, and end-to-end service paths
+      for (let w = 0; w < 3; w += 1) {
+        runFtsSql(asciiQuery)
+        runFtsSql(cjkQuery)
+        runLegacyLikeSql(asciiQuery)
+        runLegacyLikeSql(cjkQuery)
+        await asUser(alice.id, () => service.searchMessages({ q: asciiQuery }))
+        await asUser(alice.id, () => service.searchMessages({ q: cjkQuery }))
+      }
 
-      const ITERATIONS = 20
+      const ROUNDS = 5
+      const ITERATIONS = 6
 
-      const measure = (fn: () => void) => {
+      const median = (values: number[]) => {
+        const sorted = [...values].sort((a, b) => a - b)
+        const mid = Math.floor(sorted.length / 2)
+        return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2
+      }
+
+      const measureBatch = (fn: () => void) => {
         const t0 = performance.now()
         for (let k = 0; k < ITERATIONS; k += 1) fn()
         return (performance.now() - t0) / ITERATIONS
       }
 
-      const measureAsync = async (fn: () => Promise<unknown>) => {
+      const measureBatchAsync = async (fn: () => Promise<unknown>) => {
         const t0 = performance.now()
         for (let k = 0; k < ITERATIONS; k += 1) await fn()
         return (performance.now() - t0) / ITERATIONS
       }
 
-      const asciiLikeMs = measure(() => runLegacyLikeSql(asciiQuery))
-      const asciiFtsMs = measure(() => runFtsSql(asciiQuery))
-      const cjkLikeMs = measure(() => runLegacyLikeSql(cjkQuery))
-      const cjkFtsMs = measure(() => runFtsSql(cjkQuery))
-      const serviceAsciiMs = await measureAsync(() => asUser(alice.id, () => service.searchMessages({ q: asciiQuery })))
-      const serviceCjkMs = await measureAsync(() => asUser(alice.id, () => service.searchMessages({ q: cjkQuery })))
+      // Interleave rounds across LIKE / FTS5 / end-to-end service and take the median across
+      // rounds so transient GC pauses or OS scheduler preemption under parallel vitest load
+      // cannot skew a single measurement.
+      const asciiLikeSamples: number[] = []
+      const asciiFtsSamples: number[] = []
+      const cjkLikeSamples: number[] = []
+      const cjkFtsSamples: number[] = []
+      const serviceAsciiSamples: number[] = []
+      const serviceCjkSamples: number[] = []
+
+      for (let round = 0; round < ROUNDS; round += 1) {
+        asciiLikeSamples.push(measureBatch(() => runLegacyLikeSql(asciiQuery)))
+        asciiFtsSamples.push(measureBatch(() => runFtsSql(asciiQuery)))
+        serviceAsciiSamples.push(
+          await measureBatchAsync(() => asUser(alice.id, () => service.searchMessages({ q: asciiQuery }))),
+        )
+        cjkLikeSamples.push(measureBatch(() => runLegacyLikeSql(cjkQuery)))
+        cjkFtsSamples.push(measureBatch(() => runFtsSql(cjkQuery)))
+        serviceCjkSamples.push(
+          await measureBatchAsync(() => asUser(alice.id, () => service.searchMessages({ q: cjkQuery }))),
+        )
+      }
+
+      const asciiLikeMs = median(asciiLikeSamples)
+      const asciiFtsMs = median(asciiFtsSamples)
+      const cjkLikeMs = median(cjkLikeSamples)
+      const cjkFtsMs = median(cjkFtsSamples)
+      const serviceAsciiMs = median(serviceAsciiSamples)
+      const serviceCjkMs = median(serviceCjkSamples)
 
       const asciiSpeedup = asciiLikeMs / Math.max(asciiFtsMs, 0.001)
       const cjkSpeedup = cjkLikeMs / Math.max(cjkFtsMs, 0.001)
 
       console.info(
-        `[FTS5 10k benchmark] ASCII: FTS5=${asciiFtsMs.toFixed(3)}ms vs LIKE=${asciiLikeMs.toFixed(3)}ms (${asciiSpeedup.toFixed(1)}x) | ` +
+        `[FTS5 10k benchmark] ASCII (median of ${ROUNDS}x${ITERATIONS}): FTS5=${asciiFtsMs.toFixed(3)}ms vs LIKE=${asciiLikeMs.toFixed(3)}ms (${asciiSpeedup.toFixed(1)}x) | ` +
           `CJK: FTS5=${cjkFtsMs.toFixed(3)}ms vs LIKE=${cjkLikeMs.toFixed(3)}ms (${cjkSpeedup.toFixed(1)}x) | ` +
           `End-to-end service.searchMessages: ASCII=${serviceAsciiMs.toFixed(3)}ms, CJK=${serviceCjkMs.toFixed(3)}ms`,
       )
@@ -512,5 +548,5 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
     } finally {
       env.cleanup()
     }
-  })
+  }, 30_000)
 })

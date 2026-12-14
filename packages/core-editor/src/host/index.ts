@@ -1,7 +1,7 @@
 import type { Context } from 'cordis'
 import { getSqlDriverPort } from '@biu/host-runtime/ports'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
-import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { compileSandboxSource, formatCompileReport } from '@biu/web-sandbox/compile'
 import {
   compileHtmlSource,

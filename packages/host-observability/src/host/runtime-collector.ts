@@ -13,7 +13,7 @@ import v8 from 'node:v8'
 import { collectDefaultMetrics, type Registry } from 'prom-client'
 import { DATA_DIR_NAME, dataHome } from '@biu/host-runtime/data-paths'
 import { isPostgresUrl, resolveDatabaseUrl } from '@biu/host-runtime/env'
-import { getSharedSqlitePoolStatsSnapshot } from '@biu/host-storage/sql-observer'
+import { getPgPoolStatsSnapshot, getSharedSqlitePoolStatsSnapshot } from '@biu/host-storage/sql-observer'
 import type { DiagnosticsSnapshot } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { RingBuffer, computePercentile, round2 } from './metrics-registry.ts'
@@ -550,6 +550,14 @@ export class RuntimeCollector {
   }
 
   getDbFilesSnapshot(): DiagnosticsSnapshot['runtime']['dbFiles'] {
+    const pgPool = getPgPoolStatsSnapshot()
+    if (pgPool) {
+      return {
+        ...this.dbFiles,
+        poolConnections: pgPool.totalCount,
+        poolRefs: Math.max(0, pgPool.totalCount - pgPool.idleCount),
+      }
+    }
     const pool = getSharedSqlitePoolStatsSnapshot()
     return { ...this.dbFiles, poolConnections: pool.connections, poolRefs: pool.totalRefs }
   }
@@ -557,7 +565,6 @@ export class RuntimeCollector {
   getRuntimeSnapshot(): DiagnosticsSnapshot['runtime'] {
     const mem = process.memoryUsage()
     const cpu = process.cpuUsage()
-    const pool = getSharedSqlitePoolStatsSnapshot()
     const heapLimitBytes = v8.getHeapStatistics().heap_size_limit
     const heapUsageRatio = heapLimitBytes > 0 ? round2(mem.heapUsed / heapLimitBytes) : 0
     const recentPoints = this.timeseries.toArray().slice(-180) // up to last 15m
@@ -597,7 +604,7 @@ export class RuntimeCollector {
         byKind,
       },
       cpu: { userMs: round2(cpu.user / 1000), systemMs: round2(cpu.system / 1000) },
-      dbFiles: { ...this.dbFiles, poolConnections: pool.connections, poolRefs: pool.totalRefs },
+      dbFiles: this.getDbFilesSnapshot(),
       activeResources: this.getActiveResourcesSnapshot(),
       processHealth: this.getProcessHealthSnapshot(),
     }

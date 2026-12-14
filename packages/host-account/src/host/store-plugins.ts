@@ -946,23 +946,6 @@ export class PluginStore {
     })
   }
 
-  ensurePluginOwnerAssignments(pluginId: string, now = Date.now()) {
-    const existing = this.db
-      .prepare('SELECT 1 AS ok FROM plugin_assignments WHERE plugin_id = ? LIMIT 1')
-      .get(pluginId)
-    if (existing) return 0
-    const inserted = this.db
-      .prepare(
-        `INSERT INTO plugin_assignments
-          (workspace_id, plugin_id, plugin_version, subject_type, subject_id, created_by, created_at)
-         SELECT w.id, ?, '', 'account', w.owner_id, w.owner_id, ?
-         FROM workspaces w
-         ON CONFLICT DO NOTHING`,
-      )
-      .run(pluginId, now)
-    return Number(inserted.changes)
-  }
-
   removePluginPackage(_actorId: string, pluginId: string, workspaceId?: string) {
     const cleanWs = String(workspaceId ?? '').trim()
     this.db.exec('BEGIN IMMEDIATE')

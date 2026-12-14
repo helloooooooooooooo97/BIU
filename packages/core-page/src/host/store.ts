@@ -220,7 +220,7 @@ export class PagesStore {
     const pending = (async (): Promise<SqlDriverPort> => {
       await this.ensureDirs()
       const [{ SqliteAsyncDriver }, { adoptCasAssets }] = await Promise.all([
-        import('@biu/host-storage/sqlite-driver'),
+        import('@biu/host-drivers-local/sqlite-driver'),
         import('@biu/host-storage/cas'),
       ])
       const driver = new SqliteAsyncDriver({ path: this.fs.resolve(PAGE_DB) })

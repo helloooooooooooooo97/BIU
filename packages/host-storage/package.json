@@ -17,12 +17,12 @@
     "./yjs-room-manager": "./src/host/yjs-room-manager.ts",
     "./gc": "./src/host/gc-assets.ts",
     "./sql-observer": "./src/host/sql-observer.ts",
-    "./sqlite-driver": "./src/host/sqlite-async-driver.ts",
     "./sql-portable": "./src/host/sql-portable.ts",
     "./workspace-name": "./src/host/workspace-name.ts",
     "./activation": "./src/host/activation.ts",
     "./pack-editor-assets": "./src/host/pack-editor-assets.ts",
-    "./data-dir": "./src/host/data-dir.ts"
+    "./data-dir": "./src/host/data-dir.ts",
+    "./data-dir-paths": "./src/host/data-dir-paths.ts"
   },
   "dependencies": {
     "@biu/host-runtime": "0.1.0",

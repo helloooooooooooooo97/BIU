@@ -2,10 +2,14 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import type { SQLInputValue } from 'node:sqlite'
-import { openAndMigrateBiu, type MigrateCtx } from './biu-migrate.ts'
-import { biuSqlitePath } from './data-dir.ts'
-import { migrateEvents, openAndMigrateEvents } from './events-migrate.ts'
-import { openSqlite } from './sqlite-open.ts'
+import {
+  migrateEvents,
+  openAndMigrateBiu,
+  openAndMigrateEvents,
+  type MigrateCtx,
+} from '@biu/host-storage/migrate'
+import { biuSqlitePath } from '@biu/host-storage/data-dir'
+import { openSqlite } from '@biu/host-storage/sqlite'
 import {
   WorkspaceShardLruCache,
   deleteWorkspaceShardForBase,
@@ -14,7 +18,7 @@ import {
   isWorkspaceShardingEnabled,
   workspaceEventsPathForBase,
   workspaceShardPathForBase,
-} from './workspace-shards.ts'
+} from '@biu/host-storage/shards'
 import type {
   SqlBatchQuery,
   SqlBatchStatement,

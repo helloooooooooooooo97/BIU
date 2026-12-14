@@ -382,3 +382,22 @@ test('dataDir skips repeated FS syscalls within BIU_DATA_DIR_REVALIDATE_MS TTL a
   }
 })
 
+test('data-dir-paths exports pure dialect-neutral path helpers without SQLite imports', async () => {
+  const pure = await import('./data-dir-paths.ts')
+  const root = mkdtempSync(join(tmpdir(), 'biu-pure-paths-'))
+  assert.equal(pure.dataDir(root), join(root, DATA_DIR_NAME))
+  assert.equal(pure.dataPath(root, 'foo.json'), join(root, DATA_DIR_NAME, 'foo.json'))
+  assert.equal(pure.assetsRootPath(root), join(root, DATA_DIR_NAME, 'assets'))
+  assert.equal(pure.biuSqlitePath(root), join(root, DATA_DIR_NAME, 'biu.sqlite'))
+  assert.equal(pure.eventsSqlitePath(root), join(root, DATA_DIR_NAME, 'events.sqlite'))
+  assert.equal(pure.workspaceDataDir('ws_alpha', root), join(root, DATA_DIR_NAME, 'workspaces', 'ws_alpha'))
+  assert.equal(
+    pure.scopedBiuSqlitePath('ws_alpha', root),
+    join(root, DATA_DIR_NAME, 'workspaces', 'ws_alpha', 'biu.sqlite'),
+  )
+  assert.equal(
+    pure.scopedEventsSqlitePath('ws_alpha', root),
+    join(root, DATA_DIR_NAME, 'workspaces', 'ws_alpha', 'events.sqlite'),
+  )
+})
+

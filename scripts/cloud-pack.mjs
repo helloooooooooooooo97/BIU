@@ -127,6 +127,9 @@ const CORE_FS_SQLITE_TX_RE =
 const LOCAL_SQLITE_PLUGIN_RE =
   /(?:^|\/)(?:packages\/host-drivers-local|@biu\/host-drivers-local)\/src\/host\/sqlite-driver-plugin(?:\.(?:ts|mts|js|mjs))?$/
 
+const LOCAL_SQLITE_DRIVER_RE =
+  /(?:^|\/)(?:packages\/host-drivers-local|@biu\/host-drivers-local)\/src\/host\/sqlite-async-driver(?:\.(?:ts|mts|js|mjs))?$/
+
 const LOCAL_SQLITE_READ_POOL_RE =
   /(?:^|\/)(?:packages\/host-drivers-local|@biu\/host-drivers-local)\/src\/host\/(?:sqlite-read-pool|sqlite-read-worker)(?:\.(?:ts|mts|js|mjs))?$/
 
@@ -411,6 +414,9 @@ export function createCloudSqliteExclusionPlugin(repoRoot = root) {
         if (spec === '@biu/host-drivers-local/sqlite') {
           return { path: 'local-sqlite-driver-plugin', namespace: CLOUD_SQLITE_STUB_NAMESPACE }
         }
+        if (spec === '@biu/host-drivers-local/sqlite-driver') {
+          return { path: 'host-storage-sqlite', namespace: CLOUD_SQLITE_STUB_NAMESPACE }
+        }
         if (spec === '@biu/host-drivers-local/sqlite-read-pool') {
           return { path: 'host-storage-sqlite', namespace: CLOUD_SQLITE_STUB_NAMESPACE }
         }
@@ -428,6 +434,9 @@ export function createCloudSqliteExclusionPlugin(repoRoot = root) {
           }
           if (LOCAL_SQLITE_PLUGIN_RE.test(resolved)) {
             return { path: 'local-sqlite-driver-plugin', namespace: CLOUD_SQLITE_STUB_NAMESPACE }
+          }
+          if (LOCAL_SQLITE_DRIVER_RE.test(resolved)) {
+            return { path: 'host-storage-sqlite', namespace: CLOUD_SQLITE_STUB_NAMESPACE }
           }
           if (LOCAL_SQLITE_READ_POOL_RE.test(resolved)) {
             return { path: 'host-storage-sqlite', namespace: CLOUD_SQLITE_STUB_NAMESPACE }
@@ -459,6 +468,10 @@ const CLOUD_FORBIDDEN_INPUT_RULES = [
   {
     label: '@biu/host-drivers-local/sqlite',
     test: (p) => /(?:^|\/)@biu\/host-drivers-local\/sqlite(?:\/|$)/.test(p),
+  },
+  {
+    label: '@biu/host-drivers-local/sqlite-driver',
+    test: (p) => /(?:^|\/)@biu\/host-drivers-local\/sqlite-driver(?:\/|$)/.test(p),
   },
   {
     label: '@biu/host-drivers-local/sqlite-read-pool',
@@ -537,6 +550,7 @@ const CLOUD_FORBIDDEN_INPUT_RULES = [
 const CLOUD_FORBIDDEN_EXTERNAL_SPECIFIERS = new Set([
   'piscina',
   '@biu/host-drivers-local/sqlite',
+  '@biu/host-drivers-local/sqlite-driver',
   '@biu/host-drivers-local/sqlite-read-pool',
   '@biu/host-storage/sqlite',
   '@biu/host-storage/sqlite-driver',
@@ -569,6 +583,7 @@ export function assertCloudBundleIsolation(metafile) {
           CLOUD_FORBIDDEN_EXTERNAL_SPECIFIERS.has(spec) ||
           spec.startsWith('piscina/') ||
           spec.endsWith('/sqlite-driver-plugin.ts') ||
+          spec.endsWith('/sqlite-async-driver.ts') ||
           spec.endsWith('/sqlite-read-pool.ts') ||
           spec.endsWith('/sqlite-read-worker.mjs') ||
           spec.endsWith('/pg-sync-worker.mjs')

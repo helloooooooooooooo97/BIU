@@ -499,13 +499,6 @@ export class DatabaseAccessPolicy {
     return map.get(id) ?? ''
   }
 
-  isRecordTakenByOtherWorkspace(collection: string, id: string): boolean {
-    const store = this.host.collabStore()
-    const workspaceId = this.resolveWorkspaceId()
-    if (!store?.isRecordTakenByOtherWorkspace || !workspaceId) return false
-    return store.isRecordTakenByOtherWorkspace(workspaceId, collection, id)
-  }
-
   private actorCacheKey(actor: NonNullable<ReturnType<AuthorizationService['currentActor']>>): string {
     return actorCacheKey(actor)
   }

@@ -14,9 +14,17 @@ export interface SqliteReadPoolStatsSnapshot {
   destroyed: boolean
 }
 
+export interface PgPoolStatsSnapshot {
+  totalCount: number
+  idleCount: number
+  waitingCount: number
+  max: number
+}
+
 let sqlObserver: SqlObserver | null = null
 let sqlitePoolStatsProvider: (() => SqlitePoolStatsSnapshot) | null = null
 let sqliteReadPoolStatsProvider: (() => SqliteReadPoolStatsSnapshot | null) | null = null
+let pgPoolStatsProvider: (() => PgPoolStatsSnapshot | null) | null = null
 
 export function setSqlObserver(observer: SqlObserver | null): void {
   sqlObserver = observer
@@ -40,4 +48,16 @@ export function registerSqliteReadPoolStatsProvider(fn: () => SqliteReadPoolStat
 
 export function getSharedSqliteReadPoolStatsSnapshot(): SqliteReadPoolStatsSnapshot | null {
   return sqliteReadPoolStatsProvider ? sqliteReadPoolStatsProvider() : null
+}
+
+export function registerPgPoolStatsProvider(fn: (() => PgPoolStatsSnapshot | null) | null): void {
+  pgPoolStatsProvider = fn
+}
+
+export function getPgPoolStatsProvider(): (() => PgPoolStatsSnapshot | null) | null {
+  return pgPoolStatsProvider
+}
+
+export function getPgPoolStatsSnapshot(): PgPoolStatsSnapshot | null {
+  return pgPoolStatsProvider ? pgPoolStatsProvider() : null
 }

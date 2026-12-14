@@ -10,7 +10,7 @@ import { Context } from 'cordis'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
-import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import * as mcpPlugin from './index.ts'
 import type { McpService } from './index.ts'
 

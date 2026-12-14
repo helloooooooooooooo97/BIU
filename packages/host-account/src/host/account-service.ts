@@ -272,13 +272,6 @@ export class AccountService extends Service implements AccountServicePort {
     this.cloudWorkspacesInFlight.clear()
   }
 
-  isLocal(collection: string, id: string) {
-    const row = this.db
-      .prepare('SELECT place FROM record_place WHERE collection = ? AND record_id = ?')
-      .get(collection, id) as { place?: string } | undefined
-    return row?.place === 'local'
-  }
-
   markLocal(collection: string, id: string) {
     this.db
       .prepare(

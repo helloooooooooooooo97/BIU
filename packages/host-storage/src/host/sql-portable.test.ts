@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { Pool, PoolClient, QueryResult } from 'pg'
 import { test } from 'vitest'
 import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
-import { SqliteAsyncDriver } from './sqlite-async-driver.ts'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import {
   BATCH_INSERT_MAX_PARAMS,
   batchInsertSql,
