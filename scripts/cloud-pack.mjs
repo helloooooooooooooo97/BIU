@@ -184,11 +184,22 @@ function matchCloudForbiddenImport(rawSpec, resolveDir = '') {
  * Note: `@biu/host-drivers-local/realtime`, `/blob`, and `/agent-dispatch` remain valid
  * monolith fallbacks for `cloud-monolith` mode and are NOT blocked.
  */
+const THIRD_PARTY_UNDICI_IMPORTER_RE = /(?:^|\/)node_modules\/undici\//
+const UNDICI_NO_SQLITE_NAMESPACE = 'biu-undici-no-sqlite'
+
 export function createCloudForbiddenImportPlugin(repoRoot = root) {
   return {
     name: 'biu-cloud-forbidden-import',
     setup(build) {
       build.onResolve({ filter: /.*/ }, (args) => {
+        const importerNorm = String(args.importer ?? '').replace(/\\/g, '/')
+        // Third-party `undici` probes `require('node:sqlite')` lazily for its optional SqliteCacheStore
+        // (catching `ERR_UNKNOWN_BUILTIN_MODULE`). Disable that optional probe cleanly without
+        // emitting `node:sqlite` into the cloud bundle, while still hard-failing EVERY first-party
+        // or other third-party import of `node:sqlite`.
+        if (args.path === 'node:sqlite' && THIRD_PARTY_UNDICI_IMPORTER_RE.test(importerNorm)) {
+          return { path: 'undici-no-sqlite', namespace: UNDICI_NO_SQLITE_NAMESPACE }
+        }
         const reason = matchCloudForbiddenImport(args.path, args.resolveDir)
         if (!reason) return null
         const importer = args.importer
@@ -202,6 +213,11 @@ export function createCloudForbiddenImportPlugin(repoRoot = root) {
           ],
         }
       })
+      build.onLoad({ filter: /.*/, namespace: UNDICI_NO_SQLITE_NAMESPACE }, () => ({
+        contents:
+          "const err = new Error('No such built-in module: node:sqlite'); err.code = 'ERR_UNKNOWN_BUILTIN_MODULE'; throw err;",
+        loader: 'js',
+      }))
     },
   }
 }

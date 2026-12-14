@@ -523,7 +523,8 @@ test(
           (p) =>
             /(?:^|\/)sqlite-/.test(p) &&
             !p.endsWith('packages/host-runtime/src/host/sqlite-bridge.ts') &&
-            !p.endsWith('packages/core-file-system/src/host/sqlite-tx.ts'),
+            !p.endsWith('packages/core-file-system/src/host/sqlite-tx.ts') &&
+            !p.includes('node_modules/undici/lib/cache/sqlite-cache-store.js'),
         ),
         [],
         'cloud metafile.inputs must contain ZERO desktop sqlite-* driver/storage entries',
