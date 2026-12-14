@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS record_meta (
   collection TEXT NOT NULL,
   record_id TEXT NOT NULL,
   emoji TEXT,
+  sort_order TEXT,
   tags_json TEXT,
   created_by_json TEXT,
   updated_by_json TEXT,
@@ -667,7 +668,9 @@ CREATE TABLE IF NOT EXISTS page_revisions (
   session_id TEXT NOT NULL DEFAULT '',
   title TEXT NOT NULL DEFAULT '',
   body TEXT NOT NULL DEFAULT '',
+  body_encoding TEXT NOT NULL DEFAULT 'full',
   doc_json TEXT NOT NULL DEFAULT '',
+  doc_encoding TEXT NOT NULL DEFAULT 'full',
   fields_json TEXT NOT NULL DEFAULT '{}',
   changes_json TEXT NOT NULL DEFAULT '[]',
   added_lines INTEGER NOT NULL DEFAULT 0,
@@ -1277,6 +1280,9 @@ export function ensureEditorBlockStorageSchema(db: DatabaseSync) {
   addColumnIfMissing('editor_content', 'format', `TEXT NOT NULL DEFAULT 'markdown'`)
   addColumnIfMissing('editor_content', 'doc_json', `TEXT NOT NULL DEFAULT ''`)
   addColumnIfMissing('page_revisions', 'doc_json', `TEXT NOT NULL DEFAULT ''`)
+  addColumnIfMissing('page_revisions', 'body_encoding', `TEXT NOT NULL DEFAULT 'full'`)
+  addColumnIfMissing('page_revisions', 'doc_encoding', `TEXT NOT NULL DEFAULT 'full'`)
+  addColumnIfMissing('record_meta', 'sort_order', `TEXT`)
 }
 
 function applyLatestSchemaPatches(db: DatabaseSync) {

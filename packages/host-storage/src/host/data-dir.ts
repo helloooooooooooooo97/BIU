@@ -9,11 +9,15 @@ import {
   currentRequestWorkspaceId,
   dataHome,
 } from '@biu/host-runtime/data-paths'
-import { hasExplicitCloudTopologyEnv, isCloudDeploymentEnv } from '@biu/host-runtime/env'
+import {
+  hasExplicitCloudTopologyEnv,
+  isCloudDeploymentEnv,
+  isPostgresUrl,
+  resolveDatabaseUrl,
+} from '@biu/host-runtime/env'
 import { adoptTwoSqlite } from './sqlite-two.ts'
 import { adoptCasAssets } from './adopt-cas-assets.ts'
 import { openAndMigrateBiu } from './biu-migrate.ts'
-import { resolvePostgresDatabaseUrl } from './pg-schema.ts'
 import { assertSqliteAllowed } from './sqlite-open.ts'
 import {
   deleteWorkspaceShardForBase,
@@ -25,7 +29,7 @@ import {
 } from './workspace-shards.ts'
 
 function isCloudNoSqliteMode(): boolean {
-  if (resolvePostgresDatabaseUrl()) return true
+  if (isPostgresUrl(resolveDatabaseUrl())) return true
   if (!isCloudDeploymentEnv()) return false
   return !process.env.VITEST || hasExplicitCloudTopologyEnv()
 }

@@ -438,9 +438,6 @@ test('B2: liveAssetNames extracts assets from delta-encoded page_revisions (body
   const root = mkdtempSync(join(tmpdir(), 'gc-b2-delta-'))
   const db = openAndMigrateBiu(join(root, 'biu.sqlite'))
   try {
-    db.exec(`ALTER TABLE page_revisions ADD COLUMN body_encoding TEXT NOT NULL DEFAULT 'full'`)
-    db.exec(`ALTER TABLE page_revisions ADD COLUMN doc_encoding TEXT NOT NULL DEFAULT 'full'`)
-
     // Shared 4-char prefix "abcd" AND shared "/api/db/file/" + ".png" so fast-diff folds both prefix and suffix!
     const h1 = `abcd${'1'.repeat(60)}.png`
     const h2 = `abcd${'2'.repeat(60)}.png`
