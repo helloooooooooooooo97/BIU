@@ -306,11 +306,11 @@ export async function computeViewPublicStats(
   const parsed = parseViewShareRecordId(viewRecordId)
   if (!parsed) return null
   const { targetCollection, viewId } = parsed
-  const view = await savedViews.runWithWarmedPolicyAsync(
-    accountId,
-    () => savedViews.viewsFor(targetCollection, accountId, workspaceId).find((v) => String(v.id) === viewId),
-    workspaceId,
-  )
+  const findView = () => savedViews.viewsFor(targetCollection, accountId, workspaceId).find((v) => String(v.id) === viewId)
+  const view =
+    typeof savedViews.runWithWarmedPolicyAsync === 'function'
+      ? await savedViews.runWithWarmedPolicyAsync(accountId, findView, workspaceId)
+      : findView()
   if (!view) return null
   const filter = viewFilterObject(view)
   const filterArg = Object.keys(filter).length ? filter : undefined
@@ -392,11 +392,11 @@ export async function buildShareSnapshot(
     const parsed = parseViewShareRecordId(share.recordId)
     if (!parsed) throw new Error('unknown record')
     const { targetCollection, viewId } = parsed
-    const views = await savedViews.runWithWarmedPolicyAsync(
-      share.createdBy ?? '',
-      () => savedViews.viewsFor(targetCollection, share.createdBy ?? '', share.workspaceId),
-      share.workspaceId,
-    )
+    const loadViews = () => savedViews.viewsFor(targetCollection, share.createdBy ?? '', share.workspaceId)
+    const views =
+      typeof savedViews.runWithWarmedPolicyAsync === 'function'
+        ? await savedViews.runWithWarmedPolicyAsync(share.createdBy ?? '', loadViews, share.workspaceId)
+        : loadViews()
     const view = views.find((item) => String(item.id) === viewId)
     if (!view) throw new Error('unknown record')
     let targetStat: ReturnType<typeof asStat>

@@ -1732,10 +1732,14 @@ export class DatabaseQueryEngine {
     sortDir?: 'asc' | 'desc'
   }> {
     const savedViews = this.host.getSavedViews()
-    if (!savedViews) return this.resolveViewFilter(collectionPath, viewId)
+    if (!savedViews || typeof savedViews.runWithWarmedPolicyAsync !== 'function') {
+      return this.resolveViewFilter(collectionPath, viewId)
+    }
     return savedViews.runWithWarmedPolicyAsync(currentAccountId(), async () => {
       const resolved = this.resolveViewFilter(collectionPath, viewId)
-      await savedViews.flushAsync()
+      if (typeof savedViews.flushAsync === 'function') {
+        await savedViews.flushAsync()
+      }
       return resolved
     })
   }
