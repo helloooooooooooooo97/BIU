@@ -743,3 +743,170 @@ test('PagesStore routes asset reads/writes through BlobStorePort and enforces ET
   assert.equal((await store.readAsset('diagram.json')).bytes.toString('utf8'), '{"nodes":2}')
   await assert.rejects(() => store.readAsset('missing.json'), /not found/)
 })
+
+test('PagesStore.gcAssets runs gcCasAssetsAsync on PostgreSQL without touching SQLite', async () => {
+  const prevDatabaseUrl = process.env.DATABASE_URL
+  process.env.DATABASE_URL = 'postgres://biu:biu@127.0.0.1:5432/biu_test'
+  try {
+    const now = Date.now()
+    const staleMtime = now - 2 * 24 * 60 * 60 * 1000
+    const objects = new Map<string, { data: Buffer; updatedAt: number }>([
+      ['name/keep.json', { data: Buffer.from('{"ok":1}'), updatedAt: staleMtime }],
+      ['name/orphan.json', { data: Buffer.from('{"ok":2}'), updatedAt: staleMtime }],
+    ])
+    const candidates = new Map<string, { first_seen: number; last_seen: number }>()
+    const liveRefs = ['keep.json']
+    const executedSql: string[] = []
+
+    const execHandler = async (sql: string, params: readonly unknown[] = []) => {
+      executedSql.push(sql)
+      if (/INSERT INTO gc_candidates/i.test(sql)) {
+        for (let i = 0; i + 2 < params.length; i += 3) {
+          const name = String(params[i])
+          const first = Number(params[i + 1])
+          const last = Number(params[i + 2])
+          const prev = candidates.get(name)
+          candidates.set(name, { first_seen: prev?.first_seen ?? first, last_seen: last })
+        }
+        return { changes: Math.floor(params.length / 3) }
+      }
+      if (/DELETE FROM gc_candidates/i.test(sql)) {
+        let deleted = 0
+        for (const name of params) {
+          if (candidates.delete(String(name))) deleted += 1
+        }
+        return { changes: deleted }
+      }
+      return { changes: 0 }
+    }
+
+    const queryHandler = async <T = Record<string, unknown>>(sql: string): Promise<T[]> => {
+      executedSql.push(sql)
+      if (/FROM pg_catalog\.pg_namespace/i.test(sql)) {
+        return [{ nspname: 'public' }] as T[]
+      }
+      if (/FROM pg_catalog\.pg_tables/i.test(sql)) {
+        return [{ name: 'content_refs' }] as T[]
+      }
+      if (/FROM "public"\."content_refs"/i.test(sql)) {
+        return liveRefs.map((name) => ({ name })) as T[]
+      }
+      if (/FROM gc_candidates/i.test(sql)) {
+        return [...candidates.entries()].map(([name, row]) => ({
+          name,
+          first_seen: row.first_seen,
+          last_seen: row.last_seen,
+        })) as T[]
+      }
+      return []
+    }
+
+    const pgDriver: import('@biu/host-runtime/ports').SqlDriverPort = {
+      driver: 'postgres',
+      dialect: 'postgres',
+      isDistributed: true,
+      query: queryHandler,
+      async queryOne<T = Record<string, unknown>>(sql: string) {
+        const rows = await queryHandler<T>(sql)
+        return rows[0] ?? null
+      },
+      execute: execHandler,
+      async execRaw(sql: string) {
+        executedSql.push(sql)
+      },
+      async transaction<T>(fn: (tx: import('@biu/host-runtime/ports').SqlTx) => Promise<T>) {
+        return fn({
+          dialect: 'postgres',
+          query: queryHandler,
+          queryOne: async <R = Record<string, unknown>>(sql: string) => (await queryHandler<R>(sql))[0] ?? null,
+          execute: execHandler,
+          execRaw: async (sql: string) => {
+            executedSql.push(sql)
+          },
+        })
+      },
+      forWorkspace() {
+        return pgDriver
+      },
+      forEvents() {
+        return pgDriver
+      },
+      async hasWorkspace() {
+        return true
+      },
+      async dropWorkspace() {},
+      async healthCheck() {
+        return { ok: true, dialect: 'postgres', latencyMs: 1 }
+      },
+      async close() {},
+    }
+
+    const blob: import('@biu/host-runtime/ports').BlobStorePort = {
+      driver: 's3',
+      async put(key, data) {
+        const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data)
+        objects.set(key, { data: buf, updatedAt: Date.now() })
+        return { key, size: buf.length }
+      },
+      async get(key) {
+        return objects.get(key)?.data ?? null
+      },
+      async head(key) {
+        const hit = objects.get(key)
+        return hit ? { key, size: hit.data.length, updatedAt: hit.updatedAt } : null
+      },
+      async delete(key) {
+        return objects.delete(key)
+      },
+      async list() {
+        return [...objects.keys()]
+      },
+      async putCas(data) {
+        const buf = Buffer.from(data)
+        return { hash: 'h', name: 'h.bin', size: buf.length }
+      },
+      async getCas() {
+        return null
+      },
+      signAssetTicket: () => ({ uid: 'u', ws: 'w', exp: 0, sig: 's' }),
+      verifyAssetTicket: () => null,
+      resolveDownloadUrl: (name) => `/api/db/file/${name}`,
+    }
+
+    const forbiddenFs = {
+      resolve() {
+        throw new Error('PostgreSQL gcAssets must not resolve local SQLite paths')
+      },
+      async read() {
+        throw new Error('PostgreSQL gcAssets must not read local files')
+      },
+      async write() {
+        throw new Error('PostgreSQL gcAssets must not write local files')
+      },
+      async list() {
+        return []
+      },
+    }
+
+    const store = new PagesStore(forbiddenFs, '/nonexistent-assets', blob, pgDriver)
+
+    // Pass 1: marks unreferenced orphan.json as a GC candidate without deleting yet
+    const pass1 = await store.gcAssets({ now })
+    assert.deepEqual(pass1.deleted, [])
+    assert.deepEqual(pass1.pending, ['orphan.json'])
+    assert.equal(objects.has('name/orphan.json'), true)
+    assert.equal(objects.has('name/keep.json'), true)
+    assert.equal(candidates.has('orphan.json'), true)
+    assert.ok(executedSql.some((sql) => /pg_catalog\.pg_namespace/i.test(sql)))
+
+    // Pass 2: after the candidate window expires, deletes orphan.json via BlobStorePort and keeps live keep.json
+    const pass2 = await store.gcAssets({ now: now + 31 * 24 * 60 * 60 * 1000 })
+    assert.deepEqual(pass2.deleted, ['orphan.json'])
+    assert.equal(objects.has('name/orphan.json'), false)
+    assert.equal(objects.has('name/keep.json'), true)
+    assert.equal(candidates.has('orphan.json'), false)
+  } finally {
+    if (prevDatabaseUrl === undefined) delete process.env.DATABASE_URL
+    else process.env.DATABASE_URL = prevDatabaseUrl
+  }
+})

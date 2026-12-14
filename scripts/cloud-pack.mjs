@@ -109,6 +109,69 @@ export function configuredEntries(manifest, repoRoot = root) {
   })
 }
 
+const CLOUD_FORBIDDEN_INPUT_RULES = [
+  {
+    label: '@biu/host-drivers-local/sqlite',
+    test: (p) => /(?:^|\/)@biu\/host-drivers-local\/sqlite(?:\/|$)/.test(p),
+  },
+  {
+    label: 'sqlite-driver-plugin.ts',
+    test: (p) => /(?:^|\/)sqlite-driver-plugin\.ts$/.test(p),
+  },
+  {
+    label: 'sqlite-read-worker.mjs',
+    test: (p) => /(?:^|\/)sqlite-read-worker\.mjs$/.test(p),
+  },
+  {
+    label: 'pg-sync-worker.mjs',
+    test: (p) => /(?:^|\/)pg-sync-worker\.mjs$/.test(p),
+  },
+]
+
+export function assertCloudBundleIsolation(metafile) {
+  if (!metafile || typeof metafile !== 'object' || !metafile.inputs || typeof metafile.inputs !== 'object') {
+    throw new Error('cloud build metafile is missing inputs')
+  }
+  const inputPaths = Object.keys(metafile.inputs).map((p) => p.replace(/\\/g, '/'))
+  const violations = []
+  for (const inputPath of inputPaths) {
+    for (const rule of CLOUD_FORBIDDEN_INPUT_RULES) {
+      if (rule.test(inputPath)) {
+        violations.push(`${inputPath} (${rule.label})`)
+        break
+      }
+    }
+  }
+  if (metafile.outputs && typeof metafile.outputs === 'object') {
+    for (const output of Object.values(metafile.outputs)) {
+      if (!output || !Array.isArray(output.imports)) continue
+      for (const imp of output.imports) {
+        const spec = String(imp?.path ?? '').replace(/\\/g, '/')
+        if (!spec) continue
+        if (
+          spec === '@biu/host-drivers-local/sqlite' ||
+          spec.endsWith('/sqlite-driver-plugin.ts') ||
+          spec.endsWith('/sqlite-read-worker.mjs') ||
+          spec.endsWith('/pg-sync-worker.mjs')
+        ) {
+          violations.push(`external:${spec}`)
+        }
+      }
+    }
+  }
+  if (violations.length > 0) {
+    violations.sort()
+    throw new Error(
+      `cloud host bundle must not include local SQLite driver or worker modules (${violations.length} forbidden inputs):\n${violations.join('\n')}`,
+    )
+  }
+  const hasPgDriver = inputPaths.some((p) => /(?:^|\/)pg-driver\.(?:ts|mjs|js)$/.test(p))
+  if (!hasPgDriver) {
+    throw new Error('cloud host bundle must include PostgreSQL driver (pg-driver.ts)')
+  }
+  return { checkedInputs: inputPaths.length, hasPgDriver }
+}
+
 /**
  * Cloud builds run exclusively on PostgreSQL 16 (`PostgresSqlDriver`).
  * SQLite read workers (`sqlite-read-worker.mjs`) are desktop-only and must never be
@@ -145,7 +208,7 @@ export async function packCloud(profile = parseProfile(), options = {}) {
     `globalThis[Symbol.for('biu.packagedHostModules')] = { ${modules.join(', ')} }`,
     `await import('./host/index.ts')`,
   ].join('\n')
-  await build({
+  const result = await build({
     stdin: {
       contents: source,
       resolveDir: repoRoot,
@@ -154,6 +217,7 @@ export async function packCloud(profile = parseProfile(), options = {}) {
     },
     outfile: join(outDir, 'host', 'index.mjs'),
     bundle: true,
+    metafile: true,
     platform: 'node',
     format: 'esm',
     target: 'node24',
@@ -163,11 +227,12 @@ export async function packCloud(profile = parseProfile(), options = {}) {
     external: EXTERNAL_RUNTIME_PACKAGES,
     logLevel: 'info',
   })
+  assertCloudBundleIsolation(result.metafile)
   const workerFiles = await bundleStorageWorkerFiles()
   console.log(
     `[cloud-pack] built ${profile} -> ${outDir} (${entries.length} packages, ${workerFiles.length} storage workers)`,
   )
-  return { outDir, manifest, entries, workerFiles }
+  return { outDir, manifest, entries, workerFiles, metafile: result.metafile }
 }
 
 const entry = process.argv[1]

@@ -12,6 +12,7 @@ import { registerBuiltinPluginLookup } from '@biu/host-account/store'
 import { scopedBiuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentAccountId, currentRequestWorkspaceId, DATA_DIR_NAME } from '@biu/host-runtime/data-paths'
 import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-storage/sqlite'
 import {
   bindObservability,
   getBlobPort,
@@ -344,6 +345,9 @@ export class PluginStoreService extends Service {
   }
 
   private async openContentDb(sqlitePath: string): Promise<DatabaseSync> {
+    if (getSqlDriverPort(this.ctx)?.dialect === 'postgres') {
+      throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
+    }
     const key = resolve(sqlitePath)
     const cached = this.contentDbs.get(key)
     if (cached) {

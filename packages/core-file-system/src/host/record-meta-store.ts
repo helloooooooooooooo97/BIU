@@ -1,6 +1,5 @@
 import { replaceContentRefs as replaceContentRefsRows, replaceContentRefsAsync as replaceContentRefsRowsAsync } from '@biu/host-storage/editor-content'
-import { upsertAttachmentRow } from '@biu/host-storage/cas'
-import { upsertAttachmentRowAsync } from '@biu/host-storage'
+import { upsertAttachmentRow, upsertAttachmentRowAsync } from '@biu/host-storage/cas'
 import {
   createSqlParams,
   executeBatchInsert,

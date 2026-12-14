@@ -1,8 +1,12 @@
 import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname } from 'node:path'
-import { hasExplicitCloudTopologyEnv, isCloudDeploymentEnv } from '@biu/host-runtime/env'
-import { resolvePostgresDatabaseUrl } from './pg-schema.ts'
+import {
+  hasExplicitCloudTopologyEnv,
+  isCloudDeploymentEnv,
+  isPostgresUrl,
+  resolveDatabaseUrl,
+} from '@biu/host-runtime/env'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
@@ -17,7 +21,7 @@ export const SQLITE_DESKTOP_ONLY_ERROR =
  * PostgreSQL or an explicit cloud profile / deployment mode.
  */
 export function assertSqliteAllowed(env: Record<string, string | undefined> = process.env): void {
-  if (resolvePostgresDatabaseUrl(env as NodeJS.ProcessEnv)) {
+  if (isPostgresUrl(resolveDatabaseUrl(env))) {
     throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
   }
   if (!isCloudDeploymentEnv(env)) return

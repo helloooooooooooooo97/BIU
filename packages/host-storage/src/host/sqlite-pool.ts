@@ -2,23 +2,21 @@ import { statSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { assertSqliteAllowed, openSqlite } from './sqlite-open.ts'
-import type { SqlMetricEvent } from '@biu/host-runtime/ports'
+import { getSqlObserver, setSqlObserver, type SqlObserver } from './sql-observer.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 type StatementSync = ReturnType<DatabaseSync['prepare']>
 
 const SQLITE_RAW_TARGET = Symbol('biu.sqliteRawTarget')
 
-export type SqliteObserver = (ev: SqlMetricEvent) => void
-
-let sqliteObserver: SqliteObserver | null = null
+export type SqliteObserver = SqlObserver
 
 export function setSqliteObserver(observer: SqliteObserver | null): void {
-  sqliteObserver = observer
+  setSqlObserver(observer)
 }
 
 export function getSqliteObserver(): SqliteObserver | null {
-  return sqliteObserver
+  return getSqlObserver()
 }
 
 const BEGIN_TX_RE = /^\s*BEGIN\b/i
@@ -58,7 +56,7 @@ function wrapObservedStatement(stmt: StatementSync, sql: string): StatementSync 
   const wrapOp = (op: 'get' | 'all' | 'run') => {
     const orig = stmt[op] as (...args: unknown[]) => unknown
     return (...args: unknown[]) => {
-      const obs = sqliteObserver
+      const obs = getSqlObserver()
       if (!obs) return orig.apply(stmt, args)
       const start = performance.now()
       try {
@@ -93,7 +91,7 @@ function wrapObservedStatement(stmt: StatementSync, sql: string): StatementSync 
   const wrappedAll = wrapOp('all')
   const wrappedRun = wrapOp('run')
   const wrappedIterate = (...args: unknown[]) => {
-    const obs = sqliteObserver
+    const obs = getSqlObserver()
     const orig = (stmt as unknown as { iterate: (...a: unknown[]) => IterableIterator<unknown> }).iterate
     if (!obs) return orig.apply(stmt, args)
     const start = performance.now()
@@ -158,7 +156,7 @@ function wrapObservedStatement(stmt: StatementSync, sql: string): StatementSync 
 
 function createObservedExec(target: DatabaseSync) {
   return (sql: string) => {
-    const obs = sqliteObserver
+    const obs = getSqlObserver()
     if (!obs) return target.exec(sql)
     const isBeginTx = isBeginTxSql(sql)
     const isEndTx = isEndTxSql(sql, isBeginTx)
@@ -241,7 +239,7 @@ function createStmtPreparer(
       // LRU touch so dynamic IN (...) queries never permanently starve hot statements.
       stmtCache.delete(sql)
       stmtCache.set(sql, cached)
-      return sqliteObserver ? wrapObservedStatement(cached, sql) : cached
+      return getSqlObserver() ? wrapObservedStatement(cached, sql) : cached
     }
     cached = target.prepare(sql)
     if (maxStmts > 0) {
@@ -251,7 +249,7 @@ function createStmtPreparer(
       }
       stmtCache.set(sql, cached)
     }
-    return sqliteObserver ? wrapObservedStatement(cached, sql) : cached
+    return getSqlObserver() ? wrapObservedStatement(cached, sql) : cached
   }
 }
 

@@ -8,14 +8,15 @@ import {
   pgWorkspaceSchemaName,
   quotePgIdentifier,
 } from './pg-schema.ts'
+import { ensurePgCoreMigrations } from './pg-migrate.ts'
 import {
   parsePgSchemaTableMeta,
   parseSqliteControlCommand,
   quoteIdent,
   translateSql,
 } from './pg-sql-translate.mjs'
-import { getSqliteObserver } from './sqlite-pool.ts'
-import { safeWorkspaceDirName } from './workspace-shards.ts'
+import { getSqlObserver } from './sql-observer.ts'
+import { safeWorkspaceDirName } from './workspace-name.ts'
 import type {
   SqlBatchQuery,
   SqlBatchStatement,
@@ -381,11 +382,18 @@ export class PostgresSqlDriver implements SqlDriverPort {
                     throw err
                   }
                   await client.query(PG_SCHEMA_DDL)
+                  await ensurePgCoreMigrations(client, 'public')
+                } catch (err) {
+                  destroy = true
+                  throw err
                 } finally {
                   client.release(destroy)
                 }
               })()
-            : this.state.pool.query(PG_SCHEMA_DDL).then(() => undefined)
+            : (async () => {
+                await this.state.pool.query(PG_SCHEMA_DDL)
+                await ensurePgCoreMigrations(this.state.pool, 'public')
+              })()
         ).catch((err) => {
           this.state.ensuredCoreSchemas.delete(schema)
           throw err
@@ -411,6 +419,7 @@ export class PostgresSqlDriver implements SqlDriverPort {
               throw err
             }
             await client.query(PG_CORE_TABLES_DDL)
+            await ensurePgCoreMigrations(client, schema)
           } catch (err) {
             destroy = true
             throw err
@@ -435,7 +444,7 @@ export class PostgresSqlDriver implements SqlDriverPort {
   }
 
   private async runObserved<R>(op: SqlMetricEvent['op'], sql: string, fn: () => Promise<R>): Promise<R> {
-    const obs = getSqliteObserver()
+    const obs = getSqlObserver()
     if (!obs) return fn()
     const start = performance.now()
     try {
@@ -775,14 +784,14 @@ export class PostgresSqlDriver implements SqlDriverPort {
       },
     }
 
-    const obsAtStart = getSqliteObserver()
+    const obsAtStart = getSqlObserver()
     const txStart = obsAtStart ? performance.now() : 0
     try {
       await client.query('BEGIN')
       const result = await fn(tx)
       await client.query('COMMIT')
       active = false
-      const obs = getSqliteObserver() ?? obsAtStart
+      const obs = getSqlObserver() ?? obsAtStart
       if (obs) {
         try {
           obs({
@@ -804,7 +813,7 @@ export class PostgresSqlDriver implements SqlDriverPort {
       } catch {
         destroy = true
       }
-      const obs = getSqliteObserver() ?? obsAtStart
+      const obs = getSqlObserver() ?? obsAtStart
       if (obs) {
         try {
           obs({

@@ -1,3 +1,5 @@
+export * from './sql-observer.ts'
+export * from './workspace-name.ts'
 export * from './sqlite-open.ts'
 export * from './sqlite-pool.ts'
 export {
@@ -38,6 +40,7 @@ export {
   type GcAssetsOptions,
 } from './gc-assets.ts'
 export * from './sql-driver.ts'
+export * from './pg-migrate.ts'
 export * from './sql-portable.ts'
 export * from './activation.ts'
 export * from './pack-editor-assets.ts'

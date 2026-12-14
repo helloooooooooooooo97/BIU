@@ -12,8 +12,11 @@ import { tableColumnNames, tableNames } from './biu-schema.ts'
 import type { BlobStorePort, SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { openSqlite } from './sqlite-open.ts'
 import { isPostgresHandle, unwrapSqliteHandle } from './sqlite-pool.ts'
-import { quotePgIdentifier } from './pg-schema.ts'
-import { WORKSPACES_DIR_NAME } from './workspace-shards.ts'
+import { WORKSPACES_DIR_NAME } from './workspace-name.ts'
+
+function quotePgIdentifier(ident: string): string {
+  return `"${String(ident).replace(/"/g, '""')}"`
+}
 
 export { parseFrontmatterBody }
 

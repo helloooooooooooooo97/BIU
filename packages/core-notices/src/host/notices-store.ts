@@ -10,7 +10,7 @@ import {
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentTenantScope } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
-import { SqliteAsyncDriver } from '@biu/host-storage/sql-driver'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import {
   caseInsensitiveOrderSql,
   createSqlParams,

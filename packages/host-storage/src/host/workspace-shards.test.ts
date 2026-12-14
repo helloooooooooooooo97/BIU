@@ -193,8 +193,6 @@ test('automatically migrates legacy single-DB workspace rows losslessly into per
       writeEditorContent(legacyDb, '/pages', 'p-b', 'Body of B')
       store.attachAs(wsA.id, '/pages', 'p-a', alice.id)
       store.attachAs(wsB.id, '/pages', 'p-b', alice.id)
-      legacyDb.exec(`ALTER TABLE page_revisions ADD COLUMN body_encoding TEXT NOT NULL DEFAULT 'full'`)
-      legacyDb.exec(`ALTER TABLE page_revisions ADD COLUMN doc_encoding TEXT NOT NULL DEFAULT 'full'`)
       legacyDb
         .prepare(
           `INSERT INTO page_revisions (record_id, version, op, title, body, body_encoding, doc_json, doc_encoding, created_at, updated_at)

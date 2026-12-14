@@ -17,10 +17,13 @@
     "./yjs-room-manager": "./src/host/yjs-room-manager.ts",
     "./gc": "./src/host/gc-assets.ts",
     "./sql-driver": "./src/host/sql-driver.ts",
+    "./sql-observer": "./src/host/sql-observer.ts",
     "./sqlite-driver": "./src/host/sqlite-async-driver.ts",
     "./pg-driver": "./src/host/pg-driver.ts",
     "./pg-schema": "./src/host/pg-schema.ts",
+    "./pg-migrate": "./src/host/pg-migrate.ts",
     "./sql-portable": "./src/host/sql-portable.ts",
+    "./workspace-name": "./src/host/workspace-name.ts",
     "./activation": "./src/host/activation.ts",
     "./pack-editor-assets": "./src/host/pack-editor-assets.ts",
     "./data-dir": "./src/host/data-dir.ts"

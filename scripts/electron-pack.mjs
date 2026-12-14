@@ -107,35 +107,117 @@ export function configuredHostEntries(profile = 'desktop') {
   })
 }
 
-async function compilePackagedHost() {
+const DESKTOP_FORBIDDEN_INPUT_RULES = [
+  {
+    label: 'packages/host-drivers-cloud/',
+    test: (p) =>
+      /(?:^|\/)packages\/host-drivers-cloud\//.test(p) ||
+      /(?:^|\/)@biu\/host-drivers-cloud(?:\/|$)/.test(p),
+  },
+  {
+    label: 'node_modules/pg/',
+    test: (p) => /(?:^|\/)node_modules\/pg\//.test(p),
+  },
+  {
+    label: 'pg-driver.ts',
+    test: (p) => /(?:^|\/)pg-driver\.ts$/.test(p),
+  },
+  {
+    label: 'pg-schema.ts',
+    test: (p) => /(?:^|\/)pg-schema\.ts$/.test(p),
+  },
+  {
+    label: 'pg-migrate.ts',
+    test: (p) => /(?:^|\/)pg-migrate\.ts$/.test(p),
+  },
+  {
+    label: 'pg-sql-translate.mjs',
+    test: (p) => /(?:^|\/)pg-sql-translate\.mjs$/.test(p),
+  },
+]
+
+export function assertDesktopBundleHasNoCloudOrPg(metafile) {
+  if (!metafile || typeof metafile !== 'object' || !metafile.inputs || typeof metafile.inputs !== 'object') {
+    throw new Error('desktop Electron build metafile is missing inputs')
+  }
+  const inputPaths = Object.keys(metafile.inputs).map((p) => p.replace(/\\/g, '/'))
+  const violations = []
+  for (const inputPath of inputPaths) {
+    for (const rule of DESKTOP_FORBIDDEN_INPUT_RULES) {
+      if (rule.test(inputPath)) {
+        violations.push(`${inputPath} (${rule.label})`)
+        break
+      }
+    }
+  }
+  if (metafile.outputs && typeof metafile.outputs === 'object') {
+    for (const output of Object.values(metafile.outputs)) {
+      if (!output || !Array.isArray(output.imports)) continue
+      for (const imp of output.imports) {
+        const spec = String(imp?.path ?? '').replace(/\\/g, '/')
+        if (!spec) continue
+        if (
+          spec === 'pg' ||
+          spec.startsWith('pg/') ||
+          spec === '@biu/host-drivers-cloud' ||
+          spec.startsWith('@biu/host-drivers-cloud/') ||
+          spec === '@biu/host-storage/pg-driver' ||
+          spec === '@biu/host-storage/pg-schema' ||
+          spec === '@biu/host-storage/pg-migrate'
+        ) {
+          violations.push(`external:${spec}`)
+        }
+      }
+    }
+  }
+  if (violations.length > 0) {
+    violations.sort()
+    throw new Error(
+      `desktop Electron host bundle must not include cloud drivers or PostgreSQL modules (${violations.length} forbidden inputs):\n${violations.join('\n')}`,
+    )
+  }
+  return { checkedInputs: inputPaths.length }
+}
+
+export async function compilePackagedHost(options = {}) {
   const { build } = await import('esbuild')
+  const repoRoot = options.rootDir || root
+  const targetHostDir = options.outDir || hostDir
+  const write = options.write !== false
   const entries = configuredHostEntries()
   const modules = entries.map(
     ({ specifier, entry }) =>
-      `${JSON.stringify(specifier)}: () => import(${JSON.stringify(`./${relative(root, entry).replace(/\\/g, '/')}`)})`,
+      `${JSON.stringify(specifier)}: () => import(${JSON.stringify(`./${relative(repoRoot, entry).replace(/\\/g, '/')}`)})`,
   )
   const source = [
     `globalThis[Symbol.for('biu.packagedHostModules')] = { ${modules.join(', ')} }`,
     `await import('./host/index.ts')`,
   ].join('\n')
-  mkdirSync(join(hostDir, 'host'), { recursive: true })
-  await build({
+  const outfile = join(targetHostDir, 'host', 'index.mjs')
+  if (write) {
+    mkdirSync(join(targetHostDir, 'host'), { recursive: true })
+  }
+  const result = await build({
     stdin: {
       contents: source,
-      resolveDir: root,
+      resolveDir: repoRoot,
       sourcefile: 'desktop-host-entry.ts',
       loader: 'ts',
     },
-    outfile: join(hostDir, 'host', 'index.mjs'),
+    outfile,
+    write,
     bundle: true,
+    metafile: true,
     platform: 'node',
     format: 'esm',
     target: 'node24',
     sourcemap: false,
     legalComments: 'none',
     external: HOST_RUNTIME_PACKAGES.flatMap((name) => [name, `${name}/*`]),
-    logLevel: 'info',
+    logLevel: options.logLevel ?? 'info',
   })
+  assertDesktopBundleHasNoCloudOrPg(result.metafile)
+  return { outfile, entries, metafile: result.metafile }
 }
 
 export function npmQueryInvocation(

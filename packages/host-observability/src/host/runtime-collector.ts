@@ -12,6 +12,7 @@ import {
 import v8 from 'node:v8'
 import { collectDefaultMetrics, type Registry } from 'prom-client'
 import { DATA_DIR_NAME, dataHome } from '@biu/host-runtime/data-paths'
+import { isPostgresUrl, resolveDatabaseUrl } from '@biu/host-runtime/env'
 import { sharedSqlitePoolStats } from '@biu/host-storage/sqlite'
 import type { DiagnosticsSnapshot } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
@@ -451,6 +452,17 @@ export class RuntimeCollector {
 
   async refreshDbFiles(): Promise<void> {
     if (this.dbStatInFlight) return
+    if (isPostgresUrl(resolveDatabaseUrl())) {
+      this.dbFiles = {
+        biuBytes: 0,
+        biuWalBytes: 0,
+        eventsBytes: 0,
+        eventsWalBytes: 0,
+        workspaceWalBytes: 0,
+        maxWorkspaceWalBytes: 0,
+      }
+      return
+    }
     this.dbStatInFlight = true
     try {
       const dir = join(dataHome(), DATA_DIR_NAME)

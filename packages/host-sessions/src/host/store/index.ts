@@ -1,5 +1,6 @@
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
-import { SqliteAsyncDriver, isPostgresDatabaseUrl } from '@biu/host-storage/sql-driver'
+import { isPostgresUrl, resolveDatabaseUrl } from '@biu/host-runtime/env'
+import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
 import { getObservabilityPort, getSqlDriverPort, type SqlDriverPort } from '@biu/host-runtime/ports'
 import { Service, type Context } from 'cordis'
 import type { SessionMascot, SessionRecord, SessionStore, SessionSummary, SessionSummaryFilter } from '@biu/types/session'
@@ -226,7 +227,7 @@ export async function apply(
       inner = new MemorySessionStore()
     } else if (sqlDriver) {
       inner = new AsyncSqlSessionStore(sqlDriver)
-    } else if (!config.path && isPostgresDatabaseUrl(process.env.BIU_DATABASE_URL || process.env.DATABASE_URL)) {
+    } else if (!config.path && isPostgresUrl(resolveDatabaseUrl())) {
       // Wait for sqlDriver injection in PostgreSQL cloud deployments
       inner = new MemorySessionStore()
     } else {

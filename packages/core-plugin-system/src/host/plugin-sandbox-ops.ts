@@ -91,6 +91,9 @@ export async function readReadmeOp(store: PluginStoreInternals, id: string) {
       return text
     } catch (error) {
       store.warnReadme(error)
+      if (driver.dialect === 'postgres') {
+        return readDiskReadme(store, id)
+      }
     }
   }
   const sqlitePath = store.contentSqlitePath()

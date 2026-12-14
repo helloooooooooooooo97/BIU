@@ -1,0 +1,405 @@
+/** @vitest-environment node */
+import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { Pool, PoolClient, QueryResult } from 'pg'
+import { describe, test } from 'vitest'
+import { createLatestSchema, tableColumnNames, tableNames } from './biu-schema.ts'
+import { migrateEvents } from './events-migrate.ts'
+import { PostgresSqlDriver } from './pg-driver.ts'
+import {
+  LATEST_PG_SCHEMA_VERSION,
+  PG_CORE_MIGRATIONS,
+  PG_SCHEMA_VERSION_KEY,
+  assertPgMigrationLog,
+  ensurePgCoreMigrations,
+  getPgSchemaVersion,
+  setPgSchemaVersion,
+  type PgQueryable,
+} from './pg-migrate.ts'
+import { PG_CORE_TABLES_DDL, PG_SCHEMA_DDL, buildPgEventsSchemaDdl } from './pg-schema.ts'
+import { parsePgSchemaTableMeta } from './pg-sql-translate.mjs'
+import { getSqlObserver, setSqlObserver } from './sql-observer.ts'
+import { openSqlite } from './sqlite-open.ts'
+import { getSqliteObserver, setSqliteObserver } from './sqlite-pool.ts'
+import { WORKSPACES_DIR_NAME, safeWorkspaceDirName } from './workspace-name.ts'
+
+const HOST_DIR = dirname(fileURLToPath(import.meta.url))
+
+interface RecordedPgCall {
+  sql: string
+  params: unknown[] | undefined
+}
+
+function createStatefulMockPgPool(opts?: {
+  initialVersions?: Record<string, number>
+  missingMetaSchemas?: Set<string>
+  failOnSql?: (sql: string, attempt: number) => Error | null
+}) {
+  const schemaVersions = new Map<string, number>(Object.entries(opts?.initialVersions ?? {}))
+  const missingMetaSchemas = new Set<string>(opts?.missingMetaSchemas ?? [])
+  const queries: RecordedPgCall[] = []
+  let attempts = 0
+
+  const extractSchema = (sql: string): string => {
+    const m = /(?:\bFROM|\bINTO|\bEXISTS)\s+(?:"([^"]+)"|([a-zA-Z_][a-zA-Z0-9_]*))\.biu_schema_meta\b/i.exec(sql)
+    return m?.[1] || m?.[2] || 'public'
+  }
+
+  const runQuery = async (sql: string, params?: unknown[]): Promise<QueryResult> => {
+    attempts += 1
+    queries.push({ sql, params })
+    const injectedErr = opts?.failOnSql?.(sql, attempts)
+    if (injectedErr) throw injectedErr
+
+    if (/CREATE TABLE IF NOT EXISTS .*biu_schema_meta/i.test(sql)) {
+      missingMetaSchemas.delete(extractSchema(sql))
+    }
+
+    if (/SELECT value FROM .*biu_schema_meta WHERE key = \$1/i.test(sql)) {
+      const schema = extractSchema(sql)
+      if (missingMetaSchemas.has(schema)) {
+        const err = new Error(`relation "${schema}.biu_schema_meta" does not exist`) as Error & { code?: string }
+        err.code = '42P01'
+        throw err
+      }
+      const ver = schemaVersions.get(schema)
+      return {
+        command: 'SELECT',
+        rowCount: ver === undefined ? 0 : 1,
+        oid: 0,
+        fields: [],
+        rows: ver === undefined ? [] : [{ value: String(ver) }],
+      }
+    }
+
+    if (/INSERT INTO .*biu_schema_meta\s*\(key, value\)/i.test(sql) && params?.[0] === PG_SCHEMA_VERSION_KEY) {
+      const schema = extractSchema(sql)
+      const next = Number.parseInt(String(params[1] ?? '0'), 10) || 0
+      const prev = schemaVersions.get(schema) ?? 0
+      if (next > prev) schemaVersions.set(schema, next)
+      return { command: 'INSERT', rowCount: 1, oid: 0, fields: [], rows: [] }
+    }
+
+    return { command: 'OK', rowCount: 0, oid: 0, fields: [], rows: [] }
+  }
+
+  const pool = {
+    on: () => pool,
+    query: (sql: string, params?: unknown[]) => runQuery(sql, params),
+    connect: async (): Promise<PoolClient> =>
+      ({
+        query: (sql: string, params?: unknown[]) => runQuery(sql, params),
+        release: () => undefined,
+      }) as unknown as PoolClient,
+    end: async () => undefined,
+  } as unknown as Pool
+
+  return { pool, queries, schemaVersions }
+}
+
+describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
+  test('PG_CORE_MIGRATIONS versions are unique, positive, and strictly increasing', () => {
+    assertPgMigrationLog()
+    assert.equal(PG_CORE_MIGRATIONS.at(-1)?.version, LATEST_PG_SCHEMA_VERSION)
+    assert.ok(LATEST_PG_SCHEMA_VERSION >= 5)
+    assert.throws(() => assertPgMigrationLog([{ version: 0 }]), /Invalid PostgreSQL migration version/)
+    assert.throws(() => assertPgMigrationLog([{ version: 1 }, { version: 1 }]), /Duplicate PostgreSQL migration version/)
+    assert.throws(() => assertPgMigrationLog([{ version: 3 }, { version: 2 }]), /strictly increasing/)
+  })
+
+  test('ensurePgCoreMigrations upgrades fresh schema, skips when current, and supports partial & workspace-scoped upgrades', async () => {
+    const mock = createStatefulMockPgPool()
+    const queryable = mock.pool as unknown as PgQueryable
+
+    // 1. Fresh public schema (version 0 -> LATEST)
+    const r1 = await ensurePgCoreMigrations(queryable, 'public')
+    assert.equal(r1.schema, 'public')
+    assert.equal(r1.fromVersion, 0)
+    assert.equal(r1.toVersion, LATEST_PG_SCHEMA_VERSION)
+    assert.deepEqual(
+      r1.appliedVersions,
+      PG_CORE_MIGRATIONS.map((m) => m.version),
+    )
+    assert.equal(await getPgSchemaVersion(queryable, 'public'), LATEST_PG_SCHEMA_VERSION)
+
+    // Verify key DDL statements ran against public.*
+    assert.ok(mock.queries.some((q) => q.sql.includes('ALTER TABLE public.agents ADD COLUMN IF NOT EXISTS last_message_at')))
+    assert.ok(mock.queries.some((q) => q.sql.includes('ALTER TABLE public.agents ADD COLUMN IF NOT EXISTS first_event_at')))
+    assert.ok(mock.queries.some((q) => q.sql.includes('ALTER TABLE public.page_revisions ADD COLUMN IF NOT EXISTS body_encoding')))
+    assert.ok(mock.queries.some((q) => q.sql.includes('ALTER TABLE public.page_revisions ADD COLUMN IF NOT EXISTS doc_encoding')))
+    assert.ok(mock.queries.some((q) => q.sql.includes('ALTER TABLE public.record_meta ADD COLUMN IF NOT EXISTS sort_order')))
+    assert.ok(mock.queries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS public.editor_yjs_snapshots')))
+    assert.ok(mock.queries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS public.mcp_servers')))
+    assert.ok(mock.queries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS public.mcp_user_enabled')))
+
+    // 2. Second run is a zero-DDL no-op (only reads pg_schema_version)
+    const countBeforeNoop = mock.queries.length
+    const r2 = await ensurePgCoreMigrations(queryable, 'public')
+    assert.equal(r2.fromVersion, LATEST_PG_SCHEMA_VERSION)
+    assert.equal(r2.toVersion, LATEST_PG_SCHEMA_VERSION)
+    assert.deepEqual(r2.appliedVersions, [])
+    assert.equal(mock.queries.length - countBeforeNoop, 1)
+
+    // 3. Partial upgrade on a quoted workspace schema starting at v2
+    await setPgSchemaVersion(queryable, 2, 'ws_tenant_a')
+    const countBeforeWs = mock.queries.length
+    const r3 = await ensurePgCoreMigrations(queryable, 'ws_tenant_a')
+    assert.equal(r3.schema, 'ws_tenant_a')
+    assert.equal(r3.fromVersion, 2)
+    assert.equal(r3.toVersion, LATEST_PG_SCHEMA_VERSION)
+    assert.deepEqual(
+      r3.appliedVersions,
+      PG_CORE_MIGRATIONS.filter((m) => m.version > 2).map((m) => m.version),
+    )
+    const wsQueries = mock.queries.slice(countBeforeWs)
+    assert.ok(wsQueries.some((q) => q.sql.includes('ALTER TABLE "ws_tenant_a".record_meta ADD COLUMN IF NOT EXISTS sort_order')))
+    assert.ok(wsQueries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS "ws_tenant_a".mcp_servers')))
+    assert.ok(!wsQueries.some((q) => q.sql.includes('agents ADD COLUMN')))
+  })
+
+  test('ensurePgCoreMigrations handles legacy schemas missing biu_schema_meta and resumes cleanly after mid-run failure', async () => {
+    let failV3Once = true
+    const mock = createStatefulMockPgPool({
+      missingMetaSchemas: new Set(['ws_legacy']),
+      failOnSql: (sql) => {
+        if (failV3Once && sql.includes('record_meta ADD COLUMN IF NOT EXISTS sort_order')) {
+          failV3Once = false
+          return new Error('transient lock timeout on v3')
+        }
+        return null
+      },
+    })
+    const queryable = mock.pool as unknown as PgQueryable
+
+    // First attempt creates biu_schema_meta, applies v1 & v2, then fails on v3
+    await assert.rejects(() => ensurePgCoreMigrations(queryable, 'ws_legacy'), /transient lock timeout on v3/)
+    assert.equal(await getPgSchemaVersion(queryable, 'ws_legacy'), 2)
+
+    // Retry resumes cleanly from v3 without re-applying v1/v2
+    const retry = await ensurePgCoreMigrations(queryable, 'ws_legacy')
+    assert.equal(retry.fromVersion, 2)
+    assert.equal(retry.toVersion, LATEST_PG_SCHEMA_VERSION)
+    assert.deepEqual(
+      retry.appliedVersions,
+      PG_CORE_MIGRATIONS.filter((m) => m.version >= 3).map((m) => m.version),
+    )
+  })
+
+  test('PostgresSqlDriver runs ensurePgCoreMigrations once per schema per pool lifetime and re-runs after dropWorkspace', async () => {
+    const mock = createStatefulMockPgPool()
+    const driver = new PostgresSqlDriver('postgres://localhost/biu', { pool: mock.pool })
+
+    try {
+      // Concurrent queries against public schema trigger DDL + migrations exactly once
+      await Promise.all([
+        driver.query('SELECT 1'),
+        driver.query('SELECT 2'),
+        driver.query('SELECT 3'),
+      ])
+      assert.equal(mock.queries.filter((q) => q.sql === PG_SCHEMA_DDL).length, 1)
+      assert.equal(mock.schemaVersions.get('public'), LATEST_PG_SCHEMA_VERSION)
+
+      // Workspace driver initializes its own schema once
+      const ws = driver.forWorkspace('ws-alpha')
+      await Promise.all([ws.query('SELECT 1'), ws.query('SELECT 2')])
+      assert.equal(mock.queries.filter((q) => q.sql === PG_CORE_TABLES_DDL).length, 1)
+      const wsSchemas = [...mock.schemaVersions.keys()].filter((k) => k.startsWith('ws_'))
+      assert.equal(wsSchemas.length, 1)
+      assert.equal(mock.schemaVersions.get(wsSchemas[0]!), LATEST_PG_SCHEMA_VERSION)
+
+      // Dropping workspace clears schema cache so next use re-initializes
+      await driver.dropWorkspace('ws-alpha')
+      mock.schemaVersions.delete(wsSchemas[0]!)
+      const wsAgain = driver.forWorkspace('ws-alpha')
+      await wsAgain.query('SELECT 1')
+      assert.equal(mock.queries.filter((q) => q.sql === PG_CORE_TABLES_DDL).length, 2)
+      assert.equal(mock.schemaVersions.get(wsSchemas[0]!), LATEST_PG_SCHEMA_VERSION)
+    } finally {
+      await driver.close()
+    }
+  })
+
+  test('sql-observer and workspace-name helpers stay dialect-neutral and backward compatible', () => {
+    const prev = getSqlObserver()
+    const seen: string[] = []
+    try {
+      setSqlObserver((ev) => seen.push(ev.sql))
+      assert.equal(getSqliteObserver(), getSqlObserver())
+
+      setSqliteObserver((ev) => seen.push(`legacy:${ev.sql}`))
+      assert.equal(getSqlObserver(), getSqliteObserver())
+      getSqlObserver()?.({ sql: 'SELECT 1', op: 'get', durationMs: 1 })
+      assert.deepEqual(seen, ['legacy:SELECT 1'])
+    } finally {
+      setSqlObserver(prev)
+    }
+
+    assert.equal(WORKSPACES_DIR_NAME, 'workspaces')
+    assert.equal(safeWorkspaceDirName('ws_abc123'), 'ws_abc123')
+    assert.match(safeWorkspaceDirName('../bad/ws'), /^[a-zA-Z0-9._-]+_[0-9a-f]{12}$/)
+  })
+})
+
+describe('PostgreSQL vs SQLite static decoupling & schema parity', () => {
+  test('PG modules have zero SQLite imports and SQLite modules have zero PG imports', () => {
+    const files = readdirSync(HOST_DIR).filter((f) => !f.endsWith('.test.ts') && !f.endsWith('.d.mts'))
+    const importSpecifiers = (file: string): string[] => {
+      const src = readFileSync(join(HOST_DIR, file), 'utf8')
+      const specs: string[] = []
+      for (const m of src.matchAll(/\b(?:import|export)\s+(?:type\s+)?[\s\S]*?\bfrom\s+['"]([^'"]+)['"]/g)) {
+        if (m[1]) specs.push(m[1])
+      }
+      for (const m of src.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+        if (m[1]) specs.push(m[1])
+      }
+      return specs
+    }
+
+    const forbiddenForPg = [
+      /^node:sqlite$/,
+      /sqlite-/i,
+      /\/sqlite(?:\.ts)?$/,
+      /workspace-shards/,
+      /biu-migrate/,
+      /biu-schema/,
+      /events-migrate/,
+    ]
+    for (const file of files.filter((f) => f.startsWith('pg-'))) {
+      for (const spec of importSpecifiers(file)) {
+        for (const re of forbiddenForPg) {
+          assert.equal(re.test(spec), false, `PG module ${file} must not import SQLite module "${spec}"`)
+        }
+      }
+    }
+
+    const sqliteFiles = files.filter(
+      (f) =>
+        f.startsWith('sqlite-') ||
+        f === 'sqlite.ts' ||
+        f === 'biu-migrate.ts' ||
+        f === 'biu-schema.ts' ||
+        f === 'events-migrate.ts' ||
+        f === 'workspace-shards.ts' ||
+        f === 'data-dir.ts' ||
+        f === 'gc-assets.ts',
+    )
+    const forbiddenForSqlite = [/^pg$/, /pg-driver/, /pg-schema/, /pg-migrate/, /pg-sql-translate/]
+    for (const file of sqliteFiles) {
+      for (const spec of importSpecifiers(file)) {
+        for (const re of forbiddenForSqlite) {
+          assert.equal(re.test(spec), false, `SQLite module ${file} must not import PG module "${spec}"`)
+        }
+      }
+    }
+
+    // Dialect-neutral shared helpers must import neither pg nor SQLite/fs
+    for (const neutral of ['sql-observer.ts', 'workspace-name.ts']) {
+      for (const spec of importSpecifiers(neutral)) {
+        assert.equal(/^pg$|^node:sqlite$|^node:fs|sqlite-|pg-/.test(spec), false, `${neutral} must stay dialect-neutral (found "${spec}")`)
+      }
+    }
+  })
+
+  test('SQLite createLatestSchema and PostgreSQL PG_CORE_TABLES_DDL have zero unintentional schema drift', () => {
+    const db = openSqlite(':memory:')
+    const sqliteTables = new Map<string, { columns: Set<string>; pkColumns: string[] }>()
+    try {
+      createLatestSchema(db)
+      for (const t of tableNames(db)) {
+        if (t.startsWith('sqlite_') || t.startsWith('pages_fts')) continue
+        const info = db.prepare(`PRAGMA table_info(${t})`).all() as Array<{ name: string; pk: number }>
+        const pkColumns = info
+          .filter((r) => r.pk > 0)
+          .sort((a, b) => a.pk - b.pk)
+          .map((r) => r.name)
+        sqliteTables.set(t, {
+          columns: new Set(info.map((r) => r.name)),
+          pkColumns,
+        })
+      }
+
+      // Legacy dropped columns must not survive on fresh SQLite schemas
+      assert.equal(tableColumnNames(db, 'pages').includes('notes'), false)
+      assert.equal(tableColumnNames(db, 'tasks').includes('description'), false)
+      assert.equal(tableColumnNames(db, 'tags').includes('notes'), false)
+    } finally {
+      db.close()
+    }
+
+    const pgMeta = parsePgSchemaTableMeta(PG_CORE_TABLES_DDL)
+
+    // Legacy dropped columns must not exist in PG schema either
+    assert.equal(pgMeta.get('pages')?.columns.includes('notes'), false)
+    assert.equal(pgMeta.get('tasks')?.columns.includes('description'), false)
+    assert.equal(pgMeta.get('tags')?.columns.includes('notes'), false)
+
+    // Intentional PG-only tables:
+    // - biu_schema_meta: PG metadata store replacing SQLite PRAGMA user_version
+    // - workspace_shard_meta: created lazily by workspace-shards.ts in SQLite
+    // - record_place / tag_group_* / workspace_activity_log / workspace_permission_policies:
+    //   created lazily by feature stores in SQLite, pre-provisioned upfront in PG
+    const EXPECTED_PG_ONLY_TABLES = new Set([
+      'biu_schema_meta',
+      'record_place',
+      'tag_group_fields',
+      'tag_group_values',
+      'workspace_activity_log',
+      'workspace_permission_policies',
+      'workspace_shard_meta',
+    ])
+
+    // Intentional columns pre-provisioned in PG but lazily ALTERed by SQLite feature stores:
+    // - agents.last_message_at / first_event_at: lazily added by sql-session-store.ts on SQLite
+    const EXPECTED_PG_ONLY_COLUMNS: Record<string, string[]> = {
+      agents: ['first_event_at', 'last_message_at'],
+    }
+
+    const onlyInSqliteTables = [...sqliteTables.keys()].filter((t) => !pgMeta.has(t)).sort()
+    const onlyInPgTables = [...pgMeta.keys()].filter((t) => !sqliteTables.has(t)).sort()
+
+    assert.deepEqual(onlyInSqliteTables, [], `Tables exist in SQLite biu-schema.ts but missing from pg-schema.ts`)
+    assert.deepEqual(
+      onlyInPgTables,
+      [...EXPECTED_PG_ONLY_TABLES].sort(),
+      `Unexpected PG-only tables drift detected between biu-schema.ts and pg-schema.ts`,
+    )
+
+    for (const [table, sqliteInfo] of sqliteTables.entries()) {
+      const pgInfo = pgMeta.get(table)!
+      const pgCols = new Set(pgInfo.columns)
+      const onlySqliteCols = [...sqliteInfo.columns].filter((c) => !pgCols.has(c)).sort()
+      const onlyPgCols = [...pgCols].filter((c) => !sqliteInfo.columns.has(c)).sort()
+      const expectedOnlyPg = (EXPECTED_PG_ONLY_COLUMNS[table] ?? []).slice().sort()
+
+      assert.deepEqual(
+        onlySqliteCols,
+        [],
+        `Table "${table}" has columns in SQLite biu-schema.ts missing from pg-schema.ts: ${onlySqliteCols.join(', ')}`,
+      )
+      assert.deepEqual(
+        onlyPgCols,
+        expectedOnlyPg,
+        `Table "${table}" has unexpected column drift in pg-schema.ts vs biu-schema.ts`,
+      )
+      assert.deepEqual(
+        sqliteInfo.pkColumns,
+        pgInfo.pkColumns,
+        `Table "${table}" primary key mismatch between SQLite and PostgreSQL`,
+      )
+    }
+
+    // Verify events schema parity between events-migrate.ts and buildPgEventsSchemaDdl()
+    const evDb = openSqlite(':memory:')
+    try {
+      migrateEvents(evDb)
+      const sqliteEventCols = tableColumnNames(evDb, 'events').sort()
+      const pgEventsMeta = parsePgSchemaTableMeta(buildPgEventsSchemaDdl('events'))
+      const pgEventCols = [...(pgEventsMeta.get('events')?.columns ?? [])].sort()
+      assert.deepEqual(sqliteEventCols, pgEventCols, 'events table columns must match between SQLite and PG')
+    } finally {
+      evDb.close()
+    }
+  })
+})

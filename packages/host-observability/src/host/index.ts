@@ -5,8 +5,7 @@ import type { Counter, Histogram } from 'prom-client'
 import { BoundedMap } from '@biu/web-client/cache'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
-import { peekSharedSqliteReadPoolStats } from '@biu/host-storage'
-import { getSqliteObserver, setSqliteObserver } from '@biu/host-storage/sqlite'
+import { peekSharedSqliteReadPoolStats, getSqliteObserver, setSqliteObserver } from '@biu/host-storage/sqlite'
 import {
   getSqlDriverPort,
   type CacheStatSnapshot,
