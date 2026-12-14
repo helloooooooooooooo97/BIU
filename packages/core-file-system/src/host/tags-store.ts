@@ -252,6 +252,7 @@ export class TagStore {
   )
   private statsVersion = 0
   private deletedRev = 0
+  private onDeletedChange: ((event: { workspaceId: string; collection: string }) => void) | null = null
   private prefetchStack: OverlayPrefetchFrame[] = []
   private asyncPrefetchAls = new AsyncLocalStorage<OverlayPrefetchFrame>()
   private filledCountsCache = new BoundedMap<string, { version: number; data: Record<string, Record<string, number>> }>(64)
@@ -266,6 +267,27 @@ export class TagStore {
     this.driverListCache.clear()
     this.deletedIdsCache.clear()
     this.invalidateStatsCache()
+  }
+
+  /** Register a hook notified whenever soft-delete/restore mutates `record_meta.deleted_at` (used for cross-pod cache invalidation). */
+  setDeletedChangeHook(hook: ((event: { workspaceId: string; collection: string }) => void) | null) {
+    this.onDeletedChange = hook
+  }
+
+  /** Invalidate cached deleted IDs (all workspaces, or a single workspace/collection scope). */
+  invalidateDeletedCache(workspaceId?: string, collection?: string) {
+    const ws = workspaceId?.trim() ?? ''
+    if (!ws) {
+      this.deletedRev += 1
+      this.deletedIdsCache.clear()
+      return
+    }
+    const prefix = collection ? `${ws}\0${collection}` : `${ws}\0`
+    for (const key of this.deletedIdsCache.keys()) {
+      if (collection ? key === prefix : key.startsWith(prefix)) {
+        this.deletedIdsCache.delete(key)
+      }
+    }
   }
 
   hasSqlDriver(): boolean {
@@ -2356,7 +2378,32 @@ export class TagStore {
     const cacheKey = `${wsScope}\0${collection}`
     const hit = this.deletedIdsCache.get(cacheKey)
     if (hit && hit.rev === this.deletedRev) return hit.ids
-    const ids = await this.metaStore.deletedIdsAsync(collection)
+
+    const curDriver = this.ensureDriver()
+    let ids: Set<string>
+    if (curDriver.dialect === 'sqlite' && wsScope) {
+      // Desktop sharded SQLite: workspace shard overrides legacy base SQLite.
+      // Any record explicitly live in the shard (`deleted_at IS NULL`) overrides a stale
+      // soft-delete marker in the base file so restored records never stay hidden.
+      const { deleted, explicitlyLive } = await this.metaStore.deletedStateAsync(collection, curDriver)
+      ids = deleted
+      const baseDriver = this.driverFor('')
+      if (baseDriver && baseDriver !== curDriver) {
+        try {
+          const baseDeleted = await this.metaStore.deletedIdsAsync(collection, baseDriver)
+          for (const id of baseDeleted) {
+            if (!explicitlyLive.has(id)) ids.add(id)
+          }
+        } catch {
+          /* ignore unreadable legacy base SQLite file */
+        }
+      }
+    } else {
+      // Cloud PostgreSQL 16 (and unsharded desktop SQLite): strictly query the active
+      // workspace driver only — never touch `public` schema in PostgreSQL multi-tenant mode.
+      ids = await this.metaStore.deletedIdsAsync(collection, curDriver)
+    }
+
     this.deletedIdsCache.set(cacheKey, { rev: this.deletedRev, ids })
     return ids
   }
@@ -2368,11 +2415,8 @@ export class TagStore {
       const meta = asyncFrame.meta.get(key)
       return Boolean(meta?.deletedAt && meta.deletedAt > 0)
     }
-    const wsScope = currentRequestWorkspaceId().trim()
-    const cacheKey = `${wsScope}\0${collection}`
-    const hit = this.deletedIdsCache.get(cacheKey)
-    if (hit && hit.rev === this.deletedRev) return hit.ids.has(recordId)
-    return this.metaStore.isDeletedAsync(collection, recordId)
+    const deleted = await this.deletedIdsAsync(collection)
+    return deleted.has(recordId)
   }
 
   async markDeletedAsync(collection: string, recordId: string, at = Date.now()): Promise<void> {
@@ -2381,14 +2425,28 @@ export class TagStore {
     this.deletedIdsCache.clear()
     this.invalidateStatsCache()
     this.invalidatePrefetchKey(collection, recordId, 'meta')
+    this.onDeletedChange?.({ workspaceId: currentRequestWorkspaceId().trim(), collection })
   }
 
   async restoreDeletedAsync(collection: string, recordId: string): Promise<void> {
-    await this.metaStore.restoreDeletedAsync(collection, recordId)
+    const curDriver = this.ensureDriver()
+    await this.metaStore.restoreDeletedAsync(collection, recordId, curDriver)
+    const wsScope = currentRequestWorkspaceId().trim()
+    if (curDriver.dialect === 'sqlite' && wsScope) {
+      const baseDriver = this.driverFor('')
+      if (baseDriver && baseDriver !== curDriver) {
+        try {
+          await this.metaStore.restoreDeletedAsync(collection, recordId, baseDriver)
+        } catch {
+          /* ignore unreadable/absent legacy base SQLite file */
+        }
+      }
+    }
     this.deletedRev += 1
     this.deletedIdsCache.clear()
     this.invalidateStatsCache()
     this.invalidatePrefetchKey(collection, recordId, 'meta')
+    this.onDeletedChange?.({ workspaceId: wsScope, collection })
   }
 
   async listDeletedAsync() {

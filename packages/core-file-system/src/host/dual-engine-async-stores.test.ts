@@ -514,9 +514,53 @@ describe('Dual-engine native async stores & Yjs WS gateway (SQLite + PostgreSQL)
     await runFullAsyncSuite(driver, 'ws_sqlite_parity')
   })
 
+  test('Desktop Sharded SQLite: deletedIdsAsync merges legacy base soft-deletes, shard live rows override stale base, and restore clears both', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'biu-sqlite-shard-deleted-'))
+    const prevSharding = process.env.BIU_WORKSPACE_SHARDS
+    process.env.BIU_WORKSPACE_SHARDS = '1'
+    const basePath = join(dir, 'biu.sqlite')
+    const driver = new SqliteAsyncDriver({ path: basePath })
+    cleanups.push(async () => {
+      await driver.close()
+      if (prevSharding === undefined) delete process.env.BIU_WORKSPACE_SHARDS
+      else process.env.BIU_WORKSPACE_SHARDS = prevSharding
+      rmSync(dir, { recursive: true, force: true })
+    })
+
+    const tags = new TagStore()
+    tags.setSqlDriver(driver)
+
+    // Seed soft-deleted rows in legacy base SQLite (no workspace ALS)
+    await tags.markDeletedAsync('/agents', 'legacy-base-del', 1000)
+    await tags.markDeletedAsync('/agents', 'override-live', 1000)
+
+    const wsId = 'ws_sharded_agents'
+    await runWithRequestWorkspace(wsId, async () => {
+      // Soft-delete one agent in workspace shard; mark override-live as explicitly live (metadata row with deleted_at = NULL)
+      await tags.markDeletedAsync('/agents', 'shard-del', 2000)
+      await tags.writeRecordMetaAsync('/agents', 'override-live', { emoji: '🤖' })
+
+      const deletedBefore = await tags.deletedIdsAsync('/agents')
+      assert.equal(deletedBefore.has('legacy-base-del'), true, 'legacy base soft-delete must be hidden')
+      assert.equal(deletedBefore.has('shard-del'), true, 'workspace shard soft-delete must be hidden')
+      assert.equal(deletedBefore.has('override-live'), false, 'explicit live row in shard must override stale base marker')
+      assert.equal(deletedBefore.has('live-1'), false)
+
+      assert.equal(await tags.isDeletedAsync('/agents', 'legacy-base-del'), true)
+      assert.equal(await tags.isDeletedAsync('/agents', 'override-live'), false)
+
+      // Restore legacy-base-del from trash: must clear base deleted_at too so it does NOT stay permanently hidden!
+      await tags.restoreDeletedAsync('/agents', 'legacy-base-del')
+      const deletedAfterRestore = await tags.deletedIdsAsync('/agents')
+      assert.equal(deletedAfterRestore.has('legacy-base-del'), false, 'restored legacy agent must reappear immediately')
+      assert.equal(await tags.isDeletedAsync('/agents', 'legacy-base-del'), false)
+      assert.equal(deletedAfterRestore.has('shard-del'), true)
+    })
+  })
+
   const pgUrl = process.env.BIU_TEST_PG_URL
   test.skipIf(!pgUrl)(
-    'PostgreSQL 16 (PostgresSqlDriver): 100% parity with zero SQLite files created under BIU_HOME',
+    'PostgreSQL 16 (PostgresSqlDriver): 100% parity, zero public-schema deleted leakage, and cross-pod cache invalidation',
     async () => {
       const prevHome = process.env.BIU_HOME
       const prevDbUrl = process.env.DATABASE_URL
@@ -526,6 +570,14 @@ describe('Dual-engine native async stores & Yjs WS gateway (SQLite + PostgreSQL)
       const driver = new PostgresSqlDriver(pgUrl!)
       const wsId = `ws_pg_editor_${Date.now()}`
       cleanups.push(async () => {
+        try {
+          await driver.executeNative?.(
+            `DELETE FROM record_meta WHERE collection = $1 AND record_id = $2`,
+            ['/agents', 'public-leaked-agent'],
+          )
+        } catch {
+          /* ignore */
+        }
         try {
           await driver.dropWorkspace(wsId)
         } catch {
@@ -539,6 +591,34 @@ describe('Dual-engine native async stores & Yjs WS gateway (SQLite + PostgreSQL)
         rmSync(pgHome, { recursive: true, force: true })
       })
       await runFullAsyncSuite(driver, wsId)
+
+      // 1. Strict PG multi-tenant isolation: public.record_meta soft-deletes must NEVER leak into wsId
+      const rootTags = new TagStore()
+      rootTags.setSqlDriver(driver)
+      await rootTags.markDeletedAsync('/agents', 'public-leaked-agent', Date.now())
+
+      const tagsPodA = new TagStore()
+      const tagsPodB = new TagStore()
+      tagsPodA.setSqlDriver(driver)
+      tagsPodB.setSqlDriver(driver)
+      tagsPodA.setDeletedChangeHook(({ workspaceId, collection }) => {
+        tagsPodB.invalidateDeletedCache(workspaceId, collection)
+      })
+
+      await runWithRequestWorkspace(wsId, async () => {
+        const initial = await tagsPodB.deletedIdsAsync('/agents')
+        assert.equal(initial.has('public-leaked-agent'), false, 'PG workspace must never read public.record_meta')
+        assert.equal(await tagsPodB.isDeletedAsync('/agents', 'public-leaked-agent'), false)
+
+        // 2. Cross-pod cache invalidation via hook (mirrors RealtimeBusPort broadcast)
+        await tagsPodA.markDeletedAsync('/agents', 'pod-agent-1', Date.now())
+        assert.equal(await tagsPodB.isDeletedAsync('/agents', 'pod-agent-1'), true)
+        assert.equal((await tagsPodB.deletedIdsAsync('/agents')).has('pod-agent-1'), true)
+
+        await tagsPodA.restoreDeletedAsync('/agents', 'pod-agent-1')
+        assert.equal(await tagsPodB.isDeletedAsync('/agents', 'pod-agent-1'), false)
+      })
+
       assert.deepEqual(
         listSqliteFilesRecursively(pgHome),
         [],

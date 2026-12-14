@@ -103,7 +103,12 @@ export function computeTurnStats(events: SessionEvent[], targetTurn?: number): R
 export function databaseOf(ctx: Context) {
   return ctx.get('database') as
     | {
-        tags: { isDeleted: (collection: string, id: string) => boolean; deletedIds: (collection: string) => Set<string> }
+        tags: {
+          isDeleted: (collection: string, id: string) => boolean
+          isDeletedAsync?: (collection: string, id: string) => Promise<boolean>
+          deletedIds: (collection: string) => Set<string>
+          deletedIdsAsync?: (collection: string) => Promise<Set<string>>
+        }
         remove: (path: string, query: { ids: string[] }) => Promise<unknown>
       }
     | undefined
@@ -113,6 +118,33 @@ export function liveSessionItems<T extends { id: string }>(ctx: Context, items: 
   const hidden = databaseOf(ctx)?.tags.deletedIds('/agents')
   if (!hidden?.size) return items
   return items.filter((item) => !hidden.has(item.id))
+}
+
+/**
+ * Native async filter removing soft-deleted `/agents` sessions.
+ * Uses `TagStore.deletedIdsAsync('/agents')` (workspace-scoped on PostgreSQL 16;
+ * shard-overrides-base on desktop sharded SQLite) so list and detail routes share
+ * the exact same deleted-state source of truth with zero synchronous SQLite calls in cloud.
+ */
+export async function liveSessionItemsAsync<T extends { id: string }>(ctx: Context, items: T[]) {
+  const tags = databaseOf(ctx)?.tags
+  if (!tags) return items
+  const hidden =
+    typeof tags.deletedIdsAsync === 'function'
+      ? await tags.deletedIdsAsync('/agents')
+      : tags.deletedIds('/agents')
+  if (!hidden?.size) return items
+  return items.filter((item) => !hidden.has(item.id))
+}
+
+/** Native async soft-delete check for a single `/agents` session (falls back to sync only for legacy test mocks). */
+export async function isSessionDeletedAsync(ctx: Context, id: string): Promise<boolean> {
+  const tags = databaseOf(ctx)?.tags
+  if (!tags) return false
+  if (typeof tags.isDeletedAsync === 'function') {
+    return tags.isDeletedAsync('/agents', id)
+  }
+  return Boolean(tags.isDeleted('/agents', id))
 }
 
 export async function openSessionHttpPayload(ctx: Context, id: string, limitTurns: number) {
@@ -126,7 +158,7 @@ export async function openSessionHttpPayload(ctx: Context, id: string, limitTurn
       : sessions.inWorkspace(id)
     : false
   if (!record || !inWs) return { status: 404 as const, body: { error: 'unknown session' } }
-  if (databaseOf(ctx)?.tags.isDeleted('/agents', record.id)) {
+  if (await isSessionDeletedAsync(ctx, record.id)) {
     return { status: 404 as const, body: { error: 'unknown session' } }
   }
   const window = sliceTailTurns(record.events, limitTurns)

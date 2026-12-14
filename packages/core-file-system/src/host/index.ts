@@ -1827,6 +1827,36 @@ export function apply(ctx: Context) {
   } else {
     db.tags.open(biuSqlitePath())
   }
+  const realtime = getRealtimePort(ctx)
+  if (realtime) {
+    db.tags.setDeletedChangeHook(({ workspaceId, collection }) => {
+      try {
+        const pending = realtime.publish('biu:record-meta:deleted', {
+          workspaceId,
+          collection,
+          ts: Date.now(),
+        })
+        if (pending && typeof (pending as Promise<void>).catch === 'function') {
+          ;(pending as Promise<void>).catch(() => undefined)
+        }
+      } catch {
+        /* best-effort cross-pod cache invalidation */
+      }
+    })
+    ctx.effect(() => {
+      const unsub = realtime.subscribe<{ workspaceId?: string; collection?: string }>(
+        'biu:record-meta:deleted',
+        (msg) => {
+          if (msg.originNodeId && msg.originNodeId === realtime.nodeId) return
+          db.tags.invalidateDeletedCache(msg.payload?.workspaceId, msg.payload?.collection)
+        },
+      )
+      return () => {
+        unsub()
+        db.tags.setDeletedChangeHook(null)
+      }
+    }, 'core-file-system.record-meta-deleted-bus')
+  }
   const assets = db.assets
   const savedViews = new SavedViewsStore()
   if (sqlDriver) {
