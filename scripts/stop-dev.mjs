@@ -9,13 +9,14 @@ const execFileAsync = promisify(execFile)
 export const DEV_PORTS = [3141, 3151, 5173, 5174]
 
 const HOST_ENTRY = /(?:^|[\s'"])(?:tsx|node)\b.*(?:^|[\s'"])host\/index\.ts(?:\s|$)/
+const RUN_CLOUD_HOST = /(?:^|[\s'"])node\b.*(?:^|[\s'"])scripts\/run-cloud-host\.mjs(?:\s|$)/
 const WAIT_PORT = /(?:^|[\s'"])node\b.*(?:^|[\s'"])scripts\/wait-port\.mjs(?:\s|$)/
 const VITE_BIN = /(?:^|[\s/])vite(?:\.js)?(?:\s|$)/
 const CONCURRENTLY = /\bconcurrently\b/
 const NPM_APP = /\bnpm\b.*\b(?:dev|start)(?::[\w-]+)?\b/
 
 export function isStopSeed(command) {
-  return HOST_ENTRY.test(command) || WAIT_PORT.test(command)
+  return HOST_ENTRY.test(command) || RUN_CLOUD_HOST.test(command) || WAIT_PORT.test(command)
 }
 
 export function isDevAncestor(command) {
