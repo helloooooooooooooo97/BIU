@@ -1,12 +1,31 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { contentAddressHash, hashedAssetName, hashedAssetRel, isHashedAssetName } from './asset-cas.ts'
+import {
+  ASSET_NAME_RE,
+  UPSERT_ATTACHMENT_SQL,
+  contentAddressHash,
+  ensureRefTables,
+  hashedAssetName,
+  hashedAssetRel,
+  isHashedAssetName,
+  listCasAssetFiles,
+  listDocAssetFiles,
+  replacePageBlockRefs,
+  rewriteAssetText,
+  upsertAttachmentRow,
+} from '@biu/host-storage/cas'
+import { rebuildContentRefs } from '@biu/host-storage/editor-content'
 import { tableColumnNames } from './biu-schema.ts'
-import { ASSET_NAME_RE, UPSERT_ATTACHMENT_SQL, ensureRefTables, replacePageBlockRefs, upsertAttachmentRow } from './content-refs.ts'
 import { openSqlite } from './sqlite-open.ts'
-import { rebuildContentRefs } from './editor-content.ts'
 
-export { ensureRefTables, replacePageBlockRefs, upsertAttachmentRow }
+export {
+  ensureRefTables,
+  listCasAssetFiles,
+  listDocAssetFiles,
+  replacePageBlockRefs,
+  rewriteAssetText,
+  upsertAttachmentRow,
+}
 
 const HEX2 = /^[0-9a-f]{2}$/i
 
@@ -16,51 +35,6 @@ function isHex2(name: string) {
 
 function isCasShardRoot(name: string) {
   return isHex2(name)
-}
-
-export function listCasAssetFiles(root: string): Array<{ name: string; path: string; mtimeMs: number; size: number }> {
-  const out: Array<{ name: string; path: string; mtimeMs: number; size: number }> = []
-  if (!existsSync(root)) return out
-  for (const abEntry of readdirSync(root, { withFileTypes: true })) {
-    const ab = abEntry.name
-    if (!isHex2(ab)) continue
-    const abDir = join(root, ab)
-    if (!abEntry.isDirectory()) {
-      if (!abEntry.isSymbolicLink()) continue
-      try {
-        if (!statSync(abDir).isDirectory()) continue
-      } catch {
-        continue
-      }
-    }
-    for (const cdEntry of readdirSync(abDir, { withFileTypes: true })) {
-      const cd = cdEntry.name
-      if (!isHex2(cd)) continue
-      const cdDir = join(abDir, cd)
-      if (!cdEntry.isDirectory()) {
-        if (!cdEntry.isSymbolicLink()) continue
-        try {
-          if (!statSync(cdDir).isDirectory()) continue
-        } catch {
-          continue
-        }
-      }
-      for (const fileEntry of readdirSync(cdDir, { withFileTypes: true })) {
-        const name = fileEntry.name
-        if (!isHashedAssetName(name)) continue
-        if (!fileEntry.isFile() && !fileEntry.isSymbolicLink()) continue
-        const path = join(cdDir, name)
-        try {
-          const stat = statSync(path)
-          if (!stat.isFile()) continue
-          out.push({ name, path, mtimeMs: stat.mtimeMs, size: stat.size })
-        } catch {
-          /* removed concurrently */
-        }
-      }
-    }
-  }
-  return out
 }
 
 function gatherTree(dir: string, out: string[]) {
@@ -122,21 +96,6 @@ function moveToCas(casRoot: string, from: string) {
 
 function resolveSafe(path: string) {
   return path.replace(/\\/g, '/')
-}
-
-export function rewriteAssetText(text: string, map: Map<string, string>) {
-  let out = text
-  const keys = [...map.keys()].sort((a, b) => b.length - a.length)
-  for (const from of keys) {
-    const to = map.get(from)
-    if (!to || from === to) continue
-    if (!ASSET_NAME_RE.test(from)) continue
-    out = out.split(`/api/page/file/${from}`).join(`/api/db/file/${to}`)
-    out = out.split(`/api/db/file/${from}`).join(`/api/db/file/${to}`)
-    out = out.split(`.page/assets/${from}`).join(`/api/db/file/${to}`)
-    out = out.split(`assets/${from}`).join(`/api/db/file/${to}`)
-  }
-  return out
 }
 
 function hasTable(db: import('node:sqlite').DatabaseSync, name: string) {
@@ -420,30 +379,6 @@ function nestCasShards(assetsDir: string) {
     }
     takeTree(from, to)
   }
-}
-
-export function listDocAssetFiles(root: string): Array<{ name: string; path: string; mtimeMs: number; size: number }> {
-  const out: Array<{ name: string; path: string; mtimeMs: number; size: number }> = []
-  if (!existsSync(root)) return out
-  try {
-    if (!statSync(root).isDirectory()) return out
-  } catch {
-    return out
-  }
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    const name = entry.name
-    if (name === '.gitkeep') continue
-    if (!entry.isFile() && !entry.isSymbolicLink()) continue
-    const path = join(root, name)
-    try {
-      const stat = statSync(path)
-      if (!stat.isFile()) continue
-      out.push({ name, path, mtimeMs: stat.mtimeMs, size: stat.size })
-    } catch {
-      /* removed concurrently */
-    }
-  }
-  return out
 }
 
 /** Fold leftover trees into `.biu/assets/hash/<ab>/<cd>/<hash>.<ext>` and `.biu/assets/name/<逻辑名>`. */

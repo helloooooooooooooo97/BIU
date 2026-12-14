@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { openAndMigrateBiu } from './biu-migrate.ts'
+import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import {
   EditorContentConflictError,
   deleteEditorContent,

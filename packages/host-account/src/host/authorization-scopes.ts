@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { currentAccountId, currentActorContext } from '@biu/host-runtime/data-paths'
 import {
@@ -62,7 +62,7 @@ export function resolveCurrentActor(activeWorkspaceFor: (accountId: string) => s
 }
 
 export function setActorScopeRow(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   workspaceId: string,
   actorType: 'agent' | 'mcp' | 'public-link',
   actorId: string,
@@ -90,7 +90,7 @@ export function setActorScopeRow(
 }
 
 export function getActorScopeRow(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   workspaceId: string,
   actorType: 'agent' | 'mcp' | 'public-link',
   actorId: string,
@@ -128,7 +128,7 @@ export function getActorScopeRow(
 }
 
 export function revokeActorScopeRow(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   workspaceId: string,
   actorType: 'agent' | 'mcp' | 'public-link',
   actorId: string,
@@ -147,7 +147,7 @@ export function revokeActorScopeRow(
 }
 
 export function revokeActorScopesByIssuerRow(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   workspaceId: string,
   issuerId: string,
   now = Date.now(),

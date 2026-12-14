@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
 import { eventsSqlitePath } from '@biu/host-storage/data-dir'
-import { openAndMigrateEvents } from '@biu/host-storage/migrate'
+import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { assertSqliteAllowed } from '@biu/host-runtime/env'
 import { createSqlParams, executeNativeOrFallback } from '@biu/host-storage/sql-portable'
 import { getCloudBridgePort, getSqlDriverPort } from '@biu/host-runtime/ports'
@@ -83,7 +83,7 @@ export function purgeSessionEvents(sessionIds: string[]) {
   if (!sessionIds.length) return
   const path = eventsSqlitePath()
   if (!existsSync(path)) return
-  const db = openAndMigrateEvents(path)
+  const db = requireLocalSqliteBridge('host-account:route-kit').openAndMigrateEvents(path)
   try {
     const stmt = db.prepare('DELETE FROM events WHERE session_id = ?')
     for (const id of sessionIds) stmt.run(id)

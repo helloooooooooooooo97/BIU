@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdirSync, utimesSync, writeFileSync, existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { openAndMigrateBiu } from './biu-migrate.ts'
-import { listCasAssetFiles, listDocAssetFiles } from './adopt-cas-assets.ts'
+import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { listCasAssetFiles, listDocAssetFiles } from './asset-cas.ts'
 import { hashedAssetName, hashedAssetRel } from './asset-cas.ts'
 import {
   ASSET_GC_CANDIDATE_MS,

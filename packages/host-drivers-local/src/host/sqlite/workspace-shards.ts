@@ -5,10 +5,14 @@ import { openAndMigrateBiu } from './biu-migrate.ts'
 import { openAndMigrateEvents } from './events-migrate.ts'
 import { assertSqliteAllowed } from './sqlite-open.ts'
 import { closeSharedSqliteConnectionsByPrefix } from './sqlite-pool.ts'
-import { WORKSPACES_DIR_NAME, safeWorkspaceDirName } from './workspace-name.ts'
+import {
+  WORKSPACES_DIR_NAME,
+  WorkspaceShardLruCache,
+  maxOpenWorkspaceShards,
+  safeWorkspaceDirName,
+} from '@biu/host-storage/workspace-name'
 
-export { WORKSPACES_DIR_NAME, safeWorkspaceDirName }
-const DEFAULT_MAX_WORKSPACE_SHARDS = 512
+export { WORKSPACES_DIR_NAME, WorkspaceShardLruCache, maxOpenWorkspaceShards, safeWorkspaceDirName }
 
 /**
  * 是否启用按空间拆库（云端与本地模式统一默认开启）。
@@ -16,12 +20,6 @@ const DEFAULT_MAX_WORKSPACE_SHARDS = 512
  */
 export function isWorkspaceShardingEnabled(): boolean {
   return process.env.BIU_WORKSPACE_SHARDING !== '0'
-}
-
-/** 单进程最多常驻多少个活跃空间 SQLite 分片句柄，超出按 LRU 关闭最久未用的空间库，避免云端 FD 耗尽。 */
-export function maxOpenWorkspaceShards(): number {
-  const raw = Number(process.env.BIU_SQLITE_POOL_MAX)
-  return Number.isInteger(raw) && raw >= 4 ? Math.min(raw, 4096) : DEFAULT_MAX_WORKSPACE_SHARDS
 }
 
 /** 给定基准 SQLite 路径（如 `<dataDir>/biu.sqlite`）与 workspaceId，解析对应空间分片目录。 */
@@ -57,71 +55,6 @@ export function workspaceShardExistsForBase(baseSqlitePath: string, workspaceId?
   if (!baseSqlitePath || baseSqlitePath === ':memory:' || !ws || !isWorkspaceShardingEnabled()) return false
   const targetPath = workspaceShardPathForBase(baseSqlitePath, ws)
   return existsSync(targetPath)
-}
-
-/** 有界 LRU 空间分片缓存：淘汰时自动触发 `onEvict` 关闭 pooled SQLite 句柄释放文件描述符。 */
-export class WorkspaceShardLruCache<T> {
-  private map = new Map<string, T>()
-
-  constructor(
-    private readonly onEvict?: (value: T, key: string) => void,
-    private readonly maxSizeProvider: () => number = maxOpenWorkspaceShards,
-  ) {}
-
-  get size(): number {
-    return this.map.size
-  }
-
-  get(key: string): T | undefined {
-    const hit = this.map.get(key)
-    if (hit === undefined) return undefined
-    this.map.delete(key)
-    this.map.set(key, hit)
-    return hit
-  }
-
-  getOrCreate(key: string, factory: () => T): T {
-    const hit = this.get(key)
-    if (hit !== undefined) return hit
-    const max = Math.max(1, this.maxSizeProvider())
-    while (this.map.size >= max) {
-      const oldestKey = this.map.keys().next().value
-      if (oldestKey === undefined) break
-      const oldestVal = this.map.get(oldestKey)!
-      this.map.delete(oldestKey)
-      try {
-        this.onEvict?.(oldestVal, oldestKey)
-      } catch {
-        /* ignore eviction close error */
-      }
-    }
-    const created = factory()
-    this.map.set(key, created)
-    return created
-  }
-
-  delete(key: string): boolean {
-    const hit = this.map.get(key)
-    if (hit === undefined) return false
-    this.map.delete(key)
-    try {
-      this.onEvict?.(hit, key)
-    } catch {
-      /* ignore */
-    }
-    return true
-  }
-
-  clear(): void {
-    for (const [key, value] of [...this.map.entries()]) {
-      this.map.delete(key)
-      try {
-        this.onEvict?.(value, key)
-      } catch {
-        /* ignore */
-      }
-    }
-  }
 }
 
 const seededShards = new Set<string>()

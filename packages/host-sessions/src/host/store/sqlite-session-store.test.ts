@@ -10,9 +10,9 @@ import {
   SESSION_DIRTY_SEQS,
   SESSION_FORCE_REPLACE,
 } from './sql-session-store.ts'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
-import { setSqliteObserver } from '@biu/host-storage/sqlite'
+import { setSqliteObserver } from '@biu/host-drivers-local/sqlite-raw'
 import type { SqlMetricEvent } from '@biu/host-runtime/ports'
 import { rebuildHealedEvents } from '@biu/host-sessions'
 

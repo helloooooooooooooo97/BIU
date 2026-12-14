@@ -11,6 +11,9 @@ import type {
   SqlTx,
 } from '@biu/host-runtime/ports'
 import { SqliteAsyncDriver, type SqliteAsyncDriverOptions } from './sqlite-async-driver.ts'
+import { installLocalSqliteBridge } from './sqlite/bridge.ts'
+
+installLocalSqliteBridge()
 
 export interface SqliteDriverPluginConfig {
   env?: NodeJS.ProcessEnv
@@ -34,6 +37,7 @@ export class SqliteDriverService extends Service implements SqlDriverPort {
     if (!isExplicitDesktopEnv(env) && (isCloudDeploymentEnv(env) || isPostgresUrl(resolveDatabaseUrl(env)))) {
       throw new Error(SQLITE_PLUGIN_CLOUD_FORBIDDEN_ERROR)
     }
+    installLocalSqliteBridge()
     this.inner = new SqliteAsyncDriver({
       ...config?.sqliteOptions,
       path: config?.sqlitePath,

@@ -8,7 +8,7 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
-import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
+import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { normalizeCollectionPath } from '../paths.ts'
 import type { ShareKind, ShareRecord } from '../share-snapshot.ts'
@@ -119,7 +119,7 @@ export class SharesStore {
 
   private ensureDriver(): SqlDriverPort {
     if (!this.sqlDriver) {
-      this.sqlDriver = new SqliteAsyncDriver({ path: ':memory:' })
+      this.sqlDriver = requireLocalSqliteBridge('core-file-system:shares-store').createDriver({ path: ':memory:' })
       this.ownsDriver = true
     }
     return this.sqlDriver
@@ -137,7 +137,10 @@ export class SharesStore {
   }
 
   open(path = ':memory:') {
-    this.setSqlDriver(new SqliteAsyncDriver({ path }), { ownsDriver: true })
+    this.setSqlDriver(
+      requireLocalSqliteBridge('core-file-system:shares-store').createDriver({ path }),
+      { ownsDriver: true },
+    )
     return this
   }
 

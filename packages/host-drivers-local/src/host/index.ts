@@ -19,3 +19,9 @@ export {
   type SqliteBatchQuery,
   type SqliteReadPoolStats,
 } from './sqlite-read-pool.ts'
+export {
+  installLocalSqliteBridge,
+  uninstallLocalSqliteBridge,
+  localSqliteBridge,
+} from './sqlite/bridge.ts'
+export { migrateDesktopDataDir } from './sqlite/data-dir-migrate.ts'

@@ -10,7 +10,8 @@ import {
   normalizeEditorDoc,
   type EditorDoc,
 } from '@biu/type-file-system/editor-doc'
-import { openAndMigrateBiu } from './biu-migrate.ts'
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
+import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import {
   deleteEditorContent,
   listContentMentionsForTarget,
@@ -35,7 +36,7 @@ import {
   readYjsWatermarks,
 } from './yjs-storage.ts'
 
-function withTempDb<T>(fn: (db: import('node:sqlite').DatabaseSync) => T): T {
+function withTempDb<T>(fn: (db: SqliteDbHandle) => T): T {
   const dir = mkdtempSync(join(tmpdir(), 'yjs-room-mgr-test-'))
   const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
   try {
@@ -50,7 +51,7 @@ function withTempDb<T>(fn: (db: import('node:sqlite').DatabaseSync) => T): T {
 }
 
 function countUpdateRows(
-  db: import('node:sqlite').DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
 ): number {
@@ -61,7 +62,7 @@ function countUpdateRows(
 }
 
 function readRawSnapshotBlob(
-  db: import('node:sqlite').DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
 ): Uint8Array | null {
@@ -159,7 +160,7 @@ function insertMentionParagraph(
 
 function syncTwoWay(
   manager: YjsRoomManager,
-  db: import('node:sqlite').DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
   clientDoc: Y.Doc,

@@ -7,7 +7,7 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
-import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
+import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { diffLineStats } from './line-diff.ts'
 
 export type ContentTurnFile = {
@@ -137,7 +137,7 @@ export class ContentTurnStore {
 
   private ensureRootDriver(): SqlDriverPort {
     if (!this.rootDriver) {
-      this.rootDriver = new SqliteAsyncDriver({ path: ':memory:' })
+      this.rootDriver = requireLocalSqliteBridge('core-file-system:content-turn-store').createDriver({ path: ':memory:' })
       this.ownsDriver = true
     }
     return this.rootDriver
@@ -155,7 +155,10 @@ export class ContentTurnStore {
     this.maxAgeMs = Math.max(1, options?.maxAgeMs ?? MAX_CONTENT_TURN_AGE_MS)
     const raw = target ?? biuSqlitePath()
     const path = raw === 'sqlite::memory:' ? ':memory:' : raw
-    this.setSqlDriver(new SqliteAsyncDriver({ path }), { ...options, ownsDriver: true })
+    this.setSqlDriver(
+      requireLocalSqliteBridge('core-file-system:content-turn-store').createDriver({ path }),
+      { ...options, ownsDriver: true },
+    )
     return this
   }
 

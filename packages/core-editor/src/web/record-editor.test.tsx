@@ -1164,8 +1164,8 @@ test('collaborativeYjs=false or omitted uses ControlledLocalSession with zero We
 test('dual-editor live collaboration: RecordEditor publishes workspaceProfile awareness, displays simultaneous dual cursors, syncs concurrent typing, and stays identical after hard refresh', async () => {
   const { Editor } = await import('@tiptap/core')
   const { Context } = await import('cordis')
-  const { openSqlite } = await import('@biu/host-storage/sqlite')
-  const { migrateBiu } = await import('@biu/host-storage/migrate')
+  const { openSqlite } = await import('@biu/host-drivers-local/sqlite-raw')
+  const { migrateBiu } = await import('@biu/host-drivers-local/sqlite-migrate')
   const { YjsRoomManager } = await import('@biu/host-storage/yjs-room-manager')
   const gatewayModuleUrl = new URL(
     '../../../core-file-system/src/host/yjs-ws-gateway.ts',

@@ -11,12 +11,14 @@ import {
   ESM_CJS_REQUIRE_BANNER,
   assertCloudBundleIsolation,
   configuredEntries,
+  createCloudForbiddenImportPlugin,
   packCloud,
   readCloudManifest,
 } from './cloud-pack.mjs'
 import {
   assertDesktopBundleHasNoCloudOrPg,
   configuredHostEntries as configuredDesktopHostEntries,
+  createDesktopForbiddenImportPlugin,
 } from './electron-pack.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
@@ -144,7 +146,7 @@ test('assertDesktopBundleHasNoCloudOrPg rejects cloud drivers and PostgreSQL mod
       'host/index.ts': { bytes: 100, imports: [] },
       'packages/host-drivers-local/src/host/sqlite-driver-plugin.ts': { bytes: 200, imports: [] },
       'packages/host-drivers-local/src/host/sqlite-async-driver.ts': { bytes: 300, imports: [] },
-      'packages/host-storage/src/host/sqlite-open.ts': { bytes: 150, imports: [] },
+      'packages/host-drivers-local/src/host/sqlite/sqlite-open.ts': { bytes: 150, imports: [] },
     },
     outputs: {
       'pack-host/host/index.mjs': {
@@ -158,11 +160,16 @@ test('assertDesktopBundleHasNoCloudOrPg rejects cloud drivers and PostgreSQL mod
   const forbiddenInputs = [
     'packages/host-drivers-cloud/src/host/postgres-driver-plugin.ts',
     'packages/host-drivers-cloud/src/host/s3-blob.ts',
+    'packages/host-drivers-cloud/src/host/redis-realtime.ts',
+    'packages/host-drivers-cloud/src/host/redis-agent-dispatch.ts',
     'node_modules/pg/lib/index.js',
     'packages/host-storage/node_modules/pg/esm/index.mjs',
     'node_modules/ioredis/built/index.js',
     'node_modules/@aws-sdk/client-s3/dist-es/index.js',
     'packages/host-drivers-cloud/src/host/pg-driver.ts',
+    'packages/host-drivers-cloud/src/host/pg-schema.ts',
+    'packages/host-drivers-cloud/src/host/pg-migrate.ts',
+    'packages/host-drivers-cloud/src/host/pg-sql-translate.mjs',
     'packages/host-storage/src/host/pg-driver.ts',
     'packages/host-storage/src/host/pg-schema.ts',
     'packages/host-storage/src/host/pg-migrate.ts',
@@ -183,7 +190,15 @@ test('assertDesktopBundleHasNoCloudOrPg rejects cloud drivers and PostgreSQL mod
     )
   }
 
-  for (const badExternal of ['pg', 'ioredis', '@aws-sdk/client-s3']) {
+  for (const badExternal of [
+    'pg',
+    'pg/lib/index.js',
+    'ioredis',
+    'ioredis/built/index.js',
+    '@aws-sdk/client-s3',
+    '@biu/host-drivers-cloud',
+    '@biu/host-drivers-cloud/postgres',
+  ]) {
     assert.throws(
       () =>
         assertDesktopBundleHasNoCloudOrPg({
@@ -201,7 +216,109 @@ test('assertDesktopBundleHasNoCloudOrPg rejects cloud drivers and PostgreSQL mod
   assert.throws(() => assertDesktopBundleHasNoCloudOrPg(null), /metafile is missing inputs/i)
 })
 
-test('assertCloudBundleIsolation rejects local SQLite driver, SQLite storage, piscina, and workers and requires pg-driver in esbuild metafile', () => {
+test('createDesktopForbiddenImportPlugin and createCloudForbiddenImportPlugin hard-fail esbuild on forbidden imports', async () => {
+  const { build } = await import('esbuild')
+
+  const forbiddenDesktopSpecs = [
+    '@biu/host-drivers-cloud/postgres',
+    'pg',
+    'ioredis',
+    '@aws-sdk/client-s3',
+    './packages/host-drivers-cloud/src/host/pg-driver.ts',
+    './packages/host-drivers-cloud/src/host/s3-blob.ts',
+    './packages/host-drivers-cloud/src/host/redis-realtime.ts',
+  ]
+  for (const spec of forbiddenDesktopSpecs) {
+    await assert.rejects(
+      () =>
+        build({
+          stdin: {
+            contents: `import ${JSON.stringify(spec)};`,
+            resolveDir: REPO_ROOT,
+            sourcefile: 'desktop-probe.ts',
+            loader: 'ts',
+          },
+          bundle: true,
+          write: false,
+          platform: 'node',
+          format: 'esm',
+          logLevel: 'silent',
+          plugins: [createDesktopForbiddenImportPlugin(REPO_ROOT)],
+        }),
+      /Desktop Electron build forbidden import/i,
+      `expected desktop esbuild plugin to hard-fail on ${spec}`,
+    )
+  }
+
+  const forbiddenCloudSpecs = [
+    'node:sqlite',
+    'piscina',
+    '@biu/host-drivers-local/sqlite',
+    '@biu/host-drivers-local/sqlite-driver',
+    '@biu/host-drivers-local/sqlite-read-pool',
+    '@biu/host-drivers-local/sqlite-raw',
+    '@biu/host-drivers-local/sqlite-migrate',
+    '@biu/host-drivers-local/sqlite-shards',
+    '@biu/host-drivers-local/sqlite-bridge',
+    '@biu/host-storage/sqlite',
+    '@biu/host-storage/migrate',
+    '@biu/host-storage/shards',
+    './packages/host-drivers-local/src/host/sqlite/sqlite-open.ts',
+    './packages/host-drivers-local/src/host/sqlite-driver-plugin.ts',
+  ]
+  for (const spec of forbiddenCloudSpecs) {
+    await assert.rejects(
+      () =>
+        build({
+          stdin: {
+            contents: `import ${JSON.stringify(spec)};`,
+            resolveDir: REPO_ROOT,
+            sourcefile: 'cloud-probe.ts',
+            loader: 'ts',
+          },
+          bundle: true,
+          write: false,
+          platform: 'node',
+          format: 'esm',
+          logLevel: 'silent',
+          plugins: [createCloudForbiddenImportPlugin(REPO_ROOT)],
+        }),
+      /Cloud build forbidden import/i,
+      `expected cloud esbuild plugin to hard-fail on ${spec}`,
+    )
+  }
+
+  // Valid cloud-monolith fallbacks and dialect-neutral sqlite-bridge must NOT be blocked by createCloudForbiddenImportPlugin
+  const allowedCloudResult = await build({
+    stdin: {
+      contents: [
+        `export * from '@biu/host-drivers-local/realtime'`,
+        `export * from '@biu/host-drivers-local/blob'`,
+        `export * from '@biu/host-drivers-local/agent-dispatch'`,
+        `export * from '@biu/host-runtime/sqlite-bridge'`,
+      ].join('\n'),
+      resolveDir: REPO_ROOT,
+      sourcefile: 'cloud-allowed-probe.ts',
+      loader: 'ts',
+    },
+    bundle: true,
+    write: false,
+    metafile: true,
+    platform: 'node',
+    format: 'esm',
+    external: ['cordis'],
+    logLevel: 'silent',
+    plugins: [createCloudForbiddenImportPlugin(REPO_ROOT)],
+  })
+  const allowedInputs = Object.keys(allowedCloudResult.metafile?.inputs ?? {})
+  assert.ok(allowedInputs.length > 0)
+  assert.deepEqual(
+    allowedInputs.filter((p) => p.includes('biu-cloud-sqlite-stub')),
+    [],
+  )
+})
+
+test('assertCloudBundleIsolation rejects virtual SQLite stubs, local SQLite driver, SQLite storage, piscina, node:sqlite, and workers and requires pg-driver in esbuild metafile', () => {
   const cleanCloudMetafile = {
     inputs: {
       'host/index.ts': { bytes: 100, imports: [] },
@@ -210,8 +327,7 @@ test('assertCloudBundleIsolation rejects local SQLite driver, SQLite storage, pi
       'packages/host-drivers-local/src/host/blob-fs.ts': { bytes: 120, imports: [] },
       'packages/host-drivers-cloud/src/host/pg-driver.ts': { bytes: 400, imports: [] },
       'packages/host-drivers-cloud/src/host/pg-sql-translate.mjs': { bytes: 300, imports: [] },
-      'biu-cloud-sqlite-stub:host-storage-sqlite': { bytes: 80, imports: [] },
-      'biu-cloud-sqlite-stub:core-fs-sqlite-tx': { bytes: 40, imports: [] },
+      'packages/host-runtime/src/host/sqlite-bridge.ts': { bytes: 100, imports: [] },
     },
     outputs: {
       'pack-cloud-api/host/index.mjs': {
@@ -220,19 +336,28 @@ test('assertCloudBundleIsolation rejects local SQLite driver, SQLite storage, pi
     },
   }
   const cleanResult = assertCloudBundleIsolation(cleanCloudMetafile)
-  assert.equal(cleanResult.checkedInputs, 8)
+  assert.equal(cleanResult.checkedInputs, 7)
   assert.equal(cleanResult.hasPgDriver, true)
 
   const forbiddenInputs = [
+    'biu-cloud-sqlite-stub:host-storage-sqlite',
+    'biu-cloud-sqlite-stub:core-fs-sqlite-tx',
+    'node:sqlite',
     '@biu/host-drivers-local/sqlite',
     '@biu/host-drivers-local/sqlite-driver',
     '@biu/host-drivers-local/sqlite-read-pool',
+    '@biu/host-drivers-local/sqlite-raw',
+    '@biu/host-drivers-local/sqlite-migrate',
+    '@biu/host-drivers-local/sqlite-shards',
+    '@biu/host-drivers-local/sqlite-bridge',
     'packages/host-drivers-local/src/host/sqlite-driver-plugin.ts',
     'packages\\host-drivers-local\\src\\host\\sqlite-driver-plugin.ts',
     'packages/host-drivers-local/src/host/sqlite-async-driver.ts',
     'packages\\host-drivers-local\\src\\host\\sqlite-async-driver.ts',
     'packages/host-drivers-local/src/host/sqlite-read-pool.ts',
     'packages/host-drivers-local/src/host/sqlite-read-worker.mjs',
+    'packages/host-drivers-local/src/host/sqlite/sqlite-open.ts',
+    'packages/host-drivers-local/src/host/sqlite/bridge.ts',
     'packages/host-storage/src/host/sqlite-async-driver.ts',
     'packages/host-storage/src/host/sqlite-open.ts',
     'packages/host-storage/src/host/sqlite-pool.ts',
@@ -245,7 +370,6 @@ test('assertCloudBundleIsolation rejects local SQLite driver, SQLite storage, pi
     'packages/host-storage/src/host/events-migrate.ts',
     'packages/host-storage/src/host/workspace-shards.ts',
     'packages/host-storage/src/host/adopt-cas-assets.ts',
-    'packages/core-file-system/src/host/sqlite-tx.ts',
     'node_modules/piscina/dist/index.js',
     'packages/host-storage/src/host/pg-sync-worker.mjs',
   ]
@@ -264,11 +388,18 @@ test('assertCloudBundleIsolation rejects local SQLite driver, SQLite storage, pi
   }
 
   for (const badExternal of [
+    'node:sqlite',
     'piscina',
     '@biu/host-storage/sqlite',
+    '@biu/host-storage/migrate',
+    '@biu/host-storage/shards',
     '@biu/host-drivers-local/sqlite',
     '@biu/host-drivers-local/sqlite-driver',
     '@biu/host-drivers-local/sqlite-read-pool',
+    '@biu/host-drivers-local/sqlite-raw',
+    '@biu/host-drivers-local/sqlite-migrate',
+    '@biu/host-drivers-local/sqlite-shards',
+    '@biu/host-drivers-local/sqlite-bridge',
   ]) {
     assert.throws(
       () =>
@@ -374,6 +505,38 @@ test(
       const metaCheck = assertCloudBundleIsolation(packed.metafile)
       assert.equal(metaCheck.hasPgDriver, true)
       assert.ok(metaCheck.checkedInputs > 0)
+
+      // Zero virtual SQLite stubs, zero desktop SQLite modules, zero node:sqlite, zero piscina in bundle graph
+      const inputKeys = Object.keys(packed.metafile?.inputs ?? {}).map((p) => p.replace(/\\/g, '/'))
+      assert.deepEqual(
+        inputKeys.filter((p) => p.includes('biu-cloud-sqlite-stub')),
+        [],
+        'cloud metafile.inputs must contain ZERO biu-cloud-sqlite-stub entries',
+      )
+      assert.deepEqual(
+        inputKeys.filter((p) => p.includes('node:sqlite') || /(?:^|\/)node_modules\/piscina\//.test(p)),
+        [],
+        'cloud metafile.inputs must contain ZERO node:sqlite or piscina entries',
+      )
+      assert.deepEqual(
+        inputKeys.filter(
+          (p) =>
+            /(?:^|\/)sqlite-/.test(p) &&
+            !p.endsWith('packages/host-runtime/src/host/sqlite-bridge.ts') &&
+            !p.endsWith('packages/core-file-system/src/host/sqlite-tx.ts') &&
+            !p.includes('node_modules/undici/lib/cache/sqlite-cache-store.js'),
+        ),
+        [],
+        'cloud metafile.inputs must contain ZERO desktop sqlite-* driver/storage entries',
+      )
+      const outputImportPaths = Object.values(packed.metafile?.outputs ?? {}).flatMap((out) =>
+        Array.isArray(out?.imports) ? out.imports.map((imp: { path?: string }) => String(imp?.path ?? '')) : [],
+      )
+      assert.deepEqual(
+        outputImportPaths.filter((p) => p === 'node:sqlite' || p === 'piscina' || p.startsWith('piscina/')),
+        [],
+        'cloud bundle outputs must contain ZERO node:sqlite or piscina imports',
+      )
     }
 
     // Link runtime node_modules so packed bundle resolves externalized runtime deps (cordis, ws, yaml, esbuild, mcp sdk)

@@ -18,7 +18,8 @@ import type {
   ResourceActivationStorePort,
   SqlDriverPort,
 } from '@biu/host-runtime/ports'
-import { unwrapSqliteHandle } from './sqlite-pool.ts'
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
+import { unwrapHandle as unwrapSqliteHandle } from './bridge-helpers.ts'
 
 export type {
   ActivationResourceKind,
@@ -32,7 +33,7 @@ export type {
   ResourceActivationStorePort,
 }
 
-type DatabaseSync = import('node:sqlite').DatabaseSync
+type DatabaseSync = SqliteDbHandle
 
 const ensuredActivationDbs = new WeakSet<DatabaseSync>()
 const ensuredActivationDrivers = new WeakSet<SqlDriverPort>()

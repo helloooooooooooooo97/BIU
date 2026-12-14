@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, test } from 'vitest'
-import { openSqlite } from '@biu/host-storage/sqlite'
+import { openSqlite } from './sqlite/sqlite-open.ts'
 import { SqliteReadPool } from './sqlite-read-pool.ts'
 
 const dirs: string[] = []

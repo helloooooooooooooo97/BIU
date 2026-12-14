@@ -10,6 +10,10 @@
     "./sqlite": "./src/host/sqlite-driver-plugin.ts",
     "./sqlite-driver": "./src/host/sqlite-async-driver.ts",
     "./sqlite-read-pool": "./src/host/sqlite-read-pool.ts",
+    "./sqlite-raw": "./src/host/sqlite/sqlite.ts",
+    "./sqlite-migrate": "./src/host/sqlite/migrate.ts",
+    "./sqlite-shards": "./src/host/sqlite/workspace-shards.ts",
+    "./sqlite-bridge": "./src/host/sqlite/bridge.ts",
     "./realtime": "./src/host/realtime-memory.ts",
     "./blob": "./src/host/blob-fs.ts",
     "./agent-dispatch": "./src/host/agent-dispatch-local.ts"

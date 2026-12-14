@@ -364,7 +364,7 @@ describe('Outbound HTTP profiling & fetch instrumentation', () => {
   test('detached background task launched inside an HTTP trace attributes post-response SQL to task:<label> instead of the finished HTTP route', async () => {
     const ctx = new Context()
     const obs = new ObservabilityService(ctx)
-    const { getSqliteObserver } = await import('@biu/host-storage/sqlite')
+    const { getSqliteObserver } = await import('@biu/host-drivers-local/sqlite-raw')
     try {
       let releaseBg!: () => void
       let bgTask!: Promise<void>

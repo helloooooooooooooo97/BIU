@@ -370,7 +370,7 @@ test('NoticesStore SQLite backing auto-imports legacy notices.json once and pers
 })
 
 test('NoticesStore SQLite mode enforces per-account SQL cap (dropping oldest read first) and supports injected DatabaseSync', async () => {
-  const { openAndMigrateBiu } = await import('@biu/host-storage/migrate')
+  const { openAndMigrateBiu } = await import('@biu/host-drivers-local/sqlite-migrate')
   const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-runtime/data-paths')
   const { MAX_NOTICES_PER_ACCOUNT } = await import('./notices-store.ts')
   const db = openAndMigrateBiu(':memory:', { foreignKeys: false })

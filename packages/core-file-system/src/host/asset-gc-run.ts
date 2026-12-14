@@ -10,7 +10,7 @@ import {
   workspaceFromSqlite,
 } from '@biu/host-storage/gc'
 import type { BlobStorePort, SqlDriverPort } from '@biu/host-runtime/ports'
-type DatabaseSync = import('node:sqlite').DatabaseSync
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 
 export type GcCasAssetsOpts = Parameters<typeof gcCasAssets>[0] & {
   blob?: BlobStorePort
@@ -45,12 +45,12 @@ export type AssetGcNoticeSink = {
 
 export type AssetGcHooks = {
   /** Legacy sync SQLite handle (optional when `sql` is supplied). */
-  db?: DatabaseSync
+  db?: SqliteDbHandle
   /** Native async SqlDriverPort (desktop SqliteAsyncDriver or cloud PostgresSqlDriver). */
   sql?: SqlDriverPort
   /** Optional workspace id used to scope `sql.forWorkspace(workspaceId)`. */
   workspaceId?: string
-  extraDbs?: DatabaseSync[]
+  extraDbs?: SqliteDbHandle[]
   assetsDir: string
   sqlitePath?: string
   notices?: AssetGcNoticeSink
@@ -78,7 +78,7 @@ function assetGcContext(hooks: AssetGcHooks): GcCasAssetsOpts {
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'])
 
-function assetMime(db: DatabaseSync, name: string) {
+function assetMime(db: SqliteDbHandle, name: string) {
   try {
     const row = db.prepare('SELECT mime FROM attachments WHERE name = ?').get(name) as { mime?: string } | undefined
     return String(row?.mime ?? '')
@@ -97,7 +97,7 @@ async function assetMimeAsync(sql: SqlDriverPort, name: string): Promise<string>
 }
 
 /** 详情区卡片用的附件清单。摘要只放一句话，文件不进 body。 */
-export function assetNoticeFiles(db: DatabaseSync, names: string[]): NoticeFileCard[] {
+export function assetNoticeFiles(db: SqliteDbHandle, names: string[]): NoticeFileCard[] {
   return names.map((name) => {
     const mime = assetMime(db, name)
     return {
@@ -127,7 +127,7 @@ const LEGACY_ASSET_GC_NOTICE_KEYS = [
   'asset-gc:fuse',
 ] as const
 
-export function purgeLegacyAssetGcNotices(db: DatabaseSync): number {
+export function purgeLegacyAssetGcNotices(db: SqliteDbHandle): number {
   try {
     const res = db
       .prepare(

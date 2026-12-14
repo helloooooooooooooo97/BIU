@@ -1844,6 +1844,7 @@ export function apply(ctx: Context) {
       }
     })
     ctx.effect(() => {
+      if (typeof realtime.subscribe !== 'function') return () => {}
       const unsub = realtime.subscribe<{ workspaceId?: string; collection?: string }>(
         'biu:record-meta:deleted',
         (msg) => {

@@ -36,7 +36,6 @@
     "@biu/biu-ui": "0.1.0",
     "@biu/core-pick": "0.1.0",
     "@biu/host-account": "0.1.0",
-    "@biu/host-drivers-local": "0.1.0",
     "@biu/host-http": "0.1.0",
     "@biu/host-runtime": "0.1.0",
     "@biu/host-sessions": "0.1.0",

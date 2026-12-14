@@ -1,17 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { DatabaseSync } from 'node:sqlite'
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import {
   WorkspaceShardLruCache,
-  deleteWorkspaceShardForBase,
-  openWorkspaceBiuForBase,
-  workspaceShardExistsForBase,
-} from '@biu/host-storage/shards'
-import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
+  getLocalSqliteBridge,
+  requireLocalSqliteBridge,
+  type SqliteDbHandle,
+} from '@biu/host-runtime/sqlite-bridge'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { superAdminEmail, superAdminPassword } from '@biu/host-runtime/env'
-import { wrapPreparedStmtCache } from '@biu/host-storage/sqlite'
 import { ResourceActivationStore } from '@biu/host-storage/activation'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { AuthorizationService, type ResourceRole, type WorkspaceRole } from './authorization.ts'
@@ -137,7 +134,7 @@ export function setBounded<K, V>(map: Map<K, V>, key: K, value: V, max: number) 
 }
 
 export class StoreCore {
-  readonly db: DatabaseSync
+  readonly db: SqliteDbHandle
   readonly sql: SqlDriverPort
   readonly hasExplicitSqlDriver: boolean
   readonly isPostgres: boolean
@@ -145,7 +142,7 @@ export class StoreCore {
   readonly authorization: AuthorizationService
   readonly activations: ResourceActivationStore
   private readyPromise: Promise<void> = Promise.resolve()
-  private workspaceShardDbs = new WorkspaceShardLruCache<DatabaseSync>((db) => {
+  private workspaceShardDbs = new WorkspaceShardLruCache<SqliteDbHandle>((db) => {
     try {
       db.close()
     } catch {
@@ -311,9 +308,12 @@ export class StoreCore {
     }
   }
 
-  constructor(rawDb: DatabaseSync, sqlDriver?: SqlDriverPort) {
+  constructor(rawDb: SqliteDbHandle, sqlDriver?: SqlDriverPort) {
     // 复用高频 SQLite prepared statement，避免 200+ 处鉴权/成员查询每次重复编译 SQL。
-    this.db = wrapPreparedStmtCache(rawDb, 512)
+    this.db =
+      (rawDb as { isPostgres?: boolean } | null | undefined)?.isPostgres
+        ? rawDb
+        : (getLocalSqliteBridge()?.wrapPreparedStmtCache(rawDb, 512) ?? rawDb)
     this.hasExplicitSqlDriver = Boolean(sqlDriver)
     let detectedPath = ''
     if (!sqlDriver || sqlDriver.dialect !== 'postgres') {
@@ -325,10 +325,16 @@ export class StoreCore {
       }
     }
     this.dbFilePath = detectedPath
-    this.sql = sqlDriver ?? new SqliteAsyncDriver({ db: this.db, path: detectedPath || ':memory:', ownsDb: false })
+    this.sql =
+      sqlDriver ??
+      requireLocalSqliteBridge('host-account:store-core').createDriver({
+        db: this.db,
+        path: detectedPath || ':memory:',
+        ownsDb: false,
+      })
     this.isPostgres = this.sql.dialect === 'postgres'
     const ActivationsCtor = ResourceActivationStore as unknown as new (
-      db: DatabaseSync,
+      db: SqliteDbHandle,
       sql?: SqlDriverPort | null,
     ) => ResourceActivationStore
     this.activations = new ActivationsCtor(this.db, this.sql)
@@ -405,13 +411,14 @@ export class StoreCore {
   }
 
   /** 若该空间存在独立分片 SQLite，则返回对应分片连接（读 channels/saved_views）；否则回退主库。 */
-  workspaceDataDb(workspaceId: string): DatabaseSync {
+  workspaceDataDb(workspaceId: string): SqliteDbHandle {
     const ws = String(workspaceId ?? '').trim()
-    if (!ws || !this.dbFilePath || !workspaceShardExistsForBase(this.dbFilePath, ws)) {
+    const bridge = getLocalSqliteBridge()
+    if (!ws || !this.dbFilePath || !bridge || !bridge.workspaceShardExistsForBase(this.dbFilePath, ws)) {
       return this.db
     }
     return this.workspaceShardDbs.getOrCreate(ws, () =>
-      openWorkspaceBiuForBase(this.dbFilePath, ws, { foreignKeys: false }),
+      bridge.openWorkspaceBiuForBase(this.dbFilePath, ws, { foreignKeys: false }),
     )
   }
 
@@ -421,7 +428,7 @@ export class StoreCore {
     if (!ws) return false
     this.workspaceShardDbs.delete(ws)
     if (!this.dbFilePath) return false
-    return deleteWorkspaceShardForBase(this.dbFilePath, ws)
+    return getLocalSqliteBridge()?.deleteWorkspaceShardForBase(this.dbFilePath, ws) ?? false
   }
 
   closeWorkspaceShards(): void {

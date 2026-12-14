@@ -1,6 +1,6 @@
 import { Service, type Context } from 'cordis'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { requireLocalSqliteBridge, type SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
   getCloudBridgePort,
@@ -38,12 +38,10 @@ export type AccountSqliteDb = {
   }
 }
 
-type DatabaseSync = import('node:sqlite').DatabaseSync
-
 const PG_SYNC_DISABLED_ERROR =
   'SQLite sync database handle is not available in PostgreSQL mode; use SqlDriverPort async methods'
 
-function createPostgresSyncGuardDb(): DatabaseSync {
+function createPostgresSyncGuardDb(): SqliteDbHandle {
   return {
     isPostgres: true,
     isOpen: true,
@@ -54,7 +52,7 @@ function createPostgresSyncGuardDb(): DatabaseSync {
     prepare() {
       throw new Error(PG_SYNC_DISABLED_ERROR)
     },
-  } as unknown as DatabaseSync
+  }
 }
 
 export class AccountService extends Service implements AccountServicePort {
@@ -78,7 +76,7 @@ export class AccountService extends Service implements AccountServicePort {
     const db =
       sqlDriver?.dialect === 'postgres'
         ? createPostgresSyncGuardDb()
-        : openAndMigrateBiu(config.sqlitePath ?? biuSqlitePath())
+        : requireLocalSqliteBridge('host-account').openAndMigrateBiu(config.sqlitePath ?? biuSqlitePath())
     this.db = db
     this.store = new CollabStore(db, sqlDriver)
     this.authorization = this.store.authorization

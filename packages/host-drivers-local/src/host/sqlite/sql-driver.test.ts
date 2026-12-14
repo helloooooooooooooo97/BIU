@@ -6,7 +6,7 @@ import { test } from 'vitest'
 import {
   getSharedSqlitePoolStatsSnapshot,
   getSharedSqliteReadPoolStatsSnapshot,
-} from './sql-observer.ts'
+} from '@biu/host-storage/sql-observer'
 import { peekSharedSqliteReadPoolStats } from '@biu/host-drivers-local'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { sharedSqlitePoolStats } from './sqlite-pool.ts'

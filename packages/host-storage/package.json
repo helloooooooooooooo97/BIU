@@ -4,12 +4,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Host persistence layer: SQLite driver, schema, migrations, workspace shards, CAS assets, GC, editor content, dialect-neutral SQL helpers",
+  "description": "Dialect-neutral host persistence layer: CAS assets, GC, editor content, Yjs storage/rooms, SQL helpers, data-dir paths",
   "exports": {
     ".": "./src/host/index.ts",
-    "./sqlite": "./src/host/sqlite.ts",
-    "./migrate": "./src/host/migrate.ts",
-    "./shards": "./src/host/workspace-shards.ts",
     "./cas": "./src/host/cas.ts",
     "./editor-content": "./src/host/editor-content.ts",
     "./yjs-doc-codec": "./src/host/yjs-doc-codec.ts",

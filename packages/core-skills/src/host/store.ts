@@ -12,7 +12,7 @@ import {
   readEditorDocRecordAsync,
   writeEditorContentAsync,
 } from '@biu/host-storage/editor-content'
-import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
+import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 
 export type SkillRecord = {
@@ -376,7 +376,7 @@ export type SkillsStoreOptions = {
   useBlob?: boolean
 }
 
-const desktopFallbackSqlDrivers = new Map<string, SqliteAsyncDriver>()
+const desktopFallbackSqlDrivers = new Map<string, SqlDriverPort>()
 
 function getDesktopFallbackSqlDriver(): SqlDriverPort | null {
   const dbUrl = String(process.env.BIU_DATABASE_URL ?? process.env.DATABASE_URL ?? '').trim()
@@ -384,7 +384,7 @@ function getDesktopFallbackSqlDriver(): SqlDriverPort | null {
   const dbPath = biuSqlitePath()
   let driver = desktopFallbackSqlDrivers.get(dbPath)
   if (!driver) {
-    driver = new SqliteAsyncDriver({ path: dbPath })
+    driver = requireLocalSqliteBridge('core-skills').createDriver({ path: dbPath })
     desktopFallbackSqlDrivers.set(dbPath, driver)
   }
   return driver

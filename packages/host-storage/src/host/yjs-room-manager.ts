@@ -1,10 +1,12 @@
-type DatabaseSync = import('node:sqlite').DatabaseSync
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
+
+type DatabaseSync = SqliteDbHandle
 
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import type { EditorDoc } from '@biu/type-file-system/editor-doc'
 import * as Y from 'yjs'
 import { writeEditorContent, writeEditorContentAsync } from './editor-content.ts'
-import { runSqliteSyncTx, unwrapSqliteHandle } from './sqlite.ts'
+import { runDbSyncTx as runSqliteSyncTx, unwrapHandle as unwrapSqliteHandle } from './bridge-helpers.ts'
 import {
   deduplicateYDocBlockIds,
   reconcileEditorDocIntoYDoc,

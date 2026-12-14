@@ -20,18 +20,18 @@ import {
   workspaceBiuSqlitePath,
   workspaceDataDir,
   workspaceEventsSqlitePath,
-} from './data-dir.ts'
+} from '@biu/host-storage/data-dir'
 import { WorkspaceShardLruCache, resetWorkspaceShardSeedCache, safeWorkspaceDirName } from './workspace-shards.ts'
 import { closeAllSharedBiuConnections, openAndMigrateBiu } from './biu-migrate.ts'
 import { openAndMigrateEvents } from './events-migrate.ts'
 import { sharedWorkspaceShardCount } from './sqlite-pool.ts'
-import { readEditorContent, writeEditorContent } from './editor-content.ts'
-import { CollabStore } from '../../../host-account/src/host/store.ts'
-import { AsyncSqlSessionStore } from '../../../host-sessions/src/host/store/sql-session-store.ts'
+import { readEditorContent, writeEditorContent } from '@biu/host-storage/editor-content'
+import { CollabStore } from '../../../../host-account/src/host/store.ts'
+import { AsyncSqlSessionStore } from '../../../../host-sessions/src/host/store/sql-session-store.ts'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
-import { TagStore } from '../../../core-file-system/src/host/tags-store.ts'
-import { SavedViewsStore } from '../../../core-file-system/src/host/saved-views.ts'
-import { NoticesStore } from '../../../core-notices/src/host/notices-store.ts'
+import { TagStore } from '../../../../core-file-system/src/host/tags-store.ts'
+import { SavedViewsStore } from '../../../../core-file-system/src/host/saved-views.ts'
+import { NoticesStore } from '../../../../core-notices/src/host/notices-store.ts'
 
 function withTempHome<T>(fn: (root: string) => Promise<T> | T): Promise<T> {
   const root = mkdtempSync(join(tmpdir(), 'biu-ws-shard-'))

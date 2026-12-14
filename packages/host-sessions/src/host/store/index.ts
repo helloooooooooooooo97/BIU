@@ -1,6 +1,7 @@
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { isPostgresUrl, resolveDatabaseUrl } from '@biu/host-runtime/env'
 import { getObservabilityPort, getSqlDriverPort, type SqlDriverPort } from '@biu/host-runtime/ports'
+import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { Service, type Context } from 'cordis'
 import type { SessionMascot, SessionRecord, SessionStore, SessionSummary, SessionSummaryFilter } from '@biu/types/session'
 import { findOpenTurnStep, findOrphanToolCalls } from '../session-heal.ts'
@@ -230,8 +231,7 @@ export async function apply(
       // Wait for sqlDriver injection in PostgreSQL cloud deployments
       inner = new MemorySessionStore()
     } else {
-      const { SqliteAsyncDriver } = await import('@biu/host-drivers-local/sqlite-driver')
-      const localDriver = new SqliteAsyncDriver({ path: sqlitePath })
+      const localDriver = requireLocalSqliteBridge('host-sessions').createDriver({ path: sqlitePath })
       const store = new AsyncSqlSessionStore(localDriver, true)
       await store.prepare()
       inner = store

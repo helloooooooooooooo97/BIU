@@ -9,6 +9,7 @@ import {
   strposSql,
 } from '@biu/host-storage/sql-portable'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
+import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import {
   asPerson,
   asPersonList,
@@ -25,8 +26,6 @@ import {
   type PageBanner,
 } from '../page-banner.ts'
 import { runInSqliteSyncTx } from './sqlite-tx.ts'
-
-type DatabaseSync = import('node:sqlite').DatabaseSync
 
 export type RecordMetaSnapshot = {
   emoji: string | null
@@ -93,7 +92,7 @@ export class RecordMetaStore {
   private ensuringDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
 
   constructor(
-    private readonly ensureDb: () => DatabaseSync,
+    private readonly ensureDb: () => SqliteDbHandle,
     private readonly resolveDriver: () => SqlDriverPort,
   ) {}
 
@@ -126,7 +125,7 @@ export class RecordMetaStore {
     await pending
   }
 
-  ensureTables(dbOverride?: DatabaseSync) {
+  ensureTables(dbOverride?: SqliteDbHandle) {
     const db = dbOverride ?? this.ensureDb()
     const cols = db.prepare('PRAGMA table_info(record_meta)').all() as Array<{ name: string }>
     const names = new Set(cols.map((col) => col.name))

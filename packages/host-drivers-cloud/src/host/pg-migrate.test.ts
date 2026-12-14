@@ -12,8 +12,8 @@ import {
   setSqliteObserver,
   tableColumnNames,
   tableNames,
-} from '@biu/host-storage/sqlite'
-import { migrateEvents } from '@biu/host-storage/migrate'
+} from '@biu/host-drivers-local/sqlite-raw'
+import { migrateEvents } from '@biu/host-drivers-local/sqlite-migrate'
 import {
   getPgPoolStatsProvider,
   getPgPoolStatsSnapshot,
@@ -343,10 +343,16 @@ describe('PostgreSQL vs SQLite static decoupling & schema parity', () => {
       }
     }
 
-    // Dialect-neutral shared helpers must import neither pg nor SQLite/fs
+    // Dialect-neutral shared helpers must import neither pg nor concrete SQLite drivers/fs
+    // (`@biu/host-runtime/sqlite-bridge` is a pure-JS contract/LRU module with zero SQLite imports).
     for (const neutral of ['sql-observer.ts', 'workspace-name.ts']) {
       for (const spec of importSpecifiers(STORAGE_HOST_DIR, neutral)) {
-        assert.equal(/^pg$|^node:sqlite$|^node:fs|sqlite-|pg-/.test(spec), false, `${neutral} must stay dialect-neutral (found "${spec}")`)
+        if (spec === '@biu/host-runtime/sqlite-bridge') continue
+        assert.equal(
+          /^pg$|^node:sqlite$|^node:fs|@biu\/host-drivers-local|sqlite-|pg-/.test(spec),
+          false,
+          `${neutral} must stay dialect-neutral (found "${spec}")`,
+        )
       }
     }
   })

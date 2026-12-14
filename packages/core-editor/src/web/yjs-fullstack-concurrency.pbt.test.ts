@@ -12,7 +12,7 @@ import { Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
 import { currentAccountId } from '@biu/host-runtime/data-paths'
 import type { RealtimeBusPort, RealtimeMessage } from '@biu/host-runtime/ports'
-import { createLatestSchema, openSqlite } from '@biu/host-storage/sqlite'
+import { createLatestSchema, openSqlite } from '@biu/host-drivers-local/sqlite-raw'
 import {
   listEditorBlocks,
   mutateEditorBlock,

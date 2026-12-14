@@ -10,9 +10,9 @@ import {
   runWithAccount,
   runWithRequestWorkspace,
 } from '@biu/host-runtime/data-paths'
-import { closeAllSharedBiuConnections, openAndMigrateBiu } from '@biu/host-storage/migrate'
-import { resetWorkspaceShardSeedCache } from '@biu/host-storage/shards'
-import { setSqliteObserver } from '@biu/host-storage/sqlite'
+import { closeAllSharedBiuConnections, openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { resetWorkspaceShardSeedCache } from '@biu/host-drivers-local/sqlite-shards'
+import { setSqliteObserver } from '@biu/host-drivers-local/sqlite-raw'
 import type { SqlMetricEvent } from '@biu/host-runtime/ports'
 import {
   SESSION_FORMAT_VERSION,

@@ -1,14 +1,10 @@
 import { existsSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { DATA_DIR_NAME, currentRequestWorkspaceId, dataHome } from '@biu/host-runtime/data-paths'
 import { assertSqliteAllowed } from '@biu/host-runtime/env'
 import type { SqlDriverPort, SqlExplainResult, SqlExplainStep } from '@biu/host-runtime/ports'
+import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { safeWorkspaceDirName } from '@biu/host-storage/workspace-name'
-
-type DatabaseSyncType = import('node:sqlite').DatabaseSync
-const nodeRequire = createRequire(import.meta.url)
 
 export type { SqlExplainResult, SqlExplainStep }
 
@@ -624,39 +620,25 @@ function runReadOnlyExplainOnDb(
   eventsPath?: string,
 ): Array<{ id?: unknown; parent?: unknown; detail?: unknown }> {
   assertSqliteAllowed()
-  const { DatabaseSync } = nodeRequire('node:sqlite') as {
-    DatabaseSync: new (location: string, options?: { readOnly?: boolean }) => DatabaseSyncType
-  }
-  const db = new DatabaseSync(dbPath, { readOnly: true })
-  try {
-    if (
-      eventsPath &&
-      resolve(eventsPath) !== resolve(dbPath) &&
-      EVENTSDB_REF_RE.test(preparedSql) &&
-      existsSync(eventsPath)
-    ) {
-      const readOnlyEventsUri = `${pathToFileURL(resolve(eventsPath)).href}?mode=ro`
-      const quotedUri = `'${readOnlyEventsUri.replace(/'/g, "''")}'`
-      db.exec(`ATTACH DATABASE ${quotedUri} AS eventsdb`)
-    }
-    return db.prepare(`EXPLAIN QUERY PLAN ${preparedSql}`).all() as Array<{
-      id?: unknown
-      parent?: unknown
-      detail?: unknown
-    }>
-  } finally {
-    try {
-      db.close()
-    } catch {
-      /* ignore close errors */
-    }
-  }
+  const attachEventsPath =
+    eventsPath &&
+    resolve(eventsPath) !== resolve(dbPath) &&
+    EVENTSDB_REF_RE.test(preparedSql) &&
+    existsSync(eventsPath)
+      ? eventsPath
+      : undefined
+  return requireLocalSqliteBridge('host-observability').explainSqlitePlan(
+    dbPath,
+    preparedSql,
+    undefined,
+    attachEventsPath ? { eventsPath: attachEventsPath } : undefined,
+  )
 }
 
 /**
  * Runs a strictly read-only `EXPLAIN QUERY PLAN` against the workspace (or root) SQLite database.
- * Uses `new DatabaseSync(dbPath, { readOnly: true })` closed in `finally`, guaranteeing at the OS
- * and SQLite C-engine level that zero mutations can ever occur.
+ * Delegates to the desktop local SQLite bridge's read-only handle closed in `finally`, guaranteeing
+ * at the OS and SQLite C-engine level that zero mutations can ever occur.
  */
 export function executeSqliteExplainPlan(sql: string, workspaceId?: string): SqlExplainResult {
   assertSqliteAllowed()

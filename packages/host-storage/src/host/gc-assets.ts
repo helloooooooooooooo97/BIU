@@ -1,17 +1,19 @@
 import { unlink } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { assetNamesFromMarkdown, collectAssetNames } from '@biu/type-file-system/asset-ref'
 import { collectBlockDataAssetNames, extractDocAssets, isEditorDoc } from '@biu/type-file-system/editor-doc'
-import { listCasAssetFiles, listDocAssetFiles } from './adopt-cas-assets.ts'
-import { isHashedAssetName } from './asset-cas.ts'
+import type { BlobStorePort, SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
+import { requireLocalSqliteBridge, type SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
+import { isHashedAssetName, listCasAssetFiles, listDocAssetFiles } from './asset-cas.ts'
+import {
+  inspectTableColumnNames as tableColumnNames,
+  inspectTableNames as tableNames,
+  isPostgresDbHandle as isPostgresHandle,
+  unwrapHandle as unwrapSqliteHandle,
+} from './bridge-helpers.ts'
 import { parseFrontmatterBody } from './content-refs.ts'
 import { hasEditorContent } from './editor-content.ts'
-import { tableColumnNames, tableNames } from './biu-schema.ts'
-import type { BlobStorePort, SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
-import { openSqlite } from './sqlite-open.ts'
-import { isPostgresHandle, unwrapSqliteHandle } from './sqlite-pool.ts'
 import { WORKSPACES_DIR_NAME } from './workspace-name.ts'
 
 function quotePgIdentifier(ident: string): string {
@@ -20,7 +22,7 @@ function quotePgIdentifier(ident: string): string {
 
 export { parseFrontmatterBody }
 
-type DatabaseSync = import('node:sqlite').DatabaseSync
+type DatabaseSync = SqliteDbHandle
 
 const ensuredCandidatesDbs = new WeakSet<DatabaseSync>()
 const ensuredCandidatesDrivers = new WeakSet<SqlDriverPort>()
@@ -179,26 +181,12 @@ function discoverShardSqlitePaths(rootDataDir: string | undefined, excludePath: 
 }
 
 function scanExternalSqlitePath(filePath: string, live: Set<string>): void {
-  let extDb: DatabaseSync | null = null
   try {
-    try {
-      const { DatabaseSync: NodeDatabaseSync } = createRequire(import.meta.url)(
-        'node:sqlite',
-      ) as typeof import('node:sqlite')
-      extDb = new NodeDatabaseSync(filePath, { readOnly: true })
-      extDb.exec('PRAGMA busy_timeout = 5000')
-    } catch {
-      extDb = openSqlite(filePath, { foreignKeys: false, checkpointOnOpen: false })
-    }
-    scanBodies(extDb, live)
+    requireLocalSqliteBridge('gc-assets.scanExternalSqlitePath').scanExternalSqlitePath(filePath, (extDb) => {
+      scanBodies(extDb, live)
+    })
   } catch (error) {
     throw new Error(`[asset-gc] failed to scan sqlite db ${filePath}: ${String(error)}`)
-  } finally {
-    try {
-      extDb?.close()
-    } catch {
-      /* ignore */
-    }
   }
 }
 

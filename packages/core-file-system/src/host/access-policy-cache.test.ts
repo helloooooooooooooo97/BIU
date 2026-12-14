@@ -6,7 +6,7 @@ import {
   runWithActorContext,
   runWithRequestWorkspace,
 } from '@biu/host-runtime/data-paths'
-import { openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { Context } from 'cordis'
 import { CollabStore } from '@biu/host-account/store'
 import {
@@ -577,7 +577,7 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
     tags.upsert({ id: 't2', label: 'Beta', fields: [] })
 
     // 1. TagStore.list() caches reads until a mutation invalidates statsVersion
-    const { setSqliteObserver } = await import('@biu/host-storage/sqlite')
+    const { setSqliteObserver } = await import('@biu/host-drivers-local/sqlite-raw')
     let tagSqlCalls = 0
     setSqliteObserver((ev) => {
       if (ev.sql.includes('FROM tags t')) tagSqlCalls += 1

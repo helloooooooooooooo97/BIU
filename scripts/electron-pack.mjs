@@ -107,12 +107,82 @@ export function configuredHostEntries(profile = 'desktop') {
   })
 }
 
+const DESKTOP_FORBIDDEN_CLOUD_SRC_RE =
+  /(?:^|\/)(?:packages|@biu)\/host-drivers-cloud(?:\/|$)/
+
+const DESKTOP_FORBIDDEN_CLOUD_FILE_RE =
+  /(?:^|\/)(?:pg-driver|pg-migrate|pg-schema|pg-sql-translate|s3-blob|redis-[^/]+)(?:\.(?:ts|mts|js|mjs|cjs))?$/
+
+const DESKTOP_FORBIDDEN_NODE_MODULES_RE =
+  /(?:^|\/)node_modules\/(?:pg|ioredis|@aws-sdk)(?:\/|$)/
+
+function matchDesktopForbiddenImport(rawSpec, resolveDir = '') {
+  const spec = String(rawSpec ?? '').replace(/\\/g, '/')
+  if (!spec) return null
+
+  if (spec === '@biu/host-drivers-cloud' || spec.startsWith('@biu/host-drivers-cloud/')) {
+    return `${spec} is a cloud-only driver and forbidden in desktop Electron bundles`
+  }
+  if (spec === 'pg' || spec.startsWith('pg/')) {
+    return `${spec} (PostgreSQL client) is cloud-only and forbidden in desktop Electron bundles`
+  }
+  if (spec === 'ioredis' || spec.startsWith('ioredis/')) {
+    return `${spec} (Redis client) is cloud-only and forbidden in desktop Electron bundles`
+  }
+  if (spec === '@aws-sdk' || spec.startsWith('@aws-sdk/')) {
+    return `${spec} (AWS S3 SDK) is cloud-only and forbidden in desktop Electron bundles`
+  }
+
+  const candidates = [spec]
+  if ((spec.startsWith('.') || spec.startsWith('/')) && resolveDir) {
+    candidates.push(resolve(resolveDir, spec).replace(/\\/g, '/'))
+  }
+  for (const candidate of candidates) {
+    if (DESKTOP_FORBIDDEN_CLOUD_SRC_RE.test(candidate)) {
+      return `packages/host-drivers-cloud is cloud-only and forbidden in desktop Electron bundles`
+    }
+    if (DESKTOP_FORBIDDEN_CLOUD_FILE_RE.test(candidate)) {
+      return `cloud driver implementation module (${candidate}) is forbidden in desktop Electron bundles`
+    }
+    if (DESKTOP_FORBIDDEN_NODE_MODULES_RE.test(candidate)) {
+      return `cloud infrastructure dependency (${candidate}) is forbidden in desktop Electron bundles`
+    }
+  }
+  return null
+}
+
+/**
+ * Hard-fail esbuild resolver plugin for the desktop Electron host bundle.
+ * Fails the build immediately if ANY module resolves to `@biu/host-drivers-cloud*`,
+ * `pg`, `ioredis`, `@aws-sdk/*`, or cloud driver source files (`pg-driver*`, `pg-migrate*`,
+ * `pg-schema*`, `pg-sql-translate*`, `s3-blob*`, `redis-*`).
+ */
+export function createDesktopForbiddenImportPlugin(repoRoot = root) {
+  return {
+    name: 'biu-desktop-forbidden-import',
+    setup(build) {
+      build.onResolve({ filter: /.*/ }, (args) => {
+        const reason = matchDesktopForbiddenImport(args.path, args.resolveDir)
+        if (!reason) return null
+        const importer = args.importer
+          ? relative(repoRoot, args.importer).replace(/\\/g, '/')
+          : '<entry>'
+        return {
+          errors: [
+            {
+              text: `Desktop Electron build forbidden import "${args.path}" from "${importer}": ${reason}`,
+            },
+          ],
+        }
+      })
+    },
+  }
+}
+
 const DESKTOP_FORBIDDEN_INPUT_RULES = [
   {
     label: 'packages/host-drivers-cloud/',
-    test: (p) =>
-      /(?:^|\/)packages\/host-drivers-cloud\//.test(p) ||
-      /(?:^|\/)@biu\/host-drivers-cloud(?:\/|$)/.test(p),
+    test: (p) => DESKTOP_FORBIDDEN_CLOUD_SRC_RE.test(p),
   },
   {
     label: 'node_modules/pg/',
@@ -127,20 +197,28 @@ const DESKTOP_FORBIDDEN_INPUT_RULES = [
     test: (p) => /(?:^|\/)node_modules\/@aws-sdk\//.test(p),
   },
   {
-    label: 'pg-driver.ts',
-    test: (p) => /(?:^|\/)pg-driver\.ts$/.test(p),
+    label: 'pg-driver',
+    test: (p) => /(?:^|\/)pg-driver\.(?:ts|mts|js|mjs|cjs)$/.test(p),
   },
   {
-    label: 'pg-schema.ts',
-    test: (p) => /(?:^|\/)pg-schema\.ts$/.test(p),
+    label: 'pg-schema',
+    test: (p) => /(?:^|\/)pg-schema\.(?:ts|mts|js|mjs|cjs)$/.test(p),
   },
   {
-    label: 'pg-migrate.ts',
-    test: (p) => /(?:^|\/)pg-migrate\.ts$/.test(p),
+    label: 'pg-migrate',
+    test: (p) => /(?:^|\/)pg-migrate\.(?:ts|mts|js|mjs|cjs)$/.test(p),
   },
   {
-    label: 'pg-sql-translate.mjs',
-    test: (p) => /(?:^|\/)pg-sql-translate\.mjs$/.test(p),
+    label: 'pg-sql-translate',
+    test: (p) => /(?:^|\/)pg-sql-translate\.(?:ts|mts|js|mjs|cjs)$/.test(p),
+  },
+  {
+    label: 's3-blob',
+    test: (p) => /(?:^|\/)s3-blob\.(?:ts|mts|js|mjs|cjs)$/.test(p),
+  },
+  {
+    label: 'redis-*',
+    test: (p) => /(?:^|\/)redis-[^/]+\.(?:ts|mts|js|mjs|cjs)$/.test(p),
   },
 ]
 
@@ -175,7 +253,8 @@ export function assertDesktopBundleHasNoCloudOrPg(metafile) {
           spec.startsWith('@biu/host-drivers-cloud/') ||
           spec === '@biu/host-storage/pg-driver' ||
           spec === '@biu/host-storage/pg-schema' ||
-          spec === '@biu/host-storage/pg-migrate'
+          spec === '@biu/host-storage/pg-migrate' ||
+          DESKTOP_FORBIDDEN_CLOUD_FILE_RE.test(spec)
         ) {
           violations.push(`external:${spec}`)
         }
@@ -226,6 +305,7 @@ export async function compilePackagedHost(options = {}) {
     sourcemap: false,
     legalComments: 'none',
     external: HOST_RUNTIME_PACKAGES.flatMap((name) => [name, `${name}/*`]),
+    plugins: [createDesktopForbiddenImportPlugin(repoRoot)],
     logLevel: options.logLevel ?? 'info',
   })
   assertDesktopBundleHasNoCloudOrPg(result.metafile)

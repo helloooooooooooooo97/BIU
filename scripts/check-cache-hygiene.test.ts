@@ -134,8 +134,8 @@ test('cache hygiene: no hand-rolled SQLite prepared statement Proxy outside sqli
   const violations: string[] = []
   for (const dir of readdirSync(PACKAGES_DIR)) {
     for (const file of walkSourceFiles(join(PACKAGES_DIR, dir, 'src', 'host'))) {
-      const rel = relative(REPO_ROOT, file)
-      if (rel === 'packages/host-storage/src/host/sqlite-pool.ts') continue
+      const rel = relative(REPO_ROOT, file).replace(/\\/g, '/')
+      if (rel === 'packages/host-drivers-local/src/host/sqlite/sqlite-pool.ts') continue
       const src = readFileSync(file, 'utf8')
       if (/prop\s*===\s*['"]prepare['"]/.test(src)) {
         violations.push(rel)
@@ -145,7 +145,7 @@ test('cache hygiene: no hand-rolled SQLite prepared statement Proxy outside sqli
   assert.deepEqual(
     violations,
     [],
-    `Found hand-rolled SQLite prepare Proxy (use wrapPreparedStmtCache from @biu/host-storage/sqlite):\n${violations.join('\n')}`,
+    `Found hand-rolled SQLite prepare Proxy (use wrapPreparedStmtCache from @biu/host-runtime/sqlite-bridge or @biu/host-drivers-local/sqlite-raw):\n${violations.join('\n')}`,
   )
 })
 

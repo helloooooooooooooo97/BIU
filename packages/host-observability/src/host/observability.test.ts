@@ -7,10 +7,10 @@ import { Context } from 'cordis'
 import { register as globalPromRegister } from 'prom-client'
 import { afterEach, describe, test } from 'vitest'
 import type { Method, RouteContext, RouteHandler, RouteOptions } from '@biu/types/http'
-import { closeAllSharedBiuConnections, openAndMigrateBiu } from '@biu/host-storage/migrate'
+import { closeAllSharedBiuConnections, openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { runWithAccount } from '@biu/host-runtime/data-paths'
 import { getObservabilityPort, type DiagnosticsSnapshot, type SqlMetricEvent } from '@biu/host-runtime/ports'
-import { getSqliteObserver, setSqliteObserver } from '@biu/host-storage/sqlite'
+import { getSqliteObserver, setSqliteObserver } from '@biu/host-drivers-local/sqlite-raw'
 import { registerPgPoolStatsProvider } from '@biu/host-storage/sql-observer'
 import {
   MetricsRegistry,
