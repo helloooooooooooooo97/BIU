@@ -12,7 +12,7 @@ import {
   readEditorDocRecordAsync,
   writeEditorContentAsync,
 } from '@biu/host-storage/editor-content'
-import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 
 export type SkillRecord = {

@@ -1,5 +1,5 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import {
   DATA_DIR_NAME,
   LEGACY_DATA_DIR_NAME,
@@ -9,29 +9,50 @@ import {
   currentRequestWorkspaceId,
   dataHome,
 } from '@biu/host-runtime/data-paths'
-import {
-  hasExplicitCloudTopologyEnv,
-  isCloudDeploymentEnv,
-  isPostgresUrl,
-  resolveDatabaseUrl,
-} from '@biu/host-runtime/env'
 import { adoptTwoSqlite } from './sqlite-two.ts'
 import { adoptCasAssets } from './adopt-cas-assets.ts'
 import { openAndMigrateBiu } from './biu-migrate.ts'
+import {
+  assetsRootPath,
+  biuSqlitePath,
+  dataDir,
+  dataPath,
+  eventsSqlitePath,
+  globalBiuSqlitePath,
+  globalEventsSqlitePath,
+  invalidateDataDirCache,
+  isCloudNoSqliteMode,
+  profilePath,
+  registerDataDirInitializer,
+  rememberInitializedDataDir,
+  scopedBiuSqlitePath,
+  scopedEventsSqlitePath,
+  workspaceBiuSqlitePath,
+  workspaceDataDir,
+  workspaceEventsSqlitePath,
+} from './data-dir-paths.ts'
 import { assertSqliteAllowed } from './sqlite-open.ts'
 import {
   deleteWorkspaceShardForBase,
   openWorkspaceBiuForBase,
-  workspaceDirForBase,
-  workspaceEventsPathForBase,
   workspaceShardExistsForBase,
-  workspaceShardPathForBase,
 } from './workspace-shards.ts'
 
-function isCloudNoSqliteMode(): boolean {
-  if (isPostgresUrl(resolveDatabaseUrl())) return true
-  if (!isCloudDeploymentEnv()) return false
-  return !process.env.VITEST || hasExplicitCloudTopologyEnv()
+export {
+  assetsRootPath,
+  biuSqlitePath,
+  dataDir,
+  dataPath,
+  eventsSqlitePath,
+  globalBiuSqlitePath,
+  globalEventsSqlitePath,
+  invalidateDataDirCache,
+  profilePath,
+  scopedBiuSqlitePath,
+  scopedEventsSqlitePath,
+  workspaceBiuSqlitePath,
+  workspaceDataDir,
+  workspaceEventsSqlitePath,
 }
 
 function mergeDir(src: string, dest: string) {
@@ -86,86 +107,9 @@ export function migrateLegacyPageDir(fromRoot: string, toRoot = fromRoot) {
   rmSync(src, { recursive: true, force: true })
 }
 
-// Resolving a runtime path must not rescan assets or rewrite the SQLite ledger.
-type InitializedDataDirEntry = {
-  identity: string
-  parentSig: string
-  destSig: string
-  checkedAt: number
-}
-
-const DEFAULT_DATA_DIR_REVALIDATE_MS = 5_000
-const initializedDataDirs = new Map<string, InitializedDataDirEntry>()
-const LEGACY_SQLITE_NAMES = ['pages.sqlite', 'tasks.sqlite', 'sessions.sqlite', 'file-system.sqlite']
-
-function dataDirRevalidateMs(): number {
-  const raw = process.env.BIU_DATA_DIR_REVALIDATE_MS
-  if (raw !== undefined && raw !== '') {
-    const parsed = Number(raw)
-    if (Number.isFinite(parsed) && parsed >= 0) return parsed
-  }
-  if (process.env.VITEST) return 0
-  return DEFAULT_DATA_DIR_REVALIDATE_MS
-}
-
-export function invalidateDataDirCache(parent?: string) {
-  if (parent === undefined) {
-    initializedDataDirs.clear()
-    return
-  }
-  initializedDataDirs.delete(resolve(parent))
-}
-
-function dataDirSnapshot(
-  parent: string,
-  dir: string,
-): { identity: string; parentSig: string; destSig: string } | undefined {
-  try {
-    const parentStat = statSync(parent, { bigint: true })
-    const folder = statSync(dir, { bigint: true })
-    if (!parentStat.isDirectory() || !folder.isDirectory()) return undefined
-    if (isCloudNoSqliteMode()) {
-      return {
-        identity: `${folder.dev}:${folder.ino}:${folder.birthtimeNs}:cloud`,
-        parentSig: `${parentStat.dev}:${parentStat.ino}:${parentStat.nlink}:${parentStat.mtimeNs}:${parentStat.ctimeNs}`,
-        destSig: `${folder.dev}:${folder.ino}:${folder.nlink}:${folder.mtimeNs}:${folder.ctimeNs}`,
-      }
-    }
-    const sqlite = statSync(join(dir, 'biu.sqlite'), { bigint: true })
-    if (!sqlite.isFile()) return undefined
-    return {
-      identity: `${folder.dev}:${folder.ino}:${folder.birthtimeNs}:${sqlite.dev}:${sqlite.ino}:${sqlite.birthtimeNs}`,
-      parentSig: `${parentStat.dev}:${parentStat.ino}:${parentStat.nlink}:${parentStat.mtimeNs}:${parentStat.ctimeNs}`,
-      destSig: `${folder.dev}:${folder.ino}:${folder.nlink}:${folder.mtimeNs}:${folder.ctimeNs}`,
-    }
-  } catch {
-    return undefined
-  }
-}
-
-function rememberInitializedDataDir(parent: string, dir: string) {
-  const snap = dataDirSnapshot(parent, dir)
-  if (snap === undefined) return
-  const key = resolve(parent)
-  initializedDataDirs.delete(key)
-  if (initializedDataDirs.size >= 256) initializedDataDirs.delete(initializedDataDirs.keys().next().value!)
-  initializedDataDirs.set(key, {
-    ...snap,
-    checkedAt: Date.now(),
-  })
-}
-
-function hasLegacyData(parent: string, dir: string) {
-  return (
-    existsSync(join(parent, LEGACY_DATA_DIR_NAME)) ||
-    existsSync(join(parent, LEGACY_PAGE_ROOT)) ||
-    LEGACY_SQLITE_NAMES.some((name) => existsSync(join(dir, name)))
-  )
-}
-
 /** Rename leftover `.cordis` to `.biu`. If both exist, move unique files then drop the old dir. */
 export function migrateDataDir(parent: string): string {
-  initializedDataDirs.delete(resolve(parent))
+  invalidateDataDirCache(parent)
   const dest = join(parent, DATA_DIR_NAME)
   if (isCloudNoSqliteMode()) {
     mkdirSync(dest, { recursive: true })
@@ -200,78 +144,7 @@ export function migrateDataDir(parent: string): string {
   return dest
 }
 
-export function dataDir(parent = dataHome()): string {
-  const dest = join(parent, DATA_DIR_NAME)
-  const key = resolve(parent)
-  const entry = initializedDataDirs.get(key)
-  if (entry !== undefined) {
-    const now = Date.now()
-    const ttl = dataDirRevalidateMs()
-    if (ttl > 0 && now - entry.checkedAt < ttl) return dest
-    const snap = dataDirSnapshot(parent, dest)
-    if (snap !== undefined && snap.identity === entry.identity) {
-      const dirsUnchanged = snap.parentSig === entry.parentSig && snap.destSig === entry.destSig
-      const coarseGuard = process.platform !== 'darwin' && now - entry.checkedAt < 50
-      if ((dirsUnchanged && !coarseGuard) || !hasLegacyData(parent, dest)) {
-        entry.checkedAt = now
-        entry.parentSig = snap.parentSig
-        entry.destSig = snap.destSig
-        return dest
-      }
-    }
-  }
-  return migrateDataDir(parent)
-}
-
-/**
- * `dataPath(home, 'biu.sqlite')` 仍表示某个根下的文件。
- * `dataPath('biu.sqlite')` 表示当前工区里的文件，避免把文件名当成根目录。
- */
-export function dataPath(parent = dataHome(), ...parts: string[]): string {
-  if (parts.length === 0 && !isAbsolute(parent) && parent !== dataHome()) {
-    return join(dataDir(), parent)
-  }
-  return join(dataDir(parent), ...parts)
-}
-
-/** 全局控制面 SQLite（账号、会话 token、空间成员、权限策略、分享索引、公共插件商店）。 */
-export function biuSqlitePath(parent = dataHome()) {
-  return dataPath(parent, 'biu.sqlite')
-}
-
-export const globalBiuSqlitePath = biuSqlitePath
-
-/** 全局事件库 SQLite。 */
-export function eventsSqlitePath(parent = dataHome()) {
-  return dataPath(parent, 'events.sqlite')
-}
-
-export const globalEventsSqlitePath = eventsSqlitePath
-
-/** 指定空间的独立数据目录：`<dataDir>/workspaces/<safeWorkspaceId>`。 */
-export function workspaceDataDir(workspaceId: string, parent = dataHome()): string {
-  return workspaceDirForBase(biuSqlitePath(parent), workspaceId)
-}
-
-/** 指定空间的独立 `biu.sqlite` 分片路径（未开启拆库或空 workspaceId 时回退到全局库）。 */
-export function workspaceBiuSqlitePath(workspaceId: string, parent = dataHome()): string {
-  return workspaceShardPathForBase(biuSqlitePath(parent), workspaceId)
-}
-
-/** 指定空间的独立 `events.sqlite` 分片路径（未开启拆库或空 workspaceId 时回退到全局事件库）。 */
-export function workspaceEventsSqlitePath(workspaceId: string, parent = dataHome()): string {
-  return workspaceEventsPathForBase(eventsSqlitePath(parent), workspaceId)
-}
-
-/** 当前请求作用域下的 `biu.sqlite` 路径：有空间上下文且开启拆库时自动路由到空间独立库。 */
-export function scopedBiuSqlitePath(workspaceId = currentRequestWorkspaceId(), parent = dataHome()): string {
-  return workspaceShardPathForBase(biuSqlitePath(parent), workspaceId)
-}
-
-/** 当前请求作用域下的 `events.sqlite` 路径：有空间上下文且开启拆库时自动路由到空间独立事件库。 */
-export function scopedEventsSqlitePath(workspaceId = currentRequestWorkspaceId(), parent = dataHome()): string {
-  return workspaceEventsPathForBase(eventsSqlitePath(parent), workspaceId)
-}
+registerDataDirInitializer(migrateDataDir)
 
 /** 判断指定空间的分片库文件是否已存在。 */
 export function workspaceShardExists(workspaceId: string, parent = dataHome()): boolean {
@@ -290,20 +163,6 @@ export function openWorkspaceBiu(
 /** 关闭并物理删除指定空间的 SQLite 分片目录。 */
 export function deleteWorkspaceShard(workspaceId: string, parent = dataHome()): boolean {
   return deleteWorkspaceShardForBase(biuSqlitePath(parent), workspaceId)
-}
-
-const RESERVED_HOST_PROFILES = new Set(['desktop', 'cloud-api', 'cloud-worker', 'all'])
-
-export function profilePath(parent = dataHome()) {
-  const explicit = process.env.BIU_USER_PROFILE_PATH?.trim()
-  if (explicit) return explicit
-  const legacy = process.env.BIU_PROFILE?.trim()
-  if (legacy && !RESERVED_HOST_PROFILES.has(legacy.toLowerCase())) return legacy
-  return dataPath(parent, 'profile.json')
-}
-
-export function assetsRootPath(parent = dataHome()): string {
-  return dataPath(parent, 'assets')
 }
 
 /** WAL 的 -shm / -wal 会在检查点之后消失。两边同时迁移时，列目录和复制之间它可能已经没了。 */

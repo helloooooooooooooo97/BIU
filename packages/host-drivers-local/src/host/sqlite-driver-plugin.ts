@@ -10,7 +10,7 @@ import type {
   SqlRunResult,
   SqlTx,
 } from '@biu/host-runtime/ports'
-import { SqliteAsyncDriver, type SqliteAsyncDriverOptions } from '@biu/host-storage/sqlite-driver'
+import { SqliteAsyncDriver, type SqliteAsyncDriverOptions } from './sqlite-async-driver.ts'
 
 export interface SqliteDriverPluginConfig {
   env?: NodeJS.ProcessEnv

@@ -7,7 +7,7 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
-import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 
 export const DEFAULT_COMMENTS_LIMIT = 500
 export const MAX_COMMENTS_LIMIT = 2000

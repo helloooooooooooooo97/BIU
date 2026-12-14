@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/host/index.ts",
     "./sqlite": "./src/host/sqlite-driver-plugin.ts",
+    "./sqlite-driver": "./src/host/sqlite-async-driver.ts",
     "./sqlite-read-pool": "./src/host/sqlite-read-pool.ts",
     "./realtime": "./src/host/realtime-memory.ts",
     "./blob": "./src/host/blob-fs.ts",

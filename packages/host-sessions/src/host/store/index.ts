@@ -230,7 +230,7 @@ export async function apply(
       // Wait for sqlDriver injection in PostgreSQL cloud deployments
       inner = new MemorySessionStore()
     } else {
-      const { SqliteAsyncDriver } = await import('@biu/host-storage/sqlite-driver')
+      const { SqliteAsyncDriver } = await import('@biu/host-drivers-local/sqlite-driver')
       const localDriver = new SqliteAsyncDriver({ path: sqlitePath })
       const store = new AsyncSqlSessionStore(localDriver, true)
       await store.prepare()

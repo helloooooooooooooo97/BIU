@@ -143,7 +143,7 @@ test('assertDesktopBundleHasNoCloudOrPg rejects cloud drivers and PostgreSQL mod
     inputs: {
       'host/index.ts': { bytes: 100, imports: [] },
       'packages/host-drivers-local/src/host/sqlite-driver-plugin.ts': { bytes: 200, imports: [] },
-      'packages/host-storage/src/host/sqlite-async-driver.ts': { bytes: 300, imports: [] },
+      'packages/host-drivers-local/src/host/sqlite-async-driver.ts': { bytes: 300, imports: [] },
       'packages/host-storage/src/host/sqlite-open.ts': { bytes: 150, imports: [] },
     },
     outputs: {
@@ -225,9 +225,12 @@ test('assertCloudBundleIsolation rejects local SQLite driver, SQLite storage, pi
 
   const forbiddenInputs = [
     '@biu/host-drivers-local/sqlite',
+    '@biu/host-drivers-local/sqlite-driver',
     '@biu/host-drivers-local/sqlite-read-pool',
     'packages/host-drivers-local/src/host/sqlite-driver-plugin.ts',
     'packages\\host-drivers-local\\src\\host\\sqlite-driver-plugin.ts',
+    'packages/host-drivers-local/src/host/sqlite-async-driver.ts',
+    'packages\\host-drivers-local\\src\\host\\sqlite-async-driver.ts',
     'packages/host-drivers-local/src/host/sqlite-read-pool.ts',
     'packages/host-drivers-local/src/host/sqlite-read-worker.mjs',
     'packages/host-storage/src/host/sqlite-async-driver.ts',
@@ -264,6 +267,7 @@ test('assertCloudBundleIsolation rejects local SQLite driver, SQLite storage, pi
     'piscina',
     '@biu/host-storage/sqlite',
     '@biu/host-drivers-local/sqlite',
+    '@biu/host-drivers-local/sqlite-driver',
     '@biu/host-drivers-local/sqlite-read-pool',
   ]) {
     assert.throws(

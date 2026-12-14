@@ -229,7 +229,7 @@ test('abstraction boundary (Gate 1): no non-test source file outside host-driver
   assert.deepEqual(
     violations,
     [],
-    `Non-test source files outside packages/host-drivers-cloud/ must not statically pull pg or PG driver entrypoints (use @biu/host-runtime/ports or @biu/host-storage/sqlite-driver instead):\n${violations.join('\n')}`,
+    `Non-test source files outside packages/host-drivers-cloud/ must not statically pull pg or PG driver entrypoints (use @biu/host-runtime/ports or @biu/host-drivers-local/sqlite-driver instead):\n${violations.join('\n')}`,
   )
 })
 
@@ -245,6 +245,9 @@ test('abstraction boundary (Gate 2): packages/host-drivers-cloud must never impo
   const forbiddenSpecifiers = new Set([
     'node:sqlite',
     'piscina',
+    '@biu/host-drivers-local/sqlite',
+    '@biu/host-drivers-local/sqlite-driver',
+    '@biu/host-drivers-local/sqlite-read-pool',
     '@biu/host-storage/sqlite',
     '@biu/host-storage/sqlite-driver',
     '@biu/host-storage/migrate',
@@ -281,7 +284,7 @@ test('abstraction boundary (Gate 2): packages/host-drivers-cloud must never impo
   )
 })
 
-test('abstraction boundary (Gate 3): host-drivers-local and host-storage must never import PostgreSQL, and host-storage must have zero pg/piscina or sqlite-read-pool files', () => {
+test('abstraction boundary (Gate 3): host-drivers-local and host-storage must never import PostgreSQL, host-storage has zero driver/pg/piscina/read-pool files, and local/cloud SQL drivers maintain mirror symmetry', () => {
   const forbiddenStems = new Set(['pg-driver', 'pg-schema', 'pg-migrate', 'pg-sql-translate'])
   const forbiddenSpecifiers = new Set([
     'pg',
@@ -323,22 +326,31 @@ test('abstraction boundary (Gate 3): host-drivers-local and host-storage must ne
       if (
         spec === 'piscina' ||
         spec.startsWith('piscina/') ||
+        spec === '@biu/host-drivers-local' ||
+        spec.startsWith('@biu/host-drivers-local/') ||
+        spec === '@biu/host-storage/sqlite-driver' ||
+        stem === 'sqlite-async-driver' ||
         stem === 'sqlite-read-pool' ||
         stem === 'sqlite-read-worker'
       ) {
-        violations.push(`${toPosix(relative(REPO_ROOT, file))} -> ${spec} (piscina/read-pool belongs in host-drivers-local)`)
+        violations.push(
+          `${toPosix(relative(REPO_ROOT, file))} -> ${spec} (SqliteAsyncDriver/piscina/read-pool belong in host-drivers-local)`,
+        )
       }
     }
   }
 
   const hostStoragePkg = JSON.parse(
     readFileSync(join(PACKAGES_DIR, 'host-storage', 'package.json'), 'utf8'),
-  ) as { dependencies?: Record<string, string> }
+  ) as { dependencies?: Record<string, string>; exports?: Record<string, unknown> }
   if (hostStoragePkg.dependencies && 'pg' in hostStoragePkg.dependencies) {
     violations.push('packages/host-storage/package.json -> dependencies.pg must be removed')
   }
   if (hostStoragePkg.dependencies && 'piscina' in hostStoragePkg.dependencies) {
     violations.push('packages/host-storage/package.json -> dependencies.piscina must be removed')
+  }
+  if (hostStoragePkg.exports && './sqlite-driver' in hostStoragePkg.exports) {
+    violations.push('packages/host-storage/package.json -> exports["./sqlite-driver"] must live in @biu/host-drivers-local')
   }
 
   if (existsSync(HOST_STORAGE_DIR)) {
@@ -349,6 +361,64 @@ test('abstraction boundary (Gate 3): host-drivers-local and host-storage must ne
       if (entry.isFile() && /^sqlite-read-(?:pool|worker)/.test(entry.name)) {
         violations.push(`packages/host-storage/src/host/${entry.name} -> must live in packages/host-drivers-local/`)
       }
+      if (entry.isFile() && /^sqlite-async-driver/.test(entry.name)) {
+        violations.push(`packages/host-storage/src/host/${entry.name} -> must live in packages/host-drivers-local/`)
+      }
+    }
+  }
+
+  // Mirror symmetry lock: PostgresSqlDriver lives in host-drivers-cloud, SqliteAsyncDriver lives in host-drivers-local.
+  const cloudPgDriverPath = join(PACKAGES_DIR, 'host-drivers-cloud', 'src', 'host', 'pg-driver.ts')
+  const localSqliteDriverPath = join(PACKAGES_DIR, 'host-drivers-local', 'src', 'host', 'sqlite-async-driver.ts')
+  if (!existsSync(cloudPgDriverPath)) {
+    violations.push('packages/host-drivers-cloud/src/host/pg-driver.ts -> missing cloud PostgresSqlDriver')
+  }
+  if (!existsSync(localSqliteDriverPath)) {
+    violations.push('packages/host-drivers-local/src/host/sqlite-async-driver.ts -> missing local SqliteAsyncDriver')
+  }
+  const cloudDriversPkg = JSON.parse(
+    readFileSync(join(PACKAGES_DIR, 'host-drivers-cloud', 'package.json'), 'utf8'),
+  ) as { exports?: Record<string, unknown> }
+  const localDriversPkg = JSON.parse(
+    readFileSync(join(PACKAGES_DIR, 'host-drivers-local', 'package.json'), 'utf8'),
+  ) as { exports?: Record<string, unknown> }
+  if (!cloudDriversPkg.exports || !('./pg-driver' in cloudDriversPkg.exports)) {
+    violations.push('packages/host-drivers-cloud/package.json -> must export "./pg-driver"')
+  }
+  if (!localDriversPkg.exports || !('./sqlite-driver' in localDriversPkg.exports)) {
+    violations.push('packages/host-drivers-local/package.json -> must export "./sqlite-driver"')
+  }
+
+  // Pure dialect-neutral data-dir-paths.ts must have zero SQLite/migration/shard imports.
+  const pureDataDirPathsFile = join(HOST_STORAGE_DIR, 'data-dir-paths.ts')
+  if (!existsSync(pureDataDirPathsFile)) {
+    violations.push('packages/host-storage/src/host/data-dir-paths.ts -> missing pure dialect-neutral path helpers')
+  } else {
+    const pureForbiddenStems = new Set([
+      'sqlite',
+      'biu-migrate',
+      'biu-schema',
+      'events-migrate',
+      'workspace-shards',
+      'adopt-cas-assets',
+    ])
+    const pureText = readFileSync(pureDataDirPathsFile, 'utf8')
+    const pureSf = parseSourceFile(pureDataDirPathsFile, pureText)
+    for (const spec of extractModuleSpecifiers(pureSf)) {
+      const stem = specifierStem(spec)
+      if (
+        spec === 'node:sqlite' ||
+        spec === 'piscina' ||
+        spec.startsWith('piscina/') ||
+        spec === '@biu/host-drivers-local' ||
+        spec.startsWith('@biu/host-drivers-local/') ||
+        spec === '@biu/host-drivers-cloud' ||
+        spec.startsWith('@biu/host-drivers-cloud/') ||
+        stem.startsWith('sqlite-') ||
+        pureForbiddenStems.has(stem)
+      ) {
+        violations.push(`packages/host-storage/src/host/data-dir-paths.ts -> ${spec} (must remain pure dialect-neutral)`)
+      }
     }
   }
 
@@ -357,7 +427,7 @@ test('abstraction boundary (Gate 3): host-drivers-local and host-storage must ne
   assert.deepEqual(
     violations,
     [],
-    `packages/host-drivers-local and packages/host-storage boundary violations (zero PG, zero piscina/read-pool in host-storage):\n${violations.join('\n')}`,
+    `packages/host-drivers-local and packages/host-storage boundary violations (zero PG, zero sqlite-async-driver/piscina/read-pool in host-storage, mirror symmetry):\n${violations.join('\n')}`,
   )
 })
 

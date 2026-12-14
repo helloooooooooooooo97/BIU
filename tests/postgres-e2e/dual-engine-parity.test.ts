@@ -13,7 +13,7 @@ import * as Y from 'yjs'
 import { afterAll, beforeAll, describe, test } from 'vitest'
 import { writeEditorContentAsync } from '@biu/host-storage/editor-content'
 import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
-import { SqliteAsyncDriver } from '@biu/host-storage/sqlite-driver'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { reconcileEditorDocIntoYDoc, yDocToEditorDoc } from '@biu/host-storage/yjs-doc-codec'
 import {
   appendYjsUpdateAsync,

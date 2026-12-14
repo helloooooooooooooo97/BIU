@@ -14,7 +14,7 @@ import {
 } from './activation.ts'
 import { createLatestSchema } from './biu-schema.ts'
 import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
-import { SqliteAsyncDriver } from './sqlite-async-driver.ts'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 
 test('ResourceActivationStore & resolvers apply independent personal and per-agent switches without workspace inheritance', () => {
   const db = new DatabaseSync(':memory:')
