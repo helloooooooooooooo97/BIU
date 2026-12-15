@@ -74,15 +74,11 @@ export async function downloadReleaseZipOp(store: PluginStoreInternals, id: stri
   const workspaceId = currentRequestWorkspaceId()
   const account = store.accountStore()
   const isMember =
-    accountId && workspaceId && account
-      ? typeof account.isMemberAsync === 'function'
-        ? await account.isMemberAsync(accountId, workspaceId)
-        : account.isMember?.(accountId, workspaceId)
+    accountId && workspaceId && typeof account?.isMemberAsync === 'function'
+      ? await account.isMemberAsync(accountId, workspaceId)
       : false
   const userInstall = isMember
-    ? (typeof account?.getUserPluginInstallAsync === 'function'
-        ? await account.getUserPluginInstallAsync(accountId, workspaceId, id)
-        : account?.getUserPluginInstall?.(accountId, workspaceId, id)) ?? null
+    ? (await account?.getUserPluginInstallAsync?.(accountId, workspaceId, id)) ?? null
     : null
   const canReadSource = await store.viewerCanReadSourceRecordAsync(id)
   const publicHashes = await store.approvedPublicHashesForAsync(id)
@@ -297,34 +293,23 @@ export async function importPluginZipOp(
       versionLabel = rel.entry.label
       versionCreated = rel.created
       const hasUserInstall =
-        accountId && workspaceId && account
-          ? typeof account.hasUserPluginInstallAsync === 'function'
-            ? await account.hasUserPluginInstallAsync(accountId, workspaceId, id)
-            : Boolean(account.hasUserPluginInstall?.(accountId, workspaceId, id))
+        accountId && workspaceId && typeof account?.hasUserPluginInstallAsync === 'function'
+          ? await account.hasUserPluginInstallAsync(accountId, workspaceId, id)
           : false
       if (hasUserInstall && account) {
-        const prev =
-          typeof account.getUserPluginInstallAsync === 'function'
-            ? await account.getUserPluginInstallAsync(accountId, workspaceId, id)
-            : account.getUserPluginInstall?.(accountId, workspaceId, id)
+        const prev = await account.getUserPluginInstallAsync?.(accountId, workspaceId, id)
         const installPayload = {
           versionHash: codeVersion,
           versionLabel: rel.entry.label,
           manifest,
           enabled: prev?.enabled !== false,
         }
-        if (typeof account.setUserPluginInstallAsync === 'function') {
-          await account.setUserPluginInstallAsync(accountId, workspaceId, id, installPayload)
-        } else {
-          account.setUserPluginInstall?.(accountId, workspaceId, id, installPayload)
-        }
+        await account.setUserPluginInstallAsync?.(accountId, workspaceId, id, installPayload)
       } else if (!rbacEnforced() && store.getState().pinnedVersions[id]) {
         await store.setLocalPinnedVersion(id, codeVersion)
       }
       const loadedIds = rbacEnforced()
-        ? typeof account?.loadedPluginIdsAsync === 'function'
-          ? await account.loadedPluginIdsAsync()
-          : account?.loadedPluginIds?.() ?? []
+        ? (await account?.loadedPluginIdsAsync?.()) ?? []
         : []
       const active =
         store.isEnabled(id) ||
@@ -365,20 +350,11 @@ export async function importPluginZipOp(
 
     // 为当前上传者所在工作区绑定记录归属（非内置且尚无归属时）
     if (accountId && workspaceId && !isBuiltinTarget) {
-      const owners =
-        typeof account?.collectionRecordOwnersAsync === 'function'
-          ? await account.collectionRecordOwnersAsync(workspaceId, '/plugins')
-          : account?.collectionRecordOwners?.(workspaceId, '/plugins')
+      const owners = await account?.collectionRecordOwnersAsync?.(workspaceId, '/plugins')
       if (!owners?.has(id)) {
-        if (typeof account?.attachAsync === 'function') {
-          await account.attachAsync(workspaceId, '/plugins', id, Date.now(), {
-            accessMode: 'private',
-          })
-        } else {
-          account?.attach?.(workspaceId, '/plugins', id, Date.now(), {
-            accessMode: 'private',
-          })
-        }
+        await account?.attachAsync?.(workspaceId, '/plugins', id, Date.now(), {
+          accessMode: 'private',
+        })
       }
     }
 
@@ -387,7 +363,7 @@ export async function importPluginZipOp(
       !isBuiltinTarget && workspaceId ? { scope: 'workspace', workspaceId } : { scope: 'global' },
     )
 
-    let submission: ReturnType<NonNullable<StoreAccountStore['submitPublicPlugin']>> | undefined
+    let submission: Awaited<ReturnType<StoreAccountStore['submitPublicPluginAsync']>> | undefined
     if (opts?.submitPublic) {
       submission = await store.submitPublicPlugin(id, codeVersion, opts.note)
     }

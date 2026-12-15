@@ -72,7 +72,7 @@ test('builtin sandboxes stay in the plugin list without draft permission', async
     assert.equal(store.isBuiltin('api-playground'), true)
     assert.equal(store.isBuiltin('my-draft'), false)
     ;(ctx as unknown as { get(name: string): unknown }).get = (name: string) =>
-      name === 'account' ? { store: { isMember: () => true } } : undefined
+      name === 'account' ? { store: { isMemberAsync: async () => true } } : undefined
     const visible = await runWithAccount('ada', () => runWithRequestWorkspace('ws', () => store.listSandboxes()))
     assert.deepEqual(visible.map((row) => row.id).sort(), ['api-playground', 'my-draft'])
   } finally {
@@ -90,7 +90,7 @@ test('online members can open a sandbox without instance draft permission', asyn
     const ctx = new Context()
     stubHub(ctx)
     ;(ctx as unknown as { get(name: string): unknown }).get = (name: string) =>
-      name === 'account' ? { store: { isMember: (accountId: string) => accountId === 'ada' } } : undefined
+      name === 'account' ? { store: { isMemberAsync: async (accountId: string) => accountId === 'ada' } } : undefined
     const store = new PluginStoreService(ctx, join(dir, '.plugin'), join(dir, 'store.json'), join(dir, '.plugin-dev')).open()
     await assert.rejects(
       () => runWithAccount('bob', () => runWithRequestWorkspace('ws', () => store.initSandbox({ id: 'bob-plug', name: 'Bob' }))),
@@ -118,11 +118,11 @@ test('online members cannot pack or uninstall a builtin plugin', async () => {
       name === 'account'
         ? {
             store: {
-              isMember: () => true,
-              isSuperAdmin: (accountId?: string | null) => accountId === 'admin',
-              forgetPluginLoads: () => {},
-              removePluginPackage: () => {},
-              loadedPluginIds: () => ['page-sandbox'],
+              isMemberAsync: async () => true,
+              isSuperAdminAsync: async (accountId?: string | null) => accountId === 'admin',
+              forgetPluginLoadsAsync: async () => {},
+              removePluginPackageAsync: async () => {},
+              loadedPluginIdsAsync: async () => ['page-sandbox'],
             },
           }
         : undefined
@@ -166,15 +166,15 @@ test('online workspaces cannot overwrite, pack, open, close, or uninstall a plug
       name === 'account'
         ? {
             store: {
-              isMember: () => true,
-              isSuperAdmin: () => false,
-              isRecordTakenByOtherWorkspace: (ws: string, collection: string, id: string) =>
+              isMemberAsync: async () => true,
+              isSuperAdminAsync: async () => false,
+              isRecordTakenByOtherWorkspaceAsync: async (ws: string, collection: string, id: string) =>
                 collection === '/plugins' && id === 'ws-a-plug' && ws !== 'ws-a',
-              setPluginLoad: () => {},
-              pluginLoadsFor: () => [],
-              loadedPluginIds: () => [],
-              forgetPluginLoads: () => {},
-              removePluginPackage: () => {},
+              setPluginLoadAsync: async () => {},
+              pluginLoadsForAsync: async () => [],
+              loadedPluginIdsAsync: async () => [],
+              forgetPluginLoadsAsync: async () => {},
+              removePluginPackageAsync: async () => {},
             },
           }
         : undefined
@@ -239,7 +239,7 @@ test('online members can pack pure web plugins without instance install permissi
     stubHub(ctx)
     ;(ctx as unknown as { get(name: string): unknown }).get = (name: string) =>
       name === 'account'
-        ? { store: { isMember: (accountId: string) => members.has(accountId) } }
+        ? { store: { isMemberAsync: async (accountId: string) => members.has(accountId) } }
         : undefined
     const store = new PluginStoreService(ctx, join(dir, '.plugin'), join(dir, 'store.json'), join(dir, '.plugin-dev')).open()
     process.env.BIU_ONLINE = '1'
@@ -281,11 +281,11 @@ test('cloud mode blocks non-builtin host.js in initSandbox, pack, openPlugin, an
       name === 'account'
         ? {
             store: {
-              isMember: () => true,
-              isSuperAdmin: (accountId?: string | null) => accountId === 'admin',
-              canAccessPlugin: () => true,
-              setPluginLoad: () => {},
-              loadedPluginIds: () => ['legacy-host-plug', 'web-only-plug'],
+              isMemberAsync: async () => true,
+              isSuperAdminAsync: async (accountId?: string | null) => accountId === 'admin',
+              canAccessPluginAsync: async () => true,
+              setPluginLoadAsync: async () => {},
+              loadedPluginIdsAsync: async () => ['legacy-host-plug', 'web-only-plug'],
             },
           }
         : undefined
@@ -354,7 +354,7 @@ test('cloud mode blocks non-builtin host.js in initSandbox, pack, openPlugin, an
       name === 'account'
         ? {
             store: {
-              loadedPluginIds: () => ['legacy-host-plug', 'web-only-plug'],
+              loadedPluginIdsAsync: async () => ['legacy-host-plug', 'web-only-plug'],
             },
           }
         : undefined
@@ -550,12 +550,12 @@ test('member stop drops the hub when the last viewer stops a builtin plugin', as
       name === 'account'
         ? {
             store: {
-              isMember: () => true,
-              setPluginLoad: (_accountId: string, _workspaceId: string, id: string, on: boolean) => {
+              isMemberAsync: async () => true,
+              setPluginLoadAsync: async (_accountId: string, _workspaceId: string, id: string, on: boolean) => {
                 if (on) loads.add(id)
                 else loads.delete(id)
               },
-              loadedPluginIds: () => [...loads],
+              loadedPluginIdsAsync: async () => [...loads],
             },
           }
         : undefined
@@ -722,8 +722,8 @@ test('local host serves web.js for a loaded plugin that store.json did not enabl
       name === 'account'
         ? {
             store: {
-              loadedPluginIds: () => [...loaded],
-              canAccessPlugin: () => false,
+              loadedPluginIdsAsync: async () => [...loaded],
+              canAccessPluginAsync: async () => false,
             },
           }
         : undefined
@@ -757,8 +757,8 @@ test('local host serves web.js when this account loaded the plugin', async () =>
       name === 'account'
         ? {
             store: {
-              loadedPluginIds: () => [],
-              canAccessPlugin: (accountId: string, workspaceId: string, pluginId: string) =>
+              loadedPluginIdsAsync: async () => [],
+              canAccessPluginAsync: async (accountId: string, workspaceId: string, pluginId: string) =>
                 accountId === 'ada' && workspaceId === 'ws_local' && pluginId === 'page-sandbox',
             },
           }
@@ -797,9 +797,9 @@ test('online host still hides plugin files without this workspace load', async (
       name === 'account'
         ? {
             store: {
-              isMember: () => true,
-              loadedPluginIds: () => ['page-algorithm'],
-              canAccessPlugin: () => false,
+              isMemberAsync: async () => true,
+              loadedPluginIdsAsync: async () => ['page-algorithm'],
+              canAccessPluginAsync: async () => false,
             },
           }
         : undefined

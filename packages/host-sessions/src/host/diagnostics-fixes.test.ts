@@ -10,7 +10,7 @@ import {
   runWithAccount,
   runWithRequestWorkspace,
 } from '@biu/host-runtime/data-paths'
-import { closeAllSharedBiuConnections, openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { closeAllSharedBiuConnections } from '@biu/host-drivers-local/sqlite-migrate'
 import { resetWorkspaceShardSeedCache } from '@biu/host-drivers-local/sqlite-shards'
 import { setSqliteObserver } from '@biu/host-drivers-local/sqlite-raw'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
@@ -193,15 +193,16 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
     await preCtx.fiber.dispose()
 
     // 2. Wire CollabStore with local home workspace + secondary workspace ws-other claiming sess-claimed-other
-    const collab = new CollabStore(openAndMigrateBiu(biuPath))
-    const ada = collab.register('Ada', Date.now(), 'secret123', 'ada-shard@example.com')
-    collab.enter(ada.id)
-    const homeWs = runWithAccount(ada.id, () => collab.activeWorkspaceId())!
+    const collabDriver = new SqliteAsyncDriver({ path: biuPath })
+    const collab = new CollabStore(collabDriver)
+    const ada = await collab.registerAsync('Ada', Date.now(), 'secret123', 'ada-shard@example.com')
+    await collab.enterAsync(ada.id)
+    const homeWs = (await runWithAccount(ada.id, () => collab.activeWorkspaceIdAsync()))!
     assert.ok(homeWs)
-    const otherWs = collab.createWorkspace(ada.id, 'Other Workspace')
-    collab.attachAs(otherWs.id, '/agents', 'sess-claimed-other', ada.id)
+    const otherWs = await collab.createWorkspaceAsync(ada.id, 'Other Workspace')
+    await collab.attachAsAsync(otherWs.id, '/agents', 'sess-claimed-other', ada.id)
     // Switch local active workspace back to homeWs
-    collab.setActive(ada.id, homeWs)
+    await collab.setActiveAsync(ada.id, homeWs)
 
     // Mock local non-strict desktop AccountService where background context (no ALS) resolves active=homeWs, strict=false
     let activeWs = homeWs
@@ -209,19 +210,21 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
     const any = new Set<string>(['/agents\tsess-claimed-other'])
     class LocalAccountMock extends Service {
       store = {
-        activeWorkspaceId: () => currentRequestWorkspaceId().trim() || activeWs,
-        membership: () => ({
+        peekActiveWorkspaceId: () => currentRequestWorkspaceId().trim() || activeWs,
+        activeWorkspaceIdAsync: async () => currentRequestWorkspaceId().trim() || activeWs,
+        homeWorkspaceIdAsync: async () => homeWs,
+        membershipAsync: async () => ({
           active: currentRequestWorkspaceId().trim() || activeWs,
           home: homeWs,
           mine,
           any,
           strict: false,
         }),
-        attach: (wsId: string, collection: string, recordId: string) => {
+        attachAsync: async (wsId: string, collection: string, recordId: string) => {
           const key = `${collection}\t${recordId}`
           any.add(key)
           if (wsId === activeWs) mine.add(key)
-          collab.attachAs(wsId, collection, recordId, ada.id)
+          await collab.attachAsAsync(wsId, collection, recordId, ada.id)
         },
       }
       constructor(inner: Context) {
@@ -298,6 +301,7 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
     assert.equal(await ctx.sessions.get('sess-unclaimed'), undefined)
 
     await ctx.fiber.dispose()
+    await collabDriver.close()
   })
 
   test('3. listSummaries preloads and releases /agents authorization collection scan to eliminate N+1 auth SQLs', async () => {
@@ -306,11 +310,11 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
     const biuPath = join(dir, 'biu.sqlite')
     const eventsPath = join(dir, 'events.sqlite')
 
-    const collabDb = openAndMigrateBiu(biuPath)
-    const collab = new CollabStore(collabDb)
-    const alice = collab.register('Alice', Date.now(), 'secret123', 'alice-n1@example.com')
-    const ws = collab.createWorkspace(alice.id, 'Team Space')
-    collab.setActive(alice.id, ws.id)
+    const collabDriver = new SqliteAsyncDriver({ path: biuPath })
+    const collab = new CollabStore(collabDriver)
+    const alice = await collab.registerAsync('Alice', Date.now(), 'secret123', 'alice-n1@example.com')
+    const ws = await collab.createWorkspaceAsync(alice.id, 'Team Space')
+    await collab.setActiveAsync(alice.id, ws.id)
 
     class FullAccountMock extends Service {
       store = collab
@@ -336,18 +340,11 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
 
     let preloadCalls = 0
     let releaseCalls = 0
-    const origPreload = collab.authorization.preloadCollection.bind(collab.authorization)
-    const origPreloadAsync = collab.authorization.preloadCollectionAsync?.bind(collab.authorization)
+    const origPreloadAsync = collab.authorization.preloadCollectionAsync.bind(collab.authorization)
     const origRelease = collab.authorization.releaseCollection.bind(collab.authorization)
-    collab.authorization.preloadCollection = (wsId, col, accId) => {
+    collab.authorization.preloadCollectionAsync = async (wsId, col, accId) => {
       preloadCalls += 1
-      return origPreload(wsId, col, accId)
-    }
-    if (origPreloadAsync) {
-      collab.authorization.preloadCollectionAsync = async (wsId, col, accId) => {
-        preloadCalls += 1
-        return origPreloadAsync(wsId, col, accId)
-      }
+      return origPreloadAsync(wsId, col, accId)
     }
     collab.authorization.releaseCollection = (wsId, col, accId) => {
       releaseCalls += 1
@@ -377,6 +374,7 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
     )
 
     await ctx.fiber.dispose()
+    await collabDriver.close()
   })
 
   test('4. dedicated lightweight summaryCache serves repeated peekSummary in O(1) without events, survives heavy record eviction, and invalidates cleanly', async () => {

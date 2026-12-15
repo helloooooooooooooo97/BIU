@@ -6,7 +6,6 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context, Service } from 'cordis'
 import { LATEST_BIU_SCHEMA } from '@biu/host-drivers-local/sqlite-raw'
-import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
@@ -364,9 +363,10 @@ test('listSummaries only returns sessions of the active workspace', async () => 
   const home = 'ws-home'
   class FakeAccount extends Service {
     store = {
-      activeWorkspaceId: () => active,
-      membership: () => ({ active, home, mine, any }),
-      attach: (workspaceId: string, collection: string, recordId: string) => {
+      peekActiveWorkspaceId: () => active,
+      activeWorkspaceIdAsync: async () => active,
+      membershipAsync: async () => ({ active, home, mine, any }),
+      attachAsync: async (workspaceId: string, collection: string, recordId: string) => {
         const key = `${collection}\t${recordId}`
         any.add(key)
         if (workspaceId === active) mine.add(key)
@@ -381,11 +381,11 @@ test('listSummaries only returns sessions of the active workspace', async () => 
     (await ctx.sessions.listSummaries()).map((item) => item.id),
     [kept.id],
   )
-  assert.equal(ctx.sessions.inWorkspace(other.id), false)
+  assert.equal(await ctx.sessions.inWorkspaceAsync(other.id), false)
   active = 'ws-b'
   mine.clear()
   const created = await ctx.sessions.create('fresh')
-  assert.equal(ctx.sessions.inWorkspace(created.id), true)
+  assert.equal(await ctx.sessions.inWorkspaceAsync(created.id), true)
   assert.deepEqual(
     (await ctx.sessions.listSummaries()).map((item) => item.id),
     [created.id],
@@ -395,8 +395,8 @@ test('listSummaries only returns sessions of the active workspace', async () => 
   const legacy = await ctx.sessions.create('legacy')
   any.delete(`/agents\t${legacy.id}`)
   mine.delete(`/agents\t${legacy.id}`)
-  assert.equal(ctx.sessions.inWorkspace(legacy.id), true)
-  assert.equal(ctx.sessions.inWorkspace(other.id), false)
+  assert.equal(await ctx.sessions.inWorkspaceAsync(legacy.id), true)
+  assert.equal(await ctx.sessions.inWorkspaceAsync(other.id), false)
 })
 
 test('ensureDefaultSession creates exactly one session when the store is empty', async () => {
@@ -895,26 +895,31 @@ test('two accounts do not see each others sessions', async () => {
   await ctx.plugin(sessionStore, { driver: 'memory' })
   await ctx.plugin(sessions)
   const dir = mkdtempSync(join(tmpdir(), 'biu-account-sessions-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
-  class AccountBridge extends Service {
-    store = collab
-    constructor(inner: Context) {
-      super(inner, 'account')
+  const collabDriver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+  const collab = new CollabStore(collabDriver)
+  try {
+    class AccountBridge extends Service {
+      store = collab
+      constructor(inner: Context) {
+        super(inner, 'account')
+      }
     }
+    await ctx.plugin(AccountBridge)
+    const ada = await collab.registerAsync('', Date.now(), 'secret1', 'ada@example.com')
+    const bob = await collab.registerAsync('', Date.now(), 'secret1', 'bob@example.com')
+    await collab.enterAsync(ada.id)
+    await collab.enterAsync(bob.id)
+    const adaSession = await runWithAccount(ada.id, () => ctx.sessions.create('ada-session'))
+    const bobSession = await runWithAccount(bob.id, () => ctx.sessions.create('bob-session'))
+    const adaList = await runWithAccount(ada.id, () => ctx.sessions.listSummaries())
+    const bobList = await runWithAccount(bob.id, () => ctx.sessions.listSummaries())
+    assert.deepEqual(adaList.map((item) => item.id), [adaSession.id])
+    assert.deepEqual(bobList.map((item) => item.id), [bobSession.id])
+    assert.equal(await runWithAccount(bob.id, () => ctx.sessions.inWorkspaceAsync(adaSession.id)), false)
+    assert.equal(await runWithAccount(ada.id, () => ctx.sessions.inWorkspaceAsync(bobSession.id)), false)
+  } finally {
+    await collabDriver.close()
   }
-  await ctx.plugin(AccountBridge)
-  const ada = collab.register('', Date.now(), 'secret1', 'ada@example.com')
-  const bob = collab.register('', Date.now(), 'secret1', 'bob@example.com')
-  collab.enter(ada.id)
-  collab.enter(bob.id)
-  const adaSession = await runWithAccount(ada.id, () => ctx.sessions.create('ada-session'))
-  const bobSession = await runWithAccount(bob.id, () => ctx.sessions.create('bob-session'))
-  const adaList = await runWithAccount(ada.id, () => ctx.sessions.listSummaries())
-  const bobList = await runWithAccount(bob.id, () => ctx.sessions.listSummaries())
-  assert.deepEqual(adaList.map((item) => item.id), [adaSession.id])
-  assert.deepEqual(bobList.map((item) => item.id), [bobSession.id])
-  assert.equal(runWithAccount(bob.id, () => ctx.sessions.inWorkspace(adaSession.id)), false)
-  assert.equal(runWithAccount(ada.id, () => ctx.sessions.inWorkspace(bobSession.id)), false)
 })
 
 test('a view grant lets the other member see an inherited session', async () => {
@@ -922,24 +927,29 @@ test('a view grant lets the other member see an inherited session', async () => 
   await ctx.plugin(sessionStore, { driver: 'memory' })
   await ctx.plugin(sessions)
   const dir = mkdtempSync(join(tmpdir(), 'biu-view-sessions-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
-  class AccountBridge extends Service {
-    store = collab
-    constructor(inner: Context) {
-      super(inner, 'account')
+  const collabDriver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+  const collab = new CollabStore(collabDriver)
+  try {
+    class AccountBridge extends Service {
+      store = collab
+      constructor(inner: Context) {
+        super(inner, 'account')
+      }
     }
+    await ctx.plugin(AccountBridge)
+    const ada = await collab.registerAsync('', Date.now(), 'secret1', 'view-ada@example.com')
+    const bob = await collab.registerAsync('', Date.now(), 'secret1', 'view-bob@example.com')
+    await collab.enterAsync(ada.id)
+    await collab.enterAsync(bob.id)
+    const adaSession = await runWithAccount(ada.id, () => ctx.sessions.create('ada-shared'))
+    const sharedId = adaSession.id
+    ctx.sessions.viewAccess = (id) => id === sharedId
+    const bobList = await runWithAccount(bob.id, () => ctx.sessions.listSummaries())
+    assert.deepEqual(bobList.map((item) => item.id), [sharedId])
+    assert.equal(await runWithAccount(bob.id, () => ctx.sessions.inWorkspaceAsync(sharedId)), true)
+  } finally {
+    await collabDriver.close()
   }
-  await ctx.plugin(AccountBridge)
-  const ada = collab.register('', Date.now(), 'secret1', 'view-ada@example.com')
-  const bob = collab.register('', Date.now(), 'secret1', 'view-bob@example.com')
-  collab.enter(ada.id)
-  collab.enter(bob.id)
-  const adaSession = await runWithAccount(ada.id, () => ctx.sessions.create('ada-shared'))
-  const sharedId = adaSession.id
-  ctx.sessions.viewAccess = (id) => id === sharedId
-  const bobList = await runWithAccount(bob.id, () => ctx.sessions.listSummaries())
-  assert.deepEqual(bobList.map((item) => item.id), [sharedId])
-  assert.equal(runWithAccount(bob.id, () => ctx.sessions.inWorkspace(sharedId)), true)
 })
 
 test('deriveMessages projects raster artifact image URLs and rejects svg artifact URLs', () => {
