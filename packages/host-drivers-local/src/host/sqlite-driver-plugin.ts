@@ -10,10 +10,10 @@ import type {
   SqlRunResult,
   SqlTx,
 } from '@biu/host-runtime/ports'
+import { getDataDirInitializer, registerDataDirInitializer } from '@biu/host-storage/data-dir-paths'
 import { SqliteAsyncDriver, type SqliteAsyncDriverOptions } from './sqlite-async-driver.ts'
-import { installLocalSqliteBridge } from './sqlite/bridge.ts'
-
-installLocalSqliteBridge()
+import { migrateDesktopDataDir } from './sqlite/data-dir-migrate.ts'
+import { closeAllSharedBiuConnections } from './sqlite/migrate.ts'
 
 export interface SqliteDriverPluginConfig {
   env?: NodeJS.ProcessEnv
@@ -37,14 +37,20 @@ export class SqliteDriverService extends Service implements SqlDriverPort {
     if (!isExplicitDesktopEnv(env) && (isCloudDeploymentEnv(env) || isPostgresUrl(resolveDatabaseUrl(env)))) {
       throw new Error(SQLITE_PLUGIN_CLOUD_FORBIDDEN_ERROR)
     }
-    installLocalSqliteBridge()
+    if (getDataDirInitializer() !== migrateDesktopDataDir) {
+      registerDataDirInitializer(migrateDesktopDataDir)
+    }
     this.inner = new SqliteAsyncDriver({
       ...config?.sqliteOptions,
       path: config?.sqlitePath,
     })
     ctx.effect(() => {
-      return () => {
-        void this.inner.close().catch(() => undefined)
+      return async () => {
+        try {
+          await this.inner.close().catch(() => undefined)
+        } finally {
+          closeAllSharedBiuConnections()
+        }
       }
     }, 'driver-sql-sqlite.dispose')
   }
@@ -115,6 +121,10 @@ export class SqliteDriverService extends Service implements SqlDriverPort {
 
   transaction<T>(fn: (tx: SqlTx) => Promise<T>): Promise<T> {
     return this.inner.transaction(fn)
+  }
+
+  adoptLegacyAssets(): void {
+    this.inner.adoptLegacyAssets()
   }
 
   healthCheck(): Promise<SqlHealthResult> {

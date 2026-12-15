@@ -13,7 +13,6 @@
     "./sqlite-raw": "./src/host/sqlite/sqlite.ts",
     "./sqlite-migrate": "./src/host/sqlite/migrate.ts",
     "./sqlite-shards": "./src/host/sqlite/workspace-shards.ts",
-    "./sqlite-bridge": "./src/host/sqlite/bridge.ts",
     "./realtime": "./src/host/realtime-memory.ts",
     "./blob": "./src/host/blob-fs.ts",
     "./agent-dispatch": "./src/host/agent-dispatch-local.ts"
@@ -24,6 +23,7 @@
   "dependencies": {
     "@biu/host-runtime": "0.1.0",
     "@biu/host-storage": "0.1.0",
+    "@biu/type-file-system": "0.1.0",
     "piscina": "^5.4.0"
   }
 }

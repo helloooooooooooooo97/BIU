@@ -1,16 +1,64 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Context, Service } from 'cordis'
+import type { BlobStorePort } from '@biu/host-runtime/ports'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import { DatabaseService } from '@biu/core-file-system/host'
-import { assertSkillSourcePath, workspaceSkillRoot } from './store.ts'
+import { assertSkillSourcePath } from './store.ts'
 import * as skillsPlugin from './index.ts'
 import type { SkillsService } from './index.ts'
+
+function createMemoryBlobStore(): BlobStorePort & { objects: Map<string, Buffer> } {
+  const objects = new Map<string, Buffer>()
+  return {
+    driver: 's3',
+    isDistributed: true,
+    objects,
+    async put(key, data) {
+      const buf = Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(data)
+      objects.set(key, buf)
+      return { key, size: buf.length, updatedAt: Date.now() }
+    },
+    async get(key) {
+      const buf = objects.get(key)
+      return buf ? Buffer.from(buf) : null
+    },
+    async head(key) {
+      const buf = objects.get(key)
+      return buf ? { key, size: buf.length, updatedAt: Date.now() } : null
+    },
+    async delete(key) {
+      return objects.delete(key)
+    },
+    async list(prefix = '') {
+      const out: string[] = []
+      for (const k of objects.keys()) {
+        if (!prefix || k.startsWith(prefix)) out.push(k)
+      }
+      return out.sort()
+    },
+    async putCas() {
+      throw new Error('not implemented in mock')
+    },
+    async getCas() {
+      return null
+    },
+    signAssetTicket() {
+      return { uid: '', ws: '', exp: 0, sig: '' }
+    },
+    verifyAssetTicket() {
+      return null
+    },
+    resolveDownloadUrl(name) {
+      return `/api/db/file/${name}`
+    },
+  }
+}
 
 const originalOnline = process.env.BIU_ONLINE
 const originalSkillRoot = process.env.BIU_SKILL_ROOT
@@ -44,11 +92,14 @@ test('core-skills isolates skills, promptSection, and HTTP endpoints per workspa
   process.env.BIU_SKILL_ROOT = join(root, 'skill')
 
   const routes = new Map<string, RouteHandler>()
+  const blob = createMemoryBlobStore()
   const ctx = new Context()
   ctx.provide('tools')
   ctx.set('tools', { register: () => {} } as never)
   ctx.provide('database')
   ctx.set('database', { register: () => {} } as never)
+  ctx.provide('blob' as never)
+  ctx.set('blob' as never, blob as never)
   ctx.provide('http')
   ctx.set('http', {
     route(method: string, path: string, handler: RouteHandler) {
@@ -60,9 +111,9 @@ test('core-skills isolates skills, promptSection, and HTTP endpoints per workspa
   const skills = ctx.get('skills') as unknown as SkillsService
   assert.ok(skills)
 
-  // Workspace A imports a skill with an extra file
-  runWithRequestWorkspace('ws-alpha', () => {
-    skills.import({
+  // Workspace A imports a skill with an extra file (via BlobStorePort — zero local Pod disk writes)
+  await runWithRequestWorkspace('ws-alpha', () =>
+    skills.importAsync({
       id: 'alpha-secret',
       name: 'Alpha Skill',
       description: 'INJECT_ALPHA_ONLY',
@@ -70,28 +121,29 @@ test('core-skills isolates skills, promptSection, and HTTP endpoints per workspa
         { path: 'SKILL.md', content: '---\nname: Alpha Skill\ndescription: INJECT_ALPHA_ONLY\n---\nSecret body A' },
         { path: 'script.sh', content: 'echo alpha-secret' },
       ],
-    })
-  })
+    }),
+  )
+  assert.deepEqual(readdirSync(root), [], 'cloud mode must create ZERO local files under skill root')
 
   // Workspace B must not see Workspace A's skill in list, promptSection, read, or fileText
-  runWithRequestWorkspace('ws-beta', () => {
-    assert.deepEqual(skills.list(), [])
-    assert.doesNotMatch(skills.promptSection(), /INJECT_ALPHA_ONLY/)
-    assert.throws(() => skills.read('alpha-secret'), /unknown skill/)
-    assert.throws(() => skills.fileText('alpha-secret', 'script.sh'), /unknown skill/)
+  await runWithRequestWorkspace('ws-beta', async () => {
+    assert.deepEqual(await skills.listAsync(), [])
+    assert.doesNotMatch(await skills.promptSectionAsync(), /INJECT_ALPHA_ONLY/)
+    await assert.rejects(() => skills.readAsync('alpha-secret'), /unknown skill/)
+    await assert.rejects(() => skills.fileTextAsync('alpha-secret', 'script.sh'), /unknown skill/)
   })
 
   // Workspace A sees its own skill
-  runWithRequestWorkspace('ws-alpha', () => {
-    assert.equal(skills.list().length, 1)
-    assert.match(skills.promptSection(), /INJECT_ALPHA_ONLY/)
-    assert.equal(skills.fileText('alpha-secret', 'script.sh'), 'echo alpha-secret')
+  await runWithRequestWorkspace('ws-alpha', async () => {
+    assert.equal((await skills.listAsync()).length, 1)
+    assert.match(await skills.promptSectionAsync(), /INJECT_ALPHA_ONLY/)
+    assert.equal(await skills.fileTextAsync('alpha-secret', 'script.sh'), 'echo alpha-secret')
   })
 
   // Missing workspace context fails closed
-  assert.deepEqual(skills.list(), [])
-  assert.doesNotMatch(skills.promptSection(), /INJECT_ALPHA_ONLY/)
-  assert.throws(() => skills.create({ name: 'orphan', description: 'nope' }), /缺少工作区上下文/)
+  assert.deepEqual(await skills.listAsync(), [])
+  assert.doesNotMatch(await skills.promptSectionAsync(), /INJECT_ALPHA_ONLY/)
+  await assert.rejects(() => skills.createAsync({ name: 'orphan', description: 'nope' }), /缺少工作区上下文/)
 
   // HTTP routes reject missing workspace context with 403
   const importRoute = routes.get('POST /api/skills/import')!
@@ -148,16 +200,20 @@ test('core-skills isolates enabled/disabled state per account within the same wo
   const readableBy = new Map<string, Set<string>>()
 
   const ctx = new Context()
+  const blob = createMemoryBlobStore()
   ctx.provide('tools')
   ctx.set('tools', { register: () => {} } as never)
   ctx.provide('database')
   ctx.set('database', { register: () => {} } as never)
+  ctx.provide('blob' as never)
+  ctx.set('blob' as never, blob as never)
   ctx.provide('http')
   ctx.set('http', { route: () => {} } as never)
   ctx.provide('account' as never)
   ctx.set('account' as never, {
     store: {
       collectionRecordOwners: (_ws: string, col: string) => (col === '/skills' ? owners : new Map()),
+      collectionRecordOwnersAsync: async (_ws: string, col: string) => (col === '/skills' ? owners : new Map()),
     },
     authorization: {
       currentActor: () => null,
@@ -182,8 +238,8 @@ test('core-skills isolates enabled/disabled state per account within the same wo
   }
 
   // Ada creates a skill (enabled by default for Ada)
-  const created = asUser('acc-ada', () =>
-    skills.create({
+  const created = await asUser('acc-ada', () =>
+    skills.createAsync({
       id: 'shared-review',
       name: 'Code Review',
       description: 'REVIEW_SKILL_MARKER',
@@ -194,40 +250,43 @@ test('core-skills isolates enabled/disabled state per account within the same wo
   readableBy.set(created.id, new Set(['acc-bob']))
 
   // Ada sees it enabled and in her prompt
-  asUser('acc-ada', () => {
-    assert.equal(skills.record(created.id).enabled, true)
-    assert.match(skills.promptSection(), /REVIEW_SKILL_MARKER/)
+  await asUser('acc-ada', async () => {
+    assert.equal((await skills.recordOrNullAsync(created.id))?.enabled, true)
+    assert.match(await skills.promptSectionAsync(), /REVIEW_SKILL_MARKER/)
   })
 
   // Bob can see the shared skill, but it defaults to disabled for Bob (no prompt pollution)
-  asUser('acc-bob', () => {
-    assert.equal(skills.list().length, 1)
-    assert.equal(skills.record(created.id).enabled, false)
-    assert.doesNotMatch(skills.promptSection(), /REVIEW_SKILL_MARKER/)
+  await asUser('acc-bob', async () => {
+    assert.equal((await skills.listAsync()).length, 1)
+    assert.equal((await skills.recordOrNullAsync(created.id))?.enabled, false)
+    assert.doesNotMatch(await skills.promptSectionAsync(), /REVIEW_SKILL_MARKER/)
   })
 
   // Bob enables it for himself -> Bob sees enabled=true; Ada is unaffected
-  asUser('acc-bob', () => {
-    skills.setEnabled(created.id, true)
-    assert.equal(skills.record(created.id).enabled, true)
-    assert.match(skills.promptSection(), /REVIEW_SKILL_MARKER/)
+  await asUser('acc-bob', async () => {
+    await skills.setEnabledAsync(created.id, true)
+    assert.equal((await skills.recordOrNullAsync(created.id))?.enabled, true)
+    assert.match(await skills.promptSectionAsync(), /REVIEW_SKILL_MARKER/)
   })
 
   // Ada disables it for herself -> Ada sees enabled=false, while Bob STILL sees enabled=true
-  asUser('acc-ada', () => {
-    skills.setEnabled(created.id, false)
-    assert.equal(skills.record(created.id).enabled, false)
-    assert.doesNotMatch(skills.promptSection(), /REVIEW_SKILL_MARKER/)
+  await asUser('acc-ada', async () => {
+    await skills.setEnabledAsync(created.id, false)
+    assert.equal((await skills.recordOrNullAsync(created.id))?.enabled, false)
+    assert.doesNotMatch(await skills.promptSectionAsync(), /REVIEW_SKILL_MARKER/)
   })
-  asUser('acc-bob', () => {
-    assert.equal(skills.record(created.id).enabled, true)
-    assert.match(skills.promptSection(), /REVIEW_SKILL_MARKER/)
+  await asUser('acc-bob', async () => {
+    assert.equal((await skills.recordOrNullAsync(created.id))?.enabled, true)
+    assert.match(await skills.promptSectionAsync(), /REVIEW_SKILL_MARKER/)
   })
 
   // Non-authorized user Carol cannot toggle enabled
-  asUser('acc-carol', () => {
-    assert.throws(() => skills.setEnabled(created.id, true), /permission denied/)
+  await asUser('acc-carol', async () => {
+    await assert.rejects(() => skills.setEnabledAsync(created.id, true), /permission denied/)
   })
+
+  // ZERO local disk files created in cloud mode!
+  assert.deepEqual(readdirSync(root), [], 'cloud per-account enabled state must not write local files')
 })
 
 test('core-skills allocates globally unique ids across workspaces and recovers from legacy orphan new-skill.md', async () => {
@@ -238,9 +297,12 @@ test('core-skills allocates globally unique ids across workspaces and recovers f
   process.env.BIU_SKILL_ROOT = join(root, 'skill')
 
   const ctx = new Context()
+  const blob = createMemoryBlobStore()
   const sqlDriver = new SqliteAsyncDriver({ path: join(root, 'biu.sqlite') })
   ctx.provide('sqlDriver')
   ctx.set('sqlDriver', sqlDriver as never)
+  ctx.provide('blob' as never)
+  ctx.set('blob' as never, blob as never)
   ctx.provide('tools')
   ctx.set('tools', { register: () => {} } as never)
   ctx.provide('http')
@@ -273,16 +335,13 @@ test('core-skills allocates globally unique ids across workspaces and recovers f
     const asCtx = <T>(workspaceId: string, accountId: string, fn: () => T) =>
       runWithRequestWorkspace(workspaceId, () => runWithAccount(accountId, fn))
 
-    // 1. Pre-seed legacy collision: wsA owns /skills/new-skill and wsB has an orphan unattached new-skill.md on disk
+    // 1. Pre-seed legacy collision: wsA owns /skills/new-skill and wsB has an orphan unattached new-skill.md in blob store
     await asCtx(wsA.id, ada.id, () =>
       collab.attachAsync(wsA.id, '/skills', 'new-skill', Date.now(), { accessMode: 'private' }),
     )
-    const wsBDir = workspaceSkillRoot(wsB.id, root)
-    mkdirSync(wsBDir, { recursive: true })
-    writeFileSync(
-      join(wsBDir, 'new-skill.md'),
+    await blob.put(
+      `skills/${wsB.id}/new-skill.md`,
       '---\nname: 新技能\ndescription: ""\nenabled: false\n---\n\n',
-      'utf8',
     )
 
     // 2. Bob in wsB clicks 新建 -> skips orphan new-skill.md and succeeds without 409

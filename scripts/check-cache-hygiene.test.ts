@@ -145,7 +145,7 @@ test('cache hygiene: no hand-rolled SQLite prepared statement Proxy outside sqli
   assert.deepEqual(
     violations,
     [],
-    `Found hand-rolled SQLite prepare Proxy (use wrapPreparedStmtCache from @biu/host-runtime/sqlite-bridge or @biu/host-drivers-local/sqlite-raw):\n${violations.join('\n')}`,
+    `Found hand-rolled SQLite prepare Proxy (use SqlDriverPort or wrapPreparedStmtCache from @biu/host-drivers-local/sqlite-raw):\n${violations.join('\n')}`,
   )
 })
 

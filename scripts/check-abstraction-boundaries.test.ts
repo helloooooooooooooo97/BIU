@@ -318,7 +318,7 @@ test('abstraction boundary (Gate 1): no non-test source file outside host-driver
   assert.deepEqual(
     violations,
     [],
-    `Non-test source files outside packages/host-drivers-cloud/ must not statically pull pg or PG driver entrypoints (use @biu/host-runtime/ports or @biu/host-runtime/sqlite-bridge instead):\n${violations.join('\n')}`,
+    `Non-test source files outside packages/host-drivers-cloud/ must not statically pull pg or PG driver entrypoints (use @biu/host-runtime/ports instead):\n${violations.join('\n')}`,
   )
 })
 
@@ -587,26 +587,35 @@ test('abstraction boundary (Gate 4): direct new DatabaseSync(...) outside sqlite
   )
 })
 
-test('abstraction boundary (Gate 5): zero node:sqlite module specifiers (runtime or type-only) outside packages/host-drivers-local/', () => {
+test('abstraction boundary (Gate 5): zero node:sqlite or DatabaseSync references (runtime or type-only) outside packages/host-drivers-local/', () => {
   const violations: string[] = []
   const files = collectRuntimeSourceFiles(new Set(['host-drivers-local']))
 
   for (const file of files) {
     const text = readFileSync(file, 'utf8')
-    if (!text.includes('node:sqlite')) continue
+    if (!text.includes('node:sqlite') && !text.includes('DatabaseSync')) continue
+    const rel = toPosix(relative(REPO_ROOT, file))
     const sf = parseSourceFile(file, text)
     for (const spec of extractModuleSpecifiers(sf)) {
       if (spec === 'node:sqlite' || spec.startsWith('node:sqlite/')) {
-        violations.push(`${toPosix(relative(REPO_ROOT, file))} -> ${spec}`)
+        violations.push(`${rel} -> ${spec}`)
       }
     }
+    const visit = (node: ts.Node) => {
+      if (ts.isIdentifier(node) && node.text === 'DatabaseSync') {
+        const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf))
+        violations.push(`${rel}:${line + 1} -> forbidden DatabaseSync reference`)
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(sf)
   }
   violations.sort()
 
   assert.deepEqual(
     violations,
     [],
-    `Non-test source files outside packages/host-drivers-local/ must never import node:sqlite (not even type-only import('node:sqlite') or import type ... from 'node:sqlite'; use @biu/host-runtime/sqlite-bridge instead):\n${violations.join('\n')}`,
+    `Non-test source files outside packages/host-drivers-local/ must never import node:sqlite or reference DatabaseSync (not even type-only; use SqlDriverPort from @biu/host-runtime/ports instead):\n${violations.join('\n')}`,
   )
 })
 
@@ -646,80 +655,70 @@ test('abstraction boundary (Gate 6): S3BlobDriver must not hash pod-local absolu
   )
 })
 
-test('abstraction boundary (Gate 7): zero @biu/host-runtime/sqlite-bridge or SqliteDbHandle imports across all packages/core-* business plugins', () => {
+test('abstraction boundary (Gate 7 - Global Zero-Bridge Gate): sqlite-bridge files deleted and ZERO sqlite-bridge / SqliteDbHandle references across entire repository', () => {
+  const deletedBridgeFiles = [
+    'packages/host-runtime/src/host/sqlite-bridge.ts',
+    'packages/host-drivers-local/src/host/sqlite/bridge.ts',
+  ]
   const violations: string[] = []
-  for (const pkg of readdirSync(PACKAGES_DIR).sort()) {
-    if (!pkg.startsWith('core-') && !pkg.startsWith('cap-')) continue
-    for (const file of walkAllRuntimeSourceFiles(join(PACKAGES_DIR, pkg, 'src'))) {
-      const text = readFileSync(file, 'utf8')
-      if (!text.includes('sqlite-bridge') && !text.includes('SqliteDbHandle')) continue
-      const rel = toPosix(relative(REPO_ROOT, file))
-      const sf = parseSourceFile(file, text)
-      for (const spec of extractModuleSpecifiers(sf)) {
-        if (spec === '@biu/host-runtime/sqlite-bridge' || spec.endsWith('/sqlite-bridge') || spec.endsWith('/sqlite-bridge.ts')) {
-          violations.push(`${rel} -> ${spec}`)
-        }
-      }
-      if (/\bSqliteDbHandle\b/.test(text)) {
-        violations.push(`${rel} -> forbidden SqliteDbHandle reference`)
-      }
+  for (const relPath of deletedBridgeFiles) {
+    if (existsSync(join(REPO_ROOT, relPath))) {
+      violations.push(`${relPath} -> bridge file must be deleted`)
     }
   }
-  violations.sort()
 
-  assert.deepEqual(
-    violations,
-    [],
-    `Core/capability business packages must run purely on async SqlDriverPort with zero @biu/host-runtime/sqlite-bridge or SqliteDbHandle usage:\n${violations.join('\n')}`,
-  )
-})
+  const forbiddenBridgeIdentifiers = new Set([
+    'SqliteDbHandle',
+    'LocalSqliteBridge',
+    'registerLocalSqliteBridge',
+    'getLocalSqliteBridge',
+    'requireLocalSqliteBridge',
+    'installLocalSqliteBridge',
+    'uninstallLocalSqliteBridge',
+  ])
 
-test('abstraction boundary (Gate 8): zero @biu/host-runtime/sqlite-bridge or SqliteDbHandle in pure-async host packages and converted host-storage modules', () => {
-  const pureAsyncHostPackages = [
-    'host-account',
-    'host-sessions',
-    'host-observability',
-    'host-http',
-    'host-hub',
-    'host-drivers-cloud',
-  ]
-  const pureAsyncHostStorageFiles = [
-    'gc-assets.ts',
-    'yjs-storage.ts',
-    'yjs-room-manager.ts',
-    'yjs-room-registry.ts',
-  ].map((file) => join(HOST_STORAGE_DIR, file))
-
-  const targetFiles: string[] = []
-  for (const pkg of pureAsyncHostPackages) {
-    walkAllRuntimeSourceFiles(join(PACKAGES_DIR, pkg, 'src'), targetFiles)
-  }
-  for (const file of pureAsyncHostStorageFiles) {
-    assert.equal(existsSync(file), true, `Expected converted pure-async host-storage module to exist: ${toPosix(relative(REPO_ROOT, file))}`)
-    targetFiles.push(file)
-  }
-
-  const violations: string[] = []
-  for (const file of targetFiles) {
+  for (const file of collectRuntimeSourceFiles()) {
     const text = readFileSync(file, 'utf8')
-    if (!text.includes('sqlite-bridge') && !text.includes('SqliteDbHandle')) continue
+    if (
+      !text.includes('sqlite-bridge') &&
+      !text.includes('SqliteDbHandle') &&
+      !text.includes('LocalSqliteBridge') &&
+      !text.includes('/sqlite/bridge')
+    ) {
+      continue
+    }
     const rel = toPosix(relative(REPO_ROOT, file))
     const sf = parseSourceFile(file, text)
     for (const spec of extractModuleSpecifiers(sf)) {
-      if (spec === '@biu/host-runtime/sqlite-bridge' || spec.endsWith('/sqlite-bridge') || spec.endsWith('/sqlite-bridge.ts')) {
-        violations.push(`${rel} -> ${spec}`)
+      if (
+        spec.includes('sqlite-bridge') ||
+        spec.endsWith('/sqlite/bridge') ||
+        spec.endsWith('/sqlite/bridge.ts')
+      ) {
+        violations.push(`${rel} -> forbidden bridge import "${spec}"`)
       }
     }
-    if (/\bSqliteDbHandle\b/.test(text)) {
-      violations.push(`${rel} -> forbidden SqliteDbHandle reference`)
+    const visit = (node: ts.Node) => {
+      if (ts.isIdentifier(node) && forbiddenBridgeIdentifiers.has(node.text)) {
+        const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf))
+        violations.push(`${rel}:${line + 1} -> forbidden ${node.text} reference`)
+      } else if (
+        (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) &&
+        node.text.includes('sqlite-bridge')
+      ) {
+        const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf))
+        violations.push(`${rel}:${line + 1} -> forbidden sqlite-bridge literal "${node.text}"`)
+      }
+      ts.forEachChild(node, visit)
     }
+    visit(sf)
   }
   violations.sort()
 
   assert.deepEqual(
     violations,
     [],
-    `Pure-async host packages and converted host-storage modules must run purely on async SqlDriverPort with zero @biu/host-runtime/sqlite-bridge or SqliteDbHandle usage:\n${violations.join('\n')}`,
+    `Repository must contain ZERO sqlite-bridge files, imports, or bridge symbols (use async SqlDriverPort from @biu/host-runtime/ports or @biu/host-drivers-local/sqlite-raw inside host-drivers-local):\n${violations.join('\n')}`,
   )
 })
 

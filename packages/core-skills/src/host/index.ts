@@ -147,6 +147,10 @@ export class SkillsService extends Service {
     return this.isSkillOwnerAsync(id, wsId, accountId)
   }
 
+  private isCloudOrDistributed(): boolean {
+    return getRuntimePolicy().hostMode === 'cloud' || getBlobPort(this.ctx)?.isDistributed === true
+  }
+
   private cloudBlobStore(): BlobStorePort | null {
     const blob = getBlobPort(this.ctx)
     if (!blob) return null
@@ -276,6 +280,10 @@ export class SkillsService extends Service {
     const hit = this.userEnabledCache.get(key)
     if (hit) return hit
     let map = new Map<string, boolean>()
+    if (this.isCloudOrDistributed()) {
+      this.userEnabledCache.set(key, map)
+      return map
+    }
     try {
       map = this.parseUserEnabledJson(readFileSync(this.userEnabledFilePath(wsId, accountId), 'utf8'))
     } catch {
@@ -299,6 +307,11 @@ export class SkillsService extends Service {
       this.userEnabledCache.set(key, map)
       return map
     }
+    if (this.isCloudOrDistributed()) {
+      const empty = new Map<string, boolean>()
+      this.userEnabledCache.set(key, empty)
+      return empty
+    }
     const hit = this.userEnabledCache.get(key)
     if (hit) return hit
     let map = new Map<string, boolean>()
@@ -312,6 +325,11 @@ export class SkillsService extends Service {
   }
 
   private writeUserEnabled(wsId: string, accountId: string, skillId: string, enabled: boolean) {
+    if (this.isCloudOrDistributed()) {
+      throw new Error(
+        'Sync writeUserEnabled is forbidden in cloud/distributed mode; use async methods with BlobStorePort',
+      )
+    }
     const map = this.loadUserEnabledMap(wsId, accountId)
     map.set(skillId, enabled)
     const dir = join(workspaceSkillRoot(wsId), '.user-enabled')
@@ -329,6 +347,9 @@ export class SkillsService extends Service {
         contentType: 'application/json; charset=utf-8',
       })
       return
+    }
+    if (this.isCloudOrDistributed()) {
+      throw new Error('BlobStorePort is required to persist skill user-enabled state in cloud/distributed mode')
     }
     const dir = join(workspaceSkillRoot(wsId), '.user-enabled')
     await mkdir(dir, { recursive: true })
@@ -418,12 +439,13 @@ export class SkillsService extends Service {
     if (!ctx) {
       return resolveViewerActivation('skill', emptyActivationBundle(), legacy)
     }
-    const bundle = ctx.activations.bundleFor({
-      workspaceId: ctx.workspaceId,
-      resourceKind: 'skill',
-      resourceId: skill.id,
-      accountId: ctx.accountId,
-    })
+    const bundle =
+      ctx.activations.bundleFor?.({
+        workspaceId: ctx.workspaceId,
+        resourceKind: 'skill',
+        resourceId: skill.id,
+        accountId: ctx.accountId,
+      }) ?? emptyActivationBundle()
     return resolveViewerActivation('skill', bundle, legacy)
   }
 
@@ -441,12 +463,12 @@ export class SkillsService extends Service {
             resourceId: skill.id,
             accountId: ctx.accountId,
           })
-        : ctx.activations.bundleFor({
+        : (ctx.activations.bundleFor?.({
             workspaceId: ctx.workspaceId,
             resourceKind: 'skill',
             resourceId: skill.id,
             accountId: ctx.accountId,
-          })
+          }) ?? emptyActivationBundle())
     return resolveViewerActivation('skill', bundle, legacy)
   }
 
@@ -462,13 +484,14 @@ export class SkillsService extends Service {
     }
     const agentOwner = ctx.account?.tenantForRecord?.('/agents', sessionId)?.accountId?.trim() || ctx.accountId
     const usePersonalOverride = ctx.accountId === 'local' || ctx.accountId === agentOwner
-    const bundle = ctx.activations.bundleFor({
-      workspaceId: ctx.workspaceId,
-      resourceKind: 'skill',
-      resourceId: skill.id,
-      accountId: ctx.accountId,
-      agentOwnerAccountId: agentOwner,
-    })
+    const bundle =
+      ctx.activations.bundleFor?.({
+        workspaceId: ctx.workspaceId,
+        resourceKind: 'skill',
+        resourceId: skill.id,
+        accountId: ctx.accountId,
+        agentOwnerAccountId: agentOwner,
+      }) ?? emptyActivationBundle()
     return resolveAgentActivation('skill', bundle, {
       agentId: sessionId,
       usePersonalOverride,
@@ -501,13 +524,13 @@ export class SkillsService extends Service {
             accountId: ctx.accountId,
             agentOwnerAccountId: agentOwner,
           })
-        : ctx.activations.bundleFor({
+        : (ctx.activations.bundleFor?.({
             workspaceId: ctx.workspaceId,
             resourceKind: 'skill',
             resourceId: skill.id,
             accountId: ctx.accountId,
             agentOwnerAccountId: agentOwner,
-          })
+          }) ?? emptyActivationBundle())
     return resolveAgentActivation('skill', bundle, {
       agentId: sessionId,
       usePersonalOverride,
@@ -721,7 +744,7 @@ export class SkillsService extends Service {
   }
 
   async migrateLegacyDirectories(): Promise<number> {
-    if (getRuntimePolicy().authzMode === 'rbac') return 0
+    if (getRuntimePolicy().authzMode === 'rbac' || this.isCloudOrDistributed()) return 0
     let migrated = 0
     for (const entry of await legacySkillImportsAsync()) {
       if (entry.input) {
@@ -822,14 +845,15 @@ export class SkillsService extends Service {
     onlyIfPersonalRuleExists: boolean,
   ) {
     if (!actCtx) return
-    const current = actCtx.activations.bundleFor({
-      workspaceId: actCtx.workspaceId,
-      resourceKind: 'skill',
-      resourceId: id,
-      accountId: actCtx.accountId,
-    })
+    const current =
+      actCtx.activations.bundleFor?.({
+        workspaceId: actCtx.workspaceId,
+        resourceKind: 'skill',
+        resourceId: id,
+        accountId: actCtx.accountId,
+      }) ?? emptyActivationBundle()
     if (onlyIfPersonalRuleExists && !current.personalRule) return
-    actCtx.activations.setRule({
+    actCtx.activations.setRule?.({
       workspaceId: actCtx.workspaceId,
       resourceKind: 'skill',
       resourceId: id,
@@ -857,12 +881,12 @@ export class SkillsService extends Service {
             resourceId: id,
             accountId: actCtx.accountId,
           })
-        : actCtx.activations.bundleFor({
+        : (actCtx.activations.bundleFor?.({
             workspaceId: actCtx.workspaceId,
             resourceKind: 'skill',
             resourceId: id,
             accountId: actCtx.accountId,
-          })
+          }) ?? emptyActivationBundle())
     if (onlyIfPersonalRuleExists && !current.personalRule) return
     const payload = {
       workspaceId: actCtx.workspaceId,
@@ -878,7 +902,7 @@ export class SkillsService extends Service {
     if (typeof actCtx.activations.setRuleAsync === 'function') {
       await actCtx.activations.setRuleAsync(payload)
     } else {
-      actCtx.activations.setRule(payload)
+      actCtx.activations.setRule?.(payload)
     }
   }
 
@@ -891,7 +915,7 @@ export class SkillsService extends Service {
       }
     }
     const actCtx = this.activationContext()
-    actCtx?.activations.deleteResource('skill', id, actCtx.workspaceId)
+    actCtx?.activations.deleteResource?.('skill', id, actCtx.workspaceId)
     this.changed()
   }
 
@@ -908,7 +932,7 @@ export class SkillsService extends Service {
       if (typeof actCtx.activations.deleteResourceAsync === 'function') {
         await actCtx.activations.deleteResourceAsync('skill', id, actCtx.workspaceId)
       } else {
-        actCtx.activations.deleteResource('skill', id, actCtx.workspaceId)
+        actCtx.activations.deleteResource?.('skill', id, actCtx.workspaceId)
       }
     }
     this.changed()

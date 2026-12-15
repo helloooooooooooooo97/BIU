@@ -20,6 +20,7 @@ import {
   type ObservabilityPort,
   type SqlDriverPort,
 } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
   findEntryAsync,
   HOST_ENTRIES,
@@ -348,7 +349,15 @@ export class PluginStoreService extends Service {
     return result
   }
 
+  private isCloudOrDistributed(): boolean {
+    return getRuntimePolicy().hostMode === 'cloud' || getBlobPort(this.ctx)?.isDistributed === true
+  }
+
   open() {
+    if (this.isCloudOrDistributed()) {
+      this.state = emptyState()
+      return this
+    }
     mkdirSync(dirname(this.statePath), { recursive: true })
     this.state = readStateSync(this.statePath)
     this.watchSandbox()
@@ -481,6 +490,9 @@ export class PluginStoreService extends Service {
 
   private writeState(): Promise<void> {
     this.invalidateList()
+    if (this.isCloudOrDistributed()) {
+      return Promise.resolve()
+    }
     const snapshot = this.state
     const run = this.stateWriteQueue.then(
       () => writeStateAsync(this.statePath, snapshot),

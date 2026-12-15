@@ -691,7 +691,7 @@ test('source separation (Gate 1): local SQLite driver isolation — only package
   assert.deepEqual(
     violations,
     [],
-    `Only packages/host-drivers-local/** may import @biu/host-drivers-local*, node:sqlite, or piscina (use @biu/host-runtime/sqlite-bridge or SqlDriverPort instead):\n${violations.join('\n')}`,
+    `Only packages/host-drivers-local/** may import @biu/host-drivers-local*, node:sqlite, or piscina (use SqlDriverPort from @biu/host-runtime/ports or @biu/host-drivers-local/sqlite-raw inside host-drivers-local instead):\n${violations.join('\n')}`,
   )
 })
 

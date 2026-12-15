@@ -5,8 +5,6 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { openSqlite } from '@biu/host-drivers-local/sqlite-raw'
-import { createLatestSchema } from '@biu/host-drivers-local/sqlite-migrate'
 import { Pool } from 'pg'
 import {
   ResourceActivationStore,
@@ -16,14 +14,13 @@ import {
 import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 
-test('ResourceActivationStore & resolvers apply independent personal and per-agent switches without workspace inheritance', () => {
-  const db = openSqlite(':memory:')
+test('ResourceActivationStore & resolvers apply independent personal and per-agent switches without workspace inheritance', async () => {
+  const driver = new SqliteAsyncDriver({ path: ':memory:' })
   try {
-    createLatestSchema(db)
-    const store = new ResourceActivationStore(db)
+    const store = new ResourceActivationStore(driver)
 
     // 1. 成员 Bob 启用并指定代理 [ag-1]
-    store.setRule({
+    await store.setRuleAsync({
       workspaceId: 'ws-1',
       resourceKind: 'skill',
       resourceId: 'deploy-guide',
@@ -37,7 +34,7 @@ test('ResourceActivationStore & resolvers apply independent personal and per-age
 
     const bobViewer = resolveViewerActivation(
       'skill',
-      store.bundleFor({ workspaceId: 'ws-1', resourceKind: 'skill', resourceId: 'deploy-guide', accountId: 'bob' }),
+      await store.bundleForAsync({ workspaceId: 'ws-1', resourceKind: 'skill', resourceId: 'deploy-guide', accountId: 'bob' }),
       false,
     )
     assert.equal(bobViewer.enabled, true)
@@ -47,7 +44,7 @@ test('ResourceActivationStore & resolvers apply independent personal and per-age
     // Alice 不受 Bob 个人规则影响
     const aliceViewer = resolveViewerActivation(
       'skill',
-      store.bundleFor({ workspaceId: 'ws-1', resourceKind: 'skill', resourceId: 'deploy-guide', accountId: 'alice' }),
+      await store.bundleForAsync({ workspaceId: 'ws-1', resourceKind: 'skill', resourceId: 'deploy-guide', accountId: 'alice' }),
       false,
     )
     assert.equal(aliceViewer.enabled, false)
@@ -56,7 +53,7 @@ test('ResourceActivationStore & resolvers apply independent personal and per-age
     // ag-1 命中，ag-2 未命中
     const ag1 = resolveAgentActivation(
       'skill',
-      store.bundleFor({ workspaceId: 'ws-1', resourceKind: 'skill', resourceId: 'deploy-guide', accountId: 'bob' }),
+      await store.bundleForAsync({ workspaceId: 'ws-1', resourceKind: 'skill', resourceId: 'deploy-guide', accountId: 'bob' }),
       { agentId: 'ag-1', usePersonalOverride: true, legacyEnabled: false },
     )
     assert.equal(ag1.active, true)
@@ -64,14 +61,14 @@ test('ResourceActivationStore & resolvers apply independent personal and per-age
     assert.equal(ag1.sourceLabel, '已开启')
     const ag2 = resolveAgentActivation(
       'skill',
-      store.bundleFor({ workspaceId: 'ws-1', resourceKind: 'skill', resourceId: 'deploy-guide', accountId: 'bob' }),
+      await store.bundleForAsync({ workspaceId: 'ws-1', resourceKind: 'skill', resourceId: 'deploy-guide', accountId: 'bob' }),
       { agentId: 'ag-2', usePersonalOverride: true, legacyEnabled: false },
     )
     assert.equal(ag2.active, false)
     assert.equal(ag2.sourceLabel, '已关闭')
 
     // 2. 单个 Agent 独立开启：ag-2 设为 enabled=true 直接生效
-    store.setRule({
+    await store.setRuleAsync({
       workspaceId: 'ws-1',
       resourceKind: 'skill',
       resourceId: 'deploy-guide',
@@ -83,7 +80,7 @@ test('ResourceActivationStore & resolvers apply independent personal and per-age
     })
     const ag2On = resolveAgentActivation(
       'skill',
-      store.bundleFor({ workspaceId: 'ws-1', resourceKind: 'skill', resourceId: 'deploy-guide', accountId: 'bob' }),
+      await store.bundleForAsync({ workspaceId: 'ws-1', resourceKind: 'skill', resourceId: 'deploy-guide', accountId: 'bob' }),
       { agentId: 'ag-2', usePersonalOverride: true, legacyEnabled: false },
     )
     assert.equal(ag2On.active, true)
@@ -92,7 +89,7 @@ test('ResourceActivationStore & resolvers apply independent personal and per-age
     assert.equal(ag2On.sourceLabel, '已开启')
 
     // 3. manual 模式：active=true（显式调用可用），autoInject=false（不自动注入）
-    store.setRule({
+    await store.setRuleAsync({
       workspaceId: 'ws-1',
       resourceKind: 'mcp',
       resourceId: 'prod-db',
@@ -104,7 +101,7 @@ test('ResourceActivationStore & resolvers apply independent personal and per-age
     })
     const manualAct = resolveAgentActivation(
       'mcp',
-      store.bundleFor({ workspaceId: 'ws-1', resourceKind: 'mcp', resourceId: 'prod-db', accountId: 'bob' }),
+      await store.bundleForAsync({ workspaceId: 'ws-1', resourceKind: 'mcp', resourceId: 'prod-db', accountId: 'bob' }),
       { agentId: 'ag-1', usePersonalOverride: true, legacyEnabled: false },
     )
     assert.equal(manualAct.active, true)
@@ -113,7 +110,7 @@ test('ResourceActivationStore & resolvers apply independent personal and per-age
     assert.equal(manualAct.sourceLabel, '仅手动')
 
     // 4. 单个 Agent 独立关闭：优先于默认状态
-    store.setRule({
+    await store.setRuleAsync({
       workspaceId: 'ws-1',
       resourceKind: 'mcp',
       resourceId: 'prod-db',
@@ -125,7 +122,7 @@ test('ResourceActivationStore & resolvers apply independent personal and per-age
     })
     const channelOther = resolveAgentActivation(
       'mcp',
-      store.bundleFor({
+      await store.bundleForAsync({
         workspaceId: 'ws-1',
         resourceKind: 'mcp',
         resourceId: 'prod-db',
@@ -138,26 +135,26 @@ test('ResourceActivationStore & resolvers apply independent personal and per-age
     assert.equal(channelOther.reason, 'agent-off')
     assert.equal(channelOther.sourceLabel, '已关闭')
   } finally {
-    db.close()
+    await driver.close()
   }
 })
 
-test('ResourceActivationStore caches DDL per handle via WeakSet and filters bundlesForKind by account_id in SQL', () => {
-  const rawDb = openSqlite(':memory:')
-  const execCalls: string[] = []
+test('ResourceActivationStore caches DDL per driver via WeakSet and filters bundlesForKindAsync by account_id in SQL', async () => {
+  const rawDriver = new SqliteAsyncDriver({ path: ':memory:' })
+  const execRawCalls: string[] = []
   const querySqls: string[] = []
-  const trackedDb = new Proxy(rawDb, {
+  const trackedDriver = new Proxy(rawDriver, {
     get(target, prop, receiver) {
-      if (prop === 'exec') {
+      if (prop === 'execRaw') {
         return (sql: string) => {
-          execCalls.push(sql)
-          return target.exec(sql)
+          execRawCalls.push(sql)
+          return target.execRaw(sql)
         }
       }
-      if (prop === 'prepare') {
-        return (sql: string) => {
+      if (prop === 'query') {
+        return <T = Record<string, unknown>>(sql: string, params?: readonly unknown[]) => {
           querySqls.push(sql)
-          return target.prepare(sql)
+          return target.query<T>(sql, params)
         }
       }
       const val = Reflect.get(target, prop, receiver)
@@ -165,8 +162,8 @@ test('ResourceActivationStore caches DDL per handle via WeakSet and filters bund
     },
   })
   try {
-    const store = new ResourceActivationStore(trackedDb)
-    store.setRule({
+    const store = new ResourceActivationStore(trackedDriver)
+    await store.setRuleAsync({
       workspaceId: 'ws-1',
       resourceKind: 'plugin',
       resourceId: 'p-alice',
@@ -174,7 +171,7 @@ test('ResourceActivationStore caches DDL per handle via WeakSet and filters bund
       accountId: 'alice',
       enabled: true,
     })
-    store.setRule({
+    await store.setRuleAsync({
       workspaceId: 'ws-1',
       resourceKind: 'plugin',
       resourceId: 'p-bob',
@@ -182,7 +179,7 @@ test('ResourceActivationStore caches DDL per handle via WeakSet and filters bund
       accountId: 'bob',
       enabled: true,
     })
-    store.setRule({
+    await store.setRuleAsync({
       workspaceId: 'ws-1',
       resourceKind: 'plugin',
       resourceId: 'p-shared',
@@ -193,18 +190,18 @@ test('ResourceActivationStore caches DDL per handle via WeakSet and filters bund
     })
 
     // DDL executed only once across multiple writes & reads
-    assert.equal(execCalls.length, 1)
+    assert.equal(execRawCalls.length, 1)
 
     querySqls.length = 0
-    const aliceBundles = store.bundlesForKind({ workspaceId: 'ws-1', resourceKind: 'plugin', accountId: 'alice' })
-    assert.equal(execCalls.length, 1, 'reads must not re-run DDL')
+    const aliceBundles = await store.bundlesForKindAsync({ workspaceId: 'ws-1', resourceKind: 'plugin', accountId: 'alice' })
+    assert.equal(execRawCalls.length, 1, 'reads must not re-run DDL')
     assert.equal(aliceBundles.has('p-alice'), true)
     assert.equal(aliceBundles.has('p-bob'), false, 'other accounts rows must be filtered out in SQL')
     assert.match(querySqls[0] ?? '', /account_id\s*=\s*\?/)
 
     // When agentOwnerAccountId differs, SQL uses IN (?, ?) and includes agent owner's agent override
     querySqls.length = 0
-    const crossBundles = store.bundlesForKind({
+    const crossBundles = await store.bundlesForKindAsync({
       workspaceId: 'ws-1',
       resourceKind: 'plugin',
       accountId: 'alice',
@@ -213,17 +210,16 @@ test('ResourceActivationStore caches DDL per handle via WeakSet and filters bund
     assert.match(querySqls[0] ?? '', /account_id\s+IN\s*\(\?,\s*\?\)/i)
     assert.equal(crossBundles.get('p-shared')?.agentRules.get('ag-bob'), false)
   } finally {
-    rawDb.close()
+    await rawDriver.close()
   }
 })
 
-test('C7: deleteResourceForWorkspace isolates deletion to one workspace and hasAnyEnabledRuleAcrossWorkspaces checks cross-workspace state', () => {
-  const db = openSqlite(':memory:')
+test('C7: deleteResourceForWorkspaceAsync isolates deletion to one workspace and hasAnyEnabledRuleAcrossWorkspacesAsync checks cross-workspace state', async () => {
+  const driver = new SqliteAsyncDriver({ path: ':memory:' })
   try {
-    createLatestSchema(db)
-    const store = new ResourceActivationStore(db)
+    const store = new ResourceActivationStore(driver)
 
-    store.setRule({
+    await store.setRuleAsync({
       workspaceId: 'ws-a',
       resourceKind: 'plugin',
       resourceId: 'shared-plugin',
@@ -231,7 +227,7 @@ test('C7: deleteResourceForWorkspace isolates deletion to one workspace and hasA
       accountId: 'alice',
       enabled: true,
     })
-    store.setRule({
+    await store.setRuleAsync({
       workspaceId: 'ws-b',
       resourceKind: 'plugin',
       resourceId: 'shared-plugin',
@@ -240,27 +236,27 @@ test('C7: deleteResourceForWorkspace isolates deletion to one workspace and hasA
       enabled: true,
     })
 
-    assert.equal(store.hasAnyEnabledRuleAcrossWorkspaces('plugin', 'shared-plugin'), true)
+    assert.equal(await store.hasAnyEnabledRuleAcrossWorkspacesAsync('plugin', 'shared-plugin'), true)
     assert.equal(
-      store.hasAnyEnabledRuleAcrossWorkspaces('plugin', 'shared-plugin', { workspaceId: 'ws-a' }),
+      await store.hasAnyEnabledRuleAcrossWorkspacesAsync('plugin', 'shared-plugin', { workspaceId: 'ws-a' }),
       true,
     )
 
     // Deleting for ws-a must NOT touch ws-b
-    store.deleteResourceForWorkspace('ws-a', 'plugin', 'shared-plugin')
-    assert.equal(store.hasAnyEnabledRule('ws-a', 'plugin', 'shared-plugin'), false)
-    assert.equal(store.hasAnyEnabledRule('ws-b', 'plugin', 'shared-plugin'), true)
-    assert.equal(store.hasAnyEnabledRuleAcrossWorkspaces('plugin', 'shared-plugin'), true)
+    await store.deleteResourceForWorkspaceAsync('ws-a', 'plugin', 'shared-plugin')
+    assert.equal(await store.hasAnyEnabledRuleAsync('ws-a', 'plugin', 'shared-plugin'), false)
+    assert.equal(await store.hasAnyEnabledRuleAsync('ws-b', 'plugin', 'shared-plugin'), true)
+    assert.equal(await store.hasAnyEnabledRuleAcrossWorkspacesAsync('plugin', 'shared-plugin'), true)
     assert.equal(
-      store.hasAnyEnabledRuleAcrossWorkspaces('plugin', 'shared-plugin', { workspaceId: 'ws-b' }),
+      await store.hasAnyEnabledRuleAcrossWorkspacesAsync('plugin', 'shared-plugin', { workspaceId: 'ws-b' }),
       false,
     )
 
     // Empty workspaceId must be a no-op (never falls back to global delete)
-    store.deleteResourceForWorkspace('   ', 'plugin', 'shared-plugin')
-    assert.equal(store.hasAnyEnabledRule('ws-b', 'plugin', 'shared-plugin'), true)
+    await store.deleteResourceForWorkspaceAsync('   ', 'plugin', 'shared-plugin')
+    assert.equal(await store.hasAnyEnabledRuleAsync('ws-b', 'plugin', 'shared-plugin'), true)
   } finally {
-    db.close()
+    await driver.close()
   }
 })
 
@@ -340,8 +336,8 @@ async function exerciseAsyncActivationStore(store: ResourceActivationStore) {
   })
   assert.equal(await store.hasAnyEnabledRuleAcrossWorkspacesAsync('skill', 'deploy-guide'), false)
 
-  // Calling sync methods on SqlDriverPort-only instance must fail loudly
-  assert.throws(() => store.hasAnyEnabledRule('ws-a', 'skill', 'deploy-guide'), /use \*Async methods/)
+  // Sync methods have been completely removed from ResourceActivationStore
+  assert.equal('hasAnyEnabledRule' in store, false)
 }
 
 test('ResourceActivationStore runs natively async via SqliteAsyncDriver without sync DatabaseSync', async () => {

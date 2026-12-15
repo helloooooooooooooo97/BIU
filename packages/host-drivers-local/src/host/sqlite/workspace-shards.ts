@@ -7,12 +7,87 @@ import { assertSqliteAllowed } from './sqlite-open.ts'
 import { closeSharedSqliteConnectionsByPrefix } from './sqlite-pool.ts'
 import {
   WORKSPACES_DIR_NAME,
-  WorkspaceShardLruCache,
-  maxOpenWorkspaceShards,
   safeWorkspaceDirName,
 } from '@biu/host-storage/workspace-name'
 
-export { WORKSPACES_DIR_NAME, WorkspaceShardLruCache, maxOpenWorkspaceShards, safeWorkspaceDirName }
+export { WORKSPACES_DIR_NAME, safeWorkspaceDirName }
+
+const DEFAULT_MAX_WORKSPACE_SHARDS = 512
+
+/**
+ * Maximum number of active workspace handles kept in a bounded LRU cache.
+ */
+export function maxOpenWorkspaceShards(): number {
+  const raw = Number(process.env.BIU_SQLITE_POOL_MAX)
+  return Number.isInteger(raw) && raw >= 4 ? Math.min(raw, 4096) : DEFAULT_MAX_WORKSPACE_SHARDS
+}
+
+/**
+ * Bounded LRU cache for per-workspace SQLite shard handles/drivers.
+ */
+export class WorkspaceShardLruCache<T> {
+  private map = new Map<string, T>()
+
+  constructor(
+    private readonly onEvict?: (value: T, key: string) => void,
+    private readonly maxSizeProvider: () => number = maxOpenWorkspaceShards,
+  ) {}
+
+  get size(): number {
+    return this.map.size
+  }
+
+  get(key: string): T | undefined {
+    const hit = this.map.get(key)
+    if (hit === undefined) return undefined
+    this.map.delete(key)
+    this.map.set(key, hit)
+    return hit
+  }
+
+  getOrCreate(key: string, factory: () => T): T {
+    const hit = this.get(key)
+    if (hit !== undefined) return hit
+    const max = Math.max(1, this.maxSizeProvider())
+    while (this.map.size >= max) {
+      const oldestKey = this.map.keys().next().value
+      if (oldestKey === undefined) break
+      const oldestVal = this.map.get(oldestKey)!
+      this.map.delete(oldestKey)
+      try {
+        this.onEvict?.(oldestVal, oldestKey)
+      } catch {
+        /* ignore eviction close error */
+      }
+    }
+    const created = factory()
+    this.map.set(key, created)
+    return created
+  }
+
+  delete(key: string): boolean {
+    const hit = this.map.get(key)
+    if (hit === undefined) return false
+    this.map.delete(key)
+    try {
+      this.onEvict?.(hit, key)
+    } catch {
+      /* ignore */
+    }
+    return true
+  }
+
+  clear(): void {
+    for (const [key, value] of [...this.map.entries()]) {
+      this.map.delete(key)
+      try {
+        this.onEvict?.(value, key)
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
 
 /**
  * 是否启用按空间拆库（云端与本地模式统一默认开启）。

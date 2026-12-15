@@ -18,7 +18,7 @@ import { assertBiuMigrationLog, BIU_MIGRATIONS, migrateBiu, openAndMigrateBiu } 
 import { getSchemaVersion, openSqlite, setSchemaVersion } from './sqlite-open.ts'
 import { setSqliteObserver } from './sqlite-pool.ts'
 import type { SqlMetricEvent } from '@biu/host-runtime/ports'
-import { readEditorContent, writeEditorContent } from '@biu/host-storage/editor-content'
+import { readEditorContentAsync, writeEditorContentAsync } from '@biu/host-storage/editor-content'
 import { liveAssetNamesAsync } from '@biu/host-storage/gc'
 import { SqliteAsyncDriver } from '../sqlite-async-driver.ts'
 
@@ -49,9 +49,10 @@ test('empty database fast path matches upgraded v1 fixture', async () => {
   assert.equal(tableColumnNames(fast, 'page_block_index').includes('collection'), true)
   assert.equal(tableColumnNames(fast, 'gc_candidates').includes('name'), true)
   assert.deepEqual(tableColumnNames(fast, 'page_block_index').sort(), tableColumnNames(staged, 'page_block_index').sort())
-  assert.match(readEditorContent(staged, '/pages', 'p1'), /keep\.png/)
-  assert.match(readEditorContent(staged, '/tasks', 't1'), /task\.png/)
-  const live = await liveAssetNamesAsync(driverFor(staged))
+  const stagedDriver = driverFor(staged)
+  assert.match(await readEditorContentAsync(stagedDriver, '/pages', 'p1'), /keep\.png/)
+  assert.match(await readEditorContentAsync(stagedDriver, '/tasks', 't1'), /task\.png/)
+  const live = await liveAssetNamesAsync(stagedDriver)
   assert.equal(live.has('keep.png'), true)
   assert.equal(live.has('task.png'), true)
   fast.close()
@@ -160,8 +161,9 @@ test('skill markdown bodies are copied into editor_content', async () => {
   db.exec(CREATE_CORE_SQL)
   setSchemaVersion(db, 1)
   migrateBiu(db, { dataDir, workspace: root, sqlitePath: join(dataDir, 'biu.sqlite') })
-  assert.match(readEditorContent(db, '/skills', 'demo'), /skill\.png/)
-  assert.equal((await liveAssetNamesAsync(driverFor(db), { dataDir, workspace: root })).has('skill.png'), true)
+  const driver = driverFor(db)
+  assert.match(await readEditorContentAsync(driver, '/skills', 'demo'), /skill\.png/)
+  assert.equal((await liveAssetNamesAsync(driver, { dataDir, workspace: root })).has('skill.png'), true)
   db.close()
 })
 
@@ -205,8 +207,9 @@ test('v42 renames the sessions table to agents', () => {
 test('content_refs keep markdown links and drop prose mentions', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-refs-'))
   const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-  writeEditorContent(
-    db,
+  const driver = driverFor(db)
+  await writeEditorContentAsync(
+    driver,
     '/plugins',
     'page-excalidraw',
     '落在 .biu/assets/page，页面正文；assets/画板-edd9.json 只是提及。\n![ok](/api/db/file/keep.png)\n',
@@ -215,8 +218,8 @@ test('content_refs keep markdown links and drop prose mentions', async () => {
     db.prepare('SELECT name FROM content_refs WHERE collection = ?').all('/plugins') as Array<{ name: string }>
   ).map((row) => row.name)
   assert.deepEqual(names.sort(), ['keep.png'])
-  assert.equal((await liveAssetNamesAsync(driverFor(db))).has('keep.png'), true)
-  assert.equal((await liveAssetNamesAsync(driverFor(db))).has('page'), false)
+  assert.equal((await liveAssetNamesAsync(driver)).has('keep.png'), true)
+  assert.equal((await liveAssetNamesAsync(driver)).has('page'), false)
   db.close()
 })
 
@@ -642,7 +645,17 @@ test('v75 content_mentions_index creates table and backfills mentions from exist
   migrateBiu(staged, {}, 74)
   assert.equal(tableNames(staged).includes('content_mentions'), false)
 
-  writeEditorContent(staged, '/pages', 'src-1', '参考 [@ id="page/target-1" label="目标页"] 与 [@ id="tag/fish"] 规范。\n```md\n[@ id="page/ignored"]\n```')
+  staged
+    .prepare(
+      `INSERT INTO editor_content (collection, record_id, body, updated_at, version)
+       VALUES (?, ?, ?, ?, 1)`,
+    )
+    .run(
+      '/pages',
+      'src-1',
+      '参考 [@ id="page/target-1" label="目标页"] 与 [@ id="tag/fish"] 规范。\n```md\n[@ id="page/ignored"]\n```',
+      Date.now(),
+    )
   migrateBiu(staged)
   assert.equal(getSchemaVersion(staged), LATEST_BIU_SCHEMA)
   assert.equal(tableNames(staged).includes('content_mentions'), true)

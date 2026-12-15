@@ -13,8 +13,7 @@
     "./data-paths": "./src/host/data-paths.ts",
     "./tenant-state": "./src/host/tenant-state.ts",
     "./cloud-folders": "./src/host/cloud-folders.ts",
-    "./cordis-types": "./src/host/cordis-types.ts",
-    "./sqlite-bridge": "./src/host/sqlite-bridge.ts"
+    "./cordis-types": "./src/host/cordis-types.ts"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.8"

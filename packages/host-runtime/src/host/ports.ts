@@ -51,7 +51,7 @@ export interface EffectiveAgentActivation {
 }
 
 export interface ResourceActivationStorePort {
-  setRule(input: {
+  setRule?(input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
     resourceId: string
@@ -77,7 +77,7 @@ export interface ResourceActivationStorePort {
     updatedBy?: string
     now?: number
   }): Promise<ResourceActivationRow>
-  clearRule(input: {
+  clearRule?(input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
     resourceId: string
@@ -93,15 +93,15 @@ export interface ResourceActivationStorePort {
     accountId?: string
     agentId?: string
   }): Promise<void>
-  deleteResource(resourceKind: ActivationResourceKind, resourceId: string, workspaceId?: string): void
+  deleteResource?(resourceKind: ActivationResourceKind, resourceId: string, workspaceId?: string): void
   deleteResourceAsync?(resourceKind: ActivationResourceKind, resourceId: string, workspaceId?: string): Promise<void>
-  deleteResourceForWorkspace(workspaceId: string, resourceKind: ActivationResourceKind, resourceId: string): void
+  deleteResourceForWorkspace?(workspaceId: string, resourceKind: ActivationResourceKind, resourceId: string): void
   deleteResourceForWorkspaceAsync?(
     workspaceId: string,
     resourceKind: ActivationResourceKind,
     resourceId: string,
   ): Promise<void>
-  bundleFor(input: {
+  bundleFor?(input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
     resourceId: string
@@ -115,7 +115,7 @@ export interface ResourceActivationStorePort {
     accountId?: string
     agentOwnerAccountId?: string
   }): Promise<ResourceActivationBundle>
-  bundlesForKind(input: {
+  bundlesForKind?(input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
     accountId?: string
@@ -127,13 +127,13 @@ export interface ResourceActivationStorePort {
     accountId?: string
     agentOwnerAccountId?: string
   }): Promise<Map<string, ResourceActivationBundle>>
-  hasAnyEnabledRule(workspaceId: string, resourceKind: ActivationResourceKind, resourceId: string): boolean
+  hasAnyEnabledRule?(workspaceId: string, resourceKind: ActivationResourceKind, resourceId: string): boolean
   hasAnyEnabledRuleAsync?(
     workspaceId: string,
     resourceKind: ActivationResourceKind,
     resourceId: string,
   ): Promise<boolean>
-  hasAnyEnabledRuleAcrossWorkspaces(
+  hasAnyEnabledRuleAcrossWorkspaces?(
     resourceKind: ActivationResourceKind,
     resourceId: string,
     exclude?: { workspaceId?: string; accountId?: string },
@@ -661,6 +661,11 @@ export interface SqlDriverPort {
   queryNative?<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]>
   queryOneNative?<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T | null>
   executeNative?(sql: string, params?: readonly unknown[]): Promise<SqlRunResult>
+  /**
+   * Optional desktop-only hook allowing local SQLite drivers to adopt legacy `.biu/assets`
+   * trees into the CAS ledger before running asset GC. Cloud/distributed drivers omit this.
+   */
+  adoptLegacyAssets?(): Promise<void> | void
   healthCheck(): Promise<SqlHealthResult>
   close(): Promise<void>
 }

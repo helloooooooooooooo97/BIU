@@ -4,18 +4,19 @@ import {
   ASSET_NAME_RE,
   UPSERT_ATTACHMENT_SQL,
   contentAddressHash,
-  ensureRefTables,
   hashedAssetName,
   hashedAssetRel,
-  isHashedAssetName,
   listCasAssetFiles,
   listDocAssetFiles,
-  replacePageBlockRefs,
   rewriteAssetText,
-  upsertAttachmentRow,
 } from '@biu/host-storage/cas'
-import { rebuildContentRefs } from '@biu/host-storage/editor-content'
 import { tableColumnNames } from './biu-schema.ts'
+import {
+  ensureRefTables,
+  rebuildContentRefs,
+  replacePageBlockRefs,
+  upsertAttachmentRow,
+} from './legacy-content-migrate.ts'
 import { openSqlite } from './sqlite-open.ts'
 
 export {

@@ -13,6 +13,7 @@ import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import * as mcpPlugin from './index.ts'
 import type { McpService } from './index.ts'
+import { readMcpConfig, writeMcpConfig } from './config.ts'
 
 const DOCKER_ENV = {
   ...process.env,
@@ -129,6 +130,44 @@ describe('core-mcp cloud SQL persistence & desktop JSON compatibility', () => {
     } finally {
       await pod.dispose()
       await sqliteDriver.close()
+    }
+  })
+
+  test('cloud mode without SqlDriverPort never reads/writes local mcp.json or .user-enabled files on Pod disk', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'biu-mcp-cloud-no-sql-'))
+    tempDirs.push(root)
+    process.env.BIU_ONLINE = '1'
+    process.env.BIU_HOME = root
+    process.env.BIU_DATA_DIR = join(root, '.biu')
+    delete process.env.BIU_MCP_CONFIG
+
+    assert.deepEqual(readMcpConfig(join(root, '.biu', 'mcp.json')), [])
+    assert.throws(
+      () => writeMcpConfig([], join(root, '.biu', 'mcp.json')),
+      /Local mcp\.json disk persistence is forbidden in cloud mode/,
+    )
+
+    const pod = await createMcpPod(undefined)
+    try {
+      await runWithRequestWorkspace('ws-cloud-nosql', () =>
+        runWithAccount('acc-alice', async () => {
+          await pod.mcp.restore()
+          await pod.mcp.upsert({
+            id: 'mem-http',
+            transport: 'http',
+            url: 'https://mem.example.invalid/mcp',
+            enabled: false,
+          })
+          await pod.mcp.setEnabled('mem-http', false)
+          await pod.mcp.setToolFilterAsync('mem-http', { allow: ['ping'], deny: [] })
+          const listed = await pod.mcp.listServersAsync()
+          assert.equal(listed.some((s) => s.id === 'mem-http'), true)
+          await pod.mcp.remove('mem-http')
+        }),
+      )
+      assert.deepEqual(readdirSync(root), [], 'cloud mode without SqlDriverPort must create ZERO local files or dirs')
+    } finally {
+      await pod.dispose()
     }
   })
 
