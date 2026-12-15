@@ -525,15 +525,31 @@ export interface BlobSignedTicket {
   sig: string
 }
 
+export interface BlobScopeOptions {
+  /** Logical storage namespace (e.g. 'assets', 'channel-uploads', 'artifacts/<sessionId>', 'skills', 'plugins'). */
+  namespace?: string
+  /** Local filesystem root override used only by single-node local drivers; ignored by distributed cloud drivers. */
+  rootDir?: string
+}
+
 export interface BlobStorePort {
   readonly driver: string
-  put(key: string, data: Buffer | Uint8Array | string, opts?: { contentType?: string; rootDir?: string }): Promise<BlobObjectMeta>
-  get(key: string, opts?: { rootDir?: string }): Promise<Buffer | null>
-  head(key: string, opts?: { rootDir?: string }): Promise<BlobObjectMeta | null>
-  delete(key: string, opts?: { rootDir?: string }): Promise<boolean>
-  list(prefix?: string, opts?: { rootDir?: string }): Promise<string[]>
-  putCas(data: Buffer | Uint8Array, opts?: { ext?: string; rootDir?: string }): Promise<{ hash: string; name: string; size: number }>
-  getCas(name: string, opts?: { rootDir?: string }): Promise<Buffer | null>
+  /** True for cross-node distributed object storage drivers (e.g. S3); false/omitted for single-node local drivers. */
+  readonly isDistributed?: boolean
+  put(
+    key: string,
+    data: Buffer | Uint8Array | string,
+    opts?: BlobScopeOptions & { contentType?: string },
+  ): Promise<BlobObjectMeta>
+  get(key: string, opts?: BlobScopeOptions): Promise<Buffer | null>
+  head(key: string, opts?: BlobScopeOptions): Promise<BlobObjectMeta | null>
+  delete(key: string, opts?: BlobScopeOptions): Promise<boolean>
+  list(prefix?: string, opts?: BlobScopeOptions): Promise<string[]>
+  putCas(
+    data: Buffer | Uint8Array,
+    opts?: BlobScopeOptions & { ext?: string; hint?: string },
+  ): Promise<{ hash: string; name: string; size: number }>
+  getCas(name: string, opts?: BlobScopeOptions): Promise<Buffer | null>
   signAssetTicket(input: { accountId: string; workspaceId: string; ttlMs?: number; now?: number }): BlobSignedTicket
   verifyAssetTicket(query: URLSearchParams, now?: number): { accountId: string; workspaceId: string } | null
   resolveDownloadUrl(name: string, ticket?: BlobSignedTicket): string

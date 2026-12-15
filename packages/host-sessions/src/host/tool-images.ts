@@ -243,12 +243,13 @@ async function readChannelUploadDataUrl(
   const safeFile = basename(fileId)
   if (!safeChannel || !safeFile || safeFile.includes('..') || safeFile.endsWith('.meta.json')) return null
   if (blob) {
-    const cacheKey = `blob:${getBlobInstanceId(blob)}:ch:${baseDir ?? ''}:${safeChannel}/${safeFile}`
+    const scope = blob.isDistributed
+      ? { namespace: 'channel-uploads' }
+      : { namespace: 'channel-uploads', rootDir: dataPath(baseDir ?? dataHome(), 'channel-uploads') }
+    const cacheKey = `blob:${getBlobInstanceId(blob)}:ch:${blob.isDistributed ? '' : (baseDir ?? '')}:${safeChannel}/${safeFile}`
     return readCachedBlobDataUrl(cacheKey, async () => {
       try {
-        return await blob.get(`${safeChannel}/${safeFile}`, {
-          rootDir: dataPath(baseDir ?? dataHome(), 'channel-uploads'),
-        })
+        return await blob.get(`${safeChannel}/${safeFile}`, scope)
       } catch {
         return null
       }
@@ -264,21 +265,22 @@ async function readDbAssetDataUrl(name: string, baseDir?: string, blob?: BlobSto
   const root = assetsRootPath(baseDir)
   if (blob) {
     const bid = getBlobInstanceId(blob)
+    const scope = blob.isDistributed ? { namespace: 'assets' } : { namespace: 'assets', rootDir: root }
     if (isHashedAssetName(file)) {
-      const casKey = `blob:${bid}:cas:${file}`
+      const casKey = `blob:${bid}:cas:${blob.isDistributed ? '' : root}:${file}`
       const hashed = await readCachedBlobDataUrl(casKey, async () => {
         try {
-          return await blob.getCas(file, { rootDir: resolve(root, 'hash') })
+          return await blob.getCas(file, scope)
         } catch {
           return null
         }
       })
       if (hashed) return hashed
     }
-    const namedKey = `blob:${bid}:db:${root}:${file}`
+    const namedKey = `blob:${bid}:db:${blob.isDistributed ? '' : root}:${file}`
     return readCachedBlobDataUrl(namedKey, async () => {
       try {
-        return await blob.get(`name/${file}`, { rootDir: root })
+        return await blob.get(`name/${file}`, scope)
       } catch {
         return null
       }
@@ -312,7 +314,7 @@ async function readArtifactDataUrl(
   blob?: BlobStorePort,
 ): Promise<string | null> {
   if (blob) {
-    const cacheKey = `blob:${getBlobInstanceId(blob)}:art:${baseDir ?? ''}:${sessionId}:${name}`
+    const cacheKey = `blob:${getBlobInstanceId(blob)}:art:${blob.isDistributed ? '' : (baseDir ?? '')}:${sessionId}:${name}`
     return readCachedBlobDataUrl(cacheKey, async () => {
       const file = await readArtifactFile(sessionId, name, baseDir, blob)
       return file ? file.data : null

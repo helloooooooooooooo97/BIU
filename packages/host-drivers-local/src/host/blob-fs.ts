@@ -2,9 +2,10 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { Service, type Context } from 'cordis'
-import { assetsRootPath } from '@biu/host-storage/data-dir'
+import { dataHome } from '@biu/host-runtime/data-paths'
+import { assetsRootPath, dataPath } from '@biu/host-storage/data-dir'
 import { contentAddressHash, hashedAssetRel, isHashedAssetName } from '@biu/host-storage/cas'
-import type { BlobObjectMeta, BlobSignedTicket, BlobStorePort } from '@biu/host-runtime/ports'
+import type { BlobObjectMeta, BlobScopeOptions, BlobSignedTicket, BlobStorePort } from '@biu/host-runtime/ports'
 
 const DEFAULT_ASSET_TICKET_TTL_MS = 15 * 60 * 1000
 const MAX_ASSET_TICKET_TTL_MS = 60 * 60 * 1000
@@ -32,6 +33,22 @@ function normalizeRelKey(key: string): string {
   return cleaned
 }
 
+function normalizeBlobNamespace(namespace?: string): string {
+  const raw = String(namespace ?? '').trim()
+  if (!raw) return ''
+  const normalized = raw.replace(/\\/g, '/')
+  if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized) || normalized.includes('\0')) {
+    throw new Error(`invalid blob namespace: ${namespace}`)
+  }
+  const trimmed = normalized.replace(/\/+$/, '')
+  if (!trimmed || trimmed === 'assets') return ''
+  const segments = trimmed.split('/')
+  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) {
+    throw new Error(`invalid blob namespace: ${namespace}`)
+  }
+  return trimmed
+}
+
 function resolveInsideRoot(rootDir: string, key: string): string {
   const base = resolve(rootDir)
   const target = resolve(base, normalizeRelKey(key))
@@ -44,6 +61,7 @@ function resolveInsideRoot(rootDir: string, key: string): string {
 
 export class LocalFsBlobDriver extends Service implements BlobStorePort {
   readonly driver = 'local-fs'
+  readonly isDistributed = false
   private fallbackProcessSecret: Buffer | null = null
   private readonly defaultRootDir?: string
 
@@ -52,8 +70,14 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
     this.defaultRootDir = config?.rootDir
   }
 
-  private root(override?: string): string {
-    return override || this.defaultRootDir || assetsRootPath()
+  private root(opts?: BlobScopeOptions): string {
+    const ns = normalizeBlobNamespace(opts?.namespace)
+    if (opts?.rootDir) return opts.rootDir
+    if (this.defaultRootDir) {
+      return ns ? resolveInsideRoot(this.defaultRootDir, ns) : this.defaultRootDir
+    }
+    if (!ns) return assetsRootPath()
+    return dataPath(dataHome(), ...ns.split('/'))
   }
 
   private signingSecret(): Buffer {
@@ -84,9 +108,9 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
   async put(
     key: string,
     data: Buffer | Uint8Array | string,
-    opts?: { contentType?: string; rootDir?: string },
+    opts?: BlobScopeOptions & { contentType?: string },
   ): Promise<BlobObjectMeta> {
-    const target = resolveInsideRoot(this.root(opts?.rootDir), key)
+    const target = resolveInsideRoot(this.root(opts), key)
     const buf = toBufferView(data)
     await this.writeAtomic(target, buf)
     return {
@@ -98,8 +122,8 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
     }
   }
 
-  async get(key: string, opts?: { rootDir?: string }): Promise<Buffer | null> {
-    const target = resolveInsideRoot(this.root(opts?.rootDir), key)
+  async get(key: string, opts?: BlobScopeOptions): Promise<Buffer | null> {
+    const target = resolveInsideRoot(this.root(opts), key)
     try {
       return await readFile(target)
     } catch (error: any) {
@@ -108,8 +132,8 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
     }
   }
 
-  async head(key: string, opts?: { rootDir?: string }): Promise<BlobObjectMeta | null> {
-    const target = resolveInsideRoot(this.root(opts?.rootDir), key)
+  async head(key: string, opts?: BlobScopeOptions): Promise<BlobObjectMeta | null> {
+    const target = resolveInsideRoot(this.root(opts), key)
     try {
       const info = await stat(target)
       if (!info.isFile()) return null
@@ -124,8 +148,8 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
     }
   }
 
-  async delete(key: string, opts?: { rootDir?: string }): Promise<boolean> {
-    const target = resolveInsideRoot(this.root(opts?.rootDir), key)
+  async delete(key: string, opts?: BlobScopeOptions): Promise<boolean> {
+    const target = resolveInsideRoot(this.root(opts), key)
     try {
       await unlink(target)
       return true
@@ -135,8 +159,8 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
     }
   }
 
-  async list(prefix = '', opts?: { rootDir?: string }): Promise<string[]> {
-    const base = resolve(this.root(opts?.rootDir))
+  async list(prefix = '', opts?: BlobScopeOptions): Promise<string[]> {
+    const base = resolve(this.root(opts))
     const normalizedPrefix = prefix.replace(/\\/g, '/').replace(/^\/+/, '')
     const results: string[] = []
     const walk = async (dir: string) => {
@@ -173,7 +197,7 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
 
   async putCas(
     data: Buffer | Uint8Array,
-    opts?: { ext?: string; hint?: string; rootDir?: string },
+    opts?: BlobScopeOptions & { ext?: string; hint?: string },
   ): Promise<{ hash: string; name: string; size: number }> {
     const buf = toBufferView(data)
     const hash = contentAddressHash(buf)
@@ -187,24 +211,35 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
       hint = 'blob'
     }
     const name = `${hash}${casAssetExtension(hint)}`
-    const relKey = hashedAssetRel(name).replace(/\\/g, '/')
-    const existing = await this.head(relKey, { rootDir: opts?.rootDir })
+    const sharded = hashedAssetRel(name).replace(/\\/g, '/')
+    const useHashPrefix = Boolean(opts?.namespace) || !opts?.rootDir
+    const relKey = useHashPrefix ? `hash/${sharded}` : sharded
+    const scopeOpts: BlobScopeOptions | undefined =
+      opts?.namespace || opts?.rootDir
+        ? { ...(opts?.namespace ? { namespace: opts.namespace } : {}), ...(opts?.rootDir ? { rootDir: opts.rootDir } : {}) }
+        : undefined
+    const existing = await this.head(relKey, scopeOpts)
     if (!existing) {
-      const target = resolveInsideRoot(this.root(opts?.rootDir), relKey)
+      const target = resolveInsideRoot(this.root(scopeOpts), relKey)
       await this.writeAtomic(target, buf)
     }
     return { hash, name, size: buf.length }
   }
 
-  async getCas(name: string, opts?: { rootDir?: string }): Promise<Buffer | null> {
+  async getCas(name: string, opts?: BlobScopeOptions): Promise<Buffer | null> {
     const normalized = String(name ?? '').replace(/\\/g, '/')
     const file = basename(normalized)
     if (!file || file !== normalized || !isHashedAssetName(file)) return null
-    const relKey = hashedAssetRel(file).replace(/\\/g, '/')
-    const sharded = await this.get(relKey, { rootDir: opts?.rootDir })
-    if (sharded !== null) return sharded
-    // Compatibility fallback for flat CAS files written before sharded layout
-    return this.get(file, { rootDir: opts?.rootDir })
+    const sharded = hashedAssetRel(file).replace(/\\/g, '/')
+    const scopeOpts: BlobScopeOptions | undefined =
+      opts?.namespace || opts?.rootDir
+        ? { ...(opts?.namespace ? { namespace: opts.namespace } : {}), ...(opts?.rootDir ? { rootDir: opts.rootDir } : {}) }
+        : undefined
+    return (
+      (await this.get(`hash/${sharded}`, scopeOpts)) ??
+      (await this.get(sharded, scopeOpts)) ??
+      this.get(file, scopeOpts)
+    )
   }
 
   signAssetTicket(input: {

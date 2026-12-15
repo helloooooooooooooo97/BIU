@@ -159,7 +159,7 @@ export class PluginVersionStore {
     const raw = typeof this.options?.blob === 'function' ? this.options.blob() : this.options?.blob
     if (!raw) return null
     if (this.options?.useBlob !== undefined) return this.options.useBlob ? raw : null
-    if (getRuntimePolicy().hostMode === 'cloud' || raw.driver !== 'local') return raw
+    if (getRuntimePolicy().hostMode === 'cloud' || raw.isDistributed === true) return raw
     return null
   }
 

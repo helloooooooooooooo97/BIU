@@ -2,6 +2,8 @@ import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import type { LlmContentPart } from '@biu/host-llm'
 import { dataHome } from '@biu/host-runtime/data-paths'
+import type { BlobStorePort } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { dataPath } from '@biu/host-storage/data-dir'
 import { allocateRecordId } from '@biu/type-file-system'
 import type { ChannelAttachment } from '../shared/channel-types.ts'
@@ -16,11 +18,28 @@ import {
 const MAX_MEM_UPLOADS = 128
 const MAX_MEM_UPLOAD_BYTES = 64 * 1024 * 1024
 
+function sanitizeChannelId(channelId: string): string {
+  return channelId.replace(/[^a-zA-Z0-9_-]/g, '_')
+}
+
 export class ChannelAttachmentStore {
   private memUploads = new Map<string, StoredUpload>()
   private memUploadBytes = 0
 
-  constructor(private useMemoryFallback: () => boolean) {}
+  constructor(
+    private useMemoryFallback: () => boolean,
+    private blob?: BlobStorePort | (() => BlobStorePort | undefined),
+  ) {}
+
+  private resolveBlob(): BlobStorePort | undefined {
+    return typeof this.blob === 'function' ? this.blob() : this.blob
+  }
+
+  private blobScope(blob: BlobStorePort): { namespace: 'channel-uploads'; rootDir?: string } {
+    return blob.isDistributed
+      ? { namespace: 'channel-uploads' }
+      : { namespace: 'channel-uploads', rootDir: dataPath(dataHome(), 'channel-uploads') }
+  }
 
   clearMemoryUploads(): void {
     this.memUploads.clear()
@@ -58,7 +77,7 @@ export class ChannelAttachmentStore {
   }
 
   uploadDirForChannel(channelId: string): string {
-    return dataPath(dataHome(), 'channel-uploads', channelId.replace(/[^a-zA-Z0-9_-]/g, '_'))
+    return dataPath(dataHome(), 'channel-uploads', sanitizeChannelId(channelId))
   }
 
   private prepareUpload(
@@ -93,8 +112,21 @@ export class ChannelAttachmentStore {
     input: { name: string; mime?: string; data: Uint8Array },
   ): Promise<ChannelAttachment> {
     const { fileId, cleanName, mime, attachment } = this.prepareUpload(channelId, input)
-    if (this.useMemoryFallback()) {
+    const blob = this.resolveBlob()
+    if (blob) {
+      const safeChannel = sanitizeChannelId(channelId)
+      const scope = this.blobScope(blob)
+      await Promise.all([
+        blob.put(`${safeChannel}/${fileId}`, input.data, { contentType: mime, ...scope }),
+        blob.put(`${safeChannel}/${fileId}.meta.json`, JSON.stringify({ name: cleanName, mime }), {
+          contentType: 'application/json',
+          ...scope,
+        }),
+      ])
+    } else if (this.useMemoryFallback()) {
       this.setMemUpload(`${channelId}\0${fileId}`, { name: cleanName, mime, data: input.data })
+    } else if (getRuntimePolicy().hostMode === 'cloud') {
+      throw new Error('BlobStorePort is required for channel uploads in cloud mode')
     } else {
       const dir = this.uploadDirForChannel(channelId)
       await mkdir(dir, { recursive: true })
@@ -109,6 +141,8 @@ export class ChannelAttachmentStore {
   async uploadFilePath(channelId: string, fileId: string): Promise<string | null> {
     const safeId = basename(String(fileId ?? '').trim())
     if (!safeId || safeId.includes('..') || safeId.endsWith('.meta.json')) return null
+    const blob = this.resolveBlob()
+    if (getRuntimePolicy().hostMode === 'cloud' || blob?.isDistributed) return null
     const filePath = join(this.uploadDirForChannel(channelId), safeId)
     try {
       await access(filePath)
@@ -123,6 +157,27 @@ export class ChannelAttachmentStore {
     if (!safeId || safeId.includes('..') || safeId.endsWith('.meta.json')) return null
     const mem = this.memUploads.get(`${channelId}\0${safeId}`)
     if (mem) return mem
+    const blob = this.resolveBlob()
+    if (blob) {
+      const safeChannel = sanitizeChannelId(channelId)
+      const scope = this.blobScope(blob)
+      const data = await blob.get(`${safeChannel}/${safeId}`, scope)
+      if (!data) return null
+      let name = safeId
+      let mime = guessMime(safeId)
+      try {
+        const rawMeta = await blob.get(`${safeChannel}/${safeId}.meta.json`, scope)
+        if (rawMeta) {
+          const meta = safeJsonParse<{ name?: string; mime?: string }>(rawMeta.toString('utf8'), {})
+          if (meta.name) name = meta.name
+          if (meta.mime) mime = meta.mime
+        }
+      } catch {
+        /* optional metadata sidecar */
+      }
+      return { name, mime, data }
+    }
+    if (getRuntimePolicy().hostMode === 'cloud') return null
     const dir = this.uploadDirForChannel(channelId)
     const filePath = join(dir, safeId)
     let data: Uint8Array

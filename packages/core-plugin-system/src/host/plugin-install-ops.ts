@@ -57,24 +57,22 @@ export async function copyReferencedPluginAssets(opts: {
     throw new Error('destDir is required for copyReferencedPluginAssets')
   }
   const blob = opts.blob
+  const assetScope =
+    !blob.isDistributed && opts.assetsDir
+      ? { namespace: 'assets', rootDir: opts.assetsDir }
+      : { namespace: 'assets' }
   const names = [...assetNamesFromMarkdown(opts.body)]
   let next = opts.body
   for (const name of names) {
     let bytes: Buffer | null = null
     if (isHashedAssetName(name)) {
-      bytes =
-        (await blob.getCas(name, { rootDir: join(opts.assetsDir, 'hash') })) ??
-        (await blob.getCas(name))
+      bytes = await blob.getCas(name, assetScope)
     }
     if (!bytes) {
-      bytes =
-        (await blob.get(`name/${name}`, { rootDir: opts.assetsDir })) ??
-        (await blob.get(`name/${name}`))
+      bytes = await blob.get(`name/${name}`, assetScope)
     }
     if (!bytes) {
-      bytes =
-        (await blob.get(name, { rootDir: opts.assetsDir })) ??
-        (await blob.get(name))
+      bytes = await blob.get(name, assetScope)
     }
     if (!bytes) throw new Error(`pack missing asset: ${name}`)
     const target = join(cleanDestDir, 'assets', name)

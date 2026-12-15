@@ -572,3 +572,33 @@ test('SkillsStore uses /skills editor_content key, honors empty notes, falls bac
     else process.env.BIU_HOME = prevHome
   }
 })
+
+test('SkillsStore uses isDistributed capability flag instead of driver string check (LocalFsBlobDriver stays local in desktop mode)', async () => {
+  const { Context } = await import('cordis')
+  const { LocalFsBlobDriver } = await import('../../../host-drivers-local/src/host/blob-fs.ts')
+  const prevOnline = process.env.BIU_ONLINE
+  const dir = mkdtempSync(join(tmpdir(), 'skills-blob-cap-'))
+  const ctx = new Context()
+  try {
+    delete process.env.BIU_ONLINE
+    const localBlob = new LocalFsBlobDriver(ctx, { rootDir: dir })
+    const desktopStore = new SkillsStore(join(dir, 'skills'), 'ws-1', { blob: localBlob })
+    assert.equal(localBlob.driver, 'local-fs')
+    assert.equal(localBlob.isDistributed, false)
+    assert.equal(desktopStore.isBlobBacked(), false, 'LocalFsBlobDriver must NOT trigger cloud blob mode in desktop')
+
+    const distBlob = Object.create(localBlob, {
+      isDistributed: { value: true, enumerable: true },
+    }) as import('@biu/host-runtime/ports').BlobStorePort
+    const distStore = new SkillsStore(join(dir, 'skills'), 'ws-1', { blob: distBlob })
+    assert.equal(distStore.isBlobBacked(), true, 'distributed BlobStorePort must enable blob-backed skill storage')
+
+    process.env.BIU_ONLINE = '1'
+    assert.equal(desktopStore.isBlobBacked(), true, 'cloud hostMode must enable blob-backed skill storage')
+  } finally {
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+    await ctx.fiber.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

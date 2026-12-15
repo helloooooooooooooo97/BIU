@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdirSync, utimesSync, writeFileSync, existsSync, mkdtempSync } from 'node:fs'
+import { mkdirSync, utimesSync, writeFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
@@ -161,6 +161,7 @@ function createMockS3BlobStore() {
 
   const blob: BlobStorePort = {
     driver: 's3',
+    isDistributed: true,
     async put(key, data) {
       const buf = typeof data === 'string' ? Buffer.from(data) : Buffer.from(data)
       const now = Date.now()
@@ -633,5 +634,40 @@ test('PG mode: liveAssetNames and gcCasAssetsAsync scan all ws_% and public sche
     wsADb.close()
     wsBDb.close()
     publicDb.close()
+  }
+})
+
+test('gcCasAssetsAsync skips channel-uploads, artifacts, skills, and plugins namespaces on distributed BlobStorePort', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'gc-blob-ns-guard-'))
+  const db = openAndMigrateBiu(join(root, 'biu.sqlite'))
+  const store = createMockS3BlobStore()
+  const now = Date.now()
+  const stale = now - ASSET_GC_GRACE_MS - 60_000
+  try {
+    store.objects.set('name/orphan.json', { data: Buffer.from('{}'), updatedAt: stale })
+    store.objects.set('channel-uploads/ch_1/shot.png', { data: Buffer.from('img'), updatedAt: stale })
+    store.objects.set('artifacts/sess_1/clip.png', { data: Buffer.from('img'), updatedAt: stale })
+    store.objects.set('skills/ws_1/demo.md', { data: Buffer.from('md'), updatedAt: stale })
+    store.objects.set('plugins/p1/index.json', { data: Buffer.from('{}'), updatedAt: stale })
+
+    const pass1 = await gcCasAssetsAsync({ db, assetsDir: join(root, 'pod-local-assets'), blob: store.blob, now, fuseMin: 99 })
+    assert.deepEqual(pass1.pending, ['orphan.json'])
+
+    const pass2 = await gcCasAssetsAsync({
+      db,
+      assetsDir: join(root, 'pod-local-assets'),
+      blob: store.blob,
+      now: now + ASSET_GC_CANDIDATE_MS + 1000,
+      fuseMin: 99,
+    })
+    assert.deepEqual(pass2.deleted, ['orphan.json'])
+    assert.equal(store.objects.has('name/orphan.json'), false)
+    assert.equal(store.objects.has('channel-uploads/ch_1/shot.png'), true)
+    assert.equal(store.objects.has('artifacts/sess_1/clip.png'), true)
+    assert.equal(store.objects.has('skills/ws_1/demo.md'), true)
+    assert.equal(store.objects.has('plugins/p1/index.json'), true)
+  } finally {
+    db.close()
+    rmSync(root, { recursive: true, force: true })
   }
 })

@@ -5,7 +5,14 @@ import { BoundedMap } from '@biu/web-client/cache'
 import type { CollectionSpec } from '@biu/type-file-system'
 import type { LlmConfig } from '@biu/host-llm'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
-import { getObservabilityPort, getSqlDriverPort, type ObservabilityPort, type SqlDriverPort } from '@biu/host-runtime/ports'
+import {
+  getBlobPort,
+  getObservabilityPort,
+  getSqlDriverPort,
+  type BlobStorePort,
+  type ObservabilityPort,
+  type SqlDriverPort,
+} from '@biu/host-runtime/ports'
 import type { TenantRevokedEvent } from '@biu/host-runtime/tenant-state'
 import type {
   ChannelAccessMode,
@@ -89,7 +96,7 @@ export class ChannelService {
   constructor(
     private ctx: Context,
     private resolveLlmClient: ChannelLlmResolver,
-    opts?: { db?: SqliteDbHandle; sqlDriver?: SqlDriverPort },
+    opts?: { db?: SqliteDbHandle; sqlDriver?: SqlDriverPort; blob?: BlobStorePort },
   ) {
     this.dbHandle = new ChannelDbHandle(opts?.db ?? null, opts?.sqlDriver ?? (opts?.db ? null : (getSqlDriverPort(ctx) ?? null)))
     if (!opts?.db && !opts?.sqlDriver && typeof ctx.inject === 'function') {
@@ -109,7 +116,10 @@ export class ChannelService {
       }
     }
     this.access = new ChannelAccessHelper(ctx, this.dbHandle)
-    this.attachments = new ChannelAttachmentStore(() => this.dbHandle.hasOverride() || isVitestRuntime())
+    this.attachments = new ChannelAttachmentStore(
+      () => this.dbHandle.hasOverride() || isVitestRuntime(),
+      () => opts?.blob ?? getBlobPort(ctx),
+    )
     this.runner = new ChannelAgentRunner(this.dbHandle, this.access, this.attachments, resolveLlmClient, {
       insertMessage: (input, workspaceId) => this.asyncOps.insertMessageAsync(input, workspaceId),
       updateApprovalMessageStatus: (channelId, approvalId, status, targetAccountId, workspaceId) =>

@@ -368,7 +368,7 @@ export type SkillsStoreOptions = {
   isIdTakenAsync?: (id: string) => Promise<boolean>
   canReuseDraft?: (id: string) => boolean | Promise<boolean>
   canReuseDraftAsync?: (id: string) => Promise<boolean>
-  /** Async SQL driver for editor_content persistence (zero sync DatabaseSync calls). */
+  /** Async SQL driver for editor_content persistence (zero sync SQLite handle calls). */
   sql?: SqlDriverPort | (() => SqlDriverPort | undefined)
   /** Distributed/object BlobStorePort used in cloud mode (zero local disk writes). */
   blob?: BlobStorePort | (() => BlobStorePort | undefined)
@@ -443,7 +443,7 @@ export class SkillsStore {
     const raw = typeof this.options?.blob === 'function' ? this.options.blob() : this.options?.blob
     if (!raw) return null
     if (this.options?.useBlob !== undefined) return this.options.useBlob ? raw : null
-    if (getRuntimePolicy().hostMode === 'cloud' || raw.driver !== 'local') return raw
+    if (getRuntimePolicy().hostMode === 'cloud' || raw.isDistributed === true) return raw
     return null
   }
 

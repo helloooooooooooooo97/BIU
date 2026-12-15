@@ -843,6 +843,7 @@ test('PagesStore.gcAssets runs gcCasAssetsAsync on PostgreSQL without touching S
 
     const blob: import('@biu/host-runtime/ports').BlobStorePort = {
       driver: 's3',
+      isDistributed: true,
       async put(key, data) {
         const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data)
         objects.set(key, { data: buf, updatedAt: Date.now() })
@@ -908,5 +909,69 @@ test('PagesStore.gcAssets runs gcCasAssetsAsync on PostgreSQL without touching S
   } finally {
     if (prevDatabaseUrl === undefined) delete process.env.DATABASE_URL
     else process.env.DATABASE_URL = prevDatabaseUrl
+  }
+})
+
+test('PagesStore shares canonical name/ S3 keys across pods and matches FileSystemAssets without pod-local rootDir drift', async () => {
+  const { rm } = await import('node:fs/promises')
+  const { GetObjectCommand, PutObjectCommand } = await import('@aws-sdk/client-s3')
+  const { S3BlobDriver } = await import('../../../host-drivers-cloud/src/host/s3-blob.ts')
+  const { FileSystemAssets } = await import('../../../core-file-system/src/host/assets-store.ts')
+
+  const rootA = await mkdtemp(join(tmpdir(), 'page-s3-pod-a-'))
+  const rootB = await mkdtemp(join(tmpdir(), 'page-s3-pod-b-'))
+  const ctxA = new Context()
+  const ctxB = new Context()
+  const s3Ctx = new Context()
+  const objects = new Map<string, Buffer>()
+  const mockClient = {
+    async send(cmd: unknown) {
+      if (cmd instanceof PutObjectCommand) {
+        const raw = cmd.input.Body
+        objects.set(cmd.input.Key!, Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array))
+        return {}
+      }
+      if (cmd instanceof GetObjectCommand) {
+        const buf = objects.get(cmd.input.Key!)
+        if (!buf) {
+          const err = new Error('NoSuchKey') as Error & { name: string; $metadata: { httpStatusCode: number } }
+          err.name = 'NoSuchKey'
+          err.$metadata = { httpStatusCode: 404 }
+          throw err
+        }
+        return { Body: { transformToByteArray: async () => new Uint8Array(buf) } }
+      }
+      throw new Error(`unexpected cmd: ${String(cmd)}`)
+    },
+    destroy() {},
+  }
+
+  try {
+    await ctxA.plugin(tools)
+    await ctxA.plugin(fsPlugin, { root: rootA })
+    await ctxB.plugin(tools)
+    await ctxB.plugin(fsPlugin, { root: rootB })
+    const s3 = new S3BlobDriver(s3Ctx, { bucket: 'biu-pages', prefix: 'biu/', client: mockClient as never })
+
+    const podA = new PagesStore(ctxA.fs.workspace as never, join(rootA, '.biu/assets'), s3)
+    const podB = new PagesStore(ctxB.fs.workspace as never, join(rootB, '.biu/assets'), s3)
+    const fsAssets = new FileSystemAssets(join(rootB, '.biu/assets'), s3)
+
+    const written = await podA.writeAsset('board-sync.json', '{"nodes":42}')
+    assert.equal(objects.has('biu/name/board-sync.json'), true, 'PagesStore must write canonical biu/name/<file> key')
+    assert.equal([...objects.keys()].some((k) => k.includes('roots/')), false)
+
+    // Pod B PagesStore and FileSystemAssets both read the exact same S3 object
+    const fromPodB = await podB.readAsset('board-sync.json')
+    assert.equal(fromPodB.bytes.toString('utf8'), '{"nodes":42}')
+    assert.equal(fromPodB.etag, written.etag)
+    const fromFsAssets = await fsAssets.readDoc('board-sync.json')
+    assert.equal(fromFsAssets.bytes.toString('utf8'), '{"nodes":42}')
+  } finally {
+    await s3Ctx.fiber.dispose()
+    await ctxA.fiber.dispose()
+    await ctxB.fiber.dispose()
+    await rm(rootA, { recursive: true, force: true })
+    await rm(rootB, { recursive: true, force: true })
   }
 })

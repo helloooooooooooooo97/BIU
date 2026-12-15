@@ -27,6 +27,7 @@ function createMemoryS3BlobStore(): BlobStorePort & { objects: Map<string, Buffe
   const objects = new Map<string, Buffer>()
   return {
     driver: 's3',
+    isDistributed: true,
     objects,
     async put(key, data) {
       const buf = Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(data)

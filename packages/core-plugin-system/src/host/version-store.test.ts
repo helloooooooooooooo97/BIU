@@ -611,6 +611,7 @@ test('PluginVersionStore cloud BlobStorePort shares releases, sources, zips, and
     const objects = new Map<string, Buffer>()
     const sharedBlob = {
       driver: 's3',
+      isDistributed: true,
       async put(key: string, data: Buffer | Uint8Array | string) {
         const buf = Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(data)
         objects.set(key, buf)
@@ -707,5 +708,37 @@ test('PluginVersionStore cloud BlobStorePort shares releases, sources, zips, and
     else process.env.BIU_ONLINE = prevOnline
     await rm(podADir, { recursive: true, force: true })
     await rm(podBDir, { recursive: true, force: true })
+  }
+})
+
+test('PluginVersionStore checks isDistributed instead of driver name so LocalFsBlobDriver stays local in desktop mode', async () => {
+  const { Context } = await import('cordis')
+  const { LocalFsBlobDriver } = await import('../../../host-drivers-local/src/host/blob-fs.ts')
+  const prevOnline = process.env.BIU_ONLINE
+  const dir = await mkdtemp(join(tmpdir(), 'biu-plug-cap-'))
+  const ctx = new Context()
+  try {
+    delete process.env.BIU_ONLINE
+    const localBlob = new LocalFsBlobDriver(ctx, { rootDir: dir })
+    const desktopVersions = new PluginVersionStore(join(dir, '.plugin-versions'), { blob: localBlob })
+    assert.equal(localBlob.driver, 'local-fs')
+    assert.equal(localBlob.isDistributed, false)
+    assert.equal(desktopVersions.isBlobBacked(), false, 'LocalFsBlobDriver must NOT trigger cloud blob mode in desktop')
+
+    const distBlob = Object.create(localBlob, {
+      isDistributed: { value: true, enumerable: true },
+    }) as import('@biu/host-runtime/ports').BlobStorePort
+    const distVersions = new PluginVersionStore(join(dir, '.plugin-versions'), {
+      blob: distBlob,
+    })
+    assert.equal(distVersions.isBlobBacked(), true, 'distributed BlobStorePort must enable blob-backed plugin versions')
+
+    process.env.BIU_ONLINE = '1'
+    assert.equal(desktopVersions.isBlobBacked(), true, 'cloud hostMode must enable blob-backed plugin versions')
+  } finally {
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+    await ctx.fiber.dispose()
+    await rm(dir, { recursive: true, force: true })
   }
 })

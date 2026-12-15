@@ -438,6 +438,10 @@ export class PagesStore {
     }
   }
 
+  private assetBlobScope(): { namespace: 'assets'; rootDir?: string } {
+    return this.blob?.isDistributed ? { namespace: 'assets' } : { namespace: 'assets', rootDir: this.assetsDir }
+  }
+
   async writeAsset(name: string, content: string | Buffer | Uint8Array, opts?: { etag?: string }) {
     const file = basename(name)
     if (!file || file !== name.replace(/\\/g, '/') || !isPageAssetFileName(file)) throw new Error('invalid asset')
@@ -448,7 +452,8 @@ export class PagesStore {
     if (this.blob) {
       const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content)
       const expected = parseIfMatch(opts?.etag)
-      const existing = await this.blob.get(`name/${file}`, { rootDir: this.assetsDir })
+      const scope = this.assetBlobScope()
+      const existing = await this.blob.get(`name/${file}`, scope)
       const current = existing ? contentAddressHash(existing) : ''
       if (current) {
         if (!expected || expected !== current) {
@@ -457,7 +462,7 @@ export class PagesStore {
       } else if (expected) {
         throw new AssetConflictError('')
       }
-      const meta = await this.blob.put(`name/${file}`, buf, { contentType: mime, rootDir: this.assetsDir })
+      const meta = await this.blob.put(`name/${file}`, buf, { contentType: mime, ...scope })
       writtenName = file
       writtenEtag = meta.etag ?? contentAddressHash(buf)
       writtenBytes = meta.size
@@ -483,7 +488,7 @@ export class PagesStore {
     const file = basename(name)
     if (!file || file !== name.replace(/\\/g, '/')) throw new Error('invalid asset')
     if (this.blob) {
-      const bytes = await this.blob.get(`name/${file}`, { rootDir: this.assetsDir })
+      const bytes = await this.blob.get(`name/${file}`, this.assetBlobScope())
       if (!bytes) throw new Error('not found')
       return { bytes, type: mimeOf(file), etag: contentAddressHash(bytes) }
     }
