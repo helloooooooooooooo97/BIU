@@ -66,7 +66,6 @@ export type BrowserViewCrudOptions = {
   wrapCells: boolean
   truncateCells: boolean
   freezeTitle: boolean
-  query: string
   listedViews: (path: string, user: SavedView[]) => SavedView[]
   paintListedViews: (path: string) => SavedView[]
   rankListedViews: (listed: SavedView[], order?: SavedView[]) => SavedView[]
@@ -112,7 +111,6 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
     wrapCells,
     truncateCells,
     freezeTitle,
-    query,
     listedViews,
     paintListedViews,
     rankListedViews,
@@ -327,6 +325,7 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
     const baseView: SavedView = source
       ? {
           ...source,
+          query: '',
           ...viewOverrides,
           id: newSavedViewId(),
           name: uniqueViewName(fsT('mutation.viewCopy', { name: source.name })),
@@ -355,7 +354,7 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
           wrap: wrapCells,
           truncate: truncateCells,
           freezeTitle,
-          query,
+          query: '',
           columnWidths,
           ...viewOverrides,
         }

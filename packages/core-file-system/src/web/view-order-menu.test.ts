@@ -54,7 +54,6 @@ test('persistViewOrder stores per-user viewOrder in workspace prefs without muta
       wrapCells: false,
       truncateCells: true,
       freezeTitle: false,
-      query: '',
       listedViews: (_p, user) => user,
       paintListedViews: () => viewsRef.current,
       rankListedViews,
