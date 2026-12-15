@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { basename } from 'node:path'
 import {
   DeleteObjectCommand,
@@ -15,6 +15,7 @@ import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
   getObservabilityPort,
   type BlobObjectMeta,
+  type BlobScopeOptions,
   type BlobSignedTicket,
   type BlobStorePort,
   type ObservabilityPort,
@@ -58,25 +59,20 @@ export function normalizeBlobKey(key: string): string {
   return cleaned
 }
 
-export function deriveS3RootPrefix(rootDir?: string): string {
-  const raw = String(rootDir ?? '').trim()
+export function normalizeBlobNamespace(namespace?: string): string {
+  const raw = String(namespace ?? '').trim()
   if (!raw) return ''
   const normalized = raw.replace(/\\/g, '/')
-  const segments = normalized.split('/').filter(Boolean)
-  if (segments.some((seg) => seg === '..')) {
-    throw new Error(`invalid blob rootDir: ${rootDir}`)
+  if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized) || normalized.includes('\0')) {
+    throw new Error(`invalid blob namespace: ${namespace}`)
   }
-  const isAbsolute = normalized.startsWith('/') || /^[a-zA-Z]:\//.test(normalized)
-  if (!isAbsolute) {
-    const safe = segments.filter((seg) => seg !== '.').join('/')
-    return safe ? `${safe}/` : ''
+  const trimmed = normalized.replace(/\/+$/, '')
+  if (!trimmed || trimmed === 'assets') return ''
+  const segments = trimmed.split('/')
+  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) {
+    throw new Error(`invalid blob namespace: ${namespace}`)
   }
-  const hash = createHash('sha256').update(normalized).digest('hex').slice(0, 16)
-  const tail = segments
-    .slice(-2)
-    .map((seg) => seg.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '') || '_')
-    .join('/')
-  return `roots/${hash}/${tail}/`
+  return `${trimmed}/`
 }
 
 function isTestRuntimeEnv(env: Record<string, string | undefined>): boolean {
@@ -164,6 +160,7 @@ function presignGetUrl(cfg: ResolvedS3Config, fullKey: string, ttlSec: number, n
 
 export class S3BlobDriver extends Service implements BlobStorePort {
   readonly driver = 's3'
+  readonly isDistributed = true
   private readonly cfg: ResolvedS3Config
   private readonly s3: S3Client
   private fallbackSecret: Buffer | null = null
@@ -237,7 +234,7 @@ export class S3BlobDriver extends Service implements BlobStorePort {
     }
   }
 
-  private fullKey = (rel: string, rootDir?: string) => `${this.cfg.prefix}${deriveS3RootPrefix(rootDir)}${rel}`
+  private fullKey = (rel: string, namespace?: string) => `${this.cfg.prefix}${normalizeBlobNamespace(namespace)}${rel}`
 
   private async exec<T>(
     method: string,
@@ -275,11 +272,15 @@ export class S3BlobDriver extends Service implements BlobStorePort {
     return createHmac('sha256', secret).update(`biu-asset-v1\n${uid}\n${ws}\n${exp}`).digest('base64url')
   }
 
-  async put(key: string, data: Buffer | Uint8Array | string, opts?: { contentType?: string; rootDir?: string }): Promise<BlobObjectMeta> {
+  async put(
+    key: string,
+    data: Buffer | Uint8Array | string,
+    opts?: BlobScopeOptions & { contentType?: string },
+  ): Promise<BlobObjectMeta> {
     const relKey = normalizeBlobKey(key)
     const buf = toBuffer(data)
     const sha256 = contentAddressHash(buf)
-    const fk = this.fullKey(relKey, opts?.rootDir)
+    const fk = this.fullKey(relKey, opts?.namespace)
     this.putsCount += 1
     await this.exec('PUT', fk, (o) =>
       this.s3.send(
@@ -296,8 +297,8 @@ export class S3BlobDriver extends Service implements BlobStorePort {
     return { key: relKey, size: buf.length, contentType: opts?.contentType, etag: sha256, updatedAt: Date.now() }
   }
 
-  async get(key: string, opts?: { rootDir?: string }): Promise<Buffer | null> {
-    const fk = this.fullKey(normalizeBlobKey(key), opts?.rootDir)
+  async get(key: string, opts?: BlobScopeOptions): Promise<Buffer | null> {
+    const fk = this.fullKey(normalizeBlobKey(key), opts?.namespace)
     this.getsCount += 1
     return this.exec(
       'GET',
@@ -336,9 +337,9 @@ export class S3BlobDriver extends Service implements BlobStorePort {
     )
   }
 
-  async head(key: string, opts?: { rootDir?: string }): Promise<BlobObjectMeta | null> {
+  async head(key: string, opts?: BlobScopeOptions): Promise<BlobObjectMeta | null> {
     const relKey = normalizeBlobKey(key)
-    const fk = this.fullKey(relKey, opts?.rootDir)
+    const fk = this.fullKey(relKey, opts?.namespace)
     const res = await this.exec('HEAD', fk, (o) => this.s3.send(new HeadObjectCommand({ Bucket: this.cfg.bucket, Key: fk }), o), true)
     if (!res) return null
     const metaSha = String(res.Metadata?.sha256 ?? '').trim().toLowerCase()
@@ -352,16 +353,16 @@ export class S3BlobDriver extends Service implements BlobStorePort {
     }
   }
 
-  async delete(key: string, opts?: { rootDir?: string }): Promise<boolean> {
-    const fk = this.fullKey(normalizeBlobKey(key), opts?.rootDir)
+  async delete(key: string, opts?: BlobScopeOptions): Promise<boolean> {
+    const fk = this.fullKey(normalizeBlobKey(key), opts?.namespace)
     this.deletesCount += 1
     return (await this.exec('DELETE', fk, (o) => this.s3.send(new DeleteObjectCommand({ Bucket: this.cfg.bucket, Key: fk }), o), true)) !== null
   }
 
-  async list(prefix = '', opts?: { rootDir?: string }): Promise<string[]> {
+  async list(prefix = '', opts?: BlobScopeOptions): Promise<string[]> {
     const cleaned = String(prefix ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
     if (cleaned && cleaned.split('/').some((seg) => seg === '.' || seg === '..')) throw new Error(`invalid blob prefix: ${prefix}`)
-    const basePrefix = `${this.cfg.prefix}${deriveS3RootPrefix(opts?.rootDir)}`
+    const basePrefix = `${this.cfg.prefix}${normalizeBlobNamespace(opts?.namespace)}`
     const fullPrefix = `${basePrefix}${cleaned}`
     const results: string[] = []
     let token: string | undefined
@@ -381,7 +382,10 @@ export class S3BlobDriver extends Service implements BlobStorePort {
     return results.sort()
   }
 
-  async putCas(data: Buffer | Uint8Array, opts?: { ext?: string; hint?: string; rootDir?: string }): Promise<{ hash: string; name: string; size: number }> {
+  async putCas(
+    data: Buffer | Uint8Array,
+    opts?: BlobScopeOptions & { ext?: string; hint?: string },
+  ): Promise<{ hash: string; name: string; size: number }> {
     const buf = toBuffer(data)
     const hash = contentAddressHash(buf)
     const hint = opts?.hint ?? (opts?.ext?.trim() ? `blob${opts.ext.trim().startsWith('.') ? opts.ext.trim() : `.${opts.ext.trim()}`}` : 'blob')
@@ -391,16 +395,16 @@ export class S3BlobDriver extends Service implements BlobStorePort {
     if (ext && !/^\.[a-z0-9]{1,12}$/.test(ext)) throw new Error('invalid asset')
     const name = `${hash}${ext}`
     const relKey = `hash/${hashedAssetRel(name).replace(/\\/g, '/')}`
-    const scopeOpts = opts?.rootDir ? { rootDir: opts.rootDir } : undefined
+    const scopeOpts = opts?.namespace ? { namespace: opts.namespace } : undefined
     if (!(await this.head(relKey, scopeOpts))) await this.put(relKey, buf, scopeOpts)
     return { hash, name, size: buf.length }
   }
 
-  async getCas(name: string, opts?: { rootDir?: string }): Promise<Buffer | null> {
+  async getCas(name: string, opts?: BlobScopeOptions): Promise<Buffer | null> {
     const normalized = String(name ?? '').replace(/\\/g, '/')
     const file = basename(normalized)
     if (!file || file !== normalized || !isHashedAssetName(file)) return null
-    const scopeOpts = opts?.rootDir ? { rootDir: opts.rootDir } : undefined
+    const scopeOpts = opts?.namespace ? { namespace: opts.namespace } : undefined
     const sharded = hashedAssetRel(file).replace(/\\/g, '/')
     return (
       (await this.get(`hash/${sharded}`, scopeOpts)) ??

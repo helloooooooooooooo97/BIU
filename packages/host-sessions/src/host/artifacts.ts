@@ -31,6 +31,19 @@ export function artifactsDir(sessionId: string, baseDir = dataHome()) {
   return join(dataDir(baseDir), 'artifacts', sessionId)
 }
 
+function artifactBlobScope(
+  sessionId: string,
+  baseDir: string,
+  blob: BlobStorePort,
+): { namespace: string; rootDir?: string } {
+  const safeSession = String(sessionId ?? '').trim()
+  if (!safeSession || safeSession.includes('/') || safeSession.includes('\\') || safeSession.includes('..')) {
+    throw new Error(`invalid session id: ${sessionId}`)
+  }
+  const namespace = `artifacts/${safeSession}`
+  return blob.isDistributed ? { namespace } : { namespace, rootDir: artifactsDir(safeSession, baseDir) }
+}
+
 export function artifactMime(name: string) {
   switch (extname(name).toLowerCase()) {
     case '.png':
@@ -255,7 +268,7 @@ export async function ingestSessionImages(options: {
     const name = safeArtifactName(realFull, used)
     const mime = artifactMime(name)
     if (blob) {
-      await blob.put(name, head, { contentType: mime, rootDir: dir })
+      await blob.put(name, head, { contentType: mime, ...artifactBlobScope(sessionId, baseDir, blob) })
     } else {
       const dest = join(dir, name)
       await writeFile(dest, head)
@@ -338,10 +351,11 @@ export async function persistPastedImages(
 ): Promise<PastedImage[]> {
   if (!sessionId || !images.length) return []
   const dir = artifactsDir(sessionId, baseDir)
+  const blobScope = blob ? artifactBlobScope(sessionId, baseDir, blob) : undefined
   const used = new Set<string>()
-  if (blob) {
+  if (blob && blobScope) {
     try {
-      for (const entry of await blob.list('', { rootDir: dir })) used.add(basename(entry))
+      for (const entry of await blob.list('', blobScope)) used.add(basename(entry))
     } catch {
       /* empty prefix */
     }
@@ -360,8 +374,8 @@ export async function persistPastedImages(
     const hint = String(item.name ?? '').trim() || `paste${extForMime(decoded.mime)}`
     const name = safeArtifactName(hint.endsWith(extForMime(decoded.mime)) ? hint : `${hint}${extForMime(decoded.mime)}`, used)
     const dest = join(dir, name)
-    if (blob) {
-      await blob.put(name, decoded.data, { contentType: decoded.mime, rootDir: dir })
+    if (blob && blobScope) {
+      await blob.put(name, decoded.data, { contentType: decoded.mime, ...blobScope })
     } else {
       await writeFile(dest, decoded.data)
     }
@@ -396,10 +410,11 @@ export async function persistDroppedFile(
   if (file.data.byteLength > MAX_DROPPED_FILE_BYTES) throw new Error('file too large')
   const data = Buffer.from(file.data)
   const dir = artifactsDir(sessionId, baseDir)
+  const blobScope = blob ? artifactBlobScope(sessionId, baseDir, blob) : undefined
   const used = new Set<string>()
-  if (blob) {
+  if (blob && blobScope) {
     try {
-      for (const entry of await blob.list('', { rootDir: dir })) used.add(basename(entry))
+      for (const entry of await blob.list('', blobScope)) used.add(basename(entry))
     } catch {
       /* empty prefix */
     }
@@ -415,8 +430,8 @@ export async function persistDroppedFile(
   const name = safeArtifactName(hint, used, '.bin')
   const dest = join(dir, name)
   const mime = String(file.mime ?? '').trim() || artifactMime(name)
-  if (blob) {
-    await blob.put(name, data, { contentType: mime, rootDir: dir })
+  if (blob && blobScope) {
+    await blob.put(name, data, { contentType: mime, ...blobScope })
   } else {
     await writeFile(dest, data)
   }
@@ -456,7 +471,7 @@ export async function readArtifactFile(sessionId: string, name: string, baseDir 
   if (!full) return null
   if (blob) {
     try {
-      const data = await blob.get(name, { rootDir: artifactsDir(sessionId, baseDir) })
+      const data = await blob.get(name, artifactBlobScope(sessionId, baseDir, blob))
       if (!data) return null
       return { path: full, data, mime: artifactMime(name) }
     } catch {

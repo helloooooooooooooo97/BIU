@@ -22,9 +22,7 @@ function quotePgIdentifier(ident: string): string {
 
 export { parseFrontmatterBody }
 
-type DatabaseSync = SqliteDbHandle
-
-const ensuredCandidatesDbs = new WeakSet<DatabaseSync>()
+const ensuredCandidatesDbs = new WeakSet<SqliteDbHandle>()
 const ensuredCandidatesDrivers = new WeakSet<SqlDriverPort>()
 const ensuringCandidatesDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
 const BLOCK_ASSET_KEY_RE = /"(?:file|dataFile|src|href|bgm|poster|cover|url|audio|video|image|script|tracks)"/
@@ -80,7 +78,7 @@ function scanDocJsonAssets(docJson: string, live: Set<string>) {
   }
 }
 
-function isRawDbInTransaction(db: DatabaseSync): boolean {
+function isRawDbInTransaction(db: SqliteDbHandle): boolean {
   const raw = unwrapSqliteHandle(db)
   try {
     return Boolean((raw as unknown as { isTransaction?: boolean }).isTransaction)
@@ -90,8 +88,8 @@ function isRawDbInTransaction(db: DatabaseSync): boolean {
 }
 
 async function runGcDbTx<T>(
-  db: DatabaseSync,
-  runInDbTx: (<R>(targetDb: DatabaseSync, fn: () => R | Promise<R>) => Promise<R>) | undefined,
+  db: SqliteDbHandle,
+  runInDbTx: (<R>(targetDb: SqliteDbHandle, fn: () => R | Promise<R>) => Promise<R>) | undefined,
   fn: () => T,
 ): Promise<T> {
   if (runInDbTx) {
@@ -129,7 +127,7 @@ async function runGcDbTx<T>(
   }
 }
 
-function resolveDbFilePath(db: DatabaseSync): string {
+function resolveDbFilePath(db: SqliteDbHandle): string {
   try {
     const rows = db.prepare('PRAGMA database_list').all() as Array<{ name?: string; file?: string }>
     const main = rows.find((r) => r.name === 'main') ?? rows[0]
@@ -142,7 +140,7 @@ function resolveDbFilePath(db: DatabaseSync): string {
   return ''
 }
 
-function resolveRootDataDir(db: DatabaseSync, dataDir?: string): string | undefined {
+function resolveRootDataDir(db: SqliteDbHandle, dataDir?: string): string | undefined {
   const dbFile = resolveDbFilePath(db)
   const candidate = dataDir?.trim() || (dbFile ? dirname(dbFile) : '')
   if (!candidate) return undefined
@@ -224,7 +222,7 @@ function scanPluginReadmes(workspace: string | undefined, live: Set<string>) {
   }
 }
 
-function discoverPostgresWorkspaceSchemas(db: DatabaseSync): string[] {
+function discoverPostgresWorkspaceSchemas(db: SqliteDbHandle): string[] {
   try {
     const rows = db
       .prepare(
@@ -244,7 +242,7 @@ function discoverPostgresWorkspaceSchemas(db: DatabaseSync): string[] {
   }
 }
 
-function schemaTableNames(db: DatabaseSync, pgSchema?: string): Set<string> {
+function schemaTableNames(db: SqliteDbHandle, pgSchema?: string): Set<string> {
   if (!pgSchema) return new Set(tableNames(db))
   const rows = db
     .prepare(`SELECT tablename AS name FROM pg_catalog.pg_tables WHERE schemaname = ?`)
@@ -256,7 +254,7 @@ function schemaTableNames(db: DatabaseSync, pgSchema?: string): Set<string> {
   return out
 }
 
-function schemaTableColumnNames(db: DatabaseSync, table: string, pgSchema?: string): string[] {
+function schemaTableColumnNames(db: SqliteDbHandle, table: string, pgSchema?: string): string[] {
   if (!pgSchema) return tableColumnNames(db, table)
   const rows = db
     .prepare(
@@ -271,7 +269,7 @@ function schemaTableColumnNames(db: DatabaseSync, table: string, pgSchema?: stri
   return rows.map((r) => String(r.name ?? '')).filter(Boolean)
 }
 
-function scanBodies(db: DatabaseSync, live: Set<string>, pgSchema?: string) {
+function scanBodies(db: SqliteDbHandle, live: Set<string>, pgSchema?: string) {
   const tables = schemaTableNames(db, pgSchema)
   const tbl = (name: string) => (pgSchema ? `${quotePgIdentifier(pgSchema)}.${quotePgIdentifier(name)}` : name)
 
@@ -487,8 +485,8 @@ function scanBodies(db: DatabaseSync, live: Set<string>, pgSchema?: string) {
 }
 
 export function liveAssetNames(
-  db: DatabaseSync,
-  opts?: { dataDir?: string; workspace?: string; extraDbs?: DatabaseSync[] },
+  db: SqliteDbHandle,
+  opts?: { dataDir?: string; workspace?: string; extraDbs?: SqliteDbHandle[] },
 ) {
   const live = new Set<string>()
   scanBodies(db, live)
@@ -521,7 +519,7 @@ export function liveAssetNames(
   return live
 }
 
-function ensureCandidates(db: DatabaseSync) {
+function ensureCandidates(db: SqliteDbHandle) {
   const raw = unwrapSqliteHandle(db)
   if (ensuredCandidatesDbs.has(db) || (raw !== db && ensuredCandidatesDbs.has(raw))) return
   db.exec(`
@@ -535,7 +533,7 @@ function ensureCandidates(db: DatabaseSync) {
   if (raw !== db) ensuredCandidatesDbs.add(raw)
 }
 
-export function listGcCandidates(db: DatabaseSync) {
+export function listGcCandidates(db: SqliteDbHandle) {
   ensureCandidates(db)
   return db.prepare('SELECT name, first_seen, last_seen FROM gc_candidates ORDER BY first_seen').all() as Array<{
     name: string
@@ -890,13 +888,13 @@ async function upsertGcCandidatesBatchAsync(
 }
 
 export interface GcAssetsOptions {
-  db?: DatabaseSync
+  db?: SqliteDbHandle
   /** Native async SqlDriverPort (preferred in both desktop SQLite and cloud PostgreSQL 16). */
   sql?: SqlDriverPort
   /** Additional SQLite handles (e.g. other workspace shards) to scan for live asset references. */
-  extraDbs?: DatabaseSync[]
+  extraDbs?: SqliteDbHandle[]
   /** Optional transaction coordinator to serialize gc_candidates updates with async writers. */
-  runInDbTx?: <T>(db: DatabaseSync, fn: () => T | Promise<T>) => Promise<T>
+  runInDbTx?: <T>(db: SqliteDbHandle, fn: () => T | Promise<T>) => Promise<T>
   assetsDir?: string
   /** Optional BlobStorePort (e.g. S3/object storage) used instead of local filesystem scanning/deletion. */
   blob?: BlobStorePort
@@ -929,7 +927,7 @@ type GcPlan = {
   fused: boolean
 }
 
-function loadExistingCandidates(db: DatabaseSync): Map<string, number> {
+function loadExistingCandidates(db: SqliteDbHandle): Map<string, number> {
   ensureCandidates(db)
   const existingCandidates = new Map<string, number>()
   for (const row of db.prepare('SELECT name, first_seen FROM gc_candidates').all() as Array<{
@@ -949,33 +947,43 @@ function listLocalAssetFiles(assetsDir: string | undefined, graceMs: number): Li
   ]
 }
 
-function resolveGcBlobRootDir(
+function resolveGcBlobScope(
   opts: Pick<GcAssetsOptions, 'blob' | 'blobRootDir' | 'assetsDir'>,
-): string | undefined {
-  if (opts.blobRootDir !== undefined) return opts.blobRootDir || undefined
-  // On S3, assets live under canonical hash/ and name/ keys directly under the bucket prefix (no pod-local rootDir).
-  if (opts.blob?.driver === 's3') return undefined
-  return opts.assetsDir || undefined
+): { namespace: 'assets'; rootDir?: string } {
+  if (opts.blob?.isDistributed) {
+    return { namespace: 'assets' }
+  }
+  const rootDir =
+    opts.blobRootDir !== undefined ? (opts.blobRootDir || undefined) : (opts.assetsDir || undefined)
+  return rootDir ? { namespace: 'assets', rootDir } : { namespace: 'assets' }
 }
 
 async function listBlobAssetFiles(
   blob: BlobStorePort,
   opts: {
-    rootDir?: string
+    scope: { namespace: 'assets'; rootDir?: string }
     graceMs: number
     now: number
     live: Set<string>
     existingCandidates: Map<string, number>
   },
 ): Promise<ListedFile[]> {
-  const blobOpts = opts.rootDir ? { rootDir: opts.rootDir } : undefined
+  const blobOpts = opts.scope
   const keys = await blob.list('', blobOpts)
   const files: ListedFile[] = []
   for (const rawKey of keys) {
     const key = String(rawKey ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
     if (!key || key.endsWith('/')) continue
-    // Skip non-asset S3 namespaces (plugin staging roots/, cloud skills/, and cloud plugin releases/)
-    if (key.startsWith('roots/') || key.startsWith('skills/') || key.startsWith('plugins/')) continue
+    // Skip non-asset object storage namespaces (legacy roots/, cloud skills/, plugins/, channel-uploads/, artifacts/)
+    if (
+      key.startsWith('roots/') ||
+      key.startsWith('skills/') ||
+      key.startsWith('plugins/') ||
+      key.startsWith('channel-uploads/') ||
+      key.startsWith('artifacts/')
+    ) {
+      continue
+    }
     let name: string
     if (key.startsWith('name/')) {
       name = key.slice('name/'.length)
@@ -1048,7 +1056,7 @@ function buildGcPlanFromFiles(
 }
 
 function planGc(opts: GcAssetsOptions): GcPlan {
-  if (!opts.db) throw new Error('previewGcCasAssets requires a sync DatabaseSync handle; use previewGcCasAssetsAsync with sql')
+  if (!opts.db) throw new Error('previewGcCasAssets requires a sync SqliteDbHandle handle; use previewGcCasAssetsAsync with sql')
   const graceMs = opts.graceMs ?? ASSET_GC_GRACE_MS
   const candidateMs = opts.candidateMs ?? ASSET_GC_CANDIDATE_MS
   const fuseRatio = opts.fuseRatio ?? ASSET_GC_FUSE_RATIO
@@ -1072,7 +1080,7 @@ async function planGcAsync(opts: GcAssetsOptions): Promise<GcPlan> {
     const existingCandidates = await loadExistingCandidatesAsync(opts.sql)
     const files = opts.blob
       ? await listBlobAssetFiles(opts.blob, {
-          rootDir: resolveGcBlobRootDir(opts),
+          scope: resolveGcBlobScope(opts),
           graceMs,
           now,
           live: liveBefore,
@@ -1082,13 +1090,13 @@ async function planGcAsync(opts: GcAssetsOptions): Promise<GcPlan> {
     const live = opts.blob ? await liveAssetNamesAsync(opts.sql, liveOpts) : liveBefore
     return buildGcPlanFromFiles(files, live, existingCandidates, { now, candidateMs, fuseRatio, fuseMin })
   }
-  if (!opts.db) throw new Error('gcCasAssetsAsync requires either sql (SqlDriverPort) or db (DatabaseSync)')
+  if (!opts.db) throw new Error('gcCasAssetsAsync requires either sql (SqlDriverPort) or db (SqliteDbHandle)')
   const liveOpts = { dataDir: opts.dataDir, workspace: opts.workspace, extraDbs: opts.extraDbs }
   const liveBefore = liveAssetNames(opts.db, liveOpts)
   const existingCandidates = loadExistingCandidates(opts.db)
   const files = opts.blob
     ? await listBlobAssetFiles(opts.blob, {
-        rootDir: resolveGcBlobRootDir(opts),
+        scope: resolveGcBlobScope(opts),
         graceMs,
         now,
         live: liveBefore,
@@ -1122,7 +1130,7 @@ export async function previewGcCasAssetsAsync(opts: GcAssetsOptions) {
   }
 }
 
-function dbMutationFingerprint(db: DatabaseSync): string {
+function dbMutationFingerprint(db: SqliteDbHandle): string {
   if (isPostgresHandle(db)) {
     try {
       const row = db
@@ -1162,8 +1170,8 @@ function fileStatStamp(path: string): string {
 }
 
 function liveScanFingerprint(
-  db: DatabaseSync,
-  opts: { dataDir?: string; workspace?: string; extraDbs?: DatabaseSync[] },
+  db: SqliteDbHandle,
+  opts: { dataDir?: string; workspace?: string; extraDbs?: SqliteDbHandle[] },
   shardPaths: readonly string[],
 ): string {
   const parts: string[] = [dbMutationFingerprint(db)]
@@ -1178,7 +1186,7 @@ function liveScanFingerprint(
 
 const GC_BATCH_CHUNK = 200
 
-function deleteGcCandidatesBatch(db: DatabaseSync, names: readonly string[]) {
+function deleteGcCandidatesBatch(db: SqliteDbHandle, names: readonly string[]) {
   if (!names.length) return
   for (let i = 0; i < names.length; i += GC_BATCH_CHUNK) {
     const slice = names.slice(i, i + GC_BATCH_CHUNK)
@@ -1188,7 +1196,7 @@ function deleteGcCandidatesBatch(db: DatabaseSync, names: readonly string[]) {
 }
 
 function upsertGcCandidatesBatch(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   items: ReadonlyArray<{ name: string; firstSeen: number }>,
   now: number,
 ) {
@@ -1227,8 +1235,7 @@ export async function gcCasAssetsAsync(opts: GcAssetsOptions) {
     }
     const deleted: string[] = []
     const resurrected: string[] = []
-    const resolvedBlobRootDir = resolveGcBlobRootDir(opts)
-    const blobOpts = resolvedBlobRootDir ? { rootDir: resolvedBlobRootDir } : undefined
+    const blobOpts = resolveGcBlobScope(opts)
     if (plan.doomed.length > 0) {
       const liveOpts = { dataDir: opts.dataDir, workspace: opts.workspace }
       for (const file of plan.doomed) {
@@ -1263,7 +1270,7 @@ export async function gcCasAssetsAsync(opts: GcAssetsOptions) {
     return { deleted, fused: false, pending: plan.pending.map((file) => file.name) }
   }
 
-  if (!opts.db) throw new Error('gcCasAssetsAsync requires either sql (SqlDriverPort) or db (DatabaseSync)')
+  if (!opts.db) throw new Error('gcCasAssetsAsync requires either sql (SqlDriverPort) or db (SqliteDbHandle)')
   const liveOpts = { dataDir: opts.dataDir, workspace: opts.workspace, extraDbs: opts.extraDbs }
   if (plan.toDrop.length > 0 || plan.toUpsert.length > 0) {
     await runGcDbTx(opts.db, opts.runInDbTx, () => {
@@ -1279,8 +1286,7 @@ export async function gcCasAssetsAsync(opts: GcAssetsOptions) {
   }
   const deleted: string[] = []
   const resurrected: string[] = []
-  const resolvedBlobRootDir = resolveGcBlobRootDir(opts)
-  const blobOpts = resolvedBlobRootDir ? { rootDir: resolvedBlobRootDir } : undefined
+  const blobOpts = resolveGcBlobScope(opts)
   if (plan.doomed.length > 0) {
     const shardPaths = isPostgresHandle(opts.db)
       ? []

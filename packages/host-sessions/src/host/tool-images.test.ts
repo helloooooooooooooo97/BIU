@@ -330,3 +330,112 @@ test('liftToolImages caches unchanged images by path+mtime and invalidates on ov
   const parts = third[0]?.content as Array<{ type: string; image_url?: { url: string } }>
   assert.equal(parts[1]?.image_url?.url, `data:image/png;base64,${altPng.toString('base64')}`)
 })
+
+test('liftToolImages reads real FileSystemAssets, ChannelAttachmentStore, and session artifacts via S3BlobDriver across different pod paths and via LocalFsBlobDriver', async () => {
+  clearToolImageCache()
+  const { rm } = await import('node:fs/promises')
+  const { Context } = await import('cordis')
+  const { GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand } = await import('@aws-sdk/client-s3')
+  const { S3BlobDriver } = await import('../../../host-drivers-cloud/src/host/s3-blob.ts')
+  const { LocalFsBlobDriver } = await import('../../../host-drivers-local/src/host/blob-fs.ts')
+  const { FileSystemAssets } = await import('../../../core-file-system/src/host/assets-store.ts')
+  const { ChannelAttachmentStore } = await import('../../../core-channels/src/host/channel-attachments.ts')
+  const { persistPastedImages } = await import('./artifacts.ts')
+
+  const podABase = await mkdtemp(join(tmpdir(), 'biu-lift-e2e-pod-a-'))
+  const podBBase = await mkdtemp(join(tmpdir(), 'biu-lift-e2e-pod-b-'))
+  const localBase = await mkdtemp(join(tmpdir(), 'biu-lift-e2e-local-'))
+  const prevHome = process.env.BIU_HOME
+  const s3Ctx = new Context()
+  const localCtx = new Context()
+  const s3Objects = new Map<string, Buffer>()
+  const mockClient = {
+    async send(cmd: unknown) {
+      if (cmd instanceof PutObjectCommand) {
+        const raw = cmd.input.Body
+        s3Objects.set(cmd.input.Key!, Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array))
+        return {}
+      }
+      if (cmd instanceof GetObjectCommand) {
+        const buf = s3Objects.get(cmd.input.Key!)
+        if (!buf) {
+          const err = new Error('NoSuchKey') as Error & { name: string; $metadata: { httpStatusCode: number } }
+          err.name = 'NoSuchKey'
+          err.$metadata = { httpStatusCode: 404 }
+          throw err
+        }
+        return { Body: { transformToByteArray: async () => new Uint8Array(buf) } }
+      }
+      if (cmd instanceof HeadObjectCommand) {
+        const buf = s3Objects.get(cmd.input.Key!)
+        if (!buf) {
+          const err = new Error('NotFound') as Error & { name: string; $metadata: { httpStatusCode: number } }
+          err.name = 'NotFound'
+          err.$metadata = { httpStatusCode: 404 }
+          throw err
+        }
+        return { ContentLength: buf.length }
+      }
+      if (cmd instanceof ListObjectsV2Command) {
+        const prefix = cmd.input.Prefix ?? ''
+        const keys = [...s3Objects.keys()].filter((k) => k.startsWith(prefix)).sort()
+        return { Contents: keys.map((Key) => ({ Key, Size: s3Objects.get(Key)!.length })), IsTruncated: false }
+      }
+      throw new Error(`unexpected cmd: ${String(cmd)}`)
+    },
+    destroy() {},
+  }
+
+  try {
+    // 1. S3 multi-pod end-to-end parity: Pod A writes, Pod B lifts with different baseDir
+    const s3 = new S3BlobDriver(s3Ctx, { bucket: 'biu-e2e', prefix: 'biu/', client: mockClient as never })
+    const podAAssets = new FileSystemAssets(join(podABase, '.biu', 'assets'), s3)
+    const cas = await podAAssets.write('cas.png', TINY_PNG)
+    await podAAssets.writeDoc('named.png', TINY_PNG)
+    const chStore = new ChannelAttachmentStore(() => false, s3)
+    const chAtt = await chStore.saveUpload('ch_e2e', { name: 'upload.png', mime: 'image/png', data: TINY_PNG })
+    const pasted = await persistPastedImages('sess-e2e', [{ name: 'shot.png', mime: 'image/png', url: DATA_URL }], podABase, s3)
+
+    const s3Msgs: LlmMessage[] = [
+      { role: 'tool', tool_call_id: '1', content: JSON.stringify({ name: cas.name, mime: 'image/png' }) },
+      { role: 'tool', tool_call_id: '2', content: JSON.stringify({ name: 'named.png', mime: 'image/png' }) },
+      { role: 'tool', tool_call_id: '3', content: JSON.stringify({ channelAttachment: { channelId: 'ch_e2e', fileId: chAtt.id, mime: 'image/png' } }) },
+      { role: 'tool', tool_call_id: '4', content: JSON.stringify({ artifacts: [{ name: pasted[0]!.name, mime: 'image/png' }] }) },
+    ]
+    const liftedS3 = await liftToolImages(s3Msgs, 'sess-e2e', { baseDir: podBBase, blob: s3 })
+    for (let i = 0; i < liftedS3.length; i += 1) {
+      const p = liftedS3[i]?.content as Array<{ type: string; image_url?: { url: string } }>
+      assert.equal(p[1]?.image_url?.url, DATA_URL, `S3 lift failed for message #${i + 1}`)
+    }
+
+    // 2. LocalFsBlobDriver end-to-end parity
+    process.env.BIU_HOME = localBase
+    const localBlob = new LocalFsBlobDriver(localCtx)
+    const localAssets = new FileSystemAssets(join(localBase, '.biu', 'assets'), localBlob)
+    const casLocal = await localAssets.write('cas.png', TINY_PNG)
+    await localAssets.writeDoc('named.png', TINY_PNG)
+    const chLocalStore = new ChannelAttachmentStore(() => false, localBlob)
+    const chLocalAtt = await chLocalStore.saveUpload('ch_local', { name: 'upload.png', mime: 'image/png', data: TINY_PNG })
+    const pastedLocal = await persistPastedImages('sess-local', [{ name: 'shot.png', mime: 'image/png', url: DATA_URL }], localBase, localBlob)
+
+    const localMsgs: LlmMessage[] = [
+      { role: 'tool', tool_call_id: '1', content: JSON.stringify({ name: casLocal.name, mime: 'image/png' }) },
+      { role: 'tool', tool_call_id: '2', content: JSON.stringify({ name: 'named.png', mime: 'image/png' }) },
+      { role: 'tool', tool_call_id: '3', content: JSON.stringify({ channelAttachment: { channelId: 'ch_local', fileId: chLocalAtt.id, mime: 'image/png' } }) },
+      { role: 'tool', tool_call_id: '4', content: JSON.stringify({ artifacts: [{ name: pastedLocal[0]!.name, mime: 'image/png' }] }) },
+    ]
+    const liftedLocal = await liftToolImages(localMsgs, 'sess-local', { baseDir: localBase, blob: localBlob })
+    for (let i = 0; i < liftedLocal.length; i += 1) {
+      const p = liftedLocal[i]?.content as Array<{ type: string; image_url?: { url: string } }>
+      assert.equal(p[1]?.image_url?.url, DATA_URL, `LocalFs lift failed for message #${i + 1}`)
+    }
+  } finally {
+    if (prevHome === undefined) delete process.env.BIU_HOME
+    else process.env.BIU_HOME = prevHome
+    await s3Ctx.fiber.dispose()
+    await localCtx.fiber.dispose()
+    await rm(podABase, { recursive: true, force: true })
+    await rm(podBBase, { recursive: true, force: true })
+    await rm(localBase, { recursive: true, force: true })
+  }
+})

@@ -150,7 +150,7 @@ export class SkillsService extends Service {
   private cloudBlobStore(): BlobStorePort | null {
     const blob = getBlobPort(this.ctx)
     if (!blob) return null
-    if (getRuntimePolicy().hostMode === 'cloud' || blob.driver !== 'local') return blob
+    if (getRuntimePolicy().hostMode === 'cloud' || blob.isDistributed === true) return blob
     return null
   }
 

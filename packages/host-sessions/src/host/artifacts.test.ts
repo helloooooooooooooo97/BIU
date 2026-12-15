@@ -309,3 +309,79 @@ test('D7: ingestSessionImages blocks cross-tenant absolute paths and escaping sy
     await rm(baseDir, { recursive: true, force: true })
   }
 })
+
+test('artifacts have multi-pod S3BlobDriver and LocalFsBlobDriver key parity with zero local disk writes on S3', async () => {
+  const { rm } = await import('node:fs/promises')
+  const { Context } = await import('cordis')
+  const { GetObjectCommand, ListObjectsV2Command, PutObjectCommand } = await import('@aws-sdk/client-s3')
+  const { S3BlobDriver } = await import('../../../host-drivers-cloud/src/host/s3-blob.ts')
+  const { LocalFsBlobDriver } = await import('../../../host-drivers-local/src/host/blob-fs.ts')
+
+  const podABase = await mkdtemp(join(tmpdir(), 'biu-art-s3-pod-a-'))
+  const podBBase = await mkdtemp(join(tmpdir(), 'biu-art-s3-pod-b-'))
+  const localBase = await mkdtemp(join(tmpdir(), 'biu-art-local-'))
+  const s3Ctx = new Context()
+  const localCtx = new Context()
+  const s3Objects = new Map<string, Buffer>()
+  const mockClient = {
+    async send(cmd: unknown) {
+      if (cmd instanceof PutObjectCommand) {
+        const raw = cmd.input.Body
+        s3Objects.set(cmd.input.Key!, Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array))
+        return {}
+      }
+      if (cmd instanceof GetObjectCommand) {
+        const buf = s3Objects.get(cmd.input.Key!)
+        if (!buf) {
+          const err = new Error('NoSuchKey') as Error & { name: string; $metadata: { httpStatusCode: number } }
+          err.name = 'NoSuchKey'
+          err.$metadata = { httpStatusCode: 404 }
+          throw err
+        }
+        return { Body: { transformToByteArray: async () => new Uint8Array(buf) } }
+      }
+      if (cmd instanceof ListObjectsV2Command) {
+        const prefix = cmd.input.Prefix ?? ''
+        const keys = [...s3Objects.keys()].filter((k) => k.startsWith(prefix)).sort()
+        return { Contents: keys.map((Key) => ({ Key, Size: s3Objects.get(Key)!.length })), IsTruncated: false }
+      }
+      throw new Error(`unexpected cmd: ${String(cmd)}`)
+    },
+    destroy() {},
+  }
+
+  try {
+    const s3 = new S3BlobDriver(s3Ctx, { bucket: 'biu-art', prefix: 'biu/', client: mockClient as never })
+    const pngDataUrl = `data:image/png;base64,${TINY_PNG.toString('base64')}`
+
+    // Pod A writes pasted & dropped artifacts to S3 using its own podABase
+    const pasted = await persistPastedImages('sess-cloud-1', [{ name: 'clip.png', mime: 'image/png', url: pngDataUrl }], podABase, s3)
+    const pasted2 = await persistPastedImages('sess-cloud-1', [{ name: 'clip.png', mime: 'image/png', url: pngDataUrl }], podABase, s3)
+    const dropped = await persistDroppedFile('sess-cloud-1', { name: 'spec.txt', mime: 'text/plain', data: Buffer.from('hi') }, podABase, s3)
+
+    assert.equal(pasted[0]?.name, 'clip.png')
+    assert.equal(pasted2[0]?.name, 'clip-1.png', 'S3 list under artifacts/<sessionId>/ must prevent filename collision')
+    assert.equal(s3Objects.has('biu/artifacts/sess-cloud-1/clip.png'), true)
+    assert.equal(s3Objects.has('biu/artifacts/sess-cloud-1/clip-1.png'), true)
+    assert.equal(s3Objects.has('biu/artifacts/sess-cloud-1/spec.txt'), true)
+    assert.equal([...s3Objects.keys()].some((k) => k.includes('roots/')), false)
+
+    // Pod B (different local baseDir!) reads all artifacts back from S3 cleanly; local disk remains empty
+    assert.equal(await readArtifactFile('sess-cloud-1', 'clip.png', podABase), null)
+    assert.deepEqual((await readArtifactFile('sess-cloud-1', 'clip.png', podBBase, s3))?.data, TINY_PNG)
+    assert.deepEqual((await readArtifactFile('sess-cloud-1', 'clip-1.png', podBBase, s3))?.data, TINY_PNG)
+    assert.equal((await readArtifactFile('sess-cloud-1', dropped.name, podBBase, s3))?.data.toString('utf8'), 'hi')
+
+    // LocalFsBlobDriver parity
+    const localBlob = new LocalFsBlobDriver(localCtx)
+    await persistPastedImages('sess-local-1', [{ name: 'clip.png', mime: 'image/png', url: pngDataUrl }], localBase, localBlob)
+    assert.deepEqual((await readArtifactFile('sess-local-1', 'clip.png', localBase, localBlob))?.data, TINY_PNG)
+    assert.deepEqual((await readArtifactFile('sess-local-1', 'clip.png', localBase))?.data, TINY_PNG)
+  } finally {
+    await s3Ctx.fiber.dispose()
+    await localCtx.fiber.dispose()
+    await rm(podABase, { recursive: true, force: true })
+    await rm(podBBase, { recursive: true, force: true })
+    await rm(localBase, { recursive: true, force: true })
+  }
+})

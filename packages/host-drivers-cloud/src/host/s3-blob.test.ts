@@ -127,6 +127,7 @@ test('S3BlobDriver performs CRUD, paginated list, CAS deduplication, and path tr
 
   const blob = getBlobPort(ctx) as unknown as s3Plugin.S3BlobDriver
   assert.equal(blob.driver, 's3')
+  assert.equal(blob.isDistributed, true)
 
   // CRUD with special characters
   const meta = await blob.put('docs/hello & world.txt', 'hello s3', { contentType: 'text/plain' })
@@ -262,50 +263,66 @@ test('S3BlobDriver supports ticket signing, presigned GET URLs, CDN URLs, and co
   }
 })
 
-test('S3BlobDriver honors opts.rootDir to isolate plugin staging and CAS namespaces without clobbering global keys', async () => {
+test('S3BlobDriver ignores pod-local rootDir and isolates logical namespaces cleanly across multi-pod replicas', async () => {
   const mock = createMockS3Client()
   const ctx = new Context()
   await ctx.plugin(s3Plugin, {
-    bucket: 'biu-plugins',
+    bucket: 'biu-cloud',
     prefix: 'biu/',
     client: mock.client,
   })
   cleanups.push(() => ctx.fiber.dispose())
 
   const blob = getBlobPort(ctx) as unknown as s3Plugin.S3BlobDriver
-  const stagingA = '/var/lib/biu/.plugin/.packing-plugin-a-1001'
-  const stagingB = '/var/lib/biu/.plugin/.packing-plugin-b-1002'
+  assert.equal(blob.isDistributed, true)
 
-  await blob.put('web.js', 'console.log("plugin A")', { contentType: 'text/javascript', rootDir: stagingA })
-  await blob.put('manifest.json', '{"id":"plugin-a"}', { contentType: 'application/json', rootDir: stagingA })
-  await blob.put('web.js', 'console.log("plugin B")', { contentType: 'text/javascript', rootDir: stagingB })
-  await blob.put('manifest.json', '{"id":"plugin-b"}', { contentType: 'application/json', rootDir: stagingB })
+  // Different pod-local mount paths MUST produce identical canonical keys in S3
+  const podARoot = '/var/lib/pod-a/.biu/assets'
+  const podBRoot = '/mnt/ephemeral/pod-b/data/assets'
+  await blob.put('name/shared-doc.json', '{"v":1}', {
+    contentType: 'application/json',
+    namespace: 'assets',
+    rootDir: podARoot,
+  })
+  assert.equal(mock.objects.has('biu/name/shared-doc.json'), true)
+  assert.equal([...mock.objects.keys()].some((k) => k.includes('pod-a') || k.startsWith('biu/roots/')), false)
+  assert.equal(
+    (await blob.get('name/shared-doc.json', { namespace: 'assets', rootDir: podBRoot }))?.toString('utf8'),
+    '{"v":1}',
+  )
 
-  // Global biu/web.js and biu/manifest.json MUST NOT exist or be clobbered
-  assert.equal(mock.objects.has('biu/web.js'), false)
-  assert.equal(mock.objects.has('biu/manifest.json'), false)
-  assert.equal(await blob.get('web.js'), null)
-
-  // Each staging rootDir reads, heads, lists, and deletes strictly its own isolated objects
-  assert.equal((await blob.get('web.js', { rootDir: stagingA }))?.toString('utf8'), 'console.log("plugin A")')
-  assert.equal((await blob.get('web.js', { rootDir: stagingB }))?.toString('utf8'), 'console.log("plugin B")')
-  assert.equal((await blob.head('manifest.json', { rootDir: stagingA }))?.size, '{"id":"plugin-a"}'.length)
-  assert.deepEqual(await blob.list('', { rootDir: stagingA }), ['manifest.json', 'web.js'])
-  assert.deepEqual(await blob.list('', { rootDir: stagingB }), ['manifest.json', 'web.js'])
-
-  // CAS with rootDir stays scoped to rootDir
+  // CAS with different pod-local rootDirs resolves to the exact same biu/hash/... key
   const casBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01])
-  const casA = await blob.putCas(casBytes, { ext: '.png', rootDir: stagingA })
-  assert.deepEqual(await blob.getCas(casA.name, { rootDir: stagingA }), casBytes)
-  assert.equal(await blob.getCas(casA.name, { rootDir: stagingB }), null)
+  const casA = await blob.putCas(casBytes, { ext: '.png', namespace: 'assets', rootDir: podARoot })
+  assert.ok(mock.objects.has(`biu/hash/${hashedAssetRel(casA.name).replace(/\\/g, '/')}`))
+  assert.deepEqual(await blob.getCas(casA.name, { namespace: 'assets', rootDir: podBRoot }), casBytes)
 
-  assert.equal(await blob.delete('web.js', { rootDir: stagingA }), true)
-  assert.equal(await blob.get('web.js', { rootDir: stagingA }), null)
-  assert.equal((await blob.get('web.js', { rootDir: stagingB }))?.toString('utf8'), 'console.log("plugin B")')
+  // Logical namespaces isolate channel-uploads and session artifacts without clobbering global keys
+  await blob.put('ch_1/att.png', 'channel-img', { contentType: 'image/png', namespace: 'channel-uploads', rootDir: '/pod-a/uploads' })
+  await blob.put('shot.png', 'sess-a-img', { contentType: 'image/png', namespace: 'artifacts/sess-a', rootDir: '/pod-a/art' })
+  await blob.put('shot.png', 'sess-b-img', { contentType: 'image/png', namespace: 'artifacts/sess-b', rootDir: '/pod-b/art' })
 
-  // Path traversal in rootDir is rejected
-  assert.throws(() => s3Plugin.deriveS3RootPrefix('../escape'), /invalid blob rootDir/)
-  await assert.rejects(() => blob.put('web.js', 'bad', { rootDir: '/tmp/../escape' }), /invalid blob rootDir/)
+  assert.equal(mock.objects.has('biu/channel-uploads/ch_1/att.png'), true)
+  assert.equal(mock.objects.has('biu/artifacts/sess-a/shot.png'), true)
+  assert.equal(mock.objects.has('biu/artifacts/sess-b/shot.png'), true)
+  assert.equal(mock.objects.has('biu/shot.png'), false)
+  assert.equal(await blob.get('shot.png'), null)
+
+  assert.equal((await blob.get('ch_1/att.png', { namespace: 'channel-uploads', rootDir: '/pod-b/uploads' }))?.toString('utf8'), 'channel-img')
+  assert.equal((await blob.get('shot.png', { namespace: 'artifacts/sess-a' }))?.toString('utf8'), 'sess-a-img')
+  assert.equal((await blob.get('shot.png', { namespace: 'artifacts/sess-b' }))?.toString('utf8'), 'sess-b-img')
+  assert.deepEqual(await blob.list('', { namespace: 'artifacts/sess-a' }), ['shot.png'])
+  assert.deepEqual(await blob.list('', { namespace: 'artifacts/sess-b' }), ['shot.png'])
+
+  assert.equal(await blob.delete('shot.png', { namespace: 'artifacts/sess-a' }), true)
+  assert.equal(await blob.get('shot.png', { namespace: 'artifacts/sess-a' }), null)
+  assert.equal((await blob.get('shot.png', { namespace: 'artifacts/sess-b' }))?.toString('utf8'), 'sess-b-img')
+
+  // Invalid / traversal / absolute namespaces are rejected
+  assert.throws(() => s3Plugin.normalizeBlobNamespace('../escape'), /invalid blob namespace/)
+  assert.throws(() => s3Plugin.normalizeBlobNamespace('/etc/passwd'), /invalid blob namespace/)
+  assert.throws(() => s3Plugin.normalizeBlobNamespace('C:/windows'), /invalid blob namespace/)
+  await assert.rejects(() => blob.put('a.txt', 'bad', { namespace: 'artifacts/../escape' }), /invalid blob namespace/)
 })
 
 test('B7: S3BlobDriver stores sha256 metadata and returns consistent 64-char SHA-256 ETag even when S3 returns 32-char MD5 ETag', async () => {
