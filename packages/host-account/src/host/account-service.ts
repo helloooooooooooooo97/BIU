@@ -1,6 +1,4 @@
 import { Service, type Context } from 'cordis'
-import { biuSqlitePath } from '@biu/host-storage/data-dir'
-import { requireLocalSqliteBridge, type SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
   getCloudBridgePort,
@@ -26,39 +24,12 @@ export type CloudWorkspacesCacheEntry = {
   unavailable: boolean
 }
 
-export type AccountConfig = { sqlitePath?: string; sqlDriver?: SqlDriverPort }
-
-export type AccountSqliteDb = {
-  close(): void
-  exec(sql: string): void
-  prepare(sql: string): {
-    get(...args: unknown[]): unknown
-    all(...args: unknown[]): unknown[]
-    run(...args: unknown[]): unknown
-  }
-}
-
-const PG_SYNC_DISABLED_ERROR =
-  'SQLite sync database handle is not available in PostgreSQL mode; use SqlDriverPort async methods'
-
-function createPostgresSyncGuardDb(): SqliteDbHandle {
-  return {
-    isPostgres: true,
-    isOpen: true,
-    close() {},
-    exec() {
-      throw new Error(PG_SYNC_DISABLED_ERROR)
-    },
-    prepare() {
-      throw new Error(PG_SYNC_DISABLED_ERROR)
-    },
-  }
-}
+export type AccountConfig = { sqlDriver?: SqlDriverPort }
 
 export class AccountService extends Service implements AccountServicePort {
   store: CollabStore
   authorization: AuthorizationService
-  private db: AccountSqliteDb
+  readonly sql: SqlDriverPort
   private readonly cloudWorkspacesCache = new Map<string, CloudWorkspacesCacheEntry>()
   private cloudWorkspacesCacheHits = 0
   private cloudWorkspacesCacheMisses = 0
@@ -69,24 +40,22 @@ export class AccountService extends Service implements AccountServicePort {
 
   constructor(ctx: Context, config: AccountConfig = {}) {
     super(ctx, 'account')
-    const registeredDriver = getSqlDriverPort(ctx)
-    const sqlDriver =
-      config.sqlDriver ??
-      (!config.sqlitePath || registeredDriver?.dialect === 'postgres' ? registeredDriver : undefined)
-    const db =
-      sqlDriver?.dialect === 'postgres'
-        ? createPostgresSyncGuardDb()
-        : requireLocalSqliteBridge('host-account').openAndMigrateBiu(config.sqlitePath ?? biuSqlitePath())
-    this.db = db
-    this.store = new CollabStore(db, sqlDriver)
+    const sqlDriver = config.sqlDriver ?? getSqlDriverPort(ctx)
+    if (!sqlDriver) {
+      throw new Error('AccountService requires an injected SqlDriverPort (mount ctx.sqlDriver or pass config.sqlDriver)')
+    }
+    this.sql = sqlDriver
+    this.store = new CollabStore(sqlDriver)
     this.authorization = this.store.authorization
-    if (sqlDriver?.dialect !== 'postgres') {
-      db.exec(`CREATE TABLE IF NOT EXISTS record_place (
-        collection TEXT NOT NULL,
-        record_id TEXT NOT NULL,
-        place TEXT NOT NULL,
-        PRIMARY KEY (collection, record_id)
-      )`)
+    if (sqlDriver.dialect !== 'postgres') {
+      void sqlDriver
+        .execRaw(`CREATE TABLE IF NOT EXISTS record_place (
+          collection TEXT NOT NULL,
+          record_id TEXT NOT NULL,
+          place TEXT NOT NULL,
+          PRIMARY KEY (collection, record_id)
+        )`)
+        .catch(() => undefined)
     }
     ctx.on('account/request', (event) => {
       const localAccountId = String((event as { accountId?: string }).accountId ?? '')
@@ -117,13 +86,7 @@ export class AccountService extends Service implements AccountServicePort {
     )
     ctx.effect(
       () => () => {
-        if (this.store.sql.dialect === 'postgres') {
-          void this.store.flushLastSeenUpdatesAsync().catch(() => undefined)
-        } else {
-          this.store.flushLastSeenUpdates()
-          this.store.closeWorkspaceShards?.()
-        }
-        db.close()
+        void this.store.flushLastSeenUpdatesAsync().catch(() => undefined)
       },
       'host-account.db',
     )
@@ -180,11 +143,6 @@ export class AccountService extends Service implements AccountServicePort {
         }
       }
     })
-  }
-
-  /** Exposed for desktop-only plugins (e.g. DesktopCloudBridgeService) sharing the same SQLite handle. */
-  get database(): AccountSqliteDb {
-    return this.db
   }
 
   setAuthRateLimiterStatsProvider(provider: (() => { size: number; maxSize: number }) | null): void {
@@ -268,15 +226,6 @@ export class AccountService extends Service implements AccountServicePort {
     this.globalCloudWorkspacesGen += 1
     this.cloudWorkspacesCache.clear()
     this.cloudWorkspacesInFlight.clear()
-  }
-
-  markLocal(collection: string, id: string) {
-    this.db
-      .prepare(
-        `INSERT INTO record_place (collection, record_id, place) VALUES (?, ?, 'local')
-         ON CONFLICT(collection, record_id) DO UPDATE SET place = 'local'`,
-      )
-      .run(collection, id)
   }
 
   async isLocalAsync(collection: string, id: string): Promise<boolean> {

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, test } from 'vitest'
 import { Context } from 'cordis'
 import * as http from '@biu/host-http'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { ObservabilityService } from '@biu/host-observability'
 import * as account from './index.ts'
 import { MemoryRateLimiter } from './rate-limit.ts'
@@ -51,8 +52,9 @@ describe('host-account stress, chaos & leak hardening', () => {
     const ctx = new Context()
     const obs = new ObservabilityService(ctx, { autoInstallFetch: false })
     const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
+    const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
     await ctx.plugin(http, { port: 0, host: '127.0.0.1', publicDir: pub, sharePort: 0 })
-    await ctx.plugin(account, { sqlitePath: join(dir, 'biu.sqlite') })
+    await ctx.plugin(account, { sqlDriver: driver })
     const port = await ready
 
     try {
@@ -135,6 +137,7 @@ describe('host-account stress, chaos & leak hardening', () => {
       }
     } finally {
       await ctx.fiber.dispose()
+      await driver.close()
     }
   })
 
@@ -142,25 +145,34 @@ describe('host-account stress, chaos & leak hardening', () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-acct-presence-'))
     dirs.push(dir)
     const ctx = new Context()
-    await ctx.plugin(account, { sqlitePath: join(dir, 'biu.sqlite') })
+    const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+    await ctx.plugin(account, { sqlDriver: driver })
 
     try {
       const svc = ctx.get('account') as account.AccountService
-      const owner = svc.store.register('Owner', Date.now(), 'password123', 'owner@example.com')
+      const owner = await svc.store.registerAsync('Owner', Date.now(), 'password123', 'owner@example.com')
 
       // Seed 1,150 workspaces directly and pulse each one to exceed MAX_PRESENCE_WORKSPACES (1024)
       const now = Date.now()
       const totalWs = MAX_PRESENCE_WORKSPACES + 120
-      const core = (svc.store as unknown as { core: { db: typeof svc.database; presenceByWorkspace: Map<string, Map<string, unknown>> } }).core
-      core.db.exec('BEGIN IMMEDIATE')
-      const insWs = core.db.prepare('INSERT INTO workspaces (id, name, owner_id, created_at) VALUES (?, ?, ?, ?)')
-      const insMem = core.db.prepare('INSERT INTO workspace_members (workspace_id, account_id, role, created_at) VALUES (?, ?, ?, ?)')
-      for (let i = 0; i < totalWs; i += 1) {
-        const wsId = `ws_stress_${i}`
-        insWs.run(wsId, `WS ${i}`, owner.id, now)
-        insMem.run(wsId, owner.id, 'owner', now)
-      }
-      core.db.exec('COMMIT')
+      const core = (svc.store as unknown as { core: { presenceByWorkspace: Map<string, Map<string, unknown>> } }).core
+      await driver.transaction(async (tx) => {
+        for (let i = 0; i < totalWs; i += 1) {
+          const wsId = `ws_stress_${i}`
+          await tx.execute('INSERT INTO workspaces (id, name, owner_id, created_at) VALUES (?, ?, ?, ?)', [
+            wsId,
+            `WS ${i}`,
+            owner.id,
+            now,
+          ])
+          await tx.execute('INSERT INTO workspace_members (workspace_id, account_id, role, created_at) VALUES (?, ?, ?, ?)', [
+            wsId,
+            owner.id,
+            'owner',
+            now,
+          ])
+        }
+      })
 
       for (let i = 0; i < totalWs; i += 1) {
         await svc.store.pulseAsync(owner.id, `ws_stress_${i}`, '/pages', `p_${i}`, now + i)
@@ -172,6 +184,7 @@ describe('host-account stress, chaos & leak hardening', () => {
       assert.ok(svc.store.getPresenceCacheStats().size <= MAX_PRESENCE_WORKSPACES)
     } finally {
       await ctx.fiber.dispose()
+      await driver.close()
     }
   })
 })
