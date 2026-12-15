@@ -95,13 +95,24 @@ function extractModuleSpecifiers(sf: ts.SourceFile): string[] {
         } else if (ts.isIdentifier(node.expression) && /^(?:node)?require$/i.test(node.expression.text)) {
           specs.push(firstArg.text)
         } else if (
-          ts.isCallExpression(node.expression) &&
-          ts.isIdentifier(node.expression.expression) &&
-          node.expression.expression.text === 'createRequire'
+          ts.isPropertyAccessExpression(node.expression) &&
+          node.expression.name.text === 'getBuiltinModule'
         ) {
           specs.push(firstArg.text)
+        } else if (ts.isCallExpression(node.expression)) {
+          const callee = node.expression.expression
+          if (
+            (ts.isIdentifier(callee) && callee.text === 'createRequire') ||
+            (ts.isPropertyAccessExpression(callee) && callee.name.text === 'createRequire')
+          ) {
+            specs.push(firstArg.text)
+          }
         }
       }
+    }
+    const jsDoc = (node as { jsDoc?: readonly ts.Node[] }).jsDoc
+    if (jsDoc) {
+      for (const docNode of jsDoc) visit(docNode)
     }
     ts.forEachChild(node, visit)
   }
@@ -127,29 +138,107 @@ function collectRuntimeSourceFiles(excludePackages: ReadonlySet<string> = new Se
   return files
 }
 
-test('abstraction boundary: no driver-name branching (.driver ===/!== local-fs|memory) outside host-drivers-local', () => {
-  const localFsRe = /\.driver\s*[!=]==\s*['"]local-fs['"]/
-  const memoryRe = /\.driver\s*[!=]==\s*['"]memory['"]/
-  const violations: string[] = []
+const FORBIDDEN_CONCRETE_DRIVER_NAMES = new Set([
+  's3',
+  'local',
+  'local-fs',
+  'memory',
+  'postgres',
+  'sqlite',
+  'redis',
+])
 
-  for (const pkg of readdirSync(PACKAGES_DIR)) {
-    if (pkg === 'host-drivers-local') continue
-    for (const file of walkSourceFiles(join(PACKAGES_DIR, pkg, 'src'))) {
-      const rel = toPosix(relative(REPO_ROOT, file))
-      const text = readFileSync(file, 'utf8')
-      if (localFsRe.test(text)) {
-        violations.push(`${rel} (local-fs driver branch)`)
-      }
-      if (memoryRe.test(text)) {
-        violations.push(`${rel} (memory driver branch)`)
-      }
-    }
+const EQUALITY_OPERATORS = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+])
+
+function unwrapExpression(expr: ts.Expression): ts.Expression {
+  let cur = expr
+  while (true) {
+    if (ts.isParenthesizedExpression(cur)) cur = cur.expression
+    else if (ts.isAsExpression(cur)) cur = cur.expression
+    else if (ts.isNonNullExpression(cur)) cur = cur.expression
+    else if (ts.isSatisfiesExpression(cur)) cur = cur.expression
+    else if (ts.isTypeAssertionExpression(cur)) cur = cur.expression
+    else return cur
   }
+}
+
+function isDriverPropertyAccess(expr: ts.Expression): boolean {
+  const inner = unwrapExpression(expr)
+  return ts.isPropertyAccessExpression(inner) && inner.name.text === 'driver'
+}
+
+function readConcreteDriverLiteral(expr: ts.Expression): string | null {
+  const inner = unwrapExpression(expr)
+  if (ts.isStringLiteral(inner) || ts.isNoSubstitutionTemplateLiteral(inner)) {
+    return FORBIDDEN_CONCRETE_DRIVER_NAMES.has(inner.text) ? inner.text : null
+  }
+  return null
+}
+
+test('abstraction boundary: no concrete driver-name branching (.driver ===/!== s3|local|local-fs|memory|postgres|sqlite|redis) outside host-drivers-*', () => {
+  const violations: string[] = []
+  const files = collectRuntimeSourceFiles(new Set(['host-drivers-local', 'host-drivers-cloud']))
+
+  for (const file of files) {
+    const text = readFileSync(file, 'utf8')
+    if (!text.includes('.driver')) continue
+    const rel = toPosix(relative(REPO_ROOT, file))
+    const sf = parseSourceFile(file, text)
+
+    const record = (node: ts.Node, driverName: string) => {
+      const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf))
+      violations.push(`${rel}:${line + 1} (${driverName} driver branch)`)
+    }
+
+    const visit = (node: ts.Node) => {
+      if (ts.isBinaryExpression(node) && EQUALITY_OPERATORS.has(node.operatorToken.kind)) {
+        const leftIsDriver = isDriverPropertyAccess(node.left)
+        const rightIsDriver = isDriverPropertyAccess(node.right)
+        if (leftIsDriver) {
+          const lit = readConcreteDriverLiteral(node.right)
+          if (lit) record(node, lit)
+        } else if (rightIsDriver) {
+          const lit = readConcreteDriverLiteral(node.left)
+          if (lit) record(node, lit)
+        }
+      } else if (ts.isSwitchStatement(node) && isDriverPropertyAccess(node.expression)) {
+        for (const clause of node.caseBlock.clauses) {
+          if (ts.isCaseClause(clause)) {
+            const lit = readConcreteDriverLiteral(clause.expression)
+            if (lit) record(clause, lit)
+          }
+        }
+      } else if (
+        ts.isCallExpression(node) &&
+        node.arguments.length >= 1 &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'includes' &&
+        isDriverPropertyAccess(node.arguments[0]!)
+      ) {
+        const receiver = unwrapExpression(node.expression.expression)
+        if (ts.isArrayLiteralExpression(receiver)) {
+          for (const el of receiver.elements) {
+            if (!ts.isExpression(el)) continue
+            const lit = readConcreteDriverLiteral(el)
+            if (lit) record(node, lit)
+          }
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(sf)
+  }
+  violations.sort()
 
   assert.deepEqual(
     violations,
     [],
-    `Found forbidden driver-name branching (program against BlobStorePort / RealtimeBusPort capabilities instead):\n${violations.join('\n')}`,
+    `Found forbidden concrete driver-name branching outside host-drivers-local/host-drivers-cloud (program against port capability flags like isDistributed / dialect / getRuntimePolicy() instead):\n${violations.join('\n')}`,
   )
 })
 
@@ -495,6 +584,65 @@ test('abstraction boundary (Gate 4): direct new DatabaseSync(...) outside sqlite
     violations,
     [],
     `Direct new DatabaseSync(...) outside sqlite-open.ts / sqlite-read-worker.mjs must explicitly call assertSqliteAllowed() in the same file:\n${violations.join('\n')}`,
+  )
+})
+
+test('abstraction boundary (Gate 5): zero node:sqlite module specifiers (runtime or type-only) outside packages/host-drivers-local/', () => {
+  const violations: string[] = []
+  const files = collectRuntimeSourceFiles(new Set(['host-drivers-local']))
+
+  for (const file of files) {
+    const text = readFileSync(file, 'utf8')
+    if (!text.includes('node:sqlite')) continue
+    const sf = parseSourceFile(file, text)
+    for (const spec of extractModuleSpecifiers(sf)) {
+      if (spec === 'node:sqlite' || spec.startsWith('node:sqlite/')) {
+        violations.push(`${toPosix(relative(REPO_ROOT, file))} -> ${spec}`)
+      }
+    }
+  }
+  violations.sort()
+
+  assert.deepEqual(
+    violations,
+    [],
+    `Non-test source files outside packages/host-drivers-local/ must never import node:sqlite (not even type-only import('node:sqlite') or import type ... from 'node:sqlite'; use @biu/host-runtime/sqlite-bridge instead):\n${violations.join('\n')}`,
+  )
+})
+
+test('abstraction boundary (Gate 6): S3BlobDriver must not hash pod-local absolute paths (deriveS3RootPrefix forbidden)', () => {
+  const cloudFiles: string[] = []
+  walkAllRuntimeSourceFiles(join(PACKAGES_DIR, 'host-drivers-cloud'), cloudFiles)
+
+  const violations: string[] = []
+  for (const file of cloudFiles) {
+    const rel = toPosix(relative(REPO_ROOT, file))
+    const text = readFileSync(file, 'utf8')
+    const sf = parseSourceFile(file, text)
+    const isS3Blob = basename(file) === 's3-blob.ts'
+
+    const visit = (node: ts.Node) => {
+      if (ts.isIdentifier(node) && node.text === 'deriveS3RootPrefix') {
+        const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf))
+        violations.push(`${rel}:${line + 1} -> forbidden deriveS3RootPrefix identifier`)
+      } else if (
+        isS3Blob &&
+        (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node)) &&
+        node.text.startsWith('roots/')
+      ) {
+        const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf))
+        violations.push(`${rel}:${line + 1} -> forbidden pod-local path hash prefix "${node.text}"`)
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(sf)
+  }
+  violations.sort()
+
+  assert.deepEqual(
+    violations,
+    [],
+    `S3BlobDriver must use canonical logical keys/namespaces instead of hashing pod-local absolute paths:\n${violations.join('\n')}`,
   )
 })
 
