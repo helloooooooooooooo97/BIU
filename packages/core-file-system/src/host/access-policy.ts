@@ -1,7 +1,13 @@
 import { BoundedMap } from '@biu/web-client/cache'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
-import { type Action as PermissionAction, type AuthorizationService } from '@biu/host-account/authorization'
+import {
+  type Action as PermissionAction,
+  type AuthenticatedActor,
+  type AuthorizationService,
+  type Decision,
+  type ResourceRef,
+} from '@biu/host-account/authorization'
 import { isRegisteredBuiltinPlugin } from '@biu/host-account/store'
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import {
@@ -27,14 +33,16 @@ export type WorkspaceMembership = {
 }
 
 export type WorkspaceFiles = {
-  activeWorkspaceId(): string | null
+  activeWorkspaceId?(): string | null
+  peekActiveWorkspaceId?(): string | null
   activeWorkspaceIdAsync?(): Promise<string | null>
   homeWorkspaceId?(): string | null
   homeWorkspaceIdAsync?(): Promise<string | null>
   workspacePerson?(accountId: string): { accountId: string; workspaceId: string; name: string } | null
   workspacePersonAsync?(accountId: string): Promise<{ accountId: string; workspaceId: string; name: string } | null>
-  membership(): WorkspaceMembership
-  attach(
+  membership?(): WorkspaceMembership
+  membershipAsync?(): Promise<WorkspaceMembership>
+  attach?(
     workspaceId: string,
     collection: string,
     recordId: string,
@@ -186,7 +194,19 @@ export type AccessPolicyHost = {
   deviceWorkspace(): boolean
 }
 
-export type CacheableActor = NonNullable<ReturnType<AuthorizationService['currentActor']>>
+export type CacheableActor = AuthenticatedActor
+
+/** Minimal sync mock shape accepted only by legacy unit-test helpers on DatabaseAccessPolicy. */
+type SyncAuthorizationMock = {
+  currentActor?: () => AuthenticatedActor | null
+  preloadCollection?: (workspaceId: string, collection: string, accountId?: string) => void
+  authorize?: (actor: AuthenticatedActor, action: PermissionAction, resource: ResourceRef) => Decision
+  membershipKind?: (accountId: string, workspaceId: string) => 'member' | 'external' | 'guest' | null
+}
+
+function asSyncAuthz(auth: AuthorizationService | undefined): (AuthorizationService & SyncAuthorizationMock) | undefined {
+  return auth as (AuthorizationService & SyncAuthorizationMock) | undefined
+}
 
 function canonicalActorScopeKey(raw: unknown): string {
   if (!raw || typeof raw !== 'object') return ''
@@ -386,7 +406,11 @@ export class DatabaseAccessPolicy {
   }
 
   private cacheWorkspaceId(): string {
-    return currentRequestWorkspaceId().trim() || String(this.host.collabStore()?.activeWorkspaceId?.() ?? '').trim()
+    const store = this.host.collabStore()
+    return (
+      currentRequestWorkspaceId().trim() ||
+      String(store?.peekActiveWorkspaceId?.() ?? store?.activeWorkspaceId?.() ?? '').trim()
+    )
   }
 
   private resolveWorkspaceId(): string {
@@ -395,10 +419,11 @@ export class DatabaseAccessPolicy {
     const fromRequest = currentRequestWorkspaceId().trim()
     let resolved = fromRequest
     if (!resolved) {
-      const fromActor = this.host.authorization()?.currentActor()?.workspaceId?.trim()
+      const fromActor = asSyncAuthz(this.host.authorization())?.currentActor?.()?.workspaceId?.trim()
       if (fromActor) resolved = fromActor
       else if (getRuntimePolicy().allowImplicitActiveWorkspace) {
-        resolved = String(this.host.collabStore()?.activeWorkspaceId?.() ?? '').trim()
+        const store = this.host.collabStore()
+        resolved = String(store?.peekActiveWorkspaceId?.() ?? store?.activeWorkspaceId?.() ?? '').trim()
       }
     }
     if (scope) {
@@ -410,7 +435,7 @@ export class DatabaseAccessPolicy {
 
   workspaceMembership(): WorkspaceMembership | null {
     const store = this.host.collabStore()
-    if (!store || !this.resolveWorkspaceId()) return null
+    if (!store?.membership || !this.resolveWorkspaceId()) return null
     return store.membership()
   }
 
@@ -499,7 +524,7 @@ export class DatabaseAccessPolicy {
     return map.get(id) ?? ''
   }
 
-  private actorCacheKey(actor: NonNullable<ReturnType<AuthorizationService['currentActor']>>): string {
+  private actorCacheKey(actor: CacheableActor): string {
     return actorCacheKey(actor)
   }
 
@@ -523,9 +548,9 @@ export class DatabaseAccessPolicy {
     ) {
       return null
     }
-    const authorization = this.host.authorization()
-    const actor = authorization?.currentActor()
-    if (!authorization || !actor) return null
+    const authorization = asSyncAuthz(this.host.authorization())
+    const actor = authorization?.currentActor?.()
+    if (!authorization?.authorize || !actor) return null
 
     const sharesVer = typeof this.host.shares?.mutationVersion === 'function' ? this.host.shares.mutationVersion() : -1
     const device = this.host.deviceWorkspace()
@@ -542,7 +567,7 @@ export class DatabaseAccessPolicy {
       const candidateMap = ownershipMap ?? ownerMap
       if (!candidateMap) return null
 
-      authorization.preloadCollection(actor.workspaceId, collection, actor.accountId)
+      authorization.preloadCollection?.(actor.workspaceId, collection, actor.accountId)
       try {
         const isExternal = this.isCurrentActorExternal()
         const publicShareIds = device ? this.recordShareIds(collection) : null
@@ -648,8 +673,8 @@ export class DatabaseAccessPolicy {
 
   /** 批注为文档衍生数据：禁止独立分享；读/改/删跟随源文档，且批注作者本人在仍有批注权时可修改/删除自己的批注。 */
   private canActOnComment(
-    authorization: AuthorizationService,
-    actor: NonNullable<ReturnType<AuthorizationService['currentActor']>>,
+    authorization: AuthorizationService & SyncAuthorizationMock,
+    actor: CacheableActor,
     commentId: string,
     action: PermissionAction,
     targetResource: {
@@ -666,6 +691,7 @@ export class DatabaseAccessPolicy {
     if (targetResource.collection === COMMENTS_COLLECTION_PATH) {
       return false
     }
+    if (!authorization.authorize) return false
     if (authorization.authorize(actor, action, targetResource).allowed) {
       return true
     }
@@ -686,9 +712,9 @@ export class DatabaseAccessPolicy {
     if (collection === '/views' && (action === 'resource:read' || action === 'resource:list')) {
       return rows
     }
-    const authorization = this.host.authorization()
-    const actor = authorization?.currentActor()
-    if (authorization && actor) {
+    const authorization = asSyncAuthz(this.host.authorization())
+    const actor = authorization?.currentActor?.()
+    if (authorization?.authorize && actor) {
       const collabStore = this.host.collabStore()
       const isSuperAdmin = Boolean(collabStore?.isSuperAdmin?.(actor.accountId))
       return rows.filter((row) => {
@@ -727,10 +753,10 @@ export class DatabaseAccessPolicy {
           return this.canActOnComment(authorization, actor, rowId, action, resource)
         }
         if (collection === TAGS_COLLECTION_PATH && !String(row.sourceId ?? '') && !String(row.tablePath ?? '')) {
-          if (authorization.authorize(actor, action, resource).allowed) return true
+          if (authorization.authorize!(actor, action, resource).allowed) return true
           return (action === 'resource:read' || action === 'resource:list') && this.indexTagVisible(rowId, actor.accountId)
         }
-        return authorization.authorize(actor, action, resource).allowed
+        return authorization.authorize!(actor, action, resource).allowed
       })
     }
     const rbac = getRuntimePolicy().authzMode === 'rbac'
@@ -760,8 +786,8 @@ export class DatabaseAccessPolicy {
 
   isCurrentActorExternal(): boolean {
     if (this.isDeviceWorkspace()) return false
-    const authorization = this.host.authorization()
-    const actor = authorization?.currentActor()
+    const authorization = asSyncAuthz(this.host.authorization())
+    const actor = authorization?.currentActor?.()
     if (!authorization || !actor?.workspaceId || !actor.accountId) return false
     if (typeof authorization.membershipKind !== 'function') return false
     return authorization.membershipKind(actor.accountId, actor.workspaceId) !== 'member'
@@ -777,13 +803,13 @@ export class DatabaseAccessPolicy {
     collection: string,
     row: { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown },
     isExternal = this.isCurrentActorExternal(),
-    resolvedActor?: ReturnType<AuthorizationService['currentActor']>,
+    resolvedActor?: CacheableActor | null,
   ): { personal: boolean; workspace: boolean; shared: boolean } {
     if (isBuiltinPluginRow(collection, row as { builtin?: unknown })) {
       return { personal: false, workspace: false, shared: true }
     }
-    const authorization = this.host.authorization()
-    const actor = resolvedActor !== undefined ? resolvedActor : authorization?.currentActor()
+    const authorization = asSyncAuthz(this.host.authorization())
+    const actor = resolvedActor !== undefined ? resolvedActor : authorization?.currentActor?.()
     if (!authorization || !actor) {
       return { personal: true, workspace: true, shared: true }
     }
@@ -820,12 +846,12 @@ export class DatabaseAccessPolicy {
     scope: 'personal' | 'workspace' | 'shared' | '',
   ) {
     if (!scope) return rows
-    const authorization = this.host.authorization()
-    const actor = authorization?.currentActor()
+    const authorization = asSyncAuthz(this.host.authorization())
+    const actor = authorization?.currentActor?.()
     if (!authorization || !actor) return rows
     return this.withReadScope(() => {
       const isExternal = this.isCurrentActorExternal()
-      return rows.filter((row) => this.scopeBucketFor(collection, row, isExternal)[scope])
+      return rows.filter((row) => this.scopeBucketFor(collection, row, isExternal, actor)[scope])
     })
   }
 
@@ -841,7 +867,7 @@ export class DatabaseAccessPolicy {
   ) {
     const store = this.host.collabStore()
     const workspaceId = this.resolveWorkspaceId()
-    if (!store || !workspaceId) return
+    if (!store?.attach || !workspaceId) return
     store.attach(workspaceId, collection, recordId, Date.now(), policy)
     const key = `${workspaceId}\t${collection}`
     this.ownerCache.delete(key)
@@ -882,8 +908,8 @@ export class DatabaseAccessPolicy {
     record?: { id?: unknown },
   ) {
     const collabStore = this.host.collabStore()
-    const authorization = this.host.authorization()
-    const actor = authorization?.currentActor()
+    const authorization = asSyncAuthz(this.host.authorization())
+    const actor = authorization?.currentActor?.()
     if (spec.path === PLUGINS_COLLECTION_PATH) {
       if (collabStore?.isPluginTakenDown?.(id)) {
         if (this.host.deviceWorkspace() || collabStore?.isSuperAdmin?.(currentAccountId())) return
@@ -904,7 +930,7 @@ export class DatabaseAccessPolicy {
       throw new Error('permission denied: INSUFFICIENT_PERMISSION')
     }
     if (this.host.tags.isDeleted(spec.path, id)) throw new Error(`unknown record: ${spec.path}/${id}`)
-    if (authorization && actor) {
+    if (authorization?.authorize && actor) {
       const target = resolveScopeTarget(spec.path, id, record)
       const resource = {
         type: 'record' as const,
@@ -987,17 +1013,25 @@ export class DatabaseAccessPolicy {
   }
 
   /** Notion 对齐三态内部展示文案：私人 / 共享 / 空间（公开外链与外部协作者由 hasExternalAccess 正交呈现）。 */
-  shareScopeLabel(collection: string, id: string, _record: DbRecord, stored: 'personal' | 'workspace' | 'shared') {
+  shareScopeLabel(
+    collection: string,
+    id: string,
+    _record: DbRecord,
+    stored: 'personal' | 'workspace' | 'shared',
+    hasPublicShareOverride?: boolean,
+  ) {
     if (this.isDeviceWorkspace()) {
-      return this.hasPublicShare(collection, id) ? '共享' : '私人'
+      const isPublic =
+        hasPublicShareOverride !== undefined ? hasPublicShareOverride : this.hasPublicShare(collection, id)
+      return isPublic ? '共享' : '私人'
     }
     return SHARE_SCOPE_LABEL[stored]
   }
 
   shareRoleLabel(spec: CollectionSpec, record: DbRecord) {
-    const authorization = this.host.authorization()
-    const actor = authorization?.currentActor()
-    if (!authorization || !actor) return '管理'
+    const authorization = asSyncAuthz(this.host.authorization())
+    const actor = authorization?.currentActor?.()
+    if (!authorization?.authorize || !actor) return '管理'
     const target = resolveScopeTarget(spec.path, String(record.id ?? ''), record)
     const decision = authorization.authorize(actor, 'resource:read', {
       type: 'record',
@@ -1011,19 +1045,12 @@ export class DatabaseAccessPolicy {
 
   // ---- Native Async SqlDriverPort-backed APIs ----
 
-  private useAsyncAuthz(): boolean {
-    return true
-  }
-
   private async currentActorAsync(
     authorization?: AuthorizationService,
-  ): Promise<ReturnType<AuthorizationService['currentActor']>> {
+  ): Promise<CacheableActor | null> {
     const auth = authorization ?? this.host.authorization()
     if (!auth) return null
-    if (this.useAsyncAuthz() && typeof auth.currentActorAsync === 'function') {
-      return auth.currentActorAsync()
-    }
-    return auth.currentActor()
+    return auth.currentActorAsync()
   }
 
   private async resolveWorkspaceIdAsync(): Promise<string> {
@@ -1171,10 +1198,6 @@ export class DatabaseAccessPolicy {
   async isRecordInWorkspaceAsync(collection: string, id: string): Promise<boolean> {
     const store = this.host.collabStore()
     if (!store) return true
-    if (!this.useAsyncAuthz()) {
-      const membership = this.workspaceMembership()
-      return !membership || isRecordInWorkspace(membership, collection, id)
-    }
     const workspaceId = await this.resolveWorkspaceIdAsync()
     if (!workspaceId) return true
     const ownershipMap = await this.getOwnershipMapAsync(workspaceId, collection)
@@ -1187,7 +1210,7 @@ export class DatabaseAccessPolicy {
       if (workspaceId !== home) return false
       return !(await this.isRecordTakenByOtherWorkspaceAsync(collection, id))
     }
-    const membership = this.workspaceMembership()
+    const membership = store.membershipAsync ? await store.membershipAsync() : this.workspaceMembership()
     return !membership || isRecordInWorkspace(membership, collection, id)
   }
 
@@ -1196,11 +1219,7 @@ export class DatabaseAccessPolicy {
     const authorization = this.host.authorization()
     const actor = await this.currentActorAsync(authorization)
     if (!authorization || !actor?.workspaceId || !actor.accountId) return false
-    if (typeof authorization.membershipKindAsync === 'function') {
-      return (await authorization.membershipKindAsync(actor.accountId, actor.workspaceId)) !== 'member'
-    }
-    if (typeof authorization.membershipKind !== 'function') return false
-    return authorization.membershipKind(actor.accountId, actor.workspaceId) !== 'member'
+    return (await authorization.membershipKindAsync(actor.accountId, actor.workspaceId)) !== 'member'
   }
 
   async resolvePushdownAllowedIdsAsync(
@@ -1237,11 +1256,7 @@ export class DatabaseAccessPolicy {
       const candidateMap = ownershipMap ?? ownerMap
       if (!candidateMap) return null
 
-      if (this.useAsyncAuthz() && typeof authorization.preloadCollectionAsync === 'function') {
-        await authorization.preloadCollectionAsync(actor.workspaceId, collection, actor.accountId)
-      } else {
-        authorization.preloadCollection(actor.workspaceId, collection, actor.accountId)
-      }
+      await authorization.preloadCollectionAsync(actor.workspaceId, collection, actor.accountId)
       try {
         const isExternal = await this.isCurrentActorExternalAsync()
         const publicShareIds = device ? await this.recordShareIdsAsync(collection, actor.workspaceId) : null
@@ -1250,7 +1265,6 @@ export class DatabaseAccessPolicy {
         const personal: string[] = []
         const workspace: string[] = []
         const shared: string[] = []
-        const useAsyncAuth = this.useAsyncAuthz() && typeof authorization.authorizeAsync === 'function'
 
         for (const id of candidateMap.keys()) {
           const resource = {
@@ -1259,9 +1273,7 @@ export class DatabaseAccessPolicy {
             collection,
             recordId: id,
           }
-          const decision = useAsyncAuth
-            ? await authorization.authorizeAsync(actor, 'resource:read', resource)
-            : authorization.authorize(actor, 'resource:read', resource)
+          const decision = await authorization.authorizeAsync(actor, 'resource:read', resource)
           if (!decision.allowed) continue
           all.push(id)
 
@@ -1375,11 +1387,7 @@ export class DatabaseAccessPolicy {
           : ids.filter((recId) => !this.host.tags.isDeleted(col, recId))
         if (!liveIds.length) continue
         if (auth && actor) {
-          if (this.useAsyncAuthz() && typeof auth.preloadCollectionAsync === 'function') {
-            await auth.preloadCollectionAsync(actor.workspaceId, col, actor.accountId)
-          } else {
-            auth.preloadCollection(actor.workspaceId, col, actor.accountId)
-          }
+          await auth.preloadCollectionAsync(actor.workspaceId, col, actor.accountId)
         }
         try {
           const visible = await this.visibleRecordsAsync(
@@ -1406,7 +1414,7 @@ export class DatabaseAccessPolicy {
 
   private async canActOnCommentAsync(
     authorization: AuthorizationService,
-    actor: NonNullable<ReturnType<AuthorizationService['currentActor']>>,
+    actor: CacheableActor,
     commentId: string,
     action: PermissionAction,
     targetResource: {
@@ -1423,10 +1431,7 @@ export class DatabaseAccessPolicy {
     if (targetResource.collection === COMMENTS_COLLECTION_PATH) {
       return false
     }
-    const useAsyncAuth = this.useAsyncAuthz() && typeof authorization.authorizeAsync === 'function'
-    const primary = useAsyncAuth
-      ? await authorization.authorizeAsync(actor, action, targetResource)
-      : authorization.authorize(actor, action, targetResource)
+    const primary = await authorization.authorizeAsync(actor, action, targetResource)
     if (primary.allowed) return true
     if (action === 'resource:update' || action === 'resource:delete') {
       const meta =
@@ -1435,9 +1440,7 @@ export class DatabaseAccessPolicy {
           : this.host.tags.recordMeta(COMMENTS_COLLECTION_PATH, commentId)
       const authorId = meta?.createdBy?.accountId
       if (authorId && authorId === actor.accountId) {
-        const commentDec = useAsyncAuth
-          ? await authorization.authorizeAsync(actor, 'resource:comment', targetResource)
-          : authorization.authorize(actor, 'resource:comment', targetResource)
+        const commentDec = await authorization.authorizeAsync(actor, 'resource:comment', targetResource)
         return commentDec.allowed
       }
     }
@@ -1465,7 +1468,6 @@ export class DatabaseAccessPolicy {
       const isSuperAdmin = collabStore?.isSuperAdminAsync
         ? await collabStore.isSuperAdminAsync(actor.accountId)
         : Boolean(collabStore?.isSuperAdmin?.(actor.accountId))
-      const useAsyncAuth = this.useAsyncAuthz() && typeof authorization.authorizeAsync === 'function'
       const out: T[] = []
       for (const row of rows) {
         const rowId = String(row.id ?? '')
@@ -1518,9 +1520,7 @@ export class DatabaseAccessPolicy {
           continue
         }
         if (collection === TAGS_COLLECTION_PATH && !String(row.sourceId ?? '') && !String(row.tablePath ?? '')) {
-          const dec = useAsyncAuth
-            ? await authorization.authorizeAsync(actor, action, resource)
-            : authorization.authorize(actor, action, resource)
+          const dec = await authorization.authorizeAsync(actor, action, resource)
           if (dec.allowed) {
             out.push(row)
             continue
@@ -1533,9 +1533,7 @@ export class DatabaseAccessPolicy {
           }
           continue
         }
-        const dec = useAsyncAuth
-          ? await authorization.authorizeAsync(actor, action, resource)
-          : authorization.authorize(actor, action, resource)
+        const dec = await authorization.authorizeAsync(actor, action, resource)
         if (dec.allowed) out.push(row)
       }
       return out
@@ -1546,34 +1544,31 @@ export class DatabaseAccessPolicy {
         (row) => isBuiltinPluginRow(collection, row as { builtin?: unknown }) && (action === 'resource:read' || action === 'resource:list'),
       )
     }
-    if (this.useAsyncAuthz()) {
-      const store = this.host.collabStore()
-      if (!store) {
-        if (rbac) {
-          return rows.filter(
-            (row) =>
-              isBuiltinPluginRow(collection, row as { builtin?: unknown }) &&
-              (action === 'resource:read' || action === 'resource:list'),
-          )
-        }
-        return rows
+    const store = this.host.collabStore()
+    if (!store) {
+      if (rbac) {
+        return rows.filter(
+          (row) =>
+            isBuiltinPluginRow(collection, row as { builtin?: unknown }) &&
+            (action === 'resource:read' || action === 'resource:list'),
+        )
       }
-      const out: T[] = []
-      for (const row of rows) {
-        if (collection === CHANNELS_COLLECTION_PATH) {
-          out.push(row)
-          continue
-        }
-        if (isBuiltinPluginRow(collection, row as { builtin?: unknown })) {
-          if (action === 'resource:read' || action === 'resource:list') out.push(row)
-          continue
-        }
-        const target = resolveScopeTarget(collection, String(row.id ?? ''), row)
-        if (await this.isRecordInWorkspaceAsync(target.collection, target.id)) out.push(row)
-      }
-      return out
+      return rows
     }
-    return this.visibleRecords(collection, rows, action)
+    const out: T[] = []
+    for (const row of rows) {
+      if (collection === CHANNELS_COLLECTION_PATH) {
+        out.push(row)
+        continue
+      }
+      if (isBuiltinPluginRow(collection, row as { builtin?: unknown })) {
+        if (action === 'resource:read' || action === 'resource:list') out.push(row)
+        continue
+      }
+      const target = resolveScopeTarget(collection, String(row.id ?? ''), row)
+      if (await this.isRecordInWorkspaceAsync(target.collection, target.id)) out.push(row)
+    }
+    return out
   }
 
   async attachWorkspaceRecordAsync(
@@ -1591,7 +1586,7 @@ export class DatabaseAccessPolicy {
     if (!store || !workspaceId) return
     if (store.attachAsync) {
       await store.attachAsync(workspaceId, collection, recordId, Date.now(), policy)
-    } else {
+    } else if (store.attach) {
       store.attach(workspaceId, collection, recordId, Date.now(), policy)
     }
     const key = `${workspaceId}\t${collection}`
@@ -1704,10 +1699,7 @@ export class DatabaseAccessPolicy {
         }
         return
       }
-      const decision =
-        this.useAsyncAuthz() && typeof authorization.authorizeAsync === 'function'
-          ? await authorization.authorizeAsync(actor, action, resource)
-          : authorization.authorize(actor, action, resource)
+      const decision = await authorization.authorizeAsync(actor, action, resource)
       if (!decision.allowed) {
         if (
           spec.path === TAGS_COLLECTION_PATH &&
@@ -1724,19 +1716,15 @@ export class DatabaseAccessPolicy {
     if (rbac && authorization && !actor) {
       throw new Error(`unknown record: ${spec.path}/${id}`)
     }
-    if (this.useAsyncAuthz()) {
-      if (!collabStore) {
-        if (rbac) throw new Error(`unknown record: ${spec.path}/${id}`)
-        return
-      }
-      if (spec.path === CHANNELS_COLLECTION_PATH) return
-      const target = resolveScopeTarget(spec.path, id, record)
-      if (!(await this.isRecordInWorkspaceAsync(target.collection, target.id))) {
-        throw new Error(`unknown record: ${spec.path}/${id}`)
-      }
+    if (!collabStore) {
+      if (rbac) throw new Error(`unknown record: ${spec.path}/${id}`)
       return
     }
-    this.assertLiveRecord(spec, id, action, record)
+    if (spec.path === CHANNELS_COLLECTION_PATH) return
+    const target = resolveScopeTarget(spec.path, id, record)
+    if (!(await this.isRecordInWorkspaceAsync(target.collection, target.id))) {
+      throw new Error(`unknown record: ${spec.path}/${id}`)
+    }
   }
 
   async shareRoleLabelAsync(spec: CollectionSpec, record: DbRecord): Promise<string> {
@@ -1751,10 +1739,7 @@ export class DatabaseAccessPolicy {
       recordId: target.id,
       record: record as Record<string, unknown>,
     }
-    const decision =
-      this.useAsyncAuthz() && typeof authorization.authorizeAsync === 'function'
-        ? await authorization.authorizeAsync(actor, 'resource:read', resource)
-        : authorization.authorize(actor, 'resource:read', resource)
+    const decision = await authorization.authorizeAsync(actor, 'resource:read', resource)
     return accessLabel(decision.allowed ? decision.effectiveRole : null)
   }
 }

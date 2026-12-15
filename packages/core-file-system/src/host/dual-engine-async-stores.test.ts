@@ -372,11 +372,8 @@ async function runFullAsyncSuite(rootDriver: SqlDriverPort, workspaceId: string)
       gateway.dispose()
     }
     // 9. Cloud RBAC end-to-end: real CollabStore + AuthorizationService + DatabaseService + YjsWsGateway
-    // Passing an unmigrated dummy ':memory:' DatabaseSync guarantees ANY sync DB access in CollabStore /
-    // AuthorizationService explodes immediately (both SQLite and PostgreSQL!).
-    const dummyDb = new DatabaseSync(':memory:')
-    try {
-    const collab = new CollabStore(dummyDb, rootDriver)
+    // CollabStore operates purely over SqlDriverPort (both SQLite and PostgreSQL!).
+    const collab = new CollabStore(rootDriver)
     await collab.ensureReadyAsync()
     const rbacEmail = `alice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}@rbac-dual.test`
     const alice = await collab.registerAsync('Alice RBAC', Date.now(), 'pass123456', rbacEmail)
@@ -478,9 +475,6 @@ async function runFullAsyncSuite(rootDriver: SqlDriverPort, workspaceId: string)
     )
     if (rootDriver.dropWorkspace) {
       await rootDriver.dropWorkspace(rbacWs.id).catch(() => undefined)
-    }
-    } finally {
-      dummyDb.close()
     }
   })
 }

@@ -24,9 +24,8 @@ afterEach(() => {
 
 /**
  * Wraps an in-memory SqliteAsyncDriver and exposes `dialect: 'postgres'` so that
- * `AccountService` injects the real `createPostgresSyncGuardDb()` (which throws
- * `PG_SYNC_DISABLED_ERROR` on any sync `db.prepare()` / `db.exec()`), while
- * allowing async `SqlDriverPort` queries to execute deterministically in-process.
+ * `AccountService` / `AuthorizationService` execute purely through async `SqlDriverPort`
+ * with zero sync SQLite handle while running deterministically in-process.
  */
 function createPgGuardTestDrivers(backingPath: string): {
   accountPgDriver: SqlDriverPort
@@ -244,15 +243,14 @@ test('Cloud PG sync-guard: zero sync authorize() or SQLite handle calls across C
   db.register(makeInMemoryPagesSpec())
   db.register(makeInMemoryPluginsSpec())
 
-  // Trap sync authorization.authorize(...) so ANY accidental cloud-reachable sync call fails loudly!
-  accountSvc.authorization.authorize = (() => {
-    throw new Error('SYNC_AUTHORIZE_CALLED_IN_PG_MODE')
-  }) as typeof accountSvc.authorization.authorize
+  // Verify AccountService / AuthorizationService have no legacy sync authorize() or sync SQLite handle
+  assert.equal('authorize' in accountSvc.authorization, false)
+  assert.equal('db' in accountSvc.store, false)
 
   try {
     await accountSvc.store.ensureReadyAsync()
 
-    // Setup accounts & workspace asynchronously (AccountService holds real createPostgresSyncGuardDb!)
+    // Setup accounts & workspace purely via async SqlDriverPort
     const alice = await accountSvc.store.registerAsync('Alice', Date.now(), 'alicePass123', 'pg-alice@example.com')
     const bob = await accountSvc.store.registerAsync('Bob', Date.now(), 'bobPass123', 'pg-bob@example.com')
     const ws = await accountSvc.store.createWorkspaceAsync(alice.id, 'PG Guard Team')

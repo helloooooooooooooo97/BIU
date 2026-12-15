@@ -22,7 +22,8 @@ test('B4: concurrent list/scan/match queries across different workspaces never c
   dirs.push(dir)
   const ctx = new Context()
   const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const collabPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(collabPath), path: collabPath, ownsDb: false, migrate: false }))
 
   class AccountBridge extends Service {
     store = collab
@@ -34,12 +35,12 @@ test('B4: concurrent list/scan/match queries across different workspaces never c
   }
   await ctx.plugin(AccountBridge)
 
-  const alice = collab.register('Alice', Date.now(), 'pass1234', 'alice@example.com')
-  const bob = collab.register('Bob', Date.now(), 'pass1234', 'bob@example.com')
-  const wsA = collab.createWorkspace(alice.id, 'Workspace A')
-  const wsB = collab.createWorkspace(bob.id, 'Workspace B')
-  collab.setActive(alice.id, wsA.id)
-  collab.setActive(bob.id, wsB.id)
+  const alice = await collab.registerAsync('Alice', Date.now(), 'pass1234', 'alice@example.com')
+  const bob = await collab.registerAsync('Bob', Date.now(), 'pass1234', 'bob@example.com')
+  const wsA = await collab.createWorkspaceAsync(alice.id, 'Workspace A')
+  const wsB = await collab.createWorkspaceAsync(bob.id, 'Workspace B')
+  await collab.setActiveAsync(alice.id, wsA.id)
+  await collab.setActiveAsync(bob.id, wsB.id)
 
   // Workspace-sharded in-memory collection where both workspaces happen to have a record with id 'p1'
   // plus distinct workspace-specific records.
@@ -86,10 +87,10 @@ test('B4: concurrent list/scan/match queries across different workspaces never c
   }
   db.register(spec)
 
-  collab.attachAs(wsA.id, '/pages', 'p1', alice.id, { accessMode: 'private' })
-  collab.attachAs(wsA.id, '/pages', 'a-only', alice.id, { accessMode: 'private' })
-  collab.attachAs(wsB.id, '/pages', 'p1', bob.id, { accessMode: 'private' })
-  collab.attachAs(wsB.id, '/pages', 'b-only', bob.id, { accessMode: 'private' })
+  await collab.attachAsAsync(wsA.id, '/pages', 'p1', alice.id, { accessMode: 'private' })
+  await collab.attachAsAsync(wsA.id, '/pages', 'a-only', alice.id, { accessMode: 'private' })
+  await collab.attachAsAsync(wsB.id, '/pages', 'p1', bob.id, { accessMode: 'private' })
+  await collab.attachAsAsync(wsB.id, '/pages', 'b-only', bob.id, { accessMode: 'private' })
 
   try {
     // Launch concurrent queries for wsA and wsB in the EXACT same event loop tick!
@@ -193,7 +194,8 @@ test('matchCollectionRows and visibleSortedCollectionRowsNow preload CollectionS
 
   const ctx = new Context()
   const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
-  const collab = new CollabStore(trackedDb)
+  const collabPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: trackedDb, path: collabPath, ownsDb: false, migrate: false }))
 
   class AccountBridge extends Service {
     store = collab
@@ -205,19 +207,19 @@ test('matchCollectionRows and visibleSortedCollectionRowsNow preload CollectionS
   }
   await ctx.plugin(AccountBridge)
 
-  const alice = collab.register('Alice', Date.now(), 'pass1234', 'alice-scan@example.com')
-  const ws = collab.createWorkspace(alice.id, 'Scan Preload Space')
-  collab.setActive(alice.id, ws.id)
+  const alice = await collab.registerAsync('Alice', Date.now(), 'pass1234', 'alice-scan@example.com')
+  const ws = await collab.createWorkspaceAsync(alice.id, 'Scan Preload Space')
+  await collab.setActiveAsync(alice.id, ws.id)
 
   const agentRows: DbRecord[] = Array.from({ length: 30 }, (_, idx) => ({
     id: `ag_${idx}`,
     title: `Agent ${idx}`,
   }))
   for (const row of agentRows) {
-    collab.attachAs(ws.id, '/agents', String(row.id), alice.id, { accessMode: 'private' })
+    await collab.attachAsAsync(ws.id, '/agents', String(row.id), alice.id, { accessMode: 'private' })
   }
 
-  // Simulate /agents spec.list() which checks authorization.authorize() for each row during scanCollectionRows
+  // Simulate /agents spec.list() which checks authorization.authorizeAsync() for each row during scanCollectionRows
   const agentsSpec: CollectionSpec = {
     id: 'agents',
     path: '/agents',
@@ -231,17 +233,19 @@ test('matchCollectionRows and visibleSortedCollectionRowsNow preload CollectionS
     },
     records: { create: false, update: false, delete: false },
     list: async () => {
-      const actor = collab.authorization.currentActor()
-      return agentRows.filter((row) =>
-        actor
-          ? collab.authorization.authorize(actor, 'resource:read', {
-              type: 'record',
-              workspaceId: actor.workspaceId,
-              collection: '/agents',
-              recordId: String(row.id),
-            }).allowed
-          : true,
-      )
+      const actor = await collab.authorization.currentActorAsync()
+      if (!actor) return agentRows
+      const allowed: DbRecord[] = []
+      for (const row of agentRows) {
+        const dec = await collab.authorization.authorizeAsync(actor, 'resource:read', {
+          type: 'record',
+          workspaceId: actor.workspaceId,
+          collection: '/agents',
+          recordId: String(row.id),
+        })
+        if (dec.allowed) allowed.push(row)
+      }
+      return allowed
     },
     get: (id) => agentRows.find((r) => r.id === id) ?? null,
   }

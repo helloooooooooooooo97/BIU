@@ -168,12 +168,13 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
       if (!localOnly) {
         const account = getAccountService(ctx)
         const actorId = currentAccountId()
-        if (actorId && (account?.store?.recordAccessAsync || account?.store?.recordAccess)) {
-          access = (
-            account.store.recordAccessAsync
-              ? await account.store.recordAccessAsync(actorId, target.collection, target.id, record)
-              : account.store.recordAccess(actorId, target.collection, target.id, record)
-          ) as NonNullable<BuildAccessExplanationInput['access']>
+        if (actorId && account?.store?.recordAccessAsync) {
+          access = (await account.store.recordAccessAsync(
+            actorId,
+            target.collection,
+            target.id,
+            record,
+          )) as NonNullable<BuildAccessExplanationInput['access']>
           const refs = new Map<string, { collection: string; recordId: string }>()
           for (const anc of access.inheritance?.ancestors ?? []) {
             refs.set(`${anc.collection}\t${anc.recordId}`, { collection: anc.collection, recordId: anc.recordId })
@@ -306,10 +307,8 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
     const actorId = currentAccountId()
     const workspaceId =
       currentRequestWorkspaceId() ||
-      (policy.allowImplicitActiveWorkspace
-        ? account?.store?.activeWorkspaceIdAsync
-          ? ((await account.store.activeWorkspaceIdAsync()) ?? '')
-          : (account?.store?.activeWorkspaceId?.() ?? '')
+      (policy.allowImplicitActiveWorkspace && account?.store?.activeWorkspaceIdAsync
+        ? ((await account.store.activeWorkspaceIdAsync()) ?? '')
         : '') ||
       ''
     return { actorId, workspaceId }
@@ -323,7 +322,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
   ) => {
     const rawMembers = account?.store?.membersAsync
       ? await account.store.membersAsync(actorId, workspaceId)
-      : (account?.store?.members?.(actorId, workspaceId) ?? [])
+      : []
     const memberSpec = db.collection(WORKSPACE_MEMBERS_COLLECTION_PATH)
     const filter: Record<string, unknown> = { ...(view.filters ?? {}) }
     if (view.filterTree) filter.$tree = view.filterTree
@@ -399,7 +398,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
               ? (grantCountsMap.get(String(view.id)) ?? 0)
               : account?.store?.memberViewGrantCountAsync
                 ? await account.store.memberViewGrantCountAsync(workspaceId, String(view.id))
-                : (account?.store?.memberViewGrantCount?.(workspaceId, String(view.id)) ?? 0)
+                : 0
             : 0
           return {
             id: String(view.id),
@@ -414,7 +413,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
       )
       const channels = account?.store?.listGrantableChannelsAsync
         ? await account.store.listGrantableChannelsAsync(actorId, workspaceId)
-        : (account?.store?.listGrantableChannels?.(actorId, workspaceId) ?? [])
+        : []
       route.send(200, { views: items, channels })
     } catch (error) {
       const failure = databaseHttpFailure(error)
@@ -486,9 +485,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
           route.send(403, { error: 'permission denied' })
           return
         }
-        const role = account.store.memberRoleAsync
-          ? await account.store.memberRoleAsync(actorId, workspaceId)
-          : account.store.memberRole?.(actorId, workspaceId)
+        const role = await account.store.memberRoleAsync(actorId, workspaceId)
         if (role !== 'owner' && role !== 'admin') {
           route.send(403, { error: 'permission denied: MEMBER_LOCKED_VIEW_ADMIN_ONLY' })
           return
@@ -503,23 +500,14 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         let transition: Record<string, unknown> = {}
         if (mode === 'freeze') {
           const matched = await resolveMemberViewMatchesAsync(account, actorId, workspaceId, view)
-          transition = account.store.freezeMemberViewGrantsAsync
-            ? await account.store.freezeMemberViewGrantsAsync(
-                actorId,
-                workspaceId,
-                viewId,
-                matched.map((m) => m.id),
-              )
-            : (account.store.freezeMemberViewGrants?.(
-                actorId,
-                workspaceId,
-                viewId,
-                matched.map((m) => m.id),
-              ) ?? {})
+          transition = await account.store.freezeMemberViewGrantsAsync(
+            actorId,
+            workspaceId,
+            viewId,
+            matched.map((m) => m.id),
+          )
         } else {
-          transition = account.store.revokeAllMemberViewGrantsAsync
-            ? await account.store.revokeAllMemberViewGrantsAsync(actorId, workspaceId, viewId)
-            : (account.store.revokeAllMemberViewGrants?.(actorId, workspaceId, viewId) ?? {})
+          transition = await account.store.revokeAllMemberViewGrantsAsync(actorId, workspaceId, viewId)
         }
         await savedViews.runWithWarmedPolicyAsync(
           actorId,
@@ -614,7 +602,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
       }
       const account = getAccountService(ctx)
       const { actorId } = await resolveWorkspaceContextAsync(account)
-      if (!actorId || (!account?.store?.previewBatchRecordPermissionsAsync && !account?.store?.previewBatchRecordPermissions)) {
+      if (!actorId || !account?.store?.previewBatchRecordPermissionsAsync) {
         route.send(200, {
           totalCount: recordIds.length,
           manageableCount: recordIds.length,
@@ -623,9 +611,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         })
         return
       }
-      const preview = account.store.previewBatchRecordPermissionsAsync
-        ? await account.store.previewBatchRecordPermissionsAsync(actorId, collection, recordIds)
-        : account.store.previewBatchRecordPermissions(actorId, collection, recordIds)
+      const preview = await account.store.previewBatchRecordPermissionsAsync(actorId, collection, recordIds)
       route.send(200, preview)
     } catch (error) {
       const failure = databaseHttpFailure(error)
@@ -669,7 +655,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         }
         const account = getAccountService(ctx)
         const { actorId } = await resolveWorkspaceContextAsync(account)
-        if (!actorId || (!account?.store?.batchUpdateRecordPermissionsAsync && !account?.store?.batchUpdateRecordPermissions)) {
+        if (!actorId || !account?.store?.batchUpdateRecordPermissionsAsync) {
           route.send(403, { error: 'permission denied' })
           return
         }
@@ -696,9 +682,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
           ...(body.accessMode ? { accessMode: body.accessMode } : {}),
           ...(body.memberDefaultRole ? { memberDefaultRole: body.memberDefaultRole } : {}),
         }
-        const result = account.store.batchUpdateRecordPermissionsAsync
-          ? await account.store.batchUpdateRecordPermissionsAsync(actorId, applyInput)
-          : account.store.batchUpdateRecordPermissions(actorId, applyInput)
+        const result = await account.store.batchUpdateRecordPermissionsAsync(actorId, applyInput)
         if (result.updatedCount > 0) db.notifyShareChange()
         route.send(200, result)
       } catch (error) {

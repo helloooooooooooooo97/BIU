@@ -85,11 +85,11 @@ test('legacy and current attachment routes share authorization, references and E
 test('private notifyContent and private asset uploads broadcast private:true with owner accountId; unreferenced asset reads are blocked for non-uploaders', async () => {
   const root = await mkdtemp(join(tmpdir(), 'http-assets-acl-'))
   const sqlite = openAndMigrateBiu(':memory:')
-  const collab = new CollabStore(sqlite)
-  const ada = collab.register('Ada', Date.now(), 'secret1', 'ada-assets@example.com')
-  const bob = collab.register('Bob', Date.now(), 'secret1', 'bob-assets@example.com')
-  const ws = collab.createWorkspace(ada.id, 'Cloud WS')
-  collab.addMemberByEmail(ada.id, ws.id, bob.email)
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: sqlite, path: ':memory:', ownsDb: false, migrate: false }))
+  const ada = await collab.registerAsync('Ada', Date.now(), 'secret1', 'ada-assets@example.com')
+  const bob = await collab.registerAsync('Bob', Date.now(), 'secret1', 'bob-assets@example.com')
+  const ws = await collab.createWorkspaceAsync(ada.id, 'Cloud WS')
+  await collab.addMemberByEmailAsync(ada.id, ws.id, bob.email)
 
   const ctx = new Context()
   const handlers = new Map<string, RouteHandler>()
@@ -128,15 +128,15 @@ test('private notifyContent and private asset uploads broadcast private:true wit
     get: (id) => pages.find((p) => p.id === id) ?? null,
   })
 
-  runWithAccount(ada.id, () =>
-    runWithRequestWorkspace(ws.id, () => {
-      collab.attach(ws.id, '/pages', 'priv-ada', 1, { accessMode: 'private' })
-      collab.attach(ws.id, '/pages', 'ws-shared', 2, { accessMode: 'members', memberDefaultRole: 'editor' })
+  await runWithAccount(ada.id, () =>
+    runWithRequestWorkspace(ws.id, async () => {
+      await collab.attachAsync(ws.id, '/pages', 'priv-ada', 1, { accessMode: 'private' })
+      await collab.attachAsync(ws.id, '/pages', 'ws-shared', 2, { accessMode: 'members', memberDefaultRole: 'editor' })
     }),
   )
-  runWithAccount(bob.id, () =>
-    runWithRequestWorkspace(ws.id, () => {
-      collab.attach(ws.id, '/pages', 'priv-bob', 3, { accessMode: 'private' })
+  await runWithAccount(bob.id, () =>
+    runWithRequestWorkspace(ws.id, async () => {
+      await collab.attachAsync(ws.id, '/pages', 'priv-bob', 3, { accessMode: 'private' })
     }),
   )
 

@@ -420,11 +420,11 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
 
   it('DatabaseService.list visibleCache never leaks unrestricted account private records to group-chat Agent or scoped MCP', async () => {
     const sqlite = openAndMigrateBiu(':memory:')
-    const collab = new CollabStore(sqlite)
-    const ada = collab.register('Ada', Date.now(), 'secret1', 'ada@example.com')
-    const bob = collab.register('Bob', Date.now(), 'secret1', 'bob@example.com')
-    const ws = collab.createWorkspace(ada.id, 'Team WS')
-    collab.addMemberByEmail(ada.id, ws.id, bob.email)
+    const collab = new CollabStore(new SqliteAsyncDriver({ db: sqlite, path: ':memory:', ownsDb: false, migrate: false }))
+    const ada = await collab.registerAsync('Ada', Date.now(), 'secret1', 'ada@example.com')
+    const bob = await collab.registerAsync('Bob', Date.now(), 'secret1', 'bob@example.com')
+    const ws = await collab.createWorkspaceAsync(ada.id, 'Team WS')
+    await collab.addMemberByEmailAsync(ada.id, ws.id, bob.email)
 
     const ctx = new Context()
     ctx.provide('account')
@@ -442,10 +442,10 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
       get: (id) => rows.find((r) => r.id === id) ?? null,
     })
 
-    runWithAccount(ada.id, () =>
-      runWithRequestWorkspace(ws.id, () => {
-        collab.attach(ws.id, '/pages', 'ws-page', 1, { accessMode: 'members', memberDefaultRole: 'editor' })
-        collab.attach(ws.id, '/pages', 'ada-secret', 2, { accessMode: 'private' })
+    await runWithAccount(ada.id, () =>
+      runWithRequestWorkspace(ws.id, async () => {
+        await collab.attachAsync(ws.id, '/pages', 'ws-page', 1, { accessMode: 'members', memberDefaultRole: 'editor' })
+        await collab.attachAsync(ws.id, '/pages', 'ada-secret', 2, { accessMode: 'private' })
       }),
     )
 
@@ -492,7 +492,7 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
       }
 
       // 3. Immediately list /pages as MCP credential restricted to /tasks -> MUST NOT leak any /pages records!
-      collab.authorization.setActorScope(ws.id, 'mcp', 'cred-1', ada.id, {
+      await collab.authorization.setActorScopeAsync(ws.id, 'mcp', 'cred-1', ada.id, {
         allowedCollections: ['/tasks'],
         maxRole: 'viewer',
       })
@@ -518,7 +518,7 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
       }
 
       // 4. A3: Allowing /pages for cred-2, priming list, then revoking scope immediately invalidates caches
-      collab.authorization.setActorScope(ws.id, 'mcp', 'cred-2', ada.id, {
+      await collab.authorization.setActorScopeAsync(ws.id, 'mcp', 'cred-2', ada.id, {
         allowedCollections: ['/pages'],
         maxRole: 'viewer',
       })
@@ -539,7 +539,7 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
         assert.deepEqual(allowedMcpList.items.map((r) => r.id).sort(), ['ada-secret', 'ws-page'])
       }
 
-      collab.authorization.revokeActorScope(ws.id, 'mcp', 'cred-2')
+      await collab.authorization.revokeActorScopeAsync(ws.id, 'mcp', 'cred-2')
       const revokedMcpList = await runWithAccount(ada.id, () =>
         runWithRequestWorkspace(ws.id, () =>
           runWithActorContext(
