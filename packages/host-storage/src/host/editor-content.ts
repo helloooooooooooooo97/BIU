@@ -1,7 +1,4 @@
 import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
-
-type DatabaseSync = SqliteDbHandle
-
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { assetNamesFromMarkdown, collectAssetNames } from '@biu/type-file-system/asset-ref'
 import {
@@ -114,21 +111,21 @@ const LEGACY_BODY: Record<string, { table: string; id: string; column: string }>
   '/tags': { table: 'tags', id: 'id', column: 'notes' },
 }
 
-const editorContentReady = new WeakSet<DatabaseSync>()
-const editorDocColsReady = new WeakSet<DatabaseSync>()
-const editorBlocksReady = new WeakSet<DatabaseSync>()
-const recordBannersReady = new WeakSet<DatabaseSync>()
-const contentRefsReady = new WeakSet<DatabaseSync>()
-const blockRefsReady = new WeakSet<DatabaseSync>()
-const legacyColumnCache = new WeakMap<DatabaseSync, Map<string, boolean>>()
+const editorContentReady = new WeakSet<SqliteDbHandle>()
+const editorDocColsReady = new WeakSet<SqliteDbHandle>()
+const editorBlocksReady = new WeakSet<SqliteDbHandle>()
+const recordBannersReady = new WeakSet<SqliteDbHandle>()
+const contentRefsReady = new WeakSet<SqliteDbHandle>()
+const blockRefsReady = new WeakSet<SqliteDbHandle>()
+const legacyColumnCache = new WeakMap<SqliteDbHandle, Map<string, boolean>>()
 /**
  * Per-connection memo of `sqlite_master` table names. Tables are only ever created (never dropped) at runtime,
  * so a cached hit is authoritative; a miss re-queries once and refreshes the snapshot, so tables created after
  * the first lookup are still discovered. Eliminates repeated `SELECT name FROM sqlite_master` on every read/write.
  */
-const tableNameCache = new WeakMap<DatabaseSync, Set<string>>()
+const tableNameCache = new WeakMap<SqliteDbHandle, Set<string>>()
 
-function knownTableNames(db: DatabaseSync, required: readonly string[] = []): Set<string> {
+function knownTableNames(db: SqliteDbHandle, required: readonly string[] = []): Set<string> {
   const raw = unwrapSqliteHandle(db)
   const cached = tableNameCache.get(raw)
   if (cached && required.every((name) => cached.has(name))) return cached
@@ -137,16 +134,16 @@ function knownTableNames(db: DatabaseSync, required: readonly string[] = []): Se
   return fresh
 }
 
-function hasTable(db: DatabaseSync, name: string): boolean {
+function hasTable(db: SqliteDbHandle, name: string): boolean {
   return knownTableNames(db, [name]).has(name)
 }
 
 /** Test/maintenance hook: forget memoized table names for a connection (e.g. after an external DROP TABLE). */
-export function resetEditorContentTableCache(db: DatabaseSync) {
+export function resetEditorContentTableCache(db: SqliteDbHandle) {
   tableNameCache.delete(unwrapSqliteHandle(db))
 }
 
-function hasLegacyColumn(db: DatabaseSync, table: string, column: string): boolean {
+function hasLegacyColumn(db: SqliteDbHandle, table: string, column: string): boolean {
   const raw = unwrapSqliteHandle(db)
   let map = legacyColumnCache.get(raw)
   const key = `${table}.${column}`
@@ -161,7 +158,7 @@ function hasLegacyColumn(db: DatabaseSync, table: string, column: string): boole
   return has
 }
 
-export function hasEditorContent(db: DatabaseSync) {
+export function hasEditorContent(db: SqliteDbHandle) {
   const raw = unwrapSqliteHandle(db)
   if (editorContentReady.has(raw)) return true
   if (!hasTable(db, 'editor_content')) return false
@@ -169,7 +166,7 @@ export function hasEditorContent(db: DatabaseSync) {
   return true
 }
 
-function hasEditorDocColumns(db: DatabaseSync) {
+function hasEditorDocColumns(db: SqliteDbHandle) {
   const raw = unwrapSqliteHandle(db)
   if (editorDocColsReady.has(raw)) return true
   if (!hasEditorContent(db)) return false
@@ -179,7 +176,7 @@ function hasEditorDocColumns(db: DatabaseSync) {
   return true
 }
 
-export function hasEditorBlocksTable(db: DatabaseSync) {
+export function hasEditorBlocksTable(db: SqliteDbHandle) {
   const raw = unwrapSqliteHandle(db)
   if (editorBlocksReady.has(raw)) return true
   if (!hasTable(db, 'editor_blocks')) return false
@@ -187,7 +184,7 @@ export function hasEditorBlocksTable(db: DatabaseSync) {
   return true
 }
 
-function hasRecordBanners(db: DatabaseSync) {
+function hasRecordBanners(db: SqliteDbHandle) {
   const raw = unwrapSqliteHandle(db)
   if (recordBannersReady.has(raw)) return true
   if (!hasTable(db, 'record_banners')) return false
@@ -195,7 +192,7 @@ function hasRecordBanners(db: DatabaseSync) {
   return true
 }
 
-function hasContentRefsTable(db: DatabaseSync) {
+function hasContentRefsTable(db: SqliteDbHandle) {
   const raw = unwrapSqliteHandle(db)
   if (contentRefsReady.has(raw)) return true
   if (!hasTable(db, 'content_refs')) return false
@@ -203,7 +200,7 @@ function hasContentRefsTable(db: DatabaseSync) {
   return true
 }
 
-function hasBlockRefsTable(db: DatabaseSync) {
+function hasBlockRefsTable(db: SqliteDbHandle) {
   const raw = unwrapSqliteHandle(db)
   if (blockRefsReady.has(raw)) return true
   if (!hasTable(db, 'block_refs')) return false
@@ -279,7 +276,7 @@ function parseJsonArraySafe(raw: string | null | undefined): EditorNode[] {
   return []
 }
 
-export function listEditorBlocks(db: DatabaseSync, collection: string, recordId: string): EditorBlockRow[] {
+export function listEditorBlocks(db: SqliteDbHandle, collection: string, recordId: string): EditorBlockRow[] {
   if (!hasEditorBlocksTable(db)) return []
   const rows = db
     .prepare(
@@ -315,7 +312,7 @@ export function listEditorBlocks(db: DatabaseSync, collection: string, recordId:
 }
 
 function readStoredEditorDocRecord(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
 ): EditorDocRecord {
@@ -376,7 +373,7 @@ function projectRecordBody(rec: EditorDocRecord): string {
 }
 
 export function readEditorDocRecord(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
 ): EditorDocRecord {
@@ -397,7 +394,7 @@ export function readEditorDocRecord(
 }
 
 export function readEditorContentRecord(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
 ): EditorContentRecord {
@@ -405,7 +402,7 @@ export function readEditorContentRecord(
   return { body: rec.body, version: rec.version }
 }
 
-export function readEditorContent(db: DatabaseSync, collection: string, recordId: string) {
+export function readEditorContent(db: SqliteDbHandle, collection: string, recordId: string) {
   return readEditorContentRecord(db, collection, recordId).body
 }
 
@@ -421,7 +418,7 @@ export type EditorYjsSnapshotResult = {
  * from SQLite (performing single-genesis on demand unless `opts.autoGenesis === false`).
  */
 export function readEditorYjsSnapshot(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
   opts?: { autoGenesis?: boolean },
@@ -451,7 +448,7 @@ export function readEditorYjsSnapshot(
 }
 
 function readLatestYjsEditorDoc(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
 ): EditorDoc | null {
@@ -471,7 +468,7 @@ function readLatestYjsEditorDoc(
 }
 
 function readLatestYjsEditorDocIfAhead(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
 ): EditorDoc | null {
@@ -494,7 +491,7 @@ function readLatestYjsEditorDocIfAhead(
   }
 }
 
-function bannerHtml(db: DatabaseSync, collection: string, recordId: string) {
+function bannerHtml(db: SqliteDbHandle, collection: string, recordId: string) {
   if (!hasRecordBanners(db)) return ''
   const row = db
     .prepare('SELECT html FROM record_banners WHERE collection = ? AND record_id = ?')
@@ -504,7 +501,7 @@ function bannerHtml(db: DatabaseSync, collection: string, recordId: string) {
 
 /** Per-source replace. Never deletes a source that is not being rewritten. */
 export function replaceContentRefs(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
   content: Iterable<string>,
@@ -534,7 +531,7 @@ function hasAddressableBlockChildren(node: EditorNode): boolean {
 }
 
 function syncEditorBlocksRowsPatch(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
   doc: EditorDoc,
@@ -605,7 +602,7 @@ function syncEditorBlocksRowsPatch(
 }
 
 function syncEditorBlocksRows(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
   doc: EditorDoc,
@@ -683,7 +680,7 @@ function syncEditorBlocksRows(
 }
 
 export function writeEditorContent(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
   body: string,
@@ -959,7 +956,7 @@ export function writeEditorContent(
  * Prevents orphaned `editor_content` rows and zombie asset retention in GC.
  */
 export function deleteEditorContent(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
   opts?: { transaction?: boolean },
@@ -1018,7 +1015,7 @@ export function deleteEditorContent(
  * Patches BOTH the structured `doc_json`/`editor_blocks` AST AND (for legacy markdown pages) the Markdown projection cleanly.
  */
 export function patchEditorBlock(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
   blockId: string,
@@ -1152,7 +1149,7 @@ export type EditorBlockMutation =
  * Always persists canonical `doc_json` (`format: 'doc-v1'`) so nested columns/tables/slides remain lossless.
  */
 export function mutateEditorBlock(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
   mutation: EditorBlockMutation,
@@ -1269,7 +1266,7 @@ export function mutateEditorBlock(
   return runSqliteSyncTx(db, opts?.transaction, run)
 }
 
-export function copyLegacyBodies(db: DatabaseSync, collection: string) {
+export function copyLegacyBodies(db: SqliteDbHandle, collection: string) {
   const legacy = LEGACY_BODY[collection]
   if (!legacy || !hasTable(db, legacy.table) || !hasEditorContent(db)) return
   if (!tableColumnNames(db, legacy.table).includes(legacy.column)) return
@@ -1285,7 +1282,7 @@ export function copyLegacyBodies(db: DatabaseSync, collection: string) {
   for (const row of rows) upsert.run(collection, row.id, String(row.body ?? ''), now)
 }
 
-export function rebuildContentRefs(db: DatabaseSync) {
+export function rebuildContentRefs(db: SqliteDbHandle) {
   if (!hasTable(db, 'content_refs')) return
   db.prepare('DELETE FROM content_refs').run()
   const insert = db.prepare(

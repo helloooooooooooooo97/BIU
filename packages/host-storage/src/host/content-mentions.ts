@@ -8,7 +8,6 @@ import {
   queryNativeOrFallback,
 } from './sql-portable.ts'
 
-type DatabaseSync = SqliteDbHandle
 type SqlConn = SqlDriverPort | SqlTx
 
 export type IndexedMentionKind = 'page' | 'block' | 'tag' | 'session'
@@ -240,9 +239,9 @@ export function extractContentMentions(
   return collectMentionsFromLines(extractLinesFromMarkdown(markdown))
 }
 
-const contentMentionsReady = new WeakSet<DatabaseSync>()
+const contentMentionsReady = new WeakSet<SqliteDbHandle>()
 
-function hasContentMentionsTable(db: DatabaseSync): boolean {
+function hasContentMentionsTable(db: SqliteDbHandle): boolean {
   const raw = unwrapSqliteHandle(db)
   if (contentMentionsReady.has(raw)) return true
   try {
@@ -257,7 +256,7 @@ function hasContentMentionsTable(db: DatabaseSync): boolean {
 }
 
 export function replaceContentMentions(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   sourceCollection: string,
   sourceId: string,
   mentions: readonly ExtractedContentMention[],
@@ -289,7 +288,7 @@ export function replaceContentMentions(
 }
 
 export function deleteContentMentionsForSource(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   sourceCollection: string,
   sourceId: string,
 ) {
@@ -300,7 +299,7 @@ export function deleteContentMentionsForSource(
   )
 }
 
-export function backfillContentMentions(db: DatabaseSync) {
+export function backfillContentMentions(db: SqliteDbHandle) {
   if (!hasContentMentionsTable(db)) return
   const hasEditor = db
     .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'editor_content'`)
@@ -354,7 +353,7 @@ export function backfillContentMentions(db: DatabaseSync) {
 }
 
 export function listContentMentionsForTarget(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   targetKind: IndexedMentionKind,
   targetId: string,
 ): ContentMentionRow[] {

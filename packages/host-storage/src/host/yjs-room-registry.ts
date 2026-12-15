@@ -1,7 +1,4 @@
 import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
-
-type DatabaseSync = SqliteDbHandle
-
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import type { EditorDoc } from '@biu/type-file-system/editor-doc'
 import type * as Y from 'yjs'
@@ -48,22 +45,22 @@ export type DeferredExternalWriteReconcileResult = ReconcileExternalWriteResult 
 
 export interface YjsRoomManagerRegistryHandle {
   readonly compactionThreshold: number
-  hasRoom(db: DatabaseSync, collection: string, recordId: string): boolean
-  getRoom(db: DatabaseSync, collection: string, recordId: string): YjsRoom | null
+  hasRoom(db: SqliteDbHandle, collection: string, recordId: string): boolean
+  getRoom(db: SqliteDbHandle, collection: string, recordId: string): YjsRoom | null
   getEncodedState(
-    db: DatabaseSync,
+    db: SqliteDbHandle,
     collection: string,
     recordId: string,
   ): { state: Uint8Array; stateVector: Uint8Array; headSeq: number }
   reconcileActiveRoomFromExternalWriteInTx(
-    db: DatabaseSync,
+    db: SqliteDbHandle,
     collection: string,
     recordId: string,
     nextDoc: EditorDoc,
     origin: string,
   ): DeferredExternalWriteReconcileResult | null
   evictRoom(
-    db: DatabaseSync,
+    db: SqliteDbHandle,
     collection: string,
     recordId: string,
     opts?: { skipFlush?: boolean },
@@ -91,11 +88,11 @@ export interface YjsRoomManagerRegistryHandle {
   ): Promise<boolean>
 }
 
-const roomManagersByRawDb = new WeakMap<DatabaseSync, YjsRoomManagerRegistryHandle>()
+const roomManagersByRawDb = new WeakMap<SqliteDbHandle, YjsRoomManagerRegistryHandle>()
 const roomManagersByDriver = new WeakMap<SqlDriverPort, YjsRoomManagerRegistryHandle>()
 
 export function registerYjsRoomManagerHandle(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   manager: YjsRoomManagerRegistryHandle | null,
 ): void {
   const raw = unwrapSqliteHandle(db)
@@ -106,7 +103,7 @@ export function registerYjsRoomManagerHandle(
   roomManagersByRawDb.set(raw, manager)
 }
 
-export function getYjsRoomManagerHandle(db: DatabaseSync): YjsRoomManagerRegistryHandle | null {
+export function getYjsRoomManagerHandle(db: SqliteDbHandle): YjsRoomManagerRegistryHandle | null {
   const raw = unwrapSqliteHandle(db)
   return roomManagersByRawDb.get(raw) ?? null
 }

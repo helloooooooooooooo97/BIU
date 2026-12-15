@@ -397,3 +397,26 @@ test('data-dir-paths exports pure dialect-neutral path helpers without SQLite im
   )
 })
 
+test('migrateDataDir and dataDir skip SQLite creation and legacy migration in cloud no-SQLite mode', () => {
+  const prevDbUrl = process.env.DATABASE_URL
+  const root = mkdtempSync(join(tmpdir(), 'biu-cloud-nosqlite-'))
+  mkdirSync(join(root, LEGACY_DATA_DIR_NAME), { recursive: true })
+  writeFileSync(join(root, LEGACY_DATA_DIR_NAME, 'legacy.txt'), 'untouched')
+  try {
+    process.env.DATABASE_URL = 'postgres://biu:secret@127.0.0.1:5432/biu'
+    const dest = migrateDataDir(root)
+    assert.equal(dest, join(root, DATA_DIR_NAME))
+    assert.equal(existsSync(join(dest, 'biu.sqlite')), false)
+    assert.equal(existsSync(join(root, LEGACY_DATA_DIR_NAME, 'legacy.txt')), true)
+
+    // Subsequent dataDir() calls must also avoid running desktop SQLite initialization
+    assert.equal(dataDir(root), dest)
+    assert.equal(existsSync(join(dest, 'biu.sqlite')), false)
+    assert.equal(existsSync(join(root, LEGACY_DATA_DIR_NAME, 'legacy.txt')), true)
+  } finally {
+    if (prevDbUrl === undefined) delete process.env.DATABASE_URL
+    else process.env.DATABASE_URL = prevDbUrl
+    invalidateDataDirCache(root)
+  }
+})
+

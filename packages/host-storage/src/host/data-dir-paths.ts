@@ -128,7 +128,7 @@ export function dataDir(parent = dataHome()): string {
     if (snap !== undefined && snap.identity === entry.identity) {
       const dirsUnchanged = snap.parentSig === entry.parentSig && snap.destSig === entry.destSig
       const coarseGuard = process.platform !== 'darwin' && now - entry.checkedAt < 50
-      if ((dirsUnchanged && !coarseGuard) || !hasLegacyData(parent, dest)) {
+      if ((dirsUnchanged && !coarseGuard) || isCloudNoSqliteMode() || !hasLegacyData(parent, dest)) {
         entry.checkedAt = now
         entry.parentSig = snap.parentSig
         entry.destSig = snap.destSig
@@ -136,7 +136,7 @@ export function dataDir(parent = dataHome()): string {
       }
     }
   }
-  if (dataDirInitializer !== null) {
+  if (!isCloudNoSqliteMode() && dataDirInitializer !== null) {
     return dataDirInitializer(parent)
   }
   mkdirSync(dest, { recursive: true })
