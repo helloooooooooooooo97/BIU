@@ -1,6 +1,7 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithSession } from '@biu/host-sessions/scope'
 import { ContentTurnService } from './content-turn-service.ts'
 
@@ -14,7 +15,7 @@ test('parallel recordEdit of five 你好 pages publishes every file', async () =
     },
   }
   const ctx = new Context()
-  const service = new ContentTurnService(ctx).open(':memory:')
+  const service = new ContentTurnService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const serviceCtx = (service as unknown as { ctx: Context }).ctx
   const get = serviceCtx.get.bind(serviceCtx)
   serviceCtx.get = ((name: string) => (name === 'sessions' ? sessions : get(name))) as typeof serviceCtx.get
@@ -45,7 +46,7 @@ test('publishChain is sharded per session so a slow session does not block other
     },
   }
   const ctx = new Context()
-  const service = new ContentTurnService(ctx).open(':memory:')
+  const service = new ContentTurnService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const serviceCtx = (service as unknown as { ctx: Context }).ctx
   const get = serviceCtx.get.bind(serviceCtx)
   serviceCtx.get = ((name: string) => (name === 'sessions' ? sessions : get(name))) as typeof serviceCtx.get

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { DatabaseAccessPolicy } from './access-policy.ts'
 import { TagStore } from './tags-store.ts'
 
@@ -10,14 +11,14 @@ afterEach(() => {
   else process.env.BIU_ONLINE = originalOnline
 })
 
-test('DatabaseAccessPolicy fails closed in cloud RBAC mode when actor or workspace membership is missing', () => {
+test('DatabaseAccessPolicy fails closed in cloud RBAC mode when actor or workspace membership is missing', async () => {
   process.env.BIU_ONLINE = '1'
-  const tags = new TagStore().open(':memory:')
-  tags.upsert({ id: 'orphan-tag', name: 'Orphan', fields: [] })
+  const tags = new TagStore().setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
+  await tags.upsertAsync({ id: 'orphan-tag', name: 'Orphan', fields: [] })
 
   const policy = new DatabaseAccessPolicy({
     tags,
-    shares: { listRecords: () => [] } as never,
+    shares: { listRecords: () => [], listRecordsAsync: async () => [] } as never,
     collabStore: () => ({
       activeWorkspaceId: () => null,
       membership: () => ({ active: null, home: null, mine: new Set(), any: new Set() }),
@@ -30,11 +31,11 @@ test('DatabaseAccessPolicy fails closed in cloud RBAC mode when actor or workspa
   } as never)
 
   // visibleRecords must NOT leak tenant rows when actor/membership is missing
-  const visible = policy.visibleRecords('/pages', [{ id: 'p1' }, { id: 'p2' }], 'resource:read')
+  const visible = await policy.visibleRecordsAsync('/pages', [{ id: 'p1' }, { id: 'p2' }], 'resource:read')
   assert.deepEqual(visible, [])
 
   // Builtin plugin rows remain readable
-  const pluginRows = policy.visibleRecords(
+  const pluginRows = await policy.visibleRecordsAsync(
     '/plugins',
     [
       { id: 'builtin-1', builtin: true },
@@ -48,11 +49,11 @@ test('DatabaseAccessPolicy fails closed in cloud RBAC mode when actor or workspa
   )
 
   // assertLiveRecord must throw instead of silently passing
-  assert.throws(
-    () => policy.assertLiveRecord({ id: 'pages', path: '/pages' } as never, 'p1', 'resource:read'),
+  await assert.rejects(
+    () => policy.assertLiveRecordAsync({ id: 'pages', path: '/pages' } as never, 'p1', 'resource:read'),
     /unknown record/,
   )
 
   // Unattributed tags fail closed in cloud RBAC mode
-  assert.equal(policy.indexTagVisible('orphan-tag', 'acc-a'), false)
+  assert.equal(await policy.indexTagVisibleAsync('orphan-tag', 'acc-a'), false)
 })

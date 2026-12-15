@@ -10,9 +10,7 @@ import { createBrowserViewCrud } from './use-browser-view-crud.ts'
 import { ViewOrderMenu } from './view-order-menu.tsx'
 import { mergeSavedViewLists, savedViewFromRecord } from './view-storage.ts'
 import { SavedViewsStore } from '../host/saved-views.ts'
-import { installLocalSqliteBridge } from '@biu/host-drivers-local/sqlite-bridge'
-
-installLocalSqliteBridge()
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 
 afterEach(() => {
   cleanup()
@@ -67,27 +65,32 @@ describe('view role permissions & UI guards', () => {
     assert.equal(merged[0]?.viewRole, 'editor')
   })
 
-  it('SavedViewsStore.rows emits viewRole resolved by policyGuard.viewRoleFor', () => {
+  it('SavedViewsStore.rows emits viewRole resolved by policyGuard.viewRoleFor', async () => {
     const store = new SavedViewsStore()
-    store.open(':memory:')
+    store.setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
     store.setWorkspaceResolver(() => 'ws-1')
-    store.setPolicyGuard({
-      canSeeView: () => true,
-      viewRoleFor: (_ws, _col, view, accountId) => {
-        if (view.createdBy === accountId) return 'owner'
-        return view.id === 'v-edit' ? 'editor' : 'viewer'
-      },
-    })
-    store.applyPatch('/pages', {
-      upsert: [
-        { id: 'v-edit', name: '编辑视图', createdBy: 'acc-a', accessMode: 'private' },
-        { id: 'v-read', name: '查看视图', createdBy: 'acc-a', accessMode: 'private' },
-      ],
-    }, 'acc-a', 'ws-1')
+    try {
+      store.setPolicyGuard({
+        canSeeView: () => true,
+        viewRoleFor: (_ws, _col, view, accountId) => {
+          if (view.createdBy === accountId) return 'owner'
+          return view.id === 'v-edit' ? 'editor' : 'viewer'
+        },
+      })
+      store.applyPatch('/pages', {
+        upsert: [
+          { id: 'v-edit', name: '编辑视图', createdBy: 'acc-a', accessMode: 'private' },
+          { id: 'v-read', name: '查看视图', createdBy: 'acc-a', accessMode: 'private' },
+        ],
+      }, 'acc-a', 'ws-1')
 
-    const rows = store.rows([{ id: 'pages', path: '/pages', label: '页面', kind: 'collection', view: { title: '页面' } } as never], 'acc-b', 'ws-1')
-    assert.equal(rows.find((r) => r.viewId === 'v-edit')?.viewRole, 'editor')
-    assert.equal(rows.find((r) => r.viewId === 'v-read')?.viewRole, 'viewer')
+      const rows = store.rows([{ id: 'pages', path: '/pages', label: '页面', kind: 'collection', view: { title: '页面' } } as never], 'acc-b', 'ws-1')
+      assert.equal(rows.find((r) => r.viewId === 'v-edit')?.viewRole, 'editor')
+      assert.equal(rows.find((r) => r.viewId === 'v-read')?.viewRole, 'viewer')
+      await store.flushAsync()
+    } finally {
+      store.dispose()
+    }
   })
 
   it('ViewOrderMenu gates delete actions by viewRole and createBrowserViewCrud blocks viewer mutations from posting', async () => {

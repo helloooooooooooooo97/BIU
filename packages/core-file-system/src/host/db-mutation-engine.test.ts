@@ -7,18 +7,18 @@ import { join } from 'node:path'
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
 import {
-  deleteEditorContent,
-  mutateEditorBlock,
-  patchEditorBlock,
-  readEditorContent,
-  writeEditorContent,
+  deleteEditorContentAsync,
+  mutateEditorBlockAsync,
+  patchEditorBlockAsync,
+  readEditorContentAsync,
+  writeEditorContentAsync,
 } from '@biu/host-storage/editor-content'
-import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
+import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import { DatabaseService } from './index.ts'
-import { isSqliteTxActive, runInSqliteTx } from './db-mutation-engine.ts'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -80,7 +80,7 @@ function pagesSpec(
   }
 }
 
-function sqlBackedPagesSpec(db: SqliteDbHandle): CollectionSpec {
+function sqlBackedPagesSpec(driver: SqlDriverPort): CollectionSpec {
   return {
     id: 'pages',
     path: '/pages',
@@ -98,50 +98,61 @@ function sqlBackedPagesSpec(db: SqliteDbHandle): CollectionSpec {
       },
     },
     records: { create: true, update: true, delete: true },
-    list: (query) => {
+    list: async (query) => {
       const ids = query?.ids?.filter(Boolean) ?? []
       const rows = ids.length
-        ? (db
-            .prepare(`SELECT id, title, parent_id FROM pages WHERE id IN (${ids.map(() => '?').join(',')})`)
-            .all(...ids) as Array<{ id: string; title: string; parent_id: string | null }>)
-        : (db.prepare('SELECT id, title, parent_id FROM pages').all() as Array<{
-            id: string
-            title: string
-            parent_id: string | null
-          }>)
+        ? await driver.query<{ id: string; title: string; parent_id: string | null }>(
+            `SELECT id, title, parent_id FROM pages WHERE id IN (${ids.map(() => '?').join(',')})`,
+            ids,
+          )
+        : await driver.query<{ id: string; title: string; parent_id: string | null }>(
+            'SELECT id, title, parent_id FROM pages',
+          )
       return rows.map((r) => ({ id: r.id, title: r.title, parentId: r.parent_id ?? null }))
     },
-    get: (id) => {
-      const r = db.prepare('SELECT id, title, parent_id FROM pages WHERE id = ?').get(id) as
-        | { id: string; title: string; parent_id: string | null }
-        | undefined
+    get: async (id) => {
+      const r = await driver.queryOne<{ id: string; title: string; parent_id: string | null }>(
+        'SELECT id, title, parent_id FROM pages WHERE id = ?',
+        [id],
+      )
       return r ? { id: r.id, title: r.title, parentId: r.parent_id ?? null } : null
     },
-    create: (records) =>
-      records.map((rec, i) => {
+    create: async (records) => {
+      const out: DbRecord[] = []
+      for (let i = 0; i < records.length; i += 1) {
+        const rec = records[i]!
         const id = String(rec.id ?? `sql_p_${i + 1}`)
         const title = String(rec.title ?? '')
         const parentId = rec.parentId == null || rec.parentId === '' ? null : String(rec.parentId)
         const now = Date.now()
-        db.prepare(
+        await driver.execute(
           'INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        ).run(id, title, parentId, '[]', '', now, now)
-        return { id, title, parentId }
-      }),
-    update: (id, patch) => {
-      const cur = db.prepare('SELECT id, title, parent_id FROM pages WHERE id = ?').get(id) as
-        | { id: string; title: string; parent_id: string | null }
-        | undefined
+          [id, title, parentId, '[]', '', now, now],
+        )
+        out.push({ id, title, parentId })
+      }
+      return out
+    },
+    update: async (id, patch) => {
+      const cur = await driver.queryOne<{ id: string; title: string; parent_id: string | null }>(
+        'SELECT id, title, parent_id FROM pages WHERE id = ?',
+        [id],
+      )
       if (!cur) throw new Error(`unknown page: ${id}`)
       const nextTitle = patch.title !== undefined ? String(patch.title) : cur.title
       const nextParent =
         patch.parentId !== undefined ? (patch.parentId === '' || patch.parentId == null ? null : String(patch.parentId)) : cur.parent_id
-      db.prepare('UPDATE pages SET title = ?, parent_id = ?, updated_at = ? WHERE id = ?').run(nextTitle, nextParent, Date.now(), id)
+      await driver.execute('UPDATE pages SET title = ?, parent_id = ?, updated_at = ? WHERE id = ?', [
+        nextTitle,
+        nextParent,
+        Date.now(),
+        id,
+      ])
       return { id, title: nextTitle, parentId: nextParent }
     },
-    remove: (query) => {
+    remove: async (query) => {
       const ids = query.ids ?? []
-      for (const id of ids) db.prepare('DELETE FROM pages WHERE id = ?').run(id)
+      for (const id of ids) await driver.execute('DELETE FROM pages WHERE id = ?', [id])
       return ids
     },
   }
@@ -151,8 +162,7 @@ async function setupRbacEnv() {
   const dir = mkdtempSync(join(tmpdir(), 'biu-mut-rbac-'))
   dirs.push(dir)
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const rows = new Map<string, DbRecord>()
   db.register(pagesSpec(rows))
   const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
@@ -218,29 +228,26 @@ test('A5-create: rejects creating a child record under a private parent without 
   }
 })
 
-test('B3: runInSqliteTx serializes concurrent async transactions on shared handle, prevents rollback clobber, supports re-entrancy and unique savepoints', async () => {
+test('B3: SqliteAsyncDriver.transaction serializes concurrent async transactions on shared file, prevents rollback clobber, supports re-entrancy and unique savepoints', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-tx-iso-'))
   dirs.push(dir)
   const sqlitePath = join(dir, 'biu.sqlite')
-  const db1 = openAndMigrateBiu(sqlitePath)
-  const db2 = openAndMigrateBiu(sqlitePath)
+  const driver1 = new SqliteAsyncDriver({ path: sqlitePath })
+  const driver2 = new SqliteAsyncDriver({ path: sqlitePath })
 
   try {
     // Prepare an initial page
-    writeEditorContent(db1, '/pages', 'existing', 'initial v1')
+    await writeEditorContentAsync(driver1, '/pages', 'existing', 'initial v1')
 
-    // 1. Re-entrancy inside the SAME AsyncLocalStorage context must not deadlock
-    const nested = await runInSqliteTx(db1, async () => {
-      assert.equal(isSqliteTxActive(db1), true)
-      return runInSqliteTx(db1, async () => {
-        assert.equal(isSqliteTxActive(db1), true)
+    // 1. Re-entrancy inside the SAME AsyncLocalStorage context must not deadlock (uses SAVEPOINT)
+    const nested = await driver1.transaction(async () => {
+      return driver1.transaction(async () => {
         return 'reentrant-ok'
       })
     })
     assert.equal(nested, 'reentrant-ok')
-    assert.equal(isSqliteTxActive(db1), false)
 
-    // 2. Concurrent R1 (fails & rolls back) vs R2 (commits via db2 proxy to the same SQLite file):
+    // 2. Concurrent R1 (fails & rolls back) vs R2 (commits via driver2 to the same SQLite file):
     //    R2 MUST wait for R1 to finish and MUST NOT be rolled back when R1 fails!
     let r1Entered!: () => void
     let releaseR1!: () => void
@@ -251,10 +258,11 @@ test('B3: runInSqliteTx serializes concurrent async transactions on shared handl
       releaseR1 = res
     })
 
-    const r1 = runInSqliteTx(db1, async () => {
-      db1
-        .prepare('INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run('r1-temp', 'Temp', null, '[]', '', 1, 1)
+    const r1 = driver1.transaction(async (tx) => {
+      await tx.execute(
+        'INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        ['r1-temp', 'Temp', null, '[]', '', 1, 1],
+      )
       r1Entered()
       await r1Continue
       throw new Error('R1 simulated failure on item 2')
@@ -262,12 +270,9 @@ test('B3: runInSqliteTx serializes concurrent async transactions on shared handl
 
     await r1Ready
 
-    // While R1 holds the tx on db1, concurrent R2 sees isSqliteTxActive(db2) === false!
-    assert.equal(isSqliteTxActive(db2), false, 'concurrent caller must not see R1 tx as active')
-
     let r2FinishedBeforeR1Rollback = false
-    const r2 = runInSqliteTx(db2, async () => {
-      writeEditorContent(db2, '/pages', 'existing', 'committed by R2', { transaction: false })
+    const r2 = driver2.transaction(async () => {
+      await writeEditorContentAsync(driver2, '/pages', 'existing', 'committed by R2')
       r2FinishedBeforeR1Rollback = true
     })
 
@@ -281,19 +286,19 @@ test('B3: runInSqliteTx serializes concurrent async transactions on shared handl
     await r2
 
     assert.equal(
-      db1.prepare('SELECT id FROM pages WHERE id = ?').get('r1-temp'),
-      undefined,
+      await driver1.queryOne('SELECT id FROM pages WHERE id = ?', ['r1-temp']),
+      null,
       'R1 uncommitted row must be rolled back',
     )
     assert.equal(
-      readEditorContent(db1, '/pages', 'existing'),
+      await readEditorContentAsync(driver1, '/pages', 'existing'),
       'committed by R2',
       'R2 committed write must NEVER be rolled back by R1',
     )
 
-    // 3. Direct editor-content helpers (patchEditorBlock, mutateEditorBlock, deleteEditorContent)
-    //    must not throw "cannot start a transaction within a transaction" when invoked inside an active tx.
-    writeEditorContent(db1, '/pages', 'blk-page', 'hello', {
+    // 3. Direct async editor-content helpers (patchEditorBlockAsync, mutateEditorBlockAsync, deleteEditorContentAsync)
+    //    must not deadlock or throw when invoked inside an active transaction.
+    await writeEditorContentAsync(driver1, '/pages', 'blk-page', 'hello', {
       doc: {
         type: 'doc',
         content: [
@@ -304,22 +309,21 @@ test('B3: runInSqliteTx serializes concurrent async transactions on shared handl
         ],
       },
     })
-    await runInSqliteTx(db1, async () => {
-      patchEditorBlock(db1, '/pages', 'blk-page', 'blk11111', { data: { title: 'patched' } })
-      mutateEditorBlock(db1, '/pages', 'blk-page', { op: 'insert_block', afterBlockId: '$end', markdown: 'extra para' })
-      deleteEditorContent(db1, '/pages', 'blk-page')
+    await driver1.transaction(async () => {
+      await patchEditorBlockAsync(driver1, '/pages', 'blk-page', 'blk11111', { data: { title: 'patched' } })
+      await mutateEditorBlockAsync(driver1, '/pages', 'blk-page', { op: 'insert_block', afterBlockId: '$end', markdown: 'extra para' })
+      await deleteEditorContentAsync(driver1, '/pages', 'blk-page')
     })
-    assert.equal(readEditorContent(db1, '/pages', 'blk-page'), '')
+    assert.equal(await readEditorContentAsync(driver1, '/pages', 'blk-page'), '')
   } finally {
-    db2.close()
-    db1.close()
+    await driver2.close()
+    await driver1.close()
   }
 })
 
 test('B3: concurrent batchUpdate calls on the same DatabaseService do not collide on savepoint names', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const rows = new Map<string, DbRecord>([
     ['a1', { id: 'a1', title: 'A1' }],
     ['a2', { id: 'a2', title: 'A2' }],
@@ -361,9 +365,8 @@ test('B3: concurrent batchUpdate calls on the same DatabaseService do not collid
 test('B6: purging a trashed parent preserves restored live children and detaches their parentId (both SQL-backed and non-SQL)', async () => {
   // Part 1: SQL-backed /pages
   const ctxSql = new Context()
-  const dbSql = new DatabaseService(ctxSql)
-  dbSql.tags.open(':memory:')
-  dbSql.register(sqlBackedPagesSpec(dbSql.tags.ensure()))
+  const dbSql = new DatabaseService(ctxSql).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
+  dbSql.register(sqlBackedPagesSpec(dbSql.tags.ensureDriver()))
   try {
     await dbSql.create('/pages', [
       { id: 'parent', title: 'Parent', notes: 'parent body' },
@@ -375,13 +378,13 @@ test('B6: purging a trashed parent preserves restored live children and detaches
 
     // Soft-delete parent -> cascades soft-delete to both children
     await dbSql.remove('/pages', { ids: ['parent'] })
-    assert.equal(dbSql.tags.isDeleted('/pages', 'parent'), true)
-    assert.equal(dbSql.tags.isDeleted('/pages', 'child-restored'), true)
-    assert.equal(dbSql.tags.isDeleted('/pages', 'child-still-trashed'), true)
+    assert.equal(await dbSql.tags.isDeletedAsync('/pages', 'parent'), true)
+    assert.equal(await dbSql.tags.isDeletedAsync('/pages', 'child-restored'), true)
+    assert.equal(await dbSql.tags.isDeletedAsync('/pages', 'child-still-trashed'), true)
 
     // Restore child-restored -> becomes live while retaining parentId = 'parent'
     await dbSql.restore('/pages', { ids: ['child-restored'] })
-    assert.equal(dbSql.tags.isDeleted('/pages', 'child-restored'), false)
+    assert.equal(await dbSql.tags.isDeletedAsync('/pages', 'child-restored'), false)
 
     // Permanently purge trashed parent -> must purge parent + child-still-trashed,
     // MUST preserve child-restored AND its content/revisions AND detach parentId to ''!
@@ -393,7 +396,7 @@ test('B6: purging a trashed parent preserves restored live children and detaches
     assert.equal(liveChild.value.title, 'Restored Child')
     assert.equal(liveChild.value.parentId ?? '', '', 'surviving live child must have parentId detached')
     assert.equal(
-      readEditorContent(dbSql.tags.ensure(), '/pages', 'child-restored'),
+      await readEditorContentAsync(dbSql.tags.ensureDriver(), '/pages', 'child-restored'),
       'precious restored content',
       'surviving live child content must be intact',
     )
@@ -404,8 +407,7 @@ test('B6: purging a trashed parent preserves restored live children and detaches
 
   // Part 2: Non-SQL collection
   const ctxMem = new Context()
-  const dbMem = new DatabaseService(ctxMem)
-  dbMem.tags.open(':memory:')
+  const dbMem = new DatabaseService(ctxMem).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const memRows = new Map<string, DbRecord>()
   dbMem.register({
     ...pagesSpec(memRows),
@@ -489,8 +491,7 @@ test('db.create rejects self-parent cycle (parentId === id) and cross-workspace 
 
     // 3. Non-RBAC workspace-membership mode: cross-workspace parentId must also be rejected
     const ctxLocal = new Context()
-    const dbLocal = new DatabaseService(ctxLocal)
-    dbLocal.tags.open(':memory:')
+    const dbLocal = new DatabaseService(ctxLocal).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
     const localRows = new Map<string, DbRecord>([['p_other_ws', { id: 'p_other_ws', title: 'Other WS' }]])
     dbLocal.register(pagesSpec(localRows))
     class LocalWorkspaceBridge extends Service {
@@ -527,9 +528,8 @@ test('db.create rejects self-parent cycle (parentId === id) and cross-workspace 
 test('db.update coalesces record + meta + tag index + content_refs writes into a single COMMIT', async () => {
   const { setSqliteObserver } = await import('@biu/host-drivers-local/sqlite-raw')
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
-  db.tags.upsert({ id: 'tag-10', label: '提交', fields: [{ key: '类型', type: 'string' }, { key: '+', type: 'number' }] })
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
+  await db.tags.upsertAsync({ id: 'tag-10', label: '提交', fields: [{ key: '类型', type: 'string' }, { key: '+', type: 'number' }] })
   const rows = new Map<string, DbRecord>([['p1', { id: 'p1', title: 'P1' }]])
   const base = pagesSpec(rows)
   db.register({ ...base, schema: { ...base.schema, builtins: ['all'] } })
@@ -551,8 +551,8 @@ test('db.update coalesces record + meta + tag index + content_refs writes into a
     assert.equal(commits.length, 1, `expected 1 COMMIT, saw ${commits.length}`)
     assert.equal(seen.filter((sql) => /SAVEPOINT tag_value_write|SAVEPOINT tag_stamp_write/.test(sql)).length, 0)
     assert.equal(rows.get('p1')?.title, 'P1-next')
-    assert.equal(db.tags.recordMeta('/pages', 'p1')?.emoji, '🚀')
-    assert.equal(db.tags.recordTag('/pages', 'p1')?.values['tag-10']?.['+'], 100)
+    assert.equal((await db.tags.recordMetaAsync('/pages', 'p1'))?.emoji, '🚀')
+    assert.equal((await db.tags.recordTagAsync('/pages', 'p1'))?.values['tag-10']?.['+'], 100)
     assert.deepEqual([...(await db.tags.stampedIdsAsync('/pages', 'tag-10'))], ['p1'])
   } finally {
     await ctx.fiber.dispose()
@@ -561,14 +561,13 @@ test('db.update coalesces record + meta + tag index + content_refs writes into a
 
 test('db.update rolls back overlay writes when a later step in the coalesced transaction fails', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const rows = new Map<string, DbRecord>([['p1', { id: 'p1', title: 'P1' }]])
   const base = pagesSpec(rows)
   db.register({ ...base, schema: { ...base.schema, builtins: ['all'] } })
-  const tags = db.tags as unknown as { writeRecordTag: (...args: unknown[]) => unknown }
-  const original = tags.writeRecordTag.bind(db.tags)
-  tags.writeRecordTag = () => {
+  const tags = db.tags as unknown as { writeRecordTagAsync: (...args: unknown[]) => Promise<unknown> }
+  const original = tags.writeRecordTagAsync.bind(db.tags)
+  tags.writeRecordTagAsync = async () => {
     throw new Error('tag write boom')
   }
   try {
@@ -576,9 +575,9 @@ test('db.update rolls back overlay writes when a later step in the coalesced tra
       db.update('/pages/p1', { emoji: '🔥', tag: { tags: ['x'], values: {} } }),
       /tag write boom/,
     )
-    assert.equal(db.tags.recordMeta('/pages', 'p1')?.emoji ?? null, null, 'emoji write must roll back with the tx')
+    assert.equal((await db.tags.recordMetaAsync('/pages', 'p1'))?.emoji ?? null, null, 'emoji write must roll back with the tx')
   } finally {
-    tags.writeRecordTag = original
+    tags.writeRecordTagAsync = original
     await ctx.fiber.dispose()
   }
 })

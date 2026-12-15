@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { existsSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -31,6 +32,11 @@ import type {
 } from '@biu/host-runtime/ports'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
+
+const activeTxAls = new AsyncLocalStorage<Map<string | object, SqlTx>>()
+const dbMutexTails = new WeakMap<object, Promise<void>>()
+const pathMutexTails = new Map<string, Promise<void>>()
+let sqliteSavepointSeq = 0
 
 export interface SqliteAsyncDriverOptions {
   /** SQLite file path or ':memory:'. Defaults lazily to `biuSqlitePath()`. */
@@ -103,7 +109,6 @@ export class SqliteAsyncDriver implements SqlDriverPort {
   private readonly eventsCache: WorkspaceShardLruCache<SqliteAsyncDriver> | null
   private db: DatabaseSync | null
   private closed = false
-  private txTail: Promise<void> = Promise.resolve()
 
   constructor(opts: SqliteAsyncDriverOptions = {}, internal?: SqliteChildDriverConfig) {
     this.sqlitePath = internal?.path ?? opts.path
@@ -204,12 +209,38 @@ export class SqliteAsyncDriver implements SqlDriverPort {
     }
   }
 
-  private async enqueueExclusive<T>(fn: () => Promise<T> | T): Promise<T> {
-    const prev = this.txTail
+  private resolveLockKey(db: DatabaseSync): string | object {
+    if (this.sqlitePath && this.sqlitePath !== ':memory:') {
+      return resolve(this.sqlitePath)
+    }
+    return db
+  }
+
+  private async enqueueForLock<T>(lockKey: string | object, fn: () => Promise<T> | T): Promise<T> {
+    if (activeTxAls.getStore()?.has(lockKey)) {
+      return await fn()
+    }
+    if (typeof lockKey === 'string') {
+      const prev = pathMutexTails.get(lockKey) ?? Promise.resolve()
+      let release!: () => void
+      const next = new Promise<void>((r) => {
+        release = r
+      })
+      pathMutexTails.set(lockKey, next)
+      await prev
+      try {
+        return await fn()
+      } finally {
+        if (pathMutexTails.get(lockKey) === next) pathMutexTails.delete(lockKey)
+        release()
+      }
+    }
+    const prev = dbMutexTails.get(lockKey) ?? Promise.resolve()
     let release!: () => void
-    this.txTail = new Promise<void>((resolve) => {
-      release = resolve
+    const next = new Promise<void>((r) => {
+      release = r
     })
+    dbMutexTails.set(lockKey, next)
     await prev
     try {
       return await fn()
@@ -325,15 +356,18 @@ export class SqliteAsyncDriver implements SqlDriverPort {
   }
 
   async query<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]> {
-    return this.enqueueExclusive(() => this.runQuerySync<T>(this.getDb(), sql, params))
+    const db = this.getDb()
+    return this.enqueueForLock(this.resolveLockKey(db), () => this.runQuerySync<T>(this.getDb(), sql, params))
   }
 
   async queryOne<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T | null> {
-    return this.enqueueExclusive(() => this.runQueryOneSync<T>(this.getDb(), sql, params))
+    const db = this.getDb()
+    return this.enqueueForLock(this.resolveLockKey(db), () => this.runQueryOneSync<T>(this.getDb(), sql, params))
   }
 
   async execute(sql: string, params?: readonly unknown[]): Promise<SqlRunResult> {
-    return this.enqueueExclusive(() => this.runExecuteSync(this.getDb(), sql, params))
+    const db = this.getDb()
+    return this.enqueueForLock(this.resolveLockKey(db), () => this.runExecuteSync(this.getDb(), sql, params))
   }
 
   queryNative<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]> {
@@ -349,21 +383,23 @@ export class SqliteAsyncDriver implements SqlDriverPort {
   }
 
   async execRaw(sql: string): Promise<void> {
-    return this.enqueueExclusive(() => {
+    const db = this.getDb()
+    return this.enqueueForLock(this.resolveLockKey(db), () => {
       this.getDb().exec(sql)
     })
   }
 
   async queryBatch(queries: readonly SqlBatchQuery[]): Promise<unknown[]> {
     if (queries.length === 0) return []
-    return this.enqueueExclusive(() => {
-      const db = this.getDb()
+    const db = this.getDb()
+    return this.enqueueForLock(this.resolveLockKey(db), () => {
+      const activeDb = this.getDb()
       const out = new Array<unknown>(queries.length)
       for (let i = 0; i < queries.length; i++) {
         const q = queries[i]!
         out[i] = q.single
-          ? this.runQueryOneSync(db, q.sql, q.params)
-          : this.runQuerySync(db, q.sql, q.params)
+          ? this.runQueryOneSync(activeDb, q.sql, q.params)
+          : this.runQuerySync(activeDb, q.sql, q.params)
       }
       return out
     })
@@ -382,23 +418,43 @@ export class SqliteAsyncDriver implements SqlDriverPort {
   }
 
   async transaction<T>(fn: (tx: SqlTx) => Promise<T>): Promise<T> {
-    return this.enqueueExclusive(async () => {
-      const db = this.getDb()
+    const db = this.getDb()
+    const lockKey = this.resolveLockKey(db)
+    const existingTx = activeTxAls.getStore()?.get(lockKey)
+    if (existingTx) {
+      const sp = `biu_sp_${++sqliteSavepointSeq}`
+      db.exec(`SAVEPOINT ${sp}`)
+      try {
+        const result = await fn(existingTx)
+        db.exec(`RELEASE SAVEPOINT ${sp}`)
+        return result
+      } catch (error) {
+        try {
+          db.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
+          db.exec(`RELEASE SAVEPOINT ${sp}`)
+        } catch {
+          /* ignore rollback failure if already rolled back */
+        }
+        throw error
+      }
+    }
+    return this.enqueueForLock(lockKey, async () => {
+      const activeDb = this.getDb()
       let active = true
       const ensureActive = () => {
         if (!active) throw new Error('SQLite transaction has already completed')
       }
       const queryFn = async <R = SqlRow>(sql: string, params?: readonly unknown[]) => {
         ensureActive()
-        return this.runQuerySync<R>(db, sql, params)
+        return this.runQuerySync<R>(activeDb, sql, params)
       }
       const queryOneFn = async <R = SqlRow>(sql: string, params?: readonly unknown[]) => {
         ensureActive()
-        return this.runQueryOneSync<R>(db, sql, params)
+        return this.runQueryOneSync<R>(activeDb, sql, params)
       }
       const executeFn = async (sql: string, params?: readonly unknown[]) => {
         ensureActive()
-        return this.runExecuteSync(db, sql, params)
+        return this.runExecuteSync(activeDb, sql, params)
       }
       const tx: SqlTx = {
         dialect: 'sqlite',
@@ -410,19 +466,21 @@ export class SqliteAsyncDriver implements SqlDriverPort {
         executeNative: executeFn,
         execRaw: async (sql: string) => {
           ensureActive()
-          db.exec(sql)
+          activeDb.exec(sql)
         },
       }
-      db.exec('BEGIN IMMEDIATE')
+      const nextStore = new Map(activeTxAls.getStore())
+      nextStore.set(lockKey, tx)
+      activeDb.exec('BEGIN IMMEDIATE')
       try {
-        const result = await fn(tx)
-        db.exec('COMMIT')
+        const result = await activeTxAls.run(nextStore, () => fn(tx))
+        activeDb.exec('COMMIT')
         active = false
         return result
       } catch (error) {
         active = false
         try {
-          db.exec('ROLLBACK')
+          activeDb.exec('ROLLBACK')
         } catch {
           /* ignore rollback failure if already rolled back */
         }
@@ -456,7 +514,12 @@ export class SqliteAsyncDriver implements SqlDriverPort {
       this.workspaceCache?.clear()
       this.eventsCache?.clear()
     }
-    await this.enqueueExclusive(() => {
+    const db = this.db
+    if (!db) {
+      this.closed = true
+      return
+    }
+    await this.enqueueForLock(this.resolveLockKey(db), () => {
       if (this.closed) return
       this.closed = true
       const handle = this.db

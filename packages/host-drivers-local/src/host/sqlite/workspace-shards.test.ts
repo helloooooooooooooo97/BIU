@@ -76,8 +76,8 @@ test('both local (BIU_ONLINE=0) and cloud (BIU_ONLINE=1) isolate workspaces into
         assert.equal(runWithRequestWorkspace('ws-beta', () => scopedEventsSqlitePath()), betaEvents)
 
         // TagStore + SavedViewsStore + NoticesStore + AsyncSqlSessionStore all physically isolate by workspace
-        const tags = new TagStore().open(globalPath)
-        const views = new SavedViewsStore().open(globalPath)
+        const tags = new TagStore().setSqlDriver(new SqliteAsyncDriver({ path: globalPath }), { ownsDriver: true })
+        const views = new SavedViewsStore().setSqlDriver(new SqliteAsyncDriver({ path: globalPath }), { ownsDriver: true })
         views.setWorkspaceResolver(() => currentRequestWorkspaceId())
         const notices = new NoticesStore().open(globalPath)
         const sessions = new AsyncSqlSessionStore(new SqliteAsyncDriver({ path: globalPath }), true)
@@ -85,8 +85,9 @@ test('both local (BIU_ONLINE=0) and cloud (BIU_ONLINE=1) isolate workspaces into
 
         try {
           await runWithRequestWorkspace('ws-alpha', async () => {
-            tags.upsert({ id: 'tag-a', label: 'AlphaTag', fields: [] })
+            await tags.upsertAsync({ id: 'tag-a', label: 'AlphaTag', fields: [] })
             views.replace('/pages', [{ id: 'v-a', name: 'AlphaView', mode: 'table' }], 'u1')
+            await views.flushAsync()
             await notices.pushAsync({ kind: 'system', title: 'AlphaNotice', sourceKey: 'src-a', accountId: 'u1', workspaceId: 'ws-alpha' })
             await sessions.save({
               id: 'sess-alpha',
@@ -96,8 +97,9 @@ test('both local (BIU_ONLINE=0) and cloud (BIU_ONLINE=1) isolate workspaces into
           })
 
           await runWithRequestWorkspace('ws-beta', async () => {
-            tags.upsert({ id: 'tag-b', label: 'BetaTag', fields: [] })
+            await tags.upsertAsync({ id: 'tag-b', label: 'BetaTag', fields: [] })
             views.replace('/pages', [{ id: 'v-b', name: 'BetaView', mode: 'table' }], 'u1')
+            await views.flushAsync()
             await notices.pushAsync({ kind: 'system', title: 'BetaNotice', sourceKey: 'src-b', accountId: 'u1', workspaceId: 'ws-beta' })
             await sessions.save({
               id: 'sess-beta',
@@ -132,11 +134,11 @@ test('both local (BIU_ONLINE=0) and cloud (BIU_ONLINE=1) isolate workspaces into
 
           // Store reads under each workspace scope only see their own shard
           assert.deepEqual(
-            runWithRequestWorkspace('ws-alpha', () => tags.list().map((t) => t.id)),
+            (await runWithRequestWorkspace('ws-alpha', () => tags.listAsync())).map((t) => t.id),
             ['tag-a'],
           )
           assert.deepEqual(
-            runWithRequestWorkspace('ws-beta', () => tags.list().map((t) => t.id)),
+            (await runWithRequestWorkspace('ws-beta', () => tags.listAsync())).map((t) => t.id),
             ['tag-b'],
           )
           assert.deepEqual(

@@ -16,6 +16,7 @@ import { SavedViewsStore, viewsCollection } from './saved-views.ts'
 import { trashCollection } from './trash-collection.ts'
 import { runWithSession } from '@biu/host-sessions/scope'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import { workspaceMembersCollection } from '@biu/host-account/workspace-members-collection'
@@ -44,6 +45,17 @@ function asDocWrite(res: Awaited<ReturnType<DatabaseService['editDoc']>>): DocWr
 type TagStamp = { tags: string[]; values: Record<string, Record<string, unknown>> }
 function tagOf(record: DbRecord): TagStamp {
   return record.tag as TagStamp
+}
+
+function createTestDb(ctx: Context): DatabaseService {
+  return new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
+}
+
+function provideTestSqlDriver(ctx: Context): SqliteAsyncDriver {
+  const driver = new SqliteAsyncDriver({ path: ':memory:' })
+  ctx.provide('sqlDriver')
+  ;(ctx as unknown as Record<string, unknown>).sqlDriver = driver
+  return driver
 }
 
 function notesCollection(): CollectionSpec {
@@ -91,7 +103,7 @@ function notesCollection(): CollectionSpec {
 }
 
 test('registration supplies public fields and builtin delete without placeholder handlers', async () => {
-  const db = new DatabaseService(new Context())
+  const db = createTestDb(new Context())
   let removed = false
   db.register({
     id: 'minimal', path: '/minimal', schema: { fields: { title: { type: 'string', writable: true } } },
@@ -131,7 +143,7 @@ test('database HTTP failures distinguish missing resources from bad requests', (
 
 test('data overview lists each source record, includes tags, and skips other index/system tables', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const notes = notesCollection()
   db.register({ ...notes, view: { ...notes.view!, icon: 'document' } })
   db.register(dataCollection(() => db.collectionsList()))
@@ -198,7 +210,7 @@ test('data overview lists each source record, includes tags, and skips other ind
 
 test('data overview delete forwards to the source collection', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, { id: string; title: string }>([['p1', { id: 'p1', title: '一页' }]])
   db.register({
     id: 'pages',
@@ -227,7 +239,7 @@ test('data overview delete forwards to the source collection', async () => {
 
 test('root lists registered collections; record read/update follows schema', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(notesCollection())
 
   const root = await db.list('/')
@@ -275,7 +287,7 @@ test('root lists registered collections; record read/update follows schema', asy
 
 test('html banner is stored by file system and never written as a table field', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const notes = notesCollection()
   const seen: Record<string, unknown>[] = []
   const innerUpdate = notes.update!
@@ -314,6 +326,7 @@ test('each view keeps its own html banner outside list rows', async () => {
     }
   }
   new HttpStub(ctx)
+  provideTestSqlDriver(ctx)
   await ctx.plugin({ inject: ['tools', 'http'], apply: applyFileSystem })
   const db = ctx.get('database') as DatabaseService
   db.register(notesCollection())
@@ -343,7 +356,7 @@ test('each view keeps its own html banner outside list rows', async () => {
 
 test('computed fields come from list and cannot be written', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register({
     id: 'stats',
     path: '/stats',
@@ -370,7 +383,7 @@ test('computed fields come from list and cannot be written', async () => {
 
 test('stat returns schema; list can filter by any field', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(notesCollection())
   const stat = await db.stat('/notes')
   assert.equal(stat.kind, 'collection')
@@ -384,7 +397,7 @@ test('stat returns schema; list can filter by any field', async () => {
 
 test('every collection schema includes id, title, createdAt and updatedAt', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(notesCollection())
   const stat = await db.stat('/notes')
   if (stat.kind !== 'collection') return
@@ -416,7 +429,7 @@ test('every collection schema includes id, title, createdAt and updatedAt', asyn
   assert.equal(stat.schema.contentField, 'content')
   const tagged = await db.update('/notes/n1', { tag: { tags: ['dp'], values: { dp: { complexity: 'O(n)' } } } })
   assert.deepEqual(tagged.value.tag, { tags: ['dp'], values: { dp: { complexity: 'O(n)' } } })
-  db.tags.replace([{ id: 'dp', label: '动态规划', fields: [] }])
+  await db.tags.replaceAsync([{ id: 'dp', label: '动态规划', fields: [] }])
   const byLabel = await db.list('/notes', undefined, { q: '动态规划' })
   assert.equal(byLabel.items.length, 1)
   const byFilter = await db.list('/notes', { tag: 'dp' })
@@ -429,7 +442,7 @@ test('every collection schema includes id, title, createdAt and updatedAt', asyn
 
 test('parentId is a ref and dependsOn is a multi-ref within the same table', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(notesCollection())
   const parented = await db.update('/notes/n1', { parentId: 'n2' })
   assert.equal(parented.value.parentId, 'n2')
@@ -443,7 +456,7 @@ test('parentId is a ref and dependsOn is a multi-ref within the same table', asy
 
 test('custom ref fields also stay inside the same table', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, Record<string, unknown>>([
     ['n1', { id: 'n1', title: 'a', related: '' }],
     ['n2', { id: 'n2', title: 'b', related: '' }],
@@ -476,7 +489,7 @@ test('custom ref fields also stay inside the same table', async () => {
 
 test('stamps agent createdBy with the session title from /sessions', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(notesCollection())
   const mascot = { shape: 'pebble', color: 'orange', eye: 1 }
   const sessions = new Map<string, { id: string; title: string; mascot: typeof mascot }>([
@@ -512,7 +525,7 @@ test('stamps agent createdBy with the session title from /sessions', async () =>
 
 test('updates stamp createdBy and updatedBy from the current actor', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(notesCollection())
   const written = await db.update('/notes/n1', { status: 'done' })
   assert.deepEqual(written.value.createdBy, { kind: 'user', name: '用户' })
@@ -525,7 +538,7 @@ test('updates stamp createdBy and updatedBy from the current actor', async () =>
 
 test('later editors append to updatedBy and leave createdBy alone', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(notesCollection())
   db.register({
     id: 'sessions',
@@ -552,7 +565,7 @@ test('later editors append to updatedBy and leave createdBy alone', async () => 
 
 test('person fields accept user system and agent values', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, Record<string, unknown>>([['n1', { id: 'n1', title: 'a', owner: null }]])
   db.register({
     id: 'people',
@@ -581,7 +594,7 @@ test('person fields accept user system and agent values', async () => {
 
 test('update accepts url image and attachment values', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, Record<string, unknown>>([
     ['n1', { id: 'n1', title: 'a', link: '', cover: '', file: '' }],
   ])
@@ -635,12 +648,12 @@ test('update accepts url image and attachment values', async () => {
   await assert.rejects(() => db.update('/media/n1', { cover: 'javascript:alert(1)' }), /expected image/)
   const hashed = `${'ab'.repeat(32)}.md`
   await db.update('/media/n1', { file: { name: '规划.md', href: `/api/db/file/${hashed}` } })
-  assert.equal(db.tags.recordsReferencingAsset(hashed).length, 1)
+  assert.equal((await db.tags.recordsReferencingAssetAsync(hashed)).length, 1)
 })
 
 test('content is omitted from list/read and served on its own path', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, Record<string, unknown>>([
     ['n1', { id: 'n1', title: 'a', content: { kind: 'note', body: { a: 1 } } }],
   ])
@@ -680,7 +693,7 @@ test('content is omitted from list/read and served on its own path', async () =>
 
 test('editor content exposes a version and rejects stale writes', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const row = { id: 'p1', title: 'Page', content: '' }
   db.register({
     id: 'pages',
@@ -710,7 +723,7 @@ test('editor content exposes a version and rejects stale writes', async () => {
 
 test('writeContent string fields keep JSON objects instead of [object Object]', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, Record<string, unknown>>([
     ['b1', { id: 'b1', title: '块', data: '{"html":"old"}' }],
   ])
@@ -743,7 +756,7 @@ test('writeContent string fields keep JSON objects instead of [object Object]', 
 
 test('page-block records whose id starts with / still read from /editor-blocks/', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const id = '/pages::p001::ab12cd34'
   const row = { id, title: '刊头', collection: '/pages', pageId: 'p001', blockId: 'ab12cd34' }
   db.register({
@@ -760,7 +773,7 @@ test('page-block records whose id starts with / still read from /editor-blocks/'
 
 test('editContent view/str_replace/replace_lines/insert/write', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, Record<string, unknown>>([
     ['n1', { id: 'n1', title: 'a', content: 'one\ntwo\nthree\nfour' }],
   ])
@@ -808,7 +821,7 @@ test('editContent view/str_replace/replace_lines/insert/write', async () => {
 
 test('editContent view projects mention titles and writes drop labels', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const pages = new Map<string, Record<string, unknown>>([['p053', { id: 'p053', title: '现在的标题' }]])
   const docs = new Map<string, Record<string, unknown>>([
     ['n1', { id: 'n1', title: 'a', content: '见 [@ id="page/p053" label="未命名页面"]' }],
@@ -855,7 +868,7 @@ test('editContent view projects mention titles and writes drop labels', async ()
 
 test('editContent find_replace supports unique, all and regex modes', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, Record<string, unknown>>([
     ['n1', { id: 'n1', title: 'a', content: 'one two two\nthree two' }],
   ])
@@ -900,7 +913,7 @@ test('editContent find_replace supports unique, all and regex modes', async () =
 
 test('editContent write accepts from a local file and rejects value+from together', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, Record<string, unknown>>([
     ['n1', { id: 'n1', title: 'a', content: 'old' }],
   ])
@@ -937,7 +950,7 @@ test('editContent write accepts from a local file and rejects value+from togethe
 
 test('editContent insert/str_replace/replace_lines accept from in place of new_str', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, Record<string, unknown>>([
     ['n1', { id: 'n1', title: 'a', content: 'one\ntwo\nthree' }],
   ])
@@ -985,7 +998,7 @@ test('editContent insert/str_replace/replace_lines accept from in place of new_s
 
 test('editAsset views and writes referenced attachments as content-addressed files', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.assets = new FileSystemAssets(await mkdtemp(join(tmpdir(), 'db-asset-')))
   const rows = new Map<string, Record<string, unknown>>([
     ['p1', { id: 'p1', title: '页', notes: '{"file":"assets/board.json"}' }],
@@ -1044,7 +1057,7 @@ test('editAsset views and writes referenced attachments as content-addressed fil
 
 test('editAsset can create a new image then reference it from content', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.assets = new FileSystemAssets(await mkdtemp(join(tmpdir(), 'db-asset-img-')))
   const rows = new Map<string, Record<string, unknown>>([
     ['p1', { id: 'p1', title: '页', notes: 'hello' }],
@@ -1097,7 +1110,7 @@ test('editAsset can create a new image then reference it from content', async ()
 
 test('list paginates collection records and reports total', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, { id: string; title: string }>()
   for (let i = 0; i < 60; i++) rows.set(`n${i}`, { id: `n${i}`, title: `笔记 ${String(i).padStart(2, '0')}` })
   db.register({
@@ -1128,7 +1141,7 @@ test('list paginates collection records and reports total', async () => {
 
 test('list defaults to title so start/stop cannot reshuffle the table', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register({
     id: 'plug',
     path: '/plug',
@@ -1158,6 +1171,7 @@ test('apply registers db_* tools', async () => {
     route() {}
   }
   new HttpStub(ctx)
+  provideTestSqlDriver(ctx)
   await ctx.plugin({ inject: ['tools', 'http'], apply: applyFileSystem })
   const names = ctx.tools.names()
   for (const name of ['db_list', 'db_read', 'db_update', 'db_create', 'db_delete', 'db_restore', 'db_stat', 'db_action', 'db_content', 'db_file', 'db_media']) {
@@ -1199,6 +1213,7 @@ test('db_create tool ignores empty companion records instead of creating blank r
     route() {}
   }
   new HttpStub(ctx)
+  provideTestSqlDriver(ctx)
   await ctx.plugin({ inject: ['tools', 'http'], apply: applyFileSystem })
   const received: Array<Record<string, unknown>> = []
   const db = ctx.get('database') as DatabaseService
@@ -1245,6 +1260,7 @@ test('db_create keeps requested id when unused; allocateId false does not stamp 
     route() {}
   }
   new HttpStub(ctx)
+  provideTestSqlDriver(ctx)
   await ctx.plugin({ inject: ['tools', 'http'], apply: applyFileSystem })
   const db = ctx.get('database') as DatabaseService
   const notes: DbRecord[] = []
@@ -1297,7 +1313,7 @@ test('db_create keeps requested id when unused; allocateId false does not stamp 
 
 test('title-only plugin list still returns action when flags', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = [
     { id: 'run', title: '运行中', installed: true, running: true, sandbox: true, builtin: true },
     { id: 'idle', title: '已装', installed: true, sandbox: true },
@@ -1347,6 +1363,7 @@ test('db_list columns returns only those fields plus id', async () => {
     route() {}
   }
   new HttpStub(ctx)
+  provideTestSqlDriver(ctx)
   await ctx.plugin({ inject: ['tools', 'http'], apply: applyFileSystem })
   const db = ctx.get('database') as DatabaseService
   db.register(notesCollection())
@@ -1368,6 +1385,7 @@ test('agent db_stat omits builtin fields; service stat and list still include th
     route() {}
   }
   new HttpStub(ctx)
+  provideTestSqlDriver(ctx)
   await ctx.plugin({ inject: ['tools', 'http'], apply: applyFileSystem })
   const db = ctx.get('database') as DatabaseService
   db.register(notesCollection())
@@ -1512,6 +1530,7 @@ test('db_list on a table broadcasts inspector working then done', async () => {
     }
   }
   new HttpStub(ctx)
+  provideTestSqlDriver(ctx)
   await ctx.plugin({ inject: ['tools', 'http'], apply: applyFileSystem })
   await runWithSession('s1', () => ctx.tools.invoke('db_list', { path: '/views' }))
   const reveals = seen.filter((item) => {
@@ -1545,6 +1564,7 @@ test('db_create /views reveals the source table and view', async () => {
     }
   }
   new HttpStub(ctx)
+  provideTestSqlDriver(ctx)
   await ctx.plugin({ inject: ['tools', 'http'], apply: applyFileSystem })
   const db = ctx.get('database') as DatabaseService
   db.register(notesCollection())
@@ -1575,7 +1595,7 @@ test('db_create /views reveals the source table and view', async () => {
 
 test('register rejects duplicate view route and nav title', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(notesCollection())
   const dupRoute = notesCollection()
   dupRoute.id = 'notes-b'
@@ -1591,7 +1611,7 @@ test('register rejects duplicate view route and nav title', async () => {
 
 test('allowMissing actions can run before the record exists', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, { id: string; title: string }>()
   db.register({
     id: 'notes',
@@ -1620,7 +1640,7 @@ test('allowMissing actions can run before the record exists', async () => {
 
 test('registered actions run when when-clause matches', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(notesCollection())
   const stat = await db.stat('/notes')
   assert.equal(stat.kind, 'collection')
@@ -1636,7 +1656,7 @@ test('registered actions run when when-clause matches', async () => {
 
 test('agent-only actions stay in schema but have empty placement', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register({
     ...notesCollection(),
     actions: [
@@ -1654,7 +1674,7 @@ test('agent-only actions stay in schema but have empty placement', async () => {
 
 test('create and delete follow records caps declared at register', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, { id: string; title: string }>()
   rows.set('n1', { id: 'n1', title: '草稿' })
   db.register({
@@ -1705,7 +1725,7 @@ test('create and delete follow records caps declared at register', async () => {
 
 test('delete parks records in trash and restore puts them back', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, { id: string; title: string }>([['n1', { id: 'n1', title: '草稿' }]])
   db.register({
     id: 'notes',
@@ -1741,7 +1761,7 @@ test('delete parks records in trash and restore puts them back', async () => {
 
 test('sessions delete parks in trash until purge', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, { id: string; title: string }>([['s1', { id: 's1', title: '代理' }]])
   db.register({
     id: 'sessions',
@@ -1773,7 +1793,7 @@ test('sessions delete parks in trash until purge', async () => {
 
 test('trash collection lists deleted rows and restore/delete actions', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, { id: string; title: string }>([['n1', { id: 'n1', title: '草稿' }]])
   db.register({
     id: 'notes',
@@ -1816,7 +1836,7 @@ test('trash collection lists deleted rows and restore/delete actions', async () 
 
 test('tag catalog is workspace-wide and collect uses sqlite stamps', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(notesCollection())
   const pages = new Map<string, Record<string, unknown>>([['p1', { id: 'p1', title: '首页' }]])
   db.register({
@@ -1832,7 +1852,7 @@ test('tag catalog is workspace-wide and collect uses sqlite stamps', async () =>
       return next as { id: string }
     },
   })
-  db.tags.replace([{ id: 'dp', label: '动态规划', fields: [] }])
+  await db.tags.replaceAsync([{ id: 'dp', label: '动态规划', fields: [] }])
   await db.update('/notes/n1', { tag: { tags: ['dp'], values: {} } })
   await db.update('/pages/p1', { tag: { tags: ['dp'], values: {} } })
   const collected = await db.collectTag('动态规划')
@@ -1843,10 +1863,10 @@ test('tag catalog is workspace-wide and collect uses sqlite stamps', async () =>
 
 test('listing /tags with tag filter returns stamped records as a table', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(notesCollection())
   db.register(tagsCollection(db.tags, () => [{ id: 'notes', path: '/notes', label: '笔记' }]))
-  db.tags.replace([{ id: 'dp', label: '动态规划', fields: [{ key: 'complexity', type: 'string', label: '复杂度' }] }])
+  await db.tags.replaceAsync([{ id: 'dp', label: '动态规划', fields: [{ key: 'complexity', type: 'string', label: '复杂度' }] }])
   await db.update('/notes/n1', { tag: { tags: ['dp'], values: { dp: { 复杂度: 'O(n)' } } } })
   const listed = await db.list('/tags', { tagId: 'dp' })
   if (listed.kind !== 'collection') return
@@ -1861,7 +1881,7 @@ test('listing /tags with tag filter returns stamped records as a table', async (
 
 test('tag list filter asks the collection only for stamped ids', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, Record<string, unknown>>([
     ['a', { id: 'a', title: 'A' }],
     ['b', { id: 'b', title: 'B' }],
@@ -1888,7 +1908,7 @@ test('tag list filter asks the collection only for stamped ids', async () => {
   if (empty.kind !== 'collection') return
   assert.equal(empty.items.length, 0)
   assert.equal(listed, undefined)
-  db.tags.replace([{ id: 'dp', label: '动态规划', fields: [] }])
+  await db.tags.replaceAsync([{ id: 'dp', label: '动态规划', fields: [] }])
   await db.update('/notes/a', { tag: { tags: ['dp'], values: {} } })
   listed = undefined
   const filtered = await db.list('/notes', { tag: 'dp' })
@@ -1900,7 +1920,7 @@ test('tag list filter asks the collection only for stamped ids', async () => {
 
 test('tag schema can be written on tables that cannot update other fields', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, Record<string, unknown>>([['p1', { id: 'p1', title: 'Demo' }]])
   db.register({
     id: 'plugins',
@@ -1912,7 +1932,7 @@ test('tag schema can be written on tables that cannot update other fields', asyn
     get: (id) => (rows.get(id) as { id: string } | undefined) ?? null,
     remove: (query) => query.ids ?? [],
   })
-  db.tags.replace([{ id: 'dp', label: '动态规划', fields: [{ key: 'complexity', type: 'string', label: '复杂度' }] }])
+  await db.tags.replaceAsync([{ id: 'dp', label: '动态规划', fields: [{ key: 'complexity', type: 'string', label: '复杂度' }] }])
   await assert.rejects(() => db.update('/plugins/p1', { title: '改名' }), /cannot update/)
   const written = await db.update('/plugins/p1', { tag: { tags: ['dp'], values: { dp: { 复杂度: 'O(n)' } } } })
   assert.deepEqual((written.value as { tag?: { tags?: string[] } }).tag?.tags, ['dp'])
@@ -1939,7 +1959,7 @@ test('tag schema can be written on tables that cannot update other fields', asyn
 
 test('writeContent can persist intro on tables that cannot update other fields', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, Record<string, unknown>>([['p1', { id: 'p1', title: 'Demo', readme: '' }]])
   db.register({
     id: 'plugins',
@@ -1975,9 +1995,9 @@ test('writeContent can persist intro on tables that cannot update other fields',
 
 test('tag records can be read by title after catalog replace', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(tagsCollection(db.tags))
-  db.tags.replace([{ id: 'tag-3', label: '测试', fields: [] }])
+  await db.tags.replaceAsync([{ id: 'tag-3', label: '测试', fields: [] }])
   const byId = await db.read('/tags/tag-3')
   const byTitle = await db.read('/tags/测试')
   assert.equal(byId.kind, 'record')
@@ -1988,7 +2008,7 @@ test('tag records can be read by title after catalog replace', async () => {
 
 test('db_update /tags writes tag field packs', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(tagsCollection(db.tags))
   const created = await db.create('/tags', [{ title: '动态规划' }])
   const id = String(created.items[0]?.value.id)
@@ -1996,13 +2016,13 @@ test('db_update /tags writes tag field packs', async () => {
     fields: [{ key: 'complexity', type: 'string', label: '复杂度' }],
   })
   assert.equal(asArray.value.fieldCount, 1)
-  assert.equal(db.tags.get(id)?.fields[0]?.key, 'complexity')
-  assert.equal(db.tags.get(id)?.fields[0]?.label, '复杂度')
+  assert.equal((await db.tags.getAsync(id))?.fields[0]?.key, 'complexity')
+  assert.equal((await db.tags.getAsync(id))?.fields[0]?.label, '复杂度')
   const updated = await db.update(`/tags/${id}`, {
     fields: JSON.stringify([{ key: 'complexity', type: 'string', label: '复杂度' }]),
   })
   assert.equal(updated.value.fieldCount, 1)
-  assert.equal(db.tags.get(id)?.fields[0]?.key, 'complexity')
+  assert.equal((await db.tags.getAsync(id))?.fields[0]?.key, 'complexity')
   await assert.rejects(
     () => db.update(`/tags/${id}`, { fields: [{ key: 'oops', type: 'text' }] }),
     /unknown field type: text\. allowed: /,
@@ -2040,7 +2060,7 @@ test('db_update /tags writes tag field packs', async () => {
 
 test('db_update page tag stores flat property values on the stamp', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const pages = new Map<string, Record<string, unknown>>([['p1', { id: 'p1', title: '爱乐之城' }]])
   db.register({
     id: 'pages',
@@ -2072,7 +2092,7 @@ test('db_update page tag stores flat property values on the stamp', async () => 
     tags: [id],
     values: { [id]: { director: '查泽雷', year: 2016, score: 8.6 } },
   })
-  assert.equal(db.tags.recordTag('/pages', 'p1')?.values[id]?.director, '查泽雷')
+  assert.equal((await db.tags.recordTagAsync('/pages', 'p1'))?.values[id]?.director, '查泽雷')
   const merged = await db.update('/pages/p1', { tag: { values: { 导演: 'Damien Chazelle' } } })
   assert.equal(tagOf(merged.value).values[id]?.director, 'Damien Chazelle')
   assert.equal(tagOf(merged.value).values[id]?.year, 2016)
@@ -2109,7 +2129,7 @@ test('db_update page tag stores flat property values on the stamp', async () => 
 
 test('sandbox patch writes only the current record and this tag', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const pages = new Map<string, Record<string, unknown>>([
     ['p1', { id: 'p1', title: '爱乐之城' }],
     ['p2', { id: 'p2', title: '另一页' }],
@@ -2148,7 +2168,7 @@ test('sandbox patch writes only the current record and this tag', async () => {
   assert.equal(tagOf(patched.value).values[movieId]?.status, '进行中')
   assert.equal(tagOf(patched.value).values[movieId]?.director, '查泽雷')
   assert.equal(tagOf(patched.value).values[awardId]?.oscar, true)
-  assert.equal(db.tags.recordTag('/pages', 'p2')?.values[movieId]?.status, undefined)
+  assert.equal((await db.tags.recordTagAsync('/pages', 'p2'))?.values[movieId]?.status, undefined)
   await assert.rejects(() => db.patchTagSandbox('/pages/p1', movieId, { 奥斯卡: true }), /unknown tag field/)
   await db.update(`/tags/${movieId}`, {
     fields: JSON.stringify([
@@ -2166,7 +2186,7 @@ test('sandbox patch writes only the current record and this tag', async () => {
 
 test('db_update /views columns accepts array or JSON array and rejects fragments', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const store = new SavedViewsStore()
   db.register({
     id: 'pages',
@@ -2200,7 +2220,7 @@ test('db_update /views columns accepts array or JSON array and rejects fragments
 
 test('tables without records.create/delete reject create and delete', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(notesCollection())
   const stat = await db.stat('/notes')
   if (stat.kind !== 'collection') return
@@ -2224,7 +2244,7 @@ test('tables without records.create/delete reject create and delete', async () =
 
 test('db tools follow the same workspace boundary as the file-system UI', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(notesCollection())
   let active = 'ws-b'
   const home = 'ws-home'
@@ -2262,7 +2282,7 @@ test('db tools follow the same workspace boundary as the file-system UI', async 
   const own = await db.read('/notes/n1')
   assert.equal(own.kind, 'record')
   mine.delete('/notes\tn1')
-  db.tags.markDeleted('/notes', 'n1')
+  await db.tags.markDeletedAsync('/notes', 'n1')
   const restored = await db.restore('/notes', { ids: ['n1'] })
   assert.equal(restored.kind, 'restored')
   if (restored.kind === 'restored') assert.deepEqual(restored.ids, [])
@@ -2276,7 +2296,7 @@ test('db tools follow the same workspace boundary as the file-system UI', async 
 
 test('file-system CRUD uses the unified account authorization decision', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(notesCollection())
   const dir = mkdtempSync(join(tmpdir(), 'biu-db-authz-'))
   const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
@@ -2303,9 +2323,9 @@ test('file-system CRUD uses the unified account authorization decision', async (
   const bobList = await runWithAccount(bob.id, () => db.list('/notes'))
   if (adaList.kind === 'collection') assert.deepEqual(adaList.items.map((row) => row.id), ['n1'])
   if (bobList.kind === 'collection') assert.deepEqual(bobList.items.map((row) => row.id), ['n2'])
-  db.tags.upsert({ id: 'private-groups', label: '私有分组', fields: [{ key: 'lane', type: 'select' }] })
-  db.tags.writeRecordTag('/notes', 'n1', { tags: ['private-groups'], values: { 'private-groups': { lane: 'ada-only' } } }, 'A')
-  db.tags.writeRecordTag('/notes', 'n2', { tags: ['private-groups'], values: { 'private-groups': { lane: 'bob-only' } } }, 'B')
+  await db.tags.upsertAsync({ id: 'private-groups', label: '私有分组', fields: [{ key: 'lane', type: 'select' }] })
+  await db.tags.writeRecordTagAsync('/notes', 'n1', { tags: ['private-groups'], values: { 'private-groups': { lane: 'ada-only' } } }, 'A')
+  await db.tags.writeRecordTagAsync('/notes', 'n2', { tags: ['private-groups'], values: { 'private-groups': { lane: 'bob-only' } } }, 'B')
   const field = 'tag::private-groups::lane'
   assert.deepEqual((await runWithAccount(ada.id, () => db.attributeGroups('/notes', field))).groups, [
     { key: 'ada-only', total: 1 }, { key: '', total: 0 },
@@ -2320,9 +2340,9 @@ test('file-system CRUD uses the unified account authorization decision', async (
     () => runWithAccount(bob.id, () => db.update('/notes/n1', { title: '偷改' })),
     /unknown record/,
   )
-  db.tags.replaceContentRefs('/notes', 'n1', ['private.png'])
-  assert.doesNotThrow(() => runWithAccount(ada.id, () => db.requireAsset('private.png', 'resource:read')))
-  assert.throws(
+  await db.tags.replaceContentRefsAsync('/notes', 'n1', ['private.png'])
+  await runWithAccount(ada.id, () => db.requireAsset('private.png', 'resource:read'))
+  await assert.rejects(
     () => runWithAccount(bob.id, () => db.requireAsset('private.png', 'resource:read')),
     /permission denied/,
   )
@@ -2333,8 +2353,8 @@ test('file-system CRUD uses the unified account authorization decision', async (
     bob.id,
     'viewer',
   )
-  assert.doesNotThrow(() => runWithAccount(bob.id, () => db.requireAsset('private.png', 'resource:read')))
-  assert.throws(
+  await runWithAccount(bob.id, () => db.requireAsset('private.png', 'resource:read'))
+  await assert.rejects(
     () => runWithAccount(bob.id, () => db.requireAsset('private.png', 'resource:update')),
     /permission denied/,
   )
@@ -2342,7 +2362,7 @@ test('file-system CRUD uses the unified account authorization decision', async (
 
 test('create scope separates personal and workspace records and viewers stay read-only', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, DbRecord>()
   let seq = 0
   db.register({
@@ -2422,8 +2442,7 @@ test('create scope separates personal and workspace records and viewers stay rea
 
 test('shared create is a public view link', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.shares.open(':memory:')
+  const db = createTestDb(ctx)
   const rows = new Map<string, DbRecord>()
   db.register({
     id: 'docs',
@@ -2481,7 +2500,7 @@ test('device workspace share column is only personal or shared', async () => {
   process.env.BIU_ONLINE = '0'
   try {
     const ctx = new Context()
-    const db = new DatabaseService(ctx)
+    const db = createTestDb(ctx)
     const rows = new Map<string, DbRecord>()
     let seq = 0
     db.register({
@@ -2554,7 +2573,7 @@ test('device workspace share column is only personal or shared', async () => {
 
 test('a builtin member view grant lets the other workspace member read personal records', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, DbRecord>()
   db.register({
     id: 'docs',
@@ -2623,7 +2642,7 @@ test('a builtin member view grant lets the other workspace member read personal 
 
 test('granting a locked member view to a private record shares it dynamically and preserves Notion 3-state', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, DbRecord>()
   let seq = 0
   db.register({
@@ -2692,13 +2711,13 @@ test('granting a locked member view to a private record shares it dynamically an
   const ownChain = runWithAccount(ada.id, () => collab.recordAccess(ada.id, '/pages', privateId)).roleChain
   assert.equal(ownChain[0]?.detail, '你是创建者')
   assert.equal(ownChain[0]?.role, 'owner')
-  db.tags.replaceContentRefs('/pages', privateId, ['via-view.png'])
-  assert.doesNotThrow(() => runWithAccount(bob.id, () => db.requireAsset('via-view.png', 'resource:read')))
+  await db.tags.replaceContentRefsAsync('/pages', privateId, ['via-view.png'])
+  await runWithAccount(bob.id, () => db.requireAsset('via-view.png', 'resource:read'))
 })
 
 test('batch static grant on one user records does not touch the other user private records', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, DbRecord>()
   let seq = 0
   db.register({
@@ -2781,7 +2800,7 @@ test('batch static grant on one user records does not touch the other user priva
 
 test('workspace member emoji overlay does not change role', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const dir = mkdtempSync(join(tmpdir(), 'biu-member-emoji-'))
   const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
   class AccountBridge extends Service {
@@ -2810,7 +2829,7 @@ test('workspace member emoji overlay does not change role', async () => {
 
 test('index rows follow the user records each person can read and omit share', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const pages = new Map<string, { id: string; title: string }>()
   const blocks: Array<{ id: string; title: string; collection: string; pageId: string }> = []
   db.register({
@@ -2912,7 +2931,7 @@ test('index rows follow the user records each person can read and omit share', a
 
 test('comments follow target document permissions across viewer, commenter, editor, and owner roles', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const pages = new Map<string, { id: string; title: string }>()
   const comments = new Map<string, { id: string; title: string; body: string; targetPath: string; status: string }>()
   db.register({
@@ -3099,7 +3118,7 @@ test('builtin plugins stay visible in the workspace plugin list', async () => {
   const previous = process.env.BIU_ONLINE
   process.env.BIU_ONLINE = '1'
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register({
     id: 'plugins',
     path: '/plugins',
@@ -3153,7 +3172,7 @@ test('builtin plugins stay visible in the workspace plugin list', async () => {
       () => runWithAccount(bob.id, () => db.update('/plugins/api-playground', { title: '改掉' })),
       /INSUFFICIENT_PERMISSION/,
     )
-    db.tags.markDeleted('/plugins', 'api-playground')
+    await db.tags.markDeletedAsync('/plugins', 'api-playground')
     const stillListed = await runWithAccount(bob.id, () => db.list('/plugins'))
     assert.deepEqual(stillListed.items.map((item) => item.id), ['api-playground'])
     const stillRead = await runWithAccount(bob.id, () => db.read('/plugins/api-playground'))
@@ -3170,7 +3189,7 @@ test('reinstalling a builtin plugin does not claim another workspace record', as
   const previous = process.env.BIU_ONLINE
   process.env.BIU_ONLINE = '1'
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const packed: string[] = []
   db.register({
     id: 'plugins',
@@ -3230,7 +3249,7 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
   const previous = process.env.BIU_ONLINE
   process.env.BIU_ONLINE = '1'
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, { id: string; title: string; sandbox: boolean; installed?: boolean; running?: boolean; detached?: boolean }>()
   const started: string[] = []
   const uninstalled: string[] = []
@@ -3440,7 +3459,7 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
 
 test('a lan record share marks the shared record without affecting other records', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, DbRecord>([
     ['open1', { id: 'open1', title: '进行中', status: 'open' }],
     ['done1', { id: 'done1', title: '已完成', status: 'done' }],
@@ -3473,8 +3492,7 @@ test('a lan record share marks the shared record without affecting other records
 
 test('$scope packs follow shareScope labels for public and lan shares', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.shares.open(':memory:')
+  const db = createTestDb(ctx)
   const rows = new Map<string, DbRecord>()
   db.register({
     id: 'docs',
@@ -3544,7 +3562,7 @@ test('list match overlay is only loaded for overlay fields or tree filters', () 
 
 test('list with columns skips shareRole decorate', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = [{ id: 'n1', title: '笔记', status: 'open' }]
   db.register({
     id: 'notes',
@@ -3583,7 +3601,7 @@ test('spec.list query keeps tag and session filters and drops group filters', ()
 
 test('concurrent lists share a scan even when spec.list is synchronous', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = Array.from({ length: 8 }, (_, index) => ({
     id: `n${index}`,
     title: `笔记${index}`,
@@ -3623,7 +3641,7 @@ test('concurrent lists share a scan even when spec.list is synchronous', async (
 
 test('concurrent lists of one collection share a single spec.list scan', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = Array.from({ length: 12 }, (_, index) => ({
     id: `n${index}`,
     title: `笔记${index}`,
@@ -3709,8 +3727,8 @@ test('collection list preloads authorization scans and releases them', () => {
   assert.match(host, /notifyShareChange\(\)/)
   assert.match(host, /notifyTagCatalog\(\)/)
   assert.match(host, /notifyViewCatalog\(/)
-  assert.match(host, /notifyContent\(`\$\{spec\.path\}\/\$\{record\.id\}`\)/)
-  assert.match(host, /writeRecordBanner(?:Async)?\(spec\.path, record\.id, bannerPatch\.value\)\s*\n\s*(?:if \(this\.host\.notifyContentAsync\) await this\.host\.notifyContentAsync|this\.notifyContent)\(`\$\{spec\.path\}\/\$\{record\.id\}`\)/)
+  assert.match(host, /notifyContent(?:Async)?!?\(`\$\{spec\.path\}\/\$\{record\.id\}`\)/)
+  assert.match(host, /writeRecordBanner(?:Async)?\(spec\.path, record\.id, bannerPatch\.value\)\s*\n\s*(?:await this\.host\.notifyContentAsync!?|this\.notifyContent)\(`\$\{spec\.path\}\/\$\{record\.id\}`\)/)
   assert.match(host, /databaseChannelPayload\('tags'\)/)
   assert.match(host, /databaseChannelPayload\('views'/)
   assert.match(host, /databaseChannelPayload\('content'/)
@@ -3734,7 +3752,7 @@ test('collection list preloads authorization scans and releases them', () => {
 
 test('sequential lists reuse the authorized collection pack until bump', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, DbRecord>([
     ['n1', { id: 'n1', title: '草稿', status: 'open' }],
     ['n2', { id: 'n2', title: '另一篇', status: 'open' }],
@@ -3789,6 +3807,7 @@ test('deleting a /views row is a hard delete and drops the stored view', async (
     broadcast() {}
   }
   new HttpStub(ctx)
+  provideTestSqlDriver(ctx)
   await ctx.plugin({ inject: ['tools', 'http'], apply: applyFileSystem })
   const db = ctx.get('database') as DatabaseService
   db.register(notesCollection())
@@ -3818,7 +3837,7 @@ test('deleting a /views row is a hard delete and drops the stored view', async (
 
 test('db_doc view/write uses record sandbox files as assets', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.assets = new FileSystemAssets(await mkdtemp(join(tmpdir(), 'db-doc-sandbox-')))
   const rows = new Map([['p194', { id: 'p194', title: '沙盒页' }]])
   db.register({
@@ -3889,9 +3908,9 @@ test('db_doc view/write uses record sandbox files as assets', async () => {
 
 test('indexed custom attribute groups respect filters, searches and empty records', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   db.register(notesCollection())
-  db.tags.upsert({ id: 'security', label: '安全项目', fields: [{ key: 'lane', type: 'multi-select' }] })
+  await db.tags.upsertAsync({ id: 'security', label: '安全项目', fields: [{ key: 'lane', type: 'multi-select' }] })
   await db.update('/notes/n1', { tag: { tags: ['security'], values: { security: { lane: ['compute'] } } } })
   await db.update('/notes/n2', { tag: { tags: ['security'], values: { security: { lane: ['supply'] } } } })
   const field = 'tag::security::lane'
@@ -3912,7 +3931,7 @@ test('indexed custom attribute groups respect filters, searches and empty record
 
 
 test('group create persists the custom tag attribute through the real creation path', async () => {
-  const db = new DatabaseService(new Context())
+  const db = createTestDb(new Context())
   const records = new Map<string, DbRecord>()
   db.register({ id: 'group-notes', path: '/group-notes',
     schema: { labelField: 'title', fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true }, tag: { type: 'tag', writable: true } } },
@@ -3920,7 +3939,7 @@ test('group create persists the custom tag attribute through the real creation p
     create: rows => rows.map(row => { const record = { ...row, id: String(row.id) }; records.set(record.id, record); return record }),
   })
   const packs = [{ id: 'security', label: '安全项目', fields: [{ key: 'lane', type: 'multi-select' as const }] }]
-  db.tags.replace(packs)
+  await db.tags.replaceAsync(packs)
   const stat = await db.stat('/group-notes')
   if (stat.kind !== 'collection') throw new Error('expected collection')
   const field = 'tag::security::lane'
@@ -3936,15 +3955,15 @@ test('group create persists the custom tag attribute through the real creation p
 })
 
 test('tag detail refreshes after emoji edits never re-index collected pages as tags', async () => {
-  const db = new DatabaseService(new Context())
+  const db = createTestDb(new Context())
   const pages = Array.from({ length: 100 }, (_, i) => ({ id: `p${i}`, title: `页面 ${i}` }))
   let sourceReads = 0
   db.register({ id: 'pages', path: '/pages', schema: { fields: { ...REQUIRED_RECORD_FIELDS } },
     list: () => pages, get: id => { sourceReads++; return pages.find(row => row.id === id) ?? null },
   })
   db.register(tagsCollection(db.tags))
-  db.tags.upsert({ id: 'stress', label: '性能压测', fields: [{ key: 'lane', type: 'string' }] })
-  for (const row of pages) db.tags.writeRecordTag('/pages', row.id, {
+  await db.tags.upsertAsync({ id: 'stress', label: '性能压测', fields: [{ key: 'lane', type: 'string' }] })
+  for (const row of pages) await db.tags.writeRecordTagAsync('/pages', row.id, {
     tags: ['stress'], values: { stress: { lane: 'test' } },
   }, row.title)
   for (const emoji of ['🔥', '🎯', '🚀']) {
@@ -3954,8 +3973,8 @@ test('tag detail refreshes after emoji edits never re-index collected pages as t
     if (listed.kind !== 'collection') continue
     assert.equal(listed.total, 100)
     assert.equal(listed.items[0]?.lane, 'test')
-    assert.equal(db.tags.collect('stress').items.length, 100, 'reads must not add synthetic stamp rows')
-    assert.ok(db.tags.collect('stress').items.every(row => row.collection === '/pages'))
+    assert.equal((await db.tags.collectAsync('stress')).items.length, 100, 'reads must not add synthetic stamp rows')
+    assert.ok((await db.tags.collectAsync('stress')).items.every(row => row.collection === '/pages'))
     const tags = await db.list('/tags')
     assert.equal(tags.items.length, 1)
     assert.equal(tags.items[0]?.id, 'stress')
@@ -3964,7 +3983,7 @@ test('tag detail refreshes after emoji edits never re-index collected pages as t
 })
 
 test('db_update and db_create validate tag attribute types and /tags enriches non-string field examples', async () => {
-  const db = new DatabaseService(new Context())
+  const db = createTestDb(new Context())
   const pages = new Map<string, DbRecord>([['p1', { id: 'p1', title: '测试页' }]])
   db.register({
     id: 'pages',
@@ -3992,7 +4011,7 @@ test('db_update and db_create validate tag attribute types and /tags enriches no
     },
   })
   db.register(tagsCollection(db.tags))
-  db.tags.upsert({
+  await db.tags.upsertAsync({
     id: 'tag-10',
     label: '需求',
     fields: [
@@ -4087,7 +4106,7 @@ test('list preserves schema kind field on /notices and update marks read + broad
     }
   }
   new HttpStub(ctx)
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = [
     { id: 'n1', title: '有 1 个附件没人用了', body: '残留文件', kind: 'system', read: false, href: '', createdAt: 100, updatedAt: 100 },
   ]
@@ -4134,7 +4153,7 @@ test('list preserves schema kind field on /notices and update marks read + broad
 
 test('list on /notices bypasses visibleCache so direct store mutations like read-all take effect immediately', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = [
     { id: 'n1', title: '97 在 97 中 @ 了你', body: '@lulu 你说呢?', kind: 'channel', read: false, href: '/channels/c1', createdAt: 100, updatedAt: 100 },
   ]
@@ -4190,7 +4209,7 @@ test('list on /notices bypasses visibleCache so direct store mutations like read
 
 test('list filters by createdBy person overlay instead of treating all records as empty', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows: DbRecord[] = [
     { id: 'p1', title: 'Page 1', createdAt: 100, updatedAt: 100 },
     { id: 'p2', title: 'Page 2', createdAt: 200, updatedAt: 200 },
@@ -4213,8 +4232,8 @@ test('list filters by createdBy person overlay instead of treating all records a
     list: async () => rows.map((r) => ({ ...r })),
     get: async (id) => rows.find((r) => r.id === id) ?? null,
   })
-  db.tags.writeRecordMeta('/pages', 'p1', { createdBy: { kind: 'user', name: '97', accountId: 'acc_super' } })
-  db.tags.writeRecordMeta('/pages', 'p2', { createdBy: { kind: 'user', name: 'zwx', accountId: 'acc_zwx' } })
+  await db.tags.writeRecordMetaAsync('/pages', 'p1', { createdBy: { kind: 'user', name: '97', accountId: 'acc_super' } })
+  await db.tags.writeRecordMetaAsync('/pages', 'p2', { createdBy: { kind: 'user', name: 'zwx', accountId: 'acc_zwx' } })
 
   const bySuper = await db.list('/pages', { createdBy: 'user:acc_super' })
   assert.equal(bySuper.kind, 'collection')
@@ -4241,7 +4260,7 @@ test('list filters by createdBy person overlay instead of treating all records a
 
 test('minimal collection omits optional builtin fields by default and rejects writes to disabled builtins', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = new Map<string, Record<string, unknown>>([
     ['k1', { id: 'k1', title: 'Minimal row', code: 'A1', createdAt: 100, updatedAt: 100 }],
   ])
@@ -4315,7 +4334,7 @@ test('minimal collection omits optional builtin fields by default and rejects wr
 
 test('collections can opt into optional builtin fields by individual key, feature group, or boolean override object', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const items = new Map<string, Record<string, unknown>>([
     ['i1', { id: 'i1', title: 'Item 1', createdAt: 100, updatedAt: 100 }],
   ])
@@ -4394,7 +4413,7 @@ test('collections can opt into optional builtin fields by individual key, featur
 
 test('db.list includes banner only when explicitly requested via columns', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows = [{ id: 'p-banner', title: '带封面页', createdAt: 100, updatedAt: 200 }]
   db.register({
     id: 'pages',
@@ -4440,7 +4459,7 @@ test('db.list includes banner only when explicitly requested via columns', async
 
 test('attributeGroups returns null for datetime/grain tag fields, maps SQL groupPage count to total, and pre-warms tag_group_values for multi-select & person SQL pushdown', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = createTestDb(ctx)
   const rows: DbRecord[] = [
     { id: 'p1', title: 'Commit 1' },
     { id: 'p2', title: 'Commit 2' },
@@ -4461,7 +4480,7 @@ test('attributeGroups returns null for datetime/grain tag fields, maps SQL group
     },
     list: () => [...rows],
     get: (id) => rows.find((r) => r.id === id) ?? null,
-    groupPage: (q) => {
+    groupPage: async (q) => {
       groupPageFields.push(q.field)
       if (q.field === 'tag::tag-10::类型') {
         return [
@@ -4471,28 +4490,31 @@ test('attributeGroups returns null for datetime/grain tag fields, maps SQL group
       }
       if (q.field === 'tag::tag-10::模块') {
         // Verify tag_group_values index has been materialized before SQL groupPage runs
-        const indexed = db.tags.ensure().prepare(
+        const indexed = await db.tags.ensureDriver().query<{ key: string; count: number }>(
           `SELECT value AS key, COUNT(*) AS count FROM tag_group_values WHERE collection = '/pages' AND field = ? GROUP BY value ORDER BY value`,
-        ).all(q.field) as Array<{ key: string; count: number }>
+          [q.field],
+        )
         return [...indexed, { key: '', count: 1 }]
       }
       if (q.field === 'tag::tag-10::负责人') {
-        const indexed = db.tags.ensure().prepare(
+        const indexed = await db.tags.ensureDriver().query<{ key: string; count: number }>(
           `SELECT value AS key, COUNT(*) AS count FROM tag_group_values WHERE collection = '/pages' AND field = ? GROUP BY value ORDER BY value`,
-        ).all(q.field) as Array<{ key: string; count: number }>
+          [q.field],
+        )
         return [...indexed, { key: '', count: 1 }]
       }
       return null
     },
-    listPage: (q) => {
+    listPage: async (q) => {
       for (const k of Object.keys(q.filter ?? {})) {
         if (k.startsWith('tag::')) listPageFields.push(k)
       }
       const wantPerson = q.filter?.['tag::tag-10::负责人']
       if (typeof wantPerson === 'string') {
-        const hits = db.tags.ensure().prepare(
+        const hits = await db.tags.ensureDriver().query<{ record_id: string }>(
           `SELECT record_id FROM tag_group_values WHERE collection = '/pages' AND field = 'tag::tag-10::负责人' AND value = ? ORDER BY record_id`,
-        ).all(wantPerson) as Array<{ record_id: string }>
+          [wantPerson],
+        )
         const matched = hits.map((h) => rows.find((r) => r.id === h.record_id)!).filter(Boolean)
         return { rows: matched, total: matched.length }
       }
@@ -4500,7 +4522,7 @@ test('attributeGroups returns null for datetime/grain tag fields, maps SQL group
     },
   })
 
-  db.tags.upsert({
+  await db.tags.upsertAsync({
     id: 'tag-10',
     label: '代码提交',
     fields: [
@@ -4510,7 +4532,7 @@ test('attributeGroups returns null for datetime/grain tag fields, maps SQL group
       { key: '负责人', type: 'person' },
     ],
   })
-  db.tags.writeRecordTag(
+  await db.tags.writeRecordTagAsync(
     '/pages',
     'p1',
     {
@@ -4526,7 +4548,7 @@ test('attributeGroups returns null for datetime/grain tag fields, maps SQL group
     },
     'Commit 1',
   )
-  db.tags.writeRecordTag(
+  await db.tags.writeRecordTagAsync(
     '/pages',
     'p2',
     {

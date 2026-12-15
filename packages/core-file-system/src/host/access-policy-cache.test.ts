@@ -7,6 +7,7 @@ import {
   runWithRequestWorkspace,
 } from '@biu/host-runtime/data-paths'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { Context } from 'cordis'
 import { CollabStore } from '@biu/host-account/store'
 import {
@@ -174,7 +175,7 @@ describe('DatabaseAccessPolicy multi-tenant bounded LRU caches', () => {
     const { DatabaseContentRevisions } = await import('./db-content-revisions.ts')
     const { TagStore } = await import('./tags-store.ts')
     const { PageRevisionStore } = await import('./page-revisions-store.ts')
-    const tags = new TagStore().open(':memory:')
+    const tags = new TagStore().setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
     const revisions = new PageRevisionStore()
     let getCalls = 0
     let listCalls = 0
@@ -208,17 +209,17 @@ describe('DatabaseAccessPolicy multi-tenant bounded LRU caches', () => {
       revisions,
       collection: (p) => (p === '/pages' ? pageSpec : undefined),
       rewriteOverviewRecordPath: () => '',
-      assertLiveRecord: () => {},
+      assertLiveRecordAsync: async () => {},
       collectionCanUpdate: () => true,
-      decorateRecord: (_s, r) => r,
+      decorateRecordAsync: async (_s, r) => r,
       withBanner: (_s, r) => r,
       stampActor: async () => {},
-      persistRecordTag: (_s, _id, tag) => tag,
-      indexTagRecord: () => {},
-      refreshContentRefs: () => {
+      persistRecordTagAsync: async (_s, _id, tag) => tag,
+      indexTagRecordAsync: async () => {},
+      refreshContentRefsAsync: async () => {
         refreshCalls += 1
       },
-      notifyContent: () => {},
+      notifyContentAsync: async () => {},
       bump: () => {},
       actorHost: () => ({ tags, collection: () => pageSpec }) as never,
       logMemberActivity: () => {},
@@ -428,8 +429,7 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
     const ctx = new Context()
     ctx.provide('account')
     ctx.set('account', { store: collab, authorization: collab.authorization } as never)
-    const db = new DatabaseService(ctx)
-    db.tags.open(':memory:')
+    const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
     const rows = [
       { id: 'ws-page', title: 'Workspace Doc', createdAt: 1, updatedAt: 1 },
       { id: 'ada-secret', title: 'Ada Private Secret', createdAt: 2, updatedAt: 2 },
@@ -572,29 +572,29 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
     const { TagStore } = await import('./tags-store.ts')
     const { SharesStore } = await import('./shares-store.ts')
 
-    const tags = new TagStore().open(':memory:')
-    tags.upsert({ id: 't1', label: 'Alpha', fields: [] })
-    tags.upsert({ id: 't2', label: 'Beta', fields: [] })
+    const tags = new TagStore().setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
+    await tags.upsertAsync({ id: 't1', label: 'Alpha', fields: [] })
+    await tags.upsertAsync({ id: 't2', label: 'Beta', fields: [] })
 
-    // 1. TagStore.list() caches reads until a mutation invalidates statsVersion
+    // 1. TagStore.listAsync() caches reads until a mutation invalidates statsVersion
     const { setSqliteObserver } = await import('@biu/host-drivers-local/sqlite-raw')
     let tagSqlCalls = 0
     setSqliteObserver((ev) => {
       if (ev.sql.includes('FROM tags t')) tagSqlCalls += 1
     })
     try {
-      assert.equal(tags.list().length, 2)
-      assert.equal(tags.list().length, 2)
-      assert.equal(tags.list('beta').length, 1)
-      assert.equal(tagSqlCalls, 1, 'repeated TagStore.list() calls should hit in-memory cache')
+      assert.equal((await tags.listAsync()).length, 2)
+      assert.equal((await tags.listAsync()).length, 2)
+      assert.equal((await tags.listAsync('beta')).length, 1)
+      assert.equal(tagSqlCalls, 1, 'repeated TagStore.listAsync() calls should hit in-memory cache')
 
-      tags.upsert({ id: 't3', label: 'Gamma', fields: [] })
-      assert.equal(tags.list().length, 3)
-      assert.equal(tagSqlCalls, 2, 'TagStore.list() cache must invalidate after upsert')
+      await tags.upsertAsync({ id: 't3', label: 'Gamma', fields: [] })
+      assert.equal((await tags.listAsync()).length, 3)
+      assert.equal(tagSqlCalls, 2, 'TagStore.listAsync() cache must invalidate after upsert')
 
-      tags.markDeleted('/tags', 't2')
-      assert.equal(tags.list().length, 2)
-      assert.equal(tagSqlCalls, 3, 'TagStore.list() cache must invalidate after soft-delete')
+      await tags.markDeletedAsync('/tags', 't2')
+      assert.equal((await tags.listAsync()).length, 2)
+      assert.equal(tagSqlCalls, 3, 'TagStore.listAsync() cache must invalidate after soft-delete')
     } finally {
       setSqliteObserver(null)
     }
@@ -603,7 +603,7 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
     let personLookups = 0
     let sessionPeekLookups = 0
     for (let i = 0; i < 10; i += 1) {
-      tags.writeRecordMeta('/pages', `p${i}`, {
+      await tags.writeRecordMetaAsync('/pages', `p${i}`, {
         createdBy: { kind: 'user', accountId: 'acc_1', name: 'Old' },
         updatedBy: [
           { kind: 'user', accountId: 'acc_1', name: 'Old' },
@@ -637,18 +637,21 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
       path: '/pages',
       schema: { builtins: ['createdBy', 'updatedBy'], fields: {} },
     } as never
-    for (let i = 0; i < 10; i += 1) {
-      const decorated = applyRecordPersonOverlay(cachedHost, pageSpec, { id: `p${i}` })
-      assert.equal((decorated.createdBy as { name?: string })?.name, 'Resolved User')
-      assert.equal(((decorated.updatedBy as Array<{ name?: string }>)[1])?.name, 'Live Agent')
-    }
+    const pairs = Array.from({ length: 10 }, (_, i) => ({ collection: '/pages', recordId: `p${i}` }))
+    await tags.withPrefetchedOverlaysAsync(pairs, { meta: true }, async () => {
+      for (let i = 0; i < 10; i += 1) {
+        const decorated = applyRecordPersonOverlay(cachedHost, pageSpec, { id: `p${i}` })
+        assert.equal((decorated.createdBy as { name?: string })?.name, 'Resolved User')
+        assert.equal(((decorated.updatedBy as Array<{ name?: string }>)[1])?.name, 'Live Agent')
+      }
+    })
     assert.equal(personLookups, 1, 'expected 1 workspacePerson lookup across 10 rows x 2 fields')
     assert.equal(sessionPeekLookups, 1, 'expected 1 session peek lookup across 10 rows')
 
     // 3. DatabaseAccessPolicy.withReadScope collapses repeated activeWorkspaceId / deviceWorkspace calls
     let activeWsCalls = 0
     let deviceWsCalls = 0
-    const shares = new SharesStore().open(':memory:')
+    const shares = new SharesStore().setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
     const policy = new DatabaseAccessPolicy({
       tags,
       shares,

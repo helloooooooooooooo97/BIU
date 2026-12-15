@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Context } from 'cordis'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { DatabaseService } from './index.ts'
 import { REQUIRED_RECORD_FIELDS, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 
@@ -21,7 +22,7 @@ async function setupDb() {
   const prevHome = process.env.BIU_HOME
   process.env.BIU_HOME = dir
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
 
   const rows = new Map<string, DbRecord>([
     ['r1', { id: 'r1', title: 'Alpha', parentId: '' }],

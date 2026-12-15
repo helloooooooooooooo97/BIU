@@ -12,6 +12,7 @@ import type { EditorDoc } from '@biu/type-file-system/editor-doc'
 import type { BlobStorePort } from '@biu/host-runtime/ports'
 import type { RouteContext, RouteHandler } from '@biu/types/http'
 import { HttpService } from '@biu/host-http'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { DatabaseService } from './index.ts'
 import { registerDatabaseHttpRoutes } from './http-routes.ts'
 import { SavedViewsStore } from './saved-views.ts'
@@ -48,7 +49,8 @@ async function startHttpDbServer() {
     return origBroadcast(type, payload, workspaceId, accountId)
   }) as typeof http.broadcast
 
-  const db = new DatabaseService(ctx)
+  const driver = new SqliteAsyncDriver({ path: ':memory:' })
+  const db = new DatabaseService(ctx).setSqlDriver(driver, { ownsDriver: true })
   const pages = new Map<string, DbRecord>()
 
   const pageSchema: CollectionSchema = {
@@ -94,8 +96,7 @@ async function startHttpDbServer() {
 
   db.register(tagsCollection(db.tags, () => []))
   const assets = new FileSystemAssets(join(root, 'assets'))
-  const savedViews = new SavedViewsStore()
-  savedViews.open(':memory:')
+  const savedViews = new SavedViewsStore().setSqlDriver(driver)
   registerDatabaseHttpRoutes(ctx, db, {
     savedViews,
     shares: db.shares,
@@ -335,7 +336,8 @@ test('cloud blob driver short-circuits 304 before readAny for content-addressed 
     broadcast() {}
   }
   new Http()
-  const db = new DatabaseService(ctx)
+  const driver = new SqliteAsyncDriver({ path: ':memory:' })
+  const db = new DatabaseService(ctx).setSqlDriver(driver, { ownsDriver: true })
   db.register({
     id: 'pages',
     path: '/pages',
@@ -384,7 +386,7 @@ test('cloud blob driver short-circuits 304 before readAny for content-addressed 
   await db.tags.linkContentRefAsync('/pages', 'p1', hashedName, 'asset')
 
   registerDatabaseHttpRoutes(ctx, db, {
-    savedViews: new SavedViewsStore(),
+    savedViews: new SavedViewsStore().setSqlDriver(driver),
     shares: db.shares,
     tags: db.tags,
     assets,
@@ -572,11 +574,12 @@ test('GET /api/db/member-views/:viewId/resolve converts large base64 avatars to 
   }
   new Http()
   new FakeAccount()
-  const db = new DatabaseService(ctx)
-  const savedViews = new SavedViewsStore()
-  savedViews.open(':memory:')
+  const driver = new SqliteAsyncDriver({ path: ':memory:' })
+  const db = new DatabaseService(ctx).setSqlDriver(driver, { ownsDriver: true })
+  const savedViews = new SavedViewsStore().setSqlDriver(driver)
   savedViews.setWorkspaceResolver(() => 'ws-1')
   savedViews.applyPatch('/workspace-members', { upsert: [{ id: 'mv-all', name: 'All Members', columns: ['name'] }] }, 'u1', 'ws-1')
+  await savedViews.flushAsync()
 
   registerDatabaseHttpRoutes(ctx, db, {
     savedViews,

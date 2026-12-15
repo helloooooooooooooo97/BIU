@@ -1,7 +1,6 @@
 import type { AuthorizationService } from '@biu/host-account/authorization'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import {
-  listContentMentionsForTarget,
   listContentMentionsForTargetAsync,
   type IndexedMentionKind,
 } from '@biu/host-storage/editor-content'
@@ -70,34 +69,11 @@ export type BacklinksQueryHost = {
   collection: (pathOrId: string) => CollectionSpec | undefined
   collectionsList: () => CollectionSpec[]
   authorization?: () => AuthorizationService | undefined
-  visibleRecords: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
-    collection: string,
-    rows: T[],
-  ) => T[]
-  visibleRecordsAsync?: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
+  visibleRecordsAsync: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
     collection: string,
     rows: T[],
   ) => Promise<T[]>
-  assertLiveRecord: (spec: CollectionSpec, id: string, action: 'resource:read', row?: DbRecord) => void
-  assertLiveRecordAsync?: (spec: CollectionSpec, id: string, action: 'resource:read', row?: DbRecord) => Promise<void>
-}
-
-const knownTablesByDb = new WeakMap<object, Set<string>>()
-
-function hasSqliteTable(db: ReturnType<TagStore['ensure']>, tableName: string): boolean {
-  let set = knownTablesByDb.get(db)
-  if (set?.has(tableName)) return true
-  const hit = Boolean(
-    db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(tableName),
-  )
-  if (hit) {
-    if (!set) {
-      set = new Set()
-      knownTablesByDb.set(db, set)
-    }
-    set.add(tableName)
-  }
-  return hit
+  assertLiveRecordAsync: (spec: CollectionSpec, id: string, action: 'resource:read', row?: DbRecord) => Promise<void>
 }
 
 function mentionKindForCollection(collection: string): IndexedMentionKind | null {
@@ -193,42 +169,21 @@ function createScopedBacklinkResolver(
       metaCache.set(collection, colMetas)
     }
 
-    let liveIds: string[]
-    if (typeof host.tags.recordMetasBatchAsync === 'function') {
-      const batch = await host.tags.recordMetasBatchAsync(collection, pending)
-      liveIds = []
-      for (const id of pending) {
-        const meta = batch.get(id) ?? null
-        colMetas.set(id, meta)
-        if (!(meta && Number(meta.deletedAt) > 0)) {
-          liveIds.push(id)
-        }
+    const batch = await host.tags.recordMetasBatchAsync(collection, pending)
+    const liveIds: string[] = []
+    for (const id of pending) {
+      const meta = batch.get(id) ?? null
+      colMetas.set(id, meta)
+      if (!(meta && Number(meta.deletedAt) > 0)) {
+        liveIds.push(id)
       }
-    } else if (typeof host.tags.recordMetasBatch === 'function') {
-      const batch = host.tags.recordMetasBatch(collection, pending)
-      liveIds = []
-      for (const id of pending) {
-        const meta = batch.get(id) ?? null
-        colMetas.set(id, meta)
-        if (!(meta && Number(meta.deletedAt) > 0)) {
-          liveIds.push(id)
-        }
-      }
-    } else {
-      liveIds = pending.filter((id) => !host.tags.isDeleted(collection, id))
     }
 
     if (!liveIds.length) return colMap
 
     let listed: DbRecord[]
-    if (collection === TAGS_COLLECTION_PATH && spec.id === 'tags' && typeof host.tags.entriesAsync === 'function') {
+    if (collection === TAGS_COLLECTION_PATH && spec.id === 'tags') {
       listed = (await host.tags.entriesAsync('', { ids: liveIds, includeNotes: false })).map((item) => ({
-        id: item.pack.id,
-        title: item.pack.label,
-        ...recordBuiltinValues({ createdAt: item.createdAt, updatedAt: item.updatedAt }),
-      }))
-    } else if (collection === TAGS_COLLECTION_PATH && spec.id === 'tags' && typeof host.tags.entries === 'function') {
-      listed = host.tags.entries('', { ids: liveIds, includeNotes: false }).map((item) => ({
         id: item.pack.id,
         title: item.pack.label,
         ...recordBuiltinValues({ createdAt: item.createdAt, updatedAt: item.updatedAt }),
@@ -258,16 +213,12 @@ function createScopedBacklinkResolver(
         auth.preloadCollection(actor.workspaceId, collection, actor.accountId)
       }
       try {
-        visible = host.visibleRecordsAsync
-          ? await host.visibleRecordsAsync(collection, live)
-          : host.visibleRecords(collection, live)
+        visible = await host.visibleRecordsAsync(collection, live)
       } finally {
         auth.releaseCollection(actor.workspaceId, collection, actor.accountId)
       }
     } else {
-      visible = host.visibleRecordsAsync
-        ? await host.visibleRecordsAsync(collection, live)
-        : host.visibleRecords(collection, live)
+      visible = await host.visibleRecordsAsync(collection, live)
     }
 
     for (const row of visible) {
@@ -308,164 +259,6 @@ function refValueMatchesTarget(rawValue: string, targetCollection: string, targe
   const targetPath = `${targetCollection}/${targetId}`
   const items = multi ? rawValue.split(',').map((s) => s.trim()).filter(Boolean) : [rawValue.trim()]
   return items.some((val) => val === targetId || val === targetPath || val === targetSlug)
-}
-
-function queryNativePageRelations(
-  host: BacklinksQueryHost,
-  targetId: string,
-): Array<{ sourceCollection: string; sourceId: string; fieldKey: string; fieldLabel: string; updatedAt: number }> {
-  const db = host.tags.ensure()
-  if (!hasSqliteTable(db, 'pages')) return []
-
-  const pageSpec = host.collection(PAGES_COLLECTION_PATH)
-  const parentLabel = String(pageSpec?.schema?.fields?.parentId?.label ?? '父页面')
-  const dependsLabel = String(pageSpec?.schema?.fields?.dependsOn?.label ?? '依赖')
-
-  const rows = db
-    .prepare(
-      `SELECT p.id, p.parent_id, p.depends_on_json, p.updated_at
-       FROM pages p
-       WHERE p.id != ?
-         AND (p.parent_id = ? OR instr(p.depends_on_json, ?) > 0)
-         AND NOT EXISTS (
-           SELECT 1 FROM record_meta m
-           WHERE m.collection = '/pages' AND m.record_id = p.id AND m.deleted_at > 0
-         )
-       ORDER BY p.updated_at DESC, p.id ASC`,
-    )
-    .all(targetId, targetId, targetId) as Array<{
-    id: string
-    parent_id: string | null
-    depends_on_json: string
-    updated_at: number
-  }>
-
-  const hits: Array<{ sourceCollection: string; sourceId: string; fieldKey: string; fieldLabel: string; updatedAt: number }> = []
-  for (const row of rows) {
-    if (String(row.parent_id ?? '').trim() === targetId) {
-      hits.push({
-        sourceCollection: PAGES_COLLECTION_PATH,
-        sourceId: row.id,
-        fieldKey: 'parentId',
-        fieldLabel: parentLabel,
-        updatedAt: Number(row.updated_at) || 0,
-      })
-    }
-    if (row.depends_on_json && row.depends_on_json.includes(targetId)) {
-      try {
-        const parsed = JSON.parse(row.depends_on_json) as unknown
-        if (Array.isArray(parsed) && parsed.some((item) => String(item ?? '').trim() === targetId)) {
-          hits.push({
-            sourceCollection: PAGES_COLLECTION_PATH,
-            sourceId: row.id,
-            fieldKey: 'dependsOn',
-            fieldLabel: dependsLabel,
-            updatedAt: Number(row.updated_at) || 0,
-          })
-        }
-      } catch {
-        /* ignore malformed json */
-      }
-    }
-  }
-  return hits
-}
-
-function queryTagAttrRelations(
-  host: BacklinksQueryHost,
-  targetCollection: string,
-  targetId: string,
-): Array<{
-  sourceCollection: string
-  sourceId: string
-  fieldKey: string
-  fieldLabel: string
-  tagId: string
-  tagLabel: string
-}> {
-  const db = host.tags.ensure()
-  if (!hasSqliteTable(db, 'tag_attr_index')) return []
-
-  const packs = host.tags.list()
-  const refFields: Array<{
-    packId: string
-    packLabel: string
-    fieldKey: string
-    fieldLabel: string
-    multi: boolean
-  }> = []
-
-  for (const pack of packs) {
-    for (const field of pack.fields) {
-      if (field.deleted) continue
-      if (field.type !== 'ref' && field.type !== 'multi-ref') continue
-      refFields.push({
-        packId: pack.id,
-        packLabel: pack.label || pack.id,
-        fieldKey: field.key,
-        fieldLabel: field.label || field.key,
-        multi: field.type === 'multi-ref',
-      })
-    }
-  }
-  if (!refFields.length) return []
-
-  const hits: Array<{
-    sourceCollection: string
-    sourceId: string
-    fieldKey: string
-    fieldLabel: string
-    tagId: string
-    tagLabel: string
-  }> = []
-
-  const ATTR_FIELD_CHUNK = 200
-  for (let i = 0; i < refFields.length; i += ATTR_FIELD_CHUNK) {
-    const slice = refFields.slice(i, i + ATTR_FIELD_CHUNK)
-    const fieldMap = new Map<string, (typeof refFields)[number]>()
-    const clauses: string[] = []
-    const params: string[] = []
-    for (const field of slice) {
-      fieldMap.set(`${field.packId}\0${field.fieldKey}`, field)
-      clauses.push('(a.pack_id = ? AND a.field_key = ?)')
-      params.push(field.packId, field.fieldKey)
-    }
-    params.push(targetId)
-    const rows = db
-      .prepare(
-        `SELECT a.collection, a.record_id, a.pack_id, a.field_key, a.val_text
-         FROM tag_attr_index a
-         WHERE (${clauses.join(' OR ')})
-           AND instr(a.val_text, ?) > 0
-           AND NOT EXISTS (
-             SELECT 1 FROM record_meta m
-             WHERE m.collection = a.collection AND m.record_id = a.record_id AND m.deleted_at > 0
-           )`,
-      )
-      .all(...params) as Array<{
-      collection: string
-      record_id: string
-      pack_id: string
-      field_key: string
-      val_text: string
-    }>
-    for (const row of rows) {
-      if (row.collection === targetCollection && row.record_id === targetId) continue
-      const field = fieldMap.get(`${row.pack_id}\0${row.field_key}`)
-      if (!field) continue
-      if (!refValueMatchesTarget(String(row.val_text ?? ''), targetCollection, targetId, field.multi)) continue
-      hits.push({
-        sourceCollection: row.collection,
-        sourceId: row.record_id,
-        fieldKey: `tag::${field.packId}::${field.fieldKey}`,
-        fieldLabel: field.fieldLabel,
-        tagId: field.packId,
-        tagLabel: field.packLabel,
-      })
-    }
-  }
-
-  return hits
 }
 
 async function queryNativePageRelationsAsync(
@@ -653,15 +446,9 @@ export async function queryRecordBacklinks(
 
   const targetRow = await spec.get(recordId)
   if (!targetRow) throw new Error(`unknown record: ${collection}/${recordId}`)
-  const driver = host.tags.driverFor()
-  if (driver) {
-    await host.tags.deletedIdsAsync(collection)
-  }
-  if (host.assertLiveRecordAsync) {
-    await host.assertLiveRecordAsync(spec, recordId, 'resource:read', targetRow)
-  } else {
-    host.assertLiveRecord(spec, recordId, 'resource:read', targetRow)
-  }
+  const driver = host.tags.ensureDriver()
+  await host.tags.deletedIdsAsync(collection)
+  await host.assertLiveRecordAsync(spec, recordId, 'resource:read', targetRow)
 
   const labels = collectionLabelMap(host)
   const resolver = createScopedBacklinkResolver(host, { collection, recordId, row: targetRow })
@@ -680,9 +467,7 @@ export async function queryRecordBacklinks(
   >()
 
   if (targetKind) {
-    const rawMentions = driver
-      ? await listContentMentionsForTargetAsync(driver, targetKind, recordId)
-      : listContentMentionsForTarget(host.tags.ensure(), targetKind, recordId)
+    const rawMentions = await listContentMentionsForTargetAsync(driver, targetKind, recordId)
     for (const row of rawMentions) {
       if (row.sourceCollection === collection && row.sourceId === recordId) continue
       const key = `${row.sourceCollection}\0${row.sourceId}`
@@ -717,15 +502,9 @@ export async function queryRecordBacklinks(
 
   if (collection !== TAGS_COLLECTION_PATH) {
     if (collection === PAGES_COLLECTION_PATH) {
-      rawRelations.push(
-        ...(driver ? await queryNativePageRelationsAsync(driver, host, recordId) : queryNativePageRelations(host, recordId)),
-      )
+      rawRelations.push(...(await queryNativePageRelationsAsync(driver, host, recordId)))
     }
-    rawRelations.push(
-      ...(driver
-        ? await queryTagAttrRelationsAsync(driver, host, collection, recordId)
-        : queryTagAttrRelations(host, collection, recordId)),
-    )
+    rawRelations.push(...(await queryTagAttrRelationsAsync(driver, host, collection, recordId)))
   }
 
   for (const rel of rawRelations) {

@@ -13,17 +13,18 @@ import {
   type EditorNode,
 } from '@biu/type-file-system/editor-doc'
 import {
-  listEditorBlocks,
-  readEditorDocRecord,
-  writeEditorContent,
+  listEditorBlocksAsync,
+  readEditorDocRecordAsync,
+  writeEditorContentAsync,
 } from '@biu/host-storage/editor-content'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { DatabaseService } from './index.ts'
 import { executeEditContent, type DocAssetEditHost } from './doc-asset-edit.ts'
 
 function setupDb() {
   const dir = mkdtempSync(join(tmpdir(), 'biu-doc-asset-edit-'))
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const rows = new Map<string, DbRecord>()
   const pagesSpec: CollectionSpec = {
     id: 'pages',
@@ -54,7 +55,7 @@ function setupDb() {
           updatedAt: Date.now(),
         }
         rows.set(id, rec)
-        if (rec.notes) writeEditorContent(db.tags.ensure(), '/pages', id, String(rec.notes))
+        if (rec.notes) await writeEditorContentAsync(db.tags.ensureDriver(), '/pages', id, String(rec.notes))
         out.push(rec)
       }
       return out
@@ -219,7 +220,7 @@ test('str_replace on top-level paragraph in doc-v1 page with columns + table kee
       new_str: 'Intro paragraph updated',
     })
 
-    const stored = readEditorDocRecord(db.tags.ensure(), '/pages', 'p1')
+    const stored = await readEditorDocRecordAsync(db.tags.ensureDriver(), '/pages', 'p1')
     assert.equal(stored.format, 'doc-v1')
     assert.ok(stored.doc)
 
@@ -232,7 +233,7 @@ test('str_replace on top-level paragraph in doc-v1 page with columns + table kee
     assert.deepEqual(stored.doc.content[2], initialDoc.content[2])
 
     // Check every nested blockId is still indexed in editor_blocks
-    const blockIds = new Set(listEditorBlocks(db.tags.ensure(), '/pages', 'p1').map((b) => b.blockId))
+    const blockIds = new Set((await listEditorBlocksAsync(db.tags.ensureDriver(), '/pages', 'p1')).map((b) => b.blockId))
     for (const expectedId of collectAllBlockIds(initialDoc.content)) {
       assert.ok(blockIds.has(expectedId), `expected blockId ${expectedId} to remain in editor_blocks`)
     }
@@ -254,7 +255,7 @@ test('str_replace inside Column 1 preserves Column 1 blockId, edited paragraph b
       new_str: 'Column one revised text',
     })
 
-    const stored = readEditorDocRecord(db.tags.ensure(), '/pages', 'p2')
+    const stored = await readEditorDocRecordAsync(db.tags.ensureDriver(), '/pages', 'p2')
     assert.equal(stored.format, 'doc-v1')
     assert.ok(stored.doc)
 
@@ -300,7 +301,7 @@ test('str_replace inside a rich tableCell preserves cell blockId, cell attrs, pa
       new_str: '5ms target',
     })
 
-    const stored = readEditorDocRecord(db.tags.ensure(), '/pages', 'p3')
+    const stored = await readEditorDocRecordAsync(db.tags.ensureDriver(), '/pages', 'p3')
     assert.equal(stored.format, 'doc-v1')
     assert.ok(stored.doc)
 
@@ -340,7 +341,7 @@ test('find_replace, insert, and replace_lines keep doc-v1 and preserve nested bl
       old_str: 'Intro paragraph original',
       new_str: 'Intro via find_replace',
     })
-    let stored = readEditorDocRecord(db.tags.ensure(), '/pages', 'p4')
+    let stored = await readEditorDocRecordAsync(db.tags.ensureDriver(), '/pages', 'p4')
     assert.equal(stored.format, 'doc-v1')
     assert.deepEqual(stored.doc?.content[1], initialDoc.content[1])
     assert.deepEqual(stored.doc?.content[2], initialDoc.content[2])
@@ -351,7 +352,7 @@ test('find_replace, insert, and replace_lines keep doc-v1 and preserve nested bl
       insert_line: 0,
       new_str: 'Inserted lead paragraph\n',
     })
-    stored = readEditorDocRecord(db.tags.ensure(), '/pages', 'p4')
+    stored = await readEditorDocRecordAsync(db.tags.ensureDriver(), '/pages', 'p4')
     assert.equal(stored.format, 'doc-v1')
     assert.ok(stored.doc)
     assert.equal(stored.doc.content.length, 4)
@@ -367,7 +368,7 @@ test('find_replace, insert, and replace_lines keep doc-v1 and preserve nested bl
       end_line: 1,
       new_str: 'Replaced lead paragraph',
     })
-    stored = readEditorDocRecord(db.tags.ensure(), '/pages', 'p4')
+    stored = await readEditorDocRecordAsync(db.tags.ensureDriver(), '/pages', 'p4')
     assert.equal(stored.format, 'doc-v1')
     assert.ok(stored.doc)
     assert.equal(stored.doc.content[0]?.content?.[0]?.text, 'Replaced lead paragraph')
@@ -384,7 +385,7 @@ test('find_replace, insert, and replace_lines keep doc-v1 and preserve nested bl
         return res
       },
       contentTitle: async () => 'All Edit Commands',
-      assertLiveRecord: () => {},
+      assertLiveRecordAsync: async () => {},
       tags: db.tags,
       assets: db.assets,
       recordContentEdit: async (_path, before, after) => {

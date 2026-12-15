@@ -23,22 +23,22 @@ afterEach(() => {
 })
 
 describe('storage pushdown & batch overlay optimizations', () => {
-  it('TagStore.withPrefetchedOverlays replaces 3N point queries with 2 batched IN queries', () => {
-    const store = new TagStore().open(':memory:')
-    store.upsert({ id: 'req', label: '需求', fields: [{ key: 'status', type: 'select' }] })
+  it('TagStore.withPrefetchedOverlaysAsync replaces 3N point queries with 2 batched IN queries', async () => {
+    const driver = new SqliteAsyncDriver({ path: ':memory:' })
+    const store = new TagStore().setSqlDriver(driver, { ownsDriver: true })
+    await store.upsertAsync({ id: 'req', label: '需求', fields: [{ key: 'status', type: 'select' }] })
     const ids: string[] = []
     for (let i = 0; i < 40; i += 1) {
       const id = `p-${i}`
       ids.push(id)
-      store.writeRecordTag('/pages', id, { tags: ['req'], values: { req: { status: i % 2 ? 'done' : 'open' } } }, `P${i}`)
-      store.writeRecordMeta('/pages', id, { emoji: '📄', createdBy: { kind: 'user', accountId: 'u1', name: 'Ada' } })
+      await store.writeRecordTagAsync('/pages', id, { tags: ['req'], values: { req: { status: i % 2 ? 'done' : 'open' } } }, `P${i}`)
+      await store.writeRecordMetaAsync('/pages', id, { emoji: '📄', createdBy: { kind: 'user', accountId: 'u1', name: 'Ada' } })
     }
 
-    const db = store.ensure()
-    const prepareSpy = vi.spyOn(db, 'prepare')
+    const querySpy = vi.spyOn(driver, 'query')
     try {
       const pairs = ids.map((recordId) => ({ collection: '/pages', recordId }))
-      const results = store.withPrefetchedOverlays(pairs, { tags: true, meta: true }, () =>
+      const results = await store.withPrefetchedOverlaysAsync(pairs, { tags: true, meta: true }, async () =>
         ids.map((id) => ({
           tag: store.recordTag('/pages', id),
           meta1: store.recordMeta('/pages', id),
@@ -49,15 +49,16 @@ describe('storage pushdown & batch overlay optimizations', () => {
       assert.equal(results[0]?.tag?.values.req?.status, 'open')
       assert.equal(results[1]?.meta1?.emoji, '📄')
       // Only 2 batched SELECT ... IN (...) queries instead of 120 point queries
-      assert.equal(prepareSpy.mock.calls.length, 2)
+      assert.equal(querySpy.mock.calls.length, 2)
     } finally {
-      prepareSpy.mockRestore()
+      querySpy.mockRestore()
     }
   })
 
   it('TagStore.observedFieldOptionsAsync reads from tag_attr_index without scanning tag_record_values', async () => {
-    const store = new TagStore().open(':memory:')
-    store.upsert({
+    const driver = new SqliteAsyncDriver({ path: ':memory:' })
+    const store = new TagStore().setSqlDriver(driver, { ownsDriver: true })
+    await store.upsertAsync({
       id: 'proj',
       label: '项目',
       fields: [
@@ -65,26 +66,26 @@ describe('storage pushdown & batch overlay optimizations', () => {
         { key: 'labels', type: 'multi-select' },
       ],
     })
-    store.writeRecordTag('/pages', 'p1', { tags: ['proj'], values: { proj: { status: '进行中', labels: ['前端', '性能'] } } }, '1')
-    store.writeRecordTag('/pages', 'p2', { tags: ['proj'], values: { proj: { status: '已完成', labels: ['性能', 'SQLite'] } } }, '2')
-    store.writeRecordTag('/pages', 'p3', { tags: ['proj'], values: { proj: { status: '进行中', labels: ['性能'] } } }, '3')
+    await store.writeRecordTagAsync('/pages', 'p1', { tags: ['proj'], values: { proj: { status: '进行中', labels: ['前端', '性能'] } } }, '1')
+    await store.writeRecordTagAsync('/pages', 'p2', { tags: ['proj'], values: { proj: { status: '已完成', labels: ['性能', 'SQLite'] } } }, '2')
+    await store.writeRecordTagAsync('/pages', 'p3', { tags: ['proj'], values: { proj: { status: '进行中', labels: ['性能'] } } }, '3')
 
-    const prepareSpy = vi.spyOn(store.ensure(), 'prepare')
+    const querySpy = vi.spyOn(driver, 'query')
     try {
       const opts = await store.observedFieldOptionsAsync('proj')
       assert.deepEqual(opts.status, ['进行中', '已完成'])
       assert.deepEqual(opts.labels, ['性能', 'SQLite', '前端'])
-      const sqls = prepareSpy.mock.calls.map(([sql]) => String(sql))
+      const sqls = querySpy.mock.calls.map(([sql]) => String(sql))
       assert.equal(sqls.some((s) => s.includes('tag_attr_index')), true)
       assert.equal(sqls.some((s) => s.includes('tag_record_values')), false)
     } finally {
-      prepareSpy.mockRestore()
+      querySpy.mockRestore()
     }
   })
 
   it('trashCollection.get(id) performs O(1) point lookup without scanning listTrash()', async () => {
-    const tags = new TagStore().open(':memory:')
-    tags.markDeleted('/pages', 'p1', 123456)
+    const tags = new TagStore().setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
+    await tags.markDeletedAsync('/pages', 'p1', 123456)
     let listTrashCalls = 0
     const spec = trashCollection({
       listTrash: async () => {
@@ -231,6 +232,8 @@ describe('storage pushdown & batch overlay optimizations', () => {
           list: async () => [],
         },
         join(dir, 'assets'),
+        undefined,
+        driver,
       )
       const blockIndex = new PageBlocksIndex(pageStore)
       const p1 = await pageStore.create({

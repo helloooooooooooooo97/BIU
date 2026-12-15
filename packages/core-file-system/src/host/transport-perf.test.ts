@@ -15,6 +15,7 @@ import {
   type EditorDoc,
 } from '@biu/type-file-system/editor-doc'
 import { HttpService } from '@biu/host-http'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { encodeHttpPayload, encodeHttpPayloadAsync } from '../../../host-http/src/host/compress.ts'
 import { DatabaseService } from './index.ts'
 import { registerDatabaseHttpRoutes } from './http-routes.ts'
@@ -36,7 +37,8 @@ async function startTestServer() {
     })
   })
   new HttpService(ctx, { port: 0, host: '127.0.0.1', publicDir: root, fallbackPort: true, sharePort: 0, shareHost: '127.0.0.1' })
-  const db = new DatabaseService(ctx)
+  const driver = new SqliteAsyncDriver({ path: ':memory:' })
+  const db = new DatabaseService(ctx).setSqlDriver(driver, { ownsDriver: true })
   const pages = new Map<string, DbRecord>()
   const tasks = new Map<string, DbRecord>()
 
@@ -112,7 +114,7 @@ async function startTestServer() {
   })
 
   const assets = new FileSystemAssets(join(root, 'assets'))
-  const savedViews = new SavedViewsStore()
+  const savedViews = new SavedViewsStore().setSqlDriver(driver)
   registerDatabaseHttpRoutes(ctx, db, {
     savedViews,
     shares: db.shares,
