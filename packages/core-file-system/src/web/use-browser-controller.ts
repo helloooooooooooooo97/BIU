@@ -422,9 +422,6 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
   const hydratePath = useRef('')
   const viewsRef = useRef<SavedView[]>([])
   const viewsWriteGenRef = useRef(0)
-  const pendingQueryTimerRef = useRef<number>(0)
-  const pendingQueryDraftRef = useRef<{ viewId: string; query: string } | null>(null)
-  const flushPendingQueryRef = useRef<() => void>(() => {})
   const routeViewIdRef = useRef<string | undefined>(routeViewId)
   const viewSyncRef = useRef<ViewSyncController | null>(null)
   const getViewSync = () => {
@@ -718,8 +715,6 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     confirmedCreates,
     hydratePath,
     hydratedDetail,
-    pendingQueryDraftRef,
-    flushPendingQueryRef,
     treeKidsByParentRef,
     treeKidsInflight,
     loadTreeKidsRef,
@@ -794,7 +789,6 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     wrapCells: viewConfig.wrapCells,
     truncateCells: viewConfig.truncateCells,
     freezeTitle: viewConfig.freezeTitle,
-    query,
     listedViews,
     paintListedViews,
     rankListedViews,
@@ -855,9 +849,6 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     pendingPathQueryRef,
     activeViewIdRef,
     viewsRef,
-    pendingQueryDraftRef,
-    pendingQueryTimerRef,
-    flushPendingQueryRef,
     mapListedRecordsRef,
     createChildRecord: (row) => createChildRecordRef.current(row),
     executeAction: (row, action) => executeActionRef.current(row, action),

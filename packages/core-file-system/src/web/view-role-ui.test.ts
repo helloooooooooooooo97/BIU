@@ -168,7 +168,6 @@ describe('view role permissions & UI guards', () => {
       wrapCells: false,
       truncateCells: true,
       freezeTitle: false,
-      query: '',
       listedViews: (_p, user) => user,
       paintListedViews: () => viewsRef.current,
       rankListedViews,
