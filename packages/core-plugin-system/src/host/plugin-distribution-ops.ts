@@ -44,7 +44,7 @@ export async function rollbackSourceOp(
       throw new Error('只有插件作者、编辑者或超级管理员可以回溯该插件源码')
     }
   }
-  store.assertNotTakenDown(id)
+  await store.assertNotTakenDownAsync(id)
   const sandbox = store.sandboxPath(id)
   if (await pathExists(join(sandbox, 'manifest.json'))) {
     await store.versionStore
@@ -64,7 +64,7 @@ export async function rollbackSourceOp(
 export async function downloadReleaseZipOp(store: PluginStoreInternals, id: string, versionOrHash?: string) {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
   const isSuperAdmin = await store.viewerIsSuperAdminAsync()
-  const td = store.takedownInfo(id)
+  const td = await store.takedownInfoAsync(id)
   if (td?.active && !isSuperAdmin) {
     throw new Error(`该插件已被超级管理员合规下架${td.reason ? `：${td.reason}` : ''}`)
   }
@@ -74,14 +74,14 @@ export async function downloadReleaseZipOp(store: PluginStoreInternals, id: stri
   const workspaceId = currentRequestWorkspaceId()
   const account = store.accountStore()
   const isMember =
-    accountId && workspaceId && account
-      ? typeof account.isMemberAsync === 'function'
-        ? await account.isMemberAsync(accountId, workspaceId)
-        : account.isMember?.(accountId, workspaceId)
+    accountId && workspaceId && typeof account?.isMemberAsync === 'function'
+      ? await account.isMemberAsync(accountId, workspaceId)
       : false
-  const userInstall = isMember ? account?.getUserPluginInstall?.(accountId, workspaceId, id) ?? null : null
+  const userInstall = isMember
+    ? (await account?.getUserPluginInstallAsync?.(accountId, workspaceId, id)) ?? null
+    : null
   const canReadSource = await store.viewerCanReadSourceRecordAsync(id)
-  const publicHashes = store.approvedPublicHashesFor(id)
+  const publicHashes = await store.approvedPublicHashesForAsync(id)
 
   let targetVersion = String(versionOrHash ?? '').trim()
   if (rbacEnforced() && !canReadSource) {
@@ -176,7 +176,7 @@ export async function importPluginZipOp(
         throw new Error('只有插件作者、编辑者或超级管理员可以导入覆盖该插件')
       }
     }
-    store.assertNotTakenDown(id)
+    await store.assertNotTakenDownAsync(id)
 
     const hasPrebuiltWeb = entries.some((e) => e.path.toLowerCase() === 'web.js')
     const hasPrebuiltHost = entries.some((e) => e.path.toLowerCase() === 'host.js')
@@ -292,21 +292,29 @@ export async function importPluginZipOp(
       await linkActiveReleaseAsync(store.pluginDir, id, rel.dir)
       versionLabel = rel.entry.label
       versionCreated = rel.created
-      if (accountId && workspaceId && account?.hasUserPluginInstall?.(accountId, workspaceId, id)) {
-        const prev = account.getUserPluginInstall?.(accountId, workspaceId, id)
-        account.setUserPluginInstall?.(accountId, workspaceId, id, {
+      const hasUserInstall =
+        accountId && workspaceId && typeof account?.hasUserPluginInstallAsync === 'function'
+          ? await account.hasUserPluginInstallAsync(accountId, workspaceId, id)
+          : false
+      if (hasUserInstall && account) {
+        const prev = await account.getUserPluginInstallAsync?.(accountId, workspaceId, id)
+        const installPayload = {
           versionHash: codeVersion,
           versionLabel: rel.entry.label,
           manifest,
           enabled: prev?.enabled !== false,
-        })
+        }
+        await account.setUserPluginInstallAsync?.(accountId, workspaceId, id, installPayload)
       } else if (!rbacEnforced() && store.getState().pinnedVersions[id]) {
         await store.setLocalPinnedVersion(id, codeVersion)
       }
+      const loadedIds = rbacEnforced()
+        ? (await account?.loadedPluginIdsAsync?.()) ?? []
+        : []
       const active =
         store.isEnabled(id) ||
         Boolean(store.hub()?.snapshot?.()?.plugins?.some((row) => row.id === id)) ||
-        (rbacEnforced() && Boolean(account?.loadedPluginIds?.().includes(id)))
+        (rbacEnforced() && loadedIds.includes(id))
       if (active) {
         await store.mountFromDisk(manifest, rel.dir)
       }
@@ -342,20 +350,11 @@ export async function importPluginZipOp(
 
     // 为当前上传者所在工作区绑定记录归属（非内置且尚无归属时）
     if (accountId && workspaceId && !isBuiltinTarget) {
-      const owners =
-        typeof account?.collectionRecordOwnersAsync === 'function'
-          ? await account.collectionRecordOwnersAsync(workspaceId, '/plugins')
-          : account?.collectionRecordOwners?.(workspaceId, '/plugins')
+      const owners = await account?.collectionRecordOwnersAsync?.(workspaceId, '/plugins')
       if (!owners?.has(id)) {
-        if (typeof account?.attachAsync === 'function') {
-          await account.attachAsync(workspaceId, '/plugins', id, Date.now(), {
-            accessMode: 'private',
-          })
-        } else {
-          account?.attach?.(workspaceId, '/plugins', id, Date.now(), {
-            accessMode: 'private',
-          })
-        }
+        await account?.attachAsync?.(workspaceId, '/plugins', id, Date.now(), {
+          accessMode: 'private',
+        })
       }
     }
 
@@ -364,7 +363,7 @@ export async function importPluginZipOp(
       !isBuiltinTarget && workspaceId ? { scope: 'workspace', workspaceId } : { scope: 'global' },
     )
 
-    let submission: ReturnType<NonNullable<StoreAccountStore['submitPublicPlugin']>> | undefined
+    let submission: Awaited<ReturnType<StoreAccountStore['submitPublicPluginAsync']>> | undefined
     if (opts?.submitPublic) {
       submission = await store.submitPublicPlugin(id, codeVersion, opts.note)
     }
@@ -386,10 +385,10 @@ export async function installFromRegistryOp(
 ) {
   const id = String(pluginId ?? '').trim()
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
-  store.assertNotTakenDown(id)
+  await store.assertNotTakenDownAsync(id)
 
   // 若本实例已有已审核公共版本，直接按版本锁定安装
-  if (store.isPublicPlugin(id)) {
+  if (await store.isPublicPluginAsync(id)) {
     const installed = await store.installVersion(id)
     return { ...installed, source: 'instance' as const }
   }

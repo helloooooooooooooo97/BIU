@@ -188,7 +188,7 @@ function registerConfigRoutes(ctx: Context, chat: ChatService) {
 }
 
 function registerWorkspaceFolderRoutes(ctx: Context) {
-  const requireCloudFolderTenant = (route: { send: (status: number, body: unknown) => void }) => {
+  const requireCloudFolderTenant = async (route: { send: (status: number, body: unknown) => void }) => {
     const accountId = currentAccountId().trim()
     const workspaceId = currentRequestWorkspaceId().trim()
     if (!accountId) {
@@ -200,8 +200,11 @@ function registerWorkspaceFolderRoutes(ctx: Context) {
       return null
     }
     if (getRuntimePolicy().authzMode === 'rbac') {
-      const account = getAccountPort(ctx)
-      if (!account?.store?.isMember?.(accountId, workspaceId)) {
+      const store = getAccountPort(ctx)?.store
+      const isMember = store?.isMemberAsync
+        ? await store.isMemberAsync(accountId, workspaceId)
+        : Boolean(store?.isMember?.(accountId, workspaceId))
+      if (!isMember) {
         route.send(403, { error: '无权访问当前空间的个人文件夹' })
         return null
       }
@@ -209,7 +212,7 @@ function registerWorkspaceFolderRoutes(ctx: Context) {
     return { accountId, workspaceId }
   }
   ctx.http.route('GET', '/api/workspace/folders', async (route) => {
-    const tenant = requireCloudFolderTenant(route)
+    const tenant = await requireCloudFolderTenant(route)
     if (!tenant) return
     try {
       const parentPath = String(route.query.get('path') ?? '').trim() || CLOUD_VIRTUAL_ROOT
@@ -223,7 +226,7 @@ function registerWorkspaceFolderRoutes(ctx: Context) {
     }
   })
   ctx.http.route('POST', '/api/workspace/folders', async (route) => {
-    const tenant = requireCloudFolderTenant(route)
+    const tenant = await requireCloudFolderTenant(route)
     if (!tenant) return
     try {
       const payload = ((await route.json().catch(() => null)) ?? {}) as { parentPath?: unknown; name?: unknown }
@@ -276,12 +279,25 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           | (ReturnType<typeof getAccountPort> & {
               store?: {
                 activeWorkspaceId?: () => string | null
+                activeWorkspaceIdAsync?: () => Promise<string | null>
                 detachRecord?: (workspaceId: string, collection: string, recordId: string) => void
+                detachRecordAsync?: (workspaceId: string, collection: string, recordId: string) => Promise<void>
               }
             })
           | undefined
-        const wsId = currentRequestWorkspaceId().trim() || account?.store?.activeWorkspaceId?.() || ''
-        if (wsId) account?.store?.detachRecord?.(wsId, '/agents', record.id)
+        const wsId =
+          currentRequestWorkspaceId().trim() ||
+          (account?.store?.activeWorkspaceIdAsync
+            ? await account.store.activeWorkspaceIdAsync()
+            : account?.store?.activeWorkspaceId?.()) ||
+          ''
+        if (wsId) {
+          if (account?.store?.detachRecordAsync) {
+            await account.store.detachRecordAsync(wsId, '/agents', record.id)
+          } else {
+            account?.store?.detachRecord?.(wsId, '/agents', record.id)
+          }
+        }
         return route.send(400, { error: error instanceof Error ? error.message : String(error) })
       }
     }
@@ -369,12 +385,20 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     try {
       accountId = currentAccountId()
       const store = getAccountPort(ctx)?.store
-      if (accountId && store?.workspacePrefs) {
-        pinnedSet = new Set(store.workspacePrefs(accountId).pinnedAgents)
+      if (accountId && (store?.workspacePrefsAsync || store?.workspacePrefs)) {
+        const prefs = store.workspacePrefsAsync
+          ? await store.workspacePrefsAsync(accountId)
+          : store.workspacePrefs!(accountId)
+        pinnedSet = new Set(prefs.pinnedAgents)
       }
-      const workspaceId = currentRequestWorkspaceId() || store?.activeWorkspaceId?.() || ''
-      if (workspaceId && store?.collectionRecordOwners) {
-        ownerMap = store.collectionRecordOwners(workspaceId, '/agents')
+      const workspaceId =
+        currentRequestWorkspaceId() ||
+        (store?.activeWorkspaceIdAsync ? await store.activeWorkspaceIdAsync() : store?.activeWorkspaceId?.()) ||
+        ''
+      if (workspaceId && (store?.collectionRecordOwnersAsync || store?.collectionRecordOwners)) {
+        ownerMap = store.collectionRecordOwnersAsync
+          ? await store.collectionRecordOwnersAsync(workspaceId, '/agents')
+          : store.collectionRecordOwners!(workspaceId, '/agents')
       }
     } catch {
       pinnedSet = null
@@ -395,9 +419,14 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       if (accountId && ownerMap) {
         try {
           const store = getAccountPort(ctx)?.store
-          const workspaceId = currentRequestWorkspaceId() || store?.activeWorkspaceId?.() || ''
-          if (workspaceId && store?.collectionRecordOwners) {
-            ownerMap = store.collectionRecordOwners(workspaceId, '/agents')
+          const workspaceId =
+            currentRequestWorkspaceId() ||
+            (store?.activeWorkspaceIdAsync ? await store.activeWorkspaceIdAsync() : store?.activeWorkspaceId?.()) ||
+            ''
+          if (workspaceId && (store?.collectionRecordOwnersAsync || store?.collectionRecordOwners)) {
+            ownerMap = store.collectionRecordOwnersAsync
+              ? await store.collectionRecordOwnersAsync(workspaceId, '/agents')
+              : store.collectionRecordOwners!(workspaceId, '/agents')
           }
         } catch {
           /* ignore */
@@ -821,9 +850,14 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       const uiBlock = liveContext ? formatLiveUiContext(liveContext, requestLocale) : ''
       const distributedPrompt = uiBlock ? (text ? `${text}\n\n${uiBlock}` : uiBlock) : text
       const accountId = currentAccountId().trim() || undefined
+      const accountStore = getAccountPort(ctx)?.store
       const workspaceId =
         currentRequestWorkspaceId().trim() ||
-        getAccountPort(ctx)?.store?.activeWorkspaceId?.()?.trim() ||
+        (
+          accountStore?.activeWorkspaceIdAsync
+            ? await accountStore.activeWorkspaceIdAsync()
+            : accountStore?.activeWorkspaceId?.()
+        )?.trim() ||
         undefined
       try {
         const turn = await dispatch.dispatchSessionTurn({

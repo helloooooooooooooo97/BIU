@@ -542,16 +542,20 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
     })
 
     const ctx = new Context()
-    await ctx.plugin(account, { sqlitePath: join(dir, 'account.sqlite') })
-    cleanupFns.push(() => ctx.fiber.dispose())
+    const accountDriver = new SqliteAsyncDriver({ path: join(dir, 'account.sqlite') })
+    await ctx.plugin(account, { sqlDriver: accountDriver })
+    cleanupFns.push(async () => {
+      await ctx.fiber.dispose()
+      await accountDriver.close()
+    })
 
     const accountSvc = ctx.get('account') as account.AccountService
-    const alice = accountSvc.store.register('Alice', Date.now(), 'pass1234', 'alice-i9@example.com')
-    const viewer = accountSvc.store.register('Viewer', Date.now(), 'pass1234', 'viewer-i9@example.com')
-    const outsider = accountSvc.store.register('Outsider', Date.now(), 'pass1234', 'outsider-i9@example.com')
-    const ws = accountSvc.store.createWorkspace(alice.id, 'Collab WS')
-    accountSvc.store.addMember(alice.id, ws.id, viewer.id)
-    accountSvc.store.addMember(alice.id, ws.id, outsider.id)
+    const alice = await accountSvc.store.registerAsync('Alice', Date.now(), 'pass1234', 'alice-i9@example.com')
+    const viewer = await accountSvc.store.registerAsync('Viewer', Date.now(), 'pass1234', 'viewer-i9@example.com')
+    const outsider = await accountSvc.store.registerAsync('Outsider', Date.now(), 'pass1234', 'outsider-i9@example.com')
+    const ws = await accountSvc.store.createWorkspaceAsync(alice.id, 'Collab WS')
+    await accountSvc.store.addMemberAsync(alice.id, ws.id, viewer.id)
+    await accountSvc.store.addMemberAsync(alice.id, ws.id, outsider.id)
 
     const { db } = setupMemoryDb({ ctx })
     const gateway = createYjsWsGateway({ ctx, db, tags: db.tags }, { projectDebounceMs: 20 })
@@ -570,10 +574,10 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
     )
 
     // Make the page private, grant viewer read-only ('viewer') role, give outsider nothing
-    accountSvc.store.attachAs(ws.id, '/pages', 'secret-doc', alice.id, { accessMode: 'private' })
-    runWithRequestWorkspace(ws.id, () => {
-      accountSvc.store.shareWithAccount(alice.id, '/pages', 'secret-doc', viewer.id, 'viewer')
-    })
+    await accountSvc.store.attachAsAsync(ws.id, '/pages', 'secret-doc', alice.id, { accessMode: 'private' })
+    await runWithRequestWorkspace(ws.id, () =>
+      accountSvc.store.shareWithAccountAsync(alice.id, '/pages', 'secret-doc', viewer.id, 'viewer'),
+    )
 
     // 1. Outsider with no read permission -> PERMISSION_ERROR('forbidden')
     const outsiderSock = new MockWsSocket()
@@ -870,8 +874,8 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
     cleanupFns.push(async () => {
       gwA.dispose()
       gwB.dispose()
-      gwA.roomManager.dispose()
-      gwB.roomManager.dispose()
+      await gwA.roomManager.disposeAsync()
+      await gwB.roomManager.disposeAsync()
       await podA.db.tags.dispose()
       await podB.db.tags.dispose()
     })
@@ -1213,23 +1217,27 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
     const sqlitePath = join(dir, 'biu.sqlite')
 
     const ctx = new Context()
-    await ctx.plugin(account, { sqlitePath })
-    cleanupFns.push(() => ctx.fiber.dispose())
+    const accountDriver = new SqliteAsyncDriver({ path: sqlitePath })
+    await ctx.plugin(account, { sqlDriver: accountDriver })
+    cleanupFns.push(async () => {
+      await ctx.fiber.dispose()
+      await accountDriver.close()
+    })
 
     const { db } = setupMemoryDb({ ctx, sqlitePath })
     cleanupFns.push(() => db.tags.dispose())
 
     const store = ctx.account.store
-    const ada = store.register('Ada', 100, 'secret123', 'ada-yjs@example.com')
-    const bob = store.register('Bob', 101, 'secret123', 'bob-yjs@example.com')
-    const ws = store.createWorkspace(ada.id, 'Yjs Live Authz WS', 102)
-    store.addMember(ada.id, ws.id, bob.id, 103)
+    const ada = await store.registerAsync('Ada', 100, 'secret123', 'ada-yjs@example.com')
+    const bob = await store.registerAsync('Bob', 101, 'secret123', 'bob-yjs@example.com')
+    const ws = await store.createWorkspaceAsync(ada.id, 'Yjs Live Authz WS', 102)
+    await store.addMemberAsync(ada.id, ws.id, bob.id, 103)
 
     const asAda = <T>(fn: () => T) => runWithAccount(ada.id, () => runWithRequestWorkspace(ws.id, fn))
     await asAda(async () => {
       await db.create('/pages', { id: 'live-perm-doc', title: 'Live Perm Doc' })
-      store.setRecordAccessMode(ada.id, '/pages', 'live-perm-doc', 'private')
-      store.shareWithAccount(ada.id, '/pages', 'live-perm-doc', bob.id, 'editor')
+      await store.setRecordAccessModeAsync(ada.id, '/pages', 'live-perm-doc', 'private')
+      await store.shareWithAccountAsync(ada.id, '/pages', 'live-perm-doc', bob.id, 'editor')
     })
 
     await writeEditorContentAsync(db.tags.ensureDriver(), '/pages', 'live-perm-doc', '', {
@@ -1258,7 +1266,7 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
 
     // 1. Downgrade Bob from editor -> viewer: active subscription immediately receives read-only PERMISSION_ERROR
     const beforeDowngradeIdx = bobSock.received.length
-    asAda(() => store.shareWithAccount(ada.id, '/pages', 'live-perm-doc', bob.id, 'viewer'))
+    await asAda(() => store.shareWithAccountAsync(ada.id, '/pages', 'live-perm-doc', bob.id, 'viewer'))
     const roErr = await bobSock.waitForFrame(
       (f) => f.type === YJS_WIRE_MSG.PERMISSION_ERROR && f.code === 'read-only',
       { fromIndex: beforeDowngradeIdx },
@@ -1281,7 +1289,7 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
 
     // 2. Revoke Bob's grant completely: active subscription receives 'revoked' PERMISSION_ERROR
     const beforeRevokeIdx = bobSock.received.length
-    asAda(() => store.revokeRecordGrant(ada.id, '/pages', 'live-perm-doc', 'account', bob.id))
+    await asAda(() => store.revokeRecordGrantAsync(ada.id, '/pages', 'live-perm-doc', 'account', bob.id))
     const revokedErr = await bobSock.waitForFrame(
       (f) => f.type === YJS_WIRE_MSG.PERMISSION_ERROR && f.code === 'revoked',
       { fromIndex: beforeRevokeIdx },

@@ -385,7 +385,7 @@ export class HttpService extends Service {
     this.startServer(ctx, config)
   }
 
-  private canAccessMetrics(req: IncomingMessage, query: URLSearchParams): boolean {
+  private async canAccessMetrics(req: IncomingMessage, query: URLSearchParams): Promise<boolean> {
     const { bearerToken, token } = extractRequestTokens(req)
     const configuredMetricsToken = String(process.env.BIU_METRICS_TOKEN ?? '').trim()
     if (configuredMetricsToken) {
@@ -395,8 +395,19 @@ export class HttpService extends Service {
     try {
       const store = getAccountPort(this.ctx)?.store
       const scopedAccountId = currentAccountId().trim()
-      const accountId = scopedAccountId || (token ? (store?.accountByToken?.(token)?.id ?? '') : '')
-      if (accountId && store?.isSuperAdmin?.(accountId)) return true
+      const resolvedAccount =
+        !scopedAccountId && token
+          ? store?.accountByTokenAsync
+            ? await store.accountByTokenAsync(token)
+            : store?.accountByToken?.(token)
+          : null
+      const accountId = scopedAccountId || (resolvedAccount?.id ?? '')
+      if (accountId) {
+        const isSuperAdmin = store?.isSuperAdminAsync
+          ? await store.isSuperAdminAsync(accountId)
+          : Boolean(store?.isSuperAdmin?.(accountId))
+        if (isSuperAdmin) return true
+      }
     } catch {
       // Ignore store lookup failures and fall through to deny.
     }
@@ -528,7 +539,7 @@ export class HttpService extends Service {
         }
         route.res.setHeader('Deprecation', deprecationHeaders.Deprecation)
         route.res.setHeader('Link', deprecationHeaders.Link)
-        if (!this.canAccessMetrics(route.req, route.query)) {
+        if (!(await this.canAccessMetrics(route.req, route.query))) {
           route.send(403, { error: 'metrics endpoint requires loopback or authentication', code: 'FORBIDDEN' })
           return
         }
@@ -792,7 +803,7 @@ export class HttpService extends Service {
   }
 
   private sweepSockets(now?: number) {
-    this.wsHub.sweepSockets(now)
+    return this.wsHub.sweepSockets(now)
   }
 
   /** 租户吊销或工作区删除时立即踢出匹配的 WebSocket 长连接并局部失效权限缓存。 */

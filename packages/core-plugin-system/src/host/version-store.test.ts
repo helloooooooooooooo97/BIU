@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, Service } from 'cordis'
-import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import { buildZipArchiveAsync } from './zip.ts'
@@ -33,8 +33,8 @@ function stubHub(ctx: Context) {
 }
 
 function attachRealAccountService(ctx: Context, sqlitePath: string) {
-  const db = openAndMigrateBiu(sqlitePath)
-  const store = new CollabStore(db)
+  const driver = new SqliteAsyncDriver({ path: sqlitePath })
+  const store = new CollabStore(driver)
   class RealAccountService extends Service {
     store = store
     constructor(c: Context) {
@@ -42,7 +42,7 @@ function attachRealAccountService(ctx: Context, sqlitePath: string) {
     }
   }
   new RealAccountService(ctx)
-  return { store, close: () => db.close() }
+  return { store, close: () => driver.close() }
 }
 
 test('content-hash snapshots deduplicate unchanged source/releases and support source rollback', async () => {
@@ -117,7 +117,7 @@ test('user pinned version survives developer repack, permission revocation, unin
   const dir = await mkdtemp(join(tmpdir(), 'plugin-ver-cloud-'))
   const prevOnline = process.env.BIU_ONLINE
   const prevAdmin = process.env.BIU_SUPER_ADMIN_EMAIL
-  let closeDb: (() => void) | null = null
+  let closeDb: (() => Promise<void>) | null = null
   try {
     process.env.BIU_ONLINE = '1'
     process.env.BIU_SUPER_ADMIN_EMAIL = 'admin@biu.test'
@@ -135,14 +135,14 @@ test('user pinned version survives developer repack, permission revocation, unin
     ).open()
 
     // 准备账号：超管（CollabStore 构造时已自动初始化）、开发者 dev、用户 alice、用户 bob，同属空间 ws
-    const admin = account.login('admin@biu.test', '123456')
-    const dev = account.register('Dev', Date.now(), '123456', 'dev@biu.test')
-    const alice = account.register('Alice', Date.now(), '123456', 'alice@biu.test')
-    const bob = account.register('Bob', Date.now(), '123456', 'bob@biu.test')
-    const ws = account.createWorkspace(dev.id, 'Team', Date.now())
-    account.addMember(dev.id, ws.id, admin.id)
-    account.addMember(dev.id, ws.id, alice.id)
-    account.addMember(dev.id, ws.id, bob.id)
+    const admin = await account.loginAsync('admin@biu.test', '123456')
+    const dev = await account.registerAsync('Dev', Date.now(), '123456', 'dev@biu.test')
+    const alice = await account.registerAsync('Alice', Date.now(), '123456', 'alice@biu.test')
+    const bob = await account.registerAsync('Bob', Date.now(), '123456', 'bob@biu.test')
+    const ws = await account.createWorkspaceAsync(dev.id, 'Team', Date.now())
+    await account.addMemberAsync(dev.id, ws.id, admin.id)
+    await account.addMemberAsync(dev.id, ws.id, alice.id)
+    await account.addMemberAsync(dev.id, ws.id, bob.id)
 
     // 1. 开发者创建插件并发布 v1，共享给空间成员可读
     let v1Hash = ''
@@ -155,7 +155,7 @@ test('user pinned version survives developer repack, permission revocation, unin
           headless: true,
           webJs: `export const name = 'team-widget'\nexport function apply() { return 'RELEASE_V1' }\n`,
         })
-        account.attach(ws.id, '/plugins', 'team-widget', Date.now(), {
+        await account.attachAsync(ws.id, '/plugins', 'team-widget', Date.now(), {
           accessMode: 'members',
           memberDefaultRole: 'viewer',
         })
@@ -213,7 +213,7 @@ test('user pinned version survives developer repack, permission revocation, unin
     // 4. 开发者收回分享权限（改为 private）—— Alice 依然能看、能跑、能下载 v1，但看不到 v2 和开发者源码！
     await runWithAccount(dev.id, () =>
       runWithRequestWorkspace(ws.id, async () => {
-        account.authorization.setAccessMode(
+        await account.authorization.setAccessModeAsync(
           { type: 'account', accountId: dev.id, workspaceId: ws.id },
           { type: 'record', workspaceId: ws.id, collection: '/plugins', recordId: 'team-widget' },
           'private',
@@ -223,7 +223,7 @@ test('user pinned version survives developer repack, permission revocation, unin
 
     await runWithAccount(alice.id, () =>
       runWithRequestWorkspace(ws.id, async () => {
-        assert.equal(account.canAccessPlugin(alice.id, ws.id, 'team-widget'), true)
+        assert.equal(await account.canAccessPluginAsync(alice.id, ws.id, 'team-widget'), true)
         const row = (await store.list()).find((item) => item.id === 'team-widget')
         assert.equal(row?.detached, true)
         assert.equal(row?.codeVersion, v1Hash)
@@ -257,13 +257,13 @@ test('user pinned version survives developer repack, permission revocation, unin
     await runWithAccount(dev.id, () =>
       runWithRequestWorkspace(ws.id, async () => {
         await store.openPlugin('team-widget')
-        assert.equal(account.hasUserPluginInstall(dev.id, ws.id, 'team-widget'), true)
+        assert.equal(await account.hasUserPluginInstallAsync(dev.id, ws.id, 'team-widget'), true)
         await store.uninstall('team-widget')
-        assert.equal(account.hasUserPluginInstall(dev.id, ws.id, 'team-widget'), false)
+        assert.equal(await account.hasUserPluginInstallAsync(dev.id, ws.id, 'team-widget'), false)
         const afterUninstall = await store.list()
         assert.equal(afterUninstall.some((item) => item.id === 'team-widget'), false)
         await store.destroy('team-widget')
-        assert.equal(account.hasUserPluginInstall(dev.id, ws.id, 'team-widget'), false)
+        assert.equal(await account.hasUserPluginInstallAsync(dev.id, ws.id, 'team-widget'), false)
         assert.equal((await store.list()).some((item) => item.id === 'team-widget'), false)
         assert.equal((await store.listSandboxes()).some((item) => item.id === 'team-widget'), false)
       }),
@@ -300,7 +300,7 @@ test('user pinned version survives developer repack, permission revocation, unin
 
     await runWithAccount(alice.id, () =>
       runWithRequestWorkspace(ws.id, async () => {
-        assert.equal(account.canAccessPlugin(alice.id, ws.id, 'team-widget'), false)
+        assert.equal(await account.canAccessPluginAsync(alice.id, ws.id, 'team-widget'), false)
         await assert.rejects(() => store.readInstalledFile('team-widget', 'web.js', v1Hash), /not found/)
         await assert.rejects(() => store.openPlugin('team-widget'), /合规下架/)
         await assert.rejects(() => store.downloadReleaseZip('team-widget', 'v1'), /合规下架/)
@@ -318,11 +318,11 @@ test('user pinned version survives developer repack, permission revocation, unin
         const reopened = await store.openPlugin('team-widget')
         assert.equal(reopened?.running, true)
         await store.uninstallMyInstall('team-widget')
-        assert.equal(account.hasUserPluginInstall(alice.id, ws.id, 'team-widget'), false)
+        assert.equal(await account.hasUserPluginInstallAsync(alice.id, ws.id, 'team-widget'), false)
       }),
     )
   } finally {
-    closeDb?.()
+    await closeDb?.()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
     if (prevAdmin === undefined) delete process.env.BIU_SUPER_ADMIN_EMAIL
@@ -335,7 +335,7 @@ test('zip upload, public plugin submission, super-admin review (public vs builti
   const dir = await mkdtemp(join(tmpdir(), 'plugin-public-review-'))
   const prevOnline = process.env.BIU_ONLINE
   const prevAdmin = process.env.BIU_SUPER_ADMIN_EMAIL
-  let closeDb: (() => void) | null = null
+  let closeDb: (() => Promise<void>) | null = null
   try {
     process.env.BIU_ONLINE = '1'
     process.env.BIU_SUPER_ADMIN_EMAIL = 'admin@biu.test'
@@ -352,13 +352,13 @@ test('zip upload, public plugin submission, super-admin review (public vs builti
       join(dir, '.plugin-dev'),
     ).open()
 
-    const admin = account.login('admin@biu.test', '123456')
-    const dev = account.register('DevA', Date.now(), '123456', 'deva@biu.test')
-    const outsiderB = account.register('BobB', Date.now(), '123456', 'bobb@biu.test')
-    const outsiderC = account.register('CarolC', Date.now(), '123456', 'carolc@biu.test')
-    const wsA = account.createWorkspace(dev.id, 'SpaceA', Date.now())
-    const wsB = account.createWorkspace(outsiderB.id, 'SpaceB', Date.now())
-    const wsC = account.createWorkspace(outsiderC.id, 'SpaceC', Date.now())
+    const admin = await account.loginAsync('admin@biu.test', '123456')
+    const dev = await account.registerAsync('DevA', Date.now(), '123456', 'deva@biu.test')
+    const outsiderB = await account.registerAsync('BobB', Date.now(), '123456', 'bobb@biu.test')
+    const outsiderC = await account.registerAsync('CarolC', Date.now(), '123456', 'carolc@biu.test')
+    const wsA = await account.createWorkspaceAsync(dev.id, 'SpaceA', Date.now())
+    const wsB = await account.createWorkspaceAsync(outsiderB.id, 'SpaceB', Date.now())
+    const wsC = await account.createWorkspaceAsync(outsiderC.id, 'SpaceC', Date.now())
 
     // 1. 开发者在 SpaceA 打包 v1 并提交为公共插件审核
     let v1Hash = ''
@@ -373,7 +373,7 @@ test('zip upload, public plugin submission, super-admin review (public vs builti
           headless: true,
           webJs: `export const name = 'community-calc'\nexport function apply() { return 'CALC_V1' }\n`,
         })
-        account.attach(wsA.id, '/plugins', 'community-calc', Date.now(), { accessMode: 'private' })
+        await account.attachAsync(wsA.id, '/plugins', 'community-calc', Date.now(), { accessMode: 'private' })
         const p1 = await store.pack('community-calc')
         v1Hash = p1.codeVersion
         const sub = await store.submitPublicPlugin('community-calc', 'v1', '首发稳定版')
@@ -411,7 +411,7 @@ test('zip upload, public plugin submission, super-admin review (public vs builti
         assert.equal(approved.status, 'approved')
         assert.equal(approved.promoteBuiltin, false)
         assert.equal(store.isBuiltin('community-calc'), false)
-        assert.equal(store.isPublicPlugin('community-calc'), true)
+        assert.equal(await store.isPublicPluginAsync('community-calc'), true)
       }),
     )
 
@@ -454,7 +454,7 @@ test('zip upload, public plugin submission, super-admin review (public vs builti
     await runWithAccount(admin.id, () =>
       runWithRequestWorkspace(wsA.id, async () => {
         await store.revokePublicPlugin('community-calc')
-        assert.equal(store.isPublicPlugin('community-calc'), false)
+        assert.equal(await store.isPublicPluginAsync('community-calc'), false)
       }),
     )
     await runWithAccount(outsiderC.id, () =>
@@ -521,7 +521,7 @@ test('zip upload, public plugin submission, super-admin review (public vs builti
       }),
     )
   } finally {
-    closeDb?.()
+    await closeDb?.()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
     if (prevAdmin === undefined) delete process.env.BIU_SUPER_ADMIN_EMAIL
@@ -533,7 +533,7 @@ test('zip upload, public plugin submission, super-admin review (public vs builti
 test('uninstallMyInstall falls back to activeWorkspaceId when request workspace is empty', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'plugin-uninstall-ws-fallback-'))
   const prevOnline = process.env.BIU_ONLINE
-  let closeDb: (() => void) | null = null
+  let closeDb: (() => Promise<void>) | null = null
   try {
     process.env.BIU_ONLINE = '1'
     const ctx = new Context()
@@ -542,13 +542,13 @@ test('uninstallMyInstall falls back to activeWorkspaceId when request workspace 
     const account = attached.store
     closeDb = attached.close
 
-    const dev = account.register('Dev', Date.now(), 'secret123456', 'dev-fb@biu.test')
-    const alice = account.register('Alice', Date.now(), 'secret123456', 'alice-fb@biu.test')
-    const ws = account.createWorkspace(alice.id, 'Fallback Team', Date.now())
+    const dev = await account.registerAsync('Dev', Date.now(), 'secret123456', 'dev-fb@biu.test')
+    const alice = await account.registerAsync('Alice', Date.now(), 'secret123456', 'alice-fb@biu.test')
+    const ws = await account.createWorkspaceAsync(alice.id, 'Fallback Team', Date.now())
     const wsId = ws.id
-    account.addMember(alice.id, wsId, dev.id)
-    account.setActive(alice.id, wsId)
-    assert.equal(runWithAccount(alice.id, () => account.activeWorkspaceId()), wsId)
+    await account.addMemberAsync(alice.id, wsId, dev.id)
+    await account.setActiveAsync(alice.id, wsId)
+    assert.equal(await runWithAccount(alice.id, () => account.activeWorkspaceIdAsync()), wsId)
 
     const store = new PluginStoreService(
       ctx,
@@ -565,7 +565,7 @@ test('uninstallMyInstall falls back to activeWorkspaceId when request workspace 
           headless: true,
           webJs: `export const name = 'ghost-fb'\nexport function apply() { return 'V1' }\n`,
         })
-        account.attach(wsId, '/plugins', 'ghost-fb', Date.now(), {
+        await account.attachAsync(wsId, '/plugins', 'ghost-fb', Date.now(), {
           accessMode: 'members',
           memberDefaultRole: 'viewer',
         })
@@ -575,7 +575,7 @@ test('uninstallMyInstall falls back to activeWorkspaceId when request workspace 
     await runWithAccount(alice.id, () =>
       runWithRequestWorkspace(wsId, async () => {
         await store.openPlugin('ghost-fb')
-        assert.equal(account.hasUserPluginInstall(alice.id, wsId, 'ghost-fb'), true)
+        assert.equal(await account.hasUserPluginInstallAsync(alice.id, wsId, 'ghost-fb'), true)
       }),
     )
     await runWithAccount(dev.id, () =>
@@ -590,12 +590,12 @@ test('uninstallMyInstall falls back to activeWorkspaceId when request workspace 
       const before = await store.list()
       assert.equal(before.some((row) => row.id === 'ghost-fb' && row.detached === true), true)
       await store.uninstallMyInstall('ghost-fb')
-      assert.equal(account.hasUserPluginInstall(alice.id, wsId, 'ghost-fb'), false)
+      assert.equal(await account.hasUserPluginInstallAsync(alice.id, wsId, 'ghost-fb'), false)
       const after = await store.list()
       assert.equal(after.some((row) => row.id === 'ghost-fb'), false)
     })
   } finally {
-    closeDb?.()
+    await closeDb?.()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
     await rm(dir, { recursive: true, force: true })

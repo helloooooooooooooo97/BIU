@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { Context } from 'cordis'
 import * as http from '@biu/host-http'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import * as accountPlugin from './index.ts'
 import { decodeBase64AvatarDataUrl } from './avatar-url.ts'
 
@@ -51,24 +52,25 @@ describe('host-account avatar CORS/304, avatar URL substitution, and scoped pres
     const dir = await mkdtemp(join(tmpdir(), 'account-avatar-presence-'))
     const ctx = new Context()
     const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
+    const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
     const httpFiber = await ctx.plugin(http, { port: 0, host: '127.0.0.1', publicDir: dir, sharePort: 0 })
-    const accountFiber = await ctx.plugin(accountPlugin, { sqlitePath: join(dir, 'biu.sqlite') })
+    const accountFiber = await ctx.plugin(accountPlugin, { sqlDriver: driver })
 
     try {
       const port = await ready
       const store = ctx.account.store
-      const ada = store.register('Ada', Date.now(), 'pw1234', 'ada@example.com')
-      const bob = store.register('Bob', Date.now(), 'pw1234', 'bob@example.com')
-      const cara = store.register('Cara', Date.now(), 'pw1234', 'cara@example.com')
-      const adaToken = store.openSession(ada.id, 'test').token
-      const bobToken = store.openSession(bob.id, 'test').token
-      const caraToken = store.openSession(cara.id, 'test').token
-      const ws = store.createWorkspace(ada.id, 'Engineering')
-      store.addMember(ada.id, ws.id, bob.id)
-      store.addMember(ada.id, ws.id, cara.id)
-      store.setActive(ada.id, ws.id)
-      store.setActive(bob.id, ws.id)
-      store.setActive(cara.id, ws.id)
+      const ada = await store.registerAsync('Ada', Date.now(), 'pw1234', 'ada@example.com')
+      const bob = await store.registerAsync('Bob', Date.now(), 'pw1234', 'bob@example.com')
+      const cara = await store.registerAsync('Cara', Date.now(), 'pw1234', 'cara@example.com')
+      const adaToken = (await store.openSessionAsync(ada.id, 'test')).token
+      const bobToken = (await store.openSessionAsync(bob.id, 'test')).token
+      const caraToken = (await store.openSessionAsync(cara.id, 'test')).token
+      const ws = await store.createWorkspaceAsync(ada.id, 'Engineering')
+      await store.addMemberAsync(ada.id, ws.id, bob.id)
+      await store.addMemberAsync(ada.id, ws.id, cara.id)
+      await store.setActiveAsync(ada.id, ws.id)
+      await store.setActiveAsync(bob.id, ws.id)
+      await store.setActiveAsync(cara.id, ws.id)
 
       const rawPng = Buffer.alloc(1024, 0x42)
       const largeAvatar = `data:image/png;base64,${rawPng.toString('base64')}`
@@ -191,6 +193,7 @@ describe('host-account avatar CORS/304, avatar URL substitution, and scoped pres
       else process.env.BIU_CORS_ORIGINS = prevCors
       await accountFiber.dispose()
       await httpFiber.dispose()
+      await driver.close()
       await rm(dir, { recursive: true, force: true })
     }
   })
@@ -201,16 +204,17 @@ describe('host-account avatar CORS/304, avatar URL substitution, and scoped pres
     const dir = await mkdtemp(join(tmpdir(), 'account-local-presence-'))
     const ctx = new Context()
     const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
+    const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
     const httpFiber = await ctx.plugin(http, { port: 0, host: '127.0.0.1', publicDir: dir, sharePort: 0 })
-    const accountFiber = await ctx.plugin(accountPlugin, { sqlitePath: join(dir, 'biu.sqlite') })
+    const accountFiber = await ctx.plugin(accountPlugin, { sqlDriver: driver })
 
     try {
       const port = await ready
       const store = ctx.account.store
-      const ada = store.register('Ada', Date.now(), 'pw1234', 'ada-local@example.com')
-      const adaToken = store.openSession(ada.id, 'desktop').token
-      const ws = store.createWorkspace(ada.id, 'Local Desktop')
-      store.setActive(ada.id, ws.id)
+      const ada = await store.registerAsync('Ada', Date.now(), 'pw1234', 'ada-local@example.com')
+      const adaToken = (await store.openSessionAsync(ada.id, 'desktop')).token
+      const ws = await store.createWorkspaceAsync(ada.id, 'Local Desktop')
+      await store.setActiveAsync(ada.id, ws.id)
 
       const res = await rawRequest(
         port,
@@ -226,6 +230,7 @@ describe('host-account avatar CORS/304, avatar URL substitution, and scoped pres
       else process.env.BIU_ONLINE = prevOnline
       await accountFiber.dispose()
       await httpFiber.dispose()
+      await driver.close()
       await rm(dir, { recursive: true, force: true })
     }
   })

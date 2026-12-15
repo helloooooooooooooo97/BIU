@@ -57,14 +57,14 @@ test('$scope pushdown on /pages and Top-K pushdown on /data avoid full-table spe
     ctx.provide('sqlDriver')
     ;(ctx as unknown as Record<string, unknown>).sqlDriver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
     await ctx.plugin(tools)
-    await ctx.plugin(accountPlugin, { sqlitePath: join(dir, 'biu.sqlite') })
+    await ctx.plugin(accountPlugin)
     await ctx.plugin(fsPlugin)
 
     const store = ctx.account.store
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const ws = store.createWorkspace(alice.id, 'Pushdown WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Pushdown WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
 
     // Build an in-memory backed /pages spec that tracks list() vs listPage() calls
     const pagesRows: DbRecord[] = []
@@ -78,16 +78,16 @@ test('$scope pushdown on /pages and Top-K pushdown on /data avoid full-table spe
       })
       if (i < 40) {
         // Alice personal
-        store.attachAs(ws.id, '/pages', id, alice.id, { accessMode: 'private' })
+        await store.attachAsAsync(ws.id, '/pages', id, alice.id, { accessMode: 'private' })
       } else if (i < 90) {
         // Workspace visible
-        store.attachAs(ws.id, '/pages', id, alice.id, { accessMode: 'members', memberDefaultRole: 'editor' })
+        await store.attachAsAsync(ws.id, '/pages', id, alice.id, { accessMode: 'members', memberDefaultRole: 'editor' })
       } else {
         // Bob private shared with Alice
-        store.attachAs(ws.id, '/pages', id, bob.id, { accessMode: 'private' })
-        runWithAccount(bob.id, () =>
+        await store.attachAsAsync(ws.id, '/pages', id, bob.id, { accessMode: 'private' })
+        await runWithAccount(bob.id, () =>
           runWithRequestWorkspace(ws.id, () =>
-            store.shareWithAccount(bob.id, '/pages', id, alice.id, 'viewer'),
+            store.shareWithAccountAsync(bob.id, '/pages', id, alice.id, 'viewer'),
           ),
         )
       }
@@ -136,7 +136,7 @@ test('$scope pushdown on /pages and Top-K pushdown on /data avoid full-table spe
       { id: 'n-2', title: 'Note Low', createdAt: 1, updatedAt: 1 },
     ]
     for (const r of notesRows) {
-      store.attachAs(ws.id, '/notes', String(r.id), alice.id, { accessMode: 'members', memberDefaultRole: 'editor' })
+      await store.attachAsAsync(ws.id, '/notes', String(r.id), alice.id, { accessMode: 'members', memberDefaultRole: 'editor' })
     }
     const notesSpec: CollectionSpec = {
       id: 'notes',

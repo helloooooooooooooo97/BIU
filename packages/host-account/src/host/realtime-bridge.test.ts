@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Context } from 'cordis'
 import * as realtimePlugin from '@biu/host-drivers-local/realtime'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import * as http from '@biu/host-http'
 import { getRealtimePort } from '@biu/host-runtime/ports'
 import * as account from './index.ts'
@@ -32,8 +33,9 @@ test('host-account bridges authorization invalidation over RealtimeBusPort and o
     if (channel === 'biu:authz:invalidate') capturedHandlers.push(handler)
     return origSubscribe(channel, handler)
   }) as typeof realtime.subscribe
+  const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
   await ctx.plugin(http, { port: 0, host: '127.0.0.1', publicDir: join(dir, 'public'), sharePort: 0 })
-  await ctx.plugin(account, { sqlitePath: join(dir, 'biu.sqlite') })
+  await ctx.plugin(account, { sqlDriver: driver })
   const port = await ready
   const origin = `http://127.0.0.1:${port}`
 
@@ -46,43 +48,58 @@ test('host-account bridges authorization invalidation over RealtimeBusPort and o
     assert.equal(published.length, 1, 'local invalidation must publish to RealtimeBusPort')
 
     // Warm StoreCore caches (permissionPolicy, memberRole, memberDisplay, accountBasic, tokenAuth)
-    const ada = accountSvc.store.register('Ada', 1_000, 'secret123', 'ada-bridge@example.com')
-    const ws = accountSvc.store.createWorkspace(ada.id, 'BridgeWS')
-    const ses = accountSvc.store.openSession(ada.id, 'web', null, 1_000)
-    accountSvc.store.workspacePermissionPolicy(ws.id)
-    assert.equal(accountSvc.store.memberRole(ada.id, ws.id), 'owner')
+    const ada = await accountSvc.store.registerAsync('Ada', 1_000, 'secret123', 'ada-bridge@example.com')
+    const ws = await accountSvc.store.createWorkspaceAsync(ada.id, 'BridgeWS')
+    const ses = await accountSvc.store.openSessionAsync(ada.id, 'web', null, 1_000)
+    await accountSvc.store.workspacePermissionPolicyAsync(ws.id)
+    assert.equal(await accountSvc.store.memberRoleAsync(ada.id, ws.id), 'owner')
     await accountSvc.store.pulseAsync(ada.id, ws.id, '/pages', 'p1', 1_500)
-    assert.equal(accountSvc.store.accountByToken(ses.token, 1_500)?.id, ada.id)
+    assert.equal((await accountSvc.store.accountByTokenAsync(ses.token, 1_500))?.id, ada.id)
 
     // Mutate SQLite directly as if another node updated DB, then simulate remote biu:authz:invalidate
-    accountSvc.database
-      .prepare(
-        `INSERT INTO workspace_permission_policies (workspace_id, policy_json, updated_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(workspace_id) DO UPDATE SET policy_json = excluded.policy_json, updated_at = excluded.updated_at`,
-      )
-      .run(ws.id, JSON.stringify({ allowExternalShare: false }), 1_600)
-    accountSvc.database.prepare('UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND account_id = ?').run('admin', ws.id, ada.id)
-    accountSvc.database.prepare('UPDATE accounts SET name = ? WHERE id = ?').run('Ada Remote', ada.id)
-    accountSvc.database.prepare('UPDATE auth_sessions SET revoked_at = ? WHERE id = ?').run(1_600, ses.id)
+    await driver.execute(
+      `INSERT INTO workspace_permission_policies (workspace_id, policy_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(workspace_id) DO UPDATE SET policy_json = excluded.policy_json, updated_at = excluded.updated_at`,
+      [ws.id, JSON.stringify({ allowExternalShare: false }), 1_600],
+    )
+    await driver.execute('UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND account_id = ?', [
+      'admin',
+      ws.id,
+      ada.id,
+    ])
+    await driver.execute('UPDATE accounts SET name = ? WHERE id = ?', ['Ada Remote', ada.id])
+    await driver.execute('UPDATE auth_sessions SET revoked_at = ? WHERE id = ?', [1_600, ses.id])
     // Before remote invalidation, caches still hold stale values
-    assert.equal(accountSvc.store.workspacePermissionPolicy(ws.id).allowExternalShare, true)
-    assert.equal(accountSvc.store.memberRole(ada.id, ws.id), 'owner')
-    assert.equal(accountSvc.store.accountByToken(ses.token, 1_700)?.name, 'Ada')
+    assert.equal((await accountSvc.store.workspacePermissionPolicyAsync(ws.id)).allowExternalShare, true)
+    assert.equal(await accountSvc.store.memberRoleAsync(ada.id, ws.id), 'owner')
+    assert.equal((await accountSvc.store.accountByTokenAsync(ses.token, 1_700))?.name, 'Ada')
 
     // Simulate remote node publishing biu:authz:invalidate (originNodeId != node-a)
     for (const handler of capturedHandlers) {
       handler({ channel: 'biu:authz:invalidate', payload: { ts: Date.now() }, originNodeId: 'node-b', ts: Date.now() })
     }
     assert.equal(
-      accountSvc.store.workspacePermissionPolicy(ws.id).allowExternalShare,
+      (await accountSvc.store.workspacePermissionPolicyAsync(ws.id)).allowExternalShare,
       false,
       'permissionPolicyCache must be cleared on remote invalidation',
     )
-    assert.equal(accountSvc.store.memberRole(ada.id, ws.id), 'admin', 'memberRoleCache must be cleared on remote invalidation')
-    assert.equal(accountSvc.store.accountByToken(ses.token, 1_800), null, 'tokenAuthCache must be cleared on remote invalidation')
+    assert.equal(
+      await accountSvc.store.memberRoleAsync(ada.id, ws.id),
+      'admin',
+      'memberRoleCache must be cleared on remote invalidation',
+    )
+    assert.equal(
+      await accountSvc.store.accountByTokenAsync(ses.token, 1_800),
+      null,
+      'tokenAuthCache must be cleared on remote invalidation',
+    )
     const updatedPresence = await accountSvc.store.presenceAsync(ada.id, ws.id, 1_800)
-    assert.equal(updatedPresence[0]?.name, 'Ada Remote', 'memberDisplayCache & accountBasicCache must be cleared on remote invalidation')
+    assert.equal(
+      updatedPresence[0]?.name,
+      'Ada Remote',
+      'memberDisplayCache & accountBasicCache must be cleared on remote invalidation',
+    )
 
     // Cloud mode returns lightweight available=false stub and does NOT mount desktop-only cloud mutation routes
     const cloudProbe = await fetch(`${origin}/api/account/cloud`)
@@ -99,6 +116,7 @@ test('host-account bridges authorization invalidation over RealtimeBusPort and o
     unsub()
   } finally {
     await ctx.fiber.dispose()
+    await driver.close()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
   }
@@ -127,7 +145,8 @@ test('host-account awaits async RealtimeBusPort.publish and catches rejections c
     },
   })
 
-  await ctx.plugin(account, { sqlitePath: join(dir, 'biu.sqlite') })
+  const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+  await ctx.plugin(account, { sqlDriver: driver })
   try {
     const accountSvc = ctx.get('account' as never) as unknown as account.AccountService
     accountSvc.store.authorization.invalidateAll()
@@ -138,5 +157,6 @@ test('host-account awaits async RealtimeBusPort.publish and catches rejections c
     assert.ok(warnings.some((w) => w.includes('failed to publish authz invalidation')))
   } finally {
     await ctx.fiber.dispose()
+    await driver.close()
   }
 })

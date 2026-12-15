@@ -2,7 +2,12 @@ import { Service, type Context } from 'cordis'
 import { getAccountService } from '@biu/host-account'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import { cloudUserWorkRoot, resolveCloudFolderPhysical } from '@biu/host-runtime/cloud-folders'
-import { currentPromptLocale, currentRequestWorkspaceId, normalizePromptLocale } from '@biu/host-runtime/data-paths'
+import {
+  currentAccountId,
+  currentPromptLocale,
+  currentRequestWorkspaceId,
+  normalizePromptLocale,
+} from '@biu/host-runtime/data-paths'
 import {
   bindObservability,
   getChatPort,
@@ -481,6 +486,8 @@ export class SessionsService extends Service {
   }
   private _viewAccess: (id: string, record?: { id?: unknown }) => boolean = DEFAULT_VIEW_ACCESS
   private hasCustomViewAccess = false
+  private cachedActiveWorkspaceId: string | null = null
+  private cachedHomeWorkspaceId: string | null = null
   /** 视图授权能不能看见这条会话。由数据库在启动时接上。 */
   get viewAccess(): (id: string, record?: { id?: unknown }) => boolean {
     return this._viewAccess
@@ -1512,55 +1519,26 @@ export class SessionsService extends Service {
 
   /** 没有协同账号时全部可见；有当前工作区时只留下本区会话，未认领的旧会话只在「本机」出现。 */
   inWorkspace(id: string, record?: { id?: unknown }) {
-    const authorization = this.authorization()
-    const actor = authorization?.currentActor()
-    if (authorization && actor) {
-      const allowed = authorization.authorize(actor, 'resource:read', {
-        type: 'record',
-        workspaceId: actor.workspaceId,
-        collection: '/agents',
-        recordId: id,
-      }).allowed
-      if (allowed) return true
-      return this.viewAccess(id, record)
-    }
-    const rbac = getRuntimePolicy().authzMode === 'rbac'
-    if (rbac && authorization && !actor) return false
-    const store = this.collabStore()
-    if (!store?.activeWorkspaceId()) return rbac ? false : true
     if (this.viewAccess(id, record)) return true
-    const membership = store.membership()
-    const key = `/agents\t${id}`
-    if (membership.mine.has(key)) return this.recordReadable(id)
-    if (membership.any.has(key)) return false
-    if (membership.strict) return false
-    if (membership.active !== membership.home) return false
-    return this.recordReadable(id)
-  }
-
-  private recordReadable(id: string) {
+    const rbac = getRuntimePolicy().authzMode === 'rbac'
+    if (rbac) return false
     const store = this.collabStore()
-    if (!store || typeof store.canReadRecord !== 'function') return true
-    return store.canReadRecord('/agents', id)
+    if (!store) return true
+    const active = store.peekActiveWorkspaceId?.()
+    if (!active) return true
+    return false
   }
 
   private async recordReadableAsync(id: string): Promise<boolean> {
     const store = this.collabStore()
-    if (!store) return true
-    if (typeof store.canReadRecordAsync === 'function') {
-      return store.canReadRecordAsync('/agents', id)
-    }
-    if (typeof store.canReadRecord !== 'function') return true
-    return store.canReadRecord('/agents', id)
+    if (!store || typeof store.canReadRecordAsync !== 'function') return true
+    return store.canReadRecordAsync('/agents', id)
   }
 
   /** Native async workspace & RBAC visibility check via SqlDriverPort. */
   async inWorkspaceAsync(id: string, record?: { id?: unknown }): Promise<boolean> {
     const authorization = this.authorization()
-    const actor =
-      typeof authorization?.currentActorAsync === 'function'
-        ? await authorization.currentActorAsync()
-        : authorization?.currentActor()
+    const actor = authorization ? await authorization.currentActorAsync() : null
     if (authorization && actor) {
       const resource = {
         type: 'record' as const,
@@ -1568,10 +1546,7 @@ export class SessionsService extends Service {
         collection: '/agents',
         recordId: id,
       }
-      const allowed =
-        typeof authorization.authorizeAsync === 'function'
-          ? (await authorization.authorizeAsync(actor, 'resource:read', resource)).allowed
-          : authorization.authorize(actor, 'resource:read', resource).allowed
+      const allowed = (await authorization.authorizeAsync(actor, 'resource:read', resource)).allowed
       if (allowed) return true
       return this.viewAccess(id, record)
     }
@@ -1579,18 +1554,31 @@ export class SessionsService extends Service {
     if (rbac && authorization && !actor) return false
     const store = this.collabStore()
     if (!store) return rbac ? false : true
-    const activeWs =
-      typeof store.activeWorkspaceIdAsync === 'function'
-        ? await store.activeWorkspaceIdAsync()
-        : store.activeWorkspaceId()
+    const activeWs = await store.activeWorkspaceIdAsync()
     if (!activeWs) return rbac ? false : true
     if (this.viewAccess(id, record)) return true
-    const membership = store.membership()
-    const key = `/agents\t${id}`
-    if (membership.mine.has(key)) return this.recordReadableAsync(id)
-    if (membership.any.has(key)) return false
-    if (membership.strict) return false
-    if (membership.active !== membership.home) return false
+    if (typeof store.membershipAsync === 'function') {
+      const membership = await store.membershipAsync()
+      const key = `/agents\t${id}`
+      if (membership.mine.has(key)) return this.recordReadableAsync(id)
+      if (membership.any.has(key)) return false
+      if (membership.strict) return false
+      if (membership.active !== membership.home) return false
+      return this.recordReadableAsync(id)
+    }
+    if (
+      typeof store.recordIdsAsync === 'function' &&
+      typeof store.homeWorkspaceIdAsync === 'function' &&
+      typeof store.isRecordTakenByOtherWorkspaceAsync === 'function'
+    ) {
+      const mine = await store.recordIdsAsync(activeWs, '/agents')
+      if (mine.has(id)) return this.recordReadableAsync(id)
+      if (currentAccountId()) return false
+      const home = await store.homeWorkspaceIdAsync()
+      if (activeWs !== home) return false
+      if (await store.isRecordTakenByOtherWorkspaceAsync(activeWs, '/agents', id)) return false
+      return this.recordReadableAsync(id)
+    }
     return this.recordReadableAsync(id)
   }
 
@@ -1658,63 +1646,60 @@ export class SessionsService extends Service {
   }
 
   private workspaceSummaryFilter(): SessionSummaryFilter | undefined {
-    const authorization = this.authorization()
-    const actor = authorization?.currentActor()
-    if (authorization && actor?.workspaceId) {
-      return { workspaceId: actor.workspaceId, includeUnclaimed: false }
-    }
+    const reqWs = currentRequestWorkspaceId().trim()
     const rbac = getRuntimePolicy().authzMode === 'rbac'
-    if (rbac && authorization && !actor) return undefined
+    if (reqWs) {
+      if (rbac) return { workspaceId: reqWs, includeUnclaimed: false }
+      const includeUnclaimed = Boolean(
+        !currentAccountId() && this.cachedHomeWorkspaceId && reqWs === this.cachedHomeWorkspaceId,
+      )
+      return { workspaceId: reqWs, includeUnclaimed }
+    }
+    if (rbac) return undefined
     const store = this.collabStore()
-    const workspaceId = store?.activeWorkspaceId?.()
+    const workspaceId = store?.peekActiveWorkspaceId?.()?.trim() || this.cachedActiveWorkspaceId || ''
     if (!workspaceId) return undefined
-    const membership = store?.membership?.()
-    const includeUnclaimed = Boolean(membership && !membership.strict && membership.active === membership.home)
+    const includeUnclaimed = Boolean(
+      !currentAccountId() && this.cachedHomeWorkspaceId && workspaceId === this.cachedHomeWorkspaceId,
+    )
     return { workspaceId, includeUnclaimed }
   }
 
   private async workspaceSummaryFilterAsync(): Promise<SessionSummaryFilter | undefined> {
     const authorization = this.authorization()
-    const actor =
-      typeof authorization?.currentActorAsync === 'function'
-        ? await authorization.currentActorAsync()
-        : authorization?.currentActor()
+    const actor = authorization ? await authorization.currentActorAsync() : null
     if (authorization && actor?.workspaceId) {
       return { workspaceId: actor.workspaceId, includeUnclaimed: false }
     }
     const rbac = getRuntimePolicy().authzMode === 'rbac'
     if (rbac && authorization && !actor) return undefined
     const store = this.collabStore()
-    const workspaceId =
-      typeof store?.activeWorkspaceIdAsync === 'function'
-        ? await store.activeWorkspaceIdAsync()
-        : store?.activeWorkspaceId?.()
+    const workspaceId = store ? await store.activeWorkspaceIdAsync() : null
     if (!workspaceId) return undefined
-    const membership = store?.membership?.()
-    const includeUnclaimed = Boolean(membership && !membership.strict && membership.active === membership.home)
+    if (!currentRequestWorkspaceId().trim()) {
+      this.cachedActiveWorkspaceId = workspaceId
+    }
+    let includeUnclaimed = false
+    if (typeof store?.membershipAsync === 'function') {
+      const membership = await store.membershipAsync()
+      if (membership?.home) this.cachedHomeWorkspaceId = membership.home
+      includeUnclaimed = Boolean(membership && !membership.strict && membership.active === membership.home)
+    } else if (typeof store?.homeWorkspaceIdAsync === 'function') {
+      const home = await store.homeWorkspaceIdAsync()
+      if (home) this.cachedHomeWorkspaceId = home
+      includeUnclaimed = Boolean(!currentAccountId() && workspaceId === home)
+    }
     return { workspaceId, includeUnclaimed }
   }
 
   async listSummaries() {
     const filter = !this.hasCustomViewAccess ? await this.workspaceSummaryFilterAsync() : undefined
     const authorization = this.authorization()
-    const actor =
-      typeof authorization?.currentActorAsync === 'function'
-        ? await authorization.currentActorAsync()
-        : authorization?.currentActor()
+    const actor = authorization ? await authorization.currentActorAsync() : null
     const preloadedActor =
-      authorization &&
-      actor?.workspaceId &&
-      (typeof authorization.preloadCollectionAsync === 'function' ||
-        typeof authorization.preloadCollection === 'function')
-        ? actor
-        : null
+      authorization && actor?.workspaceId && typeof authorization.preloadCollectionAsync === 'function' ? actor : null
     if (preloadedActor && authorization) {
-      if (typeof authorization.preloadCollectionAsync === 'function') {
-        await authorization.preloadCollectionAsync(preloadedActor.workspaceId, '/agents', preloadedActor.accountId)
-      } else {
-        authorization.preloadCollection(preloadedActor.workspaceId, '/agents', preloadedActor.accountId)
-      }
+      await authorization.preloadCollectionAsync(preloadedActor.workspaceId, '/agents', preloadedActor.accountId)
     }
     let items: SessionSummary[]
     try {
@@ -1763,25 +1748,11 @@ export class SessionsService extends Service {
     return getAccountService(this.ctx)?.authorization
   }
 
-  private attachSession(id: string) {
-    const store = this.collabStore()
-    const workspaceId = store?.activeWorkspaceId()
-    if (!store || !workspaceId) return
-    store.attach(workspaceId, '/agents', id)
-  }
-
   private async attachSessionAsync(id: string) {
     const store = this.collabStore()
-    const workspaceId =
-      typeof store?.activeWorkspaceIdAsync === 'function'
-        ? await store.activeWorkspaceIdAsync()
-        : store?.activeWorkspaceId()
+    const workspaceId = store ? await store.activeWorkspaceIdAsync() : null
     if (!store || !workspaceId) return
-    if (typeof store.attachAsync === 'function') {
-      await store.attachAsync(workspaceId, '/agents', id)
-      return
-    }
-    store.attach(workspaceId, '/agents', id)
+    await store.attachAsync(workspaceId, '/agents', id)
   }
 
   private persistTimers = new Map<string, ReturnType<typeof setTimeout>>()

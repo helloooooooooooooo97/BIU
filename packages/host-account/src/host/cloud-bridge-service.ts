@@ -8,12 +8,14 @@ import {
   type CloudConnectionPort,
   type ObservabilityPort,
   type RemoteCloudTargetPort,
+  type SqlDriverPort,
+  type SqlTx,
 } from '@biu/host-runtime/ports'
 import '@biu/host-runtime/tenant-state'
 import type { RouteContext } from '@biu/types/http'
 import { CollabError, type CollabStore } from './store.ts'
 import { setBounded, type CacheStatsSnapshot } from './store-core.ts'
-import type { AccountService, AccountSqliteDb } from './index.ts'
+import type { AccountService } from './index.ts'
 
 export const WORKSPACE_PLACE_CACHE_MAX_ENTRIES = 4096
 export const CLOUD_CONNECTION_CACHE_MAX_ENTRIES = 512
@@ -51,25 +53,43 @@ export function normalizeCloudOrigin(raw: string): string {
 export class DesktopCloudBridgeService extends Service implements CloudBridgePort {
   private cloudAvatars = new Map<string, string>()
   private readonly workspacePlaceCache = new Map<string, 'device' | 'cloud'>()
+  private readonly persistedCloudWorkspaces = new Set<string>()
   private workspacePlaceCacheHits = 0
   private workspacePlaceCacheMisses = 0
   private readonly cloudConnectionCache = new Map<string, CloudConnection | null>()
+  private readonly connectionsByAccount = new Map<string, Array<CloudConnection & { active: boolean }>>()
   private cloudConnectionCacheHits = 0
   private cloudConnectionCacheMisses = 0
   private configuredOriginDbValue: string | undefined = undefined
-  private readonly db: AccountSqliteDb
+  private originDirty = false
+  private readonly dirtyConnectionAccounts = new Set<string>()
+  private readonly dirtyWorkspacePlaces = new Set<string>()
+  private readonly sql: SqlDriverPort
   private readonly store: CollabStore
+  private readyPromise: Promise<void>
+  private writeQueue: Promise<void> = Promise.resolve()
 
-  constructor(ctx: Context, account: Pick<AccountService, 'database' | 'store'>) {
+  constructor(ctx: Context, account: Pick<AccountService, 'store'>) {
     super(ctx, 'cloudBridge')
-    this.db = account.database
     this.store = account.store
+    this.sql = account.store.sql
+    this.readyPromise = this.hydrateFromSqlAsync().catch(() => undefined)
 
     ctx.effect(() => {
       return ctx.on('workspace/deleted', ({ workspaceId }) => {
-        if (workspaceId) this.workspacePlaceCache.delete(workspaceId)
+        if (workspaceId) {
+          this.workspacePlaceCache.delete(workspaceId)
+          this.persistedCloudWorkspaces.delete(workspaceId)
+        }
       })
     }, 'cloud-bridge.workspace-place-cache')
+
+    ctx.effect(
+      () => () => {
+        void this.flushWritesAsync().catch(() => undefined)
+      },
+      'cloud-bridge.write-queue',
+    )
 
     let attachedObs: ObservabilityPort | undefined
     let detachObs: (() => void) | undefined
@@ -110,6 +130,91 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
     })
   }
 
+  ready(): Promise<void> {
+    return this.readyPromise
+  }
+
+  flushWritesAsync(): Promise<void> {
+    return this.writeQueue
+  }
+
+  private enqueueWrite(fn: () => Promise<void>): void {
+    this.writeQueue = this.writeQueue
+      .then(() => fn())
+      .catch(() => undefined)
+  }
+
+  private async hydrateFromSqlAsync(): Promise<void> {
+    const [originRow, connRows, placeRows] = await Promise.all([
+      this.sql
+        .queryOne<{ value?: string }>(`SELECT value FROM collab_state WHERE key = 'cloud_remote_origin'`)
+        .catch(() => null),
+      this.sql
+        .query<{
+          local_account_id: string
+          origin: string
+          remote_account_id: string
+          remote_name: string
+          remote_email: string
+          token: string
+          connected_at: number
+          active: number
+        }>(
+          `SELECT local_account_id, origin, remote_account_id, remote_name, remote_email, token, connected_at, active
+           FROM cloud_connections
+           ORDER BY active DESC, connected_at DESC`,
+        )
+        .catch(() => []),
+      this.sql
+        .query<{ workspace_id: string; place: string }>('SELECT workspace_id, place FROM workspace_place')
+        .catch(() => []),
+    ])
+
+    if (!this.originDirty && this.configuredOriginDbValue === undefined) {
+      this.configuredOriginDbValue = String(originRow?.value ?? '').trim().replace(/\/+$/, '')
+    }
+
+    const grouped = new Map<string, Array<CloudConnection & { active: boolean }>>()
+    for (const row of connRows) {
+      const accId = row.local_account_id
+      if (this.dirtyConnectionAccounts.has(accId)) continue
+      const list = grouped.get(accId) ?? []
+      list.push({ ...this.cloudRow(row), active: Number(row.active) === 1 })
+      grouped.set(accId, list)
+    }
+    for (const [accId, list] of grouped) {
+      this.connectionsByAccount.set(accId, list)
+      const activeConn = list.find((item) => item.active)
+      setBounded(
+        this.cloudConnectionCache,
+        accId,
+        activeConn ? this.stripActive(activeConn) : null,
+        CLOUD_CONNECTION_CACHE_MAX_ENTRIES,
+      )
+    }
+
+    for (const row of placeRows) {
+      const wsId = String(row.workspace_id ?? '').trim()
+      if (!wsId || this.dirtyWorkspacePlaces.has(wsId)) continue
+      if (row.place === 'cloud') {
+        this.persistedCloudWorkspaces.add(wsId)
+        setBounded(this.workspacePlaceCache, wsId, 'cloud', WORKSPACE_PLACE_CACHE_MAX_ENTRIES)
+      }
+    }
+  }
+
+  private stripActive(entry: CloudConnection & { active: boolean }): CloudConnection {
+    return {
+      localAccountId: entry.localAccountId,
+      origin: entry.origin,
+      remoteAccountId: entry.remoteAccountId,
+      remoteName: entry.remoteName,
+      remoteEmail: entry.remoteEmail,
+      token: entry.token,
+      connectedAt: entry.connectedAt,
+    }
+  }
+
   getWorkspacePlaceCacheStats(): CacheStatsSnapshot {
     return {
       size: this.workspacePlaceCache.size,
@@ -135,29 +240,25 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
 
   configuredCloudOrigin(): string {
     if (!getRuntimePolicy().allowCloudLinking) return ''
-    if (this.configuredOriginDbValue === undefined) {
-      const row = this.db
-        .prepare(`SELECT value FROM collab_state WHERE key = 'cloud_remote_origin'`)
-        .get() as { value?: string } | undefined
-      this.configuredOriginDbValue = String(row?.value ?? '').trim().replace(/\/+$/, '')
-    }
-    return this.configuredOriginDbValue || hostRemoteOrigin()
+    return (this.configuredOriginDbValue ?? '') || hostRemoteOrigin()
   }
 
   setConfiguredCloudOrigin(raw: string): string {
     if (!getRuntimePolicy().allowCloudLinking) throw new CollabError('服务端不能配置远程云端地址', 400)
     const normalized = normalizeCloudOrigin(raw)
-    if (normalized) {
-      this.db
-        .prepare(
+    this.originDirty = true
+    this.configuredOriginDbValue = normalized
+    this.enqueueWrite(async () => {
+      if (normalized) {
+        await this.sql.execute(
           `INSERT INTO collab_state (key, value) VALUES ('cloud_remote_origin', ?)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+          [normalized],
         )
-        .run(normalized)
-    } else {
-      this.db.prepare(`DELETE FROM collab_state WHERE key = 'cloud_remote_origin'`).run()
-    }
-    this.configuredOriginDbValue = normalized
+      } else {
+        await this.sql.execute(`DELETE FROM collab_state WHERE key = 'cloud_remote_origin'`)
+      }
+    })
     return this.configuredCloudOrigin()
   }
 
@@ -169,46 +270,19 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
       return this.cloudConnectionCache.get(cleanId) ?? null
     }
     this.cloudConnectionCacheMisses += 1
-    const row = this.db
-      .prepare(
-        `SELECT local_account_id, origin, remote_account_id, remote_name, remote_email, token, connected_at
-         FROM cloud_connections WHERE local_account_id = ? AND active = 1
-         ORDER BY connected_at DESC LIMIT 1`,
-      )
-      .get(cleanId) as
-      | {
-          local_account_id: string
-          origin: string
-          remote_account_id: string
-          remote_name: string
-          remote_email: string
-          token: string
-          connected_at: number
-        }
-      | undefined
-    const conn = row ? this.cloudRow(row) : null
+    const list = this.connectionsByAccount.get(cleanId) ?? []
+    const active = list.find((item) => item.active)
+    const conn = active ? this.stripActive(active) : null
     setBounded(this.cloudConnectionCache, cleanId, conn, CLOUD_CONNECTION_CACHE_MAX_ENTRIES)
     return conn
   }
 
   listCloudConnections(localAccountId: string): Array<CloudConnection & { active: boolean }> {
-    const rows = this.db
-      .prepare(
-        `SELECT local_account_id, origin, remote_account_id, remote_name, remote_email, token, connected_at, active
-         FROM cloud_connections WHERE local_account_id = ?
-         ORDER BY active DESC, connected_at DESC`,
-      )
-      .all(localAccountId) as Array<{
-        local_account_id: string
-        origin: string
-        remote_account_id: string
-        remote_name: string
-        remote_email: string
-        token: string
-        connected_at: number
-        active: number
-      }>
-    return rows.map((row) => ({ ...this.cloudRow(row), active: row.active === 1 }))
+    const list = this.connectionsByAccount.get(localAccountId) ?? []
+    return list
+      .slice()
+      .sort((a, b) => Number(b.active) - Number(a.active) || b.connectedAt - a.connectedAt)
+      .map((item) => ({ ...item }))
   }
 
   private cloudRow(row: {
@@ -227,7 +301,7 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
       remoteName: row.remote_name,
       remoteEmail: row.remote_email,
       token: row.token,
-      connectedAt: row.connected_at,
+      connectedAt: Number(row.connected_at) || 0,
     }
   }
 
@@ -275,12 +349,16 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
       cached && cached.origin === origin && cached.remoteAccountId === remoteAccountId
     if (nextName && nextEmail) {
       if (matchesCached && cached.remoteName === nextName && cached.remoteEmail === nextEmail) return
-      this.db
-        .prepare(
-          `UPDATE cloud_connections SET remote_name = ?, remote_email = ?
-           WHERE local_account_id = ? AND origin = ? AND remote_account_id = ?`,
-        )
-        .run(nextName, nextEmail, localAccountId, origin, remoteAccountId)
+      this.dirtyConnectionAccounts.add(localAccountId)
+      const list = this.connectionsByAccount.get(localAccountId)
+      if (list) {
+        for (const item of list) {
+          if (item.origin === origin && item.remoteAccountId === remoteAccountId) {
+            item.remoteName = nextName
+            item.remoteEmail = nextEmail
+          }
+        }
+      }
       if (matchesCached) {
         setBounded(
           this.cloudConnectionCache,
@@ -291,14 +369,24 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
       } else {
         this.cloudConnectionCache.delete(localAccountId)
       }
+      this.enqueueWrite(async () => {
+        await this.sql.execute(
+          `UPDATE cloud_connections SET remote_name = ?, remote_email = ?
+           WHERE local_account_id = ? AND origin = ? AND remote_account_id = ?`,
+          [nextName, nextEmail, localAccountId, origin, remoteAccountId],
+        )
+      })
     } else if (nextName) {
       if (matchesCached && cached.remoteName === nextName) return
-      this.db
-        .prepare(
-          `UPDATE cloud_connections SET remote_name = ?
-           WHERE local_account_id = ? AND origin = ? AND remote_account_id = ?`,
-        )
-        .run(nextName, localAccountId, origin, remoteAccountId)
+      this.dirtyConnectionAccounts.add(localAccountId)
+      const list = this.connectionsByAccount.get(localAccountId)
+      if (list) {
+        for (const item of list) {
+          if (item.origin === origin && item.remoteAccountId === remoteAccountId) {
+            item.remoteName = nextName
+          }
+        }
+      }
       if (matchesCached) {
         setBounded(
           this.cloudConnectionCache,
@@ -309,31 +397,18 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
       } else {
         this.cloudConnectionCache.delete(localAccountId)
       }
+      this.enqueueWrite(async () => {
+        await this.sql.execute(
+          `UPDATE cloud_connections SET remote_name = ?
+           WHERE local_account_id = ? AND origin = ? AND remote_account_id = ?`,
+          [nextName, localAccountId, origin, remoteAccountId],
+        )
+      })
     }
   }
 
   saveCloudConnection(input: Omit<CloudConnection, 'connectedAt'> & { connectedAt?: number }): CloudConnection {
     const connectedAt = input.connectedAt ?? Date.now()
-    // 每个本地主机可配置多个远程连接，同一时间仅激活一个；同一个远程服务器地址只绑定一个云端账号。
-    this.db.prepare('UPDATE cloud_connections SET active = 0 WHERE local_account_id = ?').run(input.localAccountId)
-    this.db
-      .prepare('DELETE FROM cloud_connections WHERE local_account_id = ? AND origin = ?')
-      .run(input.localAccountId, input.origin)
-    this.db
-      .prepare(
-        `INSERT INTO cloud_connections
-          (local_account_id, origin, remote_account_id, remote_name, remote_email, token, connected_at, active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
-      )
-      .run(
-        input.localAccountId,
-        input.origin,
-        input.remoteAccountId,
-        input.remoteName,
-        input.remoteEmail,
-        input.token,
-        connectedAt,
-      )
     const conn: CloudConnection = {
       localAccountId: input.localAccountId,
       origin: input.origin,
@@ -343,24 +418,56 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
       token: input.token,
       connectedAt,
     }
+    this.dirtyConnectionAccounts.add(input.localAccountId)
+    const prev = this.connectionsByAccount.get(input.localAccountId) ?? []
+    const next = prev
+      .filter((item) => item.origin !== input.origin)
+      .map((item) => ({ ...item, active: false }))
+    next.unshift({ ...conn, active: true })
+    this.connectionsByAccount.set(input.localAccountId, next)
     setBounded(this.cloudConnectionCache, input.localAccountId, conn, CLOUD_CONNECTION_CACHE_MAX_ENTRIES)
+
+    this.enqueueWrite(async () => {
+      await this.sql.transaction(async (tx) => {
+        await tx.execute('UPDATE cloud_connections SET active = 0 WHERE local_account_id = ?', [input.localAccountId])
+        await tx.execute('DELETE FROM cloud_connections WHERE local_account_id = ? AND origin = ?', [
+          input.localAccountId,
+          input.origin,
+        ])
+        await tx.execute(
+          `INSERT INTO cloud_connections
+            (local_account_id, origin, remote_account_id, remote_name, remote_email, token, connected_at, active)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+          [
+            input.localAccountId,
+            input.origin,
+            input.remoteAccountId,
+            input.remoteName,
+            input.remoteEmail,
+            input.token,
+            connectedAt,
+          ],
+        )
+      })
+    })
     return conn
   }
 
   /** 已关联的云端身份。当前请求没有账号时，一台设备只有一条关联也可以取到。 */
   linkedCloud(localAccountId = currentAccountId()): CloudConnection | null {
     if (localAccountId) return this.cloudConnection(localAccountId)
-    const rows = this.db
-      .prepare('SELECT local_account_id FROM cloud_connections WHERE active = 1')
-      .all() as Array<{ local_account_id: string }>
-    if (rows.length !== 1) return null
-    return this.cloudConnection(rows[0]?.local_account_id ?? '')
+    const activeAccounts: string[] = []
+    for (const [accId, list] of this.connectionsByAccount) {
+      if (list.some((item) => item.active)) activeAccounts.push(accId)
+    }
+    if (activeAccounts.length !== 1) return null
+    return this.cloudConnection(activeAccounts[0] ?? '')
   }
 
   /** 统一的桌面端云端空间目标解析，收敛各模块重复判断。 */
   resolveCloudTarget(workspaceId = '', localAccountId = currentAccountId()): RemoteCloudTargetPort | null {
     if (!getRuntimePolicy().allowCloudLinking) return null
-    const targetWorkspace = workspaceId || this.store.activeWorkspaceId() || ''
+    const targetWorkspace = workspaceId || this.store.peekActiveWorkspaceId() || ''
     if (!targetWorkspace || this.workspaceLocation(targetWorkspace) !== 'cloud') return null
     const connection = (localAccountId ? this.cloudConnection(localAccountId) : null) ?? this.linkedCloud(localAccountId)
     if (!connection?.origin || !connection.token) return null
@@ -368,13 +475,14 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
   }
 
   /** 当断开或切换云端账号时，若当前仍停留在云端空间，自动回落到本机空间，避免持续 401 或跨服务器串空间。 */
-  fallbackToDeviceWorkspace(localAccountId: string): string {
+  async fallbackToDeviceWorkspaceAsync(localAccountId: string): Promise<string> {
     if (!getRuntimePolicy().allowCloudLinking) return ''
-    const active = this.store.activeWorkspaceId()
+    const active = await this.store.activeWorkspaceIdAsync()
     if (!active || this.workspaceLocation(active) !== 'cloud') return active ?? ''
-    const device = this.store.listWorkspaces(localAccountId).find((ws) => this.workspaceLocation(ws.id) === 'device')
+    const workspaces = await this.store.listWorkspacesAsync(localAccountId)
+    const device = workspaces.find((ws) => this.workspaceLocation(ws.id) === 'device')
     if (device) {
-      this.store.setActive(localAccountId, device.id)
+      await this.store.setActiveAsync(localAccountId, device.id)
       return device.id
     }
     return ''
@@ -383,37 +491,57 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
   /** 远端已删除空间但本地名称不匹配时，兜底清理本地缓存记录与 workspace_place，避免留下僵尸空间。 */
   purgeWorkspaceCache(workspaceId: string): void {
     this.clearWorkspacePlace(workspaceId)
-    this.db.prepare('DELETE FROM memberships WHERE workspace_id = ?').run(workspaceId)
-    this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(workspaceId)
     this.store.invalidateWorkspaceCaches?.(workspaceId)
+    this.enqueueWrite(async () => {
+      await this.sql.transaction(async (tx) => {
+        await tx.execute('DELETE FROM workspace_members WHERE workspace_id = ?', [workspaceId])
+        await tx.execute('DELETE FROM workspaces WHERE id = ?', [workspaceId])
+      })
+    })
   }
 
   /** 断开当前连接，保留已配置的远程连接记录。 */
   disconnectCloud(localAccountId: string): void {
-    this.db.prepare('UPDATE cloud_connections SET active = 0 WHERE local_account_id = ?').run(localAccountId)
+    this.dirtyConnectionAccounts.add(localAccountId)
+    const list = this.connectionsByAccount.get(localAccountId)
+    if (list) {
+      for (const item of list) item.active = false
+    }
     setBounded(this.cloudConnectionCache, localAccountId, null, CLOUD_CONNECTION_CACHE_MAX_ENTRIES)
-    this.fallbackToDeviceWorkspace(localAccountId)
+    this.enqueueWrite(async () => {
+      await this.sql.execute('UPDATE cloud_connections SET active = 0 WHERE local_account_id = ?', [localAccountId])
+    })
+    void this.fallbackToDeviceWorkspaceAsync(localAccountId).catch(() => undefined)
   }
 
   activateCloud(localAccountId: string, origin: string, remoteAccountId: string): CloudConnection {
-    const row = this.db
-      .prepare(
-        `SELECT token FROM cloud_connections
-         WHERE local_account_id = ? AND origin = ? AND remote_account_id = ?`,
-      )
-      .get(localAccountId, origin, remoteAccountId) as { token?: string } | undefined
-    if (!row?.token) throw new CollabError('还没有关联这个云端账号', 404)
+    const list = this.connectionsByAccount.get(localAccountId) ?? []
+    const target = list.find((item) => item.origin === origin && item.remoteAccountId === remoteAccountId)
+    if (!target?.token) throw new CollabError('还没有关联这个云端账号', 404)
     const previous = this.cloudConnection(localAccountId)
-    this.db.prepare('UPDATE cloud_connections SET active = 0 WHERE local_account_id = ?').run(localAccountId)
-    this.db
-      .prepare(
-        `UPDATE cloud_connections SET active = 1, connected_at = ?
-         WHERE local_account_id = ? AND origin = ? AND remote_account_id = ?`,
-      )
-      .run(Date.now(), localAccountId, origin, remoteAccountId)
+    const now = Date.now()
+    this.dirtyConnectionAccounts.add(localAccountId)
+    for (const item of list) {
+      if (item === target) {
+        item.active = true
+        item.connectedAt = now
+      } else {
+        item.active = false
+      }
+    }
     this.cloudConnectionCache.delete(localAccountId)
+    this.enqueueWrite(async () => {
+      await this.sql.transaction(async (tx) => {
+        await tx.execute('UPDATE cloud_connections SET active = 0 WHERE local_account_id = ?', [localAccountId])
+        await tx.execute(
+          `UPDATE cloud_connections SET active = 1, connected_at = ?
+           WHERE local_account_id = ? AND origin = ? AND remote_account_id = ?`,
+          [now, localAccountId, origin, remoteAccountId],
+        )
+      })
+    })
     if (previous && (previous.origin !== origin || previous.remoteAccountId !== remoteAccountId)) {
-      this.fallbackToDeviceWorkspace(localAccountId)
+      void this.fallbackToDeviceWorkspaceAsync(localAccountId).catch(() => undefined)
     }
     return this.cloudConnection(localAccountId)!
   }
@@ -425,12 +553,23 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
       return
     }
     const active = this.cloudConnection(localAccountId)
-    this.db
-      .prepare('DELETE FROM cloud_connections WHERE local_account_id = ? AND origin = ?')
-      .run(localAccountId, normalized)
+    this.dirtyConnectionAccounts.add(localAccountId)
+    const list = this.connectionsByAccount.get(localAccountId)
+    if (list) {
+      this.connectionsByAccount.set(
+        localAccountId,
+        list.filter((item) => item.origin !== normalized),
+      )
+    }
     this.cloudConnectionCache.delete(localAccountId)
+    this.enqueueWrite(async () => {
+      await this.sql.execute('DELETE FROM cloud_connections WHERE local_account_id = ? AND origin = ?', [
+        localAccountId,
+        normalized,
+      ])
+    })
     if (active && active.origin === normalized) {
-      this.fallbackToDeviceWorkspace(localAccountId)
+      void this.fallbackToDeviceWorkspaceAsync(localAccountId).catch(() => undefined)
     }
   }
 
@@ -444,10 +583,7 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
       return cached
     }
     this.workspacePlaceCacheMisses += 1
-    const row = this.db.prepare('SELECT place FROM workspace_place WHERE workspace_id = ?').get(wsId) as
-      | { place?: string }
-      | undefined
-    const place: 'device' | 'cloud' = row?.place === 'cloud' ? 'cloud' : 'device'
+    const place: 'device' | 'cloud' = this.persistedCloudWorkspaces.has(wsId) ? 'cloud' : 'device'
     setBounded(this.workspacePlaceCache, wsId, place, WORKSPACE_PLACE_CACHE_MAX_ENTRIES)
     return place
   }
@@ -456,27 +592,47 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
     const wsId = String(workspaceId ?? '').trim()
     if (!wsId) return
     if (this.workspacePlaceCache.get(wsId) === 'cloud') return
-    const existing = this.db.prepare('SELECT place FROM workspace_place WHERE workspace_id = ?').get(wsId) as
-      | { place?: string }
-      | undefined
-    if (existing?.place === 'cloud') {
+    this.dirtyWorkspacePlaces.add(wsId)
+    if (this.persistedCloudWorkspaces.has(wsId)) {
       setBounded(this.workspacePlaceCache, wsId, 'cloud', WORKSPACE_PLACE_CACHE_MAX_ENTRIES)
       return
     }
-    this.db
-      .prepare(
+    this.persistedCloudWorkspaces.add(wsId)
+    setBounded(this.workspacePlaceCache, wsId, 'cloud', WORKSPACE_PLACE_CACHE_MAX_ENTRIES)
+    this.enqueueWrite(async () => {
+      await this.sql.execute(
         `INSERT INTO workspace_place (workspace_id, place) VALUES (?, 'cloud')
          ON CONFLICT(workspace_id) DO UPDATE SET place = 'cloud'`,
+        [wsId],
       )
-      .run(wsId)
+    })
+  }
+
+  async markCloudWorkspaceInTxAsync(workspaceId: string, tx: SqlTx): Promise<void> {
+    const wsId = String(workspaceId ?? '').trim()
+    if (!wsId) return
+    if (this.workspacePlaceCache.get(wsId) === 'cloud') return
+    this.dirtyWorkspacePlaces.add(wsId)
+    if (!this.persistedCloudWorkspaces.has(wsId)) {
+      await tx.execute(
+        `INSERT INTO workspace_place (workspace_id, place) VALUES (?, 'cloud')
+         ON CONFLICT(workspace_id) DO UPDATE SET place = 'cloud'`,
+        [wsId],
+      )
+      this.persistedCloudWorkspaces.add(wsId)
+    }
     setBounded(this.workspacePlaceCache, wsId, 'cloud', WORKSPACE_PLACE_CACHE_MAX_ENTRIES)
   }
 
   clearWorkspacePlace(workspaceId: string): void {
     const wsId = String(workspaceId ?? '').trim()
     if (!wsId) return
-    this.db.prepare('DELETE FROM workspace_place WHERE workspace_id = ?').run(wsId)
+    this.dirtyWorkspacePlaces.add(wsId)
+    this.persistedCloudWorkspaces.delete(wsId)
     this.workspacePlaceCache.delete(wsId)
+    this.enqueueWrite(async () => {
+      await this.sql.execute('DELETE FROM workspace_place WHERE workspace_id = ?', [wsId])
+    })
   }
 
   async proxyWorkspaceJson(
@@ -515,7 +671,7 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
     const reqRoute = route as RouteContext
     const connection = this.linkedCloud(localAccountId)
     if (!connection) return null
-    const activeWorkspaceId = opts?.workspaceId ?? this.store.activeWorkspaceId()
+    const activeWorkspaceId = opts?.workspaceId ?? (await this.store.activeWorkspaceIdAsync())
     const cloudWorkspaceId =
       activeWorkspaceId && this.workspaceLocation(activeWorkspaceId) === 'cloud' ? activeWorkspaceId : ''
     const method = reqRoute.req.method ?? 'GET'

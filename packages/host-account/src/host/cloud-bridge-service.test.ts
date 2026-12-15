@@ -7,10 +7,11 @@ import { Context } from 'cordis'
 import { ObservabilityService } from '@biu/host-observability'
 import { getAccountPort, getCloudBridgePort } from '@biu/host-runtime/ports'
 import { emitWorkspaceDeleted } from '@biu/host-runtime/tenant-state'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import * as account from './index.ts'
 import * as desktopCloudLink from './desktop-cloud-link.ts'
-import { cacheWorkspaceList } from './route-helpers.ts'
+import { cacheWorkspaceListAsync } from './route-helpers.ts'
 import { CollabStore } from './store.ts'
 
 const dirs: string[] = []
@@ -32,18 +33,20 @@ test('host-account activates without http service (cloud-worker profile) and phy
   assert.deepEqual(account.inject, [])
 
   const ctx = new Context()
+  const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
   try {
-    await ctx.plugin(account, { sqlitePath: join(dir, 'biu.sqlite') })
+    await ctx.plugin(account, { sqlDriver: driver })
     const accountSvc = getAccountPort(ctx) as account.AccountService | undefined
     assert.ok(accountSvc, 'AccountService should activate immediately without http')
     assert.equal(getCloudBridgePort(ctx), undefined, 'cloudBridge must not be registered in headless cloud mode')
 
-    const ada = accountSvc.store.register('Ada', Date.now(), 'secret1', 'ada-worker@example.com')
-    const ws = accountSvc.store.createWorkspace(ada.id, 'Worker Space')
+    const ada = await accountSvc.store.registerAsync('Ada', Date.now(), 'secret1', 'ada-worker@example.com')
+    const ws = await accountSvc.store.createWorkspaceAsync(ada.id, 'Worker Space')
     assert.equal(accountSvc.workspaceLocation(ws.id), 'cloud')
     assert.equal(accountSvc.linkedCloud(ada.id), null)
   } finally {
     await ctx.fiber.dispose()
+    await driver.close()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
   }
@@ -57,17 +60,18 @@ test('desktop-cloud-link registers CloudBridgePort in desktop mode and omits it 
   // 1. Desktop mode: registers cloudBridge service implementing CloudBridgePort
   process.env.BIU_ONLINE = '0'
   const desktopCtx = new Context()
+  const desktopDriver = new SqliteAsyncDriver({ path: join(dir, 'desktop.sqlite') })
   try {
-    await desktopCtx.plugin(account, { sqlitePath: join(dir, 'desktop.sqlite') })
+    await desktopCtx.plugin(account, { sqlDriver: desktopDriver })
     await desktopCtx.plugin(desktopCloudLink)
 
     const accountSvc = desktopCtx.get('account') as account.AccountService
     const bridge = getCloudBridgePort(desktopCtx) as desktopCloudLink.DesktopCloudBridgeService | undefined
     assert.ok(bridge, 'desktop-cloud-link must register cloudBridge service')
 
-    const ada = accountSvc.store.register('Ada', Date.now(), 'secret1', 'ada-desktop@example.com')
-    const localWs = accountSvc.store.createWorkspace(ada.id, 'Local Space')
-    accountSvc.store.setActive(ada.id, localWs.id)
+    const ada = await accountSvc.store.registerAsync('Ada', Date.now(), 'secret1', 'ada-desktop@example.com')
+    const localWs = await accountSvc.store.createWorkspaceAsync(ada.id, 'Local Space')
+    await accountSvc.store.setActiveAsync(ada.id, localWs.id)
 
     assert.equal(bridge.setConfiguredCloudOrigin('https://cloud.biu.example/'), 'https://cloud.biu.example')
     assert.equal(bridge.configuredCloudOrigin(), 'https://cloud.biu.example')
@@ -103,17 +107,20 @@ test('desktop-cloud-link registers CloudBridgePort in desktop mode and omits it 
     assert.equal(bridge.resolveCloudTarget('ws_cloud_1', ada.id), null)
   } finally {
     await desktopCtx.fiber.dispose()
+    await desktopDriver.close()
   }
 
   // 2. Cloud mode: desktop-cloud-link is a no-op and does NOT register cloudBridge
   process.env.BIU_ONLINE = '1'
   const cloudCtx = new Context()
+  const cloudDriver = new SqliteAsyncDriver({ path: join(dir, 'cloud.sqlite') })
   try {
-    await cloudCtx.plugin(account, { sqlitePath: join(dir, 'cloud.sqlite') })
+    await cloudCtx.plugin(account, { sqlDriver: cloudDriver })
     await cloudCtx.plugin(desktopCloudLink)
     assert.equal(getCloudBridgePort(cloudCtx), undefined)
   } finally {
     await cloudCtx.fiber.dispose()
+    await cloudDriver.close()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
   }
@@ -135,13 +142,14 @@ test('DesktopCloudBridgeService.proxyWorkspaceJson forwards auth/body and maps m
   dirs.push(dir)
 
   const ctx = new Context()
+  const driver = new SqliteAsyncDriver({ path: join(dir, 'proxy.sqlite') })
   try {
-    await ctx.plugin(account, { sqlitePath: join(dir, 'proxy.sqlite') })
+    await ctx.plugin(account, { sqlDriver: driver })
     await ctx.plugin(desktopCloudLink)
 
     const accountSvc = ctx.get('account') as account.AccountService
     const bridge = getCloudBridgePort(ctx) as desktopCloudLink.DesktopCloudBridgeService
-    const ada = accountSvc.store.register('Ada', Date.now(), 'secret1', 'ada-proxy@example.com')
+    const ada = await accountSvc.store.registerAsync('Ada', Date.now(), 'secret1', 'ada-proxy@example.com')
 
     // 1. Unlinked account -> 401 CollabError
     await assert.rejects(
@@ -221,6 +229,7 @@ test('DesktopCloudBridgeService.proxyWorkspaceJson forwards auth/body and maps m
   } finally {
     globalThis.fetch = prevFetch
     await ctx.fiber.dispose()
+    await driver.close()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
   }
@@ -296,9 +305,12 @@ test('DesktopCloudBridgeService caches workspace_place, configuredCloudOrigin, a
     },
   } as never)
 
-  const counted = createCountedSqlite(join(dir, 'counted-bridge.sqlite'))
+  const countedPath = join(dir, 'counted-bridge.sqlite')
+  const counted = createCountedSqlite(countedPath)
+  const cacheDriver = new SqliteAsyncDriver({ path: join(dir, 'cache.sqlite') })
+  const countedDriver = new SqliteAsyncDriver({ db: counted.db, path: countedPath, ownsDb: false, migrate: false })
   try {
-    await ctx.plugin(account, { sqlitePath: join(dir, 'cache.sqlite') })
+    await ctx.plugin(account, { sqlDriver: cacheDriver })
     await ctx.plugin(desktopCloudLink)
 
     // All account & cloudBridge caches are registered with observability and expose hits/misses
@@ -340,14 +352,14 @@ test('DesktopCloudBridgeService caches workspace_place, configuredCloudOrigin, a
     assert.equal(cwStats.hits, 1)
 
     // Use a counted SQLite handle to verify zero-SQL cache hits on DesktopCloudBridgeService
-    const countedStore = new CollabStore(counted.db)
+    const countedStore = new CollabStore(countedDriver)
     const bridgeCtx = new Context()
     const bridge = new desktopCloudLink.DesktopCloudBridgeService(bridgeCtx, {
-      database: counted.db,
       store: countedStore,
     })
     try {
-      const ada = countedStore.register('Ada', Date.now(), 'secret1', 'ada-cache@example.com')
+      await bridge.ready()
+      const ada = await countedStore.registerAsync('Ada', Date.now(), 'secret1', 'ada-cache@example.com')
 
       bridge.setConfiguredCloudOrigin('https://cloud.biu.example/')
       bridge.saveCloudConnection({
@@ -359,6 +371,7 @@ test('DesktopCloudBridgeService caches workspace_place, configuredCloudOrigin, a
         token: 'tok_cache_1',
       })
       bridge.markCloudWorkspace('ws_cloud_cached')
+      await bridge.flushWritesAsync()
       assert.equal(bridge.workspaceLocation('ws_cloud_cached'), 'cloud')
       assert.equal(bridge.workspaceLocation('ws_local_cached'), 'device')
 
@@ -399,29 +412,35 @@ test('DesktopCloudBridgeService caches workspace_place, configuredCloudOrigin, a
       bridge.setConfiguredCloudOrigin('')
       assert.equal(bridge.configuredCloudOrigin(), '')
     } finally {
+      await bridge.flushWritesAsync()
       await bridgeCtx.fiber.dispose()
     }
   } finally {
+    await countedDriver.close()
     counted.db.close()
     await ctx.fiber.dispose()
+    await cacheDriver.close()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
   }
 })
 
-test('cacheWorkspaceList batches writes in a single transaction and skips unchanged syncs with zero writes', async () => {
+test('cacheWorkspaceListAsync batches writes in a single transaction and skips unchanged syncs with zero writes', async () => {
   const prevOnline = process.env.BIU_ONLINE
   process.env.BIU_ONLINE = '0'
   const dir = mkdtempSync(join(tmpdir(), 'biu-cache-ws-list-'))
   dirs.push(dir)
 
-  const counted = createCountedSqlite(join(dir, 'wslist.sqlite'))
+  const wsListPath = join(dir, 'wslist.sqlite')
+  const counted = createCountedSqlite(wsListPath)
+  const driver = new SqliteAsyncDriver({ db: counted.db, path: wsListPath, ownsDb: false, migrate: false })
   const ctx = new Context()
   try {
-    const store = new CollabStore(counted.db)
-    const fakeAccount = { database: counted.db, store } as unknown as account.AccountService
+    const store = new CollabStore(driver)
+    const fakeAccount = { store } as unknown as account.AccountService
     const bridge = new desktopCloudLink.DesktopCloudBridgeService(ctx, fakeAccount)
-    const ada = store.register('Ada', Date.now(), 'secret1', 'ada-wslist@example.com')
+    await bridge.ready()
+    const ada = await store.registerAsync('Ada', Date.now(), 'secret1', 'ada-wslist@example.com')
 
     const payload = {
       workspaces: Array.from({ length: 6 }, (_, i) => ({
@@ -435,7 +454,7 @@ test('cacheWorkspaceList batches writes in a single transaction and skips unchan
 
     // First sync: all 6 workspaces written inside ONE BEGIN IMMEDIATE ... COMMIT transaction
     counted.reset()
-    const synced1 = cacheWorkspaceList(fakeAccount, ada.id, payload, bridge)
+    const synced1 = await cacheWorkspaceListAsync(fakeAccount, ada.id, payload, bridge)
     assert.equal(synced1, 6)
     assert.equal(counted.getExecLog().filter((s) => s === 'BEGIN IMMEDIATE').length, 1)
     assert.equal(counted.getExecLog().filter((s) => s === 'COMMIT').length, 1)
@@ -443,7 +462,7 @@ test('cacheWorkspaceList batches writes in a single transaction and skips unchan
 
     // Second identical sync: ZERO writes and ZERO transactions
     counted.reset()
-    const synced2 = cacheWorkspaceList(fakeAccount, ada.id, payload, bridge)
+    const synced2 = await cacheWorkspaceListAsync(fakeAccount, ada.id, payload, bridge)
     assert.equal(synced2, 0)
     assert.equal(counted.getWrites(), 0)
     assert.equal(counted.getExecLog().length, 0)
@@ -453,13 +472,14 @@ test('cacheWorkspaceList batches writes in a single transaction and skips unchan
     const modifiedPayload = {
       workspaces: payload.workspaces.map((ws, idx) => (idx === 0 ? { ...ws, name: 'Cloud Space 1 Updated' } : ws)),
     }
-    const synced3 = cacheWorkspaceList(fakeAccount, ada.id, modifiedPayload, bridge)
+    const synced3 = await cacheWorkspaceListAsync(fakeAccount, ada.id, modifiedPayload, bridge)
     assert.equal(synced3, 1)
     assert.equal(counted.getExecLog().filter((s) => s === 'BEGIN IMMEDIATE').length, 1)
     assert.equal(counted.getExecLog().filter((s) => s === 'COMMIT').length, 1)
     assert.equal(counted.getWrites(), 1)
   } finally {
     await ctx.fiber.dispose()
+    await driver.close()
     counted.db.close()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
@@ -484,14 +504,15 @@ test('GET /api/account/cloud uses SWR with singleflight + cooldown and supports 
     disconnectRevokedSessions() {},
   } as never)
 
+  const driver = new SqliteAsyncDriver({ path: join(dir, 'cloud-swr.sqlite') })
   try {
-    await ctx.plugin(account, { sqlitePath: join(dir, 'cloud-swr.sqlite') })
+    await ctx.plugin(account, { sqlDriver: driver })
     await ctx.plugin(desktopCloudLink)
 
     const accountSvc = ctx.get('account') as account.AccountService
     const bridge = getCloudBridgePort(ctx) as desktopCloudLink.DesktopCloudBridgeService
-    const ada = accountSvc.store.register('Ada', Date.now(), 'secret1', 'ada-cloud-swr@example.com')
-    const session = accountSvc.store.openSession(ada.id, 'desktop')
+    const ada = await accountSvc.store.registerAsync('Ada', Date.now(), 'secret1', 'ada-cloud-swr@example.com')
+    const session = await accountSvc.store.openSessionAsync(ada.id, 'desktop')
     bridge.saveCloudConnection({
       localAccountId: ada.id,
       origin: 'https://cloud.biu.example',
@@ -573,6 +594,7 @@ test('GET /api/account/cloud uses SWR with singleflight + cooldown and supports 
   } finally {
     globalThis.fetch = prevFetch
     await ctx.fiber.dispose()
+    await driver.close()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
   }
@@ -599,16 +621,17 @@ test('GET /api/account/workspaces uses remote-first when uncached, SWR when cach
     disconnectRevokedSessions() {},
   } as never)
 
+  const driver = new SqliteAsyncDriver({ path: join(dir, 'ws-swr.sqlite') })
   try {
-    await ctx.plugin(account, { sqlitePath: join(dir, 'ws-swr.sqlite') })
+    await ctx.plugin(account, { sqlDriver: driver })
     await ctx.plugin(desktopCloudLink)
 
     const accountSvc = ctx.get('account') as account.AccountService
     const bridge = getCloudBridgePort(ctx) as desktopCloudLink.DesktopCloudBridgeService
-    const ada = accountSvc.store.register('Ada', Date.now(), 'secret1', 'ada-ws-swr@example.com')
-    const localWs = accountSvc.store.createWorkspace(ada.id, 'Device Space')
-    accountSvc.store.setActive(ada.id, localWs.id)
-    const session = accountSvc.store.openSession(ada.id, 'desktop')
+    const ada = await accountSvc.store.registerAsync('Ada', Date.now(), 'secret1', 'ada-ws-swr@example.com')
+    const localWs = await accountSvc.store.createWorkspaceAsync(ada.id, 'Device Space')
+    await accountSvc.store.setActiveAsync(ada.id, localWs.id)
+    const session = await accountSvc.store.openSessionAsync(ada.id, 'desktop')
     bridge.saveCloudConnection({
       localAccountId: ada.id,
       origin: 'https://cloud.biu.example',
@@ -736,6 +759,7 @@ test('GET /api/account/workspaces uses remote-first when uncached, SWR when cach
   } finally {
     globalThis.fetch = prevFetch
     await ctx.fiber.dispose()
+    await driver.close()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
   }
@@ -760,16 +784,17 @@ test('background SWR refreshes in desktop-cloud-link and workspace-routes attrib
     disconnectRevokedSessions() {},
   } as never)
 
+  const driver = new SqliteAsyncDriver({ path: join(dir, 'swr-obs.sqlite') })
   try {
-    await ctx.plugin(account, { sqlitePath: join(dir, 'swr-obs.sqlite') })
+    await ctx.plugin(account, { sqlDriver: driver })
     await ctx.plugin(desktopCloudLink)
 
     const accountSvc = ctx.get('account') as account.AccountService
     const bridge = getCloudBridgePort(ctx) as desktopCloudLink.DesktopCloudBridgeService
-    const ada = accountSvc.store.register('Ada', Date.now(), 'secret1', 'ada-swr-obs@example.com')
-    const localWs = accountSvc.store.createWorkspace(ada.id, 'Device Space')
-    accountSvc.store.setActive(ada.id, localWs.id)
-    const session = accountSvc.store.openSession(ada.id, 'desktop')
+    const ada = await accountSvc.store.registerAsync('Ada', Date.now(), 'secret1', 'ada-swr-obs@example.com')
+    const localWs = await accountSvc.store.createWorkspaceAsync(ada.id, 'Device Space')
+    await accountSvc.store.setActiveAsync(ada.id, localWs.id)
+    const session = await accountSvc.store.openSessionAsync(ada.id, 'desktop')
     bridge.saveCloudConnection({
       localAccountId: ada.id,
       origin: 'https://cloud.biu.example',
@@ -779,7 +804,7 @@ test('background SWR refreshes in desktop-cloud-link and workspace-routes attrib
       token: 'tok_swr_obs',
     })
     // Pre-populate a cached cloud workspace so GET /api/account/workspaces takes the background SWR path
-    accountSvc.store.upsertPulledWorkspace({
+    await accountSvc.store.upsertPulledWorkspaceAsync({
       accountId: ada.id,
       id: 'ws_cloud_obs_1',
       name: 'Cloud Old',
@@ -788,6 +813,7 @@ test('background SWR refreshes in desktop-cloud-link and workspace-routes attrib
       createdAt: 100,
     })
     bridge.markCloudWorkspace('ws_cloud_obs_1')
+    await bridge.flushWritesAsync()
 
     const gates: { me?: () => void; ws?: () => void } = {}
     globalThis.fetch = (async (input: string | URL | Request) => {
@@ -866,6 +892,7 @@ test('background SWR refreshes in desktop-cloud-link and workspace-routes attrib
   } finally {
     globalThis.fetch = prevFetch
     await ctx.fiber.dispose()
+    await driver.close()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
   }

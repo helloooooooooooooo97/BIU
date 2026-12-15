@@ -1,5 +1,4 @@
-import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
-import type { SqlDriverPort } from '@biu/host-runtime/ports'
+import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import type { ResourceActivationStore } from '@biu/host-storage/activation'
 import type { AuthorizationService, ResourcePolicyInput, ResourceRole, WorkspaceRole } from './authorization.ts'
 import {
@@ -76,7 +75,6 @@ export class CollabStore {
   readonly activations: ResourceActivationStore
   readonly sql: SqlDriverPort
 
-  private readonly db: SqliteDbHandle
   private readonly core: StoreCore
   private readonly auth: AuthSessionStore
   private readonly workspaces: WorkspaceMemberStore
@@ -85,27 +83,20 @@ export class CollabStore {
   private readonly policyGraph: RecordPolicyGraphStore
   private readonly accessRequests: AccessRequestStore
 
-  constructor(rawDb: SqliteDbHandle, sqlDriver?: SqlDriverPort) {
-    this.core = new StoreCore(rawDb, sqlDriver)
-    this.db = this.core.db
+  constructor(sqlDriver: SqlDriverPort) {
+    this.core = new StoreCore(sqlDriver)
     this.sql = this.core.sql
     this.authorization = this.core.authorization
     this.activations = this.core.activations
     this.workspaces = new WorkspaceMemberStore(this.core, {
-      revokeMcpForMember: (accountId, workspaceId, now) => this.auth.revokeMcpForMember(accountId, workspaceId, now),
       revokeMcpForMemberAsync: (accountId, workspaceId, now, tx) =>
         this.auth.revokeMcpForMemberAsync(accountId, workspaceId, now, tx),
-      flushLastSeenUpdates: () => this.auth.flushLastSeenUpdates(),
       flushLastSeenUpdatesAsync: () => this.auth.flushLastSeenUpdatesAsync(),
     })
     this.auth = new AuthSessionStore(this.core, {
-      listWorkspaces: (accountId) => this.workspaces.listWorkspaces(accountId),
       listWorkspacesAsync: (accountId) => this.workspaces.listWorkspacesAsync(accountId),
-      createWorkspace: (ownerId, name, now, ownTransaction) =>
-        this.workspaces.createWorkspace(ownerId, name, now, ownTransaction),
       createWorkspaceAsync: (ownerId, name, now, tx) =>
         this.workspaces.createWorkspaceAsync(ownerId, name, now, tx),
-      listMembers: (actorId, workspaceId, now) => this.workspaces.members(actorId, workspaceId, now),
       listMembersAsync: (actorId, workspaceId, now) => this.workspaces.membersAsync(actorId, workspaceId, now),
       findMemberAsync: (actorId, workspaceId, memberId, now) =>
         this.workspaces.memberProfileAsync(actorId, workspaceId, memberId, now),
@@ -123,8 +114,6 @@ export class CollabStore {
       }
     })
     this.recordAccessStore = new RecordAccessStore(this.core, {
-      cleanupExternalMembership: (workspaceId, accountId) =>
-        this.workspaces.cleanupExternalMembership(workspaceId, accountId),
       cleanupExternalMembershipAsync: (workspaceId, accountId, tx) =>
         this.workspaces.cleanupExternalMembershipAsync(workspaceId, accountId, tx),
     })
@@ -240,35 +229,11 @@ export class CollabStore {
   }
 
   // ---------------------------------------------------------------------------
-  // Workspace permission policy, membership lookups, active state & presence
+  // Pure in-memory helpers, cache management & scopes
   // ---------------------------------------------------------------------------
 
-  workspacePermissionPolicy(workspaceId: string): WorkspacePermissionPolicy {
-    return this.core.workspacePermissionPolicy(workspaceId)
-  }
-
-  isExternalShareAllowed(workspaceId: string, collection: string): boolean {
-    return this.core.isExternalShareAllowed(workspaceId, collection)
-  }
-
-  isSuperAdmin(accountId?: string | null) {
-    return this.core.isSuperAdmin(accountId)
-  }
-
-  activeWorkspaceId() {
-    return this.core.activeWorkspaceId()
-  }
-
-  isMember(accountId: string, workspaceId: string) {
-    return this.core.isMember(accountId, workspaceId)
-  }
-
-  memberRole(accountId: string, workspaceId: string): WorkspaceRole | null {
-    return this.core.memberRole(accountId, workspaceId)
-  }
-
-  memberById(workspaceId: string, accountId: string) {
-    return this.core.memberById(workspaceId, accountId)
+  peekActiveWorkspaceId(): string | null {
+    return this.core.peekActiveWorkspaceId()
   }
 
   recordActivity(input: Parameters<StoreCore['recordActivity']>[0]) {
@@ -277,14 +242,6 @@ export class CollabStore {
 
   noteActiveAccount(accountId: string, now = Date.now()) {
     return this.core.noteActiveAccount(accountId, now)
-  }
-
-  homeWorkspaceId() {
-    return this.core.homeWorkspaceId()
-  }
-
-  membership() {
-    return this.core.membership()
   }
 
   clearCaches() {
@@ -305,482 +262,19 @@ export class CollabStore {
     this.core.invalidateRemoteRecordPolicyCaches(workspaceId, collection, recordId)
   }
 
-  flushLastSeenUpdates() {
-    return this.auth.flushLastSeenUpdates()
-  }
-
-  setActive(actorId: string, workspaceId: string) {
-    return this.core.setActive(actorId, workspaceId)
-  }
-
-  accountActiveWorkspace(accountId: string) {
-    return this.core.accountActiveWorkspace(accountId)
-  }
-
-  // ---------------------------------------------------------------------------
-  // Auth, accounts, sessions, MCP credentials & activity
-  // ---------------------------------------------------------------------------
-
-  registerAsync(name: string, now = Date.now(), password = '', email = ''): Promise<Account & { token: string }> {
-    return this.auth.registerAsync(name, now, password, email)
-  }
-
-  loginAsync(email: string, password: string, deviceName = '浏览器'): Promise<Account & { token: string }> {
-    return this.auth.loginAsync(email, password, deviceName)
-  }
-
-  register(name: string, now = Date.now(), password = '', email = ''): Account & { token: string } {
-    return this.auth.register(name, now, password, email)
-  }
-
-  login(email: string, password: string, deviceName = '浏览器'): Account & { token: string } {
-    return this.auth.login(email, password, deviceName)
-  }
-
-  assertPasswordAsync(accountId: string, password: string) {
-    return this.auth.assertPasswordAsync(accountId, password)
-  }
-
-  changePasswordAsync(accountId: string, currentPassword: string, nextPassword: string, keepToken = '', now = Date.now()) {
-    return this.auth.changePasswordAsync(accountId, currentPassword, nextPassword, keepToken, now)
-  }
-
-  enter(accountId: string) {
-    return this.auth.enter(accountId)
-  }
-
-  openSession(accountId: string, deviceName = '', expiresAt: number | null = null, now = Date.now()) {
-    return this.auth.openSession(accountId, deviceName, expiresAt, now)
-  }
-
-  tenantForRecord(collection: string, recordId: string) {
-    return this.auth.tenantForRecord(collection, recordId)
-  }
-
-  accountByToken(token: string, now = Date.now()): Account | null {
-    return this.auth.accountByToken(token, now)
-  }
-
-  sessionIdByToken(token: string, now = Date.now()): string | null {
-    return this.auth.sessionIdByToken(token, now)
-  }
-
-  isSessionActive(accountId: string, sessionId: string, now = Date.now()): boolean {
-    return this.auth.isSessionActive(accountId, sessionId, now)
-  }
-
-  // ---------------------------------------------------------------------------
-  // Workspaces, members, invites, profiles & preferences
-  // ---------------------------------------------------------------------------
-
-  createWorkspace(ownerId: string, name: string, now = Date.now(), ownTransaction = true): Workspace {
-    return this.workspaces.createWorkspace(ownerId, name, now, ownTransaction)
-  }
-
-  renameWorkspace(actorId: string, workspaceId: string, name: string): Workspace {
-    return this.workspaces.renameWorkspace(actorId, workspaceId, name)
-  }
-
-  deleteWorkspace(actorId: string, workspaceId: string, confirmName: string) {
-    return this.workspaces.deleteWorkspace(actorId, workspaceId, confirmName)
-  }
-
-  addMember(actorId: string, workspaceId: string, accountId: string, now = Date.now()) {
-    return this.workspaces.addMember(actorId, workspaceId, accountId, now)
-  }
-
-  addMemberByEmail(actorId: string, workspaceId: string, email: string, now = Date.now()) {
-    return this.workspaces.addMemberByEmail(actorId, workspaceId, email, now)
-  }
-
-  members(actorId: string, workspaceId: string, now = Date.now()) {
-    return this.workspaces.members(actorId, workspaceId, now)
-  }
-
-  rememberLanMember(workspaceId: string, deviceCode: string, now = Date.now()) {
-    return this.workspaces.rememberLanMember(workspaceId, deviceCode, now)
-  }
-
-  removeMember(
-    actorId: string,
-    workspaceId: string,
-    accountId: string,
-    options: { transferToAccountId?: string; transferAccessRules?: boolean } = {},
-  ) {
-    return this.workspaces.removeMember(actorId, workspaceId, accountId, options)
-  }
-
-  updateMemberRole(actorId: string, workspaceId: string, accountId: string, role: WorkspaceRole) {
-    return this.workspaces.updateMemberRole(actorId, workspaceId, accountId, role)
-  }
-
-  workspaceOwnerId(workspaceId: string): string | null {
-    return this.workspaces.workspaceOwnerId(workspaceId)
-  }
-
-  workspaceProfile(actorId: string) {
-    return this.workspaces.workspaceProfile(actorId)
-  }
-
-  workspacePerson(actorId: string) {
-    return this.workspaces.workspacePerson(actorId)
-  }
-
-  publicMemberProfile(workspaceId: string, accountId: string): { accountId: string; name: string; avatar: string } | null {
-    return this.workspaces.publicMemberProfile(workspaceId, accountId)
-  }
-
-  saveWorkspaceProfile(actorId: string, patch: { name?: string; avatar?: string }) {
-    return this.workspaces.saveWorkspaceProfile(actorId, patch)
-  }
-
-  workspacePrefs(actorId: string, requestedWorkspaceId = '') {
-    return this.workspaces.workspacePrefs(actorId, requestedWorkspaceId)
-  }
-
-  saveWorkspacePrefs(
-    actorId: string,
-    patch: Parameters<WorkspaceMemberStore['saveWorkspacePrefs']>[1],
-    requestedWorkspaceId = '',
-  ) {
-    return this.workspaces.saveWorkspacePrefs(actorId, patch, requestedWorkspaceId)
-  }
-
-  upsertPulledWorkspace(input: Parameters<WorkspaceMemberStore['upsertPulledWorkspace']>[0]) {
-    return this.workspaces.upsertPulledWorkspace(input)
-  }
-
-  listWorkspaces(accountId: string): Workspace[] {
-    return this.workspaces.listWorkspaces(accountId)
-  }
-
-  // ---------------------------------------------------------------------------
-  // Plugins: takedowns, user installs, public releases & loads
-  // ---------------------------------------------------------------------------
-
-  isPluginTakenDown(pluginId: string): boolean {
-    return this.plugins.isPluginTakenDown(pluginId)
-  }
-
-  getPluginTakedown(pluginId: string) {
-    return this.plugins.getPluginTakedown(pluginId)
-  }
-
-  setPluginTakedown(
-    pluginId: string,
-    active: boolean,
-    opts?: { reason?: string; byAccountId?: string; now?: number },
-  ) {
-    return this.plugins.setPluginTakedown(pluginId, active, opts)
-  }
-
-  getUserPluginInstall(accountId: string, workspaceId: string, pluginId: string) {
-    return this.plugins.getUserPluginInstall(accountId, workspaceId, pluginId)
-  }
-
-  listUserPluginInstalls(accountId: string, workspaceId: string) {
-    return this.plugins.listUserPluginInstalls(accountId, workspaceId)
-  }
-
-  hasUserPluginInstall(accountId: string, workspaceId: string, pluginId: string): boolean {
-    return this.plugins.hasUserPluginInstall(accountId, workspaceId, pluginId)
-  }
-
-  pinnedPluginVersion(accountId: string, workspaceId: string, pluginId: string): string | null {
-    return this.plugins.pinnedPluginVersion(accountId, workspaceId, pluginId)
-  }
-
-  setUserPluginInstall(
-    accountId: string,
-    workspaceId: string,
-    pluginId: string,
-    input: Parameters<PluginStore['setUserPluginInstall']>[3],
-    now = Date.now(),
-  ) {
-    return this.plugins.setUserPluginInstall(accountId, workspaceId, pluginId, input, now)
-  }
-
-  setUserPluginInstallEnabled(
-    accountId: string,
-    workspaceId: string,
-    pluginId: string,
-    enabled: boolean,
-    now = Date.now(),
-  ) {
-    return this.plugins.setUserPluginInstallEnabled(accountId, workspaceId, pluginId, enabled, now)
-  }
-
-  removeUserPluginInstall(accountId: string, workspaceId: string, pluginId: string) {
-    return this.plugins.removeUserPluginInstall(accountId, workspaceId, pluginId)
-  }
-
-  hasAnyUserPluginInstall(pluginId: string, onlyEnabled = false): boolean {
-    return this.plugins.hasAnyUserPluginInstall(pluginId, onlyEnabled)
-  }
-
-  anyActiveUserPluginVersion(pluginId: string): string | null {
-    return this.plugins.anyActiveUserPluginVersion(pluginId)
-  }
-
-  submitPublicPlugin(input: Parameters<PluginStore['submitPublicPlugin']>[0], now = Date.now()) {
-    return this.plugins.submitPublicPlugin(input, now)
-  }
-
-  getPublicPluginSubmission(submissionId: string) {
-    return this.plugins.getPublicPluginSubmission(submissionId)
-  }
-
-  listPublicPluginSubmissions(opts?: { status?: string; pluginId?: string; submittedBy?: string }) {
-    return this.plugins.listPublicPluginSubmissions(opts)
-  }
-
-  reviewPublicPluginSubmission(
-    submissionId: string,
-    decision: Parameters<PluginStore['reviewPublicPluginSubmission']>[1],
-    now = Date.now(),
-  ) {
-    return this.plugins.reviewPublicPluginSubmission(submissionId, decision, now)
-  }
-
-  listPublicPluginReleases(pluginId?: string, opts?: { includeTakenDown?: boolean }) {
-    return this.plugins.listPublicPluginReleases(pluginId, opts)
-  }
-
-  isPublicPlugin(pluginId: string): boolean {
-    return this.plugins.isPublicPlugin(pluginId)
-  }
-
-  isPublicPluginRelease(pluginId: string, versionHash: string): boolean {
-    return this.plugins.isPublicPluginRelease(pluginId, versionHash)
-  }
-
-  revokePublicPlugin(pluginId: string, versionHash?: string, actorId = '', now = Date.now()) {
-    return this.plugins.revokePublicPlugin(pluginId, versionHash, actorId, now)
-  }
-
-  canAccessPlugin(accountId: string, workspaceId: string, pluginId: string) {
-    return this.plugins.canAccessPlugin(accountId, workspaceId, pluginId)
-  }
-
-  hasPluginLoad(accountId: string, workspaceId: string, pluginId: string) {
-    return this.plugins.hasPluginLoad(accountId, workspaceId, pluginId)
-  }
-
-  pluginLoadsFor(accountId: string, workspaceId: string) {
-    return this.plugins.pluginLoadsFor(accountId, workspaceId)
-  }
-
-  forgetPluginLoads(pluginId: string) {
-    return this.plugins.forgetPluginLoads(pluginId)
-  }
-
-  loadedPluginIds() {
-    return this.plugins.loadedPluginIds()
-  }
-
-  setPluginLoad(accountId: string, workspaceId: string, pluginId: string, loaded: boolean, now = Date.now()) {
-    return this.plugins.setPluginLoad(accountId, workspaceId, pluginId, loaded, now)
-  }
-
-  removePluginPackage(_actorId: string, pluginId: string) {
-    return this.plugins.removePluginPackage(_actorId, pluginId)
-  }
-
-  // ---------------------------------------------------------------------------
-  // Record access, sharing, channel/member-view grants & batch permissions
-  // ---------------------------------------------------------------------------
-
-  recordIds(workspaceId: string, collection: string) {
-    return this.recordAccessStore.recordIds(workspaceId, collection)
-  }
-
-  isRecordTakenByOtherWorkspace(workspaceId: string, collection: string, recordId: string): boolean {
-    return this.recordAccessStore.isRecordTakenByOtherWorkspace(workspaceId, collection, recordId)
-  }
-
-  attach(
-    workspaceId: string,
-    collection: string,
-    recordId: string,
-    now = Date.now(),
-    policy: ResourcePolicyInput = {},
-  ) {
-    return this.recordAccessStore.attach(workspaceId, collection, recordId, now, policy)
-  }
-
-  attachAs(
-    workspaceId: string,
-    collection: string,
-    recordId: string,
-    ownerAccountId: string,
-    policy: ResourcePolicyInput = {},
-    now = Date.now(),
-  ) {
-    return this.recordAccessStore.attachAs(workspaceId, collection, recordId, ownerAccountId, policy, now)
-  }
-
-  detachRecord(workspaceId: string, collection: string, recordId: string) {
-    return this.recordAccessStore.detachRecord(workspaceId, collection, recordId)
-  }
-
   /**
    * 批量后台任务（如 boot:plugins）专用：在 fn 的异步上下文内复用集合级 resource_policies 扫描结果，
-   * 并让 attach / attachAs 对已存在记录跳过冗余写入。任何本地策略/授权变更都会即时失效对应缓存。
+   * 并让 attachAsync / attachAsAsync 对已存在记录跳过冗余写入。任何本地策略/授权变更都会即时失效对应缓存。
    */
   runWithPolicyReadScope<T>(fn: () => T): T {
     return this.core.runWithPolicyReadScope(fn)
   }
 
   /**
-   * 批量同步策略注册：fn 内的所有 attach / attachAs / grant 合并到单个 SQLite 写事务（1 次 fsync），
-   * 同 (workspace, collection) 的失效广播折叠为结束时一次，同时启用集合策略读作用域。
+   * 异步批量策略注册：同 (workspace, collection) 的失效广播折叠为结束时一次，同时启用集合策略读作用域。
    */
-  runPolicyBatch<T>(fn: () => T): T {
-    return this.core.runWithPolicyReadScope(() => this.core.authorization.runBatch(fn))
-  }
-
-  canReadRecord(collection: string, recordId: string, record?: Record<string, unknown>, actorId?: string) {
-    return this.recordAccessStore.canReadRecord(collection, recordId, record, actorId)
-  }
-
-  recordAccess(actorId: string, collection: string, recordId: string, record?: Record<string, unknown>) {
-    return this.recordAccessStore.recordAccess(actorId, collection, recordId, record)
-  }
-
-  setRecordAccessMode(
-    actorId: string,
-    collection: string,
-    recordId: string,
-    accessMode: 'private' | 'members',
-    memberDefaultRole?: 'viewer' | 'editor',
-  ) {
-    return this.recordAccessStore.setRecordAccessMode(actorId, collection, recordId, accessMode, memberDefaultRole)
-  }
-
-  shareWithEmail(
-    actorId: string,
-    collection: string,
-    recordId: string,
-    email: string,
-    role: ResourceRole = 'editor',
-    collaboratorKind: 'internal' | 'external' = 'external',
-    now = Date.now(),
-  ) {
-    return this.recordAccessStore.shareWithEmail(actorId, collection, recordId, email, role, collaboratorKind, now)
-  }
-
-  shareWithAccount(
-    actorId: string,
-    collection: string,
-    recordId: string,
-    targetAccountId: string,
-    role: ResourceRole = 'editor',
-    now = Date.now(),
-  ) {
-    return this.recordAccessStore.shareWithAccount(actorId, collection, recordId, targetAccountId, role, now)
-  }
-
-  revokeRecordGrant(
-    actorId: string,
-    collection: string,
-    recordId: string,
-    subjectType: 'account' | 'member_view' | 'channel',
-    subjectId: string,
-  ) {
-    return this.recordAccessStore.revokeRecordGrant(actorId, collection, recordId, subjectType, subjectId)
-  }
-
-  listGrantableChannels(actorId: string, workspaceId: string) {
-    return this.recordAccessStore.listGrantableChannels(actorId, workspaceId)
-  }
-
-  cleanupChannelGrants(workspaceId: string, channelId: string): number {
-    return this.recordAccessStore.cleanupChannelGrants(workspaceId, channelId)
-  }
-
-  grantMemberView(
-    actorId: string,
-    collection: string,
-    recordId: string,
-    viewId: string,
-    role: ResourceRole,
-    now = Date.now(),
-  ) {
-    return this.recordAccessStore.grantMemberView(actorId, collection, recordId, viewId, role, now)
-  }
-
-  memberViewGrantCount(workspaceId: string, viewId: string): number {
-    return this.recordAccessStore.memberViewGrantCount(workspaceId, viewId)
-  }
-
-  freezeMemberViewGrants(
-    actorId: string,
-    workspaceId: string,
-    viewId: string,
-    memberIds: string[],
-    now = Date.now(),
-  ) {
-    return this.recordAccessStore.freezeMemberViewGrants(actorId, workspaceId, viewId, memberIds, now)
-  }
-
-  revokeAllMemberViewGrants(actorId: string, workspaceId: string, viewId: string) {
-    return this.recordAccessStore.revokeAllMemberViewGrants(actorId, workspaceId, viewId)
-  }
-
-  previewBatchRecordPermissions(
-    actorId: string,
-    collection: string,
-    recordIds: string[],
-  ): BatchPermissionPreviewResult {
-    return this.recordAccessStore.previewBatchRecordPermissions(actorId, collection, recordIds)
-  }
-
-  batchUpdateRecordPermissions(
-    actorId: string,
-    input: BatchPermissionApplyInput,
-    now = Date.now(),
-  ): BatchPermissionApplyResult {
-    return this.recordAccessStore.batchUpdateRecordPermissions(actorId, input, now)
-  }
-
-  // ---------------------------------------------------------------------------
-  // Collection policy graph & inheritance queries
-  // ---------------------------------------------------------------------------
-
-  collectionExternalSharedIds(workspaceId: string, collection: string): Set<string> {
-    return this.policyGraph.collectionExternalSharedIds(workspaceId, collection)
-  }
-
-  collectionOwnership(workspaceId: string, collection: string) {
-    return this.policyGraph.collectionOwnership(workspaceId, collection)
-  }
-
-  collectionExternalCollaborators(workspaceId: string, collection: string): Set<string> {
-    return this.policyGraph.collectionExternalCollaborators(workspaceId, collection)
-  }
-
-  recordInheritance(workspaceId: string, collection: string, recordId: string) {
-    return this.policyGraph.recordInheritance(workspaceId, collection, recordId)
-  }
-
-  collectionInheritedSources(workspaceId: string, collection: string, directKeys: ReadonlySet<string>) {
-    return this.policyGraph.collectionInheritedSources(workspaceId, collection, directKeys)
-  }
-
-  collectInheritingDescendants(workspaceId: string, collection: string, rootRecordId: string, maxCount = 2000) {
-    return this.policyGraph.collectInheritingDescendants(workspaceId, collection, rootRecordId, maxCount)
-  }
-
-  collectionRecordOwners(workspaceId: string, collection: string) {
-    return this.policyGraph.collectionRecordOwners(workspaceId, collection)
-  }
-
-  externallySharedRecords(actorId: string, workspaceId: string) {
-    return this.policyGraph.externallySharedRecords(actorId, workspaceId)
-  }
-
-  closeWorkspaceShards(): void {
-    this.core.closeWorkspaceShards()
+  runPolicyBatchAsync<T>(fn: () => Promise<T>): Promise<T> {
+    return this.core.runWithPolicyReadScope(() => this.core.authorization.runBatchAsync(fn))
   }
 
   // ---------------------------------------------------------------------------
@@ -827,6 +321,10 @@ export class CollabStore {
     return this.core.memberByIdAsync(workspaceId, accountId)
   }
 
+  membershipAsync() {
+    return this.core.membershipAsync()
+  }
+
   pulseAsync(actorId: string, workspaceId: string, collection = '', recordId = '', now = Date.now()): Promise<PresenceRow> {
     return this.core.pulseAsync(actorId, workspaceId, collection, recordId, now)
   }
@@ -858,6 +356,26 @@ export class CollabStore {
 
   accountActiveWorkspaceAsync(accountId: string): Promise<string | null> {
     return this.core.accountActiveWorkspaceAsync(accountId)
+  }
+
+  // ---------------------------------------------------------------------------
+  // Auth, accounts, sessions, MCP credentials & activity
+  // ---------------------------------------------------------------------------
+
+  registerAsync(name: string, now = Date.now(), password = '', email = ''): Promise<Account & { token: string }> {
+    return this.auth.registerAsync(name, now, password, email)
+  }
+
+  loginAsync(email: string, password: string, deviceName = '浏览器'): Promise<Account & { token: string }> {
+    return this.auth.loginAsync(email, password, deviceName)
+  }
+
+  assertPasswordAsync(accountId: string, password: string) {
+    return this.auth.assertPasswordAsync(accountId, password)
+  }
+
+  changePasswordAsync(accountId: string, currentPassword: string, nextPassword: string, keepToken = '', now = Date.now()) {
+    return this.auth.changePasswordAsync(accountId, currentPassword, nextPassword, keepToken, now)
   }
 
   saveAccountProfileAsync(accountId: string, patch: { name?: string; avatar?: string }): Promise<Account> {
@@ -946,12 +464,20 @@ export class CollabStore {
     return this.auth.activeLocalActorAsync(requestedWorkspaceId, now)
   }
 
+  // ---------------------------------------------------------------------------
+  // Workspaces, members, invites, profiles & preferences
+  // ---------------------------------------------------------------------------
+
   createWorkspaceAsync(ownerId: string, name: string, now = Date.now()): Promise<Workspace> {
     return this.workspaces.createWorkspaceAsync(ownerId, name, now)
   }
 
   updateWorkspaceAsync(actorId: string, workspaceId: string, patch: { name?: string; avatar?: string }): Promise<Workspace> {
     return this.workspaces.updateWorkspaceAsync(actorId, workspaceId, patch)
+  }
+
+  renameWorkspaceAsync(actorId: string, workspaceId: string, name: string): Promise<Workspace> {
+    return this.workspaces.renameWorkspaceAsync(actorId, workspaceId, name)
   }
 
   deleteWorkspaceAsync(actorId: string, workspaceId: string, confirmName: string) {
@@ -964,6 +490,10 @@ export class CollabStore {
 
   addMemberByEmailAsync(actorId: string, workspaceId: string, email: string, now = Date.now()) {
     return this.workspaces.addMemberByEmailAsync(actorId, workspaceId, email, now)
+  }
+
+  rememberLanMemberAsync(workspaceId: string, deviceCode: string, now = Date.now()) {
+    return this.workspaces.rememberLanMemberAsync(workspaceId, deviceCode, now)
   }
 
   createWorkspaceInviteAsync(
@@ -1053,12 +583,123 @@ export class CollabStore {
     return this.workspaces.setAgentPinnedAsync(actorId, agentId, pinned, requestedWorkspaceId)
   }
 
+  upsertPulledWorkspaceAsync(
+    input: Parameters<WorkspaceMemberStore['upsertPulledWorkspaceAsync']>[0],
+    tx?: SqlTx,
+  ): Promise<boolean> {
+    return this.workspaces.upsertPulledWorkspaceAsync(input, tx)
+  }
+
   listWorkspacesAsync(accountId: string): Promise<Workspace[]> {
     return this.workspaces.listWorkspacesAsync(accountId)
   }
 
   canManageWorkspaceActivationAsync(accountId: string, workspaceId: string): Promise<boolean> {
     return this.workspaces.canManageWorkspaceActivationAsync(accountId, workspaceId)
+  }
+
+  // ---------------------------------------------------------------------------
+  // Plugins: takedowns, user installs, public releases & loads
+  // ---------------------------------------------------------------------------
+
+  isPluginTakenDownAsync(pluginId: string): Promise<boolean> {
+    return this.plugins.isPluginTakenDownAsync(pluginId)
+  }
+
+  getPluginTakedownAsync(pluginId: string) {
+    return this.plugins.getPluginTakedownAsync(pluginId)
+  }
+
+  setPluginTakedownAsync(
+    pluginId: string,
+    active: boolean,
+    opts?: { reason?: string; byAccountId?: string; now?: number },
+  ) {
+    return this.plugins.setPluginTakedownAsync(pluginId, active, opts)
+  }
+
+  getUserPluginInstallAsync(accountId: string, workspaceId: string, pluginId: string) {
+    return this.plugins.getUserPluginInstallAsync(accountId, workspaceId, pluginId)
+  }
+
+  listUserPluginInstallsAsync(accountId: string, workspaceId: string) {
+    return this.plugins.listUserPluginInstallsAsync(accountId, workspaceId)
+  }
+
+  hasUserPluginInstallAsync(accountId: string, workspaceId: string, pluginId: string): Promise<boolean> {
+    return this.plugins.hasUserPluginInstallAsync(accountId, workspaceId, pluginId)
+  }
+
+  pinnedPluginVersionAsync(accountId: string, workspaceId: string, pluginId: string): Promise<string | null> {
+    return this.plugins.pinnedPluginVersionAsync(accountId, workspaceId, pluginId)
+  }
+
+  setUserPluginInstallAsync(
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+    input: Parameters<PluginStore['setUserPluginInstallAsync']>[3],
+    now = Date.now(),
+  ) {
+    return this.plugins.setUserPluginInstallAsync(accountId, workspaceId, pluginId, input, now)
+  }
+
+  setUserPluginInstallEnabledAsync(
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+    enabled: boolean,
+    now = Date.now(),
+  ) {
+    return this.plugins.setUserPluginInstallEnabledAsync(accountId, workspaceId, pluginId, enabled, now)
+  }
+
+  removeUserPluginInstallAsync(accountId: string, workspaceId: string, pluginId: string): Promise<void> {
+    return this.plugins.removeUserPluginInstallAsync(accountId, workspaceId, pluginId)
+  }
+
+  hasAnyUserPluginInstallAsync(pluginId: string, onlyEnabled = false): Promise<boolean> {
+    return this.plugins.hasAnyUserPluginInstallAsync(pluginId, onlyEnabled)
+  }
+
+  anyActiveUserPluginVersionAsync(pluginId: string): Promise<string | null> {
+    return this.plugins.anyActiveUserPluginVersionAsync(pluginId)
+  }
+
+  submitPublicPluginAsync(input: Parameters<PluginStore['submitPublicPluginAsync']>[0], now = Date.now()) {
+    return this.plugins.submitPublicPluginAsync(input, now)
+  }
+
+  getPublicPluginSubmissionAsync(submissionId: string) {
+    return this.plugins.getPublicPluginSubmissionAsync(submissionId)
+  }
+
+  listPublicPluginSubmissionsAsync(opts?: { status?: string; pluginId?: string; submittedBy?: string }) {
+    return this.plugins.listPublicPluginSubmissionsAsync(opts)
+  }
+
+  reviewPublicPluginSubmissionAsync(
+    submissionId: string,
+    decision: Parameters<PluginStore['reviewPublicPluginSubmissionAsync']>[1],
+    now = Date.now(),
+  ) {
+    return this.plugins.reviewPublicPluginSubmissionAsync(submissionId, decision, now)
+  }
+
+  listPublicPluginReleasesAsync(pluginId?: string, opts?: { includeTakenDown?: boolean }) {
+    return this.plugins.listPublicPluginReleasesAsync(pluginId, opts)
+  }
+
+  isPublicPluginAsync(pluginId: string): Promise<boolean> {
+    return this.plugins.isPublicPluginAsync(pluginId)
+  }
+
+  isPublicPluginReleaseAsync(pluginId: string, versionHash: string): Promise<boolean> {
+    return this.plugins.isPublicPluginReleaseAsync(pluginId, versionHash)
+  }
+
+  revokePublicPluginAsync(pluginId: string, versionHash?: string, actorId = '', now = Date.now()) {
+    return this.plugins.revokePublicPluginAsync(pluginId, versionHash, actorId, now)
   }
 
   canAccessPluginAsync(accountId: string, workspaceId: string, pluginId: string): Promise<boolean> {
@@ -1069,25 +710,33 @@ export class CollabStore {
     return this.plugins.hasPluginLoadAsync(accountId, workspaceId, pluginId)
   }
 
+  pluginLoadsForAsync(accountId: string, workspaceId: string): Promise<string[]> {
+    return this.plugins.pluginLoadsForAsync(accountId, workspaceId)
+  }
+
+  forgetPluginLoadsAsync(pluginId: string, workspaceId?: string): Promise<void> {
+    return this.plugins.forgetPluginLoadsAsync(pluginId, workspaceId)
+  }
+
+  loadedPluginIdsAsync(): Promise<string[]> {
+    return this.plugins.loadedPluginIdsAsync()
+  }
+
   setPluginLoadAsync(accountId: string, workspaceId: string, pluginId: string, loaded: boolean, now = Date.now()) {
     return this.plugins.setPluginLoadAsync(accountId, workspaceId, pluginId, loaded, now)
   }
 
-  isPluginTakenDownAsync(pluginId: string): Promise<boolean> {
-    return this.plugins.isPluginTakenDownAsync(pluginId)
+  removePluginPackageAsync(_actorId: string, pluginId: string, workspaceId?: string): Promise<void> {
+    return this.plugins.removePluginPackageAsync(_actorId, pluginId, workspaceId)
   }
 
-  hasUserPluginInstallAsync(accountId: string, workspaceId: string, pluginId: string): Promise<boolean> {
-    return this.plugins.hasUserPluginInstallAsync(accountId, workspaceId, pluginId)
+  ensurePluginOwnerAssignmentsAsync(pluginId: string, now = Date.now()): Promise<number> {
+    return this.plugins.ensurePluginOwnerAssignmentsAsync(pluginId, now)
   }
 
-  isPublicPluginAsync(pluginId: string): Promise<boolean> {
-    return this.plugins.isPublicPluginAsync(pluginId)
-  }
-
-  removeUserPluginInstallAsync(accountId: string, workspaceId: string, pluginId: string): Promise<void> {
-    return this.plugins.removeUserPluginInstallAsync(accountId, workspaceId, pluginId)
-  }
+  // ---------------------------------------------------------------------------
+  // Record access, sharing, channel/member-view grants & batch permissions
+  // ---------------------------------------------------------------------------
 
   recordIdsAsync(workspaceId: string, collection: string): Promise<Set<string>> {
     return this.recordAccessStore.recordIdsAsync(workspaceId, collection)
@@ -1241,6 +890,10 @@ export class CollabStore {
     return this.recordAccessStore.batchUpdateRecordPermissionsAsync(actorId, input, now)
   }
 
+  // ---------------------------------------------------------------------------
+  // Collection policy graph & inheritance queries
+  // ---------------------------------------------------------------------------
+
   collectionExternalSharedIdsAsync(workspaceId: string, collection: string): Promise<Set<string>> {
     return this.policyGraph.collectionExternalSharedIdsAsync(workspaceId, collection)
   }
@@ -1272,6 +925,10 @@ export class CollabStore {
   externallySharedRecordsAsync(actorId: string, workspaceId: string) {
     return this.policyGraph.externallySharedRecordsAsync(actorId, workspaceId)
   }
+
+  // ---------------------------------------------------------------------------
+  // Access requests
+  // ---------------------------------------------------------------------------
 
   recordApproverIdsAsync(workspaceId: string, collection: string, recordId: string): Promise<string[]> {
     return this.accessRequests.recordApproverIdsAsync(workspaceId, collection, recordId)
@@ -1315,3 +972,5 @@ export class CollabStore {
     return this.accessRequests.cancelAccessRequestAsync(actorId, requestId, now)
   }
 }
+
+export { CollabStore as AccountStore }

@@ -6,7 +6,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context, Service } from 'cordis'
 import { LATEST_BIU_SCHEMA } from '@biu/host-drivers-local/sqlite-raw'
-import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import * as sessionStore from '@biu/host-sessions/store'
@@ -98,7 +98,7 @@ test('lastMessageAt stays on the user message while the agent keeps writing', as
   const dir = await mkdtemp(join(tmpdir(), 'cordis-spoken-'))
   const path = join(dir, 'sessions.sqlite')
   const sql = new Context()
-  await sql.plugin(sessionStore, { driver: 'sqlite', path })
+  await sql.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await sql.plugin(sessions)
   const sqlOlder = await sql.sessions.create('sql-older')
   await sql.sessions.append(sqlOlder.id, { type: 'user/message', text: '先问', kind: 'wake' })
@@ -115,7 +115,7 @@ test('sqlite session store round-trips and listSummaries skips full reload', asy
   const dir = await mkdtemp(join(tmpdir(), 'cordis-sqlite-'))
   const path = join(dir, 'sessions.sqlite')
   const ctx = new Context()
-  await ctx.plugin(sessionStore, { driver: 'sqlite', path })
+  await ctx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx.plugin(sessions)
   const record = await ctx.sessions.create('sql1')
   await ctx.sessions.append('sql1', { type: 'user/message', text: 'sqlite hi', kind: 'wake' })
@@ -129,7 +129,7 @@ test('sqlite session store round-trips and listSummaries skips full reload', asy
   assert.ok(Number(summaries[0]?.config?.createdAt) > 0)
 
   const ctx2 = new Context()
-  await ctx2.plugin(sessionStore, { driver: 'sqlite', path })
+  await ctx2.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   const throughStore = await ctx2.sessionStore.peekSummaryAsync('sql1')
   assert.equal(throughStore?.id, 'sql1')
   assert.equal(throughStore?.title, summaries[0]?.title)
@@ -149,7 +149,7 @@ test('reload heals open step/turn left by crash', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'cordis-heal-'))
   const path = join(dir, 'sessions.sqlite')
   const ctx = new Context()
-  await ctx.plugin(sessionStore, { driver: 'sqlite', path })
+  await ctx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx.plugin(sessions)
   await ctx.sessions.create('heal1')
   await ctx.sessions.append('heal1', { type: 'user/message', text: 'go', kind: 'wake' })
@@ -158,7 +158,7 @@ test('reload heals open step/turn left by crash', async () => {
   // simulate crash: no step/end, no turn/end
 
   const ctx2 = new Context()
-  await ctx2.plugin(sessionStore, { driver: 'sqlite', path })
+  await ctx2.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx2.plugin(sessions)
   const loaded = await ctx2.sessions.get('heal1')
   assert.ok(loaded)
@@ -176,7 +176,7 @@ test('reload heals open step/turn left by crash', async () => {
   assert.equal(again?.events.length, loaded!.events.length)
 
   const ctx3 = new Context()
-  await ctx3.plugin(sessionStore, { driver: 'sqlite', path })
+  await ctx3.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx3.plugin(sessions)
   const persisted = await ctx3.sessions.get('heal1')
   assert.equal(persisted?.events.filter((item) => item.type === 'turn/end').length, 1)
@@ -187,7 +187,7 @@ test('reload heals orphan tool_calls so next LLM round is valid', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'cordis-heal-tools-'))
   const path = join(dir, 'sessions.sqlite')
   const ctx = new Context()
-  await ctx.plugin(sessionStore, { driver: 'sqlite', path })
+  await ctx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx.plugin(sessions)
   await ctx.sessions.create('heal-tools')
   await ctx.sessions.append('heal-tools', { type: 'user/message', text: 'wake workers', kind: 'wake' })
@@ -201,7 +201,7 @@ test('reload heals orphan tool_calls so next LLM round is valid', async () => {
   // crash before tool/result
 
   const ctx2 = new Context()
-  await ctx2.plugin(sessionStore, { driver: 'sqlite', path })
+  await ctx2.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx2.plugin(sessions)
   const loaded = await ctx2.sessions.get('heal-tools')
   assert.ok(loaded)
@@ -222,7 +222,7 @@ test('startup reload promotes stuck partial tool/result instead of leaving it sk
   const dir = await mkdtemp(join(tmpdir(), 'cordis-heal-partial-'))
   const path = join(dir, 'sessions.sqlite')
   const ctx = new Context()
-  await ctx.plugin(sessionStore, { driver: 'sqlite', path })
+  await ctx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx.plugin(sessions)
   await ctx.sessions.create('chestnut')
   await ctx.sessions.append('chestnut', { type: 'user/message', text: 'ls', kind: 'wake' })
@@ -243,7 +243,7 @@ test('startup reload promotes stuck partial tool/result instead of leaving it sk
   await new Promise((resolve) => setTimeout(resolve, 120))
 
   const ctx2 = new Context()
-  await ctx2.plugin(sessionStore, { driver: 'sqlite', path })
+  await ctx2.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx2.plugin(sessions)
   const loaded = await ctx2.sessions.get('chestnut')
   const results = loaded!.events.filter((item) => item.type === 'tool/result')
@@ -325,7 +325,7 @@ test('sqlite listSummaries keeps bound project for the sidebar', async () => {
   const path = join(dir, 'sessions.sqlite')
   const projectDir = await mkdtemp(join(tmpdir(), 'cordis-proj-'))
   const ctx = new Context()
-  await ctx.plugin(sessionStore, { driver: 'sqlite', path })
+  await ctx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx.plugin(sessions)
   const record = await ctx.sessions.create()
   const project = await ctx.sessions.setProject(record.id, { path: projectDir })
@@ -334,7 +334,7 @@ test('sqlite listSummaries keeps bound project for the sidebar', async () => {
   assert.equal(listed?.project?.name, project?.name)
 
   const ctx2 = new Context()
-  await ctx2.plugin(sessionStore, { driver: 'sqlite', path })
+  await ctx2.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx2.plugin(sessions)
   const again = (await ctx2.sessions.listSummaries()).find((item) => item.id === record.id)
   assert.equal(again?.project?.path, project?.path)
@@ -363,9 +363,10 @@ test('listSummaries only returns sessions of the active workspace', async () => 
   const home = 'ws-home'
   class FakeAccount extends Service {
     store = {
-      activeWorkspaceId: () => active,
-      membership: () => ({ active, home, mine, any }),
-      attach: (workspaceId: string, collection: string, recordId: string) => {
+      peekActiveWorkspaceId: () => active,
+      activeWorkspaceIdAsync: async () => active,
+      membershipAsync: async () => ({ active, home, mine, any }),
+      attachAsync: async (workspaceId: string, collection: string, recordId: string) => {
         const key = `${collection}\t${recordId}`
         any.add(key)
         if (workspaceId === active) mine.add(key)
@@ -380,11 +381,11 @@ test('listSummaries only returns sessions of the active workspace', async () => 
     (await ctx.sessions.listSummaries()).map((item) => item.id),
     [kept.id],
   )
-  assert.equal(ctx.sessions.inWorkspace(other.id), false)
+  assert.equal(await ctx.sessions.inWorkspaceAsync(other.id), false)
   active = 'ws-b'
   mine.clear()
   const created = await ctx.sessions.create('fresh')
-  assert.equal(ctx.sessions.inWorkspace(created.id), true)
+  assert.equal(await ctx.sessions.inWorkspaceAsync(created.id), true)
   assert.deepEqual(
     (await ctx.sessions.listSummaries()).map((item) => item.id),
     [created.id],
@@ -394,8 +395,8 @@ test('listSummaries only returns sessions of the active workspace', async () => 
   const legacy = await ctx.sessions.create('legacy')
   any.delete(`/agents\t${legacy.id}`)
   mine.delete(`/agents\t${legacy.id}`)
-  assert.equal(ctx.sessions.inWorkspace(legacy.id), true)
-  assert.equal(ctx.sessions.inWorkspace(other.id), false)
+  assert.equal(await ctx.sessions.inWorkspaceAsync(legacy.id), true)
+  assert.equal(await ctx.sessions.inWorkspaceAsync(other.id), false)
 })
 
 test('ensureDefaultSession creates exactly one session when the store is empty', async () => {
@@ -430,11 +431,11 @@ test('sqlite persists session records across reopen', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'cordis-type-'))
   const path = join(dir, 'sessions.sqlite')
   const ctx = new Context()
-  await ctx.plugin(sessionStore, { driver: 'sqlite', path })
+  await ctx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx.plugin(sessions)
   await ctx.sessions.create('persist-sql', { title: 'saved' })
   const ctx2 = new Context()
-  await ctx2.plugin(sessionStore, { driver: 'sqlite', path })
+  await ctx2.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx2.plugin(sessions)
   const loaded = await ctx2.sessions.get('persist-sql')
   assert.equal(loaded?.id, 'persist-sql')
@@ -449,7 +450,7 @@ test('sqlite split sessions and events stay consistent across files', async () =
   const path = join(dir, 'biu.sqlite')
   const eventsPath = join(dir, 'events.sqlite')
   const ctx = new Context()
-  await ctx.plugin(sessionStore, { driver: 'sqlite', path, eventsPath })
+  await ctx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx.plugin(sessions)
   await ctx.sessions.create('split1')
   await ctx.sessions.append('split1', { type: 'user/message', text: 'hi', kind: 'wake' })
@@ -499,7 +500,7 @@ test('sqlite drops leftover sessions.type column', async () => {
   db.close()
 
   const ctx = new Context()
-  await ctx.plugin(sessionStore, { driver: 'sqlite', path })
+  await ctx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx.plugin(sessions)
   const opened = new DatabaseSync(path)
   const cols = (opened.prepare('PRAGMA table_info(agents)').all() as Array<{ name: string }>).map((row) => row.name)
@@ -894,26 +895,31 @@ test('two accounts do not see each others sessions', async () => {
   await ctx.plugin(sessionStore, { driver: 'memory' })
   await ctx.plugin(sessions)
   const dir = mkdtempSync(join(tmpdir(), 'biu-account-sessions-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
-  class AccountBridge extends Service {
-    store = collab
-    constructor(inner: Context) {
-      super(inner, 'account')
+  const collabDriver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+  const collab = new CollabStore(collabDriver)
+  try {
+    class AccountBridge extends Service {
+      store = collab
+      constructor(inner: Context) {
+        super(inner, 'account')
+      }
     }
+    await ctx.plugin(AccountBridge)
+    const ada = await collab.registerAsync('', Date.now(), 'secret1', 'ada@example.com')
+    const bob = await collab.registerAsync('', Date.now(), 'secret1', 'bob@example.com')
+    await collab.enterAsync(ada.id)
+    await collab.enterAsync(bob.id)
+    const adaSession = await runWithAccount(ada.id, () => ctx.sessions.create('ada-session'))
+    const bobSession = await runWithAccount(bob.id, () => ctx.sessions.create('bob-session'))
+    const adaList = await runWithAccount(ada.id, () => ctx.sessions.listSummaries())
+    const bobList = await runWithAccount(bob.id, () => ctx.sessions.listSummaries())
+    assert.deepEqual(adaList.map((item) => item.id), [adaSession.id])
+    assert.deepEqual(bobList.map((item) => item.id), [bobSession.id])
+    assert.equal(await runWithAccount(bob.id, () => ctx.sessions.inWorkspaceAsync(adaSession.id)), false)
+    assert.equal(await runWithAccount(ada.id, () => ctx.sessions.inWorkspaceAsync(bobSession.id)), false)
+  } finally {
+    await collabDriver.close()
   }
-  await ctx.plugin(AccountBridge)
-  const ada = collab.register('', Date.now(), 'secret1', 'ada@example.com')
-  const bob = collab.register('', Date.now(), 'secret1', 'bob@example.com')
-  collab.enter(ada.id)
-  collab.enter(bob.id)
-  const adaSession = await runWithAccount(ada.id, () => ctx.sessions.create('ada-session'))
-  const bobSession = await runWithAccount(bob.id, () => ctx.sessions.create('bob-session'))
-  const adaList = await runWithAccount(ada.id, () => ctx.sessions.listSummaries())
-  const bobList = await runWithAccount(bob.id, () => ctx.sessions.listSummaries())
-  assert.deepEqual(adaList.map((item) => item.id), [adaSession.id])
-  assert.deepEqual(bobList.map((item) => item.id), [bobSession.id])
-  assert.equal(runWithAccount(bob.id, () => ctx.sessions.inWorkspace(adaSession.id)), false)
-  assert.equal(runWithAccount(ada.id, () => ctx.sessions.inWorkspace(bobSession.id)), false)
 })
 
 test('a view grant lets the other member see an inherited session', async () => {
@@ -921,24 +927,29 @@ test('a view grant lets the other member see an inherited session', async () => 
   await ctx.plugin(sessionStore, { driver: 'memory' })
   await ctx.plugin(sessions)
   const dir = mkdtempSync(join(tmpdir(), 'biu-view-sessions-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
-  class AccountBridge extends Service {
-    store = collab
-    constructor(inner: Context) {
-      super(inner, 'account')
+  const collabDriver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+  const collab = new CollabStore(collabDriver)
+  try {
+    class AccountBridge extends Service {
+      store = collab
+      constructor(inner: Context) {
+        super(inner, 'account')
+      }
     }
+    await ctx.plugin(AccountBridge)
+    const ada = await collab.registerAsync('', Date.now(), 'secret1', 'view-ada@example.com')
+    const bob = await collab.registerAsync('', Date.now(), 'secret1', 'view-bob@example.com')
+    await collab.enterAsync(ada.id)
+    await collab.enterAsync(bob.id)
+    const adaSession = await runWithAccount(ada.id, () => ctx.sessions.create('ada-shared'))
+    const sharedId = adaSession.id
+    ctx.sessions.viewAccess = (id) => id === sharedId
+    const bobList = await runWithAccount(bob.id, () => ctx.sessions.listSummaries())
+    assert.deepEqual(bobList.map((item) => item.id), [sharedId])
+    assert.equal(await runWithAccount(bob.id, () => ctx.sessions.inWorkspaceAsync(sharedId)), true)
+  } finally {
+    await collabDriver.close()
   }
-  await ctx.plugin(AccountBridge)
-  const ada = collab.register('', Date.now(), 'secret1', 'view-ada@example.com')
-  const bob = collab.register('', Date.now(), 'secret1', 'view-bob@example.com')
-  collab.enter(ada.id)
-  collab.enter(bob.id)
-  const adaSession = await runWithAccount(ada.id, () => ctx.sessions.create('ada-shared'))
-  const sharedId = adaSession.id
-  ctx.sessions.viewAccess = (id) => id === sharedId
-  const bobList = await runWithAccount(bob.id, () => ctx.sessions.listSummaries())
-  assert.deepEqual(bobList.map((item) => item.id), [sharedId])
-  assert.equal(runWithAccount(bob.id, () => ctx.sessions.inWorkspace(sharedId)), true)
 })
 
 test('deriveMessages projects raster artifact image URLs and rejects svg artifact URLs', () => {
@@ -989,7 +1000,7 @@ test('assistant/chunk streaming skips SQLite writes, coalesces in memory, and co
   const path = join(dir, 'biu.sqlite')
   const eventsPath = join(dir, 'events.sqlite')
   const ctx = new Context()
-  await ctx.plugin(sessionStore, { driver: 'sqlite', path, eventsPath })
+  await ctx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx.plugin(sessions)
 
   const record = await ctx.sessions.create('stream-1')
@@ -1036,7 +1047,7 @@ test('assistant/chunk streaming skips SQLite writes, coalesces in memory, and co
 
   // Reopen from SQLite: exact same compacted log with sequential non-negative seqs
   const ctx2 = new Context()
-  await ctx2.plugin(sessionStore, { driver: 'sqlite', path, eventsPath })
+  await ctx2.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx2.plugin(sessions)
   const reloaded = (await ctx2.sessions.get(record.id))!.events
   assert.deepEqual(
@@ -1068,7 +1079,7 @@ test('tool/result partial persisted then finalized in-place rewrites SQLite clea
   const path = join(dir, 'biu.sqlite')
   const eventsPath = join(dir, 'events.sqlite')
   const ctx = new Context()
-  await ctx.plugin(sessionStore, { driver: 'sqlite', path, eventsPath })
+  await ctx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx.plugin(sessions)
 
   const record = await ctx.sessions.create('tool-res-1')
@@ -1097,7 +1108,7 @@ test('tool/result partial persisted then finalized in-place rewrites SQLite clea
   })
 
   const ctx2 = new Context()
-  await ctx2.plugin(sessionStore, { driver: 'sqlite', path, eventsPath })
+  await ctx2.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path }), ownsSqlDriver: true })
   await ctx2.plugin(sessions)
   const loaded = await ctx2.sessions.get(record.id)
   const res = loaded?.events.find((e) => e.type === 'tool/result')

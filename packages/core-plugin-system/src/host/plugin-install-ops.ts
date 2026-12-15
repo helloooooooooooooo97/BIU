@@ -89,10 +89,7 @@ export async function copyReferencedPluginAssets(opts: {
 async function resolveWorkspaceIdAsync(account: ReturnType<PluginStoreInternals['accountStore']>): Promise<string> {
   const reqWs = currentRequestWorkspaceId()
   if (reqWs) return reqWs
-  const active =
-    typeof account?.activeWorkspaceIdAsync === 'function'
-      ? await account.activeWorkspaceIdAsync()
-      : account?.activeWorkspaceId?.()
+  const active = await account?.activeWorkspaceIdAsync?.()
   return String(active ?? '').trim()
 }
 
@@ -101,12 +98,8 @@ async function isAccountMemberAsync(
   accountId: string,
   workspaceId: string,
 ): Promise<boolean> {
-  if (!accountId || !workspaceId || !account) return false
-  return Boolean(
-    typeof account.isMemberAsync === 'function'
-      ? await account.isMemberAsync(accountId, workspaceId)
-      : account.isMember?.(accountId, workspaceId),
-  )
+  if (!accountId || !workspaceId || typeof account?.isMemberAsync !== 'function') return false
+  return Boolean(await account.isMemberAsync(accountId, workspaceId))
 }
 
 async function setPluginLoadSafeAsync(
@@ -116,11 +109,7 @@ async function setPluginLoadSafeAsync(
   id: string,
   loaded: boolean,
 ): Promise<void> {
-  if (typeof account?.setPluginLoadAsync === 'function') {
-    await account.setPluginLoadAsync(accountId, workspaceId, id, loaded)
-  } else {
-    account?.setPluginLoad?.(accountId, workspaceId, id, loaded)
-  }
+  await account?.setPluginLoadAsync?.(accountId, workspaceId, id, loaded)
 }
 
 /** 检查跨所有工作区是否仍有活跃安装或启用规则（同时检查 plugin_user_installs 与 resource_activations）。 */
@@ -130,7 +119,7 @@ async function isPluginActiveAcrossWorkspacesAsync(
   id: string,
   exclude?: { workspaceId?: string; accountId?: string },
 ): Promise<boolean> {
-  if (!account || store.isTakenDown(id)) return false
+  if (!account || (await store.isTakenDownAsync(id))) return false
   const hasEnabledRule =
     typeof account.activations?.hasAnyEnabledRuleAcrossWorkspacesAsync === 'function'
       ? await account.activations.hasAnyEnabledRuleAcrossWorkspacesAsync('plugin', id, exclude)
@@ -138,16 +127,19 @@ async function isPluginActiveAcrossWorkspacesAsync(
   if (hasEnabledRule) {
     return true
   }
+  const hasAnyInstall = async (enabledOnly: boolean) =>
+    Boolean(await account.hasAnyUserPluginInstallAsync?.(id, enabledOnly))
   if (!exclude?.workspaceId && !exclude?.accountId) {
-    if (account.hasAnyUserPluginInstall?.(id, true)) return true
-    if (account.loadedPluginIds?.().includes(id)) return true
+    if (await hasAnyInstall(true)) return true
+    const loaded = (await account.loadedPluginIdsAsync?.()) ?? []
+    if (loaded.includes(id)) return true
   } else {
     const actorWs = exclude.workspaceId?.trim() ?? ''
     const actorAcct = exclude.accountId?.trim() ?? ''
-    const actorHasOwnEnabled = Boolean(
-      actorWs && actorAcct && account.getUserPluginInstall?.(actorAcct, actorWs, id)?.enabled,
-    )
-    if (!actorHasOwnEnabled && account.hasAnyUserPluginInstall?.(id, true)) {
+    const actorInstall =
+      actorWs && actorAcct ? (await account.getUserPluginInstallAsync?.(actorAcct, actorWs, id)) ?? null : null
+    const actorHasOwnEnabled = Boolean(actorInstall?.enabled)
+    if (!actorHasOwnEnabled && (await hasAnyInstall(true))) {
       return true
     }
   }
@@ -168,7 +160,7 @@ export async function packLockedOp(
       throw new Error('只有插件作者、编辑者或超级管理员可以打包该插件')
     }
   }
-  store.assertNotTakenDown(id)
+  await store.assertNotTakenDownAsync(id)
   const sandbox = store.sandboxPath(id)
   if (!(await pathExists(join(sandbox, 'manifest.json')))) throw new Error(`sandbox not found: ${sandbox}`)
   const sourceSnap = await store.versionStore
@@ -251,26 +243,28 @@ export async function packLockedOp(
   const actorAccountId = currentAccountId()
   const account = store.accountStore()
   const actorWorkspaceId = await resolveWorkspaceIdAsync(account)
-  if (
-    actorAccountId &&
-    actorWorkspaceId &&
-    account?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, manifest.id)
-  ) {
-    const prev = account.getUserPluginInstall?.(actorAccountId, actorWorkspaceId, manifest.id)
-    account.setUserPluginInstall?.(actorAccountId, actorWorkspaceId, manifest.id, {
+  const actorHasInstall =
+    actorAccountId && actorWorkspaceId && typeof account?.hasUserPluginInstallAsync === 'function'
+      ? await account.hasUserPluginInstallAsync(actorAccountId, actorWorkspaceId, manifest.id)
+      : false
+  if (actorHasInstall && account) {
+    const prev = await account.getUserPluginInstallAsync?.(actorAccountId, actorWorkspaceId, manifest.id)
+    const installPayload = {
       versionHash: codeVersion,
       versionLabel: releaseSnap.entry.label,
       manifest: packedManifest,
       enabled: prev?.enabled !== false,
-    })
+    }
+    await account.setUserPluginInstallAsync?.(actorAccountId, actorWorkspaceId, manifest.id, installPayload)
   } else if (!rbacEnforced() && store.getState().pinnedVersions[manifest.id]) {
     await store.setLocalPinnedVersion(manifest.id, codeVersion)
   }
   // 运行中才重新挂载（兼顾本地 store.json 与 SQLite 激活态 / hub 当前挂载态）；挂载失败不能留在运行中。
+  const loadedIds = rbacEnforced() ? (await account?.loadedPluginIdsAsync?.()) ?? [] : []
   const active =
     store.isEnabled(manifest.id) ||
     Boolean(store.hub()?.snapshot?.()?.plugins?.some((row) => row.id === manifest.id)) ||
-    (rbacEnforced() && Boolean(store.accountStore()?.loadedPluginIds?.().includes(manifest.id)))
+    (rbacEnforced() && loadedIds.includes(manifest.id))
   if (active) {
     try {
       await store.mountFromDisk(packedManifest, releaseSnap.dir)
@@ -305,17 +299,17 @@ export async function installVersionOp(
   versionOrHash?: string,
 ): Promise<InstallVersionResult> {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
-  store.assertNotTakenDown(id)
+  await store.assertNotTakenDownAsync(id)
   const accountId = currentAccountId()
   const account = store.accountStore()
   const workspaceId = await resolveWorkspaceIdAsync(account)
   const hasAccountMember = await isAccountMemberAsync(account, accountId, workspaceId)
   const existingInstall = hasAccountMember
-    ? account?.getUserPluginInstall?.(accountId, workspaceId, id) ?? null
+    ? (await account?.getUserPluginInstallAsync?.(accountId, workspaceId, id)) ?? null
     : null
 
   await store.ensureLegacyReleaseCaptured(id)
-  const publicHashes = store.approvedPublicHashesFor(id)
+  const publicHashes = await store.approvedPublicHashesForAsync(id)
   const canReadSource = await store.viewerCanReadSourceRecordAsync(id)
   const isPublicOnly = rbacEnforced() && !canReadSource && publicHashes.size > 0
 
@@ -373,27 +367,29 @@ export async function installVersionOp(
       throw error
     }
     try {
-      store.assertNotTakenDown(id)
-      account?.setUserPluginInstall?.(accountId, workspaceId, id, {
+      await store.assertNotTakenDownAsync(id)
+      const installPayload = {
         versionHash: resolved.entry.codeHash,
         versionLabel: resolved.entry.label,
         manifest: resolved.entry.manifest,
         enabled: true,
-      })
+      }
+      await account?.setUserPluginInstallAsync?.(accountId, workspaceId, id, installPayload)
       await setPluginLoadSafeAsync(account, accountId, workspaceId, id, true)
     } catch (error) {
       try {
-        account?.setUserPluginInstall?.(accountId, workspaceId, id, {
+        const rollbackPayload = {
           versionHash: existingInstall?.versionHash ?? resolved.entry.codeHash,
           versionLabel: existingInstall?.versionLabel ?? resolved.entry.label,
           manifest: existingInstall?.manifest ?? resolved.entry.manifest,
           enabled: false,
-        })
+        }
+        await account?.setUserPluginInstallAsync?.(accountId, workspaceId, id, rollbackPayload)
       } catch {
-        account?.setUserPluginInstallEnabled?.(accountId, workspaceId, id, false)
+        await account?.setUserPluginInstallEnabledAsync?.(accountId, workspaceId, id, false)
       }
       const stillLoadedElsewhere = await isPluginActiveAcrossWorkspacesAsync(store, account, id)
-      if (store.isTakenDown(id) || (mountedInThisCall && !stillLoadedElsewhere)) {
+      if ((await store.isTakenDownAsync(id)) || (mountedInThisCall && !stillLoadedElsewhere)) {
         await store.hub().drop(id).catch(() => undefined)
       }
       store.invalidateList()
@@ -434,7 +430,7 @@ export async function installVersionOp(
 
 export async function openPluginOp(store: PluginStoreInternals, id: string, opts?: { version?: string }) {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
-  store.assertNotTakenDown(id)
+  await store.assertNotTakenDownAsync(id)
   if (opts?.version && opts.version.trim()) {
     const installed = await store.installVersion(id, opts.version)
     return installed.listing
@@ -444,10 +440,10 @@ export async function openPluginOp(store: PluginStoreInternals, id: string, opts
   const workspaceId = await resolveWorkspaceIdAsync(account)
   const hasAccountMember = await isAccountMemberAsync(account, accountId, workspaceId)
   const existingInstall = hasAccountMember
-    ? account?.getUserPluginInstall?.(accountId, workspaceId, id) ?? null
+    ? (await account?.getUserPluginInstallAsync?.(accountId, workspaceId, id)) ?? null
     : null
 
-  if (!existingInstall && !store.isPublicPlugin(id)) {
+  if (!existingInstall && !(await store.isPublicPluginAsync(id))) {
     await store.assertNotTakenByOtherWorkspaceAsync(id)
   }
 
@@ -461,7 +457,7 @@ export async function openPluginOp(store: PluginStoreInternals, id: string, opts
       }
     }
     // 跨空间访问已审核公共插件：直接安装最新已审核通过的公共版本（不越权安装未审核版本）
-    if (rbacEnforced() && !(await store.viewerCanReadSourceRecordAsync(id)) && store.isPublicPlugin(id)) {
+    if (rbacEnforced() && !(await store.viewerCanReadSourceRecordAsync(id)) && (await store.isPublicPluginAsync(id))) {
       const installed = await store.installVersion(id)
       return installed.listing
     }
@@ -478,27 +474,29 @@ export async function openPluginOp(store: PluginStoreInternals, id: string, opts
       throw error
     }
     try {
-      store.assertNotTakenDown(id)
+      await store.assertNotTakenDownAsync(id)
       if (captured) {
-        account?.setUserPluginInstall?.(accountId, workspaceId, id, {
+        const installPayload = {
           versionHash: captured.codeHash,
           versionLabel: captured.label,
           manifest: captured.manifest,
           enabled: true,
-        })
+        }
+        await account?.setUserPluginInstallAsync?.(accountId, workspaceId, id, installPayload)
       }
       await setPluginLoadSafeAsync(account, accountId, workspaceId, id, true)
     } catch (error) {
       if (captured) {
         try {
-          account?.setUserPluginInstall?.(accountId, workspaceId, id, {
+          const rollbackPayload = {
             versionHash: captured.codeHash,
             versionLabel: captured.label,
             manifest: captured.manifest,
             enabled: false,
-          })
+          }
+          await account?.setUserPluginInstallAsync?.(accountId, workspaceId, id, rollbackPayload)
         } catch {
-          account?.setUserPluginInstallEnabled?.(accountId, workspaceId, id, false)
+          await account?.setUserPluginInstallEnabledAsync?.(accountId, workspaceId, id, false)
         }
       }
       if (!(await isPluginActiveAcrossWorkspacesAsync(store, account, id))) {
@@ -547,7 +545,7 @@ export async function uninstallMyInstallOp(store: PluginStoreInternals, id: stri
   const account = store.accountStore()
   const workspaceId = await resolveWorkspaceIdAsync(account)
   if (await isAccountMemberAsync(account, accountId, workspaceId)) {
-    account?.removeUserPluginInstall?.(accountId, workspaceId, id)
+    await account?.removeUserPluginInstallAsync?.(accountId, workspaceId, id)
     const still = await isPluginActiveAcrossWorkspacesAsync(store, account, id)
     if (!still) {
       await store.hub().drop(id)
@@ -570,7 +568,7 @@ export async function uninstallMyInstallOp(store: PluginStoreInternals, id: stri
 /** 关闭：停运行，保留用户的锁定版本记录（不断开独立快照）。线上只停当前这个人。 */
 export async function closePluginOp(store: PluginStoreInternals, id: string) {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
-  if (!store.viewerHasOwnInstall(id)) await store.assertNotTakenByOtherWorkspaceAsync(id)
+  if (!(await store.viewerHasOwnInstallAsync(id))) await store.assertNotTakenByOtherWorkspaceAsync(id)
   const accountId = currentAccountId()
   const account = store.accountStore()
   const workspaceId = await resolveWorkspaceIdAsync(account)
@@ -612,11 +610,13 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
   // 开发者卸载自己维护的发布槽位时，移除调用者本人的锁定副本（避免自己卸载后反而残留为 detached 幽灵行），
   // 同时保留其他已锁定独立版本的用户不受影响。
   await store.ensureLegacyReleaseCaptured(id)
-  if (
-    (await isAccountMemberAsync(account, actorAccountId, actorWorkspaceId)) &&
-    account?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
-  ) {
-    account.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
+  const actorIsMember = await isAccountMemberAsync(account, actorAccountId, actorWorkspaceId)
+  const actorHasInstall =
+    actorIsMember && typeof account?.hasUserPluginInstallAsync === 'function'
+      ? await account.hasUserPluginInstallAsync(actorAccountId, actorWorkspaceId, id)
+      : false
+  if (actorHasInstall && account) {
+    await account.removeUserPluginInstallAsync?.(actorAccountId, actorWorkspaceId, id)
   }
   if (actorWorkspaceId && account?.activations?.deleteResourceForWorkspaceAsync) {
     await account.activations.deleteResourceForWorkspaceAsync(actorWorkspaceId, 'plugin', id)
@@ -627,7 +627,7 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
   } else if (actorWorkspaceId && account?.activations?.deleteResource) {
     account.activations.deleteResource('plugin', id, actorWorkspaceId)
   } else {
-    account?.forgetPluginLoads?.(id)
+    await account?.forgetPluginLoadsAsync?.(id)
   }
   const dest = store.pluginPath(id)
   if (isPathInside(store.pluginDir, dest) && !isPathInside(store.sandboxDir, dest)) {
@@ -641,7 +641,7 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
     if (hasDest) await rm(dest, { recursive: true, force: true })
   }
   // 若当前没有其他活跃的锁定用户或其他空间的启用激活，则卸载 hub；否则保持从不可变版本仓挂载，不中断其他空间/已安装用户
-  const activeUserVer = account?.anyActiveUserPluginVersion?.(id)
+  const activeUserVer = (await account?.anyActiveUserPluginVersionAsync?.(id)) ?? null
   const hasActiveElsewhere = await isPluginActiveAcrossWorkspacesAsync(store, account, id)
   const resolvedActive =
     (activeUserVer ? await store.versionStore.resolveReleaseAsync(id, activeUserVer) : null) ??
@@ -665,13 +665,12 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
     delete lastRunAt[id]
     return { ...prev, lastRunAt }
   })
-  const stillReferenced =
-    Boolean(account?.hasAnyUserPluginInstall?.(id, false)) ||
-    (await isPluginActiveAcrossWorkspacesAsync(store, account, id))
+  const hasAnyUserInstall = Boolean(await account?.hasAnyUserPluginInstallAsync?.(id, false))
+  const stillReferenced = hasAnyUserInstall || (await isPluginActiveAcrossWorkspacesAsync(store, account, id))
   if (!stillReferenced) {
-    account?.removePluginPackage?.(currentAccountId(), id)
+    await account?.removePluginPackageAsync?.(currentAccountId(), id)
   }
-  const isGlobalPlugin = store.isBuiltin(id) || store.isPublicPlugin(id)
+  const isGlobalPlugin = store.isBuiltin(id) || (await store.isPublicPluginAsync(id))
   store.broadcastPluginUpdate(
     !isGlobalPlugin && actorWorkspaceId ? { scope: 'workspace', workspaceId: actorWorkspaceId } : { scope: 'global' },
   )
@@ -681,7 +680,7 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
 export async function destroyPluginOp(store: PluginStoreInternals, id: string) {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
   if (store.isBuiltin(id)) throw new Error(`cannot delete built-in plugin: ${id}`)
-  const isPublic = store.isPublicPlugin(id)
+  const isPublic = await store.isPublicPluginAsync(id)
   const workspaceId = await resolveWorkspaceIdAsync(store.accountStore())
   await store.uninstall(id)
   const sandbox = store.sandboxPath(id)

@@ -185,16 +185,16 @@ test('cloud repack remounts hub with new ?v=codeVersion even when store.json ena
     const loads = new Set<string>()
     class StubAccount extends Service {
       store = {
-        isMember: () => true,
-        isSuperAdmin: () => false,
-        isRecordTakenByOtherWorkspace: () => false,
-        pluginLoadsFor: () => [...loads],
-        loadedPluginIds: () => [...loads],
-        setPluginLoad: (_a: string, _w: string, id: string, on: boolean) => {
+        isMemberAsync: async () => true,
+        isSuperAdminAsync: async () => false,
+        isRecordTakenByOtherWorkspaceAsync: async () => false,
+        pluginLoadsForAsync: async () => [...loads],
+        loadedPluginIdsAsync: async () => [...loads],
+        setPluginLoadAsync: async (_a: string, _w: string, id: string, on: boolean) => {
           if (on) loads.add(id)
           else loads.delete(id)
         },
-        canAccessPlugin: (_a: string, _w: string, id: string) => loads.has(id),
+        canAccessPluginAsync: async (_a: string, _w: string, id: string) => loads.has(id),
       }
       constructor(c: Context) {
         super(c, 'account')

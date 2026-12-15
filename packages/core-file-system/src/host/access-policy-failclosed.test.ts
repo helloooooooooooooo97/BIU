@@ -20,13 +20,13 @@ test('DatabaseAccessPolicy fails closed in cloud RBAC mode when actor or workspa
     tags,
     shares: { listRecords: () => [], listRecordsAsync: async () => [] } as never,
     collabStore: () => ({
-      activeWorkspaceId: () => null,
-      membership: () => ({ active: null, home: null, mine: new Set(), any: new Set() }),
+      activeWorkspaceIdAsync: async () => null,
+      membershipAsync: async () => ({ active: null, home: null, mine: new Set(), any: new Set() }),
     }) as never,
     authorization: () =>
       ({
-        currentActor: () => null,
-        authorize: () => ({ allowed: false }),
+        currentActorAsync: async () => null,
+        authorizeAsync: async () => ({ allowed: false }),
       }) as never,
   } as never)
 

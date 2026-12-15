@@ -74,7 +74,8 @@ async function setupEnv() {
   const ctx = new Context()
   const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   db.register(docsCollection())
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const collabPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(collabPath), path: collabPath, ownsDb: false, migrate: false }))
 
   class AccountBridge extends Service {
     store = collab
@@ -86,15 +87,15 @@ async function setupEnv() {
   }
   await ctx.plugin(AccountBridge)
 
-  const ada = collab.register('Ada', Date.now(), 'secret1', 'ada@example.com')
-  const bob = collab.register('Bob', Date.now(), 'secret1', 'bob@example.com')
-  const cara = collab.register('Cara', Date.now(), 'secret1', 'cara@example.com')
-  const workspace = collab.createWorkspace(ada.id, 'Team')
-  collab.addMemberByEmail(ada.id, workspace.id, bob.email)
-  collab.addMemberByEmail(ada.id, workspace.id, cara.email)
-  collab.setActive(ada.id, workspace.id)
-  collab.setActive(bob.id, workspace.id)
-  collab.setActive(cara.id, workspace.id)
+  const ada = await collab.registerAsync('Ada', Date.now(), 'secret1', 'ada@example.com')
+  const bob = await collab.registerAsync('Bob', Date.now(), 'secret1', 'bob@example.com')
+  const cara = await collab.registerAsync('Cara', Date.now(), 'secret1', 'cara@example.com')
+  const workspace = await collab.createWorkspaceAsync(ada.id, 'Team')
+  await collab.addMemberByEmailAsync(ada.id, workspace.id, bob.email)
+  await collab.addMemberByEmailAsync(ada.id, workspace.id, cara.email)
+  await collab.setActiveAsync(ada.id, workspace.id)
+  await collab.setActiveAsync(bob.id, workspace.id)
+  await collab.setActiveAsync(cara.id, workspace.id)
   return { db, collab, workspace, ada, bob, cara }
 }
 
@@ -134,14 +135,14 @@ test('duplicating a workspace record as personal creates an isolated private cop
 
   const copyId = String(dup.value.id)
   assert.equal(
-    collab.collectionOwnership(workspace.id, '/docs').get(copyId),
+    (await collab.collectionOwnershipAsync(workspace.id, '/docs')).get(copyId),
     'personal',
   )
   const copyBody = await runWithAccount(bob.id, () => db.content(`/docs/${copyId}`))
   assert.equal(copyBody.value, '# 方案正文\n第一版')
 
   assert.equal(
-    collab.collectionOwnership(workspace.id, '/docs').get('ws-doc'),
+    (await collab.collectionOwnershipAsync(workspace.id, '/docs')).get('ws-doc'),
     'workspace',
   )
   await assert.rejects(() => runWithAccount(ada.id, () => db.read(`/docs/${copyId}`)), /unknown record/)
@@ -166,13 +167,13 @@ test('duplicate enforces record-level read permission for private and direct-gra
     ),
   )
   // Switch record to private -> Bob & Cara lose baseline workspace access
-  collab.setRecordAccessMode(ada.id, '/docs', 'fin-1', 'private')
+  await collab.setRecordAccessModeAsync(ada.id, '/docs', 'fin-1', 'private')
 
   // Cara (no read permission) cannot duplicate
   await assert.rejects(() => runWithAccount(cara.id, () => db.duplicate('/docs/fin-1', { scope: 'personal' })), /unknown record/)
 
   // Ada grants Bob explicit viewer access
-  collab.shareWithEmail(ada.id, '/docs', 'fin-1', bob.email, 'viewer', 'internal')
+  await collab.shareWithEmailAsync(ada.id, '/docs', 'fin-1', bob.email, 'viewer', 'internal')
 
   const dup = await runWithAccount(bob.id, () => db.duplicate('/docs/fin-1', { scope: 'personal' }))
   assert.equal(dup.value.title, '财务预算（副本）')

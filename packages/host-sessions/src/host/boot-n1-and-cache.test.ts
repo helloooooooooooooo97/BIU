@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterEach, describe, test } from 'vitest'
 import { Context, Service } from 'cordis'
 import { setSqliteObserver } from '@biu/host-drivers-local/sqlite-raw'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import type { ObservabilityPort, SqlMetricEvent } from '@biu/host-runtime/ports'
 import { SESSION_FORMAT_VERSION } from '@biu/types/session'
 import * as sessionStore from '@biu/host-sessions/store'
@@ -80,7 +81,7 @@ describe('boot N+1 elimination, obs attribution, and sessions.cache hit/miss sta
 
     // Seed 38 healthy idle sessions in split SQLite
     const seedCtx = new Context()
-    await seedCtx.plugin(sessionStore, { driver: 'sqlite', path: biuPath, eventsPath })
+    await seedCtx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path: biuPath }), ownsSqlDriver: true })
     for (let i = 0; i < 38; i += 1) {
       await seedCtx.sessionStore.save({
         id: `sess-${i}`,
@@ -109,7 +110,7 @@ describe('boot N+1 elimination, obs attribution, and sessions.cache hit/miss sta
       observedSql.push({ sql: ev.sql, op: ev.op, obsContext: obs.currentObsContext() })
     })
 
-    await bootCtx.plugin(sessionStore, { driver: 'sqlite', path: biuPath, eventsPath })
+    await bootCtx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path: biuPath }), ownsSqlDriver: true })
     await bootCtx.plugin(sessions)
     await bootCtx.plugin(StubAgentLoopService)
     await bootCtx.plugin(StubToolsService)
@@ -168,7 +169,7 @@ describe('boot N+1 elimination, obs attribution, and sessions.cache hit/miss sta
     const eventsPath = join(dir, 'events.sqlite')
 
     const seedCtx = new Context()
-    await seedCtx.plugin(sessionStore, { driver: 'sqlite', path: biuPath, eventsPath })
+    await seedCtx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path: biuPath }), ownsSqlDriver: true })
     for (let i = 0; i < 35; i += 1) {
       await seedCtx.sessionStore.save({
         id: `idle-${i}`,
@@ -225,7 +226,7 @@ describe('boot N+1 elimination, obs attribution, and sessions.cache hit/miss sta
     const bootCtx = new Context()
     await bootCtx.plugin(MockObservabilityService)
     const obs = bootCtx.get('observability' as never) as unknown as MockObservabilityService
-    await bootCtx.plugin(sessionStore, { driver: 'sqlite', path: biuPath, eventsPath })
+    await bootCtx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path: biuPath }), ownsSqlDriver: true })
 
     const observedSql: Array<{ sql: string; obsContext: string | null }> = []
     setSqliteObserver((ev) => {
@@ -297,7 +298,7 @@ describe('boot N+1 elimination, obs attribution, and sessions.cache hit/miss sta
     const ctx = new Context()
     await ctx.plugin(MockObservabilityService)
     const obs = ctx.get('observability' as never) as unknown as MockObservabilityService
-    await ctx.plugin(sessionStore, { driver: 'sqlite', path: biuPath, eventsPath })
+    await ctx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path: biuPath }), ownsSqlDriver: true })
     await ctx.plugin(sessions)
 
     const statFn = obs.cacheProviders.get('sessions.cache')

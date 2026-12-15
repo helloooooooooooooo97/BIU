@@ -1,5 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
-import { requireLocalSqliteBridge, type SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import { currentAccountId } from '@biu/host-runtime/data-paths'
 import {
   collectionScanKey,
@@ -32,49 +32,28 @@ import {
   type WorkspaceRole,
 } from './authorization-types.ts'
 import {
-  evaluateDelegatedActor,
   evaluateDelegatedActorAsync,
-  getActorScopeRow,
   getActorScopeRowAsync,
-  resolveCurrentActor,
   resolveCurrentActorAsync,
-  revokeActorScopeRow,
   revokeActorScopeRowAsync,
-  revokeActorScopesByIssuerRow,
   revokeActorScopesByIssuerRowAsync,
-  setActorScopeRow,
   setActorScopeRowAsync,
 } from './authorization-scopes.ts'
 import {
-  createLazyCollectionScan,
-  detachPurgedParentRows,
   detachPurgedParentRowsAsync,
-  insertResourcePolicy,
   insertResourcePolicyAsync,
-  isGrantableChannelRow,
   isGrantableChannelRowAsync,
   loadCollectionScanAsync,
-  matchesChannelRow,
   matchesChannelRowAsync,
-  readMemberRow,
   readMemberRowAsync,
-  resolveDirectRole,
   resolveDirectRoleAsync,
-  upsertRecordGrantRow,
   upsertRecordGrantRowAsync,
 } from './authorization-grants.ts'
 import {
-  collectRoleChain,
   collectRoleChainAsync,
-  computeEffectiveAccessMode,
   computeEffectiveAccessModeAsync,
-  computeInheritanceInfo,
   computeInheritanceInfoAsync,
-  evaluateAccountAuthorization,
   evaluateAccountAuthorizationAsync,
-  findCollectionScan,
-  lookupScan,
-  type PolicyEvalDeps,
   type PolicyEvalDepsAsync,
 } from './authorization-policy-eval.ts'
 
@@ -139,21 +118,13 @@ export class AuthorizationService {
   private localWriteListeners = new Set<(workspaceId?: string, collection?: string) => void>()
   private batchInvalidateDepth = 0
   private pendingBatchInvalidations = new Map<string, AuthorizationInvalidationScope>()
-  private readonly sql: SqlDriverPort
-  private readonly activeWorkspaceForAsync: (accountId: string) => Promise<string | null>
+  private readonly batchTxStorage = new AsyncLocalStorage<SqlTx>()
+  private workspaceSqlResolver?: (workspaceId: string) => SqlDriverPort
 
   constructor(
-    private db: SqliteDbHandle,
-    private activeWorkspaceFor: (accountId: string) => string | null,
-    sqlDriver?: SqlDriverPort,
-    activeWorkspaceForAsync?: (accountId: string) => Promise<string | null>,
-  ) {
-    this.sql =
-      sqlDriver ??
-      requireLocalSqliteBridge('host-account:authorization').createDriver({ db: this.db, ownsDb: false })
-    this.activeWorkspaceForAsync =
-      activeWorkspaceForAsync ?? (async (accountId) => this.activeWorkspaceFor(accountId))
-  }
+    private readonly sql: SqlDriverPort,
+    private readonly activeWorkspaceForAsync: (accountId: string) => Promise<string | null> = async () => null,
+  ) {}
 
   /** Warm the in-memory membership cache (e.g. from async HTTP/WS auth check) to avoid redundant sync DB lookups. */
   primeMembershipCache(workspaceId: string, accountId: string, pair: MembershipPair): void {
@@ -292,78 +263,6 @@ export class AuthorizationService {
     }
   }
 
-  /**
-   * 在单个 SQLite 写事务内执行若干条写语句（已处于 runBatch / 外层事务时直接复用），
-   * 把 autocommit 下的 N 次 fsync 合并为 1 次。
-   */
-  private runInWriteTx<T>(fn: () => T): T {
-    if (this.batchInvalidateDepth > 0 || Boolean((this.db as unknown as { isTransaction?: boolean }).isTransaction)) {
-      return fn()
-    }
-    try {
-      this.db.exec('BEGIN IMMEDIATE')
-    } catch (error) {
-      if (/within a transaction/i.test(String(error))) return fn()
-      throw error
-    }
-    try {
-      const result = fn()
-      this.db.exec('COMMIT')
-      return result
-    } catch (error) {
-      try {
-        this.db.exec('ROLLBACK')
-      } catch {
-        /* ignore */
-      }
-      throw error
-    }
-  }
-
-  /**
-   * 批量写入授权策略（如批量创建记录）：合并在单个 SQLite 事务中执行，并把同 (workspaceId, collection)
-   * 的失效通知折叠为结束时的一次范围失效，避免每条记录重复广播和清空缓存。
-   */
-  runBatch<T>(fn: () => T): T {
-    let startedTx = false
-    this.batchInvalidateDepth += 1
-    try {
-      this.db.exec('BEGIN IMMEDIATE')
-      startedTx = true
-    } catch (error) {
-      if (!/within a transaction/i.test(String(error))) {
-        this.batchInvalidateDepth -= 1
-        throw error
-      }
-    }
-    try {
-      const result = fn()
-      if (startedTx) this.db.exec('COMMIT')
-      return result
-    } catch (error) {
-      if (startedTx) {
-        try {
-          this.db.exec('ROLLBACK')
-        } catch {
-          /* ignore */
-        }
-        this.pendingBatchInvalidations.clear()
-        this.clearLocalCaches()
-        this.notifyInvalidators()
-      }
-      throw error
-    } finally {
-      this.batchInvalidateDepth -= 1
-      if (this.batchInvalidateDepth === 0 && this.pendingBatchInvalidations.size > 0) {
-        const pending = [...this.pendingBatchInvalidations.values()]
-        this.pendingBatchInvalidations.clear()
-        for (const scope of pending) {
-          this.notifyInvalidators(scope)
-        }
-      }
-    }
-  }
-
   invalidate(workspaceId: string, collection: string, recordId?: string) {
     this.dropScans(workspaceId, collection, recordId)
   }
@@ -381,10 +280,6 @@ export class AuthorizationService {
   invalidateAll() {
     this.clearLocalCaches()
     this.notifyInvalidators()
-  }
-
-  currentActor(): AuthenticatedActor | null {
-    return resolveCurrentActor(this.activeWorkspaceFor)
   }
 
   /** 注册 `/workspace-members` 管理员锁定视图匹配器（动态组），结果按 (ws, viewId, accountId) 缓存。 */
@@ -444,56 +339,6 @@ export class AuthorizationService {
     return matched
   }
 
-  /** 为 Agent / MCP / 外链声明能力边界（Scope），运行时与触发者权限取交集。 */
-  setActorScope(
-    workspaceId: string,
-    actorType: 'agent' | 'mcp' | 'public-link',
-    actorId: string,
-    issuerId: string,
-    scope: ActorScopeRule,
-    now = Date.now(),
-  ) {
-    setActorScopeRow(this.db, workspaceId, actorType, actorId, issuerId, scope, now)
-    this.invalidateWorkspace(workspaceId)
-  }
-
-  getActorScope(
-    workspaceId: string,
-    actorType: 'agent' | 'mcp' | 'public-link',
-    actorId: string,
-  ): (ActorScopeRule & { issuerId: string }) | null {
-    return getActorScopeRow(this.db, workspaceId, actorType, actorId)
-  }
-
-  revokeActorScope(workspaceId: string, actorType: 'agent' | 'mcp' | 'public-link', actorId: string, now = Date.now()) {
-    revokeActorScopeRow(this.db, workspaceId, actorType, actorId, now)
-    this.invalidateWorkspace(workspaceId)
-  }
-
-  revokeActorScopesByIssuer(workspaceId: string, issuerId: string, now = Date.now()) {
-    revokeActorScopesByIssuerRow(this.db, workspaceId, issuerId, now)
-    this.invalidateWorkspace(workspaceId)
-  }
-
-  /** 列表扫描前把这一张表的策略/授权一次读进内存，避免每行一次 SQLite。 */
-  preloadCollection(workspaceId: string, collection: string, accountId = currentAccountId()) {
-    if (!workspaceId || !collection || !accountId) return
-    const key = collectionScanKey(workspaceId, collection, accountId)
-    const hit = this.scans.get(key)
-    if (hit) {
-      hit.refs += 1
-      return
-    }
-    this.scans.set(
-      key,
-      createLazyCollectionScan(this.db, workspaceId, collection, accountId, {
-        matchesMemberView: (ws, viewId, acc) => this.matchesMemberView(ws, viewId, acc),
-        matchesChannel: (ws, chId, acc) => this.matchesChannel(ws, chId, acc),
-        getMembershipPair: (acc, ws) => this.membershipPair(acc, ws),
-      }),
-    )
-  }
-
   releaseCollection(workspaceId: string, collection: string, accountId = currentAccountId()) {
     if (!workspaceId || !collection || !accountId) return
     const key = collectionScanKey(workspaceId, collection, accountId)
@@ -503,342 +348,8 @@ export class AuthorizationService {
     if (hit.refs <= 0) this.scans.delete(key)
   }
 
-  authorize(actor: Actor | null, action: Action, resource: ResourceRef): Decision {
-    if (!actor || actor.type === 'public-link') return { allowed: false, reason: 'UNAUTHENTICATED' }
-    if (actor.workspaceId !== resource.workspaceId) return { allowed: false, reason: 'WRONG_WORKSPACE' }
-
-    // Agent / MCP 代理边界：有效权限 = Eval(delegatedBy) ∩ Eval(invokerId) ∩ Scope(actor)
-    if (actor.type === 'agent' || actor.type === 'mcp') {
-      return evaluateDelegatedActor(actor, action, resource, {
-        authorize: (a, act, res) => this.authorize(a, act, res),
-        getActorScope: (ws, t, id) => this.getActorScope(ws, t, id),
-        effectiveAccessMode: (res) => this.effectiveAccessMode(res),
-      })
-    }
-
-    return evaluateAccountAuthorization(actor, action, resource, this.policyEvalDeps())
-  }
-
-  authorizeCurrent(action: Action, resource: ResourceRef) {
-    return this.authorize(this.currentActor(), action, resource)
-  }
-
-  requireCurrent(action: Action, resource: ResourceRef) {
-    const decision = this.authorizeCurrent(action, resource)
-    if (!decision.allowed) throw new Error(`permission denied: ${decision.reason}`)
-    return decision
-  }
-
-  filterCurrent<T>(action: Action, resources: Array<{ resource: ResourceRef; value: T }>) {
-    const actor = this.currentActor()
-    return resources.filter(({ resource }) => this.authorize(actor, action, resource).allowed).map(({ value }) => value)
-  }
-
-  /** 解析记录在继承链上的有效通用访问模式（'members' 或 'private'）。 */
-  effectiveAccessMode(
-    resource: RecordResourceRef,
-    visited = new Set<string>(),
-    depth = 0,
-  ): 'members' | 'private' {
-    return computeEffectiveAccessMode(resource, (res) => this.policy(res), visited, depth)
-  }
-
-  attach(
-    actor: Actor,
-    resource: RecordResourceRef,
-    input: ResourcePolicyInput = {},
-    now = Date.now(),
-    options: { skipInvalidate?: boolean } = {},
-  ): boolean {
-    const accountId = actor.accountId
-    if (!accountId) throw new Error('permission denied: UNAUTHENTICATED')
-    // 策略行 + owner 授权行合并为单个写事务；记录已存在时 ON CONFLICT DO NOTHING 不写任何页且跳过失效广播。
-    const inserted = this.runInWriteTx(() =>
-      insertResourcePolicy(this.db, accountId, resource, input, now)
-        ? (upsertRecordGrantRow(this.db, accountId, resource, 'account', accountId, 'owner', now), true)
-        : false,
-    )
-    if (inserted) {
-      this.evictPolicyCache(resource.workspaceId, resource.collection, resource.recordId)
-      if (!options.skipInvalidate) {
-        this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
-      } else {
-        this.dropScansOnly(resource.workspaceId, resource.collection)
-      }
-    }
-    return inserted
-  }
-
-  grant(
-    actorId: string,
-    resource: RecordResourceRef,
-    subjectType: GrantSubjectType,
-    subjectId: string,
-    role: ResourceRole,
-    now = Date.now(),
-    options: { skipInvalidate?: boolean } = {},
-  ) {
-    const active = this.currentActor()
-    const actor: Actor =
-      active && (active.type === 'agent' || active.type === 'mcp') && active.accountId === actorId
-        ? active
-        : { type: 'account', accountId: actorId, workspaceId: resource.workspaceId }
-    const decision = this.authorize(actor, 'resource:manage-permissions', resource)
-    const policy = this.policy(resource)
-    const isOwner = Boolean(policy && policy.owner_account_id === actorId)
-    if (policy && !decision.allowed) {
-      throw new Error('permission denied: INSUFFICIENT_PERMISSION')
-    }
-    // 原则 1（防自锁）：非创建者不能修改自己在当前记录上的直接授权，避免误降级把自己锁在门外
-    if (policy && !isOwner && subjectType === 'account' && subjectId === actorId) {
-      throw new Error('permission denied: CANNOT_MODIFY_OWN_GRANT')
-    }
-    // 原则 2（动态成员视图门禁）：member_view 仅允许引用管理员锁定的 /workspace-members 视图
-    if (subjectType === 'member_view' && !this.isLockedMemberView(resource.workspaceId, subjectId)) {
-      throw new Error('permission denied: LOCKED_MEMBER_VIEW_REQUIRED')
-    }
-    // 原则 2b（动态聊天组门禁）：channel 仅允许引用当前空间内可见的非私聊群组
-    if (subjectType === 'channel' && !this.isGrantableChannel(resource.workspaceId, subjectId, actorId)) {
-      throw new Error('permission denied: INVALID_CHANNEL_SUBJECT')
-    }
-    // 原则 3（禁止角色放大）：授权人不能授予高于自己有效角色的权限（例如 manager 不能授出 owner）
-    if (policy) {
-      const actorRole: ResourceRole = decision.allowed ? decision.effectiveRole : 'viewer'
-      if (ROLE_RANK[role] > ROLE_RANK[actorRole]) {
-        throw new Error('permission denied: CANNOT_EXCEED_OWN_ROLE')
-      }
-    }
-    const changed = upsertRecordGrantRow(this.db, actorId, resource, subjectType, subjectId, role, now)
-    if (changed) {
-      if (!options.skipInvalidate) {
-        this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
-      } else {
-        this.dropScansOnly(resource.workspaceId, resource.collection)
-      }
-    }
-  }
-
-  /**
-   * 切换单条记录的通用访问模式（Notion 正交槽位：'private' 仅受邀 ↔ 'members' 空间全员）。
-   * 铁律：修改通用访问模式绝不覆写、绝不清空已有的定向协作者（record_grants）。
-   */
-  setAccessMode(
-    actor: Actor,
-    resource: RecordResourceRef,
-    accessMode: 'private' | 'members',
-    memberDefaultRole?: 'viewer' | 'editor',
-    options: { skipInvalidate?: boolean } = {},
-  ) {
-    if (actor.type === 'public-link' || !actor.accountId) {
-      throw new Error('permission denied: UNAUTHENTICATED')
-    }
-    if (actor.workspaceId !== resource.workspaceId) {
-      throw new Error('permission denied: WRONG_WORKSPACE')
-    }
-    const decision = this.authorize(actor, 'resource:manage-permissions', resource)
-    if (!decision.allowed) {
-      throw new Error('permission denied: INSUFFICIENT_PERMISSION')
-    }
-    if (accessMode === 'members' && this.membershipKind(actor.accountId, resource.workspaceId) !== 'member') {
-      throw new Error('permission denied: INSUFFICIENT_PERMISSION')
-    }
-    const policy = this.policy(resource)
-    if (!policy) throw new Error('unknown resource')
-    const nextDefaultRole: 'viewer' | 'editor' =
-      memberDefaultRole ??
-      (accessMode === 'members'
-        ? (policy.access_mode === 'members' ? policy.member_default_role : 'editor')
-        : policy.member_default_role)
-    this.db
-      .prepare(
-        `UPDATE resource_policies
-         SET access_mode = ?, member_default_role = ?
-         WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
-      )
-      .run(accessMode, nextDefaultRole, resource.workspaceId, resource.collection, resource.recordId)
-    this.evictPolicyCache(resource.workspaceId, resource.collection, resource.recordId)
-    if (!options.skipInvalidate) this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
-    else this.dropScansOnly(resource.workspaceId, resource.collection)
-    return { accessMode, memberDefaultRole: nextDefaultRole }
-  }
-
-  move(
-    actor: Actor,
-    resource: RecordResourceRef,
-    parent: RecordResourceRef | null,
-    options: { inheritOnExpand?: boolean } = {},
-  ) {
-    this.validateMove(actor, resource, parent)
-    const currentPolicy = this.policy(resource)
-    const currentEffective = this.effectiveAccessMode(resource)
-    const parentEffective = parent ? this.effectiveAccessMode(parent) : null
-    // 将私密记录移入空间全员父级时，默认保持独立 private，避免静默扩大可见范围；
-    // 仅调用方显式传 inheritOnExpand: true 时才切换为 inherit。
-    const scopeExpanding =
-      Boolean(parent) &&
-      currentEffective === 'private' &&
-      parentEffective === 'members'
-    const currentMode = normalizeStoredAccessMode(currentPolicy?.access_mode)
-    const nextAccessMode: AccessMode =
-      scopeExpanding && options.inheritOnExpand
-        ? 'inherit'
-        : scopeExpanding && !options.inheritOnExpand
-          ? 'private'
-          : parent
-            ? currentMode
-            : currentMode === 'inherit'
-              ? currentEffective
-              : currentMode
-    this.db
-      .prepare(
-        `UPDATE resource_policies
-         SET parent_collection = ?, parent_record_id = ?, access_mode = ?
-         WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
-      )
-      .run(
-        parent?.collection ?? '',
-        parent?.recordId ?? '',
-        nextAccessMode,
-        resource.workspaceId,
-        resource.collection,
-        resource.recordId,
-      )
-    this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
-    if (parent && (parent.workspaceId !== resource.workspaceId || parent.collection !== resource.collection)) {
-      this.dropScans(parent.workspaceId, parent.collection, parent.recordId)
-    }
-    return {
-      scopeExpanded: scopeExpanding && Boolean(options.inheritOnExpand),
-      preservedPrivate: scopeExpanding && !options.inheritOnExpand,
-    }
-  }
-
-  validateMove(actor: Actor, resource: RecordResourceRef, parent: RecordResourceRef | null) {
-    const source = this.authorize(actor, 'resource:move', resource)
-    if (!source.allowed) throw new Error(`permission denied: ${source.reason}`)
-    if (parent) {
-      const target = this.authorize(actor, 'resource:create-child', parent)
-      if (!target.allowed) throw new Error(`permission denied: ${target.reason}`)
-      if (parent.workspaceId !== resource.workspaceId) throw new Error('permission denied: WRONG_WORKSPACE')
-      let cursor: RecordResourceRef | null = parent
-      const seen = new Set<string>()
-      while (cursor) {
-        const key = `${cursor.collection}\t${cursor.recordId}`
-        if (key === `${resource.collection}\t${resource.recordId}`) throw new Error('resource parent cycle')
-        if (seen.has(key)) throw new Error('resource parent cycle')
-        seen.add(key)
-        const policy = this.policy(cursor)
-        cursor = policy?.parent_record_id
-          ? {
-              type: 'record',
-              workspaceId: cursor.workspaceId,
-              collection: policy.parent_collection || cursor.collection,
-              recordId: policy.parent_record_id,
-            }
-          : null
-      }
-    }
-  }
-
-  /** 切换单条记录的父子继承模式（inherit 继承上级 / custom 独立设置，保留 parent_record_id 便于随时切回）。 */
-  setInheritanceMode(actor: Actor, resource: RecordResourceRef, mode: 'inherit' | 'custom') {
-    if (actor.type === 'public-link' || !actor.accountId) throw new Error('permission denied: UNAUTHENTICATED')
-    if (actor.workspaceId !== resource.workspaceId) throw new Error('permission denied: WRONG_WORKSPACE')
-    const decision = this.authorize(actor, 'resource:manage-permissions', resource)
-    if (!decision.allowed) {
-      throw new Error('permission denied: INSUFFICIENT_PERMISSION')
-    }
-    const policy = this.policy(resource)
-    if (!policy) throw new Error('unknown resource')
-    if (mode === 'inherit') {
-      if (!policy.parent_record_id) throw new Error('这条内容没有上级记录')
-      this.db
-        .prepare(
-          `UPDATE resource_policies
-           SET access_mode = 'inherit'
-           WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
-        )
-        .run(resource.workspaceId, resource.collection, resource.recordId)
-    } else {
-      const effectiveMode = this.effectiveAccessMode(resource)
-      this.db
-        .prepare(
-          `UPDATE resource_policies
-           SET access_mode = CASE WHEN access_mode = 'inherit' THEN ? ELSE access_mode END
-           WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
-        )
-        .run(effectiveMode, resource.workspaceId, resource.collection, resource.recordId)
-    }
-    this.dropScans(resource.workspaceId, resource.collection, resource.recordId)
-  }
-
-  /**
-   * 系统级清理：当父记录被彻底删除（purge）后，将所有仍指向它的幸存子记录脱钩：
-   * 继承模式先固化为当前生效的 access_mode，再清空 parent_collection / parent_record_id，
-   * 避免留下悬空外键且不越权修改子记录归属。
-   */
-  detachPurgedParents(workspaceId: string, parentCollection: string, parentRecordIds: string[]): number {
-    return detachPurgedParentRows(
-      this.db,
-      workspaceId,
-      parentCollection,
-      parentRecordIds,
-      (res) => this.effectiveAccessMode(res),
-      (ws, col) => this.dropScans(ws, col),
-    )
-  }
-
-  /** 返回记录的父子继承配置与祖先链（从最顶层祖先到直接父级）。 */
-  inheritanceInfo(resource: RecordResourceRef) {
-    return computeInheritanceInfo(resource, (res) => this.policy(res))
-  }
-
-  /** 当前用户在这条记录上的权限是怎么来的（含父子继承逐级展开）。 */
-  roleChain(accountId: string, resource: RecordResourceRef) {
-    return collectRoleChain(accountId, resource, this.policyEvalDeps(), new Set(), 0, true)
-  }
-
-  private workspaceDbResolver?: (workspaceId: string) => SqliteDbHandle
-  private workspaceSqlResolver?: (workspaceId: string) => SqlDriverPort
-
-  setWorkspaceDbResolver(resolver: (workspaceId: string) => SqliteDbHandle) {
-    this.workspaceDbResolver = resolver
-  }
-
   setWorkspaceSqlResolver(resolver: (workspaceId: string) => SqlDriverPort) {
     this.workspaceSqlResolver = resolver
-  }
-
-  /** 动态校验账号当前是否仍在指定群聊中（退群/被移出/群解散或移出空间后立即返回 false）。 */
-  matchesChannel(workspaceId: string, channelId: string, accountId: string): boolean {
-    if (!workspaceId || !channelId || !accountId) return false
-    if (!this.membership(accountId, workspaceId)) return false
-    const wsDb = this.workspaceDbResolver?.(workspaceId) ?? this.db
-    return matchesChannelRow(this.db, workspaceId, channelId, accountId, wsDb, true)
-  }
-
-  /** 校验聊天组是否允许作为动态授权对象：必须同空间、非私聊，且授权人对该群可见（群成员、空间公开群或空间管理员）。 */
-  isGrantableChannel(workspaceId: string, channelId: string, actorId: string): boolean {
-    const wsDb = this.workspaceDbResolver?.(workspaceId) ?? this.db
-    return isGrantableChannelRow(this.db, workspaceId, channelId, actorId, (acc, ws) => this.membership(acc, ws), wsDb)
-  }
-
-  membershipKind(accountId: string, workspaceId: string): 'member' | 'external' | 'guest' {
-    return this.membershipPair(accountId, workspaceId).kind
-  }
-
-  private policyEvalDeps(): PolicyEvalDeps {
-    return {
-      getPolicy: (res) => this.policy(res),
-      getDirectRole: (acc, res) =>
-        resolveDirectRole(this.db, this.scans, acc, res, {
-          matchesMemberView: (ws, viewId, accountId) => this.matchesMemberView(ws, viewId, accountId),
-          matchesChannel: (ws, chId, accountId) => this.matchesChannel(ws, chId, accountId),
-        }),
-      getMembershipPair: (acc, ws) => this.membershipPair(acc, ws),
-      getScan: (ws, col, acc) => lookupScan(this.scans, ws, col, acc),
-      agentShareCap: this.agentShareCap,
-    }
   }
 
   private dropScansOnly(workspaceId: string, collection: string) {
@@ -874,46 +385,6 @@ export class AuthorizationService {
     for (const fn of this.invalidators) fn(scope)
   }
 
-  private policy(resource: RecordResourceRef) {
-    const scan = findCollectionScan(this.scans, resource.workspaceId, resource.collection)
-    if (scan) return scan.policies.get(resource.recordId)
-    const cacheKey = `${resource.workspaceId}\0${resource.collection}\0${resource.recordId}`
-    if (this.policyCache.has(cacheKey)) {
-      this.policyCacheHits += 1
-      return this.policyCache.get(cacheKey) ?? undefined
-    }
-    this.policyCacheMisses += 1
-    const row = this.db
-      .prepare(
-        `SELECT ${POLICY_SELECT} FROM resource_policies
-         WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
-      )
-      .get(resource.workspaceId, resource.collection, resource.recordId) as PolicyRow | undefined
-    setBoundedAuthz(this.policyCache, cacheKey, row ?? null, AUTHZ_POLICY_CACHE_MAX_ENTRIES)
-    return row
-  }
-
-  private membershipPair(accountId: string, workspaceId: string): MembershipPair {
-    for (const scan of this.scans.values()) {
-      if (scan.hydrated !== false && scan.accountId === accountId && scan.workspaceId === workspaceId) {
-        return { role: scan.membership, kind: scan.membershipKind }
-      }
-    }
-    const cacheKey = `${workspaceId}\0${accountId}`
-    if (this.membershipCache.has(cacheKey)) {
-      this.membershipCacheHits += 1
-      return this.membershipCache.get(cacheKey)!
-    }
-    this.membershipCacheMisses += 1
-    const pair = readMemberRow(this.db, accountId, workspaceId)
-    setBoundedAuthz(this.membershipCache, cacheKey, pair, AUTHZ_MEMBERSHIP_CACHE_MAX_ENTRIES)
-    return pair
-  }
-
-  private membership(accountId: string, workspaceId: string): WorkspaceRole | null {
-    return this.membershipPair(accountId, workspaceId).role
-  }
-
   // ---------------------------------------------------------------------------
   // Native Async SqlDriverPort RBAC Evaluation & Mutations
   // ---------------------------------------------------------------------------
@@ -925,7 +396,10 @@ export class AuthorizationService {
   async runBatchAsync<T>(fn: () => Promise<T>): Promise<T> {
     this.batchInvalidateDepth += 1
     try {
-      return await fn()
+      if (this.batchTxStorage.getStore()) {
+        return await fn()
+      }
+      return await this.sql.transaction(async (tx) => this.batchTxStorage.run(tx, fn))
     } catch (error) {
       if (this.batchInvalidateDepth === 1) {
         this.pendingBatchInvalidations.clear()
@@ -1063,7 +537,8 @@ export class AuthorizationService {
       }
       return false
     }
-    const inserted = options.tx ? await write(options.tx) : await this.sql.transaction(write)
+    const activeTx = options.tx ?? this.batchTxStorage.getStore()
+    const inserted = activeTx ? await write(activeTx) : await this.sql.transaction(write)
     if (inserted) {
       this.evictPolicyCache(resource.workspaceId, resource.collection, resource.recordId)
       if (!options.skipInvalidate) {
@@ -1113,7 +588,7 @@ export class AuthorizationService {
       }
     }
     const changed = await upsertRecordGrantRowAsync(
-      options.tx ?? this.sql,
+      options.tx ?? this.batchTxStorage.getStore() ?? this.sql,
       actorId,
       resource,
       subjectType,
@@ -1157,7 +632,7 @@ export class AuthorizationService {
       (accessMode === 'members'
         ? (policy.access_mode === 'members' ? policy.member_default_role : 'editor')
         : policy.member_default_role)
-    await (options.tx ?? this.sql).execute(
+    await (options.tx ?? this.batchTxStorage.getStore() ?? this.sql).execute(
       `UPDATE resource_policies
        SET access_mode = ?, member_default_role = ?
        WHERE workspace_id = ? AND collection = ? AND record_id = ?`,

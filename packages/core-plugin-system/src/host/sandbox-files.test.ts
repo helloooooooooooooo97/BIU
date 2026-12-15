@@ -25,8 +25,8 @@ function stubHub(ctx: Context) {
 function stubCloudAccount(ctx: Context, opts: { accountId: string; workspaceId: string; superAdmin?: boolean }) {
   class StubAccount extends Service {
     store = {
-      isMember: (acc: string, ws: string) => acc === opts.accountId && ws === opts.workspaceId,
-      isSuperAdmin: (acc: string) => Boolean(opts.superAdmin && acc === opts.accountId),
+      isMemberAsync: async (acc: string, ws: string) => acc === opts.accountId && ws === opts.workspaceId,
+      isSuperAdminAsync: async (acc: string) => Boolean(opts.superAdmin && acc === opts.accountId),
       pluginOwnerWorkspace: () => null,
     }
     constructor(c: Context) {
@@ -181,8 +181,8 @@ test('cloud builtin creation is restricted to super admin and manifest.json priv
     stubHub(ctx)
     class DualAccount extends Service {
       store = {
-        isMember: (acc: string, ws: string) => (acc === 'member-1' || acc === 'admin-1') && ws === 'ws-1',
-        isSuperAdmin: (acc: string) => acc === 'admin-1',
+        isMemberAsync: async (acc: string, ws: string) => (acc === 'member-1' || acc === 'admin-1') && ws === 'ws-1',
+        isSuperAdminAsync: async (acc: string) => acc === 'admin-1',
         pluginOwnerWorkspace: () => null,
       }
       constructor(c: Context) {

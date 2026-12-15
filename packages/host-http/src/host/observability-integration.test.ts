@@ -8,6 +8,7 @@ import type { WebSocket } from 'ws'
 import * as observabilityPlugin from '@biu/host-observability'
 import type { DiagnosticsSnapshot, ObservabilityPort } from '@biu/host-runtime/ports'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { getObservabilityPort } from '@biu/host-runtime/ports'
 import * as llmPlugin from '@biu/host-llm'
 import * as toolsPlugin from '@biu/host-tools'
@@ -410,9 +411,13 @@ test('E2E: LLM, Subprocess, Jobs, Web, MCP hooks + late attach and dispose clean
 
   // 5. AccountService + DatabaseService cache stat registrations + dispose cleanup
   const dir = mkdtempSync(join(tmpdir(), 'biu-obs-caches-'))
-  cleanupFns.push(() => rmSync(dir, { recursive: true, force: true }))
+  const accountDriver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+  cleanupFns.push(async () => {
+    await accountDriver.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
   const acctFiber = ctx.plugin((inner) => {
-    new AccountService(inner, { sqlitePath: join(dir, 'biu.sqlite') })
+    new AccountService(inner, { sqlDriver: accountDriver })
   })
   const dbFiber = ctx.plugin((inner) => {
     new DatabaseService(inner)
@@ -489,7 +494,12 @@ test('E2E: HTTP & WS caches accurately track hits, misses, and hitRate in diagno
 
   const http = ctx.get('http' as never) as unknown as {
     router: {
-      checkPluginAccess: (store: FakeAccountService['store'], acc: string, ws: string, pluginId: string) => boolean
+      checkPluginAccessAsync: (
+        store: FakeAccountService['store'],
+        acc: string,
+        ws: string,
+        pluginId: string,
+      ) => Promise<boolean>
       getPluginAccessCacheStats: () => { size: number; maxSize: number; hits: number; misses: number }
       invalidatePluginAccessCache: () => void
     }
@@ -502,9 +512,9 @@ test('E2E: HTTP & WS caches accurately track hits, misses, and hitRate in diagno
   const accountStore = (ctx.get('account' as never) as unknown as FakeAccountService).store
 
   // 1. http.canAccessPluginCache: 1 miss + 2 hits, then invalidate -> 1 more miss
-  assert.equal(http.router.checkPluginAccess(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
-  assert.equal(http.router.checkPluginAccess(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
-  assert.equal(http.router.checkPluginAccess(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
+  assert.equal(await http.router.checkPluginAccessAsync(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
+  assert.equal(await http.router.checkPluginAccessAsync(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
+  assert.equal(await http.router.checkPluginAccessAsync(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
   assert.equal(canAccessCalls, 1)
   assert.deepEqual(http.router.getPluginAccessCacheStats(), {
     size: 1,
@@ -513,7 +523,7 @@ test('E2E: HTTP & WS caches accurately track hits, misses, and hitRate in diagno
     misses: 1,
   })
   http.router.invalidatePluginAccessCache()
-  assert.equal(http.router.checkPluginAccess(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
+  assert.equal(await http.router.checkPluginAccessAsync(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
   assert.equal(canAccessCalls, 2)
   assert.equal(http.router.getPluginAccessCacheStats().misses, 2)
   assert.equal(http.router.getPluginAccessCacheStats().hits, 2)

@@ -200,18 +200,10 @@ function createScopedBacklinkResolver(
     if (!live.length) return colMap
 
     const auth = host.authorization?.()
-    const actor = auth
-      ? typeof auth.currentActorAsync === 'function'
-        ? await auth.currentActorAsync()
-        : auth.currentActor()
-      : null
+    const actor = auth ? await auth.currentActorAsync() : null
     let visible: DbRecord[]
     if (auth && actor) {
-      if (typeof auth.preloadCollectionAsync === 'function') {
-        await auth.preloadCollectionAsync(actor.workspaceId, collection, actor.accountId)
-      } else {
-        auth.preloadCollection(actor.workspaceId, collection, actor.accountId)
-      }
+      await auth.preloadCollectionAsync(actor.workspaceId, collection, actor.accountId)
       try {
         visible = await host.visibleRecordsAsync(collection, live)
       } finally {

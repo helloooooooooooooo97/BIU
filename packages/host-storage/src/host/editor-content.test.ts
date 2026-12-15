@@ -4,6 +4,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import {
   EditorContentConflictError,
   deleteEditorContent,
@@ -18,7 +19,11 @@ import {
   replaceContentRefs,
   writeEditorContent,
 } from './editor-content.ts'
-import { liveAssetNames } from './gc-assets.ts'
+import { liveAssetNamesAsync } from './gc-assets.ts'
+
+async function liveAssetNamesForDb(db: ReturnType<typeof openAndMigrateBiu>) {
+  return liveAssetNamesAsync(new SqliteAsyncDriver({ db, path: ':memory:', ownsDb: false, migrate: false }))
+}
 import {
   buildStructuredColumnsNode,
   computeEditorDocPatch,
@@ -127,7 +132,7 @@ test('rebuildContentRefs keeps markdown links and drops loose ghosts', () => {
   db.close()
 })
 
-test('Route A: structured doc_json + editor_blocks persist losslessly, sync block_refs transactionally, and delete cleanly', () => {
+test('Route A: structured doc_json + editor_blocks persist losslessly, sync block_refs transactionally, and delete cleanly', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'editor-ast-v2-'))
   const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
   const doc: EditorDoc = {
@@ -160,8 +165,8 @@ test('Route A: structured doc_json + editor_blocks persist losslessly, sync bloc
   assert.equal(blocks[1]?.kind, 'custom-chart')
   assert.equal(blocks[1]?.plugin, 'community-chart')
 
-  // 3rd-party plugin block asset is IMMEDIATELY in block_refs & liveAssetNames (zero async GC race!)
-  const live = liveAssetNames(db)
+  // 3rd-party plugin block asset is IMMEDIATELY in block_refs & liveAssetNamesAsync (zero async GC race!)
+  const live = await liveAssetNamesForDb(db)
   assert.equal(live.has('chart-data.json'), true)
 
   // Atomic block patch preserves all surrounding attributes
@@ -187,7 +192,7 @@ test('Route A: structured doc_json + editor_blocks persist losslessly, sync bloc
   deleteEditorContent(db, '/pages', 'p1')
   assert.equal(readEditorContentRecord(db, '/pages', 'p1').version, 0)
   assert.equal(listEditorBlocks(db, '/pages', 'p1').length, 0)
-  assert.equal(liveAssetNames(db).has('chart-data.json'), false)
+  assert.equal((await liveAssetNamesForDb(db)).has('chart-data.json'), false)
   db.close()
 })
 
@@ -256,7 +261,7 @@ test('Route A: writeEditorContent auto-merges non-overlapping concurrent edits a
   db.close()
 })
 
-test('Route A: liveAssetNames protects assets referenced in page_revisions history', () => {
+test('Route A: liveAssetNamesAsync protects assets referenced in page_revisions history', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'editor-rev-gc-'))
   const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
   db.prepare(
@@ -279,7 +284,7 @@ test('Route A: liveAssetNames protects assets referenced in page_revisions histo
     Date.now(),
     Date.now(),
   )
-  const live = liveAssetNames(db)
+  const live = await liveAssetNamesForDb(db)
   assert.equal(live.has('rev-only-img.png'), true)
   assert.equal(live.has('rev-board.json'), true)
   db.close()
@@ -342,7 +347,7 @@ test('writeEditorContent and deleteEditorContent maintain content_mentions for b
   db.close()
 })
 
-test('Hot-path empty-body doc_json save: stores body="", lazily projects Markdown on read, syncs recursive blocks/refs/mentions', () => {
+test('Hot-path empty-body doc_json save: stores body="", lazily projects Markdown on read, syncs recursive blocks/refs/mentions', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'editor-lazy-md-'))
   const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
   const doc: EditorDoc = {
@@ -424,7 +429,7 @@ test('Hot-path empty-body doc_json save: stores body="", lazily projects Markdow
   assert.ok(byId.get('para4444')?.textPlain.includes('See'))
 
   // Nested assets & mentions synced cleanly despite empty body
-  assert.equal(liveAssetNames(db).has('nested-widget.jsx'), true)
+  assert.equal((await liveAssetNamesForDb(db)).has('nested-widget.jsx'), true)
   const mentions = listContentMentionsForTarget(db, 'page', 'p-ref')
   assert.equal(mentions.length, 1)
   assert.equal(mentions[0]?.blockId, 'para4444')

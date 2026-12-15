@@ -218,25 +218,18 @@ export interface PluginStoreInternals {
   pluginPath(id: string): string
   sandboxPath(id: string): string
   isBuiltin(id: string): boolean
-  isTakenDown(id: string): boolean
-  approvedPublicHashesFor(id: string): Set<string>
-  isPublicPlugin(id: string): boolean
-  takedownInfo(id: string): TakedownRecord | null
-  assertNotTakenDown(id: string): void
-  viewerIsSuperAdmin(): boolean
+  isTakenDownAsync(id: string): Promise<boolean>
+  approvedPublicHashesForAsync(id: string): Promise<Set<string>>
+  isPublicPluginAsync(id: string): Promise<boolean>
+  takedownInfoAsync(id: string): Promise<TakedownRecord | null>
+  assertNotTakenDownAsync(id: string): Promise<void>
   viewerIsSuperAdminAsync(): Promise<boolean>
-  viewerHasOwnInstall(id: string): boolean
-  viewerCanReadSourceRecord(id: string): boolean
+  viewerHasOwnInstallAsync(id: string): Promise<boolean>
   viewerCanReadSourceRecordAsync(id: string): Promise<boolean>
-  viewerCanManageSource(id: string): boolean
   viewerCanManageSourceAsync(id: string): Promise<boolean>
-  requireBuiltinManager(id: string): void
   requireBuiltinManagerAsync(id: string): Promise<void>
-  assertNotTakenByOtherWorkspace(id: string): void
   assertNotTakenByOtherWorkspaceAsync(id: string): Promise<void>
-  requireWorkspaceMember(): void
   requireWorkspaceMemberAsync(): Promise<void>
-  canSeeSandboxes(): boolean
   canSeeSandboxesAsync(): Promise<boolean>
   ensureLegacyReleaseCaptured(id: string): Promise<ReleaseSnapshotEntry | null>
   ensurePacked(id: string): Promise<string | null>
@@ -260,5 +253,5 @@ export interface PluginStoreInternals {
     id: string,
     versionOrHash?: string,
     note?: string,
-  ): Promise<ReturnType<NonNullable<StoreAccountStore['submitPublicPlugin']>>>
+  ): Promise<Awaited<ReturnType<StoreAccountStore['submitPublicPluginAsync']>>>
 }

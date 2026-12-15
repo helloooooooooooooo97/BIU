@@ -6,7 +6,7 @@ import { DesktopCloudBridgeService, type CloudConnection } from './cloud-bridge-
 import { ACCOUNT_ERROR_CODES } from './error-codes.ts'
 import { CollabError } from './store.ts'
 import { setBounded } from './store-core.ts'
-import { bearer, cacheWorkspaceList, fail } from './route-helpers.ts'
+import { bearer, cacheWorkspaceListAsync, fail } from './route-helpers.ts'
 
 export { DesktopCloudBridgeService, normalizeCloudOrigin, type CloudConnection } from './cloud-bridge-service.ts'
 
@@ -100,9 +100,9 @@ export function apply(ctx: Context) {
     identityRefreshInFlight.clear()
   }, 'desktop-cloud-link.refresh-state')
 
-  function actor(route: RouteContext) {
+  async function actorAsync(route: RouteContext) {
     const token = bearer(route)
-    const found = token ? account.store.accountByToken(token) : null
+    const found = token ? await account.store.accountByTokenAsync(token) : null
     if (!found) throw new CollabError('需要登录', 401)
     return found
   }
@@ -165,7 +165,7 @@ export function apply(ctx: Context) {
       })
       const listedBody = (await listed.json().catch(() => ({}))) as Record<string, unknown>
       if (listed.ok) {
-        cacheWorkspaceList(account, local.id, listedBody, cloudBridge)
+        await cacheWorkspaceListAsync(account, local.id, listedBody, cloudBridge)
         workspaces = Array.isArray(listedBody.workspaces) ? listedBody.workspaces : []
         account.setCloudWorkspacesCache(local.id, connection.origin, connection.remoteAccountId, {
           workspaces: workspaces.map((ws) => ({ ...(ws as Record<string, unknown>), location: 'cloud' })),
@@ -194,7 +194,7 @@ export function apply(ctx: Context) {
   }
 
   async function connectCloud(route: RouteContext, action: 'login' | 'register') {
-    const local = actor(route)
+    const local = await actorAsync(route)
     const body = (await route.json()) as { email?: string; password?: string; origin?: string; name?: string }
     return connectCloudIdentity(
       local,
@@ -228,8 +228,8 @@ export function apply(ctx: Context) {
     const authedRoute = (
       method: Parameters<typeof httpCtx.http.route>[0],
       path: string,
-      fn: (route: RouteArg, me: ReturnType<typeof actor>) => Promise<void> | void,
-    ) => handledRoute(method, path, (route) => fn(route, actor(route)))
+      fn: (route: RouteArg, me: Awaited<ReturnType<typeof actorAsync>>) => Promise<void> | void,
+    ) => handledRoute(method, path, async (route) => fn(route, await actorAsync(route)))
 
     httpCtx.http.route(
       'GET',
@@ -237,8 +237,8 @@ export function apply(ctx: Context) {
       async (route) => {
         try {
           const requested = String(route.query.get('workspaceId') ?? '').trim()
-          const me = actor(route)
-          const targetWorkspace = requested || account.store.activeWorkspaceId() || ''
+          const me = await actorAsync(route)
+          const targetWorkspace = requested || (await account.store.activeWorkspaceIdAsync()) || ''
           if (!targetWorkspace || cloudBridge.workspaceLocation(targetWorkspace) !== 'cloud') {
             route.send(200, { mode: 'local', workspaceId: targetWorkspace })
             return
@@ -262,7 +262,7 @@ export function apply(ctx: Context) {
     )
 
     handledRoute('GET', '/api/account/cloud', async (route) => {
-      const me = actor(route)
+      const me = await actorAsync(route)
       const forceRefresh = route.query.get('refresh') === '1' || route.query.get('refresh') === 'true'
       let connection = cloudBridge.cloudConnection(me.id)
       if (connection?.origin && connection.token) {
@@ -304,7 +304,7 @@ export function apply(ctx: Context) {
     })
 
     handledRoute('POST', '/api/account/cloud/config', async (route) => {
-      actor(route)
+      await actorAsync(route)
       const body = (await route.json()) as { origin?: string }
       const origin = cloudBridge.setConfiguredCloudOrigin(String(body.origin ?? ''))
       account.invalidateCloudWorkspacesCache()
@@ -349,7 +349,7 @@ export function apply(ctx: Context) {
       account.invalidateCloudWorkspacesCache(me.id)
       clearIdentityRefreshState(me.id, targetOrigin)
       httpCtx.http.broadcast('database', { ts: Date.now() })
-      route.send(200, { ok: true, workspaceId: account.store.activeWorkspaceId() })
+      route.send(200, { ok: true, workspaceId: await account.store.activeWorkspaceIdAsync() })
     })
   })
 }

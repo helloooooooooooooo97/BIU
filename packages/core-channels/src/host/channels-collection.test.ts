@@ -12,22 +12,23 @@ import { runWithSession } from '@biu/host-sessions/scope'
 import { ChannelService } from './channels.ts'
 import { channelsCollection } from './channels-collection.ts'
 
-function createFixture() {
+async function createFixture() {
   const dir = mkdtempSync(join(tmpdir(), 'biu-channels-col-'))
   const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-  const store = new CollabStore(db)
-  const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-  const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-  const carol = store.register('Carol', Date.now(), 'pass123456', 'carol@example.com')
-  const ws = store.createWorkspace(alice.id, 'Chat FS WS')
-  store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
-  store.addMemberByEmail(alice.id, ws.id, 'carol@example.com')
+  const sqlDriver = new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false })
+  const store = new CollabStore(sqlDriver)
+  const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+  const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+  const carol = await store.registerAsync('Carol', Date.now(), 'pass123456', 'carol@example.com')
+  const ws = await store.createWorkspaceAsync(alice.id, 'Chat FS WS')
+  await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
+  await store.addMemberByEmailAsync(alice.id, ws.id, 'carol@example.com')
 
-  runWithAccount(alice.id, () =>
-    runWithRequestWorkspace(ws.id, () => store.attach(ws.id, '/agents', 'ag-alice', Date.now(), { accessMode: 'private' })),
+  await runWithAccount(alice.id, () =>
+    runWithRequestWorkspace(ws.id, () => store.attachAsync(ws.id, '/agents', 'ag-alice', Date.now(), { accessMode: 'private' })),
   )
-  runWithAccount(bob.id, () =>
-    runWithRequestWorkspace(ws.id, () => store.attach(ws.id, '/agents', 'ag-bob', Date.now(), { accessMode: 'private' })),
+  await runWithAccount(bob.id, () =>
+    runWithRequestWorkspace(ws.id, () => store.attachAsync(ws.id, '/agents', 'ag-bob', Date.now(), { accessMode: 'private' })),
   )
 
   const agents = new Map([
@@ -53,7 +54,6 @@ function createFixture() {
   ;(fakeCtx as unknown as { account: { store: CollabStore } }).account = { store }
 
   let llmCalls = 0
-  const sqlDriver = new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false })
   const service = new ChannelService(
     fakeCtx,
     () => ({
@@ -87,7 +87,7 @@ function createFixture() {
 
 describe('channelsCollection (/channels)', () => {
   it('lists and reads only channels visible to current actor, and sends messages attributed to both user and agent', async () => {
-    const fx = createFixture()
+    const fx = await createFixture()
     try {
       const { alice, bob, carol, service, collection, asUser } = fx
       const created = await asUser(alice.id, () =>

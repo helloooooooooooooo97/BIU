@@ -543,16 +543,16 @@ async function createManagedPeer(opts: {
 
 async function waitForNetworkQuiescence(
   getActivityCounter: () => number,
-  maxRounds = 40,
+  maxRounds = 60,
 ): Promise<void> {
   let idleRounds = 0
   let last = getActivityCounter()
   for (let i = 0; i < maxRounds; i += 1) {
-    await new Promise((r) => setTimeout(r, 1))
+    await new Promise((r) => setTimeout(r, 2))
     const cur = getActivityCounter()
     if (cur === last) {
       idleRounds += 1
-      if (idleRounds >= 2) return
+      if (idleRounds >= 5) return
     } else {
       last = cur
       idleRounds = 0
@@ -1790,8 +1790,8 @@ describe('Fullstack Concurrency PBT', () => {
               peerB?.destroy()
               gwPod1.dispose()
               gwPod2.dispose()
-              rmPod1.dispose()
-              rmPod2.dispose()
+              await rmPod1.disposeAsync()
+              await rmPod2.disposeAsync()
               dbPod1.close()
               dbPod2.close()
             }

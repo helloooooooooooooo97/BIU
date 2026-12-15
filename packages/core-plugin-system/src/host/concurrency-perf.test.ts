@@ -146,27 +146,28 @@ describe('core-plugin-system concurrency & perf protections', () => {
 
       class StubAccount extends Service {
         store = {
-          isMember: () => true,
-          isSuperAdmin: (a: string) => a === 'admin',
-          isRecordTakenByOtherWorkspace: () => false,
-          tenantForRecord: (_col: string, id: string) => (id === 'ws-plugin' ? { workspaceId: 'ws-1', accountId: 'alice' } : null),
+          isMemberAsync: async () => true,
+          isSuperAdminAsync: async (a: string) => a === 'admin',
+          isRecordTakenByOtherWorkspaceAsync: async () => false,
+          tenantForRecordAsync: async (_col: string, id: string) =>
+            id === 'ws-plugin' ? { workspaceId: 'ws-1', accountId: 'alice' } : null,
           authorization: {
-            authorize: () => ({ allowed: true }),
+            authorizeAsync: async () => ({ allowed: true }),
           },
-          pluginLoadsFor: (a: string, w: string) => [...(loads.get(`${a}:${w}`) ?? [])],
-          loadedPluginIds: () => [...new Set([...loads.values()].flatMap((s) => [...s]))],
-          setPluginLoad: (a: string, w: string, id: string, on: boolean) => {
+          pluginLoadsForAsync: async (a: string, w: string) => [...(loads.get(`${a}:${w}`) ?? [])],
+          loadedPluginIdsAsync: async () => [...new Set([...loads.values()].flatMap((s) => [...s]))],
+          setPluginLoadAsync: async (a: string, w: string, id: string, on: boolean) => {
             const k = `${a}:${w}`
             const set = loads.get(k) ?? new Set<string>()
             if (on) set.add(id)
             else set.delete(id)
             loads.set(k, set)
           },
-          canAccessPlugin: (a: string, w: string, id: string) => Boolean(loads.get(`${a}:${w}`)?.has(id)),
-          pinnedPluginVersion: (a: string, w: string, id: string) => pins.get(keyOf(a, w, id))?.versionHash ?? null,
-          hasUserPluginInstall: (a: string, w: string, id: string) => pins.has(keyOf(a, w, id)),
-          getUserPluginInstall: (a: string, w: string, id: string) => pins.get(keyOf(a, w, id)) ?? null,
-          setUserPluginInstall: (
+          canAccessPluginAsync: async (a: string, w: string, id: string) => Boolean(loads.get(`${a}:${w}`)?.has(id)),
+          pinnedPluginVersionAsync: async (a: string, w: string, id: string) => pins.get(keyOf(a, w, id))?.versionHash ?? null,
+          hasUserPluginInstallAsync: async (a: string, w: string, id: string) => pins.has(keyOf(a, w, id)),
+          getUserPluginInstallAsync: async (a: string, w: string, id: string) => pins.get(keyOf(a, w, id)) ?? null,
+          setUserPluginInstallAsync: async (
             a: string,
             w: string,
             id: string,
@@ -174,12 +175,12 @@ describe('core-plugin-system concurrency & perf protections', () => {
           ) => {
             pins.set(keyOf(a, w, id), val)
           },
-          removeUserPluginInstall: (a: string, w: string, id: string) => {
+          removeUserPluginInstallAsync: async (a: string, w: string, id: string) => {
             pins.delete(keyOf(a, w, id))
             loads.get(`${a}:${w}`)?.delete(id)
           },
-          listUserPluginInstalls: () => [],
-          hasAnyUserPluginInstall: () => false,
+          listUserPluginInstallsAsync: async () => [],
+          hasAnyUserPluginInstallAsync: async () => false,
         }
         constructor(c: Context) {
           super(c, 'account')

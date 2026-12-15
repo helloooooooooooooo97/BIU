@@ -102,11 +102,11 @@ async function mergeLifecycleAsync(
       ? targetId
         ? (typeof store.viewerCanManageSourceAsync === 'function'
             ? await store.viewerCanManageSourceAsync(targetId)
-            : store.viewerCanManageSource?.(targetId)) !== false
+            : true) !== false
         : true
       : (typeof store.viewerIsSuperAdminAsync === 'function'
           ? await store.viewerIsSuperAdminAsync()
-          : store.viewerIsSuperAdmin?.()) !== false)
+          : true) !== false)
   if (installed && sandbox) {
     return omitEmpty({
       ...asInstalledRecord(installed, store),

@@ -87,7 +87,6 @@ import {
   SqlExplainValidationError,
   classifyExplainDetail,
   executeExplainPlanAsync,
-  executeSqliteExplainPlan,
   parsePostgresExplainPlan,
   prepareReadOnlyExplainSql,
   type PrepareReadOnlyExplainResult,
@@ -122,7 +121,6 @@ export {
   SqlExplainValidationError,
   classifyExplainDetail,
   executeExplainPlanAsync,
-  executeSqliteExplainPlan,
   parsePostgresExplainPlan,
   prepareReadOnlyExplainSql,
 }
@@ -2099,13 +2097,13 @@ export class ObservabilityService extends Service implements ObservabilityPort {
     return this.profiler.isCpuProfiling()
   }
 
-  explainSql(sql: string, workspaceId?: string): SqlExplainResult | Promise<SqlExplainResult> {
+  explainSql(sql: string, workspaceId?: string): Promise<SqlExplainResult> {
     const effectiveWsId = workspaceId?.trim() || currentRequestWorkspaceId().trim() || undefined
     const sqlDriver = getSqlDriverPort(this.ctx)
-    if (sqlDriver) {
-      return executeExplainPlanAsync(sqlDriver, sql, effectiveWsId)
+    if (!sqlDriver) {
+      return Promise.reject(new SqlExplainNotFoundError('SQL driver is not initialized yet'))
     }
-    return executeSqliteExplainPlan(sql, effectiveWsId)
+    return executeExplainPlanAsync(sqlDriver, sql, effectiveWsId)
   }
 
   reset(): void {

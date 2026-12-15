@@ -51,11 +51,14 @@ async function readmeDirAsync(store: PluginStoreInternals, id: string) {
   if (await pathExists(join(installed, 'manifest.json'))) return installed
   const accountId = currentAccountId()
   const workspaceId = currentRequestWorkspaceId()
-  const pinned =
-    (accountId && workspaceId && store.accountStore()?.pinnedPluginVersion?.(accountId, workspaceId, id)) ||
-    store.getState().pinnedVersions[id]
+  const account = store.accountStore()
+  const pinnedFromAccount =
+    accountId && workspaceId && typeof account?.pinnedPluginVersionAsync === 'function'
+      ? await account.pinnedPluginVersionAsync(accountId, workspaceId, id)
+      : null
+  const pinned = pinnedFromAccount || store.getState().pinnedVersions[id]
   if (pinned) {
-    const rel = store.versionStore.resolveRelease(id, pinned)
+    const rel = await store.versionStore.resolveReleaseAsync(id, pinned)
     if (rel) return rel.dir
   }
   return null

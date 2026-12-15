@@ -43,26 +43,27 @@ function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 2500): Pro
   })
 }
 
-function makeFakeEnv(opts?: {
+async function makeFakeEnv(opts?: {
   agents?: Array<{ id: string; title: string; ownerAccountId: string; systemPrompt?: string }>
   llm?: ChannelLlmResolver
   invokeTool?: (name: string, args: Record<string, unknown>) => Promise<unknown>
 }) {
   const dir = mkdtempSync(join(tmpdir(), 'biu-channels-test-'))
   const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-  const store = new CollabStore(db)
-  const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-  const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-  const carol = store.register('Carol', Date.now(), 'pass123456', 'carol@example.com')
-  const ws = store.createWorkspace(alice.id, 'Slack WS')
-  store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
-  store.addMemberByEmail(alice.id, ws.id, 'carol@example.com')
+  const sqlDriver = wrapSqliteDriver(db)
+  const store = new CollabStore(sqlDriver)
+  const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+  const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+  const carol = await store.registerAsync('Carol', Date.now(), 'pass123456', 'carol@example.com')
+  const ws = await store.createWorkspaceAsync(alice.id, 'Slack WS')
+  await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
+  await store.addMemberByEmailAsync(alice.id, ws.id, 'carol@example.com')
 
   const agentMap = new Map<string, { id: string; title: string; ownerAccountId: string; systemPrompt?: string }>()
   for (const a of opts?.agents ?? []) {
     agentMap.set(a.id, a)
-    runWithAccount(a.ownerAccountId, () =>
-      runWithRequestWorkspace(ws.id, () => store.attach(ws.id, '/agents', a.id, Date.now(), { accessMode: 'private' })),
+    await runWithAccount(a.ownerAccountId, () =>
+      runWithRequestWorkspace(ws.id, () => store.attachAsync(ws.id, '/agents', a.id, Date.now(), { accessMode: 'private' })),
     )
   }
 
@@ -126,7 +127,7 @@ function makeFakeEnv(opts?: {
       }),
     }))
 
-  const service = new ChannelService(fakeCtx, defaultLlm, { sqlDriver: wrapSqliteDriver(db) })
+  const service = new ChannelService(fakeCtx, defaultLlm, { sqlDriver })
   const asUser = <T>(accountId: string, fn: () => T): T =>
     runWithAccount(accountId, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -153,16 +154,16 @@ function makeFakeEnv(opts?: {
 }
 
 describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue, Handoff, DM', () => {
-  it('enforces RoomFloor + Owner/Invoker intersection in AuthorizationService', () => {
-    const env = makeFakeEnv()
+  it('enforces RoomFloor + Owner/Invoker intersection in AuthorizationService', async () => {
+    const env = await makeFakeEnv()
     try {
       const { store, ws, alice, bob, asUser } = env
       const auth = store.authorization
 
       // Alice 创建一篇私人文档 & 一篇空间文档
-      asUser(alice.id, () => {
-        store.attach(ws.id, '/pages', 'alice-private', Date.now(), { accessMode: 'private' })
-        store.attach(ws.id, '/pages', 'ws-doc', Date.now(), { accessMode: 'members', memberDefaultRole: 'viewer' })
+      await asUser(alice.id, async () => {
+        await store.attachAsync(ws.id, '/pages', 'alice-private', Date.now(), { accessMode: 'private' })
+        await store.attachAsync(ws.id, '/pages', 'ws-doc', Date.now(), { accessMode: 'members', memberDefaultRole: 'viewer' })
       })
 
       const roomCtx = {
@@ -173,36 +174,36 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       }
 
       // 1. Bob @ Alice 的 Agent 读 Alice 私人文档 → 必须拒绝
-      const bobReadPrivate = asUser(alice.id, () =>
+      const bobReadPrivate = await asUser(alice.id, () =>
         runWithActorContext(
           { type: 'agent', actorId: 'agent-a', delegatedBy: alice.id, invokerId: bob.id, roomContext: roomCtx },
-          () => auth.authorize(auth.currentActor(), 'resource:read', { type: 'record', workspaceId: ws.id, collection: '/pages', recordId: 'alice-private' }),
+          async () => auth.authorizeAsync(await auth.currentActorAsync(), 'resource:read', { type: 'record', workspaceId: ws.id, collection: '/pages', recordId: 'alice-private' }),
         ),
       )
       assert.equal(bobReadPrivate.allowed, false)
 
       // 2. 即使 Alice 自己在群里 @ 自己的 Agent 读私人文档 → 受 RoomFloor 拦截，防私密文档吐到群里
-      const aliceReadPrivateInRoom = asUser(alice.id, () =>
+      const aliceReadPrivateInRoom = await asUser(alice.id, () =>
         runWithActorContext(
           { type: 'agent', actorId: 'agent-a', delegatedBy: alice.id, invokerId: alice.id, roomContext: roomCtx },
-          () => auth.authorize(auth.currentActor(), 'resource:read', { type: 'record', workspaceId: ws.id, collection: '/pages', recordId: 'alice-private' }),
+          async () => auth.authorizeAsync(await auth.currentActorAsync(), 'resource:read', { type: 'record', workspaceId: ws.id, collection: '/pages', recordId: 'alice-private' }),
         ),
       )
       assert.equal(aliceReadPrivateInRoom.allowed, false)
 
       // 3. 空间文档在内部群里允许读，但 Bob 只有 viewer 角色，因此 Bob @ Alice 的 Agent 写空间文档 → 拒绝
-      const bobReadWs = asUser(alice.id, () =>
+      const bobReadWs = await asUser(alice.id, () =>
         runWithActorContext(
           { type: 'agent', actorId: 'agent-a', delegatedBy: alice.id, invokerId: bob.id, roomContext: roomCtx },
-          () => auth.authorize(auth.currentActor(), 'resource:read', { type: 'record', workspaceId: ws.id, collection: '/pages', recordId: 'ws-doc' }),
+          async () => auth.authorizeAsync(await auth.currentActorAsync(), 'resource:read', { type: 'record', workspaceId: ws.id, collection: '/pages', recordId: 'ws-doc' }),
         ),
       )
       assert.equal(bobReadWs.allowed, true)
 
-      const bobUpdateWs = asUser(alice.id, () =>
+      const bobUpdateWs = await asUser(alice.id, () =>
         runWithActorContext(
           { type: 'agent', actorId: 'agent-a', delegatedBy: alice.id, invokerId: bob.id, roomContext: roomCtx },
-          () => auth.authorize(auth.currentActor(), 'resource:update', { type: 'record', workspaceId: ws.id, collection: '/pages', recordId: 'ws-doc' }),
+          async () => auth.authorizeAsync(await auth.currentActorAsync(), 'resource:update', { type: 'record', workspaceId: ws.id, collection: '/pages', recordId: 'ws-doc' }),
         ),
       )
       assert.equal(bobUpdateWs.allowed, false)
@@ -212,7 +213,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   })
 
   it('parses @Agent and @所有人 strictly and blocks pulling others private agents', async () => {
-    const env = makeFakeEnv({
+    const env = await makeFakeEnv({
       agents: [
         { id: 'ag-1', title: '研发助手', ownerAccountId: '' },
         { id: 'ag-2', title: '产品助手', ownerAccountId: '' },
@@ -223,16 +224,16 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-strict-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const ws = store.createWorkspace(alice.id, 'Strict WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
-    runWithAccount(alice.id, () =>
-      runWithRequestWorkspace(ws.id, () => store.attach(ws.id, '/agents', 'ag-alice', Date.now(), { accessMode: 'private' })),
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Strict WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
+    await runWithAccount(alice.id, () =>
+      runWithRequestWorkspace(ws.id, () => store.attachAsync(ws.id, '/agents', 'ag-alice', Date.now(), { accessMode: 'private' })),
     )
-    runWithAccount(bob.id, () =>
-      runWithRequestWorkspace(ws.id, () => store.attach(ws.id, '/agents', 'ag-bob', Date.now(), { accessMode: 'private' })),
+    await runWithAccount(bob.id, () =>
+      runWithRequestWorkspace(ws.id, () => store.attachAsync(ws.id, '/agents', 'ag-bob', Date.now(), { accessMode: 'private' })),
     )
 
     const fakeCtx = {
@@ -299,17 +300,17 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   it('isolates per-invoker turns, supports controlled handoff up to maxHops, and enforces cancel + trace redaction', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-queue-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const carol = store.register('Carol', Date.now(), 'pass123456', 'carol@example.com')
-    const ws = store.createWorkspace(alice.id, 'Queue WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
-    store.addMemberByEmail(alice.id, ws.id, 'carol@example.com')
-    runWithAccount(alice.id, () =>
-      runWithRequestWorkspace(ws.id, () => {
-        store.attach(ws.id, '/agents', 'ag-research', Date.now(), { accessMode: 'private' })
-        store.attach(ws.id, '/agents', 'ag-writer', Date.now(), { accessMode: 'private' })
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const carol = await store.registerAsync('Carol', Date.now(), 'pass123456', 'carol@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Queue WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'carol@example.com')
+    await runWithAccount(alice.id, () =>
+      runWithRequestWorkspace(ws.id, async () => {
+        await store.attachAsync(ws.id, '/agents', 'ag-research', Date.now(), { accessMode: 'private' })
+        await store.attachAsync(ws.id, '/agents', 'ag-writer', Date.now(), { accessMode: 'private' })
       }),
     )
 
@@ -416,7 +417,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   })
 
   it('reuses 1v1 human DM rooms and hides DMs from third parties', async () => {
-    const env = makeFakeEnv()
+    const env = await makeFakeEnv()
     try {
       const { alice, bob, carol, service, asUser } = env
       const dm1 = await asUser(alice.id, () => service.openOrCreateDm(bob.id))
@@ -533,23 +534,23 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   it('propagates workspace member avatars consistently across DM, members, messages, and agent mascot on system errors', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-avatar-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const ws = store.createWorkspace(alice.id, 'Avatar WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Avatar WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
 
     const aliceAvatar = 'data:image/svg+xml;utf8,alice-volcanic-avatar'
     const bobAvatar = 'data:image/svg+xml;utf8,bob-silver-avatar'
-    runWithAccount(alice.id, () =>
-      runWithRequestWorkspace(ws.id, () => {
-        store.saveWorkspaceProfile(alice.id, { name: 'lulu@qq.com', avatar: aliceAvatar })
-        store.attach(ws.id, '/agents', 'ag-fail', Date.now(), { accessMode: 'private' })
+    await runWithAccount(alice.id, () =>
+      runWithRequestWorkspace(ws.id, async () => {
+        await store.saveWorkspaceProfileAsync(alice.id, { name: 'lulu@qq.com', avatar: aliceAvatar })
+        await store.attachAsync(ws.id, '/agents', 'ag-fail', Date.now(), { accessMode: 'private' })
       }),
     )
-    runWithAccount(bob.id, () =>
-      runWithRequestWorkspace(ws.id, () => {
-        store.saveWorkspaceProfile(bob.id, { name: '97', avatar: bobAvatar })
+    await runWithAccount(bob.id, () =>
+      runWithRequestWorkspace(ws.id, async () => {
+        await store.saveWorkspaceProfileAsync(bob.id, { name: '97', avatar: bobAvatar })
       }),
     )
 
@@ -580,8 +581,8 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
     try {
       // workspacePerson 本身必须返回空间头像
-      assert.equal(asUser(alice.id, () => store.workspacePerson(alice.id)?.avatar), aliceAvatar)
-      assert.equal(asUser(bob.id, () => store.workspacePerson(bob.id)?.avatar), bobAvatar)
+      assert.equal((await asUser(alice.id, () => store.workspacePersonAsync(alice.id)))?.avatar, aliceAvatar)
+      assert.equal((await asUser(bob.id, () => store.workspacePersonAsync(bob.id)))?.avatar, bobAvatar)
 
       // 1v1 DM 的 peerAvatar、成员列表头像、消息发送者头像必须全部与空间头像一致
       const dm = await asUser(alice.id, () => svc.openOrCreateDm(bob.id))
@@ -620,14 +621,14 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-autoname-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const ws = store.createWorkspace(alice.id, 'Naming WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
-    runWithAccount(alice.id, () =>
-      runWithRequestWorkspace(ws.id, () => {
-        store.attach(ws.id, '/agents', 'ag-red', Date.now(), { accessMode: 'private' })
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Naming WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
+    await runWithAccount(alice.id, () =>
+      runWithRequestWorkspace(ws.id, async () => {
+        await store.attachAsync(ws.id, '/agents', 'ag-red', Date.now(), { accessMode: 'private' })
       }),
     )
 
@@ -686,11 +687,11 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   it('prunes soft-deleted and hard-deleted agents from channel_members while preserving message history', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-prune-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const ws = store.createWorkspace(alice.id, 'Prune WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Prune WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
 
     const agents = new Map<string, { id: string; title: string }>([
       ['ag-soft', { id: 'ag-soft', title: '软删助手' }],
@@ -698,8 +699,8 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       ['ag-keep', { id: 'ag-keep', title: '留存助手' }],
     ])
     for (const id of agents.keys()) {
-      runWithAccount(alice.id, () =>
-        runWithRequestWorkspace(ws.id, () => store.attach(ws.id, '/agents', id, Date.now(), { accessMode: 'private' })),
+      await runWithAccount(alice.id, () =>
+        runWithRequestWorkspace(ws.id, () => store.attachAsync(ws.id, '/agents', id, Date.now(), { accessMode: 'private' })),
       )
     }
 
@@ -798,14 +799,14 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-projection-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const ws = store.createWorkspace(alice.id, 'Proj WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
-    runWithAccount(alice.id, () =>
-      runWithRequestWorkspace(ws.id, () => {
-        store.attach(ws.id, '/agents', 'ag-diag', Date.now(), { accessMode: 'private' })
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Proj WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
+    await runWithAccount(alice.id, () =>
+      runWithRequestWorkspace(ws.id, async () => {
+        await store.attachAsync(ws.id, '/agents', 'ag-diag', Date.now(), { accessMode: 'private' })
       }),
     )
 
@@ -915,13 +916,13 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   it('supports unread/read cursors, @mention notices, attachments, edit/recall permissions, and cursor pagination', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-p0-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const carol = store.register('Carol', Date.now(), 'pass123456', 'carol@example.com')
-    const ws = store.createWorkspace(alice.id, 'P0 WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
-    store.addMemberByEmail(alice.id, ws.id, 'carol@example.com')
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const carol = await store.registerAsync('Carol', Date.now(), 'pass123456', 'carol@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'P0 WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'carol@example.com')
 
     const pushedNotices: Array<Record<string, unknown>> = []
     const readNoticeSources: string[] = []
@@ -1038,11 +1039,11 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   it('supports emoji reactions, pin/save messages, cross-channel search, preferences (pin/mute), typing broadcast, and leaving channels', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-p1-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const ws = store.createWorkspace(alice.id, 'P1 WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'P1 WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
 
     const broadcasts: Array<{ type: string; payload: unknown }> = []
     const fakeCtx = {
@@ -1123,14 +1124,14 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   it('supports Slack Threads (isolated from main feed, thread-focused Agent context) and AI channel summarization', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-p2-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const ws = store.createWorkspace(alice.id, 'P2 WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
-    runWithAccount(alice.id, () =>
-      runWithRequestWorkspace(ws.id, () => {
-        store.attach(ws.id, '/agents', 'ag-thread', Date.now(), { accessMode: 'private' })
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'P2 WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
+    await runWithAccount(alice.id, () =>
+      runWithRequestWorkspace(ws.id, async () => {
+        await store.attachAsync(ws.id, '/agents', 'ag-thread', Date.now(), { accessMode: 'private' })
       }),
     )
 
@@ -1264,9 +1265,9 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       );
     `)
     ensureChannelsSchema(db)
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const ws = store.createWorkspace(alice.id, 'Legacy WS')
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Legacy WS')
     const fakeCtx = {
       get: (key: string) => (key === 'account' ? { store } : undefined),
       account: { store },
@@ -1299,13 +1300,13 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   it('supports personal channel hide/auto-unhide, per-user thread follow/unfollow, auto-follow rules, and recall cleanup', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-follow-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const carol = store.register('Carol', Date.now(), 'pass123456', 'carol@example.com')
-    const ws = store.createWorkspace(alice.id, 'Follow WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
-    store.addMemberByEmail(alice.id, ws.id, 'carol@example.com')
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const carol = await store.registerAsync('Carol', Date.now(), 'pass123456', 'carol@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Follow WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'carol@example.com')
 
     const fakeCtx = {
       get: (key: string) => (key === 'account' ? { store } : undefined),
@@ -1401,13 +1402,13 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   it('supports incoming channel webhooks: CRUD, token rotation, payload formats, auto-trigger agent, and permissions', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-ch-wh-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const carol = store.register('Carol', Date.now(), 'pass123456', 'carol@example.com')
-    const ws = store.createWorkspace(alice.id, 'Webhook WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
-    store.addMemberByEmail(alice.id, ws.id, 'carol@example.com')
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const carol = await store.registerAsync('Carol', Date.now(), 'pass123456', 'carol@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Webhook WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'carol@example.com')
 
     const sessionsMap = new Map<string, { id: string; title: string; createdBy: string }>([
       ['ag-ops', { id: 'ag-ops', title: '运维助手', createdBy: alice.id }],
@@ -1535,7 +1536,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
   it('supports announcement mode permissions (admin-only top-level posts, member thread replies) and forum mode posts/status/agent-in-thread', async () => {
     const llmCalls: Array<{ agentId: string; userText: string }> = []
-    const env = makeFakeEnv({
+    const env = await makeFakeEnv({
       agents: [{ id: 'ag-helper', title: '架构助手', ownerAccountId: '' }],
       llm: (agentId) => ({
         chat: async (messages) => {
@@ -1546,7 +1547,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       }),
     })
     const { alice, bob, carol, ws, store, service: svc, asUser } = env
-    asUser(alice.id, () => store.attach(ws.id, '/agents', 'ag-helper', Date.now(), { accessMode: 'private' }))
+    await asUser(alice.id, () => store.attachAsync(ws.id, '/agents', 'ag-helper', Date.now(), { accessMode: 'private' }))
     ;(svc as any).ctx.sessions = {
       peekSummary: (id: string) =>
         id === 'ag-helper' ? { id: 'ag-helper', title: '架构助手', config: { systemPrompt: '' } } : null,
@@ -1670,14 +1671,14 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   it('batch-imports members and own agents statically via addMembers, skipping existing and forbidden entries with a single broadcast', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-batch-add-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const carol = store.register('Carol', Date.now(), 'pass123456', 'carol@example.com')
-    const outsider = store.register('Outsider', Date.now(), 'pass123456', 'outsider@example.com')
-    const ws = store.createWorkspace(alice.id, 'Batch WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
-    store.addMemberByEmail(alice.id, ws.id, 'carol@example.com')
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const carol = await store.registerAsync('Carol', Date.now(), 'pass123456', 'carol@example.com')
+    const outsider = await store.registerAsync('Outsider', Date.now(), 'pass123456', 'outsider@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Batch WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'carol@example.com')
 
     const agents = new Map([
       ['ag-a1', { id: 'ag-a1', title: 'Alice研究', ownerAccountId: alice.id }],
@@ -1685,8 +1686,8 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       ['ag-bob', { id: 'ag-bob', title: 'Bob私人助手', ownerAccountId: bob.id }],
     ])
     for (const a of agents.values()) {
-      runWithAccount(a.ownerAccountId, () =>
-        runWithRequestWorkspace(ws.id, () => store.attach(ws.id, '/agents', a.id, Date.now(), { accessMode: 'private' })),
+      await runWithAccount(a.ownerAccountId, () =>
+        runWithRequestWorkspace(ws.id, () => store.attachAsync(ws.id, '/agents', a.id, Date.now(), { accessMode: 'private' })),
       )
     }
 
@@ -1761,17 +1762,17 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   })
 
   it('aligns channel shareScope (personal/shared/workspace), external/guest isolation, private-channel admin boundary, and viewer read-only rules with AuthorizationService', async () => {
-    const env = makeFakeEnv({
+    const env = await makeFakeEnv({
       agents: [{ id: 'ag-solo', title: '个人助手', ownerAccountId: '' }],
     })
     const { alice, bob, carol, ws, store, db, service: svc, asUser } = env
-    asUser(alice.id, () => store.attach(ws.id, '/agents', 'ag-solo', Date.now(), { accessMode: 'private' }))
-    const ext = store.register('ExtUser', Date.now(), 'pass123456', 'ext@example.com')
-    const guest = store.register('GuestUser', Date.now(), 'pass123456', 'guest@example.com')
-    const viewer = store.register('ViewerUser', Date.now(), 'pass123456', 'viewer@example.com')
-    store.addMemberByEmail(alice.id, ws.id, 'ext@example.com')
-    store.addMemberByEmail(alice.id, ws.id, 'guest@example.com')
-    store.addMemberByEmail(alice.id, ws.id, 'viewer@example.com')
+    await asUser(alice.id, () => store.attachAsync(ws.id, '/agents', 'ag-solo', Date.now(), { accessMode: 'private' }))
+    const ext = await store.registerAsync('ExtUser', Date.now(), 'pass123456', 'ext@example.com')
+    const guest = await store.registerAsync('GuestUser', Date.now(), 'pass123456', 'guest@example.com')
+    const viewer = await store.registerAsync('ViewerUser', Date.now(), 'pass123456', 'viewer@example.com')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'ext@example.com')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'guest@example.com')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'viewer@example.com')
     db.prepare(`UPDATE workspace_members SET member_kind = 'external' WHERE workspace_id = ? AND account_id = ?`).run(ws.id, ext.id)
     db.prepare(`UPDATE workspace_members SET member_kind = 'guest' WHERE workspace_id = ? AND account_id = ?`).run(ws.id, guest.id)
     db.prepare(`UPDATE workspace_members SET role = 'viewer' WHERE workspace_id = ? AND account_id = ?`).run(ws.id, viewer.id)
@@ -1855,13 +1856,13 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   it('dynamically syncs record_grants bound to a channel when members join, leave, are removed, or channel is disbanded', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-dyn-authz-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const carol = store.register('Carol', Date.now(), 'pass123456', 'carol@example.com')
-    const ws = store.createWorkspace(alice.id, 'Dyn Authz WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
-    store.addMemberByEmail(alice.id, ws.id, 'carol@example.com')
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const carol = await store.registerAsync('Carol', Date.now(), 'pass123456', 'carol@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Dyn Authz WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'carol@example.com')
 
     const fakeCtx = {
       get: (key: string) => (key === 'account' ? { store } : undefined),
@@ -1883,11 +1884,11 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       const grp = await asUser(alice.id, () => svc.createChannel({ name: '产品核心群', memberAccountIds: [bob.id] }))
       const chId = grp.channel.id
       const resRef = { type: 'record' as const, workspaceId: ws.id, collection: '/pages', recordId: 'p-secret' }
-      store.authorization.attach({ type: 'account', accountId: alice.id, workspaceId: ws.id }, resRef, { accessMode: 'private' })
+      await store.authorization.attachAsync({ type: 'account', accountId: alice.id, workspaceId: ws.id }, resRef, { accessMode: 'private' })
 
       // 批量授权给该聊天组
-      const res = asUser(alice.id, () =>
-        store.batchUpdateRecordPermissions(alice.id, {
+      const res = await asUser(alice.id, () =>
+        store.batchUpdateRecordPermissionsAsync(alice.id, {
           collection: '/pages',
           recordIds: ['p-secret'],
           mode: 'grant',
@@ -1898,30 +1899,30 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       assert.equal(res.updatedCount, 1)
 
       // Bob 在群内 → 立刻拥有编辑权；Carol 不在群内 → 无权
-      const bobRead1 = store.authorization.authorize({ type: 'account', accountId: bob.id, workspaceId: ws.id }, 'resource:update', resRef)
+      const bobRead1 = await store.authorization.authorizeAsync({ type: 'account', accountId: bob.id, workspaceId: ws.id }, 'resource:update', resRef)
       assert.equal(bobRead1.allowed, true)
       if (bobRead1.allowed) assert.equal(bobRead1.source, 'channel-grant')
       assert.equal(
-        store.authorization.authorize({ type: 'account', accountId: carol.id, workspaceId: ws.id }, 'resource:read', resRef).allowed,
+        (await store.authorization.authorizeAsync({ type: 'account', accountId: carol.id, workspaceId: ws.id }, 'resource:read', resRef)).allowed,
         false,
       )
 
       // Bob 主动退群 → 权限立即失效
       await asUser(bob.id, () => svc.leaveChannel(chId))
       assert.equal(
-        store.authorization.authorize({ type: 'account', accountId: bob.id, workspaceId: ws.id }, 'resource:read', resRef).allowed,
+        (await store.authorization.authorizeAsync({ type: 'account', accountId: bob.id, workspaceId: ws.id }, 'resource:read', resRef)).allowed,
         false,
       )
 
       // Carol 入群 → 立刻获得权限；被移出群 → 权限立即失效
       await asUser(alice.id, () => svc.addMember(chId, 'account', carol.id))
       assert.equal(
-        store.authorization.authorize({ type: 'account', accountId: carol.id, workspaceId: ws.id }, 'resource:update', resRef).allowed,
+        (await store.authorization.authorizeAsync({ type: 'account', accountId: carol.id, workspaceId: ws.id }, 'resource:update', resRef)).allowed,
         true,
       )
       await asUser(alice.id, () => svc.removeMember(chId, 'account', carol.id))
       assert.equal(
-        store.authorization.authorize({ type: 'account', accountId: carol.id, workspaceId: ws.id }, 'resource:read', resRef).allowed,
+        (await store.authorization.authorizeAsync({ type: 'account', accountId: carol.id, workspaceId: ws.id }, 'resource:read', resRef)).allowed,
         false,
       )
 
@@ -1941,15 +1942,15 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   it('includes up to 3 stacked participant previews (other humans + agents) on group summaries and omits them on DM', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-participants-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice-p@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob-p@example.com')
-    const carol = store.register('Carol', Date.now(), 'pass123456', 'carol-p@example.com')
-    const dave = store.register('Dave', Date.now(), 'pass123456', 'dave-p@example.com')
-    const ws = store.createWorkspace(alice.id, 'Participants WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob-p@example.com')
-    store.addMemberByEmail(alice.id, ws.id, 'carol-p@example.com')
-    store.addMemberByEmail(alice.id, ws.id, 'dave-p@example.com')
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice-p@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob-p@example.com')
+    const carol = await store.registerAsync('Carol', Date.now(), 'pass123456', 'carol-p@example.com')
+    const dave = await store.registerAsync('Dave', Date.now(), 'pass123456', 'dave-p@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Participants WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob-p@example.com')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'carol-p@example.com')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'dave-p@example.com')
 
     const fakeCtx = {
       get: (key: string) => (key === 'account' ? { store } : undefined),
@@ -2005,13 +2006,13 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   it('passes channel image attachments as multimodal image_url blocks, lifts tool channelAttachment images, and falls back for text-only models', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-ch-vision-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const ws = store.createWorkspace(alice.id, 'Vision WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
-    runWithAccount(alice.id, () =>
-      runWithRequestWorkspace(ws.id, () => store.attach(ws.id, '/agents', 'ag-vision', Date.now(), { accessMode: 'private' })),
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Vision WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
+    await runWithAccount(alice.id, () =>
+      runWithRequestWorkspace(ws.id, () => store.attachAsync(ws.id, '/agents', 'ag-vision', Date.now(), { accessMode: 'private' })),
     )
 
     const tinyPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52])
@@ -2136,13 +2137,13 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   it('removes departed workspace members from group channels immediately and heals legacy orphaned rows while preserving history and DM peers', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-removed-member-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const carol = store.register('Carol', Date.now(), 'pass123456', 'carol@example.com')
-    const ws = store.createWorkspace(alice.id, 'Member Cleanup WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
-    store.addMemberByEmail(alice.id, ws.id, 'carol@example.com')
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const carol = await store.registerAsync('Carol', Date.now(), 'pass123456', 'carol@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Member Cleanup WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'carol@example.com')
 
     const revokedListeners = new Set<(payload: { accountId: string; workspaceId?: string; affectedChannelIds?: string[] }) => void>()
     const broadcasts: Array<{ accountId: string; type: string; payload: any }> = []
@@ -2195,9 +2196,9 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
         'logout revocation should keep active workspace member in group',
       )
 
-      // 2. 通过 CollabStore.removeMember 移除 Bob，立即清理群聊成员并触发实时广播
+      // 2. 通过 CollabStore.removeMemberAsync 移除 Bob，立即清理群聊成员并触发实时广播
       broadcasts.length = 0
-      const removed = store.removeMember(alice.id, ws.id, bob.id)
+      const removed = await store.removeMemberAsync(alice.id, ws.id, bob.id)
       assert.deepEqual(removed.removedChannelIds, [group.channel.id])
       for (const fn of revokedListeners) {
         fn({ accountId: bob.id, workspaceId: ws.id, affectedChannelIds: removed.removedChannelIds })
@@ -2215,7 +2216,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       )
       assert.equal(afterBobRemoved.channel.memberCount, 2)
       assert.ok(afterBobRemoved.messages.some((m) => m.senderId === bob.id && m.text === 'Bob 的历史消息'))
-      assert.equal(store.authorization.matchesChannel(ws.id, group.channel.id, bob.id), false)
+      assert.equal(await store.authorization.matchesChannelAsync(ws.id, group.channel.id, bob.id), false)
       assert.ok(
         broadcasts.some((b) => b.accountId === alice.id && b.type === 'channel/members' && b.payload?.channelId === group.channel.id),
       )
@@ -2260,13 +2261,13 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   it('sendMessage inside an active channel agent run propagates hopCount and stops A->B->A loops', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-hop-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const ws = store.createWorkspace(alice.id, 'Hop WS')
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Hop WS')
     const asAlice = <T>(fn: () => T) => runWithAccount(alice.id, () => runWithRequestWorkspace(ws.id, fn))
-    asAlice(() => {
-      store.attach(ws.id, '/agents', 'ag-a', Date.now(), { accessMode: 'private' })
-      store.attach(ws.id, '/agents', 'ag-b', Date.now(), { accessMode: 'private' })
+    await asAlice(async () => {
+      await store.attachAsync(ws.id, '/agents', 'ag-a', Date.now(), { accessMode: 'private' })
+      await store.attachAsync(ws.id, '/agents', 'ag-b', Date.now(), { accessMode: 'private' })
     })
 
     let svc!: ChannelService
@@ -2361,11 +2362,11 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
   it('batch-hydrates listSavedMessages and searchMessages across group and DM channels without N+1 SQL storms', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-batch-hydrate-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-    const store = new CollabStore(db)
-    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-    const ws = store.createWorkspace(alice.id, 'Batch WS')
-    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
+    const store = new CollabStore(wrapSqliteDriver(db))
+    const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const ws = await store.createWorkspaceAsync(alice.id, 'Batch WS')
+    await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
 
     let prepareCount = 0
     const trackedDb = new Proxy(db, {

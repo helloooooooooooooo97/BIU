@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
-import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { CollabStore } from './store.ts'
 
 const dirs: string[] = []
@@ -15,8 +15,8 @@ afterEach(() => {
 test('CollabStore async auth methods register, login, and changePassword without sync scrypt blocking', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-async-auth-'))
   dirs.push(dir)
-  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-  const store = new CollabStore(db)
+  const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+  const store = new CollabStore(driver)
   try {
     const acc = await store.registerAsync('Alice', Date.now(), 'password123', 'alice@example.com')
     assert.equal(acc.email, 'alice@example.com')
@@ -34,7 +34,7 @@ test('CollabStore async auth methods register, login, and changePassword without
     const relogged = await store.loginAsync('alice@example.com', 'newpass456', 'test-agent')
     assert.equal(relogged.id, acc.id)
   } finally {
-    db.close()
+    await driver.close()
   }
 })
 
@@ -42,30 +42,28 @@ test('accounts.password_recall never stores plaintext passwords and scrubs legac
   const dir = mkdtempSync(join(tmpdir(), 'biu-password-recall-'))
   dirs.push(dir)
   const dbPath = join(dir, 'biu.sqlite')
-  const db = openAndMigrateBiu(dbPath)
-  const readRecall = (accountId: string) =>
-    (db.prepare('SELECT password_recall FROM accounts WHERE id = ?').get(accountId) as { password_recall: string } | undefined)
+  const driver = new SqliteAsyncDriver({ path: dbPath })
+  const readRecall = async (accountId: string) =>
+    (await driver.queryOne<{ password_recall: string }>('SELECT password_recall FROM accounts WHERE id = ?', [accountId]))
       ?.password_recall
 
   try {
-    const store = new CollabStore(db)
+    const store = new CollabStore(driver)
 
-    // 1. Async flow: registerAsync -> loginAsync -> changePasswordAsync
     const alice = await store.registerAsync('Alice', Date.now(), 'aliceSecret1', 'alice@example.com')
-    assert.equal(readRecall(alice.id), '')
+    assert.equal(await readRecall(alice.id), '')
     const aliceLogin = await store.loginAsync('alice@example.com', 'aliceSecret1', 'web')
-    assert.equal(readRecall(alice.id), '')
+    assert.equal(await readRecall(alice.id), '')
     await store.changePasswordAsync(alice.id, 'aliceSecret1', 'aliceSecret2', aliceLogin.token)
-    assert.equal(readRecall(alice.id), '')
+    assert.equal(await readRecall(alice.id), '')
 
-    // 2. Sync flow: register -> login -> changePassword never persists plaintext password_recall
-    const bob = store.register('Bob', Date.now(), 'bobSecret1', 'bob@example.com')
-    assert.equal(readRecall(bob.id), '')
-    const bobLogin = store.login('bob@example.com', 'bobSecret1', 'web')
-    assert.equal(readRecall(bob.id), '')
+    const bob = await store.registerAsync('Bob', Date.now(), 'bobSecret1', 'bob@example.com')
+    assert.equal(await readRecall(bob.id), '')
+    const bobLogin = await store.loginAsync('bob@example.com', 'bobSecret1', 'web')
+    assert.equal(await readRecall(bob.id), '')
     await store.changePasswordAsync(bob.id, 'bobSecret1', 'bobSecret2', bobLogin.token)
-    assert.equal(readRecall(bob.id), '')
+    assert.equal(await readRecall(bob.id), '')
   } finally {
-    db.close()
+    await driver.close()
   }
 })

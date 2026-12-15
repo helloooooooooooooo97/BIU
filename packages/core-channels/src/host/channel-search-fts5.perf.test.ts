@@ -12,14 +12,15 @@ import { CollabStore } from '@biu/host-account/store'
 import { ChannelService } from './channels.ts'
 import { buildChannelFtsMatchQuery } from './channel-types.ts'
 
-function makeSearchTestEnv() {
+async function makeSearchTestEnv() {
   const dir = mkdtempSync(join(tmpdir(), 'biu-channels-fts5-'))
   const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-  const store = new CollabStore(db)
-  const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-  const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
-  const ws = store.createWorkspace(alice.id, 'FTS5 Perf WS')
-  store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
+  const sqlDriver = new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false })
+  const store = new CollabStore(sqlDriver)
+  const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+  const bob = await store.registerAsync('Bob', Date.now(), 'pass123456', 'bob@example.com')
+  const ws = await store.createWorkspaceAsync(alice.id, 'FTS5 Perf WS')
+  await store.addMemberByEmailAsync(alice.id, ws.id, 'bob@example.com')
 
   const fakeCtx = {
     get: (key: string) => (key === 'account' ? { store } : undefined),
@@ -30,7 +31,6 @@ function makeSearchTestEnv() {
     effect: () => undefined,
   } as unknown as Context
 
-  const sqlDriver = new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false })
   const service = new ChannelService(
     fakeCtx,
     () => ({ chat: async () => ({ content: 'ok', toolCalls: [] }) }),
@@ -75,7 +75,7 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
   })
 
   it('handles CJK/ASCII/attachment search, short-query fallback, edit/soft-delete/hard-delete trigger sync, and channel permissions', async () => {
-    const env = makeSearchTestEnv()
+    const env = await makeSearchTestEnv()
     try {
       const { db, alice, bob, service, asUser } = env
 
@@ -227,9 +227,9 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-fts5-backfill-'))
     const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
     try {
-      const store = new CollabStore(db)
-      const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-      const ws = store.createWorkspace(alice.id, 'Backfill WS')
+      const store = new CollabStore(new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false }))
+      const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+      const ws = await store.createWorkspaceAsync(alice.id, 'Backfill WS')
       const now = Date.now()
       db.prepare(
         `INSERT INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, created_by, created_at, updated_at)
@@ -304,7 +304,7 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
   })
 
   it('benchmarks 10,000 channel messages: FTS5 trigram vastly outperforms legacy LIKE full-table scan on ASCII & CJK', async () => {
-    const env = makeSearchTestEnv()
+    const env = await makeSearchTestEnv()
     try {
       const { db, alice, bob, service, asUser } = env
       const ch = (

@@ -165,7 +165,8 @@ async function setupRbacEnv() {
   const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const rows = new Map<string, DbRecord>()
   db.register(pagesSpec(rows))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const collabPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(collabPath), path: collabPath, ownsDb: false, migrate: false }))
 
   class AccountBridge extends Service {
     store = collab
@@ -177,12 +178,12 @@ async function setupRbacEnv() {
   }
   await ctx.plugin(AccountBridge)
 
-  const alice = collab.register('Alice', Date.now(), 'secret1', 'alice@example.com')
-  const bob = collab.register('Bob', Date.now(), 'secret1', 'bob@example.com')
-  const workspace = collab.createWorkspace(alice.id, 'Team')
-  collab.addMemberByEmail(alice.id, workspace.id, bob.email)
-  collab.setActive(alice.id, workspace.id)
-  collab.setActive(bob.id, workspace.id)
+  const alice = await collab.registerAsync('Alice', Date.now(), 'secret1', 'alice@example.com')
+  const bob = await collab.registerAsync('Bob', Date.now(), 'secret1', 'bob@example.com')
+  const workspace = await collab.createWorkspaceAsync(alice.id, 'Team')
+  await collab.addMemberByEmailAsync(alice.id, workspace.id, bob.email)
+  await collab.setActiveAsync(alice.id, workspace.id)
+  await collab.setActiveAsync(bob.id, workspace.id)
   return { ctx, db, collab, alice, bob, workspace, rows }
 }
 
@@ -216,10 +217,12 @@ test('A5-create: rejects creating a child record under a private parent without 
 
     assert.equal(rows.has('c_bob_injected'), false, 'injected child must never be persisted')
     assert.equal(
-      collab.authorization.authorize(
-        { type: 'account', accountId: alice.id, workspaceId: workspace.id },
-        'resource:read',
-        { type: 'record', workspaceId: workspace.id, collection: '/pages', recordId: 'c_bob_injected' },
+      (
+        await collab.authorization.authorizeAsync(
+          { type: 'account', accountId: alice.id, workspaceId: workspace.id },
+          'resource:read',
+          { type: 'record', workspaceId: workspace.id, collection: '/pages', recordId: 'c_bob_injected' },
+        )
       ).allowed,
       false,
     )
@@ -459,7 +462,7 @@ test('db.create rejects self-parent cycle (parentId === id) and cross-workspace 
     },
   })
   try {
-    const workspaceB = collab.createWorkspace(alice.id, 'Other Workspace')
+    const workspaceB = await collab.createWorkspaceAsync(alice.id, 'Other Workspace')
     const inWsA = <T>(fn: () => Promise<T>) => runWithAccount(alice.id, () => runWithRequestWorkspace(workspace.id, fn))
     const inWsB = <T>(fn: () => Promise<T>) => runWithAccount(alice.id, () => runWithRequestWorkspace(workspaceB.id, fn))
 
