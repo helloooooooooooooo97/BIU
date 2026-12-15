@@ -453,6 +453,7 @@
 }
 
 .workbench-home.has-backdrop-image .workbench-home-recent-card,
+.workbench-home.has-backdrop-image .workbench-home-shortcut-group,
 .workbench-home.has-backdrop-image .workbench-home-widget,
 .workbench-home.has-backdrop-image .workbench-home-fav-empty,
 .workbench-home.has-backdrop-image .workbench-home-canvas-empty {
@@ -1002,7 +1003,7 @@
   padding: 12px;
   border: 0;
   border-radius: 14px;
-  background: transparent;
+  background: var(--biu-color-bg-subtle);
   box-shadow: none;
 }
 

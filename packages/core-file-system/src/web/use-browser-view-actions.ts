@@ -1,4 +1,4 @@
-import { useEffect, type Dispatch, type RefObject, type SetStateAction } from 'react'
+import type { Dispatch, RefObject, SetStateAction } from 'react'
 import { emitFsdbChange, type CollectionActionInfo, type CollectionSchema, type CollectionSchemaPack, type DbRecord } from '@biu/type-file-system'
 import type { FilterGroup, SortRule } from '../query-logic.ts'
 import type { TableSandboxItem } from '../shared/table-sandbox-model.ts'
@@ -59,9 +59,6 @@ export interface UseBrowserViewActionsOptions {
   pendingPathQueryRef: RefObject<PendingPathQuery | null>
   activeViewIdRef: RefObject<string | null>
   viewsRef: RefObject<SavedView[]>
-  pendingQueryDraftRef: RefObject<{ viewId: string; query: string } | null>
-  pendingQueryTimerRef: RefObject<number>
-  flushPendingQueryRef: RefObject<() => void>
   mapListedRecordsRef: RefObject<(map: (row: DbRecord) => DbRecord) => void>
   patchActiveView: (patch: Partial<SavedView>) => void
   setColumnKeys: Dispatch<SetStateAction<string[]>>
@@ -98,8 +95,6 @@ export interface UseBrowserViewActionsOptions {
 export function useBrowserViewActions(opts: UseBrowserViewActionsOptions) {
   const {
     dataPath,
-    sheet,
-    hasExternalViews,
     collectionPathRef,
     dataPathRef,
     schemaRef,
@@ -113,13 +108,7 @@ export function useBrowserViewActions(opts: UseBrowserViewActionsOptions) {
     tableEditHistoryRef,
     tableHoldRef,
     pendingPathQueryRef,
-    activeViewIdRef,
-    viewsRef,
-    pendingQueryDraftRef,
-    pendingQueryTimerRef,
-    flushPendingQueryRef,
     mapListedRecordsRef,
-    patchActiveView,
     setQuery,
     setItems,
     setTotal,
@@ -219,42 +208,9 @@ export function useBrowserViewActions(opts: UseBrowserViewActionsOptions) {
     emitFsdbChange({ scope: 'records', path: noticePath })
   }
 
-  function flushPendingQuery() {
-    window.clearTimeout(pendingQueryTimerRef.current)
-    pendingQueryTimerRef.current = 0
-    const draft = pendingQueryDraftRef.current
-    pendingQueryDraftRef.current = null
-    if (!draft) return
-    if (sheet && !hasExternalViews) return
-    const target = viewsRef.current.find((view) => view.id === draft.viewId)
-    if (!target || (target.query ?? '') === draft.query) return
-    patchActiveView({ query: draft.query })
-  }
-  flushPendingQueryRef.current = flushPendingQuery
-
   function changeQuery(next: string) {
     setQuery(next)
-    if ((sheet && !hasExternalViews) || !activeViewIdRef.current) return
-    pendingQueryDraftRef.current = { viewId: activeViewIdRef.current, query: next }
-    window.clearTimeout(pendingQueryTimerRef.current)
-    pendingQueryTimerRef.current = window.setTimeout(() => {
-      flushPendingQueryRef.current()
-    }, 350)
   }
-
-  useEffect(() => {
-    const onHide = () => {
-      if (document.visibilityState === 'hidden') flushPendingQueryRef.current()
-    }
-    const onBeforeUnload = () => flushPendingQueryRef.current()
-    window.addEventListener('beforeunload', onBeforeUnload)
-    document.addEventListener('visibilitychange', onHide)
-    return () => {
-      window.removeEventListener('beforeunload', onBeforeUnload)
-      document.removeEventListener('visibilitychange', onHide)
-      flushPendingQueryRef.current()
-    }
-  }, [flushPendingQueryRef])
 
   return {
     setVisibleColumns: (next: string[]) => {
@@ -311,7 +267,6 @@ export function useBrowserViewActions(opts: UseBrowserViewActionsOptions) {
     applyFilterTree: (next: FilterGroup) => {
       void runOp('applyFilterTree', next)
     },
-    flushPendingQuery,
     changeQuery,
   }
 }

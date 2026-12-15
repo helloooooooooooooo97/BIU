@@ -180,8 +180,6 @@ export interface UseBrowserViewLifecycleOptions {
   confirmedCreates: RefObject<Set<string>>
   hydratePath: RefObject<string>
   hydratedDetail: RefObject<string>
-  pendingQueryDraftRef: RefObject<{ viewId: string; query: string } | null>
-  flushPendingQueryRef: RefObject<() => void>
   treeKidsByParentRef: RefObject<Record<string, DbRecord[]>>
   treeKidsInflight: RefObject<Set<string>>
   loadTreeKidsRef: RefObject<(parentId: string, force?: boolean) => Promise<void>>
@@ -309,8 +307,6 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
     confirmedCreates,
     hydratePath,
     hydratedDetail,
-    pendingQueryDraftRef,
-    flushPendingQueryRef,
     treeKidsByParentRef,
     treeKidsInflight,
     loadTreeKidsRef,
@@ -580,15 +576,9 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
     }
     if (!pathChanged && !pathHandled) {
       if (getViewSync().shouldSkipRouteAdopt(collectionPath, routeViewId, false)) return
-      // 同集合内通过 URL / 侧边栏切换视图前，先刷盘未落盘的搜索词防抖改动
-      if (activeViewIdRef.current && routeViewId && routeViewId !== activeViewIdRef.current) {
-        flushPendingQueryRef.current()
-      }
       adoptRoutedView()
       return
     }
-    // 切换集合前先刷盘旧集合未落盘的搜索词防抖改动
-    if (pathChanged) flushPendingQueryRef.current()
     getViewSync().clear()
     assignRef(hydratePath, '')
     assignRef(loadedIdentityRef, '')
@@ -795,7 +785,9 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
       ? next.columns.filter((key) => retainSavedColumn(key, schema, allColumnKeys))
       : schemaDefaultKeys
     const nextColumns = pinActionColumn(schema, sourceColumns, rowActionColumn)
-    const nextQuery = next.query ?? ''
+    // 搜索词属于工具栏临时查询状态，不随视图持久化；同视图更新时保留当前输入，切视图时重置。
+    const sameActiveView = next.id === activeViewId
+    const nextQuery = sameActiveView ? query : (next.query ?? '')
     const nextPageSize = normalizePageSize(next.pageSize)
     const nextGroup = next.groupBy ?? ''
     const liveKey = viewStateKey({
@@ -879,20 +871,15 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
       const nextView = pickViewForRoute(listed, targetPath, activeId) ?? listed[0]
       const prevView = activeId ? prev.find((item) => item.id === activeId) : undefined
       if (!nextView) return
-      // 用户正在输入搜索词尚未刷盘时，保留当前输入的草稿搜索词不被后台拉取冲掉
-      const typingQuery =
-        pendingQueryDraftRef.current?.viewId === nextView.id ? pendingQueryDraftRef.current.query : undefined
-      const effectiveNext = typingQuery !== undefined ? { ...nextView, query: typingQuery } : nextView
-      if (prevView && viewStateKey(normalizeSavedView(prevView)) === viewStateKey(normalizeSavedView(effectiveNext))) {
+      if (prevView && viewStateKey(normalizeSavedView(prevView)) === viewStateKey(normalizeSavedView(nextView))) {
         return
       }
-      applyView(effectiveNext)
+      applyView(nextView)
     })
   })
 
   function selectView(view: SavedView) {
     getViewSync().markSelect(collectionPath, view.id, routeViewId, Boolean(onOpenView))
-    flushPendingQueryRef.current()
     const target = viewsRef.current.find((item) => item.id === view.id) ?? view
     if (target.id !== activeViewIdRef.current) {
       assignRef(pendingPathQueryRef, null)
