@@ -5,14 +5,13 @@ import { copyFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, renam
 import { access, copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, posix, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
-import { biuSqlitePath, dataPath } from '@biu/host-storage/data-dir'
+import { dataPath } from '@biu/host-storage/data-dir'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import {
   deleteEditorContentAsync,
   readEditorDocRecordAsync,
   writeEditorContentAsync,
 } from '@biu/host-storage/editor-content'
-import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 
 export type SkillRecord = {
@@ -376,20 +375,6 @@ export type SkillsStoreOptions = {
   useBlob?: boolean
 }
 
-const desktopFallbackSqlDrivers = new Map<string, SqlDriverPort>()
-
-function getDesktopFallbackSqlDriver(): SqlDriverPort | null {
-  const dbUrl = String(process.env.BIU_DATABASE_URL ?? process.env.DATABASE_URL ?? '').trim()
-  if (getRuntimePolicy().hostMode === 'cloud' || /^postgres(?:ql)?:\/\//i.test(dbUrl)) return null
-  const dbPath = biuSqlitePath()
-  let driver = desktopFallbackSqlDrivers.get(dbPath)
-  if (!driver) {
-    driver = requireLocalSqliteBridge('core-skills').createDriver({ path: dbPath })
-    desktopFallbackSqlDrivers.set(dbPath, driver)
-  }
-  return driver
-}
-
 export function writeFileAtomicSync(path: string, content: string) {
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
   try {
@@ -434,9 +419,8 @@ export class SkillsStore {
 
   private resolveSqlDriver(): SqlDriverPort | null {
     const raw = typeof this.options?.sql === 'function' ? this.options.sql() : this.options?.sql
-    const effective = raw ?? getDesktopFallbackSqlDriver()
-    if (!effective) return null
-    return this.workspaceId ? effective.forWorkspace(this.workspaceId) : effective
+    if (!raw) return null
+    return this.workspaceId ? raw.forWorkspace(this.workspaceId) : raw
   }
 
   private resolveBlobStore(): BlobStorePort | null {

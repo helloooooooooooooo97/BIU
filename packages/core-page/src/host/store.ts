@@ -16,7 +16,7 @@ import {
   rowFromSql,
   type SqlPageRow,
 } from './sql-query-async.ts'
-import { DATA_DIR_NAME, currentRequestWorkspaceId, dataHome, PAGE_DB, PAGE_ROOT } from '@biu/host-runtime/data-paths'
+import { currentRequestWorkspaceId, dataHome, PAGE_DB, PAGE_ROOT } from '@biu/host-runtime/data-paths'
 import {
   contentAddressHash,
   parseIfMatch,
@@ -38,13 +38,11 @@ import {
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
 import {
-  gcCasAssets,
   gcCasAssetsAsync,
   ASSET_GC_GRACE_MS as SHARED_ASSET_GC_GRACE_MS,
   workspaceFromSqlite,
 } from '@biu/host-storage/gc'
 import type { BlobStorePort, SqlDriverPort } from '@biu/host-runtime/ports'
-import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { splitMarkdown } from './markdown.ts'
 
 export { PAGE_ROOT, PAGE_DB, PAGE_ASSETS } from '@biu/host-runtime/data-paths'
@@ -182,8 +180,8 @@ export class PagesStore {
     return this.blob
   }
 
-  private ownedDriver: SqlDriverPort | null = null
-  private initPromise: Promise<SqlDriverPort> | null = null
+  private initializedDrivers = new WeakSet<SqlDriverPort>()
+  private initPromises = new WeakMap<SqlDriverPort, Promise<void>>()
   private baseDirsReady = false
 
   setSqlDriver(driver?: SqlDriverPort) {
@@ -191,11 +189,11 @@ export class PagesStore {
   }
 
   sqlDriverPort(): SqlDriverPort | undefined {
-    return this.sqlDriver ?? this.ownedDriver ?? undefined
+    return this.sqlDriver
   }
 
   sqlDriverForWorkspace(workspaceId?: string): SqlDriverPort | null {
-    const base = this.sqlDriver ?? this.ownedDriver
+    const base = this.sqlDriver
     if (!base) return null
     const wsId = String(workspaceId ?? currentRequestWorkspaceId() ?? '').trim()
     if (wsId && typeof base.forWorkspace === 'function') {
@@ -212,33 +210,27 @@ export class PagesStore {
   }
 
   async ensureDriverForWorkspace(workspaceId?: string): Promise<SqlDriverPort> {
-    const existing = this.sqlDriverForWorkspace(workspaceId)
-    if (existing) return existing
-    if (this.initPromise) {
-      await this.initPromise
-      return this.sqlDriverForWorkspace(workspaceId)!
+    const base = this.sqlDriver
+    if (!base) {
+      throw new Error('PagesStore requires an injected SqlDriverPort')
     }
-    const pending = (async (): Promise<SqlDriverPort> => {
-      await this.ensureDirs()
-      const bridge = requireLocalSqliteBridge('core-page')
-      const driver = bridge.createDriver({ path: this.fs.resolve(PAGE_DB) })
-      try {
-        await this.migrateMarkdownAsync(driver)
-        bridge.adoptCasAssets(this.fs.resolve(DATA_DIR_NAME))
-      } catch (error) {
-        await driver.close().catch(() => undefined)
-        throw error
+    if (base.dialect === 'sqlite' && !this.initializedDrivers.has(base)) {
+      let pending = this.initPromises.get(base)
+      if (!pending) {
+        pending = (async () => {
+          await this.ensureDirs()
+          await this.migrateMarkdownAsync(base)
+          this.initializedDrivers.add(base)
+        })().finally(() => {
+          if (this.initPromises.get(base) === pending) {
+            this.initPromises.delete(base)
+          }
+        })
+        this.initPromises.set(base, pending)
       }
-      this.ownedDriver = driver
-      return driver
-    })()
-    this.initPromise = pending
-    try {
       await pending
-      return this.sqlDriverForWorkspace(workspaceId)!
-    } finally {
-      if (this.initPromise === pending) this.initPromise = null
     }
+    return this.sqlDriverForWorkspace(workspaceId)!
   }
 
   closeWorkspace(_workspaceId: string) {
@@ -246,11 +238,7 @@ export class PagesStore {
   }
 
   dispose() {
-    const handle = this.ownedDriver
-    this.ownedDriver = null
-    if (handle) {
-      void handle.close().catch(() => undefined)
-    }
+    // Driver lifecycle is owned by the host/caller that injected SqlDriverPort.
   }
 
   private async migrateMarkdownAsync(driver: SqlDriverPort) {
@@ -502,33 +490,16 @@ export class PagesStore {
 
   async gcAssets(opts?: { graceMs?: number; now?: number; candidateMs?: number }) {
     const driver = await this.ensureDriverForWorkspace()
-    if (driver.dialect === 'postgres') {
-      return gcCasAssetsAsync({
-        sql: driver,
-        assetsDir: this.assetsDir,
-        blob: this.blob,
-        graceMs: opts?.graceMs,
-        now: opts?.now,
-        candidateMs: opts?.candidateMs,
-      })
-    }
-    const bridge = requireLocalSqliteBridge('core-page')
-    bridge.adoptCasAssets(this.fs.resolve(DATA_DIR_NAME))
-    const sqlitePath = this.fs.resolve(PAGE_DB)
-    const db = bridge.openAndMigrateBiu(sqlitePath, { foreignKeys: false })
-    try {
-      return await gcCasAssets({
-        db,
-        assetsDir: this.assetsDir,
-        blob: this.blob,
-        ...workspaceFromSqlite(sqlitePath),
-        graceMs: opts?.graceMs,
-        now: opts?.now,
-        candidateMs: opts?.candidateMs,
-      })
-    } finally {
-      db.close()
-    }
+    const localWorkspace = driver.dialect === 'sqlite' ? workspaceFromSqlite(this.fs.resolve(PAGE_DB)) : {}
+    return gcCasAssetsAsync({
+      sql: driver,
+      assetsDir: this.assetsDir,
+      blob: this.blob,
+      ...localWorkspace,
+      graceMs: opts?.graceMs,
+      now: opts?.now,
+      candidateMs: opts?.candidateMs,
+    })
   }
 }
 

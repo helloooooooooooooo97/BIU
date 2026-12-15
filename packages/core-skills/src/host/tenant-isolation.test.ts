@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Context, Service } from 'cordis'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import { DatabaseService } from '@biu/core-file-system/host'
@@ -238,6 +239,9 @@ test('core-skills allocates globally unique ids across workspaces and recovers f
   process.env.BIU_SKILL_ROOT = join(root, 'skill')
 
   const ctx = new Context()
+  const sqlDriver = new SqliteAsyncDriver({ path: join(root, 'biu.sqlite') })
+  ctx.provide('sqlDriver')
+  ctx.set('sqlDriver', sqlDriver as never)
   ctx.provide('tools')
   ctx.set('tools', { register: () => {} } as never)
   ctx.provide('http')

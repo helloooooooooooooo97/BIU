@@ -64,7 +64,10 @@ test('CommentsStore persists threads, replies, status updates, and cascades root
 })
 
 test('commentsCollection hides from sidebar by default and filters by targetPath', async () => {
-  const store = new CommentsStore()
+  const unmounted = new CommentsStore()
+  await assert.rejects(() => unmounted.listAsync(), /CommentsStore requires an injected SqlDriverPort/)
+
+  const store = new CommentsStore(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const col = commentsCollection(store)
   assert.equal(col.view?.sidebar, false)
   const created = await col.create!([

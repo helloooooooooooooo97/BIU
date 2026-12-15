@@ -425,28 +425,35 @@ describe('Phase 1 SQL pushdown correctness', () => {
 
   it('PagesStore.create uses O(1) ID existence check and syncs FTS5 automatically', async () => {
     const dir = makeTempDir()
-    const store = new PagesStore(
-      {
-        resolve: (rel) => join(dir, rel),
-        read: async () => '',
-        write: async () => undefined,
-        list: async () => [],
-      },
-      join(dir, 'assets'),
-    )
-    const p1 = await store.create({ title: 'First Page Sync' })
-    const p2 = await store.create({ title: 'Second Page Sync', parentId: p1.id })
+    const driver = new SqliteAsyncDriver({ path: join(dir, '.biu/biu.sqlite') })
+    try {
+      const store = new PagesStore(
+        {
+          resolve: (rel) => join(dir, rel),
+          read: async () => '',
+          write: async () => undefined,
+          list: async () => [],
+        },
+        join(dir, 'assets'),
+        undefined,
+        driver,
+      )
+      const p1 = await store.create({ title: 'First Page Sync' })
+      const p2 = await store.create({ title: 'Second Page Sync', parentId: p1.id })
 
-    const page = await store.listPage({
-      q: 'Second',
-      sortField: 'updatedAt',
-      sortDir: 'desc',
-      limit: 10,
-      offset: 0,
-    })
-    assert.ok(page)
-    assert.equal(page.total, 1)
-    assert.equal(page.rows[0]?.id, p2.id)
-    assert.equal(page.rows[0]?.parentId, p1.id)
+      const page = await store.listPage({
+        q: 'Second',
+        sortField: 'updatedAt',
+        sortDir: 'desc',
+        limit: 10,
+        offset: 0,
+      })
+      assert.ok(page)
+      assert.equal(page.total, 1)
+      assert.equal(page.rows[0]?.id, p2.id)
+      assert.equal(page.rows[0]?.parentId, p1.id)
+    } finally {
+      await driver.close()
+    }
   })
 })
