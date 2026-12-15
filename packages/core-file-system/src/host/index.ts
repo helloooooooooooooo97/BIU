@@ -976,10 +976,14 @@ export class DatabaseService extends Service implements Database {
     return { privateOnly: allPrivate, accountId }
   }
 
-  async notifyContentAsync(path: string, version?: number): Promise<void> {
-    const workspaceId = resolveScopedWorkspaceId(this.ctx)
-    const originClientId = currentOriginClientId()
-    const { privateOnly, accountId } = await this.resolveBroadcastPrivacyAsync(path)
+  private emitContentNotification(
+    path: string,
+    version: number | undefined,
+    workspaceId: string,
+    privateOnly: boolean,
+    accountId: string,
+    originClientId: string,
+  ): void {
     const base = databaseChannelPayload('content', {
       path,
       ...(privateOnly ? { private: true } : {}),
@@ -995,7 +999,25 @@ export class DatabaseService extends Service implements Database {
     broadcastDatabaseEvent(this.ctx, DATABASE_CHANNEL, payload, workspaceId || undefined, accountId || undefined)
   }
 
+  async notifyContentAsync(path: string, version?: number): Promise<void> {
+    const workspaceId = resolveScopedWorkspaceId(this.ctx)
+    const originClientId = currentOriginClientId()
+    const { privateOnly, accountId } = await this.resolveBroadcastPrivacyAsync(path)
+    this.emitContentNotification(path, version, workspaceId, privateOnly, accountId, originClientId)
+  }
+
   notifyContent(path: string, version?: number) {
+    if (this.deviceWorkspace() || !this.authorization()) {
+      this.emitContentNotification(
+        path,
+        version,
+        resolveScopedWorkspaceId(this.ctx),
+        false,
+        currentAccountId(),
+        currentOriginClientId(),
+      )
+      return
+    }
     void this.notifyContentAsync(path, version)
   }
 

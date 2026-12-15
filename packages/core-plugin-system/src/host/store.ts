@@ -1193,7 +1193,8 @@ export class PluginStoreService extends Service {
 
   async restore() {
     const acct = this.accountStore()
-    const loadedIds = (await acct?.loadedPluginIdsAsync?.()) ?? []
+    const loadedIds =
+      typeof acct?.loadedPluginIdsAsync === 'function' ? await acct.loadedPluginIdsAsync() : []
     const ids = [...new Set([...loadedIds, ...this.state.enabled])]
     if (ids.length === 0) return
     const run = async () => {
