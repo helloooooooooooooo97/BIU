@@ -345,11 +345,11 @@ export class HubService extends Service {
             resourceKind: 'plugin',
             accountId,
           })
-        : store.activations!.bundlesForKind({
+        : (store.activations!.bundlesForKind?.({
             workspaceId,
             resourceKind: 'plugin',
             accountId,
-          })
+          }) ?? new Map())
       for (const pluginId of storeIds) {
         const install = installByPlugin.get(pluginId)
         const bundle = bundles.get(pluginId)
