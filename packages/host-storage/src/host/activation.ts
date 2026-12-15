@@ -33,9 +33,7 @@ export type {
   ResourceActivationStorePort,
 }
 
-type DatabaseSync = SqliteDbHandle
-
-const ensuredActivationDbs = new WeakSet<DatabaseSync>()
+const ensuredActivationDbs = new WeakSet<SqliteDbHandle>()
 const ensuredActivationDrivers = new WeakSet<SqlDriverPort>()
 const ensuringActivationDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
 
@@ -218,10 +216,10 @@ export function resolveAgentActivation(
 }
 
 export class ResourceActivationStore implements ResourceActivationStorePort {
-  private readonly db: DatabaseSync | null
+  private readonly db: SqliteDbHandle | null
   private sql: SqlDriverPort | null
 
-  constructor(db?: DatabaseSync | SqlDriverPort | null, sql?: SqlDriverPort | null) {
+  constructor(db?: SqliteDbHandle | SqlDriverPort | null, sql?: SqlDriverPort | null) {
     if (isSqlDriverLike(db)) {
       this.db = null
       this.sql = db
@@ -235,7 +233,7 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     this.sql = sql
   }
 
-  private requireSyncDb(): DatabaseSync {
+  private requireSyncDb(): SqliteDbHandle {
     if (!this.db) {
       throw new Error('ResourceActivationStore was initialized with SqlDriverPort only; use *Async methods')
     }

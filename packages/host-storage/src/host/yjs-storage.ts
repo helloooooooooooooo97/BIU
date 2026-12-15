@@ -1,7 +1,4 @@
 import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
-
-type DatabaseSync = SqliteDbHandle
-
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import {
   isEditorDoc,
@@ -28,7 +25,7 @@ import { editorDocToYDoc } from './yjs-doc-codec.ts'
 
 export type YjsSqlConn = SqlDriverPort | SqlTx
 
-function runYjsReadSnapshot<T>(db: DatabaseSync, run: () => T): T {
+function runYjsReadSnapshot<T>(db: SqliteDbHandle, run: () => T): T {
   if (isSqliteInTransaction(db)) return run()
   db.exec('BEGIN')
   try {
@@ -45,9 +42,9 @@ function runYjsReadSnapshot<T>(db: DatabaseSync, run: () => T): T {
   }
 }
 
-const yjsTablesReady = new WeakSet<DatabaseSync>()
+const yjsTablesReady = new WeakSet<SqliteDbHandle>()
 
-export function hasEditorYjsTables(db: DatabaseSync): boolean {
+export function hasEditorYjsTables(db: SqliteDbHandle): boolean {
   const raw = unwrapSqliteHandle(db)
   if (yjsTablesReady.has(raw)) return true
   const names = tableNames(db)
@@ -76,7 +73,7 @@ function toSqliteBlob(bytes: Uint8Array): Buffer {
 }
 
 function readLegacyGenesisDoc(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
 ): EditorDoc {
@@ -119,7 +116,7 @@ type SnapshotRow = {
 }
 
 function readSnapshotRow(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
 ): SnapshotRow | null {
@@ -167,7 +164,7 @@ export type CompactYjsDocResult = {
 }
 
 export function hasYjsSnapshot(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
 ): boolean {
@@ -186,7 +183,7 @@ export function hasYjsSnapshot(
  * `head_seq = 0, compacted_seq = 0, projected_seq = 0`.
  */
 export function ensureYjsGenesis(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
   opts?: { transaction?: boolean; initialDoc?: EditorDoc },
@@ -244,7 +241,7 @@ export function ensureYjsGenesis(
  * with `doc_seq > compacted_seq` in `doc_seq ASC` order.
  */
 export function loadYjsDocState(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
   opts?: { autoGenesis?: boolean },
@@ -323,7 +320,7 @@ export function loadYjsDocState(
  * and inserts the update into `editor_yjs_updates` with `doc_seq = head_seq`.
  */
 export function appendYjsUpdate(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
   updateBlob: Uint8Array,
@@ -378,7 +375,7 @@ export function appendYjsUpdate(
  * and never alters `head_seq` or `projected_seq`.
  */
 export function compactYjsDoc(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
   opts?: { minUpdates?: number; transaction?: boolean },
@@ -464,7 +461,7 @@ export function compactYjsDoc(
 }
 
 export function readYjsWatermarks(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
 ): YjsWatermarks | null {
@@ -491,7 +488,7 @@ export function readYjsWatermarks(
  * (Invariant I8: MonotonicProjection).
  */
 export function markYjsProjected(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
   targetSeq: number,
@@ -511,7 +508,7 @@ export function markYjsProjected(
 }
 
 export function deleteYjsDoc(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   recordId: string,
   opts?: { transaction?: boolean },

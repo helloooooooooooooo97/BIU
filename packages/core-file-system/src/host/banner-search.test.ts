@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
+import type { RealtimeBusPort } from '@biu/host-runtime/ports'
 import { clearBannerSearchCache, resolveProxyUrlForTarget, searchPublicBannerPhotos } from './banner-search.ts'
 
 test('searchPublicBannerPhotos returns curated photography on empty query without network call', async () => {
@@ -230,4 +231,114 @@ test('resolveProxyUrlForTarget respects https_proxy and no_proxy env vars', () =
     null,
   )
   assert.equal(resolveProxyUrlForTarget('https://commons.wikimedia.org/w/api.php', {}), null)
+})
+
+test('searchPublicBannerPhotos skips local disk cache in cloud mode and uses memory + realtime ephemeral KV', async () => {
+  const prevOnline = process.env.BIU_ONLINE
+  const prevProfile = process.env.BIU_PROFILE
+  const dir = mkdtempSync(join(tmpdir(), 'biu-banner-cloud-'))
+  const cacheFilePath = join(dir, 'should-not-be-written.json')
+  const staleDiskFile = join(dir, 'stale-disk-cache.json')
+  writeFileSync(
+    staleDiskFile,
+    JSON.stringify({
+      aurora: {
+        expiresAt: Date.now() + 60_000,
+        value: {
+          source: 'wikimedia',
+          items: [{ id: 'stale-disk-item', title: 'Stale', url: 'https://example.com/stale.jpg', thumbUrl: 'https://example.com/stale.jpg', source: 'wikimedia' }],
+        },
+      },
+    }),
+  )
+  try {
+    process.env.BIU_ONLINE = '1'
+    process.env.BIU_PROFILE = 'cloud-api'
+    clearBannerSearchCache()
+
+    const kv = new Map<string, string>()
+    const realtime = {
+      driver: 'redis',
+      nodeId: 'pod-1',
+      isDistributed: true,
+      async getEphemeral(key: string) {
+        return kv.get(key) ?? null
+      },
+      async setEphemeral(key: string, value: string) {
+        kv.set(key, value)
+      },
+    } as unknown as RealtimeBusPort
+
+    let calls = 0
+    const mockFetch = (async () => {
+      calls += 1
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: {
+              '42': {
+                pageid: 42,
+                title: 'File:Aurora_Cloud.jpg',
+                imageinfo: [
+                  {
+                    url: 'https://upload.wikimedia.org/wikipedia/commons/4/42/Aurora_Cloud.jpg',
+                    thumburl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/4/42/Aurora_Cloud.jpg/1600px-Aurora_Cloud.jpg',
+                    mime: 'image/jpeg',
+                    width: 2400,
+                    height: 1200,
+                  },
+                ],
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as typeof fetch
+
+    // 1. Pre-existing pod-local disk cache must be ignored in cloud mode; fetch hits remote and writes ONLY to L1 + realtime KV
+    const first = await searchPublicBannerPhotos('aurora', {
+      fetchImpl: mockFetch,
+      unsplashAccessKey: '',
+      cacheFilePath: staleDiskFile,
+      realtime,
+    })
+    assert.equal(calls, 1)
+    assert.equal(first.source, 'wikimedia')
+    assert.ok(first.items.some((item) => item.id === 'wiki-42'))
+    assert.equal(first.items.some((item) => item.id === 'stale-disk-item'), false)
+    assert.ok(kv.has('banner-search:aurora'))
+
+    // 2. Second query with non-existent cacheFilePath hits L1 memory cache and NEVER writes to pod-local disk
+    const second = await searchPublicBannerPhotos('aurora', {
+      fetchImpl: (async () => {
+        throw new Error('should hit in-memory cache')
+      }) as typeof fetch,
+      unsplashAccessKey: '',
+      cacheFilePath,
+      realtime,
+    })
+    assert.ok(second.items.some((item) => item.id === 'wiki-42'))
+    assert.equal(existsSync(cacheFilePath), false)
+
+    // 3. Clearing L1 memory simulates another cloud replica: hits distributed RealtimeBusPort ephemeral KV with zero disk I/O
+    clearBannerSearchCache()
+    const third = await searchPublicBannerPhotos('aurora', {
+      fetchImpl: (async () => {
+        throw new Error('should hit realtime ephemeral KV cache')
+      }) as typeof fetch,
+      unsplashAccessKey: '',
+      cacheFilePath,
+      realtime,
+    })
+    assert.ok(third.items.some((item) => item.id === 'wiki-42'))
+    assert.equal(existsSync(cacheFilePath), false)
+  } finally {
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+    if (prevProfile === undefined) delete process.env.BIU_PROFILE
+    else process.env.BIU_PROFILE = prevProfile
+    clearBannerSearchCache()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

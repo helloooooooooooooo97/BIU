@@ -302,7 +302,7 @@ export function createYjsWsGateway(
 
   // Register immediately for the default DB handle so non-WS writes
   // (e.g. mutateEditorBlock, writeEditorContent, readEditorYjsSnapshot) see the room manager.
-  // When SqlDriverPort is mounted, register on the async driver and avoid touching sync DatabaseSync!
+  // When SqlDriverPort is mounted, register on the async driver and avoid touching sync SqliteDbHandle!
   const initialSqlDriver = resolveRootSqlDriver()
   if (initialSqlDriver) {
     ensureDriverRoomManagerRegistered(initialSqlDriver)

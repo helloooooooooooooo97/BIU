@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { profilePath } from '@biu/host-storage/data-dir'
 import { DEFAULT_PAGE_PREFS, parsePagePrefs, type BodyScale, type PagePrefs } from '../shared/page-prefs.ts'
 
@@ -19,6 +20,17 @@ export type WorkspaceProfile = {
 
 const EMPTY: WorkspaceProfile = { name: '', avatar: '', theme: 'light', accent: 'blue', pagePrefs: { ...DEFAULT_PAGE_PREFS } }
 const ACCENTS = new Set<ThemeAccent>(['blue', 'purple', 'green', 'orange', 'pink', 'red'])
+
+function emptyWorkspaceProfile(): WorkspaceProfile {
+  return { ...EMPTY, pagePrefs: { ...DEFAULT_PAGE_PREFS } }
+}
+
+function isCloudHostMode(): boolean {
+  return getRuntimePolicy().hostMode === 'cloud'
+}
+
+const CLOUD_LOCAL_PROFILE_WRITE_ERROR =
+  'Cloud mode does not persist pod-local profile.json; store workspace preferences in account.store instead.'
 
 function parseTheme(value: unknown): ThemeMode {
   return value === 'dark' ? 'dark' : 'light'
@@ -51,16 +63,18 @@ function readRawWorkspaceProfile(): Record<string, unknown> | null {
 }
 
 export function readWorkspaceProfile(): WorkspaceProfile {
+  if (isCloudHostMode()) return emptyWorkspaceProfile()
   const raw = readRawWorkspaceProfile()
-  return raw ? parseWorkspaceProfileRaw(raw) : { ...EMPTY }
+  return raw ? parseWorkspaceProfileRaw(raw) : emptyWorkspaceProfile()
 }
 
 export async function readWorkspaceProfileAsync(): Promise<WorkspaceProfile> {
+  if (isCloudHostMode()) return emptyWorkspaceProfile()
   try {
     const raw = JSON.parse(await readFile(workspaceProfilePath(), 'utf8')) as Record<string, unknown>
     return parseWorkspaceProfileRaw(raw)
   } catch {
-    return { ...EMPTY }
+    return emptyWorkspaceProfile()
   }
 }
 
@@ -81,6 +95,9 @@ function buildNextWorkspaceProfile(
 }
 
 export function writeWorkspaceProfile(next: Partial<Omit<WorkspaceProfile, 'pagePrefs'>> & { pagePrefs?: unknown }): WorkspaceProfile {
+  if (isCloudHostMode()) {
+    throw new Error(CLOUD_LOCAL_PROFILE_WRITE_ERROR)
+  }
   const saved = buildNextWorkspaceProfile(readWorkspaceProfile(), next)
   const file = workspaceProfilePath()
   mkdirSync(dirname(file), { recursive: true })
@@ -91,6 +108,9 @@ export function writeWorkspaceProfile(next: Partial<Omit<WorkspaceProfile, 'page
 export async function writeWorkspaceProfileAsync(
   next: Partial<Omit<WorkspaceProfile, 'pagePrefs'>> & { pagePrefs?: unknown },
 ): Promise<WorkspaceProfile> {
+  if (isCloudHostMode()) {
+    throw new Error(CLOUD_LOCAL_PROFILE_WRITE_ERROR)
+  }
   const saved = buildNextWorkspaceProfile(await readWorkspaceProfileAsync(), next)
   const file = workspaceProfilePath()
   await mkdir(dirname(file), { recursive: true })
@@ -111,9 +131,13 @@ function toPublicProfilePayload(current: WorkspaceProfile, pagePrefs: unknown) {
 
 export function asPublicProfile(profile?: WorkspaceProfile) {
   if (profile) return toPublicProfilePayload(profile, profile.pagePrefs)
+  if (isCloudHostMode()) {
+    const current = emptyWorkspaceProfile()
+    return toPublicProfilePayload(current, current.pagePrefs)
+  }
   const raw = readRawWorkspaceProfile()
   if (!raw) {
-    const current = { ...EMPTY }
+    const current = emptyWorkspaceProfile()
     return toPublicProfilePayload(current, current.pagePrefs)
   }
   const current = parseWorkspaceProfileRaw(raw)
@@ -126,6 +150,10 @@ export function asPublicProfile(profile?: WorkspaceProfile) {
 
 export async function asPublicProfileAsync(profile?: WorkspaceProfile) {
   if (profile) return toPublicProfilePayload(profile, profile.pagePrefs)
+  if (isCloudHostMode()) {
+    const current = emptyWorkspaceProfile()
+    return toPublicProfilePayload(current, current.pagePrefs)
+  }
   try {
     const raw = JSON.parse(await readFile(workspaceProfilePath(), 'utf8')) as Record<string, unknown>
     const current = parseWorkspaceProfileRaw(raw)
@@ -135,7 +163,7 @@ export async function asPublicProfileAsync(profile?: WorkspaceProfile) {
         : current.pagePrefs
     return toPublicProfilePayload(current, pagePrefs)
   } catch {
-    const current = { ...EMPTY }
+    const current = emptyWorkspaceProfile()
     return toPublicProfilePayload(current, current.pagePrefs)
   }
 }

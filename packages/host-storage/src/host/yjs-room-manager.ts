@@ -1,7 +1,4 @@
 import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
-
-type DatabaseSync = SqliteDbHandle
-
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import type { EditorDoc } from '@biu/type-file-system/editor-doc'
 import * as Y from 'yjs'
@@ -76,7 +73,7 @@ export type ProjectYjsRoomResult = {
 
 type InternalRoomEntry = {
   room: YjsRoom
-  rawDb?: DatabaseSync
+  rawDb?: SqliteDbHandle
   driver?: SqlDriverPort
   /** Set when another pod wrote intervening seqs to storage so `projectRoom` projects authoritative DB state. */
   hasExternalGap: boolean
@@ -87,11 +84,11 @@ const DEFAULT_IDLE_TTL_MS = 120_000
 const DEFAULT_COMPACTION_THRESHOLD = 100
 
 let nextDbRawSeq = 0
-const dbRawKeyIds = new WeakMap<DatabaseSync, string>()
+const dbRawKeyIds = new WeakMap<SqliteDbHandle, string>()
 let nextDriverKeySeq = 0
 const driverKeyIds = new WeakMap<SqlDriverPort, string>()
 
-function getDbRawKey(db: DatabaseSync): string {
+function getDbRawKey(db: SqliteDbHandle): string {
   const raw = unwrapSqliteHandle(db)
   let key = dbRawKeyIds.get(raw)
   if (!key) {
@@ -114,7 +111,7 @@ function makeRoomKey(dbRawKey: string, collection: string, recordId: string): st
   return `${dbRawKey}\0${collection}\0${recordId}`
 }
 
-function isSqliteOpen(db: DatabaseSync): boolean {
+function isSqliteOpen(db: SqliteDbHandle): boolean {
   try {
     return (db as unknown as { isOpen?: boolean }).isOpen !== false
   } catch {
@@ -160,7 +157,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
   }
 
   private lookupEntry(
-    db: DatabaseSync,
+    db: SqliteDbHandle,
     collection: string,
     recordId: string,
   ): InternalRoomEntry | null {
@@ -174,15 +171,15 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
     this.rooms.set(entry.room.key, entry)
   }
 
-  hasRoom(db: DatabaseSync, collection: string, recordId: string): boolean {
+  hasRoom(db: SqliteDbHandle, collection: string, recordId: string): boolean {
     return this.lookupEntry(db, collection, recordId) !== null
   }
 
-  getRoom(db: DatabaseSync, collection: string, recordId: string): YjsRoom | null {
+  getRoom(db: SqliteDbHandle, collection: string, recordId: string): YjsRoom | null {
     return this.lookupEntry(db, collection, recordId)?.room ?? null
   }
 
-  private projectRoomInTx(db: DatabaseSync, entry: InternalRoomEntry): ProjectYjsRoomResult {
+  private projectRoomInTx(db: SqliteDbHandle, entry: InternalRoomEntry): ProjectYjsRoomResult {
     const { room } = entry
     const wm = readYjsWatermarks(db, room.collection, room.recordId)
     if (!wm || wm.projectedSeq >= wm.headSeq) {
@@ -232,7 +229,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
 
   private flushAndDestroyEntry(
     entry: InternalRoomEntry,
-    dbOverride?: DatabaseSync,
+    dbOverride?: SqliteDbHandle,
     opts?: { skipFlush?: boolean },
   ): void {
     const { room } = entry
@@ -275,7 +272,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
     }
   }
 
-  openRoom(db: DatabaseSync, collection: string, recordId: string): YjsRoom {
+  openRoom(db: SqliteDbHandle, collection: string, recordId: string): YjsRoom {
     const dbRawKey = getDbRawKey(db)
     const key = makeRoomKey(dbRawKey, collection, recordId)
     const existing = this.rooms.get(key)
@@ -309,7 +306,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
   }
 
   subscribe(
-    db: DatabaseSync,
+    db: SqliteDbHandle,
     collection: string,
     recordId: string,
     listener: YjsRoomListener,
@@ -322,7 +319,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
   }
 
   applyUpdate(
-    db: DatabaseSync,
+    db: SqliteDbHandle,
     collection: string,
     recordId: string,
     updateBlob: Uint8Array,
@@ -433,7 +430,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
   }
 
   projectRoom(
-    db: DatabaseSync,
+    db: SqliteDbHandle,
     collection: string,
     recordId: string,
     opts?: { transaction?: boolean },
@@ -457,7 +454,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
   }
 
   getEncodedState(
-    db: DatabaseSync,
+    db: SqliteDbHandle,
     collection: string,
     recordId: string,
   ): { state: Uint8Array; stateVector: Uint8Array; headSeq: number } {
@@ -470,7 +467,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
   }
 
   encodeDiff(
-    db: DatabaseSync,
+    db: SqliteDbHandle,
     collection: string,
     recordId: string,
     remoteStateVector: Uint8Array,
@@ -480,7 +477,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
   }
 
   private reconcileRoomInTx(
-    db: DatabaseSync,
+    db: SqliteDbHandle,
     room: YjsRoom,
     nextDoc: EditorDoc,
     origin: string,
@@ -554,7 +551,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
    * callback to fire after transaction commit.
    */
   reconcileActiveRoomFromExternalWriteInTx(
-    db: DatabaseSync,
+    db: SqliteDbHandle,
     collection: string,
     recordId: string,
     nextDoc: EditorDoc,
@@ -580,7 +577,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
   }
 
   evictRoom(
-    db: DatabaseSync,
+    db: SqliteDbHandle,
     collection: string,
     recordId: string,
     opts?: { skipFlush?: boolean },
@@ -1099,7 +1096,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
   }
 }
 
-export function registerYjsRoomManager(db: DatabaseSync, manager: YjsRoomManager | null): void {
+export function registerYjsRoomManager(db: SqliteDbHandle, manager: YjsRoomManager | null): void {
   registerYjsRoomManagerHandle(db, manager)
 }
 

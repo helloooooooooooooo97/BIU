@@ -312,14 +312,21 @@ test('S3 three-way key alignment: FileSystemAssets write/read, presign/CDN URLs,
     const orphanCas = await assets.write('orphan.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x02]))
     const liveDoc = await assets.writeDoc('live-board.json', '{"live":true}')
     const orphanDoc = await assets.writeDoc('orphan-board.json', '{"orphan":true}')
-    // Plugin staging under roots/ must never be touched by asset GC
-    await s3.put('web.js', 'console.log(1)', { rootDir: '/var/lib/biu/.plugin/.staging-1' })
+    // Non-asset namespaces (plugins/, channel-uploads/, artifacts/) must never be touched by asset GC
+    await s3.put('cloud-plugin/web.js', 'console.log(1)', { namespace: 'plugins' })
+    await s3.put('ch_1/upload.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x03]), { namespace: 'channel-uploads' })
+    await s3.put('shot.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x04]), { namespace: 'artifacts/sess-1' })
 
     const liveCasKey = `biu/hash/${hashedAssetRel(liveCas.name).replace(/\\/g, '/')}`
     const orphanCasKey = `biu/hash/${hashedAssetRel(orphanCas.name).replace(/\\/g, '/')}`
     assert.equal(objects.has(liveCasKey), true, 'CAS write must land at canonical biu/hash/...')
     assert.equal(objects.has('biu/name/live-board.json'), true, 'named doc write must land at canonical biu/name/...')
-    assert.equal([...objects.keys()].some((k) => k.includes('pod-local-assets')), false, 'must never hash pod-local assetsDir into S3 keys')
+    assert.equal([...objects.keys()].some((k) => k.includes('pod-local-assets') || k.includes('roots/')), false, 'must never hash pod-local assetsDir into S3 keys')
+
+    // Multi-pod parity: a second FileSystemAssets instance with a different pod-local dir reads identical S3 objects
+    const podBAssets = new FileSystemAssets(join(dir, 'other-pod-assets'), s3)
+    assert.equal((await podBAssets.read(liveCas.name)).bytes.length, 5)
+    assert.equal((await podBAssets.readDoc(liveDoc.name)).bytes.toString('utf8'), '{"live":true}')
 
     // resolveDownloadUrl matches stored S3 keys 1:1
     assert.equal(s3.resolveDownloadUrl(liveCas.name), `https://cdn.biu.example/${liveCasKey}`)
@@ -354,7 +361,9 @@ test('S3 three-way key alignment: FileSystemAssets write/read, presign/CDN URLs,
     assert.equal(objects.has('biu/name/live-board.json'), true)
     assert.equal(objects.has(orphanCasKey), false)
     assert.equal(objects.has('biu/name/orphan-board.json'), false)
-    assert.equal([...objects.keys()].some((k) => k.startsWith('biu/roots/')), true, 'plugin staging roots/ must survive GC')
+    assert.equal(objects.has('biu/plugins/cloud-plugin/web.js'), true, 'plugins/ namespace must survive GC')
+    assert.equal(objects.has('biu/channel-uploads/ch_1/upload.png'), true, 'channel-uploads/ namespace must survive GC')
+    assert.equal(objects.has('biu/artifacts/sess-1/shot.png'), true, 'artifacts/ namespace must survive GC')
   } finally {
     db.close()
     await ctx.fiber.dispose()

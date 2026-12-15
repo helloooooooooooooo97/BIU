@@ -184,9 +184,7 @@ describe('storage pushdown & batch overlay optimizations', () => {
       assert.equal(cPage.total, 1)
       assert.equal(cPage.rows[0]?.body, '第一条批注')
 
-      // 3. /agents SQL pushdown
-      await driver.execRaw('ALTER TABLE agents ADD COLUMN last_message_at INTEGER NOT NULL DEFAULT 0')
-      await driver.execRaw('ALTER TABLE agents ADD COLUMN first_event_at INTEGER NOT NULL DEFAULT 0')
+      // 3. /agents SQL pushdown (last_message_at & first_event_at are provisioned in biu-schema.ts)
       await driver.execute(
         `INSERT INTO agents (id, version, event_count, title, updated_at, config_json) VALUES (?, 1, ?, ?, ?, ?)`,
         ['ag-1', 12, '性能助手', 2000, JSON.stringify({ provider: 'openai', model: 'gpt-5' })],

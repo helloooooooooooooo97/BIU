@@ -2,6 +2,7 @@ export {
   S3BlobDriver,
   resolveS3Config,
   normalizeBlobKey,
+  normalizeBlobNamespace,
   type S3BlobConfig,
   type ResolvedS3Config,
 } from './s3-blob.ts'

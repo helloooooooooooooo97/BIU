@@ -4,7 +4,7 @@ import {
   currentRequestWorkspaceId,
   normalizePromptLocale,
 } from '@biu/host-runtime/data-paths'
-import { getAccountPort, getAgentDispatchPort } from '@biu/host-runtime/ports'
+import { getAccountPort, getAgentDispatchPort, getSqlDriverPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { TenantStateMap } from '@biu/host-runtime/tenant-state'
 import { Service, type Context } from 'cordis'
@@ -52,11 +52,14 @@ export type { ChatMessage, AgentToolMode }
 export {
   DEFAULT_CHAT_SYSTEM_PROMPT_EN,
   DEFAULT_CHAT_SYSTEM_PROMPT_ZH,
+  assertChatSecretKeyConfigured,
   cloudSafePersistedConfig,
   decryptChatSecret,
   encryptChatSecret,
   persistedChatConfig,
+  readPersistedFromSqlAsync,
   redactCloudSessionSecrets,
+  writePersistedToSqlAsync,
   type ChatConfig,
   type ChatConfigPatch,
 } from './chat-config.ts'
@@ -136,16 +139,24 @@ export class ChatService extends Service {
     this.syncToolsMode()
   }
 
+  private sqlDriver() {
+    return getSqlDriverPort(this.ctx) ?? null
+  }
+
   async activateAccount(accountId = currentAccountId()): Promise<void> {
     const next = accountId.trim()
     const scope = this.scopeFor(next)
-    if (!this.configs.get(scope)) {
+    const sql = this.sqlDriver()
+    const alwaysRefreshFromSql = getRuntimePolicy().hostMode === 'cloud' && Boolean(sql)
+    if (alwaysRefreshFromSql || !this.configs.get(scope)) {
       let pending = this.loadingConfigs.get(scope.key)
       if (!pending) {
         pending = (async () => {
-          const saved = await readPersistedAsync(next)
-          const existing = this.configs.get(scope)
-          if (existing) return existing
+          const saved = await readPersistedAsync(next, sql)
+          if (!alwaysRefreshFromSql) {
+            const existing = this.configs.get(scope)
+            if (existing) return existing
+          }
           const merged = mergePersisted(defaults(), saved)
           this.configs.set(merged, scope)
           return merged
@@ -203,7 +214,7 @@ export class ChatService extends Service {
     this.syncLlm()
     if (opts?.persist !== false) {
       try {
-        await writePersistedAsync(this.config, this.currentAccountKey())
+        await writePersistedAsync(this.config, this.currentAccountKey(), this.sqlDriver())
       } catch (error) {
         console.warn('[chat] failed to persist config', error)
       }
@@ -217,7 +228,7 @@ export class ChatService extends Service {
     this.syncLlm()
     if (opts?.persist !== false) {
       try {
-        await writePersistedAsync(this.config, this.currentAccountKey())
+        await writePersistedAsync(this.config, this.currentAccountKey(), this.sqlDriver())
       } catch (error) {
         console.warn('[chat] failed to persist config', error)
       }
@@ -236,7 +247,7 @@ export class ChatService extends Service {
     this.syncToolsMode()
     if (opts?.persist !== false) {
       try {
-        await writePersistedAsync(this.config, this.currentAccountKey())
+        await writePersistedAsync(this.config, this.currentAccountKey(), this.sqlDriver())
       } catch (error) {
         console.warn('[chat] failed to persist config', error)
       }
@@ -268,6 +279,7 @@ export class ChatService extends Service {
       )
       return turn
     }
+    await this.activateAccount()
     this.syncLlm()
     this.syncToolsMode()
     const agent = await this.ctx.agents.create(sessionId)

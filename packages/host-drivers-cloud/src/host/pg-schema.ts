@@ -1075,6 +1075,12 @@ CREATE TABLE IF NOT EXISTS mcp_user_enabled (
 );
 CREATE INDEX IF NOT EXISTS mcp_user_enabled_account
   ON mcp_user_enabled(workspace_id, account_id);
+
+CREATE TABLE IF NOT EXISTS account_chat_configs (
+  account_id TEXT PRIMARY KEY,
+  config_json TEXT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
 `.trim()
 
 /**

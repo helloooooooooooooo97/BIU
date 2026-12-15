@@ -14,15 +14,16 @@ import {
   runWithRequestWorkspace,
 } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
-import { getAccountPort, getCloudBridgePort } from '@biu/host-runtime/ports'
+import { getAccountPort, getCloudBridgePort, getSqlDriverPort } from '@biu/host-runtime/ports'
 import type { Context } from 'cordis'
 import type { RouteContext } from '@biu/types/http'
 import {
   bearerToken,
   loadOrCreateMcpToken,
+  loadOrCreateMcpTokenAsync,
   mcpClientSnippets,
   mcpHostConfigPath,
-  rotateMcpToken,
+  rotateMcpTokenAsync,
   tokensMatch,
 } from './host-token.ts'
 
@@ -204,7 +205,42 @@ function applyCors(route: RouteContext) {
 
 export function applyHostServer(ctx: Context) {
   const path = mcpHostConfigPath()
-  let token = loadOrCreateMcpToken(path)
+  const sqlDriver = () => getSqlDriverPort(ctx) ?? null
+  let token = ''
+  let tokenLoaded = false
+  let tokenPromise: Promise<string> | null = null
+
+  async function ensureTokenAsync(): Promise<string> {
+    const fromEnv = String(process.env.BIU_MCP_TOKEN ?? '').trim()
+    if (fromEnv) {
+      token = fromEnv
+      tokenLoaded = true
+      return token
+    }
+    const sql = sqlDriver()
+    if (tokenLoaded && token && !sql) return token
+    if (!tokenPromise) {
+      tokenPromise = loadOrCreateMcpTokenAsync(sql, path)
+        .then((loaded) => {
+          token = loaded
+          tokenLoaded = true
+          return loaded
+        })
+        .finally(() => {
+          tokenPromise = null
+        })
+    }
+    return tokenPromise
+  }
+
+  if (getRuntimePolicy().hostMode !== 'cloud' && !sqlDriver()) {
+    token = loadOrCreateMcpToken(path)
+    tokenLoaded = true
+  } else {
+    void ensureTokenAsync().catch((error) => {
+      console.warn('[mcp] failed to load host token', error)
+    })
+  }
   let listenPort = ctx.http.config.port
   let sharePort = ctx.http.config.sharePort
 
@@ -260,7 +296,10 @@ export function applyHostServer(ctx: Context) {
         : store?.resolveMcpCredential?.(got)
       : null
     if (credential) return credential
-    if (tokensMatch(got, token) && getRuntimePolicy().authzMode !== 'rbac') return null
+    if (getRuntimePolicy().authzMode !== 'rbac') {
+      const expected = await ensureTokenAsync()
+      if (tokensMatch(got, expected)) return null
+    }
     route.send(401, { error: 'mcp token required — 使用绑定空间的凭证' })
     return false as const
   }
@@ -305,6 +344,7 @@ export function applyHostServer(ctx: Context) {
         note: '当前为云端空间，MCP 地址与空间凭证由远程主机提供。',
       })
     }
+    await ensureTokenAsync()
     route.send(200, payload(workspaceId || undefined))
   })
 
@@ -323,7 +363,8 @@ export function applyHostServer(ctx: Context) {
       return
     }
     if ((await mcpTenantAsync(route)) === false) return
-    token = rotateMcpToken(path)
+    token = await rotateMcpTokenAsync(sqlDriver(), path)
+    tokenLoaded = true
     route.send(200, payload())
   })
 

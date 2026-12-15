@@ -116,11 +116,13 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
   test('PG_CORE_MIGRATIONS versions are unique, positive, and strictly increasing', () => {
     assertPgMigrationLog()
     assert.equal(PG_CORE_MIGRATIONS.at(-1)?.version, LATEST_PG_SCHEMA_VERSION)
-    assert.ok(LATEST_PG_SCHEMA_VERSION >= 6)
+    assert.ok(LATEST_PG_SCHEMA_VERSION >= 8)
     const v6 = PG_CORE_MIGRATIONS.find((m) => m.version === 6)
     assert.equal(v6?.name, 'pg_trgm_search_indexes')
     const v7 = PG_CORE_MIGRATIONS.find((m) => m.version === 7)
     assert.equal(v7?.name, 'tag_attr_btree_prefix_indexes')
+    const v8 = PG_CORE_MIGRATIONS.find((m) => m.version === 8)
+    assert.equal(v8?.name, 'account_chat_configs_table')
     assert.throws(() => assertPgMigrationLog([{ version: 0 }]), /Invalid PostgreSQL migration version/)
     assert.throws(() => assertPgMigrationLog([{ version: 1 }, { version: 1 }]), /Duplicate PostgreSQL migration version/)
     assert.throws(() => assertPgMigrationLog([{ version: 3 }, { version: 2 }]), /strictly increasing/)
@@ -159,6 +161,7 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
     assert.ok(mock.queries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS channel_messages_attachments_trgm_idx ON public.channel_messages USING GIN (lower(attachments_json) gin_trgm_ops)')))
     assert.ok(mock.queries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS tag_attr_text ON public.tag_attr_index(collection, pack_id, field_key, left(val_text, 256), record_id)')))
     assert.ok(mock.queries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS tag_attr_pack_field_val ON public.tag_attr_index(pack_id, field_key, left(val_text, 256))')))
+    assert.ok(mock.queries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS public.account_chat_configs')))
 
     // 2. Second run is a zero-DDL no-op (only reads pg_schema_version)
     const countBeforeNoop = mock.queries.length
@@ -186,16 +189,26 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
     assert.ok(wsQueries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS editor_content_body_trgm_idx ON "ws_tenant_a".editor_content USING GIN (lower(body) gin_trgm_ops)')))
     assert.ok(wsQueries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS channel_messages_text_trgm_idx ON "ws_tenant_a".channel_messages USING GIN (lower(text) gin_trgm_ops)')))
     assert.ok(wsQueries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS channel_messages_attachments_trgm_idx ON "ws_tenant_a".channel_messages USING GIN (lower(attachments_json) gin_trgm_ops)')))
+    assert.ok(wsQueries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS "ws_tenant_a".account_chat_configs')))
     assert.ok(!wsQueries.some((q) => q.sql.includes('agents ADD COLUMN')))
 
-    // 4. Incremental v6 -> v7 upgrade applies only Migration v7 and is idempotent on re-run
+    // 4. Incremental v6 -> LATEST upgrade applies v7 & v8 and is idempotent on re-run
     await setPgSchemaVersion(queryable, 6, 'ws_v6_upgrade')
     const r4 = await ensurePgCoreMigrations(queryable, 'ws_v6_upgrade')
     assert.equal(r4.fromVersion, 6)
     assert.equal(r4.toVersion, LATEST_PG_SCHEMA_VERSION)
-    assert.deepEqual(r4.appliedVersions, [7])
+    assert.deepEqual(r4.appliedVersions, [7, 8])
     const r5 = await ensurePgCoreMigrations(queryable, 'ws_v6_upgrade')
     assert.deepEqual(r5.appliedVersions, [])
+
+    // 5. Incremental v7 -> v8 upgrade applies only account_chat_configs_table
+    await setPgSchemaVersion(queryable, 7, 'ws_v7_upgrade')
+    const countBeforeV7 = mock.queries.length
+    const r6 = await ensurePgCoreMigrations(queryable, 'ws_v7_upgrade')
+    assert.equal(r6.fromVersion, 7)
+    assert.equal(r6.toVersion, LATEST_PG_SCHEMA_VERSION)
+    assert.deepEqual(r6.appliedVersions, [8])
+    assert.ok(mock.queries.slice(countBeforeV7).some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS "ws_v7_upgrade".account_chat_configs')))
   })
 
   test('ensurePgCoreMigrations handles legacy schemas missing biu_schema_meta and resumes cleanly after mid-run failure', async () => {
@@ -397,23 +410,13 @@ describe('PostgreSQL vs SQLite static decoupling & schema parity', () => {
     // Intentional PG-only tables:
     // - biu_schema_meta: PG metadata store replacing SQLite PRAGMA user_version
     // - workspace_shard_meta: created lazily by workspace-shards.ts in SQLite
-    // - record_place / tag_group_* / workspace_activity_log / workspace_permission_policies:
-    //   created lazily by feature stores in SQLite, pre-provisioned upfront in PG
     const EXPECTED_PG_ONLY_TABLES = new Set([
       'biu_schema_meta',
-      'record_place',
-      'tag_group_fields',
-      'tag_group_values',
-      'workspace_activity_log',
-      'workspace_permission_policies',
       'workspace_shard_meta',
     ])
 
-    // Intentional columns pre-provisioned in PG but lazily ALTERed by SQLite feature stores:
-    // - agents.last_message_at / first_event_at: lazily added by sql-session-store.ts on SQLite
-    const EXPECTED_PG_ONLY_COLUMNS: Record<string, string[]> = {
-      agents: ['first_event_at', 'last_message_at'],
-    }
+    // Zero expected column drift between SQLite and PostgreSQL schemas
+    const EXPECTED_PG_ONLY_COLUMNS: Record<string, string[]> = {}
 
     const onlyInSqliteTables = [...sqliteTables.keys()].filter((t) => !pgMeta.has(t)).sort()
     const onlyInPgTables = [...pgMeta.keys()].filter((t) => !sqliteTables.has(t)).sort()

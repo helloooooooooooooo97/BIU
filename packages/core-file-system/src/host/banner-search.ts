@@ -1,6 +1,8 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { isVitestRuntime } from '@biu/host-runtime/env'
+import type { RealtimeBusPort } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { BoundedMap } from '@biu/web-client/cache'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import { searchCuratedPhotoPresets, type BannerPreset } from '../banner-presets.ts'
@@ -62,8 +64,12 @@ type CacheEntry = { expiresAt: number; value: BannerSearchResponse }
 const searchCache = new BoundedMap<string, CacheEntry>(MAX_CACHE_ENTRIES)
 let diskCacheLoadedPath = ''
 
+function isCloudHostMode(): boolean {
+  return getRuntimePolicy().hostMode === 'cloud'
+}
+
 function defaultCacheFilePath(): string | null {
-  if (isVitestRuntime()) return null
+  if (isVitestRuntime() || isCloudHostMode()) return null
   try {
     return join(dataHome(), 'banner-search-cache.json')
   } catch {
@@ -72,7 +78,7 @@ function defaultCacheFilePath(): string | null {
 }
 
 async function hydrateDiskCache(filePath: string | null, now: number) {
-  if (!filePath || diskCacheLoadedPath === filePath) return
+  if (!filePath || isCloudHostMode() || diskCacheLoadedPath === filePath) return
   diskCacheLoadedPath = filePath
   try {
     const parsed = JSON.parse(await readFile(filePath, 'utf8')) as Record<string, CacheEntry>
@@ -88,7 +94,7 @@ async function hydrateDiskCache(filePath: string | null, now: number) {
 }
 
 async function persistDiskCache(filePath: string | null, now: number) {
-  if (!filePath) return
+  if (!filePath || isCloudHostMode()) return
   try {
     const out: Record<string, CacheEntry> = {}
     for (const [key, entry] of searchCache.entries()) {
@@ -102,6 +108,37 @@ async function persistDiskCache(filePath: string | null, now: number) {
     await rename(tmp, filePath)
   } catch {
     /* ignore disk cache persistence failure */
+  }
+}
+
+const EPHEMERAL_CACHE_PREFIX = 'banner-search:'
+
+async function readEphemeralCache(
+  realtime: RealtimeBusPort | undefined,
+  cacheKey: string,
+): Promise<BannerSearchResponse | null> {
+  if (!realtime?.getEphemeral) return null
+  try {
+    const raw = await realtime.getEphemeral(`${EPHEMERAL_CACHE_PREFIX}${cacheKey}`)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as BannerSearchResponse
+    if (!parsed || !Array.isArray(parsed.items) || parsed.source === 'curated') return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+async function writeEphemeralCache(
+  realtime: RealtimeBusPort | undefined,
+  cacheKey: string,
+  response: BannerSearchResponse,
+): Promise<void> {
+  if (!realtime?.setEphemeral) return
+  try {
+    await realtime.setEphemeral(`${EPHEMERAL_CACHE_PREFIX}${cacheKey}`, JSON.stringify(response), CACHE_TTL_MS)
+  } catch {
+    /* ignore distributed ephemeral cache failure */
   }
 }
 
@@ -388,6 +425,7 @@ export async function searchPublicBannerPhotos(
     unsplashAccessKey?: string
     skipCache?: boolean
     cacheFilePath?: string | null
+    realtime?: RealtimeBusPort
   } = {},
 ): Promise<BannerSearchResponse> {
   const query = rawQuery.trim()
@@ -396,13 +434,19 @@ export async function searchPublicBannerPhotos(
     return { items: curated, source: 'curated' }
   }
 
-  const cacheFile = options.cacheFilePath !== undefined ? options.cacheFilePath : defaultCacheFilePath()
+  const cloudMode = isCloudHostMode()
+  const cacheFile = cloudMode ? null : options.cacheFilePath !== undefined ? options.cacheFilePath : defaultCacheFilePath()
   const cacheKey = query.toLowerCase()
   const now = Date.now()
   if (!options.skipCache) {
-    await hydrateDiskCache(cacheFile, now)
+    if (!cloudMode) await hydrateDiskCache(cacheFile, now)
     const hit = searchCache.get(cacheKey)
     if (hit && hit.expiresAt > now) return hit.value
+    const distributedHit = await readEphemeralCache(options.realtime, cacheKey)
+    if (distributedHit) {
+      searchCache.set(cacheKey, { expiresAt: now + CACHE_TTL_MS, value: distributedHit })
+      return distributedHit
+    }
   }
 
   const fetchImpl = options.fetchImpl ?? fetchWithEnvProxy
@@ -453,7 +497,8 @@ export async function searchPublicBannerPhotos(
   // 仅缓存真正命中远端图库的成功结果；网络超时或失败降级为 curated 时不写入缓存，避免锁死重试
   if (!options.skipCache && remote.length > 0) {
     searchCache.set(cacheKey, { expiresAt: now + CACHE_TTL_MS, value: response })
-    await persistDiskCache(cacheFile, now)
+    await writeEphemeralCache(options.realtime, cacheKey, response)
+    if (!cloudMode) await persistDiskCache(cacheFile, now)
   }
   return response
 }

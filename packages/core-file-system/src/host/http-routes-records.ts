@@ -11,7 +11,7 @@ import { parseContractBody, sendValidationError } from '@biu/host-http/contract-
 import { parseOptionalRequestLocale } from '@biu/host-http/locale'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
-import { getToolsPort } from '@biu/host-runtime/ports'
+import { getRealtimePort, getToolsPort } from '@biu/host-runtime/ports'
 import { asPublicProfileAsync, writeWorkspaceProfileAsync } from './workspace-profile.ts'
 import {
   PAGES_COLLECTION_PATH,
@@ -431,7 +431,7 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   ctx.http.route('GET', '/api/db/banner-search', (route) =>
     sendDatabaseRoute(route, async () => {
       await db.requirePath(PAGES_COLLECTION_PATH, 'resource:read')
-      return searchPublicBannerPhotos(route.query.get('q') || '')
+      return searchPublicBannerPhotos(route.query.get('q') || '', { realtime: getRealtimePort(ctx) })
     }),
   )
 

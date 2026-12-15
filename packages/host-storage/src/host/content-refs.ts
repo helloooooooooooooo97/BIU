@@ -7,12 +7,11 @@ import {
   placeholders,
 } from './sql-portable.ts'
 
-type DatabaseSync = SqliteDbHandle
 type SqlConn = SqlDriverPort | SqlTx
 
 export const ASSET_NAME_RE = /^[\p{L}\p{N}._-]+$/u
 
-export function ensureRefTables(db: DatabaseSync) {
+export function ensureRefTables(db: SqliteDbHandle) {
   requireLocalSqliteBridge('ensureRefTables').ensureBiuAssetSchema(db)
 }
 
@@ -26,7 +25,7 @@ export const UPSERT_ATTACHMENT_SQL = `INSERT INTO attachments (name, etag, mime,
        kind = CASE WHEN attachments.kind = 'core' OR excluded.kind = 'core' THEN 'core' ELSE excluded.kind END`
 
 export function upsertAttachmentRow(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   row: { name: string; etag: string; mime: string; bytes: number; kind?: string; storage?: string },
   opts?: { skipEnsureSchema?: boolean },
 ) {
@@ -37,7 +36,7 @@ export function upsertAttachmentRow(
 }
 
 export function replacePageBlockRefs(
-  db: DatabaseSync,
+  db: SqliteDbHandle,
   collection: string,
   pageId: string,
   blocks: Array<{ blockId: string; names: Iterable<string> }>,

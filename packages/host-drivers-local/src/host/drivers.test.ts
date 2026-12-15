@@ -80,6 +80,7 @@ test('LocalFsBlobDriver supports CRUD, CAS dedup, path traversal guard, and sign
   const blob = getBlobPort(ctx)
   assert.ok(blob)
   assert.equal(blob.driver, 'local-fs')
+  assert.equal(blob.isDistributed, false)
 
   const meta = await blob.put('docs/hello.txt', 'hello biu')
   assert.equal(meta.key, 'docs/hello.txt')
@@ -143,6 +144,22 @@ test('LocalFsBlobDriver CAS sharding, hint/extension parity, and named doc stora
   assert.deepEqual(readdirSync(join(dir, 'name')), ['画板-ab.json'])
   assert.equal(await driver.delete('name/画板-ab.json', { rootDir: dir }), true)
   assert.equal(await driver.get('name/画板-ab.json', { rootDir: dir }), null)
+
+  // Namespace mapping: assets maps to root (with hash/ CAS layout), channel-uploads and artifacts map cleanly
+  const casViaNs = await driver.putCas(pngBytes, { ext: '.png', namespace: 'assets', rootDir: dir })
+  assert.deepEqual(readFileSync(join(dir, 'hash', hashedAssetRel(casViaNs.name))), pngBytes)
+  assert.deepEqual(await driver.getCas(casViaNs.name, { namespace: 'assets', rootDir: dir }), pngBytes)
+
+  await driver.put('ch_1/pic.png', pngBytes, { namespace: 'channel-uploads' })
+  assert.deepEqual(readFileSync(join(dir, 'channel-uploads', 'ch_1', 'pic.png')), pngBytes)
+  assert.deepEqual(await driver.get('ch_1/pic.png', { namespace: 'channel-uploads' }), pngBytes)
+
+  await driver.put('shot.png', pngBytes, { namespace: 'artifacts/sess-1' })
+  assert.deepEqual(readFileSync(join(dir, 'artifacts', 'sess-1', 'shot.png')), pngBytes)
+  assert.deepEqual(await driver.list('', { namespace: 'artifacts/sess-1' }), ['shot.png'])
+
+  await assert.rejects(() => driver.put('bad.txt', 'x', { namespace: '../escape' }), /invalid blob namespace/)
+  await assert.rejects(() => driver.put('bad.txt', 'x', { namespace: '/abs' }), /invalid blob namespace/)
 })
 
 test('LocalAgentDispatchDriver dispatches turns via agents port with tenant scope and supports cancel', async () => {
