@@ -41,18 +41,14 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
       const policy = getRuntimePolicy()
       const workspaceId =
         currentRequestWorkspaceId() ||
-        (policy.allowImplicitActiveWorkspace
-          ? account?.store?.activeWorkspaceIdAsync
-            ? await account.store.activeWorkspaceIdAsync()
-            : account?.store?.activeWorkspaceId()
+        (policy.allowImplicitActiveWorkspace && account?.store?.activeWorkspaceIdAsync
+          ? await account.store.activeWorkspaceIdAsync()
           : '') ||
         ''
       if (workspaceId && account?.workspaceLocation) dataLocation = account.workspaceLocation(workspaceId)
       const actorId = currentAccountId()
-      if (actorId && workspaceId && (account?.store?.workspacePrefsAsync || account?.store?.workspacePrefs)) {
-        const prefs = account.store.workspacePrefsAsync
-          ? await account.store.workspacePrefsAsync(actorId, workspaceId)
-          : account.store.workspacePrefs(actorId, workspaceId)
+      if (actorId && workspaceId && account?.store?.workspacePrefsAsync) {
+        const prefs = await account.store.workspacePrefsAsync(actorId, workspaceId)
         accountPrefs = {
           starredViews: prefs.starredViews,
           starredRecords: prefs.starredRecords,
@@ -99,14 +95,12 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
         const account = getAccountService(ctx)
         const workspaceId =
           resolvedWorkspaceId ||
-          (policy.allowImplicitActiveWorkspace
-            ? account?.store?.activeWorkspaceIdAsync
-              ? await account.store.activeWorkspaceIdAsync()
-              : account?.store?.activeWorkspaceId()
+          (policy.allowImplicitActiveWorkspace && account?.store?.activeWorkspaceIdAsync
+            ? await account.store.activeWorkspaceIdAsync()
             : '') ||
           ''
         resolvedWorkspaceId = workspaceId
-        if (workspaceId && (account?.store?.saveWorkspacePrefsAsync || account?.store?.saveWorkspacePrefs)) {
+        if (workspaceId && account?.store?.saveWorkspacePrefsAsync) {
           const prefsPatch = {
             ...(body.theme === 'dark' || body.theme === 'light' ? { theme: body.theme } : {}),
             ...(typeof body.accent === 'string' ? { accent: body.accent } : {}),
@@ -116,9 +110,7 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
             ...(body.pinnedAgents !== undefined ? { pinnedAgents: body.pinnedAgents } : {}),
             ...(body.viewOrder !== undefined ? { viewOrder: body.viewOrder } : {}),
           }
-          const saved = account.store.saveWorkspacePrefsAsync
-            ? await account.store.saveWorkspacePrefsAsync(actorId, prefsPatch, workspaceId)
-            : account.store.saveWorkspacePrefs(actorId, prefsPatch, workspaceId)
+          const saved = await account.store.saveWorkspacePrefsAsync(actorId, prefsPatch, workspaceId)
           savedAccountPrefs = {
             starredViews: saved.starredViews,
             starredRecords: saved.starredRecords,

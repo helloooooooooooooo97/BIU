@@ -562,8 +562,8 @@ test('GET /api/db/member-views/:viewId/resolve converts large base64 avatars to 
   const bigBase64Avatar = `data:image/png;base64,${'A'.repeat(400)}`
   class FakeAccount extends Service {
     store = {
-      activeWorkspaceId: () => 'ws-1',
-      members: () => [
+      activeWorkspaceIdAsync: async () => 'ws-1',
+      membersAsync: async () => [
         { id: 'u1', name: 'Alice', email: 'alice@example.com', role: 'admin', member_kind: 'member', avatar: bigBase64Avatar, created_at: 1 },
         { id: 'u2', name: 'Bob', email: 'bob@example.com', role: 'member', member_kind: 'member', avatar: 'https://cdn.example.com/bob.png', created_at: 2 },
       ],

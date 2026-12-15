@@ -51,12 +51,12 @@ function createPreviewStatusHarness(options: {
       }),
     },
     authorization: () => ({
-      currentActor: () => ({
+      currentActorAsync: async () => ({
         type: 'account' as const,
         accountId: options.actorId,
         workspaceId: options.workspaceId,
       }),
-      authorize: (
+      authorizeAsync: async (
         _actor: unknown,
         _action: string,
         resource: { collection?: string; recordId?: string },

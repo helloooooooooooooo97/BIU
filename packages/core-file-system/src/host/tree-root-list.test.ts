@@ -67,7 +67,8 @@ async function setupEnv() {
   const ctx = new Context()
   const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   db.register(pagesFixture())
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const collabPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(collabPath), path: collabPath, ownsDb: false, migrate: false }))
 
   class AccountBridge extends Service {
     store = collab
@@ -79,12 +80,12 @@ async function setupEnv() {
   }
   await ctx.plugin(AccountBridge)
 
-  const ada = collab.register('Ada', Date.now(), 'secret1', 'ada@example.com')
-  const bob = collab.register('Bob', Date.now(), 'secret1', 'bob@example.com')
-  const workspace = collab.createWorkspace(ada.id, 'Team')
-  collab.addMemberByEmail(ada.id, workspace.id, bob.email)
-  collab.setActive(ada.id, workspace.id)
-  collab.setActive(bob.id, workspace.id)
+  const ada = await collab.registerAsync('Ada', Date.now(), 'secret1', 'ada@example.com')
+  const bob = await collab.registerAsync('Bob', Date.now(), 'secret1', 'bob@example.com')
+  const workspace = await collab.createWorkspaceAsync(ada.id, 'Team')
+  await collab.addMemberByEmailAsync(ada.id, workspace.id, bob.email)
+  await collab.setActiveAsync(ada.id, workspace.id)
+  await collab.setActiveAsync(bob.id, workspace.id)
   return { db, collab, ada, bob, workspace }
 }
 

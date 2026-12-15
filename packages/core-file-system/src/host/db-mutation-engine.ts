@@ -496,19 +496,9 @@ export class DatabaseMutationEngine {
     if (!authorization || typeof authorization.releaseCollection !== 'function') {
       return run()
     }
-    const useAsync = this.useAsyncAuthz()
-    const actor =
-      useAsync && typeof authorization.currentActorAsync === 'function'
-        ? await authorization.currentActorAsync()
-        : authorization.currentActor()
+    const actor = await authorization.currentActorAsync()
     if (!actor) return run()
-    if (useAsync && typeof authorization.preloadCollectionAsync === 'function') {
-      await authorization.preloadCollectionAsync(actor.workspaceId, collection, actor.accountId)
-    } else if (typeof authorization.preloadCollection === 'function') {
-      authorization.preloadCollection(actor.workspaceId, collection, actor.accountId)
-    } else {
-      return run()
-    }
+    await authorization.preloadCollectionAsync(actor.workspaceId, collection, actor.accountId)
     try {
       return await run()
     } finally {
@@ -683,11 +673,7 @@ export class DatabaseMutationEngine {
     const patch = pickWritablePatch(schema, raw)
     await assertSameTableLinks(spec, patch, parts[1])
     const authorization = this.host.authorization()
-    const actor = authorization
-      ? this.useAsyncAuthz() && typeof authorization.currentActorAsync === 'function'
-        ? await authorization.currentActorAsync()
-        : authorization.currentActor()
-      : null
+    const actor = authorization ? await authorization.currentActorAsync() : null
     const parentField = spec.schema.parentField
     const hasParentPatch = Boolean(parentField && parentField in patch)
     const nextParentId = hasParentPatch ? String(patch[parentField!] ?? '').trim() : ''
@@ -700,11 +686,7 @@ export class DatabaseMutationEngine {
       ? { type: 'record' as const, workspaceId: actor.workspaceId, collection: spec.path, recordId: parentRecordId }
       : null
     if (moving && resource) {
-      if (typeof authorization!.validateMoveAsync === 'function') {
-        await authorization!.validateMoveAsync(actor!, resource, parent)
-      } else {
-        authorization!.validateMove(actor!, resource, parent)
-      }
+      await authorization!.validateMoveAsync(actor!, resource, parent)
     }
     if (nextParentId) {
       await this.host.assertLiveRecordAsync(spec, nextParentId, 'resource:read')
@@ -735,11 +717,7 @@ export class DatabaseMutationEngine {
             )
           : current
       if (moving && resource) {
-        if (typeof authorization!.moveAsync === 'function') {
-          await authorization!.moveAsync(actor!, resource, parent)
-        } else {
-          authorization!.move(actor!, resource, parent)
-        }
+        await authorization!.moveAsync(actor!, resource, parent)
       }
       if (!skipSharedMeta) await this.host.stampActor(spec.path, record.id)
       if ('emoji' in patch) {
@@ -918,29 +896,17 @@ export class DatabaseMutationEngine {
     if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
     if (!spec.records?.create || !spec.create) throw new Error(`collection cannot create: ${spec.path}`)
     const authorization = this.host.authorization()
-    const actor = authorization
-      ? typeof authorization.currentActorAsync === 'function'
-        ? await authorization.currentActorAsync()
-        : authorization.currentActor()
-      : null
+    const actor = authorization ? await authorization.currentActorAsync() : null
     if (spec.path === COMMENTS_COLLECTION_PATH) {
       if (authorization && !actor && getRuntimePolicy().authzMode === 'rbac') {
         throw new Error('permission denied: UNAUTHENTICATED')
       }
     } else if (authorization && actor) {
-      if (typeof authorization.requireCurrentAsync === 'function') {
-        await authorization.requireCurrentAsync('resource:create', {
-          type: 'collection',
-          workspaceId: actor.workspaceId,
-          collection: spec.path,
-        })
-      } else {
-        authorization.requireCurrent('resource:create', {
-          type: 'collection',
-          workspaceId: actor.workspaceId,
-          collection: spec.path,
-        })
-      }
+      await authorization.requireCurrentAsync('resource:create', {
+        type: 'collection',
+        workspaceId: actor.workspaceId,
+        collection: spec.path,
+      })
     }
     const schema = schemaFor(spec)
     const bodyKey = spec.schema.contentField
@@ -983,20 +949,12 @@ export class DatabaseMutationEngine {
             throw new Error('cannot link a record to itself')
           }
           if (authorization && actor) {
-            const target =
-              typeof authorization.authorizeAsync === 'function'
-                ? await authorization.authorizeAsync(actor, 'resource:create-child', {
-                    type: 'record',
-                    workspaceId: actor.workspaceId,
-                    collection: spec.path,
-                    recordId: parentRecordId,
-                  })
-                : authorization.authorize(actor, 'resource:create-child', {
-                    type: 'record',
-                    workspaceId: actor.workspaceId,
-                    collection: spec.path,
-                    recordId: parentRecordId,
-                  })
+            const target = await authorization.authorizeAsync(actor, 'resource:create-child', {
+              type: 'record',
+              workspaceId: actor.workspaceId,
+              collection: spec.path,
+              recordId: parentRecordId,
+            })
             if (!target.allowed) throw new Error(`permission denied: ${target.reason}`)
           }
           await this.host.tags.deletedIdsAsync(spec.path)
@@ -1381,40 +1339,24 @@ export class DatabaseMutationEngine {
       const at = Date.now()
       const collab = spec.path === PLUGINS_COLLECTION_PATH ? this.host.collabStore() : undefined
       const authForPlugin = spec.path === PLUGINS_COLLECTION_PATH ? this.host.authorization() : undefined
-      const actor = authForPlugin
-        ? typeof authForPlugin.currentActorAsync === 'function'
-          ? await authForPlugin.currentActorAsync()
-          : authForPlugin.currentActor()
-        : null
+      const actor = authForPlugin ? await authForPlugin.currentActorAsync() : null
       const actorAccountId = actor?.accountId || currentAccountId()
       const actorWorkspaceId =
         actor?.workspaceId ||
         currentRequestWorkspaceId() ||
-        String(
-          collab?.activeWorkspaceIdAsync
-            ? ((await collab.activeWorkspaceIdAsync()) ?? '')
-            : (collab?.activeWorkspaceId?.() ?? ''),
-        ).trim()
+        String((await collab?.activeWorkspaceIdAsync?.()) ?? '').trim()
       if (normalIds.length > 0) {
         const isMember =
           spec.path === PLUGINS_COLLECTION_PATH && actorAccountId && actorWorkspaceId
-            ? collab?.isMemberAsync
-              ? await collab.isMemberAsync(actorAccountId, actorWorkspaceId)
-              : Boolean(collab?.isMember?.(actorAccountId, actorWorkspaceId))
+            ? Boolean(await collab?.isMemberAsync?.(actorAccountId, actorWorkspaceId))
             : false
         for (const id of normalIds) {
           await this.host.tags.markDeletedAsync(spec.path, id, at)
           if (this.host.shares.hasSqlDriver()) await this.host.shares.revokeRecordAsync(spec.path, id)
           if (spec.path === PLUGINS_COLLECTION_PATH && isMember) {
-            const installed = collab?.hasUserPluginInstallAsync
-              ? await collab.hasUserPluginInstallAsync(actorAccountId, actorWorkspaceId, id)
-              : Boolean(collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id))
+            const installed = Boolean(await collab?.hasUserPluginInstallAsync?.(actorAccountId, actorWorkspaceId, id))
             if (installed) {
-              if (collab?.removeUserPluginInstallAsync) {
-                await collab.removeUserPluginInstallAsync(actorAccountId, actorWorkspaceId, id)
-              } else {
-                collab?.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
-              }
+              await collab?.removeUserPluginInstallAsync?.(actorAccountId, actorWorkspaceId, id)
             }
           }
         }
@@ -1460,18 +1402,10 @@ export class DatabaseMutationEngine {
     // 彻底删除父记录后，系统级解绑所有因权限不足等原因幸存的子记录（清空 parentId 与 parent_record_id），杜绝死链接。
     if (parentKey && ids.length) {
       const authorization = this.host.authorization()
-      const actor = authorization
-        ? this.useAsyncAuthz() && typeof authorization.currentActorAsync === 'function'
-          ? await authorization.currentActorAsync()
-          : authorization.currentActor()
-        : null
+      const actor = authorization ? await authorization.currentActorAsync() : null
       const workspaceId = actor?.workspaceId || resolveScopedWorkspaceId(this.host.ctx)
       if (authorization && workspaceId) {
-        if (typeof authorization.detachPurgedParentsAsync === 'function') {
-          await authorization.detachPurgedParentsAsync(workspaceId, spec.path, ids)
-        } else {
-          authorization.detachPurgedParents(workspaceId, spec.path, ids)
-        }
+        await authorization.detachPurgedParentsAsync(workspaceId, spec.path, ids)
       }
       if (spec.update) {
         const purgedSet = new Set(ids.map(String))
@@ -1632,13 +1566,7 @@ export class DatabaseMutationEngine {
     }
 
     const authorization = this.host.authorization()
-    const actor = authorization
-      ? typeof authorization.currentActorAsync === 'function'
-        ? await authorization.currentActorAsync()
-        : authorization.currentActor()
-      : null
-    const useAsyncMembership = !authorization || !actor ? this.useAsyncAuthz() : false
-    const membership = !authorization || !actor ? (useAsyncMembership ? null : this.host.access.workspaceMembership()) : null
+    const actor = authorization ? await authorization.currentActorAsync() : null
     const recordMapByCol = new Map<string, Map<string, DbRecord>>()
     const preloadedCols: string[] = []
 
@@ -1647,11 +1575,7 @@ export class DatabaseMutationEngine {
         const spec = this.host.collection(col)
         if (!spec) continue
         if (authorization && actor) {
-          if (typeof authorization.preloadCollectionAsync === 'function') {
-            await authorization.preloadCollectionAsync(actor.workspaceId, col, actor.accountId)
-          } else {
-            authorization.preloadCollection(actor.workspaceId, col, actor.accountId)
-          }
+          await authorization.preloadCollectionAsync(actor.workspaceId, col, actor.accountId)
           preloadedCols.push(col)
         }
         const fetched = await this.fetchRowsByIds(spec, ids)
@@ -1676,32 +1600,19 @@ export class DatabaseMutationEngine {
           const store = this.host.collabStore()
           const pluginTrash =
             row.collection === PLUGINS_COLLECTION_PATH &&
-            (store?.isMemberAsync
-              ? await store.isMemberAsync(actor.accountId, actor.workspaceId)
-              : Boolean(store?.isMember?.(actor.accountId, actor.workspaceId)))
+            Boolean(await store?.isMemberAsync?.(actor.accountId, actor.workspaceId))
           const dec = pluginTrash
             ? { allowed: true }
-            : typeof authorization.authorizeAsync === 'function'
-              ? await authorization.authorizeAsync(actor, 'resource:read', {
-                  type: 'record',
-                  workspaceId: actor.workspaceId,
-                  collection: row.collection,
-                  recordId: row.record_id,
-                })
-              : authorization.authorize(actor, 'resource:read', {
-                  type: 'record',
-                  workspaceId: actor.workspaceId,
-                  collection: row.collection,
-                  recordId: row.record_id,
-                })
+            : await authorization.authorizeAsync(actor, 'resource:read', {
+                type: 'record',
+                workspaceId: actor.workspaceId,
+                collection: row.collection,
+                recordId: row.record_id,
+              })
           if (!dec.allowed) {
             continue
           }
-        } else if (useAsyncMembership) {
-          if (!(await this.host.access.isRecordInWorkspaceAsync(row.collection, row.record_id))) {
-            continue
-          }
-        } else if (membership && !isRecordInWorkspace(membership, row.collection, row.record_id)) {
+        } else if (!(await this.host.access.isRecordInWorkspaceAsync(row.collection, row.record_id))) {
           continue
         }
         candidates.push({ row, spec, record })
@@ -1783,9 +1694,7 @@ export class DatabaseMutationEngine {
       this.host.assertLiveRecordAsync(spec, id, act, rec)
     if (pluginTakedown) {
       const store = this.host.collabStore()
-      const isAdmin = store?.isSuperAdminAsync
-        ? await store.isSuperAdminAsync(currentAccountId())
-        : Boolean(store?.isSuperAdmin?.(currentAccountId()))
+      const isAdmin = store?.isSuperAdminAsync ? await store.isSuperAdminAsync(currentAccountId()) : false
       if (!this.host.deviceWorkspace() && !isAdmin) {
         throw new Error('只有超级管理员可以执行合规下架操作')
       }

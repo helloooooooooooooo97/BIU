@@ -275,7 +275,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     if (collabStore?.activeWorkspaceIdAsync) {
       return String((await collabStore.activeWorkspaceIdAsync()) ?? '').trim()
     }
-    return String(collabStore?.activeWorkspaceId?.() ?? '').trim()
+    return ''
   }
   const shareSnapshotOptsAsync = async (query: URLSearchParams, share?: { workspaceId?: string }) => {
     const collabStore = resolveShareCollabStore()
@@ -297,15 +297,19 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     if (query) return query
     return String(body?.password ?? '')
   }
-  const rememberShareLan = (route: { req: { headers: IncomingMessage['headers'] } }, shareWorkspaceId?: string) => {
+  const rememberShareLan = async (
+    route: { req: { headers: IncomingMessage['headers'] } },
+    shareWorkspaceId?: string,
+  ) => {
     if (getRuntimePolicy().hostMode === 'cloud') return
     const code = String(route.req.headers['x-lan-member'] ?? '').trim()
     if (!code) return
     try {
       const account = getAccountService(ctx)
-      const workspaceId = String(shareWorkspaceId ?? '').trim() || (account?.store?.activeWorkspaceId?.() ?? '')
+      const workspaceId =
+        String(shareWorkspaceId ?? '').trim() || ((await account?.store?.activeWorkspaceIdAsync?.()) ?? '')
       if (!workspaceId) return
-      account?.store?.rememberLanMember?.(workspaceId, code)
+      await account?.store?.rememberLanMemberAsync?.(workspaceId, code)
     } catch {
       /* 没有账号库时分享页仍可打开 */
     }
@@ -319,17 +323,12 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       const listedRecords = new Set<string>()
       const allShares = await shares.listAsync(reqWorkspaceId || undefined)
       const auth = getAccountService(ctx)?.store?.authorization
-      const actor =
-        typeof auth?.currentActorAsync === 'function' ? await auth.currentActorAsync() : auth?.currentActor?.()
+      const actor = auth ? await auth.currentActorAsync() : null
       const preloadedCols: string[] = []
       const preloadCol = async (col: string) => {
         if (auth && actor && col && !preloadedCols.includes(col)) {
           preloadedCols.push(col)
-          if (typeof auth.preloadCollectionAsync === 'function') {
-            await auth.preloadCollectionAsync(actor.workspaceId, col, actor.accountId)
-          } else {
-            auth.preloadCollection(actor.workspaceId, col, actor.accountId)
-          }
+          await auth.preloadCollectionAsync(actor.workspaceId, col, actor.accountId)
         }
       }
       try {
@@ -465,12 +464,10 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     if (
       activeDataLocation() === 'cloud' &&
       workspaceId &&
-      (collabStore?.recordInheritanceAsync || collabStore?.recordInheritance) &&
+      collabStore?.recordInheritanceAsync &&
       recordId
     ) {
-      const info = collabStore.recordInheritanceAsync
-        ? await collabStore.recordInheritanceAsync(workspaceId, collection, recordId)
-        : collabStore.recordInheritance!(workspaceId, collection, recordId)
+      const info = await collabStore.recordInheritanceAsync(workspaceId, collection, recordId)
       let parentTitle = ''
       if (info.parent) {
         try {
@@ -530,7 +527,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
         ? true
         : extStore?.isExternalShareAllowedAsync
           ? await extStore.isExternalShareAllowedAsync(workspaceId, effectiveExternalCollection)
-          : (extStore?.isExternalShareAllowed?.(workspaceId, effectiveExternalCollection) ?? true)
+          : true
     route.send(200, {
       share: share ? { ...share, url: publicShareUrl(route.req, share.token) } : null,
       allowExternalShare,
@@ -593,7 +590,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
           ? true
           : postExtStore?.isExternalShareAllowedAsync
             ? await postExtStore.isExternalShareAllowedAsync(shareWsId, policyCollection)
-            : (postExtStore?.isExternalShareAllowed?.(shareWsId, policyCollection) ?? true)
+            : true
       if (!extAllowed) {
         route.send(403, { error: '当前空间已关闭该数据类型的外部分享，请联系管理员在设置 → 工作区 → 权限中开启' })
         return
@@ -677,7 +674,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       return
     }
     if (!(await verifySharePassword(route, token, share, body))) return
-    rememberShareLan(route, share.workspaceId)
+    await rememberShareLan(route, share.workspaceId)
     try {
       const snapOpts = await shareSnapshotOptsAsync(route.query, share)
       const snapshot = await runInShareContext(share, () =>
@@ -800,7 +797,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     const collabStore = resolveShareCollabStore()
     const takenDown = collabStore?.isPluginTakenDownAsync
       ? await collabStore.isPluginTakenDownAsync(id)
-      : Boolean(collabStore?.isPluginTakenDown?.(id))
+      : false
     if (takenDown) return false
     const pluginStore = getPluginStorePort(ctx)
     if (pluginStore?.isTakenDown?.(id)) return false

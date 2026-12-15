@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { afterEach, test } from 'vitest'
 import { Context, Service } from 'cordis'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -82,11 +83,11 @@ async function setupHttpEnv(dataLocation: 'cloud' | 'device' = 'cloud') {
   dirs.push(dir)
   const dbPath = join(dir, 'biu.sqlite')
   const sqlite = openAndMigrateBiu(dbPath)
-  const collab = new CollabStore(sqlite)
+  const driver = new SqliteAsyncDriver({ path: dbPath })
+  const collab = new CollabStore(driver)
   const http = createMockHttp()
   const ctx = new Context()
   ;(ctx as unknown as { http: typeof http }).http = http
-  const driver = new SqliteAsyncDriver({ path: dbPath })
   const db = new DatabaseService(ctx).setSqlDriver(driver, { ownsDriver: true })
   const savedViews = new SavedViewsStore().setSqlDriver(driver)
 
@@ -137,38 +138,112 @@ async function setupHttpEnv(dataLocation: 'cloud' | 'device' = 'cloud') {
   }
   await ctx.plugin(AccountBridge)
 
-  const ada = collab.register('Ada', Date.now(), 'secret1', 'ada@example.com')
-  const bob = collab.register('Bob', Date.now(), 'secret1', 'bob@example.com')
-  const cara = collab.register('Cara', Date.now(), 'secret1', 'cara@example.com')
-  const ws = collab.createWorkspace(ada.id, 'Acme')
-  collab.addMemberByEmail(ada.id, ws.id, bob.email)
-  collab.addMemberByEmail(ada.id, ws.id, cara.email)
-  collab.updateMemberRole(ada.id, ws.id, cara.id, 'viewer')
-  collab.setActive(ada.id, ws.id)
-  collab.setActive(bob.id, ws.id)
-  collab.setActive(cara.id, ws.id)
+  const ada = await collab.registerAsync('Ada', Date.now(), 'secret1', 'ada@example.com')
+  const bob = await collab.registerAsync('Bob', Date.now(), 'secret1', 'bob@example.com')
+  const cara = await collab.registerAsync('Cara', Date.now(), 'secret1', 'cara@example.com')
+  const ws = await collab.createWorkspaceAsync(ada.id, 'Acme')
+  await collab.addMemberByEmailAsync(ada.id, ws.id, bob.email)
+  await collab.addMemberByEmailAsync(ada.id, ws.id, cara.email)
+  await collab.updateMemberRoleAsync(ada.id, ws.id, cara.id, 'viewer')
+  await collab.setActiveAsync(ada.id, ws.id)
+  await collab.setActiveAsync(bob.id, ws.id)
+  await collab.setActiveAsync(cara.id, ws.id)
 
   savedViews.setWorkspaceResolver(() => ws.id)
+  type ViewFrame = {
+    workspaceId: string
+    accountId: string
+    isWorkspaceAdmin: boolean
+    isInternalMember: boolean
+    shareScopes: Map<string, 'personal' | 'workspace' | 'shared'>
+    externalSharedIds: Set<string>
+    memberViewGrantCounts: Map<string, number>
+    decisions: Map<string, { allowed: boolean; effectiveRole?: 'owner' | 'manager' | 'editor' | 'commenter' | 'viewer' }>
+    pendingEffects: Array<Promise<unknown>>
+  }
+  const viewAls = new AsyncLocalStorage<ViewFrame>()
   const authorizeView = (
     wsId: string,
     col: string,
     view: { id: string },
     accId: string,
     action: 'resource:read' | 'resource:update' | 'resource:manage-permissions' | 'resource:delete',
-  ) =>
-    collab.authorization.authorize(
-      { type: 'account', accountId: accId, workspaceId: wsId },
-      action,
-      { type: 'record', workspaceId: wsId, collection: '/views', recordId: viewRecordId(col, view.id) },
-    )
+  ) => {
+    const recId = viewRecordId(col, view.id)
+    const frame = viewAls.getStore()
+    if (frame && frame.workspaceId === wsId && frame.accountId === accId) {
+      const hit = frame.decisions.get(`${action}\0${recId}`)
+      if (hit) return hit
+    }
+    return { allowed: false as const }
+  }
   savedViews.setPolicyGuard({
-    workspaceOwner: () => ada.id,
-    isWorkspaceAdmin: (_wsId, accId) => {
-      const r = collab.memberRole(accId, ws.id)
-      return r === 'owner' || r === 'admin'
+    withWarmedPolicy: async (workspaceId, accountId, viewIds, fn) => {
+      const [role, member, shareScopes, externalSharedIds, memberViewGrantCounts] = await Promise.all([
+        accountId ? collab.memberRoleAsync(accountId, workspaceId) : Promise.resolve(null),
+        accountId ? collab.memberByIdAsync(workspaceId, accountId) : Promise.resolve(null),
+        collab.collectionOwnershipAsync(workspaceId, '/views'),
+        collab.collectionExternalSharedIdsAsync(workspaceId, '/views'),
+        collab.memberViewGrantCountsAsync(workspaceId),
+      ])
+      const decisions = new Map<
+        string,
+        { allowed: boolean; effectiveRole?: 'owner' | 'manager' | 'editor' | 'commenter' | 'viewer' }
+      >()
+      if (accountId && viewIds.length > 0) {
+        const uniqueIds = [...new Set(viewIds)]
+        const actor = { type: 'account' as const, accountId, workspaceId }
+        const actions = [
+          'resource:read',
+          'resource:update',
+          'resource:manage-permissions',
+          'resource:delete',
+        ] as const
+        await Promise.all(
+          uniqueIds.flatMap((recId) =>
+            actions.map(async (act) => {
+              const dec = await collab.authorization.authorizeAsync(actor, act, {
+                type: 'record',
+                workspaceId,
+                collection: '/views',
+                recordId: recId,
+              })
+              decisions.set(`${act}\0${recId}`, dec.allowed ? { allowed: true, effectiveRole: dec.effectiveRole } : { allowed: false })
+            }),
+          ),
+        )
+      }
+      const frame: ViewFrame = {
+        workspaceId,
+        accountId,
+        isWorkspaceAdmin: !accountId || role === 'owner' || role === 'admin',
+        isInternalMember: !accountId || member?.member_kind === 'member',
+        shareScopes,
+        externalSharedIds,
+        memberViewGrantCounts,
+        decisions,
+        pendingEffects: [],
+      }
+      const result = await viewAls.run(frame, fn)
+      if (frame.pendingEffects.length > 0) await Promise.all(frame.pendingEffects)
+      return result
     },
-    isInternalMember: (wsId, accId) => collab.memberById(wsId, accId)?.member_kind === 'member',
-    memberViewGrantCount: (wsId, viewId) => collab.memberViewGrantCount(wsId, viewId),
+    workspaceOwner: () => ada.id,
+    isWorkspaceAdmin: (wsId, accId) => {
+      const frame = viewAls.getStore()
+      if (frame && frame.workspaceId === wsId && frame.accountId === accId) return frame.isWorkspaceAdmin
+      return false
+    },
+    isInternalMember: (wsId, accId) => {
+      const frame = viewAls.getStore()
+      if (frame && frame.workspaceId === wsId && frame.accountId === accId) return frame.isInternalMember
+      return true
+    },
+    memberViewGrantCount: (wsId, viewId) => {
+      const frame = viewAls.getStore()
+      if (frame && frame.workspaceId === wsId) return frame.memberViewGrantCounts.get(viewId) ?? 0
+      return 0
+    },
     onMemberViewChanged: () => collab.authorization.invalidateAll(),
     canSeeView: (wsId, col, view, accId) => authorizeView(wsId, col, view, accId, 'resource:read').allowed,
     canModifyView: (wsId, col, view, accId) => authorizeView(wsId, col, view, accId, 'resource:update').allowed,
@@ -176,27 +251,75 @@ async function setupHttpEnv(dataLocation: 'cloud' | 'device' = 'cloud') {
     canRemoveView: (wsId, col, view, accId) => authorizeView(wsId, col, view, accId, 'resource:delete').allowed,
     viewRoleFor: (wsId, col, view, accId) => {
       const d = authorizeView(wsId, col, view, accId, 'resource:read')
-      return d.allowed ? d.effectiveRole : null
+      return d.allowed ? (d.effectiveRole ?? null) : null
     },
-    shareScopesFor: (wsId) => collab.collectionOwnership(wsId, '/views'),
-    externalSharedIdsFor: (wsId) => collab.collectionExternalSharedIds(wsId, '/views'),
+    shareScopesFor: (wsId) => {
+      const frame = viewAls.getStore()
+      if (frame && frame.workspaceId === wsId) return frame.shareScopes
+      return new Map()
+    },
+    externalSharedIdsFor: (wsId) => {
+      const frame = viewAls.getStore()
+      if (frame && frame.workspaceId === wsId) return frame.externalSharedIds
+      return new Set()
+    },
     onCreated: (wsId, col, view, ownerId, initial) => {
-      collab.attachAs(wsId, '/views', viewRecordId(col, view.id), ownerId || ada.id, {
-        accessMode: initial?.accessMode ?? 'members',
-        memberDefaultRole: initial?.memberDefaultRole ?? (view.locked ? 'viewer' : 'editor'),
-      })
+      const recId = viewRecordId(col, view.id)
+      const policy = {
+        accessMode: initial?.accessMode ?? ('members' as const),
+        memberDefaultRole: initial?.memberDefaultRole ?? (view.locked ? ('viewer' as const) : ('editor' as const)),
+      }
+      const frame = viewAls.getStore()
+      if (frame && frame.workspaceId === wsId) {
+        if (!frame.shareScopes.has(recId)) {
+          frame.shareScopes.set(recId, policy.accessMode === 'members' ? 'workspace' : 'personal')
+        }
+        if (frame.accountId && !frame.decisions.has(`resource:read\0${recId}`)) {
+          const isOwner = (ownerId || ada.id) === frame.accountId
+          if (isOwner || frame.isWorkspaceAdmin) {
+            const topRole = isOwner ? ('owner' as const) : ('manager' as const)
+            frame.decisions.set(`resource:read\0${recId}`, { allowed: true, effectiveRole: topRole })
+            frame.decisions.set(`resource:update\0${recId}`, { allowed: true, effectiveRole: topRole })
+            frame.decisions.set(`resource:manage-permissions\0${recId}`, { allowed: true, effectiveRole: topRole })
+            frame.decisions.set(`resource:delete\0${recId}`, { allowed: true, effectiveRole: topRole })
+          } else if (policy.accessMode === 'members' && frame.isInternalMember) {
+            const defRole = policy.memberDefaultRole === 'editor' ? ('editor' as const) : ('viewer' as const)
+            frame.decisions.set(`resource:read\0${recId}`, { allowed: true, effectiveRole: defRole })
+            frame.decisions.set(
+              `resource:update\0${recId}`,
+              defRole === 'editor' ? { allowed: true, effectiveRole: 'editor' } : { allowed: false },
+            )
+            frame.decisions.set(`resource:manage-permissions\0${recId}`, { allowed: false })
+            frame.decisions.set(`resource:delete\0${recId}`, { allowed: false })
+          } else {
+            frame.decisions.set(`resource:read\0${recId}`, { allowed: false })
+            frame.decisions.set(`resource:update\0${recId}`, { allowed: false })
+            frame.decisions.set(`resource:manage-permissions\0${recId}`, { allowed: false })
+            frame.decisions.set(`resource:delete\0${recId}`, { allowed: false })
+          }
+        }
+        frame.pendingEffects.push(collab.attachAsAsync(wsId, '/views', recId, ownerId || ada.id, policy))
+        return
+      }
+      void collab.attachAsAsync(wsId, '/views', recId, ownerId || ada.id, policy)
     },
     onRemoved: (wsId, col, viewId) => {
       const recId = viewRecordId(col, viewId)
-      collab.detachRecord(wsId, '/views', recId)
+      const frame = viewAls.getStore()
+      if (frame && frame.workspaceId === wsId) {
+        frame.pendingEffects.push(collab.detachRecordAsync(wsId, '/views', recId))
+        frame.pendingEffects.push(db.shares.revokeRecordAsync('/views', recId))
+        return
+      }
+      void collab.detachRecordAsync(wsId, '/views', recId)
       void db.shares.revokeRecordAsync('/views', recId)
     },
   })
   collab.authorization.setMemberViewLockChecker((wsId, viewId) => savedViews.isLockedMemberView(wsId, viewId))
-  collab.authorization.setMemberViewMatcher((wsId, viewId, accId) => {
+  collab.authorization.setMemberViewMatcherAsync(async (wsId, viewId, accId) => {
     const view = savedViews.getMemberView(wsId, viewId)
     if (!view || !view.locked) return false
-    const m = collab.memberById(wsId, accId)
+    const m = await collab.memberByIdAsync(wsId, accId)
     if (!m) return false
     const roleFilter = view.filters?.role
     if (roleFilter && m.role !== roleFilter) return false
@@ -220,22 +343,31 @@ async function setupHttpEnv(dataLocation: 'cloud' | 'device' = 'cloud') {
 }
 
 test('member views API supports locked dynamic groups, unlocked snapshot resolve, and freeze/revoke release', async () => {
-  const { db, collab, savedViews, http, ada, bob, cara, asUser } = await setupHttpEnv()
+  const { db, collab, savedViews, http, ws, ada, bob, cara, asUser } = await setupHttpEnv()
 
   // Seed default workspace member views (member/external/guest) first
-  savedViews.ensureSeedViews('/workspace-members', { path: '/workspace-members', label: '空间成员' })
+  await savedViews.runWithWarmedPolicyAsync(ada.id, async () => {
+    savedViews.ensureSeedViews('/workspace-members', { path: '/workspace-members', label: '空间成员' })
+    await savedViews.flushAsync()
+  })
 
   // Admin creates a locked member view (role=member -> matches Bob) and Bob creates a personal shortcut view
-  savedViews.applyPatch(
-    '/workspace-members',
-    { upsert: [{ id: 'mv-editors', name: '编辑成员', locked: true, accessMode: 'members', filters: { role: 'member' } }] },
-    ada.id,
-  )
-  savedViews.applyPatch(
-    '/workspace-members',
-    { upsert: [{ id: 'mv-bob-shortcut', name: 'Bob快捷名单', locked: false, accessMode: 'private', filters: { role: 'viewer' } }] },
-    bob.id,
-  )
+  await savedViews.runWithWarmedPolicyAsync(ada.id, async () => {
+    savedViews.applyPatch(
+      '/workspace-members',
+      { upsert: [{ id: 'mv-editors', name: '编辑成员', locked: true, accessMode: 'members', filters: { role: 'member' } }] },
+      ada.id,
+    )
+    await savedViews.flushAsync()
+  })
+  await savedViews.runWithWarmedPolicyAsync(bob.id, async () => {
+    savedViews.applyPatch(
+      '/workspace-members',
+      { upsert: [{ id: 'mv-bob-shortcut', name: 'Bob快捷名单', locked: false, accessMode: 'private', filters: { role: 'viewer' } }] },
+      bob.id,
+    )
+    await savedViews.flushAsync()
+  })
 
   // Ada sees locked view, NOT Bob's personal view
   const adaViewsRes = await asUser(ada.id, () => http.call('GET', '/api/db/member-views'))
@@ -254,17 +386,19 @@ test('member views API supports locked dynamic groups, unlocked snapshot resolve
 
   // Ada creates a private doc and grants mv-editors dynamically
   await asUser(ada.id, () => db.create('/docs', [{ id: 'd1', title: '内部方案' }], { scope: 'personal' }))
-  await asUser(ada.id, () => collab.grantMemberView(ada.id, '/docs', 'd1', 'mv-editors', 'editor'))
+  await asUser(ada.id, () => collab.grantMemberViewAsync(ada.id, '/docs', 'd1', 'mv-editors', 'editor'))
 
   // Bob can read d1 via mv-editors; silent unlock is blocked by MEMBER_VIEW_REFERENCED
   assert.equal((await asUser(bob.id, () => db.list('/docs'))).items.length, 1)
-  assert.throws(
+  await assert.rejects(
     () =>
-      savedViews.applyPatch(
-        '/workspace-members',
-        { upsert: [{ id: 'mv-editors', locked: false }] },
-        ada.id,
-      ),
+      savedViews.runWithWarmedPolicyAsync(ada.id, async () => {
+        savedViews.applyPatch(
+          '/workspace-members',
+          { upsert: [{ id: 'mv-editors', locked: false }] },
+          ada.id,
+        )
+      }),
     /MEMBER_VIEW_REFERENCED/,
   )
 
@@ -281,18 +415,21 @@ test('member views API supports locked dynamic groups, unlocked snapshot resolve
   assert.equal(freezeRes.status, 200)
   assert.equal(freezeRes.body.frozenRecords, 1)
   assert.equal(freezeRes.body.expandedGrants, 1)
-  assert.equal(savedViews.isLockedMemberView(collab.activeWorkspaceId()!, 'mv-editors'), false)
+  assert.equal(savedViews.isLockedMemberView(ws.id, 'mv-editors'), false)
   // Bob STILL reads d1 via the frozen static grant!
   assert.equal((await asUser(bob.id, () => db.list('/docs'))).items.length, 1)
 
   // Re-lock and test mode='revoke' + action='delete'
-  savedViews.applyPatch(
-    '/workspace-members',
-    { upsert: [{ id: 'mv-editors', locked: true }] },
-    ada.id,
-  )
+  await savedViews.runWithWarmedPolicyAsync(ada.id, async () => {
+    savedViews.applyPatch(
+      '/workspace-members',
+      { upsert: [{ id: 'mv-editors', locked: true }] },
+      ada.id,
+    )
+    await savedViews.flushAsync()
+  })
   await asUser(ada.id, () => db.create('/docs', [{ id: 'd2', title: '机密方案' }], { scope: 'personal' }))
-  await asUser(ada.id, () => collab.grantMemberView(ada.id, '/docs', 'd2', 'mv-editors', 'viewer'))
+  await asUser(ada.id, () => collab.grantMemberViewAsync(ada.id, '/docs', 'd2', 'mv-editors', 'viewer'))
   assert.equal((await asUser(bob.id, () => db.list('/docs'))).items.some((r) => r.id === 'd2'), true)
 
   const revokeDel = await asUser(ada.id, () =>
@@ -300,7 +437,7 @@ test('member views API supports locked dynamic groups, unlocked snapshot resolve
   )
   assert.equal(revokeDel.status, 200)
   assert.equal(revokeDel.body.revokedRecords, 1)
-  assert.equal(savedViews.getMemberView(collab.activeWorkspaceId()!, 'mv-editors'), null)
+  assert.equal(savedViews.getMemberView(ws.id, 'mv-editors'), null)
   // Bob loses access to d2 immediately after revoke
   assert.equal((await asUser(bob.id, () => db.list('/docs'))).items.some((r) => r.id === 'd2'), false)
 })
@@ -464,12 +601,14 @@ test('unified /views record ACL, lazy seed views, field-level patch with revisio
   )
   assert.equal(delLastWs.status, 400)
   assert.match(String(delLastWs.body.error), /至少保留一个空间视图/)
-  assert.throws(
-    () => asUser(ada.id, () => collab.setRecordAccessMode(ada.id, '/views', 'docs::all', 'private')),
+  await assert.rejects(
+    async () => {
+      await asUser(ada.id, () => collab.setRecordAccessModeAsync(ada.id, '/views', 'docs::all', 'private'))
+    },
     /至少保留一个空间视图/,
   )
 
-  await asUser(ada.id, () => collab.shareWithEmail(ada.id, '/views', 'docs::v_done', bob.email, 'viewer', 'internal'))
+  await asUser(ada.id, () => collab.shareWithEmailAsync(ada.id, '/views', 'docs::v_done', bob.email, 'viewer', 'internal'))
   const bobAfterShare = await asUser(bob.id, () => http.call('GET', '/api/db/saved-views?path=/docs'))
   const sharedViewForBob = (bobAfterShare.body.views as Array<{ id: string; shareScope?: string; viewRole?: string }>).find(
     (v) => v.id === 'v_done',
@@ -579,8 +718,8 @@ test('local device workspace LAN view share exposes all rows matching the view w
 })
 
 test('dynamic chat group (channel) batch authorization grants live access to members and revokes immediately upon leaving', async () => {
-  const { db, collab, http, sqlite, dbPath, ada, bob, cara, asUser } = await setupHttpEnv()
-  const wsId = collab.activeWorkspaceId()!
+  const { db, collab, http, sqlite, dbPath, ws, ada, bob, cara, asUser } = await setupHttpEnv()
+  const wsId = ws.id
   const now = Date.now()
 
   // Seed a private group channel (Ada + Bob) and a 1v1 DM channel (Ada + Bob)
@@ -680,7 +819,7 @@ test('dynamic chat group (channel) batch authorization grants live access to mem
   assert.equal(caraList1.items.length, 0)
 
   // recordAccess surfaces the channel grant and roleChain explains dynamic channel source
-  const bobAccess = await asUser(bob.id, () => collab.recordAccess(bob.id, '/docs', 'doc-ch-1'))
+  const bobAccess = await asUser(bob.id, () => collab.recordAccessAsync(bob.id, '/docs', 'doc-ch-1'))
   assert.equal(bobAccess.scope, 'shared')
   assert.equal(bobAccess.channels.length, 1)
   assert.equal(bobAccess.channels[0]?.name, '核心研发群')
@@ -720,7 +859,7 @@ test('dynamic chat group (channel) batch authorization grants live access to mem
   const caraAfterRevokeOne = await asUser(cara.id, () => db.list('/docs'))
   assert.deepEqual(caraAfterRevokeOne.items.map((r) => r.id), ['doc-ch-2'])
 
-  assert.equal(collab.cleanupChannelGrants(wsId, 'ch-dev'), 1)
+  assert.equal(await collab.cleanupChannelGrantsAsync(wsId, 'ch-dev'), 1)
   const caraAfterCleanup = await asUser(cara.id, () => db.list('/docs'))
   assert.equal(caraAfterCleanup.items.length, 0)
 })

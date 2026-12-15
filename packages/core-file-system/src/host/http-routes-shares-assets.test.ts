@@ -33,21 +33,21 @@ test('A1 & A6 HTTP routes: cross-workspace share isolation on /views/pages::all 
   const ctx = new Context()
   const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
   await ctx.plugin(http, { port: 0, host: '127.0.0.1', publicDir, sharePort: 0 })
-  await ctx.plugin(account, { sqlitePath: join(dir, 'biu.sqlite') })
+  await ctx.plugin(account, { sqlDriver: new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') }) })
   const port = await ready
   const origin = `http://127.0.0.1:${port}`
 
   const accountSvc = ctx.get('account') as account.AccountService
-  const alice = accountSvc.store.register('Alice', Date.now(), 'secret1', 'a1-alice@example.com')
-  const bob = accountSvc.store.register('Bob', Date.now(), 'secret1', 'a1-bob@example.com')
-  const wsA = accountSvc.store.createWorkspace(alice.id, 'Alice WS')
-  const wsB = accountSvc.store.createWorkspace(bob.id, 'Bob WS')
-  const aliceLogin = accountSvc.store.login('a1-alice@example.com', 'secret1', 'dev-a')
-  const bobLogin = accountSvc.store.login('a1-bob@example.com', 'secret1', 'dev-b')
+  const alice = await accountSvc.store.registerAsync('Alice', Date.now(), 'secret1', 'a1-alice@example.com')
+  const bob = await accountSvc.store.registerAsync('Bob', Date.now(), 'secret1', 'a1-bob@example.com')
+  const wsA = await accountSvc.store.createWorkspaceAsync(alice.id, 'Alice WS')
+  const wsB = await accountSvc.store.createWorkspaceAsync(bob.id, 'Bob WS')
+  const aliceLogin = await accountSvc.store.loginAsync('a1-alice@example.com', 'secret1', 'dev-a')
+  const bobLogin = await accountSvc.store.loginAsync('a1-bob@example.com', 'secret1', 'dev-b')
 
   // Both workspaces own the deterministic view record /views/pages::all
-  accountSvc.store.attachAs(wsA.id, '/views', 'pages::all', alice.id, { accessMode: 'private' })
-  accountSvc.store.attachAs(wsB.id, '/views', 'pages::all', bob.id, { accessMode: 'private' })
+  await accountSvc.store.attachAsAsync(wsA.id, '/views', 'pages::all', alice.id, { accessMode: 'private' })
+  await accountSvc.store.attachAsAsync(wsB.id, '/views', 'pages::all', bob.id, { accessMode: 'private' })
 
   const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const shares = new SharesStore().setSqlDriver(new SqliteAsyncDriver({ path: join(dir, 'shares.sqlite') }), { ownsDriver: true })

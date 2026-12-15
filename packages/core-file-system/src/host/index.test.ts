@@ -2299,7 +2299,8 @@ test('file-system CRUD uses the unified account authorization decision', async (
   const db = createTestDb(ctx)
   db.register(notesCollection())
   const dir = mkdtempSync(join(tmpdir(), 'biu-db-authz-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const dbPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(dbPath), path: dbPath, ownsDb: false, migrate: false }))
   class AccountBridge extends Service {
     store = collab
     authorization = collab.authorization
@@ -2309,15 +2310,15 @@ test('file-system CRUD uses the unified account authorization decision', async (
     }
   }
   await ctx.plugin(AccountBridge)
-  const ada = collab.register('', Date.now(), 'secret1', 'ada@example.com')
-  const bob = collab.register('', Date.now(), 'secret1', 'bob@example.com')
-  const workspace = collab.createWorkspace(ada.id, 'Shared')
-  collab.addMemberByEmail(ada.id, workspace.id, bob.email)
-  collab.setActive(ada.id, workspace.id)
-  collab.setActive(bob.id, workspace.id)
-  runWithAccount(ada.id, () => collab.attach(workspace.id, '/notes', 'n1'))
-  runWithAccount(bob.id, () => collab.attach(workspace.id, '/notes', 'n2'))
-  collab.saveWorkspaceProfile(ada.id, { name: 'Ada 空间昵称', avatar: '' })
+  const ada = await collab.registerAsync('', Date.now(), 'secret1', 'ada@example.com')
+  const bob = await collab.registerAsync('', Date.now(), 'secret1', 'bob@example.com')
+  const workspace = await collab.createWorkspaceAsync(ada.id, 'Shared')
+  await collab.addMemberByEmailAsync(ada.id, workspace.id, bob.email)
+  await collab.setActiveAsync(ada.id, workspace.id)
+  await collab.setActiveAsync(bob.id, workspace.id)
+  await runWithAccount(ada.id, () => collab.attachAsync(workspace.id, '/notes', 'n1'))
+  await runWithAccount(bob.id, () => collab.attachAsync(workspace.id, '/notes', 'n2'))
+  await collab.saveWorkspaceProfileAsync(ada.id, { name: 'Ada 空间昵称', avatar: '' })
 
   const adaList = await runWithAccount(ada.id, () => db.list('/notes'))
   const bobList = await runWithAccount(bob.id, () => db.list('/notes'))
@@ -2346,7 +2347,7 @@ test('file-system CRUD uses the unified account authorization decision', async (
     () => runWithAccount(bob.id, () => db.requireAsset('private.png', 'resource:read')),
     /permission denied/,
   )
-  collab.authorization.grant(
+  await collab.authorization.grantAsync(
     ada.id,
     { type: 'record', workspaceId: workspace.id, collection: '/notes', recordId: 'n1' },
     'account',
@@ -2389,7 +2390,8 @@ test('create scope separates personal and workspace records and viewers stay rea
     },
   })
   const dir = mkdtempSync(join(tmpdir(), 'biu-db-create-scope-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const dbPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(dbPath), path: dbPath, ownsDb: false, migrate: false }))
   class AccountBridge extends Service {
     store = collab
     authorization = collab.authorization
@@ -2399,14 +2401,14 @@ test('create scope separates personal and workspace records and viewers stay rea
     }
   }
   await ctx.plugin(AccountBridge)
-  const ada = collab.register('', Date.now(), 'secret1', 'scope-ada@example.com')
-  const bob = collab.register('', Date.now(), 'secret1', 'scope-bob@example.com')
-  const workspace = collab.createWorkspace(ada.id, 'Scoped')
-  collab.addMemberByEmail(ada.id, workspace.id, bob.email)
-  collab.setActive(ada.id, workspace.id)
-  collab.setActive(bob.id, workspace.id)
-  collab.authorization.setMemberViewMatcher((workspaceId, viewId, accountId) => {
-    return (viewId === 'all' || viewId === 'member') && collab.isMember(accountId, workspaceId)
+  const ada = await collab.registerAsync('', Date.now(), 'secret1', 'scope-ada@example.com')
+  const bob = await collab.registerAsync('', Date.now(), 'secret1', 'scope-bob@example.com')
+  const workspace = await collab.createWorkspaceAsync(ada.id, 'Scoped')
+  await collab.addMemberByEmailAsync(ada.id, workspace.id, bob.email)
+  await collab.setActiveAsync(ada.id, workspace.id)
+  await collab.setActiveAsync(bob.id, workspace.id)
+  collab.authorization.setMemberViewMatcherAsync(async (workspaceId, viewId, accountId) => {
+    return (viewId === 'all' || viewId === 'member') && (await collab.isMemberAsync(accountId, workspaceId))
   })
 
   await runWithAccount(ada.id, () => db.create('/docs', [{ title: 'Private' }], { scope: 'personal' }))
@@ -2416,14 +2418,14 @@ test('create scope separates personal and workspace records and viewers stay rea
   assert.deepEqual(personal.items.map((row) => row.title), ['Private'])
   assert.deepEqual(shared.items.map((row) => row.title), ['Shared'])
   assert.deepEqual(asCollection(await runWithAccount(bob.id, () => db.list('/docs'))).items.map((row) => row.title), ['Shared'])
-  const granted = runWithAccount(ada.id, () => collab.recordAccess(ada.id, '/docs', 'd2'))
+  const granted = await runWithAccount(ada.id, () => collab.recordAccessAsync(ada.id, '/docs', 'd2'))
   assert.equal(granted.accessMode, 'members')
   assert.equal(granted.memberDefaultRole, 'editor')
   assert.equal(asCollection(await runWithAccount(ada.id, () => db.list('/docs'))).items.find((row) => row.title === 'Shared')?.shareScope, '空间')
   const edited = await runWithAccount(bob.id, () => db.update('/docs/d2', { title: 'Shared edited' }))
   assert.equal(edited.kind, 'record')
 
-  collab.updateMemberRole(ada.id, workspace.id, bob.id, 'viewer')
+  await collab.updateMemberRoleAsync(ada.id, workspace.id, bob.id, 'viewer')
   const viewerStat = await runWithAccount(bob.id, () => db.stat('/docs'))
   assert.equal(viewerStat.kind, 'collection')
   if (viewerStat.kind === 'collection') {
@@ -2463,7 +2465,8 @@ test('shared create is a public view link', async () => {
     }),
   })
   const dir = mkdtempSync(join(tmpdir(), 'biu-db-public-share-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const dbPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(dbPath), path: dbPath, ownsDb: false, migrate: false }))
   class AccountBridge extends Service {
     store = collab
     authorization = collab.authorization
@@ -2473,9 +2476,9 @@ test('shared create is a public view link', async () => {
     }
   }
   await ctx.plugin(AccountBridge)
-  const ada = collab.register('', Date.now(), 'secret1', 'public-ada@example.com')
-  const workspace = collab.createWorkspace(ada.id, 'Public')
-  collab.setActive(ada.id, workspace.id)
+  const ada = await collab.registerAsync('', Date.now(), 'secret1', 'public-ada@example.com')
+  const workspace = await collab.createWorkspaceAsync(ada.id, 'Public')
+  await collab.setActiveAsync(ada.id, workspace.id)
   const created = await runWithAccount(ada.id, () => db.create('/docs', [{ title: '公开' }], { scope: 'shared' }))
   assert.equal(created.kind, 'created')
   if (created.kind !== 'created') return
@@ -2517,7 +2520,8 @@ test('device workspace share column is only personal or shared', async () => {
       }),
     })
     const dir = mkdtempSync(join(tmpdir(), 'biu-db-local-owner-'))
-    const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+    const dbPath = join(dir, 'biu.sqlite')
+    const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(dbPath), path: dbPath, ownsDb: false, migrate: false }))
     const localIds = new Set<string>()
     class AccountBridge extends Service {
       store = collab
@@ -2532,11 +2536,14 @@ test('device workspace share column is only personal or shared', async () => {
       markLocal(_collection: string, id: string) {
         localIds.add(id)
       }
+      async markLocalAsync(_collection: string, id: string) {
+        localIds.add(id)
+      }
     }
     await ctx.plugin(AccountBridge)
-    const ada = collab.register('', Date.now(), 'secret1', 'local-ada@example.com')
-    const workspace = collab.createWorkspace(ada.id, 'Local')
-    collab.setActive(ada.id, workspace.id)
+    const ada = await collab.registerAsync('', Date.now(), 'secret1', 'local-ada@example.com')
+    const workspace = await collab.createWorkspaceAsync(ada.id, 'Local')
+    await collab.setActiveAsync(ada.id, workspace.id)
     const personal = await runWithAccount(ada.id, () => db.create('/docs', [{ title: '私人' }], { scope: 'personal' }))
     const space = await runWithAccount(ada.id, () => db.create('/docs', [{ title: '空间' }], { scope: 'workspace' }))
     const local = await runWithAccount(ada.id, () => db.create('/docs', [{ title: '本机' }], { scope: 'local' }))
@@ -2563,7 +2570,7 @@ test('device workspace share column is only personal or shared', async () => {
     rows.set('side-created', { id: 'side-created', title: '旁路创建' })
     await runWithAccount(ada.id, () => db.touchActor('/docs', 'side-created'))
     assert.equal(localIds.has('side-created'), true)
-    const owner = collab.collectionRecordOwners?.(workspace.id, '/docs')
+    const owner = await collab.collectionRecordOwnersAsync(workspace.id, '/docs')
     if (local.kind === 'created') assert.equal(owner?.get(String(local.items[0]?.value.id)), ada.id)
   } finally {
     if (previous === undefined) delete process.env.BIU_ONLINE
@@ -2599,7 +2606,8 @@ test('a builtin member view grant lets the other workspace member read personal 
     },
   })
   const dir = mkdtempSync(join(tmpdir(), 'biu-db-view-inherit-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const dbPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(dbPath), path: dbPath, ownsDb: false, migrate: false }))
   class AccountBridge extends Service {
     store = collab
     authorization = collab.authorization
@@ -2609,16 +2617,16 @@ test('a builtin member view grant lets the other workspace member read personal 
     }
   }
   await ctx.plugin(AccountBridge)
-  const ada = collab.register('', Date.now(), 'secret1', 'inherit-ada@example.com')
-  const bob = collab.register('', Date.now(), 'secret1', 'inherit-bob@example.com')
-  const workspace = collab.createWorkspace(ada.id, 'Inherited')
-  collab.addMemberByEmail(ada.id, workspace.id, bob.email)
-  collab.setActive(ada.id, workspace.id)
-  collab.setActive(bob.id, workspace.id)
+  const ada = await collab.registerAsync('', Date.now(), 'secret1', 'inherit-ada@example.com')
+  const bob = await collab.registerAsync('', Date.now(), 'secret1', 'inherit-bob@example.com')
+  const workspace = await collab.createWorkspaceAsync(ada.id, 'Inherited')
+  await collab.addMemberByEmailAsync(ada.id, workspace.id, bob.email)
+  await collab.setActiveAsync(ada.id, workspace.id)
+  await collab.setActiveAsync(bob.id, workspace.id)
   collab.authorization.setMemberViewLockChecker((_ws, viewId) => viewId === 'locked-members')
-  collab.authorization.setMemberViewMatcher((workspaceId, viewId, accountId) => {
+  collab.authorization.setMemberViewMatcherAsync(async (workspaceId, viewId, accountId) => {
     if (viewId !== 'locked-members') return false
-    const member = collab.members(accountId, workspaceId).find((item) => item.id === accountId)
+    const member = (await collab.membersAsync(accountId, workspaceId)).find((item) => item.id === accountId)
     if (!member) return false
     return matchListFilterRecord(
       {
@@ -2635,7 +2643,7 @@ test('a builtin member view grant lets the other workspace member read personal 
   })
   const createdDoc = await runWithAccount(ada.id, () => db.create('/docs', [{ title: 'Ada private' }], { scope: 'personal' }))
   const docId = String(createdDoc.items[0]?.value.id ?? '')
-  await runWithAccount(ada.id, () => collab.grantMemberView(ada.id, '/docs', docId, 'locked-members', 'editor'))
+  await runWithAccount(ada.id, () => collab.grantMemberViewAsync(ada.id, '/docs', docId, 'locked-members', 'editor'))
   const seen = asCollection(await runWithAccount(bob.id, () => db.list('/docs')))
   assert.deepEqual(seen.items.map((row) => row.title), ['Ada private'])
 })
@@ -2669,7 +2677,8 @@ test('granting a locked member view to a private record shares it dynamically an
     },
   })
   const dir = mkdtempSync(join(tmpdir(), 'biu-db-all-members-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const dbPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(dbPath), path: dbPath, ownsDb: false, migrate: false }))
   class AccountBridge extends Service {
     store = collab
     authorization = collab.authorization
@@ -2679,21 +2688,21 @@ test('granting a locked member view to a private record shares it dynamically an
     }
   }
   await ctx.plugin(AccountBridge)
-  const ada = collab.register('', Date.now(), 'secret1', 'all-members-ada@example.com')
-  const bob = collab.register('', Date.now(), 'secret1', 'all-members-bob@example.com')
-  const workspace = collab.createWorkspace(ada.id, 'All members')
-  collab.addMemberByEmail(ada.id, workspace.id, bob.email)
-  collab.setActive(ada.id, workspace.id)
-  collab.setActive(bob.id, workspace.id)
+  const ada = await collab.registerAsync('', Date.now(), 'secret1', 'all-members-ada@example.com')
+  const bob = await collab.registerAsync('', Date.now(), 'secret1', 'all-members-bob@example.com')
+  const workspace = await collab.createWorkspaceAsync(ada.id, 'All members')
+  await collab.addMemberByEmailAsync(ada.id, workspace.id, bob.email)
+  await collab.setActiveAsync(ada.id, workspace.id)
+  await collab.setActiveAsync(bob.id, workspace.id)
   collab.authorization.setMemberViewLockChecker((_ws, viewId) => viewId === 'mv-all-locked')
-  collab.authorization.setMemberViewMatcher((workspaceId, viewId, accountId) => {
+  collab.authorization.setMemberViewMatcherAsync(async (workspaceId, viewId, accountId) => {
     if (viewId !== 'mv-all-locked') return false
-    const member = collab.members(accountId, workspaceId).find((item) => item.id === accountId)
+    const member = (await collab.membersAsync(accountId, workspaceId)).find((item) => item.id === accountId)
     return Boolean(member && member.member_kind === 'member')
   })
   await runWithAccount(ada.id, () => db.create('/pages', [{ title: 'A空间' }], { scope: 'workspace' }))
   await runWithAccount(ada.id, () => db.create('/pages', [{ title: 'A私人' }], { scope: 'personal' }))
-  await runWithAccount(ada.id, () => collab.grantMemberView(ada.id, '/pages', 'm2', 'mv-all-locked', 'editor'))
+  await runWithAccount(ada.id, () => collab.grantMemberViewAsync(ada.id, '/pages', 'm2', 'mv-all-locked', 'editor'))
   const bobList = asCollection(await runWithAccount(bob.id, () => db.list('/pages')))
   assert.deepEqual(bobList.items.map((row) => row.title).sort(), ['A私人', 'A空间'])
   assert.equal(bobList.items.find((row) => row.title === 'A私人')?.shareScope, '共享')
@@ -2705,10 +2714,10 @@ test('granting a locked member view to a private record shares it dynamically an
   assert.equal(adaList.schema.fields.shareRole?.label, '权限')
   assert.equal(adaList.schema.fields.shareRole?.enum?.join(','), '管理,编辑,评论,查看')
   const privateId = String(bobList.items.find((row) => row.title === 'A私人')?.id ?? '')
-  const privateChain = runWithAccount(bob.id, () => collab.recordAccess(bob.id, '/pages', privateId)).roleChain
+  const privateChain = (await runWithAccount(bob.id, () => collab.recordAccessAsync(bob.id, '/pages', privateId))).roleChain
   assert.equal(privateChain[0]?.source, 'member-view-grant')
   assert.equal(privateChain[0]?.role, 'editor')
-  const ownChain = runWithAccount(ada.id, () => collab.recordAccess(ada.id, '/pages', privateId)).roleChain
+  const ownChain = (await runWithAccount(ada.id, () => collab.recordAccessAsync(ada.id, '/pages', privateId))).roleChain
   assert.equal(ownChain[0]?.detail, '你是创建者')
   assert.equal(ownChain[0]?.role, 'owner')
   await db.tags.replaceContentRefsAsync('/pages', privateId, ['via-view.png'])
@@ -2744,7 +2753,8 @@ test('batch static grant on one user records does not touch the other user priva
     },
   })
   const dir = mkdtempSync(join(tmpdir(), 'biu-db-all-view-owner-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const dbPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(dbPath), path: dbPath, ownsDb: false, migrate: false }))
   class AccountBridge extends Service {
     store = collab
     authorization = collab.authorization
@@ -2754,16 +2764,16 @@ test('batch static grant on one user records does not touch the other user priva
     }
   }
   await ctx.plugin(AccountBridge)
-  const ada = collab.register('', Date.now(), 'secret1', 'all-ada@example.com')
-  const bob = collab.register('', Date.now(), 'secret1', 'all-bob@example.com')
-  const workspace = collab.createWorkspace(ada.id, 'All pages')
-  collab.addMemberByEmail(ada.id, workspace.id, bob.email)
-  collab.setActive(ada.id, workspace.id)
-  collab.setActive(bob.id, workspace.id)
+  const ada = await collab.registerAsync('', Date.now(), 'secret1', 'all-ada@example.com')
+  const bob = await collab.registerAsync('', Date.now(), 'secret1', 'all-bob@example.com')
+  const workspace = await collab.createWorkspaceAsync(ada.id, 'All pages')
+  await collab.addMemberByEmailAsync(ada.id, workspace.id, bob.email)
+  await collab.setActiveAsync(ada.id, workspace.id)
+  await collab.setActiveAsync(bob.id, workspace.id)
   collab.authorization.setMemberViewLockChecker((_ws, viewId) => viewId === 'mv-team')
-  collab.authorization.setMemberViewMatcher((workspaceId, viewId, accountId) => {
+  collab.authorization.setMemberViewMatcherAsync(async (workspaceId, viewId, accountId) => {
     if (viewId !== 'mv-team') return false
-    const member = collab.members(accountId, workspaceId).find((item) => item.id === accountId)
+    const member = (await collab.membersAsync(accountId, workspaceId)).find((item) => item.id === accountId)
     return Boolean(member && member.member_kind === 'member')
   })
 
@@ -2772,8 +2782,8 @@ test('batch static grant on one user records does not touch the other user priva
   await runWithAccount(bob.id, () => db.create('/pages', [{ title: 'B空间' }], { scope: 'workspace' }))
   await runWithAccount(bob.id, () => db.create('/pages', [{ title: 'B私人' }], { scope: 'personal' }))
   // Bob runs batch grant over all 4 ids -> automatically updates only Bob-manageable ones (t3, t4), skipping Ada's (t1, t2)
-  const res = runWithAccount(bob.id, () =>
-    collab.batchUpdateRecordPermissions(bob.id, {
+  const res = await runWithAccount(bob.id, () =>
+    collab.batchUpdateRecordPermissionsAsync(bob.id, {
       collection: '/pages',
       recordIds: ['t1', 't2', 't3', 't4'],
       mode: 'grant',
@@ -2802,7 +2812,8 @@ test('workspace member emoji overlay does not change role', async () => {
   const ctx = new Context()
   const db = createTestDb(ctx)
   const dir = mkdtempSync(join(tmpdir(), 'biu-member-emoji-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const dbPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(dbPath), path: dbPath, ownsDb: false, migrate: false }))
   class AccountBridge extends Service {
     store = collab
     authorization = collab.authorization
@@ -2813,18 +2824,18 @@ test('workspace member emoji overlay does not change role', async () => {
   }
   await ctx.plugin(AccountBridge)
   db.register(workspaceMembersCollection(collab))
-  const ada = collab.register('', Date.now(), 'secret1', 'ada-tags@example.com')
-  const bob = collab.register('', Date.now(), 'secret1', 'bob-tags@example.com')
-  const workspace = collab.createWorkspace(ada.id, 'Tags')
-  collab.addMemberByEmail(ada.id, workspace.id, bob.email)
-  collab.setActive(ada.id, workspace.id)
+  const ada = await collab.registerAsync('', Date.now(), 'secret1', 'ada-tags@example.com')
+  const bob = await collab.registerAsync('', Date.now(), 'secret1', 'bob-tags@example.com')
+  const workspace = await collab.createWorkspaceAsync(ada.id, 'Tags')
+  await collab.addMemberByEmailAsync(ada.id, workspace.id, bob.email)
+  await collab.setActiveAsync(ada.id, workspace.id)
 
   const updated = await runWithAccount(ada.id, () =>
     db.update(`/workspace-members/${bob.id}`, { emoji: '👋' }),
   )
   assert.equal(updated.value.emoji, '👋')
   assert.equal('tags' in updated.value && updated.value.tags != null, false)
-  assert.equal(collab.members(ada.id, workspace.id).find((row) => row.id === bob.id)?.role, 'member')
+  assert.equal((await collab.membersAsync(ada.id, workspace.id)).find((row) => row.id === bob.id)?.role, 'member')
 })
 
 test('index rows follow the user records each person can read and omit share', async () => {
@@ -2860,7 +2871,8 @@ test('index rows follow the user records each person can read and omit share', a
   })
   db.register(tagsCollection(db.tags, () => [{ id: 'pages', path: '/pages', label: '页面' }]))
   const dir = mkdtempSync(join(tmpdir(), 'biu-db-index-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const dbPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(dbPath), path: dbPath, ownsDb: false, migrate: false }))
   class AccountBridge extends Service {
     store = collab
     authorization = collab.authorization
@@ -2870,14 +2882,14 @@ test('index rows follow the user records each person can read and omit share', a
     }
   }
   await ctx.plugin(AccountBridge)
-  const ada = collab.register('', Date.now(), 'secret1', 'index-ada@example.com')
-  const bob = collab.register('', Date.now(), 'secret1', 'index-bob@example.com')
-  const workspace = collab.createWorkspace(ada.id, 'Index')
-  collab.addMemberByEmail(ada.id, workspace.id, bob.email)
-  collab.setActive(ada.id, workspace.id)
-  collab.setActive(bob.id, workspace.id)
-  collab.authorization.setMemberViewMatcher((workspaceId, viewId, accountId) => {
-    return Boolean(viewId) && collab.isMember(accountId, workspaceId)
+  const ada = await collab.registerAsync('', Date.now(), 'secret1', 'index-ada@example.com')
+  const bob = await collab.registerAsync('', Date.now(), 'secret1', 'index-bob@example.com')
+  const workspace = await collab.createWorkspaceAsync(ada.id, 'Index')
+  await collab.addMemberByEmailAsync(ada.id, workspace.id, bob.email)
+  await collab.setActiveAsync(ada.id, workspace.id)
+  await collab.setActiveAsync(bob.id, workspace.id)
+  collab.authorization.setMemberViewMatcherAsync(async (workspaceId, viewId, accountId) => {
+    return Boolean(viewId) && (await collab.isMemberAsync(accountId, workspaceId))
   })
 
   const personal = await runWithAccount(ada.id, () => db.create('/pages', [{ title: '私人' }], { scope: 'personal' }))
@@ -3003,7 +3015,8 @@ test('comments follow target document permissions across viewer, commenter, edit
   })
 
   const dir = mkdtempSync(join(tmpdir(), 'biu-db-comments-authz-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const dbPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(dbPath), path: dbPath, ownsDb: false, migrate: false }))
   class AccountBridge extends Service {
     store = collab
     authorization = collab.authorization
@@ -3014,24 +3027,24 @@ test('comments follow target document permissions across viewer, commenter, edit
   }
   await ctx.plugin(AccountBridge)
 
-  const ada = collab.register('', Date.now(), 'secret1', 'c-ada@example.com')
-  const viewer = collab.register('', Date.now(), 'secret1', 'c-viewer@example.com')
-  const commenter = collab.register('', Date.now(), 'secret1', 'c-commenter@example.com')
-  const editor = collab.register('', Date.now(), 'secret1', 'c-editor@example.com')
-  const workspace = collab.createWorkspace(ada.id, 'Comments')
-  collab.addMemberByEmail(ada.id, workspace.id, viewer.email)
-  collab.addMemberByEmail(ada.id, workspace.id, commenter.email)
-  collab.addMemberByEmail(ada.id, workspace.id, editor.email)
-  for (const user of [ada, viewer, commenter, editor]) collab.setActive(user.id, workspace.id)
+  const ada = await collab.registerAsync('', Date.now(), 'secret1', 'c-ada@example.com')
+  const viewer = await collab.registerAsync('', Date.now(), 'secret1', 'c-viewer@example.com')
+  const commenter = await collab.registerAsync('', Date.now(), 'secret1', 'c-commenter@example.com')
+  const editor = await collab.registerAsync('', Date.now(), 'secret1', 'c-editor@example.com')
+  const workspace = await collab.createWorkspaceAsync(ada.id, 'Comments')
+  await collab.addMemberByEmailAsync(ada.id, workspace.id, viewer.email)
+  await collab.addMemberByEmailAsync(ada.id, workspace.id, commenter.email)
+  await collab.addMemberByEmailAsync(ada.id, workspace.id, editor.email)
+  for (const user of [ada, viewer, commenter, editor]) await collab.setActiveAsync(user.id, workspace.id)
 
   const privPage = await runWithAccount(ada.id, () => db.create('/pages', [{ title: '私密文档' }], { scope: 'personal' }))
   const sharedPage = await runWithAccount(ada.id, () => db.create('/pages', [{ title: '协作文档' }], { scope: 'personal' }))
   const privId = String(privPage.items[0]!.value.id)
   const sharedId = String(sharedPage.items[0]!.value.id)
 
-  collab.shareWithEmail(ada.id, '/pages', sharedId, viewer.email, 'viewer', 'internal')
-  collab.shareWithEmail(ada.id, '/pages', sharedId, commenter.email, 'commenter', 'internal')
-  collab.shareWithEmail(ada.id, '/pages', sharedId, editor.email, 'editor', 'internal')
+  await collab.shareWithEmailAsync(ada.id, '/pages', sharedId, viewer.email, 'viewer', 'internal')
+  await collab.shareWithEmailAsync(ada.id, '/pages', sharedId, commenter.email, 'commenter', 'internal')
+  await collab.shareWithEmailAsync(ada.id, '/pages', sharedId, editor.email, 'editor', 'internal')
 
   // /comments does not expose independent shareScope
   const commentStat = await runWithAccount(ada.id, () => db.stat('/comments'))
@@ -3100,12 +3113,12 @@ test('comments follow target document permissions across viewer, commenter, edit
   assert.deepEqual(ownerDelEditor.ids, [editorCommentId])
 
   // Independent sharing of /comments is rejected
-  assert.throws(() => collab.setRecordAccessMode(ada.id, '/comments', adaSharedCommentId, 'members'))
+  await assert.rejects(() => collab.setRecordAccessModeAsync(ada.id, '/comments', adaSharedCommentId, 'members'))
 
   // External collaborator with commenter role on the target doc can read & comment too
-  const ext = collab.register('', Date.now(), 'secret1', 'c-ext@example.com')
-  collab.shareWithEmail(ada.id, '/pages', sharedId, ext.email, 'commenter', 'external')
-  collab.setActive(ext.id, workspace.id)
+  const ext = await collab.registerAsync('', Date.now(), 'secret1', 'c-ext@example.com')
+  await collab.shareWithEmailAsync(ada.id, '/pages', sharedId, ext.email, 'commenter', 'external')
+  await collab.setActiveAsync(ext.id, workspace.id)
   const extCreated = await runWithAccount(ext.id, () =>
     db.create('/comments', [{ body: '外部协作者批注', targetPath: `/pages/${sharedId}` }]),
   )
@@ -3140,7 +3153,8 @@ test('builtin plugins stay visible in the workspace plugin list', async () => {
       : null),
   })
   const dir = mkdtempSync(join(tmpdir(), 'biu-db-builtin-plugin-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const dbPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(dbPath), path: dbPath, ownsDb: false, migrate: false }))
   class AccountBridge extends Service {
     store = collab
     authorization = collab.authorization
@@ -3151,12 +3165,12 @@ test('builtin plugins stay visible in the workspace plugin list', async () => {
   }
   try {
     await ctx.plugin(AccountBridge)
-    const ada = collab.register('', Date.now(), 'secret1', 'plugin-ada@example.com')
-    const bob = collab.register('', Date.now(), 'secret1', 'plugin-bob@example.com')
-    const workspace = collab.createWorkspace(ada.id, 'Plugins')
-    collab.addMemberByEmail(ada.id, workspace.id, bob.email)
-    collab.setActive(ada.id, workspace.id)
-    collab.setActive(bob.id, workspace.id)
+    const ada = await collab.registerAsync('', Date.now(), 'secret1', 'plugin-ada@example.com')
+    const bob = await collab.registerAsync('', Date.now(), 'secret1', 'plugin-bob@example.com')
+    const workspace = await collab.createWorkspaceAsync(ada.id, 'Plugins')
+    await collab.addMemberByEmailAsync(ada.id, workspace.id, bob.email)
+    await collab.setActiveAsync(ada.id, workspace.id)
+    await collab.setActiveAsync(bob.id, workspace.id)
     const bobList = asCollection(await runWithAccount(bob.id, () => db.list('/plugins')))
     assert.deepEqual(bobList.items.map((row) => row.id), ['api-playground'])
     assert.equal(bobList.items[0]?.shareScope, '共享')
@@ -3212,7 +3226,8 @@ test('reinstalling a builtin plugin does not claim another workspace record', as
     ],
   })
   const dir = mkdtempSync(join(tmpdir(), 'biu-db-repack-builtin-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const dbPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(dbPath), path: dbPath, ownsDb: false, migrate: false }))
   class AccountBridge extends Service {
     store = collab
     authorization = collab.authorization
@@ -3223,22 +3238,22 @@ test('reinstalling a builtin plugin does not claim another workspace record', as
   }
   try {
     await ctx.plugin(AccountBridge)
-    const ada = collab.register('', Date.now(), 'secret1', 'repack-ada@example.com')
+    const ada = await collab.registerAsync('', Date.now(), 'secret1', 'repack-ada@example.com')
     const adminId = 'acc_super'
-    assert.equal(collab.isSuperAdmin(adminId), true)
-    const home = collab.createWorkspace(ada.id, '先建的空间')
-    const local = collab.createWorkspace(adminId, '本机空间')
-    collab.setActive(ada.id, home.id)
-    runWithAccount(ada.id, () => collab.attach(home.id, '/plugins', 'page-sandbox'))
-    collab.setActive(adminId, local.id)
+    assert.equal(await collab.isSuperAdminAsync(adminId), true)
+    const home = await collab.createWorkspaceAsync(ada.id, '先建的空间')
+    const local = await collab.createWorkspaceAsync(adminId, '本机空间')
+    await collab.setActiveAsync(ada.id, home.id)
+    await runWithAccount(ada.id, () => collab.attachAsync(home.id, '/plugins', 'page-sandbox'))
+    await collab.setActiveAsync(adminId, local.id)
     await assert.rejects(
       () => runWithAccount(ada.id, () => db.action('/plugins/page-sandbox', 'pack')),
       /INSUFFICIENT_PERMISSION/,
     )
     await runWithAccount(adminId, () => db.action('/plugins/page-sandbox', 'pack'))
     assert.deepEqual(packed, ['page-sandbox'])
-    assert.equal(collab.recordIds(local.id, '/plugins').has('page-sandbox'), false)
-    assert.equal(collab.recordIds(home.id, '/plugins').has('page-sandbox'), true)
+    assert.equal((await collab.recordIdsAsync(local.id, '/plugins')).has('page-sandbox'), false)
+    assert.equal((await collab.recordIdsAsync(home.id, '/plugins')).has('page-sandbox'), true)
   } finally {
     if (previous === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = previous
@@ -3318,7 +3333,8 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
     ],
   })
   const dir = mkdtempSync(join(tmpdir(), 'biu-db-private-plugin-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const dbPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(dbPath), path: dbPath, ownsDb: false, migrate: false }))
   class AccountBridge extends Service {
     store = collab
     authorization = collab.authorization
@@ -3329,17 +3345,17 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
   }
   try {
     await ctx.plugin(AccountBridge)
-    const ada = collab.register('', Date.now(), 'secret1', 'private-ada@example.com')
-    const bob = collab.register('', Date.now(), 'secret1', 'private-bob@example.com')
-    const cara = collab.register('', Date.now(), 'secret1', 'private-cara@example.com')
-    const workspace = collab.createWorkspace(ada.id, 'Plugins')
-    const otherWorkspace = collab.createWorkspace(bob.id, 'Other Plugins')
-    collab.addMemberByEmail(ada.id, workspace.id, bob.email)
-    collab.addMemberByEmail(ada.id, workspace.id, cara.email)
-    collab.updateMemberRole(ada.id, workspace.id, cara.id, 'viewer')
-    collab.setActive(ada.id, workspace.id)
-    collab.setActive(bob.id, workspace.id)
-    collab.setActive(cara.id, workspace.id)
+    const ada = await collab.registerAsync('', Date.now(), 'secret1', 'private-ada@example.com')
+    const bob = await collab.registerAsync('', Date.now(), 'secret1', 'private-bob@example.com')
+    const cara = await collab.registerAsync('', Date.now(), 'secret1', 'private-cara@example.com')
+    const workspace = await collab.createWorkspaceAsync(ada.id, 'Plugins')
+    const otherWorkspace = await collab.createWorkspaceAsync(bob.id, 'Other Plugins')
+    await collab.addMemberByEmailAsync(ada.id, workspace.id, bob.email)
+    await collab.addMemberByEmailAsync(ada.id, workspace.id, cara.email)
+    await collab.updateMemberRoleAsync(ada.id, workspace.id, cara.id, 'viewer')
+    await collab.setActiveAsync(ada.id, workspace.id)
+    await collab.setActiveAsync(bob.id, workspace.id)
+    await collab.setActiveAsync(cara.id, workspace.id)
     await runWithAccount(cara.id, () => db.action('/plugins/cara-plug', 'sandbox'))
     await runWithAccount(ada.id, () => db.action('/plugins/ada-plug', 'sandbox'))
     const adaList = asCollection(await runWithAccount(ada.id, () => db.list('/plugins')))
@@ -3355,12 +3371,12 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
     await assert.rejects(() => runWithAccount(bob.id, () => db.action('/plugins/ada-plug', 'sandbox')), /unknown record/)
     await assert.rejects(() => runWithAccount(bob.id, () => db.action('/plugins/ada-plug', 'uninstall')), /unknown record/)
     // 跨空间也不能劫持同名插件
-    collab.setActive(bob.id, otherWorkspace.id)
+    await collab.setActiveAsync(bob.id, otherWorkspace.id)
     await assert.rejects(() => runWithAccount(bob.id, () => db.action('/plugins/ada-plug', 'sandbox')), /unknown record/)
     await assert.rejects(() => runWithAccount(bob.id, () => db.action('/plugins/ada-plug', 'start')), /unknown record/)
-    collab.setActive(bob.id, workspace.id)
+    await collab.setActiveAsync(bob.id, workspace.id)
     // 授予 viewer 后：bob 可以查看并个人 start/stop，但不能 pack / sandbox / uninstall
-    collab.authorization.grant(
+    await collab.authorization.grantAsync(
       ada.id,
       { type: 'record', workspaceId: workspace.id, collection: '/plugins', recordId: 'ada-plug' },
       'account',
@@ -3377,7 +3393,7 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
     await assert.rejects(() => runWithAccount(bob.id, () => db.action('/plugins/ada-plug', 'sandbox')), /unknown record/)
     await assert.rejects(() => runWithAccount(bob.id, () => db.action('/plugins/ada-plug', 'uninstall')), /unknown record/)
     // 升为 editor 后：bob 可以 pack / sandbox，但仍不能 uninstall
-    collab.authorization.grant(
+    await collab.authorization.grantAsync(
       ada.id,
       { type: 'record', workspaceId: workspace.id, collection: '/plugins', recordId: 'ada-plug' },
       'account',
@@ -3394,7 +3410,7 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
       { kind: 'user', name: bob.name, accountId: bob.id },
     ])
     // 升为 manager 后：bob 可以 uninstall
-    collab.authorization.grant(
+    await collab.authorization.grantAsync(
       ada.id,
       { type: 'record', workspaceId: workspace.id, collection: '/plugins', recordId: 'ada-plug' },
       'account',
@@ -3414,13 +3430,13 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
 
     // 删除自己创建的且本人已安装锁定的插件：本人列表立刻移除并进回收站，不因本人 plugin_user_installs 复活；
     // 其他已锁定该插件的成员仍继续保留其副本。
-    collab.setUserPluginInstall(ada.id, workspace.id, 'ada-plug', {
+    await collab.setUserPluginInstallAsync(ada.id, workspace.id, 'ada-plug', {
       versionHash: 'v1hash000001',
       versionLabel: 'v1',
       manifest: { id: 'ada-plug', name: 'Ada 插件' },
       enabled: true,
     })
-    collab.setUserPluginInstall(bob.id, workspace.id, 'ada-plug', {
+    await collab.setUserPluginInstallAsync(bob.id, workspace.id, 'ada-plug', {
       versionHash: 'v1hash000001',
       versionLabel: 'v1',
       manifest: { id: 'ada-plug', name: 'Ada 插件' },
@@ -3428,8 +3444,8 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
     })
     const removed = await runWithAccount(ada.id, () => db.remove('/plugins', { ids: ['ada-plug'] }))
     assert.deepEqual(removed.ids, ['ada-plug'])
-    assert.equal(collab.hasUserPluginInstall(ada.id, workspace.id, 'ada-plug'), false)
-    assert.equal(collab.hasUserPluginInstall(bob.id, workspace.id, 'ada-plug'), true)
+    assert.equal(await collab.hasUserPluginInstallAsync(ada.id, workspace.id, 'ada-plug'), false)
+    assert.equal(await collab.hasUserPluginInstallAsync(bob.id, workspace.id, 'ada-plug'), true)
     const adaAfterDelete = asCollection(await runWithAccount(ada.id, () => db.list('/plugins')))
     assert.equal(adaAfterDelete.items.some((row) => row.id === 'ada-plug'), false)
     const bobAfterDelete = asCollection(await runWithAccount(bob.id, () => db.list('/plugins')))
@@ -3438,7 +3454,7 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
     // 独立快照（原插件已删除且当前用户无 resource_policies 属主权限）：
     // 用户仍可通过 db.remove 移除自己的锁定副本，且不会在回收站残留。
     rows.set('ghost-factory', { id: 'ghost-factory', title: '代码工厂', sandbox: false, installed: true, detached: true })
-    collab.setUserPluginInstall(bob.id, workspace.id, 'ghost-factory', {
+    await collab.setUserPluginInstallAsync(bob.id, workspace.id, 'ghost-factory', {
       versionHash: 'v1ghost00001',
       versionLabel: 'v1',
       manifest: { id: 'ghost-factory', name: '代码工厂' },
@@ -3518,7 +3534,8 @@ test('$scope packs follow shareScope labels for public and lan shares', async ()
     }),
   })
   const dir = mkdtempSync(join(tmpdir(), 'biu-db-scope-share-'))
-  const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
+  const dbPath = join(dir, 'biu.sqlite')
+  const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(dbPath), path: dbPath, ownsDb: false, migrate: false }))
   class AccountBridge extends Service {
     store = collab
     authorization = collab.authorization
@@ -3528,9 +3545,9 @@ test('$scope packs follow shareScope labels for public and lan shares', async ()
     }
   }
   await ctx.plugin(AccountBridge)
-  const ada = collab.register('', Date.now(), 'secret1', 'scope-share-ada@example.com')
-  const workspace = collab.createWorkspace(ada.id, 'Share pack')
-  collab.setActive(ada.id, workspace.id)
+  const ada = await collab.registerAsync('', Date.now(), 'secret1', 'scope-share-ada@example.com')
+  const workspace = await collab.createWorkspaceAsync(ada.id, 'Share pack')
+  await collab.setActiveAsync(ada.id, workspace.id)
 
   await runWithAccount(ada.id, () => db.create('/docs', [{ title: '只私人' }], { scope: 'personal' }))
   await runWithAccount(ada.id, () => db.create('/docs', [{ title: '公开链接' }], { scope: 'personal' }))
@@ -3715,7 +3732,7 @@ test('collection list preloads authorization scans and releases them', () => {
   ]
     .map((rel) => readFileSync(resolve(import.meta.dirname, rel), 'utf8'))
     .join('\n')
-  assert.match(host, /auth\.preloadCollection\(actor\.workspaceId, spec\.path, actor\.accountId\)/)
+  assert.match(host, /auth\.preloadCollectionAsync\(actor\.workspaceId, spec\.path, actor\.accountId\)/)
   assert.match(host, /private inflightMatches/)
   assert.match(host, /private inflightScans/)
   assert.match(host, /private inflightVisible/)

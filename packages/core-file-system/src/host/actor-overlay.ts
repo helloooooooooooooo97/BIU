@@ -54,8 +54,12 @@ export type ActorOverlayHost = {
   sessionsService(): { peek?: (id: string) => unknown; get?: (id: string) => Promise<unknown> } | undefined
   accountService(): {
     markLocal?: (collection: string, id: string) => void
+    markLocalAsync?: (collection: string, id: string) => Promise<void>
     workspaceLocation?: (workspaceId: string) => 'device' | 'cloud'
-    store?: { activeWorkspaceId?: () => string | null }
+    store?: {
+      activeWorkspaceId?: () => string | null
+      activeWorkspaceIdAsync?: () => Promise<string | null>
+    }
   } | undefined
 }
 
@@ -270,9 +274,13 @@ export async function touchRecordActor(host: ActorOverlayHost, collection: strin
   if (getRuntimePolicy().hostMode === 'cloud') return
   try {
     const account = host.accountService()
-    const workspaceId = account?.store?.activeWorkspaceId?.() ?? ''
+    const workspaceId =
+      (account?.store?.activeWorkspaceIdAsync
+        ? await account.store.activeWorkspaceIdAsync()
+        : account?.store?.activeWorkspaceId?.()) ?? ''
     if (!workspaceId || account?.workspaceLocation?.(workspaceId) !== 'cloud') {
-      account?.markLocal?.(collection, recordId)
+      if (account?.markLocalAsync) await account.markLocalAsync(collection, recordId)
+      else account?.markLocal?.(collection, recordId)
     }
   } catch {
     /* 没有账号服务时只记录创建人 */
