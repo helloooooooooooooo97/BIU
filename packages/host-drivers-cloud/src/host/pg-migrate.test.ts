@@ -410,23 +410,13 @@ describe('PostgreSQL vs SQLite static decoupling & schema parity', () => {
     // Intentional PG-only tables:
     // - biu_schema_meta: PG metadata store replacing SQLite PRAGMA user_version
     // - workspace_shard_meta: created lazily by workspace-shards.ts in SQLite
-    // - record_place / tag_group_* / workspace_activity_log / workspace_permission_policies:
-    //   created lazily by feature stores in SQLite, pre-provisioned upfront in PG
     const EXPECTED_PG_ONLY_TABLES = new Set([
       'biu_schema_meta',
-      'record_place',
-      'tag_group_fields',
-      'tag_group_values',
-      'workspace_activity_log',
-      'workspace_permission_policies',
       'workspace_shard_meta',
     ])
 
-    // Intentional columns pre-provisioned in PG but lazily ALTERed by SQLite feature stores:
-    // - agents.last_message_at / first_event_at: lazily added by sql-session-store.ts on SQLite
-    const EXPECTED_PG_ONLY_COLUMNS: Record<string, string[]> = {
-      agents: ['first_event_at', 'last_message_at'],
-    }
+    // Zero expected column drift between SQLite and PostgreSQL schemas
+    const EXPECTED_PG_ONLY_COLUMNS: Record<string, string[]> = {}
 
     const onlyInSqliteTables = [...sqliteTables.keys()].filter((t) => !pgMeta.has(t)).sort()
     const onlyInPgTables = [...pgMeta.keys()].filter((t) => !sqliteTables.has(t)).sort()

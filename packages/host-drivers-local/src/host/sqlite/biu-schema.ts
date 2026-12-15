@@ -2,7 +2,7 @@ import { isPostgresHandle, unwrapSqliteHandle } from './sqlite-pool.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-export const LATEST_BIU_SCHEMA = 79
+export const LATEST_BIU_SCHEMA = 80
 
 export const CREATE_CORE_SQL = `
 CREATE TABLE IF NOT EXISTS pages (
@@ -185,8 +185,11 @@ CREATE TABLE IF NOT EXISTS agents (
   title TEXT NOT NULL DEFAULT '',
   updated_at INTEGER NOT NULL DEFAULT 0,
   mascot_json TEXT,
-  config_json TEXT
+  config_json TEXT,
+  last_message_at INTEGER NOT NULL DEFAULT 0,
+  first_event_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS agents_last_message_at ON agents(last_message_at DESC, updated_at DESC);
 CREATE TABLE IF NOT EXISTS page_block_index (
   page_id TEXT NOT NULL,
   block_id TEXT NOT NULL,
@@ -842,7 +845,58 @@ CREATE TABLE IF NOT EXISTS account_chat_configs (
 );
 `
 
-const CREATE_LATEST_SQL = `${CREATE_CORE_SQL}\n${CREATE_EDITOR_SQL}\n${CREATE_EDITOR_V2_SQL}\n${CREATE_CHANNELS_SQL}\n${CREATE_ACCESS_REQUESTS_SQL}\n${CREATE_PAGE_REVISIONS_SQL}\n${CREATE_RESOURCE_ACTIVATIONS_SQL}\n${CREATE_PLUGIN_VERSION_STATE_SQL}\n${CREATE_PLUGIN_PUBLIC_SQL}\n${CREATE_NOTICES_AND_CONTENT_TURNS_SQL}\n${CREATE_CONTENT_MENTIONS_SQL}\n${CREATE_MCP_SERVERS_SQL}\n${CREATE_ACCOUNT_CHAT_CONFIGS_SQL}`
+export const CREATE_PARITY_TABLES_SQL = `
+CREATE TABLE IF NOT EXISTS record_place (
+  collection TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  place TEXT NOT NULL,
+  PRIMARY KEY (collection, record_id)
+);
+
+CREATE TABLE IF NOT EXISTS tag_group_fields (
+  collection TEXT NOT NULL,
+  field TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  PRIMARY KEY (collection, field)
+);
+
+CREATE TABLE IF NOT EXISTS tag_group_values (
+  collection TEXT NOT NULL,
+  field TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY (collection, field, record_id, value)
+);
+CREATE INDEX IF NOT EXISTS tag_group_lookup ON tag_group_values(collection, field, value, record_id);
+
+CREATE TABLE IF NOT EXISTS workspace_permission_policies (
+  workspace_id TEXT PRIMARY KEY,
+  policy_json TEXT NOT NULL DEFAULT '{}',
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspace_activity_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  workspace_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  via TEXT NOT NULL DEFAULT 'user',
+  category TEXT NOT NULL,
+  action TEXT NOT NULL,
+  collection TEXT NOT NULL DEFAULT '',
+  record_id TEXT NOT NULL DEFAULT '',
+  record_title TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  count INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_activity_actor
+  ON workspace_activity_log(workspace_id, actor_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_activity_actor_record
+  ON workspace_activity_log(workspace_id, actor_id, collection, record_id, updated_at DESC);
+`
+
+const CREATE_LATEST_SQL = `${CREATE_CORE_SQL}\n${CREATE_EDITOR_SQL}\n${CREATE_EDITOR_V2_SQL}\n${CREATE_CHANNELS_SQL}\n${CREATE_ACCESS_REQUESTS_SQL}\n${CREATE_PAGE_REVISIONS_SQL}\n${CREATE_RESOURCE_ACTIVATIONS_SQL}\n${CREATE_PLUGIN_VERSION_STATE_SQL}\n${CREATE_PLUGIN_PUBLIC_SQL}\n${CREATE_NOTICES_AND_CONTENT_TURNS_SQL}\n${CREATE_CONTENT_MENTIONS_SQL}\n${CREATE_MCP_SERVERS_SQL}\n${CREATE_ACCOUNT_CHAT_CONFIGS_SQL}\n${CREATE_PARITY_TABLES_SQL}`
 
 function hasTable(db: DatabaseSync, name: string) {
   return tableNames(db).includes(name)
