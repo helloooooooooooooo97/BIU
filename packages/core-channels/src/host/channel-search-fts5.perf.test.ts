@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { describe, it } from 'vitest'
 import { Context } from 'cordis'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
@@ -29,10 +30,11 @@ function makeSearchTestEnv() {
     effect: () => undefined,
   } as unknown as Context
 
+  const sqlDriver = new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false })
   const service = new ChannelService(
     fakeCtx,
     () => ({ chat: async () => ({ content: 'ok', toolCalls: [] }) }),
-    { db },
+    { sqlDriver },
   )
 
   const asUser = <T>(accountId: string, fn: () => T): T =>
@@ -257,10 +259,11 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
         effect: () => undefined,
       } as unknown as Context
 
+      const sqlDriver1 = new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false })
       const service1 = new ChannelService(
         fakeCtx,
         () => ({ chat: async () => ({ content: 'ok', toolCalls: [] }) }),
-        { db },
+        { sqlDriver: sqlDriver1 },
       )
       try {
         const hitsCjk = await runWithAccount(alice.id, () =>
@@ -279,10 +282,11 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
       }
 
       // Opening a second ChannelService on the same DB must be idempotent (no duplicate FTS entries)
+      const sqlDriver2 = new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false })
       const service2 = new ChannelService(
         fakeCtx,
         () => ({ chat: async () => ({ content: 'ok', toolCalls: [] }) }),
-        { db },
+        { sqlDriver: sqlDriver2 },
       )
       try {
         const hitsAgain = await runWithAccount(alice.id, () =>

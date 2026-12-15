@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 import { Context } from 'cordis'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { ObservabilityService } from '@biu/host-observability'
 import { ChannelService } from './channels.ts'
@@ -12,11 +13,12 @@ import type { ChannelRow } from './channel-types.ts'
 describe('core-channels stress, SQL chunking, leak & observability hardening', () => {
   test('600-viewer summary fan-out avoids SQLite variable overflow and stays fast', async () => {
     const db = openAndMigrateBiu(':memory:')
+    const sqlDriver = new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false })
     const ctx = new Context()
     const obs = new ObservabilityService(ctx, { autoInstallFetch: false })
     const service = new ChannelService(ctx, () => ({
       chat: async () => ({ content: 'ok', toolCalls: [] }),
-    }), { db })
+    }), { sqlDriver })
 
     try {
       const detail = await service.createChannel({ name: 'Big Org Channel', accessMode: 'workspace' })
@@ -86,7 +88,7 @@ describe('core-channels stress, SQL chunking, leak & observability hardening', (
   })
 
   test('abortAgentQueue cleans up runLookup entries and ChannelAttachmentStore bounds memUploads', async () => {
-    const db = openAndMigrateBiu(':memory:')
+    const sqlDriver = new SqliteAsyncDriver({ path: ':memory:' })
     const ctx = new Context()
     const service = new ChannelService(
       ctx,
@@ -96,7 +98,7 @@ describe('core-channels stress, SQL chunking, leak & observability hardening', (
             signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
           }),
       }),
-      { db },
+      { sqlDriver },
     )
 
     try {
@@ -162,7 +164,7 @@ describe('core-channels stress, SQL chunking, leak & observability hardening', (
       assert.ok(attachments.getMemUploadCacheStats().size <= 128)
     } finally {
       service.dispose()
-      db.close()
+      await sqlDriver.close()
     }
   })
 })

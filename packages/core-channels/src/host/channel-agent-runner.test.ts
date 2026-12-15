@@ -5,6 +5,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context, Service } from 'cordis'
 import type { LlmClient, LlmMessage } from '@biu/host-llm'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import type { BlobStorePort } from '@biu/host-runtime/ports'
 import { artifactsDir } from '@biu/host-sessions/artifacts'
 import type { ChannelAccessHelper } from './channel-access.ts'
@@ -24,7 +25,8 @@ test('ChannelAgentRunner passes BlobStorePort into liftToolImages for tool artif
   const base = await mkdtemp(join(tmpdir(), 'biu-channel-runner-blob-'))
   const prevCwd = process.cwd()
   process.chdir(base)
-  const dbHandle = new ChannelDbHandle(null)
+  const sqlDriver = new SqliteAsyncDriver({ path: ':memory:' })
+  const dbHandle = new ChannelDbHandle(sqlDriver)
   try {
     const ctx = new Context()
     const agentId = 'agent-blob-1'
@@ -185,6 +187,7 @@ test('ChannelAgentRunner passes BlobStorePort into liftToolImages for tool artif
     assert.equal(imgPart?.image_url?.url, `data:image/png;base64,${TINY_PNG.toString('base64')}`)
   } finally {
     dbHandle.dispose()
+    await sqlDriver.close()
     process.chdir(prevCwd)
     await rm(base, { recursive: true, force: true })
   }
@@ -194,7 +197,8 @@ test('D4: unwinding cancelled drainAgentQueue never deletes a newer live queue s
   const base = await mkdtemp(join(tmpdir(), 'biu-channel-runner-d4-'))
   const prevCwd = process.cwd()
   process.chdir(base)
-  const dbHandle = new ChannelDbHandle(null)
+  const sqlDriver = new SqliteAsyncDriver({ path: ':memory:' })
+  const dbHandle = new ChannelDbHandle(sqlDriver)
   try {
     const ctx = new Context()
     ctx.provide('tools' as never)
@@ -369,6 +373,7 @@ test('D4: unwinding cancelled drainAgentQueue never deletes a newer live queue s
     assert.equal(completedLiveReplies, 2)
   } finally {
     dbHandle.dispose()
+    await sqlDriver.close()
     process.chdir(prevCwd)
     await rm(base, { recursive: true, force: true })
   }
@@ -378,7 +383,8 @@ test('ChannelAgentRunner aligns tool policy with AgentLoop (minimal strips store
   const base = await mkdtemp(join(tmpdir(), 'biu-channel-runner-policy-'))
   const prevCwd = process.cwd()
   process.chdir(base)
-  const dbHandle = new ChannelDbHandle(null)
+  const sqlDriver = new SqliteAsyncDriver({ path: ':memory:' })
+  const dbHandle = new ChannelDbHandle(sqlDriver)
   try {
     const ctx = new Context()
     const tools = new ToolsService(ctx)
@@ -520,6 +526,7 @@ test('ChannelAgentRunner aligns tool policy with AgentLoop (minimal strips store
     assert.deepEqual(inheritedFile, ['db_list'])
   } finally {
     dbHandle.dispose()
+    await sqlDriver.close()
     process.chdir(prevCwd)
     await rm(base, { recursive: true, force: true })
   }

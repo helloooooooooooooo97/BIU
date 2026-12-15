@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { Context } from 'cordis'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { ensureChannelsSchema } from '@biu/host-drivers-local/sqlite-raw'
 import { runWithAccount, runWithActorContext, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import {
@@ -18,6 +20,10 @@ import {
 } from './channels.ts'
 import { buildDefaultChannelName } from '../shared/channel-types.ts'
 import { inject as coreChannelsInject } from './index.ts'
+
+function wrapSqliteDriver(db: ReturnType<typeof openAndMigrateBiu>) {
+  return new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false })
+}
 
 function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 2500): Promise<void> {
   const start = Date.now()
@@ -120,7 +126,7 @@ function makeFakeEnv(opts?: {
       }),
     }))
 
-  const service = new ChannelService(fakeCtx, defaultLlm, { db })
+  const service = new ChannelService(fakeCtx, defaultLlm, { sqlDriver: wrapSqliteDriver(db) })
   const asUser = <T>(accountId: string, fn: () => T): T =>
     runWithAccount(accountId, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -254,7 +260,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
           return { content: `${agentId} 已收到`, toolCalls: [] }
         },
       }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -350,7 +356,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
           return { content: '成稿完毕 @研究员', toolCalls: [] }
         },
       }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -485,6 +491,8 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       schemas: () => [],
       invoke: async () => ({ ok: true }),
     })
+    const sqlDriver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+    ctx.provide('sqlDriver', sqlDriver)
 
     // 使用一个未在 Cordis 上声明 inject=['llm'] 的子上下文，验证 registerChannelRoutes 通过 ctx.get('llm') 绝不抛 cannot get property "llm" without inject
     const holder: { service: ChannelService | null } = { service: null }
@@ -515,6 +523,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     } finally {
       holder.service?.dispose()
       await fork.dispose()
+      await sqlDriver.close()
       if (prevDataHome === undefined) delete process.env.BIU_DATA_HOME
       else process.env.BIU_DATA_HOME = prevDataHome
       rmSync(dir, { recursive: true, force: true })
@@ -565,7 +574,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
           throw new Error('upstream boom')
         },
       }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -638,7 +647,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       () => ({
         chat: async () => ({ content: '支付接口排查', toolCalls: [] }),
       }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -726,7 +735,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const svc = new ChannelService(
       fakeCtx,
       () => ({ chat: async () => ({ content: '收到，历史消息应保留', toolCalls: [] }) }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -842,7 +851,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
           return { content: '结论：连接池耗尽导致 502，已同步方案。', toolCalls: [] }
         },
       }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -943,7 +952,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const svc = new ChannelService(
       fakeCtx,
       () => ({ chat: async () => ({ content: 'ok', toolCalls: [] }) }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -1051,7 +1060,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const svc = new ChannelService(
       fakeCtx,
       () => ({ chat: async () => ({ content: 'ok', toolCalls: [] }) }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -1150,7 +1159,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
           return { content: '话题内回复：建议使用读写分离 + 连接池限流。', toolCalls: [] }
         },
       }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -1254,6 +1263,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
         created_at INTEGER NOT NULL
       );
     `)
+    ensureChannelsSchema(db)
     const store = new CollabStore(db)
     const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
     const ws = store.createWorkspace(alice.id, 'Legacy WS')
@@ -1268,7 +1278,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const svc = new ChannelService(
       fakeCtx,
       () => ({ chat: async () => ({ content: 'ok', toolCalls: [] }) }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
     try {
@@ -1309,7 +1319,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const svc = new ChannelService(
       fakeCtx,
       () => ({ chat: async () => ({ content: 'ok', toolCalls: [] }) }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -1430,7 +1440,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
           return { content: '已收到告警，正在排查根因。', toolCalls: [] }
         },
       }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T,>(uid: string, fn: () => T) => runWithAccount(uid, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -1706,7 +1716,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       effect: () => undefined,
     } as unknown as Context
 
-    const svc = new ChannelService(fakeCtx, () => ({ chat: async () => ({ content: '', toolCalls: [] }) }), { db })
+    const svc = new ChannelService(fakeCtx, () => ({ chat: async () => ({ content: '', toolCalls: [] }) }), { sqlDriver: wrapSqliteDriver(db) })
     const asUser = <T,>(uid: string, fn: () => T) => runWithAccount(uid, () => runWithRequestWorkspace(ws.id, fn))
 
     try {
@@ -1865,7 +1875,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const svc = new ChannelService(
       fakeCtx,
       () => ({ chat: async () => ({ content: 'ok', toolCalls: [] }) }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -1958,7 +1968,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const svc = new ChannelService(
       fakeCtx,
       () => ({ chat: async () => ({ content: 'ok', toolCalls: [] }) }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -2058,7 +2068,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
           return { content: '看到了截图里的报错', toolCalls: [] }
         },
       }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -2160,7 +2170,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const svc = new ChannelService(
       fakeCtx,
       () => ({ chat: async () => ({ content: 'ok', toolCalls: [] }) }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
     const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
 
@@ -2310,7 +2320,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
           }
         },
       }),
-      { db },
+      { sqlDriver: wrapSqliteDriver(db) },
     )
 
     try {
@@ -2379,7 +2389,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
     const svc = new ChannelService(
       fakeCtx,
       () => ({ chat: async () => ({ content: '', toolCalls: [] }) }),
-      { db: trackedDb },
+      { sqlDriver: wrapSqliteDriver(trackedDb) },
     )
     const asUser = <T>(uid: string, fn: () => T): T =>
       runWithAccount(uid, () => runWithRequestWorkspace(ws.id, fn))

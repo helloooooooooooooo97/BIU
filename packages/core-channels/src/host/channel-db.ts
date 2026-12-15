@@ -1,6 +1,4 @@
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
-import { requireLocalSqliteBridge, type SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
-import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 
 const channelMessagesFtsReady = new WeakMap<SqlDriverPort, boolean>()
@@ -140,24 +138,17 @@ export function invalidateChannelMessagesFtsCache(driver: SqlDriverPort): void {
 
 /**
  * Unified `SqlDriverPort` handle for `core-channels` (equal first-class SQLite + PostgreSQL).
- * Desktop tests may pass a raw `SqliteDbHandle`, which is transparently wrapped via the local SQLite bridge.
+ * Requires an injected `SqlDriverPort` (via `ctx.sqlDriver` or explicit constructor argument);
+ * both `biu-schema.ts` (SQLite) and `pg-schema.ts` (PostgreSQL) create all channel tables upfront on driver open.
  */
 export class ChannelDbHandle {
   private readonly override: boolean
   private sqlDriver: SqlDriverPort | null
-  private ownsDriver = false
   private sqliteSchemaReady = new WeakSet<SqlDriverPort>()
 
-  constructor(dbOverride: SqliteDbHandle | null, sqlDriver: SqlDriverPort | null = null) {
-    if (dbOverride) {
-      const bridge = requireLocalSqliteBridge('core-channels')
-      bridge.ensureChannelsSchema(dbOverride)
-      this.sqlDriver = bridge.createDriver({ path: ':memory:', db: dbOverride, ownsDb: false })
-      this.override = true
-    } else {
-      this.sqlDriver = sqlDriver
-      this.override = false
-    }
+  constructor(sqlDriver: SqlDriverPort | null = null, opts?: { override?: boolean }) {
+    this.sqlDriver = sqlDriver
+    this.override = Boolean(opts?.override && sqlDriver)
   }
 
   hasOverride(): boolean {
@@ -166,10 +157,6 @@ export class ChannelDbHandle {
 
   setSqlDriver(driver: SqlDriverPort | null) {
     if (this.override) return
-    if (this.ownsDriver && this.sqlDriver && this.sqlDriver !== driver) {
-      void this.sqlDriver.close().catch(() => undefined)
-      this.ownsDriver = false
-    }
     this.sqlDriver = driver
   }
 
@@ -178,19 +165,20 @@ export class ChannelDbHandle {
   }
 
   rootDriver(): SqlDriverPort | null {
-    return this.ensureBaseDriver()
+    return this.sqlDriver
   }
 
-  private ensureBaseDriver(): SqlDriverPort {
+  private requireBaseDriver(): SqlDriverPort {
     if (!this.sqlDriver) {
-      this.sqlDriver = requireLocalSqliteBridge('core-channels').createDriver({ path: biuSqlitePath() })
-      this.ownsDriver = true
+      throw new Error(
+        '[core-channels] SqlDriverPort is required; mount a sqlDriver service on Context or pass opts.sqlDriver.',
+      )
     }
     return this.sqlDriver
   }
 
   driver(workspaceId?: string): SqlDriverPort {
-    const base = this.ensureBaseDriver()
+    const base = this.requireBaseDriver()
     const wsId = String(workspaceId ?? currentRequestWorkspaceId() ?? '').trim()
     if (wsId && typeof base.forWorkspace === 'function') {
       return base.forWorkspace(wsId)
@@ -200,17 +188,11 @@ export class ChannelDbHandle {
 
   async ensureReady(driver: SqlDriverPort): Promise<void> {
     if (driver.dialect !== 'sqlite' || this.sqliteSchemaReady.has(driver)) return
-    const { createChannelsSql } = requireLocalSqliteBridge('core-channels')
-    await driver.execRaw(createChannelsSql)
     await ensureChannelMessagesFtsAsync(driver)
     this.sqliteSchemaReady.add(driver)
   }
 
   dispose() {
-    if (this.ownsDriver && this.sqlDriver) {
-      void this.sqlDriver.close().catch(() => undefined)
-      this.sqlDriver = null
-      this.ownsDriver = false
-    }
+    // SqlDriverPort lifecycle is owned by the caller / Cordis driver-sql service.
   }
 }

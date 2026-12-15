@@ -1,4 +1,3 @@
-import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import type { Context } from 'cordis'
 import type { CatalogEntry, PluginContributes } from '@biu/host-hub'
@@ -210,10 +209,7 @@ export interface PluginStoreInternals {
   invalidateList(): void
   hub(): StoreHub
   accountStore(): StoreAccountStore | undefined
-  contentSqlitePath(): string
-  contentSqlDriver?(): SqlDriverPort | null
-  openContentDb(sqlitePath: string): Promise<SqliteDbHandle>
-  invalidateContentDb(sqlitePath: string): void
+  contentSqlDriver(): SqlDriverPort | null
   isEnabled(id: string): boolean
   setEnabled(id: string, enabled: boolean): Promise<void>
   setLocalPinnedVersion(id: string, codeHash: string | null): Promise<void>

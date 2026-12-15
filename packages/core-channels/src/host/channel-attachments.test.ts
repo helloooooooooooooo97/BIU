@@ -15,7 +15,7 @@ import {
 } from '@aws-sdk/client-s3'
 import { S3BlobDriver } from '../../../host-drivers-cloud/src/host/s3-blob.ts'
 import { LocalFsBlobDriver } from '../../../host-drivers-local/src/host/blob-fs.ts'
-import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { ChannelAttachmentStore } from './channel-attachments.ts'
 import { ChannelService } from './channels.ts'
 
@@ -174,14 +174,14 @@ test('ChannelAttachmentStore works with LocalFsBlobDriver using matching channel
 })
 
 test('ChannelService wires mounted ctx.blob into ChannelAttachmentStore for saveUpload and readUpload', async () => {
-  const db = openAndMigrateBiu(':memory:')
+  const sqlDriver = new SqliteAsyncDriver({ path: ':memory:' })
   const ctx = new Context()
   const mock = createMockS3Client()
   const s3 = new S3BlobDriver(ctx, { bucket: 'biu-ch-svc', prefix: 'biu/', client: mock.client })
   const service = new ChannelService(
     ctx,
     () => ({ async chat() { return { content: '', toolCalls: [] } } }),
-    { db },
+    { sqlDriver },
   )
   try {
     const ch = await service.createChannelAsync({ name: 'blob-wired' })
@@ -201,6 +201,6 @@ test('ChannelService wires mounted ctx.blob into ChannelAttachmentStore for save
   } finally {
     service.dispose()
     await ctx.fiber.dispose()
-    db.close()
+    await sqlDriver.close()
   }
 })

@@ -12,9 +12,7 @@ import {
 } from './plugin-create.ts'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import {
-  readEditorDocRecord,
   readEditorDocRecordAsync,
-  writeEditorContent,
   writeEditorContentAsync,
 } from '@biu/host-storage/editor-content'
 import {
@@ -76,7 +74,7 @@ async function readDiskReadme(store: PluginStoreInternals, id: string) {
 }
 
 export async function readReadmeOp(store: PluginStoreInternals, id: string) {
-  const driver = store.contentSqlDriver?.()
+  const driver = store.contentSqlDriver()
   if (driver) {
     try {
       const rec = await readEditorDocRecordAsync(driver, '/plugins', id)
@@ -90,28 +88,6 @@ export async function readReadmeOp(store: PluginStoreInternals, id: string) {
       }
       return text
     } catch (error) {
-      store.warnReadme(error)
-      if (driver.dialect === 'postgres') {
-        return readDiskReadme(store, id)
-      }
-    }
-  }
-  const sqlitePath = store.contentSqlitePath()
-  if (await pathExists(sqlitePath)) {
-    try {
-      const db = await store.openContentDb(sqlitePath)
-      const rec = readEditorDocRecord(db, '/plugins', id)
-      if (rec.version > 0 || rec.body) return rec.body
-      const text = await readDiskReadme(store, id)
-      if (!text) return ''
-      try {
-        writeEditorContent(db, '/plugins', id, text)
-      } catch (error) {
-        store.warnReadme(error)
-      }
-      return text
-    } catch (error) {
-      store.invalidateContentDb(sqlitePath)
       store.warnReadme(error)
     }
   }
@@ -133,20 +109,11 @@ export async function writeReadmeOp(
   }
   const text = String(markdown ?? '')
   if (options?.persistContent !== false) {
-    const driver = store.contentSqlDriver?.()
-    if (driver) {
-      await writeEditorContentAsync(driver, '/plugins', id, text)
-    } else {
-      const sqlitePath = store.contentSqlitePath()
-      await mkdir(dirname(sqlitePath), { recursive: true })
-      try {
-        const db = await store.openContentDb(sqlitePath)
-        writeEditorContent(db, '/plugins', id, text)
-      } catch (error) {
-        store.invalidateContentDb(sqlitePath)
-        throw error
-      }
+    const driver = store.contentSqlDriver()
+    if (!driver) {
+      throw new Error('[core-plugin-system] SqlDriverPort is required to persist plugin README content')
     }
+    await writeEditorContentAsync(driver, '/plugins', id, text)
   }
   const sandbox = store.sandboxPath(id)
   if (await pathExists(join(sandbox, 'manifest.json'))) {

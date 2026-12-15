@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
-import type { DatabaseSync } from 'node:sqlite'
 import { test } from 'vitest'
 import { Context } from 'cordis'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
+import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { ChannelAccessHelper } from './channel-access.ts'
 import { ChannelAgentRunner } from './channel-agent-runner.ts'
 import { ChannelAsyncOps } from './channel-async-ops.ts'
@@ -10,18 +10,17 @@ import { ChannelAttachmentStore } from './channel-attachments.ts'
 import { ChannelDbHandle } from './channel-db.ts'
 import type { ChannelRow, QueuedJob } from './channel-types.ts'
 
-const require = createRequire(import.meta.url)
-const { DatabaseSync: SqliteDatabase } = require('node:sqlite') as { DatabaseSync: typeof DatabaseSync }
-
 test('core-chat batched per-viewer broadcasts preserve viewer semantics and skip offline members', async () => {
-  const db = new SqliteDatabase(':memory:')
-  db.exec(`CREATE TABLE workspace_members (workspace_id TEXT, account_id TEXT, role TEXT, member_kind TEXT)`)
+  const db = openAndMigrateBiu(':memory:')
+  const nowSeed = Date.now()
   for (const [id, role] of [
     ['acc-owner', 'owner'],
     ['acc-online', 'member'],
     ['acc-offline', 'member'],
   ] as const) {
-    db.prepare(`INSERT INTO workspace_members VALUES ('ws-1', ?, ?, 'member')`).run(id, role)
+    db.prepare(
+      `INSERT INTO workspace_members (workspace_id, account_id, role, created_at, member_kind) VALUES ('ws-1', ?, ?, ?, 'member')`,
+    ).run(id, role, nowSeed)
   }
 
   const onlineSet = new Set(['acc-owner', 'acc-online'])
@@ -56,7 +55,8 @@ test('core-chat batched per-viewer broadcasts preserve viewer semantics and skip
     },
   } as never)
 
-  const dbHandle = new ChannelDbHandle(db)
+  const sqlDriver = new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false })
+  const dbHandle = new ChannelDbHandle(sqlDriver, { override: true })
   await dbHandle.ensureReady(dbHandle.driver())
   const access = new ChannelAccessHelper(ctx, dbHandle)
   const attachments = new ChannelAttachmentStore(() => true)

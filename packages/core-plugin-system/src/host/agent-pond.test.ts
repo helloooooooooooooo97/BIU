@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Context, type Plugin } from 'cordis'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { DatabaseService } from '../../../core-file-system/src/host/index.ts'
 import { tagsCollection } from '../../../core-file-system/src/host/tags-collection.ts'
 import { wrapStorePlugin } from '../../../host-hub/src/host/store-context.ts'
@@ -418,8 +419,10 @@ test('agent-pond 3D atoll layout, terrain heightfield/coast alignment, PBR SSR f
 
 test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and executes full fishing loop', async () => {
   const tempRoot = await mkdtemp(join(tmpdir(), 'biu-pond-e2e-'))
+  const sqlDriver = new SqliteAsyncDriver({ path: ':memory:' })
   try {
     const ctx = new Context()
+    ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('sqlDriver', sqlDriver)
     const db = new DatabaseService(ctx)
     const pages = createPagesCollection()
     const sent: Array<{ sessionId: string; text: string; wait: unknown }> = []
@@ -1082,6 +1085,7 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
       'xisha scene must not contain sailimu ponds',
     )
   } finally {
+    await sqlDriver.close()
     await rm(tempRoot, { recursive: true, force: true })
   }
 }, 20_000)
@@ -1177,6 +1181,8 @@ test('agent-pond upgraded dedup: URL normalization, same-URL lower threshold, do
 
 test('agent-pond orchestrator fixes: prompt sync, in-flight slot cap, two-phase stop, cast idempotency, prompt briefing/peers/board, and fault-tolerant tool args', async () => {
   const ctx = new Context()
+  const sqlDriver = new SqliteAsyncDriver({ path: ':memory:' })
+  ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('sqlDriver', sqlDriver)
   const db = new DatabaseService(ctx)
   const tools = new ToolsService(ctx)
   const pages = createPagesCollection()
@@ -1513,5 +1519,6 @@ test('agent-pond orchestrator fixes: prompt sync, in-flight slot cap, two-phase 
     assert.ok(cancelsRightAfterDispose >= cancelsBeforeDisposeTest)
   } finally {
     orch.dispose()
+    await sqlDriver.close()
   }
 }, 20_000)

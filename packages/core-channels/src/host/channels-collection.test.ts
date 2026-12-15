@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { Context } from 'cordis'
 import { describe, it } from 'vitest'
 import { CollabStore } from '@biu/host-account/store'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { runWithSession } from '@biu/host-sessions/scope'
@@ -52,6 +53,7 @@ function createFixture() {
   ;(fakeCtx as unknown as { account: { store: CollabStore } }).account = { store }
 
   let llmCalls = 0
+  const sqlDriver = new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false })
   const service = new ChannelService(
     fakeCtx,
     () => ({
@@ -60,7 +62,7 @@ function createFixture() {
         return { content: 'auto reply', toolCalls: [] }
       },
     }),
-    { db },
+    { sqlDriver },
   )
   const collection = channelsCollection(service)
 
