@@ -180,11 +180,12 @@ test('automatically migrates legacy single-DB workspace rows losslessly into per
     // Seed legacy single-DB with 2 workspaces
     const legacyDb = openAndMigrateBiu(legacyPath, { foreignKeys: false })
     const legacyEventsDb = openAndMigrateEvents(legacyEventsPath)
+    const storeDriver = new SqliteAsyncDriver({ path: legacyPath })
     try {
-      const store = new CollabStore(legacyDb)
-      const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
-      const wsA = store.createWorkspace(alice.id, 'Legacy A')
-      const wsB = store.createWorkspace(alice.id, 'Legacy B')
+      const store = new CollabStore(storeDriver)
+      const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+      const wsA = await store.createWorkspaceAsync(alice.id, 'Legacy A')
+      const wsB = await store.createWorkspaceAsync(alice.id, 'Legacy B')
 
       // Pages + editor content + page_revisions + record_banners + banner_gallery
       legacyDb
@@ -195,8 +196,8 @@ test('automatically migrates legacy single-DB workspace rows losslessly into per
         .run('p-b', 'Page B', null, '[]', '', 200, 200)
       writeEditorContent(legacyDb, '/pages', 'p-a', 'Body of A')
       writeEditorContent(legacyDb, '/pages', 'p-b', 'Body of B')
-      store.attachAs(wsA.id, '/pages', 'p-a', alice.id)
-      store.attachAs(wsB.id, '/pages', 'p-b', alice.id)
+      await store.attachAsAsync(wsA.id, '/pages', 'p-a', alice.id)
+      await store.attachAsAsync(wsB.id, '/pages', 'p-b', alice.id)
       legacyDb
         .prepare(
           `INSERT INTO page_revisions (record_id, version, op, title, body, body_encoding, doc_json, doc_encoding, created_at, updated_at)
@@ -226,8 +227,8 @@ test('automatically migrates legacy single-DB workspace rows losslessly into per
       legacyDb
         .prepare('INSERT INTO agents (id, version, event_count, title, updated_at) VALUES (?, ?, ?, ?, ?)')
         .run('ag-b', 1, 1, 'Agent B', 200)
-      store.attachAs(wsA.id, '/agents', 'ag-a', alice.id)
-      store.attachAs(wsB.id, '/agents', 'ag-b', alice.id)
+      await store.attachAsAsync(wsA.id, '/agents', 'ag-a', alice.id)
+      await store.attachAsAsync(wsB.id, '/agents', 'ag-b', alice.id)
       legacyEventsDb
         .prepare('INSERT INTO events (session_id, seq, ts, type, event_json) VALUES (?, ?, ?, ?, ?)')
         .run('ag-a', 0, 100, 'user/message', JSON.stringify({ type: 'user/message', seq: 0, ts: 100, text: 'hi A', kind: 'wake' }))
@@ -301,15 +302,16 @@ test('automatically migrates legacy single-DB workspace rows losslessly into per
       }
 
       // CollabStore channel authorization reads from workspace shard seamlessly
-      assert.equal(store.authorization.matchesChannel(wsA.id, 'ch-a', alice.id), true)
-      assert.equal(store.listGrantableChannels(alice.id, wsA.id).some((c) => c.id === 'ch-a'), true)
+      assert.equal(await store.authorization.matchesChannelAsync(wsA.id, 'ch-a', alice.id), true)
+      assert.equal((await store.listGrantableChannelsAsync(alice.id, wsA.id)).some((c) => c.id === 'ch-a'), true)
 
       // Deleting workspace physically removes its shard directory
       const wsBDir = workspaceDataDir(wsB.id, root)
       assert.equal(existsSync(wsBDir), true)
-      store.deleteWorkspace(alice.id, wsB.id, 'Legacy B')
+      await store.deleteWorkspaceAsync(alice.id, wsB.id, 'Legacy B')
       assert.equal(existsSync(wsBDir), false)
     } finally {
+      await storeDriver.close()
       legacyEventsDb.close()
       legacyDb.close()
     }
@@ -357,8 +359,8 @@ test('ensureWorkspaceShardSeeded copies Yjs CRDT + page_block_index/cover tables
     mkdirSync(join(root, '.biu'), { recursive: true })
     const legacyDb = openAndMigrateBiu(legacyPath, { foreignKeys: false })
     try {
-      const collab = new CollabStore(legacyDb)
-      const alice = collab.register('Alice', Date.now(), 'pass123456', 'alice-yjs@example.com')
+      const collab = new CollabStore(new SqliteAsyncDriver({ path: legacyPath, db: legacyDb, ownsDb: false, migrate: false }))
+      const alice = await collab.registerAsync('Alice', Date.now(), 'pass123456', 'alice-yjs@example.com')
 
       // Seed page + Yjs snapshot/update + page_block_index + page_block_cover for ws_1 and ws_10
       for (const [wsId, pageId] of [
@@ -371,7 +373,7 @@ test('ensureWorkspaceShardSeeded copies Yjs CRDT + page_block_index/cover tables
         legacyDb
           .prepare('INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
           .run(pageId, `Title ${wsId}`, null, '[]', '', 100, 100)
-        collab.attachAs(wsId, '/pages', pageId, alice.id)
+        await collab.attachAsAsync(wsId, '/pages', pageId, alice.id)
         legacyDb
           .prepare(
             `INSERT INTO editor_yjs_snapshots (collection, record_id, snapshot_blob, head_seq, compacted_seq, projected_seq, updated_at)

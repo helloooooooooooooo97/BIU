@@ -8,6 +8,7 @@ import type { WebSocket } from 'ws'
 import * as observabilityPlugin from '@biu/host-observability'
 import type { DiagnosticsSnapshot, ObservabilityPort } from '@biu/host-runtime/ports'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { getObservabilityPort } from '@biu/host-runtime/ports'
 import * as llmPlugin from '@biu/host-llm'
 import * as toolsPlugin from '@biu/host-tools'
@@ -410,9 +411,13 @@ test('E2E: LLM, Subprocess, Jobs, Web, MCP hooks + late attach and dispose clean
 
   // 5. AccountService + DatabaseService cache stat registrations + dispose cleanup
   const dir = mkdtempSync(join(tmpdir(), 'biu-obs-caches-'))
-  cleanupFns.push(() => rmSync(dir, { recursive: true, force: true }))
+  const accountDriver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+  cleanupFns.push(async () => {
+    await accountDriver.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
   const acctFiber = ctx.plugin((inner) => {
-    new AccountService(inner, { sqlitePath: join(dir, 'biu.sqlite') })
+    new AccountService(inner, { sqlDriver: accountDriver })
   })
   const dbFiber = ctx.plugin((inner) => {
     new DatabaseService(inner)

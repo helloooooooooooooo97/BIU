@@ -674,6 +674,55 @@ test('abstraction boundary (Gate 7): zero @biu/host-runtime/sqlite-bridge or Sql
   )
 })
 
+test('abstraction boundary (Gate 8): zero @biu/host-runtime/sqlite-bridge or SqliteDbHandle in pure-async host packages and converted host-storage modules', () => {
+  const pureAsyncHostPackages = [
+    'host-account',
+    'host-sessions',
+    'host-observability',
+    'host-http',
+    'host-hub',
+    'host-drivers-cloud',
+  ]
+  const pureAsyncHostStorageFiles = [
+    'gc-assets.ts',
+    'yjs-storage.ts',
+    'yjs-room-manager.ts',
+    'yjs-room-registry.ts',
+  ].map((file) => join(HOST_STORAGE_DIR, file))
+
+  const targetFiles: string[] = []
+  for (const pkg of pureAsyncHostPackages) {
+    walkAllRuntimeSourceFiles(join(PACKAGES_DIR, pkg, 'src'), targetFiles)
+  }
+  for (const file of pureAsyncHostStorageFiles) {
+    assert.equal(existsSync(file), true, `Expected converted pure-async host-storage module to exist: ${toPosix(relative(REPO_ROOT, file))}`)
+    targetFiles.push(file)
+  }
+
+  const violations: string[] = []
+  for (const file of targetFiles) {
+    const text = readFileSync(file, 'utf8')
+    if (!text.includes('sqlite-bridge') && !text.includes('SqliteDbHandle')) continue
+    const rel = toPosix(relative(REPO_ROOT, file))
+    const sf = parseSourceFile(file, text)
+    for (const spec of extractModuleSpecifiers(sf)) {
+      if (spec === '@biu/host-runtime/sqlite-bridge' || spec.endsWith('/sqlite-bridge') || spec.endsWith('/sqlite-bridge.ts')) {
+        violations.push(`${rel} -> ${spec}`)
+      }
+    }
+    if (/\bSqliteDbHandle\b/.test(text)) {
+      violations.push(`${rel} -> forbidden SqliteDbHandle reference`)
+    }
+  }
+  violations.sort()
+
+  assert.deepEqual(
+    violations,
+    [],
+    `Pure-async host packages and converted host-storage modules must run purely on async SqlDriverPort with zero @biu/host-runtime/sqlite-bridge or SqliteDbHandle usage:\n${violations.join('\n')}`,
+  )
+})
+
 test('build-time bundle isolation: desktop Electron host bundle contains zero host-drivers-cloud or PostgreSQL modules', async () => {
   const result = await compilePackagedHost({ write: false, logLevel: 'silent' })
   assert.ok(result.metafile && Object.keys(result.metafile.inputs).length > 0)

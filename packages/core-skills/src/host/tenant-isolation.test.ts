@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Context, Service } from 'cordis'
-import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
@@ -248,7 +247,7 @@ test('core-skills allocates globally unique ids across workspaces and recovers f
   ctx.set('http', { route: () => {} } as never)
 
   const db = new DatabaseService(ctx)
-  const collab = new CollabStore(openAndMigrateBiu(join(root, 'biu.sqlite')))
+  const collab = new CollabStore(sqlDriver)
   class AccountBridge extends Service {
     store = collab
     authorization = collab.authorization
@@ -260,60 +259,64 @@ test('core-skills allocates globally unique ids across workspaces and recovers f
   await ctx.plugin(AccountBridge)
   await ctx.plugin(skillsPlugin)
 
-  const ada = collab.register('', Date.now(), 'secret1', 'skill-ada@example.com')
-  const bob = collab.register('', Date.now(), 'secret1', 'skill-bob@example.com')
-  const carol = collab.register('', Date.now(), 'secret1', 'skill-carol@example.com')
-  const wsA = collab.createWorkspace(ada.id, 'Skill WS A')
-  const wsB = collab.createWorkspace(bob.id, 'Skill WS B')
-  collab.addMemberByEmail(ada.id, wsA.id, carol.email)
-  collab.setActive(ada.id, wsA.id)
-  collab.setActive(carol.id, wsA.id)
-  collab.setActive(bob.id, wsB.id)
+  try {
+    const ada = await collab.registerAsync('', Date.now(), 'secret1', 'skill-ada@example.com')
+    const bob = await collab.registerAsync('', Date.now(), 'secret1', 'skill-bob@example.com')
+    const carol = await collab.registerAsync('', Date.now(), 'secret1', 'skill-carol@example.com')
+    const wsA = await collab.createWorkspaceAsync(ada.id, 'Skill WS A')
+    const wsB = await collab.createWorkspaceAsync(bob.id, 'Skill WS B')
+    await collab.addMemberByEmailAsync(ada.id, wsA.id, carol.email)
+    await collab.setActiveAsync(ada.id, wsA.id)
+    await collab.setActiveAsync(carol.id, wsA.id)
+    await collab.setActiveAsync(bob.id, wsB.id)
 
-  const asCtx = <T>(workspaceId: string, accountId: string, fn: () => T) =>
-    runWithRequestWorkspace(workspaceId, () => runWithAccount(accountId, fn))
+    const asCtx = <T>(workspaceId: string, accountId: string, fn: () => T) =>
+      runWithRequestWorkspace(workspaceId, () => runWithAccount(accountId, fn))
 
-  // 1. Pre-seed legacy collision: wsA owns /skills/new-skill and wsB has an orphan unattached new-skill.md on disk
-  asCtx(wsA.id, ada.id, () => {
-    collab.attach(wsA.id, '/skills', 'new-skill', Date.now(), { accessMode: 'private' })
-  })
-  const wsBDir = workspaceSkillRoot(wsB.id, root)
-  mkdirSync(wsBDir, { recursive: true })
-  writeFileSync(
-    join(wsBDir, 'new-skill.md'),
-    '---\nname: 新技能\ndescription: ""\nenabled: false\n---\n\n',
-    'utf8',
-  )
+    // 1. Pre-seed legacy collision: wsA owns /skills/new-skill and wsB has an orphan unattached new-skill.md on disk
+    await asCtx(wsA.id, ada.id, () =>
+      collab.attachAsync(wsA.id, '/skills', 'new-skill', Date.now(), { accessMode: 'private' }),
+    )
+    const wsBDir = workspaceSkillRoot(wsB.id, root)
+    mkdirSync(wsBDir, { recursive: true })
+    writeFileSync(
+      join(wsBDir, 'new-skill.md'),
+      '---\nname: 新技能\ndescription: ""\nenabled: false\n---\n\n',
+      'utf8',
+    )
 
-  // 2. Bob in wsB clicks 新建 -> skips orphan new-skill.md and succeeds without 409
-  const bobCreated = await asCtx(wsB.id, bob.id, () => db.create('/skills', [{}]))
-  const bobId = String(bobCreated.items[0]!.value.id)
-  assert.match(bobId, /^new-skill-[0-9a-f]{8}$/)
+    // 2. Bob in wsB clicks 新建 -> skips orphan new-skill.md and succeeds without 409
+    const bobCreated = await asCtx(wsB.id, bob.id, () => db.create('/skills', [{}]))
+    const bobId = String(bobCreated.items[0]!.value.id)
+    assert.match(bobId, /^new-skill-[0-9a-f]{8}$/)
 
-  // 3. Ada in wsA clicks 新建 -> gets her own draft id; clicking again reuses her draft
-  const adaFirst = await asCtx(wsA.id, ada.id, () => db.create('/skills', [{}]))
-  const adaId = String(adaFirst.items[0]!.value.id)
-  assert.match(adaId, /^new-skill-[0-9a-f]{8}$/)
-  assert.notEqual(adaId, bobId)
+    // 3. Ada in wsA clicks 新建 -> gets her own draft id; clicking again reuses her draft
+    const adaFirst = await asCtx(wsA.id, ada.id, () => db.create('/skills', [{}]))
+    const adaId = String(adaFirst.items[0]!.value.id)
+    assert.match(adaId, /^new-skill-[0-9a-f]{8}$/)
+    assert.notEqual(adaId, bobId)
 
-  const adaSecond = await asCtx(wsA.id, ada.id, () => db.create('/skills', [{}]))
-  assert.equal(String(adaSecond.items[0]!.value.id), adaId)
+    const adaSecond = await asCtx(wsA.id, ada.id, () => db.create('/skills', [{}]))
+    assert.equal(String(adaSecond.items[0]!.value.id), adaId)
 
-  // 4. Carol in the SAME workspace wsA clicks 新建 -> gets a distinct draft id (does not hijack Ada's private draft)
-  const carolFirst = await asCtx(wsA.id, carol.id, () => db.create('/skills', [{}]))
-  const carolId = String(carolFirst.items[0]!.value.id)
-  assert.match(carolId, /^new-skill-[0-9a-f]{8}$/)
-  assert.notEqual(carolId, adaId)
+    // 4. Carol in the SAME workspace wsA clicks 新建 -> gets a distinct draft id (does not hijack Ada's private draft)
+    const carolFirst = await asCtx(wsA.id, carol.id, () => db.create('/skills', [{}]))
+    const carolId = String(carolFirst.items[0]!.value.id)
+    assert.match(carolId, /^new-skill-[0-9a-f]{8}$/)
+    assert.notEqual(carolId, adaId)
 
-  // 5. Same explicit title/slug across two workspaces disambiguates cleanly instead of failing with 409
-  const wsANamed = await asCtx(wsA.id, ada.id, () =>
-    db.create('/skills', [{ title: 'PDF Helper', description: 'Workspace A helper' }]),
-  )
-  assert.equal(String(wsANamed.items[0]!.value.id), 'pdf-helper')
+    // 5. Same explicit title/slug across two workspaces disambiguates cleanly instead of failing with 409
+    const wsANamed = await asCtx(wsA.id, ada.id, () =>
+      db.create('/skills', [{ title: 'PDF Helper', description: 'Workspace A helper' }]),
+    )
+    assert.equal(String(wsANamed.items[0]!.value.id), 'pdf-helper')
 
-  const wsBNamed = await asCtx(wsB.id, bob.id, () =>
-    db.create('/skills', [{ title: 'PDF Helper', description: 'Workspace B helper' }]),
-  )
-  const wsBNamedId = String(wsBNamed.items[0]!.value.id)
-  assert.match(wsBNamedId, /^pdf-helper-[0-9a-f]{8}$/)
+    const wsBNamed = await asCtx(wsB.id, bob.id, () =>
+      db.create('/skills', [{ title: 'PDF Helper', description: 'Workspace B helper' }]),
+    )
+    const wsBNamedId = String(wsBNamed.items[0]!.value.id)
+    assert.match(wsBNamedId, /^pdf-helper-[0-9a-f]{8}$/)
+  } finally {
+    await sqlDriver.close()
+  }
 })
