@@ -4,10 +4,13 @@ import { mkdirSync, writeFileSync, readFileSync, existsSync, mkdtempSync, rename
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openSqlite } from '@biu/host-drivers-local/sqlite-raw'
+import { migrateDesktopDataDir } from '../../../host-drivers-local/src/host/sqlite/data-dir-migrate.ts'
 import { DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, LEGACY_PAGE_ROOT, PAGE_DB, PAGE_ROOT, dataHome, isOnlineRuntime, runWithWorkspace } from '@biu/host-runtime/data-paths'
+import { registerDataDirInitializer } from './data-dir-paths.ts'
 import { adoptPackedUserData, biuSqlitePath, dataDir, dataPath, invalidateDataDirCache, migrateDataDir, migrateLegacyPageDir, profilePath } from './data-dir.ts'
-import { adoptCasAssets } from './cas.ts'
 import { hashedAssetName, hashedAssetRel } from './asset-cas.ts'
+
+registerDataDirInitializer(migrateDesktopDataDir)
 
 test('runtime mode helpers read BIU_ONLINE lazily', () => {
   const previous = process.env.BIU_ONLINE
@@ -257,43 +260,6 @@ test('migrateDataDir folds leftover asset layers into CAS and rewrites refs', ()
   }
   assert.equal(att.name, hashed)
   assert.equal(att.storage, 'hash')
-  again.close()
-})
-
-test('adoptCasAssets ledgers doc files and block_refs from page_block_index', () => {
-  const root = mkdtempSync(join(tmpdir(), 'biu-doc-ledger-'))
-  const biu = join(root, DATA_DIR_NAME)
-  mkdirSync(join(biu, 'assets', 'doc'), { recursive: true })
-  writeFileSync(join(biu, 'assets', 'doc', '画板-edd9.json'), '{"ok":1}')
-  const db = openSqlite(join(biu, 'biu.sqlite'))
-  db.exec(`
-    CREATE TABLE pages (id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '', parent_id TEXT, depends_on_json TEXT NOT NULL DEFAULT '[]', emoji TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-    CREATE TABLE page_block_index (
-      page_id TEXT NOT NULL, block_id TEXT NOT NULL, kind TEXT NOT NULL, plugin TEXT NOT NULL DEFAULT '',
-      title TEXT NOT NULL, page_title TEXT NOT NULL DEFAULT '', data_json TEXT NOT NULL,
-      page_created_at INTEGER NOT NULL DEFAULT 0, page_updated_at INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (page_id, block_id)
-    );
-  `)
-  db.prepare(
-    `INSERT INTO page_block_index(page_id, block_id, kind, plugin, title, page_title, data_json, page_created_at, page_updated_at)
-     VALUES ('p000', 'edd9aaaa', 'excalidraw', 'page-excalidraw', '草图', '页', ?, 1, 1)`,
-  ).run(JSON.stringify({ assets: ['画板-edd9.json'] }))
-  db.close()
-  adoptCasAssets(biu)
-  const again = openSqlite(join(biu, 'biu.sqlite'))
-  const att = again.prepare('SELECT storage, kind, bytes FROM attachments WHERE name = ?').get('画板-edd9.json') as {
-    storage: string
-    kind: string
-    bytes: number
-  }
-  assert.equal(att.storage, 'name')
-  assert.equal(existsSync(join(biu, 'assets', 'doc')), false)
-  assert.equal(existsSync(join(biu, 'assets', 'name', '画板-edd9.json')), true)
-  assert.equal(att.kind, 'core')
-  assert.ok(att.bytes > 0)
-  const ref = again.prepare('SELECT source FROM block_refs WHERE name = ?').get('画板-edd9.json') as { source: string }
-  assert.equal(ref.source, 'block:edd9aaaa:core')
   again.close()
 })
 

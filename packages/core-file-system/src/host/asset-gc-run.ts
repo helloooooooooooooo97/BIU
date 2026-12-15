@@ -1,6 +1,5 @@
-import { dirname, extname } from 'node:path'
+import { extname } from 'node:path'
 import * as gcMod from '@biu/host-storage/gc'
-import { adoptCasAssets } from '@biu/host-storage/cas'
 import {
   gcCasAssets,
   listGcCandidatesAsync,
@@ -117,17 +116,11 @@ export async function purgeLegacyAssetGcNoticesAsync(sql: SqlDriverPort): Promis
   }
 }
 
-function adoptIfDurable(hooks: AssetGcHooks) {
-  if (hooks.sql.dialect === 'postgres') return
-  if (!hooks.sqlitePath || hooks.sqlitePath === ':memory:') return
-  adoptCasAssets(dirname(hooks.sqlitePath))
-}
-
 export async function runWorkspaceAssetGc(
   hooks: AssetGcHooks,
   opts?: { now?: number; gcModule?: AssetGcModuleLike },
 ) {
-  adoptIfDurable(hooks)
+  await hooks.sql.adoptLegacyAssets?.()
   const sql = resolveWorkspaceSql(hooks)
   await purgeLegacyAssetGcNoticesAsync(sql)
   const gcInput: GcCasAssetsOpts = { ...assetGcContext(hooks), now: opts?.now }
@@ -144,7 +137,7 @@ export async function previewWorkspaceAssetGc(
   hooks: AssetGcHooks,
   opts?: { now?: number; gcModule?: AssetGcModuleLike },
 ) {
-  adoptIfDurable(hooks)
+  await hooks.sql.adoptLegacyAssets?.()
   const gcInput: GcCasAssetsOpts = { ...assetGcContext(hooks), now: opts?.now }
   const mod = opts?.gcModule ?? (gcMod as unknown as AssetGcModuleLike)
   return (mod.previewGcCasAssetsAsync ?? (previewGcCasAssetsAsync as unknown as (o: GcCasAssetsOpts) => ReturnType<typeof previewGcCasAssetsAsync>))(gcInput)

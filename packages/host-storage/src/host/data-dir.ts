@@ -6,15 +6,8 @@ import {
   LEGACY_PAGE_ROOT,
   PAGE_ASSETS,
   PAGE_ROOT,
-  currentRequestWorkspaceId,
   dataHome,
 } from '@biu/host-runtime/data-paths'
-import { assertSqliteAllowed } from '@biu/host-runtime/env'
-import {
-  getLocalSqliteBridge,
-  requireLocalSqliteBridge,
-  type SqliteDbHandle,
-} from '@biu/host-runtime/sqlite-bridge'
 import {
   assetsRootPath,
   biuSqlitePath,
@@ -134,29 +127,6 @@ export function migrateDataDir(parent: string): string {
   mkdirSync(dest, { recursive: true })
   rememberInitializedDataDir(parent, dest)
   return dest
-}
-
-/** 判断指定空间的分片库文件是否已存在。 */
-export function workspaceShardExists(workspaceId: string, parent = dataHome()): boolean {
-  return getLocalSqliteBridge()?.workspaceShardExistsForBase(biuSqlitePath(parent), workspaceId) ?? false
-}
-
-/** 打开当前或指定空间的 `biu.sqlite` 分片（仅限本地桌面模式；云端必须使用 SqlDriverPort）。 */
-export function openWorkspaceBiu(
-  workspaceId = currentRequestWorkspaceId(),
-  opts?: { parent?: string; foreignKeys?: boolean; checkpointOnOpen?: boolean },
-): SqliteDbHandle {
-  assertSqliteAllowed()
-  return requireLocalSqliteBridge('openWorkspaceBiu').openWorkspaceBiuForBase(
-    biuSqlitePath(opts?.parent ?? dataHome()),
-    workspaceId,
-    opts,
-  )
-}
-
-/** 关闭并物理删除指定空间的 SQLite 分片目录。 */
-export function deleteWorkspaceShard(workspaceId: string, parent = dataHome()): boolean {
-  return getLocalSqliteBridge()?.deleteWorkspaceShardForBase(biuSqlitePath(parent), workspaceId) ?? false
 }
 
 /** WAL 的 -shm / -wal 会在检查点之后消失。两边同时迁移时，列目录和复制之间它可能已经没了。 */
