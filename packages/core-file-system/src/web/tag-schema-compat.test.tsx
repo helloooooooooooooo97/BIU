@@ -132,7 +132,7 @@ describe('tag field type compatibility & archived value preservation', () => {
       const patched = coerceTagPatch(
         { tags: ['tag-1'], values: { 'tag-1': { prio: 'P0' } } },
         current,
-        (id) => packs.get(id),
+        (id) => packs.get(id) ?? null,
       )
       await store.writeRecordTagAsync('/pages', 'p1', patched, '页面1')
       assert.equal((await store.recordTagAsync('/pages', 'p1'))?.values['tag-1']?.prio, 'P0')
@@ -142,7 +142,7 @@ describe('tag field type compatibility & archived value preservation', () => {
       const cleaned = coerceTagPatch(
         { tags: ['tag-1'], values: { 'tag-1': { deadline: null } } },
         (await store.recordTagAsync('/pages', 'p1'))!,
-        (id) => packs.get(id),
+        (id) => packs.get(id) ?? null,
       )
       await store.writeRecordTagAsync('/pages', 'p1', cleaned, '页面1')
       assert.equal((await store.recordTagAsync('/pages', 'p1'))?.values['tag-1']?.prio, 'P0')

@@ -9,11 +9,12 @@ import * as Y from 'yjs'
 import { removeAwarenessStates, type Awareness } from 'y-protocols/awareness'
 import { openSqlite } from '@biu/host-drivers-local/sqlite-raw'
 import { migrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import {
-  listEditorBlocks,
-  mutateEditorBlock,
-  readEditorYjsSnapshot,
-  writeEditorContent,
+  listEditorBlocksAsync,
+  mutateEditorBlockAsync,
+  readEditorYjsSnapshotAsync,
+  writeEditorContentAsync,
 } from '@biu/host-storage/editor-content'
 import { YjsRoomManager } from '@biu/host-storage/yjs-room-manager'
 import { yDocToEditorDoc } from '@biu/host-storage/yjs-doc-codec'
@@ -48,6 +49,7 @@ type GatewayHandle = {
   attachSocket(socket: unknown, opts?: { accountId?: string; workspaceId?: string }): void
   revokeDocAccess(docPath: string, opts?: { accountId?: string; workspaceId?: string }): number
   flushPendingProjections(): void
+  flushPendingProjectionsAsync(): Promise<void>
   dispose(): void
 }
 
@@ -275,6 +277,7 @@ function setupGateway(opts: {
   if (!opts.sqliteDb) {
     migrateBiu(sqliteDb)
   }
+  const sqlDriver = new SqliteAsyncDriver({ db: sqliteDb, path: ':memory:', ownsDb: false, migrate: false })
   const ctx = new Context()
   const roomManager = new YjsRoomManager()
   const readonlyAccounts = opts.readonlyAccounts ?? new Set<string>()
@@ -305,18 +308,19 @@ function setupGateway(opts: {
         },
       },
       tags: {
-        ensure: () => sqliteDb,
-        isDeleted: () => false,
+        driverFor: () => sqlDriver,
+        isDeletedAsync: async () => false,
       },
     },
     {
       roomManager,
       realtime: opts.realtime,
+      sqlDriver,
       mountHttpWs: false,
       projectDebounceMs: 15,
-    },
+    } as Parameters<typeof opts.createGateway>[1],
   )
-  return { sqliteDb, ctx, roomManager, gateway }
+  return { sqliteDb, sqlDriver, ctx, roomManager, gateway }
 }
 
 type ManagedTipTapPeer = {
@@ -454,7 +458,7 @@ describe('Multi-user Yjs collaboration & fan-out stress suite', () => {
     const workspaceId = 'ws-multi-5'
     const readonlyAccounts = new Set(['acc-viewer-dave'])
 
-    const { sqliteDb, roomManager, gateway } = setupGateway({
+    const { sqliteDb, sqlDriver, roomManager, gateway } = setupGateway({
       recordId,
       readonlyAccounts,
       createGateway,
@@ -474,8 +478,8 @@ describe('Multi-user Yjs collaboration & fan-out stress suite', () => {
 
     const peers: ManagedTipTapPeer[] = []
     try {
-      writeEditorContent(
-        sqliteDb,
+      await writeEditorContentAsync(
+        sqlDriver,
         '/pages',
         recordId,
         '',
@@ -490,7 +494,7 @@ describe('Multi-user Yjs collaboration & fan-out stress suite', () => {
         },
       )
 
-      const seedSnap = readEditorYjsSnapshot(sqliteDb, '/pages', recordId)
+      const seedSnap = await readEditorYjsSnapshotAsync(sqlDriver, '/pages', recordId)
       assert.ok(seedSnap)
       const seedB64 = uint8ToBase64(seedSnap.state)
 
@@ -592,7 +596,7 @@ describe('Multi-user Yjs collaboration & fan-out stress suite', () => {
       )
 
       // Server-side Agent concurrently updates blk00004 (origin = 'agent')
-      mutateEditorBlock(sqliteDb, '/pages', recordId, {
+      await mutateEditorBlockAsync(sqlDriver, '/pages', recordId, {
         op: 'replace_block',
         blockId: 'blk00004',
         markdown: 'Agent-Zone: [Agent-Synced]',
@@ -636,10 +640,10 @@ describe('Multi-user Yjs collaboration & fan-out stress suite', () => {
         assert.equal(carol.session.getStatus().status, 'synced')
       })
       await waitForQuiescence(() => activity)
-      gateway.flushPendingProjections()
+      await gateway.flushPendingProjectionsAsync()
 
       // Verify ALL 5 peers (including read-only Viewer) + SQLite Room converged byte-for-byte
-      const roomDoc = yDocToEditorDoc(roomManager.openRoom(sqliteDb, '/pages', recordId).ydoc)
+      const roomDoc = yDocToEditorDoc((await roomManager.openRoomAsync(sqlDriver, '/pages', recordId)).ydoc)
       const roomCanonical = JSON.stringify(roomDoc)
       const roomText = extractParagraphTexts(roomDoc).join('\n')
 
@@ -677,7 +681,7 @@ describe('Multi-user Yjs collaboration & fan-out stress suite', () => {
       })
 
       // 5) Hard refresh: 6th fresh client boots from SQLite yjsSnapshot & immediately gets replayed active cursors
-      const latestSnap = readEditorYjsSnapshot(sqliteDb, '/pages', recordId)
+      const latestSnap = await readEditorYjsSnapshotAsync(sqlDriver, '/pages', recordId)
       assert.ok(latestSnap)
       const fresh = createManagedTipTapPeer({
         name: 'Fresh-Tab',
@@ -707,7 +711,7 @@ describe('Multi-user Yjs collaboration & fan-out stress suite', () => {
       )
 
       // Projected editor_blocks table also matches all converged paragraphs
-      const projected = listEditorBlocks(sqliteDb, '/pages', recordId)
+      const projected = await listEditorBlocksAsync(sqlDriver, '/pages', recordId)
       assert.ok(projected.length >= 4)
     } finally {
       for (const p of peers) p.destroy()
@@ -722,16 +726,16 @@ describe('Multi-user Yjs collaboration & fan-out stress suite', () => {
     const docPath = `/pages/${recordId}`
     const workspaceId = 'ws-multi-tab'
 
-    const { sqliteDb, gateway } = setupGateway({
+    const { sqliteDb, sqlDriver, gateway } = setupGateway({
       recordId,
       createGateway,
     })
 
-    writeEditorContent(sqliteDb, '/pages', recordId, '', {
+    await writeEditorContentAsync(sqlDriver, '/pages', recordId, '', {
       doc: makeInitialDoc([{ id: 'blkmt001', text: 'MultiTab:' }]),
       ensureYjs: true,
     })
-    const seedSnap = readEditorYjsSnapshot(sqliteDb, '/pages', recordId)
+    const seedSnap = await readEditorYjsSnapshotAsync(sqlDriver, '/pages', recordId)
     assert.ok(seedSnap)
     const seedB64 = uint8ToBase64(seedSnap.state)
 
@@ -878,14 +882,13 @@ describe('Multi-user Yjs collaboration & fan-out stress suite', () => {
 
     const sqliteDb = openSqlite(':memory:')
     migrateBiu(sqliteDb)
-    writeEditorContent(sqliteDb, '/pages', recordId, '', {
-      doc: makeInitialDoc([{ id: 'blkxpd01', text: 'CrossPod:' }]),
-      ensureYjs: true,
-    })
-
     const bus = new InMemoryRealtimeBus()
     const pod1 = setupGateway({ recordId, realtime: bus, sqliteDb, createGateway })
     const pod2 = setupGateway({ recordId, realtime: bus, sqliteDb, createGateway })
+    await writeEditorContentAsync(pod1.sqlDriver, '/pages', recordId, '', {
+      doc: makeInitialDoc([{ id: 'blkxpd01', text: 'CrossPod:' }]),
+      ensureYjs: true,
+    })
 
     const counterA: FrameCounter = {
       clientToServerUpdates: 0,
@@ -991,7 +994,7 @@ describe('Multi-user Yjs collaboration & fan-out stress suite', () => {
       readonlyAccounts.add(`acc-ro-${v}`)
     }
 
-    const { sqliteDb, roomManager, gateway } = setupGateway({
+    const { sqliteDb, sqlDriver, roomManager, gateway } = setupGateway({
       recordId,
       readonlyAccounts,
       createGateway,
@@ -1019,11 +1022,11 @@ describe('Multi-user Yjs collaboration & fan-out stress suite', () => {
       })),
       { id: 'blkagt00', text: 'Agent:' },
     ]
-    writeEditorContent(sqliteDb, '/pages', recordId, '', {
+    await writeEditorContentAsync(sqlDriver, '/pages', recordId, '', {
       doc: makeInitialDoc(seedParagraphs),
       ensureYjs: true,
     })
-    const seedSnap = readEditorYjsSnapshot(sqliteDb, '/pages', recordId)
+    const seedSnap = await readEditorYjsSnapshotAsync(sqlDriver, '/pages', recordId)
     assert.ok(seedSnap)
     const seedB64 = uint8ToBase64(seedSnap.state)
 
@@ -1116,7 +1119,7 @@ describe('Multi-user Yjs collaboration & fan-out stress suite', () => {
 
         // Interleave Agent writes on rounds 0..4
         if (round < 5) {
-          mutateEditorBlock(sqliteDb, '/pages', recordId, {
+          await mutateEditorBlockAsync(sqlDriver, '/pages', recordId, {
             op: 'replace_block',
             blockId: 'blkagt00',
             markdown: `Agent: [agent-r${round}]`,
@@ -1146,13 +1149,13 @@ describe('Multi-user Yjs collaboration & fan-out stress suite', () => {
 
       await waitForQuiescence(() => activity, 40, 8000)
       const totalBurstMs = performance.now() - burstStart
-      gateway.flushPendingProjections()
+      await gateway.flushPendingProjectionsAsync()
 
       // 1) All 5 forbidden viewer writes rejected
       assert.equal(counter.permissionErrors, VIEWERS, `expected ${VIEWERS} read-only rejections`)
 
       // 2) Server Room contains ALL 150 writer tokens + latest Agent token + ZERO forbidden tokens
-      const roomDoc = yDocToEditorDoc(roomManager.openRoom(sqliteDb, '/pages', recordId).ydoc)
+      const roomDoc = yDocToEditorDoc((await roomManager.openRoomAsync(sqlDriver, '/pages', recordId)).ydoc)
       const roomCanonical = JSON.stringify(roomDoc)
       const fullText = extractParagraphTexts(roomDoc).join('\n')
 
@@ -1178,7 +1181,7 @@ describe('Multi-user Yjs collaboration & fan-out stress suite', () => {
       }
 
       // 4) Hard-refresh 21st client loads from SQLite snapshot and matches 100% identically
-      const finalSnap = readEditorYjsSnapshot(sqliteDb, '/pages', recordId)
+      const finalSnap = await readEditorYjsSnapshotAsync(sqlDriver, '/pages', recordId)
       assert.ok(finalSnap)
       const freshDoc = new Y.Doc({ gc: true })
       Y.applyUpdate(freshDoc, finalSnap.state)

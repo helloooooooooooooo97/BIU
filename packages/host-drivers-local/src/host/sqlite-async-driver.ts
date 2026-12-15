@@ -252,7 +252,7 @@ export class SqliteAsyncDriver implements SqlDriverPort {
   forWorkspace(workspaceId: string): SqlDriverPort {
     const ws = String(workspaceId ?? '').trim()
     const root = this.root
-    if (!ws) return root
+    if (!ws || !root.ownsDb) return root
     const basePath = root.resolveBaseSqlitePath()
     if (!basePath || basePath === ':memory:' || !isWorkspaceShardingEnabled()) {
       return root

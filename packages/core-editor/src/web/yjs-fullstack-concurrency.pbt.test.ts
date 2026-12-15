@@ -13,18 +13,19 @@ import { TextSelection } from '@tiptap/pm/state'
 import { currentAccountId } from '@biu/host-runtime/data-paths'
 import type { RealtimeBusPort, RealtimeMessage } from '@biu/host-runtime/ports'
 import { createLatestSchema, openSqlite } from '@biu/host-drivers-local/sqlite-raw'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import {
-  listEditorBlocks,
-  mutateEditorBlock,
-  readEditorYjsSnapshot,
-  writeEditorContent,
+  listEditorBlocksAsync,
+  mutateEditorBlockAsync,
+  readEditorYjsSnapshotAsync,
+  writeEditorContentAsync,
 } from '@biu/host-storage/editor-content'
 import { yDocToEditorDoc } from '@biu/host-storage/yjs-doc-codec'
 import { YjsRoomManager } from '@biu/host-storage/yjs-room-manager'
 import {
-  compactYjsDoc,
-  loadYjsDocState,
-  readYjsWatermarks,
+  compactYjsDocAsync,
+  loadYjsDocStateAsync,
+  readYjsWatermarksAsync,
 } from '@biu/host-storage/yjs-storage'
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import {
@@ -183,12 +184,14 @@ function makeInitialDoc(): EditorDoc {
 
 function createGatewayDeps(opts: {
   sqliteDb: DatabaseSync
+  sqlitePath?: string
   recordId: string
   permissions?: Map<string, AccountPerm>
 }): {
   ctx: Context
   db: unknown
   tags: unknown
+  sqlDriver: SqliteAsyncDriver
   permissions: Map<string, AccountPerm>
 } {
   const ctx = new Context()
@@ -246,12 +249,13 @@ function createGatewayDeps(opts: {
     },
   }
 
+  const sqlDriver = new SqliteAsyncDriver({ db: opts.sqliteDb, path: opts.sqlitePath ?? ':memory:', ownsDb: false, migrate: false })
   const tags = {
-    ensure: () => opts.sqliteDb,
-    isDeleted: () => false,
+    driverFor: () => sqlDriver,
+    isDeletedAsync: async () => false,
   }
 
-  return { ctx, db, tags, permissions }
+  return { ctx, db, tags, sqlDriver, permissions }
 }
 
 /**
@@ -772,13 +776,13 @@ const agentOpArb: fc.Arbitrary<AgentOp> = fc.oneof(
   }),
 )
 
-function applyAgentOp(
-  sqliteDb: DatabaseSync,
+async function applyAgentOp(
+  sqlDriver: SqliteAsyncDriver,
   roomManager: YjsRoomManager,
   recordId: string,
   op: AgentOp,
-): void {
-  const room = roomManager.openRoom(sqliteDb, COLLECTION, recordId)
+): Promise<void> {
+  const room = await roomManager.openRoomAsync(sqlDriver, COLLECTION, recordId)
   const curDoc = normalizeEditorDoc(yDocToEditorDoc(room.ydoc)).doc
   const topBlocks = curDoc.content
   if (topBlocks.length === 0) return
@@ -787,7 +791,7 @@ function applyAgentOp(
     if (topBlocks.length >= 24) return
     const after = topBlocks[op.idx % topBlocks.length]!
     const afterBlockId = editorNodeBlockId(after)
-    mutateEditorBlock(sqliteDb, COLLECTION, recordId, {
+    await mutateEditorBlockAsync(sqlDriver, COLLECTION, recordId, {
       op: 'insert_block',
       afterBlockId: afterBlockId || undefined,
       markdown: op.markdown,
@@ -799,7 +803,7 @@ function applyAgentOp(
     const target = topBlocks[op.idx % topBlocks.length]!
     const blockId = editorNodeBlockId(target)
     if (!blockId) return
-    mutateEditorBlock(sqliteDb, COLLECTION, recordId, {
+    await mutateEditorBlockAsync(sqlDriver, COLLECTION, recordId, {
       op: 'replace_block',
       blockId,
       markdown: op.markdown,
@@ -812,7 +816,7 @@ function applyAgentOp(
     const target = topBlocks[op.idx % topBlocks.length]!
     const blockId = editorNodeBlockId(target)
     if (!blockId) return
-    mutateEditorBlock(sqliteDb, COLLECTION, recordId, {
+    await mutateEditorBlockAsync(sqlDriver, COLLECTION, recordId, {
       op: 'delete_block',
       blockId,
     })
@@ -826,7 +830,7 @@ function applyAgentOp(
       const target = editorBlocks[op.idx % editorBlocks.length]!
       const blockId = editorNodeBlockId(target)
       if (!blockId) return
-      mutateEditorBlock(sqliteDb, COLLECTION, recordId, {
+      await mutateEditorBlockAsync(sqlDriver, COLLECTION, recordId, {
         op: 'patch_block',
         blockId,
         data: { title: `Patched-${op.tag}`, patchedBy: 'agent' },
@@ -838,7 +842,7 @@ function applyAgentOp(
       const target = headings[op.idx % headings.length]!
       const blockId = editorNodeBlockId(target)
       if (!blockId) return
-      mutateEditorBlock(sqliteDb, COLLECTION, recordId, {
+      await mutateEditorBlockAsync(sqlDriver, COLLECTION, recordId, {
         op: 'patch_block',
         blockId,
         attrs: { level: ((op.idx % 3) + 1) as 1 | 2 | 3 },
@@ -1023,12 +1027,12 @@ describe('Fullstack Concurrency PBT', () => {
 
             try {
               const seedDoc = makeInitialDoc()
-              writeEditorContent(sqliteDb, COLLECTION, recordId, '', {
+              await writeEditorContentAsync(deps.sqlDriver, COLLECTION, recordId, '', {
                 doc: seedDoc,
                 ensureYjs: true,
               })
 
-              const prefetch = readEditorYjsSnapshot(sqliteDb, COLLECTION, recordId)
+              const prefetch = await readEditorYjsSnapshotAsync(deps.sqlDriver, COLLECTION, recordId)
               const prefetchB64 = prefetch ? uint8ToBase64(prefetch.state) : undefined
 
               peerA = await createManagedPeer({
@@ -1060,7 +1064,7 @@ describe('Fullstack Concurrency PBT', () => {
               for (let i = 0; i < steps.length; i += 1) {
                 const step = steps[i]!
                 if (i === 3) {
-                  const room = roomManager.openRoom(sqliteDb, COLLECTION, recordId)
+                  const room = await roomManager.openRoomAsync(deps.sqlDriver, COLLECTION, recordId)
                   rollbackSnapshot = cloneEditorNode(
                     normalizeEditorDoc(yDocToEditorDoc(room.ydoc)).doc,
                   )
@@ -1077,7 +1081,7 @@ describe('Fullstack Concurrency PBT', () => {
                     }
                     break
                   case 'agent':
-                    applyAgentOp(sqliteDb, roomManager, recordId, step.op)
+                    await applyAgentOp(deps.sqlDriver, roomManager, recordId, step.op)
                     break
                   case 'disconnectB':
                     peerB.disconnect()
@@ -1088,15 +1092,15 @@ describe('Fullstack Concurrency PBT', () => {
                     await waitForNetworkQuiescence(() => activityCount)
                     break
                   case 'compact':
-                    compactYjsDoc(sqliteDb, COLLECTION, recordId, { minUpdates: 1 })
+                    await compactYjsDocAsync(deps.sqlDriver, COLLECTION, recordId, { minUpdates: 1 })
                     break
                   case 'project':
-                    roomManager.projectRoom(sqliteDb, COLLECTION, recordId)
+                    await roomManager.projectRoomAsync(deps.sqlDriver, COLLECTION, recordId)
                     break
                   case 'rollback':
                     if (!rollbackUsed) {
                       rollbackUsed = true
-                      writeEditorContent(sqliteDb, COLLECTION, recordId, '', {
+                      await writeEditorContentAsync(deps.sqlDriver, COLLECTION, recordId, '', {
                         doc: rollbackSnapshot,
                         skipMerge: true,
                         yjsOrigin: 'history-rollback',
@@ -1129,10 +1133,10 @@ describe('Fullstack Concurrency PBT', () => {
               }
 
               // Final projection to SQLite derived tables
-              roomManager.projectRoom(sqliteDb, COLLECTION, recordId)
+              await roomManager.projectRoomAsync(deps.sqlDriver, COLLECTION, recordId)
 
-              const room = roomManager.openRoom(sqliteDb, COLLECTION, recordId)
-              const loaded = loadYjsDocState(sqliteDb, COLLECTION, recordId, { autoGenesis: false })
+              const room = await roomManager.openRoomAsync(deps.sqlDriver, COLLECTION, recordId)
+              const loaded = await loadYjsDocStateAsync(deps.sqlDriver, COLLECTION, recordId, { autoGenesis: false })
               try {
                 // I9 SEC Convergence: Y.Doc CRDT state equivalence across Peer A, Peer B, Room, SQLite
                 assertYDocsEquivalent(peerA.session.ydoc, peerB.session.ydoc, `run#${runIdx} peerA<->peerB`)
@@ -1144,7 +1148,7 @@ describe('Fullstack Concurrency PBT', () => {
                 const jsonB = editorToCanonicalJson(peerB.editor)
                 const jsonRoom = yDocToCanonicalJson(room.ydoc)
                 const jsonSqlite = yDocToCanonicalJson(loaded.ydoc)
-                const derivedBlocks = listEditorBlocks(sqliteDb, COLLECTION, recordId)
+                const derivedBlocks = await listEditorBlocksAsync(deps.sqlDriver, COLLECTION, recordId)
                 const jsonDerived = canonicalDocJson(blockRowsToDoc(derivedBlocks))
 
                 assert.equal(jsonA, jsonB, `run#${runIdx}: Peer A editor.state.doc !== Peer B editor.state.doc`)
@@ -1172,7 +1176,7 @@ describe('Fullstack Concurrency PBT', () => {
                   .get(COLLECTION, recordId) as { cnt: number }
                 assert.equal(snapCount.cnt, 1, `run#${runIdx} [I6]: exactly 1 genesis snapshot row`)
 
-                const wm = readYjsWatermarks(sqliteDb, COLLECTION, recordId)
+                const wm = await readYjsWatermarksAsync(deps.sqlDriver, COLLECTION, recordId)
                 assert.ok(wm, `run#${runIdx}: watermarks row must exist`)
                 assert.ok(
                   wm.compactedSeq >= 0 && wm.compactedSeq <= wm.headSeq,
@@ -1307,7 +1311,7 @@ describe('Fullstack Concurrency PBT', () => {
 
             try {
               const seedDoc = makeInitialDoc()
-              writeEditorContent(sqliteDb, COLLECTION, recordId, '', {
+              await writeEditorContentAsync(deps.sqlDriver, COLLECTION, recordId, '', {
                 doc: seedDoc,
                 ensureYjs: true,
               })
@@ -1370,7 +1374,7 @@ describe('Fullstack Concurrency PBT', () => {
                     applyEditorOp(peerA.editor, step.op)
                     break
                   case 'agent':
-                    applyAgentOp(sqliteDb, roomManager, recordId, step.op)
+                    await applyAgentOp(deps.sqlDriver, roomManager, recordId, step.op)
                     break
                   case 'viewerForgeValid': {
                     const forged = craftMaliciousUpdate(
@@ -1460,10 +1464,10 @@ describe('Fullstack Concurrency PBT', () => {
               }
 
               await waitForNetworkQuiescence(() => activityCount, 50)
-              roomManager.projectRoom(sqliteDb, COLLECTION, recordId)
+              await roomManager.projectRoomAsync(deps.sqlDriver, COLLECTION, recordId)
 
-              const room = roomManager.openRoom(sqliteDb, COLLECTION, recordId)
-              const loaded = loadYjsDocState(sqliteDb, COLLECTION, recordId, { autoGenesis: false })
+              const room = await roomManager.openRoomAsync(deps.sqlDriver, COLLECTION, recordId)
+              const loaded = await loadYjsDocStateAsync(deps.sqlDriver, COLLECTION, recordId, { autoGenesis: false })
               try {
                 // Authorized writer (Peer A), Server Room, SQLite, and derived editor_blocks must converge 100%
                 assertYDocsEquivalent(peerA.session.ydoc, room.ydoc, `Suite2-run#${runIdx} peerA<->room`)
@@ -1473,7 +1477,7 @@ describe('Fullstack Concurrency PBT', () => {
                 const jsonRoom = yDocToCanonicalJson(room.ydoc)
                 const jsonSqlite = yDocToCanonicalJson(loaded.ydoc)
                 const jsonDerived = canonicalDocJson(
-                  blockRowsToDoc(listEditorBlocks(sqliteDb, COLLECTION, recordId)),
+                  blockRowsToDoc(await listEditorBlocksAsync(deps.sqlDriver, COLLECTION, recordId)),
                 )
 
                 assert.equal(jsonA, jsonRoom, `Suite2-run#${runIdx}: Peer A !== Server Room`)
@@ -1625,8 +1629,8 @@ describe('Fullstack Concurrency PBT', () => {
             const rmPod1 = new YjsRoomManager({ compactionThreshold: 8 })
             const rmPod2 = new YjsRoomManager({ compactionThreshold: 8 })
 
-            const deps1 = createGatewayDeps({ sqliteDb: dbPod1, recordId })
-            const deps2 = createGatewayDeps({ sqliteDb: dbPod2, recordId })
+            const deps1 = createGatewayDeps({ sqliteDb: dbPod1, sqlitePath, recordId })
+            const deps2 = createGatewayDeps({ sqliteDb: dbPod2, sqlitePath, recordId })
 
             const gwPod1 = createYjsWsGateway(
               { ctx: deps1.ctx, db: deps1.db, tags: deps1.tags },
@@ -1647,7 +1651,7 @@ describe('Fullstack Concurrency PBT', () => {
 
             try {
               const seedDoc = makeInitialDoc()
-              writeEditorContent(dbPod1, COLLECTION, recordId, '', {
+              await writeEditorContentAsync(deps1.sqlDriver, COLLECTION, recordId, '', {
                 doc: seedDoc,
                 ensureYjs: true,
               })
@@ -1693,13 +1697,13 @@ describe('Fullstack Concurrency PBT', () => {
                     bus.redeliverHistoricalAt(step.idx)
                     break
                   case 'compactPod':
-                    compactYjsDoc(step.pod === 1 ? dbPod1 : dbPod2, COLLECTION, recordId, {
+                    await compactYjsDocAsync(step.pod === 1 ? deps1.sqlDriver : deps2.sqlDriver, COLLECTION, recordId, {
                       minUpdates: 1,
                     })
                     break
                   case 'projectPod':
-                    if (step.pod === 1) rmPod1.projectRoom(dbPod1, COLLECTION, recordId)
-                    else rmPod2.projectRoom(dbPod2, COLLECTION, recordId)
+                    if (step.pod === 1) await rmPod1.projectRoomAsync(deps1.sqlDriver, COLLECTION, recordId)
+                    else await rmPod2.projectRoomAsync(deps2.sqlDriver, COLLECTION, recordId)
                     break
                 }
 
@@ -1709,24 +1713,28 @@ describe('Fullstack Concurrency PBT', () => {
               }
 
               // Drain all local WS frames, flush chaos bus out-of-order, redeliver a duplicate burst, and drain again
-              await waitForNetworkQuiescence(() => activityCount, 50)
-              bus.flushAllOutOfOrder(flushSeed)
-              await waitForNetworkQuiescence(() => activityCount, 50)
-              // Extra out-of-order drain in case peer delivery triggered any follow-up
-              bus.flushAllOutOfOrder(flushSeed + 7)
+              for (let drain = 0; drain < 6; drain += 1) {
+                await waitForNetworkQuiescence(() => activityCount, 50)
+                if (bus.pending.length === 0) break
+                bus.flushAllOutOfOrder(flushSeed + drain * 7)
+              }
               for (let r = 0; r < Math.min(4, bus.history.length); r += 1) {
                 bus.redeliverHistoricalAt(flushSeed + r)
               }
-              await waitForNetworkQuiescence(() => activityCount, 50)
+              for (let drain = 0; drain < 4; drain += 1) {
+                await waitForNetworkQuiescence(() => activityCount, 50)
+                if (bus.pending.length === 0) break
+                bus.flushAllOutOfOrder(flushSeed + 100 + drain)
+              }
 
               // Final compaction & projection across pods
-              compactYjsDoc(dbPod1, COLLECTION, recordId, { minUpdates: 1 })
-              rmPod1.projectRoom(dbPod1, COLLECTION, recordId)
-              rmPod2.projectRoom(dbPod2, COLLECTION, recordId)
+              await compactYjsDocAsync(deps1.sqlDriver, COLLECTION, recordId, { minUpdates: 1 })
+              await rmPod1.projectRoomAsync(deps1.sqlDriver, COLLECTION, recordId)
+              await rmPod2.projectRoomAsync(deps2.sqlDriver, COLLECTION, recordId)
 
-              const room1 = rmPod1.openRoom(dbPod1, COLLECTION, recordId)
-              const room2 = rmPod2.openRoom(dbPod2, COLLECTION, recordId)
-              const loaded = loadYjsDocState(dbPod1, COLLECTION, recordId, { autoGenesis: false })
+              const room1 = await rmPod1.openRoomAsync(deps1.sqlDriver, COLLECTION, recordId)
+              const room2 = await rmPod2.openRoomAsync(deps2.sqlDriver, COLLECTION, recordId)
+              const loaded = await loadYjsDocStateAsync(deps1.sqlDriver, COLLECTION, recordId, { autoGenesis: false })
               try {
                 // Bit-level Yjs CRDT state equivalence across both Pods, both Clients, and SQLite
                 assertYDocsEquivalent(room1.ydoc, room2.ydoc, `Suite3-run#${runIdx} pod1<->pod2`)
@@ -1741,7 +1749,7 @@ describe('Fullstack Concurrency PBT', () => {
                 const jsonPod2 = yDocToCanonicalJson(room2.ydoc)
                 const jsonSqlite = yDocToCanonicalJson(loaded.ydoc)
                 const jsonDerived = canonicalDocJson(
-                  blockRowsToDoc(listEditorBlocks(dbPod1, COLLECTION, recordId)),
+                  blockRowsToDoc(await listEditorBlocksAsync(deps1.sqlDriver, COLLECTION, recordId)),
                 )
 
                 assert.equal(jsonA, jsonB, `Suite3-run#${runIdx}: Peer A !== Peer B`)
@@ -1763,7 +1771,7 @@ describe('Fullstack Concurrency PBT', () => {
                 })
 
                 // I7 / I8 SQLite watermarks
-                const wm = readYjsWatermarks(dbPod1, COLLECTION, recordId)
+                const wm = await readYjsWatermarksAsync(deps1.sqlDriver, COLLECTION, recordId)
                 assert.ok(wm, `Suite3-run#${runIdx}: watermarks row must exist`)
                 assert.ok(
                   wm.compactedSeq >= 0 && wm.compactedSeq <= wm.headSeq,

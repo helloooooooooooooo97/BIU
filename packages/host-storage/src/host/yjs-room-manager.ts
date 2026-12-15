@@ -822,25 +822,35 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
     let deduped = false
     let dedupUpdate: Uint8Array | null = null
 
-    Y.applyUpdate(room.ydoc, blob, origin)
-
-    if (!opts?.skipDedup) {
-      const dedup = deduplicateYDocBlockIds(room.ydoc, 'server-dedup')
-      if (dedup.changed && dedup.update && dedup.update.byteLength > 0) {
-        deduped = true
-        dedupUpdate = dedup.update
-        broadcastUpdates.push(dedup.update)
+    const applyInMemory = () => {
+      Y.applyUpdate(room.ydoc, blob, origin)
+      if (!opts?.skipDedup) {
+        const dedup = deduplicateYDocBlockIds(room.ydoc, 'server-dedup')
+        if (dedup.changed && dedup.update && dedup.update.byteLength > 0) {
+          deduped = true
+          dedupUpdate = dedup.update
+          broadcastUpdates.push(dedup.update)
+        }
       }
     }
 
     let docSeq = room.headSeq
     const shouldPersistIncoming = !opts?.skipPersist
-    const shouldPersistDedup = Boolean(dedupUpdate && (shouldPersistIncoming || opts?.persistDedupOnly))
-    if (shouldPersistIncoming || shouldPersistDedup) {
+    if (!shouldPersistIncoming) {
+      applyInMemory()
+    }
+    const shouldPersistDedup = () =>
+      Boolean(dedupUpdate && (shouldPersistIncoming || opts?.persistDedupOnly))
+
+    if (shouldPersistIncoming || shouldPersistDedup()) {
       const entry = this.lookupEntryAsync(driver, collection, recordId)
       try {
         const persistInConn = async (conn: SqlDriverPort | SqlTx) => {
           if (shouldPersistIncoming) {
+            // Mutate room.ydoc inside the DB transaction so concurrent external writes
+            // (e.g. mutateEditorBlockAsync / writeEditorContentAsync) never observe a half-applied
+            // in-memory Y.Doc between reading baseDoc and reconciling back into room.ydoc.
+            applyInMemory()
             const prevHeadSeq = room.headSeq
             const persisted = await appendYjsUpdateAsync(conn, collection, recordId, blob, origin, {
               transaction: false,
@@ -854,7 +864,7 @@ export class YjsRoomManager implements YjsRoomManagerRegistryHandle {
             room.projectedSeq = persisted.projectedSeq
           }
 
-          if (shouldPersistDedup && dedupUpdate) {
+          if (shouldPersistDedup() && dedupUpdate) {
             const prevHeadSeq = room.headSeq
             const dedupPersisted = await appendYjsUpdateAsync(
               conn,

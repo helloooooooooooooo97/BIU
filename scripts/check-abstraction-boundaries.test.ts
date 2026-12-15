@@ -646,6 +646,34 @@ test('abstraction boundary (Gate 6): S3BlobDriver must not hash pod-local absolu
   )
 })
 
+test('abstraction boundary (Gate 7): zero @biu/host-runtime/sqlite-bridge or SqliteDbHandle imports across all packages/core-* business plugins', () => {
+  const violations: string[] = []
+  for (const pkg of readdirSync(PACKAGES_DIR).sort()) {
+    if (!pkg.startsWith('core-') && !pkg.startsWith('cap-')) continue
+    for (const file of walkAllRuntimeSourceFiles(join(PACKAGES_DIR, pkg, 'src'))) {
+      const text = readFileSync(file, 'utf8')
+      if (!text.includes('sqlite-bridge') && !text.includes('SqliteDbHandle')) continue
+      const rel = toPosix(relative(REPO_ROOT, file))
+      const sf = parseSourceFile(file, text)
+      for (const spec of extractModuleSpecifiers(sf)) {
+        if (spec === '@biu/host-runtime/sqlite-bridge' || spec.endsWith('/sqlite-bridge') || spec.endsWith('/sqlite-bridge.ts')) {
+          violations.push(`${rel} -> ${spec}`)
+        }
+      }
+      if (/\bSqliteDbHandle\b/.test(text)) {
+        violations.push(`${rel} -> forbidden SqliteDbHandle reference`)
+      }
+    }
+  }
+  violations.sort()
+
+  assert.deepEqual(
+    violations,
+    [],
+    `Core/capability business packages must run purely on async SqlDriverPort with zero @biu/host-runtime/sqlite-bridge or SqliteDbHandle usage:\n${violations.join('\n')}`,
+  )
+})
+
 test('build-time bundle isolation: desktop Electron host bundle contains zero host-drivers-cloud or PostgreSQL modules', async () => {
   const result = await compilePackagedHost({ write: false, logLevel: 'silent' })
   assert.ok(result.metafile && Object.keys(result.metafile.inputs).length > 0)
