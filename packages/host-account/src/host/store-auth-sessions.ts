@@ -12,10 +12,8 @@ import {
   CollabError,
   DEFAULT_MCP_CREDENTIAL_MS,
   DEFAULT_SESSION_MS,
-  hashPassword,
   hashPasswordAsync,
   id,
-  verifyPassword,
   verifyPasswordAsync,
   type Account,
   type Workspace,
@@ -35,11 +33,8 @@ export type AuthMemberSummary = {
 }
 
 export type AuthSessionDeps = {
-  listWorkspaces: (accountId: string) => Workspace[]
   listWorkspacesAsync: (accountId: string) => Promise<Workspace[]>
-  createWorkspace: (ownerId: string, name: string, now?: number, ownTransaction?: boolean) => Workspace
   createWorkspaceAsync: (ownerId: string, name: string, now?: number, tx?: SqlTx) => Promise<Workspace>
-  listMembers: (actorId: string, workspaceId: string, now?: number) => AuthMemberSummary[]
   listMembersAsync: (actorId: string, workspaceId: string, now?: number) => Promise<AuthMemberSummary[]>
   findMemberAsync?: (actorId: string, workspaceId: string, memberId: string, now?: number) => Promise<AuthMemberSummary | null>
 }
@@ -58,10 +53,6 @@ export class AuthSessionStore {
     private readonly deps: AuthSessionDeps,
   ) {}
 
-  private get db() {
-    return this.core.db
-  }
-
   private get sql() {
     return this.core.sql
   }
@@ -72,16 +63,14 @@ export class AuthSessionStore {
     if (prev !== undefined && prev >= now) return
     target.set(sessionId, now)
     if (this.pendingAuthLastSeen.size + this.pendingGuestLastSeen.size >= LAST_SEEN_FLUSH_BATCH_SIZE) {
-      if (this.core.hasExplicitSqlDriver) void this.flushLastSeenUpdatesAsync()
-      else this.flushLastSeenUpdates()
+      void this.flushLastSeenUpdatesAsync()
       return
     }
     if (!this.lastSeenFlushTimer) {
       this.lastSeenFlushTimer = setTimeout(() => {
         this.lastSeenFlushTimer = null
         this.core.runInBackgroundContext('account:last-seen-flush', () => {
-          if (this.core.hasExplicitSqlDriver) void this.flushLastSeenUpdatesAsync()
-          else this.flushLastSeenUpdates()
+          void this.flushLastSeenUpdatesAsync()
         })
       }, LAST_SEEN_FLUSH_MS)
       this.lastSeenFlushTimer.unref?.()
@@ -117,50 +106,6 @@ export class AuthSessionStore {
           )
         }
       })
-      return authEntries.length + guestEntries.length
-    } catch {
-      return 0
-    }
-  }
-
-  /** Flush coalesced `last_seen_at` session updates and micro-batched activity logs in SQLite. */
-  flushLastSeenUpdates(): number {
-    this.core.flushActivityLog()
-    if (this.lastSeenFlushTimer) {
-      clearTimeout(this.lastSeenFlushTimer)
-      this.lastSeenFlushTimer = null
-    }
-    const authCount = this.pendingAuthLastSeen.size
-    const guestCount = this.pendingGuestLastSeen.size
-    if (authCount === 0 && guestCount === 0) return 0
-    const authEntries = authCount > 0 ? [...this.pendingAuthLastSeen.entries()] : []
-    const guestEntries = guestCount > 0 ? [...this.pendingGuestLastSeen.entries()] : []
-    this.pendingAuthLastSeen.clear()
-    this.pendingGuestLastSeen.clear()
-    try {
-      this.db.exec('BEGIN IMMEDIATE')
-      try {
-        if (authEntries.length > 0) {
-          const stmt = this.db.prepare(
-            'UPDATE auth_sessions SET last_seen_at = ? WHERE id = ? AND COALESCE(last_seen_at, 0) < ?',
-          )
-          for (const [sessionId, ts] of authEntries) stmt.run(ts, sessionId, ts)
-        }
-        if (guestEntries.length > 0) {
-          const stmt = this.db.prepare(
-            'UPDATE guest_sessions SET last_seen_at = ? WHERE id = ? AND COALESCE(last_seen_at, 0) < ?',
-          )
-          for (const [sessionId, ts] of guestEntries) stmt.run(ts, sessionId, ts)
-        }
-        this.db.exec('COMMIT')
-      } catch (error) {
-        try {
-          this.db.exec('ROLLBACK')
-        } catch {
-          /* ignore */
-        }
-        throw error
-      }
       return authEntries.length + guestEntries.length
     } catch {
       return 0
@@ -255,80 +200,6 @@ export class AuthSessionStore {
     }
   }
 
-  register(name: string, now = Date.now(), password = '', email = ''): Account & { token: string } {
-    const secret = password.trim()
-    const normalized = email.trim().toLowerCase()
-    if (secret && secret.length < 6) throw new CollabError('密码至少 6 位', 400)
-    if (secret && !normalized) throw new CollabError('邮箱不能为空', 400)
-    if (normalized && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) throw new CollabError('邮箱格式不对', 400)
-    if (normalized) {
-      const taken = this.db.prepare('SELECT id FROM accounts WHERE email = ?').get(normalized) as { id: string } | undefined
-      if (taken) throw new CollabError('这个邮箱已经注册过', 409)
-    }
-    const trimmed = name.trim() || normalized
-    if (!trimmed) throw new CollabError('名字不能为空', 400)
-    const account = {
-      id: id('acc'),
-      name: trimmed,
-      email: normalized,
-      avatar: '',
-      token: randomBytes(24).toString('hex'),
-      createdAt: now,
-    }
-    this.db
-      .prepare('INSERT INTO accounts (id, name, token, password_hash, created_at, email, password_recall, avatar) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(account.id, account.name, account.token, secret ? hashPassword(secret) : '', account.createdAt, normalized || null, '', '')
-    this.core.invalidateAccountCaches(account.id)
-    return account
-  }
-
-  login(email: string, password: string, deviceName = '浏览器'): Account & { token: string } {
-    const normalized = email.trim().toLowerCase()
-    const row = this.db
-      .prepare(
-        'SELECT id, name, email, avatar, token, password_hash, password_recall, created_at, must_change_password FROM accounts WHERE email = ?',
-      )
-      .get(normalized) as
-      | {
-          id: string
-          name: string
-          email: string
-          avatar: string | null
-          token: string
-          password_hash: string
-          password_recall: string | null
-          created_at: number
-          must_change_password: number
-        }
-      | undefined
-    if (!row) throw new CollabError('账号不存在', 401)
-    if (!row.password_hash || !verifyPassword(password, row.password_hash)) {
-      throw new CollabError('密码不正确', 401)
-    }
-    let session: { id: string; token: string; expiresAt: number }
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
-      session = this.openSession(row.id, deviceName.slice(0, 120))
-      this.db.exec('COMMIT')
-    } catch (error) {
-      try {
-        this.db.exec('ROLLBACK')
-      } catch {
-        /* ignore */
-      }
-      throw error
-    }
-    this.core.noteActiveAccount(row.id)
-    return {
-      id: row.id,
-      name: row.name,
-      email: row.email,
-      avatar: row.avatar ?? '',
-      token: session.token,
-      createdAt: row.created_at,
-      mustChangePassword: Boolean(row.must_change_password),
-    }
-  }
 
   async assertPasswordAsync(accountId: string, password: string): Promise<void> {
     const row = await this.sql.queryOne<{ password_hash: string }>(
@@ -373,235 +244,6 @@ export class AuthSessionStore {
   }
 
   /** 登录后停在自己的工作区。还没有的话建一个空的。 */
-  enter(accountId: string) {
-    const rows = this.deps.listWorkspaces(accountId)
-    const current = this.core.accountActiveWorkspace(accountId)
-    const next =
-      current && rows.some((row) => row.id === current)
-        ? current
-        : (rows[0]?.id ?? this.deps.createWorkspace(accountId, '我的工作区').id)
-    this.core.rememberActive(accountId, next)
-    return next
-  }
-
-  openSession(accountId: string, deviceName = '', expiresAt: number | null = null, now = Date.now()) {
-    const token = randomBytes(24).toString('hex')
-    const sessionId = id('ses')
-    const expiration = expiresAt ?? now + DEFAULT_SESSION_MS
-    this.db
-      .prepare(
-        `INSERT INTO auth_sessions (id, account_id, token_hash, device_name, expires_at, revoked_at, created_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
-      )
-      .run(sessionId, accountId, this.core.digestToken(token), deviceName, expiration, now, now)
-    return { id: sessionId, token, expiresAt: expiration }
-  }
-
-  tenantForRecord(collection: string, recordId: string) {
-    const row = this.db
-      .prepare(
-        `SELECT workspace_id, owner_account_id FROM resource_policies
-         WHERE collection = ? AND record_id = ? LIMIT 1`,
-      )
-      .get(collection, recordId) as { workspace_id: string; owner_account_id: string } | undefined
-    return row ? { workspaceId: row.workspace_id, accountId: row.owner_account_id } : null
-  }
-
-  revokeMcpForMember(accountId: string, workspaceId: string, now = Date.now()) {
-    this.db
-      .prepare('UPDATE mcp_credentials SET revoked_at = ? WHERE account_id = ? AND workspace_id = ? AND revoked_at IS NULL')
-      .run(now, accountId, workspaceId)
-  }
-
-  accountByToken(token: string, now = Date.now()): Account | null {
-    const authzMode = getRuntimePolicy().authzMode
-    const cached = this.core.tokenAuthCache.get(token)
-    if (cached) {
-      const fresh = now >= cached.cachedAt && now - cached.cachedAt < TOKEN_AUTH_CACHE_TTL_MS
-      const unexpired = !cached.expiresAt || cached.expiresAt > now
-      if (fresh && unexpired && cached.authzMode === authzMode) {
-        this.core.tokenAuthCacheHits += 1
-        if (cached.sessionId && (!cached.lastSeenAt || now - cached.lastSeenAt >= LAST_SEEN_TOUCH_MS)) {
-          this.queueLastSeenTouch(cached.kind, cached.sessionId, now)
-          cached.lastSeenAt = now
-        }
-        return { ...cached.account }
-      }
-      this.core.tokenAuthCache.delete(token)
-    }
-    this.core.tokenAuthCacheMisses += 1
-    const session = this.db
-      .prepare(
-        `SELECT a.id, a.name, a.email, a.avatar, a.created_at, a.must_change_password,
-                s.id AS session_id, s.expires_at, s.revoked_at, s.last_seen_at
-         FROM auth_sessions s
-         JOIN accounts a ON a.id = s.account_id
-         WHERE s.token_hash = ?`,
-      )
-      .get(this.core.digestToken(token)) as
-      | {
-          id: string
-          name: string
-          email: string | null
-          avatar: string | null
-          created_at: number
-          must_change_password: number
-          session_id: string
-          expires_at: number | null
-          revoked_at: number | null
-          last_seen_at: number | null
-        }
-      | undefined
-    if (session) {
-      if (session.revoked_at || (session.expires_at && session.expires_at <= now)) return null
-      let lastSeenAt = Math.max(Number(session.last_seen_at ?? 0), this.pendingAuthLastSeen.get(session.session_id) ?? 0)
-      if (!lastSeenAt || now - lastSeenAt >= LAST_SEEN_TOUCH_MS) {
-        this.queueLastSeenTouch('auth', session.session_id, now)
-        lastSeenAt = now
-      }
-      const account: Account = {
-        id: session.id,
-        name: session.name,
-        email: session.email ?? '',
-        avatar: session.avatar ?? '',
-        createdAt: session.created_at,
-        mustChangePassword: Boolean(session.must_change_password),
-      }
-      setBounded(
-        this.core.tokenAuthCache,
-        token,
-        {
-          account,
-          kind: 'auth',
-          sessionId: session.session_id,
-          expiresAt: session.expires_at ?? null,
-          lastSeenAt,
-          cachedAt: now,
-          authzMode,
-        },
-        TOKEN_AUTH_CACHE_MAX_ENTRIES,
-      )
-      return { ...account }
-    }
-    const row = this.db
-      .prepare(
-        `SELECT a.id, a.name, a.email, a.avatar, a.created_at,
-                gs.id AS guest_session_id, gs.expires_at, gs.revoked_at, gs.last_seen_at
-         FROM accounts a
-         LEFT JOIN guest_sessions gs ON gs.account_id = a.id
-         WHERE a.token = ?`,
-      )
-      .get(token) as
-      | {
-          id: string
-          name: string
-          email: string | null
-          avatar: string | null
-          created_at: number
-          guest_session_id?: string
-          expires_at?: number
-          revoked_at?: number | null
-          last_seen_at?: number | null
-        }
-      | undefined
-    if (!row) return null
-    if (authzMode === 'rbac' && !row.guest_session_id) return null
-    let lastSeenAt = row.guest_session_id
-      ? Math.max(Number(row.last_seen_at ?? 0), this.pendingGuestLastSeen.get(row.guest_session_id) ?? 0)
-      : Number(row.last_seen_at ?? 0)
-    if (row.guest_session_id) {
-      if (row.revoked_at || Number(row.expires_at) <= now) return null
-      if (!lastSeenAt || now - lastSeenAt >= LAST_SEEN_TOUCH_MS) {
-        this.queueLastSeenTouch('guest', row.guest_session_id, now)
-        lastSeenAt = now
-      }
-    }
-    const account: Account = {
-      id: row.id,
-      name: row.name,
-      email: row.email ?? '',
-      avatar: row.avatar ?? '',
-      createdAt: row.created_at,
-    }
-    setBounded(
-      this.core.tokenAuthCache,
-      token,
-      {
-        account,
-        kind: 'guest',
-        sessionId: row.guest_session_id,
-        expiresAt: row.guest_session_id ? Number(row.expires_at ?? 0) : null,
-        lastSeenAt,
-        cachedAt: now,
-        authzMode,
-      },
-      TOKEN_AUTH_CACHE_MAX_ENTRIES,
-    )
-    return { ...account }
-  }
-
-  /** 解析会话令牌对应的会话标识（用于签发与会话生命周期绑定的短效票据）。 */
-  sessionIdByToken(token: string, now = Date.now()): string | null {
-    const raw = String(token ?? '').trim()
-    if (!raw) return null
-    const auth = this.db
-      .prepare('SELECT id, expires_at, revoked_at FROM auth_sessions WHERE token_hash = ?')
-      .get(this.core.digestToken(raw)) as
-      | { id: string; expires_at: number | null; revoked_at: number | null }
-      | undefined
-    if (auth) {
-      if (auth.revoked_at || (auth.expires_at && auth.expires_at <= now)) return null
-      return auth.id
-    }
-    const row = this.db
-      .prepare(
-        `SELECT a.id, gs.id AS guest_session_id, gs.expires_at, gs.revoked_at
-         FROM accounts a
-         LEFT JOIN guest_sessions gs ON gs.account_id = a.id
-         WHERE a.token = ?`,
-      )
-      .get(raw) as
-      | { id: string; guest_session_id?: string | null; expires_at?: number | null; revoked_at?: number | null }
-      | undefined
-    if (!row) return null
-    if (row.guest_session_id) {
-      if (row.revoked_at || (row.expires_at && Number(row.expires_at) <= now)) return null
-      return `guest:${row.guest_session_id}`
-    }
-    if (getRuntimePolicy().authzMode === 'rbac') return null
-    return `legacy:${this.core.digestToken(raw).slice(0, 24)}`
-  }
-
-  /** 校验指定账号的会话标识当前是否仍有效（未吊销、未过期）。 */
-  isSessionActive(accountId: string, sessionId: string, now = Date.now()): boolean {
-    const acc = String(accountId ?? '').trim()
-    const sid = String(sessionId ?? '').trim()
-    if (!acc || !sid) return false
-    if (sid.startsWith('guest:')) {
-      const guestId = sid.slice('guest:'.length)
-      const row = this.db
-        .prepare('SELECT expires_at, revoked_at FROM guest_sessions WHERE id = ? AND account_id = ?')
-        .get(guestId, acc) as { expires_at: number | null; revoked_at: number | null } | undefined
-      return Boolean(row && !row.revoked_at && (!row.expires_at || Number(row.expires_at) > now))
-    }
-    if (sid.startsWith('legacy:')) {
-      if (getRuntimePolicy().authzMode === 'rbac') return false
-      const expectedDigest = sid.slice('legacy:'.length)
-      const row = this.db
-        .prepare('SELECT token FROM accounts WHERE id = ?')
-        .get(acc) as { token?: string | null } | undefined
-      if (!row?.token) return false
-      return this.core.digestToken(row.token).slice(0, 24) === expectedDigest
-    }
-    const row = this.db
-      .prepare('SELECT expires_at, revoked_at FROM auth_sessions WHERE id = ? AND account_id = ?')
-      .get(sid, acc) as { expires_at: number | null; revoked_at: number | null } | undefined
-    return Boolean(row && !row.revoked_at && (!row.expires_at || Number(row.expires_at) > now))
-  }
-
-  // ---------------------------------------------------------------------------
-  // Native Async SqlDriverPort Auth, Session, MCP & Activity Methods
-  // ---------------------------------------------------------------------------
 
   async saveAccountProfileAsync(accountId: string, patch: { name?: string; avatar?: string }): Promise<Account> {
     const row = await this.sql.queryOne<{

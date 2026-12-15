@@ -3,19 +3,19 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'vitest'
-import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount } from '@biu/host-runtime/data-paths'
 import { CollabStore } from './store.ts'
 
 function setupStore() {
   const dir = mkdtempSync(join(tmpdir(), 'biu-access-req-'))
-  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
-  const store = new CollabStore(db)
+  const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+  const store = new CollabStore(driver)
   return {
-    db,
+    driver,
     store,
-    cleanup: () => {
-      db.close()
+    cleanup: async () => {
+      await driver.close()
       rmSync(dir, { recursive: true, force: true })
     },
   }
@@ -24,19 +24,19 @@ function setupStore() {
 test('access request lifecycle: submit, deduplicate pending, approve with role adjustment, and reject concurrent re-approval', async () => {
   const { store, cleanup } = setupStore()
   try {
-    const ada = store.register('Ada', 1, 'secret1', 'ada@example.com')
-    const bob = store.register('Bob', 2, 'secret1', 'bob@example.com')
-    const cara = store.register('Cara', 3, 'secret1', 'cara@example.com')
-    const ws = store.createWorkspace(ada.id, 'Team')
-    store.addMemberByEmail(ada.id, ws.id, bob.email)
-    store.addMemberByEmail(ada.id, ws.id, cara.email)
-    store.setActive(ada.id, ws.id)
-    store.setActive(bob.id, ws.id)
-    store.setActive(cara.id, ws.id)
+    const ada = await store.registerAsync('Ada', 1, 'secret1', 'ada@example.com')
+    const bob = await store.registerAsync('Bob', 2, 'secret1', 'bob@example.com')
+    const cara = await store.registerAsync('Cara', 3, 'secret1', 'cara@example.com')
+    const ws = await store.createWorkspaceAsync(ada.id, 'Team')
+    await store.addMemberByEmailAsync(ada.id, ws.id, bob.email)
+    await store.addMemberByEmailAsync(ada.id, ws.id, cara.email)
+    await store.setActiveAsync(ada.id, ws.id)
+    await store.setActiveAsync(bob.id, ws.id)
+    await store.setActiveAsync(cara.id, ws.id)
 
-    runWithAccount(ada.id, () => store.attach(ws.id, '/pages', 'doc-1', 10, { accessMode: 'private' }))
+    await runWithAccount(ada.id, () => store.attachAsync(ws.id, '/pages', 'doc-1', 10, { accessMode: 'private' }))
     // Cara is explicit manager on doc-1
-    store.authorization.grant(
+    await store.authorization.grantAsync(
       ada.id,
       { type: 'record', workspaceId: ws.id, collection: '/pages', recordId: 'doc-1' },
       'account',
@@ -92,7 +92,7 @@ test('access request lifecycle: submit, deduplicate pending, approve with role a
     )
 
     // Bob now has viewer access, can request upgrade to editor, but cannot re-request viewer
-    const authRead = store.authorization.authorize(
+    const authRead = await store.authorization.authorizeAsync(
       { type: 'account', accountId: bob.id, workspaceId: ws.id },
       'resource:read',
       { type: 'record', workspaceId: ws.id, collection: '/pages', recordId: 'doc-1' },
@@ -115,31 +115,35 @@ test('access request lifecycle: submit, deduplicate pending, approve with role a
     const cancelled = await runWithAccount(bob.id, () => store.cancelAccessRequestAsync(bob.id, upgrade.request!.id, 140))
     assert.equal(cancelled.status, 'cancelled')
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
 test('access request enforces oracle protection, external share policy, guest/viewer caps, and /agents ceiling', async () => {
-  const { db, store, cleanup } = setupStore()
+  const { driver, store, cleanup } = setupStore()
   try {
-    const ada = store.register('Ada', 1, 'secret1', 'guard-ada@example.com')
-    const bob = store.register('Bob', 2, 'secret1', 'guard-bob@example.com')
-    const viewerUser = store.register('View', 3, 'secret1', 'guard-viewer@example.com')
-    const ext = store.register('Ext', 4, 'secret1', 'guard-ext@example.com')
-    const wsA = store.createWorkspace(ada.id, 'WS A')
-    const wsB = store.createWorkspace(bob.id, 'WS B')
-    store.addMemberByEmail(ada.id, wsA.id, bob.email)
-    store.addMemberByEmail(ada.id, wsA.id, viewerUser.email)
-    store.updateMemberRole(ada.id, wsA.id, viewerUser.id, 'viewer')
-    store.addMemberByEmail(ada.id, wsA.id, ext.email)
-    db.prepare(`UPDATE workspace_members SET member_kind = 'external' WHERE workspace_id = ? AND account_id = ?`).run(wsA.id, ext.id)
-    store.setActive(ada.id, wsA.id)
-    store.setActive(bob.id, wsA.id)
-    store.setActive(viewerUser.id, wsA.id)
-    store.setActive(ext.id, wsA.id)
+    const ada = await store.registerAsync('Ada', 1, 'secret1', 'guard-ada@example.com')
+    const bob = await store.registerAsync('Bob', 2, 'secret1', 'guard-bob@example.com')
+    const viewerUser = await store.registerAsync('View', 3, 'secret1', 'guard-viewer@example.com')
+    const ext = await store.registerAsync('Ext', 4, 'secret1', 'guard-ext@example.com')
+    const wsA = await store.createWorkspaceAsync(ada.id, 'WS A')
+    const wsB = await store.createWorkspaceAsync(bob.id, 'WS B')
+    await store.addMemberByEmailAsync(ada.id, wsA.id, bob.email)
+    await store.addMemberByEmailAsync(ada.id, wsA.id, viewerUser.email)
+    await store.updateMemberRoleAsync(ada.id, wsA.id, viewerUser.id, 'viewer')
+    await store.addMemberByEmailAsync(ada.id, wsA.id, ext.email)
+    await driver.execute(`UPDATE workspace_members SET member_kind = 'external' WHERE workspace_id = ? AND account_id = ?`, [
+      wsA.id,
+      ext.id,
+    ])
+    store.invalidateWorkspaceCaches(wsA.id)
+    await store.setActiveAsync(ada.id, wsA.id)
+    await store.setActiveAsync(bob.id, wsA.id)
+    await store.setActiveAsync(viewerUser.id, wsA.id)
+    await store.setActiveAsync(ext.id, wsA.id)
 
-    runWithAccount(ada.id, () => store.attach(wsA.id, '/agents', 'ag-1', 10, { accessMode: 'private' }))
-    runWithAccount(ada.id, () => store.attach(wsA.id, '/plugins', 'plug-1', 10, { accessMode: 'private' }))
+    await runWithAccount(ada.id, () => store.attachAsync(wsA.id, '/agents', 'ag-1', 10, { accessMode: 'private' }))
+    await runWithAccount(ada.id, () => store.attachAsync(wsA.id, '/plugins', 'plug-1', 10, { accessMode: 'private' }))
 
     // Non-existent record or record in another workspace: silent submitted=true, delivered=false (no oracle)
     const missing = await runWithAccount(bob.id, () => store.createAccessRequestAsync(bob.id, '/pages', 'no-such-id', 'viewer'))
@@ -147,12 +151,12 @@ test('access request enforces oracle protection, external share policy, guest/vi
     assert.equal(missing.delivered, false)
     assert.equal(missing.request, null)
 
-    store.setActive(bob.id, wsB.id)
+    await store.setActiveAsync(bob.id, wsB.id)
     const crossWs = await runWithAccount(bob.id, () => store.createAccessRequestAsync(bob.id, '/plugins', 'plug-1', 'viewer'))
     assert.equal(crossWs.submitted, true)
     assert.equal(crossWs.delivered, false)
     assert.equal(crossWs.request, null)
-    store.setActive(bob.id, wsA.id)
+    await store.setActiveAsync(bob.id, wsA.id)
 
     // Personal-only /notices collection rejected
     await assert.rejects(
@@ -182,6 +186,6 @@ test('access request enforces oracle protection, external share policy, guest/vi
       /禁止对外分享/,
     )
   } finally {
-    cleanup()
+    await cleanup()
   }
 })

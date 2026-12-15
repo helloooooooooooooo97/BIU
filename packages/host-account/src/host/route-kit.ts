@@ -1,9 +1,5 @@
-import { existsSync } from 'node:fs'
 import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
-import { eventsSqlitePath } from '@biu/host-storage/data-dir'
-import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
-import { assertSqliteAllowed } from '@biu/host-runtime/env'
 import { createSqlParams, executeNativeOrFallback } from '@biu/host-storage/sql-portable'
 import { getCloudBridgePort, getSqlDriverPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
@@ -78,22 +74,6 @@ export async function relayAccount(
   return bridge.relayAccount(route, localAccountId, path, opts)
 }
 
-export function purgeSessionEvents(sessionIds: string[]) {
-  assertSqliteAllowed()
-  if (!sessionIds.length) return
-  const path = eventsSqlitePath()
-  if (!existsSync(path)) return
-  const db = requireLocalSqliteBridge('host-account:route-kit').openAndMigrateEvents(path)
-  try {
-    const stmt = db.prepare('DELETE FROM events WHERE session_id = ?')
-    for (const id of sessionIds) stmt.run(id)
-  } catch {
-    /* 事件库还没有这张表时，空间记录本身已经删除。 */
-  } finally {
-    db.close()
-  }
-}
-
 export async function purgeSessionEventsAsync(
   ctx: Context,
   workspaceId: string,
@@ -101,10 +81,7 @@ export async function purgeSessionEventsAsync(
 ): Promise<void> {
   if (!sessionIds.length) return
   const driver = getSqlDriverPort(ctx)
-  if (!driver) {
-    purgeSessionEvents(sessionIds)
-    return
-  }
+  if (!driver) return
   // On PostgreSQL, `dropWorkspace(workspaceId)` already dropped the workspace events schema CASCADE;
   // also clean up any legacy rows in the root events schema without touching SQLite files.
   const eventsDriver = driver.dialect === 'postgres' ? driver.forEvents() : driver.forEvents(workspaceId)
@@ -119,10 +96,9 @@ export async function purgeSessionEventsAsync(
 
 export type RouteMethod = Parameters<Context['http']['route']>[0]
 export type RouteArg = Parameters<Parameters<Context['http']['route']>[2]>[0]
-export type AuthenticatedAccount = NonNullable<ReturnType<AccountService['store']['accountByToken']>>
+export type AuthenticatedAccount = NonNullable<Awaited<ReturnType<AccountService['store']['accountByTokenAsync']>>>
 
 export type AccountRouteKit = {
-  actor: (route: RouteContext) => AuthenticatedAccount
   actorAsync: (route: RouteContext) => Promise<AuthenticatedAccount>
   requireCollaborativeWorkspace: (workspaceId: string) => void
   handledRoute: (
@@ -147,14 +123,6 @@ export function createAccountRouteKit(
   broadcastAccessChange: (workspaceId: string, scope: 'views' | 'records', path?: string) => void,
   broadcastRecordAccessChange: (workspaceId: string, collection: string, recordId: string) => void,
 ): AccountRouteKit {
-  const actor = (route: RouteContext): AuthenticatedAccount => {
-    const token = bearer(route)
-    const found = token ? account.store.accountByToken(token) : null
-    if (!found) throw new CollabError('需要登录', 401)
-    rememberLogin(route, token)
-    return found
-  }
-
   const actorAsync = async (route: RouteContext): Promise<AuthenticatedAccount> => {
     const token = bearer(route)
     const found = token ? await account.store.accountByTokenAsync(token) : null
@@ -187,7 +155,6 @@ export function createAccountRouteKit(
     handledRoute(method, path, async (route) => fn(route, await actorAsync(route)), options)
 
   return {
-    actor,
     actorAsync,
     requireCollaborativeWorkspace,
     handledRoute,

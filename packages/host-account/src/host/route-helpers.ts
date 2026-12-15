@@ -1,4 +1,4 @@
-import type { CloudBridgePort } from '@biu/host-runtime/ports'
+import type { CloudBridgePort, SqlTx } from '@biu/host-runtime/ports'
 import type { RouteContext } from '@biu/types/http'
 import { ACCOUNT_ERROR_CODES } from './error-codes.ts'
 import { CollabError } from './store.ts'
@@ -39,20 +39,24 @@ export function fail(route: RouteContext, error: unknown): void {
   })
 }
 
-export function cacheWorkspaceList(
+export async function cacheWorkspaceListAsync(
   account: AccountService,
   accountId: string,
   payload: Record<string, unknown>,
   cloudBridge?: Pick<CloudBridgePort, 'markCloudWorkspace'> &
     Partial<Pick<CloudBridgePort, 'workspaceLocation'>> & {
       invalidateWorkspacePlaceCache?: (workspaceId?: string) => void
+      markCloudWorkspaceInTxAsync?: (workspaceId: string, tx: SqlTx) => Promise<void>
     },
-): number {
+): Promise<number> {
   const workspaces = Array.isArray(payload.workspaces) ? payload.workspaces : []
   if (workspaces.length === 0) return 0
 
-  const homeId = account.store.homeWorkspaceId()
-  const existingById = new Map(account.store.listWorkspaces(accountId).map((ws) => [ws.id, ws]))
+  const [homeId, existingWorkspaces] = await Promise.all([
+    account.store.homeWorkspaceIdAsync(),
+    account.store.listWorkspacesAsync(accountId),
+  ])
+  const existingById = new Map(existingWorkspaces.map((ws) => [ws.id, ws]))
 
   type PendingSync = {
     id: string
@@ -110,56 +114,37 @@ export function cacheWorkspaceList(
 
   if (pending.length === 0) return 0
 
-  const applyAll = () => {
-    for (const item of pending) {
-      if (item.needsWorkspaceUpsert) {
-        account.store.upsertPulledWorkspace({
-          accountId,
-          id: item.id,
-          name: item.name,
-          ...(item.avatar !== undefined ? { avatar: item.avatar } : {}),
-          ownerId: item.ownerId,
-          role: item.role,
-          createdAt: item.createdAt,
-        })
-      }
-      if (item.needsPlaceMark) {
-        cloudBridge?.markCloudWorkspace(item.id)
-      }
-    }
-  }
-
-  const db = account.database
-  if (!db) {
-    applyAll()
-    return pending.length
-  }
-
-  let ownTx = false
-  const inTx = Boolean((db as unknown as { isTransaction?: boolean }).isTransaction)
-  if (!inTx) {
-    try {
-      db.exec('BEGIN IMMEDIATE')
-      ownTx = true
-    } catch (error) {
-      if (!/within a transaction/i.test(String(error))) throw error
-    }
-  }
   try {
-    applyAll()
-    if (ownTx) db.exec('COMMIT')
+    await account.store.sql.transaction(async (tx) => {
+      for (const item of pending) {
+        if (item.needsWorkspaceUpsert) {
+          await account.store.upsertPulledWorkspaceAsync(
+            {
+              accountId,
+              id: item.id,
+              name: item.name,
+              ...(item.avatar !== undefined ? { avatar: item.avatar } : {}),
+              ownerId: item.ownerId,
+              role: item.role,
+              createdAt: item.createdAt,
+            },
+            tx,
+          )
+        }
+        if (item.needsPlaceMark) {
+          if (cloudBridge?.markCloudWorkspaceInTxAsync) {
+            await cloudBridge.markCloudWorkspaceInTxAsync(item.id, tx)
+          } else {
+            cloudBridge?.markCloudWorkspace(item.id)
+          }
+        }
+      }
+    })
     return pending.length
   } catch (error) {
-    if (ownTx) {
-      try {
-        db.exec('ROLLBACK')
-      } catch {
-        /* ignore rollback failure */
-      }
-      account.store.clearCaches()
-      for (const item of pending) {
-        if (item.needsPlaceMark) cloudBridge?.invalidateWorkspacePlaceCache?.(item.id)
-      }
+    account.store.clearCaches()
+    for (const item of pending) {
+      if (item.needsPlaceMark) cloudBridge?.invalidateWorkspacePlaceCache?.(item.id)
     }
     throw error
   }

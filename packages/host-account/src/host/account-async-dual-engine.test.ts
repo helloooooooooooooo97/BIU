@@ -4,12 +4,10 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { Pool } from 'pg'
 import { afterAll, describe, test } from 'vitest'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
-import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { CollabStore } from './store.ts'
@@ -310,14 +308,12 @@ describe('host-account native async SqlDriverPort dual-engine parity', () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-acc-sqlite-async-'))
     tempDirs.push(dir)
     const dbPath = join(dir, 'biu.sqlite')
-    const rawDb = openAndMigrateBiu(dbPath)
     const driver: SqlDriverPort = new SqliteAsyncDriver({ path: dbPath })
-    const store = new CollabStore(rawDb, driver)
+    const store = new CollabStore(driver)
     try {
       await runFullAccountAsyncWorkload(store)
     } finally {
       await driver.close()
-      rawDb.close()
     }
   })
 
@@ -355,30 +351,12 @@ describe('host-account native async SqlDriverPort dual-engine parity', () => {
       await waitForPostgres(pgUrl)
 
       const pgDriver = new PostgresSqlDriver(pgUrl, { max: 8 })
-      // Wrap a dummy in-memory SQLite handle so any accidental sync DatabaseSync call fails the test!
-      const rawDummyDb = new DatabaseSync(':memory:')
-      let syncDbCalls = 0
-      const trackedDummyDb = new Proxy(rawDummyDb, {
-        get(target, prop, receiver) {
-          if (prop === 'prepare' || prop === 'exec') {
-            return (...args: unknown[]) => {
-              syncDbCalls += 1
-              throw new Error(`unexpected sync DatabaseSync.${String(prop)} call in PostgresSqlDriver mode: ${String(args[0] ?? '')}`)
-            }
-          }
-          const val = Reflect.get(target, prop, receiver)
-          return typeof val === 'function' ? val.bind(target) : val
-        },
-      })
       try {
         await pgDriver.queryOne('SELECT 1 AS ok')
-        const store = new CollabStore(trackedDummyDb, pgDriver)
-        await runFullAccountAsyncWorkload(store, () => {
-          assert.equal(syncDbCalls, 0, 'expected ZERO sync DatabaseSync calls during async PG workload')
-        })
+        const store = new CollabStore(pgDriver)
+        await runFullAccountAsyncWorkload(store)
       } finally {
         await pgDriver.close()
-        rawDummyDb.close()
       }
     },
     60_000,

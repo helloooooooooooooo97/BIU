@@ -9,7 +9,7 @@ import {
   CLOUD_WORKSPACES_UNAVAILABLE_RETRY_MS,
   type AccountService,
 } from './account-service.ts'
-import { asJsonObject, cacheWorkspaceList } from './route-helpers.ts'
+import { asJsonObject, cacheWorkspaceListAsync } from './route-helpers.ts'
 import {
   proxyCloudWorkspaceJson,
   purgeSessionEventsAsync,
@@ -89,7 +89,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
                 return null
               }
               if (relayed?.status && relayed.status < 300) {
-                cacheWorkspaceList(account, me.id, relayed.payload, bridge)
+                await cacheWorkspaceListAsync(account, me.id, relayed.payload, bridge)
                 const freshCloud = (
                   Array.isArray(relayed.payload.workspaces) ? relayed.payload.workspaces : []
                 ).map((workspace) => ({
@@ -196,7 +196,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
           error?: string
         }
         if (!proxied.ok || !payload.id) throw new CollabError(payload.error || '创建云端空间失败', proxied.status)
-        account.store.upsertPulledWorkspace({
+        await account.store.upsertPulledWorkspaceAsync({
           accountId: me.id,
           id: payload.id,
           name: String(payload.name ?? name),
@@ -205,7 +205,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
           createdAt: payload.createdAt,
         })
         bridge?.markCloudWorkspace(payload.id)
-        account.store.setActive(me.id, payload.id)
+        await account.store.setActiveAsync(me.id, payload.id)
         account.invalidateCloudWorkspacesCache(me.id)
         route.send(201, { ...payload, location: 'cloud' })
         return
@@ -235,7 +235,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
         error?: string
       }
       if (!proxied.ok || !payload.id) throw new CollabError(payload.error || '更新云端空间失败', proxied.status)
-      account.store.upsertPulledWorkspace({
+      await account.store.upsertPulledWorkspaceAsync({
         accountId: me.id,
         id: payload.id,
         name: String(payload.name ?? ''),
@@ -366,7 +366,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
           try {
             const listed = await proxyCloudWorkspaceJson(ctx, me.id, '/api/account/workspaces')
             if (listed.ok) {
-              cacheWorkspaceList(account, me.id, listed.payload, bridge)
+              await cacheWorkspaceListAsync(account, me.id, listed.payload, bridge)
               account.setCloudWorkspacesCache(me.id, connection.origin, connection.remoteAccountId, {
                 workspaces: (Array.isArray(listed.payload.workspaces) ? listed.payload.workspaces : []).map((ws) => ({
                   ...(ws as Record<string, unknown>),

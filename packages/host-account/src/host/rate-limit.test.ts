@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test } from 'vitest'
 import { Context } from 'cordis'
 import * as http from '@biu/host-http'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import * as account from './index.ts'
 import { checkAuthRateLimit, clientIp, MemoryRateLimiter } from './rate-limit.ts'
 
@@ -161,9 +162,10 @@ test('HTTP /api/account/login blocks rotating XFF brute-force and sets Secure co
   process.env.BIU_TRUSTED_PROXIES = 'loopback'
 
   const ctx = new Context()
+  const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
   const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
   await ctx.plugin(http, { port: 0, host: '127.0.0.1', publicDir: join(dir, 'public'), sharePort: 0 })
-  await ctx.plugin(account, { sqlitePath: join(dir, 'biu.sqlite') })
+  await ctx.plugin(account, { sqlDriver: driver })
   const port = await ready
   const origin = `http://127.0.0.1:${port}`
 
@@ -202,6 +204,7 @@ test('HTTP /api/account/login blocks rotating XFF brute-force and sets Secure co
     assert.equal(throttled.status, 429)
   } finally {
     await ctx.fiber.dispose()
+    await driver.close()
     rmSync(dir, { recursive: true, force: true })
     if (prevLimit === undefined) delete process.env.BIU_AUTH_RATE_LIMIT
     else process.env.BIU_AUTH_RATE_LIMIT = prevLimit

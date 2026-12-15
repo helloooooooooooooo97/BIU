@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Context } from 'cordis'
 import * as realtimePlugin from '@biu/host-drivers-local/realtime'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { getRealtimePort } from '@biu/host-runtime/ports'
 import { AuthorizationService, type AuthorizationInvalidationScope } from './authorization.ts'
@@ -17,14 +18,15 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-test('AuthorizationService.attach fires single scoped invalidation and runBatch collapses 100 attaches into 1 tx + 1 invalidation', () => {
+test('AuthorizationService.attachAsync fires single scoped invalidation and runBatchAsync collapses 100 attaches into 1 tx + 1 invalidation', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-authz-scoped-'))
   dirs.push(dir)
-  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+  const sqlitePath = join(dir, 'biu.sqlite')
+  const db = openAndMigrateBiu(sqlitePath)
   const execLog: string[] = []
   const origExec = db.exec.bind(db)
   const trackedDb = new Proxy(db, {
-    get(target, prop, receiver) {
+    get(target, prop) {
       if (prop === 'exec') {
         return (sql: string) => {
           execLog.push(sql.trim())
@@ -35,39 +37,40 @@ test('AuthorizationService.attach fires single scoped invalidation and runBatch 
       return typeof val === 'function' ? val.bind(target) : val
     },
   })
+  const driver = new SqliteAsyncDriver({ db: trackedDb, path: sqlitePath, ownsDb: false, migrate: false })
 
   try {
-    const store = new CollabStore(trackedDb)
-    const ada = store.register('Ada', 1_000, 'secret123', 'ada-scoped@example.com')
-    const wsA = store.createWorkspace(ada.id, 'WS-A', 1_000)
-    const wsB = store.createWorkspace(ada.id, 'WS-B', 1_000)
+    const store = new CollabStore(driver)
+    const ada = await store.registerAsync('Ada', 1_000, 'secret123', 'ada-scoped@example.com')
+    const wsA = await store.createWorkspaceAsync(ada.id, 'WS-A', 1_000)
+    const wsB = await store.createWorkspaceAsync(ada.id, 'WS-B', 1_000)
 
     const auth = store.authorization
     const scopes: Array<AuthorizationInvalidationScope | undefined> = []
     const unsub = auth.onInvalidate((scope) => scopes.push(scope))
 
     // Preload scans for both workspaces and collections
-    auth.preloadCollection(wsA.id, '/pages', ada.id)
-    auth.preloadCollection(wsA.id, '/tasks', ada.id)
-    auth.preloadCollection(wsB.id, '/pages', ada.id)
+    await auth.preloadCollectionAsync(wsA.id, '/pages', ada.id)
+    await auth.preloadCollectionAsync(wsA.id, '/tasks', ada.id)
+    await auth.preloadCollectionAsync(wsB.id, '/pages', ada.id)
 
     // Single attach must trigger exactly ONE scoped invalidation (never double-firing via grant)
     scopes.length = 0
-    auth.attach(
+    await auth.attachAsync(
       { type: 'account', accountId: ada.id, workspaceId: wsA.id },
       { type: 'record', workspaceId: wsA.id, collection: '/pages', recordId: 'p1' },
       { accessMode: 'private' },
       2_000,
     )
-    assert.equal(scopes.length, 1, 'attach must invoke onInvalidate exactly once')
+    assert.equal(scopes.length, 1, 'attachAsync must invoke onInvalidate exactly once')
     assert.deepEqual(scopes[0], { workspaceId: wsA.id, collection: '/pages', recordId: 'p1' })
 
-    // Batch 100 attaches in runBatch -> 1 BEGIN IMMEDIATE transaction and 1 coalesced invalidation
+    // Batch 100 attaches in runBatchAsync -> 1 BEGIN IMMEDIATE transaction and 1 coalesced invalidation
     scopes.length = 0
     execLog.length = 0
-    auth.runBatch(() => {
+    await auth.runBatchAsync(async () => {
       for (let i = 0; i < 100; i += 1) {
-        auth.attach(
+        await auth.attachAsync(
           { type: 'account', accountId: ada.id, workspaceId: wsA.id },
           { type: 'record', workspaceId: wsA.id, collection: '/pages', recordId: `batch_${i}` },
           { accessMode: 'private' },
@@ -78,37 +81,37 @@ test('AuthorizationService.attach fires single scoped invalidation and runBatch 
     assert.equal(
       execLog.filter((s) => s === 'BEGIN IMMEDIATE').length,
       1,
-      '100 attaches inside runBatch must execute in a single BEGIN IMMEDIATE transaction',
+      '100 attaches inside runBatchAsync must execute in a single BEGIN IMMEDIATE transaction',
     )
-    assert.equal(scopes.length, 1, '100 attaches inside runBatch must emit a single coalesced invalidation')
+    assert.equal(scopes.length, 1, '100 attaches inside runBatchAsync must emit a single coalesced invalidation')
     assert.deepEqual(scopes[0], { workspaceId: wsA.id, collection: '/pages' })
 
     // Workspace member mutations emit workspace-scoped invalidations (not unscoped global wipes)
-    const bob = store.register('Bob', 1_000, 'secret123', 'bob-scoped@example.com')
+    const bob = await store.registerAsync('Bob', 1_000, 'secret123', 'bob-scoped@example.com')
     scopes.length = 0
-    store.addMember(ada.id, wsA.id, bob.id, 4_000)
+    await store.addMemberAsync(ada.id, wsA.id, bob.id, 4_000)
     assert.ok(scopes.length >= 1)
     assert.ok(
       scopes.every((s) => s?.workspaceId === wsA.id && !s.collection),
-      'addMember must invalidate only the affected workspace',
+      'addMemberAsync must invalidate only the affected workspace',
     )
 
     scopes.length = 0
-    store.updateMemberRole(ada.id, wsA.id, bob.id, 'admin')
+    await store.updateMemberRoleAsync(ada.id, wsA.id, bob.id, 'admin')
     assert.ok(
       scopes.every((s) => s?.workspaceId === wsA.id && !s.collection),
-      'updateMemberRole must invalidate only the affected workspace',
+      'updateMemberRoleAsync must invalidate only the affected workspace',
     )
 
     scopes.length = 0
-    store.removeMember(ada.id, wsA.id, bob.id)
+    await store.removeMemberAsync(ada.id, wsA.id, bob.id)
     assert.ok(
       scopes.every((s) => s?.workspaceId === wsA.id && !s.collection),
-      'removeMember must invalidate only the affected workspace',
+      'removeMemberAsync must invalidate only the affected workspace',
     )
 
     // Ensure AuthorizationService.invalidateWorkspace only drops target workspace scans
-    const rawAuth = new AuthorizationService(db, () => wsA.id)
+    const rawAuth = new AuthorizationService(driver, async () => wsA.id)
     const rawScopes: Array<AuthorizationInvalidationScope | undefined> = []
     rawAuth.onInvalidate((s) => rawScopes.push(s))
     rawAuth.invalidateWorkspace(wsB.id)
@@ -116,6 +119,7 @@ test('AuthorizationService.attach fires single scoped invalidation and runBatch 
 
     unsub()
   } finally {
+    await driver.close()
     db.close()
   }
 })
@@ -140,26 +144,27 @@ test('scoped remote biu:authz:invalidate preserves tokenAuthCache, accountBasicC
     return origPublish(channel, payload)
   }) as typeof realtime.publish
 
-  await ctx.plugin(account, { sqlitePath: join(dir, 'biu.sqlite') })
+  const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+  await ctx.plugin(account, { sqlDriver: driver })
   try {
     const accountSvc = ctx.get('account' as never) as unknown as account.AccountService
-    const ada = accountSvc.store.register('Ada', 1_000, 'secret123', 'ada-rb@example.com')
-    const wsA = accountSvc.store.createWorkspace(ada.id, 'WS-A', 1_000)
-    const wsB = accountSvc.store.createWorkspace(ada.id, 'WS-B', 1_000)
-    const ses = accountSvc.store.openSession(ada.id, 'web', null, 1_000)
+    const ada = await accountSvc.store.registerAsync('Ada', 1_000, 'secret123', 'ada-rb@example.com')
+    const wsA = await accountSvc.store.createWorkspaceAsync(ada.id, 'WS-A', 1_000)
+    const wsB = await accountSvc.store.createWorkspaceAsync(ada.id, 'WS-B', 1_000)
+    const ses = await accountSvc.store.openSessionAsync(ada.id, 'web', null, 1_000)
 
     // Warm caches for both workspaces + auth session
-    accountSvc.store.workspacePermissionPolicy(wsA.id)
-    accountSvc.store.workspacePermissionPolicy(wsB.id)
-    assert.equal(accountSvc.store.memberRole(ada.id, wsA.id), 'owner')
-    assert.equal(accountSvc.store.memberRole(ada.id, wsB.id), 'owner')
-    assert.equal(accountSvc.store.accountByToken(ses.token, 1_500)?.id, ada.id)
+    await accountSvc.store.workspacePermissionPolicyAsync(wsA.id)
+    await accountSvc.store.workspacePermissionPolicyAsync(wsB.id)
+    assert.equal(await accountSvc.store.memberRoleAsync(ada.id, wsA.id), 'owner')
+    assert.equal(await accountSvc.store.memberRoleAsync(ada.id, wsB.id), 'owner')
+    assert.equal((await accountSvc.store.accountByTokenAsync(ses.token, 1_500))?.id, ada.id)
     assert.equal(accountSvc.store.getTokenAuthCacheStats().size, 1)
     assert.ok(accountSvc.store.getMemberRoleCacheStats().size >= 2)
 
     // Local record attach publishes scoped payload { workspaceId, collection, recordId }
     publishedPayloads.length = 0
-    accountSvc.store.attach(wsA.id, '/pages', 'p1', 2_000)
+    await accountSvc.store.attachAsync(wsA.id, '/pages', 'p1', 2_000)
     await new Promise((r) => setTimeout(r, 15))
     assert.equal(publishedPayloads.length, 1)
     const pub = publishedPayloads[0] as Record<string, unknown>
@@ -168,9 +173,9 @@ test('scoped remote biu:authz:invalidate preserves tokenAuthCache, accountBasicC
     assert.equal(pub.recordId, 'p1')
 
     // Direct SQL mutations in DB to verify which caches get cleared vs preserved
-    accountSvc.database.prepare('UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND account_id = ?').run('admin', wsA.id, ada.id)
-    accountSvc.database.prepare('UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND account_id = ?').run('admin', wsB.id, ada.id)
-    accountSvc.database.prepare('UPDATE auth_sessions SET revoked_at = ? WHERE id = ?').run(2_500, ses.id)
+    await driver.execute('UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND account_id = ?', ['admin', wsA.id, ada.id])
+    await driver.execute('UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND account_id = ?', ['admin', wsB.id, ada.id])
+    await driver.execute('UPDATE auth_sessions SET revoked_at = ? WHERE id = ?', [2_500, ses.id])
 
     // 1. Remote collection-scoped invalidation on (wsA, /pages) must NOT wipe tokenAuthCache or memberRoleCache
     for (const h of remoteHandlers) {
@@ -182,8 +187,8 @@ test('scoped remote biu:authz:invalidate preserves tokenAuthCache, accountBasicC
       })
     }
     assert.equal(accountSvc.store.getTokenAuthCacheStats().size, 1, 'collection invalidation must never wipe tokenAuthCache')
-    assert.equal(accountSvc.store.memberRole(ada.id, wsA.id), 'owner', 'collection invalidation must keep memberRoleCache')
-    assert.equal(accountSvc.store.memberRole(ada.id, wsB.id), 'owner', 'collection invalidation must keep wsB memberRoleCache')
+    assert.equal(await accountSvc.store.memberRoleAsync(ada.id, wsA.id), 'owner', 'collection invalidation must keep memberRoleCache')
+    assert.equal(await accountSvc.store.memberRoleAsync(ada.id, wsB.id), 'owner', 'collection invalidation must keep wsB memberRoleCache')
 
     // 2. Remote workspace-scoped invalidation on wsA clears wsA memberRoleCache but keeps wsB and tokenAuthCache!
     for (const h of remoteHandlers) {
@@ -195,17 +200,19 @@ test('scoped remote biu:authz:invalidate preserves tokenAuthCache, accountBasicC
       })
     }
     assert.equal(accountSvc.store.getTokenAuthCacheStats().size, 1, 'workspace invalidation must preserve auth tokenAuthCache')
-    assert.equal(accountSvc.store.memberRole(ada.id, wsA.id), 'admin', 'wsA memberRoleCache must refresh after workspace invalidation')
-    assert.equal(accountSvc.store.memberRole(ada.id, wsB.id), 'owner', 'wsB memberRoleCache must stay untouched')
+    assert.equal(await accountSvc.store.memberRoleAsync(ada.id, wsA.id), 'admin', 'wsA memberRoleCache must refresh after workspace invalidation')
+    assert.equal(await accountSvc.store.memberRoleAsync(ada.id, wsB.id), 'owner', 'wsB memberRoleCache must stay untouched')
   } finally {
     await ctx.fiber.dispose()
+    await driver.close()
   }
 })
 
 test('StoreCore micro-batches workspace_activity_log inserts into a single transaction and coalesces updates in memory', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-activity-batch-'))
   dirs.push(dir)
-  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+  const sqlitePath = join(dir, 'biu.sqlite')
+  const db = openAndMigrateBiu(sqlitePath)
   const execLog: string[] = []
   const origExec = db.exec.bind(db)
   const trackedDb = new Proxy(db, {
@@ -220,16 +227,17 @@ test('StoreCore micro-batches workspace_activity_log inserts into a single trans
       return typeof val === 'function' ? val.bind(target) : val
     },
   })
+  const driver = new SqliteAsyncDriver({ db: trackedDb, path: sqlitePath, ownsDb: false, migrate: false })
 
   try {
-    const store = new CollabStore(trackedDb)
-    const ada = store.register('Ada', 1_000, 'secret123', 'ada-act@example.com')
-    const ws = store.createWorkspace(ada.id, 'ActivityWS', 1_000)
-    store.setActive(ada.id, ws.id)
+    const store = new CollabStore(driver)
+    const ada = await store.registerAsync('Ada', 1_000, 'secret123', 'ada-act@example.com')
+    const ws = await store.createWorkspaceAsync(ada.id, 'ActivityWS', 1_000)
+    await store.setActiveAsync(ada.id, ws.id)
     // Attach pages so memberActivity's RBAC resource:read filter allows them
-    store.authorization.runBatch(() => {
+    await store.authorization.runBatchAsync(async () => {
       for (let i = 0; i < 20; i += 1) {
-        store.attach(ws.id, '/pages', `p_${i}`, 1_000, { accessMode: 'members' })
+        await store.attachAsync(ws.id, '/pages', `p_${i}`, 1_000, { accessMode: 'members' })
       }
     })
 
@@ -300,6 +308,7 @@ test('StoreCore micro-batches workspace_activity_log inserts into a single trans
       .get(ws.id) as { record_id?: string } | undefined
     assert.equal(timerRow?.record_id, 'p_timer', 'activity buffer must auto-flush on 50ms timer')
   } finally {
+    await driver.close()
     db.close()
   }
 })

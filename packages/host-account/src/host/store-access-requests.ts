@@ -41,9 +41,6 @@ type RawAccessRequestRow = {
 export class AccessRequestStore {
   constructor(private readonly core: StoreCore) {}
 
-  private get db() {
-    return this.core.db
-  }
 
   private get sql() {
     return this.core.sql

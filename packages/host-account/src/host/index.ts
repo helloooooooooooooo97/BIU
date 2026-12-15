@@ -18,7 +18,7 @@ import {
 import { ACCOUNT_ERROR_CODES, inferCollabErrorCode, type AccountErrorCode } from './error-codes.ts'
 
 export type { Actor, Action, ResourceRef, ResourceRole, WorkspaceRole, Decision } from './authorization.ts'
-export { AccountService, type AccountConfig, type AccountSqliteDb } from './account-service.ts'
+export { AccountService, type AccountConfig } from './account-service.ts'
 export { ACCOUNT_ERROR_CODES, inferCollabErrorCode, type AccountErrorCode }
 export { clientIp } from './rate-limit.ts'
 
