@@ -250,7 +250,7 @@ test('S3 three-way key alignment: FileSystemAssets write/read, presign/CDN URLs,
   const { S3BlobDriver } = await import('../../../host-drivers-cloud/src/host/s3-blob.ts')
   const { ASSET_GC_CANDIDATE_MS, ASSET_GC_GRACE_MS, gcCasAssetsAsync, previewGcCasAssetsAsync } = await import('@biu/host-storage/gc')
   const { openAndMigrateBiu } = await import('@biu/host-drivers-local/sqlite-migrate')
-  const { writeEditorContent } = await import('@biu/host-storage/editor-content')
+  const { writeEditorContentAsync } = await import('@biu/host-storage/editor-content')
 
   const objects = new Map<string, { body: Buffer; contentType: string; metadata?: Record<string, string>; lastModified: Date }>()
   const makeNotFound = () => {
@@ -338,7 +338,7 @@ test('S3 three-way key alignment: FileSystemAssets write/read, presign/CDN URLs,
     assert.equal((await assets.readDoc(liveDoc.name)).bytes.toString('utf8'), '{"live":true}')
 
     // Reference liveCas + liveDoc in DB; pass pod-local assetsDir to GC just like asset-gc-run.ts does
-    writeEditorContent(db, '/pages', 'p1', `![a](/api/db/file/${liveCas.name}) [b](/api/db/file/${liveDoc.name})`)
+    await writeEditorContentAsync(sql, '/pages', 'p1', `![a](/api/db/file/${liveCas.name}) [b](/api/db/file/${liveDoc.name})`)
     const now = Date.now()
     const pass1 = await gcCasAssetsAsync({ sql, assetsDir: assets.root(), blob: s3, now, fuseMin: 99 })
     assert.deepEqual([...pass1.pending].sort(), [orphanCas.name, orphanDoc.name].sort())

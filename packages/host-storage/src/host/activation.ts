@@ -18,8 +18,6 @@ import type {
   ResourceActivationStorePort,
   SqlDriverPort,
 } from '@biu/host-runtime/ports'
-import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
-import { unwrapHandle as unwrapSqliteHandle } from './bridge-helpers.ts'
 
 export type {
   ActivationResourceKind,
@@ -33,18 +31,8 @@ export type {
   ResourceActivationStorePort,
 }
 
-const ensuredActivationDbs = new WeakSet<SqliteDbHandle>()
 const ensuredActivationDrivers = new WeakSet<SqlDriverPort>()
 const ensuringActivationDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
-
-function isSqlDriverLike(value: unknown): value is SqlDriverPort {
-  return Boolean(
-    value &&
-      typeof value === 'object' &&
-      typeof (value as SqlDriverPort).query === 'function' &&
-      typeof (value as SqlDriverPort).execute === 'function',
-  )
-}
 
 export function normalizeTargetMode(raw: unknown, kind: ActivationResourceKind): ActivationTargetMode {
   if (kind === 'plugin') return 'all'
@@ -216,58 +204,14 @@ export function resolveAgentActivation(
 }
 
 export class ResourceActivationStore implements ResourceActivationStorePort {
-  private readonly db: SqliteDbHandle | null
-  private sql: SqlDriverPort | null
+  private sql: SqlDriverPort
 
-  constructor(db?: SqliteDbHandle | SqlDriverPort | null, sql?: SqlDriverPort | null) {
-    if (isSqlDriverLike(db)) {
-      this.db = null
-      this.sql = db
-    } else {
-      this.db = db ?? null
-      this.sql = sql ?? null
-    }
-  }
-
-  setSqlDriver(sql: SqlDriverPort | null) {
+  constructor(sql: SqlDriverPort) {
     this.sql = sql
   }
 
-  private requireSyncDb(): SqliteDbHandle {
-    if (!this.db) {
-      throw new Error('ResourceActivationStore was initialized with SqlDriverPort only; use *Async methods')
-    }
-    return this.db
-  }
-
-  private ensureTable() {
-    const db = this.requireSyncDb()
-    const raw = unwrapSqliteHandle(db)
-    if (ensuredActivationDbs.has(db) || (raw !== db && ensuredActivationDbs.has(raw))) return
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS resource_activations (
-        workspace_id TEXT NOT NULL,
-        resource_kind TEXT NOT NULL,
-        resource_id TEXT NOT NULL,
-        scope_kind TEXT NOT NULL,
-        account_id TEXT NOT NULL DEFAULT '',
-        agent_id TEXT NOT NULL DEFAULT '',
-        enabled INTEGER NOT NULL DEFAULT 0,
-        target_mode TEXT NOT NULL DEFAULT 'all',
-        agent_ids_json TEXT NOT NULL DEFAULT '[]',
-        updated_by TEXT NOT NULL DEFAULT '',
-        updated_at INTEGER NOT NULL,
-        PRIMARY KEY (workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id)
-      );
-      CREATE INDEX IF NOT EXISTS resource_activations_lookup
-        ON resource_activations(workspace_id, resource_kind, resource_id);
-      CREATE INDEX IF NOT EXISTS resource_activations_agent
-        ON resource_activations(workspace_id, agent_id, resource_kind);
-      CREATE INDEX IF NOT EXISTS resource_activations_account
-        ON resource_activations(workspace_id, resource_kind, account_id);
-    `)
-    ensuredActivationDbs.add(db)
-    if (raw !== db) ensuredActivationDbs.add(raw)
+  setSqlDriver(sql: SqlDriverPort) {
+    this.sql = sql
   }
 
   private async ensureTableAsync(sql: SqlDriverPort): Promise<void> {
@@ -363,50 +307,6 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     }
   }
 
-  setRule(input: {
-    workspaceId: string
-    resourceKind: ActivationResourceKind
-    resourceId: string
-    scopeKind: ActivationScopeKind
-    accountId?: string
-    agentId?: string
-    enabled: boolean
-    targetMode?: ActivationTargetMode
-    agentIds?: string[]
-    updatedBy?: string
-    now?: number
-  }): ResourceActivationRow {
-    const db = this.requireSyncDb()
-    this.ensureTable()
-    const row = this.normalizeSetRuleInput(input)
-    db.prepare(
-      `INSERT INTO resource_activations (
-         workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id,
-         enabled, target_mode, agent_ids_json, updated_by, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id)
-       DO UPDATE SET
-         enabled = excluded.enabled,
-         target_mode = excluded.target_mode,
-         agent_ids_json = excluded.agent_ids_json,
-         updated_by = excluded.updated_by,
-         updated_at = excluded.updated_at`,
-    ).run(
-      row.workspaceId,
-      row.resourceKind,
-      row.resourceId,
-      row.scopeKind,
-      row.accountId,
-      row.agentId,
-      row.enabled ? 1 : 0,
-      row.targetMode,
-      JSON.stringify(row.agentIds),
-      row.updatedBy,
-      row.updatedAt,
-    )
-    return row
-  }
-
   async setRuleAsync(input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
@@ -420,7 +320,6 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     updatedBy?: string
     now?: number
   }): Promise<ResourceActivationRow> {
-    if (!this.sql) return this.setRule(input)
     await this.ensureTableAsync(this.sql)
     const row = this.normalizeSetRuleInput(input)
     await this.sql.execute(
@@ -452,27 +351,6 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     return row
   }
 
-  clearRule(input: {
-    workspaceId: string
-    resourceKind: ActivationResourceKind
-    resourceId: string
-    scopeKind: ActivationScopeKind
-    accountId?: string
-    agentId?: string
-  }) {
-    const db = this.requireSyncDb()
-    this.ensureTable()
-    const workspaceId = input.workspaceId.trim() || 'default'
-    const resourceId = input.resourceId.trim()
-    const accountId = (input.accountId ?? '').trim() || 'local'
-    const agentId = input.scopeKind === 'agent' ? (input.agentId ?? '').trim() : ''
-    db.prepare(
-      `DELETE FROM resource_activations
-       WHERE workspace_id = ? AND resource_kind = ? AND resource_id = ?
-         AND scope_kind = ? AND account_id = ? AND agent_id = ?`,
-    ).run(workspaceId, input.resourceKind, resourceId, input.scopeKind, accountId, agentId)
-  }
-
   async clearRuleAsync(input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
@@ -481,10 +359,6 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     accountId?: string
     agentId?: string
   }): Promise<void> {
-    if (!this.sql) {
-      this.clearRule(input)
-      return
-    }
     await this.ensureTableAsync(this.sql)
     const workspaceId = input.workspaceId.trim() || 'default'
     const resourceId = input.resourceId.trim()
@@ -498,33 +372,11 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     )
   }
 
-  deleteResource(resourceKind: ActivationResourceKind, resourceId: string, workspaceId?: string) {
-    const db = this.requireSyncDb()
-    this.ensureTable()
-    const cleanId = resourceId.trim()
-    if (!cleanId) return
-    if (workspaceId?.trim()) {
-      db.prepare(
-        `DELETE FROM resource_activations
-         WHERE workspace_id = ? AND resource_kind = ? AND resource_id = ?`,
-      ).run(workspaceId.trim(), resourceKind, cleanId)
-    } else {
-      db.prepare(`DELETE FROM resource_activations WHERE resource_kind = ? AND resource_id = ?`).run(
-        resourceKind,
-        cleanId,
-      )
-    }
-  }
-
   async deleteResourceAsync(
     resourceKind: ActivationResourceKind,
     resourceId: string,
     workspaceId?: string,
   ): Promise<void> {
-    if (!this.sql) {
-      this.deleteResource(resourceKind, resourceId, workspaceId)
-      return
-    }
     await this.ensureTableAsync(this.sql)
     const cleanId = resourceId.trim()
     if (!cleanId) return
@@ -542,14 +394,6 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     }
   }
 
-  /** Strictly workspace-scoped deletion; never touches other workspaces' activation rules. */
-  deleteResourceForWorkspace(workspaceId: string, resourceKind: ActivationResourceKind, resourceId: string) {
-    const cleanWs = workspaceId.trim()
-    const cleanId = resourceId.trim()
-    if (!cleanWs || !cleanId) return
-    this.deleteResource(resourceKind, cleanId, cleanWs)
-  }
-
   /** Strictly workspace-scoped async deletion; never touches other workspaces' activation rules. */
   async deleteResourceForWorkspaceAsync(
     workspaceId: string,
@@ -562,38 +406,6 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     await this.deleteResourceAsync(resourceKind, cleanId, cleanWs)
   }
 
-  bundleFor(input: {
-    workspaceId: string
-    resourceKind: ActivationResourceKind
-    resourceId: string
-    accountId?: string
-    agentOwnerAccountId?: string
-  }): ResourceActivationBundle {
-    const db = this.requireSyncDb()
-    this.ensureTable()
-    const workspaceId = input.workspaceId.trim() || 'default'
-    const accountId = (input.accountId ?? '').trim() || 'local'
-    const agentAccountId = (input.agentOwnerAccountId ?? '').trim() || accountId
-    const resourceId = input.resourceId.trim()
-    const rows =
-      agentAccountId === accountId
-        ? (db
-            .prepare(
-              `SELECT * FROM resource_activations
-               WHERE workspace_id = ? AND resource_kind = ? AND resource_id = ? AND account_id = ?`,
-            )
-            .all(workspaceId, input.resourceKind, resourceId, accountId) as Array<Record<string, unknown>>)
-        : (db
-            .prepare(
-              `SELECT * FROM resource_activations
-               WHERE workspace_id = ? AND resource_kind = ? AND resource_id = ? AND account_id IN (?, ?)`,
-            )
-            .all(workspaceId, input.resourceKind, resourceId, accountId, agentAccountId) as Array<
-            Record<string, unknown>
-          >)
-    return this.buildBundle(rows.map((r) => this.toRow(r)), accountId, agentAccountId)
-  }
-
   async bundleForAsync(input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
@@ -601,7 +413,6 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     accountId?: string
     agentOwnerAccountId?: string
   }): Promise<ResourceActivationBundle> {
-    if (!this.sql) return this.bundleFor(input)
     await this.ensureTableAsync(this.sql)
     const workspaceId = input.workspaceId.trim() || 'default'
     const accountId = (input.accountId ?? '').trim() || 'local'
@@ -622,41 +433,12 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     return this.buildBundle(rows.map((r) => this.toRow(r)), accountId, agentAccountId)
   }
 
-  bundlesForKind(input: {
-    workspaceId: string
-    resourceKind: ActivationResourceKind
-    accountId?: string
-    agentOwnerAccountId?: string
-  }): Map<string, ResourceActivationBundle> {
-    const db = this.requireSyncDb()
-    this.ensureTable()
-    const workspaceId = input.workspaceId.trim() || 'default'
-    const accountId = (input.accountId ?? '').trim() || 'local'
-    const agentAccountId = (input.agentOwnerAccountId ?? '').trim() || accountId
-    const rows =
-      agentAccountId === accountId
-        ? (db
-            .prepare(
-              `SELECT * FROM resource_activations
-               WHERE workspace_id = ? AND resource_kind = ? AND account_id = ?`,
-            )
-            .all(workspaceId, input.resourceKind, accountId) as Array<Record<string, unknown>>)
-        : (db
-            .prepare(
-              `SELECT * FROM resource_activations
-               WHERE workspace_id = ? AND resource_kind = ? AND account_id IN (?, ?)`,
-            )
-            .all(workspaceId, input.resourceKind, accountId, agentAccountId) as Array<Record<string, unknown>>)
-    return this.groupBundles(rows, accountId, agentAccountId)
-  }
-
   async bundlesForKindAsync(input: {
     workspaceId: string
     resourceKind: ActivationResourceKind
     accountId?: string
     agentOwnerAccountId?: string
   }): Promise<Map<string, ResourceActivationBundle>> {
-    if (!this.sql) return this.bundlesForKind(input)
     await this.ensureTableAsync(this.sql)
     const workspaceId = input.workspaceId.trim() || 'default'
     const accountId = (input.accountId ?? '').trim() || 'local'
@@ -722,26 +504,11 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     return { personalRule, agentRules }
   }
 
-  hasAnyEnabledRule(workspaceId: string, resourceKind: ActivationResourceKind, resourceId: string): boolean {
-    const db = this.requireSyncDb()
-    this.ensureTable()
-    const row = db
-      .prepare(
-        `SELECT 1 AS ok FROM resource_activations
-         WHERE workspace_id = ? AND resource_kind = ? AND resource_id = ?
-           AND scope_kind IN ('account', 'agent') AND enabled = 1
-         LIMIT 1`,
-      )
-      .get(workspaceId.trim() || 'default', resourceKind, resourceId.trim()) as { ok?: number } | undefined
-    return Boolean(row)
-  }
-
   async hasAnyEnabledRuleAsync(
     workspaceId: string,
     resourceKind: ActivationResourceKind,
     resourceId: string,
   ): Promise<boolean> {
-    if (!this.sql) return this.hasAnyEnabledRule(workspaceId, resourceKind, resourceId)
     await this.ensureTableAsync(this.sql)
     const row = await this.sql.queryOne<{ ok?: number }>(
       `SELECT 1 AS ok FROM resource_activations
@@ -753,60 +520,12 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     return Boolean(row)
   }
 
-  /** Checks whether any workspace (optionally excluding one workspace or account) still has an enabled rule. */
-  hasAnyEnabledRuleAcrossWorkspaces(
-    resourceKind: ActivationResourceKind,
-    resourceId: string,
-    exclude?: { workspaceId?: string; accountId?: string },
-  ): boolean {
-    const db = this.requireSyncDb()
-    this.ensureTable()
-    const cleanId = resourceId.trim()
-    if (!cleanId) return false
-    const exWs = exclude?.workspaceId?.trim() ?? ''
-    const exAcct = exclude?.accountId?.trim() ?? ''
-    if (exWs && exAcct) {
-      const row = db
-        .prepare(
-          `SELECT 1 AS ok FROM resource_activations
-           WHERE resource_kind = ? AND resource_id = ?
-             AND scope_kind IN ('account', 'agent') AND enabled = 1
-             AND NOT (workspace_id = ? AND account_id = ?)
-           LIMIT 1`,
-        )
-        .get(resourceKind, cleanId, exWs, exAcct) as { ok?: number } | undefined
-      return Boolean(row)
-    }
-    if (exWs) {
-      const row = db
-        .prepare(
-          `SELECT 1 AS ok FROM resource_activations
-           WHERE resource_kind = ? AND resource_id = ?
-             AND scope_kind IN ('account', 'agent') AND enabled = 1
-             AND workspace_id != ?
-           LIMIT 1`,
-        )
-        .get(resourceKind, cleanId, exWs) as { ok?: number } | undefined
-      return Boolean(row)
-    }
-    const row = db
-      .prepare(
-        `SELECT 1 AS ok FROM resource_activations
-         WHERE resource_kind = ? AND resource_id = ?
-           AND scope_kind IN ('account', 'agent') AND enabled = 1
-         LIMIT 1`,
-      )
-      .get(resourceKind, cleanId) as { ok?: number } | undefined
-    return Boolean(row)
-  }
-
   /** Async check whether any workspace (optionally excluding one workspace or account) still has an enabled rule. */
   async hasAnyEnabledRuleAcrossWorkspacesAsync(
     resourceKind: ActivationResourceKind,
     resourceId: string,
     exclude?: { workspaceId?: string; accountId?: string },
   ): Promise<boolean> {
-    if (!this.sql) return this.hasAnyEnabledRuleAcrossWorkspaces(resourceKind, resourceId, exclude)
     await this.ensureTableAsync(this.sql)
     const cleanId = resourceId.trim()
     if (!cleanId) return false

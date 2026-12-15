@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-export { WorkspaceShardLruCache, maxOpenWorkspaceShards } from '@biu/host-runtime/sqlite-bridge'
 
 export const WORKSPACES_DIR_NAME = 'workspaces'
 
