@@ -1531,6 +1531,7 @@ export class TagStore {
         if (tagCols.length > 0 && !tagCols.some((c) => c.name === 'created_at')) {
           await driver.execRaw('ALTER TABLE tags ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0')
         }
+        const valTextIdxExpr = driver.dialect === 'postgres' ? 'left(val_text, 256)' : 'val_text'
         await driver.execRaw(`
           CREATE TABLE IF NOT EXISTS tag_group_fields (
             collection TEXT NOT NULL, field TEXT NOT NULL, signature TEXT NOT NULL,
@@ -1550,9 +1551,9 @@ export class TagStore {
             val_num REAL,
             PRIMARY KEY (collection, pack_id, field_key, record_id)
           );
-          CREATE INDEX IF NOT EXISTS tag_attr_text ON tag_attr_index(collection, pack_id, field_key, val_text, record_id);
+          CREATE INDEX IF NOT EXISTS tag_attr_text ON tag_attr_index(collection, pack_id, field_key, ${valTextIdxExpr}, record_id);
           CREATE INDEX IF NOT EXISTS tag_attr_num ON tag_attr_index(collection, pack_id, field_key, val_num, record_id);
-          CREATE INDEX IF NOT EXISTS tag_attr_pack_field_val ON tag_attr_index(pack_id, field_key, val_text);
+          CREATE INDEX IF NOT EXISTS tag_attr_pack_field_val ON tag_attr_index(pack_id, field_key, ${valTextIdxExpr});
         `)
         const hasAttr = await queryOneNativeOrFallback<{ ok: number }>(driver, 'SELECT 1 AS ok FROM tag_attr_index LIMIT 1')
         if (!hasAttr) {

@@ -119,6 +119,8 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
     assert.ok(LATEST_PG_SCHEMA_VERSION >= 6)
     const v6 = PG_CORE_MIGRATIONS.find((m) => m.version === 6)
     assert.equal(v6?.name, 'pg_trgm_search_indexes')
+    const v7 = PG_CORE_MIGRATIONS.find((m) => m.version === 7)
+    assert.equal(v7?.name, 'tag_attr_btree_prefix_indexes')
     assert.throws(() => assertPgMigrationLog([{ version: 0 }]), /Invalid PostgreSQL migration version/)
     assert.throws(() => assertPgMigrationLog([{ version: 1 }, { version: 1 }]), /Duplicate PostgreSQL migration version/)
     assert.throws(() => assertPgMigrationLog([{ version: 3 }, { version: 2 }]), /strictly increasing/)
@@ -155,6 +157,8 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
     assert.ok(mock.queries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS editor_content_body_trgm_idx ON public.editor_content USING GIN (lower(body) gin_trgm_ops)')))
     assert.ok(mock.queries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS channel_messages_text_trgm_idx ON public.channel_messages USING GIN (lower(text) gin_trgm_ops)')))
     assert.ok(mock.queries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS channel_messages_attachments_trgm_idx ON public.channel_messages USING GIN (lower(attachments_json) gin_trgm_ops)')))
+    assert.ok(mock.queries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS tag_attr_text ON public.tag_attr_index(collection, pack_id, field_key, left(val_text, 256), record_id)')))
+    assert.ok(mock.queries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS tag_attr_pack_field_val ON public.tag_attr_index(pack_id, field_key, left(val_text, 256))')))
 
     // 2. Second run is a zero-DDL no-op (only reads pg_schema_version)
     const countBeforeNoop = mock.queries.length
@@ -184,13 +188,13 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
     assert.ok(wsQueries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS channel_messages_attachments_trgm_idx ON "ws_tenant_a".channel_messages USING GIN (lower(attachments_json) gin_trgm_ops)')))
     assert.ok(!wsQueries.some((q) => q.sql.includes('agents ADD COLUMN')))
 
-    // 4. Incremental v5 -> v6 upgrade applies only Migration v6 and is idempotent on re-run
-    await setPgSchemaVersion(queryable, 5, 'ws_v5_upgrade')
-    const r4 = await ensurePgCoreMigrations(queryable, 'ws_v5_upgrade')
-    assert.equal(r4.fromVersion, 5)
+    // 4. Incremental v6 -> v7 upgrade applies only Migration v7 and is idempotent on re-run
+    await setPgSchemaVersion(queryable, 6, 'ws_v6_upgrade')
+    const r4 = await ensurePgCoreMigrations(queryable, 'ws_v6_upgrade')
+    assert.equal(r4.fromVersion, 6)
     assert.equal(r4.toVersion, LATEST_PG_SCHEMA_VERSION)
-    assert.deepEqual(r4.appliedVersions, [6])
-    const r5 = await ensurePgCoreMigrations(queryable, 'ws_v5_upgrade')
+    assert.deepEqual(r4.appliedVersions, [7])
+    const r5 = await ensurePgCoreMigrations(queryable, 'ws_v6_upgrade')
     assert.deepEqual(r5.appliedVersions, [])
   })
 

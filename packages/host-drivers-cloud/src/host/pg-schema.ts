@@ -519,9 +519,9 @@ CREATE TABLE IF NOT EXISTS tag_attr_index (
   val_num DOUBLE PRECISION,
   PRIMARY KEY (collection, pack_id, field_key, record_id)
 );
-CREATE INDEX IF NOT EXISTS tag_attr_text ON tag_attr_index(collection, pack_id, field_key, val_text, record_id);
+CREATE INDEX IF NOT EXISTS tag_attr_text ON tag_attr_index(collection, pack_id, field_key, left(val_text, 256), record_id);
 CREATE INDEX IF NOT EXISTS tag_attr_num ON tag_attr_index(collection, pack_id, field_key, val_num, record_id);
-CREATE INDEX IF NOT EXISTS tag_attr_pack_field_val ON tag_attr_index(pack_id, field_key, val_text);
+CREATE INDEX IF NOT EXISTS tag_attr_pack_field_val ON tag_attr_index(pack_id, field_key, left(val_text, 256));
 CREATE INDEX IF NOT EXISTS tag_attr_index_record ON tag_attr_index(collection, record_id);
 
 CREATE TABLE IF NOT EXISTS tag_group_fields (
