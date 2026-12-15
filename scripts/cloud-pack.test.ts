@@ -260,6 +260,7 @@ test('createDesktopForbiddenImportPlugin and createCloudForbiddenImportPlugin ha
     '@biu/host-drivers-local/sqlite-migrate',
     '@biu/host-drivers-local/sqlite-shards',
     '@biu/host-drivers-local/sqlite-bridge',
+    '@biu/host-runtime/sqlite-bridge',
     '@biu/host-storage/sqlite',
     '@biu/host-storage/migrate',
     '@biu/host-storage/shards',
@@ -288,14 +289,13 @@ test('createDesktopForbiddenImportPlugin and createCloudForbiddenImportPlugin ha
     )
   }
 
-  // Valid cloud-monolith fallbacks and dialect-neutral sqlite-bridge must NOT be blocked by createCloudForbiddenImportPlugin
+  // Valid cloud-monolith fallbacks must NOT be blocked by createCloudForbiddenImportPlugin
   const allowedCloudResult = await build({
     stdin: {
       contents: [
         `export * from '@biu/host-drivers-local/realtime'`,
         `export * from '@biu/host-drivers-local/blob'`,
         `export * from '@biu/host-drivers-local/agent-dispatch'`,
-        `export * from '@biu/host-runtime/sqlite-bridge'`,
       ].join('\n'),
       resolveDir: REPO_ROOT,
       sourcefile: 'cloud-allowed-probe.ts',
@@ -327,7 +327,6 @@ test('assertCloudBundleIsolation rejects virtual SQLite stubs, local SQLite driv
       'packages/host-drivers-local/src/host/blob-fs.ts': { bytes: 120, imports: [] },
       'packages/host-drivers-cloud/src/host/pg-driver.ts': { bytes: 400, imports: [] },
       'packages/host-drivers-cloud/src/host/pg-sql-translate.mjs': { bytes: 300, imports: [] },
-      'packages/host-runtime/src/host/sqlite-bridge.ts': { bytes: 100, imports: [] },
     },
     outputs: {
       'pack-cloud-api/host/index.mjs': {
@@ -336,7 +335,7 @@ test('assertCloudBundleIsolation rejects virtual SQLite stubs, local SQLite driv
     },
   }
   const cleanResult = assertCloudBundleIsolation(cleanCloudMetafile)
-  assert.equal(cleanResult.checkedInputs, 7)
+  assert.equal(cleanResult.checkedInputs, 6)
   assert.equal(cleanResult.hasPgDriver, true)
 
   const forbiddenInputs = [
@@ -350,6 +349,8 @@ test('assertCloudBundleIsolation rejects virtual SQLite stubs, local SQLite driv
     '@biu/host-drivers-local/sqlite-migrate',
     '@biu/host-drivers-local/sqlite-shards',
     '@biu/host-drivers-local/sqlite-bridge',
+    '@biu/host-runtime/sqlite-bridge',
+    'packages/host-runtime/src/host/sqlite-bridge.ts',
     'packages/host-drivers-local/src/host/sqlite-driver-plugin.ts',
     'packages\\host-drivers-local\\src\\host\\sqlite-driver-plugin.ts',
     'packages/host-drivers-local/src/host/sqlite-async-driver.ts',
@@ -400,6 +401,7 @@ test('assertCloudBundleIsolation rejects virtual SQLite stubs, local SQLite driv
     '@biu/host-drivers-local/sqlite-migrate',
     '@biu/host-drivers-local/sqlite-shards',
     '@biu/host-drivers-local/sqlite-bridge',
+    '@biu/host-runtime/sqlite-bridge',
   ]) {
     assert.throws(
       () =>
@@ -522,12 +524,11 @@ test(
         inputKeys.filter(
           (p) =>
             /(?:^|\/)sqlite-/.test(p) &&
-            !p.endsWith('packages/host-runtime/src/host/sqlite-bridge.ts') &&
             !p.endsWith('packages/core-file-system/src/host/sqlite-tx.ts') &&
             !p.includes('node_modules/undici/lib/cache/sqlite-cache-store.js'),
         ),
         [],
-        'cloud metafile.inputs must contain ZERO desktop sqlite-* driver/storage entries',
+        'cloud metafile.inputs must contain ZERO desktop sqlite-* driver/storage/bridge entries',
       )
       const outputImportPaths = Object.values(packed.metafile?.outputs ?? {}).flatMap((out) =>
         Array.isArray(out?.imports) ? out.imports.map((imp: { path?: string }) => String(imp?.path ?? '')) : [],

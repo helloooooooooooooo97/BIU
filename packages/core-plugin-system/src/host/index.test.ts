@@ -571,8 +571,11 @@ test('member stop drops the hub when the last viewer stops a builtin plugin', as
     process.env.BIU_ONLINE = '1'
     await runWithAccount('ada', () => runWithRequestWorkspace('ws', () => store.close('page-sandbox')))
     assert.ok(dropped.includes('page-sandbox'))
+    assert.equal(loads.has('page-sandbox'), false)
+    assert.deepEqual((store as unknown as { state: { enabled: string[] } }).state.enabled, [])
+    // Cloud mode seals local store.json writes: the pre-existing desktop store.json is not modified on Pod disk.
     const saved = JSON.parse(await readFile(join(dir, 'store.json'), 'utf8')) as { enabled: string[] }
-    assert.deepEqual(saved.enabled, [])
+    assert.deepEqual(saved.enabled, ['page-sandbox'])
   } finally {
     if (previous === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = previous

@@ -186,6 +186,43 @@ describe('core-skills dual-engine (desktop SQLite + cloud PostgreSQL 16 + BlobSt
     }
   })
 
+  test('cloud/distributed mode fails closed with ZERO local disk writes when BlobStorePort is missing or sync write methods are called', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'biu-skills-cloud-failclosed-'))
+    tempDirs.push(root)
+    process.env.BIU_ONLINE = '1'
+    process.env.BIU_HOME = root
+    process.env.BIU_DATA_DIR = join(root, '.biu')
+    process.env.BIU_SKILL_ROOT = join(root, '.biu', 'skill')
+
+    const sqlDriver = new SqliteAsyncDriver({ path: ':memory:' })
+    const podNoBlob = await createSkillsPod(sqlDriver)
+    const blob = createMemoryS3BlobStore()
+    const podWithBlob = await createSkillsPod(sqlDriver, blob)
+    try {
+      await runWithRequestWorkspace('ws-failclosed', () =>
+        runWithAccount('acc-alice', async () => {
+          // Without BlobStorePort in cloud mode: reads return empty, writes reject, ZERO local disk writes
+          assert.deepEqual(await podNoBlob.skills.listAsync(), [])
+          assert.equal(await podNoBlob.skills.recordOrNullAsync('any-skill'), null)
+          await assert.rejects(
+            () => podNoBlob.skills.createAsync({ id: 'no-disk', name: 'No Disk', description: 'fail closed' }),
+            /Local filesystem skill storage is forbidden in cloud\/distributed mode/,
+          )
+          // Even with BlobStorePort mounted, sync write methods reject and never touch local disk
+          assert.throws(
+            () => podWithBlob.skills.create({ id: 'sync-blocked', name: 'Sync Blocked', description: 'nope' }),
+            /Local filesystem skill storage is forbidden in cloud\/distributed mode/,
+          )
+        }),
+      )
+      assert.deepEqual(readdirSync(root), [], 'cloud mode must create ZERO files or directories on local disk')
+    } finally {
+      await podNoBlob.dispose()
+      await podWithBlob.dispose()
+      await sqlDriver.close()
+    }
+  })
+
   test.skipIf(!dockerBin)(
     'cloud mode uses PostgresSqlDriver + BlobStorePort across multiple pods with ZERO local disk writes',
     async () => {

@@ -117,6 +117,7 @@ const CLOUD_FORBIDDEN_LOCAL_SQLITE_SPECIFIERS = new Set([
   '@biu/host-drivers-local/sqlite-migrate',
   '@biu/host-drivers-local/sqlite-shards',
   '@biu/host-drivers-local/sqlite-bridge',
+  '@biu/host-runtime/sqlite-bridge',
 ])
 
 const CLOUD_FORBIDDEN_HOST_STORAGE_SPECIFIERS = new Set([
@@ -133,7 +134,7 @@ const CLOUD_FORBIDDEN_HOST_STORAGE_SQLITE_SRC_RE =
   /(?:^|\/)(?:packages|@biu)\/host-storage\/src\/host\/sqlite(?:\.(?:ts|mts|js|mjs))?$/
 
 const CLOUD_FORBIDDEN_SQLITE_FILE_RE =
-  /(?:^|\/)(?:sqlite-async-driver|sqlite-driver-plugin|sqlite-open|sqlite-pool|sqlite-read-pool|sqlite-read-worker|sqlite-two|biu-migrate|biu-schema|events-migrate|workspace-shards|adopt-cas-assets|pg-sync-worker)(?:\.(?:ts|mts|js|mjs))?$/
+  /(?:^|\/)(?:sqlite-bridge|sqlite-async-driver|sqlite-driver-plugin|sqlite-open|sqlite-pool|sqlite-read-pool|sqlite-read-worker|sqlite-two|biu-migrate|biu-schema|events-migrate|workspace-shards|adopt-cas-assets|pg-sync-worker)(?:\.(?:ts|mts|js|mjs))?$/
 
 const CLOUD_FORBIDDEN_PISCINA_PATH_RE = /(?:^|\/)node_modules\/piscina(?:\/|$)/
 
@@ -234,6 +235,10 @@ const CLOUD_FORBIDDEN_INPUT_RULES = [
   {
     label: '@biu/host-drivers-local/sqlite*',
     test: (p) => /(?:^|\/)@biu\/host-drivers-local\/sqlite(?:[/-]|$)/.test(p),
+  },
+  {
+    label: '@biu/host-runtime/sqlite-bridge',
+    test: (p) => /(?:^|\/)(?:@biu\/host-runtime\/sqlite-bridge|sqlite-bridge(?:\.(?:ts|mts|js|mjs))?)$/.test(p),
   },
   {
     label: '@biu/host-storage/(sqlite*|migrate|shards)',

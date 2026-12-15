@@ -212,7 +212,7 @@ export async function withViewerLoads(store: PluginStoreInternals, items: StoreL
             resourceKind: 'plugin',
             accountId: accountId || 'local',
           })
-        : activations?.bundlesForKind({
+        : activations?.bundlesForKind?.({
             workspaceId: workspaceId || 'default',
             resourceKind: 'plugin',
             accountId: accountId || 'local',
@@ -253,7 +253,7 @@ export async function withViewerLoads(store: PluginStoreInternals, items: StoreL
           resourceKind: 'plugin',
           accountId,
         })
-      : account?.activations?.bundlesForKind({
+      : account?.activations?.bundlesForKind?.({
           workspaceId,
           resourceKind: 'plugin',
           accountId,
@@ -421,7 +421,7 @@ export async function getInstalledPluginOp(store: PluginStoreInternals, id: stri
             resourceKind: 'plugin',
             accountId: accountId || 'local',
           })
-        : activations?.bundlesForKind({
+        : activations?.bundlesForKind?.({
             workspaceId: workspaceId || 'default',
             resourceKind: 'plugin',
             accountId: accountId || 'local',
@@ -445,7 +445,7 @@ export async function getInstalledPluginOp(store: PluginStoreInternals, id: stri
           resourceKind: 'plugin',
           accountId,
         })
-      : account?.activations?.bundlesForKind({
+      : account?.activations?.bundlesForKind?.({
           workspaceId,
           resourceKind: 'plugin',
           accountId,

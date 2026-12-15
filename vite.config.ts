@@ -280,7 +280,6 @@ export default defineConfig(({ command }) => {
   },
   test: {
     environment: 'jsdom',
-    setupFiles: ['./scripts/vitest-local-sqlite-setup.ts'],
     exclude: [...configDefaults.exclude, 'pack-host/**', 'release/**'],
     // 单测里显式写 './fields' 时也走 .ts，不受旧 .js 副产物影响
     resolve: { extensions: ['.ts', '.tsx', '.mts', '.mjs', '.js', '.jsx', '.json'] },
