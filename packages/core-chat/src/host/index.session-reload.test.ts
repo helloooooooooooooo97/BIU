@@ -17,7 +17,6 @@ test('a sent message is still readable after refresh, even if another session de
     const ctx = new Context()
     const store = await ctx.plugin(sessionStore, {
       driver: 'sqlite',
-      path,
       sqlDriver: new SqliteAsyncDriver({ path }),
       ownsSqlDriver: true,
     })
@@ -61,7 +60,6 @@ test('opening a session does not read every other session log', async () => {
   const ctx = new Context()
   const store = await ctx.plugin(sessionStore, {
     driver: 'sqlite',
-    path,
     sqlDriver: new SqliteAsyncDriver({ path }),
     ownsSqlDriver: true,
   })
