@@ -11,7 +11,7 @@ import {
 } from './content-turn-store.ts'
 
 test('content turn store keeps first before and latest after', async () => {
-  const store = new ContentTurnStore().open(':memory:')
+  const store = new ContentTurnStore(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   try {
     await store.recordAsync({ sessionId: 's1', turn: 1, path: '/pages/p1', title: '首页', before: 'old\n', after: 'old\nmid\n' })
     await store.recordAsync({ sessionId: 's1', turn: 1, path: '/pages/p1', title: '首页', before: 'old\nmid\n', after: 'old\nmid\nend\n' })
@@ -25,7 +25,7 @@ test('content turn store keeps first before and latest after', async () => {
 })
 
 test('five pages that all write 你好 still produce five summary rows', async () => {
-  const store = new ContentTurnStore().open(':memory:')
+  const store = new ContentTurnStore(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   try {
     for (const id of ['p1', 'p2', 'p3', 'p4', 'p5']) {
       await store.recordAsync({ sessionId: 's1', turn: 2, path: `/pages/${id}`, title: '你好', before: '', after: '你好' })
@@ -47,7 +47,7 @@ test('five pages that all write 你好 still produce five summary rows', async (
 })
 
 test('trailing newline counts as a line, not extra characters', async () => {
-  const store = new ContentTurnStore().open(':memory:')
+  const store = new ContentTurnStore(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   try {
     await store.recordAsync({ sessionId: 's1', turn: 4, path: '/pages/p', title: '你好', before: '', after: '你好\n' })
     const sum = await store.summariesAsync('s1', 4)
@@ -59,7 +59,7 @@ test('trailing newline counts as a line, not extra characters', async () => {
 })
 
 test('snapshot returns before/after without putting them on summaries', async () => {
-  const store = new ContentTurnStore().open(':memory:')
+  const store = new ContentTurnStore(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   try {
     await store.recordAsync({ sessionId: 's1', turn: 5, path: '/pages/p', title: '你好', before: '旧\n', after: '你好\n' })
     const snap = await store.snapshotAsync('s1', 5, '/pages/p')
@@ -72,7 +72,7 @@ test('snapshot returns before/after without putting them on summaries', async ()
 })
 
 test('summaries count lines and omit create ops', async () => {
-  const store = new ContentTurnStore().open(':memory:')
+  const store = new ContentTurnStore(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   try {
     await store.recordOpAsync('s1', 3, { op: 'create', path: '/pages/a', title: '你好' })
     await store.recordOpAsync('s1', 3, { op: 'create', path: '/pages/b', title: '你好' })
@@ -93,7 +93,7 @@ test('ContentTurnStore retains 200+ concurrent user sessions and persists across
   const dir = mkdtempSync(join(tmpdir(), 'biu-content-turns-'))
   const file = join(dir, 'biu.sqlite')
   try {
-    const store = new ContentTurnStore().open(file)
+    const store = new ContentTurnStore(new SqliteAsyncDriver({ path: file }), { ownsDriver: true })
     for (let i = 0; i < 220; i += 1) {
       await store.recordAsync({
         sessionId: `sess-${i}`,
@@ -108,7 +108,7 @@ test('ContentTurnStore retains 200+ concurrent user sessions and persists across
     assert.equal((await store.snapshotAsync('sess-219', 1, '/pages/p-219'))?.after, 'a\nline-219\n')
     store.dispose()
 
-    const reopened = new ContentTurnStore().open(file)
+    const reopened = new ContentTurnStore(new SqliteAsyncDriver({ path: file }), { ownsDriver: true })
     assert.equal((await reopened.snapshotAsync('sess-0', 1, '/pages/p-0'))?.after, 'a\nline-0\n')
     assert.equal((await reopened.snapshotAsync('sess-219', 1, '/pages/p-219'))?.after, 'a\nline-219\n')
     reopened.dispose()

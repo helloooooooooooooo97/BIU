@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { Context } from 'cordis'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { dataCollection } from './data-collection.ts'
 import { DatabaseService } from './index.ts'
 import { SavedViewsStore, viewsCollection } from './saved-views.ts'
@@ -15,9 +16,9 @@ test('notifyViewCatalog clears visibleCache so renamed views immediately appear 
     },
   } as never)
 
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
-  const savedViews = new SavedViewsStore().open(':memory:')
+  const driver = new SqliteAsyncDriver({ path: ':memory:' })
+  const db = new DatabaseService(ctx).setSqlDriver(driver, { ownsDriver: true })
+  const savedViews = new SavedViewsStore().setSqlDriver(driver)
   db.savedViews = savedViews
   db.viewCatalog = savedViews
   db.register({
@@ -56,8 +57,7 @@ test('notifyViewCatalog clears visibleCache so renamed views immediately appear 
 
 test('notifyTagCatalog clears visibleCache so tag catalog changes invalidate cached list rows', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   let listCalls = 0
   db.register({
     id: 'notes',
@@ -81,7 +81,7 @@ test('notifyTagCatalog clears visibleCache so tag catalog changes invalidate cac
 })
 
 test('SavedViewsStore.getCacheStats reports workspace shard capacity instead of false 100% bucket saturation and /data tag overview prunes untagged sources', async () => {
-  const savedViews = new SavedViewsStore().open(':memory:')
+  const savedViews = new SavedViewsStore().setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   for (let i = 0; i < 36; i += 1) {
     savedViews.applyPatch(`/col-${i}`, {
       upsert: [{ id: 'all', name: `视图 ${i}`, updatedAt: 1000 + i }],
@@ -93,10 +93,9 @@ test('SavedViewsStore.getCacheStats reports workspace shard capacity instead of 
   assert.ok(stats.size / stats.maxSize < 0.05, 'single workspace with 36 view buckets must not report 100% cache saturation')
 
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   db.register(dataCollection(() => db.collectionsList()))
-  db.tags.upsert({ id: 'tag-10', label: '代码提交', fields: [] })
+  await db.tags.upsertAsync({ id: 'tag-10', label: '代码提交', fields: [] })
   let untaggedListPageCalls = 0
   const pageRow = { id: 'p1', title: '提交记录 1' }
   db.register({

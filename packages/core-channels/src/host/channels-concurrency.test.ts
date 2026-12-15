@@ -1,31 +1,31 @@
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, it, vi } from 'vitest'
 import { Context } from 'cordis'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { ChannelDbHandle } from './channel-db.ts'
 import { ChannelService } from './channels.ts'
 
-const require = createRequire(import.meta.url)
-const { DatabaseSync: SqliteDatabase } = require('node:sqlite') as { DatabaseSync: typeof DatabaseSync }
-
 function makeLargeWorkspaceFixture(memberCount: number) {
-  const db = new SqliteDatabase(':memory:')
-  db.exec(`CREATE TABLE workspace_members (workspace_id TEXT, account_id TEXT, role TEXT, member_kind TEXT)`)
+  const db = openAndMigrateBiu(':memory:')
+  const nowSeed = Date.now()
   const members: Array<{ id: string; role: string; kind: string }> = []
   for (let i = 0; i < memberCount; i++) {
     const id = `acc-${String(i).padStart(3, '0')}`
     const role = i === 0 ? 'owner' : 'member'
     members.push({ id, role, kind: 'member' })
-    db.prepare(`INSERT INTO workspace_members VALUES ('ws-1', ?, ?, 'member')`).run(id, role)
+    db.prepare(
+      `INSERT INTO workspace_members (workspace_id, account_id, role, created_at, member_kind) VALUES ('ws-1', ?, ?, ?, 'member')`,
+    ).run(id, role, nowSeed)
   }
   // Add one external member who must NOT be auto-added to the workspace default channel
-  db.prepare(`INSERT INTO workspace_members VALUES ('ws-1', 'acc-ext', 'member', 'external')`).run()
+  db.prepare(
+    `INSERT INTO workspace_members (workspace_id, account_id, role, created_at, member_kind) VALUES ('ws-1', 'acc-ext', 'member', ?, 'external')`,
+  ).run(nowSeed)
 
   let storeMembersCalls = 0
   const broadcasts: Array<{ accountIds?: string[]; accountId?: string; type: string; payload: Record<string, unknown> }> = []
@@ -75,10 +75,11 @@ function makeLargeWorkspaceFixture(memberCount: number) {
     tools: { schemas: () => [], invoke: async () => ({ ok: true }) },
   } as unknown as Context
 
+  const sqlDriver = new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false })
   const svc = new ChannelService(
     ctx,
     () => ({ chat: async () => ({ content: '', toolCalls: [] }) }),
-    { db },
+    { sqlDriver },
   )
 
   const emit = (event: string, payload: unknown) => {
@@ -87,6 +88,7 @@ function makeLargeWorkspaceFixture(memberCount: number) {
 
   return {
     db,
+    sqlDriver,
     svc,
     members,
     broadcasts,
@@ -101,7 +103,7 @@ afterEach(() => {
 
 describe('core-channels concurrency & scale protections', () => {
   it('ensureWorkspaceDefaultChannel uses lightweight workspace_members query, caches sync, and re-syncs when membership changes', async () => {
-    const { db, svc, getStoreMembersCalls } = makeLargeWorkspaceFixture(60)
+    const { db, sqlDriver, svc, getStoreMembersCalls } = makeLargeWorkspaceFixture(60)
     try {
       const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace('ws-1', fn))
 
@@ -110,13 +112,30 @@ describe('core-channels concurrency & scale protections', () => {
       assert.equal(first.length, 1)
       assert.equal(first[0]!.memberCount, 60, 'all 60 internal members synced, excluding external')
 
-      // Instrument db.prepare to confirm steady-state listChannels() executes zero INSERT writes
-      const origPrepare = db.prepare.bind(db)
+      // Instrument sqlDriver.execute/transaction to confirm steady-state listChannels() executes zero INSERT writes
+      const origExecute = sqlDriver.execute.bind(sqlDriver)
+      const origTx = sqlDriver.transaction.bind(sqlDriver)
       let insertWrites = 0
-      db.prepare = ((sql: string) => {
+      sqlDriver.execute = (async (sql: string, params?: readonly unknown[]) => {
         if (/INSERT/i.test(sql)) insertWrites += 1
-        return origPrepare(sql)
-      }) as typeof db.prepare
+        return origExecute(sql, params)
+      }) as typeof sqlDriver.execute
+      sqlDriver.transaction = (async (fn) =>
+        origTx(async (tx) => {
+          const origTxExec = tx.execute.bind(tx)
+          const wrappedTx = {
+            ...tx,
+            execute: async (sql: string, params?: readonly unknown[]) => {
+              if (/INSERT/i.test(sql)) insertWrites += 1
+              return origTxExec(sql, params)
+            },
+            executeNative: async (sql: string, params?: readonly unknown[]) => {
+              if (/INSERT/i.test(sql)) insertWrites += 1
+              return origTxExec(sql, params)
+            },
+          }
+          return fn(wrappedTx)
+        })) as typeof sqlDriver.transaction
 
       try {
         for (let i = 0; i < 10; i++) {
@@ -126,12 +145,15 @@ describe('core-channels concurrency & scale protections', () => {
         assert.equal(insertWrites, 0, 'cached default-channel sync must perform 0 INSERTs on steady-state reads')
 
         // Adding a new internal workspace member triggers a clean re-sync
-        db.prepare(`INSERT INTO workspace_members VALUES ('ws-1', 'acc-new', 'member', 'member')`).run()
+        db.prepare(
+          `INSERT INTO workspace_members (workspace_id, account_id, role, created_at, member_kind) VALUES ('ws-1', 'acc-new', 'member', ?, 'member')`,
+        ).run(Date.now())
         const afterJoin = await asUser('acc-000', () => svc.listChannels())
         assert.equal(afterJoin[0]!.memberCount, 61)
         assert.equal(getStoreMembersCalls(), 0)
       } finally {
-        db.prepare = origPrepare
+        sqlDriver.execute = origExecute
+        sqlDriver.transaction = origTx
       }
     } finally {
       svc.dispose()
@@ -140,19 +162,19 @@ describe('core-channels concurrency & scale protections', () => {
   })
 
   it('wraps insertMessage (including @everyone thread follows) in a single transaction', async () => {
-    const { db, svc } = makeLargeWorkspaceFixture(50)
+    const { db, sqlDriver, svc } = makeLargeWorkspaceFixture(50)
     try {
       const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace('ws-1', fn))
       const channels = await asUser('acc-000', () => svc.listChannels())
       const chId = channels[0]!.id
       const root = (await asUser('acc-000', () => svc.sendMessage(chId, { text: 'root post' }))).message
 
-      const execSql: string[] = []
-      const origExec = db.exec.bind(db)
-      db.exec = ((sql: string) => {
-        execSql.push(sql)
-        return origExec(sql)
-      }) as typeof db.exec
+      let txCount = 0
+      const origTx = sqlDriver.transaction.bind(sqlDriver)
+      sqlDriver.transaction = (async (fn) => {
+        txCount += 1
+        return origTx(fn)
+      }) as typeof sqlDriver.transaction
 
       try {
         const reply = (
@@ -165,7 +187,7 @@ describe('core-channels concurrency & scale protections', () => {
           )
         ).message
         assert.equal(reply.seq, root.seq + 1)
-        assert.deepEqual(execSql, ['BEGIN IMMEDIATE', 'COMMIT'])
+        assert.equal(txCount, 1)
 
         const followCount = (
           db
@@ -174,7 +196,7 @@ describe('core-channels concurrency & scale protections', () => {
         ).cnt
         assert.equal(followCount, 50)
       } finally {
-        db.exec = origExec
+        sqlDriver.transaction = origTx
       }
     } finally {
       svc.dispose()
@@ -256,24 +278,21 @@ describe('core-channels concurrency & scale protections', () => {
     }
   })
 
-  it('ChannelDbHandle caches SqlDriverPort without reopening', () => {
-    const prevHome = process.env.BIU_HOME
-    const prevVitest = process.env.VITEST
+  it('ChannelDbHandle caches injected SqlDriverPort without reopening and requires an injected driver', async () => {
+    const emptyHandle = new ChannelDbHandle(null)
+    assert.throws(() => emptyHandle.driver(), /SqlDriverPort is required/)
+
     const tempHome = mkdtempSync(join(tmpdir(), 'biu-channel-db-cache-'))
-    process.env.BIU_HOME = tempHome
-    openAndMigrateBiu(join(tempHome, '.biu', 'biu.sqlite')).close()
-    delete process.env.VITEST
-    const handle = new ChannelDbHandle(null)
+    const sqlDriver = new SqliteAsyncDriver({ path: join(tempHome, '.biu', 'biu.sqlite') })
+    const handle = new ChannelDbHandle(sqlDriver)
     try {
       const conn1 = handle.driver()
       const conn2 = handle.driver()
       assert.equal(conn1, conn2)
+      assert.equal(conn1, sqlDriver)
     } finally {
       handle.dispose()
-      if (prevVitest === undefined) delete process.env.VITEST
-      else process.env.VITEST = prevVitest
-      if (prevHome === undefined) delete process.env.BIU_HOME
-      else process.env.BIU_HOME = prevHome
+      await sqlDriver.close()
       rmSync(tempHome, { recursive: true, force: true })
     }
   })

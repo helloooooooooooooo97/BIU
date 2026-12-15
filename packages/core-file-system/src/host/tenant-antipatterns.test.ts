@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { Context } from 'cordis'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import * as fsPlugin from './index.ts'
 
@@ -100,6 +101,8 @@ test('withInspectorReveal and workspace cache invalidation stay tenant-scoped', 
   const toolsPlugin = await import('@biu/host-tools')
   const broadcasts: Array<{ type: string; payload: unknown; workspaceId?: string; accountId?: string }> = []
   const ctx = new Context()
+  ctx.provide('sqlDriver')
+  ;(ctx as unknown as Record<string, unknown>).sqlDriver = new SqliteAsyncDriver({ path: ':memory:' })
   await ctx.plugin(toolsPlugin)
   ctx.provide('http')
   ctx.set('http', {

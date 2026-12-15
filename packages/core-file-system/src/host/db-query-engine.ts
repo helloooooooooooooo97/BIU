@@ -91,26 +91,13 @@ export type DatabaseQueryHost = {
   overviewRowActions: () => CollectionActionInfo[]
   schemaForCurrent: (spec: CollectionSpec, schema?: CollectionSchema) => CollectionSchema
   schemaForCurrentAsync?: (spec: CollectionSpec, schema?: CollectionSchema) => Promise<CollectionSchema>
-  visibleRecords: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
-    collection: string,
-    rows: T[],
-    action?: PermissionAction,
-  ) => T[]
-  visibleRecordsAsync?: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
+  visibleRecordsAsync: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
     collection: string,
     rows: T[],
     action?: PermissionAction,
   ) => Promise<T[]>
-  assertLiveRecord: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => void
-  assertLiveRecordAsync?: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => Promise<void>
-  decorateRecord: (
-    spec: CollectionSpec,
-    row: DbRecord,
-    need?: ListDecorateNeed | null,
-    packs?: ReturnType<TagStore['list']>,
-    actorHost?: ActorOverlayHost,
-  ) => DbRecord
-  decorateRecordAsync?: (
+  assertLiveRecordAsync: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => Promise<void>
+  decorateRecordAsync: (
     spec: CollectionSpec,
     row: DbRecord,
     need?: ListDecorateNeed | null,
@@ -357,7 +344,7 @@ export class DatabaseQueryEngine {
   }
 
   private useAsyncAuthz(): boolean {
-    return this.host.tags.hasSqlDriver() || this.host.collabStore()?.sql?.dialect === 'postgres'
+    return true
   }
 
   async loadCollectionRows(spec: CollectionSpec, query: CollectionListQuery) {
@@ -420,16 +407,8 @@ export class DatabaseQueryEngine {
       }
     }
     try {
-      const runMapAsync = async () => {
-        if (this.host.decorateRecordAsync) {
-          return Promise.all(
-            rows.map((row) => this.host.decorateRecordAsync!(spec, row, need, packs, cachedActorHost)),
-          )
-        }
-        return this.host.access.withReadScope(() =>
-          rows.map((row) => this.host.decorateRecord(spec, row, need, packs, cachedActorHost)),
-        )
-      }
+      const runMapAsync = async () =>
+        Promise.all(rows.map((row) => this.host.decorateRecordAsync(spec, row, need, packs, cachedActorHost)))
       if (wantTag || wantMeta || wantBanner) {
         const pairs = this.overlayPairsFor(spec, rows)
         if (!wantBanner) {
@@ -636,9 +615,7 @@ export class DatabaseQueryEngine {
       if (this.host.shares?.hasSqlDriver()) {
         await this.host.shares.listRecordsAsync(spec.path)
       }
-      const visibleRaw = this.host.visibleRecordsAsync
-        ? await this.host.visibleRecordsAsync(spec.path, rows)
-        : this.host.visibleRecords(spec.path, rows)
+      const visibleRaw = await this.host.visibleRecordsAsync(spec.path, rows)
       const visible = sortRecords(visibleRaw, sortField, sortDir, sorts)
       return await this.partitionVisibleRowsAsync(spec.path, visible)
     } finally {
@@ -1547,24 +1524,16 @@ export class DatabaseQueryEngine {
     if (parts.length === 2) {
       const record = await spec.get(parts[1]!)
       if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
-      if (this.host.tags.hasSqlDriver()) {
-        await this.host.tags.deletedIdsAsync(spec.path)
-      }
+      await this.host.tags.deletedIdsAsync(spec.path)
       if (this.host.shares?.hasSqlDriver()) {
         await this.host.shares.listRecordsAsync(spec.path)
       }
-      if (this.host.assertLiveRecordAsync) {
-        await this.host.assertLiveRecordAsync(spec, record.id, 'resource:read', record)
-      } else {
-        this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
-      }
+      await this.host.assertLiveRecordAsync(spec, record.id, 'resource:read', record)
       const value = await this.host.tags.withPrefetchedOverlaysAsync(
         [{ collection: spec.path, recordId: record.id }],
         { tags: true, meta: true, banners: true, warmList: true },
         async () => {
-          const dec = this.host.decorateRecordAsync
-            ? await this.host.decorateRecordAsync(spec, record)
-            : this.host.decorateRecord(spec, record)
+          const dec = await this.host.decorateRecordAsync(spec, record)
           return withoutContent(spec, this.host.withBanner(spec, dec))
         },
       )
@@ -1592,24 +1561,16 @@ export class DatabaseQueryEngine {
     if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
     const record = await spec.get(parts[1]!)
     if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
-    if (this.host.tags.hasSqlDriver()) {
-      await this.host.tags.deletedIdsAsync(spec.path)
-    }
+    await this.host.tags.deletedIdsAsync(spec.path)
     if (this.host.shares?.hasSqlDriver()) {
       await this.host.shares.listRecordsAsync(spec.path)
     }
-    if (this.host.assertLiveRecordAsync) {
-      await this.host.assertLiveRecordAsync(spec, record.id, 'resource:read', record)
-    } else {
-      this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
-    }
+    await this.host.assertLiveRecordAsync(spec, record.id, 'resource:read', record)
     const decorated = await this.host.tags.withPrefetchedOverlaysAsync(
       [{ collection: spec.path, recordId: record.id }],
       { tags: true, meta: true, banners: true, warmList: true },
       async () => {
-        const dec = this.host.decorateRecordAsync
-          ? await this.host.decorateRecordAsync(spec, record)
-          : this.host.decorateRecord(spec, record)
+        const dec = await this.host.decorateRecordAsync(spec, record)
         return withoutContent(spec, this.host.withBanner(spec, dec))
       },
     )
@@ -1652,9 +1613,7 @@ export class DatabaseQueryEngine {
         }
       }
       try {
-        const visible = this.host.visibleRecordsAsync
-          ? await this.host.visibleRecordsAsync(col, liveIds.map((recId) => ({ id: recId })))
-          : this.host.visibleRecords(col, liveIds.map((recId) => ({ id: recId })))
+        const visible = await this.host.visibleRecordsAsync(col, liveIds.map((recId) => ({ id: recId })))
         for (const row of visible) {
           allowedKeys.add(`${col}\0${String(row.id ?? '')}`)
         }

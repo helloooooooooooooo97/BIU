@@ -4,12 +4,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { buildShareSnapshot, computeViewPublicStats } from './share-payload.ts'
 import { SharesStore } from './shares-store.ts'
 
+function openShares(path = ':memory:'): SharesStore {
+  return new SharesStore().setSqlDriver(new SqliteAsyncDriver({ path }), { ownsDriver: true })
+}
+
 test('shares persist workspaceId and createdBy and support creator revocation', async () => {
-  const store = new SharesStore().open(':memory:')
+  const store = openShares()
   const recShare = await store.upsertAsync({
     kind: 'record',
     collection: '/pages',
@@ -48,7 +53,7 @@ test('shares persist workspaceId and createdBy and support creator revocation', 
 })
 
 test('buildShareSnapshot includes active inheriting descendants for record shares and excludes detached subpages', async () => {
-  const store = new SharesStore().open(':memory:')
+  const store = openShares()
   const share = await store.upsertAsync({
     kind: 'record',
     collection: '/pages',
@@ -127,7 +132,7 @@ test('buildShareSnapshot includes active inheriting descendants for record share
 })
 
 test('local LAN view share includes all matching view rows across pages without per-record public links while cloud keeps zero-leak', async () => {
-  const store = new SharesStore().open(':memory:')
+  const store = openShares()
   const viewShare = await store.upsertAsync({
     kind: 'record',
     collection: '/views',
@@ -233,8 +238,7 @@ test('local LAN view share includes all matching view rows across pages without 
 })
 
 test('computeViewPublicStats avoids full pagination when local or when no public records exist', async () => {
-  const store = new SharesStore()
-  store.open(':memory:')
+  const store = openShares()
   const calls: Array<{ limit?: number; offset?: number; columns?: string[] }> = []
   const allRows = Array.from({ length: 1200 }, (_, i) => ({ id: `p-${i + 1}`, title: `Page ${i + 1}` }))
   const db = {
@@ -273,7 +277,7 @@ test('computeViewPublicStats avoids full pagination when local or when no public
 })
 
 test('SharesStore.verifyPasswordAsync runs async scrypt, caches verified digests, and clears on revoke', async () => {
-  const store = new SharesStore().open(':memory:')
+  const store = openShares()
   const created = await store.upsertAsync({
     kind: 'record',
     collection: '/pages',
@@ -294,7 +298,7 @@ test('SharesStore.verifyPasswordAsync runs async scrypt, caches verified digests
 })
 
 test('SharesStore.verifyPasswordAsync coalesces concurrent cold-cache checks and tracks mutationVersion', async () => {
-  const store = new SharesStore().open(':memory:')
+  const store = openShares()
   const v0 = store.mutationVersion()
   const created = await store.upsertAsync({
     kind: 'record',
@@ -315,7 +319,7 @@ test('SharesStore.verifyPasswordAsync coalesces concurrent cold-cache checks and
 })
 
 test('SharesStore.verifyPassword delegates asynchronously to async scrypt', async () => {
-  const store = new SharesStore().open(':memory:')
+  const store = openShares()
   const created = await store.upsertAsync({
     kind: 'record',
     collection: '/pages',
@@ -340,7 +344,7 @@ test('A1: SharesStore isolates deterministic recordIds across workspaces and mig
     `)
     legacyDb.close()
 
-    const store = new SharesStore().open(dbPath)
+    const store = openShares(dbPath)
 
     // 1. Alice creates a password-protected share for deterministic /views/pages::all in ws-a
     const aliceShare = await store.upsertAsync({
@@ -399,7 +403,7 @@ test('A1: SharesStore isolates deterministic recordIds across workspaces and mig
 })
 
 test('computeViewPublicStats skips multi-page scans on /data in cloud mode and reuses head items when matchedCount <= 1', async () => {
-  const store = new SharesStore().open(':memory:')
+  const store = openShares()
   await store.upsertAsync({ kind: 'record', collection: '/pages', recordId: 'p-1', workspaceId: 'ws1', createdBy: 'u1' })
   let listCalls = 0
   const db = {
@@ -435,7 +439,7 @@ test('GET /api/db/shares skips computeViewPublicStats on unshared views unless i
     },
     get: () => undefined,
   }
-  const shares = new SharesStore().open(':memory:')
+  const shares = openShares()
   let listCalls = 0
   const fakeDb = {
     requirePath: async () => {},

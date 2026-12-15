@@ -8,6 +8,7 @@ import { DatabaseService, collectCascadeDescendants, selectTreeRootRows } from '
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 
@@ -64,7 +65,7 @@ async function setupEnv() {
   const dir = mkdtempSync(join(tmpdir(), 'biu-tree-root-'))
   dirs.push(dir)
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   db.register(pagesFixture())
   const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
 
@@ -132,7 +133,7 @@ test('$treeRoot promotes children whose parent is soft-deleted or in another sha
     await db.update('/pages/priv-child', { parentId: 'ws-parent' })
 
     // Soft-delete del-parent into trash while orphan-page still points to it
-    db.tags.markDeleted('/pages', 'del-parent')
+    await db.tags.markDeletedAsync('/pages', 'del-parent')
     db.bump('/pages')
 
     // Workspace tree roots: ws-parent (normal root) + orphan-page (parent in trash); ws-child stays nested under ws-parent
@@ -152,7 +153,7 @@ test('$treeRoot promotes children whose parent is soft-deleted or in another sha
     )
 
     // Restoring del-parent automatically re-nests orphan-page under del-parent
-    db.tags.restoreDeleted('/pages', 'del-parent')
+    await db.tags.restoreDeletedAsync('/pages', 'del-parent')
     db.bump('/pages')
     const wsAfterRestore = await db.list('/pages', { $scope: 'workspace', $treeRoot: 'parentId' })
     assert.equal(wsAfterRestore.kind, 'collection')
@@ -210,7 +211,7 @@ test('deleting a parent page cascades to all authorized descendants across soft-
 
   await asAda(async () => {
     // Delete child-old earlier with an older deletedAt timestamp
-    db.tags.markDeleted('/pages', 'child-old', 1000)
+    await db.tags.markDeletedAsync('/pages', 'child-old', 1000)
     db.bump('/pages')
 
     // Soft-delete root-a: must cascade to child-1 and grand-1, leave other & bob-priv untouched
@@ -245,7 +246,7 @@ test('deleting a parent page cascades to all authorized descendants across soft-
       liveAfterRestore.items.map((r) => r.id).sort(),
       ['child-1', 'grand-1', 'other', 'root-a'],
     )
-    assert.equal(db.tags.isDeleted('/pages', 'child-old'), true)
+    assert.equal(await db.tags.isDeletedAsync('/pages', 'child-old'), true)
 
     // Soft-delete again, then permanently purge root-a from trash: purges entire subtree including child-old
     await db.remove('/pages', { ids: ['root-a'] })

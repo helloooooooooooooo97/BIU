@@ -3,7 +3,12 @@ import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { SavedViewsStore, clientViewFromDbRow, viewsCollection } from './saved-views.ts'
+
+function openViews(path = ':memory:'): SavedViewsStore {
+  return new SavedViewsStore().setSqlDriver(new SqliteAsyncDriver({ path }), { ownsDriver: true })
+}
 
 test('viewsCollection seeds default plain view and lists/updates saved views with source table', async () => {
   const store = new SavedViewsStore()
@@ -64,11 +69,11 @@ test('viewsCollection creates and deletes user views on a registered table and e
   assert.equal(row?.filters, '{"status":"doing"}')
   assert.deepEqual(row?.columnWidths, { title: 240 })
   assert.equal(typeof row?.viewId, 'string')
-  assert.throws(() => spec.create!([{ tablePath: '/nope', title: 'x' }]), /unknown collection/)
+  await assert.rejects(() => Promise.resolve(spec.create!([{ tablePath: '/nope', title: 'x' }])), /unknown collection/)
   const [overview] = await spec.create!([{ tablePath: '/data', title: '总览筛选' }])
   assert.equal(overview?.tablePath, '/data')
   assert.equal(overview?.title, '总览筛选')
-  assert.throws(() => spec.create!([{ title: '无表' }]), /tablePath required/)
+  await assert.rejects(() => Promise.resolve(spec.create!([{ title: '无表' }])), /tablePath required/)
   const ids = await spec.remove!({ ids: [String(row?.id)] })
   assert.deepEqual(ids, [String(row?.id)])
   const listed = await spec.list()
@@ -97,8 +102,7 @@ test('saved views persist created fields, revision, and updates across reopen', 
   const tables = [
     { path: '/tasks', id: 'tasks', kind: 'collection' as const, label: 'Task', view: { moduleId: 'tasks', route: '/tasks', title: 'Task' } },
   ]
-  const first = new SavedViewsStore()
-  first.open(file)
+  const first = openViews(file)
   const spec = viewsCollection(first, () => tables)
   const [row] = await spec.create!([{ tablePath: '/tasks', title: '看板', mode: 'graph', sortField: 'dueAt' }])
   await spec.update!(String(row?.id), { query: 'foo', groupBy: 'status' })
@@ -115,8 +119,8 @@ test('saved views persist created fields, revision, and updates across reopen', 
       columns: ['title', 'status'],
     },
   ])
-  const second = new SavedViewsStore()
-  second.open(file)
+  await first.flushAsync()
+  const second = openViews(file)
   const listed = await viewsCollection(second, () => tables).list()
   const hit = listed.find((item) => item.id === row?.id)
   assert.equal(hit?.title, '看板')
@@ -152,8 +156,7 @@ test('clientViewFromDbRow keeps flat filters, sorts, locked, revision, and Perso
 })
 
 test('index collection views stay with the account that saved them', async () => {
-  const store = new SavedViewsStore()
-  store.open(':memory:')
+  const store = openViews()
   store.replace('/editor-blocks', [{ id: 'ada-view', name: 'Ada 的组件' }], 'ada')
   store.replace('/editor-blocks', [{ id: 'bob-view', name: 'Bob 的组件' }], 'bob')
   store.replace('/editor-blocks', [{ id: 'ada-view', name: 'Ada 改过' }], 'ada')
@@ -206,7 +209,7 @@ test('deleting a /views row removes the stored view and enforces LAST_VIEW_REQUI
 })
 
 test('field-level applyPatch merges disjoint fields cleanly with server monotonic revision', () => {
-  const store = new SavedViewsStore().open(':memory:')
+  const store = openViews()
   store.applyPatch('/tasks', {
     upsert: [{ id: 'A', name: '初始视图', groupBy: 'status', sortDir: 'asc' }],
   })
@@ -225,8 +228,7 @@ test('field-level applyPatch merges disjoint fields cleanly with server monotoni
 
 test('applyPatch clears optional view fields when sent as null or empty and persists incrementally across reopen', async () => {
   const file = join(mkdtempSync(join(tmpdir(), 'biu-views-clear-')), 'biu.sqlite')
-  const first = new SavedViewsStore()
-  first.open(file)
+  const first = openViews(file)
   first.applyPatch('/tasks', {
     upsert: [
       {
@@ -285,17 +287,18 @@ test('applyPatch clears optional view fields when sent as null or empty and pers
     assert.equal(b?.wrap, true)
   }
   check(first)
+  await first.flushAsync()
 
-  const reopened = new SavedViewsStore()
-  reopened.open(file)
+  const reopened = openViews(file)
+  await reopened.ensureWorkspaceHydratedAsync()
   check(reopened)
 })
 
-test('saved views are isolated by workspace_id', () => {
+test('saved views are isolated by workspace_id', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-saved-views-ws-'))
   const file = join(dir, 'biu.sqlite')
   let activeWs = 'ws-a'
-  const store = new SavedViewsStore().open(file)
+  const store = openViews(file)
   store.setWorkspaceResolver(() => activeWs)
 
   store.applyPatch('/pages', { upsert: [{ id: 'v1', name: 'Workspace A View', filters: { tag: 'a' } }] })
@@ -314,16 +317,19 @@ test('saved views are isolated by workspace_id', () => {
 
   activeWs = 'ws-a'
   assert.equal(store.viewsFor('/pages')[0]?.name, 'Workspace A View')
+  await store.flushAsync()
 
-  const reopened = new SavedViewsStore().open(file)
+  const reopened = openViews(file)
   reopened.setWorkspaceResolver(() => activeWs)
+  await reopened.ensureWorkspaceHydratedAsync('ws-a')
   assert.equal(reopened.viewsFor('/pages')[0]?.name, 'Workspace A View')
   activeWs = 'ws-b'
+  await reopened.ensureWorkspaceHydratedAsync('ws-b')
   assert.deepEqual(reopened.viewsFor('/pages').map((v) => v.id), ['v0'])
 })
 
 test('unified PolicyViewGuard enforces visibility, edit/manage/delete ACL, and orthogonal locked freeze', () => {
-  const store = new SavedViewsStore().open(':memory:')
+  const store = openViews()
   store.setWorkspaceResolver(() => 'ws-1')
   const removedCalls: string[] = []
   const createdCalls: string[] = []
@@ -414,7 +420,7 @@ test('unified PolicyViewGuard enforces visibility, edit/manage/delete ACL, and o
 
 test('/workspace-members locked views are admin-only and guarded when referenced by record grants', () => {
   const file = join(mkdtempSync(join(tmpdir(), 'fsdb-views-member-lock-')), 'file-system.sqlite')
-  const store = new SavedViewsStore().open(file)
+  const store = openViews(file)
   store.setWorkspaceResolver(() => 'ws-1')
   let refCount = 0
   let memberViewChanged = 0
@@ -479,7 +485,7 @@ test('/workspace-members locked views are admin-only and guarded when referenced
 test('viewsCollection emits user PersonValue for createdBy and updatedBy, and actor overlay resolves member name', async () => {
   const { applyRecordPersonOverlay } = await import('./actor-overlay.ts')
   const dir = mkdtempSync(join(tmpdir(), 'biu-saved-views-person-'))
-  const store = new SavedViewsStore().open(join(dir, 'biu.sqlite'))
+  const store = openViews(join(dir, 'biu.sqlite'))
   store.setWorkspaceResolver(() => 'ws-1')
   store.applyPatch('/pages', { upsert: [{ id: 'v-97', name: '97' }] }, 'acc_29e64d')
 
@@ -506,16 +512,16 @@ test('viewsCollection emits user PersonValue for createdBy and updatedBy, and ac
   assert.deepEqual(hydrated.updatedBy, [{ kind: 'user', accountId: 'acc_29e64d', name: '97' }])
 })
 
-test('batch create in the same millisecond produces unique IDs and clearWorkspace evicts memory cache', () => {
-  const store = new SavedViewsStore().open(':memory:')
+test('batch create in the same millisecond produces unique IDs and clearWorkspace evicts memory cache', async () => {
+  const store = openViews()
   store.setWorkspaceResolver(() => 'ws-1')
   const tables = [{ path: '/pages', id: 'pages', kind: 'collection' as const, label: '页面', view: null }]
   const spec = viewsCollection(store, () => tables, () => 'alice')
-  const created = spec.create!([
+  const created = (await spec.create!([
     { tablePath: '/pages', title: '批量1' },
     { tablePath: '/pages', title: '批量2' },
     { tablePath: '/pages', title: '批量3' },
-  ]) as Array<{ viewId?: string }>
+  ])) as Array<{ viewId?: string }>
   assert.equal(new Set(created.map((r) => r.viewId)).size, 3)
 
   store.clearWorkspace('ws-1')
@@ -523,7 +529,7 @@ test('batch create in the same millisecond produces unique IDs and clearWorkspac
 })
 
 test('viewsCollection.get (rowById) resolves a single view in O(1) without seeding or checking RBAC on sibling tables', async () => {
-  const store = new SavedViewsStore().open(':memory:')
+  const store = openViews()
   store.setWorkspaceResolver(() => 'ws-o1')
 
   const seenChecks: string[] = []

@@ -1,7 +1,5 @@
 import type { Context } from 'cordis'
 import { getSqlDriverPort } from '@biu/host-runtime/ports'
-import { biuSqlitePath } from '@biu/host-storage/data-dir'
-import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { compileSandboxSource, formatCompileReport } from '@biu/web-sandbox/compile'
 import {
   compileHtmlSource,
@@ -63,17 +61,19 @@ export function apply(ctx: Context) {
   ctx.tools.annotate('db_content', HTML_FENCE_HINT)
   ctx.tools.annotate('db_file', HTML_DOC_HINT)
   ctx.inject(['database'], (inner) => {
-    const fsSvc = inner.get('fs') as { workspace?: { resolve?: (rel: string) => string } } | undefined
-    const sqlitePath = fsSvc?.workspace?.resolve?.('.biu/biu.sqlite') ?? biuSqlitePath()
     const store = new CommentsStore()
-    const sqlDriver = getSqlDriverPort(inner) ?? getSqlDriverPort(ctx)
-    if (sqlDriver) {
-      store.openSqlDriver(sqlDriver)
-    } else {
-      store.openSqlDriver(requireLocalSqliteBridge('core-editor').createDriver({ path: sqlitePath }), {
-        ownsDriver: true,
-      })
+    const initialDriver = getSqlDriverPort(inner) ?? getSqlDriverPort(ctx)
+    if (initialDriver) {
+      store.openSqlDriver(initialDriver)
     }
+    inner.inject(['sqlDriver'], (sqlCtx) => {
+      const next = getSqlDriverPort(sqlCtx)
+      if (!next) return
+      store.openSqlDriver(next)
+      return () => {
+        if (store.sqlDriverPort() === next) store.openSqlDriver(null)
+      }
+    })
     inner.database.register(commentsCollection(store))
     const offWsDeleted = inner.on('workspace/deleted', ({ workspaceId }) => {
       store.closeWorkspace(workspaceId)

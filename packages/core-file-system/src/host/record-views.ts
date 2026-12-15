@@ -6,7 +6,6 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
-import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { resolveBuiltinFieldKeys, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 import { listedRecordLayouts, normalizeStoredRecordLayouts, parseRecordSandboxes } from '@biu/type-file-system/record-views'
 import { normalizeCollectionPath } from '../paths.ts'
@@ -23,10 +22,19 @@ export class RecordViewsStore {
   private rootDriver: SqlDriverPort | null = null
   private ownsDriver = false
 
+  constructor(driver?: SqlDriverPort, opts?: { ownsDriver?: boolean }) {
+    if (driver) this.setSqlDriver(driver, opts)
+  }
+
   setSqlDriver(driver: SqlDriverPort | null, opts?: { ownsDriver?: boolean }) {
     this.closeOwnedDriver(driver)
     this.rootDriver = driver
     this.ownsDriver = Boolean(driver && opts?.ownsDriver)
+    return this
+  }
+
+  hasSqlDriver(): boolean {
+    return Boolean(this.rootDriver)
   }
 
   private closeOwnedDriver(except?: SqlDriverPort | null) {
@@ -42,8 +50,7 @@ export class RecordViewsStore {
 
   private ensureRootDriver(): SqlDriverPort {
     if (!this.rootDriver) {
-      this.rootDriver = requireLocalSqliteBridge('core-file-system:record-views').createDriver({ path: ':memory:' })
-      this.ownsDriver = true
+      throw new Error('RecordViewsStore requires an injected SqlDriverPort via constructor or setSqlDriver()')
     }
     return this.rootDriver
   }
@@ -52,14 +59,6 @@ export class RecordViewsStore {
     const root = this.ensureRootDriver()
     const ws = String(workspaceId !== undefined ? workspaceId : currentRequestWorkspaceId()).trim()
     return ws && typeof root.forWorkspace === 'function' ? root.forWorkspace(ws) : root
-  }
-
-  open(path = ':memory:') {
-    this.setSqlDriver(
-      requireLocalSqliteBridge('core-file-system:record-views').createDriver({ path }),
-      { ownsDriver: true },
-    )
-    return this
   }
 
   closeWorkspace(_workspaceId: string) {

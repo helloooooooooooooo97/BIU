@@ -21,7 +21,7 @@ export type TrashStore = {
   getTrashItem?(collection: string, recordId: string): Promise<TrashItem | null>
   restore(path: string, query: CollectionListQuery): Promise<unknown>
   remove(path: string, query: CollectionListQuery): Promise<unknown>
-  tags?: Pick<TagStore, 'recordMeta'>
+  tags?: Pick<TagStore, 'recordMetaAsync'>
   collection?(pathOrId: string): CollectionSpec | undefined
 }
 
@@ -157,7 +157,7 @@ export function trashCollection(store: TrashStore, hooks?: () => AssetGcHooks): 
         return item ? asRow(item) : null
       }
       if (store.tags && typeof store.collection === 'function') {
-        const meta = store.tags.recordMeta(stamp.collection, stamp.recordId)
+        const meta = await store.tags.recordMetaAsync(stamp.collection, stamp.recordId)
         if (!meta?.deletedAt || meta.deletedAt <= 0) return null
         const spec = store.collection(stamp.collection)
         if (!spec) return null

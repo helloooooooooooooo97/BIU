@@ -1,5 +1,4 @@
 import type { Context } from 'cordis'
-import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import { BoundedMap } from '@biu/web-client/cache'
 import type { CollectionSpec } from '@biu/type-file-system'
@@ -96,10 +95,11 @@ export class ChannelService {
   constructor(
     private ctx: Context,
     private resolveLlmClient: ChannelLlmResolver,
-    opts?: { db?: SqliteDbHandle; sqlDriver?: SqlDriverPort; blob?: BlobStorePort },
+    opts?: { sqlDriver?: SqlDriverPort; blob?: BlobStorePort },
   ) {
-    this.dbHandle = new ChannelDbHandle(opts?.db ?? null, opts?.sqlDriver ?? (opts?.db ? null : (getSqlDriverPort(ctx) ?? null)))
-    if (!opts?.db && !opts?.sqlDriver && typeof ctx.inject === 'function') {
+    const initialDriver = opts?.sqlDriver ?? getSqlDriverPort(ctx) ?? null
+    this.dbHandle = new ChannelDbHandle(initialDriver, { override: Boolean(opts?.sqlDriver) })
+    if (!opts?.sqlDriver && typeof ctx.inject === 'function') {
       const injectedDriver = ctx.inject(['sqlDriver'], (innerCtx) => {
         const next = getSqlDriverPort(innerCtx)
         if (!next) return

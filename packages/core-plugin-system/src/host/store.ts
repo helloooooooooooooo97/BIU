@@ -1,17 +1,15 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { requireLocalSqliteBridge, type SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import { Service, type Context, type Plugin } from 'cordis'
 import { BoundedMap } from '@biu/web-client/cache'
 import { readPluginLocales, type CatalogEntry } from '@biu/host-hub'
 import { getAccountService } from '@biu/host-account'
 import { registerBuiltinPluginLookup } from '@biu/host-account/store'
-import { scopedBiuSqlitePath } from '@biu/host-storage/data-dir'
-import { currentAccountId, currentRequestWorkspaceId, DATA_DIR_NAME } from '@biu/host-runtime/data-paths'
-import { assertSqliteAllowed, isVitestRuntime, SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-runtime/env'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { isVitestRuntime } from '@biu/host-runtime/env'
 import {
   bindObservability,
   getBlobPort,
@@ -146,20 +144,12 @@ export { listingCreatedAt } from './plugin-create.ts'
 
 const BUILTIN_CACHE_TTL_MS = 30_000
 const MAX_BUILTIN_CACHE_ENTRIES = 2048
-const CONTENT_DB_IDLE_MS = 60_000
-const MAX_CONTENT_DB_POOL = 8
 
 type BuiltinCacheEntry = {
   value: boolean
   checkedAt: number
   sandboxMtimeMs: number
   pluginMtimeMs: number
-}
-
-type PooledContentDb = {
-  conn: SqliteDbHandle
-  ino: number
-  timer: ReturnType<typeof setTimeout>
 }
 
 function statMtimeMs(file: string): number {
@@ -176,7 +166,6 @@ export class PluginStoreService extends Service {
   private listCache: StoreListing[] | null = null
   private builtinCache = new BoundedMap<string, BuiltinCacheEntry>(MAX_BUILTIN_CACHE_ENTRIES)
   private workerHosts = new BoundedMap<string, PluginWorkerHost>(512)
-  private contentDbs = new Map<string, PooledContentDb>()
   private sandboxWatch: FSWatcher | null = null
   private sandboxNotifyTimer: ReturnType<typeof setTimeout> | null = null
   private pendingSandboxIds = new Set<string>()
@@ -211,12 +200,11 @@ export class PluginStoreService extends Service {
     this.ctx.effect(
       () => async () => {
         this.versionStore.dispose()
-        this.closeContentDbs()
         const hosts = [...this.workerHosts.values()]
         this.workerHosts.clear()
         await Promise.all(hosts.map((h) => h.dispose().catch(() => undefined)))
       },
-      'pluginStore.contentDbPool',
+      'pluginStore.resources',
     )
     this.wireObservability(ctx)
   }
@@ -230,10 +218,6 @@ export class PluginStoreService extends Service {
       obs.registerCacheStat('pluginStore.workerHosts', () => ({
         size: this.workerHosts.size,
         maxSize: 512,
-      })),
-      obs.registerCacheStat('pluginStore.contentDbs', () => ({
-        size: this.contentDbs.size,
-        maxSize: MAX_CONTENT_DB_POOL,
       })),
     ])
   }
@@ -254,10 +238,7 @@ export class PluginStoreService extends Service {
       invalidateList: () => this.invalidateList(),
       hub: () => this.hub(),
       accountStore: () => this.accountStore(),
-      contentSqlitePath: () => this.contentSqlitePath(),
       contentSqlDriver: () => this.contentSqlDriver(),
-      openContentDb: (sqlitePath) => this.openContentDb(sqlitePath),
-      invalidateContentDb: (sqlitePath) => this.invalidateContentDb(sqlitePath),
       isEnabled: (id) => this.isEnabled(id),
       setEnabled: (id, enabled) => this.setEnabled(id, enabled),
       setLocalPinnedVersion: (id, codeHash) => this.setLocalPinnedVersion(id, codeHash),
@@ -326,20 +307,6 @@ export class PluginStoreService extends Service {
     return next
   }
 
-  private scheduleContentDbIdleClose(sqlitePath: string, entry: PooledContentDb) {
-    clearTimeout(entry.timer)
-    entry.timer = setTimeout(() => {
-      if (this.contentDbs.get(sqlitePath) !== entry) return
-      this.contentDbs.delete(sqlitePath)
-      try {
-        entry.conn.close()
-      } catch {
-        /* ignore */
-      }
-    }, CONTENT_DB_IDLE_MS)
-    entry.timer.unref?.()
-  }
-
   private contentSqlDriver(): SqlDriverPort | null {
     const driver = getSqlDriverPort(this.ctx)
     if (!driver) return null
@@ -348,79 +315,6 @@ export class PluginStoreService extends Service {
       return driver.forWorkspace(wsId)
     }
     return driver
-  }
-
-  private async openContentDb(sqlitePath: string): Promise<SqliteDbHandle> {
-    if (getSqlDriverPort(this.ctx)?.dialect === 'postgres') {
-      throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
-    }
-    assertSqliteAllowed()
-    const key = resolve(sqlitePath)
-    const cached = this.contentDbs.get(key)
-    if (cached) {
-      if (isVitestRuntime()) {
-        let curIno = 0
-        try {
-          curIno = (await stat(key)).ino
-        } catch {
-          curIno = 0
-        }
-        if (curIno !== 0 && curIno === cached.ino) {
-          this.scheduleContentDbIdleClose(key, cached)
-          return cached.conn
-        }
-        this.invalidateContentDb(key)
-      } else {
-        this.scheduleContentDbIdleClose(key, cached)
-        return cached.conn
-      }
-    }
-    if (this.contentDbs.size >= MAX_CONTENT_DB_POOL) {
-      for (const oldestKey of this.contentDbs.keys()) {
-        this.invalidateContentDb(oldestKey)
-        break
-      }
-    }
-    const conn = requireLocalSqliteBridge('core-plugin-system').openAndMigrateBiu(key)
-    let ino = 0
-    try {
-      ino = (await stat(key)).ino
-    } catch {
-      ino = 0
-    }
-    const entry: PooledContentDb = {
-      conn,
-      ino,
-      timer: setTimeout(() => {}, 0),
-    }
-    this.contentDbs.set(key, entry)
-    this.scheduleContentDbIdleClose(key, entry)
-    return conn
-  }
-
-  private invalidateContentDb(sqlitePath: string) {
-    const key = resolve(sqlitePath)
-    const entry = this.contentDbs.get(key)
-    if (!entry) return
-    this.contentDbs.delete(key)
-    clearTimeout(entry.timer)
-    try {
-      entry.conn.close()
-    } catch {
-      /* ignore */
-    }
-  }
-
-  private closeContentDbs() {
-    for (const entry of this.contentDbs.values()) {
-      clearTimeout(entry.timer)
-      try {
-        entry.conn.close()
-      } catch {
-        /* ignore */
-      }
-    }
-    this.contentDbs.clear()
   }
 
   /** 随仓库发布的 .plugin-dev 插件。用户后来开的沙箱没有这个标记。 */
@@ -613,15 +507,6 @@ export class PluginStoreService extends Service {
   private invalidateList() {
     this.listCache = null
     this.builtinCache.clear()
-  }
-
-  private contentSqlitePath() {
-    // Explicit/custom plugin roots represent a self-contained instance (also
-    // used by tests). The default root keeps honoring BIU_HOME/Electron data and workspace sharding.
-    if (resolve(this.pluginDir) !== resolve(defaultPluginDir())) {
-      return join(dirname(resolve(this.pluginDir)), DATA_DIR_NAME, 'biu.sqlite')
-    }
-    return scopedBiuSqlitePath()
   }
 
   private isEnabled(id: string) {

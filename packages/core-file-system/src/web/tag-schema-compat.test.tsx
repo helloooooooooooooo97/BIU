@@ -7,9 +7,7 @@ import { adaptTagFieldValue, isLossyFieldTypeChange, retainArchivedSchemaValue }
 import { inferPackFieldType } from '../shared/fields.ts'
 import { coerceTagPatch } from '../host/schema-coerce.ts'
 import { TagStore } from '../host/tags-store.ts'
-import { installLocalSqliteBridge } from '@biu/host-drivers-local/sqlite-bridge'
-
-installLocalSqliteBridge()
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { DefaultCell } from './fsdb-cells.tsx'
 import { SchemaFieldEditor, TagPackEditor } from './schema-field.tsx'
 import { persistTags } from './tag-catalog.ts'
@@ -99,53 +97,59 @@ describe('tag field type compatibility & archived value preservation', () => {
     assert.deepEqual(retained.values['tag-gone'], { oldKey: '已删除标签的残留值' })
   })
 
-  it('preserves archived values across subsequent record edits and allows explicit orphan cleanup', () => {
+  it('preserves archived values across subsequent record edits and allows explicit orphan cleanup', async () => {
     const store = new TagStore()
-    const pack: CollectionSchemaPack = {
-      id: 'tag-1',
-      label: '需求',
-      fields: [
-        { key: 'prio', label: '优先级', type: 'select' },
-        { key: 'deadline', label: '截止时间', type: 'string' },
-      ],
+    store.setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
+    try {
+      const pack: CollectionSchemaPack = {
+        id: 'tag-1',
+        label: '需求',
+        fields: [
+          { key: 'prio', label: '优先级', type: 'select' },
+          { key: 'deadline', label: '截止时间', type: 'string' },
+        ],
+      }
+      await store.upsertAsync(pack)
+      await store.writeRecordTagAsync(
+        '/pages',
+        'p1',
+        { tags: ['tag-1'], values: { 'tag-1': { prio: 'P1', deadline: '周五前' } } },
+        '页面1',
+      )
+
+      // Soft-delete `deadline`
+      await store.upsertAsync({
+        ...pack,
+        fields: [
+          { key: 'prio', label: '优先级', type: 'select' },
+          { key: 'deadline', label: '截止时间', type: 'string', deleted: true },
+        ],
+      })
+      const packs = new Map((await store.listAsync()).map((p) => [p.id, p]))
+
+      // Editing another field (`prio`) must NOT wipe archived `deadline`
+      const current = (await store.recordTagAsync('/pages', 'p1'))!
+      const patched = coerceTagPatch(
+        { tags: ['tag-1'], values: { 'tag-1': { prio: 'P0' } } },
+        current,
+        (id) => packs.get(id) ?? null,
+      )
+      await store.writeRecordTagAsync('/pages', 'p1', patched, '页面1')
+      assert.equal((await store.recordTagAsync('/pages', 'p1'))?.values['tag-1']?.prio, 'P0')
+      assert.equal((await store.recordTagAsync('/pages', 'p1'))?.values['tag-1']?.deadline, '周五前')
+
+      // Explicitly clearing archived `deadline` (null) succeeds and removes only that key
+      const cleaned = coerceTagPatch(
+        { tags: ['tag-1'], values: { 'tag-1': { deadline: null } } },
+        (await store.recordTagAsync('/pages', 'p1'))!,
+        (id) => packs.get(id) ?? null,
+      )
+      await store.writeRecordTagAsync('/pages', 'p1', cleaned, '页面1')
+      assert.equal((await store.recordTagAsync('/pages', 'p1'))?.values['tag-1']?.prio, 'P0')
+      assert.equal((await store.recordTagAsync('/pages', 'p1'))?.values['tag-1']?.deadline, undefined)
+    } finally {
+      store.dispose()
     }
-    store.upsert(pack)
-    store.writeRecordTag(
-      '/pages',
-      'p1',
-      { tags: ['tag-1'], values: { 'tag-1': { prio: 'P1', deadline: '周五前' } } },
-      '页面1',
-    )
-
-    // Soft-delete `deadline`
-    store.upsert({
-      ...pack,
-      fields: [
-        { key: 'prio', label: '优先级', type: 'select' },
-        { key: 'deadline', label: '截止时间', type: 'string', deleted: true },
-      ],
-    })
-
-    // Editing another field (`prio`) must NOT wipe archived `deadline`
-    const current = store.recordTag('/pages', 'p1')!
-    const patched = coerceTagPatch(
-      { tags: ['tag-1'], values: { 'tag-1': { prio: 'P0' } } },
-      current,
-      (id) => store.get(id),
-    )
-    store.writeRecordTag('/pages', 'p1', patched, '页面1')
-    assert.equal(store.recordTag('/pages', 'p1')?.values['tag-1']?.prio, 'P0')
-    assert.equal(store.recordTag('/pages', 'p1')?.values['tag-1']?.deadline, '周五前')
-
-    // Explicitly clearing archived `deadline` (null) succeeds and removes only that key
-    const cleaned = coerceTagPatch(
-      { tags: ['tag-1'], values: { 'tag-1': { deadline: null } } },
-      store.recordTag('/pages', 'p1')!,
-      (id) => store.get(id),
-    )
-    store.writeRecordTag('/pages', 'p1', cleaned, '页面1')
-    assert.equal(store.recordTag('/pages', 'p1')?.values['tag-1']?.prio, 'P0')
-    assert.equal(store.recordTag('/pages', 'p1')?.values['tag-1']?.deadline, undefined)
   })
 
   it('DefaultCell renders adapted values cleanly and shows mismatch warning badge for incompatible values', () => {

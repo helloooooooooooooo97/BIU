@@ -6,7 +6,9 @@ import { join } from 'node:path'
 import { afterEach, test, vi } from 'vitest'
 import { Context } from 'cordis'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
-import { writeEditorContent } from '@biu/host-storage/editor-content'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
+import { setSqliteObserver } from '@biu/host-drivers-local/sqlite-raw'
+import { writeEditorContentAsync } from '@biu/host-storage/editor-content'
 import { REQUIRED_RECORD_FIELDS, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 import { DatabaseService } from './index.ts'
 
@@ -50,7 +52,7 @@ function registerMockPages(db: DatabaseService, rows: Map<string, DbRecord>, spi
     },
     create: async (items) => {
       const out: DbRecord[] = []
-      const sqlDb = db.tags.ensure()
+      const driver = db.tags.ensureDriver()
       for (const item of items) {
         seq += 1
         const id = String(item.id || `pg_${seq}`)
@@ -65,12 +67,11 @@ function registerMockPages(db: DatabaseService, rows: Map<string, DbRecord>, spi
           updatedAt: now,
         }
         rows.set(id, rec)
-        sqlDb
-          .prepare(
-            `INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at)
-             VALUES (?, ?, ?, '[]', '', ?, ?)`,
-          )
-          .run(id, String(rec.title), rec.parentId as string | null, now, now)
+        await driver.execute(
+          `INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at)
+           VALUES (?, ?, ?, '[]', '', ?, ?)`,
+          [id, String(rec.title), rec.parentId as string | null, now, now],
+        )
         out.push(rec)
       }
       return out
@@ -81,21 +82,24 @@ function registerMockPages(db: DatabaseService, rows: Map<string, DbRecord>, spi
       if (!cur) throw new Error(`unknown page: ${id}`)
       if (patch.title !== undefined) cur.title = String(patch.title)
       if (patch.parentId !== undefined) cur.parentId = patch.parentId ? String(patch.parentId) : null
+      const driver = db.tags.ensureDriver()
       if (patch.notes !== undefined && opts?.persistContent !== false) {
-        writeEditorContent(db.tags.ensure(), '/pages', id, String(patch.notes), { transaction: false })
+        await writeEditorContentAsync(driver, '/pages', id, String(patch.notes))
       }
       cur.updatedAt = Date.now()
-      db.tags
-        .ensure()
-        .prepare('UPDATE pages SET title = ?, parent_id = ?, updated_at = ? WHERE id = ?')
-        .run(String(cur.title), cur.parentId as string | null, Number(cur.updatedAt), id)
+      await driver.execute('UPDATE pages SET title = ?, parent_id = ?, updated_at = ? WHERE id = ?', [
+        String(cur.title),
+        cur.parentId as string | null,
+        Number(cur.updatedAt),
+        id,
+      ])
       return { ...cur }
     },
     remove: async (q) => {
-      const sqlDb = db.tags.ensure()
+      const driver = db.tags.ensureDriver()
       for (const id of q.ids ?? []) {
         rows.delete(id)
-        sqlDb.prepare('DELETE FROM pages WHERE id = ?').run(id)
+        await driver.execute('DELETE FROM pages WHERE id = ?', [id])
       }
       return q.ids ?? []
     },
@@ -106,27 +110,15 @@ function registerMockPages(db: DatabaseService, rows: Map<string, DbRecord>, spi
 
 test('batch db.create and db.batchUpdate execute inside a single BEGIN IMMEDIATE transaction', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const rows = new Map<string, DbRecord>()
   registerMockPages(db, rows)
 
-  const rawSqlDb = db.tags.ensure()
   const beginCalls: string[] = []
-  const trackedSqlDb = new Proxy(rawSqlDb, {
-    get(target, prop) {
-      if (prop === 'exec') {
-        return (sql: string) => {
-          const trimmed = sql.trim()
-          if (/^BEGIN\b/i.test(trimmed)) beginCalls.push(trimmed)
-          return target.exec(sql)
-        }
-      }
-      const val = Reflect.get(target, prop, target)
-      return typeof val === 'function' ? val.bind(target) : val
-    },
+  setSqliteObserver((ev) => {
+    const trimmed = ev.sql.trim()
+    if (/^BEGIN\b/i.test(trimmed)) beginCalls.push(trimmed)
   })
-  const ensureSpy = vi.spyOn(db.tags, 'ensure').mockReturnValue(trackedSqlDb)
   try {
     // Batch create 60 pages -> must wrap in 1 single BEGIN IMMEDIATE transaction
     const batchInput = Array.from({ length: 60 }, (_, i) => ({
@@ -156,15 +148,14 @@ test('batch db.create and db.batchUpdate execute inside a single BEGIN IMMEDIATE
     assert.equal(beginCalls.length, 1, `expected 1 BEGIN IMMEDIATE for 60-row batchUpdate, got ${beginCalls.length}`)
     assert.equal(rows.get(firstId)?.title, 'Bulk Updated Title')
   } finally {
-    ensureSpy.mockRestore()
+    setSqliteObserver(null)
     await ctx.fiber.dispose()
   }
 })
 
 test('db.update avoids redundant editor_content reads/writes and db.writeContent skips duplicate replaceContentRefs', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const rows = new Map<string, DbRecord>()
   const spies = { listCalls: [] as unknown[], getCalls: [] as string[], updateOpts: [] as unknown[] }
   registerMockPages(db, rows, spies)
@@ -173,11 +164,11 @@ test('db.update avoids redundant editor_content reads/writes and db.writeContent
   const pageId = String(created.items[0]!.value.id)
 
   // Metadata-only update: shallow lookup via list({ ids }), persistContent: false passed to spec.update,
-  // and replaceContentRefs is NOT called because neither body nor banner changed.
+  // and replaceContentRefsAsync is NOT called because neither body nor banner changed.
   spies.listCalls.length = 0
   spies.getCalls.length = 0
   spies.updateOpts.length = 0
-  const replaceContentRefsSpy = vi.spyOn(db.tags, 'replaceContentRefs')
+  const replaceContentRefsSpy = vi.spyOn(db.tags, 'replaceContentRefsAsync')
 
   await db.update(`/pages/${pageId}`, { title: 'Renamed' })
   assert.equal(spies.getCalls.length, 0, 'metadata-only update on /pages must use shallow list({ ids }) instead of full spec.get')
@@ -186,15 +177,17 @@ test('db.update avoids redundant editor_content reads/writes and db.writeContent
   assert.equal((spies.updateOpts[0] as { opts?: { persistContent?: boolean } }).opts?.persistContent, false)
   assert.equal(replaceContentRefsSpy.mock.calls.length, 0, 'metadata-only update must not rewrite content_refs')
 
-  // Content write: writeEditorContent already synced content_refs transactionally, so tags.replaceContentRefs must not duplicate it
+  // Content write: writeEditorContentAsync already synced content_refs transactionally, so tags.replaceContentRefsAsync must not duplicate it
   replaceContentRefsSpy.mockClear()
   await db.writeContent(`/pages/${pageId}`, 'Line 1\nLine 2\n![img](/api/db/file/pic.png)')
-  assert.equal(replaceContentRefsSpy.mock.calls.length, 0, 'writeContent must not duplicate replaceContentRefs after writeEditorContent')
-  // Verify writeEditorContent DID record the asset reference in content_refs
-  const refRow = db.tags
-    .ensure()
-    .prepare(`SELECT name FROM content_refs WHERE collection = '/pages' AND record_id = ? AND name = 'pic.png'`)
-    .get(pageId) as { name?: string } | undefined
+  assert.equal(replaceContentRefsSpy.mock.calls.length, 0, 'writeContent must not duplicate replaceContentRefsAsync after writeEditorContentAsync')
+  // Verify writeEditorContentAsync DID record the asset reference in content_refs
+  const refRow = await db.tags
+    .ensureDriver()
+    .queryOne<{ name?: string }>(
+      `SELECT name FROM content_refs WHERE collection = '/pages' AND record_id = ? AND name = 'pic.png'`,
+      [pageId],
+    )
   assert.equal(refRow?.name, 'pic.png')
 
   await ctx.fiber.dispose()
@@ -202,8 +195,7 @@ test('db.update avoids redundant editor_content reads/writes and db.writeContent
 
 test('direct-ID remove and restore avoid full-collection scans on both flat and SQL-backed hierarchical collections', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
 
   // 1. Flat collection (/tasks) with 50 records: spec.list must be called 0 times for direct-ID remove/restore/purge
   const taskRows = new Map<string, DbRecord>()
@@ -240,11 +232,11 @@ test('direct-ID remove and restore avoid full-collection scans on both flat and 
 
   await db.remove('/tasks', { ids: ['t_1'] })
   assert.equal(taskListCalls, 0, 'direct-ID soft delete on flat collection must not call spec.list()')
-  assert.equal(db.tags.isDeleted('/tasks', 't_1'), true)
+  assert.equal(await db.tags.isDeletedAsync('/tasks', 't_1'), true)
 
   await db.restore('/tasks', { ids: ['t_1'] })
   assert.equal(taskListCalls, 0, 'direct-ID restore on flat collection must not call spec.list()')
-  assert.equal(db.tags.isDeleted('/tasks', 't_1'), false)
+  assert.equal(await db.tags.isDeletedAsync('/tasks', 't_1'), false)
 
   await db.remove('/tasks', { ids: ['t_1'], purge: true })
   assert.equal(taskListCalls, 0, 'direct-ID purge on flat collection must not call spec.list()')
@@ -300,15 +292,14 @@ test('direct-ID remove and restore avoid full-collection scans on both flat and 
   await ctx.fiber.dispose()
 })
 
-test('writeContent uses single SQLite DB cleanly when tags.open uses disk file', async () => {
+test('writeContent uses single SQLite DB cleanly when tags uses disk SqliteAsyncDriver', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-write-perf-disk-'))
   dirs.push(dir)
   const sqlitePath = join(dir, 'biu.sqlite')
   const sql = openAndMigrateBiu(sqlitePath)
   sql.close()
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.tags.open(sqlitePath)
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: sqlitePath }), { ownsDriver: true })
   const rows = new Map<string, DbRecord>()
   registerMockPages(db, rows)
 

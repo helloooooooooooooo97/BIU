@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { closeAllSharedSqliteConnections, setSqliteObserver } from '@biu/host-drivers-local/sqlite-raw'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { SqlProfiler } from '@biu/host-observability'
 import { TagStore } from './tags-store.ts'
 import { SavedViewsStore } from './saved-views.ts'
 import { PageRevisionStore } from './page-revisions-store.ts'
 import { shareInflight, selectTreeRootRows } from './db-query-helpers.ts'
-import { runInSqliteTx } from './sqlite-tx.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix: string): string {
@@ -54,66 +54,69 @@ describe('core-file-system stress, chaos & perf regressions', () => {
     }
   })
 
-  it('2. SavedViewsStore.persistDelta works inside an active outer SQLite transaction without crashing or rolling back outer tx', async () => {
+  it('2. SavedViewsStore.flushAsync works inside an active outer SQLite transaction without crashing or rolling back outer tx', async () => {
     const dir = makeTempDir('biu-savedviews-tx-')
     const dbPath = join(dir, 'biu.sqlite')
-    const store = new SavedViewsStore().open(dbPath)
-    const tags = new TagStore().open(dbPath)
-    const db = tags.ensure()
+    const driver = new SqliteAsyncDriver({ path: dbPath })
+    const store = new SavedViewsStore().setSqlDriver(driver)
 
-    // Inside an outer transaction, ensureSeedViews calls persistDelta
-    await runInSqliteTx(db, async () => {
-      db.prepare('INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, ?)')
-        .run('p_outer', 'Outer Page', '[]', '', 1000, 1000)
+    // Inside an outer transaction, ensureSeedViews + flushAsync uses nested SAVEPOINT safely
+    await driver.transaction(async (tx) => {
+      await tx.execute(
+        'INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, ?)',
+        ['p_outer', 'Outer Page', '[]', '', 1000, 1000],
+      )
       store.ensureSeedViews('/pages', { path: '/pages', label: 'Pages' })
+      await store.flushAsync()
     })
 
-    const row = db.prepare('SELECT id FROM pages WHERE id = ?').get('p_outer') as { id?: string } | undefined
+    const row = await driver.queryOne<{ id?: string }>('SELECT id FROM pages WHERE id = ?', ['p_outer'])
     expect(row?.id).toBe('p_outer')
     expect(store.viewsFor('/pages').length).toBeGreaterThan(0)
+    await driver.close()
   })
 
-  it('3. TagStore.ensureGroupIndex avoids N+1 tag lookups and redundant per-row DELETEs on 1000 records', () => {
+  it('3. TagStore.ensureGroupIndexAsync avoids N+1 tag lookups and redundant per-row DELETEs on 1000 records', async () => {
     const dir = makeTempDir('biu-tag-group-n1-')
     const dbPath = join(dir, 'biu.sqlite')
-    const store = new TagStore().open(dbPath)
-    store.upsert({
+    const driver = new SqliteAsyncDriver({ path: dbPath })
+    const store = new TagStore().setSqlDriver(driver, { ownsDriver: true })
+    await store.upsertAsync({
       id: 'tag-1',
       label: 'Task',
       fields: [{ key: 'labels', label: 'Labels', type: 'multi-select' }],
     })
 
-    const db = store.ensure()
-    db.exec('BEGIN IMMEDIATE')
-    for (let i = 0; i < 1000; i += 1) {
-      const id = `p_${i}`
-      const tagJson = JSON.stringify({
-        tags: ['tag-1'],
-        values: { 'tag-1': { labels: [`L${i % 10}`, `G${i % 5}`] } },
-      })
-      db.prepare('INSERT INTO tag_stamps (tag_id, collection, record_id, title) VALUES (?, ?, ?, ?)').run(
-        'tag-1',
-        '/pages',
-        id,
-        `Page ${i}`,
-      )
-      db.prepare('INSERT INTO tag_record_values (collection, record_id, tag_json) VALUES (?, ?, ?)').run(
-        '/pages',
-        id,
-        tagJson,
-      )
-    }
-    db.exec('COMMIT')
+    await driver.transaction(async (tx) => {
+      for (let i = 0; i < 1000; i += 1) {
+        const id = `p_${i}`
+        const tagJson = JSON.stringify({
+          tags: ['tag-1'],
+          values: { 'tag-1': { labels: [`L${i % 10}`, `G${i % 5}`] } },
+        })
+        await tx.execute('INSERT INTO tag_stamps (tag_id, collection, record_id, title) VALUES (?, ?, ?, ?)', [
+          'tag-1',
+          '/pages',
+          id,
+          `Page ${i}`,
+        ])
+        await tx.execute('INSERT INTO tag_record_values (collection, record_id, tag_json) VALUES (?, ?, ?)', [
+          '/pages',
+          id,
+          tagJson,
+        ])
+      }
+    })
 
     const profiler = new SqlProfiler({ slowSqlMs: 5 })
     setSqliteObserver((ev) => profiler.record(ev))
 
     const t0 = performance.now()
-    const ok = store.ensureGroupIndex('/pages', 'tag::tag-1::labels')
+    const ok = await store.ensureGroupIndexAsync('/pages', 'tag::tag-1::labels')
     const elapsedMs = performance.now() - t0
     const snap = profiler.getSnapshot()
 
-    console.log('[METRIC TagStore.ensureGroupIndex 1000 rows]', {
+    console.log('[METRIC TagStore.ensureGroupIndexAsync 1000 rows]', {
       ok,
       totalQueries: snap.totalQueries,
       elapsedMs: Math.round(elapsedMs * 100) / 100,
@@ -122,42 +125,43 @@ describe('core-file-system stress, chaos & perf regressions', () => {
 
     expect(ok).toBe(true)
     // Before fix: ~4000+ SQL queries (1000 tag SELECTs + 1000 redundant DELETEs + 2000 single-row INSERTs)
-    // After fix: batched inserts -> < 50 SQL queries total!
+    // After fix: batched inserts -> < 100 SQL queries total!
     expect(snap.totalQueries).toBeLessThan(100)
+    await store.dispose()
   })
 
-  it('4. TagStore.migrateRecordBagKeys avoids O(N) full-table scan and unwrapped WAL commits', () => {
+  it('4. TagStore.migrateRecordBagKeys avoids O(N) full-table scan and unwrapped WAL commits', async () => {
     const dir = makeTempDir('biu-tag-rename-n1-')
     const dbPath = join(dir, 'biu.sqlite')
-    const store = new TagStore().open(dbPath)
-    store.upsert({
+    const driver = new SqliteAsyncDriver({ path: dbPath })
+    const store = new TagStore().setSqlDriver(driver, { ownsDriver: true })
+    await store.upsertAsync({
       id: 'tag-1',
       label: 'Project',
       fields: [{ key: 'old_k', label: 'Status', type: 'select' }],
     })
-    store.upsert({
+    await store.upsertAsync({
       id: 'tag-2',
       label: 'Other',
       fields: [{ key: 'x', label: 'X', type: 'string' }],
     })
 
-    const db = store.ensure()
-    db.exec('BEGIN IMMEDIATE')
-    // 200 records with tag-1, 800 unrelated records with tag-2
-    for (let i = 0; i < 200; i += 1) {
-      store.writeRecordTag('/pages', `p1_${i}`, { tags: ['tag-1'], values: { 'tag-1': { old_k: 'active' } } }, `P1 ${i}`)
-    }
-    for (let i = 0; i < 800; i += 1) {
-      store.writeRecordTag('/pages', `p2_${i}`, { tags: ['tag-2'], values: { 'tag-2': { x: 'val' } } }, `P2 ${i}`)
-    }
-    db.exec('COMMIT')
+    await driver.transaction(async () => {
+      // 200 records with tag-1, 800 unrelated records with tag-2
+      for (let i = 0; i < 200; i += 1) {
+        await store.writeRecordTagAsync('/pages', `p1_${i}`, { tags: ['tag-1'], values: { 'tag-1': { old_k: 'active' } } }, `P1 ${i}`)
+      }
+      for (let i = 0; i < 800; i += 1) {
+        await store.writeRecordTagAsync('/pages', `p2_${i}`, { tags: ['tag-2'], values: { 'tag-2': { x: 'val' } } }, `P2 ${i}`)
+      }
+    })
 
     const profiler = new SqlProfiler({ slowSqlMs: 5 })
     setSqliteObserver((ev) => profiler.record(ev))
 
     const t0 = performance.now()
     // Rename old_k -> new_k (same label 'Status')
-    store.upsert({
+    await store.upsertAsync({
       id: 'tag-1',
       label: 'Project',
       fields: [{ key: 'new_k', label: 'Status', type: 'select' }],
@@ -171,7 +175,7 @@ describe('core-file-system stress, chaos & perf regressions', () => {
     })
 
     // Verify migrated
-    const migrated = store.recordTag('/pages', 'p1_0')
+    const migrated = await store.recordTagAsync('/pages', 'p1_0')
     expect(migrated?.values['tag-1']?.new_k).toBe('active')
     expect(migrated?.values['tag-1']?.old_k).toBeUndefined()
     // Verify no repeated SELECT FROM tags storm (200x list() misses!)
@@ -179,6 +183,7 @@ describe('core-file-system stress, chaos & perf regressions', () => {
       .filter((q) => /FROM tags t/i.test(q.fingerprint))
       .reduce((s, q) => s + q.count, 0)
     expect(tagListScans).toBeLessThan(10)
+    await store.dispose()
   })
 
   it('5. selectTreeRootRows handles 2000 disjoint 2-node cycles in linear O(N) time', () => {
@@ -198,8 +203,7 @@ describe('core-file-system stress, chaos & perf regressions', () => {
   it('6. PageRevisionStore handles 160 revisions (exceeding MAX_REVISIONS_PER_PAGE=150) cleanly and materializes oldest kept row', async () => {
     const dir = makeTempDir('biu-revisions-stress-')
     const dbPath = join(dir, 'biu.sqlite')
-    const tags = new TagStore().open(dbPath)
-    const driver = tags.ensureDriver()
+    const driver = new SqliteAsyncDriver({ path: dbPath })
     const revStore = new PageRevisionStore()
     const actor = { kind: 'user' as const, id: 'u1', name: 'Alice' }
 

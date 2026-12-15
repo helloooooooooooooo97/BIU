@@ -8,7 +8,6 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
-import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { normalizeCollectionPath } from '../paths.ts'
 import type { ShareKind, ShareRecord } from '../share-snapshot.ts'
@@ -94,12 +93,17 @@ export class SharesStore {
   private ensuredDrivers = new WeakSet<SqlDriverPort>()
   private ensuringDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
 
+  constructor(driver?: SqlDriverPort, opts?: { ownsDriver?: boolean }) {
+    if (driver) this.setSqlDriver(driver, opts)
+  }
+
   setSqlDriver(driver: SqlDriverPort | null, opts?: { ownsDriver?: boolean }) {
     this.closeOwnedDriver(driver)
     this.sqlDriver = driver
     this.ownsDriver = Boolean(driver && opts?.ownsDriver)
     this.collectionRecordsCache.clear()
     this.cacheRev += 1
+    return this
   }
 
   hasSqlDriver(): boolean {
@@ -119,8 +123,7 @@ export class SharesStore {
 
   private ensureDriver(): SqlDriverPort {
     if (!this.sqlDriver) {
-      this.sqlDriver = requireLocalSqliteBridge('core-file-system:shares-store').createDriver({ path: ':memory:' })
-      this.ownsDriver = true
+      throw new Error('SharesStore requires an injected SqlDriverPort via constructor or setSqlDriver()')
     }
     return this.sqlDriver
   }
@@ -134,14 +137,6 @@ export class SharesStore {
       size: this.verifiedPasswordCache.size,
       maxSize: this.verifiedPasswordCache.maxSize,
     }
-  }
-
-  open(path = ':memory:') {
-    this.setSqlDriver(
-      requireLocalSqliteBridge('core-file-system:shares-store').createDriver({ path }),
-      { ownsDriver: true },
-    )
-    return this
   }
 
   dispose() {

@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Context } from 'cordis'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { PluginStoreService } from './index.ts'
 import { inlineCssUrlsAsync, MAX_INLINE_CSS_ASSET_BYTES, withPluginPackLock } from './plugin-create.ts'
 import { pluginsCollection } from './collection.ts'
@@ -69,9 +70,11 @@ test('list writes createdAt into old manifests and does not use directory ctime'
 
 test('sandbox then pack compiles host source into .plugin/<id>/', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'plugin-create-small-'))
+  const sqlDriver = new SqliteAsyncDriver({ path: ':memory:' })
   try {
     const ctx = new Context()
     stubHub(ctx)
+    ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('sqlDriver', sqlDriver)
     const pluginDir = join(dir, '.plugin')
     const store = new PluginStoreService(ctx, pluginDir, join(dir, 'store.json'), join(dir, '.plugin-dev')).open()
     await installViaSandbox(store, {
@@ -106,6 +109,7 @@ test('sandbox then pack compiles host source into .plugin/<id>/', async () => {
     await store.initSandbox({ id: 'store-empty', name: 'Empty' })
     await assert.rejects(() => store.pack('store-empty'), /host\/index\.ts/)
   } finally {
+    await sqlDriver.close()
     await rm(dir, { recursive: true, force: true })
   }
 })

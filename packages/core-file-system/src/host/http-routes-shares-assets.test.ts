@@ -6,6 +6,7 @@ import { afterEach, test } from 'vitest'
 import { Context } from 'cordis'
 import * as http from '@biu/host-http'
 import * as account from '@biu/host-account'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { DatabaseService } from './index.ts'
 import { SharesStore } from './shares-store.ts'
@@ -48,9 +49,8 @@ test('A1 & A6 HTTP routes: cross-workspace share isolation on /views/pages::all 
   accountSvc.store.attachAs(wsA.id, '/views', 'pages::all', alice.id, { accessMode: 'private' })
   accountSvc.store.attachAs(wsB.id, '/views', 'pages::all', bob.id, { accessMode: 'private' })
 
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
-  const shares = new SharesStore().open(join(dir, 'shares.sqlite'))
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
+  const shares = new SharesStore().setSqlDriver(new SqliteAsyncDriver({ path: join(dir, 'shares.sqlite') }), { ownsDriver: true })
   db.shares = shares
   db.register({
     id: 'views',

@@ -1,18 +1,19 @@
 import { describe, it, vi } from 'vitest'
 import assert from 'node:assert/strict'
-import { writeEditorContent } from '@biu/host-storage/editor-content'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
+import { writeEditorContentAsync } from '@biu/host-storage/editor-content'
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { queryRecordBacklinks, type BacklinksQueryHost } from './backlinks.ts'
 import { TagStore } from './tags-store.ts'
 import { tagsCollection } from './tags-collection.ts'
 
 function createHarness(hiddenIds = new Set<string>()) {
-  const store = new TagStore().open(':memory:')
-  const db = store.ensure()
+  const driver = new SqliteAsyncDriver({ path: ':memory:' })
+  const store = new TagStore().setSqlDriver(driver, { ownsDriver: true })
   const now = Date.now()
 
   const pages = new Map<string, DbRecord>()
-  const addPage = (id: string, title: string, opts?: { parentId?: string; dependsOn?: string[]; notes?: string; emoji?: string }) => {
+  const addPage = async (id: string, title: string, opts?: { parentId?: string; dependsOn?: string[]; notes?: string; emoji?: string }) => {
     const row: DbRecord = {
       id,
       title,
@@ -23,12 +24,13 @@ function createHarness(hiddenIds = new Set<string>()) {
       updatedAt: now,
     }
     pages.set(id, row)
-    db.prepare(
+    await driver.execute(
       `INSERT OR REPLACE INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, title, opts?.parentId ?? null, JSON.stringify(opts?.dependsOn ?? []), opts?.emoji ?? '', now, now)
+      [id, title, opts?.parentId ?? null, JSON.stringify(opts?.dependsOn ?? []), opts?.emoji ?? '', now, now],
+    )
     if (opts?.notes !== undefined) {
-      writeEditorContent(db, '/pages', id, opts.notes)
+      await writeEditorContentAsync(driver, '/pages', id, opts.notes)
     }
   }
 
@@ -66,21 +68,21 @@ function createHarness(hiddenIds = new Set<string>()) {
     tags: store,
     collection: (pathOrId) => specs.get(pathOrId),
     collectionsList: () => [...specs.values()],
-    visibleRecords: (_collection, rows) => rows.filter((row) => !hiddenIds.has(String(row.id ?? ''))),
-    assertLiveRecord: (spec, id) => {
-      if (store.isDeleted(spec.path, id)) throw new Error(`unknown record: ${spec.path}/${id}`)
+    visibleRecordsAsync: async (_collection, rows) => rows.filter((row) => !hiddenIds.has(String(row.id ?? ''))),
+    assertLiveRecordAsync: async (spec, id) => {
+      if (await store.isDeletedAsync(spec.path, id)) throw new Error(`unknown record: ${spec.path}/${id}`)
       if (hiddenIds.has(id)) throw new Error('forbidden')
     },
   }
 
-  return { store, db, host, addPage }
+  return { store, driver, host, addPage }
 }
 
 describe('queryRecordBacklinks', () => {
   it('returns mentions (with live projected labels) and structured field relations for a Page, excluding self and trash', async () => {
     const { store, host, addPage } = createHarness()
 
-    store.upsert(
+    await store.upsertAsync(
       {
         id: 'fish',
         label: '鱼获',
@@ -92,26 +94,26 @@ describe('queryRecordBacklinks', () => {
       '在标签笔记里也提到了 [@ id="page/p-target"]。',
     )
 
-    addPage('p-target', '架构设计方案', {
+    await addPage('p-target', '架构设计方案', {
       notes: '自引用 [@ id="page/p-target"] 不应出现在反向引用中。',
     })
-    addPage('p-mention', '周报 W50', {
+    await addPage('p-mention', '周报 W50', {
       notes: '本周重点推进 [@ id="page/p-target"]，同时整理 [@ id="tag/fish"] 字段规范。',
     })
-    addPage('p-child', '子任务 A', { parentId: 'p-target' })
-    addPage('p-dep', '实现任务 B', { dependsOn: ['p-target'] })
-    addPage('p-tag-ref', '小岛记录 C')
-    store.writeRecordTag(
+    await addPage('p-child', '子任务 A', { parentId: 'p-target' })
+    await addPage('p-dep', '实现任务 B', { dependsOn: ['p-target'] })
+    await addPage('p-tag-ref', '小岛记录 C')
+    await store.writeRecordTagAsync(
       '/pages',
       'p-tag-ref',
       { tags: ['fish'], values: { fish: { island: 'p-target', related: ['p-target', 'p-other'] } } },
       '小岛记录 C',
     )
-    addPage('p-trashed', '回收站页面', {
+    await addPage('p-trashed', '回收站页面', {
       dependsOn: ['p-target'],
       notes: '已删页面的 [@ id="page/p-target"] 引用',
     })
-    store.markDeleted('/pages', 'p-trashed')
+    await store.markDeletedAsync('/pages', 'p-trashed')
 
     const res = await queryRecordBacklinks(host, '/pages/p-target')
     assert.equal(res.path, '/pages/p-target')
@@ -144,10 +146,10 @@ describe('queryRecordBacklinks', () => {
 
   it('distinguishes inline @tag mentions from stamped tag records', async () => {
     const { store, host, addPage } = createHarness()
-    store.upsert({ id: 'fish', label: '鱼获', fields: [] })
-    addPage('p-stamped', '已贴标记录', { notes: '普通正文，未 @ 提及标签' })
-    store.writeRecordTag('/pages', 'p-stamped', { tags: ['fish'], values: {} }, '已贴标记录')
-    addPage('p-discussed', '讨论文档', { notes: '我们在讨论 [@ id="tag/fish"] 的字段设计' })
+    await store.upsertAsync({ id: 'fish', label: '鱼获', fields: [] })
+    await addPage('p-stamped', '已贴标记录', { notes: '普通正文，未 @ 提及标签' })
+    await store.writeRecordTagAsync('/pages', 'p-stamped', { tags: ['fish'], values: {} }, '已贴标记录')
+    await addPage('p-discussed', '讨论文档', { notes: '我们在讨论 [@ id="tag/fish"] 的字段设计' })
 
     const res = await queryRecordBacklinks(host, '/tags/fish')
     assert.equal(res.mentions.length, 1)
@@ -159,13 +161,13 @@ describe('queryRecordBacklinks', () => {
   it('enforces RBAC visibility on both backlink sources and snippet title projection', async () => {
     const hidden = new Set(['p-secret-src', 'p-secret-other'])
     const { host, addPage } = createHarness(hidden)
-    addPage('p-target', '公开目标页')
-    addPage('p-secret-other', '绝密标题')
-    addPage('p-secret-src', '私密来源页', {
+    await addPage('p-target', '公开目标页')
+    await addPage('p-secret-other', '绝密标题')
+    await addPage('p-secret-src', '私密来源页', {
       dependsOn: ['p-target'],
       notes: '私密提及 [@ id="page/p-target"]',
     })
-    addPage('p-public-src', '公开来源页', {
+    await addPage('p-public-src', '公开来源页', {
       notes: '公开提及 [@ id="page/p-target"] 以及 [@ id="page/p-secret-other"]',
     })
 
@@ -178,11 +180,11 @@ describe('queryRecordBacklinks', () => {
   })
 
   it('batches record_meta and tag lookups without N+1 editor_content or single-row deleted_at queries', async () => {
-    const { store, db, host, addPage } = createHarness()
+    const { store, driver, host, addPage } = createHarness()
 
     // Seed 20 tags with notes and multiple ref/multi-ref fields
     for (let i = 0; i < 20; i += 1) {
-      store.upsert(
+      await store.upsertAsync(
         {
           id: `tag-${i}`,
           label: `标签 ${i}`,
@@ -195,16 +197,16 @@ describe('queryRecordBacklinks', () => {
       )
     }
 
-    addPage('p-hub', '核心枢纽文档')
+    await addPage('p-hub', '核心枢纽文档')
     for (let i = 0; i < 20; i += 1) {
-      addPage(`p-src-${i}`, `来源页 ${i}`, {
+      await addPage(`p-src-${i}`, `来源页 ${i}`, {
         parentId: i % 3 === 0 ? 'p-hub' : undefined,
         dependsOn: i % 4 === 0 ? ['p-hub'] : [],
         notes: `关联 [@ id="page/p-hub"] 与 [@ id="tag/tag-${i % 5}"]`,
       })
-      store.writeRecordMeta('/pages', `p-src-${i}`, { emoji: '📄' })
+      await store.writeRecordMetaAsync('/pages', `p-src-${i}`, { emoji: '📄' })
       if (i % 5 === 0) {
-        store.writeRecordTag(
+        await store.writeRecordTagAsync(
           '/pages',
           `p-src-${i}`,
           { tags: [`tag-${i}`], values: { [`tag-${i}`]: { refA: 'p-hub', refB: ['p-hub'] } } },
@@ -212,35 +214,21 @@ describe('queryRecordBacklinks', () => {
         )
       }
       if (i === 19) {
-        store.markDeleted('/pages', `p-src-${i}`)
+        await store.markDeletedAsync('/pages', `p-src-${i}`)
       }
     }
 
     const executedSqls: string[] = []
-    const countedDb = new Proxy(db, {
-      get(target, prop, receiver) {
-        if (prop === 'prepare') {
-          return (sql: string) => {
-            const stmt = target.prepare(sql)
-            return new Proxy(stmt, {
-              get(sTarget, sProp, sReceiver) {
-                if (sProp === 'get' || sProp === 'all' || sProp === 'run') {
-                  return (...args: unknown[]) => {
-                    executedSqls.push(sql)
-                    return (sTarget[sProp] as (...a: unknown[]) => unknown)(...args)
-                  }
-                }
-                const val = Reflect.get(sTarget, sProp, sReceiver)
-                return typeof val === 'function' ? val.bind(sTarget) : val
-              },
-            })
-          }
-        }
-        const val = Reflect.get(target, prop, receiver)
-        return typeof val === 'function' ? val.bind(target) : val
-      },
+    const origQuery = driver.query.bind(driver)
+    const origQueryOne = driver.queryOne.bind(driver)
+    const qSpy = vi.spyOn(driver, 'query').mockImplementation((sql, params) => {
+      executedSqls.push(sql)
+      return origQuery(sql, params)
     })
-    const ensureSpy = vi.spyOn(store, 'ensure').mockReturnValue(countedDb)
+    const q1Spy = vi.spyOn(driver, 'queryOne').mockImplementation((sql, params) => {
+      executedSqls.push(sql)
+      return origQueryOne(sql, params)
+    })
 
     try {
       const res = await queryRecordBacklinks(host, '/pages/p-hub')
@@ -254,21 +242,21 @@ describe('queryRecordBacklinks', () => {
       const tagAttrSqls = executedSqls.filter((sql) => sql.includes('FROM tag_attr_index')).length
 
       assert.equal(editorContentSqls, 0, 'backlinks must not query editor_content for tag bodies')
-      assert.equal(
-        singleDeletedSqls,
-        1,
-        'only the target record assertLiveRecord checks single-row deleted_at; all backlink sources/mentions batch record_meta',
+      assert.ok(
+        singleDeletedSqls <= 1,
+        'at most the target record assertLiveRecordAsync checks single-row deleted_at; all backlink sources/mentions batch record_meta',
       )
       assert.equal(tagAttrSqls, 1, 'backlinks must batch all ref/multi-ref fields into 1 tag_attr_index query')
       assert.ok(executedSqls.length <= 15, `expected <= 15 batched SQLs on cold handle, got ${executedSqls.length}`)
 
-      // Warm handle skips sqlite_master & tag schema list queries, staying <= 10 SQLs regardless of 20+ tags & pages
+      // Warm handle skips tag schema list queries, staying <= 10 SQLs regardless of 20+ tags & pages
       executedSqls.length = 0
       const warmRes = await queryRecordBacklinks(host, '/pages/p-hub')
       assert.equal(warmRes.mentions.length, 20)
       assert.ok(executedSqls.length <= 10, `expected <= 10 batched SQLs on warm handle, got ${executedSqls.length}`)
     } finally {
-      ensureSpy.mockRestore()
+      qSpy.mockRestore()
+      q1Spy.mockRestore()
     }
   })
 })

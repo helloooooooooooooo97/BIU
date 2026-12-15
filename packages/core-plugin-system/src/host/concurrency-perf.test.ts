@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { Context, Service } from 'cordis'
 import { DATA_DIR_NAME, runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
-import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { fetchGitHubPluginZip } from './github-registry.ts'
 import { withPluginPackLock } from './plugin-create.ts'
 import { PluginStoreService } from './store.ts'
@@ -279,14 +279,13 @@ describe('core-plugin-system concurrency & perf protections', () => {
     }
   })
 
-  it('reuses a pooled SQLite connection across readReadme/writeReadme and closes it on dispose', async () => {
+  it('persists readReadme/writeReadme through injected SqlDriverPort cleanly across repeated calls', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'plugin-readme-pool-'))
+    const sqlDriver = new SqliteAsyncDriver({ path: join(dir, DATA_DIR_NAME, 'biu.sqlite') })
     try {
-      await mkdir(join(dir, DATA_DIR_NAME), { recursive: true })
-      openAndMigrateBiu(join(dir, DATA_DIR_NAME, 'biu.sqlite')).close()
-
       const ctx = new Context()
       stubHub(ctx)
+      ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('sqlDriver', sqlDriver)
       let store!: PluginStoreService
       const fork = ctx.plugin((inner) => {
         store = new PluginStoreService(
@@ -299,19 +298,13 @@ describe('core-plugin-system concurrency & perf protections', () => {
       await fork
 
       await store.writeReadme('demo', '# First\n')
-      const pool = (store as unknown as { contentDbs: Map<string, { conn: unknown }> }).contentDbs
-      assert.equal(pool.size, 1)
-      const firstConn = [...pool.values()][0]!.conn
-
       assert.equal(await store.readReadme('demo'), '# First\n')
       await store.writeReadme('demo', '# Second\n')
       assert.equal(await store.readReadme('demo'), '# Second\n')
-      assert.equal(pool.size, 1)
-      assert.equal([...pool.values()][0]!.conn, firstConn, 'must reuse same pooled SQLite connection')
 
       await fork.dispose()
-      assert.equal(pool.size, 0, 'fork.dispose() must close and clear pooled connections')
     } finally {
+      await sqlDriver.close()
       await rm(dir, { recursive: true, force: true })
     }
   })

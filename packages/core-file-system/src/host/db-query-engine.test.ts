@@ -8,6 +8,7 @@ import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
 import { currentRequestWorkspaceId, runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { CollabStore } from '@biu/host-account/store'
 import { DatabaseService } from './index.ts'
 
@@ -20,8 +21,7 @@ test('B4: concurrent list/scan/match queries across different workspaces never c
   const dir = mkdtempSync(join(tmpdir(), 'biu-b4-inflight-'))
   dirs.push(dir)
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const collab = new CollabStore(openAndMigrateBiu(join(dir, 'biu.sqlite')))
 
   class AccountBridge extends Service {
@@ -192,8 +192,7 @@ test('matchCollectionRows and visibleSortedCollectionRowsNow preload CollectionS
   })
 
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const collab = new CollabStore(trackedDb)
 
   class AccountBridge extends Service {

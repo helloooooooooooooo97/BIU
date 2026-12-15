@@ -78,7 +78,8 @@ describe('core-page concurrency and caching fixes', () => {
         return []
       },
     }
-    const store = new PagesStore(fs, join(dir, 'assets'))
+    const driver = new SqliteAsyncDriver({ path: join(dir, '.biu/biu.sqlite') })
+    const store = new PagesStore(fs, join(dir, 'assets'), undefined, driver)
 
     // 20 concurrent cold-start calls share one initPromise and return the exact same handle
     const handles = await Promise.all(Array.from({ length: 20 }, () => store.ensureDriverForWorkspace()))
@@ -94,6 +95,7 @@ describe('core-page concurrency and caching fixes', () => {
     assert.equal(dotResolves, 1)
     assert.equal(listCalls, 1)
     store.dispose()
+    await driver.close()
   })
 
   it('PagesStore.update avoids double full-content reads on metadata updates and skips reads when persistContent is false', async () => {
@@ -104,7 +106,8 @@ describe('core-page concurrency and caching fixes', () => {
       write: async () => undefined,
       list: async () => [],
     }
-    const store = new PagesStore(fs, join(dir, 'assets'))
+    const driver = new SqliteAsyncDriver({ path: join(dir, '.biu/biu.sqlite') })
+    const store = new PagesStore(fs, join(dir, 'assets'), undefined, driver)
 
     let counting = false
     let contentReads = 0
@@ -134,6 +137,7 @@ describe('core-page concurrency and caching fixes', () => {
       store.dispose()
     } finally {
       setSqliteObserver(null)
+      await driver.close()
     }
   })
 
@@ -145,7 +149,8 @@ describe('core-page concurrency and caching fixes', () => {
       write: async () => undefined,
       list: async () => [],
     }
-    const store = new PagesStore(fs, join(dir, 'assets'))
+    const driver = new SqliteAsyncDriver({ path: join(dir, '.biu/biu.sqlite') })
+    const store = new PagesStore(fs, join(dir, 'assets'), undefined, driver)
     await store.create({
       title: 'With Block',
       notes: ':::editorBlock {kind=sandbox plugin=page-sandbox id=blk11111}\n<div>hi</div>\n:::\n',
@@ -155,29 +160,32 @@ describe('core-page concurrency and caching fixes', () => {
     await store.ensureDriverForWorkspace()
 
     let fullScans = 0
-    await spySqlitePrepare(
-      (sql) => {
-        if (sql.includes('SELECT collection, record_id AS page_id, updated_at AS page_updated_at FROM editor_content')) {
-          fullScans += 1
-        }
-      },
-      async () => {
-        // 10 concurrent sync() calls coalesce into 1 scan via syncInFlight lock
-        const results = await Promise.all(Array.from({ length: 10 }, () => index.sync()))
-        assert.equal(fullScans, 1)
-        assert.equal(results[0]!.scanned, 1)
+    try {
+      await spySqlitePrepare(
+        (sql) => {
+          if (sql.includes('SELECT collection, record_id AS page_id, updated_at AS page_updated_at FROM editor_content')) {
+            fullScans += 1
+          }
+        },
+        async () => {
+          // 10 concurrent sync() calls coalesce into 1 scan via syncInFlight lock
+          const results = await Promise.all(Array.from({ length: 10 }, () => index.sync()))
+          assert.equal(fullScans, 1)
+          assert.equal(results[0]!.scanned, 1)
 
-        // Repeated /editor-blocks list/get calls within syncFreshMs do not re-scan
-        const listed = await col.list!({})
-        assert.equal(listed.length, 1)
-        const fetched = await col.get!(listed[0]!.id)
-        assert.ok(fetched)
-        await col.list!({})
-        assert.equal(fullScans, 1)
-      },
-    )
-
-    store.dispose()
+          // Repeated /editor-blocks list/get calls within syncFreshMs do not re-scan
+          const listed = await col.list!({})
+          assert.equal(listed.length, 1)
+          const fetched = await col.get!(listed[0]!.id)
+          assert.ok(fetched)
+          await col.list!({})
+          assert.equal(fullScans, 1)
+        },
+      )
+    } finally {
+      store.dispose()
+      await driver.close()
+    }
   })
 
   it('PageBlocksIndex.sync performs zero SQLite writes and skips full table scans when idle, while still detecting mutations', async () => {
@@ -188,7 +196,8 @@ describe('core-page concurrency and caching fixes', () => {
       write: async () => undefined,
       list: async () => [],
     }
-    const store = new PagesStore(fs, join(dir, 'assets'))
+    const rootDriver = new SqliteAsyncDriver({ path: join(dir, '.biu/biu.sqlite') })
+    const store = new PagesStore(fs, join(dir, 'assets'), undefined, rootDriver)
     const created = await store.create({
       title: 'Page 1',
       notes: ':::editorBlock {kind=sandbox plugin=page-sandbox id=idle1111}\n<div>v1</div>\n:::\n',
@@ -279,6 +288,7 @@ describe('core-page concurrency and caching fixes', () => {
     } finally {
       setSqliteObserver(null)
       store.dispose()
+      await rootDriver.close()
     }
   })
 
@@ -371,7 +381,8 @@ describe('core-page concurrency and caching fixes', () => {
       write: async () => undefined,
       list: async () => [],
     }
-    const store = new PagesStore(fs, join(dir, 'assets'))
+    const driver = new SqliteAsyncDriver({ path: join(dir, '.biu/biu.sqlite') })
+    const store = new PagesStore(fs, join(dir, 'assets'), undefined, driver)
     for (let i = 0; i < 4; i += 1) {
       await store.create({
         title: `Dirty ${i}`,
@@ -391,6 +402,7 @@ describe('core-page concurrency and caching fixes', () => {
       assert.equal(interleavedRan, true, 'expected macrotask to run during multi-page reindex')
     } finally {
       store.dispose()
+      await driver.close()
     }
   })
 
@@ -402,7 +414,8 @@ describe('core-page concurrency and caching fixes', () => {
       write: async () => undefined,
       list: async () => [],
     }
-    const store = new PagesStore(fs, join(dir, 'assets'))
+    const driver = new SqliteAsyncDriver({ path: join(dir, '.biu/biu.sqlite') })
+    const store = new PagesStore(fs, join(dir, 'assets'), undefined, driver)
     await store.create({
       title: 'Observed Page',
       notes: ':::editorBlock {kind=sandbox plugin=page-sandbox id=obs11111}\n<div>obs</div>\n:::\n',
@@ -428,6 +441,7 @@ describe('core-page concurrency and caching fixes', () => {
       assert.equal(indexQuery.lastRoute, 'task:page-blocks-index.sync')
     } finally {
       store.dispose()
+      await driver.close()
       await ctx.fiber.dispose()
     }
   })

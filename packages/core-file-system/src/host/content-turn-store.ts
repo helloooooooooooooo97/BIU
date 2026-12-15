@@ -1,4 +1,3 @@
-import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentTenantScope } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import {
@@ -7,7 +6,6 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
-import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { diffLineStats } from './line-diff.ts'
 
 export type ContentTurnFile = {
@@ -111,10 +109,15 @@ export class ContentTurnStore {
   private maxAgeMs = MAX_CONTENT_TURN_AGE_MS
   private sqlWriteCount = 0
 
+  constructor(driver?: SqlDriverPort, options?: ContentTurnStoreOpenOptions & { ownsDriver?: boolean }) {
+    if (driver) this.setSqlDriver(driver, options)
+  }
+
   setSqlDriver(driver: SqlDriverPort | null, options?: ContentTurnStoreOpenOptions & { ownsDriver?: boolean }) {
     this.closeOwnedDriver(driver)
     this.rootDriver = driver
     this.ownsDriver = Boolean(driver && options?.ownsDriver)
+    this.sqlWriteCount = 0
     if (options?.maxRows !== undefined) this.maxRows = Math.max(1, options.maxRows)
     if (options?.maxAgeMs !== undefined) this.maxAgeMs = Math.max(1, options.maxAgeMs)
     return this
@@ -137,8 +140,7 @@ export class ContentTurnStore {
 
   private ensureRootDriver(): SqlDriverPort {
     if (!this.rootDriver) {
-      this.rootDriver = requireLocalSqliteBridge('core-file-system:content-turn-store').createDriver({ path: ':memory:' })
-      this.ownsDriver = true
+      throw new Error('ContentTurnStore requires an injected SqlDriverPort via constructor or setSqlDriver()')
     }
     return this.rootDriver
   }
@@ -147,19 +149,6 @@ export class ContentTurnStore {
     const root = this.ensureRootDriver()
     const ws = String(workspaceId ?? currentTenantScope().workspaceId ?? '').trim()
     return ws && typeof root.forWorkspace === 'function' ? root.forWorkspace(ws) : root
-  }
-
-  open(target?: string, options?: ContentTurnStoreOpenOptions) {
-    this.sqlWriteCount = 0
-    this.maxRows = Math.max(1, options?.maxRows ?? MAX_CONTENT_TURN_ROWS)
-    this.maxAgeMs = Math.max(1, options?.maxAgeMs ?? MAX_CONTENT_TURN_AGE_MS)
-    const raw = target ?? biuSqlitePath()
-    const path = raw === 'sqlite::memory:' ? ':memory:' : raw
-    this.setSqlDriver(
-      requireLocalSqliteBridge('core-file-system:content-turn-store').createDriver({ path }),
-      { ...options, ownsDriver: true },
-    )
-    return this
   }
 
   async recordAsync(input: {

@@ -640,34 +640,6 @@ export class DatabaseAccessPolicy {
 
   /** 标签目录只留下当前用户能读到的源记录上贴过的标签；还没贴到公开数据上的，只留给创建人。 */
   indexTagVisible(id: string, accountId: string) {
-    const found = this.host.tags.collect(id)
-    if (found.items.length > 0) {
-      const byCol = new Map<string, string[]>()
-      for (const item of found.items) {
-        if (item.collection === TAGS_COLLECTION_PATH) continue
-        const list = byCol.get(item.collection) ?? []
-        list.push(item.id)
-        byCol.set(item.collection, list)
-      }
-      const auth = this.host.authorization()
-      const actor = auth?.currentActor()
-      for (const [col, ids] of byCol) {
-        const liveIds =
-          typeof this.host.tags.deletedIds === 'function'
-            ? (() => {
-                const deleted = this.host.tags.deletedIds(col)
-                return deleted.size ? ids.filter((recId) => !deleted.has(recId)) : ids
-              })()
-            : ids.filter((recId) => !this.host.tags.isDeleted(col, recId))
-        if (!liveIds.length) continue
-        if (auth && actor) auth.preloadCollection(actor.workspaceId, col, actor.accountId)
-        try {
-          if (this.visibleRecords(col, liveIds.map((recId) => ({ id: recId }))).length > 0) return true
-        } finally {
-          if (auth && actor) auth.releaseCollection(actor.workspaceId, col, actor.accountId)
-        }
-      }
-    }
     const createdBy = this.host.tags.recordMeta(TAGS_COLLECTION_PATH, id)?.createdBy?.accountId
     if (createdBy) return createdBy === accountId
     if (getRuntimePolicy().authzMode === 'rbac') return false
@@ -1040,8 +1012,7 @@ export class DatabaseAccessPolicy {
   // ---- Native Async SqlDriverPort-backed APIs ----
 
   private useAsyncAuthz(): boolean {
-    if (typeof this.host.tags.hasSqlDriver === 'function' && this.host.tags.hasSqlDriver()) return true
-    return this.host.collabStore()?.sql?.dialect === 'postgres'
+    return true
   }
 
   private async currentActorAsync(
@@ -1379,10 +1350,7 @@ export class DatabaseAccessPolicy {
   }
 
   async indexTagVisibleAsync(id: string, accountId: string): Promise<boolean> {
-    const found =
-      typeof this.host.tags.collectAsync === 'function'
-        ? await this.host.tags.collectAsync(id)
-        : this.host.tags.collect(id)
+    const found = await this.host.tags.collectAsync(id)
     if (found.items.length > 0) {
       const byCol = new Map<string, string[]>()
       for (const item of found.items) {

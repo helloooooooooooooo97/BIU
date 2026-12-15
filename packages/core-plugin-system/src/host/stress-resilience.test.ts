@@ -107,7 +107,7 @@ describe('core-plugin-system stress & resilience', () => {
     const cacheNames = diag.caches.map((c) => c.name)
     expect(cacheNames).toContain('pluginStore.builtinCache')
     expect(cacheNames).toContain('pluginStore.workerHosts')
-    expect(cacheNames).toContain('pluginStore.contentDbs')
+    expect(cacheNames).not.toContain('pluginStore.contentDbs')
   })
 
   test('20 repeated open/close cycles leak zero tools and leave hub clean', async () => {

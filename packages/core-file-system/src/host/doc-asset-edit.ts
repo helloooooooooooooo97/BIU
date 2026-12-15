@@ -84,13 +84,7 @@ export type DocAssetEditHost = {
     expectedVersion?: number,
   ): Promise<{ blockId?: string; parentId?: string; rank?: number; version?: number }>
   contentTitle(path: string): Promise<string>
-  assertLiveRecord(
-    spec: CollectionSpec,
-    id: string,
-    action?: 'resource:read' | 'resource:update' | 'resource:list',
-    record?: { id?: unknown },
-  ): void
-  assertLiveRecordAsync?(
+  assertLiveRecordAsync(
     spec: CollectionSpec,
     id: string,
     action?: 'resource:read' | 'resource:update' | 'resource:list',
@@ -750,11 +744,7 @@ export async function executeEditAsset(
   if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
   const from = String(args.from ?? '').trim()
   const command = String(args.command ?? (args.value != null || from ? 'write' : 'view'))
-  if (host.assertLiveRecordAsync) {
-    await host.assertLiveRecordAsync(spec, record.id, command === 'view' ? 'resource:read' : 'resource:update', record)
-  } else {
-    host.assertLiveRecord(spec, record.id, command === 'view' ? 'resource:read' : 'resource:update', record)
-  }
+  await host.assertLiveRecordAsync(spec, record.id, command === 'view' ? 'resource:read' : 'resource:update', record)
   const banner = await host.tags.recordBannerAsync(spec.path, record.id)
   const listedNames = await host.tags.listedAttachmentNamesAsync(spec.path, record.id)
   const names = new Set([...collectAssetNames(record, banner), ...listedNames])
@@ -852,11 +842,7 @@ export async function executeEditDoc(
   const record = (await spec.get(parts[1]!)) as DbRecord | null
   if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
   const command = resolveContentCommand(args)
-  if (host.assertLiveRecordAsync) {
-    await host.assertLiveRecordAsync(spec, record.id, command === 'view' ? 'resource:read' : 'resource:update', record)
-  } else {
-    host.assertLiveRecord(spec, record.id, command === 'view' ? 'resource:read' : 'resource:update', record)
-  }
+  await host.assertLiveRecordAsync(spec, record.id, command === 'view' ? 'resource:read' : 'resource:update', record)
   const banner = await host.tags.recordBannerAsync(spec.path, record.id)
   const listedNames = await host.tags.listedAttachmentNamesAsync(spec.path, record.id)
   const names = new Set([...collectAssetNames(record, banner), ...listedNames])

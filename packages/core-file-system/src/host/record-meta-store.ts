@@ -1,5 +1,5 @@
-import { replaceContentRefs as replaceContentRefsRows, replaceContentRefsAsync as replaceContentRefsRowsAsync } from '@biu/host-storage/editor-content'
-import { upsertAttachmentRow, upsertAttachmentRowAsync } from '@biu/host-storage/cas'
+import { replaceContentRefsAsync as replaceContentRefsRowsAsync } from '@biu/host-storage/editor-content'
+import { upsertAttachmentRowAsync } from '@biu/host-storage/cas'
 import {
   createSqlParams,
   executeBatchInsert,
@@ -9,7 +9,6 @@ import {
   strposSql,
 } from '@biu/host-storage/sql-portable'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
-import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import {
   asPerson,
   asPersonList,
@@ -19,13 +18,11 @@ import {
 import { bannerGalleryId, isBannerPreset } from '../banner-presets.ts'
 import {
   bannerToGalleryItem,
-  parsePageBanner,
   parseStoredBanner,
   serializeBannerStorage,
   type BannerGalleryItem,
   type PageBanner,
 } from '../page-banner.ts'
-import { runInSqliteSyncTx } from './sqlite-tx.ts'
 
 export type RecordMetaSnapshot = {
   emoji: string | null
@@ -91,10 +88,7 @@ export class RecordMetaStore {
   private ensuredDrivers = new WeakSet<SqlDriverPort>()
   private ensuringDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
 
-  constructor(
-    private readonly ensureDb: () => SqliteDbHandle,
-    private readonly resolveDriver: () => SqlDriverPort,
-  ) {}
+  constructor(private readonly resolveDriver: () => SqlDriverPort) {}
 
   private driver(): SqlDriverPort {
     return this.resolveDriver()
@@ -123,168 +117,6 @@ export class RecordMetaStore {
       this.ensuringDrivers.set(driver, pending)
     }
     await pending
-  }
-
-  ensureTables(dbOverride?: SqliteDbHandle) {
-    const db = dbOverride ?? this.ensureDb()
-    const cols = db.prepare('PRAGMA table_info(record_meta)').all() as Array<{ name: string }>
-    const names = new Set(cols.map((col) => col.name))
-    if (!names.has('created_by_json')) db.exec(`ALTER TABLE record_meta ADD COLUMN created_by_json TEXT`)
-    if (!names.has('updated_by_json')) db.exec(`ALTER TABLE record_meta ADD COLUMN updated_by_json TEXT`)
-    if (!names.has('deleted_at')) db.exec(`ALTER TABLE record_meta ADD COLUMN deleted_at INTEGER`)
-    if (!names.has('sort_order')) db.exec(`ALTER TABLE record_meta ADD COLUMN sort_order TEXT`)
-    db.exec('CREATE INDEX IF NOT EXISTS record_meta_deleted ON record_meta(collection, deleted_at)')
-    if (!names.has('banner_json')) return
-    const rows = db
-      .prepare('SELECT collection, record_id, banner_json FROM record_meta WHERE banner_json IS NOT NULL AND banner_json != \'\'')
-      .all() as Array<{ collection: string; record_id: string; banner_json: string }>
-    const put = db.prepare(
-      `INSERT INTO record_banners (collection, record_id, kind, html)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(collection, record_id) DO UPDATE SET kind = excluded.kind, html = excluded.html`,
-    )
-    for (const row of rows) {
-      let parsed: PageBanner | null = null
-      try {
-        parsed = parsePageBanner(JSON.parse(row.banner_json))
-      } catch {
-        parsed = parsePageBanner(row.banner_json)
-      }
-      if (!parsed) continue
-      const serialized = serializeBannerStorage(parsed)
-      put.run(row.collection, row.record_id, serialized.kind, serialized.raw)
-    }
-  }
-
-  recordMeta(collection: string, recordId: string): RecordMetaSnapshot | null {
-    const row = this.ensureDb()
-      .prepare('SELECT emoji, sort_order, tags_json, created_by_json, updated_by_json, deleted_at FROM record_meta WHERE collection = ? AND record_id = ?')
-      .get(collection, recordId) as RawRecordMetaRow | undefined
-    if (!row) return null
-    return parseMetaRow(row)
-  }
-
-  writeRecordMeta(
-    collection: string,
-    recordId: string,
-    patch: {
-      emoji?: string
-      sortOrder?: string
-      tags?: string[]
-      createdBy?: PersonValue | null
-      updatedBy?: PersonValue[] | PersonValue | null
-    },
-  ): { emoji: string | null; sortOrder: string | null; tags: string[] | null; createdBy: PersonValue | null; updatedBy: PersonValue[] } {
-    this.ensureDb()
-      .prepare(
-        `INSERT INTO record_meta (collection, record_id, emoji, sort_order, tags_json, created_by_json, updated_by_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(collection, record_id) DO UPDATE SET
-           emoji = COALESCE(excluded.emoji, record_meta.emoji),
-           sort_order = COALESCE(excluded.sort_order, record_meta.sort_order),
-           tags_json = COALESCE(excluded.tags_json, record_meta.tags_json),
-           created_by_json = COALESCE(excluded.created_by_json, record_meta.created_by_json),
-           updated_by_json = COALESCE(excluded.updated_by_json, record_meta.updated_by_json)`,
-      )
-      .run(
-        collection,
-        recordId,
-        patch.emoji !== undefined ? String(patch.emoji ?? '') : null,
-        patch.sortOrder !== undefined ? String(patch.sortOrder ?? '') : null,
-        patch.tags !== undefined
-          ? JSON.stringify([...new Set(patch.tags.map((item) => String(item).trim()).filter(Boolean))])
-          : null,
-        patch.createdBy !== undefined ? JSON.stringify(patch.createdBy) : null,
-        patch.updatedBy !== undefined ? JSON.stringify(asPersonList(patch.updatedBy)) : null,
-      )
-    return this.recordMeta(collection, recordId) ?? { emoji: null, sortOrder: null, tags: null, createdBy: null, updatedBy: [], deletedAt: null }
-  }
-
-  recordBanner(collection: string, recordId: string): PageBanner | null {
-    const row = this.ensureDb()
-      .prepare('SELECT kind, html FROM record_banners WHERE collection = ? AND record_id = ?')
-      .get(collection, recordId) as { kind?: string; html?: string } | undefined
-    if (!row || typeof row.html !== 'string' || !row.html.trim()) return null
-    return parseStoredBanner(row.kind, row.html)
-  }
-
-  deletedIds(collection: string) {
-    const rows = this.ensureDb()
-      .prepare('SELECT record_id FROM record_meta WHERE collection = ? AND deleted_at IS NOT NULL AND deleted_at > 0')
-      .all(collection) as Array<{ record_id: string }>
-    return new Set(rows.map((row) => row.record_id))
-  }
-
-  isDeleted(collection: string, recordId: string) {
-    const row = this.ensureDb()
-      .prepare('SELECT deleted_at FROM record_meta WHERE collection = ? AND record_id = ?')
-      .get(collection, recordId) as { deleted_at?: number | null } | undefined
-    return Number(row?.deleted_at) > 0
-  }
-
-  markDeleted(collection: string, recordId: string, at = Date.now()) {
-    this.ensureDb()
-      .prepare(
-        `INSERT INTO record_meta (collection, record_id, deleted_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(collection, record_id) DO UPDATE SET deleted_at = excluded.deleted_at`,
-      )
-      .run(collection, recordId, at)
-  }
-
-  restoreDeleted(collection: string, recordId: string) {
-    this.ensureDb()
-      .prepare('UPDATE record_meta SET deleted_at = NULL WHERE collection = ? AND record_id = ?')
-      .run(collection, recordId)
-  }
-
-  removeRecordMetaRows(collection: string, recordId: string) {
-    const db = this.ensureDb()
-    db.prepare('DELETE FROM record_meta WHERE collection = ? AND record_id = ?').run(collection, recordId)
-    db.prepare('DELETE FROM record_banners WHERE collection = ? AND record_id = ?').run(collection, recordId)
-    db.prepare('DELETE FROM content_refs WHERE collection = ? AND record_id = ?').run(collection, recordId)
-    db.prepare('DELETE FROM block_refs WHERE collection = ? AND record_id = ?').run(collection, recordId)
-  }
-
-  replaceContentRefs(collection: string, recordId: string, content: Iterable<string>, banner: Iterable<string> = []) {
-    const db = this.ensureDb()
-    runInSqliteSyncTx(db, () => {
-      replaceContentRefsRows(db, collection, recordId, content, banner)
-    })
-  }
-
-  replaceAssetRefs(collection: string, recordId: string, names: Iterable<string>) {
-    const db = this.ensureDb()
-    runInSqliteSyncTx(db, () => {
-      db.prepare('DELETE FROM content_refs WHERE collection = ? AND record_id = ? AND source = ?').run(
-        collection,
-        recordId,
-        'asset',
-      )
-      const insert = db.prepare(
-        'INSERT OR IGNORE INTO content_refs (collection, record_id, name, source) VALUES (?, ?, ?, ?)',
-      )
-      for (const name of names) {
-        const file = String(name ?? '').trim()
-        if (file) insert.run(collection, recordId, file, 'asset')
-      }
-    })
-  }
-
-  recordsReferencingAsset(name: string) {
-    const file = String(name ?? '').trim()
-    const linked = this.ensureDb()
-      .prepare(
-        `SELECT collection, record_id FROM content_refs WHERE name = ?
-         UNION
-         SELECT collection, record_id FROM block_refs WHERE name = ?`,
-      )
-      .all(file, file) as Array<{ collection: string; record_id: string }>
-    if (linked.length || !file) return linked
-    const rows = this.ensureDb()
-      .prepare('SELECT collection, record_id, tag_json FROM tag_record_values WHERE instr(tag_json, ?) > 0')
-      .all(file) as Array<{ collection: string; record_id: string; tag_json?: string }>
-    return rows.filter((row) => collectAssetNames(row.tag_json).has(file))
   }
 
   // ---- Native Async SqlDriverPort APIs (unified SQLite & PostgreSQL) ----

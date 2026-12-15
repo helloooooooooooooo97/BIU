@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Context } from 'cordis'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { DatabaseService } from './index.ts'
 import { PagesStore } from '../../../core-page/src/host/store.ts'
 import { pagesCollection } from '../../../core-page/src/host/index.ts'
@@ -25,15 +26,19 @@ test('host content writes persist once while collection mirrors and metadata sti
   const sqlPath = join(root, '.biu/biu.sqlite')
   await mkdir(join(root, '.biu'), { recursive: true })
   const sql = openAndMigrateBiu(sqlPath)
+  const driver = new SqliteAsyncDriver({ db: sql, path: sqlPath, ownsDb: false })
+  for (const c of contexts) {
+    c.provide('sqlDriver')
+    ;(c as unknown as Record<string, unknown>).sqlDriver = driver
+  }
   try {
-    const db = new DatabaseService(contexts[0]!)
-    db.tags.open(sqlPath)
+    const db = new DatabaseService(contexts[0]!).setSqlDriver(driver)
     const pages = new PagesStore({
       resolve: (path) => join(root, path),
       read: (path) => readFile(join(root, path), 'utf8'),
       write: (path, body) => writeFile(join(root, path), body),
       list: (path = '.') => readdir(join(root, path)),
-    }, join(root, '.biu/assets'))
+    }, join(root, '.biu/assets'), undefined, driver)
     const page = await pages.create({ title: 'Page', notes: 'before' })
     const index = new PageBlocksIndex(pages)
     const reindex = vi.spyOn(index, 'reindexPage')
@@ -84,6 +89,7 @@ test('host content writes persist once while collection mirrors and metadata sti
     for (const path of paths) assert.match(String((await db.content(path)).value), /^direct /)
   } finally {
     for (const ctx of contexts) await ctx.fiber.dispose()
+    await driver.close()
     sql.close()
     if (previousHome === undefined) delete process.env.BIU_HOME
     else process.env.BIU_HOME = previousHome

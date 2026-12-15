@@ -16,9 +16,7 @@ import { emptyFilterGroup } from '../query-logic.ts'
 import { normalizeSavedView, type SavedView } from '../shared/saved-view.ts'
 import { SavedViewsStore } from '../host/saved-views.ts'
 import { RecordViewsStore } from '../host/record-views.ts'
-import { installLocalSqliteBridge } from '@biu/host-drivers-local/sqlite-bridge'
-
-installLocalSqliteBridge()
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { buildListChromeLock } from './browser-chrome-locks.ts'
 import { ViewSettingsMenu } from './view-settings-menu.tsx'
 import { RecordProperties } from './record-prop-host.tsx'
@@ -55,10 +53,11 @@ function makeView(overrides: Partial<SavedView> = {}): SavedView {
 }
 
 describe('view detail templates & per-record inheritance', () => {
-  it('persists detailViews, detailPropViews, detailLayouts, defaultDetailLayoutId and syncs content_refs on SavedViewsStore', () => {
+  it('persists detailViews, detailPropViews, detailLayouts, defaultDetailLayoutId and syncs content_refs on SavedViewsStore', async () => {
     const store = new SavedViewsStore()
-    store.open(':memory:')
+    store.setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
     store.setWorkspaceResolver(() => 'ws-1')
+    try {
 
     const propSandbox = {
       id: 'attack-data-scene',
@@ -108,11 +107,15 @@ describe('view detail templates & per-record inheritance', () => {
       'ws-1',
     )
     assert.equal(cleared.views.find((v) => v.id === 'v-attack')?.defaultDetailLayoutId, undefined)
+    await store.flushAsync()
+    } finally {
+      store.dispose()
+    }
   })
 
   it('round-trips inheritExternalView=false through RecordViewsStore without schema migration', async () => {
     const store = new RecordViewsStore()
-    store.open(':memory:')
+    store.setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
     try {
       // Default record has empty layouts -> inheritExternalView defaults to true
       const initial = await store.readAsync('/pages', 'p1')
