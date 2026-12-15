@@ -149,6 +149,17 @@ BEGIN
 END $$;
 `.trim(),
   },
+  {
+    version: 7,
+    name: 'tag_attr_btree_prefix_indexes',
+    buildSql: (qSchema) =>
+      `
+DROP INDEX IF EXISTS ${qSchema}.tag_attr_text;
+DROP INDEX IF EXISTS ${qSchema}.tag_attr_pack_field_val;
+CREATE INDEX IF NOT EXISTS tag_attr_text ON ${qSchema}.tag_attr_index(collection, pack_id, field_key, left(val_text, 256), record_id);
+CREATE INDEX IF NOT EXISTS tag_attr_pack_field_val ON ${qSchema}.tag_attr_index(pack_id, field_key, left(val_text, 256));
+`.trim(),
+  },
 ] as const
 
 export const LATEST_PG_SCHEMA_VERSION = PG_CORE_MIGRATIONS[PG_CORE_MIGRATIONS.length - 1]!.version
