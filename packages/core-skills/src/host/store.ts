@@ -431,6 +431,21 @@ export class SkillsStore {
     return null
   }
 
+  private isCloudOrDistributed(): boolean {
+    if (this.options?.useBlob === false) return false
+    if (getRuntimePolicy().hostMode === 'cloud') return true
+    const raw = typeof this.options?.blob === 'function' ? this.options.blob() : this.options?.blob
+    return raw?.isDistributed === true
+  }
+
+  private assertLocalFsAllowed(op: string): void {
+    if (this.isCloudOrDistributed()) {
+      throw new Error(
+        `Local filesystem skill storage is forbidden in cloud/distributed mode (${op}); use async methods with BlobStorePort`,
+      )
+    }
+  }
+
   isBlobBacked(): boolean {
     return this.resolveBlobStore() !== null
   }
@@ -488,6 +503,7 @@ export class SkillsStore {
   }
 
   private ensureRoot() {
+    this.assertLocalFsAllowed('ensureRoot')
     if (!this.rootEnsured) {
       mkdirSync(this.root, { recursive: true })
       this.rootEnsured = true
@@ -496,6 +512,7 @@ export class SkillsStore {
   }
 
   private async ensureRootAsync() {
+    this.assertLocalFsAllowed('ensureRootAsync')
     if (!this.rootEnsured) {
       await mkdir(this.root, { recursive: true })
       this.rootEnsured = true
@@ -512,6 +529,7 @@ export class SkillsStore {
   }
 
   listFiles(id: string) {
+    this.assertLocalFsAllowed('listFiles')
     this.require(id)
     return walkFiles(this.filesDir(id))
   }
@@ -534,10 +552,12 @@ export class SkillsStore {
       }
       return out.sort()
     }
+    if (this.isCloudOrDistributed()) return []
     return walkFilesAsync(await this.filesDirAsync(id))
   }
 
   readFile(id: string, rel: string) {
+    this.assertLocalFsAllowed('readFile')
     this.require(id)
     const safe = assertSkillRelPath(rel)
     const dir = this.filesDir(id)
@@ -561,6 +581,9 @@ export class SkillsStore {
       const bytes = await blob.get(this.blobSkillFileKey(id, safe))
       if (!bytes) throw new Error(`unknown skill file: ${id}/${safe}`)
       return { path: safe, bytes }
+    }
+    if (this.isCloudOrDistributed()) {
+      throw new Error(`unknown skill file: ${id}/${safe}`)
     }
     const dir = await this.filesDirAsync(id)
     const full = join(dir, ...safe.split('/'))
@@ -658,6 +681,7 @@ export class SkillsStore {
   }
 
   private writeFileUnlockedSync(id: string, rel: string, input: string | { content?: string; from?: string }) {
+    this.assertLocalFsAllowed('writeFile')
     const safe = assertSkillRelPath(rel)
     const dest = join(this.filesDir(id), ...safe.split('/'))
     mkdirSync(join(dest, '..'), { recursive: true })
@@ -672,6 +696,7 @@ export class SkillsStore {
   }
 
   private stageFilesSync(id: string, files: SkillImportFile[]) {
+    this.assertLocalFsAllowed('stageFiles')
     const dir = this.filesDir(id)
     rmSync(dir, { recursive: true, force: true })
     try {
@@ -687,11 +712,13 @@ export class SkillsStore {
   }
 
   writeFile(id: string, rel: string, input: string | { content?: string; from?: string }) {
+    this.assertLocalFsAllowed('writeFile')
     this.require(id)
     return this.writeFileUnlockedSync(id, rel, input)
   }
 
   replaceFiles(id: string, files: SkillImportFile[]) {
+    this.assertLocalFsAllowed('replaceFiles')
     const dir = this.filesDir(id)
     rmSync(dir, { recursive: true, force: true })
     for (const file of files) this.writeFile(id, file.path, file)
@@ -699,6 +726,7 @@ export class SkillsStore {
   }
 
   private require(id: string) {
+    this.assertLocalFsAllowed('require')
     const safeId = assertSkillId(id)
     if (this.listed?.some((item) => item.id === safeId)) return
     const file = skillFile(this.root, safeId)
@@ -718,6 +746,9 @@ export class SkillsStore {
       const exists = (await blob.head(this.blobSkillKey(safeId))) ?? (await blob.get(this.blobSkillKey(safeId)))
       if (!exists) throw new Error(`unknown skill: ${id}`)
       return
+    }
+    if (this.isCloudOrDistributed()) {
+      throw new Error(`unknown skill: ${id}`)
     }
     if (this.listed?.some((item) => item.id === safeId)) return
     const file = skillFile(this.root, safeId)
@@ -746,6 +777,7 @@ export class SkillsStore {
   }
 
   private readFileRecord(id: string): SkillRecord | null {
+    if (this.isCloudOrDistributed()) return null
     try {
       return loadSkill(id, readFileSync(skillFile(this.root, id), 'utf8'))
     } catch {
@@ -764,6 +796,7 @@ export class SkillsStore {
         return null
       }
     }
+    if (this.isCloudOrDistributed()) return null
     try {
       return loadSkill(id, await readFile(skillFile(this.root, id), 'utf8'))
     } catch {
@@ -819,7 +852,7 @@ export class SkillsStore {
 
   list(): SkillRecord[] {
     if (this.listed) return this.listed
-    if (this.resolveBlobStore()) return []
+    if (this.isCloudOrDistributed()) return []
     let names: string[]
     try {
       names = readdirSync(this.root)
@@ -837,6 +870,7 @@ export class SkillsStore {
   }
 
   get(id: string) {
+    if (this.isCloudOrDistributed()) return null
     const loaded = this.readFileRecord(id)
     if (!loaded) return null
     return loaded
@@ -860,6 +894,7 @@ export class SkillsStore {
       this.listed = sorted
       return sorted
     }
+    if (this.isCloudOrDistributed()) return []
     if (this.listed) return this.listed
     if (this.listPending) return this.listPending
     const startSeq = this.mutationSeq
@@ -891,6 +926,7 @@ export class SkillsStore {
   }
 
   put(record: SkillRecord, options?: CollectionUpdateOptions) {
+    this.assertLocalFsAllowed('put')
     const next = this.normalizePutRecord(record)
     writeFileAtomicSync(skillFile(this.ensureRoot(), next.id), dumpSkill(next))
     void this.persistEditorContentAsync(next, options).catch(() => undefined)
@@ -906,6 +942,7 @@ export class SkillsStore {
         contentType: 'text/markdown; charset=utf-8',
       })
     } else {
+      this.assertLocalFsAllowed('putAsync')
       await writeFileAtomicAsync(skillFile(await this.ensureRootAsync(), next.id), dumpSkill(next))
     }
     await this.persistEditorContentAsync(next, options)
@@ -1160,6 +1197,7 @@ export class SkillsStore {
   }
 
   remove(id: string) {
+    this.assertLocalFsAllowed('remove')
     const safeId = assertSkillId(id)
     const file = skillFile(this.root, safeId)
     const dir = join(this.root, safeId)
@@ -1189,6 +1227,7 @@ export class SkillsStore {
       if (await blob.delete(this.blobSkillKey(safeId))) removed = true
       if ((await this.deleteBlobFilesAsync(blob, safeId)) > 0) removed = true
     } else {
+      this.assertLocalFsAllowed('removeAsync')
       const file = skillFile(this.root, safeId)
       const dir = join(this.root, safeId)
       try {

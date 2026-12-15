@@ -274,6 +274,10 @@ export class McpService extends Service {
     return getRuntimePolicy().authzMode === 'rbac'
   }
 
+  private isCloudOrPostgres(): boolean {
+    return getRuntimePolicy().hostMode === 'cloud' || getSqlDriverPort(this.ctx)?.dialect === 'postgres'
+  }
+
   private cloudSqlDriver(): SqlDriverPort | null {
     const sql = getSqlDriverPort(this.ctx)
     if (!sql) return null
@@ -342,6 +346,16 @@ export class McpService extends Service {
       map.set(serverId, enabled)
       return
     }
+    if (this.isCloudOrPostgres()) {
+      const key = `${wsId}\0${accountId}`
+      let map = this.userEnabledCache.get(key)
+      if (!map) {
+        map = new Map<string, boolean>()
+        this.userEnabledCache.set(key, map)
+      }
+      map.set(serverId, enabled)
+      return
+    }
     this.writeUserEnabled(wsId, accountId, serverId, enabled)
   }
 
@@ -396,7 +410,7 @@ export class McpService extends Service {
     }
     this.userEnabledCacheMisses += 1
     const map = new Map<string, boolean>()
-    if (this.cloudSqlDriver()) {
+    if (this.isCloudOrPostgres()) {
       this.userEnabledCache.set(key, map)
       return map
     }
@@ -422,6 +436,10 @@ export class McpService extends Service {
     map.set(serverId, enabled)
     if (this.cloudSqlDriver()) {
       void this.writeUserEnabledAsync(wsId, accountId, serverId, enabled).catch(() => undefined)
+      return
+    }
+    if (this.isCloudOrPostgres()) {
+      // Cloud mode without SqlDriverPort: stay strictly in-memory (zero Pod-local disk writes).
       return
     }
     writeFileAtomicSync(this.userEnabledFilePath(wsId, accountId), JSON.stringify(Object.fromEntries(map), null, 2))
@@ -503,12 +521,13 @@ export class McpService extends Service {
     if (!ctx) {
       return resolveViewerActivation('mcp', emptyActivationBundle(), legacy)
     }
-    const bundle = ctx.activations.bundleFor({
-      workspaceId: ctx.workspaceId,
-      resourceKind: 'mcp',
-      resourceId: id,
-      accountId: ctx.accountId,
-    })
+    const bundle =
+      ctx.activations.bundleFor?.({
+        workspaceId: ctx.workspaceId,
+        resourceKind: 'mcp',
+        resourceId: id,
+        accountId: ctx.accountId,
+      }) ?? emptyActivationBundle()
     return resolveViewerActivation('mcp', bundle, legacy)
   }
 
@@ -524,13 +543,14 @@ export class McpService extends Service {
     }
     const agentOwner = ctx.account?.tenantForRecord?.('/agents', sessionId)?.accountId?.trim() || ctx.accountId
     const usePersonalOverride = ctx.accountId === 'local' || ctx.accountId === agentOwner
-    const bundle = ctx.activations.bundleFor({
-      workspaceId: ctx.workspaceId,
-      resourceKind: 'mcp',
-      resourceId: id,
-      accountId: ctx.accountId,
-      agentOwnerAccountId: agentOwner,
-    })
+    const bundle =
+      ctx.activations.bundleFor?.({
+        workspaceId: ctx.workspaceId,
+        resourceKind: 'mcp',
+        resourceId: id,
+        accountId: ctx.accountId,
+        agentOwnerAccountId: agentOwner,
+      }) ?? emptyActivationBundle()
     return resolveAgentActivation('mcp', bundle, {
       agentId: sessionId,
       usePersonalOverride,
@@ -550,7 +570,7 @@ export class McpService extends Service {
     const hasAnyEnabled =
       ctx && typeof ctx.activations.hasAnyEnabledRuleAsync === 'function'
         ? await ctx.activations.hasAnyEnabledRuleAsync(ctx.workspaceId, 'mcp', id)
-        : Boolean(ctx?.activations.hasAnyEnabledRule(ctx.workspaceId, 'mcp', id))
+        : Boolean(ctx?.activations.hasAnyEnabledRule?.(ctx.workspaceId, 'mcp', id))
     const shouldConnect = (await this.resolveEnabledAsync(id, state.config)) || hasAnyEnabled
     this.changed()
     if (shouldConnect) {
@@ -581,12 +601,12 @@ export class McpService extends Service {
             resourceId: id,
             accountId: ctx.accountId,
           })
-        : ctx.activations.bundleFor({
+        : (ctx.activations.bundleFor?.({
             workspaceId: ctx.workspaceId,
             resourceKind: 'mcp',
             resourceId: id,
             accountId: ctx.accountId,
-          })
+          }) ?? emptyActivationBundle())
     return resolveViewerActivation('mcp', bundle, legacy)
   }
 
@@ -624,13 +644,13 @@ export class McpService extends Service {
             accountId: ctx.accountId,
             agentOwnerAccountId: agentOwner,
           })
-        : ctx.activations.bundleFor({
+        : (ctx.activations.bundleFor?.({
             workspaceId: ctx.workspaceId,
             resourceKind: 'mcp',
             resourceId: id,
             accountId: ctx.accountId,
             agentOwnerAccountId: agentOwner,
-          })
+          }) ?? emptyActivationBundle())
     return resolveAgentActivation('mcp', bundle, {
       agentId: sessionId,
       usePersonalOverride,
@@ -650,7 +670,7 @@ export class McpService extends Service {
     }
     this.workspaceConfigsMisses += 1
     map = new Map<string, McpServerConfig>()
-    if (!this.cloudSqlDriver()) {
+    if (!this.isCloudOrPostgres()) {
       for (const config of readMcpConfig(this.currentConfigPath(wsId))) {
         if (config.id === 'echo') continue
         map.set(config.id, config)
@@ -662,7 +682,7 @@ export class McpService extends Service {
   }
 
   private persistWorkspaceShared(wsId: string) {
-    if (this.cloudSqlDriver()) {
+    if (this.isCloudOrPostgres()) {
       this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
       return
     }
@@ -735,7 +755,7 @@ export class McpService extends Service {
         await this.loadWorkspaceConfigsFromSqlAsync(wsId)
         const scope = this.userEnabledScope()
         if (scope) await this.loadUserEnabledFromSqlAsync(scope.wsId, scope.accountId)
-      } else {
+      } else if (!this.isCloudOrPostgres()) {
         const fresh = new Map<string, McpServerConfig>()
         for (const config of readMcpConfig(this.currentConfigPath(wsId))) {
           if (config.id === 'echo') continue
@@ -750,7 +770,7 @@ export class McpService extends Service {
         if (config.id === 'echo') continue
         this.defaultServers.set(config.id, createIdleServerState(config))
       }
-    } else {
+    } else if (!this.isCloudOrPostgres()) {
       for (const config of readMcpConfig(this.currentConfigPath())) {
         if (config.id === 'echo') continue
         this.servers.set(config.id, createIdleServerState(config))
@@ -789,6 +809,7 @@ export class McpService extends Service {
       this.persistWorkspaceShared(wsId)
       return
     }
+    if (this.isCloudOrPostgres()) return
     const servers = [...this.defaultServers.values()].filter((state) => !state.builtin).map((state) => state.config)
     writeMcpConfig(servers, this.currentConfigPath())
   }
@@ -1206,12 +1227,12 @@ export class McpService extends Service {
                 resourceId: id,
                 accountId: actCtx.accountId,
               })
-            : actCtx.activations.bundleFor({
+            : (actCtx.activations.bundleFor?.({
                 workspaceId: actCtx.workspaceId,
                 resourceKind: 'mcp',
                 resourceId: id,
                 accountId: actCtx.accountId,
-              })
+              }) ?? emptyActivationBundle())
         const rule = {
           workspaceId: actCtx.workspaceId,
           resourceKind: 'mcp' as const,
@@ -1226,7 +1247,7 @@ export class McpService extends Service {
         if (typeof actCtx.activations.setRuleAsync === 'function') {
           await actCtx.activations.setRuleAsync(rule)
         } else {
-          actCtx.activations.setRule(rule)
+          actCtx.activations.setRule?.(rule)
         }
       }
       this.changed()
@@ -1234,7 +1255,7 @@ export class McpService extends Service {
         const hasAny =
           actCtx && typeof actCtx.activations.hasAnyEnabledRuleAsync === 'function'
             ? await actCtx.activations.hasAnyEnabledRuleAsync(actCtx.workspaceId, 'mcp', id)
-            : Boolean(actCtx?.activations.hasAnyEnabledRule(actCtx.workspaceId, 'mcp', id))
+            : Boolean(actCtx?.activations.hasAnyEnabledRule?.(actCtx.workspaceId, 'mcp', id))
         if (hasAny) {
           return this.rowAsync(this.require(id))
         }
@@ -1251,12 +1272,12 @@ export class McpService extends Service {
               resourceId: id,
               accountId: actCtx.accountId,
             })
-          : actCtx.activations.bundleFor({
+          : (actCtx.activations.bundleFor?.({
               workspaceId: actCtx.workspaceId,
               resourceKind: 'mcp',
               resourceId: id,
               accountId: actCtx.accountId,
-            })
+            }) ?? emptyActivationBundle())
       if (current.personalRule) {
         const rule = {
           workspaceId: actCtx.workspaceId,
@@ -1272,7 +1293,7 @@ export class McpService extends Service {
         if (typeof actCtx.activations.setRuleAsync === 'function') {
           await actCtx.activations.setRuleAsync(rule)
         } else {
-          actCtx.activations.setRule(rule)
+          actCtx.activations.setRule?.(rule)
         }
       }
     }
@@ -1431,7 +1452,7 @@ export class McpService extends Service {
       if (typeof actCtx.activations.deleteResourceAsync === 'function') {
         await actCtx.activations.deleteResourceAsync('mcp', id, actCtx.workspaceId)
       } else {
-        actCtx.activations.deleteResource('mcp', id, actCtx.workspaceId)
+        actCtx.activations.deleteResource?.('mcp', id, actCtx.workspaceId)
       }
     }
     this.changed()
