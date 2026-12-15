@@ -1,5 +1,4 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
 import {
   allocateRecordId,
   recordBuiltinValues,
@@ -7,10 +6,8 @@ import {
   type CollectionListPageResult,
   type DbRecord,
 } from '@biu/type-file-system'
-import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentTenantScope } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
-import { requireLocalSqliteBridge, type SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import {
   caseInsensitiveOrderSql,
   createSqlParams,
@@ -54,6 +51,7 @@ export type NoticeInput = {
 
 export type NoticesStoreOpenOptions = {
   legacyJsonPath?: string
+  ownsDriver?: boolean
 }
 
 export const MAX_NOTICES_PER_ACCOUNT = 80
@@ -89,15 +87,6 @@ type SqlNoticeRow = {
 
 function asKind(value: unknown): NoticeKind {
   return NOTICE_KINDS.includes(value as NoticeKind) ? (value as NoticeKind) : 'session'
-}
-
-function isSqliteDbHandle(value: unknown): value is SqliteDbHandle {
-  return Boolean(
-    value &&
-      typeof value === 'object' &&
-      typeof (value as SqliteDbHandle).prepare === 'function' &&
-      typeof (value as SqliteDbHandle).exec === 'function',
-  )
 }
 
 export function noticeToRecord(row: NoticeRow): DbRecord {
@@ -189,6 +178,12 @@ export class NoticesStore {
   private sqliteSchemaReady = new WeakSet<SqlDriverPort>()
   private lastTimestamp = 0
 
+  constructor(driver?: SqlDriverPort | null, options?: NoticesStoreOpenOptions) {
+    if (driver) {
+      this.attachSqlDriver(driver, options)
+    }
+  }
+
   private nextTimestamp(): number {
     const now = Date.now()
     this.lastTimestamp = now > this.lastTimestamp ? now : this.lastTimestamp + 1
@@ -207,43 +202,38 @@ export class NoticesStore {
     }
   }
 
-  attachSqlDriver(driver: SqlDriverPort | null) {
-    if (this.sqlDriver === driver) return this
+  attachSqlDriver(driver: SqlDriverPort | null, options?: NoticesStoreOpenOptions) {
+    if (this.sqlDriver === driver) {
+      if (options?.legacyJsonPath !== undefined) {
+        this.pendingLegacyJsonPath = options.legacyJsonPath
+        this.legacyImportDone = false
+      }
+      if (options?.ownsDriver !== undefined) {
+        this.ownsDriver = Boolean(driver && options.ownsDriver)
+      }
+      return this
+    }
     this.closeDriver()
     this.sqlDriver = driver
-    this.ownsDriver = false
+    this.ownsDriver = Boolean(driver && options?.ownsDriver)
+    this.pendingLegacyJsonPath = options?.legacyJsonPath ?? ''
     return this
+  }
+
+  openSqlDriver(driver: SqlDriverPort | null, options?: NoticesStoreOpenOptions) {
+    return this.attachSqlDriver(driver, options)
+  }
+
+  setSqlDriver(driver: SqlDriverPort | null, options?: NoticesStoreOpenOptions) {
+    return this.attachSqlDriver(driver, options)
+  }
+
+  sqlDriverPort(): SqlDriverPort | null {
+    return this.sqlDriver
   }
 
   hasSqlDriver(): boolean {
     return this.sqlDriver !== null
-  }
-
-  open(target?: string | SqliteDbHandle, options?: NoticesStoreOpenOptions) {
-    this.closeDriver()
-
-    if (isSqliteDbHandle(target)) {
-      this.sqlDriver = requireLocalSqliteBridge('core-notices').createDriver({
-        path: ':memory:',
-        db: target,
-        ownsDb: false,
-      })
-      this.ownsDriver = false
-      this.pendingLegacyJsonPath = options?.legacyJsonPath ?? ''
-      return this
-    }
-
-    const path = target ?? biuSqlitePath()
-    const sqliteTarget = path === 'sqlite::memory:' ? ':memory:' : path
-    this.sqlDriver = requireLocalSqliteBridge('core-notices').createDriver({ path: sqliteTarget })
-    this.ownsDriver = true
-    this.pendingLegacyJsonPath =
-      options?.legacyJsonPath !== undefined
-        ? options.legacyJsonPath
-        : sqliteTarget !== ':memory:'
-          ? join(dirname(sqliteTarget), 'notices.json')
-          : ''
-    return this
   }
 
   private async ensureSchemaFor(driver: SqlDriverPort): Promise<void> {
@@ -357,10 +347,10 @@ export class NoticesStore {
 
   private async driverFor(workspaceId?: string): Promise<SqlDriverPort> {
     if (!this.sqlDriver) {
-      this.open(':memory:')
+      throw new Error('NoticesStore requires an injected SqlDriverPort')
     }
     await this.importLegacyNoticesJsonIfNeeded()
-    const base = this.sqlDriver!
+    const base = this.sqlDriver
     const ws = String(workspaceId ?? currentTenantScope().workspaceId ?? '').trim()
     const driver = ws && typeof base.forWorkspace === 'function' ? base.forWorkspace(ws) : base
     await this.ensureSchemaFor(driver)

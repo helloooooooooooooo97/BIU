@@ -1166,6 +1166,7 @@ test('dual-editor live collaboration: RecordEditor publishes workspaceProfile aw
   const { Context } = await import('cordis')
   const { openSqlite } = await import('@biu/host-drivers-local/sqlite-raw')
   const { migrateBiu } = await import('@biu/host-drivers-local/sqlite-migrate')
+  const { SqliteAsyncDriver } = await import('@biu/host-drivers-local/sqlite-driver')
   const { YjsRoomManager } = await import('@biu/host-storage/yjs-room-manager')
   const gatewayModuleUrl = new URL(
     '../../../core-file-system/src/host/yjs-ws-gateway.ts',
@@ -1174,7 +1175,7 @@ test('dual-editor live collaboration: RecordEditor publishes workspaceProfile aw
   const { createYjsWsGateway } = (await import(/* @vite-ignore */ gatewayModuleUrl)) as {
     createYjsWsGateway: (
       deps: { ctx: unknown; db: unknown; tags: unknown },
-      opts?: { roomManager?: unknown; mountHttpWs?: boolean; projectDebounceMs?: number },
+      opts?: { roomManager?: unknown; sqlDriver?: unknown; mountHttpWs?: boolean; projectDebounceMs?: number },
     ) => {
       attachSocket(socket: unknown, opts?: { accountId?: string; workspaceId?: string }): void
       flushPendingProjections(): void
@@ -1195,6 +1196,9 @@ test('dual-editor live collaboration: RecordEditor publishes workspaceProfile aw
   migrateBiu(sqliteDb)
 
   const ctx = new Context()
+  const sqlDriver = new SqliteAsyncDriver({ db: sqliteDb, path: ':memory:', ownsDb: false, migrate: false })
+  ctx.provide('sqlDriver')
+  ctx.set('sqlDriver', sqlDriver as never)
   const roomManager = new YjsRoomManager()
   const fakeSpec = {
     path: '/pages',
@@ -1218,11 +1222,12 @@ test('dual-editor live collaboration: RecordEditor publishes workspaceProfile aw
         requirePath: async () => undefined,
       } as never,
       tags: {
-        ensure: () => sqliteDb,
+        driverFor: () => sqlDriver,
         isDeleted: () => false,
+        isDeletedAsync: async () => false,
       } as never,
     },
-    { roomManager, mountHttpWs: false, projectDebounceMs: 10 },
+    { roomManager, sqlDriver, mountHttpWs: false, projectDebounceMs: 10 },
   )
 
   // In-memory duplex WebSocket bridge attaching real client sockets directly to YjsWsGateway
@@ -1383,7 +1388,7 @@ test('dual-editor live collaboration: RecordEditor publishes workspaceProfile aw
     resetYjsDraftStoreForTest()
 
     gateway.flushPendingProjections()
-    const persisted = roomManager.getEncodedState(sqliteDb, '/pages', 'public-collab')
+    const persisted = await roomManager.getEncodedStateAsync(sqlDriver, '/pages', 'public-collab')
     const snapshotB64 = uint8ToBase64(persisted.state)
 
     const reloaded = render(

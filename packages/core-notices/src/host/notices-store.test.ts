@@ -4,6 +4,11 @@ import { isAllocatedRecordId } from '@biu/type-file-system'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { NoticesStore } from './notices-store.ts'
 
+test('notices store requires injected SqlDriverPort when unmounted', async () => {
+  const store = new NoticesStore()
+  await assert.rejects(() => store.listAsync(), /NoticesStore requires an injected SqlDriverPort/)
+})
+
 test('notices store dedupes unread source keys and marks read', async () => {
   const store = new NoticesStore().attachSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }))
   const first = await store.pushAsync({
@@ -91,7 +96,7 @@ test('object notice content persists to disk and updateBySource updates all appr
   const dir = mkdtempSync(join(tmpdir(), 'biu-notices-ar-'))
   const file = join(dir, 'notices.sqlite')
   try {
-    const store = new NoticesStore().open(file)
+    const store = new NoticesStore().attachSqlDriver(new SqliteAsyncDriver({ path: file }), { ownsDriver: true })
     const payload = {
       type: 'access-request',
       requestId: 'areq_123',
@@ -127,7 +132,7 @@ test('object notice content persists to disk and updateBySource updates all appr
     }))
     assert.equal(touched.length, 2)
 
-    const reloaded = new NoticesStore().open(file)
+    const reloaded = new NoticesStore().attachSqlDriver(new SqliteAsyncDriver({ path: file }), { ownsDriver: true })
     const adaList = await runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => reloaded.listAsync()))
     assert.equal(adaList.length, 1)
     assert.equal(adaList[0]?.read, true)
@@ -189,7 +194,7 @@ test('NoticesStore indexes by accountId/sourceKey for 200 concurrent accounts an
   const dir = mkdtempSync(join(tmpdir(), 'biu-notices-scale-'))
   const file = join(dir, 'notices.sqlite')
   try {
-    const store = new NoticesStore().open(file)
+    const store = new NoticesStore().attachSqlDriver(new SqliteAsyncDriver({ path: file }), { ownsDriver: true })
     // Seed 200 accounts x 5 notices = 1000 rows
     for (let u = 0; u < 200; u += 1) {
       for (let k = 0; k < 5; k += 1) {
@@ -226,7 +231,7 @@ test('NoticesStore indexes by accountId/sourceKey for 200 concurrent accounts an
     )
 
     store.dispose()
-    const reopened = new NoticesStore().open(file)
+    const reopened = new NoticesStore().attachSqlDriver(new SqliteAsyncDriver({ path: file }), { ownsDriver: true })
     await runWithAccount('acc-42', () =>
       runWithRequestWorkspace('ws-main', async () => {
         assert.equal((await reopened.listAsync()).length, 4)
@@ -301,7 +306,10 @@ test('NoticesStore SQLite backing auto-imports legacy notices.json once and pers
       'utf8',
     )
 
-    const store = new NoticesStore().open(sqliteFile)
+    const store = new NoticesStore().attachSqlDriver(new SqliteAsyncDriver({ path: sqliteFile }), {
+      legacyJsonPath: legacyFile,
+      ownsDriver: true,
+    })
     const adaInitial = await runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => store.listAsync()))
     assert.equal(adaInitial.length, 2)
     assert.equal(adaInitial[0]?.id, 'legacy-1')
@@ -342,7 +350,10 @@ test('NoticesStore SQLite backing auto-imports legacy notices.json once and pers
     store.dispose()
 
     // Reopen SQLite and verify persistence
-    const reopened = new NoticesStore().open(sqliteFile)
+    const reopened = new NoticesStore().attachSqlDriver(new SqliteAsyncDriver({ path: sqliteFile }), {
+      legacyJsonPath: legacyFile,
+      ownsDriver: true,
+    })
     const adaAfter = await runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => reopened.listAsync()))
     assert.equal(adaAfter.length, 2)
     const approved = adaAfter.find((row) => row.id === 'legacy-1')
@@ -354,7 +365,10 @@ test('NoticesStore SQLite backing auto-imports legacy notices.json once and pers
     assert.equal(await runWithAccount('bob', () => runWithRequestWorkspace('ws-1', () => reopened.clearAsync())), 1)
     reopened.dispose()
 
-    const reopenedAfterClear = new NoticesStore().open(sqliteFile)
+    const reopenedAfterClear = new NoticesStore().attachSqlDriver(new SqliteAsyncDriver({ path: sqliteFile }), {
+      legacyJsonPath: legacyFile,
+      ownsDriver: true,
+    })
     assert.equal(
       (await runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => reopenedAfterClear.listAsync()))).length,
       0,
@@ -369,12 +383,13 @@ test('NoticesStore SQLite backing auto-imports legacy notices.json once and pers
   }
 })
 
-test('NoticesStore SQLite mode enforces per-account SQL cap (dropping oldest read first) and supports injected DatabaseSync', async () => {
+test('NoticesStore SQLite mode enforces per-account SQL cap (dropping oldest read first) and does not close caller-owned driver', async () => {
   const { openAndMigrateBiu } = await import('@biu/host-drivers-local/sqlite-migrate')
   const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-runtime/data-paths')
   const { MAX_NOTICES_PER_ACCOUNT } = await import('./notices-store.ts')
   const db = openAndMigrateBiu(':memory:', { foreignKeys: false })
-  const store = new NoticesStore().open(db)
+  const driver = new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false })
+  const store = new NoticesStore().attachSqlDriver(driver)
 
   // Push MAX_NOTICES_PER_ACCOUNT + 10 notices for acct-a (mark the first 20 read)
   await runWithAccount('acct-a', () =>

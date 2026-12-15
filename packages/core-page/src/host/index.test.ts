@@ -1,5 +1,5 @@
 import { withBuiltinFields } from '@biu/type-file-system'
-import { test } from 'vitest'
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
@@ -11,9 +11,34 @@ import type { CollectionSpec } from '@biu/type-file-system'
 import { isAllocatedRecordId } from '@biu/type-file-system'
 import * as tools from '@biu/host-tools'
 import * as fsPlugin from '@biu/host-exec/fs'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
+import { installLocalSqliteBridge } from '@biu/host-drivers-local/sqlite-bridge'
+import { migrateDataDir } from '@biu/host-storage/data-dir'
 import * as page from './index.ts'
 import { stringify as stringifyYaml } from 'yaml'
 import { splitMarkdown } from './markdown.ts'
+
+const openDrivers: SqliteAsyncDriver[] = []
+
+function createTestDriver(root: string): SqliteAsyncDriver {
+  const driver = new SqliteAsyncDriver({ path: join(root, PAGE_DB) })
+  openDrivers.push(driver)
+  return driver
+}
+
+function mountTestSqlDriver(ctx: Context, root: string): SqliteAsyncDriver {
+  const driver = createTestDriver(root)
+  ctx.provide('sqlDriver')
+  ctx.set('sqlDriver', driver as never)
+  return driver
+}
+
+afterEach(async () => {
+  while (openDrivers.length) {
+    const d = openDrivers.pop()!
+    await d.close().catch(() => undefined)
+  }
+})
 
 function dumpMarkdown(matter: Record<string, unknown>, body: string): string {
   const yaml = stringifyYaml(matter, { lineWidth: 0 }).trimEnd()
@@ -55,6 +80,7 @@ test('page plugin stores pages in SQLite under .biu', async () => {
   new FakeDb(ctx)
   await ctx.plugin(tools)
   const root = await mkdtemp(join(tmpdir(), 'page-md-'))
+  const driver = mountTestSqlDriver(ctx, root)
   await ctx.plugin(fsPlugin, { root })
   await ctx.plugin(page)
 
@@ -142,7 +168,9 @@ test('page plugin stores pages in SQLite under .biu', async () => {
   assert.equal((await spec.list()).length, 0)
 
   const assetsDir = join(root, '.biu/assets')
-  const store = new PagesStore(ctx.fs.workspace as never, assetsDir)
+  const unmounted = new PagesStore(ctx.fs.workspace as never, assetsDir)
+  await assert.rejects(() => unmounted.list(), /PagesStore requires an injected SqlDriverPort/)
+  const store = new PagesStore(ctx.fs.workspace as never, assetsDir, undefined, driver)
   const asset = await store.writeAsset('board.json', '{\n  "elements": []\n}\n')
   assert.equal(asset.name, 'board.json')
   const ledgers = await store.ensureDriverForWorkspace()
@@ -182,6 +210,7 @@ test('page-blocks collection updates one fence by page::block id', async () => {
   new FakeDb(ctx)
   await ctx.plugin(tools)
   const root = await mkdtemp(join(tmpdir(), 'page-blocks-'))
+  mountTestSqlDriver(ctx, root)
   await ctx.plugin(fsPlugin, { root })
   await ctx.plugin(page)
   const pages = registered.find((item) => item.path === '/pages')!
@@ -269,6 +298,7 @@ test('page-blocks does not synthesize rows for plain paragraph block ids', async
   new FakeDb(ctx)
   await ctx.plugin(tools)
   const root = await mkdtemp(join(tmpdir(), 'page-block-no-synth-'))
+  mountTestSqlDriver(ctx, root)
   await ctx.plugin(fsPlugin, { root })
   await ctx.plugin(page)
   const pages = registered.find((item) => item.path === '/pages')!
@@ -285,7 +315,7 @@ test('clearing the last pageBlock fence drops the index row immediately', async 
   await ctx.plugin(tools)
   const root = await mkdtemp(join(tmpdir(), 'page-block-last-'))
   await ctx.plugin(fsPlugin, { root })
-  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets/page'))
+  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets/page'), undefined, createTestDriver(root))
   const index = new PageBlocksIndex(store, { hotWindowMs: 60_000, hotLimit: 0, warmLimit: 0 })
   const pages = page.pagesCollection(store, index)
   const fence = (id: string) => `:::editorBlock {kind=sandbox plugin=page-sandbox id=${id}}\n<div>${id}</div>\n:::\n`
@@ -306,7 +336,7 @@ test('pagesCollection can add a child page', async () => {
   await ctx.plugin(tools)
   const root = await mkdtemp(join(tmpdir(), 'page-add-child-'))
   await ctx.plugin(fsPlugin, { root })
-  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets/page'))
+  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets/page'), undefined, createTestDriver(root))
   const index = new PageBlocksIndex(store, { hotWindowMs: 60_000, hotLimit: 0, warmLimit: 0 })
   const pages = page.pagesCollection(store, index)
   const addChild = pages.actions?.find((item) => item.id === 'add-child')
@@ -326,7 +356,7 @@ test('reindex rewrites duplicate pageBlock ids instead of crashing', async () =>
   await ctx.plugin(tools)
   const root = await mkdtemp(join(tmpdir(), 'page-block-dup-'))
   await ctx.plugin(fsPlugin, { root })
-  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets/page'))
+  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets/page'), undefined, createTestDriver(root))
   const index = new PageBlocksIndex(store, { hotWindowMs: 60_000, hotLimit: 8, warmLimit: 8 })
   const fence = (id: string, body: string) => `:::editorBlock {kind=sandbox plugin=page-sandbox id=${id}}\n<div>${body}</div>\n:::\n`
   const created = await store.create({ title: '粘贴崩了', notes: fence('ab12cd34', 'a') + fence('ab12cd34', 'b') })
@@ -347,7 +377,7 @@ test('page-block index scans a hot batch instead of every page', async () => {
   await ctx.plugin(tools)
   const root = await mkdtemp(join(tmpdir(), 'page-block-index-'))
   await ctx.plugin(fsPlugin, { root })
-  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets/page'))
+  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets/page'), undefined, createTestDriver(root))
   const index = new PageBlocksIndex(store, { hotWindowMs: 60_000, hotLimit: 1, warmLimit: 0 })
   const fence = (id: string) => `:::editorBlock {kind=sandbox plugin=page-sandbox id=${id}}\n<div>${id}</div>\n:::\n`
   await store.create({ title: 'a', notes: fence('aaaaaa11') })
@@ -373,7 +403,7 @@ test('page-block index keeps non-page editor bodies', async () => {
   await ctx.plugin(tools)
   const root = await mkdtemp(join(tmpdir(), 'page-block-tasks-'))
   await ctx.plugin(fsPlugin, { root })
-  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets/page'))
+  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets/page'), undefined, createTestDriver(root))
   const index = new PageBlocksIndex(store, { hotWindowMs: 60_000, hotLimit: 8, warmLimit: 8 })
   const driver = await store.ensureDriverForWorkspace()
   await writeEditorContentAsync(
@@ -418,7 +448,7 @@ test('pages sqlite keeps notes as the body, not markdown files', async () => {
     VALUES (?, ?, '[]', ?, NULL, '[]', '{}', '', 1, 2)
   `).run!('legacy', '旧页', '只在 sqlite 里的正文\n')
   db.close()
-  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets/page'))
+  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets/page'), undefined, createTestDriver(root))
   const listed = await store.list()
   assert.equal(listed.length, 1)
   assert.equal(listed[0]?.id, 'legacy')
@@ -446,15 +476,20 @@ test('PagesStore reads existing markdown files from .biu/page', async () => {
   )
   let reads = 0
   const inner = ctx.fs
-  const store = new PagesStore({
-    resolve: (rel) => inner.resolve(rel),
-    read: async (rel) => {
-      reads += 1
-      return inner.read(rel)
+  const store = new PagesStore(
+    {
+      resolve: (rel) => inner.resolve(rel),
+      read: async (rel) => {
+        reads += 1
+        return inner.read(rel)
+      },
+      write: (rel, content) => inner.write(rel, content),
+      list: (rel) => inner.list(rel),
     },
-    write: (rel, content) => inner.write(rel, content),
-    list: (rel) => inner.list(rel),
-  })
+    join(root, '.biu/assets'),
+    undefined,
+    createTestDriver(root),
+  )
   const listed = await store.list()
   assert.equal(listed.length, 1)
   assert.equal(listed[0]?.id, 'home')
@@ -472,12 +507,17 @@ test('PagesStore reads existing markdown files from .biu/page', async () => {
   assert.equal(onlyHome.length, 1)
   assert.equal(onlyHome[0]?.id, 'home')
   assert.equal((await store.list()).map((row) => row.id).join(','), 'home')
-  const imported = new PagesStore({
-    resolve: (rel) => inner.resolve(rel),
-    read: (rel) => inner.read(rel),
-    write: (rel, content) => inner.write(rel, content),
-    list: (rel) => inner.list(rel),
-  })
+  const imported = new PagesStore(
+    {
+      resolve: (rel) => inner.resolve(rel),
+      read: (rel) => inner.read(rel),
+      write: (rel, content) => inner.write(rel, content),
+      list: (rel) => inner.list(rel),
+    },
+    join(root, '.biu/assets'),
+    undefined,
+    createTestDriver(root),
+  )
   assert.equal((await imported.list()).map((row) => row.id).sort().join(','), 'home,other')
   assert.equal(existsSync(join(root, PAGE_ROOT, 'home.md')), false)
 })
@@ -503,7 +543,7 @@ test('gcAssets keeps unreferenced files until the candidate window ends', async 
   await ctx.plugin(tools)
   const root = await mkdtemp(join(tmpdir(), 'page-gc-'))
   await ctx.plugin(fsPlugin, { root })
-  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets'))
+  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets'), undefined, createTestDriver(root))
   await store.writeAsset('keep.json', '{"ok":1}')
   await store.writeAsset('drop.json', '{"ok":2}')
   await store.writeAsset('orphan.json', '{"ok":3}')
@@ -551,7 +591,9 @@ test('PagesStore migrates leftover .page into .biu', async () => {
   await mkdir(join(root, '.page/assets'), { recursive: true })
   await writeFile(join(root, '.page/home.md'), dumpMarkdown({ title: 'Home' }, 'from-legacy\n'), 'utf8')
   await writeFile(join(root, '.page/assets', 'board.json'), '{"ok":1}')
-  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets'))
+  installLocalSqliteBridge()
+  migrateDataDir(root)
+  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets'), undefined, createTestDriver(root))
   const home = await store.get('home')
   assert.equal(home?.notes, 'from-legacy\n')
   assert.equal(existsSync(join(root, PAGE_ROOT, 'home.md')), false)
@@ -576,9 +618,12 @@ test('page sandbox catalog lives on record_views and exposes files as assets', a
   new FakeDb(ctx)
   await ctx.plugin(tools)
   const root = await mkdtemp(join(tmpdir(), 'page-named-docs-'))
+  const driver = mountTestSqlDriver(ctx, root)
   await ctx.plugin(fsPlugin, { root })
   await ctx.plugin(page)
-  const spec = wrapCollectionRecordViews(registered[0]!, new RecordViewsStore().open())
+  const viewsStore = new RecordViewsStore()
+  viewsStore.setSqlDriver(driver)
+  const spec = wrapCollectionRecordViews(registered[0]!, viewsStore)
   const created = await spec.create!([{ title: '沙盒页' }])
   const id = created[0]!.id
   const viewId = '8fdbc4f8'
@@ -596,9 +641,12 @@ test('adding and deleting page and property views preserves editor content witho
   const ctx = new Context()
   await ctx.plugin(tools)
   await ctx.plugin(fsPlugin, { root })
-  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets'))
+  const rootDriver = createTestDriver(root)
+  const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets'), undefined, rootDriver)
   const index = new PageBlocksIndex(store, { hotWindowMs: 60_000, hotLimit: 0, warmLimit: 0 })
-  const spec = wrapCollectionRecordViews((await import('./index.ts')).pagesCollection(store, index), new RecordViewsStore().open())
+  const viewsStore = new RecordViewsStore()
+  viewsStore.setSqlDriver(rootDriver)
+  const spec = wrapCollectionRecordViews((await import('./index.ts')).pagesCollection(store, index), viewsStore)
   const row = await store.create({ title: '视图', notes: '# 正文\n保留内容' })
   const driver = await store.ensureDriverForWorkspace()
   await driver.execRaw(`CREATE TRIGGER reject_body_rewrite BEFORE UPDATE ON editor_content
@@ -719,7 +767,7 @@ test('PagesStore routes asset reads/writes through BlobStorePort and enforces ET
   }
 
   const assetsDir = join(root, '.biu/assets')
-  const store = new PagesStore(ctx.fs.workspace as never, assetsDir, memoryBlob)
+  const store = new PagesStore(ctx.fs.workspace as never, assetsDir, memoryBlob, createTestDriver(root))
   assert.equal(store.blobStore(), memoryBlob)
 
   const first = await store.writeAsset('diagram.json', '{"nodes":1}')
@@ -953,8 +1001,8 @@ test('PagesStore shares canonical name/ S3 keys across pods and matches FileSyst
     await ctxB.plugin(fsPlugin, { root: rootB })
     const s3 = new S3BlobDriver(s3Ctx, { bucket: 'biu-pages', prefix: 'biu/', client: mockClient as never })
 
-    const podA = new PagesStore(ctxA.fs.workspace as never, join(rootA, '.biu/assets'), s3)
-    const podB = new PagesStore(ctxB.fs.workspace as never, join(rootB, '.biu/assets'), s3)
+    const podA = new PagesStore(ctxA.fs.workspace as never, join(rootA, '.biu/assets'), s3, createTestDriver(rootA))
+    const podB = new PagesStore(ctxB.fs.workspace as never, join(rootB, '.biu/assets'), s3, createTestDriver(rootB))
     const fsAssets = new FileSystemAssets(join(rootB, '.biu/assets'), s3)
 
     const written = await podA.writeAsset('board-sync.json', '{"nodes":42}')

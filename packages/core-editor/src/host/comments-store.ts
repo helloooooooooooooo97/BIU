@@ -7,7 +7,6 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
-import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 
 export const DEFAULT_COMMENTS_LIMIT = 500
 export const MAX_COMMENTS_LIMIT = 2000
@@ -179,6 +178,12 @@ export class CommentsStore {
   private migratedWorkspaces = new Set<string>()
   private migratingWorkspaces = new Map<string, Promise<void>>()
 
+  constructor(driver?: SqlDriverPort | null, opts?: { ownsDriver?: boolean }) {
+    if (driver) {
+      this.openSqlDriver(driver, opts)
+    }
+  }
+
   openSqlDriver(driver: SqlDriverPort | null, opts?: { ownsDriver?: boolean }) {
     this.closeOwnedDriver(driver)
     this.rootDriver = driver
@@ -188,14 +193,21 @@ export class CommentsStore {
     return this
   }
 
+  setSqlDriver(driver: SqlDriverPort | null, opts?: { ownsDriver?: boolean }) {
+    return this.openSqlDriver(driver, opts)
+  }
+
+  sqlDriverPort(): SqlDriverPort | null {
+    return this.rootDriver
+  }
+
   hasSqlDriver(): boolean {
     return Boolean(this.rootDriver)
   }
 
   private ensureRootDriver(): SqlDriverPort {
     if (!this.rootDriver) {
-      this.rootDriver = requireLocalSqliteBridge('core-editor').createDriver({ path: ':memory:' })
-      this.ownsDriver = true
+      throw new Error('CommentsStore requires an injected SqlDriverPort')
     }
     return this.rootDriver
   }

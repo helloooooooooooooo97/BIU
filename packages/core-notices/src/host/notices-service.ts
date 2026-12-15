@@ -1,10 +1,9 @@
 import { Service, type Context } from 'cordis'
-import { biuSqlitePath, dataPath } from '@biu/host-storage/data-dir'
-import { isCloudDeploymentEnv, isPostgresUrl, isVitestRuntime, resolveDatabaseUrl } from '@biu/host-runtime/env'
+import { dataPath } from '@biu/host-storage/data-dir'
+import { isVitestRuntime } from '@biu/host-runtime/env'
 import { currentTenantScope, dataHome } from '@biu/host-runtime/data-paths'
-import { getHttpPort, getSqlDriverPort } from '@biu/host-runtime/ports'
+import { getHttpPort, getSqlDriverPort, type SqlDriverPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
-import type { SqliteDbHandle } from '@biu/host-runtime/sqlite-bridge'
 import { noticesCollection } from './notices-collection.ts'
 import { NoticesStore, type NoticeInput, type NoticesStoreOpenOptions } from './notices-store.ts'
 
@@ -13,16 +12,20 @@ export class NoticesService extends Service {
 
   constructor(ctx: Context) {
     super(ctx, 'notices')
+    const attachOptions = (driver: SqlDriverPort): NoticesStoreOpenOptions | undefined =>
+      driver.dialect === 'sqlite' && !isVitestRuntime() && getRuntimePolicy().hostMode !== 'cloud'
+        ? { legacyJsonPath: dataPath(dataHome(), 'notices.json') }
+        : undefined
     const initialDriver = getSqlDriverPort(ctx)
     if (initialDriver) {
-      this.store.attachSqlDriver(initialDriver)
+      this.store.attachSqlDriver(initialDriver, attachOptions(initialDriver))
     }
     ctx.inject(['sqlDriver'], (inner) => {
       const driver = getSqlDriverPort(inner)
       if (!driver) return
-      this.store.attachSqlDriver(driver)
+      this.store.attachSqlDriver(driver, attachOptions(driver))
       return () => {
-        if (this.store.hasSqlDriver()) {
+        if (this.store.sqlDriverPort() === driver) {
           this.store.attachSqlDriver(null)
         }
       }
@@ -43,11 +46,13 @@ export class NoticesService extends Service {
     })
   }
 
-  open(target?: string | SqliteDbHandle, options?: NoticesStoreOpenOptions) {
-    if (this.store.hasSqlDriver() && typeof target !== 'object') {
-      return this
-    }
-    this.store.open(target, options)
+  openSqlDriver(driver: SqlDriverPort | null, options?: NoticesStoreOpenOptions) {
+    this.store.attachSqlDriver(driver, options)
+    return this
+  }
+
+  setSqlDriver(driver: SqlDriverPort | null, options?: NoticesStoreOpenOptions) {
+    this.store.attachSqlDriver(driver, options)
     return this
   }
 
@@ -148,18 +153,7 @@ export class NoticesService extends Service {
 export const name = 'core-notices'
 
 export function apply(ctx: Context) {
-  const service = new NoticesService(ctx)
-  if (
-    !service.store.hasSqlDriver() &&
-    !isPostgresUrl(resolveDatabaseUrl()) &&
-    !isCloudDeploymentEnv() &&
-    getRuntimePolicy().hostMode !== 'cloud'
-  ) {
-    service.open(
-      isVitestRuntime() ? ':memory:' : biuSqlitePath(),
-      isVitestRuntime() ? undefined : { legacyJsonPath: dataPath(dataHome(), 'notices.json') },
-    )
-  }
+  new NoticesService(ctx)
 }
 
 declare module 'cordis' {

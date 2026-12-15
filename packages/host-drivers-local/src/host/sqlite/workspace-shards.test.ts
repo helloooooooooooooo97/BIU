@@ -79,7 +79,9 @@ test('both local (BIU_ONLINE=0) and cloud (BIU_ONLINE=1) isolate workspaces into
         const tags = new TagStore().open(globalPath)
         const views = new SavedViewsStore().open(globalPath)
         views.setWorkspaceResolver(() => currentRequestWorkspaceId())
-        const notices = new NoticesStore().open(globalPath)
+        const notices = new NoticesStore().attachSqlDriver(new SqliteAsyncDriver({ path: globalPath }), {
+          ownsDriver: true,
+        })
         const sessions = new AsyncSqlSessionStore(new SqliteAsyncDriver({ path: globalPath }), true)
         await sessions.prepare()
 

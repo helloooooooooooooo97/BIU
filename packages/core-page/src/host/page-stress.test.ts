@@ -115,87 +115,102 @@ describe('core-page stress, concurrency & correctness regressions', () => {
 
   it('3. PagesStore.list(ids) handles >1000 IDs cleanly via chunking without SQL variable overflow or stmt thrash', async () => {
     const dir = makeTempDir('biu-page-listids-')
-    const store = new PagesStore(makeFs(dir), join(dir, '.biu/assets'))
-    const driver = await store.ensureDriverForWorkspace()
-    const allIds: string[] = []
-    await driver.transaction(async (tx) => {
-      for (let i = 0; i < 1500; i += 1) {
-        const id = `pg_${String(i).padStart(4, '0')}`
-        allIds.push(id)
-        await tx.execute(
-          'INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, ?)',
-          [id, `Title ${i}`, '[]', '', 1000 + i, 1000 + i],
-        )
-      }
-    })
+    const rootDriver = new SqliteAsyncDriver({ path: join(dir, '.biu/biu.sqlite') })
+    const store = new PagesStore(makeFs(dir), join(dir, '.biu/assets'), undefined, rootDriver)
+    try {
+      const driver = await store.ensureDriverForWorkspace()
+      const allIds: string[] = []
+      await driver.transaction(async (tx) => {
+        for (let i = 0; i < 1500; i += 1) {
+          const id = `pg_${String(i).padStart(4, '0')}`
+          allIds.push(id)
+          await tx.execute(
+            'INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, ?)',
+            [id, `Title ${i}`, '[]', '', 1000 + i, 1000 + i],
+          )
+        }
+      })
 
-    // Pass 1500 IDs (and also test 35000 IDs with duplicates/non-existent to exceed SQLITE_MAX_VARIABLE_NUMBER=32766)
-    const hugeIds = [...allIds, ...Array.from({ length: 34000 }, (_, i) => `missing_${i}`)]
-    const t0 = performance.now()
-    const rows = await store.list(hugeIds)
-    const elapsedMs = performance.now() - t0
-    console.log('[METRIC PagesStore.list(35500 ids)]', { found: rows.length, elapsedMs: Math.round(elapsedMs * 100) / 100 })
-    expect(rows).toHaveLength(1500)
-    expect(rows[0]?.id).toBe('pg_0000')
-    expect(rows[1499]?.id).toBe('pg_1499')
+      // Pass 1500 IDs (and also test 35000 IDs with duplicates/non-existent to exceed SQLITE_MAX_VARIABLE_NUMBER=32766)
+      const hugeIds = [...allIds, ...Array.from({ length: 34000 }, (_, i) => `missing_${i}`)]
+      const t0 = performance.now()
+      const rows = await store.list(hugeIds)
+      const elapsedMs = performance.now() - t0
+      console.log('[METRIC PagesStore.list(35500 ids)]', { found: rows.length, elapsedMs: Math.round(elapsedMs * 100) / 100 })
+      expect(rows).toHaveLength(1500)
+      expect(rows[0]?.id).toBe('pg_0000')
+      expect(rows[1499]?.id).toBe('pg_1499')
+    } finally {
+      await rootDriver.close()
+    }
   })
 
   it('4. PageBlocksIndex isolates syncIfStale freshness per workspace shard', async () => {
     const dir = makeTempDir('biu-pbi-ws-')
     mkdirSync(join(dir, '.biu/assets'), { recursive: true })
-    const store = new PagesStore(makeFs(dir), join(dir, '.biu/assets'))
+    const driver = new SqliteAsyncDriver({ path: join(dir, '.biu/biu.sqlite') })
+    const store = new PagesStore(makeFs(dir), join(dir, '.biu/assets'), undefined, driver)
     const index = new PageBlocksIndex(store, { syncFreshMs: 60_000 })
 
-    // Create a block in workspace B
-    await runWithRequestWorkspace('ws-b', async () => {
-      await store.create({
-        id: 'p_b1',
-        title: 'WS B Page',
-        notes: ':::editorBlock {kind=sandbox plugin=page-sandbox id=blk00001}\n<div>hi</div>\n:::\n',
+    try {
+      // Create a block in workspace B
+      await runWithRequestWorkspace('ws-b', async () => {
+        await store.create({
+          id: 'p_b1',
+          title: 'WS B Page',
+          notes: ':::editorBlock {kind=sandbox plugin=page-sandbox id=blk00001}\n<div>hi</div>\n:::\n',
+        })
       })
-    })
-    // Sync workspace A first (empty workspace)
-    await runWithRequestWorkspace('ws-a', async () => {
-      const resA = await index.syncIfStale()
-      expect(resA.scanned).toBe(0)
-    })
-    // Immediately call syncIfStale in workspace B — MUST NOT be skipped because workspace A just synced!
-    await runWithRequestWorkspace('ws-b', async () => {
-      const resB = await index.syncIfStale()
-      expect(resB.scanned).toBe(1)
-      const listB = await index.list()
-      expect(listB.length).toBe(1)
-    })
+      // Sync workspace A first (empty workspace)
+      await runWithRequestWorkspace('ws-a', async () => {
+        const resA = await index.syncIfStale()
+        expect(resA.scanned).toBe(0)
+      })
+      // Immediately call syncIfStale in workspace B — MUST NOT be skipped because workspace A just synced!
+      await runWithRequestWorkspace('ws-b', async () => {
+        const resB = await index.syncIfStale()
+        expect(resB.scanned).toBe(1)
+        const listB = await index.list()
+        expect(listB.length).toBe(1)
+      })
+    } finally {
+      await driver.close()
+    }
   })
 
   it('5. PageBlocksIndex.hydrateRecords batches editor_content fetches instead of N+1 queries', async () => {
     const dir = makeTempDir('biu-pbi-hydrate-')
     mkdirSync(join(dir, '.biu/assets'), { recursive: true })
-    const store = new PagesStore(makeFs(dir), join(dir, '.biu/assets'))
+    const driver = new SqliteAsyncDriver({ path: join(dir, '.biu/biu.sqlite') })
+    const store = new PagesStore(makeFs(dir), join(dir, '.biu/assets'), undefined, driver)
     const index = new PageBlocksIndex(store, { hotLimit: 100, warmLimit: 100 })
 
-    for (let i = 0; i < 40; i += 1) {
-      await store.create({
-        id: `p_${i}`,
-        title: `Page ${i}`,
-        notes: `:::editorBlock {kind=sandbox plugin=page-sandbox id=blk${String(i).padStart(5, '0')}}\n<div>${i}</div>\n:::\n`,
+    try {
+      for (let i = 0; i < 40; i += 1) {
+        await store.create({
+          id: `p_${i}`,
+          title: `Page ${i}`,
+          notes: `:::editorBlock {kind=sandbox plugin=page-sandbox id=blk${String(i).padStart(5, '0')}}\n<div>${i}</div>\n:::\n`,
+        })
+      }
+      await index.sync()
+      const rawRows = await index.list()
+      expect(rawRows).toHaveLength(40)
+
+      const profiler = new SqlProfiler({ slowSqlMs: 5 })
+      setSqliteObserver((ev) => profiler.record(ev))
+      const hydrated = await index.hydrateRecords(rawRows)
+      const snap = profiler.getSnapshot()
+
+      console.log('[METRIC PageBlocksIndex.hydrateRecords x40]', {
+        hydrated: hydrated.length,
+        totalQueries: snap.totalQueries,
       })
+      expect(hydrated).toHaveLength(40)
+      // Before fix: 40+ individual readEditorDocRecord SQL queries; After fix: 1 batched IN (...) query!
+      expect(snap.totalQueries).toBeLessThanOrEqual(4)
+    } finally {
+      await driver.close()
     }
-    await index.sync()
-    const rawRows = await index.list()
-    expect(rawRows).toHaveLength(40)
-
-    const profiler = new SqlProfiler({ slowSqlMs: 5 })
-    setSqliteObserver((ev) => profiler.record(ev))
-    const hydrated = await index.hydrateRecords(rawRows)
-    const snap = profiler.getSnapshot()
-
-    console.log('[METRIC PageBlocksIndex.hydrateRecords x40]', {
-      hydrated: hydrated.length,
-      totalQueries: snap.totalQueries,
-    })
-    expect(hydrated).toHaveLength(40)
-    // Before fix: 40+ individual readEditorDocRecord SQL queries; After fix: 1 batched IN (...) query!
-    expect(snap.totalQueries).toBeLessThanOrEqual(4)
   })
 })
