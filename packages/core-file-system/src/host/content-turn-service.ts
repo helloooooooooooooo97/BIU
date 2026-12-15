@@ -1,6 +1,5 @@
-import { dirname, join } from 'node:path'
 import { Service, type Context } from 'cordis'
-import { getSessionsPort, getSqlDriverPort } from '@biu/host-runtime/ports'
+import { getSessionsPort, getSqlDriverPort, type SqlDriverPort } from '@biu/host-runtime/ports'
 import { currentSessionId } from '@biu/host-sessions/scope'
 import type { ContentEditSummary, ContentTurnStoreOpenOptions } from './content-turn-store.ts'
 import { ContentTurnStore } from './content-turn-store.ts'
@@ -30,17 +29,8 @@ export class ContentTurnService extends Service {
     }, 'contentTurns.store-dispose')
   }
 
-  open(target?: string, options?: ContentTurnStoreOpenOptions) {
-    const driver = getSqlDriverPort(this.ctx)
-    if (driver && target !== ':memory:') {
-      this.store.setSqlDriver(driver, options)
-      return this
-    }
-    if (typeof target === 'string' && target !== ':memory:' && target.toLowerCase().endsWith('.json')) {
-      this.store.open(join(dirname(target), 'biu.sqlite'), options)
-      return this
-    }
-    this.store.open(target, options)
+  setSqlDriver(driver: SqlDriverPort | null, options?: ContentTurnStoreOpenOptions & { ownsDriver?: boolean }) {
+    this.store.setSqlDriver(driver, options)
     return this
   }
 

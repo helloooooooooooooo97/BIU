@@ -4,7 +4,7 @@ import { test } from 'vitest'
 import { Context } from 'cordis'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
-import { writeEditorContent } from '@biu/host-storage/editor-content'
+import { writeEditorContentAsync } from '@biu/host-storage/editor-content'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
 import { collapseDiffContext, lineDiff } from '@biu/types/text-diff'
 import { PageRevisionStore } from './page-revisions-store.ts'
@@ -117,8 +117,7 @@ test('PageRevisionStore coalesces same-user edits within window and splits on ac
 
 test('DatabaseService records /pages create, field/tag updates, content edits, restore, and purge cleanup', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const pageRows = new Map<string, { id: string; title: string; notes: string; parentId: string; dependsOn: string[]; createdAt: number; updatedAt: number }>()
   let seq = 0
 
@@ -167,7 +166,7 @@ test('DatabaseService records /pages create, field/tag updates, content edits, r
       if (patch.parentId !== undefined) cur.parentId = String(patch.parentId)
       if (patch.dependsOn !== undefined) cur.dependsOn = Array.isArray(patch.dependsOn) ? patch.dependsOn.map(String) : []
       if (patch.notes !== undefined && opts?.persistContent !== false) {
-        writeEditorContent(db.tags.ensure(), '/pages', id, String(patch.notes))
+        await writeEditorContentAsync(db.tags.ensureDriver(), '/pages', id, String(patch.notes))
       }
       cur.updatedAt = Date.now()
       return { ...cur }
@@ -179,7 +178,7 @@ test('DatabaseService records /pages create, field/tag updates, content edits, r
   })
 
   // 新建一个自定义标签以验证标签属性变更追踪
-  db.tags.upsert({
+  await db.tags.upsertAsync({
     id: 'tag-spec',
     label: '需求',
     fields: [{ key: '状态', label: '状态', type: 'select', enum: ['草稿', '定稿'] }],
@@ -425,8 +424,7 @@ test('B5: PageRevisionStore.recordAsync preserves doc_json AST when op=fields om
 
 test('B5: db.update(fields) and db.restorePageRevision preserve EditorDoc AST end-to-end', async () => {
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const pageRows = new Map<string, { id: string; title: string; notes: string; parentId: string; dependsOn: string[]; createdAt: number; updatedAt: number }>()
 
   db.register({

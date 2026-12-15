@@ -1,10 +1,11 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { RecordViewsStore, wrapCollectionRecordViews } from './record-views.ts'
 import { REQUIRED_RECORD_FIELDS, type CollectionSpec } from '@biu/type-file-system'
 
 test('record view catalogs persist when recordViews builtin is enabled and skip minimal collections', async () => {
-  const store = new RecordViewsStore().open()
+  const store = new RecordViewsStore(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const rows = new Map([['n1', { id: 'n1', title: '笔记' }]])
   const spec = wrapCollectionRecordViews(
     {

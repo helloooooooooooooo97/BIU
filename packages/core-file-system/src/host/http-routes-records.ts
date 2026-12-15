@@ -1,6 +1,5 @@
 import {
   EditorContentConflictError,
-  readEditorYjsSnapshot,
   readEditorYjsSnapshotAsync,
 } from '@biu/host-storage/editor-content'
 import { blockRowsToDoc, formatBlockTreeOutline } from '@biu/type-file-system/editor-doc'
@@ -474,10 +473,7 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
           const recordId = parts[1]!
           const spec = db.collection(collection)
           if (spec && isEditorContentSpec(spec)) {
-            const driver = tags.driverFor()
-            const snap = driver
-              ? await readEditorYjsSnapshotAsync(driver, collection, recordId, { autoGenesis: true })
-              : readEditorYjsSnapshot(tags.ensure(), collection, recordId, { autoGenesis: true })
+            const snap = await readEditorYjsSnapshotAsync(tags.ensureDriver(), collection, recordId, { autoGenesis: true })
             if (snap) {
               yjsFields = {
                 yjsSnapshot: uint8ToBase64(snap.state),

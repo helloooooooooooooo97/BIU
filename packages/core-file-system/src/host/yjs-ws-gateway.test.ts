@@ -10,14 +10,15 @@ import * as account from '@biu/host-account'
 import * as http from '@biu/host-http'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import type { RealtimeBusPort, RealtimeMessage } from '@biu/host-runtime/ports'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import {
-  listEditorBlocks,
-  mutateEditorBlock,
-  writeEditorContent,
+  listEditorBlocksAsync,
+  mutateEditorBlockAsync,
+  writeEditorContentAsync,
 } from '@biu/host-storage/editor-content'
 import { reconcileEditorDocIntoYDoc, yDocToEditorDoc } from '@biu/host-storage/yjs-doc-codec'
 import { YjsRoomManager } from '@biu/host-storage/yjs-room-manager'
-import { appendYjsUpdate, compactYjsDoc } from '@biu/host-storage/yjs-storage'
+import { appendYjsUpdateAsync, compactYjsDocAsync } from '@biu/host-storage/yjs-storage'
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import type { EditorDoc } from '@biu/type-file-system/editor-doc'
 import {
@@ -195,8 +196,8 @@ function makeDocUpdate(ydoc: Y.Doc, nextDoc: EditorDoc): Uint8Array {
 
 function setupMemoryDb(opts?: { sqlitePath?: string; ctx?: Context }) {
   const ctx = opts?.ctx ?? new Context()
-  const db = new DatabaseService(ctx)
-  db.tags.open(opts?.sqlitePath ?? ':memory:')
+  const driver = new SqliteAsyncDriver({ path: opts?.sqlitePath ?? ':memory:' })
+  const db = new DatabaseService(ctx).setSqlDriver(driver, { ownsDriver: true })
   const rows = new Map<string, DbRecord>()
 
   const pagesSpec: CollectionSpec = {
@@ -262,19 +263,19 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
   test('single WS connection multiplexes 2 distinct docs cleanly without cross-talk and handles UNSUBSCRIBE', async () => {
     const { ctx, db } = setupMemoryDb()
     const gateway = createYjsWsGateway({ ctx, db, tags: db.tags }, { projectDebounceMs: 25 })
-    cleanupFns.push(() => {
+    cleanupFns.push(async () => {
       gateway.dispose()
-      db.tags.close()
+      await db.tags.dispose()
     })
 
     await db.create('/pages', [
       { id: 'doc-a', title: 'Doc A' },
       { id: 'doc-b', title: 'Doc B' },
     ])
-    writeEditorContent(db.tags.ensure(), '/pages', 'doc-a', '', {
+    await writeEditorContentAsync(db.tags.ensureDriver(), '/pages', 'doc-a', '', {
       doc: makeParagraphDoc([{ id: 'blkA1111', text: 'Initial A' }]),
     })
-    writeEditorContent(db.tags.ensure(), '/pages', 'doc-b', '', {
+    await writeEditorContentAsync(db.tags.ensureDriver(), '/pages', 'doc-b', '', {
       doc: makeParagraphDoc([{ id: 'blkB1111', text: 'Initial B' }]),
     })
 
@@ -401,13 +402,13 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
   test('two writable clients sync bidirectionally, catch up after disconnect/offline edits, and debounce-project editor_blocks', async () => {
     const { ctx, db } = setupMemoryDb()
     const gateway = createYjsWsGateway({ ctx, db, tags: db.tags }, { projectDebounceMs: 30 })
-    cleanupFns.push(() => {
+    cleanupFns.push(async () => {
       gateway.dispose()
-      db.tags.close()
+      await db.tags.dispose()
     })
 
     await db.create('/pages', { id: 'collab-1', title: 'Collab' })
-    writeEditorContent(db.tags.ensure(), '/pages', 'collab-1', '', {
+    await writeEditorContentAsync(db.tags.ensureDriver(), '/pages', 'collab-1', '', {
       doc: makeParagraphDoc([{ id: 'blk11111', text: 'Seed line' }]),
     })
 
@@ -520,7 +521,7 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
 
     // Debounced projectRoom persists derived editor_blocks into SQLite
     await new Promise((r) => setTimeout(r, 80))
-    const blocks = listEditorBlocks(db.tags.ensure(), '/pages', 'collab-1')
+    const blocks = await listEditorBlocksAsync(db.tags.ensureDriver(), '/pages', 'collab-1')
     assert.deepEqual(
       blocks.map((b) =>
         b.content.map((child) => (typeof child.text === 'string' ? child.text : '')).join(''),
@@ -554,15 +555,15 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
 
     const { db } = setupMemoryDb({ ctx })
     const gateway = createYjsWsGateway({ ctx, db, tags: db.tags }, { projectDebounceMs: 20 })
-    cleanupFns.push(() => {
+    cleanupFns.push(async () => {
       gateway.dispose()
-      db.tags.close()
+      await db.tags.dispose()
     })
 
     await runWithAccount(alice.id, () =>
       runWithRequestWorkspace(ws.id, async () => {
         await db.create('/pages', { id: 'secret-doc', title: 'Secret' })
-        writeEditorContent(db.tags.ensure(), '/pages', 'secret-doc', '', {
+        await writeEditorContentAsync(db.tags.ensureDriver(), '/pages', 'secret-doc', '', {
           doc: makeParagraphDoc([{ id: 'blkSec11', text: 'Owner original' }]),
         })
       }),
@@ -643,12 +644,13 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
     assert.deepEqual(extractParagraphTexts(yDocToEditorDoc(viewerDoc)), ['Owner live typing'])
 
     // Snapshot room & SQLite update count BEFORE malicious read-only write
-    const sqliteDb = db.tags.ensure()
-    const roomBefore = gateway.roomManager.getRoom(sqliteDb, '/pages', 'secret-doc')!
+    const driver = db.tags.ensureDriver()
+    const roomBefore = gateway.roomManager.getRoomAsync(driver, '/pages', 'secret-doc')!
     const headSeqBefore = roomBefore.headSeq
-    const countRowBefore = sqliteDb
-      .prepare('SELECT COUNT(*) AS cnt FROM editor_yjs_updates WHERE collection = ? AND record_id = ?')
-      .get('/pages', 'secret-doc') as { cnt: number }
+    const countRowBefore = (await driver.queryOne<{ cnt: number }>(
+      'SELECT COUNT(*) AS cnt FROM editor_yjs_updates WHERE collection = ? AND record_id = ?',
+      ['/pages', 'secret-doc'],
+    ))!
 
     // 4. Read-only viewer crafts a malicious SYNC_UPDATE -> dropped with PERMISSION_ERROR('read-only')
     const forgedDoc = new Y.Doc({ gc: true })
@@ -676,9 +678,10 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
     // Room Y.Doc, headSeq, SQLite updates table, and Alice's socket are 100% untouched
     assert.equal(roomBefore.headSeq, headSeqBefore)
     assert.deepEqual(extractParagraphTexts(yDocToEditorDoc(roomBefore.ydoc)), ['Owner live typing'])
-    const countRowAfter = sqliteDb
-      .prepare('SELECT COUNT(*) AS cnt FROM editor_yjs_updates WHERE collection = ? AND record_id = ?')
-      .get('/pages', 'secret-doc') as { cnt: number }
+    const countRowAfter = (await driver.queryOne<{ cnt: number }>(
+      'SELECT COUNT(*) AS cnt FROM editor_yjs_updates WHERE collection = ? AND record_id = ?',
+      ['/pages', 'secret-doc'],
+    ))!
     assert.equal(countRowAfter.cnt, countRowBefore.cnt)
     assert.equal(
       aliceSock.received.slice(aliceBeforeErr).some((f) => f.type === YJS_WIRE_MSG.SYNC_UPDATE),
@@ -689,19 +692,19 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
   test('revokeDocAccess downgrades only the revoked document session while preserving other multiplexed docs on the same WS', async () => {
     const { ctx, db } = setupMemoryDb()
     const gateway = createYjsWsGateway({ ctx, db, tags: db.tags }, { projectDebounceMs: 25 })
-    cleanupFns.push(() => {
+    cleanupFns.push(async () => {
       gateway.dispose()
-      db.tags.close()
+      await db.tags.dispose()
     })
 
     await db.create('/pages', [
       { id: 'rev-1', title: 'Revoked Doc' },
       { id: 'keep-2', title: 'Kept Doc' },
     ])
-    writeEditorContent(db.tags.ensure(), '/pages', 'rev-1', '', {
+    await writeEditorContentAsync(db.tags.ensureDriver(), '/pages', 'rev-1', '', {
       doc: makeParagraphDoc([{ id: 'blkR1111', text: 'Rev 1 initial' }]),
     })
-    writeEditorContent(db.tags.ensure(), '/pages', 'keep-2', '', {
+    await writeEditorContentAsync(db.tags.ensureDriver(), '/pages', 'keep-2', '', {
       doc: makeParagraphDoc([{ id: 'blkK2222', text: 'Keep 2 initial' }]),
     })
 
@@ -766,7 +769,7 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
       { fromIndex: bobBeforeReject },
     )) as Extract<YjsWireFrame, { type: typeof YJS_WIRE_MSG.PERMISSION_ERROR }>
     assert.equal(rejectFrame.code, 'read-only')
-    const room1 = gateway.roomManager.getRoom(db.tags.ensure(), '/pages', 'rev-1')!
+    const room1 = gateway.roomManager.getRoomAsync(db.tags.ensureDriver(), '/pages', 'rev-1')!
     assert.deepEqual(extractParagraphTexts(yDocToEditorDoc(room1.ydoc)), ['Rev 1 initial'])
 
     // Meanwhile /pages/keep-2 on Bob's SAME WS connection keeps syncing normally in both directions
@@ -790,13 +793,13 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
   test('Agent collaboration: mutateEditorBlock (origin=agent) pushes ORIGIN_UPDATE(docPath, agent, delta) to online WS clients', async () => {
     const { ctx, db } = setupMemoryDb()
     const gateway = createYjsWsGateway({ ctx, db, tags: db.tags }, { projectDebounceMs: 25 })
-    cleanupFns.push(() => {
+    cleanupFns.push(async () => {
       gateway.dispose()
-      db.tags.close()
+      await db.tags.dispose()
     })
 
     await db.create('/pages', { id: 'agent-doc', title: 'Agent Doc' })
-    writeEditorContent(db.tags.ensure(), '/pages', 'agent-doc', '', {
+    await writeEditorContentAsync(db.tags.ensureDriver(), '/pages', 'agent-doc', '', {
       doc: makeParagraphDoc([{ id: 'blkAg111', text: 'Human intro' }]),
     })
 
@@ -820,7 +823,7 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
 
     // Server-side Agent invokes mutateEditorBlock -> triggers ORIGIN_UPDATE('agent')
     const beforeAgent = sock.received.length
-    mutateEditorBlock(db.tags.ensure(), '/pages', 'agent-doc', {
+    await mutateEditorBlockAsync(db.tags.ensureDriver(), '/pages', 'agent-doc', {
       op: 'insert_block',
       afterBlockId: 'blkAg111',
       markdown: 'Agent inserted summary paragraph',
@@ -852,7 +855,7 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
 
     await podA.db.create('/pages', { id: 'cross-1', title: 'Cross Pod' })
     await podB.db.create('/pages', { id: 'cross-1', title: 'Cross Pod' })
-    writeEditorContent(podA.db.tags.ensure(), '/pages', 'cross-1', '', {
+    await writeEditorContentAsync(podA.db.tags.ensureDriver(), '/pages', 'cross-1', '', {
       doc: makeParagraphDoc([{ id: 'blkX1111', text: 'Start on both pods' }]),
     })
 
@@ -864,13 +867,13 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
       { ctx: podB.ctx, db: podB.db, tags: podB.db.tags },
       { realtime: bus, roomManager: new YjsRoomManager(), projectDebounceMs: 25 },
     )
-    cleanupFns.push(() => {
+    cleanupFns.push(async () => {
       gwA.dispose()
       gwB.dispose()
       gwA.roomManager.dispose()
       gwB.roomManager.dispose()
-      podA.db.tags.close()
-      podB.db.tags.close()
+      await podA.db.tags.dispose()
+      await podB.db.tags.dispose()
     })
 
     const sockA = new MockWsSocket()
@@ -954,7 +957,7 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
     const origin = `http://127.0.0.1:${port}`
 
     const { db } = setupMemoryDb({ ctx })
-    cleanupFns.push(() => db.tags.close())
+    cleanupFns.push(() => db.tags.dispose())
 
     registerDatabaseHttpRoutes(ctx, db, {
       savedViews: {} as never,
@@ -969,7 +972,7 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
       { id: 'blkPre11', text: 'Zero RTT paragraph one' },
       { id: 'blkPre22', text: 'Zero RTT paragraph two' },
     ])
-    writeEditorContent(db.tags.ensure(), '/pages', 'prefetch-1', '', { doc: originalDoc })
+    await writeEditorContentAsync(db.tags.ensureDriver(), '/pages', 'prefetch-1', '', { doc: originalDoc })
 
     // Without includeYjs=1 -> no yjsSnapshot field
     const plainRes = await fetch(`${origin}/api/db/content?path=/pages/prefetch-1`)
@@ -1148,7 +1151,7 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
     const port = await ready
 
     const { db } = setupMemoryDb({ ctx })
-    cleanupFns.push(() => db.tags.close())
+    cleanupFns.push(() => db.tags.dispose())
 
     registerDatabaseHttpRoutes(ctx, db, {
       savedViews: {} as never,
@@ -1159,7 +1162,7 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
     })
 
     await db.create('/pages', { id: 'async-auth-1', title: 'Async Auth Page' })
-    writeEditorContent(db.tags.ensure(), '/pages', 'async-auth-1', '', {
+    await writeEditorContentAsync(db.tags.ensureDriver(), '/pages', 'async-auth-1', '', {
       doc: makeParagraphDoc([{ id: 'blkAsync1', text: 'Synced through slow wsTicket auth' }]),
     })
 
@@ -1214,7 +1217,7 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
     cleanupFns.push(() => ctx.fiber.dispose())
 
     const { db } = setupMemoryDb({ ctx, sqlitePath })
-    cleanupFns.push(() => db.tags.close())
+    cleanupFns.push(() => db.tags.dispose())
 
     const store = ctx.account.store
     const ada = store.register('Ada', 100, 'secret123', 'ada-yjs@example.com')
@@ -1229,7 +1232,7 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
       store.shareWithAccount(ada.id, '/pages', 'live-perm-doc', bob.id, 'editor')
     })
 
-    writeEditorContent(db.tags.ensure(), '/pages', 'live-perm-doc', '', {
+    await writeEditorContentAsync(db.tags.ensureDriver(), '/pages', 'live-perm-doc', '', {
       doc: makeParagraphDoc([{ id: 'blkPerm1', text: 'Initial shared text' }]),
     })
 
@@ -1293,11 +1296,11 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
 
     const bus = new InMemoryRealtimeBus('pod-a')
     const { ctx, db } = setupMemoryDb({ sqlitePath })
-    cleanupFns.push(() => db.tags.close())
+    cleanupFns.push(() => db.tags.dispose())
 
     await db.create('/pages', { id: 'stale-room-doc', title: 'Stale Room Doc' })
-    const ws1Db = runWithRequestWorkspace('ws-1', () => db.tags.ensure())
-    writeEditorContent(ws1Db, '/pages', 'stale-room-doc', '', {
+    const ws1Driver = db.tags.driverFor('ws-1')!
+    await writeEditorContentAsync(ws1Driver, '/pages', 'stale-room-doc', '', {
       doc: makeParagraphDoc([{ id: 'blkStale1', text: 'Version 1 on Pod A' }]),
     })
 
@@ -1327,14 +1330,14 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
 
     // Disconnect Client 1 -> Pod A drops Redis channel subscription, room stays cached in roomManager!
     client1.close()
-    assert.equal(gatewayA.roomManager.hasRoom(ws1Db, '/pages', 'stale-room-doc'), true)
+    assert.equal(gatewayA.roomManager.hasRoomAsync(ws1Driver, '/pages', 'stale-room-doc'), true)
 
     // Simulate Pod B persisting update #2 directly to shared SQLite while Pod A is unsubscribed
     const podBUpdate1 = makeDocUpdate(
       remoteDoc,
       makeParagraphDoc([{ id: 'blkStale1', text: 'Version 2 from Pod B' }]),
     )
-    const persisted1 = appendYjsUpdate(ws1Db, '/pages', 'stale-room-doc', podBUpdate1, 'pod-b')
+    const persisted1 = await appendYjsUpdateAsync(ws1Driver, '/pages', 'stale-room-doc', podBUpdate1, 'pod-b')
     assert.ok(persisted1.headSeq > initialHeadSeq)
 
     // Client 2 subscribes on Pod A -> must catch up incremental update from SQLite before SUBSCRIBED
@@ -1360,8 +1363,8 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
       remoteDoc,
       makeParagraphDoc([{ id: 'blkStale1', text: 'Version 3 compacted by Pod B' }]),
     )
-    const persisted2 = appendYjsUpdate(ws1Db, '/pages', 'stale-room-doc', podBUpdate2, 'pod-b')
-    const compacted = compactYjsDoc(ws1Db, '/pages', 'stale-room-doc', { minUpdates: 1 })
+    const persisted2 = await appendYjsUpdateAsync(ws1Driver, '/pages', 'stale-room-doc', podBUpdate2, 'pod-b')
+    const compacted = await compactYjsDocAsync(ws1Driver, '/pages', 'stale-room-doc', { minUpdates: 1 })
     assert.equal(compacted.compacted, true)
 
     const client3 = new MockWsSocket()

@@ -15,7 +15,6 @@ import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import * as database from './index.ts'
 import type { DatabaseService } from './index.ts'
-import { TagStore } from './tags-store.ts'
 
 const dirs: string[] = []
 
@@ -35,8 +34,6 @@ function createPgGuardTestDrivers(backingPath: string): {
   close: () => void
 } {
   // Seed full workspace/control-plane tables in the backing SQLite file (simulating PG_SCHEMA_DDL + PG_CORE_TABLES_DDL)
-  const seedTags = new TagStore().open(backingPath)
-  seedTags.close()
   const backingDb = openAndMigrateBiu(backingPath, { foreignKeys: false })
   backingDb.exec(`
     CREATE TABLE IF NOT EXISTS workspace_permission_policies (

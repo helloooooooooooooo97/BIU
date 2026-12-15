@@ -7,10 +7,11 @@ import { Context } from 'cordis'
 import { DatabaseService } from './index.ts'
 import {
   EditorContentConflictError,
-  listEditorBlocks,
-  readEditorDocRecord,
-  writeEditorContent,
+  listEditorBlocksAsync,
+  readEditorDocRecordAsync,
+  writeEditorContentAsync,
 } from '@biu/host-storage/editor-content'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { makeEditorContentPayload, findBlockLocation, type EditorDoc } from '@biu/type-file-system/editor-doc'
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { registerDatabaseTools } from './agent-tools.ts'
@@ -18,7 +19,7 @@ import { registerDatabaseTools } from './agent-tools.ts'
 function setupDb() {
   const dir = mkdtempSync(join(tmpdir(), 'biu-route-a-'))
   const ctx = new Context()
-  const db = new DatabaseService(ctx)
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   const rows = new Map<string, DbRecord>()
   const pagesSpec: CollectionSpec = {
     id: 'pages',
@@ -43,7 +44,7 @@ function setupDb() {
         const id = String(item.id ?? `p${rows.size + 1}`)
         const rec: DbRecord = { id, title: String(item.title ?? '未命名'), notes: String(item.notes ?? ''), createdAt: Date.now(), updatedAt: Date.now() }
         rows.set(id, rec)
-        if (rec.notes) writeEditorContent(db.tags.ensure(), '/pages', id, String(rec.notes))
+        if (rec.notes) await writeEditorContentAsync(db.tags.ensureDriver(), '/pages', id, String(rec.notes))
         out.push(rec)
       }
       return out
@@ -179,15 +180,15 @@ test('Route A end-to-end: AST persistence, 3-way merge, block commands, lossless
       new_str: '新插入的摘要段落',
     })) as { block_id?: string }
     assert.ok(inserted.block_id)
-    assert.equal(listEditorBlocks(db.tags.ensure(), '/pages', 'p1').length, 4)
+    assert.equal((await listEditorBlocksAsync(db.tags.ensureDriver(), '/pages', 'p1')).length, 4)
 
     await db.editContent('/pages/p1', { command: 'delete_block', block_id: inserted.block_id })
-    assert.equal(listEditorBlocks(db.tags.ensure(), '/pages', 'p1').length, 3)
+    assert.equal((await listEditorBlocksAsync(db.tags.ensureDriver(), '/pages', 'p1')).length, 3)
 
     // 7. Permanent record deletion cleans up editor_content + editor_blocks
     await db.remove('/pages', { ids: ['p1'], purge: true })
-    assert.equal(readEditorDocRecord(db.tags.ensure(), '/pages', 'p1').version, 0)
-    assert.equal(listEditorBlocks(db.tags.ensure(), '/pages', 'p1').length, 0)
+    assert.equal((await readEditorDocRecordAsync(db.tags.ensureDriver(), '/pages', 'p1')).version, 0)
+    assert.equal((await listEditorBlocksAsync(db.tags.ensureDriver(), '/pages', 'p1')).length, 0)
   } finally {
     cleanup()
   }
@@ -237,7 +238,7 @@ test('Hot-path empty-body doc_json save works seamlessly with ALL Agent db_conte
       old_str: 'Alpha beta gamma',
       new_str: '**Bold Alpha** and [Biu](https://example.com)',
     })
-    const afterStr = readEditorDocRecord(db.tags.ensure(), '/pages', 'p-agent-md')
+    const afterStr = await readEditorDocRecordAsync(db.tags.ensureDriver(), '/pages', 'p-agent-md')
     assert.equal(afterStr.format, 'doc-v1')
     assert.ok(afterStr.body.includes('**Bold Alpha** and [Biu](https://example.com)'))
 
@@ -270,7 +271,7 @@ test('Hot-path empty-body doc_json save works seamlessly with ALL Agent db_conte
       command: 'write',
       value: '# Final\n\n*Italic* and `code` and [Link](https://biu.dev)',
     })
-    const finalRec = readEditorDocRecord(db.tags.ensure(), '/pages', 'p-agent-md')
+    const finalRec = await readEditorDocRecordAsync(db.tags.ensureDriver(), '/pages', 'p-agent-md')
     assert.equal(finalRec.format, 'markdown')
     assert.equal(finalRec.body, '# Final\n\n*Italic* and `code` and [Link](https://biu.dev)')
   } finally {

@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeAllSharedBiuConnections, openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { openWorkspaceBiuForBase } from '@biu/host-drivers-local/sqlite-shards'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
@@ -85,10 +86,9 @@ async function setupHttpEnv(dataLocation: 'cloud' | 'device' = 'cloud') {
   const http = createMockHttp()
   const ctx = new Context()
   ;(ctx as unknown as { http: typeof http }).http = http
-  const db = new DatabaseService(ctx)
-  db.shares.open(dbPath)
-  db.tags.open(dbPath)
-  const savedViews = new SavedViewsStore().open(dbPath)
+  const driver = new SqliteAsyncDriver({ path: dbPath })
+  const db = new DatabaseService(ctx).setSqlDriver(driver, { ownsDriver: true })
+  const savedViews = new SavedViewsStore().setSqlDriver(driver)
 
   const docs = new Map<string, DbRecord>()
   const docsSpec: CollectionSpec = {

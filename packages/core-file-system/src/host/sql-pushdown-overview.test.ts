@@ -54,6 +54,8 @@ test('$scope pushdown on /pages and Top-K pushdown on /data avoid full-table spe
   const dir = mkdtempSync(join(tmpdir(), 'biu-sql-pushdown-'))
   try {
     const ctx = new Context()
+    ctx.provide('sqlDriver')
+    ;(ctx as unknown as Record<string, unknown>).sqlDriver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
     await ctx.plugin(tools)
     await ctx.plugin(accountPlugin, { sqlitePath: join(dir, 'biu.sqlite') })
     await ctx.plugin(fsPlugin)

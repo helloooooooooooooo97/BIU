@@ -4,9 +4,7 @@ import { isVitestRuntime } from '@biu/host-runtime/env'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
 import { currentAccountId } from '@biu/host-runtime/data-paths'
 import {
-  readEditorContent,
   readEditorContentAsync,
-  replaceContentRefs as replaceContentRefsInDb,
   replaceContentRefsAsync as replaceContentRefsInDbAsync,
 } from '@biu/host-storage/editor-content'
 import { ASSET_GC_INTERVAL_MS } from '@biu/host-storage/gc'
@@ -113,7 +111,7 @@ import {
 } from './db-query-helpers.ts'
 import { DatabaseQueryEngine } from './db-query-engine.ts'
 import { DatabaseContentRevisions, type MutateContentBlockInput } from './db-content-revisions.ts'
-import { DatabaseMutationEngine, isSqliteTxActive } from './db-mutation-engine.ts'
+import { DatabaseMutationEngine } from './db-mutation-engine.ts'
 
 export {
   DEFAULT_PAGE_SIZE,
@@ -195,6 +193,14 @@ export class DatabaseService extends Service implements Database {
     return this.queryEngine.cacheGeneration()
   }
 
+  setSqlDriver(driver: SqlDriverPort | null, opts?: { ownsDriver?: boolean }) {
+    this.tags.setSqlDriver(driver, opts)
+    this.shares.setSqlDriver(driver)
+    this.recordViews.setSqlDriver(driver)
+    this.savedViews?.setSqlDriver(driver)
+    return this
+  }
+
   constructor(ctx: Context) {
     super(ctx, 'database')
     const bindSqlDriver = (driver: SqlDriverPort | null) => {
@@ -266,11 +272,8 @@ export class DatabaseService extends Service implements Database {
       overviewRowActions: () => this.overviewRowActions(),
       schemaForCurrent: (spec, schema) => this.schemaForCurrent(spec, schema),
       schemaForCurrentAsync: (spec, schema) => this.schemaForCurrentAsync(spec, schema),
-      visibleRecords: (collection, rows, action) => this.visibleRecords(collection, rows, action),
       visibleRecordsAsync: (collection, rows, action) => this.visibleRecordsAsync(collection, rows, action),
-      assertLiveRecord: (spec, id, action, record) => this.assertLiveRecord(spec, id, action, record),
       assertLiveRecordAsync: (spec, id, action, record) => this.assertLiveRecordAsync(spec, id, action, record),
-      decorateRecord: (spec, row, need, packs, actorHost) => this.decorateRecord(spec, row, need, packs, actorHost),
       decorateRecordAsync: (spec, row, need, packs, actorHost) =>
         this.decorateRecordAsync(spec, row, need, packs, actorHost),
       withBanner: (spec, row) => this.withBanner(spec, row),
@@ -283,22 +286,15 @@ export class DatabaseService extends Service implements Database {
       revisions: this.revisions,
       collection: (pathOrId) => this.collection(pathOrId),
       rewriteOverviewRecordPath: (path) => this.rewriteOverviewRecordPath(path),
-      assertLiveRecord: (spec, id, action, record) => this.assertLiveRecord(spec, id, action, record),
       assertLiveRecordAsync: (spec, id, action, record) => this.assertLiveRecordAsync(spec, id, action, record),
       collectionCanUpdate: (spec) => this.collectionCanUpdate(spec),
-      decorateRecord: (spec, row) => this.decorateRecord(spec, row),
       decorateRecordAsync: (spec, row) => this.decorateRecordAsync(spec, row),
       withBanner: (spec, row) => this.withBanner(spec, row),
       stampActor: (collection, recordId) => this.stampActor(collection, recordId),
-      persistRecordTag: (spec, recordId, tag, record) => this.persistRecordTag(spec, recordId, tag, record),
       persistRecordTagAsync: (spec, recordId, tag, record) => this.persistRecordTagAsync(spec, recordId, tag, record),
-      indexTagRecord: (spec, record) => this.indexTagRecord(spec, record),
       indexTagRecordAsync: (spec, record) => this.indexTagRecordAsync(spec, record),
-      refreshContentRefs: (spec, record, refreshBody, knownBody, decorated) =>
-        this.refreshContentRefs(spec, record, refreshBody, knownBody, decorated),
       refreshContentRefsAsync: (spec, record, refreshBody, knownBody, decorated) =>
         this.refreshContentRefsAsync(spec, record, refreshBody, knownBody, decorated),
-      notifyContent: (path, version) => this.notifyContent(path, version),
       notifyContentAsync: (path, version) => this.notifyContentAsync(path, version),
       bump: (path) => this.bump(path),
       actorHost: () => this.actorHost(),
@@ -329,29 +325,19 @@ export class DatabaseService extends Service implements Database {
       stampPluginCreateScopeAsync: (recordId, args) => this.stampPluginCreateScopeAsync(recordId, args),
       rewriteOverviewRecordPath: (path) => this.rewriteOverviewRecordPath(path),
       requirePath: (path, action) => this.requirePath(path, action),
-      visibleRecords: (collection, rows, action) => this.visibleRecords(collection, rows, action),
       visibleRecordsAsync: (collection, rows, action) => this.visibleRecordsAsync(collection, rows, action),
-      assertLiveRecord: (spec, id, action, record) => this.assertLiveRecord(spec, id, action, record),
       assertLiveRecordAsync: (spec, id, action, record) => this.assertLiveRecordAsync(spec, id, action, record),
       collectionCanUpdate: (spec) => this.collectionCanUpdate(spec),
-      decorateRecord: (spec, row) => this.decorateRecord(spec, row),
       decorateRecordAsync: (spec, row) => this.decorateRecordAsync(spec, row),
       withBanner: (spec, row) => this.withBanner(spec, row),
       stampActor: (collection, recordId) => this.stampActor(collection, recordId),
-      persistRecordTag: (spec, recordId, tag, record) => this.persistRecordTag(spec, recordId, tag, record),
       persistRecordTagAsync: (spec, recordId, tag, record) => this.persistRecordTagAsync(spec, recordId, tag, record),
-      indexTagRecord: (spec, record) => this.indexTagRecord(spec, record),
       indexTagRecordAsync: (spec, record) => this.indexTagRecordAsync(spec, record),
-      refreshContentRefs: (spec, record, refreshBody, knownBody, decorated) =>
-        this.refreshContentRefs(spec, record, refreshBody, knownBody, decorated),
       refreshContentRefsAsync: (spec, record, refreshBody, knownBody, decorated) =>
         this.refreshContentRefsAsync(spec, record, refreshBody, knownBody, decorated),
       disposeSessionAgents: (ids) => this.disposeSessionAgents(ids),
-      notifyContent: (path) => this.notifyContent(path),
       notifyContentAsync: (path) => this.notifyContentAsync(path),
       notifyViewCatalog: (path) => this.notifyViewCatalog(path),
-      deltaBroadcastVisibility: (collectionPath, recordId, row) =>
-        this.deltaBroadcastVisibility(collectionPath, recordId, row),
       deltaBroadcastVisibilityAsync: (collectionPath, recordId, row) =>
         this.deltaBroadcastVisibilityAsync(collectionPath, recordId, row),
       bump: (path, delta, opts) => this.bump(path, delta, opts),
@@ -837,51 +823,8 @@ export class DatabaseService extends Service implements Database {
     }
   }
 
-  requireAsset(name: string, action: 'resource:read' | 'resource:update'): void | Promise<void> {
-    if (this.tags.driverFor()?.dialect === 'postgres' || this.collabStore()?.sql?.dialect === 'postgres') {
-      return this.requireAssetAsync(name, action)
-    }
-    const authorization = this.authorization()
-    if (!authorization) return
-    const actor = authorization.currentActor()
-    if (!actor) throw new Error('permission denied: UNAUTHENTICATED')
-    const refs = this.tags.recordsReferencingAsset(name)
-    const allowed = refs.some((ref) => {
-      const resource = {
-        type: 'record' as const,
-        workspaceId: actor.workspaceId,
-        collection: ref.collection,
-        recordId: ref.record_id,
-      }
-      return authorization.authorize(actor, action, resource).allowed
-    })
-    if (allowed) return
-    if (refs.length === 0) {
-      const uploader = this.recentAssetUploaders.get(name)
-      if (action === 'resource:read') {
-        if (uploader && uploader.workspaceId === actor.workspaceId && uploader.accountId === actor.accountId) {
-          return
-        }
-        throw new Error('permission denied: INSUFFICIENT_PERMISSION')
-      }
-      if (action === 'resource:update') {
-        if (
-          !isHashedAssetName(name) &&
-          uploader &&
-          uploader.workspaceId === actor.workspaceId &&
-          uploader.accountId !== actor.accountId
-        ) {
-          throw new Error('permission denied: INSUFFICIENT_PERMISSION')
-        }
-        authorization.requireCurrent('resource:create', {
-          type: 'collection',
-          workspaceId: actor.workspaceId,
-          collection: PAGES_COLLECTION_PATH,
-        })
-        return
-      }
-    }
-    throw new Error('permission denied: INSUFFICIENT_PERMISSION')
+  requireAsset(name: string, action: 'resource:read' | 'resource:update'): Promise<void> {
+    return this.requireAssetAsync(name, action)
   }
 
   async requireAssetAsync(name: string, action: 'resource:read' | 'resource:update') {
@@ -1112,27 +1055,7 @@ export class DatabaseService extends Service implements Database {
   }
 
   notifyContent(path: string, version?: number) {
-    if (this.tags.hasSqlDriver()) {
-      void this.notifyContentAsync(path, version)
-      return
-    }
-    // visibleCache 不保存 Markdown 正文，自动保存正文无需清空全空间列表缓存
-    const workspaceId = resolveScopedWorkspaceId(this.ctx)
-    const originClientId = currentOriginClientId()
-    const { privateOnly, accountId } = this.resolveBroadcastPrivacy(path)
-    const base = databaseChannelPayload('content', {
-      path,
-      ...(privateOnly ? { private: true } : {}),
-    })
-    const payload =
-      originClientId || (typeof version === 'number' && Number.isInteger(version) && version > 0)
-        ? {
-            ...base,
-            ...(originClientId ? { originClientId } : {}),
-            ...(typeof version === 'number' && Number.isInteger(version) && version > 0 ? { version } : {}),
-          }
-        : base
-    broadcastDatabaseEvent(this.ctx, DATABASE_CHANNEL, payload, workspaceId || undefined, accountId || undefined)
+    void this.notifyContentAsync(path, version)
   }
 
   private collapseBumpPaths(paths: Set<string>): string[] {
@@ -1346,45 +1269,6 @@ export class DatabaseService extends Service implements Database {
     })
   }
 
-  private decorateRecord(
-    spec: CollectionSpec,
-    row: DbRecord,
-    need: ListDecorateNeed | null = null,
-    packs?: ReturnType<TagStore['list']>,
-    actorHost?: ActorOverlayHost,
-  ): DbRecord {
-    const withTag = !need || need.tag || need.shareScope ? this.applyTagOverlay(spec, row, packs) : row
-    const withPeople = !need || need.people ? this.applyPersonOverlay(spec, withTag, actorHost) : withTag
-    const withMeta = !need || need.meta ? this.applyMetaOverlay(spec, withPeople) : withPeople
-    const maybeBanner = (target: DbRecord) => (need?.banner ? this.withBanner(spec, target) : target)
-    if (isSystemCollection(spec.path) || isIndexCollection(spec.path) || isPersonalOnlyCollection(spec.path)) {
-      return maybeBanner(withMeta)
-    }
-    if (isBuiltinPluginRow(spec.path, row)) {
-      return maybeBanner({
-        ...withMeta,
-        ...(!need || need.shareScope ? { shareScope: '共享' } : {}),
-        ...(!need || need.shareRole ? { shareRole: '查看' } : {}),
-      })
-    }
-    const wantScope = !need || need.shareScope
-    const wantRole = !need || need.shareRole
-    const recordId = String(row.id ?? '')
-    const scopeTarget = wantScope ? resolveScopeTarget(spec.path, recordId, withMeta) : null
-    const stored = scopeTarget ? this.access.ownershipOf(scopeTarget.collection, scopeTarget.id) : 'personal'
-    const hasExternal = scopeTarget ? this.access.hasExternalAccess(scopeTarget.collection, scopeTarget.id) : false
-    return maybeBanner({
-      ...withMeta,
-      ...(scopeTarget
-        ? {
-            shareScope: this.access.shareScopeLabel(scopeTarget.collection, scopeTarget.id, withMeta, stored),
-            ...(hasExternal ? { hasExternal: true } : {}),
-          }
-        : {}),
-      ...(wantRole ? { shareRole: this.access.shareRoleLabel(spec, withMeta) } : {}),
-    })
-  }
-
   private async decorateRecordAsync(
     spec: CollectionSpec,
     row: DbRecord,
@@ -1396,7 +1280,20 @@ export class DatabaseService extends Service implements Database {
       packs ?? (!need || need.tag || need.shareScope ? await this.tags.listAsync() : undefined)
     const resolvedActorHost =
       actorHost ?? (!need || need.people ? await createWarmedActorHostAsync(this.actorHost(), spec, [row]) : undefined)
-    const withTag = !need || need.tag || need.shareScope ? this.applyTagOverlay(spec, row, resolvedPacks) : row
+    let withTag = row
+    if (!need || need.tag || need.shareScope) {
+      if (schemaFor(spec).fields.tag) {
+        const stamp = spec.path === TAGS_COLLECTION_PATH ? parseStampRecordId(row.id) : null
+        const existingOverlay = this.tags.recordTag(stamp?.collection ?? spec.path, stamp?.recordId ?? row.id)
+        if (!existingOverlay && !stamp && row.tag != null) {
+          const value = normalizeSchemaValue(row.tag)
+          if (!isEmptySchemaValue(value)) {
+            await this.persistRecordTagAsync(spec, row.id, value, row)
+          }
+        }
+      }
+      withTag = this.applyTagOverlay(spec, row, resolvedPacks)
+    }
     const withPeople = !need || need.people ? this.applyPersonOverlay(spec, withTag, resolvedActorHost) : withTag
     const withMeta = !need || need.meta ? this.applyMetaOverlay(spec, withPeople) : withPeople
     const maybeBanner = (target: DbRecord) => (need?.banner ? this.withBanner(spec, target) : target)
@@ -1437,47 +1334,6 @@ export class DatabaseService extends Service implements Database {
     return next
   }
 
-  private refreshContentRefs(
-    spec: CollectionSpec,
-    record: DbRecord,
-    refreshBody = true,
-    knownBody?: string,
-    decorated?: DbRecord,
-  ) {
-    const db = this.tags.ensure()
-    const banner = this.tags.recordBanner(spec.path, record.id)
-    const properties = decorated ?? this.decorateRecord(spec, record)
-    const tag = this.tags.recordTag(spec.path, record.id) ?? properties.tag
-    const inTx = isSqliteTxActive(db)
-    if (refreshBody) {
-      const body = knownBody !== undefined ? knownBody : readEditorContent(db, spec.path, record.id)
-      const contentAssets = assetNamesFromMarkdown(body)
-      const bannerAssets = collectAssetNames(banner)
-      if (inTx) {
-        replaceContentRefsInDb(db, spec.path, record.id, contentAssets, bannerAssets)
-      } else {
-        this.tags.replaceContentRefs(spec.path, record.id, contentAssets, bannerAssets)
-      }
-    }
-    const assetNames = collectAssetNames(properties, tag)
-    if (inTx) {
-      db.prepare('DELETE FROM content_refs WHERE collection = ? AND record_id = ? AND source = ?').run(
-        spec.path,
-        record.id,
-        'asset',
-      )
-      const insert = db.prepare(
-        'INSERT INTO content_refs (collection, record_id, name, source) VALUES (?, ?, ?, ?) ON CONFLICT (collection, record_id, name, source) DO NOTHING',
-      )
-      for (const name of assetNames) {
-        const file = String(name ?? '').trim()
-        if (file) insert.run(spec.path, record.id, file, 'asset')
-      }
-    } else {
-      this.tags.replaceAssetRefs(spec.path, record.id, assetNames)
-    }
-  }
-
   private async refreshContentRefsAsync(
     spec: CollectionSpec,
     record: DbRecord,
@@ -1485,11 +1341,7 @@ export class DatabaseService extends Service implements Database {
     knownBody?: string,
     decorated?: DbRecord,
   ) {
-    const driver = this.tags.driverFor()
-    if (!driver) {
-      this.refreshContentRefs(spec, record, refreshBody, knownBody, decorated)
-      return
-    }
+    const driver = this.tags.ensureDriver()
     const banner = await this.tags.recordBannerAsync(spec.path, record.id)
     const properties =
       decorated ??
@@ -1559,7 +1411,7 @@ export class DatabaseService extends Service implements Database {
     let overlay = this.tags.recordTag(stamp?.collection ?? spec.path, stamp?.recordId ?? row.id)
     if (!overlay && row.tag != null) {
       const value = normalizeSchemaValue(row.tag)
-      if (!isEmptySchemaValue(value)) overlay = stamp ? value : this.persistRecordTag(spec, row.id, value, row)
+      if (!isEmptySchemaValue(value)) overlay = value
     }
     if (!overlay) return row
     return { ...row, tag: retainArchivedSchemaValue(overlay, packs ?? this.tags.list()) }
@@ -1584,29 +1436,11 @@ export class DatabaseService extends Service implements Database {
     return Boolean(spec.records?.update && spec.update)
   }
 
-  private persistRecordTag(spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) {
-    const next = normalizeSchemaValue(tag)
-    const labelKey = schemaFor(spec).labelField ?? 'title'
-    this.tags.writeRecordTag(spec.path, recordId, next, String(record[labelKey] ?? record.id))
-    return next
-  }
-
   private async persistRecordTagAsync(spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) {
     const next = normalizeSchemaValue(tag)
     const labelKey = schemaFor(spec).labelField ?? 'title'
     await this.tags.writeRecordTagAsync(spec.path, recordId, next, String(record[labelKey] ?? record.id))
     return next
-  }
-
-  private indexTagRecord(spec: CollectionSpec, record: DbRecord) {
-    if (!schemaFor(spec).fields.tag) return
-    const labelKey = schemaFor(spec).labelField ?? 'title'
-    this.tags.indexRecord(
-      spec.path,
-      record.id,
-      String(record[labelKey] ?? record.id),
-      normalizeSchemaValue(record.tag).tags,
-    )
   }
 
   private async indexTagRecordAsync(spec: CollectionSpec, record: DbRecord) {
@@ -1788,7 +1622,6 @@ export class DatabaseService extends Service implements Database {
       listContentBlocks: (path) => this.listContentBlocks(path),
       mutateContentBlock: (path, input, expectedVersion) => this.mutateContentBlock(path, input, expectedVersion),
       contentTitle: (path) => this.contentTitle(path),
-      assertLiveRecord: (spec, id, action, record) => this.assertLiveRecord(spec, id, action, record),
       assertLiveRecordAsync: (spec, id, action, record) => this.assertLiveRecordAsync(spec, id, action, record),
       tags: this.tags,
       assets: this.assets,
@@ -1824,8 +1657,6 @@ export function apply(ctx: Context) {
   const sqlDriver = getSqlDriverPort(ctx)
   if (sqlDriver) {
     db.tags.setSqlDriver(sqlDriver)
-  } else {
-    db.tags.open(biuSqlitePath())
   }
   const realtime = getRealtimePort(ctx)
   if (realtime) {
@@ -1862,8 +1693,6 @@ export function apply(ctx: Context) {
   const savedViews = new SavedViewsStore()
   if (sqlDriver) {
     savedViews.setSqlDriver(sqlDriver)
-  } else {
-    savedViews.open(isVitestRuntime() ? ':memory:' : biuSqlitePath())
   }
   db.savedViews = savedViews
   ctx.on('workspace/deleted', ({ workspaceId }) => {
@@ -1876,8 +1705,6 @@ export function apply(ctx: Context) {
   })
   if (sqlDriver) {
     db.recordViews.setSqlDriver(sqlDriver)
-  } else {
-    db.recordViews.open(biuSqlitePath())
   }
   const account = getAccountService(ctx)
   savedViews.setWorkspaceResolver(() => resolveScopedWorkspaceId(ctx))
@@ -2199,8 +2026,6 @@ export function apply(ctx: Context) {
   const shares = db.shares
   if (sqlDriver) {
     shares.setSqlDriver(sqlDriver)
-  } else {
-    shares.open(isVitestRuntime() ? ':memory:' : biuSqlitePath())
   }
   const tags = db.tags
   db.register(dataCollection(() => db.collectionsList()))
@@ -2211,16 +2036,12 @@ export function apply(ctx: Context) {
     label: item.label ?? item.id,
   }))))
   const sqlitePath = biuSqlitePath()
-  const gcHooks = () => {
-    const sql = getSqlDriverPort(ctx)
-    return {
-      db: sql?.dialect === 'postgres' ? (undefined as unknown as ReturnType<TagStore['ensure']>) : db.tags.ensure(),
-      sql: sql ?? db.tags.ensureDriver(),
-      assetsDir: db.assets.root(),
-      sqlitePath,
-      blob: getBlobPort(ctx) ?? db.assets.blobStore(),
-    }
-  }
+  const gcHooks = () => ({
+    sql: getSqlDriverPort(ctx) ?? db.tags.ensureDriver(),
+    assetsDir: db.assets.root(),
+    sqlitePath,
+    blob: getBlobPort(ctx) ?? db.assets.blobStore(),
+  })
   const runAssetGcSafely = () => {
     const obs = getObservabilityPort(ctx)
     const run = () => runWorkspaceAssetGc(gcHooks())
@@ -2243,9 +2064,7 @@ export function apply(ctx: Context) {
     tick.unref()
     return () => clearInterval(tick)
   }, 'core-file-system.asset-gc')
-  const contentTurns = new ContentTurnService(ctx).open(
-    isVitestRuntime() ? ':memory:' : biuSqlitePath(),
-  )
+  const contentTurns = new ContentTurnService(ctx)
   registerDatabaseTools(ctx, db)
 
   ctx.inject(['http'], (httpCtx) => {

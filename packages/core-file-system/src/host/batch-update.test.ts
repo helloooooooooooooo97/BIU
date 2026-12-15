@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { Context, Service } from 'cordis'
 import { afterEach, beforeEach, describe, it } from 'vitest'
 import * as tools from '@biu/host-tools'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { REQUIRED_RECORD_FIELDS, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 import * as fsPlugin from './index.ts'
 
@@ -72,6 +73,8 @@ function pagesFixture(): CollectionSpec {
 
 async function setupCtx() {
   const ctx = new Context()
+  ctx.provide('sqlDriver')
+  ;(ctx as unknown as Record<string, unknown>).sqlDriver = new SqliteAsyncDriver({ path: ':memory:' })
   await ctx.plugin(StubHttp)
   await ctx.plugin(tools)
   await ctx.plugin(fsPlugin)

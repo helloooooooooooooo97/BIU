@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { Context, Service } from 'cordis'
 import type { RouteContext, RouteHandler } from '@biu/types/http'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import { registerDatabaseHttpRoutes } from './http-routes.ts'
@@ -25,14 +26,15 @@ test('legacy and current attachment routes share authorization, references and E
     broadcast(...args: unknown[]) { broadcasts.push(args) }
   }
   new Http()
-  const db = new DatabaseService(ctx)
+  const driver = new SqliteAsyncDriver({ path: ':memory:' })
+  const db = new DatabaseService(ctx).setSqlDriver(driver, { ownsDriver: true })
   db.register({
     id: 'pages', path: '/pages', schema: { fields: {} },
     list: () => [{ id: 'p1', title: 'Page' }],
     get: (id) => id === 'p1' ? { id, title: 'Page' } : null,
   })
   registerDatabaseHttpRoutes(ctx, db, {
-    savedViews: new SavedViewsStore(), shares: db.shares, tags: db.tags,
+    savedViews: new SavedViewsStore().setSqlDriver(driver), shares: db.shares, tags: db.tags,
     assets: new FileSystemAssets(root), activeDataLocation: () => 'device',
   })
   const request = async (method: string, prefix: string, body = '', etag = '', resource = '/pages/p1') => {
@@ -70,9 +72,9 @@ test('legacy and current attachment routes share authorization, references and E
     assert.equal((await request('GET', '/api/page/file', '', '', '/pages/missing')).status, 404)
     assert.equal((await request('PUT', '/api/db/file', '{}', '', '')).status, 400)
     assert.equal(broadcasts.filter((args) => (args[1] as { scope?: string })?.scope === 'asset').length, 2)
-    const attachment = db.tags.ensure().prepare('SELECT storage FROM attachments WHERE name = ?').get('drawing.json')
+    const attachment = await driver.queryOne<{ storage: string }>('SELECT storage FROM attachments WHERE name = ?', ['drawing.json'])
     assert.equal(attachment?.storage, 'name')
-    const ref = db.tags.ensure().prepare('SELECT * FROM content_refs WHERE collection = ? AND record_id = ? AND name = ?').get('/pages', 'p1', 'drawing.json')
+    const ref = await driver.queryOne('SELECT * FROM content_refs WHERE collection = ? AND record_id = ? AND name = ?', ['/pages', 'p1', 'drawing.json'])
     assert.ok(ref)
   } finally {
     await ctx.fiber.dispose()
@@ -111,8 +113,8 @@ test('private notifyContent and private asset uploads broadcast private:true wit
     workspaceLocation: () => 'cloud',
   } as never)
 
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
+  const driver = new SqliteAsyncDriver({ path: ':memory:' })
+  const db = new DatabaseService(ctx).setSqlDriver(driver, { ownsDriver: true })
   const pages = [
     { id: 'priv-ada', title: 'Ada Secret' },
     { id: 'ws-shared', title: 'Team Doc' },
@@ -140,7 +142,7 @@ test('private notifyContent and private asset uploads broadcast private:true wit
 
   const assets = new FileSystemAssets(root)
   registerDatabaseHttpRoutes(ctx, db, {
-    savedViews: new SavedViewsStore(),
+    savedViews: new SavedViewsStore().setSqlDriver(driver),
     shares: db.shares,
     tags: db.tags,
     assets,
@@ -183,10 +185,10 @@ test('private notifyContent and private asset uploads broadcast private:true wit
 
   try {
     // 1. notifyContent on private page MUST carry private:true and Ada's accountId
-    runWithAccount(ada.id, () =>
-      runWithRequestWorkspace(ws.id, () => {
-        db.notifyContent('/pages/priv-ada', 5)
-        db.notifyContent('/pages/ws-shared', 2)
+    await runWithAccount(ada.id, () =>
+      runWithRequestWorkspace(ws.id, async () => {
+        await db.notifyContentAsync('/pages/priv-ada', 5)
+        await db.notifyContentAsync('/pages/ws-shared', 2)
       }),
     )
     const contentEvents = broadcasts.filter((b) => b.payload.scope === 'content')
@@ -262,8 +264,8 @@ test('GET /api/db/shares skips unreadable shares without destructively revoking 
   }
   new Http()
 
-  const db = new DatabaseService(ctx)
-  db.tags.open(':memory:')
+  const driver = new SqliteAsyncDriver({ path: ':memory:' })
+  const db = new DatabaseService(ctx).setSqlDriver(driver, { ownsDriver: true })
   db.register({
     id: 'pages',
     path: '/pages',
@@ -272,7 +274,7 @@ test('GET /api/db/shares skips unreadable shares without destructively revoking 
     get: (id) => (id === 'p1' ? { id: 'p1', title: 'Doc 1' } : null),
   })
   registerDatabaseHttpRoutes(ctx, db, {
-    savedViews: new SavedViewsStore(),
+    savedViews: new SavedViewsStore().setSqlDriver(driver),
     shares: db.shares,
     tags: db.tags,
     assets: new FileSystemAssets(root),

@@ -1,8 +1,6 @@
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import {
-  deleteEditorContent,
   deleteEditorContentAsync,
-  readEditorDocRecord,
   readEditorDocRecordAsync,
 } from '@biu/host-storage/editor-content'
 import { createSqlParams, queryNativeOrFallback, queryOneNativeOrFallback } from '@biu/host-storage/sql-portable'
@@ -126,35 +124,23 @@ export type DatabaseMutationHost = {
   stampPluginCreateScopeAsync?: (recordId: string, args?: Record<string, unknown>) => Promise<void>
   rewriteOverviewRecordPath: (path: string) => string
   requirePath: (path: string, action: PermissionAction) => Promise<void>
-  visibleRecords: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
-    collection: string,
-    rows: T[],
-    action?: PermissionAction,
-  ) => T[]
-  visibleRecordsAsync?: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
+  visibleRecordsAsync: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
     collection: string,
     rows: T[],
     action?: PermissionAction,
   ) => Promise<T[]>
-  assertLiveRecord: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => void
-  assertLiveRecordAsync?: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => Promise<void>
+  assertLiveRecordAsync: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => Promise<void>
   collectionCanUpdate: (spec: CollectionSpec) => boolean
-  decorateRecord: (spec: CollectionSpec, row: DbRecord) => DbRecord
-  decorateRecordAsync?: (spec: CollectionSpec, row: DbRecord) => Promise<DbRecord>
+  decorateRecordAsync: (spec: CollectionSpec, row: DbRecord) => Promise<DbRecord>
   withBanner: (spec: CollectionSpec, row: DbRecord) => DbRecord
   stampActor: (collection: string, recordId: string) => Promise<void>
-  persistRecordTag: (spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) => unknown
-  persistRecordTagAsync?: (spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) => Promise<unknown>
-  indexTagRecord: (spec: CollectionSpec, record: DbRecord) => void
-  indexTagRecordAsync?: (spec: CollectionSpec, record: DbRecord) => Promise<void>
-  refreshContentRefs: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean, knownBody?: string, decorated?: DbRecord) => void
-  refreshContentRefsAsync?: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean, knownBody?: string, decorated?: DbRecord) => Promise<void>
+  persistRecordTagAsync: (spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) => Promise<unknown>
+  indexTagRecordAsync: (spec: CollectionSpec, record: DbRecord) => Promise<void>
+  refreshContentRefsAsync: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean, knownBody?: string, decorated?: DbRecord) => Promise<void>
   disposeSessionAgents: (ids: string[]) => void
-  notifyContent: (path: string) => void
-  notifyContentAsync?: (path: string) => Promise<void>
+  notifyContentAsync: (path: string) => Promise<void>
   notifyViewCatalog: (path?: string) => void
-  deltaBroadcastVisibility: (collectionPath: string, recordId: string, row?: DbRecord) => 'workspace' | 'private' | 'fallback'
-  deltaBroadcastVisibilityAsync?: (collectionPath: string, recordId: string, row?: DbRecord) => Promise<'workspace' | 'private' | 'fallback'>
+  deltaBroadcastVisibilityAsync: (collectionPath: string, recordId: string, row?: DbRecord) => Promise<'workspace' | 'private' | 'fallback'>
   bump: (path?: string, delta?: FsdbRecordDelta, opts?: { privateDelta?: boolean; workspaceId?: string }) => void
   withBatchBump: <T>(run: () => Promise<T>) => Promise<T>
   list: (path: string, filter?: Record<string, unknown>, page?: ListPage) => ReturnType<DatabaseQueryEngine['list']>
@@ -166,15 +152,6 @@ export type DatabaseMutationHost = {
     detail?: string
   }) => void
 }
-
-import {
-  isSqliteTxActive,
-  isSqliteTxOwnedByCurrentContext,
-  nextSqliteSavepointName,
-  runInSqliteTx,
-} from './sqlite-tx.ts'
-
-export { isSqliteTxActive, isSqliteTxOwnedByCurrentContext, runInSqliteTx }
 
 export class DatabaseMutationEngine {
   constructor(private readonly host: DatabaseMutationHost) {}
@@ -206,7 +183,7 @@ export class DatabaseMutationEngine {
   }
 
   private useAsyncAuthz(): boolean {
-    return this.host.tags.hasSqlDriver() || this.host.collabStore()?.sql?.dialect === 'postgres'
+    return true
   }
 
   private async partitionRowsByTrashAsync(spec: CollectionSpec, rows: DbRecord[]): Promise<{ live: DbRecord[]; trash: DbRecord[] }> {
@@ -216,19 +193,10 @@ export class DatabaseMutationEngine {
 
   private async isSqlBackedPagesAsync(sampleId: string): Promise<boolean> {
     if (!sampleId) return false
-    const driver = this.host.tags.driverFor()
-    if (driver) {
-      try {
-        const p = createSqlParams(driver.dialect)
-        const hit = await queryOneNativeOrFallback(driver, `SELECT 1 FROM pages WHERE id = ${p.add(sampleId)} LIMIT 1`, p.params)
-        return Boolean(hit)
-      } catch {
-        return false
-      }
-    }
+    const driver = this.host.tags.ensureDriver()
     try {
-      const db = this.host.tags.ensure()
-      const hit = db.prepare('SELECT 1 FROM pages WHERE id = ? LIMIT 1').get(sampleId)
+      const p = createSqlParams(driver.dialect)
+      const hit = await queryOneNativeOrFallback(driver, `SELECT 1 FROM pages WHERE id = ${p.add(sampleId)} LIMIT 1`, p.params)
       return Boolean(hit)
     } catch {
       return false
@@ -237,8 +205,7 @@ export class DatabaseMutationEngine {
 
   private async querySqlPageDescendantsAsync(rootIds: string[]): Promise<DbRecord[]> {
     if (!rootIds.length) return []
-    const driver = this.host.tags.driverFor()
-    if (!driver) return this.querySqlPageDescendants(rootIds)
+    const driver = this.host.tags.ensureDriver()
     const visited = new Set<string>(rootIds.map(String))
     let frontier = [...visited]
     const found: DbRecord[] = []
@@ -292,8 +259,7 @@ export class DatabaseMutationEngine {
 
   private async querySqlPageDirectChildrenIdsAsync(parentIds: string[]): Promise<string[]> {
     if (!parentIds.length) return []
-    const driver = this.host.tags.driverFor()
-    if (!driver) return this.querySqlPageDirectChildrenIds(parentIds)
+    const driver = this.host.tags.ensureDriver()
     const out: string[] = []
     const purgedSet = new Set(parentIds.map(String))
     const chunkSize = driver.dialect === 'postgres' ? 2000 : 200
@@ -311,81 +277,6 @@ export class DatabaseMutationEngine {
       }
     }
     return out
-  }
-
-  private querySqlPageDescendants(rootIds: string[]): DbRecord[] {
-    if (!rootIds.length) return []
-    const db = this.host.tags.ensure()
-    const visited = new Set<string>(rootIds.map(String))
-    let frontier = [...visited]
-    const found: DbRecord[] = []
-    while (frontier.length > 0) {
-      const nextFrontier: string[] = []
-      // SQLite max host params safety: chunk by 200
-      for (let i = 0; i < frontier.length; i += 200) {
-        const chunk = frontier.slice(i, i + 200)
-        const placeholders = chunk.map(() => '?').join(', ')
-        const rows = db
-          .prepare(
-            `SELECT id, title, parent_id, depends_on_json, emoji, created_at, updated_at
-             FROM pages WHERE parent_id IN (${placeholders})`,
-          )
-          .all(...chunk) as Array<{
-          id: string
-          title: string
-          parent_id: string | null
-          depends_on_json: string
-          emoji: string
-          created_at: number
-          updated_at: number
-        }>
-        for (const r of rows) {
-          if (visited.has(r.id)) continue
-          visited.add(r.id)
-          nextFrontier.push(r.id)
-          let dependsOn: string[] = []
-          try {
-            const parsed = JSON.parse(r.depends_on_json || '[]')
-            if (Array.isArray(parsed)) dependsOn = parsed.map(String)
-          } catch {
-            dependsOn = []
-          }
-          found.push({
-            id: r.id,
-            title: r.title,
-            parentId: r.parent_id ?? null,
-            dependsOn,
-            emoji: r.emoji ?? '',
-            createdAt: Number(r.created_at) || 0,
-            updatedAt: Number(r.updated_at) || 0,
-          })
-        }
-      }
-      frontier = nextFrontier
-    }
-    return found
-  }
-
-  private querySqlPageDirectChildrenIds(parentIds: string[]): string[] {
-    if (!parentIds.length) return []
-    const db = this.host.tags.ensure()
-    const out: string[] = []
-    const purgedSet = new Set(parentIds.map(String))
-    for (let i = 0; i < parentIds.length; i += 200) {
-      const chunk = parentIds.slice(i, i + 200)
-      const placeholders = chunk.map(() => '?').join(', ')
-      const rows = db
-        .prepare(`SELECT id FROM pages WHERE parent_id IN (${placeholders})`)
-        .all(...chunk) as Array<{ id: string }>
-      for (const r of rows) {
-        if (r.id && !purgedSet.has(r.id)) out.push(r.id)
-      }
-    }
-    return out
-  }
-
-  private notifyContent(path: string) {
-    this.host.notifyContent(path)
   }
 
   private notifyViewCatalog(path?: string) {
@@ -557,38 +448,26 @@ export class DatabaseMutationEngine {
 
     const updatedIds: string[] = []
     const failed: Array<{ id: string; error: string }> = []
-    const parentField = spec.schema.parentField
-    const hasParentMove = Boolean(
-      parentField && this.host.authorization() && targets.some((t) => parentField in t.fields),
-    )
-    const hasDriver = this.host.tags.hasSqlDriver()
-    const tagsDb = hasDriver ? null : this.host.tags.ensure()
-    const useSingleTx = Boolean(tagsDb && !hasParentMove && targets.length > 0)
+    const useSingleTx = targets.length > 0 && this.host.tags.ensureDriver().dialect === 'sqlite'
     await this.host.withBatchBump(async () => {
       const runAll = async () => {
         for (const target of targets) {
-          const useSavepoint = Boolean(tagsDb && useSingleTx && isSqliteTxActive(tagsDb))
-          const spName = useSavepoint ? nextSqliteSavepointName('batch_update_item') : ''
-          if (spName && tagsDb) tagsDb.exec(`SAVEPOINT ${spName}`)
           try {
-            await this.update(`${colPath}/${target.id}`, structuredClone(target.fields))
-            if (spName && tagsDb) tagsDb.exec(`RELEASE SAVEPOINT ${spName}`)
+            if (useSingleTx) {
+              await this.runInLocalWriteTx(() =>
+                this.update(`${colPath}/${target.id}`, structuredClone(target.fields)),
+              )
+            } else {
+              await this.update(`${colPath}/${target.id}`, structuredClone(target.fields))
+            }
             updatedIds.push(target.id)
           } catch (error) {
-            if (spName && tagsDb) {
-              try {
-                tagsDb.exec(`ROLLBACK TO SAVEPOINT ${spName}`)
-                tagsDb.exec(`RELEASE SAVEPOINT ${spName}`)
-              } catch {
-                /* ignore */
-              }
-            }
             failed.push({ id: target.id, error: error instanceof Error ? error.message : String(error) })
           }
         }
       }
-      if (useSingleTx && tagsDb) {
-        await runInSqliteTx(tagsDb, runAll)
+      if (useSingleTx) {
+        await this.runInLocalWriteTx(runAll)
       } else {
         await runAll()
       }
@@ -637,6 +516,14 @@ export class DatabaseMutationEngine {
     }
   }
 
+  private async runInLocalWriteTx<T>(fn: () => Promise<T>): Promise<T> {
+    const driver = this.host.tags.ensureDriver()
+    if (driver.dialect === 'sqlite') {
+      return driver.transaction(async () => fn())
+    }
+    return fn()
+  }
+
   private mutationCollection(path: string): CollectionSpec | undefined {
     const parts = splitPath(path)
     if (!parts.length || parts[0] === 'data') return undefined
@@ -680,30 +567,20 @@ export class DatabaseMutationEngine {
       (spec.path === SKILLS_COLLECTION_PATH || spec.path === MCP_COLLECTION_PATH) &&
       rawKeys.length > 0 &&
       rawKeys.every((key) => key === 'enabled')
-    const driver = this.host.tags.driverFor()
-    if (driver) {
-      await this.host.tags.deletedIdsAsync(spec.path)
-      await this.host.tags.ensureListCachedAsync()
-      if (this.host.shares.hasSqlDriver()) await this.host.shares.listRecordsAsync(spec.path)
-    }
-    if (this.host.assertLiveRecordAsync) {
-      await this.host.assertLiveRecordAsync(spec, current.id, personalEnableOnly ? 'resource:read' : 'resource:update', current)
-    } else {
-      this.host.assertLiveRecord(spec, current.id, personalEnableOnly ? 'resource:read' : 'resource:update', current)
-    }
+    this.host.tags.ensureDriver()
+    await this.host.tags.deletedIdsAsync(spec.path)
+    await this.host.tags.ensureListCachedAsync()
+    if (this.host.shares.hasSqlDriver()) await this.host.shares.listRecordsAsync(spec.path)
+    await this.host.assertLiveRecordAsync(spec, current.id, personalEnableOnly ? 'resource:read' : 'resource:update', current)
     const bannerPatch = takeBannerPatch(raw)
     let decoratedCurrentCache: DbRecord | null = null
     const getDecoratedCurrentAsync = async () => {
       if (decoratedCurrentCache) return decoratedCurrentCache
-      const runDecorate = () =>
-        this.host.decorateRecordAsync ? this.host.decorateRecordAsync(spec, current) : Promise.resolve(this.host.decorateRecord(spec, current))
-      decoratedCurrentCache = driver
-        ? await this.host.tags.withPrefetchedOverlaysAsync(
-            [{ collection: spec.path, recordId: current.id }],
-            { tags: true, meta: true, banners: true, warmList: true },
-            runDecorate,
-          )
-        : await runDecorate()
+      decoratedCurrentCache = await this.host.tags.withPrefetchedOverlaysAsync(
+        [{ collection: spec.path, recordId: current.id }],
+        { tags: true, meta: true, banners: true, warmList: true },
+        () => this.host.decorateRecordAsync(spec, current),
+      )
       return decoratedCurrentCache
     }
     if ('tag' in raw && schema.fields.tag) {
@@ -729,10 +606,7 @@ export class DatabaseMutationEngine {
           throw new Error(`field not writable: tag`)
         }
         const nextSchema = coerce(schema.fields.tag, raw.tag)
-        const persisted =
-          driver && this.host.persistRecordTagAsync
-            ? await this.host.persistRecordTagAsync(spec, current.id, nextSchema, next)
-            : this.host.persistRecordTag(spec, current.id, nextSchema, next)
+        const persisted = await this.host.persistRecordTagAsync(spec, current.id, nextSchema, next)
         next = { ...next, tag: persisted }
       }
       if ('emoji' in raw) {
@@ -761,28 +635,19 @@ export class DatabaseMutationEngine {
       }
       if (bannerPatch.present) {
         await this.host.tags.writeRecordBannerAsync(spec.path, current.id, bannerPatch.value)
-        next = driver
-          ? await this.host.tags.withPrefetchedOverlaysAsync(
-              [{ collection: spec.path, recordId: current.id }],
-              { banners: true },
-              () => this.host.withBanner(spec, next),
-            )
-          : this.host.withBanner(spec, next)
-        if (this.host.notifyContentAsync) await this.host.notifyContentAsync(`${spec.path}/${current.id}`)
-        else this.notifyContent(`${spec.path}/${current.id}`)
+        next = await this.host.tags.withPrefetchedOverlaysAsync(
+          [{ collection: spec.path, recordId: current.id }],
+          { banners: true },
+          () => this.host.withBanner(spec, next),
+        )
+        await this.host.notifyContentAsync(`${spec.path}/${current.id}`)
       }
-      if (driver && this.host.refreshContentRefsAsync) {
-        await this.host.refreshContentRefsAsync(spec, next, bannerPatch.present, undefined, next)
-      } else {
-        this.host.refreshContentRefs(spec, next, bannerPatch.present, undefined, next)
-      }
+      await this.host.refreshContentRefsAsync(spec, next, bannerPatch.present, undefined, next)
       await this.host.stampActor(spec.path, current.id)
       const fastAfterPatch: Record<string, unknown> = {}
       for (const key of Object.keys(raw)) fastAfterPatch[key] = next[key] ?? null
       if (next.updatedAt !== undefined) fastAfterPatch.updatedAt = next.updatedAt
-      const fastVis = this.host.deltaBroadcastVisibilityAsync
-        ? await this.host.deltaBroadcastVisibilityAsync(spec.path, current.id, next)
-        : this.host.deltaBroadcastVisibility(spec.path, current.id, next)
+      const fastVis = await this.host.deltaBroadcastVisibilityAsync(spec.path, current.id, next)
       if (fastVis !== 'fallback') {
         this.host.bump(
           spec.path,
@@ -804,13 +669,11 @@ export class DatabaseMutationEngine {
       }
       const finalVal = bannerPatch.present
         ? next
-        : driver
-          ? await this.host.tags.withPrefetchedOverlaysAsync(
-              [{ collection: spec.path, recordId: current.id }],
-              { banners: true },
-              () => this.host.withBanner(spec, next),
-            )
-          : this.host.withBanner(spec, next)
+        : await this.host.tags.withPrefetchedOverlaysAsync(
+            [{ collection: spec.path, recordId: current.id }],
+            { banners: true },
+            () => this.host.withBanner(spec, next),
+          )
       return {
         kind: 'record' as const,
         path: `${spec.path}/${current.id}`,
@@ -844,11 +707,7 @@ export class DatabaseMutationEngine {
       }
     }
     if (nextParentId) {
-      if (this.host.assertLiveRecordAsync) {
-        await this.host.assertLiveRecordAsync(spec, nextParentId, 'resource:read')
-      } else {
-        this.host.assertLiveRecord(spec, nextParentId, 'resource:read')
-      }
+      await this.host.assertLiveRecordAsync(spec, nextParentId, 'resource:read')
       if (await this.host.access.isRecordTakenByOtherWorkspaceAsync(spec.path, nextParentId)) {
         throw new Error(`unknown record: ${spec.path}/${nextParentId}`)
       }
@@ -865,9 +724,7 @@ export class DatabaseMutationEngine {
       Object.keys(patch).every((key) => ['views', 'propViews', 'layouts'].includes(key))
     const skipSharedMeta = viewOnly || personalEnableOnly
     const persistedTag = Boolean(schema.fields.tag && 'tag' in patch)
-    // Record write + actor stamp + meta/tag/banner overlays + tag index + content_refs + page field revision:
-    // - On legacy sync SQLite (!driver && !moving), coalesce into ONE SQLite tx (1 COMMIT / fsync).
-    // - On native async SqlDriverPort (driver), run 100% natively async without touching tags.ensure().
+    const driver = this.host.tags.ensureDriver()
     const persist = async () => {
       let record =
         Object.keys(patch).length && spec.update
@@ -904,57 +761,38 @@ export class DatabaseMutationEngine {
         }
       }
       if (persistedTag) {
-        const persisted =
-          driver && this.host.persistRecordTagAsync
-            ? await this.host.persistRecordTagAsync(spec, record.id, patch.tag, record)
-            : this.host.persistRecordTag(spec, record.id, patch.tag, record)
+        const persisted = await this.host.persistRecordTagAsync!(spec, record.id, patch.tag, record)
         record = { ...record, tag: persisted }
       }
       if (bannerPatch.present) {
         await this.host.tags.writeRecordBannerAsync(spec.path, record.id, bannerPatch.value)
-        if (this.host.notifyContentAsync) await this.host.notifyContentAsync(`${spec.path}/${record.id}`)
-        else this.notifyContent(`${spec.path}/${record.id}`)
+        await this.host.notifyContentAsync!(`${spec.path}/${record.id}`)
       }
-      const decorateUpdated = async () => {
-        const dec = this.host.decorateRecordAsync
-          ? await this.host.decorateRecordAsync(spec, record)
-          : this.host.decorateRecord(spec, record)
-        return { decoratedRecord: dec, withBannerRecord: this.host.withBanner(spec, dec) }
-      }
-      const { decoratedRecord, withBannerRecord } = driver
-        ? await this.host.tags.withPrefetchedOverlaysAsync(
-            [{ collection: spec.path, recordId: record.id }],
-            { tags: true, meta: true, banners: true, warmList: true },
-            decorateUpdated,
-          )
-        : await decorateUpdated()
-      // persistRecordTag already invoked tags.indexRecord; only re-index when tag wasn't just written (e.g. title changed).
+      const { decoratedRecord, withBannerRecord } = await this.host.tags.withPrefetchedOverlaysAsync(
+        [{ collection: spec.path, recordId: record.id }],
+        { tags: true, meta: true, banners: true, warmList: true },
+        async () => {
+          const dec = await this.host.decorateRecordAsync!(spec, record)
+          return { decoratedRecord: dec, withBannerRecord: this.host.withBanner(spec, dec) }
+        },
+      )
+      // persistRecordTagAsync already invoked tags.indexRecordAsync; only re-index when tag wasn't just written (e.g. title changed).
       if (!skipSharedMeta && !persistedTag) {
-        if (driver && this.host.indexTagRecordAsync) {
-          await this.host.indexTagRecordAsync(spec, decoratedRecord)
-        } else {
-          this.host.indexTagRecord(spec, decoratedRecord)
-        }
+        await this.host.indexTagRecordAsync!(spec, decoratedRecord)
       }
       const refreshBody = !skipSharedMeta && (bannerPatch.present || touchesBodyInPatch)
       const knownBody =
         touchesBodyInPatch && bodyKey && typeof record[bodyKey] === 'string'
           ? (record[bodyKey] as string)
           : undefined
-      if (driver && this.host.refreshContentRefsAsync) {
-        await this.host.refreshContentRefsAsync(spec, withBannerRecord, refreshBody, knownBody, decoratedRecord)
-      } else {
-        this.host.refreshContentRefs(spec, withBannerRecord, refreshBody, knownBody, decoratedRecord)
-      }
-      // Page field revision joins the same transaction on SQLite (and runs natively async on SqlDriverPort).
+      await this.host.refreshContentRefsAsync!(spec, withBannerRecord, refreshBody, knownBody, decoratedRecord)
       if (!skipSharedMeta && Object.keys(patch).length && spec.path === PAGES_COLLECTION_PATH && beforePageFields) {
         const revTitle = String(record.title ?? record.name ?? record.id).trim() || record.id
         const afterPageFields = this.host.contentService.snapshotPageFields(spec, record, decoratedRecord)
+        await this.host.tags.ensureListCachedAsync()
         const changes = this.host.contentService.diffPageFields(beforePageFields, afterPageFields)
         if (changes.length) {
-          const editorDocRecord = driver
-            ? await readEditorDocRecordAsync(driver, PAGES_COLLECTION_PATH, record.id)
-            : readEditorDocRecord(this.host.tags.ensure(), PAGES_COLLECTION_PATH, record.id)
+          const editorDocRecord = await readEditorDocRecordAsync(driver, PAGES_COLLECTION_PATH, record.id)
           const body = knownBody !== undefined ? knownBody : editorDocRecord.body
           const docJson = editorDocRecord.doc
             ? JSON.stringify(editorDocRecord.doc)
@@ -974,7 +812,7 @@ export class DatabaseMutationEngine {
       }
       return { record, decoratedRecord, withBannerRecord, knownBody }
     }
-    const persisted = driver || moving ? await persist() : await runInSqliteTx(this.host.tags.ensure(), persist)
+    const persisted = moving ? await persist() : await this.runInLocalWriteTx(persist)
     const { record, withBannerRecord } = persisted
     if (viewOnly) this.notifyViewCatalog(`${spec.path}/${record.id}`)
     else {
@@ -983,9 +821,7 @@ export class DatabaseMutationEngine {
       if (record.updatedAt !== undefined) deltaPatch.updatedAt = record.updatedAt
       const vis =
         !moving && !personalEnableOnly
-          ? this.host.deltaBroadcastVisibilityAsync
-            ? await this.host.deltaBroadcastVisibilityAsync(spec.path, record.id, record)
-            : this.host.deltaBroadcastVisibility(spec.path, record.id, record)
+          ? await this.host.deltaBroadcastVisibilityAsync(spec.path, record.id, record)
           : 'fallback'
       if (vis !== 'fallback' && Object.keys(deltaPatch).length > 0) {
         this.host.bump(
@@ -1033,27 +869,13 @@ export class DatabaseMutationEngine {
     if (!schema.fields.tag) throw new Error('record has no tag field')
     const current = await spec.get(parts[1]!)
     if (!current) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
-    const driver = this.host.tags.driverFor()
-    if (driver) await this.host.tags.deletedIdsAsync(spec.path)
-    if (this.host.assertLiveRecordAsync) {
-      await this.host.assertLiveRecordAsync(spec, current.id, 'resource:update', current)
-    } else {
-      this.host.assertLiveRecord(spec, current.id, 'resource:update', current)
-    }
-    const readDecoratedTag = async () =>
-      normalizeSchemaValue(
-        (this.host.decorateRecordAsync
-          ? await this.host.decorateRecordAsync(spec, current)
-          : this.host.decorateRecord(spec, current)
-        ).tag,
-      )
-    const overlay = driver
-      ? await this.host.tags.withPrefetchedOverlaysAsync(
-          [{ collection: spec.path, recordId: current.id }],
-          { tags: true, meta: true, warmList: true },
-          readDecoratedTag,
-        )
-      : await readDecoratedTag()
+    await this.host.tags.deletedIdsAsync(spec.path)
+    await this.host.assertLiveRecordAsync(spec, current.id, 'resource:update', current)
+    const overlay = await this.host.tags.withPrefetchedOverlaysAsync(
+      [{ collection: spec.path, recordId: current.id }],
+      { tags: true, meta: true, warmList: true },
+      async () => normalizeSchemaValue((await this.host.decorateRecordAsync(spec, current)).tag),
+    )
     let id = String(tagId ?? '').trim()
     if (!id) {
       if (overlay.tags.length !== 1) throw new Error('sandbox patch needs a tag id')
@@ -1177,12 +999,8 @@ export class DatabaseMutationEngine {
                   })
             if (!target.allowed) throw new Error(`permission denied: ${target.reason}`)
           }
-          if (this.host.tags.hasSqlDriver()) await this.host.tags.deletedIdsAsync(spec.path)
-          if (this.host.assertLiveRecordAsync) {
-            await this.host.assertLiveRecordAsync(spec, parentRecordId, 'resource:read')
-          } else {
-            this.host.assertLiveRecord(spec, parentRecordId, 'resource:read')
-          }
+          await this.host.tags.deletedIdsAsync(spec.path)
+          await this.host.assertLiveRecordAsync(spec, parentRecordId, 'resource:read')
           if (await this.host.access.isRecordTakenByOtherWorkspaceAsync(spec.path, parentRecordId)) {
             throw new Error(`unknown record: ${spec.path}/${parentRecordId}`)
           }
@@ -1215,12 +1033,9 @@ export class DatabaseMutationEngine {
         await this.host.requirePath(`${parsed.collection}/${parsed.recordId}`, 'resource:comment')
       }
     }
-    const driver = this.host.tags.driverFor()
-    const tagsDb = driver ? null : this.host.tags.ensure()
-    if (driver) {
-      await this.host.tags.ensureListCachedAsync()
-      if (this.host.shares.hasSqlDriver()) await this.host.shares.listRecordsAsync(spec.path)
-    }
+    this.host.tags.ensureDriver()
+    await this.host.tags.ensureListCachedAsync()
+    if (this.host.shares.hasSqlDriver()) await this.host.shares.listRecordsAsync(spec.path)
     const needsAccountAttach =
       spec.path !== WORKSPACE_MEMBERS_COLLECTION_PATH &&
       spec.path !== COMMENTS_COLLECTION_PATH &&
@@ -1253,11 +1068,7 @@ export class DatabaseMutationEngine {
           })
         }
         if (schema.fields.tag) {
-          if (driver && this.host.persistRecordTagAsync) {
-            await this.host.persistRecordTagAsync(spec, record.id, input.tag ?? record.tag, record)
-          } else {
-            this.host.persistRecordTag(spec, record.id, input.tag ?? record.tag, record)
-          }
+          await this.host.persistRecordTagAsync!(spec, record.id, input.tag ?? record.tag, record)
         }
         const initialBody = initialBodies[sourceIndex]
         let persistedBody = ''
@@ -1270,34 +1081,21 @@ export class DatabaseMutationEngine {
           )
           persistedBody = typeof written.value === 'string' ? written.value : initialBody
         }
-        const decorateCreated = async () => {
-          const dec = this.host.decorateRecordAsync
-            ? await this.host.decorateRecordAsync(spec, record)
-            : this.host.decorateRecord(spec, record)
-          return { decoratedRecord: dec, withBannerRecord: this.host.withBanner(spec, dec) }
-        }
-        const { decoratedRecord, withBannerRecord } = driver
-          ? await this.host.tags.withPrefetchedOverlaysAsync(
-              [{ collection: spec.path, recordId: record.id }],
-              { tags: true, meta: true, banners: true, warmList: true },
-              decorateCreated,
-            )
-          : await decorateCreated()
-        // persistRecordTag already invoked tags.indexRecord; only index if tag field wasn't persisted above
+        const { decoratedRecord, withBannerRecord } = await this.host.tags.withPrefetchedOverlaysAsync(
+          [{ collection: spec.path, recordId: record.id }],
+          { tags: true, meta: true, banners: true, warmList: true },
+          async () => {
+            const dec = await this.host.decorateRecordAsync!(spec, record)
+            return { decoratedRecord: dec, withBannerRecord: this.host.withBanner(spec, dec) }
+          },
+        )
+        // persistRecordTagAsync already invoked tags.indexRecordAsync; only index if tag field wasn't persisted above
         if (!schema.fields.tag) {
-          if (driver && this.host.indexTagRecordAsync) {
-            await this.host.indexTagRecordAsync(spec, decoratedRecord)
-          } else {
-            this.host.indexTagRecord(spec, decoratedRecord)
-          }
+          await this.host.indexTagRecordAsync!(spec, decoratedRecord)
         }
-        // If writeContent just ran on an editorContent spec, writeEditorContent already synced content_refs.
+        // If writeContent just ran on an editorContent spec, writeEditorContentAsync already synced content_refs.
         const refreshBody = !(initialBody !== undefined && editorBacked)
-        if (driver && this.host.refreshContentRefsAsync) {
-          await this.host.refreshContentRefsAsync(spec, withBannerRecord, refreshBody, persistedBody, decoratedRecord)
-        } else {
-          this.host.refreshContentRefs(spec, withBannerRecord, refreshBody, persistedBody, decoratedRecord)
-        }
+        await this.host.refreshContentRefsAsync!(spec, withBannerRecord, refreshBody, persistedBody, decoratedRecord)
         if (spec.path === PAGES_COLLECTION_PATH) {
           const fields = this.host.contentService.snapshotPageFields(spec, record, decoratedRecord)
           await this.host.contentService.recordPageRevisionSafe({
@@ -1318,20 +1116,12 @@ export class DatabaseMutationEngine {
 
     await this.host.withBatchBump(async () => {
       if (!needsAccountAttach) {
-        if (tagsDb) {
-          // Single SQLite transaction for both spec.create and all post-create metadata/tags/content/revisions.
-          await runInSqliteTx(tagsDb, async () => {
-            const created = await spec.create!(payloads)
-            await runPostCreate(created)
-          })
-        } else {
+        await this.runInLocalWriteTx(async () => {
           const created = await spec.create!(payloads)
           await runPostCreate(created)
-        }
+        })
       } else {
-        // Keep account DB attaches in their own single transaction to avoid cross-connection lock contention
-        // on dual-handle / sharded SQLite setups, while batching all 500 creates into 1 tx per DB.
-        const created = tagsDb ? await runInSqliteTx(tagsDb, () => spec.create!(payloads)) : await spec.create!(payloads)
+        const created = await this.runInLocalWriteTx(async () => spec.create!(payloads))
         const attachAllAsync = async () => {
           for (const record of created) {
             const parentRecordId = parentField ? String(record[parentField] ?? '').trim() : ''
@@ -1352,28 +1142,10 @@ export class DatabaseMutationEngine {
         }
         if (authorization && typeof authorization.runBatchAsync === 'function') {
           await authorization.runBatchAsync(attachAllAsync)
-        } else if (authorization && !this.host.attachWorkspaceRecordAsync) {
-          authorization.runBatch(() => {
-            for (const record of created) {
-              const parentRecordId = parentField ? String(record[parentField] ?? '').trim() : ''
-              const workspaceOwned = !personalOnly && options.scope === 'workspace' && !device
-              const local = options.scope === 'local' && !parentRecordId
-              this.host.attachWorkspaceRecord(spec.path, record.id, {
-                accessMode: personalOnly ? 'private' : parentRecordId ? 'inherit' : workspaceOwned ? 'members' : 'private',
-                ...(workspaceOwned ? { memberDefaultRole: 'editor' as const } : {}),
-                ...(!personalOnly && parentRecordId ? { parentCollection: spec.path, parentRecordId } : {}),
-              })
-              if (local || device) this.host.markDeviceRecord(spec.path, record.id)
-            }
-          })
         } else {
           await attachAllAsync()
         }
-        if (tagsDb) {
-          await runInSqliteTx(tagsDb, () => runPostCreate(created))
-        } else {
-          await runPostCreate(created)
-        }
+        await this.runInLocalWriteTx(() => runPostCreate(created))
       }
     })
     this.host.bump(spec.path)
@@ -1418,24 +1190,16 @@ export class DatabaseMutationEngine {
     if (!spec.records?.create || !spec.create) throw new Error(`collection cannot create: ${spec.path}`)
     const raw = await spec.get(parts[1]!)
     if (!raw) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
-    if (this.host.tags.hasSqlDriver()) {
-      await this.host.tags.deletedIdsAsync(spec.path)
-      if (this.host.shares.hasSqlDriver()) await this.host.shares.listRecordsAsync(spec.path)
-    }
-    if (this.host.assertLiveRecordAsync) {
-      await this.host.assertLiveRecordAsync(spec, raw.id, 'resource:read', raw)
-    } else {
-      this.host.assertLiveRecord(spec, raw.id, 'resource:read', raw)
-    }
+    await this.host.tags.deletedIdsAsync(spec.path)
+    if (this.host.shares.hasSqlDriver()) await this.host.shares.listRecordsAsync(spec.path)
+    await this.host.assertLiveRecordAsync(spec, raw.id, 'resource:read', raw)
 
     const schema = schemaFor(spec)
     const visible = (await this.host.tags.withPrefetchedOverlaysAsync(
       [{ collection: spec.path, recordId: raw.id }],
       { tags: true, meta: true, banners: true, warmList: true },
       async () => {
-        const dec = this.host.decorateRecordAsync
-          ? await this.host.decorateRecordAsync(spec, raw)
-          : this.host.decorateRecord(spec, raw)
+        const dec = await this.host.decorateRecordAsync(spec, raw)
         return withoutContent(spec, this.host.withBanner(spec, dec))
       },
     )) as Record<string, unknown>
@@ -1531,15 +1295,10 @@ export class DatabaseMutationEngine {
     } else {
       targetRows = await this.host.query.matchCollectionRows(spec, { ...listQuery, trash: false }, filter, q)
     }
-    const driver = this.host.tags.driverFor()
-    if (driver) {
-      await this.host.tags.deletedIdsAsync(spec.path)
-      await this.host.tags.ensureListCachedAsync()
-      if (this.host.shares.hasSqlDriver()) await this.host.shares.listRecordsAsync(spec.path)
-    }
-    const direct = this.host.visibleRecordsAsync
-      ? await this.host.visibleRecordsAsync(spec.path, targetRows, 'resource:delete')
-      : this.host.visibleRecords(spec.path, targetRows, 'resource:delete')
+    await this.host.tags.deletedIdsAsync(spec.path)
+    await this.host.tags.ensureListCachedAsync()
+    if (this.host.shares.hasSqlDriver()) await this.host.shares.listRecordsAsync(spec.path)
+    const direct = await this.host.visibleRecordsAsync(spec.path, targetRows, 'resource:delete')
     let matched = direct
     const parentKey = spec.schema.parentField || (schema.fields.parentId ? 'parentId' : '')
     const sqlBackedPages = Boolean(
@@ -1561,9 +1320,7 @@ export class DatabaseMutationEngine {
                   return [...trash, ...live.filter((row) => !seen.has(String(row.id)))]
                 })()
             : live
-          const allowedRows = this.host.visibleRecordsAsync
-            ? await this.host.visibleRecordsAsync(spec.path, pool, 'resource:delete')
-            : this.host.visibleRecords(spec.path, pool, 'resource:delete')
+          const allowedRows = await this.host.visibleRecordsAsync(spec.path, pool, 'resource:delete')
           const allowedIds = new Set(allowedRows.map((row) => String(row.id)))
           const descendants = collectCascadeDescendants(
             pool,
@@ -1586,9 +1343,7 @@ export class DatabaseMutationEngine {
             pool = [...trashPool, ...livePool.filter((row) => !seenPool.has(String(row.id)))]
           }
         }
-        const allowedPoolRows = this.host.visibleRecordsAsync
-          ? await this.host.visibleRecordsAsync(spec.path, pool, 'resource:delete')
-          : this.host.visibleRecords(spec.path, pool, 'resource:delete')
+        const allowedPoolRows = await this.host.visibleRecordsAsync(spec.path, pool, 'resource:delete')
         const allowedIds = new Set(allowedPoolRows.map((row) => String(row.id)))
         const descendants = collectCascadeDescendants(
           pool,
@@ -1608,9 +1363,7 @@ export class DatabaseMutationEngine {
       { tags: true, meta: true, banners: true, warmList: true },
       async () => {
         for (const row of matched) {
-          const decorated = this.host.decorateRecordAsync
-            ? await this.host.decorateRecordAsync(spec, row)
-            : this.host.decorateRecord(spec, row)
+          const decorated = await this.host.decorateRecordAsync(spec, row)
           const rec = withoutContent(spec, this.host.withBanner(spec, decorated))
           const title = String(rec.title ?? rec.name ?? row.id).trim() || row.id
           await this.host.ctx.get('contentTurns')?.recordDelete(`${spec.path}/${row.id}`, title, rec)
@@ -1643,47 +1396,26 @@ export class DatabaseMutationEngine {
             : (collab?.activeWorkspaceId?.() ?? ''),
         ).trim()
       if (normalIds.length > 0) {
-        if (driver) {
-          const isMember =
-            spec.path === PLUGINS_COLLECTION_PATH && actorAccountId && actorWorkspaceId
-              ? collab?.isMemberAsync
-                ? await collab.isMemberAsync(actorAccountId, actorWorkspaceId)
-                : Boolean(collab?.isMember?.(actorAccountId, actorWorkspaceId))
-              : false
-          for (const id of normalIds) {
-            await this.host.tags.markDeletedAsync(spec.path, id, at)
-            await this.host.shares.revokeRecordAsync(spec.path, id)
-            if (spec.path === PLUGINS_COLLECTION_PATH && isMember) {
-              const installed = collab?.hasUserPluginInstallAsync
-                ? await collab.hasUserPluginInstallAsync(actorAccountId, actorWorkspaceId, id)
-                : Boolean(collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id))
-              if (installed) {
-                if (collab?.removeUserPluginInstallAsync) {
-                  await collab.removeUserPluginInstallAsync(actorAccountId, actorWorkspaceId, id)
-                } else {
-                  collab?.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
-                }
+        const isMember =
+          spec.path === PLUGINS_COLLECTION_PATH && actorAccountId && actorWorkspaceId
+            ? collab?.isMemberAsync
+              ? await collab.isMemberAsync(actorAccountId, actorWorkspaceId)
+              : Boolean(collab?.isMember?.(actorAccountId, actorWorkspaceId))
+            : false
+        for (const id of normalIds) {
+          await this.host.tags.markDeletedAsync(spec.path, id, at)
+          if (this.host.shares.hasSqlDriver()) await this.host.shares.revokeRecordAsync(spec.path, id)
+          if (spec.path === PLUGINS_COLLECTION_PATH && isMember) {
+            const installed = collab?.hasUserPluginInstallAsync
+              ? await collab.hasUserPluginInstallAsync(actorAccountId, actorWorkspaceId, id)
+              : Boolean(collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id))
+            if (installed) {
+              if (collab?.removeUserPluginInstallAsync) {
+                await collab.removeUserPluginInstallAsync(actorAccountId, actorWorkspaceId, id)
+              } else {
+                collab?.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
               }
             }
-          }
-        } else {
-          const tagsDb = this.host.tags.ensure()
-          await runInSqliteTx(tagsDb, () => {
-            for (const id of normalIds) {
-              this.host.tags.markDeleted(spec.path, id, at)
-              if (
-                spec.path === PLUGINS_COLLECTION_PATH &&
-                actorAccountId &&
-                actorWorkspaceId &&
-                collab?.isMember?.(actorAccountId, actorWorkspaceId) &&
-                collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
-              ) {
-                collab.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
-              }
-            }
-          })
-          for (const id of normalIds) {
-            await this.host.shares.revokeRecordAsync(spec.path, id)
           }
         }
       }
@@ -1692,9 +1424,7 @@ export class DatabaseMutationEngine {
         for (const row of matched) {
           const id = String(row.id ?? '')
           if (!id) continue
-          const vis = this.host.deltaBroadcastVisibilityAsync
-          ? await this.host.deltaBroadcastVisibilityAsync(spec.path, id, row)
-          : this.host.deltaBroadcastVisibility(spec.path, id, row)
+          const vis = await this.host.deltaBroadcastVisibilityAsync(spec.path, id, row)
           if (vis !== 'fallback') {
             this.host.bump(
               spec.path,
@@ -1721,16 +1451,10 @@ export class DatabaseMutationEngine {
       return { kind: 'deleted' as const, path: spec.path, ids, ...(normalIds.length ? { trash: true } : {}) }
     }
     await spec.remove({ ids })
+    const driver = this.host.tags.ensureDriver()
     if (isEditorContentSpec(spec)) {
-      if (driver) {
-        for (const id of ids) {
-          await deleteEditorContentAsync(driver, spec.path, String(id))
-        }
-      } else {
-        const db = this.host.tags.ensure()
-        await runInSqliteTx(db, () => {
-          for (const id of ids) deleteEditorContent(db, spec.path, String(id), { transaction: false })
-        })
+      for (const id of ids) {
+        await deleteEditorContentAsync(driver, spec.path, String(id))
       }
     }
     // 彻底删除父记录后，系统级解绑所有因权限不足等原因幸存的子记录（清空 parentId 与 parent_record_id），杜绝死链接。
@@ -1796,36 +1520,14 @@ export class DatabaseMutationEngine {
         }
       }
     }
-    const revDriver = driver ?? this.host.tags.ensureDriver()
-    if (driver) {
-      for (const id of ids) {
-        await this.host.tags.removeRecordAsync(spec.path, id)
-        await this.host.shares.revokeRecordAsync(spec.path, id)
-        if (spec.path === PAGES_COLLECTION_PATH) {
-          try {
-            await this.host.revisions.deleteForRecordAsync(revDriver, id)
-          } catch {
-            /* ignore */
-          }
-        }
-      }
-    } else {
-      const tagsDb = this.host.tags.ensure()
-      await runInSqliteTx(tagsDb, () => {
-        for (const id of ids) {
-          this.host.tags.removeRecord(spec.path, id)
-        }
-      })
-      for (const id of ids) {
-        await this.host.shares.revokeRecordAsync(spec.path, id)
-      }
+    for (const id of ids) {
+      await this.host.tags.removeRecordAsync(spec.path, id)
+      if (this.host.shares.hasSqlDriver()) await this.host.shares.revokeRecordAsync(spec.path, id)
       if (spec.path === PAGES_COLLECTION_PATH) {
-        for (const id of ids) {
-          try {
-            await this.host.revisions.deleteForRecordAsync(revDriver, id)
-          } catch {
-            /* ignore */
-          }
+        try {
+          await this.host.revisions.deleteForRecordAsync(driver, id)
+        } catch {
+          /* ignore */
         }
       }
     }
@@ -1834,9 +1536,7 @@ export class DatabaseMutationEngine {
       for (const row of matched) {
         const id = String(row.id ?? '')
         if (!id) continue
-        const vis = this.host.deltaBroadcastVisibilityAsync
-          ? await this.host.deltaBroadcastVisibilityAsync(spec.path, id, row)
-          : this.host.deltaBroadcastVisibility(spec.path, id, row)
+        const vis = await this.host.deltaBroadcastVisibilityAsync(spec.path, id, row)
         if (vis !== 'fallback') {
           this.host.bump(
             spec.path,
@@ -1871,9 +1571,7 @@ export class DatabaseMutationEngine {
           query.filter,
           query.q ?? '',
         )
-    const direct = this.host.visibleRecordsAsync
-      ? await this.host.visibleRecordsAsync(spec.path, trashMatches, 'resource:restore')
-      : this.host.visibleRecords(spec.path, trashMatches, 'resource:restore')
+    const direct = await this.host.visibleRecordsAsync(spec.path, trashMatches, 'resource:restore')
     let matched = direct
     const schema = schemaFor(spec)
     const parentKey = spec.schema.parentField || (schema.fields.parentId ? 'parentId' : '')
@@ -1881,9 +1579,7 @@ export class DatabaseMutationEngine {
       const hidden = await this.host.tags.deletedIdsAsync(spec.path)
       if (hidden.size > direct.length) {
         const trashPool = (await this.partitionRowsByTrashAsync(spec, await this.fetchRowsByIds(spec, [...hidden]))).trash
-        const allowedRestore = this.host.visibleRecordsAsync
-          ? await this.host.visibleRecordsAsync(spec.path, trashPool, 'resource:restore')
-          : this.host.visibleRecords(spec.path, trashPool, 'resource:restore')
+        const allowedRestore = await this.host.visibleRecordsAsync(spec.path, trashPool, 'resource:restore')
         const allowedIds = new Set(allowedRestore.map((row) => String(row.id)))
         const metaBatch = await this.host.tags.recordMetasBatchAsync(
           spec.path,
@@ -1914,13 +1610,7 @@ export class DatabaseMutationEngine {
     }
     const ids = [...new Set(matched.map((row) => row.id))]
     if (ids.length > 0) {
-      if (this.host.tags.hasSqlDriver()) {
-        for (const id of ids) await this.host.tags.restoreDeletedAsync(spec.path, id)
-      } else {
-        await runInSqliteTx(this.host.tags.ensure(), () => {
-          for (const id of ids) this.host.tags.restoreDeleted(spec.path, id)
-        })
-      }
+      for (const id of ids) await this.host.tags.restoreDeletedAsync(spec.path, id)
     }
     this.host.bump(spec.path)
     return { kind: 'restored' as const, path: spec.path, ids }
@@ -2020,9 +1710,7 @@ export class DatabaseMutationEngine {
       const buildItemsAsync = async () =>
         Promise.all(
           candidates.map(async ({ row, spec, record }) => {
-            const decorated = this.host.decorateRecordAsync
-              ? await this.host.decorateRecordAsync(spec, record)
-              : this.host.decorateRecord(spec, record)
+            const decorated = await this.host.decorateRecordAsync(spec, record)
             const title = String(decorated.title ?? decorated.name ?? record.id).trim() || record.id
             return {
               id: record.id,
@@ -2090,13 +1778,9 @@ export class DatabaseMutationEngine {
         actionId === 'rollback_source' ||
         actionId === 'submit_public')
     const builtinPlugin = isBuiltinPluginRecord(spec, parts[1]!, record)
-    if (this.host.tags.hasSqlDriver()) {
-      await this.host.tags.deletedIdsAsync(spec.path)
-    }
+    await this.host.tags.deletedIdsAsync(spec.path)
     const assertLive = (id: string, act: PermissionAction, rec?: { id?: unknown }) =>
-      this.host.assertLiveRecordAsync
-        ? this.host.assertLiveRecordAsync(spec, id, act, rec)
-        : Promise.resolve(this.host.assertLiveRecord(spec, id, act, rec))
+      this.host.assertLiveRecordAsync(spec, id, act, rec)
     if (pluginTakedown) {
       const store = this.host.collabStore()
       const isAdmin = store?.isSuperAdminAsync
@@ -2170,11 +1854,7 @@ export class DatabaseMutationEngine {
       await this.host.stampActor(spec.path, parts[1]!)
     }
     const next = afterRun ?? (await spec.get(parts[1]!)) ?? record
-    if (this.host.tags.hasSqlDriver() && this.host.indexTagRecordAsync) {
-      await this.host.indexTagRecordAsync(spec, next)
-    } else {
-      this.host.indexTagRecord(spec, next)
-    }
+    await this.host.indexTagRecordAsync!(spec, next)
     this.host.bump(
       spec.path === TRASH_COLLECTION_PATH || spec.path === PLUGINS_COLLECTION_PATH ? undefined : spec.path,
     )

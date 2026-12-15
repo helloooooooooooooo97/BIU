@@ -11,11 +11,10 @@ import type { BlobStorePort } from '@biu/host-runtime/ports'
 import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import {
-  assetNoticeFiles,
   assetNoticeFilesAsync,
   listWorkspaceGcCandidatesAsync,
   previewWorkspaceAssetGc,
-  purgeLegacyAssetGcNotices,
+  purgeLegacyAssetGcNoticesAsync,
   runWorkspaceAssetGc,
   type GcCasAssetsOpts,
 } from './asset-gc-run.ts'
@@ -36,21 +35,24 @@ function createStubBlob(): BlobStorePort {
   }
 }
 
-test('asset notice files are cards, not summary text', () => {
+test('asset notice files are cards, not summary text', async () => {
   const db = new DatabaseSync(':memory:')
   db.exec(`CREATE TABLE attachments (name TEXT PRIMARY KEY, mime TEXT NOT NULL)`)
   db.prepare('INSERT INTO attachments (name, mime) VALUES (?, ?)').run('cover.png', 'image/png')
-  const files = assetNoticeFiles(db, ['cover.png', 'notes.pdf'])
+  const sql = new SqliteAsyncDriver({ db, path: ':memory:', ownsDb: false })
+  const files = await assetNoticeFilesAsync(sql, ['cover.png', 'notes.pdf'])
   assert.deepEqual(files, [
     { name: 'cover.png', href: '/api/db/file/cover.png', image: true },
     { name: 'notes.pdf', href: '/api/db/file/notes.pdf', image: false },
   ])
+  await sql.close()
   db.close()
 })
 
 test('runWorkspaceAssetGc forwards blob to gcCasAssetsAsync when available and falls back to gcCasAssets', async () => {
   const db = new DatabaseSync(':memory:')
   db.exec(`CREATE TABLE attachments (name TEXT PRIMARY KEY, mime TEXT NOT NULL)`)
+  const sql = new SqliteAsyncDriver({ db, path: ':memory:', ownsDb: false })
   const blob = createStubBlob()
   const asyncCalls: GcCasAssetsOpts[] = []
   const syncCalls: GcCasAssetsOpts[] = []
@@ -58,7 +60,7 @@ test('runWorkspaceAssetGc forwards blob to gcCasAssetsAsync when available and f
 
   const resAsync = await runWorkspaceAssetGc(
     {
-      db,
+      sql,
       assetsDir: '/tmp/assets',
       sqlitePath: ':memory:',
       blob,
@@ -93,7 +95,7 @@ test('runWorkspaceAssetGc forwards blob to gcCasAssetsAsync when available and f
   // Fallback when gcCasAssetsAsync is not present on module
   const resFallback = await runWorkspaceAssetGc(
     {
-      db,
+      sql,
       assetsDir: '/tmp/assets',
       sqlitePath: ':memory:',
       blob,
@@ -113,6 +115,7 @@ test('runWorkspaceAssetGc forwards blob to gcCasAssetsAsync when available and f
   assert.equal(syncCalls[0]!.blob, blob)
   assert.equal(syncCalls[0]!.now, 67890)
   assert.deepEqual(resFallback.deleted, [])
+  await sql.close()
   db.close()
 })
 
@@ -131,11 +134,12 @@ test('runWorkspaceAssetGc never pushes candidate/deleted/fuse notices and purges
   db.prepare('INSERT INTO notices (id, source_key) VALUES (?, ?)').run('n-gc-del', 'asset-gc:deleted')
   db.prepare('INSERT INTO notices (id, source_key) VALUES (?, ?)').run('n-gc-fuse', 'asset-gc:fuse')
   db.prepare('INSERT INTO notices (id, source_key) VALUES (?, ?)').run('n-keep', 'channel:mention:1')
+  const sql = new SqliteAsyncDriver({ db, path: ':memory:', ownsDb: false })
 
   const pushed: Array<{ sourceKey: string; title: string }> = []
   const res = await runWorkspaceAssetGc(
     {
-      db,
+      sql,
       assetsDir: '/tmp/assets',
       sqlitePath: ':memory:',
       notices: {
@@ -163,7 +167,8 @@ test('runWorkspaceAssetGc never pushes candidate/deleted/fuse notices and purges
     remaining.map((row) => ({ id: row.id, source_key: row.source_key })),
     [{ id: 'n-keep', source_key: 'channel:mention:1' }],
   )
-  assert.equal(purgeLegacyAssetGcNotices(db), 0)
+  assert.equal(await purgeLegacyAssetGcNoticesAsync(sql), 0)
+  await sql.close()
   db.close()
 })
 
@@ -179,6 +184,7 @@ test('previewWorkspaceAssetGc lists S3/BlobStorePort objects asynchronously inst
   const orphanKey = `hash/${hashedAssetRel(orphanName).replace(/\\/g, '/')}`
   const now = 1_700_000_000_000
   db.prepare('INSERT INTO gc_candidates (name, first_seen, last_seen) VALUES (?, ?, ?)').run(orphanName, now, now)
+  const sql = new SqliteAsyncDriver({ db, path: ':memory:', ownsDb: false })
 
   const s3Blob: BlobStorePort = {
     ...createStubBlob(),
@@ -188,7 +194,7 @@ test('previewWorkspaceAssetGc lists S3/BlobStorePort objects asynchronously inst
 
   const preview = await previewWorkspaceAssetGc(
     {
-      db,
+      sql,
       assetsDir: '/nonexistent/pod/assets',
       sqlitePath: ':memory:',
       blob: s3Blob,
@@ -197,6 +203,7 @@ test('previewWorkspaceAssetGc lists S3/BlobStorePort objects asynchronously inst
   )
   assert.equal(preview.files, 1)
   assert.deepEqual(preview.doomed, [orphanName])
+  await sql.close()
   db.close()
 })
 

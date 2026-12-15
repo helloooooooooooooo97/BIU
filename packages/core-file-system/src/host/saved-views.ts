@@ -1,15 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import {
-  WorkspaceShardLruCache,
-  getLocalSqliteBridge,
-  maxOpenWorkspaceShards,
-  requireLocalSqliteBridge,
-  type SqliteDbHandle,
-} from '@biu/host-runtime/sqlite-bridge'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
-import { assertSqliteAllowed, SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-runtime/env'
 import {
   createSqlParams,
   executeBatchInsert,
@@ -57,11 +47,6 @@ import {
   type FilterGroup,
   type SortRule,
 } from '../query-logic.ts'
-import { runInSqliteSyncTx } from './sqlite-tx.ts'
-
-function isWorkspaceShardingEnabled(): boolean {
-  return getLocalSqliteBridge()?.isWorkspaceShardingEnabled() ?? false
-}
 
 export type StoredView = Partial<SavedView> &
   Pick<SavedView, 'id' | 'name'> & {
@@ -143,31 +128,40 @@ const PATCH_META_KEYS = new Set([
 export class SavedViewsStore {
   private byPath = new Map<string, StoredView[]>()
   private rootDriver: SqlDriverPort | null = null
+  private ownsDriver = false
   private persistChain: Promise<void> = Promise.resolve()
-  private db: SqliteDbHandle | null = null
-  private basePath = ':memory:'
-  private shardDbs = new WorkspaceShardLruCache<SqliteDbHandle>((db, wsId) => {
-    const prefix = `${wsId}\t`
-    for (const key of [...this.byPath.keys()]) {
-      if (key.startsWith(prefix)) this.byPath.delete(key)
-    }
-    this.hydratedWorkspaces.delete(wsId)
-    try {
-      db.close()
-    } catch {
-      /* ignore */
-    }
-  })
   private hydratedWorkspaces = new Set<string>()
   private inflightHydrations = new Map<string, Promise<void>>()
   private workspaceResolver?: () => string
   private policyGuard?: PolicyViewGuard
 
-  setSqlDriver(driver: SqlDriverPort | null) {
+  constructor(driver?: SqlDriverPort, opts?: { ownsDriver?: boolean }) {
+    if (driver) this.setSqlDriver(driver, opts)
+  }
+
+  setSqlDriver(driver: SqlDriverPort | null, opts?: { ownsDriver?: boolean }) {
+    this.closeOwnedDriver(driver)
     this.rootDriver = driver
+    this.ownsDriver = Boolean(driver && opts?.ownsDriver)
     this.byPath.clear()
     this.hydratedWorkspaces.clear()
     this.inflightHydrations.clear()
+    return this
+  }
+
+  private closeOwnedDriver(except?: SqlDriverPort | null) {
+    if (!this.rootDriver || this.rootDriver === except) return
+    const prev = this.rootDriver
+    const owned = this.ownsDriver
+    this.rootDriver = null
+    this.ownsDriver = false
+    if (owned) {
+      void prev.close().catch(() => undefined)
+    }
+  }
+
+  dispose() {
+    this.closeOwnedDriver()
   }
 
   hasSqlDriver(): boolean {
@@ -188,6 +182,7 @@ export class SavedViewsStore {
     const inflight = this.inflightHydrations.get(key)
     if (inflight) return inflight
     const task = (async () => {
+      await this.persistChain
       const driver = this.driverForWorkspace(ws)
       if (!driver) return
       const p = createSqlParams(driver.dialect)
@@ -211,12 +206,17 @@ export class SavedViewsStore {
   }
 
   getCacheStats(): { size: number; maxSize: number; workspaces: number } {
-    const sharded = this.basePath !== ':memory:' && isWorkspaceShardingEnabled()
-    const workspaces = sharded ? this.hydratedWorkspaces.size : this.byPath.size > 0 ? 1 : 0
+    const wsSet = new Set<string>(this.hydratedWorkspaces)
+    for (const key of this.byPath.keys()) {
+      const tab = key.indexOf('\t')
+      const ws = tab >= 0 ? key.slice(0, tab) : ''
+      wsSet.add(ws || '__root__')
+    }
+    const workspaces = wsSet.size
     return {
       size: workspaces,
-      maxSize: maxOpenWorkspaceShards(),
-      workspaces: this.hydratedWorkspaces.size,
+      maxSize: 64,
+      workspaces,
     }
   }
 
@@ -255,37 +255,8 @@ export class SavedViewsStore {
     return this.policyGuard.withWarmedPolicy(ws, accountId, recIds, fn)
   }
 
-  private isShardedWorkspace(workspaceId: string): boolean {
-    return Boolean(workspaceId.trim() && this.basePath !== ':memory:' && isWorkspaceShardingEnabled())
-  }
-
-  private dbForWorkspace(workspaceId: string): SqliteDbHandle | null {
-    if (this.rootDriver?.dialect === 'postgres') return null
-    const ws = workspaceId.trim()
-    if (this.isShardedWorkspace(ws)) {
-      return this.shardDbs.getOrCreate(ws, () =>
-        requireLocalSqliteBridge('core-file-system:saved-views').openWorkspaceBiuForBase(this.basePath, ws, {
-          foreignKeys: false,
-        }),
-      )
-    }
-    return this.db
-  }
-
-  private ensureWorkspaceHydrated(workspaceId: string) {
-    const ws = workspaceId.trim()
-    if (this.rootDriver) return
-    if (!this.isShardedWorkspace(ws) || this.hydratedWorkspaces.has(ws)) return
-    const db = this.dbForWorkspace(ws)
-    if (!db) return
-    this.hydratedWorkspaces.add(ws)
-    this.hydrateFromDb(db, ws)
-  }
-
   private resolveWorkspaceId(explicit?: string): string {
-    const ws = explicit !== undefined ? explicit : (this.workspaceResolver?.() ?? '')
-    if (ws) this.ensureWorkspaceHydrated(ws)
-    return ws
+    return explicit !== undefined ? explicit : (this.workspaceResolver?.() ?? '')
   }
 
   private isForeignOwned(prev: StoredView | undefined, accountId: string): boolean {
@@ -297,7 +268,6 @@ export class SavedViewsStore {
   getMemberView(workspaceId: string, viewId: string): StoredView | null {
     const id = viewId.trim()
     if (!id) return null
-    if (workspaceId) this.ensureWorkspaceHydrated(workspaceId)
     const list = this.byPath.get(bucketKey(workspaceId, WORKSPACE_MEMBERS_COLLECTION_PATH)) ?? []
     const hit = list.find((v) => String(v.id) === id)
     if (hit) return hit
@@ -334,7 +304,6 @@ export class SavedViewsStore {
     table?: TableRef,
     workspaceId = this.resolveWorkspaceId(),
   ): StoredView[] {
-    if (workspaceId) this.ensureWorkspaceHydrated(workspaceId)
     const path = normalizeCollectionPath(collectionPath)
     if (!path || path === '/' || path === VIEWS_COLLECTION_PATH) return []
     const key = bucketKey(workspaceId, path)
@@ -479,37 +448,6 @@ export class SavedViewsStore {
     }
   }
 
-  open(path = ':memory:') {
-    if (this.rootDriver?.dialect === 'postgres') {
-      throw new Error(SQLITE_DESKTOP_ONLY_ERROR)
-    }
-    assertSqliteAllowed()
-    this.shardDbs.clear()
-    this.hydratedWorkspaces.clear()
-    this.basePath = path
-    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
-    this.db = requireLocalSqliteBridge('core-file-system:saved-views').openAndMigrateBiu(path, {
-      foreignKeys: false,
-    })
-    this.hydrate()
-    return this
-  }
-
-  private hydrate() {
-    if (!this.db) return
-    this.byPath.clear()
-    this.hydrateFromDb(this.db)
-  }
-
-  private hydrateFromDb(db: SqliteDbHandle, onlyWorkspaceId?: string) {
-    const whereSql = onlyWorkspaceId ? ' WHERE workspace_id = ?' : ''
-    const params = onlyWorkspaceId ? [onlyWorkspaceId] : []
-    const rows = db
-      .prepare(`SELECT workspace_id, collection, view_id, payload_json, revision FROM saved_views${whereSql}`)
-      .all(...params) as ViewRow[]
-    this.applyHydratedRows(rows, onlyWorkspaceId)
-  }
-
   private applyHydratedRows(rows: ViewRow[], onlyWorkspaceId?: string) {
     if (onlyWorkspaceId) {
       const prefix = `${onlyWorkspaceId}\t`
@@ -626,59 +564,14 @@ export class SavedViewsStore {
   ) {
     if (!upserted.length && !removedKeys.length) return
     const driver = this.driverForWorkspace(workspaceId)
-    if (driver) {
-      const upCopy = upserted.map((v) => ({ ...v }))
-      const remCopy = [...removedKeys]
-      this.persistChain = this.persistChain
-        .then(() => this.persistDeltaWithDriverAsync(driver, collectionPath, upCopy, remCopy, workspaceId))
-        .catch((err) => {
-          console.warn('[saved-views] async persistDelta failed:', err)
-        })
-      return
-    }
-    const targetDb = this.dbForWorkspace(workspaceId)
-    if (!targetDb) return
-    const path = normalizeCollectionPath(collectionPath)
-    const now = Date.now()
-    const upsert = targetDb.prepare(
-      `INSERT INTO saved_views (workspace_id, collection, view_id, payload_json, updated_at, revision)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(workspace_id, collection, view_id) DO UPDATE SET
-         payload_json = excluded.payload_json,
-         updated_at = excluded.updated_at,
-         revision = excluded.revision`,
-    )
-    const delView = targetDb.prepare('DELETE FROM saved_views WHERE workspace_id = ? AND collection = ? AND view_id = ?')
-    const delRefs = targetDb.prepare(
-      `DELETE FROM content_refs WHERE collection = ? AND record_id = ? AND source = 'view-detail'`,
-    )
-    const insRef = targetDb.prepare(
-      `INSERT OR IGNORE INTO content_refs (collection, record_id, name, source) VALUES (?, ?, ?, 'view-detail')`,
-    )
-    runInSqliteSyncTx(targetDb, () => {
-      for (const view of upserted) {
-        const id = String(view.id ?? '').trim()
-        if (!id) continue
-        const rev = Math.max(1, Number(view.revision) || 1)
-        const storedPayload = stripTransientFields({ ...view, revision: rev })
-        upsert.run(workspaceId, path, id, JSON.stringify(storedPayload), now, rev)
-        const recId = viewRecordId(path, id)
-        if (recId) {
-          delRefs.run(VIEWS_COLLECTION_PATH, recId)
-          for (const name of recordSandboxFileNames({ views: view.detailViews, propViews: view.detailPropViews })) {
-            insRef.run(VIEWS_COLLECTION_PATH, recId, name)
-          }
-        }
-      }
-      for (const rawId of removedKeys) {
-        const viewId = String(rawId ?? '').trim()
-        if (viewId) {
-          delView.run(workspaceId, path, viewId)
-          const recId = viewRecordId(path, viewId)
-          if (recId) delRefs.run(VIEWS_COLLECTION_PATH, recId)
-        }
-      }
-    })
+    if (!driver) return
+    const upCopy = upserted.map((v) => ({ ...v }))
+    const remCopy = [...removedKeys]
+    this.persistChain = this.persistChain
+      .then(() => this.persistDeltaWithDriverAsync(driver, collectionPath, upCopy, remCopy, workspaceId))
+      .catch((err) => {
+        console.warn('[saved-views] async persistDelta failed:', err)
+      })
   }
 
   private workspacePaths(workspaceId: string): string[] {
@@ -706,7 +599,6 @@ export class SavedViewsStore {
       if (key.startsWith(prefix)) this.byPath.delete(key)
     }
     this.hydratedWorkspaces.delete(workspaceId)
-    this.shardDbs.delete(workspaceId)
   }
 
   viewsFor(collectionPath: string, accountId = '', workspaceId = this.resolveWorkspaceId()): StoredView[] {
@@ -1567,30 +1459,20 @@ export function viewsCollection(
         },
       },
     },
-    list: () => {
-      if (!store.hasSqlDriver()) return list()
-      return store.runWithWarmedPolicyAsync(accountId(), () => list())
-    },
-    get: (id) => {
-      if (!store.hasSqlDriver()) return store.rowById(id, tables(), accountId())
-      return store.runWithWarmedPolicyAsync(accountId(), () => store.rowById(id, tables(), accountId()))
-    },
-    update: (id, patch) => {
-      if (!store.hasSqlDriver()) return store.write(id, patch, accountId(), tables())
-      return store.runWithWarmedPolicyAsync(accountId(), async () => {
+    list: () => store.runWithWarmedPolicyAsync(accountId(), () => list()),
+    get: (id) => store.runWithWarmedPolicyAsync(accountId(), () => store.rowById(id, tables(), accountId())),
+    update: (id, patch) =>
+      store.runWithWarmedPolicyAsync(accountId(), async () => {
         const row = store.write(id, patch, accountId(), tables())
         await store.flushAsync()
         return row
-      })
-    },
-    create: (rows) => {
-      if (!store.hasSqlDriver()) return rows.map((fields) => store.create(fields, tables(), accountId()))
-      return store.runWithWarmedPolicyAsync(accountId(), async () => {
+      }),
+    create: (rows) =>
+      store.runWithWarmedPolicyAsync(accountId(), async () => {
         const created = rows.map((fields) => store.create(fields, tables(), accountId()))
         await store.flushAsync()
         return created
-      })
-    },
+      }),
     remove: async (query) => {
       return store.runWithWarmedPolicyAsync(accountId(), async () => {
         const ids = query.ids ?? []
