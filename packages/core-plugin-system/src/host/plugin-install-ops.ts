@@ -89,10 +89,7 @@ export async function copyReferencedPluginAssets(opts: {
 async function resolveWorkspaceIdAsync(account: ReturnType<PluginStoreInternals['accountStore']>): Promise<string> {
   const reqWs = currentRequestWorkspaceId()
   if (reqWs) return reqWs
-  const active =
-    typeof account?.activeWorkspaceIdAsync === 'function'
-      ? await account.activeWorkspaceIdAsync()
-      : account?.activeWorkspaceId?.()
+  const active = await account?.activeWorkspaceIdAsync?.()
   return String(active ?? '').trim()
 }
 
@@ -101,12 +98,8 @@ async function isAccountMemberAsync(
   accountId: string,
   workspaceId: string,
 ): Promise<boolean> {
-  if (!accountId || !workspaceId || !account) return false
-  return Boolean(
-    typeof account.isMemberAsync === 'function'
-      ? await account.isMemberAsync(accountId, workspaceId)
-      : account.isMember?.(accountId, workspaceId),
-  )
+  if (!accountId || !workspaceId || typeof account?.isMemberAsync !== 'function') return false
+  return Boolean(await account.isMemberAsync(accountId, workspaceId))
 }
 
 async function setPluginLoadSafeAsync(
@@ -116,11 +109,7 @@ async function setPluginLoadSafeAsync(
   id: string,
   loaded: boolean,
 ): Promise<void> {
-  if (typeof account?.setPluginLoadAsync === 'function') {
-    await account.setPluginLoadAsync(accountId, workspaceId, id, loaded)
-  } else {
-    account?.setPluginLoad?.(accountId, workspaceId, id, loaded)
-  }
+  await account?.setPluginLoadAsync?.(accountId, workspaceId, id, loaded)
 }
 
 /** 检查跨所有工作区是否仍有活跃安装或启用规则（同时检查 plugin_user_installs 与 resource_activations）。 */
@@ -139,25 +128,16 @@ async function isPluginActiveAcrossWorkspacesAsync(
     return true
   }
   const hasAnyInstall = async (enabledOnly: boolean) =>
-    typeof account.hasAnyUserPluginInstallAsync === 'function'
-      ? await account.hasAnyUserPluginInstallAsync(id, enabledOnly)
-      : Boolean(account.hasAnyUserPluginInstall?.(id, enabledOnly))
+    Boolean(await account.hasAnyUserPluginInstallAsync?.(id, enabledOnly))
   if (!exclude?.workspaceId && !exclude?.accountId) {
     if (await hasAnyInstall(true)) return true
-    const loaded =
-      typeof account.loadedPluginIdsAsync === 'function'
-        ? await account.loadedPluginIdsAsync()
-        : account.loadedPluginIds?.() ?? []
+    const loaded = (await account.loadedPluginIdsAsync?.()) ?? []
     if (loaded.includes(id)) return true
   } else {
     const actorWs = exclude.workspaceId?.trim() ?? ''
     const actorAcct = exclude.accountId?.trim() ?? ''
     const actorInstall =
-      actorWs && actorAcct
-        ? typeof account.getUserPluginInstallAsync === 'function'
-          ? await account.getUserPluginInstallAsync(actorAcct, actorWs, id)
-          : account.getUserPluginInstall?.(actorAcct, actorWs, id)
-        : null
+      actorWs && actorAcct ? (await account.getUserPluginInstallAsync?.(actorAcct, actorWs, id)) ?? null : null
     const actorHasOwnEnabled = Boolean(actorInstall?.enabled)
     if (!actorHasOwnEnabled && (await hasAnyInstall(true))) {
       return true
@@ -264,36 +244,23 @@ export async function packLockedOp(
   const account = store.accountStore()
   const actorWorkspaceId = await resolveWorkspaceIdAsync(account)
   const actorHasInstall =
-    actorAccountId && actorWorkspaceId && account
-      ? typeof account.hasUserPluginInstallAsync === 'function'
-        ? await account.hasUserPluginInstallAsync(actorAccountId, actorWorkspaceId, manifest.id)
-        : Boolean(account.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, manifest.id))
+    actorAccountId && actorWorkspaceId && typeof account?.hasUserPluginInstallAsync === 'function'
+      ? await account.hasUserPluginInstallAsync(actorAccountId, actorWorkspaceId, manifest.id)
       : false
   if (actorHasInstall && account) {
-    const prev =
-      typeof account.getUserPluginInstallAsync === 'function'
-        ? await account.getUserPluginInstallAsync(actorAccountId, actorWorkspaceId, manifest.id)
-        : account.getUserPluginInstall?.(actorAccountId, actorWorkspaceId, manifest.id)
+    const prev = await account.getUserPluginInstallAsync?.(actorAccountId, actorWorkspaceId, manifest.id)
     const installPayload = {
       versionHash: codeVersion,
       versionLabel: releaseSnap.entry.label,
       manifest: packedManifest,
       enabled: prev?.enabled !== false,
     }
-    if (typeof account.setUserPluginInstallAsync === 'function') {
-      await account.setUserPluginInstallAsync(actorAccountId, actorWorkspaceId, manifest.id, installPayload)
-    } else {
-      account.setUserPluginInstall?.(actorAccountId, actorWorkspaceId, manifest.id, installPayload)
-    }
+    await account.setUserPluginInstallAsync?.(actorAccountId, actorWorkspaceId, manifest.id, installPayload)
   } else if (!rbacEnforced() && store.getState().pinnedVersions[manifest.id]) {
     await store.setLocalPinnedVersion(manifest.id, codeVersion)
   }
   // 运行中才重新挂载（兼顾本地 store.json 与 SQLite 激活态 / hub 当前挂载态）；挂载失败不能留在运行中。
-  const loadedIds = rbacEnforced()
-    ? typeof account?.loadedPluginIdsAsync === 'function'
-      ? await account.loadedPluginIdsAsync()
-      : account?.loadedPluginIds?.() ?? []
-    : []
+  const loadedIds = rbacEnforced() ? (await account?.loadedPluginIdsAsync?.()) ?? [] : []
   const active =
     store.isEnabled(manifest.id) ||
     Boolean(store.hub()?.snapshot?.()?.plugins?.some((row) => row.id === manifest.id)) ||
@@ -338,9 +305,7 @@ export async function installVersionOp(
   const workspaceId = await resolveWorkspaceIdAsync(account)
   const hasAccountMember = await isAccountMemberAsync(account, accountId, workspaceId)
   const existingInstall = hasAccountMember
-    ? (typeof account?.getUserPluginInstallAsync === 'function'
-        ? await account.getUserPluginInstallAsync(accountId, workspaceId, id)
-        : account?.getUserPluginInstall?.(accountId, workspaceId, id)) ?? null
+    ? (await account?.getUserPluginInstallAsync?.(accountId, workspaceId, id)) ?? null
     : null
 
   await store.ensureLegacyReleaseCaptured(id)
@@ -409,11 +374,7 @@ export async function installVersionOp(
         manifest: resolved.entry.manifest,
         enabled: true,
       }
-      if (typeof account?.setUserPluginInstallAsync === 'function') {
-        await account.setUserPluginInstallAsync(accountId, workspaceId, id, installPayload)
-      } else {
-        account?.setUserPluginInstall?.(accountId, workspaceId, id, installPayload)
-      }
+      await account?.setUserPluginInstallAsync?.(accountId, workspaceId, id, installPayload)
       await setPluginLoadSafeAsync(account, accountId, workspaceId, id, true)
     } catch (error) {
       try {
@@ -423,17 +384,9 @@ export async function installVersionOp(
           manifest: existingInstall?.manifest ?? resolved.entry.manifest,
           enabled: false,
         }
-        if (typeof account?.setUserPluginInstallAsync === 'function') {
-          await account.setUserPluginInstallAsync(accountId, workspaceId, id, rollbackPayload)
-        } else {
-          account?.setUserPluginInstall?.(accountId, workspaceId, id, rollbackPayload)
-        }
+        await account?.setUserPluginInstallAsync?.(accountId, workspaceId, id, rollbackPayload)
       } catch {
-        if (typeof account?.setUserPluginInstallEnabledAsync === 'function') {
-          await account.setUserPluginInstallEnabledAsync(accountId, workspaceId, id, false)
-        } else {
-          account?.setUserPluginInstallEnabled?.(accountId, workspaceId, id, false)
-        }
+        await account?.setUserPluginInstallEnabledAsync?.(accountId, workspaceId, id, false)
       }
       const stillLoadedElsewhere = await isPluginActiveAcrossWorkspacesAsync(store, account, id)
       if ((await store.isTakenDownAsync(id)) || (mountedInThisCall && !stillLoadedElsewhere)) {
@@ -487,9 +440,7 @@ export async function openPluginOp(store: PluginStoreInternals, id: string, opts
   const workspaceId = await resolveWorkspaceIdAsync(account)
   const hasAccountMember = await isAccountMemberAsync(account, accountId, workspaceId)
   const existingInstall = hasAccountMember
-    ? (typeof account?.getUserPluginInstallAsync === 'function'
-        ? await account.getUserPluginInstallAsync(accountId, workspaceId, id)
-        : account?.getUserPluginInstall?.(accountId, workspaceId, id)) ?? null
+    ? (await account?.getUserPluginInstallAsync?.(accountId, workspaceId, id)) ?? null
     : null
 
   if (!existingInstall && !(await store.isPublicPluginAsync(id))) {
@@ -531,11 +482,7 @@ export async function openPluginOp(store: PluginStoreInternals, id: string, opts
           manifest: captured.manifest,
           enabled: true,
         }
-        if (typeof account?.setUserPluginInstallAsync === 'function') {
-          await account.setUserPluginInstallAsync(accountId, workspaceId, id, installPayload)
-        } else {
-          account?.setUserPluginInstall?.(accountId, workspaceId, id, installPayload)
-        }
+        await account?.setUserPluginInstallAsync?.(accountId, workspaceId, id, installPayload)
       }
       await setPluginLoadSafeAsync(account, accountId, workspaceId, id, true)
     } catch (error) {
@@ -547,17 +494,9 @@ export async function openPluginOp(store: PluginStoreInternals, id: string, opts
             manifest: captured.manifest,
             enabled: false,
           }
-          if (typeof account?.setUserPluginInstallAsync === 'function') {
-            await account.setUserPluginInstallAsync(accountId, workspaceId, id, rollbackPayload)
-          } else {
-            account?.setUserPluginInstall?.(accountId, workspaceId, id, rollbackPayload)
-          }
+          await account?.setUserPluginInstallAsync?.(accountId, workspaceId, id, rollbackPayload)
         } catch {
-          if (typeof account?.setUserPluginInstallEnabledAsync === 'function') {
-            await account.setUserPluginInstallEnabledAsync(accountId, workspaceId, id, false)
-          } else {
-            account?.setUserPluginInstallEnabled?.(accountId, workspaceId, id, false)
-          }
+          await account?.setUserPluginInstallEnabledAsync?.(accountId, workspaceId, id, false)
         }
       }
       if (!(await isPluginActiveAcrossWorkspacesAsync(store, account, id))) {
@@ -606,11 +545,7 @@ export async function uninstallMyInstallOp(store: PluginStoreInternals, id: stri
   const account = store.accountStore()
   const workspaceId = await resolveWorkspaceIdAsync(account)
   if (await isAccountMemberAsync(account, accountId, workspaceId)) {
-    if (typeof account?.removeUserPluginInstallAsync === 'function') {
-      await account.removeUserPluginInstallAsync(accountId, workspaceId, id)
-    } else {
-      account?.removeUserPluginInstall?.(accountId, workspaceId, id)
-    }
+    await account?.removeUserPluginInstallAsync?.(accountId, workspaceId, id)
     const still = await isPluginActiveAcrossWorkspacesAsync(store, account, id)
     if (!still) {
       await store.hub().drop(id)
@@ -677,17 +612,11 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
   await store.ensureLegacyReleaseCaptured(id)
   const actorIsMember = await isAccountMemberAsync(account, actorAccountId, actorWorkspaceId)
   const actorHasInstall =
-    actorIsMember && account
-      ? typeof account.hasUserPluginInstallAsync === 'function'
-        ? await account.hasUserPluginInstallAsync(actorAccountId, actorWorkspaceId, id)
-        : Boolean(account.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id))
+    actorIsMember && typeof account?.hasUserPluginInstallAsync === 'function'
+      ? await account.hasUserPluginInstallAsync(actorAccountId, actorWorkspaceId, id)
       : false
   if (actorHasInstall && account) {
-    if (typeof account.removeUserPluginInstallAsync === 'function') {
-      await account.removeUserPluginInstallAsync(actorAccountId, actorWorkspaceId, id)
-    } else {
-      account.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
-    }
+    await account.removeUserPluginInstallAsync?.(actorAccountId, actorWorkspaceId, id)
   }
   if (actorWorkspaceId && account?.activations?.deleteResourceForWorkspaceAsync) {
     await account.activations.deleteResourceForWorkspaceAsync(actorWorkspaceId, 'plugin', id)
@@ -697,10 +626,8 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
     await account.activations.deleteResourceAsync('plugin', id, actorWorkspaceId)
   } else if (actorWorkspaceId && account?.activations?.deleteResource) {
     account.activations.deleteResource('plugin', id, actorWorkspaceId)
-  } else if (typeof account?.forgetPluginLoadsAsync === 'function') {
-    await account.forgetPluginLoadsAsync(id)
   } else {
-    account?.forgetPluginLoads?.(id)
+    await account?.forgetPluginLoadsAsync?.(id)
   }
   const dest = store.pluginPath(id)
   if (isPathInside(store.pluginDir, dest) && !isPathInside(store.sandboxDir, dest)) {
@@ -714,10 +641,7 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
     if (hasDest) await rm(dest, { recursive: true, force: true })
   }
   // 若当前没有其他活跃的锁定用户或其他空间的启用激活，则卸载 hub；否则保持从不可变版本仓挂载，不中断其他空间/已安装用户
-  const activeUserVer =
-    typeof account?.anyActiveUserPluginVersionAsync === 'function'
-      ? await account.anyActiveUserPluginVersionAsync(id)
-      : account?.anyActiveUserPluginVersion?.(id)
+  const activeUserVer = (await account?.anyActiveUserPluginVersionAsync?.(id)) ?? null
   const hasActiveElsewhere = await isPluginActiveAcrossWorkspacesAsync(store, account, id)
   const resolvedActive =
     (activeUserVer ? await store.versionStore.resolveReleaseAsync(id, activeUserVer) : null) ??
@@ -741,17 +665,10 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
     delete lastRunAt[id]
     return { ...prev, lastRunAt }
   })
-  const hasAnyUserInstall =
-    typeof account?.hasAnyUserPluginInstallAsync === 'function'
-      ? await account.hasAnyUserPluginInstallAsync(id, false)
-      : Boolean(account?.hasAnyUserPluginInstall?.(id, false))
+  const hasAnyUserInstall = Boolean(await account?.hasAnyUserPluginInstallAsync?.(id, false))
   const stillReferenced = hasAnyUserInstall || (await isPluginActiveAcrossWorkspacesAsync(store, account, id))
   if (!stillReferenced) {
-    if (typeof account?.removePluginPackageAsync === 'function') {
-      await account.removePluginPackageAsync(currentAccountId(), id)
-    } else {
-      account?.removePluginPackage?.(currentAccountId(), id)
-    }
+    await account?.removePluginPackageAsync?.(currentAccountId(), id)
   }
   const isGlobalPlugin = store.isBuiltin(id) || (await store.isPublicPluginAsync(id))
   store.broadcastPluginUpdate(

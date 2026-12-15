@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import { Context, Service } from 'cordis'
-import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import { CLOUD_HOST_PLUGIN_ERROR, PluginStoreService } from './store.ts'
@@ -15,8 +15,8 @@ import { linkActiveReleaseAsync } from './plugin-manifest-io.ts'
 import { buildZipArchiveAsync } from './zip.ts'
 
 function attachRealAccountService(ctx: Context, sqlitePath: string) {
-  const db = openAndMigrateBiu(sqlitePath)
-  const store = new CollabStore(db)
+  const driver = new SqliteAsyncDriver({ path: sqlitePath })
+  const store = new CollabStore(driver)
   class RealAccountService extends Service {
     store = store
     constructor(c: Context) {
@@ -24,7 +24,7 @@ function attachRealAccountService(ctx: Context, sqlitePath: string) {
     }
   }
   new RealAccountService(ctx)
-  return { db, store, close: () => db.close() }
+  return { driver, store, close: () => driver.close() }
 }
 
 function stubHub(ctx: Context, opts?: { adoptDelayMs?: number }) {
@@ -54,7 +54,7 @@ test('C1: installVersion vs takedownPlugin race and setPluginLoad failure rollba
   const dir = await mkdtemp(join(tmpdir(), 'inv-c1-takedown-'))
   const prevOnline = process.env.BIU_ONLINE
   const prevAdmin = process.env.BIU_SUPER_ADMIN_EMAIL
-  let closeDb: (() => void) | null = null
+  let closeDb: (() => Promise<void>) | null = null
   try {
     process.env.BIU_ONLINE = '1'
     process.env.BIU_SUPER_ADMIN_EMAIL = 'admin@biu.test'
@@ -71,10 +71,10 @@ test('C1: installVersion vs takedownPlugin race and setPluginLoad failure rollba
       join(dir, '.plugin-dev'),
     ).open()
 
-    const admin = account.login('admin@biu.test', '123456')
-    const alice = account.register('Alice', Date.now(), '123456', 'alice-c1@biu.test')
-    const ws = account.createWorkspace(alice.id, 'C1 Space', Date.now())
-    account.addMember(alice.id, ws.id, admin.id)
+    const admin = await account.loginAsync('admin@biu.test', '123456')
+    const alice = await account.registerAsync('Alice', Date.now(), '123456', 'alice-c1@biu.test')
+    const ws = await account.createWorkspaceAsync(alice.id, 'C1 Space', Date.now())
+    await account.addMemberAsync(alice.id, ws.id, admin.id)
 
     await runWithAccount(alice.id, () =>
       runWithRequestWorkspace(ws.id, async () => {
@@ -84,7 +84,7 @@ test('C1: installVersion vs takedownPlugin race and setPluginLoad failure rollba
           headless: true,
           webJs: `export const name = 'race-takedown'\nexport function apply() { return 'ok' }\n`,
         })
-        account.attach(ws.id, '/plugins', 'race-takedown', Date.now(), { accessMode: 'members' })
+        await account.attachAsync(ws.id, '/plugins', 'race-takedown', Date.now(), { accessMode: 'members' })
         await store.pack('race-takedown')
       }),
     )
@@ -98,21 +98,14 @@ test('C1: installVersion vs takedownPlugin race and setPluginLoad failure rollba
       runWithRequestWorkspace(ws.id, () => store.takedownPlugin('race-takedown', 'compliance')),
     )
     await Promise.all([installTask, takedownTask])
-    assert.equal(store.isTakenDown('race-takedown'), true)
+    assert.equal(await store.isTakenDownAsync('race-takedown'), true)
     assert.equal(mounted.has('race-takedown'), false)
-    assert.equal(account.canAccessPlugin(alice.id, ws.id, 'race-takedown'), false)
+    assert.equal(await account.canAccessPluginAsync(alice.id, ws.id, 'race-takedown'), false)
 
     // 2. Rollback check: if setPluginLoad throws AFTER mountFromDisk succeeded, both hub mount and user install enabled=true are rolled back
     await runWithAccount(admin.id, () =>
       runWithRequestWorkspace(ws.id, () => store.liftTakedown('race-takedown')),
     )
-    const origSetPluginLoad = account.setPluginLoad.bind(account)
-    account.setPluginLoad = ((...args: Parameters<typeof account.setPluginLoad>) => {
-      if (args[3] === true) {
-        throw new Error('simulated 403 setPluginLoad failure')
-      }
-      return origSetPluginLoad(...args)
-    }) as typeof account.setPluginLoad
     const origSetPluginLoadAsync = account.setPluginLoadAsync.bind(account)
     account.setPluginLoadAsync = (async (...args: Parameters<typeof account.setPluginLoadAsync>) => {
       if (args[3] === true) {
@@ -127,10 +120,10 @@ test('C1: installVersion vs takedownPlugin race and setPluginLoad failure rollba
       }),
     )
     assert.equal(mounted.has('race-takedown'), false, 'hub.drop must roll back mount on setPluginLoad failure')
-    const installRow = account.getUserPluginInstall(alice.id, ws.id, 'race-takedown')
+    const installRow = await account.getUserPluginInstallAsync(alice.id, ws.id, 'race-takedown')
     assert.equal(installRow?.enabled ?? false, false, 'plugin_user_installs.enabled must be rolled back to false')
   } finally {
-    closeDb?.()
+    await closeDb?.()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
     if (prevAdmin === undefined) delete process.env.BIU_SUPER_ADMIN_EMAIL
@@ -233,7 +226,7 @@ test('C4: cloud import blocks case-variant Host.js and sandbox write rejects dan
   const dir = await mkdtemp(join(tmpdir(), 'inv-c4-gates-'))
   const outsideDir = await mkdtemp(join(tmpdir(), 'inv-c4-outside-'))
   const prevOnline = process.env.BIU_ONLINE
-  let closeDb: (() => void) | null = null
+  let closeDb: (() => Promise<void>) | null = null
   try {
     process.env.BIU_ONLINE = '1'
     const ctx = new Context()
@@ -248,8 +241,8 @@ test('C4: cloud import blocks case-variant Host.js and sandbox write rejects dan
       join(dir, '.plugin-dev'),
     ).open()
 
-    const dev = account.register('DevC4', Date.now(), '123456', 'dev-c4@biu.test')
-    const ws = account.createWorkspace(dev.id, 'C4 Space', Date.now())
+    const dev = await account.registerAsync('DevC4', Date.now(), '123456', 'dev-c4@biu.test')
+    const ws = await account.createWorkspaceAsync(dev.id, 'C4 Space', Date.now())
 
     // (a) Upload ZIP containing uppercase Host.js in cloud mode -> must be blocked and NOT archived
     const mixedCaseHostZip = await buildZipArchiveAsync([
@@ -304,7 +297,7 @@ test('C4: cloud import blocks case-variant Host.js and sandbox write rejects dan
       }),
     )
   } finally {
-    closeDb?.()
+    await closeDb?.()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
     await rm(dir, { recursive: true, force: true })
@@ -316,7 +309,7 @@ test('C7: uninstalling or failing openPlugin/pack in Workspace A does not wipe W
   const dir = await mkdtemp(join(tmpdir(), 'inv-c7-isolation-'))
   const prevOnline = process.env.BIU_ONLINE
   const prevAdmin = process.env.BIU_SUPER_ADMIN_EMAIL
-  let closeDb: (() => void) | null = null
+  let closeDb: (() => Promise<void>) | null = null
   try {
     process.env.BIU_ONLINE = '1'
     process.env.BIU_SUPER_ADMIN_EMAIL = 'admin@biu.test'
@@ -324,7 +317,7 @@ test('C7: uninstalling or failing openPlugin/pack in Workspace A does not wipe W
     const ctx = new Context()
     const mounted = stubHub(ctx)
     const attached = attachRealAccountService(ctx, join(dir, 'biu.sqlite'))
-    const { db, store: account } = attached
+    const { driver, store: account } = attached
     closeDb = attached.close
     const store = new PluginStoreService(
       ctx,
@@ -333,10 +326,10 @@ test('C7: uninstalling or failing openPlugin/pack in Workspace A does not wipe W
       join(dir, '.plugin-dev'),
     ).open()
 
-    const alice = account.register('AliceA', Date.now(), '123456', 'alice-c7@biu.test')
-    const bob = account.register('BobB', Date.now(), '123456', 'bob-c7@biu.test')
-    const wsA = account.createWorkspace(alice.id, 'SpaceA', Date.now())
-    const wsB = account.createWorkspace(bob.id, 'SpaceB', Date.now())
+    const alice = await account.registerAsync('AliceA', Date.now(), '123456', 'alice-c7@biu.test')
+    const bob = await account.registerAsync('BobB', Date.now(), '123456', 'bob-c7@biu.test')
+    const wsA = await account.createWorkspaceAsync(alice.id, 'SpaceA', Date.now())
+    const wsB = await account.createWorkspaceAsync(bob.id, 'SpaceB', Date.now())
 
     // Alice creates and packs plugin 'shared-tool' in wsA, and mounts it
     await runWithAccount(alice.id, () =>
@@ -347,7 +340,7 @@ test('C7: uninstalling or failing openPlugin/pack in Workspace A does not wipe W
           headless: true,
           webJs: `export const name = 'shared-tool'\nexport function apply() { return 'V1' }\n`,
         })
-        account.attach(wsA.id, '/plugins', 'shared-tool', Date.now(), { accessMode: 'members' })
+        await account.attachAsync(wsA.id, '/plugins', 'shared-tool', Date.now(), { accessMode: 'members' })
         await store.pack('shared-tool')
         await store.openPlugin('shared-tool')
       }),
@@ -356,7 +349,7 @@ test('C7: uninstalling or failing openPlugin/pack in Workspace A does not wipe W
 
     // Bob activates 'shared-tool' in wsB ONLY via resource_activations (no plugin_user_installs row)
     // and wsB has plugin_workspace_config & plugin_assignments rows
-    account.activations.setRule({
+    await account.activations.setRuleAsync({
       workspaceId: wsB.id,
       resourceKind: 'plugin',
       resourceId: 'shared-tool',
@@ -365,14 +358,16 @@ test('C7: uninstalling or failing openPlugin/pack in Workspace A does not wipe W
       enabled: true,
       updatedBy: bob.id,
     })
-    db.prepare(
+    await driver.execute(
       `INSERT INTO plugin_workspace_config (workspace_id, plugin_id, config_json, updated_by, updated_at)
        VALUES (?, ?, ?, ?, ?)`,
-    ).run(wsB.id, 'shared-tool', '{"theme":"ocean"}', bob.id, Date.now())
-    db.prepare(
+      [wsB.id, 'shared-tool', '{"theme":"ocean"}', bob.id, Date.now()],
+    )
+    await driver.execute(
       `INSERT INTO plugin_assignments (workspace_id, plugin_id, plugin_version, subject_type, subject_id, created_by, created_at)
        VALUES (?, ?, '', 'account', ?, ?, ?)`,
-    ).run(wsB.id, 'shared-tool', bob.id, bob.id, Date.now())
+      [wsB.id, 'shared-tool', bob.id, bob.id, Date.now()],
+    )
 
     // Alice uninstalls 'shared-tool' in wsA:
     // 1. wsA's activations are cleared;
@@ -385,20 +380,22 @@ test('C7: uninstalling or failing openPlugin/pack in Workspace A does not wipe W
       }),
     )
 
-    assert.equal(account.activations.hasAnyEnabledRule(wsA.id, 'plugin', 'shared-tool'), false)
+    assert.equal(await account.activations.hasAnyEnabledRuleAsync(wsA.id, 'plugin', 'shared-tool'), false)
     assert.equal(
-      account.activations.hasAnyEnabledRule(wsB.id, 'plugin', 'shared-tool'),
+      await account.activations.hasAnyEnabledRuleAsync(wsB.id, 'plugin', 'shared-tool'),
       true,
       'Workspace B activation must survive Workspace A uninstall',
     )
     assert.equal(mounted.has('shared-tool'), true, 'HubService must not drop plugin while Workspace B has active rules')
-    const wsBCfg = db
-      .prepare('SELECT config_json FROM plugin_workspace_config WHERE workspace_id = ? AND plugin_id = ?')
-      .get(wsB.id, 'shared-tool') as { config_json?: string } | undefined
+    const wsBCfg = await driver.queryOne<{ config_json?: string }>(
+      'SELECT config_json FROM plugin_workspace_config WHERE workspace_id = ? AND plugin_id = ?',
+      [wsB.id, 'shared-tool'],
+    )
     assert.equal(wsBCfg?.config_json, '{"theme":"ocean"}', 'Workspace B plugin_workspace_config must survive')
-    const wsBAssign = db
-      .prepare('SELECT 1 AS ok FROM plugin_assignments WHERE workspace_id = ? AND plugin_id = ?')
-      .get(wsB.id, 'shared-tool') as { ok?: number } | undefined
+    const wsBAssign = await driver.queryOne<{ ok?: number }>(
+      'SELECT 1 AS ok FROM plugin_assignments WHERE workspace_id = ? AND plugin_id = ?',
+      [wsB.id, 'shared-tool'],
+    )
     assert.equal(Boolean(wsBAssign?.ok), true, 'Workspace B plugin_assignments must survive')
 
     // Also verify failing openPlugin in wsA does NOT drop hub mount while wsB has active resource_activations
@@ -417,7 +414,7 @@ test('C7: uninstalling or failing openPlugin/pack in Workspace A does not wipe W
       ;(ctx.hub as unknown as { adopt: (e: unknown) => Promise<void> }).adopt = origAdopt
     }
   } finally {
-    closeDb?.()
+    await closeDb?.()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
     if (prevAdmin === undefined) delete process.env.BIU_SUPER_ADMIN_EMAIL

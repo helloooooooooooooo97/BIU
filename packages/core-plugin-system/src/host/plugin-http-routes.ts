@@ -304,10 +304,8 @@ export function registerPluginStoreRoutes(ctx: Context, store: PluginStoreServic
     route.res.setHeader('vary', mergeVaryHeader(route.res.getHeader('vary'), 'Accept-Language, X-Biu-Locale'))
     const account = getAccountService(ctx)?.store
     const isMember =
-      accountId && workspaceId && account
-        ? typeof account.isMemberAsync === 'function'
-          ? await account.isMemberAsync(accountId, workspaceId)
-          : account.isMember?.(accountId, workspaceId)
+      accountId && workspaceId && typeof account?.isMemberAsync === 'function'
+        ? await account.isMemberAsync(accountId, workspaceId)
         : false
     const canManagePackages = !rbacEnforced() || Boolean(isMember)
     const visible = (await store.list()).filter((item) => !item.builtin && !store.isBuiltin(item.id))
@@ -318,10 +316,8 @@ export function registerPluginStoreRoutes(ctx: Context, store: PluginStoreServic
           (await readPluginLocales(store.sandboxPath(item.id)))
         const localized = localizePluginMetadata({ name: item.name, blurb: item.blurb, locales }, locale)
         const assigned = Boolean(
-          accountId && workspaceId && account
-            ? typeof account.canAccessPluginAsync === 'function'
-              ? await account.canAccessPluginAsync(accountId, workspaceId, item.id)
-              : account.canAccessPlugin?.(accountId, workspaceId, item.id)
+          accountId && workspaceId && typeof account?.canAccessPluginAsync === 'function'
+            ? await account.canAccessPluginAsync(accountId, workspaceId, item.id)
             : false,
         )
         return {

@@ -336,23 +336,23 @@ test('Cloud PG mode: RBAC checks and plugin lifecycle ops use async AccountStore
   assert.ok(asyncCalls.some((c) => c.startsWith('collectionRecordOwnersAsync:')))
 })
 
-test('viewerCanReadSourceRecordAsync and viewerCanManageSourceAsync fall back to sync methods on minimal test stubs', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'plugin-rbac-sync-stub-'))
+test('viewerCanReadSourceRecordAsync and viewerCanManageSourceAsync work with minimal async stubs', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'plugin-rbac-async-stub-'))
   tempDirs.push(dir)
   process.env.BIU_ONLINE = '1'
 
   const ctx = new Context()
   stubHub(ctx)
 
-  class MinimalSyncStubAccount extends Service {
+  class MinimalAsyncStubAccount extends Service {
     store = {
-      isSuperAdmin: () => false,
-      isMember: (acc: string, ws: string) => acc === 'ada' && ws === 'ws-1',
-      isRecordTakenByOtherWorkspace: (_ws: string, _col: string, id: string) => id === 'taken',
-      collectionRecordOwners: () => new Map([['owned-plugin', 'ada']]),
-      tenantForRecord: () => null,
+      isSuperAdminAsync: async () => false,
+      isMemberAsync: async (acc: string, ws: string) => acc === 'ada' && ws === 'ws-1',
+      isRecordTakenByOtherWorkspaceAsync: async (_ws: string, _col: string, id: string) => id === 'taken',
+      collectionRecordOwnersAsync: async () => new Map([['owned-plugin', 'ada']]),
+      tenantForRecordAsync: async () => null,
       authorization: {
-        authorize: (actor: { accountId: string }, action: string) => ({
+        authorizeAsync: async (actor: { accountId: string }, action: string) => ({
           allowed: actor.accountId === 'ada' && (action === 'resource:read' || action === 'resource:update'),
         }),
       },
@@ -361,7 +361,7 @@ test('viewerCanReadSourceRecordAsync and viewerCanManageSourceAsync fall back to
       super(c, 'account')
     }
   }
-  new MinimalSyncStubAccount(ctx)
+  new MinimalAsyncStubAccount(ctx)
 
   const store = new PluginStoreService(
     ctx,

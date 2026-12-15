@@ -53,10 +53,8 @@ async function readmeDirAsync(store: PluginStoreInternals, id: string) {
   const workspaceId = currentRequestWorkspaceId()
   const account = store.accountStore()
   const pinnedFromAccount =
-    accountId && workspaceId && account
-      ? typeof account.pinnedPluginVersionAsync === 'function'
-        ? await account.pinnedPluginVersionAsync(accountId, workspaceId, id)
-        : account.pinnedPluginVersion?.(accountId, workspaceId, id)
+    accountId && workspaceId && typeof account?.pinnedPluginVersionAsync === 'function'
+      ? await account.pinnedPluginVersionAsync(accountId, workspaceId, id)
       : null
   const pinned = pinnedFromAccount || store.getState().pinnedVersions[id]
   if (pinned) {

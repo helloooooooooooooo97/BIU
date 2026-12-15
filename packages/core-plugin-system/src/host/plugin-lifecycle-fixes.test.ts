@@ -154,29 +154,29 @@ test('readInstalledFile blocks arbitrary unapproved version hash in RBAC mode an
     const keyOf = (a: string, w: string, id: string) => `${a}:${w}:${id}`
     class StubAccount extends Service {
       store = {
-        isMember: () => true,
-        isSuperAdmin: () => false,
-        isRecordTakenByOtherWorkspace: () => false,
+        isMemberAsync: async () => true,
+        isSuperAdminAsync: async () => false,
+        isRecordTakenByOtherWorkspaceAsync: async () => false,
         authorization: {
-          authorize: ({ accountId }: { accountId: string }) => ({ allowed: accountId === 'author' }),
+          authorizeAsync: async ({ accountId }: { accountId: string }) => ({ allowed: accountId === 'author' }),
         },
-        pluginLoadsFor: (a: string, w: string) => [...(loads.get(`${a}:${w}`) ?? [])],
-        loadedPluginIds: () => [...new Set([...loads.values()].flatMap((s) => [...s]))],
-        setPluginLoad: (a: string, w: string, id: string, on: boolean) => {
+        pluginLoadsForAsync: async (a: string, w: string) => [...(loads.get(`${a}:${w}`) ?? [])],
+        loadedPluginIdsAsync: async () => [...new Set([...loads.values()].flatMap((s) => [...s]))],
+        setPluginLoadAsync: async (a: string, w: string, id: string, on: boolean) => {
           const k = `${a}:${w}`
           const set = loads.get(k) ?? new Set<string>()
           if (on) set.add(id)
           else set.delete(id)
           loads.set(k, set)
         },
-        canAccessPlugin: (a: string, w: string, id: string) => Boolean(loads.get(`${a}:${w}`)?.has(id)),
-        pinnedPluginVersion: (a: string, w: string, id: string) => pins.get(keyOf(a, w, id))?.versionHash ?? null,
-        hasUserPluginInstall: (a: string, w: string, id: string) => pins.has(keyOf(a, w, id)),
-        getUserPluginInstall: (a: string, w: string, id: string) => pins.get(keyOf(a, w, id)) ?? null,
-        setUserPluginInstall: (a: string, w: string, id: string, val: { versionHash: string; versionLabel: string; manifest: Record<string, unknown>; enabled: boolean }) => {
+        canAccessPluginAsync: async (a: string, w: string, id: string) => Boolean(loads.get(`${a}:${w}`)?.has(id)),
+        pinnedPluginVersionAsync: async (a: string, w: string, id: string) => pins.get(keyOf(a, w, id))?.versionHash ?? null,
+        hasUserPluginInstallAsync: async (a: string, w: string, id: string) => pins.has(keyOf(a, w, id)),
+        getUserPluginInstallAsync: async (a: string, w: string, id: string) => pins.get(keyOf(a, w, id)) ?? null,
+        setUserPluginInstallAsync: async (a: string, w: string, id: string, val: { versionHash: string; versionLabel: string; manifest: Record<string, unknown>; enabled: boolean }) => {
           pins.set(keyOf(a, w, id), val)
         },
-        listUserPluginInstalls: () => [],
+        listUserPluginInstallsAsync: async () => [],
       }
       constructor(c: Context) {
         super(c, 'account')
