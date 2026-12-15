@@ -474,30 +474,6 @@ export class HttpRouter {
     }
   }
 
-  private checkPluginAccess(
-    accountStore: { canAccessPlugin?: (accountId: string, workspaceId: string, pluginId: string) => boolean } | undefined,
-    accountId: string,
-    workspaceId: string,
-    pluginId: string,
-  ): boolean {
-    if (!accountStore?.canAccessPlugin) return false
-    if (this.lastPluginAccessStore !== accountStore) {
-      this.pluginAccessCache.clear()
-      this.lastPluginAccessStore = accountStore
-    }
-    const key = `${accountId}\0${workspaceId}\0${pluginId}`
-    const now = Date.now()
-    const cached = this.pluginAccessCache.get(key)
-    if (cached && cached.expiresAt > now) {
-      this.pluginAccessCacheHits += 1
-      return cached.allowed
-    }
-    this.pluginAccessCacheMisses += 1
-    const allowed = Boolean(accountStore.canAccessPlugin(accountId, workspaceId, pluginId))
-    this.pluginAccessCache.set(key, { allowed, expiresAt: now + PLUGIN_ACCESS_CACHE_TTL_MS })
-    return allowed
-  }
-
   private async checkPluginAccessAsync(
     accountStore:
       | {

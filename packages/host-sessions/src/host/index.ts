@@ -2,7 +2,12 @@ import { Service, type Context } from 'cordis'
 import { getAccountService } from '@biu/host-account'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import { cloudUserWorkRoot, resolveCloudFolderPhysical } from '@biu/host-runtime/cloud-folders'
-import { currentPromptLocale, currentRequestWorkspaceId, normalizePromptLocale } from '@biu/host-runtime/data-paths'
+import {
+  currentAccountId,
+  currentPromptLocale,
+  currentRequestWorkspaceId,
+  normalizePromptLocale,
+} from '@biu/host-runtime/data-paths'
 import {
   bindObservability,
   getChatPort,
@@ -1560,7 +1565,7 @@ export class SessionsService extends Service {
     const actor =
       typeof authorization?.currentActorAsync === 'function'
         ? await authorization.currentActorAsync()
-        : authorization?.currentActor()
+        : authorization?.currentActor?.()
     if (authorization && actor) {
       const resource = {
         type: 'record' as const,
@@ -1571,7 +1576,7 @@ export class SessionsService extends Service {
       const allowed =
         typeof authorization.authorizeAsync === 'function'
           ? (await authorization.authorizeAsync(actor, 'resource:read', resource)).allowed
-          : authorization.authorize(actor, 'resource:read', resource).allowed
+          : Boolean(authorization.authorize?.(actor, 'resource:read', resource).allowed)
       if (allowed) return true
       return this.viewAccess(id, record)
     }
@@ -1582,10 +1587,42 @@ export class SessionsService extends Service {
     const activeWs =
       typeof store.activeWorkspaceIdAsync === 'function'
         ? await store.activeWorkspaceIdAsync()
-        : store.activeWorkspaceId()
+        : store.activeWorkspaceId?.()
     if (!activeWs) return rbac ? false : true
     if (this.viewAccess(id, record)) return true
-    const membership = store.membership()
+    const storeWithAsync = store as typeof store & {
+      membershipAsync?: () => Promise<{
+        active: string | null
+        home: string | null
+        strict?: boolean
+        mine: Set<string>
+        any: Set<string>
+      }>
+    }
+    if (typeof storeWithAsync.membershipAsync === 'function') {
+      const membership = await storeWithAsync.membershipAsync()
+      const key = `/agents\t${id}`
+      if (membership.mine.has(key)) return this.recordReadableAsync(id)
+      if (membership.any.has(key)) return false
+      if (membership.strict) return false
+      if (membership.active !== membership.home) return false
+      return this.recordReadableAsync(id)
+    }
+    if (
+      typeof store.recordIdsAsync === 'function' &&
+      typeof store.homeWorkspaceIdAsync === 'function' &&
+      typeof store.isRecordTakenByOtherWorkspaceAsync === 'function'
+    ) {
+      const mine = await store.recordIdsAsync(activeWs, '/agents')
+      if (mine.has(id)) return this.recordReadableAsync(id)
+      if (currentAccountId()) return false
+      const home = await store.homeWorkspaceIdAsync()
+      if (activeWs !== home) return false
+      if (await store.isRecordTakenByOtherWorkspaceAsync(activeWs, '/agents', id)) return false
+      return this.recordReadableAsync(id)
+    }
+    const membership = store.membership?.()
+    if (!membership) return this.recordReadableAsync(id)
     const key = `/agents\t${id}`
     if (membership.mine.has(key)) return this.recordReadableAsync(id)
     if (membership.any.has(key)) return false
@@ -1678,7 +1715,7 @@ export class SessionsService extends Service {
     const actor =
       typeof authorization?.currentActorAsync === 'function'
         ? await authorization.currentActorAsync()
-        : authorization?.currentActor()
+        : authorization?.currentActor?.()
     if (authorization && actor?.workspaceId) {
       return { workspaceId: actor.workspaceId, includeUnclaimed: false }
     }
@@ -1690,8 +1727,20 @@ export class SessionsService extends Service {
         ? await store.activeWorkspaceIdAsync()
         : store?.activeWorkspaceId?.()
     if (!workspaceId) return undefined
-    const membership = store?.membership?.()
-    const includeUnclaimed = Boolean(membership && !membership.strict && membership.active === membership.home)
+    const storeWithAsync = store as typeof store & {
+      membershipAsync?: () => Promise<{ active: string | null; home: string | null; strict?: boolean }>
+    }
+    let includeUnclaimed = false
+    if (typeof storeWithAsync?.membershipAsync === 'function') {
+      const membership = await storeWithAsync.membershipAsync()
+      includeUnclaimed = Boolean(membership && !membership.strict && membership.active === membership.home)
+    } else if (typeof store?.homeWorkspaceIdAsync === 'function') {
+      const home = await store.homeWorkspaceIdAsync()
+      includeUnclaimed = Boolean(!currentAccountId() && workspaceId === home)
+    } else {
+      const membership = store?.membership?.()
+      includeUnclaimed = Boolean(membership && !membership.strict && membership.active === membership.home)
+    }
     return { workspaceId, includeUnclaimed }
   }
 
@@ -1763,25 +1812,18 @@ export class SessionsService extends Service {
     return getAccountService(this.ctx)?.authorization
   }
 
-  private attachSession(id: string) {
-    const store = this.collabStore()
-    const workspaceId = store?.activeWorkspaceId()
-    if (!store || !workspaceId) return
-    store.attach(workspaceId, '/agents', id)
-  }
-
   private async attachSessionAsync(id: string) {
     const store = this.collabStore()
     const workspaceId =
       typeof store?.activeWorkspaceIdAsync === 'function'
         ? await store.activeWorkspaceIdAsync()
-        : store?.activeWorkspaceId()
+        : store?.activeWorkspaceId?.()
     if (!store || !workspaceId) return
     if (typeof store.attachAsync === 'function') {
       await store.attachAsync(workspaceId, '/agents', id)
       return
     }
-    store.attach(workspaceId, '/agents', id)
+    store.attach?.(workspaceId, '/agents', id)
   }
 
   private persistTimers = new Map<string, ReturnType<typeof setTimeout>>()

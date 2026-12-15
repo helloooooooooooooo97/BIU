@@ -260,7 +260,7 @@ export class ChannelAsyncOps {
   ): Promise<Map<string, ChannelProfile>> {
     const out = existing ?? new Map<string, ChannelProfile>()
     const store = this.asyncAccountStore()
-    const ws = workspaceId || this.access.currentActorIds().workspaceId
+    const ws = workspaceId || (await this.access.currentActorIdsAsync()).workspaceId
     const needDbIds: string[] = []
     const partial = new Map<string, { name?: string; avatar?: string }>()
 
@@ -886,7 +886,7 @@ export class ChannelAsyncOps {
   }): Promise<string[]> {
     const store = this.asyncAccountStore()
     if (!store?.isMemberAsync && !store?.isMember) return []
-    const ws = opts?.workspaceId?.trim() || this.access.currentActorIds().workspaceId
+    const ws = opts?.workspaceId?.trim() || (await this.access.currentActorIdsAsync()).workspaceId
     if (!ws) return []
     const driver = this.wsDriver(ws)
     const p = createSqlParams(driver.dialect)
@@ -2458,7 +2458,7 @@ export class ChannelAsyncOps {
   }
 
   async listSavedMessagesAsync(): Promise<ChannelSavedMessageView[]> {
-    const { accountId, workspaceId } = this.access.currentActorIds()
+    const { accountId, workspaceId } = await this.access.currentActorIdsAsync()
     const driver = this.wsDriver(workspaceId)
     const p1 = createSqlParams(driver.dialect)
     const rows = await queryNativeOrFallback<MessageRow & { saved_at: number }>(
@@ -2504,7 +2504,7 @@ export class ChannelAsyncOps {
     senderId?: string
     limit?: number
   }): Promise<ChannelSearchHit[]> {
-    const { accountId, workspaceId } = this.access.currentActorIds()
+    const { accountId, workspaceId } = await this.access.currentActorIdsAsync()
     const q = String(opts.q ?? '').trim().slice(0, 200)
     if (!q) return []
     const safeLimit = Math.min(50, Math.max(1, Number(opts.limit ?? 20)))
@@ -2793,7 +2793,7 @@ export class ChannelAsyncOps {
   }
 
   async listChannelsAsync(): Promise<ChannelSummary[]> {
-    const { accountId, workspaceId } = this.access.currentActorIds()
+    const { accountId, workspaceId } = await this.access.currentActorIdsAsync()
     if (workspaceId) {
       const pruned = await this.pruneRemovedWorkspaceMembersAsync({ workspaceId })
       if (pruned.length > 0) {
@@ -2955,7 +2955,7 @@ export class ChannelAsyncOps {
   }
 
   async openOrCreateDmAsync(targetAccountId: string): Promise<ChannelDetailPayload> {
-    const { accountId, workspaceId } = this.access.currentActorIds()
+    const { accountId, workspaceId } = await this.access.currentActorIdsAsync()
     const target = String(targetAccountId ?? '').trim()
     if (!target) throw new Error('目标成员 ID 不能为空')
     if (workspaceId && accountId !== 'local') {
@@ -3024,7 +3024,7 @@ export class ChannelAsyncOps {
     agentIds?: string[]
     agentContextMode?: ChannelAgentContextMode
   }): Promise<ChannelDetailPayload> {
-    const { accountId, workspaceId } = this.access.currentActorIds()
+    const { accountId, workspaceId } = await this.access.currentActorIdsAsync()
     if (await this.isReadOnlyWorkspaceAccountAsync(accountId, workspaceId)) {
       throw new Error('permission denied: 只读成员或访客无法新建聊天')
     }

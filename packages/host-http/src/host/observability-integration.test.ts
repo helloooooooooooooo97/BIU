@@ -489,7 +489,12 @@ test('E2E: HTTP & WS caches accurately track hits, misses, and hitRate in diagno
 
   const http = ctx.get('http' as never) as unknown as {
     router: {
-      checkPluginAccess: (store: FakeAccountService['store'], acc: string, ws: string, pluginId: string) => boolean
+      checkPluginAccessAsync: (
+        store: FakeAccountService['store'],
+        acc: string,
+        ws: string,
+        pluginId: string,
+      ) => Promise<boolean>
       getPluginAccessCacheStats: () => { size: number; maxSize: number; hits: number; misses: number }
       invalidatePluginAccessCache: () => void
     }
@@ -502,9 +507,9 @@ test('E2E: HTTP & WS caches accurately track hits, misses, and hitRate in diagno
   const accountStore = (ctx.get('account' as never) as unknown as FakeAccountService).store
 
   // 1. http.canAccessPluginCache: 1 miss + 2 hits, then invalidate -> 1 more miss
-  assert.equal(http.router.checkPluginAccess(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
-  assert.equal(http.router.checkPluginAccess(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
-  assert.equal(http.router.checkPluginAccess(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
+  assert.equal(await http.router.checkPluginAccessAsync(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
+  assert.equal(await http.router.checkPluginAccessAsync(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
+  assert.equal(await http.router.checkPluginAccessAsync(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
   assert.equal(canAccessCalls, 1)
   assert.deepEqual(http.router.getPluginAccessCacheStats(), {
     size: 1,
@@ -513,7 +518,7 @@ test('E2E: HTTP & WS caches accurately track hits, misses, and hitRate in diagno
     misses: 1,
   })
   http.router.invalidatePluginAccessCache()
-  assert.equal(http.router.checkPluginAccess(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
+  assert.equal(await http.router.checkPluginAccessAsync(accountStore, 'u1', 'ws1', 'allowed-plugin'), true)
   assert.equal(canAccessCalls, 2)
   assert.equal(http.router.getPluginAccessCacheStats().misses, 2)
   assert.equal(http.router.getPluginAccessCacheStats().hits, 2)

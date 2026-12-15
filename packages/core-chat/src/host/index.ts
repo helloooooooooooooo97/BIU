@@ -263,9 +263,14 @@ export class ChatService extends Service {
       const targetSessionId =
         sessionId?.trim() || (await this.ctx.sessions.create(undefined, resolvedLocale ? { locale: resolvedLocale } : {})).id
       const accountId = currentAccountId().trim() || undefined
+      const accountStore = getAccountPort(this.ctx)?.store
       const workspaceId =
         currentRequestWorkspaceId().trim() ||
-        getAccountPort(this.ctx)?.store?.activeWorkspaceId?.()?.trim() ||
+        (
+          accountStore?.activeWorkspaceIdAsync
+            ? await accountStore.activeWorkspaceIdAsync()
+            : accountStore?.activeWorkspaceId?.()
+        )?.trim() ||
         undefined
       const turn = await dispatch.dispatchSessionTurn({
         sessionId: targetSessionId,

@@ -107,50 +107,52 @@ export class ChannelAgentRunner {
         if (!payload.channelId || !payload.runId) return
         const job = this.runLookup.get(payload.runId)
         if (!job) return
-        const state = this.queues.get(channelQueueKey(job.channelId, job.agentId))
-        const ownerName = this.access.accountLabel(job.agentOwnerId)
-        const invokerName = this.access.accountLabel(job.invokerId)
-        if (state) {
-          state.status = 'waiting_approval'
-          state.stepLabel = `等待 ${ownerName} 审批 ${payload.name}`
-          this.pushRunEvent(job, state, {
-            ts: Date.now(),
-            kind: 'approval',
-            toolName: payload.name,
-            args: payload.args,
-            approvalId: payload.id,
-            text: `等待 ${ownerName} 审批工具 ${payload.name}`,
-          })
-        }
-        this.updateRunRow(job.runId, { status: 'waiting_approval' }, job.workspaceId)
-        const targetOwner = payload.accountId || job.agentOwnerId
-        void this.callbacks
-          .insertMessage(
-            {
-              channelId: job.channelId,
-              senderType: 'system',
-              senderId: job.agentId,
-              replyToId: job.originMessageId,
-              text: `${invokerName} 在群里触发了敏感工具 \`${payload.name}\`，仅你可以批准或拒绝。`,
-              mentions: [],
-              traceId: job.runId,
-              ephemeralTo: targetOwner,
-              meta: {
-                kind: 'approval',
-                approvalId: payload.id,
-                toolName: payload.name,
-                args: payload.args,
-                status: 'pending',
-                runId: job.runId,
-                agentId: job.agentId,
-                invokerId: job.invokerId,
-                invokerName,
+        void (async () => {
+          const state = this.queues.get(channelQueueKey(job.channelId, job.agentId))
+          const ownerName = await this.resolveAccountLabelAsync(job.agentOwnerId, job.workspaceId)
+          const invokerName = await this.resolveAccountLabelAsync(job.invokerId, job.workspaceId)
+          if (state) {
+            state.status = 'waiting_approval'
+            state.stepLabel = `等待 ${ownerName} 审批 ${payload.name}`
+            this.pushRunEvent(job, state, {
+              ts: Date.now(),
+              kind: 'approval',
+              toolName: payload.name,
+              args: payload.args,
+              approvalId: payload.id,
+              text: `等待 ${ownerName} 审批工具 ${payload.name}`,
+            })
+          }
+          this.updateRunRow(job.runId, { status: 'waiting_approval' }, job.workspaceId)
+          const targetOwner = payload.accountId || job.agentOwnerId
+          await this.callbacks
+            .insertMessage(
+              {
+                channelId: job.channelId,
+                senderType: 'system',
+                senderId: job.agentId,
+                replyToId: job.originMessageId,
+                text: `${invokerName} 在群里触发了敏感工具 \`${payload.name}\`，仅你可以批准或拒绝。`,
+                mentions: [],
+                traceId: job.runId,
+                ephemeralTo: targetOwner,
+                meta: {
+                  kind: 'approval',
+                  approvalId: payload.id,
+                  toolName: payload.name,
+                  args: payload.args,
+                  status: 'pending',
+                  runId: job.runId,
+                  agentId: job.agentId,
+                  invokerId: job.invokerId,
+                  invokerName,
+                },
               },
-            },
-            job.workspaceId,
-          )
-          .catch(() => undefined)
-        this.broadcastActivities(job.channelId, job.workspaceId)
+              job.workspaceId,
+            )
+            .catch(() => undefined)
+          this.broadcastActivities(job.channelId, job.workspaceId)
+        })()
       })
 
       const offDecide = approvals.onDecide?.((payload) => {
@@ -272,8 +274,20 @@ export class ChannelAgentRunner {
     this.runLookup.clear()
   }
 
+  private async resolveAccountLabelAsync(accountId: string, workspaceId?: string): Promise<string> {
+    return typeof this.access.accountLabelAsync === 'function'
+      ? await this.access.accountLabelAsync(accountId, workspaceId)
+      : this.access.accountLabel(accountId, workspaceId)
+  }
+
+  private async resolveAgentMetaAsync(agentId: string) {
+    return typeof this.access.agentMetaAsync === 'function'
+      ? await this.access.agentMetaAsync(agentId)
+      : this.access.agentMeta(agentId)
+  }
+
   async enqueueAgentRunAsync(opts: EnqueueAgentRunInput): Promise<string | null> {
-    const meta = this.access.agentMeta(opts.agentId)
+    const meta = await this.resolveAgentMetaAsync(opts.agentId)
     const sessions = this.access.ctx.sessions as
       | { peekSummaryAsync?: (id: string) => Promise<{ title?: string } | null>; peekSummary?: (id: string) => { title?: string } | null }
       | undefined
@@ -520,12 +534,12 @@ export class ChannelAgentRunner {
       pCh.params,
     )
     if (!channel) return
-    const meta = this.access.agentMeta(job.agentId)
+    const meta = await this.resolveAgentMetaAsync(job.agentId)
     const members = await this.callbacks.listMembers(job.channelId, job.agentOwnerId, channel.workspace_id)
     const humanNames = members.filter((m) => m.memberType === 'account').map((m) => m.name)
     const agentNames = members.filter((m) => m.memberType === 'agent').map((m) => m.name)
-    const invokerName = this.access.accountLabel(job.invokerId, channel.workspace_id)
-    const ownerName = this.access.accountLabel(job.agentOwnerId, channel.workspace_id)
+    const invokerName = await this.resolveAccountLabelAsync(job.invokerId, channel.workspace_id)
+    const ownerName = await this.resolveAccountLabelAsync(job.agentOwnerId, channel.workspace_id)
     const invokerIsOwner =
       job.agentOwnerId === 'local' || job.invokerId === 'local' || job.invokerId === job.agentOwnerId
 
@@ -636,7 +650,7 @@ export class ChannelAgentRunner {
       if (row.sender_type === 'agent' && row.sender_id === job.agentId) {
         llmMessages.push({ role: 'assistant', content })
       } else if (row.sender_type === 'account') {
-        const speaker = this.access.accountLabel(row.sender_id, channel.workspace_id)
+        const speaker = await this.resolveAccountLabelAsync(row.sender_id, channel.workspace_id)
         const roleTag =
           job.agentOwnerId !== 'local' && row.sender_id === job.agentOwnerId ? '归属人' : '群成员'
         llmMessages.push({ role: 'user', content: buildUserContent(`[${speaker} · ${roleTag}]: ${content}`, row.id) })
@@ -645,7 +659,7 @@ export class ChannelAgentRunner {
         const speaker = this.access.webhookLabel(row.sender_id, wMeta.webhookName)
         llmMessages.push({ role: 'user', content: buildUserContent(`[Webhook · ${speaker}]: ${content}`, row.id) })
       } else {
-        const speaker = row.sender_type === 'agent' ? this.access.agentMeta(row.sender_id).name : '系统'
+        const speaker = row.sender_type === 'agent' ? (await this.resolveAgentMetaAsync(row.sender_id)).name : '系统'
         llmMessages.push({ role: 'user', content: buildUserContent(`[${speaker}]: ${content}`, row.id) })
       }
     }
@@ -956,16 +970,16 @@ export class ChannelAgentRunner {
     ).catch(() => undefined)
   }
 
-  private projectBaseActivities(
+  private async projectBaseActivitiesAsync(
     channelId: string,
     workspaceId?: string,
-  ): Array<Omit<ChannelAgentActivity, 'canCancel'>> {
+  ): Promise<Array<Omit<ChannelAgentActivity, 'canCancel'>>> {
     const out: Array<Omit<ChannelAgentActivity, 'canCancel'>> = []
     for (const [key, state] of this.queues) {
       if (!key.startsWith(`${channelId}\0`)) continue
       const job = state.active ?? state.queue[0]
       if (!job) continue
-      const meta = this.access.agentMeta(job.agentId)
+      const meta = await this.resolveAgentMetaAsync(job.agentId)
       out.push({
         runId: job.runId,
         channelId,
@@ -973,9 +987,9 @@ export class ChannelAgentRunner {
         agentName: meta.name,
         ...(meta.mascot ? { agentMascot: meta.mascot } : {}),
         agentOwnerId: job.agentOwnerId,
-        agentOwnerName: this.access.accountLabel(job.agentOwnerId, workspaceId),
+        agentOwnerName: await this.resolveAccountLabelAsync(job.agentOwnerId, workspaceId),
         invokerId: job.invokerId,
-        invokerName: this.access.accountLabel(job.invokerId, workspaceId),
+        invokerName: await this.resolveAccountLabelAsync(job.invokerId, workspaceId),
         originMessageId: job.originMessageId,
         status: state.active ? state.status : 'queued',
         queueCount: state.queue.length,
@@ -1004,7 +1018,7 @@ export class ChannelAgentRunner {
       workspaceId,
       ch?.access_mode === 'workspace',
     )
-    const baseActivities = this.projectBaseActivities(channelId, workspaceId)
+    const baseActivities = await this.projectBaseActivitiesAsync(channelId, workspaceId)
     const hasRealAccounts = accounts.some((id) => id && id !== 'local')
     if (!hasRealAccounts) {
       this.access.broadcastWorkspace(
@@ -1033,14 +1047,22 @@ export class ChannelAgentRunner {
 
     const grouped = new Map<string, { accounts: string[]; activities: ChannelAgentActivity[] }>()
     for (const accId of reachable) {
-      const isReadOnly = ch?.workspace_id ? this.access.isReadOnlyWorkspaceAccount(accId, ch.workspace_id) : false
+      const isReadOnly = ch?.workspace_id
+        ? typeof this.access.isReadOnlyWorkspaceAccountAsync === 'function'
+          ? await this.access.isReadOnlyWorkspaceAccountAsync(accId, ch.workspace_id)
+          : this.access.isReadOnlyWorkspaceAccount(accId, ch.workspace_id)
+        : false
+      const isWorkspaceAdmin =
+        ch?.workspace_id && ch.access_mode === 'workspace'
+          ? typeof this.access.isWorkspaceAdminAsync === 'function'
+            ? await this.access.isWorkspaceAdminAsync(accId, ch.workspace_id)
+            : this.access.isWorkspaceAdmin(accId, ch.workspace_id)
+          : false
       const isAdmin = !ch?.workspace_id
         ? true
         : isReadOnly
           ? false
-          : ch.created_by === accId ||
-              channelAdminIds.has(accId) ||
-              (ch.access_mode === 'workspace' && this.access.isWorkspaceAdmin(accId, ch.workspace_id))
+          : ch.created_by === accId || channelAdminIds.has(accId) || isWorkspaceAdmin
       let sig = ''
       const flags: boolean[] = new Array(baseActivities.length)
       for (let i = 0; i < baseActivities.length; i += 1) {

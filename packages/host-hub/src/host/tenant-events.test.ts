@@ -30,7 +30,7 @@ async function rawGet(
   })
 }
 
-test('host-hub does not broadcast internal/dispatch events and snapshotFor only exposes tenant-filtered plugins and collections', () => {
+test('host-hub does not broadcast internal/dispatch events and snapshotFor only exposes tenant-filtered plugins and collections', async () => {
   const broadcasts: Array<{ type: string; payload: unknown }> = []
   const ctx = new Context()
   ctx.provide('http')
@@ -66,17 +66,17 @@ test('host-hub does not broadcast internal/dispatch events and snapshotFor only 
   ])
   assert.equal(broadcasts.some((b) => b.type === 'event'), false)
 
-  const wsA = hub.snapshotFor('acc-user', 'ws-a')
+  const wsA = await hub.snapshotFor('acc-user', 'ws-a')
   assert.deepEqual(Object.keys(wsA).sort(), ['collections', 'plugins', 'seq'])
   const demoA = wsA.plugins.find((p) => p.id === 'demo')
   assert.ok(demoA)
   assert.equal(demoA.web, '/api/plugin-store/files/demo/web.js?v=v1hash&workspaceId=ws-a')
 
-  const wsB = hub.snapshotFor('acc-user', 'ws-b')
+  const wsB = await hub.snapshotFor('acc-user', 'ws-b')
   assert.equal(wsB.plugins.some((p) => p.id === 'demo'), false)
 })
 
-test('snapshotEtag reflects per-tenant plugin ACL and pinned version changes without stale 304', () => {
+test('snapshotEtag reflects per-tenant plugin ACL and pinned version changes without stale 304', async () => {
   let allowed = false
   let pinned = 'v1hash'
   const ctx = new Context()
@@ -105,16 +105,16 @@ test('snapshotEtag reflects per-tenant plugin ACL and pinned version changes wit
     },
   ])
 
-  const etagBefore = hub.snapshotEtag('acc-1', 'ws-a')
+  const etagBefore = await hub.snapshotEtag('acc-1', 'ws-a')
   allowed = true
-  const etagAfterGrant = hub.snapshotEtag('acc-1', 'ws-a')
+  const etagAfterGrant = await hub.snapshotEtag('acc-1', 'ws-a')
   assert.notEqual(etagBefore, etagAfterGrant, 'granting plugin ACL must invalidate snapshotEtag')
 
   pinned = 'v2hash'
-  const etagAfterPin = hub.snapshotEtag('acc-1', 'ws-a')
+  const etagAfterPin = await hub.snapshotEtag('acc-1', 'ws-a')
   assert.notEqual(etagAfterGrant, etagAfterPin, 'changing pinned plugin version must invalidate snapshotEtag')
 
-  assert.equal(hub.snapshotEtag('acc-1', 'ws-a'), etagAfterPin, 'stable state produces identical ETag')
+  assert.equal(await hub.snapshotEtag('acc-1', 'ws-a'), etagAfterPin, 'stable state produces identical ETag')
 })
 
 test('adopt and drop scope plugins/changed to the active workspace or account when tenant context is known', async () => {

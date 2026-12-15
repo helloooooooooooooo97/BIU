@@ -36,6 +36,7 @@ import {
   rbacEnforced,
   type PluginBroadcastScope,
   type PluginStoreInternals,
+  type StoreAccountStore,
   type StoreHub,
   type StoreListing,
   type StoreManifest,
@@ -248,13 +249,19 @@ export class PluginStoreService extends Service {
       sandboxPath: (id) => this.sandboxPath(id),
       isBuiltin: (id) => this.isBuiltin(id),
       isTakenDown: (id) => this.isTakenDown(id),
+      isTakenDownAsync: (id) => this.isTakenDownAsync(id),
       approvedPublicHashesFor: (id) => this.approvedPublicHashesFor(id),
+      approvedPublicHashesForAsync: (id) => this.approvedPublicHashesForAsync(id),
       isPublicPlugin: (id) => this.isPublicPlugin(id),
+      isPublicPluginAsync: (id) => this.isPublicPluginAsync(id),
       takedownInfo: (id) => this.takedownInfo(id),
+      takedownInfoAsync: (id) => this.takedownInfoAsync(id),
       assertNotTakenDown: (id) => this.assertNotTakenDown(id),
+      assertNotTakenDownAsync: (id) => this.assertNotTakenDownAsync(id),
       viewerIsSuperAdmin: () => this.viewerIsSuperAdmin(),
       viewerIsSuperAdminAsync: () => this.viewerIsSuperAdminAsync(),
       viewerHasOwnInstall: (id) => this.viewerHasOwnInstall(id),
+      viewerHasOwnInstallAsync: (id) => this.viewerHasOwnInstallAsync(id),
       viewerCanReadSourceRecord: (id) => this.viewerCanReadSourceRecord(id),
       viewerCanReadSourceRecordAsync: (id) => this.viewerCanReadSourceRecordAsync(id),
       viewerCanManageSource: (id) => this.viewerCanManageSource(id),
@@ -427,7 +434,7 @@ export class PluginStoreService extends Service {
           const account = this.accountStore()
           try {
             for (const id of changedIds) {
-              if (this.isBuiltin(id) || this.isPublicPlugin(id)) {
+              if (this.isBuiltin(id) || (await this.isPublicPluginAsync(id))) {
                 needsGlobal = true
                 break
               }
@@ -484,8 +491,8 @@ export class PluginStoreService extends Service {
     return this.ctx.hub
   }
 
-  private accountStore() {
-    return getAccountService(this.ctx)?.store
+  private accountStore(): StoreAccountStore | undefined {
+    return getAccountService(this.ctx)?.store as StoreAccountStore | undefined
   }
 
   private writeState(): Promise<void> {
@@ -628,6 +635,14 @@ export class PluginStoreService extends Service {
     return Boolean(this.versionStore.getTakedown(id)?.active)
   }
 
+  async isTakenDownAsync(id: string): Promise<boolean> {
+    if (!isSafeId(id)) return false
+    const account = this.accountStore()
+    if (typeof account?.isPluginTakenDownAsync === 'function') return Boolean(await account.isPluginTakenDownAsync(id))
+    if (account?.isPluginTakenDown) return Boolean(account.isPluginTakenDown(id))
+    return Boolean(this.versionStore.getTakedown(id)?.active)
+  }
+
   approvedPublicHashesFor(id: string): Set<string> {
     const out = new Set<string>()
     if (!isSafeId(id) || this.isTakenDown(id)) return out
@@ -644,13 +659,70 @@ export class PluginStoreService extends Service {
     return out
   }
 
+  async approvedPublicHashesForAsync(id: string): Promise<Set<string>> {
+    const out = new Set<string>()
+    if (!isSafeId(id) || (await this.isTakenDownAsync(id))) return out
+    const account = this.accountStore()
+    if (typeof account?.listPublicPluginReleasesAsync === 'function') {
+      for (const row of await account.listPublicPluginReleasesAsync(id)) {
+        if (row.versionHash) out.add(row.versionHash.toLowerCase())
+      }
+      return out
+    }
+    if (account?.listPublicPluginReleases) {
+      for (const row of account.listPublicPluginReleases(id)) {
+        if (row.versionHash) out.add(row.versionHash.toLowerCase())
+      }
+      return out
+    }
+    for (const hash of this.versionStore.getPublicReleaseHashes(id)) {
+      if (hash) out.add(hash.toLowerCase())
+    }
+    return out
+  }
+
   isPublicPlugin(id: string): boolean {
     return this.approvedPublicHashesFor(id).size > 0
+  }
+
+  async isPublicPluginAsync(id: string): Promise<boolean> {
+    if (!isSafeId(id) || (await this.isTakenDownAsync(id))) return false
+    const account = this.accountStore()
+    if (typeof account?.isPublicPluginAsync === 'function') {
+      return Boolean(await account.isPublicPluginAsync(id))
+    }
+    return (await this.approvedPublicHashesForAsync(id)).size > 0
   }
 
   takedownInfo(id: string): TakedownRecord | null {
     if (!isSafeId(id)) return null
     const account = this.accountStore()
+    if (account?.getPluginTakedown) {
+      const fromDb = account.getPluginTakedown(id)
+      if (!fromDb) return null
+      return {
+        active: true,
+        reason: fromDb.reason,
+        by: fromDb.byAccountId,
+        at: fromDb.createdAt,
+      }
+    }
+    return this.versionStore.getTakedown(id)
+  }
+
+  async takedownInfoAsync(id: string): Promise<TakedownRecord | null> {
+    if (!isSafeId(id)) return null
+    const account = this.accountStore()
+    if (typeof account?.getPluginTakedownAsync === 'function') {
+      const fromDb = await account.getPluginTakedownAsync(id)
+      if (!fromDb) return null
+      return {
+        active: true,
+        reason: fromDb.reason,
+        by: fromDb.byAccountId,
+        at: fromDb.createdAt,
+      }
+    }
     if (account?.getPluginTakedown) {
       const fromDb = account.getPluginTakedown(id)
       if (!fromDb) return null
@@ -671,12 +743,33 @@ export class PluginStoreService extends Service {
     }
   }
 
+  private async assertNotTakenDownAsync(id: string): Promise<void> {
+    const info = await this.takedownInfoAsync(id)
+    if (info?.active) {
+      throw new Error(`该插件已被超级管理员合规下架${info.reason ? `：${info.reason}` : ''}`)
+    }
+  }
+
   private viewerHasOwnInstall(id: string): boolean {
     const accountId = currentAccountId()
     const workspaceId = currentRequestWorkspaceId()
     const account = this.accountStore()
     if (accountId && workspaceId && account?.hasUserPluginInstall?.(accountId, workspaceId, id)) {
       return true
+    }
+    return !rbacEnforced() && Boolean(this.state.pinnedVersions[id])
+  }
+
+  private async viewerHasOwnInstallAsync(id: string): Promise<boolean> {
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const account = this.accountStore()
+    if (accountId && workspaceId && account) {
+      const hasInstall =
+        typeof account.hasUserPluginInstallAsync === 'function'
+          ? await account.hasUserPluginInstallAsync(accountId, workspaceId, id)
+          : account.hasUserPluginInstall?.(accountId, workspaceId, id)
+      if (hasInstall) return true
     }
     return !rbacEnforced() && Boolean(this.state.pinnedVersions[id])
   }
@@ -1062,7 +1155,7 @@ export class PluginStoreService extends Service {
   }
 
   private async mountFromDisk(manifest: StoreManifest, dir: string) {
-    this.assertNotTakenDown(manifest.id)
+    await this.assertNotTakenDownAsync(manifest.id)
     const hostFile = join(dir, 'host.js')
     const webFile = join(dir, 'web.js')
     let hostCode = ''
@@ -1123,7 +1216,7 @@ export class PluginStoreService extends Service {
       ...(locales ? { locales } : {}),
     }
     // Re-check takedown after async disk/module I/O so a concurrent takedown cannot be resurrected.
-    this.assertNotTakenDown(manifest.id)
+    await this.assertNotTakenDownAsync(manifest.id)
     await this.hub().adopt(entry)
   }
 
@@ -1133,7 +1226,7 @@ export class PluginStoreService extends Service {
    * 页面用动态 import 拉 web.js，不走带 Authorization 的 fetch。
    */
   private async canReadInstalledAsync(id: string): Promise<boolean> {
-    if (this.isTakenDown(id)) return false
+    if (await this.isTakenDownAsync(id)) return false
     const account = this.accountStore()
     const accountId = currentAccountId()
     const workspaceId = currentRequestWorkspaceId()
@@ -1153,7 +1246,11 @@ export class PluginStoreService extends Service {
           : account.canAccessPlugin?.(accountId, workspaceId, id)
       if (allowed) return true
     }
-    return Boolean(account?.loadedPluginIds?.().includes(id))
+    const loadedIds =
+      typeof account?.loadedPluginIdsAsync === 'function'
+        ? await account.loadedPluginIdsAsync()
+        : account?.loadedPluginIds?.() ?? []
+    return loadedIds.includes(id)
   }
 
   // --- Sandbox & README operations ---
@@ -1257,19 +1354,26 @@ export class PluginStoreService extends Service {
         this.invalidateList()
         return
       }
-      if (this.isTakenDown(id)) {
+      if (await this.isTakenDownAsync(id)) {
         await this.hub().drop(id).catch(() => undefined)
         this.invalidateList()
         return
       }
       const account = this.accountStore()
-      const shouldMount = this.isEnabled(id) || Boolean(account?.loadedPluginIds?.().includes(id))
+      const loadedIds =
+        typeof account?.loadedPluginIdsAsync === 'function'
+          ? await account.loadedPluginIdsAsync()
+          : account?.loadedPluginIds?.() ?? []
+      const shouldMount = this.isEnabled(id) || loadedIds.includes(id)
       if (shouldMount) {
         const hit = await this.ensurePacked(id)
         if (hit) {
           await this.mountInstalled(id).catch(() => undefined)
         } else {
-          const activeVer = account?.anyActiveUserPluginVersion?.(id)
+          const activeVer =
+            typeof account?.anyActiveUserPluginVersionAsync === 'function'
+              ? await account.anyActiveUserPluginVersionAsync(id)
+              : account?.anyActiveUserPluginVersion?.(id)
           const resolved = activeVer ? await this.versionStore.resolveReleaseAsync(id, activeVer) : null
           if (resolved) {
             const mountDir =
@@ -1351,7 +1455,12 @@ export class PluginStoreService extends Service {
   // --- Runtime restore & file serving ---
 
   async restore() {
-    const ids = [...new Set([...(this.accountStore()?.loadedPluginIds?.() ?? []), ...this.state.enabled])]
+    const acct = this.accountStore()
+    const loadedIds =
+      typeof acct?.loadedPluginIdsAsync === 'function'
+        ? await acct.loadedPluginIdsAsync()
+        : acct?.loadedPluginIds?.() ?? []
+    const ids = [...new Set([...loadedIds, ...this.state.enabled])]
     if (ids.length === 0) return
     const run = async () => {
       for (const id of ids) {
@@ -1361,12 +1470,17 @@ export class PluginStoreService extends Service {
             .info(`Skipping retired store plugin "${id}" during boot restore (promoted to core builtin or removed).`)
           continue
         }
-        if (this.isTakenDown(id)) continue
+        if (await this.isTakenDownAsync(id)) continue
         try {
           let hit = await this.findPluginDir(id)
           if (!hit) {
+            const currentAcct = this.accountStore()
             const activeVer =
-              this.accountStore()?.anyActiveUserPluginVersion?.(id) || this.state.pinnedVersions[id] || null
+              (typeof currentAcct?.anyActiveUserPluginVersionAsync === 'function'
+                ? await currentAcct.anyActiveUserPluginVersionAsync(id)
+                : currentAcct?.anyActiveUserPluginVersion?.(id)) ||
+              this.state.pinnedVersions[id] ||
+              null
             const resolved = activeVer ? await this.versionStore.resolveReleaseAsync(id, activeVer) : null
             if (resolved) {
               hit = (await this.versionStore.materializeReleaseDirAsync(id, resolved.entry.codeHash)) ?? resolved.dir
@@ -1406,21 +1520,28 @@ export class PluginStoreService extends Service {
 
   async readInstalledFile(id: string, file: string, requestedVersion?: string | null) {
     if (!isSafeId(id) || !ALLOWED_FILES.has(file)) throw new Error('not found')
-    if (this.isTakenDown(id)) throw new Error('not found')
+    if (await this.isTakenDownAsync(id)) throw new Error('not found')
     if (file === 'host.js' && !hostPluginCodeAllowed() && !this.isBuiltin(id)) throw new Error('not found')
     if (!(await this.canReadInstalledAsync(id))) throw new Error('not found')
 
     const accountId = currentAccountId()
     const workspaceId = currentRequestWorkspaceId()
+    const account = this.accountStore()
+    const pinnedFromAccount =
+      accountId && workspaceId && account
+        ? typeof account.pinnedPluginVersionAsync === 'function'
+          ? await account.pinnedPluginVersionAsync(accountId, workspaceId, id)
+          : account.pinnedPluginVersion?.(accountId, workspaceId, id)
+        : null
     const pinnedVersion =
-      (accountId && workspaceId && this.accountStore()?.pinnedPluginVersion?.(accountId, workspaceId, id)) ||
+      pinnedFromAccount ||
       (!rbacEnforced() ? this.state.pinnedVersions[id] : null) ||
       null
 
     const cleanRequested = String(requestedVersion ?? '').trim().toLowerCase()
     const requestedHash = /^[0-9a-f]{6,64}$/.test(cleanRequested) ? cleanRequested : null
     const canReadSource = !rbacEnforced() || (await this.viewerCanReadSourceRecordAsync(id))
-    const publicHashes = canReadSource ? null : this.approvedPublicHashesFor(id)
+    const publicHashes = canReadSource ? null : await this.approvedPublicHashesForAsync(id)
     if (requestedHash && !canReadSource) {
       const allowedRequested =
         (pinnedVersion && requestedHash === pinnedVersion.toLowerCase()) ||

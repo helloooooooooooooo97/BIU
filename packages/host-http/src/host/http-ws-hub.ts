@@ -214,6 +214,7 @@ export class HttpWsHub {
   private recentlyValidatedTokens = new Map<string, { accountId: string; verifiedAt: number }>()
   private recentlyValidatedMembers = new Map<string, number>()
   private sweepCursor = 0
+  private sweepInFlight = false
   private readonly seqRingCapacity: number
   private readonly seqRings = new LRUCache<string, WorkspaceSeqRing>({ max: WS_SEQ_MAX_WORKSPACES })
   /** 同一 HTTP server 上只能有一条 upgrade 路由；多挂几个 `ws.Server({ server })` 会互相 abort 握手。 */
@@ -264,15 +265,22 @@ export class HttpWsHub {
     }
   }
 
-  private canSocketReceiveFrame(meta: SocketMeta, frame: WsRingFrame): boolean {
+  private async canSocketReceiveFrameAsync(meta: SocketMeta, frame: WsRingFrame): Promise<boolean> {
     if (!deliverTenantEvent(meta, frame.type, { workspaceId: frame.workspaceId, accountId: frame.accountId })) {
       return false
     }
     if (frame.accountScopedDb && meta.accountId && meta.accountId !== frame.accountId) {
       return false
     }
-    if (!frame.isGlobal && frame.workspaceId && frame.type !== 'database' && frame.sessionId && getAccountPort(this.ctx)?.store?.canReadRecord) {
-      const visibility = this.resolveSessionVisibility(frame.workspaceId, frame.sessionId, frame.accountId)
+    const store = getAccountPort(this.ctx)?.store
+    if (
+      !frame.isGlobal &&
+      frame.workspaceId &&
+      frame.type !== 'database' &&
+      frame.sessionId &&
+      (store?.canReadRecordAsync || store?.canReadRecord)
+    ) {
+      const visibility = await this.resolveSessionVisibilityAsync(frame.workspaceId, frame.sessionId, frame.accountId)
       if (visibility.kind === 'private') {
         return meta.accountId === visibility.ownerAccountId && meta.workspaceId === frame.workspaceId
       }
@@ -282,12 +290,12 @@ export class HttpWsHub {
       if ((frame.accountId && meta.accountId === frame.accountId) || (!frame.accountId && !meta.accountId)) {
         return true
       }
-      return Boolean(meta.accountId && this.canAccountReadSession(frame.workspaceId, frame.sessionId, meta.accountId))
+      return Boolean(meta.accountId && (await this.canAccountReadSessionAsync(frame.workspaceId, frame.sessionId, meta.accountId)))
     }
     return true
   }
 
-  private replayMissedFrames(socket: WebSocket, meta: SocketMeta, afterSeq: number): void {
+  private async replayMissedFrames(socket: WebSocket, meta: SocketMeta, afterSeq: number): Promise<void> {
     const key = meta.workspaceId || GLOBAL_RING_KEY
     const ring = this.seqRings.get(key)
     const headSeq = ring?.seq ?? 0
@@ -318,7 +326,7 @@ export class HttpWsHub {
     }
     for (const frame of collected.frames) {
       if (socket.readyState !== socket.OPEN) break
-      if (!this.canSocketReceiveFrame(meta, frame)) continue
+      if (!(await this.canSocketReceiveFrameAsync(meta, frame))) continue
       if (frame.serialized === null) {
         const text = safeWsStringify({
           type: frame.type,
@@ -508,7 +516,7 @@ export class HttpWsHub {
         )
         const afterSeq = parseAfterSeqParam(request.url)
         if (afterSeq !== null) {
-          this.replayMissedFrames(socket, auth, afterSeq)
+          await this.replayMissedFrames(socket, auth, afterSeq)
         }
       } catch (err) {
         this.ctx.logger?.('http')?.warn(`ws connection setup failed (/ws): ${String(err)}`)
@@ -521,7 +529,15 @@ export class HttpWsHub {
       }
     })
     const heartbeatTimer = setInterval(() => {
-      this.sweepSockets()
+      if (this.sweepInFlight) return
+      this.sweepInFlight = true
+      void this.sweepSockets()
+        .catch((err) => {
+          this.ctx.logger?.('http')?.warn(`ws heartbeat sweep failed: ${String(err)}`)
+        })
+        .finally(() => {
+          this.sweepInFlight = false
+        })
     }, WS_HEARTBEAT_INTERVAL_MS)
     heartbeatTimer.unref()
     const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -664,7 +680,12 @@ export class HttpWsHub {
               return
             }
             const store = getAccountPort(this.ctx)?.store
-            if (pluginId && !store?.canAccessPlugin?.(auth.accountId, auth.workspaceId, pluginId)) {
+            const canAccessPlugin = pluginId
+              ? store?.canAccessPluginAsync
+                ? await store.canAccessPluginAsync(auth.accountId, auth.workspaceId, pluginId)
+                : Boolean(store?.canAccessPlugin?.(auth.accountId, auth.workspaceId, pluginId))
+              : true
+            if (pluginId && !canAccessPlugin) {
               releasePreAuthBuffer()
               preAuthMessages.length = 0
               socket.close(4403, 'plugin access')
@@ -931,17 +952,17 @@ export class HttpWsHub {
   }
 
   /** 定期清理僵死连接，并分批/去重兜底复核云端 token/成员资格（不在每次广播热路径查 SQLite，也不在单 tick 阻塞 200 次同步写库）。 */
-  sweepSockets(now = Date.now()) {
+  async sweepSockets(now = Date.now()): Promise<void> {
     const obs = getObservabilityPort(this.ctx)
     const runSweep = () => this.sweepSocketsInner(now, obs)
     if (obs?.runWithObsContext) {
-      obs.runWithObsContext('ws:sweep', runSweep)
+      await obs.runWithObsContext('ws:sweep', runSweep)
     } else {
-      runSweep()
+      await runSweep()
     }
   }
 
-  private sweepSocketsInner(now: number, obs: ReturnType<typeof getObservabilityPort>) {
+  private async sweepSocketsInner(now: number, obs: ReturnType<typeof getObservabilityPort>): Promise<void> {
     const sweepStarted = obs ? performance.now() : 0
     const store = getAccountPort(this.ctx)?.store
     const tokenAccountCache = new Map<string, string | null>()
@@ -972,7 +993,7 @@ export class HttpWsHub {
       if (meta?.accountId && meta.workspaceId && store) {
         let tokenValid = true
         let didDbCheck = false
-        if (store.accountByToken) {
+        if (store.accountByTokenAsync || store.accountByToken) {
           let resolvedId = tokenAccountCache.get(meta.token)
           if (resolvedId === undefined) {
             const recent = this.recentlyValidatedTokens.get(meta.token)
@@ -980,7 +1001,9 @@ export class HttpWsHub {
               resolvedId = recent.accountId
               tokenAccountCache.set(meta.token, resolvedId)
             } else if (dbReauthsThisTick < SWEEP_MAX_REAUTH_PER_TICK) {
-              resolvedId = store.accountByToken(meta.token)?.id ?? null
+              resolvedId = store.accountByTokenAsync
+                ? ((await store.accountByTokenAsync(meta.token))?.id ?? null)
+                : (store.accountByToken?.(meta.token)?.id ?? null)
               tokenAccountCache.set(meta.token, resolvedId)
               didDbCheck = true
               if (resolvedId === meta.accountId) {
@@ -995,7 +1018,7 @@ export class HttpWsHub {
           }
         }
         let isMember = true
-        if (tokenValid && store.isMember) {
+        if (tokenValid && (store.isMemberAsync || store.isMember)) {
           const memberKey = `${meta.accountId}\0${meta.workspaceId}`
           let cached = memberCache.get(memberKey)
           if (cached === undefined) {
@@ -1004,7 +1027,9 @@ export class HttpWsHub {
               cached = true
               memberCache.set(memberKey, true)
             } else if (didDbCheck || dbReauthsThisTick < SWEEP_MAX_REAUTH_PER_TICK) {
-              cached = Boolean(store.isMember(meta.accountId, meta.workspaceId))
+              cached = store.isMemberAsync
+                ? Boolean(await store.isMemberAsync(meta.accountId, meta.workspaceId))
+                : Boolean(store.isMember?.(meta.accountId, meta.workspaceId))
               memberCache.set(memberKey, cached)
               didDbCheck = true
               if (cached) {
@@ -1066,7 +1091,7 @@ export class HttpWsHub {
       if (meta?.accountId && meta.workspaceId && store) {
         let tokenValid = true
         let didDbCheck = false
-        if (meta.token && store.accountByToken) {
+        if (meta.token && (store.accountByTokenAsync || store.accountByToken)) {
           let resolvedId = tokenAccountCache.get(meta.token)
           if (resolvedId === undefined) {
             const recent = this.recentlyValidatedTokens.get(meta.token)
@@ -1074,7 +1099,9 @@ export class HttpWsHub {
               resolvedId = recent.accountId
               tokenAccountCache.set(meta.token, resolvedId)
             } else if (dbReauthsThisTick < SWEEP_MAX_REAUTH_PER_TICK) {
-              resolvedId = store.accountByToken(meta.token)?.id ?? null
+              resolvedId = store.accountByTokenAsync
+                ? ((await store.accountByTokenAsync(meta.token))?.id ?? null)
+                : (store.accountByToken?.(meta.token)?.id ?? null)
               tokenAccountCache.set(meta.token, resolvedId)
               didDbCheck = true
               if (resolvedId === meta.accountId) {
@@ -1089,7 +1116,7 @@ export class HttpWsHub {
           }
         }
         let isMember = true
-        if (tokenValid && store.isMember) {
+        if (tokenValid && (store.isMemberAsync || store.isMember)) {
           const memberKey = `${meta.accountId}\0${meta.workspaceId}`
           let cached = memberCache.get(memberKey)
           if (cached === undefined) {
@@ -1098,7 +1125,9 @@ export class HttpWsHub {
               cached = true
               memberCache.set(memberKey, true)
             } else if (didDbCheck || dbReauthsThisTick < SWEEP_MAX_REAUTH_PER_TICK) {
-              cached = Boolean(store.isMember(meta.accountId, meta.workspaceId))
+              cached = store.isMemberAsync
+                ? Boolean(await store.isMemberAsync(meta.accountId, meta.workspaceId))
+                : Boolean(store.isMember?.(meta.accountId, meta.workspaceId))
               memberCache.set(memberKey, cached)
               didDbCheck = true
               if (cached) {
@@ -1256,6 +1285,28 @@ export class HttpWsHub {
     return entry
   }
 
+  private async resolveSessionTenantAsync(sessionId: string): Promise<{ workspaceId: string; accountId: string } | null> {
+    const now = Date.now()
+    const cached = this.sessionTenantCache.get(sessionId)
+    if (cached && cached.expiresAt > now) return cached
+    const store = getAccountPort(this.ctx)?.store
+    const tenant = store?.tenantForRecordAsync
+      ? await store.tenantForRecordAsync('/agents', sessionId)
+      : store?.tenantForRecord?.('/agents', sessionId)
+    if (!tenant?.workspaceId && !tenant?.accountId) return null
+    const entry = {
+      workspaceId: tenant?.workspaceId ?? '',
+      accountId: tenant?.accountId ?? '',
+      expiresAt: now + SESSION_TENANT_CACHE_TTL_MS,
+    }
+    if (this.sessionTenantCache.size >= SESSION_CACHE_MAX_ENTRIES) {
+      const oldest = this.sessionTenantCache.keys().next().value
+      if (oldest !== undefined) this.sessionTenantCache.delete(oldest)
+    }
+    this.sessionTenantCache.set(sessionId, entry)
+    return entry
+  }
+
   private resolveSessionVisibility(workspaceId: string, sessionId: string, ownerAccountId: string): SessionVisibility {
     const now = Date.now()
     const key = `${workspaceId}\0${sessionId}`
@@ -1303,6 +1354,62 @@ export class HttpWsHub {
     return resolved
   }
 
+  private async resolveSessionVisibilityAsync(
+    workspaceId: string,
+    sessionId: string,
+    ownerAccountId: string,
+  ): Promise<SessionVisibility> {
+    const now = Date.now()
+    const key = `${workspaceId}\0${sessionId}`
+    const cached = this.sessionVisibilityCache.get(key)
+    if (cached && cached.expiresAt > now) return cached
+
+    const store = getAccountPort(this.ctx)?.store as
+      | {
+          recordAccess?: (actorId: string, collection: string, recordId: string) => RecordAccessSnapshot
+          recordAccessAsync?: (actorId: string, collection: string, recordId: string) => Promise<RecordAccessSnapshot>
+        }
+      | undefined
+    let resolved: SessionVisibility = { kind: 'dynamic', expiresAt: now + SESSION_READ_CACHE_TTL_MS }
+
+    if (ownerAccountId && (typeof store?.recordAccessAsync === 'function' || typeof store?.recordAccess === 'function')) {
+      try {
+        const access = await runWithAccount(ownerAccountId, () =>
+          runWithRequestWorkspace(workspaceId, () =>
+            typeof store.recordAccessAsync === 'function'
+              ? store.recordAccessAsync(ownerAccountId, '/agents', sessionId)
+              : Promise.resolve(store.recordAccess!(ownerAccountId, '/agents', sessionId)),
+          ),
+        )
+        const ownerId = String(access?.ownerId || ownerAccountId).trim()
+        if (access?.private === true && access.scope === 'personal' && ownerId) {
+          resolved = { kind: 'private', ownerAccountId: ownerId, expiresAt: now + SESSION_READ_CACHE_TTL_MS }
+        } else if (
+          access?.scope === 'shared' &&
+          ownerId &&
+          (!access.memberViews || access.memberViews.length === 0) &&
+          (!access.channels || access.channels.length === 0) &&
+          (!access.inheritance?.hasParent || access.inheritance.mode !== 'inherit')
+        ) {
+          const allowedAccounts = new Set<string>([ownerId])
+          for (const person of access.people ?? []) {
+            if (person?.id) allowedAccounts.add(person.id)
+          }
+          resolved = { kind: 'shared-accounts', allowedAccounts, expiresAt: now + SESSION_READ_CACHE_TTL_MS }
+        }
+      } catch {
+        resolved = { kind: 'dynamic', expiresAt: now + SESSION_READ_CACHE_TTL_MS }
+      }
+    }
+
+    if (this.sessionVisibilityCache.size >= SESSION_VISIBILITY_CACHE_MAX_ENTRIES) {
+      const oldest = this.sessionVisibilityCache.keys().next().value
+      if (oldest !== undefined) this.sessionVisibilityCache.delete(oldest)
+    }
+    this.sessionVisibilityCache.set(key, resolved)
+    return resolved
+  }
+
   private canAccountReadSession(workspaceId: string, sessionId: string, targetAccountId: string): boolean {
     if (!targetAccountId || !workspaceId || !sessionId) return false
     const store = getAccountPort(this.ctx)?.store
@@ -1319,6 +1426,42 @@ export class HttpWsHub {
     try {
       allowed = runWithAccount(targetAccountId, () =>
         runWithRequestWorkspace(workspaceId, () => Boolean(store.canReadRecord?.('/agents', sessionId))),
+      )
+    } catch {
+      allowed = false
+    }
+    if (this.sessionReadCache.size >= SESSION_CACHE_MAX_ENTRIES) {
+      const oldest = this.sessionReadCache.keys().next().value
+      if (oldest !== undefined) this.sessionReadCache.delete(oldest)
+    }
+    this.sessionReadCache.set(key, { allowed, expiresAt: now + SESSION_READ_CACHE_TTL_MS })
+    return allowed
+  }
+
+  private async canAccountReadSessionAsync(
+    workspaceId: string,
+    sessionId: string,
+    targetAccountId: string,
+  ): Promise<boolean> {
+    if (!targetAccountId || !workspaceId || !sessionId) return false
+    const store = getAccountPort(this.ctx)?.store
+    if (!store?.canReadRecordAsync && !store?.canReadRecord) return false
+    const key = `${workspaceId}\0${sessionId}\0${targetAccountId}`
+    const now = Date.now()
+    const cached = this.sessionReadCache.get(key)
+    if (cached && cached.expiresAt > now) {
+      this.sessionReadCacheHits += 1
+      return cached.allowed
+    }
+    this.sessionReadCacheMisses += 1
+    let allowed = false
+    try {
+      allowed = await runWithAccount(targetAccountId, () =>
+        runWithRequestWorkspace(workspaceId, () =>
+          store.canReadRecordAsync
+            ? store.canReadRecordAsync('/agents', sessionId)
+            : Promise.resolve(Boolean(store.canReadRecord?.('/agents', sessionId))),
+        ),
       )
     } catch {
       allowed = false
@@ -1396,13 +1539,45 @@ export class HttpWsHub {
       accountId ||= typeof scoped.accountId === 'string' ? scoped.accountId : ''
       sessionId = typeof scoped.sessionId === 'string' ? scoped.sessionId : ''
       if ((!workspaceId || !accountId) && sessionId) {
-        const tenant = this.resolveSessionTenant(sessionId)
-        workspaceId ||= tenant?.workspaceId ?? ''
-        accountId ||= tenant?.accountId ?? ''
+        const cached = this.sessionTenantCache.get(sessionId)
+        if (cached && cached.expiresAt > Date.now()) {
+          workspaceId ||= cached.workspaceId
+          accountId ||= cached.accountId
+        } else {
+          const store = getAccountPort(this.ctx)?.store
+          if (typeof store?.tenantForRecordAsync === 'function') {
+            const fallbackWs = workspaceId || currentRequestWorkspaceId()
+            const fallbackAcc = accountId || currentAccountId()
+            void this.resolveSessionTenantAsync(sessionId)
+              .then((tenant) => {
+                const resolvedWs = workspaceId || tenant?.workspaceId || fallbackWs
+                const resolvedAcc = accountId || tenant?.accountId || fallbackAcc
+                this.emitBroadcastPayload(type, payload, resolvedWs, resolvedAcc, sessionId, startedPerf)
+              })
+              .catch(() => {
+                this.emitBroadcastPayload(type, payload, fallbackWs, fallbackAcc, sessionId, startedPerf)
+              })
+            return
+          }
+          const tenant = this.resolveSessionTenant(sessionId)
+          workspaceId ||= tenant?.workspaceId ?? ''
+          accountId ||= tenant?.accountId ?? ''
+        }
       }
     }
     workspaceId ||= currentRequestWorkspaceId()
     accountId ||= currentAccountId()
+    this.emitBroadcastPayload(type, payload, workspaceId, accountId, sessionId, startedPerf)
+  }
+
+  private emitBroadcastPayload(
+    type: string,
+    payload: unknown,
+    workspaceId: string,
+    accountId: string,
+    sessionId: string,
+    startedPerf: number,
+  ) {
     const realtime = getRealtimePort(this.ctx)
     if (realtime) {
       this.publishRealtime(realtime, 'biu:ws:broadcast', { type, payload, workspaceId, accountId, sessionId })
@@ -1500,7 +1675,22 @@ export class HttpWsHub {
     try {
       if (!isGlobal) {
         if (workspaceId) {
-          if (type !== 'database' && sessionId && getAccountPort(this.ctx)?.store?.canReadRecord) {
+          const accountStore = getAccountPort(this.ctx)?.store as
+            | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
+                recordAccessAsync?: (actorId: string, collection: string, recordId: string) => Promise<RecordAccessSnapshot>
+              })
+            | undefined
+          if (type !== 'database' && sessionId && (accountStore?.canReadRecordAsync || accountStore?.canReadRecord)) {
+            const useAsyncAuth =
+              typeof accountStore.canReadRecordAsync === 'function' ||
+              typeof accountStore.recordAccessAsync === 'function'
+            if (useAsyncAuth) {
+              void this.deliverSessionBroadcastAsync(workspaceId, sessionId, accountId, sendTracked, obs)
+              if (this.unboundSockets.size > 0) {
+                for (const socket of this.unboundSockets) sendIfEligible(socket)
+              }
+              return
+            }
             const visibility = this.resolveSessionVisibility(workspaceId, sessionId, accountId)
             if (visibility.kind === 'private') {
               const ownerSockets = this.socketsByAccount.get(visibility.ownerAccountId)
@@ -1768,11 +1958,83 @@ export class HttpWsHub {
     }
   }
 
+  private async deliverSessionBroadcastAsync(
+    workspaceId: string,
+    sessionId: string,
+    accountId: string,
+    sendTracked: (socket: WebSocket) => void,
+    obs: ReturnType<typeof getObservabilityPort>,
+  ): Promise<void> {
+    let sent = 0
+    const send = (socket: WebSocket) => {
+      sendTracked(socket)
+      sent += 1
+    }
+    try {
+      const visibility = await this.resolveSessionVisibilityAsync(workspaceId, sessionId, accountId)
+      if (visibility.kind === 'private') {
+        const ownerSockets = this.socketsByAccount.get(visibility.ownerAccountId)
+        if (ownerSockets && ownerSockets.size > 0) {
+          for (const socket of [...ownerSockets]) {
+            if (socket.readyState !== socket.OPEN) continue
+            const meta = this.socketMeta.get(socket)
+            if (meta?.workspaceId === workspaceId) {
+              send(socket)
+            }
+          }
+        }
+      } else if (visibility.kind === 'shared-accounts') {
+        for (const allowedAcc of visibility.allowedAccounts) {
+          const acctSockets = this.socketsByAccount.get(allowedAcc)
+          if (!acctSockets || acctSockets.size === 0) continue
+          for (const socket of [...acctSockets]) {
+            if (socket.readyState !== socket.OPEN) continue
+            const meta = this.socketMeta.get(socket)
+            if (meta?.workspaceId === workspaceId) {
+              send(socket)
+            }
+          }
+        }
+      } else {
+        const wsSockets = this.socketsByWorkspace.get(workspaceId)
+        if (wsSockets && wsSockets.size > 0) {
+          const perAccountAllowed = new Map<string, boolean>()
+          for (const socket of [...wsSockets]) {
+            if (socket.readyState !== socket.OPEN) continue
+            const meta = this.socketMeta.get(socket)
+            if (!meta) continue
+            let eligible = false
+            if ((accountId && meta.accountId === accountId) || (!accountId && !meta.accountId)) {
+              eligible = true
+            } else if (meta.accountId) {
+              let allowed = perAccountAllowed.get(meta.accountId)
+              if (allowed === undefined) {
+                allowed = await this.canAccountReadSessionAsync(workspaceId, sessionId, meta.accountId)
+                perAccountAllowed.set(meta.accountId, allowed)
+              }
+              eligible = allowed
+            }
+            if (eligible) send(socket)
+          }
+        }
+      }
+      if (obs && sent > 0) {
+        obs.recordWsEvent('broadcast', sent, workspaceId || undefined)
+      }
+    } catch {
+      /* ignore async ws delivery error during teardown */
+    }
+  }
+
   disconnectRevokedSessions(accountId: string) {
     for (const [token, entry] of this.recentlyValidatedTokens) {
       if (entry.accountId === accountId) this.recentlyValidatedTokens.delete(token)
     }
     const store = getAccountPort(this.ctx)?.store
+    if (typeof store?.accountByTokenAsync === 'function') {
+      void this.disconnectRevokedSessionsAsync(accountId)
+      return
+    }
     const bucket = this.socketsByAccount.get(accountId)
     if (bucket) {
       for (const socket of [...bucket]) {
@@ -1794,6 +2056,53 @@ export class HttpWsHub {
     for (const socket of [...this.customSockets]) {
       const meta = this.customSocketMeta.get(socket)
       if (meta?.accountId === accountId && store?.accountByToken?.(meta.token)?.id !== accountId) {
+        this.unregisterCustomSocket(socket)
+        try {
+          socket.close(4401, 'session revoked')
+        } catch {
+          try {
+            socket.terminate()
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    }
+  }
+
+  private async disconnectRevokedSessionsAsync(accountId: string): Promise<void> {
+    const store = getAccountPort(this.ctx)?.store
+    const tokenCache = new Map<string, string | null>()
+    const resolveTokenOwner = async (token: string): Promise<string | null> => {
+      if (tokenCache.has(token)) return tokenCache.get(token) ?? null
+      const id = store?.accountByTokenAsync
+        ? ((await store.accountByTokenAsync(token))?.id ?? null)
+        : (store?.accountByToken?.(token)?.id ?? null)
+      tokenCache.set(token, id)
+      return id
+    }
+    const bucket = this.socketsByAccount.get(accountId)
+    if (bucket) {
+      for (const socket of [...bucket]) {
+        const meta = this.socketMeta.get(socket)
+        if (!meta) continue
+        if ((await resolveTokenOwner(meta.token)) !== accountId) {
+          this.unregisterSocket(socket)
+          try {
+            socket.close(4401, 'session revoked')
+          } catch {
+            try {
+              socket.terminate()
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+      }
+    }
+    for (const socket of [...this.customSockets]) {
+      const meta = this.customSocketMeta.get(socket)
+      if (meta?.accountId === accountId && (await resolveTokenOwner(meta.token)) !== accountId) {
         this.unregisterCustomSocket(socket)
         try {
           socket.close(4401, 'session revoked')
