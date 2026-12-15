@@ -19,9 +19,14 @@ import { getSchemaVersion, openSqlite, setSchemaVersion } from './sqlite-open.ts
 import { setSqliteObserver } from './sqlite-pool.ts'
 import type { SqlMetricEvent } from '@biu/host-runtime/ports'
 import { readEditorContent, writeEditorContent } from '@biu/host-storage/editor-content'
-import { liveAssetNames } from '@biu/host-storage/gc'
+import { liveAssetNamesAsync } from '@biu/host-storage/gc'
+import { SqliteAsyncDriver } from '../sqlite-async-driver.ts'
 
-test('empty database fast path matches upgraded v1 fixture', () => {
+function driverFor(db: ReturnType<typeof openSqlite>): SqliteAsyncDriver {
+  return new SqliteAsyncDriver({ db, path: ':memory:', ownsDb: false, migrate: false })
+}
+
+test('empty database fast path matches upgraded v1 fixture', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-mig-'))
   const fast = openAndMigrateBiu(join(dir, 'fast.sqlite'))
   const staged = openSqlite(join(dir, 'staged.sqlite'))
@@ -46,7 +51,7 @@ test('empty database fast path matches upgraded v1 fixture', () => {
   assert.deepEqual(tableColumnNames(fast, 'page_block_index').sort(), tableColumnNames(staged, 'page_block_index').sort())
   assert.match(readEditorContent(staged, '/pages', 'p1'), /keep\.png/)
   assert.match(readEditorContent(staged, '/tasks', 't1'), /task\.png/)
-  const live = liveAssetNames(staged)
+  const live = await liveAssetNamesAsync(driverFor(staged))
   assert.equal(live.has('keep.png'), true)
   assert.equal(live.has('task.png'), true)
   fast.close()
@@ -143,7 +148,7 @@ test('newer schema version refuses to start', () => {
   db.close()
 })
 
-test('skill markdown bodies are copied into editor_content', () => {
+test('skill markdown bodies are copied into editor_content', async () => {
   const root = mkdtempSync(join(tmpdir(), 'biu-skill-mig-'))
   const dataDir = join(root, '.biu')
   mkdirSync(join(dataDir, 'skill'), { recursive: true })
@@ -156,7 +161,7 @@ test('skill markdown bodies are copied into editor_content', () => {
   setSchemaVersion(db, 1)
   migrateBiu(db, { dataDir, workspace: root, sqlitePath: join(dataDir, 'biu.sqlite') })
   assert.match(readEditorContent(db, '/skills', 'demo'), /skill\.png/)
-  assert.equal(liveAssetNames(db, { dataDir, workspace: root }).has('skill.png'), true)
+  assert.equal((await liveAssetNamesAsync(driverFor(db), { dataDir, workspace: root })).has('skill.png'), true)
   db.close()
 })
 
@@ -197,7 +202,7 @@ test('v42 renames the sessions table to agents', () => {
   db.close()
 })
 
-test('content_refs keep markdown links and drop prose mentions', () => {
+test('content_refs keep markdown links and drop prose mentions', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-refs-'))
   const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
   writeEditorContent(
@@ -210,8 +215,8 @@ test('content_refs keep markdown links and drop prose mentions', () => {
     db.prepare('SELECT name FROM content_refs WHERE collection = ?').all('/plugins') as Array<{ name: string }>
   ).map((row) => row.name)
   assert.deepEqual(names.sort(), ['keep.png'])
-  assert.equal(liveAssetNames(db).has('keep.png'), true)
-  assert.equal(liveAssetNames(db).has('page'), false)
+  assert.equal((await liveAssetNamesAsync(driverFor(db))).has('keep.png'), true)
+  assert.equal((await liveAssetNamesAsync(driverFor(db))).has('page'), false)
   db.close()
 })
 

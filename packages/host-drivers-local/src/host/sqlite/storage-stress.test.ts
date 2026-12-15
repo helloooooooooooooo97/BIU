@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync, utimesSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { SqliteReadPool } from '@biu/host-drivers-local'
+import { SqliteAsyncDriver, SqliteReadPool } from '@biu/host-drivers-local'
 import {
   openPooledSqlite,
   closeAllSharedSqliteConnections,
@@ -78,7 +78,8 @@ describe('host-storage stress & chaos regressions', () => {
     setSqliteObserver((ev) => profiler.record(ev))
 
     const t0 = performance.now()
-    const result = await gcCasAssetsAsync({ db, assetsDir, dataDir: dir, now })
+    const sql = new SqliteAsyncDriver({ db, path: dbPath, ownsDb: false, migrate: false })
+    const result = await gcCasAssetsAsync({ sql, assetsDir, dataDir: dir, now })
     const elapsedMs = performance.now() - t0
     const snap = profiler.getSnapshot()
 

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import * as sessionStore from '@biu/host-sessions/store'
 import * as sessions from '@biu/host-sessions'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { openSessionHttpPayload } from './index.ts'
 
 test('a sent message is still readable after refresh, even if another session denies access', async () => {
@@ -14,7 +15,12 @@ test('a sent message is still readable after refresh, even if another session de
   const path = join(dir, 'biu.sqlite')
   const boot = async () => {
     const ctx = new Context()
-    const store = await ctx.plugin(sessionStore, { driver: 'sqlite', path })
+    const store = await ctx.plugin(sessionStore, {
+      driver: 'sqlite',
+      path,
+      sqlDriver: new SqliteAsyncDriver({ path }),
+      ownsSqlDriver: true,
+    })
     const live = await ctx.plugin(sessions)
     return { ctx, stop: async () => { await live.dispose(); await store.dispose() } }
   }
@@ -53,7 +59,12 @@ test('opening a session does not read every other session log', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'biu-session-open-'))
   const path = join(dir, 'biu.sqlite')
   const ctx = new Context()
-  const store = await ctx.plugin(sessionStore, { driver: 'sqlite', path })
+  const store = await ctx.plugin(sessionStore, {
+    driver: 'sqlite',
+    path,
+    sqlDriver: new SqliteAsyncDriver({ path }),
+    ownsSqlDriver: true,
+  })
   const live = await ctx.plugin(sessions)
   try {
     const target = await ctx.sessions.create('当前')

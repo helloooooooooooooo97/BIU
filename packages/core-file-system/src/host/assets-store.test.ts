@@ -298,7 +298,10 @@ test('S3 three-way key alignment: FileSystemAssets write/read, presign/CDN URLs,
 
   const dir = await mkdtemp(join(tmpdir(), 'fs-assets-s3-align-'))
   const ctx = new Context()
-  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+  const dbPath = join(dir, 'biu.sqlite')
+  const db = openAndMigrateBiu(dbPath)
+  const { SqliteAsyncDriver } = await import('@biu/host-drivers-local/sqlite-driver')
+  const sql = new SqliteAsyncDriver({ db, path: dbPath, ownsDb: false, migrate: false })
   try {
     const s3 = new S3BlobDriver(ctx, {
       bucket: 'biu-prod',
@@ -337,11 +340,11 @@ test('S3 three-way key alignment: FileSystemAssets write/read, presign/CDN URLs,
     // Reference liveCas + liveDoc in DB; pass pod-local assetsDir to GC just like asset-gc-run.ts does
     writeEditorContent(db, '/pages', 'p1', `![a](/api/db/file/${liveCas.name}) [b](/api/db/file/${liveDoc.name})`)
     const now = Date.now()
-    const pass1 = await gcCasAssetsAsync({ db, assetsDir: assets.root(), blob: s3, now, fuseMin: 99 })
+    const pass1 = await gcCasAssetsAsync({ sql, assetsDir: assets.root(), blob: s3, now, fuseMin: 99 })
     assert.deepEqual([...pass1.pending].sort(), [orphanCas.name, orphanDoc.name].sort())
 
     const preview = await previewGcCasAssetsAsync({
-      db,
+      sql,
       assetsDir: assets.root(),
       blob: s3,
       now: now + ASSET_GC_CANDIDATE_MS + 1000,
@@ -350,7 +353,7 @@ test('S3 three-way key alignment: FileSystemAssets write/read, presign/CDN URLs,
     assert.deepEqual(preview.doomed, [orphanCas.name, orphanDoc.name].sort())
 
     const pass2 = await gcCasAssetsAsync({
-      db,
+      sql,
       assetsDir: assets.root(),
       blob: s3,
       now: now + ASSET_GC_CANDIDATE_MS + 1000,

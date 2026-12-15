@@ -1790,8 +1790,8 @@ describe('Fullstack Concurrency PBT', () => {
               peerB?.destroy()
               gwPod1.dispose()
               gwPod2.dispose()
-              rmPod1.dispose()
-              rmPod2.dispose()
+              await rmPod1.disposeAsync()
+              await rmPod2.disposeAsync()
               dbPod1.close()
               dbPod2.close()
             }

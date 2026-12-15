@@ -870,8 +870,8 @@ describe('Yjs multiplexed WebSocket gateway (/ws/yjs) & 0-RTT prefetch', () => {
     cleanupFns.push(async () => {
       gwA.dispose()
       gwB.dispose()
-      gwA.roomManager.dispose()
-      gwB.roomManager.dispose()
+      await gwA.roomManager.disposeAsync()
+      await gwB.roomManager.disposeAsync()
       await podA.db.tags.dispose()
       await podB.db.tags.dispose()
     })
