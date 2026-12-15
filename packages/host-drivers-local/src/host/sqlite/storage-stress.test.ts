@@ -11,7 +11,7 @@ import {
   sharedSqlitePoolStats,
 } from './sqlite.ts'
 import { openAndMigrateBiu } from './biu-migrate.ts'
-import { writeEditorContent, extractContentMentions } from '@biu/host-storage/editor-content'
+import { writeEditorContentAsync, extractContentMentions } from '@biu/host-storage/editor-content'
 import { gcCasAssetsAsync } from '@biu/host-storage/gc'
 import { SqlProfiler } from '@biu/host-observability'
 
@@ -170,27 +170,29 @@ describe('host-storage stress & chaos regressions', () => {
     }
   })
 
-  it('5. writeEditorContent avoids repeated sqlite_master scans across writes', () => {
+  it('5. writeEditorContentAsync avoids repeated sqlite_master scans across writes', async () => {
     const dir = makeTempDir('biu-editor-sql-')
     const dbPath = join(dir, 'biu.sqlite')
     const db = openAndMigrateBiu(dbPath)
+    const sql = new SqliteAsyncDriver({ db, path: dbPath, ownsDb: false, migrate: false })
     const profiler = new SqlProfiler({ slowSqlMs: 5 })
     setSqliteObserver((ev) => profiler.record(ev))
 
     // Warmup 1 write
-    writeEditorContent(db, '/pages', 'p_warm', 'hello world')
+    await writeEditorContentAsync(sql, '/pages', 'p_warm', 'hello world')
     profiler.reset()
 
     for (let i = 0; i < 50; i += 1) {
-      writeEditorContent(db, '/pages', `p_${i}`, `hello world ${i}`)
+      await writeEditorContentAsync(sql, '/pages', `p_${i}`, `hello world ${i}`)
     }
     const snap = profiler.getSnapshot()
     const masterScans = (snap.topHotSql ?? [])
       .filter((q) => /sqlite_master/i.test(q.fingerprint))
       .reduce((sum, q) => sum + q.count, 0)
+    await sql.close()
     db.close()
 
-    console.log('[METRIC writeEditorContent x50]', {
+    console.log('[METRIC writeEditorContentAsync x50]', {
       totalQueries: snap.totalQueries,
       masterScans,
     })

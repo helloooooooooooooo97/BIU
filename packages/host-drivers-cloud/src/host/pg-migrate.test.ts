@@ -361,10 +361,8 @@ describe('PostgreSQL vs SQLite static decoupling & schema parity', () => {
     }
 
     // Dialect-neutral shared helpers must import neither pg nor concrete SQLite drivers/fs
-    // (`@biu/host-runtime/sqlite-bridge` is a pure-JS contract/LRU module with zero SQLite imports).
     for (const neutral of ['sql-observer.ts', 'workspace-name.ts']) {
       for (const spec of importSpecifiers(STORAGE_HOST_DIR, neutral)) {
-        if (spec === '@biu/host-runtime/sqlite-bridge') continue
         assert.equal(
           /^pg$|^node:sqlite$|^node:fs|@biu\/host-drivers-local|sqlite-|pg-/.test(spec),
           false,

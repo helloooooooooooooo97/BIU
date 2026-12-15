@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import type { SQLInputValue } from 'node:sqlite'
 import { biuSqlitePath } from '@biu/host-storage/data-dir'
+import { adoptCasAssets } from './sqlite/adopt-cas-assets.ts'
 import {
   migrateEvents,
   openAndMigrateBiu,
@@ -487,6 +488,12 @@ export class SqliteAsyncDriver implements SqlDriverPort {
         throw error
       }
     })
+  }
+
+  adoptLegacyAssets(): void {
+    const basePath = this.root.resolveBaseSqlitePath()
+    if (!basePath || basePath === ':memory:') return
+    adoptCasAssets(dirname(resolve(basePath)))
   }
 
   async healthCheck(): Promise<SqlHealthResult> {

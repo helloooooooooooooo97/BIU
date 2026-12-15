@@ -12,20 +12,24 @@ import {
 } from '@biu/host-runtime/data-paths'
 import {
   biuSqlitePath,
-  deleteWorkspaceShard,
   eventsSqlitePath,
-  openWorkspaceBiu,
   scopedBiuSqlitePath,
   scopedEventsSqlitePath,
   workspaceBiuSqlitePath,
   workspaceDataDir,
   workspaceEventsSqlitePath,
 } from '@biu/host-storage/data-dir'
-import { WorkspaceShardLruCache, resetWorkspaceShardSeedCache, safeWorkspaceDirName } from './workspace-shards.ts'
+import {
+  WorkspaceShardLruCache,
+  deleteWorkspaceShardForBase,
+  openWorkspaceBiuForBase,
+  resetWorkspaceShardSeedCache,
+  safeWorkspaceDirName,
+} from './workspace-shards.ts'
 import { closeAllSharedBiuConnections, openAndMigrateBiu } from './biu-migrate.ts'
 import { openAndMigrateEvents } from './events-migrate.ts'
 import { sharedWorkspaceShardCount } from './sqlite-pool.ts'
-import { readEditorContent, writeEditorContent } from '@biu/host-storage/editor-content'
+import { readEditorContentAsync, writeEditorContentAsync } from '@biu/host-storage/editor-content'
 import { CollabStore } from '../../../../host-account/src/host/store.ts'
 import { AsyncSqlSessionStore } from '../../../../host-sessions/src/host/store/sql-session-store.ts'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
@@ -194,8 +198,8 @@ test('automatically migrates legacy single-DB workspace rows losslessly into per
       legacyDb
         .prepare('INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run('p-b', 'Page B', null, '[]', '', 200, 200)
-      writeEditorContent(legacyDb, '/pages', 'p-a', 'Body of A')
-      writeEditorContent(legacyDb, '/pages', 'p-b', 'Body of B')
+      await writeEditorContentAsync(storeDriver, '/pages', 'p-a', 'Body of A')
+      await writeEditorContentAsync(storeDriver, '/pages', 'p-b', 'Body of B')
       await store.attachAsAsync(wsA.id, '/pages', 'p-a', alice.id)
       await store.attachAsAsync(wsB.id, '/pages', 'p-b', alice.id)
       legacyDb
@@ -251,14 +255,15 @@ test('automatically migrates legacy single-DB workspace rows losslessly into per
         .run('ch-a', alice.id)
 
       // Open workspace A shard -> triggers lossless legacy migration for wsA only
-      const shardA = openWorkspaceBiu(wsA.id, { parent: root, foreignKeys: false })
+      const shardA = openWorkspaceBiuForBase(legacyPath, wsA.id, { foreignKeys: false })
+      const shardADriver = new SqliteAsyncDriver({ db: shardA, path: ':memory:', ownsDb: false, migrate: false })
       try {
         const pagesA = (shardA.prepare('SELECT id, title FROM pages').all() as Array<{ id: string; title: string }>).map(
           (r) => ({ ...r }),
         )
         assert.deepEqual(pagesA, [{ id: 'p-a', title: 'Page A' }])
-        assert.equal(readEditorContent(shardA, '/pages', 'p-a'), 'Body of A')
-        assert.equal(readEditorContent(shardA, '/pages', 'p-b'), '')
+        assert.equal(await readEditorContentAsync(shardADriver, '/pages', 'p-a'), 'Body of A')
+        assert.equal(await readEditorContentAsync(shardADriver, '/pages', 'p-b'), '')
 
         const chsA = (shardA.prepare('SELECT id FROM channels').all() as Array<{ id: string }>).map((r) => r.id)
         assert.deepEqual(chsA, ['ch-a'])
@@ -318,8 +323,28 @@ test('automatically migrates legacy single-DB workspace rows losslessly into per
   })
 })
 
+test('WorkspaceShardLruCache evicts least-recently-used entry and triggers onEvict', () => {
+  const evicted: string[] = []
+  const cache = new WorkspaceShardLruCache<string>(
+    (_val, key) => evicted.push(key),
+    () => 2,
+  )
+  cache.getOrCreate('a', () => 'val-a')
+  cache.getOrCreate('b', () => 'val-b')
+  assert.equal(cache.get('a'), 'val-a')
+  cache.getOrCreate('c', () => 'val-c')
+  assert.deepEqual(evicted, ['b'])
+  assert.equal(cache.size, 2)
+  assert.equal(cache.delete('a'), true)
+  assert.deepEqual(evicted, ['b', 'a'])
+  cache.clear()
+  assert.deepEqual(evicted, ['b', 'a', 'c'])
+  assert.equal(cache.size, 0)
+})
+
 test('WorkspaceShardLruCache evicts oldest shards and BIU_WORKSPACE_SHARDING=0 falls back cleanly', async () => {
   await withTempHome(async (root) => {
+    const basePath = biuSqlitePath(root)
     const evicted: string[] = []
     const cache = new WorkspaceShardLruCache<{ close: () => void }>(
       (val, key) => {
@@ -328,7 +353,7 @@ test('WorkspaceShardLruCache evicts oldest shards and BIU_WORKSPACE_SHARDING=0 f
       },
       () => 2,
     )
-    const open = (ws: string) => cache.getOrCreate(ws, () => openWorkspaceBiu(ws, { parent: root }))
+    const open = (ws: string) => cache.getOrCreate(ws, () => openWorkspaceBiuForBase(basePath, ws))
     open('ws-1')
     open('ws-2')
     open('ws-1') // touch ws-1 so ws-2 becomes LRU
@@ -338,7 +363,7 @@ test('WorkspaceShardLruCache evicts oldest shards and BIU_WORKSPACE_SHARDING=0 f
     assert.equal(sharedWorkspaceShardCount(), 2)
     cache.clear()
     assert.equal(sharedWorkspaceShardCount(), 0)
-    assert.equal(deleteWorkspaceShard('ws-1', root), true)
+    assert.equal(deleteWorkspaceShardForBase(basePath, 'ws-1'), true)
     assert.equal(existsSync(workspaceDataDir('ws-1', root)), false)
 
     // Rollback toggle BIU_WORKSPACE_SHARDING=0
@@ -397,8 +422,8 @@ test('ensureWorkspaceShardSeeded copies Yjs CRDT + page_block_index/cover tables
           .run(pageId)
       }
 
-      const shard1 = openWorkspaceBiu('ws_1', { parent: root, foreignKeys: false })
-      const shard10 = openWorkspaceBiu('ws_10', { parent: root, foreignKeys: false })
+      const shard1 = openWorkspaceBiuForBase(legacyPath, 'ws_1', { foreignKeys: false })
+      const shard10 = openWorkspaceBiuForBase(legacyPath, 'ws_10', { foreignKeys: false })
       try {
         const snap1 = shard1.prepare(`SELECT record_id, snapshot_blob FROM editor_yjs_snapshots`).all() as Array<{
           record_id: string
@@ -425,7 +450,7 @@ test('ensureWorkspaceShardSeeded copies Yjs CRDT + page_block_index/cover tables
         assert.deepEqual(cov1.map((r) => r.page_id), ['p-1'])
 
         // Deleting ws_1 must NOT evict ws_10's open handle or seed cache
-        assert.equal(deleteWorkspaceShard('ws_1', root), true)
+        assert.equal(deleteWorkspaceShardForBase(legacyPath, 'ws_1'), true)
         assert.equal(existsSync(workspaceDataDir('ws_1', root)), false)
         assert.equal(existsSync(workspaceDataDir('ws_10', root)), true)
         const snap10 = shard10.prepare(`SELECT record_id FROM editor_yjs_snapshots`).all() as Array<{ record_id: string }>

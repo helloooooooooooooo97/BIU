@@ -21,3 +21,5 @@ export {
   openAndMigrateEvents,
   LATEST_EVENTS_SCHEMA,
 } from './events-migrate.ts'
+export { adoptCasAssets } from './adopt-cas-assets.ts'
+export { migrateDesktopDataDir } from './data-dir-migrate.ts'

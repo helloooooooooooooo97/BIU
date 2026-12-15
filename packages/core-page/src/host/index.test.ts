@@ -12,8 +12,7 @@ import { isAllocatedRecordId } from '@biu/type-file-system'
 import * as tools from '@biu/host-tools'
 import * as fsPlugin from '@biu/host-exec/fs'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
-import { installLocalSqliteBridge } from '@biu/host-drivers-local/sqlite-bridge'
-import { migrateDataDir } from '@biu/host-storage/data-dir'
+import { migrateDesktopDataDir } from '@biu/host-drivers-local'
 import * as page from './index.ts'
 import { stringify as stringifyYaml } from 'yaml'
 import { splitMarkdown } from './markdown.ts'
@@ -591,8 +590,7 @@ test('PagesStore migrates leftover .page into .biu', async () => {
   await mkdir(join(root, '.page/assets'), { recursive: true })
   await writeFile(join(root, '.page/home.md'), dumpMarkdown({ title: 'Home' }, 'from-legacy\n'), 'utf8')
   await writeFile(join(root, '.page/assets', 'board.json'), '{"ok":1}')
-  installLocalSqliteBridge()
-  migrateDataDir(root)
+  migrateDesktopDataDir(root)
   const store = new PagesStore(ctx.fs.workspace as never, join(root, '.biu/assets'), undefined, createTestDriver(root))
   const home = await store.get('home')
   assert.equal(home?.notes, 'from-legacy\n')

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { Context } from 'cordis'
 import { afterEach, test } from 'vitest'
 import { getSqlDriverPort } from '@biu/host-runtime/ports'
+import { sharedBiuPoolStats } from './sqlite/migrate.ts'
 import * as sqliteDriverPlugin from './sqlite-driver-plugin.ts'
 
 const dirs: string[] = []
@@ -34,6 +35,7 @@ test('@biu/host-drivers-local/sqlite registers SqliteAsyncDriver on ctx.sqlDrive
 
   await fork.dispose()
   assert.equal((await port.healthCheck()).ok, false)
+  assert.deepEqual(sharedBiuPoolStats(), { connections: 0, totalRefs: 0 })
 })
 
 test('@biu/host-drivers-local/sqlite refuses to boot in cloud mode or when PostgreSQL URL is configured', () => {

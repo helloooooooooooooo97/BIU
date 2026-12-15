@@ -14,9 +14,9 @@ import {
   dataDir,
   eventsSqlitePath,
   invalidateDataDirCache,
-  openWorkspaceBiu,
 } from '@biu/host-storage/data-dir'
 import { openAndMigrateBiu, openAndMigrateEvents } from '@biu/host-drivers-local/sqlite-migrate'
+import { openWorkspaceBiuForBase } from '@biu/host-drivers-local/sqlite-shards'
 import { readEditorDocRecordAsync, writeEditorContentAsync } from '@biu/host-storage/editor-content'
 import { SqliteReadPool } from '@biu/host-drivers-local/sqlite-read-pool'
 import {
@@ -87,7 +87,7 @@ describe('PostgreSQL 16 Full-Stack Async Storage Engine & Hard Cloud/Desktop Sep
 
       assert.throws(() => openAndMigrateBiu(biuSqlitePath(root)), new RegExp(SQLITE_DESKTOP_ONLY_ERROR.replace(/[()]/g, '\\$&')))
       assert.throws(() => openAndMigrateEvents(eventsSqlitePath(root)), new RegExp(SQLITE_DESKTOP_ONLY_ERROR.replace(/[()]/g, '\\$&')))
-      assert.throws(() => openWorkspaceBiu('wsA', { parent: root }), new RegExp(SQLITE_DESKTOP_ONLY_ERROR.replace(/[()]/g, '\\$&')))
+      assert.throws(() => openWorkspaceBiuForBase(biuSqlitePath(root), 'wsA'), new RegExp(SQLITE_DESKTOP_ONLY_ERROR.replace(/[()]/g, '\\$&')))
       assert.throws(() => new SqliteReadPool({ minThreads: 1, maxThreads: 1 }), new RegExp(SQLITE_DESKTOP_ONLY_ERROR.replace(/[()]/g, '\\$&')))
       assert.deepEqual(listAllSqliteFiles(root), [])
 
@@ -95,7 +95,7 @@ describe('PostgreSQL 16 Full-Stack Async Storage Engine & Hard Cloud/Desktop Sep
       delete process.env.BIU_DATABASE_URL
       process.env.BIU_PROFILE = 'cloud-api'
       assert.throws(() => openAndMigrateBiu(biuSqlitePath(root)), new RegExp(SQLITE_DESKTOP_ONLY_ERROR.replace(/[()]/g, '\\$&')))
-      assert.throws(() => openWorkspaceBiu('wsA', { parent: root }), new RegExp(SQLITE_DESKTOP_ONLY_ERROR.replace(/[()]/g, '\\$&')))
+      assert.throws(() => openWorkspaceBiuForBase(biuSqlitePath(root), 'wsA'), new RegExp(SQLITE_DESKTOP_ONLY_ERROR.replace(/[()]/g, '\\$&')))
       assert.throws(() => new SqliteReadPool({ minThreads: 1, maxThreads: 1 }), new RegExp(SQLITE_DESKTOP_ONLY_ERROR.replace(/[()]/g, '\\$&')))
       assert.deepEqual(listAllSqliteFiles(root), [])
     } finally {
