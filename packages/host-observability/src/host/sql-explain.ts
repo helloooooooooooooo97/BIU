@@ -1,10 +1,5 @@
-import { existsSync } from 'node:fs'
-import { join, resolve } from 'node:path'
-import { DATA_DIR_NAME, currentRequestWorkspaceId, dataHome } from '@biu/host-runtime/data-paths'
-import { assertSqliteAllowed } from '@biu/host-runtime/env'
+import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort, SqlExplainResult, SqlExplainStep } from '@biu/host-runtime/ports'
-import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
-import { safeWorkspaceDirName } from '@biu/host-storage/workspace-name'
 
 export type { SqlExplainResult, SqlExplainStep }
 
@@ -558,161 +553,6 @@ export function classifyExplainDetail(
   }
 }
 
-interface ResolvedExplainSqlitePaths {
-  primaryPath: string
-  fallbackBiuPath?: string
-  eventsPath?: string
-}
-
-function resolveExplainSqlitePaths(workspaceId?: string): ResolvedExplainSqlitePaths {
-  const baseDir = join(dataHome(), DATA_DIR_NAME)
-  const rootBiuPath = join(baseDir, 'biu.sqlite')
-  const rootEventsPath = join(baseDir, 'events.sqlite')
-  const hasRootBiu = existsSync(rootBiuPath)
-  const hasRootEvents = existsSync(rootEventsPath)
-
-  const cleanWsId = String(workspaceId ?? currentRequestWorkspaceId() ?? '').trim()
-  if (cleanWsId) {
-    const safeWsId = safeWorkspaceDirName(cleanWsId)
-    const wsDir = join(baseDir, 'workspaces', safeWsId)
-    const wsBiuPath = join(wsDir, 'biu.sqlite')
-    const wsEventsPath = join(wsDir, 'events.sqlite')
-    const hasWsBiu = existsSync(wsBiuPath)
-    const hasWsEvents = existsSync(wsEventsPath)
-    const eventsPath = hasWsEvents ? wsEventsPath : hasRootEvents ? rootEventsPath : undefined
-
-    if (hasWsBiu) {
-      return {
-        primaryPath: wsBiuPath,
-        ...(hasRootBiu && resolve(wsBiuPath) !== resolve(rootBiuPath)
-          ? { fallbackBiuPath: rootBiuPath }
-          : {}),
-        ...(eventsPath ? { eventsPath } : {}),
-      }
-    }
-    if (hasRootBiu) {
-      return {
-        primaryPath: rootBiuPath,
-        ...(eventsPath ? { eventsPath } : {}),
-      }
-    }
-    if (hasWsEvents) {
-      return { primaryPath: wsEventsPath }
-    }
-  } else {
-    if (hasRootBiu) {
-      return {
-        primaryPath: rootBiuPath,
-        ...(hasRootEvents ? { eventsPath: rootEventsPath } : {}),
-      }
-    }
-    if (hasRootEvents) {
-      return { primaryPath: rootEventsPath }
-    }
-  }
-
-  throw new SqlExplainNotFoundError('SQLite database is not initialized yet')
-}
-
-function runReadOnlyExplainOnDb(
-  dbPath: string,
-  preparedSql: string,
-  eventsPath?: string,
-): Array<{ id?: unknown; parent?: unknown; detail?: unknown }> {
-  assertSqliteAllowed()
-  const attachEventsPath =
-    eventsPath &&
-    resolve(eventsPath) !== resolve(dbPath) &&
-    EVENTSDB_REF_RE.test(preparedSql) &&
-    existsSync(eventsPath)
-      ? eventsPath
-      : undefined
-  return requireLocalSqliteBridge('host-observability').explainSqlitePlan(
-    dbPath,
-    preparedSql,
-    undefined,
-    attachEventsPath ? { eventsPath: attachEventsPath } : undefined,
-  )
-}
-
-/**
- * Runs a strictly read-only `EXPLAIN QUERY PLAN` against the workspace (or root) SQLite database.
- * Delegates to the desktop local SQLite bridge's read-only handle closed in `finally`, guaranteeing
- * at the OS and SQLite C-engine level that zero mutations can ever occur.
- */
-export function executeSqliteExplainPlan(sql: string, workspaceId?: string): SqlExplainResult {
-  assertSqliteAllowed()
-  const prepared = prepareReadOnlyExplainSql(sql)
-  if (!prepared.ok) {
-    throw new SqlExplainValidationError(prepared.error)
-  }
-
-  const paths = resolveExplainSqlitePaths(workspaceId)
-  let rawRows: Array<{ id?: unknown; parent?: unknown; detail?: unknown }>
-
-  try {
-    rawRows = runReadOnlyExplainOnDb(paths.primaryPath, prepared.preparedSql, paths.eventsPath)
-  } catch (primaryErr) {
-    const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr)
-    const missingTableMatch = NO_SUCH_TABLE_RE.exec(primaryMsg)
-    let recoveredRows: Array<{ id?: unknown; parent?: unknown; detail?: unknown }> | null = null
-
-    if (missingTableMatch) {
-      const missingTable = (missingTableMatch[1] ?? '').replace(/^["`[]|["`\]]$/g, '').toLowerCase()
-      if (
-        paths.eventsPath &&
-        resolve(paths.eventsPath) !== resolve(paths.primaryPath) &&
-        (missingTable === 'events' || missingTable === 'main.events')
-      ) {
-        try {
-          recoveredRows = runReadOnlyExplainOnDb(paths.eventsPath, prepared.preparedSql)
-        } catch {
-          recoveredRows = null
-        }
-      }
-      if (!recoveredRows && paths.fallbackBiuPath) {
-        try {
-          recoveredRows = runReadOnlyExplainOnDb(
-            paths.fallbackBiuPath,
-            prepared.preparedSql,
-            paths.eventsPath,
-          )
-        } catch {
-          recoveredRows = null
-        }
-      }
-    }
-
-    if (!recoveredRows) {
-      throw new SqlExplainValidationError(primaryMsg)
-    }
-    rawRows = recoveredRows
-  }
-
-  const steps: SqlExplainStep[] = rawRows.map((row, index) => {
-    const id = typeof row.id === 'number' && Number.isFinite(row.id) ? row.id : index
-    const parent = typeof row.parent === 'number' && Number.isFinite(row.parent) ? row.parent : 0
-    const detail = String(row.detail ?? '')
-    return {
-      id,
-      parent,
-      detail,
-      ...classifyExplainDetail(detail),
-    }
-  })
-
-  return {
-    normalizedSql: prepared.normalizedSql,
-    preparedSql: prepared.preparedSql,
-    steps,
-    summary: {
-      hasFullScan: steps.some((step) => step.isFullScan),
-      hasTempBTree: steps.some((step) => step.usesTempBTree),
-      indexCount: steps.filter((step) => step.usesIndex).length,
-    },
-  }
-}
-
 interface PgExplainPlanNode {
   'Node Type'?: unknown
   'Relation Name'?: unknown
@@ -888,26 +728,29 @@ export async function executeExplainPlanAsync(
   } catch (primaryErr) {
     const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr)
     const missingTableMatch = NO_SUCH_TABLE_RE.exec(primaryMsg)
-    if (missingTableMatch) {
-      const missingTable = (missingTableMatch[1] ?? '').replace(/^["`[]|["`\]]$/g, '').toLowerCase()
-      if (missingTable === 'events' || missingTable === 'main.events') {
-        try {
-          const steps = await runSqliteExplain(
-            driver.forEvents(cleanWsId || undefined),
-            prepared.preparedSql.replace(/\beventsdb\s*\./gi, ''),
-          )
-          return buildExplainResult(prepared.normalizedSql, prepared.preparedSql, steps)
-        } catch {
-          /* fall through */
-        }
+    const missingTable = (missingTableMatch?.[1] ?? '').replace(/^["`[]|["`\]]$/g, '').toLowerCase()
+    if (
+      missingTable === 'events' ||
+      missingTable === 'main.events' ||
+      missingTable === 'eventsdb.events' ||
+      EVENTSDB_REF_RE.test(prepared.preparedSql)
+    ) {
+      try {
+        const steps = await runSqliteExplain(
+          driver.forEvents(cleanWsId || undefined),
+          prepared.preparedSql.replace(/\beventsdb\s*\./gi, ''),
+        )
+        return buildExplainResult(prepared.normalizedSql, prepared.preparedSql, steps)
+      } catch {
+        /* fall through */
       }
-      if (cleanWsId) {
-        try {
-          const steps = await runSqliteExplain(driver, prepared.preparedSql)
-          return buildExplainResult(prepared.normalizedSql, prepared.preparedSql, steps)
-        } catch {
-          /* fall through */
-        }
+    }
+    if (missingTableMatch && cleanWsId) {
+      try {
+        const steps = await runSqliteExplain(driver, prepared.preparedSql)
+        return buildExplainResult(prepared.normalizedSql, prepared.preparedSql, steps)
+      } catch {
+        /* fall through */
       }
     }
     throw new SqlExplainValidationError(primaryMsg)

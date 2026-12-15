@@ -13,6 +13,7 @@ import {
 import { closeAllSharedBiuConnections, openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { resetWorkspaceShardSeedCache } from '@biu/host-drivers-local/sqlite-shards'
 import { setSqliteObserver } from '@biu/host-drivers-local/sqlite-raw'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import type { SqlMetricEvent } from '@biu/host-runtime/ports'
 import {
   SESSION_FORMAT_VERSION,
@@ -42,7 +43,7 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
 
     // Seed legacy sessions with 150 events each: one without mascot, one with non-resting eye=0, one already valid
     const seedCtx = new Context()
-    await seedCtx.plugin(sessionStore, { driver: 'sqlite', path: biuPath, eventsPath })
+    await seedCtx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path: biuPath }), ownsSqlDriver: true })
     const makeEvents = (n: number) =>
       Array.from({ length: n }, (_, seq) => ({
         seq,
@@ -75,7 +76,7 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
     await seedCtx.fiber.dispose()
 
     const ctx = new Context()
-    await ctx.plugin(sessionStore, { driver: 'sqlite', path: biuPath, eventsPath })
+    await ctx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path: biuPath }), ownsSqlDriver: true })
     await ctx.plugin(sessions)
 
     const sqlLog: SqlMetricEvent[] = []
@@ -171,7 +172,7 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
     const legacySeed = await sessionStore.apply
     void legacySeed
     const preCtx = new Context()
-    await preCtx.plugin(sessionStore, { driver: 'sqlite', path: biuPath, eventsPath })
+    await preCtx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path: biuPath }), ownsSqlDriver: true })
     await preCtx.sessionStore.save({
       id: 'sess-unclaimed',
       version: SESSION_FORMAT_VERSION,
@@ -230,7 +231,7 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
 
     const ctx = new Context()
     await ctx.plugin(LocalAccountMock)
-    await ctx.plugin(sessionStore, { driver: 'sqlite', path: biuPath, eventsPath })
+    await ctx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path: biuPath }), ownsSqlDriver: true })
     await ctx.plugin(sessions)
 
     // Create a new session inside homeWs shard during an HTTP request context
@@ -321,7 +322,7 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
 
     const ctx = new Context()
     await ctx.plugin(FullAccountMock)
-    await ctx.plugin(sessionStore, { driver: 'sqlite', path: biuPath, eventsPath })
+    await ctx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path: biuPath }), ownsSqlDriver: true })
     await ctx.plugin(sessions)
 
     // Create 25 sessions in Alice's workspace
@@ -390,7 +391,7 @@ describe('host-sessions diagnostics fixes: mascot metadata patch, shard routing,
       dirs.push(projDir)
 
       const ctx = new Context()
-      await ctx.plugin(sessionStore, { driver: 'sqlite', path: biuPath, eventsPath })
+      await ctx.plugin(sessionStore, { driver: 'sqlite', sqlDriver: new SqliteAsyncDriver({ path: biuPath }), ownsSqlDriver: true })
       await ctx.plugin(sessions)
 
       // Default sessions.cache capacity raised to 256 so 64 sessions stay at 25% utilization (< 0.95)

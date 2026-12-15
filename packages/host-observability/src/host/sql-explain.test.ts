@@ -12,8 +12,6 @@ import { afterEach, describe, test } from 'vitest'
 import { DIAGNOSTICS_CONTRACTS } from '@biu/types/api-contracts'
 import type { Method, RouteContext, RouteHandler, RouteOptions } from '@biu/types/http'
 import { DATA_DIR_NAME, runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
-import { SQLITE_DESKTOP_ONLY_ERROR } from '@biu/host-runtime/env'
-import { setSqlObserver } from '@biu/host-storage/sql-observer'
 import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import {
@@ -23,7 +21,6 @@ import {
   SqlExplainValidationError,
   classifyExplainDetail,
   executeExplainPlanAsync,
-  executeSqliteExplainPlan,
   normalizeSqlFingerprint,
   parsePostgresExplainPlan,
   prepareReadOnlyExplainSql,
@@ -41,7 +38,6 @@ function makeTempHome(): string {
 }
 
 afterEach(() => {
-  setSqlObserver(null)
   for (const key of [
     'BIU_HOME',
     'BIU_PROFILE',
@@ -237,16 +233,10 @@ describe('prepareReadOnlyExplainSql', () => {
   })
 })
 
-describe('executeSqliteExplainPlan & classifyExplainDetail', () => {
-  test('classifies SCAN, USING INDEX, PRIMARY KEY, and USE TEMP B-TREE accurately against a real read-only SQLite DB', () => {
+describe('executeExplainPlanAsync (SQLite) & classifyExplainDetail', () => {
+  test('classifies SCAN, USING INDEX, PRIMARY KEY, and USE TEMP B-TREE accurately via SqlDriverPort', async () => {
     const home = makeTempHome()
     process.env.BIU_HOME = home
-
-    // Before DB exists -> throws SqlExplainNotFoundError (404) and does NOT create any DB file
-    assert.throws(
-      () => executeSqliteExplainPlan('SELECT 1'),
-      (err) => err instanceof SqlExplainNotFoundError,
-    )
 
     // Initialize root biu.sqlite, workspace shard biu.sqlite, and workspace events.sqlite
     const rootDir = join(home, DATA_DIR_NAME)
@@ -284,115 +274,93 @@ describe('executeSqliteExplainPlan & classifyExplainDetail', () => {
     `)
     evDb.close()
 
-    // Ensure explain execution does not emit self-noise to sqlite observer
-    let observedCount = 0
-    setSqlObserver(() => {
-      observedCount += 1
-    })
+    const driver = new SqliteAsyncDriver({ path: join(rootDir, 'biu.sqlite'), migrate: false })
+    try {
+      // 1. Full table scan + temp B-tree sort on unindexed columns
+      const fullScanPlan = await executeExplainPlanAsync(
+        driver,
+        'SELECT id, body FROM pages WHERE body = ? ORDER BY title DESC',
+        'ws-alpha',
+      )
+      assert.equal(fullScanPlan.summary.hasFullScan, true)
+      assert.equal(fullScanPlan.summary.hasTempBTree, true)
+      assert.equal(fullScanPlan.summary.indexCount, 0)
+      assert.ok(fullScanPlan.steps.some((s) => s.isFullScan && !s.usesIndex))
+      assert.ok(fullScanPlan.steps.some((s) => s.usesTempBTree))
 
-    // 1. Full table scan + temp B-tree sort on unindexed columns
-    const fullScanPlan = executeSqliteExplainPlan(
-      'SELECT id, body FROM pages WHERE body = ? ORDER BY title DESC',
-      'ws-alpha',
-    )
-    assert.equal(fullScanPlan.summary.hasFullScan, true)
-    assert.equal(fullScanPlan.summary.hasTempBTree, true)
-    assert.equal(fullScanPlan.summary.indexCount, 0)
-    assert.ok(fullScanPlan.steps.some((s) => s.isFullScan && !s.usesIndex))
-    assert.ok(fullScanPlan.steps.some((s) => s.usesTempBTree))
+      // 2. Index lookup + covering index / index order (no full scan, no temp B-tree)
+      const indexedPlan = await executeExplainPlanAsync(
+        driver,
+        'SELECT id, title FROM pages WHERE workspace_id = $1 AND updated_at > $2 ORDER BY updated_at DESC LIMIT $3',
+        'ws-alpha',
+      )
+      assert.equal(indexedPlan.summary.hasFullScan, false)
+      assert.equal(indexedPlan.summary.hasTempBTree, false)
+      assert.ok(indexedPlan.summary.indexCount >= 1)
+      assert.ok(indexedPlan.steps.some((s) => s.usesIndex && !s.isFullScan))
 
-    // 2. Index lookup + covering index / index order (no full scan, no temp B-tree)
-    const indexedPlan = executeSqliteExplainPlan(
-      'SELECT id, title FROM pages WHERE workspace_id = $1 AND updated_at > $2 ORDER BY updated_at DESC LIMIT $3',
-      'ws-alpha',
-    )
-    assert.equal(indexedPlan.summary.hasFullScan, false)
-    assert.equal(indexedPlan.summary.hasTempBTree, false)
-    assert.ok(indexedPlan.summary.indexCount >= 1)
-    assert.ok(indexedPlan.steps.some((s) => s.usesIndex && !s.isFullScan))
+      // 3. INTEGER PRIMARY KEY + IN (?,...) fingerprint
+      const pkPlan = await executeExplainPlanAsync(
+        driver,
+        'SELECT title FROM pages WHERE id IN (?,...)',
+        'ws-alpha',
+      )
+      assert.equal(pkPlan.summary.hasFullScan, false)
+      assert.ok(pkPlan.summary.indexCount >= 1)
+      assert.equal(pkPlan.preparedSql, 'SELECT title FROM pages WHERE id IN (NULL)')
 
-    // 3. INTEGER PRIMARY KEY + IN (?,...) fingerprint
-    const pkPlan = executeSqliteExplainPlan('SELECT title FROM pages WHERE id IN (?,...)', 'ws-alpha')
-    assert.equal(pkPlan.summary.hasFullScan, false)
-    assert.ok(pkPlan.summary.indexCount >= 1)
-    assert.equal(pkPlan.preparedSql, 'SELECT title FROM pages WHERE id IN (NULL)')
+      // 4. eventsdb.events routed to driver.forEvents(workspaceId)
+      const eventsAttachedPlan = await executeExplainPlanAsync(
+        driver,
+        'SELECT event_json FROM eventsdb.events WHERE session_id = ? AND seq > ? ORDER BY seq ASC',
+        'ws-alpha',
+      )
+      assert.equal(eventsAttachedPlan.summary.hasFullScan, false)
+      assert.ok(eventsAttachedPlan.summary.indexCount >= 1)
 
-    // 4. Attached eventsdb.events read-only explain
-    const eventsAttachedPlan = executeSqliteExplainPlan(
-      'SELECT event_json FROM eventsdb.events WHERE session_id = ? AND seq > ? ORDER BY seq ASC',
-      'ws-alpha',
-    )
-    assert.equal(eventsAttachedPlan.summary.hasFullScan, false)
-    assert.ok(eventsAttachedPlan.summary.indexCount >= 1)
+      // 5. Fallback to root control-plane biu.sqlite when querying control-plane `accounts` table with workspaceId set
+      const controlPlanePlan = await executeExplainPlanAsync(
+        driver,
+        'SELECT id FROM accounts WHERE email = ?',
+        'ws-alpha',
+      )
+      assert.equal(controlPlanePlan.summary.hasFullScan, false)
+      assert.ok(controlPlanePlan.summary.indexCount >= 1)
 
-    // 5. Fallback to root control-plane biu.sqlite when querying control-plane `accounts` table with workspaceId set
-    const controlPlanePlan = executeSqliteExplainPlan('SELECT id FROM accounts WHERE email = ?', 'ws-alpha')
-    assert.equal(controlPlanePlan.summary.hasFullScan, false)
-    assert.ok(controlPlanePlan.summary.indexCount >= 1)
+      // 6. Constant query (`SELECT 1`) does not falsely report a full table scan
+      const constPlan = await executeExplainPlanAsync(driver, 'SELECT 1', 'ws-alpha')
+      assert.equal(constPlan.summary.hasFullScan, false)
 
-    // 6. Constant query (`SELECT 1`) does not falsely report a full table scan
-    const constPlan = executeSqliteExplainPlan('SELECT 1', 'ws-alpha')
-    assert.equal(constPlan.summary.hasFullScan, false)
+      // 7. Unknown table throws SqlExplainValidationError (mapped to HTTP 400)
+      await assert.rejects(
+        () => executeExplainPlanAsync(driver, 'SELECT * FROM nonexistent_table_xyz', 'ws-alpha'),
+        (err) => err instanceof SqlExplainValidationError,
+      )
 
-    // 7. Unknown table throws SqlExplainValidationError (mapped to HTTP 400)
-    assert.throws(
-      () => executeSqliteExplainPlan('SELECT * FROM nonexistent_table_xyz', 'ws-alpha'),
-      (err) => err instanceof SqlExplainValidationError,
-    )
-
-    // Direct helper unit assertions
-    assert.deepEqual(classifyExplainDetail('SCAN pages'), {
-      isFullScan: true,
-      usesIndex: false,
-      usesTempBTree: false,
-    })
-    assert.deepEqual(classifyExplainDetail('SCAN pages USING COVERING INDEX idx_pages_ws_updated'), {
-      isFullScan: false,
-      usesIndex: true,
-      usesTempBTree: false,
-    })
-    assert.deepEqual(classifyExplainDetail('SEARCH pages USING INTEGER PRIMARY KEY (rowid=?)'), {
-      isFullScan: false,
-      usesIndex: true,
-      usesTempBTree: false,
-    })
-    assert.deepEqual(classifyExplainDetail('USE TEMP B-TREE FOR ORDER BY'), {
-      isFullScan: false,
-      usesIndex: false,
-      usesTempBTree: true,
-    })
-
-    assert.equal(observedCount, 0)
-  })
-
-  test('executeSqliteExplainPlan throws SQLITE_DESKTOP_ONLY_ERROR in PostgreSQL or cloud deployment mode', () => {
-    const home = makeTempHome()
-    process.env.BIU_HOME = home
-    const rootDir = join(home, DATA_DIR_NAME)
-    mkdirSync(rootDir, { recursive: true })
-    const rootDb = new DatabaseSync(join(rootDir, 'biu.sqlite'))
-    rootDb.exec('CREATE TABLE pages (id TEXT PRIMARY KEY)')
-    rootDb.close()
-
-    process.env.DATABASE_URL = 'postgres://biu:biu@127.0.0.1:5432/biu'
-    assert.throws(
-      () => executeSqliteExplainPlan('SELECT id FROM pages'),
-      (err: unknown) => err instanceof Error && err.message === SQLITE_DESKTOP_ONLY_ERROR,
-    )
-    delete process.env.DATABASE_URL
-
-    process.env.BIU_DEPLOYMENT_MODE = 'cloud-monolith'
-    assert.throws(
-      () => executeSqliteExplainPlan('SELECT id FROM pages'),
-      (err: unknown) => err instanceof Error && err.message === SQLITE_DESKTOP_ONLY_ERROR,
-    )
-    delete process.env.BIU_DEPLOYMENT_MODE
-
-    process.env.BIU_PROFILE = 'cloud-api'
-    assert.throws(
-      () => executeSqliteExplainPlan('SELECT id FROM pages'),
-      (err: unknown) => err instanceof Error && err.message === SQLITE_DESKTOP_ONLY_ERROR,
-    )
+      // Direct helper unit assertions
+      assert.deepEqual(classifyExplainDetail('SCAN pages'), {
+        isFullScan: true,
+        usesIndex: false,
+        usesTempBTree: false,
+      })
+      assert.deepEqual(classifyExplainDetail('SCAN pages USING COVERING INDEX idx_pages_ws_updated'), {
+        isFullScan: false,
+        usesIndex: true,
+        usesTempBTree: false,
+      })
+      assert.deepEqual(classifyExplainDetail('SEARCH pages USING INTEGER PRIMARY KEY (rowid=?)'), {
+        isFullScan: false,
+        usesIndex: true,
+        usesTempBTree: false,
+      })
+      assert.deepEqual(classifyExplainDetail('USE TEMP B-TREE FOR ORDER BY'), {
+        isFullScan: false,
+        usesIndex: false,
+        usesTempBTree: true,
+      })
+    } finally {
+      await driver.close()
+    }
   })
 })
 
@@ -440,8 +408,9 @@ describe('POST /api/ops/sql/explain HTTP route & RBAC SuperAdmin guard', () => {
       })
       assert.equal(res.status, 404)
 
-      // Create workspace shard DB
-      const wsDir = join(home, DATA_DIR_NAME, 'workspaces', 'ws-prod')
+      // Create workspace shard DB and mount SqlDriverPort on ctx
+      const rootDir = join(home, DATA_DIR_NAME)
+      const wsDir = join(rootDir, 'workspaces', 'ws-prod')
       mkdirSync(wsDir, { recursive: true })
       const db = new DatabaseSync(join(wsDir, 'biu.sqlite'))
       db.exec(`
@@ -450,6 +419,11 @@ describe('POST /api/ops/sql/explain HTTP route & RBAC SuperAdmin guard', () => {
       `)
       db.close()
 
+      const sqlDriver = new SqliteAsyncDriver({ path: join(rootDir, 'biu.sqlite'), migrate: false })
+      ctx.provide('sqlDriver')
+      ctx.set('sqlDriver', sqlDriver)
+
+      try {
       // 4. SuperAdmin invalid payloads & unsafe SQL -> 400
       res = await mock.invoke('POST', '/api/ops/sql/explain', {
         accountId: 'acc-admin',
@@ -512,6 +486,9 @@ describe('POST /api/ops/sql/explain HTTP route & RBAC SuperAdmin guard', () => {
       assert.equal(res.status, 200)
       const desktopPlan = res.json as SqlExplainResult
       assert.equal(desktopPlan.summary.hasFullScan, true)
+      } finally {
+        await sqlDriver.close()
+      }
     } finally {
       await ctx.fiber.dispose()
     }

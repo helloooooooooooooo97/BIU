@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'vitest'
 import { Context } from 'cordis'
+import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import * as sessionStore from '@biu/host-sessions/store'
 import * as sessions from './index.ts'
 import { deriveMessages } from './index.ts'
@@ -69,7 +70,11 @@ describe('SessionsService incremental deriveMessages, appendBatch, getEventsAfte
     const dir = mkdtempSync(join(tmpdir(), 'biu-sess-batch-'))
     const ctx = new Context()
     try {
-      await ctx.plugin(sessionStore, { driver: 'sqlite', path: join(dir, 'biu.sqlite') })
+      await ctx.plugin(sessionStore, {
+        driver: 'sqlite',
+        sqlDriver: new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') }),
+        ownsSqlDriver: true,
+      })
       await ctx.plugin(sessions)
 
       const rec = await ctx.sessions.create()
