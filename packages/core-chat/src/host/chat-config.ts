@@ -3,7 +3,13 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { dataDir, dataPath } from '@biu/host-storage/data-dir'
+import {
+  executeNativeOrFallback,
+  placeholder,
+  queryOneNativeOrFallback,
+} from '@biu/host-storage/sql-portable'
 import { dataHome } from '@biu/host-runtime/data-paths'
+import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { isAgentToolMode, normalizeAgentMode, type AgentToolMode } from '@biu/host-tools'
 import type { SessionRecord } from '@biu/types/session'
@@ -124,11 +130,37 @@ export type ChatConfigPatch = Partial<{
 const ENC_PREFIX = 'enc:v1:'
 const cachedMasterKeys = new Map<string, Buffer>()
 const pendingMasterKeys = new Map<string, Promise<Buffer>>()
+let ephemeralCloudMasterKey: Buffer | null = null
+
+function isTestRuntimeEnv(env: Record<string, string | undefined> = process.env): boolean {
+  return Boolean(env.VITEST) || env.NODE_ENV === 'test'
+}
+
+/**
+ * Validates that cloud-mode chat secret encryption has an explicit key configured via
+ * `BIU_CHAT_SECRET_KEY` or `BIU_SECRET_KEY`. Fails closed in non-test cloud runtimes so
+ * pods never silently generate divergent pod-local keys or touch local disk.
+ */
+export function assertChatSecretKeyConfigured(
+  env: Record<string, string | undefined> = process.env,
+  opts?: { hostMode?: 'cloud' | 'desktop' },
+): string | null {
+  const configured = String(env.BIU_CHAT_SECRET_KEY || env.BIU_SECRET_KEY || '').trim()
+  if (configured) return configured
+  const hostMode = opts?.hostMode ?? getRuntimePolicy().hostMode
+  if (hostMode === 'cloud' && !isTestRuntimeEnv(env)) {
+    throw new Error('BIU_CHAT_SECRET_KEY or BIU_SECRET_KEY is required in cloud mode')
+  }
+  return null
+}
 
 /** 异步预热/生成主密钥；请求路径先调此函数，避免后续加解密触发任何同步磁盘 I/O。 */
 export async function ensureMasterSecretKey(home = dataHome()): Promise<Buffer> {
-  const fromEnv = (process.env.BIU_CHAT_SECRET_KEY || process.env.BIU_SECRET_KEY || '').trim()
+  const fromEnv = assertChatSecretKeyConfigured(process.env)
   if (fromEnv) return createHash('sha256').update(fromEnv).digest()
+  if (getRuntimePolicy().hostMode === 'cloud') {
+    return (ephemeralCloudMasterKey ??= randomBytes(32))
+  }
   const keyFile = dataPath(home, '.chat-secret-key')
   const cached = cachedMasterKeys.get(keyFile)
   if (cached) return cached
@@ -159,8 +191,11 @@ export async function ensureMasterSecretKey(home = dataHome()): Promise<Buffer> 
 
 /** 启动期与同步公开 API（encryptChatSecret/decryptChatSecret）兜底；缓存命中时零磁盘 I/O。 */
 function masterSecretKey(home = dataHome()): Buffer {
-  const fromEnv = (process.env.BIU_CHAT_SECRET_KEY || process.env.BIU_SECRET_KEY || '').trim()
+  const fromEnv = assertChatSecretKeyConfigured(process.env)
   if (fromEnv) return createHash('sha256').update(fromEnv).digest()
+  if (getRuntimePolicy().hostMode === 'cloud') {
+    return (ephemeralCloudMasterKey ??= randomBytes(32))
+  }
   const keyFile = dataPath(home, '.chat-secret-key')
   const cached = cachedMasterKeys.get(keyFile)
   if (cached) return cached
@@ -196,8 +231,8 @@ export function decryptChatSecret(value: string, home = dataHome()): string {
   if (!value || !value.startsWith(ENC_PREFIX)) return ''
   const parts = value.slice(ENC_PREFIX.length).split(':')
   if (parts.length !== 3) return ''
+  const key = masterSecretKey(home)
   try {
-    const key = masterSecretKey(home)
     const iv = Buffer.from(parts[0]!, 'hex')
     const tag = Buffer.from(parts[1]!, 'hex')
     const data = Buffer.from(parts[2]!, 'hex')
@@ -209,8 +244,12 @@ export function decryptChatSecret(value: string, home = dataHome()): string {
   }
 }
 
+export function normalizeChatAccountId(accountId = ''): string {
+  return accountId.trim().replace(/[^a-zA-Z0-9_-]/g, '')
+}
+
 export function configPath(accountId = '') {
-  const safeAccount = accountId.trim().replace(/[^a-zA-Z0-9_-]/g, '')
+  const safeAccount = normalizeChatAccountId(accountId)
   return safeAccount
     ? dataPath(dataHome(), 'chat-config', `${safeAccount}.json`)
     : dataPath(dataHome(), 'chat-config.json')
@@ -257,8 +296,81 @@ export function hint(key: string) {
   return `${key.slice(0, 3)}…${key.slice(-4)}`
 }
 
-/** 仅用于启动初始化及外部同步 ChatServicePort 首次冷读兜底；请求路径统一走 readPersistedAsync。 */
+const ensuredChatConfigSqlDrivers = new WeakSet<SqlDriverPort>()
+const ensuringChatConfigSqlDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
+
+export async function ensureAccountChatConfigsTableAsync(sql: SqlDriverPort): Promise<void> {
+  if (ensuredChatConfigSqlDrivers.has(sql)) return
+  const inflight = ensuringChatConfigSqlDrivers.get(sql)
+  if (inflight) return inflight
+  const intType = sql.dialect === 'postgres' ? 'BIGINT' : 'INTEGER'
+  const task = sql
+    .execRaw(`
+      CREATE TABLE IF NOT EXISTS account_chat_configs (
+        account_id TEXT PRIMARY KEY,
+        config_json TEXT NOT NULL,
+        updated_at ${intType} NOT NULL
+      );
+    `)
+    .then(() => {
+      ensuredChatConfigSqlDrivers.add(sql)
+    })
+    .finally(() => {
+      ensuringChatConfigSqlDrivers.delete(sql)
+    })
+  ensuringChatConfigSqlDrivers.set(sql, task)
+  return task
+}
+
+export async function readPersistedFromSqlAsync(
+  sql: SqlDriverPort,
+  accountId = '',
+): Promise<Partial<ChatConfig> | null> {
+  const encryptAtRest = getRuntimePolicy().encryptSecretsAtRest
+  if (encryptAtRest) await ensureMasterSecretKey()
+  await ensureAccountChatConfigsTableAsync(sql)
+  const p1 = placeholder(sql.dialect, 1)
+  const key = normalizeChatAccountId(accountId)
+  const row = await queryOneNativeOrFallback<{ config_json?: string }>(
+    sql,
+    `SELECT config_json FROM account_chat_configs WHERE account_id = ${p1}`,
+    [key],
+  )
+  if (!row?.config_json) return null
+  try {
+    return cloudSafePersistedConfig(JSON.parse(row.config_json) as Partial<ChatConfig>, encryptAtRest)
+  } catch {
+    return null
+  }
+}
+
+export async function writePersistedToSqlAsync(
+  sql: SqlDriverPort,
+  config: ChatConfig,
+  accountId = '',
+): Promise<void> {
+  const encryptAtRest = getRuntimePolicy().encryptSecretsAtRest
+  if (encryptAtRest) await ensureMasterSecretKey()
+  await ensureAccountChatConfigsTableAsync(sql)
+  const key = normalizeChatAccountId(accountId)
+  const payload = JSON.stringify(persistedChatConfig(config, encryptAtRest))
+  const p1 = placeholder(sql.dialect, 1)
+  const p2 = placeholder(sql.dialect, 2)
+  const p3 = placeholder(sql.dialect, 3)
+  await executeNativeOrFallback(
+    sql,
+    `INSERT INTO account_chat_configs (account_id, config_json, updated_at)
+     VALUES (${p1}, ${p2}, ${p3})
+     ON CONFLICT (account_id) DO UPDATE SET
+       config_json = EXCLUDED.config_json,
+       updated_at = EXCLUDED.updated_at`,
+    [key, payload, Date.now()],
+  )
+}
+
+/** 仅用于桌面端启动初始化及外部同步 ChatServicePort 首次冷读兜底；云端模式绝不读本地磁盘。 */
 export function readPersistedSync(accountId = ''): Partial<ChatConfig> | null {
+  if (getRuntimePolicy().hostMode === 'cloud') return null
   try {
     return cloudSafePersistedConfig(
       JSON.parse(readFileSync(configPath(accountId), 'utf8')) as Partial<ChatConfig>,
@@ -268,12 +380,46 @@ export function readPersistedSync(accountId = ''): Partial<ChatConfig> | null {
   }
 }
 
-export async function readPersistedAsync(accountId = ''): Promise<Partial<ChatConfig> | null> {
+export async function readPersistedAsync(
+  accountId = '',
+  sqlDriver?: SqlDriverPort | null,
+): Promise<Partial<ChatConfig> | null> {
+  if (getRuntimePolicy().hostMode === 'cloud') {
+    if (!sqlDriver) return null
+    return readPersistedFromSqlAsync(sqlDriver, accountId)
+  }
+  if (sqlDriver) {
+    try {
+      const fromSql = await readPersistedFromSqlAsync(sqlDriver, accountId)
+      if (fromSql) return fromSql
+    } catch {
+      /* fall back to legacy desktop JSON file */
+    }
+  }
   try {
     const encryptAtRest = getRuntimePolicy().encryptSecretsAtRest
     if (encryptAtRest) await ensureMasterSecretKey()
     const raw = await readFile(configPath(accountId), 'utf8')
-    return cloudSafePersistedConfig(JSON.parse(raw) as Partial<ChatConfig>, encryptAtRest)
+    const parsed = cloudSafePersistedConfig(JSON.parse(raw) as Partial<ChatConfig>, encryptAtRest)
+    if (parsed && sqlDriver) {
+      try {
+        await ensureAccountChatConfigsTableAsync(sqlDriver)
+        const key = normalizeChatAccountId(accountId)
+        const p1 = placeholder(sqlDriver.dialect, 1)
+        const p2 = placeholder(sqlDriver.dialect, 2)
+        const p3 = placeholder(sqlDriver.dialect, 3)
+        await executeNativeOrFallback(
+          sqlDriver,
+          `INSERT INTO account_chat_configs (account_id, config_json, updated_at)
+           VALUES (${p1}, ${p2}, ${p3})
+           ON CONFLICT (account_id) DO NOTHING`,
+          [key, raw, Date.now()],
+        )
+      } catch {
+        /* non-fatal: legacy desktop JSON file remains intact */
+      }
+    }
+    return parsed
   } catch {
     return null
   }
@@ -327,7 +473,22 @@ export function persistedChatConfig(config: ChatConfig, encryptAtRest = getRunti
   }
 }
 
-export async function writePersistedAsync(config: ChatConfig, accountId = ''): Promise<void> {
+export async function writePersistedAsync(
+  config: ChatConfig,
+  accountId = '',
+  sqlDriver?: SqlDriverPort | null,
+): Promise<void> {
+  if (getRuntimePolicy().hostMode === 'cloud') {
+    if (!sqlDriver) {
+      throw new Error('SqlDriverPort is required to persist chat config in cloud mode')
+    }
+    await writePersistedToSqlAsync(sqlDriver, config, accountId)
+    return
+  }
+  if (sqlDriver) {
+    await writePersistedToSqlAsync(sqlDriver, config, accountId)
+    return
+  }
   const encryptAtRest = getRuntimePolicy().encryptSecretsAtRest
   if (encryptAtRest) await ensureMasterSecretKey()
   const path = configPath(accountId)

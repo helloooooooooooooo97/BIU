@@ -2,10 +2,44 @@ import { randomBytes, createHash, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { dataHome } from '@biu/host-runtime/data-paths'
+import type { SqlDriverPort } from '@biu/host-runtime/ports'
+import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { dataPath } from '@biu/host-storage/data-dir'
+import {
+  executeNativeOrFallback,
+  placeholder,
+  queryOneNativeOrFallback,
+} from '@biu/host-storage/sql-portable'
+
+export const MCP_HOST_TOKEN_STATE_KEY = 'mcp_host_token'
 
 type McpHostConfig = {
   token: string
+}
+
+const ensuredCollabStateDrivers = new WeakSet<SqlDriverPort>()
+const ensuringCollabStateDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
+let ephemeralCloudMcpToken = ''
+
+async function ensureCollabStateTableAsync(sql: SqlDriverPort): Promise<void> {
+  if (ensuredCollabStateDrivers.has(sql)) return
+  const inflight = ensuringCollabStateDrivers.get(sql)
+  if (inflight) return inflight
+  const task = sql
+    .execRaw(`
+      CREATE TABLE IF NOT EXISTS collab_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `)
+    .then(() => {
+      ensuredCollabStateDrivers.add(sql)
+    })
+    .finally(() => {
+      ensuringCollabStateDrivers.delete(sql)
+    })
+  ensuringCollabStateDrivers.set(sql, task)
+  return task
 }
 
 export function mcpHostConfigPath(cwd = dataHome()) {
@@ -38,10 +72,14 @@ function writeMcpHostConfig(config: McpHostConfig, path = mcpHostConfigPath()) {
   writeFileSync(path, `${JSON.stringify({ token: config.token }, null, 2)}\n`)
 }
 
-/** 环境变量优先；没有就读盘，再没有就生成一把写进 .biu/mcp-host.json。 */
+/** 环境变量优先；桌面端回退读盘并写进 .biu/mcp-host.json；云端模式绝不写本地磁盘。 */
 export function loadOrCreateMcpToken(path = mcpHostConfigPath()) {
   const fromEnv = String(process.env.BIU_MCP_TOKEN ?? '').trim()
   if (fromEnv) return fromEnv
+  if (getRuntimePolicy().hostMode === 'cloud') {
+    if (!ephemeralCloudMcpToken) ephemeralCloudMcpToken = generateMcpToken()
+    return ephemeralCloudMcpToken
+  }
   const existing = readMcpHostConfig(path)
   if (existing?.token) return existing.token
   const token = generateMcpToken()
@@ -51,9 +89,86 @@ export function loadOrCreateMcpToken(path = mcpHostConfigPath()) {
 
 export function rotateMcpToken(path = mcpHostConfigPath()) {
   const token = generateMcpToken()
+  if (getRuntimePolicy().hostMode === 'cloud') {
+    ephemeralCloudMcpToken = token
+    if (process.env.BIU_MCP_TOKEN) process.env.BIU_MCP_TOKEN = token
+    return token
+  }
   writeMcpHostConfig({ token }, path)
   if (process.env.BIU_MCP_TOKEN) process.env.BIU_MCP_TOKEN = token
   return token
+}
+
+/**
+ * Distributed-safe MCP host token loader:
+ * 1. `BIU_MCP_TOKEN` env var always wins.
+ * 2. When `sqlDriver` is available, atomically reads/inserts `collab_state['mcp_host_token']`
+ *    (`ON CONFLICT DO NOTHING` then `SELECT`) so all cloud replicas share the exact same token
+ *    with zero pod-local disk writes.
+ * 3. In cloud mode without `sqlDriver`, stays strictly in-memory (zero `.biu/mcp-host.json` writes).
+ * 4. In desktop mode without `sqlDriver`, preserves `.biu/mcp-host.json` compatibility.
+ */
+export async function loadOrCreateMcpTokenAsync(
+  sqlDriver?: SqlDriverPort | null,
+  path = mcpHostConfigPath(),
+): Promise<string> {
+  const fromEnv = String(process.env.BIU_MCP_TOKEN ?? '').trim()
+  if (fromEnv) return fromEnv
+  if (sqlDriver) {
+    await ensureCollabStateTableAsync(sqlDriver)
+    const p1 = placeholder(sqlDriver.dialect, 1)
+    const p2 = placeholder(sqlDriver.dialect, 2)
+    const existing = await queryOneNativeOrFallback<{ value?: string }>(
+      sqlDriver,
+      `SELECT value FROM collab_state WHERE key = ${p1}`,
+      [MCP_HOST_TOKEN_STATE_KEY],
+    )
+    const existingToken = String(existing?.value ?? '').trim()
+    if (existingToken) return existingToken
+    const candidate = generateMcpToken()
+    await executeNativeOrFallback(
+      sqlDriver,
+      `INSERT INTO collab_state (key, value) VALUES (${p1}, ${p2}) ON CONFLICT (key) DO NOTHING`,
+      [MCP_HOST_TOKEN_STATE_KEY, candidate],
+    )
+    const persisted = await queryOneNativeOrFallback<{ value?: string }>(
+      sqlDriver,
+      `SELECT value FROM collab_state WHERE key = ${p1}`,
+      [MCP_HOST_TOKEN_STATE_KEY],
+    )
+    return String(persisted?.value ?? '').trim() || candidate
+  }
+  if (getRuntimePolicy().hostMode === 'cloud') {
+    if (!ephemeralCloudMcpToken) ephemeralCloudMcpToken = generateMcpToken()
+    return ephemeralCloudMcpToken
+  }
+  return loadOrCreateMcpToken(path)
+}
+
+export async function rotateMcpTokenAsync(
+  sqlDriver?: SqlDriverPort | null,
+  path = mcpHostConfigPath(),
+): Promise<string> {
+  const token = generateMcpToken()
+  if (sqlDriver) {
+    await ensureCollabStateTableAsync(sqlDriver)
+    const p1 = placeholder(sqlDriver.dialect, 1)
+    const p2 = placeholder(sqlDriver.dialect, 2)
+    await executeNativeOrFallback(
+      sqlDriver,
+      `INSERT INTO collab_state (key, value) VALUES (${p1}, ${p2})
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+      [MCP_HOST_TOKEN_STATE_KEY, token],
+    )
+    if (process.env.BIU_MCP_TOKEN) process.env.BIU_MCP_TOKEN = token
+    return token
+  }
+  if (getRuntimePolicy().hostMode === 'cloud') {
+    ephemeralCloudMcpToken = token
+    if (process.env.BIU_MCP_TOKEN) process.env.BIU_MCP_TOKEN = token
+    return token
+  }
+  return rotateMcpToken(path)
 }
 
 export function bearerToken(header: string | string[] | undefined) {

@@ -160,6 +160,18 @@ CREATE INDEX IF NOT EXISTS tag_attr_text ON ${qSchema}.tag_attr_index(collection
 CREATE INDEX IF NOT EXISTS tag_attr_pack_field_val ON ${qSchema}.tag_attr_index(pack_id, field_key, left(val_text, 256));
 `.trim(),
   },
+  {
+    version: 8,
+    name: 'account_chat_configs_table',
+    buildSql: (qSchema) =>
+      `
+CREATE TABLE IF NOT EXISTS ${qSchema}.account_chat_configs (
+  account_id TEXT PRIMARY KEY,
+  config_json TEXT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+`.trim(),
+  },
 ] as const
 
 export const LATEST_PG_SCHEMA_VERSION = PG_CORE_MIGRATIONS[PG_CORE_MIGRATIONS.length - 1]!.version
