@@ -56,7 +56,7 @@ test('empty database fast path matches upgraded v1 fixture', () => {
 test('BIU_MIGRATIONS versions are unique and increasing', () => {
   assertBiuMigrationLog()
   assert.equal(BIU_MIGRATIONS.at(-1)?.version, LATEST_BIU_SCHEMA)
-  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'mcp_servers_tables')
+  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'account_chat_configs_table')
   assert.throws(() => assertBiuMigrationLog([{ version: 2 }, { version: 2 }]), /重复/)
   assert.throws(() => assertBiuMigrationLog([{ version: 3 }, { version: 1 }]), /单调递增/)
 })
@@ -745,4 +745,31 @@ test('v77 editor_yjs_tables migrates existing v76 workspace databases cleanly wi
       .run()
   })
   staged.close()
+})
+
+test('v79 account_chat_configs_table creates account_chat_configs cleanly on fresh and upgraded v78 DBs', () => {
+  const fresh = openSqlite(':memory:')
+  migrateBiu(fresh)
+  const staged = openSqlite(':memory:')
+  staged.exec(CREATE_CORE_SQL)
+  setSchemaVersion(staged, 1)
+  migrateBiu(staged, {}, 78)
+  assert.equal(tableNames(staged).includes('account_chat_configs'), false)
+
+  migrateBiu(staged)
+  for (const db of [fresh, staged]) {
+    assert.equal(getSchemaVersion(db), LATEST_BIU_SCHEMA)
+    assert.equal(tableNames(db).includes('account_chat_configs'), true)
+    assert.deepEqual(tableColumnNames(db, 'account_chat_configs').sort(), ['account_id', 'config_json', 'updated_at'])
+    db.prepare(
+      `INSERT INTO account_chat_configs (account_id, config_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT (account_id) DO UPDATE SET config_json = EXCLUDED.config_json, updated_at = EXCLUDED.updated_at`,
+    ).run('acct-1', '{"provider":"openai"}', 1234)
+    const row = db
+      .prepare('SELECT account_id, config_json, updated_at FROM account_chat_configs WHERE account_id = ?')
+      .get('acct-1') as { account_id: string; config_json: string; updated_at: number } | undefined
+    assert.deepEqual({ ...row }, { account_id: 'acct-1', config_json: '{"provider":"openai"}', updated_at: 1234 })
+    db.close()
+  }
 })

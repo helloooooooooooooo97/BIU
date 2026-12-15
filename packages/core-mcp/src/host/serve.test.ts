@@ -1,15 +1,23 @@
 import { afterEach, beforeEach, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, Service } from 'cordis'
+import type { SqlDialect, SqlDriverPort, SqlRow } from '@biu/host-runtime/ports'
 import * as tools from '@biu/host-tools'
 import * as http from '@biu/host-http'
 import * as mcp from './index.ts'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { bearerToken, generateMcpToken, tokensMatch } from './host-token.ts'
+import {
+  MCP_HOST_TOKEN_STATE_KEY,
+  bearerToken,
+  generateMcpToken,
+  loadOrCreateMcpTokenAsync,
+  rotateMcpTokenAsync,
+  tokensMatch,
+} from './host-token.ts'
 import { isLoopbackAddress } from './serve.ts'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import WebSocket from 'ws'
@@ -202,6 +210,8 @@ test('online MCP enforces workspace credentials, tool allowlists, viewer writes,
       { toolName: 'db_update', success: false },
       { toolName: 'db_update', success: false },
     ])
+    // Cloud mode must never create pod-local mcp-host.json on disk
+    assert.equal(existsSync(process.env.BIU_MCP_HOST!), false)
   } finally {
     await ctx.fiber.dispose()
     if (previous === undefined) delete process.env.BIU_ONLINE
@@ -432,3 +442,114 @@ test('desktop MCP info and rotate prefer CloudBridgePort over AccountServicePort
     else process.env.BIU_ONLINE = prevOnline
   }
 }, 20000)
+
+function createInMemoryCollabSqlDriver(dialect: SqlDialect = 'postgres') {
+  const kv = new Map<string, string>()
+
+  const checkSql = (sql: string) => {
+    if (dialect === 'postgres') {
+      assert.equal(sql.includes('?'), false, `PostgreSQL SQL must not contain '?': ${sql}`)
+    }
+    assert.equal(/INSERT\s+OR\s+REPLACE/i.test(sql), false, `SQL must not use INSERT OR REPLACE: ${sql}`)
+  }
+
+  const queryOne = async <T = SqlRow>(sql: string, params: readonly unknown[] = []): Promise<T | null> => {
+    checkSql(sql)
+    const key = String(params[0] ?? '')
+    return (kv.has(key) ? { value: kv.get(key)! } : null) as T | null
+  }
+
+  const execute = async (sql: string, params: readonly unknown[] = []) => {
+    checkSql(sql)
+    if (/INSERT\s+INTO\s+collab_state/i.test(sql)) {
+      const key = String(params[0] ?? '')
+      const value = String(params[1] ?? '')
+      if (/DO\s+NOTHING/i.test(sql) && kv.has(key)) {
+        return { changes: 0 }
+      }
+      kv.set(key, value)
+      return { changes: 1 }
+    }
+    return { changes: 0 }
+  }
+
+  const driver: SqlDriverPort = {
+    driver: dialect === 'postgres' ? 'mock-pg' : 'mock-sqlite',
+    dialect,
+    isDistributed: dialect === 'postgres',
+    query: async <T = SqlRow>(sql: string, params?: readonly unknown[]) => {
+      const row = await queryOne<T>(sql, params)
+      return row ? [row] : []
+    },
+    queryOne,
+    queryNative: async <T = SqlRow>(sql: string, params?: readonly unknown[]) => {
+      const row = await queryOne<T>(sql, params)
+      return row ? [row] : []
+    },
+    queryOneNative: queryOne,
+    execute,
+    executeNative: execute,
+    execRaw: async () => undefined,
+    transaction: async (fn) =>
+      fn({
+        dialect,
+        query: driver.query,
+        queryOne: driver.queryOne,
+        execute: driver.execute,
+        execRaw: driver.execRaw,
+        queryNative: driver.queryNative,
+        queryOneNative: driver.queryOneNative,
+        executeNative: driver.executeNative,
+      }),
+    forWorkspace: () => driver,
+    forEvents: () => driver,
+    hasWorkspace: async () => true,
+    dropWorkspace: async () => undefined,
+    healthCheck: async () => ({ ok: true, dialect, latencyMs: 1 }),
+    close: async () => undefined,
+  }
+
+  return { driver, kv }
+}
+
+test('cloud MCP host token uses BIU_MCP_TOKEN or SqlDriverPort across replicas with zero local mcp-host.json writes', async () => {
+  const prevOnline = process.env.BIU_ONLINE
+  process.env.BIU_ONLINE = '1'
+  const hostPath = join(dir, 'cloud-must-not-exist-mcp-host.json')
+  try {
+    // 1. BIU_MCP_TOKEN env var takes precedence with zero disk writes
+    process.env.BIU_MCP_TOKEN = 'biu_mcp_from_env_shared'
+    const envToken = await loadOrCreateMcpTokenAsync(null, hostPath)
+    assert.equal(envToken, 'biu_mcp_from_env_shared')
+    assert.equal(existsSync(hostPath), false)
+    delete process.env.BIU_MCP_TOKEN
+
+    // 2. Without env var, concurrent cloud replicas share one token via SqlDriverPort (collab_state)
+    const pgSql = createInMemoryCollabSqlDriver('postgres')
+    const [podAToken, podBToken, podCToken] = await Promise.all([
+      loadOrCreateMcpTokenAsync(pgSql.driver, hostPath),
+      loadOrCreateMcpTokenAsync(pgSql.driver, hostPath),
+      loadOrCreateMcpTokenAsync(pgSql.driver, hostPath),
+    ])
+    assert.match(podAToken, /^biu_mcp_/)
+    assert.equal(podBToken, podAToken)
+    assert.equal(podCToken, podAToken)
+    assert.equal(pgSql.kv.get(MCP_HOST_TOKEN_STATE_KEY), podAToken)
+    assert.equal(existsSync(hostPath), false)
+
+    // 3. Rotating token updates shared SQL state so all replicas observe the new token
+    const rotated = await rotateMcpTokenAsync(pgSql.driver, hostPath)
+    assert.notEqual(rotated, podAToken)
+    assert.equal(await loadOrCreateMcpTokenAsync(pgSql.driver, hostPath), rotated)
+    assert.equal(pgSql.kv.get(MCP_HOST_TOKEN_STATE_KEY), rotated)
+    assert.equal(existsSync(hostPath), false)
+
+    // 4. Even without SqlDriverPort in cloud mode, never writes local mcp-host.json
+    const memToken = await loadOrCreateMcpTokenAsync(null, hostPath)
+    assert.match(memToken, /^biu_mcp_/)
+    assert.equal(existsSync(hostPath), false)
+  } finally {
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+  }
+})
