@@ -1,7 +1,4 @@
-import { biuSqlitePath } from '@biu/host-storage/data-dir'
-import { isPostgresUrl, resolveDatabaseUrl } from '@biu/host-runtime/env'
 import { getObservabilityPort, getSqlDriverPort, type SqlDriverPort } from '@biu/host-runtime/ports'
-import { requireLocalSqliteBridge } from '@biu/host-runtime/sqlite-bridge'
 import { Service, type Context } from 'cordis'
 import type { SessionMascot, SessionRecord, SessionStore, SessionSummary, SessionSummaryFilter } from '@biu/types/session'
 import { findOpenTurnStep, findOrphanToolCalls } from '../session-heal.ts'
@@ -212,36 +209,39 @@ export const inject = [] as const
 
 export type SessionStoreDriver = 'memory' | 'sqlite'
 
-export async function apply(
-  ctx: Context,
-  config: { driver?: SessionStoreDriver; path?: string; eventsPath?: string } = {},
-) {
+export interface SessionStoreConfig {
+  driver?: SessionStoreDriver
+  /** Explicit `SqlDriverPort` (overrides `getSqlDriverPort(ctx)`). */
+  sqlDriver?: SqlDriverPort
+  /** Whether disposing the plugin closes an explicitly provided `sqlDriver` (default: false). */
+  ownsSqlDriver?: boolean
+}
+
+export async function apply(ctx: Context, config: SessionStoreConfig = {}) {
   const run = async () => {
     const envDriver = process.env.CORDIS_SESSION_STORE as SessionStoreDriver | undefined
     const driver = config.driver ?? (envDriver === 'memory' || envDriver === 'sqlite' ? envDriver : 'sqlite')
-    const sqlitePath = config.path ?? biuSqlitePath()
 
     let inner: SessionStore
-    const sqlDriver = driver !== 'memory' && !config.path ? getSqlDriverPort(ctx) : undefined
+    const explicitDriver = config.sqlDriver
+    const sqlDriver = driver !== 'memory' ? (explicitDriver ?? getSqlDriverPort(ctx)) : undefined
     if (driver === 'memory') {
       inner = new MemorySessionStore()
     } else if (sqlDriver) {
-      inner = new AsyncSqlSessionStore(sqlDriver)
-    } else if (!config.path && isPostgresUrl(resolveDatabaseUrl())) {
-      // Wait for sqlDriver injection in PostgreSQL cloud deployments
-      inner = new MemorySessionStore()
-    } else {
-      const localDriver = requireLocalSqliteBridge('host-sessions').createDriver({ path: sqlitePath })
-      const store = new AsyncSqlSessionStore(localDriver, true)
+      const store = new AsyncSqlSessionStore(sqlDriver, Boolean(explicitDriver && config.ownsSqlDriver))
       await store.prepare()
       inner = store
+    } else {
+      throw new Error(
+        'SessionStoreService requires an injected SqlDriverPort (ctx.sqlDriver or config.sqlDriver) when driver is not "memory"',
+      )
     }
     const svc = new SessionStoreService(ctx, inner)
     ctx.effect(() => () => {
       const current = (svc as unknown as { inner?: { close?: () => void } }).inner
       current?.close?.()
     }, 'session-store.dispose')
-    if (driver !== 'memory' && !config.path) {
+    if (driver !== 'memory' && !explicitDriver) {
       ctx.inject(['sqlDriver'], (innerCtx) => {
         const nextDriver = getSqlDriverPort(innerCtx)
         if (nextDriver && !svc.sqlDriverForWorkspace()) {

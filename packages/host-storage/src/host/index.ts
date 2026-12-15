@@ -8,12 +8,11 @@ export * from './yjs-doc-codec.ts'
 export * from './yjs-storage.ts'
 export * from './yjs-room-manager.ts'
 export {
-  liveAssetNames,
+  liveAssetNamesAsync,
   gcCasAssets,
   gcCasAssetsAsync,
-  previewGcCasAssets,
   previewGcCasAssetsAsync,
-  listGcCandidates,
+  listGcCandidatesAsync,
   ASSET_GC_GRACE_MS,
   ASSET_GC_CANDIDATE_MS,
   ASSET_GC_INTERVAL_MS,
