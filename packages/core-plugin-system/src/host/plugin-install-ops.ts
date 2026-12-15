@@ -123,7 +123,7 @@ async function isPluginActiveAcrossWorkspacesAsync(
   const hasEnabledRule =
     typeof account.activations?.hasAnyEnabledRuleAcrossWorkspacesAsync === 'function'
       ? await account.activations.hasAnyEnabledRuleAcrossWorkspacesAsync('plugin', id, exclude)
-      : account.activations?.hasAnyEnabledRuleAcrossWorkspaces?.('plugin', id, exclude)
+      : false
   if (hasEnabledRule) {
     return true
   }
@@ -620,12 +620,8 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
   }
   if (actorWorkspaceId && account?.activations?.deleteResourceForWorkspaceAsync) {
     await account.activations.deleteResourceForWorkspaceAsync(actorWorkspaceId, 'plugin', id)
-  } else if (actorWorkspaceId && account?.activations?.deleteResourceForWorkspace) {
-    account.activations.deleteResourceForWorkspace(actorWorkspaceId, 'plugin', id)
   } else if (actorWorkspaceId && account?.activations?.deleteResourceAsync) {
     await account.activations.deleteResourceAsync('plugin', id, actorWorkspaceId)
-  } else if (actorWorkspaceId && account?.activations?.deleteResource) {
-    account.activations.deleteResource('plugin', id, actorWorkspaceId)
   } else {
     await account?.forgetPluginLoadsAsync?.(id)
   }

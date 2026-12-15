@@ -212,11 +212,7 @@ export async function withViewerLoads(store: PluginStoreInternals, items: StoreL
             resourceKind: 'plugin',
             accountId: accountId || 'local',
           })
-        : activations?.bundlesForKind?.({
-            workspaceId: workspaceId || 'default',
-            resourceKind: 'plugin',
-            accountId: accountId || 'local',
-          })
+        : undefined
     const existingIds = new Set<string>()
     const mapped = items
       .filter((item) => !item.takedown || isSuperAdmin)
@@ -253,11 +249,7 @@ export async function withViewerLoads(store: PluginStoreInternals, items: StoreL
           resourceKind: 'plugin',
           accountId,
         })
-      : account?.activations?.bundlesForKind?.({
-          workspaceId,
-          resourceKind: 'plugin',
-          accountId,
-        })
+      : undefined
   const seen = new Set<string>()
   const result: StoreListing[] = []
   for (const item of items) {
@@ -421,11 +413,7 @@ export async function getInstalledPluginOp(store: PluginStoreInternals, id: stri
             resourceKind: 'plugin',
             accountId: accountId || 'local',
           })
-        : activations?.bundlesForKind?.({
-            workspaceId: workspaceId || 'default',
-            resourceKind: 'plugin',
-            accountId: accountId || 'local',
-          })
+        : undefined
     if (base) {
       if (base.takedown && !isSuperAdmin) return null
       const vIndex = await store.versionStore.readIndexAsync(id)
@@ -445,11 +433,7 @@ export async function getInstalledPluginOp(store: PluginStoreInternals, id: stri
           resourceKind: 'plugin',
           accountId,
         })
-      : account?.activations?.bundlesForKind?.({
-          workspaceId,
-          resourceKind: 'plugin',
-          accountId,
-        })
+      : undefined
   const install = (await account?.getUserPluginInstallAsync?.(accountId, workspaceId, id)) ?? null
 
   if (base) {
