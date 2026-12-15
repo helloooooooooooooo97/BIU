@@ -294,10 +294,10 @@ export class HubService extends Service {
     }
   }
 
-  private resolveStorePluginAccess(accountId: string, workspaceId: string): {
+  private async resolveStorePluginAccess(accountId: string, workspaceId: string): Promise<{
     allowed: Set<string>
     pinned: Map<string, string>
-  } {
+  }> {
     const allowed = new Set<string>()
     const pinned = new Map<string, string>()
     const storeIds: string[] = []
@@ -312,24 +312,44 @@ export class HubService extends Service {
             accountId: string,
             workspaceId: string,
           ) => Array<{ pluginId: string; versionHash?: string; enabled: boolean }>
+          listUserPluginInstallsAsync?: (
+            accountId: string,
+            workspaceId: string,
+          ) => Promise<Array<{ pluginId: string; versionHash?: string; enabled: boolean }>>
         })
       | undefined
     if (!store) return { allowed, pinned }
 
-    // Fast batch path: 2 SQLite queries total instead of 5*N per-plugin queries
-    if (typeof store.listUserPluginInstalls === 'function' && store.activations?.bundlesForKind) {
+    // Fast batch path: 2 SQL queries total instead of 5*N per-plugin queries
+    const hasBatchInstalls =
+      typeof store.listUserPluginInstallsAsync === 'function' || typeof store.listUserPluginInstalls === 'function'
+    const hasBatchBundles = Boolean(store.activations?.bundlesForKindAsync || store.activations?.bundlesForKind)
+    if (hasBatchInstalls && hasBatchBundles) {
       if (!accountId || !workspaceId) return { allowed, pinned }
-      if (store.isMember && !store.isMember(accountId, workspaceId)) return { allowed, pinned }
-      const installs = store.listUserPluginInstalls(accountId, workspaceId)
+      if (store.isMemberAsync || store.isMember) {
+        const isMember = store.isMemberAsync
+          ? await store.isMemberAsync(accountId, workspaceId)
+          : store.isMember!(accountId, workspaceId)
+        if (!isMember) return { allowed, pinned }
+      }
+      const installs = store.listUserPluginInstallsAsync
+        ? await store.listUserPluginInstallsAsync(accountId, workspaceId)
+        : store.listUserPluginInstalls!(accountId, workspaceId)
       const installByPlugin = new Map<string, { versionHash?: string; enabled: boolean }>()
       for (const inst of installs) {
         installByPlugin.set(inst.pluginId, inst)
       }
-      const bundles = store.activations.bundlesForKind({
-        workspaceId,
-        resourceKind: 'plugin',
-        accountId,
-      })
+      const bundles = store.activations!.bundlesForKindAsync
+        ? await store.activations!.bundlesForKindAsync({
+            workspaceId,
+            resourceKind: 'plugin',
+            accountId,
+          })
+        : store.activations!.bundlesForKind({
+            workspaceId,
+            resourceKind: 'plugin',
+            accountId,
+          })
       for (const pluginId of storeIds) {
         const install = installByPlugin.get(pluginId)
         const bundle = bundles.get(pluginId)
@@ -337,7 +357,12 @@ export class HubService extends Service {
         if (bundle?.personalRule) {
           if (bundle.personalRule.enabled) {
             // listUserPluginInstalls already excludes taken-down plugins
-            isAllowed = install ? true : !store.isPluginTakenDown?.(pluginId)
+            const takenDown = install
+              ? false
+              : store.isPluginTakenDownAsync
+                ? await store.isPluginTakenDownAsync(pluginId)
+                : Boolean(store.isPluginTakenDown?.(pluginId))
+            isAllowed = !takenDown
           }
         } else {
           isAllowed = Boolean(install?.enabled)
@@ -352,9 +377,14 @@ export class HubService extends Service {
 
     // Fallback for lightweight/mock stores: single pass per store plugin
     for (const pluginId of storeIds) {
-      if (!store.canAccessPlugin?.(accountId, workspaceId, pluginId)) continue
+      const canAccess = store.canAccessPluginAsync
+        ? await store.canAccessPluginAsync(accountId, workspaceId, pluginId)
+        : Boolean(store.canAccessPlugin?.(accountId, workspaceId, pluginId))
+      if (!canAccess) continue
       allowed.add(pluginId)
-      const ver = store.pinnedPluginVersion?.(accountId, workspaceId, pluginId)
+      const ver = store.pinnedPluginVersionAsync
+        ? await store.pinnedPluginVersionAsync(accountId, workspaceId, pluginId)
+        : store.pinnedPluginVersion?.(accountId, workspaceId, pluginId)
       if (ver) pinned.set(pluginId, ver)
     }
     return { allowed, pinned }
@@ -450,9 +480,9 @@ export class HubService extends Service {
   }
 
   /** 单次查询构造 ETag 与延迟快照生成器，避免 GET /api/snapshot 在 ETag 与正文阶段重复查库。 */
-  prepareSnapshot(accountId: string, workspaceId: string, locale?: string) {
+  async prepareSnapshot(accountId: string, workspaceId: string, locale?: string) {
     const collections = listSnapshotCollections(this.ctx)
-    const access = this.resolveStorePluginAccess(accountId, workspaceId)
+    const access = await this.resolveStorePluginAccess(accountId, workspaceId)
     const etag = this.computeSnapshotEtag(accountId, workspaceId, collections, access, locale)
     return {
       etag,
@@ -460,15 +490,15 @@ export class HubService extends Service {
     }
   }
 
-  snapshotEtag(accountId: string, workspaceId: string, locale?: string): string {
+  async snapshotEtag(accountId: string, workspaceId: string, locale?: string): Promise<string> {
     const collections = listSnapshotCollections(this.ctx)
-    const access = this.resolveStorePluginAccess(accountId, workspaceId)
+    const access = await this.resolveStorePluginAccess(accountId, workspaceId)
     return this.computeSnapshotEtag(accountId, workspaceId, collections, access, locale)
   }
 
-  snapshotFor(accountId: string, workspaceId: string, locale?: string) {
+  async snapshotFor(accountId: string, workspaceId: string, locale?: string) {
     const collections = listSnapshotCollections(this.ctx)
-    const access = this.resolveStorePluginAccess(accountId, workspaceId)
+    const access = await this.resolveStorePluginAccess(accountId, workspaceId)
     return this.buildSnapshotFor(workspaceId, collections, access, locale)
   }
 
@@ -629,11 +659,11 @@ export const inject = [] as const
 
 export function registerSnapshotRoute(ctx: Context, hubInstance?: HubService) {
   const hub = hubInstance ?? (ctx.hub as HubService)
-  ctx.http.route('GET', '/api/snapshot', (route) => {
+  ctx.http.route('GET', '/api/snapshot', async (route) => {
     const accountId = currentAccountId()
     const workspaceId = currentRequestWorkspaceId()
     const locale = parseRequestLocale(route.req)
-    const { etag, buildSnapshot } = hub.prepareSnapshot(accountId, workspaceId, locale)
+    const { etag, buildSnapshot } = await hub.prepareSnapshot(accountId, workspaceId, locale)
     const vary = 'Authorization, Cookie, X-Biu-Workspace-Id, Accept-Language, X-Biu-Locale'
     route.res.setHeader('cache-control', 'private, no-cache')
     route.res.setHeader('etag', etag)

@@ -142,10 +142,10 @@ test('/api/snapshot localizes plugin metadata by request locale and varies ETag 
   const hub = new HubService(ctx, [entry])
   await hub.mountEnabled()
 
-  let handler: ((route: unknown) => void) | null = null
+  let handler: ((route: unknown) => unknown) | null = null
   const fakeHttpCtx = {
     http: {
-      route: (_method: string, path: string, fn: (route: unknown) => void) => {
+      route: (_method: string, path: string, fn: (route: unknown) => unknown) => {
         if (path === '/api/snapshot') handler = fn
       },
     },
@@ -153,11 +153,11 @@ test('/api/snapshot localizes plugin metadata by request locale and varies ETag 
   registerSnapshotRoute(fakeHttpCtx, hub)
   assert.ok(handler)
 
-  const invoke = (headers: Record<string, string>) => {
+  const invoke = async (headers: Record<string, string>) => {
     const resHeaders = new Map<string, string>()
     let status = 0
     let body: { plugins?: Array<Record<string, unknown>> } | undefined
-    handler!({
+    await handler!({
       req: { headers },
       res: {
         setHeader: (k: string, v: string) => resHeaders.set(k.toLowerCase(), v),
@@ -170,8 +170,8 @@ test('/api/snapshot localizes plugin metadata by request locale and varies ETag 
     return { status, headers: resHeaders, body: body as { plugins?: Array<Record<string, unknown>> } | undefined }
   }
 
-  const enRes = invoke({ 'x-biu-locale': 'en-US' })
-  const zhRes = invoke({ 'accept-language': 'zh-CN,zh;q=0.9' })
+  const enRes = await invoke({ 'x-biu-locale': 'en-US' })
+  const zhRes = await invoke({ 'accept-language': 'zh-CN,zh;q=0.9' })
   assert.equal(enRes.status, 200)
   assert.equal(zhRes.status, 200)
   assert.notEqual(enRes.headers.get('etag'), zhRes.headers.get('etag'))

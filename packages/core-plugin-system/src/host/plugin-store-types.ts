@@ -85,7 +85,60 @@ export type StoreState = {
   pinnedVersions: Record<string, string>
 }
 
-export type StoreAccountStore = NonNullable<ReturnType<typeof getAccountService>>['store']
+type BaseStoreAccountStore = NonNullable<ReturnType<typeof getAccountService>>['store']
+
+export type StoreAccountStore = BaseStoreAccountStore & {
+  listPublicPluginReleasesAsync?: (
+    pluginId?: string,
+    opts?: { includeTakenDown?: boolean },
+  ) => Promise<ReturnType<BaseStoreAccountStore['listPublicPluginReleases']>>
+  isPublicPluginReleaseAsync?: (pluginId: string, versionHash: string) => Promise<boolean>
+  getPluginTakedownAsync?: (pluginId: string) => Promise<ReturnType<BaseStoreAccountStore['getPluginTakedown']>>
+  pinnedPluginVersionAsync?: (accountId: string, workspaceId: string, pluginId: string) => Promise<string | null>
+  getUserPluginInstallAsync?: (
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+  ) => Promise<ReturnType<BaseStoreAccountStore['getUserPluginInstall']>>
+  setUserPluginInstallAsync?: (
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+    input: Parameters<BaseStoreAccountStore['setUserPluginInstall']>[3],
+  ) => Promise<void>
+  setUserPluginInstallEnabledAsync?: (
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+    enabled: boolean,
+  ) => Promise<void>
+  loadedPluginIdsAsync?: () => Promise<string[]>
+  anyActiveUserPluginVersionAsync?: (pluginId: string) => Promise<string | null>
+  hasAnyUserPluginInstallAsync?: (pluginId: string, enabledOnly?: boolean) => Promise<boolean>
+  removePluginPackageAsync?: (actorId: string, pluginId: string) => Promise<void>
+  forgetPluginLoadsAsync?: (pluginId: string) => Promise<void>
+  pluginLoadsForAsync?: (accountId: string, workspaceId: string) => Promise<string[]>
+  listUserPluginInstallsAsync?: (
+    accountId: string,
+    workspaceId: string,
+  ) => Promise<ReturnType<BaseStoreAccountStore['listUserPluginInstalls']>>
+  listPublicPluginSubmissionsAsync?: (
+    filter?: Parameters<BaseStoreAccountStore['listPublicPluginSubmissions']>[0],
+  ) => Promise<ReturnType<BaseStoreAccountStore['listPublicPluginSubmissions']>>
+  setPluginTakedownAsync?: (
+    pluginId: string,
+    active: boolean,
+    opts?: Parameters<BaseStoreAccountStore['setPluginTakedown']>[2],
+  ) => Promise<void>
+  submitPublicPluginAsync?: (
+    input: Parameters<BaseStoreAccountStore['submitPublicPlugin']>[0],
+  ) => Promise<ReturnType<BaseStoreAccountStore['submitPublicPlugin']>>
+  reviewPublicPluginSubmissionAsync?: (
+    submissionId: string,
+    opts: Parameters<BaseStoreAccountStore['reviewPublicPluginSubmission']>[1],
+  ) => Promise<ReturnType<BaseStoreAccountStore['reviewPublicPluginSubmission']>>
+  revokePublicPluginAsync?: (pluginId: string, versionHash?: string, actorId?: string) => Promise<void>
+}
 
 export type SandboxSummary = {
   id: string
@@ -219,13 +272,19 @@ export interface PluginStoreInternals {
   sandboxPath(id: string): string
   isBuiltin(id: string): boolean
   isTakenDown(id: string): boolean
+  isTakenDownAsync(id: string): Promise<boolean>
   approvedPublicHashesFor(id: string): Set<string>
+  approvedPublicHashesForAsync(id: string): Promise<Set<string>>
   isPublicPlugin(id: string): boolean
+  isPublicPluginAsync(id: string): Promise<boolean>
   takedownInfo(id: string): TakedownRecord | null
+  takedownInfoAsync(id: string): Promise<TakedownRecord | null>
   assertNotTakenDown(id: string): void
+  assertNotTakenDownAsync(id: string): Promise<void>
   viewerIsSuperAdmin(): boolean
   viewerIsSuperAdminAsync(): Promise<boolean>
   viewerHasOwnInstall(id: string): boolean
+  viewerHasOwnInstallAsync(id: string): Promise<boolean>
   viewerCanReadSourceRecord(id: string): boolean
   viewerCanReadSourceRecordAsync(id: string): Promise<boolean>
   viewerCanManageSource(id: string): boolean
