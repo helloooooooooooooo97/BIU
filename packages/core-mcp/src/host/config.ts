@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { dataHome } from '@biu/host-runtime/data-paths'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { dataPath } from '@biu/host-storage/data-dir'
 
 export function writeFileAtomicSync(path: string, content: string) {
@@ -194,7 +194,7 @@ export function serializeMcpConfig(servers: readonly McpServerConfig[]) {
 }
 
 export function readMcpConfig(path = mcpConfigPath()): McpServerConfig[] {
-  if (getRuntimePolicy().hostMode === 'cloud') return []
+  if (!getRuntimeCapabilities().allowLocalDiskState) return []
   try {
     return parseMcpConfig(JSON.parse(readFileSync(path, 'utf8')) as unknown)
   } catch {
@@ -203,7 +203,7 @@ export function readMcpConfig(path = mcpConfigPath()): McpServerConfig[] {
 }
 
 export function writeMcpConfig(servers: readonly McpServerConfig[], path = mcpConfigPath()) {
-  if (getRuntimePolicy().hostMode === 'cloud') {
+  if (!getRuntimeCapabilities().allowLocalDiskState) {
     throw new Error('Local mcp.json disk persistence is forbidden in cloud mode; use SqlDriverPort')
   }
   writeFileAtomicSync(path, `${JSON.stringify(serializeMcpConfig(servers), null, 2)}\n`)

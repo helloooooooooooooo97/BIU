@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import { emitAppEvent, onAppEvent, onAppEvents } from './app-events.ts'
+import {
+  emitAppEvent,
+  emitAppEventCoalesced,
+  onAppEvent,
+  onAppEvents,
+  type AppEventDetailMap,
+  type AppEventMap,
+  type AppEventName,
+} from './app-events.ts'
 
 describe('app-events typed bus', () => {
   it('dispatches typed payloads with full CustomEvent wire compatibility', () => {
@@ -65,5 +73,42 @@ describe('app-events typed bus', () => {
     offTab()
     offSaved()
     offSandbox()
+  })
+
+  it('supports typed AppEventDetailMap payloads for ws/reconnect, inspector-reveal, and fsdb:change', () => {
+    const reconnects: Array<AppEventDetailMap['ws/reconnect']> = []
+    const reveals: Array<AppEventMap['biu:inspector-reveal']> = []
+    const changes: Array<AppEventDetailMap['fsdb:change']> = []
+    const key: AppEventName = 'ws/reconnect'
+
+    const offReconnect = onAppEvent(key, (detail) => reconnects.push(detail))
+    const offReveal = onAppEvent('biu:inspector-reveal', (detail) => reveals.push(detail))
+    const offChange = onAppEvent('fsdb:change', (detail) => changes.push(detail))
+
+    emitAppEvent('ws/reconnect', { reason: 'reconnect', workspaceId: 'ws-1', afterSeq: 42 })
+    emitAppEvent('biu:inspector-reveal', { collection: '/pages', recordId: 'p-1', unique: true })
+    emitAppEvent('fsdb:change', { scope: 'records', path: '/pages' })
+
+    expect(reconnects).toEqual([{ reason: 'reconnect', workspaceId: 'ws-1', afterSeq: 42 }])
+    expect(reveals).toEqual([{ collection: '/pages', recordId: 'p-1', unique: true }])
+    expect(changes).toEqual([{ scope: 'records', path: '/pages' }])
+
+    offReconnect()
+    offReveal()
+    offChange()
+  })
+
+  it('coalesces repeated emitAppEventCoalesced calls within the same frame', async () => {
+    const seen: number[] = []
+    const off = onAppEvent('biu:notices-change', () => seen.push(1))
+    try {
+      emitAppEventCoalesced('biu:notices-change')
+      emitAppEventCoalesced('biu:notices-change')
+      emitAppEventCoalesced('biu:notices-change')
+      await new Promise((r) => setTimeout(r, 30))
+      expect(seen).toHaveLength(1)
+    } finally {
+      off()
+    }
   })
 })

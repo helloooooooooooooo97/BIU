@@ -11,9 +11,8 @@ import {
   runWithAccount,
   runWithRequestWorkspace,
 } from '@biu/host-runtime/data-paths'
-import { clientIp, getAccountService } from '@biu/host-account'
 import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
-import { getPluginStorePort } from '@biu/host-runtime/ports'
+import { clientIp, getAccountPort, getPluginStorePort } from '@biu/host-runtime/ports'
 import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-runtime/env'
 import { DATABASE_CHANNEL, databaseChannelPayload } from '@biu/type-file-system'
 import {
@@ -257,10 +256,10 @@ async function linkUploadedAssetAsync(
 export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteContext) {
   const { ctx, db, savedViews, shares, assets, activeDataLocation } = routeCtx
 
-  const resolveShareCollabStore = () => getAccountService(ctx)?.store
+  const resolveShareCollabStore = () => getAccountPort(ctx)?.store
   const isLocalDeviceShare = (workspaceId?: string) => {
     if (getRuntimePolicy().hostMode === 'cloud') return false
-    const account = getAccountService(ctx)
+    const account = getAccountPort(ctx)
     if (workspaceId && account?.workspaceLocation) {
       return account.workspaceLocation(workspaceId) === 'device'
     }
@@ -305,7 +304,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     const code = String(route.req.headers['x-lan-member'] ?? '').trim()
     if (!code) return
     try {
-      const account = getAccountService(ctx)
+      const account = getAccountPort(ctx)
       const workspaceId =
         String(shareWorkspaceId ?? '').trim() || ((await account?.store?.activeWorkspaceIdAsync?.()) ?? '')
       if (!workspaceId) return
@@ -322,7 +321,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       const items = []
       const listedRecords = new Set<string>()
       const allShares = await shares.listAsync(reqWorkspaceId || undefined)
-      const auth = getAccountService(ctx)?.store?.authorization
+      const auth = getAccountPort(ctx)?.store?.authorization
       const actor = auth ? await auth.currentActorAsync() : null
       const preloadedCols: string[] = []
       const preloadCol = async (col: string) => {
@@ -521,7 +520,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       normalizeCollectionPath(collection) === VIEWS_COLLECTION_PATH
         ? (parseViewShareRecordId(recordId)?.targetCollection || collection)
         : collection
-    const extStore = getAccountService(ctx)?.store
+    const extStore = getAccountPort(ctx)?.store
     const allowExternalShare =
       !workspaceId || isLocalDeviceShare(workspaceId)
         ? true
@@ -584,7 +583,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
         route.send(200, { share: null })
         return
       }
-      const postExtStore = getAccountService(ctx)?.store
+      const postExtStore = getAccountPort(ctx)?.store
       const extAllowed =
         !shareWsId || isLocalDeviceShare(shareWsId)
           ? true

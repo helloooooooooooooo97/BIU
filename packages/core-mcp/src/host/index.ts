@@ -18,6 +18,13 @@ import {
 } from '@biu/host-runtime/data-paths'
 import { dataPath } from '@biu/host-storage/data-dir'
 import {
+  bigIntTypeSql,
+  bindSql,
+  executeNativeOrFallback,
+  queryNativeOrFallback,
+  upsertSql,
+} from '@biu/host-storage/sql-portable'
+import {
   bindObservability,
   getAccountPort,
   getObservabilityPort,
@@ -25,7 +32,7 @@ import {
   type AccountActorPort,
   type SqlDriverPort,
 } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { TenantStateMap } from '@biu/host-runtime/tenant-state'
 import { mcpCollection } from './collection.ts'
 import { McpConnection, type McpToolInfo } from './client.ts'
@@ -153,7 +160,7 @@ async function ensureMcpSqlTablesAsync(sql: SqlDriverPort): Promise<void> {
   if (ensuredMcpSqlDrivers.has(sql)) return
   const inflight = ensuringMcpSqlDrivers.get(sql)
   if (inflight) return inflight
-  const intType = sql.dialect === 'postgres' ? 'BIGINT' : 'INTEGER'
+  const intType = bigIntTypeSql(sql.dialect)
   const task = sql
     .execRaw(`
       CREATE TABLE IF NOT EXISTS mcp_servers (
@@ -271,17 +278,17 @@ export class McpService extends Service {
   }
 
   private isTenantIsolated() {
-    return getRuntimePolicy().authzMode === 'rbac'
+    return getRuntimeCapabilities().isMultiTenant
   }
 
   private isCloudOrPostgres(): boolean {
-    return getRuntimePolicy().hostMode === 'cloud' || getSqlDriverPort(this.ctx)?.dialect === 'postgres'
+    return getRuntimeCapabilities().isCloudMode || getSqlDriverPort(this.ctx)?.isDistributed === true
   }
 
   private cloudSqlDriver(): SqlDriverPort | null {
     const sql = getSqlDriverPort(this.ctx)
     if (!sql) return null
-    if (getRuntimePolicy().hostMode === 'cloud' || sql.dialect === 'postgres') return sql
+    if (getRuntimeCapabilities().isCloudMode || sql.isDistributed === true) return sql
     return null
   }
 
@@ -289,10 +296,8 @@ export class McpService extends Service {
     const sql = this.cloudSqlDriver()
     if (!sql) return this.sharedConfigsFor(wsId)
     await ensureMcpSqlTablesAsync(sql)
-    const rows = await sql.query<{ server_id: string; config_json: string }>(
-      `SELECT server_id, config_json FROM mcp_servers WHERE workspace_id = ? ORDER BY server_id ASC`,
-      [wsId],
-    )
+    const q = bindSql(sql.dialect)`SELECT server_id, config_json FROM mcp_servers WHERE workspace_id = ${wsId} ORDER BY server_id ASC`
+    const rows = await queryNativeOrFallback<{ server_id: string; config_json: string }>(sql, q.sql, q.params)
     const fresh = new Map<string, McpServerConfig>()
     for (const row of rows) {
       if (!row.server_id || row.server_id === 'echo') continue
@@ -313,10 +318,8 @@ export class McpService extends Service {
     const sql = this.cloudSqlDriver()
     if (!sql) return this.loadUserEnabledMap(wsId, accountId)
     await ensureMcpSqlTablesAsync(sql)
-    const rows = await sql.query<{ server_id: string; enabled: number }>(
-      `SELECT server_id, enabled FROM mcp_user_enabled WHERE workspace_id = ? AND account_id = ?`,
-      [wsId, accountId],
-    )
+    const q = bindSql(sql.dialect)`SELECT server_id, enabled FROM mcp_user_enabled WHERE workspace_id = ${wsId} AND account_id = ${accountId}`
+    const rows = await queryNativeOrFallback<{ server_id: string; enabled: number }>(sql, q.sql, q.params)
     const map = new Map<string, boolean>()
     for (const row of rows) {
       if (row.server_id) map.set(row.server_id, Number(row.enabled) !== 0)
@@ -330,11 +333,14 @@ export class McpService extends Service {
     if (sql) {
       await ensureMcpSqlTablesAsync(sql)
       const now = Date.now()
-      await sql.execute(
-        `INSERT INTO mcp_user_enabled (workspace_id, account_id, server_id, enabled, updated_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (workspace_id, account_id, server_id)
-         DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at`,
+      await executeNativeOrFallback(
+        sql,
+        upsertSql({
+          table: 'mcp_user_enabled',
+          columns: ['workspace_id', 'account_id', 'server_id', 'enabled', 'updated_at'],
+          dialect: sql.dialect,
+          conflictColumns: ['workspace_id', 'account_id', 'server_id'],
+        }),
         [wsId, accountId, serverId, enabled ? 1 : 0, now],
       )
       const key = `${wsId}\0${accountId}`
@@ -765,35 +771,42 @@ export class McpService extends Service {
     if (this.isTenantIsolated() && !wsId) throw new Error('workspace scope is required in cloud runtime')
     const now = Date.now()
     await sql.transaction(async (tx) => {
+      const q = bindSql(tx.dialect)
       if (op.deleteId) {
-        await tx.execute(`DELETE FROM mcp_servers WHERE workspace_id = ? AND server_id = ?`, [wsId, op.deleteId])
+        const del = q`DELETE FROM mcp_servers WHERE workspace_id = ${wsId} AND server_id = ${op.deleteId}`
+        await executeNativeOrFallback(tx, del.sql, del.params)
       }
       if (op.set) {
-        await tx.execute(
-          `INSERT INTO mcp_servers (workspace_id, server_id, config_json, updated_at)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT (workspace_id, server_id)
-           DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at`,
+        await executeNativeOrFallback(
+          tx,
+          upsertSql({
+            table: 'mcp_servers',
+            columns: ['workspace_id', 'server_id', 'config_json', 'updated_at'],
+            dialect: tx.dialect,
+            conflictColumns: ['workspace_id', 'server_id'],
+          }),
           [wsId, op.set.id, JSON.stringify(op.set.config), now],
         )
       }
       if (op.migrateEnabledFromId && op.set) {
-        await tx.execute(
-          `UPDATE mcp_user_enabled SET server_id = ?, updated_at = ?
-           WHERE workspace_id = ? AND server_id = ?`,
-          [op.set.id, now, wsId, op.migrateEnabledFromId],
-        )
+        const upd = q`UPDATE mcp_user_enabled SET server_id = ${op.set.id}, updated_at = ${now}
+           WHERE workspace_id = ${wsId} AND server_id = ${op.migrateEnabledFromId}`
+        await executeNativeOrFallback(tx, upd.sql, upd.params)
       } else if (op.deleteId && !op.set) {
-        await tx.execute(`DELETE FROM mcp_user_enabled WHERE workspace_id = ? AND server_id = ?`, [wsId, op.deleteId])
+        const del = q`DELETE FROM mcp_user_enabled WHERE workspace_id = ${wsId} AND server_id = ${op.deleteId}`
+        await executeNativeOrFallback(tx, del.sql, del.params)
       }
       if (op.set?.initialUserEnabled !== undefined) {
         const scope = this.userEnabledScope()
         if (scope) {
-          await tx.execute(
-            `INSERT INTO mcp_user_enabled (workspace_id, account_id, server_id, enabled, updated_at)
-             VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT (workspace_id, account_id, server_id)
-             DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at`,
+          await executeNativeOrFallback(
+            tx,
+            upsertSql({
+              table: 'mcp_user_enabled',
+              columns: ['workspace_id', 'account_id', 'server_id', 'enabled', 'updated_at'],
+              dialect: tx.dialect,
+              conflictColumns: ['workspace_id', 'account_id', 'server_id'],
+            }),
             [scope.wsId, scope.accountId, op.set.id, op.set.initialUserEnabled ? 1 : 0, now],
           )
         }
@@ -1434,7 +1447,7 @@ export class McpService extends Service {
   }
 
   private canReadServer(id: string): boolean {
-    if (getRuntimePolicy().authzMode !== 'rbac') return true
+    if (!getRuntimeCapabilities().isMultiTenant) return true
     const authz = getAccountPort(this.ctx)?.authorization
     const actor = authz?.currentActor?.()
     if (!authz?.authorize || !actor) return true
@@ -1447,7 +1460,7 @@ export class McpService extends Service {
   }
 
   private async canReadServerAsync(id: string): Promise<boolean> {
-    if (getRuntimePolicy().authzMode !== 'rbac') return true
+    if (!getRuntimeCapabilities().isMultiTenant) return true
     const authz = getAccountPort(this.ctx)?.authorization as
       | (NonNullable<ReturnType<typeof getAccountPort>>['authorization'] & {
           currentActorAsync?: () => Promise<AccountActorPort | null>

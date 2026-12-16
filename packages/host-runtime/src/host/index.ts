@@ -1,5 +1,6 @@
 export * from './env.ts'
 export * from './data-paths.ts'
+export * from './builtin-plugins.ts'
 export * from './ports.ts'
 export * from './runtime.ts'
 export * from './tenant-state.ts'

@@ -22,12 +22,14 @@
     "cordis": "4.0.0-rc.8"
   },
   "dependencies": {
-    "@biu/host-account": "0.1.0",
     "@biu/host-llm": "0.1.0",
     "@biu/host-runtime": "0.1.0",
     "@biu/host-storage": "0.1.0",
     "@biu/host-tools": "0.1.0",
     "@biu/type-file-system": "0.1.0",
     "@biu/types": "0.1.0"
+  },
+  "devDependencies": {
+    "@biu/host-account": "0.1.0"
   }
 }

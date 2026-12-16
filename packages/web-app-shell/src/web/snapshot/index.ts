@@ -4,7 +4,7 @@ import { subscribeLocale } from '@biu/public-i18n'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { readActiveWorkspaceId } from '@biu/web-client/storage'
 import { apiFetch } from '@biu/web-client/api-client'
-import { onAppEvent } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { reportClientError } from '@biu/web-client/event-log'
 import { recordPerfSample } from '@biu/web-client/perf-rum'
 import { getWorkspaceEndpoint, resolveWorkspaceWsUrl, subscribeWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
@@ -327,9 +327,7 @@ export class SnapshotService extends Service {
       ...(typeof afterSeq === 'number' && afterSeq > 0 ? { afterSeq } : {}),
     }
     this.dispatch('ws/reconnect', detail)
-    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-      window.dispatchEvent(new CustomEvent('ws/reconnect', { detail }))
-    }
+    emitAppEvent('ws/reconnect', detail)
   }
 
   private async hydrateFromIdb(gen: number, scopeKey: string): Promise<void> {

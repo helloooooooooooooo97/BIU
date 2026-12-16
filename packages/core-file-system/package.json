@@ -35,7 +35,6 @@
   "dependencies": {
     "@biu/biu-ui": "0.1.0",
     "@biu/core-pick": "0.1.0",
-    "@biu/host-account": "0.1.0",
     "@biu/host-http": "0.1.0",
     "@biu/host-runtime": "0.1.0",
     "@biu/host-sessions": "0.1.0",
@@ -62,6 +61,9 @@
     "@lezer/highlight": "^1.2.3",
     "yaml": "^2.9.0",
     "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "@biu/host-account": "0.1.0"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.8",

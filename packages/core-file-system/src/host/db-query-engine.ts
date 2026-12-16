@@ -1,7 +1,6 @@
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
-import type { Action as PermissionAction, AuthorizationService } from '@biu/host-account/authorization'
-import type { AccountService } from '@biu/host-account'
+import type { AccountStorePort, AuthorizationPort, PermissionAction } from '@biu/host-runtime/ports'
 import { BoundedMap } from '@biu/web-client/cache'
 import type { Context } from 'cordis'
 import {
@@ -85,8 +84,8 @@ export type DatabaseQueryHost = {
   collection: (pathOrId: string) => CollectionSpec | undefined
   collectionsList: () => CollectionSpec[]
   publishCollection: (item: CollectionSpec) => CollectionInfo
-  collabStore: () => AccountService['store'] | undefined
-  authorization: () => AuthorizationService | undefined
+  collabStore: () => AccountStorePort | undefined
+  authorization: () => AuthorizationPort | undefined
   deviceWorkspace: () => boolean
   overviewRowActions: () => CollectionActionInfo[]
   schemaForCurrent: (spec: CollectionSpec, schema?: CollectionSchema) => CollectionSchema
@@ -115,7 +114,7 @@ type PreviewStatusHost = {
   tags: Pick<TagStore, 'isDeleted'> & Partial<Pick<TagStore, 'isDeletedAsync' | 'hasSqlDriver'>>
   access: Pick<DatabaseAccessPolicy, 'workspaceMembership'> &
     Partial<Pick<DatabaseAccessPolicy, 'isRecordInWorkspaceAsync'>>
-  authorization: () => AuthorizationService | undefined
+  authorization: () => AuthorizationPort | undefined
 }
 
 async function computePreviewStatus(
@@ -468,7 +467,7 @@ export class DatabaseQueryEngine {
   private async preloadRelatedCollectionsAsync(
     specPath: string,
     rows: DbRecord[],
-    auth: AuthorizationService,
+    auth: AuthorizationPort,
     actor: { workspaceId?: string; accountId?: string },
   ) {
     const extraScans: string[] = []

@@ -6,17 +6,17 @@ import { dirname, join, resolve } from 'node:path'
 import { Service, type Context, type Plugin } from 'cordis'
 import { BoundedMap } from '@biu/web-client/cache'
 import { readPluginLocales, type CatalogEntry } from '@biu/host-hub'
-import { getAccountService } from '@biu/host-account'
-import { registerBuiltinPluginLookup } from '@biu/host-account/store'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import {
   bindObservability,
+  getAccountPort,
   getBlobPort,
   getHttpPort,
   getObservabilityPort,
   getRealtimePort,
   getSqlDriverPort,
+  registerBuiltinPluginLookup,
   type ObservabilityPort,
   type SqlDriverPort,
 } from '@biu/host-runtime/ports'
@@ -485,7 +485,7 @@ export class PluginStoreService extends Service {
   }
 
   private accountStore(): StoreAccountStore | undefined {
-    return getAccountService(this.ctx)?.store as StoreAccountStore | undefined
+    return getAccountPort(this.ctx)?.store
   }
 
   private writeState(): Promise<void> {

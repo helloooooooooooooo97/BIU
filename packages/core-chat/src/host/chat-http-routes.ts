@@ -10,7 +10,7 @@ import {
   type PromptLocale,
 } from '@biu/host-runtime/data-paths'
 import { getAccountPort, getAgentDispatchPort, getBlobPort } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { estimateTokens, liftToolImages } from '@biu/host-sessions'
 import { persistDroppedFile, persistPastedImages, readArtifactFile, withPastedImagePicks } from '@biu/host-sessions/artifacts'
 import {
@@ -147,7 +147,7 @@ function registerConfigRoutes(ctx: Context, chat: ChatService) {
     const includesSecret =
       typeof payload.apiKey === 'string' ||
       Boolean(payload.setApiKey && Object.values(payload.setApiKey).some((value) => typeof value === 'string' && value.length > 0))
-    if (getRuntimePolicy().hostMode === 'cloud' && includesSecret && !currentAccountId()) {
+    if (getRuntimeCapabilities().isCloudMode && includesSecret && !currentAccountId()) {
       route.send(401, { error: '请先登录后再配置云端 AI API Token' })
       return
     }
@@ -162,7 +162,7 @@ function registerConfigRoutes(ctx: Context, chat: ChatService) {
       model?: string
     }
     try {
-      if (getRuntimePolicy().hostMode === 'cloud' && typeof payload.apiKey === 'string' && payload.apiKey.trim() && !currentAccountId()) {
+      if (getRuntimeCapabilities().isCloudMode && typeof payload.apiKey === 'string' && payload.apiKey.trim() && !currentAccountId()) {
         route.send(401, { ok: false, detail: '请先登录后再测试云端 AI API Token' })
         return
       }
@@ -199,7 +199,7 @@ function registerWorkspaceFolderRoutes(ctx: Context) {
       route.send(400, { error: '需要选择工作空间' })
       return null
     }
-    if (getRuntimePolicy().authzMode === 'rbac') {
+    if (getRuntimeCapabilities().isMultiTenant) {
       const store = getAccountPort(ctx)?.store
       const isMember = Boolean(await store?.isMemberAsync?.(accountId, workspaceId))
       if (!isMember) {

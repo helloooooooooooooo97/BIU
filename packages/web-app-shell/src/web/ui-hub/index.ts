@@ -388,13 +388,11 @@ export function apply(ctx: Context) {
       }
       void sync()
     })
-    const onEnable = (event: Event) => {
-      const detail = (event as CustomEvent<{ plugin?: unknown; force?: unknown }>).detail
+    const offEnable = onAppEvent('biu:enable-page-block-plugin', (detail) => {
       const plugin = String(detail?.plugin ?? '').trim()
       if (plugin) storeWebRequested.add(plugin)
       void sync()
-    }
-    const offEnable = onAppEvent('biu:enable-page-block-plugin', (_detail, event) => onEnable(event))
+    })
     return () => {
       offSnap()
       offEndpoint()

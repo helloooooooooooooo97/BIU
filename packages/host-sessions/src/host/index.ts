@@ -1,5 +1,4 @@
 import { Service, type Context } from 'cordis'
-import { getAccountService } from '@biu/host-account'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import { cloudUserWorkRoot, resolveCloudFolderPhysical } from '@biu/host-runtime/cloud-folders'
 import {
@@ -10,6 +9,7 @@ import {
 } from '@biu/host-runtime/data-paths'
 import {
   bindObservability,
+  getAccountPort,
   getChatPort,
   getDatabasePort,
   getLlmPort,
@@ -66,7 +66,6 @@ import {
   sessionsCollection,
   titlePromptForLocale,
 } from './sessions-collection.ts'
-import type { AuthorizationService } from '@biu/host-account/authorization'
 
 export type { SessionEvent, SessionEventBody, SessionProject, SessionRecord, SessionMascot, SessionConfig }
 export { SESSION_FORMAT_VERSION, normalizeSessionConfig, mergeSessionConfig, deriveMessages }
@@ -1554,7 +1553,7 @@ export class SessionsService extends Service {
     if (rbac && authorization && !actor) return false
     const store = this.collabStore()
     if (!store) return rbac ? false : true
-    const activeWs = await store.activeWorkspaceIdAsync()
+    const activeWs = (await store.activeWorkspaceIdAsync?.()) ?? null
     if (!activeWs) return rbac ? false : true
     if (this.viewAccess(id, record)) return true
     if (typeof store.membershipAsync === 'function') {
@@ -1674,7 +1673,7 @@ export class SessionsService extends Service {
     const rbac = getRuntimePolicy().authzMode === 'rbac'
     if (rbac && authorization && !actor) return undefined
     const store = this.collabStore()
-    const workspaceId = store ? await store.activeWorkspaceIdAsync() : null
+    const workspaceId = store ? (await store.activeWorkspaceIdAsync?.()) ?? null : null
     if (!workspaceId) return undefined
     if (!currentRequestWorkspaceId().trim()) {
       this.cachedActiveWorkspaceId = workspaceId
@@ -1741,18 +1740,18 @@ export class SessionsService extends Service {
   }
 
   private collabStore() {
-    return getAccountService(this.ctx)?.store
+    return getAccountPort(this.ctx)?.store
   }
 
   private authorization() {
-    return getAccountService(this.ctx)?.authorization
+    return getAccountPort(this.ctx)?.authorization
   }
 
   private async attachSessionAsync(id: string) {
     const store = this.collabStore()
-    const workspaceId = store ? await store.activeWorkspaceIdAsync() : null
+    const workspaceId = store ? (await store.activeWorkspaceIdAsync?.()) ?? null : null
     if (!store || !workspaceId) return
-    await store.attachAsync(workspaceId, '/agents', id)
+    await store.attachAsync?.(workspaceId, '/agents', id)
   }
 
   private persistTimers = new Map<string, ReturnType<typeof setTimeout>>()

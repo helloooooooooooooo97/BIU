@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Pool, PoolClient, QueryResult } from 'pg'
@@ -9,22 +9,33 @@ import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import {
   BATCH_INSERT_MAX_PARAMS,
   batchInsertSql,
+  bigIntTypeSql,
+  bindSql,
   buildBatchInsertChunks,
   caseInsensitiveCmpSql,
+  caseInsensitiveLikeSql,
   caseInsensitiveOrderSql,
   castBigIntSql,
   createSqlParams,
+  epochMsNowSql,
   executeBatchInsert,
+  executeNativeOrFallback,
   greatestSql,
   inListSql,
+  insertOrIgnoreSql,
   jsonFieldTextSql,
   leastSql,
   notInListSql,
   placeholder,
   placeholders,
+  queryNativeOrFallback,
+  queryOneNativeOrFallback,
+  rawSql,
   strposSql,
   toByteParam,
   toUint8Array,
+  typedPlaceholder,
+  upsertSql,
 } from './sql-portable.ts'
 
 test('sql-portable generates dialect-aware placeholders, predicates, JSON extracts, and scalar helpers', () => {
@@ -102,9 +113,199 @@ test('sql-portable generates dialect-aware placeholders, predicates, JSON extrac
 
   // SqlParamBuilder
   const pgP = createSqlParams('postgres')
-  const sql = `SELECT * FROM pages WHERE parent_id = ${pgP.add('root')} AND id ${pgP.inList(['p1', 'p2'])} AND title = ${pgP.add('Hi')}`
-  assert.equal(sql, 'SELECT * FROM pages WHERE parent_id = $1 AND id = ANY($2::text[]) AND title = $3')
+  const sql = `SELECT * FROM pages WHERE parent_id = ${pgP.add('root')} AND id ${pgP.inList(['p1', 'p2'])} AND title = ${pgP.addTyped('Hi', 'text')}`
+  assert.equal(sql, 'SELECT * FROM pages WHERE parent_id = $1 AND id = ANY($2::text[]) AND title = $3::text')
   assert.deepEqual(pgP.params, ['root', ['p1', 'p2'], 'Hi'])
+
+  const sqP = createSqlParams('sqlite')
+  assert.equal(sqP.addTyped('Hi', 'text'), '?')
+  assert.deepEqual(sqP.params, ['Hi'])
+})
+
+test('sql-portable upsertSql, insertOrIgnoreSql, caseInsensitiveLikeSql, epochMsNowSql, bigIntTypeSql, typedPlaceholder, and bindSql', () => {
+  // bigIntTypeSql & typedPlaceholder
+  assert.equal(bigIntTypeSql('sqlite'), 'INTEGER')
+  assert.equal(bigIntTypeSql('postgres'), 'BIGINT')
+  assert.equal(typedPlaceholder('sqlite', 1, 'text'), '?')
+  assert.equal(typedPlaceholder('postgres', 2, 'text'), '$2::text')
+  assert.equal(typedPlaceholder('postgres', 4, 'bigint'), '$4::bigint')
+
+  // upsertSql
+  assert.equal(
+    upsertSql({
+      table: 'collab_state',
+      columns: ['key', 'value'],
+      dialect: 'postgres',
+      conflictColumns: ['key'],
+    }),
+    'INSERT INTO collab_state (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
+  )
+  assert.equal(
+    upsertSql({
+      table: 'collab_state',
+      columns: ['key', 'value'],
+      dialect: 'sqlite',
+      conflictColumns: ['key'],
+    }),
+    'INSERT INTO collab_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
+  )
+  assert.equal(
+    upsertSql({
+      table: 'attachments',
+      columns: ['name', 'etag', 'kind', 'created_at'],
+      dialect: 'postgres',
+      conflictColumns: ['name'],
+      updateColumns: ['etag', 'kind'],
+      updateExpressions: {
+        kind: "CASE WHEN attachments.kind = 'core' THEN 'core' ELSE EXCLUDED.kind END",
+      },
+      returning: 'name',
+      startParamIdx: 3,
+    }),
+    "INSERT INTO attachments (name, etag, kind, created_at) VALUES ($3, $4, $5, $6) ON CONFLICT (name) DO UPDATE SET etag = EXCLUDED.etag, kind = CASE WHEN attachments.kind = 'core' THEN 'core' ELSE EXCLUDED.kind END RETURNING name",
+  )
+  // upsertSql with all columns in conflictColumns falls back cleanly to DO NOTHING
+  assert.equal(
+    upsertSql({
+      table: 'tags',
+      columns: ['id'],
+      dialect: 'postgres',
+      conflictColumns: ['id'],
+    }),
+    'INSERT INTO tags (id) VALUES ($1) ON CONFLICT (id) DO NOTHING',
+  )
+  // upsertSql with literalValues keeps sequential param numbering
+  assert.equal(
+    upsertSql({
+      table: 'items',
+      columns: ['id', 'version', 'body'],
+      dialect: 'postgres',
+      conflictColumns: ['id'],
+      literalValues: { version: '1' },
+      updateExpressions: { version: 'items.version + 1' },
+    }),
+    'INSERT INTO items (id, version, body) VALUES ($1, 1, $2) ON CONFLICT (id) DO UPDATE SET version = items.version + 1, body = EXCLUDED.body',
+  )
+  assert.throws(() => upsertSql({ table: 't', columns: [], dialect: 'sqlite', conflictColumns: ['id'] }))
+  assert.throws(() => upsertSql({ table: 't', columns: ['id'], dialect: 'sqlite', conflictColumns: [] }))
+
+  // insertOrIgnoreSql
+  assert.equal(
+    insertOrIgnoreSql({
+      table: 'editor_yjs_snapshots',
+      columns: ['collection', 'record_id', 'snapshot_blob', 'head_seq', 'compacted_seq', 'projected_seq', 'updated_at'],
+      dialect: 'postgres',
+      conflictColumns: ['collection', 'record_id'],
+      literalValues: { head_seq: '0', compacted_seq: '0', projected_seq: '0' },
+    }),
+    'INSERT INTO editor_yjs_snapshots (collection, record_id, snapshot_blob, head_seq, compacted_seq, projected_seq, updated_at) VALUES ($1, $2, $3, 0, 0, 0, $4) ON CONFLICT (collection, record_id) DO NOTHING',
+  )
+  assert.equal(
+    insertOrIgnoreSql({
+      table: 'editor_yjs_snapshots',
+      columns: ['collection', 'record_id', 'snapshot_blob', 'head_seq', 'compacted_seq', 'projected_seq', 'updated_at'],
+      dialect: 'sqlite',
+      conflictColumns: ['collection', 'record_id'],
+      literalValues: { head_seq: '0', compacted_seq: '0', projected_seq: '0' },
+    }),
+    'INSERT INTO editor_yjs_snapshots (collection, record_id, snapshot_blob, head_seq, compacted_seq, projected_seq, updated_at) VALUES (?, ?, ?, 0, 0, 0, ?) ON CONFLICT (collection, record_id) DO NOTHING',
+  )
+  assert.equal(
+    insertOrIgnoreSql({
+      table: 'seen_events',
+      columns: ['id'],
+      dialect: 'postgres',
+      returning: 'id',
+    }),
+    'INSERT INTO seen_events (id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING id',
+  )
+  assert.throws(() => insertOrIgnoreSql({ table: 't', columns: [], dialect: 'postgres' }))
+
+  // caseInsensitiveLikeSql
+  assert.equal(caseInsensitiveLikeSql('sqlite', 'p.title', '?'), 'p.title LIKE ?')
+  assert.equal(caseInsensitiveLikeSql('postgres', 'p.title', '$1'), 'p.title ILIKE $1')
+  assert.equal(caseInsensitiveLikeSql('postgres', 'p.title', '$2', '\\'), "p.title ILIKE $2 ESCAPE '\\'")
+  assert.equal(caseInsensitiveLikeSql('sqlite', 'p.title', '?', '\\'), "p.title LIKE ? ESCAPE '\\'")
+
+  // epochMsNowSql
+  assert.equal(epochMsNowSql('sqlite'), "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)")
+  assert.equal(epochMsNowSql('postgres'), 'CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)')
+
+  // bindSql + rawSql
+  const pgBound = bindSql('postgres')`DELETE FROM ${rawSql('editor_blocks')} WHERE collection = ${'/pages'} AND record_id = ${'p1'}`
+  assert.equal(pgBound.sql, 'DELETE FROM editor_blocks WHERE collection = $1 AND record_id = $2')
+  assert.deepEqual(pgBound.params, ['/pages', 'p1'])
+
+  const sqBound = bindSql('sqlite')`DELETE FROM ${rawSql('editor_blocks')} WHERE collection = ${'/pages'} AND record_id = ${'p1'}`
+  assert.equal(sqBound.sql, 'DELETE FROM editor_blocks WHERE collection = ? AND record_id = ?')
+  assert.deepEqual(sqBound.params, ['/pages', 'p1'])
+
+  const pgOffset = bindSql('postgres', 3)`WHERE a = ${10} AND b = ${20}`
+  assert.equal(pgOffset.sql, 'WHERE a = $3 AND b = $4')
+  assert.deepEqual(pgOffset.params, [10, 20])
+})
+
+test('sql-portable new builders execute cleanly against SqliteAsyncDriver', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sql-portable-exec-'))
+  const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+  try {
+    await driver.execRaw(`
+      CREATE TABLE IF NOT EXISTS portable_kv (
+        k TEXT PRIMARY KEY,
+        v TEXT NOT NULL,
+        updated_at ${bigIntTypeSql(driver.dialect)} NOT NULL
+      );
+    `)
+
+    // insertOrIgnoreSql inserts once, ignores duplicate
+    const insSql = insertOrIgnoreSql({
+      table: 'portable_kv',
+      columns: ['k', 'v', 'updated_at'],
+      dialect: driver.dialect,
+      conflictColumns: ['k'],
+      literalValues: { updated_at: epochMsNowSql(driver.dialect) },
+    })
+    const r1 = await executeNativeOrFallback(driver, insSql, ['greeting', 'Hello World'])
+    const r2 = await executeNativeOrFallback(driver, insSql, ['greeting', 'Ignored'])
+    assert.equal(r1.changes, 1)
+    assert.equal(r2.changes, 0)
+
+    const beforeNow = Date.now()
+    const row1 = await queryOneNativeOrFallback<{ v: string; updated_at: number }>(
+      driver,
+      ...(() => {
+        const q = bindSql(driver.dialect)`SELECT v, updated_at FROM portable_kv WHERE k = ${'greeting'}`
+        return [q.sql, q.params] as const
+      })(),
+    )
+    assert.equal(row1?.v, 'Hello World')
+    assert.ok(Math.abs(Number(row1?.updated_at) - beforeNow) < 10_000, 'epochMsNowSql returns current epoch ms')
+
+    // upsertSql updates existing row
+    const upSql = upsertSql({
+      table: 'portable_kv',
+      columns: ['k', 'v', 'updated_at'],
+      dialect: driver.dialect,
+      conflictColumns: ['k'],
+      literalValues: { updated_at: epochMsNowSql(driver.dialect) },
+    })
+    await executeNativeOrFallback(driver, upSql, ['greeting', 'Updated Hello'])
+
+    // caseInsensitiveLikeSql matches case-insensitively
+    const pb = createSqlParams(driver.dialect)
+    const likeRows = await queryNativeOrFallback<{ k: string; v: string }>(
+      driver,
+      `SELECT k, v FROM portable_kv WHERE ${caseInsensitiveLikeSql(driver.dialect, 'v', pb.add('%hello%'))}`,
+      pb.params,
+    )
+    assert.deepEqual(
+      likeRows.map((r) => ({ k: r.k, v: r.v })),
+      [{ k: 'greeting', v: 'Updated Hello' }],
+    )
+  } finally {
+    await driver.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('batchInsertSql and buildBatchInsertChunks build multi-row upserts and chunk safely at 30,000 params', () => {
