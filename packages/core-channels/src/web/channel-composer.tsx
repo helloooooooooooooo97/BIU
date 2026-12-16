@@ -494,8 +494,8 @@ export const ChannelComposer = memo(
 
     const applyMentionOption = useCallback(
       ({ editor: coreEd, range, item: opt }: { editor: CoreEditor; range: Range; item: UnifiedMentionOption }) => {
-        const ed = coreEd as unknown as NonNullable<typeof editorRef.current>
-        if (!composerEditorReady(ed)) return
+        const ed = editorRef.current
+        if (!composerEditorReady(ed) || coreEd !== ed) return
         if (opt.section === 'member') {
           insertChannelMentionAtRange(ed, range, {
             kind: opt.kind,
@@ -655,7 +655,7 @@ export const ChannelComposer = memo(
       },
       onCreate: ({ editor: created }) => {
         if (!embed && isComposerFocusPending()) {
-          focusComposerEditor(created as unknown as Parameters<typeof focusComposerEditor>[0])
+          focusComposerEditor(created)
         }
       },
       onUpdate: ({ editor: ed }) => {
@@ -751,14 +751,14 @@ export const ChannelComposer = memo(
         })),
       }
       runComposerCommands(ed, (inner) => inner.commands.setContent(doc))
-      focusComposerEditor(ed as unknown as Parameters<typeof focusComposerEditor>[0])
+      focusComposerEditor(ed)
     }, [])
 
     useImperativeHandle(
       ref,
       () => ({
         focus: () => {
-          focusComposerEditor(editorRef.current as unknown as Parameters<typeof focusComposerEditor>[0])
+          focusComposerEditor(editorRef.current)
         },
         setText,
         uploadFiles,
@@ -771,7 +771,7 @@ export const ChannelComposer = memo(
     useEffect(() => {
       if (embed) return
       const onFocus = () => {
-        focusComposerEditor(editorRef.current as unknown as Parameters<typeof focusComposerEditor>[0])
+        focusComposerEditor(editorRef.current)
       }
       return onAppEvent('biu:composer-focus', onFocus)
     }, [embed])
@@ -779,7 +779,7 @@ export const ChannelComposer = memo(
     useEffect(() => {
       if (embed || !composerEditorReady(editor)) return
       if (isComposerFocusPending()) {
-        focusComposerEditor(editor as unknown as Parameters<typeof focusComposerEditor>[0])
+        focusComposerEditor(editor)
       }
     }, [embed, editor])
 
@@ -854,7 +854,7 @@ export const ChannelComposer = memo(
       scheduleCanSubmit(Boolean(restored.plain.trim()) || restored.hasChips, switching ? 0 : live.current.attachments.length, true)
       setExpanded(restored.plain.includes('\n') || restored.hasChips)
       if (!live.current.embed && isComposerFocusPending()) {
-        focusComposerEditor(editor as unknown as Parameters<typeof focusComposerEditor>[0])
+        focusComposerEditor(editor)
       }
     }, [draftKey, editor, flushDraftTimer, revokeAllPreviewUrls, scheduleCanSubmit])
 

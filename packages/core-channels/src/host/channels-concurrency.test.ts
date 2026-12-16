@@ -36,14 +36,14 @@ function makeLargeWorkspaceFixture(memberCount: number) {
       if (key === 'account') {
         return {
           store: {
-            isMember: (accId: string, wsId: string) => wsId === 'ws-1' && (accId.startsWith('acc-') || accId === 'acc-new'),
-            members: () => {
+            isMemberAsync: async (accId: string, wsId: string) => wsId === 'ws-1' && (accId.startsWith('acc-') || accId === 'acc-new'),
+            membersAsync: async () => {
               storeMembersCalls += 1
               return members.map((m) => ({ id: m.id, name: m.id, role: m.role, avatar: '' }))
             },
             authorization: {
-              membership: (accId: string) => (accId === 'acc-000' ? 'owner' : 'member'),
-              membershipKind: (accId: string) => (accId === 'acc-ext' ? 'external' : 'member'),
+              membershipAsync: async (accId: string) => (accId === 'acc-000' ? 'owner' : 'member'),
+              membershipKindAsync: async (accId: string) => (accId === 'acc-ext' ? 'external' : 'member'),
             },
           },
         }
