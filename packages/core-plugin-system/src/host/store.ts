@@ -20,7 +20,7 @@ import {
   type ObservabilityPort,
   type SqlDriverPort,
 } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import {
   findEntryAsync,
   HOST_ENTRIES,
@@ -350,7 +350,7 @@ export class PluginStoreService extends Service {
   }
 
   private isCloudOrDistributed(): boolean {
-    return getRuntimePolicy().hostMode === 'cloud' || getBlobPort(this.ctx)?.isDistributed === true
+    return getRuntimeCapabilities().isCloudMode || getBlobPort(this.ctx)?.isDistributed === true
   }
 
   open() {

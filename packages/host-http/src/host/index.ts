@@ -9,7 +9,7 @@ import { hostPort, hostSharePort, resolveDatabaseUrl,
 } from '@biu/host-runtime/env'
 import { HUB_CHANGE, type Method, type RouteHandler, type RouteOptions } from '@biu/types/http'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
-import { getRuntimePolicy, resolveDeploymentTopology, type DeploymentTopology, type HostProfile } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, getRuntimePolicy, resolveDeploymentTopology, type DeploymentTopology, type HostProfile } from '@biu/host-runtime/runtime'
 import {
   getAccountPort,
   getAgentDispatchPort,
@@ -614,6 +614,7 @@ export class HttpService extends Service {
       '/api/runtime',
       async (route) => {
         const policy = getRuntimePolicy()
+        const isCloudMode = getRuntimeCapabilities().isCloudMode
         let wsId = currentRequestWorkspaceId()
         let location: 'device' | 'cloud' | null = null
         const account = getAccountPort(this.ctx)
@@ -627,7 +628,7 @@ export class HttpService extends Service {
         }
         if (wsId) {
           location =
-            policy.hostMode === 'cloud'
+            isCloudMode
               ? 'cloud'
               : (getCloudBridgePort(this.ctx)?.workspaceLocation?.(wsId) ??
                 account?.workspaceLocation?.(wsId) ??
@@ -635,7 +636,7 @@ export class HttpService extends Service {
         }
         route.send(200, {
           ...policy,
-          workspace: wsId ? { id: wsId, location: location ?? (policy.hostMode === 'cloud' ? 'cloud' : 'device') } : null,
+          workspace: wsId ? { id: wsId, location: location ?? (isCloudMode ? 'cloud' : 'device') } : null,
         })
       },
       { scope: 'host' },

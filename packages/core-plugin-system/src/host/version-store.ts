@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync,
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, posix, resolve, sep } from 'node:path'
 import type { BlobStorePort } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { BoundedMap } from '@biu/web-client/cache'
 import type { StoreManifestFields } from './plugin-create.ts'
 import { pathExists } from './plugin-manifest-io.ts'
@@ -159,7 +159,7 @@ export class PluginVersionStore {
     const raw = typeof this.options?.blob === 'function' ? this.options.blob() : this.options?.blob
     if (!raw) return null
     if (this.options?.useBlob !== undefined) return this.options.useBlob ? raw : null
-    if (getRuntimePolicy().hostMode === 'cloud' || raw.isDistributed === true) return raw
+    if (getRuntimeCapabilities().isCloudMode || raw.isDistributed === true) return raw
     return null
   }
 

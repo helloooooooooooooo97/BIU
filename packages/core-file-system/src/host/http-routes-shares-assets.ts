@@ -11,7 +11,7 @@ import {
   runWithAccount,
   runWithRequestWorkspace,
 } from '@biu/host-runtime/data-paths'
-import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import { clientIp, getAccountPort, getPluginStorePort } from '@biu/host-runtime/ports'
 import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-runtime/env'
 import { DATABASE_CHANNEL, databaseChannelPayload } from '@biu/type-file-system'
@@ -258,7 +258,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
 
   const resolveShareCollabStore = () => getAccountPort(ctx)?.store
   const isLocalDeviceShare = (workspaceId?: string) => {
-    if (getRuntimePolicy().hostMode === 'cloud') return false
+    if (getRuntimeCapabilities().isCloudMode) return false
     const account = getAccountPort(ctx)
     if (workspaceId && account?.workspaceLocation) {
       return account.workspaceLocation(workspaceId) === 'device'
@@ -300,7 +300,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     route: { req: { headers: IncomingMessage['headers'] } },
     shareWorkspaceId?: string,
   ) => {
-    if (getRuntimePolicy().hostMode === 'cloud') return
+    if (getRuntimeCapabilities().isCloudMode) return
     const code = String(route.req.headers['x-lan-member'] ?? '').trim()
     if (!code) return
     try {

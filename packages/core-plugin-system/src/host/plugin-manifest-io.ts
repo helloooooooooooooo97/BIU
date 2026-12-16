@@ -1,5 +1,5 @@
 import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-runtime/env'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { normalizePluginLocaleFileKey, type PluginContributes } from '@biu/host-hub'
 import { existsSync, readFileSync, type Dirent } from 'node:fs'
 import { access, cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
@@ -630,7 +630,7 @@ export function parseState(raw: unknown): StoreState {
 }
 
 export function readStateSync(statePath: string): StoreState {
-  if (getRuntimePolicy().hostMode === 'cloud') return emptyState()
+  if (getRuntimeCapabilities().isCloudMode) return emptyState()
   if (!existsSync(statePath)) return emptyState()
   try {
     return parseState(JSON.parse(readFileSync(statePath, 'utf8')))
@@ -640,7 +640,7 @@ export function readStateSync(statePath: string): StoreState {
 }
 
 export async function writeStateAsync(statePath: string, state: StoreState): Promise<void> {
-  if (getRuntimePolicy().hostMode === 'cloud') return
+  if (getRuntimeCapabilities().isCloudMode) return
   await mkdir(dirname(statePath), { recursive: true })
   const tmp = `${statePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
   await writeFile(tmp, `${JSON.stringify(state, null, 2)}\n`)

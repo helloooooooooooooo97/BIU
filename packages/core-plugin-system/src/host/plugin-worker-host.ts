@@ -20,7 +20,7 @@ import {
   assertStoreServicesAllowed,
   createRestrictedStoreContext,
 } from '@biu/host-hub'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { Method, RouteContext, RouteOptions } from '@biu/types/http'
 import type {
   HostToWorkerMessage,
@@ -173,7 +173,7 @@ export function resolvePluginIsolationMode(opts?: {
   if (setting === 'in-process') return 'in-process'
   if (env.VITEST) return 'in-process'
   const policy = getRuntimePolicy()
-  if (policy.authzMode === 'rbac' || policy.hostMode === 'cloud') {
+  if (policy.authzMode === 'rbac' || getRuntimeCapabilities().isCloudMode) {
     return 'worker'
   }
   return 'in-process'

@@ -10,7 +10,7 @@ import {
   type DiagnosticsSnapshot,
   type SqlExplainResult,
 } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { ProfilerBusyError } from './profiler.ts'
 import { SqlExplainNotFoundError, SqlExplainValidationError } from './sql-explain.ts'
 import { resolveSlowSqlThresholdMs } from './sql-profiler.ts'
@@ -194,7 +194,7 @@ function buildSafeEnvSummary(): Record<string, string | number | boolean> {
   const policy = getRuntimePolicy()
   return {
     profile: policy.profile,
-    hostMode: policy.hostMode,
+    hostMode: getRuntimeCapabilities().isCloudMode ? 'cloud' : 'desktop',
     authzMode: policy.authzMode,
     nodeVersion: process.version,
     platform: process.platform,
