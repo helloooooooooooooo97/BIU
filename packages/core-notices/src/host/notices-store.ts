@@ -58,22 +58,6 @@ export const MAX_NOTICES_PER_ACCOUNT = 80
 const MAX_NOTICES = MAX_NOTICES_PER_ACCOUNT
 const LEGACY_IMPORT_KEY = 'migration:notices_json_imported'
 
-const ENSURE_NOTICES_SQL = `
-CREATE TABLE IF NOT EXISTS notices (
-  id TEXT PRIMARY KEY,
-  account_id TEXT NOT NULL DEFAULT '',
-  workspace_id TEXT NOT NULL DEFAULT '',
-  source_key TEXT NOT NULL DEFAULT '',
-  read INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
-  payload_json TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_notices_account_created ON notices(account_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_notices_source ON notices(source_key);
-CREATE INDEX IF NOT EXISTS idx_notices_workspace ON notices(workspace_id, created_at DESC);
-`
-
 type SqlNoticeRow = {
   id: string
   account_id: string
@@ -175,7 +159,6 @@ export class NoticesStore {
   private ownsDriver = false
   private pendingLegacyJsonPath = ''
   private legacyImportDone = false
-  private sqliteSchemaReady = new WeakSet<SqlDriverPort>()
   private lastTimestamp = 0
 
   constructor(driver?: SqlDriverPort | null, options?: NoticesStoreOpenOptions) {
@@ -236,19 +219,11 @@ export class NoticesStore {
     return this.sqlDriver !== null
   }
 
-  private async ensureSchemaFor(driver: SqlDriverPort): Promise<void> {
-    if (driver.dialect === 'sqlite' && !this.sqliteSchemaReady.has(driver)) {
-      await driver.execRaw(ENSURE_NOTICES_SQL)
-      this.sqliteSchemaReady.add(driver)
-    }
-  }
-
   private async importLegacyNoticesJsonIfNeeded(): Promise<void> {
     if (this.legacyImportDone || !this.pendingLegacyJsonPath || !this.sqlDriver) return
     this.legacyImportDone = true
     const legacyJsonPath = this.pendingLegacyJsonPath
     const baseDriver = this.sqlDriver
-    await this.ensureSchemaFor(baseDriver)
 
     let collabStateReady = false
     try {
@@ -316,7 +291,6 @@ export class NoticesStore {
       }
 
       for (const [targetDriver, bucket] of rowsByDriver) {
-        await this.ensureSchemaFor(targetDriver)
         await targetDriver.transaction(async (tx) => {
           for (const row of bucket) {
             const pIns = createSqlParams(tx.dialect)
@@ -353,7 +327,6 @@ export class NoticesStore {
     const base = this.sqlDriver
     const ws = String(workspaceId ?? currentTenantScope().workspaceId ?? '').trim()
     const driver = ws && typeof base.forWorkspace === 'function' ? base.forWorkspace(ws) : base
-    await this.ensureSchemaFor(driver)
     return driver
   }
 

@@ -47,16 +47,6 @@ export class AccountService extends Service implements AccountServicePort {
     this.sql = sqlDriver
     this.store = new CollabStore(sqlDriver)
     this.authorization = this.store.authorization
-    if (sqlDriver.dialect !== 'postgres') {
-      void sqlDriver
-        .execRaw(`CREATE TABLE IF NOT EXISTS record_place (
-          collection TEXT NOT NULL,
-          record_id TEXT NOT NULL,
-          place TEXT NOT NULL,
-          PRIMARY KEY (collection, record_id)
-        )`)
-        .catch(() => undefined)
-    }
     ctx.on('account/request', (event) => {
       const localAccountId = String((event as { accountId?: string }).accountId ?? '')
       if (!localAccountId) return

@@ -827,3 +827,37 @@ test('port isolation (Gate 5): packages/core-*, packages/cap-*, and packages/hos
     `Non-test files in packages/core-*, packages/cap-*, and packages/host-sessions must not import @biu/host-account* (use @biu/host-runtime/ports instead):\n${violations.join('\n')}`,
   )
 })
+
+const DDL_CREATE_TABLE_RE = /\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\b/i
+
+test('DDL ownership (Gate 6): only packages/host-drivers-local and packages/host-drivers-cloud may contain CREATE TABLE SQL DDL', () => {
+  const files = [
+    ...collectPackagesAndHostNonTestSources(),
+    ...walkNonTestSourceFiles(join(REPO_ROOT, 'electron')),
+    ...walkNonTestSourceFiles(join(REPO_ROOT, 'web')),
+  ]
+  const violations: string[] = []
+  for (const file of files) {
+    const rel = relative(REPO_ROOT, file).replace(/\\/g, '/')
+    if (
+      rel.startsWith('packages/host-drivers-local/') ||
+      rel.startsWith('packages/host-drivers-cloud/')
+    ) {
+      continue
+    }
+    const text = readFileSync(file, 'utf8')
+    if (!DDL_CREATE_TABLE_RE.test(text)) continue
+    const lines = text.split('\n')
+    for (let i = 0; i < lines.length; i++) {
+      if (DDL_CREATE_TABLE_RE.test(lines[i]!)) {
+        violations.push(`${rel}:${i + 1}: ${lines[i]!.trim()}`)
+      }
+    }
+  }
+  violations.sort()
+  assert.deepEqual(
+    violations,
+    [],
+    `Single Source of Truth: only packages/host-drivers-local/** and packages/host-drivers-cloud/** may own CREATE TABLE SQL DDL:\n${violations.join('\n')}`,
+  )
+})

@@ -71,84 +71,13 @@ export class AsyncSqlSessionStore implements SessionStore {
   private workspaceFilterResolver: (() => SessionSummaryFilter | undefined) | null = null
   private baseHasResourcePolicies: boolean | null = null
   private summaryMemo = new Map<string, SessionSummary>()
-  private sqliteSchemaReady = new WeakSet<SqlDriverPort>()
-  private sqliteEventsSchemaReady = new WeakSet<SqlDriverPort>()
 
   constructor(
     private readonly rootDriver: SqlDriverPort,
     private readonly ownsDriver = false,
   ) {}
 
-  async prepare(): Promise<void> {
-    await this.ensureDriversReady(this.rootDriver, this.eventsDriverForWorkspace('', false))
-  }
-
-  private async ensureDriversReady(wsDriver: SqlDriverPort, evDriver?: SqlDriverPort): Promise<void> {
-    if (wsDriver.dialect === 'sqlite' && !this.sqliteSchemaReady.has(wsDriver)) {
-      const legacySessions = await wsDriver.queryOne<{ name?: string }>(
-        `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sessions' LIMIT 1`,
-      )
-      if (legacySessions?.name === 'sessions') {
-        const hasAgents = await wsDriver.queryOne<{ name?: string }>(
-          `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'agents' LIMIT 1`,
-        )
-        if (!hasAgents?.name) {
-          await wsDriver.execRaw('ALTER TABLE sessions RENAME TO agents')
-        }
-      }
-      await wsDriver.execRaw(`
-        CREATE TABLE IF NOT EXISTS agents (
-          id TEXT PRIMARY KEY,
-          version INTEGER NOT NULL,
-          project_json TEXT,
-          event_count INTEGER NOT NULL DEFAULT 0,
-          title TEXT NOT NULL DEFAULT '',
-          updated_at INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE INDEX IF NOT EXISTS agents_updated_at ON agents(updated_at DESC, id DESC);
-      `)
-      const cols = new Set(
-        (await wsDriver.query<{ name: string }>('PRAGMA table_info(agents)')).map((r) => r.name),
-      )
-      if (cols.size > 0) {
-        if (!cols.has('mascot_json')) await wsDriver.execRaw('ALTER TABLE agents ADD COLUMN mascot_json TEXT')
-        if (!cols.has('config_json')) await wsDriver.execRaw('ALTER TABLE agents ADD COLUMN config_json TEXT')
-        if (!cols.has('last_message_at')) {
-          await wsDriver.execRaw('ALTER TABLE agents ADD COLUMN last_message_at INTEGER NOT NULL DEFAULT 0')
-        }
-        if (!cols.has('first_event_at')) {
-          await wsDriver.execRaw('ALTER TABLE agents ADD COLUMN first_event_at INTEGER NOT NULL DEFAULT 0')
-        }
-        await wsDriver.execRaw(
-          'CREATE INDEX IF NOT EXISTS agents_last_message_at ON agents(last_message_at DESC, updated_at DESC)',
-        )
-        if (cols.has('type')) {
-          try {
-            await wsDriver.execRaw('ALTER TABLE agents DROP COLUMN type')
-          } catch {
-            /* older sqlite without DROP COLUMN */
-          }
-        }
-      }
-      this.sqliteSchemaReady.add(wsDriver)
-    }
-    if (evDriver && evDriver.dialect === 'sqlite' && !this.sqliteEventsSchemaReady.has(evDriver)) {
-      await evDriver.execRaw(`
-        CREATE TABLE IF NOT EXISTS events (
-          session_id TEXT NOT NULL,
-          seq INTEGER NOT NULL,
-          ts INTEGER NOT NULL,
-          type TEXT NOT NULL,
-          event_json TEXT NOT NULL,
-          PRIMARY KEY (session_id, seq)
-        );
-        CREATE INDEX IF NOT EXISTS events_session_seq ON events(session_id, seq);
-        CREATE INDEX IF NOT EXISTS events_session_ts ON events(session_id, ts);
-        CREATE INDEX IF NOT EXISTS events_type_session_ts ON events(type, session_id, ts DESC);
-      `)
-      this.sqliteEventsSchemaReady.add(evDriver)
-    }
-  }
+  async prepare(): Promise<void> {}
 
   setWorkspaceFilterResolver(resolver: (() => SessionSummaryFilter | undefined) | null) {
     this.workspaceFilterResolver = resolver
@@ -239,15 +168,6 @@ export class AsyncSqlSessionStore implements SessionStore {
         this.rootDriver,
         `SELECT 1 AS ok FROM resource_policies LIMIT 1`,
       )
-      if (this.rootDriver.dialect === 'sqlite') {
-        try {
-          await this.rootDriver.execRaw(
-            'CREATE INDEX IF NOT EXISTS resource_policies_lookup ON resource_policies(collection, record_id)',
-          )
-        } catch {
-          /* read-only db */
-        }
-      }
       this.baseHasResourcePolicies = true
     } catch {
       this.baseHasResourcePolicies = false
@@ -270,7 +190,6 @@ export class AsyncSqlSessionStore implements SessionStore {
     const filter = this.resolveFilter()
     const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
     const evDriver = this.eventsDriverForWorkspace(wsId, false)
-    await this.ensureDriversReady(this.sqlDriverForWorkspace(wsId, false), evDriver)
     const p1 = createSqlParams(evDriver.dialect)
     let row = await queryOneNativeOrFallback<{ event_json?: string }>(
       evDriver,
@@ -310,7 +229,6 @@ export class AsyncSqlSessionStore implements SessionStore {
     const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
     let wsDriver = this.sqlDriverForWorkspace(wsId, false)
     let evDriver = this.eventsDriverForWorkspace(wsId, false)
-    await this.ensureDriversReady(wsDriver, evDriver)
     const p1 = createSqlParams(wsDriver.dialect)
     let row = await queryOneNativeOrFallback<
       Pick<SessionRow, 'id' | 'version' | 'project_json' | 'mascot_json' | 'config_json' | 'event_count'>
@@ -378,7 +296,6 @@ export class AsyncSqlSessionStore implements SessionStore {
     const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
     const wsDriver = this.sqlDriverForWorkspace(wsId, false)
     let evDriver = this.eventsDriverForWorkspace(wsId, false)
-    await this.ensureDriversReady(wsDriver, evDriver)
     const p1 = createSqlParams(wsDriver.dialect)
     let row = await queryOneNativeOrFallback<
       Pick<SessionRow, 'id' | 'version' | 'project_json' | 'mascot_json' | 'config_json'>
@@ -432,7 +349,6 @@ export class AsyncSqlSessionStore implements SessionStore {
     const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
     const wsDriver = this.sqlDriverForWorkspace(wsId, false)
     const evDriver = this.eventsDriverForWorkspace(wsId, false)
-    await this.ensureDriversReady(wsDriver, evDriver)
 
     const loadFromDrivers = async (
       targetWs: SqlDriverPort,
@@ -512,7 +428,6 @@ export class AsyncSqlSessionStore implements SessionStore {
     const wsId = this.resolveWorkspaceId()
     const wsDriver = this.sqlDriverForWorkspace(wsId)
     const evDriver = this.eventsDriverForWorkspace(wsId)
-    await this.ensureDriversReady(wsDriver, evDriver)
     const dialect = evDriver.dialect
 
     const partialCond = `${strposSql(dialect, 'e.event_json', `'"partial":true'`)} > 0`
@@ -560,7 +475,6 @@ export class AsyncSqlSessionStore implements SessionStore {
     const wsId = this.resolveWorkspaceId()
     const wsDriver = this.sqlDriverForWorkspace(wsId)
     const evDriver = this.eventsDriverForWorkspace(wsId)
-    await this.ensureDriversReady(wsDriver, evDriver)
     const title = sessionDisplayTitle(record)
     const stamped = Number((record as { updatedAt?: number }).updatedAt)
     const updatedAt = Number.isFinite(stamped) && stamped > 0 ? stamped : Date.now()
@@ -757,7 +671,6 @@ export class AsyncSqlSessionStore implements SessionStore {
     const filter = this.resolveFilter()
     const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
     const wsDriver = this.sqlDriverForWorkspace(wsId, false)
-    await this.ensureDriversReady(wsDriver)
     const rows = await queryNativeOrFallback<{ id: string }>(wsDriver, 'SELECT id FROM agents ORDER BY updated_at DESC')
     const ids = rows.map((row) => row.id)
     if (this.isShardedWorkspace(wsId) && filter?.includeUnclaimed && (await this.resourcePoliciesAvailableInBase())) {
@@ -785,7 +698,6 @@ export class AsyncSqlSessionStore implements SessionStore {
     const filter = args.length > 0 ? args[0] : this.resolveFilter()
     const workspaceId = filter?.workspaceId?.trim() ?? ''
     const wsDriver = this.sqlDriverForWorkspace(workspaceId, false)
-    await this.ensureDriversReady(wsDriver)
     const sharded = this.isShardedWorkspace(workspaceId)
 
     if (!sharded && workspaceId && (await this.resourcePoliciesAvailableInBase())) {
@@ -888,7 +800,6 @@ export class AsyncSqlSessionStore implements SessionStore {
     const filter = this.resolveFilter()
     const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
     const wsDriver = this.sqlDriverForWorkspace(wsId, false)
-    await this.ensureDriversReady(wsDriver)
     const p1 = createSqlParams(wsDriver.dialect)
     let row = await queryOneNativeOrFallback<SessionRow>(
       wsDriver,
@@ -922,7 +833,6 @@ export class AsyncSqlSessionStore implements SessionStore {
     const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
     const wsDriver = this.sqlDriverForWorkspace(wsId, false)
     const evDriver = this.eventsDriverForWorkspace(wsId, false)
-    await this.ensureDriversReady(wsDriver, evDriver)
 
     const pEv = createSqlParams(evDriver.dialect)
     await executeNativeOrFallback(evDriver, `DELETE FROM events WHERE session_id = ${pEv.add(id)}`, pEv.params)

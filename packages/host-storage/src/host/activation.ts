@@ -18,7 +18,7 @@ import type {
   ResourceActivationStorePort,
   SqlDriverPort,
 } from '@biu/host-runtime/ports'
-import { bigIntTypeSql, executeNativeOrFallback, upsertSql } from './sql-portable.ts'
+import { executeNativeOrFallback, upsertSql } from './sql-portable.ts'
 
 export type {
   ActivationResourceKind,
@@ -31,9 +31,6 @@ export type {
   ResourceActivationRow,
   ResourceActivationStorePort,
 }
-
-const ensuredActivationDrivers = new WeakSet<SqlDriverPort>()
-const ensuringActivationDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
 
 export function normalizeTargetMode(raw: unknown, kind: ActivationResourceKind): ActivationTargetMode {
   if (kind === 'plugin') return 'all'
@@ -215,44 +212,6 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     this.sql = sql
   }
 
-  private async ensureTableAsync(sql: SqlDriverPort): Promise<void> {
-    if (ensuredActivationDrivers.has(sql)) return
-    const inflight = ensuringActivationDrivers.get(sql)
-    if (inflight) return inflight
-    const intType = bigIntTypeSql(sql.dialect)
-    const task = sql
-      .execRaw(`
-        CREATE TABLE IF NOT EXISTS resource_activations (
-          workspace_id TEXT NOT NULL,
-          resource_kind TEXT NOT NULL,
-          resource_id TEXT NOT NULL,
-          scope_kind TEXT NOT NULL,
-          account_id TEXT NOT NULL DEFAULT '',
-          agent_id TEXT NOT NULL DEFAULT '',
-          enabled ${intType} NOT NULL DEFAULT 0,
-          target_mode TEXT NOT NULL DEFAULT 'all',
-          agent_ids_json TEXT NOT NULL DEFAULT '[]',
-          updated_by TEXT NOT NULL DEFAULT '',
-          updated_at ${intType} NOT NULL,
-          PRIMARY KEY (workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id)
-        );
-        CREATE INDEX IF NOT EXISTS resource_activations_lookup
-          ON resource_activations(workspace_id, resource_kind, resource_id);
-        CREATE INDEX IF NOT EXISTS resource_activations_agent
-          ON resource_activations(workspace_id, agent_id, resource_kind);
-        CREATE INDEX IF NOT EXISTS resource_activations_account
-          ON resource_activations(workspace_id, resource_kind, account_id);
-      `)
-      .then(() => {
-        ensuredActivationDrivers.add(sql)
-      })
-      .finally(() => {
-        ensuringActivationDrivers.delete(sql)
-      })
-    ensuringActivationDrivers.set(sql, task)
-    return task
-  }
-
   private toRow(raw: Record<string, unknown>): ResourceActivationRow {
     const kind = String(raw.resource_kind ?? 'skill') as ActivationResourceKind
     return {
@@ -321,7 +280,6 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     updatedBy?: string
     now?: number
   }): Promise<ResourceActivationRow> {
-    await this.ensureTableAsync(this.sql)
     const row = this.normalizeSetRuleInput(input)
     await executeNativeOrFallback(
       this.sql,
@@ -375,7 +333,6 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     accountId?: string
     agentId?: string
   }): Promise<void> {
-    await this.ensureTableAsync(this.sql)
     const workspaceId = input.workspaceId.trim() || 'default'
     const resourceId = input.resourceId.trim()
     const accountId = (input.accountId ?? '').trim() || 'local'
@@ -393,7 +350,6 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     resourceId: string,
     workspaceId?: string,
   ): Promise<void> {
-    await this.ensureTableAsync(this.sql)
     const cleanId = resourceId.trim()
     if (!cleanId) return
     if (workspaceId?.trim()) {
@@ -429,7 +385,6 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     accountId?: string
     agentOwnerAccountId?: string
   }): Promise<ResourceActivationBundle> {
-    await this.ensureTableAsync(this.sql)
     const workspaceId = input.workspaceId.trim() || 'default'
     const accountId = (input.accountId ?? '').trim() || 'local'
     const agentAccountId = (input.agentOwnerAccountId ?? '').trim() || accountId
@@ -455,7 +410,6 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     accountId?: string
     agentOwnerAccountId?: string
   }): Promise<Map<string, ResourceActivationBundle>> {
-    await this.ensureTableAsync(this.sql)
     const workspaceId = input.workspaceId.trim() || 'default'
     const accountId = (input.accountId ?? '').trim() || 'local'
     const agentAccountId = (input.agentOwnerAccountId ?? '').trim() || accountId
@@ -525,7 +479,6 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     resourceKind: ActivationResourceKind,
     resourceId: string,
   ): Promise<boolean> {
-    await this.ensureTableAsync(this.sql)
     const row = await this.sql.queryOne<{ ok?: number }>(
       `SELECT 1 AS ok FROM resource_activations
        WHERE workspace_id = ? AND resource_kind = ? AND resource_id = ?
@@ -542,7 +495,6 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     resourceId: string,
     exclude?: { workspaceId?: string; accountId?: string },
   ): Promise<boolean> {
-    await this.ensureTableAsync(this.sql)
     const cleanId = resourceId.trim()
     if (!cleanId) return false
     const exWs = exclude?.workspaceId?.trim() ?? ''

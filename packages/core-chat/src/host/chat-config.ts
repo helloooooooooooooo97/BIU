@@ -4,7 +4,6 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { dataDir, dataPath } from '@biu/host-storage/data-dir'
 import {
-  bigIntTypeSql,
   executeNativeOrFallback,
   insertOrIgnoreSql,
   placeholder,
@@ -299,39 +298,12 @@ export function hint(key: string) {
   return `${key.slice(0, 3)}…${key.slice(-4)}`
 }
 
-const ensuredChatConfigSqlDrivers = new WeakSet<SqlDriverPort>()
-const ensuringChatConfigSqlDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
-
-export async function ensureAccountChatConfigsTableAsync(sql: SqlDriverPort): Promise<void> {
-  if (ensuredChatConfigSqlDrivers.has(sql)) return
-  const inflight = ensuringChatConfigSqlDrivers.get(sql)
-  if (inflight) return inflight
-  const intType = bigIntTypeSql(sql.dialect)
-  const task = sql
-    .execRaw(`
-      CREATE TABLE IF NOT EXISTS account_chat_configs (
-        account_id TEXT PRIMARY KEY,
-        config_json TEXT NOT NULL,
-        updated_at ${intType} NOT NULL
-      );
-    `)
-    .then(() => {
-      ensuredChatConfigSqlDrivers.add(sql)
-    })
-    .finally(() => {
-      ensuringChatConfigSqlDrivers.delete(sql)
-    })
-  ensuringChatConfigSqlDrivers.set(sql, task)
-  return task
-}
-
 export async function readPersistedFromSqlAsync(
   sql: SqlDriverPort,
   accountId = '',
 ): Promise<Partial<ChatConfig> | null> {
   const encryptAtRest = getRuntimeCapabilities().requireEncryptionKey
   if (encryptAtRest) await ensureMasterSecretKey()
-  await ensureAccountChatConfigsTableAsync(sql)
   const p1 = placeholder(sql.dialect, 1)
   const key = normalizeChatAccountId(accountId)
   const row = await queryOneNativeOrFallback<{ config_json?: string }>(
@@ -354,7 +326,6 @@ export async function writePersistedToSqlAsync(
 ): Promise<void> {
   const encryptAtRest = getRuntimeCapabilities().requireEncryptionKey
   if (encryptAtRest) await ensureMasterSecretKey()
-  await ensureAccountChatConfigsTableAsync(sql)
   const key = normalizeChatAccountId(accountId)
   const payload = JSON.stringify(persistedChatConfig(config, encryptAtRest))
   await executeNativeOrFallback(
@@ -404,7 +375,6 @@ export async function readPersistedAsync(
     const parsed = cloudSafePersistedConfig(JSON.parse(raw) as Partial<ChatConfig>, encryptAtRest)
     if (parsed && sqlDriver) {
       try {
-        await ensureAccountChatConfigsTableAsync(sqlDriver)
         const key = normalizeChatAccountId(accountId)
         await executeNativeOrFallback(
           sqlDriver,
