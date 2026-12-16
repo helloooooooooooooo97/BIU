@@ -147,9 +147,9 @@ test('online MCP enforces workspace credentials, tool allowlists, viewer writes,
   const audits: Array<{ toolName: string; success: boolean }> = []
   class FakeAccount extends Service {
     store = {
-      accountByToken: (token: string) => token === 'web-token' ? { id: 'bob' } : null,
-      isMember: (accountId: string, workspaceId: string) => accountId === 'bob' && workspaceId === 'ws-a',
-      resolveMcpCredential: (token: string) =>
+      accountByTokenAsync: async (token: string) => token === 'web-token' ? { id: 'bob' } : null,
+      isMemberAsync: async (accountId: string, workspaceId: string) => accountId === 'bob' && workspaceId === 'ws-a',
+      resolveMcpCredentialAsync: async (token: string) =>
         token === 'viewer-token' || token === 'limited-token'
           ? {
               credentialId: token === 'viewer-token' ? 'mcp-1' : 'mcp-2',
@@ -159,7 +159,9 @@ test('online MCP enforces workspace credentials, tool allowlists, viewer writes,
               allowedTools: token === 'viewer-token' ? ['db_list', 'db_update'] : ['db_list'],
             }
           : null,
-      auditMcp: (_tenant: unknown, toolName: string, success: boolean) => audits.push({ toolName, success }),
+      auditMcpAsync: async (_tenant: unknown, toolName: string, success: boolean) => {
+        audits.push({ toolName, success })
+      },
     }
     constructor(inner: Context) {
       super(inner, 'account')
@@ -266,13 +268,13 @@ test('local host-token MCP runs under active local account, updates on account s
   const seenActors: Array<{ accountId: string; workspaceId: string }> = []
   class FakeAccount extends Service {
     store = {
-      accountByToken: (token: string) =>
+      accountByTokenAsync: async (token: string) =>
         token === 'ada-web' ? { id: 'acc-ada' } : token === 'bob-web' ? { id: 'acc-bob' } : null,
-      activeWorkspaceId: () => (currentAccountId() === 'acc-bob' ? 'ws-b' : 'ws-a'),
-      isMember: (accountId: string, workspaceId: string) =>
+      activeWorkspaceIdAsync: async () => (currentAccountId() === 'acc-bob' ? 'ws-b' : 'ws-a'),
+      isMemberAsync: async (accountId: string, workspaceId: string) =>
         (accountId === 'acc-ada' && workspaceId === 'ws-a') ||
         (accountId === 'acc-bob' && workspaceId === 'ws-b'),
-      activeLocalActor: () => activeActor,
+      activeLocalActorAsync: async () => activeActor,
     }
     constructor(inner: Context) {
       super(inner, 'account')
@@ -386,7 +388,7 @@ test('desktop MCP info and rotate prefer CloudBridgePort over AccountServicePort
   const ctx = new Context()
   class BareAccount extends Service {
     store = {
-      activeLocalActor: () => ({ accountId: 'acc-local', workspaceId: 'ws-cloud-9' }),
+      activeLocalActorAsync: async () => ({ accountId: 'acc-local', workspaceId: 'ws-cloud-9' }),
     }
     constructor(inner: Context) {
       super(inner, 'account')

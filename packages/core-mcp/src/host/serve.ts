@@ -142,16 +142,8 @@ function createBiuMcpServer(ctx: Context) {
     const tenant = currentMcpTenant()
     const audit = async (success: boolean) => {
       if (!tenant) return
-      const store = getAccountPort(ctx)?.store as
-        | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
-            auditMcpAsync?: (t: McpTenant, toolName: string, ok: boolean) => Promise<void>
-          })
-        | undefined
-      if (typeof store?.auditMcpAsync === 'function') {
-        await store.auditMcpAsync(tenant, name, success)
-        return
-      }
-      store?.auditMcp?.(tenant, name, success)
+      const store = getAccountPort(ctx)?.store
+      await store?.auditMcpAsync?.(tenant, name, success)
     }
     try {
       if (tenant && !tenant.allowedTools.includes(name)) {
@@ -285,16 +277,8 @@ export function applyHostServer(ctx: Context) {
 
   async function mcpTenantAsync(route: RouteContext) {
     const got = bearerToken(route.req.headers.authorization)
-    const store = getAccountPort(ctx)?.store as
-      | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
-          resolveMcpCredentialAsync?: (token: string) => Promise<McpTenant | null>
-        })
-      | undefined
-    const credential = got
-      ? typeof store?.resolveMcpCredentialAsync === 'function'
-        ? await store.resolveMcpCredentialAsync(got)
-        : store?.resolveMcpCredential?.(got)
-      : null
+    const store = getAccountPort(ctx)?.store
+    const credential = got ? (await store?.resolveMcpCredentialAsync?.(got)) ?? null : null
     if (credential) return credential
     if (getRuntimePolicy().authzMode !== 'rbac') {
       const expected = await ensureTokenAsync()
@@ -312,10 +296,7 @@ export function applyHostServer(ctx: Context) {
       if (!accountId) return route.send(401, { error: '需要登录' })
       if (!workspaceId) return route.send(400, { error: '需要空间' })
       const store = getAccountPort(ctx)?.store
-      const member =
-        typeof store?.isMemberAsync === 'function'
-          ? await store.isMemberAsync(accountId, workspaceId)
-          : Boolean(store?.isMember?.(accountId, workspaceId))
+      const member = Boolean(await store?.isMemberAsync?.(accountId, workspaceId))
       if (!member) return route.send(403, { error: '不在这个空间' })
       const { token: _token, clients: _clients, ...safe } = payload()
       return route.send(200, { ...safe, token: '', online: true, workspaceId })
@@ -370,34 +351,21 @@ export function applyHostServer(ctx: Context) {
 
   async function localActorAsync(route: RouteContext) {
     const headerWorkspace = String(route.req.headers['x-biu-workspace-id'] ?? '').trim()
-    const store = getAccountPort(ctx)?.store as
-      | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
-          activeLocalActorAsync?: (requestedWorkspaceId?: string) => Promise<{ accountId: string; workspaceId: string } | null>
-        })
-      | undefined
+    const store = getAccountPort(ctx)?.store
     const existingAccount = currentAccountId()
     if (existingAccount) {
       const headerAllowed = headerWorkspace
-        ? typeof store?.isMemberAsync === 'function'
-          ? await store.isMemberAsync(existingAccount, headerWorkspace)
-          : Boolean(store?.isMember?.(existingAccount, headerWorkspace))
+        ? Boolean(await store?.isMemberAsync?.(existingAccount, headerWorkspace))
         : false
       const workspaceId = headerAllowed
         ? headerWorkspace
         : currentRequestWorkspaceId() ||
-          (typeof store?.accountActiveWorkspaceAsync === 'function'
-            ? await store.accountActiveWorkspaceAsync(existingAccount)
-            : store?.accountActiveWorkspace?.(existingAccount)) ||
-          (typeof store?.activeWorkspaceIdAsync === 'function'
-            ? await store.activeWorkspaceIdAsync()
-            : store?.activeWorkspaceId?.()) ||
+          (await store?.accountActiveWorkspaceAsync?.(existingAccount)) ||
+          (await store?.activeWorkspaceIdAsync?.()) ||
           ''
       return { accountId: existingAccount, workspaceId }
     }
-    if (typeof store?.activeLocalActorAsync === 'function') {
-      return (await store.activeLocalActorAsync(headerWorkspace)) ?? null
-    }
-    return store?.activeLocalActor?.(headerWorkspace) ?? null
+    return (await store?.activeLocalActorAsync?.(headerWorkspace)) ?? null
   }
 
   const handle = async (route: RouteContext) => {

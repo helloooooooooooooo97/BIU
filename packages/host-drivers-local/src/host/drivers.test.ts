@@ -259,21 +259,21 @@ test('LocalAgentDispatchDriver dispatches turns via agents port with tenant scop
   ])
 })
 
-test('toAsyncAccountStore wraps sync AccountStorePort methods into Promises while preserving properties', async () => {
-  class SyncStore implements AccountStorePort {
+test('toAsyncAccountStore wraps AccountStorePort methods into Promises while preserving properties', async () => {
+  class AsyncStore implements AccountStorePort {
     private prefix = 'ws'
-    isMember(accountId: string, workspaceId: string): boolean {
+    async isMemberAsync(accountId: string, workspaceId: string): Promise<boolean> {
       return accountId === 'u1' && workspaceId === `${this.prefix}-1`
     }
-    activeWorkspaceId(): string | null {
+    async activeWorkspaceIdAsync(): Promise<string | null> {
       return `${this.prefix}-1`
     }
   }
-  const asyncStore = toAsyncAccountStore(new SyncStore())
-  assert.equal(await asyncStore.isMember?.('u1', 'ws-1'), true)
-  assert.equal(await asyncStore.isMember?.('u1', 'ws-2'), false)
-  assert.equal(await asyncStore.activeWorkspaceId?.(), 'ws-1')
-  assert.equal(asyncStore.isSuperAdmin, undefined)
+  const asyncStore = toAsyncAccountStore(new AsyncStore())
+  assert.equal(await asyncStore.isMemberAsync?.('u1', 'ws-1'), true)
+  assert.equal(await asyncStore.isMemberAsync?.('u1', 'ws-2'), false)
+  assert.equal(await asyncStore.activeWorkspaceIdAsync?.(), 'ws-1')
+  assert.equal(asyncStore.isSuperAdminAsync, undefined)
 })
 
 test('LocalFsBlobDriver putCas handles concurrent writes atomically with zero temp-file leakage and Uint8Array support', async () => {

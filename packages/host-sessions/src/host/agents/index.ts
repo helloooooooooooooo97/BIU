@@ -173,12 +173,8 @@ export class AgentsService extends Service {
     obs.setWorkspaceAgents?.(this.getActiveAgentsByWorkspace())
   }
 
-  private resolveAgentTenant(sessionId: string, live: LiveAgent): { accountId?: string; workspaceId?: string } {
-    if (live.accountId || live.workspaceId) {
-      return { accountId: live.accountId, workspaceId: live.workspaceId }
-    }
-    const tenant = getAccountPort(this.ctx)?.store?.tenantForRecord?.('/agents', sessionId)
-    return { accountId: tenant?.accountId, workspaceId: tenant?.workspaceId }
+  private resolveAgentTenant(_sessionId: string, live: LiveAgent): { accountId?: string; workspaceId?: string } {
+    return { accountId: live.accountId, workspaceId: live.workspaceId }
   }
 
   disposeForTenant(accountId: string, workspaceId?: string): number {
@@ -331,18 +327,8 @@ export class AgentsService extends Service {
       }
     }
 
-    const accStore = getAccountPort(this.ctx)?.store as
-      | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
-          tenantForRecordAsync?: (
-            collection: string,
-            recordId: string,
-          ) => Promise<{ accountId?: string; workspaceId?: string } | null | undefined>
-        })
-      | undefined
-    const tenant =
-      typeof accStore?.tenantForRecordAsync === 'function'
-        ? await accStore.tenantForRecordAsync('/agents', id)
-        : accStore?.tenantForRecord?.('/agents', id)
+    const accStore = getAccountPort(this.ctx)?.store
+    const tenant = await accStore?.tenantForRecordAsync?.('/agents', id)
     const live: LiveAgent = {
       inbox: [],
       abort: new AbortController(),

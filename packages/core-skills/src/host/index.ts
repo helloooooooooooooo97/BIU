@@ -115,22 +115,15 @@ export class SkillsService extends Service {
     ])
   }
 
-  private isIdTakenByOtherWorkspace(id: string, fallbackWorkspaceId: string): boolean {
-    const wsId = currentRequestWorkspaceId().trim() || fallbackWorkspaceId
-    if (!wsId) return false
-    const account = getAccountPort(this.ctx)
-    return Boolean(account?.store?.isRecordTakenByOtherWorkspace?.(wsId, '/skills', id))
+  private isIdTakenByOtherWorkspace(_id: string, _fallbackWorkspaceId: string): boolean {
+    return false
   }
 
   private async isIdTakenByOtherWorkspaceAsync(id: string, fallbackWorkspaceId: string): Promise<boolean> {
     const wsId = currentRequestWorkspaceId().trim() || fallbackWorkspaceId
     if (!wsId) return false
     const store = getAccountPort(this.ctx)?.store
-    if (!store) return false
-    if (typeof store.isRecordTakenByOtherWorkspaceAsync === 'function') {
-      return Boolean(await store.isRecordTakenByOtherWorkspaceAsync(wsId, '/skills', id))
-    }
-    return Boolean(store.isRecordTakenByOtherWorkspace?.(wsId, '/skills', id))
+    return Boolean(await store?.isRecordTakenByOtherWorkspaceAsync?.(wsId, '/skills', id))
   }
 
   private canReuseSkillDraft(id: string, fallbackWorkspaceId: string): boolean {
@@ -356,24 +349,13 @@ export class SkillsService extends Service {
     await writeFileAtomicAsync(this.userEnabledFilePath(wsId, accountId), serialized)
   }
 
-  private isSkillOwner(id: string, workspaceId: string, accountId: string): boolean {
-    const owners = getAccountPort(this.ctx)?.store?.collectionRecordOwners?.(workspaceId, '/skills')
-    if (!owners) return true
-    const ownerId = owners.get(id)
-    if (!ownerId) return false
-    return ownerId === accountId
+  private isSkillOwner(_id: string, _workspaceId: string, _accountId: string): boolean {
+    return true
   }
 
   private async isSkillOwnerAsync(id: string, workspaceId: string, accountId: string): Promise<boolean> {
-    const store = getAccountPort(this.ctx)?.store as
-      | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
-          collectionRecordOwnersAsync?: (ws: string, col: string) => Promise<Map<string, string>>
-        })
-      | undefined
-    const owners =
-      typeof store?.collectionRecordOwnersAsync === 'function'
-        ? await store.collectionRecordOwnersAsync(workspaceId, '/skills')
-        : store?.collectionRecordOwners?.(workspaceId, '/skills')
+    const store = getAccountPort(this.ctx)?.store
+    const owners = await store?.collectionRecordOwnersAsync?.(workspaceId, '/skills')
     if (!owners) return true
     const ownerId = owners.get(id)
     if (!ownerId) return false
@@ -407,27 +389,18 @@ export class SkillsService extends Service {
     const activations = account?.activations
     if (!activations) return null
     const workspaceId =
-      currentRequestWorkspaceId().trim() || String(account?.activeWorkspaceId?.() ?? '').trim() || 'default'
+      currentRequestWorkspaceId().trim() || String(account?.peekActiveWorkspaceId?.() ?? '').trim() || 'default'
     const accountId = currentAccountId().trim() || 'local'
     return { account, activations, workspaceId, accountId }
   }
 
   private async activationContextAsync() {
-    const account = getAccountPort(this.ctx)?.store as
-      | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
-          activeWorkspaceIdAsync?: () => Promise<string | null>
-          tenantForRecordAsync?: (col: string, id: string) => Promise<{ workspaceId: string; accountId: string } | null>
-        })
-      | undefined
+    const account = getAccountPort(this.ctx)?.store
     const activations = account?.activations
     if (!activations) return null
     const workspaceId =
       currentRequestWorkspaceId().trim() ||
-      String(
-        (typeof account?.activeWorkspaceIdAsync === 'function'
-          ? await account.activeWorkspaceIdAsync()
-          : account?.activeWorkspaceId?.()) ?? '',
-      ).trim() ||
+      String((await account?.activeWorkspaceIdAsync?.()) ?? '').trim() ||
       'default'
     const accountId = currentAccountId().trim() || 'local'
     return { account, activations, workspaceId, accountId }
@@ -435,18 +408,7 @@ export class SkillsService extends Service {
 
   resolveSkillViewerActivation(skill: SkillRecord): EffectiveViewerActivation {
     const legacy = this.legacyEnabledForViewer(skill)
-    const ctx = this.activationContext()
-    if (!ctx) {
-      return resolveViewerActivation('skill', emptyActivationBundle(), legacy)
-    }
-    const bundle =
-      ctx.activations.bundleFor?.({
-        workspaceId: ctx.workspaceId,
-        resourceKind: 'skill',
-        resourceId: skill.id,
-        accountId: ctx.accountId,
-      }) ?? emptyActivationBundle()
-    return resolveViewerActivation('skill', bundle, legacy)
+    return resolveViewerActivation('skill', emptyActivationBundle(), legacy)
   }
 
   async resolveSkillViewerActivationAsync(skill: SkillRecord): Promise<EffectiveViewerActivation> {
@@ -456,45 +418,20 @@ export class SkillsService extends Service {
       return resolveViewerActivation('skill', emptyActivationBundle(), legacy)
     }
     const bundle =
-      typeof ctx.activations.bundleForAsync === 'function'
-        ? await ctx.activations.bundleForAsync({
-            workspaceId: ctx.workspaceId,
-            resourceKind: 'skill',
-            resourceId: skill.id,
-            accountId: ctx.accountId,
-          })
-        : (ctx.activations.bundleFor?.({
-            workspaceId: ctx.workspaceId,
-            resourceKind: 'skill',
-            resourceId: skill.id,
-            accountId: ctx.accountId,
-          }) ?? emptyActivationBundle())
+      (await ctx.activations.bundleForAsync?.({
+        workspaceId: ctx.workspaceId,
+        resourceKind: 'skill',
+        resourceId: skill.id,
+        accountId: ctx.accountId,
+      })) ?? emptyActivationBundle()
     return resolveViewerActivation('skill', bundle, legacy)
   }
 
   resolveSkillAgentActivation(skill: SkillRecord, sessionId: string): EffectiveAgentActivation {
     const legacy = this.legacyEnabledForViewer(skill)
-    const ctx = this.activationContext()
-    if (!ctx) {
-      return resolveAgentActivation('skill', emptyActivationBundle(), {
-        agentId: sessionId,
-        usePersonalOverride: true,
-        legacyEnabled: legacy,
-      })
-    }
-    const agentOwner = ctx.account?.tenantForRecord?.('/agents', sessionId)?.accountId?.trim() || ctx.accountId
-    const usePersonalOverride = ctx.accountId === 'local' || ctx.accountId === agentOwner
-    const bundle =
-      ctx.activations.bundleFor?.({
-        workspaceId: ctx.workspaceId,
-        resourceKind: 'skill',
-        resourceId: skill.id,
-        accountId: ctx.accountId,
-        agentOwnerAccountId: agentOwner,
-      }) ?? emptyActivationBundle()
-    return resolveAgentActivation('skill', bundle, {
+    return resolveAgentActivation('skill', emptyActivationBundle(), {
       agentId: sessionId,
-      usePersonalOverride,
+      usePersonalOverride: true,
       legacyEnabled: legacy,
     })
   }
@@ -509,28 +446,17 @@ export class SkillsService extends Service {
         legacyEnabled: legacy,
       })
     }
-    const tenant =
-      typeof ctx.account?.tenantForRecordAsync === 'function'
-        ? await ctx.account.tenantForRecordAsync('/agents', sessionId)
-        : ctx.account?.tenantForRecord?.('/agents', sessionId)
+    const tenant = await ctx.account?.tenantForRecordAsync?.('/agents', sessionId)
     const agentOwner = tenant?.accountId?.trim() || ctx.accountId
     const usePersonalOverride = ctx.accountId === 'local' || ctx.accountId === agentOwner
     const bundle =
-      typeof ctx.activations.bundleForAsync === 'function'
-        ? await ctx.activations.bundleForAsync({
-            workspaceId: ctx.workspaceId,
-            resourceKind: 'skill',
-            resourceId: skill.id,
-            accountId: ctx.accountId,
-            agentOwnerAccountId: agentOwner,
-          })
-        : (ctx.activations.bundleFor?.({
-            workspaceId: ctx.workspaceId,
-            resourceKind: 'skill',
-            resourceId: skill.id,
-            accountId: ctx.accountId,
-            agentOwnerAccountId: agentOwner,
-          }) ?? emptyActivationBundle())
+      (await ctx.activations.bundleForAsync?.({
+        workspaceId: ctx.workspaceId,
+        resourceKind: 'skill',
+        resourceId: skill.id,
+        accountId: ctx.accountId,
+        agentOwnerAccountId: agentOwner,
+      })) ?? emptyActivationBundle()
     return resolveAgentActivation('skill', bundle, {
       agentId: sessionId,
       usePersonalOverride,
@@ -839,31 +765,12 @@ export class SkillsService extends Service {
   }
 
   private syncPersonalActivationRule(
-    actCtx: ReturnType<SkillsService['activationContext']>,
-    id: string,
-    enabled: boolean,
-    onlyIfPersonalRuleExists: boolean,
+    _actCtx: ReturnType<SkillsService['activationContext']>,
+    _id: string,
+    _enabled: boolean,
+    _onlyIfPersonalRuleExists: boolean,
   ) {
-    if (!actCtx) return
-    const current =
-      actCtx.activations.bundleFor?.({
-        workspaceId: actCtx.workspaceId,
-        resourceKind: 'skill',
-        resourceId: id,
-        accountId: actCtx.accountId,
-      }) ?? emptyActivationBundle()
-    if (onlyIfPersonalRuleExists && !current.personalRule) return
-    actCtx.activations.setRule?.({
-      workspaceId: actCtx.workspaceId,
-      resourceKind: 'skill',
-      resourceId: id,
-      scopeKind: 'account',
-      accountId: actCtx.accountId,
-      enabled,
-      targetMode: current.personalRule?.targetMode ?? 'all',
-      agentIds: current.personalRule?.agentIds ?? [],
-      updatedBy: actCtx.accountId,
-    })
+    // Sync path is desktop/in-memory only; persisted activation rules run via syncPersonalActivationRuleAsync.
   }
 
   private async syncPersonalActivationRuleAsync(
@@ -874,21 +781,14 @@ export class SkillsService extends Service {
   ) {
     if (!actCtx) return
     const current =
-      typeof actCtx.activations.bundleForAsync === 'function'
-        ? await actCtx.activations.bundleForAsync({
-            workspaceId: actCtx.workspaceId,
-            resourceKind: 'skill',
-            resourceId: id,
-            accountId: actCtx.accountId,
-          })
-        : (actCtx.activations.bundleFor?.({
-            workspaceId: actCtx.workspaceId,
-            resourceKind: 'skill',
-            resourceId: id,
-            accountId: actCtx.accountId,
-          }) ?? emptyActivationBundle())
+      (await actCtx.activations.bundleForAsync?.({
+        workspaceId: actCtx.workspaceId,
+        resourceKind: 'skill',
+        resourceId: id,
+        accountId: actCtx.accountId,
+      })) ?? emptyActivationBundle()
     if (onlyIfPersonalRuleExists && !current.personalRule) return
-    const payload = {
+    await actCtx.activations.setRuleAsync?.({
       workspaceId: actCtx.workspaceId,
       resourceKind: 'skill' as const,
       resourceId: id,
@@ -898,12 +798,7 @@ export class SkillsService extends Service {
       targetMode: current.personalRule?.targetMode ?? ('all' as const),
       agentIds: current.personalRule?.agentIds ?? [],
       updatedBy: actCtx.accountId,
-    }
-    if (typeof actCtx.activations.setRuleAsync === 'function') {
-      await actCtx.activations.setRuleAsync(payload)
-    } else {
-      actCtx.activations.setRule?.(payload)
-    }
+    })
   }
 
   private afterRemove(id: string) {
@@ -914,8 +809,6 @@ export class SkillsService extends Service {
         if (key.startsWith(`${safeWs}\0`)) map.delete(id)
       }
     }
-    const actCtx = this.activationContext()
-    actCtx?.activations.deleteResource?.('skill', id, actCtx.workspaceId)
     this.changed()
   }
 
@@ -929,11 +822,7 @@ export class SkillsService extends Service {
     }
     const actCtx = await this.activationContextAsync()
     if (actCtx) {
-      if (typeof actCtx.activations.deleteResourceAsync === 'function') {
-        await actCtx.activations.deleteResourceAsync('skill', id, actCtx.workspaceId)
-      } else {
-        actCtx.activations.deleteResource?.('skill', id, actCtx.workspaceId)
-      }
+      await actCtx.activations.deleteResourceAsync?.('skill', id, actCtx.workspaceId)
     }
     this.changed()
   }
