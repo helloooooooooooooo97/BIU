@@ -4,9 +4,18 @@ import type {
   DbRecord,
 } from '@biu/type-file-system'
 import { recordBuiltinValues } from '@biu/type-file-system'
-import { listPageBlockFences, pageBlockData, pageBlockRecordId, parsePageBlockRecordId, uniquifyPageBlockMarkdown, defaultPageBlockTitle } from '@biu/core-editor/host'
 import { assetNamesFromBlock, assetNamesFromHtml } from '@biu/type-file-system'
-import { collectBlockDataAssetNames, extractDocEditorBlocks, isEditorDoc } from '@biu/type-file-system/editor-doc'
+import {
+  collectBlockDataAssetNames,
+  defaultPageBlockTitle,
+  extractDocEditorBlocks,
+  isEditorDoc,
+  listPageBlockFences,
+  pageBlockData,
+  pageBlockRecordId,
+  parsePageBlockRecordId,
+  uniquifyPageBlockMarkdown,
+} from '@biu/type-file-system/editor-doc'
 import {
   EditorContentConflictError,
   readEditorDocRecordAsync,

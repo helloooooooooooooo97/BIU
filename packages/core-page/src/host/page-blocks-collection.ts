@@ -1,5 +1,5 @@
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
-import { parsePageBlockRecordId } from '@biu/core-editor/host'
+import { parsePageBlockRecordId } from '@biu/type-file-system/editor-doc'
 import { patchEditorBlockAsync } from '@biu/host-storage/editor-content'
 import type { PagesStore } from './store.ts'
 import { PageBlocksIndex } from './page-blocks-index.ts'

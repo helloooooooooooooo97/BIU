@@ -39,8 +39,8 @@ export {
   parsePageBlockRecordId,
   uniquifyPageBlockMarkdown,
   defaultPageBlockTitle,
-} from '../page-block-fence.ts'
-export type { PageBlockFence } from '../page-block-fence.ts'
+} from '@biu/type-file-system/editor-doc'
+export type { PageBlockFence } from '@biu/type-file-system/editor-doc'
 
 const SANDBOX_FENCE_HINT =
   '沙箱是内置块：围栏 :::editorBlock {kind=sandbox plugin=page-sandbox}，体只写 {"file":"assets/sandbox-….jsx","dataFile":"assets/sandbox-data-….json"}，不要把 React 源码或运行时数据写进围栏。'
