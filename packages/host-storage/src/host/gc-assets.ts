@@ -6,6 +6,12 @@ import { collectBlockDataAssetNames, extractDocAssets, isEditorDoc } from '@biu/
 import type { BlobStorePort, SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { isHashedAssetName, listCasAssetFiles, listDocAssetFiles } from './asset-cas.ts'
 import { parseFrontmatterBody } from './content-refs.ts'
+import {
+  bigIntTypeSql,
+  createSqlParams,
+  executeBatchInsert,
+  executeNativeOrFallback,
+} from './sql-portable.ts'
 import { WORKSPACES_DIR_NAME } from './workspace-name.ts'
 
 function quotePgIdentifier(ident: string): string {
@@ -169,7 +175,7 @@ async function ensureCandidatesAsync(sql: SqlDriverPort): Promise<void> {
   if (ensuredCandidatesDrivers.has(sql)) return
   const inflight = ensuringCandidatesDrivers.get(sql)
   if (inflight) return inflight
-  const intType = sql.dialect === 'postgres' ? 'BIGINT' : 'INTEGER'
+  const intType = bigIntTypeSql(sql.dialect)
   const task = sql
     .execRaw(`
       CREATE TABLE IF NOT EXISTS gc_candidates (
@@ -522,8 +528,12 @@ async function deleteGcCandidatesBatchAsync(tx: SqlTx, names: readonly string[])
   if (!names.length) return
   for (let i = 0; i < names.length; i += GC_BATCH_CHUNK) {
     const slice = names.slice(i, i + GC_BATCH_CHUNK)
-    const ph = slice.map(() => '?').join(', ')
-    await tx.execute(`DELETE FROM gc_candidates WHERE name IN (${ph})`, slice)
+    const pb = createSqlParams(tx.dialect)
+    await executeNativeOrFallback(
+      tx,
+      `DELETE FROM gc_candidates WHERE name ${pb.inList(slice, 'text')}`,
+      pb.params,
+    )
   }
 }
 
@@ -533,19 +543,15 @@ async function upsertGcCandidatesBatchAsync(
   now: number,
 ): Promise<void> {
   if (!items.length) return
-  for (let i = 0; i < items.length; i += GC_BATCH_CHUNK) {
-    const slice = items.slice(i, i + GC_BATCH_CHUNK)
-    const values = slice.map(() => '(?, ?, ?)').join(', ')
-    const params: Array<string | number> = []
-    for (const item of slice) {
-      params.push(item.name, item.firstSeen, now)
-    }
-    await tx.execute(
-      `INSERT INTO gc_candidates(name, first_seen, last_seen) VALUES ${values}
-       ON CONFLICT(name) DO UPDATE SET last_seen = excluded.last_seen`,
-      params,
-    )
-  }
+  await executeBatchInsert(tx, {
+    table: 'gc_candidates',
+    columns: ['name', 'first_seen', 'last_seen'],
+    rows: items,
+    mapRow: (item) => [item.name, item.firstSeen, now],
+    conflictColumns: ['name'],
+    updateColumns: ['last_seen'],
+    maxParams: GC_BATCH_CHUNK * 3,
+  })
 }
 
 export interface GcAssetsOptions {

@@ -1,6 +1,7 @@
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { editorNodeBlockId, type EditorDoc, type EditorNode } from '@biu/type-file-system/editor-doc'
 import {
+  bindSql,
   executeBatchInsert,
   executeNativeOrFallback,
   queryNativeOrFallback,
@@ -245,13 +246,9 @@ export async function replaceContentMentionsAsync(
   updatedAt = Date.now(),
   opts?: { skipDelete?: boolean },
 ): Promise<void> {
-  const d = conn.dialect
   if (!opts?.skipDelete) {
-    const delSql =
-      d === 'postgres'
-        ? 'DELETE FROM content_mentions WHERE source_collection = $1 AND source_id = $2'
-        : 'DELETE FROM content_mentions WHERE source_collection = ? AND source_id = ?'
-    await executeNativeOrFallback(conn, delSql, [sourceCollection, sourceId])
+    const del = bindSql(conn.dialect)`DELETE FROM content_mentions WHERE source_collection = ${sourceCollection} AND source_id = ${sourceId}`
+    await executeNativeOrFallback(conn, del.sql, del.params)
   }
   if (!mentions.length) return
   await executeBatchInsert(conn, {
@@ -287,11 +284,8 @@ export async function deleteContentMentionsForSourceAsync(
   sourceCollection: string,
   sourceId: string,
 ): Promise<void> {
-  const delSql =
-    conn.dialect === 'postgres'
-      ? 'DELETE FROM content_mentions WHERE source_collection = $1 AND source_id = $2'
-      : 'DELETE FROM content_mentions WHERE source_collection = ? AND source_id = ?'
-  await executeNativeOrFallback(conn, delSql, [sourceCollection, sourceId])
+  const del = bindSql(conn.dialect)`DELETE FROM content_mentions WHERE source_collection = ${sourceCollection} AND source_id = ${sourceId}`
+  await executeNativeOrFallback(conn, del.sql, del.params)
 }
 
 export async function listContentMentionsForTargetAsync(
@@ -299,24 +293,14 @@ export async function listContentMentionsForTargetAsync(
   targetKind: IndexedMentionKind,
   targetId: string,
 ): Promise<ContentMentionRow[]> {
-  const sql =
-    conn.dialect === 'postgres'
-      ? `SELECT m.source_collection, m.source_id, m.target_kind, m.target_id, m.occurrence, m.block_id, m.snippet, m.updated_at
-         FROM content_mentions m
-         WHERE m.target_kind = $1 AND m.target_id = $2
-           AND NOT EXISTS (
-             SELECT 1 FROM record_meta rm
-             WHERE rm.collection = m.source_collection AND rm.record_id = m.source_id AND rm.deleted_at > 0
-           )
-         ORDER BY m.updated_at DESC, m.source_collection ASC, m.source_id ASC, m.occurrence ASC`
-      : `SELECT m.source_collection, m.source_id, m.target_kind, m.target_id, m.occurrence, m.block_id, m.snippet, m.updated_at
-         FROM content_mentions m
-         WHERE m.target_kind = ? AND m.target_id = ?
-           AND NOT EXISTS (
-             SELECT 1 FROM record_meta rm
-             WHERE rm.collection = m.source_collection AND rm.record_id = m.source_id AND rm.deleted_at > 0
-           )
-         ORDER BY m.updated_at DESC, m.source_collection ASC, m.source_id ASC, m.occurrence ASC`
+  const q = bindSql(conn.dialect)`SELECT m.source_collection, m.source_id, m.target_kind, m.target_id, m.occurrence, m.block_id, m.snippet, m.updated_at
+     FROM content_mentions m
+     WHERE m.target_kind = ${targetKind} AND m.target_id = ${targetId}
+       AND NOT EXISTS (
+         SELECT 1 FROM record_meta rm
+         WHERE rm.collection = m.source_collection AND rm.record_id = m.source_id AND rm.deleted_at > 0
+       )
+     ORDER BY m.updated_at DESC, m.source_collection ASC, m.source_id ASC, m.occurrence ASC`
   const rows = await queryNativeOrFallback<{
     source_collection: string
     source_id: string
@@ -326,7 +310,7 @@ export async function listContentMentionsForTargetAsync(
     block_id: string
     snippet: string
     updated_at: number
-  }>(conn, sql, [targetKind, targetId])
+  }>(conn, q.sql, q.params)
   return rows.map((r) => ({
     sourceCollection: r.source_collection,
     sourceId: r.source_id,

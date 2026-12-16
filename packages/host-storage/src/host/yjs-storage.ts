@@ -6,7 +6,9 @@ import {
 } from '@biu/type-file-system/editor-doc'
 import * as Y from 'yjs'
 import {
+  bindSql,
   executeNativeOrFallback,
+  insertOrIgnoreSql,
   placeholders,
   queryNativeOrFallback,
   queryOneNativeOrFallback,
@@ -75,14 +77,8 @@ async function readLegacyGenesisDocAsync(
   collection: string,
   recordId: string,
 ): Promise<EditorDoc> {
-  const sql =
-    conn.dialect === 'postgres'
-      ? 'SELECT body, doc_json FROM editor_content WHERE collection = $1 AND record_id = $2'
-      : 'SELECT body, doc_json FROM editor_content WHERE collection = ? AND record_id = ?'
-  const row = await queryOneNativeOrFallback<{ body?: string; doc_json?: string }>(conn, sql, [
-    collection,
-    recordId,
-  ])
+  const q = bindSql(conn.dialect)`SELECT body, doc_json FROM editor_content WHERE collection = ${collection} AND record_id = ${recordId}`
+  const row = await queryOneNativeOrFallback<{ body?: string; doc_json?: string }>(conn, q.sql, q.params)
   if (row) {
     const rawDocJson = String(row.doc_json ?? '').trim()
     if (rawDocJson) {
@@ -104,15 +100,10 @@ async function readSnapshotRowAsync(
   collection: string,
   recordId: string,
 ): Promise<SnapshotRow | null> {
-  const sql =
-    conn.dialect === 'postgres'
-      ? `SELECT snapshot_blob, head_seq, compacted_seq, projected_seq
-         FROM editor_yjs_snapshots
-         WHERE collection = $1 AND record_id = $2`
-      : `SELECT snapshot_blob, head_seq, compacted_seq, projected_seq
-         FROM editor_yjs_snapshots
-         WHERE collection = ? AND record_id = ?`
-  const row = await queryOneNativeOrFallback<SnapshotRow>(conn, sql, [collection, recordId])
+  const q = bindSql(conn.dialect)`SELECT snapshot_blob, head_seq, compacted_seq, projected_seq
+     FROM editor_yjs_snapshots
+     WHERE collection = ${collection} AND record_id = ${recordId}`
+  const row = await queryOneNativeOrFallback<SnapshotRow>(conn, q.sql, q.params)
   if (!row) return null
   return {
     snapshot_blob: portableToUint8Array(row.snapshot_blob),
@@ -127,11 +118,8 @@ export async function hasYjsSnapshotAsync(
   collection: string,
   recordId: string,
 ): Promise<boolean> {
-  const sql =
-    conn.dialect === 'postgres'
-      ? 'SELECT 1 AS ok FROM editor_yjs_snapshots WHERE collection = $1 AND record_id = $2 LIMIT 1'
-      : 'SELECT 1 AS ok FROM editor_yjs_snapshots WHERE collection = ? AND record_id = ? LIMIT 1'
-  const row = await queryOneNativeOrFallback<{ ok?: number }>(conn, sql, [collection, recordId])
+  const q = bindSql(conn.dialect)`SELECT 1 AS ok FROM editor_yjs_snapshots WHERE collection = ${collection} AND record_id = ${recordId} LIMIT 1`
+  const row = await queryOneNativeOrFallback<{ ok?: number }>(conn, q.sql, q.params)
   return Boolean(row)
 }
 
@@ -168,17 +156,21 @@ export async function ensureYjsGenesisAsync(
     }
 
     const now = Date.now()
-    const d = tx.dialect
-    const insertSql =
-      d === 'postgres'
-        ? `INSERT INTO editor_yjs_snapshots (
-             collection, record_id, snapshot_blob, head_seq, compacted_seq, projected_seq, updated_at
-           ) VALUES ($1, $2, $3, 0, 0, 0, $4)
-           ON CONFLICT (collection, record_id) DO NOTHING`
-        : `INSERT INTO editor_yjs_snapshots (
-             collection, record_id, snapshot_blob, head_seq, compacted_seq, projected_seq, updated_at
-           ) VALUES (?, ?, ?, 0, 0, 0, ?)
-           ON CONFLICT (collection, record_id) DO NOTHING`
+    const insertSql = insertOrIgnoreSql({
+      table: 'editor_yjs_snapshots',
+      columns: [
+        'collection',
+        'record_id',
+        'snapshot_blob',
+        'head_seq',
+        'compacted_seq',
+        'projected_seq',
+        'updated_at',
+      ],
+      dialect: tx.dialect,
+      conflictColumns: ['collection', 'record_id'],
+      literalValues: { head_seq: '0', compacted_seq: '0', projected_seq: '0' },
+    })
     const insertRes = await executeNativeOrFallback(tx, insertSql, [
       collection,
       recordId,
@@ -239,20 +231,14 @@ export async function loadYjsDocStateAsync(
       return { snap, updateBlobs: [] as Uint8Array[] }
     }
 
-    const updatesSql =
-      tx.dialect === 'postgres'
-        ? `SELECT doc_seq, update_blob
-           FROM editor_yjs_updates
-           WHERE collection = $1 AND record_id = $2 AND doc_seq > $3
-           ORDER BY doc_seq ASC`
-        : `SELECT doc_seq, update_blob
-           FROM editor_yjs_updates
-           WHERE collection = ? AND record_id = ? AND doc_seq > ?
-           ORDER BY doc_seq ASC`
+    const updatesQ = bindSql(tx.dialect)`SELECT doc_seq, update_blob
+       FROM editor_yjs_updates
+       WHERE collection = ${collection} AND record_id = ${recordId} AND doc_seq > ${snap.compacted_seq}
+       ORDER BY doc_seq ASC`
     const updates = await queryNativeOrFallback<{
       doc_seq: number
       update_blob: unknown
-    }>(tx, updatesSql, [collection, recordId, snap.compacted_seq])
+    }>(tx, updatesQ.sql, updatesQ.params)
     return {
       snap,
       updateBlobs: updates.map((row) => portableToUint8Array(row.update_blob)),
@@ -317,22 +303,16 @@ export async function appendYjsUpdateAsync(
   return runAsyncOptionalTx(driver, opts?.transaction !== false, async (tx) => {
     const d = tx.dialect
     const now = Date.now()
-    const updateSql =
-      d === 'postgres'
-        ? `UPDATE editor_yjs_snapshots
-           SET head_seq = head_seq + 1, updated_at = $1
-           WHERE collection = $2 AND record_id = $3
-           RETURNING head_seq, compacted_seq, projected_seq`
-        : `UPDATE editor_yjs_snapshots
-           SET head_seq = head_seq + 1, updated_at = ?
-           WHERE collection = ? AND record_id = ?
-           RETURNING head_seq, compacted_seq, projected_seq`
+    const updateQ = bindSql(d)`UPDATE editor_yjs_snapshots
+       SET head_seq = head_seq + 1, updated_at = ${now}
+       WHERE collection = ${collection} AND record_id = ${recordId}
+       RETURNING head_seq, compacted_seq, projected_seq`
 
     let updated = await queryOneNativeOrFallback<{
       head_seq: number
       compacted_seq: number
       projected_seq: number
-    }>(tx, updateSql, [now, collection, recordId])
+    }>(tx, updateQ.sql, updateQ.params)
 
     if (!updated) {
       await ensureYjsGenesisAsync(tx, collection, recordId, { transaction: false })
@@ -340,7 +320,7 @@ export async function appendYjsUpdateAsync(
         head_seq: number
         compacted_seq: number
         projected_seq: number
-      }>(tx, updateSql, [now, collection, recordId])
+      }>(tx, updateQ.sql, updateQ.params)
       if (!updated) {
         throw new Error(`Yjs snapshot row missing during append for ${collection}/${recordId}`)
       }
@@ -397,20 +377,14 @@ export async function compactYjsDocAsync(
     }
 
     const d = tx.dialect
-    const updatesSql =
-      d === 'postgres'
-        ? `SELECT doc_seq, update_blob
-           FROM editor_yjs_updates
-           WHERE collection = $1 AND record_id = $2 AND doc_seq > $3
-           ORDER BY doc_seq ASC`
-        : `SELECT doc_seq, update_blob
-           FROM editor_yjs_updates
-           WHERE collection = ? AND record_id = ? AND doc_seq > ?
-           ORDER BY doc_seq ASC`
+    const updatesQ = bindSql(d)`SELECT doc_seq, update_blob
+       FROM editor_yjs_updates
+       WHERE collection = ${collection} AND record_id = ${recordId} AND doc_seq > ${snap.compacted_seq}
+       ORDER BY doc_seq ASC`
     const updates = await queryNativeOrFallback<{
       doc_seq: number
       update_blob: unknown
-    }>(tx, updatesSql, [collection, recordId, snap.compacted_seq])
+    }>(tx, updatesQ.sql, updatesQ.params)
 
     if (updates.length < minUpdates) {
       return {
@@ -447,30 +421,14 @@ export async function compactYjsDocAsync(
           : Y.mergeUpdates(blobs)
 
     const now = Date.now()
-    const updateSnapSql =
-      d === 'postgres'
-        ? `UPDATE editor_yjs_snapshots
-           SET snapshot_blob = $1, compacted_seq = $2, updated_at = $3
-           WHERE collection = $4 AND record_id = $5 AND compacted_seq < $6`
-        : `UPDATE editor_yjs_snapshots
-           SET snapshot_blob = ?, compacted_seq = ?, updated_at = ?
-           WHERE collection = ? AND record_id = ? AND compacted_seq < ?`
-    await executeNativeOrFallback(tx, updateSnapSql, [
-      toByteParam(mergedBlob),
-      maxSeq,
-      now,
-      collection,
-      recordId,
-      maxSeq,
-    ])
+    const updateSnapQ = bindSql(d)`UPDATE editor_yjs_snapshots
+       SET snapshot_blob = ${toByteParam(mergedBlob)}, compacted_seq = ${maxSeq}, updated_at = ${now}
+       WHERE collection = ${collection} AND record_id = ${recordId} AND compacted_seq < ${maxSeq}`
+    await executeNativeOrFallback(tx, updateSnapQ.sql, updateSnapQ.params)
 
-    const delSql =
-      d === 'postgres'
-        ? `DELETE FROM editor_yjs_updates
-           WHERE collection = $1 AND record_id = $2 AND doc_seq <= $3`
-        : `DELETE FROM editor_yjs_updates
-           WHERE collection = ? AND record_id = ? AND doc_seq <= ?`
-    const delRes = await executeNativeOrFallback(tx, delSql, [collection, recordId, maxSeq])
+    const delQ = bindSql(d)`DELETE FROM editor_yjs_updates
+       WHERE collection = ${collection} AND record_id = ${recordId} AND doc_seq <= ${maxSeq}`
+    const delRes = await executeNativeOrFallback(tx, delQ.sql, delQ.params)
 
     return {
       compacted: true,
@@ -486,19 +444,14 @@ export async function readYjsWatermarksAsync(
   collection: string,
   recordId: string,
 ): Promise<YjsWatermarks | null> {
-  const sql =
-    conn.dialect === 'postgres'
-      ? `SELECT head_seq, compacted_seq, projected_seq
-         FROM editor_yjs_snapshots
-         WHERE collection = $1 AND record_id = $2`
-      : `SELECT head_seq, compacted_seq, projected_seq
-         FROM editor_yjs_snapshots
-         WHERE collection = ? AND record_id = ?`
+  const q = bindSql(conn.dialect)`SELECT head_seq, compacted_seq, projected_seq
+     FROM editor_yjs_snapshots
+     WHERE collection = ${collection} AND record_id = ${recordId}`
   const row = await queryOneNativeOrFallback<{
     head_seq: number
     compacted_seq: number
     projected_seq: number
-  }>(conn, sql, [collection, recordId])
+  }>(conn, q.sql, q.params)
   if (!row) return null
   return {
     headSeq: Number(row.head_seq) || 0,
@@ -518,25 +471,12 @@ export async function markYjsProjectedAsync(
   targetSeq: number,
 ): Promise<boolean> {
   if (!Number.isInteger(targetSeq) || targetSeq <= 0) return false
-  const sql =
-    conn.dialect === 'postgres'
-      ? `UPDATE editor_yjs_snapshots
-         SET projected_seq = $1
-         WHERE collection = $2 AND record_id = $3
-           AND projected_seq < $4
-           AND head_seq >= $5`
-      : `UPDATE editor_yjs_snapshots
-         SET projected_seq = ?
-         WHERE collection = ? AND record_id = ?
-           AND projected_seq < ?
-           AND head_seq >= ?`
-  const res = await executeNativeOrFallback(conn, sql, [
-    targetSeq,
-    collection,
-    recordId,
-    targetSeq,
-    targetSeq,
-  ])
+  const q = bindSql(conn.dialect)`UPDATE editor_yjs_snapshots
+     SET projected_seq = ${targetSeq}
+     WHERE collection = ${collection} AND record_id = ${recordId}
+       AND projected_seq < ${targetSeq}
+       AND head_seq >= ${targetSeq}`
+  const res = await executeNativeOrFallback(conn, q.sql, q.params)
   return Number(res.changes) > 0
 }
 
@@ -547,16 +487,10 @@ export async function deleteYjsDocAsync(
   opts?: { transaction?: boolean },
 ): Promise<void> {
   await runAsyncOptionalTx(driver, opts?.transaction !== false, async (tx) => {
-    const d = tx.dialect
-    const delUpdates =
-      d === 'postgres'
-        ? 'DELETE FROM editor_yjs_updates WHERE collection = $1 AND record_id = $2'
-        : 'DELETE FROM editor_yjs_updates WHERE collection = ? AND record_id = ?'
-    const delSnaps =
-      d === 'postgres'
-        ? 'DELETE FROM editor_yjs_snapshots WHERE collection = $1 AND record_id = $2'
-        : 'DELETE FROM editor_yjs_snapshots WHERE collection = ? AND record_id = ?'
-    await executeNativeOrFallback(tx, delUpdates, [collection, recordId])
-    await executeNativeOrFallback(tx, delSnaps, [collection, recordId])
+    const q = bindSql(tx.dialect)
+    const delUpdates = q`DELETE FROM editor_yjs_updates WHERE collection = ${collection} AND record_id = ${recordId}`
+    const delSnaps = q`DELETE FROM editor_yjs_snapshots WHERE collection = ${collection} AND record_id = ${recordId}`
+    await executeNativeOrFallback(tx, delUpdates.sql, delUpdates.params)
+    await executeNativeOrFallback(tx, delSnaps.sql, delSnaps.params)
   })
 }

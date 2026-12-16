@@ -12,7 +12,7 @@ import {
   readEditorDocRecordAsync,
   writeEditorContentAsync,
 } from '@biu/host-storage/editor-content'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 
 export type SkillRecord = {
   id: string
@@ -110,7 +110,7 @@ function isInside(root: string, file: string) {
 
 /** 只许从工作区或 /tmp（含 os.tmpdir）拷文件，避免 agent 把任意系统文件读进技能目录。 */
 export function assertSkillSourcePath(raw: string, cwd = process.cwd()) {
-  if (getRuntimePolicy().isolateWorkspaceDirs) {
+  if (!getRuntimeCapabilities().allowLocalDiskState) {
     throw new Error('云端模式不允许通过宿主机路径导入技能文件，请直接传 content')
   }
   const wanted = String(raw ?? '').trim()
@@ -139,7 +139,7 @@ export function assertSkillSourcePath(raw: string, cwd = process.cwd()) {
 }
 
 export async function assertSkillSourcePathAsync(raw: string, cwd = process.cwd()): Promise<string> {
-  if (getRuntimePolicy().isolateWorkspaceDirs) {
+  if (!getRuntimeCapabilities().allowLocalDiskState) {
     throw new Error('云端模式不允许通过宿主机路径导入技能文件，请直接传 content')
   }
   const wanted = String(raw ?? '').trim()
@@ -427,13 +427,13 @@ export class SkillsStore {
     const raw = typeof this.options?.blob === 'function' ? this.options.blob() : this.options?.blob
     if (!raw) return null
     if (this.options?.useBlob !== undefined) return this.options.useBlob ? raw : null
-    if (getRuntimePolicy().hostMode === 'cloud' || raw.isDistributed === true) return raw
+    if (getRuntimeCapabilities().isCloudMode || raw.isDistributed === true) return raw
     return null
   }
 
   private isCloudOrDistributed(): boolean {
     if (this.options?.useBlob === false) return false
-    if (getRuntimePolicy().hostMode === 'cloud') return true
+    if (getRuntimeCapabilities().isCloudMode) return true
     const raw = typeof this.options?.blob === 'function' ? this.options.blob() : this.options?.blob
     return raw?.isDistributed === true
   }
