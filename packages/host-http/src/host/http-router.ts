@@ -5,7 +5,7 @@ import FindMyWay, { type HTTPMethod, type Instance as FindMyWayInstance } from '
 import { LRUCache } from 'lru-cache'
 import { HUB_CHANGE, type Method, type RouteContext, type RouteHandler, type RouteOptions, type RouteScope } from '@biu/types/http'
 import { currentPluginId, runWithAccount, runWithPromptLocale, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { getAccountPort, getBlobPort, getDatabasePort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { isShareApiPath, isSharePublicPath } from './share-gate.ts'
 import { isAssetTicketEligiblePath, verifyAssetTicket } from './asset-ticket.ts'
@@ -242,11 +242,11 @@ export function isSecureCookieRequest(req: IncomingMessage): boolean {
     .toLowerCase()
   if (forwardedProto === 'https') return true
   if ((req.socket as { encrypted?: boolean } | undefined)?.encrypted === true) return true
-  return getRuntimePolicy().hostMode === 'cloud'
+  return getRuntimeCapabilities().isCloudMode
 }
 
 export function shouldSanitizeHttpError(): boolean {
-  return process.env.NODE_ENV === 'production' || getRuntimePolicy().hostMode === 'cloud'
+  return process.env.NODE_ENV === 'production' || getRuntimeCapabilities().isCloudMode
 }
 
 export function buildCorsHeaders(origin: string | undefined): Record<string, string> {

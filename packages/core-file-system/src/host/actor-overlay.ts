@@ -1,5 +1,5 @@
 import { currentAccountId } from '@biu/host-runtime/data-paths'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { currentSessionId } from '@biu/host-sessions/scope'
 import { readWorkspaceProfile } from './workspace-profile.ts'
 import {
@@ -271,7 +271,7 @@ export async function stampRecordActor(host: ActorOverlayHost, collection: strin
 
 export async function touchRecordActor(host: ActorOverlayHost, collection: string, recordId: string) {
   await stampRecordActor(host, collection, recordId)
-  if (getRuntimePolicy().hostMode === 'cloud') return
+  if (getRuntimeCapabilities().isCloudMode) return
   try {
     const account = host.accountService()
     const workspaceId =

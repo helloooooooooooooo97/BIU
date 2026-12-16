@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 
 export const DEFAULT_ASSET_TICKET_TTL_MS = 15 * 60 * 1000
 const MAX_ASSET_TICKET_TTL_MS = 60 * 60 * 1000
@@ -24,7 +24,7 @@ export function assertAssetSignSecretConfigured(
 ): string | null {
   const configured = String(env.BIU_ASSET_SIGN_SECRET ?? '').trim()
   if (configured) return configured
-  const hostMode = opts?.hostMode ?? getRuntimePolicy().hostMode
+  const hostMode = opts?.hostMode ?? (getRuntimeCapabilities().isCloudMode ? 'cloud' : 'desktop')
   if (hostMode === 'cloud' && !isTestRuntimeEnv(env)) {
     throw new Error('BIU_ASSET_SIGN_SECRET is required in cloud mode')
   }

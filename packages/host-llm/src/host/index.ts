@@ -2,7 +2,7 @@ import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { Service, type Context } from 'cordis'
 import { getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { createDeepSeek } from '@ai-sdk/deepseek'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
@@ -151,7 +151,7 @@ export function isPrivateLlmIp(rawIp: string): boolean {
 
 export function shouldEnforceLlmSsrfGuard(env: Record<string, string | undefined> = process.env): boolean {
   if (env.BIU_LLM_ALLOW_PRIVATE_URLS === '1') return false
-  return getRuntimePolicy().hostMode === 'cloud'
+  return getRuntimeCapabilities().isCloudMode
 }
 
 export function assertSafeLlmBaseUrl(rawUrl: string, env: Record<string, string | undefined> = process.env): URL {

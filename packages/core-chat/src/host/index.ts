@@ -5,7 +5,7 @@ import {
   normalizePromptLocale,
 } from '@biu/host-runtime/data-paths'
 import { getAccountPort, getAgentDispatchPort, getSqlDriverPort } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { TenantStateMap } from '@biu/host-runtime/tenant-state'
 import { Service, type Context } from 'cordis'
 import type { LlmConfig } from '@biu/host-llm'
@@ -147,7 +147,7 @@ export class ChatService extends Service {
     const next = accountId.trim()
     const scope = this.scopeFor(next)
     const sql = this.sqlDriver()
-    const alwaysRefreshFromSql = getRuntimePolicy().hostMode === 'cloud' && Boolean(sql)
+    const alwaysRefreshFromSql = getRuntimeCapabilities().isCloudMode && Boolean(sql)
     if (alwaysRefreshFromSql || !this.configs.get(scope)) {
       let pending = this.loadingConfigs.get(scope.key)
       if (!pending) {

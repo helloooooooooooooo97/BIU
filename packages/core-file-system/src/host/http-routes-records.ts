@@ -8,7 +8,7 @@ import { currentAccountId, currentPromptLocale, currentRequestWorkspaceId, runWi
 import { parseContractBody, sendValidationError } from '@biu/host-http/contract-route'
 import { parseOptionalRequestLocale } from '@biu/host-http/locale'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { getAccountPort, getRealtimePort, getToolsPort } from '@biu/host-runtime/ports'
 import { asPublicProfileAsync, writeWorkspaceProfileAsync } from './workspace-profile.ts'
 import {
@@ -33,7 +33,7 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   const { ctx, db, savedViews, tags, activeDataLocation, ensureSeedsForPath, requireSavedViewsPath } = routeCtx
 
   ctx.http.route('GET', '/api/profile', async (route) => {
-    let dataLocation: 'device' | 'cloud' = getRuntimePolicy().hostMode === 'cloud' ? 'cloud' : 'device'
+    let dataLocation: 'device' | 'cloud' = getRuntimeCapabilities().isCloudMode ? 'cloud' : 'device'
     let accountPrefs: Record<string, unknown> | null = null
     try {
       const account = getAccountPort(ctx)
@@ -121,12 +121,13 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
           }
         }
       }
-      if (policy.hostMode === 'cloud' && (!actorId || !resolvedWorkspaceId)) {
+      const isCloudMode = getRuntimeCapabilities().isCloudMode
+      if (isCloudMode && (!actorId || !resolvedWorkspaceId)) {
         route.send(403, { error: '云端模式缺少账号或工作区上下文，拒绝写入个人配置' })
         return
       }
       const base =
-        policy.hostMode !== 'cloud'
+        !isCloudMode
           ? await asPublicProfileAsync(
               await writeWorkspaceProfileAsync({
                 name: typeof body.name === 'string' ? body.name : undefined,

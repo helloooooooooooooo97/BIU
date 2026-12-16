@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import type { RealtimeBusPort } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { BoundedMap } from '@biu/web-client/cache'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import { searchCuratedPhotoPresets, type BannerPreset } from '../banner-presets.ts'
@@ -65,7 +65,7 @@ const searchCache = new BoundedMap<string, CacheEntry>(MAX_CACHE_ENTRIES)
 let diskCacheLoadedPath = ''
 
 function isCloudHostMode(): boolean {
-  return getRuntimePolicy().hostMode === 'cloud'
+  return getRuntimeCapabilities().isCloudMode
 }
 
 function defaultCacheFilePath(): string | null {

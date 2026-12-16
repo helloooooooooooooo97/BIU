@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { profilePath } from '@biu/host-storage/data-dir'
 import { DEFAULT_PAGE_PREFS, parsePagePrefs, type BodyScale, type PagePrefs } from '../shared/page-prefs.ts'
 
@@ -26,7 +26,7 @@ function emptyWorkspaceProfile(): WorkspaceProfile {
 }
 
 function isCloudHostMode(): boolean {
-  return getRuntimePolicy().hostMode === 'cloud'
+  return getRuntimeCapabilities().isCloudMode
 }
 
 const CLOUD_LOCAL_PROFILE_WRITE_ERROR =

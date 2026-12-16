@@ -722,6 +722,130 @@ test('abstraction boundary (Gate 7 - Global Zero-Bridge Gate): sqlite-bridge fil
   )
 })
 
+test('abstraction boundary (Gate 8): business & host service packages must use getRuntimeCapabilities() instead of reading getRuntimePolicy().hostMode', () => {
+  const gatedHostPackages = new Set([
+    'host-account',
+    'host-exec',
+    'host-http',
+    'host-hub',
+    'host-llm',
+    'host-lsp',
+    'host-observability',
+    'host-plugin-loader',
+    'host-sessions',
+    'host-storage',
+    'host-tools',
+    'host-web',
+  ])
+
+  const files: string[] = []
+  for (const pkg of readdirSync(PACKAGES_DIR)) {
+    if (!pkg.startsWith('core-') && !gatedHostPackages.has(pkg)) continue
+    walkAllRuntimeSourceFiles(join(PACKAGES_DIR, pkg, 'src'), files)
+  }
+
+  const isGetRuntimePolicyCall = (expr: ts.Expression): boolean => {
+    const inner = unwrapExpression(expr)
+    if (!ts.isCallExpression(inner)) return false
+    const callee = unwrapExpression(inner.expression)
+    return (
+      (ts.isIdentifier(callee) && callee.text === 'getRuntimePolicy') ||
+      (ts.isPropertyAccessExpression(callee) && callee.name.text === 'getRuntimePolicy')
+    )
+  }
+
+  const bindingReadsHostMode = (pattern: ts.ObjectBindingPattern): boolean =>
+    pattern.elements.some((el) => {
+      if (el.propertyName) {
+        if (ts.isIdentifier(el.propertyName)) return el.propertyName.text === 'hostMode'
+        if (ts.isStringLiteral(el.propertyName)) return el.propertyName.text === 'hostMode'
+        if (ts.isComputedPropertyName(el.propertyName)) {
+          const lit = unwrapExpression(el.propertyName.expression)
+          return (ts.isStringLiteral(lit) || ts.isNoSubstitutionTemplateLiteral(lit)) && lit.text === 'hostMode'
+        }
+        return false
+      }
+      return ts.isIdentifier(el.name) && el.name.text === 'hostMode'
+    })
+
+  const violations: string[] = []
+  for (const file of files) {
+    const text = readFileSync(file, 'utf8')
+    if (!text.includes('hostMode') || !text.includes('getRuntimePolicy')) continue
+    const rel = toPosix(relative(REPO_ROOT, file))
+    const sf = parseSourceFile(file, text)
+
+    const scopes: Array<Set<string>> = [new Set()]
+    const isPolicyVar = (name: string): boolean => {
+      for (let i = scopes.length - 1; i >= 0; i--) {
+        if (scopes[i]!.has(name)) return true
+      }
+      return false
+    }
+    const isPolicyExpr = (expr: ts.Expression): boolean => {
+      const inner = unwrapExpression(expr)
+      if (isGetRuntimePolicyCall(inner)) return true
+      return ts.isIdentifier(inner) && isPolicyVar(inner.text)
+    }
+    const record = (node: ts.Node, reason: string) => {
+      const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf))
+      violations.push(`${rel}:${line + 1} (${reason})`)
+    }
+
+    const visit = (node: ts.Node) => {
+      const createsScope =
+        ts.isBlock(node) ||
+        ts.isFunctionLike(node) ||
+        ts.isModuleBlock(node) ||
+        ts.isCaseBlock(node)
+      if (createsScope) scopes.push(new Set())
+
+      if (ts.isVariableDeclaration(node) && node.initializer && isPolicyExpr(node.initializer)) {
+        if (ts.isIdentifier(node.name)) {
+          scopes[scopes.length - 1]!.add(node.name.text)
+        } else if (ts.isObjectBindingPattern(node.name) && bindingReadsHostMode(node.name)) {
+          record(node, 'destructured hostMode from getRuntimePolicy()')
+        }
+      } else if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        isPolicyExpr(node.right)
+      ) {
+        const left = unwrapExpression(node.left)
+        if (ts.isIdentifier(left)) {
+          scopes[scopes.length - 1]!.add(left.text)
+        }
+      } else if (
+        ts.isPropertyAccessExpression(node) &&
+        node.name.text === 'hostMode' &&
+        isPolicyExpr(node.expression)
+      ) {
+        record(node, 'direct hostMode read from getRuntimePolicy()')
+      } else if (
+        ts.isElementAccessExpression(node) &&
+        node.argumentExpression &&
+        isPolicyExpr(node.expression)
+      ) {
+        const arg = unwrapExpression(node.argumentExpression)
+        if ((ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) && arg.text === 'hostMode') {
+          record(node, 'indexed hostMode read from getRuntimePolicy()')
+        }
+      }
+
+      ts.forEachChild(node, visit)
+      if (createsScope) scopes.pop()
+    }
+    visit(sf)
+  }
+  violations.sort()
+
+  assert.deepEqual(
+    violations,
+    [],
+    `Business and host service packages must query getRuntimeCapabilities() (e.g. isCloudMode / isDesktopMode) instead of reading getRuntimePolicy().hostMode directly:\n${violations.join('\n')}`,
+  )
+})
+
 test('build-time bundle isolation: desktop Electron host bundle contains zero host-drivers-cloud or PostgreSQL modules', async () => {
   const result = await compilePackagedHost({ write: false, logLevel: 'silent' })
   assert.ok(result.metafile && Object.keys(result.metafile.inputs).length > 0)
