@@ -4,6 +4,7 @@ import {
   executeNativeOrFallback,
   queryNativeOrFallback,
   queryOneNativeOrFallback,
+  sqlBatchChunkSize,
 } from '@biu/host-storage/sql-portable'
 import type { SessionMascot } from '@biu/types/session'
 import type {
@@ -212,7 +213,7 @@ export class ChannelOpsContext {
       const dbById = new Map<string, { name?: string; email?: string; avatar?: string }>()
       try {
         const ctrl = this.controlDriver()
-        for (const chunk of chunkArray(needDbIds, ctrl.dialect === 'postgres' ? 2000 : 400)) {
+        for (const chunk of chunkArray(needDbIds, sqlBatchChunkSize(ctrl))) {
           const p = createSqlParams(ctrl.dialect)
           const rows = await queryNativeOrFallback<{ id: string; name?: string; email?: string; avatar?: string }>(
             ctrl,

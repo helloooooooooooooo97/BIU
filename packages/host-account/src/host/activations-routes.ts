@@ -11,7 +11,7 @@ import {
 } from '@biu/host-storage/activation'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getDatabasePort, getHttpPort, getMcpPort, getPluginStorePort, getSkillsPort } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import type { RouteContext } from '@biu/types/http'
 import type { AccountService } from './index.ts'
 import { ACCOUNT_ERROR_CODES } from './error-codes.ts'
@@ -35,7 +35,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
     const token = bearer(route)
     const found = token ? await account.store.accountByTokenAsync(token) : null
     const accountId = found?.id || currentAccountId().trim()
-    const rbac = getRuntimePolicy().authzMode === 'rbac'
+    const rbac = getRuntimeCapabilities().isMultiTenant
     if (rbac && !accountId) throw new CollabError('需要登录', 401)
     const effectiveAccount = accountId || 'local'
     const requestedWs =

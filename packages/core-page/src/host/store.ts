@@ -36,6 +36,7 @@ import {
   executeNativeOrFallback,
   queryNativeOrFallback,
   queryOneNativeOrFallback,
+  sqlBatchChunkSize,
 } from '@biu/host-storage/sql-portable'
 import {
   gcCasAssetsAsync,
@@ -214,7 +215,7 @@ export class PagesStore {
     if (!base) {
       throw new Error('PagesStore requires an injected SqlDriverPort')
     }
-    if (base.dialect === 'sqlite' && !this.initializedDrivers.has(base)) {
+    if (!base.isDistributed && !this.initializedDrivers.has(base)) {
       let pending = this.initPromises.get(base)
       if (!pending) {
         pending = (async () => {
@@ -310,7 +311,7 @@ export class PagesStore {
       if (!validIds.length) return []
       const uniqueIds = [...new Set(validIds)]
       const byId = new Map<string, PageRow>()
-      const CHUNK = driver.dialect === 'postgres' ? 5000 : 400
+      const CHUNK = sqlBatchChunkSize(driver, 'large')
       for (let i = 0; i < uniqueIds.length; i += CHUNK) {
         const slice = uniqueIds.slice(i, i + CHUNK)
         const p = createSqlParams(driver.dialect)
@@ -490,7 +491,7 @@ export class PagesStore {
 
   async gcAssets(opts?: { graceMs?: number; now?: number; candidateMs?: number }) {
     const driver = await this.ensureDriverForWorkspace()
-    const localWorkspace = driver.dialect === 'sqlite' ? workspaceFromSqlite(this.fs.resolve(PAGE_DB)) : {}
+    const localWorkspace = !driver.isDistributed ? workspaceFromSqlite(this.fs.resolve(PAGE_DB)) : {}
     return gcCasAssetsAsync({
       sql: driver,
       assetsDir: this.assetsDir,

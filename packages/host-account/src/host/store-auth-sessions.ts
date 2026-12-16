@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { SqlTx } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
   HOT_CACHE_MAX_ENTRIES,
   TOKEN_AUTH_CACHE_MAX_ENTRIES,
@@ -839,7 +839,7 @@ export class AuthSessionStore {
       if (row.revoked_at || (row.expires_at && Number(row.expires_at) <= now)) return null
       return `guest:${row.guest_session_id}`
     }
-    if (getRuntimePolicy().authzMode === 'rbac') return null
+    if (getRuntimeCapabilities().isMultiTenant) return null
     return `legacy:${this.core.digestToken(raw).slice(0, 24)}`
   }
 
@@ -856,7 +856,7 @@ export class AuthSessionStore {
       return Boolean(row && !row.revoked_at && (!row.expires_at || Number(row.expires_at) > now))
     }
     if (sid.startsWith('legacy:')) {
-      if (getRuntimePolicy().authzMode === 'rbac') return false
+      if (getRuntimeCapabilities().isMultiTenant) return false
       const expectedDigest = sid.slice('legacy:'.length)
       const row = await this.sql.queryOne<{ token?: string | null }>('SELECT token FROM accounts WHERE id = ?', [acc])
       if (!row?.token) return false

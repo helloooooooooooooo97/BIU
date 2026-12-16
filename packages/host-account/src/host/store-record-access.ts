@@ -1,6 +1,6 @@
 import type { SqlTx } from '@biu/host-runtime/ports'
 import { currentAccountId } from '@biu/host-runtime/data-paths'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { ROLE_RANK, type ResourcePolicyInput, type ResourceRole } from './authorization.ts'
 import { upsertRecordGrantRowAsync } from './authorization-grants.ts'
 import type { StoreCore } from './store-core.ts'
@@ -136,7 +136,7 @@ export class RecordAccessStore {
   ): Promise<boolean> {
     const caller = actorId || currentAccountId()
     const workspaceId = await this.core.activeWorkspaceIdAsync()
-    if (getRuntimePolicy().authzMode === 'rbac' && (!caller || !workspaceId)) return false
+    if (getRuntimeCapabilities().isMultiTenant && (!caller || !workspaceId)) return false
     if (!caller || !workspaceId) return true
     const decision = await this.core.authorization.authorizeAsync(
       { type: 'account', accountId: caller, workspaceId },

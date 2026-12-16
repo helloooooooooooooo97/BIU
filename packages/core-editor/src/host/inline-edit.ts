@@ -1,7 +1,7 @@
 import type { Context } from 'cordis'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getAccountPort, getChatPort, getLlmPort, getSessionsPort } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 
 export const INLINE_EDIT_SYSTEM_PROMPT = [
   '你是文档原地编辑助手。用户会提供一段文档选区（或光标上下文）以及一条修改指令。',
@@ -95,7 +95,7 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput, opts?:
 
   if (!chat?.resolveLlm || !llm?.forConfig) throw new Error('模型未就绪')
   const sessionId = String(input.sessionId ?? '').trim() || undefined
-  if (getRuntimePolicy().authzMode === 'rbac') {
+  if (getRuntimeCapabilities().isMultiTenant) {
     const accountId = currentAccountId().trim()
     if (!accountId) throw inlineEditHttpError('需要登录后才能使用原地编辑', 401)
     if (sessionId) {
