@@ -3,7 +3,7 @@ import { basename, extname, join } from 'node:path'
 import type { LlmContentPart } from '@biu/host-llm'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import type { BlobStorePort } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { dataPath } from '@biu/host-storage/data-dir'
 import { allocateRecordId } from '@biu/type-file-system'
 import type { ChannelAttachment } from '../shared/channel-types.ts'
@@ -125,7 +125,7 @@ export class ChannelAttachmentStore {
       ])
     } else if (this.useMemoryFallback()) {
       this.setMemUpload(`${channelId}\0${fileId}`, { name: cleanName, mime, data: input.data })
-    } else if (getRuntimePolicy().hostMode === 'cloud') {
+    } else if (getRuntimeCapabilities().isCloudMode) {
       throw new Error('BlobStorePort is required for channel uploads in cloud mode')
     } else {
       const dir = this.uploadDirForChannel(channelId)
@@ -142,7 +142,7 @@ export class ChannelAttachmentStore {
     const safeId = basename(String(fileId ?? '').trim())
     if (!safeId || safeId.includes('..') || safeId.endsWith('.meta.json')) return null
     const blob = this.resolveBlob()
-    if (getRuntimePolicy().hostMode === 'cloud' || blob?.isDistributed) return null
+    if (!getRuntimeCapabilities().allowLocalDiskState || blob?.isDistributed) return null
     const filePath = join(this.uploadDirForChannel(channelId), safeId)
     try {
       await access(filePath)
@@ -177,7 +177,7 @@ export class ChannelAttachmentStore {
       }
       return { name, mime, data }
     }
-    if (getRuntimePolicy().hostMode === 'cloud') return null
+    if (!getRuntimeCapabilities().allowLocalDiskState) return null
     const dir = this.uploadDirForChannel(channelId)
     const filePath = join(dir, safeId)
     let data: Uint8Array

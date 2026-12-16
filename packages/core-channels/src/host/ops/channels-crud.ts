@@ -4,6 +4,7 @@ import {
   executeNativeOrFallback,
   queryNativeOrFallback,
   queryOneNativeOrFallback,
+  sqlBatchChunkSize,
 } from '@biu/host-storage/sql-portable'
 import { allocateRecordId } from '@biu/type-file-system'
 import {
@@ -161,7 +162,7 @@ export async function listChannelsAsync(ops: ChannelOpsContext): Promise<Channel
 
   const channelIds = rows.map((r) => r.id)
   const allMembers: MemberRow[] = []
-  for (const chunk of chunkArray(channelIds, driver.dialect === 'postgres' ? 2000 : 400)) {
+  for (const chunk of chunkArray(channelIds, sqlBatchChunkSize(driver))) {
     const pm = createSqlParams(driver.dialect)
     const chunkRows = await queryNativeOrFallback<MemberRow>(
       driver,

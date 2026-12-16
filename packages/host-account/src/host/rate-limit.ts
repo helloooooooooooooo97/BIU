@@ -1,6 +1,6 @@
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import { clientIp, type RealtimeBusPort } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 
 export { clientIp }
 
@@ -111,7 +111,7 @@ function parseLimitEnv(name: string, fallback: number): number | undefined {
 export function authRateLimitMax(): number {
   const fromEnv = parseLimitEnv('BIU_AUTH_RATE_LIMIT', DEFAULT_MAX_ATTEMPTS)
   if (fromEnv !== undefined) return fromEnv
-  return !isVitestRuntime() && getRuntimePolicy().enforceTenantQuotas ? DEFAULT_MAX_ATTEMPTS : 0
+  return !isVitestRuntime() && getRuntimeCapabilities().isMultiTenant ? DEFAULT_MAX_ATTEMPTS : 0
 }
 
 export function authIpRateLimitMax(accountLimit = authRateLimitMax()): number {

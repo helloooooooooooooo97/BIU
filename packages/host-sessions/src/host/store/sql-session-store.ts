@@ -1,12 +1,13 @@
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import {
   createSqlParams,
   executeBatchInsert,
   executeNativeOrFallback,
   queryNativeOrFallback,
   queryOneNativeOrFallback,
+  sqlBatchChunkSize,
   strposSql,
 } from '@biu/host-storage/sql-portable'
 import {
@@ -154,7 +155,7 @@ export class AsyncSqlSessionStore implements SessionStore {
   }
 
   private resolveFilter(explicit?: string | SessionSummaryFilter): SessionSummaryFilter | undefined {
-    const isRbac = getRuntimePolicy().authzMode === 'rbac'
+    const isRbac = getRuntimeCapabilities().isMultiTenant
     if (typeof explicit === 'string') {
       const ws = explicit.trim()
       if (!ws) return this.resolveFilter(undefined)
@@ -439,7 +440,7 @@ export class AsyncSqlSessionStore implements SessionStore {
       targetIds: string[],
       unclaimedOnly = false,
     ) => {
-      const CHUNK = targetWs.dialect === 'postgres' ? 2000 : 200
+      const CHUNK = sqlBatchChunkSize(targetWs, { pg: 2000, sqlite: 200 })
       for (let offset = 0; offset < targetIds.length; offset += CHUNK) {
         const chunk = targetIds.slice(offset, offset + CHUNK)
         const pa = createSqlParams(targetWs.dialect)

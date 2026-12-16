@@ -1,5 +1,5 @@
 import { Service, type Context } from 'cordis'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import {
   getCloudBridgePort,
   getObservabilityPort,
@@ -246,7 +246,7 @@ export class AccountService extends Service implements AccountServicePort {
 
   /** @deprecated Prefer `getCloudBridgePort(ctx)` (registered only by `@biu/host-account/desktop-cloud-link`). */
   workspaceLocation(workspaceId: string): 'device' | 'cloud' {
-    if (getRuntimePolicy().hostMode === 'cloud') return 'cloud'
+    if (getRuntimeCapabilities().isCloudMode) return 'cloud'
     return getCloudBridgePort(this.ctx)?.workspaceLocation(workspaceId) ?? 'device'
   }
 
