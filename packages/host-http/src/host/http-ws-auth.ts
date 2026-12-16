@@ -1,6 +1,7 @@
 import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
 import type { WebSocket } from 'ws'
+import { getHttpEnvConfig } from '@biu/host-runtime'
 import { runWithAccount } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { getAccountPort, getRealtimePort } from '@biu/host-runtime/ports'
@@ -34,7 +35,6 @@ export function deliverTenantEvent(
 
 export const WS_HEARTBEAT_INTERVAL_MS = 30_000
 export const WS_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
-const DEFAULT_MAX_WS_PER_ACCOUNT = 20
 const WS_BACKPRESSURE_DROP_BYTES = 1 * 1024 * 1024
 const WS_BACKPRESSURE_KILL_BYTES = 8 * 1024 * 1024
 
@@ -45,9 +45,7 @@ export interface SocketMeta {
 }
 
 export function maxWsPerAccount(): number {
-  const configured = Number(process.env.BIU_WS_MAX_PER_ACCOUNT)
-  if (Number.isInteger(configured) && configured > 0) return configured
-  return DEFAULT_MAX_WS_PER_ACCOUNT
+  return getHttpEnvConfig().wsMaxPerAccount
 }
 
 export function upgradePath(req: IncomingMessage) {

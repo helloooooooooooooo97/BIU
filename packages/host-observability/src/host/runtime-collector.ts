@@ -11,6 +11,7 @@ import {
 } from 'node:perf_hooks'
 import v8 from 'node:v8'
 import { collectDefaultMetrics, type Registry } from 'prom-client'
+import { getObservabilityEnvConfig } from '@biu/host-runtime'
 import { DATA_DIR_NAME, dataHome } from '@biu/host-runtime/data-paths'
 import { isPostgresUrl, resolveDatabaseUrl } from '@biu/host-runtime/env'
 import { getPgPoolStatsSnapshot, getSharedSqlitePoolStatsSnapshot } from '@biu/host-storage/sql-observer'
@@ -22,7 +23,6 @@ const TIMESERIES_INTERVAL_MS = 5_000
 const TIMESERIES_CAPACITY = 720 // 60m at 5s intervals
 const STALL_CAPACITY = 50
 const LIBUV_SAMPLES_CAPACITY = 120
-const DEFAULT_STALL_MS = 100
 const EVENT_LOOP_RESOLUTION_MS = 10
 const MAX_WORKSPACE_WAL_SCAN = 200
 const MAX_ACTIVE_RESOURCE_TYPES = 10
@@ -117,8 +117,7 @@ export type TimeseriesPoint = DiagnosticsSnapshot['timeseries'][number]
 export type StallSnapshot = DiagnosticsSnapshot['stallSnapshots'][number]
 
 export function resolveStallThresholdMs(): number {
-  const parsed = Number(process.env.BIU_OBS_STALL_MS)
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_STALL_MS
+  return getObservabilityEnvConfig().stallMs
 }
 
 export interface RuntimeCollectorHooks {

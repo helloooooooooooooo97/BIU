@@ -1,5 +1,6 @@
 import { performance } from 'node:perf_hooks'
 import { BoundedMap } from '@biu/web-client/cache'
+import { getObservabilityEnvConfig } from '@biu/host-runtime'
 import type { DiagnosticsSnapshot, SqlMetricEvent } from '@biu/host-runtime/ports'
 import { RingBuffer, computePercentile, round2 } from './metrics-registry.ts'
 import { currentObsContext } from './obs-context.ts'
@@ -13,7 +14,6 @@ const HOT_SQL_MAP_MAX = 500
 const RECENT_SQL_RING_CAPACITY = 512
 const TOP_SLOW_SQL_LIMIT = 50
 const TOP_HOT_SQL_LIMIT = 30
-const DEFAULT_SLOW_SQL_MS = 15
 const MAX_STALE_TX_AGE_MS = 300_000
 
 const PG_PARAM_RE = /(?<![A-Za-z0-9_$])\$\d+(?![A-Za-z0-9_$])/g
@@ -169,8 +169,7 @@ export function clearFingerprintCache(): void {
 }
 
 export function resolveSlowSqlThresholdMs(): number {
-  const parsed = Number(process.env.BIU_OBS_SLOW_SQL_MS)
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_SLOW_SQL_MS
+  return getObservabilityEnvConfig().slowSqlMs
 }
 
 interface SlowSqlRecord {

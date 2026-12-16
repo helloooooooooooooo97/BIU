@@ -1,3 +1,4 @@
+import { getObservabilityEnvConfig, parseWorkerMetricsPortValue } from '@biu/host-runtime'
 import type { ClientRouteTraceSample, RumRating } from '@biu/host-runtime/ports'
 import type { RingBuffer } from '../metrics-registry.ts'
 
@@ -115,11 +116,9 @@ export function boundPromLabel(raw: string, tracked: Set<string>): string {
   return OVERFLOW_LABEL
 }
 
-export function parseWorkerMetricsPort(raw: string | undefined = process.env.BIU_WORKER_METRICS_PORT): number | null {
-  const clean = String(raw ?? '').trim()
-  if (!clean) return null
-  const port = Number(clean)
-  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null
+export function parseWorkerMetricsPort(raw?: string): number | null {
+  if (raw === undefined) return getObservabilityEnvConfig().workerMetricsPort
+  return parseWorkerMetricsPortValue(raw)
 }
 
 export function shouldAutoInstallFetchInstrumentation(

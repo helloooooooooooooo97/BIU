@@ -1,5 +1,6 @@
 import { createServer, type Server } from 'node:http'
 import type { Context } from 'cordis'
+import { getObservabilityEnvConfig } from '@biu/host-runtime'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { authorizeMetricsTokenOrLoopback } from '../http-routes.ts'
 
@@ -14,7 +15,7 @@ export function startWorkerMetricsServer(
   obs: { renderPrometheusMetrics(): Promise<string> },
   opts: { port: number; host?: string },
 ): WorkerMetricsServerHandle {
-  const host = opts.host?.trim() || String(process.env.BIU_WORKER_METRICS_HOST ?? '').trim() || '127.0.0.1'
+  const host = opts.host?.trim() || getObservabilityEnvConfig().workerMetricsHost
   let listeningPort: number | null = null
   let closed = false
 

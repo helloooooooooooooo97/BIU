@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { Service, type Context } from 'cordis'
+import { getExecEnvConfig } from '@biu/host-runtime'
 import { currentTenantScope } from '@biu/host-runtime/data-paths'
 import { bindObservability, getObservabilityPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
@@ -35,27 +36,23 @@ const MAX_TENANT_LIMITERS = 256
 const MAX_OUTPUT_CHARS = 4 * 1024 * 1024
 
 function sandboxMaxConcurrency(): number {
-  const raw = Number(process.env.BIU_SANDBOX_MAX_CONCURRENCY)
-  if (Number.isInteger(raw) && raw > 0) return raw
+  const configured = getExecEnvConfig().sandboxMaxConcurrency
+  if (configured !== null) return configured
   return getRuntimePolicy().enforceTenantQuotas ? DEFAULT_CLOUD_MAX_CONCURRENCY : 0
 }
 
 function tenantMaxConcurrency(): number {
-  const raw = Number(process.env.BIU_SANDBOX_TENANT_CONCURRENCY)
-  if (Number.isInteger(raw) && raw > 0) return raw
+  const configured = getExecEnvConfig().sandboxTenantConcurrency
+  if (configured !== null) return configured
   return getRuntimePolicy().enforceTenantQuotas ? DEFAULT_TENANT_MAX_CONCURRENCY : 0
 }
 
 function sandboxMaxQueue(): number {
-  const raw = Number(process.env.BIU_SANDBOX_MAX_QUEUE)
-  if (Number.isInteger(raw) && raw > 0) return raw
-  return DEFAULT_SANDBOX_MAX_QUEUE
+  return getExecEnvConfig().sandboxMaxQueue
 }
 
 function sandboxQueueTimeoutMs(): number {
-  const raw = Number(process.env.BIU_SANDBOX_QUEUE_TIMEOUT_MS)
-  if (Number.isInteger(raw) && raw > 0) return raw
-  return DEFAULT_SANDBOX_QUEUE_TIMEOUT_MS
+  return getExecEnvConfig().sandboxQueueTimeoutMs
 }
 
 function appendCapped(current: string, chunk: string, truncated: { value: boolean }): string {
