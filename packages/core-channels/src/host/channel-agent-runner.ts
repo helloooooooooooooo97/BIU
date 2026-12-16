@@ -275,15 +275,11 @@ export class ChannelAgentRunner {
   }
 
   private async resolveAccountLabelAsync(accountId: string, workspaceId?: string): Promise<string> {
-    return typeof this.access.accountLabelAsync === 'function'
-      ? await this.access.accountLabelAsync(accountId, workspaceId)
-      : this.access.accountLabel(accountId, workspaceId)
+    return this.access.accountLabelAsync(accountId, workspaceId)
   }
 
   private async resolveAgentMetaAsync(agentId: string) {
-    return typeof this.access.agentMetaAsync === 'function'
-      ? await this.access.agentMetaAsync(agentId)
-      : this.access.agentMeta(agentId)
+    return this.access.agentMetaAsync(agentId)
   }
 
   async enqueueAgentRunAsync(opts: EnqueueAgentRunInput): Promise<string | null> {
@@ -295,15 +291,8 @@ export class ChannelAgentRunner {
       typeof sessions?.peekSummaryAsync === 'function'
         ? await sessions.peekSummaryAsync(opts.agentId)
         : sessions?.peekSummary?.(opts.agentId)
-    const accStore = this.access.accountStore?.() as
-      | (ReturnType<ChannelAccessHelper['accountStore']> & {
-          tenantForRecordAsync?: (collection: string, recordId: string) => Promise<{ accountId?: string } | null | undefined>
-        })
-      | undefined
-    const tenant =
-      typeof accStore?.tenantForRecordAsync === 'function'
-        ? await accStore.tenantForRecordAsync('/agents', opts.agentId)
-        : accStore?.tenantForRecord?.('/agents', opts.agentId)
+    const accStore = this.access.accountStore?.()
+    const tenant = await accStore?.tenantForRecordAsync?.('/agents', opts.agentId)
     let ownerAccountId = tenant?.accountId || (meta.ownerAccountId !== 'local' ? meta.ownerAccountId : '')
     if (!ownerAccountId) {
       try {
@@ -1048,15 +1037,11 @@ export class ChannelAgentRunner {
     const grouped = new Map<string, { accounts: string[]; activities: ChannelAgentActivity[] }>()
     for (const accId of reachable) {
       const isReadOnly = ch?.workspace_id
-        ? typeof this.access.isReadOnlyWorkspaceAccountAsync === 'function'
-          ? await this.access.isReadOnlyWorkspaceAccountAsync(accId, ch.workspace_id)
-          : this.access.isReadOnlyWorkspaceAccount(accId, ch.workspace_id)
+        ? await this.access.isReadOnlyWorkspaceAccountAsync(accId, ch.workspace_id)
         : false
       const isWorkspaceAdmin =
         ch?.workspace_id && ch.access_mode === 'workspace'
-          ? typeof this.access.isWorkspaceAdminAsync === 'function'
-            ? await this.access.isWorkspaceAdminAsync(accId, ch.workspace_id)
-            : this.access.isWorkspaceAdmin(accId, ch.workspace_id)
+          ? await this.access.isWorkspaceAdminAsync(accId, ch.workspace_id)
           : false
       const isAdmin = !ch?.workspace_id
         ? true

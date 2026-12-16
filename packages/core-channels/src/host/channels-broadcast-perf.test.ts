@@ -31,15 +31,15 @@ test('core-chat batched per-viewer broadcasts preserve viewer semantics and skip
   ctx.provide('account')
   ctx.set('account', {
     store: {
-      isMember: () => true,
-      members: () => [
+      isMemberAsync: async () => true,
+      membersAsync: async () => [
         { id: 'acc-owner', name: 'Owner', role: 'owner', avatar: '' },
         { id: 'acc-online', name: 'Online', role: 'member', avatar: '' },
         { id: 'acc-offline', name: 'Offline', role: 'member', avatar: '' },
       ],
       authorization: {
-        membership: (accId: string) => (accId === 'acc-owner' ? 'owner' : 'member'),
-        membershipKind: () => 'member',
+        membershipAsync: async (accId: string) => (accId === 'acc-owner' ? 'owner' : 'member'),
+        membershipKindAsync: async () => 'member',
       },
     },
   } as never)

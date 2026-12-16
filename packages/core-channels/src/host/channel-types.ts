@@ -150,36 +150,23 @@ export type ApprovalsLike = {
 }
 
 export type AccountStoreLike = {
-  activeWorkspaceId?: () => string | null
-  tenantForRecord?: (collection: string, id: string) => { accountId: string; workspaceId: string } | null
   activeWorkspaceIdAsync?: () => Promise<string | null>
   tenantForRecordAsync?: (collection: string, recordId: string) => Promise<{ workspaceId?: string; accountId?: string } | null>
-  workspacePerson?: (
-    accountId: string,
-  ) => { accountId: string; workspaceId: string; name: string; avatar?: string } | null
   workspacePersonAsync?: (
     accountId: string,
   ) => Promise<{ accountId: string; workspaceId: string; name: string; avatar?: string } | null>
-  publicMemberProfile?: (
-    workspaceId: string,
-    accountId: string,
-  ) => { accountId: string; name: string; avatar: string } | null
   publicMemberProfileAsync?: (
     workspaceId: string,
     accountId: string,
   ) => Promise<{ accountId: string; name: string; avatar: string } | null>
-  members?: (
+  membersAsync?: (
     accountId: string,
     workspaceId: string,
-  ) => Array<{ id: string; name?: string; email?: string; avatar?: string; role?: string; member_kind?: string }>
-  isMember?: (accountId: string, workspaceId: string) => boolean
+  ) => Promise<Array<{ id: string; name?: string; email?: string; avatar?: string; role?: string; member_kind?: string }>>
   isMemberAsync?: (accountId: string, workspaceId: string) => Promise<boolean>
-  cleanupChannelGrants?: (workspaceId: string, channelId: string) => number
   cleanupChannelGrantsAsync?: (workspaceId: string, channelId: string) => Promise<number>
   authorization?: {
-    membership?: (accountId: string, workspaceId: string) => string | null
     membershipAsync?: (accountId: string, workspaceId: string) => Promise<string | null>
-    membershipKind?: (accountId: string, workspaceId: string) => string
     membershipKindAsync?: (accountId: string, workspaceId: string) => Promise<string>
     invalidateAll?: () => void
   }
