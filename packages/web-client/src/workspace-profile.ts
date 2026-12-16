@@ -1,5 +1,6 @@
 import { readStorageString } from './client-storage.ts'
 import { apiFetch } from './api-client.ts'
+import { emitAppEvent, onAppEvent } from './app-events.ts'
 import { KeyedSingleflight, registerWorkspaceCache } from './cache.ts'
 export type WorkspaceProfile = {
   name: string
@@ -10,7 +11,7 @@ export type WorkspaceProfile = {
   hydrated?: boolean
 }
 
-const EVENT = 'biu:workspace-profile'
+const EVENT = 'biu:workspace-profile' as const
 const EMPTY: WorkspaceProfile = { name: '', avatar: '', accountId: '', email: '', fallbackName: '', hydrated: false }
 let cached: WorkspaceProfile = EMPTY
 
@@ -58,17 +59,12 @@ export function writeWorkspaceProfile(next: WorkspaceProfile) {
   }
   if (sameProfile(cached, normalized)) return cached
   const saved = remember(normalized)
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(EVENT))
+  emitAppEvent(EVENT)
   return saved
 }
 
 export function subscribeWorkspaceProfile(onStore: () => void) {
-  if (typeof window === 'undefined') return () => {}
-  const onChange = () => onStore()
-  window.addEventListener(EVENT, onChange)
-  return () => {
-    window.removeEventListener(EVENT, onChange)
-  }
+  return onAppEvent(EVENT, () => onStore())
 }
 
 export function profileDisplayName(profile = readWorkspaceProfile()) {

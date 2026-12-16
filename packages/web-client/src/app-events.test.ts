@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  dispatchAppEvent,
   emitAppEvent,
   emitAppEventCoalesced,
   onAppEvent,
@@ -7,6 +8,7 @@ import {
   type AppEventDetailMap,
   type AppEventMap,
   type AppEventName,
+  type WorkspaceProfileEventDetail,
 } from './app-events.ts'
 
 describe('app-events typed bus', () => {
@@ -110,5 +112,21 @@ describe('app-events typed bus', () => {
     } finally {
       off()
     }
+  })
+
+  it('supports typed biu:workspace-profile via dispatchAppEvent, emitAppEvent, and onAppEvent', () => {
+    const received: Array<WorkspaceProfileEventDetail | undefined> = []
+    const off = onAppEvent('biu:workspace-profile', (detail) => {
+      received.push(detail)
+    })
+    try {
+      emitAppEvent('biu:workspace-profile')
+      dispatchAppEvent('biu:workspace-profile', { name: 'Ada', accountId: 'acc-1', hydrated: true })
+      expect(received).toEqual([null, { name: 'Ada', accountId: 'acc-1', hydrated: true }])
+    } finally {
+      off()
+    }
+    dispatchAppEvent('biu:workspace-profile', { name: 'Ignored' })
+    expect(received).toHaveLength(2)
   })
 })
