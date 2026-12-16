@@ -127,16 +127,14 @@ export function useShellBootstrap() {
 
   useEffect(() => {
     void hydrateWorkspaceProfile()
-    const onLibrary = (event: Event) => {
-      const detail = (event as CustomEvent<{ scope?: string; path?: string } | undefined>).detail
+    const offLibrary = onAppEvent('fsdb:change', (detail) => {
       if (detail && typeof detail === 'object') {
         if (detail.scope && detail.scope !== 'records') return
         const path = typeof detail.path === 'string' ? detail.path.trim() : ''
         if (path && path !== '/workspace-members' && !path.startsWith('/workspace-members/')) return
       }
       void hydrateWorkspaceProfile()
-    }
-    const offLibrary = onAppEvent('fsdb:change', (_detail, event) => onLibrary(event))
+    })
     const offWorkspaceSwitch = onAppEvent('biu:workspace-switch', () => {
       void hydrateWorkspaceProfile()
       void hydrateTheme()

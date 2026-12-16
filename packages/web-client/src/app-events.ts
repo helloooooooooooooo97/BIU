@@ -1,8 +1,64 @@
 /**
  * Unified typed frontend event bus singleton over `window` CustomEvents.
  * Preserves full wire-compatibility with `window.dispatchEvent` / `window.addEventListener`
- * while giving every `biu:*` event a single typed registry.
+ * while giving every `biu:*`, `fsdb:*`, and `ws/*` event a single typed registry.
  */
+export interface StarredChangeEventDetail {
+  starredViews?: Array<{ path: string; viewId: string; name?: string }>
+  starredRecords?: Array<{ path: string; recordId: string; label?: string; emoji?: string }>
+  pinnedAgents?: string[]
+  source?: string
+}
+
+export interface InspectorRevealEventDetail {
+  collection?: string
+  path?: string
+  recordId?: string
+  viewId?: string
+  unique?: boolean
+  split?: 'right' | 'left' | 'down' | 'up'
+  sourcePaneId?: string
+  [key: string]: unknown
+}
+
+export type WorkbenchTabEventDetail =
+  | string
+  | {
+      tabId?: string
+      split?: 'right' | 'left' | 'down' | 'up'
+      sourcePaneId?: string
+      [key: string]: unknown
+    }
+
+export interface InspectorCaptionEventDetail {
+  id?: string
+  label?: string
+  [key: string]: unknown
+}
+
+export interface ShellLayoutEventDetail {
+  left?: number
+  inspector?: number
+  [key: string]: unknown
+}
+
+export interface PickModeEventDetail {
+  picking?: boolean
+  [key: string]: unknown
+}
+
+export interface FsdbChangeEventDetail {
+  scope?: string
+  path?: string
+  [key: string]: unknown
+}
+
+export interface WsReconnectEventDetail {
+  reason: 'reconnect' | 'sync-reset'
+  workspaceId?: string
+  afterSeq?: number
+}
+
 export interface BiuEventMap {
   // Account & workspace
   'biu:account-token': { token?: string; action?: string } | undefined
@@ -10,14 +66,7 @@ export interface BiuEventMap {
   'biu:workspace-meta': { workspaceId?: string; name?: string; avatar?: string } | undefined
   'biu:workspace-switch': { workspaceId?: string } | undefined
   'biu:notices-change': Record<string, unknown> | undefined
-  'biu:starred-change':
-    | {
-        starredViews?: Array<{ path: string; viewId: string; name?: string }>
-        starredRecords?: Array<{ path: string; recordId: string; label?: string; emoji?: string }>
-        pinnedAgents?: string[]
-        source?: string
-      }
-    | undefined
+  'biu:starred-change': StarredChangeEventDetail | undefined
 
   // Session, channel & chat
   'biu:open-session': { sessionId: string; keepUrl?: boolean }
@@ -35,33 +84,33 @@ export interface BiuEventMap {
   'biu:channel-read': { channelId?: string } | undefined
 
   // Workbench & inspector
-  'biu:inspector-reveal': Record<string, unknown> | undefined
+  'biu:inspector-reveal': InspectorRevealEventDetail | undefined
   'biu:inspector-open': Record<string, unknown> | undefined
   'biu:inspector-close': Record<string, unknown> | undefined
   'biu:inspector-toggle': Record<string, unknown> | undefined
-  'biu:inspector-tab': string | Record<string, unknown> | undefined
+  'biu:inspector-tab': WorkbenchTabEventDetail | undefined
   'biu:inspector-action': string | Record<string, unknown> | undefined
-  'biu:inspector-caption': Record<string, unknown> | undefined
+  'biu:inspector-caption': InspectorCaptionEventDetail | undefined
   'biu:inspector-opened': string[] | Record<string, unknown> | undefined
   'biu:inspector-pane-closed': string | Record<string, unknown> | undefined
   'biu:inspector-width': number | Record<string, unknown> | undefined
   'biu:workbench-open': Record<string, unknown> | undefined
   'biu:workbench-close': Record<string, unknown> | undefined
   'biu:workbench-toggle': Record<string, unknown> | undefined
-  'biu:workbench-tab': string | Record<string, unknown> | undefined
+  'biu:workbench-tab': WorkbenchTabEventDetail | undefined
   'biu:workbench-width': number | Record<string, unknown> | undefined
   'biu:workbench-pane-closed': string | Record<string, unknown> | undefined
   'biu:split-resize-end': undefined
 
   // Shell & sidebar chrome
-  'biu:shell-layout': Record<string, unknown> | undefined
+  'biu:shell-layout': ShellLayoutEventDetail | undefined
   'biu:shell-sidebar-width': number | Record<string, unknown> | undefined
   'biu:toggle-shell-sidebar': undefined
   'biu:collapse-shell-sidebar': undefined
   'biu:expand-shell-sidebar': undefined
 
   // Pick, editor & fsdb bridge
-  'biu:pick-mode': Record<string, unknown> | undefined
+  'biu:pick-mode': PickModeEventDetail | undefined
   'biu:pick-attached': Record<string, unknown> | undefined
   'biu:sandbox-active': undefined
   'biu:sandbox-pick': { el?: HTMLElement; type?: string } | Record<string, unknown> | undefined
@@ -100,7 +149,7 @@ export interface BiuEventMap {
   'biu:focus-shell-table': { pane?: 'main' | 'inspector' } | Record<string, unknown> | undefined
   'biu:clear-shell-table-cell': { pane?: 'main' | 'inspector' } | Record<string, unknown> | undefined
   'biu:open-tag': Record<string, unknown> | undefined
-  'fsdb:change': Record<string, unknown> | undefined
+  'fsdb:change': FsdbChangeEventDetail | undefined
   'fsdb:detail-refresh': { path?: string; id?: string; recordId?: string } | undefined
   'fsdb:saved-view': { collection?: string; view?: unknown } | Record<string, unknown> | undefined
   'fsdb:shares-change': undefined
@@ -108,9 +157,15 @@ export interface BiuEventMap {
   'fsdb:crumb-labels': undefined
   'fsdb:list-ready': { path?: string } | undefined
   'fsdb:list-mutation': { path: string; op: string; [key: string]: unknown } | Record<string, unknown> | undefined
+
+  // Transport lifecycle
+  'ws/reconnect': WsReconnectEventDetail
 }
 
 export type BiuEventName = keyof BiuEventMap
+export type AppEventDetailMap = BiuEventMap
+export type AppEventMap = BiuEventMap
+export type AppEventName = BiuEventName
 
 const coalescedFrames = new Map<string, number>()
 
