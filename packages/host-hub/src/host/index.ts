@@ -306,62 +306,40 @@ export class HubService extends Service {
     }
     if (storeIds.length === 0) return { allowed, pinned }
 
-    const store = getAccountPort(this.ctx)?.store as
-      | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
-          listUserPluginInstalls?: (
-            accountId: string,
-            workspaceId: string,
-          ) => Array<{ pluginId: string; versionHash?: string; enabled: boolean }>
-          listUserPluginInstallsAsync?: (
-            accountId: string,
-            workspaceId: string,
-          ) => Promise<Array<{ pluginId: string; versionHash?: string; enabled: boolean }>>
-        })
-      | undefined
+    const store = getAccountPort(this.ctx)?.store
     if (!store) return { allowed, pinned }
 
     // Fast batch path: 2 SQL queries total instead of 5*N per-plugin queries
-    const hasBatchInstalls =
-      typeof store.listUserPluginInstallsAsync === 'function' || typeof store.listUserPluginInstalls === 'function'
-    const hasBatchBundles = Boolean(store.activations?.bundlesForKindAsync || store.activations?.bundlesForKind)
+    const hasBatchInstalls = typeof store.listUserPluginInstallsAsync === 'function'
+    const hasBatchBundles = typeof store.activations?.bundlesForKindAsync === 'function'
     if (hasBatchInstalls && hasBatchBundles) {
       if (!accountId || !workspaceId) return { allowed, pinned }
-      if (store.isMemberAsync || store.isMember) {
-        const isMember = store.isMemberAsync
-          ? await store.isMemberAsync(accountId, workspaceId)
-          : store.isMember!(accountId, workspaceId)
+      if (store.isMemberAsync) {
+        const isMember = await store.isMemberAsync(accountId, workspaceId)
         if (!isMember) return { allowed, pinned }
       }
-      const installs = store.listUserPluginInstallsAsync
-        ? await store.listUserPluginInstallsAsync(accountId, workspaceId)
-        : store.listUserPluginInstalls!(accountId, workspaceId)
+      const installs = await store.listUserPluginInstallsAsync!(accountId, workspaceId)
       const installByPlugin = new Map<string, { versionHash?: string; enabled: boolean }>()
       for (const inst of installs) {
         installByPlugin.set(inst.pluginId, inst)
       }
-      const bundles = store.activations!.bundlesForKindAsync
-        ? await store.activations!.bundlesForKindAsync({
-            workspaceId,
-            resourceKind: 'plugin',
-            accountId,
-          })
-        : (store.activations!.bundlesForKind?.({
-            workspaceId,
-            resourceKind: 'plugin',
-            accountId,
-          }) ?? new Map())
+      const bundles = await store.activations!.bundlesForKindAsync!({
+        workspaceId,
+        resourceKind: 'plugin',
+        accountId,
+      })
       for (const pluginId of storeIds) {
         const install = installByPlugin.get(pluginId)
         const bundle = bundles.get(pluginId)
         let isAllowed = false
         if (bundle?.personalRule) {
           if (bundle.personalRule.enabled) {
-            // listUserPluginInstalls already excludes taken-down plugins
+            // listUserPluginInstallsAsync already excludes taken-down plugins
             const takenDown = install
               ? false
               : store.isPluginTakenDownAsync
                 ? await store.isPluginTakenDownAsync(pluginId)
-                : Boolean(store.isPluginTakenDown?.(pluginId))
+                : false
             isAllowed = !takenDown
           }
         } else {
@@ -379,12 +357,12 @@ export class HubService extends Service {
     for (const pluginId of storeIds) {
       const canAccess = store.canAccessPluginAsync
         ? await store.canAccessPluginAsync(accountId, workspaceId, pluginId)
-        : Boolean(store.canAccessPlugin?.(accountId, workspaceId, pluginId))
+        : false
       if (!canAccess) continue
       allowed.add(pluginId)
       const ver = store.pinnedPluginVersionAsync
         ? await store.pinnedPluginVersionAsync(accountId, workspaceId, pluginId)
-        : store.pinnedPluginVersion?.(accountId, workspaceId, pluginId)
+        : null
       if (ver) pinned.set(pluginId, ver)
     }
     return { allowed, pinned }

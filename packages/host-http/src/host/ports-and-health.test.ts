@@ -263,7 +263,7 @@ test('GET /api/runtime prefers CloudBridgePort.workspaceLocation over deprecated
   ctx.provide('account' as never)
   ctx.provide('cloudBridge' as never)
   ctx.set('account' as never, {
-    store: { activeWorkspaceId: () => 'ws-1' },
+    store: { activeWorkspaceIdAsync: async () => 'ws-1' },
     workspaceLocation: () => {
       accountFallbackCalls += 1
       return 'device'

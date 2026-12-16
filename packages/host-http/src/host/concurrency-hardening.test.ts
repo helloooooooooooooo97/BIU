@@ -202,11 +202,11 @@ describe('host-http concurrency and stability hardening', () => {
     ctx.provide('account')
     ctx.set('account', {
       store: {
-        canReadRecord: () => {
+        canReadRecordAsync: async () => {
           canReadCalls += 1
           return false
         },
-        recordAccess: (_actorId: string, _collection: string, recordId: string) => {
+        recordAccessAsync: async (_actorId: string, _collection: string, recordId: string) => {
           recordAccessCalls += 1
           if (sessionMode === 'personal') {
             return {
@@ -250,7 +250,9 @@ describe('host-http concurrency and stability hardening', () => {
     try {
       // Private session: 0 canReadRecord queries, 1 recordAccess lookup cached across chunks
       svc.broadcast('session', { sessionId: 'sess-priv', event: { type: 'assistant/chunk', text: 'a' } }, 'ws-big', 'acc-0')
+      await new Promise((r) => setTimeout(r, 10))
       svc.broadcast('session', { sessionId: 'sess-priv', event: { type: 'assistant/chunk', text: 'b' } }, 'ws-big', 'acc-0')
+      await new Promise((r) => setTimeout(r, 10))
       assert.equal(canReadCalls, 0, 'private session must not scan workspace with canReadRecord')
       assert.equal(recordAccessCalls, 1, 'session visibility should be cached across chunks')
       assert.equal(sockets[0]!.sent.length, 2)
@@ -261,6 +263,7 @@ describe('host-http concurrency and stability hardening', () => {
       sessionMode = 'shared'
       realtime.publish('biu:authz:invalidate', { ts: Date.now() })
       svc.broadcast('session', { sessionId: 'sess-priv', event: { type: 'assistant/chunk', text: 'c' } }, 'ws-big', 'acc-0')
+      await new Promise((r) => setTimeout(r, 10))
       assert.equal(canReadCalls, 0, 'explicit people-only shared session must skip full workspace scan')
       assert.equal(recordAccessCalls, 2)
       assert.equal(sockets[0]!.sent.length, 3)
@@ -278,11 +281,11 @@ describe('host-http concurrency and stability hardening', () => {
     ctx.provide('account')
     ctx.set('account', {
       store: {
-        accountByToken: (tok: string) => {
+        accountByTokenAsync: async (tok: string) => {
           tokenChecks += 1
           return { id: tok.replace('tok-', 'acc-') }
         },
-        isMember: () => {
+        isMemberAsync: async () => {
           memberChecks += 1
           return true
         },
@@ -298,7 +301,7 @@ describe('host-http concurrency and stability hardening', () => {
       shareHost: '127.0.0.1',
     })
     const reg = (svc as unknown as { registerSocket: (s: unknown, m: unknown) => void }).registerSocket.bind(svc)
-    const sweep = (svc as unknown as { sweepSockets: (now?: number) => void }).sweepSockets.bind(svc)
+    const sweep = (svc as unknown as { sweepSockets: (now?: number) => Promise<void> }).sweepSockets.bind(svc)
 
     const sockets = Array.from({ length: 100 }, () => makeFakeSocket())
     for (let i = 0; i < sockets.length; i += 1) {
@@ -307,7 +310,7 @@ describe('host-http concurrency and stability hardening', () => {
 
     try {
       const t0 = 1_700_000_000_000
-      sweep(t0)
+      await sweep(t0)
       assert.equal(tokenChecks, SWEEP_MAX_REAUTH_PER_TICK, 'single tick must cap DB re-auths to SWEEP_MAX_REAUTH_PER_TICK')
       assert.equal(memberChecks, SWEEP_MAX_REAUTH_PER_TICK)
       // All 100 sockets still received heartbeat pings
@@ -316,7 +319,7 @@ describe('host-http concurrency and stability hardening', () => {
       // Mark sockets alive again (simulate pong) and advance past another 30s tick
       const hub = (svc as unknown as { wsHub: { socketAlive: WeakMap<object, boolean> } }).wsHub
       for (const s of sockets) hub.socketAlive.set(s, true)
-      sweep(t0 + 30_000)
+      await sweep(t0 + 30_000)
       assert.equal(tokenChecks, SWEEP_MAX_REAUTH_PER_TICK * 2, 'second tick should continue round-robin batch')
 
       // Token validated via account/request skips redundant accountByToken DB check
@@ -327,7 +330,7 @@ describe('host-http concurrency and stability hardening', () => {
       })
       for (const s of sockets) hub.socketAlive.set(s, true)
       // Sweep remaining sockets; acc-99's token should already be recently validated
-      sweep(Date.now())
+      await sweep(Date.now())
       assert.ok(tokenChecks - prevChecks <= SWEEP_MAX_REAUTH_PER_TICK)
       assert.ok(SWEEP_REAUTH_INTERVAL_MS >= 60_000)
     } finally {
@@ -388,10 +391,10 @@ describe('host-http concurrency and stability hardening', () => {
     ctx.provide('account')
     ctx.set('account', {
       store: {
-        accountByToken: (tok: string) => (tok === 'tok-1' ? { id: 'acc-1' } : null),
-        activeWorkspaceId: () => 'ws-1',
-        isMember: () => true,
-        canAccessPlugin: () => {
+        accountByTokenAsync: async (tok: string) => (tok === 'tok-1' ? { id: 'acc-1' } : null),
+        activeWorkspaceIdAsync: async () => 'ws-1',
+        isMemberAsync: async () => true,
+        canAccessPluginAsync: async () => {
           aclCalls += 1
           return allowed
         },

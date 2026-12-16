@@ -42,8 +42,9 @@ test('host-hub does not broadcast internal/dispatch events and snapshotFor only 
   ctx.provide('account')
   ctx.set('account', {
     store: {
-      canAccessPlugin: (_acct: string, wsId: string, pluginId: string) => wsId === 'ws-a' && pluginId === 'demo',
-      pinnedPluginVersion: () => 'v1hash',
+      canAccessPluginAsync: async (_acct: string, wsId: string, pluginId: string) =>
+        wsId === 'ws-a' && pluginId === 'demo',
+      pinnedPluginVersionAsync: async () => 'v1hash',
     },
   } as never)
 
@@ -85,9 +86,9 @@ test('snapshotEtag reflects per-tenant plugin ACL and pinned version changes wit
   ctx.provide('account')
   ctx.set('account', {
     store: {
-      canAccessPlugin: (_acct: string, wsId: string, pluginId: string) =>
+      canAccessPluginAsync: async (_acct: string, wsId: string, pluginId: string) =>
         wsId === 'ws-a' && pluginId === 'demo' && allowed,
-      pinnedPluginVersion: () => pinned,
+      pinnedPluginVersionAsync: async () => pinned,
     },
   } as never)
 
@@ -242,10 +243,10 @@ test('snapshotFor and GET /api/snapshot batch store plugin lookups instead of N+
   ctx.provide('account')
   ctx.set('account', {
     store: {
-      accountByToken: (tok: string) => (tok === 'tok-1' ? { id: 'acc-1' } : null),
-      activeWorkspaceId: () => 'ws-1',
-      isMember: () => true,
-      listUserPluginInstalls: () => {
+      accountByTokenAsync: async (tok: string) => (tok === 'tok-1' ? { id: 'acc-1' } : null),
+      activeWorkspaceIdAsync: async () => 'ws-1',
+      isMemberAsync: async () => true,
+      listUserPluginInstallsAsync: async () => {
         listInstallsCalls += 1
         return [
           { pluginId: 'plug-1', versionHash: 'hash-1', enabled: true },
@@ -253,7 +254,7 @@ test('snapshotFor and GET /api/snapshot batch store plugin lookups instead of N+
         ]
       },
       activations: {
-        bundlesForKind: () => {
+        bundlesForKindAsync: async () => {
           bundlesForKindCalls += 1
           return new Map([
             ['plug-3', { personalRule: { enabled: true } }],
@@ -261,12 +262,12 @@ test('snapshotFor and GET /api/snapshot batch store plugin lookups instead of N+
           ])
         },
       },
-      isPluginTakenDown: () => false,
-      canAccessPlugin: () => {
+      isPluginTakenDownAsync: async () => false,
+      canAccessPluginAsync: async () => {
         canAccessCalls += 1
         return true
       },
-      pinnedPluginVersion: () => {
+      pinnedPluginVersionAsync: async () => {
         pinnedCalls += 1
         return 'should-not-be-called'
       },

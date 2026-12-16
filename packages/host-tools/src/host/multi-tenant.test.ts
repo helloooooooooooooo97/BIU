@@ -48,16 +48,17 @@ test('ToolsService isolates agent mode and pinnedExtras per account', async () =
   assert.equal(carolNames.length, 3)
 })
 
-test('ToolsService enforces tenant plugin isolation across visible(), catalog(), noteTexts(), and fails closed in rbac without account', async () => {
+test('ToolsService enforces async tenant plugin isolation across invoke(), *Async(), cached sync listing, and fails closed in rbac without account', async () => {
   const prevOnline = process.env.BIU_ONLINE
   process.env.BIU_ONLINE = '1'
   try {
     const ctx = new Context()
     await ctx.plugin(tools)
+    let aliceAllowed = true
     ctx.provide('account' as never, {
       store: {
-        canAccessPlugin: (accountId: string, workspaceId: string, pluginId: string) =>
-          accountId === 'acct-alice' && workspaceId === 'ws-a' && pluginId === 'plug-secret',
+        canAccessPluginAsync: async (accountId: string, workspaceId: string, pluginId: string) =>
+          aliceAllowed && accountId === 'acct-alice' && workspaceId === 'ws-a' && pluginId === 'plug-secret',
       },
     } as never)
 
@@ -77,24 +78,69 @@ test('ToolsService enforces tenant plugin isolation across visible(), catalog(),
       ctx.tools.annotate('core_echo', 'SECRET_PLUGIN_NOTE')
     })
 
-    // Alice in ws-a can see secret_tool and its annotation in catalog + schemas
-    const aliceCatalog = runWithAccount('acct-alice', () => runWithRequestWorkspace('ws-a', () => ctx.tools.catalog()))
+    // Cold sync catalog fails closed before async preload
+    const coldAliceCatalog = runWithAccount('acct-alice', () => runWithRequestWorkspace('ws-a', () => ctx.tools.catalog()))
+    assert.deepEqual(coldAliceCatalog.map((i) => i.name), ['core_echo'])
+    assert.doesNotMatch(coldAliceCatalog[0]!.description, /SECRET_PLUGIN_NOTE/)
+
+    // Alice in ws-a can see and invoke secret_tool and its annotation via async APIs
+    const aliceCatalog = await runWithAccount('acct-alice', () =>
+      runWithRequestWorkspace('ws-a', () => ctx.tools.catalogAsync()),
+    )
     assert.deepEqual(aliceCatalog.map((i) => i.name), ['core_echo', 'secret_tool'])
     assert.match(aliceCatalog.find((i) => i.name === 'core_echo')!.description, /SECRET_PLUGIN_NOTE/)
+    const aliceSchemas = await runWithAccount('acct-alice', () =>
+      runWithRequestWorkspace('ws-a', () => ctx.tools.schemasAsync()),
+    )
+    assert.deepEqual(aliceSchemas.map((s) => s.function.name).sort(), ['core_echo', 'secret_tool'])
+    const aliceNames = await runWithAccount('acct-alice', () =>
+      runWithRequestWorkspace('ws-a', () => ctx.tools.namesAsync()),
+    )
+    assert.deepEqual(aliceNames.sort(), ['core_echo', 'secret_tool'])
+    assert.equal(
+      await runWithAccount('acct-alice', () => runWithRequestWorkspace('ws-a', () => ctx.tools.invoke('secret_tool', {}))),
+      'secret',
+    )
 
-    // Bob in ws-b must NOT see secret_tool OR its annotation in catalog/schemas/names
-    const bobCatalog = runWithAccount('acct-bob', () => runWithRequestWorkspace('ws-b', () => ctx.tools.catalog()))
+    // Warm sync catalog/schemas/names reflect cached RBAC decision for Alice
+    const warmAliceCatalog = runWithAccount('acct-alice', () => runWithRequestWorkspace('ws-a', () => ctx.tools.catalog()))
+    assert.deepEqual(warmAliceCatalog.map((i) => i.name), ['core_echo', 'secret_tool'])
+    assert.match(warmAliceCatalog.find((i) => i.name === 'core_echo')!.description, /SECRET_PLUGIN_NOTE/)
+
+    // Bob in ws-b must NOT see or invoke secret_tool OR its annotation in catalog/schemas/names
+    const bobCatalog = await runWithAccount('acct-bob', () =>
+      runWithRequestWorkspace('ws-b', () => ctx.tools.catalogAsync()),
+    )
     assert.deepEqual(bobCatalog.map((i) => i.name), ['core_echo'])
     assert.doesNotMatch(bobCatalog[0]!.description, /SECRET_PLUGIN_NOTE/)
-    const bobSchemas = runWithAccount('acct-bob', () => runWithRequestWorkspace('ws-b', () => ctx.tools.schemas()))
+    const bobSchemas = await runWithAccount('acct-bob', () =>
+      runWithRequestWorkspace('ws-b', () => ctx.tools.schemasAsync()),
+    )
     assert.deepEqual(bobSchemas.map((s) => s.function.name), ['core_echo'])
     assert.doesNotMatch(bobSchemas[0]!.function.description, /SECRET_PLUGIN_NOTE/)
+    await assert.rejects(
+      () => runWithAccount('acct-bob', () => runWithRequestWorkspace('ws-b', () => ctx.tools.invoke('secret_tool', {}))),
+      /tool not available/,
+    )
+
+    // Revoking Alice's tenant invalidates cached plugin access immediately
+    aliceAllowed = false
+    ctx.emit('tenant/revoked', { accountId: 'acct-alice', workspaceId: 'ws-a' })
+    const revokedAliceCatalog = await runWithAccount('acct-alice', () =>
+      runWithRequestWorkspace('ws-a', () => ctx.tools.catalogAsync()),
+    )
+    assert.deepEqual(revokedAliceCatalog.map((i) => i.name), ['core_echo'])
+    await assert.rejects(
+      () => runWithAccount('acct-alice', () => runWithRequestWorkspace('ws-a', () => ctx.tools.invoke('secret_tool', {}))),
+      /tool not available/,
+    )
 
     // Missing account in RBAC mode must FAIL CLOSED (no plugin tools or notes leaked)
-    const anonCatalog = ctx.tools.catalog()
+    const anonCatalog = await ctx.tools.catalogAsync()
     assert.deepEqual(anonCatalog.map((i) => i.name), ['core_echo'])
     assert.doesNotMatch(anonCatalog[0]!.description, /SECRET_PLUGIN_NOTE/)
-    assert.deepEqual(ctx.tools.names(), ['core_echo'])
+    assert.deepEqual(await ctx.tools.namesAsync(), ['core_echo'])
+    await assert.rejects(() => ctx.tools.invoke('secret_tool', {}), /tool not available/)
   } finally {
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline

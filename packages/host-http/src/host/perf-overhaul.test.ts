@@ -133,9 +133,9 @@ describe('host-http performance overhaul', () => {
     const ctx = new Context()
     class FakeAccount extends Service {
       store = {
-        accountByToken: (tok: string) => (tok === 'tok-a' ? { id: 'acc-a' } : tok === 'tok-b' ? { id: 'acc-b' } : null),
-        activeWorkspaceId: () => 'ws-1',
-        isMember: (_acc: string, wsId: string) => wsId === 'ws-1',
+        accountByTokenAsync: async (tok: string) => (tok === 'tok-a' ? { id: 'acc-a' } : tok === 'tok-b' ? { id: 'acc-b' } : null),
+        activeWorkspaceIdAsync: async () => 'ws-1',
+        isMemberAsync: async (_acc: string, wsId: string) => wsId === 'ws-1',
       }
       constructor(inner: Context) {
         super(inner, 'account')

@@ -178,15 +178,15 @@ describe('HttpService observability integration', () => {
     const ctx = new Context()
     class FakeAccount extends Service {
       store = {
-        accountByToken: (token: string) =>
+        accountByTokenAsync: async (token: string) =>
           token === 'valid-account-token'
             ? { id: 'acc-1' }
             : token === 'superadmin-token'
               ? { id: 'acc-super' }
               : null,
-        isSuperAdmin: (accountId: string) => accountId === 'acc-super',
-        activeWorkspaceId: () => 'ws-1',
-        isMember: () => true,
+        isSuperAdminAsync: async (accountId: string) => accountId === 'acc-super',
+        activeWorkspaceIdAsync: async () => 'ws-1',
+        isMemberAsync: async () => true,
       }
       constructor(inner: Context) {
         super(inner, 'account')
