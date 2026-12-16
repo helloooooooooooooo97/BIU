@@ -19,30 +19,7 @@ type McpHostConfig = {
   token: string
 }
 
-const ensuredCollabStateDrivers = new WeakSet<SqlDriverPort>()
-const ensuringCollabStateDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
 let ephemeralCloudMcpToken = ''
-
-async function ensureCollabStateTableAsync(sql: SqlDriverPort): Promise<void> {
-  if (ensuredCollabStateDrivers.has(sql)) return
-  const inflight = ensuringCollabStateDrivers.get(sql)
-  if (inflight) return inflight
-  const task = sql
-    .execRaw(`
-      CREATE TABLE IF NOT EXISTS collab_state (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
-    `)
-    .then(() => {
-      ensuredCollabStateDrivers.add(sql)
-    })
-    .finally(() => {
-      ensuringCollabStateDrivers.delete(sql)
-    })
-  ensuringCollabStateDrivers.set(sql, task)
-  return task
-}
 
 export function mcpHostConfigPath(cwd = dataHome()) {
   return process.env.BIU_MCP_HOST || dataPath(cwd, 'mcp-host.json')
@@ -117,7 +94,6 @@ export async function loadOrCreateMcpTokenAsync(
   const fromEnv = String(process.env.BIU_MCP_TOKEN ?? '').trim()
   if (fromEnv) return fromEnv
   if (sqlDriver) {
-    await ensureCollabStateTableAsync(sqlDriver)
     const p1 = placeholder(sqlDriver.dialect, 1)
     const existing = await queryOneNativeOrFallback<{ value?: string }>(
       sqlDriver,
@@ -157,7 +133,6 @@ export async function rotateMcpTokenAsync(
 ): Promise<string> {
   const token = generateMcpToken()
   if (sqlDriver) {
-    await ensureCollabStateTableAsync(sqlDriver)
     await executeNativeOrFallback(
       sqlDriver,
       upsertSql({

@@ -5,7 +5,6 @@ import { mkdtempSync } from 'node:fs'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context, Service } from 'cordis'
-import { LATEST_BIU_SCHEMA } from '@biu/host-drivers-local/sqlite-raw'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
@@ -496,7 +495,6 @@ test('sqlite drops leftover sessions.type column', async () => {
   db.prepare(
     'INSERT INTO sessions (id, version, title, type, event_count, updated_at) VALUES (?, 1, ?, ?, 0, 1)',
   ).run('legacy', 'old', 'live')
-  db.exec(`PRAGMA user_version = ${LATEST_BIU_SCHEMA}`)
   db.close()
 
   const ctx = new Context()

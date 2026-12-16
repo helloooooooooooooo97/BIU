@@ -295,63 +295,6 @@ function buildRevisionSummary(opts: {
 }
 
 export class PageRevisionStore {
-  private ensuredDrivers = new WeakSet<SqlDriverPort>()
-  private ensuringDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
-
-  private async ensureDriverSchemaAsync(driver: SqlDriverPort): Promise<void> {
-    if (driver.dialect === 'postgres' || this.ensuredDrivers.has(driver)) return
-    let pending = this.ensuringDrivers.get(driver)
-    if (!pending) {
-      pending = (async () => {
-        await driver.execRaw(`
-          CREATE TABLE IF NOT EXISTS page_revisions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            record_id TEXT NOT NULL,
-            version INTEGER NOT NULL,
-            op TEXT NOT NULL DEFAULT 'fields',
-            actor_kind TEXT NOT NULL DEFAULT 'user',
-            actor_id TEXT NOT NULL DEFAULT '',
-            actor_name TEXT NOT NULL DEFAULT '',
-            session_id TEXT NOT NULL DEFAULT '',
-            title TEXT NOT NULL DEFAULT '',
-            body TEXT NOT NULL DEFAULT '',
-            body_encoding TEXT NOT NULL DEFAULT 'full',
-            doc_json TEXT NOT NULL DEFAULT '',
-            doc_encoding TEXT NOT NULL DEFAULT 'full',
-            fields_json TEXT NOT NULL DEFAULT '{}',
-            changes_json TEXT NOT NULL DEFAULT '[]',
-            added_lines INTEGER NOT NULL DEFAULT 0,
-            removed_lines INTEGER NOT NULL DEFAULT 0,
-            summary TEXT NOT NULL DEFAULT '',
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
-          );
-          CREATE INDEX IF NOT EXISTS page_revisions_record_version
-            ON page_revisions(record_id, version DESC);
-          CREATE INDEX IF NOT EXISTS page_revisions_record_updated
-            ON page_revisions(record_id, updated_at DESC);
-        `)
-        const cols = (await driver.query<{ name: string }>('PRAGMA table_info(page_revisions)')).map((r) => r.name)
-        if (cols.length > 0) {
-          if (!cols.includes('doc_json')) {
-            await driver.execRaw(`ALTER TABLE page_revisions ADD COLUMN doc_json TEXT NOT NULL DEFAULT ''`)
-          }
-          if (!cols.includes('body_encoding')) {
-            await driver.execRaw(`ALTER TABLE page_revisions ADD COLUMN body_encoding TEXT NOT NULL DEFAULT 'full'`)
-          }
-          if (!cols.includes('doc_encoding')) {
-            await driver.execRaw(`ALTER TABLE page_revisions ADD COLUMN doc_encoding TEXT NOT NULL DEFAULT 'full'`)
-          }
-        }
-        this.ensuredDrivers.add(driver)
-      })().finally(() => {
-        this.ensuringDrivers.delete(driver)
-      })
-      this.ensuringDrivers.set(driver, pending)
-    }
-    await pending
-  }
-
   // ---- Native Async SqlDriverPort APIs (unified SQLite & PostgreSQL) ----
 
   private async materializeFieldAtAsync(
@@ -418,7 +361,6 @@ export class PageRevisionStore {
   ): Promise<PageRevisionSummary | null> {
     const recordId = input.recordId.trim()
     if (!recordId) return null
-    await this.ensureDriverSchemaAsync(driver)
     if (opts?.useOuterTx) {
       return this.recordInTxAsync(driver, recordId, input)
     }
@@ -623,7 +565,6 @@ export class PageRevisionStore {
   }
 
   async listAsync(driver: SqlDriverPort, recordId: string, opts?: { limit?: number; offset?: number }) {
-    await this.ensureDriverSchemaAsync(driver)
     const id = recordId.trim()
     const limit = Math.min(Math.max(Number(opts?.limit) || 50, 1), 200)
     const offset = Math.max(Number(opts?.offset) || 0, 0)
@@ -652,7 +593,6 @@ export class PageRevisionStore {
   }
 
   async getAsync(driver: SqlDriverPort, recordId: string, revisionId: number): Promise<PageRevisionDetail | null> {
-    await this.ensureDriverSchemaAsync(driver)
     const id = recordId.trim()
     const p1 = createSqlParams(driver.dialect)
     const row = await queryOneNativeOrFallback<RawRevisionRow>(

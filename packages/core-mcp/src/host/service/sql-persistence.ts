@@ -1,5 +1,4 @@
 import {
-  bigIntTypeSql,
   bindSql,
   executeNativeOrFallback,
   queryNativeOrFallback,
@@ -9,50 +8,10 @@ import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { normalizeServerConfig, type McpServerConfig } from '../config.ts'
 import type { PersistedConfigMutation, UserEnabledScope } from './types-and-constants.ts'
 
-const ensuredMcpSqlDrivers = new WeakSet<SqlDriverPort>()
-const ensuringMcpSqlDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
-
-export async function ensureMcpSqlTablesAsync(sql: SqlDriverPort): Promise<void> {
-  if (ensuredMcpSqlDrivers.has(sql)) return
-  const inflight = ensuringMcpSqlDrivers.get(sql)
-  if (inflight) return inflight
-  const intType = bigIntTypeSql(sql.dialect)
-  const task = sql
-    .execRaw(`
-      CREATE TABLE IF NOT EXISTS mcp_servers (
-        workspace_id TEXT NOT NULL,
-        server_id TEXT NOT NULL,
-        config_json TEXT NOT NULL,
-        updated_at ${intType} NOT NULL,
-        PRIMARY KEY (workspace_id, server_id)
-      );
-      CREATE INDEX IF NOT EXISTS mcp_servers_workspace ON mcp_servers(workspace_id, server_id);
-
-      CREATE TABLE IF NOT EXISTS mcp_user_enabled (
-        workspace_id TEXT NOT NULL,
-        account_id TEXT NOT NULL,
-        server_id TEXT NOT NULL,
-        enabled ${intType} NOT NULL DEFAULT 0,
-        updated_at ${intType} NOT NULL,
-        PRIMARY KEY (workspace_id, account_id, server_id)
-      );
-      CREATE INDEX IF NOT EXISTS mcp_user_enabled_account ON mcp_user_enabled(workspace_id, account_id);
-    `)
-    .then(() => {
-      ensuredMcpSqlDrivers.add(sql)
-    })
-    .finally(() => {
-      ensuringMcpSqlDrivers.delete(sql)
-    })
-  ensuringMcpSqlDrivers.set(sql, task)
-  return task
-}
-
 export async function queryWorkspaceConfigsSqlAsync(
   sql: SqlDriverPort,
   wsId: string,
 ): Promise<Map<string, McpServerConfig>> {
-  await ensureMcpSqlTablesAsync(sql)
   const q = bindSql(sql.dialect)`SELECT server_id, config_json FROM mcp_servers WHERE workspace_id = ${wsId} ORDER BY server_id ASC`
   const rows = await queryNativeOrFallback<{ server_id: string; config_json: string }>(sql, q.sql, q.params)
   const fresh = new Map<string, McpServerConfig>()
@@ -74,7 +33,6 @@ export async function queryUserEnabledSqlAsync(
   wsId: string,
   accountId: string,
 ): Promise<Map<string, boolean>> {
-  await ensureMcpSqlTablesAsync(sql)
   const q = bindSql(sql.dialect)`SELECT server_id, enabled FROM mcp_user_enabled WHERE workspace_id = ${wsId} AND account_id = ${accountId}`
   const rows = await queryNativeOrFallback<{ server_id: string; enabled: number }>(sql, q.sql, q.params)
   const map = new Map<string, boolean>()
@@ -91,7 +49,6 @@ export async function upsertUserEnabledSqlAsync(
   serverId: string,
   enabled: boolean,
 ): Promise<void> {
-  await ensureMcpSqlTablesAsync(sql)
   const now = Date.now()
   await executeNativeOrFallback(
     sql,
@@ -111,7 +68,6 @@ export async function mutateConfigsSqlTxAsync(
   op: PersistedConfigMutation,
   scope: UserEnabledScope | null,
 ): Promise<void> {
-  await ensureMcpSqlTablesAsync(sql)
   const now = Date.now()
   await sql.transaction(async (tx) => {
     const q = bindSql(tx.dialect)

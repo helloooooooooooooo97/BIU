@@ -7,7 +7,6 @@ import type { BlobStorePort, SqlDriverPort, SqlTx } from '@biu/host-runtime/port
 import { isHashedAssetName, listCasAssetFiles, listDocAssetFiles } from './asset-cas.ts'
 import { parseFrontmatterBody } from './content-refs.ts'
 import {
-  bigIntTypeSql,
   createSqlParams,
   executeBatchInsert,
   executeNativeOrFallback,
@@ -20,8 +19,6 @@ function quotePgIdentifier(ident: string): string {
 
 export { parseFrontmatterBody }
 
-const ensuredCandidatesDrivers = new WeakSet<SqlDriverPort>()
-const ensuringCandidatesDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
 const BLOCK_ASSET_KEY_RE = /"(?:file|dataFile|src|href|bgm|poster|cover|url|audio|video|image|script|tracks)"/
 const HASHED_ASSET_PATTERN = /\b[0-9a-f]{64}\.[a-z0-9]{1,12}\b/gi
 const GC_BATCH_CHUNK = 200
@@ -171,29 +168,6 @@ function discoverShardSqliteTargets(
   return out.sort((a, b) => a.path.localeCompare(b.path))
 }
 
-async function ensureCandidatesAsync(sql: SqlDriverPort): Promise<void> {
-  if (ensuredCandidatesDrivers.has(sql)) return
-  const inflight = ensuringCandidatesDrivers.get(sql)
-  if (inflight) return inflight
-  const intType = bigIntTypeSql(sql.dialect)
-  const task = sql
-    .execRaw(`
-      CREATE TABLE IF NOT EXISTS gc_candidates (
-        name TEXT PRIMARY KEY,
-        first_seen ${intType} NOT NULL,
-        last_seen ${intType} NOT NULL
-      )
-    `)
-    .then(() => {
-      ensuredCandidatesDrivers.add(sql)
-    })
-    .finally(() => {
-      ensuringCandidatesDrivers.delete(sql)
-    })
-  ensuringCandidatesDrivers.set(sql, task)
-  return task
-}
-
 export async function listGcCandidatesAsync(sql: SqlDriverPort): Promise<
   Array<{
     name: string
@@ -201,7 +175,6 @@ export async function listGcCandidatesAsync(sql: SqlDriverPort): Promise<
     last_seen: number
   }>
 > {
-  await ensureCandidatesAsync(sql)
   const rows = await sql.query<{ name: string; first_seen: number | string; last_seen: number | string }>(
     'SELECT name, first_seen, last_seen FROM gc_candidates ORDER BY first_seen',
   )
@@ -515,7 +488,6 @@ export async function liveAssetNamesAsync(
 }
 
 async function loadExistingCandidatesAsync(sql: SqlDriverPort): Promise<Map<string, number>> {
-  await ensureCandidatesAsync(sql)
   const rows = await sql.query<{ name: string; first_seen: number | string }>(
     'SELECT name, first_seen FROM gc_candidates',
   )
@@ -801,7 +773,6 @@ export async function gcCasAssetsAsync(opts: GcAssetsOptions) {
   const plan = await planGcAsync(opts)
   const sql = opts.sql
   if (plan.toDrop.length > 0 || plan.toUpsert.length > 0) {
-    await ensureCandidatesAsync(sql)
     await sql.transaction(async (tx) => {
       await deleteGcCandidatesBatchAsync(tx, plan.toDrop)
       await upsertGcCandidatesBatchAsync(tx, plan.toUpsert, now)
