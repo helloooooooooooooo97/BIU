@@ -79,10 +79,10 @@ export async function buildDetachedListingAsync(
 }
 
 type UserPluginInstallRow = NonNullable<
-  Awaited<ReturnType<StoreAccountStore['getUserPluginInstallAsync']>>
+  Awaited<ReturnType<NonNullable<StoreAccountStore['getUserPluginInstallAsync']>>>
 >
 type PublicPluginReleaseRow = Awaited<
-  ReturnType<StoreAccountStore['listPublicPluginReleasesAsync']>
+  ReturnType<NonNullable<StoreAccountStore['listPublicPluginReleasesAsync']>>
 >[number]
 
 function applyLocalViewerOverlay(
@@ -953,6 +953,7 @@ export async function reviewPublicPluginSubmissionOp(
   if (typeof account?.reviewPublicPluginSubmissionAsync !== 'function') {
     throw new Error('当前运行环境未启用账号服务')
   }
+  const reviewSubmission = account.reviewPublicPluginSubmissionAsync.bind(account)
   const reviewerId = currentAccountId() || 'superadmin'
   const runReview = async () => {
     const reviewOpts = {
@@ -961,7 +962,7 @@ export async function reviewPublicPluginSubmissionOp(
       reviewNote: opts.reviewNote,
       reviewerId,
     }
-    const reviewed = await account.reviewPublicPluginSubmissionAsync(submissionId, reviewOpts)
+    const reviewed = await reviewSubmission(submissionId, reviewOpts)
     if (opts.approve && opts.promoteBuiltin) {
       await store.withPluginOpLock(reviewed.pluginId, async () => {
         await store.versionStore.markReleaseBuiltinAsync(reviewed.pluginId, reviewed.versionHash)

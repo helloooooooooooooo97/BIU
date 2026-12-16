@@ -1,4 +1,4 @@
-import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
+import type { AccountStorePort, SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import type { ResourceActivationStore } from '@biu/host-storage/activation'
 import type { AuthorizationService, ResourcePolicyInput, ResourceRole, WorkspaceRole } from './authorization.ts'
 import {
@@ -70,7 +70,7 @@ export {
   type WorkspacePermissionPolicy,
 }
 
-export class CollabStore {
+export class CollabStore implements AccountStorePort {
   readonly authorization: AuthorizationService
   readonly activations: ResourceActivationStore
   readonly sql: SqlDriverPort

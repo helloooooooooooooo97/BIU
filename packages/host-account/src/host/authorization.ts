@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
+import type { AuthorizationPort, SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { currentAccountId } from '@biu/host-runtime/data-paths'
 import {
   collectionScanKey,
@@ -99,7 +99,7 @@ function setBoundedAuthz<K, V>(map: Map<K, V>, key: K, value: V, max: number) {
   map.set(key, value)
 }
 
-export class AuthorizationService {
+export class AuthorizationService implements AuthorizationPort {
   private memberViewMatcher?: MemberViewMatcher
   private memberViewMatcherAsync?: MemberViewMatcherAsync
   private memberViewLockChecker?: MemberViewLockChecker

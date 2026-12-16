@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Context } from 'cordis'
-import { getAccountService } from '@biu/host-account'
+import { getAccountPort } from '@biu/host-runtime/ports'
 import { localizePluginMetadata, readPluginLocales } from '@biu/host-hub'
 import {
   buildCorsHeaders,
@@ -302,7 +302,7 @@ export function registerPluginStoreRoutes(ctx: Context, store: PluginStoreServic
     const workspaceId = currentRequestWorkspaceId()
     const locale = parseRequestLocale(route.req)
     route.res.setHeader('vary', mergeVaryHeader(route.res.getHeader('vary'), 'Accept-Language, X-Biu-Locale'))
-    const account = getAccountService(ctx)?.store
+    const account = getAccountPort(ctx)?.store
     const isMember =
       accountId && workspaceId && typeof account?.isMemberAsync === 'function'
         ? await account.isMemberAsync(accountId, workspaceId)

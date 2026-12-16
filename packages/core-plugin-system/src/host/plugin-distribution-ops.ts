@@ -363,7 +363,7 @@ export async function importPluginZipOp(
       !isBuiltinTarget && workspaceId ? { scope: 'workspace', workspaceId } : { scope: 'global' },
     )
 
-    let submission: Awaited<ReturnType<StoreAccountStore['submitPublicPluginAsync']>> | undefined
+    let submission: Awaited<ReturnType<NonNullable<StoreAccountStore['submitPublicPluginAsync']>>> | undefined
     if (opts?.submitPublic) {
       submission = await store.submitPublicPlugin(id, codeVersion, opts.note)
     }

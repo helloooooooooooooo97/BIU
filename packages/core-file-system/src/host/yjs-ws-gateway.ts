@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
-import { getAccountService } from '@biu/host-account'
 import {
   currentAccountId,
   currentRequestWorkspaceId,
@@ -11,8 +10,10 @@ import {
   runWithRequestWorkspace,
 } from '@biu/host-runtime/data-paths'
 import {
+  getAccountPort,
   getRealtimePort,
   getSqlDriverPort,
+  type AuthorizationPort,
   type RealtimeBusPort,
   type RealtimeMessage,
   type SqlDriverPort,
@@ -1057,10 +1058,10 @@ export function createYjsWsGateway(
     }
   }
 
-  let boundAuth: ReturnType<typeof getAccountService> extends { authorization: infer A } | undefined ? A | null : unknown = null
+  let boundAuth: AuthorizationPort | null = null
   let unbindAuth: (() => void) | undefined
   const bindAuthorization = () => {
-    const auth = getAccountService(ctx)?.authorization
+    const auth = getAccountPort(ctx)?.authorization
     if (!auth || auth === boundAuth || typeof auth.onInvalidate !== 'function') return
     unbindAuth?.()
     boundAuth = auth

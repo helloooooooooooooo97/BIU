@@ -5,12 +5,11 @@ import {
 import { blockRowsToDoc, formatBlockTreeOutline } from '@biu/type-file-system/editor-doc'
 import { uint8ToBase64 } from '@biu/type-file-system/yjs-wire'
 import { currentAccountId, currentPromptLocale, currentRequestWorkspaceId, runWithPromptLocale } from '@biu/host-runtime/data-paths'
-import { getAccountService } from '@biu/host-account'
 import { parseContractBody, sendValidationError } from '@biu/host-http/contract-route'
 import { parseOptionalRequestLocale } from '@biu/host-http/locale'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
-import { getRealtimePort, getToolsPort } from '@biu/host-runtime/ports'
+import { getAccountPort, getRealtimePort, getToolsPort } from '@biu/host-runtime/ports'
 import { asPublicProfileAsync, writeWorkspaceProfileAsync } from './workspace-profile.ts'
 import {
   PAGES_COLLECTION_PATH,
@@ -37,7 +36,7 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
     let dataLocation: 'device' | 'cloud' = getRuntimePolicy().hostMode === 'cloud' ? 'cloud' : 'device'
     let accountPrefs: Record<string, unknown> | null = null
     try {
-      const account = getAccountService(ctx)
+      const account = getAccountPort(ctx)
       const policy = getRuntimePolicy()
       const workspaceId =
         currentRequestWorkspaceId() ||
@@ -92,7 +91,7 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
       let resolvedWorkspaceId = currentRequestWorkspaceId()
       let savedAccountPrefs: Record<string, unknown> | null = null
       if (actorId) {
-        const account = getAccountService(ctx)
+        const account = getAccountPort(ctx)
         const workspaceId =
           resolvedWorkspaceId ||
           (policy.allowImplicitActiveWorkspace && account?.store?.activeWorkspaceIdAsync
