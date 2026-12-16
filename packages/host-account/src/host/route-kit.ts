@@ -2,7 +2,7 @@ import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
 import { createSqlParams, executeNativeOrFallback } from '@biu/host-storage/sql-portable'
 import { getCloudBridgePort, getSqlDriverPort } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import type { RouteContext, RouteScope } from '@biu/types/http'
 import { CollabError } from './store.ts'
 import type { AccountService } from './account-service.ts'
@@ -15,7 +15,7 @@ export function isSecureAccountCookie(req: IncomingMessage): boolean {
     .toLowerCase()
   if (forwardedProto === 'https') return true
   if ((req.socket as { encrypted?: boolean } | undefined)?.encrypted === true) return true
-  return getRuntimePolicy().hostMode === 'cloud'
+  return getRuntimeCapabilities().isCloudMode
 }
 
 export function buildAccountCookie(req: IncomingMessage, token: string, opts?: { maxAge?: number }): string {
@@ -84,7 +84,7 @@ export async function purgeSessionEventsAsync(
   if (!driver) return
   // On PostgreSQL, `dropWorkspace(workspaceId)` already dropped the workspace events schema CASCADE;
   // also clean up any legacy rows in the root events schema without touching SQLite files.
-  const eventsDriver = driver.dialect === 'postgres' ? driver.forEvents() : driver.forEvents(workspaceId)
+  const eventsDriver = driver.isDistributed ? driver.forEvents() : driver.forEvents(workspaceId)
   try {
     const b = createSqlParams(eventsDriver.dialect)
     const pred = b.inList(sessionIds)

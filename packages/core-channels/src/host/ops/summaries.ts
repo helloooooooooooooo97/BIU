@@ -1,4 +1,4 @@
-import { castBigIntSql, createSqlParams, queryNativeOrFallback } from '@biu/host-storage/sql-portable'
+import { castBigIntSql, createSqlParams, queryNativeOrFallback, sqlBatchChunkSize } from '@biu/host-storage/sql-portable'
 import {
   computeChannelShareScope,
   normalizeChannelKind,
@@ -30,6 +30,7 @@ export async function buildSummariesBatchAsync(
   const wsId = rows[0]!.workspace_id
   const driver = ops.wsDriver(wsId)
   const dialect = driver.dialect
+  const chunkSize = sqlBatchChunkSize(driver)
   const channelIds = rows.map((r) => r.id)
 
   // 1. Batch members
@@ -41,7 +42,7 @@ export async function buildSummariesBatchAsync(
     else missingMemberChIds.push(id)
   }
   if (missingMemberChIds.length > 0) {
-    for (const idChunk of chunkArray(missingMemberChIds, dialect === 'postgres' ? 2000 : 400)) {
+    for (const idChunk of chunkArray(missingMemberChIds, chunkSize)) {
       const p = createSqlParams(dialect)
       const allMembers = await queryNativeOrFallback<MemberRow>(
         driver,
@@ -66,7 +67,7 @@ export async function buildSummariesBatchAsync(
     string,
     { text?: string; attachments_json?: string; meta_json?: string; deleted_at?: number; created_at?: number }
   >()
-  for (const idChunk of chunkArray(channelIds, dialect === 'postgres' ? 2000 : 400)) {
+  for (const idChunk of chunkArray(channelIds, chunkSize)) {
     const p = createSqlParams(dialect)
     const lastRows = await queryNativeOrFallback<{
       channel_id: string
@@ -172,7 +173,7 @@ export async function buildSummariesBatchAsync(
 
   // 4. Followed sidebar threads
   const threadsByChannel = new Map<string, ChannelSidebarThreadItem[]>()
-  for (const idChunk of chunkArray(channelIds, dialect === 'postgres' ? 2000 : 400)) {
+  for (const idChunk of chunkArray(channelIds, chunkSize)) {
     const p = createSqlParams(dialect)
     const v1 = p.add(viewerAccountId)
     const inClause = p.inList(idChunk, 'text')

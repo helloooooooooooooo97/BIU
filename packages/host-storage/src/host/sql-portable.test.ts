@@ -31,6 +31,8 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
   rawSql,
+  sqlBatchChunkSize,
+  sqlTableExists,
   strposSql,
   toByteParam,
   toUint8Array,
@@ -498,4 +500,102 @@ test('PostgresSqlDriver workspace scoping shares one pool, switches search_path 
 
   await driver.close()
   assert.equal(endCalls, 1)
+})
+
+test('sqlBatchChunkSize returns dialect-appropriate chunk sizes for all presets and custom limits', () => {
+  const pgDriver = { dialect: 'postgres' as const }
+  const sqliteDriver = { dialect: 'sqlite' as const }
+
+  // Default preset
+  assert.equal(sqlBatchChunkSize(pgDriver), 2000)
+  assert.equal(sqlBatchChunkSize(sqliteDriver), 400)
+  assert.equal(sqlBatchChunkSize('postgres'), 2000)
+  assert.equal(sqlBatchChunkSize('sqlite'), 400)
+
+  // Default preset with custom sqliteFallback
+  assert.equal(sqlBatchChunkSize(pgDriver, 'default', 200), 2000)
+  assert.equal(sqlBatchChunkSize(sqliteDriver, 'default', 200), 200)
+
+  // Large preset
+  assert.equal(sqlBatchChunkSize(pgDriver, 'large'), 5000)
+  assert.equal(sqlBatchChunkSize(sqliteDriver, 'large'), 400)
+  assert.equal(sqlBatchChunkSize(sqliteDriver, 'large', 300), 300)
+
+  // Unbounded-PG preset (single query on PG, chunked on SQLite)
+  assert.equal(sqlBatchChunkSize(pgDriver, 'unbounded-pg', 500), Number.MAX_SAFE_INTEGER)
+  assert.equal(sqlBatchChunkSize(sqliteDriver, 'unbounded-pg', 500), 500)
+  assert.equal(sqlBatchChunkSize(sqliteDriver, 'unbounded-pg'), 400)
+
+  // Explicit { pg, sqlite } limits and clamping to >= 1
+  assert.equal(sqlBatchChunkSize(pgDriver, { pg: 2000, sqlite: 200 }), 2000)
+  assert.equal(sqlBatchChunkSize(sqliteDriver, { pg: 2000, sqlite: 200 }), 200)
+  assert.equal(sqlBatchChunkSize(sqliteDriver, { pg: 100, sqlite: 0 }), 1)
+  assert.equal(sqlBatchChunkSize(pgDriver, { pg: -5, sqlite: 10 }), 1)
+  assert.equal(sqlBatchChunkSize(sqliteDriver, 'default', 0), 1)
+})
+
+test('inListSql supports sqliteJsonEachThreshold for large text lists on SQLite without affecting PG or non-text', () => {
+  const small = ['a', 'b', 'c']
+  const large = ['a', 'b', 'c', 'd']
+
+  // At or below threshold -> standard IN (?, ?, ?)
+  assert.deepEqual(inListSql('sqlite', small, 1, 'text', { sqliteJsonEachThreshold: 3 }), {
+    sql: 'IN (?, ?, ?)',
+    params: ['a', 'b', 'c'],
+    nextParamIdx: 4,
+  })
+
+  // Above threshold -> json_each(?)
+  assert.deepEqual(inListSql('sqlite', large, 2, 'text', { sqliteJsonEachThreshold: 3 }), {
+    sql: 'IN (SELECT value FROM json_each(?))',
+    params: [JSON.stringify(large)],
+    nextParamIdx: 3,
+  })
+
+  // Non-text array type does NOT use json_each
+  assert.deepEqual(inListSql('sqlite', [1, 2, 3, 4], 1, 'bigint', { sqliteJsonEachThreshold: 2 }), {
+    sql: 'IN (?, ?, ?, ?)',
+    params: [1, 2, 3, 4],
+    nextParamIdx: 5,
+  })
+
+  // PostgreSQL always uses = ANY($N::text[])
+  assert.deepEqual(inListSql('postgres', large, 2, 'text', { sqliteJsonEachThreshold: 1 }), {
+    sql: '= ANY($2::text[])',
+    params: [large],
+    nextParamIdx: 3,
+  })
+})
+
+test('sqlTableExists checks sqlite_master on SQLite and to_regclass on PostgreSQL', async () => {
+  // Real SQLite execution
+  const dir = mkdtempSync(join(tmpdir(), 'sql-table-exists-'))
+  const driver = new SqliteAsyncDriver({ path: join(dir, 'biu.sqlite') })
+  try {
+    await driver.execRaw('CREATE TABLE IF NOT EXISTS probe_table (id TEXT PRIMARY KEY)')
+    assert.equal(await sqlTableExists(driver, 'probe_table'), true)
+    assert.equal(await sqlTableExists(driver, 'missing_table'), false)
+  } finally {
+    await driver.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+
+  // PostgreSQL catalog query path
+  const pgCalls: Array<{ sql: string; params: readonly unknown[] | undefined }> = []
+  const pgConn = {
+    dialect: 'postgres' as const,
+    async queryOne<T>() {
+      return null as T | null
+    },
+    async queryOneNative<T>(sql: string, params?: readonly unknown[]) {
+      pgCalls.push({ sql, params })
+      const tbl = params?.[0]
+      return (tbl === 'pages' ? { reg: 'public.pages' } : { reg: null }) as T
+    },
+  }
+  assert.equal(await sqlTableExists(pgConn, 'pages'), true)
+  assert.equal(await sqlTableExists(pgConn, 'no_such_table'), false)
+  assert.equal(pgCalls.length, 2)
+  assert.ok(pgCalls[0]!.sql.includes('to_regclass'))
+  assert.deepEqual(pgCalls[0]!.params, ['pages'])
 })

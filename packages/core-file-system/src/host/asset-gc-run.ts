@@ -57,11 +57,10 @@ function resolveWorkspaceSql(hooks: AssetGcHooks): SqlDriverPort {
 
 function assetGcContext(hooks: AssetGcHooks): GcCasAssetsOpts {
   const sql = resolveWorkspaceSql(hooks)
-  const isPostgres = sql.dialect === 'postgres'
   return {
     sql,
     assetsDir: hooks.assetsDir,
-    ...(!isPostgres && hooks.sqlitePath ? workspaceFromSqlite(hooks.sqlitePath) : {}),
+    ...(!sql.isDistributed && hooks.sqlitePath ? workspaceFromSqlite(hooks.sqlitePath) : {}),
     ...(hooks.blob ? { blob: hooks.blob } : {}),
   }
 }

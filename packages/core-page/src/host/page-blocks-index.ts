@@ -29,6 +29,7 @@ import {
   executeNativeOrFallback,
   queryNativeOrFallback,
   queryOneNativeOrFallback,
+  sqlBatchChunkSize,
 } from '@biu/host-storage/sql-portable'
 import type { ObservabilityPort, SqlDriverPort } from '@biu/host-runtime/ports'
 import type { PagesStore, PageRow } from './store.ts'
@@ -788,7 +789,7 @@ export class PageBlocksIndex {
       ids.add(parsed.pageId)
     }
     const dataById = new Map<string, string>()
-    const CHUNK = driver.dialect === 'postgres' ? 5000 : 400
+    const CHUNK = sqlBatchChunkSize(driver, 'large')
     for (const [collection, idSet] of byCol) {
       const pageIds = [...idSet]
       const fetchedIds = new Set<string>()

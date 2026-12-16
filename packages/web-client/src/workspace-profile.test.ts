@@ -3,8 +3,10 @@ import assert from 'node:assert/strict'
 import {
   hydrateWorkspaceProfile,
   resetWorkspaceProfileHydrate,
+  subscribeWorkspaceProfile,
   writeWorkspaceProfile,
 } from './workspace-profile.ts'
+import { emitAppEvent } from './app-events.ts'
 
 test('hydrateWorkspaceProfile shares one in-flight GET', async () => {
   resetWorkspaceProfileHydrate()
@@ -85,4 +87,21 @@ test('writeWorkspaceProfile skips dispatching biu:workspace-profile when profile
       Object.defineProperty(globalThis, 'window', { configurable: true, value: prevWindow })
     }
   }
+})
+
+test('subscribeWorkspaceProfile receives typed biu:workspace-profile events and unsubscribes cleanly', () => {
+  let calls = 0
+  const off = subscribeWorkspaceProfile(() => {
+    calls += 1
+  })
+  try {
+    writeWorkspaceProfile({ name: 'Grace', avatar: 'g.png', hydrated: true })
+    assert.equal(calls, 1)
+    emitAppEvent('biu:workspace-profile')
+    assert.equal(calls, 2)
+  } finally {
+    off()
+    writeWorkspaceProfile({ name: '', avatar: '', accountId: '', email: '', fallbackName: '', hydrated: false })
+  }
+  assert.equal(calls, 2)
 })

@@ -1,11 +1,13 @@
 import type { SqlDialect, SqlDriverPort } from '@biu/host-runtime/ports'
 import {
+  caseInsensitiveCmpSql,
   caseInsensitiveOrderSql,
   createSqlParams,
   inListSql,
   placeholder,
   queryNativeOrFallback,
   queryOneNativeOrFallback,
+  sqlTableExists,
 } from '@biu/host-storage/sql-portable'
 import type {
   CollectionGroupBucket,
@@ -138,17 +140,28 @@ function compileFrag(dialect: SqlDialect, f: SqlFrag): { sql: string; params: un
     if (atom.kind === 'param') {
       params.push(atom.value)
       out += placeholder(dialect, params.length)
-    } else if (dialect === 'sqlite' && atom.values.length > 250 && (atom.pgType ?? 'text') === 'text') {
-      params.push(JSON.stringify(atom.values))
-      out += `IN (SELECT value FROM json_each(${placeholder(dialect, params.length)}))`
     } else {
-      const res = inListSql(dialect, atom.values, params.length + 1, atom.pgType ?? 'text')
+      const res = inListSql(dialect, atom.values, params.length + 1, atom.pgType ?? 'text', {
+        sqliteJsonEachThreshold: 250,
+      })
       for (const item of res.params) params.push(item)
       out += res.sql
     }
     out += f.parts[i + 1] ?? ''
   }
   return { sql: out, params }
+}
+
+function caseInsensitiveCmpFrag(
+  dialect: SqlDialect,
+  lhs: string,
+  op: '=' | '!=' | '<>' | '<' | '<=' | '>' | '>=',
+  rhsVal: unknown,
+): SqlFrag {
+  const sentinel = '\0__RHS__\0'
+  const expr = caseInsensitiveCmpSql(dialect, lhs, op, sentinel)
+  const [before = '', after = ''] = expr.split(sentinel)
+  return { parts: [before, after], atoms: [pVal(rhsVal)] }
 }
 
 function parseTagFlatKey(key: string): { packId: string; fieldKey: string } | null {
@@ -213,21 +226,7 @@ async function hasTableAsync(driver: SqlDriverPort, name: string): Promise<boole
   if (cached !== undefined) return cached
   let exists = false
   try {
-    if (driver.dialect === 'postgres') {
-      const row = await queryOneNativeOrFallback<{ reg?: string | null }>(
-        driver,
-        `SELECT to_regclass(current_schema() || '.' || $1)::text AS reg`,
-        [name],
-      )
-      exists = Boolean(row?.reg)
-    } else {
-      const row = await queryOneNativeOrFallback<{ ok?: number }>(
-        driver,
-        `SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1`,
-        [name],
-      )
-      exists = Boolean(row)
-    }
+    exists = await sqlTableExists(driver, name)
   } catch {
     exists = false
   }
@@ -875,10 +874,9 @@ function buildKeysetPredFrag(
   if (orderPlan.primaryIsNumeric && typeof cursor.value !== 'number') return null
   const col = orderPlan.primaryKeysetCol
   if (orderPlan.primaryKeysetCaseInsensitive) {
-    if (dialect === 'postgres') {
-      return frag`(lower(${col}) ${op} lower(${pVal(cursor.value)}) OR (lower(${col}) = lower(${pVal(cursor.value)}) AND p.id ${op} ${pVal(cursor.id)}))`
-    }
-    return frag`(${col} COLLATE NOCASE ${op} ${pVal(cursor.value)} OR (${col} COLLATE NOCASE = ${pVal(cursor.value)} AND p.id ${op} ${pVal(cursor.id)}))`
+    const cmpPrimary = caseInsensitiveCmpFrag(dialect, col, op, cursor.value)
+    const cmpTie = caseInsensitiveCmpFrag(dialect, col, '=', cursor.value)
+    return frag`(${cmpPrimary} OR (${cmpTie} AND p.id ${op} ${pVal(cursor.id)}))`
   }
   return frag`(${col} ${op} ${pVal(cursor.value)} OR (${col} = ${pVal(cursor.value)} AND p.id ${op} ${pVal(cursor.id)}))`
 }

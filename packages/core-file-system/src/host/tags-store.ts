@@ -12,6 +12,7 @@ import {
   executeNativeOrFallback,
   queryNativeOrFallback,
   queryOneNativeOrFallback,
+  sqlBatchChunkSize,
   strposSql,
 } from '@biu/host-storage/sql-portable'
 import {
@@ -619,7 +620,6 @@ export class TagStore {
           await driver.execRaw('ALTER TABLE tags ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0')
         }
         await driver.execRaw('UPDATE tags SET created_at = updated_at WHERE created_at = 0 AND updated_at > 0')
-        const valTextIdxExpr = driver.dialect === 'postgres' ? 'left(val_text, 256)' : 'val_text'
         await driver.execRaw(`
           CREATE TABLE IF NOT EXISTS tag_group_fields (
             collection TEXT NOT NULL, field TEXT NOT NULL, signature TEXT NOT NULL,
@@ -639,9 +639,9 @@ export class TagStore {
             val_num REAL,
             PRIMARY KEY (collection, pack_id, field_key, record_id)
           );
-          CREATE INDEX IF NOT EXISTS tag_attr_text ON tag_attr_index(collection, pack_id, field_key, ${valTextIdxExpr}, record_id);
+          CREATE INDEX IF NOT EXISTS tag_attr_text ON tag_attr_index(collection, pack_id, field_key, val_text, record_id);
           CREATE INDEX IF NOT EXISTS tag_attr_num ON tag_attr_index(collection, pack_id, field_key, val_num, record_id);
-          CREATE INDEX IF NOT EXISTS tag_attr_pack_field_val ON tag_attr_index(pack_id, field_key, ${valTextIdxExpr});
+          CREATE INDEX IF NOT EXISTS tag_attr_pack_field_val ON tag_attr_index(pack_id, field_key, val_text);
         `)
         const badCheck = await queryOneNativeOrFallback<{ ok: number }>(
           driver,
@@ -992,7 +992,7 @@ export class TagStore {
     const unique = [...new Set(recordIds.filter(Boolean))]
     if (!unique.length) return out
     for (const id of unique) out.set(id, null)
-    const chunkSize = driver.dialect === 'postgres' ? unique.length : BATCH_IN_CHUNK
+    const chunkSize = sqlBatchChunkSize(driver, 'unbounded-pg', BATCH_IN_CHUNK)
     for (let i = 0; i < unique.length; i += chunkSize) {
       const slice = unique.slice(i, i + chunkSize)
       const p = createSqlParams(driver.dialect)
@@ -1017,7 +1017,7 @@ export class TagStore {
     const unique = [...new Set(recordIds.filter(Boolean))]
     if (!unique.length) return out
     for (const id of unique) out.set(id, null)
-    const chunkSize = driver.dialect === 'postgres' ? unique.length : BATCH_IN_CHUNK
+    const chunkSize = sqlBatchChunkSize(driver, 'unbounded-pg', BATCH_IN_CHUNK)
     for (let i = 0; i < unique.length; i += chunkSize) {
       const slice = unique.slice(i, i + chunkSize)
       const p = createSqlParams(driver.dialect)
@@ -1042,7 +1042,7 @@ export class TagStore {
     const unique = [...new Set(recordIds.filter(Boolean))]
     if (!unique.length) return out
     for (const id of unique) out.set(id, null)
-    const chunkSize = driver.dialect === 'postgres' ? unique.length : BATCH_IN_CHUNK
+    const chunkSize = sqlBatchChunkSize(driver, 'unbounded-pg', BATCH_IN_CHUNK)
     for (let i = 0; i < unique.length; i += chunkSize) {
       const slice = unique.slice(i, i + chunkSize)
       const p = createSqlParams(driver.dialect)
@@ -1333,7 +1333,7 @@ export class TagStore {
 
     const groupTotals = new Map<string, number>()
     let filledCount = 0
-    const chunkSize = driver.dialect === 'postgres' ? uniqueIds.length : BATCH_IN_CHUNK
+    const chunkSize = sqlBatchChunkSize(driver, 'unbounded-pg', BATCH_IN_CHUNK)
     for (let i = 0; i < uniqueIds.length; i += chunkSize) {
       const slice = uniqueIds.slice(i, i + chunkSize)
       const p1 = createSqlParams(driver.dialect)
@@ -1506,7 +1506,7 @@ export class TagStore {
 
     const curDriver = this.ensureDriver()
     let ids: Set<string>
-    if (curDriver.dialect === 'sqlite' && wsScope) {
+    if (!curDriver.isDistributed && wsScope) {
       // Desktop sharded SQLite: workspace shard overrides legacy base SQLite.
       // Any record explicitly live in the shard (`deleted_at IS NULL`) overrides a stale
       // soft-delete marker in the base file so restored records never stay hidden.
@@ -1557,7 +1557,7 @@ export class TagStore {
     const curDriver = this.ensureDriver()
     await this.metaStore.restoreDeletedAsync(collection, recordId, curDriver)
     const wsScope = currentRequestWorkspaceId().trim()
-    if (curDriver.dialect === 'sqlite' && wsScope) {
+    if (!curDriver.isDistributed && wsScope) {
       const baseDriver = this.driverFor('')
       if (baseDriver && baseDriver !== curDriver) {
         try {

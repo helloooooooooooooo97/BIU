@@ -4,7 +4,7 @@ import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { superAdminEmail, superAdminPassword } from '@biu/host-runtime/env'
 import { ResourceActivationStore } from '@biu/host-storage/activation'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { AuthorizationService, type ResourceRole, type WorkspaceRole } from './authorization.ts'
 import {
   agentShareRoleCeiling,
@@ -488,7 +488,7 @@ export class StoreCore {
   }
 
   private async ensureBuiltInRootAsync(now = Date.now()): Promise<boolean> {
-    if (getRuntimePolicy().hostMode !== 'cloud') return false
+    if (!getRuntimeCapabilities().isCloudMode) return false
     const email = superAdminEmail()
     const existing = await this.sql.queryOne<{ id?: string }>(
       `SELECT id FROM accounts WHERE lower(email) = ? LIMIT 1`,

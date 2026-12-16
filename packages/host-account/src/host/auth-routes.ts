@@ -1,5 +1,5 @@
 import type { Context } from 'cordis'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { getRealtimePort } from '@biu/host-runtime/ports'
 import { buildCorsHeaders, matchesIfNoneMatch, sendNotModified } from '@biu/host-http'
 import { parseContractBody, sendValidationError } from '@biu/host-http/contract-route'
@@ -334,7 +334,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
         ...me,
         name: wp ? (wp.name || wp.fallbackName || me.name) : me.name,
         avatar: toAccountAvatarUrl(rawAvatar ?? '', me.id, avatarWorkspaceId),
-        online: getRuntimePolicy().hostMode === 'cloud',
+        online: getRuntimeCapabilities().isCloudMode,
         isSuperAdmin: await account.store.isSuperAdminAsync(me.id),
       })
     },
@@ -356,7 +356,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
       })
       route.send(200, {
         ...updated,
-        online: getRuntimePolicy().hostMode === 'cloud',
+        online: getRuntimeCapabilities().isCloudMode,
         isSuperAdmin: await account.store.isSuperAdminAsync(me.id),
       })
     },

@@ -3,6 +3,16 @@
  * Preserves full wire-compatibility with `window.dispatchEvent` / `window.addEventListener`
  * while giving every `biu:*`, `fsdb:*`, and `ws/*` event a single typed registry.
  */
+export interface WorkspaceProfileEventDetail {
+  name?: string
+  avatar?: string
+  accountId?: string
+  email?: string
+  fallbackName?: string
+  hydrated?: boolean
+  [key: string]: unknown
+}
+
 export interface StarredChangeEventDetail {
   starredViews?: Array<{ path: string; viewId: string; name?: string }>
   starredRecords?: Array<{ path: string; recordId: string; label?: string; emoji?: string }>
@@ -62,7 +72,7 @@ export interface WsReconnectEventDetail {
 export interface BiuEventMap {
   // Account & workspace
   'biu:account-token': { token?: string; action?: string } | undefined
-  'biu:workspace-profile': Record<string, unknown> | undefined
+  'biu:workspace-profile': WorkspaceProfileEventDetail | undefined
   'biu:workspace-meta': { workspaceId?: string; name?: string; avatar?: string } | undefined
   'biu:workspace-switch': { workspaceId?: string } | undefined
   'biu:notices-change': Record<string, unknown> | undefined
@@ -179,6 +189,8 @@ export function emitAppEvent<K extends BiuEventName>(
     detail === undefined ? new CustomEvent(type) : new CustomEvent(type, { detail }),
   )
 }
+
+export const dispatchAppEvent = emitAppEvent
 
 /** 将同一帧内重复触发的通知类事件合并为单次派发，避免多屏联动重渲染风暴。 */
 export function emitAppEventCoalesced<K extends BiuEventName>(

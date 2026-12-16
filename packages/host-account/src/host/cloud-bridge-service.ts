@@ -1,7 +1,7 @@
 import { Service, type Context } from 'cordis'
 import { hostRemoteOrigin } from '@biu/host-runtime/env'
 import { currentAccountId } from '@biu/host-runtime/data-paths'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
   getObservabilityPort,
   type CloudBridgePort,
@@ -574,7 +574,7 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
   }
 
   workspaceLocation(workspaceId: string): 'device' | 'cloud' {
-    if (getRuntimePolicy().hostMode === 'cloud') return 'cloud'
+    if (getRuntimeCapabilities().isCloudMode) return 'cloud'
     const wsId = String(workspaceId ?? '').trim()
     if (!wsId) return 'device'
     const cached = this.workspacePlaceCache.get(wsId)

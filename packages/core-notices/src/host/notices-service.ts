@@ -3,7 +3,7 @@ import { dataPath } from '@biu/host-storage/data-dir'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import { currentTenantScope, dataHome } from '@biu/host-runtime/data-paths'
 import { getHttpPort, getSqlDriverPort, type SqlDriverPort } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { noticesCollection } from './notices-collection.ts'
 import { NoticesStore, type NoticeInput, type NoticesStoreOpenOptions } from './notices-store.ts'
 
@@ -13,7 +13,7 @@ export class NoticesService extends Service {
   constructor(ctx: Context) {
     super(ctx, 'notices')
     const attachOptions = (driver: SqlDriverPort): NoticesStoreOpenOptions | undefined =>
-      driver.dialect === 'sqlite' && !isVitestRuntime() && getRuntimePolicy().hostMode !== 'cloud'
+      !driver.isDistributed && !isVitestRuntime() && getRuntimeCapabilities().allowLocalDiskState
         ? { legacyJsonPath: dataPath(dataHome(), 'notices.json') }
         : undefined
     const initialDriver = getSqlDriverPort(ctx)

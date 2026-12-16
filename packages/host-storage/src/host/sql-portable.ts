@@ -6,6 +6,36 @@ import type { SqlDialect, SqlRow, SqlRunResult, SqlTx } from '@biu/host-runtime/
  */
 export const BATCH_INSERT_MAX_PARAMS = 30_000
 
+export type SqlBatchChunkPreset =
+  | 'default'
+  | 'large'
+  | 'unbounded-pg'
+  | { readonly pg: number; readonly sqlite: number }
+
+/**
+ * Returns a dialect-appropriate `IN (...)` / `= ANY($N::type[])` batch chunk size:
+ * - `'default'` (default): 2,000 on PostgreSQL, `sqliteFallback ?? 400` on SQLite
+ * - `'large'`: 5,000 on PostgreSQL, `sqliteFallback ?? 400` on SQLite
+ * - `'unbounded-pg'`: `Number.MAX_SAFE_INTEGER` (single query) on PostgreSQL, `sqliteFallback ?? 400` on SQLite
+ * - `{ pg, sqlite }`: explicit per-dialect limits (clamped to `>= 1`)
+ */
+export function sqlBatchChunkSize(
+  driverOrDialect: SqlDialect | Pick<SqlTx, 'dialect'>,
+  kind: SqlBatchChunkPreset = 'default',
+  sqliteFallback?: number,
+): number {
+  const dialect: SqlDialect = typeof driverOrDialect === 'string' ? driverOrDialect : driverOrDialect.dialect
+  if (typeof kind === 'object') {
+    const raw = dialect === 'postgres' ? kind.pg : kind.sqlite
+    return Math.max(1, Math.floor(raw))
+  }
+  const sqliteLimit = Math.max(1, Math.floor(sqliteFallback ?? 400))
+  if (dialect !== 'postgres') return sqliteLimit
+  if (kind === 'large') return 5000
+  if (kind === 'unbounded-pg') return Number.MAX_SAFE_INTEGER
+  return 2000
+}
+
 /**
  * Returns a single parameter placeholder for the target SQL dialect:
  * - SQLite: `'?'`
@@ -348,6 +378,15 @@ export interface InListSqlResult {
   nextParamIdx: number
 }
 
+export interface InListSqlOptions {
+  /**
+   * On SQLite with `pgArrayType === 'text'`, when `values.length > sqliteJsonEachThreshold`,
+   * emit `IN (SELECT value FROM json_each(?))` with a single JSON array parameter instead of
+   * expanding N `?` placeholders.
+   */
+  sqliteJsonEachThreshold?: number
+}
+
 /**
  * Generates a portable membership predicate (`IN (?, ?, ?)` on SQLite vs `= ANY($N::text[])` on PostgreSQL).
  * Handles empty lists safely without producing invalid `IN ()` SQL.
@@ -357,6 +396,7 @@ export function inListSql(
   values: readonly unknown[],
   startParamIdx = 1,
   pgArrayType: 'text' | 'bigint' | 'int' | 'double precision' = 'text',
+  opts?: InListSqlOptions,
 ): InListSqlResult {
   if (dialect === 'postgres') {
     return {
@@ -370,6 +410,17 @@ export function inListSql(
       sql: 'IN (SELECT 1 WHERE 0)',
       params: [],
       nextParamIdx: startParamIdx,
+    }
+  }
+  if (
+    pgArrayType === 'text' &&
+    opts?.sqliteJsonEachThreshold !== undefined &&
+    values.length > opts.sqliteJsonEachThreshold
+  ) {
+    return {
+      sql: 'IN (SELECT value FROM json_each(?))',
+      params: [JSON.stringify(values)],
+      nextParamIdx: startParamIdx + 1,
     }
   }
   return {
@@ -694,4 +745,29 @@ export function executeNativeOrFallback(
   params?: readonly unknown[],
 ): Promise<SqlRunResult> {
   return conn.executeNative ? conn.executeNative(sql, params) : conn.execute(sql, params)
+}
+
+/**
+ * Portable catalog check for whether a table exists in the active schema:
+ * - PostgreSQL: `SELECT to_regclass(current_schema() || '.' || $1)::text AS reg`
+ * - SQLite: `SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1`
+ */
+export async function sqlTableExists(
+  conn: Pick<SqlTx, 'dialect' | 'queryOne'> & Partial<Pick<SqlTx, 'queryOneNative'>>,
+  tableName: string,
+): Promise<boolean> {
+  if (conn.dialect === 'postgres') {
+    const row = await queryOneNativeOrFallback<{ reg?: string | null }>(
+      conn,
+      `SELECT to_regclass(current_schema() || '.' || $1)::text AS reg`,
+      [tableName],
+    )
+    return Boolean(row?.reg)
+  }
+  const row = await queryOneNativeOrFallback<{ ok?: number }>(
+    conn,
+    `SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1`,
+    [tableName],
+  )
+  return Boolean(row)
 }

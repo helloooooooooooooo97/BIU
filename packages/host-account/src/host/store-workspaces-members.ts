@@ -220,7 +220,7 @@ export class WorkspaceMemberStore {
           )
         }
         // In legacy single-DB SQLite mode (unsharded), clean up co-located workspace data tables in the main DB.
-        if (tx.dialect === 'sqlite') {
+        if (!this.sql.isDistributed) {
           await deleteByInList(tx, 'pages', 'id', pageIds)
           await deleteByInList(tx, 'tasks', 'id', taskIds)
           await deleteByInList(tx, 'agents', 'id', sessionIds)

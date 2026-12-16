@@ -1,4 +1,9 @@
-import { createSqlParams, queryNativeOrFallback, queryOneNativeOrFallback } from '@biu/host-storage/sql-portable'
+import {
+  createSqlParams,
+  queryNativeOrFallback,
+  queryOneNativeOrFallback,
+  sqlBatchChunkSize,
+} from '@biu/host-storage/sql-portable'
 import type { SessionMascot } from '@biu/types/session'
 import type {
   ChannelAttachment,
@@ -28,6 +33,7 @@ export async function hydrateMessagesBatchAsync(
   if (rows.length === 0) return []
   const driver = ops.wsDriver(workspaceId)
   const dialect = driver.dialect
+  const chunkSize = sqlBatchChunkSize(driver)
 
   const effectiveLookup = new Map<string, MessageRow>(lookup ?? [])
   for (const r of rows) effectiveLookup.set(r.id, r)
@@ -35,7 +41,7 @@ export async function hydrateMessagesBatchAsync(
   // 1. Reply targets
   const missingReplyIds = [...new Set(rows.map((r) => r.reply_to_id).filter((id) => id && !effectiveLookup.has(id)))]
   if (missingReplyIds.length > 0) {
-    for (const chunk of chunkArray(missingReplyIds, dialect === 'postgres' ? 2000 : 400)) {
+    for (const chunk of chunkArray(missingReplyIds, chunkSize)) {
       const p = createSqlParams(dialect)
       const fetched = await queryNativeOrFallback<MessageRow>(
         driver,
@@ -51,7 +57,7 @@ export async function hydrateMessagesBatchAsync(
   const threadRepliesByRoot = new Map<string, Array<{ sender_type: string; sender_id: string; created_at: number }>>()
   const followStateByRoot = new Map<string, string>()
   if (rootMsgIds.length > 0) {
-    for (const chunk of chunkArray(rootMsgIds, dialect === 'postgres' ? 2000 : 400)) {
+    for (const chunk of chunkArray(rootMsgIds, chunkSize)) {
       const p1 = createSqlParams(dialect)
       const tRows = await queryNativeOrFallback<{
         thread_root_id: string
@@ -93,7 +99,7 @@ export async function hydrateMessagesBatchAsync(
   const reactionsByMsg = new Map<string, Array<{ emoji: string; account_id: string }>>()
   const savedMsgIds = new Set<string>()
   if (activeIds.length > 0) {
-    for (const chunk of chunkArray(activeIds, dialect === 'postgres' ? 2000 : 400)) {
+    for (const chunk of chunkArray(activeIds, chunkSize)) {
       const pr = createSqlParams(dialect)
       const rRows = await queryNativeOrFallback<{ message_id: string; emoji: string; account_id: string }>(
         driver,

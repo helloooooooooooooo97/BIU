@@ -3,8 +3,13 @@ import {
   deleteEditorContentAsync,
   readEditorDocRecordAsync,
 } from '@biu/host-storage/editor-content'
-import { createSqlParams, queryNativeOrFallback, queryOneNativeOrFallback } from '@biu/host-storage/sql-portable'
-import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
+import {
+  createSqlParams,
+  queryNativeOrFallback,
+  queryOneNativeOrFallback,
+  sqlBatchChunkSize,
+} from '@biu/host-storage/sql-portable'
+import { getRuntimeCapabilities, resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import type { AccountStorePort, AuthorizationPort, PermissionAction } from '@biu/host-runtime/ports'
 import type { Context } from 'cordis'
 import {
@@ -208,7 +213,7 @@ export class DatabaseMutationEngine {
     const visited = new Set<string>(rootIds.map(String))
     let frontier = [...visited]
     const found: DbRecord[] = []
-    const chunkSize = driver.dialect === 'postgres' ? 2000 : 200
+    const chunkSize = sqlBatchChunkSize(driver, { pg: 2000, sqlite: 200 })
     while (frontier.length > 0) {
       const nextFrontier: string[] = []
       for (let i = 0; i < frontier.length; i += chunkSize) {
@@ -261,7 +266,7 @@ export class DatabaseMutationEngine {
     const driver = this.host.tags.ensureDriver()
     const out: string[] = []
     const purgedSet = new Set(parentIds.map(String))
-    const chunkSize = driver.dialect === 'postgres' ? 2000 : 200
+    const chunkSize = sqlBatchChunkSize(driver, { pg: 2000, sqlite: 200 })
     for (let i = 0; i < parentIds.length; i += chunkSize) {
       const chunk = parentIds.slice(i, i + chunkSize)
       const p = createSqlParams(driver.dialect)
@@ -897,7 +902,7 @@ export class DatabaseMutationEngine {
     const authorization = this.host.authorization()
     const actor = authorization ? await authorization.currentActorAsync() : null
     if (spec.path === COMMENTS_COLLECTION_PATH) {
-      if (authorization && !actor && getRuntimePolicy().authzMode === 'rbac') {
+      if (authorization && !actor && getRuntimeCapabilities().isMultiTenant) {
         throw new Error('permission denied: UNAUTHENTICATED')
       }
     } else if (authorization && actor) {

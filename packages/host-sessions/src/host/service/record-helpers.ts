@@ -1,0 +1,230 @@
+import { basename, isAbsolute, resolve } from 'node:path'
+import { realpath, stat } from 'node:fs/promises'
+import { platform } from 'node:os'
+import { isVitestRuntime } from '@biu/host-runtime/env'
+import { cloudUserWorkRoot, resolveCloudFolderPhysical } from '@biu/host-runtime/cloud-folders'
+import type {
+  SessionConfig,
+  SessionEvent,
+  SessionProject,
+  SessionRecord,
+  SessionSummary,
+} from '@biu/types/session'
+
+export const DEFAULT_MAX_SESSION_CACHE = 256
+export const DEFAULT_MAX_SESSION_CACHE_BYTES = 64 * 1024 * 1024
+export const DEFAULT_MAX_SUMMARY_CACHE = 2048
+export const STREAM_PERSIST_MS = isVitestRuntime() ? 80 : 400
+export const SESSION_DIRTY_SEQS = Symbol.for('biu.session.dirtySeqs')
+export const SESSION_FORCE_REPLACE = Symbol.for('biu.session.forceReplace')
+
+export type SessionViewAccessFn = (id: string, record?: { id?: unknown }) => boolean
+export const DEFAULT_VIEW_ACCESS: SessionViewAccessFn = (_id, _record) => false
+
+export interface SessionAgentsHandle {
+  isBusy(id: string): boolean
+  inboxPending(id: string): number
+  get?(id: string): { cancel(): void } | undefined
+}
+
+export type SessionConfigPatch = Omit<SessionConfig, 'title' | 'systemPrompt' | 'inspector' | 'goal' | 'maxSteps'> & {
+  title?: string | null
+  systemPrompt?: string | null
+  inspector?: SessionConfig['inspector'] | null
+  goal?: SessionConfig['goal'] | null
+  maxSteps?: number | null
+}
+
+export interface SessionCacheStats {
+  size: number
+  maxSize: number
+  hits: number
+  misses: number
+}
+
+export interface SessionEventsSlice {
+  meta: Omit<SessionRecord, 'events'>
+  events: SessionEvent[]
+  totalEvents: number
+  latestSeq: number
+}
+
+export function sessionCacheMaxEntries(): number {
+  const raw = Number(process.env.BIU_SESSION_CACHE_MAX)
+  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_SESSION_CACHE
+}
+
+export function sessionCacheMaxBytes(): number {
+  const raw = Number(process.env.BIU_SESSION_CACHE_MAX_BYTES)
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_MAX_SESSION_CACHE_BYTES
+}
+
+export function summaryCacheMaxEntries(): number {
+  const raw = Number(process.env.BIU_SESSION_SUMMARY_CACHE_MAX)
+  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_SUMMARY_CACHE
+}
+
+export function cloneSummary(summary: SessionSummary): SessionSummary {
+  return {
+    id: summary.id,
+    version: summary.version,
+    eventCount: summary.eventCount,
+    title: summary.title,
+    updatedAt: summary.updatedAt,
+    ...(summary.lastMessageAt ? { lastMessageAt: summary.lastMessageAt } : {}),
+    ...(summary.project ? { project: { ...summary.project } } : {}),
+    ...(summary.mascot ? { mascot: { ...summary.mascot } } : {}),
+    ...(summary.config ? { config: { ...summary.config } } : {}),
+  }
+}
+
+export function markDirtySeq(record: SessionRecord, seq: number) {
+  if (seq < 0) return
+  const carrier = record as SessionRecord & { [SESSION_DIRTY_SEQS]?: Set<number> }
+  let set = carrier[SESSION_DIRTY_SEQS]
+  if (!set) {
+    set = new Set<number>()
+    carrier[SESSION_DIRTY_SEQS] = set
+  }
+  set.add(seq)
+}
+
+export function markForceReplace(record: SessionRecord) {
+  const carrier = record as SessionRecord & {
+    [SESSION_DIRTY_SEQS]?: Set<number>
+    [SESSION_FORCE_REPLACE]?: boolean
+  }
+  Object.defineProperty(carrier, SESSION_FORCE_REPLACE, {
+    value: true,
+    configurable: true,
+    enumerable: false,
+    writable: true,
+  })
+  carrier[SESSION_DIRTY_SEQS]?.clear()
+}
+
+export function estimateEventBytes(event: SessionEvent): number {
+  let bytes = 64
+  switch (event.type) {
+    case 'system/prompt':
+    case 'system/compact':
+    case 'assistant/chunk':
+      bytes += event.text.length * 2
+      break
+    case 'user/message':
+      bytes += event.text.length * 2
+      if (event.images?.length) {
+        for (const img of event.images) {
+          bytes += (img.url?.length ?? 0) * 2 + (img.path?.length ?? 0) * 2 + 64
+        }
+      }
+      break
+    case 'assistant/message':
+      bytes += event.text.length * 2
+      if (event.tool_calls?.length) {
+        for (const call of event.tool_calls) {
+          bytes += (call.name.length + call.arguments.length + call.id.length) * 2 + 48
+        }
+      }
+      break
+    case 'tool/call':
+      bytes += (event.name.length + event.arguments.length + event.id.length) * 2
+      break
+    case 'tool/result':
+      bytes += (event.name.length + event.detail.length + event.id.length) * 2
+      break
+    case 'content/edits':
+      bytes += event.files.length * 160
+      break
+  }
+  return bytes
+}
+
+export function estimateRecordBytes(record: SessionRecord): number {
+  let bytes = 256
+  for (let i = 0; i < record.events.length; i += 1) {
+    bytes += estimateEventBytes(record.events[i]!)
+  }
+  return bytes
+}
+
+export function nextPersistedSeq(events: SessionEvent[]): number {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const seq = events[i]!.seq
+    if (seq >= 0) return seq + 1
+  }
+  return 0
+}
+
+export function dropTrailingTransientTextChunks(record: SessionRecord): number {
+  let droppedBytes = 0
+  while (record.events.length > 0) {
+    const tail = record.events[record.events.length - 1]!
+    if (tail.seq < 0 && tail.type === 'assistant/chunk' && tail.channel !== 'reasoning') {
+      droppedBytes += estimateEventBytes(tail)
+      record.events.pop()
+      continue
+    }
+    break
+  }
+  return droppedBytes
+}
+
+export function promoteTrailingTransientChunks(record: SessionRecord) {
+  let firstNeg = record.events.length
+  while (firstNeg > 0 && record.events[firstNeg - 1]!.seq < 0) {
+    firstNeg -= 1
+  }
+  if (firstNeg >= record.events.length) return
+  let nextSeq = firstNeg > 0 ? Math.max(0, record.events[firstNeg - 1]!.seq + 1) : 0
+  for (let i = firstNeg; i < record.events.length; i += 1) {
+    record.events[i]!.seq = nextSeq
+    nextSeq += 1
+  }
+}
+
+export function findLastBeforeEnd<T>(items: T[], predicate: (item: T) => boolean): T | undefined {
+  for (let i = items.length - 2; i >= 0; i -= 1) {
+    const item = items[i]
+    if (item !== undefined && predicate(item)) return item
+  }
+  return undefined
+}
+
+/**
+ * 规范化磁盘路径字符串，使其能解析到实际存在的目录。
+ *
+ * macOS 的 APFS/HFS+ 以 NFD（Unicode 分解）形式存储文件名，而用户输入的
+ * 中文等多字节路径往往是 NFC（预组合）形式。两者字节不同，`realpath`/`stat`
+ * 对 NFC 字符串去解析 NFD 存储的目录会抛 ENOENT（即使目录确实存在），导致
+ * “中文等目录无法绑定”。这里在 darwin 上把输入统一转成 NFD 再解析（NFD 与
+ * NFC 对无分解字符的路径无差别，因此安全）。非 macOS 直接透传。
+ */
+function normalizePathForFs(input: string): string {
+  return platform() === 'darwin' ? input.normalize('NFD') : input
+}
+
+export async function resolveCloudProject(
+  input: string,
+  opts: { create?: boolean } = {},
+): Promise<SessionProject> {
+  const userRoot = cloudUserWorkRoot()
+  const resolved = await resolveCloudFolderPhysical(userRoot, input, { create: opts.create })
+  return { name: resolved.name, path: resolved.logical, boundAt: Date.now() }
+}
+
+export async function resolveHostProject(input: string): Promise<SessionProject> {
+  const raw = String(input || '').trim()
+  if (!raw) throw new Error('project path is required')
+  const abs = resolve(normalizePathForFs(raw))
+  if (!isAbsolute(abs)) throw new Error('project path must be absolute')
+  let real: string
+  try {
+    real = await realpath(abs)
+  } catch {
+    throw new Error(`project path does not exist: ${abs}`)
+  }
+  const info = await stat(real)
+  if (!info.isDirectory()) throw new Error(`project path is not a directory: ${real}`)
+  return { name: basename(real) || real, path: real, boundAt: Date.now() }
+}
