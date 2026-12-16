@@ -146,11 +146,11 @@ test('sweepSockets deduplicates token and membership checks across multi-tab soc
   ctx.provide('account')
   ctx.set('account', {
     store: {
-      accountByToken: (tok: string) => {
+      accountByTokenAsync: async (tok: string) => {
         tokenChecks += 1
         return { id: tok.replace('tok-', 'acc-') }
       },
-      isMember: () => {
+      isMemberAsync: async () => {
         memberChecks += 1
         return true
       },
@@ -177,7 +177,7 @@ test('sweepSockets deduplicates token and membership checks across multi-tab soc
     }
   }
 
-  ;(http as unknown as { sweepSockets: () => void }).sweepSockets()
+  await (http as unknown as { sweepSockets: () => Promise<void> }).sweepSockets()
   assert.equal(tokenChecks, 2, 'should check each unique token once per sweep')
   assert.equal(memberChecks, 2, 'should check each unique (account, workspace) once per sweep')
   await ctx.fiber.dispose()
@@ -189,7 +189,7 @@ test('session broadcast deduplicates canReadRecord per account and scoped discon
   ctx.provide('account')
   ctx.set('account', {
     store: {
-      canReadRecord: () => {
+      canReadRecordAsync: async () => {
         readChecks += 1
         return true
       },
@@ -220,14 +220,17 @@ test('session broadcast deduplicates canReadRecord per account and scoped discon
   })
 
   http.broadcast('session', { sessionId: 'sess-1', event: { type: 'assistant/chunk', text: 'hi' } }, 'ws-a', 'acc-1')
+  await new Promise((r) => setTimeout(r, 10))
   assert.equal(readChecks, 1, '3 tabs of acc-2 should only trigger 1 canReadRecord check')
 
   http.broadcast('session', { sessionId: 'sess-2', event: { type: 'assistant/chunk', text: 'hi' } }, 'ws-b', 'acc-1')
+  await new Promise((r) => setTimeout(r, 10))
   assert.equal(readChecks, 2)
 
   // Revoke ws-a only; ws-b cache entry should stay warm
   http.disconnectTenantSockets((meta) => meta.workspaceId === 'ws-a')
   http.broadcast('session', { sessionId: 'sess-2', event: { type: 'assistant/chunk', text: 'hi2' } }, 'ws-b', 'acc-1')
+  await new Promise((r) => setTimeout(r, 10))
   assert.equal(readChecks, 2, 'unrelated workspace session cache must remain warm')
   await ctx.fiber.dispose()
 })

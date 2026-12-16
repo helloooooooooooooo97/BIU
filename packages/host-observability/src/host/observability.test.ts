@@ -507,9 +507,9 @@ describe('ObservabilityService & HTTP routes', () => {
     const ctx = new Context()
     ctx.provide('account', {
       store: {
-        accountByToken: (token: string) =>
+        accountByTokenAsync: async (token: string) =>
           token === 'tok-admin' ? { id: 'acc-admin' } : token === 'tok-user' ? { id: 'acc-user' } : null,
-        isSuperAdmin: (accountId: string) => accountId === 'acc-admin',
+        isSuperAdminAsync: async (accountId: string) => accountId === 'acc-admin',
       },
     } as never)
     const obs = new ObservabilityService(ctx)

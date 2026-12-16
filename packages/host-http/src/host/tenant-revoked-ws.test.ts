@@ -100,11 +100,11 @@ test('registerWsPath rejects duplicate path registration until disposed, and cus
     ctx.provide('account' as never)
     ctx.set('account' as never, {
       store: {
-        accountByToken: (t: string) => (t === 'tok-1' ? { id: 'acc-1' } : null),
-        isMember: () => memberActive,
+        accountByTokenAsync: async (t: string) => (t === 'tok-1' ? { id: 'acc-1' } : null),
+        isMemberAsync: async () => memberActive,
       },
     } as never)
-    wsHub.sweepSockets(Date.now() + 200_000)
+    await wsHub.sweepSockets(Date.now() + 200_000)
     assert.ok(
       closedEvents.some((e) => e.id === 'c2' && e.code === 4403),
       'expected c2 custom socket to be closed with 4403 when membership revoked',
