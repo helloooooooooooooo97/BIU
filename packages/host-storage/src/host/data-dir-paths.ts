@@ -9,17 +9,20 @@ import {
 } from '@biu/host-runtime/data-paths'
 import {
   hasExplicitCloudTopologyEnv,
-  isCloudDeploymentEnv,
+  isExplicitDesktopEnv,
   isPostgresUrl,
   isVitestRuntime,
   resolveDatabaseUrl,
 } from '@biu/host-runtime/env'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { WORKSPACES_DIR_NAME, safeWorkspaceDirName } from './workspace-name.ts'
 
 export function isCloudNoSqliteMode(): boolean {
   if (isPostgresUrl(resolveDatabaseUrl())) return true
-  if (!isCloudDeploymentEnv()) return false
-  return !isVitestRuntime() || hasExplicitCloudTopologyEnv()
+  const explicitCloud = hasExplicitCloudTopologyEnv()
+  if (!explicitCloud && getRuntimeCapabilities().allowLocalDiskState) return false
+  if (isExplicitDesktopEnv()) return false
+  return !isVitestRuntime() || explicitCloud
 }
 
 // Resolving a runtime path must not rescan assets or rewrite the SQLite ledger.

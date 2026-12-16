@@ -27,7 +27,7 @@ import {
   type AccountActorPort,
   type BlobStorePort,
 } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { skillsCollection } from './collection.ts'
 import {
   LEGACY_MIGRATED,
@@ -141,13 +141,13 @@ export class SkillsService extends Service {
   }
 
   private isCloudOrDistributed(): boolean {
-    return getRuntimePolicy().hostMode === 'cloud' || getBlobPort(this.ctx)?.isDistributed === true
+    return getRuntimeCapabilities().isCloudMode || getBlobPort(this.ctx)?.isDistributed === true
   }
 
   private cloudBlobStore(): BlobStorePort | null {
     const blob = getBlobPort(this.ctx)
     if (!blob) return null
-    if (getRuntimePolicy().hostMode === 'cloud' || blob.isDistributed === true) return blob
+    if (getRuntimeCapabilities().isCloudMode || blob.isDistributed === true) return blob
     return null
   }
 
@@ -156,7 +156,7 @@ export class SkillsService extends Service {
   }
 
   private activeStore(): SkillsStore | null {
-    if (getRuntimePolicy().authzMode !== 'rbac') return this.defaultStore
+    if (!getRuntimeCapabilities().isMultiTenant) return this.defaultStore
     const rawWorkspaceId = currentRequestWorkspaceId().trim()
     if (!rawWorkspaceId) return null
     const safe = sanitizeSkillWorkspaceId(rawWorkspaceId)
@@ -190,7 +190,7 @@ export class SkillsService extends Service {
   }
 
   private canReadSkill(id: string): boolean {
-    if (getRuntimePolicy().authzMode !== 'rbac') return true
+    if (!getRuntimeCapabilities().isMultiTenant) return true
     const authz = getAccountPort(this.ctx)?.authorization
     const actor = authz?.currentActor?.()
     if (!authz?.authorize || !actor) return true
@@ -203,7 +203,7 @@ export class SkillsService extends Service {
   }
 
   private async canReadSkillAsync(id: string): Promise<boolean> {
-    if (getRuntimePolicy().authzMode !== 'rbac') return true
+    if (!getRuntimeCapabilities().isMultiTenant) return true
     const authz = getAccountPort(this.ctx)?.authorization as
       | (NonNullable<ReturnType<typeof getAccountPort>>['authorization'] & {
           currentActorAsync?: () => Promise<AccountActorPort | null>
@@ -244,7 +244,7 @@ export class SkillsService extends Service {
     rawWorkspaceId: string
     rawAccountId: string
   } | null {
-    if (getRuntimePolicy().authzMode !== 'rbac') return null
+    if (!getRuntimeCapabilities().isMultiTenant) return null
     const rawWorkspaceId = currentRequestWorkspaceId().trim()
     const rawAccountId = currentAccountId().trim()
     const wsId = rawWorkspaceId ? sanitizeSkillWorkspaceId(rawWorkspaceId) : ''
@@ -670,7 +670,7 @@ export class SkillsService extends Service {
   }
 
   async migrateLegacyDirectories(): Promise<number> {
-    if (getRuntimePolicy().authzMode === 'rbac' || this.isCloudOrDistributed()) return 0
+    if (getRuntimeCapabilities().isMultiTenant || this.isCloudOrDistributed()) return 0
     let migrated = 0
     for (const entry of await legacySkillImportsAsync()) {
       if (entry.input) {
@@ -963,7 +963,7 @@ export function apply(ctx: Context) {
 
   ctx.inject(['http'], (httpCtx) => {
     httpCtx.http.route('POST', '/api/skills/import', async (route) => {
-      if (getRuntimePolicy().authzMode === 'rbac' && !currentRequestWorkspaceId().trim()) {
+      if (getRuntimeCapabilities().isMultiTenant && !currentRequestWorkspaceId().trim()) {
         route.send(403, { error: '云端模式缺少工作区上下文，拒绝导入技能' })
         return
       }
@@ -992,7 +992,7 @@ export function apply(ctx: Context) {
     // 技能目录里的文件下载。浏览器拿不到磁盘，只能走 HTTP。
     // 路径走 query（路由编译器只支持 :name，不吃斜杠），安全性由 store.readFile 的相对路径校验兜住。
     httpCtx.http.route('GET', '/api/skills/file', async (route) => {
-      if (getRuntimePolicy().authzMode === 'rbac' && !currentRequestWorkspaceId().trim()) {
+      if (getRuntimeCapabilities().isMultiTenant && !currentRequestWorkspaceId().trim()) {
         route.send(403, { error: '云端模式缺少工作区上下文，拒绝读取技能文件' })
         return
       }
@@ -1023,7 +1023,7 @@ export function apply(ctx: Context) {
         .migrateLegacyDirectories()
         .then((migrated) => {
           if (migrated) ctx.logger('skills').info(`migrated ${migrated} legacy skill directories`)
-          if (getRuntimePolicy().authzMode !== 'rbac') return skills.listAsync().then(() => undefined)
+          if (!getRuntimeCapabilities().isMultiTenant) return skills.listAsync().then(() => undefined)
         })
         .catch((error) => {
           ctx.logger('skills').error(error)

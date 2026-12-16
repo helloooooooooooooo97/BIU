@@ -4,13 +4,16 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { dataDir, dataPath } from '@biu/host-storage/data-dir'
 import {
+  bigIntTypeSql,
   executeNativeOrFallback,
+  insertOrIgnoreSql,
   placeholder,
   queryOneNativeOrFallback,
+  upsertSql,
 } from '@biu/host-storage/sql-portable'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { isAgentToolMode, normalizeAgentMode, type AgentToolMode } from '@biu/host-tools'
 import type { SessionRecord } from '@biu/types/session'
 import {
@@ -147,8 +150,8 @@ export function assertChatSecretKeyConfigured(
 ): string | null {
   const configured = String(env.BIU_CHAT_SECRET_KEY || env.BIU_SECRET_KEY || '').trim()
   if (configured) return configured
-  const hostMode = opts?.hostMode ?? getRuntimePolicy().hostMode
-  if (hostMode === 'cloud' && !isTestRuntimeEnv(env)) {
+  const isCloud = opts?.hostMode ? opts.hostMode === 'cloud' : getRuntimeCapabilities().isCloudMode
+  if (isCloud && !isTestRuntimeEnv(env)) {
     throw new Error('BIU_CHAT_SECRET_KEY or BIU_SECRET_KEY is required in cloud mode')
   }
   return null
@@ -158,7 +161,7 @@ export function assertChatSecretKeyConfigured(
 export async function ensureMasterSecretKey(home = dataHome()): Promise<Buffer> {
   const fromEnv = assertChatSecretKeyConfigured(process.env)
   if (fromEnv) return createHash('sha256').update(fromEnv).digest()
-  if (getRuntimePolicy().hostMode === 'cloud') {
+  if (!getRuntimeCapabilities().allowLocalDiskState) {
     return (ephemeralCloudMasterKey ??= randomBytes(32))
   }
   const keyFile = dataPath(home, '.chat-secret-key')
@@ -193,7 +196,7 @@ export async function ensureMasterSecretKey(home = dataHome()): Promise<Buffer> 
 function masterSecretKey(home = dataHome()): Buffer {
   const fromEnv = assertChatSecretKeyConfigured(process.env)
   if (fromEnv) return createHash('sha256').update(fromEnv).digest()
-  if (getRuntimePolicy().hostMode === 'cloud') {
+  if (!getRuntimeCapabilities().allowLocalDiskState) {
     return (ephemeralCloudMasterKey ??= randomBytes(32))
   }
   const keyFile = dataPath(home, '.chat-secret-key')
@@ -303,7 +306,7 @@ export async function ensureAccountChatConfigsTableAsync(sql: SqlDriverPort): Pr
   if (ensuredChatConfigSqlDrivers.has(sql)) return
   const inflight = ensuringChatConfigSqlDrivers.get(sql)
   if (inflight) return inflight
-  const intType = sql.dialect === 'postgres' ? 'BIGINT' : 'INTEGER'
+  const intType = bigIntTypeSql(sql.dialect)
   const task = sql
     .execRaw(`
       CREATE TABLE IF NOT EXISTS account_chat_configs (
@@ -326,7 +329,7 @@ export async function readPersistedFromSqlAsync(
   sql: SqlDriverPort,
   accountId = '',
 ): Promise<Partial<ChatConfig> | null> {
-  const encryptAtRest = getRuntimePolicy().encryptSecretsAtRest
+  const encryptAtRest = getRuntimeCapabilities().requireEncryptionKey
   if (encryptAtRest) await ensureMasterSecretKey()
   await ensureAccountChatConfigsTableAsync(sql)
   const p1 = placeholder(sql.dialect, 1)
@@ -349,28 +352,26 @@ export async function writePersistedToSqlAsync(
   config: ChatConfig,
   accountId = '',
 ): Promise<void> {
-  const encryptAtRest = getRuntimePolicy().encryptSecretsAtRest
+  const encryptAtRest = getRuntimeCapabilities().requireEncryptionKey
   if (encryptAtRest) await ensureMasterSecretKey()
   await ensureAccountChatConfigsTableAsync(sql)
   const key = normalizeChatAccountId(accountId)
   const payload = JSON.stringify(persistedChatConfig(config, encryptAtRest))
-  const p1 = placeholder(sql.dialect, 1)
-  const p2 = placeholder(sql.dialect, 2)
-  const p3 = placeholder(sql.dialect, 3)
   await executeNativeOrFallback(
     sql,
-    `INSERT INTO account_chat_configs (account_id, config_json, updated_at)
-     VALUES (${p1}, ${p2}, ${p3})
-     ON CONFLICT (account_id) DO UPDATE SET
-       config_json = EXCLUDED.config_json,
-       updated_at = EXCLUDED.updated_at`,
+    upsertSql({
+      table: 'account_chat_configs',
+      columns: ['account_id', 'config_json', 'updated_at'],
+      dialect: sql.dialect,
+      conflictColumns: ['account_id'],
+    }),
     [key, payload, Date.now()],
   )
 }
 
 /** 仅用于桌面端启动初始化及外部同步 ChatServicePort 首次冷读兜底；云端模式绝不读本地磁盘。 */
 export function readPersistedSync(accountId = ''): Partial<ChatConfig> | null {
-  if (getRuntimePolicy().hostMode === 'cloud') return null
+  if (!getRuntimeCapabilities().allowLocalDiskState) return null
   try {
     return cloudSafePersistedConfig(
       JSON.parse(readFileSync(configPath(accountId), 'utf8')) as Partial<ChatConfig>,
@@ -384,7 +385,7 @@ export async function readPersistedAsync(
   accountId = '',
   sqlDriver?: SqlDriverPort | null,
 ): Promise<Partial<ChatConfig> | null> {
-  if (getRuntimePolicy().hostMode === 'cloud') {
+  if (!getRuntimeCapabilities().allowLocalDiskState) {
     if (!sqlDriver) return null
     return readPersistedFromSqlAsync(sqlDriver, accountId)
   }
@@ -397,7 +398,7 @@ export async function readPersistedAsync(
     }
   }
   try {
-    const encryptAtRest = getRuntimePolicy().encryptSecretsAtRest
+    const encryptAtRest = getRuntimeCapabilities().requireEncryptionKey
     if (encryptAtRest) await ensureMasterSecretKey()
     const raw = await readFile(configPath(accountId), 'utf8')
     const parsed = cloudSafePersistedConfig(JSON.parse(raw) as Partial<ChatConfig>, encryptAtRest)
@@ -405,14 +406,14 @@ export async function readPersistedAsync(
       try {
         await ensureAccountChatConfigsTableAsync(sqlDriver)
         const key = normalizeChatAccountId(accountId)
-        const p1 = placeholder(sqlDriver.dialect, 1)
-        const p2 = placeholder(sqlDriver.dialect, 2)
-        const p3 = placeholder(sqlDriver.dialect, 3)
         await executeNativeOrFallback(
           sqlDriver,
-          `INSERT INTO account_chat_configs (account_id, config_json, updated_at)
-           VALUES (${p1}, ${p2}, ${p3})
-           ON CONFLICT (account_id) DO NOTHING`,
+          insertOrIgnoreSql({
+            table: 'account_chat_configs',
+            columns: ['account_id', 'config_json', 'updated_at'],
+            dialect: sqlDriver.dialect,
+            conflictColumns: ['account_id'],
+          }),
           [key, raw, Date.now()],
         )
       } catch {
@@ -427,7 +428,7 @@ export async function readPersistedAsync(
 
 export function cloudSafePersistedConfig(
   saved: (Partial<ChatConfig> & { encryptedApiKeys?: Record<string, string>; apiKey?: unknown }) | null,
-  encryptAtRest = getRuntimePolicy().encryptSecretsAtRest,
+  encryptAtRest = getRuntimeCapabilities().requireEncryptionKey,
 ): Partial<ChatConfig> | null {
   if (!saved || !encryptAtRest) return saved
   const decrypted: Record<string, string> = { ...emptyKeys() }
@@ -444,7 +445,7 @@ export function cloudSafePersistedConfig(
   return safe
 }
 
-export function persistedChatConfig(config: ChatConfig, encryptAtRest = getRuntimePolicy().encryptSecretsAtRest) {
+export function persistedChatConfig(config: ChatConfig, encryptAtRest = getRuntimeCapabilities().requireEncryptionKey) {
   const encryptedApiKeys: Record<string, string> = {}
   if (encryptAtRest) {
     for (const [id, raw] of Object.entries(config.apiKeys)) {
@@ -478,7 +479,7 @@ export async function writePersistedAsync(
   accountId = '',
   sqlDriver?: SqlDriverPort | null,
 ): Promise<void> {
-  if (getRuntimePolicy().hostMode === 'cloud') {
+  if (!getRuntimeCapabilities().allowLocalDiskState) {
     if (!sqlDriver) {
       throw new Error('SqlDriverPort is required to persist chat config in cloud mode')
     }
@@ -489,7 +490,7 @@ export async function writePersistedAsync(
     await writePersistedToSqlAsync(sqlDriver, config, accountId)
     return
   }
-  const encryptAtRest = getRuntimePolicy().encryptSecretsAtRest
+  const encryptAtRest = getRuntimeCapabilities().requireEncryptionKey
   if (encryptAtRest) await ensureMasterSecretKey()
   const path = configPath(accountId)
   const dir = dataDir(dataHome())

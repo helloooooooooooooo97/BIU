@@ -46,12 +46,15 @@ import {
   type IndexedMentionKind,
 } from './content-mentions.ts'
 import {
+  bindSql,
+  createSqlParams,
   executeBatchInsert,
   executeNativeOrFallback,
-  inListSql,
   placeholders,
   queryNativeOrFallback,
   queryOneNativeOrFallback,
+  rawSql,
+  typedPlaceholder,
 } from './sql-portable.ts'
 import { reconcileEditorDocIntoYDoc, yDocToEditorDoc } from './yjs-doc-codec.ts'
 import {
@@ -241,16 +244,10 @@ export async function listEditorBlocksAsync(
   collection: string,
   recordId: string,
 ): Promise<EditorBlockRow[]> {
-  const sql =
-    conn.dialect === 'postgres'
-      ? `SELECT block_id, parent_id, rank, type, kind, plugin, attrs_json, content_json, text_plain, markdown
-         FROM editor_blocks
-         WHERE collection = $1 AND record_id = $2
-         ORDER BY rank ASC, block_id ASC`
-      : `SELECT block_id, parent_id, rank, type, kind, plugin, attrs_json, content_json, text_plain, markdown
-         FROM editor_blocks
-         WHERE collection = ? AND record_id = ?
-         ORDER BY rank ASC, block_id ASC`
+  const q = bindSql(conn.dialect)`SELECT block_id, parent_id, rank, type, kind, plugin, attrs_json, content_json, text_plain, markdown
+     FROM editor_blocks
+     WHERE collection = ${collection} AND record_id = ${recordId}
+     ORDER BY rank ASC, block_id ASC`
   const rows = await queryNativeOrFallback<{
     block_id: string
     parent_id: string
@@ -262,7 +259,7 @@ export async function listEditorBlocksAsync(
     content_json: string
     text_plain: string
     markdown: string
-  }>(conn, sql, [collection, recordId])
+  }>(conn, q.sql, q.params)
   return rows.map((row) => ({
     blockId: row.block_id,
     parentId: row.parent_id,
@@ -293,28 +290,18 @@ async function readCombinedEditorMetaAsync(
   collection: string,
   recordId: string,
 ): Promise<CombinedEditorMetaRow | null> {
-  const sql =
-    conn.dialect === 'postgres'
-      ? `SELECT
-           ec.body, ec.version, ec.format, ec.doc_json,
-           rb.html AS banner_html,
-           ys.head_seq AS yjs_head_seq,
-           ys.compacted_seq AS yjs_compacted_seq,
-           ys.projected_seq AS yjs_projected_seq
-         FROM (SELECT $1::text AS collection, $2::text AS record_id) k
-         LEFT JOIN editor_content ec ON ec.collection = k.collection AND ec.record_id = k.record_id
-         LEFT JOIN record_banners rb ON rb.collection = k.collection AND rb.record_id = k.record_id
-         LEFT JOIN editor_yjs_snapshots ys ON ys.collection = k.collection AND ys.record_id = k.record_id`
-      : `SELECT
-           ec.body, ec.version, ec.format, ec.doc_json,
-           rb.html AS banner_html,
-           ys.head_seq AS yjs_head_seq,
-           ys.compacted_seq AS yjs_compacted_seq,
-           ys.projected_seq AS yjs_projected_seq
-         FROM (SELECT ? AS collection, ? AS record_id) k
-         LEFT JOIN editor_content ec ON ec.collection = k.collection AND ec.record_id = k.record_id
-         LEFT JOIN record_banners rb ON rb.collection = k.collection AND rb.record_id = k.record_id
-         LEFT JOIN editor_yjs_snapshots ys ON ys.collection = k.collection AND ys.record_id = k.record_id`
+  const p1 = typedPlaceholder(conn.dialect, 1, 'text')
+  const p2 = typedPlaceholder(conn.dialect, 2, 'text')
+  const sql = `SELECT
+       ec.body, ec.version, ec.format, ec.doc_json,
+       rb.html AS banner_html,
+       ys.head_seq AS yjs_head_seq,
+       ys.compacted_seq AS yjs_compacted_seq,
+       ys.projected_seq AS yjs_projected_seq
+     FROM (SELECT ${p1} AS collection, ${p2} AS record_id) k
+     LEFT JOIN editor_content ec ON ec.collection = k.collection AND ec.record_id = k.record_id
+     LEFT JOIN record_banners rb ON rb.collection = k.collection AND rb.record_id = k.record_id
+     LEFT JOIN editor_yjs_snapshots ys ON ys.collection = k.collection AND ys.record_id = k.record_id`
   return queryOneNativeOrFallback<CombinedEditorMetaRow>(conn, sql, [collection, recordId])
 }
 
@@ -501,13 +488,9 @@ export async function replaceContentRefsAsync(
   banner: Iterable<string> = [],
   opts?: { skipDelete?: boolean },
 ): Promise<void> {
-  const d = conn.dialect
   if (!opts?.skipDelete) {
-    const delSql =
-      d === 'postgres'
-        ? `DELETE FROM content_refs WHERE collection = $1 AND record_id = $2 AND source IN ('content', 'banner')`
-        : `DELETE FROM content_refs WHERE collection = ? AND record_id = ? AND source IN ('content', 'banner')`
-    await executeNativeOrFallback(conn, delSql, [collection, recordId])
+    const del = bindSql(conn.dialect)`DELETE FROM content_refs WHERE collection = ${collection} AND record_id = ${recordId} AND source IN ('content', 'banner')`
+    await executeNativeOrFallback(conn, del.sql, del.params)
   }
 
   const rows: Array<readonly [string, string, string, string]> = []
@@ -598,11 +581,7 @@ async function syncEditorBlocksRowsAsync(
     return
   }
 
-  const d = tx.dialect
-  const selectSql =
-    d === 'postgres'
-      ? 'SELECT block_id, parent_id, rank, attrs_json, content_json, markdown, version FROM editor_blocks WHERE collection = $1 AND record_id = $2'
-      : 'SELECT block_id, parent_id, rank, attrs_json, content_json, markdown, version FROM editor_blocks WHERE collection = ? AND record_id = ?'
+  const selectQ = bindSql(tx.dialect)`SELECT block_id, parent_id, rank, attrs_json, content_json, markdown, version FROM editor_blocks WHERE collection = ${collection} AND record_id = ${recordId}`
   const existingRows = await queryNativeOrFallback<{
     block_id: string
     parent_id: string
@@ -611,7 +590,7 @@ async function syncEditorBlocksRowsAsync(
     content_json: string
     markdown: string
     version: number
-  }>(tx, selectSql, [collection, recordId])
+  }>(tx, selectQ.sql, selectQ.params)
 
   const prevById = new Map(
     existingRows.map((row) => [
@@ -633,12 +612,9 @@ async function syncEditorBlocksRowsAsync(
   }
 
   if (deletedIds.length > 0) {
-    const inClause = inListSql(d, deletedIds, 3, 'text')
-    const delSql =
-      d === 'postgres'
-        ? `DELETE FROM editor_blocks WHERE collection = $1 AND record_id = $2 AND block_id ${inClause.sql}`
-        : `DELETE FROM editor_blocks WHERE collection = ? AND record_id = ? AND block_id ${inClause.sql}`
-    await executeNativeOrFallback(tx, delSql, [collection, recordId, ...inClause.params])
+    const pb = createSqlParams(tx.dialect)
+    const delSql = `DELETE FROM editor_blocks WHERE collection = ${pb.add(collection)} AND record_id = ${pb.add(recordId)} AND block_id ${pb.inList(deletedIds, 'text')}`
+    await executeNativeOrFallback(tx, delSql, pb.params)
   }
 
   const toUpsert: Array<readonly unknown[]> = []
@@ -807,28 +783,13 @@ export async function writeEditorContentAsync(
           nextDocJson,
         ])
       } else if (unchanged) {
-        const touchSql =
-          d === 'postgres'
-            ? 'UPDATE editor_content SET updated_at = $1 WHERE collection = $2 AND record_id = $3'
-            : 'UPDATE editor_content SET updated_at = ? WHERE collection = ? AND record_id = ?'
-        await executeNativeOrFallback(tx, touchSql, [now, collection, recordId])
+        const touch = bindSql(d)`UPDATE editor_content SET updated_at = ${now} WHERE collection = ${collection} AND record_id = ${recordId}`
+        await executeNativeOrFallback(tx, touch.sql, touch.params)
       } else {
-        const updSql =
-          d === 'postgres'
-            ? `UPDATE editor_content
-               SET body = $1, updated_at = $2, version = version + 1, format = $3, doc_json = $4
-               WHERE collection = $5 AND record_id = $6`
-            : `UPDATE editor_content
-               SET body = ?, updated_at = ?, version = version + 1, format = ?, doc_json = ?
-               WHERE collection = ? AND record_id = ?`
-        await executeNativeOrFallback(tx, updSql, [
-          finalText,
-          now,
-          nextFormat,
-          nextDocJson,
-          collection,
-          recordId,
-        ])
+        const upd = bindSql(d)`UPDATE editor_content
+           SET body = ${finalText}, updated_at = ${now}, version = version + 1, format = ${nextFormat}, doc_json = ${nextDocJson}
+           WHERE collection = ${collection} AND record_id = ${recordId}`
+        await executeNativeOrFallback(tx, upd.sql, upd.params)
       }
 
       if (!unchanged) {
@@ -964,23 +925,23 @@ export async function deleteEditorContentAsync(
 ): Promise<void> {
   const rootDriver = isSqlDriverPort(driver) ? driver : null
   await runEditorAsyncTx(driver, opts?.transaction !== false, async (tx) => {
-    const d = tx.dialect
-    const byColRec = (table: string) =>
-      d === 'postgres'
-        ? `DELETE FROM ${table} WHERE collection = $1 AND record_id = $2`
-        : `DELETE FROM ${table} WHERE collection = ? AND record_id = ?`
-    const byColPage = (table: string) =>
-      d === 'postgres'
-        ? `DELETE FROM ${table} WHERE collection = $1 AND page_id = $2`
-        : `DELETE FROM ${table} WHERE collection = ? AND page_id = ?`
+    const q = bindSql(tx.dialect)
+    const delByColRec = (table: string) => {
+      const bound = q`DELETE FROM ${rawSql(table)} WHERE collection = ${collection} AND record_id = ${recordId}`
+      return executeNativeOrFallback(tx, bound.sql, bound.params)
+    }
+    const delByColPage = (table: string) => {
+      const bound = q`DELETE FROM ${rawSql(table)} WHERE collection = ${collection} AND page_id = ${recordId}`
+      return executeNativeOrFallback(tx, bound.sql, bound.params)
+    }
 
-    await executeNativeOrFallback(tx, byColRec('editor_content'), [collection, recordId])
-    await executeNativeOrFallback(tx, byColRec('editor_blocks'), [collection, recordId])
-    await executeNativeOrFallback(tx, byColRec('content_refs'), [collection, recordId])
-    await executeNativeOrFallback(tx, byColRec('block_refs'), [collection, recordId])
+    await delByColRec('editor_content')
+    await delByColRec('editor_blocks')
+    await delByColRec('content_refs')
+    await delByColRec('block_refs')
     await deleteContentMentionsForSourceAsync(tx, collection, recordId)
-    await executeNativeOrFallback(tx, byColPage('page_block_index'), [collection, recordId])
-    await executeNativeOrFallback(tx, byColPage('page_block_cover'), [collection, recordId])
+    await delByColPage('page_block_index')
+    await delByColPage('page_block_cover')
     await deleteYjsDocAsync(tx, collection, recordId, { transaction: false })
   })
   const manager = rootDriver ? getYjsRoomManagerForDriverHandle(rootDriver) : null

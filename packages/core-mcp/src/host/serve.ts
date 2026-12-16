@@ -13,7 +13,7 @@ import {
   runWithMcpTenant,
   runWithRequestWorkspace,
 } from '@biu/host-runtime/data-paths'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { getAccountPort, getCloudBridgePort, getSqlDriverPort } from '@biu/host-runtime/ports'
 import type { Context } from 'cordis'
 import type { RouteContext } from '@biu/types/http'
@@ -225,7 +225,7 @@ export function applyHostServer(ctx: Context) {
     return tokenPromise
   }
 
-  if (getRuntimePolicy().hostMode !== 'cloud' && !sqlDriver()) {
+  if (getRuntimeCapabilities().allowLocalDiskState && !sqlDriver()) {
     token = loadOrCreateMcpToken(path)
     tokenLoaded = true
   } else {
@@ -280,7 +280,7 @@ export function applyHostServer(ctx: Context) {
     const store = getAccountPort(ctx)?.store
     const credential = got ? (await store?.resolveMcpCredentialAsync?.(got)) ?? null : null
     if (credential) return credential
-    if (getRuntimePolicy().authzMode !== 'rbac') {
+    if (!getRuntimeCapabilities().isMultiTenant) {
       const expected = await ensureTokenAsync()
       if (tokensMatch(got, expected)) return null
     }
@@ -290,7 +290,7 @@ export function applyHostServer(ctx: Context) {
 
   ctx.http.route('GET', '/api/mcp/info', async (route) => {
     applyCors(route)
-    if (getRuntimePolicy().hostMode === 'cloud') {
+    if (getRuntimeCapabilities().isCloudMode) {
       const accountId = currentAccountId()
       const workspaceId = currentRequestWorkspaceId()
       if (!accountId) return route.send(401, { error: '需要登录' })
@@ -331,7 +331,7 @@ export function applyHostServer(ctx: Context) {
 
   ctx.http.route('POST', '/api/mcp/rotate', async (route) => {
     applyCors(route)
-    if (getRuntimePolicy().hostMode === 'cloud') {
+    if (getRuntimeCapabilities().isCloudMode) {
       route.send(410, { error: '在线模式请使用空间 MCP 凭证' })
       return
     }

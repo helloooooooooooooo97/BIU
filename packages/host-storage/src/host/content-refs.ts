@@ -1,9 +1,10 @@
 import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import {
+  bindSql,
   executeBatchInsert,
   executeNativeOrFallback,
   inListSql,
-  placeholders,
+  upsertSql,
 } from './sql-portable.ts'
 
 type SqlConn = SqlDriverPort | SqlTx
@@ -25,15 +26,16 @@ export async function upsertAttachmentRowAsync(
 ): Promise<void> {
   const kind = row.kind === 'core' ? 'core' : 'asset'
   const storage = row.storage === 'name' || row.storage === 'doc' ? 'name' : 'hash'
-  const ph = placeholders(conn.dialect, 7)
-  const sql = `INSERT INTO attachments (name, etag, mime, bytes, kind, storage, created_at)
-     VALUES (${ph})
-     ON CONFLICT (name) DO UPDATE SET
-       etag = EXCLUDED.etag,
-       mime = EXCLUDED.mime,
-       bytes = EXCLUDED.bytes,
-       storage = EXCLUDED.storage,
-       kind = CASE WHEN attachments.kind = 'core' OR EXCLUDED.kind = 'core' THEN 'core' ELSE EXCLUDED.kind END`
+  const sql = upsertSql({
+    table: 'attachments',
+    columns: ['name', 'etag', 'mime', 'bytes', 'kind', 'storage', 'created_at'],
+    dialect: conn.dialect,
+    conflictColumns: ['name'],
+    updateColumns: ['etag', 'mime', 'bytes', 'storage', 'kind'],
+    updateExpressions: {
+      kind: "CASE WHEN attachments.kind = 'core' OR EXCLUDED.kind = 'core' THEN 'core' ELSE EXCLUDED.kind END",
+    },
+  })
   await executeNativeOrFallback(conn, sql, [
     row.name,
     row.etag,
@@ -52,13 +54,9 @@ export async function replacePageBlockRefsAsync(
   blocks: Array<{ blockId: string; names: Iterable<string> }>,
   opts?: { skipDelete?: boolean },
 ): Promise<void> {
-  const d = conn.dialect
   if (!opts?.skipDelete) {
-    const delSql =
-      d === 'postgres'
-        ? 'DELETE FROM block_refs WHERE collection = $1 AND record_id = $2'
-        : 'DELETE FROM block_refs WHERE collection = ? AND record_id = ?'
-    await executeNativeOrFallback(conn, delSql, [collection, pageId])
+    const del = bindSql(conn.dialect)`DELETE FROM block_refs WHERE collection = ${collection} AND record_id = ${pageId}`
+    await executeNativeOrFallback(conn, del.sql, del.params)
   }
 
   const rows: Array<readonly [string, string, string, string, string]> = []
@@ -89,7 +87,7 @@ export async function replacePageBlockRefsAsync(
 
   if (core.size > 0) {
     const coreList = [...core]
-    const inClause = inListSql(d, coreList, 1, 'text')
+    const inClause = inListSql(conn.dialect, coreList, 1, 'text')
     await executeNativeOrFallback(
       conn,
       `UPDATE attachments SET kind = 'core' WHERE name ${inClause.sql}`,

@@ -18,6 +18,7 @@ import type {
   ResourceActivationStorePort,
   SqlDriverPort,
 } from '@biu/host-runtime/ports'
+import { bigIntTypeSql, executeNativeOrFallback, upsertSql } from './sql-portable.ts'
 
 export type {
   ActivationResourceKind,
@@ -218,7 +219,7 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
     if (ensuredActivationDrivers.has(sql)) return
     const inflight = ensuringActivationDrivers.get(sql)
     if (inflight) return inflight
-    const intType = sql.dialect === 'postgres' ? 'BIGINT' : 'INTEGER'
+    const intType = bigIntTypeSql(sql.dialect)
     const task = sql
       .execRaw(`
         CREATE TABLE IF NOT EXISTS resource_activations (
@@ -322,18 +323,33 @@ export class ResourceActivationStore implements ResourceActivationStorePort {
   }): Promise<ResourceActivationRow> {
     await this.ensureTableAsync(this.sql)
     const row = this.normalizeSetRuleInput(input)
-    await this.sql.execute(
-      `INSERT INTO resource_activations (
-         workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id,
-         enabled, target_mode, agent_ids_json, updated_by, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id)
-       DO UPDATE SET
-         enabled = excluded.enabled,
-         target_mode = excluded.target_mode,
-         agent_ids_json = excluded.agent_ids_json,
-         updated_by = excluded.updated_by,
-         updated_at = excluded.updated_at`,
+    await executeNativeOrFallback(
+      this.sql,
+      upsertSql({
+        table: 'resource_activations',
+        columns: [
+          'workspace_id',
+          'resource_kind',
+          'resource_id',
+          'scope_kind',
+          'account_id',
+          'agent_id',
+          'enabled',
+          'target_mode',
+          'agent_ids_json',
+          'updated_by',
+          'updated_at',
+        ],
+        dialect: this.sql.dialect,
+        conflictColumns: [
+          'workspace_id',
+          'resource_kind',
+          'resource_id',
+          'scope_kind',
+          'account_id',
+          'agent_id',
+        ],
+      }),
       [
         row.workspaceId,
         row.resourceKind,

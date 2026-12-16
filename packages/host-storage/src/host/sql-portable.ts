@@ -15,6 +15,34 @@ export function placeholder(dialect: SqlDialect, index: number): string {
   return dialect === 'postgres' ? `$${index}` : '?'
 }
 
+export type PgParamCastType =
+  | 'text'
+  | 'bigint'
+  | 'int'
+  | 'boolean'
+  | 'jsonb'
+  | 'bytea'
+  | 'double precision'
+
+/**
+ * Returns a typed parameter placeholder for expressions where PostgreSQL cannot infer a bound
+ * parameter's type (e.g. `SELECT $1::text AS col`):
+ * - SQLite: `'?'`
+ * - PostgreSQL: `'$1::text'`, `'$2::bigint'`, ...
+ */
+export function typedPlaceholder(dialect: SqlDialect, index: number, pgType: PgParamCastType): string {
+  return dialect === 'postgres' ? `$${index}::${pgType}` : '?'
+}
+
+/**
+ * Portable 64-bit integer DDL column type:
+ * - SQLite: `'INTEGER'`
+ * - PostgreSQL: `'BIGINT'`
+ */
+export function bigIntTypeSql(dialect: SqlDialect): 'BIGINT' | 'INTEGER' {
+  return dialect === 'postgres' ? 'BIGINT' : 'INTEGER'
+}
+
 /**
  * Returns a comma-separated placeholder list for `count` parameters starting at `startIdx` (1-based).
  */
@@ -28,6 +56,125 @@ export function placeholders(dialect: SqlDialect, count: number, startIdx = 1): 
     parts[i] = `$${startIdx + i}`
   }
   return parts.join(', ')
+}
+
+function buildSingleRowValuesSql(
+  columns: readonly string[],
+  dialect: SqlDialect,
+  startParamIdx = 1,
+  literalValues?: Readonly<Record<string, string>>,
+): string {
+  let idx = startParamIdx
+  const parts = new Array<string>(columns.length)
+  for (let i = 0; i < columns.length; i++) {
+    const col = columns[i]!
+    const literal = literalValues && Object.prototype.hasOwnProperty.call(literalValues, col)
+      ? literalValues[col]
+      : undefined
+    parts[i] = literal !== undefined ? literal : placeholder(dialect, idx++)
+  }
+  return parts.join(', ')
+}
+
+export interface UpsertSqlOptions {
+  table: string
+  columns: readonly string[]
+  dialect: SqlDialect
+  conflictColumns: readonly string[]
+  /** Columns to update on conflict. Defaults to all non-conflict columns. */
+  updateColumns?: readonly string[]
+  /** Optional custom SQL RHS expressions for specific updated columns (overrides `EXCLUDED.<col>`). */
+  updateExpressions?: Readonly<Record<string, string>>
+  /** Optional literal SQL expressions for specific columns in `VALUES (...)` instead of bound params. */
+  literalValues?: Readonly<Record<string, string>>
+  /** Optional `RETURNING ...` projection (without the `RETURNING` keyword). */
+  returning?: string
+  /** 1-based starting parameter index (default: 1). */
+  startParamIdx?: number
+}
+
+/**
+ * Generates a single-row portable `INSERT INTO ... VALUES (...) ON CONFLICT (...) DO UPDATE SET ...`
+ * statement with automatic dialect placeholders (`?` on SQLite, `$1..$N` on PostgreSQL).
+ */
+export function upsertSql(opts: UpsertSqlOptions): string {
+  const { table, columns, dialect, conflictColumns } = opts
+  if (columns.length === 0) {
+    throw new Error('upsertSql requires at least one column')
+  }
+  if (conflictColumns.length === 0) {
+    throw new Error('upsertSql requires at least one conflict column')
+  }
+
+  const valuesSql = buildSingleRowValuesSql(columns, dialect, opts.startParamIdx ?? 1, opts.literalValues)
+  const conflictTarget = conflictColumns.join(', ')
+  const conflictSet = new Set(conflictColumns)
+  const baseUpdateCols =
+    opts.updateColumns !== undefined
+      ? [...opts.updateColumns]
+      : columns.filter((col) => !conflictSet.has(col))
+
+  const exprMap = opts.updateExpressions ?? {}
+  const updateColSet = new Set(baseUpdateCols)
+  const setParts: string[] = []
+  for (const col of baseUpdateCols) {
+    const rhs = Object.prototype.hasOwnProperty.call(exprMap, col) ? exprMap[col]! : `EXCLUDED.${col}`
+    setParts.push(`${col} = ${rhs}`)
+  }
+  for (const [col, rhs] of Object.entries(exprMap)) {
+    if (!updateColSet.has(col)) {
+      setParts.push(`${col} = ${rhs}`)
+    }
+  }
+
+  let sql = `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${valuesSql})`
+  if (setParts.length === 0) {
+    sql += ` ON CONFLICT (${conflictTarget}) DO NOTHING`
+  } else {
+    sql += ` ON CONFLICT (${conflictTarget}) DO UPDATE SET ${setParts.join(', ')}`
+  }
+  if (opts.returning && opts.returning.trim()) {
+    sql += ` RETURNING ${opts.returning.trim()}`
+  }
+  return sql
+}
+
+export interface InsertOrIgnoreSqlOptions {
+  table: string
+  columns: readonly string[]
+  dialect: SqlDialect
+  /** Optional conflict target columns; omitted emits `ON CONFLICT DO NOTHING`. */
+  conflictColumns?: readonly string[]
+  /** Optional literal SQL expressions for specific columns in `VALUES (...)` instead of bound params. */
+  literalValues?: Readonly<Record<string, string>>
+  /** Optional `RETURNING ...` projection (without the `RETURNING` keyword). */
+  returning?: string
+  /** 1-based starting parameter index (default: 1). */
+  startParamIdx?: number
+}
+
+/**
+ * Generates a single-row portable `INSERT INTO ... VALUES (...) ON CONFLICT [...] DO NOTHING`
+ * statement with automatic dialect placeholders (`?` on SQLite, `$1..$N` on PostgreSQL).
+ */
+export function insertOrIgnoreSql(opts: InsertOrIgnoreSqlOptions): string {
+  const { table, columns, dialect } = opts
+  if (columns.length === 0) {
+    throw new Error('insertOrIgnoreSql requires at least one column')
+  }
+
+  const valuesSql = buildSingleRowValuesSql(columns, dialect, opts.startParamIdx ?? 1, opts.literalValues)
+  let sql = `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${valuesSql})`
+  const conflictCols = opts.conflictColumns ?? []
+  if (conflictCols.length > 0) {
+    sql += ` ON CONFLICT (${conflictCols.join(', ')}) DO NOTHING`
+  } else {
+    sql += ' ON CONFLICT DO NOTHING'
+  }
+  if (opts.returning && opts.returning.trim()) {
+    sql += ` RETURNING ${opts.returning.trim()}`
+  }
+  return sql
 }
 
 export interface BatchInsertSqlOptions {
@@ -316,6 +463,36 @@ export function caseInsensitiveCmpSql(
 }
 
 /**
+ * Portable case-insensitive pattern match (`ILIKE` vs `LIKE`):
+ * - SQLite: `col LIKE paramExpr [ESCAPE '...']`
+ * - PostgreSQL: `col ILIKE paramExpr [ESCAPE '...']`
+ */
+export function caseInsensitiveLikeSql(
+  dialect: SqlDialect,
+  column: string,
+  paramExpr: string,
+  escapeChar?: string,
+): string {
+  const op = dialect === 'postgres' ? 'ILIKE' : 'LIKE'
+  const suffix =
+    escapeChar !== undefined && escapeChar.length > 0
+      ? ` ESCAPE '${escapeSqlSingleQuotes(escapeChar)}'`
+      : ''
+  return `${column} ${op} ${paramExpr}${suffix}`
+}
+
+/**
+ * Portable current Unix epoch timestamp in milliseconds as a 64-bit integer SQL expression:
+ * - SQLite: `CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)`
+ * - PostgreSQL: `CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)`
+ */
+export function epochMsNowSql(dialect: SqlDialect): string {
+  return dialect === 'postgres'
+    ? 'CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)'
+    : "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
+}
+
+/**
  * Portable scalar maximum of 2+ expressions:
  * - SQLite: `MAX(a, b)`
  * - PostgreSQL: `GREATEST(a, b)`
@@ -402,6 +579,12 @@ export class SqlParamBuilder {
     return placeholder(this.dialect, this.params.length)
   }
 
+  /** Appends a single parameter and returns a typed dialect placeholder (`?` or `$N::pgType`). */
+  addTyped(value: unknown, pgType: PgParamCastType): string {
+    this.params.push(value)
+    return typedPlaceholder(this.dialect, this.params.length, pgType)
+  }
+
   /** Appends multiple parameters and returns a comma-separated placeholder list. */
   addMany(values: readonly unknown[]): string {
     const startIdx = this.params.length + 1
@@ -432,6 +615,57 @@ export class SqlParamBuilder {
 
 export function createSqlParams(dialect: SqlDialect): SqlParamBuilder {
   return new SqlParamBuilder(dialect)
+}
+
+const RAW_SQL_BRAND = Symbol('biu.rawSql')
+
+export interface RawSqlFragment {
+  readonly [RAW_SQL_BRAND]: true
+  readonly sql: string
+}
+
+/**
+ * Marks a trusted static SQL fragment (e.g. a validated table/column identifier or SQL clause)
+ * to be spliced verbatim inside a `bindSql(dialect)` template literal.
+ */
+export function rawSql(sql: string): RawSqlFragment {
+  return { [RAW_SQL_BRAND]: true, sql }
+}
+
+function isRawSqlFragment(value: unknown): value is RawSqlFragment {
+  return typeof value === 'object' && value !== null && RAW_SQL_BRAND in value
+}
+
+export interface BoundSql {
+  sql: string
+  params: unknown[]
+}
+
+/**
+ * Tagged template builder that produces dialect-native SQL (`?` on SQLite, `$1..$N` on PostgreSQL)
+ * alongside bound parameters, eliminating hand-written dual-dialect query strings and regex translation.
+ * Interpolate static SQL identifiers/clauses with `rawSql(...)`.
+ */
+export function bindSql(
+  dialect: SqlDialect,
+  startParamIdx = 1,
+): (strings: TemplateStringsArray, ...values: unknown[]) => BoundSql {
+  return (strings, ...values) => {
+    const params: unknown[] = []
+    let sql = strings[0] ?? ''
+    let nextIdx = startParamIdx
+    for (let i = 0; i < values.length; i++) {
+      const value = values[i]
+      if (isRawSqlFragment(value)) {
+        sql += value.sql
+      } else {
+        params.push(value)
+        sql += placeholder(dialect, nextIdx++)
+      }
+      sql += strings[i + 1] ?? ''
+    }
+    return { sql, params }
+  }
 }
 
 /**
