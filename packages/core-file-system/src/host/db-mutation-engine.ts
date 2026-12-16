@@ -5,8 +5,7 @@ import {
 } from '@biu/host-storage/editor-content'
 import { createSqlParams, queryNativeOrFallback, queryOneNativeOrFallback } from '@biu/host-storage/sql-portable'
 import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
-import type { AccountService } from '@biu/host-account'
-import type { Action as PermissionAction, AuthorizationService } from '@biu/host-account/authorization'
+import type { AccountStorePort, AuthorizationPort, PermissionAction } from '@biu/host-runtime/ports'
 import type { Context } from 'cordis'
 import {
   emptySchemaValue,
@@ -94,8 +93,8 @@ export type DatabaseMutationHost = {
   getRecycleAssets: () => (() => void) | undefined
   collection: (pathOrId: string) => CollectionSpec | undefined
   collections: () => Iterable<CollectionSpec>
-  collabStore: () => AccountService['store'] | undefined
-  authorization: () => AuthorizationService | undefined
+  collabStore: () => AccountStorePort | undefined
+  authorization: () => AuthorizationPort | undefined
   deviceWorkspace: () => boolean
   markDeviceRecord: (collection: string, id: string) => void
   rememberScopeAsync: (collection: string, recordId: string, scope: 'personal' | 'workspace' | 'shared') => Promise<void>

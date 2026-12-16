@@ -1,7 +1,6 @@
-import type { SqlDriverPort } from '@biu/host-runtime/ports'
+import type { AccountStorePort, PublicPluginSubmissionPort, SqlDriverPort } from '@biu/host-runtime/ports'
 import type { Context } from 'cordis'
 import type { CatalogEntry, PluginContributes } from '@biu/host-hub'
-import type { getAccountService } from '@biu/host-account'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { PluginCreateInput, StoreManifestFields } from './plugin-create.ts'
 import type { PluginVersionStore, ReleaseSnapshotEntry, SourceSnapshotEntry, TakedownRecord } from './version-store.ts'
@@ -85,7 +84,7 @@ export type StoreState = {
   pinnedVersions: Record<string, string>
 }
 
-export type StoreAccountStore = NonNullable<ReturnType<typeof getAccountService>>['store']
+export type StoreAccountStore = AccountStorePort
 
 export type SandboxSummary = {
   id: string
@@ -253,5 +252,5 @@ export interface PluginStoreInternals {
     id: string,
     versionOrHash?: string,
     note?: string,
-  ): Promise<Awaited<ReturnType<StoreAccountStore['submitPublicPluginAsync']>>>
+  ): Promise<PublicPluginSubmissionPort>
 }

@@ -2,13 +2,13 @@ import { BoundedMap } from '@biu/web-client/cache'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import {
-  type Action as PermissionAction,
-  type AuthenticatedActor,
-  type AuthorizationService,
-  type Decision,
-  type ResourceRef,
-} from '@biu/host-account/authorization'
-import { isRegisteredBuiltinPlugin } from '@biu/host-account/store'
+  isRegisteredBuiltinPlugin,
+  type AuthorizationPort,
+  type AuthzAuthenticatedActor as AuthenticatedActor,
+  type AuthzDecision as Decision,
+  type AuthzResourceRef as ResourceRef,
+  type PermissionAction,
+} from '@biu/host-runtime/ports'
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import {
   CHANNELS_COLLECTION_PATH,
@@ -190,7 +190,7 @@ export type AccessPolicyHost = {
   tags: TagStore
   shares: SharesStore
   collabStore(): WorkspaceFiles | undefined
-  authorization(): AuthorizationService | undefined
+  authorization(): AuthorizationPort | undefined
   deviceWorkspace(): boolean
 }
 
@@ -204,8 +204,8 @@ type SyncAuthorizationMock = {
   membershipKind?: (accountId: string, workspaceId: string) => 'member' | 'external' | 'guest' | null
 }
 
-function asSyncAuthz(auth: AuthorizationService | undefined): (AuthorizationService & SyncAuthorizationMock) | undefined {
-  return auth as (AuthorizationService & SyncAuthorizationMock) | undefined
+function asSyncAuthz(auth: AuthorizationPort | undefined): (AuthorizationPort & SyncAuthorizationMock) | undefined {
+  return auth as (AuthorizationPort & SyncAuthorizationMock) | undefined
 }
 
 function canonicalActorScopeKey(raw: unknown): string {
@@ -673,7 +673,7 @@ export class DatabaseAccessPolicy {
 
   /** 批注为文档衍生数据：禁止独立分享；读/改/删跟随源文档，且批注作者本人在仍有批注权时可修改/删除自己的批注。 */
   private canActOnComment(
-    authorization: AuthorizationService & SyncAuthorizationMock,
+    authorization: AuthorizationPort & SyncAuthorizationMock,
     actor: CacheableActor,
     commentId: string,
     action: PermissionAction,
@@ -1046,7 +1046,7 @@ export class DatabaseAccessPolicy {
   // ---- Native Async SqlDriverPort-backed APIs ----
 
   private async currentActorAsync(
-    authorization?: AuthorizationService,
+    authorization?: AuthorizationPort,
   ): Promise<CacheableActor | null> {
     const auth = authorization ?? this.host.authorization()
     if (!auth) return null
@@ -1413,7 +1413,7 @@ export class DatabaseAccessPolicy {
   }
 
   private async canActOnCommentAsync(
-    authorization: AuthorizationService,
+    authorization: AuthorizationPort,
     actor: CacheableActor,
     commentId: string,
     action: PermissionAction,

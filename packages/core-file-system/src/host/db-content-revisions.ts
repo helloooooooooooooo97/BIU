@@ -20,7 +20,7 @@ import {
   type EditorDoc,
   type EditorNode,
 } from '@biu/type-file-system/editor-doc'
-import type { Action as PermissionAction } from '@biu/host-account/authorization'
+import type { PermissionAction } from '@biu/host-runtime/ports'
 import {
   normalizeSchemaValue,
   pruneSchemaValue,

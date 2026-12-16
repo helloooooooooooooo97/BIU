@@ -1,5 +1,9 @@
+import type { IncomingMessage } from 'node:http'
+import { isIP } from 'node:net'
 import type { Context } from 'cordis'
-import type { McpTenant } from './data-paths.ts'
+import type { ActorRoomContext, McpTenant } from './data-paths.ts'
+
+export { isRegisteredBuiltinPlugin, registerBuiltinPluginLookup } from './builtin-plugins.ts'
 
 export type ActivationResourceKind = 'plugin' | 'mcp' | 'skill'
 export type ActivationScopeKind = 'account' | 'agent'
@@ -119,80 +123,483 @@ export interface RemoteCloudTargetPort {
   workspaceId: string
 }
 
+export type PermissionAction =
+  | 'resource:list'
+  | 'resource:read'
+  | 'resource:comment'
+  | 'resource:create'
+  | 'resource:create-child'
+  | 'resource:update'
+  | 'resource:move'
+  | 'resource:delete'
+  | 'resource:restore'
+  | 'resource:share'
+  | 'resource:manage-permissions'
+  | 'workspace:invite'
+  | 'workspace:remove-member'
+  | 'workspace:update'
+  | 'workspace:delete'
+
+export type AuthzResourceRole = 'viewer' | 'commenter' | 'editor' | 'manager' | 'owner'
+export type AuthzAccessMode = 'inherit' | 'private' | 'members'
+export type AuthzWorkspaceRole = 'viewer' | 'member' | 'admin' | 'owner'
+export type AuthzGrantSubjectType = 'account' | 'member_view' | 'channel'
+
+export type AuthzActorScopeRule = {
+  allowedCollections?: string[] | null
+  allowedViews?: string[] | null
+  maxRole?: AuthzResourceRole
+  expiresAt?: number | null
+  revokedAt?: number | null
+}
+
+export type AuthzActor =
+  | { type: 'account'; accountId: string; workspaceId: string }
+  | {
+      type: 'agent'
+      accountId: string
+      delegatedBy: string
+      workspaceId: string
+      sessionId?: string
+      invokerId?: string
+      scope?: AuthzActorScopeRule
+      roomContext?: ActorRoomContext
+    }
+  | {
+      type: 'mcp'
+      accountId: string
+      delegatedBy: string
+      workspaceId: string
+      credentialId?: string
+      invokerId?: string
+      scope?: AuthzActorScopeRule
+    }
+  | { type: 'public-link'; shareTokenId: string; accountId?: string; workspaceId?: string }
+
+export type AuthzAuthenticatedActor = Exclude<AuthzActor, { type: 'public-link' }>
+
+export type AccountActorPort = AuthzAuthenticatedActor
+
+export type AuthzResourceRef =
+  | { type: 'workspace'; workspaceId: string }
+  | { type: 'collection'; workspaceId: string; collection: string }
+  | { type: 'record'; workspaceId: string; collection: string; recordId: string; record?: Record<string, unknown> }
+
+export type AuthzRecordResourceRef = Extract<AuthzResourceRef, { type: 'record' }>
+
+export type AuthzDecision =
+  | {
+      allowed: true
+      effectiveRole: AuthzResourceRole
+      source: 'ownership' | 'direct-grant' | 'member-view-grant' | 'channel-grant' | 'workspace-default' | 'inherited'
+    }
+  | {
+      allowed: false
+      reason:
+        | 'UNAUTHENTICATED'
+        | 'NOT_A_MEMBER'
+        | 'WRONG_WORKSPACE'
+        | 'UNKNOWN_RESOURCE'
+        | 'PRIVATE_RESOURCE'
+        | 'INSUFFICIENT_PERMISSION'
+        | 'RELATION_CYCLE'
+    }
+
+export type AuthzResourcePolicyInput = {
+  accessMode?: AuthzAccessMode
+  memberDefaultRole?: 'viewer' | 'editor'
+  parentCollection?: string
+  parentRecordId?: string
+}
+
+export type AuthzInvalidationScope = {
+  workspaceId?: string
+  collection?: string
+  recordId?: string
+}
+
+export type MemberViewMatcherPort = (workspaceId: string, viewId: string, accountId: string) => boolean
+export type MemberViewMatcherAsyncPort = (workspaceId: string, viewId: string, accountId: string) => Promise<boolean>
+export type MemberViewLockCheckerPort = (workspaceId: string, viewId: string) => boolean
+export type MemberViewLockCheckerAsyncPort = (workspaceId: string, viewId: string) => Promise<boolean>
+
+export interface AuthorizationPort {
+  currentActorAsync(): Promise<AuthzAuthenticatedActor | null>
+  authorizeAsync(actor: AuthzActor | null, action: PermissionAction, resource: AuthzResourceRef): Promise<AuthzDecision>
+  requireCurrentAsync(action: PermissionAction, resource: AuthzResourceRef): Promise<AuthzDecision>
+  preloadCollectionAsync(workspaceId: string, collection: string, accountId?: string): Promise<void>
+  releaseCollection(workspaceId: string, collection: string, accountId?: string): void
+  membershipKindAsync(accountId: string, workspaceId: string): Promise<'member' | 'external' | 'guest'>
+  runBatchAsync<T>(fn: () => Promise<T>): Promise<T>
+  validateMoveAsync(actor: AuthzActor, resource: AuthzRecordResourceRef, parent: AuthzRecordResourceRef | null): Promise<void>
+  moveAsync(
+    actor: AuthzActor,
+    resource: AuthzRecordResourceRef,
+    parent: AuthzRecordResourceRef | null,
+    options?: { inheritOnExpand?: boolean },
+  ): Promise<{ scopeExpanded: boolean; preservedPrivate: boolean }>
+  detachPurgedParentsAsync(workspaceId: string, parentCollection: string, parentRecordIds: string[]): Promise<number>
+  onInvalidate(fn: (scope?: AuthzInvalidationScope) => void): () => void
+  invalidateWorkspace(workspaceId: string): void
+  invalidateAll(): void
+  setMemberViewLockChecker(checker: MemberViewLockCheckerPort): void
+  setMemberViewLockCheckerAsync(checker: MemberViewLockCheckerAsyncPort): void
+  setMemberViewMatcherAsync(matcher: MemberViewMatcherAsyncPort): void
+  /** @deprecated Legacy optional sync mock hooks kept only for backwards compatibility with existing callers/tests. */
+  currentActor?(): AuthzAuthenticatedActor | null
+  /** @deprecated Legacy optional sync mock hooks kept only for backwards compatibility with existing callers/tests. */
+  authorize?(actor: AuthzActor | null, action: PermissionAction, resource: AuthzResourceRef): AuthzDecision
+}
+
+export type AccountAuthorizationPort = AuthorizationPort
+
+export interface AccountWorkspaceMembershipPort {
+  active: string | null
+  home: string | null
+  mine: Set<string>
+  any: Set<string>
+  strict: boolean
+}
+
+export interface AccountActivityInputPort {
+  workspaceId?: string
+  actorId?: string
+  via?: 'user' | 'agent' | 'mcp'
+  category: 'data' | 'access' | 'member' | 'session' | 'automation'
+  action: string
+  collection?: string
+  recordId?: string
+  recordTitle?: string
+  detail?: string
+  now?: number
+}
+
+export interface WorkspaceMemberRowPort {
+  id: string
+  name: string
+  display_name: string
+  avatar: string
+  email: string
+  role: string
+  member_kind: 'member' | 'external' | 'guest'
+  created_at: number
+  last_active_at?: number
+  status?: 'online' | 'active' | 'expired'
+}
+
+export interface WorkspacePrefsPort {
+  starredViews: unknown[]
+  starredRecords: unknown[]
+  pinnedAgents: string[]
+  viewOrder?: Record<string, string[]>
+  theme?: string
+  accent?: string
+  pagePrefs?: Record<string, unknown>
+}
+
+export interface WorkspacePrefsPatchPort {
+  starredViews?: unknown
+  starredRecords?: unknown
+  pinnedAgents?: unknown
+  viewOrder?: unknown
+  theme?: unknown
+  accent?: unknown
+  pagePrefs?: unknown
+}
+
+export interface PluginTakedownPort {
+  pluginId: string
+  reason: string
+  byAccountId: string
+  createdAt: number
+}
+
+export interface UserPluginInstallPort {
+  pluginId: string
+  versionHash: string
+  versionLabel: string
+  manifest: Record<string, unknown>
+  enabled: boolean
+  installedAt: number
+  updatedAt: number
+}
+
+export interface PublicPluginReleasePort {
+  pluginId: string
+  versionHash: string
+  versionLabel: string
+  authorAccountId: string
+  authorName: string
+  manifest: Record<string, unknown>
+  approvedBy: string
+  approvedAt: number
+}
+
+export interface PublicPluginSubmissionPort {
+  id: string
+  pluginId: string
+  versionHash: string
+  versionLabel: string
+  workspaceId: string
+  submittedBy: string
+  submitterName: string
+  note: string
+  status: 'pending' | 'approved' | 'rejected' | 'revoked'
+  promoteBuiltin: boolean
+  reviewedBy: string
+  reviewNote: string
+  manifest: Record<string, unknown>
+  createdAt: number
+  reviewedAt: number
+}
+
+export type BatchPermissionSubjectPort =
+  | { subjectType: 'account'; subjectId: string }
+  | { subjectType: 'member_view'; subjectId: string }
+  | { subjectType: 'channel'; subjectId: string }
+
+export interface BatchPermissionApplyInputPort {
+  collection: string
+  recordIds: string[]
+  mode: 'grant' | 'revoke' | 'access_mode'
+  subjects?: BatchPermissionSubjectPort[]
+  role?: AuthzResourceRole
+  accessMode?: 'private' | 'members'
+  memberDefaultRole?: 'viewer' | 'editor'
+}
+
+export interface BatchPermissionPreviewPort {
+  collection: string
+  totalCount: number
+  manageableCount: number
+  skippedCount: number
+  manageableIds: string[]
+}
+
+export interface BatchPermissionApplyResultPort {
+  collection: string
+  totalCount: number
+  updatedCount: number
+  skippedCount: number
+  updatedIds: string[]
+}
+
+export interface RecordInheritanceInfoPort {
+  mode: 'inherit' | 'custom'
+  hasParent: boolean
+  parent: { collection: string; recordId: string } | null
+  ancestors: Array<{ collection: string; recordId: string }>
+}
+
 export interface AccountStorePort {
+  readonly sql?: { readonly dialect?: SqlDialect | string }
+  readonly authorization?: AuthorizationPort
+  readonly activations?: ResourceActivationStorePort
   /** Pure in-memory non-DB helper returning the last known active workspace ID. */
   peekActiveWorkspaceId?(): string | null
   /** Pure in-memory cache invalidation helper for an account. */
   invalidateAccountCaches?(accountId: string): void
+  /** Pure in-memory buffered activity recorder. */
+  recordActivity?(input: AccountActivityInputPort): void
+  /** Pure in-memory ALS read-scope wrapper for batch background tasks. */
+  runWithPolicyReadScope?<T>(fn: () => T): T
   accountByTokenAsync?(token: string): Promise<{ id: string } | null>
   sessionIdByTokenAsync?(token: string): Promise<string | null>
   isSessionActiveAsync?(accountId: string, sessionId: string): Promise<boolean>
   isMemberAsync?(accountId: string, workspaceId: string): Promise<boolean>
-  isSuperAdminAsync?(accountId: string): Promise<boolean>
+  isSuperAdminAsync?(accountId?: string | null): Promise<boolean>
   canAccessPluginAsync?(accountId: string, workspaceId: string, pluginId: string): Promise<boolean>
   hasUserPluginInstallAsync?(accountId: string, workspaceId: string, pluginId: string): Promise<boolean>
-  listUserPluginInstallsAsync?(
+  getUserPluginInstallAsync?(
     accountId: string,
     workspaceId: string,
-  ): Promise<Array<{ pluginId: string; versionHash?: string; enabled: boolean }>>
+    pluginId: string,
+  ): Promise<UserPluginInstallPort | null>
+  listUserPluginInstallsAsync?(accountId: string, workspaceId: string): Promise<UserPluginInstallPort[]>
+  setUserPluginInstallAsync?(
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+    input: {
+      versionHash: string
+      versionLabel?: string
+      manifest?: unknown
+      enabled?: boolean
+    },
+    now?: number,
+  ): Promise<void>
+  setUserPluginInstallEnabledAsync?(
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+    enabled: boolean,
+    now?: number,
+  ): Promise<void>
+  removeUserPluginInstallAsync?(accountId: string, workspaceId: string, pluginId: string): Promise<void>
+  hasAnyUserPluginInstallAsync?(pluginId: string, onlyEnabled?: boolean): Promise<boolean>
+  anyActiveUserPluginVersionAsync?(pluginId: string): Promise<string | null>
   pinnedPluginVersionAsync?(accountId: string, workspaceId: string, pluginId: string): Promise<string | null>
+  pluginLoadsForAsync?(accountId: string, workspaceId: string): Promise<string[]>
+  forgetPluginLoadsAsync?(pluginId: string, workspaceId?: string): Promise<void>
+  loadedPluginIdsAsync?(): Promise<string[]>
+  setPluginLoadAsync?(
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+    loaded: boolean,
+    now?: number,
+  ): Promise<void>
+  removePluginPackageAsync?(actorId: string, pluginId: string, workspaceId?: string): Promise<void>
   isPluginTakenDownAsync?(pluginId: string): Promise<boolean>
+  getPluginTakedownAsync?(pluginId: string): Promise<PluginTakedownPort | null>
+  setPluginTakedownAsync?(
+    pluginId: string,
+    active: boolean,
+    opts?: { reason?: string; byAccountId?: string; now?: number },
+  ): Promise<void>
   isPublicPluginAsync?(pluginId: string): Promise<boolean>
   isPublicPluginReleaseAsync?(pluginId: string, versionHash: string): Promise<boolean>
   listPublicPluginReleasesAsync?(
     pluginId?: string,
     opts?: { includeTakenDown?: boolean },
-  ): Promise<
-    Array<{
+  ): Promise<PublicPluginReleasePort[]>
+  submitPublicPluginAsync?(
+    input: {
       pluginId: string
       versionHash: string
-      versionLabel: string
-      authorAccountId: string
-      authorName: string
-      manifest: Record<string, unknown>
-      approvedBy: string
-      approvedAt: number
-    }>
-  >
-  canReadRecordAsync?(collection: string, recordId: string): Promise<boolean>
+      versionLabel?: string
+      workspaceId?: string
+      submittedBy: string
+      note?: string
+      manifest?: unknown
+    },
+    now?: number,
+  ): Promise<PublicPluginSubmissionPort>
+  listPublicPluginSubmissionsAsync?(opts?: {
+    status?: string
+    pluginId?: string
+    submittedBy?: string
+  }): Promise<PublicPluginSubmissionPort[]>
+  reviewPublicPluginSubmissionAsync?(
+    submissionId: string,
+    decision: {
+      approve: boolean
+      promoteBuiltin?: boolean
+      reviewNote?: string
+      reviewerId: string
+    },
+    now?: number,
+  ): Promise<PublicPluginSubmissionPort>
+  revokePublicPluginAsync?(pluginId: string, versionHash?: string, actorId?: string, now?: number): Promise<void>
+  canReadRecordAsync?(
+    collection: string,
+    recordId: string,
+    record?: Record<string, unknown>,
+    actorId?: string,
+  ): Promise<boolean>
+  recordAccessAsync?(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    record?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>
   activeWorkspaceIdAsync?(): Promise<string | null>
+  homeWorkspaceIdAsync?(): Promise<string | null>
   accountActiveWorkspaceAsync?(accountId: string): Promise<string | null>
   activeLocalActorAsync?(requestedWorkspaceId?: string): Promise<{ accountId: string; workspaceId: string } | null>
   tenantForRecordAsync?(collection: string, recordId: string): Promise<{ workspaceId: string; accountId: string } | null>
   resolveMcpCredentialAsync?(token: string): Promise<McpTenant | null>
   auditMcpAsync?(tenant: McpTenant, toolName: string, success: boolean): Promise<void>
-  workspacePrefsAsync?(actorId: string, workspaceId?: string): Promise<{
-    starredViews: unknown[]
-    starredRecords: unknown[]
-    pinnedAgents: string[]
-    viewOrder?: Record<string, string[]>
-    theme?: string
-    accent?: string
-    pagePrefs?: Record<string, unknown>
-  }>
+  workspaceOwnerIdAsync?(workspaceId: string): Promise<string | null>
+  workspacePersonAsync?(
+    actorId: string,
+  ): Promise<{ accountId: string; workspaceId: string; name: string; avatar?: string } | null>
+  workspacePrefsAsync?(actorId: string, workspaceId?: string): Promise<WorkspacePrefsPort>
+  saveWorkspacePrefsAsync?(
+    actorId: string,
+    patch: WorkspacePrefsPatchPort,
+    requestedWorkspaceId?: string,
+  ): Promise<WorkspacePrefsPort>
+  rememberLanMemberAsync?(workspaceId: string, deviceCode: string, now?: number): Promise<{ id: string; name: string } | null>
+  membershipAsync?(): Promise<AccountWorkspaceMembershipPort>
+  recordIdsAsync?(workspaceId: string, collection: string): Promise<Set<string>>
+  attachAsync?(
+    workspaceId: string,
+    collection: string,
+    recordId: string,
+    now?: number,
+    policy?: AuthzResourcePolicyInput,
+  ): Promise<void>
+  attachAsAsync?(
+    workspaceId: string,
+    collection: string,
+    recordId: string,
+    ownerAccountId: string,
+    policy?: AuthzResourcePolicyInput,
+    now?: number,
+  ): Promise<void>
+  detachRecordAsync?(workspaceId: string, collection: string, recordId: string): Promise<void>
   collectionRecordOwnersAsync?(workspaceId: string, collection: string): Promise<Map<string, string>>
+  collectionOwnershipAsync?(
+    workspaceId: string,
+    collection: string,
+  ): Promise<Map<string, 'personal' | 'workspace' | 'shared'>>
+  collectionExternalCollaboratorsAsync?(workspaceId: string, collection: string): Promise<Set<string>>
+  collectionExternalSharedIdsAsync?(workspaceId: string, collection: string): Promise<Set<string>>
+  collectionInheritedSourcesAsync?(
+    workspaceId: string,
+    collection: string,
+    directKeys: ReadonlySet<string>,
+  ): Promise<Map<string, { collection: string; recordId: string }>>
+  recordInheritanceAsync?(
+    workspaceId: string,
+    collection: string,
+    recordId: string,
+  ): Promise<RecordInheritanceInfoPort>
+  collectInheritingDescendantsAsync?(
+    workspaceId: string,
+    collection: string,
+    rootRecordId: string,
+    maxCount?: number,
+  ): Promise<Array<{ collection: string; recordId: string; parentCollection: string; parentRecordId: string }>>
   isRecordTakenByOtherWorkspaceAsync?(workspaceId: string, collection: string, recordId: string): Promise<boolean>
+  isExternalShareAllowedAsync?(workspaceId: string, collection: string): Promise<boolean>
+  externallySharedRecordsAsync?(
+    actorId: string,
+    workspaceId: string,
+  ): Promise<Array<{ collection: string; record_id: string }>>
   memberRoleAsync?(accountId: string, workspaceId: string): Promise<string | null>
+  memberByIdAsync?(workspaceId: string, accountId: string): Promise<WorkspaceMemberRowPort | null>
+  membersAsync?(actorId: string, workspaceId: string, now?: number): Promise<WorkspaceMemberRowPort[]>
+  memberViewGrantCountAsync?(workspaceId: string, viewId: string): Promise<number>
+  memberViewGrantCountsAsync?(workspaceId: string): Promise<Map<string, number>>
+  listGrantableChannelsAsync?(
+    actorId: string,
+    workspaceId: string,
+  ): Promise<Array<{ id: string; name: string; memberCount: number; accessMode: 'private' | 'workspace'; grantCount: number }>>
+  freezeMemberViewGrantsAsync?(
+    actorId: string,
+    workspaceId: string,
+    viewId: string,
+    memberIds: string[],
+    now?: number,
+  ): Promise<{ frozenRecords: number; expandedGrants: number }>
+  revokeAllMemberViewGrantsAsync?(
+    actorId: string,
+    workspaceId: string,
+    viewId: string,
+  ): Promise<{ revokedRecords: number }>
+  previewBatchRecordPermissionsAsync?(
+    actorId: string,
+    collection: string,
+    recordIds: string[],
+  ): Promise<BatchPermissionPreviewPort>
+  batchUpdateRecordPermissionsAsync?(
+    actorId: string,
+    input: BatchPermissionApplyInputPort,
+    now?: number,
+  ): Promise<BatchPermissionApplyResultPort>
   canManageWorkspaceActivationAsync?(accountId: string, workspaceId: string): Promise<boolean>
-  activations?: ResourceActivationStorePort
-}
-
-export type AccountActorPort =
-  | { type: 'account'; accountId: string; workspaceId: string }
-  | { type: 'agent' | 'mcp'; accountId: string; delegatedBy: string; workspaceId: string }
-
-export interface AccountAuthorizationPort {
-  currentActor?(): AccountActorPort | null
-  authorize?(
-    actor: AccountActorPort,
-    action: 'resource:read' | 'resource:list' | 'resource:update' | 'resource:delete' | 'resource:create',
-    target: { type: 'record'; workspaceId: string; collection: string; recordId: string },
-  ): { allowed: boolean; reason?: string }
-  authorizeAsync?(
-    actor: AccountActorPort,
-    action: 'resource:read' | 'resource:list' | 'resource:update' | 'resource:delete' | 'resource:create',
-    target: { type: 'record'; workspaceId: string; collection: string; recordId: string },
-  ): Promise<{ allowed: boolean; reason?: string }>
 }
 
 /**
@@ -257,7 +664,9 @@ export interface CloudBridgePort {
 
 export interface AccountServicePort {
   store?: AccountStorePort
-  authorization?: AccountAuthorizationPort
+  authorization?: AuthorizationPort
+  isLocalAsync?(collection: string, id: string): Promise<boolean>
+  markLocalAsync?(collection: string, id: string): Promise<void>
   /** @deprecated Prefer `getCloudBridgePort(ctx)` */
   workspaceLocation?(workspaceId: string): 'device' | 'cloud'
   /** @deprecated Prefer `getCloudBridgePort(ctx)` */
@@ -1239,4 +1648,114 @@ export function bindObservability(
 
 export function getSqlDriverPort(ctx: Context): SqlDriverPort | undefined {
   return safeGet<SqlDriverPort>(ctx, 'sqlDriver')
+}
+
+// ============================================================================
+// Pure HTTP Request IP Helper (Trusted-Proxy Aware)
+// ============================================================================
+
+function normalizeIp(raw: string | undefined): string {
+  let ip = String(raw ?? '').trim().replace(/^\[|\]$/g, '').toLowerCase()
+  const zoneIdx = ip.indexOf('%')
+  if (zoneIdx >= 0) ip = ip.slice(0, zoneIdx)
+  if (ip.startsWith('::ffff:')) {
+    const v4 = ip.slice('::ffff:'.length)
+    if (isIP(v4) === 4) return v4
+  }
+  return ip
+}
+
+function parseIpv4Uint32(ip: string): number | null {
+  if (isIP(ip) !== 4) return null
+  const parts = ip.split('.').map(Number)
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null
+  return (((parts[0]! << 24) | (parts[1]! << 16) | (parts[2]! << 8) | parts[3]!) >>> 0)
+}
+
+function expandIpv6BigInt(ip: string): bigint | null {
+  if (isIP(ip) !== 6) return null
+  let addr = ip.toLowerCase()
+  const lastColon = addr.lastIndexOf(':')
+  if (lastColon >= 0 && addr.slice(lastColon + 1).includes('.')) {
+    const v4 = parseIpv4Uint32(addr.slice(lastColon + 1))
+    if (v4 === null) return null
+    const hi = ((v4 >>> 16) & 0xffff).toString(16)
+    const lo = (v4 & 0xffff).toString(16)
+    addr = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`
+  }
+  const halves = addr.split('::')
+  if (halves.length > 2) return null
+  const left = halves[0] ? halves[0].split(':') : []
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : []
+  const missing = 8 - (left.length + right.length)
+  if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) return null
+  const full = [...left, ...Array<string>(Math.max(0, missing)).fill('0'), ...right]
+  let value = 0n
+  for (const part of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null
+    value = (value << 16n) | BigInt(Number.parseInt(part, 16))
+  }
+  return value
+}
+
+function matchesTrustedEntry(ip: string, rawEntry: string): boolean {
+  const entry = rawEntry.trim().toLowerCase()
+  if (!entry) return false
+  if (entry === '*') return true
+  if (entry === 'loopback') {
+    return ip === '::1' || matchesTrustedEntry(ip, '127.0.0.0/8')
+  }
+  const slash = entry.indexOf('/')
+  if (slash < 0) {
+    return ip === normalizeIp(entry)
+  }
+  const base = normalizeIp(entry.slice(0, slash))
+  const prefixLen = Number(entry.slice(slash + 1))
+  if (!Number.isInteger(prefixLen) || prefixLen < 0) return false
+  const v4Ip = parseIpv4Uint32(ip)
+  const v4Base = parseIpv4Uint32(base)
+  if (v4Ip !== null && v4Base !== null && prefixLen <= 32) {
+    const mask = prefixLen === 0 ? 0 : ((0xffffffff << (32 - prefixLen)) >>> 0)
+    return (v4Ip & mask) === (v4Base & mask)
+  }
+  const v6Ip = expandIpv6BigInt(ip)
+  const v6Base = expandIpv6BigInt(base)
+  if (v6Ip !== null && v6Base !== null && prefixLen <= 128) {
+    const shift = BigInt(128 - prefixLen)
+    return (v6Ip >> shift) === (v6Base >> shift)
+  }
+  return false
+}
+
+function isTrustedProxy(ip: string, trustedEntries: string[]): boolean {
+  if (!ip || trustedEntries.length === 0) return false
+  return trustedEntries.some((entry) => matchesTrustedEntry(ip, entry))
+}
+
+export function clientIp(
+  req: IncomingMessage,
+  trustedProxiesRaw: string | undefined = process.env.BIU_TRUSTED_PROXIES,
+): string {
+  const socketIp = normalizeIp(req.socket?.remoteAddress)
+  const trustedEntries = String(trustedProxiesRaw ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+  if (trustedEntries.length === 0 || !socketIp || !isTrustedProxy(socketIp, trustedEntries)) {
+    return socketIp || 'unknown'
+  }
+  const rawXff = req.headers['x-forwarded-for']
+  const xffText = Array.isArray(rawXff) ? rawXff.join(',') : String(rawXff ?? '')
+  const hops = xffText
+    .split(',')
+    .map((hop) => normalizeIp(hop))
+    .filter(Boolean)
+  if (hops.length === 0) return socketIp
+  for (let i = hops.length - 1; i >= 0; i -= 1) {
+    const candidate = hops[i]!
+    if (!isTrustedProxy(candidate, trustedEntries)) {
+      return candidate
+    }
+  }
+  return hops[0] || socketIp
 }

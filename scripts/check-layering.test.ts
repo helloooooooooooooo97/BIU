@@ -805,3 +805,25 @@ test('source separation (Gate 4): host-storage dialect neutrality — no SQLite/
     `packages/host-storage must remain dialect-neutral (zero SQLite/PG exports or implementation files):\n${violations.join('\n')}`,
   )
 })
+
+test('port isolation (Gate 5): packages/core-*, packages/cap-*, and packages/host-sessions must not import @biu/host-account or @biu/host-account/* (use @biu/host-runtime/ports instead)', () => {
+  const violations: string[] = []
+  for (const dir of readdirSync(PACKAGES_DIR).sort()) {
+    if (!dir.startsWith('core-') && !dir.startsWith('cap-') && dir !== 'host-sessions') continue
+    for (const file of walkNonTestSourceFiles(join(PACKAGES_DIR, dir, 'src'))) {
+      const rel = relative(REPO_ROOT, file).replace(/\\/g, '/')
+      const text = readFileSync(file, 'utf8')
+      for (const spec of extractAstModuleSpecifiers(file, text)) {
+        if (spec === '@biu/host-account' || spec.startsWith('@biu/host-account/')) {
+          violations.push(`${rel} -> ${spec}`)
+        }
+      }
+    }
+  }
+  violations.sort()
+  assert.deepEqual(
+    violations,
+    [],
+    `Non-test files in packages/core-*, packages/cap-*, and packages/host-sessions must not import @biu/host-account* (use @biu/host-runtime/ports instead):\n${violations.join('\n')}`,
+  )
+})

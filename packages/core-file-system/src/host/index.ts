@@ -17,12 +17,12 @@ import {
   getRealtimePort,
   getSessionsPort,
   getSqlDriverPort,
+  type AuthorizationPort,
   type ObservabilityPort,
+  type PermissionAction,
   type SqlDriverPort,
 } from '@biu/host-runtime/ports'
 import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
-import { getAccountService } from '@biu/host-account'
-import { type Action as PermissionAction, type AuthorizationService } from '@biu/host-account/authorization'
 import { retainArchivedSchemaValue } from '../shared/tag-value-compat.ts'
 import { Service, type Context } from 'cordis'
 import {
@@ -171,7 +171,7 @@ export class DatabaseService extends Service implements Database {
   private readonly mutationEngine: DatabaseMutationEngine
   private readonly recentAssetUploaders = new BoundedMap<string, { accountId: string; workspaceId: string }>(2048)
   private batchBumpDepth = 0
-  private boundAuth?: AuthorizationService
+  private boundAuth?: AuthorizationPort
   private unbindAuth?: () => void
   recycleAssets?: () => void
 
@@ -230,7 +230,7 @@ export class DatabaseService extends Service implements Database {
       }
     })
     ctx.inject(['account'], (inner) => {
-      const auth = getAccountService(inner)?.authorization
+      const auth = getAccountPort(inner)?.authorization
       if (!auth) return
       this.unbindAuth?.()
       this.boundAuth = auth
@@ -457,7 +457,7 @@ export class DatabaseService extends Service implements Database {
   }
 
   private collabStore() {
-    return getAccountService(this.ctx)?.store
+    return getAccountPort(this.ctx)?.store
   }
 
   private logMemberActivity(input: {
@@ -483,7 +483,7 @@ export class DatabaseService extends Service implements Database {
   }
 
   private authorization() {
-    const auth = getAccountService(this.ctx)?.authorization
+    const auth = getAccountPort(this.ctx)?.authorization
     if (auth && auth !== this.boundAuth) {
       this.unbindAuth?.()
       this.boundAuth = auth
@@ -1346,7 +1346,7 @@ export class DatabaseService extends Service implements Database {
         return Promise.resolve(null)
       },
       sessionsService: () => getSessionsPort(this.ctx),
-      accountService: () => getAccountService(this.ctx),
+      accountService: () => getAccountPort(this.ctx),
     }
   }
 
@@ -1357,7 +1357,7 @@ export class DatabaseService extends Service implements Database {
   /** 本机空间：私人与共享都留在这台设备。 */
   private deviceWorkspace() {
     if (getRuntimePolicy().hostMode === 'cloud') return false
-    const account = getAccountService(this.ctx)
+    const account = getAccountPort(this.ctx)
     if (account?.store?.sql?.dialect === 'postgres') return false
     const workspaceId = account?.store?.peekActiveWorkspaceId?.() ?? ''
     if (workspaceId && account?.workspaceLocation) return account.workspaceLocation(workspaceId) === 'device'
@@ -1365,7 +1365,7 @@ export class DatabaseService extends Service implements Database {
   }
 
   private markDeviceRecord(collection: string, id: string) {
-    void getAccountService(this.ctx)?.markLocalAsync?.(collection, id).catch(() => undefined)
+    void getAccountPort(this.ctx)?.markLocalAsync?.(collection, id).catch(() => undefined)
   }
 
   /** 侧栏「添加聊天」走 sessions.create，不经过表格的 create，这里补创建人和本地归属。 */
@@ -1680,7 +1680,7 @@ export function apply(ctx: Context) {
   if (sqlDriver) {
     db.recordViews.setSqlDriver(sqlDriver)
   }
-  const account = getAccountService(ctx)
+  const account = getAccountPort(ctx)
   savedViews.setWorkspaceResolver(() => resolveScopedWorkspaceId(ctx))
   type WarmedViewPolicyFrame = {
     workspaceId: string
@@ -1720,13 +1720,15 @@ export function apply(ctx: Context) {
       const store = account.store
       const auth = account.authorization
       const [ownerId, role, member, shareScopes, externalSet, shareRows, memberViewGrantCounts] = await Promise.all([
-        store.workspaceOwnerIdAsync(workspaceId),
-        accountId ? store.memberRoleAsync(accountId, workspaceId) : Promise.resolve(null),
-        accountId ? store.memberByIdAsync(workspaceId, accountId) : Promise.resolve(null),
-        store.collectionOwnershipAsync(workspaceId, VIEWS_COLLECTION_PATH),
-        store.collectionExternalSharedIdsAsync(workspaceId, VIEWS_COLLECTION_PATH),
+        store.workspaceOwnerIdAsync?.(workspaceId) ?? Promise.resolve(null),
+        accountId ? (store.memberRoleAsync?.(accountId, workspaceId) ?? Promise.resolve(null)) : Promise.resolve(null),
+        accountId ? (store.memberByIdAsync?.(workspaceId, accountId) ?? Promise.resolve(null)) : Promise.resolve(null),
+        store.collectionOwnershipAsync?.(workspaceId, VIEWS_COLLECTION_PATH) ??
+          Promise.resolve(new Map<string, 'personal' | 'workspace' | 'shared'>()),
+        store.collectionExternalSharedIdsAsync?.(workspaceId, VIEWS_COLLECTION_PATH) ??
+          Promise.resolve(new Set<string>()),
         db.shares.listRecordsAsync(VIEWS_COLLECTION_PATH, workspaceId),
-        store.memberViewGrantCountsAsync(workspaceId),
+        store.memberViewGrantCountsAsync?.(workspaceId) ?? Promise.resolve(new Map<string, number>()),
       ])
       const externalSharedIds = new Set<string>(externalSet)
       for (const share of shareRows) {
@@ -1880,23 +1882,25 @@ export function apply(ctx: Context) {
             frame.decisions.set(`resource:delete\0${recId}`, { allowed: false })
           }
         }
-        frame.pendingEffects.push(account.store.attachAsAsync(workspaceId, VIEWS_COLLECTION_PATH, recId, ownerId, policy))
+        if (account.store.attachAsAsync) {
+          frame.pendingEffects.push(account.store.attachAsAsync(workspaceId, VIEWS_COLLECTION_PATH, recId, ownerId, policy))
+        }
         return
       }
-      void account.store.attachAsAsync(workspaceId, VIEWS_COLLECTION_PATH, recId, ownerId, policy).catch(() => undefined)
+      void account.store.attachAsAsync?.(workspaceId, VIEWS_COLLECTION_PATH, recId, ownerId, policy).catch(() => undefined)
     },
     onRemoved: (workspaceId, collection, viewId) => {
       const recId = viewRecordId(collection, viewId)
       if (!recId) return
       const frame = viewPolicyAls.getStore()
       if (frame && frame.workspaceId === workspaceId) {
-        if (workspaceId && account?.store) {
+        if (workspaceId && account?.store?.detachRecordAsync) {
           frame.pendingEffects.push(account.store.detachRecordAsync(workspaceId, VIEWS_COLLECTION_PATH, recId))
         }
         frame.pendingEffects.push(db.shares.revokeRecordAsync(VIEWS_COLLECTION_PATH, recId, workspaceId || undefined))
         return
       }
-      if (workspaceId && account?.store) {
+      if (workspaceId && account?.store?.detachRecordAsync) {
         void account.store.detachRecordAsync(workspaceId, VIEWS_COLLECTION_PATH, recId).catch(() => undefined)
       }
       void db.shares.revokeRecordAsync(VIEWS_COLLECTION_PATH, recId)
@@ -1920,7 +1924,7 @@ export function apply(ctx: Context) {
     await savedViews.ensureWorkspaceHydratedAsync(workspaceId)
     const view = savedViews.getMemberView(workspaceId, viewId)
     if (!view || !view.locked) return false
-    const member = await account.store.memberByIdAsync(workspaceId, accountId)
+    const member = (await account.store.memberByIdAsync?.(workspaceId, accountId)) ?? null
     if (!member) return false
     const memberSpec = db.collection(WORKSPACE_MEMBERS_COLLECTION_PATH)
     const baseRow: DbRecord = {

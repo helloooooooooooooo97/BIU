@@ -1,5 +1,6 @@
 import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
+export { isRegisteredBuiltinPlugin, registerBuiltinPluginLookup } from '@biu/host-runtime/ports'
 
 const scryptAsync = promisify(scrypt) as (password: string, salt: Buffer, keylen: number) => Promise<Buffer>
 import type { ResourceRole, WorkspaceRole } from './authorization.ts'
@@ -9,23 +10,6 @@ export const PRESENCE_STALE_MS = 30_000
 export const DEFAULT_LOCK_MS = 60_000
 export const DEFAULT_SESSION_MS = 30 * 24 * 60 * 60 * 1000
 export const DEFAULT_MCP_CREDENTIAL_MS = 90 * 24 * 60 * 60 * 1000
-
-const builtinPluginLookups = new Set<(pluginId: string) => boolean>()
-
-/** 内置插件由插件商店登记。成员不需要再在设置里授权。 */
-export function registerBuiltinPluginLookup(lookup: (pluginId: string) => boolean) {
-  builtinPluginLookups.add(lookup)
-  return () => {
-    builtinPluginLookups.delete(lookup)
-  }
-}
-
-export function isRegisteredBuiltinPlugin(pluginId: string) {
-  for (const lookup of builtinPluginLookups) {
-    if (lookup(pluginId)) return true
-  }
-  return false
-}
 
 export type PluginAssignmentSubject = { type: 'account'; id: string }
 

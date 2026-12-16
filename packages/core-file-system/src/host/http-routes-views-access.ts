@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
-import { getAccountService, type AccountService } from '@biu/host-account'
+import { getAccountPort, type AccountServicePort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { normalizeSchemaPack } from '@biu/type-file-system'
 import { buildAccessExplanation, type BuildAccessExplanationInput } from '../access-explanation.ts'
@@ -166,7 +166,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         [`${target.collection}\t${target.id}`]: recordTitle,
       }
       if (!localOnly) {
-        const account = getAccountService(ctx)
+        const account = getAccountPort(ctx)
         const actorId = currentAccountId()
         if (actorId && account?.store?.recordAccessAsync) {
           access = (await account.store.recordAccessAsync(
@@ -302,7 +302,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
     })
   })
 
-  const resolveWorkspaceContextAsync = async (account: AccountService | undefined) => {
+  const resolveWorkspaceContextAsync = async (account: AccountServicePort | undefined) => {
     const policy = getRuntimePolicy()
     const actorId = currentAccountId()
     const workspaceId =
@@ -315,7 +315,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
   }
 
   const resolveMemberViewMatchesAsync = async (
-    account: AccountService | undefined,
+    account: AccountServicePort | undefined,
     actorId: string,
     workspaceId: string,
     view: StoredView,
@@ -370,7 +370,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
   // 成员视图与聊天组列表：区分「管理员锁定动态成员组」「个人/公开快捷名单」与「动态聊天组」
   ctx.http.route('GET', '/api/db/member-views', async (route) => {
     try {
-      const account = getAccountService(ctx)
+      const account = getAccountPort(ctx)
       const { actorId, workspaceId } = await resolveWorkspaceContextAsync(account)
       if (!workspaceId) {
         route.send(200, { views: [], channels: [] })
@@ -429,7 +429,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         route.send(400, { error: 'viewId required' })
         return
       }
-      const account = getAccountService(ctx)
+      const account = getAccountPort(ctx)
       const { actorId, workspaceId } = await resolveWorkspaceContextAsync(account)
       if (db.tags.hasSqlDriver()) await db.tags.ensureListCachedAsync()
       const visible = await savedViews.runWithWarmedPolicyAsync(
@@ -479,13 +479,13 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
           route.send(400, { error: 'mode must be freeze or revoke' })
           return
         }
-        const account = getAccountService(ctx)
+        const account = getAccountPort(ctx)
         const { actorId, workspaceId } = await resolveWorkspaceContextAsync(account)
         if (!actorId || !workspaceId || !account?.store) {
           route.send(403, { error: 'permission denied' })
           return
         }
-        const role = await account.store.memberRoleAsync(actorId, workspaceId)
+        const role = await account.store.memberRoleAsync?.(actorId, workspaceId)
         if (role !== 'owner' && role !== 'admin') {
           route.send(403, { error: 'permission denied: MEMBER_LOCKED_VIEW_ADMIN_ONLY' })
           return
@@ -500,14 +500,15 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         let transition: Record<string, unknown> = {}
         if (mode === 'freeze') {
           const matched = await resolveMemberViewMatchesAsync(account, actorId, workspaceId, view)
-          transition = await account.store.freezeMemberViewGrantsAsync(
-            actorId,
-            workspaceId,
-            viewId,
-            matched.map((m) => m.id),
-          )
+          transition =
+            (await account.store.freezeMemberViewGrantsAsync?.(
+              actorId,
+              workspaceId,
+              viewId,
+              matched.map((m) => m.id),
+            )) ?? {}
         } else {
-          transition = await account.store.revokeAllMemberViewGrantsAsync(actorId, workspaceId, viewId)
+          transition = (await account.store.revokeAllMemberViewGrantsAsync?.(actorId, workspaceId, viewId)) ?? {}
         }
         await savedViews.runWithWarmedPolicyAsync(
           actorId,
@@ -600,7 +601,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         route.send(400, { error: '该数据类型不支持批量授权' })
         return
       }
-      const account = getAccountService(ctx)
+      const account = getAccountPort(ctx)
       const { actorId } = await resolveWorkspaceContextAsync(account)
       if (!actorId || !account?.store?.previewBatchRecordPermissionsAsync) {
         route.send(200, {
@@ -653,7 +654,7 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
           route.send(400, { error: '该数据类型不支持批量授权' })
           return
         }
-        const account = getAccountService(ctx)
+        const account = getAccountPort(ctx)
         const { actorId } = await resolveWorkspaceContextAsync(account)
         if (!actorId || !account?.store?.batchUpdateRecordPermissionsAsync) {
           route.send(403, { error: 'permission denied' })

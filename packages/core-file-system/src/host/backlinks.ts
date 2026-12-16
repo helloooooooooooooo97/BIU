@@ -1,5 +1,4 @@
-import type { AuthorizationService } from '@biu/host-account/authorization'
-import type { SqlDriverPort } from '@biu/host-runtime/ports'
+import type { AuthorizationPort, SqlDriverPort } from '@biu/host-runtime/ports'
 import {
   listContentMentionsForTargetAsync,
   type IndexedMentionKind,
@@ -68,7 +67,7 @@ export type BacklinksQueryHost = {
   tags: TagStore
   collection: (pathOrId: string) => CollectionSpec | undefined
   collectionsList: () => CollectionSpec[]
-  authorization?: () => AuthorizationService | undefined
+  authorization?: () => AuthorizationPort | undefined
   visibleRecordsAsync: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
     collection: string,
     rows: T[],
