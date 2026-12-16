@@ -50,9 +50,7 @@ test('asset notice files are cards, not summary text', async () => {
 })
 
 test('runWorkspaceAssetGc forwards blob to gcCasAssetsAsync when available and falls back to gcCasAssets', async () => {
-  const db = new DatabaseSync(':memory:')
-  db.exec(`CREATE TABLE attachments (name TEXT PRIMARY KEY, mime TEXT NOT NULL)`)
-  const sql = new SqliteAsyncDriver({ db, path: ':memory:', ownsDb: false })
+  const sql = new SqliteAsyncDriver({ path: ':memory:' })
   const blob = createStubBlob()
   const asyncCalls: GcCasAssetsOpts[] = []
   const syncCalls: GcCasAssetsOpts[] = []
@@ -116,7 +114,6 @@ test('runWorkspaceAssetGc forwards blob to gcCasAssetsAsync when available and f
   assert.equal(syncCalls[0]!.now, 67890)
   assert.deepEqual(resFallback.deleted, [])
   await sql.close()
-  db.close()
 })
 
 test('runWorkspaceAssetGc never pushes candidate/deleted/fuse notices and purges legacy asset-gc notices', async () => {

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import type { LookupFunction } from 'node:net'
+import { getWebEnvConfig } from '@biu/host-runtime'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import { isIP } from 'node:net'
 import { request as httpRequest } from 'node:http'
@@ -40,8 +41,8 @@ export function maxWebConcurrency(): number {
 }
 
 export function maxTenantWebConcurrency(): number {
-  const raw = Number(process.env.BIU_WEB_TENANT_CONCURRENCY)
-  if (Number.isInteger(raw) && raw > 0) return raw
+  const configured = getWebEnvConfig().tenantConcurrency
+  if (configured !== null) return configured
   return getRuntimePolicy().enforceTenantQuotas ? DEFAULT_MAX_TENANT_WEB_CONCURRENCY : 0
 }
 

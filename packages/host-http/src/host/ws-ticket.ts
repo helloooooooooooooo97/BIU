@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { getHttpEnvConfig } from '@biu/host-runtime'
 
 export const DEFAULT_WS_TICKET_TTL_MS = 30_000
 const MAX_WS_TICKET_TTL_MS = 2 * 60_000
@@ -89,7 +90,7 @@ export function clearWsTicketsForTest() {
  */
 export function resolveCorsOrigin(
   requestOrigin: string | undefined,
-  configured = process.env.BIU_CORS_ORIGINS,
+  configured = getHttpEnvConfig().corsOriginsRaw,
 ): { allowOrigin: string | null; varyOrigin: boolean } {
   const raw = String(configured ?? '').trim()
   if (!raw) return { allowOrigin: '*', varyOrigin: false }

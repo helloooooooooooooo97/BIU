@@ -148,42 +148,6 @@ export async function ensureBuiltInRootAsync(sql: SqlDriverPort, now = Date.now(
   })
 }
 
-export async function ensureReadyTablesAndRootAsync(sql: SqlDriverPort, isPostgres: boolean): Promise<void> {
-  if (!isPostgres) {
-    await sql.execRaw(`
-      CREATE TABLE IF NOT EXISTS workspace_permission_policies (
-        workspace_id TEXT PRIMARY KEY,
-        policy_json TEXT NOT NULL,
-        updated_at INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS workspace_activity_log (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        workspace_id TEXT NOT NULL,
-        actor_id TEXT NOT NULL,
-        via TEXT NOT NULL DEFAULT 'user',
-        category TEXT NOT NULL,
-        action TEXT NOT NULL,
-        collection TEXT NOT NULL DEFAULT '',
-        record_id TEXT NOT NULL DEFAULT '',
-        record_title TEXT NOT NULL DEFAULT '',
-        detail TEXT NOT NULL DEFAULT '',
-        count INTEGER NOT NULL DEFAULT 1,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_activity_actor
-        ON workspace_activity_log(workspace_id, actor_id, updated_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_activity_actor_record
-        ON workspace_activity_log(workspace_id, actor_id, collection, record_id, updated_at DESC);
-    `)
-    try {
-      const wsCols = (await sql.query<{ name: string }>('PRAGMA table_info(workspaces)')).map((c) => c.name)
-      if (wsCols.length > 0 && !wsCols.includes('avatar')) {
-        await sql.execRaw(`ALTER TABLE workspaces ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
-      }
-    } catch {
-      /* ignore if workspaces table is not yet present */
-    }
-  }
+export async function ensureReadyTablesAndRootAsync(sql: SqlDriverPort, _isPostgres?: boolean): Promise<void> {
   await ensureBuiltInRootAsync(sql)
 }

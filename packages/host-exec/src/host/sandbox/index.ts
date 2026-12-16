@@ -5,6 +5,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path'
 import { Service, type Context } from 'cordis'
 import { assertPathInsideRoot } from '../symlink-guard.ts'
 import type { SpawnRequest } from '../subprocess/index.ts'
+import { getExecEnvConfig, parseSandboxTmpfsSizeBytes } from '@biu/host-runtime'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import { resolveExecutionRoot } from '@biu/host-runtime/cloud-folders'
 import {
@@ -57,7 +58,6 @@ export interface SandboxBuildOptions {
 const VIRTUAL_WORKSPACE = '/workspace'
 const DEFAULT_SAFE_PATH = '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
 export const DEFAULT_BWRAP_TMPFS_SIZE_BYTES = 256 * 1024 * 1024
-const MIN_BWRAP_TMPFS_SIZE_BYTES = 1024 * 1024
 const REALPATH_CACHE_MAX = 512
 const BWRAP_RO_BINDS = [
   '/usr',
@@ -101,32 +101,12 @@ export function resolveSandboxResourceLimits(
 }
 
 export function parseTmpfsSizeBytes(raw: string | number | undefined): number {
-  if (typeof raw === 'number') {
-    return Number.isFinite(raw) && raw > 0
-      ? Math.max(MIN_BWRAP_TMPFS_SIZE_BYTES, Math.floor(raw))
-      : DEFAULT_BWRAP_TMPFS_SIZE_BYTES
-  }
-  const text = String(raw ?? '').trim().toLowerCase()
-  if (!text) return DEFAULT_BWRAP_TMPFS_SIZE_BYTES
-  const match = /^(\d+(?:\.\d+)?)\s*(b|k|kb|kib|m|mb|mib|g|gb|gib)?$/i.exec(text)
-  if (!match) return DEFAULT_BWRAP_TMPFS_SIZE_BYTES
-  const value = Number(match[1])
-  if (!Number.isFinite(value) || value <= 0) return DEFAULT_BWRAP_TMPFS_SIZE_BYTES
-  const unit = match[2] ?? 'b'
-  const mult =
-    unit === 'g' || unit === 'gb' || unit === 'gib'
-      ? 1024 * 1024 * 1024
-      : unit === 'm' || unit === 'mb' || unit === 'mib'
-        ? 1024 * 1024
-        : unit === 'k' || unit === 'kb' || unit === 'kib'
-          ? 1024
-          : 1
-  return Math.max(MIN_BWRAP_TMPFS_SIZE_BYTES, Math.floor(value * mult))
+  return parseSandboxTmpfsSizeBytes(raw)
 }
 
 function resolveTmpfsSizeBytes(override?: number): number {
   if (override !== undefined) return parseTmpfsSizeBytes(override)
-  return parseTmpfsSizeBytes(process.env.BIU_SANDBOX_TMPFS_SIZE)
+  return getExecEnvConfig().sandboxTmpfsSizeBytes
 }
 
 export function clearSandboxProbeCache() {
@@ -292,7 +272,7 @@ export interface SandboxPluginConfig {
 
 function sandboxAllowNetwork(configured?: boolean): boolean {
   if (typeof configured === 'boolean') return configured
-  return process.env.BIU_SANDBOX_NET === '1'
+  return getExecEnvConfig().sandboxAllowNetwork
 }
 
 export function resolveSandboxDriver(
@@ -309,7 +289,10 @@ export function resolveSandboxDriver(
   const hasBwrap = opts?.bwrapAvailable ?? (platform === 'linux' && bwrapUsable())
   const hasSeatbelt = opts?.seatbeltAvailable ?? (platform === 'darwin' && Boolean(seatbeltBinary()))
   const containerSandbox = opts?.containerSandbox ?? isContainerSandboxEnabled(process.env)
-  const configured = (configuredOverride ?? process.env.BIU_SANDBOX_DRIVER ?? '').trim().toLowerCase()
+  const configured =
+    configuredOverride !== undefined
+      ? configuredOverride.trim().toLowerCase()
+      : (getExecEnvConfig().sandboxDriver ?? '')
   if (
     configured === 'none' ||
     configured === 'env-only' ||

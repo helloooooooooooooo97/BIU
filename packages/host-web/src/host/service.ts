@@ -1,4 +1,5 @@
 import { Service, type Context } from 'cordis'
+import { getWebEnvConfig } from '@biu/host-runtime'
 import {
   WebError,
   type WebConfig,
@@ -22,11 +23,11 @@ export class WebService extends Service {
   }
 
   searchProviderId() {
-    return this.config.searchProvider?.trim() || process.env.BIU_WEB_SEARCH_PROVIDER?.trim() || ''
+    return this.config.searchProvider?.trim() || getWebEnvConfig().searchProvider
   }
 
   fetchProviderId() {
-    return this.config.fetchProvider?.trim() || process.env.BIU_WEB_FETCH_PROVIDER?.trim() || ''
+    return this.config.fetchProvider?.trim() || getWebEnvConfig().fetchProvider
   }
 
   searchMaxResults() {

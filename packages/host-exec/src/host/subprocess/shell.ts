@@ -2,6 +2,7 @@ import { Service, type Context } from 'cordis'
 import type { SpawnResult } from './index.ts'
 import { posixShellArgv, describeHostRuntime, hostShellKind } from './posix-shell.ts'
 import { currentSessionId } from '@biu/host-sessions/scope'
+import { getExecEnvConfig } from '@biu/host-runtime'
 import { resolveExecutionRoot } from '@biu/host-runtime/cloud-folders'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import { getBlobPort } from '@biu/host-runtime/ports'
@@ -20,8 +21,7 @@ export const DEFAULT_SHELL_TIMEOUT_MS = 15_000
 export const DEFAULT_MAX_SHELL_TIMEOUT_MS = 10 * 60_000
 
 export function maxShellTimeoutMs(): number {
-  const raw = Number(process.env.BIU_SHELL_MAX_TIMEOUT_MS)
-  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_SHELL_TIMEOUT_MS
+  return getExecEnvConfig().shellMaxTimeoutMs
 }
 
 export function clampShellTimeoutMs(raw?: number): number {

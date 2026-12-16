@@ -1,0 +1,360 @@
+import { onAppEvent } from '@biu/web-client/app-events'
+import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
+import { Service, type Context } from 'cordis'
+import type { SessionInspectorBind } from '@biu/types/session'
+import { ensureSessionViewLocales } from '../locales/index.ts'
+import {
+  projectNodes,
+  reuseStableNodes,
+  type DerivedMessage,
+  type SessionEvent,
+} from '../session-project.ts'
+import type { AppRoute } from '../session-route.ts'
+import { hasAccountToken } from '../sessions-list.ts'
+import {
+  EMPTY_SESSION_VIEW_STATE,
+  SESSION_CACHE_MAX,
+  type ApprovalItem,
+  type ApprovalMode,
+  type ConversationView,
+  type InboxQueueItem,
+  type SessionCacheEntry,
+  type SessionViewState,
+  type UsageTrend,
+} from '../session-state-helpers.ts'
+import { SessionRealtimeController, bindSessionFsdbRefresh } from '../session-ws-sync.ts'
+import { SessionMessagingController } from './messaging-controller.ts'
+import { SessionMutationsController } from './session-mutations.ts'
+import { SessionThreadLoader } from './thread-loader.ts'
+import { SessionNavigationController } from './thread-navigation.ts'
+import { SessionTrajectoryController } from './trajectory-controller.ts'
+
+ensureSessionViewLocales()
+
+export class SessionViewService extends Service {
+  private value: SessionViewState = EMPTY_SESSION_VIEW_STATE
+  private listeners = new Set<() => void>()
+  /** 切会话瞬时缓存：避免每次都等网络才卸掉旧 Chat DOM */
+  private cache = new BoundedMap<string, SessionCacheEntry>(SESSION_CACHE_MAX)
+  private readonly realtime: SessionRealtimeController
+  private readonly trajectory: SessionTrajectoryController
+  private readonly threadLoader: SessionThreadLoader
+  private readonly navigation: SessionNavigationController
+  private readonly mutations: SessionMutationsController
+  private readonly messaging: SessionMessagingController
+
+  private get busyHoldUntil() {
+    return this.realtime.busyHoldUntil
+  }
+
+  private set busyHoldUntil(value: number) {
+    this.realtime.busyHoldUntil = value
+  }
+
+  constructor(ctx: Context) {
+    super(ctx, 'sessionView')
+
+    const stateHost = {
+      getState: () => this.value,
+      replace: (patch: Partial<SessionViewState>) => this.replace(patch),
+    }
+
+    this.trajectory = new SessionTrajectoryController(stateHost)
+
+    this.realtime = new SessionRealtimeController({
+      ...stateHost,
+      setStateSilent: (next) => {
+        this.value = next
+      },
+      notifyListeners: () => this.notifyListeners(),
+      buildNodes: (events) => this.buildNodes(events),
+      stashCurrent: () => this.threadLoader.stashCurrent(),
+      wantsTrajectory: () => this.trajectory.wantsTrajectory(),
+      refreshTrajectoryIndex: () => this.trajectory.refreshTrajectoryIndex(),
+      refreshSessions: (opts) => this.refreshSessions(opts),
+    })
+
+    this.threadLoader = new SessionThreadLoader({
+      ...stateHost,
+      cache: this.cache,
+      buildNodes: (events) => this.buildNodes(events),
+      flushChunkFrame: () => this.realtime.flushChunkFrame(),
+      setHoldPreviousThread: (hold) => this.realtime.setHoldPreviousThread(hold),
+      busyFlagsFor: (sessionId) => this.realtime.busyFlagsFor(sessionId),
+      reconcileBusyFromDetail: (sessionId, body, events) =>
+        this.realtime.reconcileBusyFromDetail(sessionId, body, events),
+      wantsTrajectory: (view) => this.trajectory.wantsTrajectory(view),
+      bumpTrajectoryGen: () => this.trajectory.bumpGen(),
+      ensureTrajectory: () => this.trajectory.ensureTrajectory(),
+      refreshInbox: (sessionId) => this.messaging.refreshInbox(sessionId),
+      leaveMissingSession: (sessionId) => this.navigation.leaveMissingSession(sessionId),
+    })
+
+    this.navigation = new SessionNavigationController({
+      ...stateHost,
+      buildNodes: (events) => this.buildNodes(events),
+      flushChunkFrame: () => this.realtime.flushChunkFrame(),
+      clearBusyHold: () => this.realtime.clearBusyHold(),
+      isThreadHydrated: (sessionId) => this.threadLoader.isThreadHydrated(sessionId),
+      unmarkThreadHydrated: (sessionId) => this.threadLoader.unmarkThreadHydrated(sessionId),
+      getInflightRevalidate: (sessionId) => this.threadLoader.getInflightRevalidate(sessionId),
+      dropCache: (sessionId) => this.threadLoader.dropCache(sessionId),
+      load: (sessionId, options) => this.threadLoader.load(sessionId, options),
+      revalidate: (sessionId, view) => this.threadLoader.revalidate(sessionId, view),
+      refreshSessions: (opts) => this.mutations.refreshSessions(opts),
+      wantsTrajectory: (view) => this.trajectory.wantsTrajectory(view),
+      ensureTrajectory: () => this.trajectory.ensureTrajectory(),
+    })
+
+    this.mutations = new SessionMutationsController({
+      ...stateHost,
+      forgetStaleListBusy: (sessions) => this.realtime.forgetStaleListBusy(sessions),
+      syncBusyFromSessions: (sessions) => this.realtime.syncBusyFromSessions(sessions),
+      leaveMissingSession: (sessionId) => this.navigation.leaveMissingSession(sessionId),
+      load: (sessionId, options) => this.threadLoader.load(sessionId, options),
+      dropCache: (sessionId) => this.threadLoader.dropCache(sessionId),
+      bumpLoadGen: () => this.threadLoader.bumpLoadGen(),
+    })
+
+    this.messaging = new SessionMessagingController({
+      ...stateHost,
+      liveView: this,
+      flushChunkFrame: () => this.realtime.flushChunkFrame(),
+      markBusyHold: () => this.realtime.markBusyHold(),
+      markLocalRun: (sessionId) => this.realtime.markLocalRun(sessionId),
+      markLocalIdle: (sessionId) => this.realtime.markLocalIdle(sessionId),
+      paintOutgoingUser: (sessionId, content, pics) =>
+        this.realtime.paintOutgoingUser(sessionId, content, pics),
+      setAgentStatus: (status, step, sessionId) => this.setAgentStatus(status, step, sessionId),
+      ensureSession: () => this.mutations.ensureSession(),
+      load: (sessionId, options) => this.threadLoader.load(sessionId, options),
+    })
+
+    const start = () => {
+      void this.refreshSessions()
+      void this.refreshApprovals()
+    }
+    // 官网未登录时这两个接口都会 401。等进入工作台再拉。
+    if (typeof window === 'undefined' || hasAccountToken()) {
+      start()
+    } else {
+      const off = onAppEvent('biu:account-token', () => {
+        if (!hasAccountToken()) return
+        off()
+        start()
+      })
+      this.ctx.effect(() => off)
+    }
+
+    this.ctx.effect(() => () => {
+      this.realtime.dispose()
+    })
+
+    const unregisterCache = registerWorkspaceCache('web-session-view-service', () => {
+      this.threadLoader.resetWorkspace()
+      this.realtime.resetWorkspace()
+      this.trajectory.bumpGen()
+    })
+    this.ctx.effect(() => unregisterCache)
+
+    const offLibrary = bindSessionFsdbRefresh(() => {
+      if (typeof window !== 'undefined' && !hasAccountToken()) return
+      this.realtime.scheduleRefreshSessions({ refresh: true })
+    })
+    this.ctx.effect(() => offLibrary)
+  }
+
+  private buildNodes(events: SessionEvent[]) {
+    return reuseStableNodes(this.value.nodes, projectNodes(events))
+  }
+
+  private notifyListeners() {
+    for (const fn of [...this.listeners]) {
+      try {
+        fn()
+      } catch {
+        /* isolate subscriber errors */
+      }
+    }
+  }
+
+  private replace(patch: Partial<SessionViewState>) {
+    this.value = { ...this.value, ...patch }
+    this.notifyListeners()
+  }
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  get = () => this.value
+
+  flushPendingStreamEvents = () => {
+    this.realtime.flushChunkFrame()
+  }
+
+  setView(view: ConversationView) {
+    this.replace({ view, focusCallId: view === 'chat' ? undefined : this.value.focusCallId })
+    if (this.trajectory.wantsTrajectory(view)) void this.trajectory.ensureTrajectory()
+  }
+
+  inspectCall(callId: string) {
+    this.replace({ focusCallId: callId })
+    void this.trajectory.ensureTrajectory()
+  }
+
+  clearInspectCall() {
+    if (this.value.focusCallId == null) return
+    this.replace({ focusCallId: undefined })
+  }
+
+  applyRoute(route: AppRoute) {
+    return this.navigation.applyRoute(route)
+  }
+
+  ensureSessionThread() {
+    return this.navigation.ensureSessionThread()
+  }
+
+  onSocketReconnect() {
+    this.navigation.onSocketReconnect()
+  }
+
+  ingest(sessionId: string, rawEvent: SessionEvent) {
+    this.realtime.ingest(sessionId, rawEvent)
+  }
+
+  setAgentStatus(status: 'idle' | 'running', step?: number, sessionId?: string) {
+    this.realtime.setAgentStatus(status, step, sessionId)
+  }
+
+  upsertApproval(item: ApprovalItem) {
+    this.mutations.upsertApproval(item)
+  }
+
+  removeApproval(id: string) {
+    this.mutations.removeApproval(id)
+  }
+
+  refreshSessions(opts?: { refresh?: boolean }) {
+    return this.mutations.refreshSessions(opts)
+  }
+
+  refreshApprovals() {
+    return this.mutations.refreshApprovals()
+  }
+
+  setApprovalMode(mode: ApprovalMode) {
+    return this.mutations.setApprovalMode(mode)
+  }
+
+  newSession(opts: { projectPath?: string; createProject?: boolean } = {}) {
+    return this.mutations.newSession(opts)
+  }
+
+  ensureSession() {
+    return this.mutations.ensureSession()
+  }
+
+  load(sessionId: string, options: { view?: ConversationView; wait?: boolean } = {}) {
+    return this.threadLoader.load(sessionId, options)
+  }
+
+  loadOlder(): Promise<boolean> {
+    return this.navigation.loadOlder()
+  }
+
+  ensureTrajectory() {
+    return this.trajectory.ensureTrajectory()
+  }
+
+  releaseTrajectory() {
+    this.trajectory.releaseTrajectory()
+  }
+
+  refreshTrajectoryIndex() {
+    return this.trajectory.refreshTrajectoryIndex()
+  }
+
+  loadOlderTrajectory(): Promise<boolean> {
+    return this.trajectory.loadOlderTrajectory()
+  }
+
+  fetchEventDetail(seq: number): Promise<SessionEvent | null> {
+    return this.trajectory.fetchEventDetail(seq)
+  }
+
+  fetchUsageTrend(): Promise<UsageTrend> {
+    return this.trajectory.fetchUsageTrend()
+  }
+
+  fetchEventRequest(seq: number): Promise<{ messages: DerivedMessage[]; toolsTokens: number }> {
+    return this.trajectory.fetchEventRequest(seq)
+  }
+
+  setProjectMeta(project?: { name: string; path?: string; boundAt: number }) {
+    this.mutations.setProjectMeta(project)
+  }
+
+  forkCurrent(opts?: { upToSeq?: number }) {
+    return this.mutations.forkCurrent(opts)
+  }
+
+  setSessionPinned(id: string, pinned: boolean) {
+    return this.mutations.setSessionPinned(id, pinned)
+  }
+
+  setSessionTitle(id: string, title: string) {
+    return this.mutations.setSessionTitle(id, title)
+  }
+
+  patchInspector(id: string, inspector: SessionInspectorBind) {
+    return this.mutations.patchInspector(id, inspector)
+  }
+
+  deleteSession(id: string) {
+    return this.mutations.deleteSession(id)
+  }
+
+  send(
+    text: string,
+    kind: 'wake' | 'inject' = 'wake',
+    extraTools: string[] = [],
+    images: Array<{ name: string; mime: string; url: string }> = [],
+  ) {
+    return this.messaging.send(text, kind, extraTools, images)
+  }
+
+  setInbox(inbox: InboxQueueItem[], sessionId?: string) {
+    this.messaging.setInbox(inbox, sessionId)
+  }
+
+  dropInboxItem(itemId: string) {
+    return this.messaging.dropInboxItem(itemId)
+  }
+
+  patchInboxItem(itemId: string, text: string) {
+    return this.messaging.patchInboxItem(itemId, text)
+  }
+
+  refreshInbox(sessionId = this.value.sessionId) {
+    return this.messaging.refreshInbox(sessionId)
+  }
+
+  cancel() {
+    return this.messaging.cancel()
+  }
+
+  controlGoal(action: 'pause' | 'resume' | 'clear') {
+    return this.messaging.controlGoal(action)
+  }
+
+  flushInbox() {
+    return this.messaging.flushInbox()
+  }
+
+  decideApproval(id: string, allow: boolean) {
+    return this.mutations.decideApproval(id, allow)
+  }
+}

@@ -12,39 +12,15 @@ import { parseTagFlatColumnKey } from '../../query-logic.ts'
 import { buildAttrIndexRows, type TagStoreState } from './types.ts'
 
 export async function ensureGroupIndexTablesAsync(state: TagStoreState, driver: SqlDriverPort): Promise<void> {
-  if (driver.dialect === 'postgres' || state.ensuredGroupDrivers.has(driver)) return
+  if (state.ensuredGroupDrivers.has(driver)) return
   let pending = state.ensuringGroupDrivers.get(driver)
   if (!pending) {
     pending = (async () => {
       await state.metaStore.ensureTablesAsync(driver)
-      const tagCols = await driver.query<{ name: string }>('PRAGMA table_info(tags)')
-      if (tagCols.length > 0 && !tagCols.some((c) => c.name === 'created_at')) {
-        await driver.execRaw('ALTER TABLE tags ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0')
-      }
-      await driver.execRaw('UPDATE tags SET created_at = updated_at WHERE created_at = 0 AND updated_at > 0')
-      await driver.execRaw(`
-        CREATE TABLE IF NOT EXISTS tag_group_fields (
-          collection TEXT NOT NULL, field TEXT NOT NULL, signature TEXT NOT NULL,
-          PRIMARY KEY (collection, field)
-        );
-        CREATE TABLE IF NOT EXISTS tag_group_values (
-          collection TEXT NOT NULL, field TEXT NOT NULL, record_id TEXT NOT NULL, value TEXT NOT NULL,
-          PRIMARY KEY (collection, field, record_id, value)
-        );
-        CREATE INDEX IF NOT EXISTS tag_group_lookup ON tag_group_values(collection, field, value, record_id);
-        CREATE TABLE IF NOT EXISTS tag_attr_index (
-          collection TEXT NOT NULL,
-          pack_id TEXT NOT NULL,
-          field_key TEXT NOT NULL,
-          record_id TEXT NOT NULL,
-          val_text TEXT NOT NULL DEFAULT '',
-          val_num REAL,
-          PRIMARY KEY (collection, pack_id, field_key, record_id)
-        );
-        CREATE INDEX IF NOT EXISTS tag_attr_text ON tag_attr_index(collection, pack_id, field_key, val_text, record_id);
-        CREATE INDEX IF NOT EXISTS tag_attr_num ON tag_attr_index(collection, pack_id, field_key, val_num, record_id);
-        CREATE INDEX IF NOT EXISTS tag_attr_pack_field_val ON tag_attr_index(pack_id, field_key, val_text);
-      `)
+      await executeNativeOrFallback(
+        driver,
+        'UPDATE tags SET created_at = updated_at WHERE created_at = 0 AND updated_at > 0',
+      )
       const badCheck = await queryOneNativeOrFallback<{ ok: number }>(
         driver,
         `SELECT 1 AS ok FROM tag_stamps WHERE collection = '/tags' AND ${strposSql(driver.dialect, 'record_id', "'::'")} > 0

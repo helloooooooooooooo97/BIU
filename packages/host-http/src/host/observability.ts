@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from 'prom-client'
+import { getHttpEnvConfig } from '@biu/host-runtime'
 import type { ObservabilityPort } from '@biu/host-runtime/ports'
 
 import { DEFAULT_LOCALE, type SupportedLocale } from './locale.ts'
@@ -92,8 +93,7 @@ export function getCurrentRequestLocale(fallback: SupportedLocale = DEFAULT_LOCA
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 
 export function resolveLogLevel(): LogLevel {
-  const raw = String(process.env.BIU_LOG_LEVEL ?? '').trim().toLowerCase()
-  return raw === 'debug' || raw === 'info' || raw === 'warn' || raw === 'error' ? raw : 'info'
+  return getHttpEnvConfig().logLevel
 }
 
 const UUID_SEG_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

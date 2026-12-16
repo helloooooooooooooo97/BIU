@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
 import type { Method, RouteContext, RouteHandler, RouteOptions } from '@biu/types/http'
+import { getObservabilityEnvConfig } from '@biu/host-runtime'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import {
   getAccountPort,
@@ -102,7 +103,7 @@ export function authorizeMetricsTokenOrLoopback(
   req: Pick<IncomingMessage, 'headers'> & { socket?: { remoteAddress?: string } },
   queryToken = '',
 ): { allowed: boolean; configuredToken: string } {
-  const configuredToken = String(process.env.BIU_METRICS_TOKEN ?? '').trim()
+  const configuredToken = getObservabilityEnvConfig().metricsToken
   const authHeader = String(req.headers?.authorization ?? '')
   const bearer = /^Bearer\s+(\S+)$/i.exec(authHeader)?.[1] ?? ''
 
@@ -204,7 +205,7 @@ function buildSafeEnvSummary(): Record<string, string | number | boolean> {
     slowReqMs: resolveSlowReqMs(),
     nPlusOneSql: resolveNPlusOneThreshold(),
     stallMs: resolveStallThresholdMs(),
-    metricsTokenConfigured: Boolean(String(process.env.BIU_METRICS_TOKEN ?? '').trim()),
+    metricsTokenConfigured: Boolean(getObservabilityEnvConfig().metricsToken),
   }
 }
 

@@ -139,7 +139,7 @@ test('ResourceActivationStore & resolvers apply independent personal and per-age
   }
 })
 
-test('ResourceActivationStore caches DDL per driver via WeakSet and filters bundlesForKindAsync by account_id in SQL', async () => {
+test('ResourceActivationStore executes zero runtime DDL and filters bundlesForKindAsync by account_id in SQL', async () => {
   const rawDriver = new SqliteAsyncDriver({ path: ':memory:' })
   const execRawCalls: string[] = []
   const querySqls: string[] = []
@@ -189,12 +189,12 @@ test('ResourceActivationStore caches DDL per driver via WeakSet and filters bund
       enabled: false,
     })
 
-    // DDL executed only once across multiple writes & reads
-    assert.equal(execRawCalls.length, 1)
+    // Driver owns schema DDL — store never runs execRaw on writes or reads
+    assert.equal(execRawCalls.length, 0)
 
     querySqls.length = 0
     const aliceBundles = await store.bundlesForKindAsync({ workspaceId: 'ws-1', resourceKind: 'plugin', accountId: 'alice' })
-    assert.equal(execRawCalls.length, 1, 'reads must not re-run DDL')
+    assert.equal(execRawCalls.length, 0, 'reads must not run runtime DDL')
     assert.equal(aliceBundles.has('p-alice'), true)
     assert.equal(aliceBundles.has('p-bob'), false, 'other accounts rows must be filtered out in SQL')
     assert.match(querySqls[0] ?? '', /account_id\s*=\s*\?/)

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { BoundedMap } from '@biu/web-client/cache'
+import { getObservabilityEnvConfig } from '@biu/host-runtime'
 import type {
   DiagnosticsSnapshot,
   OutboundTraceCall,
@@ -22,21 +23,17 @@ const MAX_SPAN_META_STR_LEN = 160
 const MAX_SPAN_NAME_LEN = 240
 const MAX_IN_FLIGHT_TRACKED = 10_000
 const DEFAULT_STUCK_IN_FLIGHT_MS = 30_000
-const DEFAULT_SLOW_REQ_MS = 300
-const DEFAULT_N_PLUS_ONE_SQL = 30
 const MAX_PATTERN_LEN = 128
 const MAX_ID_LEN = 64
 
 export type SlowTraceRecord = DiagnosticsSnapshot['slowTraces'][number]
 
 export function resolveSlowReqMs(): number {
-  const parsed = Number(process.env.BIU_OBS_SLOW_REQ_MS)
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_SLOW_REQ_MS
+  return getObservabilityEnvConfig().slowReqMs
 }
 
 export function resolveNPlusOneThreshold(): number {
-  const parsed = Number(process.env.BIU_OBS_N_PLUS_ONE_SQL)
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : DEFAULT_N_PLUS_ONE_SQL
+  return getObservabilityEnvConfig().nPlusOneSql
 }
 
 export function sanitizeTraceIdentifier(raw: unknown, maxLen = MAX_ID_LEN): string {

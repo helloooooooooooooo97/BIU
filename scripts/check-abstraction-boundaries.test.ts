@@ -846,6 +846,115 @@ test('abstraction boundary (Gate 8): business & host service packages must use g
   )
 })
 
+test('abstraction boundary (Gate 9): host-http, host-exec, host-observability, and host-web must read BIU_* env via @biu/host-runtime env-config instead of process.env.BIU_*', () => {
+  const gatedEnvPackages = ['host-http', 'host-exec', 'host-observability', 'host-web'] as const
+  const files: string[] = []
+  for (const pkg of gatedEnvPackages) {
+    walkAllRuntimeSourceFiles(join(PACKAGES_DIR, pkg, 'src'), files)
+  }
+
+  const isProcessExpr = (expr: ts.Expression): boolean => {
+    const inner = unwrapExpression(expr)
+    if (ts.isIdentifier(inner) && inner.text === 'process') return true
+    if (
+      ts.isPropertyAccessExpression(inner) &&
+      inner.name.text === 'process' &&
+      ts.isIdentifier(unwrapExpression(inner.expression)) &&
+      (unwrapExpression(inner.expression) as ts.Identifier).text === 'globalThis'
+    ) {
+      return true
+    }
+    return false
+  }
+
+  const isProcessEnvExpr = (expr: ts.Expression): boolean => {
+    const inner = unwrapExpression(expr)
+    if (ts.isPropertyAccessExpression(inner) && inner.name.text === 'env') {
+      return isProcessExpr(inner.expression)
+    }
+    if (ts.isElementAccessExpression(inner) && inner.argumentExpression) {
+      const arg = unwrapExpression(inner.argumentExpression)
+      if ((ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) && arg.text === 'env') {
+        return isProcessExpr(inner.expression)
+      }
+    }
+    return false
+  }
+
+  const readBiuBindingNames = (pattern: ts.ObjectBindingPattern): string[] => {
+    const names: string[] = []
+    for (const el of pattern.elements) {
+      if (el.propertyName) {
+        if (ts.isIdentifier(el.propertyName) && el.propertyName.text.startsWith('BIU_')) {
+          names.push(el.propertyName.text)
+        } else if (ts.isStringLiteral(el.propertyName) && el.propertyName.text.startsWith('BIU_')) {
+          names.push(el.propertyName.text)
+        } else if (ts.isComputedPropertyName(el.propertyName)) {
+          const lit = unwrapExpression(el.propertyName.expression)
+          if ((ts.isStringLiteral(lit) || ts.isNoSubstitutionTemplateLiteral(lit)) && lit.text.startsWith('BIU_')) {
+            names.push(lit.text)
+          }
+        }
+      } else if (ts.isIdentifier(el.name) && el.name.text.startsWith('BIU_')) {
+        names.push(el.name.text)
+      }
+    }
+    return names
+  }
+
+  const violations: string[] = []
+  for (const file of files) {
+    const text = readFileSync(file, 'utf8')
+    if (!text.includes('BIU_') || !text.includes('process')) continue
+    const rel = toPosix(relative(REPO_ROOT, file))
+    const sf = parseSourceFile(file, text)
+
+    const record = (node: ts.Node, detail: string) => {
+      const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf))
+      violations.push(`${rel}:${line + 1} (${detail})`)
+    }
+
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isPropertyAccessExpression(node) &&
+        node.name.text.startsWith('BIU_') &&
+        isProcessEnvExpr(node.expression)
+      ) {
+        record(node, `direct process.env.${node.name.text} read`)
+      } else if (
+        ts.isElementAccessExpression(node) &&
+        node.argumentExpression &&
+        isProcessEnvExpr(node.expression)
+      ) {
+        const arg = unwrapExpression(node.argumentExpression)
+        if ((ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) && arg.text.startsWith('BIU_')) {
+          record(node, `indexed process.env[${JSON.stringify(arg.text)}] read`)
+        } else if (ts.isTemplateExpression(arg) && arg.head.text.startsWith('BIU_')) {
+          record(node, `template-indexed process.env[\`${arg.head.text}...\`] read`)
+        }
+      } else if (
+        ts.isVariableDeclaration(node) &&
+        node.initializer &&
+        ts.isObjectBindingPattern(node.name) &&
+        isProcessEnvExpr(node.initializer)
+      ) {
+        for (const key of readBiuBindingNames(node.name)) {
+          record(node, `destructured process.env.${key} read`)
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(sf)
+  }
+  violations.sort()
+
+  assert.deepEqual(
+    violations,
+    [],
+    `Packages host-http, host-exec, host-observability, and host-web must read BIU_* env vars via @biu/host-runtime env-config (getHttpEnvConfig / getExecEnvConfig / getObservabilityEnvConfig / getWebEnvConfig) instead of process.env.BIU_*:\n${violations.join('\n')}`,
+  )
+})
+
 test('build-time bundle isolation: desktop Electron host bundle contains zero host-drivers-cloud or PostgreSQL modules', async () => {
   const result = await compilePackagedHost({ write: false, logLevel: 'silent' })
   assert.ok(result.metafile && Object.keys(result.metafile.inputs).length > 0)

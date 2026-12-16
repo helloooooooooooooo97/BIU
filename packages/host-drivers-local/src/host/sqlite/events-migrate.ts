@@ -3,7 +3,7 @@ import { openPooledSqlite } from './sqlite-pool.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-export const LATEST_EVENTS_SCHEMA = 1
+export const LATEST_EVENTS_SCHEMA = 2
 
 const CREATE_EVENTS_SQL = `
 CREATE TABLE IF NOT EXISTS events (
@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS events (
   PRIMARY KEY (session_id, seq)
 );
 CREATE INDEX IF NOT EXISTS events_session_seq ON events(session_id, seq);
+CREATE INDEX IF NOT EXISTS events_session_ts ON events(session_id, ts);
+CREATE INDEX IF NOT EXISTS events_type_session_ts ON events(type, session_id, ts DESC);
 `
 
 export function migrateEvents(db: DatabaseSync, opts?: { schema?: string; target?: number }) {
@@ -29,7 +31,7 @@ export function migrateEvents(db: DatabaseSync, opts?: { schema?: string; target
     return
   }
   const prefix = schema ? `${schema}.` : ''
-  if (from < 1) {
+  if (from < 1 && target >= 1) {
     db.exec(`CREATE TABLE IF NOT EXISTS ${prefix}events (
       session_id TEXT NOT NULL,
       seq INTEGER NOT NULL,
@@ -39,6 +41,14 @@ export function migrateEvents(db: DatabaseSync, opts?: { schema?: string; target
       PRIMARY KEY (session_id, seq)
     )`)
     setSchemaVersion(db, 1, schema)
+  }
+  if (from < 2 && target >= 2) {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS ${prefix}events_session_seq ON events(session_id, seq);
+      CREATE INDEX IF NOT EXISTS ${prefix}events_session_ts ON events(session_id, ts);
+      CREATE INDEX IF NOT EXISTS ${prefix}events_type_session_ts ON events(type, session_id, ts DESC);
+    `)
+    setSchemaVersion(db, 2, schema)
   }
 }
 

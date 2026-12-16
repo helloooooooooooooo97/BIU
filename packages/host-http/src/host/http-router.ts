@@ -4,6 +4,7 @@ import type { Context } from 'cordis'
 import FindMyWay, { type HTTPMethod, type Instance as FindMyWayInstance } from 'find-my-way'
 import { LRUCache } from 'lru-cache'
 import { HUB_CHANGE, type Method, type RouteContext, type RouteHandler, type RouteOptions, type RouteScope } from '@biu/types/http'
+import { getHttpEnvConfig } from '@biu/host-runtime'
 import { currentPluginId, runWithAccount, runWithPromptLocale, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { getAccountPort, getBlobPort, getDatabasePort, getObservabilityPort } from '@biu/host-runtime/ports'
@@ -96,8 +97,8 @@ export class RequestAbortedError extends Error {
 }
 
 export function maxBodyBytesForPath(pathname: string): number {
-  const configured = Number(process.env.BIU_HTTP_MAX_BODY_BYTES)
-  if (Number.isInteger(configured) && configured > 0) return configured
+  const configured = getHttpEnvConfig().httpMaxBodyBytes
+  if (configured !== null) return configured
   if (/\/(artifacts|assets|files|uploads?(?:-[a-z0-9]+)?|import)(\/|$)/.test(pathname)) return UPLOAD_MAX_BODY_BYTES
   return DEFAULT_MAX_BODY_BYTES
 }
@@ -953,7 +954,7 @@ export class HttpRouter {
         await runWithAccount(accountId, () =>
           runWithRequestWorkspace(effectiveWorkspace, async () => {
             if (
-              process.env.BIU_S3_PRESIGN_REDIRECT === '1' &&
+              getHttpEnvConfig().s3PresignRedirect &&
               method === 'GET' &&
               params.name &&
               isPresignRedirectAssetPattern(match.pattern)
@@ -1016,7 +1017,7 @@ export class HttpRouter {
       const finalStatus = sentStatus || res.statusCode || 200
       if (ms >= 50 || finalStatus >= 500) {
         ctx.logger('http').info(`${method} ${url.pathname}${url.search} ${finalStatus} ${ms}ms`)
-      } else if (process.env.BIU_LOG_LEVEL === 'debug') {
+      } else if (getHttpEnvConfig().logLevel === 'debug') {
         ctx.logger('http').debug(`${method} ${url.pathname}${url.search} ${finalStatus} ${ms}ms`)
       }
     }

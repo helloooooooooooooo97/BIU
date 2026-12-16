@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { Service, type Context } from 'cordis'
 import type { WebSocket } from 'ws'
+import { getHttpEnvConfig } from '@biu/host-runtime'
 import { hostPort, hostSharePort, resolveDatabaseUrl,
   isVitestRuntime,
 } from '@biu/host-runtime/env'
@@ -295,7 +296,8 @@ function defaultSharePort(port: number) {
 }
 
 function defaultPublicDir() {
-  const env = String(process.env.BIU_PUBLIC_DIR ?? '').trim()
+  // Prefer explicit BIU_PUBLIC_DIR over built dist/ or public/
+  const env = getHttpEnvConfig().publicDir
   if (env) return env
   const dist = join(process.cwd(), 'dist')
   if (existsSync(join(dist, 'index.html'))) return dist
@@ -309,7 +311,7 @@ function resolveListenConfig(config?: HttpListenConfig) {
     port,
     host: config?.host ?? process.env.HTTP_HOST ?? '0.0.0.0',
     publicDir: config?.publicDir ?? defaultPublicDir(),
-    fallbackPort: config?.fallbackPort ?? process.env.BIU_PORT_FALLBACK === '1',
+    fallbackPort: config?.fallbackPort ?? getHttpEnvConfig().portFallback,
     sharePort: Number.isFinite(sharePortRaw) ? sharePortRaw : 0,
     shareHost: config?.shareHost ?? process.env.SHARE_HOST ?? '0.0.0.0',
   }
@@ -401,7 +403,7 @@ export class HttpService extends Service {
 
   private async canAccessMetrics(req: IncomingMessage, query: URLSearchParams): Promise<boolean> {
     const { bearerToken, token } = extractRequestTokens(req)
-    const configuredMetricsToken = String(process.env.BIU_METRICS_TOKEN ?? '').trim()
+    const configuredMetricsToken = getHttpEnvConfig().metricsToken
     if (configuredMetricsToken) {
       const candidate = bearerToken || String(query.get('token') ?? '').trim()
       if (timingSafeTokenEqual(candidate, configuredMetricsToken)) return true
