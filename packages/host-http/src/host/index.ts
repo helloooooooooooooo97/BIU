@@ -43,9 +43,17 @@ import { HttpWsHub, deliverTenantEvent, type SocketMeta } from './http-ws-hub.ts
 import { isDroppableStreamEvent } from './http-ws-auth.ts'
 import { getIndexHtmlCacheStats, paintDocumentTheme } from './http-static.ts'
 import {
+  IMMUTABLE_PRIVATE_CACHE_CONTROL,
+  parseByteRange,
+  sendBinaryResponse,
+  type BinaryEncoding,
+  type BinaryResponseInput,
+} from './binary-http.ts'
+import {
   encodeHttpPayload,
   encodeHttpPayloadAsync,
   getStaticCompressCacheStats,
+  isCompressibleContentType,
   matchesIfNoneMatch,
   mergeVaryHeader,
   negotiateEncoding,
@@ -215,6 +223,7 @@ export {
   DEFAULT_LOCALE,
   DEFAULT_MAX_METRIC_ROUTES,
   HostMetricsRegistry,
+  IMMUTABLE_PRIVATE_CACHE_CONTROL,
   LOCALE_HEADER,
   MAX_REQUEST_ID_LENGTH,
   OVERFLOW_ROUTE_KEY,
@@ -231,6 +240,7 @@ export {
   getCurrentRequestId,
   getCurrentRequestLocale,
   getRequestContext,
+  isCompressibleContentType,
   isDroppableStreamEvent,
   isLoopbackAddress,
   isMetricsRequestLoopback,
@@ -243,6 +253,7 @@ export {
   normalizeRoutePath,
   paintDocumentTheme,
   parseAcceptLanguage,
+  parseByteRange,
   parseOptionalRequestLocale,
   parseRequestLocale,
   readBody,
@@ -250,9 +261,12 @@ export {
   resolveRequestId,
   runWithRequestContext,
   sanitizeRequestId,
+  sendBinaryResponse,
   sendNotModified,
   shouldSanitizeHttpError,
   timingSafeTokenEqual,
+  type BinaryEncoding,
+  type BinaryResponseInput,
   type HostMetricsOptions,
   type HostMetricsSnapshot,
   type LogLevel,
@@ -396,17 +410,12 @@ export class HttpService extends Service {
       const store = getAccountPort(this.ctx)?.store
       const scopedAccountId = currentAccountId().trim()
       const resolvedAccount =
-        !scopedAccountId && token
-          ? store?.accountByTokenAsync
-            ? await store.accountByTokenAsync(token)
-            : store?.accountByToken?.(token)
+        !scopedAccountId && token && store?.accountByTokenAsync
+          ? await store.accountByTokenAsync(token)
           : null
       const accountId = scopedAccountId || (resolvedAccount?.id ?? '')
-      if (accountId) {
-        const isSuperAdmin = store?.isSuperAdminAsync
-          ? await store.isSuperAdminAsync(accountId)
-          : Boolean(store?.isSuperAdmin?.(accountId))
-        if (isSuperAdmin) return true
+      if (accountId && store?.isSuperAdminAsync) {
+        if (await store.isSuperAdminAsync(accountId)) return true
       }
     } catch {
       // Ignore store lookup failures and fall through to deny.
@@ -603,13 +612,18 @@ export class HttpService extends Service {
     this.route(
       'GET',
       '/api/runtime',
-      (route) => {
+      async (route) => {
         const policy = getRuntimePolicy()
         let wsId = currentRequestWorkspaceId()
         let location: 'device' | 'cloud' | null = null
         const account = getAccountPort(this.ctx)
         if (!wsId && policy.allowImplicitActiveWorkspace) {
-          wsId = String(account?.store?.activeWorkspaceId?.() ?? '').trim()
+          const store = account?.store
+          wsId = String(
+            (store?.activeWorkspaceIdAsync
+              ? await store.activeWorkspaceIdAsync()
+              : store?.peekActiveWorkspaceId?.()) ?? '',
+          ).trim()
         }
         if (wsId) {
           location =
@@ -637,29 +651,16 @@ export class HttpService extends Service {
           return
         }
         const { token } = extractRequestTokens(route.req)
-        const accountStore = getAccountPort(this.ctx)?.store as
-          | {
-              sessionIdByToken?: (token: string) => string | null
-              sessionIdByTokenAsync?: (token: string) => Promise<string | null>
-              isSessionActive?: (accountId: string, sessionId: string) => boolean
-              isSessionActiveAsync?: (accountId: string, sessionId: string) => Promise<boolean>
-            }
-          | undefined
-        const sessionId = token
-          ? typeof accountStore?.sessionIdByTokenAsync === 'function'
+        const accountStore = getAccountPort(this.ctx)?.store
+        const sessionId =
+          token && typeof accountStore?.sessionIdByTokenAsync === 'function'
             ? ((await accountStore.sessionIdByTokenAsync(token)) ?? '')
-            : typeof accountStore?.sessionIdByToken === 'function'
-              ? (accountStore.sessionIdByToken(token) ?? '')
-              : ''
-          : ''
+            : ''
         if (sessionId) {
           route.send(200, signAssetTicket({ accountId, workspaceId, sessionId }))
           return
         }
-        if (
-          typeof accountStore?.isSessionActiveAsync === 'function' ||
-          typeof accountStore?.isSessionActive === 'function'
-        ) {
+        if (typeof accountStore?.isSessionActiveAsync === 'function') {
           route.send(401, { error: '会话无效，无法签发资源票据', code: 'UNAUTHORIZED' })
           return
         }

@@ -20,8 +20,8 @@ test('runInlineEdit enforces session ownership in cloud RBAC mode before calling
   ctx.provide('account')
   ctx.set('account', {
     store: {
-      canReadRecord: (_col: string, id: string) => id === 'sess-owned',
-      tenantForRecord: (_col: string, id: string) =>
+      canReadRecordAsync: async (_col: string, id: string) => id === 'sess-owned',
+      tenantForRecordAsync: async (_col: string, id: string) =>
         id === 'sess-owned'
           ? { workspaceId: 'ws-a', accountId: 'acc-a' }
           : { workspaceId: 'ws-b', accountId: 'acc-b' },
@@ -85,12 +85,12 @@ test('runInlineEdit rejects read-only viewer with 403 and prevents appending to 
   ctx.provide('account')
   ctx.set('account', {
     store: {
-      canReadRecord: (_col: string, id: string) => id === 'sess-shared',
-      tenantForRecord: (_col: string, id: string) =>
+      canReadRecordAsync: async (_col: string, id: string) => id === 'sess-shared',
+      tenantForRecordAsync: async (_col: string, id: string) =>
         id === 'sess-shared' ? { workspaceId: 'ws-a', accountId: 'acc-owner' } : null,
     },
     authorization: {
-      authorize: (
+      authorizeAsync: async (
         actor: { accountId: string },
         action: string,
         target: { collection: string; recordId: string },

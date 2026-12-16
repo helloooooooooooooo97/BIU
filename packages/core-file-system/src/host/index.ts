@@ -1995,17 +1995,11 @@ export function apply(ctx: Context) {
       const path = String(route.query.get('path') ?? '').trim()
       if (getRuntimePolicy().authzMode === 'rbac') {
         const accountId = currentAccountId().trim()
-        const accStore = getAccountPort(httpCtx)?.store as
-          | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
-              canReadRecordAsync?: (collection: string, recordId: string) => Promise<boolean>
-            })
-          | undefined
+        const accStore = getAccountPort(httpCtx)?.store
         const canReadSession = Boolean(
           accountId &&
             session &&
-            (accStore?.canReadRecordAsync
-              ? await accStore.canReadRecordAsync('/agents', session)
-              : accStore?.canReadRecord?.('/agents', session)),
+            (await accStore?.canReadRecordAsync?.('/agents', session)),
         )
         if (!canReadSession) {
           route.send(403, { error: '无权访问该会话的内容变更快照' })

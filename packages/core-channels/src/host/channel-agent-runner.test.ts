@@ -90,8 +90,8 @@ test('ChannelAgentRunner passes BlobStorePort into liftToolImages for tool artif
 
     const access = {
       ctx,
-      agentMeta: () => ({ id: agentId, name: 'Bot', ownerAccountId: 'local', systemPrompt: '' }),
-      accountLabel: () => 'User',
+      agentMetaAsync: async () => ({ id: agentId, name: 'Bot', ownerAccountId: 'local', systemPrompt: '' }),
+      accountLabelAsync: async () => 'User',
       webhookLabel: () => 'Webhook',
       buildAgentReadonlyProjection: async () => '',
       hasBroadcastSink: () => false,
@@ -218,8 +218,8 @@ test('D4: unwinding cancelled drainAgentQueue never deletes a newer live queue s
 
     const access = {
       ctx,
-      agentMeta: () => ({ id: 'agent-d4', name: 'Bot', ownerAccountId: 'local', systemPrompt: '' }),
-      accountLabel: () => 'User',
+      agentMetaAsync: async () => ({ id: 'agent-d4', name: 'Bot', ownerAccountId: 'local', systemPrompt: '' }),
+      accountLabelAsync: async () => 'User',
       webhookLabel: () => 'Webhook',
       buildAgentReadonlyProjection: async () => '',
       hasBroadcastSink: () => false,
@@ -433,8 +433,8 @@ test('ChannelAgentRunner aligns tool policy with AgentLoop (minimal strips store
 
     const access = {
       ctx,
-      agentMeta: (id: string) => ({ id, name: id, ownerAccountId: 'local', systemPrompt: '' }),
-      accountLabel: () => 'User',
+      agentMetaAsync: async (id: string) => ({ id, name: id, ownerAccountId: 'local', systemPrompt: '' }),
+      accountLabelAsync: async () => 'User',
       webhookLabel: () => 'Webhook',
       buildAgentReadonlyProjection: async () => '',
       hasBroadcastSink: () => false,

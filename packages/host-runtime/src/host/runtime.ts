@@ -125,13 +125,48 @@ export function getRuntimePolicy(input?: boolean | RuntimePolicyOptions): Runtim
   return overrides ? { ...base, ...overrides } : base
 }
 
+export interface RuntimeCapabilities {
+  readonly isCloudMode: boolean
+  readonly isDesktopMode: boolean
+  readonly isMultiTenant: boolean
+  readonly allowLocalDiskState: boolean
+  readonly allowHostPluginCode: boolean
+  readonly requireEncryptionKey: boolean
+}
+
+/**
+ * Centralized high-level runtime capabilities derived from `getRuntimePolicy()`.
+ * Prefer querying capabilities here instead of branching on `BIU_ONLINE` or `BIU_PROFILE` directly.
+ */
+export function getRuntimeCapabilities(env?: Record<string, string | undefined>): RuntimeCapabilities {
+  let policy: RuntimePolicy
+  if (env) {
+    const rawProfile = resolveHostProfile(env)
+    const effectiveProfile: ConcreteHostProfile =
+      rawProfile === 'all' ? (env.BIU_ONLINE === '1' ? 'cloud-api' : 'desktop') : rawProfile
+    policy = getRuntimePolicy({ profile: effectiveProfile })
+  } else {
+    policy = getRuntimePolicy()
+  }
+  const isCloudMode = policy.hostMode === 'cloud'
+  const isDesktopMode = policy.hostMode === 'desktop'
+  return Object.freeze({
+    isCloudMode,
+    isDesktopMode,
+    isMultiTenant: policy.authzMode === 'rbac' && policy.enforceTenantQuotas,
+    allowLocalDiskState: isDesktopMode,
+    allowHostPluginCode: policy.allowHostPluginCode,
+    requireEncryptionKey: policy.encryptSecretsAtRest,
+  })
+}
+
 function accountServiceOf(ctx: Context): AccountServicePort | undefined {
   return getAccountPort(ctx)
 }
 
 /**
  * Resolve the effective workspaceId for the current execution scope.
- * In cloud mode, never falls back to activeWorkspaceId() outside an explicit request scope.
+ * In cloud mode, never falls back to peekActiveWorkspaceId() outside an explicit request scope.
  */
 export function resolveScopedWorkspaceId(ctx: Context, explicitWorkspaceId = ''): string {
   const explicit = explicitWorkspaceId.trim()
@@ -139,7 +174,7 @@ export function resolveScopedWorkspaceId(ctx: Context, explicitWorkspaceId = '')
   const fromRequest = currentRequestWorkspaceId().trim()
   if (fromRequest) return fromRequest
   if (!getRuntimePolicy().allowImplicitActiveWorkspace) return ''
-  return String(accountServiceOf(ctx)?.store?.activeWorkspaceId?.() ?? '').trim()
+  return String(accountServiceOf(ctx)?.store?.peekActiveWorkspaceId?.() ?? '').trim()
 }
 
 export type SandboxDriverKind = 'bwrap' | 'sandbox-exec' | 'container' | 'env-only' | 'none'

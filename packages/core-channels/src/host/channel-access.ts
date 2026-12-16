@@ -23,18 +23,11 @@ export class ChannelAccessHelper {
 
   currentActorIds() {
     const accountId = currentAccountId().trim()
-    const resolveWorkspaceId = () => {
-      const reqWs = currentRequestWorkspaceId().trim()
-      if (reqWs) return reqWs
-      if (!accountId) return ''
-      return this.accountStore()?.activeWorkspaceId?.() ?? ''
-    }
+    const workspaceId = currentRequestWorkspaceId().trim()
     return {
       accountId: accountId || 'local',
       rawAccountId: accountId,
-      get workspaceId() {
-        return resolveWorkspaceId()
-      },
+      workspaceId,
     }
   }
 
@@ -43,10 +36,7 @@ export class ChannelAccessHelper {
     const store = this.accountStore()
     let workspaceId = currentRequestWorkspaceId().trim()
     if (!workspaceId && accountId) {
-      workspaceId =
-        (typeof store?.activeWorkspaceIdAsync === 'function'
-          ? await store.activeWorkspaceIdAsync()
-          : store?.activeWorkspaceId?.()) ?? ''
+      workspaceId = (await store?.activeWorkspaceIdAsync?.()) ?? ''
     }
     return { accountId: accountId || 'local', rawAccountId: accountId, workspaceId }
   }
@@ -62,34 +52,15 @@ export class ChannelAccessHelper {
     }
   }
 
-  accountLabel(accountId: string, workspaceId?: string): string {
-    if (!accountId || accountId === 'local') return '本地用户'
-    const store = this.accountStore()
-    const ws = workspaceId || this.currentActorIds().workspaceId
-    if (ws && store?.publicMemberProfile) {
-      const pub = store.publicMemberProfile(ws, accountId)
-      if (pub?.name?.trim()) return pub.name.trim()
-    }
-    const person = store?.workspacePerson?.(accountId)
-    if (person?.name) return person.name
-    return accountId.slice(0, 8)
-  }
-
   async accountLabelAsync(accountId: string, workspaceId?: string): Promise<string> {
     if (!accountId || accountId === 'local') return '本地用户'
     const store = this.accountStore()
     const ws = workspaceId || (await this.currentActorIdsAsync()).workspaceId
-    if (ws && (typeof store?.publicMemberProfileAsync === 'function' || typeof store?.publicMemberProfile === 'function')) {
-      const pub =
-        typeof store.publicMemberProfileAsync === 'function'
-          ? await store.publicMemberProfileAsync(ws, accountId)
-          : store.publicMemberProfile?.(ws, accountId)
+    if (ws && typeof store?.publicMemberProfileAsync === 'function') {
+      const pub = await store.publicMemberProfileAsync(ws, accountId)
       if (pub?.name?.trim()) return pub.name.trim()
     }
-    const person =
-      typeof store?.workspacePersonAsync === 'function'
-        ? await store.workspacePersonAsync(accountId)
-        : store?.workspacePerson?.(accountId)
+    const person = await store?.workspacePersonAsync?.(accountId)
     if (person?.name) return person.name
     return accountId.slice(0, 8)
   }
@@ -98,34 +69,6 @@ export class ChannelAccessHelper {
     const cleanFallback = String(fallbackName ?? '').trim()
     if (cleanFallback) return cleanFallback
     return 'Webhook'
-  }
-
-  agentMeta(agentId: string): AgentMeta {
-    let summary:
-      | {
-          title?: string
-          mascot?: AgentMeta['mascot']
-          config?: { systemPrompt?: string; model?: string }
-          project?: { name?: string; path?: string }
-        }
-      | null
-      | undefined
-    try {
-      summary = this.ctx.sessions?.peekSummary?.(agentId)
-    } catch {
-      summary = undefined
-    }
-    const tenant = this.accountStore()?.tenantForRecord?.('/agents', agentId)
-    const ownerAccountId = tenant?.accountId || 'local'
-    return {
-      name: summary?.title?.trim() || agentId,
-      ...(summary?.mascot ? { mascot: summary.mascot } : {}),
-      ownerAccountId,
-      systemPrompt: summary?.config?.systemPrompt ?? '',
-      model: summary?.config?.model ?? '',
-      projectName: summary?.project?.name?.trim() ?? '',
-      projectPath: summary?.project?.path?.trim() ?? '',
-    }
   }
 
   async agentMetaAsync(agentId: string): Promise<AgentMeta> {
@@ -153,10 +96,7 @@ export class ChannelAccessHelper {
       summary = undefined
     }
     const store = this.accountStore()
-    const tenant =
-      typeof store?.tenantForRecordAsync === 'function'
-        ? await store.tenantForRecordAsync('/agents', agentId)
-        : store?.tenantForRecord?.('/agents', agentId)
+    const tenant = await store?.tenantForRecordAsync?.('/agents', agentId)
     const ownerAccountId = tenant?.accountId || 'local'
     return {
       name: summary?.title?.trim() || agentId,
@@ -207,42 +147,19 @@ export class ChannelAccessHelper {
     return runRead()
   }
 
-  isWorkspaceAdmin(accountId: string, workspaceId: string): boolean {
-    if (!workspaceId || accountId === 'local') return true
-    const role = this.accountStore()?.authorization?.membership?.(accountId, workspaceId)
-    return role === 'owner' || role === 'admin'
-  }
-
   async isWorkspaceAdminAsync(accountId: string, workspaceId: string): Promise<boolean> {
     if (!workspaceId || accountId === 'local') return true
     const auth = this.accountStore()?.authorization
-    const role =
-      typeof auth?.membershipAsync === 'function'
-        ? await auth.membershipAsync(accountId, workspaceId)
-        : auth?.membership?.(accountId, workspaceId)
+    const role = await auth?.membershipAsync?.(accountId, workspaceId)
     return role === 'owner' || role === 'admin'
   }
 
   /** 对齐 AuthorizationService：空间 viewer 与 guest 封顶只读，不可新建频道或绕过权限发言。 */
-  isReadOnlyWorkspaceAccount(accountId: string, workspaceId: string): boolean {
-    if (!workspaceId || accountId === 'local') return false
-    const auth = this.accountStore()?.authorization
-    const role = auth?.membership?.(accountId, workspaceId)
-    const kind = auth?.membershipKind?.(accountId, workspaceId)
-    return role === 'viewer' || kind === 'guest'
-  }
-
   async isReadOnlyWorkspaceAccountAsync(accountId: string, workspaceId: string): Promise<boolean> {
     if (!workspaceId || accountId === 'local') return false
     const auth = this.accountStore()?.authorization
-    const role =
-      typeof auth?.membershipAsync === 'function'
-        ? await auth.membershipAsync(accountId, workspaceId)
-        : auth?.membership?.(accountId, workspaceId)
-    const kind =
-      typeof auth?.membershipKindAsync === 'function'
-        ? await auth.membershipKindAsync(accountId, workspaceId)
-        : auth?.membershipKind?.(accountId, workspaceId)
+    const role = await auth?.membershipAsync?.(accountId, workspaceId)
+    const kind = await auth?.membershipKindAsync?.(accountId, workspaceId)
     return role === 'viewer' || kind === 'guest'
   }
 

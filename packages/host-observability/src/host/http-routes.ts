@@ -127,11 +127,8 @@ async function resolveAccountIdAsync(ctx: Context, route: RouteContext): Promise
   if (!token) return ''
   try {
     const store = getAccountPort(ctx)?.store
-    if (!store) return ''
-    if (typeof store.accountByTokenAsync === 'function') {
-      return (await store.accountByTokenAsync(token))?.id ?? ''
-    }
-    return store.accountByToken?.(token)?.id ?? ''
+    if (!store?.accountByTokenAsync) return ''
+    return (await store.accountByTokenAsync(token))?.id ?? ''
   } catch {
     return ''
   }
@@ -141,11 +138,8 @@ async function isSuperAdminAccountAsync(ctx: Context, accountId: string): Promis
   if (!accountId) return false
   try {
     const store = getAccountPort(ctx)?.store
-    if (!store) return false
-    if (typeof store.isSuperAdminAsync === 'function') {
-      return Boolean(await store.isSuperAdminAsync(accountId))
-    }
-    return Boolean(store.isSuperAdmin?.(accountId))
+    if (!store?.isSuperAdminAsync) return false
+    return Boolean(await store.isSuperAdminAsync(accountId))
   } catch {
     return false
   }
@@ -481,9 +475,9 @@ export function registerObservabilityRoutes(
         try {
           const store = getAccountPort(ctx)?.store
           activeWorkspaceId = String(
-            (typeof store?.activeWorkspaceIdAsync === 'function'
+            (store?.activeWorkspaceIdAsync
               ? await store.activeWorkspaceIdAsync()
-              : store?.activeWorkspaceId?.()) ?? '',
+              : store?.peekActiveWorkspaceId?.()) ?? '',
           ).trim()
         } catch {
           activeWorkspaceId = ''

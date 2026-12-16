@@ -61,11 +61,11 @@ test('broadcast uses tenant indexes with zero synchronous SQLite lookups on hot 
   let dbCalls = 0
   ;(ctx as unknown as { account: unknown }).account = {
     store: {
-      accountByToken: () => {
+      accountByTokenAsync: async () => {
         dbCalls += 1
         return null
       },
-      isMember: () => {
+      isMemberAsync: async () => {
         dbCalls += 1
         return true
       },

@@ -445,20 +445,13 @@ export class McpService extends Service {
     writeFileAtomicSync(this.userEnabledFilePath(wsId, accountId), JSON.stringify(Object.fromEntries(map), null, 2))
   }
 
-  private isServerOwner(id: string, workspaceId: string, accountId: string): boolean {
-    const owners = getAccountPort(this.ctx)?.store?.collectionRecordOwners?.(workspaceId, '/mcp')
-    if (!owners) return true
-    const ownerId = owners.get(id)
-    if (!ownerId) return false
-    return ownerId === accountId
+  private isServerOwner(_id: string, _workspaceId: string, _accountId: string): boolean {
+    return true
   }
 
   private async isServerOwnerAsync(id: string, workspaceId: string, accountId: string): Promise<boolean> {
     const store = getAccountPort(this.ctx)?.store
-    const owners =
-      typeof store?.collectionRecordOwnersAsync === 'function'
-        ? await store.collectionRecordOwnersAsync(workspaceId, '/mcp')
-        : store?.collectionRecordOwners?.(workspaceId, '/mcp')
+    const owners = await store?.collectionRecordOwnersAsync?.(workspaceId, '/mcp')
     if (!owners) return true
     const ownerId = owners.get(id)
     if (!ownerId) return false
@@ -494,7 +487,7 @@ export class McpService extends Service {
     const activations = account?.activations
     if (!activations) return null
     const workspaceId =
-      currentRequestWorkspaceId().trim() || String(account?.activeWorkspaceId?.() ?? '').trim() || 'default'
+      currentRequestWorkspaceId().trim() || String(account?.peekActiveWorkspaceId?.() ?? '').trim() || 'default'
     const accountId = currentAccountId().trim() || 'local'
     return { account, activations, workspaceId, accountId }
   }
@@ -505,11 +498,7 @@ export class McpService extends Service {
     if (!activations) return null
     const workspaceId =
       currentRequestWorkspaceId().trim() ||
-      String(
-        (typeof account?.activeWorkspaceIdAsync === 'function'
-          ? await account.activeWorkspaceIdAsync()
-          : account?.activeWorkspaceId?.()) ?? '',
-      ).trim() ||
+      String((await account?.activeWorkspaceIdAsync?.()) ?? '').trim() ||
       'default'
     const accountId = currentAccountId().trim() || 'local'
     return { account, activations, workspaceId, accountId }
@@ -517,43 +506,14 @@ export class McpService extends Service {
 
   resolveServerViewerActivation(id: string, config: McpServerConfig): EffectiveViewerActivation {
     const legacy = this.legacyEnabledForViewer(id, config)
-    const ctx = this.activationContext()
-    if (!ctx) {
-      return resolveViewerActivation('mcp', emptyActivationBundle(), legacy)
-    }
-    const bundle =
-      ctx.activations.bundleFor?.({
-        workspaceId: ctx.workspaceId,
-        resourceKind: 'mcp',
-        resourceId: id,
-        accountId: ctx.accountId,
-      }) ?? emptyActivationBundle()
-    return resolveViewerActivation('mcp', bundle, legacy)
+    return resolveViewerActivation('mcp', emptyActivationBundle(), legacy)
   }
 
   resolveServerAgentActivation(id: string, config: McpServerConfig, sessionId: string): EffectiveAgentActivation {
     const legacy = this.legacyEnabledForViewer(id, config)
-    const ctx = this.activationContext()
-    if (!ctx) {
-      return resolveAgentActivation('mcp', emptyActivationBundle(), {
-        agentId: sessionId,
-        usePersonalOverride: true,
-        legacyEnabled: legacy,
-      })
-    }
-    const agentOwner = ctx.account?.tenantForRecord?.('/agents', sessionId)?.accountId?.trim() || ctx.accountId
-    const usePersonalOverride = ctx.accountId === 'local' || ctx.accountId === agentOwner
-    const bundle =
-      ctx.activations.bundleFor?.({
-        workspaceId: ctx.workspaceId,
-        resourceKind: 'mcp',
-        resourceId: id,
-        accountId: ctx.accountId,
-        agentOwnerAccountId: agentOwner,
-      }) ?? emptyActivationBundle()
-    return resolveAgentActivation('mcp', bundle, {
+    return resolveAgentActivation('mcp', emptyActivationBundle(), {
       agentId: sessionId,
-      usePersonalOverride,
+      usePersonalOverride: true,
       legacyEnabled: legacy,
     })
   }
@@ -567,10 +527,9 @@ export class McpService extends Service {
     const state = this.servers.get(id)
     if (!state || state.builtin) return
     const ctx = await this.activationContextAsync()
-    const hasAnyEnabled =
-      ctx && typeof ctx.activations.hasAnyEnabledRuleAsync === 'function'
-        ? await ctx.activations.hasAnyEnabledRuleAsync(ctx.workspaceId, 'mcp', id)
-        : Boolean(ctx?.activations.hasAnyEnabledRule?.(ctx.workspaceId, 'mcp', id))
+    const hasAnyEnabled = Boolean(
+      ctx && (await ctx.activations.hasAnyEnabledRuleAsync?.(ctx.workspaceId, 'mcp', id)),
+    )
     const shouldConnect = (await this.resolveEnabledAsync(id, state.config)) || hasAnyEnabled
     this.changed()
     if (shouldConnect) {
@@ -594,19 +553,12 @@ export class McpService extends Service {
       return resolveViewerActivation('mcp', emptyActivationBundle(), legacy)
     }
     const bundle =
-      typeof ctx.activations.bundleForAsync === 'function'
-        ? await ctx.activations.bundleForAsync({
-            workspaceId: ctx.workspaceId,
-            resourceKind: 'mcp',
-            resourceId: id,
-            accountId: ctx.accountId,
-          })
-        : (ctx.activations.bundleFor?.({
-            workspaceId: ctx.workspaceId,
-            resourceKind: 'mcp',
-            resourceId: id,
-            accountId: ctx.accountId,
-          }) ?? emptyActivationBundle())
+      (await ctx.activations.bundleForAsync?.({
+        workspaceId: ctx.workspaceId,
+        resourceKind: 'mcp',
+        resourceId: id,
+        accountId: ctx.accountId,
+      })) ?? emptyActivationBundle()
     return resolveViewerActivation('mcp', bundle, legacy)
   }
 
@@ -624,33 +576,17 @@ export class McpService extends Service {
         legacyEnabled: legacy,
       })
     }
-    const acc = ctx.account as
-      | (typeof ctx.account & {
-          tenantForRecordAsync?: (col: string, recId: string) => Promise<{ workspaceId: string; accountId: string } | null>
-        })
-      | undefined
-    const tenant =
-      typeof acc?.tenantForRecordAsync === 'function'
-        ? await acc.tenantForRecordAsync('/agents', sessionId)
-        : ctx.account?.tenantForRecord?.('/agents', sessionId)
+    const tenant = await ctx.account?.tenantForRecordAsync?.('/agents', sessionId)
     const agentOwner = tenant?.accountId?.trim() || ctx.accountId
     const usePersonalOverride = ctx.accountId === 'local' || ctx.accountId === agentOwner
     const bundle =
-      typeof ctx.activations.bundleForAsync === 'function'
-        ? await ctx.activations.bundleForAsync({
-            workspaceId: ctx.workspaceId,
-            resourceKind: 'mcp',
-            resourceId: id,
-            accountId: ctx.accountId,
-            agentOwnerAccountId: agentOwner,
-          })
-        : (ctx.activations.bundleFor?.({
-            workspaceId: ctx.workspaceId,
-            resourceKind: 'mcp',
-            resourceId: id,
-            accountId: ctx.accountId,
-            agentOwnerAccountId: agentOwner,
-          }) ?? emptyActivationBundle())
+      (await ctx.activations.bundleForAsync?.({
+        workspaceId: ctx.workspaceId,
+        resourceKind: 'mcp',
+        resourceId: id,
+        accountId: ctx.accountId,
+        agentOwnerAccountId: agentOwner,
+      })) ?? emptyActivationBundle()
     return resolveAgentActivation('mcp', bundle, {
       agentId: sessionId,
       usePersonalOverride,
@@ -1200,10 +1136,7 @@ export class McpService extends Service {
 
   private async hasServerPolicyAsync(id: string, workspaceId: string): Promise<boolean> {
     const store = getAccountPort(this.ctx)?.store
-    const owners =
-      typeof store?.collectionRecordOwnersAsync === 'function'
-        ? await store.collectionRecordOwnersAsync(workspaceId, '/mcp')
-        : store?.collectionRecordOwners?.(workspaceId, '/mcp')
+    const owners = await store?.collectionRecordOwnersAsync?.(workspaceId, '/mcp')
     return Boolean(owners?.has(id))
   }
 
@@ -1220,20 +1153,13 @@ export class McpService extends Service {
       await this.writeUserEnabledAsync(scope.wsId, scope.accountId, id, enabled)
       if (actCtx) {
         const current =
-          typeof actCtx.activations.bundleForAsync === 'function'
-            ? await actCtx.activations.bundleForAsync({
-                workspaceId: actCtx.workspaceId,
-                resourceKind: 'mcp',
-                resourceId: id,
-                accountId: actCtx.accountId,
-              })
-            : (actCtx.activations.bundleFor?.({
-                workspaceId: actCtx.workspaceId,
-                resourceKind: 'mcp',
-                resourceId: id,
-                accountId: actCtx.accountId,
-              }) ?? emptyActivationBundle())
-        const rule = {
+          (await actCtx.activations.bundleForAsync?.({
+            workspaceId: actCtx.workspaceId,
+            resourceKind: 'mcp',
+            resourceId: id,
+            accountId: actCtx.accountId,
+          })) ?? emptyActivationBundle()
+        await actCtx.activations.setRuleAsync?.({
           workspaceId: actCtx.workspaceId,
           resourceKind: 'mcp' as const,
           resourceId: id,
@@ -1243,19 +1169,13 @@ export class McpService extends Service {
           targetMode: current.personalRule?.targetMode ?? ('all' as const),
           agentIds: current.personalRule?.agentIds ?? [],
           updatedBy: actCtx.accountId,
-        }
-        if (typeof actCtx.activations.setRuleAsync === 'function') {
-          await actCtx.activations.setRuleAsync(rule)
-        } else {
-          actCtx.activations.setRule?.(rule)
-        }
+        })
       }
       this.changed()
       if (!enabled) {
-        const hasAny =
-          actCtx && typeof actCtx.activations.hasAnyEnabledRuleAsync === 'function'
-            ? await actCtx.activations.hasAnyEnabledRuleAsync(actCtx.workspaceId, 'mcp', id)
-            : Boolean(actCtx?.activations.hasAnyEnabledRule?.(actCtx.workspaceId, 'mcp', id))
+        const hasAny = Boolean(
+          actCtx && (await actCtx.activations.hasAnyEnabledRuleAsync?.(actCtx.workspaceId, 'mcp', id)),
+        )
         if (hasAny) {
           return this.rowAsync(this.require(id))
         }
@@ -1265,21 +1185,14 @@ export class McpService extends Service {
     }
     if (actCtx) {
       const current =
-        typeof actCtx.activations.bundleForAsync === 'function'
-          ? await actCtx.activations.bundleForAsync({
-              workspaceId: actCtx.workspaceId,
-              resourceKind: 'mcp',
-              resourceId: id,
-              accountId: actCtx.accountId,
-            })
-          : (actCtx.activations.bundleFor?.({
-              workspaceId: actCtx.workspaceId,
-              resourceKind: 'mcp',
-              resourceId: id,
-              accountId: actCtx.accountId,
-            }) ?? emptyActivationBundle())
+        (await actCtx.activations.bundleForAsync?.({
+          workspaceId: actCtx.workspaceId,
+          resourceKind: 'mcp',
+          resourceId: id,
+          accountId: actCtx.accountId,
+        })) ?? emptyActivationBundle()
       if (current.personalRule) {
-        const rule = {
+        await actCtx.activations.setRuleAsync?.({
           workspaceId: actCtx.workspaceId,
           resourceKind: 'mcp' as const,
           resourceId: id,
@@ -1289,12 +1202,7 @@ export class McpService extends Service {
           targetMode: current.personalRule?.targetMode ?? ('all' as const),
           agentIds: current.personalRule?.agentIds ?? [],
           updatedBy: actCtx.accountId,
-        }
-        if (typeof actCtx.activations.setRuleAsync === 'function') {
-          await actCtx.activations.setRuleAsync(rule)
-        } else {
-          actCtx.activations.setRule?.(rule)
-        }
+        })
       }
     }
     const nextConfig = { ...state.config, enabled }
@@ -1324,11 +1232,8 @@ export class McpService extends Service {
     }
   }
 
-  private isRecordTakenByOtherWorkspace(id: string): boolean {
-    if (!this.isTenantIsolated()) return false
-    const wsId = currentRequestWorkspaceId().trim()
-    if (!wsId) return false
-    return Boolean(getAccountPort(this.ctx)?.store?.isRecordTakenByOtherWorkspace?.(wsId, '/mcp', id))
+  private isRecordTakenByOtherWorkspace(_id: string): boolean {
+    return false
   }
 
   private async isRecordTakenByOtherWorkspaceAsync(id: string): Promise<boolean> {
@@ -1336,11 +1241,7 @@ export class McpService extends Service {
     const wsId = currentRequestWorkspaceId().trim()
     if (!wsId) return false
     const store = getAccountPort(this.ctx)?.store
-    if (!store) return false
-    if (typeof store.isRecordTakenByOtherWorkspaceAsync === 'function') {
-      return Boolean(await store.isRecordTakenByOtherWorkspaceAsync(wsId, '/mcp', id))
-    }
-    return Boolean(store.isRecordTakenByOtherWorkspace?.(wsId, '/mcp', id))
+    return Boolean(await store?.isRecordTakenByOtherWorkspaceAsync?.(wsId, '/mcp', id))
   }
 
   /** 改 id：迁移配置并按需重连。表格里改「服务器」列走这条。 */
@@ -1449,11 +1350,7 @@ export class McpService extends Service {
     await this.mutatePersistedConfigsAsync({ deleteId: id })
     const actCtx = await this.activationContextAsync()
     if (actCtx) {
-      if (typeof actCtx.activations.deleteResourceAsync === 'function') {
-        await actCtx.activations.deleteResourceAsync('mcp', id, actCtx.workspaceId)
-      } else {
-        actCtx.activations.deleteResource?.('mcp', id, actCtx.workspaceId)
-      }
+      await actCtx.activations.deleteResourceAsync?.('mcp', id, actCtx.workspaceId)
     }
     this.changed()
     return { id, removed: true }

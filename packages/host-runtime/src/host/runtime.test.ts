@@ -4,10 +4,12 @@ import { Context, Service } from 'cordis'
 import { runWithRequestWorkspace } from './data-paths.ts'
 import {
   assertSandboxDriverAllowed,
+  getRuntimeCapabilities,
   getRuntimePolicy,
   isContainerSandboxEnabled,
   resolveDeploymentTopology,
   resolveScopedWorkspaceId,
+  type RuntimeCapabilities,
 } from './runtime.ts'
 
 const savedEnv = {
@@ -122,10 +124,66 @@ test('getRuntimePolicy resolves HostProfile matrix and supports capability overr
   assert.equal(workerFromOptions.acceptsHttpTraffic, false)
 })
 
-test('resolveScopedWorkspaceId refuses implicit activeWorkspaceId fallback in cloud mode', async () => {
+test('getRuntimeCapabilities derives frozen capability flags from getRuntimePolicy across env/profiles', () => {
+  const cloudApi: RuntimeCapabilities = getRuntimeCapabilities({ BIU_PROFILE: 'cloud-api' })
+  assert.equal(Object.isFrozen(cloudApi), true)
+  assert.deepEqual(cloudApi, {
+    isCloudMode: true,
+    isDesktopMode: false,
+    isMultiTenant: true,
+    allowLocalDiskState: false,
+    allowHostPluginCode: false,
+    requireEncryptionKey: true,
+  })
+
+  const cloudWorker = getRuntimeCapabilities({ BIU_PROFILE: 'cloud-worker' })
+  assert.deepEqual(cloudWorker, {
+    isCloudMode: true,
+    isDesktopMode: false,
+    isMultiTenant: true,
+    allowLocalDiskState: false,
+    allowHostPluginCode: false,
+    requireEncryptionKey: true,
+  })
+
+  const cloudOnline = getRuntimeCapabilities({ BIU_ONLINE: '1' })
+  assert.equal(cloudOnline.isCloudMode, true)
+  assert.equal(cloudOnline.isDesktopMode, false)
+  assert.equal(cloudOnline.isMultiTenant, true)
+  assert.equal(cloudOnline.allowLocalDiskState, false)
+  assert.equal(cloudOnline.allowHostPluginCode, false)
+  assert.equal(cloudOnline.requireEncryptionKey, true)
+
+  const desktop = getRuntimeCapabilities({ BIU_PROFILE: 'desktop', BIU_ONLINE: '1' })
+  assert.equal(Object.isFrozen(desktop), true)
+  assert.deepEqual(desktop, {
+    isCloudMode: false,
+    isDesktopMode: true,
+    isMultiTenant: false,
+    allowLocalDiskState: true,
+    allowHostPluginCode: true,
+    requireEncryptionKey: false,
+  })
+
+  const defaultDesktop = getRuntimeCapabilities({})
+  assert.equal(defaultDesktop.isDesktopMode, true)
+  assert.equal(defaultDesktop.isCloudMode, false)
+  assert.equal(defaultDesktop.allowLocalDiskState, true)
+  assert.equal(defaultDesktop.allowHostPluginCode, true)
+  assert.equal(defaultDesktop.requireEncryptionKey, false)
+
+  // Defaults to process.env when omitted
+  process.env.BIU_PROFILE = 'all'
+  process.env.BIU_ONLINE = '1'
+  assert.equal(getRuntimeCapabilities().isCloudMode, true)
+  process.env.BIU_ONLINE = '0'
+  assert.equal(getRuntimeCapabilities().isDesktopMode, true)
+})
+
+test('resolveScopedWorkspaceId refuses implicit peekActiveWorkspaceId fallback in cloud mode', async () => {
   const ctx = new Context()
   class FakeAccount extends Service {
-    store = { activeWorkspaceId: () => 'ws-implicit' }
+    store = { peekActiveWorkspaceId: () => 'ws-implicit' }
     constructor(inner: Context) {
       super(inner, 'account')
     }

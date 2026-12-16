@@ -205,14 +205,14 @@ test('E2E: /api/ops/* bypasses workspace checks for SuperAdmin without active wo
 
   class FakeAccountService extends Service {
     store = {
-      accountByToken: (token: string) => {
+      accountByTokenAsync: async (token: string) => {
         if (token === 'admin-tok') return { id: 'admin-1' }
         if (token === 'user-tok') return { id: 'user-1' }
         return null
       },
-      isSuperAdmin: (id: string) => id === 'admin-1',
-      activeWorkspaceId: () => '',
-      isMember: () => false,
+      isSuperAdminAsync: async (id: string) => id === 'admin-1',
+      activeWorkspaceIdAsync: async () => '',
+      isMemberAsync: async () => false,
     }
     constructor(c: Context) {
       super(c, 'account')
@@ -469,11 +469,11 @@ test('E2E: HTTP & WS caches accurately track hits, misses, and hitRate in diagno
   let canReadRecordCalls = 0
   class FakeAccountService extends Service {
     store = {
-      canAccessPlugin: (_acc: string, _ws: string, pluginId: string) => {
+      canAccessPluginAsync: async (_acc: string, _ws: string, pluginId: string) => {
         canAccessCalls += 1
         return pluginId === 'allowed-plugin'
       },
-      canReadRecord: (_col: string, sessionId: string) => {
+      canReadRecordAsync: async (_col: string, sessionId: string) => {
         canReadRecordCalls += 1
         return sessionId === 'sess-1'
       },
@@ -504,7 +504,7 @@ test('E2E: HTTP & WS caches accurately track hits, misses, and hitRate in diagno
       invalidatePluginAccessCache: () => void
     }
     wsHub: {
-      canAccountReadSession: (ws: string, sessionId: string, acc: string) => boolean
+      canAccountReadSessionAsync: (ws: string, sessionId: string, acc: string) => Promise<boolean>
       getSessionReadCacheStats: () => { size: number; maxSize: number; hits: number; misses: number }
     }
   }
@@ -548,10 +548,10 @@ test('E2E: HTTP & WS caches accurately track hits, misses, and hitRate in diagno
   assert.equal(getStaticCompressCacheStats().hits, 3)
 
   // 3. ws.sessionReadCache: 1 miss + 2 hits for sess-1, 1 miss for sess-2
-  assert.equal(http.wsHub.canAccountReadSession('ws1', 'sess-1', 'u1'), true)
-  assert.equal(http.wsHub.canAccountReadSession('ws1', 'sess-1', 'u1'), true)
-  assert.equal(http.wsHub.canAccountReadSession('ws1', 'sess-1', 'u1'), true)
-  assert.equal(http.wsHub.canAccountReadSession('ws1', 'sess-2', 'u1'), false)
+  assert.equal(await http.wsHub.canAccountReadSessionAsync('ws1', 'sess-1', 'u1'), true)
+  assert.equal(await http.wsHub.canAccountReadSessionAsync('ws1', 'sess-1', 'u1'), true)
+  assert.equal(await http.wsHub.canAccountReadSessionAsync('ws1', 'sess-1', 'u1'), true)
+  assert.equal(await http.wsHub.canAccountReadSessionAsync('ws1', 'sess-2', 'u1'), false)
   assert.equal(canReadRecordCalls, 2)
   assert.deepEqual(http.wsHub.getSessionReadCacheStats(), {
     size: 2,

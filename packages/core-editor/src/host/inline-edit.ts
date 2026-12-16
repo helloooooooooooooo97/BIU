@@ -123,9 +123,7 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput, opts?:
             ) => Promise<{ allowed: boolean }>
           })
         | undefined
-      const tenant = store?.tenantForRecordAsync
-        ? await store.tenantForRecordAsync('/agents', sessionId)
-        : store?.tenantForRecord?.('/agents', sessionId)
+      const tenant = await store?.tenantForRecordAsync?.('/agents', sessionId)
       const requestWs = currentRequestWorkspaceId().trim()
       const workspaceMismatch = Boolean(tenant?.workspaceId && requestWs && tenant.workspaceId !== requestWs)
 
@@ -136,11 +134,7 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput, opts?:
         const workspaceId =
           requestWs ||
           tenant?.workspaceId ||
-          String(
-            store?.activeWorkspaceIdAsync
-              ? ((await store.activeWorkspaceIdAsync()) ?? '')
-              : (store?.activeWorkspaceId?.() ?? ''),
-          ).trim()
+          String((await store?.activeWorkspaceIdAsync?.()) ?? '').trim()
         const actor =
           (typeof authorization.currentActorAsync === 'function'
             ? await authorization.currentActorAsync()
@@ -164,9 +158,7 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput, opts?:
         }
       } else {
         // Fallback for lightweight stores without canUpdateRecord/authorization: require ownership, never read-only viewer access
-        const canRead = store?.canReadRecordAsync
-          ? await store.canReadRecordAsync('/agents', sessionId)
-          : store?.canReadRecord?.('/agents', sessionId)
+        const canRead = Boolean(await store?.canReadRecordAsync?.('/agents', sessionId))
         writable = Boolean(canRead && tenant?.accountId && tenant.accountId === accountId)
       }
 

@@ -31,7 +31,7 @@ import {
   type SessionRecord,
 } from '@biu/types/session'
 import type { ChatConfigPatch } from './chat-config.ts'
-import { IMMUTABLE_PRIVATE_CACHE_CONTROL, sendBinaryResponse } from './binary-http.ts'
+import { IMMUTABLE_PRIVATE_CACHE_CONTROL, sendBinaryResponse } from '@biu/host-http/binary'
 import {
   computeTurnStats,
   databaseOf,
@@ -201,9 +201,7 @@ function registerWorkspaceFolderRoutes(ctx: Context) {
     }
     if (getRuntimePolicy().authzMode === 'rbac') {
       const store = getAccountPort(ctx)?.store
-      const isMember = store?.isMemberAsync
-        ? await store.isMemberAsync(accountId, workspaceId)
-        : Boolean(store?.isMember?.(accountId, workspaceId))
+      const isMember = Boolean(await store?.isMemberAsync?.(accountId, workspaceId))
       if (!isMember) {
         route.send(403, { error: '无权访问当前空间的个人文件夹' })
         return null
@@ -385,20 +383,16 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     try {
       accountId = currentAccountId()
       const store = getAccountPort(ctx)?.store
-      if (accountId && (store?.workspacePrefsAsync || store?.workspacePrefs)) {
-        const prefs = store.workspacePrefsAsync
-          ? await store.workspacePrefsAsync(accountId)
-          : store.workspacePrefs!(accountId)
+      if (accountId && store?.workspacePrefsAsync) {
+        const prefs = await store.workspacePrefsAsync(accountId)
         pinnedSet = new Set(prefs.pinnedAgents)
       }
       const workspaceId =
         currentRequestWorkspaceId() ||
-        (store?.activeWorkspaceIdAsync ? await store.activeWorkspaceIdAsync() : store?.activeWorkspaceId?.()) ||
+        (await store?.activeWorkspaceIdAsync?.()) ||
         ''
-      if (workspaceId && (store?.collectionRecordOwnersAsync || store?.collectionRecordOwners)) {
-        ownerMap = store.collectionRecordOwnersAsync
-          ? await store.collectionRecordOwnersAsync(workspaceId, '/agents')
-          : store.collectionRecordOwners!(workspaceId, '/agents')
+      if (workspaceId && store?.collectionRecordOwnersAsync) {
+        ownerMap = await store.collectionRecordOwnersAsync(workspaceId, '/agents')
       }
     } catch {
       pinnedSet = null
@@ -421,12 +415,10 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           const store = getAccountPort(ctx)?.store
           const workspaceId =
             currentRequestWorkspaceId() ||
-            (store?.activeWorkspaceIdAsync ? await store.activeWorkspaceIdAsync() : store?.activeWorkspaceId?.()) ||
+            (await store?.activeWorkspaceIdAsync?.()) ||
             ''
-          if (workspaceId && (store?.collectionRecordOwnersAsync || store?.collectionRecordOwners)) {
-            ownerMap = store.collectionRecordOwnersAsync
-              ? await store.collectionRecordOwnersAsync(workspaceId, '/agents')
-              : store.collectionRecordOwners!(workspaceId, '/agents')
+          if (workspaceId && store?.collectionRecordOwnersAsync) {
+            ownerMap = await store.collectionRecordOwnersAsync(workspaceId, '/agents')
           }
         } catch {
           /* ignore */
@@ -853,11 +845,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       const accountStore = getAccountPort(ctx)?.store
       const workspaceId =
         currentRequestWorkspaceId().trim() ||
-        (
-          accountStore?.activeWorkspaceIdAsync
-            ? await accountStore.activeWorkspaceIdAsync()
-            : accountStore?.activeWorkspaceId?.()
-        )?.trim() ||
+        (await accountStore?.activeWorkspaceIdAsync?.())?.trim() ||
         undefined
       try {
         const turn = await dispatch.dispatchSessionTurn({

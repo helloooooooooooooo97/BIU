@@ -7,7 +7,7 @@ import {
   matchesIfNoneMatch,
   negotiateEncoding,
   type HttpEncoding,
-} from '@biu/host-http/compress'
+} from './compress.ts'
 
 export const IMMUTABLE_PRIVATE_CACHE_CONTROL = 'private, max-age=31536000, immutable'
 

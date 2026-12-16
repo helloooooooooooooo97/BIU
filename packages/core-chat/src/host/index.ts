@@ -266,11 +266,7 @@ export class ChatService extends Service {
       const accountStore = getAccountPort(this.ctx)?.store
       const workspaceId =
         currentRequestWorkspaceId().trim() ||
-        (
-          accountStore?.activeWorkspaceIdAsync
-            ? await accountStore.activeWorkspaceIdAsync()
-            : accountStore?.activeWorkspaceId?.()
-        )?.trim() ||
+        (await accountStore?.activeWorkspaceIdAsync?.())?.trim() ||
         undefined
       const turn = await dispatch.dispatchSessionTurn({
         sessionId: targetSessionId,

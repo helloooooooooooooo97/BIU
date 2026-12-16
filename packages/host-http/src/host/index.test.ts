@@ -238,11 +238,11 @@ test('online HTTP and WebSocket enforce account and workspace boundaries', async
   const ctx = new Context()
   class FakeAccount extends Service {
     store = {
-      accountByToken: (token: string) =>
+      accountByTokenAsync: async (token: string) =>
         validTokens.has(token) ? token === 'ada-token' ? { id: 'ada' } : { id: 'bob' } : null,
-      isMember: (accountId: string, workspaceId: string) => memberships.has(`${accountId}:${workspaceId}`),
-      activeWorkspaceId: () => (currentAccountId() === 'ada' ? 'ws-a' : null),
-      tenantForRecord: (_collection: string, recordId: string) =>
+      isMemberAsync: async (accountId: string, workspaceId: string) => memberships.has(`${accountId}:${workspaceId}`),
+      activeWorkspaceIdAsync: async () => (currentAccountId() === 'ada' ? 'ws-a' : null),
+      tenantForRecordAsync: async (_collection: string, recordId: string) =>
         recordId === 'session-a' ? { workspaceId: 'ws-a', accountId: 'ada' } : null,
     }
     constructor(inner: Context) {
@@ -371,9 +371,9 @@ test('local HTTP uses the active workspace when the header is missing', async ()
   const ctx = new Context()
   class FakeAccount extends Service {
     store = {
-      accountByToken: (token: string) => (token === 'ada-token' ? { id: 'ada' } : null),
-      isMember: (accountId: string, workspaceId: string) => accountId === 'ada' && workspaceId === 'ws-local',
-      activeWorkspaceId: () => (currentAccountId() === 'ada' ? 'ws-local' : null),
+      accountByTokenAsync: async (token: string) => (token === 'ada-token' ? { id: 'ada' } : null),
+      isMemberAsync: async (accountId: string, workspaceId: string) => accountId === 'ada' && workspaceId === 'ws-local',
+      activeWorkspaceIdAsync: async () => (currentAccountId() === 'ada' ? 'ws-local' : null),
     }
     constructor(inner: Context) {
       super(inner, 'account')
@@ -435,9 +435,9 @@ test('direct cloud transport: /api/asset-ticket authorizes GET /api/db/file/* an
     })
     class StubAccount extends Service {
       store = {
-        accountByToken: (t: string) => (t === 'cloud-token' ? { id: 'acc-cloud' } : null),
-        isMember: (acc: string, ws: string) => acc === 'acc-cloud' && ws === 'ws-cloud',
-        activeWorkspaceId: () => 'ws-cloud',
+        accountByTokenAsync: async (t: string) => (t === 'cloud-token' ? { id: 'acc-cloud' } : null),
+        isMemberAsync: async (acc: string, ws: string) => acc === 'acc-cloud' && ws === 'ws-cloud',
+        activeWorkspaceIdAsync: async () => 'ws-cloud',
       }
       constructor(c: Context) {
         super(c, 'account')
@@ -503,12 +503,12 @@ test('shared cloud agent broadcasts session events to authorized collaborators b
   const ctx = new Context()
   class SharedAccount extends Service {
     store = {
-      accountByToken: (t: string) =>
+      accountByTokenAsync: async (t: string) =>
         t === 'owner-tok' ? { id: 'owner' } : t === 'collab-tok' ? { id: 'collab' } : t === 'other-tok' ? { id: 'other' } : null,
-      isMember: (_acc: string, ws: string) => ws === 'ws-shared',
-      activeWorkspaceId: () => 'ws-shared',
-      tenantForRecord: (_col: string, id: string) => (id === 's-shared' ? { workspaceId: 'ws-shared', accountId: 'owner' } : null),
-      canReadRecord: (_col: string, id: string) => {
+      isMemberAsync: async (_acc: string, ws: string) => ws === 'ws-shared',
+      activeWorkspaceIdAsync: async () => 'ws-shared',
+      tenantForRecordAsync: async (_col: string, id: string) => (id === 's-shared' ? { workspaceId: 'ws-shared', accountId: 'owner' } : null),
+      canReadRecordAsync: async (_col: string, id: string) => {
         const caller = currentAccountId()
         return id === 's-shared' && (caller === 'owner' || caller === 'collab')
       },
@@ -594,10 +594,10 @@ test('account control routes recover from stale x-biu-workspace-id while tenant 
   const ctx = new Context()
   class FakeAccount extends Service {
     store = {
-      accountByToken: (token: string) => (token === 'ada-token' ? { id: 'ada' } : null),
-      isMember: (accountId: string, workspaceId: string) =>
+      accountByTokenAsync: async (token: string) => (token === 'ada-token' ? { id: 'ada' } : null),
+      isMemberAsync: async (accountId: string, workspaceId: string) =>
         accountId === 'ada' && (workspaceId === 'ws-a' || workspaceId === 'ws-b'),
-      activeWorkspaceId: () => currentRequestWorkspaceId() || 'ws-b',
+      activeWorkspaceIdAsync: async () => currentRequestWorkspaceId() || 'ws-b',
     }
     constructor(inner: Context) {
       super(inner, 'account')
@@ -686,13 +686,13 @@ test('A7: session-bound asset tickets are immediately rejected after session rev
     const activeSessions = new Set<string>(['ses-alice-1'])
     class SessionAwareAccount extends Service {
       store = {
-        accountByToken: (t: string) =>
+        accountByTokenAsync: async (t: string) =>
           t === 'alice-session-token' && activeSessions.has('ses-alice-1') ? { id: 'acc-alice' } : null,
-        sessionIdByToken: (t: string) =>
+        sessionIdByTokenAsync: async (t: string) =>
           t === 'alice-session-token' && activeSessions.has('ses-alice-1') ? 'ses-alice-1' : null,
-        isSessionActive: (acc: string, sid: string) => acc === 'acc-alice' && activeSessions.has(sid),
-        isMember: (acc: string, ws: string) => acc === 'acc-alice' && ws === 'ws-alice',
-        activeWorkspaceId: () => 'ws-alice',
+        isSessionActiveAsync: async (acc: string, sid: string) => acc === 'acc-alice' && activeSessions.has(sid),
+        isMemberAsync: async (acc: string, ws: string) => acc === 'acc-alice' && ws === 'ws-alice',
+        activeWorkspaceIdAsync: async () => 'ws-alice',
       }
       constructor(c: Context) {
         super(c, 'account')

@@ -126,6 +126,9 @@ type ToolNoteEntry = {
 type PostExecutePayload = { name: string; ok: boolean; detail: string }
 type PostExecuteListener = (payload: PostExecutePayload) => void
 
+const PLUGIN_ACCESS_CACHE_TTL_MS = 10_000
+const PLUGIN_ACCESS_CACHE_MAX_ENTRIES = 8_192
+
 export class ToolsService extends Service {
   private tools = new Map<string, ToolSpec>()
   private origins = new Map<string, ToolOrigin>()
@@ -138,11 +141,25 @@ export class ToolsService extends Service {
   private modes: TenantStateMap<AgentToolMode>
   /** 极简模式下常驻额外工具（按账号隔离，随租户吊销自动回收）。 */
   private pinnedExtrasMap: TenantStateMap<string[]>
+  /** 短 TTL 插件权限缓存，供同步列表接口 fail-closed 读缓存并与异步鉴权协同去重。 */
+  private pluginAccessCache = new Map<string, { allowed: boolean; expiresAt: number }>()
+  private lastPluginAccessStore: object | null = null
 
   constructor(ctx: Context) {
     super(ctx, 'tools')
     this.modes = new TenantStateMap(ctx, { granularity: 'account' })
     this.pinnedExtrasMap = new TenantStateMap(ctx, { granularity: 'account' })
+    ctx.on('hub/change', () => {
+      this.invalidatePluginAccessCache()
+    })
+    ctx.on('tenant/revoked', (payload) => {
+      this.invalidatePluginAccessCache(
+        (meta) => meta.accountId === payload.accountId && (!payload.workspaceId || meta.workspaceId === payload.workspaceId),
+      )
+    })
+    ctx.on('workspace/deleted', (payload) => {
+      this.invalidatePluginAccessCache((meta) => meta.workspaceId === payload.workspaceId)
+    })
     const postExecuteListeners = this.postExecuteListeners
     ctx.on('internal/listener', function (this: Context, eventName, listener, options) {
       if (eventName !== 'tools/post-execute') return
@@ -196,19 +213,96 @@ export class ToolsService extends Service {
     this.ctx.emit('hub/change')
   }
 
-  private canCurrentTenantAccessPlugin(pluginId: string | undefined): boolean {
+  invalidatePluginAccessCache(predicate?: (meta: { accountId?: string; workspaceId?: string }) => boolean) {
+    if (!predicate) {
+      this.pluginAccessCache.clear()
+      return
+    }
+    for (const key of [...this.pluginAccessCache.keys()]) {
+      const firstSep = key.indexOf('\0')
+      const lastSep = key.lastIndexOf('\0')
+      if (firstSep < 0 || lastSep <= firstSep) {
+        this.pluginAccessCache.delete(key)
+        continue
+      }
+      const accountId = key.slice(0, firstSep)
+      const workspaceId = key.slice(firstSep + 1, lastSep)
+      if (predicate({ accountId, workspaceId })) {
+        this.pluginAccessCache.delete(key)
+      }
+    }
+  }
+
+  private setPluginAccessCache(key: string, allowed: boolean, now: number) {
+    if (this.pluginAccessCache.size >= PLUGIN_ACCESS_CACHE_MAX_ENTRIES && !this.pluginAccessCache.has(key)) {
+      const oldest = this.pluginAccessCache.keys().next().value
+      if (oldest !== undefined) this.pluginAccessCache.delete(oldest)
+    }
+    this.pluginAccessCache.set(key, { allowed, expiresAt: now + PLUGIN_ACCESS_CACHE_TTL_MS })
+  }
+
+  private async canCurrentTenantAccessPluginAsync(pluginId: string | undefined): Promise<boolean> {
     if (!pluginId) return true
     const accountId = currentAccountId()
     if (!accountId) {
       return getRuntimePolicy().authzMode !== 'rbac'
     }
     const store = getAccountPort(this.ctx)?.store
-    return Boolean(store?.canAccessPlugin?.(accountId, currentRequestWorkspaceId(), pluginId))
+    if (!store?.canAccessPluginAsync) return false
+    if (this.lastPluginAccessStore !== store) {
+      this.pluginAccessCache.clear()
+      this.lastPluginAccessStore = store
+    }
+    const workspaceId = currentRequestWorkspaceId()
+    const key = `${accountId}\0${workspaceId}\0${pluginId}`
+    const now = Date.now()
+    const cached = this.pluginAccessCache.get(key)
+    if (cached && cached.expiresAt > now) {
+      return cached.allowed
+    }
+    const allowed = Boolean(await store.canAccessPluginAsync(accountId, workspaceId, pluginId))
+    this.setPluginAccessCache(key, allowed, now)
+    return allowed
   }
 
-  private visible(name: string) {
-    const pluginId = this.pluginIds.get(this.resolveName(name))
-    if (!this.canCurrentTenantAccessPlugin(pluginId)) return false
+  private canCurrentTenantAccessPluginCached(pluginId: string | undefined): boolean {
+    if (!pluginId) return true
+    const accountId = currentAccountId()
+    if (!accountId) {
+      return getRuntimePolicy().authzMode !== 'rbac'
+    }
+    const store = getAccountPort(this.ctx)?.store
+    if (!store?.canAccessPluginAsync) return false
+    if (this.lastPluginAccessStore !== store) {
+      this.pluginAccessCache.clear()
+      this.lastPluginAccessStore = store
+    }
+    const workspaceId = currentRequestWorkspaceId()
+    const key = `${accountId}\0${workspaceId}\0${pluginId}`
+    const cached = this.pluginAccessCache.get(key)
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.allowed
+    }
+    // Fail closed when cache is cold; callers needing authoritative plugin RBAC should await *Async() or preloadTenantPluginAccessAsync().
+    return false
+  }
+
+  /** 为当前租户预热所有已注册插件工具及注解的 RBAC 权限缓存，供后续同步列表读取。 */
+  async preloadTenantPluginAccessAsync(): Promise<void> {
+    const ids = new Set<string>()
+    for (const pluginId of this.pluginIds.values()) {
+      if (pluginId) ids.add(pluginId)
+    }
+    for (const entries of this.notes.values()) {
+      for (const entry of entries) {
+        if (entry.pluginId) ids.add(entry.pluginId)
+      }
+    }
+    if (ids.size === 0) return
+    await Promise.all([...ids].map((pluginId) => this.canCurrentTenantAccessPluginAsync(pluginId)))
+  }
+
+  private visibleByPolicy(name: string) {
     const policy = toolPolicyStorage.getStore()
     const mode = policy?.mode ?? this.getMode()
     const pinnedExtras = this.pinnedExtrasMap.get() ?? []
@@ -222,6 +316,18 @@ export class ToolsService extends Service {
     if (!policy && pinnedExtras.some((item) => this.resolveName(item) === name)) return true
     if (extraToolsStorage.getStore()?.has(name)) return true
     return [...(extraToolsStorage.getStore() ?? [])].some((item) => this.resolveName(item) === name)
+  }
+
+  private visible(name: string) {
+    const pluginId = this.pluginIds.get(this.resolveName(name))
+    if (!this.canCurrentTenantAccessPluginCached(pluginId)) return false
+    return this.visibleByPolicy(name)
+  }
+
+  private async visibleAsync(name: string): Promise<boolean> {
+    if (!this.visibleByPolicy(name)) return false
+    const pluginId = this.pluginIds.get(this.resolveName(name))
+    return await this.canCurrentTenantAccessPluginAsync(pluginId)
   }
 
   private resolveName(name: string) {
@@ -260,13 +366,33 @@ export class ToolsService extends Service {
     const keys = new Set<string>([canonical, name])
     return [...keys].flatMap((key) =>
       (this.notes.get(key) ?? [])
-        .filter((entry) => this.canCurrentTenantAccessPlugin(entry.pluginId))
+        .filter((entry) => this.canCurrentTenantAccessPluginCached(entry.pluginId))
         .map((entry) => entry.text),
     )
   }
 
+  private async noteTextsAsync(name: string): Promise<string[]> {
+    const canonical = this.resolveName(name)
+    const keys = new Set<string>([canonical, name])
+    const entries = [...keys].flatMap((key) => this.notes.get(key) ?? [])
+    if (!entries.length) return []
+    const out: string[] = []
+    for (const entry of entries) {
+      if (await this.canCurrentTenantAccessPluginAsync(entry.pluginId)) {
+        out.push(entry.text)
+      }
+    }
+    return out
+  }
+
   private describe(tool: ToolSpec) {
     const extra = this.noteTexts(tool.name)
+    if (!extra.length) return tool.description
+    return [tool.description, ...extra].join(' ')
+  }
+
+  private async describeAsync(tool: ToolSpec): Promise<string> {
+    const extra = await this.noteTextsAsync(tool.name)
     if (!extra.length) return tool.description
     return [tool.description, ...extra].join(' ')
   }
@@ -302,16 +428,30 @@ export class ToolsService extends Service {
     }, 'tools.guard')
   }
 
-  /** 全量目录（不受 mode 过滤，但仍强制租户插件隔离），供 slash 菜单。 */
+  /** 全量目录（不受 mode 过滤，但仍强制租户插件隔离），供同步调用方读缓存；冷缓存 fail-closed。 */
   catalog(): ToolCatalogItem[] {
     return [...this.tools.values()]
-      .filter((tool) => this.canCurrentTenantAccessPlugin(this.pluginIds.get(tool.name)))
+      .filter((tool) => this.canCurrentTenantAccessPluginCached(this.pluginIds.get(tool.name)))
       .map((tool) => ({
         name: tool.name,
         description: this.describe(tool),
         origin: this.originOf(tool.name),
       }))
       .sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  /** 全量目录（异步权威 RBAC 校验并预热缓存）。 */
+  async catalogAsync(): Promise<ToolCatalogItem[]> {
+    const items: ToolCatalogItem[] = []
+    for (const tool of this.tools.values()) {
+      if (!(await this.canCurrentTenantAccessPluginAsync(this.pluginIds.get(tool.name)))) continue
+      items.push({
+        name: tool.name,
+        description: await this.describeAsync(tool),
+        origin: this.originOf(tool.name),
+      })
+    }
+    return items.sort((a, b) => a.name.localeCompare(b.name))
   }
 
   schemas() {
@@ -327,8 +467,39 @@ export class ToolsService extends Service {
       }))
   }
 
+  async schemasAsync() {
+    const out: Array<{
+      type: 'function'
+      function: {
+        name: string
+        description: string
+        parameters: Record<string, unknown>
+      }
+    }> = []
+    for (const tool of this.tools.values()) {
+      if (!(await this.visibleAsync(tool.name))) continue
+      out.push({
+        type: 'function' as const,
+        function: {
+          name: tool.name,
+          description: await this.describeAsync(tool),
+          parameters: tool.parameters,
+        },
+      })
+    }
+    return out
+  }
+
   names() {
     return [...this.tools.keys()].filter((name) => this.visible(name))
+  }
+
+  async namesAsync(): Promise<string[]> {
+    const out: string[] = []
+    for (const name of this.tools.keys()) {
+      if (await this.visibleAsync(name)) out.push(name)
+    }
+    return out
   }
 
   executionMode(name: string, args: Record<string, unknown> = {}): ToolExecutionMode {
@@ -381,7 +552,7 @@ export class ToolsService extends Service {
   async invoke(name: string, args: Record<string, unknown> = {}, signal: AbortSignal = new AbortController().signal) {
     const resolved = this.resolveName(name)
     if (signal.aborted) throw new Error('cancelled')
-    if (!this.visible(resolved)) {
+    if (!(await this.visibleAsync(resolved))) {
       const mode = toolPolicyStorage.getStore()?.mode ?? this.getMode()
       throw new Error(`tool not available in ${mode} mode: ${resolved}`)
     }

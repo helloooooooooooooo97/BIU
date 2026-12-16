@@ -210,9 +210,9 @@ test('async RealtimeBusPort: WS ticket issue, consume, upgrade, replay rejection
   ctx.provide('account' as never)
   ctx.set('account' as never, {
     store: {
-      accountByToken: (token: string) => (token === 'tok-alice' ? { id: 'acc-alice' } : null),
-      activeWorkspaceId: () => 'ws-team',
-      isMember: (acc: string, ws: string) => acc === 'acc-alice' && ws === 'ws-team',
+      accountByTokenAsync: async (token: string) => (token === 'tok-alice' ? { id: 'acc-alice' } : null),
+      activeWorkspaceIdAsync: async () => 'ws-team',
+      isMemberAsync: async (acc: string, ws: string) => acc === 'acc-alice' && ws === 'ws-team',
     },
   } as never)
 
@@ -294,9 +294,9 @@ test('BIU_S3_PRESIGN_REDIRECT=1 redirects external presigned URLs with 302 and p
   ctx.provide('account' as never)
   ctx.set('account' as never, {
     store: {
-      accountByToken: (token: string) => (token === 'tok-alice' ? { id: 'acc-alice' } : null),
-      activeWorkspaceId: () => 'ws-s3',
-      isMember: (acc: string, ws: string) => acc === 'acc-alice' && ws === 'ws-s3',
+      accountByTokenAsync: async (token: string) => (token === 'tok-alice' ? { id: 'acc-alice' } : null),
+      activeWorkspaceIdAsync: async () => 'ws-s3',
+      isMemberAsync: async (acc: string, ws: string) => acc === 'acc-alice' && ws === 'ws-s3',
     },
   } as never)
 
@@ -398,9 +398,9 @@ test('BIU_S3_PRESIGN_REDIRECT=1 enforces database asset RBAC and rejects travers
   ctx.provide('account' as never)
   ctx.set('account' as never, {
     store: {
-      accountByToken: (token: string) => (token === 'tok-alice' ? { id: 'acc-alice' } : null),
-      activeWorkspaceId: () => 'ws-s3',
-      isMember: (acc: string, ws: string) => acc === 'acc-alice' && ws === 'ws-s3',
+      accountByTokenAsync: async (token: string) => (token === 'tok-alice' ? { id: 'acc-alice' } : null),
+      activeWorkspaceIdAsync: async () => 'ws-s3',
+      isMemberAsync: async (acc: string, ws: string) => acc === 'acc-alice' && ws === 'ws-s3',
     },
   } as never)
 
