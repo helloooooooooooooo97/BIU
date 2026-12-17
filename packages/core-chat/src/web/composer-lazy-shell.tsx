@@ -44,7 +44,7 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
       pickState.picking ||
       isComposerFocusPending(),
   )
-  const activatedRef = useRef(hydrated)
+  const activatedRef = useRef(false)
 
   const hasDraft = useMemo(() => {
     if (hydrated || !sessionId) return false
@@ -52,31 +52,30 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
     return Boolean(draft && draft.trim())
   }, [sessionId, hydrated])
 
-  const mustHydrateNow =
-    !hydrated &&
-    (pending ||
-      inboxLen > 0 ||
-      hasGoal ||
-      pickState.refs.length > 0 ||
-      pickState.picking ||
-      isComposerFocusPending() ||
-      hasDraft)
-
-  if (mustHydrateNow) {
-    activatedRef.current = true
-    setHydrated(true)
-  }
+  const shouldHydrate =
+    hydrated ||
+    pending ||
+    inboxLen > 0 ||
+    hasGoal ||
+    pickState.refs.length > 0 ||
+    pickState.picking ||
+    isComposerFocusPending() ||
+    hasDraft
 
   useEffect(() => {
-    if (hydrated) return
+    if (shouldHydrate) {
+      activatedRef.current = true
+      if (!hydrated) setHydrated(true)
+      return
+    }
     return onAppEvent('biu:composer-focus', () => {
       activatedRef.current = true
       setHydrated(true)
     })
-  }, [hydrated])
+  }, [shouldHydrate, hydrated])
 
   const activate = (focusAfter = true) => {
-    if (activatedRef.current) return
+    if (shouldHydrate || activatedRef.current) return
     activatedRef.current = true
     if (focusAfter) requestComposerFocus()
     setHydrated(true)
@@ -127,7 +126,7 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
     </div>
   )
 
-  if (!hydrated) return shellFallback
+  if (!shouldHydrate) return shellFallback
 
   return (
     <Suspense fallback={shellFallback}>
