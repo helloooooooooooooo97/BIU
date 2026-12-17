@@ -150,7 +150,7 @@ export function normalizeViewDetailSandboxes(value: unknown): RecordSandboxView[
 }
 
 export function normalizeViewDetailLayouts(value: unknown): RecordLayoutView[] | undefined {
-  const parsed = parseRecordLayouts(value)
+  const parsed = parseRecordLayouts(value, undefined, { allowDefault: true })
   return parsed.length ? parsed : undefined
 }
 

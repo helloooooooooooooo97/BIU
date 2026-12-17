@@ -158,7 +158,11 @@ export async function seedRecordSandbox(args: {
   return view
 }
 
-export function parseRecordLayouts(raw: unknown, fallbackContent = 'doc'): RecordLayoutView[] {
+export function parseRecordLayouts(
+  raw: unknown,
+  fallbackContent = 'doc',
+  opts?: { allowDefault?: boolean },
+): RecordLayoutView[] {
   let list: unknown = raw
   if (typeof raw === 'string' && raw.trim()) {
     try {
@@ -174,7 +178,7 @@ export function parseRecordLayouts(raw: unknown, fallbackContent = 'doc'): Recor
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     const rec = item as Record<string, unknown>
     const id = String(rec.id ?? '').trim()
-    if (!id || id === DEFAULT_RECORD_LAYOUT_ID || seen.has(id)) continue
+    if (!id || (!opts?.allowDefault && id === DEFAULT_RECORD_LAYOUT_ID) || seen.has(id)) continue
     seen.add(id)
     const sort = SORTS.has(rec.sort as RecordLayoutSort) ? (rec.sort as RecordLayoutSort) : 'doc'
     const filterKinds = Array.isArray(rec.filterKinds)

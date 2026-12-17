@@ -384,12 +384,17 @@ export const viewsEnUS: Record<string, string> = {
   'view.settings.renameAria': 'Rename {name}',
   'view.settings.createDetailLayout': 'New detail template',
   'view.settings.propView': 'Property view',
+  'view.settings.askAgentEditPropSandboxAria': 'Quick edit property sandbox {name} with Agent',
   'view.settings.deletePropSandboxAria': 'Delete property sandbox {name}',
   'view.settings.creating': 'Creating…',
   'view.settings.createPropSandbox': 'New property sandbox',
   'view.settings.contentView': 'Content view',
+  'view.settings.askAgentEditContentSandboxAria': 'Quick edit content sandbox {name} with Agent',
   'view.settings.deleteContentSandboxAria': 'Delete content sandbox {name}',
   'view.settings.createContentSandbox': 'New content sandbox',
+  'view.settings.askAgentEditTip': 'Send to Agent for quick edit',
+  'sandbox.detail.askAgent.draft':
+    'Please help edit the {kindLabel} sandbox "{sandboxName}" of view "{viewName}" (path: `{ownerPath}`, file: `{file}`).\nYou can read the current source via db_read_asset(path="{ownerPath}", name="{file}") and update it with db_write_asset.\nWhat I want to change: ',
   'view.settings.pageSize': 'Page size',
   'view.settings.pageSizeOption': '{count} / page',
 }

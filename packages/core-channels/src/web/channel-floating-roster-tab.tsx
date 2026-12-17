@@ -231,6 +231,7 @@ export function ChannelFloatingRosterTab({
                     data-testid={`channel-roster-agent-${ag.memberId}`}
                     data-biu-kind="session"
                     data-biu-id={ag.memberId}
+                    data-biu-path={`/agents/${ag.memberId}`}
                     data-biu-label={ag.name}
                     className="group/row flex items-center gap-2 rounded-[9px] px-2 py-1.5 transition-colors hover:bg-(--biu-color-bg-popover-hover)"
                   >
