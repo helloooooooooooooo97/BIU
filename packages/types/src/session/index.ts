@@ -38,7 +38,15 @@ export type SessionEventBody =
   | { type: 'step/end'; turn: number; step: number }
   | { type: 'system/prompt'; text: string }
   | { type: 'system/compact'; text: string }
-  | { type: 'user/message'; text: string; kind: InboxKind; sender?: MessageSender; images?: UserMessageImage[] }
+  | {
+      type: 'user/message'
+      text: string
+      kind: InboxKind
+      sender?: MessageSender
+      images?: UserMessageImage[]
+      /** 发送该条消息时的动态界面快照（仅投影给 LLM，不在聊天正文展示，避免污染 system/prompt 破坏前缀 KV 缓存）。 */
+      liveContext?: string
+    }
   | {
       type: 'assistant/message'
       text: string

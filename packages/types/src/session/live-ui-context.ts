@@ -1,4 +1,4 @@
-/** 发送回合时的界面快照。进本回合 system/prompt，不写进用户原文。 */
+/** 发送回合时的界面快照。随本回合 user/message 投影给模型，不写进用户原文、不污染 system/prompt。 */
 export type LiveUiContext = {
   sessionId?: string
   sessionTitle?: string

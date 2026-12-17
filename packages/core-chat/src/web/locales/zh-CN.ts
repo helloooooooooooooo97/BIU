@@ -214,6 +214,8 @@ export const zhCN = {
   'thread.stepMessageChars': '本步 Message {chars} 字',
   'thread.stepDuration': '本步耗时',
   'thread.thinking': '思考',
+  'thread.waitingModel': '等待模型响应',
+  'thread.waitingModelElapsed': '等待模型响应（{seconds}s）',
   'thread.turnActions': '回合操作',
   'thread.copyReply': '复制本回合回复',
   'thread.forkAgent': 'Fork 代理',

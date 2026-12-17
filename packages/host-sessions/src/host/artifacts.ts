@@ -165,7 +165,15 @@ export async function findRecentImageFiles(root: string, sinceMs: number, maxDep
       return
     }
     for (const entry of entries) {
-      if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === DATA_DIR_NAME || entry.name === LEGACY_DATA_DIR_NAME) continue
+      if (
+        entry.name === 'node_modules' ||
+        entry.name === '.git' ||
+        entry.name === '.local-data' ||
+        entry.name === DATA_DIR_NAME ||
+        entry.name === LEGACY_DATA_DIR_NAME
+      ) {
+        continue
+      }
       const full = join(dir, entry.name)
       if (entry.isDirectory()) {
         await walk(full, depth + 1)
@@ -226,6 +234,12 @@ export async function ingestSessionImages(options: {
 
   const dir = artifactsDir(sessionId, baseDir)
   if (!blob) await mkdir(dir, { recursive: true })
+  let artifactsDirReal = resolve(dir)
+  try {
+    artifactsDirReal = realpathSync(dir)
+  } catch {
+    artifactsDirReal = resolve(dir)
+  }
 
   const used = new Set<string>()
   const seenSource = new Set<string>()
@@ -245,6 +259,7 @@ export async function ingestSessionImages(options: {
       continue
     }
     if (seenSource.has(realFull)) continue
+    if (isInsideRealDir(realFull, artifactsDirReal)) continue
 
     const realRel = relative(rootReal, realFull)
     const insideWorkspace = !realRel.startsWith('..') && !isAbsolute(realRel)

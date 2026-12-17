@@ -5,6 +5,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   artifactMime,
+  artifactsDir,
   extractImagePathCandidates,
   findRecentImageFiles,
   ingestSessionImages,
@@ -86,12 +87,43 @@ test('ingestSessionImages accepts absolute paths outside workspace', async () =>
   assert.deepEqual(file?.data, TINY_PNG)
 })
 
-test('findRecentImageFiles picks up newly written workspace images', async () => {
+test('findRecentImageFiles picks up newly written workspace images and skips .local-data', async () => {
   const workspace = await mkdtemp(join(tmpdir(), 'cordis-art-recent-'))
   const since = Date.now() - 1000
   await writeFile(join(workspace, 'fresh.png'), TINY_PNG)
+  await mkdir(join(workspace, '.local-data', '.biu', 'artifacts', 'sess-1'), { recursive: true })
+  await writeFile(join(workspace, '.local-data', 'ignored-top.png'), TINY_PNG)
+  await writeFile(join(workspace, '.local-data', '.biu', 'artifacts', 'sess-1', 'image-3.png'), TINY_PNG)
   const found = await findRecentImageFiles(workspace, since)
   assert.ok(found.some((path) => path.endsWith('fresh.png')))
+  assert.equal(found.some((path) => path.includes('.local-data')), false)
+})
+
+test('ingestSessionImages skips files already inside the session artifacts directory', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'biu-art-skip-self-'))
+  const baseDir = join(workspace, '.local-data')
+  const sessionId = 'sess-self'
+  const selfDir = artifactsDir(sessionId, baseDir)
+  await mkdir(selfDir, { recursive: true })
+  const existingArtifact = join(selfDir, 'image-3.png')
+  await writeFile(existingArtifact, TINY_PNG)
+  const freshPath = join(workspace, 'fresh.png')
+  await writeFile(freshPath, TINY_PNG)
+
+  const artifacts = await ingestSessionImages({
+    sessionId,
+    candidates: [
+      '.local-data/.biu/artifacts/sess-self/image-3.png',
+      existingArtifact,
+      'fresh.png',
+    ],
+    workspaceRoot: workspace,
+    baseDir,
+  })
+  assert.deepEqual(
+    artifacts.map((a) => a.name),
+    ['fresh.png'],
+  )
 })
 
 test('persistPastedImages writes data URLs into session artifacts and names picks', async () => {

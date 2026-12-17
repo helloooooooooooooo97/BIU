@@ -177,4 +177,40 @@ describe('SessionsService incremental deriveMessages, appendBatch, getEventsAfte
     assert.equal(stats.misses, 1)
     assert.equal(stats.hits, 2)
   })
+
+  test('deriveMessages projects user/message liveContext for both text-only and multimodal messages', async () => {
+    const ctx = new Context()
+    await ctx.plugin(sessionStore, { driver: 'memory' })
+    await ctx.plugin(sessions)
+    try {
+      const rec = await ctx.sessions.create()
+      await ctx.sessions.append(rec.id, { type: 'system/prompt', text: 'STATIC_SYS' })
+      await ctx.sessions.append(rec.id, {
+        type: 'user/message',
+        text: 'hello',
+        kind: 'wake',
+        liveContext: 'Current UI\n- Route: /database/pages',
+      })
+      await ctx.sessions.append(rec.id, { type: 'assistant/message', text: 'hi' })
+      await ctx.sessions.append(rec.id, {
+        type: 'user/message',
+        text: 'check image',
+        kind: 'wake',
+        images: [{ name: 'shot.png', mime: 'image/png', url: 'data:image/png;base64,abc' }],
+        liveContext: 'Current UI\n- Route: /database/tasks',
+      })
+
+      const derived = ctx.sessions.deriveMessages(rec.id)
+      assert.deepEqual(derived, deriveMessages(rec.events))
+      assert.equal(derived[0]?.content, 'STATIC_SYS')
+      assert.equal(derived[1]?.content, 'hello\n\nCurrent UI\n- Route: /database/pages')
+      assert.deepEqual(derived[3]?.content, [
+        { type: 'text', text: 'check image' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,abc' } },
+        { type: 'text', text: 'Current UI\n- Route: /database/tasks' },
+      ])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
 })

@@ -1108,3 +1108,149 @@ test('resolveMaxSteps defaults to Infinity on desktop and safe ceiling (128) in 
     else process.env.BIU_AGENT_MAX_STEPS = prevEnv
   }
 })
+
+test('changing liveContext across turns keeps messages[0] byte-for-byte identical and attaches liveContext to tail user/message without polluting text', async () => {
+  const { ctx, sessionId } = await spine()
+  const seenCalls: LlmMessage[][] = []
+  let idx = 0
+  const llm: LlmClient = {
+    async chat(messages) {
+      seenCalls.push(structuredClone(messages))
+      idx += 1
+      return { content: `reply-${idx}`, toolCalls: [] }
+    },
+  }
+
+  const turn1Loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  await turn1Loop.run([
+    { kind: 'inject', text: 'background note' },
+    {
+      kind: 'wake',
+      text: 'first question',
+      locale: 'en-US',
+      liveContext: {
+        sessionId,
+        route: '/database/pages',
+        focusPath: '/pages/a',
+        caretLine: 3,
+      },
+    },
+  ])
+
+  const turn2Loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  await turn2Loop.run([
+    {
+      kind: 'wake',
+      text: 'second question',
+      locale: 'en-US',
+      liveContext: {
+        sessionId,
+        route: '/database/tasks',
+        focusPath: '/tasks/b',
+        caretLine: 19,
+      },
+    },
+  ])
+
+  assert.equal(seenCalls.length, 2)
+  const call1 = seenCalls[0]!
+  const call2 = seenCalls[1]!
+
+  // Prefix KV cache invariant: system prompt (messages[0]) must be byte-for-byte identical across turns
+  assert.equal(call1[0]?.role, 'system')
+  assert.equal(call2[0]?.role, 'system')
+  assert.equal(call1[0]?.content, call2[0]?.content)
+  assert.doesNotMatch(String(call1[0]?.content), /Current UI|\/database\/pages|\/database\/tasks/)
+
+  // Historical messages remain immutable in turn 2
+  const call1Users = call1.filter((m) => m.role === 'user')
+  const call2Users = call2.filter((m) => m.role === 'user')
+  assert.equal(call1Users.length, 2)
+  assert.equal(call2Users.length, 3)
+  assert.equal(call1Users[0]?.content, 'background note')
+  assert.equal(call2Users[0]?.content, 'background note')
+  assert.equal(call1Users[1]?.content, call2Users[1]?.content)
+  assert.match(String(call1Users[1]?.content), /^first question\n\nCurrent UI/)
+  assert.match(String(call1Users[1]?.content), /Route: \/database\/pages/)
+  assert.match(String(call1Users[1]?.content), /Caret: line 3/)
+  assert.match(String(call2Users[2]?.content), /^second question\n\nCurrent UI/)
+  assert.match(String(call2Users[2]?.content), /Route: \/database\/tasks/)
+  assert.match(String(call2Users[2]?.content), /Caret: line 19/)
+
+  // Persisted user/message.text stays clean for chat UI; liveContext lives on its dedicated field
+  const persistedUsers = (await ctx.sessions.require(sessionId)).events.filter((e) => e.type === 'user/message')
+  assert.equal(persistedUsers.length, 3)
+  assert.equal(persistedUsers[0]?.type === 'user/message' && persistedUsers[0].text, 'background note')
+  assert.equal(persistedUsers[0]?.type === 'user/message' && persistedUsers[0].liveContext, undefined)
+  assert.equal(persistedUsers[1]?.type === 'user/message' && persistedUsers[1].text, 'first question')
+  assert.match(persistedUsers[1]?.type === 'user/message' ? (persistedUsers[1].liveContext ?? '') : '', /Route: \/database\/pages/)
+  assert.equal(persistedUsers[2]?.type === 'user/message' && persistedUsers[2].text, 'second question')
+  assert.match(persistedUsers[2]?.type === 'user/message' ? (persistedUsers[2].liveContext ?? '') : '', /Route: \/database\/tasks/)
+})
+
+test('AgentLoop batches adjacent DB writes on turn start, tool calls, and final reply including auto-compact', async () => {
+  const { ctx, sessionId } = await spine()
+  ctx.tools.register({
+    name: 'echo',
+    description: 'echo',
+    parameters: { type: 'object', properties: { text: { type: 'string' } } },
+    execute: (args) => String(args.text ?? ''),
+  })
+
+  let saveCalls = 0
+  const origSave = ctx.sessionStore.save.bind(ctx.sessionStore)
+  ctx.sessionStore.save = async (record) => {
+    saveCalls += 1
+    return origSave(record)
+  }
+
+  // Turn 1: simple final reply -> turn/start (1) + [user, sys, step/start] (1) + [assistant, step/end, turn/end] (1) = 3 saves
+  const loop1 = new AgentLoop(
+    ctx,
+    new ScriptedLlm([{ content: 'fast reply', toolCalls: [] }]),
+    sessionId,
+    new AbortController().signal,
+  )
+  const turn1 = await loop1.run([{ kind: 'wake', text: 'hello' }])
+  assert.equal(turn1.text, 'fast reply')
+  assert.equal(saveCalls, 3, 'simple turn should persist in 3 batched saves instead of 5')
+
+  // Turn 2: tool-call step + final reply with auto-compact triggered
+  await ctx.sessions.patchConfig(sessionId, { autoCompactInputTokens: 100 })
+  saveCalls = 0
+  const loop2 = new AgentLoop(
+    ctx,
+    new ScriptedLlm([
+      {
+        content: 'calling tool',
+        toolCalls: [{ id: 'tc-batch-1', name: 'echo', arguments: '{"text":"ok"}' }],
+        usage: { inputTokens: 50, outputTokens: 10 },
+      },
+      {
+        content: 'all done',
+        toolCalls: [],
+        usage: { inputTokens: 200, outputTokens: 10 },
+      },
+    ]),
+    sessionId,
+    new AbortController().signal,
+  )
+  const turn2 = await loop2.run([{ kind: 'wake', text: 'run echo' }])
+  assert.equal(turn2.text, 'all done')
+  // Saves in turn 2:
+  // 1: turn/start
+  // 2: [user/message, system/prompt, step/start(0)]
+  // 3: [assistant/message, tool/call] (batched!)
+  // 4: tool/result
+  // 5: step/end(0)
+  // 6: step/start(1)
+  // 7: [assistant/message, tool/call(auto-compact), tool/result(auto-compact), step/end(1), turn/end] (batched!)
+  assert.equal(saveCalls, 7, 'tool-call + auto-compact turn should persist in 7 batched saves')
+
+  const events = (await ctx.sessions.require(sessionId)).events
+  const tailTypes = events.slice(-5).map((e) => e.type)
+  assert.deepEqual(tailTypes, ['assistant/message', 'tool/call', 'tool/result', 'step/end', 'turn/end'])
+  const compactCall = events.at(-4)
+  assert.equal(compactCall?.type === 'tool/call' && compactCall.name, 'context_compact_submit')
+  assert.match(compactCall?.type === 'tool/call' ? compactCall.arguments : '', /all done/)
+})

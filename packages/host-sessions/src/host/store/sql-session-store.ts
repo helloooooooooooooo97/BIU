@@ -1,7 +1,8 @@
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
-import type { SqlDriverPort } from '@biu/host-runtime/ports'
+import type { SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import {
+  BATCH_INSERT_MAX_PARAMS,
   createSqlParams,
   executeBatchInsert,
   executeNativeOrFallback,
@@ -9,6 +10,7 @@ import {
   queryOneNativeOrFallback,
   sqlBatchChunkSize,
   strposSql,
+  type PortableSqlExecutor,
 } from '@biu/host-storage/sql-portable'
 import {
   SESSION_FORMAT_VERSION,
@@ -61,6 +63,27 @@ type EventsWithForceReplace = SessionEvent[] & {
 const SUMMARY_SELECT_COLS =
   'id, version, project_json, mascot_json, config_json, event_count, title, updated_at, last_message_at, first_event_at'
 
+const EVENTS_TABLE_COLUMNS = ['session_id', 'seq', 'ts', 'type', 'event_json'] as const
+const MAX_SINGLE_CHUNK_EVENT_ROWS = Math.max(1, Math.floor(BATCH_INSERT_MAX_PARAMS / EVENTS_TABLE_COLUMNS.length))
+const MAX_PERSISTED_STATE_ENTRIES = 4096
+
+type EventRowTuple = [string, number, number, string, string]
+
+interface PersistedSessionState {
+  version: number
+  projectJson: string | null
+  mascotJson: string | null
+  configJson: string | null
+  title: string
+  eventCount: number
+  createdAt: number
+  updatedAt: number
+  lastMessageAt: number
+  firstEventAt: number
+  lastSeq: number | null
+  lastEventJson: string | null
+}
+
 /**
  * Native async `SqlDriverPort`-backed `SessionStore` (equal first-class SQLite + PostgreSQL).
  * Routes `agents` to `driver.forWorkspace(wsId)` and `events` to `driver.forEvents(wsId)` —
@@ -71,6 +94,15 @@ export class AsyncSqlSessionStore implements SessionStore {
   private workspaceFilterResolver: (() => SessionSummaryFilter | undefined) | null = null
   private baseHasResourcePolicies: boolean | null = null
   private summaryMemo = new Map<string, SessionSummary>()
+  /**
+   * Bounded LRU of last persisted `(agents, events tail)` state per `(wsId, sessionId)` for
+   * local single-writer SQLite drivers. Avoids redundant `SELECT ... FROM agents` and
+   * `SELECT seq, event_json FROM events ORDER BY seq DESC LIMIT 1` on hot incremental appends.
+   */
+  private persistedState = new Map<string, PersistedSessionState>()
+  /** Tracks latest in-flight save token per `(wsId, sessionId)` to detect overlapping writes/deletes. */
+  private activeSaves = new Map<string, number>()
+  private writeSeq = 0
 
   constructor(
     private readonly rootDriver: SqlDriverPort,
@@ -159,6 +191,46 @@ export class AsyncSqlSessionStore implements SessionStore {
   private forgetSummary(wsId: string, id: string) {
     this.summaryMemo.delete(this.memoKey(wsId, id))
     if (wsId) this.summaryMemo.delete(this.memoKey('', id))
+  }
+
+  private isLocalSqliteCacheEligible(wsDriver: SqlDriverPort, evDriver: SqlDriverPort): boolean {
+    return (
+      wsDriver.dialect === 'sqlite' &&
+      evDriver.dialect === 'sqlite' &&
+      !wsDriver.isDistributed &&
+      !evDriver.isDistributed
+    )
+  }
+
+  private getPersistedState(wsId: string, id: string): PersistedSessionState | undefined {
+    const key = this.memoKey(wsId, id)
+    const hit = this.persistedState.get(key)
+    if (!hit) return undefined
+    this.persistedState.delete(key)
+    this.persistedState.set(key, hit)
+    return hit
+  }
+
+  private rememberPersistedState(wsId: string, id: string, state: PersistedSessionState) {
+    const key = this.memoKey(wsId, id)
+    if (this.persistedState.has(key)) {
+      this.persistedState.delete(key)
+    } else if (this.persistedState.size >= MAX_PERSISTED_STATE_ENTRIES) {
+      const oldest = this.persistedState.keys().next().value
+      if (oldest !== undefined) this.persistedState.delete(oldest)
+    }
+    this.persistedState.set(key, state)
+  }
+
+  private invalidatePersistedState(wsId: string, id: string) {
+    const key = this.memoKey(wsId, id)
+    this.persistedState.delete(key)
+    this.activeSaves.delete(key)
+    if (wsId) {
+      const baseKey = this.memoKey('', id)
+      this.persistedState.delete(baseKey)
+      this.activeSaves.delete(baseKey)
+    }
   }
 
   private async resourcePoliciesAvailableInBase(): Promise<boolean> {
@@ -296,25 +368,23 @@ export class AsyncSqlSessionStore implements SessionStore {
     const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
     const wsDriver = this.sqlDriverForWorkspace(wsId, false)
     let evDriver = this.eventsDriverForWorkspace(wsId, false)
+    let loadedFromBaseFallback = false
     const p1 = createSqlParams(wsDriver.dialect)
-    let row = await queryOneNativeOrFallback<
-      Pick<SessionRow, 'id' | 'version' | 'project_json' | 'mascot_json' | 'config_json'>
-    >(
+    let row = await queryOneNativeOrFallback<SessionRow>(
       wsDriver,
-      `SELECT id, version, project_json, mascot_json, config_json FROM agents WHERE id = ${p1.add(id)}`,
+      `SELECT ${SUMMARY_SELECT_COLS} FROM agents WHERE id = ${p1.add(id)}`,
       p1.params,
     )
     if (!row && this.isShardedWorkspace(wsId) && filter?.includeUnclaimed && (await this.isUnclaimedInBase(id))) {
       const p2 = createSqlParams(this.rootDriver.dialect)
-      row = await queryOneNativeOrFallback<
-        Pick<SessionRow, 'id' | 'version' | 'project_json' | 'mascot_json' | 'config_json'>
-      >(
+      row = await queryOneNativeOrFallback<SessionRow>(
         this.rootDriver,
-        `SELECT id, version, project_json, mascot_json, config_json FROM agents WHERE id = ${p2.add(id)}`,
+        `SELECT ${SUMMARY_SELECT_COLS} FROM agents WHERE id = ${p2.add(id)}`,
         p2.params,
       )
       if (row) {
         evDriver = this.eventsDriverForWorkspace('', false)
+        loadedFromBaseFallback = true
       }
     }
     if (!row) return undefined
@@ -331,6 +401,30 @@ export class AsyncSqlSessionStore implements SessionStore {
     const project = parseProject(row.project_json)
     const mascot = parseMascot(row.mascot_json)
     const config = parseConfig(row.config_json)
+    if (
+      !loadedFromBaseFallback &&
+      this.isLocalSqliteCacheEligible(wsDriver, evDriver) &&
+      !this.activeSaves.has(this.memoKey(wsId, row.id)) &&
+      Number(row.event_count) === events.length
+    ) {
+      const lastEvent = events.at(-1)
+      const lastEventJson = eventRows.at(-1)?.event_json ?? null
+      const parsedCreatedAt = Number(config?.createdAt)
+      this.rememberPersistedState(wsId, row.id, {
+        version: Number(row.version),
+        projectJson: row.project_json ?? null,
+        mascotJson: row.mascot_json ?? null,
+        configJson: row.config_json ?? null,
+        title: row.title ?? '',
+        eventCount: events.length,
+        createdAt: Number.isFinite(parsedCreatedAt) && parsedCreatedAt > 0 ? parsedCreatedAt : 0,
+        updatedAt: Number(row.updated_at) || 0,
+        lastMessageAt: Number(row.last_message_at) || 0,
+        firstEventAt: Number(row.first_event_at) || 0,
+        lastSeq: lastEvent ? lastEvent.seq : null,
+        lastEventJson: lastEvent ? lastEventJson : null,
+      })
+    }
     return {
       id: row.id,
       version: Number(row.version),
@@ -484,96 +578,86 @@ export class AsyncSqlSessionStore implements SessionStore {
     const lastMessageAt = lastSpokenAt(record.events)
     const firstEventAt = record.events[0]?.ts ?? 0
 
-    const pEx = createSqlParams(wsDriver.dialect)
-    const existing = await queryOneNativeOrFallback<{
-      event_count: number
-      config_json: string | null
-      updated_at: number
-      first_event_at: number
-    }>(
-      wsDriver,
-      `SELECT event_count, config_json, updated_at, first_event_at FROM agents WHERE id = ${pEx.add(record.id)}`,
-      pEx.params,
-    )
-
-    const storedCount = Number(existing?.event_count ?? 0)
-    const incomingCreatedAt = Number(record.config?.createdAt)
-    const hasIncomingCreatedAt = Number.isFinite(incomingCreatedAt) && incomingCreatedAt > 0
-    const existingConfig = !hasIncomingCreatedAt && existing ? parseConfig(existing.config_json) : undefined
-    const existingCreatedAt = Number(existingConfig?.createdAt)
-    const preservedCreatedAt = hasIncomingCreatedAt
-      ? incomingCreatedAt
-      : Number.isFinite(existingCreatedAt) && existingCreatedAt > 0
-        ? existingCreatedAt
-        : firstEventAt > 0
-          ? firstEventAt
-          : Number(existing?.first_event_at) > 0
-            ? Number(existing!.first_event_at)
-            : Number(existing?.updated_at) > 0
-              ? Number(existing!.updated_at)
-              : updatedAt
-    const persistedConfig =
-      record.config || preservedCreatedAt > 0
-        ? { ...(record.config ?? {}), createdAt: preservedCreatedAt }
-        : undefined
-    const configJson = persistedConfig ? JSON.stringify(persistedConfig) : null
-
     const recordWithMarkers = record as RecordWithDirtySeqs
     const eventsWithMarker = record.events as EventsWithForceReplace
     const dirtySeqs = recordWithMarkers[SESSION_DIRTY_SEQS]
     const forceReplace = Boolean(recordWithMarkers[SESSION_FORCE_REPLACE] || eventsWithMarker[SESSION_FORCE_REPLACE])
 
-    // 1. Upsert agents row
-    const pUp = createSqlParams(wsDriver.dialect)
-    await executeNativeOrFallback(
-      wsDriver,
-      `INSERT INTO agents (id, version, project_json, mascot_json, config_json, event_count, title, updated_at, last_message_at, first_event_at)
-       VALUES (${pUp.add(record.id)}, ${pUp.add(record.version)}, ${pUp.add(projectJson)}, ${pUp.add(mascotJson)}, ${pUp.add(configJson)}, ${pUp.add(eventCount)}, ${pUp.add(title)}, ${pUp.add(updatedAt)}, ${pUp.add(lastMessageAt)}, ${pUp.add(firstEventAt)})
-       ON CONFLICT(id) DO UPDATE SET
-         version = EXCLUDED.version,
-         project_json = EXCLUDED.project_json,
-         mascot_json = EXCLUDED.mascot_json,
-         config_json = EXCLUDED.config_json,
-         event_count = EXCLUDED.event_count,
-         title = EXCLUDED.title,
-         updated_at = EXCLUDED.updated_at,
-         last_message_at = EXCLUDED.last_message_at,
-         first_event_at = EXCLUDED.first_event_at`,
-      pUp.params,
-    )
+    const stateKey = this.memoKey(wsId, record.id)
+    const myToken = ++this.writeSeq
+    const hasOverlap = this.activeSaves.has(stateKey)
+    this.activeSaves.set(stateKey, myToken)
 
-    // 2. Persist events in a single atomic transaction on events driver with batched multi-row upserts
-    await evDriver.transaction(async (tx) => {
-      const replaceAll = async () => {
-        const pDel = createSqlParams(tx.dialect)
-        await executeNativeOrFallback(
-          tx,
-          `DELETE FROM events WHERE session_id = ${pDel.add(record.id)}`,
-          pDel.params,
+    const localCacheEligible = this.isLocalSqliteCacheEligible(wsDriver, evDriver)
+    const cached =
+      localCacheEligible && !forceReplace && !hasOverlap
+        ? this.getPersistedState(wsId, record.id)
+        : undefined
+
+    try {
+      let storedCount: number
+      let existingCreatedAt: number
+      let existingFirstEventAt: number
+      let existingUpdatedAt: number
+
+      const incomingCreatedAt = Number(record.config?.createdAt)
+      const hasIncomingCreatedAt = Number.isFinite(incomingCreatedAt) && incomingCreatedAt > 0
+
+      if (cached) {
+        storedCount = cached.eventCount
+        existingCreatedAt = cached.createdAt
+        existingFirstEventAt = cached.firstEventAt
+        existingUpdatedAt = cached.updatedAt
+      } else {
+        const pEx = createSqlParams(wsDriver.dialect)
+        const existing = await queryOneNativeOrFallback<{
+          event_count: number
+          config_json: string | null
+          updated_at: number
+          first_event_at: number
+        }>(
+          wsDriver,
+          `SELECT event_count, config_json, updated_at, first_event_at FROM agents WHERE id = ${pEx.add(record.id)}`,
+          pEx.params,
         )
-        if (record.events.length > 0) {
-          await executeBatchInsert(tx, {
-            table: 'events',
-            columns: ['session_id', 'seq', 'ts', 'type', 'event_json'],
-            rows: record.events,
-            mapRow: (ev) => [record.id, ev.seq, ev.ts, ev.type, JSON.stringify(ev)],
-            conflictColumns: ['session_id', 'seq'],
-          })
-        }
+        storedCount = Number(existing?.event_count ?? 0)
+        const existingConfig = !hasIncomingCreatedAt && existing ? parseConfig(existing.config_json) : undefined
+        existingCreatedAt = Number(existingConfig?.createdAt)
+        existingFirstEventAt = Number(existing?.first_event_at ?? 0)
+        existingUpdatedAt = Number(existing?.updated_at ?? 0)
       }
 
-      const upsertBatch = async (rowsToWrite: Array<[string, number, number, string, string]>) => {
-        if (rowsToWrite.length === 0) return
-        await executeBatchInsert(tx, {
-          table: 'events',
-          columns: ['session_id', 'seq', 'ts', 'type', 'event_json'],
-          rows: rowsToWrite,
-          conflictColumns: ['session_id', 'seq'],
-        })
-      }
+      const preservedCreatedAt = hasIncomingCreatedAt
+        ? incomingCreatedAt
+        : Number.isFinite(existingCreatedAt) && existingCreatedAt > 0
+          ? existingCreatedAt
+          : firstEventAt > 0
+            ? firstEventAt
+            : existingFirstEventAt > 0
+              ? existingFirstEventAt
+              : existingUpdatedAt > 0
+                ? existingUpdatedAt
+                : updatedAt
+      const persistedConfig =
+        record.config || preservedCreatedAt > 0
+          ? { ...(record.config ?? {}), createdAt: preservedCreatedAt }
+          : undefined
+      const configJson = persistedConfig ? JSON.stringify(persistedConfig) : null
 
-      const collectDirtyRows = (beforeIndex: number): Array<[string, number, number, string, string]> => {
-        const out: Array<[string, number, number, string, string]> = []
+      const agentRowUnchanged =
+        cached !== undefined &&
+        cached.version === record.version &&
+        cached.projectJson === projectJson &&
+        cached.mascotJson === mascotJson &&
+        cached.configJson === configJson &&
+        cached.eventCount === eventCount &&
+        cached.title === title &&
+        cached.updatedAt === updatedAt &&
+        cached.lastMessageAt === lastMessageAt &&
+        cached.firstEventAt === firstEventAt
+
+      const collectDirtyRows = (beforeIndex: number): EventRowTuple[] => {
+        const out: EventRowTuple[] = []
         if (!dirtySeqs?.size) return out
         for (const seq of dirtySeqs) {
           const targetIndex =
@@ -585,86 +669,265 @@ export class AsyncSqlSessionStore implements SessionStore {
         return out
       }
 
+      type EventsPlan =
+        | { kind: 'noop' }
+        | { kind: 'replaceAll' }
+        | { kind: 'upsert'; rows: EventRowTuple[] }
+        | { kind: 'queryAndSync' }
+
+      let plan: EventsPlan
       if (forceReplace) {
-        await replaceAll()
+        plan = { kind: 'replaceAll' }
       } else if (storedCount === 0) {
-        if (eventCount > 0) await replaceAll()
+        plan = eventCount > 0 ? { kind: 'replaceAll' } : { kind: 'noop' }
       } else if (eventCount < storedCount) {
-        await replaceAll()
-      } else if (eventCount === storedCount) {
-        if (eventCount > 0) {
-          const pLast = createSqlParams(tx.dialect)
-          const last = await queryOneNativeOrFallback<{ seq: number; event_json: string }>(
-            tx,
-            `SELECT seq, event_json FROM events WHERE session_id = ${pLast.add(record.id)} ORDER BY seq DESC LIMIT 1`,
-            pLast.params,
-          )
+        plan = { kind: 'replaceAll' }
+      } else if (cached) {
+        if (eventCount === storedCount) {
           const expected = record.events.at(-1)
-          if (!last || !expected || Number(last.seq) !== expected.seq) {
-            await replaceAll()
+          if (cached.lastSeq === null || cached.lastEventJson === null || !expected || cached.lastSeq !== expected.seq) {
+            plan = { kind: 'replaceAll' }
           } else {
-            const toWrite: Array<[string, number, number, string, string]> = []
+            const toWrite: EventRowTuple[] = []
             const expectedJson = JSON.stringify(expected)
-            if (last.event_json !== expectedJson) {
+            const pushedExpected = cached.lastEventJson !== expectedJson
+            if (pushedExpected) {
               toWrite.push([record.id, expected.seq, expected.ts, expected.type, expectedJson])
             }
             for (const row of collectDirtyRows(eventCount)) {
-              if (row[1] === expected.seq && toWrite.length > 0) continue
+              if (pushedExpected && row[1] === expected.seq) continue
               toWrite.push(row)
             }
-            await upsertBatch(toWrite)
+            plan = toWrite.length > 0 ? { kind: 'upsert', rows: toWrite } : { kind: 'noop' }
+          }
+        } else {
+          const prev = record.events[storedCount - 1]
+          if (cached.lastSeq === null || cached.lastEventJson === null || !prev || cached.lastSeq !== prev.seq) {
+            plan = { kind: 'replaceAll' }
+          } else {
+            const toWrite: EventRowTuple[] = []
+            const prevJson = JSON.stringify(prev)
+            const pushedPrev = cached.lastEventJson !== prevJson
+            if (pushedPrev) {
+              toWrite.push([record.id, prev.seq, prev.ts, prev.type, prevJson])
+            }
+            for (const row of collectDirtyRows(storedCount)) {
+              if (pushedPrev && row[1] === prev.seq) continue
+              toWrite.push(row)
+            }
+            for (let i = storedCount; i < record.events.length; i += 1) {
+              const ev = record.events[i]!
+              toWrite.push([record.id, ev.seq, ev.ts, ev.type, JSON.stringify(ev)])
+            }
+            plan = toWrite.length > 0 ? { kind: 'upsert', rows: toWrite } : { kind: 'noop' }
           }
         }
       } else {
+        plan = { kind: 'queryAndSync' }
+      }
+
+      let nextLastSeq: number | null = eventCount === 0 ? null : (cached?.lastSeq ?? null)
+      let nextLastEventJson: string | null = eventCount === 0 ? null : (cached?.lastEventJson ?? null)
+
+      const noteUpsertedRows = (rows: readonly EventRowTuple[]) => {
+        for (const row of rows) {
+          if (nextLastSeq === null || row[1] >= nextLastSeq) {
+            nextLastSeq = row[1]
+            nextLastEventJson = row[4]
+          }
+        }
+      }
+
+      const upsertAgent = async (exec: PortableSqlExecutor) => {
+        if (agentRowUnchanged) return
+        const pUp = createSqlParams(exec.dialect)
+        await executeNativeOrFallback(
+          exec,
+          `INSERT INTO agents (id, version, project_json, mascot_json, config_json, event_count, title, updated_at, last_message_at, first_event_at)
+           VALUES (${pUp.add(record.id)}, ${pUp.add(record.version)}, ${pUp.add(projectJson)}, ${pUp.add(mascotJson)}, ${pUp.add(configJson)}, ${pUp.add(eventCount)}, ${pUp.add(title)}, ${pUp.add(updatedAt)}, ${pUp.add(lastMessageAt)}, ${pUp.add(firstEventAt)})
+           ON CONFLICT(id) DO UPDATE SET
+             version = EXCLUDED.version,
+             project_json = EXCLUDED.project_json,
+             mascot_json = EXCLUDED.mascot_json,
+             config_json = EXCLUDED.config_json,
+             event_count = EXCLUDED.event_count,
+             title = EXCLUDED.title,
+             updated_at = EXCLUDED.updated_at,
+             last_message_at = EXCLUDED.last_message_at,
+             first_event_at = EXCLUDED.first_event_at`,
+          pUp.params,
+        )
+      }
+
+      const upsertBatch = async (exec: PortableSqlExecutor, rowsToWrite: EventRowTuple[]) => {
+        if (rowsToWrite.length === 0) return
+        await executeBatchInsert(exec, {
+          table: 'events',
+          columns: EVENTS_TABLE_COLUMNS,
+          rows: rowsToWrite,
+          conflictColumns: ['session_id', 'seq'],
+        })
+        noteUpsertedRows(rowsToWrite)
+      }
+
+      const replaceAll = async (tx: SqlTx) => {
+        nextLastSeq = null
+        nextLastEventJson = null
+        const pDel = createSqlParams(tx.dialect)
+        await executeNativeOrFallback(
+          tx,
+          `DELETE FROM events WHERE session_id = ${pDel.add(record.id)}`,
+          pDel.params,
+        )
+        if (record.events.length > 0) {
+          await executeBatchInsert(tx, {
+            table: 'events',
+            columns: EVENTS_TABLE_COLUMNS,
+            rows: record.events,
+            mapRow: (ev) => {
+              const json = JSON.stringify(ev)
+              if (nextLastSeq === null || ev.seq >= nextLastSeq) {
+                nextLastSeq = ev.seq
+                nextLastEventJson = json
+              }
+              return [record.id, ev.seq, ev.ts, ev.type, json]
+            },
+            conflictColumns: ['session_id', 'seq'],
+          })
+        }
+      }
+
+      const runEventsPlan = async (tx: SqlTx) => {
+        if (plan.kind === 'noop') return
+        if (plan.kind === 'replaceAll') {
+          await replaceAll(tx)
+          return
+        }
+        if (plan.kind === 'upsert') {
+          await upsertBatch(tx, plan.rows)
+          return
+        }
+        // Cold cache / distributed path: verify DB tail seq & payload inside tx
         const pLast = createSqlParams(tx.dialect)
         const last = await queryOneNativeOrFallback<{ seq: number; event_json: string }>(
           tx,
           `SELECT seq, event_json FROM events WHERE session_id = ${pLast.add(record.id)} ORDER BY seq DESC LIMIT 1`,
           pLast.params,
         )
-        const prev = record.events[storedCount - 1]
-        if (!last || !prev || Number(last.seq) !== prev.seq) {
-          await replaceAll()
+        if (eventCount === storedCount) {
+          const expected = record.events.at(-1)
+          if (!last || !expected || Number(last.seq) !== expected.seq) {
+            await replaceAll(tx)
+          } else {
+            nextLastSeq = Number(last.seq)
+            nextLastEventJson = last.event_json
+            const toWrite: EventRowTuple[] = []
+            const expectedJson = JSON.stringify(expected)
+            const pushedExpected = last.event_json !== expectedJson
+            if (pushedExpected) {
+              toWrite.push([record.id, expected.seq, expected.ts, expected.type, expectedJson])
+            }
+            for (const row of collectDirtyRows(eventCount)) {
+              if (pushedExpected && row[1] === expected.seq) continue
+              toWrite.push(row)
+            }
+            await upsertBatch(tx, toWrite)
+          }
         } else {
-          const toWrite: Array<[string, number, number, string, string]> = []
-          const prevJson = JSON.stringify(prev)
-          if (last.event_json !== prevJson) {
-            toWrite.push([record.id, prev.seq, prev.ts, prev.type, prevJson])
+          const prev = record.events[storedCount - 1]
+          if (!last || !prev || Number(last.seq) !== prev.seq) {
+            await replaceAll(tx)
+          } else {
+            nextLastSeq = Number(last.seq)
+            nextLastEventJson = last.event_json
+            const toWrite: EventRowTuple[] = []
+            const prevJson = JSON.stringify(prev)
+            const pushedPrev = last.event_json !== prevJson
+            if (pushedPrev) {
+              toWrite.push([record.id, prev.seq, prev.ts, prev.type, prevJson])
+            }
+            for (const row of collectDirtyRows(storedCount)) {
+              if (pushedPrev && row[1] === prev.seq) continue
+              toWrite.push(row)
+            }
+            for (let i = storedCount; i < record.events.length; i += 1) {
+              const ev = record.events[i]!
+              toWrite.push([record.id, ev.seq, ev.ts, ev.type, JSON.stringify(ev)])
+            }
+            await upsertBatch(tx, toWrite)
           }
-          for (const row of collectDirtyRows(storedCount)) {
-            if (row[1] === prev.seq && toWrite.length > 0) continue
-            toWrite.push(row)
-          }
-          for (let i = storedCount; i < record.events.length; i += 1) {
-            const ev = record.events[i]!
-            toWrite.push([record.id, ev.seq, ev.ts, ev.type, JSON.stringify(ev)])
-          }
-          await upsertBatch(toWrite)
         }
       }
-    })
 
-    dirtySeqs?.clear()
-    if (forceReplace) {
-      delete recordWithMarkers[SESSION_FORCE_REPLACE]
-      delete eventsWithMarker[SESSION_FORCE_REPLACE]
+      if (wsDriver === evDriver) {
+        if (plan.kind === 'noop') {
+          await upsertAgent(wsDriver)
+        } else {
+          await wsDriver.transaction(async (tx) => {
+            await upsertAgent(tx)
+            await runEventsPlan(tx)
+          })
+        }
+      } else {
+        await upsertAgent(wsDriver)
+        if (plan.kind === 'upsert' && plan.rows.length <= MAX_SINGLE_CHUNK_EVENT_ROWS) {
+          // Single multi-row INSERT ... ON CONFLICT is already atomic in SQLite without BEGIN/COMMIT overhead.
+          await upsertBatch(evDriver, plan.rows)
+        } else if (plan.kind !== 'noop') {
+          await evDriver.transaction(runEventsPlan)
+        }
+      }
+
+      dirtySeqs?.clear()
+      if (forceReplace) {
+        delete recordWithMarkers[SESSION_FORCE_REPLACE]
+        delete eventsWithMarker[SESSION_FORCE_REPLACE]
+      }
+
+      if (localCacheEligible) {
+        if (this.activeSaves.get(stateKey) === myToken) {
+          this.rememberPersistedState(wsId, record.id, {
+            version: record.version,
+            projectJson,
+            mascotJson,
+            configJson,
+            title,
+            eventCount,
+            createdAt: preservedCreatedAt,
+            updatedAt,
+            lastMessageAt,
+            firstEventAt,
+            lastSeq: nextLastSeq,
+            lastEventJson: nextLastEventJson,
+          })
+        } else {
+          this.persistedState.delete(stateKey)
+        }
+      }
+
+      this.rememberSummary(
+        wsId,
+        sqlRowToSessionSummary({
+          id: record.id,
+          version: record.version,
+          project_json: projectJson,
+          mascot_json: mascotJson,
+          config_json: configJson,
+          event_count: eventCount,
+          title,
+          updated_at: updatedAt,
+          last_message_at: lastMessageAt,
+          first_event_at: firstEventAt,
+        }),
+      )
+    } catch (err) {
+      this.invalidatePersistedState(wsId, record.id)
+      throw err
+    } finally {
+      if (this.activeSaves.get(stateKey) === myToken) {
+        this.activeSaves.delete(stateKey)
+      }
     }
-
-    this.rememberSummary(
-      wsId,
-      sqlRowToSessionSummary({
-        id: record.id,
-        version: record.version,
-        project_json: projectJson,
-        mascot_json: mascotJson,
-        config_json: configJson,
-        event_count: eventCount,
-        title,
-        updated_at: updatedAt,
-        last_message_at: lastMessageAt,
-        first_event_at: firstEventAt,
-      }),
-    )
   }
 
   async list(): Promise<string[]> {
@@ -776,6 +1039,7 @@ export class AsyncSqlSessionStore implements SessionStore {
       p1.params,
     )
     if (Number(res.changes) > 0) {
+      this.invalidatePersistedState(wsId, id)
       const prev = this.summaryMemo.get(this.memoKey(wsId, id))
       if (prev) this.rememberSummary(wsId, { ...prev, mascot })
       return true
@@ -788,6 +1052,7 @@ export class AsyncSqlSessionStore implements SessionStore {
         p2.params,
       )
       if (Number(baseRes.changes) > 0) {
+        this.invalidatePersistedState(wsId, id)
         const prev = this.summaryMemo.get(this.memoKey(wsId, id))
         if (prev) this.rememberSummary(wsId, { ...prev, mascot })
         return true
@@ -834,6 +1099,8 @@ export class AsyncSqlSessionStore implements SessionStore {
     const wsDriver = this.sqlDriverForWorkspace(wsId, false)
     const evDriver = this.eventsDriverForWorkspace(wsId, false)
 
+    this.invalidatePersistedState(wsId, id)
+
     const pEv = createSqlParams(evDriver.dialect)
     await executeNativeOrFallback(evDriver, `DELETE FROM events WHERE session_id = ${pEv.add(id)}`, pEv.params)
     const pAg = createSqlParams(wsDriver.dialect)
@@ -853,11 +1120,14 @@ export class AsyncSqlSessionStore implements SessionStore {
       deleted = deleted || Number(baseRes.changes) > 0
     }
     this.forgetSummary(wsId, id)
+    this.invalidatePersistedState(wsId, id)
     return deleted
   }
 
   close() {
     this.summaryMemo.clear()
+    this.persistedState.clear()
+    this.activeSaves.clear()
     if (this.ownsDriver) {
       void this.rootDriver.close().catch(() => undefined)
     }

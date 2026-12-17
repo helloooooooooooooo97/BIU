@@ -551,7 +551,9 @@ function parseImageUrl(url: string): { kind: 'base64'; mediaType: string; data: 
   const data = IMAGE_DATA_URL_PARTS.exec(url)
   if (data) {
     const mediaType = data[1]!.toLowerCase() === 'image/jpg' ? 'image/jpeg' : data[1]!.toLowerCase()
-    return { kind: 'base64', mediaType, data: data[2]!.replace(/\s+/g, '') }
+    const raw = data[2]!
+    const cleaned = /\s/.test(raw) ? raw.replace(/\s+/g, '') : raw
+    return { kind: 'base64', mediaType, data: cleaned }
   }
   if (!/^https?:\/\//i.test(url)) return null
   try {

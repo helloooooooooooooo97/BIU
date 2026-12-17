@@ -137,6 +137,10 @@ export type ChatNode =
       startTs?: number
       streaming?: boolean
       finished?: boolean
+      /** 当前正在运行中的 step 序号（仅未结束回合且处于 step/start ~ step/end 之间） */
+      activeStep?: number
+      /** 当前运行中 step 的 step/start 时间戳 */
+      activeStepStartTs?: number
       /** turn/end reason，如 complete / cancelled */
       endReason?: string
       contentEdits?: Array<{
@@ -286,7 +290,8 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
   }
 
   function flushReply(endTs?: number, finished = false, reason?: string, endSeq?: number) {
-    if (!reply || (reply.parts.length === 0 && !reply.contentEdits?.length)) {
+    const keepStreamingEmpty = !finished && Boolean(reply?.streaming)
+    if (!reply || (!keepStreamingEmpty && reply.parts.length === 0 && !reply.contentEdits?.length)) {
       reply = null
       currentStep = undefined
       stepStartTs = undefined
@@ -339,6 +344,8 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
       ...(turnStartTs != null ? { startTs: turnStartTs } : {}),
       streaming: reply.streaming && !finished,
       finished,
+      ...(!finished && currentStep != null ? { activeStep: currentStep } : {}),
+      ...(!finished && stepStartTs != null ? { activeStepStartTs: stepStartTs } : {}),
       ...(reason ? { endReason: reason } : {}),
       ...(reply.contentEdits?.length ? { contentEdits: reply.contentEdits } : {}),
     })
@@ -357,7 +364,8 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
     } else if (event.type === 'step/start') {
       currentStep = event.step
       stepStartTs = event.ts
-      ensureReply(event.seq)
+      const r = ensureReply(event.seq)
+      if (currentTurn != null) r.streaming = true
       ensureStepStat(event.step)
     } else if (event.type === 'step/end') {
       touchReplySeq(event.seq)
@@ -818,6 +826,8 @@ function sameChatNode(a: ChatNode, b: ChatNode): ChatNode | null {
       a.startTs === b.startTs &&
       a.streaming === b.streaming &&
       a.finished === b.finished &&
+      a.activeStep === b.activeStep &&
+      a.activeStepStartTs === b.activeStepStartTs &&
       a.endReason === b.endReason &&
       sameUsage(a.usage, b.usage)
     ) {

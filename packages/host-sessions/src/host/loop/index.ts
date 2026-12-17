@@ -4,7 +4,7 @@ import { Service, type Context } from 'cordis'
 import { hostCtxBudget } from '@biu/host-runtime/env'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { currentAccountId, currentActorContext, runWithActorContext } from '@biu/host-runtime/data-paths'
-import { MAX_SESSION_STEPS_CEILING } from '@biu/types/session'
+import { formatLiveUiContext, MAX_SESSION_STEPS_CEILING, type SessionEventBody } from '@biu/types/session'
 import type { AssistantReply, ChatOptions, LlmClient, LlmConfig, LlmMessage, LlmUsage } from '@biu/host-llm'
 import { classifyLlmError, messagesHaveImages, omitImageContent, omitRejectedImages } from '@biu/host-llm'
 import { runWithSession } from '../session-scope.ts'
@@ -226,21 +226,26 @@ export class AgentLoop implements AgentRunner {
     }
   }
 
-  /** 超过上限时在本步工具结果之后写压缩点，不插进 tool/call 和 tool/result 中间。 */
-  private async writeAutoCompact(inputTokens: number | undefined, toolCalls: PostStepReq['toolCalls']) {
+  /** 超过上限时构造本步工具结果/终态回复之后的自动压缩点事件，不插进 tool/call 和 tool/result 中间。 */
+  private async buildAutoCompactBodies(
+    inputTokens: number | undefined,
+    toolCalls: PostStepReq['toolCalls'],
+    pendingEvents: readonly SessionEventBody[] = [],
+  ): Promise<SessionEventBody[]> {
     const session = this.ctx.sessions
-    const config = (await session.get(this.sessionId))?.config
+    const record = await session.get(this.sessionId)
+    const config = record?.config
     const chat = getChatPort(this.ctx)
     if (!shouldAutoCompact({
       inputTokens,
       toolCalls,
       contextWindowTokens: contextWindowTokens(chat?.contextWindowFor?.(this.sessionId)),
       ...(config ? { config } : {}),
-    })) return
-    const events = (await session.get(this.sessionId))?.events ?? []
+    })) return []
+    const events = pendingEvents.length ? [...(record?.events ?? []), ...pendingEvents] : (record?.events ?? [])
     const text = mechanicalCompactText(events)
     const id = `auto-compact-${Date.now().toString(36)}`
-    await this.appendMany(session, [
+    return [
       {
         type: 'tool/call',
         id,
@@ -254,7 +259,7 @@ export class AgentLoop implements AgentRunner {
         ok: true,
         detail: '已自动压缩。旧内容可用检索找回。',
       },
-    ])
+    ]
   }
 
   private async runInSession(claimed: ClaimedInput[]): Promise<AgentTurn> {
@@ -288,8 +293,11 @@ export class AgentLoop implements AgentRunner {
       await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
       throw new Error('cancelled')
     }
-    // 分段 prompt 只在 turn 开头写入一次，避免每 step 污染权威日志；derive 取最后一条 system/prompt。
-    const live = [...claimed].reverse().find((item) => item.liveContext)?.liveContext
+    // 静态 system/prompt 剥离易变的 live UI 上下文，避免每轮切换路由/光标破坏前缀 KV 缓存；
+    // liveContext 单独挂到本回合最后一条 user/message 上，由 deriveMessages 投影到尾部用户消息。
+    const live =
+      [...req.messages].reverse().find((item) => item.liveContext)?.liveContext ??
+      [...claimed].reverse().find((item) => item.liveContext)?.liveContext
     const claimedLocale = [...claimed]
       .reverse()
       .map((item) => normalizePromptLocale(item.locale))
@@ -302,20 +310,38 @@ export class AgentLoop implements AgentRunner {
     const systemPromptOptions = promptLocale ? { locale: promptLocale } : undefined
     const systemPromptText =
       typeof this.ctx.systemPrompt.assembleAsync === 'function'
-        ? await this.ctx.systemPrompt.assembleAsync(live, systemPromptOptions)
-        : this.ctx.systemPrompt.assemble(live, systemPromptOptions)
+        ? await this.ctx.systemPrompt.assembleAsync(undefined, systemPromptOptions)
+        : this.ctx.systemPrompt.assemble(undefined, systemPromptOptions)
+    const resolvedLiveLocale =
+      promptLocale ??
+      (typeof this.ctx.systemPrompt.getDefaultLocale === 'function'
+        ? this.ctx.systemPrompt.getDefaultLocale()
+        : null)
+    const liveContextText = live ? formatLiveUiContext(live, resolvedLiveLocale) : ''
+    const lastUserIndex = req.messages.length - 1
+
+    // 会话级配置（/agents 表 maxSteps 列）优先；未设则回落到 options/env，再没有即无限步。
+    const sessionMaxSteps = record?.config?.maxSteps
+    const maxSteps = resolveMaxSteps(sessionMaxSteps ?? this.options.maxSteps)
+    const maxRepeatFailures = resolveMaxRepeatFailures(this.options.maxRepeatFailures)
+    const initialStepStarted = !this.signal.aborted && (!Number.isFinite(maxSteps) || maxSteps > 0)
+    if (initialStepStarted) {
+      this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'running', step: 0 })
+    }
     await this.appendMany(session, [
-      ...req.messages.map((item) => ({
+      ...req.messages.map((item, idx) => ({
         type: 'user/message' as const,
         text: item.text,
         kind: item.kind,
         ...(item.sender ? { sender: item.sender } : {}),
         ...(item.images?.length ? { images: item.images } : {}),
+        ...(idx === lastUserIndex && liveContextText ? { liveContext: liveContextText } : {}),
       })),
       {
         type: 'system/prompt' as const,
         text: systemPromptText,
       },
+      ...(initialStepStarted ? [{ type: 'step/start' as const, turn, step: 0 }] : []),
     ])
 
     const steps: AgentTurn['steps'] = []
@@ -455,33 +481,36 @@ export class AgentLoop implements AgentRunner {
       chunkTimer.unref?.()
     }
 
-    // 会话级配置（/agents 表 maxSteps 列）优先；未设则回落到 options/env，再没有即无限步。
-    const sessionMaxSteps = record?.config?.maxSteps
-    const maxSteps = resolveMaxSteps(sessionMaxSteps ?? this.options.maxSteps)
-    const maxRepeatFailures = resolveMaxRepeatFailures(this.options.maxRepeatFailures)
     let lastFailureSig = ''
     let repeatFailureStreak = 0
     try {
       for (let step = 0; ; step++) {
-        if (this.signal.aborted) {
-          await flushChunks()
-          await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
-          throw new Error('cancelled')
-        }
-        if (Number.isFinite(maxSteps) && step >= maxSteps) {
-          const text = `已达到单回合最大步数上限（${maxSteps} 步），已自动停止。`
-          await this.appendMany(session, [
-            { type: 'assistant/message', text },
-            { type: 'turn/end', turn, reason: 'max-steps' },
-          ])
-          this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle', step })
-          return { text, steps, halt: true }
-        }
-        this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'running', step })
-        await session.append(this.sessionId, { type: 'step/start', turn, step })
-        if (this.signal.aborted) {
-          await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
-          throw new Error('cancelled')
+        if (step === 0 && initialStepStarted) {
+          if (this.signal.aborted) {
+            await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
+            throw new Error('cancelled')
+          }
+        } else {
+          if (this.signal.aborted) {
+            await flushChunks()
+            await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
+            throw new Error('cancelled')
+          }
+          if (Number.isFinite(maxSteps) && step >= maxSteps) {
+            const text = `已达到单回合最大步数上限（${maxSteps} 步），已自动停止。`
+            await this.appendMany(session, [
+              { type: 'assistant/message', text },
+              { type: 'turn/end', turn, reason: 'max-steps' },
+            ])
+            this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle', step })
+            return { text, steps, halt: true }
+          }
+          this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'running', step })
+          await session.append(this.sessionId, { type: 'step/start', turn, step })
+          if (this.signal.aborted) {
+            await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
+            throw new Error('cancelled')
+          }
         }
         // 让 step/start 先从 WS 出去，再去做可能很重的 derive / 等首 token
         await new Promise<void>((resolve) => setImmediate(resolve))
@@ -552,13 +581,15 @@ export class AgentLoop implements AgentRunner {
         if (!reply.toolCalls.length) {
           const usage = attachUsage(reply.usage)
           final = await this.applyPostStep(turn, step, reply.content?.trim() || '（空回复）', usage?.inputTokens, [])
-          await session.append(this.sessionId, {
+          const assistantMsg: SessionEventBody = {
             type: 'assistant/message',
             text: final,
             ...(usage ? { usage } : {}),
-          })
-          await this.writeAutoCompact(usage?.inputTokens, [])
+          }
+          const autoCompactBodies = await this.buildAutoCompactBodies(usage?.inputTokens, [], [assistantMsg])
           await this.appendMany(session, [
+            assistantMsg,
+            ...autoCompactBodies,
             { type: 'step/end', turn, step },
             { type: 'turn/end', turn, reason: 'complete' },
           ])
@@ -570,12 +601,6 @@ export class AgentLoop implements AgentRunner {
 
         const usage = attachUsage(reply.usage)
         const text = await this.applyPostStep(turn, step, reply.content ?? '', usage?.inputTokens, reply.toolCalls)
-        await session.append(this.sessionId, {
-          type: 'assistant/message',
-          text,
-          tool_calls: reply.toolCalls,
-          ...(usage ? { usage } : {}),
-        })
 
         const prepared = reply.toolCalls.map((call) => {
           let args: Record<string, unknown> = {}
@@ -589,16 +614,21 @@ export class AgentLoop implements AgentRunner {
           return { call, args, mode: this.ctx.tools.executionMode(call.name, modeArgs) }
         })
 
-        // 先把整批调用在单次批写里落盘并推给前端，这样并行工具会同时显示为“运行中”。
-        await this.appendMany(
-          session,
-          prepared.map(({ call }) => ({
+        // 把 assistant/message 与整批 tool/call 合并进单次批写落盘并推给前端，减少串行写库且让并行工具同时显示为“运行中”。
+        await this.appendMany(session, [
+          {
+            type: 'assistant/message' as const,
+            text,
+            tool_calls: reply.toolCalls,
+            ...(usage ? { usage } : {}),
+          },
+          ...prepared.map(({ call }) => ({
             type: 'tool/call' as const,
             id: call.id,
             name: call.name,
             arguments: call.arguments,
           })),
-        )
+        ])
 
         let appendQueue = Promise.resolve()
         const enqueueAppend = (body: Parameters<typeof session.append>[1]) => {
@@ -719,8 +749,11 @@ export class AgentLoop implements AgentRunner {
           await recordOutcomes([await executeCall(item.call, item.args)])
         }
         await flushParallel()
-        await this.writeAutoCompact(usage?.inputTokens, reply.toolCalls)
-        await enqueueAppend({ type: 'step/end', turn, step })
+        const autoCompactBodies = await this.buildAutoCompactBodies(usage?.inputTokens, reply.toolCalls)
+        await enqueueBatch([
+          ...autoCompactBodies,
+          { type: 'step/end', turn, step },
+        ])
         final = steps.at(-1)?.detail ?? final
 
         // 连续重复失败熔断：同一批工具调用与报错连续出现 N 次，自动中止回合防止原地死循环空转。

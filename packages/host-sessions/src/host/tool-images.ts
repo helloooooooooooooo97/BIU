@@ -343,9 +343,18 @@ async function resolveRef(
   return readPathImageDataUrl(ref.path)
 }
 
+function canonicalRefKey(ref: ImageRef, sessionId: string): string {
+  if (ref.kind === 'artifact') return `art:${sessionId}:${ref.name}`
+  if (ref.kind === 'db') return `db:${ref.name}`
+  if (ref.kind === 'channel') return `ch:${ref.channelId}:${ref.fileId}`
+  const resolved = isAbsolute(ref.path) ? resolve(ref.path) : resolve(process.cwd(), ref.path)
+  return `path:${resolved}`
+}
+
 /**
  * 发给模型前：把该条工具结果里声明的图提升成 image_url。事件日志不改。
  * 对齐 Codex（只转发工具返回的 ImageContent）和 Pi（read 到图像才附图，bash 不扫盘）。
+ * 跨消息去重：同一张图（按规范化引用键或 data URL）仅保留首次出现的位置以维持 KV-cache 前缀稳定。
  */
 export async function liftToolImages(
   messages: LlmMessage[],
@@ -356,6 +365,7 @@ export async function liftToolImages(
   const skipSeqs = new Set(options?.skipSeqs)
   const baseDir = options?.baseDir ?? dataHome()
   const blob = options?.blob
+  const seenImages = new Set<string>()
   const out: LlmMessage[] = []
   for (const message of messages) {
     const isSkipped = skipSeqs.size > 0 && messageEventSeqs(message).some((seq) => skipSeqs.has(seq))
@@ -369,13 +379,26 @@ export async function liftToolImages(
         }
         const parsed = parseArtifactUrl(part.image_url.url)
         if (!parsed) {
+          if (seenImages.has(part.image_url.url)) {
+            changed = true
+            continue
+          }
+          seenImages.add(part.image_url.url)
           nextParts.push(part)
           continue
         }
         changed = true
         if (isSkipped) continue
+        const artKey = `art:${parsed.sessionId}:${parsed.name}`
+        if (seenImages.has(artKey)) continue
         const hydrated = await readArtifactDataUrl(parsed.sessionId, parsed.name, baseDir, blob)
         if (hydrated) {
+          if (seenImages.has(hydrated)) {
+            seenImages.add(artKey)
+            continue
+          }
+          seenImages.add(artKey)
+          seenImages.add(hydrated)
           nextParts.push({ type: 'image_url', image_url: { url: hydrated } })
         }
       }
@@ -409,8 +432,17 @@ export async function liftToolImages(
     const images: LlmContentPart[] = []
     for (const ref of refs) {
       if (images.length >= MAX_TOOL_IMAGES) break
+      const refKey = canonicalRefKey(ref, sessionId)
+      if (seenImages.has(refKey)) continue
       const url = await resolveRef(ref, sessionId, baseDir, blob)
-      if (url) images.push({ type: 'image_url', image_url: { url } })
+      if (!url) continue
+      if (seenImages.has(url)) {
+        seenImages.add(refKey)
+        continue
+      }
+      seenImages.add(refKey)
+      seenImages.add(url)
+      images.push({ type: 'image_url', image_url: { url } })
     }
     if (!images.length) {
       out.push(message)

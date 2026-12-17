@@ -669,8 +669,16 @@ test('POST /api/agents/:id/messages forwards X-Biu-Locale / Accept-Language to l
     assert.ok(sysPromptEvent.text.includes(DEFAULT_CHAT_SYSTEM_PROMPT_EN))
     assert.match(sysPromptEvent.text, /Available tools change as plugins load or unload/)
     assert.match(sysPromptEvent.text, /Reply language preference: .*English \(en-US\)/)
-    assert.match(sysPromptEvent.text, /Current UI/)
+    assert.doesNotMatch(sysPromptEvent.text, /Current UI/)
     assert.doesNotMatch(sysPromptEvent.text, /[\u4e00-\u9fff]/)
+  }
+  const userMsgEvent = persisted.events.find((event) => event.type === 'user/message')
+  assert.equal(userMsgEvent?.type, 'user/message')
+  if (userMsgEvent?.type === 'user/message') {
+    assert.equal(userMsgEvent.text, '???')
+    assert.match(userMsgEvent.liveContext ?? '', /Current UI/)
+    assert.match(userMsgEvent.liveContext ?? '', /Route: \/database\/pages/)
+    assert.doesNotMatch(userMsgEvent.liveContext ?? '', /[\u4e00-\u9fff]/)
   }
 })
 
