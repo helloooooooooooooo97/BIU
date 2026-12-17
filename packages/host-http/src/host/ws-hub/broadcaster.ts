@@ -142,33 +142,33 @@ export class WsBroadcaster {
       workspaceId ||= typeof scoped.workspaceId === 'string' ? scoped.workspaceId : ''
       accountId ||= typeof scoped.accountId === 'string' ? scoped.accountId : ''
       sessionId = typeof scoped.sessionId === 'string' ? scoped.sessionId : ''
-      if ((!workspaceId || !accountId) && sessionId) {
-        const cached = this.accessCache.getCachedSessionTenant(sessionId)
-        if (cached) {
-          workspaceId ||= cached.workspaceId
-          accountId ||= cached.accountId
-        } else {
-          const store = getAccountPort(this.ctx)?.store
-          if (typeof store?.tenantForRecordAsync === 'function') {
-            const fallbackWs = workspaceId || currentRequestWorkspaceId()
-            const fallbackAcc = accountId || currentAccountId()
-            void this.accessCache
-              .resolveSessionTenantAsync(sessionId)
-              .then((tenant) => {
-                const resolvedWs = workspaceId || tenant?.workspaceId || fallbackWs
-                const resolvedAcc = accountId || tenant?.accountId || fallbackAcc
-                this.emitBroadcastPayload(type, payload, resolvedWs, resolvedAcc, sessionId, startedPerf)
-              })
-              .catch(() => {
-                this.emitBroadcastPayload(type, payload, fallbackWs, fallbackAcc, sessionId, startedPerf)
-              })
-            return
-          }
-        }
-      }
     }
     workspaceId ||= currentRequestWorkspaceId()
     accountId ||= currentAccountId()
+    if ((!workspaceId || !accountId) && sessionId) {
+      const cached = this.accessCache.getCachedSessionTenant(sessionId)
+      if (cached) {
+        workspaceId ||= cached.workspaceId
+        accountId ||= cached.accountId
+      } else {
+        const store = getAccountPort(this.ctx)?.store
+        if (typeof store?.tenantForRecordAsync === 'function') {
+          const fallbackWs = workspaceId
+          const fallbackAcc = accountId
+          void this.accessCache
+            .resolveSessionTenantAsync(sessionId)
+            .then((tenant) => {
+              const resolvedWs = workspaceId || tenant?.workspaceId || fallbackWs
+              const resolvedAcc = accountId || tenant?.accountId || fallbackAcc
+              this.emitBroadcastPayload(type, payload, resolvedWs, resolvedAcc, sessionId, startedPerf)
+            })
+            .catch(() => {
+              this.emitBroadcastPayload(type, payload, fallbackWs, fallbackAcc, sessionId, startedPerf)
+            })
+          return
+        }
+      }
+    }
     this.emitBroadcastPayload(type, payload, workspaceId, accountId, sessionId, startedPerf)
   }
 
@@ -288,9 +288,31 @@ export class WsBroadcaster {
             (typeof accountStore?.canReadRecordAsync === 'function' ||
               typeof accountStore?.recordAccessAsync === 'function')
           ) {
-            void this.deliverSessionBroadcastAsync(workspaceId, sessionId, accountId, sendTracked, obs).catch(
-              () => undefined,
-            )
+            const cachedVis = this.accessCache.getCachedSessionVisibility(workspaceId, sessionId)
+            if (cachedVis && cachedVis.kind === 'private') {
+              const ownerSockets = this.registry.socketsByAccount.get(cachedVis.ownerAccountId)
+              if (ownerSockets && ownerSockets.size > 0) {
+                for (const socket of [...ownerSockets]) {
+                  if (socket.readyState !== socket.OPEN) continue
+                  const meta = this.registry.socketMeta.get(socket)
+                  if (meta?.workspaceId === workspaceId) sendTracked(socket)
+                }
+              }
+            } else if (cachedVis && cachedVis.kind === 'shared-accounts') {
+              for (const allowedAcc of cachedVis.allowedAccounts) {
+                const acctSockets = this.registry.socketsByAccount.get(allowedAcc)
+                if (!acctSockets || acctSockets.size === 0) continue
+                for (const socket of [...acctSockets]) {
+                  if (socket.readyState !== socket.OPEN) continue
+                  const meta = this.registry.socketMeta.get(socket)
+                  if (meta?.workspaceId === workspaceId) sendTracked(socket)
+                }
+              }
+            } else {
+              void this.deliverSessionBroadcastAsync(workspaceId, sessionId, accountId, sendTracked, obs).catch(
+                () => undefined,
+              )
+            }
             if (this.registry.unboundSockets.size > 0) {
               for (const socket of this.registry.unboundSockets) sendIfEligible(socket)
             }

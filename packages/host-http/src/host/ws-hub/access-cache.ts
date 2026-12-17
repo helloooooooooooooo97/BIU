@@ -163,6 +163,12 @@ export class WsAccessCache {
     return entry
   }
 
+  getCachedSessionVisibility(workspaceId: string, sessionId: string, now = Date.now()): SessionVisibility | null {
+    const key = `${workspaceId}\0${sessionId}`
+    const cached = this.sessionVisibilityCache.get(key)
+    return cached && cached.expiresAt > now ? cached : null
+  }
+
   async resolveSessionVisibilityAsync(
     workspaceId: string,
     sessionId: string,
