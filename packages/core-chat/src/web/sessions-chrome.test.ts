@@ -70,7 +70,7 @@ test('SessionRecordChat fetches recent turns with no-store and subscribes to liv
 
   let subscribed = 0
   const state = {
-    sessionId: 'other-session',
+    agentId: 'other-session',
     sessions: [],
     nodes: [],
     trajectory: [],

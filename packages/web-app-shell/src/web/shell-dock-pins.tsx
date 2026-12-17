@@ -43,13 +43,13 @@ export function DockSessionMascot({
   const location = useLocation()
   const navigate = useNavigate()
   const agents = useSessionViewValue(useSessionView, (state) => state.sessions)
-  const activeId = useSessionViewValue(useSessionView, (state) => state.sessionId)
+  const activeId = useSessionViewValue(useSessionView, (state) => state.agentId)
   const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
   const onChatPage = isChatPagePath(location.pathname)
   const targetAgentId = activeId || agents[0]?.id || ''
   const agentTargetHref = targetAgentId ? sessionAppPath(targetAgentId) : '/'
   const busy = useSessionViewValue(useSessionView, (state) => {
-    const id = state.sessionId
+    const id = state.agentId
     if (!id) return false
     return Boolean(state.busySessions[id])
   })
@@ -192,7 +192,7 @@ export const ShellLeftSidebarPane = memo(function ShellLeftSidebarPane({
   onWidthLive,
   showChatSidebar,
   visitedChatSidebar,
-  routeSessionId,
+  routeAgentId,
   routeChannelId,
   useSessionView,
   sessionView,
@@ -214,7 +214,7 @@ export const ShellLeftSidebarPane = memo(function ShellLeftSidebarPane({
   onWidthLive: (width: number) => void
   showChatSidebar: boolean
   visitedChatSidebar: boolean
-  routeSessionId: string | null
+  routeAgentId: string | null
   routeChannelId: string | null
   useSessionView: ReturnType<typeof bindSessionView>
   sessionView: SessionViewService
@@ -251,7 +251,7 @@ export const ShellLeftSidebarPane = memo(function ShellLeftSidebarPane({
           {showChatSidebar || visitedChatSidebar ? (
             <Suspense fallback={null}>
               <ChatSidebar
-                routeSessionId={routeSessionId}
+                routeAgentId={routeAgentId}
                 routeChannelId={routeChannelId}
                 useSessionView={useSessionView}
                 sessionView={sessionView}
@@ -279,13 +279,13 @@ export const ShellSessionConfigModal = memo(function ShellSessionConfigModal({
   onClose,
   useSessionView,
   sessionView,
-  sessionId,
+  agentId,
 }: {
   open: boolean
   onClose: () => void
   useSessionView: ReturnType<typeof bindSessionView>
   sessionView: SessionViewService
-  sessionId: string | null
+  agentId: string | null
 }) {
   return (
     <SessionConfigDialog
@@ -294,9 +294,9 @@ export const ShellSessionConfigModal = memo(function ShellSessionConfigModal({
       useSessionView={useSessionView}
       sessionView={sessionView}
       capabilitiesSection={
-        sessionId ? (
+        agentId ? (
           <AgentCapabilitiesPanel
-            sessionId={sessionId}
+            agentId={agentId}
             active={open}
             variant="inline"
             onNavigateAway={onClose}

@@ -10,7 +10,7 @@ import * as sessionStore from '@biu/host-sessions/store'
 import * as sessions from '@biu/host-sessions'
 import * as systemPrompt from '@biu/host-sessions/system-prompt'
 import * as fs from './index.ts'
-import { runWithSession } from '@biu/host-sessions/scope'
+import { runWithAgent } from '@biu/host-sessions/scope'
 
 test('fs stays inside workspace', async () => {
   const ctx = new Context()
@@ -39,7 +39,7 @@ test('bound session project path becomes tool cwd', async () => {
   const record = await ctx.sessions.create()
   await ctx.sessions.setProject(record.id, { path: projectRoot })
 
-  await runWithSession(record.id, async () => {
+  await runWithAgent(record.id, async () => {
     assert.equal(await ctx.fs.read('app.txt'), 'hello-project')
     await ctx.tools.invoke('str_replace_editor', {
       command: 'str_replace',
@@ -51,7 +51,7 @@ test('bound session project path becomes tool cwd', async () => {
 
   assert.equal(await (await import('node:fs/promises')).readFile(join(projectRoot, 'app.txt'), 'utf8'), 'edited-by-tool')
 
-  runWithSession(record.id, () => {
+  runWithAgent(record.id, () => {
     const zhPrompt = ctx.systemPrompt.assemble(undefined, { locale: 'zh-CN' })
     assert.match(zhPrompt, /当前 Session 绑定 host 工作区/)
     const enPrompt = ctx.systemPrompt.assemble(undefined, { locale: 'en-US' })
@@ -117,7 +117,7 @@ test('cloud runtime enforces fail-closed tenant workspace isolation and blocks h
     // 2. Session with raw host path must NOT expose host path in cloud mode
     await runWithRequestWorkspace('ws-cloud-1', () =>
       runWithAccount('acc-user-1', async () => {
-        await runWithSession(rawHostSession.id, async () => {
+        await runWithAgent(rawHostSession.id, async () => {
           assert.equal(ctx.fs.sessionProjectRoot(), null)
           const effective = await realpath(ctx.fs.effectiveRoot())
           const expectedUserRoot = await realpath(join(cloudHome, 'workspaces', 'ws-cloud-1', 'users', 'acc-user-1', 'work'))
@@ -163,7 +163,7 @@ test('cloud runtime enforces fail-closed tenant workspace isolation and blocks h
           await writeFile(join(projDir, 'readme.md'), 'cloud-proj', 'utf8')
           const cloudProjSession = await ctx.sessions.create()
           await ctx.sessions.setProject(cloudProjSession.id, { path: '/workspace/my-proj' })
-          await runWithSession(cloudProjSession.id, async () => {
+          await runWithAgent(cloudProjSession.id, async () => {
             assert.equal(ctx.fs.sessionProjectRoot(), null)
             assert.equal(await realpath(ctx.fs.effectiveRoot()), await realpath(projDir))
             assert.equal(await ctx.fs.read('readme.md'), 'cloud-proj')

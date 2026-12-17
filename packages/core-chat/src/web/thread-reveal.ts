@@ -51,13 +51,13 @@ export type ChatScrollMemory =
 const MAX_CHAT_SCROLL_SESSIONS = 200
 const chatScrollBySession = new BoundedMap<string, ChatScrollMemory>(MAX_CHAT_SCROLL_SESSIONS)
 
-export function rememberChatScroll(sessionId: string, memory: ChatScrollMemory) {
-  chatScrollBySession.set(sessionId, memory)
+export function rememberChatScroll(agentId: string, memory: ChatScrollMemory) {
+  chatScrollBySession.set(agentId, memory)
 }
 
-export function recalledChatScroll(sessionId: string | null | undefined): ChatScrollMemory | undefined {
-  if (!sessionId) return undefined
-  return chatScrollBySession.get(sessionId)
+export function recalledChatScroll(agentId: string | null | undefined): ChatScrollMemory | undefined {
+  if (!agentId) return undefined
+  return chatScrollBySession.get(agentId)
 }
 
 export function resetChatScrollMemoryForTests() {

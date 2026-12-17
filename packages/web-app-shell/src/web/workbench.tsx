@@ -71,7 +71,7 @@ export const Workbench = memo(function Workbench({
 }: WorkbenchProps) {
   const { t, locale } = useI18n('shell')
   const {
-    sessionId,
+    agentId,
     searchSessions,
     sessionBusy,
     sessionIdentity,
@@ -83,7 +83,7 @@ export const Workbench = memo(function Workbench({
 
   const { extraTabs, allowedTabs, allowedTabsKey, displayTabs, focusTabId } = useWorkbenchExtraTabs({
     slots,
-    sessionId,
+    agentId,
     t,
     locale,
   })
@@ -110,7 +110,7 @@ export const Workbench = memo(function Workbench({
     inspectorMode,
     activeWorkbenchId,
     workbenches: workbenchState.workbenches,
-    sessionId,
+    agentId,
     inspectorReady,
     sessionInspector,
     sessionView,
@@ -123,7 +123,7 @@ export const Workbench = memo(function Workbench({
     open,
     inspectorMode,
     activeWorkbenchId,
-    sessionId,
+    agentId,
     tab,
     opened,
     splitTree,
@@ -205,7 +205,7 @@ export const Workbench = memo(function Workbench({
       leftHidden={leftHidden}
       onExpandSidebar={onExpandSidebar}
       inspectorMode={inspectorMode}
-      sessionId={sessionId}
+      agentId={agentId}
       sessionIdentity={sessionIdentity}
       sessionLabel={sessionLabel}
       sessionBusy={sessionBusy}

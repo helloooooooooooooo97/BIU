@@ -22,9 +22,8 @@ export type SidebarMascotProps = {
   /** 彩蛋：所有 mascot 一起跳舞。即使 animate=false 也强开完整动画并进入 celebrate 循环。 */
   dancing?: boolean
   playNonce?: number
-  /** 用于匹配 markSidebarMascotFresh；有剩余 intro 时才播放动画（推荐传 agentId，兼容旧 sessionId） */
+  /** 用于匹配 markSidebarMascotFresh；有剩余 intro 时才播放动画 */
   agentId?: string
-  sessionId?: string
   className?: string
   title?: string
   /** Per-chat role; defaults to brand mascot when omitted. */
@@ -44,26 +43,24 @@ export const SidebarMascot = memo(function SidebarMascot({
   dancing = false,
   playNonce = 0,
   agentId,
-  sessionId,
   className,
   title = 'BIU',
   identity = DEFAULT_SESSION_MASCOT,
   paused = false,
   followPointer = false,
 }: SidebarMascotProps) {
-  const targetAgentId = agentId ?? sessionId
-  const [introMs, setIntroMs] = useState(() => remainingSidebarMascotIntroMs(targetAgentId))
+  const [introMs, setIntroMs] = useState(() => remainingSidebarMascotIntroMs(agentId))
 
   useEffect(() => {
-    const left = remainingSidebarMascotIntroMs(targetAgentId)
+    const left = remainingSidebarMascotIntroMs(agentId)
     setIntroMs(left)
     if (left <= 0) return
     const timer = window.setTimeout(() => {
-      if (targetAgentId) clearSidebarMascotFresh(targetAgentId)
+      if (agentId) clearSidebarMascotFresh(agentId)
       setIntroMs(0)
     }, left)
     return () => window.clearTimeout(timer)
-  }, [targetAgentId])
+  }, [agentId])
 
   const allowMotion = animate !== false || dancing
   const animated = allowMotion && (busy || introMs > 0 || dancing)

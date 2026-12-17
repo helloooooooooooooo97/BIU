@@ -584,10 +584,11 @@ export function apply(ctx: Context) {
     })
     const off = snapshot.onMessage(DATABASE_CHANNEL, (payload) => {
       const parsed = parseDatabaseChannel(payload)
-      const sessionId = (
-        ctx.get('sessionView') as { get?: () => { sessionId?: string | null } } | undefined
-      )?.get?.()?.sessionId
-      applyDatabaseChannelPayload(payload, sessionId)
+      const sessionState = (
+        ctx.get('sessionView') as { get?: () => { agentId?: string | null; sessionId?: string | null } } | undefined
+      )?.get?.()
+      const agentId = sessionState?.agentId ?? sessionState?.sessionId
+      applyDatabaseChannelPayload(payload, agentId)
       if (parsed?.asset) emitAssetChanged(parsed.asset)
       if (
         parsed?.scope === 'notices' ||

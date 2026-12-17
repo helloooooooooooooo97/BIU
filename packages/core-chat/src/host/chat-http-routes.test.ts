@@ -4,11 +4,10 @@ import { join } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context, Service } from 'cordis'
-import { currentPromptLocale, runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { currentPromptLocale, runWithAccount, runWithAgent, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import type { AgentDispatchPort, BlobStorePort } from '@biu/host-runtime/ports'
 import * as agents from '@biu/host-sessions/agents'
 import * as agentLoop from '@biu/host-sessions/loop'
-import { runWithSession } from '@biu/host-sessions/scope'
 import * as sessionStore from '@biu/host-sessions/store'
 import * as sessions from '@biu/host-sessions'
 import * as systemPrompt from '@biu/host-sessions/system-prompt'
@@ -115,10 +114,10 @@ async function setupRoutesHarness() {
   ctx.set('agents' as never, {
     isBusy: () => false,
     listInbox: () => [],
-    create: async (sessionId: string) => {
+    create: async (agentId: string) => {
       localAgentCreateCount += 1
       return {
-        sessionId,
+        agentId,
         send: async (text: string, opts: unknown) => {
           sentMessages.push({ text, opts })
           return { text: 'ok', steps: [] }
@@ -126,7 +125,7 @@ async function setupRoutesHarness() {
         inject: () => {},
         flush: async () => ({ flushed: 0 }),
         cancel: () => {
-          cancelledSessions.push(sessionId)
+          cancelledSessions.push(agentId)
         },
       }
     },
@@ -293,7 +292,7 @@ test('chat-http-routes dispatches turns & cancels via distributed async AgentDis
   const { ctx, invoke, sentMessages, cancelledSessions, getLocalAgentCreateCount } = await setupRoutesHarness()
   const record = await ctx.sessions.create()
 
-  const dispatched: Array<{ sessionId: string; prompt: string; workspaceId?: string; accountId?: string }> = []
+  const dispatched: Array<{ agentId: string; prompt: string; workspaceId?: string; accountId?: string }> = []
   const remoteCancels: string[] = []
 
   class AsyncDistributedDispatch extends Service implements AgentDispatchPort {
@@ -302,14 +301,14 @@ test('chat-http-routes dispatches turns & cancels via distributed async AgentDis
     constructor(c: Context) {
       super(c, 'agentDispatch')
     }
-    dispatchSessionTurn(input: { sessionId: string; prompt: string; workspaceId?: string; accountId?: string }) {
+    dispatchSessionTurn(input: { agentId: string; prompt: string; workspaceId?: string; accountId?: string }) {
       dispatched.push(input)
-      return new Promise<{ text: string; sessionId: string; steps?: number }>((resolve) =>
-        setTimeout(() => resolve({ text: 'remote-reply', sessionId: input.sessionId, steps: 2 }), 2),
+      return new Promise<{ text: string; agentId: string; steps?: number }>((resolve) =>
+        setTimeout(() => resolve({ text: 'remote-reply', agentId: input.agentId, steps: 2 }), 2),
       )
     }
-    cancelSessionTurn(sessionId: string) {
-      remoteCancels.push(sessionId)
+    cancelSessionTurn(agentId: string) {
+      remoteCancels.push(agentId)
       return new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 2))
     }
   }
@@ -331,7 +330,7 @@ test('chat-http-routes dispatches turns & cancels via distributed async AgentDis
   assert.equal((msgRes.json as { queued?: boolean }).queued, false)
   assert.equal(dispatched.length, 1)
   assert.deepEqual(dispatched[0], {
-    sessionId: record.id,
+    agentId: record.id,
     prompt: 'hello distributed worker',
     workspaceId: 'ws-cloud-1',
     accountId: 'acc-worker-1',
@@ -354,7 +353,7 @@ test('chat-http-routes dispatches turns & cancels via distributed async AgentDis
       text: 'inspect page',
       wait: true,
       extraTools: ['db_read'],
-      liveContext: { sessionId: record.id, route: '/database/pages' },
+      liveContext: { agentId: record.id, route: '/database/pages' },
     },
   })
   assert.equal(richDistRes.status, 200)
@@ -404,7 +403,7 @@ test('chat-http-routes dispatches turns & cancels via distributed async AgentDis
   assert.equal(completeRes.text, 'remote-reply')
   assert.equal(dispatched.length, 3)
   assert.deepEqual(dispatched[2], {
-    sessionId: record.id,
+    agentId: record.id,
     prompt: 'distributed complete',
     workspaceId: 'ws-cloud-2',
     accountId: 'acc-worker-2',
@@ -432,26 +431,26 @@ test('chat.persona and chat.goal prompt sections localize in en-US while preserv
   })
 
   // Default Chinese chat persona translates to English in en-US mode
-  const enDefault = runWithSession(session.id, () => ctx.systemPrompt.assemble(undefined, { locale: 'en-US' }))
+  const enDefault = runWithAgent(session.id, () => ctx.systemPrompt.assemble(undefined, { locale: 'en-US' }))
   assert.ok(enDefault.includes(DEFAULT_CHAT_SYSTEM_PROMPT_EN))
   assert.match(enDefault, /The user attached an active goal via \/goal/)
   assert.match(enDefault, /Objective: Ship v2 release/)
   assert.doesNotMatch(enDefault, /[\u4e00-\u9fff]/)
 
   // zh-CN keeps Chinese persona and goal sections
-  const zhDefault = runWithSession(session.id, () => ctx.systemPrompt.assemble(undefined, { locale: 'zh-CN' }))
+  const zhDefault = runWithAgent(session.id, () => ctx.systemPrompt.assemble(undefined, { locale: 'zh-CN' }))
   assert.ok(zhDefault.includes(DEFAULT_CHAT_SYSTEM_PROMPT_ZH))
   assert.match(zhDefault, /用户用 \/goal 挂上了当前目标/)
 
   // Explicit custom session systemPrompt is preserved verbatim in en-US mode
   await ctx.sessions.patchConfig(session.id, { systemPrompt: 'Custom specialist instructions.' })
-  const enCustom = runWithSession(session.id, () => ctx.systemPrompt.assemble(undefined, { locale: 'en-US' }))
+  const enCustom = runWithAgent(session.id, () => ctx.systemPrompt.assemble(undefined, { locale: 'en-US' }))
   assert.match(enCustom, /Custom specialist instructions\./)
 
   // Explicit chat config patch overrides default persona too
   await chat.patch({ systemPrompt: 'Global custom persona.' }, { persist: false })
   await ctx.sessions.patchConfig(session.id, { systemPrompt: '' })
-  const enGlobalCustom = runWithSession(session.id, () => ctx.systemPrompt.assemble(undefined, { locale: 'en-US' }))
+  const enGlobalCustom = runWithAgent(session.id, () => ctx.systemPrompt.assemble(undefined, { locale: 'en-US' }))
   assert.match(enGlobalCustom, /Global custom persona\./)
 })
 
@@ -478,8 +477,8 @@ test('POST /api/agents/:id/messages forwards X-Biu-Locale / Accept-Language to l
   ctx.set('agents' as never, {
     isBusy: () => false,
     listInbox: () => [],
-    create: async (sessionId: string) => ({
-      sessionId,
+    create: async (agentId: string) => ({
+      agentId,
       send: async (_text: string, opts: unknown) => {
         seen.send = { opts, als: currentPromptLocale() }
         return { text: 'ok', steps: [] }
@@ -508,9 +507,9 @@ test('POST /api/agents/:id/messages forwards X-Biu-Locale / Accept-Language to l
     testConnection: async () => ({ ok: true, endpointId: 'default' }),
     markEndpointReachable: async () => ({}),
     invalidateEndpoint: async () => ({}),
-    complete: async (_messages: unknown, _sessionId?: string, opts?: unknown) => {
+    complete: async (_messages: unknown, _agentId?: string, opts?: unknown) => {
       seen.chatComplete = { opts, als: currentPromptLocale() }
-      return { text: 'hi', sessionId: 's1' }
+      return { text: 'hi', agentId: 's1' }
     },
   } as unknown as ChatService
 
@@ -586,14 +585,14 @@ test('POST /api/agents/:id/messages forwards X-Biu-Locale / Accept-Language to l
       super(c, 'agentDispatch')
     }
     async dispatchSessionTurn(input: {
-      sessionId: string
+      agentId: string
       prompt: string
       workspaceId?: string
       accountId?: string
       locale?: string
     }) {
       seen.dispatched = input
-      return { text: 'ok', sessionId: input.sessionId, steps: 0 }
+      return { text: 'ok', agentId: input.agentId, steps: 0 }
     }
   }
   new DistributedLocaleDispatch(ctx)
@@ -652,7 +651,7 @@ test('POST /api/agents/:id/messages forwards X-Biu-Locale / Accept-Language to l
     json: async () => ({
       text: '???',
       wait: true,
-      liveContext: { sessionId: e2eSession.id, sessionTitle: 'Helper', route: '/database/pages' },
+      liveContext: { agentId: e2eSession.id, sessionTitle: 'Helper', route: '/database/pages' },
     }),
     bytes: async () => Buffer.alloc(0),
     send: (s, b) => {

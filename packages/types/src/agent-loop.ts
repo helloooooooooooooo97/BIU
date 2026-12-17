@@ -11,7 +11,7 @@ export interface AgentSendOptions {
   extraTools?: string[]
   /** false：入队后立即返回，不阻塞等回合结束（Live 派工后可再 progress）。默认 true。 */
   wait?: boolean
-  /** 消息来源：Live 派工时传入 { type: 'session', sessionId } */
+  /** 消息来源：Live 派工时传入 { type: 'session', agentId } */
   sender?: MessageSender
   images?: Array<{ name: string; mime: string; url: string; path?: string }>
   liveContext?: LiveUiContext
@@ -20,7 +20,7 @@ export interface AgentSendOptions {
 }
 
 export interface AgentHandle {
-  sessionId: string
+  agentId: string
   send(text: string, opts?: AgentSendOptions): Promise<AgentTurn>
   inject(text: string, opts?: AgentSendOptions): void
   /** 空回车：abort 当前回合，立刻 kick/claim 队列（需至少一条 wake） */
@@ -43,7 +43,7 @@ export interface ClaimedInput {
 }
 
 export interface PreStepReq {
-  sessionId: string
+  agentId: string
   messages: ClaimedInput[]
   reject?: string
 }
@@ -54,7 +54,7 @@ export interface PreStepReq {
  * toolCalls / inputTokens / config 是这一步的事实，钩子不要改它们。
  */
 export interface PostStepReq {
-  sessionId: string
+  agentId: string
   turn: number
   step: number
   text: string

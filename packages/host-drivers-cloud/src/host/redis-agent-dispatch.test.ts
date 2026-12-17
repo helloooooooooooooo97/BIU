@@ -180,7 +180,7 @@ test('D3(a): cancel arriving while agents.create is pending skips handle.send im
       createEntered()
       await releaseCreatePromise
       return {
-        sessionId: id,
+        agentId: id,
         send: async () => {
           sendCalls += 1
           return { text: 'should-never-run', steps: [{ n: 1 }] }
@@ -202,7 +202,7 @@ test('D3(a): cancel arriving while agents.create is pending skips handle.send im
 
   const apiDispatch = getAgentDispatchPort(apiCtx)!
   const dispatchPromise = apiDispatch.dispatchSessionTurn({
-    sessionId: 'sess-cancel-before-start',
+    agentId: 'sess-cancel-before-start',
     prompt: 'do not run',
   })
 
@@ -246,7 +246,7 @@ test('D3(b): lease renewal watchdog extends lock TTL across long turns and clear
   workerCtx.provide('agents' as never, {
     get: () => undefined,
     create: async (id: string) => ({
-      sessionId: id,
+      agentId: id,
       send: async () => {
         turnStarted()
         await finishTurnPromise
@@ -268,7 +268,7 @@ test('D3(b): lease renewal watchdog extends lock TTL across long turns and clear
 
   const apiDispatch = getAgentDispatchPort(apiCtx)!
   const turnPromise = apiDispatch.dispatchSessionTurn({
-    sessionId: 'sess-long-lease',
+    agentId: 'sess-long-lease',
     prompt: 'multi-step',
   })
 
@@ -305,7 +305,7 @@ test('D3(b): localFallback acquires and releases Redis distributed lock when Red
   ctx.provide('agents' as never, {
     get: () => undefined,
     create: async (id: string) => ({
-      sessionId: id,
+      agentId: id,
       send: async () => {
         observedLock.value = broker.getKv(`d3c:dispatch:lock:${id}`)
         return { text: 'local-ok', steps: [] }
@@ -326,7 +326,7 @@ test('D3(b): localFallback acquires and releases Redis distributed lock when Red
 
   const dispatch = getAgentDispatchPort(ctx)!
   const res = await dispatch.dispatchSessionTurn({
-    sessionId: 'sess-local-lock',
+    agentId: 'sess-local-lock',
     prompt: 'hello local',
   })
   assert.equal(res.text, 'local-ok')
@@ -369,7 +369,7 @@ test('propagates active traceId & clientRoute across Redis dispatch queue into w
   workerCtx.provide('agents' as never, {
     get: () => undefined,
     create: async (id: string) => ({
-      sessionId: id,
+      agentId: id,
       send: async () => ({ text: 'traced-worker-ok', steps: [1] }),
     }),
   } as never)
@@ -390,7 +390,7 @@ test('propagates active traceId & clientRoute across Redis dispatch queue into w
   cleanups.push(() => workerCtx.fiber.dispose())
 
   const res = await getAgentDispatchPort(apiCtx)!.dispatchSessionTurn({
-    sessionId: 'sess-trace-prop',
+    agentId: 'sess-trace-prop',
     prompt: 'run with trace',
     workspaceId: 'ws-trace-1',
     accountId: 'acc-1',
@@ -424,7 +424,7 @@ test('cancel arriving while job is queued or awaiting session lock aborts queued
 
   // 1. Enqueue job BEFORE any worker is listening, then cancel while queued in Redis
   const queuedPromise = apiDispatch.dispatchSessionTurn({
-    sessionId: 'sess-queued-cancel',
+    agentId: 'sess-queued-cancel',
     prompt: 'queued-do-not-run',
   })
   await new Promise((r) => setTimeout(r, 10))
@@ -435,7 +435,7 @@ test('cancel arriving while job is queued or awaiting session lock aborts queued
   workerCtx.provide('agents' as never, {
     get: () => undefined,
     create: async (id: string) => ({
-      sessionId: id,
+      agentId: id,
       send: async (prompt: string) => {
         sentPrompts.push(prompt)
         return { text: `ran:${prompt}`, steps: [1] }
@@ -459,7 +459,7 @@ test('cancel arriving while job is queued or awaiting session lock aborts queued
 
   // 2. A newer turn dispatched AFTER the cancel must NOT be aborted by the stale cancel tombstone
   const newerRes = await apiDispatch.dispatchSessionTurn({
-    sessionId: 'sess-queued-cancel',
+    agentId: 'sess-queued-cancel',
     prompt: 'fresh-turn-after-cancel',
   })
   assert.equal(newerRes.text, 'ran:fresh-turn-after-cancel')
@@ -469,7 +469,7 @@ test('cancel arriving while job is queued or awaiting session lock aborts queued
   const holder = broker.createClient()
   await holder.set('cancel-race:dispatch:lock:sess-lock-wait', 'other-holder', 'PX', 10_000, 'NX')
   const lockWaitPromise = apiDispatch.dispatchSessionTurn({
-    sessionId: 'sess-lock-wait',
+    agentId: 'sess-lock-wait',
     prompt: 'blocked-on-lock',
   })
   await new Promise((r) => setTimeout(r, 25))
@@ -482,4 +482,54 @@ test('cancel arriving while job is queued or awaiting session lock aborts queued
   assert.equal(lockWaitRes.text, '')
   assert.equal(lockWaitRes.steps, 0)
   assert.deepEqual(sentPrompts, ['fresh-turn-after-cancel'], 'job cancelled while awaiting lock must never run')
+})
+
+test('deserializes legacy in-flight Redis job JSON with sessionId defensively and replies with agentId', async () => {
+  const broker = new MockRedisBroker()
+  const workerCtx = new Context()
+  const seenAgentIds: string[] = []
+  workerCtx.provide('agents' as never, {
+    get: () => undefined,
+    create: async (id: string) => ({
+      agentId: id,
+      send: async (prompt: string) => {
+        seenAgentIds.push(id)
+        return { text: `legacy-ok:${prompt}`, steps: [1] }
+      },
+      cancel: () => {},
+    }),
+  } as never)
+
+  await workerCtx.plugin(redisDispatchPlugin, {
+    url: 'redis://mock:6379',
+    prefix: 'legacy-compat:',
+    workerEnabled: true,
+    createClient: broker.createClient,
+  })
+  cleanups.push(() => workerCtx.fiber.dispose())
+
+  const client = broker.createClient()
+  const jobId = 'legacy-job-1'
+  const replyCh = `legacy-compat:dispatch:reply:${jobId}`
+  const replyPromise = new Promise<string>((resolve) => {
+    client.on('message', (ch: string, raw: string) => {
+      if (ch === replyCh) resolve(raw)
+    })
+  })
+  await client.subscribe(replyCh)
+  // Push legacy job JSON containing only `sessionId`
+  await client.lpush(
+    'legacy-compat:dispatch:queue',
+    JSON.stringify({
+      jobId,
+      sessionId: 'agent-legacy-42',
+      prompt: 'hello legacy',
+      enqueuedAt: Date.now(),
+    }),
+  )
+
+  const reply = JSON.parse(await replyPromise) as { ok: boolean; result?: { text: string; agentId: string; steps?: number } }
+  assert.equal(reply.ok, true)
+  assert.deepEqual(reply.result, { text: 'legacy-ok:hello legacy', agentId: 'agent-legacy-42', steps: 1 })
+  assert.deepEqual(seenAgentIds, ['agent-legacy-42'])
 })

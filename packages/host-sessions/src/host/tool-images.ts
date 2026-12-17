@@ -308,31 +308,31 @@ async function readPathImageDataUrl(path: string): Promise<string | null> {
 }
 
 async function readArtifactDataUrl(
-  sessionId: string,
+  agentId: string,
   name: string,
   baseDir?: string,
   blob?: BlobStorePort,
 ): Promise<string | null> {
   if (blob) {
-    const cacheKey = `blob:${getBlobInstanceId(blob)}:art:${blob.isDistributed ? '' : (baseDir ?? '')}:${sessionId}:${name}`
+    const cacheKey = `blob:${getBlobInstanceId(blob)}:art:${blob.isDistributed ? '' : (baseDir ?? '')}:${agentId}:${name}`
     return readCachedBlobDataUrl(cacheKey, async () => {
-      const file = await readArtifactFile(sessionId, name, baseDir, blob)
+      const file = await readArtifactFile(agentId, name, baseDir, blob)
       return file ? file.data : null
     })
   }
-  const full = resolveArtifactFile(sessionId, name, baseDir)
+  const full = resolveArtifactFile(agentId, name, baseDir)
   if (!full) return null
   return readCachedFileDataUrl(full)
 }
 
 async function resolveRef(
   ref: ImageRef,
-  sessionId: string,
+  agentId: string,
   baseDir?: string,
   blob?: BlobStorePort,
 ): Promise<string | null> {
   if (ref.kind === 'artifact') {
-    return readArtifactDataUrl(sessionId, ref.name, baseDir, blob)
+    return readArtifactDataUrl(agentId, ref.name, baseDir, blob)
   }
   if (ref.kind === 'db') {
     return readDbAssetDataUrl(ref.name, baseDir, blob)
@@ -343,8 +343,8 @@ async function resolveRef(
   return readPathImageDataUrl(ref.path)
 }
 
-function canonicalRefKey(ref: ImageRef, sessionId: string): string {
-  if (ref.kind === 'artifact') return `art:${sessionId}:${ref.name}`
+function canonicalRefKey(ref: ImageRef, agentId: string): string {
+  if (ref.kind === 'artifact') return `art:${agentId}:${ref.name}`
   if (ref.kind === 'db') return `db:${ref.name}`
   if (ref.kind === 'channel') return `ch:${ref.channelId}:${ref.fileId}`
   const resolved = isAbsolute(ref.path) ? resolve(ref.path) : resolve(process.cwd(), ref.path)
@@ -358,10 +358,10 @@ function canonicalRefKey(ref: ImageRef, sessionId: string): string {
  */
 export async function liftToolImages(
   messages: LlmMessage[],
-  sessionId: string,
+  agentId: string,
   options?: { baseDir?: string; skip?: boolean; skipSeqs?: Iterable<number>; blob?: BlobStorePort },
 ): Promise<LlmMessage[]> {
-  if (!sessionId || options?.skip) return messages
+  if (!agentId || options?.skip) return messages
   const skipSeqs = new Set(options?.skipSeqs)
   const baseDir = options?.baseDir ?? dataHome()
   const blob = options?.blob
@@ -389,9 +389,9 @@ export async function liftToolImages(
         }
         changed = true
         if (isSkipped) continue
-        const artKey = `art:${parsed.sessionId}:${parsed.name}`
+        const artKey = `art:${parsed.agentId}:${parsed.name}`
         if (seenImages.has(artKey)) continue
-        const hydrated = await readArtifactDataUrl(parsed.sessionId, parsed.name, baseDir, blob)
+        const hydrated = await readArtifactDataUrl(parsed.agentId, parsed.name, baseDir, blob)
         if (hydrated) {
           if (seenImages.has(hydrated)) {
             seenImages.add(artKey)
@@ -432,9 +432,9 @@ export async function liftToolImages(
     const images: LlmContentPart[] = []
     for (const ref of refs) {
       if (images.length >= MAX_TOOL_IMAGES) break
-      const refKey = canonicalRefKey(ref, sessionId)
+      const refKey = canonicalRefKey(ref, agentId)
       if (seenImages.has(refKey)) continue
-      const url = await resolveRef(ref, sessionId, baseDir, blob)
+      const url = await resolveRef(ref, agentId, baseDir, blob)
       if (!url) continue
       if (seenImages.has(url)) {
         seenImages.add(refKey)

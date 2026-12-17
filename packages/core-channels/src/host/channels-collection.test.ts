@@ -7,8 +7,7 @@ import { describe, it } from 'vitest'
 import { CollabStore } from '@biu/host-account/store'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
-import { runWithSession } from '@biu/host-sessions/scope'
+import { runWithAccount, runWithAgent, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { ChannelService } from './channels.ts'
 import { channelsCollection } from './channels-collection.ts'
 
@@ -117,7 +116,7 @@ describe('channelsCollection (/channels)', () => {
       assert.ok(chRecord)
 
       const sendRes = (await asUser(alice.id, () =>
-        runWithSession('ag-alice', () =>
+        runWithAgent('ag-alice', () =>
           sendAction.run!(created.channel.id, chRecord, {
             text: '@青拱星 帮忙看一下今天的构建日志',
           }),
@@ -149,7 +148,7 @@ describe('channelsCollection (/channels)', () => {
       // 私聊 DM 同样支持通过 /channels/<dmId> action=send 代发
       const dmRecord = (await asUser(alice.id, () => collection.get(dm.channel.id)))!
       const dmRes = (await asUser(alice.id, () =>
-        runWithSession('ag-alice', () => sendAction.run!(dm.channel.id, dmRecord, { text: '私聊同步进度' })),
+        runWithAgent('ag-alice', () => sendAction.run!(dm.channel.id, dmRecord, { text: '私聊同步进度' })),
       )) as Record<string, unknown>
       assert.equal(dmRes.viaAgentId, 'ag-alice')
       assert.equal(dmRes.senderName, 'Alice')

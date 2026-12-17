@@ -12,7 +12,7 @@ afterEach(() => {
 
 function makeEmptySessionView(): SessionViewService {
   const state = {
-    sessionId: 'empty-1',
+    agentId: 'empty-1',
     sessions: [],
     nodes: [],
     trajectory: [],

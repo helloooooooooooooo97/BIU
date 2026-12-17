@@ -49,7 +49,7 @@ export const SessionRowMascot = memo(function SessionRowMascot({
   return (
     <SidebarMascot
       size={size}
-      sessionId={item.id}
+      agentId={item.id}
       identity={resolveSessionMascot(item.id, item.mascot)}
       busy={busy}
       animate={false}
@@ -148,7 +148,7 @@ export const SessionRow = memo(function SessionRow({
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
           if (getWorkbenchState().mode === 'independent') {
             event.preventDefault()
-            emitAppEvent('biu:open-session', { sessionId: item.id, keepUrl: true })
+            emitAppEvent('biu:open-session', { agentId: item.id, keepUrl: true })
           } else {
             emitAppEvent('biu:expand-chat')
           }
@@ -169,7 +169,7 @@ export const SessionRow = memo(function SessionRow({
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
         if (getWorkbenchState().mode === 'independent') {
           event.preventDefault()
-          emitAppEvent('biu:open-session', { sessionId: item.id, keepUrl: true })
+          emitAppEvent('biu:open-session', { agentId: item.id, keepUrl: true })
         } else {
           emitAppEvent('biu:expand-chat')
         }

@@ -1,5 +1,5 @@
 import { t } from '@biu/public-i18n'
-import { mergeContentEditFiles } from '@biu/types/session'
+import { mergeContentEditFiles, type MessageSender } from '@biu/types/session'
 import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.ts'
 
 ensureSessionViewLocales()
@@ -19,7 +19,7 @@ export type SessionEvent = {
       type: 'user/message'
       text: string
       kind?: string
-      sender?: { type: 'user' } | { type: 'session'; sessionId: string }
+      sender?: MessageSender | { type: 'session'; agentId?: string; sessionId: string }
       images?: Array<{ name: string; mime: string; url: string }>
     }
   | {
@@ -117,8 +117,8 @@ export type ChatNode =
       kindTag?: string
       ts?: number
       images?: Array<{ name: string; mime: string; url: string }>
-      /** 缺省 / user = 真人；session = Live 等其它会话派工 */
-      sender?: { type: 'user' } | { type: 'session'; sessionId: string }
+      /** 缺省 / user = 真人；session / agent = Live 等其它代理派工 */
+      sender?: { type: 'user' } | { type: 'session'; agentId: string } | { type: 'agent'; agentId: string }
     }
   | {
       id: string
@@ -161,6 +161,16 @@ export interface DerivedMessage {
   content?: string | null
   tool_calls?: Array<{ id: string; type: string; function: { name: string; arguments: string } }>
   tool_call_id?: string
+}
+
+function normalizeUserSender(
+  sender: Extract<SessionEvent, { type: 'user/message' }>['sender'],
+): Extract<ChatNode, { kind: 'user' }>['sender'] {
+  if (!sender) return undefined
+  if (sender.type === 'user') return { type: 'user' }
+  if (sender.type === 'agent') return { type: 'agent', agentId: sender.agentId }
+  const agentId = sender.agentId ?? sender.sessionId
+  return agentId ? { type: 'session', agentId } : undefined
 }
 
 export function projectNodes(events: SessionEvent[]): ChatNode[] {
@@ -377,13 +387,14 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
       }
     } else if (event.type === 'user/message') {
       flushReply(undefined, true)
+      const sender = normalizeUserSender(event.sender)
       nodes.push({
         id: `u-${event.seq}`,
         kind: 'user',
         text: typeof event.text === 'string' ? event.text : '',
         kindTag: event.kind,
         ts: event.ts,
-        ...(event.sender ? { sender: event.sender } : {}),
+        ...(sender ? { sender } : {}),
         ...(event.images?.length ? { images: event.images } : {}),
       })
     } else if (event.type === 'assistant/chunk') {
@@ -748,7 +759,7 @@ function sameChatNode(a: ChatNode, b: ChatNode): ChatNode | null {
     const bs = b.sender
     if (as !== bs) {
       if (!as || !bs || as.type !== bs.type) return null
-      if (as.type === 'session' && bs.type === 'session' && as.sessionId !== bs.sessionId) return null
+      if (as.type !== 'user' && bs.type !== 'user' && as.agentId !== bs.agentId) return null
     }
     const ai = a.images
     const bi = b.images

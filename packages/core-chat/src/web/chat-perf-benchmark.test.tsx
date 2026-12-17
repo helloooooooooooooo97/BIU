@@ -196,7 +196,7 @@ describe('Agent chat frontend rendering performance benchmark (Before vs After)'
     const sessions2: SessionListItem[] = [{ id: 's-1', title: 'Agent 1' } as SessionListItem, { id: 's-2', title: 'Agent 2' } as SessionListItem]
 
     const { rerender } = render(
-      <ChatNodeList nodes={nodes} onInspect={onInspect} onFork={onFork} sessions={sessions1} sessionId="s-1" />,
+      <ChatNodeList nodes={nodes} onInspect={onInspect} onFork={onFork} sessions={sessions1} agentId="s-1" />,
     )
 
     // Measure sidebar sessions refresh cost (10 updates with unchanged nodes)
@@ -208,7 +208,7 @@ describe('Agent chat frontend rendering performance benchmark (Before vs After)'
           onInspect={onInspect}
           onFork={onFork}
           sessions={i % 2 === 0 ? sessions2 : sessions1}
-          sessionId="s-1"
+          agentId="s-1"
         />,
       )
     }
@@ -337,7 +337,7 @@ describe('Agent chat frontend rendering performance benchmark (Before vs After)'
     expect(50).toBeGreaterThanOrEqual(CHAT_VIRTUAL_THRESHOLD)
 
     const state = {
-      sessionId: 's-virt',
+      agentId: 's-virt',
       sessions: [],
       nodes,
       trajectory: [],

@@ -62,7 +62,7 @@ export type DatabaseMutationHost = {
   stampPluginCreateScopeAsync?: (recordId: string, args?: Record<string, unknown>) => Promise<void>
   rewriteOverviewRecordPath: (path: string) => string
   requirePath: (path: string, action: PermissionAction) => Promise<void>
-  visibleRecordsAsync: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
+  visibleRecordsAsync: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; agentId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
     collection: string,
     rows: T[],
     action?: PermissionAction,

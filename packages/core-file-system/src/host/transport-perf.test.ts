@@ -593,7 +593,7 @@ test('Benchmark 5: WS streaming tool/call delta (O(N^2) -> O(N)) & assistant/chu
     acc += piece
     // BEFORE: full accumulated arguments on every chunk
     legacyToolBytes += Buffer.byteLength(
-      JSON.stringify({ type: 'session', payload: { sessionId: 's1', event: { type: 'tool/call', id: 'tc1', name: 'fs_write', arguments: acc, partial: true, seq: 1 } } }),
+      JSON.stringify({ type: 'session', payload: { agentId: 's1', event: { type: 'tool/call', id: 'tc1', name: 'fs_write', arguments: acc, partial: true, seq: 1 } } }),
       'utf8',
     )
     // AFTER: first chunk sends full, subsequent partial chunks send argumentsDelta suffix
@@ -601,7 +601,7 @@ test('Benchmark 5: WS streaming tool/call delta (O(N^2) -> O(N)) & assistant/chu
       i === 0
         ? { type: 'tool/call', id: 'tc1', name: 'fs_write', arguments: acc, partial: true, seq: 1 }
         : { type: 'tool/call', id: 'tc1', name: 'fs_write', arguments: '', argumentsDelta: acc.slice(prev.length), partial: true, seq: 1 }
-    deltaToolBytes += Buffer.byteLength(JSON.stringify({ type: 'session', payload: { sessionId: 's1', event: wire } }), 'utf8')
+    deltaToolBytes += Buffer.byteLength(JSON.stringify({ type: 'session', payload: { agentId: 's1', event: wire } }), 'utf8')
     reconstructed = 'argumentsDelta' in wire && wire.argumentsDelta ? reconstructed + wire.argumentsDelta : wire.arguments
   }
   assert.equal(reconstructed, acc)
@@ -618,12 +618,12 @@ test('Benchmark 5: WS streaming tool/call delta (O(N^2) -> O(N)) & assistant/chu
 
   let uncoalescedBytes = 0
   for (let i = 0; i < 100; i++) {
-    const ev = { sessionId: 'sess-1', event: { type: 'assistant/chunk', text: `tok${i} `, seq: i + 1, ts: 1000 + i } }
+    const ev = { agentId: 'sess-1', event: { type: 'assistant/chunk', text: `tok${i} `, seq: i + 1, ts: 1000 + i } }
     uncoalescedBytes += Buffer.byteLength(JSON.stringify({ type: 'session', payload: ev, ts: 1000 + i }), 'utf8')
     fakeHttp.enqueueSessionEvent(ev, 25)
   }
   // Non-chunk event forces immediate ordered flush of buffered chunk first
-  fakeHttp.enqueueSessionEvent({ sessionId: 'sess-1', event: { type: 'assistant/message', text: 'done', seq: 101, ts: 2000 } }, 25)
+  fakeHttp.enqueueSessionEvent({ agentId: 'sess-1', event: { type: 'assistant/message', text: 'done', seq: 101, ts: 2000 } }, 25)
 
   assert.equal(sentFrames.length, 2)
   const chunkFrame = sentFrames[0]!.payload as { event: { type: string; text: string; seq: number } }

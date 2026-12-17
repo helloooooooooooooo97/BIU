@@ -52,7 +52,7 @@ test('EmbeddedChatComposer /slash suggestion supports ArrowDown, IME guard, Esca
 
   const sent: Array<{ text: string; extraTools?: string[] }> = []
   const target: ChatComposerTarget = {
-    sessionId: 'sess-slash',
+    agentId: 'sess-slash',
     pending: false,
     inbox: [],
     send: async (text, _kind, extraTools) => {

@@ -17,12 +17,12 @@ export class SessionChunkCoalescer {
     return this.sessionChunkBuffers.size
   }
 
-  /** Flush any buffered assistant/chunk for `sessionId` immediately before non-chunk events. */
-  flush(sessionId: string): void {
-    const entry = this.sessionChunkBuffers.get(sessionId)
+  /** Flush any buffered assistant/chunk for `agentId` immediately before non-chunk events. */
+  flush(agentId: string): void {
+    const entry = this.sessionChunkBuffers.get(agentId)
     if (!entry) return
     clearTimeout(entry.timer)
-    this.sessionChunkBuffers.delete(sessionId)
+    this.sessionChunkBuffers.delete(agentId)
     this.dispatchBroadcast(
       'session',
       { ...entry.payload, event: entry.event },
@@ -38,17 +38,24 @@ export class SessionChunkCoalescer {
       return
     }
     const rec = payload as Record<string, unknown>
-    const sessionId = typeof rec.sessionId === 'string' ? rec.sessionId : ''
+    const agentId =
+      typeof rec.agentId === 'string' && rec.agentId
+        ? rec.agentId
+        : typeof rec.sessionId === 'string'
+          ? rec.sessionId
+          : ''
+    const normalizedPayload =
+      agentId && !(typeof rec.agentId === 'string' && rec.agentId) ? { ...rec, agentId } : rec
     const ev = rec.event && typeof rec.event === 'object' ? (rec.event as Record<string, unknown>) : null
-    if (!sessionId || !ev || ev.type !== 'assistant/chunk' || typeof ev.text !== 'string' || coalesceMs <= 0) {
-      if (sessionId) this.flush(sessionId)
-      this.dispatchBroadcast('session', payload)
+    if (!agentId || !ev || ev.type !== 'assistant/chunk' || typeof ev.text !== 'string' || coalesceMs <= 0) {
+      if (agentId) this.flush(agentId)
+      this.dispatchBroadcast('session', normalizedPayload)
       return
     }
     const wsId = (typeof rec.workspaceId === 'string' ? rec.workspaceId : '') || currentRequestWorkspaceId()
     const acctId = (typeof rec.accountId === 'string' ? rec.accountId : '') || currentAccountId()
     const channel = typeof ev.channel === 'string' ? ev.channel : undefined
-    const existing = this.sessionChunkBuffers.get(sessionId)
+    const existing = this.sessionChunkBuffers.get(agentId)
     if (existing) {
       if (existing.event.channel === channel && existing.workspaceId === wsId && existing.accountId === acctId) {
         existing.event.text += ev.text
@@ -56,14 +63,14 @@ export class SessionChunkCoalescer {
         if (typeof ev.ts === 'number') existing.event.ts = ev.ts
         return
       }
-      this.flush(sessionId)
+      this.flush(agentId)
     }
     const timer = setTimeout(() => {
-      this.flush(sessionId)
+      this.flush(agentId)
     }, coalesceMs)
     timer.unref?.()
-    this.sessionChunkBuffers.set(sessionId, {
-      payload: rec,
+    this.sessionChunkBuffers.set(agentId, {
+      payload: normalizedPayload,
       event: {
         type: 'assistant/chunk',
         text: ev.text,

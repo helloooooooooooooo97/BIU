@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'vitest'
 import { Context, Service } from 'cordis'
-import { runWithAccount, runWithRequestWorkspace, runWithSession } from './data-paths.ts'
+import { runWithAccount, runWithAgent, runWithRequestWorkspace } from './data-paths.ts'
 import {
   CLOUD_VIRTUAL_ROOT,
   cloudUserWorkRoot,
@@ -161,7 +161,7 @@ test('resolveExecutionRoot works with fs, in cloud profiles without fs, and with
 
     await createCloudFolder('ws-9', 'acct-9', CLOUD_VIRTUAL_ROOT, 'demo-app', home)
     const boundRoot = runWithRequestWorkspace('ws-9', () =>
-      runWithAccount('acct-9', () => runWithSession('sess-proj', () => resolveExecutionRoot(ctxCloud))),
+      runWithAccount('acct-9', () => runWithAgent('sess-proj', () => resolveExecutionRoot(ctxCloud))),
     )
     assert.ok(boundRoot.endsWith(join('workspaces', 'ws-9', 'users', 'acct-9', 'work', 'demo-app')))
 

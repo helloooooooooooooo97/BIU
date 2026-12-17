@@ -89,7 +89,7 @@ test('POST /api/db/action forwards X-Biu-Locale and Accept-Language into prompt 
   assert.equal(res1.status, 200)
   assert.deepEqual(res1.payload, {
     ok: true,
-    result: { ok: true, sessionId: 'ag-1', title: 'Quick Helper' },
+    result: { ok: true, agentId: 'ag-1', title: 'Quick Helper' },
   })
 
   const res2 = await invoke(

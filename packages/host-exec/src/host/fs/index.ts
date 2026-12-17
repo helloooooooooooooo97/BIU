@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path'
 import { Service, type Context } from 'cordis'
-import { currentSessionId } from '@biu/host-sessions/scope'
+import { currentAgentId } from '@biu/host-sessions/scope'
 import { cloudUserWorkRoot, resolveCloudProjectSync } from '@biu/host-runtime/cloud-folders'
 import { currentPromptLocale } from '@biu/host-runtime/data-paths'
 import { getSessionsPort } from '@biu/host-runtime/ports'
@@ -54,9 +54,9 @@ export class FsService extends Service {
   }
 
   private sessionProjectRawPath() {
-    const sessionId = currentSessionId()
-    if (!sessionId) return null
-    const path = getSessionsPort(this.ctx)?.peek?.(sessionId)?.project?.path
+    const agentId = currentAgentId()
+    if (!agentId) return null
+    const path = getSessionsPort(this.ctx)?.peek?.(agentId)?.project?.path
     return path ? String(path).trim() || null : null
   }
 
@@ -238,9 +238,9 @@ export function apply(ctx: Context, config: { root?: string } = {}) {
 
   ctx.inject(['systemPrompt', 'sessions'], (inner) => {
     inner.systemPrompt.register('session.project', () => {
-      const sessionId = currentSessionId()
-      if (!sessionId) return ''
-      const project = inner.sessions.peek(sessionId)?.project
+      const agentId = currentAgentId()
+      if (!agentId) return ''
+      const project = inner.sessions.peek(agentId)?.project
       if (!project?.path) return ''
       const isEn = currentPromptLocale() === 'en-US'
       if (getRuntimePolicy().isolateWorkspaceDirs) {

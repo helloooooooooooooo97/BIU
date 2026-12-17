@@ -23,11 +23,11 @@ export const inject = ['chat', 'sessions', 'tools', 'llm']
 
 export function apply(ctx: Context) {
   const chat = getChatPort(ctx) ?? (ctx as unknown as { chat?: ChatServicePort }).chat
-  registerChannelRoutes(ctx, (sessionId) => {
+  registerChannelRoutes(ctx, (agentId) => {
     const port = chat ?? getChatPort(ctx)
     if (!port?.resolveLlm) {
       throw new Error('chat service unavailable')
     }
-    return port.resolveLlm<LlmConfig>(sessionId)
+    return port.resolveLlm<LlmConfig>(agentId)
   })
 }

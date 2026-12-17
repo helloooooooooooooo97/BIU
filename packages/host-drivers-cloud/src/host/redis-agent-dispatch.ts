@@ -37,7 +37,7 @@ export interface RedisAgentDispatchConfig {
 
 interface DispatchJobPayload {
   jobId: string
-  sessionId: string
+  agentId: string
   prompt: string
   workspaceId?: string
   accountId?: string
@@ -49,12 +49,12 @@ interface DispatchJobPayload {
 
 interface DispatchReplyPayload {
   ok: boolean
-  result?: { text: string; sessionId: string; steps?: number }
+  result?: { text: string; agentId: string; steps?: number }
   error?: string
 }
 
 interface DispatchCancelPayload {
-  sessionId: string
+  agentId: string
   ts: number
 }
 
@@ -99,7 +99,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
   private slotWaiters: Array<() => void> = []
   private pendingDispatches = new Map<string, (err: Error) => void>()
   private replyHandlers = new Map<string, (raw: string) => void>()
-  private activeJobsBySession = new Map<string, Set<string>>()
+  private activeJobsByAgent = new Map<string, Set<string>>()
   private cancelledJobIds = new Set<string>()
   private lastEventTs = 0
 
@@ -266,12 +266,12 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     return `${this.prefix}dispatch:cancel`
   }
 
-  private cancelTsKey(sessionId: string) {
-    return `${this.prefix}dispatch:cancel-ts:${sessionId}`
+  private cancelTsKey(agentId: string) {
+    return `${this.prefix}dispatch:cancel-ts:${agentId}`
   }
 
-  private lockKey(sessionId: string) {
-    return `${this.prefix}dispatch:lock:${sessionId}`
+  private lockKey(agentId: string) {
+    return `${this.prefix}dispatch:lock:${agentId}`
   }
 
   private nextMonotonicTs(): number {
@@ -279,36 +279,36 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     return this.lastEventTs
   }
 
-  private trackActiveJob(sessionId: string, jobId: string): void {
-    let set = this.activeJobsBySession.get(sessionId)
+  private trackActiveJob(agentId: string, jobId: string): void {
+    let set = this.activeJobsByAgent.get(agentId)
     if (!set) {
       set = new Set()
-      this.activeJobsBySession.set(sessionId, set)
+      this.activeJobsByAgent.set(agentId, set)
     }
     set.add(jobId)
   }
 
-  private untrackActiveJob(sessionId: string, jobId: string): void {
-    const set = this.activeJobsBySession.get(sessionId)
+  private untrackActiveJob(agentId: string, jobId: string): void {
+    const set = this.activeJobsByAgent.get(agentId)
     if (set) {
       set.delete(jobId)
-      if (set.size === 0) this.activeJobsBySession.delete(sessionId)
+      if (set.size === 0) this.activeJobsByAgent.delete(agentId)
     }
     this.cancelledJobIds.delete(jobId)
   }
 
-  private markSessionActiveJobsCancelled(sessionId: string): void {
-    const set = this.activeJobsBySession.get(sessionId)
+  private markAgentActiveJobsCancelled(agentId: string): void {
+    const set = this.activeJobsByAgent.get(agentId)
     if (!set) return
     for (const jobId of set) {
       this.cancelledJobIds.add(jobId)
     }
   }
 
-  private async isCancelledByTombstone(sessionId: string, enqueuedAt: number): Promise<boolean> {
+  private async isCancelledByTombstone(agentId: string, enqueuedAt: number): Promise<boolean> {
     if (this.disposed) return false
     try {
-      const raw = await this.cmd.get(this.cancelTsKey(sessionId))
+      const raw = await this.cmd.get(this.cancelTsKey(agentId))
       if (!raw) return false
       const cancelTs = Number(raw)
       return Number.isFinite(cancelTs) && cancelTs >= enqueuedAt
@@ -318,29 +318,29 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
   }
 
   private handleCancelMessage(raw: string): void {
-    let payload: DispatchCancelPayload
+    let payload: { agentId?: unknown; sessionId?: unknown; ts?: unknown }
     try {
-      payload = JSON.parse(raw) as DispatchCancelPayload
+      payload = JSON.parse(raw) as { agentId?: unknown; sessionId?: unknown; ts?: unknown }
     } catch {
       return
     }
-    const id = String(payload?.sessionId ?? '').trim()
+    const id = String(payload?.agentId ?? payload?.sessionId ?? '').trim()
     if (!id) return
-    this.markSessionActiveJobsCancelled(id)
+    this.markAgentActiveJobsCancelled(id)
     getAgentsPort(this.ctx)?.get?.(id)?.cancel?.()
   }
 
   async dispatchSessionTurn(input: {
-    sessionId: string
+    agentId: string
     prompt: string
     workspaceId?: string
     accountId?: string
     locale?: string
     traceId?: string
     clientRoute?: string
-  }): Promise<{ text: string; sessionId: string; steps?: number }> {
-    const sessionId = String(input.sessionId ?? '').trim()
-    if (!sessionId) throw new Error('sessionId is required to dispatch agent turn')
+  }): Promise<{ text: string; agentId: string; steps?: number }> {
+    const agentId = String(input.agentId ?? '').trim()
+    if (!agentId) throw new Error('agentId is required to dispatch agent turn')
     if (this.disposed) throw new Error('RedisAgentDispatchDriver has been disposed')
 
     const activeTrace = getObservabilityPort(this.ctx)?.currentTrace?.()
@@ -352,7 +352,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
       if (agents && (typeof agents.get === 'function' || typeof agents.create === 'function')) {
         return this.executeTurnWithLocalFallbackLock({
           ...input,
-          sessionId,
+          agentId,
           ...(traceId ? { traceId } : {}),
           ...(clientRoute ? { clientRoute } : {}),
         })
@@ -363,7 +363,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     const replyCh = this.replyChannel(jobId)
     const job: DispatchJobPayload = {
       jobId,
-      sessionId,
+      agentId,
       prompt: input.prompt,
       workspaceId: input.workspaceId,
       accountId: input.accountId,
@@ -376,7 +376,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     let settled = false
     let timer: ReturnType<typeof setTimeout> | null = null
 
-    const resultPromise = new Promise<{ text: string; sessionId: string; steps?: number }>((resolve, reject) => {
+    const resultPromise = new Promise<{ text: string; agentId: string; steps?: number }>((resolve, reject) => {
       const settle = (fn: () => void) => {
         if (settled) return
         settled = true
@@ -390,19 +390,33 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
 
       this.pendingDispatches.set(jobId, (err) => settle(() => reject(err)))
       this.replyHandlers.set(replyCh, (raw) => {
-        let parsed: DispatchReplyPayload
+        let parsed: {
+          ok?: boolean
+          result?: { text?: unknown; agentId?: unknown; sessionId?: unknown; steps?: unknown }
+          error?: string
+        }
         try {
-          parsed = JSON.parse(raw) as DispatchReplyPayload
+          parsed = JSON.parse(raw) as typeof parsed
         } catch {
           settle(() => reject(new Error(`invalid dispatch reply payload for job ${jobId}`)))
           return
         }
-        if (parsed.ok && parsed.result) settle(() => resolve(parsed.result!))
-        else settle(() => reject(new Error(parsed.error || `agent worker failed for session ${sessionId}`)))
+        if (parsed.ok && parsed.result) {
+          const resolvedAgentId = String(parsed.result.agentId ?? parsed.result.sessionId ?? agentId).trim() || agentId
+          settle(() =>
+            resolve({
+              text: String(parsed.result!.text ?? ''),
+              agentId: resolvedAgentId,
+              ...(typeof parsed.result!.steps === 'number' ? { steps: parsed.result!.steps } : {}),
+            }),
+          )
+        } else {
+          settle(() => reject(new Error(parsed.error || `agent worker failed for agent ${agentId}`)))
+        }
       })
 
       timer = setTimeout(() => {
-        settle(() => reject(new Error(`agent dispatch timed out after ${this.dispatchTimeoutMs}ms (session=${sessionId})`)))
+        settle(() => reject(new Error(`agent dispatch timed out after ${this.dispatchTimeoutMs}ms (agent=${agentId})`)))
       }, this.dispatchTimeoutMs)
       timer.unref?.()
     })
@@ -425,17 +439,17 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     }
   }
 
-  async cancelSessionTurn(sessionId: string): Promise<boolean> {
-    const id = String(sessionId ?? '').trim()
+  async cancelSessionTurn(agentId: string): Promise<boolean> {
+    const id = String(agentId ?? '').trim()
     if (!id) return false
 
-    this.markSessionActiveJobsCancelled(id)
+    this.markAgentActiveJobsCancelled(id)
     const localHandle = getAgentsPort(this.ctx)?.get?.(id)
     localHandle?.cancel?.()
     if (this.disposed) return Boolean(localHandle)
 
     const ts = this.nextMonotonicTs()
-    const signal: DispatchCancelPayload = { sessionId: id, ts }
+    const signal: DispatchCancelPayload = { agentId: id, ts }
     try {
       await this.cmd.set(this.cancelTsKey(id), String(ts), 'PX', CANCEL_TOMBSTONE_TTL_MS)
     } catch {
@@ -476,15 +490,27 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
 
       if (!popped || typeof popped[1] !== 'string') continue
 
-      let job: DispatchJobPayload
+      let rawJob: Partial<DispatchJobPayload> & { sessionId?: unknown }
       try {
-        job = JSON.parse(popped[1]) as DispatchJobPayload
+        rawJob = JSON.parse(popped[1]) as Partial<DispatchJobPayload> & { sessionId?: unknown }
       } catch {
         this.errorCount += 1
         logger.warn('worker skipped malformed dispatch job payload')
         continue
       }
-      if (!job?.jobId || !job?.sessionId) continue
+      const jobAgentId = String(rawJob?.agentId ?? rawJob?.sessionId ?? '').trim()
+      if (!rawJob?.jobId || !jobAgentId) continue
+      const job: DispatchJobPayload = {
+        jobId: rawJob.jobId,
+        agentId: jobAgentId,
+        prompt: String(rawJob.prompt ?? ''),
+        workspaceId: rawJob.workspaceId,
+        accountId: rawJob.accountId,
+        ...(rawJob.locale ? { locale: rawJob.locale } : {}),
+        ...(rawJob.traceId ? { traceId: rawJob.traceId } : {}),
+        ...(rawJob.clientRoute ? { clientRoute: rawJob.clientRoute } : {}),
+        enqueuedAt: typeof rawJob.enqueuedAt === 'number' ? rawJob.enqueuedAt : Date.now(),
+      }
 
       this.dequeuedCount += 1
       this.activeJobs += 1
@@ -494,9 +520,9 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     }
   }
 
-  private async acquireSessionLock(sessionId: string, owner: string): Promise<boolean> {
+  private async acquireSessionLock(agentId: string, owner: string): Promise<boolean> {
     const deadline = Date.now() + Math.min(this.dispatchTimeoutMs, 60_000)
-    const key = this.lockKey(sessionId)
+    const key = this.lockKey(agentId)
     while (!this.disposed) {
       const res = await this.cmd.set(key, owner, 'PX', this.lockTtlMs, 'NX')
       if (res === 'OK') return true
@@ -506,31 +532,31 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     return false
   }
 
-  private async releaseSessionLock(sessionId: string, owner: string): Promise<void> {
+  private async releaseSessionLock(agentId: string, owner: string): Promise<void> {
     if (this.disposed) return
     try {
-      await this.cmd.eval(RELEASE_LOCK_LUA, 1, this.lockKey(sessionId), owner)
+      await this.cmd.eval(RELEASE_LOCK_LUA, 1, this.lockKey(agentId), owner)
     } catch {
       // Ignore release failures during shutdown
     }
   }
 
-  private async renewSessionLock(sessionId: string, owner: string): Promise<boolean> {
+  private async renewSessionLock(agentId: string, owner: string): Promise<boolean> {
     if (this.disposed) return false
     try {
-      const res = await this.cmd.eval(RENEW_LOCK_LUA, 1, this.lockKey(sessionId), owner, this.lockTtlMs)
+      const res = await this.cmd.eval(RENEW_LOCK_LUA, 1, this.lockKey(agentId), owner, this.lockTtlMs)
       return Number(res) === 1
     } catch {
       return false
     }
   }
 
-  private startLockLeaseRenewal(sessionId: string, owner: string): () => void {
+  private startLockLeaseRenewal(agentId: string, owner: string): () => void {
     const renewIntervalMs = Math.max(MIN_LOCK_RENEW_INTERVAL_MS, Math.floor(this.lockTtlMs / 3))
     let stopped = false
     const timer = setInterval(() => {
       if (stopped || this.disposed) return
-      void this.renewSessionLock(sessionId, owner).catch(() => undefined)
+      void this.renewSessionLock(agentId, owner).catch(() => undefined)
     }, renewIntervalMs)
     timer.unref?.()
     return () => {
@@ -540,45 +566,45 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
   }
 
   private async executeTurnWithLocalFallbackLock(input: {
-    sessionId: string
+    agentId: string
     prompt: string
     workspaceId?: string
     accountId?: string
     locale?: string
     traceId?: string
     clientRoute?: string
-  }): Promise<{ text: string; sessionId: string; steps?: number }> {
+  }): Promise<{ text: string; agentId: string; steps?: number }> {
     const owner = `local:${randomUUID()}`
     const enqueuedAt = this.nextMonotonicTs()
     let lockAcquired = false
     let stopRenewal: (() => void) | null = null
-    this.trackActiveJob(input.sessionId, owner)
+    this.trackActiveJob(input.agentId, owner)
     try {
       const status = (this.cmd as unknown as { status?: string }).status
       const redisDisconnected = status === 'end' || status === 'close'
       if (!redisDisconnected) {
         let redisFailed = false
         try {
-          lockAcquired = await this.acquireSessionLock(input.sessionId, owner)
+          lockAcquired = await this.acquireSessionLock(input.agentId, owner)
         } catch {
           // Redis unreachable during local fallback: degrade gracefully to local execution.
           redisFailed = true
         }
         if (!redisFailed && !lockAcquired) {
-          throw new Error(`could not acquire distributed session lock for ${input.sessionId}`)
+          throw new Error(`could not acquire distributed session lock for ${input.agentId}`)
         }
       }
-      if (this.cancelledJobIds.has(owner) || (await this.isCancelledByTombstone(input.sessionId, enqueuedAt))) {
-        return { text: '', sessionId: input.sessionId, steps: 0 }
+      if (this.cancelledJobIds.has(owner) || (await this.isCancelledByTombstone(input.agentId, enqueuedAt))) {
+        return { text: '', agentId: input.agentId, steps: 0 }
       }
       if (lockAcquired) {
-        stopRenewal = this.startLockLeaseRenewal(input.sessionId, owner)
+        stopRenewal = this.startLockLeaseRenewal(input.agentId, owner)
       }
       return await this.executeTurnLocally({ ...input, jobId: owner })
     } finally {
-      this.untrackActiveJob(input.sessionId, owner)
+      this.untrackActiveJob(input.agentId, owner)
       stopRenewal?.()
-      if (lockAcquired) await this.releaseSessionLock(input.sessionId, owner)
+      if (lockAcquired) await this.releaseSessionLock(input.agentId, owner)
     }
   }
 
@@ -587,38 +613,38 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     let lockAcquired = false
     let stopRenewal: (() => void) | null = null
     // Register active job BEFORE lock acquisition so cancels arriving while queued or waiting for lock are never lost.
-    this.trackActiveJob(job.sessionId, job.jobId)
+    this.trackActiveJob(job.agentId, job.jobId)
     try {
-      if (this.cancelledJobIds.has(job.jobId) || (await this.isCancelledByTombstone(job.sessionId, job.enqueuedAt))) {
+      if (this.cancelledJobIds.has(job.jobId) || (await this.isCancelledByTombstone(job.agentId, job.enqueuedAt))) {
         await this.publishReply(replyCh, {
           ok: true,
-          result: { text: '', sessionId: job.sessionId, steps: 0 },
+          result: { text: '', agentId: job.agentId, steps: 0 },
         })
         return
       }
 
-      lockAcquired = await this.acquireSessionLock(job.sessionId, job.jobId)
+      lockAcquired = await this.acquireSessionLock(job.agentId, job.jobId)
       if (!lockAcquired) {
         this.errorCount += 1
         await this.publishReply(replyCh, {
           ok: false,
-          error: `could not acquire distributed session lock for ${job.sessionId}`,
+          error: `could not acquire distributed session lock for ${job.agentId}`,
         })
         return
       }
 
-      if (this.cancelledJobIds.has(job.jobId) || (await this.isCancelledByTombstone(job.sessionId, job.enqueuedAt))) {
+      if (this.cancelledJobIds.has(job.jobId) || (await this.isCancelledByTombstone(job.agentId, job.enqueuedAt))) {
         await this.publishReply(replyCh, {
           ok: true,
-          result: { text: '', sessionId: job.sessionId, steps: 0 },
+          result: { text: '', agentId: job.agentId, steps: 0 },
         })
         return
       }
 
-      stopRenewal = this.startLockLeaseRenewal(job.sessionId, job.jobId)
+      stopRenewal = this.startLockLeaseRenewal(job.agentId, job.jobId)
       const result = await this.executeTurnLocally({
         jobId: job.jobId,
-        sessionId: job.sessionId,
+        agentId: job.agentId,
         prompt: job.prompt,
         workspaceId: job.workspaceId,
         accountId: job.accountId,
@@ -631,9 +657,9 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
       this.errorCount += 1
       await this.publishReply(replyCh, { ok: false, error: error instanceof Error ? error.message : String(error) })
     } finally {
-      this.untrackActiveJob(job.sessionId, job.jobId)
+      this.untrackActiveJob(job.agentId, job.jobId)
       stopRenewal?.()
-      if (lockAcquired) await this.releaseSessionLock(job.sessionId, job.jobId)
+      if (lockAcquired) await this.releaseSessionLock(job.agentId, job.jobId)
     }
   }
 
@@ -648,14 +674,14 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
 
   private async executeTurnLocally(input: {
     jobId: string
-    sessionId: string
+    agentId: string
     prompt: string
     workspaceId?: string
     accountId?: string
     locale?: string
     traceId?: string
     clientRoute?: string
-  }): Promise<{ text: string; sessionId: string; steps?: number }> {
+  }): Promise<{ text: string; agentId: string; steps?: number }> {
     const agents = getAgentsPort(this.ctx)
     if (!agents || (typeof agents.get !== 'function' && typeof agents.create !== 'function')) {
       throw new Error('agents service is not available on this host')
@@ -663,21 +689,21 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
 
     const execute = async () => {
       if (this.cancelledJobIds.has(input.jobId)) {
-        return { text: '', sessionId: input.sessionId, steps: 0 }
+        return { text: '', agentId: input.agentId, steps: 0 }
       }
-      const existing = agents.get?.(input.sessionId)
-      const handle = existing && typeof existing.send === 'function' ? existing : await agents.create?.(input.sessionId)
+      const existing = agents.get?.(input.agentId)
+      const handle = existing && typeof existing.send === 'function' ? existing : await agents.create?.(input.agentId)
       if (!handle || typeof handle.send !== 'function') {
-        throw new Error(`unable to resolve agent handle for session: ${input.sessionId}`)
+        throw new Error(`unable to resolve agent handle for agent: ${input.agentId}`)
       }
       if (this.cancelledJobIds.has(input.jobId)) {
         handle.cancel?.()
-        return { text: '', sessionId: handle.sessionId || input.sessionId, steps: 0 }
+        return { text: '', agentId: handle.agentId || input.agentId, steps: 0 }
       }
       const turn = await handle.send(input.prompt, input.locale ? { locale: input.locale } : undefined)
       return {
         text: String(turn?.text ?? ''),
-        sessionId: handle.sessionId || input.sessionId,
+        agentId: handle.agentId || input.agentId,
         ...(Array.isArray(turn?.steps) ? { steps: turn.steps.length } : {}),
       }
     }

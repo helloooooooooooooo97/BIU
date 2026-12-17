@@ -79,9 +79,9 @@ export interface BiuEventMap {
   'biu:starred-change': StarredChangeEventDetail | undefined
 
   // Session, channel & chat
-  'biu:open-session': { sessionId: string; keepUrl?: boolean }
+  'biu:open-session': { agentId: string; keepUrl?: boolean }
   'biu:open-channel': { channelId: string; keepUrl?: boolean }
-  'biu:session-missing': { sessionId: string }
+  'biu:session-missing': { agentId: string }
   'biu:expand-chat': undefined
   'biu:overlay-closed': undefined
   'biu:composer-focus': Record<string, unknown> | undefined

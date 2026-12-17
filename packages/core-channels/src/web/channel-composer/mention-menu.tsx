@@ -114,7 +114,7 @@ export function ChannelMentionMenu({
                     opt.kind === 'agent' ? (
                       <SidebarMascot
                         size={18}
-                        sessionId={opt.id}
+                        agentId={opt.id}
                         identity={resolveSessionMascot(opt.id, opt.mascot)}
                         animate={false}
                         title=""

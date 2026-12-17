@@ -1,6 +1,6 @@
 /** 发送回合时的界面快照。随本回合 user/message 投影给模型，不写进用户原文、不污染 system/prompt。 */
 export type LiveUiContext = {
-  sessionId?: string
+  agentId?: string
   sessionTitle?: string
   route?: string
   inspectorTab?: string
@@ -21,7 +21,7 @@ export function sanitizeLiveUiContext(raw: unknown): LiveUiContext | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const src = raw as Record<string, unknown>
   const next: LiveUiContext = {}
-  const sessionId = clip(src.sessionId, 80)
+  const agentId = clip(src.agentId ?? src.sessionId, 80)
   const sessionTitle = clip(src.sessionTitle, 80)
   const route = clip(src.route, 240)
   const inspectorTab = clip(src.inspectorTab, 160)
@@ -30,7 +30,7 @@ export function sanitizeLiveUiContext(raw: unknown): LiveUiContext | undefined {
   const focusTitle = clip(src.focusTitle, 80)
   const caretLine = Number(src.caretLine)
   const caretInsert = Number(src.caretInsert)
-  if (sessionId) next.sessionId = sessionId
+  if (agentId) next.agentId = agentId
   if (sessionTitle) next.sessionTitle = sessionTitle
   if (route) next.route = route
   if (inspectorTab) next.inspectorTab = inspectorTab
@@ -56,9 +56,9 @@ export function formatLiveUiContext(ctx: LiveUiContext | undefined, locale?: str
     const lines: string[] = [
       'Current UI (live viewport snapshot when sent, not what the user explicitly picked; picked targets are in <pick>.)',
     ]
-    if (live.sessionId || live.sessionTitle) {
+    if (live.agentId || live.sessionTitle) {
       const name = live.sessionTitle || '(untitled)'
-      const id = live.sessionId ? ` id=${live.sessionId}` : ''
+      const id = live.agentId ? ` id=${live.agentId}` : ''
       lines.push(`- Primary agent: ${name}${id}`)
     }
     if (live.route) lines.push(`- Route: ${live.route}`)
@@ -81,9 +81,9 @@ export function formatLiveUiContext(ctx: LiveUiContext | undefined, locale?: str
   const lines: string[] = [
     '当前界面（发送时的动态画面，不是用户点名的对象。点名对象在 <pick> 里。）',
   ]
-  if (live.sessionId || live.sessionTitle) {
+  if (live.agentId || live.sessionTitle) {
     const name = live.sessionTitle || '（未命名）'
-    const id = live.sessionId ? ` id=${live.sessionId}` : ''
+    const id = live.agentId ? ` id=${live.agentId}` : ''
     lines.push(`- 主代理：${name}${id}`)
   }
   if (live.route) lines.push(`- 路由：${live.route}`)

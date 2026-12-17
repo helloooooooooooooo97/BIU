@@ -172,16 +172,16 @@ test('LocalAgentDispatchDriver dispatches turns via agents port with tenant scop
 
   // Missing agents service fails cleanly
   await assert.rejects(
-    () => dispatch.dispatchSessionTurn({ sessionId: 'sess-1', prompt: 'hello' }),
+    () => dispatch.dispatchSessionTurn({ agentId: 'sess-1', prompt: 'hello' }),
     /agents service is not available/,
   )
   assert.equal(dispatch.cancelSessionTurn?.('sess-1'), false)
 
   // Provide a lightweight mock agents service
-  const seen: Array<{ sessionId: string; prompt: string; accountId: string; workspaceId: string }> = []
+  const seen: Array<{ agentId: string; prompt: string; accountId: string; workspaceId: string }> = []
   let cancelledCount = 0
   const handles = new Map<string, {
-    sessionId: string
+    agentId: string
     send: (text: string) => Promise<{ text: string; steps: unknown[] }>
     cancel: () => void
   }>()
@@ -190,10 +190,10 @@ test('LocalAgentDispatchDriver dispatches turns via agents port with tenant scop
     get: (id: string) => handles.get(id),
     create: async (id = 'sess-auto') => {
       const handle = {
-        sessionId: id,
+        agentId: id,
         send: async (prompt: string) => {
           seen.push({
-            sessionId: id,
+            agentId: id,
             prompt,
             accountId: currentAccountId(),
             workspaceId: currentRequestWorkspaceId(),
@@ -210,13 +210,13 @@ test('LocalAgentDispatchDriver dispatches turns via agents port with tenant scop
   } as never)
 
   const res = await dispatch.dispatchSessionTurn({
-    sessionId: 'sess-42',
+    agentId: 'sess-42',
     prompt: 'ping',
     accountId: 'acc-9',
     workspaceId: 'ws-7',
   })
-  assert.deepEqual(res, { text: 'echo:ping', sessionId: 'sess-42', steps: 2 })
-  assert.deepEqual(seen, [{ sessionId: 'sess-42', prompt: 'ping', accountId: 'acc-9', workspaceId: 'ws-7' }])
+  assert.deepEqual(res, { text: 'echo:ping', agentId: 'sess-42', steps: 2 })
+  assert.deepEqual(seen, [{ agentId: 'sess-42', prompt: 'ping', accountId: 'acc-9', workspaceId: 'ws-7' }])
 
   assert.equal(dispatch.cancelSessionTurn?.('sess-42'), true)
   assert.equal(cancelledCount, 1)
@@ -242,7 +242,7 @@ test('LocalAgentDispatchDriver dispatches turns via agents port with tenant scop
   } as never)
 
   const traced = await dispatch.dispatchSessionTurn({
-    sessionId: 'sess-42',
+    agentId: 'sess-42',
     prompt: 'traced-ping',
     workspaceId: 'ws-7',
   })

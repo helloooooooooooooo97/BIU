@@ -27,14 +27,14 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function makeFakeSessionView(activeSessionId: string): {
+function makeFakeSessionView(activeAgentId: string): {
   service: SessionViewService
   sendSpy: ReturnType<typeof vi.fn>
 } {
   const sendSpy = vi.fn(async () => undefined)
   const state = {
-    sessionId: activeSessionId,
-    sessions: [{ id: activeSessionId, title: '侧栏代理', eventCount: 1, updatedAt: 1 }],
+    agentId: activeAgentId,
+    sessions: [{ id: activeAgentId, title: '侧栏代理', eventCount: 1, updatedAt: 1 }],
     nodes: [],
     events: [],
     pending: false,
@@ -50,7 +50,7 @@ function makeFakeSessionView(activeSessionId: string): {
     flushInbox: vi.fn(async () => false),
     dropInboxItem: vi.fn(async () => true),
     controlGoal: vi.fn(async () => undefined),
-    ensureSession: vi.fn(async () => activeSessionId),
+    ensureSession: vi.fn(async () => activeAgentId),
     refreshSessions: vi.fn(async () => undefined),
   } as unknown as SessionViewService
   return { service, sendSpy }
@@ -111,7 +111,7 @@ test('SessionRecordChat renders composer below messages, sends to record.id inde
     }
     if (url.pathname === '/api/agents/agent-opened/messages' && init?.method === 'POST') {
       sentBodies.push({ url: url.pathname, body: JSON.parse(String(init.body ?? '{}')) })
-      return new Response(JSON.stringify({ sessionId: 'agent-opened', busy: true, queued: false }), {
+      return new Response(JSON.stringify({ agentId: 'agent-opened', busy: true, queued: false }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       })
@@ -170,7 +170,7 @@ test('SessionRecordChat renders composer below messages, sends to record.id inde
   // 实时 WS 事件流回该代理（即使侧栏当前开着别的代理）
   act(() => {
     emit('session', {
-      sessionId: 'agent-opened',
+      agentId: 'agent-opened',
       event: { type: 'assistant/chunk', text: '正在分析…', seq: 10, ts: 2000 },
     })
   })

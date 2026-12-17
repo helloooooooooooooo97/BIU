@@ -10,7 +10,7 @@ function createView() {
   const ctx = new Context()
   const view = new SessionViewService(ctx)
   patchView(view, {
-    sessionId: 'sess-1',
+    agentId: 'sess-1',
     agentStatus: 'running',
     pending: true,
     inbox: [],
@@ -70,7 +70,7 @@ describe('inbox optimistic queue & 404 unknown inbox item recovery', () => {
       new Response(
         JSON.stringify({
           error: 'unknown inbox item',
-          sessionId: 'sess-1',
+          agentId: 'sess-1',
           inbox: [{ id: 'inb-live', kind: 'wake', text: 'still queued' }],
         }),
         { status: 404 },
@@ -117,14 +117,14 @@ describe('inbox optimistic queue & 404 unknown inbox item recovery', () => {
       }
       if (url.endsWith('/api/agents/sess-empty/inbox') && method === 'GET') {
         inboxHits += 1
-        return new Response(JSON.stringify({ sessionId: 'sess-empty', inbox: serverInbox }), {
+        return new Response(JSON.stringify({ agentId: 'sess-empty', inbox: serverInbox }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         })
       }
       if (url.endsWith('/api/agents/sess-empty/inbox/drop') && method === 'POST') {
         serverInbox = []
-        return new Response(JSON.stringify({ ok: true, sessionId: 'sess-empty', inbox: [] }), {
+        return new Response(JSON.stringify({ ok: true, agentId: 'sess-empty', inbox: [] }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         })
@@ -145,7 +145,7 @@ describe('inbox optimistic queue & 404 unknown inbox item recovery', () => {
       ])
       await vi.advanceTimersByTimeAsync(20)
 
-      expect(view.get().sessionId).toBe('sess-empty')
+      expect(view.get().agentId).toBe('sess-empty')
       expect(detailHits).toBe(1)
       expect(inboxHits).toBe(1)
 

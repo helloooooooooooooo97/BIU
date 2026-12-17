@@ -113,7 +113,7 @@ describe('web-session-view stress & O(N^2) regression', () => {
 
     let state: SessionViewState = {
       ...EMPTY_SESSION_VIEW_STATE,
-      sessionId: 'sess-1',
+      agentId: 'sess-1',
       events: baseEvents,
       nodes: projectNodes(baseEvents),
     }

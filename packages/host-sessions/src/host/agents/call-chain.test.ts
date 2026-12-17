@@ -24,8 +24,8 @@ test('LiveAgent propagates AgentCallChain across async send({ wait: false })', a
   const agent = await ctx.agents.create()
   let observedChain: readonly string[] | undefined
   const origCreate = ctx.agentLoop.create.bind(ctx.agentLoop)
-  ctx.agentLoop.create = ((config, sessionId, signal) => {
-    const runner = origCreate(config, sessionId, signal)
+  ctx.agentLoop.create = ((config, agentId, signal) => {
+    const runner = origCreate(config, agentId, signal)
     runner.run = async () => {
       observedChain = currentAgentCallChain()?.chain
       return { text: 'ok', steps: [] }
@@ -33,11 +33,11 @@ test('LiveAgent propagates AgentCallChain across async send({ wait: false })', a
     return runner
   }) as typeof ctx.agentLoop.create
 
-  await runWithAgentCallChain({ chain: ['caller-a', agent.sessionId] }, () =>
+  await runWithAgentCallChain({ chain: ['caller-a', agent.agentId] }, () =>
     agent.send('ping', { wait: false }),
   )
   for (let i = 0; i < 50 && !observedChain; i += 1) {
     await new Promise((r) => setTimeout(r, 10))
   }
-  assert.deepEqual(observedChain, ['caller-a', agent.sessionId])
+  assert.deepEqual(observedChain, ['caller-a', agent.agentId])
 })

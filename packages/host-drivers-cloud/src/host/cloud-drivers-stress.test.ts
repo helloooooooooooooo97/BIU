@@ -49,7 +49,7 @@ describe('host-drivers-cloud stress & chaos regressions', () => {
           releaseSub = () => reject(new Error('sub-disconnected'))
         })
 
-      const p = driver.dispatchSessionTurn({ sessionId: 'sess-1', prompt: 'hi' })
+      const p = driver.dispatchSessionTurn({ agentId: 'sess-1', prompt: 'hi' })
       // Wait a tick so dispatchSessionTurn is suspended on await this.sub.subscribe(replyCh)
       await new Promise((r) => setTimeout(r, 10))
       // Dispose the context -> disposeDriver() rejects resultPromise BEFORE await resultPromise is reached!

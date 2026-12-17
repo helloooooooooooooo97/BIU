@@ -3,7 +3,7 @@ import { decodeCollectionSeg, normalizePath } from './session-route.ts'
 
 type LiveView = {
   get(): {
-    sessionId: string | null
+    agentId: string | null
     sessions: Array<{ id: string; title: string }>
     sessionInspector?: { tab?: string }
   }
@@ -14,15 +14,15 @@ const DATABASE_RECORD =
 
 export function captureLiveUiContext(view: LiveView): LiveUiContext | undefined {
   const state = view.get()
-  const sessionId = state.sessionId?.trim() || undefined
-  const sessionTitle = state.sessions.find((item) => item.id === sessionId)?.title?.trim() || undefined
+  const agentId = state.agentId?.trim() || undefined
+  const sessionTitle = state.sessions.find((item) => item.id === agentId)?.title?.trim() || undefined
   const route = typeof location === 'undefined' ? undefined : normalizePath(location.pathname)
   const inspectorTab = state.sessionInspector?.tab?.trim() || undefined
   const inspectorTabLabel = inspectorTabLabelFromDom(inspectorTab)
   const fromRoute = focusFromRoute(route)
   const fromDom = focusFromDom()
   const live = sanitizeLiveUiContext({
-    sessionId,
+    agentId,
     sessionTitle,
     route,
     inspectorTab,

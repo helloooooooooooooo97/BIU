@@ -282,7 +282,7 @@ async function runFullAsyncSuite(rootDriver: SqlDriverPort, workspaceId: string)
     const turns = new ContentTurnStore()
     turns.setSqlDriver(rootDriver)
     await turns.recordAsync({
-      sessionId: 'sess-1',
+      agentId: 'sess-1',
       turn: 1,
       path: '/pages/p1',
       title: 'Page 1',

@@ -88,10 +88,10 @@ function ensureStyle() {
 }
 
 async function fetchAgentCapabilities(
-  sessionId: string,
+  agentId: string,
 ): Promise<{ ok: true; data: AgentCapabilitiesPayload } | { ok: false; error: string }> {
   try {
-    const res = await apiFetch(`/api/activations/agent/${encodeURIComponent(sessionId)}`)
+    const res = await apiFetch(`/api/activations/agent/${encodeURIComponent(agentId)}`)
     const body = (await res.json().catch(() => ({}))) as AgentCapabilitiesPayload & { error?: string }
     if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
     return { ok: true, data: body }
@@ -127,12 +127,12 @@ async function postAgentCapabilityToggle(payload: {
 }
 
 export function AgentCapabilitiesPanel({
-  sessionId,
+  agentId,
   active = true,
   variant = 'inline',
   onNavigateAway,
 }: {
-  sessionId: string | null
+  agentId: string | null
   active?: boolean
   variant?: 'inline' | 'popover'
   onNavigateAway?: () => void
@@ -146,25 +146,25 @@ export function AgentCapabilitiesPanel({
   const [data, setData] = useState<AgentCapabilitiesPayload | null>(null)
 
   const load = useCallback(async () => {
-    if (!sessionId) return
+    if (!agentId) return
     setLoading(true)
     setError('')
-    const result = await fetchAgentCapabilities(sessionId)
+    const result = await fetchAgentCapabilities(agentId)
     if (result.ok) setData(result.data)
     else setError(result.error)
     setLoading(false)
-  }, [sessionId])
+  }, [agentId])
 
   useEffect(() => {
-    if (active && sessionId) void load()
-  }, [active, sessionId, load])
+    if (active && agentId) void load()
+  }, [active, agentId, load])
 
   useEffect(() => {
     if (!active) return
     return onAppEvent('fsdb:change', () => void load())
   }, [active, load])
 
-  if (!sessionId) return null
+  if (!agentId) return null
 
   const toggleCapability = async (
     resourceKind: 'mcp' | 'skill',
@@ -177,7 +177,7 @@ export function AgentCapabilitiesPanel({
     const result = await postAgentCapabilityToggle({
       resourceKind,
       resourceId,
-      agentId: sessionId,
+      agentId,
       enabled,
     })
     if (result.ok) {

@@ -371,7 +371,7 @@ export const ActiveAgentsWidget = memo(function ActiveAgentsWidget({
                 <span className="workbench-home-widget-row-icon" aria-hidden>
                   <SidebarMascot
                     size={16}
-                    sessionId={session.id}
+                    agentId={session.id}
                     identity={resolveSessionMascot(session.id, session.mascot)}
                     animate={false}
                     title=""

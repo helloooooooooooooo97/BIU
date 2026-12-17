@@ -186,7 +186,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
       insGroupVal.run(multiField, 'p1', 'web')
       insGroupVal.run(multiField, 'p1', 'host')
       insGroupVal.run(multiField, 'p2', 'host')
-      // p1: [user:acc_1, s1 (agent sessionId)], p2: [user:acc_1], p3: unset
+      // p1: [user:acc_1, s1 (agentId)], p2: [user:acc_1], p3: unset
       insGroupVal.run(personField, 'p1', 'user:acc_1')
       insGroupVal.run(personField, 'p1', 's1')
       insGroupVal.run(personField, 'p2', 'user:acc_1')
@@ -204,7 +204,7 @@ describe('Phase 1 SQL pushdown correctness', () => {
         { key: 's1', count: 1 },
       ])
 
-      // Flat equality filter on multi-select & person (both user:id and agent sessionId) pushes down via tag_group_values
+      // Flat equality filter on multi-select & person (both user:id and agentId) pushes down via tag_group_values
       const multiWebRows = await queryPagesListPageAsync(driver, {
         tagId: 'tag-10',
         filter: { [multiField]: 'web' },

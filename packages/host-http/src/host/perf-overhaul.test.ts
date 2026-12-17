@@ -150,7 +150,7 @@ describe('host-http performance overhaul', () => {
 
       // Broadcast 3 events while disconnected: 2 workspace-wide, 1 scoped to acc-b only
       httpSvc.broadcast('database', { scope: 'records', path: '/pages/1' }, 'ws-1', '')
-      httpSvc.broadcast('agent', { sessionId: 's-b', status: 'running' }, 'ws-1', 'acc-b')
+      httpSvc.broadcast('agent', { agentId: 's-b', status: 'running' }, 'ws-1', 'acc-b')
       httpSvc.broadcast('database', { scope: 'records', path: '/pages/2' }, 'ws-1', '')
 
       // Connect acc-a with afterSeq=1 -> should get hello + seq=3 (must NOT leak acc-b's seq=2!)

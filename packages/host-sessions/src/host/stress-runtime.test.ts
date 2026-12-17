@@ -96,7 +96,7 @@ describe('host-sessions & agents runtime stress/chaos', () => {
 
     // Queue a second wake while running -> sets restartWhenIdle = true
     await handle.send('queued wake that must not run', { wait: false })
-    expect(ctx.agents.inboxPending(handle.sessionId)).toBe(1)
+    expect(ctx.agents.inboxPending(handle.agentId)).toBe(1)
 
     // Dispose mid-turn!
     handle.dispose()
@@ -104,9 +104,9 @@ describe('host-sessions & agents runtime stress/chaos', () => {
     await new Promise((r) => setTimeout(r, 80))
 
     expect(startedTurns).toBe(1)
-    expect(ctx.agents.get(handle.sessionId)).toBeUndefined()
-    expect(ctx.agents.isBusy(handle.sessionId)).toBe(false)
-    expect(ctx.agents.inboxPending(handle.sessionId)).toBe(0)
+    expect(ctx.agents.get(handle.agentId)).toBeUndefined()
+    expect(ctx.agents.isBusy(handle.agentId)).toBe(false)
+    expect(ctx.agents.inboxPending(handle.agentId)).toBe(0)
   })
 
   test('20 concurrent agents.create(sameId) coalesce onto one LiveAgent (no duplicate loops)', async () => {

@@ -6,9 +6,9 @@ import { emitAppEvent } from '@biu/web-client/app-events'
 import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
 import { LazyChatComposerShell } from './composer-lazy-shell.tsx'
 
-function makeSessionFixture(overrides: Partial<{ pending: boolean; sessionId: string | null }> = {}) {
+function makeSessionFixture(overrides: Partial<{ pending: boolean; agentId: string | null }> = {}) {
   const state = {
-    sessionId: overrides.sessionId ?? 's-lazy-1',
+    agentId: overrides.agentId ?? 's-lazy-1',
     sessions: [{ id: 's-lazy-1', title: 'Test', eventCount: 0, updatedAt: 1 }],
     events: [],
     nodes: [],

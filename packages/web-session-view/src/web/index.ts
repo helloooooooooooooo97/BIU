@@ -50,7 +50,7 @@ export {
 } from './session-project.ts'
 export {
   UNGROUPED_PROJECT_KEY,
-  mostRecentSessionId,
+  mostRecentAgentId,
   buildSidebarSections,
   compareSessionRows,
   sessionActivityAt,

@@ -22,7 +22,7 @@ export type AppRoute =
   | { kind: 'auth'; mode: 'login' | 'register' }
   | { kind: 'share'; token: string; recordId?: string }
   | { kind: 'workbench'; workbenchId: string; content?: WorkbenchContentRoute }
-  | { kind: 'session'; sessionId: string; view: RouteView; workbenchContent?: WorkbenchContentRoute }
+  | { kind: 'session'; agentId: string; view: RouteView; workbenchContent?: WorkbenchContentRoute }
   | { kind: 'channel'; channelId: string }
   | { kind: 'module'; moduleId: string; path: string }
   | { kind: 'collection-view'; moduleId: string; path: string; collection: string; viewId?: string }
@@ -80,8 +80,8 @@ export function workbenchAppPath(workbenchId: string, content?: WorkbenchContent
   return `/w/${safeId}${buildWorkbenchContentSuffix(content)}`
 }
 
-export function sessionWorkbenchPath(sessionId: string, content?: WorkbenchContentRoute) {
-  const base = `/agents/${encodeURIComponent(sessionId)}`
+export function sessionWorkbenchPath(agentId: string, content?: WorkbenchContentRoute) {
+  const base = `/agents/${encodeURIComponent(agentId)}`
   const suffix = buildWorkbenchContentSuffix(content)
   return suffix ? `${base}/w${suffix}` : base
 }
@@ -104,8 +104,8 @@ export function isWorkbenchAppPath(pathname: string) {
   return WORKBENCH_APP.test(path) || SESSION_WORKBENCH.test(path)
 }
 
-export function sessionAppPath(sessionId: string, view: RouteView = 'chat') {
-  const base = `/agents/${encodeURIComponent(sessionId)}`
+export function sessionAppPath(agentId: string, view: RouteView = 'chat') {
+  const base = `/agents/${encodeURIComponent(agentId)}`
   return view === 'debug' ? `${base}/debug` : base
 }
 
@@ -149,7 +149,7 @@ function parseSessionApp(path: string): Extract<AppRoute, { kind: 'session' }> |
     const content = parseWorkbenchContentSuffix(wbMatch[2] || '')
     return {
       kind: 'session',
-      sessionId: decodeURIComponent(wbMatch[1]),
+      agentId: decodeURIComponent(wbMatch[1]),
       view: 'chat',
       ...(content ? { workbenchContent: content } : {}),
     }
@@ -159,7 +159,7 @@ function parseSessionApp(path: string): Extract<AppRoute, { kind: 'session' }> |
   const segment = match[2]
   return {
     kind: 'session',
-    sessionId: decodeURIComponent(match[1]),
+    agentId: decodeURIComponent(match[1]),
     view: segment === 'debug' || segment === 'trajectory' ? 'debug' : 'chat',
   }
 }
@@ -275,14 +275,14 @@ export function buildAppPath(route: AppRoute): string {
     return next
   }
   if (route.workbenchContent) {
-    return sessionWorkbenchPath(route.sessionId, route.workbenchContent)
+    return sessionWorkbenchPath(route.agentId, route.workbenchContent)
   }
-  return sessionAppPath(route.sessionId, route.view)
+  return sessionAppPath(route.agentId, route.view)
 }
 
-export function routeFromState(sessionId: string | null, view: RouteView): AppRoute {
-  if (!sessionId) return { kind: 'home' }
-  return { kind: 'session', sessionId, view }
+export function routeFromState(agentId: string | null, view: RouteView): AppRoute {
+  if (!agentId) return { kind: 'home' }
+  return { kind: 'session', agentId, view }
 }
 
 export function normalizePath(pathname: string) {

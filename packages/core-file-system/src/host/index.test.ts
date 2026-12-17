@@ -14,10 +14,9 @@ import { dataCollection, isDataOverviewSource } from './data-collection.ts'
 import { tagsCollection } from './tags-collection.ts'
 import { SavedViewsStore, viewsCollection } from './saved-views.ts'
 import { trashCollection } from './trash-collection.ts'
-import { runWithSession } from '@biu/host-sessions/scope'
 import { openAndMigrateBiu } from '@biu/host-drivers-local/sqlite-migrate'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
-import { runWithAccount } from '@biu/host-runtime/data-paths'
+import { runWithAccount, runWithAgent } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import { workspaceMembersCollection } from '@biu/host-account/workspace-members-collection'
 import { seedGroupRecord } from '../web/group-create.ts'
@@ -509,8 +508,8 @@ test('stamps agent createdBy with the session title from /sessions', async () =>
     get: (id) => sessions.get(id) ?? null,
     peek: (id: string) => sessions.get(id),
   } as CollectionSpec)
-  const written = await runWithSession('sess-agent-1', () => db.update('/notes/n1', { status: 'done' }))
-  const actor = { kind: 'agent', name: '蓝团爱', sessionId: 'sess-agent-1', mascot }
+  const written = await runWithAgent('sess-agent-1', () => db.update('/notes/n1', { status: 'done' }))
+  const actor = { kind: 'agent', name: '蓝团爱', agentId: 'sess-agent-1', mascot }
   assert.deepEqual(written.value.createdBy, actor)
   assert.deepEqual(written.value.updatedBy, [actor])
   sessions.set('sess-agent-1', { id: 'sess-agent-1', title: '蓝团爱改名', mascot: { shape: 'cube', color: 'blue', eye: 2 } })
@@ -518,7 +517,7 @@ test('stamps agent createdBy with the session title from /sessions', async () =>
   assert.deepEqual(listed.items[0]?.createdBy, {
     kind: 'agent',
     name: '蓝团爱改名',
-    sessionId: 'sess-agent-1',
+    agentId: 'sess-agent-1',
     mascot: { shape: 'cube', color: 'blue', eye: 2 },
   })
 })
@@ -555,11 +554,11 @@ test('later editors append to updatedBy and leave createdBy alone', async () => 
     peek: (id: string) => (id === 'sess-a' ? { id: 'sess-a', title: '甲' } : undefined),
   } as CollectionSpec)
   await db.update('/notes/n1', { status: 'done' })
-  const second = await runWithSession('sess-a', () => db.update('/notes/n1', { status: 'open' }))
+  const second = await runWithAgent('sess-a', () => db.update('/notes/n1', { status: 'open' }))
   assert.deepEqual(second.value.createdBy, { kind: 'user', name: '用户' })
   assert.deepEqual(second.value.updatedBy, [
     { kind: 'user', name: '用户' },
-    { kind: 'agent', name: '甲', sessionId: 'sess-a' },
+    { kind: 'agent', name: '甲', agentId: 'sess-a' },
   ])
 })
 
@@ -586,8 +585,8 @@ test('person fields accept user system and agent values', async () => {
       return next as { id: string }
     },
   })
-  const written = await db.update('/people/n1', { owner: { kind: 'agent', name: '指挥', sessionId: 'sess-1' } })
-  assert.deepEqual(written.value.owner, { kind: 'agent', name: '指挥', sessionId: 'sess-1' })
+  const written = await db.update('/people/n1', { owner: { kind: 'agent', name: '指挥', agentId: 'sess-1' } })
+  assert.deepEqual(written.value.owner, { kind: 'agent', name: '指挥', agentId: 'sess-1' })
   const system = await db.update('/people/n1', { owner: '系统' })
   assert.deepEqual(system.value.owner, { kind: 'system', name: '系统' })
 })
@@ -1532,15 +1531,15 @@ test('db_list on a table broadcasts inspector working then done', async () => {
   new HttpStub(ctx)
   provideTestSqlDriver(ctx)
   await ctx.plugin({ inject: ['tools', 'http'], apply: applyFileSystem })
-  await runWithSession('s1', () => ctx.tools.invoke('db_list', { path: '/views' }))
+  await runWithAgent('s1', () => ctx.tools.invoke('db_list', { path: '/views' }))
   const reveals = seen.filter((item) => {
     const payload = item.payload as { reveal?: { collection?: string }; phase?: string }
     return item.type === 'database' && payload?.reveal?.collection === '/views'
   })
-  assert.equal((reveals[0]?.payload as { phase?: string; sessionId?: string }).phase, 'working')
-  assert.equal((reveals[0]?.payload as { sessionId?: string }).sessionId, 's1')
-  assert.equal((reveals.at(-1)?.payload as { phase?: string; sessionId?: string }).phase, 'done')
-  assert.equal((reveals.at(-1)?.payload as { sessionId?: string }).sessionId, 's1')
+  assert.equal((reveals[0]?.payload as { phase?: string; agentId?: string }).phase, 'working')
+  assert.equal((reveals[0]?.payload as { agentId?: string }).agentId, 's1')
+  assert.equal((reveals.at(-1)?.payload as { phase?: string; agentId?: string }).phase, 'done')
+  assert.equal((reveals.at(-1)?.payload as { agentId?: string }).agentId, 's1')
   const before = seen.length
   await ctx.tools.invoke('db_list', { path: '/' })
   const extra = seen.slice(before).filter((item) => {
@@ -1568,7 +1567,7 @@ test('db_create /views reveals the source table and view', async () => {
   await ctx.plugin({ inject: ['tools', 'http'], apply: applyFileSystem })
   const db = ctx.get('database') as DatabaseService
   db.register(notesCollection())
-  const created = await runWithSession('s1', () =>
+  const created = await runWithAgent('s1', () =>
     ctx.tools.invoke('db_create', {
       path: '/views',
       records: [{ tablePath: '/notes', title: '看板', mode: 'graph' }],
@@ -1583,11 +1582,11 @@ test('db_create /views reveals the source table and view', async () => {
     return item.type === 'database' && payload?.phase === 'done' && payload.reveal?.collection === '/notes'
   })
   const payload = done?.payload as {
-    sessionId?: string
+    agentId?: string
     reveal?: { collection?: string; viewId?: string }
     savedView?: { name?: string; mode?: string }
   }
-  assert.equal(payload.sessionId, 's1')
+  assert.equal(payload.agentId, 's1')
   assert.equal(payload.reveal?.viewId, viewId)
   assert.equal(payload.savedView?.name, '看板')
   assert.equal(payload.savedView?.mode, 'graph')
@@ -3613,7 +3612,8 @@ test('spec.list query keeps tag and session filters and drops group filters', ()
     ids: ['a'],
   })
   assert.deepEqual(specListQuery({ filter: { tagId: 'work', status: 'open' } }), { filter: { tagId: 'work' } })
-  assert.deepEqual(specListQuery({ filter: { sessionId: 's1' } }), { filter: { sessionId: 's1' } })
+  assert.deepEqual(specListQuery({ filter: { agentId: 's1' } }), { filter: { agentId: 's1' } })
+  assert.deepEqual(specListQuery({ filter: { sessionId: 's1' } }), { filter: { agentId: 's1' } })
 })
 
 test('concurrent lists share a scan even when spec.list is synchronous', async () => {
@@ -4559,7 +4559,7 @@ test('attributeGroups returns null for datetime/grain tag fields, maps SQL group
           类型: '功能优化',
           提交时间: 1796909068000,
           模块: ['web', 'host'],
-          负责人: [{ kind: 'user', accountId: 'acc_1', name: '97' }, { kind: 'agent', sessionId: 's1', name: '小助手' }],
+          负责人: [{ kind: 'user', accountId: 'acc_1', name: '97' }, { kind: 'agent', agentId: 's1', name: '小助手' }],
         },
       },
     },

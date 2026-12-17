@@ -66,7 +66,7 @@ test('AgentCapabilitiesPanel shows tabbed MCP & skill lists with direct switches
   try {
     const view = render(
       <MemoryRouter>
-        <AgentCapabilitiesPanel sessionId="ag-1" active />
+        <AgentCapabilitiesPanel agentId="ag-1" active />
       </MemoryRouter>,
     )
 

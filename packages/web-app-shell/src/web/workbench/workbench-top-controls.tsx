@@ -17,7 +17,7 @@ export type WorkbenchTopLeftControlsProps = {
   leftHidden: boolean
   onExpandSidebar?: () => void
   inspectorMode: InspectorFollowMode
-  sessionId: string | null
+  agentId: string | null
   sessionIdentity: ReturnType<typeof resolveSessionMascot> | null
   sessionLabel: string
   sessionBusy: boolean
@@ -29,7 +29,7 @@ export function WorkbenchTopLeftControls({
   leftHidden,
   onExpandSidebar,
   inspectorMode,
-  sessionId,
+  agentId,
   sessionIdentity,
   sessionLabel,
   sessionBusy,
@@ -66,10 +66,10 @@ export function WorkbenchTopLeftControls({
         onClick={onToggleInspectorMode}
       >
         {inspectorMode === 'follow' ? (
-          sessionId && sessionIdentity ? (
+          agentId && sessionIdentity ? (
             <SidebarMascot
               size={22}
-              sessionId={sessionId}
+              agentId={agentId}
               identity={sessionIdentity}
               busy={sessionBusy}
               animate={false}

@@ -1,6 +1,5 @@
 import { extname } from 'node:path'
-import { currentActorContext } from '@biu/host-runtime/data-paths'
-import { currentSessionId } from '@biu/host-sessions/scope'
+import { currentActorContext, currentAgentId } from '@biu/host-runtime/data-paths'
 import { recordBuiltinValues, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 import {
   channelKindLabel,
@@ -76,8 +75,8 @@ function isTextAttachment(name: string, mime: string): boolean {
 }
 
 function resolveCurrentAgentId(): string | undefined {
-  const fromSession = currentSessionId()?.trim()
-  if (fromSession) return fromSession
+  const fromAgent = currentAgentId()?.trim()
+  if (fromAgent) return fromAgent
   const actor = currentActorContext()
   if (actor?.type === 'agent' && actor.actorId?.trim()) return actor.actorId.trim()
   return undefined

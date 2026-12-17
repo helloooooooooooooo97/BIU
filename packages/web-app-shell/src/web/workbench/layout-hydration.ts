@@ -42,11 +42,11 @@ export function useWorkbenchSessionViewData(
   sessionView: SessionViewService,
   useSessionView: ReturnType<typeof bindSessionView>,
 ) {
-  const sessionId = useSessionViewState(sessionView, useSessionView, (state) => state.sessionId)
+  const agentId = useSessionViewState(sessionView, useSessionView, (state) => state.agentId)
   const rawSessions = useSessionViewState(sessionView, useSessionView, (state) => state.sessions)
   const currentSession = useMemo(
-    () => (sessionId ? rawSessions.find((item) => item.id === sessionId) : undefined),
-    [rawSessions, sessionId],
+    () => (agentId ? rawSessions.find((item) => item.id === agentId) : undefined),
+    [rawSessions, agentId],
   )
   const searchSessions = useMemo<SessionHint[]>(
     () =>
@@ -60,16 +60,16 @@ export function useWorkbenchSessionViewData(
     [rawSessions],
   )
   const sessionBusy = useSessionViewState(sessionView, useSessionView, (state) =>
-    Boolean(state.sessionId && state.busySessions[state.sessionId]),
+    Boolean(state.agentId && state.busySessions[state.agentId]),
   )
-  const sessionIdentity = sessionId ? resolveSessionMascot(sessionId, currentSession?.mascot) : null
+  const sessionIdentity = agentId ? resolveSessionMascot(agentId, currentSession?.mascot) : null
   const sessionLabel = (currentSession?.title || '').trim() || (sessionIdentity ? `${sessionIdentity.shape}` : '')
   const focusCallId = useSessionViewState(sessionView, useSessionView, (state) => state.focusCallId)
   const inspectorReady = useSessionViewState(sessionView, useSessionView, (state) => state.inspectorReady)
   const sessionInspector = useSessionViewState(sessionView, useSessionView, (state) => state.sessionInspector)
 
   return {
-    sessionId,
+    agentId,
     searchSessions,
     sessionBusy,
     sessionIdentity,
@@ -129,14 +129,14 @@ export function resolveHydratedWorkbenchLayout(bind: SessionInspectorBind | unde
 export function createInitialWorkbenchLayoutStore(
   inspectorMode: InspectorFollowMode,
   activeWorkbenchId: string,
-  sessionId: string | null,
+  agentId: string | null,
   inspectorReady: boolean,
   sessionInspector: SessionInspectorBind | undefined,
 ) {
   const initialBind =
     inspectorMode === 'independent'
       ? getCustomWorkbenchBind(activeWorkbenchId)
-      : sessionId && inspectorReady
+      : agentId && inspectorReady
         ? sessionInspector
         : readLocalWorkbenchBind()
   if (
@@ -149,8 +149,8 @@ export function createInitialWorkbenchLayoutStore(
   const initialCtxKey =
     inspectorMode === 'independent'
       ? `independent:${activeWorkbenchId || 'default'}`
-      : sessionId
-        ? `follow:${sessionId}`
+      : agentId
+        ? `follow:${agentId}`
         : FOLLOW_LAST_CONTEXT_KEY
   const hydrated = resolveHydratedWorkbenchLayout(initialBind, initialCtxKey)
   return createWorkbenchLayoutStore({

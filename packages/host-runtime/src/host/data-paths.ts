@@ -70,7 +70,7 @@ export type DelegatedActorContext = {
 
 const mcpTenantScope = new AsyncLocalStorage<McpTenant>()
 const actorContextScope = new AsyncLocalStorage<DelegatedActorContext>()
-const sessionIdScope = new AsyncLocalStorage<string>()
+const agentIdScope = new AsyncLocalStorage<string>()
 
 export type PromptLocale = 'zh-CN' | 'en-US'
 
@@ -117,12 +117,12 @@ export function runWithAgentCallChain<T>(chain: AgentCallChain | null | undefine
   return agentCallChainScope.run(chain, fn)
 }
 
-export function currentSessionId(): string | undefined {
-  return sessionIdScope.getStore()
+export function currentAgentId(): string | undefined {
+  return agentIdScope.getStore()
 }
 
-export function runWithSession<T>(sessionId: string, fn: () => T): T {
-  return sessionIdScope.run(sessionId, fn)
+export function runWithAgent<T>(agentId: string, fn: () => T): T {
+  return agentIdScope.run(agentId, fn)
 }
 
 export function currentMcpTenant() {

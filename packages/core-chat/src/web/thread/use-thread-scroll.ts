@@ -34,7 +34,7 @@ import {
 } from './scroll-helpers.ts'
 
 export function useThreadScroll({
-  sessionId,
+  agentId,
   nodes,
   turns,
   mountedTurns,
@@ -50,7 +50,7 @@ export function useThreadScroll({
   loadingOlder,
   sessionView,
 }: {
-  sessionId: string | null
+  agentId: string | null
   nodes: ChatNode[]
   turns: ChatNode[][]
   mountedTurns: ChatNode[][]
@@ -75,10 +75,10 @@ export function useThreadScroll({
   const followHintsCacheRef = useRef<FollowHintsCache | null>(null)
   const cachedPaddingBottomRef = useRef<number | undefined>(undefined)
   const adjustingScrollRef = useRef(false)
-  const sessionIdRef = useRef(sessionId)
+  const agentIdRef = useRef(agentId)
   useLayoutEffect(() => {
-    sessionIdRef.current = sessionId
-  }, [sessionId])
+    agentIdRef.current = agentId
+  }, [agentId])
   const restoredForRef = useRef<string | null>(null)
   const holdOlderRef = useRef(false)
   const maxScrollRef = useRef(0)
@@ -141,7 +141,7 @@ export function useThreadScroll({
       setHasMeasuredViewport(forceVirtualize || parent.clientHeight > 0)
       setScrollEpoch((value) => value + 1)
     }
-  }, [sessionId, hasNodes, forceVirtualize, setHasMeasuredViewport])
+  }, [agentId, hasNodes, forceVirtualize, setHasMeasuredViewport])
 
   useLayoutEffect(() => {
     const parent = scrollRef.current
@@ -158,7 +158,7 @@ export function useThreadScroll({
   }, [scrollEpoch, forceVirtualize, setHasMeasuredViewport])
 
   useLayoutEffect(() => {
-    const mem = recalledChatScroll(sessionId)
+    const mem = recalledChatScroll(agentId)
     stickToBottomRef.current = !mem || mem.kind === 'bottom'
     restoredForRef.current = null
     prependHeightRef.current = 0
@@ -168,12 +168,12 @@ export function useThreadScroll({
     followedUserRef.current = ''
     followAnchorRef.current = null
     followHintsCacheRef.current = null
-  }, [sessionId])
+  }, [agentId])
 
   useEffect(() => {
     return () => {
       const parent = scrollRef.current
-      const id = sessionIdRef.current
+      const id = agentIdRef.current
       if (id && parent) rememberChatScroll(id, captureChatScroll(parent))
     }
   }, [])
@@ -280,7 +280,7 @@ export function useThreadScroll({
         window.clearTimeout(rememberTimer)
         rememberTimer = null
       }
-      const id = sessionIdRef.current
+      const id = agentIdRef.current
       if (id && restoredForRef.current === id) rememberChatScroll(id, captureChatScroll(parent))
     }
     const onUserScroll = () => {
@@ -304,7 +304,7 @@ export function useThreadScroll({
       parent.removeEventListener('touchstart', onTouchStart)
       parent.removeEventListener('touchmove', onTouchMove)
     }
-  }, [sessionId, scrollEpoch, hasMoreOlder, loadingOlder, sessionView])
+  }, [agentId, scrollEpoch, hasMoreOlder, loadingOlder, sessionView])
 
   useEffect(() => {
     const root = rootRef.current
@@ -333,7 +333,7 @@ export function useThreadScroll({
       ro.disconnect()
       window.removeEventListener('biu:split-resize-end', onResizeEnd)
     }
-  }, [sessionId, scrollEpoch, applyFollow])
+  }, [agentId, scrollEpoch, applyFollow])
 
   // 虚拟化模式下由 @tanstack/react-virtual 按视口动态挂载，不再把所有历史回合分帧全量塞入 DOM
   useEffect(() => {
@@ -358,7 +358,7 @@ export function useThreadScroll({
     }
     const timer = window.setTimeout(bump, 40)
     return () => clearTimeout(timer)
-  }, [virtualize, revealStart, totalTurns, sessionId, scrollEpoch, setRevealStart])
+  }, [virtualize, revealStart, totalTurns, agentId, scrollEpoch, setRevealStart])
 
   const lastNode = mountedTurns.at(-1)?.at(-1)
   const stickKey =
@@ -369,13 +369,13 @@ export function useThreadScroll({
   useLayoutEffect(() => {
     const parent = scrollRef.current
     if (!parent) return
-    const mem = recalledChatScroll(sessionId)
-    if (sessionId && restoredForRef.current !== sessionId && mem?.kind === 'pin') {
+    const mem = recalledChatScroll(agentId)
+    if (agentId && restoredForRef.current !== agentId && mem?.kind === 'pin') {
       if (virtualize && virtualScrollToRef.current) {
         const idx = turnIndexContaining(nodesRef.current, mem.nodeId, turnsRef.current)
         if (idx >= 0) {
           virtualScrollToRef.current(idx, { align: 'start' })
-          restoredForRef.current = sessionId
+          restoredForRef.current = agentId
           stickToBottomRef.current = false
           prependHeightRef.current = parent.scrollHeight
           previousRevealStartRef.current = revealStart
@@ -383,7 +383,7 @@ export function useThreadScroll({
         }
       }
       if (restoreChatScroll(parent, mem)) {
-        restoredForRef.current = sessionId
+        restoredForRef.current = agentId
         stickToBottomRef.current = false
         prependHeightRef.current = parent.scrollHeight
         previousRevealStartRef.current = revealStart
@@ -392,7 +392,7 @@ export function useThreadScroll({
       previousRevealStartRef.current = revealStart
       return
     }
-    if (sessionId) restoredForRef.current = sessionId
+    if (agentId) restoredForRef.current = agentId
     const revealedOlder = !virtualize && didRevealOlderTurns(previousRevealStartRef.current, revealStart)
     if (stickToBottomRef.current) {
       if (mountedTurns.length > 0) applyFollow(parent)
@@ -403,7 +403,7 @@ export function useThreadScroll({
     }
     prependHeightRef.current = parent.scrollHeight
     previousRevealStartRef.current = revealStart
-  }, [stickKey, mountedTurns.length, revealStart, sessionId, virtualize, applyFollow])
+  }, [stickKey, mountedTurns.length, revealStart, agentId, virtualize, applyFollow])
 
   return {
     rootRef,

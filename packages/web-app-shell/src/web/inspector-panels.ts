@@ -14,12 +14,12 @@ type InspectorPanelExtra = {
 }
 
 /** 工作台标签准入：声明 requiresSession: false 的独立标签（如插件应用、独立工作台面板）不依赖当前会话。 */
-export function inspectorPanelMatches(extra: InspectorPanelExtra, sessionId: string | null): boolean {
+export function inspectorPanelMatches(extra: InspectorPanelExtra, agentId: string | null): boolean {
   if (extra.requiresSession === false) return true
   const kinds = Array.isArray(extra.centerKinds)
     ? extra.centerKinds.filter((item): item is InspectorCenterKind => typeof item === 'string')
     : []
-  if (!sessionId) return false
+  if (!agentId) return false
   if (kinds.length) return kinds.includes('session')
   if (extra.common) return false
   return Boolean(extra.requiresSession)

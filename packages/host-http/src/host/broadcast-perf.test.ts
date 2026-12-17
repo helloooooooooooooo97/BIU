@@ -219,17 +219,17 @@ test('session broadcast deduplicates canReadRecord per account and scoped discon
     token: 'tok-3',
   })
 
-  http.broadcast('session', { sessionId: 'sess-1', event: { type: 'assistant/chunk', text: 'hi' } }, 'ws-a', 'acc-1')
+  http.broadcast('session', { agentId: 'sess-1', event: { type: 'assistant/chunk', text: 'hi' } }, 'ws-a', 'acc-1')
   await new Promise((r) => setTimeout(r, 10))
   assert.equal(readChecks, 1, '3 tabs of acc-2 should only trigger 1 canReadRecord check')
 
-  http.broadcast('session', { sessionId: 'sess-2', event: { type: 'assistant/chunk', text: 'hi' } }, 'ws-b', 'acc-1')
+  http.broadcast('session', { agentId: 'sess-2', event: { type: 'assistant/chunk', text: 'hi' } }, 'ws-b', 'acc-1')
   await new Promise((r) => setTimeout(r, 10))
   assert.equal(readChecks, 2)
 
   // Revoke ws-a only; ws-b cache entry should stay warm
   http.disconnectTenantSockets((meta) => meta.workspaceId === 'ws-a')
-  http.broadcast('session', { sessionId: 'sess-2', event: { type: 'assistant/chunk', text: 'hi2' } }, 'ws-b', 'acc-1')
+  http.broadcast('session', { agentId: 'sess-2', event: { type: 'assistant/chunk', text: 'hi2' } }, 'ws-b', 'acc-1')
   await new Promise((r) => setTimeout(r, 10))
   assert.equal(readChecks, 2, 'unrelated workspace session cache must remain warm')
   await ctx.fiber.dispose()
@@ -255,14 +255,14 @@ test('droppable transient events are skipped under socket backpressure', async (
   http.broadcastAccount('acc-1', 'channel/typing', { channelId: 'ch-1' })
   http.broadcast('event', { name: 'custom' }, 'ws-a', 'acc-1')
   http.broadcast('clock', { iso: '2026-01-01' })
-  http.broadcast('session', { sessionId: 's1', event: { type: 'assistant/chunk', text: 'abc' } }, 'ws-a', 'acc-1')
-  http.broadcast('session', { sessionId: 's1', event: { type: 'tool/call', partial: true, name: 'read' } }, 'ws-a', 'acc-1')
-  http.broadcast('session', { sessionId: 's1', event: { type: 'tool/result', partial: true, output: '...' } }, 'ws-a', 'acc-1')
+  http.broadcast('session', { agentId: 's1', event: { type: 'assistant/chunk', text: 'abc' } }, 'ws-a', 'acc-1')
+  http.broadcast('session', { agentId: 's1', event: { type: 'tool/call', partial: true, name: 'read' } }, 'ws-a', 'acc-1')
+  http.broadcast('session', { agentId: 's1', event: { type: 'tool/result', partial: true, output: '...' } }, 'ws-a', 'acc-1')
   assert.equal(slow.sent.length, 0, 'transient droppable events and partial tool previews should be dropped when bufferedAmount > 1MB')
 
   // Final (non-partial) tool events and state mutations are still delivered
-  http.broadcast('session', { sessionId: 's1', event: { type: 'tool/call', partial: false, name: 'read' } }, 'ws-a', 'acc-1')
-  http.broadcast('session', { sessionId: 's1', event: { type: 'tool/result', name: 'read', output: 'done' } }, 'ws-a', 'acc-1')
+  http.broadcast('session', { agentId: 's1', event: { type: 'tool/call', partial: false, name: 'read' } }, 'ws-a', 'acc-1')
+  http.broadcast('session', { agentId: 's1', event: { type: 'tool/result', name: 'read', output: 'done' } }, 'ws-a', 'acc-1')
   http.broadcastAccount('acc-1', 'channel/message', { text: 'important' })
   assert.equal(slow.sent.length, 3)
   await ctx.fiber.dispose()

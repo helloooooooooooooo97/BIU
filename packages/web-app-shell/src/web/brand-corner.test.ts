@@ -90,7 +90,7 @@ test('brand mascot lives at the corner; sidebar head is workspace switcher plus 
   }) as typeof fetch
   try {
     const state = {
-      sessionId: 's-title',
+      agentId: 's-title',
       sessions: [{ id: 's-title', title: 'Old Name' }],
     } as unknown as SessionViewState
     const sessionView = {

@@ -50,7 +50,7 @@ afterEach(() => {
 describe('agent sidebar fold for trajectory & usage with in-place breadcrumb', () => {
   it('toggles trajectory and usage links under an agent row and links to ?view=trajectory / ?view=usage', () => {
     const sessions = [makeSession('s-1', '研发助手'), makeSession('s-2', '代码评审')]
-    const state = { sessions, sessionId: 's-1', busySessions: {} as Record<string, true> }
+    const state = { sessions, agentId: 's-1', busySessions: {} as Record<string, true> }
     const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
     const sessionView = {
       get: () => state,
@@ -62,7 +62,7 @@ describe('agent sidebar fold for trajectory & usage with in-place breadcrumb', (
 
     const view = render(
       <MemoryRouter initialEntries={['/agents/s-1']}>
-        <ChatSidebar routeSessionId="s-1" useSessionView={useSessionView} sessionView={sessionView} />
+        <ChatSidebar routeAgentId="s-1" useSessionView={useSessionView} sessionView={sessionView} />
       </MemoryRouter>,
     )
 
@@ -85,7 +85,7 @@ describe('agent sidebar fold for trajectory & usage with in-place breadcrumb', (
 
   it('auto-expands the active agent when ?view=trajectory is active and highlights active agent and trajectory sub-item', () => {
     const sessions = [makeSession('s-1', '研发助手'), makeSession('s-2', '代码评审')]
-    const state = { sessions, sessionId: 's-1', busySessions: {} as Record<string, true> }
+    const state = { sessions, agentId: 's-1', busySessions: {} as Record<string, true> }
     const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
     const sessionView = {
       get: () => state,
@@ -97,7 +97,7 @@ describe('agent sidebar fold for trajectory & usage with in-place breadcrumb', (
 
     const view = render(
       <MemoryRouter initialEntries={['/agents/s-1?view=trajectory']}>
-        <ChatSidebar routeSessionId="s-1" useSessionView={useSessionView} sessionView={sessionView} />
+        <ChatSidebar routeAgentId="s-1" useSessionView={useSessionView} sessionView={sessionView} />
       </MemoryRouter>,
     )
 
@@ -113,7 +113,7 @@ describe('agent sidebar fold for trajectory & usage with in-place breadcrumb', (
 
   it('renders only a single trajectory sub-row without usage sub-row when expanded', () => {
     const sessions = [makeSession('s-1', '研发助手'), makeSession('s-2', '代码评审')]
-    const state = { sessions, sessionId: 's-1', busySessions: {} as Record<string, true> }
+    const state = { sessions, agentId: 's-1', busySessions: {} as Record<string, true> }
     const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
     const sessionView = {
       get: () => state,
@@ -125,7 +125,7 @@ describe('agent sidebar fold for trajectory & usage with in-place breadcrumb', (
 
     const view = render(
       <MemoryRouter initialEntries={['/agents/s-1']}>
-        <ChatSidebar routeSessionId="s-1" useSessionView={useSessionView} sessionView={sessionView} />
+        <ChatSidebar routeAgentId="s-1" useSessionView={useSessionView} sessionView={sessionView} />
       </MemoryRouter>,
     )
 

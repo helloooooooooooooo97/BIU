@@ -9,11 +9,11 @@ import {
 } from './workbench-url-sync.ts'
 
 describe('workbench-url-sync unidirectional state machine', () => {
-  it('never bounces URL back to stale sessionId when follow mode switches to another agent', () => {
+  it('never bounces URL back to stale agentId when follow mode switches to another agent', () => {
     const prevKey = buildWorkbenchSyncKey({
       inspectorMode: 'follow',
       activeWorkbenchId: 'default',
-      sessionId: 'agent-a',
+      agentId: 'agent-a',
       tab: 'catalog',
     })
     const action = resolveWorkbenchToUrlAction({
@@ -23,7 +23,7 @@ describe('workbench-url-sync unidirectional state machine', () => {
       locationPathname: '/agents/agent-b',
       inspectorMode: 'follow',
       activeWorkbenchId: 'default',
-      sessionId: 'agent-a',
+      agentId: 'agent-a',
       tab: 'catalog',
       lastWorkbenchKey: prevKey,
     })
@@ -38,7 +38,7 @@ describe('workbench-url-sync unidirectional state machine', () => {
       inspectorMode: 'follow',
       activeWorkbenchId: 'default',
       knownWorkbenchIds: ['default'],
-      currentSessionId: 'agent-a',
+      currentAgentId: 'agent-a',
       activeTabId: 'database:/pages',
     })
     expect(intent).toEqual({ kind: 'noop', syncedPath: '/agents/agent-b' })
@@ -52,7 +52,7 @@ describe('workbench-url-sync unidirectional state machine', () => {
       inspectorMode: 'follow',
       activeWorkbenchId: 'default',
       knownWorkbenchIds: ['default'],
-      currentSessionId: 'agent-a',
+      currentAgentId: 'agent-a',
       activeTabId: 'database:/pages',
     })
     expect(intent).toEqual({
@@ -70,7 +70,7 @@ describe('workbench-url-sync unidirectional state machine', () => {
       inspectorMode: 'follow',
       activeWorkbenchId: 'default',
       knownWorkbenchIds: ['default'],
-      currentSessionId: 'agent-a',
+      currentAgentId: 'agent-a',
       activeTabId: 'catalog',
     })
     expect(intent).toEqual({
@@ -88,7 +88,7 @@ describe('workbench-url-sync unidirectional state machine', () => {
       locationPathname: '/w/missing-wb/pages/record/r-1',
       inspectorMode: 'independent',
       activeWorkbenchId: 'default',
-      sessionId: 'agent-a',
+      agentId: 'agent-a',
       tab: 'database:/pages',
       content: { collection: '/pages', recordId: 'r-1' },
       lastWorkbenchKey: '',
@@ -107,7 +107,7 @@ describe('workbench-url-sync unidirectional state machine', () => {
       locationPathname: '/w/default/pages/record/r-1',
       inspectorMode: 'independent',
       activeWorkbenchId: 'default',
-      sessionId: 'agent-a',
+      agentId: 'agent-a',
       tab: 'database:/pages',
       content: { collection: '/pages', recordId: 'r-1' },
       lastWorkbenchKey: nav.kind === 'navigate' ? nav.nextWorkbenchKey : '',
@@ -123,7 +123,7 @@ describe('workbench-url-sync unidirectional state machine', () => {
       locationPathname: '/channels/ch-1',
       inspectorMode: 'follow',
       activeWorkbenchId: 'default',
-      sessionId: 'agent-a',
+      agentId: 'agent-a',
       tab: 'catalog',
       lastWorkbenchKey: '',
     })
@@ -136,7 +136,7 @@ describe('workbench-url-sync unidirectional state machine', () => {
       locationPathname: '/channels/ch-1',
       inspectorMode: 'follow',
       activeWorkbenchId: 'default',
-      sessionId: 'agent-a',
+      agentId: 'agent-a',
       tab: 'database:/pages',
       content: { collection: '/pages' },
       lastWorkbenchKey: idle.nextWorkbenchKey ?? '',
@@ -157,7 +157,7 @@ describe('workbench-url-sync unidirectional state machine', () => {
       locationSearch: '?view=trajectory',
       inspectorMode: 'follow',
       activeWorkbenchId: 'default',
-      sessionId: 'agent-a',
+      agentId: 'agent-a',
       tab: 'catalog',
       content: { collection: WORKBENCH_HOME_COLLECTION },
       lastWorkbenchKey: 'follow|default|agent-a|database:/pages|/pages||',
@@ -186,7 +186,7 @@ describe('workbench-url-sync unidirectional state machine', () => {
       locationPathname: '/w/default/home',
       inspectorMode: 'independent',
       activeWorkbenchId: 'default',
-      sessionId: null,
+      agentId: null,
       tab: 'directory::1',
       content: { collection: WORKBENCH_DIRECTORY_COLLECTION },
       lastWorkbenchKey: 'independent|default||catalog|/home||',
@@ -205,7 +205,7 @@ describe('workbench-url-sync unidirectional state machine', () => {
         inspectorMode: 'independent',
         activeWorkbenchId: 'default',
         knownWorkbenchIds: ['default'],
-        currentSessionId: null,
+        currentAgentId: null,
         activeTabId: 'catalog',
       }),
     ).toEqual({
@@ -222,7 +222,7 @@ describe('workbench-url-sync unidirectional state machine', () => {
         inspectorMode: 'independent',
         activeWorkbenchId: 'default',
         knownWorkbenchIds: ['default'],
-        currentSessionId: null,
+        currentAgentId: null,
         activeTabId: 'directory::1',
       }),
     ).toEqual({
@@ -240,7 +240,7 @@ describe('workbench-url-sync unidirectional state machine', () => {
         inspectorMode: 'independent',
         activeWorkbenchId: 'default',
         knownWorkbenchIds: ['default'],
-        currentSessionId: null,
+        currentAgentId: null,
         activeTabId: 'directory::1',
       }),
     ).toEqual({
@@ -256,7 +256,7 @@ describe('workbench-url-sync unidirectional state machine', () => {
         inspectorMode: 'follow',
         activeWorkbenchId: 'default',
         knownWorkbenchIds: ['default'],
-        currentSessionId: 'agent-a',
+        currentAgentId: 'agent-a',
         activeTabId: 'directory::1',
       }),
     ).toEqual({

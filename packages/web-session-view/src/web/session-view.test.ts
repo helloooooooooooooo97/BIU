@@ -123,7 +123,7 @@ test('home applyRoute waits on the constructor sessions GET', async () => {
   release()
   await pending
   assert.equal(listHits, 1)
-  assert.equal(view.get().sessionId, 's1')
+  assert.equal(view.get().agentId, 's1')
 })
 
 test('leaveMissingSession does not deadlock on the list GET that discovered the gap', async () => {
@@ -154,7 +154,7 @@ test('leaveMissingSession does not deadlock on the list GET that discovered the 
     pending,
     new Promise((_, reject) => setTimeout(() => reject(new Error('leaveMissingSession deadlocked')), 1000)),
   ])
-  assert.equal(view.get().sessionId, null)
+  assert.equal(view.get().agentId, null)
   assert.ok(listHits >= 2)
 })
 
@@ -230,7 +230,7 @@ test('send inject posts kind without clearing running state', async () => {
   const calls = mockFetch({
     '/api/agents': () => ({ sessions: [] }),
     '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-    '/api/agents/s1/messages': () => ({ sessionId: 's1', queued: true }),
+    '/api/agents/s1/messages': () => ({ agentId: 's1', queued: true }),
   })
   const ctx = new Context()
   await ctx.plugin(sessionView)
@@ -255,7 +255,7 @@ test('send wake keeps running after HTTP so WS agent/status owns idle', async ()
       totalTurns: 0,
     }),
     '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-    '/api/agents/s1/messages': () => ({ sessionId: 's1', text: 'ok', queued: true }),
+    '/api/agents/s1/messages': () => ({ agentId: 's1', text: 'ok', queued: true }),
   })
   const ctx = new Context()
   await ctx.plugin(sessionView)
@@ -472,7 +472,7 @@ test('send clears optimistic breathing immediately when server responds busy:fal
   mockFetch({
     '/api/agents': () => ({ sessions: [{ id: 's1', title: 'a', busy: false, eventCount: 1, updatedAt: 1 }] }),
     '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-    '/api/agents/s1/messages': () => ({ sessionId: 's1', text: '目标已暂停', busy: false, queued: false }),
+    '/api/agents/s1/messages': () => ({ agentId: 's1', text: '目标已暂停', busy: false, queued: false }),
   })
   const ctx = new Context()
   await ctx.plugin(sessionView)
@@ -568,7 +568,7 @@ test('404 leaveMissingSession clears stale busy state for vanished session', asy
   assert.equal(view.get().agentStatus, 'idle')
 })
 
-test('setAgentStatus with other sessionId only updates busySessions', async () => {
+test('setAgentStatus with other agentId only updates busySessions', async () => {
   mockFetch({
     '/api/agents': () => ({ sessions: [] }),
     '/api/approvals': () => ({ mode: 'auto', pending: [] }),
@@ -577,7 +577,7 @@ test('setAgentStatus with other sessionId only updates busySessions', async () =
   await ctx.plugin(sessionView)
   const view = ctx.sessionView as SessionViewService
   view.ingest('live-1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  assert.equal(view.get().sessionId, 'live-1')
+  assert.equal(view.get().agentId, 'live-1')
   view.setAgentStatus('running', 0, 'worker-2')
   assert.equal(view.get().agentStatus, 'idle')
   assert.equal(view.get().pending, false)
@@ -957,15 +957,15 @@ test('load keeps previous chat visible until new session fetch resolves', async 
   assert.equal(view.get().nodes.length > 0, true)
   const prevNodes = view.get().nodes.length
 
-  // 切到空会话：网络返回前不闪空；仍立刻换 sessionId 并开始拉取
+  // 切到空会话：网络返回前不闪空；仍立刻换 agentId 并开始拉取
   await view.load('empty', { view: 'chat' })
-  assert.equal(view.get().sessionId, 'empty')
+  assert.equal(view.get().agentId, 'empty')
   assert.equal(view.get().switchingSession, true)
   assert.equal(view.get().nodes.length, prevNodes)
   assert.equal(emptyFetchStarted, true)
   release(undefined)
   await new Promise((r) => setTimeout(r, 0))
-  assert.equal(view.get().sessionId, 'empty')
+  assert.equal(view.get().agentId, 'empty')
   assert.equal(view.get().switchingSession, false)
   assert.equal(view.get().nodes.some((node) => node.kind === 'user'), false)
 })
@@ -1092,7 +1092,7 @@ test('deleteSession clears active session when list empty', async () => {
   assert.equal(view.get().sessions.length, 1)
   await view.deleteSession('s1')
   assert.equal(calls.some((call) => call.method === 'DELETE'), true)
-  assert.equal(view.get().sessionId, null)
+  assert.equal(view.get().agentId, null)
   assert.equal(view.get().sessions.length, 0)
 })
 
@@ -1173,7 +1173,7 @@ test('ensureTrajectory keeps live index on chat route after new session navigate
   assert.equal(view.get().trajectory.length, 0)
 
   // 新建会话后 navigate(`/agents/${id}`) 会 applyRoute chat，不应关掉轨迹订阅
-  await view.applyRoute({ kind: 'session', sessionId: 's-new', view: 'chat' })
+  await view.applyRoute({ kind: 'session', agentId: 's-new', view: 'chat' })
   assert.equal(view.get().view, 'chat')
 
   trajRows = [{ id: 'tr-1', seq: 1, turn: 0, step: null, depth: 0, type: 'user/message', summary: 'hi' }]
@@ -1256,7 +1256,7 @@ test('forkCurrent inserts the child into the sidebar list and forwards upToSeq',
   const childId = await view.forkCurrent({ upToSeq: replies[0]?.lastSeq })
   assert.equal(childId, 's2')
   assert.equal(postedBody, JSON.stringify({ upToSeq: 4 }))
-  assert.equal(view.get().sessionId, 's2')
+  assert.equal(view.get().agentId, 's2')
   assert.equal(view.get().sessions.find((item) => item.id === 's2')?.title, '第一个的副本')
 })
 
@@ -1287,11 +1287,11 @@ test('home cold-start picks latest chat; opening pages or data does not switch s
   const view = ctx.sessionView as SessionViewService
   await view.refreshSessions()
   await view.applyRoute({ kind: 'home' })
-  assert.equal(view.get().sessionId, 'new')
+  assert.equal(view.get().agentId, 'new')
   await view.load('old', { view: 'chat', wait: true })
-  assert.equal(view.get().sessionId, 'old')
+  assert.equal(view.get().agentId, 'old')
   await view.applyRoute({ kind: 'module', moduleId: 'database', path: '/database' })
-  assert.equal(view.get().sessionId, 'old')
+  assert.equal(view.get().agentId, 'old')
   await view.applyRoute({
     kind: 'record',
     moduleId: 'database',
@@ -1299,7 +1299,7 @@ test('home cold-start picks latest chat; opening pages or data does not switch s
     collection: '/pages',
     recordId: 'p1',
   })
-  assert.equal(view.get().sessionId, 'old')
+  assert.equal(view.get().agentId, 'old')
   await view.applyRoute({
     kind: 'collection-view',
     moduleId: 'database',
@@ -1307,7 +1307,7 @@ test('home cold-start picks latest chat; opening pages or data does not switch s
     collection: '/pages',
     viewId: 'mine',
   })
-  assert.equal(view.get().sessionId, 'old')
+  assert.equal(view.get().agentId, 'old')
 })
 
 test('database cold-start binds latest session without loading turns until overlay', async () => {
@@ -1331,7 +1331,7 @@ test('database cold-start binds latest session without loading turns until overl
   const view = ctx.sessionView as SessionViewService
   await view.refreshSessions()
   await view.applyRoute({ kind: 'module', moduleId: 'database', path: '/database' })
-  assert.equal(view.get().sessionId, 'new')
+  assert.equal(view.get().agentId, 'new')
   assert.equal(calls.some((row) => row.url.includes('turns=')), false)
   await view.ensureSessionThread()
   assert.equal(calls.some((row) => row.url.includes('/api/agents/new?turns=')), true)
@@ -1361,7 +1361,7 @@ test('returning to chat home loads the bound session thread without a refresh', 
   const view = ctx.sessionView as SessionViewService
   await view.refreshSessions()
   await view.applyRoute({ kind: 'module', moduleId: 'database', path: '/database' })
-  assert.equal(view.get().sessionId, 'new')
+  assert.equal(view.get().agentId, 'new')
   assert.equal(view.get().events.length, 0)
   assert.equal(calls.some((row) => row.url.includes('turns=')), false)
   await view.applyRoute({ kind: 'home' })
@@ -1392,10 +1392,10 @@ test('same session route still loads turns after a session/open with no chat nod
   await view.refreshSessions()
   await view.applyRoute({ kind: 'module', moduleId: 'database', path: '/database' })
   view.ingest('new', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  assert.equal(view.get().sessionId, 'new')
+  assert.equal(view.get().agentId, 'new')
   assert.ok(view.get().events.length)
   assert.equal(view.get().nodes.length, 0)
-  await view.applyRoute({ kind: 'session', sessionId: 'new', view: 'chat' })
+  await view.applyRoute({ kind: 'session', agentId: 'new', view: 'chat' })
   assert.equal(calls.some((row) => row.url.includes('/api/agents/new?turns=')), true)
   assert.ok(view.get().nodes.some((node) => node.kind === 'user'))
 })
@@ -1403,7 +1403,7 @@ test('same session route still loads turns after a session/open with no chat nod
 test('missing session route does not surface 404 and opens the latest chat', async () => {
   const gone: string[] = []
   const onMissing = (event: Event) => {
-    gone.push(String((event as CustomEvent<{ sessionId?: string }>).detail?.sessionId ?? ''))
+    gone.push(String((event as CustomEvent<{ agentId?: string }>).detail?.agentId ?? ''))
   }
   window.addEventListener('biu:session-missing', onMissing)
   mockFetch({
@@ -1433,7 +1433,7 @@ test('missing session route does not surface 404 and opens the latest chat', asy
   await view.load('gone', { view: 'chat', wait: true })
   window.removeEventListener('biu:session-missing', onMissing)
   assert.equal(view.get().error, undefined)
-  assert.equal(view.get().sessionId, 'new')
+  assert.equal(view.get().agentId, 'new')
   assert.deepEqual(gone, ['gone'])
 })
 
@@ -1458,7 +1458,7 @@ test('sessions record routes do not switch the live session', async () => {
   const view = ctx.sessionView as SessionViewService
   await view.refreshSessions()
   await view.applyRoute({ kind: 'home' })
-  assert.equal(view.get().sessionId, 'new')
+  assert.equal(view.get().agentId, 'new')
   await view.applyRoute({
     kind: 'record',
     moduleId: 'database',
@@ -1466,14 +1466,14 @@ test('sessions record routes do not switch the live session', async () => {
     collection: '/agents',
     recordId: 'old',
   })
-  assert.equal(view.get().sessionId, 'new')
+  assert.equal(view.get().agentId, 'new')
 })
 
 test('send wake paints the user bubble before the host roundtrip', async () => {
   mockFetch({
     '/api/agents': () => ({ sessions: [{ id: 's1', title: 'a', eventCount: 1, updatedAt: 1 }] }),
     '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-    '/api/agents/s1/messages': () => ({ sessionId: 's1', text: 'ok', queued: true }),
+    '/api/agents/s1/messages': () => ({ agentId: 's1', text: 'ok', queued: true }),
   })
   const ctx = new Context()
   await ctx.plugin(sessionView)
@@ -1730,7 +1730,7 @@ test('newSession binds cloud project atomically and refreshes list before load w
   const view = ctx.sessionView as SessionViewService
   const id = await view.newSession({ projectPath: '/workspace/hello', createProject: true })
   assert.equal(id, 's-proj')
-  assert.equal(view.get().sessionId, 's-proj')
+  assert.equal(view.get().agentId, 's-proj')
   assert.equal(view.get().project?.path, '/workspace/hello')
   assert.equal(view.get().sessions.find((s) => s.id === 's-proj')?.project?.path, '/workspace/hello')
   const post = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/agents'))
@@ -1783,7 +1783,7 @@ test('ingest ignores assistant/chunk events from other sessions without refetchi
   const fiber = await ctx.plugin(sessionView)
   const view = ctx.sessionView as SessionViewService
   view.ingest('s-active', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  assert.equal(view.get().sessionId, 's-active')
+  assert.equal(view.get().agentId, 's-active')
   // Wait for any timers queued by prior tests/boot (80ms detail bump + 200ms refresh debounce) to drain
   await new Promise((resolve) => setTimeout(resolve, 350))
 
@@ -2132,7 +2132,7 @@ test('revalidate and onSocketReconnect send afterSeq and merge incremental delta
 
 test('sending a message with pasted image replaces optimistic user/message even when server appends <pick> tag, keeping reply below user', async () => {
   mockFetch({
-    '/api/agents/s-img/messages': () => ({ sessionId: 's-img', queued: true, inbox: [] }),
+    '/api/agents/s-img/messages': () => ({ agentId: 's-img', queued: true, inbox: [] }),
     '/api/agents/s-img': () => ({
       id: 's-img',
       busy: false,
@@ -2204,7 +2204,7 @@ test('sending a message with pasted image replaces optimistic user/message even 
 
 test('image-only optimistic message ("（图片）") is replaced when server sends <pick>-only user/message, and transient chunks drop when partial tool/call interleaves', async () => {
   mockFetch({
-    '/api/agents/s-img2/messages': () => ({ sessionId: 's-img2', queued: true, inbox: [] }),
+    '/api/agents/s-img2/messages': () => ({ agentId: 's-img2', queued: true, inbox: [] }),
     '/api/agents/s-img2': () => ({
       id: 's-img2',
       busy: false,

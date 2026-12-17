@@ -54,7 +54,7 @@ function makeInspectorFixture() {
     's-2': { tab: 'database:/agents', opened: ['database:/agents'] },
   }
   const state = {
-    sessionId: 's-1',
+    agentId: 's-1',
     sessions: [makeSession('s-1', '研发助手'), makeSession('s-2', '产品助手')],
     busySessions: {} as Record<string, true>,
     focusCallId: null,
@@ -121,7 +121,7 @@ describe('sidebar 主页 action (replaces 浏览 section) and default workbench 
         <MemoryRouter initialEntries={['/agents/s-1']}>
           <ShellSidePlaces onSettings={() => {}} onSearch={() => {}} inspectorOpen />
           <ChatSidebar
-            routeSessionId="s-1"
+            routeAgentId="s-1"
             useSessionView={useSessionView}
             sessionView={source as unknown as SessionViewService}
           />

@@ -473,9 +473,9 @@ test('E2E: HTTP & WS caches accurately track hits, misses, and hitRate in diagno
         canAccessCalls += 1
         return pluginId === 'allowed-plugin'
       },
-      canReadRecordAsync: async (_col: string, sessionId: string) => {
+      canReadRecordAsync: async (_col: string, agentId: string) => {
         canReadRecordCalls += 1
-        return sessionId === 'sess-1'
+        return agentId === 'sess-1'
       },
     }
     constructor(c: Context) {
@@ -504,7 +504,7 @@ test('E2E: HTTP & WS caches accurately track hits, misses, and hitRate in diagno
       invalidatePluginAccessCache: () => void
     }
     wsHub: {
-      canAccountReadSessionAsync: (ws: string, sessionId: string, acc: string) => Promise<boolean>
+      canAccountReadSessionAsync: (ws: string, agentId: string, acc: string) => Promise<boolean>
       getSessionReadCacheStats: () => { size: number; maxSize: number; hits: number; misses: number }
     }
   }

@@ -38,14 +38,14 @@ export function resolveWorkbenchTabContent(
 export function buildWorkbenchSyncKey(params: {
   inspectorMode: InspectorFollowMode
   activeWorkbenchId: string
-  sessionId: string | null
+  agentId: string | null
   tab: string
   content?: WorkbenchContentRoute
 }): string {
   const contentKey = params.content
     ? `${params.content.collection}|${params.content.viewId ?? ''}|${params.content.recordId ?? ''}`
     : ''
-  return `${params.inspectorMode}|${params.activeWorkbenchId}|${params.sessionId ?? ''}|${params.tab}|${contentKey}`
+  return `${params.inspectorMode}|${params.activeWorkbenchId}|${params.agentId ?? ''}|${params.tab}|${contentKey}`
 }
 
 type UrlToWorkbenchIntent =
@@ -87,7 +87,7 @@ interface UrlToWorkbenchInput {
   inspectorMode: InspectorFollowMode
   activeWorkbenchId: string
   knownWorkbenchIds: readonly string[]
-  currentSessionId: string | null
+  currentAgentId: string | null
   activeTabId: string
 }
 
@@ -193,8 +193,8 @@ export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWo
       }
     }
     // 仅当停留在同一代理下从 /agents/:id/w/... 后退回 /agents/:id 时，才重置当前标签回首页；
-    // 切换不同代理（route.sessionId !== currentSessionId）时绝不误改上一个代理的激活标签。
-    const sameSession = !input.currentSessionId || route.sessionId === input.currentSessionId
+    // 切换不同代理（route.agentId !== currentAgentId）时绝不误改上一个代理的激活标签。
+    const sameSession = !input.currentAgentId || route.agentId === input.currentAgentId
     if (
       input.didInit &&
       sameSession &&
@@ -225,7 +225,7 @@ interface WorkbenchToUrlInput {
   locationSearch?: string
   inspectorMode: InspectorFollowMode
   activeWorkbenchId: string
-  sessionId: string | null
+  agentId: string | null
   tab: string
   content?: WorkbenchContentRoute
   lastWorkbenchKey: string
@@ -235,7 +235,7 @@ interface WorkbenchToUrlInput {
  * 纯函数决策：工作台状态变更（切换模式/工作台/标签页/表记录）是否应同步到 URL。
  * 强制单向保护：
  * - auth/share 路由永不接管；
- * - 跟随模式下当 URL 正在切往另一个代理（curRoute.sessionId !== sessionId）时绝不回顶旧 sessionId；
+ * - 跟随模式下当 URL 正在切往另一个代理（curRoute.agentId !== agentId）时绝不回顶旧 agentId；
  * - 频道路由 /channels/:id 仅在用户主动操作工作台后才接管。
  */
 export function resolveWorkbenchToUrlAction(input: WorkbenchToUrlInput): WorkbenchToUrlAction {
@@ -249,7 +249,7 @@ export function resolveWorkbenchToUrlAction(input: WorkbenchToUrlInput): Workben
   if (
     input.inspectorMode === 'follow' &&
     curRoute.kind === 'session' &&
-    curRoute.sessionId !== input.sessionId
+    curRoute.agentId !== input.agentId
   ) {
     return { kind: 'noop' }
   }
@@ -257,7 +257,7 @@ export function resolveWorkbenchToUrlAction(input: WorkbenchToUrlInput): Workben
   const nextWorkbenchKey = buildWorkbenchSyncKey({
     inspectorMode: input.inspectorMode,
     activeWorkbenchId: input.activeWorkbenchId,
-    sessionId: input.sessionId,
+    agentId: input.agentId,
     tab: input.tab,
     content: input.content,
   })
@@ -270,8 +270,8 @@ export function resolveWorkbenchToUrlAction(input: WorkbenchToUrlInput): Workben
   let nextPath = ''
   if (input.inspectorMode === 'independent') {
     nextPath = workbenchAppPath(input.activeWorkbenchId || DEFAULT_CUSTOM_WORKBENCH_ID, input.content)
-  } else if (input.sessionId) {
-    nextPath = sessionWorkbenchPath(input.sessionId, input.content)
+  } else if (input.agentId) {
+    nextPath = sessionWorkbenchPath(input.agentId, input.content)
   } else {
     return { kind: 'noop', nextWorkbenchKey }
   }

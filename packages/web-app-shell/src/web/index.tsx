@@ -192,13 +192,13 @@ function Shell(props: SlotProps) {
   const navReady = useAppModulesNavReadyValue(useAppModulesNavReady ? (appModules ?? useAppModulesNavReady) : null)
   const pluginModules = modules.filter((item) => item.id !== 'agent')
   const sessionSource = sessionView ?? useSessionView
-  const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
-  const firstSessionId = useSessionViewValue(sessionSource, (state) => state.sessions[0]?.id ?? '')
+  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
+  const firstAgentId = useSessionViewValue(sessionSource, (state) => state.sessions[0]?.id ?? '')
   const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
   const collections = useSnapshotValue(useSnapshot, (state) => state.collections)
   const project = useSessionViewValue(sessionSource, (state) => {
     if (state.project?.name) return state.project
-    const id = state.sessionId
+    const id = state.agentId
     if (!id) return undefined
     return state.sessions.find((item) => item.id === id)?.project
   })
@@ -292,7 +292,7 @@ function Shell(props: SlotProps) {
 
   const {
     setActiveChatTarget,
-    routeSessionId,
+    routeAgentId,
     routeChannelId,
     agentHref,
     targetAgentHref,
@@ -302,8 +302,8 @@ function Shell(props: SlotProps) {
     closeAgentSubView,
   } = useShellChatTarget({
     appRoute,
-    sessionId,
-    firstSessionId,
+    agentId,
+    firstAgentId,
     locationSearch: location.search,
     sessionSource,
     sessionView,
@@ -316,8 +316,8 @@ function Shell(props: SlotProps) {
     activeModule,
     activeAgentView,
     routeChannelId,
-    routeSessionId,
-    sessionId,
+    routeAgentId,
+    agentId,
     focusCallId,
     project,
     targetAgentHref,
@@ -334,7 +334,7 @@ function Shell(props: SlotProps) {
     appRoute.kind === 'channel'
       ? `channel:${appRoute.channelId}`
       : appRoute.kind === 'session'
-        ? `session:${appRoute.sessionId}`
+        ? `session:${appRoute.agentId}`
         : '',
   )
   useEffect(() => {
@@ -346,7 +346,7 @@ function Shell(props: SlotProps) {
       nextRoute.kind === 'channel'
         ? `channel:${nextRoute.channelId}`
         : nextRoute.kind === 'session'
-          ? `session:${nextRoute.sessionId}`
+          ? `session:${nextRoute.agentId}`
           : ''
     if (!nextKey || nextKey === prevChatTargetKeyRef.current) return
     prevChatTargetKeyRef.current = nextKey
@@ -396,7 +396,7 @@ function Shell(props: SlotProps) {
 
   useEffect(() => {
     return onAppEvent('biu:session-missing', (detail) => {
-      const id = String(detail?.sessionId ?? '')
+      const id = String(detail?.agentId ?? '')
       if (!id) return
       const prefix = sessionAppPath(id)
       const path = location.pathname
@@ -435,7 +435,7 @@ function Shell(props: SlotProps) {
               {currentAgentSession ? (
                 <SidebarMascot
                   size={16}
-                  sessionId={currentAgentSession.id}
+                  agentId={currentAgentSession.id}
                   identity={resolveSessionMascot(currentAgentSession.id, currentAgentSession.mascot)}
                   animate={false}
                   title=""
@@ -622,7 +622,7 @@ function Shell(props: SlotProps) {
           onWidthLive={onSidebarWidthLive}
           showChatSidebar={showChatSidebar}
           visitedChatSidebar={visitedChatSidebar}
-          routeSessionId={routeSessionId}
+          routeAgentId={routeAgentId}
           routeChannelId={routeChannelId}
           useSessionView={useSessionView}
           sessionView={sessionView}
@@ -712,7 +712,7 @@ function Shell(props: SlotProps) {
         onClose={() => setConfigOpen(false)}
         useSessionView={useSessionView}
         sessionView={sessionView}
-        sessionId={sessionId}
+        agentId={agentId}
       />
 
       <HeadlessDialog

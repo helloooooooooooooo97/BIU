@@ -26,11 +26,11 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
   const pick = props.pick as PickService | undefined
   const sessionSource = sessionView ?? useSessionView
 
-  const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
+  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
   const pending = useSessionViewValue(sessionSource, (state) => state.pending)
   const inboxLen = useSessionViewValue(sessionSource, (state) => state.inbox.length)
   const hasGoal = useSessionViewValue(sessionSource, (state) => {
-    const goal = state.sessions.find((item) => item.id === state.sessionId)?.goal
+    const goal = state.sessions.find((item) => item.id === state.agentId)?.goal
     return Boolean(goal && (goal.status === 'pursuing' || goal.status === 'paused'))
   })
   const pickState = usePickState(pick)
@@ -47,10 +47,10 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
   const activatedRef = useRef(false)
 
   const hasDraft = useMemo(() => {
-    if (hydrated || !sessionId) return false
-    const draft = readDraftMap()[sessionId]
+    if (hydrated || !agentId) return false
+    const draft = readDraftMap()[agentId]
     return Boolean(draft && draft.trim())
-  }, [sessionId, hydrated])
+  }, [agentId, hydrated])
 
   const shouldHydrate =
     hydrated ||

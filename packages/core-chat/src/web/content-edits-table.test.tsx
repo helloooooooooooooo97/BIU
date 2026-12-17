@@ -123,7 +123,7 @@ describe('ContentEditsTable', () => {
         contentEdits: [{ path: '/pages/home', title: '首页', added: 4, removed: 1, jump_line: 8 }],
       },
     ]
-    render(<ChatNodeList nodes={nodes} sessionId="sess-1" onInspect={() => undefined} onFork={() => undefined} />)
+    render(<ChatNodeList nodes={nodes} agentId="sess-1" onInspect={() => undefined} onFork={() => undefined} />)
     expect(screen.getByTestId('content-edits-table')).toBeTruthy()
     const title = screen.getByText('数据改动')
     expect(title.className).toMatch(/content-edits-ink/)
@@ -153,7 +153,7 @@ describe('ContentEditsTable', () => {
         ],
       },
     ]
-    render(<ChatNodeList nodes={nodes} sessionId="sess-hide" onInspect={() => undefined} onFork={() => undefined} />)
+    render(<ChatNodeList nodes={nodes} agentId="sess-hide" onInspect={() => undefined} onFork={() => undefined} />)
     expect(screen.queryByText(/新建/)).toBeNull()
     expect(screen.getByText('首页')).toBeTruthy()
     expect(screen.getAllByText('+12').length).toBeGreaterThan(0)
@@ -185,7 +185,7 @@ describe('ContentEditsTable', () => {
         contentEdits: helloPages(),
       },
     ]
-    render(<ChatNodeList nodes={nodes} sessionId="sess-2" onInspect={() => undefined} onFork={() => undefined} />)
+    render(<ChatNodeList nodes={nodes} agentId="sess-2" onInspect={() => undefined} onFork={() => undefined} />)
     const table = screen.getByTestId('content-edits-table')
     expect(table.querySelectorAll('li')).toHaveLength(5)
     expect(screen.getByText('你好 · p1')).toBeTruthy()
@@ -225,7 +225,7 @@ describe('ContentEditsTable', () => {
         contentEdits: [{ path: '/pages/home', title: '首页', added: 1, removed: 1, jump_line: 2 }],
       },
     ]
-    render(<ChatNodeList nodes={nodes} sessionId="sess-diff" onInspect={() => undefined} onFork={() => undefined} />)
+    render(<ChatNodeList nodes={nodes} agentId="sess-diff" onInspect={() => undefined} onFork={() => undefined} />)
     fireEvent.click(screen.getByLabelText('查看 首页 的 diff'))
     await waitFor(() => expect(screen.getByTestId('content-edit-diff')).toBeTruthy())
     expect(screen.getByTestId('content-edit-diff').textContent).toContain('a')

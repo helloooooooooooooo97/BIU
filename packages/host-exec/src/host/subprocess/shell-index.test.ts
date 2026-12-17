@@ -11,7 +11,7 @@ import * as sandbox from '@biu/host-exec/sandbox'
 import * as subprocess from '@biu/host-exec/subprocess'
 import * as shell from './shell.ts'
 import * as jobs from '@biu/host-exec/jobs'
-import { runWithSession } from '@biu/host-sessions/scope'
+import { runWithAgent } from '@biu/host-sessions/scope'
 import { readArtifactFile } from '@biu/host-sessions/artifacts'
 
 async function runtime(root?: string) {
@@ -61,7 +61,7 @@ test('bash copies printed image paths into session artifacts', async () => {
       'base64',
     )
     await writeFile(join(workspace, 'shot.png'), png)
-    const result = await runWithSession('sess-shot', () =>
+    const result = await runWithAgent('sess-shot', () =>
       ctx.tools.invoke('bash', { command: 'printf "%s\\n" shot.png' }),
     )
     const bash = result as {
@@ -87,7 +87,7 @@ test.skipIf(process.platform === 'win32')('bash ingests silently written workspa
   process.chdir(base)
   try {
     const { ctx, workspace } = await runtime(join(base, 'ws'))
-    const result = await runWithSession('sess-silent', () =>
+    const result = await runWithAgent('sess-silent', () =>
       ctx.tools.invoke('bash', {
         command:
           'python3 -c "import base64,pathlib; pathlib.Path(\'silent.png\').write_bytes(base64.b64decode(\'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\'))"',
@@ -163,7 +163,7 @@ test('bash routes ingested session images through mounted BlobStorePort without 
       'base64',
     )
     await writeFile(join(workspace, 'blob-shot.png'), png)
-    const result = await runWithSession('sess-blob', () =>
+    const result = await runWithAgent('sess-blob', () =>
       ctx.tools.invoke('bash', { command: 'printf "%s\\n" blob-shot.png' }),
     )
     const bash = result as {

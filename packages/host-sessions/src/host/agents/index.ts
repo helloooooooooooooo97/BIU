@@ -2,7 +2,7 @@ import { Service, type Context } from 'cordis'
 import type { LlmConfig } from '@biu/host-llm'
 import type { AgentHandle, AgentSendOptions, AgentTurn, ClaimedInput } from '@biu/types/agent-loop'
 import type { SessionGoal } from '@biu/types/session'
-import { currentSessionId } from '../session-scope.ts'
+import { currentAgentId } from '../session-scope.ts'
 import { getSessionsEnvConfig } from '@biu/host-runtime'
 import {
   currentAccountId,
@@ -152,9 +152,9 @@ export class AgentsService extends Service {
 
   getActiveAgentsByWorkspace(): Record<string, number> {
     const byWorkspace: Record<string, number> = {}
-    for (const [sessionId, live] of this.lives) {
+    for (const [agentId, live] of this.lives) {
       if (!live.running) continue
-      const wsId = live.workspaceId || this.resolveAgentTenant(sessionId, live).workspaceId || ''
+      const wsId = live.workspaceId || this.resolveAgentTenant(agentId, live).workspaceId || ''
       if (wsId) {
         byWorkspace[wsId] = (byWorkspace[wsId] ?? 0) + 1
       }
@@ -169,14 +169,14 @@ export class AgentsService extends Service {
     obs.setWorkspaceAgents?.(this.getActiveAgentsByWorkspace())
   }
 
-  private resolveAgentTenant(_sessionId: string, live: LiveAgent): { accountId?: string; workspaceId?: string } {
+  private resolveAgentTenant(_agentId: string, live: LiveAgent): { accountId?: string; workspaceId?: string } {
     return { accountId: live.accountId, workspaceId: live.workspaceId }
   }
 
   disposeForTenant(accountId: string, workspaceId?: string): number {
     let disposed = 0
-    for (const [sessionId, live] of [...this.lives]) {
-      const tenant = this.resolveAgentTenant(sessionId, live)
+    for (const [agentId, live] of [...this.lives]) {
+      const tenant = this.resolveAgentTenant(agentId, live)
       if (tenant.accountId !== accountId) continue
       if (workspaceId && tenant.workspaceId !== workspaceId) continue
       live.handle.dispose()
@@ -187,8 +187,8 @@ export class AgentsService extends Service {
 
   disposeForWorkspace(workspaceId: string): number {
     let disposed = 0
-    for (const [sessionId, live] of [...this.lives]) {
-      const tenant = this.resolveAgentTenant(sessionId, live)
+    for (const [agentId, live] of [...this.lives]) {
+      const tenant = this.resolveAgentTenant(agentId, live)
       if (tenant.workspaceId !== workspaceId) continue
       live.handle.dispose()
       disposed += 1
@@ -213,8 +213,8 @@ export class AgentsService extends Service {
     this.llm = llm
   }
 
-  private resolveLlm(sessionId: string): LlmConfig {
-    const resolved = getChatPort(this.ctx)?.resolveLlm?.<LlmConfig>(sessionId)
+  private resolveLlm(agentId: string): LlmConfig {
+    const resolved = getChatPort(this.ctx)?.resolveLlm?.<LlmConfig>(agentId)
     if (resolved) return resolved
     if (getRuntimePolicy().authzMode === 'rbac') {
       return { provider: this.llm.provider, apiKey: '', model: this.llm.model }
@@ -222,18 +222,18 @@ export class AgentsService extends Service {
     return this.llm
   }
 
-  /** Live progress：该 session 的 agent 是否正在跑回合。 */
-  isBusy(sessionId: string) {
-    return Boolean(this.lives.get(sessionId)?.running)
+  /** Live progress：该 agent 是否正在跑回合。 */
+  isBusy(agentId: string) {
+    return Boolean(this.lives.get(agentId)?.running)
   }
 
-  inboxPending(sessionId: string) {
-    return this.lives.get(sessionId)?.inbox.length ?? 0
+  inboxPending(agentId: string) {
+    return this.lives.get(agentId)?.inbox.length ?? 0
   }
 
   /** 当前尚未 claim 的排队消息（wake / inject）。 */
-  listInbox(sessionId: string): InboxRow[] {
-    const live = this.lives.get(sessionId)
+  listInbox(agentId: string): InboxRow[] {
+    const live = this.lives.get(agentId)
     if (!live) return []
     return live.inbox.map((item) => {
       if (!item.id) item.id = nextInboxId()
@@ -242,31 +242,31 @@ export class AgentsService extends Service {
   }
 
   /** 丢掉尚未 claim 的排队项（编辑回输入框 / 删除）。 */
-  dropInbox(sessionId: string, itemId: string) {
-    const live = this.lives.get(sessionId)
+  dropInbox(agentId: string, itemId: string) {
+    const live = this.lives.get(agentId)
     if (!live || !itemId) return false
     const index = live.inbox.findIndex((item) => (item.id ?? '') === itemId)
     if (index < 0) return false
     live.inbox.splice(index, 1)
-    this.emitInbox(sessionId)
+    this.emitInbox(agentId)
     return true
   }
 
   /** 改尚未 claim 的排队正文。空文本且没有图片时拒绝。 */
-  patchInbox(sessionId: string, itemId: string, text: string) {
-    const live = this.lives.get(sessionId)
+  patchInbox(agentId: string, itemId: string, text: string) {
+    const live = this.lives.get(agentId)
     if (!live || !itemId) return false
     const item = live.inbox.find((row) => (row.id ?? '') === itemId)
     if (!item) return false
     const trimmed = text.trim()
     if (!trimmed && !item.images?.length) return false
     item.text = trimmed || item.text
-    this.emitInbox(sessionId)
+    this.emitInbox(agentId)
     return true
   }
 
-  private emitInbox(sessionId: string) {
-    this.ctx.emit('agent/inbox', { sessionId, inbox: this.listInbox(sessionId) })
+  private emitInbox(agentId: string) {
+    this.ctx.emit('agent/inbox', { agentId, inbox: this.listInbox(agentId) })
   }
 
   /** 当 lives 接近或达到容量上限时，优先按 LRU 淘汰最久未活跃的空闲 LiveAgent，防止 OOM。 */
@@ -291,8 +291,8 @@ export class AgentsService extends Service {
     }
   }
 
-  async create(sessionId?: string): Promise<AgentHandle> {
-    const id = sessionId ?? (await this.ctx.sessions.create()).id
+  async create(agentId?: string): Promise<AgentHandle> {
+    const id = agentId ?? (await this.ctx.sessions.create()).id
     const existing = this.lives.get(id)
     if (existing && !existing.disposed) {
       this.touchLive(id, existing)
@@ -436,7 +436,7 @@ export class AgentsService extends Service {
           if (live.running === running) {
             live.running = undefined
             this.notifyWorkspaceAgentsChanged()
-            this.ctx.emit('agent/status', { sessionId: id, status: 'idle' })
+            this.ctx.emit('agent/status', { agentId: id, status: 'idle' })
             if (live.disposed || this.lives.get(id) !== live) {
               live.restartWhenIdle = false
               live.inbox.length = 0
@@ -452,7 +452,7 @@ export class AgentsService extends Service {
         })
       live.running = running
       this.notifyWorkspaceAgentsChanged()
-      this.ctx.emit('agent/status', { sessionId: id, status: 'running', step: 0 })
+      this.ctx.emit('agent/status', { agentId: id, status: 'running', step: 0 })
       if (!wait) {
         void running.catch(() => undefined)
         return Promise.resolve({ text: '', steps: [] })
@@ -466,7 +466,7 @@ export class AgentsService extends Service {
     }
 
     const handle: AgentHandle = {
-      sessionId: id,
+      agentId: id,
       send: async (text: string, opts?: AgentSendOptions) => {
         if (live.disposed) throw new Error(`agent disposed: ${id}`)
         this.touchLive(id, live)
@@ -602,7 +602,7 @@ export class AgentsService extends Service {
         live.abort.abort()
         if (this.lives.get(id) === live) this.lives.delete(id)
         this.notifyWorkspaceAgentsChanged()
-        this.ctx.emit('agent/inbox', { sessionId: id, inbox: [] })
+        this.ctx.emit('agent/inbox', { agentId: id, inbox: [] })
       },
     }
     live.handle = handle
@@ -610,43 +610,43 @@ export class AgentsService extends Service {
     return handle
   }
 
-  get(sessionId: string) {
-    return this.lives.get(sessionId)?.handle
+  get(agentId: string) {
+    return this.lives.get(agentId)?.handle
   }
 
-  async controlGoal(sessionId: string, action: 'pause' | 'resume' | 'clear') {
-    if (!(await this.ctx.sessions.get(sessionId))) throw new Error(`unknown session: ${sessionId}`)
-    await this.create(sessionId)
+  async controlGoal(agentId: string, action: 'pause' | 'resume' | 'clear') {
+    if (!(await this.ctx.sessions.get(agentId))) throw new Error(`unknown session: ${agentId}`)
+    await this.create(agentId)
     if (action === 'pause' || action === 'clear') {
-      const live = this.lives.get(sessionId)
+      const live = this.lives.get(agentId)
       if (live) live.restartWhenIdle = false
-      this.get(sessionId)?.cancel()
+      this.get(agentId)?.cancel()
     }
-    const text = await this.applyGoalSlash(sessionId, { kind: action })
+    const text = await this.applyGoalSlash(agentId, { kind: action })
     if (text === 'run' && action === 'resume') {
-      const live = this.lives.get(sessionId)
+      const live = this.lives.get(agentId)
       if (live?.running) {
         live.abort.abort()
         live.restartWhenIdle = true
       }
-      const goal = this.peekGoal(sessionId)
-      if (goal) void this.get(sessionId)?.send(continuationPrompt(goal), { wait: false }).catch(() => undefined)
+      const goal = this.peekGoal(agentId)
+      if (goal) void this.get(agentId)?.send(continuationPrompt(goal), { wait: false }).catch(() => undefined)
     }
     return {
       ok: true as const,
-      goal: this.peekGoal(sessionId) ?? null,
+      goal: this.peekGoal(agentId) ?? null,
       text: text === 'run' ? '已继续 Goal' : text,
     }
   }
 
-  private peekGoal(sessionId: string): SessionGoal | undefined {
-    return goalFromConfig(this.ctx.sessions.peek(sessionId)?.config?.goal)
+  private peekGoal(agentId: string): SessionGoal | undefined {
+    return goalFromConfig(this.ctx.sessions.peek(agentId)?.config?.goal)
   }
 
-  private async applyGoalSlash(sessionId: string, slash: GoalSlash): Promise<'run' | string> {
-    const existing = this.peekGoal(sessionId)
+  private async applyGoalSlash(agentId: string, slash: GoalSlash): Promise<'run' | string> {
+    const existing = this.peekGoal(agentId)
     if (slash.kind === 'start') {
-      await this.ctx.sessions.patchConfig(sessionId, {
+      await this.ctx.sessions.patchConfig(agentId, {
         goal: { id: newGoalId(), objective: slash.objective, status: 'pursuing', turns: 0 },
       })
       return 'run'
@@ -654,31 +654,31 @@ export class AgentsService extends Service {
     if (slash.kind === 'resume') {
       if (!existing) return '没有可恢复的 Goal。用 /goal <目标> 开始。'
       if (existing.status === 'achieved') return '当前 Goal 已完成。用 /goal <目标> 开新的。'
-      await this.ctx.sessions.patchConfig(sessionId, { goal: { ...existing, status: 'pursuing' } })
+      await this.ctx.sessions.patchConfig(agentId, { goal: { ...existing, status: 'pursuing' } })
       return 'run'
     }
     if (slash.kind === 'pause') {
       if (!existing || existing.status !== 'pursuing') return '没有正在推进的 Goal。'
-      await this.ctx.sessions.patchConfig(sessionId, { goal: { ...existing, status: 'paused' } })
+      await this.ctx.sessions.patchConfig(agentId, { goal: { ...existing, status: 'paused' } })
       return `已暂停 Goal：${existing.objective}`
     }
     if (slash.kind === 'clear') {
-      await this.ctx.sessions.patchConfig(sessionId, { goal: null })
+      await this.ctx.sessions.patchConfig(agentId, { goal: null })
       return existing ? `已清除 Goal：${existing.objective}` : '当前没有 Goal。'
     }
     if (!existing) return '当前没有 Goal。输入 /goal <目标> 开始，会一直做到完成。'
     return `Goal ${existing.status} · ${existing.objective}${existing.summary ? ` · ${existing.summary}` : ''} · goal_id=${existing.id}`
   }
 
-  private async queueGoalContinuation(sessionId: string, live: LiveAgent) {
-    const goal = this.peekGoal(sessionId)
+  private async queueGoalContinuation(agentId: string, live: LiveAgent) {
+    const goal = this.peekGoal(agentId)
     const decision = decideGoalContinuation({
       goal,
       aborted: live.abort.signal.aborted,
       inboxLength: live.inbox.length,
     })
     if (decision === 'budget' && goal) {
-      await this.ctx.sessions.patchConfig(sessionId, {
+      await this.ctx.sessions.patchConfig(agentId, {
         goal: {
           ...goal,
           status: 'blocked',
@@ -689,14 +689,14 @@ export class AgentsService extends Service {
     }
     if (decision !== 'continue' || !goal) return false
     if (live.inbox.length >= maxInboxSize()) return false
-    await this.ctx.sessions.patchConfig(sessionId, { goal: { ...goal, turns: goal.turns + 1 } })
+    await this.ctx.sessions.patchConfig(agentId, { goal: { ...goal, turns: goal.turns + 1 } })
     live.inbox.push({
       kind: 'wake',
       text: continuationPrompt(goal),
       id: nextInboxId(),
       ...(live.lastLocale ? { locale: live.lastLocale } : {}),
     })
-    this.emitInbox(sessionId)
+    this.emitInbox(agentId)
     return true
   }
 }
@@ -789,15 +789,15 @@ function registerGoalTools(ctx: Context) {
 }
 
 async function updateGoal(ctx: Context, status: 'achieved' | 'blocked', args: Record<string, unknown>) {
-  const sessionId = currentSessionId()
-  if (!sessionId) throw new Error('goal tools need an active session')
-  const goal = goalFromConfig(ctx.sessions.peek(sessionId)?.config?.goal)
+  const agentId = currentAgentId()
+  if (!agentId) throw new Error('goal tools need an active session')
+  const goal = goalFromConfig(ctx.sessions.peek(agentId)?.config?.goal)
   if (!goal) throw new Error('no active goal')
   const goalId = String(args.goal_id ?? '').trim()
   if (goalId !== goal.id) throw new Error('stale goal_id')
   if (goal.status !== 'pursuing') throw new Error(`goal is ${goal.status}`)
   const summary = String(args.summary ?? '').trim().slice(0, 4000)
   if (status === 'achieved' && !summary) throw new Error('goal_complete needs summary evidence')
-  await ctx.sessions.patchConfig(sessionId, { goal: { ...goal, status, ...(summary ? { summary } : {}) } })
+  await ctx.sessions.patchConfig(agentId, { goal: { ...goal, status, ...(summary ? { summary } : {}) } })
   return { ok: true, status, goal_id: goal.id }
 }

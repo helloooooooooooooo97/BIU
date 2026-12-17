@@ -30,7 +30,7 @@ test('TrajectoryView falls back to session event API when sessionView is omitted
   })
 
   const state = {
-    sessionId: 'sess-traj',
+    agentId: 'sess-traj',
     sessions: [],
     nodes: [],
     trajectory: [

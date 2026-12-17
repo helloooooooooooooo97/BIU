@@ -81,14 +81,14 @@ export class SessionViewService extends Service {
       buildNodes: (events) => this.buildNodes(events),
       flushChunkFrame: () => this.realtime.flushChunkFrame(),
       setHoldPreviousThread: (hold) => this.realtime.setHoldPreviousThread(hold),
-      busyFlagsFor: (sessionId) => this.realtime.busyFlagsFor(sessionId),
-      reconcileBusyFromDetail: (sessionId, body, events) =>
-        this.realtime.reconcileBusyFromDetail(sessionId, body, events),
+      busyFlagsFor: (agentId) => this.realtime.busyFlagsFor(agentId),
+      reconcileBusyFromDetail: (agentId, body, events) =>
+        this.realtime.reconcileBusyFromDetail(agentId, body, events),
       wantsTrajectory: (view) => this.trajectory.wantsTrajectory(view),
       bumpTrajectoryGen: () => this.trajectory.bumpGen(),
       ensureTrajectory: () => this.trajectory.ensureTrajectory(),
-      refreshInbox: (sessionId) => this.messaging.refreshInbox(sessionId),
-      leaveMissingSession: (sessionId) => this.navigation.leaveMissingSession(sessionId),
+      refreshInbox: (agentId) => this.messaging.refreshInbox(agentId),
+      leaveMissingSession: (agentId) => this.navigation.leaveMissingSession(agentId),
     })
 
     this.navigation = new SessionNavigationController({
@@ -96,12 +96,12 @@ export class SessionViewService extends Service {
       buildNodes: (events) => this.buildNodes(events),
       flushChunkFrame: () => this.realtime.flushChunkFrame(),
       clearBusyHold: () => this.realtime.clearBusyHold(),
-      isThreadHydrated: (sessionId) => this.threadLoader.isThreadHydrated(sessionId),
-      unmarkThreadHydrated: (sessionId) => this.threadLoader.unmarkThreadHydrated(sessionId),
-      getInflightRevalidate: (sessionId) => this.threadLoader.getInflightRevalidate(sessionId),
-      dropCache: (sessionId) => this.threadLoader.dropCache(sessionId),
-      load: (sessionId, options) => this.threadLoader.load(sessionId, options),
-      revalidate: (sessionId, view) => this.threadLoader.revalidate(sessionId, view),
+      isThreadHydrated: (agentId) => this.threadLoader.isThreadHydrated(agentId),
+      unmarkThreadHydrated: (agentId) => this.threadLoader.unmarkThreadHydrated(agentId),
+      getInflightRevalidate: (agentId) => this.threadLoader.getInflightRevalidate(agentId),
+      dropCache: (agentId) => this.threadLoader.dropCache(agentId),
+      load: (agentId, options) => this.threadLoader.load(agentId, options),
+      revalidate: (agentId, view) => this.threadLoader.revalidate(agentId, view),
       refreshSessions: (opts) => this.mutations.refreshSessions(opts),
       wantsTrajectory: (view) => this.trajectory.wantsTrajectory(view),
       ensureTrajectory: () => this.trajectory.ensureTrajectory(),
@@ -111,9 +111,9 @@ export class SessionViewService extends Service {
       ...stateHost,
       forgetStaleListBusy: (sessions) => this.realtime.forgetStaleListBusy(sessions),
       syncBusyFromSessions: (sessions) => this.realtime.syncBusyFromSessions(sessions),
-      leaveMissingSession: (sessionId) => this.navigation.leaveMissingSession(sessionId),
-      load: (sessionId, options) => this.threadLoader.load(sessionId, options),
-      dropCache: (sessionId) => this.threadLoader.dropCache(sessionId),
+      leaveMissingSession: (agentId) => this.navigation.leaveMissingSession(agentId),
+      load: (agentId, options) => this.threadLoader.load(agentId, options),
+      dropCache: (agentId) => this.threadLoader.dropCache(agentId),
       bumpLoadGen: () => this.threadLoader.bumpLoadGen(),
     })
 
@@ -122,13 +122,13 @@ export class SessionViewService extends Service {
       liveView: this,
       flushChunkFrame: () => this.realtime.flushChunkFrame(),
       markBusyHold: () => this.realtime.markBusyHold(),
-      markLocalRun: (sessionId) => this.realtime.markLocalRun(sessionId),
-      markLocalIdle: (sessionId) => this.realtime.markLocalIdle(sessionId),
-      paintOutgoingUser: (sessionId, content, pics) =>
-        this.realtime.paintOutgoingUser(sessionId, content, pics),
-      setAgentStatus: (status, step, sessionId) => this.setAgentStatus(status, step, sessionId),
+      markLocalRun: (agentId) => this.realtime.markLocalRun(agentId),
+      markLocalIdle: (agentId) => this.realtime.markLocalIdle(agentId),
+      paintOutgoingUser: (agentId, content, pics) =>
+        this.realtime.paintOutgoingUser(agentId, content, pics),
+      setAgentStatus: (status, step, agentId) => this.setAgentStatus(status, step, agentId),
       ensureSession: () => this.mutations.ensureSession(),
-      load: (sessionId, options) => this.threadLoader.load(sessionId, options),
+      load: (agentId, options) => this.threadLoader.load(agentId, options),
     })
 
     const start = () => {
@@ -227,12 +227,12 @@ export class SessionViewService extends Service {
     this.navigation.onSocketReconnect()
   }
 
-  ingest(sessionId: string, rawEvent: SessionEvent) {
-    this.realtime.ingest(sessionId, rawEvent)
+  ingest(agentId: string, rawEvent: SessionEvent) {
+    this.realtime.ingest(agentId, rawEvent)
   }
 
-  setAgentStatus(status: 'idle' | 'running', step?: number, sessionId?: string) {
-    this.realtime.setAgentStatus(status, step, sessionId)
+  setAgentStatus(status: 'idle' | 'running', step?: number, agentId?: string) {
+    this.realtime.setAgentStatus(status, step, agentId)
   }
 
   upsertApproval(item: ApprovalItem) {
@@ -263,8 +263,8 @@ export class SessionViewService extends Service {
     return this.mutations.ensureSession()
   }
 
-  load(sessionId: string, options: { view?: ConversationView; wait?: boolean } = {}) {
-    return this.threadLoader.load(sessionId, options)
+  load(agentId: string, options: { view?: ConversationView; wait?: boolean } = {}) {
+    return this.threadLoader.load(agentId, options)
   }
 
   loadOlder(): Promise<boolean> {
@@ -332,8 +332,8 @@ export class SessionViewService extends Service {
     return this.messaging.send(text, kind, extraTools, images)
   }
 
-  setInbox(inbox: InboxQueueItem[], sessionId?: string) {
-    this.messaging.setInbox(inbox, sessionId)
+  setInbox(inbox: InboxQueueItem[], agentId?: string) {
+    this.messaging.setInbox(inbox, agentId)
   }
 
   dropInboxItem(itemId: string) {
@@ -344,8 +344,8 @@ export class SessionViewService extends Service {
     return this.messaging.patchInboxItem(itemId, text)
   }
 
-  refreshInbox(sessionId = this.value.sessionId) {
-    return this.messaging.refreshInbox(sessionId)
+  refreshInbox(agentId = this.value.agentId) {
+    return this.messaging.refreshInbox(agentId)
   }
 
   cancel() {

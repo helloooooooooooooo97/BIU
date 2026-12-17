@@ -347,7 +347,7 @@ export function ChannelSidebarItemRow({
                         {p.memberType === 'agent' ? (
                           <SidebarMascot
                             size={20}
-                            sessionId={p.memberId}
+                            agentId={p.memberId}
                             identity={resolveSessionMascot(p.memberId, p.mascot)}
                             animate={false}
                             title={p.name}

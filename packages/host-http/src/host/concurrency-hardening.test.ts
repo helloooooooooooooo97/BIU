@@ -249,9 +249,9 @@ describe('host-http concurrency and stability hardening', () => {
 
     try {
       // Private session: 0 canReadRecord queries, 1 recordAccess lookup cached across chunks
-      svc.broadcast('session', { sessionId: 'sess-priv', event: { type: 'assistant/chunk', text: 'a' } }, 'ws-big', 'acc-0')
+      svc.broadcast('session', { agentId: 'sess-priv', event: { type: 'assistant/chunk', text: 'a' } }, 'ws-big', 'acc-0')
       await new Promise((r) => setTimeout(r, 10))
-      svc.broadcast('session', { sessionId: 'sess-priv', event: { type: 'assistant/chunk', text: 'b' } }, 'ws-big', 'acc-0')
+      svc.broadcast('session', { agentId: 'sess-priv', event: { type: 'assistant/chunk', text: 'b' } }, 'ws-big', 'acc-0')
       await new Promise((r) => setTimeout(r, 10))
       assert.equal(canReadCalls, 0, 'private session must not scan workspace with canReadRecord')
       assert.equal(recordAccessCalls, 1, 'session visibility should be cached across chunks')
@@ -262,7 +262,7 @@ describe('host-http concurrency and stability hardening', () => {
       // Authz invalidate clears visibility cache and delivers to newly shared collaborator
       sessionMode = 'shared'
       realtime.publish('biu:authz:invalidate', { ts: Date.now() })
-      svc.broadcast('session', { sessionId: 'sess-priv', event: { type: 'assistant/chunk', text: 'c' } }, 'ws-big', 'acc-0')
+      svc.broadcast('session', { agentId: 'sess-priv', event: { type: 'assistant/chunk', text: 'c' } }, 'ws-big', 'acc-0')
       await new Promise((r) => setTimeout(r, 10))
       assert.equal(canReadCalls, 0, 'explicit people-only shared session must skip full workspace scan')
       assert.equal(recordAccessCalls, 2)

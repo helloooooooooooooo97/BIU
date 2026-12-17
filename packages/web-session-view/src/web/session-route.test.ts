@@ -17,11 +17,11 @@ const plugins: AppModule[] = [
 
 test('parseAppPath covers home, session, and registered plugin modules', () => {
   assert.deepEqual(parseAppPath('/'), { kind: 'home' })
-  assert.deepEqual(parseAppPath('/agents/abc'), { kind: 'session', sessionId: 'abc', view: 'chat' })
+  assert.deepEqual(parseAppPath('/agents/abc'), { kind: 'session', agentId: 'abc', view: 'chat' })
   assert.deepEqual(parseAppPath('/channels/ch-1'), { kind: 'channel', channelId: 'ch-1' })
   assert.deepEqual(parseAppPath('/agents/abc/debug'), {
     kind: 'session',
-    sessionId: 'abc',
+    agentId: 'abc',
     view: 'debug',
   })
   assert.deepEqual(parseAppPath('/s/abc'), { kind: 'home' })
@@ -128,8 +128,8 @@ test('buildAppPath round-trips with parseAppPath', () => {
     { kind: 'home' as const },
     { kind: 'auth' as const, mode: 'login' as const },
     { kind: 'auth' as const, mode: 'register' as const },
-    { kind: 'session' as const, sessionId: 's1', view: 'chat' as const },
-    { kind: 'session' as const, sessionId: 's1', view: 'debug' as const },
+    { kind: 'session' as const, agentId: 's1', view: 'chat' as const },
+    { kind: 'session' as const, agentId: 's1', view: 'debug' as const },
     { kind: 'module' as const, moduleId: 'extra' as const, path: '/extra' },
     { kind: 'module' as const, moduleId: 'tasks' as const, path: '/tasks' },
     {
@@ -164,7 +164,7 @@ test('routeFromState maps sessionView fields', () => {
   assert.deepEqual(routeFromState(null, 'chat'), { kind: 'home' })
   assert.deepEqual(routeFromState('x', 'debug'), {
     kind: 'session',
-    sessionId: 'x',
+    agentId: 'x',
     view: 'debug',
   })
 })

@@ -248,18 +248,20 @@ export function registerContentTurnsHttpRoute(
   requirePath: (path: string, action: PermissionAction) => Promise<void>,
 ): void {
   httpCtx.http.route('GET', '/api/content-turns/file', async (route) => {
-    const session = String(route.query.get('session') ?? '').trim()
+    const agentId = String(
+      route.query.get('agentId') ?? route.query.get('sessionId') ?? route.query.get('session') ?? '',
+    ).trim()
     const turn = Number(route.query.get('turn'))
     const path = String(route.query.get('path') ?? '').trim()
     if (getRuntimePolicy().authzMode === 'rbac') {
       const accountId = currentAccountId().trim()
       const accStore = getAccountPort(httpCtx)?.store
-      const canReadSession = Boolean(
+      const canReadAgent = Boolean(
         accountId &&
-          session &&
-          (await accStore?.canReadRecordAsync?.('/agents', session)),
+          agentId &&
+          (await accStore?.canReadRecordAsync?.('/agents', agentId)),
       )
-      if (!canReadSession) {
+      if (!canReadAgent) {
         route.send(403, { error: '无权访问该会话的内容变更快照' })
         return
       }
@@ -272,7 +274,7 @@ export function registerContentTurnsHttpRoute(
         }
       }
     }
-    const file = await contentTurns.snapshotAsync(session, turn, path)
+    const file = await contentTurns.snapshotAsync(agentId, turn, path)
     if (!file) {
       route.send(404, { error: 'missing' })
       return

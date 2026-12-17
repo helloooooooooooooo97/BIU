@@ -92,10 +92,10 @@ export class McpActivationAuthz {
     return resolveViewerActivation('mcp', emptyActivationBundle(), legacy)
   }
 
-  resolveServerAgentActivation(id: string, config: McpServerConfig, sessionId: string): EffectiveAgentActivation {
+  resolveServerAgentActivation(id: string, config: McpServerConfig, agentId: string): EffectiveAgentActivation {
     const legacy = this.legacyEnabledForViewer(id, config)
     return resolveAgentActivation('mcp', emptyActivationBundle(), {
-      agentId: sessionId,
+      agentId,
       usePersonalOverride: true,
       legacyEnabled: legacy,
     })
@@ -124,18 +124,18 @@ export class McpActivationAuthz {
   async resolveServerAgentActivationAsync(
     id: string,
     config: McpServerConfig,
-    sessionId: string,
+    agentId: string,
   ): Promise<EffectiveAgentActivation> {
     const legacy = await this.legacyEnabledForViewerAsync(id, config)
     const actCtx = await this.activationContextAsync()
     if (!actCtx) {
       return resolveAgentActivation('mcp', emptyActivationBundle(), {
-        agentId: sessionId,
+        agentId,
         usePersonalOverride: true,
         legacyEnabled: legacy,
       })
     }
-    const tenant = await actCtx.account?.tenantForRecordAsync?.('/agents', sessionId)
+    const tenant = await actCtx.account?.tenantForRecordAsync?.('/agents', agentId)
     const agentOwner = tenant?.accountId?.trim() || actCtx.accountId
     const usePersonalOverride = actCtx.accountId === 'local' || actCtx.accountId === agentOwner
     const bundle =
@@ -147,7 +147,7 @@ export class McpActivationAuthz {
         agentOwnerAccountId: agentOwner,
       })) ?? emptyActivationBundle()
     return resolveAgentActivation('mcp', bundle, {
-      agentId: sessionId,
+      agentId,
       usePersonalOverride,
       legacyEnabled: legacy,
     })

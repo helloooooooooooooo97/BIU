@@ -12,7 +12,7 @@ export interface SessionProjectMeta {
 }
 
 export interface ProjectViewState {
-  sessionId: string | null
+  agentId: string | null
   project?: SessionProjectMeta
   busy: boolean
   pickerOpen: boolean
@@ -20,7 +20,7 @@ export interface ProjectViewState {
 }
 
 const empty: ProjectViewState = {
-  sessionId: null,
+  agentId: null,
   busy: false,
   pickerOpen: false,
 }
@@ -47,14 +47,14 @@ export class ProjectViewService extends Service {
 
   useSnapshot = <T,>(selector: (state: ProjectViewState) => T): T => this.store.useSnapshot(selector)
 
-  /** 跟随当前 chat session。 */
-  async attachSession(sessionId: string | null, project?: { name: string; path?: string; boundAt: number }) {
+  /** 跟随当前 chat agent。 */
+  async attachSession(agentId: string | null, project?: { name: string; path?: string; boundAt: number }) {
     const current = this.get()
     const bound =
       project?.path
         ? { name: project.name, path: project.path, boundAt: project.boundAt }
         : undefined
-    const sameSession = current.sessionId === sessionId
+    const sameSession = current.agentId === agentId
     if (
       sameSession &&
       projectMetaEqual(current.project, bound) &&
@@ -64,7 +64,7 @@ export class ProjectViewService extends Service {
       return
     }
     this.replace({
-      sessionId,
+      agentId,
       project: bound,
       busy: false,
       pickerOpen: sameSession ? current.pickerOpen : false,
@@ -72,8 +72,8 @@ export class ProjectViewService extends Service {
     })
   }
 
-  openCloudPicker(sessionId: string) {
-    this.replace({ sessionId, pickerOpen: true, busy: false, error: undefined })
+  openCloudPicker(agentId: string) {
+    this.replace({ agentId, pickerOpen: true, busy: false, error: undefined })
   }
 
   closeCloudPicker() {
@@ -86,14 +86,14 @@ export class ProjectViewService extends Service {
    * - 云端空间打开个人云端文件夹选择/新建弹窗；
    * - 桌面端调用 host 弹出系统目录选择框，若服务端返回 CLOUD_FOLDER_PICKER_REQUIRED（浏览器直连云端）则自动切换云端弹窗。
    */
-  async openFolderForSession(sessionId: string) {
+  async openFolderForSession(agentId: string) {
     if (getWorkspaceEndpoint().mode === 'cloud') {
-      this.openCloudPicker(sessionId)
+      this.openCloudPicker(agentId)
       return undefined
     }
     this.replace({ busy: true, error: undefined })
     try {
-      const res = await apiFetch(`/api/agents/${sessionId}/project/pick`, { method: 'POST' })
+      const res = await apiFetch(`/api/agents/${agentId}/project/pick`, { method: 'POST' })
       const body = (await res.json().catch(() => ({}))) as {
         ok?: boolean
         cancelled?: boolean
@@ -102,7 +102,7 @@ export class ProjectViewService extends Service {
         error?: string
       }
       if (body.code === 'CLOUD_FOLDER_PICKER_REQUIRED') {
-        this.replace({ sessionId, busy: false, pickerOpen: true, error: undefined })
+        this.replace({ agentId, busy: false, pickerOpen: true, error: undefined })
         return undefined
       }
       if (body.cancelled) {
@@ -116,7 +116,7 @@ export class ProjectViewService extends Service {
         throw new Error(msg)
       }
       this.replace({
-        sessionId,
+        agentId,
         project: body.project,
         busy: false,
         pickerOpen: false,
@@ -130,10 +130,10 @@ export class ProjectViewService extends Service {
   }
 
   /** 直接绑定指定路径（云端个人目录或本机路径）。 */
-  async bindFolderForSession(sessionId: string, path: string, opts?: { create?: boolean }) {
+  async bindFolderForSession(agentId: string, path: string, opts?: { create?: boolean }) {
     this.replace({ busy: true, error: undefined })
     try {
-      const res = await apiFetch(`/api/agents/${sessionId}/project`, {
+      const res = await apiFetch(`/api/agents/${agentId}/project`, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ path, ...(opts?.create ? { create: true } : {}) }),
@@ -151,7 +151,7 @@ export class ProjectViewService extends Service {
         throw new Error(msg)
       }
       this.replace({
-        sessionId,
+        agentId,
         project: body.project,
         busy: false,
         pickerOpen: false,
@@ -165,11 +165,11 @@ export class ProjectViewService extends Service {
   }
 
   async unbindFolder() {
-    const sessionId = this.get().sessionId
-    if (!sessionId) return
+    const agentId = this.get().agentId
+    if (!agentId) return
     this.replace({ busy: true, error: undefined })
     try {
-      const res = await apiFetch(`/api/agents/${sessionId}/project`, {
+      const res = await apiFetch(`/api/agents/${agentId}/project`, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ path: null }),
@@ -181,7 +181,7 @@ export class ProjectViewService extends Service {
           : body.error || t('slots:projectView.unbindFolderFailed', { status: res.status })
         throw new Error(msg)
       }
-      this.replace({ sessionId, project: undefined, busy: false, pickerOpen: false, error: undefined })
+      this.replace({ agentId, project: undefined, busy: false, pickerOpen: false, error: undefined })
     } catch (error) {
       this.replace({ busy: false, error: String(error) })
     }

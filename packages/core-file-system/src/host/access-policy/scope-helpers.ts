@@ -114,7 +114,7 @@ function canonicalRoomContextKey(raw: unknown): string {
 }
 
 /**
- * 构建无碰撞的 Actor 缓存键：覆盖 actor.type、accountId、sessionId/credentialId/shareTokenId、
+ * 构建无碰撞的 Actor 缓存键：覆盖 actor.type、accountId、agentId/credentialId/shareTokenId、
  * delegatedBy、invokerId、规范化 scope 与规范化 roomContext（含 denyPersonal、排序后的 audienceAccountIds、hasExternalMember）。
  */
 export function actorCacheKey(actor: CacheableActor | null | undefined): string {
@@ -125,7 +125,7 @@ export function actorCacheKey(actor: CacheableActor | null | undefined): string 
   if (actor.type === 'account' && !scopePart && !roomPart) {
     return `acc:${actor.accountId}`
   }
-  const sessionId = String(rec.sessionId ?? '')
+  const agentId = String(rec.agentId ?? rec.sessionId ?? '')
   const credentialId = String(rec.credentialId ?? '')
   const shareTokenId = String(rec.shareTokenId ?? '')
   const legacyActorId = String(rec.actorId ?? '')
@@ -133,7 +133,7 @@ export function actorCacheKey(actor: CacheableActor | null | undefined): string 
   const invokerId = String(rec.invokerId ?? '')
   return `${actor.type}:${JSON.stringify([
     String(actor.accountId ?? ''),
-    sessionId,
+    agentId,
     credentialId,
     shareTokenId,
     legacyActorId,

@@ -106,7 +106,7 @@ export function registerChatInspectorRoutes(
         ? resolved.effective.title
         : record.config?.title ?? null
     const body: Record<string, unknown> = {
-      sessionId: id,
+      agentId: id,
       title,
       agentMode: mode,
       extraTools: pinnedExtras,

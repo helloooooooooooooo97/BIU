@@ -13,7 +13,7 @@ test('sanitizeInlineEditOutput strips accidental code fences unless requested', 
   assert.equal(sanitizeInlineEditOutput('```ts\nconst a = 1\n```', '原文案', '改写成代码块'), '```ts\nconst a = 1\n```')
 })
 
-test('runInlineEdit calls llm directly with temporary context and records events when sessionId is given', async () => {
+test('runInlineEdit calls llm directly with temporary context and records events when agentId is given', async () => {
   const captured: { config: Record<string, unknown> | null } = { config: null }
   let capturedMessages: Array<{ role: string; content: string }> = []
   const appended: Array<{ id: string; body: Record<string, unknown> }> = []
@@ -60,7 +60,7 @@ test('runInlineEdit calls llm directly with temporary context and records events
     before: '前文',
     after: '后文',
     title: '测试文档',
-    sessionId: 'sess-global-1',
+    agentId: 'sess-global-1',
   })
 
   assert.equal(result, '优化后的文本')

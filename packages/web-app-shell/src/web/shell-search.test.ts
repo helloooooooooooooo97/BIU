@@ -419,7 +419,7 @@ test('opening a session on the left via Shift+Enter navigates, closes search, an
           }),
         }),
         createElement(Route, {
-          path: '/agents/:sessionId',
+          path: '/agents/:agentId',
           element: createElement('div', { 'data-testid': 'agent-route-landed' }, 'agent-landed'),
         }),
       ),

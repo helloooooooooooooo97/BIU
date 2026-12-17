@@ -58,7 +58,7 @@ export class SessionRealtimeController {
   /** 切会话时画面还是上一段：ingest 不能往旧 events 上叠新 session */
   private holdPreviousThread = false
   private chunkRaf: number | null = null
-  private pendingStreamEvents: Array<{ sessionId: string; event: SessionEvent }> = []
+  private pendingStreamEvents: Array<{ agentId: string; event: SessionEvent }> = []
   private trajRefreshTimer: ReturnType<typeof setTimeout> | null = null
   private lastTrajRefreshAt = 0
   private sessionsRefreshTimer: ReturnType<typeof setTimeout> | null = null
@@ -159,17 +159,17 @@ export class SessionRealtimeController {
     }
   }
 
-  markLocalRun(sessionId?: string | null) {
-    if (sessionId) this.locallyIdle.delete(sessionId)
+  markLocalRun(agentId?: string | null) {
+    if (agentId) this.locallyIdle.delete(agentId)
   }
 
-  markLocalIdle(sessionId?: string | null) {
-    if (sessionId) this.locallyIdle.add(sessionId)
+  markLocalIdle(agentId?: string | null) {
+    if (agentId) this.locallyIdle.add(agentId)
   }
 
   /** 切会话时按 busySessions 恢复当前栏 pending/agentStatus */
-  busyFlagsFor(sessionId: string | null | undefined) {
-    const running = Boolean(sessionId && this.host.getState().busySessions[sessionId])
+  busyFlagsFor(agentId: string | null | undefined) {
+    const running = Boolean(agentId && this.host.getState().busySessions[agentId])
     return {
       pending: running,
       agentStatus: (running ? 'running' : 'idle') as 'idle' | 'running',
@@ -190,21 +190,21 @@ export class SessionRealtimeController {
     this.busyReconcileTimer = setTimeout(() => {
       this.busyReconcileTimer = null
       const state = this.host.getState()
-      const currentId = state.sessionId
+      const currentId = state.agentId
       if (!currentId || !state.busySessions[currentId]) return
       void this.host.refreshSessions({ refresh: true })
     }, delay)
   }
 
-  ingest(sessionId: string, rawEvent: SessionEvent) {
+  ingest(agentId: string, rawEvent: SessionEvent) {
     if (this.disposed || !rawEvent || typeof rawEvent !== 'object') return
     if (rawEvent.type === 'turn/end' || rawEvent.type === 'turn/start') {
-      this.applyTurnBusy(sessionId, rawEvent.type)
+      this.applyTurnBusy(agentId, rawEvent.type)
     }
     const streamPreview = isStreamingPreviewEvent(rawEvent)
     const wantsSessionListRefresh = !streamPreview && shouldRefreshSessionsForEvent(rawEvent)
     const latest = this.host.getState()
-    if (latest.sessionId && latest.sessionId !== sessionId) {
+    if (latest.agentId && latest.agentId !== agentId) {
       // 其他会话的流式 token / 中间步进事件不触发全量 GET /api/agents，避免多用户流式输出形成惊群
       if (wantsSessionListRefresh) this.scheduleRefreshSessions()
       return
@@ -213,26 +213,26 @@ export class SessionRealtimeController {
     // 空壳（还没套上旧画面）可以立刻吃本 session 的事件，否则发送后要等 revalidate 才出现用户气泡。
     if (latest.switchingSession) {
       if (wantsSessionListRefresh) this.scheduleRefreshSessions()
-      if (latest.sessionId !== sessionId) return
+      if (latest.agentId !== agentId) return
       if (this.holdPreviousThread) return
     }
     if (streamPreview) {
-      this.pendingStreamEvents.push({ sessionId, event: rawEvent })
+      this.pendingStreamEvents.push({ agentId, event: rawEvent })
       this.scheduleChunkNotify()
       return
     }
     this.flushChunkFrame()
     const cur = this.host.getState()
-    const base = cur.sessionId === sessionId ? cur.events : []
+    const base = cur.agentId === agentId ? cur.events : []
     const events = applySessionEvent(base, rawEvent)
     this.host.replace({
-      sessionId,
+      agentId,
       events,
       nodes: this.host.buildNodes(events),
       error: undefined,
     })
     this.host.stashCurrent()
-    if (rawEvent.type === 'user/message' || rawEvent.type === 'turn/end') this.scheduleRecordDetailBump(sessionId)
+    if (rawEvent.type === 'user/message' || rawEvent.type === 'turn/end') this.scheduleRecordDetailBump(agentId)
     // 检查器打开后 trajectoryLive=true：即使 URL 仍是 chat 也要刷新右侧轨迹
     if (this.host.wantsTrajectory()) this.scheduleRefreshTrajectoryIndex()
     if (wantsSessionListRefresh) this.scheduleRefreshSessions()
@@ -244,17 +244,17 @@ export class SessionRealtimeController {
     this.pendingStreamEvents = []
 
     const cur = this.host.getState()
-    let currentSessionId = cur.sessionId
+    let currentAgentId = cur.agentId
     let events: SessionEvent[] | null = null
     let nodes = cur.nodes
     let dirty = false
 
     for (let i = 0; i < batch.length; i += 1) {
-      const { sessionId, event: raw } = batch[i]!
-      if (currentSessionId && currentSessionId !== sessionId) continue
+      const { agentId, event: raw } = batch[i]!
+      if (currentAgentId && currentAgentId !== agentId) continue
       if (events === null) {
-        events = currentSessionId === sessionId ? cur.events : []
-        currentSessionId = sessionId
+        events = currentAgentId === agentId ? cur.events : []
+        currentAgentId = agentId
       }
       if (raw.type === 'assistant/chunk') {
         let mergedText = typeof raw.text === 'string' ? raw.text : ''
@@ -263,7 +263,7 @@ export class SessionRealtimeController {
         while (i + 1 < batch.length) {
           const next = batch[i + 1]!
           if (
-            next.sessionId === sessionId &&
+            next.agentId === agentId &&
             next.event.type === 'assistant/chunk' &&
             (next.event.channel === 'reasoning') === isReasoning
           ) {
@@ -295,7 +295,7 @@ export class SessionRealtimeController {
         while (i + 1 < batch.length) {
           const next = batch[i + 1]!
           if (
-            next.sessionId !== sessionId ||
+            next.agentId !== agentId ||
             next.event.type !== 'tool/call' ||
             !next.event.partial ||
             next.event.id !== raw.id
@@ -327,7 +327,7 @@ export class SessionRealtimeController {
     if (!dirty || events === null) return false
     this.host.setStateSilent({
       ...cur,
-      sessionId: currentSessionId,
+      agentId: currentAgentId,
       events,
       nodes,
       error: undefined,
@@ -359,13 +359,13 @@ export class SessionRealtimeController {
     }
   }
 
-  setAgentStatus(status: 'idle' | 'running', step?: number, sessionId?: string) {
+  setAgentStatus(status: 'idle' | 'running', step?: number, agentId?: string) {
     const state = this.host.getState()
-    const id = sessionId ?? state.sessionId
-    const isOther = Boolean(sessionId && state.sessionId && sessionId !== state.sessionId)
+    const id = agentId ?? state.agentId
+    const isOther = Boolean(agentId && state.agentId && agentId !== state.agentId)
 
     if (status === 'running') {
-      const holdOpen = Date.now() < this.busyHoldUntil && (!id || id === state.sessionId)
+      const holdOpen = Date.now() < this.busyHoldUntil && (!id || id === state.agentId)
       const locallyIdle = Boolean(id && this.locallyIdle.has(id))
       const currentEnded =
         !isOther &&
@@ -443,23 +443,23 @@ export class SessionRealtimeController {
     })
   }
 
-  applyTurnBusy(sessionId: string, type: 'turn/start' | 'turn/end') {
+  applyTurnBusy(agentId: string, type: 'turn/start' | 'turn/end') {
     const state = this.host.getState()
     const busySessions = { ...state.busySessions }
     if (type === 'turn/start') {
-      this.markLocalRun(sessionId)
-      busySessions[sessionId] = true
+      this.markLocalRun(agentId)
+      busySessions[agentId] = true
       this.markBusyHold()
     } else {
-      this.markLocalIdle(sessionId)
-      delete busySessions[sessionId]
-      if (sessionId === state.sessionId) {
+      this.markLocalIdle(agentId)
+      delete busySessions[agentId]
+      if (agentId === state.agentId) {
         this.clearBusyHold()
       }
     }
-    const current = sessionId === state.sessionId
-    const running = Boolean(busySessions[sessionId])
-    const sessions = patchSessionBusyList(state.sessions, sessionId, type === 'turn/start')
+    const current = agentId === state.agentId
+    const running = Boolean(busySessions[agentId])
+    const sessions = patchSessionBusyList(state.sessions, agentId, type === 'turn/start')
     this.host.replace({
       busySessions,
       ...(sessions ? { sessions } : {}),
@@ -471,7 +471,7 @@ export class SessionRealtimeController {
     const state = this.host.getState()
     const busySessions = { ...state.busySessions }
     let changed = false
-    const currentId = state.sessionId
+    const currentId = state.agentId
     const holdOpen = Date.now() < this.busyHoldUntil
     const presentIds = new Set<string>()
     for (const item of sessions) {
@@ -515,15 +515,15 @@ export class SessionRealtimeController {
 
   /** 按 GET /api/agents/:id 的服务端权威 busy（或已结束的 turn/end 尾事件）校正当前会话呼吸态。 */
   reconcileBusyFromDetail(
-    sessionId: string,
+    agentId: string,
     body: SessionPayload,
     events: SessionEvent[],
   ): Partial<SessionViewState> {
     const state = this.host.getState()
-    const holdOpen = Date.now() < this.busyHoldUntil && sessionId === state.sessionId
+    const holdOpen = Date.now() < this.busyHoldUntil && agentId === state.agentId
     const isCurrentBusy = Boolean(
-      state.busySessions[sessionId] ||
-        (sessionId === state.sessionId && (state.pending || state.agentStatus === 'running')),
+      state.busySessions[agentId] ||
+        (agentId === state.agentId && (state.pending || state.agentStatus === 'running')),
     )
     if (typeof body.busy === 'boolean') {
       if (!body.busy) {
@@ -532,11 +532,11 @@ export class SessionRealtimeController {
           return {}
         }
         if (!isCurrentBusy) return {}
-        this.markLocalIdle(sessionId)
+        this.markLocalIdle(agentId)
         this.clearBusyHold()
         const busySessions = { ...state.busySessions }
-        delete busySessions[sessionId]
-        const sessions = patchSessionBusyList(state.sessions, sessionId, false)
+        delete busySessions[agentId]
+        const sessions = patchSessionBusyList(state.sessions, agentId, false)
         return {
           busySessions,
           ...(sessions ? { sessions } : {}),
@@ -544,18 +544,18 @@ export class SessionRealtimeController {
           agentStatus: 'idle',
         }
       }
-      if (this.locallyIdle.has(sessionId)) return {}
+      if (this.locallyIdle.has(agentId)) return {}
       if (
-        state.busySessions[sessionId] &&
+        state.busySessions[agentId] &&
         state.pending &&
         state.agentStatus === 'running'
       ) {
         return {}
       }
-      const busySessions = state.busySessions[sessionId]
+      const busySessions = state.busySessions[agentId]
         ? state.busySessions
-        : { ...state.busySessions, [sessionId]: true as const }
-      const sessions = patchSessionBusyList(state.sessions, sessionId, true)
+        : { ...state.busySessions, [agentId]: true as const }
+      const sessions = patchSessionBusyList(state.sessions, agentId, true)
       return {
         ...(busySessions === state.busySessions ? {} : { busySessions }),
         ...(sessions ? { sessions } : {}),
@@ -570,11 +570,11 @@ export class SessionRealtimeController {
       !turnInProgress(events) &&
       events.some((item) => item.type === 'turn/end')
     ) {
-      this.markLocalIdle(sessionId)
+      this.markLocalIdle(agentId)
       this.clearBusyHold()
       const busySessions = { ...state.busySessions }
-      delete busySessions[sessionId]
-      const sessions = patchSessionBusyList(state.sessions, sessionId, false)
+      delete busySessions[agentId]
+      const sessions = patchSessionBusyList(state.sessions, agentId, false)
       return {
         busySessions,
         ...(sessions ? { sessions } : {}),
@@ -585,12 +585,12 @@ export class SessionRealtimeController {
     return {}
   }
 
-  scheduleRecordDetailBump(sessionId: string) {
-    if (typeof window === 'undefined' || !sessionId) return
+  scheduleRecordDetailBump(agentId: string) {
+    if (typeof window === 'undefined' || !agentId) return
     if (this.recordDetailTimer != null) clearTimeout(this.recordDetailTimer)
     this.recordDetailTimer = setTimeout(() => {
       this.recordDetailTimer = null
-      emitAppEvent('fsdb:detail-refresh', { path: '/agents', id: sessionId })
+      emitAppEvent('fsdb:detail-refresh', { path: '/agents', id: agentId })
       emitAppEvent('fsdb:change', {
         scope: 'records',
         path: '/agents',
@@ -611,12 +611,12 @@ export class SessionRealtimeController {
   }
 
   paintOutgoingUser(
-    sessionId: string,
+    agentId: string,
     text: string,
     images: Array<{ name: string; mime: string; url: string }>,
   ) {
     const state = this.host.getState()
-    if (state.sessionId !== sessionId) return
+    if (state.agentId !== agentId) return
     if (this.holdPreviousThread) return
     const exists = state.events.some(
       (item) =>
@@ -625,7 +625,7 @@ export class SessionRealtimeController {
         (item.text === text || matchesOptimisticUserMessage({ text, images }, item)),
     )
     if (exists) return
-    this.ingest(sessionId, {
+    this.ingest(agentId, {
       type: 'user/message',
       text,
       kind: 'wake',

@@ -25,7 +25,7 @@ function NodeView({
   onFork,
   senderTitle,
   senderMascot,
-  sessionId,
+  agentId,
 }: {
   node: ChatNode
   /** 用户消息发起的本回合回复（统计挂在用户气泡下） */
@@ -36,7 +36,7 @@ function NodeView({
   onFork: (upToSeq?: number) => void | Promise<void>
   senderTitle?: string
   senderMascot?: SessionListItem['mascot']
-  sessionId?: string
+  agentId?: string
 }) {
   const [expanded, setExpanded] = useState(false)
   const [overflows, setOverflows] = useState(false)
@@ -120,8 +120,8 @@ function NodeView({
       >
         <div className="chat-reply-body">
           <ReplyParts node={node} onInspect={onInspect} expanded={expanded} />
-          {sessionId && node.turn != null && node.contentEdits?.length ? (
-            <ContentEditsTable files={node.contentEdits} sessionId={sessionId} turn={node.turn} />
+          {agentId && node.turn != null && node.contentEdits?.length ? (
+            <ContentEditsTable files={node.contentEdits} agentId={agentId} turn={node.turn} />
           ) : null}
         </div>
         {!streaming ? (

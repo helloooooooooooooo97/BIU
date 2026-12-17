@@ -145,10 +145,10 @@ export function ApprovalsRail(props: SlotProps) {
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
   const sessionView = props.sessionView as SessionViewService
   const sessionSource = sessionView ?? useSessionView
-  const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
+  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
   const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
   const sessionBusy = useSessionViewValue(sessionSource, (state) => {
-    const id = state.sessionId
+    const id = state.agentId
     if (!id) return false
     return Boolean(state.busySessions[id])
   })
@@ -234,15 +234,15 @@ export function ApprovalsRail(props: SlotProps) {
         <div className="chat-dock-toolbar-start flex min-w-0 flex-1 items-center gap-1">
           <SessionProjectPanel {...props} />
           {typeof props.renderSlot === 'function' ? props.renderSlot('header-tools') : null}
-          {sessionId ? (
+          {agentId ? (
             <BrandCornerMascot
               agents={sessions}
-              activeId={sessionId}
+              activeId={agentId}
               size={28}
               busy={sessionBusy}
               menu={(close) => (
                 <ChatSidebar
-                  routeSessionId={sessionId}
+                  routeAgentId={agentId}
                   useSessionView={useSessionView}
                   sessionView={sessionView}
                   popoverClose={close}

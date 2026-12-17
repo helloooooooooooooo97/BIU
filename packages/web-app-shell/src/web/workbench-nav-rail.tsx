@@ -781,7 +781,7 @@ export const WorkbenchNavRail = memo(function WorkbenchNavRail({
                         ) : (
                           <SidebarMascot
                             size={16}
-                            sessionId={item.kind === 'agent' ? item.id : ''}
+                            agentId={item.kind === 'agent' ? item.id : ''}
                             identity={resolveSessionMascot(
                               item.kind === 'agent' ? item.id : '',
                               item.kind === 'agent' ? item.mascot : undefined,

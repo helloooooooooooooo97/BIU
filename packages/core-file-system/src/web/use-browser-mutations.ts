@@ -239,17 +239,22 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         flashNotice?.(res?.notice || fsT('mutation.actionSuccess', { label: localizeBuiltinActionLabel(action.id, action.label) }))
         return
       }
-      const cornerSessionId =
-        typeof document === 'undefined'
-          ? ''
-          : String(document.querySelector('[data-testid="brand-corner-mascot"]')?.getAttribute('data-session-id') ?? '').trim()
-      const actionRes = await readJson<{ result?: { sessionId?: string }; sessionId?: string }>('/api/db/action', {
+      const cornerEl =
+        typeof document === 'undefined' ? null : document.querySelector('[data-testid="brand-corner-mascot"]')
+      const cornerAgentId = String(
+        cornerEl?.getAttribute('data-agent-id') ?? cornerEl?.getAttribute('data-session-id') ?? '',
+      ).trim()
+      const actionRes = await readJson<{
+        result?: { agentId?: string; sessionId?: string }
+        agentId?: string
+        sessionId?: string
+      }>('/api/db/action', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           path: actionPath,
           action: action.id,
-          ...(action.id === 'deliver' && cornerSessionId ? { args: { sessionId: cornerSessionId, wait: false } } : {}),
+          ...(action.id === 'deliver' && cornerAgentId ? { args: { agentId: cornerAgentId, wait: false } } : {}),
         }),
       })
       if (action.id === 'start') {
@@ -260,9 +265,11 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       await reload({ force: true })
       flashNotice?.(fsT('mutation.actionSuccess', { label: localizeBuiltinActionLabel(action.id, action.label) }))
       if (action.id === 'fork') {
-        const forkedSessionId = String(actionRes?.result?.sessionId ?? actionRes?.sessionId ?? '').trim()
-        if (forkedSessionId) {
-          emitAppEvent(OPEN_SESSION_EVENT, { sessionId: forkedSessionId })
+        const forkedAgentId = String(
+          actionRes?.result?.agentId ?? actionRes?.agentId ?? actionRes?.result?.sessionId ?? actionRes?.sessionId ?? '',
+        ).trim()
+        if (forkedAgentId) {
+          emitAppEvent(OPEN_SESSION_EVENT, { agentId: forkedAgentId })
         }
       }
     } catch (err) {

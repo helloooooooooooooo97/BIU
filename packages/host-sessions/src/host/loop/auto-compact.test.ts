@@ -5,7 +5,7 @@ import { contextWindowTokens, mechanicalCompactText, resolveAutoCompactThreshold
 
 function step(patch: Partial<PostStepReq> = {}): PostStepReq {
   return {
-    sessionId: 's1',
+    agentId: 's1',
     turn: 1,
     step: 0,
     text: '先改文件',

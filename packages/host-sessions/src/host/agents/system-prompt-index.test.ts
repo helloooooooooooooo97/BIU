@@ -26,7 +26,7 @@ test('assemble appends live ui context', async () => {
   await ctx.plugin(tools)
   await ctx.plugin(systemPrompt)
   const text = ctx.systemPrompt.assemble({
-    sessionId: 's1',
+    agentId: 's1',
     sessionTitle: '配图',
     route: '/database/pages/record/p002',
     focusTitle: '爱乐之城',
@@ -55,7 +55,7 @@ test('assemble injects reply language guidance from explicit option, live contex
   assert.match(zhPrompt, /简体中文（zh-CN）/)
 
   const fromLive = ctx.systemPrompt.assemble({
-    sessionId: 's2',
+    agentId: 's2',
     locale: 'en',
   } as Parameters<typeof ctx.systemPrompt.assemble>[0])
   assert.match(fromLive, /English \(en-US\)/)
@@ -90,7 +90,7 @@ test('assemble executes section callbacks inside runWithPromptLocale, strengthen
 
   const enPrompt = ctx.systemPrompt.assemble(
     {
-      sessionId: 's-en',
+      agentId: 's-en',
       sessionTitle: 'Debug Bot',
       route: '/database/pages/record/p1',
       focusTitle: 'Launch Plan',

@@ -29,7 +29,7 @@ export function compareSessionRows(a: SessionListItem, b: SessionListItem) {
 }
 
 /** 悬浮聊天用：按更新时间取最近一条对话（忽略置顶）。 */
-export function mostRecentSessionId(sessions: Array<{ id?: unknown; updatedAt?: unknown }>): string | undefined {
+export function mostRecentAgentId(sessions: Array<{ id?: unknown; updatedAt?: unknown }>): string | undefined {
   let best: { id: string; updatedAt: number } | undefined
   for (const item of sessions) {
     const id = typeof item.id === 'string' ? item.id : ''

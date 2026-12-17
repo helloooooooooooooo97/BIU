@@ -8,7 +8,7 @@ import './locales/index.ts'
 import { ShareButton } from './data-bridge.ts'
 
 async function requestModelSessionRename(
-  sessionId: string,
+  agentId: string,
   sessionView: SessionViewService,
   onNamed: (next: string) => void,
   onSettled: () => void,
@@ -17,14 +17,14 @@ async function requestModelSessionRename(
     const res = await apiFetch('/api/db/action', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ path: `/agents/${sessionId}`, action: 'rename' }),
+      body: JSON.stringify({ path: `/agents/${agentId}`, action: 'rename' }),
     })
     const body = (await res.json().catch(() => ({}))) as { title?: string; error?: string }
     if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
     const next = String(body.title ?? '').trim()
     if (next) {
       onNamed(next)
-      await sessionView.setSessionTitle(sessionId, next)
+      await sessionView.setSessionTitle(agentId, next)
     } else {
       await sessionView.refreshSessions({ refresh: true })
     }
@@ -44,9 +44,9 @@ export const ChatSessionTitle = memo(function ChatSessionTitle({
 }) {
   const { t, locale } = useI18n('shell')
   const sessionSource = sessionView ?? useSessionView
-  const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
+  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
   const activeSession = useSessionViewValue(sessionSource, (state) => {
-    const id = state.sessionId
+    const id = state.agentId
     if (!id) return undefined
     return state.sessions.find((item) => item.id === id)
   })
@@ -60,26 +60,26 @@ export const ChatSessionTitle = memo(function ChatSessionTitle({
 
   useEffect(() => {
     if (!editing) setDraft(title)
-  }, [sessionId, title, editing])
+  }, [agentId, title, editing])
 
   function commit() {
-    if (!sessionId) return
+    if (!agentId) return
     setEditing(false)
     const next = draft.trim()
     if (next === title.trim()) {
       setDraft(title)
       return
     }
-    void sessionView.setSessionTitle(sessionId, next).catch(() => {
+    void sessionView.setSessionTitle(agentId, next).catch(() => {
       setDraft(title)
     })
   }
 
   async function nameWithModel() {
-    if (!sessionId || naming) return
+    if (!agentId || naming) return
     setNaming(true)
     await requestModelSessionRename(
-      sessionId,
+      agentId,
       sessionView,
       (next) => {
         setDraft(next)
@@ -89,7 +89,7 @@ export const ChatSessionTitle = memo(function ChatSessionTitle({
     )
   }
 
-  if (!sessionId) return null
+  if (!agentId) return null
 
   const unnamed = t('sessionTitle.unnamed')
   return (
@@ -145,20 +145,20 @@ export const ChatSessionShare = memo(function ChatSessionShare({
   localOnly: boolean
 }) {
   const t = useT('shell')
-  const sessionId = useSessionViewValue(useSessionView, (state) => state.sessionId)
+  const agentId = useSessionViewValue(useSessionView, (state) => state.agentId)
   const title = useSessionViewValue(useSessionView, (state) => {
-    const id = state.sessionId
+    const id = state.agentId
     if (!id) return ''
     return state.sessions.find((item) => item.id === id)?.title ?? ''
   })
-  if (!sessionId) return null
+  if (!agentId) return null
   return (
     <ShareButton
       localOnly={localOnly}
       target={{
         kind: 'record',
         collection: '/agents',
-        recordId: sessionId,
+        recordId: agentId,
         title: title.trim() || t('sessionTitle.unnamed'),
       }}
     />

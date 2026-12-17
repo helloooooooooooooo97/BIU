@@ -161,9 +161,9 @@ export function createBrowserViewActionOps(opts: UseBrowserViewActionsOptions) {
       return
     }
     if (action.id === 'chat') {
-      const sessionId = String(row.sourceId ?? row.id ?? '').trim()
-      if (sessionId) {
-        emitAppEvent(OPEN_SESSION_EVENT, { sessionId })
+      const agentId = String(row.sourceId ?? row.id ?? '').trim()
+      if (agentId) {
+        emitAppEvent(OPEN_SESSION_EVENT, { agentId })
       }
       return
     }

@@ -28,7 +28,7 @@ test('PageRevisionStore coalesces same-user edits within window and splits on ac
   const driver = new SqliteAsyncDriver({ db, path: ':memory:', ownsDb: false })
   const store = new PageRevisionStore()
   const userA = { kind: 'user' as const, id: 'u-a', name: 'Alice' }
-  const agent = { kind: 'agent' as const, id: 'sess-1', name: '小助手', sessionId: 'sess-1' }
+  const agent = { kind: 'agent' as const, id: 'sess-1', name: '小助手', agentId: 'sess-1' }
 
   const v1 = (await store.recordAsync(driver, {
     recordId: 'p1',

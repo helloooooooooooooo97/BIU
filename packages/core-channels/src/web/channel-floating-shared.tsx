@@ -130,7 +130,7 @@ export function ChannelFloatingRail({
           >
             <SidebarMascot
               size={RAIL_AGENT_PX}
-              sessionId={m.memberId}
+              agentId={m.memberId}
               identity={resolveSessionMascot(m.memberId, m.mascot)}
               busy={busyAgentIds.has(m.memberId)}
               animate={false}

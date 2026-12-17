@@ -108,7 +108,7 @@ export const RecentlyVisitedWidget = memo(function RecentlyVisitedWidget({
                   ) : (
                     <SidebarMascot
                       size={20}
-                      sessionId={card.id}
+                      agentId={card.id}
                       identity={resolveSessionMascot(card.id, card.mascot)}
                       animate={false}
                       title=""
@@ -226,7 +226,7 @@ export const FavoritesWidget = memo(function FavoritesWidget({
                     ) : (
                       <SidebarMascot
                         size={20}
-                        sessionId={card.id}
+                        agentId={card.id}
                         identity={resolveSessionMascot(card.id, card.mascot)}
                         animate={false}
                         title=""

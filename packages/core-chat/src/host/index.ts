@@ -1,5 +1,6 @@
 import {
   currentAccountId,
+  currentAgentId,
   currentPromptLocale,
   currentRequestWorkspaceId,
   normalizePromptLocale,
@@ -9,7 +10,6 @@ import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runt
 import { TenantStateMap } from '@biu/host-runtime/tenant-state'
 import { Service, type Context } from 'cordis'
 import type { LlmConfig } from '@biu/host-llm'
-import { currentSessionId } from '@biu/host-sessions/scope'
 import { runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
 import type { ChatMessage } from './chat-types.ts'
 import type { ContextWindow } from '../shared/model-catalog.ts'
@@ -96,9 +96,9 @@ export class ChatService extends Service {
     this.configs = new TenantStateMap(ctx, { granularity: 'account' })
     ctx.systemPrompt.register('chat.persona', () => {
       const isEn = currentPromptLocale() === 'en-US'
-      const sessionId = currentSessionId()
-      if (sessionId) {
-        const override = this.ctx.sessions.peek(sessionId)?.config?.systemPrompt
+      const agentId = currentAgentId()
+      if (agentId) {
+        const override = this.ctx.sessions.peek(agentId)?.config?.systemPrompt
         if (typeof override === 'string' && override.trim()) {
           if (isEn && override.trim() === DEFAULT_CHAT_SYSTEM_PROMPT_ZH) {
             return DEFAULT_CHAT_SYSTEM_PROMPT_EN
@@ -112,9 +112,9 @@ export class ChatService extends Service {
       return this.config.systemPrompt
     })
     ctx.systemPrompt.register('chat.goal', () => {
-      const sessionId = currentSessionId()
-      if (!sessionId) return ''
-      const goal = this.ctx.sessions.peek(sessionId)?.config?.goal
+      const agentId = currentAgentId()
+      if (!agentId) return ''
+      const goal = this.ctx.sessions.peek(agentId)?.config?.goal
       if (!goal || goal.status !== 'pursuing') return ''
       if (currentPromptLocale() === 'en-US') {
         return [
@@ -181,18 +181,18 @@ export class ChatService extends Service {
   }
 
   /** 全局默认 + 会话覆盖（不含 apiKey）。 */
-  resolveEffective(sessionId?: string | null) {
-    return resolveEffectiveSessionConfig(this.ctx, this.config, sessionId)
+  resolveEffective(agentId?: string | null) {
+    return resolveEffectiveSessionConfig(this.ctx, this.config, agentId)
   }
 
   /** 这条会话当前模型实际用的上下文窗口。 */
-  contextWindowFor(sessionId?: string | null): ContextWindow {
-    return resolveContextWindowFor(this.ctx, this.config, sessionId)
+  contextWindowFor(agentId?: string | null): ContextWindow {
+    return resolveContextWindowFor(this.ctx, this.config, agentId)
   }
 
   /** 根据有效入口取对应 apiKey + baseUrl。 */
-  resolveLlm(sessionId?: string | null): LlmConfig {
-    return resolveLlmForSession(this.ctx, this.config, sessionId)
+  resolveLlm(agentId?: string | null): LlmConfig {
+    return resolveLlmForSession(this.ctx, this.config, agentId)
   }
 
   /** 探测指定入口连通性；可临时覆盖草稿 Key / URL / model（不落盘）。 */
@@ -255,13 +255,13 @@ export class ChatService extends Service {
     return this.publicView()
   }
 
-  async complete(messages: ChatMessage[], sessionId?: string, opts?: { locale?: string | null }) {
+  async complete(messages: ChatMessage[], agentId?: string, opts?: { locale?: string | null }) {
     const last = messages.filter((item) => item.role === 'user').at(-1)?.content?.trim() ?? ''
     const resolvedLocale = normalizePromptLocale(opts?.locale) ?? currentPromptLocale()
     const dispatch = getAgentDispatchPort(this.ctx)
     if (dispatch?.isDistributed === true) {
-      const targetSessionId =
-        sessionId?.trim() || (await this.ctx.sessions.create(undefined, resolvedLocale ? { locale: resolvedLocale } : {})).id
+      const targetAgentId =
+        agentId?.trim() || (await this.ctx.sessions.create(undefined, resolvedLocale ? { locale: resolvedLocale } : {})).id
       const accountId = currentAccountId().trim() || undefined
       const accountStore = getAccountPort(this.ctx)?.store
       const workspaceId =
@@ -269,27 +269,27 @@ export class ChatService extends Service {
         (await accountStore?.activeWorkspaceIdAsync?.())?.trim() ||
         undefined
       const turn = await dispatch.dispatchSessionTurn({
-        sessionId: targetSessionId,
+        agentId: targetAgentId,
         prompt: last,
         ...(workspaceId ? { workspaceId } : {}),
         ...(accountId ? { accountId } : {}),
         ...(resolvedLocale ? { locale: resolvedLocale } : {}),
       })
       ;(this.ctx.sessions as { invalidateCache?: (id: string) => void }).invalidateCache?.(
-        turn.sessionId || targetSessionId,
+        turn.agentId || targetAgentId,
       )
       return turn
     }
     await this.activateAccount()
     this.syncLlm()
     this.syncToolsMode()
-    const agent = await this.ctx.agents.create(sessionId)
-    const effective = this.resolveEffective(agent.sessionId).effective
+    const agent = await this.ctx.agents.create(agentId)
+    const effective = this.resolveEffective(agent.agentId).effective
     const result = await runWithToolPolicy(
       { mode: effective.agentMode, extras: effective.extraTools },
       () => agent.send(last, resolvedLocale ? { locale: resolvedLocale } : undefined),
     )
-    return { text: result.text, sessionId: agent.sessionId, steps: result.steps }
+    return { text: result.text, agentId: agent.agentId, steps: result.steps }
   }
 
   /** Sync in-memory LLM config into local AgentsService without mutating modelPrefs or tools state. */

@@ -475,7 +475,7 @@ export function ChannelFloatingAgentCard({
         >
           <SidebarMascot
             size={38}
-            sessionId={agentCard.memberId}
+            agentId={agentCard.memberId}
             identity={resolveSessionMascot(agentCard.memberId, agentCard.mascot)}
             animate={false}
             className="shrink-0"

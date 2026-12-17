@@ -868,7 +868,7 @@ export class ChannelService {
   }
 }
 
-export function registerChannelRoutes(ctx: Context, resolveLlm: (sessionId?: string | null) => LlmConfig): ChannelService {
+export function registerChannelRoutes(ctx: Context, resolveLlm: (agentId?: string | null) => LlmConfig): ChannelService {
   const resolveLlmClient = createChannelLlmResolver(ctx, resolveLlm)
   const service = new ChannelService(ctx, resolveLlmClient)
   ctx.effect(() => () => service.dispose(), 'core-channels.channels')

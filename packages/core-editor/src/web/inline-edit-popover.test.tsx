@@ -32,7 +32,7 @@ test('InlineEditPopover enters review phase with diff preview, accepts on Cmd+En
       key === 'sessionView'
         ? {
             get: () => ({
-              sessionId: 'sess-global-42',
+              agentId: 'sess-global-42',
               sessions: [{ id: 'sess-global-42', title: '金叶真', mascot: { shape: 'leaf', color: 'yellow', eye: 15 } }],
             }),
             subscribe: () => () => undefined,
@@ -82,7 +82,7 @@ test('InlineEditPopover enters review phase with diff preview, accepts on Cmd+En
 
   // Cursor workflow: does NOT overwrite immediately; enters review phase with preview
   assert.deepEqual(applied, [])
-  assert.equal(captured.sentBody?.sessionId, 'sess-global-42')
+  assert.equal(captured.sentBody?.agentId, 'sess-global-42')
   assert.equal(captured.sentBody?.stream, true)
   assert.ok(screen.getByTestId('editor-inline-edit-review-bar'))
   assert.deepEqual(previews[previews.length - 1], { proposedText: '精简后的结果', streaming: false })
@@ -198,7 +198,7 @@ test('InlineEditPopover prefers CordisProvider sessionView service over module g
     }
     get() {
       return {
-        sessionId: `sess-${this.title}`,
+        agentId: `sess-${this.title}`,
         sessions: [{ id: `sess-${this.title}`, title: this.title, mascot: { shape: 'leaf', color: 'yellow', eye: 15 } }],
       }
     }

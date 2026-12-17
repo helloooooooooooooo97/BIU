@@ -93,7 +93,7 @@ test('broadcast uses tenant indexes with zero synchronous SQLite lookups on hot 
   reg(carol.sock, { accountId: 'acct-c', workspaceId: 'ws-2', token: 'tok-c' })
 
   // Session event targets only Alice (ws-1 + acct-a), zero DB queries
-  http.broadcast('session', { sessionId: 's1', event: { type: 'assistant/chunk' } }, 'ws-1', 'acct-a')
+  http.broadcast('session', { agentId: 's1', event: { type: 'assistant/chunk' } }, 'ws-1', 'acct-a')
   assert.equal(alice.sent.length, 1)
   assert.equal(bob.sent.length, 0)
   assert.equal(carol.sent.length, 0)

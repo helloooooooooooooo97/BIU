@@ -34,7 +34,7 @@ export type DatabaseQueryHost = {
   overviewRowActions: () => CollectionActionInfo[]
   schemaForCurrent: (spec: CollectionSpec, schema?: CollectionSchema) => CollectionSchema
   schemaForCurrentAsync?: (spec: CollectionSpec, schema?: CollectionSchema) => Promise<CollectionSchema>
-  visibleRecordsAsync: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
+  visibleRecordsAsync: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; agentId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
     collection: string,
     rows: T[],
     action?: PermissionAction,

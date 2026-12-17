@@ -38,7 +38,7 @@ function harness() {
   const pages = 'database:/pages::one'
   const tags = 'database:/tags'
   let state = {
-    sessionId: 's1',
+    agentId: 's1',
     sessions: [{ id: 's1', title: '会话', mascot: null, inspector: { tab: pages, opened: [pages, tags], dbPaths: {} } }],
     busySessions: {},
     focusCallId: null,
@@ -152,7 +152,7 @@ test('clicking plus directly adds a data catalog tab without a popover and picki
 
 test('empty workbench shows default 主页 tab in header and plus adds another home tab', () => {
   const state = {
-    sessionId: 's1',
+    agentId: 's1',
     sessions: [{ id: 's1', title: '会话', mascot: null, inspector: { tab: '', opened: [] as string[], dbPaths: {} } }],
     busySessions: {},
     focusCallId: null,
@@ -195,7 +195,7 @@ test('empty workbench shows default 主页 tab in header and plus adds another h
 
 test('a closed inspector is hidden', () => {
   const state = {
-    sessionId: 's1',
+    agentId: 's1',
     sessions: [{ id: 's1', title: '会话', mascot: null }],
     busySessions: {},
     focusCallId: null,
@@ -232,7 +232,7 @@ test('a closed inspector is hidden', () => {
 test('persists and restores inspector tabs locally when session inspector is not ready (e.g. database route refresh)', () => {
   removeStorageKey('biu.inspector.bind')
   const state = {
-    sessionId: 's1',
+    agentId: 's1',
     sessions: [{ id: 's1', title: '会话', mascot: null }],
     busySessions: {},
     focusCallId: null,
@@ -300,7 +300,7 @@ test('persists and restores inspector tabs locally when session inspector is not
 
 test('default empty inspector renders the 6 curated collections as a table with descriptions and opens on click', () => {
   const state = {
-    sessionId: 's1',
+    agentId: 's1',
     sessions: [{ id: 's1', title: '会话', mascot: null }],
     busySessions: {},
     focusCallId: null,
@@ -385,7 +385,7 @@ test('prunes abandoned panes on restore and when opening from the catalog', () =
   })
   try {
     const state = {
-      sessionId: 's-abandoned',
+      agentId: 's-abandoned',
       sessions: [{ id: 's-abandoned', title: '会话', mascot: null }],
       busySessions: {},
       focusCallId: null,
@@ -444,7 +444,7 @@ test('inspector mode toggle switches between follow (per-agent desktop) and inde
     's-2': { tab: 'database:/agents', opened: ['database:/agents'] },
   }
   let state = {
-    sessionId: 's-1',
+    agentId: 's-1',
     sessions: [
       { id: 's-1', title: 'Agent One' },
       { id: 's-2', title: 'Agent Two' },
@@ -455,7 +455,7 @@ test('inspector mode toggle switches between follow (per-agent desktop) and inde
     sessionInspector: bySession['s-1'],
   }
   const setSession = (id: string) => {
-    state = { ...state, sessionId: id, sessionInspector: bySession[id] }
+    state = { ...state, agentId: id, sessionInspector: bySession[id] }
     for (const fn of listeners) fn()
   }
   const source = {
@@ -628,7 +628,7 @@ test('URL routing follows workbench navigation and hydrates from workbench deep 
   })
   try {
     const mockState = {
-      sessionId: 's-url',
+      agentId: 's-url',
       sessions: [{ id: 's-url', title: 'URL Agent' }],
       busySessions: {},
       focusCallId: null,
@@ -757,7 +757,7 @@ test('every split pane shows a direct close × button that closes the pane, and 
   setWorkbenchMode('follow')
   let workbenchClosed = 0
   const mockState = {
-    sessionId: 's-close-x',
+    agentId: 's-close-x',
     sessions: [{ id: 's-close-x', title: 'Close X Agent' }],
     busySessions: {},
     focusCallId: null,
@@ -822,7 +822,7 @@ test('follow mode does not bounce URL back to stale sessionId while switching ag
   setWorkbenchMode('follow')
   const navigated: Array<{ to: string; replace?: boolean }> = []
   let mockState = {
-    sessionId: 's-1',
+    agentId: 's-1',
     sessions: [
       { id: 's-1', title: '代理 A', createdAt: 1, updatedAt: 1 },
       { id: 's-2', title: '代理 B', createdAt: 2, updatedAt: 2 },
@@ -899,7 +899,7 @@ test('follow mode does not bounce URL back to stale sessionId while switching ag
 
   // Once sessionView catches up to s-2, follow mode canonicalizes to /agents/s-2/w/home and never bounces back to s-1
   act(() => {
-    mockState = { ...mockState, sessionId: 's-2' }
+    mockState = { ...mockState, agentId: 's-2' }
     for (const fn of listeners) fn()
   })
   await act(async () => {
@@ -914,7 +914,7 @@ test('opening other tabs from 首页 keeps 首页 open and never triggers self-e
   localStorage.clear()
   setWorkbenchMode('follow')
   let mockState = {
-    sessionId: 's-home-keep',
+    agentId: 's-home-keep',
     sessions: [{ id: 's-home-keep', title: 'Home Agent' }],
     busySessions: {},
     focusCallId: null,
@@ -1045,7 +1045,7 @@ test('Home omits floating left navigation rail and switches cleanly between 主�
   )
 
   const state = {
-    sessionId: 's-rail',
+    agentId: 's-rail',
     sessions: [{ id: 's-rail', title: 'Rail Agent' }],
     busySessions: {},
     focusCallId: null,

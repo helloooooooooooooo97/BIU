@@ -28,7 +28,7 @@ export class SessionMessagingController {
       .filter((item) => item?.url && /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i.test(item.url))
       .slice(0, 6)
     if (!content && !pics.length) return
-    const sessionId = await this.host.ensureSession()
+    const agentId = await this.host.ensureSession()
     const tools = [...new Set(extraTools.map((name) => name.trim()).filter(Boolean))]
     const liveContext = captureLiveUiContext(this.host.liveView)
     const state = this.host.getState()
@@ -62,14 +62,14 @@ export class SessionMessagingController {
 
     if (effectiveKind === 'inject') {
       try {
-        const { ok, status, data } = await postSessionMessageApi(sessionId, body)
+        const { ok, status, data } = await postSessionMessageApi(agentId, body)
         if (localId) this.removeLocalInbox(localId)
         if (!ok) {
           const errMsg = data.error || t('error.injectFailed', { status }, { ns: SESSION_VIEW_I18N_NS })
           this.host.replace({ error: errMsg })
           throw new Error(errMsg)
         }
-        if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)
+        if (Array.isArray(data.inbox)) this.setInbox(data.inbox, agentId)
       } catch (error) {
         if (localId) this.removeLocalInbox(localId)
         throw error
@@ -78,17 +78,17 @@ export class SessionMessagingController {
     }
 
     this.host.markBusyHold()
-    this.host.setAgentStatus('running', undefined, sessionId)
+    this.host.setAgentStatus('running', undefined, agentId)
     this.host.replace({ error: undefined })
-    if (!busy) this.host.paintOutgoingUser(sessionId, content || imageFallbackText, pics)
+    if (!busy) this.host.paintOutgoingUser(agentId, content || imageFallbackText, pics)
     try {
-      const { ok, status, data } = await postSessionMessageApi(sessionId, body)
+      const { ok, status, data } = await postSessionMessageApi(agentId, body)
       if (localId) this.removeLocalInbox(localId)
       if (!ok) throw new Error(data.error || t('error.sendFailed', { status }, { ns: SESSION_VIEW_I18N_NS }))
-      if (Array.isArray(data.inbox)) this.setInbox(data.inbox, data.sessionId ?? sessionId)
+      if (Array.isArray(data.inbox)) this.setInbox(data.inbox, data.agentId ?? agentId)
       // 服务端同步执行完（如 /goal 斜杠命令或瞬间结束）且明确回报 busy:false 时，立即结束乐观呼吸态
       if (data.busy === false) {
-        this.host.setAgentStatus('idle', undefined, data.sessionId ?? sessionId)
+        this.host.setAgentStatus('idle', undefined, data.agentId ?? agentId)
       }
       // wait:false：HTTP 立刻返回，token / 状态走 WS。不要 GET 整页，会和首包 chunk 抢，看起来像先卡再整段弹出。
       if (
@@ -100,11 +100,11 @@ export class SessionMessagingController {
     } catch (error) {
       if (localId) this.removeLocalInbox(localId)
       try {
-        await this.host.load(sessionId, { view: this.host.getState().view, wait: true })
+        await this.host.load(agentId, { view: this.host.getState().view, wait: true })
       } catch {
         /* 加载失败时仍展示下方 error */
       }
-      this.host.setAgentStatus('idle', undefined, sessionId)
+      this.host.setAgentStatus('idle', undefined, agentId)
       this.host.replace({ error: String(error) })
       throw error
     }
@@ -123,31 +123,31 @@ export class SessionMessagingController {
     this.host.replace({ inbox: inbox.filter((item) => item.id !== localId) })
   }
 
-  setInbox(inbox: InboxQueueItem[], sessionId?: string) {
+  setInbox(inbox: InboxQueueItem[], agentId?: string) {
     const state = this.host.getState()
-    const id = sessionId ?? state.sessionId
-    if (id && state.sessionId && id !== state.sessionId) return
+    const id = agentId ?? state.agentId
+    if (id && state.agentId && id !== state.agentId) return
     const next = reconcileInboxWithLocals(state.inbox, inbox)
     if (JSON.stringify(next) === JSON.stringify(state.inbox)) return
     this.host.replace({ inbox: next })
   }
 
   async dropInboxItem(itemId: string) {
-    const sessionId = this.host.getState().sessionId
-    if (!sessionId || !itemId) return false
+    const agentId = this.host.getState().agentId
+    if (!agentId || !itemId) return false
     if (itemId.startsWith('local-')) {
       this.removeLocalInbox(itemId)
       return true
     }
     try {
-      const { ok, status, data } = await postDropInboxItemApi(sessionId, itemId)
+      const { ok, status, data } = await postDropInboxItemApi(agentId, itemId)
       if (!ok) {
         // 404 (unknown inbox item): item was already claimed or dropped on the server — resync silently.
         if (status === 404 || data.error === 'unknown inbox item') {
-          if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)
+          if (Array.isArray(data.inbox)) this.setInbox(data.inbox, agentId)
           else {
             this.host.replace({ inbox: this.host.getState().inbox.filter((item) => item.id !== itemId) })
-            void this.refreshInbox(sessionId)
+            void this.refreshInbox(agentId)
           }
           if (this.host.getState().error === 'unknown inbox item') this.host.replace({ error: undefined })
           return false
@@ -157,7 +157,7 @@ export class SessionMessagingController {
         })
         return false
       }
-      if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)
+      if (Array.isArray(data.inbox)) this.setInbox(data.inbox, agentId)
       return true
     } catch (error) {
       this.host.replace({ error: String(error) })
@@ -166,8 +166,8 @@ export class SessionMessagingController {
   }
 
   async patchInboxItem(itemId: string, text: string) {
-    const sessionId = this.host.getState().sessionId
-    if (!sessionId || !itemId) return false
+    const agentId = this.host.getState().agentId
+    if (!agentId || !itemId) return false
     if (itemId.startsWith('local-')) {
       const trimmed = text.trim()
       if (!trimmed) return false
@@ -177,11 +177,11 @@ export class SessionMessagingController {
       return true
     }
     try {
-      const { ok, status, data } = await postPatchInboxItemApi(sessionId, itemId, text)
+      const { ok, status, data } = await postPatchInboxItemApi(agentId, itemId, text)
       if (!ok) {
         if (status === 404 || data.error === 'unknown inbox item') {
-          if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)
-          else void this.refreshInbox(sessionId)
+          if (Array.isArray(data.inbox)) this.setInbox(data.inbox, agentId)
+          else void this.refreshInbox(agentId)
           if (this.host.getState().error === 'unknown inbox item') this.host.replace({ error: undefined })
           return false
         }
@@ -190,7 +190,7 @@ export class SessionMessagingController {
         })
         return false
       }
-      if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)
+      if (Array.isArray(data.inbox)) this.setInbox(data.inbox, agentId)
       return true
     } catch (error) {
       this.host.replace({ error: String(error) })
@@ -198,15 +198,15 @@ export class SessionMessagingController {
     }
   }
 
-  async refreshInbox(sessionId = this.host.getState().sessionId) {
-    if (!sessionId) {
+  async refreshInbox(agentId = this.host.getState().agentId) {
+    if (!agentId) {
       this.host.replace({ inbox: [] })
       return
     }
     try {
-      const inbox = await fetchSessionInboxApi(sessionId)
-      if (!inbox || this.host.getState().sessionId !== sessionId) return
-      this.setInbox(inbox, sessionId)
+      const inbox = await fetchSessionInboxApi(agentId)
+      if (!inbox || this.host.getState().agentId !== agentId) return
+      this.setInbox(inbox, agentId)
     } catch {
       /* 静默 */
     }
@@ -215,19 +215,19 @@ export class SessionMessagingController {
   async cancel() {
     this.host.flushChunkFrame()
     const state = this.host.getState()
-    const sessionId = state.sessionId
-    if (!sessionId) return
-    const goal = state.sessions.find((item) => item.id === sessionId)?.goal
-    const aborting = postCancelSessionApi(sessionId)
+    const agentId = state.agentId
+    if (!agentId) return
+    const goal = state.sessions.find((item) => item.id === agentId)?.goal
+    const aborting = postCancelSessionApi(agentId)
     if (goal?.status === 'pursuing') void this.controlGoal('pause')
     await aborting
-    this.host.setAgentStatus('idle', undefined, sessionId)
+    this.host.setAgentStatus('idle', undefined, agentId)
   }
 
   async controlGoal(action: 'pause' | 'resume' | 'clear') {
-    const sessionId = this.host.getState().sessionId
-    if (!sessionId) return
-    const { ok, data } = await postControlGoalApi(sessionId, action)
+    const agentId = this.host.getState().agentId
+    if (!agentId) return
+    const { ok, data } = await postControlGoalApi(agentId, action)
     if (!ok) {
       this.host.replace({
         error: data.error || t('error.goalControlFailed', { action }, { ns: SESSION_VIEW_I18N_NS }),
@@ -238,15 +238,15 @@ export class SessionMessagingController {
     const goal = data.goal ?? undefined
     const busySessions = { ...state.busySessions }
     if (action === 'resume') {
-      this.host.markLocalRun(sessionId)
-      busySessions[sessionId] = true
+      this.host.markLocalRun(agentId)
+      busySessions[agentId] = true
       this.host.markBusyHold()
     } else {
-      this.host.markLocalIdle(sessionId)
-      delete busySessions[sessionId]
+      this.host.markLocalIdle(agentId)
+      delete busySessions[agentId]
     }
     const sessions = state.sessions.map((item) =>
-      item.id === sessionId ? { ...item, goal, busy: action === 'resume' } : item,
+      item.id === agentId ? { ...item, goal, busy: action === 'resume' } : item,
     )
     this.host.replace({
       sessions,
@@ -260,20 +260,20 @@ export class SessionMessagingController {
   /** 空回车：abort 当前回合并立刻 claim 队列（需队列里有 wake） */
   async flushInbox() {
     const state = this.host.getState()
-    const sessionId = state.sessionId
-    if (!sessionId) return false
+    const agentId = state.agentId
+    if (!agentId) return false
     if (!state.inbox.some((item) => item.kind === 'wake')) return false
     this.host.markBusyHold()
-    this.host.setAgentStatus('running', undefined, sessionId)
+    this.host.setAgentStatus('running', undefined, agentId)
     try {
-      const { ok, status, data } = await postFlushInboxApi(sessionId)
+      const { ok, status, data } = await postFlushInboxApi(agentId)
       if (!ok) {
         this.host.replace({
           error: data.error || t('error.flushInboxFailed', { status }, { ns: SESSION_VIEW_I18N_NS }),
         })
         return false
       }
-      if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)
+      if (Array.isArray(data.inbox)) this.setInbox(data.inbox, agentId)
       return Boolean(data.flushed)
     } catch (error) {
       this.host.replace({ error: String(error) })

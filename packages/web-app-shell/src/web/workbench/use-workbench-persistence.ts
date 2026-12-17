@@ -44,7 +44,7 @@ export interface UseWorkbenchPersistenceParams {
   inspectorMode: InspectorFollowMode
   activeWorkbenchId: string
   workbenches: Array<{ id: string }>
-  sessionId: string | null
+  agentId: string | null
   inspectorReady: boolean
   sessionInspector: SessionInspectorBind | undefined
   sessionView: SessionViewService
@@ -55,7 +55,7 @@ export function useWorkbenchPersistence({
   inspectorMode,
   activeWorkbenchId,
   workbenches,
-  sessionId,
+  agentId,
   inspectorReady,
   sessionInspector,
   sessionView,
@@ -70,7 +70,7 @@ export function useWorkbenchPersistence({
   const workbenchContextKey =
     inspectorMode === 'independent'
       ? `independent:${activeWorkbenchId || 'default'}`
-      : `follow:${sessionId ?? ''}`
+      : `follow:${agentId ?? ''}`
   const contextKeyRef = useRef(workbenchContextKey)
 
   // ── 纯 TS 分屏树 & 标签页状态机（首帧同步读取持久化分屏树与 dbPaths，彻底消除刷新单栏闪烁与重排）──
@@ -78,7 +78,7 @@ export function useWorkbenchPersistence({
     createInitialWorkbenchLayoutStore(
       inspectorMode,
       activeWorkbenchId,
-      sessionId,
+      agentId,
       inspectorReady,
       sessionInspector,
     ),
@@ -99,14 +99,14 @@ export function useWorkbenchPersistence({
   const hydrateSeqRef = useRef(0)
   const pendingUrlContentRef = useRef<WorkbenchContentRoute | null>(null)
   const openContentInFocusedLeafRef = useRef<(content: WorkbenchContentRoute) => void>(() => {})
-  const persistForRef = useRef<string | null>(inspectorMode === 'follow' ? sessionId : null)
+  const persistForRef = useRef<string | null>(inspectorMode === 'follow' ? agentId : null)
   const persistReadyRef = useRef(false)
-  const pendingPushRef = useRef<{ sessionId: string | null; ready: boolean } | null>(null)
+  const pendingPushRef = useRef<{ agentId: string | null; ready: boolean } | null>(null)
   const tabRef = useRef(tab)
   const openedRef = useRef(opened)
   const pinnedRef = useRef(pinned)
   const workbenchesRef = useRef(workbenches)
-  const sessionIdRef = useRef(sessionId)
+  const agentIdRef = useRef(agentId)
 
   const captureBind = useCallback((): SessionInspectorBind => {
     return {
@@ -127,8 +127,8 @@ export function useWorkbenchPersistence({
       return
     }
     writeLocalWorkbenchBind(next)
-    if (!req.sessionId || !req.ready) return
-    void sessionView.patchInspector(req.sessionId, next)
+    if (!req.agentId || !req.ready) return
+    void sessionView.patchInspector(req.agentId, next)
   }, [captureBind, sessionView])
 
   const pushInspector = useCallback(
@@ -143,12 +143,12 @@ export function useWorkbenchPersistence({
         return
       }
       writeLocalWorkbenchBind(next)
-      if (!sessionId || !inspectorReady) return
+      if (!agentId || !inspectorReady) return
       const alreadyQueued = pendingPushRef.current !== null
-      pendingPushRef.current = { sessionId, ready: inspectorReady }
+      pendingPushRef.current = { agentId, ready: inspectorReady }
       if (!alreadyQueued) queueMicrotask(flushPush)
     },
-    [captureBind, flushPush, inspectorReady, sessionId],
+    [agentId, captureBind, flushPush, inspectorReady],
   )
 
   const handleCommit = useCallback(
@@ -159,13 +159,13 @@ export function useWorkbenchPersistence({
       if (meta.persist && !hydratingRef.current) {
         writeStoredSplitTree(contextKeyRef.current, snapshot.tree)
         if (meta.emitOpened) {
-          const scopedSessionId = inspectorModeRef.current === 'follow' ? sessionId : null
-          emitAppEvent('biu:inspector-opened', { sessionId: scopedSessionId, opened: snapshot.opened })
+          const scopedAgentId = inspectorModeRef.current === 'follow' ? agentId : null
+          emitAppEvent('biu:inspector-opened', { agentId: scopedAgentId, opened: snapshot.opened })
         }
         pushInspector({ opened: snapshot.opened, pinned: snapshot.pinned, tab: snapshot.activeTab })
       }
     },
-    [pushInspector, sessionId],
+    [agentId, pushInspector],
   )
 
   useLayoutEffect(() => {
@@ -176,7 +176,7 @@ export function useWorkbenchPersistence({
     openedRef.current = opened
     pinnedRef.current = pinned
     workbenchesRef.current = workbenches
-    sessionIdRef.current = sessionId
+    agentIdRef.current = agentId
     layoutStore.getState().setCommitListener(handleCommit)
   })
 
@@ -223,7 +223,7 @@ export function useWorkbenchPersistence({
     if (prevContextKeyRef.current === workbenchContextKey) return
     const prevKey = prevContextKeyRef.current
     prevContextKeyRef.current = workbenchContextKey
-    // 跟随模式下 sessionId 从空解析到位属于首屏水合，不是切换工作台，避免触发多余切换动画与重渲染
+    // 跟随模式下 agentId 从空解析到位属于首屏水合，不是切换工作台，避免触发多余切换动画与重渲染
     if (prevKey === 'follow:' && workbenchContextKey.startsWith('follow:')) return
     setWorkbenchSwitchTick((n) => n + 1)
     const timer = window.setTimeout(() => setWorkbenchSwitchTick(0), 230)
@@ -304,10 +304,10 @@ export function useWorkbenchPersistence({
       saveCustomWorkbenchBind(prevWbId, captureBind())
     }
     const prev = persistForRef.current
-    const followReadyNow = Boolean(sessionId && inspectorReady)
+    const followReadyNow = Boolean(agentId && inspectorReady)
     if (
       !modeChanged &&
-      prev === sessionId &&
+      prev === agentId &&
       persistReadyRef.current &&
       followReadyNow &&
       !pendingUrlContentRef.current &&
@@ -337,15 +337,15 @@ export function useWorkbenchPersistence({
       }
     }
     const seq = ++hydrateSeqRef.current
-    if (!modeChanged && prev && prev !== sessionId && persistReadyRef.current) {
+    if (!modeChanged && prev && prev !== agentId && persistReadyRef.current) {
       hydratingRef.current = false
       void sessionView.patchInspector(prev, captureBind())
     }
-    persistForRef.current = sessionId
+    persistForRef.current = agentId
     persistReadyRef.current = followReadyNow
     hydratingRef.current = true
-    const bind = sessionId && inspectorReady ? sessionInspector : readLocalWorkbenchBind()
-    const tabNext = applyHydrated(bind, `follow:${sessionId ?? ''}`)
+    const bind = agentId && inspectorReady ? sessionInspector : readLocalWorkbenchBind()
+    const tabNext = applyHydrated(bind, `follow:${agentId ?? ''}`)
     const pendingFollowContent = pendingUrlContentRef.current
     if (pendingFollowContent) {
       pendingUrlContentRef.current = null
@@ -364,7 +364,7 @@ export function useWorkbenchPersistence({
     } else {
       hydratingRef.current = false
     }
-  }, [activeWorkbenchId, captureBind, inspectorMode, inspectorReady, layoutStore, sessionId, sessionInspector, sessionView])
+  }, [activeWorkbenchId, agentId, captureBind, inspectorMode, inspectorReady, layoutStore, sessionInspector, sessionView])
 
   const [dbPathRev, setDbPathRev] = useState(0)
   useEffect(() => {
@@ -382,7 +382,7 @@ export function useWorkbenchPersistence({
     openedRef,
     pinnedRef,
     workbenchesRef,
-    sessionIdRef,
+    agentIdRef,
     hydratingRef,
     urlHydratingRef,
     pendingUrlContentRef,

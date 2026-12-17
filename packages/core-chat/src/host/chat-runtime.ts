@@ -150,7 +150,7 @@ export async function isSessionDeletedAsync(ctx: Context, id: string): Promise<b
 export async function openSessionHttpPayload(ctx: Context, id: string, limitTurns: number) {
   const record = await ctx.sessions.get(id)
   const sessions = ctx.sessions as typeof ctx.sessions & {
-    inWorkspaceAsync?: (sessionId: string) => Promise<boolean>
+    inWorkspaceAsync?: (agentId: string) => Promise<boolean>
   }
   const inWs = record
     ? typeof sessions.inWorkspaceAsync === 'function'
@@ -263,7 +263,7 @@ export function buildChatPublicView(ctx: Context, config: ChatConfig) {
 }
 
 /** 全局默认 + 会话覆盖（不含 apiKey）。 */
-export function resolveEffectiveSessionConfig(ctx: Context, config: ChatConfig, sessionId?: string | null) {
+export function resolveEffectiveSessionConfig(ctx: Context, config: ChatConfig, agentId?: string | null) {
   const defaultsView = {
     endpointId: config.endpointId,
     provider: config.provider,
@@ -272,8 +272,8 @@ export function resolveEffectiveSessionConfig(ctx: Context, config: ChatConfig, 
     agentMode: config.agentMode,
     extraTools: [...config.extraTools],
   }
-  if (!sessionId) return { defaults: defaultsView, config: undefined as SessionConfig | undefined, effective: defaultsView }
-  const sessionConfig = ctx.sessions.peek(sessionId)?.config
+  if (!agentId) return { defaults: defaultsView, config: undefined as SessionConfig | undefined, effective: defaultsView }
+  const sessionConfig = ctx.sessions.peek(agentId)?.config
   // 会话仍可覆盖 provider/model；endpoint 跟随模型所属入口或全局
   const provider = (sessionConfig?.provider as ChatProvider | undefined) ?? defaultsView.provider
   const model = sessionConfig?.model ?? defaultsView.model
@@ -300,8 +300,8 @@ export function resolveEffectiveSessionConfig(ctx: Context, config: ChatConfig, 
 }
 
 /** 这条会话当前模型实际用的上下文窗口。 */
-export function resolveContextWindowFor(ctx: Context, config: ChatConfig, sessionId?: string | null): ContextWindow {
-  const { effective } = resolveEffectiveSessionConfig(ctx, config, sessionId)
+export function resolveContextWindowFor(ctx: Context, config: ChatConfig, agentId?: string | null): ContextWindow {
+  const { effective } = resolveEffectiveSessionConfig(ctx, config, agentId)
   const provider = effective.provider as ChatProvider
   const caps = inferModelCapabilities(effective.model, provider)
   const endpointId = (effective as { endpointId?: string }).endpointId ?? config.endpointId
@@ -311,8 +311,8 @@ export function resolveContextWindowFor(ctx: Context, config: ChatConfig, sessio
 }
 
 /** 根据有效入口取对应 apiKey + baseUrl。 */
-export function resolveLlmForSession(ctx: Context, config: ChatConfig, sessionId?: string | null): LlmConfig {
-  const { effective } = resolveEffectiveSessionConfig(ctx, config, sessionId)
+export function resolveLlmForSession(ctx: Context, config: ChatConfig, agentId?: string | null): LlmConfig {
+  const { effective } = resolveEffectiveSessionConfig(ctx, config, agentId)
   const endpointId = (effective as { endpointId?: string }).endpointId ?? config.endpointId
   const endpoint = resolveEndpoint(config, endpointId) ?? resolveEndpoint(config, effective.provider)
   const provider: ChatProvider = endpoint?.provider ?? effective.provider

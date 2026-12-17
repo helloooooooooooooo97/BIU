@@ -11,7 +11,7 @@ import * as sessions from '@biu/host-sessions'
 import * as subprocess from '@biu/host-exec/subprocess'
 import * as shell from '@biu/host-exec/shell'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
-import { runWithSession } from '@biu/host-sessions/scope'
+import { runWithAgent } from '@biu/host-sessions/scope'
 import * as sandbox from './index.ts'
 
 test('sanitizeSandboxEnv strips host secrets like API keys and admin passwords', () => {
@@ -147,7 +147,7 @@ test('cloud runtime isolates directories per (workspaceId, accountId), supports 
     assert.equal(bound?.name, 'my-app')
     assert.equal(bound?.path, '/workspace/my-app')
     await withTenant('ws-alpha', 'acct-a', () =>
-      runWithSession(rec.id, async () => {
+      runWithAgent(rec.id, async () => {
         const projRoot = ctx.fs.effectiveRoot()
         assert.ok(projRoot.endsWith(join('workspaces', 'ws-alpha', 'users', 'acct-a', 'work', 'my-app')))
         await ctx.fs.write('README.md', 'scoped-project')
@@ -278,7 +278,7 @@ test('sandbox, subprocess, and shell boot and run in cloud-api/cloud-worker with
       ctx.sessions.setProject(rec.id, { path: '/workspace/worker-proj', create: true }),
     )
     const projRes = (await withTenant('ws-cloud', 'acct-cloud', () =>
-      runWithSession(rec.id, () => ctx.tools.invoke('bash', { command: 'pwd' })),
+      runWithAgent(rec.id, () => ctx.tools.invoke('bash', { command: 'pwd' })),
     )) as { code: number | null; stdout: string }
     assert.equal(projRes.code, 0)
     assert.ok(

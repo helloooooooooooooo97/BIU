@@ -61,7 +61,7 @@ function sessionMascot(record: DbRecord) {
 
 function SessionIcon({ record, size = 20 }: { record: DbRecord; size?: number }) {
   const identity = resolveSessionMascot(String(record.id), sessionMascot(record))
-  return <SidebarMascot size={size} sessionId={String(record.id)} identity={identity} animate={false} title="" />
+  return <SidebarMascot size={size} agentId={String(record.id)} identity={identity} animate={false} title="" />
 }
 
 function SessionTitle({ label }: { record: DbRecord; label: string }) {
@@ -99,18 +99,18 @@ function nodesFromContent(value: unknown): ChatNode[] | null {
   return projectNodes(events)
 }
 
-function loadSessionNodes(sessionId: string, signal?: AbortSignal) {
+function loadSessionNodes(agentId: string, signal?: AbortSignal) {
   return callApiResult(SESSION_CONTRACTS.detail, {
-    params: { id: sessionId },
+    params: { id: agentId },
     query: { turns: RECORD_CHAT_FETCH_TURNS },
     signal,
     fetchInit: { cache: 'no-store' },
   }).then((res) => (res.ok ? res.data : null))
 }
 
-function loadOlderSessionEvents(sessionId: string, beforeSeq: number, signal?: AbortSignal) {
+function loadOlderSessionEvents(agentId: string, beforeSeq: number, signal?: AbortSignal) {
   return callApiResult(SESSION_CONTRACTS.events, {
-    params: { id: sessionId },
+    params: { id: agentId },
     query: { beforeSeq, turns: RECORD_CHAT_FETCH_TURNS },
     signal,
     fetchInit: { cache: 'no-store' },
@@ -126,7 +126,7 @@ const EMPTY_LIVE_NODES: ChatNode[] = []
 const EMPTY_LIVE_INBOX: InboxQueueItem[] = []
 
 type SessionRecordLiveSlice = {
-  sessionId: string | null
+  agentId: string | null
   nodes: ChatNode[]
   pending: boolean
   busy: boolean
@@ -139,7 +139,7 @@ type SessionRecordLiveSlice = {
 
 function useSessionRecordLive(
   sessionView: SessionViewService | undefined,
-  sessionId: string,
+  agentId: string,
 ): SessionRecordLiveSlice | null {
   const subscribe = useCallback(
     (fn: () => void) => (sessionView ? sessionView.subscribe(fn) : () => undefined),
@@ -149,20 +149,20 @@ function useSessionRecordLive(
   const getSnapshot = useCallback((): SessionRecordLiveSlice | null => {
     const state = sessionView?.get()
     if (!state) return null
-    const isLive = state.sessionId === sessionId
-    const nextSessionId = isLive ? state.sessionId : null
+    const isLive = state.agentId === agentId
+    const nextAgentId = isLive ? state.agentId : null
     const nextNodes = isLive ? state.nodes : EMPTY_LIVE_NODES
     const nextPending = isLive ? Boolean(state.pending) : false
-    const nextBusy = Boolean(state.busySessions?.[sessionId])
+    const nextBusy = Boolean(state.busySessions?.[agentId])
     const nextInbox = isLive ? state.inbox : EMPTY_LIVE_INBOX
-    const nextGoal = state.sessions?.find((item) => item.id === sessionId)?.goal
+    const nextGoal = state.sessions?.find((item) => item.id === agentId)?.goal
     const nextError = isLive ? state.error : undefined
     const nextHasMoreOlder = isLive ? Boolean(state.hasMoreOlder) : false
     const nextLoadingOlder = isLive ? Boolean(state.loadingOlder) : false
     const prev = cachedRef.current
     if (
       prev &&
-      prev.sessionId === nextSessionId &&
+      prev.agentId === nextAgentId &&
       prev.nodes === nextNodes &&
       prev.pending === nextPending &&
       prev.busy === nextBusy &&
@@ -175,7 +175,7 @@ function useSessionRecordLive(
       return prev
     }
     const next: SessionRecordLiveSlice = {
-      sessionId: nextSessionId,
+      agentId: nextAgentId,
       nodes: nextNodes,
       pending: nextPending,
       busy: nextBusy,
@@ -187,7 +187,7 @@ function useSessionRecordLive(
     }
     cachedRef.current = next
     return next
-  }, [sessionId, sessionView])
+  }, [agentId, sessionView])
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
@@ -200,7 +200,7 @@ async function runQuietly(task: () => Promise<void>) {
 }
 
 async function postSessionRecordMessage(
-  sessionId: string,
+  agentId: string,
   body: Record<string, unknown>,
   opts: {
     localId: string | null
@@ -216,7 +216,7 @@ async function postSessionRecordMessage(
 ) {
   try {
     const res = await callApiResult(SESSION_CONTRACTS.sendMessage, {
-      params: { id: sessionId },
+      params: { id: agentId },
       body,
       allowEmptyResponse: true,
     })
@@ -238,7 +238,7 @@ async function postSessionRecordMessage(
     if (Array.isArray(data.inbox)) opts.onSetInbox(data.inbox)
     if (data.busy === false) {
       opts.onSetPending(false)
-      void loadSessionNodes(sessionId)
+      void loadSessionNodes(agentId)
         .then((reloaded: { events?: unknown; hasMore?: unknown } | null) => {
           if (reloaded && Array.isArray(reloaded.events)) {
             opts.onSetEvents(reloaded.events as SessionEvent[])
@@ -264,13 +264,13 @@ async function postSessionRecordMessage(
 }
 
 async function postFlushSessionInbox(
-  sessionId: string,
+  agentId: string,
   onInbox: (inbox: InboxQueueItem[]) => void,
   onError: (msg: string) => void,
 ): Promise<boolean> {
   try {
     const res = await callApiResult(SESSION_CONTRACTS.flushInbox, {
-      params: { id: sessionId },
+      params: { id: agentId },
       allowEmptyResponse: true,
     })
     if (!res.ok) {
@@ -287,7 +287,7 @@ async function postFlushSessionInbox(
 }
 
 async function postDropSessionInboxItem(
-  sessionId: string,
+  agentId: string,
   itemId: string,
   onInbox: (inbox: InboxQueueItem[]) => void,
   onRemoveLocal: (itemId: string) => void,
@@ -295,7 +295,7 @@ async function postDropSessionInboxItem(
 ): Promise<boolean> {
   try {
     const res = await callApiResult(SESSION_CONTRACTS.dropInboxItem, {
-      params: { id: sessionId },
+      params: { id: agentId },
       body: { id: itemId },
       allowEmptyResponse: true,
     })
@@ -326,11 +326,11 @@ export function SessionRecordChat({
   snapshot,
 }: FsContentProps & { sessionView?: SessionViewService; snapshot?: SessionSnapshotBus }) {
   const t = useT(CHAT_I18N_NS)
-  const sessionId = String(record.id)
+  const agentId = String(record.id)
   const navigate = useNavigate()
   const paneRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
-  const live = useSessionRecordLive(sessionView, sessionId)
+  const live = useSessionRecordLive(sessionView, agentId)
 
   const [localThread, setLocalThread] = useState<{ events: SessionEvent[]; nodes: ChatNode[] }>(() => {
     const initialEvents = eventsFromContent(value) ?? []
@@ -357,8 +357,8 @@ export function SessionRecordChat({
   const [localHasMoreOlder, setLocalHasMoreOlder] = useState(false)
   const [localLoadingOlder, setLocalLoadingOlder] = useState(false)
 
-  const shown = live?.sessionId === sessionId ? live.nodes : nodes
-  const isLiveSession = live?.sessionId === sessionId
+  const shown = live?.agentId === agentId ? live.nodes : nodes
+  const isLiveSession = live?.agentId === agentId
   const pending = isLiveSession
     ? Boolean(live?.pending)
     : localPending || Boolean(live?.busy)
@@ -408,11 +408,11 @@ export function SessionRecordChat({
     isLiveSessionRef.current = isLiveSession
   })
 
-  const prevSessionIdRef = useRef(sessionId)
+  const prevAgentIdRef = useRef(agentId)
 
   useEffect(() => {
-    const switched = prevSessionIdRef.current !== sessionId
-    prevSessionIdRef.current = sessionId
+    const switched = prevAgentIdRef.current !== agentId
+    prevAgentIdRef.current = agentId
     const seededEvents = eventsFromContent(value)
     const seeded = nodesFromContent(value)
     if (switched) {
@@ -445,12 +445,12 @@ export function SessionRecordChat({
         setLocalHasMoreOlder(body.hasMore)
       }
     }
-    void loadSessionNodes(sessionId, ac.signal)
+    void loadSessionNodes(agentId, ac.signal)
       .then((body) => {
         apply(body as { events?: unknown; busy?: unknown; hasMore?: unknown } | null)
         if (body && (body as { busy?: unknown }).busy) {
           void callApi(SESSION_CONTRACTS.getInbox, {
-            params: { id: sessionId },
+            params: { id: agentId },
             signal: ac.signal,
             dedupe: { dedupeHoldMs: 800 },
           })
@@ -463,8 +463,8 @@ export function SessionRecordChat({
       .catch(() => undefined)
     const onRefresh = (event: Event) => {
       const detail = (event as CustomEvent<{ id?: string }>).detail
-      if (detail?.id && detail.id !== sessionId) return
-      void loadSessionNodes(sessionId, ac.signal)
+      if (detail?.id && detail.id !== agentId) return
+      void loadSessionNodes(agentId, ac.signal)
         .then((body) => apply(body as { events?: unknown; busy?: unknown; hasMore?: unknown } | null))
         .catch(() => undefined)
     }
@@ -473,7 +473,7 @@ export function SessionRecordChat({
       ac.abort()
       offRefresh()
     }
-  }, [sessionId, value])
+  }, [agentId, value])
 
   useEffect(() => {
     if (!snapshot?.onMessage) return
@@ -500,8 +500,8 @@ export function SessionRecordChat({
       })
     }
     const offSession = snapshot.onMessage('session', (payload) => {
-      const detail = payload as { sessionId?: string; event?: SessionEvent } | undefined
-      if (!detail || detail.sessionId !== sessionId || !detail.event) return
+      const detail = payload as { agentId?: string; sessionId?: string; event?: SessionEvent } | undefined
+      if (!detail || (detail.agentId ?? detail.sessionId) !== agentId || !detail.event) return
       const ev = detail.event
       if (ev.type === 'turn/start') setLocalPending(true)
       if (ev.type === 'turn/end') setLocalPending(false)
@@ -519,13 +519,13 @@ export function SessionRecordChat({
       }
     })
     const offAgent = snapshot.onMessage('agent', (payload) => {
-      const detail = payload as { sessionId?: string; status?: 'idle' | 'running' } | undefined
-      if (!detail || detail.sessionId !== sessionId) return
+      const detail = payload as { agentId?: string; sessionId?: string; status?: 'idle' | 'running' } | undefined
+      if (!detail || (detail.agentId ?? detail.sessionId) !== agentId) return
       setLocalPending(detail.status === 'running')
     })
     const offInbox = snapshot.onMessage('inbox', (payload) => {
-      const detail = payload as { sessionId?: string; inbox?: InboxQueueItem[] } | undefined
-      if (!detail || detail.sessionId !== sessionId || !Array.isArray(detail.inbox)) return
+      const detail = payload as { agentId?: string; sessionId?: string; inbox?: InboxQueueItem[] } | undefined
+      if (!detail || (detail.agentId ?? detail.sessionId) !== agentId || !Array.isArray(detail.inbox)) return
       setLocalInbox(detail.inbox)
     })
     return () => {
@@ -535,7 +535,7 @@ export function SessionRecordChat({
       offAgent()
       offInbox()
     }
-  }, [sessionId, setEvents, snapshot])
+  }, [agentId, setEvents, snapshot])
 
   const loadMoreOlder = useCallback(async () => {
     const scroller = findEmbedScroller(paneRef.current)
@@ -574,7 +574,7 @@ export function SessionRecordChat({
             return
           }
           setLocalLoadingOlder(true)
-          const body = (await loadOlderSessionEvents(sessionId, firstSeq)) as {
+          const body = (await loadOlderSessionEvents(agentId, firstSeq)) as {
             events?: SessionEvent[]
             hasMore?: boolean
           } | null
@@ -595,7 +595,7 @@ export function SessionRecordChat({
         prefetchLockRef.current = false
       },
     )
-  }, [sessionId, sessionView, setEvents])
+  }, [agentId, sessionView, setEvents])
 
   const loadMoreOlderRef = useRef(loadMoreOlder)
   useLayoutEffect(() => {
@@ -631,7 +631,7 @@ export function SessionRecordChat({
     }
     scroller.addEventListener('scroll', onScroll, { passive: true })
     return () => scroller.removeEventListener('scroll', onScroll)
-  }, [sessionId])
+  }, [agentId])
 
   // 上滑加载更早消息后补偿高度，保持当前阅读位置不跳动；否则处于贴底态时自动下滚到最新消息
   useLayoutEffect(() => {
@@ -648,7 +648,7 @@ export function SessionRecordChat({
       scroller.scrollTop = scroller.scrollHeight
       initialScrolledRef.current = true
     }
-  }, [mountedNodes, sessionId])
+  }, [mountedNodes, agentId])
 
   // 懒加载 ChatNodeList 挂上后或流式回复撑高容器时，在贴底态下持续自动下滚
   useEffect(() => {
@@ -678,7 +678,7 @@ export function SessionRecordChat({
       ro.disconnect()
       window.removeEventListener('biu:split-resize-end', onResizeEnd)
     }
-  }, [sessionId])
+  }, [agentId])
 
   const sendToSession = useCallback(
     async (
@@ -690,7 +690,7 @@ export function SessionRecordChat({
       stickToBottomRef.current = true
       const scroller = findEmbedScroller(paneRef.current)
       if (scroller) scroller.scrollTop = scroller.scrollHeight
-      if (sessionView && sessionView.get().sessionId === sessionId) {
+      if (sessionView && sessionView.get().agentId === agentId) {
         await sessionView.send(text, kind, extraTools, images)
         return
       }
@@ -741,7 +741,7 @@ export function SessionRecordChat({
           )
         }
       }
-      await postSessionRecordMessage(sessionId, body, {
+      await postSessionRecordMessage(agentId, body, {
         localId,
         effectiveKind,
         onClearLocalId: (id) => setLocalInbox((prev) => prev.filter((item) => item.id !== id)),
@@ -755,17 +755,17 @@ export function SessionRecordChat({
         },
       })
     },
-    [sessionId, sessionView, setEvents],
+    [agentId, sessionView, setEvents],
   )
 
   const controlGoalForSession = useCallback(
     async (action: 'pause' | 'resume' | 'clear') => {
-      if (sessionView && sessionView.get().sessionId === sessionId) {
+      if (sessionView && sessionView.get().agentId === agentId) {
         await sessionView.controlGoal(action)
         return
       }
       const res = await callApiResult(SESSION_CONTRACTS.controlGoal, {
-        params: { id: sessionId },
+        params: { id: agentId },
         body: { action },
         allowEmptyResponse: true,
       })
@@ -778,35 +778,35 @@ export function SessionRecordChat({
       setLocalError(undefined)
       void sessionView?.refreshSessions?.({ refresh: true })
     },
-    [sessionId, sessionView],
+    [agentId, sessionView],
   )
 
   const cancelSession = useCallback(async () => {
-    if (sessionView && sessionView.get().sessionId === sessionId) {
+    if (sessionView && sessionView.get().agentId === agentId) {
       await sessionView.cancel()
       return
     }
     const aborting = callApiResult(SESSION_CONTRACTS.cancel, {
-      params: { id: sessionId },
+      params: { id: agentId },
       allowEmptyResponse: true,
     }).catch(() => undefined)
     if (goalRef.current?.status === 'pursuing') void controlGoalForSession('pause')
     await aborting
     setLocalPending(false)
-  }, [controlGoalForSession, sessionId, sessionView])
+  }, [controlGoalForSession, agentId, sessionView])
 
   const flushSessionInbox = useCallback(async () => {
-    if (sessionView && sessionView.get().sessionId === sessionId) {
+    if (sessionView && sessionView.get().agentId === agentId) {
       return sessionView.flushInbox()
     }
     if (!inboxRef.current.some((item) => item.kind === 'wake')) return false
     setLocalPending(true)
-    return postFlushSessionInbox(sessionId, setLocalInbox, setLocalError)
-  }, [sessionId, sessionView])
+    return postFlushSessionInbox(agentId, setLocalInbox, setLocalError)
+  }, [agentId, sessionView])
 
   const dropSessionInboxItem = useCallback(
     async (itemId: string) => {
-      if (sessionView && sessionView.get().sessionId === sessionId) {
+      if (sessionView && sessionView.get().agentId === agentId) {
         return sessionView.dropInboxItem(itemId)
       }
       if (!itemId) return false
@@ -815,19 +815,19 @@ export function SessionRecordChat({
         return true
       }
       return postDropSessionInboxItem(
-        sessionId,
+        agentId,
         itemId,
         setLocalInbox,
         (id) => setLocalInbox((prev) => prev.filter((item) => item.id !== id)),
         setLocalError,
       )
     },
-    [sessionId, sessionView],
+    [agentId, sessionView],
   )
 
   const composerTarget = useMemo<ChatComposerTarget>(
     () => ({
-      sessionId,
+      agentId,
       pending,
       inbox,
       goal,
@@ -836,21 +836,21 @@ export function SessionRecordChat({
       flushInbox: flushSessionInbox,
       dropInboxItem: dropSessionInboxItem,
       controlGoal: controlGoalForSession,
-      ensureSession: async () => sessionId,
+      ensureSession: async () => agentId,
     }),
-    [cancelSession, controlGoalForSession, dropSessionInboxItem, flushSessionInbox, goal, inbox, pending, sendToSession, sessionId],
+    [agentId, cancelSession, controlGoalForSession, dropSessionInboxItem, flushSessionInbox, goal, inbox, pending, sendToSession],
   )
 
   const onFork = useCallback(async (upToSeq?: number) => {
     const res = await callApiResult(SESSION_CONTRACTS.fork, {
-      params: { id: sessionId },
+      params: { id: agentId },
       ...(upToSeq != null ? { body: { upToSeq } } : {}),
     })
     const id = res.ok ? String(res.data.id ?? '').trim() : ''
     if (!res.ok || !id) return
     emitAppEvent('fsdb:change')
     navigate(`/agents/${id}`)
-  }, [navigate, sessionId])
+  }, [agentId, navigate])
 
   return (
     <ChatPane
@@ -874,7 +874,7 @@ export function SessionRecordChat({
           <Suspense fallback={null}>
             <ChatNodeList
               nodes={mountedNodes}
-              sessionId={sessionId}
+              agentId={agentId}
               newestFirst={false}
               onInspect={NOOP_INSPECT}
               onFork={onFork}

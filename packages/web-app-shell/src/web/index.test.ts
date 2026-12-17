@@ -90,7 +90,7 @@ test('settings and session config floats match search chrome and use icon close 
   globalThis.fetch = (async () =>
     new Response(
       JSON.stringify({
-        sessionId: 's-cfg',
+        agentId: 's-cfg',
         agentMode: 'standard',
         extraTools: [],
         sources: [],
@@ -100,7 +100,7 @@ test('settings and session config floats match search chrome and use icon close 
     )) as typeof fetch
 
   try {
-    const state = { sessionId: 's-cfg', sessions: [{ id: 's-cfg', title: 'Demo' }] } as unknown as sessionView.SessionViewState
+    const state = { agentId: 's-cfg', sessions: [{ id: 's-cfg', title: 'Demo' }] } as unknown as sessionView.SessionViewState
     const svc = {
       subscribe: () => () => undefined,
       get: () => state,
@@ -316,7 +316,7 @@ test('ChatSessionShare renders nothing without active session and passes /agents
     },
   })
 
-  const emptyState = { sessionId: null, sessions: [] } as unknown as sessionView.SessionViewState
+  const emptyState = { agentId: null, sessions: [] } as unknown as sessionView.SessionViewState
   const emptySvc = { subscribe: () => () => undefined, get: () => emptyState } as unknown as sessionView.SessionViewService
   const emptyView = render(
     createElement(slots.CordisProvider, {
@@ -331,7 +331,7 @@ test('ChatSessionShare renders nothing without active session and passes /agents
   cleanup()
 
   const activeState = {
-    sessionId: 's-share',
+    agentId: 's-share',
     sessions: [{ id: 's-share', title: 'Shared Agent' }],
   } as unknown as sessionView.SessionViewState
   const activeSvc = { subscribe: () => () => undefined, get: () => activeState } as unknown as sessionView.SessionViewService

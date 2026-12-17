@@ -484,7 +484,7 @@ export function ChannelFloatingManageTab({
                       >
                         <SidebarMascot
                           size={18}
-                          sessionId={a.id}
+                          agentId={a.id}
                           identity={resolveSessionMascot(a.id, a.mascot)}
                           animate={false}
                           title=""
@@ -520,7 +520,7 @@ export function ChannelFloatingManageTab({
                     >
                       <SidebarMascot
                         size={ROW_AGENT_PX}
-                        sessionId={a.memberId}
+                        agentId={a.memberId}
                         identity={resolveSessionMascot(a.memberId, a.mascot)}
                         animate={false}
                         className="shrink-0"

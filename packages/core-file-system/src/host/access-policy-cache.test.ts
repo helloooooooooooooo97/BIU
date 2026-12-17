@@ -391,7 +391,7 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
       accountId: 'ada',
       delegatedBy: 'ada',
       workspaceId: 'ws-1',
-      sessionId: 'sess-group',
+      agentId: 'sess-group',
       roomContext: { channelId: 'ch-1', denyPersonal: true, audienceAccountIds: ['ada', 'bob'] },
     }
     assert.deepEqual(policy.resolvePushdownAllowedIds('/pages'), ['ws-doc'])
@@ -402,7 +402,7 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
       accountId: 'ada',
       delegatedBy: 'ada',
       workspaceId: 'ws-1',
-      sessionId: 'sess-dm',
+      agentId: 'sess-dm',
     }
     assert.deepEqual(policy.resolvePushdownAllowedIds('/pages'), ['ws-doc', 'priv-doc'])
 
@@ -607,7 +607,7 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
         createdBy: { kind: 'user', accountId: 'acc_1', name: 'Old' },
         updatedBy: [
           { kind: 'user', accountId: 'acc_1', name: 'Old' },
-          { kind: 'agent', sessionId: 'sess_1', name: 'OldAgent' },
+          { kind: 'agent', agentId: 'sess_1', name: 'OldAgent' },
         ],
       })
     }

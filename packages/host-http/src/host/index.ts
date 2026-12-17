@@ -311,9 +311,9 @@ export class HttpService extends Service {
   private draining = false
   private ready = false
 
-  /** Flush any buffered assistant/chunk for `sessionId` immediately before non-chunk events. */
-  flushSessionChunk(sessionId: string) {
-    this.wsHub.flushSessionChunk(sessionId)
+  /** Flush any buffered assistant/chunk for `agentId` immediately before non-chunk events. */
+  flushSessionChunk(agentId: string) {
+    this.wsHub.flushSessionChunk(agentId)
   }
 
   /** Coalesce rapid `assistant/chunk` tokens into 25ms WS frames while strictly preserving event order. */
