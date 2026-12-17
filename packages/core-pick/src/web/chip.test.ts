@@ -48,6 +48,7 @@ test('kind maps to distinct heroicons', () => {
   for (const name of needed) {
     assert.ok(name in lu, `${name} missing`)
   }
+  assert.equal(pickKindIcon('agent'), lu.CursorArrowRaysIcon)
   assert.equal(pickKindIcon('session'), lu.CursorArrowRaysIcon)
   assert.equal(pickKindIcon('message'), lu.ChatBubbleLeftIcon)
   assert.equal(pickKindIcon('text'), lu.Bars3BottomLeftIcon)
@@ -98,10 +99,11 @@ test('cell pick chips use the field-type glyph, not the record kind', () => {
 })
 
 test('pick kind maps to the tag palette by string', () => {
-  assert.equal(pickKindTone('session'), tagTone('session'))
+  assert.equal(pickKindTone('agent'), tagTone('agent'))
+  assert.equal(pickKindTone('session'), tagTone('agent'))
   assert.equal(pickKindTone('task'), tagTone('task'))
   assert.equal(pickKindTone('tasks'), tagTone('task'))
-  assert.notEqual(pickKindTone('session'), pickKindTone('task'))
+  assert.notEqual(pickKindTone('agent'), pickKindTone('task'))
 })
 
 test('pick chips render label structure, close mark, and inspect popover with flat subtle styling', () => {

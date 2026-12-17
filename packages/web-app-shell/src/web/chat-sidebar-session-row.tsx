@@ -207,7 +207,7 @@ export const SessionRow = memo(function SessionRow({
         starLabel={pinned ? t('sidebar.unstar', { title: displayTitle }) : t('sidebar.star', { title: displayTitle })}
         starIcon={<StarIcon {...chromeIcon} />}
         attrs={{
-          'data-biu-kind': 'session',
+          'data-biu-kind': 'agent',
           'data-biu-id': item.id,
           'data-biu-path': `/agents/${item.id}`,
           'data-biu-label': displayTitle,

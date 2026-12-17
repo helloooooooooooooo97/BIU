@@ -40,9 +40,10 @@ const PICK_KIND_ALIAS: Record<string, string> = {
   skills: 'skill',
   members: 'member',
   notices: 'notice',
-  sessions: 'session',
-  agents: 'session',
-  'sessions-db': 'session',
+  agents: 'agent',
+  session: 'agent',
+  sessions: 'agent',
+  'sessions-db': 'agent',
   events: 'event',
   'events-db': 'event',
   views: 'view',
@@ -68,7 +69,7 @@ export function pickKindTone(kind: string) {
 type Glyph = ComponentType<{ className?: string }>
 
 const KIND_ICONS: Record<string, Glyph> = {
-  session: CursorArrowRaysIcon,
+  agent: CursorArrowRaysIcon,
   text: Bars3BottomLeftIcon,
   task: CheckCircleIcon,
   page: DocumentIcon,

@@ -103,9 +103,10 @@ describe('agent sidebar fold for trajectory & usage with in-place breadcrumb', (
 
     const trajLink = view.getByTestId('sidebar-session-trajectory-s-1')
     assert.ok(trajLink.closest('.chat-session-row')?.classList.contains('is-active'))
-    const parentRow = view.container.querySelector('[data-biu-kind="session"][data-biu-id="s-1"]')
+    const parentRow = view.container.querySelector('[data-biu-kind="agent"][data-biu-id="s-1"]')
     assert.equal(parentRow?.classList.contains('is-active'), true)
-    const inactiveRow = view.container.querySelector('[data-biu-kind="session"][data-biu-id="s-2"]')
+    assert.equal(parentRow?.getAttribute('data-biu-path'), '/agents/s-1')
+    const inactiveRow = view.container.querySelector('[data-biu-kind="agent"][data-biu-id="s-2"]')
     assert.equal(inactiveRow?.classList.contains('is-active'), false)
     assert.equal(view.queryByTestId('sidebar-session-subviews-s-2'), null)
   })

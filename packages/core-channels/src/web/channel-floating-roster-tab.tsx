@@ -229,7 +229,7 @@ export function ChannelFloatingRosterTab({
                   <div
                     key={`agent:${ag.memberId}`}
                     data-testid={`channel-roster-agent-${ag.memberId}`}
-                    data-biu-kind="session"
+                    data-biu-kind="agent"
                     data-biu-id={ag.memberId}
                     data-biu-path={`/agents/${ag.memberId}`}
                     data-biu-label={ag.name}
