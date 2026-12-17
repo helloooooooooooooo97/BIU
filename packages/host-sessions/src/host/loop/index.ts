@@ -451,7 +451,7 @@ export class AgentLoop implements AgentRunner {
       chunkTimer = setTimeout(() => {
         chunkTimer = null
         void flushChunks().catch(() => undefined)
-      }, 48)
+      }, 16)
       chunkTimer.unref?.()
     }
 

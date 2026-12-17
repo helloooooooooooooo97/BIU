@@ -5,8 +5,9 @@ import { emitAppEvent } from '@biu/web-client/app-events'
 import { REQUIRED_RECORD_FIELDS, type CollectionSchema, type DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import type { ShellInspectorCatalogProps } from '@biu/web-app-shell/data-bridge'
-import { INSPECTOR_CATALOG_COLLECTION_PATH } from '../catalog-views.ts'
+import { INSPECTOR_CATALOG_COLLECTION_PATH, defaultSeedViewsForCollection } from '../catalog-views.ts'
 import { localizeSeededViewName } from '../shared/locales/index.ts'
+import type { SavedView } from '../shared/saved-view.ts'
 import { ensureFsdbStyle } from './fsdb-style.ts'
 import { INSPECTOR_CAPTION_EVENT } from './fsdb-events.ts'
 import { FS_NAMESPACE } from './locales/index.ts'
@@ -177,44 +178,33 @@ export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogPro
     [onPick],
   )
 
+  const defaultCatalogViews = useMemo(
+    () => defaultSeedViewsForCollection({ path: INSPECTOR_CATALOG_COLLECTION_PATH }).map((spec) => spec.view),
+    [],
+  )
+
+  const resolveCatalogViews = useCallback(
+    (path: string, user: SavedView[]) => {
+      if (user.length > 0) return user
+      return path === INSPECTOR_CATALOG_COLLECTION_PATH ? defaultCatalogViews : user
+    },
+    [defaultCatalogViews],
+  )
+
   const suspenseFallback = useMemo(
     () => (
-      <div className="inspector-empty-table-wrap" data-testid="inspector-file-catalog-fallback">
-        <table className="inspector-empty-table" aria-label={t('inspector.catalog.title')}>
-          <thead>
-            <tr>
-              <th scope="col">{t('inspector.catalog.field.title')}</th>
-              <th scope="col">{t('inspector.catalog.field.group')}</th>
-              <th scope="col">{t('inspector.catalog.field.summary')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {staticSource.items.map((row) => (
-              <tr
-                key={String(row.id)}
-                className="inspector-empty-row"
-                onClick={(event) => {
-                  const newTab = event.metaKey || event.ctrlKey
-                  onPick(String(row.id), newTab ? { newTab: true } : undefined)
-                }}
-              >
-                <td className="inspector-empty-name">
-                  <span className="inspector-empty-name-in">
-                    <TableGlyph icon={String(row.tableIcon ?? '')} className="size-4 shrink-0" />
-                    <span>{String(row.title ?? '')}</span>
-                  </span>
-                </td>
-                <td className="inspector-empty-group">
-                  {catalogSchema.fields.group?.enumLabels?.[String(row.group ?? '')] ?? String(row.group ?? '')}
-                </td>
-                <td className="inspector-empty-desc">{String(row.summary ?? '')}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div
+        className="biu-loading-delayed flex flex-1 flex-col gap-3 p-6"
+        data-testid="inspector-file-catalog-fallback"
+        aria-busy="true"
+      >
+        <div className="biu-skeleton-bar h-7 w-44 rounded-md" />
+        <div className="biu-skeleton-bar h-9 w-full rounded-md" />
+        <div className="biu-skeleton-bar h-9 w-full rounded-md" />
+        <div className="biu-skeleton-bar h-9 w-[85%] rounded-md" />
       </div>
     ),
-    [catalogSchema, onPick, staticSource.items, t],
+    [],
   )
 
   return (
@@ -227,6 +217,7 @@ export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogPro
           blurb=""
           chrome={chrome}
           staticSource={staticSource}
+          resolveViews={resolveCatalogViews}
           onViewCaptionChange={handleViewCaptionChange}
           onOpenTable={handleOpenTable}
           onOpenRow={handleOpenRow}
