@@ -1,10 +1,10 @@
-import { unlink } from 'node:fs/promises'
+import type { Dirent } from 'node:fs'
+import { access, readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { assetNamesFromMarkdown, collectAssetNames } from '@biu/type-file-system/asset-ref'
 import { collectBlockDataAssetNames, extractDocAssets, isEditorDoc } from '@biu/type-file-system/editor-doc'
 import type { BlobStorePort, SqlDriverPort, SqlTx } from '@biu/host-runtime/ports'
-import { isHashedAssetName, listCasAssetFiles, listDocAssetFiles } from './asset-cas.ts'
+import { isHashedAssetName, listCasAssetFilesAsync, listDocAssetFilesAsync } from './asset-cas.ts'
 import { parseFrontmatterBody } from './content-refs.ts'
 import {
   createSqlParams,
@@ -82,26 +82,64 @@ function addPrecise(live: Set<string>, markdown: string) {
   for (const name of assetNamesFromMarkdown(markdown)) live.add(name)
 }
 
-function scanSkillFiles(dataDir: string | undefined, live: Set<string>) {
-  const root = dataDir ? join(dataDir, 'skill') : ''
-  if (!root || !existsSync(root)) return
-  for (const name of readdirSync(root)) {
-    if (!name.endsWith('.md')) continue
-    const path = join(root, name)
-    if (!statSync(path).isFile()) continue
-    addPrecise(live, parseFrontmatterBody(readFileSync(path, 'utf8')))
+async function pathExistsAsync(path: string): Promise<boolean> {
+  try {
+    await access(path)
+    return true
+  } catch {
+    return false
   }
 }
 
-function scanPluginReadmes(workspace: string | undefined, live: Set<string>) {
+async function scanSkillFilesAsync(dataDir: string | undefined, live: Set<string>): Promise<void> {
+  const root = dataDir ? join(dataDir, 'skill') : ''
+  if (!root) return
+  let entries: Dirent[]
+  try {
+    entries = await readdir(root, { withFileTypes: true })
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return
+    throw error
+  }
+  for (const entry of entries) {
+    const name = entry.name
+    if (!name.endsWith('.md')) continue
+    if (!entry.isFile() && !entry.isSymbolicLink()) continue
+    const path = join(root, name)
+    try {
+      if (entry.isSymbolicLink() && !(await stat(path)).isFile()) continue
+      addPrecise(live, parseFrontmatterBody(await readFile(path, 'utf8')))
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code === 'ENOENT' || code === 'EISDIR') continue
+      throw error
+    }
+  }
+}
+
+async function scanPluginReadmesAsync(workspace: string | undefined, live: Set<string>): Promise<void> {
   if (!workspace) return
   for (const tree of ['.plugin-dev', '.plugin']) {
     const root = join(workspace, tree)
-    if (!existsSync(root) || !statSync(root).isDirectory()) continue
-    for (const id of readdirSync(root)) {
+    let ids: string[]
+    try {
+      ids = await readdir(root)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code === 'ENOENT' || code === 'ENOTDIR') continue
+      throw error
+    }
+    for (const id of ids) {
       const readme = join(root, id, 'README.md')
-      if (!existsSync(readme) || !statSync(readme).isFile()) continue
-      addPrecise(live, readFileSync(readme, 'utf8'))
+      try {
+        if (!(await stat(readme)).isFile()) continue
+        addPrecise(live, await readFile(readme, 'utf8'))
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code
+        if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') continue
+        throw error
+      }
     }
   }
 }
@@ -135,33 +173,35 @@ interface DiscoveredSqliteShard {
   path: string
 }
 
-function discoverShardSqliteTargets(
+async function discoverShardSqliteTargetsAsync(
   rootDataDir: string | undefined,
   excludePath: string,
-): DiscoveredSqliteShard[] {
+): Promise<DiscoveredSqliteShard[]> {
   if (!rootDataDir) return []
   const excluded = excludePath ? resolve(excludePath) : ''
   const seen = new Set<string>()
   const out: DiscoveredSqliteShard[] = []
   const globalPath = resolve(join(rootDataDir, 'biu.sqlite'))
-  if (globalPath !== excluded && existsSync(globalPath)) {
+  if (globalPath !== excluded && (await pathExistsAsync(globalPath))) {
     seen.add(globalPath)
     out.push({ workspaceId: '', path: globalPath })
   }
   const workspacesDir = join(rootDataDir, WORKSPACES_DIR_NAME)
-  if (existsSync(workspacesDir)) {
-    try {
-      if (statSync(workspacesDir).isDirectory()) {
-        for (const entry of readdirSync(workspacesDir, { withFileTypes: true })) {
-          if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
-          const shardPath = resolve(join(workspacesDir, entry.name, 'biu.sqlite'))
-          if (shardPath !== excluded && !seen.has(shardPath) && existsSync(shardPath)) {
-            seen.add(shardPath)
-            out.push({ workspaceId: entry.name, path: shardPath })
-          }
+  try {
+    const wsStat = await stat(workspacesDir)
+    if (wsStat.isDirectory()) {
+      for (const entry of await readdir(workspacesDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+        const shardPath = resolve(join(workspacesDir, entry.name, 'biu.sqlite'))
+        if (shardPath !== excluded && !seen.has(shardPath) && (await pathExistsAsync(shardPath))) {
+          seen.add(shardPath)
+          out.push({ workspaceId: entry.name, path: shardPath })
         }
       }
-    } catch (error) {
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code !== 'ENOENT') {
       throw new Error(`[asset-gc] failed to list workspace shards in ${workspacesDir}: ${String(error)}`)
     }
   }
@@ -469,7 +509,7 @@ export async function liveAssetNamesAsync(
     }
 
     rootDataDir = resolveRootDataDirFromPath(dbFile, opts?.dataDir)
-    for (const shard of discoverShardSqliteTargets(rootDataDir, dbFile)) {
+    for (const shard of await discoverShardSqliteTargetsAsync(rootDataDir, dbFile)) {
       if (scannedPaths.has(shard.path)) continue
       const shardDriver = sql.forWorkspace(shard.workspaceId)
       if (!shardDriver || scannedDrivers.has(shardDriver)) continue
@@ -479,11 +519,11 @@ export async function liveAssetNamesAsync(
       await scanBodiesAsync(shardDriver, live)
     }
   }
-  scanSkillFiles(opts?.dataDir, live)
+  await scanSkillFilesAsync(opts?.dataDir, live)
   if (rootDataDir && (!opts?.dataDir || resolve(opts.dataDir) !== rootDataDir)) {
-    scanSkillFiles(rootDataDir, live)
+    await scanSkillFilesAsync(rootDataDir, live)
   }
-  scanPluginReadmes(opts?.workspace, live)
+  await scanPluginReadmesAsync(opts?.workspace, live)
   return live
 }
 
@@ -563,11 +603,15 @@ type GcPlan = {
   fused: boolean
 }
 
-function listLocalAssetFiles(assetsDir: string | undefined, graceMs: number): ListedFile[] {
+async function listLocalAssetFilesAsync(assetsDir: string | undefined, graceMs: number): Promise<ListedFile[]> {
   if (!assetsDir) return []
+  const [casFiles, docFiles] = await Promise.all([
+    listCasAssetFilesAsync(join(assetsDir, 'hash')),
+    listDocAssetFilesAsync(join(assetsDir, 'name')),
+  ])
   return [
-    ...listCasAssetFiles(join(assetsDir, 'hash')).map((file) => ({ ...file, graceMs: 0 })),
-    ...listDocAssetFiles(join(assetsDir, 'name')).map((file) => ({ ...file, graceMs })),
+    ...casFiles.map((file) => ({ ...file, graceMs: 0 })),
+    ...docFiles.map((file) => ({ ...file, graceMs })),
   ]
 }
 
@@ -699,9 +743,9 @@ async function planGcAsync(opts: GcAssetsOptions): Promise<GcPlan> {
         live: liveBefore,
         existingCandidates,
       })
-    : listLocalAssetFiles(opts.assetsDir, graceMs)
-  // Re-scan live references after async blob listing so concurrent uploads during listing are never doomed.
-  const live = opts.blob ? await liveAssetNamesAsync(opts.sql, liveOpts) : liveBefore
+    : await listLocalAssetFilesAsync(opts.assetsDir, graceMs)
+  // Re-scan live references after async blob/filesystem listing so concurrent uploads during listing are never doomed.
+  const live = opts.blob || opts.assetsDir ? await liveAssetNamesAsync(opts.sql, liveOpts) : liveBefore
   return buildGcPlanFromFiles(files, live, existingCandidates, { now, candidateMs, fuseRatio, fuseMin })
 }
 
@@ -744,9 +788,9 @@ async function dbMutationFingerprintAsync(sql: SqlDriverPort): Promise<string> {
   }
 }
 
-function fileStatStamp(path: string): string {
+async function fileStatStampAsync(path: string): Promise<string> {
   try {
-    const st = statSync(path)
+    const st = await stat(path)
     return `${st.ino}:${st.size}:${Math.trunc(st.mtimeMs)}`
   } catch {
     return ''
@@ -763,7 +807,11 @@ async function liveScanFingerprintAsync(
     if (extra && extra !== sql) parts.push(await dbMutationFingerprintAsync(extra))
   }
   for (const shardPath of shardPaths) {
-    parts.push(`${shardPath}=${fileStatStamp(shardPath)}|${fileStatStamp(`${shardPath}-wal`)}`)
+    const [dbStamp, walStamp] = await Promise.all([
+      fileStatStampAsync(shardPath),
+      fileStatStampAsync(`${shardPath}-wal`),
+    ])
+    parts.push(`${shardPath}=${dbStamp}|${walStamp}`)
   }
   return parts.join('\n')
 }
@@ -793,7 +841,7 @@ export async function gcCasAssetsAsync(opts: GcAssetsOptions) {
     if (sql.dialect !== 'postgres') {
       const dbFile = await resolveDbFilePathAsync(sql)
       const rootDataDir = resolveRootDataDirFromPath(dbFile, opts.dataDir)
-      shardPaths = discoverShardSqliteTargets(rootDataDir, dbFile).map((s) => s.path)
+      shardPaths = (await discoverShardSqliteTargetsAsync(rootDataDir, dbFile)).map((s) => s.path)
     }
     // Snapshot live references once right before the delete loop, then only re-scan if any DB/shard actually mutates
     // across async unlink/blob.delete yields (eliminating O(D*N) full-database scans while preserving TOCTOU safety).
