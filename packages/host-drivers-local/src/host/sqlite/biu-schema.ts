@@ -2,7 +2,7 @@ import { isPostgresHandle, unwrapSqliteHandle } from './sqlite-pool.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-export const LATEST_BIU_SCHEMA = 80
+export const LATEST_BIU_SCHEMA = 81
 
 export const CREATE_CORE_SQL = `
 CREATE TABLE IF NOT EXISTS pages (
@@ -159,7 +159,7 @@ CREATE TABLE IF NOT EXISTS shares (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS shares_target ON shares(kind, collection, view_id, record_id, rule_id);
+CREATE UNIQUE INDEX IF NOT EXISTS shares_target ON shares(workspace_id, kind, collection, view_id, record_id, rule_id);
 CREATE TABLE IF NOT EXISTS saved_views (
   workspace_id TEXT NOT NULL DEFAULT '',
   collection TEXT NOT NULL,
@@ -1155,6 +1155,84 @@ const CHANNEL_SCHEMA_LATE_INDEX_SQL = `
     CREATE INDEX IF NOT EXISTS channel_messages_thread ON channel_messages(channel_id, thread_root_id, seq);
   `
 
+const CHANNEL_MESSAGES_FTS_TRIGGERS = [
+  'channel_messages_fts_ai',
+  'channel_messages_fts_ad',
+  'channel_messages_fts_au',
+] as const
+
+const CHANNEL_MESSAGES_FTS_TRIGGERS_SQL = `
+  CREATE TRIGGER IF NOT EXISTS channel_messages_fts_ai AFTER INSERT ON channel_messages BEGIN
+    INSERT INTO channel_messages_fts(rowid, text, attachments_json)
+    VALUES (new.rowid, new.text, new.attachments_json);
+  END;
+  CREATE TRIGGER IF NOT EXISTS channel_messages_fts_ad AFTER DELETE ON channel_messages BEGIN
+    INSERT INTO channel_messages_fts(channel_messages_fts, rowid, text, attachments_json)
+    VALUES ('delete', old.rowid, old.text, old.attachments_json);
+  END;
+  CREATE TRIGGER IF NOT EXISTS channel_messages_fts_au AFTER UPDATE OF text, attachments_json ON channel_messages BEGIN
+    INSERT INTO channel_messages_fts(channel_messages_fts, rowid, text, attachments_json)
+    VALUES ('delete', old.rowid, old.text, old.attachments_json);
+    INSERT INTO channel_messages_fts(rowid, text, attachments_json)
+    VALUES (new.rowid, new.text, new.attachments_json);
+  END;
+`
+
+function isValidChannelMessagesFtsSql(ftsSql: string | undefined): boolean {
+  if (!ftsSql) return false
+  return (
+    /\btrigram\b/i.test(ftsSql) &&
+    /\battachments_json\b/i.test(ftsSql) &&
+    /\bcontent\s*=\s*['"]?channel_messages['"]?/i.test(ftsSql)
+  )
+}
+
+/**
+ * Idempotently ensures the SQLite external-content FTS5 trigram virtual table (`channel_messages_fts`),
+ * its INSERT/UPDATE/DELETE sync triggers, and one-time backfill for existing channel messages.
+ */
+export function ensureChannelMessagesFtsSchema(db: DatabaseSync): boolean {
+  if (isPostgresHandle(db) || !hasTable(db, 'channel_messages')) return false
+  try {
+    const ftsRow = db
+      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'channel_messages_fts' LIMIT 1`)
+      .get() as { sql?: string } | undefined
+    if (isValidChannelMessagesFtsSql(ftsRow?.sql)) {
+      const trigRow = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM sqlite_master
+           WHERE type = 'trigger'
+             AND name IN ('channel_messages_fts_ai', 'channel_messages_fts_ad', 'channel_messages_fts_au')`,
+        )
+        .get() as { cnt?: number } | undefined
+      if (Number(trigRow?.cnt ?? 0) < CHANNEL_MESSAGES_FTS_TRIGGERS.length) {
+        db.exec(CHANNEL_MESSAGES_FTS_TRIGGERS_SQL)
+      }
+      return true
+    }
+    db.exec(`
+      DROP TRIGGER IF EXISTS channel_messages_fts_ai;
+      DROP TRIGGER IF EXISTS channel_messages_fts_ad;
+      DROP TRIGGER IF EXISTS channel_messages_fts_au;
+      DROP TABLE IF EXISTS channel_messages_fts;
+      CREATE VIRTUAL TABLE channel_messages_fts USING fts5(
+        text,
+        attachments_json,
+        content='channel_messages',
+        content_rowid='rowid',
+        tokenize='trigram'
+      );
+      ${CHANNEL_MESSAGES_FTS_TRIGGERS_SQL}
+      INSERT INTO channel_messages_fts(rowid, text, attachments_json)
+      SELECT rowid, text, attachments_json FROM channel_messages;
+    `)
+    return true
+  } catch {
+    /* FTS5 unavailable in custom SQLite build */
+    return false
+  }
+}
+
 /** 旧库可能缺失、需按需 ALTER 补齐的聊天列（table, column, ddl）。 */
 const CHANNEL_SCHEMA_PATCH_COLUMNS: ReadonlyArray<readonly [string, string, string]> = [
   ['channels', 'kind', `TEXT NOT NULL DEFAULT 'channel'`],
@@ -1238,13 +1316,21 @@ export function ensureChannelsSchema(db: DatabaseSync) {
   }
 
   const masterRows = db
-    .prepare(`SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%'`)
-    .all() as Array<{ type: string; name: string }>
+    .prepare(`SELECT type, name, sql FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name NOT LIKE 'sqlite_%'`)
+    .all() as Array<{ type: string; name: string; sql?: string | null }>
   const tables = new Set<string>()
   const indexes = new Set<string>()
+  const triggers = new Set<string>()
+  let ftsSql = ''
   for (const row of masterRows) {
-    if (row.type === 'table') tables.add(row.name)
-    else if (row.type === 'index') indexes.add(row.name)
+    if (row.type === 'table') {
+      tables.add(row.name)
+      if (row.name === 'channel_messages_fts') ftsSql = String(row.sql ?? '')
+    } else if (row.type === 'index') {
+      indexes.add(row.name)
+    } else if (row.type === 'trigger') {
+      triggers.add(row.name)
+    }
   }
 
   const missingBase =
@@ -1268,6 +1354,41 @@ export function ensureChannelsSchema(db: DatabaseSync) {
 
   if (CHANNEL_SCHEMA_LATE_INDEXES.some((name) => !indexes.has(name))) {
     db.exec(CHANNEL_SCHEMA_LATE_INDEX_SQL)
+  }
+
+  if (isValidChannelMessagesFtsSql(ftsSql)) {
+    if (CHANNEL_MESSAGES_FTS_TRIGGERS.some((name) => !triggers.has(name))) {
+      try {
+        db.exec(CHANNEL_MESSAGES_FTS_TRIGGERS_SQL)
+      } catch {
+        /* FTS5 unavailable in custom SQLite build */
+      }
+    }
+  } else {
+    try {
+      db.exec(`
+        DROP TRIGGER IF EXISTS channel_messages_fts_ai;
+        DROP TRIGGER IF EXISTS channel_messages_fts_ad;
+        DROP TRIGGER IF EXISTS channel_messages_fts_au;
+        DROP TABLE IF EXISTS channel_messages_fts;
+        CREATE VIRTUAL TABLE channel_messages_fts USING fts5(
+          text,
+          attachments_json,
+          content='channel_messages',
+          content_rowid='rowid',
+          tokenize='trigram'
+        );
+        ${CHANNEL_MESSAGES_FTS_TRIGGERS_SQL}
+      `)
+      if (tables.has('channel_messages')) {
+        db.exec(`
+          INSERT INTO channel_messages_fts(rowid, text, attachments_json)
+          SELECT rowid, text, attachments_json FROM channel_messages;
+        `)
+      }
+    } catch {
+      /* FTS5 unavailable in custom SQLite build */
+    }
   }
 
   // 位于外层迁移事务内时不记忆：事务回滚后 DDL 会丢失，下次需重新校验。
@@ -1331,26 +1452,57 @@ export function ensureConcurrencyPerfIndexes(db: DatabaseSync) {
   }
 }
 
-/** 幂等补齐 Route A 编辑器块表、结构化 AST 列与 SQLite 批注表。 */
+/** 幂等补齐 `shares` 新增列及 6 列租户隔离唯一索引 `shares_target`。 */
+export function ensureSharesSchema(db: DatabaseSync) {
+  if (!hasTable(db, 'shares')) return
+  const cols = new Set(tableColumnNames(db, 'shares'))
+  if (!cols.has('share_plugins')) db.exec('ALTER TABLE shares ADD COLUMN share_plugins INTEGER NOT NULL DEFAULT 0')
+  if (!cols.has('allow_copy')) db.exec('ALTER TABLE shares ADD COLUMN allow_copy INTEGER NOT NULL DEFAULT 1')
+  if (!cols.has('workspace_id')) db.exec(`ALTER TABLE shares ADD COLUMN workspace_id TEXT NOT NULL DEFAULT ''`)
+  if (!cols.has('created_by')) db.exec(`ALTER TABLE shares ADD COLUMN created_by TEXT NOT NULL DEFAULT ''`)
+  if (!cols.has('rule_id')) db.exec(`ALTER TABLE shares ADD COLUMN rule_id TEXT NOT NULL DEFAULT ''`)
+  if (!isPostgresHandle(db)) {
+    const idxCols = (db.prepare(`PRAGMA index_info('shares_target')`).all() as Array<{ name: string }>).map(
+      (col) => col.name,
+    )
+    const idxNames = new Set(idxCols)
+    if (idxNames.size === 0 || !idxNames.has('workspace_id') || !idxNames.has('rule_id')) {
+      db.exec('DROP INDEX IF EXISTS shares_target')
+      db.exec(
+        'CREATE UNIQUE INDEX IF NOT EXISTS shares_target ON shares(workspace_id, kind, collection, view_id, record_id, rule_id)',
+      )
+    }
+  }
+}
+
+/** 幂等补齐 Route A 编辑器块表、结构化 AST 列、record_meta 列与 SQLite 批注表。 */
 export function ensureEditorBlockStorageSchema(db: DatabaseSync) {
-  db.exec(CREATE_EDITOR_V2_SQL)
   const addColumnIfMissing = (table: string, col: string, ddl: string) => {
     if (!hasTable(db, table)) return
     if (tableColumnNames(db, table).includes(col)) return
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`)
   }
+  addColumnIfMissing('editor_comments', 'workspace_id', `TEXT NOT NULL DEFAULT ''`)
+  db.exec(CREATE_EDITOR_V2_SQL)
   addColumnIfMissing('editor_content', 'format', `TEXT NOT NULL DEFAULT 'markdown'`)
   addColumnIfMissing('editor_content', 'doc_json', `TEXT NOT NULL DEFAULT ''`)
   addColumnIfMissing('page_revisions', 'doc_json', `TEXT NOT NULL DEFAULT ''`)
   addColumnIfMissing('page_revisions', 'body_encoding', `TEXT NOT NULL DEFAULT 'full'`)
   addColumnIfMissing('page_revisions', 'doc_encoding', `TEXT NOT NULL DEFAULT 'full'`)
+  addColumnIfMissing('record_meta', 'created_by_json', `TEXT`)
+  addColumnIfMissing('record_meta', 'updated_by_json', `TEXT`)
+  addColumnIfMissing('record_meta', 'deleted_at', `INTEGER`)
   addColumnIfMissing('record_meta', 'sort_order', `TEXT`)
+  if (hasTable(db, 'record_meta')) {
+    db.exec('CREATE INDEX IF NOT EXISTS record_meta_deleted ON record_meta(collection, deleted_at)')
+  }
 }
 
 function applyLatestSchemaPatches(db: DatabaseSync) {
   rebuildPageBlockCollectionKeys(db)
   dropLegacyEditorColumns(db)
   ensurePagesPerfIndexes(db)
+  ensureSharesSchema(db)
   ensureChannelsSchema(db)
   ensureConcurrencyPerfIndexes(db)
   ensureEditorBlockStorageSchema(db)

@@ -90,8 +90,6 @@ export class SharesStore {
   private inflightPasswordVerifies = new Map<string, Promise<boolean>>()
   private collectionRecordsCache = new BoundedMap<string, { rev: number; items: ShareRecord[] }>(256)
   private cacheRev = 0
-  private ensuredDrivers = new WeakSet<SqlDriverPort>()
-  private ensuringDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
 
   constructor(driver?: SqlDriverPort, opts?: { ownsDriver?: boolean }) {
     if (driver) this.setSqlDriver(driver, opts)
@@ -171,7 +169,6 @@ export class SharesStore {
   /** 非阻塞密码校验：走 libuv 线程池异步 scrypt，合并并发同口令校验并缓存已通过的口令摘要。 */
   async verifyPasswordAsync(token: string, password: string): Promise<boolean> {
     const driver = this.ensureDriver()
-    await this.ensureDriverColumnsAsync(driver)
     const p = createSqlParams(driver.dialect)
     const row = await queryOneNativeOrFallback<{ password_salt: string; password_hash: string }>(
       driver,
@@ -207,42 +204,10 @@ export class SharesStore {
     return task
   }
 
-  private async ensureDriverColumnsAsync(driver: SqlDriverPort): Promise<void> {
-    if (driver.dialect === 'postgres' || this.ensuredDrivers.has(driver)) return
-    let pending = this.ensuringDrivers.get(driver)
-    if (!pending) {
-      pending = (async () => {
-        const cols = await driver.query<{ name: string }>('PRAGMA table_info(shares)')
-        const names = new Set(cols.map((col) => col.name))
-        if (names.size > 0) {
-          if (!names.has('share_plugins')) await driver.execRaw('ALTER TABLE shares ADD COLUMN share_plugins INTEGER NOT NULL DEFAULT 0')
-          if (!names.has('allow_copy')) await driver.execRaw('ALTER TABLE shares ADD COLUMN allow_copy INTEGER NOT NULL DEFAULT 1')
-          if (!names.has('workspace_id')) await driver.execRaw(`ALTER TABLE shares ADD COLUMN workspace_id TEXT NOT NULL DEFAULT ''`)
-          if (!names.has('created_by')) await driver.execRaw(`ALTER TABLE shares ADD COLUMN created_by TEXT NOT NULL DEFAULT ''`)
-          if (!names.has('rule_id')) await driver.execRaw(`ALTER TABLE shares ADD COLUMN rule_id TEXT NOT NULL DEFAULT ''`)
-          const idxCols = await driver.query<{ name: string }>(`PRAGMA index_info('shares_target')`)
-          const idxNames = new Set(idxCols.map((col) => col.name))
-          if (idxNames.size === 0 || !idxNames.has('workspace_id') || !idxNames.has('rule_id')) {
-            await driver.execRaw('DROP INDEX IF EXISTS shares_target')
-            await driver.execRaw(
-              'CREATE UNIQUE INDEX IF NOT EXISTS shares_target ON shares(workspace_id, kind, collection, view_id, record_id, rule_id)',
-            )
-          }
-        }
-        this.ensuredDrivers.add(driver)
-      })().finally(() => {
-        this.ensuringDrivers.delete(driver)
-      })
-      this.ensuringDrivers.set(driver, pending)
-    }
-    await pending
-  }
-
   // ---- Native Async SqlDriverPort APIs (unified SQLite & PostgreSQL) ----
 
   async getAsync(token: string): Promise<ShareRecord | null> {
     const driver = this.ensureDriver()
-    await this.ensureDriverColumnsAsync(driver)
     const p = createSqlParams(driver.dialect)
     const row = await queryOneNativeOrFallback<ShareRow>(
       driver,
@@ -254,7 +219,6 @@ export class SharesStore {
 
   async findAsync(kind: ShareKind, collection: string, viewId = '', recordId = '', workspaceId?: string): Promise<ShareRecord | null> {
     const driver = this.ensureDriver()
-    await this.ensureDriverColumnsAsync(driver)
     const normalizedCollection = normalizeCollectionPath(collection)
     const wsFilter = this.resolveWorkspaceFilter(workspaceId)
     const p = createSqlParams(driver.dialect)
@@ -280,7 +244,6 @@ export class SharesStore {
 
   async findRecordAsync(collection: string, recordId: string, workspaceId?: string): Promise<ShareRecord | null> {
     const driver = this.ensureDriver()
-    await this.ensureDriverColumnsAsync(driver)
     const id = String(recordId ?? '').trim()
     if (!id) return null
     const normalizedCollection = normalizeCollectionPath(collection)
@@ -309,7 +272,6 @@ export class SharesStore {
   async upsertAsync(input: ShareUpsertInput): Promise<ShareRecord> {
     const prehashed = input.password ? await hashPasswordAsync(input.password) : undefined
     const driver = this.ensureDriver()
-    await this.ensureDriverColumnsAsync(driver)
     const kind = asKind(input.kind)
     if (!kind) throw new Error('invalid share kind')
     const collection = normalizeCollectionPath(input.collection)
@@ -364,7 +326,6 @@ export class SharesStore {
   async revokeByCreatorAsync(workspaceId: string, createdBy: string): Promise<void> {
     if (!createdBy) return
     const driver = this.ensureDriver()
-    await this.ensureDriverColumnsAsync(driver)
     this.cacheRev += 1
     this.verifiedPasswordCache.clear()
     this.collectionRecordsCache.clear()
@@ -386,7 +347,6 @@ export class SharesStore {
 
   async revokeAsync(token: string): Promise<void> {
     const driver = this.ensureDriver()
-    await this.ensureDriverColumnsAsync(driver)
     this.cacheRev += 1
     this.verifiedPasswordCache.clear()
     this.collectionRecordsCache.clear()
@@ -400,7 +360,6 @@ export class SharesStore {
 
   async revokeTargetAsync(kind: ShareKind, collection: string, viewId = '', recordId = '', workspaceId?: string): Promise<void> {
     const driver = this.ensureDriver()
-    await this.ensureDriverColumnsAsync(driver)
     this.cacheRev += 1
     this.verifiedPasswordCache.clear()
     this.collectionRecordsCache.clear()
@@ -428,7 +387,6 @@ export class SharesStore {
     const id = String(recordId ?? '').trim()
     if (!id) return
     const driver = this.ensureDriver()
-    await this.ensureDriverColumnsAsync(driver)
     this.cacheRev += 1
     this.verifiedPasswordCache.clear()
     this.collectionRecordsCache.clear()
@@ -454,7 +412,6 @@ export class SharesStore {
 
   async listAsync(workspaceId?: string): Promise<ShareRecord[]> {
     const driver = this.ensureDriver()
-    await this.ensureDriverColumnsAsync(driver)
     const wsFilter = this.resolveWorkspaceFilter(workspaceId)
     const p = createSqlParams(driver.dialect)
     const rows =
@@ -478,7 +435,6 @@ export class SharesStore {
     const hit = this.collectionRecordsCache.get(cacheKey)
     if (hit && hit.rev === this.cacheRev) return hit.items
     const driver = this.ensureDriver()
-    await this.ensureDriverColumnsAsync(driver)
     const p = createSqlParams(driver.dialect)
     const rows =
       wsFilter !== null

@@ -144,7 +144,7 @@ test('ensureChannelsSchema on an already-current database issues no DDL or trans
   raw.close()
 })
 
-test('ensureChannelMessagesFtsAsync memoizes per driver and invalidateChannelMessagesFtsCache forces a rebuild', async () => {
+test('ensureChannelMessagesFtsAsync memoizes read-only FTS state per driver and does not issue runtime DDL', async () => {
   const raw = new DatabaseSync(':memory:')
   const counted = counting(raw)
   ensureChannelsSchema(counted.db)
@@ -157,12 +157,27 @@ test('ensureChannelMessagesFtsAsync memoizes per driver and invalidateChannelMes
   counted.reset()
   assert.equal(await ensureChannelMessagesFtsAsync(driver), true)
   assert.equal(await hasChannelMessagesFtsAsync(driver), true)
-  assert.deepEqual(counted.sqls, ['PRAGMA schema_version'], 'memoized FTS checks skip sqlite_master introspection')
+  assert.deepEqual(
+    counted.sqls,
+    ['PRAGMA schema_version'],
+    'memoized FTS checks skip sqlite_master introspection',
+  )
 
   raw.exec('DROP TABLE channel_messages_fts')
   invalidateChannelMessagesFtsCache(driver)
-  assert.equal(await ensureChannelMessagesFtsAsync(driver), true)
+  counted.reset()
+  assert.equal(await ensureChannelMessagesFtsAsync(driver), false)
+  assert.equal(
+    counted.sqls.filter((s) => /^(CREATE|ALTER|DROP|BEGIN|COMMIT)/i.test(s)).length,
+    0,
+    'business-layer FTS check must execute zero runtime DDL',
+  )
+
+  // Driver-owned schema helper rebuilds the FTS5 virtual table + triggers
+  ensureChannelsSchema(raw)
+  invalidateChannelMessagesFtsCache(driver)
+  assert.equal(await hasChannelMessagesFtsAsync(driver), true)
   const ftsRow = raw.prepare(`SELECT 1 AS ok FROM sqlite_master WHERE name = 'channel_messages_fts'`).get()
-  assert.ok(ftsRow, 'FTS table is rebuilt after cache invalidation')
+  assert.ok(ftsRow, 'FTS table is rebuilt by driver-owned ensureChannelsSchema')
   raw.close()
 })

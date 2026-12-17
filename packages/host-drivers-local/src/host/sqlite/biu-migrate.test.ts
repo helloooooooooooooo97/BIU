@@ -62,7 +62,7 @@ test('empty database fast path matches upgraded v1 fixture', async () => {
 test('BIU_MIGRATIONS versions are unique and increasing', () => {
   assertBiuMigrationLog()
   assert.equal(BIU_MIGRATIONS.at(-1)?.version, LATEST_BIU_SCHEMA)
-  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'pg_sqlite_schema_parity_tables')
+  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'driver_owned_shares_comments_and_channel_fts')
   assert.throws(() => assertBiuMigrationLog([{ version: 2 }, { version: 2 }]), /重复/)
   assert.throws(() => assertBiuMigrationLog([{ version: 3 }, { version: 1 }]), /单调递增/)
 })
@@ -790,4 +790,80 @@ test('v79 account_chat_configs_table creates account_chat_configs cleanly on fre
     assert.deepEqual({ ...row }, { account_id: 'acct-1', config_json: '{"provider":"openai"}', updated_at: 1234 })
     db.close()
   }
+})
+
+test('v81 driver_owned_shares_comments_and_channel_fts upgrades legacy shares_target, editor_comments, and channel_messages_fts', () => {
+  const staged = openSqlite(':memory:')
+  migrateBiu(staged, {}, 80)
+
+  // Simulate legacy v80 DB state:
+  // 1) 5-column shares_target missing workspace_id
+  // 2) editor_comments without workspace_id / editor_comments_ws_target
+  // 3) channel_messages populated without channel_messages_fts + triggers
+  staged.exec(`
+    DROP INDEX IF EXISTS shares_target;
+    CREATE UNIQUE INDEX shares_target ON shares(kind, collection, view_id, record_id, rule_id);
+    DROP INDEX IF EXISTS editor_comments_ws_target;
+    DROP TABLE IF EXISTS editor_comments;
+    CREATE TABLE editor_comments (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL DEFAULT '',
+      target_path TEXT NOT NULL,
+      thread_id TEXT NOT NULL,
+      parent_id TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open',
+      anchor_json TEXT NOT NULL DEFAULT '',
+      author TEXT NOT NULL DEFAULT '用户',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    DROP TRIGGER IF EXISTS channel_messages_fts_ai;
+    DROP TRIGGER IF EXISTS channel_messages_fts_ad;
+    DROP TRIGGER IF EXISTS channel_messages_fts_au;
+    DROP TABLE IF EXISTS channel_messages_fts;
+    INSERT INTO channel_messages (id, channel_id, seq, sender_type, sender_id, text, attachments_json, created_at)
+    VALUES ('m-v80', 'ch-1', 1, 'account', 'u1', '迁移回填验证测试消息', '[]', 1000);
+  `)
+
+  migrateBiu(staged)
+  assert.equal(getSchemaVersion(staged), LATEST_BIU_SCHEMA)
+
+  const shareIdxCols = (staged.prepare(`PRAGMA index_info('shares_target')`).all() as Array<{ name: string }>).map(
+    (c) => c.name,
+  )
+  assert.deepEqual(shareIdxCols, ['workspace_id', 'kind', 'collection', 'view_id', 'record_id', 'rule_id'])
+
+  assert.equal(tableColumnNames(staged, 'editor_comments').includes('workspace_id'), true)
+  const commentsIdx = staged
+    .prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type = 'index' AND name = 'editor_comments_ws_target'`)
+    .get()
+  assert.ok(commentsIdx)
+
+  const ftsTable = staged
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'channel_messages_fts'`)
+    .get() as { sql?: string } | undefined
+  assert.ok(ftsTable?.sql && /\btrigram\b/i.test(ftsTable.sql))
+  const trigCount = staged
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM sqlite_master
+       WHERE type = 'trigger'
+         AND name IN ('channel_messages_fts_ai', 'channel_messages_fts_ad', 'channel_messages_fts_au')`,
+    )
+    .get() as { cnt: number }
+  assert.equal(trigCount.cnt, 3)
+
+  const hits = staged
+    .prepare(
+      `SELECT m.id FROM channel_messages_fts f
+       JOIN channel_messages m ON m.rowid = f.rowid
+       WHERE channel_messages_fts MATCH '"迁移回填验证"'`,
+    )
+    .all() as Array<{ id: string }>
+  assert.deepEqual(
+    hits.map((h) => h.id),
+    ['m-v80'],
+  )
+  staged.prepare(`INSERT INTO channel_messages_fts(channel_messages_fts) VALUES('integrity-check')`).run()
+  staged.close()
 })

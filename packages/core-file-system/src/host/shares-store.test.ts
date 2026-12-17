@@ -336,11 +336,12 @@ test('A1: SharesStore isolates deterministic recordIds across workspaces and mig
   const dir = mkdtempSync(join(tmpdir(), 'biu-shares-a1-'))
   const dbPath = join(dir, 'biu.sqlite')
   try {
-    // Seed a legacy database with the pre-fix 5-column unique index (missing workspace_id)
+    // Seed a legacy v80 database with the pre-fix 5-column unique index (missing workspace_id)
     const legacyDb = openAndMigrateBiu(dbPath)
     legacyDb.exec(`
       DROP INDEX IF EXISTS shares_target;
       CREATE UNIQUE INDEX shares_target ON shares(kind, collection, view_id, record_id, rule_id);
+      PRAGMA user_version = 80;
     `)
     legacyDb.close()
 

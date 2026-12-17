@@ -173,8 +173,6 @@ export function commentToRecord(row: CommentRow): DbRecord {
 export class CommentsStore {
   private rootDriver: SqlDriverPort | null = null
   private ownsDriver = false
-  private ensuredDrivers = new WeakSet<SqlDriverPort>()
-  private ensuringDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
   private migratedWorkspaces = new Set<string>()
   private migratingWorkspaces = new Map<string, Promise<void>>()
 
@@ -251,30 +249,7 @@ export class CommentsStore {
   }
 
   private async ensureDriverReadyAsync(driver: SqlDriverPort, workspaceId?: string): Promise<void> {
-    if (driver.dialect === 'postgres') return
-    if (!this.ensuredDrivers.has(driver)) {
-      let pending = this.ensuringDrivers.get(driver)
-      if (!pending) {
-        pending = (async () => {
-          const cols = await driver.query<{ name: string }>('PRAGMA table_info(editor_comments)')
-          if (cols.length > 0 && !cols.some((col) => col.name === 'workspace_id')) {
-            await driver.execRaw(`ALTER TABLE editor_comments ADD COLUMN workspace_id TEXT NOT NULL DEFAULT ''`)
-          }
-          await driver.execRaw(
-            'CREATE INDEX IF NOT EXISTS editor_comments_ws_target ON editor_comments(workspace_id, target_path, created_at)',
-          )
-          if (workspaceId) {
-            await driver.execute(`UPDATE editor_comments SET workspace_id = ? WHERE workspace_id = ''`, [workspaceId])
-          }
-          this.ensuredDrivers.add(driver)
-        })().finally(() => {
-          this.ensuringDrivers.delete(driver)
-        })
-        this.ensuringDrivers.set(driver, pending)
-      }
-      await pending
-    }
-
+    if (driver.isDistributed) return
     const root = this.rootDriver
     if (workspaceId && root && root !== driver && !this.migratedWorkspaces.has(workspaceId)) {
       let mig = this.migratingWorkspaces.get(workspaceId)

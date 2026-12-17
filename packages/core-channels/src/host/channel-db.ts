@@ -4,23 +4,6 @@ import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 const channelMessagesFtsReady = new WeakMap<SqlDriverPort, boolean>()
 const channelMessagesFtsEnsured = new WeakMap<SqlDriverPort, number>()
 
-const CHANNEL_MESSAGES_FTS_TRIGGERS_SQL = `
-  CREATE TRIGGER IF NOT EXISTS channel_messages_fts_ai AFTER INSERT ON channel_messages BEGIN
-    INSERT INTO channel_messages_fts(rowid, text, attachments_json)
-    VALUES (new.rowid, new.text, new.attachments_json);
-  END;
-  CREATE TRIGGER IF NOT EXISTS channel_messages_fts_ad AFTER DELETE ON channel_messages BEGIN
-    INSERT INTO channel_messages_fts(channel_messages_fts, rowid, text, attachments_json)
-    VALUES ('delete', old.rowid, old.text, old.attachments_json);
-  END;
-  CREATE TRIGGER IF NOT EXISTS channel_messages_fts_au AFTER UPDATE OF text, attachments_json ON channel_messages BEGIN
-    INSERT INTO channel_messages_fts(channel_messages_fts, rowid, text, attachments_json)
-    VALUES ('delete', old.rowid, old.text, old.attachments_json);
-    INSERT INTO channel_messages_fts(rowid, text, attachments_json)
-    VALUES (new.rowid, new.text, new.attachments_json);
-  END;
-`
-
 async function readSchemaVersionAsync(driver: SqlDriverPort): Promise<number | null> {
   try {
     const row = await driver.queryOne<{ schema_version?: number }>('PRAGMA schema_version')
@@ -31,104 +14,55 @@ async function readSchemaVersionAsync(driver: SqlDriverPort): Promise<number | n
   }
 }
 
-/**
- * Idempotently ensures the SQLite external-content FTS5 trigram virtual table (`channel_messages_fts`),
- * its real-time INSERT/UPDATE/DELETE sync triggers, and one-time backfill for existing messages.
- * Always returns `false` on PostgreSQL (zero DDL, zero FTS5 attempts).
- */
-export async function ensureChannelMessagesFtsAsync(driver: SqlDriverPort): Promise<boolean> {
+async function probeChannelMessagesFtsAsync(driver: SqlDriverPort): Promise<boolean> {
   if (driver.dialect !== 'sqlite') {
     channelMessagesFtsReady.set(driver, false)
     return false
   }
-  const ensuredAt = channelMessagesFtsEnsured.get(driver)
-  if (ensuredAt !== undefined) {
-    const cached = channelMessagesFtsReady.get(driver)
-    if (cached !== undefined && (await readSchemaVersionAsync(driver)) === ensuredAt) return cached
-  }
-  const ready = await ensureChannelMessagesFtsUncachedAsync(driver)
-  const version = await readSchemaVersionAsync(driver)
-  if (version !== null) channelMessagesFtsEnsured.set(driver, version)
-  return ready
-}
-
-async function ensureChannelMessagesFtsUncachedAsync(driver: SqlDriverPort): Promise<boolean> {
   try {
-    const hasMessagesTable = Boolean(
-      await driver.queryOne(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'channel_messages' LIMIT 1`),
-    )
-    if (!hasMessagesTable) {
-      channelMessagesFtsReady.set(driver, false)
-      return false
-    }
     const ftsRow = await driver.queryOne<{ sql?: string }>(
       `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'channel_messages_fts' LIMIT 1`,
     )
     const ftsSql = String(ftsRow?.sql ?? '')
-    const hasValidTrigramFts = Boolean(
+    const ready = Boolean(
       ftsRow &&
         /\btrigram\b/i.test(ftsSql) &&
         /\battachments_json\b/i.test(ftsSql) &&
         /\bcontent\s*=\s*['"]?channel_messages['"]?/i.test(ftsSql),
     )
-
-    if (hasValidTrigramFts) {
-      const trigRow = await driver.queryOne<{ cnt?: number }>(
-        `SELECT COUNT(*) AS cnt FROM sqlite_master
-         WHERE type = 'trigger'
-           AND name IN ('channel_messages_fts_ai', 'channel_messages_fts_ad', 'channel_messages_fts_au')`,
-      )
-      if (Number(trigRow?.cnt ?? 0) < 3) {
-        await driver.execRaw(CHANNEL_MESSAGES_FTS_TRIGGERS_SQL)
-      }
-      channelMessagesFtsReady.set(driver, true)
-      return true
-    }
-
-    await driver.transaction(async (tx) => {
-      await tx.execRaw(`
-        DROP TRIGGER IF EXISTS channel_messages_fts_ai;
-        DROP TRIGGER IF EXISTS channel_messages_fts_ad;
-        DROP TRIGGER IF EXISTS channel_messages_fts_au;
-        DROP TABLE IF EXISTS channel_messages_fts;
-        CREATE VIRTUAL TABLE channel_messages_fts USING fts5(
-          text,
-          attachments_json,
-          content='channel_messages',
-          content_rowid='rowid',
-          tokenize='trigram'
-        );
-        ${CHANNEL_MESSAGES_FTS_TRIGGERS_SQL}
-        INSERT INTO channel_messages_fts(rowid, text, attachments_json)
-        SELECT rowid, text, attachments_json FROM channel_messages;
-      `)
-    })
-    channelMessagesFtsReady.set(driver, true)
-    return true
+    channelMessagesFtsReady.set(driver, ready)
+    const version = await readSchemaVersionAsync(driver)
+    if (version !== null) channelMessagesFtsEnsured.set(driver, version)
+    return ready
   } catch {
     channelMessagesFtsReady.set(driver, false)
     return false
   }
 }
 
+/**
+ * Read-only hot-path probe checking whether the SQLite driver provisioned the `channel_messages_fts`
+ * trigram FTS5 virtual table (created upfront in `biu-schema.ts` / `biu-migrate.ts`).
+ * Memoized per driver (zero SQL on warm calls; `search.ts` calls `invalidateChannelMessagesFtsCache`
+ * on any FTS query error). Always returns `false` on PostgreSQL.
+ */
 export async function hasChannelMessagesFtsAsync(driver: SqlDriverPort): Promise<boolean> {
-  if (driver.dialect !== 'sqlite') {
-    channelMessagesFtsReady.set(driver, false)
-    return false
-  }
   const cached = channelMessagesFtsReady.get(driver)
   if (cached !== undefined) return cached
-  try {
-    const ftsRow = await driver.queryOne<{ sql?: string }>(
-      `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'channel_messages_fts' LIMIT 1`,
-    )
-    const ready = Boolean(ftsRow?.sql && /\btrigram\b/i.test(ftsRow.sql))
-    channelMessagesFtsReady.set(driver, ready)
-    return ready
-  } catch {
-    channelMessagesFtsReady.set(driver, false)
-    return false
+  return probeChannelMessagesFtsAsync(driver)
+}
+
+/**
+ * Read-only schema-version-validated readiness check for `channel_messages_fts`.
+ * All FTS5 virtual table + trigger DDL is owned by the SQLite driver (`biu-schema.ts` / `biu-migrate.ts`).
+ */
+export async function ensureChannelMessagesFtsAsync(driver: SqlDriverPort): Promise<boolean> {
+  const ensuredAt = channelMessagesFtsEnsured.get(driver)
+  if (ensuredAt !== undefined) {
+    const cached = channelMessagesFtsReady.get(driver)
+    if (cached !== undefined && (await readSchemaVersionAsync(driver)) === ensuredAt) return cached
   }
+  return probeChannelMessagesFtsAsync(driver)
 }
 
 export function invalidateChannelMessagesFtsCache(driver: SqlDriverPort): void {
@@ -139,12 +73,12 @@ export function invalidateChannelMessagesFtsCache(driver: SqlDriverPort): void {
 /**
  * Unified `SqlDriverPort` handle for `core-channels` (equal first-class SQLite + PostgreSQL).
  * Requires an injected `SqlDriverPort` (via `ctx.sqlDriver` or explicit constructor argument);
- * both `biu-schema.ts` (SQLite) and `pg-schema.ts` (PostgreSQL) create all channel tables upfront on driver open.
+ * both `biu-schema.ts` (SQLite, including FTS5 + triggers) and `pg-schema.ts` (PostgreSQL) create
+ * all channel tables upfront on driver open.
  */
 export class ChannelDbHandle {
   private readonly override: boolean
   private sqlDriver: SqlDriverPort | null
-  private sqliteSchemaReady = new WeakSet<SqlDriverPort>()
 
   constructor(sqlDriver: SqlDriverPort | null = null, opts?: { override?: boolean }) {
     this.sqlDriver = sqlDriver
@@ -186,11 +120,8 @@ export class ChannelDbHandle {
     return base
   }
 
-  async ensureReady(driver: SqlDriverPort): Promise<void> {
-    if (driver.dialect !== 'sqlite' || this.sqliteSchemaReady.has(driver)) return
-    await ensureChannelMessagesFtsAsync(driver)
-    this.sqliteSchemaReady.add(driver)
-  }
+  /** No-op: SQLite and PostgreSQL drivers provision all channel tables, indexes, and FTS5 upfront. */
+  async ensureReady(_driver: SqlDriverPort): Promise<void> {}
 
   dispose() {
     // SqlDriverPort lifecycle is owned by the caller / Cordis driver-sql service.
