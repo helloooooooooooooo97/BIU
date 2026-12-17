@@ -1,8 +1,10 @@
+import { memo } from 'react'
 import { TagIcon } from '@heroicons/react/16/solid'
 import { RecordIconView, tagTone } from '@biu/biu-ui'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { resolveSessionMascot, SidebarMascot } from '@biu/public-mascot'
+import { useSessionBusy } from '@biu/web-session-view'
 import { AGENTS_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
 import { TableGlyph } from './table-glyph.tsx'
 import { recordPreviewEmoji } from './sidebar-preview.ts'
@@ -28,6 +30,38 @@ export function recordMarkStub(row: { id: string; emoji?: string; mascot?: unkno
   return stub
 }
 
+const AgentRecordMascot = memo(function AgentRecordMascot({
+  sessionId,
+  mascotShape,
+  mascotColor,
+  mascotEye,
+  size,
+}: {
+  sessionId: string
+  mascotShape?: string
+  mascotColor?: string
+  mascotEye?: number
+  size: 'sm' | 'lg'
+}) {
+  const busy = useSessionBusy(sessionId)
+  const mascot =
+    mascotShape && mascotColor
+      ? { shape: mascotShape, color: mascotColor, ...(mascotEye !== undefined ? { eye: mascotEye } : {}) }
+      : undefined
+  return (
+    <span className={`fsdb-record-mark is-${size}`}>
+      <SidebarMascot
+        size={size === 'lg' ? 32 : 16}
+        sessionId={sessionId}
+        identity={resolveSessionMascot(sessionId, mascot)}
+        busy={busy}
+        animate={false}
+        title=""
+      />
+    </span>
+  )
+})
+
 /** 记录的独立图标属性：有 emoji 用 emoji，否则用集合 Icon（会话小人），再否则表 glyph。 */
 export function RecordMark({
   record,
@@ -49,15 +83,13 @@ export function RecordMark({
   const agent = record?.tablePath === AGENTS_COLLECTION_PATH || Boolean(mascot)
   if (record && sessionId && agent) {
     return (
-      <span className={`fsdb-record-mark is-${size}`}>
-        <SidebarMascot
-          size={size === 'lg' ? 32 : 16}
-          sessionId={sessionId}
-          identity={resolveSessionMascot(sessionId, mascot)}
-          animate={false}
-          title=""
-        />
-      </span>
+      <AgentRecordMascot
+        sessionId={sessionId}
+        mascotShape={mascot?.shape}
+        mascotColor={mascot?.color}
+        mascotEye={mascot?.eye}
+        size={size}
+      />
     )
   }
   const mark = (emoji ?? (record ? recordPreviewEmoji(record) : '')).trim()
