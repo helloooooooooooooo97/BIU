@@ -4,7 +4,7 @@ import { RecordIconView, tagTone } from '@biu/biu-ui'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { resolveSessionMascot, SidebarMascot } from '@biu/public-mascot'
-import { useSessionBusy } from '@biu/web-session-view'
+import { useAgentBusy } from '@biu/web-session-view'
 import { AGENTS_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
 import { TableGlyph } from './table-glyph.tsx'
 import { recordPreviewEmoji } from './sidebar-preview.ts'
@@ -31,19 +31,19 @@ export function recordMarkStub(row: { id: string; emoji?: string; mascot?: unkno
 }
 
 const AgentRecordMascot = memo(function AgentRecordMascot({
-  sessionId,
+  agentId,
   mascotShape,
   mascotColor,
   mascotEye,
   size,
 }: {
-  sessionId: string
+  agentId: string
   mascotShape?: string
   mascotColor?: string
   mascotEye?: number
   size: 'sm' | 'lg'
 }) {
-  const busy = useSessionBusy(sessionId)
+  const busy = useAgentBusy(agentId)
   const mascot =
     mascotShape && mascotColor
       ? { shape: mascotShape, color: mascotColor, ...(mascotEye !== undefined ? { eye: mascotEye } : {}) }
@@ -52,8 +52,8 @@ const AgentRecordMascot = memo(function AgentRecordMascot({
     <span className={`fsdb-record-mark is-${size}`}>
       <SidebarMascot
         size={size === 'lg' ? 32 : 16}
-        sessionId={sessionId}
-        identity={resolveSessionMascot(sessionId, mascot)}
+        agentId={agentId}
+        identity={resolveSessionMascot(agentId, mascot)}
         busy={busy}
         animate={false}
         title=""
@@ -62,7 +62,7 @@ const AgentRecordMascot = memo(function AgentRecordMascot({
   )
 })
 
-/** 记录的独立图标属性：有 emoji 用 emoji，否则用集合 Icon（会话小人），再否则表 glyph。 */
+/** 记录的独立图标属性：有 emoji 用 emoji，否则用集合 Icon（代理头像），再否则表 glyph。 */
 export function RecordMark({
   record,
   emoji,
@@ -79,12 +79,12 @@ export function RecordMark({
   size?: 'sm' | 'lg'
 }) {
   const mascot = record ? recordPreviewMascot(record) : undefined
-  const sessionId = String(record?.sourceId || record?.id || '')
+  const agentId = String(record?.sourceId || record?.id || '')
   const agent = record?.tablePath === AGENTS_COLLECTION_PATH || Boolean(mascot)
-  if (record && sessionId && agent) {
+  if (record && agentId && agent) {
     return (
       <AgentRecordMascot
-        sessionId={sessionId}
+        agentId={agentId}
         mascotShape={mascot?.shape}
         mascotColor={mascot?.color}
         mascotEye={mascot?.eye}

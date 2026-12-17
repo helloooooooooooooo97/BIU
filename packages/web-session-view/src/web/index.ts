@@ -84,12 +84,12 @@ export {
   clearSidebarMascotFresh,
 } from './session-mascot-fresh.ts'
 export {
-  isSessionBusy,
-  resetSessionBusyMap,
-  subscribeSessionBusy,
-  syncSessionBusyMap,
-  useSessionBusy,
-} from './session-busy-store.ts'
+  isAgentBusy,
+  resetAgentBusyMap,
+  subscribeAgentBusy,
+  syncAgentBusyMap,
+  useAgentBusy,
+} from './agent-busy-store.ts'
 export { SESSION_LOAD_TURNS }
 export function resetSessionsListGet() {
   resetRawSessionsListGet()
