@@ -308,7 +308,11 @@ export function registerPluginStoreRoutes(ctx: Context, store: PluginStoreServic
         ? await account.isMemberAsync(accountId, workspaceId)
         : false
     const canManagePackages = !rbacEnforced() || Boolean(isMember)
-    const visible = (await store.list()).filter((item) => !item.builtin && !store.isBuiltin(item.id))
+    const listed = await store.list()
+    const visibleFlags = await Promise.all(
+      listed.map(async (item) => !item.builtin && !(await store.isBuiltinAsync(item.id))),
+    )
+    const visible = listed.filter((_, idx) => visibleFlags[idx])
     const plugins = await Promise.all(
       visible.map(async (item) => {
         const locales =

@@ -1,4 +1,5 @@
 import { mkdirSync, watch, type FSWatcher } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
 import type { Context } from 'cordis'
 import { getHttpPort, getObservabilityPort, getRealtimePort } from '@biu/host-runtime/ports'
 import {
@@ -105,7 +106,7 @@ export interface SandboxWatcherDeps {
   readonly sandboxDir: string
   invalidateList(): void
   accountStore(): StoreAccountStore | undefined
-  isBuiltin(id: string): boolean
+  isBuiltinAsync(id: string): Promise<boolean>
   isPublicPluginAsync(id: string): Promise<boolean>
 }
 
@@ -118,9 +119,7 @@ export class SandboxWatcher {
 
   constructor(private readonly deps: SandboxWatcherDeps) {}
 
-  /** .plugin-dev 里新出现清单时，让打开着的插件表立刻重拉。 */
-  start(): void {
-    mkdirSync(this.deps.sandboxDir, { recursive: true })
+  private attachWatcher(): void {
     try {
       this.watcher = watch(this.deps.sandboxDir, { recursive: true }, (_event, filename) =>
         this.notifyChanged(filename),
@@ -139,6 +138,17 @@ export class SandboxWatcher {
     } catch {
       /* 监听失败时，打开表格仍会拉取磁盘 */
     }
+  }
+
+  /** .plugin-dev 里新出现清单时，让打开着的插件表立刻重拉。 */
+  start(): void {
+    mkdirSync(this.deps.sandboxDir, { recursive: true })
+    this.attachWatcher()
+  }
+
+  async startAsync(): Promise<void> {
+    await mkdir(this.deps.sandboxDir, { recursive: true })
+    this.attachWatcher()
   }
 
   notifyChanged(filename?: string | Buffer | null): void {
@@ -180,7 +190,7 @@ export class SandboxWatcher {
           const account = this.deps.accountStore()
           try {
             for (const id of changedIds) {
-              if (this.deps.isBuiltin(id) || (await this.deps.isPublicPluginAsync(id))) {
+              if ((await this.deps.isBuiltinAsync(id)) || (await this.deps.isPublicPluginAsync(id))) {
                 needsGlobal = true
                 break
               }

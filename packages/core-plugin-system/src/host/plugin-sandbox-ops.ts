@@ -136,7 +136,7 @@ export async function writeReadmeOp(
 export async function initSandboxOp(store: PluginStoreInternals, input: PluginCreateInput) {
   const id = String(input.id ?? '').trim()
   if (rbacEnforced()) {
-    if (input.builtin === true || store.isBuiltin(id)) {
+    if (input.builtin === true || (await store.isBuiltinAsync(id))) {
       if (!(await store.viewerIsSuperAdminAsync())) throw new Error('只有超级管理员可以更改内置插件')
     } else {
       await store.requireWorkspaceMemberAsync()
@@ -151,7 +151,7 @@ export async function initSandboxOp(store: PluginStoreInternals, input: PluginCr
   if (!name) throw new Error('plugin name required')
   const dest = store.sandboxPath(id)
   const hostJs = String(input.hostJs ?? '').trim()
-  const isBuiltinTarget = input.builtin === true || store.isBuiltin(id)
+  const isBuiltinTarget = input.builtin === true || (await store.isBuiltinAsync(id))
   if (hostJs && !hostPluginCodeAllowed() && !isBuiltinTarget) {
     throw new Error(CLOUD_HOST_PLUGIN_ERROR)
   }
@@ -288,7 +288,7 @@ export async function writeSandboxFileOp(
   const existing = (await pathExists(join(sandbox, 'manifest.json')))
     ? await readManifest(sandbox).catch(() => undefined)
     : undefined
-  const isBuiltinTarget = existing?.builtin === true || store.isBuiltin(cleanId)
+  const isBuiltinTarget = existing?.builtin === true || (await store.isBuiltinAsync(cleanId))
   const { rel, full } = await resolveSafeSandboxFileAsync(sandbox, file, {
     allowHostWrite: hostPluginCodeAllowed() || isBuiltinTarget,
     isWrite: true,

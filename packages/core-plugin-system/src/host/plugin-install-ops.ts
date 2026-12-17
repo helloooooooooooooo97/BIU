@@ -171,7 +171,7 @@ export async function packLockedOp(
     findEntryAsync(sandbox, HOST_ENTRIES),
     findEntryAsync(sandbox, WEB_ENTRIES),
   ])
-  const isBuiltinTarget = manifest.builtin === true || store.isBuiltin(id)
+  const isBuiltinTarget = manifest.builtin === true || (await store.isBuiltinAsync(id))
   if (!hostPluginCodeAllowed() && !isBuiltinTarget) {
     if (hostEntry) throw new Error(CLOUD_HOST_PLUGIN_ERROR)
     if (!webEntry) throw new Error('云端空间插件必须提供纯前端 web/index.tsx 入口')
@@ -346,7 +346,7 @@ export async function installVersionOp(
     }
   }
 
-  const isBuiltinTarget = resolved.entry.manifest.builtin === true || store.isBuiltin(id)
+  const isBuiltinTarget = resolved.entry.manifest.builtin === true || (await store.isBuiltinAsync(id))
   if (resolved.entry.hasHost && !hostPluginCodeAllowed() && !isBuiltinTarget) {
     throw new Error(CLOUD_HOST_PLUGIN_ERROR)
   }
@@ -666,7 +666,7 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
   if (!stillReferenced) {
     await account?.removePluginPackageAsync?.(currentAccountId(), id)
   }
-  const isGlobalPlugin = store.isBuiltin(id) || (await store.isPublicPluginAsync(id))
+  const isGlobalPlugin = (await store.isBuiltinAsync(id)) || (await store.isPublicPluginAsync(id))
   store.broadcastPluginUpdate(
     !isGlobalPlugin && actorWorkspaceId ? { scope: 'workspace', workspaceId: actorWorkspaceId } : { scope: 'global' },
   )
@@ -675,7 +675,7 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
 /** 彻底删除：删掉发布产物与沙箱源码；若有用户已锁定独立版本，不可变发布快照仍保留在 .plugin-versions/。 */
 export async function destroyPluginOp(store: PluginStoreInternals, id: string) {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
-  if (store.isBuiltin(id)) throw new Error(`cannot delete built-in plugin: ${id}`)
+  if (await store.isBuiltinAsync(id)) throw new Error(`cannot delete built-in plugin: ${id}`)
   const isPublic = await store.isPublicPluginAsync(id)
   const workspaceId = await resolveWorkspaceIdAsync(store.accountStore())
   await store.uninstall(id)

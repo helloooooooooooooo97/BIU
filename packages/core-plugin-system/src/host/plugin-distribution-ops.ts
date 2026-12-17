@@ -108,7 +108,7 @@ export async function downloadReleaseZipOp(store: PluginStoreInternals, id: stri
   }
 
   const canIncludeSource = await store.viewerCanManageSourceAsync(id)
-  const includeHost = hostPluginCodeAllowed() || store.isBuiltin(id)
+  const includeHost = hostPluginCodeAllowed() || (await store.isBuiltinAsync(id))
   return store.versionStore.buildReleaseZip(id, targetVersion || undefined, {
     includeSource: canIncludeSource,
     includeHost,
@@ -159,7 +159,8 @@ export async function importPluginZipOp(
 
   return store.withPluginOpLock(id, async () => {
     const isSuperAdmin = await store.viewerIsSuperAdminAsync()
-    if (opts?.stripUntrustedBuiltin && rawManifest.builtin === true && (!isSuperAdmin || !store.isBuiltin(id))) {
+    const isExistingBuiltin = await store.isBuiltinAsync(id)
+    if (opts?.stripUntrustedBuiltin && rawManifest.builtin === true && (!isSuperAdmin || !isExistingBuiltin)) {
       delete rawManifest.builtin
     }
     const manifest = parseStoreManifest(rawManifest)
@@ -167,7 +168,7 @@ export async function importPluginZipOp(
     if (manifest.minAppVersion && !isAppVersionCompatible(hostVersion, manifest.minAppVersion)) {
       throw new Error(`该插件需要 BIU >= ${manifest.minAppVersion}（当前版本 ${hostVersion}）`)
     }
-    if (rbacEnforced() && (manifest.builtin === true || store.isBuiltin(id)) && !isSuperAdmin) {
+    if (rbacEnforced() && (manifest.builtin === true || isExistingBuiltin) && !isSuperAdmin) {
       throw new Error('只有超级管理员可以更改内置插件')
     }
     if (rbacEnforced() && !isSuperAdmin) {
@@ -184,7 +185,7 @@ export async function importPluginZipOp(
       const lower = e.path.toLowerCase()
       return lower === 'host' || lower.startsWith('host/') || lower === 'source/host' || lower.startsWith('source/host/')
     })
-    const isBuiltinTarget = manifest.builtin === true || store.isBuiltin(id)
+    const isBuiltinTarget = manifest.builtin === true || isExistingBuiltin
     if (!hostPluginCodeAllowed() && !isBuiltinTarget && (hasPrebuiltHost || hasSourceHost)) {
       throw new Error(CLOUD_HOST_PLUGIN_ERROR)
     }
@@ -394,7 +395,8 @@ export async function installFromRegistryOp(
   }
 
   // 若已是本地内置插件且已在磁盘就绪，直接安装/启动当前版本
-  if (store.isBuiltin(id) && (await store.findPluginDir(id))) {
+  const isLocalBuiltin = await store.isBuiltinAsync(id)
+  if (isLocalBuiltin && (await store.findPluginDir(id))) {
     const installed = await store.installVersion(id)
     return { ...installed, source: 'instance' as const }
   }
@@ -410,7 +412,7 @@ export async function installFromRegistryOp(
   if (entry.minAppVersion && !isAppVersionCompatible(hostVersion, entry.minAppVersion)) {
     throw new Error(`该插件需要 BIU >= ${entry.minAppVersion}（当前版本 ${hostVersion}）`)
   }
-  if (entry.hasHost && !hostPluginCodeAllowed() && !store.isBuiltin(id)) {
+  if (entry.hasHost && !hostPluginCodeAllowed() && !isLocalBuiltin) {
     throw new Error(CLOUD_HOST_PLUGIN_ERROR)
   }
 

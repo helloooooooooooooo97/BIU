@@ -214,14 +214,15 @@ export async function withViewerLoads(store: PluginStoreInternals, items: StoreL
           })
         : undefined
     const existingIds = new Set<string>()
-    const mapped = items
-      .filter((item) => !item.takedown || isSuperAdmin)
-      .map((item) => {
-        existingIds.add(item.id)
-        const vIndex = store.versionStore.readIndex(item.id)
+    const visibleItems = items.filter((item) => !item.takedown || isSuperAdmin)
+    for (const item of visibleItems) existingIds.add(item.id)
+    const mapped = await Promise.all(
+      visibleItems.map(async (item) => {
+        const vIndex = await store.versionStore.readIndexAsync(item.id)
         const bundle = bundles ? (bundles.get(item.id) ?? emptyActivationBundle()) : undefined
         return applyLocalViewerOverlay(item, state.pinnedVersions[item.id], vIndex, bundle)
-      })
+      }),
+    )
     for (const [id, pinnedHash] of Object.entries(state.pinnedVersions)) {
       if (existingIds.has(id)) continue
       const detached = await buildDetachedListingAsync(
@@ -326,7 +327,7 @@ async function readSingleInstalledListing(
     const latestRel = vIndex.releases[vIndex.releases.length - 1]
     const matchedRel = codeVersion ? vIndex.releases.find((r) => r.codeHash === codeVersion) : undefined
     const td = await store.takedownInfoAsync(manifest.id)
-    const isBuiltin = Boolean(manifest.builtin || store.isBuiltin(manifest.id))
+    const isBuiltin = Boolean(manifest.builtin || (await store.isBuiltinAsync(manifest.id)))
     const publicHashes = await store.approvedPublicHashesForAsync(manifest.id)
     return {
       ...manifest,
@@ -537,7 +538,7 @@ export async function listVersionsOp(store: PluginStoreInternals, id: string): P
   const hasPublishedDir = Boolean(await store.findPluginDir(id))
   const canReadSource = await store.viewerCanReadSourceRecordAsync(id)
   const publicHashes = await store.approvedPublicHashesForAsync(id)
-  const isPublic = !store.isBuiltin(id) && publicHashes.size > 0
+  const isPublic = !(await store.isBuiltinAsync(id)) && publicHashes.size > 0
   if (rbacEnforced() && !canReadSource && !userInstall && publicHashes.size === 0) {
     throw new Error(`unknown plugin: ${id}`)
   }
@@ -668,7 +669,7 @@ export async function listPublicMarketplaceOp(
       locale,
     )
     const local = localById.get(rel.pluginId)
-    const isBuiltin = Boolean(local?.builtin || store.isBuiltin(rel.pluginId))
+    const isBuiltin = Boolean(local?.builtin || (await store.isBuiltinAsync(rel.pluginId)))
     const versionOk = isAppVersionCompatible(hostVersion, manifest.minAppVersion)
     const hostOk = !resolved.entry.hasHost || allowHost || isBuiltin
     const compatible = versionOk && hostOk
@@ -723,7 +724,7 @@ export async function listPublicMarketplaceOp(
     for (const entry of doc.plugins) {
       if (byId.has(entry.id) || (await store.isTakenDownAsync(entry.id))) continue
       const local = localById.get(entry.id)
-      const isBuiltin = Boolean(local?.builtin || store.isBuiltin(entry.id))
+      const isBuiltin = Boolean(local?.builtin || (await store.isBuiltinAsync(entry.id)))
       const versionOk = isAppVersionCompatible(hostVersion, entry.minAppVersion)
       const hostOk = !entry.hasHost || allowHost || isBuiltin
       const compatible = versionOk && hostOk
@@ -914,7 +915,7 @@ export async function listPublicPluginAdminDataOp(store: PluginStoreInternals) {
         name: manifestName,
         blurb: manifestBlurb,
         authorName: String(rel.manifest?.author || rel.authorName || ''),
-        builtin: store.isBuiltin(rel.pluginId),
+        builtin: await store.isBuiltinAsync(rel.pluginId),
         takedown: await store.takedownInfoAsync(rel.pluginId),
         versions: [
           {

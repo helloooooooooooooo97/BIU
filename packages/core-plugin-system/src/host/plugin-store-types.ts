@@ -216,7 +216,7 @@ export interface PluginStoreInternals {
   broadcastPluginUpdate(opts?: PluginBroadcastScope): void
   pluginPath(id: string): string
   sandboxPath(id: string): string
-  isBuiltin(id: string): boolean
+  isBuiltinAsync(id: string): Promise<boolean>
   isTakenDownAsync(id: string): Promise<boolean>
   approvedPublicHashesForAsync(id: string): Promise<Set<string>>
   isPublicPluginAsync(id: string): Promise<boolean>
