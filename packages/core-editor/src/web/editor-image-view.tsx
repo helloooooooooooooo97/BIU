@@ -46,6 +46,17 @@ function AlignBtn({
   )
 }
 
+function measureImageHostWidth(editor: NodeViewProps['editor']): number {
+  try {
+    const dom = editor.view.dom
+    const host = dom.closest('.page-editor') ?? dom
+    if (host instanceof HTMLElement && host.clientWidth > 0) return host.clientWidth
+  } catch {
+    /* fallback when view is unavailable */
+  }
+  return 720
+}
+
 export function PageImageView({ node, updateAttributes, selected, editor }: NodeViewProps) {
   const t = useT(EDITOR_I18N_NS)
   const src = String(node.attrs.src ?? '')
@@ -83,14 +94,7 @@ export function PageImageView({ node, updateAttributes, selected, editor }: Node
     cleanupResizeRef.current?.()
     const startX = event.clientX
     const startW = frameRef.current?.getBoundingClientRect().width ?? width ?? 240
-    let hostWidth = 720
-    try {
-      const dom = editor.view.dom
-      const host = dom.closest('.page-editor') ?? dom
-      if (host instanceof HTMLElement && host.clientWidth > 0) hostWidth = host.clientWidth
-    } catch {
-      /* fallback when view is unavailable */
-    }
+    const hostWidth = measureImageHostWidth(editor)
     const max = Math.max(120, hostWidth)
     let latestWidth: number | null = null
     let rafId: number | null = null
