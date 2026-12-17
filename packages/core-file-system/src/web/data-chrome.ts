@@ -1,4 +1,9 @@
-import { readStorageString, removeStorageKey, writeStorageString } from '@biu/web-client/client-storage'
+import {
+  isStorageAvailable,
+  readStorageString,
+  removeStorageKey,
+  writeStorageString,
+} from '@biu/web-client/client-storage'
 import { createExternalStore } from '@biu/web-client/external-store'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { stampRowOpenTarget } from '../catalog-views.ts'
@@ -20,7 +25,7 @@ function readViaData(): ViaData | null {
 }
 
 const viaDataStore = createExternalStore<ViaData | null>(
-  () => (typeof sessionStorage !== 'undefined' ? readViaData() : null),
+  () => (isStorageAvailable('session') ? readViaData() : null),
   { equals: (a, b) => (a?.viewId ?? '') === (b?.viewId ?? '') },
 )
 

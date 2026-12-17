@@ -73,7 +73,7 @@ export {
 /** 按 collectionPath 串行化视图写入，防止连点改属性时并发 POST 乱序覆盖。 */
 export const viewWriteQueue = new KeyedSerialQueue()
 
-/** 按当前活动工作区隔离 localStorage 视图偏好，防止本机空间与云端空间、或不同空间之间互相污染。 */
+/** 按当前活动工作区隔离客户端存储视图偏好，防止本机空间与云端空间、或不同空间之间互相污染。 */
 function currentWorkspaceStorageId(): string {
   return currentStorageWorkspaceId()
 }

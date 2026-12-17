@@ -48,7 +48,7 @@ export type ChatComposerTarget = {
 /** 按键不驱动受控 value；仅防抖更新发送按钮可用态，避免每个字符打穿 React 渲染。 */
 export const INPUT_DEBOUNCE_MS = 120
 
-/** 草稿持久化：跟随 session 存 localStorage，停止输入该时长后写入。草稿内容完整保存、完整恢复，不限制长度。 */
+/** 草稿持久化：跟随 session 存客户端持久化存储，停止输入该时长后写入。草稿内容完整保存、完整恢复，不限制长度。 */
 const DRAFT_KEY = 'chat.draft'
 export const DRAFT_DEBOUNCE_MS = 300
 const MAX_DRAFT_ENTRIES = 30
@@ -103,7 +103,7 @@ export function readDraftMap(): Record<string, string> {
       return out
     }
   } catch {
-    /* 忽略：localStorage 不可用则静默降级，不影响输入 */
+    /* 忽略：客户端存储不可用则静默降级，不影响输入 */
   }
   return {}
 }
@@ -121,7 +121,7 @@ export function writeDraft(sessionId: string, text: string) {
     }
     writeStorageString(DRAFT_KEY, JSON.stringify(map))
   } catch {
-    /* 忽略：localStorage 不可用则静默降级，不影响输入 */
+    /* 忽略：客户端存储不可用则静默降级，不影响输入 */
   }
 }
 

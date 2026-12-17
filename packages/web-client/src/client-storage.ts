@@ -18,6 +18,14 @@ function getStorage(area: StorageArea): Storage | null {
   }
 }
 
+/**
+ * Safely checks whether Web Storage (`local` or `session`) is accessible in the current runtime.
+ */
+export function isStorageAvailable(area: StorageArea = 'local'): boolean {
+  const storage = getStorage(area)
+  return Boolean(storage && typeof storage.getItem === 'function')
+}
+
 function deferredQueueKey(area: StorageArea, physicalKey: string): string {
   return `${area}:${physicalKey}`
 }

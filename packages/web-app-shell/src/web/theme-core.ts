@@ -408,12 +408,12 @@ export function resetAppearance(origin?: { x: number; y: number } | null) {
   })
 }
 
-/** 样式配置仅存全局 localStorage（不区分工作区、不同步后端）。 */
+/** 样式配置仅存全局客户端存储（不区分工作区、不同步后端）。 */
 export async function persistTheme(mode: ThemeMode) {
   applyTheme(mode)
 }
 
-/** 样式配置仅存全局 localStorage（不区分工作区、不同步后端）。 */
+/** 样式配置仅存全局客户端存储（不区分工作区、不同步后端）。 */
 export async function persistAccent(accent: ThemeAccent) {
   applyAccent(accent)
 }
@@ -462,7 +462,7 @@ export function applyStoredTheme() {
   emitThemeChange()
 }
 
-/** 从全局 localStorage 恢复全部样式配置（日夜模式、表面材质、主题色、氛围着色、密度、字体、布局），不再请求后端 profile。 */
+/** 从全局客户端存储恢复全部样式配置（日夜模式、表面材质、主题色、氛围着色、密度、字体、布局），不再请求后端 profile。 */
 export async function hydrateTheme() {
   applyStoredTheme()
   return readTheme()
