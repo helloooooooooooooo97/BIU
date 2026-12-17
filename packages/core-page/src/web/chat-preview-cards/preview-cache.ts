@@ -3,7 +3,7 @@ import { BoundedMap, KeyedSingleflight, registerWorkspaceCache } from '@biu/web-
 import { callApiResult } from '@biu/web-client/typed-api'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import type { DbRecord } from '@biu/type-file-system'
-import { parsePageBlockRecordId } from '@biu/core-editor/page-block-fence'
+import { parsePageBlockRecordId } from '@biu/type-file-system/page-block-fence'
 import { useEffect, useState } from 'react'
 import { pageLabelOf, pageNameFromRecord } from '../page-blocks-view.tsx'
 import type { PageMetaFetchResult, PreviewFetchResult } from './types.ts'

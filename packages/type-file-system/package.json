@@ -12,6 +12,8 @@
     "./asset-ref": "./src/asset-ref.ts",
     "./editor-doc": "./src/editor-doc.ts",
     "./editor-schema": "./src/editor-schema.ts",
+    "./mention-markup": "./src/mention-markup.ts",
+    "./page-block-fence": "./src/page-block-fence.ts",
     "./yjs-wire": "./src/yjs-wire.ts"
   },
   "dependencies": {

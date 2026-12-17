@@ -1,6 +1,6 @@
 import { useEffect, type MutableRefObject, type RefObject } from 'react'
 import type { Editor } from '@tiptap/react'
-import { runWithBoolFlag } from '@biu/core-chat/composer-helpers'
+import { runWithBoolFlag } from '@biu/biu-ui/composer-dom'
 import {
   COMPOSER_LINE_PX,
   collectPickKeys,

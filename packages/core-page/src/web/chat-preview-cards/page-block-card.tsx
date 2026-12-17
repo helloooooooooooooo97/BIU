@@ -13,7 +13,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { PageBlockStage } from '@biu/core-editor/page-blocks-stage'
 import { getBlockEditor, useBlockEditorVersion } from '@biu/core-editor/service'
-import { parsePageBlockRecordId } from '@biu/core-editor/page-block-fence'
+import { parsePageBlockRecordId } from '@biu/type-file-system/page-block-fence'
 import { PAGE_I18N_NS } from '../locales/index.ts'
 import { openBlockInInspector, openSourcePage, pageLabelOf } from '../page-blocks-view.tsx'
 import { submitAccessRequest } from './access-actions.ts'
