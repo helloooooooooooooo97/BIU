@@ -23,6 +23,7 @@ import {
   type UsageTrend,
 } from '../session-state-helpers.ts'
 import { SessionRealtimeController, bindSessionFsdbRefresh } from '../session-ws-sync.ts'
+import { resetSessionBusyMap, syncSessionBusyMap } from '../session-busy-store.ts'
 import { SessionMessagingController } from './messaging-controller.ts'
 import { SessionMutationsController } from './session-mutations.ts'
 import { SessionThreadLoader } from './thread-loader.ts'
@@ -146,14 +147,18 @@ export class SessionViewService extends Service {
       this.ctx.effect(() => off)
     }
 
+    syncSessionBusyMap(this.value.busySessions, this)
+
     this.ctx.effect(() => () => {
       this.realtime.dispose()
+      resetSessionBusyMap(this)
     })
 
     const unregisterCache = registerWorkspaceCache('web-session-view-service', () => {
       this.threadLoader.resetWorkspace()
       this.realtime.resetWorkspace()
       this.trajectory.bumpGen()
+      resetSessionBusyMap(this)
     })
     this.ctx.effect(() => unregisterCache)
 
@@ -169,6 +174,7 @@ export class SessionViewService extends Service {
   }
 
   private notifyListeners() {
+    syncSessionBusyMap(this.value.busySessions, this)
     for (const fn of [...this.listeners]) {
       try {
         fn()
