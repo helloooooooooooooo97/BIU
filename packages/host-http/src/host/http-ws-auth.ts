@@ -166,7 +166,11 @@ export async function authenticateSocket(ctx: Context, request: IncomingMessage)
   ) {
     return { accountId, workspaceId, token, error: 4403 as const }
   }
-  if (getRuntimePolicy().authzMode === 'rbac' && (!accountId || !workspaceId)) {
+  const hasAccountSystem = Boolean(store?.accountByTokenAsync)
+  if (
+    (getRuntimePolicy().authzMode === 'rbac' && (!accountId || !workspaceId)) ||
+    (hasAccountSystem && !preview && Boolean(workspaceId) && !accountId)
+  ) {
     return { accountId, workspaceId, token, error: 4401 as const }
   }
   return { accountId, workspaceId, token, error: 0 as const }

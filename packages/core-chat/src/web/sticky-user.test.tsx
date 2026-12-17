@@ -274,4 +274,42 @@ describe('sticky user message markers', () => {
       else delete (proto as { scrollHeight?: unknown }).scrollHeight
     }
   })
+
+  it('positions virtualized rows with top offset instead of transform so sticky user cards stay at top', () => {
+    const scroller = document.createElement('div')
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 600 })
+    const scrollRef = { current: scroller }
+    const onInspect = vi.fn()
+    const onFork = vi.fn(async () => {})
+    const nodes: ChatNode[] = []
+    for (let i = 1; i <= 18; i += 1) {
+      nodes.push(
+        { id: `u-${i}`, kind: 'user', text: `question ${i}`, ts: i * 1000 },
+        {
+          id: `r-${i}`,
+          kind: 'reply',
+          parts: [{ id: `a-${i}`, kind: 'assistant', text: `answer ${i}` }],
+          copyText: `answer ${i}`,
+          durationMs: 10,
+          stepCount: 1,
+          turn: i,
+        },
+      )
+    }
+    render(
+      <ChatNodeList
+        nodes={nodes}
+        virtualize
+        scrollRef={scrollRef}
+        onInspect={onInspect}
+        onFork={onFork}
+      />,
+    )
+    const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="chat-virtual-list"] > [data-index]'))
+    expect(rows.length).toBeGreaterThan(0)
+    for (const row of rows) {
+      expect(row.style.transform).toBe('')
+      expect(row.style.top).toMatch(/^\d+px$/)
+    }
+  })
 })

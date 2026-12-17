@@ -468,7 +468,7 @@
 
 .workbench-home.has-backdrop-image .workbench-home-shortcut:hover,
 .workbench-home.has-backdrop-image .workbench-home-shortcut:focus-visible {
-  background: var(--biu-color-bg-elevated);
+  background: var(--biu-color-bg-hover);
 }
 
 .workbench-home.has-backdrop-image .workbench-home-library {

@@ -228,6 +228,9 @@ test('renders built-in Clock and Activity Heatmap by default and toggles Focus T
   expect(css).toMatch(/\.workbench-home-shortcut-group-head\s*\{[^}]*border-bottom:\s*0;/s)
   expect(css).toMatch(/\.workbench-home-shortcut\s*\{[^}]*border:\s*0;[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/s)
   expect(css).toMatch(/\.workbench-home-shortcut:hover\s*\{[^}]*background:\s*var\(--biu-color-bg-hover\);/s)
+  expect(css).toMatch(
+    /\.workbench-home\.has-backdrop-image\s+\.workbench-home-shortcut:hover,\s*\.workbench-home\.has-backdrop-image\s+\.workbench-home-shortcut:focus-visible\s*\{[^}]*background:\s*var\(--biu-color-bg-hover\);/s,
+  )
   expect(css).toMatch(/\.workbench-home-shortcut-group-dot\.is-tone-public\s*\{[^}]*background:\s*var\(--biu-color-ink-orange\);/s)
   expect(css).toMatch(/\.workbench-home-recent-card\s*\{[^}]*border:\s*0;/s)
   expect(css).not.toMatch(/\.workbench-home-recent-card:hover\s*\{[^}]*border-color:/s)
