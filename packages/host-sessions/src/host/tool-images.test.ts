@@ -12,6 +12,8 @@ const TINY_PNG = Buffer.from(
   'base64',
 )
 const DATA_URL = `data:image/png;base64,${TINY_PNG.toString('base64')}`
+const makePng = (tag: number) => Buffer.concat([TINY_PNG, Buffer.from([tag])])
+const pngDataUrl = (buf: Buffer) => `data:image/png;base64,${buf.toString('base64')}`
 
 test('liftToolImages skip leaves tool JSON as text', async () => {
   const lifted = await liftToolImages(
@@ -190,13 +192,20 @@ test('liftToolImages unwraps db_action result.channelAttachment without duplicat
 test('liftToolImages reads session artifacts, CAS/named DB assets, and channel uploads via BlobStorePort when supplied', async () => {
   const baseDir = await mkdtemp(join(tmpdir(), 'biu-lift-blob-'))
   const casName = `${'a'.repeat(64)}.png`
+  const pngShot = makePng(1)
+  const pngCas = makePng(2)
+  const pngDoc = makePng(3)
+  const pngUpload = makePng(4)
+  const expectedUrls = [pngDataUrl(pngShot), pngDataUrl(pngCas), pngDataUrl(pngDoc), pngDataUrl(pngUpload)]
   const blob: import('@biu/host-runtime/ports').BlobStorePort = {
     driver: 'mock-blob',
     async put() {
       return { key: '', size: 0 }
     },
     async get(key) {
-      if (key === 'shot.png' || key === 'name/doc.png' || key === 'ch_9/upload.png') return TINY_PNG
+      if (key === 'shot.png') return pngShot
+      if (key === 'name/doc.png') return pngDoc
+      if (key === 'ch_9/upload.png') return pngUpload
       return null
     },
     async head() {
@@ -209,10 +218,10 @@ test('liftToolImages reads session artifacts, CAS/named DB assets, and channel u
       return []
     },
     async putCas() {
-      return { hash: 'a'.repeat(64), name: casName, size: TINY_PNG.length }
+      return { hash: 'a'.repeat(64), name: casName, size: pngCas.length }
     },
     async getCas(name) {
-      return name === casName ? TINY_PNG : null
+      return name === casName ? pngCas : null
     },
     signAssetTicket: () => ({ uid: 'u', ws: 'w', exp: 0, sig: 's' }),
     verifyAssetTicket: () => null,
@@ -250,7 +259,7 @@ test('liftToolImages reads session artifacts, CAS/named DB assets, and channel u
   for (let i = 0; i < lifted.length; i += 1) {
     const parts = lifted[i]?.content as Array<{ type: string; image_url?: { url: string } }>
     assert.equal(parts[1]?.type, 'image_url')
-    assert.equal(parts[1]?.image_url?.url, DATA_URL)
+    assert.equal(parts[1]?.image_url?.url, expectedUrls[i])
   }
 })
 
@@ -387,14 +396,20 @@ test('liftToolImages reads real FileSystemAssets, ChannelAttachmentStore, and se
   }
 
   try {
+    const png1 = makePng(11)
+    const png2 = makePng(12)
+    const png3 = makePng(13)
+    const png4 = makePng(14)
+    const expectedUrls = [pngDataUrl(png1), pngDataUrl(png2), pngDataUrl(png3), pngDataUrl(png4)]
+
     // 1. S3 multi-pod end-to-end parity: Pod A writes, Pod B lifts with different baseDir
     const s3 = new S3BlobDriver(s3Ctx, { bucket: 'biu-e2e', prefix: 'biu/', client: mockClient as never })
     const podAAssets = new FileSystemAssets(join(podABase, '.biu', 'assets'), s3)
-    const cas = await podAAssets.write('cas.png', TINY_PNG)
-    await podAAssets.writeDoc('named.png', TINY_PNG)
+    const cas = await podAAssets.write('cas.png', png1)
+    await podAAssets.writeDoc('named.png', png2)
     const chStore = new ChannelAttachmentStore(() => false, s3)
-    const chAtt = await chStore.saveUpload('ch_e2e', { name: 'upload.png', mime: 'image/png', data: TINY_PNG })
-    const pasted = await persistPastedImages('sess-e2e', [{ name: 'shot.png', mime: 'image/png', url: DATA_URL }], podABase, s3)
+    const chAtt = await chStore.saveUpload('ch_e2e', { name: 'upload.png', mime: 'image/png', data: png3 })
+    const pasted = await persistPastedImages('sess-e2e', [{ name: 'shot.png', mime: 'image/png', url: pngDataUrl(png4) }], podABase, s3)
 
     const s3Msgs: LlmMessage[] = [
       { role: 'tool', tool_call_id: '1', content: JSON.stringify({ name: cas.name, mime: 'image/png' }) },
@@ -405,18 +420,18 @@ test('liftToolImages reads real FileSystemAssets, ChannelAttachmentStore, and se
     const liftedS3 = await liftToolImages(s3Msgs, 'sess-e2e', { baseDir: podBBase, blob: s3 })
     for (let i = 0; i < liftedS3.length; i += 1) {
       const p = liftedS3[i]?.content as Array<{ type: string; image_url?: { url: string } }>
-      assert.equal(p[1]?.image_url?.url, DATA_URL, `S3 lift failed for message #${i + 1}`)
+      assert.equal(p[1]?.image_url?.url, expectedUrls[i], `S3 lift failed for message #${i + 1}`)
     }
 
     // 2. LocalFsBlobDriver end-to-end parity
     process.env.BIU_HOME = localBase
     const localBlob = new LocalFsBlobDriver(localCtx)
     const localAssets = new FileSystemAssets(join(localBase, '.biu', 'assets'), localBlob)
-    const casLocal = await localAssets.write('cas.png', TINY_PNG)
-    await localAssets.writeDoc('named.png', TINY_PNG)
+    const casLocal = await localAssets.write('cas.png', png1)
+    await localAssets.writeDoc('named.png', png2)
     const chLocalStore = new ChannelAttachmentStore(() => false, localBlob)
-    const chLocalAtt = await chLocalStore.saveUpload('ch_local', { name: 'upload.png', mime: 'image/png', data: TINY_PNG })
-    const pastedLocal = await persistPastedImages('sess-local', [{ name: 'shot.png', mime: 'image/png', url: DATA_URL }], localBase, localBlob)
+    const chLocalAtt = await chLocalStore.saveUpload('ch_local', { name: 'upload.png', mime: 'image/png', data: png3 })
+    const pastedLocal = await persistPastedImages('sess-local', [{ name: 'shot.png', mime: 'image/png', url: pngDataUrl(png4) }], localBase, localBlob)
 
     const localMsgs: LlmMessage[] = [
       { role: 'tool', tool_call_id: '1', content: JSON.stringify({ name: casLocal.name, mime: 'image/png' }) },
@@ -427,7 +442,7 @@ test('liftToolImages reads real FileSystemAssets, ChannelAttachmentStore, and se
     const liftedLocal = await liftToolImages(localMsgs, 'sess-local', { baseDir: localBase, blob: localBlob })
     for (let i = 0; i < liftedLocal.length; i += 1) {
       const p = liftedLocal[i]?.content as Array<{ type: string; image_url?: { url: string } }>
-      assert.equal(p[1]?.image_url?.url, DATA_URL, `LocalFs lift failed for message #${i + 1}`)
+      assert.equal(p[1]?.image_url?.url, expectedUrls[i], `LocalFs lift failed for message #${i + 1}`)
     }
   } finally {
     if (prevHome === undefined) delete process.env.BIU_HOME
@@ -438,4 +453,124 @@ test('liftToolImages reads real FileSystemAssets, ChannelAttachmentStore, and se
     await rm(podBBase, { recursive: true, force: true })
     await rm(localBase, { recursive: true, force: true })
   }
+})
+
+test('liftToolImages deduplicates repeated images across tool messages while preserving first occurrence', async () => {
+  const baseDir = await mkdtemp(join(tmpdir(), 'biu-lift-dedup-tool-'))
+  const dir = artifactsDir('sess-dedup-t', baseDir)
+  await mkdir(dir, { recursive: true })
+  const pngA = makePng(21)
+  const pngB = makePng(22)
+  await writeFile(join(dir, 'image-3.png'), pngA)
+  await writeFile(join(dir, 'image-3-copy.png'), pngA) // different name, identical bytes
+  await writeFile(join(dir, 'other.png'), pngB)
+
+  const tool1Json = JSON.stringify({
+    stdout: 'first run',
+    artifacts: [{ name: 'image-3.png', mime: 'image/png', url: '/api/agents/sess-dedup-t/artifacts/image-3.png' }],
+  })
+  const tool2Json = JSON.stringify({
+    stdout: 'second run same key',
+    artifacts: [{ name: 'image-3.png', mime: 'image/png', url: '/api/agents/sess-dedup-t/artifacts/image-3.png' }],
+  })
+  const tool3Json = JSON.stringify({
+    stdout: 'third run same bytes plus new image',
+    artifacts: [
+      { name: 'image-3-copy.png', mime: 'image/png', url: '/api/agents/sess-dedup-t/artifacts/image-3-copy.png' },
+      { name: 'other.png', mime: 'image/png', url: '/api/agents/sess-dedup-t/artifacts/other.png' },
+    ],
+  })
+
+  const messages: LlmMessage[] = [
+    { role: 'tool', tool_call_id: 't1', content: tool1Json },
+    { role: 'tool', tool_call_id: 't2', content: tool2Json },
+    { role: 'tool', tool_call_id: 't3', content: tool3Json },
+  ]
+
+  const lifted = await liftToolImages(messages, 'sess-dedup-t', { baseDir })
+
+  // First occurrence keeps image_url
+  const parts0 = lifted[0]?.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
+  assert.equal(Array.isArray(parts0), true)
+  assert.equal(parts0.length, 2)
+  assert.equal(parts0[0]?.text, tool1Json)
+  assert.equal(parts0[1]?.image_url?.url, pngDataUrl(pngA))
+
+  // Second occurrence with identical canonical key keeps plain JSON string intact, no image_url
+  assert.equal(lifted[1]?.content, tool2Json)
+
+  // Third occurrence skips byte-identical copy and lifts only the distinct image
+  const parts2 = lifted[2]?.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
+  assert.equal(Array.isArray(parts2), true)
+  assert.equal(parts2.length, 2)
+  assert.equal(parts2[0]?.text, tool3Json)
+  assert.equal(parts2[1]?.image_url?.url, pngDataUrl(pngB))
+})
+
+test('liftToolImages deduplicates images across user and tool messages in both directions', async () => {
+  const baseDir = await mkdtemp(join(tmpdir(), 'biu-lift-dedup-ut-'))
+  const dir = artifactsDir('sess-dedup-ut', baseDir)
+  await mkdir(dir, { recursive: true })
+  const pngUser = makePng(31)
+  const pngTool = makePng(32)
+  await writeFile(join(dir, 'pasted.png'), pngUser)
+  await writeFile(join(dir, 'tool-shot.png'), pngTool)
+
+  const toolDupOfUser = JSON.stringify({
+    stdout: 're-referenced pasted.png',
+    artifacts: [{ name: 'pasted.png', mime: 'image/png', url: '/api/agents/sess-dedup-ut/artifacts/pasted.png' }],
+  })
+  const toolNew = JSON.stringify({
+    stdout: 'created tool-shot.png',
+    artifacts: [{ name: 'tool-shot.png', mime: 'image/png', url: '/api/agents/sess-dedup-ut/artifacts/tool-shot.png' }],
+  })
+
+  const messages: LlmMessage[] = [
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'look at this' },
+        { type: 'image_url', image_url: { url: '/api/agents/sess-dedup-ut/artifacts/pasted.png' } },
+      ],
+    },
+    { role: 'tool', tool_call_id: 't1', content: toolDupOfUser },
+    { role: 'tool', tool_call_id: 't2', content: toolNew },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 're-attaching tool shot' },
+        { type: 'image_url', image_url: { url: '/api/agents/sess-dedup-ut/artifacts/tool-shot.png' } },
+      ],
+    },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'inline duplicate data url' },
+        { type: 'image_url', image_url: { url: pngDataUrl(pngUser) } },
+      ],
+    },
+  ]
+
+  const lifted = await liftToolImages(messages, 'sess-dedup-ut', { baseDir })
+
+  // 0: User message keeps hydrated image_url
+  const u0 = lifted[0]?.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
+  assert.equal(Array.isArray(u0), true)
+  assert.equal(u0.length, 2)
+  assert.equal(u0[1]?.image_url?.url, pngDataUrl(pngUser))
+
+  // 1: Tool referencing same artifact as user stays plain JSON string
+  assert.equal(lifted[1]?.content, toolDupOfUser)
+
+  // 2: Tool referencing new artifact lifts it
+  const t2 = lifted[2]?.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
+  assert.equal(Array.isArray(t2), true)
+  assert.equal(t2.length, 2)
+  assert.equal(t2[1]?.image_url?.url, pngDataUrl(pngTool))
+
+  // 3: Later user message referencing tool's artifact drops duplicate image_url, keeps text
+  assert.equal(lifted[3]?.content, 're-attaching tool shot')
+
+  // 4: Later user message with inline data URL identical to msg 0 drops duplicate image_url, keeps text
+  assert.equal(lifted[4]?.content, 'inline duplicate data url')
 })

@@ -83,6 +83,7 @@ export function advanceDerivedState(
         : event.images?.filter(
             (item) => item?.url && (isVisionImageUrl(item.url) || isVisionArtifactUrl(item.url)),
           ) ?? []
+      const liveContext = event.liveContext?.trim() || ''
       if (images.length) {
         pushDerived(
           state.body,
@@ -91,12 +92,18 @@ export function advanceDerivedState(
             content: [
               ...(event.text.trim() ? [{ type: 'text' as const, text: event.text }] : []),
               ...images.map((item) => ({ type: 'image_url' as const, image_url: { url: item.url } })),
+              ...(liveContext ? [{ type: 'text' as const, text: liveContext }] : []),
             ],
           },
           event.seq,
         )
       } else {
-        pushDerived(state.body, { role: 'user', content: event.text }, event.seq)
+        const content = liveContext
+          ? event.text
+            ? `${event.text}\n\n${liveContext}`
+            : liveContext
+          : event.text
+        pushDerived(state.body, { role: 'user', content }, event.seq)
       }
     } else if (event.type === 'assistant/message') {
       flushOrphanTools()

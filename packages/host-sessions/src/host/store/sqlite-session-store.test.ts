@@ -622,3 +622,398 @@ test('AsyncSqlSessionStore.findHealCandidateIds and loadMany avoid N+1 queries a
     store.close()
   }
 })
+
+test('AsyncSqlSessionStore.save caches SQLite persisted state to eliminate redundant SELECTs and tx overhead on incremental appends', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-session-save-opt-'))
+  dirs.push(dir)
+  const biuPath = join(dir, 'biu.sqlite')
+  const store = await openAsyncSessionStore(biuPath)
+  try {
+    const record: SessionRecord & { updatedAt?: number; [SESSION_DIRTY_SEQS]?: Set<number> } = {
+      id: 'sess-hot',
+      version: SESSION_FORMAT_VERSION,
+      config: { title: 'Hot Session' },
+      events: [{ seq: 0, ts: 1000, type: 'session/open', version: SESSION_FORMAT_VERSION }],
+    }
+    await store.save(record)
+
+    const sqlLog: SqlMetricEvent[] = []
+    setSqliteObserver((ev) => sqlLog.push(ev))
+    try {
+      // 1. Five incremental appends (simulating multi-step agent turn)
+      const appends = [
+        { seq: 1, ts: 1010, type: 'turn/start', turn: 1 },
+        { seq: 2, ts: 1020, type: 'user/message', text: 'hello', kind: 'wake' },
+        { seq: 3, ts: 1030, type: 'step/start', turn: 1, step: 0 },
+        { seq: 4, ts: 1040, type: 'assistant/message', text: 'world' },
+        { seq: 5, ts: 1050, type: 'turn/end', turn: 1, reason: 'complete' },
+      ] as SessionRecord['events']
+
+      for (const ev of appends) {
+        record.events.push(ev)
+        await store.save(record)
+      }
+
+      const selectAgents = sqlLog.filter((e) => /SELECT\s+event_count/i.test(e.sql))
+      const selectLastEvent = sqlLog.filter((e) => /SELECT\s+seq,\s*event_json\s+FROM\s+events/i.test(e.sql))
+      const txOps = sqlLog.filter((e) => /^(BEGIN|COMMIT|ROLLBACK)/i.test(e.sql.trim()))
+      assert.equal(selectAgents.length, 0, `expected 0 redundant agents SELECTs, got ${selectAgents.length}`)
+      assert.equal(selectLastEvent.length, 0, `expected 0 redundant events tail SELECTs, got ${selectLastEvent.length}`)
+      assert.equal(txOps.length, 0, `expected 0 BEGIN/COMMIT statements on single-chunk SQLite appends, got ${txOps.length}`)
+      assert.equal(
+        sqlLog.length,
+        appends.length * 2,
+        `expected exactly 2 SQL queries per incremental append (1 agents + 1 events), got ${sqlLog.length}: ${JSON.stringify(sqlLog.map((e) => e.sql))}`,
+      )
+
+      // 2. Metadata-only update skips events queries completely
+      sqlLog.length = 0
+      record.config = { title: 'Renamed Hot Session' }
+      record.updatedAt = 5000
+      await store.save(record)
+      assert.equal(sqlLog.length, 1, `metadata-only save should run 1 agents upsert and 0 events queries, got ${sqlLog.length}`)
+      assert.match(sqlLog[0]!.sql, /INSERT INTO agents/i)
+
+      // 3. Exact no-op re-save (same updatedAt, same meta, same events) runs 0 SQL queries
+      sqlLog.length = 0
+      await store.save(record)
+      assert.equal(sqlLog.length, 0, `exact no-op re-save should run 0 SQL queries, got ${sqlLog.length}`)
+    } finally {
+      setSqliteObserver(null)
+    }
+
+    // Verify full persisted state and preserved createdAt (1000 from firstEventAt despite config omitting createdAt)
+    const reloaded = await store.load('sess-hot')
+    assert.ok(reloaded)
+    assert.equal(reloaded.events.length, 6)
+    assert.equal(reloaded.config?.title, 'Renamed Hot Session')
+    assert.equal(reloaded.config?.createdAt, 1000)
+
+    // 4. Fresh store instance: load() warms persisted state cache so the very first save() skips redundant SELECTs
+    store.close()
+    const store2 = await openAsyncSessionStore(biuPath)
+    try {
+      const loaded2 = await store2.load('sess-hot')
+      assert.ok(loaded2)
+      loaded2.events.push({ seq: 6, ts: 1060, type: 'user/message', text: 'after reopen', kind: 'wake' })
+
+      sqlLog.length = 0
+      setSqliteObserver((ev) => sqlLog.push(ev))
+      try {
+        await store2.save(loaded2)
+      } finally {
+        setSqliteObserver(null)
+      }
+      assert.equal(
+        sqlLog.filter((e) => /^SELECT\b/i.test(e.sql.trim())).length,
+        0,
+        `first save() after load() should execute 0 SELECTs, got: ${JSON.stringify(sqlLog.map((e) => e.sql))}`,
+      )
+      assert.equal(sqlLog.length, 2)
+      const verified = await store2.load('sess-hot')
+      assert.equal(verified?.events.length, 7)
+      assert.equal(verified?.config?.createdAt, 1000)
+    } finally {
+      store2.close()
+    }
+  } finally {
+    store.close()
+  }
+})
+
+test('AsyncSqlSessionStore persisted-state cache preserves in-place mutations, truncation, forceReplace, delete, and error recovery', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-session-cache-edges-'))
+  dirs.push(dir)
+  const biuPath = join(dir, 'biu.sqlite')
+  const store = await openAsyncSessionStore(biuPath)
+  try {
+    const record: SessionRecord & { [SESSION_DIRTY_SEQS]?: Set<number>; [SESSION_FORCE_REPLACE]?: boolean } = {
+      id: 'sess-edge',
+      version: SESSION_FORMAT_VERSION,
+      config: { title: 'Edge' },
+      events: [
+        { seq: 0, ts: 2000, type: 'session/open', version: SESSION_FORMAT_VERSION },
+        { seq: 1, ts: 2001, type: 'tool/result', id: 't1', name: 'bash', ok: true, detail: 'v1', partial: true },
+        { seq: 2, ts: 2002, type: 'tool/result', id: 't2', name: 'bash', ok: true, detail: 'v1', partial: true },
+      ],
+    }
+    await store.save(record)
+
+    // 1. In-place mutation of trailing event WITHOUT changing ts or setting dirtySeqs
+    const tail = record.events[2]!
+    if (tail.type === 'tool/result') {
+      tail.detail = 'v2-same-ts'
+      delete tail.partial
+    }
+    await store.save(record)
+    const afterTailMut = await store.load('sess-edge')
+    assert.equal((afterTailMut?.events[2] as { detail?: string }).detail, 'v2-same-ts')
+    assert.equal((afterTailMut?.events[2] as { partial?: boolean }).partial, undefined)
+
+    // 2. Truncation (eventCount < storedCount) -> replaceAll
+    record.events = record.events.slice(0, 1)
+    await store.save(record)
+    const afterTrunc = await store.load('sess-edge')
+    assert.equal(afterTrunc?.events.length, 1)
+
+    // 3. Truncation to 0 events, then re-appending
+    record.events = []
+    await store.save(record)
+    assert.equal((await store.load('sess-edge'))?.events.length, 0)
+    record.events = [{ seq: 0, ts: 3000, type: 'session/open', version: SESSION_FORMAT_VERSION }]
+    await store.save(record)
+    const afterReappend = await store.load('sess-edge')
+    assert.equal(afterReappend?.events.length, 1)
+    assert.equal(afterReappend?.config?.createdAt, 2000, 'createdAt must remain preserved across truncation')
+
+    // 4. Tail seq mismatch (same count, different seq without forceReplace) -> replaceAll
+    record.events = [{ seq: 99, ts: 3100, type: 'session/open', version: SESSION_FORMAT_VERSION }]
+    await store.save(record)
+    assert.deepEqual(
+      (await store.load('sess-edge'))?.events.map((e) => e.seq),
+      [99],
+    )
+
+    // 5. Force replace on warm cached session
+    record.events = [{ seq: 99, ts: 3100, type: 'user/message', text: 'forced', kind: 'wake' }]
+    record[SESSION_FORCE_REPLACE] = true
+    await store.save(record)
+    assert.equal((await store.load('sess-edge'))?.events[0]?.type, 'user/message')
+
+    // 6. Delete invalidates cache: recreating same id gets fresh createdAt and fresh storedCount
+    assert.equal(await store.delete('sess-edge'), true)
+    await store.save({
+      id: 'sess-edge',
+      version: SESSION_FORMAT_VERSION,
+      events: [{ seq: 0, ts: 9000, type: 'session/open', version: SESSION_FORMAT_VERSION }],
+    })
+    const recreated = await store.load('sess-edge')
+    assert.equal(recreated?.config?.createdAt, 9000, 'recreated session after delete must NOT inherit stale createdAt')
+    assert.deepEqual(
+      recreated?.events.map((e) => e.seq),
+      [0],
+    )
+  } finally {
+    store.close()
+  }
+})
+
+test('AsyncSqlSessionStore invalidates cache on failed save, wraps unified single driver in one tx, and skips local cache on distributed drivers', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-session-driver-modes-'))
+  dirs.push(dir)
+  const biuPath = join(dir, 'biu.sqlite')
+  const baseDriver = new SqliteAsyncDriver({ path: biuPath })
+
+  // 1. Failed save invalidates cache so subsequent save recovers cleanly
+  let failNextEventWrite = false
+  const origForEvents = baseDriver.forEvents.bind(baseDriver)
+  const flakyDriver: import('@biu/host-runtime/ports').SqlDriverPort = {
+    driver: baseDriver.driver,
+    dialect: baseDriver.dialect,
+    isDistributed: false,
+    query: baseDriver.query.bind(baseDriver),
+    queryOne: baseDriver.queryOne.bind(baseDriver),
+    execute: baseDriver.execute.bind(baseDriver),
+    execRaw: baseDriver.execRaw.bind(baseDriver),
+    transaction: baseDriver.transaction.bind(baseDriver),
+    queryNative: baseDriver.queryNative.bind(baseDriver),
+    queryOneNative: baseDriver.queryOneNative.bind(baseDriver),
+    executeNative: baseDriver.executeNative.bind(baseDriver),
+    forWorkspace: () => flakyDriver,
+    forEvents: (wsId) => {
+      const inner = origForEvents(wsId)
+      const wrapped: import('@biu/host-runtime/ports').SqlDriverPort = {
+        driver: inner.driver,
+        dialect: inner.dialect,
+        isDistributed: false,
+        query: inner.query.bind(inner),
+        queryOne: inner.queryOne.bind(inner),
+        execute: async (sql, params) => {
+          if (failNextEventWrite) {
+            failNextEventWrite = false
+            throw new Error('injected events write failure')
+          }
+          return inner.execute(sql, params)
+        },
+        executeNative: async (sql, params) => {
+          if (failNextEventWrite) {
+            failNextEventWrite = false
+            throw new Error('injected events write failure')
+          }
+          return inner.executeNative!(sql, params)
+        },
+        execRaw: inner.execRaw.bind(inner),
+        transaction: inner.transaction.bind(inner),
+        queryNative: inner.queryNative?.bind(inner),
+        queryOneNative: inner.queryOneNative?.bind(inner),
+        forWorkspace: inner.forWorkspace.bind(inner),
+        forEvents: inner.forEvents.bind(inner),
+        hasWorkspace: inner.hasWorkspace.bind(inner),
+        dropWorkspace: inner.dropWorkspace.bind(inner),
+        healthCheck: inner.healthCheck.bind(inner),
+        close: inner.close.bind(inner),
+      }
+      return wrapped
+    },
+    hasWorkspace: baseDriver.hasWorkspace.bind(baseDriver),
+    dropWorkspace: baseDriver.dropWorkspace.bind(baseDriver),
+    healthCheck: baseDriver.healthCheck.bind(baseDriver),
+    close: baseDriver.close.bind(baseDriver),
+  }
+
+  const flakyStore = new AsyncSqlSessionStore(flakyDriver, false)
+  try {
+    const rec: SessionRecord = {
+      id: 'sess-fail',
+      version: SESSION_FORMAT_VERSION,
+      events: [{ seq: 0, ts: 1000, type: 'session/open', version: SESSION_FORMAT_VERSION }],
+    }
+    await flakyStore.save(rec)
+    rec.events.push({ seq: 1, ts: 1001, type: 'user/message', text: 'fails once', kind: 'wake' })
+    failNextEventWrite = true
+    await assert.rejects(() => flakyStore.save(rec), /injected events write failure/)
+
+    // Next save must recover (re-queries DB after invalidation and writes seq 1 cleanly)
+    await flakyStore.save(rec)
+    const recovered = await flakyStore.load('sess-fail')
+    assert.deepEqual(
+      recovered?.events.map((e) => e.seq),
+      [0, 1],
+    )
+  } finally {
+    flakyStore.close()
+  }
+
+  // 2. Unified single driver (wsDriver === evDriver) wraps agents + events in one transaction
+  //    AND distributed driver (isDistributed: true) always re-reads DB instead of trusting local cache
+  const createUnifiedDriver = (isDistributed: boolean) => {
+    const mem = new DatabaseSync(':memory:')
+    mem.exec(`
+      CREATE TABLE agents (
+        id TEXT PRIMARY KEY,
+        version INTEGER NOT NULL,
+        project_json TEXT,
+        mascot_json TEXT,
+        config_json TEXT,
+        event_count INTEGER NOT NULL DEFAULT 0,
+        title TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL DEFAULT 0,
+        last_message_at INTEGER NOT NULL DEFAULT 0,
+        first_event_at INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE events (
+        session_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        ts INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        event_json TEXT NOT NULL,
+        PRIMARY KEY (session_id, seq)
+      );
+    `)
+    let txCalls = 0
+    const executedSql: string[] = []
+    const runQuery = <T>(sql: string, params?: readonly unknown[]) => {
+      executedSql.push(sql)
+      const stmt = mem.prepare(sql)
+      return (params?.length ? stmt.all(...(params as never[])) : stmt.all()) as T[]
+    }
+    const runQueryOne = <T>(sql: string, params?: readonly unknown[]) => {
+      executedSql.push(sql)
+      const stmt = mem.prepare(sql)
+      return ((params?.length ? stmt.get(...(params as never[])) : stmt.get()) as T | undefined) ?? null
+    }
+    const runExec = (sql: string, params?: readonly unknown[]) => {
+      executedSql.push(sql)
+      const stmt = mem.prepare(sql)
+      const res = params?.length ? stmt.run(...(params as never[])) : stmt.run()
+      return { changes: Number(res.changes ?? 0) }
+    }
+    const driver: import('@biu/host-runtime/ports').SqlDriverPort = {
+      driver: isDistributed ? 'pg-mock' : 'sqlite-unified',
+      dialect: 'sqlite',
+      isDistributed,
+      query: async (sql, params) => runQuery(sql, params),
+      queryOne: async (sql, params) => runQueryOne(sql, params),
+      execute: async (sql, params) => runExec(sql, params),
+      execRaw: async (sql) => {
+        mem.exec(sql)
+      },
+      transaction: async (fn) => {
+        txCalls += 1
+        mem.exec('BEGIN IMMEDIATE')
+        try {
+          const tx: import('@biu/host-runtime/ports').SqlTx = {
+            dialect: 'sqlite',
+            query: async (sql, params) => runQuery(sql, params),
+            queryOne: async (sql, params) => runQueryOne(sql, params),
+            execute: async (sql, params) => runExec(sql, params),
+            execRaw: async (sql) => {
+              mem.exec(sql)
+            },
+          }
+          const out = await fn(tx)
+          mem.exec('COMMIT')
+          return out
+        } catch (err) {
+          mem.exec('ROLLBACK')
+          throw err
+        }
+      },
+      forWorkspace: () => driver,
+      forEvents: () => driver,
+      hasWorkspace: async () => false,
+      dropWorkspace: async () => {},
+      healthCheck: async () => ({ ok: true, dialect: 'sqlite', latencyMs: 0 }),
+      close: async () => {
+        mem.close()
+      },
+    }
+    return { driver, executedSql, getTxCalls: () => txCalls, resetCounts: () => { txCalls = 0; executedSql.length = 0 } }
+  }
+
+  const unified = createUnifiedDriver(false)
+  const unifiedStore = new AsyncSqlSessionStore(unified.driver, true)
+  try {
+    const rec: SessionRecord = {
+      id: 'sess-uni',
+      version: SESSION_FORMAT_VERSION,
+      events: [{ seq: 0, ts: 1000, type: 'session/open', version: SESSION_FORMAT_VERSION }],
+    }
+    await unifiedStore.save(rec)
+    unified.resetCounts()
+    rec.events.push({ seq: 1, ts: 1001, type: 'user/message', text: 'hi', kind: 'wake' })
+    await unifiedStore.save(rec)
+    assert.equal(unified.getTxCalls(), 1, 'unified single driver should wrap agents + events in a single transaction')
+    assert.equal(unified.executedSql.filter((s) => /^SELECT\b/i.test(s.trim())).length, 0)
+    assert.equal(unified.executedSql.length, 2, 'only agents upsert + events upsert inside the single transaction')
+  } finally {
+    unifiedStore.close()
+  }
+
+  const distributed = createUnifiedDriver(true)
+  const distributedStore = new AsyncSqlSessionStore(distributed.driver, true)
+  try {
+    const rec: SessionRecord = {
+      id: 'sess-dist',
+      version: SESSION_FORMAT_VERSION,
+      events: [{ seq: 0, ts: 1000, type: 'session/open', version: SESSION_FORMAT_VERSION }],
+    }
+    await distributedStore.save(rec)
+    distributed.resetCounts()
+    rec.events.push({ seq: 1, ts: 1001, type: 'user/message', text: 'hi', kind: 'wake' })
+    await distributedStore.save(rec)
+    assert.equal(
+      distributed.executedSql.filter((s) => /SELECT\s+event_count/i.test(s)).length,
+      1,
+      'distributed driver must NOT skip agents SELECT',
+    )
+    assert.equal(
+      distributed.executedSql.filter((s) => /SELECT\s+seq,\s*event_json\s+FROM\s+events/i.test(s)).length,
+      1,
+      'distributed driver must NOT skip events tail SELECT',
+    )
+  } finally {
+    distributedStore.close()
+    await baseDriver.close()
+  }
+})

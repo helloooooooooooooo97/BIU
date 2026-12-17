@@ -4,6 +4,7 @@ import {
   compactSessionEvents,
   formatTrajectoryUsage,
   projectNodes,
+  reuseStableNodes,
   type SessionEvent,
 } from './session-project.ts'
 
@@ -393,4 +394,87 @@ test('reply & step histPct is token-weighted average over all llm.chat usage', (
   // 各 step 单独保留自身 histPct
   assert.equal(reply.steps?.[0]?.histPct, 0.2)
   assert.equal(reply.steps?.[1]?.histPct, 0.8)
+})
+
+test('projectNodes emits streaming reply immediately on step/start before first token and omits empty reply on turn/end', () => {
+  const waitingStep0 = projectNodes([
+    { type: 'turn/start', turn: 1, seq: 1, ts: 1000 },
+    { type: 'user/message', text: 'hello', kind: 'wake', seq: 2, ts: 1010 },
+    { type: 'step/start', turn: 1, step: 0, seq: 3, ts: 1020 },
+  ])
+  assert.deepEqual(
+    waitingStep0.map((node) => node.kind),
+    ['user', 'reply'],
+  )
+  const reply0 = waitingStep0[1]
+  assert.equal(reply0?.kind, 'reply')
+  if (reply0?.kind !== 'reply') return
+  assert.equal(reply0.streaming, true)
+  assert.equal(reply0.finished, false)
+  assert.deepEqual(reply0.parts, [])
+  assert.equal(reply0.startTs, 1000)
+  assert.equal(reply0.activeStep, 0)
+  assert.equal(reply0.activeStepStartTs, 1020)
+
+  // Step 0 tool finishes, Step 1 starts: activeStep advances to 1 while waiting for Step 1 first token
+  const waitingStep1 = projectNodes([
+    { type: 'turn/start', turn: 1, seq: 1, ts: 1000 },
+    { type: 'user/message', text: 'hello', kind: 'wake', seq: 2, ts: 1010 },
+    { type: 'step/start', turn: 1, step: 0, seq: 3, ts: 1020 },
+    { type: 'tool/call', id: 'c1', name: 'bash', arguments: '{}', seq: 4, ts: 1200 },
+    { type: 'tool/result', id: 'c1', name: 'bash', ok: true, detail: 'ok', seq: 5, ts: 1300 },
+    { type: 'step/end', turn: 1, step: 0, seq: 6, ts: 1400 },
+    { type: 'step/start', turn: 1, step: 1, seq: 7, ts: 1500 },
+  ])
+  const reply1 = waitingStep1.find((node) => node.kind === 'reply')
+  assert.equal(reply1?.kind, 'reply')
+  if (reply1?.kind !== 'reply') return
+  assert.equal(reply1.streaming, true)
+  assert.equal(reply1.finished, false)
+  assert.equal(reply1.parts.length, 1)
+  assert.equal(reply1.parts[0]?.step, 0)
+  assert.equal(reply1.activeStep, 1)
+  assert.equal(reply1.activeStepStartTs, 1500)
+
+  // reuseStableNodes detects activeStep changes instead of returning a stale reference
+  const step0Ended = projectNodes([
+    { type: 'turn/start', turn: 1, seq: 1, ts: 1000 },
+    { type: 'user/message', text: 'hello', kind: 'wake', seq: 2, ts: 1010 },
+    { type: 'step/start', turn: 1, step: 0, seq: 3, ts: 1020 },
+    { type: 'tool/call', id: 'c1', name: 'bash', arguments: '{}', seq: 4, ts: 1200 },
+    { type: 'tool/result', id: 'c1', name: 'bash', ok: true, detail: 'ok', seq: 5, ts: 1300 },
+    { type: 'step/end', turn: 1, step: 0, seq: 6, ts: 1400 },
+  ])
+  const merged = reuseStableNodes(step0Ended, waitingStep1)
+  const mergedReply = merged.find((node) => node.kind === 'reply')
+  assert.equal(mergedReply?.kind === 'reply' && mergedReply.activeStep, 1)
+  assert.equal(mergedReply?.kind === 'reply' && mergedReply.activeStepStartTs, 1500)
+
+  // Finished empty turn is still omitted
+  const finishedEmpty = projectNodes([
+    { type: 'turn/start', turn: 1, seq: 1, ts: 1000 },
+    { type: 'user/message', text: 'hello', kind: 'wake', seq: 2, ts: 1010 },
+    { type: 'step/start', turn: 1, step: 0, seq: 3, ts: 1020 },
+    { type: 'turn/end', turn: 1, reason: 'complete', seq: 4, ts: 1500 },
+  ])
+  assert.deepEqual(
+    finishedEmpty.map((node) => node.kind),
+    ['user'],
+  )
+
+  // Finished non-empty turn clears activeStep / activeStepStartTs
+  const finishedReply = projectNodes([
+    { type: 'turn/start', turn: 1, seq: 1, ts: 1000 },
+    { type: 'user/message', text: 'hello', kind: 'wake', seq: 2, ts: 1010 },
+    { type: 'step/start', turn: 1, step: 0, seq: 3, ts: 1020 },
+    { type: 'assistant/message', text: 'done', seq: 4, ts: 1400 },
+    { type: 'turn/end', turn: 1, reason: 'complete', seq: 5, ts: 1500 },
+  ]).find((node) => node.kind === 'reply')
+  assert.equal(finishedReply?.kind, 'reply')
+  if (finishedReply?.kind === 'reply') {
+    assert.equal(finishedReply.finished, true)
+    assert.equal(finishedReply.streaming, false)
+    assert.equal(finishedReply.activeStep, undefined)
+    assert.equal(finishedReply.activeStepStartTs, undefined)
+  }
 })

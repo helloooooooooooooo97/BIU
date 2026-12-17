@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import {
   CheckIcon,
@@ -172,6 +172,36 @@ const ReplyPartList = memo(function ReplyPartList({
   return <>{renderReplyPartList({ parts, stepMap, onInspect, showSteps, replyId, streaming, t })}</>
 })
 
+const WaitingModelIndicator = memo(function WaitingModelIndicator({ startTs }: { startTs?: number }) {
+  const t = useT(CHAT_I18N_NS)
+  const [now, setNow] = useState(() => Date.now())
+  const [fallbackStartTs] = useState(() => Date.now())
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  const originTs = startTs ?? fallbackStartTs
+  const elapsedSeconds = Math.max(0, Math.floor((now - originTs) / 1000))
+  const label =
+    elapsedSeconds >= 1
+      ? t('thread.waitingModelElapsed', { seconds: elapsedSeconds })
+      : `${t('thread.waitingModel')}…`
+
+  return (
+    <div
+      className="chat-waiting-model"
+      data-testid="chat-waiting-model"
+      role="status"
+      aria-live="polite"
+    >
+      <span className="chat-waiting-model-dot" aria-hidden="true" />
+      <span className="chat-waiting-model-label">{label}</span>
+    </div>
+  )
+})
+
 export const ReplyParts = memo(function ReplyParts({
   node,
   onInspect,
@@ -184,11 +214,20 @@ export const ReplyParts = memo(function ReplyParts({
 }) {
   const stepMap = useMemo(() => new Map((node.steps ?? []).map((item) => [item.step, item])), [node.steps])
   const streaming = Boolean(node.streaming)
+  const waitingModel =
+    streaming &&
+    (node.parts.length === 0 ||
+      (node.activeStep != null && !node.parts.some((part) => part.step === node.activeStep)))
   const split = useMemo(() => (streaming ? null : splitReplyForDisplay(node)), [node, streaming])
 
   // 流式中结构还在变，整段展开渲染
   if (streaming || !split) {
-    return <ReplyPartList parts={node.parts} stepMap={stepMap} onInspect={onInspect} showSteps replyId={node.id} streaming={streaming} />
+    return (
+      <>
+        <ReplyPartList parts={node.parts} stepMap={stepMap} onInspect={onInspect} showSteps replyId={node.id} streaming={streaming} />
+        {waitingModel ? <WaitingModelIndicator startTs={node.activeStepStartTs ?? node.startTs} /> : null}
+      </>
+    )
   }
 
   const { detailParts, finalParts, hasDetails } = split

@@ -214,6 +214,8 @@ export const enUS = {
   'thread.stepMessageChars': 'Step message {chars} chars',
   'thread.stepDuration': 'Step duration',
   'thread.thinking': 'Thinking',
+  'thread.waitingModel': 'Waiting for model',
+  'thread.waitingModelElapsed': 'Waiting for model ({seconds}s)',
   'thread.turnActions': 'Turn actions',
   'thread.copyReply': 'Copy turn reply',
   'thread.forkAgent': 'Fork agent',
