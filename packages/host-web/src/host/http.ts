@@ -31,13 +31,8 @@ const CURL_FILE_WATCH_MS = 250
 const PARTIAL_HTML_MIN_BYTES = 8192
 const PARTIAL_BINARY_SNIFF_BYTES = 1024
 
-function positiveIntEnv(name: string, fallback: number): number {
-  const raw = Number(process.env[name])
-  return Number.isInteger(raw) && raw > 0 ? raw : fallback
-}
-
 export function maxWebConcurrency(): number {
-  return positiveIntEnv('BIU_WEB_MAX_CONCURRENCY', DEFAULT_MAX_WEB_CONCURRENCY)
+  return getWebEnvConfig().maxConcurrency
 }
 
 export function maxTenantWebConcurrency(): number {
@@ -47,15 +42,15 @@ export function maxTenantWebConcurrency(): number {
 }
 
 export function maxWebQueue(): number {
-  return positiveIntEnv('BIU_WEB_MAX_QUEUE', DEFAULT_MAX_WEB_QUEUE)
+  return getWebEnvConfig().maxQueue
 }
 
 export function webQueueTimeoutMs(): number {
-  return positiveIntEnv('BIU_WEB_QUEUE_TIMEOUT_MS', DEFAULT_WEB_QUEUE_TIMEOUT_MS)
+  return getWebEnvConfig().queueTimeoutMs
 }
 
 export function maxWebResponseBytes(): number {
-  return positiveIntEnv('BIU_WEB_MAX_RESPONSE_BYTES', DEFAULT_MAX_WEB_RESPONSE_BYTES)
+  return getWebEnvConfig().maxResponseBytes
 }
 
 export class WebConcurrencyLimiter {
@@ -299,8 +294,9 @@ export async function pruneWebImageDir(
     if (oldest !== undefined) lastPrunedAt.delete(oldest)
   }
 
-  const maxAgeMs = opts?.maxAgeMs ?? positiveIntEnv('BIU_WEB_IMAGE_TTL_MS', DEFAULT_WEB_IMAGE_TTL_MS)
-  const maxTotalBytes = opts?.maxTotalBytes ?? positiveIntEnv('BIU_WEB_IMAGE_MAX_BYTES', DEFAULT_WEB_IMAGE_MAX_BYTES)
+  const webEnv = getWebEnvConfig()
+  const maxAgeMs = opts?.maxAgeMs ?? webEnv.imageTtlMs
+  const maxTotalBytes = opts?.maxTotalBytes ?? webEnv.imageMaxBytes
   let entries
   try {
     entries = await readdir(dir, { withFileTypes: true })

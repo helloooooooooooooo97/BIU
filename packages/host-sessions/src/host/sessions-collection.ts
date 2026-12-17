@@ -4,6 +4,7 @@ import type {
   CollectionSpec,
   DbRecord,
 } from '@biu/type-file-system'
+import { getSessionsEnvConfig } from '@biu/host-runtime'
 import { hostCtxBudget } from '@biu/host-runtime/env'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import {
@@ -37,19 +38,12 @@ import {
   type AgentCallChain,
 } from '@biu/host-runtime/data-paths'
 
-const DEFAULT_AGENT_MAX_HOPS = 6
-const DEFAULT_AGENT_SEND_TIMEOUT_MS = 120_000
-
 function agentMaxHops(): number {
-  const raw = Number(process.env.BIU_AGENT_MAX_HOPS)
-  return Number.isInteger(raw) && raw > 0 ? Math.min(raw, 32) : DEFAULT_AGENT_MAX_HOPS
+  return getSessionsEnvConfig().agentMaxHops
 }
 
 function agentSendTimeoutMs(): number {
-  const raw = process.env.BIU_AGENT_SEND_TIMEOUT_MS
-  if (raw === undefined || raw === '') return DEFAULT_AGENT_SEND_TIMEOUT_MS
-  const n = Number(raw)
-  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_AGENT_SEND_TIMEOUT_MS
+  return getSessionsEnvConfig().agentSendTimeoutMs
 }
 
 type SessionRecordLike = {

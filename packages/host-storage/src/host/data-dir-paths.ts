@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { getStorageEnvConfig } from '@biu/host-runtime'
 import {
   DATA_DIR_NAME,
   LEGACY_DATA_DIR_NAME,
@@ -33,7 +34,7 @@ type InitializedDataDirEntry = {
   checkedAt: number
 }
 
-const DEFAULT_DATA_DIR_REVALIDATE_MS = 5_000
+const INITIALIZED_DATA_DIRS_MAX = 256
 const initializedDataDirs = new Map<string, InitializedDataDirEntry>()
 const LEGACY_SQLITE_NAMES = ['pages.sqlite', 'tasks.sqlite', 'sessions.sqlite', 'file-system.sqlite']
 
@@ -54,13 +55,7 @@ export function getDataDirInitializer(): ((parent: string) => string) | null {
 }
 
 function dataDirRevalidateMs(): number {
-  const raw = process.env.BIU_DATA_DIR_REVALIDATE_MS
-  if (raw !== undefined && raw !== '') {
-    const parsed = Number(raw)
-    if (Number.isFinite(parsed) && parsed >= 0) return parsed
-  }
-  if (isVitestRuntime()) return 0
-  return DEFAULT_DATA_DIR_REVALIDATE_MS
+  return getStorageEnvConfig().dataDirRevalidateMs
 }
 
 export function invalidateDataDirCache(parent?: string): void {
@@ -104,7 +99,10 @@ export function rememberInitializedDataDir(parent: string, dir: string): void {
   if (snap === undefined) return
   const key = resolve(parent)
   initializedDataDirs.delete(key)
-  if (initializedDataDirs.size >= 256) initializedDataDirs.delete(initializedDataDirs.keys().next().value!)
+  if (initializedDataDirs.size >= INITIALIZED_DATA_DIRS_MAX) {
+    const oldest = initializedDataDirs.keys().next().value
+    if (oldest !== undefined) initializedDataDirs.delete(oldest)
+  }
   initializedDataDirs.set(key, {
     ...snap,
     checkedAt: Date.now(),
@@ -124,6 +122,8 @@ export function dataDir(parent = dataHome()): string {
   const key = resolve(parent)
   const entry = initializedDataDirs.get(key)
   if (entry !== undefined) {
+    initializedDataDirs.delete(key)
+    initializedDataDirs.set(key, entry)
     const now = Date.now()
     const ttl = dataDirRevalidateMs()
     if (ttl > 0 && now - entry.checkedAt < ttl) return dest
@@ -173,7 +173,7 @@ export function eventsSqlitePath(parent = dataHome()): string {
 export const globalEventsSqlitePath = eventsSqlitePath
 
 function isWorkspaceShardingEnabledPure(): boolean {
-  return process.env.BIU_WORKSPACE_SHARDING !== '0'
+  return getStorageEnvConfig().workspaceSharding
 }
 
 function workspaceDirForBasePure(baseSqlitePath: string, workspaceId: string): string {
@@ -222,10 +222,11 @@ export function scopedEventsSqlitePath(workspaceId = currentRequestWorkspaceId()
 const RESERVED_HOST_PROFILES = new Set(['desktop', 'cloud-api', 'cloud-worker', 'all'])
 
 export function profilePath(parent = dataHome()): string {
-  const explicit = process.env.BIU_USER_PROFILE_PATH?.trim()
-  if (explicit) return explicit
-  const legacy = process.env.BIU_PROFILE?.trim()
-  if (legacy && !RESERVED_HOST_PROFILES.has(legacy.toLowerCase())) return legacy
+  const storageEnv = getStorageEnvConfig()
+  if (storageEnv.userProfilePath) return storageEnv.userProfilePath
+  if (storageEnv.profile && !RESERVED_HOST_PROFILES.has(storageEnv.profile.toLowerCase())) {
+    return storageEnv.profile
+  }
   return dataPath(parent, 'profile.json')
 }
 

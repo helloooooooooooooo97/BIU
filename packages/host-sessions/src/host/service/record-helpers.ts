@@ -1,6 +1,7 @@
 import { basename, isAbsolute, resolve } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
 import { platform } from 'node:os'
+import { getSessionsEnvConfig } from '@biu/host-runtime'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import { cloudUserWorkRoot, resolveCloudFolderPhysical } from '@biu/host-runtime/cloud-folders'
 import type {
@@ -50,18 +51,15 @@ export interface SessionEventsSlice {
 }
 
 export function sessionCacheMaxEntries(): number {
-  const raw = Number(process.env.BIU_SESSION_CACHE_MAX)
-  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_SESSION_CACHE
+  return getSessionsEnvConfig().sessionCacheMax
 }
 
 export function sessionCacheMaxBytes(): number {
-  const raw = Number(process.env.BIU_SESSION_CACHE_MAX_BYTES)
-  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_MAX_SESSION_CACHE_BYTES
+  return getSessionsEnvConfig().sessionCacheMaxBytes
 }
 
 export function summaryCacheMaxEntries(): number {
-  const raw = Number(process.env.BIU_SESSION_SUMMARY_CACHE_MAX)
-  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_SUMMARY_CACHE
+  return getSessionsEnvConfig().sessionSummaryCacheMax
 }
 
 export function cloneSummary(summary: SessionSummary): SessionSummary {

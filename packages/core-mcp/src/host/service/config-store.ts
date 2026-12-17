@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import type { Context } from 'cordis'
 import { BoundedMap } from '@biu/web-client/cache'
+import { getMcpEnvConfig } from '@biu/host-runtime'
 import {
   currentAccountId,
   currentRequestWorkspaceId,
@@ -53,7 +54,7 @@ export class McpConfigStore {
   private configPathOverride: string | null
 
   constructor(private readonly ctx: Context) {
-    this.configPathOverride = process.env.BIU_MCP_CONFIG || null
+    this.configPathOverride = getMcpEnvConfig().configPath || null
     this.defaultServers.set('echo', echoState())
     this.allBuckets.add(this.defaultServers)
     this.tenantServers = new TenantStateMap(ctx, {

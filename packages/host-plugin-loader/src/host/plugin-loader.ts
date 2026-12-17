@@ -122,7 +122,7 @@ export function allConfiguredEntries(root: string): CordisPluginEntry[] {
   return [...(config.host ?? []), ...(config.web ?? []), ...(config.plugins ?? [])]
 }
 
-const WORKSPACE_PKG_INDEX_CACHE_MAX = 32
+const WORKSPACE_PKG_INDEX_CACHE_MAX = 128
 const workspacePkgIndexCache = new Map<string, { mtimeMs: number; index: Map<string, WorkspacePackageMeta> }>()
 
 function readWorkspacePackageIndex(root: string): Map<string, WorkspacePackageMeta> {
@@ -135,7 +135,11 @@ function readWorkspacePackageIndex(root: string): Map<string, WorkspacePackageMe
     return new Map()
   }
   const cached = workspacePkgIndexCache.get(root)
-  if (cached && cached.mtimeMs === mtimeMs) return cached.index
+  if (cached && cached.mtimeMs === mtimeMs) {
+    workspacePkgIndexCache.delete(root)
+    workspacePkgIndexCache.set(root, cached)
+    return cached.index
+  }
   const map = new Map<string, WorkspacePackageMeta>()
   for (const dir of readdirSync(base)) {
     const pkgDir = join(base, dir)
@@ -154,6 +158,7 @@ function readWorkspacePackageIndex(root: string): Map<string, WorkspacePackageMe
       /* skip corrupt package.json */
     }
   }
+  workspacePkgIndexCache.delete(root)
   if (workspacePkgIndexCache.size >= WORKSPACE_PKG_INDEX_CACHE_MAX) {
     const oldest = workspacePkgIndexCache.keys().next().value
     if (oldest !== undefined) workspacePkgIndexCache.delete(oldest)

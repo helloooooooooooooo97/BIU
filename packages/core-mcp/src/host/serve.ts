@@ -3,6 +3,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { FILE_TOOL_NAMES, runWithToolPolicy, type ToolExecutionMode } from '@biu/host-tools'
+import { getMcpEnvConfig } from '@biu/host-runtime'
 import {
   currentAccountId,
   currentMcpTenant,
@@ -203,7 +204,7 @@ export function applyHostServer(ctx: Context) {
   let tokenPromise: Promise<string> | null = null
 
   async function ensureTokenAsync(): Promise<string> {
-    const fromEnv = String(process.env.BIU_MCP_TOKEN ?? '').trim()
+    const fromEnv = getMcpEnvConfig().token
     if (fromEnv) {
       token = fromEnv
       tokenLoaded = true
