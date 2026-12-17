@@ -60,7 +60,7 @@ export class McpConfigStore {
     this.tenantServers = new TenantStateMap(ctx, {
       onDispose: (bucket) => {
         this.allBuckets.delete(bucket)
-        for (const state of bucket.values()) void state.connection?.close()
+        for (const state of bucket.values()) void state.connection?.close().catch(() => undefined)
       },
     })
   }
@@ -287,7 +287,7 @@ export class McpConfigStore {
     for (const [id, state] of [...bucket.entries()]) {
       if (state.builtin) continue
       if (!shared.has(id)) {
-        void state.connection?.close()
+        void state.connection?.close().catch(() => undefined)
         bucket.delete(id)
       }
     }
@@ -301,7 +301,7 @@ export class McpConfigStore {
         )
         existing.config = cloneServerConfig(config)
         if (dialChanged && existing.connection) {
-          void existing.connection.close()
+          void existing.connection.close().catch(() => undefined)
           existing.connection = undefined
           existing.tools = []
           existing.status = 'idle'

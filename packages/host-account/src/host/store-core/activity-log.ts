@@ -86,14 +86,14 @@ export class ActivityLogBuffer {
     }
 
     if (this.pendingActivityLog.length >= ACTIVITY_FLUSH_BATCH_SIZE) {
-      void this.flushActivityLogAsync()
+      void this.flushActivityLogAsync().catch(() => undefined)
       return
     }
     if (!this.activityFlushTimer) {
       this.activityFlushTimer = setTimeout(() => {
         this.activityFlushTimer = null
         this.host.runInBackgroundContext('account:activity-flush', () => {
-          void this.flushActivityLogAsync()
+          void this.flushActivityLogAsync().catch(() => undefined)
         })
       }, ACTIVITY_FLUSH_MS)
       this.activityFlushTimer.unref?.()

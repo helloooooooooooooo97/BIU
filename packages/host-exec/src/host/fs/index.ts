@@ -153,7 +153,7 @@ const DEFAULT_FS_LIST_LIMIT = 200
 export function apply(ctx: Context, config: { root?: string } = {}) {
   const root = config.root ?? process.env.CORDIS_WORKSPACE ?? join(process.cwd(), '.workspace')
   const fs = new FsService(ctx, root)
-  void mkdir(root, { recursive: true })
+  void mkdir(root, { recursive: true }).catch(() => undefined)
   ctx.tools.register({
     name: 'fs_read',
     description: '读取工作区内文件（若 Session 已绑定项目路径，则为该目录）。默认最多返回 32KB 防止上下文溢出；大文件建议传 view_range=[start, end]（1-based，end=-1 到末尾）或 max_bytes。',

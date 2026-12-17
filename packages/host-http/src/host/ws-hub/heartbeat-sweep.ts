@@ -257,7 +257,7 @@ export class WsHeartbeatSweeper {
     this.accessCache.clearTokensForAccount(accountId)
     const store = getAccountPort(this.ctx)?.store
     if (typeof store?.accountByTokenAsync === 'function') {
-      void this.disconnectRevokedSessionsAsync(accountId)
+      void this.disconnectRevokedSessionsAsync(accountId).catch(() => undefined)
     }
   }
 

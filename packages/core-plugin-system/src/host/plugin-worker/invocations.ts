@@ -156,7 +156,7 @@ export function sendWorkerInvocation(
       const err = new PluginWorkerRpcTimeoutError(deps.pluginId, operation, timeoutMs)
       reject(err)
       // Probe event-loop liveness: if worker is frozen (e.g. while(true){}), terminate it cleanly.
-      void probeWorkerLivenessOrFault(deps, operation)
+      void probeWorkerLivenessOrFault(deps, operation).catch(() => undefined)
     }, timeoutMs)
     timer.unref?.()
     deps.pendingInvocations.set(id, { resolve, reject, timer, operation })

@@ -288,7 +288,9 @@ export class WsBroadcaster {
             (typeof accountStore?.canReadRecordAsync === 'function' ||
               typeof accountStore?.recordAccessAsync === 'function')
           ) {
-            void this.deliverSessionBroadcastAsync(workspaceId, sessionId, accountId, sendTracked, obs)
+            void this.deliverSessionBroadcastAsync(workspaceId, sessionId, accountId, sendTracked, obs).catch(
+              () => undefined,
+            )
             if (this.registry.unboundSockets.size > 0) {
               for (const socket of this.registry.unboundSockets) sendIfEligible(socket)
             }
