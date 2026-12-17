@@ -71,7 +71,7 @@ export const ChannelRunInspector = memo(function ChannelRunInspector(props: Chan
       <div className="flex items-center gap-2.5 rounded-[var(--biu-radius-lg)] bg-(--biu-color-bg-subtle) p-3">
         <SidebarMascot
           size={26}
-          sessionId={run.agentId}
+          agentId={run.agentId}
           identity={resolveSessionMascot(run.agentId, run.agentMascot)}
           busy={run.status === 'running' || run.status === 'queued'}
           animate={false}

@@ -1,7 +1,7 @@
 import { Service, type Context } from 'cordis'
 import type { SpawnResult } from './index.ts'
 import { posixShellArgv, describeHostRuntime, hostShellKind } from './posix-shell.ts'
-import { currentSessionId } from '@biu/host-sessions/scope'
+import { currentAgentId } from '@biu/host-sessions/scope'
 import { getExecEnvConfig } from '@biu/host-runtime'
 import { resolveExecutionRoot } from '@biu/host-runtime/cloud-folders'
 import { dataHome } from '@biu/host-runtime/data-paths'
@@ -116,8 +116,8 @@ export function apply(ctx: Context) {
         stdout: maxChars ? truncateMiddle(result.stdout, maxChars) : result.stdout,
         stderr: maxChars ? truncateMiddle(result.stderr, maxChars) : result.stderr,
       }
-      const sessionId = currentSessionId()
-      if (!sessionId) return base
+      const agentId = currentAgentId()
+      if (!agentId) return base
 
       const workspaceRoot = resolveExecutionRoot(ctx)
       const mapVirtualPath = (p: string) =>
@@ -136,7 +136,7 @@ export function apply(ctx: Context) {
 
       try {
         const artifacts = await ingestSessionImages({
-          sessionId,
+          agentId,
           candidates,
           workspaceRoot,
           baseDir: dataHome(),

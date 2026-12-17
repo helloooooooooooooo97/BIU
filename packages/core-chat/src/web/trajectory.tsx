@@ -20,15 +20,15 @@ import { CHAT_I18N_NS, tChat } from './locales/index.ts'
 
 type TagTone = 'user' | 'assistant' | 'tool' | 'system' | 'turn' | 'step'
 
-async function loadEventDetail(sessionId: string, seq: number): Promise<SessionEvent | null> {
-  const res = await apiFetch(`/api/agents/${sessionId}/events/${seq}`)
+async function loadEventDetail(agentId: string, seq: number): Promise<SessionEvent | null> {
+  const res = await apiFetch(`/api/agents/${agentId}/events/${seq}`)
   if (!res.ok) throw new Error(tChat('traj.loadEventFailed', { status: res.status }))
   const body = (await res.json()) as { event?: SessionEvent }
   return body.event ?? null
 }
 
-async function loadEventRequest(sessionId: string, seq: number): Promise<{ messages: DerivedMessage[]; toolsTokens: number }> {
-  const res = await apiFetch(`/api/agents/${sessionId}/events/${seq}/request`)
+async function loadEventRequest(agentId: string, seq: number): Promise<{ messages: DerivedMessage[]; toolsTokens: number }> {
+  const res = await apiFetch(`/api/agents/${agentId}/events/${seq}/request`)
   if (!res.ok) throw new Error(tChat('traj.loadRequestFailed', { status: res.status }))
   const body = (await res.json()) as { messages?: DerivedMessage[]; toolsTokens?: number }
   return {
@@ -82,7 +82,7 @@ const TRAJ_NEAR_BOTTOM_PX = 96
 
 async function loadTrajectoryEventDetailBundle(
   sessionView: SessionViewService | undefined,
-  sessionId: string | null,
+  agentId: string | null,
   selectedSeq: number,
   isCancelled: () => boolean,
   onEvent: (event: SessionEvent | null) => void,
@@ -92,16 +92,16 @@ async function loadTrajectoryEventDetailBundle(
   try {
     const event = sessionView
       ? await sessionView.fetchEventDetail(selectedSeq)
-      : sessionId
-        ? await loadEventDetail(sessionId, selectedSeq)
+      : agentId
+        ? await loadEventDetail(agentId, selectedSeq)
         : null
     if (isCancelled()) return
     onEvent(event)
     if (event?.type === 'assistant/message') {
       const request = sessionView
         ? await sessionView.fetchEventRequest(selectedSeq)
-        : sessionId
-          ? await loadEventRequest(sessionId, selectedSeq)
+        : agentId
+          ? await loadEventRequest(agentId, selectedSeq)
           : { messages: [], toolsTokens: 0 }
       if (!isCancelled()) onRequest(request)
     }
@@ -117,7 +117,7 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
   const sessionSource = sessionView ?? useSessionView
   const rows = useSessionViewValue(sessionSource, (state) => state.trajectory)
   const focusCallId = useSessionViewValue(sessionSource, (state) => state.focusCallId)
-  const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
+  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
   const trajectoryHasMore = useSessionViewValue(sessionSource, (state) => state.trajectoryHasMore)
   const trajectoryLoading = useSessionViewValue(sessionSource, (state) => state.trajectoryLoading)
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null)
@@ -141,7 +141,7 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
 
   useEffect(() => {
     stickToBottomRef.current = true
-  }, [sessionId])
+  }, [agentId])
 
   useEffect(() => {
     const el = listRef.current
@@ -156,7 +156,7 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
     return () => {
       el.removeEventListener('scroll', onScroll)
     }
-  }, [sessionId, rows.length > 0])
+  }, [agentId, rows.length > 0])
 
   const sticksKey = `${rows.length}:${groups.length}`
 
@@ -200,7 +200,7 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
       () =>
         loadTrajectoryEventDetailBundle(
           sessionView,
-          sessionId,
+          agentId,
           selectedSeq,
           () => cancelled,
           setDetailEvent,
@@ -214,9 +214,9 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
     return () => {
       cancelled = true
     }
-  }, [selectedSeq, selectedRowKey, sessionId, sessionView])
+  }, [selectedSeq, selectedRowKey, agentId, sessionView])
 
-  if (!sessionId) {
+  if (!agentId) {
     return (
       <div className="traj-empty">
         <p className="traj-empty-title">{t('traj.noSessionTitle')}</p>

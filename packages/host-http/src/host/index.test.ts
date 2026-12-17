@@ -326,14 +326,18 @@ test('online HTTP and WebSocket enforce account and workspace boundaries', async
       })
     const [ada, bob] = await Promise.all([connect('ada-token', 'ws-a'), connect('bob-token', 'ws-b')])
     const inferredSessionMessage = new Promise<string>((resolve) => ada.once('message', (raw) => resolve(String(raw))))
-    ctx.http.broadcast('session', { sessionId: 'session-a', event: { type: 'done' } })
-    assert.match(await inferredSessionMessage, /"session-a"/)
+    ctx.http.broadcast('session', { agentId: 'session-a', event: { type: 'done' } })
+    assert.match(await inferredSessionMessage, /"agentId":"session-a"/)
     const inferredAgentMessage = new Promise<string>((resolve) => ada.once('message', (raw) => resolve(String(raw))))
-    ctx.http.broadcast('agent', { sessionId: 'session-a', status: 'running' })
+    ctx.http.broadcast('agent', { agentId: 'session-a', status: 'running' })
     assert.match(await inferredAgentMessage, /"running"/)
     const inferredInboxMessage = new Promise<string>((resolve) => ada.once('message', (raw) => resolve(String(raw))))
-    ctx.http.broadcast('inbox', { sessionId: 'session-a', inbox: [] })
+    ctx.http.broadcast('inbox', { agentId: 'session-a', inbox: [] })
     assert.match(await inferredInboxMessage, /"inbox"/)
+    // Legacy plugin defensive fallback: sessionId is resolved and normalized to emit agentId canonically
+    const legacyFallbackMessage = new Promise<string>((resolve) => ada.once('message', (raw) => resolve(String(raw))))
+    ctx.http.broadcast('approval', { sessionId: 'session-a', pending: true })
+    assert.match(await legacyFallbackMessage, /"agentId":"session-a"/)
     const adaMessage = new Promise<string>((resolve) => ada.once('message', (raw) => resolve(String(raw))))
     let bobReceived = false
     bob.once('message', () => {
@@ -537,9 +541,9 @@ test('shared cloud agent broadcasts session events to authorized collaborators b
     otherWs.once('message', () => {
       otherReceived = true
     })
-    ctx.http.broadcast('session', { sessionId: 's-shared', event: { type: 'assistant/chunk', seq: 5, text: 'hi' } })
-    assert.match(await ownerGot, /"s-shared"/)
-    assert.match(await collabGot, /"s-shared"/)
+    ctx.http.broadcast('session', { agentId: 's-shared', event: { type: 'assistant/chunk', seq: 5, text: 'hi' } })
+    assert.match(await ownerGot, /"agentId":"s-shared"/)
+    assert.match(await collabGot, /"agentId":"s-shared"/)
     await new Promise((resolve) => setTimeout(resolve, 25))
     assert.equal(otherReceived, false)
     ownerWs.close()

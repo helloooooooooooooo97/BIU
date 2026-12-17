@@ -40,7 +40,7 @@ export function broadcastDatabaseEvent(
       payload,
       workspaceId: workspaceId ?? '',
       accountId: accountId ?? '',
-      sessionId: '',
+      agentId: '',
     })
     if (pending && typeof (pending as Promise<void>).catch === 'function') {
       ;(pending as Promise<void>).catch((err) => {

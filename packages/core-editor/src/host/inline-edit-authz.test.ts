@@ -49,15 +49,15 @@ test('runInlineEdit enforces session ownership in cloud RBAC mode before calling
 
   // Unauthenticated caller -> rejected
   await assert.rejects(
-    () => runInlineEdit(ctx, { instruction: 'fix typo', selection: 'helo', sessionId: 'sess-owned' }),
+    () => runInlineEdit(ctx, { instruction: 'fix typo', selection: 'helo', agentId: 'sess-owned' }),
     /需要登录/,
   )
 
-  // Cross-tenant sessionId -> rejected before LLM or append
+  // Cross-tenant agentId -> rejected before LLM or append
   await runWithAccount('acc-a', () =>
     runWithRequestWorkspace('ws-a', async () => {
       await assert.rejects(
-        () => runInlineEdit(ctx, { instruction: 'inject', selection: 'hi', sessionId: 'sess-other' }),
+        () => runInlineEdit(ctx, { instruction: 'inject', selection: 'hi', agentId: 'sess-other' }),
         /无权访问目标会话/,
       )
     }),
@@ -65,10 +65,10 @@ test('runInlineEdit enforces session ownership in cloud RBAC mode before calling
   assert.equal(llmCalls, 0)
   assert.deepEqual(appendedSessions, [])
 
-  // Owned sessionId in matching workspace -> allowed
+  // Owned agentId in matching workspace -> allowed
   const output = await runWithAccount('acc-a', () =>
     runWithRequestWorkspace('ws-a', () =>
-      runInlineEdit(ctx, { instruction: 'fix typo', selection: 'helo', sessionId: 'sess-owned' }),
+      runInlineEdit(ctx, { instruction: 'fix typo', selection: 'helo', agentId: 'sess-owned' }),
     ),
   )
   assert.equal(output, 'edited result')
@@ -134,7 +134,7 @@ test('runInlineEdit rejects read-only viewer with 403 and prevents appending to 
   await runWithAccount('acc-viewer', () =>
     runWithRequestWorkspace('ws-a', async () => {
       await assert.rejects(
-        () => runInlineEdit(ctx, { instruction: 'inject', selection: 'hi', sessionId: 'sess-shared' }),
+        () => runInlineEdit(ctx, { instruction: 'inject', selection: 'hi', agentId: 'sess-shared' }),
         (err: unknown) => {
           assert.ok(err instanceof Error)
           assert.match(err.message, /无权访问目标会话/)
@@ -150,7 +150,7 @@ test('runInlineEdit rejects read-only viewer with 403 and prevents appending to 
   // Editor with resource:update on sess-shared -> allowed to run and append
   const editorOut = await runWithAccount('acc-editor', () =>
     runWithRequestWorkspace('ws-a', () =>
-      runInlineEdit(ctx, { instruction: 'polish', selection: 'hi', sessionId: 'sess-shared' }),
+      runInlineEdit(ctx, { instruction: 'polish', selection: 'hi', agentId: 'sess-shared' }),
     ),
   )
   assert.equal(editorOut, 'edited result')
@@ -189,7 +189,7 @@ test('runInlineEdit fallback store without authorization rejects non-owner viewe
   await runWithAccount('acc-viewer', () =>
     runWithRequestWorkspace('ws-a', async () => {
       await assert.rejects(
-        () => runInlineEdit(ctx, { instruction: 'inject', selection: 'hi', sessionId: 'sess-shared' }),
+        () => runInlineEdit(ctx, { instruction: 'inject', selection: 'hi', agentId: 'sess-shared' }),
         (err: unknown) => (err as { status?: number })?.status === 403,
       )
     }),

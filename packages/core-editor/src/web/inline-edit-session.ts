@@ -5,7 +5,7 @@ type SessionListEntry = {
 }
 
 export type InlineEditSessionViewLike = {
-  get?: () => { sessionId?: string | null; sessions?: SessionListEntry[] }
+  get?: () => { agentId?: string | null; sessions?: SessionListEntry[] }
   subscribe?: (fn: () => void) => () => void
 }
 

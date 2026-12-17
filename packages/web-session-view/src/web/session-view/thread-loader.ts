@@ -35,16 +35,16 @@ export class SessionThreadLoader {
     this.loadGen += 1
   }
 
-  isThreadHydrated(sessionId: string): boolean {
-    return this.hydratedThreads.has(sessionId)
+  isThreadHydrated(agentId: string): boolean {
+    return this.hydratedThreads.has(agentId)
   }
 
-  unmarkThreadHydrated(sessionId: string) {
-    this.hydratedThreads.delete(sessionId)
+  unmarkThreadHydrated(agentId: string) {
+    this.hydratedThreads.delete(agentId)
   }
 
-  getInflightRevalidate(sessionId: string): Promise<void> | undefined {
-    return this.inflightRevalidate.get(sessionId)
+  getInflightRevalidate(agentId: string): Promise<void> | undefined {
+    return this.inflightRevalidate.get(agentId)
   }
 
   private inspectorFromPayload(body: SessionPayload) {
@@ -52,34 +52,34 @@ export class SessionThreadLoader {
   }
 
   private rememberSessionInspector(
-    sessionId: string,
+    agentId: string,
     inspector: SessionInspectorBind | undefined,
     goal?: SessionGoal,
   ) {
     const sessions = this.host
       .getState()
-      .sessions.map((item) => (item.id === sessionId ? { ...item, inspector, goal } : item))
+      .sessions.map((item) => (item.id === agentId ? { ...item, inspector, goal } : item))
     return { sessionInspector: inspector, inspectorReady: true as const, sessions }
   }
 
   private swapToUncachedSession(
-    sessionId: string,
+    agentId: string,
     view: ConversationView,
     listedProject: SessionListItem['project'],
   ) {
     const state = this.host.getState()
-    this.hydratedThreads.delete(sessionId)
-    const hasPrevious = Boolean(state.sessionId && (state.nodes.length > 0 || state.events.length > 0))
+    this.hydratedThreads.delete(agentId)
+    const hasPrevious = Boolean(state.agentId && (state.nodes.length > 0 || state.events.length > 0))
     this.host.setHoldPreviousThread(hasPrevious)
     this.host.replace({
-      sessionId,
+      agentId,
       ...(hasPrevious ? {} : { events: [], nodes: [], hasMoreOlder: false, totalTurns: 0 }),
       trajectory: [],
       project: listedProject,
       view,
       focusCallId: view === 'chat' ? undefined : state.focusCallId,
       error: undefined,
-      ...this.host.busyFlagsFor(sessionId),
+      ...this.host.busyFlagsFor(agentId),
       loadingOlder: false,
       trajectoryHasMore: false,
       trajectoryLoading: false,
@@ -88,36 +88,36 @@ export class SessionThreadLoader {
     })
   }
 
-  async load(sessionId: string, options: { view?: ConversationView; wait?: boolean } = {}) {
+  async load(agentId: string, options: { view?: ConversationView; wait?: boolean } = {}) {
     this.host.flushChunkFrame()
     const state = this.host.getState()
     const view = options.view ?? state.view
     const wait = options.wait === true
-    const switching = Boolean(state.sessionId && state.sessionId !== sessionId)
+    const switching = Boolean(state.agentId && state.agentId !== agentId)
     if (switching) this.stashCurrent()
 
-    const cached = this.host.cache.get(sessionId)
+    const cached = this.host.cache.get(agentId)
     const cacheReady = Boolean(cached && cached.nodes.length)
-    const needSwap = this.host.getState().sessionId !== sessionId
-    const listedProject = this.host.getState().sessions.find((item) => item.id === sessionId)?.project
+    const needSwap = this.host.getState().agentId !== agentId
+    const listedProject = this.host.getState().sessions.find((item) => item.id === agentId)?.project
 
     // 路由切换（含空会话 / 冷启动）：立刻换壳，网络只后台校对，绝不 await
     if (!wait) {
       if (cacheReady && cached) {
-        this.touchCache(sessionId)
+        this.touchCache(agentId)
         this.loadGen += 1
         if (needSwap) this.host.bumpTrajectoryGen()
-        this.applyCached(sessionId, cached, view)
+        this.applyCached(agentId, cached, view)
         if (this.host.wantsTrajectory(view)) void this.host.ensureTrajectory()
-        void this.revalidate(sessionId, view)
+        void this.revalidate(agentId, view)
         return
       }
       if (needSwap) {
         this.loadGen += 1
         this.host.bumpTrajectoryGen()
-        this.swapToUncachedSession(sessionId, view, listedProject)
+        this.swapToUncachedSession(agentId, view, listedProject)
         if (this.host.wantsTrajectory(view)) void this.host.ensureTrajectory()
-        void this.revalidate(sessionId, view)
+        void this.revalidate(agentId, view)
         return
       }
     }
@@ -127,54 +127,54 @@ export class SessionThreadLoader {
     if (needSwap) {
       this.host.bumpTrajectoryGen()
       if (cacheReady && cached) {
-        this.touchCache(sessionId)
-        this.applyCached(sessionId, cached, view)
+        this.touchCache(agentId)
+        this.applyCached(agentId, cached, view)
       } else {
-        this.swapToUncachedSession(sessionId, view, listedProject)
+        this.swapToUncachedSession(agentId, view, listedProject)
       }
     }
-    await this.revalidate(sessionId, view)
+    await this.revalidate(agentId, view)
     if (this.host.wantsTrajectory(view)) await this.host.ensureTrajectory()
   }
 
-  revalidate(sessionId: string, view: ConversationView): Promise<void> {
-    const task = this.runRevalidate(sessionId, view).finally(() => {
-      if (this.inflightRevalidate.get(sessionId) === task) {
-        this.inflightRevalidate.delete(sessionId)
+  revalidate(agentId: string, view: ConversationView): Promise<void> {
+    const task = this.runRevalidate(agentId, view).finally(() => {
+      if (this.inflightRevalidate.get(agentId) === task) {
+        this.inflightRevalidate.delete(agentId)
       }
     })
-    this.inflightRevalidate.set(sessionId, task)
+    this.inflightRevalidate.set(agentId, task)
     return task
   }
 
   /** 静默拉取并套用；若当前会话已有已落盘事件则发 afterSeq 增量追赶，服务端返回全量时自动回退。 */
-  private async runRevalidate(sessionId: string, view: ConversationView) {
+  private async runRevalidate(agentId: string, view: ConversationView) {
     const gen = this.loadGen
     try {
       const stateAtStart = this.host.getState()
       const canIncremental =
-        stateAtStart.sessionId === sessionId &&
+        stateAtStart.agentId === agentId &&
         !stateAtStart.switchingSession &&
         stateAtStart.events.length > 0
       const afterSeq = canIncremental ? latestPersistedSessionSeq(stateAtStart.events) : undefined
       let got: { status: number; body: SessionPayload } | null
       if (afterSeq != null) {
-        const res = await apiFetch(`/api/agents/${sessionId}?turns=${SESSION_TAIL_TURNS}&afterSeq=${afterSeq}`)
+        const res = await apiFetch(`/api/agents/${agentId}?turns=${SESSION_TAIL_TURNS}&afterSeq=${afterSeq}`)
         const parsed = (await res.json().catch(() => ({}))) as SessionPayload
         got = { status: res.status, body: parsed }
       } else {
-        got = await getSessionTurns<SessionPayload>(sessionId)
+        got = await getSessionTurns<SessionPayload>(agentId)
       }
-      if (gen !== this.loadGen || this.host.getState().sessionId !== sessionId) return
+      if (gen !== this.loadGen || this.host.getState().agentId !== agentId) return
       if (!got) return
       if (got.status !== 200) {
-        if (got.status === 404) await this.host.leaveMissingSession(sessionId)
+        if (got.status === 404) await this.host.leaveMissingSession(agentId)
         return
       }
       const body = got.body
-      if (gen !== this.loadGen || this.host.getState().sessionId !== sessionId) return
-      const wasHydrated = this.hydratedThreads.has(sessionId)
-      this.hydratedThreads.add(sessionId)
+      if (gen !== this.loadGen || this.host.getState().agentId !== agentId) return
+      const wasHydrated = this.hydratedThreads.has(agentId)
+      this.hydratedThreads.add(agentId)
       const rawEvents = Array.isArray(body.events) ? body.events : []
       const isIncremental =
         afterSeq != null &&
@@ -193,26 +193,26 @@ export class SessionThreadLoader {
         const hasMoreOlder = typeof body.hasMore === 'boolean' ? body.hasMore : current.hasMoreOlder
         const totalTurns = typeof body.totalTurns === 'number' ? body.totalTurns : current.totalTurns
         const project = body.project !== undefined ? body.project : current.project
-        this.putCache(sessionId, {
+        this.putCache(agentId, {
           events,
           nodes,
           project,
           hasMoreOlder,
           totalTurns,
         })
-        const busyPatch = this.host.reconcileBusyFromDetail(sessionId, body, events)
+        const busyPatch = this.host.reconcileBusyFromDetail(agentId, body, events)
         if (!deltaEvents.length) {
           this.host.replace({
             ...(project !== current.project ? { project } : {}),
             ...(totalTurns !== current.totalTurns ? { totalTurns } : {}),
             ...(hasMoreOlder !== current.hasMoreOlder ? { hasMoreOlder } : {}),
             ...busyPatch,
-            ...this.rememberSessionInspector(sessionId, this.inspectorFromPayload(body), body.config?.goal),
+            ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal),
           })
           return
         }
         this.host.replace({
-          sessionId: body.id || sessionId,
+          agentId: body.id || agentId,
           events,
           nodes,
           project,
@@ -222,11 +222,11 @@ export class SessionThreadLoader {
           switchingSession: false,
           error: undefined,
           ...busyPatch,
-          ...this.rememberSessionInspector(sessionId, this.inspectorFromPayload(body), body.config?.goal),
+          ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal),
         })
         this.host.setHoldPreviousThread(false)
         if (this.host.wantsTrajectory(view)) void this.host.ensureTrajectory()
-        void this.host.refreshInbox(sessionId)
+        void this.host.refreshInbox(agentId)
         return
       }
 
@@ -240,14 +240,14 @@ export class SessionThreadLoader {
         sameLen &&
         events.at(-1)?.seq === current.events.at(-1)?.seq &&
         events.at(-1)?.ts === current.events.at(-1)?.ts
-      this.putCache(sessionId, {
+      this.putCache(agentId, {
         events,
         nodes,
         project: body.project,
         hasMoreOlder,
         totalTurns,
       })
-      const busyPatch = this.host.reconcileBusyFromDetail(sessionId, body, events)
+      const busyPatch = this.host.reconcileBusyFromDetail(agentId, body, events)
       const unchangedHydratedEmpty = wasHydrated && events.length === 0 && current.events.length === 0
       // 切会话 hold 期间即使 tail「碰巧相同」也必须落地，否则会一直停在上一段画面
       if (
@@ -260,12 +260,12 @@ export class SessionThreadLoader {
         this.host.replace({
           nodes,
           ...busyPatch,
-          ...this.rememberSessionInspector(sessionId, this.inspectorFromPayload(body), body.config?.goal),
+          ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal),
         })
         return
       }
       this.host.replace({
-        sessionId: body.id || sessionId,
+        agentId: body.id || agentId,
         events,
         nodes,
         project: body.project,
@@ -275,22 +275,22 @@ export class SessionThreadLoader {
         switchingSession: false,
         error: undefined,
         ...busyPatch,
-        ...this.rememberSessionInspector(sessionId, this.inspectorFromPayload(body), body.config?.goal),
+        ...this.rememberSessionInspector(agentId, this.inspectorFromPayload(body), body.config?.goal),
       })
       this.host.setHoldPreviousThread(false)
       if (this.host.wantsTrajectory(view)) void this.host.ensureTrajectory()
-      void this.host.refreshInbox(sessionId)
+      void this.host.refreshInbox(agentId)
     } catch {
       /* 静默 */
     }
   }
 
-  private applyCached(sessionId: string, cached: SessionCacheEntry, view: ConversationView) {
+  private applyCached(agentId: string, cached: SessionCacheEntry, view: ConversationView) {
     const state = this.host.getState()
-    this.hydratedThreads.add(sessionId)
+    this.hydratedThreads.add(agentId)
     this.host.setHoldPreviousThread(false)
     this.host.replace({
-      sessionId,
+      agentId,
       events: cached.events,
       nodes: cached.nodes,
       trajectory: [],
@@ -298,8 +298,8 @@ export class SessionThreadLoader {
       view,
       focusCallId: view === 'chat' ? undefined : state.focusCallId,
       error: undefined,
-      inbox: sessionId === state.sessionId ? state.inbox : [],
-      ...this.host.busyFlagsFor(sessionId),
+      inbox: agentId === state.agentId ? state.inbox : [],
+      ...this.host.busyFlagsFor(agentId),
       hasMoreOlder: cached.hasMoreOlder,
       loadingOlder: false,
       trajectoryHasMore: false,
@@ -308,13 +308,13 @@ export class SessionThreadLoader {
       switchingSession: false,
       ...pendingInspectorPatch(),
     })
-    void this.host.refreshInbox(sessionId)
+    void this.host.refreshInbox(agentId)
   }
 
   stashCurrent() {
     this.host.flushChunkFrame()
     const state = this.host.getState()
-    const id = state.sessionId
+    const id = state.agentId
     if (!id || !state.nodes.length) return
     this.putCache(id, {
       events: state.events,

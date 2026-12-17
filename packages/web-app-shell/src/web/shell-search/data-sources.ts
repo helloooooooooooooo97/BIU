@@ -44,14 +44,15 @@ async function listKind(path: string, query: string, signal: AbortSignal) {
 }
 
 export async function postSearchHitAction(hit: SearchHit, action: SearchAction): Promise<boolean> {
-  const cornerSessionId = String(
-    document.querySelector('[data-testid="brand-corner-mascot"]')?.getAttribute('data-session-id') ?? '',
+  const cornerEl = document.querySelector('[data-testid="brand-corner-mascot"]')
+  const cornerAgentId = String(
+    cornerEl?.getAttribute('data-agent-id') ?? cornerEl?.getAttribute('data-session-id') ?? '',
   ).trim()
   const res = await callApiResult(FSDB_CONTRACTS.action, {
     body: {
       path: `${searchCollection(hit.kind)}/${hit.id}`,
       action: action.id,
-      ...(action.id === 'deliver' && cornerSessionId ? { args: { sessionId: cornerSessionId, wait: false } } : {}),
+      ...(action.id === 'deliver' && cornerAgentId ? { args: { agentId: cornerAgentId, wait: false } } : {}),
     },
     allowEmptyResponse: true,
   })

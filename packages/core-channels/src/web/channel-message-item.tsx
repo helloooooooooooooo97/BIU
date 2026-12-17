@@ -464,7 +464,7 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
             >
               <SidebarMascot
                 size={16}
-                sessionId={msg.senderId}
+                agentId={msg.senderId}
                 identity={resolveSessionMascot(msg.senderId, msg.senderMascot)}
                 animate={false}
                 title=""
@@ -508,7 +508,7 @@ export const ChannelMessageItem = memo(function ChannelMessageItem({
                 >
                   <SidebarMascot
                     size={13}
-                    sessionId={msg.viaAgentId}
+                    agentId={msg.viaAgentId}
                     identity={resolveSessionMascot(msg.viaAgentId, msg.viaAgentMascot)}
                     animate={false}
                     title=""

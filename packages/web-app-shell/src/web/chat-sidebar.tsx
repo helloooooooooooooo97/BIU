@@ -193,7 +193,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
 })
 
 export type ChatSidebarProps = {
-  routeSessionId: string | null
+  routeAgentId: string | null
   routeChannelId?: string | null
   useSessionView: ReturnType<typeof bindSessionView>
   sessionView: SessionViewService
@@ -209,7 +209,7 @@ export type ChatSidebarProps = {
  * 外框（品牌头、收起/展开、拖宽）由 Shell 的 ShellSidebarFrame 提供，这里只画列表本体。
  */
 export const ChatSidebar = memo(function ChatSidebar({
-  routeSessionId,
+  routeAgentId,
   routeChannelId,
   useSessionView,
   sessionView,
@@ -221,7 +221,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   const navigate = useNavigate()
   const sessionSource = sessionView ?? useSessionView
   const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
-  const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
+  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
   // 用签名订阅，避免 busySessions 对象引用抖动导致整栏重渲
   const busySignature = useSessionViewValue(sessionSource, (state) =>
     Object.keys(state.busySessions)
@@ -274,23 +274,23 @@ export const ChatSidebar = memo(function ChatSidebar({
   // 仅在「切到」另一会话时展开其所在组；列表刷新不会顶开用户刚折叠的组
   useLayoutEffect(() => {
     const prev = prevRouteSessionRef.current
-    prevRouteSessionRef.current = routeSessionId
-    if (!routeSessionId || prev === routeSessionId) return
+    prevRouteSessionRef.current = routeAgentId
+    if (!routeAgentId || prev === routeAgentId) return
     const group = sections
       .flatMap((section) => section.groups ?? [])
-      .find((item) => item.sessions.some((row) => row.id === routeSessionId))
+      .find((item) => item.sessions.some((row) => row.id === routeAgentId))
     if (!group) return
     expandProjectGroup(group.key)
-  }, [routeSessionId, sections, expandProjectGroup])
+  }, [routeAgentId, sections, expandProjectGroup])
 
   const popover = Boolean(popoverClose)
-  const highlightId = routeChannelId ? null : popover ? sessionId : routeSessionId
+  const highlightId = routeChannelId ? null : popover ? agentId : routeAgentId
   // 已经在主壳层里就直接换 session；独立工作台模式下保持工作台 URL 不变。
   const openSessionPath = useCallback(
     (id: string) => {
       if (isChatPagePath(window.location.pathname)) {
         if (getWorkbenchState().mode === 'independent') {
-          emitAppEvent('biu:open-session', { sessionId: id, keepUrl: true })
+          emitAppEvent('biu:open-session', { agentId: id, keepUrl: true })
         } else {
           navigate(sessionAppPath(id))
         }
@@ -327,14 +327,14 @@ export const ChatSidebar = memo(function ChatSidebar({
 
   const deleteChat = useCallback(
     (item: SessionListItem) => {
-      const wasActive = item.id === sessionId
+      const wasActive = item.id === agentId
       void sessionView.deleteSession(item.id).then(() => {
         if (popover || !wasActive) return
-        const next = sessionView.get().sessionId
+        const next = sessionView.get().agentId
         navigate(next ? sessionAppPath(next) : '/')
       })
     },
-    [navigate, popover, sessionId, sessionView],
+    [agentId, navigate, popover, sessionView],
   )
 
   const pinChat = useCallback(

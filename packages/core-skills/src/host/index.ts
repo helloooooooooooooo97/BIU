@@ -12,9 +12,9 @@ import {
 } from '@biu/host-storage/activation'
 import {
   currentAccountId,
+  currentAgentId,
   currentPromptLocale,
   currentRequestWorkspaceId,
-  currentSessionId,
   normalizePromptLocale,
 } from '@biu/host-runtime/data-paths'
 import {
@@ -412,26 +412,26 @@ export class SkillsService extends Service {
     return resolveViewerActivation('skill', bundle, legacy)
   }
 
-  resolveSkillAgentActivation(skill: SkillRecord, sessionId: string): EffectiveAgentActivation {
+  resolveSkillAgentActivation(skill: SkillRecord, agentId: string): EffectiveAgentActivation {
     const legacy = this.legacyEnabledForViewer(skill)
     return resolveAgentActivation('skill', emptyActivationBundle(), {
-      agentId: sessionId,
+      agentId,
       usePersonalOverride: true,
       legacyEnabled: legacy,
     })
   }
 
-  async resolveSkillAgentActivationAsync(skill: SkillRecord, sessionId: string): Promise<EffectiveAgentActivation> {
+  async resolveSkillAgentActivationAsync(skill: SkillRecord, agentId: string): Promise<EffectiveAgentActivation> {
     const legacy = await this.legacyEnabledForViewerAsync(skill)
     const ctx = await this.activationContextAsync()
     if (!ctx) {
       return resolveAgentActivation('skill', emptyActivationBundle(), {
-        agentId: sessionId,
+        agentId,
         usePersonalOverride: true,
         legacyEnabled: legacy,
       })
     }
-    const tenant = await ctx.account?.tenantForRecordAsync?.('/agents', sessionId)
+    const tenant = await ctx.account?.tenantForRecordAsync?.('/agents', agentId)
     const agentOwner = tenant?.accountId?.trim() || ctx.accountId
     const usePersonalOverride = ctx.accountId === 'local' || ctx.accountId === agentOwner
     const bundle =
@@ -443,7 +443,7 @@ export class SkillsService extends Service {
         agentOwnerAccountId: agentOwner,
       })) ?? emptyActivationBundle()
     return resolveAgentActivation('skill', bundle, {
-      agentId: sessionId,
+      agentId,
       usePersonalOverride,
       legacyEnabled: legacy,
     })
@@ -475,12 +475,12 @@ export class SkillsService extends Service {
   }
 
   listEnabled() {
-    const sessionId = currentSessionId()
+    const agentId = currentAgentId()
     const raw = this.activeStore()?.list() ?? []
     return raw
       .filter((skill) => {
         if (!skill.description.trim() || !this.canReadSkill(skill.id)) return false
-        if (sessionId) return this.resolveSkillAgentActivation(skill, sessionId).autoInject
+        if (agentId) return this.resolveSkillAgentActivation(skill, agentId).autoInject
         return this.resolveSkillViewerActivation(skill).enabled
       })
       .map((skill) => this.withAccountEnabled(skill))
@@ -488,13 +488,13 @@ export class SkillsService extends Service {
 
   async listEnabledAsync() {
     await this.primeUserEnabledScopeAsync()
-    const sessionId = currentSessionId()
+    const agentId = currentAgentId()
     const raw = (await this.activeStore()?.listAsync()) ?? []
     const out: Array<SkillRecord & { activationScope?: string }> = []
     for (const skill of raw) {
       if (!skill.description.trim() || !(await this.canReadSkillAsync(skill.id))) continue
-      const allowed = sessionId
-        ? (await this.resolveSkillAgentActivationAsync(skill, sessionId)).autoInject
+      const allowed = agentId
+        ? (await this.resolveSkillAgentActivationAsync(skill, agentId)).autoInject
         : (await this.resolveSkillViewerActivationAsync(skill)).enabled
       if (allowed) out.push(await this.withAccountEnabledAsync(skill))
     }
@@ -580,9 +580,9 @@ export class SkillsService extends Service {
   }
 
   private formatReadSkill(id: string, raw: SkillRecord) {
-    const sessionId = currentSessionId()
-    if (sessionId) {
-      const act = this.resolveSkillAgentActivation(raw, sessionId)
+    const agentId = currentAgentId()
+    if (agentId) {
+      const act = this.resolveSkillAgentActivation(raw, agentId)
       if (act.reason === 'agent-off') {
         throw new Error(`技能 ${id} 已在当前代理中停用`)
       }
@@ -599,9 +599,9 @@ export class SkillsService extends Service {
   }
 
   private async formatReadSkillAsync(id: string, raw: SkillRecord) {
-    const sessionId = currentSessionId()
-    if (sessionId) {
-      const act = await this.resolveSkillAgentActivationAsync(raw, sessionId)
+    const agentId = currentAgentId()
+    if (agentId) {
+      const act = await this.resolveSkillAgentActivationAsync(raw, agentId)
       if (act.reason === 'agent-off') {
         throw new Error(`技能 ${id} 已在当前代理中停用`)
       }
@@ -842,14 +842,14 @@ export class SkillsService extends Service {
   }
 
   promptSection(locale?: string | null) {
-    const sessionId = currentSessionId()
+    const agentId = currentAgentId()
     const raw = this.activeStore()?.list() ?? []
     const skills: SkillRecord[] = []
     const manual: SkillRecord[] = []
     for (const skill of raw) {
       if (!skill.description.trim() || !this.canReadSkill(skill.id)) continue
-      if (sessionId) {
-        const act = this.resolveSkillAgentActivation(skill, sessionId)
+      if (agentId) {
+        const act = this.resolveSkillAgentActivation(skill, agentId)
         if (act.autoInject) skills.push(skill)
         else if (act.active) manual.push(skill)
       } else if (this.resolveSkillViewerActivation(skill).enabled) {
@@ -861,14 +861,14 @@ export class SkillsService extends Service {
 
   async promptSectionAsync(locale?: string | null): Promise<string> {
     await this.primeUserEnabledScopeAsync()
-    const sessionId = currentSessionId()
+    const agentId = currentAgentId()
     const raw = (await this.activeStore()?.listAsync()) ?? []
     const skills: SkillRecord[] = []
     const manual: SkillRecord[] = []
     for (const skill of raw) {
       if (!skill.description.trim() || !(await this.canReadSkillAsync(skill.id))) continue
-      if (sessionId) {
-        const act = await this.resolveSkillAgentActivationAsync(skill, sessionId)
+      if (agentId) {
+        const act = await this.resolveSkillAgentActivationAsync(skill, agentId)
         if (act.autoInject) skills.push(skill)
         else if (act.active) manual.push(skill)
       } else if ((await this.resolveSkillViewerActivationAsync(skill)).enabled) {

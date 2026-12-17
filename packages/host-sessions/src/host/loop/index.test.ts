@@ -45,11 +45,11 @@ async function spine() {
   await ctx.plugin(tools)
   await ctx.plugin(systemPrompt)
   const session = await ctx.sessions.create()
-  return { ctx, sessionId: session.id }
+  return { ctx, agentId: session.id }
 }
 
 test('loop emits coalesced assistant/chunk deltas over WS and compacts transient chunks once assistant/message persists', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   const emittedChunks: string[] = []
   ctx.on('session/event', (payload) => {
     const ev = (payload as { event: { type: string; text?: string } }).event
@@ -64,20 +64,20 @@ test('loop emits coalesced assistant/chunk deltas over WS and compacts transient
       return { content: 'Hello', toolCalls: [], usage: { inputTokens: 1, outputTokens: 1 } }
     },
   }
-  const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  const loop = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
   const turn = await loop.run([{ kind: 'wake', text: 'hi' }])
   assert.equal(turn.text, 'Hello')
   // onDelta 在 ~48ms 窗口内合并后再推送，同一步内多次 delta 合并广播
   assert.deepEqual(emittedChunks, ['Hello'])
   // assistant/message 落盘后，已被覆盖的瞬态正文 chunk 从持久日志中回收
-  const chunks = (await ctx.sessions.require(sessionId)).events.filter((event) => event.type === 'assistant/chunk')
+  const chunks = (await ctx.sessions.require(agentId)).events.filter((event) => event.type === 'assistant/chunk')
   assert.equal(chunks.length, 0)
-  const message = (await ctx.sessions.require(sessionId)).events.find((event) => event.type === 'assistant/message')
+  const message = (await ctx.sessions.require(agentId)).events.find((event) => event.type === 'assistant/message')
   assert.equal(message?.type === 'assistant/message' && message.usage?.inputTokens, 1)
 })
 
 test('streamed tool deltas stay behind the assistant message', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   ctx.tools.register({
     name: 'echo',
     description: 'echo',
@@ -98,9 +98,9 @@ test('streamed tool deltas stay behind the assistant message', async () => {
       }
     },
   }
-  const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  const loop = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
   await loop.run([{ kind: 'wake', text: 'echo' }])
-  const types = (await ctx.sessions.require(sessionId)).events.map((event) => event.type)
+  const types = (await ctx.sessions.require(agentId)).events.map((event) => event.type)
   const message = types.indexOf('assistant/message')
   const call = types.indexOf('tool/call')
   const result = types.indexOf('tool/result')
@@ -108,7 +108,7 @@ test('streamed tool deltas stay behind the assistant message', async () => {
 })
 
 test('streamed tool deltas emit live partial previews before llm.chat finishes without polluting persisted order', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   ctx.tools.register({
     name: 'echo',
     description: 'echo',
@@ -157,7 +157,7 @@ test('streamed tool deltas emit live partial previews before llm.chat finishes w
       }
     },
   }
-  const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  const loop = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
   await loop.run([{ kind: 'wake', text: 'echo' }])
 
   assert.equal(sawPreviewDuringChat, true)
@@ -174,7 +174,7 @@ test('streamed tool deltas emit live partial previews before llm.chat finishes w
   assert.equal(reconstructed, '{"text":"hello world"}')
 
   // 持久化日志仍严格保持 assistant/message -> tool/call -> tool/result，且不残存 partial
-  const persisted = (await ctx.sessions.require(sessionId)).events
+  const persisted = (await ctx.sessions.require(agentId)).events
   assert.equal(persisted.some((e) => e.type === 'tool/call' && e.partial), false)
   const types = persisted.map((e) => e.type)
   const msgIdx = types.indexOf('assistant/message')
@@ -184,7 +184,7 @@ test('streamed tool deltas emit live partial previews before llm.chat finishes w
 })
 
 test('cancelled llm.chat leaves no persisted tool/call after streaming partial previews', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   const ac = new AbortController()
   const llm: LlmClient = {
     async chat(_messages, _tools, signal, options) {
@@ -194,15 +194,15 @@ test('cancelled llm.chat leaves no persisted tool/call after streaming partial p
       return { content: null, toolCalls: [] }
     },
   }
-  const loop = new AgentLoop(ctx, llm, sessionId, ac.signal)
+  const loop = new AgentLoop(ctx, llm, agentId, ac.signal)
   await assert.rejects(() => loop.run([{ kind: 'wake', text: 'abort me' }]), /cancelled/)
-  const persisted = (await ctx.sessions.require(sessionId)).events
+  const persisted = (await ctx.sessions.require(agentId)).events
   assert.equal(persisted.some((e) => e.type === 'tool/call'), false)
   assert.equal(persisted.at(-1)?.type, 'turn/end')
 })
 
 test('loop invokes multiple tools concurrently', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   let inflight = 0
   let peak = 0
   ctx.tools.register({
@@ -230,7 +230,7 @@ test('loop invokes multiple tools concurrently', async () => {
       },
       { content: 'both done', toolCalls: [] },
     ]),
-    sessionId,
+    agentId,
     new AbortController().signal,
   )
   const turn = await loop.run([{ kind: 'wake', text: 'go' }])
@@ -239,23 +239,23 @@ test('loop invokes multiple tools concurrently', async () => {
     turn.steps.map((item) => item.detail),
     ['a', 'b'],
   )
-  const types = (await ctx.sessions.require(sessionId)).events.map((event) => event.type)
+  const types = (await ctx.sessions.require(agentId)).events.map((event) => event.type)
   const firstResult = types.indexOf('tool/result')
   const secondCall = types.lastIndexOf('tool/call')
   assert.ok(secondCall >= 0 && firstResult >= 0 && secondCall < firstResult)
 })
 
 test('loop invokes tools then asks the model again', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   ctx.tools.register({
     name: 'echo',
     description: 'echo',
     parameters: { type: 'object', properties: { text: { type: 'string' } } },
     execute: (args) => String(args.text ?? ''),
   })
-  const finished: Array<{ sessionId?: string; text?: string }> = []
+  const finished: Array<{ agentId?: string; text?: string }> = []
   ctx.on('session/finished', (event) => {
-    finished.push(event as { sessionId?: string; text?: string })
+    finished.push(event as { agentId?: string; text?: string })
   })
   const loop = new AgentLoop(
     ctx,
@@ -263,19 +263,19 @@ test('loop invokes tools then asks the model again', async () => {
       { content: null, toolCalls: [{ id: '1', name: 'echo', arguments: '{"text":"pong"}' }] },
       { content: '收到 pong', toolCalls: [] },
     ]),
-    sessionId,
+    agentId,
     new AbortController().signal,
   )
   const turn = await loop.run([{ kind: 'wake', text: 'echo' }])
   assert.equal(turn.text, '收到 pong')
-  assert.deepEqual(finished, [{ sessionId, text: '收到 pong' }])
+  assert.deepEqual(finished, [{ agentId, text: '收到 pong' }])
   assert.deepEqual(turn.steps, [{ name: 'echo', ok: true, detail: 'pong' }])
-  const messages = ctx.sessions.deriveMessages(sessionId)
+  const messages = ctx.sessions.deriveMessages(agentId)
   assert.equal(messages.some((item) => item.role === 'tool' && item.content === 'pong'), true)
 })
 
 test('parallel tools overlap while exclusive tools form barriers', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   const timeline: string[] = []
   let active = 0
   let maxActive = 0
@@ -322,7 +322,7 @@ test('parallel tools overlap while exclusive tools form barriers', async () => {
       },
       { content: 'done', toolCalls: [] },
     ]),
-    sessionId,
+    agentId,
     new AbortController().signal,
   )
 
@@ -333,7 +333,7 @@ test('parallel tools overlap while exclusive tools form barriers', async () => {
   assert.ok(timeline.indexOf('p3:start') > timeline.indexOf('exclusive:end'))
   assert.deepEqual(turn.steps.map((item) => item.name), ['p1', 'p2', 'exclusive', 'p3'])
 
-  const events = (await ctx.sessions.require(sessionId)).events
+  const events = (await ctx.sessions.require(agentId)).events
   const calls = events.filter((event) => event.type === 'tool/call' && ['1', '2', '3', '4'].includes(event.id))
   const results = events.filter((event) => event.type === 'tool/result' && ['1', '2', '3', '4'].includes(event.id))
   assert.equal(calls.length, 4)
@@ -342,7 +342,7 @@ test('parallel tools overlap while exclusive tools form barriers', async () => {
 })
 
 test('one parallel tool failure does not discard sibling results', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   ctx.tools.register({
     name: 'bad',
     description: 'bad',
@@ -374,7 +374,7 @@ test('one parallel tool failure does not discard sibling results', async () => {
       },
       { content: 'done', toolCalls: [] },
     ]),
-    sessionId,
+    agentId,
     new AbortController().signal,
   )
 
@@ -385,14 +385,14 @@ test('one parallel tool failure does not discard sibling results', async () => {
 })
 
 test('missing tool is a step failure, not a crash', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   const loop = new AgentLoop(
     ctx,
     new ScriptedLlm([
       { content: null, toolCalls: [{ id: '1', name: 'gone', arguments: '{}' }] },
       { content: '没有这个工具', toolCalls: [] },
     ]),
-    sessionId,
+    agentId,
     new AbortController().signal,
   )
   const turn = await loop.run([{ kind: 'wake', text: 'x' }])
@@ -402,7 +402,7 @@ test('missing tool is a step failure, not a crash', async () => {
 })
 
 test('pre-aborted signal never calls the model', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   const abort = new AbortController()
   abort.abort()
   let called = 0
@@ -412,13 +412,13 @@ test('pre-aborted signal never calls the model', async () => {
       return { content: 'nope', toolCalls: [] }
     },
   }
-  const loop = new AgentLoop(ctx, llm, sessionId, abort.signal)
+  const loop = new AgentLoop(ctx, llm, agentId, abort.signal)
   await assert.rejects(() => loop.run([{ kind: 'wake', text: 'x' }]), /cancelled/)
   assert.equal(called, 0)
 })
 
 test('cancelled signal stops the turn', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   const abort = new AbortController()
   const llm: LlmClient = {
     chat: async () => {
@@ -426,12 +426,12 @@ test('cancelled signal stops the turn', async () => {
       throw new DOMException('aborted', 'AbortError')
     },
   }
-  const loop = new AgentLoop(ctx, llm, sessionId, abort.signal)
+  const loop = new AgentLoop(ctx, llm, agentId, abort.signal)
   await assert.rejects(() => loop.run([{ kind: 'wake', text: 'x' }]), /cancelled|AbortError|aborted/i)
 })
 
 test('unsupported image is retried without pictures and the turn completes', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   const seen: Array<boolean> = []
   const llm: LlmClient = {
     async chat(messages) {
@@ -443,7 +443,7 @@ test('unsupported image is retried without pictures and the turn completes', asy
       return { content: '没图也能说', toolCalls: [] }
     },
   }
-  const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  const loop = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
   const turn = await loop.run([
     {
       kind: 'wake',
@@ -454,15 +454,15 @@ test('unsupported image is retried without pictures and the turn completes', asy
   assert.equal(turn.text, '没图也能说')
   assert.equal(turn.halt, undefined)
   assert.deepEqual(seen, [true, false])
-  const user = (await ctx.sessions.require(sessionId)).events.find((event) => event.type === 'user/message')
+  const user = (await ctx.sessions.require(agentId)).events.find((event) => event.type === 'user/message')
   assert.equal(user?.type === 'user/message' && user.images?.length, 1)
-  assert.equal(ctx.sessions.llmImagesBlocked(sessionId), true)
-  const end = (await ctx.sessions.require(sessionId)).events.find((event) => event.type === 'turn/end')
+  assert.equal(ctx.sessions.llmImagesBlocked(agentId), true)
+  const end = (await ctx.sessions.require(agentId)).events.find((event) => event.type === 'turn/end')
   assert.equal(end?.type === 'turn/end' && end.reason, 'complete')
 })
 
 test('after image reject later text turns stay text-only even if history still has pictures', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   const seen: Array<boolean> = []
   const llm: LlmClient = {
     async chat(messages) {
@@ -474,7 +474,7 @@ test('after image reject later text turns stay text-only even if history still h
       return { content: hasImage ? '图' : '纯文本', toolCalls: [] }
     },
   }
-  const first = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  const first = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
   await first.run([
     {
       kind: 'wake',
@@ -482,8 +482,8 @@ test('after image reject later text turns stay text-only even if history still h
       images: [{ name: 'shot.png', mime: 'image/png', url: 'data:image/png;base64,abc' }],
     },
   ])
-  assert.equal(ctx.sessions.llmImagesBlocked(sessionId), true)
-  const second = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  assert.equal(ctx.sessions.llmImagesBlocked(agentId), true)
+  const second = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
   const turn = await second.run([{ kind: 'wake', text: '再问一句' }])
   assert.equal(turn.text, '纯文本')
   assert.equal(turn.halt, undefined)
@@ -491,7 +491,7 @@ test('after image reject later text turns stay text-only even if history still h
 })
 
 test('image reject after a successful turn only omits pictures added after that reply', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   const seen: Array<string[]> = []
   const llm: LlmClient = {
     async chat(messages) {
@@ -507,7 +507,7 @@ test('image reject after a successful turn only omits pictures added after that 
       return { content: urls.length ? '图还在' : '纯文本', toolCalls: [] }
     },
   }
-  const first = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  const first = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
   await first.run([
     {
       kind: 'wake',
@@ -515,7 +515,7 @@ test('image reject after a successful turn only omits pictures added after that 
       images: [{ name: 'ok.png', mime: 'image/png', url: 'data:image/png;base64,ok' }],
     },
   ])
-  const second = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  const second = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
   const turn = await second.run([
     {
       kind: 'wake',
@@ -530,22 +530,22 @@ test('image reject after a successful turn only omits pictures added after that 
 })
 
 test('fatal llm error ends the turn idle with halt so the session can take a new message', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   const llm: LlmClient = {
     async chat() {
       throw new Error('llm http 401')
     },
   }
-  const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  const loop = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
   const turn = await loop.run([{ kind: 'wake', text: 'hi' }])
   assert.equal(turn.halt, true)
   assert.match(turn.text, /401/)
-  const events = (await ctx.sessions.require(sessionId)).events
+  const events = (await ctx.sessions.require(agentId)).events
   assert.equal(events.find((event) => event.type === 'turn/end')?.type === 'turn/end' && events.find((event) => event.type === 'turn/end')?.reason, 'llm-error')
   const again = new AgentLoop(
     ctx,
     new ScriptedLlm([{ content: '还能聊', toolCalls: [] }]),
-    sessionId,
+    agentId,
     new AbortController().signal,
   )
   const next = await again.run([{ kind: 'wake', text: '再问' }])
@@ -553,29 +553,29 @@ test('fatal llm error ends the turn idle with halt so the session can take a new
 })
 
 test('pre-step reject writes a turn with no step', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   ctx.on('agent/pre-step', (req, next) => ({ ...next(), reject: 'blocked' }))
-  const loop = new AgentLoop(ctx, new ScriptedLlm([{ content: 'no', toolCalls: [] }]), sessionId, new AbortController().signal)
+  const loop = new AgentLoop(ctx, new ScriptedLlm([{ content: 'no', toolCalls: [] }]), agentId, new AbortController().signal)
   const turn = await loop.run([{ kind: 'wake', text: 'x' }])
   assert.equal(turn.text, 'blocked')
-  const types = (await ctx.sessions.require(sessionId)).events.map((item) => item.type)
+  const types = (await ctx.sessions.require(agentId)).events.map((item) => item.type)
   assert.equal(types.includes('step/start'), false)
   assert.equal(types.includes('turn/end'), true)
 })
 
 test('inject is admitted in the same turn as the wake', async () => {
-  const { ctx, sessionId } = await spine()
-  const loop = new AgentLoop(ctx, new ScriptedLlm([{ content: 'ok', toolCalls: [] }]), sessionId, new AbortController().signal)
+  const { ctx, agentId } = await spine()
+  const loop = new AgentLoop(ctx, new ScriptedLlm([{ content: 'ok', toolCalls: [] }]), agentId, new AbortController().signal)
   await loop.run([
     { kind: 'inject', text: 'note' },
     { kind: 'wake', text: 'hi' },
   ])
-  const users = ctx.sessions.deriveMessages(sessionId).filter((item) => item.role === 'user').map((item) => item.content)
+  const users = ctx.sessions.deriveMessages(agentId).filter((item) => item.role === 'user').map((item) => item.content)
   assert.deepEqual(users, ['note', 'hi'])
 })
 
 test('abort closes the turn as cancelled', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   const ac = new AbortController()
   const llm: LlmClient = {
     async chat() {
@@ -583,14 +583,14 @@ test('abort closes the turn as cancelled', async () => {
       throw new DOMException('aborted', 'AbortError')
     },
   }
-  const loop = new AgentLoop(ctx, llm, sessionId, ac.signal)
+  const loop = new AgentLoop(ctx, llm, agentId, ac.signal)
   await assert.rejects(() => loop.run([{ kind: 'wake', text: 'x' }]), /cancelled/)
-  const types = (await ctx.sessions.require(sessionId)).events.map((item) => item.type)
+  const types = (await ctx.sessions.require(agentId)).events.map((item) => item.type)
   assert.equal(types.includes('turn/end'), true)
 })
 
 test('cancel during hung tool ends the turn instead of swallowing cancelled', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   const ac = new AbortController()
   ctx.tools.register({
     name: 'hang',
@@ -601,14 +601,14 @@ test('cancel during hung tool ends the turn instead of swallowing cancelled', as
   const loop = new AgentLoop(
     ctx,
     new ScriptedLlm([{ content: null, toolCalls: [{ id: '1', name: 'hang', arguments: '{}' }] }]),
-    sessionId,
+    agentId,
     ac.signal,
   )
   const pending = loop.run([{ kind: 'wake', text: 'x' }])
   await new Promise((resolve) => setTimeout(resolve, 40))
   ac.abort()
   await assert.rejects(() => pending, /cancelled/)
-  const events = (await ctx.sessions.require(sessionId)).events
+  const events = (await ctx.sessions.require(agentId)).events
   const end = events.find((event) => event.type === 'turn/end')
   assert.equal(end?.type === 'turn/end' && end.reason, 'cancelled')
 })
@@ -631,7 +631,7 @@ test('truncateToolResult keeps head+tail and clips middle when over limit', () =
 })
 
 test('first completed reply auto-invokes /agents rename action once and skips subsequent turns', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   const actions: Array<{ path: string; action: string; args?: Record<string, unknown> }> = []
   let doneResolve: (() => void) | null = null
   const done = new Promise<void>((resolve) => {
@@ -642,9 +642,9 @@ test('first completed reply auto-invokes /agents rename action once and skips su
     register: () => () => undefined,
     action: async (path: string, actionId: string, args?: Record<string, unknown>) => {
       actions.push({ path, action: actionId, args })
-      await ctx.sessions.rename(sessionId, '登录报错排查')
+      await ctx.sessions.rename(agentId, '登录报错排查')
       doneResolve?.()
-      return { kind: 'record', path, value: { id: sessionId, title: '登录报错排查' }, result: { ok: true, title: '登录报错排查' } }
+      return { kind: 'record', path, value: { id: agentId, title: '登录报错排查' }, result: { ok: true, title: '登录报错排查' } }
     },
   } as never)
 
@@ -654,16 +654,16 @@ test('first completed reply auto-invokes /agents rename action once and skips su
       { content: '我来帮你看登录报错', toolCalls: [] },
       { content: '第二轮回复', toolCalls: [] },
     ]),
-    sessionId,
+    agentId,
     new AbortController().signal,
   )
 
   await loop.run([{ kind: 'wake', text: '帮我排查登录接口 500 错误' }])
   await done
   assert.deepEqual(actions, [
-    { path: `/agents/${sessionId}`, action: 'rename', args: { onlyIfUnchanged: true } },
+    { path: `/agents/${agentId}`, action: 'rename', args: { onlyIfUnchanged: true } },
   ])
-  assert.equal((await ctx.sessions.require(sessionId)).config?.title, '登录报错排查')
+  assert.equal((await ctx.sessions.require(agentId)).config?.title, '登录报错排查')
 
   await loop.run([{ kind: 'wake', text: '再看看日志' }])
   await new Promise((resolve) => setTimeout(resolve, 20))
@@ -697,7 +697,7 @@ test('first completed reply does not overwrite an explicit custom session title'
 })
 
 test('streamed tool previews emit O(N) delta frames and fall back to full arguments on reset/shrink', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   ctx.tools.register({
     name: 'write_big',
     description: 'write_big',
@@ -733,7 +733,7 @@ test('streamed tool previews emit O(N) delta frames and fall back to full argume
       }
     },
   }
-  const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  const loop = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
   await loop.run([{ kind: 'wake', text: 'write' }])
 
   assert.equal(previews.length, 6)
@@ -760,16 +760,16 @@ test('persisted pasted image artifact URL is hydrated to data URL for llm.chat w
   const prevCwd = process.cwd()
   process.chdir(base)
   try {
-    const { ctx, sessionId } = await spine()
+    const { ctx, agentId } = await spine()
     const tinyPng = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
       'base64',
     )
     const rawDataUrl = `data:image/png;base64,${tinyPng.toString('base64')}`
-    const saved = await persistPastedImages(sessionId, [
+    const saved = await persistPastedImages(agentId, [
       { name: 'shot.png', mime: 'image/png', url: rawDataUrl },
     ])
-    assert.equal(saved[0]?.url, `/api/agents/${encodeURIComponent(sessionId)}/artifacts/shot.png`)
+    assert.equal(saved[0]?.url, `/api/agents/${encodeURIComponent(agentId)}/artifacts/shot.png`)
 
     let seenUrls: string[] = []
     const llm: LlmClient = {
@@ -782,13 +782,13 @@ test('persisted pasted image artifact URL is hydrated to data URL for llm.chat w
         return { content: '看到了', toolCalls: [] }
       },
     }
-    const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+    const loop = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
     const turn = await loop.run([{ kind: 'wake', text: '看看', images: saved }])
     assert.equal(turn.text, '看到了')
     assert.deepEqual(seenUrls, [rawDataUrl])
 
     // 会话日志中只存 artifact URL，不存 base64
-    const userEvent = (await ctx.sessions.require(sessionId)).events.find((e) => e.type === 'user/message')
+    const userEvent = (await ctx.sessions.require(agentId)).events.find((e) => e.type === 'user/message')
     assert.equal(userEvent?.type, 'user/message')
     assert.equal(userEvent?.type === 'user/message' && userEvent.images?.[0]?.url, saved[0]?.url)
   } finally {
@@ -808,8 +808,8 @@ test('AgentLoop passes mounted BlobStorePort into liftToolImages on normal steps
     )
     const expectedDataUrl = `data:image/png;base64,${tinyPng.toString('base64')}`
 
-    const mountMemoryBlob = (ctx: Context, sessionId: string) => {
-      const expectedRoot = artifactsDir(sessionId)
+    const mountMemoryBlob = (ctx: Context, agentId: string) => {
+      const expectedRoot = artifactsDir(agentId)
       const getCalls: Array<{ key: string; rootDir?: string }> = []
       class MemoryBlob extends Service implements BlobStorePort {
         readonly driver = 'memory-test'
@@ -837,8 +837,8 @@ test('AgentLoop passes mounted BlobStorePort into liftToolImages on normal steps
 
     // 1. Normal step liftToolImages uses BlobStorePort
     {
-      const { ctx, sessionId } = await spine()
-      const { getCalls, expectedRoot } = mountMemoryBlob(ctx, sessionId)
+      const { ctx, agentId } = await spine()
+      const { getCalls, expectedRoot } = mountMemoryBlob(ctx, agentId)
       ctx.tools.register({
         name: 'snap',
         description: 'snap',
@@ -863,7 +863,7 @@ test('AgentLoop passes mounted BlobStorePort into liftToolImages on normal steps
           return { content: 'saw snap', toolCalls: [] }
         },
       }
-      const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+      const loop = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
       const turn = await loop.run([{ kind: 'wake', text: 'take snap' }])
       assert.equal(turn.text, 'saw snap')
       assert.deepEqual(liftedUrls, [expectedDataUrl])
@@ -872,11 +872,11 @@ test('AgentLoop passes mounted BlobStorePort into liftToolImages on normal steps
 
     // 2. Orphan-tools recovery liftToolImages uses BlobStorePort
     {
-      const { ctx, sessionId } = await spine()
-      const { getCalls, expectedRoot } = mountMemoryBlob(ctx, sessionId)
+      const { ctx, agentId } = await spine()
+      const { getCalls, expectedRoot } = mountMemoryBlob(ctx, agentId)
       // Pre-seed a completed tool result referencing snap.png plus an orphan tool/call so healOpenLog triggers
-      await ctx.sessions.append(sessionId, { type: 'user/message', text: 'prev', kind: 'wake' })
-      await ctx.sessions.append(sessionId, {
+      await ctx.sessions.append(agentId, { type: 'user/message', text: 'prev', kind: 'wake' })
+      await ctx.sessions.append(agentId, {
         type: 'assistant/message',
         text: '',
         tool_calls: [
@@ -884,7 +884,7 @@ test('AgentLoop passes mounted BlobStorePort into liftToolImages on normal steps
           { id: 'tc-orphan', name: 'snap', arguments: '{}' },
         ],
       })
-      await ctx.sessions.append(sessionId, {
+      await ctx.sessions.append(agentId, {
         type: 'tool/result',
         id: 'tc-ok',
         name: 'snap',
@@ -910,7 +910,7 @@ test('AgentLoop passes mounted BlobStorePort into liftToolImages on normal steps
           return { content: 'recovered', toolCalls: [] }
         },
       }
-      const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+      const loop = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
       const turn = await loop.run([{ kind: 'wake', text: 'continue' }])
       assert.equal(turn.text, 'recovered')
       assert.equal(attempt, 2)
@@ -918,7 +918,7 @@ test('AgentLoop passes mounted BlobStorePort into liftToolImages on normal steps
       assert.ok(getCalls.filter((c) => c.key === 'snap.png' && c.rootDir === expectedRoot).length >= 2)
 
       // D2-companion: mid-turn orphan-tools recovery must preserve turn/step bracketing without synthetic host-restart close
-      const events = (await ctx.sessions.get(sessionId))?.events ?? []
+      const events = (await ctx.sessions.get(agentId))?.events ?? []
       const turnEnds = events.filter((e) => e.type === 'turn/end')
       assert.equal(turnEnds.length, 1, 'active turn must have exactly one turn/end')
       assert.equal(turnEnds[0]?.type === 'turn/end' && turnEnds[0].reason, 'complete')
@@ -935,7 +935,7 @@ test('AgentLoop passes mounted BlobStorePort into liftToolImages on normal steps
 })
 
 test('AgentLoop maxSteps guardrail stops runaway tool loops cleanly', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   let calls = 0
   ctx.tools.register({
     name: 'ping',
@@ -951,13 +951,13 @@ test('AgentLoop maxSteps guardrail stops runaway tool loops cleanly', async () =
       }
     },
   }
-  const loop = new AgentLoop(ctx, infiniteLlm, sessionId, new AbortController().signal, { maxSteps: 3 })
+  const loop = new AgentLoop(ctx, infiniteLlm, agentId, new AbortController().signal, { maxSteps: 3 })
   const turn = await loop.run([{ kind: 'wake', text: 'forever' }])
   assert.equal(calls, 3)
   assert.equal(turn.steps.length, 3)
   assert.equal(turn.halt, true)
   assert.match(turn.text, /最大步数上限（3 步）/)
-  const events = (await ctx.sessions.require(sessionId)).events
+  const events = (await ctx.sessions.require(agentId)).events
   const last = events.at(-1)
   assert.equal(last?.type, 'turn/end')
   if (last?.type === 'turn/end') {
@@ -966,7 +966,7 @@ test('AgentLoop maxSteps guardrail stops runaway tool loops cleanly', async () =
 })
 
 test('AgentLoop defaults to unlimited steps when session config has no maxSteps', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   let calls = 0
   ctx.tools.register({
     name: 'ping-unlimited',
@@ -985,7 +985,7 @@ test('AgentLoop defaults to unlimited steps when session config has no maxSteps'
       }
     },
   }
-  const loop = new AgentLoop(ctx, infiniteLlm, sessionId, new AbortController().signal)
+  const loop = new AgentLoop(ctx, infiniteLlm, agentId, new AbortController().signal)
   const turn = await loop.run([{ kind: 'wake', text: 'no cap' }])
   assert.equal(calls, CHURN, '默认不限制步数时应跑过旧的 64 步天花板')
   assert.equal(turn.halt, undefined)
@@ -993,9 +993,9 @@ test('AgentLoop defaults to unlimited steps when session config has no maxSteps'
 })
 
 test('AgentLoop honors per-agent session config maxSteps over the global default', async () => {
-  const { ctx, sessionId } = await spine()
-  await ctx.sessions.patchConfig(sessionId, { maxSteps: 4 })
-  assert.equal((await ctx.sessions.require(sessionId)).config?.maxSteps, 4)
+  const { ctx, agentId } = await spine()
+  await ctx.sessions.patchConfig(agentId, { maxSteps: 4 })
+  assert.equal((await ctx.sessions.require(agentId)).config?.maxSteps, 4)
   let calls = 0
   ctx.tools.register({
     name: 'ping-session-cap',
@@ -1011,7 +1011,7 @@ test('AgentLoop honors per-agent session config maxSteps over the global default
       }
     },
   }
-  const loop = new AgentLoop(ctx, infiniteLlm, sessionId, new AbortController().signal)
+  const loop = new AgentLoop(ctx, infiniteLlm, agentId, new AbortController().signal)
   const turn = await loop.run([{ kind: 'wake', text: 'capped' }])
   assert.equal(calls, 4)
   assert.equal(turn.halt, true)
@@ -1022,7 +1022,7 @@ test('AgentLoop respects BIU_AGENT_MAX_STEPS env override', async () => {
   const prev = process.env.BIU_AGENT_MAX_STEPS
   process.env.BIU_AGENT_MAX_STEPS = '2'
   try {
-    const { ctx, sessionId } = await spine()
+    const { ctx, agentId } = await spine()
     let calls = 0
     ctx.tools.register({
       name: 'ping2',
@@ -1038,7 +1038,7 @@ test('AgentLoop respects BIU_AGENT_MAX_STEPS env override', async () => {
         }
       },
     }
-    const loop = new AgentLoop(ctx, infiniteLlm, sessionId, new AbortController().signal)
+    const loop = new AgentLoop(ctx, infiniteLlm, agentId, new AbortController().signal)
     const turn = await loop.run([{ kind: 'wake', text: 'env-cap' }])
     assert.equal(calls, 2)
     assert.equal(turn.halt, true)
@@ -1049,7 +1049,7 @@ test('AgentLoop respects BIU_AGENT_MAX_STEPS env override', async () => {
 })
 
 test('first completed reply forwards en-US prompt locale to system/prompt and autoRenameOnFirstReply', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   const actions: Array<{ path: string; action: string; args: unknown }> = []
   let resolveDone!: () => void
   const done = new Promise<void>((resolve) => {
@@ -1060,7 +1060,7 @@ test('first completed reply forwards en-US prompt locale to system/prompt and au
     register: () => () => undefined,
     action: async (path: string, action: string, args: unknown) => {
       actions.push({ path, action, args })
-      await ctx.sessions.rename(sessionId, 'Quick Help')
+      await ctx.sessions.rename(agentId, 'Quick Help')
       resolveDone()
       return { result: { ok: true, title: 'Quick Help' } }
     },
@@ -1069,14 +1069,14 @@ test('first completed reply forwards en-US prompt locale to system/prompt and au
   const loop = new AgentLoop(
     ctx,
     new ScriptedLlm([{ content: 'How can I help?', toolCalls: [] }]),
-    sessionId,
+    agentId,
     new AbortController().signal,
   )
 
   await loop.run([{ kind: 'wake', text: '???', locale: 'en-US' }])
   await done
 
-  const events = (await ctx.sessions.require(sessionId)).events
+  const events = (await ctx.sessions.require(agentId)).events
   const promptEvent = events.find((event) => event.type === 'system/prompt')
   assert.equal(promptEvent?.type, 'system/prompt')
   if (promptEvent?.type === 'system/prompt') {
@@ -1085,9 +1085,9 @@ test('first completed reply forwards en-US prompt locale to system/prompt and au
     assert.doesNotMatch(promptEvent.text, /[\u4e00-\u9fff]/)
   }
   assert.deepEqual(actions, [
-    { path: `/agents/${sessionId}`, action: 'rename', args: { onlyIfUnchanged: true, locale: 'en-US' } },
+    { path: `/agents/${agentId}`, action: 'rename', args: { onlyIfUnchanged: true, locale: 'en-US' } },
   ])
-  assert.equal((await ctx.sessions.require(sessionId)).config?.title, 'Quick Help')
+  assert.equal((await ctx.sessions.require(agentId)).config?.title, 'Quick Help')
 })
 
 test('resolveMaxSteps defaults to Infinity on desktop and safe ceiling (128) in cloud multi-tenant mode', () => {
@@ -1110,7 +1110,7 @@ test('resolveMaxSteps defaults to Infinity on desktop and safe ceiling (128) in 
 })
 
 test('changing liveContext across turns keeps messages[0] byte-for-byte identical and attaches liveContext to tail user/message without polluting text', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   const seenCalls: LlmMessage[][] = []
   let idx = 0
   const llm: LlmClient = {
@@ -1121,7 +1121,7 @@ test('changing liveContext across turns keeps messages[0] byte-for-byte identica
     },
   }
 
-  const turn1Loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  const turn1Loop = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
   await turn1Loop.run([
     { kind: 'inject', text: 'background note' },
     {
@@ -1129,7 +1129,7 @@ test('changing liveContext across turns keeps messages[0] byte-for-byte identica
       text: 'first question',
       locale: 'en-US',
       liveContext: {
-        sessionId,
+        agentId,
         route: '/database/pages',
         focusPath: '/pages/a',
         caretLine: 3,
@@ -1137,14 +1137,14 @@ test('changing liveContext across turns keeps messages[0] byte-for-byte identica
     },
   ])
 
-  const turn2Loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  const turn2Loop = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
   await turn2Loop.run([
     {
       kind: 'wake',
       text: 'second question',
       locale: 'en-US',
       liveContext: {
-        sessionId,
+        agentId,
         route: '/database/tasks',
         focusPath: '/tasks/b',
         caretLine: 19,
@@ -1178,7 +1178,7 @@ test('changing liveContext across turns keeps messages[0] byte-for-byte identica
   assert.match(String(call2Users[2]?.content), /Caret: line 19/)
 
   // Persisted user/message.text stays clean for chat UI; liveContext lives on its dedicated field
-  const persistedUsers = (await ctx.sessions.require(sessionId)).events.filter((e) => e.type === 'user/message')
+  const persistedUsers = (await ctx.sessions.require(agentId)).events.filter((e) => e.type === 'user/message')
   assert.equal(persistedUsers.length, 3)
   assert.equal(persistedUsers[0]?.type === 'user/message' && persistedUsers[0].text, 'background note')
   assert.equal(persistedUsers[0]?.type === 'user/message' && persistedUsers[0].liveContext, undefined)
@@ -1189,7 +1189,7 @@ test('changing liveContext across turns keeps messages[0] byte-for-byte identica
 })
 
 test('AgentLoop batches adjacent DB writes on turn start, tool calls, and final reply including auto-compact', async () => {
-  const { ctx, sessionId } = await spine()
+  const { ctx, agentId } = await spine()
   ctx.tools.register({
     name: 'echo',
     description: 'echo',
@@ -1208,7 +1208,7 @@ test('AgentLoop batches adjacent DB writes on turn start, tool calls, and final 
   const loop1 = new AgentLoop(
     ctx,
     new ScriptedLlm([{ content: 'fast reply', toolCalls: [] }]),
-    sessionId,
+    agentId,
     new AbortController().signal,
   )
   const turn1 = await loop1.run([{ kind: 'wake', text: 'hello' }])
@@ -1216,7 +1216,7 @@ test('AgentLoop batches adjacent DB writes on turn start, tool calls, and final 
   assert.equal(saveCalls, 3, 'simple turn should persist in 3 batched saves instead of 5')
 
   // Turn 2: tool-call step + final reply with auto-compact triggered
-  await ctx.sessions.patchConfig(sessionId, { autoCompactInputTokens: 100 })
+  await ctx.sessions.patchConfig(agentId, { autoCompactInputTokens: 100 })
   saveCalls = 0
   const loop2 = new AgentLoop(
     ctx,
@@ -1232,7 +1232,7 @@ test('AgentLoop batches adjacent DB writes on turn start, tool calls, and final 
         usage: { inputTokens: 200, outputTokens: 10 },
       },
     ]),
-    sessionId,
+    agentId,
     new AbortController().signal,
   )
   const turn2 = await loop2.run([{ kind: 'wake', text: 'run echo' }])
@@ -1247,7 +1247,7 @@ test('AgentLoop batches adjacent DB writes on turn start, tool calls, and final 
   // 7: [assistant/message, tool/call(auto-compact), tool/result(auto-compact), step/end(1), turn/end] (batched!)
   assert.equal(saveCalls, 7, 'tool-call + auto-compact turn should persist in 7 batched saves')
 
-  const events = (await ctx.sessions.require(sessionId)).events
+  const events = (await ctx.sessions.require(agentId)).events
   const tailTypes = events.slice(-5).map((e) => e.type)
   assert.deepEqual(tailTypes, ['assistant/message', 'tool/call', 'tool/result', 'step/end', 'turn/end'])
   const compactCall = events.at(-4)

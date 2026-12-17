@@ -64,7 +64,7 @@ export interface BlobSignedTicket {
 }
 
 export interface BlobScopeOptions {
-  /** Logical storage namespace (e.g. 'assets', 'channel-uploads', 'artifacts/<sessionId>', 'skills', 'plugins'). */
+  /** Logical storage namespace (e.g. 'assets', 'channel-uploads', 'artifacts/<agentId>', 'skills', 'plugins'). */
   namespace?: string
   /** Local filesystem root override used only by single-node local drivers; ignored by distributed cloud drivers. */
   rootDir?: string
@@ -97,15 +97,15 @@ export interface AgentDispatchPort {
   readonly driver: string
   readonly isDistributed?: boolean
   dispatchSessionTurn(input: {
-    sessionId: string
+    agentId: string
     prompt: string
     workspaceId?: string
     accountId?: string
     locale?: string
     traceId?: string
     clientRoute?: string
-  }): Promise<{ text: string; sessionId: string; steps?: number }>
-  cancelSessionTurn?(sessionId: string): Promise<boolean> | boolean
+  }): Promise<{ text: string; agentId: string; steps?: number }>
+  cancelSessionTurn?(agentId: string): Promise<boolean> | boolean
 }
 
 export type SqlDialect = 'sqlite' | 'postgres'

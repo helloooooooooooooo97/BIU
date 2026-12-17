@@ -95,12 +95,12 @@ export class AsyncSqlSessionStore implements SessionStore {
   private baseHasResourcePolicies: boolean | null = null
   private summaryMemo = new Map<string, SessionSummary>()
   /**
-   * Bounded LRU of last persisted `(agents, events tail)` state per `(wsId, sessionId)` for
+   * Bounded LRU of last persisted `(agents, events tail)` state per `(wsId, agentId)` for
    * local single-writer SQLite drivers. Avoids redundant `SELECT ... FROM agents` and
    * `SELECT seq, event_json FROM events ORDER BY seq DESC LIMIT 1` on hot incremental appends.
    */
   private persistedState = new Map<string, PersistedSessionState>()
-  /** Tracks latest in-flight save token per `(wsId, sessionId)` to detect overlapping writes/deletes. */
+  /** Tracks latest in-flight save token per `(wsId, agentId)` to detect overlapping writes/deletes. */
   private activeSaves = new Map<string, number>()
   private writeSeq = 0
 

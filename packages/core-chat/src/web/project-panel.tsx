@@ -7,7 +7,7 @@ import { CloudFolderPickerDialog } from './cloud-folder-picker.tsx'
 import { CHAT_I18N_NS } from './locales/index.ts'
 
 const EMPTY_PROJECT_VIEW_STATE: ProjectViewState = {
-  sessionId: null,
+  agentId: null,
   busy: false,
   pickerOpen: false,
 }
@@ -24,9 +24,9 @@ function useProjectViewState(projectView: ProjectViewService | undefined): Proje
 export function SessionProjectPanel(props: SlotProps) {
   const t = useT(CHAT_I18N_NS)
   const projectView = props.projectView as ProjectViewService
-  const { sessionId, project, busy, pickerOpen, error } = useProjectViewState(projectView)
+  const { agentId, project, busy, pickerOpen, error } = useProjectViewState(projectView)
 
-  if (!sessionId) {
+  if (!agentId) {
     const openFirstLabel = t('project.openSessionFirst')
     return (
       <div
@@ -50,7 +50,7 @@ export function SessionProjectPanel(props: SlotProps) {
         disabled={busy}
         aria-label={folderTip}
         data-dock-tip={folderTip}
-        onClick={() => void projectView.openFolderForSession(sessionId).catch(() => undefined)}
+        onClick={() => void projectView.openFolderForSession(agentId).catch(() => undefined)}
       >
         <FolderGlyph />
       </button>
@@ -61,7 +61,7 @@ export function SessionProjectPanel(props: SlotProps) {
       ) : null}
       {pickerOpen ? (
         <CloudFolderPickerDialog
-          sessionId={sessionId}
+          agentId={agentId}
           currentProjectPath={project?.path}
           busy={busy}
           projectView={projectView}

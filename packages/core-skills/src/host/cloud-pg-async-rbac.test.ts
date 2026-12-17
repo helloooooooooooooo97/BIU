@@ -8,8 +8,8 @@ import { Context } from 'cordis'
 import type { BlobStorePort } from '@biu/host-runtime/ports'
 import {
   runWithAccount,
+  runWithAgent,
   runWithRequestWorkspace,
-  runWithSession,
 } from '@biu/host-runtime/data-paths'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import * as systemPromptPlugin from '@biu/host-sessions/system-prompt'
@@ -87,7 +87,7 @@ function createCloudPgSyncGuardAccount(options: {
   accountId: string
   allowedSkillIds: Set<string>
   owners: Map<string, string>
-  agentOwnerBySession?: Map<string, string>
+  agentOwnerById?: Map<string, string>
   initialRules?: Map<string, ActivationRuleStub>
 }) {
   const counts = {
@@ -143,7 +143,7 @@ function createCloudPgSyncGuardAccount(options: {
         return syncForbidden('store.tenantForRecord')
       },
       async tenantForRecordAsync(_col: string, id: string) {
-        const owner = options.agentOwnerBySession?.get(id) ?? options.accountId
+        const owner = options.agentOwnerById?.get(id) ?? options.accountId
         return { workspaceId: options.workspaceId, accountId: owner }
       },
       isRecordTakenByOtherWorkspace() {
@@ -224,7 +224,7 @@ describe('core-skills Cloud PG async RBAC (no sync authz/DB calls)', () => {
     const blobStore = createMemoryS3BlobStore()
     const wsId = 'ws-cloud-1'
     const accId = 'acc-alice'
-    const sessionId = 'sess-1'
+    const agentId = 'sess-1'
 
     const initialRules = new Map<string, ActivationRuleStub>([
       [
@@ -252,7 +252,7 @@ describe('core-skills Cloud PG async RBAC (no sync authz/DB calls)', () => {
         ['manual-skill', accId],
         ['private-skill', 'acc-bob'],
       ]),
-      agentOwnerBySession: new Map([[sessionId, accId]]),
+      agentOwnerById: new Map([[agentId, accId]]),
       initialRules,
     })
 
@@ -315,14 +315,14 @@ describe('core-skills Cloud PG async RBAC (no sync authz/DB calls)', () => {
             ['allowed-skill', 'manual-skill'],
           )
 
-          // 2. promptSectionAsync in session mode separates auto-inject vs manual-only & omits private skill
-          const sectionEn = await runWithSession(sessionId, () => skills.promptSectionAsync('en-US'))
+          // 2. promptSectionAsync in agent mode separates auto-inject vs manual-only & omits private skill
+          const sectionEn = await runWithAgent(agentId, () => skills.promptSectionAsync('en-US'))
           assert.match(sectionEn, /allowed-skill \(Allowed Skill\)/)
           assert.match(sectionEn, /Manual-only skills.*manual-skill \(Manual Skill\)/)
           assert.doesNotMatch(sectionEn, /private-skill/)
 
           // 3. systemPrompt.assembleAsync invokes promptSectionAsync end-to-end without sync authz
-          const assembled = await runWithSession(sessionId, () =>
+          const assembled = await runWithAgent(agentId, () =>
             ctx.systemPrompt.assembleAsync(undefined, { locale: 'en-US' }),
           )
           assert.match(assembled, /<available_skills>/)

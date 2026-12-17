@@ -24,7 +24,7 @@ import { EDITOR_I18N_NS, tEditor } from './locales/index.ts'
 export { bindInlineEditSessionView }
 
 type GlobalAgentSnapshot = {
-  sessionId: string
+  agentId: string
   title: string
   mascot?: { shape: string; color: string; eye?: number }
 }
@@ -34,14 +34,14 @@ function readAgentFromView(
   prev: GlobalAgentSnapshot | null,
 ): GlobalAgentSnapshot | null {
   const state = view?.get?.()
-  const sessionId = String(state?.sessionId ?? '').trim()
-  if (!sessionId) return null
-  const hit = state?.sessions?.find((item) => item.id === sessionId)
+  const agentId = String(state?.agentId ?? '').trim()
+  if (!agentId) return null
+  const hit = state?.sessions?.find((item) => item.id === agentId)
   const title = String(hit?.title ?? '').trim()
   const mascot = hit?.mascot
   if (
     prev &&
-    prev.sessionId === sessionId &&
+    prev.agentId === agentId &&
     prev.title === title &&
     prev.mascot?.shape === mascot?.shape &&
     prev.mascot?.color === mascot?.color &&
@@ -49,7 +49,7 @@ function readAgentFromView(
   ) {
     return prev
   }
-  return { sessionId, title, ...(mascot ? { mascot } : {}) }
+  return { agentId, title, ...(mascot ? { mascot } : {}) }
 }
 
 function useInlineEditAgent(): GlobalAgentSnapshot | null {
@@ -100,7 +100,7 @@ export type InlineEditRequestPayload = {
   before: string
   after: string
   title?: string
-  sessionId?: string
+  agentId?: string
   previousDraft?: string
   previousInstruction?: string
   stream?: boolean
@@ -383,7 +383,7 @@ export function InlineEditPopover({
     }
   }, [])
 
-  const agentSessionId = agent?.sessionId
+  const agentId = agent?.agentId
 
   const runRequest = useCallback(
     async (
@@ -408,7 +408,7 @@ export function InlineEditPopover({
           before: target.before,
           after: target.after,
           title,
-          ...(agentSessionId ? { sessionId: agentSessionId } : {}),
+          ...(agentId ? { agentId } : {}),
           ...(followUp?.previousDraft ? { previousDraft: followUp.previousDraft } : {}),
           ...(followUp?.previousInstruction ? { previousInstruction: followUp.previousInstruction } : {}),
         },
@@ -442,7 +442,7 @@ export function InlineEditPopover({
         }
       }
     },
-    [phase, target, title, agentSessionId],
+    [phase, target, title, agentId],
   )
 
   const submit = useCallback(() => {
@@ -520,11 +520,11 @@ export function InlineEditPopover({
       >
         <div className="editor-inline-edit-row">
           <span className="editor-inline-edit-avatar" title={agent?.title || t('inlineEdit.aiAssistant')}>
-            {agent?.sessionId ? (
+            {agent?.agentId ? (
               <SidebarMascot
                 size={20}
-                sessionId={agent.sessionId}
-                identity={resolveSessionMascot(agent.sessionId, agent.mascot)}
+                agentId={agent.agentId}
+                identity={resolveSessionMascot(agent.agentId, agent.mascot)}
                 animate={busy}
                 title=""
               />

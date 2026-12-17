@@ -79,10 +79,10 @@ function normalizeEye(value: unknown, seed: number): number {
 
 /** Ensure eye is always present (legacy shape+color records get a stable fill). */
 export function ensureSessionMascot(
-  sessionId: string,
+  agentId: string,
   mascot: { shape: GrokShape; color: GrokColor; eye?: number },
 ): { shape: GrokShape; color: GrokColor; eye: number } {
-  const seed = hashSessionId(sessionId)
+  const seed = hashSessionId(agentId)
   return {
     shape: mascot.shape,
     color: mascot.color,
@@ -130,13 +130,13 @@ function comboKey(shape: GrokShape, color: GrokColor) {
   return `${shape}:${color}`
 }
 
-/** Prefer unused combos at create time; still seeded by session id. */
+/** Prefer unused combos at create time; still seeded by agent id. */
 export function pickSessionMascot(
-  sessionId: string,
+  agentId: string,
   used: Iterable<SessionMascot>,
 ): { shape: GrokShape; color: GrokColor; eye: number } {
   const usedKeys = new Set([...used].map((m) => comboKey(m.shape, m.color)))
-  const seed = hashSessionId(sessionId)
+  const seed = hashSessionId(agentId)
   const shapeCount = GROK_SHAPES.length
   const colorCount = GROK_COLORS.length
   const eyeCount = GROK_REST_EYES.length
@@ -149,5 +149,5 @@ export function pickSessionMascot(
     const eye = GROK_REST_EYES[(Math.floor(seed / total) + i) % eyeCount]!
     if (!usedKeys.has(comboKey(shape, color))) return { shape, color, eye }
   }
-  return mascotFromSessionId(sessionId)
+  return mascotFromSessionId(agentId)
 }

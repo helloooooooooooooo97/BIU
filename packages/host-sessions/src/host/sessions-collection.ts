@@ -29,7 +29,7 @@ import { COMPACT_GUIDE, lastUsageBeforeCompact, retrieveHistory } from './sessio
 import { projectTrajectoryRows } from './trajectory-index.ts'
 import { GROK_COLORS, GROK_SHAPES, ensureSessionMascot, isSessionMascot, mascotFromSessionId } from './session-mascot.ts'
 import { sqlRowToSessionSummary, type SqlSessionSummaryRow } from './session-summary.ts'
-import { currentSessionId } from './session-scope.ts'
+import { currentAgentId } from './session-scope.ts'
 import {
   currentAgentCallChain,
   currentPromptLocale,
@@ -638,7 +638,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         for: 'user',
         placement: ['row', 'detail'],
         description: '把当前代理换成这一行，打开会话。',
-        run: async (id) => ({ ok: true, sessionId: id }),
+        run: async (id) => ({ ok: true, agentId: id }),
       },
       {
         id: 'fork',
@@ -652,7 +652,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           const child = await sessions.fork(id)
           return {
             ok: true,
-            sessionId: child.id,
+            agentId: child.id,
             parentId: id,
             ...(child.config?.title ? { title: child.config.title } : {}),
           }
@@ -686,11 +686,11 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           if (args?.onlyIfUnchanged === true) {
             const latest = await sessions.require(id)
             if ((latest.config?.title?.trim() ?? '') !== initialTitle) {
-              return { ok: true, sessionId: id, title: latest.config?.title ?? '', skipped: true }
+              return { ok: true, agentId: id, title: latest.config?.title ?? '', skipped: true }
             }
           }
           await sessions.rename(id, title)
-          return { ok: true, sessionId: id, title }
+          return { ok: true, agentId: id, title }
         },
       },
       {
@@ -716,7 +716,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           if (!sessions.sendMessage) throw new Error('session send unavailable')
           const text = String(args?.text ?? '').trim()
           if (!text) throw new Error('args.text is required')
-          const callerId = currentSessionId()
+          const callerId = currentAgentId()
           if (callerId && callerId === id) {
             throw new Error('cannot send message to self')
           }
@@ -735,7 +735,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           }
           await sessions.require?.(id)
           const wait = args?.wait !== false
-          const sender: MessageSender | undefined = callerId ? { type: 'session', sessionId: callerId } : undefined
+          const sender: MessageSender | undefined = callerId ? { type: 'session', agentId: callerId } : undefined
           const nextChain: AgentCallChain = { chain: [...baseChain, id] }
           const invoke = () =>
             runWithAgentCallChain(nextChain, () =>
@@ -743,7 +743,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
             )
           if (!wait) {
             await invoke()
-            return { ok: true, sessionId: id, queued: true, wait: false }
+            return { ok: true, agentId: id, queued: true, wait: false }
           }
           const timeoutMs = agentSendTimeoutMs()
           let timer: ReturnType<typeof setTimeout> | null = null
@@ -765,7 +765,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           const replyText = rawText.length > 4000 ? `${rawText.slice(0, 4000)}…` : rawText
           return {
             ok: true,
-            sessionId: id,
+            agentId: id,
             queued: false,
             wait: true,
             text: replyText,
@@ -791,7 +791,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           if (!sessions.cancel) throw new Error('session cancel unavailable')
           await sessions.require?.(id)
           const wasBusy = Boolean(await sessions.cancel(id))
-          return { ok: true, sessionId: id, cancelled: true, wasBusy }
+          return { ok: true, agentId: id, cancelled: true, wasBusy }
         },
       },
       {
@@ -850,7 +850,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           const matched = rows.slice(-limit)
           return {
             ok: true,
-            sessionId: id,
+            agentId: id,
             hits: matched.length,
             results: matched.map((row) => ({
               seq: row.seq,
@@ -881,7 +881,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           if (!sessions.require) throw new Error('session progress unavailable')
           const record = await sessions.require(id)
           return {
-            sessionId: record.id,
+            agentId: record.id,
             ...sessionProgress(record, {
               afterSeq: args?.afterSeq == null ? undefined : Number(args.afterSeq),
               textLimit: args?.textLimit == null ? undefined : Number(args.textLimit),
@@ -922,7 +922,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           return {
             ok: true,
             kind: 'compacted',
-            sessionId: id,
+            agentId: id,
             note: '已提交压缩点：本次 db_action 即新前缀。旧细节用 action=retrieve。',
           }
         },
@@ -939,7 +939,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           await sessions.require(id)
           return {
             ok: true,
-            sessionId: id,
+            agentId: id,
             note: '已清空上下文：本次 db_action 即压缩点，不保留摘要。旧细节用 action=retrieve。',
           }
         },
@@ -966,12 +966,12 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           const limit = Math.min(10, Math.max(1, Number(args?.limit ?? 5) || 5))
           const hits = retrieveHistory((await sessions.require(id)).events, query, limit)
           if (hits.length === 0) {
-            return { ok: true, hits: 0, sessionId: id, results: [], note: '未找到与查询相关的内容。' }
+            return { ok: true, hits: 0, agentId: id, results: [], note: '未找到与查询相关的内容。' }
           }
           return {
             ok: true,
             hits: hits.length,
-            sessionId: id,
+            agentId: id,
             results: hits.map((item) => ({ kind: item.kind, ts: item.ts, excerpt: item.text.slice(0, 800) })),
           }
         },
@@ -993,7 +993,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           const compacted = events.some((event) => isSessionCompactPoint(event))
           return {
             ok: true,
-            sessionId: id,
+            agentId: id,
             events: events.length,
             usage,
             budget,

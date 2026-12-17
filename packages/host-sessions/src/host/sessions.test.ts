@@ -977,9 +977,9 @@ test('append persists system/prompt without broadcasting full text over session/
   const ctx = new Context()
   await ctx.plugin(sessionStore, { driver: 'memory' })
   await ctx.plugin(sessions)
-  const emitted: Array<{ sessionId: string; type: string }> = []
+  const emitted: Array<{ agentId: string; type: string }> = []
   ctx.on('session/event', (payload) => {
-    emitted.push({ sessionId: payload.sessionId, type: payload.event.type })
+    emitted.push({ agentId: payload.agentId, type: payload.event.type })
   })
   const record = await ctx.sessions.create()
   const promptText = 'SYSTEM PROMPT '.repeat(2000)

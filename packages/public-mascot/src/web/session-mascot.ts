@@ -69,16 +69,16 @@ export function mascotFromSessionId(id: string): SessionMascotIdentity {
 
 /** Prefer server-persisted mascot; otherwise stable hash fallback (never random). */
 export function resolveSessionMascot(
-  sessionId: string,
+  agentId: string,
   mascot?: SessionMascotIdentity | { shape: string; color: string; eye?: number } | null,
 ): SessionMascotIdentity {
   if (isSessionMascotIdentity(mascot)) {
-    const seed = hashSessionId(sessionId)
+    const seed = hashSessionId(agentId)
     return {
       shape: mascot.shape,
       color: mascot.color,
       eye: normalizeEye(mascot.eye, Math.floor(seed / (GROK_SHAPES.length * GROK_COLORS.length))),
     }
   }
-  return mascotFromSessionId(sessionId)
+  return mascotFromSessionId(agentId)
 }

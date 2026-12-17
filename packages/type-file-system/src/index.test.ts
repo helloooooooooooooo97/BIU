@@ -303,14 +303,15 @@ test('required record fields are minimal timestamps while optional builtins are 
 test('asPerson reads user, system, and agent session ids', () => {
   assert.deepEqual(asPerson('用户'), { kind: 'user', name: '用户' })
   assert.deepEqual(asPerson('系统'), { kind: 'system', name: '系统' })
+  assert.equal(personKey(asPerson({ kind: 'agent', name: '指挥', agentId: 's1' })), 's1')
   assert.equal(personKey(asPerson({ kind: 'agent', name: '指挥', sessionId: 's1' })), 's1')
-  assert.equal(asPerson({ kind: 'agent', name: '蓝', sessionId: 's1', mascot: { shape: 'blob', color: 'cyan' } })?.mascot?.shape, 'blob')
+  assert.equal(asPerson({ kind: 'agent', name: '蓝', agentId: 's1', mascot: { shape: 'blob', color: 'cyan' } })?.mascot?.shape, 'blob')
   assert.equal(asPerson(''), null)
 })
 
 test('updatedBy is a person list that appends unique editors', () => {
   const user = { kind: 'user' as const, name: '用户' }
-  const agent = { kind: 'agent' as const, name: '蓝', sessionId: 's1' }
+  const agent = { kind: 'agent' as const, name: '蓝', agentId: 's1' }
   assert.deepEqual(asPersonList(user), [user])
   assert.deepEqual(appendPerson(user, agent), [user, agent])
   assert.equal(appendPerson([user, agent], agent).length, 2)

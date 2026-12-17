@@ -15,7 +15,7 @@ afterEach(() => {
 })
 
 test('person inspect target opens agents on sessions and users on members', () => {
-  assert.deepEqual(personInspectTarget({ kind: 'agent', name: '甲', sessionId: 'sess-a' }), {
+  assert.deepEqual(personInspectTarget({ kind: 'agent', name: '甲', agentId: 'sess-a' }), {
     collection: '/agents',
     recordId: 'sess-a',
   })
@@ -101,7 +101,7 @@ test('table person cells render stamped name and mascot without fetching session
       value: {
         kind: 'agent',
         name: '小助手',
-        sessionId: 'sess-stamped',
+        agentId: 'sess-stamped',
         mascot: { shape: 'blob', color: 'blue', eye: 0 },
       },
     }),

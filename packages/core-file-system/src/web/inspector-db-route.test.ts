@@ -307,12 +307,12 @@ test('applyDatabaseReveal opens the table, or a detached record when an id is pr
 test('applyDatabaseChannelPayload marks the table as agent-working until done', () => {
   setInspectorAgentWorking('/tasks', false)
   applyDatabaseChannelPayload(
-    { phase: 'working', sessionId: 'main', reveal: { collection: '/tasks' } },
+    { phase: 'working', agentId: 'main', reveal: { collection: '/tasks' } },
     'main',
   )
   assert.equal(isInspectorAgentWorking('/tasks'), true)
   applyDatabaseChannelPayload(
-    { phase: 'done', sessionId: 'main', reveal: { collection: '/tasks', recordId: 't1' } },
+    { phase: 'done', agentId: 'main', reveal: { collection: '/tasks', recordId: 't1' } },
     'main',
   )
   assert.equal(isInspectorAgentWorking('/tasks'), false)
@@ -326,7 +326,7 @@ test('applyDatabaseChannelPayload emits content-jump on done', () => {
   applyDatabaseChannelPayload(
     {
       phase: 'working',
-      sessionId: 'main',
+      agentId: 'main',
       reveal: { collection: '/pages', recordId: 'home' },
       contentJump: { path: '/pages/home', start_line: 8, end_line: 10 },
     },
@@ -336,7 +336,7 @@ test('applyDatabaseChannelPayload emits content-jump on done', () => {
   applyDatabaseChannelPayload(
     {
       phase: 'done',
-      sessionId: 'main',
+      agentId: 'main',
       reveal: { collection: '/pages', recordId: 'home' },
       contentJump: { path: '/pages/home', start_line: 8, end_line: 10 },
     },
@@ -353,7 +353,7 @@ test('content-jump still fires when the live session does not match', () => {
   applyDatabaseChannelPayload(
     {
       phase: 'done',
-      sessionId: 'other',
+      agentId: 'other',
       reveal: { collection: '/pages', recordId: 'home' },
       contentJump: { path: '/pages/home', start_line: 2, end_line: 2 },
     },
@@ -366,13 +366,13 @@ test('content-jump still fires when the live session does not match', () => {
 test('agent channel never auto-opens or jumps inspector views', () => {
   setInspectorDbPath('database:/pages', '/database/pages')
   applyDatabaseChannelPayload(
-    { phase: 'working', sessionId: 'main', reveal: { collection: '/tasks', recordId: 't1' } },
+    { phase: 'working', agentId: 'main', reveal: { collection: '/tasks', recordId: 't1' } },
     'main',
   )
   assert.equal(getInspectorDbPath('database:/tasks'), '')
   assert.equal(getInspectorDbPath('database:/pages'), '/database/pages')
   applyDatabaseChannelPayload(
-    { phase: 'done', sessionId: 'main', reveal: { collection: '/tasks', recordId: 't1' } },
+    { phase: 'done', agentId: 'main', reveal: { collection: '/tasks', recordId: 't1' } },
     'main',
   )
   assert.equal(getInspectorDbPath('database:/tasks'), '')
@@ -383,12 +383,12 @@ test('applyDatabaseChannelPayload ignores other sessions and unsigned broadcasts
   setInspectorDbPath('database:/tasks', '/database/tasks')
   setInspectorAgentWorking('/tasks', false)
   applyDatabaseChannelPayload(
-    { phase: 'working', sessionId: 'other', reveal: { collection: '/tasks', recordId: 'x' } },
+    { phase: 'working', agentId: 'other', reveal: { collection: '/tasks', recordId: 'x' } },
     'main',
   )
   applyDatabaseChannelPayload({ phase: 'working', reveal: { collection: '/tasks', recordId: 'y' } }, 'main')
   applyDatabaseChannelPayload(
-    { phase: 'working', sessionId: 'main', reveal: { collection: '/tasks', recordId: 'z' } },
+    { phase: 'working', agentId: 'main', reveal: { collection: '/tasks', recordId: 'z' } },
     null,
   )
   assert.equal(isInspectorAgentWorking('/tasks'), false)
@@ -459,7 +459,7 @@ test('applyDatabaseChannelPayload upserts a created view without auto-opening in
   applyDatabaseChannelPayload(
     {
       phase: 'done',
-      sessionId: 'main',
+      agentId: 'main',
       reveal: { collection: '/tasks', viewId: 'board-1' },
       savedView: { id: 'board-1', name: '看板', mode: 'board', filters: { status: 'doing' } },
     },
@@ -502,7 +502,7 @@ test('view db_update writes the source table view, not /views', () => {
   applyDatabaseChannelPayload(
     {
       phase: 'done',
-      sessionId: 'other',
+      agentId: 'other',
       reveal: { collection: '/views', recordId: 'pages::mine' },
       savedView: { id: 'mine', tablePath: '/pages', name: '我的', filters: { project: 'biu' } },
     },

@@ -6,7 +6,7 @@ test('sanitizeLiveUiContext drops empty and clips', () => {
   assert.equal(sanitizeLiveUiContext(null), undefined)
   assert.equal(sanitizeLiveUiContext({}), undefined)
   const live = sanitizeLiveUiContext({
-    sessionId: ' s1 ',
+    agentId: ' s1 ',
     sessionTitle: '爱乐之城',
     route: '/database/pages/record/p002',
     inspectorTab: 'database:/pages',
@@ -18,7 +18,7 @@ test('sanitizeLiveUiContext drops empty and clips', () => {
     junk: true,
   })
   assert.deepEqual(live, {
-    sessionId: 's1',
+    agentId: 's1',
     sessionTitle: '爱乐之城',
     route: '/database/pages/record/p002',
     inspectorTab: 'database:/pages',
@@ -32,7 +32,7 @@ test('sanitizeLiveUiContext drops empty and clips', () => {
 
 test('formatLiveUiContext is a short labeled block', () => {
   const text = formatLiveUiContext({
-    sessionId: 's1',
+    agentId: 's1',
     sessionTitle: '配图',
     route: '/database/pages/record/p002',
     inspectorTabLabel: '页面',
@@ -54,7 +54,7 @@ test('formatLiveUiContext is a short labeled block', () => {
 test('formatLiveUiContext renders English labels when locale is en-US', () => {
   const text = formatLiveUiContext(
     {
-      sessionId: 's1',
+      agentId: 's1',
       sessionTitle: 'Design Review',
       route: '/database/pages/record/p002',
       inspectorTabLabel: 'Pages',

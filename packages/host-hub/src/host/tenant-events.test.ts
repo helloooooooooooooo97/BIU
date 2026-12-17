@@ -63,7 +63,7 @@ test('host-hub does not broadcast internal/dispatch events and snapshotFor only 
   ])
 
   ;(ctx as unknown as { emit: (...args: unknown[]) => void }).emit('internal/dispatch', 'emit', 'session/event', [
-    { sessionId: 'sess-secret', text: 'TOP_SECRET' },
+    { agentId: 'sess-secret', text: 'TOP_SECRET' },
   ])
   assert.equal(broadcasts.some((b) => b.type === 'event'), false)
 

@@ -122,15 +122,15 @@ export class SessionsService extends Service {
     ctx.effect(() => {
       ctx.sessionStore?.setWorkspaceFilterResolver?.(() => this.visibility.workspaceSummaryFilter())
       const offStatus = ctx.on('agent/status', (payload) => {
-        if (payload?.status === 'idle') this.cacheStore.evict(payload.sessionId)
+        if (payload?.status === 'idle') this.cacheStore.evict(payload.agentId)
       })
       const rt = getRealtimePort(ctx)
       const offRealtimeInvalidate =
         rt?.isDistributed === true
-          ? rt.subscribe<{ sessionId?: string }>('biu:sessions:invalidate', (msg) => {
+          ? rt.subscribe<{ agentId?: string }>('biu:sessions:invalidate', (msg) => {
               if (msg.originNodeId && msg.originNodeId === rt.nodeId) return
-              const sid = typeof msg.payload?.sessionId === 'string' ? msg.payload.sessionId.trim() : ''
-              if (sid) this.invalidateCache(sid)
+              const aid = typeof msg.payload?.agentId === 'string' ? msg.payload.agentId.trim() : ''
+              if (aid) this.invalidateCache(aid)
             })
           : null
       return () => {

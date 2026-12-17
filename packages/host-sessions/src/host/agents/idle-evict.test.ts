@@ -29,13 +29,13 @@ test('AgentsService.evictIdle removes stale idle agents without touching active 
   assert.equal(ctx.agents.evictIdle(now + 1000, 60_000), 0)
 
   // Simulate only sess-stale being old by updating b's timestamp via create()
-  await ctx.agents.create(b.sessionId)
+  await ctx.agents.create(b.agentId)
   const evicted = ctx.agents.evictIdle(now + 120_000, 60_000)
   assert.equal(evicted, 2)
-  assert.equal(ctx.agents.get(a.sessionId), undefined)
-  assert.equal(ctx.agents.get(b.sessionId), undefined)
+  assert.equal(ctx.agents.get(a.agentId), undefined)
+  assert.equal(ctx.agents.get(b.agentId), undefined)
   // Agent with queued inbox must NOT be evicted
-  assert.ok(ctx.agents.get(c.sessionId))
+  assert.ok(ctx.agents.get(c.agentId))
 })
 
 test('live.inbox queue size is bounded by BIU_AGENT_MAX_INBOX', async () => {
@@ -79,9 +79,9 @@ test('AgentsService.lives capacity evicts oldest idle agents and rejects when al
     const a2 = await ctx.agents.create('cap-2')
     // Creating a 3rd evicts oldest idle (cap-1)
     const a3 = await ctx.agents.create('cap-3')
-    assert.equal(ctx.agents.get(a1.sessionId), undefined)
-    assert.ok(ctx.agents.get(a2.sessionId))
-    assert.ok(ctx.agents.get(a3.sessionId))
+    assert.equal(ctx.agents.get(a1.agentId), undefined)
+    assert.ok(ctx.agents.get(a2.agentId))
+    assert.ok(ctx.agents.get(a3.agentId))
 
     // If both slots have pending inbox items (non-evictable), creating a 3rd rejects to prevent OOM
     a2.inject('keep-2')

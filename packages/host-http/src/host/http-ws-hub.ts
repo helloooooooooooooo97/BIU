@@ -152,9 +152,9 @@ export class HttpWsHub {
     )
   }
 
-  /** Flush any buffered assistant/chunk for `sessionId` immediately before non-chunk events. */
-  flushSessionChunk(sessionId: string) {
-    this.chunkCoalescer.flush(sessionId)
+  /** Flush any buffered assistant/chunk for `agentId` immediately before non-chunk events. */
+  flushSessionChunk(agentId: string) {
+    this.chunkCoalescer.flush(agentId)
   }
 
   /** Coalesce rapid `assistant/chunk` tokens into 25ms WS frames while strictly preserving event order. */
@@ -179,8 +179,8 @@ export class HttpWsHub {
     this.registry.registerCustomSocket(socket, wss, meta)
   }
 
-  private canAccountReadSessionAsync(workspaceId: string, sessionId: string, targetAccountId: string): Promise<boolean> {
-    return this.accessCache.canAccountReadSessionAsync(workspaceId, sessionId, targetAccountId)
+  private canAccountReadSessionAsync(workspaceId: string, agentId: string, targetAccountId: string): Promise<boolean> {
+    return this.accessCache.canAccountReadSessionAsync(workspaceId, agentId, targetAccountId)
   }
 
   /** 定期清理僵死连接，并分批/去重兜底复核云端 token/成员资格（不在每次广播热路径查 SQLite，也不在单 tick 阻塞 200 次同步写库）。 */

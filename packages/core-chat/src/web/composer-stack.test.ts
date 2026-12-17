@@ -43,7 +43,7 @@ const cssBundle = () =>
 
 function makeSessionView(overrides: Partial<SessionViewState> = {}): SessionViewService {
   const state = {
-    sessionId: 's-1',
+    agentId: 's-1',
     sessions: [{ id: 's-1', title: 'Test Agent', updatedAt: Date.now() }],
     nodes: [],
     trajectory: [],

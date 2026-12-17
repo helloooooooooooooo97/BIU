@@ -71,7 +71,7 @@ type NoticeRow = {
   updatedAt?: number
 }
 
-function sessionIdFromPath(path: string) {
+function agentIdFromPath(path: string) {
   const match = path.match(/^\/agents\/([^/?#]+)/)
   return match ? decodeURIComponent(match[1]!) : ''
 }
@@ -94,8 +94,8 @@ function noticePathname(row: NoticeRow) {
 function noticeIsForActiveRoute(row: NoticeRow, pathname: string) {
   const targetPath = noticePathname(row)
   if (!targetPath) return false
-  const sessionId = sessionIdFromPath(pathname)
-  if (sessionId && (targetPath === `/agents/${sessionId}` || targetPath === `/agents/${encodeURIComponent(sessionId)}`)) {
+  const agentId = agentIdFromPath(pathname)
+  if (agentId && (targetPath === `/agents/${agentId}` || targetPath === `/agents/${encodeURIComponent(agentId)}`)) {
     return true
   }
   const channelId = channelIdFromPath(pathname)

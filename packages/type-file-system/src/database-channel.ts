@@ -74,7 +74,7 @@ export type DatabaseChannelPayload = {
   content?: boolean
   savedView?: unknown
   reveal?: unknown
-  sessionId?: string
+  agentId?: string
   phase?: string
   contentJump?: unknown
 }

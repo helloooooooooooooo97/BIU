@@ -424,7 +424,7 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
                 >
                   <SidebarMascot
                     size={14}
-                    sessionId={ag.memberId}
+                    agentId={ag.memberId}
                     identity={resolveSessionMascot(ag.memberId, ag.mascot)}
                     animate={false}
                     title=""
@@ -608,7 +608,7 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
                     {post.senderType === 'agent' ? (
                       <SidebarMascot
                         size={16}
-                        sessionId={post.senderId}
+                        agentId={post.senderId}
                         identity={resolveSessionMascot(post.senderId, post.senderMascot)}
                         animate={false}
                         title=""

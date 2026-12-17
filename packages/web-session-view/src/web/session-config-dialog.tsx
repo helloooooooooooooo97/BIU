@@ -53,7 +53,7 @@ interface SessionConfigFields {
 }
 
 interface InspectorPayload {
-  sessionId: string
+  agentId: string
   title?: string | null
   agentMode: AgentMode
   extraTools: string[]
@@ -157,27 +157,28 @@ export type SessionConfigDialogProps = {
 }
 
 async function fetchSessionInspectorPayload(
-  sessionId: string,
+  agentId: string,
 ): Promise<{ ok: true; body: InspectorPayload } | { ok: false; error: string }> {
   try {
     const res = await callApiResult(SESSION_CONTRACTS.inspector, {
-      params: { id: sessionId },
+      params: { id: agentId },
     })
     if (!res.ok) return { ok: false, error: `Error: HTTP ${res.status}` }
-    return { ok: true, body: res.data as unknown as InspectorPayload }
+    const raw = res.data as unknown as InspectorPayload & { sessionId?: string }
+    return { ok: true, body: { ...raw, agentId: raw.agentId ?? raw.sessionId ?? agentId } }
   } catch (err) {
     return { ok: false, error: String(err) }
   }
 }
 
 async function runSessionConfigPatch(
-  sessionId: string,
+  agentId: string,
   patch: ContractBody<typeof SESSION_CONTRACTS.updateConfig>,
   refresh: () => Promise<void>,
   sessionView: SessionViewService,
 ): Promise<string | null> {
   try {
-    await patchSessionConfigApi(sessionId, patch)
+    await patchSessionConfigApi(agentId, patch)
     await refresh()
     void sessionView.refreshSessions({ refresh: true })
     return null
@@ -205,9 +206,9 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
   const locale = useLocale()
   const t = useT(SESSION_VIEW_I18N_NS)
   const headingId = useId()
-  const sessionId = useSessionViewValue(sessionView ?? useSessionView, (state) => state.sessionId)
+  const agentId = useSessionViewValue(sessionView ?? useSessionView, (state) => state.agentId)
   const activeSession = useSessionViewValue(sessionView ?? useSessionView, (state) =>
-    state.sessionId ? state.sessions.find((item) => item.id === state.sessionId) ?? null : null,
+    state.agentId ? state.sessions.find((item) => item.id === state.agentId) ?? null : null,
   )
   const [activeTab, setActiveTab] = useState<AgentSettingsTab>('general')
   const [toolQuery, setToolQuery] = useState('')
@@ -224,11 +225,11 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
   const refreshInFlightRef = useRef(false)
 
   const refresh = useCallback(async () => {
-    if (!sessionId || !open) return
+    if (!agentId || !open) return
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     if (refreshInFlightRef.current) return
     refreshInFlightRef.current = true
-    const result = await fetchSessionInspectorPayload(sessionId)
+    const result = await fetchSessionInspectorPayload(agentId)
     if (result.ok) {
       const body = result.body
       setData(body)
@@ -250,7 +251,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
       setError(result.error)
     }
     refreshInFlightRef.current = false
-  }, [sessionId, open])
+  }, [agentId, open])
 
   // Close on Escape key
   useEffect(() => {
@@ -266,7 +267,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
 
   // 打开时刷新一次，并在打开期间轮询保持同步（隐藏页签暂停定时器，切回可见时立即刷新并恢复轮询）
   useEffect(() => {
-    if (!open || !sessionId) return
+    if (!open || !agentId) return
     let timer: number | null = null
     const stopPolling = () => {
       if (timer !== null) {
@@ -304,7 +305,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
       stopPolling()
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [open, sessionId, refresh])
+  }, [open, agentId, refresh])
 
   const tools = data?.tools ?? EMPTY_TOOLS
   const activeToolCount = tools.filter((tool) => tool.active).length
@@ -318,10 +319,10 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
   }, [toolFilter, toolQuery, tools])
 
   async function patchSessionConfig(patch: ContractBody<typeof SESSION_CONTRACTS.updateConfig>) {
-    if (!sessionId) return
+    if (!agentId) return
     setBusy(true)
     setError('')
-    const errMessage = await runSessionConfigPatch(sessionId, patch, refresh, sessionView)
+    const errMessage = await runSessionConfigPatch(agentId, patch, refresh, sessionView)
     if (errMessage !== null) setError(errMessage)
     setBusy(false)
   }
@@ -413,7 +414,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
             <h2 id={headingId} className="scfg-title">
               {t('config.title')}
             </h2>
-            {sessionId ? (
+            {agentId ? (
               <p className="scfg-agent-subtitle" title={displayAgentTitle}>
                 {displayAgentTitle}
               </p>
@@ -470,7 +471,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                 </div>
               ) : null}
 
-              {!sessionId ? (
+              {!agentId ? (
                 <div className="scfg-hint">{t('config.openSessionHint')}</div>
               ) : effectiveTab === 'general' ? (
                 <div className="scfg-sections">

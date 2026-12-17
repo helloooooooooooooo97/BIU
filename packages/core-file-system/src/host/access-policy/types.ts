@@ -161,7 +161,7 @@ export type ScopedRecordRow = {
   id?: unknown
   pageId?: unknown
   collection?: unknown
-  sessionId?: unknown
+  agentId?: unknown
   sourceId?: unknown
   tablePath?: unknown
   targetPath?: unknown

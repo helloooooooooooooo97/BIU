@@ -13,11 +13,11 @@ export function filesNeedingUpload(files: FileList | File[] | null | undefined):
   return Array.from(files).filter((file) => !fileAbsolutePath(file) && !IMAGE_MIMES.has(file.type))
 }
 
-export async function uploadComposerFile(sessionId: string, file: File): Promise<string> {
-  if (!sessionId) throw new Error('session required')
+export async function uploadComposerFile(agentId: string, file: File): Promise<string> {
+  if (!agentId) throw new Error('session required')
   if (file.size > MAX_COMPOSER_UPLOAD_BYTES) throw new Error(tChat('upload.fileTooLarge'))
   const name = encodeURIComponent(file.name || 'file.bin')
-  const res = await apiFetch(`/api/agents/${encodeURIComponent(sessionId)}/artifacts?name=${name}`, {
+  const res = await apiFetch(`/api/agents/${encodeURIComponent(agentId)}/artifacts?name=${name}`, {
     method: 'POST',
     headers: { 'content-type': file.type || 'application/octet-stream' },
     body: file,

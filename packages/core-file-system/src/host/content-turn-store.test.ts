@@ -13,8 +13,8 @@ import {
 test('content turn store keeps first before and latest after', async () => {
   const store = new ContentTurnStore(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   try {
-    await store.recordAsync({ sessionId: 's1', turn: 1, path: '/pages/p1', title: '首页', before: 'old\n', after: 'old\nmid\n' })
-    await store.recordAsync({ sessionId: 's1', turn: 1, path: '/pages/p1', title: '首页', before: 'old\nmid\n', after: 'old\nmid\nend\n' })
+    await store.recordAsync({ agentId: 's1', turn: 1, path: '/pages/p1', title: '首页', before: 'old\n', after: 'old\nmid\n' })
+    await store.recordAsync({ agentId: 's1', turn: 1, path: '/pages/p1', title: '首页', before: 'old\nmid\n', after: 'old\nmid\nend\n' })
     const sum = await store.summariesAsync('s1', 1)
     assert.equal(sum.length, 1)
     assert.equal(sum[0]?.added, 2)
@@ -28,7 +28,7 @@ test('five pages that all write 你好 still produce five summary rows', async (
   const store = new ContentTurnStore(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   try {
     for (const id of ['p1', 'p2', 'p3', 'p4', 'p5']) {
-      await store.recordAsync({ sessionId: 's1', turn: 2, path: `/pages/${id}`, title: '你好', before: '', after: '你好' })
+      await store.recordAsync({ agentId: 's1', turn: 2, path: `/pages/${id}`, title: '你好', before: '', after: '你好' })
     }
     const sum = await store.summariesAsync('s1', 2)
     assert.equal(sum.length, 5)
@@ -49,7 +49,7 @@ test('five pages that all write 你好 still produce five summary rows', async (
 test('trailing newline counts as a line, not extra characters', async () => {
   const store = new ContentTurnStore(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   try {
-    await store.recordAsync({ sessionId: 's1', turn: 4, path: '/pages/p', title: '你好', before: '', after: '你好\n' })
+    await store.recordAsync({ agentId: 's1', turn: 4, path: '/pages/p', title: '你好', before: '', after: '你好\n' })
     const sum = await store.summariesAsync('s1', 4)
     assert.equal(sum[0]?.added, 1)
     assert.equal(sum[0]?.removed, 0)
@@ -61,7 +61,7 @@ test('trailing newline counts as a line, not extra characters', async () => {
 test('snapshot returns before/after without putting them on summaries', async () => {
   const store = new ContentTurnStore(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
   try {
-    await store.recordAsync({ sessionId: 's1', turn: 5, path: '/pages/p', title: '你好', before: '旧\n', after: '你好\n' })
+    await store.recordAsync({ agentId: 's1', turn: 5, path: '/pages/p', title: '你好', before: '旧\n', after: '你好\n' })
     const snap = await store.snapshotAsync('s1', 5, '/pages/p')
     assert.equal(snap?.before, '旧\n')
     assert.equal(snap?.after, '你好\n')
@@ -76,7 +76,7 @@ test('summaries count lines and omit create ops', async () => {
   try {
     await store.recordOpAsync('s1', 3, { op: 'create', path: '/pages/a', title: '你好' })
     await store.recordOpAsync('s1', 3, { op: 'create', path: '/pages/b', title: '你好' })
-    await store.recordAsync({ sessionId: 's1', turn: 3, path: '/pages/a', title: '你好', before: '', after: '你好' })
+    await store.recordAsync({ agentId: 's1', turn: 3, path: '/pages/a', title: '你好', before: '', after: '你好' })
     const sum = await store.summariesAsync('s1', 3)
     assert.equal(sum.length, 1)
     assert.equal(sum[0]?.path, '/pages/a')
@@ -96,7 +96,7 @@ test('ContentTurnStore retains 200+ concurrent user sessions and persists across
     const store = new ContentTurnStore(new SqliteAsyncDriver({ path: file }), { ownsDriver: true })
     for (let i = 0; i < 220; i += 1) {
       await store.recordAsync({
-        sessionId: `sess-${i}`,
+        agentId: `sess-${i}`,
         turn: 1,
         path: `/pages/p-${i}`,
         title: `Page ${i}`,
@@ -123,7 +123,7 @@ test('ContentTurnStore enforces per-session 32-turn cap and bounded retention vi
 
   for (let i = 0; i < 250; i += 1) {
     await store.recordAsync({
-      sessionId: `user-sess-${i}`,
+      agentId: `user-sess-${i}`,
       turn: 1,
       path: `/pages/doc-${i}`,
       title: `Doc ${i}`,
@@ -137,7 +137,7 @@ test('ContentTurnStore enforces per-session 32-turn cap and bounded retention vi
 
   for (let t = 1; t <= MAX_CONTENT_TURNS_PER_SESSION + 5; t += 1) {
     await store.recordAsync({
-      sessionId: 'heavy-session',
+      agentId: 'heavy-session',
       turn: t,
       path: '/pages/heavy',
       title: 'Heavy',

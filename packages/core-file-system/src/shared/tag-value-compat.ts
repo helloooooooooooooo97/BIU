@@ -200,6 +200,7 @@ function isPersonRecord(value: unknown): boolean {
   if (Array.isArray(rec.tags)) return false
   if (rec.kind === 'user' || rec.kind === 'agent' || rec.kind === 'system') return Boolean(asPerson(value))
   if (typeof rec.accountId === 'string' && rec.accountId.trim()) return Boolean(asPerson(value))
+  if (typeof rec.agentId === 'string' && rec.agentId.trim()) return Boolean(asPerson(value))
   if (typeof rec.sessionId === 'string' && rec.sessionId.trim()) return Boolean(asPerson(value))
   return false
 }

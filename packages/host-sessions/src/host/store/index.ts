@@ -87,7 +87,7 @@ export class SessionStoreService extends Service implements SessionStore {
   private bindInnerMethods(inner: SessionStore) {
     if (typeof inner.loadEventsAfter === 'function') {
       const loadAfter = inner.loadEventsAfter.bind(inner)
-      this.loadEventsAfter = (sessionId, sinceSeq) => loadAfter(sessionId, sinceSeq)
+      this.loadEventsAfter = (agentId, sinceSeq) => loadAfter(agentId, sinceSeq)
     } else {
       this.loadEventsAfter = undefined
     }

@@ -32,7 +32,7 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-test('AsyncSqlSessionStore.loadEvent fetches a single event by (sessionId, seq)', async () => {
+test('AsyncSqlSessionStore.loadEvent fetches a single event by (agentId, seq)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-session-event-'))
   dirs.push(dir)
   const store = await openAsyncSessionStore(join(dir, 'biu.sqlite'))

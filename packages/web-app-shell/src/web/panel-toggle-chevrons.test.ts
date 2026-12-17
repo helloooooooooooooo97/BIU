@@ -17,7 +17,7 @@ afterEach(() => {
 
 function makeWorkbenchFixture() {
   const state = {
-    sessionId: 's-1',
+    agentId: 's-1',
     sessions: [{ id: 's-1', title: '助手', eventCount: 1, updatedAt: 1700000001000 }],
     busySessions: {} as Record<string, true>,
     focusCallId: null,

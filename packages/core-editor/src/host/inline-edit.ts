@@ -17,7 +17,7 @@ export type InlineEditInput = {
   before?: string
   after?: string
   title?: string
-  sessionId?: string
+  agentId?: string
   /** Follow-up 追问：上一版 AI 给出的修改建议 */
   previousDraft?: string
   /** Follow-up 追问：上一轮用户指令 */
@@ -94,11 +94,12 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput, opts?:
   const llm = getLlmPort(ctx)
 
   if (!chat?.resolveLlm || !llm?.forConfig) throw new Error('模型未就绪')
-  const sessionId = String(input.sessionId ?? '').trim() || undefined
+  const rawAgentId = input.agentId ?? (input as { sessionId?: string }).sessionId
+  const agentId = String(rawAgentId ?? '').trim() || undefined
   if (getRuntimeCapabilities().isMultiTenant) {
     const accountId = currentAccountId().trim()
     if (!accountId) throw inlineEditHttpError('需要登录后才能使用原地编辑', 401)
-    if (sessionId) {
+    if (agentId) {
       const account = getAccountPort(ctx)
       const store = account?.store as
         | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
@@ -123,13 +124,13 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput, opts?:
             ) => Promise<{ allowed: boolean }>
           })
         | undefined
-      const tenant = await store?.tenantForRecordAsync?.('/agents', sessionId)
+      const tenant = await store?.tenantForRecordAsync?.('/agents', agentId)
       const requestWs = currentRequestWorkspaceId().trim()
       const workspaceMismatch = Boolean(tenant?.workspaceId && requestWs && tenant.workspaceId !== requestWs)
 
       let writable = false
       if (typeof store?.canUpdateRecord === 'function') {
-        writable = Boolean(store.canUpdateRecord('/agents', sessionId))
+        writable = Boolean(store.canUpdateRecord('/agents', agentId))
       } else if (authorization?.authorizeAsync || authorization?.authorize) {
         const workspaceId =
           requestWs ||
@@ -146,19 +147,19 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput, opts?:
                 type: 'record',
                 workspaceId,
                 collection: '/agents',
-                recordId: sessionId,
+                recordId: agentId,
               })
             : authorization.authorize!(actor, 'resource:update', {
                 type: 'record',
                 workspaceId,
                 collection: '/agents',
-                recordId: sessionId,
+                recordId: agentId,
               })
           writable = Boolean(decision.allowed)
         }
       } else {
         // Fallback for lightweight stores without canUpdateRecord/authorization: require ownership, never read-only viewer access
-        const canRead = Boolean(await store?.canReadRecordAsync?.('/agents', sessionId))
+        const canRead = Boolean(await store?.canReadRecordAsync?.('/agents', agentId))
         writable = Boolean(canRead && tenant?.accountId && tenant.accountId === accountId)
       }
 
@@ -173,7 +174,7 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput, opts?:
     provider?: string
     baseUrl?: string
     thinking?: string
-  }>(sessionId ?? null)
+  }>(agentId ?? null)
   if (!String(config.apiKey ?? '').trim()) throw new Error('未配置模型 API Key')
 
   const client = llm.forConfig<
@@ -212,15 +213,15 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput, opts?:
   const text = sanitizeInlineEditOutput(String(reply.content ?? ''), input.selection, instruction)
   if (!text) throw new Error('模型没有返回修改结果')
 
-  if (sessionId) {
+  if (agentId) {
     const sessions = getSessionsPort(ctx)
     if (sessions?.append) {
       try {
-        await sessions.append(sessionId, {
+        await sessions.append(agentId, {
           type: 'user/message',
           text: formatInlineEditSessionUserText(input),
         })
-        await sessions.append(sessionId, {
+        await sessions.append(agentId, {
           type: 'assistant/message',
           text,
           ...(reply.usage ? { usage: reply.usage } : {}),

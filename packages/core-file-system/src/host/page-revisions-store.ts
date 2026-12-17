@@ -16,7 +16,7 @@ export type PageRevisionActor = {
   kind: PageRevisionActorKind
   id: string
   name: string
-  sessionId?: string
+  agentId?: string
 }
 
 export type PageRevisionFieldChange = {
@@ -34,7 +34,7 @@ export type PageRevisionSummary = {
   actorKind: PageRevisionActorKind
   actorId: string
   actorName: string
-  sessionId: string
+  agentId: string
   title: string
   changes: PageRevisionFieldChange[]
   addedLines: number
@@ -217,7 +217,7 @@ function rowToSummary(row: RawRevisionRow): PageRevisionSummary {
     actorKind: asActorKind(row.actor_kind),
     actorId: row.actor_id,
     actorName: row.actor_name,
-    sessionId: row.session_id,
+    agentId: row.session_id,
     title: row.title,
     changes: parseJsonChanges(row.changes_json),
     addedLines: Number(row.added_lines) || 0,
@@ -378,7 +378,7 @@ export class PageRevisionStore {
     const actorKind: PageRevisionActorKind = input.actor.kind === 'agent' ? 'agent' : 'user'
     const actorId = String(input.actor.id ?? '').trim()
     const actorName = String(input.actor.name ?? '').trim() || (actorKind === 'agent' ? 'Agent' : '本地账户')
-    const sessionId = String(input.actor.sessionId ?? '').trim()
+    const agentId = String(input.actor.agentId ?? '').trim()
     const incomingChanges = (input.changes ?? []).filter((item) => stableJson(item.before) !== stableJson(item.after))
 
     const topTwo = await this.latestTwoAsync(tx, recordId)
@@ -417,7 +417,7 @@ export class PageRevisionStore {
       latest!.op !== 'restore' &&
       latest!.actor_kind === actorKind &&
       latest!.actor_id === actorId &&
-      latest!.session_id === sessionId &&
+      latest!.session_id === agentId &&
       now - Number(latest!.updated_at) <= windowMs &&
       now >= Number(latest!.updated_at)
 
@@ -478,7 +478,7 @@ export class PageRevisionStore {
         actorKind,
         actorId,
         actorName,
-        sessionId,
+        agentId,
         title,
         changes: mergedChanges,
         addedLines: bodyStats.added,
@@ -527,7 +527,7 @@ export class PageRevisionStore {
          actorKind,
          actorId,
          actorName,
-         sessionId,
+         agentId,
          title,
          storedBody.stored,
          storedBody.encoding,
@@ -553,7 +553,7 @@ export class PageRevisionStore {
       actorKind,
       actorId,
       actorName,
-      sessionId,
+      agentId,
       title,
       changes: incomingChanges,
       addedLines: bodyStats.added,

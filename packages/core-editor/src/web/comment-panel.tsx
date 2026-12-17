@@ -41,7 +41,7 @@ export function openCommentAuthor(item: CommentItem): boolean {
     return true
   }
   if (person.kind === 'agent') {
-    const recordId = String(person.sessionId ?? '').trim()
+    const recordId = String(person.agentId ?? '').trim()
     if (!recordId) return false
     emitAppEvent(INSPECTOR_REVEAL_EVENT, { collection: '/agents', recordId, unique: true })
     return true
@@ -59,7 +59,7 @@ function CommentAuthorBadge({
   const t = useT(EDITOR_I18N_NS)
   const person = item.createdBy
   const accountId = person?.kind === 'user' ? String(person.accountId ?? '').trim() : ''
-  const sessionId = person?.kind === 'agent' ? String(person.sessionId ?? '').trim() : ''
+  const agentId = person?.kind === 'agent' ? String(person.agentId ?? '').trim() : ''
   const member = accountId ? members.get(accountId) : undefined
   const displayName =
     member?.name ||
@@ -69,8 +69,8 @@ function CommentAuthorBadge({
   const avatar =
     member?.avatar ||
     (person?.kind === 'user' && typeof person.avatar === 'string' ? person.avatar.trim() : '')
-  const seed = accountId || sessionId || displayName || 'biu-ai'
-  const clickable = Boolean(accountId || sessionId)
+  const seed = accountId || agentId || displayName || 'biu-ai'
+  const clickable = Boolean(accountId || agentId)
 
   const content = (
     <>

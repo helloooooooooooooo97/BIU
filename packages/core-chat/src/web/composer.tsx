@@ -90,11 +90,11 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
   const sessionSource = sessionView ?? useSessionView
   const pending = useSessionViewValue(sessionSource, (state) => state.pending)
   const inbox = useSessionViewValue(sessionSource, (state) => state.inbox)
-  const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
-  const goal = useSessionViewValue(sessionSource, (state) => state.sessions.find((item) => item.id === state.sessionId)?.goal)
+  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
+  const goal = useSessionViewValue(sessionSource, (state) => state.sessions.find((item) => item.id === state.agentId)?.goal)
   const target = useMemo<ChatComposerTarget>(
     () => ({
-      sessionId,
+      agentId,
       pending,
       inbox,
       goal,
@@ -105,7 +105,7 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
       controlGoal: (action) => sessionView.controlGoal(action),
       ensureSession: () => sessionView.ensureSession(),
     }),
-    [goal, inbox, pending, sessionId, sessionView],
+    [agentId, goal, inbox, pending, sessionView],
   )
   return <ChatComposerCore embed={false} target={target} pick={props.pick as PickService | undefined} sessionView={sessionView} />
 })
@@ -132,7 +132,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
   const [modelOpen, setModelOpen] = useState(false)
   const [configOpen, setConfigOpen] = useState(false)
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([])
-  const { pending, inbox, sessionId, goal } = target
+  const { pending, inbox, agentId, goal } = target
   const { refs: pickRefs } = usePickState(pick)
   const navigate = useNavigate()
   const location = useLocation()
@@ -183,7 +183,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
 
   function schedulePersistDraft(text: string) {
     if (restoringDraftRef.current) return
-    const targetId = activeDraftSessionRef.current ?? live.current.target.sessionId
+    const targetId = activeDraftSessionRef.current ?? live.current.target.agentId
     if (!targetId) return
     scheduleDraftWrite(targetId, text)
   }
@@ -311,18 +311,18 @@ const ChatComposerCore = memo(function ChatComposerCore({
   useEffect(() => {
     if (!composerEditorReady(editor)) return
     const prevId = activeDraftSessionRef.current
-    const switching = Boolean(prevId && prevId !== sessionId)
+    const switching = Boolean(prevId && prevId !== agentId)
     cancelDraftTimer()
     if (switching && prevId) {
       const prevPacked = serializeComposer(editor)
       if (prevPacked.text.trim()) writeDraft(prevId, prevPacked.text)
       else clearDraft(prevId)
     }
-    activeDraftSessionRef.current = sessionId
-    if (!sessionId) return
+    activeDraftSessionRef.current = agentId
+    if (!agentId) return
 
     const pick = pickLatestRef.current
-    const draft = readDraftMap()[sessionId]
+    const draft = readDraftMap()[agentId]
     // 仅在输入框首次挂载（从其他页面带入 ⌘L 引用）时保留 pick.refs；切换 Agent 时严禁把上一个 Agent 的引用带入新 Agent。
     const keep = !switching ? (pick?.refs.slice() ?? []) : []
     runWithBoolFlag(restoringDraftRef, () => {
@@ -345,7 +345,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
     if (!embedLatestRef.current && isComposerFocusPending()) {
       focusComposerEditor(editor)
     }
-  }, [sessionId, editor, cancelDraftTimer])
+  }, [agentId, editor, cancelDraftTimer])
 
   useEffect(() => {
     if (!composerEditorReady(editor)) return
@@ -388,10 +388,10 @@ const ChatComposerCore = memo(function ChatComposerCore({
       if (images.length) addImageFiles(images)
       if (uploads.length) {
         void (async () => {
-          const uploadSessionId = await live.current.target.ensureSession()
+          const uploadAgentId = await live.current.target.ensureSession()
           const refs = []
           for (const file of uploads) {
-            const path = await uploadComposerFile(uploadSessionId, file)
+            const path = await uploadComposerFile(uploadAgentId, file)
             const ref = filePickFromUpload(path, file, live.current.route)
             if (ref) refs.push(ref)
           }
@@ -479,7 +479,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
     }
     clearInput()
     pick?.clear()
-    const id = embed ? target.sessionId : (sessionView?.get().sessionId ?? target.sessionId)
+    const id = embed ? target.agentId : (sessionView?.get().agentId ?? target.agentId)
     if (id) {
       clearDraft(id)
       cancelDraftTimer()

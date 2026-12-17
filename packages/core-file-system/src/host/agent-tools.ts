@@ -6,8 +6,7 @@ import {
   type CollectionListQuery,
 } from '@biu/type-file-system'
 import { databaseRevealForTool } from '../paths.ts'
-import { currentSessionId } from '@biu/host-sessions/scope'
-import { currentAccountId } from '@biu/host-runtime/data-paths'
+import { currentAccountId, currentAgentId } from '@biu/host-runtime/data-paths'
 import { resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import { getHttpPort } from '@biu/host-runtime/ports'
 import { AgentDbCompact } from './agent-payload.ts'
@@ -136,7 +135,7 @@ function broadcastInspectorReveal(
     databaseChannelPayload(savedView ? 'views' : 'records', {
       reveal,
       phase,
-      sessionId: currentSessionId(),
+      agentId: currentAgentId(),
       ...(accountId && !savedView ? { private: true } : {}),
       ...(savedView ? { savedView } : {}),
       ...(contentJump ? { contentJump } : {}),
@@ -152,8 +151,8 @@ async function withInspectorReveal<T>(
   op: () => T | Promise<T>,
   dropRecord = false,
 ) {
-  const sessionId = currentSessionId()?.trim()
-  if (!sessionId) {
+  const agentId = currentAgentId()?.trim()
+  if (!agentId) {
     const result = await op()
     const savedView = savedViewFromToolResult(result)
     if (savedView) {

@@ -5,7 +5,7 @@ import {
   buildSidebarSections,
   folderNameFromPath,
   groupSessionsByProject,
-  mostRecentSessionId,
+  mostRecentAgentId,
 } from './session-groups.ts'
 import type { SessionListItem } from './index.ts'
 
@@ -77,16 +77,16 @@ test('folderNameFromPath takes the last segment', () => {
   assert.equal(folderNameFromPath('C:\\repos\\demo'), 'demo')
 })
 
-test('mostRecentSessionId ignores pins and breaks ties by id', () => {
+test('mostRecentAgentId ignores pins and breaks ties by id', () => {
   assert.equal(
-    mostRecentSessionId([
+    mostRecentAgentId([
       item({ id: 'b', updatedAt: 5, pinned: true }),
       item({ id: 'a', updatedAt: 5 }),
       item({ id: 'c', updatedAt: 1 }),
     ]),
     'a',
   )
-  assert.equal(mostRecentSessionId([]), undefined)
+  assert.equal(mostRecentAgentId([]), undefined)
 })
 
 test('buildSidebarSections keeps starred rows inside the agents section without a duplicate favorites section', () => {

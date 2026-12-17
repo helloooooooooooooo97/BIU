@@ -291,7 +291,7 @@ test('RedisAgentDispatchDriver orchestrates cloud-api <-> cloud-worker execution
   cleanups.push(() => apiCtx.fiber.dispose())
 
   const workerCtx = new Context()
-  const observed: Array<{ sessionId: string; prompt: string; accountId: string; workspaceId: string }> = []
+  const observed: Array<{ agentId: string; prompt: string; accountId: string; workspaceId: string }> = []
   let cancelCalledFor: string | null = null
   let resolveSlowTurn!: (v: { text: string; steps: unknown[] }) => void
   let slowTurnStarted!: () => void
@@ -299,15 +299,15 @@ test('RedisAgentDispatchDriver orchestrates cloud-api <-> cloud-worker execution
     slowTurnStarted = r
   })
 
-  const handles = new Map<string, { sessionId: string; send: (p: string) => Promise<{ text: string; steps: unknown[] }>; cancel: () => void }>()
+  const handles = new Map<string, { agentId: string; send: (p: string) => Promise<{ text: string; steps: unknown[] }>; cancel: () => void }>()
   workerCtx.provide('agents' as never, {
     get: (id: string) => handles.get(id),
     create: async (id = 'auto') => {
       const handle = {
-        sessionId: id,
+        agentId: id,
         send: async (prompt: string) => {
           observed.push({
-            sessionId: id,
+            agentId: id,
             prompt,
             accountId: currentAccountId(),
             workspaceId: currentRequestWorkspaceId(),
@@ -345,25 +345,25 @@ test('RedisAgentDispatchDriver orchestrates cloud-api <-> cloud-worker execution
   assert.equal(apiDispatch.isDistributed, true)
 
   const res = await apiDispatch.dispatchSessionTurn({
-    sessionId: 'sess-101',
+    agentId: 'sess-101',
     prompt: 'hello worker',
     accountId: 'acc-42',
     workspaceId: 'ws-99',
   })
-  assert.deepEqual(res, { text: 'worker-reply:hello worker', sessionId: 'sess-101', steps: 2 })
+  assert.deepEqual(res, { text: 'worker-reply:hello worker', agentId: 'sess-101', steps: 2 })
   assert.deepEqual(observed[0], {
-    sessionId: 'sess-101',
+    agentId: 'sess-101',
     prompt: 'hello worker',
     accountId: 'acc-42',
     workspaceId: 'ws-99',
   })
 
   await assert.rejects(
-    () => apiDispatch.dispatchSessionTurn({ sessionId: 'sess-101', prompt: 'fail-now' }),
+    () => apiDispatch.dispatchSessionTurn({ agentId: 'sess-101', prompt: 'fail-now' }),
     /simulated worker llm failure/,
   )
 
-  const slowPending = apiDispatch.dispatchSessionTurn({ sessionId: 'sess-cancel', prompt: 'slow-turn' })
+  const slowPending = apiDispatch.dispatchSessionTurn({ agentId: 'sess-cancel', prompt: 'slow-turn' })
   await slowTurnStartedPromise
   assert.equal(await apiDispatch.cancelSessionTurn?.('sess-cancel'), true)
   assert.equal((await slowPending).text, 'cancelled')
@@ -376,7 +376,7 @@ test('RedisAgentDispatchDriver supports localFallback when worker is disabled an
   ctx.provide('agents' as never, {
     get: () => undefined,
     create: async (id = 's') => ({
-      sessionId: id,
+      agentId: id,
       send: async (prompt: string) => ({ text: `local:${prompt}`, steps: [1] }),
     }),
   } as never)
@@ -389,8 +389,8 @@ test('RedisAgentDispatchDriver supports localFallback when worker is disabled an
   })
   cleanups.push(() => ctx.fiber.dispose())
 
-  const res = await getAgentDispatchPort(ctx)!.dispatchSessionTurn({ sessionId: 'sess-local', prompt: 'hi' })
-  assert.deepEqual(res, { text: 'local:hi', sessionId: 'sess-local', steps: 1 })
+  const res = await getAgentDispatchPort(ctx)!.dispatchSessionTurn({ agentId: 'sess-local', prompt: 'hi' })
+  assert.deepEqual(res, { text: 'local:hi', agentId: 'sess-local', steps: 1 })
 })
 
 test('RedisRealtimeDriver and RedisAgentDispatchDriver register observability gauges and dispose them cleanly', async () => {
@@ -529,7 +529,7 @@ test('RedisRealtimeDriver and RedisAgentDispatchDriver register observability ga
   workerCtx.provide('agents' as never, {
     get: () => undefined,
     create: async (id = 's') => ({
-      sessionId: id,
+      agentId: id,
       send: async (prompt: string) => {
         if (prompt === 'hold') {
           turnEntered()
@@ -562,7 +562,7 @@ test('RedisRealtimeDriver and RedisAgentDispatchDriver register observability ga
   createdDispatchClients[1]!.emit('ready')
   assert.equal(readApiDisp()?.connected, 1)
 
-  const pending = getAgentDispatchPort(apiCtx)!.dispatchSessionTurn({ sessionId: 'obs-sess', prompt: 'hold' })
+  const pending = getAgentDispatchPort(apiCtx)!.dispatchSessionTurn({ agentId: 'obs-sess', prompt: 'hold' })
   await turnEnteredPromise
   assert.equal(readApiDisp()?.enqueued, 1)
   assert.equal(readWorkerDisp()?.dequeued, 1)
@@ -574,7 +574,7 @@ test('RedisRealtimeDriver and RedisAgentDispatchDriver register observability ga
   assert.equal(readWorkerDisp()?.activeWorkers, 0)
 
   await assert.rejects(
-    () => getAgentDispatchPort(apiCtx)!.dispatchSessionTurn({ sessionId: 'obs-sess', prompt: 'boom' }),
+    () => getAgentDispatchPort(apiCtx)!.dispatchSessionTurn({ agentId: 'obs-sess', prompt: 'boom' }),
     /forced worker error/,
   )
   assert.equal(readApiDisp()?.enqueued, 2)

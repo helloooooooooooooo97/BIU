@@ -18,10 +18,10 @@ declare module 'cordis' {
   }
 
   interface Events {
-    'session/event'(payload: { sessionId: string; event: SessionEvent }): void
-    'agent/status'(payload: { sessionId: string; status: 'idle' | 'running'; step?: number }): void
+    'session/event'(payload: { agentId: string; event: SessionEvent }): void
+    'agent/status'(payload: { agentId: string; status: 'idle' | 'running'; step?: number }): void
     'agent/inbox'(payload: {
-      sessionId: string
+      agentId: string
       inbox: Array<{ id: string; kind: 'wake' | 'inject'; text: string }>
     }): void
     'agent/pre-step'(req: PreStepReq, next: () => PreStepReq): PreStepReq

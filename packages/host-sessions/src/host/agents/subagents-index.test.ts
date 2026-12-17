@@ -26,10 +26,10 @@ async function spine() {
 
 test('in-process subagent uses its own session', async () => {
   const ctx = await spine()
-  const result = (await ctx.tools.invoke('subagent_spawn', { prompt: 'child' })) as { sessionId: string; text: string }
+  const result = (await ctx.tools.invoke('subagent_spawn', { prompt: 'child' })) as { agentId: string; text: string }
   assert.match(result.text, /child/)
   const parent = await ctx.sessions.create()
-  assert.notEqual(result.sessionId, parent.id)
+  assert.notEqual(result.agentId, parent.id)
 })
 
 test('inherit forks parent log into the child session', async () => {
@@ -39,27 +39,27 @@ test('inherit forks parent log into the child session', async () => {
   const result = (await ctx.tools.invoke('subagent_spawn', {
     prompt: 'child',
     inherit: true,
-    parentSessionId: parent.id,
-  })) as { sessionId: string; inherited: boolean }
+    parentAgentId: parent.id,
+  })) as { agentId: string; inherited: boolean }
   assert.equal(result.inherited, true)
   const users = ctx.sessions
-    .deriveMessages(result.sessionId)
+    .deriveMessages(result.agentId)
     .filter((item) => item.role === 'user')
     .map((item) => item.content)
   assert.equal(users.includes('parent-note'), true)
   assert.equal(users.includes('child'), true)
   // Completed subagent LiveAgent is disposed promptly instead of lingering 30 min
-  assert.equal(ctx.agents.get(result.sessionId), undefined)
+  assert.equal(ctx.agents.get(result.agentId), undefined)
 })
 
 test('cancelling parent AbortSignal cascades to cancel running subagent and disposes LiveAgent', async () => {
   const ctx = await spine()
   let childAborted = false
-  let childSessionId = ''
-  ctx.agentLoop.setFactory((_cfg, sessionId, signal) => ({
+  let childAgentId = ''
+  ctx.agentLoop.setFactory((_cfg, agentId, signal) => ({
     run: () =>
       new Promise((_resolve, reject) => {
-        childSessionId = sessionId
+        childAgentId = agentId
         signal.addEventListener(
           'abort',
           () => {
@@ -77,8 +77,8 @@ test('cancelling parent AbortSignal cascades to cancel running subagent and disp
   parentAbort.abort()
   await assert.rejects(() => running, /cancelled/)
   assert.equal(childAborted, true)
-  assert.ok(childSessionId)
-  assert.equal(ctx.agents.get(childSessionId), undefined)
+  assert.ok(childAgentId)
+  assert.equal(ctx.agents.get(childAgentId), undefined)
 })
 
 test('subagents enforce recursion depth limit to prevent fork-bombs', async () => {
@@ -92,7 +92,7 @@ test('subagents enforce recursion depth limit to prevent fork-bombs', async () =
   await ctx.plugin(agents)
   await ctx.plugin(subagents, { maxDepth: 2 })
 
-  ctx.agentLoop.setFactory((_cfg, _sessionId, signal) => ({
+  ctx.agentLoop.setFactory((_cfg, _agentId, signal) => ({
     run: async (claimed) => {
       const prompt = claimed[0]?.text ?? ''
       if (prompt === 'recurse') {
@@ -127,19 +127,19 @@ test('subagents enforce per-parent and global concurrency caps and release slots
       }),
   }))
 
-  const p1 = ctx.tools.invoke('subagent_spawn', { prompt: 'a1', parentSessionId: 'parent-A' })
-  const p2 = ctx.tools.invoke('subagent_spawn', { prompt: 'a2', parentSessionId: 'parent-A' })
+  const p1 = ctx.tools.invoke('subagent_spawn', { prompt: 'a1', parentAgentId: 'parent-A' })
+  const p2 = ctx.tools.invoke('subagent_spawn', { prompt: 'a2', parentAgentId: 'parent-A' })
   // 3rd for same parent hits per-parent cap (2)
   await assert.rejects(
-    () => ctx.tools.invoke('subagent_spawn', { prompt: 'a3', parentSessionId: 'parent-A' }),
+    () => ctx.tools.invoke('subagent_spawn', { prompt: 'a3', parentAgentId: 'parent-A' }),
     /per-parent concurrency limit reached \(max 2\)/i,
   )
 
   // Different parent can take global slot 3
-  const p3 = ctx.tools.invoke('subagent_spawn', { prompt: 'b1', parentSessionId: 'parent-B' })
+  const p3 = ctx.tools.invoke('subagent_spawn', { prompt: 'b1', parentAgentId: 'parent-B' })
   // 4th overall hits global cap (3)
   await assert.rejects(
-    () => ctx.tools.invoke('subagent_spawn', { prompt: 'c1', parentSessionId: 'parent-C' }),
+    () => ctx.tools.invoke('subagent_spawn', { prompt: 'c1', parentAgentId: 'parent-C' }),
     /global concurrency limit reached \(max 3\)/i,
   )
 
@@ -149,10 +149,10 @@ test('subagents enforce per-parent and global concurrency caps and release slots
   await Promise.all([p1, p2, p3])
 
   // Slots released: can spawn again cleanly
-  const p4 = ctx.tools.invoke('subagent_spawn', { prompt: 'a4', parentSessionId: 'parent-A' })
+  const p4 = ctx.tools.invoke('subagent_spawn', { prompt: 'a4', parentAgentId: 'parent-A' })
   while (resolvers.length < 1) await new Promise((r) => setTimeout(r, 5))
   resolvers.shift()!()
-  const res4 = (await p4) as { sessionId: string; text: string }
+  const res4 = (await p4) as { agentId: string; text: string }
   assert.equal(res4.text, 'done')
-  assert.equal(ctx.agents.get(res4.sessionId), undefined)
+  assert.equal(ctx.agents.get(res4.agentId), undefined)
 })

@@ -21,7 +21,7 @@ test('deriveChatOutline can hide robot-initiated user nodes', () => {
   const nodes: ChatNode[] = [
     user('u-1', 'hello from me'),
     { id: 'r-1', kind: 'reply', parts: [], copyText: 'ok' },
-    user('u-2', 'wake from live', { type: 'session', sessionId: 's-live' }),
+    user('u-2', 'wake from live', { type: 'session', agentId: 's-live' }),
     user('u-3', 'another human'),
   ]
   assert.deepEqual(
@@ -114,7 +114,7 @@ test('message outline is a left rail of ticks with a hover menu and outline-go e
 
   // ChatMessageOutline binds sessionView nodes into OutlineNav and emits biu:chat-outline-go
   const state = {
-    sessionId: 's-outline',
+    agentId: 's-outline',
     sessions: [],
     nodes: [user('u-1', 'first question'), user('u-2', 'second question')],
     trajectory: [],

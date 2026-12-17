@@ -6,9 +6,9 @@ export interface ChatEffectivePort {
 }
 
 export interface ChatServicePort {
-  resolveLlm?<T = unknown>(sessionId?: string | null): T
-  resolveEffective?(sessionId?: string | null): ChatEffectivePort
-  contextWindowFor?(sessionId: string): string
+  resolveLlm?<T = unknown>(agentId?: string | null): T
+  resolveEffective?(agentId?: string | null): ChatEffectivePort
+  contextWindowFor?(agentId: string): string
 }
 
 export interface NoticesServicePort {
@@ -138,14 +138,14 @@ export interface ToolsInvokePort {
 }
 
 export interface AgentsPort {
-  create?(sessionId?: string): Promise<{
-    sessionId: string
+  create?(agentId?: string): Promise<{
+    agentId: string
     send: (text: string, opts?: unknown) => Promise<{ text: string; steps?: unknown[] }>
     cancel?: () => void
     dispose?: () => void
   }>
   get?(id: string): {
-    sessionId?: string
+    agentId?: string
     send?: (text: string, opts?: unknown) => Promise<{ text: string; steps?: unknown[] }>
     cancel?: () => void
     dispose?: () => void

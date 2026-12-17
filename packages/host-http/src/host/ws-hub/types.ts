@@ -26,7 +26,7 @@ export interface WsRingFrame {
   ts: number
   workspaceId: string
   accountId: string
-  sessionId: string
+  agentId: string
   accountScopedDb: boolean
   isGlobal: boolean
   serialized: string | null

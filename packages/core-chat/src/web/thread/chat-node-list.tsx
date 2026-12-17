@@ -17,7 +17,7 @@ export const ChatNodeList = memo(function ChatNodeList({
   onInspect,
   onFork,
   sessions = [],
-  sessionId,
+  agentId,
   newestFirst = false,
   virtualize = false,
   scrollRef,
@@ -32,7 +32,7 @@ export const ChatNodeList = memo(function ChatNodeList({
   onInspect: (callId: string) => void
   onFork: (upToSeq?: number) => void | Promise<void>
   sessions?: SessionListItem[]
-  sessionId?: string
+  agentId?: string
   newestFirst?: boolean
   virtualize?: boolean
   scrollRef?: RefObject<HTMLElement | null>
@@ -126,8 +126,8 @@ export const ChatNodeList = memo(function ChatNodeList({
           const replyIdForDetails = node.kind === 'reply' ? node.id : replyForUser?.id
           const detailsOpen = replyIdForDetails ? Boolean(detailsOpenByReply[replyIdForDetails]) : false
           const senderSession =
-            node.kind === 'user' && node.sender?.type === 'session'
-              ? sessionById.get(node.sender.sessionId)
+            node.kind === 'user' && (node.sender?.type === 'session' || node.sender?.type === 'agent')
+              ? sessionById.get(node.sender.agentId)
               : undefined
           const stickyUser = node.kind === 'user' ? 'sticky top-0 z-1 bg-transparent' : ''
           const skipPaint =
@@ -151,7 +151,7 @@ export const ChatNodeList = memo(function ChatNodeList({
                 onFork={onFork}
                 senderTitle={senderSession?.title}
                 senderMascot={senderSession?.mascot}
-                sessionId={sessionId}
+                agentId={agentId}
               />
             </div>
           )

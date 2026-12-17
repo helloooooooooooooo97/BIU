@@ -1,6 +1,6 @@
 import type { Context } from 'cordis'
 import type { EffectiveAgentActivation } from '@biu/host-storage/activation'
-import { currentSessionId } from '@biu/host-runtime/data-paths'
+import { currentAgentId } from '@biu/host-runtime/data-paths'
 import { getObservabilityPort } from '@biu/host-runtime/ports'
 import type { McpToolInfo } from '../client.ts'
 import { incompleteReason, toolAllowed, type McpServerConfig } from '../config.ts'
@@ -14,7 +14,7 @@ export interface McpToolCallDeps {
   resolveServerAgentActivationAsync: (
     id: string,
     config: McpServerConfig,
-    sessionId: string,
+    agentId: string,
   ) => Promise<EffectiveAgentActivation>
   resolveEnabledAsync: (id: string, config: McpServerConfig) => Promise<boolean>
   connect: (id: string) => Promise<McpServerRow>
@@ -52,10 +52,10 @@ export async function invokeMcpToolCall(
     if (!toolAllowed(state.config.tools, name)) {
       throw new Error(`mcp tool disabled by server config: ${serverId}/${name}`)
     }
-    const sessionId = currentSessionId()
+    const agentId = currentAgentId()
     let connectError: unknown
-    if (sessionId) {
-      const act = await deps.resolveServerAgentActivationAsync(serverId, state.config, sessionId)
+    if (agentId) {
+      const act = await deps.resolveServerAgentActivationAsync(serverId, state.config, agentId)
       if (!act.active) {
         throw new Error(`mcp server disabled for current agent (${act.sourceLabel}): ${serverId}`)
       }

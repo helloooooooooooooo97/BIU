@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { Context } from 'cordis'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
+import { runWithAccount, runWithAgent, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import * as fsPlugin from './index.ts'
 
 const originalOnline = process.env.BIU_ONLINE
@@ -54,7 +54,7 @@ test('core-file-system enforces RBAC on /api/content-turns/file, fails closed on
   await runWithAccount('acc-a', () =>
     runWithRequestWorkspace('ws-a', async () => {
       await turnsRoute({
-        query: new URLSearchParams({ session: 'sess-b', turn: '1', path: '/pages/secret' }),
+        query: new URLSearchParams({ agentId: 'sess-b', turn: '1', path: '/pages/secret' }),
         params: {},
         req: { headers: {} },
         json: async () => ({}),
@@ -97,7 +97,6 @@ test('core-file-system enforces RBAC on /api/content-turns/file, fails closed on
 })
 
 test('withInspectorReveal and workspace cache invalidation stay tenant-scoped', async () => {
-  const { runWithSession } = await import('@biu/host-sessions/scope')
   const toolsPlugin = await import('@biu/host-tools')
   const broadcasts: Array<{ type: string; payload: unknown; workspaceId?: string; accountId?: string }> = []
   const ctx = new Context()
@@ -115,7 +114,7 @@ test('withInspectorReveal and workspace cache invalidation stay tenant-scoped', 
 
   await runWithAccount('acc-alice', () =>
     runWithRequestWorkspace('ws-alpha', () =>
-      runWithSession('sess-alice', () => ctx.tools.invoke('db_list', { path: '/views' })),
+      runWithAgent('sess-alice', () => ctx.tools.invoke('db_list', { path: '/views' })),
     ),
   )
 

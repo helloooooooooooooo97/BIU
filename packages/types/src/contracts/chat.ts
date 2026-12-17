@@ -74,7 +74,7 @@ export const SESSION_CONTRACTS = {
     method: 'GET',
     path: '/api/agents/:id/inspector',
     response: z.looseObject({
-      sessionId: z.string(),
+      agentId: z.string(),
       title: z.optional(z.nullable(z.string())),
       agentMode: z.string(),
       extraTools: z.array(z.string()),
@@ -185,7 +185,7 @@ export const SESSION_CONTRACTS = {
     body: z.record(z.string(), z.unknown()),
     response: z.looseObject({
       error: z.optional(z.string()),
-      sessionId: z.optional(z.string()),
+      agentId: z.optional(z.string()),
       text: z.optional(z.string()),
       busy: z.optional(z.boolean()),
       queued: z.optional(z.boolean()),

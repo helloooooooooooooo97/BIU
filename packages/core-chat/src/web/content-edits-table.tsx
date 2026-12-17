@@ -143,7 +143,7 @@ export function addedJumpFromSnapshot(before: string, after: string): SnapshotJu
 export function revealContentEdit(
   path: string,
   jumpLine: number,
-  scope?: { sessionId?: string; turn?: number },
+  scope?: { agentId?: string; turn?: number },
 ) {
   const parts = recordParts(path)
   if (parts) {
@@ -166,13 +166,13 @@ export function revealContentEdit(
       ...(extra?.hunks?.length ? { hunks: extra.hunks } : {}),
     })
   }
-  const sessionId = scope?.sessionId?.trim()
+  const agentId = scope?.agentId?.trim()
   const turn = scope?.turn
-  if (!sessionId || turn == null) {
+  if (!agentId || turn == null) {
     fire()
     return
   }
-  const qs = new URLSearchParams({ session: sessionId, turn: String(turn), path })
+  const qs = new URLSearchParams({ session: agentId, turn: String(turn), path })
   void apiFetch(`/api/content-turns/file?${qs}`)
     .then(async (res) => {
       if (!res.ok) {
@@ -250,7 +250,7 @@ export function compactEqualLines(lines: NumberedDiffLine[], context = 2, minSki
   return out
 }
 
-function FileDiffView({ sessionId, turn, path }: { sessionId: string; turn: number; path: string }) {
+function FileDiffView({ agentId, turn, path }: { agentId: string; turn: number; path: string }) {
   const t = useT(CHAT_I18N_NS)
   const [state, setState] = useState<'load' | 'gone' | 'ok'>('load')
   const [rows, setRows] = useState<CompactDiffRow[]>([])
@@ -258,7 +258,7 @@ function FileDiffView({ sessionId, turn, path }: { sessionId: string; turn: numb
   useEffect(() => {
     const ac = new AbortController()
     setState('load')
-    const qs = new URLSearchParams({ session: sessionId, turn: String(turn), path })
+    const qs = new URLSearchParams({ session: agentId, turn: String(turn), path })
     void apiFetch(`/api/content-turns/file?${qs}`, { signal: ac.signal })
       .then(async (res) => {
         if (!res.ok) {
@@ -274,7 +274,7 @@ function FileDiffView({ sessionId, turn, path }: { sessionId: string; turn: numb
         setState('gone')
       })
     return () => ac.abort()
-  }, [sessionId, turn, path])
+  }, [agentId, turn, path])
 
   if (state === 'load') {
     return <div className="px-3 py-2 text-[length:var(--biu-font-size-2)] text-(--biu-color-text-subtle)">{t('contentEdits.loadingDiff')}</div>
@@ -323,11 +323,11 @@ function FileDiffView({ sessionId, turn, path }: { sessionId: string; turn: numb
 
 export const ContentEditsTable = memo(function ContentEditsTable({
   files,
-  sessionId,
+  agentId,
   turn,
 }: {
   files: ContentEditRow[]
-  sessionId?: string
+  agentId?: string
   turn?: number
 }) {
   const t = useT(CHAT_I18N_NS)
@@ -372,26 +372,26 @@ export const ContentEditsTable = memo(function ContentEditsTable({
                   type="button"
                   className="content-edits-ink min-w-0 flex-1 truncate text-left text-[length:var(--biu-font-size-2)] font-semibold hover:underline"
                   title={file.path}
-                  onClick={() => revealContentEdit(file.path, file.jump_line, { sessionId, turn })}
+                  onClick={() => revealContentEdit(file.path, file.jump_line, { agentId, turn })}
                 >
                   {contentEditLabel(file, visible)}
                 </button>
                 <button
                   type="button"
                   className="text-[length:var(--biu-font-size-2)] font-semibold tabular-nums text-[var(--biu-color-ink-green)] hover:underline"
-                  onClick={() => revealContentEdit(file.path, file.jump_line, { sessionId, turn })}
+                  onClick={() => revealContentEdit(file.path, file.jump_line, { agentId, turn })}
                 >
                   +{file.added}
                 </button>
                 <button
                   type="button"
                   className="text-[length:var(--biu-font-size-2)] font-semibold tabular-nums text-[var(--biu-color-ink-red)] hover:underline"
-                  onClick={() => revealContentEdit(file.path, file.jump_line, { sessionId, turn })}
+                  onClick={() => revealContentEdit(file.path, file.jump_line, { agentId, turn })}
                 >
                   −{file.removed}
                 </button>
               </div>
-              {shown && sessionId && turn != null ? <FileDiffView sessionId={sessionId} turn={turn} path={file.path} /> : null}
+              {shown && agentId && turn != null ? <FileDiffView agentId={agentId} turn={turn} path={file.path} /> : null}
             </li>
           )
         })}

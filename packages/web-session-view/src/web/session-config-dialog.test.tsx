@@ -33,7 +33,7 @@ describe('SessionConfigDialog polling visibility', () => {
         inspectorHits += 1
         return new Response(
           JSON.stringify({
-            sessionId: 's-poll',
+            agentId: 's-poll',
             agentMode: 'standard',
             extraTools: [],
             sources: [],
@@ -115,7 +115,7 @@ describe('SessionConfigDialog polling visibility', () => {
       if (url === '/api/agents/s-ui/inspector') {
         return new Response(
           JSON.stringify({
-            sessionId: 's-ui',
+            agentId: 's-ui',
             title: 'Researcher',
             agentMode: 'standard',
             extraTools: [],

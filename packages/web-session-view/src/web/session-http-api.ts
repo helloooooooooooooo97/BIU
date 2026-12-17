@@ -22,9 +22,9 @@ import type {
 const SESSION_INBOX_HOLD_MS = 800
 const sessionInboxSingleflight = new KeyedSingleflight<string, InboxQueueItem[] | null>()
 
-export function invalidateSessionInboxCache(sessionId?: string): void {
-  if (sessionId) {
-    sessionInboxSingleflight.delete(sessionId)
+export function invalidateSessionInboxCache(agentId?: string): void {
+  if (agentId) {
+    sessionInboxSingleflight.delete(agentId)
     return
   }
   sessionInboxSingleflight.clear()
@@ -102,12 +102,12 @@ export async function postCreateSessionApi(opts: {
 }
 
 export async function fetchOlderSessionEventsApi(
-  sessionId: string,
+  agentId: string,
   beforeSeq: number,
   turns: number,
 ): Promise<SessionPayload> {
   const res = await callApiResult(SESSION_CONTRACTS.events, {
-    params: { id: sessionId },
+    params: { id: agentId },
     query: { beforeSeq, turns },
   })
   if (!res.ok) throw new Error(t('error.loadOlderEvents', { status: res.status }, { ns: SESSION_VIEW_I18N_NS }))
@@ -115,11 +115,11 @@ export async function fetchOlderSessionEventsApi(
 }
 
 export async function fetchSessionTrajectoryApi(
-  sessionId: string,
+  agentId: string,
   opts: { turns: number; beforeSeq?: number },
 ): Promise<{ ok: boolean; status: number; body?: TrajectoryPayload }> {
   const res = await callApiResult(SESSION_CONTRACTS.trajectory, {
-    params: { id: sessionId },
+    params: { id: agentId },
     query: {
       ...(opts.beforeSeq != null ? { beforeSeq: opts.beforeSeq } : {}),
       turns: opts.turns,
@@ -130,19 +130,19 @@ export async function fetchSessionTrajectoryApi(
 }
 
 export async function fetchSessionEventDetailApi(
-  sessionId: string,
+  agentId: string,
   seq: number,
 ): Promise<SessionEvent | null> {
   const res = await callApiResult(SESSION_CONTRACTS.eventDetail, {
-    params: { id: sessionId, seq: String(seq) },
+    params: { id: agentId, seq: String(seq) },
   })
   if (!res.ok) throw new Error(t('error.loadEvent', { status: res.status }, { ns: SESSION_VIEW_I18N_NS }))
   return (res.data.event as unknown as SessionEvent | undefined) ?? null
 }
 
-export async function fetchSessionUsageTrendApi(sessionId: string): Promise<UsageTrend> {
+export async function fetchSessionUsageTrendApi(agentId: string): Promise<UsageTrend> {
   const res = await callApiResult(SESSION_CONTRACTS.usageTrend, {
-    params: { id: sessionId },
+    params: { id: agentId },
   })
   if (!res.ok) throw new Error(t('error.loadUsageTrend', { status: res.status }, { ns: SESSION_VIEW_I18N_NS }))
   return {
@@ -152,11 +152,11 @@ export async function fetchSessionUsageTrendApi(sessionId: string): Promise<Usag
 }
 
 export async function fetchSessionEventRequestApi(
-  sessionId: string,
+  agentId: string,
   seq: number,
 ): Promise<{ messages: DerivedMessage[]; toolsTokens: number }> {
   const res = await callApiResult(SESSION_CONTRACTS.eventRequest, {
-    params: { id: sessionId, seq: String(seq) },
+    params: { id: agentId, seq: String(seq) },
   })
   if (!res.ok) throw new Error(t('error.loadRequest', { status: res.status }, { ns: SESSION_VIEW_I18N_NS }))
   return {
@@ -166,14 +166,14 @@ export async function fetchSessionEventRequestApi(
 }
 
 export async function postForkSessionApi(
-  sessionId: string,
+  agentId: string,
   upToSeq?: number,
 ): Promise<{ id: string; title?: string; mascot?: SessionListItem['mascot'] }> {
   const res = await callApiResult(
     SESSION_CONTRACTS.fork,
     upToSeq != null
-      ? { params: { id: sessionId }, body: { upToSeq } }
-      : { params: { id: sessionId } },
+      ? { params: { id: agentId }, body: { upToSeq } }
+      : { params: { id: agentId } },
   )
   if (!res.ok || !res.data.id) {
     throw new Error(sessionErrorMessage(res.ok ? res.data : res.body, 'fork failed'))
@@ -228,51 +228,58 @@ export async function deleteSessionApi(id: string): Promise<void> {
 }
 
 export async function postSessionMessageApi(
-  sessionId: string,
+  agentId: string,
   body: Record<string, unknown>,
 ): Promise<{
   ok: boolean
   status: number
   data: {
     error?: string
-    sessionId?: string
+    agentId?: string
     text?: string
     busy?: boolean
     queued?: boolean
     inbox?: InboxQueueItem[]
   }
 }> {
-  invalidateSessionInboxCache(sessionId)
-  invalidateSessionTurnsCache(sessionId)
+  invalidateSessionInboxCache(agentId)
+  invalidateSessionTurnsCache(agentId)
   const res = await callApiResult(SESSION_CONTRACTS.sendMessage, {
-    params: { id: sessionId },
+    params: { id: agentId },
     body,
   })
-  invalidateSessionInboxCache(sessionId)
+  invalidateSessionInboxCache(agentId)
+  const raw = (res.ok ? res.data : res.body) as {
+    error?: string
+    agentId?: string
+    sessionId?: string
+    text?: string
+    busy?: boolean
+    queued?: boolean
+    inbox?: InboxQueueItem[]
+  }
+  const resolvedAgentId = raw?.agentId ?? raw?.sessionId
+  const data =
+    raw && resolvedAgentId !== undefined && raw.agentId === undefined
+      ? { ...raw, agentId: resolvedAgentId }
+      : raw
   return {
     ok: res.ok,
     status: res.status,
-    data: (res.ok ? res.data : res.body) as {
-      error?: string
-      sessionId?: string
-      text?: string
-      busy?: boolean
-      queued?: boolean
-      inbox?: InboxQueueItem[]
-    },
+    data,
   }
 }
 
 export async function postDropInboxItemApi(
-  sessionId: string,
+  agentId: string,
   itemId: string,
 ): Promise<{ ok: boolean; status: number; data: { error?: string; inbox?: InboxQueueItem[] } }> {
-  invalidateSessionInboxCache(sessionId)
+  invalidateSessionInboxCache(agentId)
   const res = await callApiResult(SESSION_CONTRACTS.dropInboxItem, {
-    params: { id: sessionId },
+    params: { id: agentId },
     body: { id: itemId },
   })
-  invalidateSessionInboxCache(sessionId)
+  invalidateSessionInboxCache(agentId)
   return {
     ok: res.ok,
     status: res.status,
@@ -281,16 +288,16 @@ export async function postDropInboxItemApi(
 }
 
 export async function postPatchInboxItemApi(
-  sessionId: string,
+  agentId: string,
   itemId: string,
   text: string,
 ): Promise<{ ok: boolean; status: number; data: { error?: string; inbox?: InboxQueueItem[] } }> {
-  invalidateSessionInboxCache(sessionId)
+  invalidateSessionInboxCache(agentId)
   const res = await callApiResult(SESSION_CONTRACTS.patchInboxItem, {
-    params: { id: sessionId },
+    params: { id: agentId },
     body: { id: itemId, text },
   })
-  invalidateSessionInboxCache(sessionId)
+  invalidateSessionInboxCache(agentId)
   return {
     ok: res.ok,
     status: res.status,
@@ -299,16 +306,16 @@ export async function postPatchInboxItemApi(
 }
 
 export async function fetchSessionInboxApi(
-  sessionId: string,
+  agentId: string,
   opts?: { refresh?: boolean },
 ): Promise<InboxQueueItem[] | null> {
-  if (!sessionId) return null
-  if (opts?.refresh) sessionInboxSingleflight.delete(sessionId)
+  if (!agentId) return null
+  if (opts?.refresh) sessionInboxSingleflight.delete(agentId)
   return sessionInboxSingleflight.run(
-    sessionId,
+    agentId,
     async () => {
       const res = await callApiResult(SESSION_CONTRACTS.getInbox, {
-        params: { id: sessionId },
+        params: { id: agentId },
       })
       if (!res.ok) return null
       return Array.isArray(res.data.inbox) ? (res.data.inbox as InboxQueueItem[]) : []
@@ -320,21 +327,21 @@ export async function fetchSessionInboxApi(
   ) as Promise<InboxQueueItem[] | null>
 }
 
-export async function postCancelSessionApi(sessionId: string): Promise<void> {
-  invalidateSessionInboxCache(sessionId)
-  invalidateSessionTurnsCache(sessionId)
+export async function postCancelSessionApi(agentId: string): Promise<void> {
+  invalidateSessionInboxCache(agentId)
+  invalidateSessionTurnsCache(agentId)
   await callApiResult(SESSION_CONTRACTS.cancel, {
-    params: { id: sessionId },
+    params: { id: agentId },
     allowEmptyResponse: true,
   }).catch(() => undefined)
 }
 
 export async function postControlGoalApi(
-  sessionId: string,
+  agentId: string,
   action: 'pause' | 'resume' | 'clear',
 ): Promise<{ ok: boolean; data: { error?: string; goal?: SessionGoal | null } }> {
   const res = await callApiResult(SESSION_CONTRACTS.controlGoal, {
-    params: { id: sessionId },
+    params: { id: agentId },
     body: { action },
   })
   return {
@@ -344,18 +351,18 @@ export async function postControlGoalApi(
 }
 
 export async function postFlushInboxApi(
-  sessionId: string,
+  agentId: string,
 ): Promise<{
   ok: boolean
   status: number
   data: { error?: string; flushed?: boolean; inbox?: InboxQueueItem[] }
 }> {
-  invalidateSessionInboxCache(sessionId)
-  invalidateSessionTurnsCache(sessionId)
+  invalidateSessionInboxCache(agentId)
+  invalidateSessionTurnsCache(agentId)
   const res = await callApiResult(SESSION_CONTRACTS.flushInbox, {
-    params: { id: sessionId },
+    params: { id: agentId },
   })
-  invalidateSessionInboxCache(sessionId)
+  invalidateSessionInboxCache(agentId)
   return {
     ok: res.ok,
     status: res.status,

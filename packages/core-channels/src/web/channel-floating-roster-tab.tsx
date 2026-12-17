@@ -251,7 +251,7 @@ export function ChannelFloatingRosterTab({
                       >
                         <SidebarMascot
                           size={ROW_AGENT_PX}
-                          sessionId={ag.memberId}
+                          agentId={ag.memberId}
                           identity={resolveSessionMascot(ag.memberId, ag.mascot)}
                           busy={busy}
                           animate={false}

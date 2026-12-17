@@ -10,7 +10,7 @@ import {
   sessionsCollection,
   titlePromptForLocale,
 } from './sessions-collection.ts'
-import { runWithSession } from './session-scope.ts'
+import { runWithAgent } from './session-scope.ts'
 import { runWithAgentCallChain, runWithPromptLocale } from '@biu/host-runtime/data-paths'
 import { Context } from 'cordis'
 import * as sessionStore from '@biu/host-sessions/store'
@@ -263,12 +263,12 @@ test('send action dispatches message to another agent with sender and supports s
   assert.ok(send)
   assert.equal(send.requiredAction, 'resource:manage-permissions')
 
-  const syncRes = (await runWithSession('caller-1', () =>
+  const syncRes = (await runWithAgent('caller-1', () =>
     send.run!('target-2', { id: 'target-2' }, { text: '帮我查一下日志' }),
-  )) as { ok: boolean; sessionId: string; queued: boolean; wait: boolean; text: string; steps: number }
+  )) as { ok: boolean; agentId: string; queued: boolean; wait: boolean; text: string; steps: number }
   assert.deepEqual(syncRes, {
     ok: true,
-    sessionId: 'target-2',
+    agentId: 'target-2',
     queued: false,
     wait: true,
     text: '收到，已经查完了',
@@ -277,30 +277,30 @@ test('send action dispatches message to another agent with sender and supports s
   assert.deepEqual(sent[0], {
     id: 'target-2',
     text: '帮我查一下日志',
-    opts: { wait: true, sender: { type: 'session', sessionId: 'caller-1' } },
+    opts: { wait: true, sender: { type: 'session', agentId: 'caller-1' } },
   })
 
-  const asyncRes = (await runWithSession('caller-1', () =>
+  const asyncRes = (await runWithAgent('caller-1', () =>
     send.run!('target-2', { id: 'target-2' }, { text: '后台跑一下', wait: false }),
-  )) as { ok: boolean; sessionId: string; queued: boolean; wait: boolean }
+  )) as { ok: boolean; agentId: string; queued: boolean; wait: boolean }
   assert.deepEqual(asyncRes, {
     ok: true,
-    sessionId: 'target-2',
+    agentId: 'target-2',
     queued: true,
     wait: false,
   })
   assert.deepEqual(sent[1], {
     id: 'target-2',
     text: '后台跑一下',
-    opts: { wait: false, sender: { type: 'session', sessionId: 'caller-1' } },
+    opts: { wait: false, sender: { type: 'session', agentId: 'caller-1' } },
   })
 
   await assert.rejects(
-    async () => runWithSession('caller-1', () => send.run!('target-2', { id: 'target-2' }, { text: '   ' })),
+    async () => runWithAgent('caller-1', () => send.run!('target-2', { id: 'target-2' }, { text: '   ' })),
     /args\.text is required/,
   )
   await assert.rejects(
-    async () => runWithSession('caller-1', () => send.run!('caller-1', { id: 'caller-1' }, { text: 'ping' })),
+    async () => runWithAgent('caller-1', () => send.run!('caller-1', { id: 'caller-1' }, { text: 'ping' })),
     /cannot send message to self/,
   )
 })
@@ -323,11 +323,11 @@ test('fork action clones an agent and only requires resource:read permission', a
   assert.deepEqual(fork.placement, ['row', 'detail'])
   const res = (await fork.run!('s1', { id: 's1' }, {})) as {
     ok: boolean
-    sessionId: string
+    agentId: string
     parentId: string
     title?: string
   }
-  assert.deepEqual(res, { ok: true, sessionId: 's1-copy', parentId: 's1', title: '代理的副本' })
+  assert.deepEqual(res, { ok: true, agentId: 's1-copy', parentId: 's1', title: '代理的副本' })
   assert.deepEqual(forked, ['s1'])
 })
 
@@ -356,7 +356,7 @@ test('send action detects A->B->A cycles, enforces hop limit, and times out stal
     // Cycle A -> B -> A rejected
     await assert.rejects(
       async () =>
-        runWithSession('agent-b', () =>
+        runWithAgent('agent-b', () =>
           runWithAgentCallChain({ chain: ['agent-a', 'agent-b'] }, () =>
             send.run!('agent-a', { id: 'agent-a' }, { text: 'ping back' }),
           ),
@@ -367,7 +367,7 @@ test('send action detects A->B->A cycles, enforces hop limit, and times out stal
     // Hop limit (BIU_AGENT_MAX_HOPS=2: chain already has 3 entries = 2 hops)
     await assert.rejects(
       async () =>
-        runWithSession('agent-c', () =>
+        runWithAgent('agent-c', () =>
           runWithAgentCallChain({ chain: ['agent-a', 'agent-b', 'agent-c'] }, () =>
             send.run!('agent-d', { id: 'agent-d' }, { text: 'too deep' }),
           ),
@@ -379,7 +379,7 @@ test('send action detects A->B->A cycles, enforces hop limit, and times out stal
     hangSend = true
     await assert.rejects(
       async () =>
-        runWithSession('agent-a', () => send.run!('agent-b', { id: 'agent-b' }, { text: 'slow' })),
+        runWithAgent('agent-a', () => send.run!('agent-b', { id: 'agent-b' }, { text: 'slow' })),
       /超时/,
     )
   } finally {
@@ -483,11 +483,11 @@ test('cancel action aborts an active agent and progress reports cumulative token
   assert.equal(cancel.requiredAction, 'resource:manage-permissions')
   const cancelRes = (await cancel.run!('ag-1', { id: 'ag-1' }, { reason: 'full' })) as {
     ok: boolean
-    sessionId: string
+    agentId: string
     cancelled: boolean
     wasBusy: boolean
   }
-  assert.deepEqual(cancelRes, { ok: true, sessionId: 'ag-1', cancelled: true, wasBusy: true })
+  assert.deepEqual(cancelRes, { ok: true, agentId: 'ag-1', cancelled: true, wasBusy: true })
   assert.deepEqual(cancelled, ['ag-1'])
 
   const progress = spec.actions?.find((item) => item.id === 'progress')

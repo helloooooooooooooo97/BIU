@@ -314,7 +314,7 @@ describe('channel pick support', () => {
     assert.equal(memberHit?.ref.path, '/workspace-members/acc-lulu')
 
     const agentHit = resolvePickFromNode(agentRow, '/channels/ch-f1')
-    assert.equal(agentHit?.ref.kind, 'session')
+    assert.equal(agentHit?.ref.kind, 'agent')
     assert.equal(agentHit?.ref.id, 'ag-1')
 
     // Clicking empty space inside the floating panel must not pick the message behind it.

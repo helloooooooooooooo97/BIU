@@ -11,17 +11,17 @@ export class LocalAgentDispatchDriver extends Service implements AgentDispatchPo
   }
 
   async dispatchSessionTurn(input: {
-    sessionId: string
+    agentId: string
     prompt: string
     workspaceId?: string
     accountId?: string
     locale?: string
     traceId?: string
     clientRoute?: string
-  }): Promise<{ text: string; sessionId: string; steps?: number }> {
-    const sessionId = String(input.sessionId ?? '').trim()
-    if (!sessionId) {
-      throw new Error('sessionId is required to dispatch agent turn')
+  }): Promise<{ text: string; agentId: string; steps?: number }> {
+    const agentId = String(input.agentId ?? '').trim()
+    if (!agentId) {
+      throw new Error('agentId is required to dispatch agent turn')
     }
     const agents = getAgentsPort(this.ctx)
     if (!agents || (typeof agents.get !== 'function' && typeof agents.create !== 'function')) {
@@ -34,17 +34,17 @@ export class LocalAgentDispatchDriver extends Service implements AgentDispatchPo
     const clientRoute = input.clientRoute || activeTrace?.clientRoute || undefined
 
     const execute = async () => {
-      const existing = agents.get?.(sessionId)
+      const existing = agents.get?.(agentId)
       const handle = existing && typeof existing.send === 'function'
         ? existing
-        : await agents.create?.(sessionId)
+        : await agents.create?.(agentId)
       if (!handle || typeof handle.send !== 'function') {
-        throw new Error(`unable to resolve agent handle for session: ${sessionId}`)
+        throw new Error(`unable to resolve agent handle for agent: ${agentId}`)
       }
       const turn = await handle.send(input.prompt, input.locale ? { locale: input.locale } : undefined)
       return {
         text: String(turn?.text ?? ''),
-        sessionId: handle.sessionId || sessionId,
+        agentId: handle.agentId || agentId,
         ...(Array.isArray(turn?.steps) ? { steps: turn.steps.length } : {}),
       }
     }
@@ -73,8 +73,8 @@ export class LocalAgentDispatchDriver extends Service implements AgentDispatchPo
     return input.accountId ? runWithAccount(input.accountId, withWorkspace) : withWorkspace()
   }
 
-  cancelSessionTurn(sessionId: string): boolean {
-    const id = String(sessionId ?? '').trim()
+  cancelSessionTurn(agentId: string): boolean {
+    const id = String(agentId ?? '').trim()
     if (!id) return false
     const handle = getAgentsPort(this.ctx)?.get?.(id)
     if (!handle || typeof handle.cancel !== 'function') return false

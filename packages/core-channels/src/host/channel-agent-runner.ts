@@ -7,11 +7,10 @@ import {
   type LlmContentPart,
   type LlmMessage,
 } from '@biu/host-llm'
-import { runWithAccount, runWithActorContext, runWithRequestWorkspace, type ActorRoomContext } from '@biu/host-runtime/data-paths'
+import { runWithAccount, runWithActorContext, runWithAgent, runWithRequestWorkspace, type ActorRoomContext } from '@biu/host-runtime/data-paths'
 import { getBlobPort, getChatPort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { createSqlParams, executeNativeOrFallback, queryNativeOrFallback, queryOneNativeOrFallback } from '@biu/host-storage/sql-portable'
 import { liftToolImages } from '@biu/host-sessions'
-import { runWithSession } from '@biu/host-sessions/scope'
 import { normalizeAgentMode, runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
 import { allocateRecordId } from '@biu/type-file-system'
 import {
@@ -710,7 +709,7 @@ export class ChannelAgentRunner {
             visitedAgents: job.visitedAgents,
           },
           () =>
-            runWithSession(job.agentId, () =>
+            runWithAgent(job.agentId, () =>
               runWithToolPolicy({ mode: toolMode, extras: extraTools }, () =>
                 runWithActorContext(actorCtx, fn),
               ),

@@ -174,7 +174,7 @@ function HitMark({ hit }: { hit: SearchHit }) {
   if (emoji) return <RecordIconView value={emoji} className="fsdb-record-emoji" />
   if (hit.kind === 'session') {
     const identity = resolveSessionMascot(hit.id, hit.mascot ?? recordMascot(hit.record ?? {}))
-    return <SidebarMascot size={20} sessionId={hit.id} identity={identity} animate={false} title="" />
+    return <SidebarMascot size={20} agentId={hit.id} identity={identity} animate={false} title="" />
   }
   if (hit.kind === 'member') {
     const avatar = typeof hit.record?.avatar === 'string' ? hit.record.avatar.trim() : ''

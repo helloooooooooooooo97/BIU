@@ -104,13 +104,13 @@ async function runProjectFolderAction(action: () => Promise<unknown>, onError: (
 }
 
 export function CloudFolderPickerDialog({
-  sessionId,
+  agentId,
   currentProjectPath,
   busy,
   projectView,
   onClose,
 }: {
-  sessionId: string
+  agentId: string
   currentProjectPath?: string
   busy: boolean
   projectView: ProjectViewService
@@ -186,7 +186,7 @@ export function CloudFolderPickerDialog({
 
   const handleBind = async () => {
     setError('')
-    await runProjectFolderAction(() => projectView.bindFolderForSession(sessionId, bindTarget), setError)
+    await runProjectFolderAction(() => projectView.bindFolderForSession(agentId, bindTarget), setError)
   }
 
   const handleUnbind = async () => {

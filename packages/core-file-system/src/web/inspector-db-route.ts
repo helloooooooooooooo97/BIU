@@ -380,8 +380,8 @@ export function applyDatabaseReveal(reveal: unknown) {
   showInInspector(collection, databaseAllViewPath(collection), opts)
 }
 
-/** 视图表写入立刻套到来源表；检查器跟随仍只跟当前主 Session。 */
-export function applyDatabaseChannelPayload(payload: unknown, currentSessionId?: string | null) {
+/** 视图表写入立刻套到来源表；检查器跟随仍只跟当前主 Agent。 */
+export function applyDatabaseChannelPayload(payload: unknown, currentAgentId?: string | null) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return
   const reveal = (payload as { reveal?: unknown }).reveal
   const revealRec = reveal && typeof reveal === 'object' && !Array.isArray(reveal) ? (reveal as { collection?: unknown; viewId?: unknown }) : null
@@ -393,10 +393,14 @@ export function applyDatabaseChannelPayload(payload: unknown, currentSessionId?:
     upsertSavedView(tablePath, savedView)
     emitAppEvent(SAVED_VIEW_EVENT, { collection: tablePath, view: savedView })
   }
-  const sessionId = String((payload as { sessionId?: unknown }).sessionId ?? '').trim()
-  const sessionOk = Boolean(sessionId && currentSessionId && sessionId === String(currentSessionId))
+  const agentId = String(
+    (payload as { agentId?: unknown; sessionId?: unknown }).agentId ??
+      (payload as { sessionId?: unknown }).sessionId ??
+      '',
+  ).trim()
+  const agentOk = Boolean(agentId && currentAgentId && agentId === String(currentAgentId))
   const phase = String((payload as { phase?: unknown }).phase ?? '')
-  if (sessionOk && collection && collection !== '/') {
+  if (agentOk && collection && collection !== '/') {
     setInspectorAgentWorking(collection, phase !== 'done')
   }
   if (phase === 'done') {

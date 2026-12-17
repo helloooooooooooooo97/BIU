@@ -217,7 +217,7 @@ describe('ShellSettingsNav and ShellSettingsOtherPane diagnostics wiring', () =>
       const slotSvc = ctx.get('slots') as SlotsService
 
       const fakeState = {
-        sessionId: null,
+        agentId: null,
         sessions: [],
         busySessions: {},
         focusCallId: null,

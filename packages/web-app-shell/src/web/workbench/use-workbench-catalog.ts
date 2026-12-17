@@ -22,11 +22,11 @@ import { computeInitialMountedPanes, sameStringList } from './layout-hydration.t
 
 export function useWorkbenchExtraTabs(params: {
   slots: SlotsService
-  sessionId: string | null
+  agentId: string | null
   t: TranslateFn
   locale: string
 }) {
-  const { slots, sessionId, t, locale } = params
+  const { slots, agentId, t, locale } = params
   const workbenchEntries = useSlotEntries(slots, 'workbench-tabs')
   const legacyExtras = useSlotEntries(slots, 'inspector-panels')
 
@@ -35,7 +35,7 @@ export function useWorkbenchExtraTabs(params: {
     const collect = (entries: typeof legacyExtras, priority: number) => {
       for (const entry of [...entries].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))) {
         const extra = entry.props?.() ?? {}
-        if (!inspectorPanelMatches(extra, sessionId)) continue
+        if (!inspectorPanelMatches(extra, agentId)) continue
         const id = String(extra.tabId ?? entry.id)
         const isPlaceholder = Boolean(extra.placeholder)
         const rank = priority * 2 + (isPlaceholder ? 0 : 1)
@@ -74,7 +74,7 @@ export function useWorkbenchExtraTabs(params: {
     return [...byId.values()]
       .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
       .map(({ priority: _priority, order: _order, ...tabItem }) => tabItem)
-  }, [legacyExtras, workbenchEntries, sessionId, t, locale])
+  }, [legacyExtras, workbenchEntries, agentId, t, locale])
 
   const allowedTabs = useMemo(
     () => [...extraTabs.map((item) => item.id), WORKBENCH_CATALOG_TAB_ID, WORKBENCH_DIRECTORY_TAB_ID],

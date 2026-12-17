@@ -48,7 +48,7 @@ export class SessionMutationsController {
       const sessionsChanged = !sessionsEqual(state.sessions, next)
       if (!sessionsChanged && !busySessions) return
       const patch: Partial<SessionViewState> = {}
-      const currentId = state.sessionId
+      const currentId = state.agentId
       if (sessionsChanged) {
         patch.sessions = next
         const currentItem = currentId ? next.find((item) => item.id === currentId) : undefined
@@ -118,44 +118,44 @@ export class SessionMutationsController {
     }
     await this.host.load(id, { view: 'chat' })
     const afterLoad = this.host.getState()
-    if (boundProject?.path && afterLoad.sessionId === id && !afterLoad.project?.path) {
+    if (boundProject?.path && afterLoad.agentId === id && !afterLoad.project?.path) {
       this.setProjectMeta(boundProject)
     }
     return id
   }
 
   async ensureSession() {
-    const sessionId = this.host.getState().sessionId
-    if (sessionId) return sessionId
+    const agentId = this.host.getState().agentId
+    if (agentId) return agentId
     return this.newSession()
   }
 
   setProjectMeta(project?: { name: string; path?: string; boundAt: number }) {
     const state = this.host.getState()
     const sameProject = isSameProjectMeta(state.project, project)
-    const sessionId = state.sessionId
+    const agentId = state.agentId
     const sessionsUnchanged =
-      !sessionId ||
-      state.sessions.every((item) => item.id !== sessionId || isSameProjectMeta(item.project, project))
+      !agentId ||
+      state.sessions.every((item) => item.id !== agentId || isSameProjectMeta(item.project, project))
     if (sameProject && sessionsUnchanged) return
 
-    const sessions = sessionId
-      ? state.sessions.map((item) => (item.id === sessionId ? { ...item, project } : item))
+    const sessions = agentId
+      ? state.sessions.map((item) => (item.id === agentId ? { ...item, project } : item))
       : state.sessions
     this.host.replace({ project, sessions })
   }
 
   async forkCurrent(opts?: { upToSeq?: number }) {
-    const sessionId = this.host.getState().sessionId
-    if (!sessionId) throw new Error('no session')
+    const agentId = this.host.getState().agentId
+    if (!agentId) throw new Error('no session')
     const upToSeq =
       typeof opts?.upToSeq === 'number' && Number.isFinite(opts.upToSeq) && opts.upToSeq >= 0
         ? Math.floor(opts.upToSeq)
         : undefined
-    const body = await postForkSessionApi(sessionId, upToSeq)
+    const body = await postForkSessionApi(agentId, upToSeq)
     markSidebarMascotFresh(body.id)
     const sessions = this.host.getState().sessions
-    const parent = sessions.find((item) => item.id === sessionId)
+    const parent = sessions.find((item) => item.id === agentId)
     if (parent && !sessions.some((item) => item.id === body.id)) {
       const nextTitle =
         body.title?.trim() ||
@@ -218,12 +218,12 @@ export class SessionMutationsController {
     const prev = state.sessions
     const prevSessionInspector = state.sessionInspector
     const current =
-      (state.sessionId === id ? state.sessionInspector : undefined) ??
+      (state.agentId === id ? state.sessionInspector : undefined) ??
       prev.find((item) => item.id === id)?.inspector
     const nextBind = mergeInspectorBind(current, inspector)
     this.host.replace({
       sessions: prev.map((item) => (item.id === id ? { ...item, inspector: nextBind } : item)),
-      ...(state.sessionId === id ? { sessionInspector: nextBind } : {}),
+      ...(state.agentId === id ? { sessionInspector: nextBind } : {}),
     })
     const prevChain = this.inspectorPatchChain.get(id) ?? Promise.resolve()
     const run = prevChain
@@ -236,7 +236,7 @@ export class SessionMutationsController {
       if (this.inspectorPatchChain.get(id) === run) {
         this.host.replace({
           sessions: prev,
-          ...(this.host.getState().sessionId === id ? { sessionInspector: prevSessionInspector } : {}),
+          ...(this.host.getState().agentId === id ? { sessionInspector: prevSessionInspector } : {}),
           error: String(error),
         })
       }
@@ -249,7 +249,7 @@ export class SessionMutationsController {
   async deleteSession(id: string) {
     const state = this.host.getState()
     const prevSessions = state.sessions
-    const wasActive = state.sessionId === id
+    const wasActive = state.agentId === id
     // 乐观更新：先从侧栏拿掉，避免等网络才「卡一下消失」
     this.host.dropCache(id)
     const busySessions = { ...state.busySessions }
@@ -259,7 +259,7 @@ export class SessionMutationsController {
       busySessions,
       ...(wasActive
         ? {
-            sessionId: null,
+            agentId: null,
             pending: false,
             agentStatus: 'idle' as const,
             project: undefined,
@@ -285,7 +285,7 @@ export class SessionMutationsController {
     }
     this.host.bumpLoadGen()
     this.host.replace({
-      sessionId: null,
+      agentId: null,
       approvals: [],
       pending: false,
       agentStatus: 'idle',

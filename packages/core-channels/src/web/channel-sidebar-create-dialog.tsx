@@ -434,7 +434,7 @@ export function CreateChannelDialog({
                           />
                           <SidebarMascot
                             size={18}
-                            sessionId={agent.id}
+                            agentId={agent.id}
                             identity={resolveSessionMascot(agent.id, agent.mascot)}
                             animate={false}
                             title=""

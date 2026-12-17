@@ -68,7 +68,7 @@ export type BacklinksQueryHost = {
   collection: (pathOrId: string) => CollectionSpec | undefined
   collectionsList: () => CollectionSpec[]
   authorization?: () => AuthorizationPort | undefined
-  visibleRecordsAsync: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
+  visibleRecordsAsync: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; agentId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
     collection: string,
     rows: T[],
   ) => Promise<T[]>

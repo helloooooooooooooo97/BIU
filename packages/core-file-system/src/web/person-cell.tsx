@@ -110,7 +110,7 @@ export function useMemberDirectory(enabled: boolean): ReadonlyMap<string, Member
 
 export function personInspectTarget(person: PersonValue): { collection: string; recordId: string } | null {
   if (person.kind === 'agent') {
-    const recordId = String(person.sessionId ?? '').trim()
+    const recordId = String(person.agentId ?? '').trim()
     return recordId ? { collection: AGENTS_COLLECTION_PATH, recordId } : null
   }
   if (person.kind === 'user') {
@@ -245,13 +245,13 @@ export function PersonFace({ value, empty = '' }: { value: unknown; empty?: stri
             : ''
         const body = (
           <>
-            {person.kind === 'agent' && (person.sessionId || person.mascot) ? (
+            {person.kind === 'agent' && (person.agentId || person.mascot) ? (
               <span className="fsdb-person-face" aria-hidden>
                 <SidebarMascot
                   size={18}
-                  sessionId={person.sessionId || person.name}
-                  identity={resolveSessionMascot(person.sessionId || person.name, person.mascot)}
-                  title={label || person.sessionId}
+                  agentId={person.agentId || person.name}
+                  identity={resolveSessionMascot(person.agentId || person.name, person.mascot)}
+                  title={label || person.agentId}
                 />
               </span>
             ) : person.kind === 'system' ? (
@@ -390,7 +390,7 @@ export function PersonPickPanel({
       pick({
         kind: 'agent',
         name: agent.name,
-        sessionId: agent.id,
+        agentId: agent.id,
         ...(agent.mascot ? { mascot: agent.mascot } : {}),
       })
     }
@@ -444,7 +444,7 @@ export function PersonPickPanel({
             pick({
               kind: 'agent',
               name: person.name,
-              sessionId: person.id,
+              agentId: person.id,
               ...(person.mascot ? { mascot: person.mascot } : {}),
             })
           }
@@ -452,7 +452,7 @@ export function PersonPickPanel({
           <span className="fsdb-person-face" aria-hidden>
             <SidebarMascot
               size={18}
-              sessionId={person.id}
+              agentId={person.id}
               identity={resolveSessionMascot(person.id, person.mascot)}
               title={person.name}
             />

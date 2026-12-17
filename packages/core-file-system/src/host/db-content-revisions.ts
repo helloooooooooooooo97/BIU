@@ -495,9 +495,9 @@ export class DatabaseContentRevisions {
       if (person.kind === 'agent') {
         return {
           kind: 'agent',
-          id: person.sessionId ?? '',
+          id: person.agentId ?? '',
           name: person.name || 'Agent',
-          sessionId: person.sessionId ?? '',
+          agentId: person.agentId ?? '',
         }
       }
       return {

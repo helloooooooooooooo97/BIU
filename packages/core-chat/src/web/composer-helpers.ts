@@ -26,7 +26,7 @@ import {
 import { tChat } from './locales/index.ts'
 
 export type ChatComposerTarget = {
-  sessionId: string | null
+  agentId: string | null
   pending: boolean
   inbox: InboxQueueItem[]
   goal?: SessionGoal

@@ -33,8 +33,8 @@ export type ActiveChatTarget = { kind: 'session'; id?: string } | { kind: 'chann
 
 export function useShellChatTarget({
   appRoute,
-  sessionId,
-  firstSessionId,
+  agentId,
+  firstAgentId,
   locationSearch,
   sessionSource,
   sessionView,
@@ -42,8 +42,8 @@ export function useShellChatTarget({
   applyChatCollapsed,
 }: {
   appRoute: AppRoute
-  sessionId: string | null
-  firstSessionId: string
+  agentId: string | null
+  firstAgentId: string
   locationSearch: string
   sessionSource: SessionViewService | ReturnType<typeof import('@biu/web-session-view').bindSessionView>
   sessionView: SessionViewService
@@ -55,25 +55,25 @@ export function useShellChatTarget({
     appRoute.kind === 'channel'
       ? { kind: 'channel', id: appRoute.channelId }
       : appRoute.kind === 'session'
-        ? { kind: 'session', id: appRoute.sessionId }
+        ? { kind: 'session', id: appRoute.agentId }
         : { kind: 'session' },
   )
   const routeChannelKey = appRoute.kind === 'channel' ? appRoute.channelId : ''
-  const routeSessionKey = appRoute.kind === 'session' ? appRoute.sessionId : ''
+  const routeAgentKey = appRoute.kind === 'session' ? appRoute.agentId : ''
   useEffect(() => {
     if (appRoute.kind === 'channel') {
       setActiveChatTarget({ kind: 'channel', id: appRoute.channelId })
       applyChatCollapsed(false)
     } else if (appRoute.kind === 'session') {
-      setActiveChatTarget({ kind: 'session', id: appRoute.sessionId })
+      setActiveChatTarget({ kind: 'session', id: appRoute.agentId })
     }
-  }, [appRoute.kind, routeChannelKey, routeSessionKey, applyChatCollapsed])
+  }, [appRoute.kind, routeChannelKey, routeAgentKey, applyChatCollapsed])
 
-  const routeSessionId =
+  const routeAgentId =
     appRoute.kind === 'session'
-      ? appRoute.sessionId
+      ? appRoute.agentId
       : activeChatTarget.kind === 'session'
-        ? (activeChatTarget.id ?? sessionId)
+        ? (activeChatTarget.id ?? agentId)
         : null
   const routeChannelId =
     appRoute.kind === 'channel'
@@ -82,8 +82,8 @@ export function useShellChatTarget({
         ? activeChatTarget.id
         : null
 
-  const agentHref = sessionId ? sessionAppPath(sessionId) : '/'
-  const targetAgentHref = sessionId ? sessionAppPath(sessionId) : firstSessionId ? sessionAppPath(firstSessionId) : '/'
+  const agentHref = agentId ? sessionAppPath(agentId) : '/'
+  const targetAgentHref = agentId ? sessionAppPath(agentId) : firstAgentId ? sessionAppPath(firstAgentId) : '/'
 
   const activeAgentView: 'chat' | 'trajectory' = useMemo(() => {
     const raw = new URLSearchParams(locationSearch).get('view')
@@ -92,20 +92,20 @@ export function useShellChatTarget({
 
   const t = useT('shell')
   const currentAgentSession = useSessionViewValue(sessionSource, (state) =>
-    activeAgentView !== 'chat' && state.sessionId
-      ? state.sessions.find((item) => item.id === state.sessionId) ?? null
+    activeAgentView !== 'chat' && state.agentId
+      ? state.sessions.find((item) => item.id === state.agentId) ?? null
       : null,
   )
   const currentAgentTitle = currentAgentSession?.title?.trim() || t('shell.defaultAgentTitle')
   const closeAgentSubView = useCallback(() => {
     sessionView.clearInspectCall()
-    const targetId = routeSessionId || sessionId
+    const targetId = routeAgentId || agentId
     navigate(targetId ? sessionAppPath(targetId) : '/')
-  }, [navigate, routeSessionId, sessionId, sessionView])
+  }, [agentId, navigate, routeAgentId, sessionView])
 
   return {
     setActiveChatTarget,
-    routeSessionId,
+    routeAgentId,
     routeChannelId,
     agentHref,
     targetAgentHref,
@@ -188,8 +188,8 @@ export function useShellEventBridges({
   activeModule,
   activeAgentView,
   routeChannelId,
-  routeSessionId,
-  sessionId,
+  routeAgentId,
+  agentId,
   focusCallId,
   project,
   targetAgentHref,
@@ -204,8 +204,8 @@ export function useShellEventBridges({
   activeModule: string
   activeAgentView: 'chat' | 'trajectory'
   routeChannelId: string | null
-  routeSessionId: string | null
-  sessionId: string | null
+  routeAgentId: string | null
+  agentId: string | null
   focusCallId: string | null | undefined
   project: Parameters<ProjectViewService['attachSession']>[1]
   targetAgentHref: string
@@ -221,19 +221,19 @@ export function useShellEventBridges({
   useEffect(() => {
     if (activeModule !== 'agent' || routeChannelId || activeAgentView !== 'trajectory') return
     void sessionView.ensureTrajectory()
-  }, [activeAgentView, activeModule, routeChannelId, sessionId, sessionView])
+  }, [activeAgentView, activeModule, agentId, routeChannelId, sessionView])
 
   // 工具检查：在当前 Agent 主区原地切入轨迹视图
   useEffect(() => {
     if (!focusCallId) return
-    const targetId = routeSessionId || sessionId
+    const targetId = routeAgentId || agentId
     if (!targetId) return
     void sessionView.ensureTrajectory()
     const targetUrl = `${sessionAppPath(targetId)}?view=trajectory`
     if (`${locationPathname}${locationSearch}` !== targetUrl) {
       navigate(targetUrl)
     }
-  }, [focusCallId, locationPathname, locationSearch, navigate, routeSessionId, sessionId, sessionView])
+  }, [agentId, focusCallId, locationPathname, locationSearch, navigate, routeAgentId, sessionView])
 
   // 按 ⌘L 或从右侧/消息附带引用（biu:pick-attached）时，将主区切到代理会话并展开聊天框
   useEffect(() => {
@@ -287,15 +287,15 @@ export function useShellEventBridges({
       ...(reveal.recordId ? { recordId: reveal.recordId } : {}),
     }
     const targetUrl =
-      wbState.mode === 'follow' && sessionId
-        ? sessionWorkbenchPath(sessionId, content)
+      wbState.mode === 'follow' && agentId
+        ? sessionWorkbenchPath(agentId, content)
         : workbenchAppPath(wbState.activeWorkbenchId || 'default', content)
     navigate(targetUrl, { replace: true })
-  }, [locationPathname, navigate, sessionId])
+  }, [agentId, locationPathname, navigate])
 
   useEffect(() => {
     const offSession = onAppEvent('biu:open-session', (detail) => {
-      const nextId = String(detail?.sessionId ?? '').trim()
+      const nextId = String(detail?.agentId ?? '').trim()
       if (!nextId) return
       setActiveChatTarget({ kind: 'session', id: nextId })
       applyChatCollapsed(false)
@@ -335,18 +335,18 @@ export function useShellEventBridges({
   useEffect(() => {
     const route = parseAppPath(locationPathname)
     if (route.kind !== 'session' || route.view !== 'debug') return
-    navigate(`${sessionAppPath(route.sessionId)}?view=trajectory`, { replace: true })
+    navigate(`${sessionAppPath(route.agentId)}?view=trajectory`, { replace: true })
   }, [locationPathname, navigate])
 
   useEffect(() => {
-    void projectView.attachSession(sessionId, project)
-  }, [sessionId, project, projectView])
+    void projectView.attachSession(agentId, project)
+  }, [agentId, project, projectView])
 
   useEffect(() => {
     const unsub = projectView.subscribe(() => {
       const state = projectView.get()
       const current = sessionView.get()
-      if (!state.sessionId || state.sessionId !== current.sessionId) return
+      if (!state.agentId || state.agentId !== current.agentId) return
       // attachSession 回写同内容时会再次进来；setProjectMeta 内部相等则 no-op，打断环
       sessionView.setProjectMeta(state.project)
     })

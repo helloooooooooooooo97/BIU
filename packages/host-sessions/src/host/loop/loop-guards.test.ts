@@ -15,7 +15,7 @@ async function spine() {
   await ctx.plugin(tools)
   await ctx.plugin(systemPrompt)
   const session = await ctx.sessions.create()
-  return { ctx, sessionId: session.id }
+  return { ctx, agentId: session.id }
 }
 
 test('AgentLoop breaks consecutive identical failing tool-call thrashing and resets on success', async () => {
@@ -24,7 +24,7 @@ test('AgentLoop breaks consecutive identical failing tool-call thrashing and res
   process.env.BIU_AGENT_MAX_REPEAT_FAILURES = '3'
   process.env.BIU_AGENT_MAX_STEPS = '20'
   try {
-    const { ctx, sessionId } = await spine()
+    const { ctx, agentId } = await spine()
     ctx.tools.register({
       name: 'flaky',
       description: 'flaky',
@@ -50,11 +50,11 @@ test('AgentLoop breaks consecutive identical failing tool-call thrashing and res
         }
       },
     }
-    const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+    const loop = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
     const turn = await loop.run([{ kind: 'wake', text: 'thrash' }])
     assert.equal(step, 6)
     assert.match(turn.text, /重复触发相同的工具失败.*自动熔断/)
-    const events = (await ctx.sessions.require(sessionId)).events
+    const events = (await ctx.sessions.require(agentId)).events
     const end = [...events].reverse().find((e) => e.type === 'turn/end')
     assert.equal(end?.type === 'turn/end' ? end.reason : '', 'tool-loop-detected')
   } finally {

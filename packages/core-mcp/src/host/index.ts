@@ -1,6 +1,6 @@
 import { Service, type Context } from 'cordis'
 import type { EffectiveAgentActivation, EffectiveViewerActivation } from '@biu/host-storage/activation'
-import { currentSessionId } from '@biu/host-runtime/data-paths'
+import { currentAgentId } from '@biu/host-runtime/data-paths'
 import { bindObservability, getObservabilityPort } from '@biu/host-runtime/ports'
 import { mcpCollection } from './collection.ts'
 import { incompleteReason, toolAllowed, type McpServerConfig, type McpToolFilter } from './config.ts'
@@ -94,8 +94,8 @@ export class McpService extends Service {
     return this.authz.resolveServerViewerActivation(id, config)
   }
 
-  resolveServerAgentActivation(id: string, config: McpServerConfig, sessionId: string): EffectiveAgentActivation {
-    return this.authz.resolveServerAgentActivation(id, config, sessionId)
+  resolveServerAgentActivation(id: string, config: McpServerConfig, agentId: string): EffectiveAgentActivation {
+    return this.authz.resolveServerAgentActivation(id, config, agentId)
   }
 
   syncActivationConnection(id: string) {
@@ -196,12 +196,12 @@ export class McpService extends Service {
   }
 
   listTools(serverId?: string) {
-    const sessionId = currentSessionId()
+    const agentId = currentAgentId()
     const states = (serverId ? [this.store.require(serverId)] : [...this.servers.values()]).filter((state) => {
       if (state.builtin) return true
       if (!this.authz.canReadServer(state.config.id)) return false
-      if (sessionId) {
-        const act = this.authz.resolveServerAgentActivation(state.config.id, state.config, sessionId)
+      if (agentId) {
+        const act = this.authz.resolveServerAgentActivation(state.config.id, state.config, agentId)
         return serverId ? act.active : act.autoInject
       }
       return this.authz.resolveEnabled(state.config.id, state.config)
@@ -242,19 +242,19 @@ export class McpService extends Service {
   }
 
   listVisibleServers(): McpServerRow[] {
-    const sessionId = currentSessionId()
+    const agentId = currentAgentId()
     return this.listServers().filter((row) => {
       if (row.builtin) return true
       if (!this.authz.canReadServer(row.id)) return false
-      if (!sessionId) return true
+      if (!agentId) return true
       const state = this.servers.get(row.id)
       if (!state) return false
-      return this.authz.resolveServerAgentActivation(row.id, state.config, sessionId).active
+      return this.authz.resolveServerAgentActivation(row.id, state.config, agentId).active
     })
   }
 
   async listVisibleServersAsync(): Promise<McpServerRow[]> {
-    const sessionId = currentSessionId()
+    const agentId = currentAgentId()
     const all = await this.listServersAsync()
     const out: McpServerRow[] = []
     for (const row of all) {
@@ -263,13 +263,13 @@ export class McpService extends Service {
         continue
       }
       if (!(await this.authz.canReadServerAsync(row.id))) continue
-      if (!sessionId) {
+      if (!agentId) {
         out.push(row)
         continue
       }
       const state = this.servers.get(row.id)
       if (!state) continue
-      if ((await this.authz.resolveServerAgentActivationAsync(row.id, state.config, sessionId)).active) {
+      if ((await this.authz.resolveServerAgentActivationAsync(row.id, state.config, agentId)).active) {
         out.push(row)
       }
     }
@@ -278,7 +278,7 @@ export class McpService extends Service {
 
   async listToolsAsync(serverId?: string) {
     await this.store.refreshCloudStateAsync()
-    const sessionId = currentSessionId()
+    const agentId = currentAgentId()
     const candidates = serverId ? [this.store.require(serverId)] : [...this.servers.values()]
     const states: ServerState[] = []
     for (const state of candidates) {
@@ -287,8 +287,8 @@ export class McpService extends Service {
         continue
       }
       if (!(await this.authz.canReadServerAsync(state.config.id))) continue
-      if (sessionId) {
-        const act = await this.authz.resolveServerAgentActivationAsync(state.config.id, state.config, sessionId)
+      if (agentId) {
+        const act = await this.authz.resolveServerAgentActivationAsync(state.config.id, state.config, agentId)
         if (serverId ? act.active : act.autoInject) states.push(state)
       } else if (await this.authz.resolveEnabledAsync(state.config.id, state.config)) {
         states.push(state)
@@ -306,8 +306,8 @@ export class McpService extends Service {
         refreshCloudStateAsync: () => this.store.refreshCloudStateAsync(),
         require: (id) => this.store.require(id),
         canReadServerAsync: (id) => this.authz.canReadServerAsync(id),
-        resolveServerAgentActivationAsync: (id, config, sessionId) =>
-          this.authz.resolveServerAgentActivationAsync(id, config, sessionId),
+        resolveServerAgentActivationAsync: (id, config, agentId) =>
+          this.authz.resolveServerAgentActivationAsync(id, config, agentId),
         resolveEnabledAsync: (id, config) => this.authz.resolveEnabledAsync(id, config),
         connect: (id) => this.connect(id),
       },

@@ -29,18 +29,18 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
   const sessionSource = sessionView ?? useSessionView
   const navigate = useNavigate()
   const nodes = useSessionViewValue(sessionSource, (state) => state.nodes)
-  const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
+  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
   const switchingSession = useSessionViewValue(sessionSource, (state) => state.switchingSession)
   const turns = useMemo(() => groupNodesIntoTurns(nodes), [nodes])
   const totalTurns = turns.length
   const [revealStart, setRevealStart] = useState(() => firstPaintStartIndex(totalTurns))
-  const [trackedSessionId, setTrackedSessionId] = useState(sessionId)
+  const [trackedAgentId, setTrackedAgentId] = useState(agentId)
   const [trackedTotal, setTrackedTotal] = useState(totalTurns)
   const [revealPending, setRevealPending] = useState(false)
   const [hasMeasuredViewport, setHasMeasuredViewport] = useState(forceVirtualize)
   let nextRevealPending = revealPending
-  if (sessionId !== trackedSessionId) {
-    setTrackedSessionId(sessionId)
+  if (agentId !== trackedAgentId) {
+    setTrackedAgentId(agentId)
     // 切会话时先留着上一段画面，回合数还是旧的，这时重算会把新会话切成空白。
     nextRevealPending = true
     setRevealPending(true)
@@ -52,7 +52,7 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
   ) {
     if (nextRevealPending) setRevealPending(false)
     if (trackedTotal !== totalTurns) setTrackedTotal(totalTurns)
-    const next = revealStartForMemory(nodes, recalledChatScroll(sessionId), totalTurns)
+    const next = revealStartForMemory(nodes, recalledChatScroll(agentId), totalTurns)
     if (next !== revealStart) setRevealStart(next)
   } else if (!switchingSession && trackedTotal !== totalTurns) {
     setTrackedTotal(totalTurns)
@@ -71,7 +71,7 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
   const loadingOlder = useSessionViewValue(sessionSource, (state) => state.loadingOlder)
 
   const { rootRef, scrollRef, scrollEpoch, stickToBottomRef, virtualScrollToRef } = useThreadScroll({
-    sessionId,
+    agentId,
     nodes,
     turns,
     mountedTurns,
@@ -163,7 +163,7 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
         onInspect={onInspect}
         onFork={onFork}
         sessions={sessions}
-        sessionId={sessionId ?? undefined}
+        agentId={agentId ?? undefined}
         virtualize={virtualize}
         scrollRef={scrollRef}
         scrollEpoch={scrollEpoch}

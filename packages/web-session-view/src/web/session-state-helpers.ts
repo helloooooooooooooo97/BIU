@@ -62,7 +62,7 @@ export interface UsageTrend {
 }
 
 export interface SessionViewState {
-  sessionId: string | null
+  agentId: string | null
   events: SessionEvent[]
   nodes: ChatNode[]
   trajectory: TrajectoryRow[]
@@ -95,7 +95,7 @@ export interface SessionViewState {
 }
 
 export const EMPTY_SESSION_VIEW_STATE: SessionViewState = {
-  sessionId: null,
+  agentId: null,
   events: [],
   nodes: [],
   trajectory: [],
@@ -236,13 +236,13 @@ export function turnInProgress(events: { type: string }[]) {
 /** 侧栏呼吸看 busySessions；检查器/列表项仍读 session.busy，两边必须一起改。 */
 export function patchSessionBusyList(
   sessions: SessionListItem[],
-  sessionId: string | null | undefined,
+  agentId: string | null | undefined,
   busy: boolean,
 ): SessionListItem[] | undefined {
-  if (!sessionId) return undefined
+  if (!agentId) return undefined
   let changed = false
   const next = sessions.map((item) => {
-    if (item.id !== sessionId || Boolean(item.busy) === busy) return item
+    if (item.id !== agentId || Boolean(item.busy) === busy) return item
     changed = true
     return { ...item, busy }
   })
@@ -345,7 +345,7 @@ export function matchesOptimisticUserMessage(
   incoming: Extract<SessionEvent, { type: 'user/message' }>,
 ): boolean {
   if (incoming.seq < 0) return false
-  if (incoming.sender?.type === 'session') return false
+  if (incoming.sender?.type === 'session' || incoming.sender?.type === 'agent') return false
   if (optimistic.text === incoming.text) return true
   const optTrim = optimistic.text.trim()
   const incTrim = incoming.text.trim()

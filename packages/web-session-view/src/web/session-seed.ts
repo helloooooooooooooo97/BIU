@@ -11,9 +11,9 @@ const SESSION_TURNS_HOLD_MS = 400
 const sessionsListSingleflight = new KeyedSingleflight<string, unknown[] | null>()
 const sessionTurnsSingleflight = new KeyedSingleflight<string, { status: number; body: unknown } | null>()
 
-export function invalidateSessionTurnsCache(sessionId?: string) {
-  if (sessionId) {
-    sessionTurnsSingleflight.delete(sessionId)
+export function invalidateSessionTurnsCache(agentId?: string) {
+  if (agentId) {
+    sessionTurnsSingleflight.delete(agentId)
     return
   }
   sessionTurnsSingleflight.clear()
@@ -47,15 +47,15 @@ export async function getSessionsList<T = Record<string, unknown>>(opts?: {
 }
 
 export async function getSessionTurns<T = Record<string, unknown>>(
-  sessionId: string,
+  agentId: string,
   opts?: { refresh?: boolean },
 ): Promise<{ status: number; body: T } | null> {
-  if (!sessionId) return null
-  if (opts?.refresh) sessionTurnsSingleflight.delete(sessionId)
+  if (!agentId) return null
+  if (opts?.refresh) sessionTurnsSingleflight.delete(agentId)
   return sessionTurnsSingleflight.run(
-    sessionId,
+    agentId,
     async () => {
-      const res = await apiFetch(`/api/agents/${sessionId}?turns=${SESSION_LOAD_TURNS}`)
+      const res = await apiFetch(`/api/agents/${agentId}?turns=${SESSION_LOAD_TURNS}`)
       const body = (await res.json().catch(() => ({}))) as unknown
       return { status: res.status, body }
     },
@@ -75,7 +75,7 @@ export function hasAccountToken() {
   }
 }
 
-function pickMostRecentSessionId(sessions: Array<{ id?: unknown; updatedAt?: unknown }>): string | undefined {
+function pickMostRecentAgentId(sessions: Array<{ id?: unknown; updatedAt?: unknown }>): string | undefined {
   let best: { id: string; updatedAt: number } | undefined
   for (const item of sessions) {
     const id = typeof item.id === 'string' ? item.id : ''
@@ -92,7 +92,7 @@ function pickMostRecentSessionId(sessions: Array<{ id?: unknown; updatedAt?: unk
   return best?.id
 }
 
-function parseDeepLinkedSessionId(pathname: string): string | undefined {
+function parseDeepLinkedAgentId(pathname: string): string | undefined {
   const match = /^\/agents\/([^/?#]+)/.exec(pathname)
   if (!match?.[1]) return undefined
   try {
@@ -108,14 +108,14 @@ export function seedHomeSessionFetches(pathname?: string) {
   if (typeof window === 'undefined') return
   if (!hasAccountToken()) return
   const path = pathname ?? window.location?.pathname ?? ''
-  const deepLinkedId = parseDeepLinkedSessionId(path)
+  const deepLinkedId = parseDeepLinkedAgentId(path)
   if (deepLinkedId) {
     void getSessionTurns(deepLinkedId)
     void getSessionsList()
     return
   }
   void getSessionsList().then((sessions) => {
-    const id = pickMostRecentSessionId(sessions ?? [])
+    const id = pickMostRecentAgentId(sessions ?? [])
     if (id) void getSessionTurns(id)
   })
 }

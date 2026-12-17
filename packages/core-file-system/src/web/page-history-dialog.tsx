@@ -31,7 +31,7 @@ export type PageRevisionSummary = {
   actorKind: 'user' | 'agent'
   actorId: string
   actorName: string
-  sessionId: string
+  agentId: string
   title: string
   changes: PageRevisionFieldChange[]
   addedLines: number

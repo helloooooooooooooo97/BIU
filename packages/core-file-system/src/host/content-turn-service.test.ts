@@ -2,7 +2,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
-import { runWithSession } from '@biu/host-sessions/scope'
+import { runWithAgent } from '@biu/host-runtime/data-paths'
 import { ContentTurnService } from './content-turn-service.ts'
 
 test('parallel recordEdit of five 你好 pages publishes every file', async () => {
@@ -20,7 +20,7 @@ test('parallel recordEdit of five 你好 pages publishes every file', async () =
   const get = serviceCtx.get.bind(serviceCtx)
   serviceCtx.get = ((name: string) => (name === 'sessions' ? sessions : get(name))) as typeof serviceCtx.get
   try {
-    await runWithSession('sess-hello', async () => {
+    await runWithAgent('sess-hello', async () => {
       await Promise.all([1, 2, 3, 4, 5].map((n) => service.recordEdit(`/pages/p${n}`, '', '你好', '你好')))
     })
     const last = published.at(-1)?.map((file) => file.path) ?? []
@@ -51,8 +51,8 @@ test('publishChain is sharded per session so a slow session does not block other
   const get = serviceCtx.get.bind(serviceCtx)
   serviceCtx.get = ((name: string) => (name === 'sessions' ? sessions : get(name))) as typeof serviceCtx.get
   try {
-    const slowPromise = runWithSession('sess-slow', () => service.recordEdit('/pages/slow', 'a', 'b', 'Slow'))
-    await runWithSession('sess-fast', () => service.recordEdit('/pages/fast', 'x', 'y', 'Fast'))
+    const slowPromise = runWithAgent('sess-slow', () => service.recordEdit('/pages/slow', 'a', 'b', 'Slow'))
+    await runWithAgent('sess-fast', () => service.recordEdit('/pages/fast', 'x', 'y', 'Fast'))
     assert.deepEqual(completionOrder, ['sess-fast'])
 
     releaseSlow()

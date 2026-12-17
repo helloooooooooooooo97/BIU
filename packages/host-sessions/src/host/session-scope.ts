@@ -1,1 +1,1 @@
-export { currentSessionId, runWithSession } from '@biu/host-runtime/data-paths'
+export { currentAgentId, runWithAgent } from '@biu/host-runtime/data-paths'

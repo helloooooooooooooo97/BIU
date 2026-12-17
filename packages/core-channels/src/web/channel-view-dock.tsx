@@ -115,7 +115,7 @@ export const ChannelViewDock = memo(function ChannelViewDock({
                   <span className="composer-goal-mark" aria-hidden>
                     <SidebarMascot
                       size={18}
-                      sessionId={act.agentId}
+                      agentId={act.agentId}
                       identity={resolveSessionMascot(act.agentId, act.agentMascot)}
                       busy
                       animate={false}

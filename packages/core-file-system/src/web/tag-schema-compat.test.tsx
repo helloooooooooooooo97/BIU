@@ -239,7 +239,7 @@ describe('tag field type compatibility & archived value preservation', () => {
 
   it('adapts multiple person arrays (such as updatedBy editors) without showing mismatch warnings', () => {
     const user97 = { kind: 'user' as const, name: '97', accountId: 'acc-97' }
-    const agent = { kind: 'agent' as const, name: '栗豆新', sessionId: 'sess-1' }
+    const agent = { kind: 'agent' as const, name: '栗豆新', agentId: 'sess-1' }
 
     // Multiple-person field (e.g. builtin updatedBy) accepts 1-element and multi-element PersonValue[]
     const singleEditor = adaptTagFieldValue({ type: 'person', multiple: true }, [user97])

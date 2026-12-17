@@ -61,7 +61,7 @@ describe('workbench-first URL routes', () => {
     const parsed = parseAppPath(url)
     assert.deepEqual(parsed, {
       kind: 'session',
-      sessionId: 's-9',
+      agentId: 's-9',
       view: 'chat',
       workbenchContent: { collection: '/pages', recordId: 'r-7' },
     })
@@ -83,7 +83,7 @@ describe('workbench-first URL routes', () => {
     })
     try {
       const ctx = captureLiveUiContext({
-        get: () => ({ sessionId: 's-1', sessions: [{ id: 's-1', title: 'Main' }] }),
+        get: () => ({ agentId: 's-1', sessions: [{ id: 's-1', title: 'Main' }] }),
       })
       assert.equal(ctx?.route, '/w/default/pages/view/all/record/rec-123')
       assert.equal(ctx?.focusPath, '/pages/rec-123')

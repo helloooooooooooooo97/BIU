@@ -40,8 +40,8 @@ function UserSenderAvatar({
   senderMascot?: SessionListItem['mascot']
 }) {
   const t = useT(CHAT_I18N_NS)
-  if (sender?.type === 'session') {
-    const identity = resolveSessionMascot(sender.sessionId, senderMascot)
+  if (sender?.type === 'session' || sender?.type === 'agent') {
+    const identity = resolveSessionMascot(sender.agentId, senderMascot)
     return (
       <span
         className="grid size-[18px] shrink-0 place-items-center text-(--biu-color-text-subtle)"

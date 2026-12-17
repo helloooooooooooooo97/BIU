@@ -50,7 +50,7 @@ export type PersonValue = {
   kind: PersonKind
   name: string
   accountId?: string
-  sessionId?: string
+  agentId?: string
   url?: string
   avatar?: string
   mascot?: { shape: string; color: string; eye?: number }
@@ -74,29 +74,29 @@ export function asPerson(value: unknown): PersonValue | null {
     if (!text) return null
     if (text === 'user' || text === '用户') return { kind: 'user', name: '用户' }
     if (text === 'system' || text === '系统') return { kind: 'system', name: '系统' }
-    return { kind: 'agent', name: text, sessionId: text }
+    return { kind: 'agent', name: text, agentId: text }
   }
   if (typeof value !== 'object' || Array.isArray(value)) return null
   const rec = value as Record<string, unknown>
   const accountId = String(rec.accountId ?? '').trim()
-  const sessionId = String(rec.sessionId ?? rec.id ?? '').trim()
+  const agentId = String(rec.agentId ?? rec.sessionId ?? rec.id ?? '').trim()
   const kind: PersonKind =
     rec.kind === 'system' || rec.kind === 'agent' || rec.kind === 'user'
       ? rec.kind
-      : sessionId
+      : agentId
         ? 'agent'
         : 'user'
   const name =
     String(rec.name ?? rec.title ?? '').trim() ||
-    (kind === 'system' ? '系统' : kind === 'user' ? '用户' : sessionId.slice(0, 8) || '')
-  if (!name && !sessionId) return null
+    (kind === 'system' ? '系统' : kind === 'user' ? '用户' : agentId.slice(0, 8) || '')
+  if (!name && !agentId) return null
   const mascot = personMascot(rec.mascot)
   const url = typeof rec.url === 'string' && /^https?:\/\//.test(rec.url.trim()) ? rec.url.trim() : ''
   return {
     kind,
     name: name || 'Agent',
     ...(accountId ? { accountId } : {}),
-    ...(sessionId ? { sessionId } : {}),
+    ...(agentId ? { agentId } : {}),
     ...(url ? { url } : {}),
     ...(mascot ? { mascot } : {}),
   }
@@ -106,7 +106,7 @@ export function personKey(person: PersonValue | null | undefined): string {
   if (!person) return ''
   if (person.kind === 'user') return person.accountId ? `user:${person.accountId}` : 'user'
   if (person.kind === 'system') return 'system'
-  return person.sessionId || person.name
+  return person.agentId || person.name
 }
 
 export function asPersonList(value: unknown): PersonValue[] {

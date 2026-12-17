@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { Service, type Context } from 'cordis'
 import { getSessionsEnvConfig } from '@biu/host-runtime'
-import { currentSessionId } from '../session-scope.ts'
+import { currentAgentId } from '../session-scope.ts'
 import type { AgentHandle } from '@biu/types/agent-loop'
 
 export const DEFAULT_SUBAGENT_MAX_DEPTH = 3
@@ -30,7 +30,7 @@ export interface SpawnOptions {
   prompt: string
   /** true：fork 父会话日志；默认空会话隔离。 */
   inherit?: boolean
-  parentSessionId?: string
+  parentAgentId?: string
   /** 父会话取消信号：父会话中断时级联取消子 agent。 */
   signal?: AbortSignal
 }
@@ -74,7 +74,7 @@ export class SubagentsService extends Service {
       throw new Error(`subagent global concurrency limit reached (max ${maxGlobal})`)
     }
 
-    const parentKey = opts.parentSessionId?.trim() || currentSessionId()?.trim() || ''
+    const parentKey = opts.parentAgentId?.trim() || currentAgentId()?.trim() || ''
     const maxPerParent = resolvePositiveLimit(
       this.config.maxPerParent,
       sessionsEnv.subagentMaxPerParent,
@@ -94,7 +94,7 @@ export class SubagentsService extends Service {
     opts.signal?.addEventListener('abort', onAbort, { once: true })
 
     try {
-      const forkFrom = opts.parentSessionId?.trim() || currentSessionId()?.trim()
+      const forkFrom = opts.parentAgentId?.trim() || currentAgentId()?.trim()
       const child = opts.inherit && forkFrom
         ? await this.ctx.sessions.fork(forkFrom)
         : await this.ctx.sessions.create()
@@ -106,7 +106,7 @@ export class SubagentsService extends Service {
       }
       const turn = await subagentDepthStorage.run(nextDepth, () => agent!.send(opts.prompt))
       if (opts.signal?.aborted) throw new Error('cancelled')
-      return { sessionId: child.id, text: turn.text, steps: turn.steps, inherited: Boolean(opts.inherit) }
+      return { agentId: child.id, text: turn.text, steps: turn.steps, inherited: Boolean(opts.inherit) }
     } finally {
       opts.signal?.removeEventListener('abort', onAbort)
       // 子 agent 完成后立即释放 LiveAgent 内存句柄，不等待 30 分钟空闲淘汰
@@ -134,7 +134,7 @@ export function apply(ctx: Context, config: SubagentsConfig = {}) {
       properties: {
         prompt: { type: 'string' },
         inherit: { type: 'boolean' },
-        parentSessionId: { type: 'string' },
+        parentAgentId: { type: 'string' },
       },
       required: ['prompt'],
     },
@@ -142,7 +142,7 @@ export function apply(ctx: Context, config: SubagentsConfig = {}) {
       subagents.spawn({
         prompt: String(args.prompt),
         inherit: Boolean(args.inherit),
-        parentSessionId: args.parentSessionId ? String(args.parentSessionId) : currentSessionId(),
+        parentAgentId: args.parentAgentId ? String(args.parentAgentId) : currentAgentId(),
         signal,
       }),
   })

@@ -39,20 +39,20 @@ export const MAX_CONTENT_TURN_AGE_MS = 30 * 24 * 60 * 60 * 1000
 const MAX_TURNS = MAX_CONTENT_TURNS_PER_SESSION
 const RETENTION_PRUNE_INTERVAL = 64
 
-function fileRowId(sessionId: string, turn: number, path: string) {
-  return `f|${encodeURIComponent(sessionId)}|${turn}|${path}`
+function fileRowId(agentId: string, turn: number, path: string) {
+  return `f|${encodeURIComponent(agentId)}|${turn}|${path}`
 }
 
-function fileTurnPrefix(sessionId: string, turn: number) {
-  return `f|${encodeURIComponent(sessionId)}|${turn}|`
+function fileTurnPrefix(agentId: string, turn: number) {
+  return `f|${encodeURIComponent(agentId)}|${turn}|`
 }
 
-function opRowId(sessionId: string, turn: number, op: TurnOp['op'], path: string) {
-  return `o|${encodeURIComponent(sessionId)}|${turn}|${op}|${path}`
+function opRowId(agentId: string, turn: number, op: TurnOp['op'], path: string) {
+  return `o|${encodeURIComponent(agentId)}|${turn}|${op}|${path}`
 }
 
-function opTurnPrefix(sessionId: string, turn: number) {
-  return `o|${encodeURIComponent(sessionId)}|${turn}|`
+function opTurnPrefix(agentId: string, turn: number) {
+  return `o|${encodeURIComponent(agentId)}|${turn}|`
 }
 
 function parseTurnFromRowId(id: string): number | null {
@@ -152,7 +152,7 @@ export class ContentTurnStore {
   }
 
   async recordAsync(input: {
-    sessionId: string
+    agentId: string
     turn: number
     path: string
     title: string
@@ -160,10 +160,10 @@ export class ContentTurnStore {
     after: string
   }): Promise<void> {
     const driver = this.driverFor()
-    const sid = input.sessionId.trim()
+    const aid = input.agentId.trim()
     const path = input.path.trim()
-    if (!sid || !Number.isInteger(input.turn) || input.turn < 1 || !path) return
-    const id = fileRowId(sid, input.turn, path)
+    if (!aid || !Number.isInteger(input.turn) || input.turn < 1 || !path) return
+    const id = fileRowId(aid, input.turn, path)
     const pSel = createSqlParams(driver.dialect)
     const existing = await queryOneNativeOrFallback<{ payload_json: string }>(
       driver,
@@ -183,7 +183,7 @@ export class ContentTurnStore {
     await executeNativeOrFallback(
       driver,
       `INSERT INTO content_turns (id, session_id, workspace_id, target_path, created_at, payload_json)
-       VALUES (${pUp.add(id)}, ${pUp.add(sid)}, ${pUp.add(workspaceId)}, ${pUp.add(path)}, ${pUp.add(now)}, ${pUp.add(
+       VALUES (${pUp.add(id)}, ${pUp.add(aid)}, ${pUp.add(workspaceId)}, ${pUp.add(path)}, ${pUp.add(now)}, ${pUp.add(
          JSON.stringify({ kind: 'file', turn: input.turn, ...nextFile }),
        )})
        ON CONFLICT(id) DO UPDATE SET
@@ -191,33 +191,33 @@ export class ContentTurnStore {
          workspace_id = CASE WHEN EXCLUDED.workspace_id != '' THEN EXCLUDED.workspace_id ELSE content_turns.workspace_id END`,
       pUp.params,
     )
-    await this.trimSessionAsync(driver, sid)
+    await this.trimAgentAsync(driver, aid)
     this.sqlWriteCount += 1
     if (this.sqlWriteCount % RETENTION_PRUNE_INTERVAL === 0) {
       await this.pruneRetentionDriverAsync(driver, now)
     }
   }
 
-  async recordOpAsync(sessionId: string, turn: number, op: TurnOp): Promise<void> {
+  async recordOpAsync(agentId: string, turn: number, op: TurnOp): Promise<void> {
     const driver = this.driverFor()
-    const sid = sessionId.trim()
+    const aid = agentId.trim()
     const path = op.path.trim()
-    if (!sid || !Number.isInteger(turn) || turn < 1 || !path) return
-    const id = opRowId(sid, turn, op.op, path)
+    if (!aid || !Number.isInteger(turn) || turn < 1 || !path) return
+    const id = opRowId(aid, turn, op.op, path)
     const workspaceId = currentTenantScope().workspaceId.trim()
     const now = Date.now()
     const p = createSqlParams(driver.dialect)
     const res = await executeNativeOrFallback(
       driver,
       `INSERT INTO content_turns (id, session_id, workspace_id, target_path, created_at, payload_json)
-       VALUES (${p.add(id)}, ${p.add(sid)}, ${p.add(workspaceId)}, ${p.add(path)}, ${p.add(now)}, ${p.add(
+       VALUES (${p.add(id)}, ${p.add(aid)}, ${p.add(workspaceId)}, ${p.add(path)}, ${p.add(now)}, ${p.add(
          JSON.stringify({ kind: 'op', turn, op: op.op, path, title: op.title }),
        )})
        ON CONFLICT (id) DO NOTHING`,
       p.params,
     )
     if ((Number(res.changes) || 0) > 0) {
-      await this.trimSessionAsync(driver, sid)
+      await this.trimAgentAsync(driver, aid)
       this.sqlWriteCount += 1
       if (this.sqlWriteCount % RETENTION_PRUNE_INTERVAL === 0) {
         await this.pruneRetentionDriverAsync(driver, now)
@@ -225,16 +225,16 @@ export class ContentTurnStore {
     }
   }
 
-  async listFilesAsync(sessionId: string, turn: number): Promise<ContentTurnFile[]> {
+  async listFilesAsync(agentId: string, turn: number): Promise<ContentTurnFile[]> {
     const driver = this.driverFor()
-    const sid = sessionId.trim()
-    if (!sid || !Number.isInteger(turn) || turn < 1) return []
-    const prefix = fileTurnPrefix(sid, turn)
+    const aid = agentId.trim()
+    if (!aid || !Number.isInteger(turn) || turn < 1) return []
+    const prefix = fileTurnPrefix(aid, turn)
     const p = createSqlParams(driver.dialect)
     const rows = await queryNativeOrFallback<{ payload_json: string }>(
       driver,
       `SELECT payload_json FROM content_turns
-       WHERE session_id = ${p.add(sid)} AND substr(id, 1, ${p.add(prefix.length)}) = ${p.add(prefix)}
+       WHERE session_id = ${p.add(aid)} AND substr(id, 1, ${p.add(prefix.length)}) = ${p.add(prefix)}
        ORDER BY created_at ASC, id ASC`,
       p.params,
     )
@@ -246,16 +246,16 @@ export class ContentTurnStore {
     return out
   }
 
-  async listOpsAsync(sessionId: string, turn: number): Promise<TurnOp[]> {
+  async listOpsAsync(agentId: string, turn: number): Promise<TurnOp[]> {
     const driver = this.driverFor()
-    const sid = sessionId.trim()
-    if (!sid || !Number.isInteger(turn) || turn < 1) return []
-    const prefix = opTurnPrefix(sid, turn)
+    const aid = agentId.trim()
+    if (!aid || !Number.isInteger(turn) || turn < 1) return []
+    const prefix = opTurnPrefix(aid, turn)
     const p = createSqlParams(driver.dialect)
     const rows = await queryNativeOrFallback<{ payload_json: string }>(
       driver,
       `SELECT payload_json FROM content_turns
-       WHERE session_id = ${p.add(sid)} AND substr(id, 1, ${p.add(prefix.length)}) = ${p.add(prefix)}
+       WHERE session_id = ${p.add(aid)} AND substr(id, 1, ${p.add(prefix.length)}) = ${p.add(prefix)}
        ORDER BY created_at ASC, id ASC`,
       p.params,
     )
@@ -267,8 +267,8 @@ export class ContentTurnStore {
     return out
   }
 
-  async summariesAsync(sessionId: string, turn: number): Promise<ContentEditSummary[]> {
-    const files = await this.listFilesAsync(sessionId, turn)
+  async summariesAsync(agentId: string, turn: number): Promise<ContentEditSummary[]> {
+    const files = await this.listFilesAsync(agentId, turn)
     return files
       .map((row) => {
         const stats = diffLineStats(row.before, row.after)
@@ -284,15 +284,15 @@ export class ContentTurnStore {
       .filter((row) => row.added > 0 || row.removed > 0)
   }
 
-  async snapshotAsync(sessionId: string, turn: number, path: string): Promise<ContentTurnFile | null> {
+  async snapshotAsync(agentId: string, turn: number, path: string): Promise<ContentTurnFile | null> {
     const driver = this.driverFor()
-    const sid = sessionId.trim()
+    const aid = agentId.trim()
     const targetPath = path.trim()
-    if (!sid || !Number.isInteger(turn) || turn < 1 || !targetPath) return null
+    if (!aid || !Number.isInteger(turn) || turn < 1 || !targetPath) return null
     const p = createSqlParams(driver.dialect)
     const row = await queryOneNativeOrFallback<{ payload_json: string }>(
       driver,
-      `SELECT payload_json FROM content_turns WHERE id = ${p.add(fileRowId(sid, turn, targetPath))}`,
+      `SELECT payload_json FROM content_turns WHERE id = ${p.add(fileRowId(aid, turn, targetPath))}`,
       p.params,
     )
     return row ? parseFilePayload(row.payload_json) : null
@@ -302,11 +302,11 @@ export class ContentTurnStore {
     return this.pruneRetentionDriverAsync(this.driverFor(), now)
   }
 
-  private async trimSessionAsync(driver: SqlDriverPort, sessionId: string): Promise<void> {
+  private async trimAgentAsync(driver: SqlDriverPort, agentId: string): Promise<void> {
     const p = createSqlParams(driver.dialect)
     const rows = await queryNativeOrFallback<{ id: string }>(
       driver,
-      `SELECT id FROM content_turns WHERE session_id = ${p.add(sessionId)}`,
+      `SELECT id FROM content_turns WHERE session_id = ${p.add(agentId)}`,
       p.params,
     )
     const byTurn = new Map<number, string[]>()

@@ -35,7 +35,7 @@ export interface WorkbenchSharedRefs {
   readonly openedRef: MutableRefObject<string[]>
   readonly pinnedRef: MutableRefObject<string[]>
   readonly workbenchesRef: MutableRefObject<Array<{ id: string }>>
-  readonly sessionIdRef: MutableRefObject<string | null>
+  readonly agentIdRef: MutableRefObject<string | null>
   readonly hydratingRef: MutableRefObject<boolean>
   readonly urlHydratingRef: MutableRefObject<boolean>
   readonly pendingUrlContentRef: MutableRefObject<WorkbenchContentRoute | null>

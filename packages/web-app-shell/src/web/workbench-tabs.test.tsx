@@ -17,9 +17,9 @@ import {
   setWorkbenchMode,
 } from './workbench-store.ts'
 
-function makeFakeSessionView(sessionId: string | null) {
+function makeFakeSessionView(agentId: string | null) {
   const state = {
-    sessionId,
+    agentId,
     sessions: [],
     busySessions: {},
     focusCallId: null,
@@ -313,12 +313,12 @@ test('Workbench moves expand-chat action into the pane more (...) menu in both s
 })
 
 function makeReactiveSessionView(initial: {
-  sessionId: string | null
+  agentId: string | null
   inspectorReady: boolean
   sessionInspector?: SessionInspectorBind
 }) {
   let state = {
-    sessionId: initial.sessionId,
+    agentId: initial.agentId,
     sessions: [],
     busySessions: {},
     focusCallId: null,
@@ -421,7 +421,7 @@ test('Workbench renders saved 3-pane split on Frame 0 without top-left directory
   flushDeferredStorageWrites()
 
   const { useSessionView, sessionView, update } = makeReactiveSessionView({
-    sessionId: null,
+    agentId: null,
     inspectorReady: false,
     sessionInspector: undefined,
   })
@@ -465,7 +465,7 @@ test('Workbench renders saved 3-pane split on Frame 0 without top-left directory
   // Session resolves asynchronously from /api/agents: must NOT jump, remount, or duplicate directory
   act(() => {
     update({
-      sessionId: 'sess-1',
+      agentId: 'sess-1',
       inspectorReady: true,
       sessionInspector: savedBind,
     })
@@ -512,7 +512,7 @@ test('Workbench /w/default/directory refresh focuses existing bottom-right direc
   flushDeferredStorageWrites()
 
   const { useSessionView, sessionView } = makeReactiveSessionView({
-    sessionId: null,
+    agentId: null,
     inspectorReady: true,
   })
 

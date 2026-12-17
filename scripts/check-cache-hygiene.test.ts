@@ -50,7 +50,7 @@ const WEB_CACHE_REGISTER_ALLOWLIST = new Set([
   'packages/web-client/src/cache.ts',
   // Pure text -> sanitized HTML memo (content-addressed, workspace-independent)
   'packages/core-chat/src/web/markdown-render.ts',
-  // Ephemeral UI scroll position keyed by sessionId
+  // Ephemeral UI scroll position keyed by agentId
   'packages/core-chat/src/web/thread-reveal.ts',
   // WeakMap keyed by ProseMirror node instances (GC'd with editor)
   'packages/core-editor/src/web/block-id.ts',

@@ -56,7 +56,7 @@ afterEach(() => {
 
 test('1000 sessions only paint a window of rows', async () => {
   const sessions = makeSessions(1000)
-  const state = { sessions, sessionId: 'sess-0', busySessions: {} as Record<string, true> }
+  const state = { sessions, agentId: 'sess-0', busySessions: {} as Record<string, true> }
   const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
   const sessionView = {
     get: () => state,
@@ -68,7 +68,7 @@ test('1000 sessions only paint a window of rows', async () => {
 
   const result = render(
     <MemoryRouter>
-      <ChatSidebar routeSessionId="sess-0" useSessionView={useSessionView} sessionView={sessionView} />
+      <ChatSidebar routeAgentId="sess-0" useSessionView={useSessionView} sessionView={sessionView} />
     </MemoryRouter>,
   )
 
@@ -99,7 +99,7 @@ test('iconRail flattens pinned and regular sessions into one deduplicated window
     { id: 'pin-2', title: '收藏二', eventCount: 1, updatedAt: 8, pinned: true },
     { id: 'reg-2', title: '普通二', eventCount: 1, updatedAt: 7 },
   ]
-  const state = { sessions, sessionId: 'pin-1', busySessions: {} as Record<string, true> }
+  const state = { sessions, agentId: 'pin-1', busySessions: {} as Record<string, true> }
   const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
   const sessionView = {
     get: () => state,
@@ -111,7 +111,7 @@ test('iconRail flattens pinned and regular sessions into one deduplicated window
 
   const result = render(
     <MemoryRouter>
-      <ChatSidebar routeSessionId="pin-1" useSessionView={useSessionView} sessionView={sessionView} iconRail />
+      <ChatSidebar routeAgentId="pin-1" useSessionView={useSessionView} sessionView={sessionView} iconRail />
     </MemoryRouter>,
   )
 
@@ -154,7 +154,7 @@ test('agents sidebar defaults to ungrouped, renders plus button, and hides empty
       project: { name: 'hello', path: '/workspace/hello', boundAt: 1 },
     },
   ]
-  const state = { sessions, sessionId: 'sess-proj', busySessions: {} as Record<string, true> }
+  const state = { sessions, agentId: 'sess-proj', busySessions: {} as Record<string, true> }
   const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
   const sessionView = {
     get: () => state,
@@ -169,7 +169,7 @@ test('agents sidebar defaults to ungrouped, renders plus button, and hides empty
 
   const view = render(
     <MemoryRouter>
-      <ChatSidebar routeSessionId="sess-proj" useSessionView={useSessionView} sessionView={sessionView} />
+      <ChatSidebar routeAgentId="sess-proj" useSessionView={useSessionView} sessionView={sessionView} />
     </MemoryRouter>,
   )
 
@@ -194,7 +194,7 @@ test('agents sidebar defaults to ungrouped, renders plus button, and hides empty
   try {
     const groupedView = render(
       <MemoryRouter>
-        <ChatSidebar routeSessionId="sess-proj" useSessionView={useSessionView} sessionView={sessionView} />
+        <ChatSidebar routeAgentId="sess-proj" useSessionView={useSessionView} sessionView={sessionView} />
       </MemoryRouter>,
     )
     assert.equal(groupedView.queryByText('未分组'), null)

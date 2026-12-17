@@ -1,6 +1,5 @@
-import { currentAccountId } from '@biu/host-runtime/data-paths'
+import { currentAccountId, currentAgentId } from '@biu/host-runtime/data-paths'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
-import { currentSessionId } from '@biu/host-sessions/scope'
 import { readWorkspaceProfileAsync } from './workspace-profile.ts'
 import {
   appendPerson,
@@ -66,7 +65,7 @@ export type ActorOverlayHost = {
 /**
  * 为单次列表/分页切片装饰创建临时内存缓存的 ActorOverlayHost：
  * - 将 N×2 次 `workspacePerson(accountId)` 点查收敛为每个唯一账号 1 次；
- * - 将 N 次 `sessions.peek(sessionId)` 点查收敛为每个唯一代理 1 次。
+ * - 将 N 次 `sessions.peek(agentId)` 点查收敛为每个唯一代理 1 次。
  */
 export function createCachedActorHost(
   base: ActorOverlayHost,
@@ -80,22 +79,22 @@ export function createCachedActorHost(
   let agentsColCached: CollectionSpec | undefined
   let sessionsSvcLoaded = false
   let sessionsSvcCached: ReturnType<ActorOverlayHost['sessionsService']>
-  const peekSessionCached = (sessionId: string): unknown => {
-    if (sessionPeekCache.has(sessionId)) return sessionPeekCache.get(sessionId)
+  const peekSessionCached = (agentId: string): unknown => {
+    if (sessionPeekCache.has(agentId)) return sessionPeekCache.get(agentId)
     if (!agentsColLoaded) {
       agentsColLoaded = true
       agentsColCached = base.collection(AGENTS_COLLECTION_PATH)
     }
     const colPeek = (agentsColCached as { peek?: (id: string) => unknown } | undefined)?.peek
-    let value = colPeek ? colPeek(sessionId) : undefined
+    let value = colPeek ? colPeek(agentId) : undefined
     if (!value) {
       if (!sessionsSvcLoaded) {
         sessionsSvcLoaded = true
         sessionsSvcCached = base.sessionsService()
       }
-      value = sessionsSvcCached?.peek?.(sessionId)
+      value = sessionsSvcCached?.peek?.(agentId)
     }
-    sessionPeekCache.set(sessionId, value)
+    sessionPeekCache.set(agentId, value)
     return value
   }
   const wrappedAgentsCol = (): CollectionSpec | undefined => {
@@ -195,33 +194,33 @@ export async function createWarmedActorHostAsync(
  * 只走内存缓存，绝不调用集合 get()：那是 async，会 await list() 全表重列，
  * 再 require() 把整条 events 读出来，表格每渲染一格就被卡一次。
  */
-function peekSessionRow(host: ActorOverlayHost, sessionId: string): unknown {
+function peekSessionRow(host: ActorOverlayHost, agentId: string): unknown {
   const sessions = host.collection(AGENTS_COLLECTION_PATH) as
     | { peek?: (id: string) => unknown; get?: (id: string) => unknown }
     | undefined
-  const peeked = sessions?.peek?.(sessionId)
+  const peeked = sessions?.peek?.(agentId)
   if (peeked) return peeked
-  return host.sessionsService()?.peek?.(sessionId)
+  return host.sessionsService()?.peek?.(agentId)
 }
 
-function peekSessionPerson(host: ActorOverlayHost, sessionId: string) {
-  return sessionPersonFromRow(peekSessionRow(host, sessionId))
+function peekSessionPerson(host: ActorOverlayHost, agentId: string) {
+  return sessionPersonFromRow(peekSessionRow(host, agentId))
 }
 
 async function querySessionPerson(
   host: ActorOverlayHost,
-  sessionId: string,
+  agentId: string,
 ): Promise<{ name: string; mascot?: PersonValue['mascot'] }> {
-  const peeked = peekSessionPerson(host, sessionId)
+  const peeked = peekSessionPerson(host, agentId)
   if (peeked.name || peeked.mascot) return peeked
   // 只有 peek 完全落空才回落到真正的读取；正常热路径不会走到这里，
   // 也就不会为了写一个 createdBy 把整条会话的 events 拉进内存。
   const sessions = host.collection(AGENTS_COLLECTION_PATH)
   if (sessions?.get) {
-    const fromCollection = sessionPersonFromRow(await sessions.get(sessionId))
+    const fromCollection = sessionPersonFromRow(await sessions.get(agentId))
     if (fromCollection.name || fromCollection.mascot) return fromCollection
   }
-  return sessionPersonFromRow(await host.sessionsService()?.get?.(sessionId))
+  return sessionPersonFromRow(await host.sessionsService()?.get?.(agentId))
 }
 
 function resolveNamedPerson(host: ActorOverlayHost, person: PersonValue): PersonValue {
@@ -229,8 +228,8 @@ function resolveNamedPerson(host: ActorOverlayHost, person: PersonValue): Person
     const member = host.workspacePerson(person.accountId)
     return member?.name ? { ...person, name: member.name } : person
   }
-  if (person.kind !== 'agent' || !person.sessionId) return person
-  const peeked = peekSessionPerson(host, person.sessionId)
+  if (person.kind !== 'agent' || !person.agentId) return person
+  const peeked = peekSessionPerson(host, person.agentId)
   return {
     ...person,
     ...(peeked.name ? { name: peeked.name } : {}),
@@ -239,8 +238,8 @@ function resolveNamedPerson(host: ActorOverlayHost, person: PersonValue): Person
 }
 
 export async function resolveCurrentPerson(host: ActorOverlayHost): Promise<PersonValue> {
-  const sid = currentSessionId()?.trim()
-  if (!sid) {
+  const aid = currentAgentId()?.trim()
+  if (!aid) {
     const accountId = currentAccountId()
     const member = accountId
       ? host.workspacePersonAsync
@@ -251,11 +250,11 @@ export async function resolveCurrentPerson(host: ActorOverlayHost): Promise<Pers
     const name = (await readWorkspaceProfileAsync()).name.trim() || '用户'
     return { kind: 'user', name }
   }
-  const peeked = await querySessionPerson(host, sid)
+  const peeked = await querySessionPerson(host, aid)
   return {
     kind: 'agent',
-    name: peeked.name || sid.slice(0, 8),
-    sessionId: sid,
+    name: peeked.name || aid.slice(0, 8),
+    agentId: aid,
     ...(peeked.mascot ? { mascot: peeked.mascot } : {}),
   }
 }

@@ -8,7 +8,7 @@ import { Context } from 'cordis'
 import {
   runWithAccount,
   runWithRequestWorkspace,
-  runWithSession,
+  runWithAgent,
 } from '@biu/host-runtime/data-paths'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import * as mcpPlugin from './index.ts'
@@ -39,7 +39,7 @@ function createCloudPgSyncGuardAccount(options: {
   allowedServerIds: Set<string>
   owners: Map<string, string>
   memberAccounts?: Set<string>
-  agentOwnerBySession?: Map<string, string>
+  agentOwnerById?: Map<string, string>
 }) {
   const counts = {
     syncCalls: 0,
@@ -131,7 +131,7 @@ function createCloudPgSyncGuardAccount(options: {
         return syncForbidden('store.tenantForRecord')
       },
       async tenantForRecordAsync(_col: string, id: string) {
-        const owner = options.agentOwnerBySession?.get(id) ?? options.accountId
+        const owner = options.agentOwnerById?.get(id) ?? options.accountId
         return { workspaceId: options.workspaceId, accountId: owner }
       },
       isRecordTakenByOtherWorkspace() {
@@ -222,7 +222,7 @@ describe('core-mcp Cloud PG async RBAC (no sync authz/DB calls)', () => {
     const sqlDriver = new SqliteAsyncDriver({ path: join(root, '.biu', 'biu.sqlite') })
     const wsId = 'ws-mcp-cloud-1'
     const accId = 'acc-alice'
-    const sessionId = 'sess-mcp-1'
+    const agentId = 'sess-mcp-1'
 
     const { account, counts } = createCloudPgSyncGuardAccount({
       workspaceId: wsId,
@@ -232,7 +232,7 @@ describe('core-mcp Cloud PG async RBAC (no sync authz/DB calls)', () => {
         ['allowed-srv', accId],
         ['private-srv', 'acc-bob'],
       ]),
-      agentOwnerBySession: new Map([[sessionId, accId]]),
+      agentOwnerById: new Map([[agentId, accId]]),
     })
 
     const routes = new Map<string, (route: unknown) => unknown>()
@@ -313,21 +313,21 @@ describe('core-mcp Cloud PG async RBAC (no sync authz/DB calls)', () => {
             visibleViewer.map((r) => r.id),
             ['allowed-srv', 'echo'],
           )
-          const visibleSession = await runWithSession(sessionId, () => mcp.listVisibleServersAsync())
+          const visibleAgent = await runWithAgent(agentId, () => mcp.listVisibleServersAsync())
           assert.deepEqual(
-            visibleSession.map((r) => r.id),
+            visibleAgent.map((r) => r.id),
             ['allowed-srv', 'echo'],
           )
 
-          // 2. listToolsAsync (viewer mode & session mode) returns echo + allowed-srv tools, never private-srv
+          // 2. listToolsAsync (viewer mode & agent mode) returns echo + allowed-srv tools, never private-srv
           const toolsViewer = await mcp.listToolsAsync()
           assert.deepEqual(
             toolsViewer.map((t) => `${t.server}/${t.name}`).sort(),
             ['allowed-srv/allowed_ping', 'echo/mcp_echo'],
           )
-          const toolsSession = await runWithSession(sessionId, () => mcp.listToolsAsync())
+          const toolsAgent = await runWithAgent(agentId, () => mcp.listToolsAsync())
           assert.deepEqual(
-            toolsSession.map((t) => `${t.server}/${t.name}`).sort(),
+            toolsAgent.map((t) => `${t.server}/${t.name}`).sort(),
             ['allowed-srv/allowed_ping', 'echo/mcp_echo'],
           )
           const deniedDirectTools = await mcp.listToolsAsync('private-srv')

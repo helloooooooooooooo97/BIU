@@ -33,7 +33,7 @@ test('inspector mascot reflects live busySessions rather than stale session list
       busy: opts.listBusy,
     }
     const state = {
-      sessionId: 's-1',
+      agentId: 's-1',
       sessions: [session],
       busySessions: opts.liveBusy ? ({ 's-1': true } as Record<string, true>) : ({} as Record<string, true>),
       focusCallId: null,

@@ -98,8 +98,8 @@ function createPagesCollection() {
 }
 
 function createAgentsCollection(
-  sent: Array<{ sessionId: string; text: string; wait: unknown }>,
-  cancelled: Array<{ sessionId: string; reason?: string }> = [],
+  sent: Array<{ agentId: string; text: string; wait: unknown }>,
+  cancelled: Array<{ agentId: string; reason?: string }> = [],
 ) {
   let seq = 0
   const rows: Array<Record<string, unknown>> = [
@@ -161,8 +161,8 @@ function createAgentsCollection(
           for: 'agent' as const,
           placement: [] as const,
           run: async (id: string, _rec: Record<string, unknown>, args?: Record<string, unknown>) => {
-            sent.push({ sessionId: id, text: String(args?.text ?? ''), wait: args?.wait })
-            return { ok: true, sessionId: id, queued: true, wait: false }
+            sent.push({ agentId: id, text: String(args?.text ?? ''), wait: args?.wait })
+            return { ok: true, agentId: id, queued: true, wait: false }
           },
         },
         {
@@ -173,7 +173,7 @@ function createAgentsCollection(
           run: async (id: string) => {
             const rec = rows.find((r) => r.id === id)
             return {
-              sessionId: id,
+              agentId: id,
               status: rec?.busy ? 'running' : 'idle',
               inboxPending: 0,
               lastTool: rec?.lastTool ?? null,
@@ -190,8 +190,8 @@ function createAgentsCollection(
             const rec = rows.find((r) => r.id === id)
             const wasBusy = Boolean(rec?.busy)
             if (rec) rec.busy = false
-            cancelled.push({ sessionId: id, reason: typeof args?.reason === 'string' ? args.reason : undefined })
-            return { ok: true, sessionId: id, cancelled: true, wasBusy }
+            cancelled.push({ agentId: id, reason: typeof args?.reason === 'string' ? args.reason : undefined })
+            return { ok: true, agentId: id, cancelled: true, wasBusy }
           },
         },
       ],
@@ -425,8 +425,8 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('sqlDriver', sqlDriver)
     const db = new DatabaseService(ctx)
     const pages = createPagesCollection()
-    const sent: Array<{ sessionId: string; text: string; wait: unknown }> = []
-    const cancelled: Array<{ sessionId: string; reason?: string }> = []
+    const sent: Array<{ agentId: string; text: string; wait: unknown }> = []
+    const cancelled: Array<{ agentId: string; reason?: string }> = []
     const agents = createAgentsCollection(sent, cancelled)
 
     db.register(pages.spec as never)
@@ -928,7 +928,7 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
     })
     assert.equal(singleStopRes.status, 200)
     assert.equal(cancelled.length, cancelledBeforeSingleStop + 1)
-    assert.equal(cancelled[cancelled.length - 1].sessionId, reqAnglersNow[0].agentId)
+    assert.equal(cancelled[cancelled.length - 1].agentId, reqAnglersNow[0].agentId)
 
     // 17.3 满标（2/2）两阶段停机：先同步 cancel 其余 4 名队友（避免落鱼钓手工具调用中途被自杀），延迟 80ms 后再硬停落鱼钓手本人！
     const cancelledBeforeFull = cancelled.length
@@ -961,7 +961,7 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
       `expected sync phase to cancel the 4 peer anglers without self-cancelling caller, got ${syncFullCancels.length}`,
     )
     assert.equal(
-      syncFullCancels.some((c) => c.sessionId === reqAnglersNow[1].agentId),
+      syncFullCancels.some((c) => c.agentId === reqAnglersNow[1].agentId),
       false,
       'expected calling angler NOT to be cancelled synchronously mid-tool-call',
     )
@@ -973,7 +973,7 @@ test('agent-pond packs cleanly, mounts inside StoreCapability sandbox, and execu
       `expected two-phase full cap to cancel all 5 bound anglers including deferred caller cancel, got ${totalFullCancels.length}`,
     )
     assert.ok(
-      totalFullCancels.some((c) => c.sessionId === reqAnglersNow[1].agentId && c.reason === '已满标自动停竿'),
+      totalFullCancels.some((c) => c.agentId === reqAnglersNow[1].agentId && c.reason === '已满标自动停竿'),
       'expected calling angler to receive deferred hard cancel after tool returns cleanly',
     )
 
@@ -1186,8 +1186,8 @@ test('agent-pond orchestrator fixes: prompt sync, in-flight slot cap, two-phase 
   const db = new DatabaseService(ctx)
   const tools = new ToolsService(ctx)
   const pages = createPagesCollection()
-  const sent: Array<{ sessionId: string; text: string; wait: unknown }> = []
-  const cancelled: Array<{ sessionId: string; reason?: string }> = []
+  const sent: Array<{ agentId: string; text: string; wait: unknown }> = []
+  const cancelled: Array<{ agentId: string; reason?: string }> = []
   const agents = createAgentsCollection(sent, cancelled)
 
   db.register(pages.spec as never)
@@ -1481,7 +1481,7 @@ test('agent-pond orchestrator fixes: prompt sync, in-flight slot cap, two-phase 
     // 同步阶段：其余 3 名队友已立刻 cancel，落鱼钓手本人尚未被 cancel
     const syncPhaseCancels = cancelled.slice(cancelsBeforeTwoPhase)
     assert.equal(syncPhaseCancels.length, 3)
-    assert.equal(syncPhaseCancels.some((c) => c.sessionId === roster[0].agentId), false)
+    assert.equal(syncPhaseCancels.some((c) => c.agentId === roster[0].agentId), false)
 
     // 且落鱼钓手自身的 activeCast 锁已被清理、stopReason 已设为「已满标自动停竿」
     const stateRightAfterCap = await orch.readState(hostCtx, { autoBootstrap: false, wsId: 'local' })
@@ -1493,7 +1493,7 @@ test('agent-pond orchestrator fixes: prompt sync, in-flight slot cap, two-phase 
     await new Promise((r) => setTimeout(r, 120))
     const allPhaseCancels = cancelled.slice(cancelsBeforeTwoPhase)
     assert.equal(allPhaseCancels.length, 4)
-    assert.ok(allPhaseCancels.some((c) => c.sessionId === roster[0].agentId && c.reason === '已满标自动停竿'))
+    assert.ok(allPhaseCancels.some((c) => c.agentId === roster[0].agentId && c.reason === '已满标自动停竿'))
 
     // 验证 dispose() 清理未触发的延迟 cancel 定时器（不会在销毁后继续调用 cancel）
     const cancelsBeforeDisposeTest = cancelled.length

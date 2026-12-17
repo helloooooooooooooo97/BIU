@@ -73,7 +73,7 @@ describe('sidebar text colors', () => {
     }
     globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
     const state = {
-      sessionId: 's-1',
+      agentId: 's-1',
       sessions: [{ id: 's-1', title: 'Alpha Agent', updatedAt: Date.now() }],
       nodes: [],
       trajectory: [],
@@ -98,7 +98,7 @@ describe('sidebar text colors', () => {
           MemoryRouter,
           { initialEntries: ['/agents/s-1'] },
           createElement(ChatSidebar, {
-            routeSessionId: 's-1',
+            routeAgentId: 's-1',
             routeChannelId: null,
             sessionView,
             useSessionView: bindSessionView(sessionView),

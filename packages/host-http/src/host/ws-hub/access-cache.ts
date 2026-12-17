@@ -136,18 +136,18 @@ export class WsAccessCache {
     }
   }
 
-  getCachedSessionTenant(sessionId: string, now = Date.now()): { workspaceId: string; accountId: string } | null {
-    const cached = this.sessionTenantCache.get(sessionId)
+  getCachedSessionTenant(agentId: string, now = Date.now()): { workspaceId: string; accountId: string } | null {
+    const cached = this.sessionTenantCache.get(agentId)
     return cached && cached.expiresAt > now ? cached : null
   }
 
-  async resolveSessionTenantAsync(sessionId: string): Promise<{ workspaceId: string; accountId: string } | null> {
+  async resolveSessionTenantAsync(agentId: string): Promise<{ workspaceId: string; accountId: string } | null> {
     const now = Date.now()
-    const cached = this.sessionTenantCache.get(sessionId)
+    const cached = this.sessionTenantCache.get(agentId)
     if (cached && cached.expiresAt > now) return cached
     const store = getAccountPort(this.ctx)?.store
     const tenant = store?.tenantForRecordAsync
-      ? await store.tenantForRecordAsync('/agents', sessionId)
+      ? await store.tenantForRecordAsync('/agents', agentId)
       : null
     if (!tenant?.workspaceId && !tenant?.accountId) return null
     const entry = {
@@ -159,23 +159,23 @@ export class WsAccessCache {
       const oldest = this.sessionTenantCache.keys().next().value
       if (oldest !== undefined) this.sessionTenantCache.delete(oldest)
     }
-    this.sessionTenantCache.set(sessionId, entry)
+    this.sessionTenantCache.set(agentId, entry)
     return entry
   }
 
-  getCachedSessionVisibility(workspaceId: string, sessionId: string, now = Date.now()): SessionVisibility | null {
-    const key = `${workspaceId}\0${sessionId}`
+  getCachedSessionVisibility(workspaceId: string, agentId: string, now = Date.now()): SessionVisibility | null {
+    const key = `${workspaceId}\0${agentId}`
     const cached = this.sessionVisibilityCache.get(key)
     return cached && cached.expiresAt > now ? cached : null
   }
 
   async resolveSessionVisibilityAsync(
     workspaceId: string,
-    sessionId: string,
+    agentId: string,
     ownerAccountId: string,
   ): Promise<SessionVisibility> {
     const now = Date.now()
-    const key = `${workspaceId}\0${sessionId}`
+    const key = `${workspaceId}\0${agentId}`
     const cached = this.sessionVisibilityCache.get(key)
     if (cached && cached.expiresAt > now) return cached
 
@@ -189,7 +189,7 @@ export class WsAccessCache {
     if (ownerAccountId && typeof store?.recordAccessAsync === 'function') {
       try {
         const access = await runWithAccount(ownerAccountId, () =>
-          runWithRequestWorkspace(workspaceId, () => store.recordAccessAsync!(ownerAccountId, '/agents', sessionId)),
+          runWithRequestWorkspace(workspaceId, () => store.recordAccessAsync!(ownerAccountId, '/agents', agentId)),
         )
         const ownerId = String(access?.ownerId || ownerAccountId).trim()
         if (access?.private === true && access.scope === 'personal' && ownerId) {
@@ -222,13 +222,13 @@ export class WsAccessCache {
 
   async canAccountReadSessionAsync(
     workspaceId: string,
-    sessionId: string,
+    agentId: string,
     targetAccountId: string,
   ): Promise<boolean> {
-    if (!targetAccountId || !workspaceId || !sessionId) return false
+    if (!targetAccountId || !workspaceId || !agentId) return false
     const store = getAccountPort(this.ctx)?.store
     if (!store?.canReadRecordAsync) return false
-    const key = `${workspaceId}\0${sessionId}\0${targetAccountId}`
+    const key = `${workspaceId}\0${agentId}\0${targetAccountId}`
     const now = Date.now()
     const cached = this.sessionReadCache.get(key)
     if (cached && cached.expiresAt > now) {
@@ -239,7 +239,7 @@ export class WsAccessCache {
     let allowed = false
     try {
       allowed = await runWithAccount(targetAccountId, () =>
-        runWithRequestWorkspace(workspaceId, () => store.canReadRecordAsync!('/agents', sessionId)),
+        runWithRequestWorkspace(workspaceId, () => store.canReadRecordAsync!('/agents', agentId)),
       )
     } catch {
       allowed = false
@@ -264,10 +264,10 @@ export class WsAccessCache {
       !frame.isGlobal &&
       frame.workspaceId &&
       frame.type !== 'database' &&
-      frame.sessionId &&
+      frame.agentId &&
       store?.canReadRecordAsync
     ) {
-      const visibility = await this.resolveSessionVisibilityAsync(frame.workspaceId, frame.sessionId, frame.accountId)
+      const visibility = await this.resolveSessionVisibilityAsync(frame.workspaceId, frame.agentId, frame.accountId)
       if (visibility.kind === 'private') {
         return meta.accountId === visibility.ownerAccountId && meta.workspaceId === frame.workspaceId
       }
@@ -280,7 +280,7 @@ export class WsAccessCache {
         return true
       }
       return Boolean(
-        meta.accountId && (await this.canAccountReadSessionAsync(frame.workspaceId, frame.sessionId, meta.accountId)),
+        meta.accountId && (await this.canAccountReadSessionAsync(frame.workspaceId, frame.agentId, meta.accountId)),
       )
     }
     return true

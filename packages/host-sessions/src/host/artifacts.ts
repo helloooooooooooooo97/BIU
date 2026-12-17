@@ -27,21 +27,21 @@ export type PastedImage = {
 const PATH_CANDIDATE =
   /(?:^|[\s"'=`(,\[{])((?:\/|\.\/|\.\.\/)?[^\s"'`)\]},;]+?\.(?:png|jpe?g|gif|webp))\b/gi
 
-export function artifactsDir(sessionId: string, baseDir = dataHome()) {
-  return join(dataDir(baseDir), 'artifacts', sessionId)
+export function artifactsDir(agentId: string, baseDir = dataHome()) {
+  return join(dataDir(baseDir), 'artifacts', agentId)
 }
 
 function artifactBlobScope(
-  sessionId: string,
+  agentId: string,
   baseDir: string,
   blob: BlobStorePort,
 ): { namespace: string; rootDir?: string } {
-  const safeSession = String(sessionId ?? '').trim()
-  if (!safeSession || safeSession.includes('/') || safeSession.includes('\\') || safeSession.includes('..')) {
-    throw new Error(`invalid session id: ${sessionId}`)
+  const safeAgent = String(agentId ?? '').trim()
+  if (!safeAgent || safeAgent.includes('/') || safeAgent.includes('\\') || safeAgent.includes('..')) {
+    throw new Error(`invalid agent id: ${agentId}`)
   }
-  const namespace = `artifacts/${safeSession}`
-  return blob.isDistributed ? { namespace } : { namespace, rootDir: artifactsDir(safeSession, baseDir) }
+  const namespace = `artifacts/${safeAgent}`
+  return blob.isDistributed ? { namespace } : { namespace, rootDir: artifactsDir(safeAgent, baseDir) }
 }
 
 export function artifactMime(name: string) {
@@ -199,20 +199,20 @@ function isInsideRealDir(targetReal: string, baseReal: string): boolean {
 }
 
 /**
- * 将图片复制到 `.biu/artifacts/<sessionId>/`（提供 blob 时走 BlobStorePort）。
+ * 将图片复制到 `.biu/artifacts/<agentId>/`（提供 blob 时走 BlobStorePort）。
  * 强制校验 realpath 落在 workspaceRoot 内（阻止相对/绝对软链越界读取）；
  * 仅在非隔离桌面模式下额外放行位于 os.tmpdir() 内的绝对路径截图。
  */
 export async function ingestSessionImages(options: {
-  sessionId: string
+  agentId: string
   candidates: string[]
   workspaceRoot: string
   baseDir?: string
   blob?: BlobStorePort
 }): Promise<ArtifactMeta[]> {
-  const { sessionId, candidates, workspaceRoot, blob } = options
+  const { agentId, candidates, workspaceRoot, blob } = options
   const baseDir = options.baseDir ?? dataHome()
-  if (!sessionId || candidates.length === 0) return []
+  if (!agentId || candidates.length === 0) return []
 
   const root = resolve(workspaceRoot)
   let rootReal = root
@@ -232,7 +232,7 @@ export async function ingestSessionImages(options: {
     }
   }
 
-  const dir = artifactsDir(sessionId, baseDir)
+  const dir = artifactsDir(agentId, baseDir)
   if (!blob) await mkdir(dir, { recursive: true })
   let artifactsDirReal = resolve(dir)
   try {
@@ -283,7 +283,7 @@ export async function ingestSessionImages(options: {
     const name = safeArtifactName(realFull, used)
     const mime = artifactMime(name)
     if (blob) {
-      await blob.put(name, head, { contentType: mime, ...artifactBlobScope(sessionId, baseDir, blob) })
+      await blob.put(name, head, { contentType: mime, ...artifactBlobScope(agentId, baseDir, blob) })
     } else {
       const dest = join(dir, name)
       await writeFile(dest, head)
@@ -291,7 +291,7 @@ export async function ingestSessionImages(options: {
     out.push({
       name,
       mime,
-      url: `/api/agents/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(name)}`,
+      url: `/api/agents/${encodeURIComponent(agentId)}/artifacts/${encodeURIComponent(name)}`,
       source: insideWorkspace ? realRel || basename(realFull) : realFull,
     })
   }
@@ -300,12 +300,12 @@ export async function ingestSessionImages(options: {
 }
 
 /** 解析并校验 artifact 文件路径；非法或穿越返回 null。 */
-export function resolveArtifactFile(sessionId: string, name: string, baseDir = dataHome()) {
-  if (!sessionId || !name) return null
-  if (sessionId.includes('/') || sessionId.includes('\\') || sessionId.includes('..')) return null
+export function resolveArtifactFile(agentId: string, name: string, baseDir = dataHome()) {
+  if (!agentId || !name) return null
+  if (agentId.includes('/') || agentId.includes('\\') || agentId.includes('..')) return null
   if (name.includes('/') || name.includes('\\') || name.includes('..')) return null
   if (!/^[\w.\-]+$/.test(name)) return null
-  const dir = artifactsDir(sessionId, baseDir)
+  const dir = artifactsDir(agentId, baseDir)
   const full = join(dir, name)
   if (relative(dir, full).startsWith('..')) return null
   return full
@@ -313,17 +313,17 @@ export function resolveArtifactFile(sessionId: string, name: string, baseDir = d
 
 const ARTIFACT_URL_RE = /^\/api\/agents\/([^/?#]+)\/artifacts\/([^/?#]+)(?:[?#].*)?$/
 
-/** 从 `/api/agents/:id/artifacts/:name` URL 解析 `{ sessionId, name }`，非法或穿越返回 null。 */
-export function parseArtifactUrl(url: string): { sessionId: string; name: string } | null {
+/** 从 `/api/agents/:id/artifacts/:name` URL 解析 `{ agentId, name }`，非法或穿越返回 null。 */
+export function parseArtifactUrl(url: string): { agentId: string; name: string } | null {
   const match = ARTIFACT_URL_RE.exec(String(url ?? '').trim())
   if (!match) return null
   try {
-    const sessionId = decodeURIComponent(match[1]!)
+    const agentId = decodeURIComponent(match[1]!)
     const name = decodeURIComponent(match[2]!)
-    if (!sessionId || !name) return null
-    if (sessionId.includes('/') || sessionId.includes('\\') || sessionId.includes('..')) return null
+    if (!agentId || !name) return null
+    if (agentId.includes('/') || agentId.includes('\\') || agentId.includes('..')) return null
     if (name.includes('/') || name.includes('\\') || name.includes('..') || !/^[\w.\-]+$/.test(name)) return null
-    return { sessionId, name }
+    return { agentId, name }
   } catch {
     return null
   }
@@ -357,16 +357,16 @@ function decodePastedDataUrl(url: string): { mime: string; data: Buffer } | null
   }
 }
 
-/** 把对话里粘贴的 data URL 写到 `.biu/artifacts/<sessionId>/`（提供 blob 时走 BlobStorePort），返回带 artifact URL 与本机 path 的条目。 */
+/** 把对话里粘贴的 data URL 写到 `.biu/artifacts/<agentId>/`（提供 blob 时走 BlobStorePort），返回带 artifact URL 与本机 path 的条目。 */
 export async function persistPastedImages(
-  sessionId: string,
+  agentId: string,
   images: Array<{ name?: string; mime?: string; url?: string }>,
   baseDir = dataHome(),
   blob?: BlobStorePort,
 ): Promise<PastedImage[]> {
-  if (!sessionId || !images.length) return []
-  const dir = artifactsDir(sessionId, baseDir)
-  const blobScope = blob ? artifactBlobScope(sessionId, baseDir, blob) : undefined
+  if (!agentId || !images.length) return []
+  const dir = artifactsDir(agentId, baseDir)
+  const blobScope = blob ? artifactBlobScope(agentId, baseDir, blob) : undefined
   const used = new Set<string>()
   if (blob && blobScope) {
     try {
@@ -397,7 +397,7 @@ export async function persistPastedImages(
     out.push({
       name,
       mime: decoded.mime,
-      url: `/api/agents/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(name)}`,
+      url: `/api/agents/${encodeURIComponent(agentId)}/artifacts/${encodeURIComponent(name)}`,
       path: dest,
     })
   }
@@ -414,18 +414,18 @@ export type DroppedFileMeta = {
   url: string
 }
 
-/** 把输入框拖入、浏览器拿不到 File.path 的文件写到 `.biu/artifacts/<sessionId>/`（提供 blob 时走 BlobStorePort）。 */
+/** 把输入框拖入、浏览器拿不到 File.path 的文件写到 `.biu/artifacts/<agentId>/`（提供 blob 时走 BlobStorePort）。 */
 export async function persistDroppedFile(
-  sessionId: string,
+  agentId: string,
   file: { name?: string; mime?: string; data: Buffer | Uint8Array },
   baseDir = dataHome(),
   blob?: BlobStorePort,
 ): Promise<DroppedFileMeta> {
-  if (!sessionId) throw new Error('session required')
+  if (!agentId) throw new Error('session required')
   if (file.data.byteLength > MAX_DROPPED_FILE_BYTES) throw new Error('file too large')
   const data = Buffer.from(file.data)
-  const dir = artifactsDir(sessionId, baseDir)
-  const blobScope = blob ? artifactBlobScope(sessionId, baseDir, blob) : undefined
+  const dir = artifactsDir(agentId, baseDir)
+  const blobScope = blob ? artifactBlobScope(agentId, baseDir, blob) : undefined
   const used = new Set<string>()
   if (blob && blobScope) {
     try {
@@ -454,7 +454,7 @@ export async function persistDroppedFile(
     name,
     mime,
     path: dest,
-    url: `/api/agents/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(name)}`,
+    url: `/api/agents/${encodeURIComponent(agentId)}/artifacts/${encodeURIComponent(name)}`,
   }
 }
 
@@ -481,12 +481,12 @@ export function withPastedImagePicks(text: string, images: Array<{ name: string;
   return body ? `${body}\n${picks}` : picks
 }
 
-export async function readArtifactFile(sessionId: string, name: string, baseDir = dataHome(), blob?: BlobStorePort) {
-  const full = resolveArtifactFile(sessionId, name, baseDir)
+export async function readArtifactFile(agentId: string, name: string, baseDir = dataHome(), blob?: BlobStorePort) {
+  const full = resolveArtifactFile(agentId, name, baseDir)
   if (!full) return null
   if (blob) {
     try {
-      const data = await blob.get(name, artifactBlobScope(sessionId, baseDir, blob))
+      const data = await blob.get(name, artifactBlobScope(agentId, baseDir, blob))
       if (!data) return null
       return { path: full, data, mime: artifactMime(name) }
     } catch {

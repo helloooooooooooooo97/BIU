@@ -1,6 +1,6 @@
 import { Service, type Context } from 'cordis'
 import { getSessionsPort, getSqlDriverPort, type SqlDriverPort } from '@biu/host-runtime/ports'
-import { currentSessionId } from '@biu/host-sessions/scope'
+import { currentAgentId } from '@biu/host-runtime/data-paths'
 import type { ContentEditSummary, ContentTurnStoreOpenOptions } from './content-turn-store.ts'
 import { ContentTurnStore } from './content-turn-store.ts'
 
@@ -35,11 +35,11 @@ export class ContentTurnService extends Service {
   }
 
   private scope() {
-    const sessionId = String(currentSessionId() ?? '').trim()
-    if (!sessionId) return null
-    const turn = this.openTurn(sessionId)
+    const agentId = String(currentAgentId() ?? '').trim()
+    if (!agentId) return null
+    const turn = this.openTurn(agentId)
     if (turn == null) return null
-    return { sessionId, turn }
+    return { agentId, turn }
   }
 
   async recordEdit(path: string, before: string, after: string, title: string) {
@@ -47,40 +47,40 @@ export class ContentTurnService extends Service {
     const scope = this.scope()
     if (!scope) return
     await this.store.recordAsync({ ...scope, path, title, before, after })
-    await this.publishLatest(scope.sessionId, scope.turn)
+    await this.publishLatest(scope.agentId, scope.turn)
   }
 
   async recordCreate(path: string, title: string, _record?: Record<string, unknown>) {
     const scope = this.scope()
     if (!scope) return
-    await this.store.recordOpAsync(scope.sessionId, scope.turn, { op: 'create', path, title })
-    await this.publishLatest(scope.sessionId, scope.turn)
+    await this.store.recordOpAsync(scope.agentId, scope.turn, { op: 'create', path, title })
+    await this.publishLatest(scope.agentId, scope.turn)
   }
 
   async recordUpdate(path: string, title: string, _before?: Record<string, unknown>, _after?: Record<string, unknown>) {
     const scope = this.scope()
     if (!scope) return
-    await this.store.recordOpAsync(scope.sessionId, scope.turn, { op: 'update', path, title })
-    await this.publishLatest(scope.sessionId, scope.turn)
+    await this.store.recordOpAsync(scope.agentId, scope.turn, { op: 'update', path, title })
+    await this.publishLatest(scope.agentId, scope.turn)
   }
 
   async recordDelete(path: string, title: string, _record?: Record<string, unknown>) {
     const scope = this.scope()
     if (!scope) return
-    await this.store.recordOpAsync(scope.sessionId, scope.turn, { op: 'delete', path, title })
-    await this.publishLatest(scope.sessionId, scope.turn)
+    await this.store.recordOpAsync(scope.agentId, scope.turn, { op: 'delete', path, title })
+    await this.publishLatest(scope.agentId, scope.turn)
   }
 
-  summariesAsync(sessionId: string, turn: number): Promise<ContentEditSummary[]> {
-    return this.store.summariesAsync(sessionId, turn)
+  summariesAsync(agentId: string, turn: number): Promise<ContentEditSummary[]> {
+    return this.store.summariesAsync(agentId, turn)
   }
 
-  snapshotAsync(sessionId: string, turn: number, path: string) {
-    return this.store.snapshotAsync(sessionId, turn, path)
+  snapshotAsync(agentId: string, turn: number, path: string) {
+    return this.store.snapshotAsync(agentId, turn, path)
   }
 
-  private openTurn(sessionId: string) {
-    const events = getSessionsPort(this.ctx)?.peek?.(sessionId)?.events ?? []
+  private openTurn(agentId: string) {
+    const events = getSessionsPort(this.ctx)?.peek?.(agentId)?.events ?? []
     let turn: number | null = null
     for (const event of events) {
       if (event.type === 'turn/start' && typeof event.turn === 'number') turn = event.turn
@@ -89,12 +89,12 @@ export class ContentTurnService extends Service {
     return turn
   }
 
-  private publishLatest(sessionId: string, turn: number) {
-    const key = sessionId.trim() || '__default__'
+  private publishLatest(agentId: string, turn: number) {
+    const key = agentId.trim() || '__default__'
     const prev = this.publishChains.get(key) ?? Promise.resolve()
     const next = prev.then(
-      () => this.publish(sessionId, turn),
-      () => this.publish(sessionId, turn),
+      () => this.publish(agentId, turn),
+      () => this.publish(agentId, turn),
     )
     const cleanup = next.then(
       () => {
@@ -108,12 +108,12 @@ export class ContentTurnService extends Service {
     return next
   }
 
-  private async publish(sessionId: string, turn: number) {
-    const files = await this.store.summariesAsync(sessionId, turn)
+  private async publish(agentId: string, turn: number) {
+    const files = await this.store.summariesAsync(agentId, turn)
     const sessions = getSessionsPort(this.ctx)
     if (!sessions?.append || !files.length) return
     try {
-      await sessions.append(sessionId, { type: 'content/edits', turn, files })
+      await sessions.append(agentId, { type: 'content/edits', turn, files })
     } catch {
       /* session 可能尚未登记 */
     }

@@ -17,7 +17,7 @@ import type { ChannelService } from './channels.ts'
 
 export function createChannelLlmResolver(
   ctx: Context,
-  resolveLlm: (sessionId?: string | null) => LlmConfig,
+  resolveLlm: (agentId?: string | null) => LlmConfig,
 ): ChannelLlmResolver {
   return (agentId, ownerAccountId, invokerAccountId) => {
     const readCfg = (accId: string) =>

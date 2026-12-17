@@ -7,7 +7,7 @@ import { currentAccountId, currentActorContext, runWithActorContext } from '@biu
 import { formatLiveUiContext, MAX_SESSION_STEPS_CEILING, type SessionEventBody } from '@biu/types/session'
 import type { AssistantReply, ChatOptions, LlmClient, LlmConfig, LlmMessage, LlmUsage } from '@biu/host-llm'
 import { classifyLlmError, messagesHaveImages, omitImageContent, omitRejectedImages } from '@biu/host-llm'
-import { runWithSession } from '../session-scope.ts'
+import { runWithAgent } from '../session-scope.ts'
 import { applyContextBudget } from '../index.ts'
 import { liftToolImages } from '../tool-images.ts'
 import { currentPromptLocale, normalizePromptLocale } from '../agents/system-prompt.ts'
@@ -111,13 +111,13 @@ async function mapConcurrent<T, R>(items: readonly T[], limit: number, run: (ite
 export type { AgentTurn, ClaimedInput, PreStepReq, PostStepReq, AgentRunner } from '@biu/types/agent-loop'
 import type { AgentTurn, ClaimedInput, AgentRunner, PreStepReq, PostStepReq } from '@biu/types/agent-loop'
 
-export type AgentLoopFactory = (config: LlmConfig, sessionId: string, signal: AbortSignal) => AgentRunner
+export type AgentLoopFactory = (config: LlmConfig, agentId: string, signal: AbortSignal) => AgentRunner
 
 export class AgentLoop implements AgentRunner {
   constructor(
     private ctx: Context,
     private llm: LlmClient,
-    private sessionId: string,
+    private agentId: string,
     private signal: AbortSignal,
     private readonly options: AgentLoopPluginConfig = {},
   ) {}
@@ -133,7 +133,7 @@ export class AgentLoop implements AgentRunner {
     let extras = [
       ...new Set(claimed.flatMap((item) => item.extraTools ?? []).map((name) => name.trim()).filter(Boolean)),
     ]
-    const effective = getChatPort(this.ctx)?.resolveEffective?.(this.sessionId)?.effective
+    const effective = getChatPort(this.ctx)?.resolveEffective?.(this.agentId)?.effective
     const mode: AgentToolMode = (effective?.agentMode as AgentToolMode | undefined) ?? 'standard'
     if (mode === 'minimal' && effective?.extraTools?.length) {
       for (const name of effective.extraTools) {
@@ -145,7 +145,7 @@ export class AgentLoop implements AgentRunner {
       extras = extras.filter((name) => this.ctx.tools.originOf(name) !== 'store')
     }
     if (mode === 'file') extras = []
-    return runWithSession(this.sessionId, () =>
+    return runWithAgent(this.agentId, () =>
       runWithToolPolicy({ mode, extras }, () => this.runInSession(claimed)),
     )
   }
@@ -165,14 +165,14 @@ export class AgentLoop implements AgentRunner {
     let next = messages
     if (kind === 'images') {
       const omitted = omitRejectedImages(messages, error)
-      await session.quarantineLlmImages(this.sessionId, omitted.seqs)
+      await session.quarantineLlmImages(this.agentId, omitted.seqs)
       if (!messagesHaveImages(messages)) return { kind: 'fail', detail: String(error) }
       next = omitted.next
     } else if (kind === 'orphan-tools') {
       // Mid-turn recovery: repair orphan tool calls without synthetically closing the currently open turn/step.
-      const healed = await session.healOpenLog(this.sessionId, { closeOpenTurn: false })
+      const healed = await session.healOpenLog(this.agentId, { closeOpenTurn: false })
       if (!healed) return { kind: 'fail', detail: String(error) }
-      const lifted = await liftToolImages(session.deriveMessages(this.sessionId), this.sessionId, {
+      const lifted = await liftToolImages(session.deriveMessages(this.agentId), this.agentId, {
         blob: getBlobPort(this.ctx),
       })
       const budget = this.resolveCtxBudget()
@@ -197,15 +197,15 @@ export class AgentLoop implements AgentRunner {
     inputTokens: number | undefined,
     toolCalls: PostStepReq['toolCalls'],
   ): Promise<string> {
-    const config = (await this.ctx.sessions.get(this.sessionId))?.config
+    const config = (await this.ctx.sessions.get(this.agentId))?.config
     const chat = getChatPort(this.ctx)
     const req: PostStepReq = {
-      sessionId: this.sessionId,
+      agentId: this.agentId,
       turn,
       step,
       text,
       toolCalls,
-      contextWindowTokens: contextWindowTokens(chat?.contextWindowFor?.(this.sessionId)),
+      contextWindowTokens: contextWindowTokens(chat?.contextWindowFor?.(this.agentId)),
       ...(inputTokens != null ? { inputTokens } : {}),
       ...(config ? { config } : {}),
     }
@@ -218,11 +218,11 @@ export class AgentLoop implements AgentRunner {
   ) {
     if (bodies.length === 0) return
     if (bodies.length > 1 && typeof session.appendBatch === 'function') {
-      await session.appendBatch(this.sessionId, bodies)
+      await session.appendBatch(this.agentId, bodies)
       return
     }
     for (const body of bodies) {
-      await session.append(this.sessionId, body)
+      await session.append(this.agentId, body)
     }
   }
 
@@ -233,13 +233,13 @@ export class AgentLoop implements AgentRunner {
     pendingEvents: readonly SessionEventBody[] = [],
   ): Promise<SessionEventBody[]> {
     const session = this.ctx.sessions
-    const record = await session.get(this.sessionId)
+    const record = await session.get(this.agentId)
     const config = record?.config
     const chat = getChatPort(this.ctx)
     if (!shouldAutoCompact({
       inputTokens,
       toolCalls,
-      contextWindowTokens: contextWindowTokens(chat?.contextWindowFor?.(this.sessionId)),
+      contextWindowTokens: contextWindowTokens(chat?.contextWindowFor?.(this.agentId)),
       ...(config ? { config } : {}),
     })) return []
     const events = pendingEvents.length ? [...(record?.events ?? []), ...pendingEvents] : (record?.events ?? [])
@@ -269,28 +269,28 @@ export class AgentLoop implements AgentRunner {
     // 不用 deriveMessages 的 user 数：会受上下文压缩影响而回跳；也不用 user/message 数：
     // 一个回合可能 append 多条 user/message（多段输入/派工），不等价于回合数。
     // turn/start 是唯一可靠的回合边界。
-    const record = await session.get(this.sessionId)
+    const record = await session.get(this.agentId)
     const turn = record ? record.events.filter((event) => event.type === 'turn/start').length + 1 : 1
-    await session.append(this.sessionId, { type: 'turn/start', turn })
+    await session.append(this.agentId, { type: 'turn/start', turn })
 
-    let req: PreStepReq = { sessionId: this.sessionId, messages: claimed }
+    let req: PreStepReq = { agentId: this.agentId, messages: claimed }
     req = this.ctx.waterfall('agent/pre-step', req, () => req)
     if (req.reject) {
-      await session.append(this.sessionId, { type: 'turn/end', turn, reason: req.reject })
-      this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle' })
+      await session.append(this.agentId, { type: 'turn/end', turn, reason: req.reject })
+      this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle' })
       return { text: req.reject, steps: [] }
     }
     if (!req.messages.length) {
-      await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'empty' })
-      this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle' })
+      await session.append(this.agentId, { type: 'turn/end', turn, reason: 'empty' })
+      this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle' })
       return { text: '（空回合）', steps: [] }
     }
 
     const hasNewImages = req.messages.some((item) => Boolean(item.images?.length))
-    if (hasNewImages) await session.allowLlmImages(this.sessionId)
+    if (hasNewImages) await session.allowLlmImages(this.agentId)
 
     if (this.signal.aborted) {
-      await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
+      await session.append(this.agentId, { type: 'turn/end', turn, reason: 'cancelled' })
       throw new Error('cancelled')
     }
     // 静态 system/prompt 剥离易变的 live UI 上下文，避免每轮切换路由/光标破坏前缀 KV 缓存；
@@ -326,7 +326,7 @@ export class AgentLoop implements AgentRunner {
     const maxRepeatFailures = resolveMaxRepeatFailures(this.options.maxRepeatFailures)
     const initialStepStarted = !this.signal.aborted && (!Number.isFinite(maxSteps) || maxSteps > 0)
     if (initialStepStarted) {
-      this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'running', step: 0 })
+      this.ctx.emit('agent/status', { agentId: this.agentId, status: 'running', step: 0 })
     }
     await this.appendMany(session, [
       ...req.messages.map((item, idx) => ({
@@ -379,7 +379,7 @@ export class AgentLoop implements AgentRunner {
         call.arguments.length >= prevArgs.length &&
         call.arguments.startsWith(prevArgs)
       this.ctx.emit('session/event', {
-        sessionId: this.sessionId,
+        agentId: this.agentId,
         event: isDelta
           ? {
               type: 'tool/call',
@@ -455,7 +455,7 @@ export class AgentLoop implements AgentRunner {
       chunkFlush = chunkFlush
         .then(async () => {
           if (this.signal.aborted) return
-          await session.append(this.sessionId, {
+          await session.append(this.agentId, {
             type: 'assistant/chunk',
             text,
             ...(channel === 'reasoning' ? { channel: 'reasoning' as const } : {}),
@@ -487,13 +487,13 @@ export class AgentLoop implements AgentRunner {
       for (let step = 0; ; step++) {
         if (step === 0 && initialStepStarted) {
           if (this.signal.aborted) {
-            await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
+            await session.append(this.agentId, { type: 'turn/end', turn, reason: 'cancelled' })
             throw new Error('cancelled')
           }
         } else {
           if (this.signal.aborted) {
             await flushChunks()
-            await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
+            await session.append(this.agentId, { type: 'turn/end', turn, reason: 'cancelled' })
             throw new Error('cancelled')
           }
           if (Number.isFinite(maxSteps) && step >= maxSteps) {
@@ -502,34 +502,34 @@ export class AgentLoop implements AgentRunner {
               { type: 'assistant/message', text },
               { type: 'turn/end', turn, reason: 'max-steps' },
             ])
-            this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle', step })
+            this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle', step })
             return { text, steps, halt: true }
           }
-          this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'running', step })
-          await session.append(this.sessionId, { type: 'step/start', turn, step })
+          this.ctx.emit('agent/status', { agentId: this.agentId, status: 'running', step })
+          await session.append(this.agentId, { type: 'step/start', turn, step })
           if (this.signal.aborted) {
-            await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
+            await session.append(this.agentId, { type: 'turn/end', turn, reason: 'cancelled' })
             throw new Error('cancelled')
           }
         }
         // 让 step/start 先从 WS 出去，再去做可能很重的 derive / 等首 token
         await new Promise<void>((resolve) => setImmediate(resolve))
         if (this.signal.aborted) {
-          await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
+          await session.append(this.agentId, { type: 'turn/end', turn, reason: 'cancelled' })
           throw new Error('cancelled')
         }
 
-        const skipImages = session.llmImagesBlocked(this.sessionId)
-        const derived = session.deriveMessages(this.sessionId)
-        const omitSeqs = (await session.get(this.sessionId))?.config?.omitImageSeqs
+        const skipImages = session.llmImagesBlocked(this.agentId)
+        const derived = session.deriveMessages(this.agentId)
+        const omitSeqs = (await session.get(this.agentId))?.config?.omitImageSeqs
         const rawMessages = skipImages && !omitSeqs?.length
           ? omitImageContent(derived)
-          : await liftToolImages(derived, this.sessionId, { skipSeqs: omitSeqs, blob: getBlobPort(this.ctx) })
+          : await liftToolImages(derived, this.agentId, { skipSeqs: omitSeqs, blob: getBlobPort(this.ctx) })
         if (this.signal.aborted) {
-          await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
+          await session.append(this.agentId, { type: 'turn/end', turn, reason: 'cancelled' })
           throw new Error('cancelled')
         }
-        const inputComp = session.statInputComposition(this.sessionId)
+        const inputComp = session.statInputComposition(this.agentId)
         const attachUsage = (usage?: LlmUsage) =>
           usage !== undefined
             ? { ...usage, histPct: inputComp.histPct }
@@ -560,8 +560,8 @@ export class AgentLoop implements AgentRunner {
           const recovered = await this.recoverLlmChat(session, messages, error, chatOptions)
           clearToolPreviews()
           if (recovered.kind === 'cancel') {
-            await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
-            this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle' })
+            await session.append(this.agentId, { type: 'turn/end', turn, reason: 'cancelled' })
+            this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle' })
             throw new Error('cancelled')
           }
           if (recovered.kind === 'fail') {
@@ -571,7 +571,7 @@ export class AgentLoop implements AgentRunner {
               { type: 'step/end', turn, step },
               { type: 'turn/end', turn, reason: 'llm-error' },
             ])
-            this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle' })
+            this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle' })
             return { text, steps, halt: true }
           }
           reply = recovered.reply
@@ -593,9 +593,9 @@ export class AgentLoop implements AgentRunner {
             { type: 'step/end', turn, step },
             { type: 'turn/end', turn, reason: 'complete' },
           ])
-          this.ctx.emit('session/finished', { sessionId: this.sessionId, text: final })
-          this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle', step })
-          void Promise.resolve(session.autoRenameOnFirstReply?.(this.sessionId, promptLocale)).catch(() => undefined)
+          this.ctx.emit('session/finished', { agentId: this.agentId, text: final })
+          this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle', step })
+          void Promise.resolve(session.autoRenameOnFirstReply?.(this.agentId, promptLocale)).catch(() => undefined)
           return { text: final, steps }
         }
 
@@ -632,7 +632,7 @@ export class AgentLoop implements AgentRunner {
 
         let appendQueue = Promise.resolve()
         const enqueueAppend = (body: Parameters<typeof session.append>[1]) => {
-          const next = appendQueue.then(() => session.append(this.sessionId, body))
+          const next = appendQueue.then(() => session.append(this.agentId, body))
           appendQueue = next.then(
             () => undefined,
             () => undefined,
@@ -677,11 +677,11 @@ export class AgentLoop implements AgentRunner {
                   const outerActor = currentActorContext()
                   const agentActor =
                     outerActor?.type === 'agent'
-                      ? { ...outerActor, actorId: this.sessionId }
+                      ? { ...outerActor, actorId: this.agentId }
                       : accountId
                         ? {
                             type: 'agent' as const,
-                            actorId: this.sessionId,
+                            actorId: this.agentId,
                             delegatedBy: accountId,
                             invokerId: accountId,
                           }
@@ -710,7 +710,7 @@ export class AgentLoop implements AgentRunner {
           steps.push(...outcomes.map(({ name, ok, detail }) => ({ name, ok, detail })))
           if (outcomes.some((item) => item.cancelled) || this.signal.aborted) {
             await enqueueAppend({ type: 'turn/end', turn, reason: 'cancelled' })
-            this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle' })
+            this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle' })
             throw new Error('cancelled')
           }
         }
@@ -771,8 +771,8 @@ export class AgentLoop implements AgentRunner {
               { type: 'assistant/message', text: notice },
               { type: 'turn/end', turn, reason: 'tool-loop-detected' },
             ])
-            this.ctx.emit('session/finished', { sessionId: this.sessionId, text: notice })
-            this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle', step })
+            this.ctx.emit('session/finished', { agentId: this.agentId, text: notice })
+            this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle', step })
             return { text: notice, steps, halt: true }
           }
         } else {
@@ -798,7 +798,7 @@ export class AgentLoopService extends Service {
   constructor(ctx: Context, config: AgentLoopPluginConfig = {}) {
     super(ctx, 'agentLoop')
     this.config = config
-    this.factory = (llmConfig, sessionId, signal) => this.defaultCreate(llmConfig, sessionId, signal)
+    this.factory = (llmConfig, agentId, signal) => this.defaultCreate(llmConfig, agentId, signal)
 
     bindObservability(ctx, 'agentLoop.observability', (obs) =>
       obs.registerGauge('agentLoop', () => ({ activeLoops: this.activeLoops })),
@@ -810,8 +810,8 @@ export class AgentLoopService extends Service {
     this.factory = factory
   }
 
-  create(config: LlmConfig, sessionId: string, signal: AbortSignal): AgentRunner {
-    const runner = this.factory(config, sessionId, signal)
+  create(config: LlmConfig, agentId: string, signal: AbortSignal): AgentRunner {
+    const runner = this.factory(config, agentId, signal)
     return {
       run: async (claimed) => {
         this.activeLoops += 1
@@ -824,7 +824,7 @@ export class AgentLoopService extends Service {
     }
   }
 
-  private defaultCreate(config: LlmConfig, sessionId: string, signal: AbortSignal): AgentRunner {
+  private defaultCreate(config: LlmConfig, agentId: string, signal: AbortSignal): AgentRunner {
     const llm = config.apiKey
       ? this.ctx.llm.forConfig(config)
       : {
@@ -836,7 +836,7 @@ export class AgentLoopService extends Service {
             return { content: text, toolCalls: [] }
           },
         }
-    return new AgentLoop(this.ctx, llm, sessionId, signal, this.config)
+    return new AgentLoop(this.ctx, llm, agentId, signal, this.config)
   }
 }
 
@@ -868,6 +868,6 @@ export function apply(ctx: Context, config: AgentLoopPluginConfig = {}) {
 
 declare module 'cordis' {
   interface Events {
-    'session/finished'(payload: { sessionId: string; text: string }): void
+    'session/finished'(payload: { agentId: string; text: string }): void
   }
 }

@@ -203,7 +203,7 @@ export class ChannelAccessHelper {
       payload,
       workspaceId,
       accountId,
-      sessionId: '',
+      agentId: '',
     })
   }
 

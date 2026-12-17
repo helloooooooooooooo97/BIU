@@ -37,7 +37,7 @@ test('ingestSessionImages copies workspace images into .biu/artifacts', async ()
   await writeFile(join(workspace, 'shots', 'demo.png'), TINY_PNG)
 
   const artifacts = await ingestSessionImages({
-    sessionId: 'sess-1',
+    agentId: 'sess-1',
     candidates: ['shots/demo.png', '../escape.png', 'missing.png'],
     workspaceRoot: workspace,
     baseDir,
@@ -60,7 +60,7 @@ test('ingestSessionImages skips svg bytes even when the file is named png', asyn
   await writeFile(join(workspace, 'logo.png'), Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'))
 
   const artifacts = await ingestSessionImages({
-    sessionId: 'sess-svg',
+    agentId: 'sess-svg',
     candidates: ['logo.png'],
     workspaceRoot: workspace,
     baseDir,
@@ -76,7 +76,7 @@ test('ingestSessionImages accepts absolute paths outside workspace', async () =>
   await writeFile(outside, TINY_PNG)
 
   const artifacts = await ingestSessionImages({
-    sessionId: 'sess-abs',
+    agentId: 'sess-abs',
     candidates: [outside],
     workspaceRoot: workspace,
     baseDir,
@@ -102,8 +102,8 @@ test('findRecentImageFiles picks up newly written workspace images and skips .lo
 test('ingestSessionImages skips files already inside the session artifacts directory', async () => {
   const workspace = await mkdtemp(join(tmpdir(), 'biu-art-skip-self-'))
   const baseDir = join(workspace, '.local-data')
-  const sessionId = 'sess-self'
-  const selfDir = artifactsDir(sessionId, baseDir)
+  const agentId = 'sess-self'
+  const selfDir = artifactsDir(agentId, baseDir)
   await mkdir(selfDir, { recursive: true })
   const existingArtifact = join(selfDir, 'image-3.png')
   await writeFile(existingArtifact, TINY_PNG)
@@ -111,7 +111,7 @@ test('ingestSessionImages skips files already inside the session artifacts direc
   await writeFile(freshPath, TINY_PNG)
 
   const artifacts = await ingestSessionImages({
-    sessionId,
+    agentId,
     candidates: [
       '.local-data/.biu/artifacts/sess-self/image-3.png',
       existingArtifact,
@@ -228,7 +228,7 @@ test('ingestSessionImages, persistPastedImages, persistDroppedFile, and readArti
   }
 
   const artifacts = await ingestSessionImages({
-    sessionId: 'sess-blob',
+    agentId: 'sess-blob',
     candidates: ['shots/demo.png'],
     workspaceRoot: workspace,
     baseDir,
@@ -263,11 +263,11 @@ test('ingestSessionImages, persistPastedImages, persistDroppedFile, and readArti
 
 test('parseArtifactUrl and isVisionArtifactUrl validate artifact image URLs safely', () => {
   assert.deepEqual(parseArtifactUrl('/api/agents/sess-1/artifacts/shot.png'), {
-    sessionId: 'sess-1',
+    agentId: 'sess-1',
     name: 'shot.png',
   })
   assert.deepEqual(parseArtifactUrl('/api/agents/sess-1/artifacts/shot.png?asset_ticket=abc'), {
-    sessionId: 'sess-1',
+    agentId: 'sess-1',
     name: 'shot.png',
   })
   assert.equal(parseArtifactUrl('/api/agents/sess-1/artifacts/..%2Fsecret.png'), null)
@@ -299,7 +299,7 @@ test('D7: ingestSessionImages blocks cross-tenant absolute paths and escaping sy
     // 1. Cloud / isolated mode: reject BOTH absolute paths outside workspace (even under tmpdir!) AND escaping symlinks
     process.env.BIU_PROFILE = 'cloud-api'
     const cloudRes = await ingestSessionImages({
-      sessionId: 'sess-d7-cloud',
+      agentId: 'sess-d7-cloud',
       candidates: [victimPng, 'stolen-link.png', 'own.png'],
       workspaceRoot: wsA,
       baseDir,
@@ -313,7 +313,7 @@ test('D7: ingestSessionImages blocks cross-tenant absolute paths and escaping sy
     // 2. Desktop mode: still blocks relative symlinks escaping workspaceRoot, and blocks arbitrary paths outside tmpdir
     process.env.BIU_PROFILE = 'desktop'
     const desktopSymlinkRes = await ingestSessionImages({
-      sessionId: 'sess-d7-desktop-sym',
+      agentId: 'sess-d7-desktop-sym',
       candidates: ['stolen-link.png'],
       workspaceRoot: wsA,
       baseDir,
@@ -326,7 +326,7 @@ test('D7: ingestSessionImages blocks cross-tenant absolute paths and escaping sy
       const outsideHostPng = join(nonTmpDir, 'host-secret.png')
       await writeFile(outsideHostPng, TINY_PNG)
       const desktopHostRes = await ingestSessionImages({
-        sessionId: 'sess-d7-desktop-host',
+        agentId: 'sess-d7-desktop-host',
         candidates: [outsideHostPng],
         workspaceRoot: wsA,
         baseDir,
@@ -392,7 +392,7 @@ test('artifacts have multi-pod S3BlobDriver and LocalFsBlobDriver key parity wit
     const dropped = await persistDroppedFile('sess-cloud-1', { name: 'spec.txt', mime: 'text/plain', data: Buffer.from('hi') }, podABase, s3)
 
     assert.equal(pasted[0]?.name, 'clip.png')
-    assert.equal(pasted2[0]?.name, 'clip-1.png', 'S3 list under artifacts/<sessionId>/ must prevent filename collision')
+    assert.equal(pasted2[0]?.name, 'clip-1.png', 'S3 list under artifacts/<agentId>/ must prevent filename collision')
     assert.equal(s3Objects.has('biu/artifacts/sess-cloud-1/clip.png'), true)
     assert.equal(s3Objects.has('biu/artifacts/sess-cloud-1/clip-1.png'), true)
     assert.equal(s3Objects.has('biu/artifacts/sess-cloud-1/spec.txt'), true)

@@ -75,9 +75,9 @@ test('subagent writes its own session', async () => {
   await ctx.plugin(agents)
   await ctx.plugin(subagents)
   ctx.agents.configure({ provider: 'deepseek', apiKey: '', model: 'x' })
-  const result = (await ctx.tools.invoke('subagent_spawn', { prompt: 'child' })) as { sessionId: string; text: string }
+  const result = (await ctx.tools.invoke('subagent_spawn', { prompt: 'child' })) as { agentId: string; text: string }
   assert.match(result.text, /本地回声：child/)
-  assert.equal((await ctx.sessions.require(result.sessionId)).events.some((item) => item.type === 'user/message'), true)
+  assert.equal((await ctx.sessions.require(result.agentId)).events.some((item) => item.type === 'user/message'), true)
 })
 
 test('sandbox plugin config injects driver and allowNetwork without mutating process.env', async () => {

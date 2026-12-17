@@ -22,11 +22,11 @@ export function readDraftMap(): Record<string, string> {
   return {}
 }
 
-export function writeDraft(sessionId: string, text: string) {
+export function writeDraft(agentId: string, text: string) {
   try {
     const map = readDraftMap()
-    delete map[sessionId]
-    map[sessionId] = text
+    delete map[agentId]
+    map[agentId] = text
     const keys = Object.keys(map)
     if (keys.length > MAX_DRAFT_ENTRIES) {
       for (const stale of keys.slice(0, keys.length - MAX_DRAFT_ENTRIES)) {
@@ -39,11 +39,11 @@ export function writeDraft(sessionId: string, text: string) {
   }
 }
 
-export function clearDraft(sessionId: string) {
+export function clearDraft(agentId: string) {
   try {
     const map = readDraftMap()
-    if (!(sessionId in map)) return
-    delete map[sessionId]
+    if (!(agentId in map)) return
+    delete map[agentId]
     writeStorageString(DRAFT_KEY, JSON.stringify(map))
   } catch {
     /* ignore */

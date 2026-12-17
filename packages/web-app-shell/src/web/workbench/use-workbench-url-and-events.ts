@@ -48,7 +48,7 @@ export interface UseWorkbenchUrlAndEventsParams {
   open: boolean
   inspectorMode: InspectorFollowMode
   activeWorkbenchId: string
-  sessionId: string | null
+  agentId: string | null
   tab: string
   opened: string[]
   splitTree: SplitNode
@@ -73,7 +73,7 @@ export function useWorkbenchUrlAndEvents({
   open,
   inspectorMode,
   activeWorkbenchId,
-  sessionId,
+  agentId,
   tab,
   opened,
   splitTree,
@@ -99,7 +99,7 @@ export function useWorkbenchUrlAndEvents({
     tabRef,
     openedRef,
     workbenchesRef,
-    sessionIdRef,
+    agentIdRef,
     hydratingRef,
     urlHydratingRef,
     pendingUrlContentRef,
@@ -237,7 +237,7 @@ export function useWorkbenchUrlAndEvents({
       inspectorMode: inspectorModeRef.current,
       activeWorkbenchId: activeWorkbenchIdRef.current,
       knownWorkbenchIds: workbenchesRef.current.map((w) => w.id),
-      currentSessionId: sessionIdRef.current,
+      currentAgentId: agentIdRef.current,
       activeTabId: tabRef.current,
     })
     didInitUrlRef.current = true
@@ -271,7 +271,7 @@ export function useWorkbenchUrlAndEvents({
     openDirectoryInFocusedLeaf,
     pendingUrlContentRef,
     resetFocusedLeafToCatalog,
-    sessionIdRef,
+    agentIdRef,
     tabRef,
     urlHydratingRef,
     workbenchesRef,
@@ -287,7 +287,7 @@ export function useWorkbenchUrlAndEvents({
       locationSearch,
       inspectorMode,
       activeWorkbenchId,
-      sessionId,
+      agentId,
       tab,
       content: resolveTabWorkbenchContent(tab),
       lastWorkbenchKey: lastWorkbenchKeyRef.current,
@@ -303,6 +303,7 @@ export function useWorkbenchUrlAndEvents({
     onNavigate(action.url, { replace: action.replace })
   }, [
     activeWorkbenchId,
+    agentId,
     dbPathRev,
     hydratingRef,
     inspectorMode,
@@ -311,7 +312,6 @@ export function useWorkbenchUrlAndEvents({
     onNavigate,
     open,
     resolveTabWorkbenchContent,
-    sessionId,
     tab,
     urlHydratingRef,
   ])
@@ -343,7 +343,7 @@ export function useWorkbenchUrlAndEvents({
         persist: false,
       })
     }
-  }, [sessionId, focusCallId, focusTabId, allowedTabs, allowedTabsKey, opened, collections, layoutStore])
+  }, [agentId, focusCallId, focusTabId, allowedTabs, allowedTabsKey, opened, collections, layoutStore])
 
   useEffect(() => {
     const onTab = (event: Event) => {
@@ -399,7 +399,7 @@ export function useWorkbenchUrlAndEvents({
     const needsTrajectory = extraTabs.some((item) => item.ensureTrajectory && activeTabs.has(item.id))
     if (needsTrajectory) void sessionView.ensureTrajectory()
     else sessionView.releaseTrajectory()
-  }, [open, splitTree, sessionId, sessionView, extraTabs])
+  }, [open, splitTree, agentId, sessionView, extraTabs])
 
   useEffect(() => {
     const activeTab = tabsRef.current?.querySelector<HTMLElement>(

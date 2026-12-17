@@ -136,17 +136,31 @@ export class WsBroadcaster {
 
   broadcast(type: string, payload: unknown, workspaceId?: string, accountId?: string): void {
     const startedPerf = performance.now()
-    let sessionId = ''
+    let agentId = ''
+    let normalizedPayload = payload
     if (payload && typeof payload === 'object') {
-      const scoped = payload as { workspaceId?: unknown; accountId?: unknown; sessionId?: unknown }
+      const scoped = payload as { workspaceId?: unknown; accountId?: unknown; agentId?: unknown; sessionId?: unknown }
       workspaceId ||= typeof scoped.workspaceId === 'string' ? scoped.workspaceId : ''
       accountId ||= typeof scoped.accountId === 'string' ? scoped.accountId : ''
-      sessionId = typeof scoped.sessionId === 'string' ? scoped.sessionId : ''
+      agentId =
+        typeof scoped.agentId === 'string' && scoped.agentId
+          ? scoped.agentId
+          : typeof scoped.sessionId === 'string'
+            ? scoped.sessionId
+            : ''
+      if (
+        agentId &&
+        !Array.isArray(payload) &&
+        !(typeof scoped.agentId === 'string' && scoped.agentId) &&
+        (type === 'session' || type === 'agent' || type === 'inbox' || type === 'approval' || type === 'database')
+      ) {
+        normalizedPayload = { ...(payload as Record<string, unknown>), agentId }
+      }
     }
     workspaceId ||= currentRequestWorkspaceId()
     accountId ||= currentAccountId()
-    if ((!workspaceId || !accountId) && sessionId) {
-      const cached = this.accessCache.getCachedSessionTenant(sessionId)
+    if ((!workspaceId || !accountId) && agentId) {
+      const cached = this.accessCache.getCachedSessionTenant(agentId)
       if (cached) {
         workspaceId ||= cached.workspaceId
         accountId ||= cached.accountId
@@ -156,20 +170,20 @@ export class WsBroadcaster {
           const fallbackWs = workspaceId
           const fallbackAcc = accountId
           void this.accessCache
-            .resolveSessionTenantAsync(sessionId)
+            .resolveSessionTenantAsync(agentId)
             .then((tenant) => {
               const resolvedWs = workspaceId || tenant?.workspaceId || fallbackWs
               const resolvedAcc = accountId || tenant?.accountId || fallbackAcc
-              this.emitBroadcastPayload(type, payload, resolvedWs, resolvedAcc, sessionId, startedPerf)
+              this.emitBroadcastPayload(type, normalizedPayload, resolvedWs, resolvedAcc, agentId, startedPerf)
             })
             .catch(() => {
-              this.emitBroadcastPayload(type, payload, fallbackWs, fallbackAcc, sessionId, startedPerf)
+              this.emitBroadcastPayload(type, normalizedPayload, fallbackWs, fallbackAcc, agentId, startedPerf)
             })
           return
         }
       }
     }
-    this.emitBroadcastPayload(type, payload, workspaceId, accountId, sessionId, startedPerf)
+    this.emitBroadcastPayload(type, normalizedPayload, workspaceId, accountId, agentId, startedPerf)
   }
 
   private emitBroadcastPayload(
@@ -177,16 +191,16 @@ export class WsBroadcaster {
     payload: unknown,
     workspaceId: string,
     accountId: string,
-    sessionId: string,
+    agentId: string,
     startedPerf: number,
   ): void {
     const realtime = getRealtimePort(this.ctx)
     if (realtime) {
-      this.publishRealtime(realtime, 'biu:ws:broadcast', { type, payload, workspaceId, accountId, sessionId })
+      this.publishRealtime(realtime, 'biu:ws:broadcast', { type, payload, workspaceId, accountId, agentId })
       this.recordWsTraceSpan(type, workspaceId, startedPerf)
       return
     }
-    this.deliverLocalBroadcast(type, payload, workspaceId, accountId, sessionId)
+    this.deliverLocalBroadcast(type, payload, workspaceId, accountId, agentId)
     this.recordWsTraceSpan(type, workspaceId, startedPerf)
   }
 
@@ -195,7 +209,7 @@ export class WsBroadcaster {
     payload: unknown,
     workspaceId: string,
     accountId: string,
-    sessionId: string,
+    agentId: string,
   ): void {
     if (type === 'plugins/changed') {
       if (workspaceId || accountId) {
@@ -228,7 +242,7 @@ export class WsBroadcaster {
         ts,
         workspaceId,
         accountId,
-        sessionId,
+        agentId,
         accountScopedDb,
         isGlobal,
         serialized: null,
@@ -284,11 +298,11 @@ export class WsBroadcaster {
             | undefined
           if (
             type !== 'database' &&
-            sessionId &&
+            agentId &&
             (typeof accountStore?.canReadRecordAsync === 'function' ||
               typeof accountStore?.recordAccessAsync === 'function')
           ) {
-            const cachedVis = this.accessCache.getCachedSessionVisibility(workspaceId, sessionId)
+            const cachedVis = this.accessCache.getCachedSessionVisibility(workspaceId, agentId)
             if (cachedVis && cachedVis.kind === 'private') {
               const ownerSockets = this.registry.socketsByAccount.get(cachedVis.ownerAccountId)
               if (ownerSockets && ownerSockets.size > 0) {
@@ -309,7 +323,7 @@ export class WsBroadcaster {
                 }
               }
             } else {
-              void this.deliverSessionBroadcastAsync(workspaceId, sessionId, accountId, sendTracked, obs).catch(
+              void this.deliverSessionBroadcastAsync(workspaceId, agentId, accountId, sendTracked, obs).catch(
                 () => undefined,
               )
             }
@@ -366,7 +380,7 @@ export class WsBroadcaster {
           return
         }
       }
-      this.publishRealtime(realtime, 'biu:ws:broadcast', { type, payload, workspaceId: clean, accountId: '', sessionId: '' })
+      this.publishRealtime(realtime, 'biu:ws:broadcast', { type, payload, workspaceId: clean, accountId: '', agentId: '' })
       this.recordWsTraceSpan(type, clean, startedPerf)
       return
     }
@@ -501,7 +515,7 @@ export class WsBroadcaster {
 
   private async deliverSessionBroadcastAsync(
     workspaceId: string,
-    sessionId: string,
+    agentId: string,
     accountId: string,
     sendTracked: (socket: WebSocket) => void,
     obs: ReturnType<typeof getObservabilityPort>,
@@ -512,7 +526,7 @@ export class WsBroadcaster {
       sent += 1
     }
     try {
-      const visibility = await this.accessCache.resolveSessionVisibilityAsync(workspaceId, sessionId, accountId)
+      const visibility = await this.accessCache.resolveSessionVisibilityAsync(workspaceId, agentId, accountId)
       if (visibility.kind === 'private') {
         const ownerSockets = this.registry.socketsByAccount.get(visibility.ownerAccountId)
         if (ownerSockets && ownerSockets.size > 0) {
@@ -550,7 +564,7 @@ export class WsBroadcaster {
             } else if (meta.accountId) {
               let allowed = perAccountAllowed.get(meta.accountId)
               if (allowed === undefined) {
-                allowed = await this.accessCache.canAccountReadSessionAsync(workspaceId, sessionId, meta.accountId)
+                allowed = await this.accessCache.canAccountReadSessionAsync(workspaceId, agentId, meta.accountId)
                 perAccountAllowed.set(meta.accountId, allowed)
               }
               eligible = allowed

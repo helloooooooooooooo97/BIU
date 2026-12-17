@@ -423,7 +423,7 @@ describe('thread follows the latest message', () => {
 
     const listeners = new Set<() => void>()
     let state = {
-      sessionId: 's-follow',
+      agentId: 's-follow',
       sessions: [],
       nodes: [user('u-1'), reply('r-1')],
       trajectory: [],

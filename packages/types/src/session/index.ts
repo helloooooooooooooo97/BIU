@@ -16,10 +16,11 @@ export const SESSION_FORMAT_VERSION = 1
 
 export type InboxKind = 'wake' | 'inject'
 
-/** 谁写入这条 user/message：真人用户，或其它 session（如 Live 派工）。缺省按 user。 */
+/** 谁写入这条 user/message：真人用户，或其它 agent（如 Live 派工）。缺省按 user。 */
 export type MessageSender =
   | { type: 'user' }
-  | { type: 'session'; sessionId: string }
+  | { type: 'session'; agentId: string; /** @deprecated legacy persisted log alias */ sessionId?: string }
+  | { type: 'agent'; agentId: string }
 
 export type UserMessageImage = {
   name: string
@@ -520,10 +521,10 @@ export interface SessionStore {
   listSummaries(filter?: SessionSummaryFilter): Promise<SessionSummary[]>
   /** 可选：按 id 只读摘要，不碰事件日志。取创建人名/形象时优先走它。 */
   peekSummary?(id: string): SessionSummary | undefined
-  /** 可选：按 (sessionId, seq) 精确读取单条事件，避免加载整条会话全部历史。 */
+  /** 可选：按 (agentId, seq) 精确读取单条事件，避免加载整条会话全部历史。 */
   loadEvent?(id: string, seq: number): Promise<SessionEvent | undefined>
-  /** 可选：按 (sessionId, sinceSeq) 增量读取事件切片与轻量元信息。 */
-  loadEventsAfter?(sessionId: string, sinceSeq: number): Promise<SessionEventsDelta | undefined>
+  /** 可选：按 (agentId, sinceSeq) 增量读取事件切片与轻量元信息。 */
+  loadEventsAfter?(agentId: string, sinceSeq: number): Promise<SessionEventsDelta | undefined>
   /** 可选：仅原地更新 mascot 元数据列，不重写事件日志。 */
   patchMascot?(
     id: string,

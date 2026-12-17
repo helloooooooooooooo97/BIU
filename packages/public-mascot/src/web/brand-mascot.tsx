@@ -108,7 +108,7 @@ export function BrandAgentMenu({
               data-testid={`brand-agent-${item.id}`}
               onClick={() => onSelect(item.id)}
             >
-              <SidebarMascot size={24} sessionId={item.id} identity={face} busy={Boolean(busyIds?.[item.id])} animate={false} title={item.title} />
+              <SidebarMascot size={24} agentId={item.id} identity={face} busy={Boolean(busyIds?.[item.id])} animate={false} title={item.title} />
               <span className="min-w-0 flex-1 truncate">{item.title}</span>
             </button>
           )
@@ -247,7 +247,7 @@ export function BrandCornerMascot({
           ) : identity && current ? (
             <SidebarMascot
               size={size}
-              sessionId={current.id}
+              agentId={current.id}
               identity={identity}
               busy={busy}
               animate={false}

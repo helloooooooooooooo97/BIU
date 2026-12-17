@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, readdir, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from 'cordis'
-import { currentAccountId, currentRequestWorkspaceId, currentSessionId, dataHome } from './data-paths.ts'
+import { currentAccountId, currentAgentId, currentRequestWorkspaceId, dataHome } from './data-paths.ts'
 import { getSessionsPort } from './ports.ts'
 import { getRuntimePolicy } from './runtime.ts'
 
@@ -255,9 +255,9 @@ export function resolveExecutionRoot(ctx: Context, defaultRoot?: string): string
   }
   if (getRuntimePolicy().isolateWorkspaceDirs) {
     const userRoot = cloudUserWorkRoot()
-    const sessionId = currentSessionId()
-    if (sessionId) {
-      const rawPath = getSessionsPort(ctx)?.peek?.(sessionId)?.project?.path
+    const agentId = currentAgentId()
+    if (agentId) {
+      const rawPath = getSessionsPort(ctx)?.peek?.(agentId)?.project?.path
       const projectPath = rawPath ? String(rawPath).trim() : ''
       if (projectPath) {
         const bound = resolveCloudProjectSync(userRoot, projectPath)

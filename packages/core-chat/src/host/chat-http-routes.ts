@@ -46,7 +46,7 @@ import type { ChatService } from './index.ts'
 export function createSessionAccessHelpers(ctx: Context) {
   const isInWorkspace = async (id: string): Promise<boolean> => {
     const sessions = ctx.sessions as typeof ctx.sessions & {
-      inWorkspaceAsync?: (sessionId: string) => Promise<boolean>
+      inWorkspaceAsync?: (agentId: string) => Promise<boolean>
     }
     return typeof sessions.inWorkspaceAsync === 'function'
       ? sessions.inWorkspaceAsync(id)
@@ -258,10 +258,10 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       createProject?: boolean
     }
     const requestedId = typeof payload.id === 'string' ? payload.id.trim() : ''
-    const sessionId = isAssignableRecordId(requestedId) ? requestedId : allocateRecordId()
+    const agentId = isAssignableRecordId(requestedId) ? requestedId : allocateRecordId()
     const rawProjectPath = typeof payload.projectPath === 'string' ? payload.projectPath.trim() : ''
     const requestLocale = resolveRoutePromptLocale(route.req?.headers)
-    const record = await ctx.sessions.create(sessionId, {
+    const record = await ctx.sessions.create(agentId, {
       ...(typeof payload.title === 'string' ? { title: payload.title } : {}),
       ...(requestLocale ? { locale: requestLocale } : {}),
     })
@@ -462,7 +462,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       }
       const id = route.params.id
       const sessions = ctx.sessions as typeof ctx.sessions & {
-        inWorkspaceAsync?: (sessionId: string) => Promise<boolean>
+        inWorkspaceAsync?: (agentId: string) => Promise<boolean>
       }
       const inWs =
         typeof sessions.inWorkspaceAsync === 'function'
@@ -635,7 +635,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     const summary = ctx.sessions.peekSummary?.(route.params.id)
     if (summary !== undefined) {
       const sessions = ctx.sessions as typeof ctx.sessions & {
-        inWorkspaceAsync?: (sessionId: string) => Promise<boolean>
+        inWorkspaceAsync?: (agentId: string) => Promise<boolean>
       }
       const inWs =
         typeof sessions.inWorkspaceAsync === 'function'
@@ -849,21 +849,21 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         undefined
       try {
         const turn = await dispatch.dispatchSessionTurn({
-          sessionId: route.params.id,
+          agentId: route.params.id,
           prompt: distributedPrompt,
           ...(workspaceId ? { workspaceId } : {}),
           ...(accountId ? { accountId } : {}),
           ...(requestLocale ? { locale: requestLocale } : {}),
         })
-        const sessionId = turn.sessionId || route.params.id
-        ;(ctx.sessions as { invalidateCache?: (id: string) => void }).invalidateCache?.(sessionId)
+        const agentId = turn.agentId || route.params.id
+        ;(ctx.sessions as { invalidateCache?: (id: string) => void }).invalidateCache?.(agentId)
         return route.send(200, {
-          sessionId,
+          agentId,
           text: turn.text ?? '',
           ...(turn.steps !== undefined ? { steps: turn.steps } : {}),
           busy: false,
           queued: payload.wait !== true,
-          inbox: ctx.agents?.listInbox?.(sessionId) ?? [],
+          inbox: ctx.agents?.listInbox?.(agentId) ?? [],
         })
       } catch (error) {
         return route.send(500, { error: String(error) })
@@ -883,21 +883,21 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     if (payload.kind === 'inject') {
       runWithPromptLocale(requestLocale, () => agent.inject(text, sendOpts))
       return route.send(200, {
-        sessionId: agent.sessionId,
+        agentId: agent.agentId,
         queued: true,
-        inbox: ctx.agents.listInbox(agent.sessionId),
+        inbox: ctx.agents.listInbox(agent.agentId),
       })
     }
     try {
       const turn = await runWithPromptLocale(requestLocale, () => agent.send(text, sendOpts))
-      const busy = ctx.agents.isBusy(agent.sessionId)
+      const busy = ctx.agents.isBusy(agent.agentId)
       route.send(200, {
-        sessionId: agent.sessionId,
+        agentId: agent.agentId,
         text: turn.text,
         steps: turn.steps,
         busy,
         queued: Boolean(sendOpts.wait === false || busy),
-        inbox: ctx.agents.listInbox(agent.sessionId),
+        inbox: ctx.agents.listInbox(agent.agentId),
       })
     } catch (error) {
       route.send(500, { error: String(error) })
@@ -907,7 +907,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   ctx.http.route('GET', '/api/agents/:id/inbox', async (route) => {
     const id = route.params.id
     if (!(await visibleSession(id))) return route.send(404, { error: 'unknown session' })
-    route.send(200, { sessionId: id, inbox: ctx.agents.listInbox(id) })
+    route.send(200, { agentId: id, inbox: ctx.agents.listInbox(id) })
   })
 
   ctx.http.route('POST', '/api/agents/:id/inbox/drop', async (route) => {
@@ -917,9 +917,9 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     const payload = ((await route.json().catch(() => null)) ?? {}) as { id?: string }
     const itemId = typeof payload.id === 'string' ? payload.id : ''
     if (!ctx.agents.dropInbox(id, itemId)) {
-      return route.send(404, { error: 'unknown inbox item', sessionId: id, inbox: ctx.agents.listInbox(id) })
+      return route.send(404, { error: 'unknown inbox item', agentId: id, inbox: ctx.agents.listInbox(id) })
     }
-    route.send(200, { ok: true, sessionId: id, inbox: ctx.agents.listInbox(id) })
+    route.send(200, { ok: true, agentId: id, inbox: ctx.agents.listInbox(id) })
   })
 
   ctx.http.route('POST', '/api/agents/:id/inbox/patch', async (route) => {
@@ -930,9 +930,9 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     const itemId = typeof payload.id === 'string' ? payload.id : ''
     const text = typeof payload.text === 'string' ? payload.text : ''
     if (!ctx.agents.patchInbox(id, itemId, text)) {
-      return route.send(404, { error: 'unknown inbox item', sessionId: id, inbox: ctx.agents.listInbox(id) })
+      return route.send(404, { error: 'unknown inbox item', agentId: id, inbox: ctx.agents.listInbox(id) })
     }
-    route.send(200, { ok: true, sessionId: id, inbox: ctx.agents.listInbox(id) })
+    route.send(200, { ok: true, agentId: id, inbox: ctx.agents.listInbox(id) })
   })
 
   ctx.http.route('POST', '/api/agents/:id/goal', async (route) => {
@@ -976,7 +976,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     try {
       const result = await runWithPromptLocale(requestLocale, () => agent.flush({ wait: false }))
       route.send(200, {
-        sessionId: id,
+        agentId: id,
         flushed: result.flushed,
         inbox: ctx.agents.listInbox(id),
       })
@@ -998,11 +998,13 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     }
     const payload = raw as {
       messages?: ChatMessage[]
+      agentId?: string
       sessionId?: string
       text?: string
       locale?: string
     }
-    if (payload?.sessionId && !(await requireManageableSession(payload.sessionId, route))) {
+    const targetAgentId = payload?.agentId ?? payload?.sessionId
+    if (targetAgentId && !(await requireManageableSession(targetAgentId, route))) {
       return
     }
     const requestLocale = resolveRoutePromptLocale(route.req?.headers, payload?.locale)
@@ -1013,7 +1015,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       route.send(
         200,
         await runWithPromptLocale(requestLocale, () =>
-          chat.complete(messages, payload.sessionId, requestLocale ? { locale: requestLocale } : undefined),
+          chat.complete(messages, targetAgentId, requestLocale ? { locale: requestLocale } : undefined),
         ),
       )
     } catch (error) {

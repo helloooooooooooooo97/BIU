@@ -18,7 +18,7 @@ export class SessionTrajectoryController {
   /** 右侧检查器或 debug 路由要实时轨迹：与 ConversationView 解耦 */
   private trajectoryLive = false
   private trajGen = 0
-  private trajFetchSessionId: string | null = null
+  private trajFetchAgentId: string | null = null
   private trajInflight: Promise<void> | null = null
 
   constructor(private readonly host: SessionTrajectoryHost) {}
@@ -34,16 +34,16 @@ export class SessionTrajectoryController {
   /** 进入 Trajectory：只拉轻量 rows 索引，不拉全文 events。不改 ConversationView，避免 /agents/:id 把 debug 打回 chat。 */
   async ensureTrajectory() {
     const state = this.host.getState()
-    const sessionId = state.sessionId
-    if (!sessionId) return
+    const agentId = state.agentId
+    if (!agentId) return
     this.trajectoryLive = true
-    if (state.trajectoryLoading && this.trajFetchSessionId === sessionId) return
+    if (state.trajectoryLoading && this.trajFetchAgentId === agentId) return
     const gen = ++this.trajGen
-    this.trajFetchSessionId = sessionId
+    this.trajFetchAgentId = agentId
     this.host.replace({ trajectoryLoading: true })
     try {
-      const got = await fetchSessionTrajectoryApi(sessionId, { turns: TRAJECTORY_TAIL_TURNS })
-      if (gen !== this.trajGen || this.host.getState().sessionId !== sessionId) return
+      const got = await fetchSessionTrajectoryApi(agentId, { turns: TRAJECTORY_TAIL_TURNS })
+      if (gen !== this.trajGen || this.host.getState().agentId !== agentId) return
       if (!got.ok || !got.body) {
         throw new Error(t('error.loadTrajectory', { status: got.status }, { ns: SESSION_VIEW_I18N_NS }))
       }
@@ -55,7 +55,7 @@ export class SessionTrajectoryController {
           typeof got.body.totalTurns === 'number' ? got.body.totalTurns : this.host.getState().totalTurns,
       })
     } catch (error) {
-      if (gen !== this.trajGen || this.host.getState().sessionId !== sessionId) return
+      if (gen !== this.trajGen || this.host.getState().agentId !== agentId) return
       this.host.replace({ trajectoryLoading: false, error: String(error) })
     }
   }
@@ -66,17 +66,17 @@ export class SessionTrajectoryController {
     this.trajectoryLive = false
     if (this.wantsTrajectory()) return
     this.trajGen += 1
-    this.trajFetchSessionId = null
+    this.trajFetchAgentId = null
     if (this.host.getState().trajectoryLoading) {
       this.host.replace({ trajectoryLoading: false })
     }
   }
 
   async refreshTrajectoryIndex() {
-    const sessionId = this.host.getState().sessionId
-    if (!sessionId || !this.wantsTrajectory()) return
+    const agentId = this.host.getState().agentId
+    if (!agentId || !this.wantsTrajectory()) return
     if (this.trajInflight) return this.trajInflight
-    const run = this.pullTrajectoryIndex(sessionId)
+    const run = this.pullTrajectoryIndex(agentId)
     this.trajInflight = run
     try {
       await run
@@ -85,11 +85,11 @@ export class SessionTrajectoryController {
     }
   }
 
-  private async pullTrajectoryIndex(sessionId: string) {
+  private async pullTrajectoryIndex(agentId: string) {
     const gen = this.trajGen
     try {
-      const got = await fetchSessionTrajectoryApi(sessionId, { turns: TRAJECTORY_TAIL_TURNS })
-      if (gen !== this.trajGen || this.host.getState().sessionId !== sessionId || !this.wantsTrajectory()) {
+      const got = await fetchSessionTrajectoryApi(agentId, { turns: TRAJECTORY_TAIL_TURNS })
+      if (gen !== this.trajGen || this.host.getState().agentId !== agentId || !this.wantsTrajectory()) {
         return
       }
       if (!got.ok || !got.body) return
@@ -109,13 +109,13 @@ export class SessionTrajectoryController {
   }
 
   async loadOlderTrajectory(): Promise<boolean> {
-    const { sessionId, trajectoryHasMore, trajectoryLoading, trajectory } = this.host.getState()
-    if (!sessionId || !trajectoryHasMore || trajectoryLoading) return false
+    const { agentId, trajectoryHasMore, trajectoryLoading, trajectory } = this.host.getState()
+    if (!agentId || !trajectoryHasMore || trajectoryLoading) return false
     const beforeSeq = trajectory[0]?.seq
     if (beforeSeq == null) return false
     this.host.replace({ trajectoryLoading: true })
     try {
-      const got = await fetchSessionTrajectoryApi(sessionId, { beforeSeq, turns: TRAJECTORY_TAIL_TURNS })
+      const got = await fetchSessionTrajectoryApi(agentId, { beforeSeq, turns: TRAJECTORY_TAIL_TURNS })
       if (!got.ok || !got.body) {
         throw new Error(t('error.loadOlderTrajectory', { status: got.status }, { ns: SESSION_VIEW_I18N_NS }))
       }
@@ -144,21 +144,21 @@ export class SessionTrajectoryController {
 
   /** 详情懒加载：单条事件全文 */
   async fetchEventDetail(seq: number): Promise<SessionEvent | null> {
-    const sessionId = this.host.getState().sessionId
-    if (!sessionId) return null
-    return fetchSessionEventDetailApi(sessionId, seq)
+    const agentId = this.host.getState().agentId
+    if (!agentId) return null
+    return fetchSessionEventDetailApi(agentId, seq)
   }
 
   /** 拉取全量 usage 趋势（所有 step 的 input/output/cacheRead + 压缩点 seq），供用量面板折线图使用。 */
   async fetchUsageTrend(): Promise<UsageTrend> {
-    const sessionId = this.host.getState().sessionId
-    if (!sessionId) return { points: [], compactions: [] }
-    return fetchSessionUsageTrendApi(sessionId)
+    const agentId = this.host.getState().agentId
+    if (!agentId) return { points: [], compactions: [] }
+    return fetchSessionUsageTrendApi(agentId)
   }
 
   async fetchEventRequest(seq: number): Promise<{ messages: DerivedMessage[]; toolsTokens: number }> {
-    const sessionId = this.host.getState().sessionId
-    if (!sessionId) return { messages: [], toolsTokens: 0 }
-    return fetchSessionEventRequestApi(sessionId, seq)
+    const agentId = this.host.getState().agentId
+    if (!agentId) return { messages: [], toolsTokens: 0 }
+    return fetchSessionEventRequestApi(agentId, seq)
   }
 }
