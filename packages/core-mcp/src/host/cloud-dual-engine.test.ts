@@ -13,7 +13,7 @@ import { PostgresSqlDriver } from '@biu/host-drivers-cloud/pg-driver'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import * as mcpPlugin from './index.ts'
 import type { McpService } from './index.ts'
-import { readMcpConfig, writeMcpConfig } from './config.ts'
+import { readMcpConfig, readMcpConfigAsync, writeMcpConfig, writeMcpConfigAsync } from './config.ts'
 
 const DOCKER_ENV = {
   ...process.env,
@@ -142,8 +142,13 @@ describe('core-mcp cloud SQL persistence & desktop JSON compatibility', () => {
     delete process.env.BIU_MCP_CONFIG
 
     assert.deepEqual(readMcpConfig(join(root, '.biu', 'mcp.json')), [])
+    assert.deepEqual(await readMcpConfigAsync(join(root, '.biu', 'mcp.json')), [])
     assert.throws(
       () => writeMcpConfig([], join(root, '.biu', 'mcp.json')),
+      /Local mcp\.json disk persistence is forbidden in cloud mode/,
+    )
+    await assert.rejects(
+      () => writeMcpConfigAsync([], join(root, '.biu', 'mcp.json')),
       /Local mcp\.json disk persistence is forbidden in cloud mode/,
     )
 

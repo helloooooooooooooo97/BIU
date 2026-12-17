@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { profilePath } from '@biu/host-storage/data-dir'
@@ -54,20 +54,6 @@ function parseWorkspaceProfileRaw(raw: Record<string, unknown>): WorkspaceProfil
   }
 }
 
-function readRawWorkspaceProfile(): Record<string, unknown> | null {
-  try {
-    return JSON.parse(readFileSync(workspaceProfilePath(), 'utf8')) as Record<string, unknown>
-  } catch {
-    return null
-  }
-}
-
-export function readWorkspaceProfile(): WorkspaceProfile {
-  if (isCloudHostMode()) return emptyWorkspaceProfile()
-  const raw = readRawWorkspaceProfile()
-  return raw ? parseWorkspaceProfileRaw(raw) : emptyWorkspaceProfile()
-}
-
 export async function readWorkspaceProfileAsync(): Promise<WorkspaceProfile> {
   if (isCloudHostMode()) return emptyWorkspaceProfile()
   try {
@@ -94,17 +80,6 @@ function buildNextWorkspaceProfile(
   return saved
 }
 
-export function writeWorkspaceProfile(next: Partial<Omit<WorkspaceProfile, 'pagePrefs'>> & { pagePrefs?: unknown }): WorkspaceProfile {
-  if (isCloudHostMode()) {
-    throw new Error(CLOUD_LOCAL_PROFILE_WRITE_ERROR)
-  }
-  const saved = buildNextWorkspaceProfile(readWorkspaceProfile(), next)
-  const file = workspaceProfilePath()
-  mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(file, `${JSON.stringify(saved, null, 2)}\n`)
-  return saved
-}
-
 export async function writeWorkspaceProfileAsync(
   next: Partial<Omit<WorkspaceProfile, 'pagePrefs'>> & { pagePrefs?: unknown },
 ): Promise<WorkspaceProfile> {
@@ -114,7 +89,18 @@ export async function writeWorkspaceProfileAsync(
   const saved = buildNextWorkspaceProfile(await readWorkspaceProfileAsync(), next)
   const file = workspaceProfilePath()
   await mkdir(dirname(file), { recursive: true })
-  await writeFile(file, `${JSON.stringify(saved, null, 2)}\n`)
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    await writeFile(tmp, `${JSON.stringify(saved, null, 2)}\n`, 'utf8')
+    await rename(tmp, file)
+  } catch (error) {
+    try {
+      await rm(tmp, { force: true })
+    } catch {
+      /* ignore cleanup errors */
+    }
+    throw error
+  }
   return saved
 }
 
@@ -127,25 +113,6 @@ function toPublicProfilePayload(current: WorkspaceProfile, pagePrefs: unknown) {
     pagePrefs,
     displayName: current.name || '用户',
   }
-}
-
-export function asPublicProfile(profile?: WorkspaceProfile) {
-  if (profile) return toPublicProfilePayload(profile, profile.pagePrefs)
-  if (isCloudHostMode()) {
-    const current = emptyWorkspaceProfile()
-    return toPublicProfilePayload(current, current.pagePrefs)
-  }
-  const raw = readRawWorkspaceProfile()
-  if (!raw) {
-    const current = emptyWorkspaceProfile()
-    return toPublicProfilePayload(current, current.pagePrefs)
-  }
-  const current = parseWorkspaceProfileRaw(raw)
-  const pagePrefs =
-    raw.pagePrefs && typeof raw.pagePrefs === 'object' && !Array.isArray(raw.pagePrefs)
-      ? raw.pagePrefs
-      : current.pagePrefs
-  return toPublicProfilePayload(current, pagePrefs)
 }
 
 export async function asPublicProfileAsync(profile?: WorkspaceProfile) {

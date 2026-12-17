@@ -67,7 +67,7 @@ export class McpActivationAuthz {
     if (!scope) return config.enabled
     const map = this.store.cloudSqlDriver()
       ? await this.store.loadUserEnabledFromSqlAsync(scope.wsId, scope.accountId)
-      : this.store.loadUserEnabledMap(scope.wsId, scope.accountId)
+      : await this.store.loadUserEnabledMapAsync(scope.wsId, scope.accountId)
     if (map.has(id)) return map.get(id)!
     if (await this.isServerOwnerAsync(id, scope.rawWorkspaceId, scope.rawAccountId)) {
       return config.enabled

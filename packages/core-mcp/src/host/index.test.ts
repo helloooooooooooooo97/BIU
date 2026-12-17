@@ -6,7 +6,17 @@ import { join, resolve } from 'node:path'
 import { Context } from 'cordis'
 import * as tools from '@biu/host-tools'
 import * as mcp from './index.ts'
-import { incompleteReason, listToEnv, listToHeaders, parseMcpConfig, serializeMcpConfig, toolAllowed, writeMcpConfig } from './config.ts'
+import {
+  incompleteReason,
+  listToEnv,
+  listToHeaders,
+  parseMcpConfig,
+  readMcpConfigAsync,
+  serializeMcpConfig,
+  toolAllowed,
+  writeMcpConfig,
+  writeMcpConfigAsync,
+} from './config.ts'
 
 let dir = ''
 
@@ -268,6 +278,19 @@ test('writeMcpConfig writes atomically leaving no leftover temp files', () => {
   const parsed = parseMcpConfig(JSON.parse(readFileSync(target, 'utf8')) as unknown)
   assert.equal(parsed.length, 1)
   assert.equal(parsed[0]?.id, 'demo')
+  const leftovers = readdirSync(dir).filter((name) => name.endsWith('.tmp'))
+  assert.deepEqual(leftovers, [])
+})
+
+test('writeMcpConfigAsync and readMcpConfigAsync round-trip atomically via fs/promises', async () => {
+  const target = join(dir, 'atomic-mcp-async.json')
+  await writeMcpConfigAsync(
+    parseMcpConfig({ mcpServers: { demoAsync: { command: 'node', args: ['-v'] } } }),
+    target,
+  )
+  const parsed = await readMcpConfigAsync(target)
+  assert.equal(parsed.length, 1)
+  assert.equal(parsed[0]?.id, 'demoAsync')
   const leftovers = readdirSync(dir).filter((name) => name.endsWith('.tmp'))
   assert.deepEqual(leftovers, [])
 })
