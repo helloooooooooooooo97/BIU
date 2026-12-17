@@ -8,7 +8,7 @@ import type { ShareRecord, SharesStore } from './shares-store.ts'
 import { INSPECTOR_CATALOG_COLLECTION_PATH } from '../catalog-views.ts'
 import { DATA_COLLECTION_PATH, VIEWS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
 import { matchListFilterRecord, sortRecordsBy } from '../query-logic.ts'
-import { asPublicProfile } from './workspace-profile.ts'
+import { asPublicProfileAsync } from './workspace-profile.ts'
 
 function asStat(raw: unknown) {
   return raw as { kind?: string; schema?: CollectionSchema; label?: string; view?: { title?: string } | null }
@@ -75,7 +75,7 @@ async function resolveShareOwnerAsync(
       avatar: '',
     }
   }
-  const profile = asPublicProfile()
+  const profile = await asPublicProfileAsync()
   return profile.name || profile.avatar ? { name: profile.displayName, avatar: profile.avatar } : undefined
 }
 

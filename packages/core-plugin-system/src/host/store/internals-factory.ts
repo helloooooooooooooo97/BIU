@@ -88,14 +88,14 @@ function contentSqlDriver(ctx: Context): SqlDriverPort | null {
 export function createPluginStoreWiring(host: StoreWiringHost): StoreWiringBundle {
   const hub = (): StoreHub => host.ctx.hub
   const accountStore = (): StoreAccountStore | undefined => getAccountPort(host.ctx)?.store
-  const isBuiltin = (id: string) => host.builtinCache.isBuiltin(id)
+  const isBuiltinAsync = (id: string) => host.builtinCache.isBuiltinAsync(id)
 
   const authzDeps: PluginAuthzDeps = {
     versionStore: host.versionStore,
     accountStore,
     getState: () => host.stateCtrl.getState(),
     isEnabled: (id) => host.stateCtrl.isEnabled(id),
-    isBuiltin,
+    isBuiltinAsync,
   }
 
   const runtimeDeps: PluginRuntimeDeps = {
@@ -107,7 +107,7 @@ export function createPluginStoreWiring(host: StoreWiringHost): StoreWiringBundl
     sandboxPath: (id) => host.sandboxPath(id),
     getState: () => host.stateCtrl.getState(),
     isEnabled: (id) => host.stateCtrl.isEnabled(id),
-    isBuiltin,
+    isBuiltinAsync,
     invalidateList: () => host.invalidateList(),
     hub,
     accountStore,
@@ -126,7 +126,7 @@ export function createPluginStoreWiring(host: StoreWiringHost): StoreWiringBundl
     sandboxDir: host.sandboxDir,
     invalidateList: () => host.invalidateList(),
     accountStore,
-    isBuiltin,
+    isBuiltinAsync,
     isPublicPluginAsync: (id) => isPublicPluginAsync(authzDeps, id),
   })
 
@@ -151,7 +151,7 @@ export function createPluginStoreWiring(host: StoreWiringHost): StoreWiringBundl
     broadcastPluginUpdate: (opts) => broadcastPluginUpdate(host.ctx, opts),
     pluginPath: (id) => host.pluginPath(id),
     sandboxPath: (id) => host.sandboxPath(id),
-    isBuiltin,
+    isBuiltinAsync,
     isTakenDownAsync: (id) => isTakenDownAsync(authzDeps, id),
     approvedPublicHashesForAsync: (id) => approvedPublicHashesForAsync(authzDeps, id),
     isPublicPluginAsync: (id) => isPublicPluginAsync(authzDeps, id),

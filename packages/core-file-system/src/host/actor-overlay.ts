@@ -1,7 +1,7 @@
 import { currentAccountId } from '@biu/host-runtime/data-paths'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { currentSessionId } from '@biu/host-sessions/scope'
-import { readWorkspaceProfile } from './workspace-profile.ts'
+import { readWorkspaceProfileAsync } from './workspace-profile.ts'
 import {
   appendPerson,
   asPerson,
@@ -248,7 +248,7 @@ export async function resolveCurrentPerson(host: ActorOverlayHost): Promise<Pers
         : host.workspacePerson(accountId)
       : null
     if (member?.name) return { kind: 'user', name: member.name, accountId }
-    const name = readWorkspaceProfile().name.trim() || '用户'
+    const name = (await readWorkspaceProfileAsync()).name.trim() || '用户'
     return { kind: 'user', name }
   }
   const peeked = await querySessionPerson(host, sid)

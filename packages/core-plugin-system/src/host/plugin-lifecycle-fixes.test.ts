@@ -206,7 +206,7 @@ test('readInstalledFile blocks arbitrary unapproved version hash in RBAC mode an
 
     await asUser('author', () => store.openPlugin('sec-block'))
     // Approve v1 as public, then author publishes v2 privately
-    store.versionStore.setPublicRelease('sec-block', v1.codeVersion, true)
+    await store.versionStore.setPublicReleaseAsync('sec-block', v1.codeVersion, true)
     await asUser('author', () => store.writeSandboxFile('sec-block', 'web/index.tsx', { content: makeWeb('V2_SECRET') }))
     const v2 = await asUser('author', () => store.pack('sec-block'))
 

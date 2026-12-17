@@ -1,15 +1,12 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { existsSync, writeFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  asPublicProfile,
   asPublicProfileAsync,
-  readWorkspaceProfile,
   readWorkspaceProfileAsync,
-  writeWorkspaceProfile,
   writeWorkspaceProfileAsync,
 } from './workspace-profile.ts'
 
@@ -22,15 +19,15 @@ test('workspace profile stores preferred name and rejects oversized avatars', as
     delete process.env.BIU_USER_PROFILE_PATH
     delete process.env.BIU_ONLINE
     process.env.BIU_PROFILE = join(dir, 'profile.json')
-    assert.equal(readWorkspaceProfile().name, '')
-    const saved = writeWorkspaceProfile({ name: '  蓝团  ', avatar: '' })
+    assert.equal((await readWorkspaceProfileAsync()).name, '')
+    const saved = await writeWorkspaceProfileAsync({ name: '  蓝团  ', avatar: '' })
     assert.equal(saved.name, '蓝团')
     assert.equal(saved.theme, 'light')
-    assert.equal(asPublicProfile(saved).displayName, '蓝团')
-    assert.equal(writeWorkspaceProfile({ theme: 'dark' }).theme, 'dark')
-    assert.equal(readWorkspaceProfile().name, '蓝团')
-    assert.equal(asPublicProfile().theme, 'dark')
-    assert.deepEqual(asPublicProfile().pagePrefs, {
+    assert.equal((await asPublicProfileAsync(saved)).displayName, '蓝团')
+    assert.equal((await writeWorkspaceProfileAsync({ theme: 'dark' })).theme, 'dark')
+    assert.equal((await readWorkspaceProfileAsync()).name, '蓝团')
+    assert.equal((await asPublicProfileAsync()).theme, 'dark')
+    assert.deepEqual((await asPublicProfileAsync()).pagePrefs, {
       wide: false,
       outlineExpand: true,
       outlinePin: false,
@@ -38,13 +35,15 @@ test('workspace profile stores preferred name and rejects oversized avatars', as
       bodySize: 'md',
       bodyGap: 'md',
     })
-    assert.equal(writeWorkspaceProfile({ pagePrefs: { wide: true, bodySize: 'lg' } }).pagePrefs.wide, true)
-    assert.equal(readWorkspaceProfile().pagePrefs.bodySize, 'lg')
-    assert.equal(writeWorkspaceProfile({ theme: 'light' }).pagePrefs.wide, true)
-    assert.equal(writeWorkspaceProfile({ pagePrefs: { navPin: true } }).pagePrefs.navPin, true)
-    assert.equal(writeWorkspaceProfile({ pagePrefs: { wide: false } }).pagePrefs.navPin, true)
-    assert.equal((asPublicProfile().pagePrefs as { navPin?: boolean }).navPin, true)
-    assert.throws(() => writeWorkspaceProfile({ avatar: `data:image/jpeg;base64,${'a'.repeat(240_001)}` }))
+    assert.equal((await writeWorkspaceProfileAsync({ pagePrefs: { wide: true, bodySize: 'lg' } })).pagePrefs.wide, true)
+    assert.equal((await readWorkspaceProfileAsync()).pagePrefs.bodySize, 'lg')
+    assert.equal((await writeWorkspaceProfileAsync({ theme: 'light' })).pagePrefs.wide, true)
+    assert.equal((await writeWorkspaceProfileAsync({ pagePrefs: { navPin: true } })).pagePrefs.navPin, true)
+    assert.equal((await writeWorkspaceProfileAsync({ pagePrefs: { wide: false } })).pagePrefs.navPin, true)
+    assert.equal(((await asPublicProfileAsync()).pagePrefs as { navPin?: boolean }).navPin, true)
+    await assert.rejects(() => writeWorkspaceProfileAsync({ avatar: `data:image/jpeg;base64,${'a'.repeat(240_001)}` }))
+    const leftovers = (await readdir(dir)).filter((name) => name.endsWith('.tmp'))
+    assert.deepEqual(leftovers, [])
   } finally {
     if (prevProfile === undefined) delete process.env.BIU_PROFILE
     else process.env.BIU_PROFILE = prevProfile
@@ -74,12 +73,10 @@ test('workspace profile performs zero local disk reads or writes in cloud mode',
     process.env.BIU_HOME = freshHome
 
     // Reads must ignore pod-local profile.json and return clean defaults in memory
-    assert.equal(readWorkspaceProfile().name, '')
-    assert.equal(readWorkspaceProfile().theme, 'light')
     assert.equal((await readWorkspaceProfileAsync()).name, '')
-    assert.equal(asPublicProfile().name, '')
-    assert.equal(asPublicProfile().displayName, '用户')
+    assert.equal((await readWorkspaceProfileAsync()).theme, 'light')
     assert.equal((await asPublicProfileAsync()).name, '')
+    assert.equal((await asPublicProfileAsync()).displayName, '用户')
     assert.equal((await asPublicProfileAsync()).theme, 'light')
 
     // Explicit in-memory profile formatting still works without touching disk
@@ -96,7 +93,6 @@ test('workspace profile performs zero local disk reads or writes in cloud mode',
     // Writes must refuse and never create/overwrite pod-local profile.json or .biu
     const targetFile = join(dir, 'must-not-be-created.json')
     process.env.BIU_USER_PROFILE_PATH = targetFile
-    assert.throws(() => writeWorkspaceProfile({ name: 'ShouldFail' }), /Cloud mode/)
     await assert.rejects(() => writeWorkspaceProfileAsync({ name: 'ShouldFail' }), /Cloud mode/)
     assert.equal(existsSync(targetFile), false)
     assert.equal(existsSync(freshHome), false)

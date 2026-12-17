@@ -1,14 +1,10 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
 import {
   listSkillFilesAsync,
-  listSkillFilesSync,
   readSkillFileAsync,
   readSkillFileBytesAsync,
-  readSkillFileSync,
   replaceSkillFilesAsync,
-  replaceSkillFilesSync,
   writeSkillFileAsync,
-  writeSkillFileSync,
 } from './store/files-ops.ts'
 import {
   createSkillAsync,
@@ -16,15 +12,12 @@ import {
   getSkillAsync,
   getSkillSync,
   importSkillAsync,
-  importSkillSync,
   listSkillsAsync,
   listSkillsSync,
   patchSkillAsync,
   patchSkillSync,
   putSkillAsync,
-  putSkillSync,
   removeSkillAsync,
-  removeSkillSync,
 } from './store/record-ops.ts'
 import { SkillStorageContext } from './store/storage-context.ts'
 import {
@@ -50,13 +43,10 @@ export {
   type SkillsStoreOptions,
 } from './store/types-and-format.ts'
 export {
-  assertSkillSourcePath,
   assertSkillSourcePathAsync,
   legacySkillImportsAsync,
-  packSkillImport,
   packSkillImportAsync,
   writeFileAtomicAsync,
-  writeFileAtomicSync,
 } from './store/import-pack.ts'
 
 export class SkillsStore {
@@ -70,24 +60,12 @@ export class SkillsStore {
     return this.storage.isBlobBacked()
   }
 
-  filesDir(id: string) {
-    return this.storage.filesDir(id)
-  }
-
   filesDirAsync(id: string) {
     return this.storage.filesDirAsync(id)
   }
 
-  listFiles(id: string) {
-    return listSkillFilesSync(this.storage, id)
-  }
-
   listFilesAsync(id: string) {
     return listSkillFilesAsync(this.storage, id)
-  }
-
-  readFile(id: string, rel: string) {
-    return readSkillFileSync(this.storage, id, rel)
   }
 
   readFileBytesAsync(id: string, rel: string): Promise<{ path: string; bytes: Buffer }> {
@@ -106,14 +84,6 @@ export class SkillsStore {
     return replaceSkillFilesAsync(this.storage, id, files)
   }
 
-  writeFile(id: string, rel: string, input: string | { content?: string; from?: string }) {
-    return writeSkillFileSync(this.storage, id, rel, input)
-  }
-
-  replaceFiles(id: string, files: SkillImportFile[]) {
-    return replaceSkillFilesSync(this.storage, id, files)
-  }
-
   list(): SkillRecord[] {
     return listSkillsSync(this.storage, (id) => this.storage.readFileRecord(id))
   }
@@ -130,10 +100,6 @@ export class SkillsStore {
     return getSkillAsync(this.storage, id)
   }
 
-  put(record: SkillRecord, options?: CollectionUpdateOptions) {
-    return putSkillSync(this.storage, record, options)
-  }
-
   putAsync(record: SkillRecord, options?: CollectionUpdateOptions) {
     return putSkillAsync(this.storage, record, options)
   }
@@ -146,10 +112,6 @@ export class SkillsStore {
     return createSkillAsync(this.storage, input)
   }
 
-  import(input: SkillImportInput) {
-    return importSkillSync(this.storage, input)
-  }
-
   importAsync(input: SkillImportInput) {
     return importSkillAsync(this.storage, input)
   }
@@ -160,10 +122,6 @@ export class SkillsStore {
 
   patchAsync(id: string, patch: SkillPatchInput, options?: CollectionUpdateOptions) {
     return patchSkillAsync(this.storage, id, patch, options)
-  }
-
-  remove(id: string) {
-    return removeSkillSync(this.storage, id)
   }
 
   removeAsync(id: string) {

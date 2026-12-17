@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { renameSync, rmSync, writeFileSync } from 'node:fs'
 import { access, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, posix, resolve } from 'node:path'
@@ -20,35 +20,6 @@ import {
 } from './types-and-format.ts'
 
 /** 只许从工作区或 /tmp（含 os.tmpdir）拷文件，避免 agent 把任意系统文件读进技能目录。 */
-export function assertSkillSourcePath(raw: string, cwd = process.cwd()) {
-  if (!getRuntimeCapabilities().allowLocalDiskState) {
-    throw new Error('云端模式不允许通过宿主机路径导入技能文件，请直接传 content')
-  }
-  const wanted = String(raw ?? '').trim()
-  if (!wanted) throw new Error('from path is empty')
-  const file = isAbsolute(wanted) ? resolve(wanted) : resolve(cwd, wanted)
-  let isFile = false
-  try {
-    isFile = statSync(file).isFile()
-  } catch {
-    isFile = false
-  }
-  if (!isFile) throw new Error(`cannot read from: ${raw}`)
-  const real = realpathSync(file)
-  const roots = [resolve(cwd), resolve('/tmp'), tmpdir()]
-  const allowed = roots.flatMap((root) => {
-    try {
-      return [realpathSync(root)]
-    } catch {
-      return [resolve(root)]
-    }
-  })
-  if (!allowed.some((root) => isInside(root, real))) {
-    throw new Error('from path must be inside the workspace or /tmp')
-  }
-  return real
-}
-
 export async function assertSkillSourcePathAsync(raw: string, cwd = process.cwd()): Promise<string> {
   if (!getRuntimeCapabilities().allowLocalDiskState) {
     throw new Error('云端模式不允许通过宿主机路径导入技能文件，请直接传 content')
@@ -91,27 +62,6 @@ function stripSharedRoot(paths: string[]) {
   const wrapped = paths.some((path) => /^[^/]+\/skill\.md$/i.test(path))
   if (!wrapped) return paths
   return paths.map((path) => path.split('/').slice(1).join('/') || path)
-}
-
-export function walkFiles(dir: string, prefix = '', depth = 0, out: string[] = []): string[] {
-  if (depth > MAX_WALK_DEPTH || out.length >= MAX_FILES) return out
-  let entries
-  try {
-    entries = readdirSync(dir, { withFileTypes: true })
-  } catch {
-    return out
-  }
-  for (const entry of entries) {
-    if (out.length >= MAX_FILES) break
-    if (SKIP_DIR.has(entry.name) || entry.name === LEGACY_MIGRATED) continue
-    const rel = prefix ? posix.join(prefix, entry.name) : entry.name
-    if (entry.isDirectory()) {
-      walkFiles(join(dir, entry.name), rel, depth + 1, out)
-      continue
-    }
-    out.push(rel)
-  }
-  return depth === 0 ? out.sort() : out
 }
 
 export async function walkFilesAsync(dir: string, prefix = '', depth = 0, out: string[] = []): Promise<string[]> {
@@ -160,20 +110,6 @@ function prepareSkillImportFiles(files: SkillImportFile[]) {
   })
   const stripped = stripSharedRoot(raw.map((file) => file.path))
   return { raw, stripped }
-}
-
-export function packSkillImport(files: SkillImportFile[]) {
-  const { raw, stripped } = prepareSkillImportFiles(files)
-  let total = 0
-  const normalized = raw.map((file, index) => {
-    const path = assertSkillRelPath(stripped[index] || posix.basename(file.path))
-    const from = file.from ? assertSkillSourcePath(file.from) : undefined
-    const size = from ? statSync(from).size : String(file.content ?? '').length
-    total += path.length + size
-    const content = from && file.content == null ? readFileSync(from, 'utf8') : String(file.content ?? '')
-    return { path, content, from }
-  })
-  return finalizeSkillImport(normalized, total)
 }
 
 export async function packSkillImportAsync(files: SkillImportFile[]) {

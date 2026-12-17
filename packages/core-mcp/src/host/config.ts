@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { getMcpEnvConfig } from '@biu/host-runtime'
 import { dataHome } from '@biu/host-runtime/data-paths'
@@ -15,6 +16,22 @@ export function writeFileAtomicSync(path: string, content: string) {
   } catch (error) {
     try {
       rmSync(tmp, { force: true })
+    } catch {
+      /* ignore cleanup errors */
+    }
+    throw error
+  }
+}
+
+export async function writeFileAtomicAsync(path: string, content: string): Promise<void> {
+  await mkdir(dirname(path), { recursive: true })
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    await writeFile(tmp, content, 'utf8')
+    await rename(tmp, path)
+  } catch (error) {
+    try {
+      await rm(tmp, { force: true })
     } catch {
       /* ignore cleanup errors */
     }
@@ -203,11 +220,27 @@ export function readMcpConfig(path = mcpConfigPath()): McpServerConfig[] {
   }
 }
 
+export async function readMcpConfigAsync(path = mcpConfigPath()): Promise<McpServerConfig[]> {
+  if (!getRuntimeCapabilities().allowLocalDiskState) return []
+  try {
+    return parseMcpConfig(JSON.parse(await readFile(path, 'utf8')) as unknown)
+  } catch {
+    return []
+  }
+}
+
 export function writeMcpConfig(servers: readonly McpServerConfig[], path = mcpConfigPath()) {
   if (!getRuntimeCapabilities().allowLocalDiskState) {
     throw new Error('Local mcp.json disk persistence is forbidden in cloud mode; use SqlDriverPort')
   }
   writeFileAtomicSync(path, `${JSON.stringify(serializeMcpConfig(servers), null, 2)}\n`)
+}
+
+export async function writeMcpConfigAsync(servers: readonly McpServerConfig[], path = mcpConfigPath()): Promise<void> {
+  if (!getRuntimeCapabilities().allowLocalDiskState) {
+    throw new Error('Local mcp.json disk persistence is forbidden in cloud mode; use SqlDriverPort')
+  }
+  await writeFileAtomicAsync(path, `${JSON.stringify(serializeMcpConfig(servers), null, 2)}\n`)
 }
 
 function matches(pattern: string, name: string) {

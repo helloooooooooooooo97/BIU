@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, Service } from 'cordis'
@@ -554,4 +554,17 @@ test('cloud MCP host token uses BIU_MCP_TOKEN or SqlDriverPort across replicas w
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
   }
+})
+
+test('desktop MCP host token persists and rotates atomically via fs/promises', async () => {
+  const hostPath = join(dir, 'desktop-atomic-mcp-host.json')
+  const created = await loadOrCreateMcpTokenAsync(null, hostPath)
+  assert.match(created, /^biu_mcp_/)
+  assert.equal(existsSync(hostPath), true)
+  assert.equal(await loadOrCreateMcpTokenAsync(null, hostPath), created)
+  const rotated = await rotateMcpTokenAsync(null, hostPath)
+  assert.notEqual(rotated, created)
+  assert.equal(await loadOrCreateMcpTokenAsync(null, hostPath), rotated)
+  const leftovers = readdirSync(dir).filter((name) => name.endsWith('.tmp'))
+  assert.deepEqual(leftovers, [])
 })

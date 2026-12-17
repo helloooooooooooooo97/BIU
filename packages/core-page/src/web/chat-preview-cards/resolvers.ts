@@ -1,6 +1,6 @@
 import { formatDateTimeIntl } from '@biu/public-i18n'
 import type { DbRecord } from '@biu/type-file-system'
-import { isPageBlockId, pageBlockRecordId, parsePageBlockRecordId } from '@biu/core-editor/page-block-fence'
+import { isPageBlockId, pageBlockRecordId, parsePageBlockRecordId } from '@biu/type-file-system/page-block-fence'
 import type { PickRef } from '@biu/core-pick/web'
 import { tPage } from '../locales/index.ts'
 import type { RecordTagSummary } from './types.ts'

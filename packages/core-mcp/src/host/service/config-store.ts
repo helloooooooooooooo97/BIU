@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import type { Context } from 'cordis'
 import { BoundedMap } from '@biu/web-client/cache'
 import { getMcpEnvConfig } from '@biu/host-runtime'
@@ -15,8 +16,11 @@ import { TenantStateMap } from '@biu/host-runtime/tenant-state'
 import {
   mcpConfigPath,
   readMcpConfig,
+  readMcpConfigAsync,
+  writeFileAtomicAsync,
   writeFileAtomicSync,
   writeMcpConfig,
+  writeMcpConfigAsync,
   type McpServerConfig,
 } from '../config.ts'
 import {
@@ -155,7 +159,7 @@ export class McpConfigStore {
 
   async loadWorkspaceConfigsFromSqlAsync(wsId: string): Promise<Map<string, McpServerConfig>> {
     const sql = this.cloudSqlDriver()
-    if (!sql) return this.sharedConfigsFor(wsId)
+    if (!sql) return this.sharedConfigsForAsync(wsId)
     const fresh = await queryWorkspaceConfigsSqlAsync(sql, wsId)
     this.workspaceConfigs.set(wsId, fresh)
     this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
@@ -164,7 +168,7 @@ export class McpConfigStore {
 
   async loadUserEnabledFromSqlAsync(wsId: string, accountId: string): Promise<Map<string, boolean>> {
     const sql = this.cloudSqlDriver()
-    if (!sql) return this.loadUserEnabledMap(wsId, accountId)
+    if (!sql) return this.loadUserEnabledMapAsync(wsId, accountId)
     const map = await queryUserEnabledSqlAsync(sql, wsId, accountId)
     this.userEnabledCache.set(`${wsId}\0${accountId}`, map)
     return map
@@ -181,7 +185,12 @@ export class McpConfigStore {
       this.setUserEnabledCacheEntry(wsId, accountId, serverId, enabled)
       return
     }
-    this.writeUserEnabled(wsId, accountId, serverId, enabled)
+    const map = await this.loadUserEnabledMapAsync(wsId, accountId)
+    map.set(serverId, enabled)
+    await writeFileAtomicAsync(
+      this.userEnabledFilePath(wsId, accountId),
+      JSON.stringify(Object.fromEntries(map), null, 2),
+    )
   }
 
   private setUserEnabledCacheEntry(wsId: string, accountId: string, serverId: string, enabled: boolean): void {
@@ -196,13 +205,33 @@ export class McpConfigStore {
 
   async refreshCloudStateAsync(): Promise<void> {
     const sql = this.cloudSqlDriver()
-    if (!sql) return
-    const wsId = this.isTenantIsolated() ? this.currentWorkspaceSegment() : 'default'
-    if (this.isTenantIsolated() && !wsId) return
-    await this.loadWorkspaceConfigsFromSqlAsync(wsId)
-    const scope = this.userEnabledScope()
-    if (scope) {
-      await this.loadUserEnabledFromSqlAsync(scope.wsId, scope.accountId)
+    if (sql) {
+      const wsId = this.isTenantIsolated() ? this.currentWorkspaceSegment() : 'default'
+      if (this.isTenantIsolated() && !wsId) return
+      await this.loadWorkspaceConfigsFromSqlAsync(wsId)
+      const scope = this.userEnabledScope()
+      if (scope) {
+        await this.loadUserEnabledFromSqlAsync(scope.wsId, scope.accountId)
+      }
+      return
+    }
+    if (this.isCloudOrPostgres()) return
+    if (this.isTenantIsolated()) {
+      const wsId = this.currentWorkspaceSegment()
+      if (!wsId) return
+      await this.sharedConfigsForAsync(wsId)
+      const scope = this.userEnabledScope()
+      if (scope) {
+        await this.loadUserEnabledMapAsync(scope.wsId, scope.accountId)
+      }
+    }
+  }
+
+  private populateUserEnabledFromRaw(raw: unknown, map: Map<string, boolean>): void {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof v === 'boolean') map.set(k, v)
+      }
     }
   }
 
@@ -221,17 +250,37 @@ export class McpConfigStore {
     }
     const filePath = this.userEnabledFilePath(wsId, accountId)
     try {
-      if (existsSync(filePath)) {
-        const raw = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>
-        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-          for (const [k, v] of Object.entries(raw)) {
-            if (typeof v === 'boolean') map.set(k, v)
-          }
-        }
-      }
+      const raw = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
+      this.populateUserEnabledFromRaw(raw, map)
     } catch {
       /* 忽略损坏或尚未创建的个人开关文件 */
     }
+    this.userEnabledCache.set(key, map)
+    return map
+  }
+
+  async loadUserEnabledMapAsync(wsId: string, accountId: string): Promise<Map<string, boolean>> {
+    const key = `${wsId}\0${accountId}`
+    const hit = this.userEnabledCache.get(key)
+    if (hit) {
+      this.userEnabledCacheHits += 1
+      return hit
+    }
+    this.userEnabledCacheMisses += 1
+    const map = new Map<string, boolean>()
+    if (this.isCloudOrPostgres()) {
+      this.userEnabledCache.set(key, map)
+      return map
+    }
+    const filePath = this.userEnabledFilePath(wsId, accountId)
+    try {
+      const raw = JSON.parse(await readFile(filePath, 'utf8')) as unknown
+      this.populateUserEnabledFromRaw(raw, map)
+    } catch {
+      /* 忽略损坏或尚未创建的个人开关文件 */
+    }
+    const existingAfterRead = this.userEnabledCache.get(key)
+    if (existingAfterRead) return existingAfterRead
     this.userEnabledCache.set(key, map)
     return map
   }
@@ -269,6 +318,27 @@ export class McpConfigStore {
     return map
   }
 
+  async sharedConfigsForAsync(wsId: string): Promise<Map<string, McpServerConfig>> {
+    const hit = this.workspaceConfigs.get(wsId)
+    if (hit) {
+      this.workspaceConfigsHits += 1
+      return hit
+    }
+    this.workspaceConfigsMisses += 1
+    const map = new Map<string, McpServerConfig>()
+    if (!this.isCloudOrPostgres()) {
+      for (const config of await readMcpConfigAsync(this.currentConfigPath(wsId))) {
+        if (config.id === 'echo') continue
+        map.set(config.id, config)
+      }
+    }
+    const existingAfterRead = this.workspaceConfigs.get(wsId)
+    if (existingAfterRead) return existingAfterRead
+    this.workspaceConfigs.set(wsId, map)
+    this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
+    return map
+  }
+
   private persistWorkspaceShared(wsId: string): void {
     if (this.isCloudOrPostgres()) {
       this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
@@ -276,6 +346,16 @@ export class McpConfigStore {
     }
     const configs = [...this.sharedConfigsFor(wsId).values()]
     writeMcpConfig(configs, this.currentConfigPath(wsId))
+    this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
+  }
+
+  private async persistWorkspaceSharedAsync(wsId: string): Promise<void> {
+    if (this.isCloudOrPostgres()) {
+      this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
+      return
+    }
+    const configs = [...(await this.sharedConfigsForAsync(wsId)).values()]
+    await writeMcpConfigAsync(configs, this.currentConfigPath(wsId))
     this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
   }
 
@@ -343,7 +423,7 @@ export class McpConfigStore {
         if (scope) await this.loadUserEnabledFromSqlAsync(scope.wsId, scope.accountId)
       } else if (!this.isCloudOrPostgres()) {
         const fresh = new Map<string, McpServerConfig>()
-        for (const config of readMcpConfig(this.currentConfigPath(wsId))) {
+        for (const config of await readMcpConfigAsync(this.currentConfigPath(wsId))) {
           if (config.id === 'echo') continue
           fresh.set(config.id, config)
         }
@@ -357,7 +437,7 @@ export class McpConfigStore {
         this.defaultServers.set(config.id, createIdleServerState(config))
       }
     } else if (!this.isCloudOrPostgres()) {
-      for (const config of readMcpConfig(this.currentConfigPath())) {
+      for (const config of await readMcpConfigAsync(this.currentConfigPath())) {
         if (config.id === 'echo') continue
         this.getServersBucket().set(config.id, createIdleServerState(config))
       }
@@ -375,6 +455,18 @@ export class McpConfigStore {
     if (this.isCloudOrPostgres()) return
     const servers = [...this.defaultServers.values()].filter((state) => !state.builtin).map((state) => state.config)
     writeMcpConfig(servers, this.currentConfigPath())
+  }
+
+  private async persistDefaultToDiskAsync(): Promise<void> {
+    if (this.isTenantIsolated()) {
+      const wsId = this.currentWorkspaceSegment()
+      if (!wsId) throw new Error('workspace scope is required in cloud runtime')
+      await this.persistWorkspaceSharedAsync(wsId)
+      return
+    }
+    if (this.isCloudOrPostgres()) return
+    const servers = [...this.defaultServers.values()].filter((state) => !state.builtin).map((state) => state.config)
+    await writeMcpConfigAsync(servers, this.currentConfigPath())
   }
 
   private applyTenantBucketMemoryUpdate(wsId: string, op: PersistedConfigMutation): void {
@@ -430,26 +522,74 @@ export class McpConfigStore {
     }
   }
 
+  private async syncUserEnabledCacheForMutationAsync(
+    wsId: string,
+    op: PersistedConfigMutation,
+    writeDisk: boolean,
+  ): Promise<void> {
+    if (op.migrateEnabledFromId && op.set) {
+      const fromId = op.migrateEnabledFromId
+      const toId = op.set.id
+      for (const [key, map] of this.userEnabledCache) {
+        if (!key.startsWith(`${wsId}\0`) || !map.has(fromId)) continue
+        const prev = map.get(fromId)!
+        map.delete(fromId)
+        map.set(toId, prev)
+        if (writeDisk) {
+          const acc = key.slice(wsId.length + 1)
+          await this.writeUserEnabledAsync(wsId, acc, toId, prev)
+        }
+      }
+    } else if (op.deleteId && !op.set) {
+      for (const [key, map] of this.userEnabledCache) {
+        if (key.startsWith(`${wsId}\0`)) map.delete(op.deleteId)
+      }
+    }
+    if (op.set?.initialUserEnabled !== undefined) {
+      const scope = this.userEnabledScope()
+      if (scope) {
+        if (writeDisk) {
+          await this.writeUserEnabledAsync(scope.wsId, scope.accountId, op.set.id, op.set.initialUserEnabled)
+        } else {
+          const map = await this.loadUserEnabledMapAsync(scope.wsId, scope.accountId)
+          map.set(op.set.id, op.set.initialUserEnabled)
+        }
+      }
+    }
+  }
+
   async mutatePersistedConfigsAsync(op: PersistedConfigMutation): Promise<void> {
     const sql = this.cloudSqlDriver()
-    if (!sql) {
-      this.mutatePersistedConfigs(op)
+    if (sql) {
+      const wsId = this.isTenantIsolated() ? this.currentWorkspaceSegment() : 'default'
+      if (this.isTenantIsolated() && !wsId) throw new Error('workspace scope is required in cloud runtime')
+      await mutateConfigsSqlTxAsync(sql, wsId, op, this.userEnabledScope())
+      // Update local memory caches to match persisted SQL state
+      if (this.isTenantIsolated()) {
+        const shared = await this.sharedConfigsForAsync(wsId)
+        if (op.deleteId) shared.delete(op.deleteId)
+        if (op.set) shared.set(op.set.id, op.set.config)
+        this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
+        await this.syncUserEnabledCacheForMutationAsync(wsId, op, false)
+        this.applyTenantBucketMemoryUpdate(wsId, op)
+      } else {
+        this.applyDefaultBucketMemoryUpdate(op)
+      }
       return
     }
-    const wsId = this.isTenantIsolated() ? this.currentWorkspaceSegment() : 'default'
-    if (this.isTenantIsolated() && !wsId) throw new Error('workspace scope is required in cloud runtime')
-    await mutateConfigsSqlTxAsync(sql, wsId, op, this.userEnabledScope())
-    // Update local memory caches to match persisted SQL state
     if (this.isTenantIsolated()) {
-      const shared = this.sharedConfigsFor(wsId)
+      const wsId = this.currentWorkspaceSegment()
+      if (!wsId) throw new Error('workspace scope is required in cloud runtime')
+      const shared = await this.sharedConfigsForAsync(wsId)
       if (op.deleteId) shared.delete(op.deleteId)
       if (op.set) shared.set(op.set.id, op.set.config)
-      this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
-      this.syncUserEnabledCacheForMutation(wsId, op, false)
+      await this.persistWorkspaceSharedAsync(wsId)
+      await this.syncUserEnabledCacheForMutationAsync(wsId, op, true)
       this.applyTenantBucketMemoryUpdate(wsId, op)
-    } else {
-      this.applyDefaultBucketMemoryUpdate(op)
+      return
     }
+    this.applyDefaultBucketMemoryUpdate(op)
+    await this.persistDefaultToDiskAsync()
   }
 
   mutatePersistedConfigs(op: PersistedConfigMutation): void {

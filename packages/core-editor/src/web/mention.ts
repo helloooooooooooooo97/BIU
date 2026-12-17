@@ -16,7 +16,7 @@ import {
   mentionPickFromAttrs,
   openMention,
 } from './mention-ref.ts'
-import { formatMentionMarkup, takeMentionMarkup } from '@biu/core-file-system/mention-markup'
+import { formatMentionMarkup, takeMentionMarkup } from '@biu/type-file-system/mention-markup'
 import { rememberMentionTitle } from './mention-title-cache.ts'
 import { tEditor } from './locales/index.ts'
 import { slashMayOpen } from './editor-live.ts'

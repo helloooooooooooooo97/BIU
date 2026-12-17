@@ -1,7 +1,6 @@
 import { apiFetch } from '@biu/web-client/api-client'
 import Placeholder from '@tiptap/extension-placeholder'
 import type { Editor } from '@tiptap/react'
-import type { DragEvent } from 'react'
 import { pickKey, type PickService } from '@biu/core-pick/web'
 import type { InboxQueueItem } from '@biu/web-session-view'
 import type { SessionGoal } from '@biu/types/session'
@@ -62,14 +61,7 @@ export type SlashState = {
   query: string
 }
 
-export function runWithBoolFlag(flagRef: { current: boolean }, fn: () => void) {
-  flagRef.current = true
-  try {
-    fn()
-  } finally {
-    flagRef.current = false
-  }
-}
+export { handleComposerFormDragOver, runWithBoolFlag } from '@biu/biu-ui/composer-dom'
 
 export function readDroppedUriList(dt: DataTransfer): string {
   try {
@@ -329,13 +321,6 @@ export function syncComposerEditorUpdate(opts: {
     if (!liveKeys.has(key)) pick?.remove(key)
   }
   return liveKeys
-}
-
-export function handleComposerFormDragOver(event: DragEvent<HTMLFormElement>) {
-  if ([...(event.dataTransfer?.types ?? [])].includes('Files')) {
-    event.preventDefault()
-    event.dataTransfer.dropEffect = 'copy'
-  }
 }
 
 export async function sendComposerPayload(

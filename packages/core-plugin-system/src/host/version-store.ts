@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
+import { watch, type FSWatcher } from 'node:fs'
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, posix, resolve, sep } from 'node:path'
 import type { BlobStorePort } from '@biu/host-runtime/ports'
@@ -149,6 +149,7 @@ export class PluginVersionStore {
   private readonly pluginLocks = new Map<string, Promise<void>>()
   private dirWatcher: FSWatcher | null = null
   private watcherAttempted = false
+  private disposed = false
 
   constructor(
     readonly versionsDir: string,
@@ -208,9 +209,10 @@ export class PluginVersionStore {
     return next
   }
 
-  private ensureWatcher() {
-    if (this.dirWatcher || this.watcherAttempted) return
-    if (!existsSync(this.versionsDir)) return
+  private async ensureWatcherAsync(): Promise<void> {
+    if (this.disposed || this.dirWatcher || this.watcherAttempted) return
+    if (!(await pathExists(this.versionsDir))) return
+    if (this.disposed || this.dirWatcher || this.watcherAttempted) return
     this.watcherAttempted = true
     try {
       const watcher = watch(this.versionsDir, { recursive: true }, (_event, filename) => {
@@ -223,14 +225,21 @@ export class PluginVersionStore {
         if (!firstSeg || !isSafePluginId(firstSeg)) return
         const cached = this.indexCache.get(firstSeg)
         if (!cached) return
-        // Compare stat to avoid invalidating on our own just-written index.json
-        try {
-          const st = statSync(this.indexPath(firstSeg))
-          if (st.mtimeMs === cached.mtimeMs && st.size === cached.size) return
-        } catch {
-          // File removed or unreadable -> fall through to invalidate
-        }
-        this.indexCache.delete(firstSeg)
+        // Compare stat asynchronously to avoid invalidating on our own just-written index.json
+        void stat(this.indexPath(firstSeg)).then(
+          (st) => {
+            const current = this.indexCache.get(firstSeg)
+            if (!current) return
+            if (st.mtimeMs === current.mtimeMs && st.size === current.size) return
+            this.indexCache.delete(firstSeg)
+          },
+          () => {
+            // File removed or unreadable -> invalidate if cache still points to the observed entry
+            if (this.indexCache.get(firstSeg) === cached) {
+              this.indexCache.delete(firstSeg)
+            }
+          },
+        )
       })
       watcher.on('error', () => {
         try {
@@ -251,6 +260,7 @@ export class PluginVersionStore {
   }
 
   dispose() {
+    this.disposed = true
     if (this.dirWatcher) {
       try {
         this.dirWatcher.close()
@@ -327,27 +337,6 @@ export class PluginVersionStore {
     }
   }
 
-  readIndex(pluginId: string): PluginVersionIndex {
-    if (!isSafePluginId(pluginId)) return emptyIndex(pluginId)
-    const cached = this.indexCache.get(pluginId)
-    if (cached) return cached.index
-    this.ensureWatcher()
-    const file = this.indexPath(pluginId)
-    let parsed: PluginVersionIndex
-    let mtimeMs = -1
-    let size = -1
-    try {
-      const st = statSync(file)
-      mtimeMs = st.mtimeMs
-      size = st.size
-      parsed = this.parseIndexRaw(pluginId, readFileSync(file, 'utf8'))
-    } catch {
-      parsed = emptyIndex(pluginId)
-    }
-    this.cacheIndex(pluginId, parsed, mtimeMs, size)
-    return parsed
-  }
-
   async readIndexAsync(pluginId: string): Promise<PluginVersionIndex> {
     if (!isSafePluginId(pluginId)) return emptyIndex(pluginId)
     const blob = this.resolveBlobStore()
@@ -364,7 +353,7 @@ export class PluginVersionStore {
     }
     const cached = this.indexCache.get(pluginId)
     if (cached) return cached.index
-    this.ensureWatcher()
+    await this.ensureWatcherAsync()
     const file = this.indexPath(pluginId)
     let parsed: PluginVersionIndex
     let mtimeMs = -1
@@ -379,25 +368,6 @@ export class PluginVersionStore {
     }
     this.cacheIndex(pluginId, parsed, mtimeMs, size)
     return parsed
-  }
-
-  private writeIndex(index: PluginVersionIndex) {
-    const file = this.indexPath(index.pluginId)
-    mkdirSync(dirname(file), { recursive: true })
-    const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
-    writeFileSync(tmp, `${JSON.stringify(index, null, 2)}\n`)
-    renameSync(tmp, file)
-    let mtimeMs = -1
-    let size = -1
-    try {
-      const st = statSync(file)
-      mtimeMs = st.mtimeMs
-      size = st.size
-    } catch {
-      /* ignore */
-    }
-    this.cacheIndex(index.pluginId, structuredClone(index), mtimeMs, size)
-    this.ensureWatcher()
   }
 
   private async writeIndexAsync(index: PluginVersionIndex) {
@@ -424,7 +394,7 @@ export class PluginVersionStore {
       /* ignore */
     }
     this.cacheIndex(index.pluginId, structuredClone(index), mtimeMs, size)
-    this.ensureWatcher()
+    await this.ensureWatcherAsync()
   }
 
   /** 按源码内容哈希检测变更：哈希未变则直接复用已有快照，不产生重复记录。 */
@@ -665,17 +635,6 @@ export class PluginVersionStore {
   }
 
   /** 按版本号（如 "v1"）或内容哈希（如 "a1b2c3d4e5f6"）或 "latest" 解析不可变发布版本。 */
-  resolveRelease(pluginId: string, versionOrHash?: string): { entry: ReleaseSnapshotEntry; dir: string } | null {
-    const hit = this.pickReleaseEntry(this.readIndex(pluginId), versionOrHash)
-    if (!hit) return null
-    const dir = this.releaseDir(pluginId, hit.codeHash)
-    if (!this.verifiedReleaseDirs.has(dir)) {
-      if (!existsSync(dir)) return null
-      this.rememberReleaseDir(dir)
-    }
-    return { entry: hit, dir }
-  }
-
   async resolveReleaseAsync(
     pluginId: string,
     versionOrHash?: string,
@@ -762,19 +721,6 @@ export class PluginVersionStore {
   }
 
   /** 按源码快照标签（"s1"）、源码哈希或发布版本号（"v1"）解析不可变源码快照。 */
-  resolveSource(pluginId: string, ref: string): { entry: SourceSnapshotEntry; dir: string } | null {
-    const index = this.readIndex(pluginId)
-    let hit = this.pickSourceEntry(index, ref)
-    if (!hit) {
-      const rel = this.resolveRelease(pluginId, ref)
-      hit = this.pickSourceEntry(index, ref, rel?.entry.sourceHash)
-    }
-    if (!hit) return null
-    const dir = this.sourceDir(pluginId, hit.sourceHash)
-    if (!existsSync(dir)) return null
-    return { entry: hit, dir }
-  }
-
   async resolveSourceAsync(pluginId: string, ref: string): Promise<{ entry: SourceSnapshotEntry; dir: string } | null> {
     const index = await this.readIndexAsync(pluginId)
     let hit = this.pickSourceEntry(index, ref)
@@ -932,27 +878,9 @@ export class PluginVersionStore {
     }
   }
 
-  getTakedown(pluginId: string): TakedownRecord | null {
-    const td = this.readIndex(pluginId).takedown
-    return td?.active ? td : null
-  }
-
   async getTakedownAsync(pluginId: string): Promise<TakedownRecord | null> {
     const td = (await this.readIndexAsync(pluginId)).takedown
     return td?.active ? td : null
-  }
-
-  setTakedown(pluginId: string, active: boolean, opts?: { reason?: string; by?: string; now?: number }): TakedownRecord {
-    const index = structuredClone(this.readIndex(pluginId))
-    const record: TakedownRecord = {
-      active,
-      reason: String(opts?.reason ?? '').trim(),
-      by: String(opts?.by ?? '').trim(),
-      at: opts?.now ?? Date.now(),
-    }
-    index.takedown = record
-    this.writeIndex(index)
-    return record
   }
 
   async setTakedownAsync(
@@ -974,21 +902,6 @@ export class PluginVersionStore {
     })
   }
 
-  setPublicRelease(pluginId: string, codeHash: string, approved: boolean) {
-    const index = structuredClone(this.readIndex(pluginId))
-    const set = new Set(index.publicReleases ?? [])
-    const clean = codeHash.trim().toLowerCase()
-    if (approved) {
-      if (isSafeHash(clean)) set.add(clean)
-    } else if (clean) {
-      set.delete(clean)
-    } else {
-      set.clear()
-    }
-    index.publicReleases = [...set]
-    this.writeIndex(index)
-  }
-
   async setPublicReleaseAsync(pluginId: string, codeHash: string, approved: boolean) {
     return this.withPluginLock(pluginId, async () => {
       const index = structuredClone(await this.readIndexAsync(pluginId))
@@ -1006,32 +919,11 @@ export class PluginVersionStore {
     })
   }
 
-  getPublicReleaseHashes(pluginId: string): string[] {
-    return this.readIndex(pluginId).publicReleases ?? []
-  }
-
   async getPublicReleaseHashesAsync(pluginId: string): Promise<string[]> {
     return (await this.readIndexAsync(pluginId)).publicReleases ?? []
   }
 
   /** 将指定发布版本（可选）标记为 builtin（供超管审批时显式升级为官方内置插件）。 */
-  markReleaseBuiltin(pluginId: string, codeHash: string) {
-    const index = structuredClone(this.readIndex(pluginId))
-    const hit = index.releases.find((r) => r.codeHash === codeHash)
-    if (hit) {
-      hit.manifest = { ...hit.manifest, builtin: true }
-      this.writeIndex(index)
-    }
-    const manifestFile = join(this.releaseDir(pluginId, codeHash), 'manifest.json')
-    try {
-      const raw = JSON.parse(readFileSync(manifestFile, 'utf8')) as Record<string, unknown>
-      raw.builtin = true
-      writeFileSync(manifestFile, `${JSON.stringify(raw, null, 2)}\n`)
-    } catch {
-      /* ignore */
-    }
-  }
-
   async markReleaseBuiltinAsync(pluginId: string, codeHash: string) {
     return this.withPluginLock(pluginId, async () => {
       const index = structuredClone(await this.readIndexAsync(pluginId))
@@ -1061,27 +953,18 @@ export class PluginVersionStore {
       try {
         const raw = JSON.parse(await readFile(manifestFile, 'utf8')) as Record<string, unknown>
         raw.builtin = true
-        await writeFile(manifestFile, `${JSON.stringify(raw, null, 2)}\n`)
+        const tmp = `${manifestFile}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+        await writeFile(tmp, `${JSON.stringify(raw, null, 2)}\n`)
+        try {
+          await rename(tmp, manifestFile)
+        } catch (err) {
+          await rm(tmp, { force: true }).catch(() => undefined)
+          throw err
+        }
       } catch {
         /* ignore */
       }
     })
-  }
-
-  listPluginIdsWithReleases(): string[] {
-    let entries: string[]
-    try {
-      entries = readdirSync(this.versionsDir).sort()
-    } catch {
-      return []
-    }
-    const out: string[] = []
-    for (const name of entries) {
-      if (!isSafePluginId(name)) continue
-      const idx = this.readIndex(name)
-      if (idx.releases.length > 0 || idx.takedown?.active) out.push(name)
-    }
-    return out
   }
 
   async listPluginIdsWithReleasesAsync(): Promise<string[]> {

@@ -1,17 +1,14 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
 import { randomBytes } from 'node:crypto'
-import { readdirSync, rmSync } from 'node:fs'
+import { readdirSync } from 'node:fs'
 import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   deleteBlobFilesAsync,
   listSkillFilesAsync,
-  listSkillFilesSync,
   stageFilesAsync,
-  stageFilesSync,
 } from './files-ops.ts'
 import {
-  packSkillImport,
   packSkillImportAsync,
   writeFileAtomicAsync,
   writeFileAtomicSync,
@@ -192,8 +189,7 @@ async function allocateIdFromListAsync(ctx: SkillStorageContext, base: string, i
 function blankDraftSync(ctx: SkillStorageContext): SkillRecord | undefined {
   return listSkillsSync(ctx).find((item) => {
     if (item.name !== '新技能' || item.description.trim() || item.notes.trim()) return false
-    if (!ctx.canReuseBlankDraft(item.id)) return false
-    return listSkillFilesSync(ctx, item.id).length === 0
+    return ctx.canReuseBlankDraft(item.id)
   })
 }
 
@@ -207,11 +203,15 @@ async function blankDraftAsync(ctx: SkillStorageContext): Promise<SkillRecord | 
 }
 
 export function createSkillSync(ctx: SkillStorageContext, input: SkillCreateInput): SkillRecord {
+  ctx.assertLocalFsAllowed('create')
+  if (input.files?.length) {
+    throw new Error('Sync skill creation with files[] is unsupported; use createAsync or importAsync')
+  }
   const name = String(input.name ?? '').trim() || '新技能'
   const description = String(input.description ?? '').trim()
   const notes = String(input.notes ?? '')
   const requested = trySkillId(String(input.id ?? '').trim())
-  const blank = !description && !notes.trim() && !input.files?.length && name === '新技能'
+  const blank = !description && !notes.trim() && name === '新技能'
   if (!requested && blank) {
     const existing = blankDraftSync(ctx)
     if (existing) return existing
@@ -223,32 +223,18 @@ export function createSkillSync(ctx: SkillStorageContext, input: SkillCreateInpu
     : allocateIdFromListSync(ctx, slugify(name) || 'new-skill', listSkillsSync(ctx))
   if (getSkillSync(ctx, id)) throw new Error(`skill already exists: ${id}`)
   const now = Date.now()
-  // Stage accompanying skill files BEFORE atomically publishing `<id>.md` so concurrent readers
-  // never observe a newly created skill with an incomplete file tree.
-  if (input.files?.length) stageFilesSync(ctx, id, input.files)
-  try {
-    return putSkillSync(ctx, {
-      id,
-      name,
-      description,
-      source: String(input.source ?? '').trim(),
-      tags: asStringList(input.tags),
-      emoji: String(input.emoji ?? '').trim(),
-      enabled: input.draft || !description ? false : input.enabled !== false,
-      notes,
-      createdAt: now,
-      updatedAt: now,
-    })
-  } catch (error) {
-    if (input.files?.length) {
-      try {
-        rmSync(ctx.filesDir(id), { recursive: true, force: true })
-      } catch {
-        /* ignore */
-      }
-    }
-    throw error
-  }
+  return putSkillSync(ctx, {
+    id,
+    name,
+    description,
+    source: String(input.source ?? '').trim(),
+    tags: asStringList(input.tags),
+    emoji: String(input.emoji ?? '').trim(),
+    enabled: input.draft || !description ? false : input.enabled !== false,
+    notes,
+    createdAt: now,
+    updatedAt: now,
+  })
 }
 
 export async function createSkillAsync(ctx: SkillStorageContext, input: SkillCreateInput): Promise<SkillRecord> {
@@ -271,36 +257,30 @@ export async function createSkillAsync(ctx: SkillStorageContext, input: SkillCre
   // Stage accompanying skill files BEFORE atomically publishing `<id>.md` so concurrent readers
   // never observe a newly created skill with an incomplete file tree.
   if (input.files?.length) await stageFilesAsync(ctx, id, input.files)
-  return putSkillAsync(ctx, {
-    id,
-    name,
-    description,
-    source: String(input.source ?? '').trim(),
-    tags: asStringList(input.tags),
-    emoji: String(input.emoji ?? '').trim(),
-    enabled: input.draft || !description ? false : input.enabled !== false,
-    notes,
-    createdAt: now,
-    updatedAt: now,
-  })
-}
-
-export function importSkillSync(ctx: SkillStorageContext, input: SkillImportInput): SkillRecord {
-  const packed = packSkillImport(input.files ?? [])
-  const description = String(input.description || packed.parsed.meta.description || '').trim()
-  return createSkillSync(ctx, {
-    id: trySkillId(String(input.id ?? '')) || trySkillId(packed.parsed.meta.name || '') || undefined,
-    name: input.name || packed.parsed.meta.name,
-    description,
-    source: input.source || packed.parsed.meta.source,
-    tags: input.tags,
-    emoji: input.emoji,
-    enabled: input.enabled,
-    notes: packed.notes,
-    files: packed.files,
-    // frontmatter 里带了 description 就不算草稿，即使调用方没在记录字段里给。
-    draft: input.draft ?? !description,
-  })
+  try {
+    return await putSkillAsync(ctx, {
+      id,
+      name,
+      description,
+      source: String(input.source ?? '').trim(),
+      tags: asStringList(input.tags),
+      emoji: String(input.emoji ?? '').trim(),
+      enabled: input.draft || !description ? false : input.enabled !== false,
+      notes,
+      createdAt: now,
+      updatedAt: now,
+    })
+  } catch (error) {
+    if (input.files?.length) {
+      const blob = ctx.resolveBlobStore()
+      if (blob) {
+        await deleteBlobFilesAsync(ctx, blob, id).catch(() => undefined)
+      } else if (!ctx.isCloudOrDistributed()) {
+        await rm(await ctx.filesDirAsync(id), { recursive: true, force: true }).catch(() => undefined)
+      }
+    }
+    throw error
+  }
 }
 
 export async function importSkillAsync(ctx: SkillStorageContext, input: SkillImportInput): Promise<SkillRecord> {
@@ -340,29 +320,6 @@ export async function patchSkillAsync(
   const current = await getSkillAsync(ctx, id)
   if (!current) throw new Error(`unknown skill: ${id}`)
   return putSkillAsync(ctx, applySkillPatch(current, patch), options)
-}
-
-export function removeSkillSync(ctx: SkillStorageContext, id: string): boolean {
-  ctx.assertLocalFsAllowed('remove')
-  const safeId = assertSkillId(id)
-  const file = skillFile(ctx.root, safeId)
-  const dir = join(ctx.root, safeId)
-  let removed = false
-  try {
-    rmSync(file)
-    removed = true
-  } catch {
-    /* absent */
-  }
-  try {
-    rmSync(dir, { recursive: true })
-    removed = true
-  } catch {
-    /* absent */
-  }
-  void ctx.deleteEditorContentRowAsync(safeId).catch(() => undefined)
-  ctx.removeFromListedCache(safeId)
-  return removed
 }
 
 export async function removeSkillAsync(ctx: SkillStorageContext, id: string): Promise<boolean> {

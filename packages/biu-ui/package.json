@@ -30,6 +30,7 @@
     "./render-boundary": "./src/render-boundary.tsx",
     "./clipboard": "./src/clipboard.ts",
     "./clipboard-files": "./src/clipboard-files.ts",
+    "./composer-dom": "./src/composer-dom.ts",
     "./style-tag": "./src/style-tag.ts",
     "./time-format": "./src/time-format.ts",
     "./ui-utils": "./src/ui-utils.ts",

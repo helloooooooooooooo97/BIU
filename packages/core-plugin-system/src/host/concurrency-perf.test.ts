@@ -82,28 +82,28 @@ describe('core-plugin-system concurrency & perf protections', () => {
     assert.equal(manifest.repository, 'https://github.com/acme/demo-repo')
   })
 
-  it('PluginVersionStore caches readIndex and invalidates cleanly on writes and invalidateIndex()', async () => {
+  it('PluginVersionStore caches readIndexAsync and invalidates cleanly on writes and invalidateIndex()', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'plugin-vstore-cache-'))
     try {
       const vstore = new PluginVersionStore(dir)
-      const empty1 = vstore.readIndex('demo-plugin')
-      const empty2 = vstore.readIndex('demo-plugin')
-      assert.equal(empty1, empty2, 'repeated readIndex returns cached object')
+      const empty1 = await vstore.readIndexAsync('demo-plugin')
+      const empty2 = await vstore.readIndexAsync('demo-plugin')
+      assert.equal(empty1, empty2, 'repeated readIndexAsync returns cached object')
 
       // Write takedown -> cache updates immediately
-      vstore.setTakedown('demo-plugin', true, { reason: 'policy', by: 'admin' })
-      const afterTd = vstore.readIndex('demo-plugin')
+      await vstore.setTakedownAsync('demo-plugin', true, { reason: 'policy', by: 'admin' })
+      const afterTd = await vstore.readIndexAsync('demo-plugin')
       assert.equal(afterTd.takedown?.active, true)
       assert.equal(afterTd.takedown?.reason, 'policy')
-      assert.equal(vstore.readIndex('demo-plugin'), afterTd)
+      assert.equal(await vstore.readIndexAsync('demo-plugin'), afterTd)
 
       // Update public releases -> cache updates immediately
-      vstore.setPublicRelease('demo-plugin', 'abcdef123456', true)
-      assert.deepEqual(vstore.getPublicReleaseHashes('demo-plugin'), ['abcdef123456'])
+      await vstore.setPublicReleaseAsync('demo-plugin', 'abcdef123456', true)
+      assert.deepEqual(await vstore.getPublicReleaseHashesAsync('demo-plugin'), ['abcdef123456'])
 
       // invalidateIndex forces a fresh read from disk
       vstore.invalidateIndex('demo-plugin')
-      const reloaded = vstore.readIndex('demo-plugin')
+      const reloaded = await vstore.readIndexAsync('demo-plugin')
       assert.notEqual(reloaded, afterTd)
       assert.deepEqual(reloaded.publicReleases, ['abcdef123456'])
     } finally {
@@ -212,7 +212,8 @@ describe('core-plugin-system concurrency & perf protections', () => {
       )
       await asUser('alice', () => store.pack('ws-plugin'))
 
-      // 1. isBuiltin caching & mtime refresh
+      // 1. isBuiltin & isBuiltinAsync caching & mtime refresh
+      assert.equal(await store.isBuiltinAsync('ws-plugin'), false)
       assert.equal(store.isBuiltin('ws-plugin'), false)
       assert.equal(store.isBuiltin('ws-plugin'), false)
       const manifestPath = join(dir, '.plugin-dev', 'ws-plugin', 'manifest.json')
@@ -222,6 +223,7 @@ describe('core-plugin-system concurrency & perf protections', () => {
       )
       const future = new Date(Date.now() + 5000)
       await utimes(manifestPath, future, future)
+      assert.equal(await store.isBuiltinAsync('ws-plugin'), true)
       assert.equal(store.isBuiltin('ws-plugin'), true)
       // Reset back to non-builtin for broadcast scope tests
       await writeFile(
@@ -230,6 +232,7 @@ describe('core-plugin-system concurrency & perf protections', () => {
       )
       const future2 = new Date(Date.now() + 10000)
       await utimes(manifestPath, future2, future2)
+      assert.equal(await store.isBuiltinAsync('ws-plugin'), false)
       assert.equal(store.isBuiltin('ws-plugin'), false)
 
       // Drain any pending debounced fs.watch notification from the manifest writes above before checking openPlugin broadcasts.

@@ -1,6 +1,6 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
 import type { BlobStorePort, SqlDriverPort } from '@biu/host-runtime/ports'
-import { mkdirSync, readFileSync, statSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -136,26 +136,8 @@ export class SkillStorageContext {
     return this.root
   }
 
-  filesDir(id: string) {
-    return join(this.ensureRoot(), assertSkillId(id))
-  }
-
   async filesDirAsync(id: string) {
     return join(await this.ensureRootAsync(), assertSkillId(id))
-  }
-
-  require(id: string) {
-    this.assertLocalFsAllowed('require')
-    const safeId = assertSkillId(id)
-    if (this.listed?.some((item) => item.id === safeId)) return
-    const file = skillFile(this.root, safeId)
-    let isFile = false
-    try {
-      isFile = statSync(file).isFile()
-    } catch {
-      isFile = false
-    }
-    if (!isFile) throw new Error(`unknown skill: ${id}`)
   }
 
   async requireAsync(id: string) {

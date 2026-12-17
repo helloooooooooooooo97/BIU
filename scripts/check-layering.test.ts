@@ -895,11 +895,11 @@ test('backend core isolation (Gate 7): packages/core-*/src/host/** must not impo
  * Ratchet allowlist for frontend `packages/core-*\/src/web/**` cross-core subpath imports.
  *
  * Excludes self-imports (`@biu/<same-pkg>`) and `@biu/core-pick` (shared cross-app pick primitive).
- * Locked at 6 package pairs / 29 subpaths (27 JS/TS modules + 2 CSS side-effect imports):
- * - core-channels -> core-chat (7), core-editor (1)
+ * Locked at 6 package pairs / 26 subpaths (24 JS/TS modules + 2 CSS side-effect imports):
+ * - core-channels -> core-chat (6), core-editor (1)
  * - core-chat -> core-editor (1)
- * - core-editor -> core-file-system (15)
- * - core-page -> core-editor (3)
+ * - core-editor -> core-file-system (14)
+ * - core-page -> core-editor (2)
  * - core-plugin-system -> core-editor (2)
  *
  * Auto-tightening: adding any new cross-core web import fails Gate 8, and removing an existing
@@ -908,7 +908,6 @@ test('backend core isolation (Gate 7): packages/core-*/src/host/** must not impo
 const WEB_CORE_TO_CORE_SUBPATH_ALLOWLIST: Readonly<Record<string, readonly string[]>> = {
   'core-channels': [
     '@biu/core-chat/chat-dock.css',
-    '@biu/core-chat/composer-helpers',
     '@biu/core-chat/composer-pick-node',
     '@biu/core-chat/composer-tiptap',
     '@biu/core-chat/composer.css',
@@ -922,7 +921,6 @@ const WEB_CORE_TO_CORE_SUBPATH_ALLOWLIST: Readonly<Record<string, readonly strin
   'core-editor': [
     '@biu/core-file-system/database-ui',
     '@biu/core-file-system/host-source-editor',
-    '@biu/core-file-system/mention-markup',
     '@biu/core-file-system/page-read',
     '@biu/core-file-system/person-cell',
     '@biu/core-file-system/record-layouts',
@@ -937,7 +935,6 @@ const WEB_CORE_TO_CORE_SUBPATH_ALLOWLIST: Readonly<Record<string, readonly strin
     '@biu/core-file-system/view-detail-template',
   ],
   'core-page': [
-    '@biu/core-editor/page-block-fence',
     '@biu/core-editor/page-blocks-stage',
     '@biu/core-editor/service',
   ],

@@ -12,7 +12,7 @@ import {
 } from 'react'
 import { ArrowUpIcon, AtSymbolIcon, PlusIcon } from '@heroicons/react/16/solid'
 import { EditorContent, type Editor } from '@tiptap/react'
-import { handleComposerFormDragOver } from '@biu/core-chat/composer-helpers'
+import { handleComposerFormDragOver } from '@biu/biu-ui/composer-dom'
 import { composerEditorReady } from '@biu/core-chat/composer-tiptap'
 import { useT } from '@biu/public-i18n/react'
 import { focusComposerEditor } from '@biu/web-app-shell/chat-overlay'

@@ -20,7 +20,6 @@ import type { Context } from 'cordis'
 import type { RouteContext } from '@biu/types/http'
 import {
   bearerToken,
-  loadOrCreateMcpToken,
   loadOrCreateMcpTokenAsync,
   mcpClientSnippets,
   mcpHostConfigPath,
@@ -226,14 +225,9 @@ export function applyHostServer(ctx: Context) {
     return tokenPromise
   }
 
-  if (getRuntimeCapabilities().allowLocalDiskState && !sqlDriver()) {
-    token = loadOrCreateMcpToken(path)
-    tokenLoaded = true
-  } else {
-    void ensureTokenAsync().catch((error) => {
-      console.warn('[mcp] failed to load host token', error)
-    })
-  }
+  void ensureTokenAsync().catch((error) => {
+    console.warn('[mcp] failed to load host token', error)
+  })
   let listenPort = ctx.http.config.port
   let sharePort = ctx.http.config.sharePort
 

@@ -1,7 +1,7 @@
 import { apiFetch } from '@biu/web-client/api-client'
 import { onAppEvent } from '@biu/web-client/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
-import { MENTION_KIND_PATH, parseMentionId } from '@biu/core-file-system/mention-markup'
+import { MENTION_KIND_PATH, parseMentionId } from '@biu/type-file-system/mention-markup'
 
 const MAX_MENTION_TITLES = 500
 const MENTION_BATCH_SIZE = 80
