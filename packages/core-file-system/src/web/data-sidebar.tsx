@@ -1,550 +1,42 @@
 import { writeStorageString } from '@biu/web-client/client-storage'
-import { useLocale, useT } from '@biu/public-i18n/react'
-import { FS_NAMESPACE } from './locales/index.ts'
-import { localizeSeededViewName } from '../shared/locales/index.ts'
-import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
-import {
-  ensureShellAccountStore,
-  refreshShellAccountStore,
-  useShellAccountStore,
-} from '@biu/web-app-shell/account-api'
-import { useViewerIdentity } from './authz-api.ts'
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
-import { ChatCount } from '@biu/biu-ui/chat-count'
-import { RecordIconView } from '@biu/biu-ui/record-icon'
-import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
-import {
-  ChevronDoubleLeftIcon,
-  ChevronRightIcon,
-  LockClosedIcon,
-  PlusIcon,
-  StarIcon,
-  UserGroupIcon,
-  UserIcon,
-  UsersIcon,
-} from '@heroicons/react/16/solid'
-import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
-import { SidebarRow, SidebarRowMain } from '@biu/web-session-view/sidebar-row'
-import { FSDB_CHANGE_EVENT, parseFsdbChange, type CollectionInfo, type CollectionSchema, type DbRecord } from '@biu/type-file-system'
-import { BoundedMap } from './bounded-map.ts'
-import { registerWorkspaceCache } from './workspace-client-store.ts'
-import { parentFieldKey, treeChildren } from './fields.ts'
-import { collectionNoun, type DataScope } from '../catalog-views.ts'
-import { DATA_COLLECTION_PATH, TRASH_COLLECTION_PATH, WORKSPACE_MEMBERS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
-import { isRecordTreeCollection, sortDataCollections } from './database-path.ts'
-import { rememberInspectorWorkingView } from './inspector-db-route.ts'
-import { readJson } from './db-client.ts'
-import { cancelRecordPrefetch, prefetchRecordNow, scheduleRecordPrefetch } from './record-prefetch.ts'
+import { useT } from '@biu/public-i18n/react'
+import { memo, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { ChevronDoubleLeftIcon } from '@heroicons/react/16/solid'
+import { FSDB_CHANGE_EVENT, parseFsdbChange, type CollectionInfo, type DbRecord } from '@biu/type-file-system'
+import { SidebarBrandLockup } from '@biu/public-mascot'
+import { useSidebarCollapseStore } from '@biu/web-session-view'
+import type { DataScope } from '../catalog-views.ts'
 import { paintCollectionViews } from './collection-nav.ts'
-import { canDeleteSavedView, canRemoveCollectionView, normalizeSavedView, type SavedView } from './saved-view.ts'
+import { sortDataCollections } from './database-path.ts'
+import { rememberInspectorWorkingView } from './inspector-db-route.ts'
+import { FS_NAMESPACE } from './locales/index.ts'
 import { useMemberDirectory } from './person-cell.tsx'
-import {
-  fetchViewPreview,
-  getPreviewTotalsVersion,
-  previewCacheKey,
-  whenListIdle,
-  recordPreviewEmoji,
-  recordPreviewLabel,
-  rememberPreviewTotal,
-  subscribePreviewTotals,
-  writeRecordEmoji,
-} from './sidebar-preview.ts'
+import type { SavedView } from './saved-view.ts'
+import { toggleExpandedViewKey } from './sidebar-nav.ts'
+import { useStarredRecords, useStarredViews } from './starred-storage.ts'
 import {
   activeViewStorageKey,
-  getStarredRecords,
   getStarredViews,
   getViewOrderVersion,
-  hasPulledSavedViews,
-  isRecordStarred,
-  isViewStarred,
-  loadActiveViewId,
   loadViews,
-  peekRecord,
-  persistStarredRecords,
   persistStarredViews,
   pullSavedViews,
   subscribeViewOrder,
   subscribeViews,
-  rememberRecords,
-  starredRecordEmoji,
-  starredRecordLabel,
-  toggleStarredRecord,
   toggleStarredView,
 } from './view-storage.ts'
-import { useStarredRecords, useStarredViews } from './starred-storage.ts'
-import { pickDomAttrs, recordPickKind, viewPickId } from './pick-dom.ts'
-import { toggleExpandedViewKey } from './sidebar-nav.ts'
-import { TableGlyph, ViewModeGlyph } from './nav-glyphs.tsx'
-import { getDatabaseUi } from './database-ui.ts'
-import { RecordMark, recordMarkStub } from './record-mark.tsx'
-import { SidebarBrandLockup } from '@biu/public-mascot'
-import { useSidebarCollapseStore } from '@biu/web-session-view'
+import { SidebarCollectionSections } from './data-sidebar/collection-table-rows.tsx'
+import { FavoritesSection } from './data-sidebar/favorites-section.tsx'
+import {
+  DATA_SECTION_FAV,
+  DATA_SECTION_PUBLIC,
+  DATA_SECTION_USER,
+  invalidatePreviewCacheForPath,
+} from './data-sidebar/preview-cache.ts'
+import { DataIconRail, useCloudCreatorContext } from './data-sidebar/sidebar-shared.tsx'
+import { deriveStarredEntries, useStarredHydration } from './data-sidebar/use-starred-hydration.ts'
 
-const EMPTY_RECORD_TRAIL: ReadonlySet<string> = new Set()
-
-async function readStarredRecordSafe(path: string, recordId: string): Promise<DbRecord | null> {
-  try {
-    const data = await readJson<{ value?: DbRecord }>(`/api/db/read?path=${encodeURIComponent(`${path}/${recordId}`)}`)
-    return data.value ?? null
-  } catch {
-    return null
-  }
-}
-
-async function resolveTableParentField(tablePath: string): Promise<string> {
-  for (const [key, cache] of previewCache) {
-    if (!key.startsWith(`${tablePath}\0`)) continue
-    const hit = parentFieldKey(cache.schema, cache.items)
-    if (hit) return hit
-  }
-  try {
-    const stat = await readJson<{ schema?: CollectionSchema }>(`/api/db/stat?path=${encodeURIComponent(tablePath)}`)
-    return parentFieldKey(stat.schema) ?? 'parentId'
-  } catch {
-    return 'parentId'
-  }
-}
-
-async function createChildRecordSafe(
-  tablePath: string,
-  parentId: string,
-): Promise<{ record: DbRecord | null; error?: string }> {
-  try {
-    const parentField = await resolveTableParentField(tablePath)
-    const data = await readJson<{ items?: Array<{ value?: DbRecord }> }>('/api/db/create', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ path: tablePath, records: [{ [parentField]: parentId }] }),
-    })
-    return { record: data.items?.[0]?.value ?? null }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    console.warn('[data-sidebar] createChildRecord failed', tablePath, parentId, err)
-    return { record: null, error: message }
-  }
-}
-
-const RecordEmojiBoard = lazy(() => import('@biu/biu-ui/emoji-board').then((m) => ({ default: m.RecordEmojiBoard })))
-
-const DATA_SECTION_FAV = 'fsdb.section.fav'
-const DATA_SECTION_USER = 'fsdb.section.user'
-const DATA_SECTION_PUBLIC = 'fsdb.section.public'
-
-function SectionHead({
-  label,
-  count,
-  open,
-  onToggle,
-  title,
-  testId,
-}: {
-  label: string
-  count: number
-  open?: boolean
-  onToggle?: () => void
-  title?: string
-  testId?: string
-}) {
-  return (
-    <div className="sidebar-section-head min-w-0">
-      <div className="flex min-h-8 min-w-0 flex-1 items-center">
-        {onToggle ? (
-          <button
-            type="button"
-            className="flex h-full min-w-0 flex-1 items-center gap-2 text-left text-[12px] font-bold tracking-wider"
-            aria-expanded={open}
-            title={title}
-            data-testid={testId}
-            onClick={onToggle}
-          >
-            <span className="min-w-0 flex-1 truncate tracking-normal">{label}</span>
-          </button>
-        ) : (
-          <span
-            className="flex h-full min-w-0 flex-1 items-center gap-2 text-left text-[12px] font-bold tracking-wider"
-            title={title}
-          >
-            <span className="min-w-0 flex-1 truncate tracking-normal">{label}</span>
-          </span>
-        )}
-      </div>
-      <ChatCount count={count} />
-    </div>
-  )
-}
-
-export function DataIconRail({
-  tables,
-  collectionPath,
-  onOpenTable,
-}: {
-  tables: CollectionInfo[]
-  collectionPath: string
-  onOpenTable?: (path: string, viewId?: string) => void
-}) {
-  const t = useT(FS_NAMESPACE)
-  const visible = useMemo(() => {
-    const shown = tables.filter((table) => table.view?.sidebar !== false)
-    const { user, public: publicTables, system } = sortDataCollections(shown)
-    return [...user, ...publicTables, ...system]
-  }, [tables])
-  return (
-    <nav className="fsdb-icon-rail" aria-label={t('browser.data')} data-testid="data-icon-rail">
-      {visible.map((table) => {
-        const name = collectionNoun(table)
-        const active = table.path === collectionPath
-        return (
-          <button
-            key={table.path}
-            type="button"
-            className={`fsdb-icon-rail-btn${active ? ' is-active' : ''}`}
-            title={name}
-            aria-label={name}
-            data-dock-tip={name}
-            data-dock-tip-at="e"
-            aria-current={active ? 'page' : undefined}
-            onClick={() => {
-              const listed = paintCollectionViews(table.path, tables)
-              onOpenTable?.(table.path, loadActiveViewId(table.path, listed) ?? listed[0]?.id)
-            }}
-          >
-            <TableGlyph icon={table.view?.icon} />
-          </button>
-        )
-      })}
-    </nav>
-  )
-}
-
-/** 高亮行的留白、计数和图标使用标题按钮的操作；独立按钮仍处理自己的点击。 */
-function onSidebarRowClick(event: MouseEvent<HTMLElement>) {
-  const hit = event.target
-  if (event.defaultPrevented || !(hit instanceof Element) || !event.currentTarget.contains(hit)) return
-  if (hit.closest('button, a, input, textarea, select, [contenteditable], [role="button"], [role="menuitem"]')) return
-  event.currentTarget.querySelector<HTMLButtonElement>('button.min-w-0.flex-1')?.click()
-}
-
-type CloudCreatorContext = {
-  isCloud: boolean
-  myAccountId: string
-}
-
-function useCloudCreatorContext(): CloudCreatorContext {
-  const viewer = useViewerIdentity()
-  const workspaces = useShellAccountStore((s) => s.workspaces)
-  const activeWorkspaceId = useShellAccountStore((s) => s.activeWorkspaceId)
-  const meOnline = useShellAccountStore((s) => s.me?.online === true)
-
-  useEffect(() => {
-    void ensureShellAccountStore()
-    return onAppEvent('biu:account-token', () => {
-      void refreshShellAccountStore({ fresh: true })
-    })
-  }, [])
-
-  const current = workspaces.find((w) => w.id === activeWorkspaceId)
-  return {
-    isCloud: viewer.hostOnline || meOnline || current?.location === 'cloud',
-    myAccountId: viewer.accountId,
-  }
-}
-
-type PreviewState = {
-  items: DbRecord[]
-  total: number
-  schema?: CollectionSchema
-  loading: boolean
-  error: string
-}
-
-type PreviewCache = { items: DbRecord[]; total: number; schema?: CollectionSchema }
-
-const previewCache = new BoundedMap<string, PreviewCache>(120)
-registerWorkspaceCache('data-sidebar-preview', () => {
-  previewCache.clear()
-})
-
-function buildTreeChildrenMap(rows: DbRecord[], parentKey: string): Map<string, DbRecord[]> {
-  const ids = new Set<string>()
-  for (let i = 0; i < rows.length; i += 1) ids.add(rows[i]!.id)
-  const map = new Map<string, DbRecord[]>()
-  for (let i = 0; i < rows.length; i += 1) {
-    const row = rows[i]!
-    const raw = String(row[parentKey] ?? '')
-    const parent = raw && raw !== row.id && ids.has(raw) ? raw : ''
-    let list = map.get(parent)
-    if (!list) {
-      list = []
-      map.set(parent, list)
-    }
-    list.push(row)
-  }
-  return map
-}
-
-function cachedDirectKidCount(path: string, recordId: string) {
-  for (const [key, cache] of previewCache) {
-    if (!key.startsWith(`${path}\0`)) continue
-    const parentKey = parentFieldKey(cache.schema, cache.items) ?? 'parentId'
-    return treeChildren(cache.items, parentKey, recordId).length
-  }
-  return 0
-}
-
-function ViewRecordPreview({
-  path,
-  view,
-  open,
-  recordKind,
-  tableIcon,
-  rootId,
-  onOpenRecord,
-}: {
-  path: string
-  view: SavedView
-  open: boolean
-  recordKind: string
-  tableIcon?: string
-  rootId: string
-  onOpenRecord?: (recordId: string, row?: DbRecord) => void
-}) {
-  const t = useT(FS_NAMESPACE)
-  const key = previewCacheKey(path, view)
-  const cached = previewCache.get(key)
-  const [state, setState] = useState<PreviewState>(() =>
-    cached
-      ? { items: cached.items, total: cached.total, schema: cached.schema, loading: false, error: '' }
-      : { items: [], total: 0, loading: true, error: '' },
-  )
-  const [openKids, setOpenKids] = useState<Record<string, boolean>>({})
-  const [pickerId, setPickerId] = useState<string | null>(null)
-  const [pickerAnchor, setPickerAnchor] = useState<HTMLElement | null>(null)
-  const chromeIcon = getDatabaseUi()?.chrome(path).Icon
-  const totalsVersion = useSyncExternalStore(subscribePreviewTotals, getPreviewTotalsVersion, () => 0)
-  const starredRecords = useStarredRecords()
-
-  useEffect(() => {
-    if (!open) return
-    const hit = previewCache.get(key)
-    if (hit) {
-      setState({ items: hit.items, total: hit.total, schema: hit.schema, loading: false, error: '' })
-      return
-    }
-    let cancelled = false
-    setState((prev) => ({ ...prev, loading: true, error: '' }))
-    const stop = whenListIdle(() => {
-      if (cancelled) return
-      void fetchViewPreview(path, view, 0).then(
-        (page) => {
-          if (cancelled) return
-          previewCache.set(key, { items: page.items, total: page.total, schema: page.schema })
-          rememberPreviewTotal(key, page.total)
-          setState({ items: page.items, total: page.total, schema: page.schema, loading: false, error: '' })
-        },
-        (err: unknown) => {
-          if (cancelled) return
-          setState((prev) => ({ ...prev, loading: false, error: String(err) }))
-        },
-      )
-    })
-    return () => {
-      cancelled = true
-      stop()
-    }
-  }, [key, open, path, totalsVersion, view.id, view.query, view.sortField, view.sortDir, view.filters, view.groupBy])
-
-  function saveEmoji(row: DbRecord, next: string) {
-    void writeRecordEmoji(path, row.id, next).then(
-      (emoji) => {
-        const items = state.items.map((item) => (item.id === row.id ? { ...item, emoji } : item))
-        previewCache.set(key, { items, total: state.total, schema: state.schema })
-        setState((prev) => ({ ...prev, items }))
-        setPickerId(null)
-        setPickerAnchor(null)
-        emitAppEvent(FSDB_CHANGE_EVENT)
-      },
-      (err: unknown) => {
-        const errorText = String(err)
-        setState((prev) => ({ ...prev, error: errorText }))
-      },
-    )
-  }
-
-  const parentKey = parentFieldKey(state.schema, state.items) ?? 'parentId'
-  const itemsChildrenMap = useMemo(
-    () => buildTreeChildrenMap(state.items, parentKey),
-    [parentKey, state.items],
-  )
-
-  function toggleKid(id: string) {
-    setOpenKids((prev) => ({ ...prev, [id]: !prev[id] }))
-  }
-
-  function toggleRecordStar(row: DbRecord) {
-    const label = recordPreviewLabel(row)
-    const emoji = recordPreviewEmoji(row)
-    rememberRecords(path, [{ id: row.id, label, emoji }])
-    persistStarredRecords(toggleStarredRecord(getStarredRecords(), path, row.id, { label, emoji }))
-  }
-
-  function createChild(row: DbRecord) {
-    void readJson<{ items?: Array<{ value?: DbRecord }> }>('/api/db/create', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ path, records: [{ [parentKey]: row.id }] }),
-    }).then(
-      (data) => {
-        const created = data.items?.[0]?.value
-        const items = created ? [...state.items, created] : state.items
-        const total = state.total + (created ? 1 : 0)
-        previewCache.set(key, { items, total, schema: state.schema })
-        rememberPreviewTotal(key, total)
-        setState((prev) => ({ ...prev, items, total }))
-        setOpenKids((prev) => ({ ...prev, [row.id]: true }))
-        emitAppEvent(FSDB_CHANGE_EVENT)
-        if (created?.id) onOpenRecord?.(created.id, created)
-      },
-      (err: unknown) => {
-        const errorText = String(err)
-        setState((prev) => ({ ...prev, error: errorText }))
-      },
-    )
-  }
-
-  function recordFace(row: DbRecord) {
-    const emoji = recordPreviewEmoji(row)
-    return emoji ? <RecordIconView value={emoji} className="fsdb-record-emoji" /> : <RecordMark record={row} tableIcon={tableIcon} Icon={chromeIcon} />
-  }
-
-  function emojiBoard(row: DbRecord) {
-    if (pickerId !== row.id || !pickerAnchor) return null
-    return (
-      <Suspense fallback={null}>
-        <RecordEmojiBoard
-          anchor={pickerAnchor}
-          value={recordPreviewEmoji(row)}
-          resourcePath={`${path}/${row.id}`}
-          onPick={(next) => void saveEmoji(row, next)}
-          onClear={() => void saveEmoji(row, '')}
-          onClose={() => {
-            setPickerId(null)
-            setPickerAnchor(null)
-          }}
-        />
-      </Suspense>
-    )
-  }
-
-  function openEmojiPicker(event: MouseEvent<HTMLElement>, row: DbRecord) {
-    event.preventDefault()
-    event.stopPropagation()
-    const btn = event.currentTarget
-    setPickerId((prev) => {
-      if (prev === row.id) {
-        setPickerAnchor(null)
-        return null
-      }
-      setPickerAnchor(btn)
-      return row.id
-    })
-  }
-
-  function renderRecords(
-    scope: DbRecord[],
-    parentId: string,
-    trail?: ReadonlySet<string>,
-    childrenByParent?: Map<string, DbRecord[]>,
-  ) {
-    const seen = trail ?? EMPTY_RECORD_TRAIL
-    const index =
-      childrenByParent ?? (scope === state.items ? itemsChildrenMap : buildTreeChildrenMap(scope, parentKey))
-    const rows = index.get(parentId) ?? []
-    return rows.map((row) => {
-      if (seen.has(row.id)) return null
-      const nextTrail = new Set(seen)
-      nextTrail.add(row.id)
-      const label = recordPreviewLabel(row)
-      const kids = index.get(row.id) ?? []
-      const kidCount = kids.length
-      const expanded = Boolean(openKids[row.id])
-      const starred = isRecordStarred(starredRecords, path, row.id)
-      return (
-        <div key={row.id} className="min-w-0" role="listitem">
-          <SidebarRow
-            pinned={starred}
-            onClick={onSidebarRowClick}
-            attrs={pickDomAttrs(recordKind, row.id, label)}
-            main={
-              <SidebarRowMain>
-                <button
-                  type="button"
-                  className="relative grid size-6 shrink-0 place-items-center border-0 bg-transparent p-0 text-inherit"
-                  title={expanded ? t('browser.collapseChildren') : t('browser.expandChildren')}
-                  aria-expanded={expanded}
-                  onClick={() => toggleKid(row.id)}
-                  onContextMenu={(event) => openEmojiPicker(event, row)}
-                >
-                  <span className="sidebar-rail-icon sidebar-group-fold">
-                    <span className="sidebar-group-fold-face">{recordFace(row)}</span>
-                    <span className="sidebar-group-fold-chevron">
-                      <ChevronRightIcon className={`size-4 shrink-0 opacity-80 sidebar-chevron${expanded ? ' is-open' : ''}`} />
-                    </span>
-                  </span>
-                  {emojiBoard(row)}
-                </button>
-                <button
-                  type="button"
-                  className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-left font-medium text-inherit"
-                  title={label}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    onOpenRecord?.(row.id, row)
-                  }}
-                >
-                  {label}
-                </button>
-              </SidebarRowMain>
-            }
-            trail={
-              <>
-                <ChatCount count={kidCount} title={t('sidebar.childCount', { count: kidCount })} />
-                <button
-                  type="button"
-                  className="sidebar-add"
-                  title={t('sidebar.addChildUnder', { label })}
-                  aria-label={t('sidebar.addChildUnder', { label })}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    void createChild(row)
-                  }}
-                >
-                  <PlusIcon className="size-4 shrink-0" />
-                </button>
-              </>
-            }
-            onStar={() => toggleRecordStar(row)}
-            starOn={starred}
-            starLabel={starred ? t('sidebar.unstarItem', { label }) : t('sidebar.starItem', { label })}
-            starIcon={<StarIcon className="size-4 shrink-0" />}
-          />
-          <SidebarFold open={expanded}>
-            <div className="fsdb-record-kids">{renderRecords(scope, row.id, nextTrail, index)}</div>
-          </SidebarFold>
-        </div>
-      )
-    })
-  }
-
-  return (
-    <div className="fsdb-view-preview" role="list">
-      {renderRecords(state.items, rootId)}
-      {state.loading && !state.items.length ? (
-        <div className="fsdb-view-preview-hint">{t('browser.loading')}</div>
-      ) : null}
-      {state.error ? <div className="fsdb-view-preview-hint">{state.error}</div> : null}
-    </div>
-  )
-}
+export { DataIconRail }
 
 export const DataSidebar = memo(function DataSidebar({
   tables,
@@ -577,11 +69,12 @@ export const DataSidebar = memo(function DataSidebar({
   onCollapse?: () => void
   framed?: boolean
 }) {
-  const locale = useLocale()
   const t = useT(FS_NAMESPACE)
   const { listedTables, userTables, publicTables, systemTables } = useMemo(() => {
     const visible = tables.filter((table) => table.view?.sidebar !== false)
-    const raw = visible.length ? visible : ([{ path: collectionPath, label: title, view: { title } }] as CollectionInfo[])
+    const raw = visible.length
+      ? visible
+      : ([{ path: collectionPath, label: title, view: { title } }] as CollectionInfo[])
     const { user, public: pub, system } = sortDataCollections(raw)
     return {
       listedTables: [...user, ...pub, ...system],
@@ -590,8 +83,8 @@ export const DataSidebar = memo(function DataSidebar({
       systemTables: system,
     }
   }, [collectionPath, tables, title])
+
   const [openTables, setOpenTables] = useState<Record<string, boolean>>({})
-  const [sidebarCreateError, setSidebarCreateError] = useState<string | null>(null)
   const toggleTableOpen = (tableStateKey: string) => {
     setOpenTables((prev) => ({ ...prev, [tableStateKey]: !prev[tableStateKey] }))
   }
@@ -600,6 +93,7 @@ export const DataSidebar = memo(function DataSidebar({
     if (!pendingPick) return
     if (pendingPick.path === collectionPath && pendingPick.viewId === activeViewId) setPendingPick(null)
   }, [activeViewId, collectionPath, pendingPick])
+
   const litPath = pendingPick?.path ?? collectionPath
   const litViewId = pendingPick?.viewId ?? activeViewId
   const viewOrderVersion = useSyncExternalStore(subscribeViewOrder, getViewOrderVersion, () => 0)
@@ -615,6 +109,7 @@ export const DataSidebar = memo(function DataSidebar({
   const [viewsTick, setViewsTick] = useState(0)
   const tablePathsKey = listedTables.map((table) => table.path).join('\0')
   const starredPathsKey = starredViews.map((item) => `${item.path}\0${item.viewId}`).join('\n')
+
   useEffect(() => {
     const paths = tablePathsKey.split('\0').filter(Boolean)
     const starredPaths = [...new Set(starredViews.map((item) => item.path).filter(Boolean))]
@@ -634,7 +129,9 @@ export const DataSidebar = memo(function DataSidebar({
       live = false
     }
   }, [starredPathsKey, tablePathsKey])
+
   useEffect(() => subscribeViews(() => setViewsTick((n) => n + 1)), [])
+
   useEffect(() => {
     const onChange = (event: Event) => {
       const change = parseFsdbChange(event)
@@ -652,21 +149,7 @@ export const DataSidebar = memo(function DataSidebar({
         return
       }
       const changedPath = 'path' in change ? (change.path ?? '') : ''
-      if (!changedPath) {
-        previewCache.clear()
-      } else {
-        for (const key of [...previewCache.keys()]) {
-          const tablePath = key.split('\0')[0] ?? ''
-          if (
-            !tablePath ||
-            changedPath === tablePath ||
-            changedPath.startsWith(`${tablePath}/`) ||
-            (tablePath === DATA_COLLECTION_PATH && !changedPath.startsWith(TRASH_COLLECTION_PATH))
-          ) {
-            previewCache.delete(key)
-          }
-        }
-      }
+      invalidatePreviewCacheForPath(changedPath)
     }
     window.addEventListener(FSDB_CHANGE_EVENT, onChange)
     return () => window.removeEventListener(FSDB_CHANGE_EVENT, onChange)
@@ -692,157 +175,26 @@ export const DataSidebar = memo(function DataSidebar({
     return paintCollectionViews(path, tables, user)
   }
 
-  const viewsForRef = useRef(viewsFor)
-  useLayoutEffect(() => {
-    viewsForRef.current = viewsFor
+  const { starredRows, starredRecordRows } = deriveStarredEntries({
+    listedTables,
+    starredViews,
+    starredRecords,
+    viewsFor,
   })
 
-  const starredRows = starredViews.flatMap((item) => {
-    const table = listedTables.find((row) => row.path === item.path)
-    if (!table) return []
-    const listedView = viewsFor(item.path).find((row) => row.id === item.viewId)
-    const storedName = String(item.name ?? '').trim()
-    if (!listedView && (hasPulledSavedViews(item.path) || !storedName)) return []
-    const view = listedView ?? normalizeSavedView({
-      id: item.viewId,
-      name: storedName,
-      mode: 'table',
-      sortField: 'title',
-      sortDir: 'asc',
-      filters: {},
-      columns: [],
-    })
-    return [{ table, view }]
+  useStarredHydration({
+    favOpen,
+    listedTables,
+    starredPathsKey,
+    starredRecords,
+    starredRecordRows,
+    views,
+    viewsTick,
+    viewsFor,
   })
-  useEffect(() => {
-    const current = getStarredViews()
-    if (!current.length) return
-    const next = current.filter((item) => {
-      if (!hasPulledSavedViews(item.path)) return true
-      if (!listedTables.some((row) => row.path === item.path)) return true
-      return viewsFor(item.path).some((row) => row.id === item.viewId)
-    })
-    if (next.length !== current.length) persistStarredViews(next)
-  }, [listedTables, starredPathsKey, views, viewsTick])
-  const starredRecordRows = starredRecords.flatMap((item) => {
-    const table = listedTables.find((row) => row.path === item.path)
-    if (!table) return []
-    return [{ table, item }]
-  })
-  const favCount = starredRows.length + starredRecordRows.length
-
-  useEffect(() => {
-    let cancelled = false
-    const stop = whenListIdle(() => {
-      if (cancelled) return
-      void Promise.all(
-        starredRecords.map(async (item) => {
-          if (item.label || peekRecord(item.path, item.recordId)?.label) {
-            if (item.label) rememberRecords(item.path, [{ id: item.recordId, label: item.label, emoji: item.emoji }])
-            return
-          }
-          const row = await readStarredRecordSafe(item.path, item.recordId)
-          if (cancelled || !row?.id) return
-          const label = recordPreviewLabel(row)
-          const emoji = recordPreviewEmoji(row)
-          rememberRecords(item.path, [{ id: row.id, label, emoji, mascot: row.mascot }])
-          persistStarredRecords(
-            getStarredRecords().map((entry) =>
-              entry.path === item.path && entry.recordId === item.recordId ? { ...entry, label, emoji } : entry,
-            ),
-          )
-        }),
-      )
-    })
-    return () => {
-      cancelled = true
-      stop()
-    }
-  }, [starredRecords])
 
   const { isCloud: isCloudSpace, myAccountId } = useCloudCreatorContext()
   const membersById = useMemberDirectory(isCloudSpace)
-
-  const renderViewStatusIcons = (view: SavedView, tablePath: string) => {
-    if (!isCloudSpace && !view.locked) return null
-    const scope = view.shareScope ?? 'workspace'
-    const isMembersCol = normalizeCollectionPath(tablePath) === WORKSPACE_MEMBERS_COLLECTION_PATH
-    const creatorId = view.createdBy?.trim()
-    const sharedByOther = Boolean(scope === 'shared' && creatorId && myAccountId && creatorId !== myAccountId)
-    const creatorName = sharedByOther ? (membersById.get(creatorId!)?.name || creatorId!.slice(0, 8)) : ''
-    const baseTip =
-      scope === 'personal'
-        ? t('sidebar.viewPersonalTip')
-        : scope === 'shared'
-          ? sharedByOther
-            ? t('sidebar.viewSharedByTip', { name: creatorName })
-            : t('sidebar.viewSharedTip')
-          : t('sidebar.viewWorkspaceTip')
-    const lockTip = view.locked
-      ? isMembersCol
-        ? t('sidebar.viewLockedMembersSuffix')
-        : t('sidebar.viewLockedSuffix')
-      : ''
-    const fullTip = `${baseTip}${lockTip}`
-    const ScopeIcon = scope === 'personal' ? UserIcon : scope === 'shared' ? UsersIcon : UserGroupIcon
-    return (
-      <span
-        className="sidebar-view-status inline-flex shrink-0 items-center text-(--biu-color-text-muted)"
-        data-testid="sidebar-view-status"
-        data-scope={scope}
-        data-locked={view.locked ? '1' : '0'}
-        title={fullTip}
-        aria-label={fullTip}
-      >
-        {view.locked ? (
-          <span className="inline-grid size-6 shrink-0 place-items-center" aria-hidden>
-            <LockClosedIcon aria-hidden className="size-4 shrink-0" />
-          </span>
-        ) : null}
-        {isCloudSpace ? (
-          <span className="inline-grid size-6 shrink-0 place-items-center" aria-hidden>
-            <ScopeIcon aria-hidden className="size-4 shrink-0" />
-          </span>
-        ) : null}
-      </span>
-    )
-  }
-
-  const starredTreePreviewKey = starredRecordRows
-    .filter(({ table }) => isRecordTreeCollection(table.path))
-    .map(({ table }) => table.path)
-    .sort()
-    .join('|')
-
-  useEffect(() => {
-    if (!favOpen || !starredTreePreviewKey) return
-    let cancelled = false
-    const paths = starredTreePreviewKey.split('|')
-    const stop = whenListIdle(() => {
-      if (cancelled) return
-      void Promise.all(
-        paths.map((path) => {
-          const listed = viewsForRef.current(path)
-          const view = listed.find((row) => row.id === 'all') ?? listed[0]
-          if (!view) return Promise.resolve()
-          const key = previewCacheKey(path, view)
-          if (previewCache.get(key)?.items.length) return Promise.resolve()
-          return fetchViewPreview(path, view, 0).then(
-            (page) => {
-              if (cancelled) return
-              previewCache.set(key, { items: page.items, total: page.total, schema: page.schema })
-              rememberPreviewTotal(key, page.total)
-            },
-            () => undefined,
-          )
-        }),
-      )
-    })
-    return () => {
-      cancelled = true
-      stop()
-    }
-  }, [favOpen, starredTreePreviewKey])
 
   function toggleStar(path: string, viewId: string) {
     const view = viewsFor(path).find((item) => item.id === viewId)
@@ -859,8 +211,7 @@ export const DataSidebar = memo(function DataSidebar({
     rememberInspectorWorkingView(path, viewId)
     if (path === collectionPath) {
       const view =
-        loadViews(path).find((item) => item.id === viewId) ??
-        viewsFor(path).find((item) => item.id === viewId)
+        loadViews(path).find((item) => item.id === viewId) ?? viewsFor(path).find((item) => item.id === viewId)
       if (view) onApplyView(view)
     }
     onOpenTable?.(path, viewId)
@@ -881,352 +232,58 @@ export const DataSidebar = memo(function DataSidebar({
     onOpenTable?.(path, viewId)
   }
 
-  function viewRowDelete(path: string, view: SavedView, listed: SavedView[]) {
-    if (view.ephemeral || !canDeleteSavedView(view) || !canRemoveCollectionView(listed, view)) return undefined
-    return () => onDeleteView(view, path)
-  }
-
-  function renderTableRows(rows: CollectionInfo[], group: 'user' | 'system' | 'public' = 'system') {
-    return rows.map((table) => {
-      const name = collectionNoun(table)
-      const tableStateKey = `${group}:${table.path}`
-      const open = openTables[tableStateKey] ?? false
-      const listed = viewsFor(table.path)
-      const tableActive = table.path === litPath
-      return (
-        <div key={`${group}:${table.path}`} className="flex min-w-0 flex-col gap-px" data-collection-kind={group}>
-          <div
-            className={`sidebar-group-head${tableActive ? ' is-active' : ''}`}
-            aria-current={tableActive ? 'page' : undefined}
-            onClick={onSidebarRowClick}
-          >
-            <div
-              className="flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md text-left text-[14px] font-medium tracking-normal text-inherit"
-              title={name}
-              aria-expanded={open}
-              {...pickDomAttrs('collection', table.path, name, { path: table.path })}
-            >
-              <button
-                type="button"
-                className="grid size-6 shrink-0 place-items-center border-0 bg-transparent p-0 text-inherit"
-                title={open ? t('sidebar.collapseTable', { name }) : t('sidebar.expandTable', { name })}
-                aria-label={open ? t('sidebar.collapseTable', { name }) : t('sidebar.expandTable', { name })}
-                aria-expanded={open}
-                data-testid={`sidebar-toggle-table-${table.path}`}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  toggleTableOpen(tableStateKey)
-                }}
-              >
-                <span className="sidebar-rail-icon sidebar-group-fold">
-                  <span className="sidebar-group-fold-face">
-                    <TableGlyph icon={table.view?.icon} />
-                  </span>
-                  <span className="sidebar-group-fold-chevron">
-                    <ChevronRightIcon className={`size-4 shrink-0 opacity-80 sidebar-chevron${open ? ' is-open' : ''}`} />
-                  </span>
-                </span>
-              </button>
-              <button
-                type="button"
-                className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-left font-medium text-inherit outline-none hover:text-(--biu-color-text) focus-visible:ring-1 focus-visible:ring-(--biu-color-border)"
-                onClick={() =>
-                  revealTable(
-                    tableStateKey,
-                    table.path,
-                    loadActiveViewId(table.path, listed) ?? listed[0]?.id,
-                  )
-                }
-              >
-                {name}
-              </button>
-            </div>
-            <ChatCount count={listed.length} />
-            <button
-              type="button"
-              className="sidebar-add"
-              title={t('sidebar.addViewUnder', { name })}
-              aria-label={t('sidebar.addViewUnder', { name })}
-              data-testid={`sidebar-add-view-${table.path}`}
-              onClick={(event) => {
-                event.stopPropagation()
-                setOpenTables((prev) => ({ ...prev, [tableStateKey]: true }))
-                onAddView(table.path)
-              }}
-            >
-              <PlusIcon className="size-4 shrink-0" />
-            </button>
-          </div>
-          <SidebarFold open={open} className="sidebar-session-list min-w-0">
-            {listed.map((view) => {
-              const starred = isViewStarred(starredViews, table.path, view.id)
-              const active = table.path === litPath && view.id === litViewId
-              return (
-                <div key={view.id} className="min-w-0">
-                  <SidebarRow
-                    active={active}
-                    pinned={starred}
-                    onClick={onSidebarRowClick}
-                    attrs={pickDomAttrs('view', viewPickId(table.path, view.id), view.name, { path: table.path })}
-                    main={
-                      <SidebarRowMain>
-                        <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
-                          <ViewModeGlyph mode={view.mode} />
-                        </span>
-                        <button
-                          type="button"
-                          className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-left font-medium text-inherit"
-                          onClick={() => openView(table.path, view.id)}
-                        >
-                          {localizeSeededViewName(view.name, table.path, view.id, locale)}
-                        </button>
-                      </SidebarRowMain>
-                    }
-                    trail={renderViewStatusIcons(view, table.path)}
-                    onDelete={viewRowDelete(table.path, view, listed)}
-                    deleteLabel={t('sidebar.deleteItem', { label: view.name })}
-                    deleteIcon={<TrashGlyph className="size-4 shrink-0" />}
-                    onStar={() => toggleStar(table.path, view.id)}
-                    starOn={starred}
-                    starLabel={starred ? t('sidebar.unstarItem', { label: view.name }) : t('sidebar.starItem', { label: view.name })}
-                    starIcon={<StarIcon className="size-4 shrink-0" />}
-                  />
-                </div>
-              )
-            })}
-          </SidebarFold>
-        </div>
-      )
-    })
+  function addViewForTable(tableStateKey: string, path: string) {
+    setOpenTables((prev) => ({ ...prev, [tableStateKey]: true }))
+    onAddView(path)
   }
 
   const body = (
-      <div className="fsdb-views-full min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
-        <div className="mt-2 space-y-1.5">
-          {favCount ? (
-            <section className="min-w-0">
-              <SectionHead label={t('sidebar.favorites')} count={favCount} open={favOpen} onToggle={() => toggleSection(DATA_SECTION_FAV)} />
-              <SidebarFold open={favOpen}>
-                <div className="min-w-0 pt-0.5">
-                  {starredRecordRows.map(({ table, item }) => {
-                    const tableName = collectionNoun(table)
-                    const label = starredRecordLabel(item)
-                    const emoji = starredRecordEmoji(item)
-                    const chromeIcon = getDatabaseUi()?.chrome(table.path).Icon
-                    const view = viewsFor(table.path).find((row) => row.id === 'all') ?? viewsFor(table.path)[0]
-                    const nested = isRecordTreeCollection(table.path)
-                    const previewKey = `star-record:${table.path}:${item.recordId}`
-                    const expanded = expandedViewKey === previewKey
-                    const kidCount = nested ? cachedDirectKidCount(table.path, item.recordId) : 0
-                    const face = (
-                      <RecordMark
-                        record={recordMarkStub({ id: item.recordId, emoji, mascot: peekRecord(table.path, item.recordId)?.mascot })}
-                        tableIcon={table.view?.icon}
-                        Icon={chromeIcon}
-                      />
-                    )
-                    return (
-                      <div key={previewKey} className="min-w-0">
-                        <SidebarRow
-                          pinned
-                          onClick={onSidebarRowClick}
-                          attrs={pickDomAttrs(recordPickKind(table.view?.moduleId || table.id), item.recordId, label)}
-                          main={
-                            <SidebarRowMain>
-                              {nested ? (
-                                <button
-                                  type="button"
-                                  className="relative grid size-6 shrink-0 place-items-center border-0 bg-transparent p-0 text-inherit"
-                                  title={expanded ? t('browser.collapseChildren') : t('browser.expandChildren')}
-                                  aria-expanded={expanded}
-                                  onClick={() => toggleViewPreview(previewKey)}
-                                >
-                                  <span className="sidebar-rail-icon sidebar-group-fold">
-                                    <span className="sidebar-group-fold-face">{face}</span>
-                                    <span className="sidebar-group-fold-chevron">
-                                      <ChevronRightIcon className={`size-4 shrink-0 opacity-80 sidebar-chevron${expanded ? ' is-open' : ''}`} />
-                                    </span>
-                                  </span>
-                                </button>
-                              ) : (
-                                <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
-                                  {face}
-                                </span>
-                              )}
-                              <button
-                                type="button"
-                                className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-left font-medium text-inherit"
-                                title={label}
-                                onPointerEnter={() => scheduleRecordPrefetch(`${table.path}/${item.recordId}`)}
-                                onPointerLeave={() => cancelRecordPrefetch(`${table.path}/${item.recordId}`)}
-                                onPointerDown={() => prefetchRecordNow(`${table.path}/${item.recordId}`)}
-                                onClick={() => {
-                                  if (!view) return
-                                  openRecord(table.path, view, item.recordId, {
-                                    id: item.recordId,
-                                    title: label,
-                                    emoji,
-                                  })
-                                }}
-                              >
-                                {label}
-                              </button>
-                            </SidebarRowMain>
-                          }
-                          trail={
-                            <>
-                              {nested ? <ChatCount count={kidCount} title={t('sidebar.childCount', { count: kidCount })} /> : null}
-                              <span className="sidebar-trail-icon" title={tableName} aria-label={tableName}>
-                                <TableGlyph icon={table.view?.icon} />
-                              </span>
-                              {nested ? (
-                                <button
-                                  type="button"
-                                  className="sidebar-add"
-                                  title={t('sidebar.addChildUnder', { label })}
-                                  aria-label={t('sidebar.addChildUnder', { label })}
-                                  onClick={(event) => {
-                                    event.stopPropagation()
-                                    setSidebarCreateError(null)
-                                    void (async () => {
-                                      const { record: created, error } = await createChildRecordSafe(table.path, item.recordId)
-                                      if (!created) {
-                                        if (error) setSidebarCreateError(error)
-                                        return
-                                      }
-                                      for (const key of [...previewCache.keys()]) {
-                                        if (key.startsWith(`${table.path}\0`)) previewCache.delete(key)
-                                      }
-                                      emitAppEvent(FSDB_CHANGE_EVENT)
-                                      if (expandedViewKey !== previewKey) toggleViewPreview(previewKey)
-                                      if (created.id && view) openRecord(table.path, view, created.id, created)
-                                    })()
-                                  }}
-                                >
-                                  <PlusIcon className="size-4 shrink-0" />
-                                </button>
-                              ) : null}
-                            </>
-                          }
-                          onStar={() => persistStarredRecords(toggleStarredRecord(getStarredRecords(), table.path, item.recordId))}
-                          starOn
-                          starLabel={t('sidebar.unstarItem', { label })}
-                          starIcon={<StarIcon className="size-4 shrink-0" />}
-                        />
-                        {nested && view ? (
-                          <SidebarFold open={expanded}>
-                            <ViewRecordPreview
-                              path={table.path}
-                              view={view}
-                              open={expanded}
-                              rootId={item.recordId}
-                              recordKind={recordPickKind(table.view?.moduleId || table.id)}
-                              tableIcon={table.view?.icon}
-                              onOpenRecord={(id, row) => openRecord(table.path, view, id, row)}
-                            />
-                          </SidebarFold>
-                        ) : null}
-                      </div>
-                    )
-                  })}
-                  {sidebarCreateError ? (
-                    <div className="fsdb-view-preview-hint" role="alert">
-                      {sidebarCreateError}
-                    </div>
-                  ) : null}
-                  {starredRows.map(({ table, view }) => {
-                    const tableName = collectionNoun(table)
-                    const active = table.path === litPath && view.id === litViewId
-                    const previewKey = `star:${table.path}:${view.id}`
-                    return (
-                      <div key={previewKey} className="min-w-0">
-                        <SidebarRow
-                          active={active}
-                          pinned
-                          onClick={onSidebarRowClick}
-                          attrs={pickDomAttrs('view', viewPickId(table.path, view.id), view.name, { path: table.path })}
-                          main={
-                            <SidebarRowMain>
-                              <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
-                                <ViewModeGlyph mode={view.mode} />
-                              </span>
-                              <button
-                                type="button"
-                                className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-left font-medium text-inherit"
-                                onClick={() => openView(table.path, view.id)}
-                              >
-                                {localizeSeededViewName(view.name, table.path, view.id, locale)}
-                              </button>
-                            </SidebarRowMain>
-                          }
-                          trail={
-                            <>
-                              {renderViewStatusIcons(view, table.path)}
-                              <span className="sidebar-trail-icon" title={tableName} aria-label={tableName}>
-                                <TableGlyph icon={table.view?.icon} />
-                              </span>
-                            </>
-                          }
-                          onDelete={viewRowDelete(table.path, view, viewsFor(table.path))}
-                          deleteLabel={t('sidebar.deleteItem', { label: view.name })}
-                          deleteIcon={<TrashGlyph className="size-4 shrink-0" />}
-                          onStar={() => toggleStar(table.path, view.id)}
-                          starOn
-                          starLabel={t('sidebar.unstarItem', { label: view.name })}
-                          starIcon={<StarIcon className="size-4 shrink-0" />}
-                        />
-                      </div>
-                    )
-                  })}
-                </div>
-              </SidebarFold>
-            </section>
-          ) : null}
+    <div className="fsdb-views-full min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
+      <div className="mt-2 space-y-1.5">
+        <FavoritesSection
+          favOpen={favOpen}
+          onToggleFavOpen={() => toggleSection(DATA_SECTION_FAV)}
+          starredRecordRows={starredRecordRows}
+          starredRows={starredRows}
+          litPath={litPath}
+          litViewId={litViewId}
+          expandedViewKey={expandedViewKey}
+          isCloudSpace={isCloudSpace}
+          myAccountId={myAccountId}
+          membersById={membersById}
+          viewsFor={viewsFor}
+          onToggleViewPreview={toggleViewPreview}
+          onOpenRecord={openRecord}
+          onOpenView={openView}
+          onDeleteView={onDeleteView}
+          onToggleStar={toggleStar}
+        />
 
-          <section className="min-w-0">
-            <SectionHead
-              label={t('sidebar.coreData')}
-              count={userTables.length}
-              open={userOpen}
-              title={t('sidebar.toggleCoreData')}
-              testId="sidebar-user-home"
-              onToggle={() => toggleSection(DATA_SECTION_USER)}
-            />
-            <SidebarFold open={userOpen}>
-              <div className="flex min-w-0 flex-col gap-px" data-testid="sidebar-user-collections">
-                {userTables.length ? renderTableRows(userTables, 'user') : (
-                  <div className="px-1 py-1 text-[12px] text-(--biu-color-text-subtle)">{t('sidebar.noCoreData')}</div>
-                )}
-              </div>
-            </SidebarFold>
-          </section>
-
-          <section className="min-w-0">
-            <SectionHead
-              label={t('sidebar.publicData')}
-              count={publicTables.length}
-              open={publicOpen}
-              title={t('sidebar.togglePublicData')}
-              testId="sidebar-public-home"
-              onToggle={() => toggleSection(DATA_SECTION_PUBLIC)}
-            />
-            <SidebarFold open={publicOpen}>
-              <div className="flex min-w-0 flex-col gap-px" data-testid="sidebar-public-collections">
-                {publicTables.length ? renderTableRows(publicTables, 'public') : (
-                  <div className="px-1 py-1 text-[12px] text-(--biu-color-text-subtle)">{t('sidebar.noPublicData')}</div>
-                )}
-              </div>
-            </SidebarFold>
-          </section>
-
-          <section className="min-w-0">
-            <SectionHead label={t('sidebar.systemData')} count={systemTables.length} title={t('sidebar.systemDataTip')} />
-            <div className="flex min-w-0 flex-col gap-px" data-testid="sidebar-system-collections">
-              {renderTableRows(systemTables)}
-            </div>
-          </section>
-        </div>
+        <SidebarCollectionSections
+          userTables={userTables}
+          publicTables={publicTables}
+          systemTables={systemTables}
+          userOpen={userOpen}
+          publicOpen={publicOpen}
+          onToggleUserOpen={() => toggleSection(DATA_SECTION_USER)}
+          onTogglePublicOpen={() => toggleSection(DATA_SECTION_PUBLIC)}
+          openTables={openTables}
+          litPath={litPath}
+          litViewId={litViewId}
+          starredViews={starredViews}
+          isCloudSpace={isCloudSpace}
+          myAccountId={myAccountId}
+          membersById={membersById}
+          viewsFor={viewsFor}
+          onToggleTableOpen={toggleTableOpen}
+          onRevealTable={revealTable}
+          onAddViewForTable={addViewForTable}
+          onOpenView={openView}
+          onDeleteView={onDeleteView}
+          onToggleStar={toggleStar}
+        />
       </div>
+    </div>
   )
 
   const rail = <DataIconRail tables={listedTables} collectionPath={collectionPath} onOpenTable={onOpenTable} />
