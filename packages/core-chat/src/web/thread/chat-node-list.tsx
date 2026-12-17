@@ -181,10 +181,9 @@ export const ChatNodeList = memo(function ChatNodeList({
               ref={measureElement}
               style={{
                 position: 'absolute',
-                top: 0,
+                top: `${virtualRow.start}px`,
                 left: 0,
                 width: '100%',
-                transform: `translateY(${virtualRow.start}px)`,
                 paddingBottom: virtualRow.index < turns.length - 1 ? 'var(--biu-chat-gap)' : undefined,
               }}
             >

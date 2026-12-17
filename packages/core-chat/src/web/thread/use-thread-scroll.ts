@@ -198,9 +198,18 @@ export function useThreadScroll({
     followAnchorRef.current = latestUserId
     followHintsCacheRef.current = null
     if (!parent) return
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(latestUserId) : latestUserId
+    if (
+      !parent.querySelector(`[data-turn-anchor="${escaped}"]`) &&
+      virtualScrollToRef.current &&
+      mountedTurns.length > 0
+    ) {
+      virtualScrollToRef.current(mountedTurns.length - 1, { align: 'start' })
+    }
     followedUserRef.current = latestUserId
     applyFollow(parent)
-  }, [pending, latestUserId, scrollEpoch, applyFollow])
+  }, [pending, latestUserId, scrollEpoch, mountedTurns.length, applyFollow])
 
   useEffect(() => {
     const parent = scrollRef.current
@@ -354,7 +363,7 @@ export function useThreadScroll({
   const lastNode = mountedTurns.at(-1)?.at(-1)
   const stickKey =
     lastNode?.kind === 'reply' && lastNode.streaming
-      ? `${lastNode.id}:${Math.floor(streamingTailLength(lastNode) / 96)}:1`
+      ? `${lastNode.id}:${lastNode.parts.length}:${Math.floor(streamingTailLength(lastNode) / 96)}:1`
       : `${mountedTurns.length}:${pending ? 1 : 0}:${error ?? ''}`
 
   useLayoutEffect(() => {

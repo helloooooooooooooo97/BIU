@@ -4,6 +4,7 @@ import type { IncomingMessage } from 'node:http'
 import { test } from 'vitest'
 import { Context } from 'cordis'
 import { HttpService, maxBodyBytesForPath, PayloadTooLargeError, readBody } from './index.ts'
+import { authenticateSocket } from './http-ws-auth.ts'
 
 function fakeRequest(chunks: Buffer[]): IncomingMessage {
   const emitter = new EventEmitter() as IncomingMessage
@@ -110,4 +111,30 @@ test('broadcast uses tenant indexes with zero synchronous SQLite lookups on hot 
   assert.deepEqual(bob.getClosed(), { code: 4403, reason: 'membership revoked' })
   assert.equal(alice.getClosed(), null)
   assert.equal(carol.getClosed(), null)
+})
+
+test('authenticateSocket returns 4401 in desktop mode when account store is active and workspaceId has no account credentials', async () => {
+  const ctx = new Context()
+  ctx.provide('account' as never)
+  ctx.set('account' as never, {
+    store: {
+      accountByTokenAsync: async (token: string) => (token === 'valid-tok' ? { id: 'acc-1' } : null),
+      isMemberAsync: async () => true,
+    },
+  } as never)
+  const reqNoCreds = {
+    url: '/ws?workspaceId=ws-local',
+    headers: {},
+  } as unknown as IncomingMessage
+  const denied = await authenticateSocket(ctx, reqNoCreds)
+  assert.equal(denied.error, 4401)
+
+  const reqWithToken = {
+    url: '/ws?workspaceId=ws-local&token=valid-tok',
+    headers: {},
+  } as unknown as IncomingMessage
+  const allowed = await authenticateSocket(ctx, reqWithToken)
+  assert.equal(allowed.error, 0)
+  assert.equal(allowed.accountId, 'acc-1')
+  assert.equal(allowed.workspaceId, 'ws-local')
 })

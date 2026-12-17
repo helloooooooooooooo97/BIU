@@ -465,6 +465,7 @@ export class SnapshotService extends Service {
     }
     const isTest = import.meta.env.MODE === 'test'
     let useSameOriginTicket = false
+    let sameOriginTicketAttempted = false
     try {
       const ws = new ReconnectingWebSocket(
         async () => {
@@ -483,6 +484,7 @@ export class SnapshotService extends Service {
           }
           const qs = params.toString()
           const wsPath = qs ? `/ws?${qs}` : '/ws'
+          if (useSameOriginTicket) sameOriginTicketAttempted = true
           return resolveWorkspaceWsUrl(wsPath, { preview, sameOriginTicket: useSameOriginTicket })
         },
         undefined,
@@ -493,9 +495,10 @@ export class SnapshotService extends Service {
           ...(isTest ? { maxRetries: 0 } : {}),
           shouldReconnectOnClose: (event) => {
             if (this.disposed || this.authStopped) return false
-            // Same-origin HTTP localhost in Safari/WebKit drops `; Secure` cookies on WS upgrade:
-            // if a Bearer token exists, retry once with a single-use wsTicket before giving up.
-            if (event.code === 4401 && !useSameOriginTicket && !isTest && hasAccountToken()) {
+            // Same-origin HTTP localhost in Safari/WebKit (or desktop mode without cookies)
+            // drops cookies on WS upgrade: if a Bearer token exists, retry once with a
+            // single-use wsTicket before giving up.
+            if (event.code === 4401 && !sameOriginTicketAttempted && !isTest && hasAccountToken()) {
               useSameOriginTicket = true
               return true
             }
@@ -677,6 +680,11 @@ export class SnapshotService extends Service {
       }
       ws.onclose = (event) => {
         if (this.socket !== ws) return
+        if (event.code === 4401 && !sameOriginTicketAttempted && !isTest && hasAccountToken()) {
+          useSameOriginTicket = true
+          this.lastDisconnectAt = Date.now()
+          return
+        }
         if (event.code === 4401 || event.code === 4403) {
           this.authStopped = true
           this.socket = null
