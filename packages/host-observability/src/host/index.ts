@@ -440,7 +440,7 @@ export function apply(ctx: Context, config?: ObservabilityServiceOptions): void 
     }, 'observability.worker-metrics')
   }
   ctx.inject(['http'], (httpCtx) => {
-    void stopWorkerServer()
+    void stopWorkerServer()?.catch(() => undefined)
     const http = httpCtx.get('http' as never) as HttpRouteRegistrar | undefined
     if (http) registerObservabilityRoutes(httpCtx, http, obs)
   })

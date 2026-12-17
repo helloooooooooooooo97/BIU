@@ -49,9 +49,11 @@ export class PluginOpLockRegistry {
       () => undefined,
     )
     this.locks.set(id, tail)
-    void tail.finally(() => {
-      if (this.locks.get(id) === tail) this.locks.delete(id)
-    })
+    void tail
+      .finally(() => {
+        if (this.locks.get(id) === tail) this.locks.delete(id)
+      })
+      .catch(() => undefined)
     return next
   }
 }

@@ -144,7 +144,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
         } else if (!forceRefresh && (localCachedCloud.length > 0 || (memCached && memCached.workspaces.length > 0))) {
           cloud = memCached && memCached.workspaces.length > 0 ? memCached.workspaces : localCachedCloud
           cloudUnavailable = memCached?.unavailable ?? false
-          void fetchCloudWorkspaces(cloud, true)
+          void fetchCloudWorkspaces(cloud, true).catch(() => undefined)
         } else {
           cloud = localCachedCloud
           const fresh = await fetchCloudWorkspaces(localCachedCloud, false)

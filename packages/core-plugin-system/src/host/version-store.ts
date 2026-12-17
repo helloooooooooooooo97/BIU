@@ -200,9 +200,11 @@ export class PluginVersionStore {
       () => undefined,
     )
     this.pluginLocks.set(pluginId, tail)
-    void tail.finally(() => {
-      if (this.pluginLocks.get(pluginId) === tail) this.pluginLocks.delete(pluginId)
-    })
+    void tail
+      .finally(() => {
+        if (this.pluginLocks.get(pluginId) === tail) this.pluginLocks.delete(pluginId)
+      })
+      .catch(() => undefined)
     return next
   }
 

@@ -272,7 +272,7 @@ export function apply(ctx: Context) {
           connection = cloudBridge.cloudConnection(me.id)
         } else {
           // Stale-While-Revalidate: immediately serve local cached cloud_connections and refresh in background.
-          void refreshCloudIdentity(me.id, connection)
+          void refreshCloudIdentity(me.id, connection)?.catch(() => undefined)
         }
       }
       const configuredOrigin = cloudBridge.configuredCloudOrigin()

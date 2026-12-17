@@ -497,9 +497,11 @@ export class HubService extends Service {
       () => undefined,
     )
     this.opLocks.set(id, tail)
-    void tail.finally(() => {
-      if (this.opLocks.get(id) === tail) this.opLocks.delete(id)
-    })
+    void tail
+      .finally(() => {
+        if (this.opLocks.get(id) === tail) this.opLocks.delete(id)
+      })
+      .catch(() => undefined)
     return next
   }
 

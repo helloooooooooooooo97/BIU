@@ -188,7 +188,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     ctx.effect(() => {
       if (this.workerEnabled) {
         void this.sub.subscribe(this.cancelChannel()).catch(onError)
-        void this.runConsumerLoop()
+        void this.runConsumerLoop().catch(onError)
       }
       return () => {
         this.disposeDriver()
@@ -488,7 +488,9 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
 
       this.dequeuedCount += 1
       this.activeJobs += 1
-      void this.processJob(job).finally(() => this.releaseSlot())
+      void this.processJob(job)
+        .finally(() => this.releaseSlot())
+        .catch(() => undefined)
     }
   }
 
@@ -528,7 +530,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     let stopped = false
     const timer = setInterval(() => {
       if (stopped || this.disposed) return
-      void this.renewSessionLock(sessionId, owner)
+      void this.renewSessionLock(sessionId, owner).catch(() => undefined)
     }, renewIntervalMs)
     timer.unref?.()
     return () => {

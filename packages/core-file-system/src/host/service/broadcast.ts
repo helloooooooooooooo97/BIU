@@ -302,7 +302,7 @@ export class DatabaseBroadcastHub {
       )
       return
     }
-    void this.notifyContentAsync(path, version)
+    void this.notifyContentAsync(path, version).catch(() => undefined)
   }
 
   bump(path?: string, delta?: FsdbRecordDelta, opts?: { privateDelta?: boolean; workspaceId?: string }): void {
@@ -395,20 +395,23 @@ export class DatabaseBroadcastHub {
             )
           }
         } else if (targetPath !== col && this.host.tags.hasSqlDriver()) {
-          void this.resolveBroadcastPrivacyAsync(targetPath).then((targetPrivacy) => {
-            broadcastDatabaseEvent(
-              this.host.ctx,
-              DATABASE_CHANNEL,
-              withOrigin(
-                databaseChannelPayload('records', {
-                  path: targetPath,
-                  ...(targetPrivacy?.privateOnly ? { private: true } : {}),
-                }),
-              ),
-              tenant.workspaceId || undefined,
-              (targetPrivacy?.privateOnly ? targetPrivacy.accountId || tenant.accountId : tenant.accountId) || undefined,
-            )
-          })
+          void this.resolveBroadcastPrivacyAsync(targetPath)
+            .then((targetPrivacy) => {
+              broadcastDatabaseEvent(
+                this.host.ctx,
+                DATABASE_CHANNEL,
+                withOrigin(
+                  databaseChannelPayload('records', {
+                    path: targetPath,
+                    ...(targetPrivacy?.privateOnly ? { private: true } : {}),
+                  }),
+                ),
+                tenant.workspaceId || undefined,
+                (targetPrivacy?.privateOnly ? targetPrivacy.accountId || tenant.accountId : tenant.accountId) ||
+                  undefined,
+              )
+            })
+            .catch(() => undefined)
         } else {
           const targetPrivacy = targetPath !== col ? this.resolveBroadcastPrivacy(targetPath) : null
           broadcastDatabaseEvent(

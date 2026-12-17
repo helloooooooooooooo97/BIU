@@ -12,6 +12,15 @@ type HttpPortWithWorkspaceBroadcast = ReturnType<typeof getHttpPort> & {
   broadcastWorkspace?: (workspaceId: string, type: string, payload: unknown) => void
 }
 
+function publishRealtimeBestEffort(
+  realtime: ReturnType<typeof getRealtimePort>,
+  channel: string,
+  payload: unknown,
+): void {
+  if (!realtime?.publish) return
+  void Promise.resolve(realtime.publish(channel, payload)).catch(() => undefined)
+}
+
 export function broadcastPluginUpdate(ctx: Context, opts?: PluginBroadcastScope): void {
   const ts = Date.now()
   const scope = opts?.scope ?? 'global'
@@ -38,13 +47,13 @@ export function broadcastPluginUpdate(ctx: Context, opts?: PluginBroadcastScope)
       http.broadcast('plugins/changed', changedPayload, workspaceId || undefined, accountId)
       return
     }
-    void realtime?.publish?.('biu:ws:broadcast', {
+    publishRealtimeBestEffort(realtime, 'biu:ws:broadcast', {
       type: 'database',
       payload: dbPayload,
       workspaceId,
       accountId,
     })
-    void realtime?.publish?.('biu:ws:broadcast', {
+    publishRealtimeBestEffort(realtime, 'biu:ws:broadcast', {
       type: 'plugins/changed',
       payload: changedPayload,
       workspaceId,
@@ -65,13 +74,13 @@ export function broadcastPluginUpdate(ctx: Context, opts?: PluginBroadcastScope)
       }
       return
     }
-    void realtime?.publish?.('biu:ws:broadcast', {
+    publishRealtimeBestEffort(realtime, 'biu:ws:broadcast', {
       type: 'database',
       payload: dbPayload,
       workspaceId,
       accountId: '',
     })
-    void realtime?.publish?.('biu:ws:broadcast', {
+    publishRealtimeBestEffort(realtime, 'biu:ws:broadcast', {
       type: 'plugins/changed',
       payload: changedPayload,
       workspaceId,
@@ -87,8 +96,8 @@ export function broadcastPluginUpdate(ctx: Context, opts?: PluginBroadcastScope)
     http.broadcast('plugins/changed', changedPayload)
     return
   }
-  void realtime?.publish?.('biu:ws:broadcast', { type: 'database', payload: dbPayload })
-  void realtime?.publish?.('biu:ws:broadcast', { type: 'plugins/changed', payload: changedPayload })
+  publishRealtimeBestEffort(realtime, 'biu:ws:broadcast', { type: 'database', payload: dbPayload })
+  publishRealtimeBestEffort(realtime, 'biu:ws:broadcast', { type: 'plugins/changed', payload: changedPayload })
 }
 
 export interface SandboxWatcherDeps {
@@ -196,7 +205,7 @@ export class SandboxWatcher {
               } else if (http?.broadcast) {
                 http.broadcast('database', payload, wsId, '')
               } else {
-                void realtime?.publish?.('biu:ws:broadcast', {
+                publishRealtimeBestEffort(realtime, 'biu:ws:broadcast', {
                   type: 'database',
                   payload,
                   workspaceId: wsId,
@@ -212,11 +221,11 @@ export class SandboxWatcher {
         if (http?.broadcast) {
           http.broadcast('database', payload)
         } else {
-          void realtime?.publish?.('biu:ws:broadcast', { type: 'database', payload })
+          publishRealtimeBestEffort(realtime, 'biu:ws:broadcast', { type: 'database', payload })
         }
       }
-      if (obs?.runWithObsContext) void obs.runWithObsContext('plugins:sandbox-watch', runFlush)
-      else void runFlush()
+      if (obs?.runWithObsContext) void obs.runWithObsContext('plugins:sandbox-watch', runFlush).catch(() => undefined)
+      else void runFlush().catch(() => undefined)
     }, 120)
     this.notifyTimer.unref?.()
   }

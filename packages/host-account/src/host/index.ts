@@ -65,7 +65,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
         } catch (error) {
           ctx.logger('account').warn('failed to publish authz invalidation', error)
         }
-      })()
+      })().catch(() => undefined)
     })
     const unsubRemote = realtime.subscribe('biu:authz:invalidate', (message) => {
       if (message.originNodeId && message.originNodeId === realtime.nodeId) return

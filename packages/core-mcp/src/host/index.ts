@@ -62,7 +62,7 @@ export class McpService extends Service {
         clearInterval(idleTimer)
         offDeleted()
         offRevoked()
-        void this.connections.closeAll()
+        void this.connections.closeAll().catch(() => undefined)
       }
     }, 'mcp.dispose-all')
 
@@ -324,7 +324,7 @@ export const inject = ['tools']
 
 export function apply(ctx: Context) {
   const mcp = new McpService(ctx)
-  void mcp.restore()
+  void mcp.restore().catch(() => undefined)
   ctx.inject(['http'], (inner) => applyHostServer(inner))
   registerMcpTools(ctx, mcp)
 }
