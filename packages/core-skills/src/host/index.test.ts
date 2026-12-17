@@ -11,7 +11,7 @@ import { deleteEditorContentAsync, readEditorDocRecordAsync, writeEditorContentA
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import type { CollectionSpec, Database } from '@biu/type-file-system'
 import * as skills from './index.ts'
-import { packSkillImport, parseFrontmatter, SkillsStore } from './store.ts'
+import { packSkillImportAsync, parseFrontmatter, SkillsStore } from './store.ts'
 
 let dir = ''
 
@@ -99,9 +99,9 @@ test('prompt tells agents how to store scripts and source even before any skill 
   assert.match(prompt, /from/)
 })
 
-test('import keeps source url for attribution', () => {
+test('import keeps source url for attribution', async () => {
   const store = new SkillsStore()
-  const record = store.import({
+  const record = await store.importAsync({
     source: 'https://github.com/tommyjepsen/awesome-ux-skills/blob/main/skills/craft/SKILL.md',
     files: [
       {
@@ -113,11 +113,11 @@ test('import keeps source url for attribution', () => {
   })
   assert.equal(record.source, 'https://github.com/tommyjepsen/awesome-ux-skills/blob/main/skills/craft/SKILL.md')
   assert.match(readFileSync(join(process.env.BIU_SKILL_ROOT!, 'design-craft.md'), 'utf8'), /github.com\/tommyjepsen/)
-  assert.deepEqual(store.listFiles(record.id), ['scripts/capture.mjs'])
+  assert.deepEqual(await store.listFilesAsync(record.id), ['scripts/capture.mjs'])
 })
 
-test('directory import keeps SKILL.md as notes and other files on disk', () => {
-  const packed = packSkillImport(fixture.files)
+test('directory import keeps SKILL.md as notes and other files on disk', async () => {
+  const packed = await packSkillImportAsync(fixture.files)
   assert.equal(packed.notes, '先阅读能力一。')
   assert.equal(packed.files.length, 1)
   assert.equal(packed.files[0]?.path, 'cap/cap1.md')
@@ -141,7 +141,7 @@ test('each conversation sees summaries while skill_read loads the body on demand
   assert.doesNotMatch(prompt, /先阅读/)
   const read = await ctx.tools.invoke('skill_read', { id: 'abc' }) as { body: string }
   assert.match(read.body, /先阅读能力一/)
-  const listed = ctx.skills.filesOf('abc')
+  const listed = await ctx.skills.filesOfAsync('abc')
   assert.deepEqual(listed, ['cap/cap1.md'])
 })
 
@@ -194,8 +194,9 @@ test('fileList is a read-only field derived from disk', async () => {
 
   // 落盘一个新脚本后，派生字段立刻反映出来（无需重写记录）。
   const store = new SkillsStore()
-  const target = join(store.filesDir('abc'), 'scripts', 'run.mjs')
-  mkdirSync(join(store.filesDir('abc'), 'scripts'), { recursive: true })
+  const filesDir = await store.filesDirAsync('abc')
+  const target = join(filesDir, 'scripts', 'run.mjs')
+  mkdirSync(join(filesDir, 'scripts'), { recursive: true })
   writeFileSync(target, 'export {}\n')
   assert.equal((await spec.get!('abc'))?.fileList, 'cap/cap1.md\nscripts/run.mjs')
 })
@@ -264,7 +265,7 @@ test('/skills new button creates a disabled draft before description is filled',
   assert.equal(new SkillsStore().list().filter((item) => item.name === '新技能').length, 1)
 })
 
-test('skills list rereads after writes and does not open sqlite per row', () => {
+test('skills list rereads after writes and does not open sqlite per row', async () => {
   const src = readFileSync(resolve(import.meta.dirname, './store.ts'), 'utf8')
   const listFn = src.match(/list\(\): SkillRecord\[] \{[\s\S]*?\n  get\(/)?.[0] ?? ''
   assert.match(listFn, /readFileRecord/)
@@ -276,7 +277,7 @@ test('skills list rereads after writes and does not open sqlite per row', () => 
   assert.equal(store.list().length, 1)
   store.create({ name: 'Beta', description: 'two' })
   assert.deepEqual(store.list().map((item) => item.id).sort(), ['alpha', 'beta'])
-  store.remove('alpha')
+  await store.removeAsync('alpha')
   assert.deepEqual(store.list().map((item) => item.id), ['beta'])
 })
 
@@ -321,8 +322,8 @@ test('startup migrates legacy .biu/skills directories once', async () => {
   assert.match(record.notes, /读取能力/)
   assert.doesNotMatch(record.notes, /能力正文/)
   const store = new SkillsStore()
-  assert.deepEqual(store.listFiles('abc'), ['cap/one.md'])
-  assert.match(store.readFile('abc', 'cap/one.md').text, /能力正文/)
+  assert.deepEqual(await store.listFilesAsync('abc'), ['cap/one.md'])
+  assert.match((await store.readFileAsync('abc', 'cap/one.md')).text, /能力正文/)
 
   assert.equal(await first.ctx.skills.migrateLegacyDirectories(), 0)
 })
@@ -343,9 +344,9 @@ test('legacy skill directories are migrated, and skill HTTP routes are exposed',
   assert.equal(new SkillsStore().get('late-skill')?.name, 'Late Skill')
 })
 
-test('import writes extra files under the skill id directory', () => {
+test('import writes extra files under the skill id directory', async () => {
   const store = new SkillsStore()
-  const record = store.import({
+  const record = await store.importAsync({
     files: [
       {
         path: 'pretty-mermaid/SKILL.md',
@@ -357,8 +358,8 @@ test('import writes extra files under the skill id directory', () => {
   })
   assert.equal(record.id, 'pretty-mermaid')
   assert.equal(record.notes, '先读脚本。')
-  assert.deepEqual(store.listFiles(record.id), ['package.json', 'scripts/render.mjs'])
-  assert.match(store.readFile(record.id, 'scripts/render.mjs').text, /export const render/)
+  assert.deepEqual(await store.listFilesAsync(record.id), ['package.json', 'scripts/render.mjs'])
+  assert.match((await store.readFileAsync(record.id, 'scripts/render.mjs')).text, /export const render/)
 })
 
 test('skills exposes enable/disable/delete; files are read and written through the workspace path', async () => {
@@ -369,26 +370,26 @@ test('skills exposes enable/disable/delete; files are read and written through t
 
   // 与 agent 用 bash 写文件等价：直接落到 .biu/skill/<id>/ 下。
   const store = new SkillsStore()
-  const scripts = join(store.filesDir('pretty'), 'scripts')
+  const scripts = join(await store.filesDirAsync('pretty'), 'scripts')
   mkdirSync(scripts, { recursive: true })
   writeFileSync(join(scripts, 'copied.mjs'), 'export const fromDisk = 1\n')
 
-  assert.deepEqual(ctx.skills.filesOf('pretty'), ['scripts/copied.mjs'])
-  assert.equal(store.readFile('pretty', 'scripts/copied.mjs').text, 'export const fromDisk = 1\n')
+  assert.deepEqual(await ctx.skills.filesOfAsync('pretty'), ['scripts/copied.mjs'])
+  assert.equal((await store.readFileAsync('pretty', 'scripts/copied.mjs')).text, 'export const fromDisk = 1\n')
   assert.equal((await spec.get!('pretty'))?.fileList, 'scripts/copied.mjs')
 })
 
-test('remove deletes the skill markdown and its files directory', () => {
+test('remove deletes the skill markdown and its files directory', async () => {
   const store = new SkillsStore()
-  const record = store.import({
+  const record = await store.importAsync({
     files: [
       { path: 'gone/SKILL.md', content: '---\nname: Gone\ndescription: 删掉时用\n---\n\n正文' },
       { path: 'gone/scripts/a.mjs', content: '1' },
     ],
   })
-  const dir = store.filesDir(record.id)
-  assert.equal(store.remove(record.id), true)
-  assert.equal(store.get(record.id), null)
+  const dir = await store.filesDirAsync(record.id)
+  assert.equal(await store.removeAsync(record.id), true)
+  assert.equal(await store.getAsync(record.id), null)
   assert.equal(existsSync(dir), false)
 })
 
@@ -407,8 +408,8 @@ test('db_create /skills copies a pack from disk via files[].from', async () => {
     ],
   }])
   const store = new SkillsStore()
-  assert.equal(store.get('pretty-mermaid')?.source, 'https://github.com/example/pretty-mermaid')
-  assert.equal(store.readFile('pretty-mermaid', 'scripts/render.mjs').text, 'export const render = () => {}\n')
+  assert.equal((await store.getAsync('pretty-mermaid'))?.source, 'https://github.com/example/pretty-mermaid')
+  assert.equal((await store.readFileAsync('pretty-mermaid', 'scripts/render.mjs')).text, 'export const render = () => {}\n')
 })
 
 test('db_update can set skill tags and persist them', async () => {
@@ -477,8 +478,8 @@ test('skills prompt section localizes cleanly for en-US vs zh-CN', async () => {
 test('readFileBytesAsync and GET /api/skills/file preserve binary bytes and block symlink escapes', async () => {
   const { ctx, http } = await boot()
   const store = new SkillsStore()
-  store.create({ id: 'bin-skill', name: 'Binary', description: 'binary assets' })
-  const filesDir = store.filesDir('bin-skill')
+  await store.createAsync({ id: 'bin-skill', name: 'Binary', description: 'binary assets' })
+  const filesDir = await store.filesDirAsync('bin-skill')
   mkdirSync(filesDir, { recursive: true })
   const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x80])
   writeFileSync(join(filesDir, 'icon.png'), pngBytes)
@@ -491,10 +492,9 @@ test('readFileBytesAsync and GET /api/skills/file preserve binary bytes and bloc
   const readRes = await store.readFileBytesAsync('bin-skill', 'icon.png')
   assert.equal(readRes.bytes.equals(pngBytes), true)
 
-  // Symlink escaping filesDir rejected in both async and sync reads
+  // Symlink escaping filesDir rejected in async reads
   await assert.rejects(() => store.readFileBytesAsync('bin-skill', 'leak.txt'), /unknown skill file/)
   await assert.rejects(() => store.readFileAsync('bin-skill', 'leak.txt'), /unknown skill file/)
-  assert.throws(() => store.readFile('bin-skill', 'leak.txt'), /unknown skill file/)
 
   // HTTP route serves raw Buffer bytes
   const handler = http.routes.get('GET /api/skills/file')!
@@ -601,4 +601,29 @@ test('SkillsStore uses isDistributed capability flag instead of driver string ch
     await ctx.fiber.dispose()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('SkillsStore async file operations reject unknown skills and sync create rejects files[]', async () => {
+  const store = new SkillsStore()
+  await assert.rejects(
+    () => store.replaceFilesAsync('missing-skill', [{ path: 'a.txt', content: 'hi' }]),
+    /unknown skill: missing-skill/,
+  )
+  assert.throws(
+    () =>
+      store.create({
+        id: 'sync-with-files',
+        name: 'Sync Files',
+        description: 'not allowed synchronously',
+        files: [{ path: 'a.txt', content: 'hi' }],
+      }),
+    /use createAsync or importAsync/,
+  )
+  await store.createAsync({ id: 'replace-ok', name: 'Replace Ok', description: 'ok' })
+  const listed = await store.replaceFilesAsync('replace-ok', [
+    { path: 'scripts/a.mjs', content: 'export const a = 1\n' },
+    { path: 'README.md', content: 'hello' },
+  ])
+  assert.deepEqual(listed, ['README.md', 'scripts/a.mjs'])
+  assert.equal((await store.readFileAsync('replace-ok', 'scripts/a.mjs')).text, 'export const a = 1\n')
 })

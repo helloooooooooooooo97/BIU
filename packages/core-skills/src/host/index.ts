@@ -1,5 +1,4 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
-import { mkdirSync, readFileSync } from 'node:fs'
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Service, type Context } from 'cordis'
@@ -36,7 +35,6 @@ import {
   SkillsStore,
   workspaceSkillRoot,
   writeFileAtomicAsync,
-  writeFileAtomicSync,
   type SkillImportInput,
   type SkillRecord,
 } from './store.ts'
@@ -272,16 +270,7 @@ export class SkillsService extends Service {
     const key = `${wsId}\0${accountId}`
     const hit = this.userEnabledCache.get(key)
     if (hit) return hit
-    let map = new Map<string, boolean>()
-    if (this.isCloudOrDistributed()) {
-      this.userEnabledCache.set(key, map)
-      return map
-    }
-    try {
-      map = this.parseUserEnabledJson(readFileSync(this.userEnabledFilePath(wsId, accountId), 'utf8'))
-    } catch {
-      /* 忽略损坏或尚未初始化的个人开关文件 */
-    }
+    const map = new Map<string, boolean>()
     this.userEnabledCache.set(key, map)
     return map
   }
@@ -317,17 +306,13 @@ export class SkillsService extends Service {
     return map
   }
 
-  private writeUserEnabled(wsId: string, accountId: string, skillId: string, enabled: boolean) {
+  private writeUserEnabled(_wsId: string, _accountId: string, _skillId: string, _enabled: boolean): never {
     if (this.isCloudOrDistributed()) {
       throw new Error(
         'Sync writeUserEnabled is forbidden in cloud/distributed mode; use async methods with BlobStorePort',
       )
     }
-    const map = this.loadUserEnabledMap(wsId, accountId)
-    map.set(skillId, enabled)
-    const dir = join(workspaceSkillRoot(wsId), '.user-enabled')
-    mkdirSync(dir, { recursive: true })
-    writeFileAtomicSync(this.userEnabledFilePath(wsId, accountId), JSON.stringify(Object.fromEntries(map), null, 2))
+    throw new Error('Sync writeUserEnabled is forbidden; use async methods instead')
   }
 
   private async writeUserEnabledAsync(wsId: string, accountId: string, skillId: string, enabled: boolean) {
@@ -546,12 +531,8 @@ export class SkillsService extends Service {
   }
 
   /** 只读派生：这条技能目录里已落盘的文件（相对路径，已排序）。 */
-  filesOf(id: string): string[] {
-    try {
-      return this.activeStore()?.listFiles(id) ?? []
-    } catch {
-      return []
-    }
+  filesOf(_id: string): string[] {
+    throw new Error('Sync filesOf is unsupported; use filesOfAsync')
   }
 
   async filesOfAsync(id: string): Promise<string[]> {
@@ -563,9 +544,8 @@ export class SkillsService extends Service {
   }
 
   /** 读技能目录里一个文件的文本。相对路径已做越界校验。 */
-  fileText(id: string, path: string): string {
-    if (!this.canReadSkill(id)) throw new Error(`permission denied: skill ${id}`)
-    return this.requireStore().readFile(id, path).text
+  fileText(_id: string, _path: string): string {
+    throw new Error('Sync fileText is unsupported; use fileTextAsync')
   }
 
   async fileTextAsync(id: string, path: string): Promise<string> {
@@ -654,11 +634,7 @@ export class SkillsService extends Service {
   }
 
   import(input: SkillImportInput) {
-    const created = this.requireStore().import(input)
-    const scope = this.userEnabledScope()
-    if (scope) this.writeUserEnabled(scope.wsId, scope.accountId, created.id, created.enabled)
-    this.changed()
-    return this.withAccountEnabled(created)
+    return this.importAsync(input)
   }
 
   async importAsync(input: SkillImportInput) {
@@ -699,15 +675,9 @@ export class SkillsService extends Service {
   patch(id: string, patch: { name?: unknown; description?: unknown; source?: unknown; enabled?: unknown; notes?: unknown; tags?: unknown; emoji?: unknown }, options?: CollectionUpdateOptions) {
     const scope = this.userEnabledScope()
     if (scope && patch.enabled !== undefined) {
-      const { enabled, ...sharedPatch } = patch
       const existing = this.requireStore().get(id)
       if (!existing) throw new Error(`unknown skill: ${id}`)
-      this.writeUserEnabled(scope.wsId, scope.accountId, id, enabled !== false)
-      const next = Object.keys(sharedPatch).length
-        ? this.requireStore().patch(id, sharedPatch, options)
-        : existing
-      this.changed()
-      return this.withAccountEnabled(next)
+      return this.writeUserEnabled(scope.wsId, scope.accountId, id, patch.enabled !== false)
     }
     const next = this.requireStore().patch(id, patch, options)
     this.changed()
@@ -739,10 +709,7 @@ export class SkillsService extends Service {
       if (!this.canReadSkill(id)) throw new Error(`permission denied: skill ${id}`)
       const existing = this.requireStore().get(id)
       if (!existing) throw new Error(`unknown skill: ${id}`)
-      this.writeUserEnabled(scope.wsId, scope.accountId, id, enabled)
-      this.syncPersonalActivationRule(actCtx, id, enabled, false)
-      this.changed()
-      return this.withAccountEnabled(existing)
+      return this.writeUserEnabled(scope.wsId, scope.accountId, id, enabled)
     }
     this.syncPersonalActivationRule(actCtx, id, enabled, true)
     return this.patch(id, { enabled })
@@ -801,17 +768,6 @@ export class SkillsService extends Service {
     })
   }
 
-  private afterRemove(id: string) {
-    const ws = currentRequestWorkspaceId().trim()
-    const safeWs = ws ? sanitizeSkillWorkspaceId(ws) : ''
-    if (safeWs) {
-      for (const [key, map] of this.userEnabledCache) {
-        if (key.startsWith(`${safeWs}\0`)) map.delete(id)
-      }
-    }
-    this.changed()
-  }
-
   private async afterRemoveAsync(id: string) {
     const ws = currentRequestWorkspaceId().trim()
     const safeWs = ws ? sanitizeSkillWorkspaceId(ws) : ''
@@ -828,9 +784,7 @@ export class SkillsService extends Service {
   }
 
   remove(id: string) {
-    const removed = this.requireStore().remove(id)
-    if (removed) this.afterRemove(id)
-    return removed
+    return this.removeAsync(id)
   }
 
   async removeAsync(id: string) {

@@ -1,11 +1,8 @@
 import type { BlobStorePort } from '@biu/host-runtime/ports'
-import { copyFileSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { copyFile, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
-  assertSkillSourcePath,
   assertSkillSourcePathAsync,
-  walkFiles,
   walkFilesAsync,
 } from './import-pack.ts'
 import type { SkillStorageContext } from './storage-context.ts'
@@ -17,12 +14,6 @@ import {
   SKIP_DIR,
   type SkillImportFile,
 } from './types-and-format.ts'
-
-export function listSkillFilesSync(ctx: SkillStorageContext, id: string): string[] {
-  ctx.assertLocalFsAllowed('listFiles')
-  ctx.require(id)
-  return walkFiles(ctx.filesDir(id))
-}
 
 export async function listSkillFilesAsync(ctx: SkillStorageContext, id: string): Promise<string[]> {
   await ctx.requireAsync(id)
@@ -44,23 +35,6 @@ export async function listSkillFilesAsync(ctx: SkillStorageContext, id: string):
   }
   if (ctx.isCloudOrDistributed()) return []
   return walkFilesAsync(await ctx.filesDirAsync(id))
-}
-
-export function readSkillFileSync(ctx: SkillStorageContext, id: string, rel: string) {
-  ctx.assertLocalFsAllowed('readFile')
-  ctx.require(id)
-  const safe = assertSkillRelPath(rel)
-  const dir = ctx.filesDir(id)
-  const full = join(dir, ...safe.split('/'))
-  try {
-    const realRoot = realpathSync(dir)
-    const realFull = realpathSync(full)
-    if (!isInside(realRoot, realFull)) throw new Error('outside skill directory')
-    if (!statSync(realFull).isFile()) throw new Error('not a file')
-    return { path: safe, text: readFileSync(realFull, 'utf8') }
-  } catch {
-    throw new Error(`unknown skill file: ${id}/${safe}`)
-  }
 }
 
 export async function readSkillFileBytesAsync(
@@ -175,70 +149,15 @@ export async function stageFilesAsync(ctx: SkillStorageContext, id: string, file
 }
 
 export async function replaceSkillFilesAsync(ctx: SkillStorageContext, id: string, files: SkillImportFile[]) {
+  await ctx.requireAsync(id)
   const blob = ctx.resolveBlobStore()
   if (blob) {
-    await ctx.requireAsync(id)
     await deleteBlobFilesAsync(ctx, blob, id)
     for (const file of files) await writeSkillFileUnlockedAsync(ctx, id, file.path, file)
     return listSkillFilesAsync(ctx, id)
   }
   const dir = await ctx.filesDirAsync(id)
   await rm(dir, { recursive: true, force: true })
-  for (const file of files) await writeSkillFileAsync(ctx, id, file.path, file)
+  for (const file of files) await writeSkillFileUnlockedAsync(ctx, id, file.path, file)
   return listSkillFilesAsync(ctx, id)
-}
-
-function writeSkillFileUnlockedSync(
-  ctx: SkillStorageContext,
-  id: string,
-  rel: string,
-  input: string | { content?: string; from?: string },
-) {
-  ctx.assertLocalFsAllowed('writeFile')
-  const safe = assertSkillRelPath(rel)
-  const dest = join(ctx.filesDir(id), ...safe.split('/'))
-  mkdirSync(join(dest, '..'), { recursive: true })
-  const from = typeof input === 'object' ? String(input.from ?? '').trim() : ''
-  if (from) {
-    copyFileSync(assertSkillSourcePath(from), dest)
-    return { path: safe, from }
-  }
-  const content = typeof input === 'string' ? input : String(input.content ?? '')
-  writeFileSync(dest, content)
-  return { path: safe }
-}
-
-export function stageFilesSync(ctx: SkillStorageContext, id: string, files: SkillImportFile[]) {
-  ctx.assertLocalFsAllowed('stageFiles')
-  const dir = ctx.filesDir(id)
-  rmSync(dir, { recursive: true, force: true })
-  try {
-    for (const file of files) writeSkillFileUnlockedSync(ctx, id, file.path, file)
-  } catch (error) {
-    try {
-      rmSync(dir, { recursive: true, force: true })
-    } catch {
-      /* ignore */
-    }
-    throw error
-  }
-}
-
-export function writeSkillFileSync(
-  ctx: SkillStorageContext,
-  id: string,
-  rel: string,
-  input: string | { content?: string; from?: string },
-) {
-  ctx.assertLocalFsAllowed('writeFile')
-  ctx.require(id)
-  return writeSkillFileUnlockedSync(ctx, id, rel, input)
-}
-
-export function replaceSkillFilesSync(ctx: SkillStorageContext, id: string, files: SkillImportFile[]) {
-  ctx.assertLocalFsAllowed('replaceFiles')
-  const dir = ctx.filesDir(id)
-  rmSync(dir, { recursive: true, force: true })
-  for (const file of files) writeSkillFileSync(ctx, id, file.path, file)
-  return listSkillFilesSync(ctx, id)
 }

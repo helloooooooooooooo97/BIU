@@ -9,7 +9,7 @@ import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { CollabStore } from '@biu/host-account/store'
 import { DatabaseService } from '@biu/core-file-system/host'
-import { assertSkillSourcePath } from './store.ts'
+import { assertSkillSourcePathAsync } from './store.ts'
 import * as skillsPlugin from './index.ts'
 import type { SkillsService } from './index.ts'
 
@@ -186,7 +186,7 @@ test('core-skills isolates skills, promptSection, and HTTP endpoints per workspa
   // Cloud mode refuses host filesystem `from` paths
   const hostFile = join(root, 'secret.txt')
   writeFileSync(hostFile, 'top-secret')
-  assert.throws(() => assertSkillSourcePath(hostFile), /不允许通过宿主机路径/)
+  await assert.rejects(() => assertSkillSourcePathAsync(hostFile), /不允许通过宿主机路径/)
 })
 
 test('core-skills isolates enabled/disabled state per account within the same workspace', async () => {
