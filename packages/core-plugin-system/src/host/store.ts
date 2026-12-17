@@ -3,6 +3,7 @@ import type { FSWatcher } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { Service, type Context } from 'cordis'
 import { BoundedMap } from '@biu/web-client/cache'
+import { getPluginEnvConfig } from '@biu/host-runtime'
 import { bindObservability, getBlobPort, registerBuiltinPluginLookup } from '@biu/host-runtime/ports'
 import type { PluginCreateInput } from './plugin-create.ts'
 import type { FetchLike } from './github-registry.ts'
@@ -77,7 +78,7 @@ export class PluginStoreService extends Service {
     super(ctx, 'pluginStore')
     this.versionsDir =
       versionsDir ??
-      (process.env.BIU_PLUGIN_VERSIONS_DIR && resolve(pluginDir) === resolve(defaultPluginDir())
+      (getPluginEnvConfig().versionsDir && resolve(pluginDir) === resolve(defaultPluginDir())
         ? defaultVersionsDir()
         : join(dirname(resolve(pluginDir)), '.plugin-versions'))
     this.versionStore = new PluginVersionStore(this.versionsDir, {

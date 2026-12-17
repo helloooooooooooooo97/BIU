@@ -475,3 +475,60 @@ export function getSkillsEnvConfig(env: EnvSource = process.env): SkillsEnvConfi
     skillsDir: String(env.BIU_SKILLS_DIR ?? '').trim(),
   }
 }
+
+export interface ChatEnvConfig {
+  secretKey: string
+}
+
+export function getChatEnvConfig(env: EnvSource = process.env): ChatEnvConfig {
+  return {
+    secretKey: String(env.BIU_CHAT_SECRET_KEY || env.BIU_SECRET_KEY || '').trim(),
+  }
+}
+
+export interface AccountEnvConfig {
+  authRateLimitMax: number | undefined
+  authIpRateLimitMax: number | undefined
+}
+
+function parseNonNegativeIntEnvOrUndefined(raw: string | undefined, fallback: number): number | undefined {
+  if (raw === undefined || raw === '') return undefined
+  const parsed = Number(raw)
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback
+}
+
+export function getAccountEnvConfig(
+  env: EnvSource = process.env,
+  fallbacks?: { authRateLimit?: number; authIpRateLimit?: number },
+): AccountEnvConfig {
+  return {
+    authRateLimitMax: parseNonNegativeIntEnvOrUndefined(env.BIU_AUTH_RATE_LIMIT, fallbacks?.authRateLimit ?? 20),
+    authIpRateLimitMax: parseNonNegativeIntEnvOrUndefined(
+      env.BIU_AUTH_IP_RATE_LIMIT,
+      fallbacks?.authIpRateLimit ?? 300,
+    ),
+  }
+}
+
+export interface LlmEnvConfig {
+  allowPrivateUrls: boolean
+  firstByteTimeoutMs: number
+  streamIdleTimeoutMs: number
+  probeTimeoutMs: number
+}
+
+function parseNonNegativeTimeoutEnv(raw: string | undefined, fallback: number): number {
+  const trimmed = raw?.trim()
+  if (!trimmed) return fallback
+  const v = Number(trimmed)
+  return Number.isFinite(v) && v >= 0 ? Math.floor(v) : fallback
+}
+
+export function getLlmEnvConfig(env: EnvSource = process.env): LlmEnvConfig {
+  return {
+    allowPrivateUrls: env.BIU_LLM_ALLOW_PRIVATE_URLS === '1',
+    firstByteTimeoutMs: parseNonNegativeTimeoutEnv(env.BIU_LLM_FIRST_BYTE_TIMEOUT_MS, 120_000),
+    streamIdleTimeoutMs: parseNonNegativeTimeoutEnv(env.BIU_LLM_STREAM_IDLE_TIMEOUT_MS, 90_000),
+    probeTimeoutMs: parseNonNegativeTimeoutEnv(env.BIU_LLM_PROBE_TIMEOUT_MS, 15_000),
+  }
+}

@@ -846,9 +846,7 @@ test('abstraction boundary (Gate 8): business & host service packages must use g
   )
 })
 
-test('abstraction boundary (Gate 9): host-{http,exec,observability,web,sessions,storage,lsp} and core-mcp must read BIU_* env via @biu/host-runtime env-config instead of direct or indirect env reads', () => {
-  // Note: `core-plugin-system` and `core-skills` will be added to Gate 9 right after
-  // `split-stores-async-fs` merges and wires `getPluginEnvConfig` / `getSkillsEnvConfig` in their `store.ts`.
+test('abstraction boundary (Gate 9): all core-* and host-* service packages must read BIU_* env via @biu/host-runtime env-config instead of direct or indirect env reads', () => {
   const gatedEnvPackages = [
     'host-http',
     'host-exec',
@@ -857,7 +855,21 @@ test('abstraction boundary (Gate 9): host-{http,exec,observability,web,sessions,
     'host-sessions',
     'host-storage',
     'host-lsp',
+    'host-account',
+    'host-hub',
+    'host-llm',
+    'host-plugin-loader',
+    'host-tools',
     'core-mcp',
+    'core-plugin-system',
+    'core-skills',
+    'core-chat',
+    'core-channels',
+    'core-editor',
+    'core-file-system',
+    'core-notices',
+    'core-page',
+    'core-pick',
   ] as const
   const files: string[] = []
   for (const pkg of gatedEnvPackages) {

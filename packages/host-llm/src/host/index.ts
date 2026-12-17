@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { Service, type Context } from 'cordis'
+import { getLlmEnvConfig } from '@biu/host-runtime'
 import { getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { createAnthropic } from '@ai-sdk/anthropic'
@@ -150,7 +151,7 @@ export function isPrivateLlmIp(rawIp: string): boolean {
 }
 
 export function shouldEnforceLlmSsrfGuard(env: Record<string, string | undefined> = process.env): boolean {
-  if (env.BIU_LLM_ALLOW_PRIVATE_URLS === '1') return false
+  if (getLlmEnvConfig(env).allowPrivateUrls) return false
   return getRuntimeCapabilities().isCloudMode
 }
 
@@ -230,9 +231,8 @@ export function buildSdkProviderOptions(
   return undefined
 }
 
-function resolveTimeoutMs(override: number | undefined, envKey: string, fallback: number): number {
-  const v = override ?? (process.env[envKey]?.trim() ? Number(process.env[envKey]) : undefined)
-  return v !== undefined && Number.isFinite(v) && v >= 0 ? Math.floor(v) : fallback
+function resolveTimeoutMs(override: number | undefined, envDefault: number): number {
+  return override !== undefined && Number.isFinite(override) && override >= 0 ? Math.floor(override) : envDefault
 }
 
 export function resolveAnthropicMaxOutputTokens(
@@ -362,7 +362,7 @@ export async function probeLlmConnection(
   const apiKey = config.apiKey?.trim() || ''
   if (!apiKey) return { ok: false, latencyMs: 0, detail: '未配置 API Key' }
 
-  const timeoutMs = resolveTimeoutMs(opts?.timeoutMs, 'BIU_LLM_PROBE_TIMEOUT_MS', DEFAULT_LLM_PROBE_TIMEOUT_MS)
+  const timeoutMs = resolveTimeoutMs(opts?.timeoutMs, getLlmEnvConfig().probeTimeoutMs)
   const timeoutSignal = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined
   const abortSignal =
     opts?.signal && timeoutSignal ? AbortSignal.any([opts.signal, timeoutSignal]) : (opts?.signal ?? timeoutSignal)
@@ -662,7 +662,7 @@ export async function chatWithModel(
 
   const protocol: Protocol = opts.protocol ?? 'openai-compat'
   const normalized = protocol === 'openai-compat' ? flattenToolImagesForChatCompletions(messages) : messages
-  const idleTimeoutMs = resolveTimeoutMs(chatOptions?.idleTimeoutMs, 'BIU_LLM_STREAM_IDLE_TIMEOUT_MS', DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS)
+  const idleTimeoutMs = resolveTimeoutMs(chatOptions?.idleTimeoutMs, getLlmEnvConfig().streamIdleTimeoutMs)
   const prompt = toSdkPrompt(normalized, protocol)
   const toolSet = toSdkTools(opts.tools ?? [])
 
@@ -816,7 +816,7 @@ export class LlmService extends Service {
         const markFirstToken = () => { if (ttftMs === undefined) ttftMs = performance.now() - started }
         const hasImage = protocol === 'openai-compat' && messages.some((m) => hasImageContent(m.content))
         const modelId = config.provider === 'deepseek' && hasImage ? DEEPSEEK_VISION_MODEL : config.model
-        const firstByteTimeoutMs = resolveTimeoutMs(options?.firstByteTimeoutMs, 'BIU_LLM_FIRST_BYTE_TIMEOUT_MS', DEFAULT_LLM_FIRST_BYTE_TIMEOUT_MS)
+        const firstByteTimeoutMs = resolveTimeoutMs(options?.firstByteTimeoutMs, getLlmEnvConfig().firstByteTimeoutMs)
         const model = createSdkModel(config, modelId, createFirstByteFetch(firstByteTimeoutMs))
         const maxOutputTokens = resolveAnthropicMaxOutputTokens(config)
 

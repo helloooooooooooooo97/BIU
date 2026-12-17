@@ -1,4 +1,5 @@
 import type { BlobStorePort, SqlDriverPort } from '@biu/host-runtime/ports'
+import { getSkillsEnvConfig } from '@biu/host-runtime'
 import { join, posix, sep } from 'node:path'
 import { dataPath } from '@biu/host-storage/data-dir'
 import { dataHome } from '@biu/host-runtime/data-paths'
@@ -83,7 +84,7 @@ export const SKIP_DIR = new Set(['node_modules', '.git', '__pycache__'])
 export const LEGACY_MIGRATED = '.biu-migrated'
 
 export function skillRoot(cwd = dataHome()) {
-  return process.env.BIU_SKILL_ROOT || dataPath(cwd, 'skill')
+  return getSkillsEnvConfig().skillRoot || dataPath(cwd, 'skill')
 }
 
 export function sanitizeSkillWorkspaceId(id: string) {
@@ -97,7 +98,7 @@ export function workspaceSkillRoot(workspaceId: string, cwd = dataHome()) {
 }
 
 export function skillsDir(cwd = dataHome()) {
-  return process.env.BIU_SKILLS_DIR || dataPath(cwd, 'skills')
+  return getSkillsEnvConfig().skillsDir || dataPath(cwd, 'skills')
 }
 
 export function slugify(value: string) {
