@@ -23,12 +23,12 @@ afterEach(async () => {
 })
 
 describe('core-skills stress & observability', () => {
-  test('walkFiles & walkFilesAsync bound deep directory trees and >500 files cleanly', async () => {
+  test('walkFilesAsync bounds deep directory trees and >500 files cleanly', async () => {
     const root = await mkdtemp(join(tmpdir(), 'biu-skills-stress-'))
     tempDirs.push(root)
     const store = new SkillsStore(root)
-    store.create({ id: 'deep-skill', name: 'Deep', description: 'desc', notes: 'hi' })
-    const dir = store.filesDir('deep-skill')
+    await store.createAsync({ id: 'deep-skill', name: 'Deep', description: 'desc', notes: 'hi' })
+    const dir = await store.filesDirAsync('deep-skill')
 
     // Build 25-level deep directory
     let nested = dir
@@ -46,11 +46,8 @@ describe('core-skills stress & observability', () => {
       Array.from({ length: 550 }, (_, i) => writeFile(join(bulkDir, `f-${i}.txt`), 'x')),
     )
 
-    const syncFiles = store.listFiles('deep-skill')
     const asyncFiles = await store.listFilesAsync('deep-skill')
-    expect(syncFiles.length).toBeLessThanOrEqual(500)
     expect(asyncFiles.length).toBeLessThanOrEqual(500)
-    expect(syncFiles.some((f) => f.includes('too-deep.txt'))).toBe(false)
     expect(asyncFiles.some((f) => f.includes('too-deep.txt'))).toBe(false)
   })
 
