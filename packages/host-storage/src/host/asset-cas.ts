@@ -1,13 +1,21 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, readdirSync, statSync } from 'node:fs'
-import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { type Dirent, existsSync, readdirSync, statSync } from 'node:fs'
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 
 const HASH_RE = /^[a-f0-9]{64}(?:\.[a-z0-9]{1,12})?$/i
 const HEX2_RE = /^[0-9a-f]{2}$/i
 const ASSET_NAME_RE = /^[\p{L}\p{N}._-]+$/u
+const ASYNC_STAT_CONCURRENCY = 16
 let atomicTmpSeq = 0
 const docWriteQueues = new Map<string, Promise<void>>()
+
+export type CasListedAssetFile = {
+  name: string
+  path: string
+  mtimeMs: number
+  size: number
+}
 
 async function writeFileAtomic(dest: string, bytes: Buffer): Promise<void> {
   const dir = dirname(dest)
@@ -138,7 +146,107 @@ export async function readDocument(root: string, name: string) {
   return { bytes, path, etag: contentAddressHash(bytes) }
 }
 
-export function listCasAssetFiles(root: string): Array<{ name: string; path: string; mtimeMs: number; size: number }> {
+async function readDirEntriesSafeAsync(dir: string): Promise<Dirent[] | null> {
+  try {
+    return await readdir(dir, { withFileTypes: true })
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null
+    throw error
+  }
+}
+
+async function statAssetCandidatesAsync(
+  candidates: ReadonlyArray<{ name: string; path: string }>,
+  out: CasListedAssetFile[],
+): Promise<void> {
+  for (let i = 0; i < candidates.length; i += ASYNC_STAT_CONCURRENCY) {
+    const chunk = candidates.slice(i, i + ASYNC_STAT_CONCURRENCY)
+    const results = await Promise.all(
+      chunk.map(async ({ name, path }) => {
+        try {
+          const fileStat = await stat(path)
+          if (!fileStat.isFile()) return null
+          return { name, path, mtimeMs: fileStat.mtimeMs, size: fileStat.size }
+        } catch {
+          /* removed concurrently */
+          return null
+        }
+      }),
+    )
+    for (const item of results) {
+      if (item) out.push(item)
+    }
+  }
+}
+
+export async function listCasAssetFilesAsync(root: string): Promise<CasListedAssetFile[]> {
+  const out: CasListedAssetFile[] = []
+  if (!root) return out
+  const abEntries = await readDirEntriesSafeAsync(root)
+  if (!abEntries) return out
+  for (const abEntry of abEntries) {
+    const ab = abEntry.name
+    if (!HEX2_RE.test(ab)) continue
+    const abDir = join(root, ab)
+    if (!abEntry.isDirectory()) {
+      if (!abEntry.isSymbolicLink()) continue
+      try {
+        if (!(await stat(abDir)).isDirectory()) continue
+      } catch {
+        continue
+      }
+    }
+    const cdEntries = await readDirEntriesSafeAsync(abDir)
+    if (!cdEntries) continue
+    for (const cdEntry of cdEntries) {
+      const cd = cdEntry.name
+      if (!HEX2_RE.test(cd)) continue
+      const cdDir = join(abDir, cd)
+      if (!cdEntry.isDirectory()) {
+        if (!cdEntry.isSymbolicLink()) continue
+        try {
+          if (!(await stat(cdDir)).isDirectory()) continue
+        } catch {
+          continue
+        }
+      }
+      const fileEntries = await readDirEntriesSafeAsync(cdDir)
+      if (!fileEntries) continue
+      const candidates: Array<{ name: string; path: string }> = []
+      for (const fileEntry of fileEntries) {
+        const name = fileEntry.name
+        if (!isHashedAssetName(name)) continue
+        if (!fileEntry.isFile() && !fileEntry.isSymbolicLink()) continue
+        candidates.push({ name, path: join(cdDir, name) })
+      }
+      if (candidates.length > 0) {
+        await statAssetCandidatesAsync(candidates, out)
+      }
+    }
+  }
+  return out
+}
+
+export async function listDocAssetFilesAsync(root: string): Promise<CasListedAssetFile[]> {
+  const out: CasListedAssetFile[] = []
+  if (!root) return out
+  const entries = await readDirEntriesSafeAsync(root)
+  if (!entries) return out
+  const candidates: Array<{ name: string; path: string }> = []
+  for (const entry of entries) {
+    const name = entry.name
+    if (name === '.gitkeep') continue
+    if (!entry.isFile() && !entry.isSymbolicLink()) continue
+    candidates.push({ name, path: join(root, name) })
+  }
+  if (candidates.length > 0) {
+    await statAssetCandidatesAsync(candidates, out)
+  }
+  return out
+}
+
+export function listCasAssetFiles(root: string): CasListedAssetFile[] {
   const out: Array<{ name: string; path: string; mtimeMs: number; size: number }> = []
   if (!existsSync(root)) return out
   for (const abEntry of readdirSync(root, { withFileTypes: true })) {
@@ -183,7 +291,7 @@ export function listCasAssetFiles(root: string): Array<{ name: string; path: str
   return out
 }
 
-export function listDocAssetFiles(root: string): Array<{ name: string; path: string; mtimeMs: number; size: number }> {
+export function listDocAssetFiles(root: string): CasListedAssetFile[] {
   const out: Array<{ name: string; path: string; mtimeMs: number; size: number }> = []
   if (!existsSync(root)) return out
   try {

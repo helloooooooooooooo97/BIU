@@ -63,14 +63,14 @@ export class AuthSessionStore {
     if (prev !== undefined && prev >= now) return
     target.set(sessionId, now)
     if (this.pendingAuthLastSeen.size + this.pendingGuestLastSeen.size >= LAST_SEEN_FLUSH_BATCH_SIZE) {
-      void this.flushLastSeenUpdatesAsync()
+      void this.flushLastSeenUpdatesAsync().catch(() => undefined)
       return
     }
     if (!this.lastSeenFlushTimer) {
       this.lastSeenFlushTimer = setTimeout(() => {
         this.lastSeenFlushTimer = null
         this.core.runInBackgroundContext('account:last-seen-flush', () => {
-          void this.flushLastSeenUpdatesAsync()
+          void this.flushLastSeenUpdatesAsync().catch(() => undefined)
         })
       }, LAST_SEEN_FLUSH_MS)
       this.lastSeenFlushTimer.unref?.()

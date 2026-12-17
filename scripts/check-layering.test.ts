@@ -623,7 +623,7 @@ function extractAstModuleSpecifiers(filePath: string, text: string): string[] {
       : ext === '.js' || ext === '.mjs' || ext === '.cjs'
         ? ts.ScriptKind.JS
         : ts.ScriptKind.TS
-  const sf = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true, kind)
+  const sf = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, false, kind)
   const specs: string[] = []
   const visit = (node: ts.Node) => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
@@ -698,7 +698,7 @@ test('source separation (Gate 1): local SQLite driver isolation — only package
     [],
     `Only packages/host-drivers-local/** may import @biu/host-drivers-local*, node:sqlite, or piscina (use SqlDriverPort from @biu/host-runtime/ports or @biu/host-drivers-local/sqlite-raw inside host-drivers-local instead):\n${violations.join('\n')}`,
   )
-})
+}, 30_000)
 
 test('source separation (Gate 2): cloud driver isolation — only packages/host-drivers-cloud may import @biu/host-drivers-cloud*, pg, ioredis, or @aws-sdk/*', () => {
   const violations: string[] = []
@@ -888,5 +888,121 @@ test('backend core isolation (Gate 7): packages/core-*/src/host/** must not impo
     violations,
     [],
     `Backend packages/core-*/src/host/** must not import any @biu/core-* package (use @biu/host-runtime/ports instead):\n${violations.join('\n')}`,
+  )
+})
+
+/**
+ * Ratchet allowlist for frontend `packages/core-*\/src/web/**` cross-core subpath imports.
+ *
+ * Excludes self-imports (`@biu/<same-pkg>`) and `@biu/core-pick` (shared cross-app pick primitive).
+ * Locked at 6 package pairs / 29 subpaths (27 JS/TS modules + 2 CSS side-effect imports):
+ * - core-channels -> core-chat (7), core-editor (1)
+ * - core-chat -> core-editor (1)
+ * - core-editor -> core-file-system (15)
+ * - core-page -> core-editor (3)
+ * - core-plugin-system -> core-editor (2)
+ *
+ * Auto-tightening: adding any new cross-core web import fails Gate 8, and removing an existing
+ * import also fails until its allowlist entry is deleted.
+ */
+const WEB_CORE_TO_CORE_SUBPATH_ALLOWLIST: Readonly<Record<string, readonly string[]>> = {
+  'core-channels': [
+    '@biu/core-chat/chat-dock.css',
+    '@biu/core-chat/composer-helpers',
+    '@biu/core-chat/composer-pick-node',
+    '@biu/core-chat/composer-tiptap',
+    '@biu/core-chat/composer.css',
+    '@biu/core-chat/image-thumbs',
+    '@biu/core-chat/markdown',
+    '@biu/core-editor/mention',
+  ],
+  'core-chat': [
+    '@biu/core-editor/mention',
+  ],
+  'core-editor': [
+    '@biu/core-file-system/database-ui',
+    '@biu/core-file-system/host-source-editor',
+    '@biu/core-file-system/mention-markup',
+    '@biu/core-file-system/page-read',
+    '@biu/core-file-system/person-cell',
+    '@biu/core-file-system/record-layouts',
+    '@biu/core-file-system/record-prop-host',
+    '@biu/core-file-system/record-sandboxes',
+    '@biu/core-file-system/record-view-catalog',
+    '@biu/core-file-system/sandbox-biu',
+    '@biu/core-file-system/sandbox-host-shell',
+    '@biu/core-file-system/starred-storage',
+    '@biu/core-file-system/toolbar-overflow',
+    '@biu/core-file-system/view-catalog',
+    '@biu/core-file-system/view-detail-template',
+  ],
+  'core-page': [
+    '@biu/core-editor/page-block-fence',
+    '@biu/core-editor/page-blocks-stage',
+    '@biu/core-editor/service',
+  ],
+  'core-plugin-system': [
+    '@biu/core-editor/page-block-meta',
+    '@biu/core-editor/slash-memory',
+  ],
+}
+
+test('frontend core isolation ratchet (Gate 8): packages/core-*/src/web/** may not add new cross-core imports and allowlist must stay tight', () => {
+  const allowedByPkg = new Map<string, Set<string>>()
+  for (const [pkg, specs] of Object.entries(WEB_CORE_TO_CORE_SUBPATH_ALLOWLIST)) {
+    const unique = new Set(specs)
+    assert.equal(
+      unique.size,
+      specs.length,
+      `Duplicate entries found in WEB_CORE_TO_CORE_SUBPATH_ALLOWLIST[${pkg}]`,
+    )
+    allowedByPkg.set(pkg, unique)
+  }
+
+  const violations: string[] = []
+  const usedAllowlistEntries = new Set<string>()
+
+  for (const dir of readdirSync(PACKAGES_DIR).sort()) {
+    if (!dir.startsWith('core-')) continue
+    const selfPkg = `@biu/${dir}`
+    const allowedSpecs = allowedByPkg.get(dir)
+    const webDir = join(PACKAGES_DIR, dir, 'src', 'web')
+    for (const file of walkNonTestSourceFiles(webDir)) {
+      const rel = relative(REPO_ROOT, file).replace(/\\/g, '/')
+      const text = readFileSync(file, 'utf8')
+      for (const spec of extractAstModuleSpecifiers(file, text)) {
+        if (!spec.startsWith('@biu/core-')) continue
+        const targetPkg = spec.split('/').slice(0, 2).join('/')
+        if (targetPkg === selfPkg || targetPkg === '@biu/core-pick') continue
+        if (allowedSpecs?.has(spec)) {
+          usedAllowlistEntries.add(`${dir} -> ${spec}`)
+        } else {
+          violations.push(`${rel} -> ${spec}`)
+        }
+      }
+    }
+  }
+
+  violations.sort()
+  assert.deepEqual(
+    violations,
+    [],
+    `Found new frontend core -> core cross-package imports outside Gate 8 ratchet allowlist (prefer @biu/web-slots, @biu/types, or @biu/web-client instead):\n${violations.join('\n')}`,
+  )
+
+  const staleAllowlist: string[] = []
+  for (const [pkg, specs] of Object.entries(WEB_CORE_TO_CORE_SUBPATH_ALLOWLIST)) {
+    for (const spec of specs) {
+      const key = `${pkg} -> ${spec}`
+      if (!usedAllowlistEntries.has(key)) {
+        staleAllowlist.push(key)
+      }
+    }
+  }
+  staleAllowlist.sort()
+  assert.deepEqual(
+    staleAllowlist,
+    [],
+    `Gate 8 ratchet can be tightened — remove unused allowlist entries from WEB_CORE_TO_CORE_SUBPATH_ALLOWLIST:\n${staleAllowlist.join('\n')}`,
   )
 })

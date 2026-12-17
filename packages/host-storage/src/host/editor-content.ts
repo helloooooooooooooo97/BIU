@@ -850,7 +850,9 @@ export async function writeEditorContentAsync(
             if (reconciled) {
               if (reconciled.mutatedRoom) {
                 rollbackCallbacks.push(() => {
-                  void manager.evictRoomAsync?.(rootDriver, collection, recordId, { skipFlush: true })
+                  void manager.evictRoomAsync?.(rootDriver, collection, recordId, { skipFlush: true })?.catch(
+                    () => undefined,
+                  )
                 })
               }
               if (reconciled.changed) {

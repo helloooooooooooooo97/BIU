@@ -50,10 +50,15 @@ export function apply(ctx: Context) {
       if (http?.broadcast) {
         http.broadcast('mascot', payload)
       } else {
-        void getRealtimePort(ctx)?.publish?.('biu:ws:broadcast', {
-          type: 'mascot',
-          payload,
-        })
+        const realtime = getRealtimePort(ctx)
+        if (realtime?.publish) {
+          void Promise.resolve(
+            realtime.publish('biu:ws:broadcast', {
+              type: 'mascot',
+              payload,
+            }),
+          ).catch(() => undefined)
+        }
       }
       return `已让所有 mascot 开始跳舞，持续 ${durationMs}ms，队形：${shape}。`
     },

@@ -248,7 +248,7 @@ export function bindSavedViewsPolicyGuard(
       if (workspaceId && account?.store?.detachRecordAsync) {
         void account.store.detachRecordAsync(workspaceId, VIEWS_COLLECTION_PATH, recId).catch(() => undefined)
       }
-      void db.shares.revokeRecordAsync(VIEWS_COLLECTION_PATH, recId)
+      void db.shares.revokeRecordAsync(VIEWS_COLLECTION_PATH, recId).catch(() => undefined)
     },
   })
 

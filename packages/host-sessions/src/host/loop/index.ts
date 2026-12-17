@@ -402,7 +402,7 @@ export class AgentLoop implements AgentRunner {
 
     const queueToolPreview = (call: { id: string; name: string; arguments: string }) => {
       if (this.signal.aborted || !call.id || !call.name) return
-      if (chunkBuf) void flushChunks()
+      if (chunkBuf) void flushChunks().catch(() => undefined)
       if (!toolPreviewSent.has(call.id)) {
         toolPreviewSent.add(call.id)
         emitToolPreview(call)
@@ -444,13 +444,13 @@ export class AgentLoop implements AgentRunner {
 
     const queueChunk = (text: string, channel: 'text' | 'reasoning' = 'text') => {
       if (!text || this.signal.aborted) return
-      if (chunkBuf && chunkChannel !== channel) void flushChunks()
+      if (chunkBuf && chunkChannel !== channel) void flushChunks().catch(() => undefined)
       chunkChannel = channel
       chunkBuf += text
       if (chunkTimer != null) return
       chunkTimer = setTimeout(() => {
         chunkTimer = null
-        void flushChunks()
+        void flushChunks().catch(() => undefined)
       }, 48)
       chunkTimer.unref?.()
     }

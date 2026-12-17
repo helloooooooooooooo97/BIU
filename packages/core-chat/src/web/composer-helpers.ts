@@ -1,5 +1,4 @@
 import { apiFetch } from '@biu/web-client/api-client'
-import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import Placeholder from '@tiptap/extension-placeholder'
 import type { Editor } from '@tiptap/react'
 import type { DragEvent } from 'react'
@@ -48,11 +47,10 @@ export type ChatComposerTarget = {
 /** 按键不驱动受控 value；仅防抖更新发送按钮可用态，避免每个字符打穿 React 渲染。 */
 export const INPUT_DEBOUNCE_MS = 120
 
-/** 草稿持久化：跟随 session 存客户端持久化存储，停止输入该时长后写入。草稿内容完整保存、完整恢复，不限制长度。 */
-const DRAFT_KEY = 'chat.draft'
+/** 草稿持久化防抖时长：停止输入该时长后写入。 */
 export const DRAFT_DEBOUNCE_MS = 300
-const MAX_DRAFT_ENTRIES = 30
 export const MAX_PENDING_IMAGES = 6
+export { clearDraft, readDraftMap, writeDraft } from './composer-drafts.ts'
 
 export type PendingImage = { id: string; name: string; mime: string; previewUrl: string; file: File }
 export type { ChatProvider, ChatPublicConfig, EndpointView, ModelDef, ProviderView, ToolCatalogItem }
@@ -87,52 +85,6 @@ export async function runBoolSafe(task: () => Promise<void>): Promise<boolean> {
     return true
   } catch {
     return false
-  }
-}
-
-export function readDraftMap(): Record<string, string> {
-  try {
-    const raw = readStorageString(DRAFT_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw) as unknown
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const out: Record<string, string> = {}
-      for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === 'string') out[k] = v
-      }
-      return out
-    }
-  } catch {
-    /* 忽略：客户端存储不可用则静默降级，不影响输入 */
-  }
-  return {}
-}
-
-export function writeDraft(sessionId: string, text: string) {
-  try {
-    const map = readDraftMap()
-    delete map[sessionId]
-    map[sessionId] = text
-    const keys = Object.keys(map)
-    if (keys.length > MAX_DRAFT_ENTRIES) {
-      for (const stale of keys.slice(0, keys.length - MAX_DRAFT_ENTRIES)) {
-        delete map[stale]
-      }
-    }
-    writeStorageString(DRAFT_KEY, JSON.stringify(map))
-  } catch {
-    /* 忽略：客户端存储不可用则静默降级，不影响输入 */
-  }
-}
-
-export function clearDraft(sessionId: string) {
-  try {
-    const map = readDraftMap()
-    if (!(sessionId in map)) return
-    delete map[sessionId]
-    writeStorageString(DRAFT_KEY, JSON.stringify(map))
-  } catch {
-    /* ignore */
   }
 }
 

@@ -433,9 +433,11 @@ export function withPluginPackLock<T>(
     () => undefined,
   )
   packLocks.set(key, tail)
-  void tail.finally(() => {
-    if (packLocks.get(key) === tail) packLocks.delete(key)
-  })
+  void tail
+    .finally(() => {
+      if (packLocks.get(key) === tail) packLocks.delete(key)
+    })
+    .catch(() => undefined)
   return run
 }
 

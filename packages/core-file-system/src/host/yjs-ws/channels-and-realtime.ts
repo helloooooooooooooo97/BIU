@@ -151,7 +151,7 @@ export function createChannelController(deps: {
           )
         }
       }
-    })
+    }).catch(() => undefined)
   }
 
   const getOrCreateDocChannel = (

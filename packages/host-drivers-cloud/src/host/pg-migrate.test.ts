@@ -378,7 +378,14 @@ describe('PostgreSQL vs SQLite static decoupling & schema parity', () => {
     try {
       createLatestSchema(db)
       for (const t of tableNames(db)) {
-        if (t.startsWith('sqlite_') || t.startsWith('pages_fts')) continue
+        if (
+          t.startsWith('sqlite_') ||
+          t.startsWith('pages_fts') ||
+          t === 'channel_messages_fts' ||
+          t.startsWith('channel_messages_fts_')
+        ) {
+          continue
+        }
         const info = db.prepare(`PRAGMA table_info(${t})`).all() as Array<{ name: string; pk: number }>
         const pkColumns = info
           .filter((r) => r.pk > 0)

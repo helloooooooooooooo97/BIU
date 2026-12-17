@@ -343,7 +343,7 @@ export const inject = ['sessionStore']
 export function apply(ctx: Context) {
   const run = () => {
     const sessions = new SessionsService(ctx)
-    void sessions.healPersistedLogs()
+    void sessions.healPersistedLogs().catch(() => undefined)
   }
   const obs = getObservabilityPort(ctx)
   if (obs?.runWithObsContext) obs.runWithObsContext('boot:sessions', run)

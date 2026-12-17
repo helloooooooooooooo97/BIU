@@ -189,7 +189,7 @@ export function handleWorkerIncomingMessage(
   msg: WorkerToHostMessage,
 ): void {
   if (msg.type === 'rpc:call') {
-    void deps.onRpcCall(msg)
+    void deps.onRpcCall(msg).catch(() => undefined)
     return
   }
   if (msg.type === 'invoke:response') {

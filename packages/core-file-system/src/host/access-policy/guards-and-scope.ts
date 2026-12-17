@@ -160,7 +160,7 @@ export function markPublicView(
   recordId: string,
 ) {
   cache.clearShareCaches()
-  void markPublicViewAsync(host, cache, collection, recordId)
+  void markPublicViewAsync(host, cache, collection, recordId).catch(() => undefined)
 }
 
 export function rememberScope(

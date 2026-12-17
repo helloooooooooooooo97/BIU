@@ -7,7 +7,7 @@ import { bindSessionView, useSessionViewValue, type SessionViewService } from '@
 import { usePickState, type PickService } from '@biu/core-pick/web'
 import { isComposerFocusPending, requestComposerFocus } from '@biu/web-app-shell/chat-overlay'
 import { useT } from '@biu/public-i18n/react'
-import { readDraftMap } from './composer-helpers.ts'
+import { readDraftMap } from './composer-drafts.ts'
 import { CHAT_I18N_NS } from './locales/index.ts'
 
 const FullChatComposer = lazy(() =>

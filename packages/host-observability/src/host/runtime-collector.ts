@@ -325,16 +325,16 @@ export class RuntimeCollector {
       process.on('warning', this.warningListener)
     }
 
-    void this.refreshDbFiles()
-    void this.probeLibuvQueue()
+    void this.refreshDbFiles().catch(() => undefined)
+    void this.probeLibuvQueue().catch(() => undefined)
     if (this.sampleTimer) {
       clearInterval(this.sampleTimer)
       this.sampleTimer = null
     }
     this.sampleTimer = setInterval(() => {
       this.sampleTimeseries()
-      void this.refreshDbFiles()
-      void this.probeLibuvQueue()
+      void this.refreshDbFiles().catch(() => undefined)
+      void this.probeLibuvQueue().catch(() => undefined)
     }, TIMESERIES_INTERVAL_MS)
     this.sampleTimer.unref?.()
   }

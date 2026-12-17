@@ -685,3 +685,40 @@ test('gcCasAssetsAsync skips channel-uploads, artifacts, skills, and plugins nam
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('liveAssetNamesAsync scans skill markdown files and plugin READMEs asynchronously without failing on non-files', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'gc-async-skills-plugins-'))
+  const dataDir = join(root, '.biu')
+  const skillDir = join(dataDir, 'skill')
+  const pluginDevDir = join(root, '.plugin-dev', 'demo-dev')
+  const pluginDir = join(root, '.plugin', 'demo-prod')
+  mkdirSync(skillDir, { recursive: true })
+  mkdirSync(join(skillDir, 'nested.md'), { recursive: true }) // directory with .md suffix must be skipped
+  mkdirSync(pluginDevDir, { recursive: true })
+  mkdirSync(pluginDir, { recursive: true })
+
+  const skillAsset = hashedAssetName(Buffer.from('skill-img'), 'skill.png')
+  const devPluginAsset = hashedAssetName(Buffer.from('dev-plugin-img'), 'dev.png')
+  const prodPluginAsset = hashedAssetName(Buffer.from('prod-plugin-img'), 'prod.png')
+
+  writeFileSync(
+    join(skillDir, 'guide.md'),
+    `---\nname: guide\n---\nSee ![skill](/api/db/file/${skillAsset})\n`,
+  )
+  writeFileSync(join(skillDir, 'ignored.txt'), `/api/db/file/ignored.png`)
+  writeFileSync(join(pluginDevDir, 'README.md'), `Dev ![dev](/api/db/file/${devPluginAsset})`)
+  writeFileSync(join(pluginDir, 'README.md'), `Prod ![prod](/api/db/file/${prodPluginAsset})`)
+  writeFileSync(join(root, '.plugin', 'stray-file.txt'), 'not a plugin directory')
+
+  const sql = new SqliteAsyncDriver({ path: join(dataDir, 'biu.sqlite') })
+  try {
+    const live = await liveAssetNamesAsync(sql, { dataDir, workspace: root })
+    assert.equal(live.has(skillAsset), true, 'skill markdown asset must be preserved')
+    assert.equal(live.has(devPluginAsset), true, '.plugin-dev README asset must be preserved')
+    assert.equal(live.has(prodPluginAsset), true, '.plugin README asset must be preserved')
+    assert.equal(live.has('ignored.png'), false, 'non-.md file in skill/ must be ignored')
+  } finally {
+    await sql.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

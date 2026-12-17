@@ -152,7 +152,7 @@ export class ChannelAgentRunner {
             )
             .catch(() => undefined)
           this.broadcastActivities(job.channelId, job.workspaceId)
-        })()
+        })().catch(() => undefined)
       })
 
       const offDecide = approvals.onDecide?.((payload) => {
@@ -381,7 +381,9 @@ export class ChannelAgentRunner {
     if (!state.active) {
       const obs = getObservabilityPort(this.access.ctx)
       const startDrain = () => this.drainAgentQueue(key)
-      void (obs?.runWithObsContext ? obs.runWithObsContext('channels:agent-run', startDrain) : startDrain())
+      void (obs?.runWithObsContext ? obs.runWithObsContext('channels:agent-run', startDrain) : startDrain()).catch(
+        () => undefined,
+      )
     }
     return runId
   }

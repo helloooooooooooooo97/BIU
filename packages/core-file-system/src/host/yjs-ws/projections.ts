@@ -49,9 +49,11 @@ export function createProjectionController(deps: {
       }
     })
     inflightProjections.add(p)
-    void p.finally(() => {
-      inflightProjections.delete(p)
-    })
+    void p
+      .finally(() => {
+        inflightProjections.delete(p)
+      })
+      .catch(() => undefined)
     return p
   }
 
@@ -62,7 +64,7 @@ export function createProjectionController(deps: {
     if (existing) clearTimeout(existing.timer)
     const entry: PendingProjection = {
       timer: setTimeout(() => {
-        void runProjectionNow(key, entry)
+        void runProjectionNow(key, entry).catch(() => undefined)
       }, projectDebounceMs),
       sqlDriver: sub.sqlDriver,
       collection: sub.collection,
@@ -78,13 +80,13 @@ export function createProjectionController(deps: {
     const pending = pendingProjections.get(channelKey)
     if (!pending) return
     clearTimeout(pending.timer)
-    void runProjectionNow(channelKey, pending)
+    void runProjectionNow(channelKey, pending).catch(() => undefined)
   }
 
   const flushPendingProjections = () => {
     for (const [key, pending] of [...pendingProjections.entries()]) {
       clearTimeout(pending.timer)
-      void runProjectionNow(key, pending)
+      void runProjectionNow(key, pending).catch(() => undefined)
     }
   }
 

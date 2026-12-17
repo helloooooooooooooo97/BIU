@@ -330,7 +330,7 @@ if (data && data.port) {
         }
         const handlerId = nextHandlerId++
         routeHandlers.set(handlerId, handler)
-        void trackOp(rpcCall('http', 'route', [method, pattern, handlerId, options ?? null]))
+        void trackOp(rpcCall('http', 'route', [method, pattern, handlerId, options ?? null])).catch(() => undefined)
         return () => {
           routeHandlers.delete(handlerId)
           void rpcCall('http', 'unroute', [handlerId]).catch(() => undefined)
@@ -386,7 +386,7 @@ if (data && data.port) {
           ...(typeof spec.execution === 'string' ? { execution: spec.execution } : {}),
           ...(spec.annotations && typeof spec.annotations === 'object' ? { annotations: spec.annotations } : {}),
         }
-        void trackOp(rpcCall('tools', 'register', [meta, handlerId]))
+        void trackOp(rpcCall('tools', 'register', [meta, handlerId])).catch(() => undefined)
         return () => {
           toolHandlers.delete(handlerId)
           void rpcCall('tools', 'unregister', [handlerId]).catch(() => undefined)
@@ -394,7 +394,7 @@ if (data && data.port) {
       },
       annotate(name: string, note: string) {
         const handlerId = nextHandlerId++
-        void trackOp(rpcCall('tools', 'annotate', [name, note, handlerId]))
+        void trackOp(rpcCall('tools', 'annotate', [name, note, handlerId])).catch(() => undefined)
         return () => {
           void rpcCall('tools', 'unannotate', [handlerId]).catch(() => undefined)
         }
@@ -480,7 +480,7 @@ if (data && data.port) {
       if (typeof callback === 'function') {
         const res = (callback as (c: unknown) => unknown)(workerCtx)
         if (res && typeof (res as Promise<unknown>).then === 'function') {
-          void trackOp(res as Promise<unknown>)
+          void trackOp(res as Promise<unknown>).catch(() => undefined)
         } else if (typeof res === 'function') {
           localEffects.push(res as () => unknown)
         }
@@ -489,7 +489,7 @@ if (data && data.port) {
       if (callback && typeof callback === 'object') {
         const res = invokePluginLike(callback, workerCtx)
         if (res && typeof (res as Promise<unknown>).then === 'function') {
-          void trackOp(res as Promise<unknown>)
+          void trackOp(res as Promise<unknown>).catch(() => undefined)
         }
         return () => undefined
       }
@@ -498,7 +498,7 @@ if (data && data.port) {
     plugin(child: unknown, childConfig?: unknown) {
       const res = invokePluginLike(child, workerCtx, childConfig)
       if (res && typeof (res as Promise<unknown>).then === 'function') {
-        void trackOp(res as Promise<unknown>)
+        void trackOp(res as Promise<unknown>).catch(() => undefined)
       }
       return () => undefined
     },
@@ -728,11 +728,11 @@ if (data && data.port) {
       return
     }
     if (msg.type === 'invoke:route') {
-      void handleRouteInvoke(msg.id, msg.handlerId, msg.req)
+      void handleRouteInvoke(msg.id, msg.handlerId, msg.req).catch(() => undefined)
       return
     }
     if (msg.type === 'invoke:tool') {
-      void handleToolInvoke(msg.id, msg.handlerId, msg.args)
+      void handleToolInvoke(msg.id, msg.handlerId, msg.args).catch(() => undefined)
       return
     }
     if (msg.type === 'invoke:tool-abort') {
@@ -740,7 +740,7 @@ if (data && data.port) {
       return
     }
     if (msg.type === 'shutdown') {
-      void handleShutdown(msg.id)
+      void handleShutdown(msg.id).catch(() => undefined)
     }
   })
 
