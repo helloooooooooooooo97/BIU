@@ -92,6 +92,12 @@ export class AgentsService extends Service {
   constructor(ctx: Context) {
     super(ctx, 'agents')
     ctx.effect(() => {
+      const offRevoked = ctx.on('tenant/revoked', (payload) => {
+        this.disposeForTenant(payload.accountId, payload.workspaceId)
+      })
+      const offDeleted = ctx.on('workspace/deleted', (payload) => {
+        this.disposeForWorkspace(payload.workspaceId)
+      })
       const timer = setInterval(() => {
         const obs = getObservabilityPort(ctx)
         if (obs?.runWithObsContext) {
@@ -100,13 +106,7 @@ export class AgentsService extends Service {
           this.evictIdle()
         }
       }, AGENT_SWEEP_INTERVAL_MS)
-      timer.unref()
-      const offRevoked = ctx.on('tenant/revoked', (payload) => {
-        this.disposeForTenant(payload.accountId, payload.workspaceId)
-      })
-      const offDeleted = ctx.on('workspace/deleted', (payload) => {
-        this.disposeForWorkspace(payload.workspaceId)
-      })
+      timer.unref?.()
       return () => {
         clearInterval(timer)
         offRevoked()

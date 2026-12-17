@@ -327,6 +327,10 @@ export class RuntimeCollector {
 
     void this.refreshDbFiles()
     void this.probeLibuvQueue()
+    if (this.sampleTimer) {
+      clearInterval(this.sampleTimer)
+      this.sampleTimer = null
+    }
     this.sampleTimer = setInterval(() => {
       this.sampleTimeseries()
       void this.refreshDbFiles()
@@ -336,13 +340,13 @@ export class RuntimeCollector {
   }
 
   stop(): void {
-    if (!this.started) return
-    this.started = false
-    this.probeEpoch += 1
     if (this.sampleTimer) {
       clearInterval(this.sampleTimer)
       this.sampleTimer = null
     }
+    if (!this.started) return
+    this.started = false
+    this.probeEpoch += 1
     if (this.warningListener) {
       process.off('warning', this.warningListener)
       this.warningListener = null

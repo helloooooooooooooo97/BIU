@@ -391,9 +391,18 @@ function runCurlUnbounded(argv: string[], signal?: AbortSignal, options: RunCurl
     let watchTimer: ReturnType<typeof setInterval> | undefined
 
     const cleanup = () => {
-      if (killTimer) clearTimeout(killTimer)
-      if (forceTimer) clearTimeout(forceTimer)
-      if (watchTimer) clearInterval(watchTimer)
+      if (killTimer) {
+        clearTimeout(killTimer)
+        killTimer = undefined
+      }
+      if (forceTimer) {
+        clearTimeout(forceTimer)
+        forceTimer = undefined
+      }
+      if (watchTimer) {
+        clearInterval(watchTimer)
+        watchTimer = undefined
+      }
       signal?.removeEventListener('abort', onAbort)
     }
 
@@ -408,6 +417,10 @@ function runCurlUnbounded(argv: string[], signal?: AbortSignal, options: RunCurl
       if (terminating || settled) return
       terminating = true
       terminateError = reason
+      if (watchTimer) {
+        clearInterval(watchTimer)
+        watchTimer = undefined
+      }
       try {
         child.kill('SIGTERM')
       } catch {
