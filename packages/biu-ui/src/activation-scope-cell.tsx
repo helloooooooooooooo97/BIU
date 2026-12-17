@@ -306,6 +306,28 @@ async function postResourceActivation(
   }
 }
 
+function localizeChannelName(raw: string, t: ReturnType<typeof useT>): string {
+  const trimmed = String(raw ?? '').trim()
+  if (trimmed === '空间群') return t('activation.workspaceChannel')
+  return trimmed
+}
+
+function localizeMemberViewName(raw: string, t: ReturnType<typeof useT>, viewId?: string): string {
+  const trimmed = String(raw ?? '').trim()
+  if (trimmed === '空间成员' || (!trimmed && viewId === 'member')) return t('activation.memberView.member')
+  if (trimmed === '外部成员' || (!trimmed && viewId === 'external')) return t('activation.memberView.external')
+  if (trimmed === '临时访客' || (!trimmed && viewId === 'guest')) return t('activation.memberView.guest')
+  return trimmed
+}
+
+function localizeAgentViewName(raw: string, t: ReturnType<typeof useT>, viewId?: string): string {
+  const trimmed = String(raw ?? '').trim()
+  if (trimmed === '全部代理' || trimmed === '全部会话' || (!trimmed && viewId === 'all')) {
+    return t('activation.agentView.all')
+  }
+  return trimmed
+}
+
 function BatchGrantPopover({
   kind,
   resourceId,
@@ -379,31 +401,11 @@ function BatchGrantPopover({
     }
   }, [open, kind, resourceId])
 
-  const localizeChannelName = (raw: string): string => {
-    const trimmed = String(raw ?? '').trim()
-    if (trimmed === '空间群') return t('activation.workspaceChannel')
-    return trimmed
-  }
-  const localizeMemberViewName = (raw: string, viewId?: string): string => {
-    const trimmed = String(raw ?? '').trim()
-    if (trimmed === '空间成员' || (!trimmed && viewId === 'member')) return t('activation.memberView.member')
-    if (trimmed === '外部成员' || (!trimmed && viewId === 'external')) return t('activation.memberView.external')
-    if (trimmed === '临时访客' || (!trimmed && viewId === 'guest')) return t('activation.memberView.guest')
-    return trimmed
-  }
-  const localizeAgentViewName = (raw: string, viewId?: string): string => {
-    const trimmed = String(raw ?? '').trim()
-    if (trimmed === '全部代理' || trimmed === '全部会话' || (!trimmed && viewId === 'all')) {
-      return t('activation.agentView.all')
-    }
-    return trimmed
-  }
-
   const q = query.trim().toLowerCase()
   const filteredChannels = useMemo(
     () =>
       q
-        ? channels.filter((c) => c.name.toLowerCase().includes(q) || localizeChannelName(c.name).toLowerCase().includes(q))
+        ? channels.filter((c) => c.name.toLowerCase().includes(q) || localizeChannelName(c.name, t).toLowerCase().includes(q))
         : channels,
     [channels, q, t],
   )
@@ -412,7 +414,7 @@ function BatchGrantPopover({
       kind === 'plugin'
         ? []
         : q
-          ? agentViews.filter((v) => v.name.toLowerCase().includes(q) || localizeAgentViewName(v.name, v.id).toLowerCase().includes(q))
+          ? agentViews.filter((v) => v.name.toLowerCase().includes(q) || localizeAgentViewName(v.name, t, v.id).toLowerCase().includes(q))
           : agentViews,
     [agentViews, kind, q, t],
   )
@@ -421,7 +423,7 @@ function BatchGrantPopover({
       !canManageWorkspace
         ? []
         : q
-          ? memberViews.filter((v) => v.name.toLowerCase().includes(q) || localizeMemberViewName(v.name, v.id).toLowerCase().includes(q))
+          ? memberViews.filter((v) => v.name.toLowerCase().includes(q) || localizeMemberViewName(v.name, t, v.id).toLowerCase().includes(q))
           : memberViews,
     [canManageWorkspace, memberViews, q, t],
   )
@@ -559,7 +561,7 @@ function BatchGrantPopover({
                           onChange={() => setPickedChannels((prev) => toggleId(prev, ch.id))}
                         />
                         <ChannelGlyph />
-                        <span className="biu-act-batch-name">{localizeChannelName(ch.name)}</span>
+                        <span className="biu-act-batch-name">{localizeChannelName(ch.name, t)}</span>
                         {ch.memberCount > 0 ? (
                           <span className="biu-act-batch-meta">{t('activation.memberCountShort', { count: ch.memberCount })}</span>
                         ) : null}
@@ -583,7 +585,7 @@ function BatchGrantPopover({
                           onChange={() => setPickedAgentViews((prev) => toggleId(prev, v.id))}
                         />
                         <ViewGlyph />
-                        <span className="biu-act-batch-name">{localizeAgentViewName(v.name, v.id)}</span>
+                        <span className="biu-act-batch-name">{localizeAgentViewName(v.name, t, v.id)}</span>
                       </label>
                     )
                   })}
@@ -604,7 +606,7 @@ function BatchGrantPopover({
                           onChange={() => setPickedMemberViews((prev) => toggleId(prev, v.id))}
                         />
                         <UsersGlyph />
-                        <span className="biu-act-batch-name">{localizeMemberViewName(v.name, v.id)}</span>
+                        <span className="biu-act-batch-name">{localizeMemberViewName(v.name, t, v.id)}</span>
                         <span className="biu-act-batch-meta">{t('activation.memberCountShort', { count: v.memberCount })}</span>
                       </label>
                     )

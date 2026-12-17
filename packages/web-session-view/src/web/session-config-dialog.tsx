@@ -170,6 +170,24 @@ async function fetchSessionInspectorPayload(
   }
 }
 
+async function runSessionConfigPatch(
+  sessionId: string,
+  patch: ContractBody<typeof SESSION_CONTRACTS.updateConfig>,
+  refresh: () => Promise<void>,
+  sessionView: SessionViewService,
+): Promise<string | null> {
+  try {
+    await patchSessionConfigApi(sessionId, patch)
+    await refresh()
+    void sessionView.refreshSessions({ refresh: true })
+    return null
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err)
+  }
+}
+
+const EMPTY_TOOLS: InspectorTool[] = []
+
 const DEFAULT_HOST_SYSTEM_PROMPT_ZH =
   '你是控制台里的助手。需要时调用当前已注册的 tools；插件卸载后对应 tool 会消失。回答简洁。'
 
@@ -288,7 +306,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
     }
   }, [open, sessionId, refresh])
 
-  const tools = data?.tools ?? []
+  const tools = data?.tools ?? EMPTY_TOOLS
   const activeToolCount = tools.filter((tool) => tool.active).length
   const filteredTools = useMemo(() => {
     const q = toolQuery.trim().toLowerCase()
@@ -303,15 +321,9 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
     if (!sessionId) return
     setBusy(true)
     setError('')
-    try {
-      await patchSessionConfigApi(sessionId, patch)
-      await refresh()
-      void sessionView.refreshSessions({ refresh: true })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(false)
-    }
+    const errMessage = await runSessionConfigPatch(sessionId, patch, refresh, sessionView)
+    if (errMessage !== null) setError(errMessage)
+    setBusy(false)
   }
 
   function toggleExtra(name: string, checked: boolean) {
