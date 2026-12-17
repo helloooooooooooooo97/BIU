@@ -2,14 +2,14 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { act, cleanup, render } from '@testing-library/react'
-import { resetSessionBusyMap, syncSessionBusyMap } from '@biu/web-session-view'
+import { resetAgentBusyMap, syncAgentBusyMap } from '@biu/web-session-view'
 import type { DbRecord } from '@biu/type-file-system'
 import { AGENTS_COLLECTION_PATH } from './database-path.ts'
 import { RecordMark } from './record-mark.tsx'
 
 afterEach(() => {
   cleanup()
-  resetSessionBusyMap()
+  resetAgentBusyMap()
 })
 
 function agentRecord(id: string): DbRecord {
@@ -43,7 +43,7 @@ test('RecordMark applies lightweight CSS breathing (.is-busy) only to running ag
   assert.equal(markB()?.classList.contains('is-busy'), false)
 
   act(() => {
-    syncSessionBusyMap({ 'agent-a': true })
+    syncAgentBusyMap({ 'agent-a': true })
   })
 
   assert.equal(markA()?.classList.contains('is-busy'), true)
@@ -52,7 +52,7 @@ test('RecordMark applies lightweight CSS breathing (.is-busy) only to running ag
   assert.equal(markB()?.getAttribute('data-busy'), null)
 
   act(() => {
-    syncSessionBusyMap({})
+    syncAgentBusyMap({})
   })
 
   assert.equal(markA()?.classList.contains('is-busy'), false)
