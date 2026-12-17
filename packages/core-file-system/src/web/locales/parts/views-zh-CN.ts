@@ -382,12 +382,17 @@ export const viewsZhCN: Record<string, string> = {
   'view.settings.renameAria': '重命名 {name}',
   'view.settings.createDetailLayout': '新建详情模板',
   'view.settings.propView': '属性视图',
+  'view.settings.askAgentEditPropSandboxAria': '让 Agent 快速编辑属性沙箱 {name}',
   'view.settings.deletePropSandboxAria': '删除属性沙箱 {name}',
   'view.settings.creating': '正在创建…',
   'view.settings.createPropSandbox': '新建属性沙箱',
   'view.settings.contentView': '内容视图',
+  'view.settings.askAgentEditContentSandboxAria': '让 Agent 快速编辑内容沙箱 {name}',
   'view.settings.deleteContentSandboxAria': '删除内容沙箱 {name}',
   'view.settings.createContentSandbox': '新建内容沙箱',
+  'view.settings.askAgentEditTip': '发送到 Agent 快速编辑',
+  'sandbox.detail.askAgent.draft':
+    '请帮我编辑视图「{viewName}」的{kindLabel}沙箱「{sandboxName}」（资源路径：`{ownerPath}`，文件名：`{file}`）。\n你可以先用 db_read_asset(path="{ownerPath}", name="{file}") 读取当前代码，再按我的要求用 db_write_asset 修改。\n我想调整的效果：',
   'view.settings.pageSize': '每页大小',
   'view.settings.pageSizeOption': '{count}条',
 }

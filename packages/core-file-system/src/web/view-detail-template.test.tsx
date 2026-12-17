@@ -611,4 +611,116 @@ describe('view detail templates & per-record inheritance', () => {
       globalThis.fetch = originalFetch
     }
   })
+
+  it('supports prop/content view configuration on default detail layout and quick-edit sandbox to Agent', async () => {
+    const patches: Partial<SavedView>[] = []
+    let closedCount = 0
+    const defaultView = makeView({
+      id: 'v-default-slots',
+      name: '代码提交',
+      viewRole: 'editor',
+      detailPropViews: [
+        { id: 'prop-custom', name: '自定义属性', kind: 'sandbox', file: 'view-prop-prop-custom.jsx', dataFile: '' },
+      ],
+      detailViews: [
+        { id: 'content-custom', name: '自定义正文', kind: 'sandbox', file: 'view-content-content-custom.jsx', dataFile: '' },
+      ],
+      // defaultDetailLayoutId omitted => 默认视图
+    })
+
+    const view = render(
+      createElement(ViewSettingsMenu, {
+        tab: 'view' as const,
+        onTabChange: () => undefined,
+        sheet: false,
+        collectionPath: '/pages',
+        activeView: defaultView,
+        commitViewName: () => undefined,
+        mode: 'table' as const,
+        setMode: () => undefined,
+        extraViews: [],
+        extraRows: [],
+        patchActiveView: (p: Partial<SavedView>) => patches.push(p),
+        wrapCells: false,
+        setWrap: () => undefined,
+        truncateCells: false,
+        setTruncate: () => undefined,
+        showRowNumbers: false,
+        setRowNumbers: () => undefined,
+        showTree: false,
+        setTree: () => undefined,
+        pageSize: 20,
+        changePageSize: () => undefined,
+        renderVisibleColumnsFlyout: () => createElement('div'),
+        filterActive: false,
+        filterTree: emptyFilterGroup(),
+        filterFields: [],
+        filterValueOptions: () => [],
+        applyFilterTree: () => undefined,
+        sortCustom: false,
+        sorts: [],
+        sortFields: [],
+        applySorts: () => undefined,
+        grouping: false,
+        groupBy: '',
+        panelGroups: [],
+        groupFields: [],
+        setGroupKey: () => undefined,
+        setGroupSettings: () => undefined,
+        onClose: () => {
+          closedCount += 1
+        },
+      }),
+    )
+
+    // Default view still exposes propView and contentView slots
+    assert.ok(view.getByTestId('fsdb-vset-detail-slots'))
+    const propRow = view.getByTestId('fsdb-vset-detail-prop-row')
+    fireEvent.click(propRow.querySelector('button.fsdb-group-acc-btn')!)
+    fireEvent.click(view.getByTestId('fsdb-vset-detail-prop-prop-custom'))
+    assert.equal(patches.length, 1)
+    assert.equal(patches[0]?.detailLayouts?.[0]?.id, DEFAULT_RECORD_LAYOUT_ID)
+    assert.equal(patches[0]?.detailLayouts?.[0]?.propViewId, 'prop-custom')
+    assert.equal(patches[0]?.detailLayouts?.[0]?.contentViewId, 'doc')
+
+    // Effective resolution inherits the default layout's configured prop/content views
+    const configuredView = makeView({
+      ...defaultView,
+      detailLayouts: [
+        {
+          id: DEFAULT_RECORD_LAYOUT_ID,
+          name: '默认视图',
+          propViewId: 'prop-custom',
+          contentViewId: 'hidden',
+          sort: 'doc',
+          filterKinds: [],
+        },
+      ],
+    })
+    const ext = buildExternalDetailViewContext('/pages', configuredView)
+    const effective = resolveEffectiveRecordDetailViews({
+      recordLayouts: [defaultRecordLayout('doc')],
+      recordActiveLayout: defaultRecordLayout('doc'),
+      recordPropViews: [],
+      recordContentViews: [],
+      recordPropViewId: '',
+      recordContentViewId: '',
+      inheritExternalView: true,
+      externalView: ext,
+      fallbackContent: 'doc',
+    })
+    assert.equal(effective.activeLayout.id, DEFAULT_RECORD_LAYOUT_ID)
+    assert.equal(effective.propViewId, 'prop-custom')
+    assert.equal(effective.contentViewId, 'hidden')
+
+    // Quick-edit buttons exist on both prop and content sandboxes and close popover on click
+    const propQuickEdit = view.getByTestId('fsdb-vset-detail-prop-ask-agent-prop-custom')
+    const contentQuickEdit = view.getByTestId('fsdb-vset-detail-content-ask-agent-content-custom')
+    assert.ok(propQuickEdit)
+    assert.ok(contentQuickEdit)
+    fireEvent.click(propQuickEdit)
+    assert.equal(closedCount, 1)
+    fireEvent.click(contentQuickEdit)
+    assert.equal(closedCount, 2)
+  })
 })

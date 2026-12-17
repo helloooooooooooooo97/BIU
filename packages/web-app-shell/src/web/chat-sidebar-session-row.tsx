@@ -209,6 +209,7 @@ export const SessionRow = memo(function SessionRow({
         attrs={{
           'data-biu-kind': 'session',
           'data-biu-id': item.id,
+          'data-biu-path': `/agents/${item.id}`,
           'data-biu-label': displayTitle,
           'data-dock-tip': displayTitle,
           'data-dock-tip-at': 'e',
