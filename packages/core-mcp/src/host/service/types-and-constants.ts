@@ -1,4 +1,5 @@
 import type { EffectiveViewerActivation } from '@biu/host-storage/activation'
+import { getMcpEnvConfig } from '@biu/host-runtime'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { McpConnection, McpToolInfo } from '../client.ts'
 import {
@@ -18,25 +19,20 @@ export const MAX_WORKSPACE_CONFIGS_CACHE = 256
 
 export const MCP_DIAL_KEYS = ['transport', 'command', 'args', 'env', 'cwd', 'url', 'headers'] as const
 
-export function positiveIntEnv(name: string, fallback: number): number {
-  const raw = Number(process.env[name])
-  return Number.isInteger(raw) && raw > 0 ? raw : fallback
-}
-
 export function maxTenantMcpConnections(): number {
-  return positiveIntEnv('BIU_MCP_MAX_TENANT_CONNECTIONS', DEFAULT_MAX_TENANT_MCP_CONNECTIONS)
+  return getMcpEnvConfig().maxTenantConnections
 }
 
 export function maxGlobalMcpConnections(): number {
-  return positiveIntEnv('BIU_MCP_MAX_GLOBAL_CONNECTIONS', DEFAULT_MAX_GLOBAL_MCP_CONNECTIONS)
+  return getMcpEnvConfig().maxGlobalConnections
 }
 
 export function mcpIdleTimeoutMs(): number {
-  return positiveIntEnv('BIU_MCP_IDLE_TIMEOUT_MS', DEFAULT_MCP_IDLE_TIMEOUT_MS)
+  return getMcpEnvConfig().idleTimeoutMs
 }
 
 export function mcpIdleSweepMs(): number {
-  return positiveIntEnv('BIU_MCP_IDLE_SWEEP_MS', DEFAULT_MCP_IDLE_SWEEP_MS)
+  return getMcpEnvConfig().idleSweepMs
 }
 
 export function assertCloudTransportAllowed(transport: McpServerConfig['transport']): void {

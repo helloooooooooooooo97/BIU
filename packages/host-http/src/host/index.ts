@@ -189,18 +189,6 @@ async function probeRealtimeReadiness(
   }
 }
 
-function parsePositiveIntEnv(name: string, fallback: number): number {
-  const parsed = Number(process.env[name])
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback
-}
-
-function parseNonNegativeIntEnv(name: string, fallback: number): number {
-  const raw = process.env[name]
-  if (raw === undefined || raw === '') return fallback
-  const parsed = Number(raw)
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback
-}
-
 /**
  * 配置 Node HTTP 服务器超时：
  * - keepAliveTimeout (默认 65s) 高于常见反代/LB 的 60s 空闲阈值，避免 502；
@@ -208,12 +196,10 @@ function parseNonNegativeIntEnv(name: string, fallback: number): number {
  * - requestTimeout (默认 120s) 限制慢速客户端无限占用连接。
  */
 export function applyServerTimeouts(server: Server) {
-  const keepAliveTimeout = parsePositiveIntEnv('BIU_HTTP_KEEP_ALIVE_TIMEOUT_MS', HTTP_KEEP_ALIVE_TIMEOUT_MS)
-  const headersTimeout = Math.max(
-    keepAliveTimeout + 5_000,
-    parsePositiveIntEnv('BIU_HTTP_HEADERS_TIMEOUT_MS', HTTP_HEADERS_TIMEOUT_MS),
-  )
-  const requestTimeout = parsePositiveIntEnv('BIU_HTTP_REQUEST_TIMEOUT_MS', HTTP_REQUEST_TIMEOUT_MS)
+  const httpEnv = getHttpEnvConfig()
+  const keepAliveTimeout = httpEnv.keepAliveTimeoutMs
+  const headersTimeout = Math.max(keepAliveTimeout + 5_000, httpEnv.headersTimeoutMs)
+  const requestTimeout = httpEnv.requestTimeoutMs
   server.keepAliveTimeout = keepAliveTimeout
   server.headersTimeout = headersTimeout
   server.requestTimeout = requestTimeout
@@ -775,7 +761,7 @@ export class HttpService extends Service {
             if (hardTimer) clearTimeout(hardTimer)
             resolve()
           }
-          const graceMs = parseNonNegativeIntEnv('BIU_HTTP_SHUTDOWN_GRACE_MS', isVitestRuntime() ? 500 : 5_000)
+          const graceMs = getHttpEnvConfig().shutdownGraceMs
           const hardTimer =
             graceMs > 0
               ? setTimeout(() => {

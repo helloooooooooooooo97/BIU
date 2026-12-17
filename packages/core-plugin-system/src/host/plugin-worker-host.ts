@@ -20,6 +20,7 @@ import {
   assertStoreServicesAllowed,
   createRestrictedStoreContext,
 } from '@biu/host-hub'
+import { getPluginEnvConfig, parsePluginIsolationMode } from '@biu/host-runtime'
 import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import type { Method, RouteContext, RouteOptions } from '@biu/types/http'
 import type {
@@ -149,17 +150,9 @@ export class PluginWorkerRpcTimeoutError extends Error {
   }
 }
 
-function parsePositiveInt(raw: string | undefined, fallback: number, min: number, max: number): number {
-  const parsed = Number(raw)
-  if (!Number.isFinite(parsed) || parsed <= 0) return fallback
-  return Math.max(min, Math.min(max, Math.floor(parsed)))
-}
-
-export function parsePluginIsolationSetting(raw = process.env.BIU_PLUGIN_ISOLATION): PluginIsolationMode {
-  const norm = String(raw ?? '').trim().toLowerCase()
-  if (norm === 'worker') return 'worker'
-  if (norm === 'in-process' || norm === 'inprocess') return 'in-process'
-  return 'auto'
+export function parsePluginIsolationSetting(raw?: string): PluginIsolationMode {
+  if (raw === undefined) return getPluginEnvConfig().isolation
+  return parsePluginIsolationMode(raw)
 }
 
 export function resolvePluginIsolationMode(opts?: {
@@ -168,7 +161,7 @@ export function resolvePluginIsolationMode(opts?: {
 }): ResolvedPluginIsolationMode {
   if (opts?.isBuiltin) return 'in-process'
   const env = opts?.env ?? process.env
-  const setting = parsePluginIsolationSetting(env.BIU_PLUGIN_ISOLATION)
+  const setting = getPluginEnvConfig(env).isolation
   if (setting === 'worker') return 'worker'
   if (setting === 'in-process') return 'in-process'
   if (env.VITEST) return 'in-process'
@@ -184,8 +177,7 @@ export function resolveWorkerResourceLimits(
   overrides?: Partial<ResourceLimits>,
 ): ResourceLimits {
   const maxOldGenerationSizeMb =
-    overrides?.maxOldGenerationSizeMb ??
-    parsePositiveInt(env.BIU_PLUGIN_WORKER_MAX_HEAP_MB, DEFAULT_WORKER_MAX_OLD_GEN_MB, 16, 4096)
+    overrides?.maxOldGenerationSizeMb ?? getPluginEnvConfig(env).workerMaxHeapMb
   const maxYoungGenerationSizeMb =
     overrides?.maxYoungGenerationSizeMb ?? DEFAULT_WORKER_MAX_YOUNG_GEN_MB
   return {
@@ -202,7 +194,7 @@ export function resolveWorkerBootTimeoutMs(
   if (typeof override === 'number' && Number.isFinite(override) && override > 0) {
     return Math.floor(override)
   }
-  return parsePositiveInt(env.BIU_PLUGIN_BOOT_TIMEOUT_MS, DEFAULT_WORKER_BOOT_TIMEOUT_MS, 50, 300_000)
+  return getPluginEnvConfig(env).workerBootTimeoutMs
 }
 
 export function resolveWorkerRpcTimeoutMs(
@@ -212,7 +204,7 @@ export function resolveWorkerRpcTimeoutMs(
   if (typeof override === 'number' && Number.isFinite(override) && override > 0) {
     return Math.floor(override)
   }
-  return parsePositiveInt(env.BIU_PLUGIN_RPC_TIMEOUT_MS, DEFAULT_WORKER_RPC_TIMEOUT_MS, 50, 300_000)
+  return getPluginEnvConfig(env).workerRpcTimeoutMs
 }
 
 export function buildScrubbedWorkerEnv(

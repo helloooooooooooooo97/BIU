@@ -1,3 +1,4 @@
+import { getSessionsEnvConfig } from '@biu/host-runtime'
 import { bindObservability, getBlobPort, getChatPort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { Service, type Context } from 'cordis'
 import { hostCtxBudget } from '@biu/host-runtime/env'
@@ -48,10 +49,7 @@ function resolveMaxRepeatFailures(override?: number): number {
   if (override !== undefined) {
     return Number.isInteger(override) && override >= 0 ? override : DEFAULT_MAX_REPEAT_FAILURES
   }
-  const raw = process.env.BIU_AGENT_MAX_REPEAT_FAILURES
-  if (raw === undefined || raw === '') return DEFAULT_MAX_REPEAT_FAILURES
-  const n = Number(raw)
-  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_MAX_REPEAT_FAILURES
+  return getSessionsEnvConfig().agentMaxRepeatFailures
 }
 
 function failureBatchSignature(
@@ -69,8 +67,8 @@ function failureBatchSignature(
 }
 
 function toolConcurrency(override?: number) {
-  const raw = override ?? Number(process.env.BIU_TOOL_CONCURRENCY ?? DEFAULT_TOOL_CONCURRENCY)
-  const configured = Number(raw)
+  if (override === undefined) return getSessionsEnvConfig().toolConcurrency
+  const configured = Number(override)
   return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 32) : DEFAULT_TOOL_CONCURRENCY
 }
 
@@ -89,14 +87,9 @@ export function resolveMaxSteps(override?: number, opts?: { cloudDefault?: boole
   if (Number.isFinite(fromOverride) && fromOverride > 0) {
     return Math.min(Math.floor(fromOverride), MAX_AGENT_STEPS_CEILING)
   }
-  const rawEnv = process.env.BIU_AGENT_MAX_STEPS
-  if (rawEnv !== undefined && rawEnv.trim() !== '') {
-    const clean = rawEnv.trim().toLowerCase()
-    if (clean === 'infinity' || clean === 'unlimited') return Number.POSITIVE_INFINITY
-    const fromEnv = Number(clean)
-    if (Number.isFinite(fromEnv) && fromEnv > 0) {
-      return Math.min(Math.floor(fromEnv), MAX_AGENT_STEPS_CEILING)
-    }
+  const fromEnv = getSessionsEnvConfig().agentMaxSteps
+  if (fromEnv !== null) {
+    return Number.isFinite(fromEnv) ? Math.min(fromEnv, MAX_AGENT_STEPS_CEILING) : Number.POSITIVE_INFINITY
   }
   return defaultLimit
 }

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { Service, type Context } from 'cordis'
+import { getLspEnvConfig } from '@biu/host-runtime'
 import { currentTenantScope } from '@biu/host-runtime/data-paths'
 import { getObservabilityPort, type ObservabilityPort } from '@biu/host-runtime/ports'
 import { getRuntimePolicy } from '@biu/host-runtime/runtime'
@@ -12,8 +13,7 @@ const MAX_LSP_STDERR_CHARS = 4000
 const KILL_GRACE_MS = 500
 
 function lspRpcTimeoutMs(): number {
-  const raw = Number(process.env.BIU_LSP_RPC_TIMEOUT_MS)
-  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_LSP_RPC_TIMEOUT_MS
+  return getLspEnvConfig().rpcTimeoutMs
 }
 
 interface PendingRpc {

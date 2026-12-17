@@ -126,11 +126,8 @@ export function shouldAutoInstallFetchInstrumentation(
   override?: boolean,
 ): boolean {
   if (typeof override === 'boolean') return override
-  const raw = String(env.BIU_OBS_FETCH ?? '')
-    .trim()
-    .toLowerCase()
-  if (raw === '0' || raw === 'false' || raw === 'off') return false
-  if (raw === '1' || raw === 'true' || raw === 'on') return true
+  const configured = getObservabilityEnvConfig(env).fetchInstrumentation
+  if (configured !== null) return configured
   if (env.VITEST || env.NODE_ENV === 'test') return false
   return true
 }

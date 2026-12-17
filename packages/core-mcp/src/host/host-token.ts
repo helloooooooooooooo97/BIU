@@ -1,6 +1,7 @@
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { getMcpEnvConfig, syncMcpTokenEnvIfSet } from '@biu/host-runtime'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
@@ -22,7 +23,7 @@ type McpHostConfig = {
 let ephemeralCloudMcpToken = ''
 
 export function mcpHostConfigPath(cwd = dataHome()) {
-  return process.env.BIU_MCP_HOST || dataPath(cwd, 'mcp-host.json')
+  return getMcpEnvConfig().hostConfigPath || dataPath(cwd, 'mcp-host.json')
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -53,7 +54,7 @@ function writeMcpHostConfig(config: McpHostConfig, path = mcpHostConfigPath()) {
 
 /** 环境变量优先；桌面端回退读盘并写进 .biu/mcp-host.json；云端模式绝不写本地磁盘。 */
 export function loadOrCreateMcpToken(path = mcpHostConfigPath()) {
-  const fromEnv = String(process.env.BIU_MCP_TOKEN ?? '').trim()
+  const fromEnv = getMcpEnvConfig().token
   if (fromEnv) return fromEnv
   if (!getRuntimeCapabilities().allowLocalDiskState) {
     if (!ephemeralCloudMcpToken) ephemeralCloudMcpToken = generateMcpToken()
@@ -70,11 +71,11 @@ export function rotateMcpToken(path = mcpHostConfigPath()) {
   const token = generateMcpToken()
   if (!getRuntimeCapabilities().allowLocalDiskState) {
     ephemeralCloudMcpToken = token
-    if (process.env.BIU_MCP_TOKEN) process.env.BIU_MCP_TOKEN = token
+    syncMcpTokenEnvIfSet(token)
     return token
   }
   writeMcpHostConfig({ token }, path)
-  if (process.env.BIU_MCP_TOKEN) process.env.BIU_MCP_TOKEN = token
+  syncMcpTokenEnvIfSet(token)
   return token
 }
 
@@ -91,7 +92,7 @@ export async function loadOrCreateMcpTokenAsync(
   sqlDriver?: SqlDriverPort | null,
   path = mcpHostConfigPath(),
 ): Promise<string> {
-  const fromEnv = String(process.env.BIU_MCP_TOKEN ?? '').trim()
+  const fromEnv = getMcpEnvConfig().token
   if (fromEnv) return fromEnv
   if (sqlDriver) {
     const p1 = placeholder(sqlDriver.dialect, 1)
@@ -143,12 +144,12 @@ export async function rotateMcpTokenAsync(
       }),
       [MCP_HOST_TOKEN_STATE_KEY, token],
     )
-    if (process.env.BIU_MCP_TOKEN) process.env.BIU_MCP_TOKEN = token
+    syncMcpTokenEnvIfSet(token)
     return token
   }
   if (!getRuntimeCapabilities().allowLocalDiskState) {
     ephemeralCloudMcpToken = token
-    if (process.env.BIU_MCP_TOKEN) process.env.BIU_MCP_TOKEN = token
+    syncMcpTokenEnvIfSet(token)
     return token
   }
   return rotateMcpToken(path)

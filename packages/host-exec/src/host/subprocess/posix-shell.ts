@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { getExecEnvConfig } from '@biu/host-runtime'
 import { currentPromptLocale, normalizePromptLocale } from '@biu/host-runtime/data-paths'
 
 export type PosixShellPlatform = NodeJS.Platform
@@ -10,7 +11,7 @@ function gitBashCandidates(env: NodeJS.ProcessEnv): string[] {
   const programW6432 = env.ProgramW6432 || programFiles
   const local = env.LOCALAPPDATA || ''
   const list = [
-    env.BIU_SHELL,
+    getExecEnvConfig(env).shellBin,
     join(programFiles, 'Git', 'bin', 'bash.exe'),
     join(programW6432, 'Git', 'bin', 'bash.exe'),
     local ? join(local, 'Programs', 'Git', 'bin', 'bash.exe') : '',

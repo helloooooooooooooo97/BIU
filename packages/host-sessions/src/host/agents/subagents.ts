@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { Service, type Context } from 'cordis'
+import { getSessionsEnvConfig } from '@biu/host-runtime'
 import { currentSessionId } from '../session-scope.ts'
 import type { AgentHandle } from '@biu/types/agent-loop'
 
@@ -9,12 +10,11 @@ export const DEFAULT_SUBAGENT_MAX_GLOBAL = 16
 
 const subagentDepthStorage = new AsyncLocalStorage<number>()
 
-function resolvePositiveLimit(override: number | undefined, envKey: string, fallback: number): number {
+function resolvePositiveLimit(override: number | undefined, envValue: number, fallback: number): number {
   if (override !== undefined) {
     return Number.isInteger(override) && override > 0 ? override : fallback
   }
-  const raw = Number(process.env[envKey])
-  return Number.isInteger(raw) && raw > 0 ? raw : fallback
+  return envValue
 }
 
 export interface SubagentsConfig {
@@ -54,13 +54,22 @@ export class SubagentsService extends Service {
     const opts: SpawnOptions = typeof options === 'string' ? { prompt: options } : options
     if (opts.signal?.aborted) throw new Error('cancelled')
 
-    const maxDepth = resolvePositiveLimit(this.config.maxDepth, 'BIU_SUBAGENT_MAX_DEPTH', DEFAULT_SUBAGENT_MAX_DEPTH)
+    const sessionsEnv = getSessionsEnvConfig()
+    const maxDepth = resolvePositiveLimit(
+      this.config.maxDepth,
+      sessionsEnv.subagentMaxDepth,
+      DEFAULT_SUBAGENT_MAX_DEPTH,
+    )
     const nextDepth = (subagentDepthStorage.getStore() ?? 0) + 1
     if (nextDepth > maxDepth) {
       throw new Error(`subagent recursion depth limit exceeded (max ${maxDepth})`)
     }
 
-    const maxGlobal = resolvePositiveLimit(this.config.maxGlobal, 'BIU_SUBAGENT_MAX_GLOBAL', DEFAULT_SUBAGENT_MAX_GLOBAL)
+    const maxGlobal = resolvePositiveLimit(
+      this.config.maxGlobal,
+      sessionsEnv.subagentMaxGlobal,
+      DEFAULT_SUBAGENT_MAX_GLOBAL,
+    )
     if (this.activeGlobal >= maxGlobal) {
       throw new Error(`subagent global concurrency limit reached (max ${maxGlobal})`)
     }
@@ -68,7 +77,7 @@ export class SubagentsService extends Service {
     const parentKey = opts.parentSessionId?.trim() || currentSessionId()?.trim() || ''
     const maxPerParent = resolvePositiveLimit(
       this.config.maxPerParent,
-      'BIU_SUBAGENT_MAX_PER_PARENT',
+      sessionsEnv.subagentMaxPerParent,
       DEFAULT_SUBAGENT_MAX_PER_PARENT,
     )
     if (parentKey && (this.activeByParent.get(parentKey) ?? 0) >= maxPerParent) {

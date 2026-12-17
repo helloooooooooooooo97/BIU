@@ -1,3 +1,4 @@
+import { getPluginEnvConfig } from '@biu/host-runtime'
 import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-runtime/env'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { normalizePluginLocaleFileKey, type PluginContributes } from '@biu/host-hub'
@@ -485,7 +486,7 @@ export function defaultVersionsDir() {
 }
 
 export function defaultStatePath() {
-  return process.env.BIU_PLUGIN_STATE || join(defaultPluginDir(), 'store.json')
+  return getPluginEnvConfig().statePath || join(defaultPluginDir(), 'store.json')
 }
 
 /** 用分隔符判断，避免 `.plugin` 误匹配 `.plugin-dev`。 */

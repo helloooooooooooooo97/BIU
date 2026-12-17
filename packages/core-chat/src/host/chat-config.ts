@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { BoundedMap } from '@biu/web-client/cache'
 import { dataDir, dataPath } from '@biu/host-storage/data-dir'
 import {
   executeNativeOrFallback,
@@ -130,7 +131,8 @@ export type ChatConfigPatch = Partial<{
 }>
 
 const ENC_PREFIX = 'enc:v1:'
-const cachedMasterKeys = new Map<string, Buffer>()
+const MAX_CACHED_MASTER_KEYS = 256
+const cachedMasterKeys = new BoundedMap<string, Buffer>(MAX_CACHED_MASTER_KEYS)
 const pendingMasterKeys = new Map<string, Promise<Buffer>>()
 let ephemeralCloudMasterKey: Buffer | null = null
 
