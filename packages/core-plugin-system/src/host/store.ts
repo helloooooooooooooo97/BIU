@@ -157,8 +157,13 @@ export class PluginStoreService extends Service {
   }
 
   isBuiltin(id: string) { return this.builtinCache.isBuiltin(id) }
+  isBuiltinAsync(id: string) { return this.builtinCache.isBuiltinAsync(id) }
   open() {
     if (this.stateCtrl.openLocalState()) this.sandboxWatcher.start()
+    return this
+  }
+  async openAsync() {
+    if (await this.stateCtrl.openLocalStateAsync()) await this.sandboxWatcher.startAsync()
     return this
   }
   pluginPath(id: string) { return join(this.pluginDir, id) }
@@ -270,7 +275,7 @@ export class PluginStoreService extends Service {
 }
 
 export async function openStore(ctx: Context) {
-  const store = new PluginStoreService(ctx, defaultPluginDir(), defaultStatePath(), defaultSandboxDir()).open()
+  const store = await new PluginStoreService(ctx, defaultPluginDir(), defaultStatePath(), defaultSandboxDir()).openAsync()
   try {
     await store.restore()
   } catch (error) {

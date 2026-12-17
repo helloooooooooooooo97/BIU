@@ -7,14 +7,14 @@ export interface PluginAuthzDeps {
   accountStore(): StoreAccountStore | undefined
   getState(): StoreState
   isEnabled(id: string): boolean
-  isBuiltin(id: string): boolean
+  isBuiltinAsync(id: string): Promise<boolean>
 }
 
 export async function isTakenDownAsync(deps: PluginAuthzDeps, id: string): Promise<boolean> {
   if (!isSafeId(id)) return false
   const account = deps.accountStore()
   if (typeof account?.isPluginTakenDownAsync === 'function') return Boolean(await account.isPluginTakenDownAsync(id))
-  return Boolean(deps.versionStore.getTakedown(id)?.active)
+  return Boolean((await deps.versionStore.getTakedownAsync(id))?.active)
 }
 
 export async function approvedPublicHashesForAsync(deps: PluginAuthzDeps, id: string): Promise<Set<string>> {
@@ -27,7 +27,7 @@ export async function approvedPublicHashesForAsync(deps: PluginAuthzDeps, id: st
     }
     return out
   }
-  for (const hash of deps.versionStore.getPublicReleaseHashes(id)) {
+  for (const hash of await deps.versionStore.getPublicReleaseHashesAsync(id)) {
     if (hash) out.add(hash.toLowerCase())
   }
   return out
@@ -55,7 +55,7 @@ export async function takedownInfoAsync(deps: PluginAuthzDeps, id: string): Prom
       at: fromDb.createdAt,
     }
   }
-  return deps.versionStore.getTakedown(id)
+  return deps.versionStore.getTakedownAsync(id)
 }
 
 export async function assertNotTakenDownAsync(deps: PluginAuthzDeps, id: string): Promise<void> {
@@ -87,7 +87,7 @@ export async function viewerHasOwnInstallAsync(deps: PluginAuthzDeps, id: string
 }
 
 export async function viewerCanReadSourceRecordAsync(deps: PluginAuthzDeps, id: string): Promise<boolean> {
-  if (!rbacEnforced() || (await viewerIsSuperAdminAsync(deps)) || deps.isBuiltin(id)) return true
+  if (!rbacEnforced() || (await viewerIsSuperAdminAsync(deps)) || (await deps.isBuiltinAsync(id))) return true
   const accountId = currentAccountId()
   const workspaceId = currentRequestWorkspaceId()
   const account = deps.accountStore()
@@ -120,7 +120,7 @@ export async function viewerCanReadSourceRecordAsync(deps: PluginAuthzDeps, id: 
 
 export async function viewerCanManageSourceAsync(deps: PluginAuthzDeps, id: string): Promise<boolean> {
   if (!rbacEnforced()) return true
-  if (deps.isBuiltin(id)) return viewerIsSuperAdminAsync(deps)
+  if (await deps.isBuiltinAsync(id)) return viewerIsSuperAdminAsync(deps)
   const accountId = currentAccountId()
   const workspaceId = currentRequestWorkspaceId()
   const account = deps.accountStore()
@@ -177,7 +177,7 @@ export async function requireWorkspaceMemberAsync(deps: PluginAuthzDeps): Promis
 /** 内置插件的安装、卸载、源码与介绍只有超级管理员能改。 */
 export async function requireBuiltinManagerAsync(deps: PluginAuthzDeps, id: string): Promise<void> {
   if (!rbacEnforced()) return
-  if (!deps.isBuiltin(id)) {
+  if (!(await deps.isBuiltinAsync(id))) {
     await requireWorkspaceMemberAsync(deps)
     return
   }
@@ -186,7 +186,7 @@ export async function requireBuiltinManagerAsync(deps: PluginAuthzDeps, id: stri
 
 /** 云端多工作区下禁止修改或覆写已被其他空间占用的非内置插件 ID。 */
 export async function assertNotTakenByOtherWorkspaceAsync(deps: PluginAuthzDeps, id: string): Promise<void> {
-  if (!rbacEnforced() || deps.isBuiltin(id)) return
+  if (!rbacEnforced() || (await deps.isBuiltinAsync(id))) return
   const workspaceId = currentRequestWorkspaceId().trim()
   if (!workspaceId) return
   const account = deps.accountStore()

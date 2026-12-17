@@ -7,7 +7,7 @@ import { afterEach, describe, test } from 'vitest'
 import { Context } from 'cordis'
 import type { BlobStorePort } from '@biu/host-runtime/ports'
 import { PluginStoreService } from './store.ts'
-import { readStateSync, writeStateAsync } from './plugin-manifest-io.ts'
+import { readStateAsync, readStateSync, writeStateAsync } from './plugin-manifest-io.ts'
 
 function createDistributedBlobStub(): BlobStorePort {
   return {
@@ -96,6 +96,16 @@ describe('core-plugin-system cloud/distributed zero-local-disk isolation', () =>
       assert.equal(existsSync(statePath), false)
       assert.equal(existsSync(sandboxDir), false)
       assert.deepEqual(readStateSync(statePath), { enabled: [], lastRunAt: {}, pinnedVersions: {} })
+      assert.deepEqual(await readStateAsync(statePath), { enabled: [], lastRunAt: {}, pinnedVersions: {} })
+
+      const ctxAsync = new Context()
+      const storeAsync = await new PluginStoreService(ctxAsync, pluginDir, statePath, sandboxDir, versionsDir).openAsync()
+      try {
+        assert.deepEqual(readdirSync(root), [], 'openAsync() in cloud mode must not create stateDir or sandboxDir')
+        assert.equal((storeAsync as unknown as { sandboxWatch: unknown }).sandboxWatch, null)
+      } finally {
+        await ctxAsync.fiber.dispose()
+      }
     } finally {
       await ctx.fiber.dispose()
     }
@@ -160,6 +170,14 @@ describe('core-plugin-system cloud/distributed zero-local-disk isolation', () =>
       assert.equal(existsSync(statePath), true)
       const persisted = JSON.parse(readFileSync(statePath, 'utf8')) as { enabled: string[] }
       assert.deepEqual(persisted.enabled, ['demo-plugin'])
+      const ctx2 = new Context()
+      const store2 = await new PluginStoreService(ctx2, pluginDir, statePath, sandboxDir, versionsDir).openAsync()
+      try {
+        const priv2 = store2 as unknown as { state: { enabled: string[] } }
+        assert.deepEqual(priv2.state.enabled, ['demo-plugin'])
+      } finally {
+        await ctx2.fiber.dispose()
+      }
     } finally {
       await ctx.fiber.dispose()
     }

@@ -640,6 +640,15 @@ export function readStateSync(statePath: string): StoreState {
   }
 }
 
+export async function readStateAsync(statePath: string): Promise<StoreState> {
+  if (getRuntimeCapabilities().isCloudMode) return emptyState()
+  try {
+    return parseState(JSON.parse(await readFile(statePath, 'utf8')))
+  } catch {
+    return emptyState()
+  }
+}
+
 export async function writeStateAsync(statePath: string, state: StoreState): Promise<void> {
   if (getRuntimeCapabilities().isCloudMode) return
   await mkdir(dirname(statePath), { recursive: true })

@@ -44,7 +44,7 @@ export interface PluginRuntimeDeps {
   sandboxPath(id: string): string
   getState(): StoreState
   isEnabled(id: string): boolean
-  isBuiltin(id: string): boolean
+  isBuiltinAsync(id: string): Promise<boolean>
   invalidateList(): void
   hub(): StoreHub
   accountStore(): StoreAccountStore | undefined
@@ -85,7 +85,7 @@ export async function ensureLegacyReleaseCaptured(
   if (!hit || !(await hasBundleAsync(hit))) return null
   const codeVersion = await hashInstalledPluginCode(hit)
   if (!codeVersion) return null
-  const existing = deps.versionStore.resolveRelease(id, codeVersion)
+  const existing = await deps.versionStore.resolveReleaseAsync(id, codeVersion)
   if (existing) return existing.entry
   const manifest = await readManifest(hit)
   const sandbox = deps.sandboxPath(id)
@@ -110,7 +110,7 @@ export async function ensurePacked(deps: PluginRuntimeDeps, id: string): Promise
     findEntryAsync(sandbox, HOST_ENTRIES),
     findEntryAsync(sandbox, WEB_ENTRIES),
   ])
-  const isBuiltinTarget = deps.isBuiltin(id)
+  const isBuiltinTarget = await deps.isBuiltinAsync(id)
   const canPack =
     hasManifest &&
     (hostPluginCodeAllowed() || isBuiltinTarget ? Boolean(hostEntry || webEntry) : Boolean(webEntry) && !hostEntry)
@@ -132,7 +132,7 @@ export async function mountFromDisk(deps: PluginRuntimeDeps, manifest: StoreMani
   }
   const [hasWeb, codeVersion] = await Promise.all([pathExists(webFile), hashInstalledPluginCode(dir)])
   if (!hostCode && !hasWeb) throw new Error(`plugin ${manifest.id} is not packed`)
-  const isBuiltinTarget = manifest.builtin === true || deps.isBuiltin(manifest.id)
+  const isBuiltinTarget = manifest.builtin === true || (await deps.isBuiltinAsync(manifest.id))
   if (hostCode && !hostPluginCodeAllowed() && !isBuiltinTarget) {
     throw new Error(CLOUD_HOST_PLUGIN_ERROR)
   }
@@ -204,7 +204,7 @@ export async function mountInstalled(
   } catch (error) {
     if (!isNotFound(error)) throw error
   }
-  const isBuiltinTarget = manifest.builtin === true || deps.isBuiltin(manifest.id)
+  const isBuiltinTarget = manifest.builtin === true || (await deps.isBuiltinAsync(manifest.id))
   if (hasHostCode && !hostPluginCodeAllowed() && !isBuiltinTarget) {
     throw new Error(CLOUD_HOST_PLUGIN_ERROR)
   }
@@ -323,7 +323,7 @@ export async function readInstalledFile(
 ): Promise<string> {
   if (!isSafeId(id) || !ALLOWED_FILES.has(file)) throw new Error('not found')
   if (await deps.isTakenDownAsync(id)) throw new Error('not found')
-  if (file === 'host.js' && !hostPluginCodeAllowed() && !deps.isBuiltin(id)) throw new Error('not found')
+  if (file === 'host.js' && !hostPluginCodeAllowed() && !(await deps.isBuiltinAsync(id))) throw new Error('not found')
   if (!(await deps.canReadInstalledAsync(id))) throw new Error('not found')
 
   const accountId = currentAccountId()

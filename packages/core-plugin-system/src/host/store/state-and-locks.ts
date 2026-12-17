@@ -1,12 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { mkdirSync, readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
+import { mkdir, readFile, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Context } from 'cordis'
 import { BoundedMap } from '@biu/web-client/cache'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import { getBlobPort } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
-import { emptyState, readStateSync, writeStateAsync } from '../plugin-manifest-io.ts'
+import { emptyState, readStateAsync, readStateSync, writeStateAsync } from '../plugin-manifest-io.ts'
 import type { StoreState } from '../plugin-store-types.ts'
 
 export const BUILTIN_CACHE_TTL_MS = 30_000
@@ -19,9 +20,17 @@ export type BuiltinCacheEntry = {
   pluginMtimeMs: number
 }
 
-function statMtimeMs(file: string): number {
+function statMtimeMsSync(file: string): number {
   try {
     return statSync(file).mtimeMs
+  } catch {
+    return -1
+  }
+}
+
+async function statMtimeMsAsync(file: string): Promise<number> {
+  try {
+    return (await stat(file)).mtimeMs
   } catch {
     return -1
   }
@@ -71,7 +80,46 @@ export class BuiltinPluginCache {
     this.entries.clear()
   }
 
-  /** 随仓库发布的 .plugin-dev 插件。用户后来开的沙箱没有这个标记。 */
+  /** 随仓库发布的 .plugin-dev 插件。用户后来开的沙箱没有这个标记。异步非阻塞版本供 HTTP/runtime 路径调用。 */
+  async isBuiltinAsync(id: string): Promise<boolean> {
+    if (!/^[a-z][a-z0-9-]{1,40}$/.test(id)) return false
+    const now = Date.now()
+    const cached = this.entries.get(id)
+    const isVitest = isVitestRuntime()
+    if (cached && !isVitest && now - cached.checkedAt < BUILTIN_CACHE_TTL_MS) {
+      return cached.value
+    }
+    const sandboxFile = join(this.sandboxPath(id), 'manifest.json')
+    const pluginFile = join(this.pluginPath(id), 'manifest.json')
+    const [sandboxMtimeMs, pluginMtimeMs] = await Promise.all([
+      statMtimeMsAsync(sandboxFile),
+      statMtimeMsAsync(pluginFile),
+    ])
+    if (cached && cached.sandboxMtimeMs === sandboxMtimeMs && cached.pluginMtimeMs === pluginMtimeMs) {
+      cached.checkedAt = now
+      return cached.value
+    }
+    let result = false
+    for (const [file, mtime] of [
+      [sandboxFile, sandboxMtimeMs],
+      [pluginFile, pluginMtimeMs],
+    ] as const) {
+      if (mtime < 0) continue
+      try {
+        const raw = JSON.parse(await readFile(file, 'utf8')) as { id?: unknown; builtin?: unknown }
+        if (raw.builtin === true && String(raw.id ?? '') === id) {
+          result = true
+          break
+        }
+      } catch {
+        /* 坏清单不当内置 */
+      }
+    }
+    this.entries.set(id, { value: result, checkedAt: now, sandboxMtimeMs, pluginMtimeMs })
+    return result
+  }
+
+  /** 同步版本仅保留给外部同步端口（registerBuiltinPluginLookup / PluginStorePort.isBuiltin）与同步测试断言。 */
   isBuiltin(id: string): boolean {
     if (!/^[a-z][a-z0-9-]{1,40}$/.test(id)) return false
     const now = Date.now()
@@ -82,8 +130,8 @@ export class BuiltinPluginCache {
     }
     const sandboxFile = join(this.sandboxPath(id), 'manifest.json')
     const pluginFile = join(this.pluginPath(id), 'manifest.json')
-    const sandboxMtimeMs = statMtimeMs(sandboxFile)
-    const pluginMtimeMs = statMtimeMs(pluginFile)
+    const sandboxMtimeMs = statMtimeMsSync(sandboxFile)
+    const pluginMtimeMs = statMtimeMsSync(pluginFile)
     if (cached && cached.sandboxMtimeMs === sandboxMtimeMs && cached.pluginMtimeMs === pluginMtimeMs) {
       cached.checkedAt = now
       return cached.value
@@ -133,8 +181,17 @@ export class PluginStateController {
       this.state = emptyState()
       return false
     }
-    mkdirSync(dirname(this.statePath), { recursive: true })
     this.state = readStateSync(this.statePath)
+    return true
+  }
+
+  async openLocalStateAsync(): Promise<boolean> {
+    if (this.isCloudOrDistributed()) {
+      this.state = emptyState()
+      return false
+    }
+    await mkdir(dirname(this.statePath), { recursive: true })
+    this.state = await readStateAsync(this.statePath)
     return true
   }
 
