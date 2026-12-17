@@ -1,0 +1,406 @@
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from 'react'
+import { onAppEvent } from '@biu/web-client/app-events'
+import { nodeIdFromOutlineEvent, type ChatNode, type SessionViewService } from '@biu/web-session-view'
+import {
+  bumpRevealStart,
+  captureChatScroll,
+  didRevealOlderTurns,
+  distanceFromChatBottom,
+  nextStickToLatest,
+  PIN_TOP_SLACK_PX,
+  recalledChatScroll,
+  rememberChatScroll,
+  restoreChatScroll,
+  shouldRevealFast,
+  turnIndexContaining,
+} from '../thread-reveal.ts'
+import {
+  findLatestUserId,
+  findScrollParent,
+  PREFETCH_OLDER_PX,
+  runFollowWithScrollLock,
+  streamingTailLength,
+  type FollowHintsCache,
+} from './scroll-helpers.ts'
+
+export function useThreadScroll({
+  sessionId,
+  nodes,
+  turns,
+  mountedTurns,
+  totalTurns,
+  revealStart,
+  setRevealStart,
+  virtualize,
+  forceVirtualize,
+  setHasMeasuredViewport,
+  pending,
+  error,
+  hasMoreOlder,
+  loadingOlder,
+  sessionView,
+}: {
+  sessionId: string | null
+  nodes: ChatNode[]
+  turns: ChatNode[][]
+  mountedTurns: ChatNode[][]
+  totalTurns: number
+  revealStart: number
+  setRevealStart: Dispatch<SetStateAction<number>>
+  virtualize: boolean
+  forceVirtualize: boolean
+  setHasMeasuredViewport: Dispatch<SetStateAction<boolean>>
+  pending: boolean
+  error: string | null | undefined
+  hasMoreOlder: boolean
+  loadingOlder: boolean
+  sessionView: SessionViewService
+}) {
+  const rootRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLElement | null>(null)
+  const virtualScrollToRef = useRef<((index: number, opts?: { align?: 'start' | 'center' | 'end' | 'auto' }) => void) | null>(null)
+  const stickToBottomRef = useRef(true)
+  const followedUserRef = useRef('')
+  const followAnchorRef = useRef<string | null>(null)
+  const followHintsCacheRef = useRef<FollowHintsCache | null>(null)
+  const cachedPaddingBottomRef = useRef<number | undefined>(undefined)
+  const adjustingScrollRef = useRef(false)
+  const sessionIdRef = useRef(sessionId)
+  useLayoutEffect(() => {
+    sessionIdRef.current = sessionId
+  }, [sessionId])
+  const restoredForRef = useRef<string | null>(null)
+  const holdOlderRef = useRef(false)
+  const maxScrollRef = useRef(0)
+  const prependHeightRef = useRef(0)
+  const previousRevealStartRef = useRef(revealStart)
+  const prefetchingRef = useRef(false)
+  const [scrollEpoch, setScrollEpoch] = useState(0)
+
+  const [outlineJump, setOutlineJump] = useState(0)
+  const outlineTargetRef = useRef<string | null>(null)
+  const nodesRef = useRef(nodes)
+  const turnsRef = useRef(turns)
+  useLayoutEffect(() => {
+    nodesRef.current = nodes
+    turnsRef.current = turns
+  }, [nodes, turns])
+
+  useEffect(() => {
+    const onGo = (event: Event) => {
+      const id = nodeIdFromOutlineEvent(event)
+      if (!id) return
+      const idx = turnIndexContaining(nodesRef.current, id, turnsRef.current)
+      if (idx < 0) return
+      outlineTargetRef.current = id
+      if (virtualScrollToRef.current) {
+        virtualScrollToRef.current(idx, { align: 'start' })
+      } else {
+        setRevealStart((start) => Math.min(start, idx))
+      }
+      setOutlineJump((value) => value + 1)
+    }
+    return onAppEvent('biu:chat-outline-go', (_detail, event) => onGo(event))
+  }, [setRevealStart])
+
+  useLayoutEffect(() => {
+    const id = outlineTargetRef.current
+    if (!id) return
+    const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(id) : id
+    const scrollTo = () => {
+      const el = document.querySelector<HTMLElement>(`[data-node-id="${escaped}"]`)
+      if (!el) return false
+      outlineTargetRef.current = null
+      el.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      return true
+    }
+    if (scrollTo()) return
+    const frame = requestAnimationFrame(() => {
+      scrollTo()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [mountedTurns, revealStart, outlineJump])
+
+  const hasNodes = nodes.length > 0
+  useLayoutEffect(() => {
+    if (scrollRef.current && scrollRef.current.isConnected) return
+    const parent = findScrollParent(rootRef.current)
+    if (parent && parent !== scrollRef.current) {
+      scrollRef.current = parent
+      cachedPaddingBottomRef.current = Number.parseFloat(getComputedStyle(parent).paddingBottom) || 0
+      setHasMeasuredViewport(forceVirtualize || parent.clientHeight > 0)
+      setScrollEpoch((value) => value + 1)
+    }
+  }, [sessionId, hasNodes, forceVirtualize, setHasMeasuredViewport])
+
+  useLayoutEffect(() => {
+    const parent = scrollRef.current
+    if (!parent) return
+    const syncViewport = () => {
+      cachedPaddingBottomRef.current = Number.parseFloat(getComputedStyle(parent).paddingBottom) || 0
+      setHasMeasuredViewport(forceVirtualize || parent.clientHeight > 0)
+    }
+    syncViewport()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(syncViewport)
+    ro.observe(parent)
+    return () => ro.disconnect()
+  }, [scrollEpoch, forceVirtualize, setHasMeasuredViewport])
+
+  useLayoutEffect(() => {
+    const mem = recalledChatScroll(sessionId)
+    stickToBottomRef.current = !mem || mem.kind === 'bottom'
+    restoredForRef.current = null
+    prependHeightRef.current = 0
+    previousRevealStartRef.current = revealStart
+    holdOlderRef.current = mem?.kind === 'pin'
+    maxScrollRef.current = 0
+    followedUserRef.current = ''
+    followAnchorRef.current = null
+    followHintsCacheRef.current = null
+  }, [sessionId])
+
+  useEffect(() => {
+    return () => {
+      const parent = scrollRef.current
+      const id = sessionIdRef.current
+      if (id && parent) rememberChatScroll(id, captureChatScroll(parent))
+    }
+  }, [])
+
+  const latestUserId = useMemo(() => findLatestUserId(mountedTurns), [mountedTurns])
+
+  const applyFollow = useCallback((parent: HTMLElement) => {
+    runFollowWithScrollLock(
+      adjustingScrollRef,
+      parent,
+      followAnchorRef.current,
+      followHintsCacheRef,
+      cachedPaddingBottomRef.current,
+    )
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!pending || !latestUserId) return
+    if (followedUserRef.current === latestUserId && followAnchorRef.current === latestUserId) return
+    const parent = scrollRef.current
+    stickToBottomRef.current = true
+    followAnchorRef.current = latestUserId
+    followHintsCacheRef.current = null
+    if (!parent) return
+    followedUserRef.current = latestUserId
+    applyFollow(parent)
+  }, [pending, latestUserId, scrollEpoch, applyFollow])
+
+  useEffect(() => {
+    const parent = scrollRef.current
+    if (!parent) return
+
+    const maybePrefetchOlder = () => {
+      if (!hasMoreOlder || loadingOlder || prefetchingRef.current) return
+      if (parent.scrollTop > PREFETCH_OLDER_PX) return
+      const beforeHeight = parent.scrollHeight
+      const beforeTop = parent.scrollTop
+      prefetchingRef.current = true
+      void sessionView
+        .loadOlder()
+        .then((loaded) => {
+          if (!loaded) return
+          requestAnimationFrame(() => {
+            if (beforeTop <= PIN_TOP_SLACK_PX) return
+            parent.scrollTop = beforeTop + (parent.scrollHeight - beforeHeight)
+          })
+        })
+        .finally(() => {
+          prefetchingRef.current = false
+        })
+    }
+
+    let lastTop = parent.scrollTop
+    const releaseFollow = () => {
+      stickToBottomRef.current = false
+      followAnchorRef.current = null
+    }
+    const applyStick = (scrollingUp: boolean) => {
+      const was = stickToBottomRef.current
+      const next = nextStickToLatest({
+        stuck: was,
+        distanceFromBottom: distanceFromChatBottom(parent),
+        scrollTop: parent.scrollTop,
+        scrollingUp,
+      })
+      if (!next || (!was && next)) followAnchorRef.current = null
+      stickToBottomRef.current = next
+    }
+    const onScroll = () => {
+      if (adjustingScrollRef.current) {
+        lastTop = parent.scrollTop
+        maybePrefetchOlder()
+        return
+      }
+      applyStick(parent.scrollTop < lastTop - 0.5)
+      lastTop = parent.scrollTop
+      maybePrefetchOlder()
+    }
+    const onWheel = (event: WheelEvent) => {
+      // 滚轮先于 scroll；必须立刻松钉，否则 ResizeObserver / 贴底 layout 会把位移拽回去。
+      if (event.deltaY < 0) releaseFollow()
+    }
+    let lastTouchY = 0
+    const onTouchStart = (event: TouchEvent) => {
+      lastTouchY = event.touches[0]?.clientY ?? 0
+    }
+    const onTouchMove = (event: TouchEvent) => {
+      const nextY = event.touches[0]?.clientY ?? lastTouchY
+      if (nextY > lastTouchY + 0.5) releaseFollow()
+      lastTouchY = nextY
+    }
+    let rememberTimer: number | null = null
+    const flushRemember = () => {
+      if (rememberTimer != null) {
+        window.clearTimeout(rememberTimer)
+        rememberTimer = null
+      }
+      const id = sessionIdRef.current
+      if (id && restoredForRef.current === id) rememberChatScroll(id, captureChatScroll(parent))
+    }
+    const onUserScroll = () => {
+      onScroll()
+      maxScrollRef.current = Math.max(maxScrollRef.current, parent.scrollTop)
+      if (holdOlderRef.current && maxScrollRef.current > PREFETCH_OLDER_PX && parent.scrollTop <= PREFETCH_OLDER_PX) {
+        holdOlderRef.current = false
+      }
+      if (rememberTimer != null) window.clearTimeout(rememberTimer)
+      rememberTimer = window.setTimeout(flushRemember, 120)
+    }
+    onScroll()
+    parent.addEventListener('scroll', onUserScroll, { passive: true })
+    parent.addEventListener('wheel', onWheel, { passive: true })
+    parent.addEventListener('touchstart', onTouchStart, { passive: true })
+    parent.addEventListener('touchmove', onTouchMove, { passive: true })
+    return () => {
+      if (rememberTimer != null) flushRemember()
+      parent.removeEventListener('scroll', onUserScroll)
+      parent.removeEventListener('wheel', onWheel)
+      parent.removeEventListener('touchstart', onTouchStart)
+      parent.removeEventListener('touchmove', onTouchMove)
+    }
+  }, [sessionId, scrollEpoch, hasMoreOlder, loadingOlder, sessionView])
+
+  useEffect(() => {
+    const root = rootRef.current
+    const parent = scrollRef.current
+    if (!root || !parent) return
+    let deferredByResize = false
+    const pin = () => {
+      if (!stickToBottomRef.current) return
+      if (root.closest('.is-resizing, .is-split-resizing')) {
+        deferredByResize = true
+        return
+      }
+      applyFollow(parent)
+    }
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(pin)
+    ro.observe(root)
+    const onResizeEnd = () => {
+      cachedPaddingBottomRef.current = Number.parseFloat(getComputedStyle(parent).paddingBottom) || 0
+      if (!deferredByResize) return
+      deferredByResize = false
+      pin()
+    }
+    window.addEventListener('biu:split-resize-end', onResizeEnd)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('biu:split-resize-end', onResizeEnd)
+    }
+  }, [sessionId, scrollEpoch, applyFollow])
+
+  // 虚拟化模式下由 @tanstack/react-virtual 按视口动态挂载，不再把所有历史回合分帧全量塞入 DOM
+  useEffect(() => {
+    if (virtualize || revealStart <= 0) return
+    if (holdOlderRef.current) return
+    const parent = scrollRef.current
+    const fast = parent
+      ? shouldRevealFast({
+          scrollTop: parent.scrollTop,
+          scrollHeight: parent.scrollHeight,
+          clientHeight: parent.clientHeight,
+        })
+      : true
+    const bump = () => startTransition(() => setRevealStart((start) => bumpRevealStart(start)))
+    if (fast) {
+      const id = requestAnimationFrame(bump)
+      return () => cancelAnimationFrame(id)
+    }
+    if (typeof requestIdleCallback === 'function') {
+      const id = requestIdleCallback(bump, { timeout: 90 })
+      return () => cancelIdleCallback(id)
+    }
+    const timer = window.setTimeout(bump, 40)
+    return () => clearTimeout(timer)
+  }, [virtualize, revealStart, totalTurns, sessionId, scrollEpoch, setRevealStart])
+
+  const lastNode = mountedTurns.at(-1)?.at(-1)
+  const stickKey =
+    lastNode?.kind === 'reply' && lastNode.streaming
+      ? `${lastNode.id}:${Math.floor(streamingTailLength(lastNode) / 96)}:1`
+      : `${mountedTurns.length}:${pending ? 1 : 0}:${error ?? ''}`
+
+  useLayoutEffect(() => {
+    const parent = scrollRef.current
+    if (!parent) return
+    const mem = recalledChatScroll(sessionId)
+    if (sessionId && restoredForRef.current !== sessionId && mem?.kind === 'pin') {
+      if (virtualize && virtualScrollToRef.current) {
+        const idx = turnIndexContaining(nodesRef.current, mem.nodeId, turnsRef.current)
+        if (idx >= 0) {
+          virtualScrollToRef.current(idx, { align: 'start' })
+          restoredForRef.current = sessionId
+          stickToBottomRef.current = false
+          prependHeightRef.current = parent.scrollHeight
+          previousRevealStartRef.current = revealStart
+          return
+        }
+      }
+      if (restoreChatScroll(parent, mem)) {
+        restoredForRef.current = sessionId
+        stickToBottomRef.current = false
+        prependHeightRef.current = parent.scrollHeight
+        previousRevealStartRef.current = revealStart
+        return
+      }
+      previousRevealStartRef.current = revealStart
+      return
+    }
+    if (sessionId) restoredForRef.current = sessionId
+    const revealedOlder = !virtualize && didRevealOlderTurns(previousRevealStartRef.current, revealStart)
+    if (stickToBottomRef.current) {
+      if (mountedTurns.length > 0) applyFollow(parent)
+    } else if (revealedOlder && prependHeightRef.current) {
+      const delta = parent.scrollHeight - prependHeightRef.current
+      // 钉在顶上看更早内容时不要把 scrollTop 往下拽，否则会和上滑抢位置、抖死。
+      if (delta && parent.scrollTop > PIN_TOP_SLACK_PX) parent.scrollTop += delta
+    }
+    prependHeightRef.current = parent.scrollHeight
+    previousRevealStartRef.current = revealStart
+  }, [stickKey, mountedTurns.length, revealStart, sessionId, virtualize, applyFollow])
+
+  return {
+    rootRef,
+    scrollRef,
+    scrollEpoch,
+    stickToBottomRef,
+    virtualScrollToRef,
+  }
+}

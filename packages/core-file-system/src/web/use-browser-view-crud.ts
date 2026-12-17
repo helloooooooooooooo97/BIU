@@ -368,7 +368,7 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
     const current = latest.find((view) => view.id === targetId)
     if (!current) return
     // 已锁定 / 只读 / 临时兜底视角：筛选、排序、分组、列与排版仅在当前会话内存中临时生效，
-    // 不写 ViewStore 也不发 POST /api/db/saved-views；列宽作为个人阅读偏好落入 localStorage，切表或刷新后仍保留。
+    // 不写 ViewStore 也不发 POST /api/db/saved-views；列宽作为个人阅读偏好落入客户端存储，切表或刷新后仍保留。
     if (!externalViews && !canEditSavedView(current)) {
       if ('columnWidths' in patch && patch.columnWidths) {
         persistLocalColumnWidths(collectionPath, targetId, patch.columnWidths)

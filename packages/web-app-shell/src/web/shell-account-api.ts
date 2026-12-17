@@ -1,5 +1,10 @@
 import { create } from 'zustand'
-import { readStorageString, removeStorageKey, writeStorageString } from '@biu/web-client/client-storage'
+import {
+  isStorageAvailable,
+  readStorageString,
+  removeStorageKey,
+  writeStorageString,
+} from '@biu/web-client/client-storage'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { apiFetch, ApiHttpError, registerApiRequestInterceptor } from '@biu/web-client/api-client'
 import { callApi, type CallApiOptions } from '@biu/web-client/typed-api'
@@ -84,7 +89,7 @@ export async function readAvatarFile(file: File) {
 }
 
 function bridgeLegacyAccountCookie() {
-  if (typeof localStorage === 'undefined' || typeof document === 'undefined') return
+  if (!isStorageAvailable() || typeof document === 'undefined') return
   const token = readStorageString(ACCOUNT_KEY) ?? ''
   if (token) document.cookie = `biu_legacy_account=${encodeURIComponent(token)}; Path=/; SameSite=Strict`
 }
@@ -92,7 +97,7 @@ function bridgeLegacyAccountCookie() {
 bridgeLegacyAccountCookie()
 
 export function readAccountToken() {
-  if (typeof localStorage === 'undefined') return ''
+  if (!isStorageAvailable()) return ''
   if (isLandingPreview()) return ''
   return readStorageString(ACCOUNT_KEY) ?? ''
 }

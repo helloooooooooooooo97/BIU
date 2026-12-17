@@ -1,4 +1,4 @@
-import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
+import { isStorageAvailable, readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import { apiFetch } from '@biu/web-client/api-client'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { KeyedSingleflight, registerWorkspaceCache } from '@biu/web-client/cache'
@@ -86,7 +86,7 @@ function samePagePrefs(a: PagePrefs, b: PagePrefs) {
 }
 
 const pagePrefsStore = createExternalStore<PagePrefs>(
-  typeof localStorage === 'undefined' ? { ...DEFAULT_PAGE_PREFS } : readCachedPagePrefs(),
+  !isStorageAvailable() ? { ...DEFAULT_PAGE_PREFS } : readCachedPagePrefs(),
   { equals: samePagePrefs },
 )
 let prefsWriteGen = 0

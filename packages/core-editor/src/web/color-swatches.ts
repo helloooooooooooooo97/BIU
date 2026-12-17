@@ -1,4 +1,9 @@
-import { readStorageString, removeStorageKey, writeStorageString } from '@biu/web-client/client-storage'
+import {
+  isStorageAvailable,
+  readStorageString,
+  removeStorageKey,
+  writeStorageString,
+} from '@biu/web-client/client-storage'
 import { tEditor } from './locales/index.ts'
 
 /** 与标签相同的色相；文字/涂亮直接用饱和色，不叠黑白墨。 */
@@ -83,7 +88,7 @@ export const WASH_TONES: readonly WashTone[] = [
 ]
 
 export function readLastEditorColor(): LastEditorColor | null {
-  if (typeof localStorage === 'undefined') return lastColorMemory
+  if (!isStorageAvailable()) return lastColorMemory
   try {
     const raw = readStorageString(LAST_COLOR_KEY)
     if (!raw) return lastColorMemory
@@ -99,7 +104,7 @@ export function readLastEditorColor(): LastEditorColor | null {
 
 export function writeLastEditorColor(next: LastEditorColor | null) {
   lastColorMemory = next
-  if (typeof localStorage === 'undefined') return
+  if (!isStorageAvailable()) return
   try {
     if (!next) removeStorageKey(LAST_COLOR_KEY)
     else writeStorageString(LAST_COLOR_KEY, JSON.stringify(next))

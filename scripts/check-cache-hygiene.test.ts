@@ -259,3 +259,27 @@ test('cache hygiene: no new unbounded module-level cache Maps in frontend web/ m
     `Found unbounded module-level cache Map in web/ (use BoundedMap or KeyedSingleflight):\n${violations.join('\n')}`,
   )
 })
+
+const RAW_WEB_STORAGE_ALLOWLIST = new Set([
+  'packages/web-client/src/client-storage.ts',
+  'packages/public-i18n/src/store.ts',
+])
+
+test('cache hygiene: no direct localStorage/sessionStorage references under packages/*/src/web/**', () => {
+  const violations: string[] = []
+  for (const dir of readdirSync(PACKAGES_DIR)) {
+    for (const file of walkSourceFiles(join(PACKAGES_DIR, dir, 'src', 'web'))) {
+      const rel = relative(REPO_ROOT, file).replace(/\\/g, '/')
+      if (RAW_WEB_STORAGE_ALLOWLIST.has(rel)) continue
+      const src = readFileSync(file, 'utf8')
+      if (/\b(?:localStorage|sessionStorage)\b/.test(src)) {
+        violations.push(rel)
+      }
+    }
+  }
+  assert.deepEqual(
+    violations,
+    [],
+    `Found direct localStorage/sessionStorage usage in src/web/ (use @biu/web-client/client-storage):\n${violations.join('\n')}`,
+  )
+})

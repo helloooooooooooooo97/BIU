@@ -2,6 +2,7 @@ import { test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   flushDeferredStorageWrites,
+  isStorageAvailable,
   readStorageJson,
   readStorageString,
   removeStorageKey,
@@ -9,6 +10,12 @@ import {
   writeStorageString,
   writeStorageStringDeferred,
 } from './client-storage.ts'
+
+test('isStorageAvailable detects local and session storage availability safely', () => {
+  assert.equal(isStorageAvailable(), true)
+  assert.equal(isStorageAvailable('local'), true)
+  assert.equal(isStorageAvailable('session'), true)
+})
 
 test('client-storage reads/writes strings and JSON safely across local and session areas', () => {
   removeStorageKey('biu.test.global')
