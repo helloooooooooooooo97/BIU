@@ -21,7 +21,11 @@ import { CollabStore } from '@biu/host-account/store'
 import { DatabaseService } from './index.ts'
 
 const dirs: string[] = []
-afterEach(() => {
+const collabs: CollabStore[] = []
+afterEach(async () => {
+  for (const collab of collabs.splice(0)) {
+    await collab.flushLastSeenUpdatesAsync().catch(() => undefined)
+  }
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -167,6 +171,7 @@ async function setupRbacEnv() {
   db.register(pagesSpec(rows))
   const collabPath = join(dir, 'biu.sqlite')
   const collab = new CollabStore(new SqliteAsyncDriver({ db: openAndMigrateBiu(collabPath), path: collabPath, ownsDb: false, migrate: false }))
+  collabs.push(collab)
 
   class AccountBridge extends Service {
     store = collab

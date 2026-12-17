@@ -1,6 +1,5 @@
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { readFile } from 'node:fs/promises'
 import { getMcpEnvConfig, syncMcpTokenEnvIfSet } from '@biu/host-runtime'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
@@ -13,6 +12,7 @@ import {
   queryOneNativeOrFallback,
   upsertSql,
 } from '@biu/host-storage/sql-portable'
+import { writeFileAtomicAsync } from './config.ts'
 
 export const MCP_HOST_TOKEN_STATE_KEY = 'mcp_host_token'
 
@@ -35,10 +35,9 @@ export function generateMcpToken() {
   return `biu_mcp_${randomBytes(24).toString('base64url')}`
 }
 
-function readMcpHostConfig(path = mcpHostConfigPath()): McpHostConfig | null {
-  if (!existsSync(path)) return null
+async function readMcpHostConfigAsync(path = mcpHostConfigPath()): Promise<McpHostConfig | null> {
   try {
-    const raw = asRecord(JSON.parse(readFileSync(path, 'utf8')))
+    const raw = asRecord(JSON.parse(await readFile(path, 'utf8')))
     const token = String(raw.token ?? '').trim()
     if (!token) return null
     return { token }
@@ -47,36 +46,8 @@ function readMcpHostConfig(path = mcpHostConfigPath()): McpHostConfig | null {
   }
 }
 
-function writeMcpHostConfig(config: McpHostConfig, path = mcpHostConfigPath()) {
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, `${JSON.stringify({ token: config.token }, null, 2)}\n`)
-}
-
-/** 环境变量优先；桌面端回退读盘并写进 .biu/mcp-host.json；云端模式绝不写本地磁盘。 */
-export function loadOrCreateMcpToken(path = mcpHostConfigPath()) {
-  const fromEnv = getMcpEnvConfig().token
-  if (fromEnv) return fromEnv
-  if (!getRuntimeCapabilities().allowLocalDiskState) {
-    if (!ephemeralCloudMcpToken) ephemeralCloudMcpToken = generateMcpToken()
-    return ephemeralCloudMcpToken
-  }
-  const existing = readMcpHostConfig(path)
-  if (existing?.token) return existing.token
-  const token = generateMcpToken()
-  writeMcpHostConfig({ token }, path)
-  return token
-}
-
-export function rotateMcpToken(path = mcpHostConfigPath()) {
-  const token = generateMcpToken()
-  if (!getRuntimeCapabilities().allowLocalDiskState) {
-    ephemeralCloudMcpToken = token
-    syncMcpTokenEnvIfSet(token)
-    return token
-  }
-  writeMcpHostConfig({ token }, path)
-  syncMcpTokenEnvIfSet(token)
-  return token
+async function writeMcpHostConfigAsync(config: McpHostConfig, path = mcpHostConfigPath()): Promise<void> {
+  await writeFileAtomicAsync(path, `${JSON.stringify({ token: config.token }, null, 2)}\n`)
 }
 
 /**
@@ -86,7 +57,7 @@ export function rotateMcpToken(path = mcpHostConfigPath()) {
  *    (`ON CONFLICT DO NOTHING` then `SELECT`) so all cloud replicas share the exact same token
  *    with zero pod-local disk writes.
  * 3. In cloud mode without `sqlDriver`, stays strictly in-memory (zero `.biu/mcp-host.json` writes).
- * 4. In desktop mode without `sqlDriver`, preserves `.biu/mcp-host.json` compatibility.
+ * 4. In desktop mode without `sqlDriver`, preserves `.biu/mcp-host.json` compatibility via non-blocking atomic `fs/promises`.
  */
 export async function loadOrCreateMcpTokenAsync(
   sqlDriver?: SqlDriverPort | null,
@@ -125,7 +96,11 @@ export async function loadOrCreateMcpTokenAsync(
     if (!ephemeralCloudMcpToken) ephemeralCloudMcpToken = generateMcpToken()
     return ephemeralCloudMcpToken
   }
-  return loadOrCreateMcpToken(path)
+  const existing = await readMcpHostConfigAsync(path)
+  if (existing?.token) return existing.token
+  const token = generateMcpToken()
+  await writeMcpHostConfigAsync({ token }, path)
+  return token
 }
 
 export async function rotateMcpTokenAsync(
@@ -152,7 +127,9 @@ export async function rotateMcpTokenAsync(
     syncMcpTokenEnvIfSet(token)
     return token
   }
-  return rotateMcpToken(path)
+  await writeMcpHostConfigAsync({ token }, path)
+  syncMcpTokenEnvIfSet(token)
+  return token
 }
 
 export function bearerToken(header: string | string[] | undefined) {
