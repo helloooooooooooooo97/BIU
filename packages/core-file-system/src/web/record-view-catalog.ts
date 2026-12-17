@@ -1,4 +1,4 @@
-import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
+import { isStorageAvailable, readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import { apiFetch } from '@biu/web-client/api-client'
 import { createExternalStore } from '@biu/web-client/external-store'
 import { FSDB_CHANGE_EVENT, emitFsdbChange, parseFsdbChange } from '@biu/type-file-system'
@@ -55,7 +55,7 @@ function bump() {
 }
 
 function readSelectionStore(): Record<string, unknown> {
-  if (typeof localStorage === 'undefined') return {}
+  if (!isStorageAvailable()) return {}
   try {
     const parsed = JSON.parse(readStorageString(SELECTION_KEY, { scope: 'workspace' }) || '{}') as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
@@ -79,7 +79,7 @@ function readPersistedSelection(collectionPath: string, recordId: string) {
 }
 
 function persistSelection(collectionPath: string, recordId: string, catalog: RecordViewCatalog) {
-  if (typeof localStorage === 'undefined') return
+  if (!isStorageAvailable()) return
   const key = recordViewCatalogKey(collectionPath, recordId)
   const all = readSelectionStore()
   all[key] = {

@@ -1,4 +1,9 @@
-import { readStorageString, removeStorageKey, writeStorageString } from '@biu/web-client/client-storage'
+import {
+  isStorageAvailable,
+  readStorageString,
+  removeStorageKey,
+  writeStorageString,
+} from '@biu/web-client/client-storage'
 import { useSyncExternalStore } from 'react'
 import { subscribePageBlockPluginPhase } from './page-block-meta.ts'
 
@@ -88,7 +93,7 @@ function asBlock(raw: unknown): RememberedPageBlock | null {
 }
 
 function readStorage(): StoredSlashPageBlocks {
-  if (typeof localStorage === 'undefined') return { plugins: [], blocks: [] }
+  if (!isStorageAvailable()) return { plugins: [], blocks: [] }
   try {
     const raw = readStorageString(SLASH_PAGE_BLOCKS_KEY)
     if (!raw) return { plugins: [], blocks: [] }
@@ -104,7 +109,7 @@ function readStorage(): StoredSlashPageBlocks {
 }
 
 function persist() {
-  if (typeof localStorage === 'undefined') return
+  if (!isStorageAvailable()) return
   const plugins = confirmedPlugins ?? readStorage().plugins
   writeStorageString(SLASH_PAGE_BLOCKS_KEY, JSON.stringify({ plugins, blocks: memoryBlocks }))
 }
@@ -173,7 +178,7 @@ export function resetSlashCatalog() {
   confirmedPlugins = []
   installed = []
   listedPluginIds = null
-  if (typeof localStorage !== 'undefined') removeStorageKey(SLASH_PAGE_BLOCKS_KEY)
+  if (isStorageAvailable()) removeStorageKey(SLASH_PAGE_BLOCKS_KEY)
   bumpSlashCatalog()
 }
 

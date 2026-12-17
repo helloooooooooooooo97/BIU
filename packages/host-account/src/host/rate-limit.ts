@@ -1,3 +1,4 @@
+import { getAccountEnvConfig } from '@biu/host-runtime'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import { clientIp, type RealtimeBusPort } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
@@ -101,15 +102,8 @@ export class MemoryRateLimiter {
   }
 }
 
-function parseLimitEnv(name: string, fallback: number): number | undefined {
-  const raw = process.env[name]
-  if (raw === undefined || raw === '') return undefined
-  const parsed = Number(raw)
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback
-}
-
 export function authRateLimitMax(): number {
-  const fromEnv = parseLimitEnv('BIU_AUTH_RATE_LIMIT', DEFAULT_MAX_ATTEMPTS)
+  const fromEnv = getAccountEnvConfig(process.env, { authRateLimit: DEFAULT_MAX_ATTEMPTS }).authRateLimitMax
   if (fromEnv !== undefined) return fromEnv
   return !isVitestRuntime() && getRuntimeCapabilities().isMultiTenant ? DEFAULT_MAX_ATTEMPTS : 0
 }
@@ -117,7 +111,9 @@ export function authRateLimitMax(): number {
 export function authIpRateLimitMax(accountLimit = authRateLimitMax()): number {
   if (accountLimit <= 0) return 0
   return (
-    parseLimitEnv('BIU_AUTH_IP_RATE_LIMIT', Math.max(DEFAULT_AUTH_IP_MAX_ATTEMPTS, accountLimit)) ??
+    getAccountEnvConfig(process.env, {
+      authIpRateLimit: Math.max(DEFAULT_AUTH_IP_MAX_ATTEMPTS, accountLimit),
+    }).authIpRateLimitMax ??
     Math.max(DEFAULT_AUTH_IP_MAX_ATTEMPTS, accountLimit * 15)
   )
 }

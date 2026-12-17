@@ -846,12 +846,37 @@ test('abstraction boundary (Gate 8): business & host service packages must use g
   )
 })
 
-test('abstraction boundary (Gate 9): host-http, host-exec, host-observability, and host-web must read BIU_* env via @biu/host-runtime env-config instead of process.env.BIU_*', () => {
-  const gatedEnvPackages = ['host-http', 'host-exec', 'host-observability', 'host-web'] as const
+test('abstraction boundary (Gate 9): all core-* and host-* service packages must read BIU_* env via @biu/host-runtime env-config instead of direct or indirect env reads', () => {
+  const gatedEnvPackages = [
+    'host-http',
+    'host-exec',
+    'host-observability',
+    'host-web',
+    'host-sessions',
+    'host-storage',
+    'host-lsp',
+    'host-account',
+    'host-hub',
+    'host-llm',
+    'host-plugin-loader',
+    'host-tools',
+    'core-mcp',
+    'core-plugin-system',
+    'core-skills',
+    'core-chat',
+    'core-channels',
+    'core-editor',
+    'core-file-system',
+    'core-notices',
+    'core-page',
+    'core-pick',
+  ] as const
   const files: string[] = []
   for (const pkg of gatedEnvPackages) {
     walkAllRuntimeSourceFiles(join(PACKAGES_DIR, pkg, 'src'), files)
   }
+
+  const BIU_ENV_KEY_RE = /^BIU_[A-Z0-9_]+$/
 
   const isProcessExpr = (expr: ts.Expression): boolean => {
     const inner = unwrapExpression(expr)
@@ -881,6 +906,19 @@ test('abstraction boundary (Gate 9): host-http, host-exec, host-observability, a
     return false
   }
 
+  const isEnvParamOrAliasName = (name: string): boolean =>
+    name === 'env' || name === 'processEnv' || name === 'sourceEnv'
+
+  const isAssignmentTarget = (node: ts.Node): boolean => {
+    const parent = node.parent
+    return Boolean(
+      parent &&
+        ts.isBinaryExpression(parent) &&
+        parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        parent.left === node,
+    )
+  }
+
   const readBiuBindingNames = (pattern: ts.ObjectBindingPattern): string[] => {
     const names: string[] = []
     for (const el of pattern.elements) {
@@ -905,9 +943,25 @@ test('abstraction boundary (Gate 9): host-http, host-exec, host-observability, a
   const violations: string[] = []
   for (const file of files) {
     const text = readFileSync(file, 'utf8')
-    if (!text.includes('BIU_') || !text.includes('process')) continue
+    if (!text.includes('BIU_')) continue
     const rel = toPosix(relative(REPO_ROOT, file))
     const sf = parseSourceFile(file, text)
+
+    const envAliasScopes: Array<Set<string>> = [new Set()]
+    const isEnvAliasVar = (name: string): boolean => {
+      for (let i = envAliasScopes.length - 1; i >= 0; i--) {
+        if (envAliasScopes[i]!.has(name)) return true
+      }
+      return false
+    }
+    const isEnvObjectExpr = (expr: ts.Expression): 'process.env' | 'env-alias' | null => {
+      const inner = unwrapExpression(expr)
+      if (isProcessEnvExpr(inner)) return 'process.env'
+      if (ts.isIdentifier(inner) && (isEnvAliasVar(inner.text) || isEnvParamOrAliasName(inner.text))) {
+        return 'env-alias'
+      }
+      return null
+    }
 
     const record = (node: ts.Node, detail: string) => {
       const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf))
@@ -915,34 +969,66 @@ test('abstraction boundary (Gate 9): host-http, host-exec, host-observability, a
     }
 
     const visit = (node: ts.Node) => {
-      if (
-        ts.isPropertyAccessExpression(node) &&
-        node.name.text.startsWith('BIU_') &&
-        isProcessEnvExpr(node.expression)
-      ) {
-        record(node, `direct process.env.${node.name.text} read`)
-      } else if (
-        ts.isElementAccessExpression(node) &&
-        node.argumentExpression &&
-        isProcessEnvExpr(node.expression)
-      ) {
-        const arg = unwrapExpression(node.argumentExpression)
-        if ((ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) && arg.text.startsWith('BIU_')) {
-          record(node, `indexed process.env[${JSON.stringify(arg.text)}] read`)
-        } else if (ts.isTemplateExpression(arg) && arg.head.text.startsWith('BIU_')) {
-          record(node, `template-indexed process.env[\`${arg.head.text}...\`] read`)
+      const createsScope =
+        ts.isBlock(node) ||
+        ts.isFunctionLike(node) ||
+        ts.isModuleBlock(node) ||
+        ts.isCaseBlock(node)
+      if (createsScope) envAliasScopes.push(new Set())
+
+      if (ts.isParameter(node) && ts.isIdentifier(node.name)) {
+        const typeText = node.type ? node.type.getText(sf) : ''
+        if (
+          (node.initializer && isProcessEnvExpr(node.initializer)) ||
+          isEnvParamOrAliasName(node.name.text) ||
+          /\b(?:ProcessEnv|EnvSource)\b/.test(typeText)
+        ) {
+          envAliasScopes[envAliasScopes.length - 1]!.add(node.name.text)
         }
-      } else if (
-        ts.isVariableDeclaration(node) &&
-        node.initializer &&
-        ts.isObjectBindingPattern(node.name) &&
-        isProcessEnvExpr(node.initializer)
-      ) {
-        for (const key of readBiuBindingNames(node.name)) {
-          record(node, `destructured process.env.${key} read`)
+      } else if (ts.isVariableDeclaration(node) && node.initializer) {
+        const envKind = isEnvObjectExpr(node.initializer)
+        if (envKind) {
+          if (ts.isIdentifier(node.name)) {
+            envAliasScopes[envAliasScopes.length - 1]!.add(node.name.text)
+          } else if (ts.isObjectBindingPattern(node.name)) {
+            for (const key of readBiuBindingNames(node.name)) {
+              record(node, `destructured ${envKind}.${key} read`)
+            }
+          }
         }
       }
+
+      if (ts.isPropertyAccessExpression(node) && node.name.text.startsWith('BIU_')) {
+        const envKind = isEnvObjectExpr(node.expression)
+        if (envKind === 'process.env') {
+          record(node, `direct process.env.${node.name.text} access`)
+        } else if (envKind === 'env-alias' && !isAssignmentTarget(node)) {
+          record(node, `indirect env.${node.name.text} read`)
+        }
+      } else if (ts.isElementAccessExpression(node) && node.argumentExpression) {
+        const envKind = isEnvObjectExpr(node.expression)
+        if (envKind && (envKind === 'process.env' || !isAssignmentTarget(node))) {
+          const arg = unwrapExpression(node.argumentExpression)
+          if ((ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) && arg.text.startsWith('BIU_')) {
+            record(node, `indexed ${envKind}[${JSON.stringify(arg.text)}] access`)
+          } else if (ts.isTemplateExpression(arg) && arg.head.text.startsWith('BIU_')) {
+            record(node, `template-indexed ${envKind}[\`${arg.head.text}...\`] access`)
+          }
+        }
+      } else if (ts.isCallExpression(node)) {
+        for (const rawArg of node.arguments) {
+          const arg = unwrapExpression(rawArg)
+          if (
+            (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) &&
+            BIU_ENV_KEY_RE.test(arg.text)
+          ) {
+            record(rawArg, `string-literal env helper call with ${JSON.stringify(arg.text)}`)
+          }
+        }
+      }
+
       ts.forEachChild(node, visit)
+      if (createsScope) envAliasScopes.pop()
     }
     visit(sf)
   }
@@ -951,7 +1037,7 @@ test('abstraction boundary (Gate 9): host-http, host-exec, host-observability, a
   assert.deepEqual(
     violations,
     [],
-    `Packages host-http, host-exec, host-observability, and host-web must read BIU_* env vars via @biu/host-runtime env-config (getHttpEnvConfig / getExecEnvConfig / getObservabilityEnvConfig / getWebEnvConfig) instead of process.env.BIU_*:\n${violations.join('\n')}`,
+    `Packages ${gatedEnvPackages.join(', ')} must read BIU_* env vars via @biu/host-runtime env-config instead of direct process.env.BIU_*, indirect env.BIU_*, or string-literal env helpers:\n${violations.join('\n')}`,
   )
 })
 

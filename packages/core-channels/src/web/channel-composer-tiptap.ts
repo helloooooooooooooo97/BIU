@@ -270,7 +270,7 @@ function readDraftMap(): Record<string, JSONContent> {
       return out
     }
   } catch {
-    /* ignore: localStorage unavailable */
+    /* ignore: client storage unavailable */
   }
   return {}
 }

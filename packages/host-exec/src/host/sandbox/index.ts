@@ -58,7 +58,8 @@ export interface SandboxBuildOptions {
 const VIRTUAL_WORKSPACE = '/workspace'
 const DEFAULT_SAFE_PATH = '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
 export const DEFAULT_BWRAP_TMPFS_SIZE_BYTES = 256 * 1024 * 1024
-const REALPATH_CACHE_MAX = 512
+const RO_BIND_EXISTS_CACHE_MAX = 1024
+const REALPATH_CACHE_MAX = 1024
 const BWRAP_RO_BINDS = [
   '/usr',
   '/bin',
@@ -89,14 +90,25 @@ export function resolveSandboxResourceLimits(
   env: NodeJS.ProcessEnv = process.env,
   override?: Partial<SandboxResourceLimits>,
 ): SandboxResourceLimits {
-  const rawEnabled = String(env.BIU_SANDBOX_LIMITS ?? '').trim().toLowerCase()
-  const envEnabled = !(rawEnabled === '0' || rawEnabled === 'false' || rawEnabled === 'off')
+  const execEnv = getExecEnvConfig(env)
   return {
-    enabled: override?.enabled ?? envEnabled,
-    maxMemMb: parseNonNegativeInt(override?.maxMemMb ?? env.BIU_SANDBOX_MAX_MEM_MB, DEFAULT_SANDBOX_LIMITS.maxMemMb),
-    maxProcs: parseNonNegativeInt(override?.maxProcs ?? env.BIU_SANDBOX_MAX_PROCS, DEFAULT_SANDBOX_LIMITS.maxProcs),
-    maxNofile: parseNonNegativeInt(override?.maxNofile ?? env.BIU_SANDBOX_MAX_NOFILE, DEFAULT_SANDBOX_LIMITS.maxNofile),
-    maxCpuSec: parseNonNegativeInt(override?.maxCpuSec ?? env.BIU_SANDBOX_MAX_CPU_SEC, DEFAULT_SANDBOX_LIMITS.maxCpuSec),
+    enabled: override?.enabled ?? execEnv.sandboxLimitsEnabled,
+    maxMemMb:
+      override?.maxMemMb !== undefined
+        ? parseNonNegativeInt(override.maxMemMb, DEFAULT_SANDBOX_LIMITS.maxMemMb)
+        : execEnv.sandboxMaxMemMb,
+    maxProcs:
+      override?.maxProcs !== undefined
+        ? parseNonNegativeInt(override.maxProcs, DEFAULT_SANDBOX_LIMITS.maxProcs)
+        : execEnv.sandboxMaxProcs,
+    maxNofile:
+      override?.maxNofile !== undefined
+        ? parseNonNegativeInt(override.maxNofile, DEFAULT_SANDBOX_LIMITS.maxNofile)
+        : execEnv.sandboxMaxNofile,
+    maxCpuSec:
+      override?.maxCpuSec !== undefined
+        ? parseNonNegativeInt(override.maxCpuSec, DEFAULT_SANDBOX_LIMITS.maxCpuSec)
+        : execEnv.sandboxMaxCpuSec,
   }
 }
 
@@ -120,8 +132,16 @@ export function clearSandboxProbeCache() {
 
 function cachedRoBindExists(p: string, probe: (path: string) => boolean = existsSync): boolean {
   const hit = roBindExistsCache.get(p)
-  if (hit !== undefined) return hit
+  if (hit !== undefined) {
+    roBindExistsCache.delete(p)
+    roBindExistsCache.set(p, hit)
+    return hit
+  }
   const exists = probe(p)
+  if (roBindExistsCache.size >= RO_BIND_EXISTS_CACHE_MAX) {
+    const oldest = roBindExistsCache.keys().next().value
+    if (oldest !== undefined) roBindExistsCache.delete(oldest)
+  }
   roBindExistsCache.set(p, exists)
   return exists
 }
@@ -131,7 +151,12 @@ function cachedRealpath(
   cacheMissing: boolean,
   probe: (path: string) => string = realpathSync,
 ): string | null {
-  if (realpathCache.has(abs)) return realpathCache.get(abs) ?? null
+  if (realpathCache.has(abs)) {
+    const hit = realpathCache.get(abs) ?? null
+    realpathCache.delete(abs)
+    realpathCache.set(abs, hit)
+    return hit
+  }
   try {
     const resolved = probe(abs)
     if (realpathCache.size >= REALPATH_CACHE_MAX) {

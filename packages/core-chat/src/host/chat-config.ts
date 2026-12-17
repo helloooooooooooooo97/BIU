@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { BoundedMap } from '@biu/web-client/cache'
 import { dataDir, dataPath } from '@biu/host-storage/data-dir'
 import {
   executeNativeOrFallback,
@@ -10,6 +11,7 @@ import {
   queryOneNativeOrFallback,
   upsertSql,
 } from '@biu/host-storage/sql-portable'
+import { getChatEnvConfig } from '@biu/host-runtime'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
@@ -130,7 +132,8 @@ export type ChatConfigPatch = Partial<{
 }>
 
 const ENC_PREFIX = 'enc:v1:'
-const cachedMasterKeys = new Map<string, Buffer>()
+const MAX_CACHED_MASTER_KEYS = 256
+const cachedMasterKeys = new BoundedMap<string, Buffer>(MAX_CACHED_MASTER_KEYS)
 const pendingMasterKeys = new Map<string, Promise<Buffer>>()
 let ephemeralCloudMasterKey: Buffer | null = null
 
@@ -147,7 +150,7 @@ export function assertChatSecretKeyConfigured(
   env: Record<string, string | undefined> = process.env,
   opts?: { hostMode?: 'cloud' | 'desktop' },
 ): string | null {
-  const configured = String(env.BIU_CHAT_SECRET_KEY || env.BIU_SECRET_KEY || '').trim()
+  const configured = getChatEnvConfig(env).secretKey
   if (configured) return configured
   const isCloud = opts?.hostMode ? opts.hostMode === 'cloud' : getRuntimeCapabilities().isCloudMode
   if (isCloud && !isTestRuntimeEnv(env)) {

@@ -611,7 +611,11 @@ function walkNonTestSourceFiles(dir: string, out: string[] = []): string[] {
   return out
 }
 
+const astSpecsCache = new Map<string, string[]>()
+
 function extractAstModuleSpecifiers(filePath: string, text: string): string[] {
+  const cached = astSpecsCache.get(filePath)
+  if (cached) return cached
   const ext = extname(filePath)
   const kind =
     ext === '.tsx'
@@ -657,6 +661,7 @@ function extractAstModuleSpecifiers(filePath: string, text: string): string[] {
     ts.forEachChild(node, visit)
   }
   visit(sf)
+  astSpecsCache.set(filePath, specs)
   return specs
 }
 
@@ -828,9 +833,10 @@ test('port isolation (Gate 5): packages/core-*, packages/cap-*, and packages/hos
   )
 })
 
-const DDL_CREATE_TABLE_RE = /\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\b/i
+const SQL_DDL_RE =
+  /\b(?:CREATE\s+(?:TEMP(?:ORARY)?\s+|VIRTUAL\s+)?TABLE|ALTER\s+TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX|DROP\s+INDEX|CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER|DROP\s+TRIGGER)\b/i
 
-test('DDL ownership (Gate 6): only packages/host-drivers-local and packages/host-drivers-cloud may contain CREATE TABLE SQL DDL', () => {
+test('DDL ownership (Gate 6): only packages/host-drivers-local and packages/host-drivers-cloud may contain SQL DDL', () => {
   const files = [
     ...collectPackagesAndHostNonTestSources(),
     ...walkNonTestSourceFiles(join(REPO_ROOT, 'electron')),
@@ -846,10 +852,10 @@ test('DDL ownership (Gate 6): only packages/host-drivers-local and packages/host
       continue
     }
     const text = readFileSync(file, 'utf8')
-    if (!DDL_CREATE_TABLE_RE.test(text)) continue
+    if (!SQL_DDL_RE.test(text)) continue
     const lines = text.split('\n')
     for (let i = 0; i < lines.length; i++) {
-      if (DDL_CREATE_TABLE_RE.test(lines[i]!)) {
+      if (SQL_DDL_RE.test(lines[i]!)) {
         violations.push(`${rel}:${i + 1}: ${lines[i]!.trim()}`)
       }
     }
@@ -858,6 +864,29 @@ test('DDL ownership (Gate 6): only packages/host-drivers-local and packages/host
   assert.deepEqual(
     violations,
     [],
-    `Single Source of Truth: only packages/host-drivers-local/** and packages/host-drivers-cloud/** may own CREATE TABLE SQL DDL:\n${violations.join('\n')}`,
+    `Single Source of Truth: only packages/host-drivers-local/** and packages/host-drivers-cloud/** may own SQL DDL (CREATE/ALTER TABLE, CREATE/DROP INDEX, CREATE VIRTUAL TABLE, CREATE/DROP TRIGGER):\n${violations.join('\n')}`,
+  )
+})
+
+test('backend core isolation (Gate 7): packages/core-*/src/host/** must not import any @biu/core-* package (use @biu/host-runtime/ports instead)', () => {
+  const violations: string[] = []
+  for (const dir of readdirSync(PACKAGES_DIR).sort()) {
+    if (!dir.startsWith('core-')) continue
+    const hostDir = join(PACKAGES_DIR, dir, 'src', 'host')
+    for (const file of walkNonTestSourceFiles(hostDir)) {
+      const rel = relative(REPO_ROOT, file).replace(/\\/g, '/')
+      const text = readFileSync(file, 'utf8')
+      for (const spec of extractAstModuleSpecifiers(file, text)) {
+        if (spec.startsWith('@biu/core-')) {
+          violations.push(`${rel} -> ${spec}`)
+        }
+      }
+    }
+  }
+  violations.sort()
+  assert.deepEqual(
+    violations,
+    [],
+    `Backend packages/core-*/src/host/** must not import any @biu/core-* package (use @biu/host-runtime/ports instead):\n${violations.join('\n')}`,
   )
 })

@@ -1,4 +1,5 @@
 import { Service, type Context } from 'cordis'
+import { getExecEnvConfig } from '@biu/host-runtime'
 import { currentTenantScope } from '@biu/host-runtime/data-paths'
 import { bindObservability, getObservabilityPort } from '@biu/host-runtime/ports'
 
@@ -16,33 +17,28 @@ function capJobOutput(text: string): string {
   return `${text.slice(0, MAX_RETAINED_JOB_OUTPUT_CHARS)}\n...[retained job output truncated ${omitted} chars]`
 }
 
-function positiveIntEnv(name: string, fallback: number): number {
-  const raw = Number(process.env[name])
-  return Number.isInteger(raw) && raw > 0 ? raw : fallback
-}
-
 function jobHistoryTtlMs(): number {
-  return positiveIntEnv('BIU_JOBS_HISTORY_TTL_MS', DEFAULT_JOB_HISTORY_TTL_MS)
+  return getExecEnvConfig().jobsHistoryTtlMs
 }
 
 function jobPruneIntervalMs(): number {
-  return positiveIntEnv('BIU_JOBS_PRUNE_INTERVAL_MS', DEFAULT_JOB_PRUNE_INTERVAL_MS)
+  return getExecEnvConfig().jobsPruneIntervalMs
 }
 
 function maxTenantRunningJobs(): number {
-  return positiveIntEnv('BIU_JOBS_MAX_TENANT_RUNNING', DEFAULT_MAX_TENANT_RUNNING_JOBS)
+  return getExecEnvConfig().jobsMaxTenantRunning
 }
 
 function maxGlobalRunningJobs(): number {
-  return positiveIntEnv('BIU_JOBS_MAX_GLOBAL_RUNNING', DEFAULT_MAX_GLOBAL_RUNNING_JOBS)
+  return getExecEnvConfig().jobsMaxGlobalRunning
 }
 
 function maxTenantRetainedJobs(): number {
-  return positiveIntEnv('BIU_JOBS_MAX_TENANT_RETAINED', DEFAULT_MAX_TENANT_RETAINED_JOBS)
+  return getExecEnvConfig().jobsMaxTenantRetained
 }
 
 function maxGlobalRetainedJobs(): number {
-  return positiveIntEnv('BIU_JOBS_MAX_GLOBAL_RETAINED', DEFAULT_MAX_GLOBAL_RETAINED_JOBS)
+  return getExecEnvConfig().jobsMaxGlobalRetained
 }
 
 interface Job {

@@ -3,6 +3,7 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
+import { getMcpEnvConfig } from '@biu/host-runtime'
 import type { McpServerConfig } from './config.ts'
 
 export type McpToolInfo = {
@@ -20,8 +21,7 @@ export type McpToolInfo = {
 const CLIENT_INFO = { name: 'biu', version: '0.1.0' } as const
 
 function mcpTimeoutMs(): number {
-  const raw = Number(process.env.BIU_MCP_TIMEOUT)
-  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 30000
+  return getMcpEnvConfig().timeoutMs
 }
 
 function buildTransport(config: McpServerConfig): Transport {

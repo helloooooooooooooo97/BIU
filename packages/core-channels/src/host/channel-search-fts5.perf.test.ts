@@ -225,31 +225,51 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
 
   it('backfills pre-existing messages idempotently when opening a legacy DB without channel_messages_fts', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'biu-channels-fts5-backfill-'))
-    const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+    const dbPath = join(dir, 'biu.sqlite')
+    const legacyDb = openAndMigrateBiu(dbPath)
+    let aliceId = ''
+    let wsId = ''
     try {
-      const store = new CollabStore(new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false }))
-      const alice = await store.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
-      const ws = await store.createWorkspaceAsync(alice.id, 'Backfill WS')
+      const legacyStore = new CollabStore(new SqliteAsyncDriver({ path: ':memory:', db: legacyDb, ownsDb: false }))
+      const alice = await legacyStore.registerAsync('Alice', Date.now(), 'pass123456', 'alice@example.com')
+      const ws = await legacyStore.createWorkspaceAsync(alice.id, 'Backfill WS')
+      aliceId = alice.id
+      wsId = ws.id
       const now = Date.now()
-      db.prepare(
+      // Simulate pre-v81 legacy DB: drop FTS5 table + triggers before inserting pre-existing rows, and rewind user_version to 80
+      legacyDb.exec(`
+        DROP TRIGGER IF EXISTS channel_messages_fts_ai;
+        DROP TRIGGER IF EXISTS channel_messages_fts_ad;
+        DROP TRIGGER IF EXISTS channel_messages_fts_au;
+        DROP TABLE IF EXISTS channel_messages_fts;
+        PRAGMA user_version = 80;
+      `)
+      legacyDb.prepare(
         `INSERT INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, created_by, created_at, updated_at)
          VALUES ('ch-legacy', ?, 'channel', '', 'Legacy Chat', '', 'workspace', ?, ?, ?)`,
       ).run(ws.id, alice.id, now, now)
-      db.prepare(
+      legacyDb.prepare(
         `INSERT INTO channel_messages (id, channel_id, seq, sender_type, sender_id, text, attachments_json, created_at)
          VALUES ('msg-legacy-1', 'ch-legacy', 1, 'account', ?, '历史存量数据迁移回填验证', '[]', ?)`,
       ).run(alice.id, now)
-      db.prepare(
+      legacyDb.prepare(
         `INSERT INTO channel_messages (id, channel_id, seq, sender_type, sender_id, text, attachments_json, created_at)
          VALUES ('msg-legacy-2', 'ch-legacy', 2, 'account', ?, 'legacy-backfill-attachment-test', ?, ?)`,
       ).run(alice.id, JSON.stringify([{ id: 'a1', name: 'architecture-spec-v9.pdf', mime: 'application/pdf', size: 100, url: '/u', kind: 'file' }]), now + 1)
 
-      // Ensure channel_messages_fts does NOT exist yet before ChannelService initializes
+      // Ensure channel_messages_fts does NOT exist yet before driver migration runs
       assert.equal(
-        db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'channel_messages_fts'`).get(),
+        legacyDb.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'channel_messages_fts'`).get(),
         undefined,
       )
+    } finally {
+      legacyDb.close()
+    }
 
+    // Reopening via driver migration (v80 -> v81) creates channel_messages_fts + triggers and backfills legacy rows
+    const db = openAndMigrateBiu(dbPath)
+    try {
+      const store = new CollabStore(new SqliteAsyncDriver({ path: ':memory:', db, ownsDb: false }))
       const fakeCtx = {
         get: (key: string) => (key === 'account' ? { store } : undefined),
         account: { store },
@@ -266,14 +286,14 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
         { sqlDriver: sqlDriver1 },
       )
       try {
-        const hitsCjk = await runWithAccount(alice.id, () =>
-          runWithRequestWorkspace(ws.id, () => service1.searchMessages({ q: '迁移回填验证' })),
+        const hitsCjk = await runWithAccount(aliceId, () =>
+          runWithRequestWorkspace(wsId, () => service1.searchMessages({ q: '迁移回填验证' })),
         )
         assert.equal(hitsCjk.length, 1)
         assert.equal(hitsCjk[0]!.id, 'msg-legacy-1')
 
-        const hitsAtt = await runWithAccount(alice.id, () =>
-          runWithRequestWorkspace(ws.id, () => service1.searchMessages({ q: 'architecture-spec-v9' })),
+        const hitsAtt = await runWithAccount(aliceId, () =>
+          runWithRequestWorkspace(wsId, () => service1.searchMessages({ q: 'architecture-spec-v9' })),
         )
         assert.equal(hitsAtt.length, 1)
         assert.equal(hitsAtt[0]!.id, 'msg-legacy-2')
@@ -289,8 +309,8 @@ describe('Channel Message FTS5 Trigram Search: Correctness, Sync Triggers & 10k 
         { sqlDriver: sqlDriver2 },
       )
       try {
-        const hitsAgain = await runWithAccount(alice.id, () =>
-          runWithRequestWorkspace(ws.id, () => service2.searchMessages({ q: '迁移回填验证' })),
+        const hitsAgain = await runWithAccount(aliceId, () =>
+          runWithRequestWorkspace(wsId, () => service2.searchMessages({ q: '迁移回填验证' })),
         )
         assert.equal(hitsAgain.length, 1)
         db.prepare(`INSERT INTO channel_messages_fts(channel_messages_fts) VALUES('integrity-check')`).run()

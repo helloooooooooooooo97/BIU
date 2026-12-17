@@ -1,4 +1,4 @@
-import { readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { watch, type FSWatcher } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, join, resolve, sep } from 'node:path'
@@ -65,6 +65,8 @@ function canWriteResponse(res: ServerResponse): boolean {
 export function clearIndexHtmlCacheForTest() {
   indexHtmlCache.clear()
   inFlightIndexHtml.clear()
+  cachedDocTheme = null
+  inFlightDocTheme.clear()
 }
 
 function attachIndexWatcher(entry: CachedIndexHtml) {
@@ -160,7 +162,7 @@ async function serveCachedIndexHtml(
   res: ServerResponse,
 ): Promise<void> {
   const entry = await loadIndexHtmlEntry(publicDir)
-  const theme = documentTheme()
+  const theme = await documentThemeAsync()
   let variant = entry.variants.get(theme)
   if (!variant) {
     const raw = Buffer.from(paintDocumentTheme(entry.rawHtml, theme), 'utf8')
@@ -237,43 +239,75 @@ function isHashedAssetPath(pathname: string) {
 }
 
 let cachedDocTheme: { file: string; mtimeMs: number; checkedAt: number; theme: 'light' | 'dark' } | null = null
+const inFlightDocTheme = new Map<string, Promise<'light' | 'dark'>>()
 
-function documentTheme(): 'light' | 'dark' {
+function cachedDocumentTheme(): 'light' | 'dark' {
   try {
     const file = profilePath()
-    const now = Date.now()
-    if (cachedDocTheme && cachedDocTheme.file === file && now - cachedDocTheme.checkedAt < 1000) {
+    if (cachedDocTheme && cachedDocTheme.file === file) {
       return cachedDocTheme.theme
     }
-    let mtimeMs = -1
-    try {
-      mtimeMs = statSync(file).mtimeMs
-    } catch {
-      mtimeMs = -1
-    }
-    if (cachedDocTheme && cachedDocTheme.file === file && cachedDocTheme.mtimeMs === mtimeMs) {
-      cachedDocTheme.checkedAt = now
-      return cachedDocTheme.theme
-    }
-    const raw = mtimeMs >= 0 ? (JSON.parse(readFileSync(file, 'utf8')) as { theme?: unknown }) : {}
-    const theme: 'light' | 'dark' = raw.theme === 'dark' ? 'dark' : 'light'
-    cachedDocTheme = { file, mtimeMs, checkedAt: now, theme }
-    return theme
   } catch {
     /* default light */
   }
   return 'light'
 }
 
-export function paintDocumentTheme(html: string, theme = documentTheme()) {
+async function documentThemeAsync(): Promise<'light' | 'dark'> {
+  let file: string
+  try {
+    file = profilePath()
+  } catch {
+    return 'light'
+  }
+  const now = Date.now()
+  if (cachedDocTheme && cachedDocTheme.file === file && now - cachedDocTheme.checkedAt < 1000) {
+    return cachedDocTheme.theme
+  }
+  const pending = inFlightDocTheme.get(file)
+  if (pending) return pending
+
+  let job!: Promise<'light' | 'dark'>
+  job = (async (): Promise<'light' | 'dark'> => {
+    try {
+      let mtimeMs = -1
+      try {
+        mtimeMs = (await stat(file)).mtimeMs
+      } catch {
+        mtimeMs = -1
+      }
+      const checkedAt = Date.now()
+      if (cachedDocTheme && cachedDocTheme.file === file && cachedDocTheme.mtimeMs === mtimeMs) {
+        cachedDocTheme.checkedAt = checkedAt
+        return cachedDocTheme.theme
+      }
+      const raw = mtimeMs >= 0 ? (JSON.parse(await readFile(file, 'utf8')) as { theme?: unknown }) : {}
+      const theme: 'light' | 'dark' = raw.theme === 'dark' ? 'dark' : 'light'
+      cachedDocTheme = { file, mtimeMs, checkedAt, theme }
+      return theme
+    } catch {
+      /* default light */
+      return 'light'
+    } finally {
+      if (inFlightDocTheme.get(file) === job) {
+        inFlightDocTheme.delete(file)
+      }
+    }
+  })()
+  inFlightDocTheme.set(file, job)
+  return job
+}
+
+export function paintDocumentTheme(html: string, theme: 'light' | 'dark' = cachedDocumentTheme()) {
   return html
     .replace(/\bclass="(?:light|dark)"/, `class="${theme}"`)
     .replace('data-theme-source="static"', 'data-theme-source="server"')
     .replace(/content="(?:light|dark)"/, `content="${theme}"`)
 }
 
-function asHtml(data: Buffer) {
-  return Buffer.from(paintDocumentTheme(data.toString('utf8')))
+async function asHtmlAsync(data: Buffer) {
+  const theme = await documentThemeAsync()
+  return Buffer.from(paintDocumentTheme(data.toString('utf8'), theme))
 }
 
 export async function proxyShareUi(pathname: string, res: ServerResponse) {
@@ -291,7 +325,7 @@ export async function proxyShareUi(pathname: string, res: ServerResponse) {
       const html = buf
         .toString('utf8')
         .replace(/<script\b[^>]*\bsrc=["']\/@vite\/client["'][^>]*><\/script>\s*/gi, '')
-      buf = asHtml(Buffer.from(html))
+      buf = await asHtmlAsync(Buffer.from(html))
     }
     if (!canWriteResponse(res)) return true
     res.writeHead(upstream.status, {
@@ -377,7 +411,7 @@ export async function serveStatic(
       }
     } else {
       let data = await readFile(fullPath)
-      if (isHtml) data = asHtml(data)
+      if (isHtml) data = await asHtmlAsync(data)
       const encoded = await encodeHttpPayloadAsync(data, type, acceptEncoding, {
         staticQuality: 3,
       })

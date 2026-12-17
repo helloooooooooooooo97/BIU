@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { getMcpEnvConfig } from '@biu/host-runtime'
 import { dataHome } from '@biu/host-runtime/data-paths'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { dataPath } from '@biu/host-storage/data-dir'
@@ -47,7 +48,7 @@ export type McpServerConfig = {
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 
 export function mcpConfigPath(cwd = dataHome()) {
-  return process.env.BIU_MCP_CONFIG || dataPath(cwd, 'mcp.json')
+  return getMcpEnvConfig().configPath || dataPath(cwd, 'mcp.json')
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

@@ -85,45 +85,19 @@ export function parseMetaRow(row: RawRecordMetaRow): RecordMetaSnapshot {
  * 页面横幅（record_banners / banner_gallery）以及附件引用（content_refs / block_refs）的持久化与生命周期。
  */
 export class RecordMetaStore {
-  private ensuredDrivers = new WeakSet<SqlDriverPort>()
-  private ensuringDrivers = new WeakMap<SqlDriverPort, Promise<void>>()
-
   constructor(private readonly resolveDriver: () => SqlDriverPort) {}
 
   private driver(): SqlDriverPort {
     return this.resolveDriver()
   }
 
-  async ensureTablesAsync(driver: SqlDriverPort): Promise<void> {
-    if (this.ensuredDrivers.has(driver)) return
-    let pending = this.ensuringDrivers.get(driver)
-    if (!pending) {
-      pending = (async () => {
-        if (driver.dialect === 'postgres') {
-          await driver.execRaw('ALTER TABLE record_meta ADD COLUMN IF NOT EXISTS sort_order TEXT')
-        } else {
-          const cols = await driver.query<{ name: string }>('PRAGMA table_info(record_meta)')
-          const names = new Set(cols.map((col) => col.name))
-          if (!names.has('created_by_json')) await driver.execRaw('ALTER TABLE record_meta ADD COLUMN created_by_json TEXT')
-          if (!names.has('updated_by_json')) await driver.execRaw('ALTER TABLE record_meta ADD COLUMN updated_by_json TEXT')
-          if (!names.has('deleted_at')) await driver.execRaw('ALTER TABLE record_meta ADD COLUMN deleted_at INTEGER')
-          if (!names.has('sort_order')) await driver.execRaw('ALTER TABLE record_meta ADD COLUMN sort_order TEXT')
-          await driver.execRaw('CREATE INDEX IF NOT EXISTS record_meta_deleted ON record_meta(collection, deleted_at)')
-        }
-        this.ensuredDrivers.add(driver)
-      })().finally(() => {
-        this.ensuringDrivers.delete(driver)
-      })
-      this.ensuringDrivers.set(driver, pending)
-    }
-    await pending
-  }
+  /** Schema is provisioned upfront by SQLite (`biu-schema.ts`) and PostgreSQL (`pg-schema.ts`) drivers. */
+  async ensureTablesAsync(_driver?: SqlDriverPort): Promise<void> {}
 
   // ---- Native Async SqlDriverPort APIs (unified SQLite & PostgreSQL) ----
 
   async recordMetaAsync(collection: string, recordId: string): Promise<RecordMetaSnapshot | null> {
     const driver = this.driver()
-    await this.ensureTablesAsync(driver)
     const p = createSqlParams(driver.dialect)
     const row = await queryOneNativeOrFallback<RawRecordMetaRow>(
       driver,
@@ -146,7 +120,6 @@ export class RecordMetaStore {
     },
   ): Promise<{ emoji: string | null; sortOrder: string | null; tags: string[] | null; createdBy: PersonValue | null; updatedBy: PersonValue[] }> {
     const driver = this.driver()
-    await this.ensureTablesAsync(driver)
     const p = createSqlParams(driver.dialect)
     const sql = `INSERT INTO record_meta (collection, record_id, emoji, sort_order, tags_json, created_by_json, updated_by_json)
       VALUES (${p.add(collection)}, ${p.add(recordId)}, ${p.add(patch.emoji !== undefined ? String(patch.emoji ?? '') : null)}, ${p.add(patch.sortOrder !== undefined ? String(patch.sortOrder ?? '') : null)}, ${p.add(
@@ -258,7 +231,6 @@ export class RecordMetaStore {
 
   async deletedIdsAsync(collection: string, driverOverride?: SqlDriverPort): Promise<Set<string>> {
     const driver = driverOverride ?? this.driver()
-    await this.ensureTablesAsync(driver)
     const p = createSqlParams(driver.dialect)
     const rows = await queryNativeOrFallback<{ record_id: string }>(
       driver,
@@ -279,7 +251,6 @@ export class RecordMetaStore {
     driverOverride?: SqlDriverPort,
   ): Promise<{ deleted: Set<string>; explicitlyLive: Set<string> }> {
     const driver = driverOverride ?? this.driver()
-    await this.ensureTablesAsync(driver)
     const p = createSqlParams(driver.dialect)
     const rows = await queryNativeOrFallback<{ record_id: string; deleted_at?: number | null }>(
       driver,
@@ -297,7 +268,6 @@ export class RecordMetaStore {
 
   async isDeletedAsync(collection: string, recordId: string): Promise<boolean> {
     const driver = this.driver()
-    await this.ensureTablesAsync(driver)
     const p = createSqlParams(driver.dialect)
     const row = await queryOneNativeOrFallback<{ deleted_at?: number | null }>(
       driver,
@@ -309,7 +279,6 @@ export class RecordMetaStore {
 
   async markDeletedAsync(collection: string, recordId: string, at = Date.now()): Promise<void> {
     const driver = this.driver()
-    await this.ensureTablesAsync(driver)
     const p = createSqlParams(driver.dialect)
     await executeNativeOrFallback(
       driver,
@@ -322,7 +291,6 @@ export class RecordMetaStore {
 
   async restoreDeletedAsync(collection: string, recordId: string, driverOverride?: SqlDriverPort): Promise<void> {
     const driver = driverOverride ?? this.driver()
-    await this.ensureTablesAsync(driver)
     const p = createSqlParams(driver.dialect)
     await executeNativeOrFallback(
       driver,
@@ -333,7 +301,6 @@ export class RecordMetaStore {
 
   async listDeletedAsync(): Promise<Array<{ collection: string; record_id: string; deleted_at: number }>> {
     const driver = this.driver()
-    await this.ensureTablesAsync(driver)
     return queryNativeOrFallback<{ collection: string; record_id: string; deleted_at: number }>(
       driver,
       `SELECT collection, record_id, deleted_at FROM record_meta

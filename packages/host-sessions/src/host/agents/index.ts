@@ -3,6 +3,7 @@ import type { LlmConfig } from '@biu/host-llm'
 import type { AgentHandle, AgentSendOptions, AgentTurn, ClaimedInput } from '@biu/types/agent-loop'
 import type { SessionGoal } from '@biu/types/session'
 import { currentSessionId } from '../session-scope.ts'
+import { getSessionsEnvConfig } from '@biu/host-runtime'
 import {
   currentAccountId,
   currentAgentCallChain,
@@ -53,25 +54,20 @@ interface LiveAgent {
   lastLocale?: PromptLocale
 }
 
-const DEFAULT_AGENT_IDLE_TTL_MS = 30 * 60_000
 const AGENT_SWEEP_INTERVAL_MS = 5 * 60_000
 export const DEFAULT_MAX_INBOX_SIZE = 64
 export const DEFAULT_MAX_LIVE_AGENTS = 512
 
 function agentIdleTtlMs(): number {
-  const raw = Number(process.env.BIU_AGENT_IDLE_TTL_MS)
-  if (Number.isFinite(raw) && raw > 0) return raw
-  return DEFAULT_AGENT_IDLE_TTL_MS
+  return getSessionsEnvConfig().agentIdleTtlMs
 }
 
 function maxInboxSize(): number {
-  const raw = Number(process.env.BIU_AGENT_MAX_INBOX)
-  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_INBOX_SIZE
+  return getSessionsEnvConfig().agentMaxInbox
 }
 
 function maxLiveAgents(): number {
-  const raw = Number(process.env.BIU_AGENT_MAX_LIVES)
-  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_LIVE_AGENTS
+  return getSessionsEnvConfig().agentMaxLives
 }
 
 function pushInboxItem(live: LiveAgent, item: QueuedInput) {

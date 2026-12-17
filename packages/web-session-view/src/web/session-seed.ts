@@ -1,5 +1,5 @@
 /** 打开会话只拉最近 100 轮。和 SESSION_TAIL_TURNS 同值，单独放这个文件是为了入口能早打 GET。 */
-import { readStorageString } from '@biu/web-client/client-storage'
+import { isStorageAvailable, readStorageString } from '@biu/web-client/client-storage'
 import { apiFetch } from '@biu/web-client/api-client'
 import { KeyedSingleflight, registerWorkspaceCache } from '@biu/web-client/cache'
 
@@ -67,7 +67,7 @@ export async function getSessionTurns<T = Record<string, unknown>>(
 }
 
 export function hasAccountToken() {
-  if (typeof localStorage === 'undefined') return true
+  if (!isStorageAvailable()) return true
   try {
     return Boolean(readStorageString('biu.account.token'))
   } catch {
