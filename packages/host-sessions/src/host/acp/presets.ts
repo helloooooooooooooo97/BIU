@@ -150,6 +150,7 @@ export function buildAcpProcessEnv(
   const extraDirs = [
     ...(execDir ? [execDir] : []),
     join(home, '.local', 'bin'),
+    join(home, '.gemini', 'bin'),
     join(home, '.gemini', 'antigravity', 'bin'),
     join(home, '.antigravity', 'bin'),
     join(home, '.npm-global', 'bin'),

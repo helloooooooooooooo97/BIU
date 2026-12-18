@@ -66,7 +66,7 @@ function acpRowBadgeLabel(item: SessionListItem): string {
   if (preset === 'claude-code') return 'Claude'
   if (preset === 'codex') return 'Codex'
   if (preset === 'cursor') return 'Cursor'
-  if (preset === 'agy') return 'agy'
+  if (preset === 'agy') return 'Antigravity'
   if (preset === 'opencode') return 'OpenCode'
   return item.acp.command.split(/[\\/]/).pop() ?? 'ACP'
 }

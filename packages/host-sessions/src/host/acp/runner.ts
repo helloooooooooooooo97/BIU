@@ -576,10 +576,27 @@ export class AcpAgentRunner implements AgentRunner {
       }
 
       if (kind === 'usage_update') {
-        const inputTokens = Number(update.inputTokens ?? update.used ?? 0) || 0
-        const outputTokens = Number(update.outputTokens ?? 0) || 0
-        const totalTokens = Number(update.totalTokens ?? inputTokens + outputTokens) || 0
-        const cacheReadTokens = Number(update.cachedReadTokens ?? update.cacheReadTokens ?? 0) || 0
+        const meta =
+          update._meta && typeof update._meta === 'object' ? (update._meta as Record<string, unknown>) : null
+        const agyMeta =
+          meta?.antigravity && typeof meta.antigravity === 'object'
+            ? (meta.antigravity as Record<string, unknown>)
+            : null
+        const turnUsage =
+          agyMeta?.turnUsage && typeof agyMeta.turnUsage === 'object'
+            ? (agyMeta.turnUsage as Record<string, unknown>)
+            : null
+        const inputTokens = Number(turnUsage?.inputTokens ?? update.inputTokens ?? update.used ?? 0) || 0
+        const outputTokens = Number(turnUsage?.outputTokens ?? update.outputTokens ?? 0) || 0
+        const totalTokens = Number(turnUsage?.totalTokens ?? update.totalTokens ?? inputTokens + outputTokens) || 0
+        const cacheReadTokens =
+          Number(
+            turnUsage?.cachedReadTokens ??
+              turnUsage?.cacheReadTokens ??
+              update.cachedReadTokens ??
+              update.cacheReadTokens ??
+              0,
+          ) || 0
         if (inputTokens > 0 || outputTokens > 0 || totalTokens > 0) {
           usage = {
             inputTokens,

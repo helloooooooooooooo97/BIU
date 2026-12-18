@@ -200,7 +200,12 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   }
 
   function renderPresetRow(preset: ComposerAcpPreset, testIdPrefix: string) {
-    const active = isAcp && (activeAcp?.preset === preset.id || activeAcp?.command === preset.command)
+    const active =
+      isAcp &&
+      (activeAcp?.preset
+        ? activeAcp.preset === preset.id
+        : activeAcp?.command === preset.command &&
+          JSON.stringify(activeAcp?.args ?? []) === JSON.stringify(preset.args ?? []))
     const statusText = preset.installedNative
       ? t('modelMenu.acpReady')
       : preset.available

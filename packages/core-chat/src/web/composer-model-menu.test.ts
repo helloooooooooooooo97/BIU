@@ -121,6 +121,19 @@ test('ComposerModelMenu supports T3-style Local CLI switching, install hints, su
       viaNpx: false,
       installCommand: 'curl https://cursor.com/install -fsS | bash',
     },
+    {
+      id: 'agy',
+      label: 'Antigravity CLI',
+      shortLabel: 'Antigravity',
+      command: 'agy',
+      args: ['acp'],
+      commandLine: 'agy acp',
+      note: 'Google Antigravity CLI',
+      available: true,
+      installedNative: true,
+      viaNpx: false,
+      installCommand: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+    },
   ]
   const selectedAcp: string[] = []
   const selectedSubModels: string[] = []
@@ -148,17 +161,19 @@ test('ComposerModelMenu supports T3-style Local CLI switching, install hints, su
   assert.ok(screen.getByTestId('composer-acp-option-gemini'))
   assert.ok(screen.getByTestId('composer-acp-option-codex'))
   assert.ok(screen.getByTestId('composer-acp-option-cursor'))
+  assert.ok(screen.getByTestId('composer-acp-option-agy'))
 
   // 点未安装的 Cursor：展示一键安装引导而不直接失败
   fireEvent.click(screen.getByTestId('composer-acp-option-cursor'))
   assert.equal(selectedAcp.length, 0)
   assert.match(screen.getByTestId('composer-acp-install-hint').textContent ?? '', /cursor\.com\/install/)
 
-  // 点可用的 Gemini（npx 兜底）：直接选中
+  // 点可用的 Gemini（npx 兜底）与 Antigravity CLI：直接选中
   fireEvent.click(screen.getByTestId('composer-acp-option-gemini'))
-  assert.deepEqual(selectedAcp, ['gemini'])
+  fireEvent.click(screen.getByTestId('composer-acp-option-agy'))
+  assert.deepEqual(selectedAcp, ['gemini', 'agy'])
 
-  // 2) ACP 模式下：展示「自动执行工具」开关与「子模型」切换
+  // 2) ACP 模式下：同为 npx 启动的预设不会互相误高亮，并展示「自动执行工具」开关与「子模型」切换
   rerender(
     createElement(ComposerModelMenu, {
       models,
@@ -168,7 +183,7 @@ test('ComposerModelMenu supports T3-style Local CLI switching, install hints, su
       capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
       acpSupported: true,
       acpPresets: presets,
-      activeAcp: { preset: 'gemini', command: 'gemini', args: ['--acp'], model: 'gemini-2.5-flash' },
+      activeAcp: { preset: 'gemini', command: 'npx', args: ['-y', '@google/gemini-cli', '--acp'], model: 'gemini-2.5-flash' },
       acpModels: {
         currentModelId: 'gemini-2.5-flash',
         availableModels: [
@@ -187,6 +202,10 @@ test('ComposerModelMenu supports T3-style Local CLI switching, install hints, su
       },
     }),
   )
+
+  assert.equal(screen.getByTestId('composer-acp-option-gemini').getAttribute('aria-selected'), 'true')
+  assert.equal(screen.getByTestId('composer-acp-option-codex').getAttribute('aria-selected'), 'false')
+  assert.equal(screen.getByTestId('composer-acp-option-agy').getAttribute('aria-selected'), 'false')
 
   fireEvent.click(screen.getByTestId('acp-approval-toggle'))
   assert.equal(approvalToggles, 1)

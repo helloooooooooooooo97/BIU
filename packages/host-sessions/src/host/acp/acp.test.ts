@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
 import { afterAll, beforeAll, describe, it } from 'vitest'
 import { Context } from 'cordis'
 import {
@@ -19,6 +19,7 @@ import {
   AcpSessionPool,
   AcpStdioClient,
   buildAcpConfigFromPreset,
+  buildAcpProcessEnv,
   inferAcpPreset,
   listAcpPresetsWithAvailability,
   pickAcpPermissionOption,
@@ -204,6 +205,41 @@ rl.on('line', (line) => {
       return;
     }
 
+    if (text === '__AGY_USAGE__') {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'PONG' } },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'usage_update',
+            used: 12143,
+            size: 1048576,
+            _meta: {
+              antigravity: {
+                turnUsage: {
+                  inputTokens: 12140,
+                  outputTokens: 3,
+                  cachedReadTokens: 100,
+                  totalTokens: 12143,
+                },
+              },
+            },
+          },
+        },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      return;
+    }
+
     // 标准流式回复：thought + tool_call(diff) + message chunks + usage
     send({
       jsonrpc: '2.0',
@@ -361,6 +397,14 @@ describe('ACP command parsing, presets & permission helpers', () => {
     )
     const agyPreset = ACP_PRESETS.find((p) => p.id === 'agy')
     assert.match(agyPreset?.installCommand ?? '', /antigravity\.google\/cli\/install\.sh/)
+    assert.deepEqual(buildAcpConfigFromPreset('agy'), {
+      preset: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    })
+    const acpEnv = buildAcpProcessEnv(undefined, { PATH: '' })
+    const envDirs = String(acpEnv.PATH ?? '').split(delimiter)
+    assert.ok(envDirs.includes(join(homedir(), '.gemini', 'bin')))
 
     const presets = await listAcpPresetsWithAvailability()
     assert.equal(presets.length, ACP_PRESETS.length)
@@ -541,6 +585,33 @@ describe('AcpAgentRunner, AcpSessionPool & AgentLoopService integration', () => 
       assert.equal(turn.text, 'Echo[gemini-sess-1]: after eviction')
     } finally {
       loopService.disposeAcpSession('agent-acp-cold')
+    }
+  })
+
+  it('extracts Antigravity _meta.antigravity.turnUsage from usage_update events', async () => {
+    const ctx = new Context()
+    const fakeSessions = createFakeSessions({
+      id: 'agent-acp-agy-usage',
+      version: 1,
+      config: { title: 'Antigravity Agent', runtime: 'acp', acp: mockAcpConfig() },
+      events: [],
+    })
+    ctx.provide('sessions' as never, fakeSessions as never)
+
+    const pool = new AcpSessionPool()
+    try {
+      const runner = new AcpAgentRunner(ctx, pool, 'agent-acp-agy-usage', new AbortController().signal)
+      const turn = await runner.run([{ id: 'u1', kind: 'wake', text: '__AGY_USAGE__' }])
+      assert.equal(turn.text, 'PONG')
+      const assistant = fakeSessions.record.events.findLast((e) => e.type === 'assistant/message')
+      assert.deepEqual(assistant?.type === 'assistant/message' ? assistant.usage : null, {
+        inputTokens: 12140,
+        outputTokens: 3,
+        totalTokens: 12143,
+        cacheReadTokens: 100,
+      })
+    } finally {
+      pool.disposeAll()
     }
   })
 })
