@@ -432,7 +432,7 @@ describe('thread follows the latest message', () => {
       switchingSession: false,
       hasMoreOlder: false,
       loadingOlder: false,
-      busySessions: {},
+      busyAgents: {},
     } as unknown as SessionViewState
 
     const sessionView = {

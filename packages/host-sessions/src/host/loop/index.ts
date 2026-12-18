@@ -378,7 +378,7 @@ export class AgentLoop implements AgentRunner {
         prevArgs.length > 0 &&
         call.arguments.length >= prevArgs.length &&
         call.arguments.startsWith(prevArgs)
-      this.ctx.emit('session/event', {
+      this.ctx.emit('agent/event', {
         agentId: this.agentId,
         event: isDelta
           ? {
@@ -593,7 +593,7 @@ export class AgentLoop implements AgentRunner {
             { type: 'step/end', turn, step },
             { type: 'turn/end', turn, reason: 'complete' },
           ])
-          this.ctx.emit('session/finished', { agentId: this.agentId, text: final })
+          this.ctx.emit('agent/finished', { agentId: this.agentId, text: final })
           this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle', step })
           void Promise.resolve(session.autoRenameOnFirstReply?.(this.agentId, promptLocale)).catch(() => undefined)
           return { text: final, steps }
@@ -771,7 +771,7 @@ export class AgentLoop implements AgentRunner {
               { type: 'assistant/message', text: notice },
               { type: 'turn/end', turn, reason: 'tool-loop-detected' },
             ])
-            this.ctx.emit('session/finished', { agentId: this.agentId, text: notice })
+            this.ctx.emit('agent/finished', { agentId: this.agentId, text: notice })
             this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle', step })
             return { text: notice, steps, halt: true }
           }
@@ -868,6 +868,6 @@ export function apply(ctx: Context, config: AgentLoopPluginConfig = {}) {
 
 declare module 'cordis' {
   interface Events {
-    'session/finished'(payload: { agentId: string; text: string }): void
+    'agent/finished'(payload: { agentId: string; text: string }): void
   }
 }

@@ -148,7 +148,7 @@ export const SessionRow = memo(function SessionRow({
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
           if (getWorkbenchState().mode === 'independent') {
             event.preventDefault()
-            emitAppEvent('biu:open-session', { agentId: item.id, keepUrl: true })
+            emitAppEvent('biu:open-agent', { agentId: item.id, keepUrl: true })
           } else {
             emitAppEvent('biu:expand-chat')
           }
@@ -169,7 +169,7 @@ export const SessionRow = memo(function SessionRow({
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
         if (getWorkbenchState().mode === 'independent') {
           event.preventDefault()
-          emitAppEvent('biu:open-session', { agentId: item.id, keepUrl: true })
+          emitAppEvent('biu:open-agent', { agentId: item.id, keepUrl: true })
         } else {
           emitAppEvent('biu:expand-chat')
         }

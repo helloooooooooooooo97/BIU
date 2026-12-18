@@ -127,7 +127,7 @@ export class SessionsService extends Service {
       const rt = getRealtimePort(ctx)
       const offRealtimeInvalidate =
         rt?.isDistributed === true
-          ? rt.subscribe<{ agentId?: string }>('biu:sessions:invalidate', (msg) => {
+          ? rt.subscribe<{ agentId?: string }>('biu:agents:invalidate', (msg) => {
               if (msg.originNodeId && msg.originNodeId === rt.nodeId) return
               const aid = typeof msg.payload?.agentId === 'string' ? msg.payload.agentId.trim() : ''
               if (aid) this.invalidateCache(aid)

@@ -18,7 +18,7 @@ declare module 'cordis' {
   }
 
   interface Events {
-    'session/event'(payload: { agentId: string; event: SessionEvent }): void
+    'agent/event'(payload: { agentId: string; event: SessionEvent }): void
     'agent/status'(payload: { agentId: string; status: 'idle' | 'running'; step?: number }): void
     'agent/inbox'(payload: {
       agentId: string

@@ -123,7 +123,7 @@ test('message outline is a left rail of ticks with a hover menu and outline-go e
     switchingSession: false,
     hasMoreOlder: false,
     loadingOlder: false,
-    busySessions: {},
+    busyAgents: {},
   } as unknown as SessionViewState
   const sessionView = {
     subscribe: () => () => undefined,

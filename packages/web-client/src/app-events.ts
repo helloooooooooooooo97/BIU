@@ -78,10 +78,10 @@ export interface BiuEventMap {
   'biu:notices-change': Record<string, unknown> | undefined
   'biu:starred-change': StarredChangeEventDetail | undefined
 
-  // Session, channel & chat
-  'biu:open-session': { agentId: string; keepUrl?: boolean }
+  // Agent, channel & chat
+  'biu:open-agent': { agentId: string; keepUrl?: boolean }
   'biu:open-channel': { channelId: string; keepUrl?: boolean }
-  'biu:session-missing': { agentId: string }
+  'biu:agent-missing': { agentId: string }
   'biu:expand-chat': undefined
   'biu:overlay-closed': undefined
   'biu:composer-focus': Record<string, unknown> | undefined

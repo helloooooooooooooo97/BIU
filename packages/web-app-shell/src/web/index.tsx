@@ -395,7 +395,7 @@ function Shell(props: SlotProps) {
   }, [activeModule, sessionView])
 
   useEffect(() => {
-    return onAppEvent('biu:session-missing', (detail) => {
+    return onAppEvent('biu:agent-missing', (detail) => {
       const id = String(detail?.agentId ?? '')
       if (!id) return
       const prefix = sessionAppPath(id)

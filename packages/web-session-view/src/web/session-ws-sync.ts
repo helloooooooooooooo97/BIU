@@ -167,9 +167,9 @@ export class SessionRealtimeController {
     if (agentId) this.locallyIdle.add(agentId)
   }
 
-  /** 切会话时按 busySessions 恢复当前栏 pending/agentStatus */
+  /** 切会话时按 busyAgents 恢复当前栏 pending/agentStatus */
   busyFlagsFor(agentId: string | null | undefined) {
-    const running = Boolean(agentId && this.host.getState().busySessions[agentId])
+    const running = Boolean(agentId && this.host.getState().busyAgents[agentId])
     return {
       pending: running,
       agentStatus: (running ? 'running' : 'idle') as 'idle' | 'running',
@@ -191,7 +191,7 @@ export class SessionRealtimeController {
       this.busyReconcileTimer = null
       const state = this.host.getState()
       const currentId = state.agentId
-      if (!currentId || !state.busySessions[currentId]) return
+      if (!currentId || !state.busyAgents[currentId]) return
       void this.host.refreshSessions({ refresh: true })
     }, delay)
   }
@@ -374,32 +374,32 @@ export class SessionRealtimeController {
       if (!holdOpen && (locallyIdle || currentEnded)) return
       this.markLocalRun(id)
       if (!isOther && !holdOpen) this.markBusyHold()
-      const alreadyBusy = Boolean(id && state.busySessions[id])
+      const alreadyBusy = Boolean(id && state.busyAgents[id])
       const sessions = patchSessionBusyList(state.sessions, id, true)
       if (isOther) {
         // worker 步进会连发 running：busy 集合没变就别 notify，避免侧栏跟着抖
         if ((alreadyBusy || !id) && !sessions) return
         this.host.replace({
-          ...(alreadyBusy || !id ? {} : { busySessions: { ...state.busySessions, [id]: true } }),
+          ...(alreadyBusy || !id ? {} : { busyAgents: { ...state.busyAgents, [id]: true } }),
           ...(sessions ? { sessions } : {}),
         })
         return
       }
-      const busySessions =
+      const busyAgents =
         alreadyBusy || !id
-          ? state.busySessions
-          : { ...state.busySessions, [id]: true as const }
+          ? state.busyAgents
+          : { ...state.busyAgents, [id]: true as const }
       if (
         state.agentStatus === 'running' &&
         state.pending &&
         state.agentStep === step &&
-        busySessions === state.busySessions &&
+        busyAgents === state.busyAgents &&
         !sessions
       ) {
         return
       }
       this.host.replace({
-        ...(busySessions === state.busySessions ? {} : { busySessions }),
+        ...(busyAgents === state.busyAgents ? {} : { busyAgents }),
         ...(sessions ? { sessions } : {}),
         agentStatus: 'running',
         agentStep: step,
@@ -413,14 +413,14 @@ export class SessionRealtimeController {
     if (!isOther) {
       this.clearBusyHold()
     }
-    const nextBusy = { ...state.busySessions }
+    const nextBusy = { ...state.busyAgents }
     if (id && nextBusy[id]) delete nextBusy[id]
-    const busyChanged = Boolean(id && state.busySessions[id])
+    const busyChanged = Boolean(id && state.busyAgents[id])
     const sessions = patchSessionBusyList(state.sessions, id, false)
     if (isOther) {
       if (!busyChanged && !sessions) return
       this.host.replace({
-        ...(busyChanged ? { busySessions: nextBusy } : {}),
+        ...(busyChanged ? { busyAgents: nextBusy } : {}),
         ...(sessions ? { sessions } : {}),
       })
       return
@@ -435,7 +435,7 @@ export class SessionRealtimeController {
       return
     }
     this.host.replace({
-      ...(busyChanged ? { busySessions: nextBusy } : {}),
+      ...(busyChanged ? { busyAgents: nextBusy } : {}),
       ...(sessions ? { sessions } : {}),
       agentStatus: 'idle',
       agentStep: step,
@@ -445,23 +445,23 @@ export class SessionRealtimeController {
 
   applyTurnBusy(agentId: string, type: 'turn/start' | 'turn/end') {
     const state = this.host.getState()
-    const busySessions = { ...state.busySessions }
+    const busyAgents = { ...state.busyAgents }
     if (type === 'turn/start') {
       this.markLocalRun(agentId)
-      busySessions[agentId] = true
+      busyAgents[agentId] = true
       this.markBusyHold()
     } else {
       this.markLocalIdle(agentId)
-      delete busySessions[agentId]
+      delete busyAgents[agentId]
       if (agentId === state.agentId) {
         this.clearBusyHold()
       }
     }
     const current = agentId === state.agentId
-    const running = Boolean(busySessions[agentId])
+    const running = Boolean(busyAgents[agentId])
     const sessions = patchSessionBusyList(state.sessions, agentId, type === 'turn/start')
     this.host.replace({
-      busySessions,
+      busyAgents,
       ...(sessions ? { sessions } : {}),
       ...(current ? { pending: running, agentStatus: running ? 'running' : 'idle' } : {}),
     })
@@ -469,7 +469,7 @@ export class SessionRealtimeController {
 
   syncBusyFromSessions(sessions: SessionListItem[]) {
     const state = this.host.getState()
-    const busySessions = { ...state.busySessions }
+    const busyAgents = { ...state.busyAgents }
     let changed = false
     const currentId = state.agentId
     const holdOpen = Date.now() < this.busyHoldUntil
@@ -478,39 +478,39 @@ export class SessionRealtimeController {
       presentIds.add(item.id)
       if (item.busy) {
         if (this.locallyIdle.has(item.id)) {
-          if (busySessions[item.id]) {
-            delete busySessions[item.id]
+          if (busyAgents[item.id]) {
+            delete busyAgents[item.id]
             changed = true
           }
           continue
         }
-        if (!busySessions[item.id]) {
-          busySessions[item.id] = true
+        if (!busyAgents[item.id]) {
+          busyAgents[item.id] = true
           changed = true
         }
-      } else if (busySessions[item.id]) {
+      } else if (busyAgents[item.id]) {
         if (item.id === currentId && holdOpen) {
           this.scheduleBusyHoldReconcile()
           continue
         }
-        delete busySessions[item.id]
+        delete busyAgents[item.id]
         changed = true
       }
     }
-    // 清理已被删除或已不在当前工作区列表中的过期 busySessions 键
-    for (const id of Object.keys(busySessions)) {
+    // 清理已被删除或已不在当前工作区列表中的过期 busyAgents 键
+    for (const id of Object.keys(busyAgents)) {
       if (presentIds.has(id)) continue
       if (id === currentId && holdOpen) {
         this.scheduleBusyHoldReconcile()
         continue
       }
-      delete busySessions[id]
+      delete busyAgents[id]
       changed = true
     }
     for (const id of [...this.locallyIdle]) {
       if (!presentIds.has(id)) this.locallyIdle.delete(id)
     }
-    return changed ? busySessions : null
+    return changed ? busyAgents : null
   }
 
   /** 按 GET /api/agents/:id 的服务端权威 busy（或已结束的 turn/end 尾事件）校正当前会话呼吸态。 */
@@ -522,7 +522,7 @@ export class SessionRealtimeController {
     const state = this.host.getState()
     const holdOpen = Date.now() < this.busyHoldUntil && agentId === state.agentId
     const isCurrentBusy = Boolean(
-      state.busySessions[agentId] ||
+      state.busyAgents[agentId] ||
         (agentId === state.agentId && (state.pending || state.agentStatus === 'running')),
     )
     if (typeof body.busy === 'boolean') {
@@ -534,11 +534,11 @@ export class SessionRealtimeController {
         if (!isCurrentBusy) return {}
         this.markLocalIdle(agentId)
         this.clearBusyHold()
-        const busySessions = { ...state.busySessions }
-        delete busySessions[agentId]
+        const busyAgents = { ...state.busyAgents }
+        delete busyAgents[agentId]
         const sessions = patchSessionBusyList(state.sessions, agentId, false)
         return {
-          busySessions,
+          busyAgents,
           ...(sessions ? { sessions } : {}),
           pending: false,
           agentStatus: 'idle',
@@ -546,18 +546,18 @@ export class SessionRealtimeController {
       }
       if (this.locallyIdle.has(agentId)) return {}
       if (
-        state.busySessions[agentId] &&
+        state.busyAgents[agentId] &&
         state.pending &&
         state.agentStatus === 'running'
       ) {
         return {}
       }
-      const busySessions = state.busySessions[agentId]
-        ? state.busySessions
-        : { ...state.busySessions, [agentId]: true as const }
+      const busyAgents = state.busyAgents[agentId]
+        ? state.busyAgents
+        : { ...state.busyAgents, [agentId]: true as const }
       const sessions = patchSessionBusyList(state.sessions, agentId, true)
       return {
-        ...(busySessions === state.busySessions ? {} : { busySessions }),
+        ...(busyAgents === state.busyAgents ? {} : { busyAgents }),
         ...(sessions ? { sessions } : {}),
         pending: true,
         agentStatus: 'running',
@@ -572,11 +572,11 @@ export class SessionRealtimeController {
     ) {
       this.markLocalIdle(agentId)
       this.clearBusyHold()
-      const busySessions = { ...state.busySessions }
-      delete busySessions[agentId]
+      const busyAgents = { ...state.busyAgents }
+      delete busyAgents[agentId]
       const sessions = patchSessionBusyList(state.sessions, agentId, false)
       return {
-        busySessions,
+        busyAgents,
         ...(sessions ? { sessions } : {}),
         pending: false,
         agentStatus: 'idle',

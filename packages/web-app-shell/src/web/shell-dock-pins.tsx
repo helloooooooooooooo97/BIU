@@ -51,7 +51,7 @@ export function DockSessionMascot({
   const busy = useSessionViewValue(useSessionView, (state) => {
     const id = state.agentId
     if (!id) return false
-    return Boolean(state.busySessions[id])
+    return Boolean(state.busyAgents[id])
   })
   if (!onChatPage && overlayOpen) return null
   return (

@@ -44,7 +44,7 @@ import {
   type GroupBucket,
 } from './fields.ts'
 import { parseFieldValue } from './fsdb-cells.tsx'
-import { ENABLE_PAGE_BLOCK_PLUGIN_EVENT, OPEN_SESSION_EVENT } from './fsdb-events.ts'
+import { ENABLE_PAGE_BLOCK_PLUGIN_EVENT, OPEN_AGENT_EVENT } from './fsdb-events.ts'
 import { seedGroupRecord } from './group-create.ts'
 import { rememberInspectorWorkingView, showRecordInInspector } from './inspector-db-route.ts'
 import type { KeyedSerialQueue, PendingFieldPatchTracker } from './record-write-queue.ts'
@@ -264,7 +264,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       if (action.id === 'fork') {
         const forkedAgentId = String(actionRes?.result?.agentId ?? actionRes?.agentId ?? '').trim()
         if (forkedAgentId) {
-          emitAppEvent(OPEN_SESSION_EVENT, { agentId: forkedAgentId })
+          emitAppEvent(OPEN_AGENT_EVENT, { agentId: forkedAgentId })
         }
       }
     } catch (err) {

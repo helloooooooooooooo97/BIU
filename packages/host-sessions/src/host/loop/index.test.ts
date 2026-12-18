@@ -51,7 +51,7 @@ async function spine() {
 test('loop emits coalesced assistant/chunk deltas over WS and compacts transient chunks once assistant/message persists', async () => {
   const { ctx, agentId } = await spine()
   const emittedChunks: string[] = []
-  ctx.on('session/event', (payload) => {
+  ctx.on('agent/event', (payload) => {
     const ev = (payload as { event: { type: string; text?: string } }).event
     if (ev.type === 'assistant/chunk' && typeof ev.text === 'string') {
       emittedChunks.push(ev.text)
@@ -123,7 +123,7 @@ test('streamed tool deltas emit live partial previews before llm.chat finishes w
     partial?: boolean
     seq: number
   }> = []
-  ctx.on('session/event', (payload) => {
+  ctx.on('agent/event', (payload) => {
     const ev = (
       payload as {
         event: {
@@ -254,7 +254,7 @@ test('loop invokes tools then asks the model again', async () => {
     execute: (args) => String(args.text ?? ''),
   })
   const finished: Array<{ agentId?: string; text?: string }> = []
-  ctx.on('session/finished', (event) => {
+  ctx.on('agent/finished', (event) => {
     finished.push(event as { agentId?: string; text?: string })
   })
   const loop = new AgentLoop(
@@ -705,7 +705,7 @@ test('streamed tool previews emit O(N) delta frames and fall back to full argume
     execute: () => 'ok',
   })
   const previews: Array<{ arguments: string; argumentsDelta?: string }> = []
-  ctx.on('session/event', (payload) => {
+  ctx.on('agent/event', (payload) => {
     const ev = (payload as { event: { type: string; partial?: boolean; arguments?: string; argumentsDelta?: string } }).event
     if (ev.type === 'tool/call' && ev.partial) {
       previews.push({ arguments: ev.arguments ?? '', argumentsDelta: ev.argumentsDelta })

@@ -43,10 +43,10 @@ export class SessionMutationsController {
       const fetched = await getSessionsList<SessionListItem>(opts)
       if (!fetched) return
       const next = this.host.forgetStaleListBusy(fetched)
-      const busySessions = this.host.syncBusyFromSessions(next)
+      const busyAgents = this.host.syncBusyFromSessions(next)
       const state = this.host.getState()
       const sessionsChanged = !sessionsEqual(state.sessions, next)
-      if (!sessionsChanged && !busySessions) return
+      if (!sessionsChanged && !busyAgents) return
       const patch: Partial<SessionViewState> = {}
       const currentId = state.agentId
       if (sessionsChanged) {
@@ -56,10 +56,10 @@ export class SessionMutationsController {
           patch.project = currentItem.project
         }
       }
-      if (busySessions) {
-        patch.busySessions = busySessions
+      if (busyAgents) {
+        patch.busyAgents = busyAgents
         if (currentId) {
-          const running = Boolean(busySessions[currentId])
+          const running = Boolean(busyAgents[currentId])
           patch.agentStatus = running ? 'running' : 'idle'
           patch.pending = running
         }
@@ -252,11 +252,11 @@ export class SessionMutationsController {
     const wasActive = state.agentId === id
     // 乐观更新：先从侧栏拿掉，避免等网络才「卡一下消失」
     this.host.dropCache(id)
-    const busySessions = { ...state.busySessions }
-    delete busySessions[id]
+    const busyAgents = { ...state.busyAgents }
+    delete busyAgents[id]
     this.host.replace({
       sessions: prevSessions.filter((item) => item.id !== id),
-      busySessions,
+      busyAgents,
       ...(wasActive
         ? {
             agentId: null,

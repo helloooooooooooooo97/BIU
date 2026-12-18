@@ -153,7 +153,7 @@ function useSessionRecordLive(
     const nextAgentId = isLive ? state.agentId : null
     const nextNodes = isLive ? state.nodes : EMPTY_LIVE_NODES
     const nextPending = isLive ? Boolean(state.pending) : false
-    const nextBusy = Boolean(state.busySessions?.[agentId])
+    const nextBusy = Boolean(state.busyAgents?.[agentId])
     const nextInbox = isLive ? state.inbox : EMPTY_LIVE_INBOX
     const nextGoal = state.sessions?.find((item) => item.id === agentId)?.goal
     const nextError = isLive ? state.error : undefined

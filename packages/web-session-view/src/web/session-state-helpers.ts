@@ -75,7 +75,7 @@ export interface SessionViewState {
   /** 忙碌时已入队、尚未开始的 wake/inject */
   inbox: InboxQueueItem[]
   /** 任意 session 的 busy（含 Live 派工的 worker）；侧栏 mascot 用 */
-  busySessions: Record<string, true>
+  busyAgents: Record<string, true>
   approvalMode: ApprovalMode
   approvals: ApprovalItem[]
   project?: { name: string; path?: string; boundAt: number }
@@ -104,7 +104,7 @@ export const EMPTY_SESSION_VIEW_STATE: SessionViewState = {
   agentStatus: 'idle',
   pending: false,
   inbox: [],
-  busySessions: {},
+  busyAgents: {},
   approvalMode: 'auto',
   approvals: [],
   hasMoreOlder: false,
@@ -233,7 +233,7 @@ export function turnInProgress(events: { type: string }[]) {
   return false
 }
 
-/** 侧栏呼吸看 busySessions；检查器/列表项仍读 session.busy，两边必须一起改。 */
+/** 侧栏呼吸看 busyAgents；检查器/列表项仍读 session.busy，两边必须一起改。 */
 export function patchSessionBusyList(
   sessions: SessionListItem[],
   agentId: string | null | undefined,

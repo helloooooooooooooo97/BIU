@@ -14,20 +14,20 @@ import {
 describe('app-events typed bus', () => {
   it('dispatches typed payloads with full CustomEvent wire compatibility', () => {
     const seen: Array<{ agentId: string; keepUrl?: boolean }> = []
-    const off = onAppEvent('biu:open-session', (detail) => {
+    const off = onAppEvent('biu:open-agent', (detail) => {
       seen.push(detail)
     })
 
-    emitAppEvent('biu:open-session', { agentId: 's-1', keepUrl: true })
+    emitAppEvent('biu:open-agent', { agentId: 's-1', keepUrl: true })
     // External plugins using raw CustomEvent remain compatible
-    window.dispatchEvent(new CustomEvent('biu:open-session', { detail: { agentId: 's-2' } }))
+    window.dispatchEvent(new CustomEvent('biu:open-agent', { detail: { agentId: 's-2' } }))
 
     expect(seen).toEqual([
       { agentId: 's-1', keepUrl: true },
       { agentId: 's-2' },
     ])
     off()
-    emitAppEvent('biu:open-session', { agentId: 's-3' })
+    emitAppEvent('biu:open-agent', { agentId: 's-3' })
     expect(seen).toHaveLength(2)
   })
 

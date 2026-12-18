@@ -103,19 +103,19 @@ export class SessionNavigationController {
   async leaveMissingSession(agentId: string) {
     this.host.dropCache(agentId)
     this.host.clearBusyHold()
-    const busySessions = { ...this.host.getState().busySessions }
-    delete busySessions[agentId]
+    const busyAgents = { ...this.host.getState().busyAgents }
+    delete busyAgents[agentId]
     this.host.replace({
       error: undefined,
       agentId: null,
-      busySessions,
+      busyAgents,
       pending: false,
       agentStatus: 'idle',
       ...emptyThreadResetPatch(),
       ...pendingInspectorPatch(),
     })
     if (typeof window !== 'undefined') {
-      emitAppEvent('biu:session-missing', { agentId })
+      emitAppEvent('biu:agent-missing', { agentId })
     }
     await this.host.refreshSessions({ refresh: true })
     await this.loadMostRecentSession(agentId)

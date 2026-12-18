@@ -21,7 +21,7 @@ test('requiresSession tabs hide when no session is selected', () => {
   assert.equal(inspectorPanelMatches({ requiresSession: true, centerKinds: ['session'] }, 'abc'), true)
 })
 
-test('inspector mascot reflects live busySessions rather than stale session list busy flag', () => {
+test('inspector mascot reflects live busyAgents rather than stale session list busy flag', () => {
   setWorkbenchMode('follow')
 
   const makeFixture = (opts: { listBusy: boolean; liveBusy: boolean }) => {
@@ -35,7 +35,7 @@ test('inspector mascot reflects live busySessions rather than stale session list
     const state = {
       agentId: 's-1',
       sessions: [session],
-      busySessions: opts.liveBusy ? ({ 's-1': true } as Record<string, true>) : ({} as Record<string, true>),
+      busyAgents: opts.liveBusy ? ({ 's-1': true } as Record<string, true>) : ({} as Record<string, true>),
       focusCallId: null,
       inspectorReady: true,
       sessionInspector: { tab: 'catalog', opened: ['catalog'] },
@@ -56,7 +56,7 @@ test('inspector mascot reflects live busySessions rather than stale session list
     return { source, slots, useSessionView: bindSessionView(source) }
   }
 
-  // Case 1: live busySessions['s-1'] = true while stale list item busy = false -> mascot must be busy
+  // Case 1: live busyAgents['s-1'] = true while stale list item busy = false -> mascot must be busy
   const f1 = makeFixture({ listBusy: false, liveBusy: true })
   const v1 = render(
     createElement(Workbench, {
@@ -75,7 +75,7 @@ test('inspector mascot reflects live busySessions rather than stale session list
   assert.equal(mascot1.classList.contains('is-busy'), true)
   v1.unmount()
 
-  // Case 2: live busySessions = {} while stale list item busy = true -> mascot must NOT be busy
+  // Case 2: live busyAgents = {} while stale list item busy = true -> mascot must NOT be busy
   const f2 = makeFixture({ listBusy: true, liveBusy: false })
   const v2 = render(
     createElement(Workbench, {

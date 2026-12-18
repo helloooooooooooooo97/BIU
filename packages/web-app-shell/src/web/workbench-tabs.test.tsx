@@ -21,7 +21,7 @@ function makeFakeSessionView(agentId: string | null) {
   const state = {
     agentId,
     sessions: [],
-    busySessions: {},
+    busyAgents: {},
     focusCallId: null,
     inspectorReady: true,
     sessionInspector: undefined,
@@ -320,7 +320,7 @@ function makeReactiveSessionView(initial: {
   let state = {
     agentId: initial.agentId,
     sessions: [],
-    busySessions: {},
+    busyAgents: {},
     focusCallId: null,
     inspectorReady: initial.inspectorReady,
     sessionInspector: initial.sessionInspector,

@@ -56,7 +56,7 @@ afterEach(() => {
 
 test('1000 sessions only paint a window of rows', async () => {
   const sessions = makeSessions(1000)
-  const state = { sessions, agentId: 'sess-0', busySessions: {} as Record<string, true> }
+  const state = { sessions, agentId: 'sess-0', busyAgents: {} as Record<string, true> }
   const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
   const sessionView = {
     get: () => state,
@@ -99,7 +99,7 @@ test('iconRail flattens pinned and regular sessions into one deduplicated window
     { id: 'pin-2', title: '收藏二', eventCount: 1, updatedAt: 8, pinned: true },
     { id: 'reg-2', title: '普通二', eventCount: 1, updatedAt: 7 },
   ]
-  const state = { sessions, agentId: 'pin-1', busySessions: {} as Record<string, true> }
+  const state = { sessions, agentId: 'pin-1', busyAgents: {} as Record<string, true> }
   const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
   const sessionView = {
     get: () => state,
@@ -154,7 +154,7 @@ test('agents sidebar defaults to ungrouped, renders plus button, and hides empty
       project: { name: 'hello', path: '/workspace/hello', boundAt: 1 },
     },
   ]
-  const state = { sessions, agentId: 'sess-proj', busySessions: {} as Record<string, true> }
+  const state = { sessions, agentId: 'sess-proj', busyAgents: {} as Record<string, true> }
   const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
   const sessionView = {
     get: () => state,

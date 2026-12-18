@@ -150,7 +150,7 @@ export function ApprovalsRail(props: SlotProps) {
   const sessionBusy = useSessionViewValue(sessionSource, (state) => {
     const id = state.agentId
     if (!id) return false
-    return Boolean(state.busySessions[id])
+    return Boolean(state.busyAgents[id])
   })
   const approvals = useSessionViewValue(sessionSource, (state) => state.approvals)
   const approvalMode = useSessionViewValue(sessionSource, (state) => state.approvalMode)

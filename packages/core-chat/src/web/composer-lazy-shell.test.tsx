@@ -17,7 +17,7 @@ function makeSessionFixture(overrides: Partial<{ pending: boolean; agentId: stri
     agentStatus: 'idle' as const,
     pending: overrides.pending ?? false,
     inbox: [],
-    busySessions: {},
+    busyAgents: {},
     approvalMode: 'auto' as const,
     approvals: [],
     hasMoreOlder: false,

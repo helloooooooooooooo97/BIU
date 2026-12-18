@@ -19,7 +19,7 @@ function makeWorkbenchFixture() {
   const state = {
     agentId: 's-1',
     sessions: [{ id: 's-1', title: '助手', eventCount: 1, updatedAt: 1700000001000 }],
-    busySessions: {} as Record<string, true>,
+    busyAgents: {} as Record<string, true>,
     focusCallId: null,
     inspectorReady: true,
     sessionInspector: { tab: 'catalog', opened: ['catalog'] },

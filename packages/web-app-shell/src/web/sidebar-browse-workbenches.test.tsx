@@ -56,7 +56,7 @@ function makeInspectorFixture() {
   const state = {
     agentId: 's-1',
     sessions: [makeSession('s-1', '研发助手'), makeSession('s-2', '产品助手')],
-    busySessions: {} as Record<string, true>,
+    busyAgents: {} as Record<string, true>,
     focusCallId: null,
     inspectorReady: true,
     sessionInspector: bySession['s-1'],

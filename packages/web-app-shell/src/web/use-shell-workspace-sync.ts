@@ -294,7 +294,7 @@ export function useShellEventBridges({
   }, [agentId, locationPathname, navigate])
 
   useEffect(() => {
-    const offSession = onAppEvent('biu:open-session', (detail) => {
+    const offSession = onAppEvent('biu:open-agent', (detail) => {
       const nextId = String(detail?.agentId ?? '').trim()
       if (!nextId) return
       setActiveChatTarget({ kind: 'session', id: nextId })

@@ -54,7 +54,7 @@ function makeSessionView(overrides: Partial<SessionViewState> = {}): SessionView
     switchingSession: false,
     hasMoreOlder: false,
     loadingOlder: false,
-    busySessions: {},
+    busyAgents: {},
     ...overrides,
   } as unknown as SessionViewState
   return {

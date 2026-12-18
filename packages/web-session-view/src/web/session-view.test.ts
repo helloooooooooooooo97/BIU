@@ -267,11 +267,11 @@ test('send wake keeps running after HTTP so WS agent/status owns idle', async ()
   assert.match(String(post!.init?.body), /"wait":false/)
   assert.equal(view.get().agentStatus, 'running')
   assert.equal(view.get().pending, true)
-  assert.equal(view.get().busySessions.s1, true)
+  assert.equal(view.get().busyAgents.s1, true)
   view.setAgentStatus('idle')
   assert.equal(view.get().agentStatus, 'idle')
   assert.equal(view.get().pending, false)
-  assert.equal(view.get().busySessions.s1, undefined)
+  assert.equal(view.get().busyAgents.s1, undefined)
 })
 
 test('turn/end clears current busy promptly (no stale breathing state)', async () => {
@@ -286,16 +286,16 @@ test('turn/end clears current busy promptly (no stale breathing state)', async (
   const view = ctx.sessionView as SessionViewService
   view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
   view.setAgentStatus('running', 1)
-  assert.equal(view.get().busySessions.s1, true)
+  assert.equal(view.get().busyAgents.s1, true)
   assert.equal(view.get().pending, true)
   // 回合结束：WS 推来 turn/end
   view.ingest('s1', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 2 })
-  assert.equal(view.get().busySessions.s1, undefined)
+  assert.equal(view.get().busyAgents.s1, undefined)
   assert.equal(view.get().pending, false)
   assert.equal(view.get().agentStatus, 'idle')
   // 兜底轮询不再被 pending 卡死
   await view.refreshSessions()
-  assert.equal(view.get().busySessions.s1, undefined)
+  assert.equal(view.get().busyAgents.s1, undefined)
   assert.equal(view.get().pending, false)
 })
 
@@ -311,7 +311,7 @@ test('stale agent/status running after turn/end does not restart breathing', asy
   view.setAgentStatus('running', 1)
   view.ingest('s1', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 2 })
   view.setAgentStatus('running', 2)
-  assert.equal(view.get().busySessions.s1, undefined)
+  assert.equal(view.get().busyAgents.s1, undefined)
   assert.equal(view.get().pending, false)
 })
 
@@ -325,10 +325,10 @@ test('list not-busy clears current breathing after the send hold expires', async
   const view = ctx.sessionView as SessionViewService
   view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
   view.setAgentStatus('running', 1)
-  assert.equal(view.get().busySessions.s1, true)
+  assert.equal(view.get().busyAgents.s1, true)
   ;(view as unknown as { busyHoldUntil: number }).busyHoldUntil = 0
   await view.refreshSessions()
-  assert.equal(view.get().busySessions.s1, undefined)
+  assert.equal(view.get().busyAgents.s1, undefined)
   assert.equal(view.get().pending, false)
 })
 
@@ -344,7 +344,7 @@ test('stale agent/status running after turn/end does not restart breathing', asy
   view.setAgentStatus('running', 1)
   view.ingest('s1', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 2 })
   view.setAgentStatus('running', 2)
-  assert.equal(view.get().busySessions.s1, undefined)
+  assert.equal(view.get().busyAgents.s1, undefined)
   assert.equal(view.get().pending, false)
 })
 
@@ -358,10 +358,10 @@ test('list not-busy clears current breathing after the send hold expires', async
   const view = ctx.sessionView as SessionViewService
   view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
   view.setAgentStatus('running', 1)
-  assert.equal(view.get().busySessions.s1, true)
+  assert.equal(view.get().busyAgents.s1, true)
   ;(view as unknown as { busyHoldUntil: number }).busyHoldUntil = 0
   await view.refreshSessions()
-  assert.equal(view.get().busySessions.s1, undefined)
+  assert.equal(view.get().busyAgents.s1, undefined)
   assert.equal(view.get().pending, false)
 })
 
@@ -375,11 +375,11 @@ test('worker session busy cleared once list reports not busy', async () => {
   const view = ctx.sessionView as SessionViewService
   view.ingest('live-1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
   view.setAgentStatus('running', 0, 'worker-9')
-  assert.equal(view.get().busySessions['worker-9'], true)
+  assert.equal(view.get().busyAgents['worker-9'], true)
   assert.equal(view.get().pending, false)
   // worker 非当前会话，无 pending 保护，列表不 busy 即可兜底清掉
   await view.refreshSessions()
-  assert.equal(view.get().busySessions['worker-9'], undefined)
+  assert.equal(view.get().busyAgents['worker-9'], undefined)
 })
 
 test('stale list busy:true after turn/end does not restore breathing', async () => {
@@ -393,13 +393,13 @@ test('stale list busy:true after turn/end does not restore breathing', async () 
   view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
   view.setAgentStatus('running', 1)
   await view.refreshSessions()
-  assert.equal(view.get().busySessions.s1, true)
+  assert.equal(view.get().busyAgents.s1, true)
   assert.equal(view.get().sessions.find((item) => item.id === 's1')?.busy, true)
   view.ingest('s1', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 2 })
-  assert.equal(view.get().busySessions.s1, undefined)
+  assert.equal(view.get().busyAgents.s1, undefined)
   assert.equal(view.get().sessions.find((item) => item.id === 's1')?.busy, false)
   await view.refreshSessions()
-  assert.equal(view.get().busySessions.s1, undefined)
+  assert.equal(view.get().busyAgents.s1, undefined)
   assert.equal(view.get().sessions.find((item) => item.id === 's1')?.busy, false)
   assert.equal(view.get().pending, false)
   assert.equal(view.get().agentStatus, 'idle')
@@ -421,13 +421,13 @@ test('stale list busy:true after worker turn/end does not restore breathing', as
   view.ingest('live-1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
   view.setAgentStatus('running', 0, 'worker-9')
   await view.refreshSessions()
-  assert.equal(view.get().busySessions['worker-9'], true)
+  assert.equal(view.get().busyAgents['worker-9'], true)
   assert.equal(view.get().sessions.find((item) => item.id === 'worker-9')?.busy, true)
   view.ingest('worker-9', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 2 })
-  assert.equal(view.get().busySessions['worker-9'], undefined)
+  assert.equal(view.get().busyAgents['worker-9'], undefined)
   assert.equal(view.get().sessions.find((item) => item.id === 'worker-9')?.busy, false)
   await view.refreshSessions()
-  assert.equal(view.get().busySessions['worker-9'], undefined)
+  assert.equal(view.get().busyAgents['worker-9'], undefined)
   assert.equal(view.get().sessions.find((item) => item.id === 'worker-9')?.busy, false)
 })
 
@@ -445,9 +445,9 @@ test('controlGoal pause clears busy so the session is not left running', async (
   view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
   view.setAgentStatus('running', 1)
   await view.refreshSessions()
-  assert.equal(view.get().busySessions.s1, true)
+  assert.equal(view.get().busyAgents.s1, true)
   await view.controlGoal('pause')
-  assert.equal(view.get().busySessions.s1, undefined)
+  assert.equal(view.get().busyAgents.s1, undefined)
   assert.equal(view.get().pending, false)
   assert.equal(view.get().agentStatus, 'idle')
   assert.equal(view.get().sessions.find((item) => item.id === 's1')?.busy, false)
@@ -465,7 +465,7 @@ test('stale agent/status running after worker turn/end does not restore breathin
   view.setAgentStatus('running', 0, 'worker-9')
   view.ingest('worker-9', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 2 })
   view.setAgentStatus('running', 1, 'worker-9')
-  assert.equal(view.get().busySessions['worker-9'], undefined)
+  assert.equal(view.get().busyAgents['worker-9'], undefined)
 })
 
 test('send clears optimistic breathing immediately when server responds busy:false (e.g. slash command)', async () => {
@@ -479,7 +479,7 @@ test('send clears optimistic breathing immediately when server responds busy:fal
   const view = ctx.sessionView as SessionViewService
   view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
   await view.send('/goal pause')
-  assert.equal(view.get().busySessions.s1, undefined)
+  assert.equal(view.get().busyAgents.s1, undefined)
   assert.equal(view.get().pending, false)
   assert.equal(view.get().agentStatus, 'idle')
 })
@@ -510,14 +510,14 @@ test('revalidate and onSocketReconnect clear stale breathing when WS missed turn
   view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
   view.setAgentStatus('running', 1, 's1')
   view.setAgentStatus('running', 0, 'ghost-deleted')
-  assert.equal(view.get().busySessions.s1, true)
-  assert.equal(view.get().busySessions['ghost-deleted'], true)
+  assert.equal(view.get().busyAgents.s1, true)
+  assert.equal(view.get().busyAgents['ghost-deleted'], true)
   // 模拟乐观保护期已过，且 WS 漏掉了 turn/end 与 idle，随后 WS 重连触发同步
   ;(view as unknown as { busyHoldUntil: number }).busyHoldUntil = 0
   view.onSocketReconnect()
   await new Promise((r) => setTimeout(r, 30))
-  assert.equal(view.get().busySessions.s1, undefined)
-  assert.equal(view.get().busySessions['ghost-deleted'], undefined)
+  assert.equal(view.get().busyAgents.s1, undefined)
+  assert.equal(view.get().busyAgents['ghost-deleted'], undefined)
   assert.equal(view.get().pending, false)
   assert.equal(view.get().agentStatus, 'idle')
 })
@@ -541,8 +541,8 @@ test('background worker running status does not extend busyHoldUntil for current
   // 后台 worker 上报 running 不应帮当前会话续期 busyHoldUntil
   view.setAgentStatus('running', 0, 'worker-9')
   await view.refreshSessions({ refresh: true })
-  assert.equal(view.get().busySessions.s1, undefined)
-  assert.equal(view.get().busySessions['worker-9'], true)
+  assert.equal(view.get().busyAgents.s1, undefined)
+  assert.equal(view.get().busyAgents['worker-9'], true)
 })
 
 test('404 leaveMissingSession clears stale busy state for vanished session', async () => {
@@ -561,14 +561,14 @@ test('404 leaveMissingSession clears stale busy state for vanished session', asy
   const view = ctx.sessionView as SessionViewService
   view.ingest('gone-1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
   view.setAgentStatus('running', 1, 'gone-1')
-  assert.equal(view.get().busySessions['gone-1'], true)
+  assert.equal(view.get().busyAgents['gone-1'], true)
   await view.load('gone-1', { view: 'chat', wait: true })
-  assert.equal(view.get().busySessions['gone-1'], undefined)
+  assert.equal(view.get().busyAgents['gone-1'], undefined)
   assert.equal(view.get().pending, false)
   assert.equal(view.get().agentStatus, 'idle')
 })
 
-test('setAgentStatus with other agentId only updates busySessions', async () => {
+test('setAgentStatus with other agentId only updates busyAgents', async () => {
   mockFetch({
     '/api/agents': () => ({ sessions: [] }),
     '/api/approvals': () => ({ mode: 'auto', pending: [] }),
@@ -581,9 +581,9 @@ test('setAgentStatus with other agentId only updates busySessions', async () => 
   view.setAgentStatus('running', 0, 'worker-2')
   assert.equal(view.get().agentStatus, 'idle')
   assert.equal(view.get().pending, false)
-  assert.equal(view.get().busySessions['worker-2'], true)
+  assert.equal(view.get().busyAgents['worker-2'], true)
   view.setAgentStatus('idle', undefined, 'worker-2')
-  assert.equal(view.get().busySessions['worker-2'], undefined)
+  assert.equal(view.get().busyAgents['worker-2'], undefined)
 })
 
 test('inspectCall switches to trajectory with focus', async () => {
@@ -1405,7 +1405,7 @@ test('missing session route does not surface 404 and opens the latest chat', asy
   const onMissing = (event: Event) => {
     gone.push(String((event as CustomEvent<{ agentId?: string }>).detail?.agentId ?? ''))
   }
-  window.addEventListener('biu:session-missing', onMissing)
+  window.addEventListener('biu:agent-missing', onMissing)
   mockFetch({
     '/api/agents': () => ({
       sessions: [{ id: 'new', title: 'new', eventCount: 1, updatedAt: 9 }],
@@ -1431,7 +1431,7 @@ test('missing session route does not surface 404 and opens the latest chat', asy
   const view = ctx.sessionView as SessionViewService
   await view.refreshSessions()
   await view.load('gone', { view: 'chat', wait: true })
-  window.removeEventListener('biu:session-missing', onMissing)
+  window.removeEventListener('biu:agent-missing', onMissing)
   assert.equal(view.get().error, undefined)
   assert.equal(view.get().agentId, 'new')
   assert.deepEqual(gone, ['gone'])
