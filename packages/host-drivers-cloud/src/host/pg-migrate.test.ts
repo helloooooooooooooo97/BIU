@@ -116,13 +116,15 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
   test('PG_CORE_MIGRATIONS versions are unique, positive, and strictly increasing', () => {
     assertPgMigrationLog()
     assert.equal(PG_CORE_MIGRATIONS.at(-1)?.version, LATEST_PG_SCHEMA_VERSION)
-    assert.ok(LATEST_PG_SCHEMA_VERSION >= 8)
+    assert.ok(LATEST_PG_SCHEMA_VERSION >= 9)
     const v6 = PG_CORE_MIGRATIONS.find((m) => m.version === 6)
     assert.equal(v6?.name, 'pg_trgm_search_indexes')
     const v7 = PG_CORE_MIGRATIONS.find((m) => m.version === 7)
     assert.equal(v7?.name, 'tag_attr_btree_prefix_indexes')
     const v8 = PG_CORE_MIGRATIONS.find((m) => m.version === 8)
     assert.equal(v8?.name, 'account_chat_configs_table')
+    const v9 = PG_CORE_MIGRATIONS.find((m) => m.version === 9)
+    assert.equal(v9?.name, 'rename_agent_session_id_columns')
     assert.throws(() => assertPgMigrationLog([{ version: 0 }]), /Invalid PostgreSQL migration version/)
     assert.throws(() => assertPgMigrationLog([{ version: 1 }, { version: 1 }]), /Duplicate PostgreSQL migration version/)
     assert.throws(() => assertPgMigrationLog([{ version: 3 }, { version: 2 }]), /strictly increasing/)
@@ -162,6 +164,7 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
     assert.ok(mock.queries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS tag_attr_text ON public.tag_attr_index(collection, pack_id, field_key, left(val_text, 256), record_id)')))
     assert.ok(mock.queries.some((q) => q.sql.includes('CREATE INDEX IF NOT EXISTS tag_attr_pack_field_val ON public.tag_attr_index(pack_id, field_key, left(val_text, 256))')))
     assert.ok(mock.queries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS public.account_chat_configs')))
+    assert.ok(mock.queries.some((q) => q.sql.includes("RENAME COLUMN session_id TO agent_id") && q.sql.includes("table_schema = 'public'")))
 
     // 2. Second run is a zero-DDL no-op (only reads pg_schema_version)
     const countBeforeNoop = mock.queries.length
@@ -192,23 +195,41 @@ describe('PostgreSQL versioned incremental migrations (pg-migrate)', () => {
     assert.ok(wsQueries.some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS "ws_tenant_a".account_chat_configs')))
     assert.ok(!wsQueries.some((q) => q.sql.includes('agents ADD COLUMN')))
 
-    // 4. Incremental v6 -> LATEST upgrade applies v7 & v8 and is idempotent on re-run
+    // 4. Incremental v6 -> LATEST upgrade applies v7, v8, v9 and is idempotent on re-run
     await setPgSchemaVersion(queryable, 6, 'ws_v6_upgrade')
     const r4 = await ensurePgCoreMigrations(queryable, 'ws_v6_upgrade')
     assert.equal(r4.fromVersion, 6)
     assert.equal(r4.toVersion, LATEST_PG_SCHEMA_VERSION)
-    assert.deepEqual(r4.appliedVersions, [7, 8])
+    assert.deepEqual(r4.appliedVersions, [7, 8, 9])
     const r5 = await ensurePgCoreMigrations(queryable, 'ws_v6_upgrade')
     assert.deepEqual(r5.appliedVersions, [])
 
-    // 5. Incremental v7 -> v8 upgrade applies only account_chat_configs_table
+    // 5. Incremental v7 -> LATEST upgrade applies v8 & v9
     await setPgSchemaVersion(queryable, 7, 'ws_v7_upgrade')
     const countBeforeV7 = mock.queries.length
     const r6 = await ensurePgCoreMigrations(queryable, 'ws_v7_upgrade')
     assert.equal(r6.fromVersion, 7)
     assert.equal(r6.toVersion, LATEST_PG_SCHEMA_VERSION)
-    assert.deepEqual(r6.appliedVersions, [8])
+    assert.deepEqual(r6.appliedVersions, [8, 9])
     assert.ok(mock.queries.slice(countBeforeV7).some((q) => q.sql.includes('CREATE TABLE IF NOT EXISTS "ws_v7_upgrade".account_chat_configs')))
+
+    // 6. Incremental v8 -> v9 upgrade applies only rename_agent_session_id_columns with unquoted schema literal
+    await setPgSchemaVersion(queryable, 8, 'ws_v8_upgrade')
+    const countBeforeV8 = mock.queries.length
+    const r7 = await ensurePgCoreMigrations(queryable, 'ws_v8_upgrade')
+    assert.equal(r7.fromVersion, 8)
+    assert.equal(r7.toVersion, LATEST_PG_SCHEMA_VERSION)
+    assert.deepEqual(r7.appliedVersions, [9])
+    const v9Queries = mock.queries.slice(countBeforeV8)
+    assert.ok(
+      v9Queries.some(
+        (q) =>
+          q.sql.includes("table_schema = 'ws_v8_upgrade'") &&
+          q.sql.includes("ARRAY['events', 'content_turns', 'page_revisions', 'session_execution_leases']") &&
+          q.sql.includes('idx_content_turns_agent') &&
+          q.sql.includes('events_agent_seq'),
+      ),
+    )
   })
 
   test('ensurePgCoreMigrations handles legacy schemas missing biu_schema_meta and resumes cleanly after mid-run failure', async () => {

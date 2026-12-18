@@ -88,7 +88,7 @@ export async function purgeSessionEventsAsync(
   try {
     const b = createSqlParams(eventsDriver.dialect)
     const pred = b.inList(sessionIds)
-    await executeNativeOrFallback(eventsDriver, `DELETE FROM events WHERE session_id ${pred}`, b.params)
+    await executeNativeOrFallback(eventsDriver, `DELETE FROM events WHERE agent_id ${pred}`, b.params)
   } catch {
     /* 事件库还没有这张表时，空间记录本身已经删除。 */
   }

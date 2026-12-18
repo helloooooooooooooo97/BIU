@@ -207,7 +207,7 @@ export function BrandCornerMascot({
   const danceAlt = tapDance && playNonce % 2 === 0
 
   return (
-    <div className="brand-corner-cluster" data-testid="brand-corner-mascot" data-session-id={current?.id ?? activeId ?? ''}>
+    <div className="brand-corner-cluster" data-testid="brand-corner-mascot" data-agent-id={current?.id ?? activeId ?? ''}>
       <div className="brand-corner-leading">
         {leading}
       </div>

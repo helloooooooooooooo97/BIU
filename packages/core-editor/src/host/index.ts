@@ -168,13 +168,11 @@ export function apply(ctx: Context) {
           after?: string
           title?: string
           agentId?: string
-          /** @deprecated Legacy alias accepted defensively on HTTP input */
-          sessionId?: string
           previousDraft?: string
           previousInstruction?: string
           stream?: boolean
         }>()
-        const rawAgentId = typeof body.agentId === 'string' ? body.agentId : typeof body.sessionId === 'string' ? body.sessionId : undefined
+        const rawAgentId = typeof body.agentId === 'string' ? body.agentId : undefined
         const input = {
           instruction: String(body.instruction ?? ''),
           selection: typeof body.selection === 'string' ? body.selection : '',

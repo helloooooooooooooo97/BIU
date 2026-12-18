@@ -79,7 +79,7 @@ export function asPerson(value: unknown): PersonValue | null {
   if (typeof value !== 'object' || Array.isArray(value)) return null
   const rec = value as Record<string, unknown>
   const accountId = String(rec.accountId ?? '').trim()
-  const agentId = String(rec.agentId ?? rec.sessionId ?? rec.id ?? '').trim()
+  const agentId = String(rec.agentId ?? rec.id ?? '').trim()
   const kind: PersonKind =
     rec.kind === 'system' || rec.kind === 'agent' || rec.kind === 'user'
       ? rec.kind

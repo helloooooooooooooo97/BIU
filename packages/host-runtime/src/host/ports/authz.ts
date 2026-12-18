@@ -139,7 +139,7 @@ export type AuthzActor =
       accountId: string
       delegatedBy: string
       workspaceId: string
-      sessionId?: string
+      agentId?: string
       invokerId?: string
       scope?: AuthzActorScopeRule
       roomContext?: ActorRoomContext

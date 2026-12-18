@@ -137,25 +137,11 @@ export class WsBroadcaster {
   broadcast(type: string, payload: unknown, workspaceId?: string, accountId?: string): void {
     const startedPerf = performance.now()
     let agentId = ''
-    let normalizedPayload = payload
     if (payload && typeof payload === 'object') {
-      const scoped = payload as { workspaceId?: unknown; accountId?: unknown; agentId?: unknown; sessionId?: unknown }
+      const scoped = payload as { workspaceId?: unknown; accountId?: unknown; agentId?: unknown }
       workspaceId ||= typeof scoped.workspaceId === 'string' ? scoped.workspaceId : ''
       accountId ||= typeof scoped.accountId === 'string' ? scoped.accountId : ''
-      agentId =
-        typeof scoped.agentId === 'string' && scoped.agentId
-          ? scoped.agentId
-          : typeof scoped.sessionId === 'string'
-            ? scoped.sessionId
-            : ''
-      if (
-        agentId &&
-        !Array.isArray(payload) &&
-        !(typeof scoped.agentId === 'string' && scoped.agentId) &&
-        (type === 'session' || type === 'agent' || type === 'inbox' || type === 'approval' || type === 'database')
-      ) {
-        normalizedPayload = { ...(payload as Record<string, unknown>), agentId }
-      }
+      agentId = typeof scoped.agentId === 'string' ? scoped.agentId : ''
     }
     workspaceId ||= currentRequestWorkspaceId()
     accountId ||= currentAccountId()
@@ -174,16 +160,16 @@ export class WsBroadcaster {
             .then((tenant) => {
               const resolvedWs = workspaceId || tenant?.workspaceId || fallbackWs
               const resolvedAcc = accountId || tenant?.accountId || fallbackAcc
-              this.emitBroadcastPayload(type, normalizedPayload, resolvedWs, resolvedAcc, agentId, startedPerf)
+              this.emitBroadcastPayload(type, payload, resolvedWs, resolvedAcc, agentId, startedPerf)
             })
             .catch(() => {
-              this.emitBroadcastPayload(type, normalizedPayload, fallbackWs, fallbackAcc, agentId, startedPerf)
+              this.emitBroadcastPayload(type, payload, fallbackWs, fallbackAcc, agentId, startedPerf)
             })
           return
         }
       }
     }
-    this.emitBroadcastPayload(type, normalizedPayload, workspaceId, accountId, agentId, startedPerf)
+    this.emitBroadcastPayload(type, payload, workspaceId, accountId, agentId, startedPerf)
   }
 
   private emitBroadcastPayload(

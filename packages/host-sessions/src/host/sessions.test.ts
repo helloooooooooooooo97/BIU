@@ -458,7 +458,7 @@ test('sqlite split sessions and events stay consistent across files', async () =
   const sessionRow = sessionsDb.prepare('SELECT event_count FROM agents WHERE id = ?').get('split1') as
     | { event_count: number }
     | undefined
-  const eventRows = eventsDb.prepare('SELECT COUNT(*) AS n FROM events WHERE session_id = ?').get('split1') as
+  const eventRows = eventsDb.prepare('SELECT COUNT(*) AS n FROM events WHERE agent_id = ?').get('split1') as
     | { n: number }
     | undefined
   sessionsDb.close()
@@ -484,12 +484,12 @@ test('sqlite drops leftover sessions.type column', async () => {
       type TEXT NOT NULL DEFAULT 'live'
     );
     CREATE TABLE events (
-      session_id TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
       seq INTEGER NOT NULL,
       ts INTEGER NOT NULL,
       type TEXT NOT NULL,
       event_json TEXT NOT NULL,
-      PRIMARY KEY (session_id, seq)
+      PRIMARY KEY (agent_id, seq)
     );
   `)
   db.prepare(

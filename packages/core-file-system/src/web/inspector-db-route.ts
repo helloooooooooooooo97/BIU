@@ -393,11 +393,7 @@ export function applyDatabaseChannelPayload(payload: unknown, currentAgentId?: s
     upsertSavedView(tablePath, savedView)
     emitAppEvent(SAVED_VIEW_EVENT, { collection: tablePath, view: savedView })
   }
-  const agentId = String(
-    (payload as { agentId?: unknown; sessionId?: unknown }).agentId ??
-      (payload as { sessionId?: unknown }).sessionId ??
-      '',
-  ).trim()
+  const agentId = String((payload as { agentId?: unknown }).agentId ?? '').trim()
   const agentOk = Boolean(agentId && currentAgentId && agentId === String(currentAgentId))
   const phase = String((payload as { phase?: unknown }).phase ?? '')
   if (agentOk && collection && collection !== '/') {

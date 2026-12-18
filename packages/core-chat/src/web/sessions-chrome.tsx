@@ -500,8 +500,8 @@ export function SessionRecordChat({
       })
     }
     const offSession = snapshot.onMessage('session', (payload) => {
-      const detail = payload as { agentId?: string; sessionId?: string; event?: SessionEvent } | undefined
-      if (!detail || (detail.agentId ?? detail.sessionId) !== agentId || !detail.event) return
+      const detail = payload as { agentId?: string; event?: SessionEvent } | undefined
+      if (!detail || detail.agentId !== agentId || !detail.event) return
       const ev = detail.event
       if (ev.type === 'turn/start') setLocalPending(true)
       if (ev.type === 'turn/end') setLocalPending(false)
@@ -519,13 +519,13 @@ export function SessionRecordChat({
       }
     })
     const offAgent = snapshot.onMessage('agent', (payload) => {
-      const detail = payload as { agentId?: string; sessionId?: string; status?: 'idle' | 'running' } | undefined
-      if (!detail || (detail.agentId ?? detail.sessionId) !== agentId) return
+      const detail = payload as { agentId?: string; status?: 'idle' | 'running' } | undefined
+      if (!detail || detail.agentId !== agentId) return
       setLocalPending(detail.status === 'running')
     })
     const offInbox = snapshot.onMessage('inbox', (payload) => {
-      const detail = payload as { agentId?: string; sessionId?: string; inbox?: InboxQueueItem[] } | undefined
-      if (!detail || (detail.agentId ?? detail.sessionId) !== agentId || !Array.isArray(detail.inbox)) return
+      const detail = payload as { agentId?: string; inbox?: InboxQueueItem[] } | undefined
+      if (!detail || detail.agentId !== agentId || !Array.isArray(detail.inbox)) return
       setLocalInbox(detail.inbox)
     })
     return () => {

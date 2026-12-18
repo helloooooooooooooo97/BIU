@@ -77,13 +77,13 @@ CREATE INDEX IF NOT EXISTS idx_notices_workspace ON notices(workspace_id, create
 
 CREATE TABLE IF NOT EXISTS content_turns (
   id TEXT PRIMARY KEY,
-  session_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
   workspace_id TEXT NOT NULL DEFAULT '',
   target_path TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   payload_json TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_content_turns_session ON content_turns(session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_content_turns_agent ON content_turns(agent_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_content_turns_path ON content_turns(target_path, created_at DESC);
 `
 

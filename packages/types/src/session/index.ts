@@ -19,7 +19,7 @@ export type InboxKind = 'wake' | 'inject'
 /** 谁写入这条 user/message：真人用户，或其它 agent（如 Live 派工）。缺省按 user。 */
 export type MessageSender =
   | { type: 'user' }
-  | { type: 'session'; agentId: string; /** @deprecated legacy persisted log alias */ sessionId?: string }
+  | { type: 'session'; agentId: string }
   | { type: 'agent'; agentId: string }
 
 export type UserMessageImage = {

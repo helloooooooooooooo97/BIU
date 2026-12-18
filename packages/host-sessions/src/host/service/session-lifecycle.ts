@@ -163,7 +163,7 @@ export class SessionLifecycleController {
 
   /**
    * 增量拉取 `seq > afterSeq` 的事件切片 + 轻量元信息（不加载全部 100 轮历史）。
-   * 命中内存缓存直接从尾部切片；未命中优先走 SQLite `(session_id, seq)` 索引范围扫描。
+   * 命中内存缓存直接从尾部切片；未命中优先走 SQLite `(agent_id, seq)` 索引范围扫描。
    */
   async getEventsAfter(id: string, afterSeq: number): Promise<SessionEventsSlice | undefined> {
     const hit = this.deps.cacheStore.peek(id)

@@ -45,9 +45,7 @@ async function listKind(path: string, query: string, signal: AbortSignal) {
 
 export async function postSearchHitAction(hit: SearchHit, action: SearchAction): Promise<boolean> {
   const cornerEl = document.querySelector('[data-testid="brand-corner-mascot"]')
-  const cornerAgentId = String(
-    cornerEl?.getAttribute('data-agent-id') ?? cornerEl?.getAttribute('data-session-id') ?? '',
-  ).trim()
+  const cornerAgentId = String(cornerEl?.getAttribute('data-agent-id') ?? '').trim()
   const res = await callApiResult(FSDB_CONTRACTS.action, {
     body: {
       path: `${searchCollection(hit.kind)}/${hit.id}`,

@@ -585,9 +585,9 @@ export function apply(ctx: Context) {
     const off = snapshot.onMessage(DATABASE_CHANNEL, (payload) => {
       const parsed = parseDatabaseChannel(payload)
       const sessionState = (
-        ctx.get('sessionView') as { get?: () => { agentId?: string | null; sessionId?: string | null } } | undefined
+        ctx.get('sessionView') as { get?: () => { agentId?: string | null } } | undefined
       )?.get?.()
-      const agentId = sessionState?.agentId ?? sessionState?.sessionId
+      const agentId = sessionState?.agentId
       applyDatabaseChannelPayload(payload, agentId)
       if (parsed?.asset) emitAssetChanged(parsed.asset)
       if (

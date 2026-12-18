@@ -27,7 +27,7 @@ function loadSessionEvents(): SessionEvent[] | null {
   const db = openSqlite(EVENTS_PATH)
   try {
     const rows = db
-      .prepare('SELECT seq, ts, type, event_json FROM events WHERE session_id = ? ORDER BY seq')
+      .prepare('SELECT seq, ts, type, event_json FROM events WHERE agent_id = ? ORDER BY seq')
       .all(SESSION_ID) as Array<{ seq: number; ts: number; type: string; event_json: string }>
     return rows.map((row) => {
       const body = JSON.parse(row.event_json) as Record<string, unknown>

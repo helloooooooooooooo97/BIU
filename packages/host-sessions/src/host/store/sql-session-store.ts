@@ -63,7 +63,7 @@ type EventsWithForceReplace = SessionEvent[] & {
 const SUMMARY_SELECT_COLS =
   'id, version, project_json, mascot_json, config_json, event_count, title, updated_at, last_message_at, first_event_at'
 
-const EVENTS_TABLE_COLUMNS = ['session_id', 'seq', 'ts', 'type', 'event_json'] as const
+const EVENTS_TABLE_COLUMNS = ['agent_id', 'seq', 'ts', 'type', 'event_json'] as const
 const MAX_SINGLE_CHUNK_EVENT_ROWS = Math.max(1, Math.floor(BATCH_INSERT_MAX_PARAMS / EVENTS_TABLE_COLUMNS.length))
 const MAX_PERSISTED_STATE_ENTRIES = 4096
 
@@ -265,7 +265,7 @@ export class AsyncSqlSessionStore implements SessionStore {
     const p1 = createSqlParams(evDriver.dialect)
     let row = await queryOneNativeOrFallback<{ event_json?: string }>(
       evDriver,
-      `SELECT event_json FROM events WHERE session_id = ${p1.add(id)} AND seq = ${p1.add(seq)} LIMIT 1`,
+      `SELECT event_json FROM events WHERE agent_id = ${p1.add(id)} AND seq = ${p1.add(seq)} LIMIT 1`,
       p1.params,
     )
     if (!row?.event_json && this.isShardedWorkspace(wsId) && filter?.includeUnclaimed && (await this.isUnclaimedInBase(id))) {
@@ -273,7 +273,7 @@ export class AsyncSqlSessionStore implements SessionStore {
       const p2 = createSqlParams(baseEv.dialect)
       row = await queryOneNativeOrFallback<{ event_json?: string }>(
         baseEv,
-        `SELECT event_json FROM events WHERE session_id = ${p2.add(id)} AND seq = ${p2.add(seq)} LIMIT 1`,
+        `SELECT event_json FROM events WHERE agent_id = ${p2.add(id)} AND seq = ${p2.add(seq)} LIMIT 1`,
         p2.params,
       )
     }
@@ -330,7 +330,7 @@ export class AsyncSqlSessionStore implements SessionStore {
     const pEv = createSqlParams(evDriver.dialect)
     const eventRows = await queryNativeOrFallback<{ event_json: string }>(
       evDriver,
-      `SELECT event_json FROM events WHERE session_id = ${pEv.add(id)} AND seq > ${pEv.add(afterSeq)} ORDER BY seq ASC`,
+      `SELECT event_json FROM events WHERE agent_id = ${pEv.add(id)} AND seq > ${pEv.add(afterSeq)} ORDER BY seq ASC`,
       pEv.params,
     )
     const events = eventRows.map((item) => JSON.parse(item.event_json) as SessionEvent)
@@ -341,7 +341,7 @@ export class AsyncSqlSessionStore implements SessionStore {
       const pLast = createSqlParams(evDriver.dialect)
       const lastRow = await queryOneNativeOrFallback<{ seq?: number }>(
         evDriver,
-        `SELECT seq FROM events WHERE session_id = ${pLast.add(id)} ORDER BY seq DESC LIMIT 1`,
+        `SELECT seq FROM events WHERE agent_id = ${pLast.add(id)} ORDER BY seq DESC LIMIT 1`,
         pLast.params,
       )
       latestSeq = typeof lastRow?.seq === 'number' ? lastRow.seq : -1
@@ -394,7 +394,7 @@ export class AsyncSqlSessionStore implements SessionStore {
     const pEv = createSqlParams(evDriver.dialect)
     const eventRows = await queryNativeOrFallback<{ event_json: string }>(
       evDriver,
-      `SELECT event_json FROM events WHERE session_id = ${pEv.add(id)} ORDER BY seq ASC`,
+      `SELECT event_json FROM events WHERE agent_id = ${pEv.add(id)} ORDER BY seq ASC`,
       pEv.params,
     )
     const events = eventRows.map((item) => JSON.parse(item.event_json) as SessionEvent)
@@ -474,17 +474,17 @@ export class AsyncSqlSessionStore implements SessionStore {
         }
         const foundIds = agentRows.map((r) => r.id)
         const pe = createSqlParams(targetEv.dialect)
-        const eventRows = await queryNativeOrFallback<{ session_id: string; event_json: string }>(
+        const eventRows = await queryNativeOrFallback<{ agent_id: string; event_json: string }>(
           targetEv,
-          `SELECT session_id, event_json FROM events WHERE session_id ${pe.inList(foundIds, 'text')} ORDER BY session_id ASC, seq ASC`,
+          `SELECT agent_id, event_json FROM events WHERE agent_id ${pe.inList(foundIds, 'text')} ORDER BY agent_id ASC, seq ASC`,
           pe.params,
         )
         const eventsBySession = new Map<string, SessionEvent[]>()
         for (const item of eventRows) {
-          let list = eventsBySession.get(item.session_id)
+          let list = eventsBySession.get(item.agent_id)
           if (!list) {
             list = []
-            eventsBySession.set(item.session_id, list)
+            eventsBySession.set(item.agent_id, list)
           }
           list.push(JSON.parse(item.event_json) as SessionEvent)
         }
@@ -527,12 +527,12 @@ export class AsyncSqlSessionStore implements SessionStore {
     const partialCond = `${strposSql(dialect, 'e.event_json', `'"partial":true'`)} > 0`
     const toolCallsCond = `${strposSql(dialect, 'e.event_json', `'"tool_calls"'`)} > 0`
 
-    const rows = await queryNativeOrFallback<{ session_id: string }>(
+    const rows = await queryNativeOrFallback<{ agent_id: string }>(
       evDriver,
-      `SELECT session_id
+      `SELECT agent_id
        FROM events
        WHERE type IN ('turn/start', 'turn/end', 'step/start', 'step/end')
-       GROUP BY session_id
+       GROUP BY agent_id
        HAVING
          COALESCE(MAX(CASE WHEN type = 'turn/start' THEN seq END), -1) > COALESCE(MAX(CASE WHEN type = 'turn/end' THEN seq END), -1)
          OR (
@@ -540,18 +540,18 @@ export class AsyncSqlSessionStore implements SessionStore {
            AND COALESCE(MAX(CASE WHEN type = 'step/start' THEN seq END), -1) > COALESCE(MAX(CASE WHEN type = 'turn/end' THEN seq END), -1)
          )
        UNION
-       SELECT e.session_id
+       SELECT e.agent_id
        FROM events e
        INNER JOIN (
-         SELECT session_id, MAX(seq) AS max_seq FROM events GROUP BY session_id
-       ) latest ON latest.session_id = e.session_id AND latest.max_seq = e.seq
+         SELECT agent_id, MAX(seq) AS max_seq FROM events GROUP BY agent_id
+       ) latest ON latest.agent_id = e.agent_id AND latest.max_seq = e.seq
        WHERE (e.type = 'tool/result' AND ${partialCond})
           OR (e.type = 'assistant/message' AND ${toolCallsCond})
           OR e.type IN ('turn/start', 'step/start', 'tool/call')`,
     )
 
     if (rows.length === 0) return []
-    const candidates = rows.map((r) => r.session_id)
+    const candidates = rows.map((r) => r.agent_id)
     const p = createSqlParams(wsDriver.dialect)
     const liveAgents = await queryNativeOrFallback<{ id: string }>(
       wsDriver,
@@ -765,7 +765,7 @@ export class AsyncSqlSessionStore implements SessionStore {
           table: 'events',
           columns: EVENTS_TABLE_COLUMNS,
           rows: rowsToWrite,
-          conflictColumns: ['session_id', 'seq'],
+          conflictColumns: ['agent_id', 'seq'],
         })
         noteUpsertedRows(rowsToWrite)
       }
@@ -776,7 +776,7 @@ export class AsyncSqlSessionStore implements SessionStore {
         const pDel = createSqlParams(tx.dialect)
         await executeNativeOrFallback(
           tx,
-          `DELETE FROM events WHERE session_id = ${pDel.add(record.id)}`,
+          `DELETE FROM events WHERE agent_id = ${pDel.add(record.id)}`,
           pDel.params,
         )
         if (record.events.length > 0) {
@@ -792,7 +792,7 @@ export class AsyncSqlSessionStore implements SessionStore {
               }
               return [record.id, ev.seq, ev.ts, ev.type, json]
             },
-            conflictColumns: ['session_id', 'seq'],
+            conflictColumns: ['agent_id', 'seq'],
           })
         }
       }
@@ -811,7 +811,7 @@ export class AsyncSqlSessionStore implements SessionStore {
         const pLast = createSqlParams(tx.dialect)
         const last = await queryOneNativeOrFallback<{ seq: number; event_json: string }>(
           tx,
-          `SELECT seq, event_json FROM events WHERE session_id = ${pLast.add(record.id)} ORDER BY seq DESC LIMIT 1`,
+          `SELECT seq, event_json FROM events WHERE agent_id = ${pLast.add(record.id)} ORDER BY seq DESC LIMIT 1`,
           pLast.params,
         )
         if (eventCount === storedCount) {
@@ -1102,7 +1102,7 @@ export class AsyncSqlSessionStore implements SessionStore {
     this.invalidatePersistedState(wsId, id)
 
     const pEv = createSqlParams(evDriver.dialect)
-    await executeNativeOrFallback(evDriver, `DELETE FROM events WHERE session_id = ${pEv.add(id)}`, pEv.params)
+    await executeNativeOrFallback(evDriver, `DELETE FROM events WHERE agent_id = ${pEv.add(id)}`, pEv.params)
     const pAg = createSqlParams(wsDriver.dialect)
     const res = await executeNativeOrFallback(wsDriver, `DELETE FROM agents WHERE id = ${pAg.add(id)}`, pAg.params)
     let deleted = Number(res.changes) > 0
@@ -1110,7 +1110,7 @@ export class AsyncSqlSessionStore implements SessionStore {
     if (this.isShardedWorkspace(wsId) && filter?.includeUnclaimed && (await this.isUnclaimedInBase(id))) {
       const baseEv = this.eventsDriverForWorkspace('', false)
       const pBEv = createSqlParams(baseEv.dialect)
-      await executeNativeOrFallback(baseEv, `DELETE FROM events WHERE session_id = ${pBEv.add(id)}`, pBEv.params)
+      await executeNativeOrFallback(baseEv, `DELETE FROM events WHERE agent_id = ${pBEv.add(id)}`, pBEv.params)
       const pBAg = createSqlParams(this.rootDriver.dialect)
       const baseRes = await executeNativeOrFallback(
         this.rootDriver,

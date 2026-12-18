@@ -162,13 +162,13 @@ async function runFullAccountAsyncWorkload(store: CollabStore, assertZeroSyncDb?
       const loadedScope = await store.authorization.getActorScopeAsync(ws.id, 'agent', 'ag_1')
       assert.deepEqual(loadedScope?.allowedCollections, ['/pages'])
       const readDecision = await store.authorization.authorizeAsync(
-        { type: 'agent', accountId: alice.id, delegatedBy: alice.id, workspaceId: ws.id, sessionId: 'ag_1' },
+        { type: 'agent', accountId: alice.id, delegatedBy: alice.id, workspaceId: ws.id, agentId: 'ag_1' },
         'resource:read',
         { type: 'record', workspaceId: ws.id, collection: '/pages', recordId: 'pg_dual_1' },
       )
       assert.equal(readDecision.allowed, true)
       const updateDecision = await store.authorization.authorizeAsync(
-        { type: 'agent', accountId: alice.id, delegatedBy: alice.id, workspaceId: ws.id, sessionId: 'ag_1' },
+        { type: 'agent', accountId: alice.id, delegatedBy: alice.id, workspaceId: ws.id, agentId: 'ag_1' },
         'resource:update',
         { type: 'record', workspaceId: ws.id, collection: '/pages', recordId: 'pg_dual_1' },
       )

@@ -598,4 +598,93 @@ export const MIGRATIONS_V61_LATEST: Migration[] = [
     ensureEditorBlockStorageSchema(db)
     ensureChannelsSchema(db)
   } },
+  { version: 82, module: 'core', name: 'rename_agent_session_id_columns', up: (db) => {
+    for (const tbl of ['content_turns', 'page_revisions', 'session_execution_leases'] as const) {
+      if (!hasTable(db, tbl)) continue
+      const cols = tableColumnNames(db, tbl)
+      if (cols.includes('session_id') && !cols.includes('agent_id')) {
+        db.exec(`ALTER TABLE ${tbl} RENAME COLUMN session_id TO agent_id`)
+      }
+    }
+    if (hasTable(db, 'content_turns')) {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_content_turns_session;
+        CREATE INDEX IF NOT EXISTS idx_content_turns_agent ON content_turns(agent_id, created_at DESC);
+      `)
+    }
+
+    const rewritePersonSessionId = (
+      value: unknown,
+      strictPersonContext: boolean,
+    ): { value: unknown; changed: boolean } => {
+      if (Array.isArray(value)) {
+        let changed = false
+        const next = value.map((item) => {
+          const res = rewritePersonSessionId(item, strictPersonContext)
+          if (res.changed) changed = true
+          return res.value
+        })
+        return { value: changed ? next : value, changed }
+      }
+      if (!value || typeof value !== 'object') {
+        return { value, changed: false }
+      }
+      const obj = value as Record<string, unknown>
+      const isPersonObj =
+        typeof obj.sessionId === 'string' &&
+        (strictPersonContext ||
+          obj.kind === 'agent' ||
+          obj.kind === 'user' ||
+          obj.kind === 'system' ||
+          (typeof obj.name === 'string' && ('kind' in obj || 'mascot' in obj || 'accountId' in obj)))
+      let changed = false
+      const out: Record<string, unknown> = {}
+      for (const [key, val] of Object.entries(obj)) {
+        if (key === 'sessionId' && isPersonObj) {
+          if (out.agentId === undefined && obj.agentId === undefined) {
+            out.agentId = val
+          }
+          changed = true
+          continue
+        }
+        const res = rewritePersonSessionId(val, false)
+        if (res.changed) changed = true
+        out[key] = res.value
+      }
+      return { value: changed ? out : value, changed }
+    }
+
+    const jsonTargets: ReadonlyArray<{ table: string; column: string; strictPersonContext: boolean }> = [
+      { table: 'record_meta', column: 'created_by_json', strictPersonContext: true },
+      { table: 'record_meta', column: 'updated_by_json', strictPersonContext: true },
+      { table: 'tasks', column: 'creator_json', strictPersonContext: true },
+      { table: 'tasks', column: 'assignee_json', strictPersonContext: true },
+      { table: 'tag_record_values', column: 'tag_json', strictPersonContext: false },
+      { table: 'tag_attr_index', column: 'val_text', strictPersonContext: false },
+      { table: 'page_revisions', column: 'fields_json', strictPersonContext: false },
+      { table: 'page_revisions', column: 'changes_json', strictPersonContext: false },
+    ]
+
+    for (const { table, column, strictPersonContext } of jsonTargets) {
+      if (!hasTable(db, table)) continue
+      if (!tableColumnNames(db, table).includes(column)) continue
+      const rows = db
+        .prepare(`SELECT rowid AS _rid, ${column} AS _val FROM ${table} WHERE ${column} LIKE '%"sessionId"%'`)
+        .all() as Array<{ _rid: number; _val: string | null }>
+      if (rows.length === 0) continue
+      const updateStmt = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`)
+      for (const row of rows) {
+        if (typeof row._val !== 'string' || !row._val) continue
+        try {
+          const parsed = JSON.parse(row._val) as unknown
+          const res = rewritePersonSessionId(parsed, strictPersonContext)
+          if (res.changed) {
+            updateStmt.run(JSON.stringify(res.value), row._rid)
+          }
+        } catch {
+          /* preserve non-JSON text values untouched */
+        }
+      }
+    }
+  } },
 ]

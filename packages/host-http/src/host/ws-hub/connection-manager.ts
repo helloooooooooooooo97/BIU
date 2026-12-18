@@ -58,14 +58,13 @@ export function attachWsHubServer(deps: WsConnectionManagerDeps, server: Server)
     workspaceId?: string
     accountId?: string
     agentId?: string
-    sessionId?: string
   }>('biu:ws:broadcast', ({ payload }) => {
     broadcaster.deliverLocalBroadcast(
       payload.type,
       payload.payload,
       payload.workspaceId ?? '',
       payload.accountId ?? '',
-      payload.agentId ?? payload.sessionId ?? '',
+      payload.agentId ?? '',
     )
   })
   const unsubAccount = realtime?.subscribe<{

@@ -182,7 +182,7 @@ export class ContentTurnStore {
     const pUp = createSqlParams(driver.dialect)
     await executeNativeOrFallback(
       driver,
-      `INSERT INTO content_turns (id, session_id, workspace_id, target_path, created_at, payload_json)
+      `INSERT INTO content_turns (id, agent_id, workspace_id, target_path, created_at, payload_json)
        VALUES (${pUp.add(id)}, ${pUp.add(aid)}, ${pUp.add(workspaceId)}, ${pUp.add(path)}, ${pUp.add(now)}, ${pUp.add(
          JSON.stringify({ kind: 'file', turn: input.turn, ...nextFile }),
        )})
@@ -209,7 +209,7 @@ export class ContentTurnStore {
     const p = createSqlParams(driver.dialect)
     const res = await executeNativeOrFallback(
       driver,
-      `INSERT INTO content_turns (id, session_id, workspace_id, target_path, created_at, payload_json)
+      `INSERT INTO content_turns (id, agent_id, workspace_id, target_path, created_at, payload_json)
        VALUES (${p.add(id)}, ${p.add(aid)}, ${p.add(workspaceId)}, ${p.add(path)}, ${p.add(now)}, ${p.add(
          JSON.stringify({ kind: 'op', turn, op: op.op, path, title: op.title }),
        )})
@@ -234,7 +234,7 @@ export class ContentTurnStore {
     const rows = await queryNativeOrFallback<{ payload_json: string }>(
       driver,
       `SELECT payload_json FROM content_turns
-       WHERE session_id = ${p.add(aid)} AND substr(id, 1, ${p.add(prefix.length)}) = ${p.add(prefix)}
+       WHERE agent_id = ${p.add(aid)} AND substr(id, 1, ${p.add(prefix.length)}) = ${p.add(prefix)}
        ORDER BY created_at ASC, id ASC`,
       p.params,
     )
@@ -255,7 +255,7 @@ export class ContentTurnStore {
     const rows = await queryNativeOrFallback<{ payload_json: string }>(
       driver,
       `SELECT payload_json FROM content_turns
-       WHERE session_id = ${p.add(aid)} AND substr(id, 1, ${p.add(prefix.length)}) = ${p.add(prefix)}
+       WHERE agent_id = ${p.add(aid)} AND substr(id, 1, ${p.add(prefix.length)}) = ${p.add(prefix)}
        ORDER BY created_at ASC, id ASC`,
       p.params,
     )
@@ -306,7 +306,7 @@ export class ContentTurnStore {
     const p = createSqlParams(driver.dialect)
     const rows = await queryNativeOrFallback<{ id: string }>(
       driver,
-      `SELECT id FROM content_turns WHERE session_id = ${p.add(agentId)}`,
+      `SELECT id FROM content_turns WHERE agent_id = ${p.add(agentId)}`,
       p.params,
     )
     const byTurn = new Map<number, string[]>()

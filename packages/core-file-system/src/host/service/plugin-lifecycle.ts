@@ -248,9 +248,7 @@ export function registerContentTurnsHttpRoute(
   requirePath: (path: string, action: PermissionAction) => Promise<void>,
 ): void {
   httpCtx.http.route('GET', '/api/content-turns/file', async (route) => {
-    const agentId = String(
-      route.query.get('agentId') ?? route.query.get('sessionId') ?? route.query.get('session') ?? '',
-    ).trim()
+    const agentId = String(route.query.get('agentId') ?? '').trim()
     const turn = Number(route.query.get('turn'))
     const path = String(route.query.get('path') ?? '').trim()
     if (getRuntimePolicy().authzMode === 'rbac') {

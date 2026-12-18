@@ -484,7 +484,7 @@ export function listNeedsMatchOverlay(
 /** spec.list 真正用到的查询。分组筛选在内存里做，好让并发的组页共用一次整表扫描。 */
 export function specListQuery(query: CollectionListQuery): CollectionListQuery {
   const tagId = String(query.filter?.tagId ?? '').trim()
-  const agentId = String(query.filter?.agentId ?? query.filter?.sessionId ?? '').trim()
+  const agentId = String(query.filter?.agentId ?? '').trim()
   const filter = {
     ...(tagId ? { tagId } : {}),
     ...(agentId ? { agentId } : {}),

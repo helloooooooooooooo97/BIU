@@ -409,7 +409,7 @@ export function inferPackFieldType(value: unknown): AtomicFieldType {
           rec.kind === 'agent' ||
           rec.kind === 'system' ||
           Boolean(String(rec.accountId ?? '').trim()) ||
-          Boolean(String(rec.agentId ?? rec.sessionId ?? '').trim())
+          Boolean(String(rec.agentId ?? '').trim())
         return looksPerson && Boolean(asPerson(item))
       })
     ) {

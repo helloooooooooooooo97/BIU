@@ -64,7 +64,7 @@ type RawRevisionRow = {
   actor_kind: string
   actor_id: string
   actor_name: string
-  session_id: string
+  agent_id: string
   title: string
   body: string
   body_encoding?: string
@@ -217,7 +217,7 @@ function rowToSummary(row: RawRevisionRow): PageRevisionSummary {
     actorKind: asActorKind(row.actor_kind),
     actorId: row.actor_id,
     actorName: row.actor_name,
-    agentId: row.session_id,
+    agentId: row.agent_id,
     title: row.title,
     changes: parseJsonChanges(row.changes_json),
     addedLines: Number(row.added_lines) || 0,
@@ -343,7 +343,7 @@ export class PageRevisionStore {
     const p = createSqlParams(conn.dialect)
     return queryNativeOrFallback<RawRevisionRow>(
       conn,
-      `SELECT id, record_id, version, op, actor_kind, actor_id, actor_name, session_id,
+      `SELECT id, record_id, version, op, actor_kind, actor_id, actor_name, agent_id,
               title, body, body_encoding, doc_json, doc_encoding, fields_json, changes_json,
               added_lines, removed_lines, summary, created_at, updated_at
        FROM page_revisions
@@ -417,7 +417,7 @@ export class PageRevisionStore {
       latest!.op !== 'restore' &&
       latest!.actor_kind === actorKind &&
       latest!.actor_id === actorId &&
-      latest!.session_id === agentId &&
+      latest!.agent_id === agentId &&
       now - Number(latest!.updated_at) <= windowMs &&
       now >= Number(latest!.updated_at)
 
@@ -517,7 +517,7 @@ export class PageRevisionStore {
     const inserted = await queryOneNativeOrFallback<{ id: number }>(
       tx,
       `INSERT INTO page_revisions
-        (record_id, version, op, actor_kind, actor_id, actor_name, session_id,
+        (record_id, version, op, actor_kind, actor_id, actor_name, agent_id,
          title, body, body_encoding, doc_json, doc_encoding, fields_json, changes_json,
          added_lines, removed_lines, summary, created_at, updated_at)
        VALUES (${p.addMany([
@@ -577,7 +577,7 @@ export class PageRevisionStore {
     const p2 = createSqlParams(driver.dialect)
     const rows = await queryNativeOrFallback<RawRevisionRow>(
       driver,
-      `SELECT id, record_id, version, op, actor_kind, actor_id, actor_name, session_id,
+      `SELECT id, record_id, version, op, actor_kind, actor_id, actor_name, agent_id,
               title, '' AS body, '{}' AS fields_json, changes_json, added_lines, removed_lines, summary,
               created_at, updated_at
        FROM page_revisions
@@ -597,7 +597,7 @@ export class PageRevisionStore {
     const p1 = createSqlParams(driver.dialect)
     const row = await queryOneNativeOrFallback<RawRevisionRow>(
       driver,
-      `SELECT id, record_id, version, op, actor_kind, actor_id, actor_name, session_id,
+      `SELECT id, record_id, version, op, actor_kind, actor_id, actor_name, agent_id,
               title, body, body_encoding, doc_json, doc_encoding, fields_json, changes_json,
               added_lines, removed_lines, summary, created_at, updated_at
        FROM page_revisions

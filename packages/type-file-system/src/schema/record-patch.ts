@@ -132,7 +132,7 @@ function coerceSandboxValue(field: FieldSpec, value: unknown): unknown {
   if (Array.isArray(value)) return JSON.stringify(value)
   if (value && typeof value === 'object') {
     const rec = value as Record<string, unknown>
-    if (typeof rec.agentId === 'string' || typeof rec.sessionId === 'string' || rec.kind === 'agent' || rec.kind === 'user') return value
+    if (typeof rec.agentId === 'string' || rec.kind === 'agent' || rec.kind === 'user') return value
     return JSON.stringify(value)
   }
   return String(value ?? '')

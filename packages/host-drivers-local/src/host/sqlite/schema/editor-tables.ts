@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS page_revisions (
   actor_kind TEXT NOT NULL DEFAULT 'user',
   actor_id TEXT NOT NULL DEFAULT '',
   actor_name TEXT NOT NULL DEFAULT '',
-  session_id TEXT NOT NULL DEFAULT '',
+  agent_id TEXT NOT NULL DEFAULT '',
   title TEXT NOT NULL DEFAULT '',
   body TEXT NOT NULL DEFAULT '',
   body_encoding TEXT NOT NULL DEFAULT 'full',

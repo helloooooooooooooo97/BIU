@@ -318,13 +318,13 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
   }
 
   private handleCancelMessage(raw: string): void {
-    let payload: { agentId?: unknown; sessionId?: unknown; ts?: unknown }
+    let payload: { agentId?: unknown; ts?: unknown }
     try {
-      payload = JSON.parse(raw) as { agentId?: unknown; sessionId?: unknown; ts?: unknown }
+      payload = JSON.parse(raw) as { agentId?: unknown; ts?: unknown }
     } catch {
       return
     }
-    const id = String(payload?.agentId ?? payload?.sessionId ?? '').trim()
+    const id = String(payload?.agentId ?? '').trim()
     if (!id) return
     this.markAgentActiveJobsCancelled(id)
     getAgentsPort(this.ctx)?.get?.(id)?.cancel?.()
@@ -392,7 +392,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
       this.replyHandlers.set(replyCh, (raw) => {
         let parsed: {
           ok?: boolean
-          result?: { text?: unknown; agentId?: unknown; sessionId?: unknown; steps?: unknown }
+          result?: { text?: unknown; agentId?: unknown; steps?: unknown }
           error?: string
         }
         try {
@@ -402,7 +402,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
           return
         }
         if (parsed.ok && parsed.result) {
-          const resolvedAgentId = String(parsed.result.agentId ?? parsed.result.sessionId ?? agentId).trim() || agentId
+          const resolvedAgentId = String(parsed.result.agentId ?? agentId).trim() || agentId
           settle(() =>
             resolve({
               text: String(parsed.result!.text ?? ''),
@@ -490,15 +490,15 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
 
       if (!popped || typeof popped[1] !== 'string') continue
 
-      let rawJob: Partial<DispatchJobPayload> & { sessionId?: unknown }
+      let rawJob: Partial<DispatchJobPayload>
       try {
-        rawJob = JSON.parse(popped[1]) as Partial<DispatchJobPayload> & { sessionId?: unknown }
+        rawJob = JSON.parse(popped[1]) as Partial<DispatchJobPayload>
       } catch {
         this.errorCount += 1
         logger.warn('worker skipped malformed dispatch job payload')
         continue
       }
-      const jobAgentId = String(rawJob?.agentId ?? rawJob?.sessionId ?? '').trim()
+      const jobAgentId = String(rawJob?.agentId ?? '').trim()
       if (!rawJob?.jobId || !jobAgentId) continue
       const job: DispatchJobPayload = {
         jobId: rawJob.jobId,

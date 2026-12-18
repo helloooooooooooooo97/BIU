@@ -75,7 +75,7 @@ test('brand mascot lives at the corner; sidebar head is workspace switcher plus 
     }),
   )
   assert.equal(cornerView.container.querySelector('[data-plugin-tray]'), null)
-  assert.ok(cornerView.container.querySelector('[data-session-id="s-corner"]'))
+  assert.ok(cornerView.container.querySelector('[data-agent-id="s-corner"]'))
   const cornerBtn = screen.getByTestId('brand-corner-mascot-toggle')
   fireEvent.click(cornerBtn)
   assert.equal(toggled.length, 1)

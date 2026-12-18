@@ -30,6 +30,14 @@ function formatSchemaPrefix(schema: string): string {
   return trimmed === 'public' ? 'public' : quotePgIdentifier(trimmed)
 }
 
+function unquotePgSchemaName(qSchema: string): string {
+  const s = String(qSchema ?? '').trim() || 'public'
+  if (s.startsWith('"') && s.endsWith('"')) {
+    return s.slice(1, -1).replace(/""/g, '"')
+  }
+  return s
+}
+
 /**
  * Ordered, idempotent incremental migrations for PostgreSQL core / workspace schemas.
  * Every statement is schema-qualified and safe to re-run under concurrent startup so
@@ -171,6 +179,244 @@ CREATE TABLE IF NOT EXISTS ${qSchema}.account_chat_configs (
   updated_at BIGINT NOT NULL
 );
 `.trim(),
+  },
+  {
+    version: 9,
+    name: 'rename_agent_session_id_columns',
+    buildSql: (qSchema) => {
+      const schemaLit = `'${unquotePgSchemaName(qSchema).replace(/'/g, "''")}'`
+      return `
+DO $$
+DECLARE
+  tbl TEXT;
+  rec RECORD;
+  jb JSONB;
+  sender_jb JSONB;
+  rewritten JSONB;
+  has_temp_fn BOOLEAN := FALSE;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY['events', 'content_turns', 'page_revisions', 'session_execution_leases'] LOOP
+    IF EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = ${schemaLit} AND table_name = tbl AND column_name = 'session_id'
+    ) AND NOT EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = ${schemaLit} AND table_name = tbl AND column_name = 'agent_id'
+    ) THEN
+      EXECUTE format('ALTER TABLE %I.%I RENAME COLUMN session_id TO agent_id', ${schemaLit}, tbl);
+    END IF;
+  END LOOP;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = ${schemaLit} AND table_name = 'events'
+  ) THEN
+    EXECUTE format('DROP INDEX IF EXISTS %I.events_session_seq', ${schemaLit});
+    EXECUTE format('DROP INDEX IF EXISTS %I.events_session_ts', ${schemaLit});
+    EXECUTE format('DROP INDEX IF EXISTS %I.events_type_session_ts', ${schemaLit});
+    EXECUTE format('CREATE INDEX IF NOT EXISTS events_agent_seq ON %I.events(agent_id, seq)', ${schemaLit});
+    EXECUTE format('CREATE INDEX IF NOT EXISTS events_agent_ts ON %I.events(agent_id, ts)', ${schemaLit});
+    EXECUTE format('CREATE INDEX IF NOT EXISTS events_type_agent_ts ON %I.events(type, agent_id, ts DESC)', ${schemaLit});
+    FOR rec IN EXECUTE format(
+      'SELECT agent_id, seq, event_json FROM %I.events WHERE type = ''user/message'' AND event_json LIKE ''%%"sessionId"%%''',
+      ${schemaLit}
+    ) LOOP
+      BEGIN
+        jb := rec.event_json::jsonb;
+        IF jsonb_typeof(jb) = 'object' AND jsonb_typeof(jb -> 'sender') = 'object' AND (jb -> 'sender') ? 'sessionId' THEN
+          sender_jb := jb -> 'sender';
+          IF sender_jb ? 'agentId' THEN
+            sender_jb := sender_jb - 'sessionId';
+          ELSE
+            sender_jb := (sender_jb - 'sessionId') || jsonb_build_object('agentId', sender_jb -> 'sessionId');
+          END IF;
+          EXECUTE format('UPDATE %I.events SET event_json = $1 WHERE agent_id = $2 AND seq = $3', ${schemaLit})
+            USING jsonb_set(jb, '{sender}', sender_jb)::text, rec.agent_id, rec.seq;
+        END IF;
+      EXCEPTION
+        WHEN invalid_text_representation THEN
+          NULL;
+      END;
+    END LOOP;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = ${schemaLit} AND table_name = 'content_turns'
+  ) THEN
+    EXECUTE format('DROP INDEX IF EXISTS %I.idx_content_turns_session', ${schemaLit});
+    EXECUTE format('CREATE INDEX IF NOT EXISTS idx_content_turns_agent ON %I.content_turns(agent_id, created_at DESC)', ${schemaLit});
+  END IF;
+
+  BEGIN
+    CREATE OR REPLACE FUNCTION pg_temp._biu_v9_rewrite_person_json(val jsonb, strict_person boolean)
+    RETURNS jsonb LANGUAGE sql IMMUTABLE AS $fn$
+      SELECT CASE
+        WHEN jsonb_typeof(val) = 'array' THEN
+          COALESCE(
+            (SELECT jsonb_agg(pg_temp._biu_v9_rewrite_person_json(elem, strict_person)) FROM jsonb_array_elements(val) AS elem),
+            '[]'::jsonb
+          )
+        WHEN jsonb_typeof(val) = 'object' THEN
+          (
+            SELECT COALESCE(
+              jsonb_object_agg(
+                CASE
+                  WHEN k = 'sessionId'
+                    AND jsonb_typeof(val -> 'sessionId') = 'string'
+                    AND (
+                      strict_person
+                      OR (val ->> 'kind') IN ('agent', 'user', 'system')
+                      OR (jsonb_typeof(val -> 'name') = 'string' AND (val ? 'mascot' OR val ? 'accountId'))
+                    )
+                  THEN 'agentId'
+                  ELSE k
+                END,
+                pg_temp._biu_v9_rewrite_person_json(v, false)
+              ),
+              '{}'::jsonb
+            )
+            FROM jsonb_each(val) AS kv(k, v)
+            WHERE NOT (
+              k = 'sessionId'
+              AND val ? 'agentId'
+              AND jsonb_typeof(val -> 'sessionId') = 'string'
+              AND (
+                strict_person
+                OR (val ->> 'kind') IN ('agent', 'user', 'system')
+                OR (jsonb_typeof(val -> 'name') = 'string' AND (val ? 'mascot' OR val ? 'accountId'))
+              )
+            )
+          )
+        ELSE val
+      END
+    $fn$;
+    has_temp_fn := TRUE;
+  EXCEPTION
+    WHEN insufficient_privilege THEN
+      has_temp_fn := FALSE;
+  END;
+
+  IF has_temp_fn THEN
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = ${schemaLit} AND table_name = 'record_meta') THEN
+      FOR rec IN EXECUTE format(
+        'SELECT ctid, created_by_json, updated_by_json FROM %I.record_meta WHERE created_by_json LIKE ''%%"sessionId"%%'' OR updated_by_json LIKE ''%%"sessionId"%%''',
+        ${schemaLit}
+      ) LOOP
+        IF rec.created_by_json IS NOT NULL AND rec.created_by_json LIKE '%"sessionId"%' THEN
+          BEGIN
+            jb := rec.created_by_json::jsonb;
+            rewritten := pg_temp._biu_v9_rewrite_person_json(jb, true);
+            IF rewritten IS DISTINCT FROM jb THEN
+              EXECUTE format('UPDATE %I.record_meta SET created_by_json = $1 WHERE ctid = $2', ${schemaLit}) USING rewritten::text, rec.ctid;
+            END IF;
+          EXCEPTION WHEN invalid_text_representation THEN NULL;
+          END;
+        END IF;
+        IF rec.updated_by_json IS NOT NULL AND rec.updated_by_json LIKE '%"sessionId"%' THEN
+          BEGIN
+            jb := rec.updated_by_json::jsonb;
+            rewritten := pg_temp._biu_v9_rewrite_person_json(jb, true);
+            IF rewritten IS DISTINCT FROM jb THEN
+              EXECUTE format('UPDATE %I.record_meta SET updated_by_json = $1 WHERE ctid = $2', ${schemaLit}) USING rewritten::text, rec.ctid;
+            END IF;
+          EXCEPTION WHEN invalid_text_representation THEN NULL;
+          END;
+        END IF;
+      END LOOP;
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = ${schemaLit} AND table_name = 'tasks') THEN
+      FOR rec IN EXECUTE format(
+        'SELECT ctid, creator_json, assignee_json FROM %I.tasks WHERE creator_json LIKE ''%%"sessionId"%%'' OR assignee_json LIKE ''%%"sessionId"%%''',
+        ${schemaLit}
+      ) LOOP
+        IF rec.creator_json IS NOT NULL AND rec.creator_json LIKE '%"sessionId"%' THEN
+          BEGIN
+            jb := rec.creator_json::jsonb;
+            rewritten := pg_temp._biu_v9_rewrite_person_json(jb, true);
+            IF rewritten IS DISTINCT FROM jb THEN
+              EXECUTE format('UPDATE %I.tasks SET creator_json = $1 WHERE ctid = $2', ${schemaLit}) USING rewritten::text, rec.ctid;
+            END IF;
+          EXCEPTION WHEN invalid_text_representation THEN NULL;
+          END;
+        END IF;
+        IF rec.assignee_json IS NOT NULL AND rec.assignee_json LIKE '%"sessionId"%' THEN
+          BEGIN
+            jb := rec.assignee_json::jsonb;
+            rewritten := pg_temp._biu_v9_rewrite_person_json(jb, true);
+            IF rewritten IS DISTINCT FROM jb THEN
+              EXECUTE format('UPDATE %I.tasks SET assignee_json = $1 WHERE ctid = $2', ${schemaLit}) USING rewritten::text, rec.ctid;
+            END IF;
+          EXCEPTION WHEN invalid_text_representation THEN NULL;
+          END;
+        END IF;
+      END LOOP;
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = ${schemaLit} AND table_name = 'tag_record_values') THEN
+      FOR rec IN EXECUTE format(
+        'SELECT ctid, tag_json FROM %I.tag_record_values WHERE tag_json LIKE ''%%"sessionId"%%''',
+        ${schemaLit}
+      ) LOOP
+        BEGIN
+          jb := rec.tag_json::jsonb;
+          rewritten := pg_temp._biu_v9_rewrite_person_json(jb, false);
+          IF rewritten IS DISTINCT FROM jb THEN
+            EXECUTE format('UPDATE %I.tag_record_values SET tag_json = $1 WHERE ctid = $2', ${schemaLit}) USING rewritten::text, rec.ctid;
+          END IF;
+        EXCEPTION WHEN invalid_text_representation THEN NULL;
+        END;
+      END LOOP;
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = ${schemaLit} AND table_name = 'tag_attr_index') THEN
+      FOR rec IN EXECUTE format(
+        'SELECT ctid, val_text FROM %I.tag_attr_index WHERE val_text LIKE ''%%"sessionId"%%''',
+        ${schemaLit}
+      ) LOOP
+        BEGIN
+          jb := rec.val_text::jsonb;
+          rewritten := pg_temp._biu_v9_rewrite_person_json(jb, false);
+          IF rewritten IS DISTINCT FROM jb THEN
+            EXECUTE format('UPDATE %I.tag_attr_index SET val_text = $1 WHERE ctid = $2', ${schemaLit}) USING rewritten::text, rec.ctid;
+          END IF;
+        EXCEPTION WHEN invalid_text_representation THEN NULL;
+        END;
+      END LOOP;
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = ${schemaLit} AND table_name = 'page_revisions') THEN
+      FOR rec IN EXECUTE format(
+        'SELECT ctid, fields_json, changes_json FROM %I.page_revisions WHERE fields_json LIKE ''%%"sessionId"%%'' OR changes_json LIKE ''%%"sessionId"%%''',
+        ${schemaLit}
+      ) LOOP
+        IF rec.fields_json IS NOT NULL AND rec.fields_json LIKE '%"sessionId"%' THEN
+          BEGIN
+            jb := rec.fields_json::jsonb;
+            rewritten := pg_temp._biu_v9_rewrite_person_json(jb, false);
+            IF rewritten IS DISTINCT FROM jb THEN
+              EXECUTE format('UPDATE %I.page_revisions SET fields_json = $1 WHERE ctid = $2', ${schemaLit}) USING rewritten::text, rec.ctid;
+            END IF;
+          EXCEPTION WHEN invalid_text_representation THEN NULL;
+          END;
+        END IF;
+        IF rec.changes_json IS NOT NULL AND rec.changes_json LIKE '%"sessionId"%' THEN
+          BEGIN
+            jb := rec.changes_json::jsonb;
+            rewritten := pg_temp._biu_v9_rewrite_person_json(jb, false);
+            IF rewritten IS DISTINCT FROM jb THEN
+              EXECUTE format('UPDATE %I.page_revisions SET changes_json = $1 WHERE ctid = $2', ${schemaLit}) USING rewritten::text, rec.ctid;
+            END IF;
+          EXCEPTION WHEN invalid_text_representation THEN NULL;
+          END;
+        END IF;
+      END LOOP;
+    END IF;
+  END IF;
+END $$;
+`.trim()
+    },
   },
 ] as const
 

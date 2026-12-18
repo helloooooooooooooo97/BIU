@@ -74,7 +74,7 @@ test('translateSqlForPostgres rewrites placeholders, INSERT OR IGNORE, BEGIN IMM
       AND label = "col?name"
       AND body = $$dollar ? eventsdb.raw$$
       -- line comment with ? and eventsdb.ignored
-      AND session_id = ?
+      AND agent_id = ?
       /* block /* nested ? */ comment ? eventsdb.nope */
       AND seq > ?
   `
@@ -85,7 +85,7 @@ test('translateSqlForPostgres rewrites placeholders, INSERT OR IGNORE, BEGIN IMM
   assert.ok(translated.includes('$$dollar ? eventsdb.raw$$'))
   assert.ok(translated.includes('-- line comment with ? and eventsdb.ignored'))
   assert.ok(translated.includes('/* block /* nested ? */ comment ? eventsdb.nope */'))
-  assert.ok(translated.includes('AND session_id = $1'))
+  assert.ok(translated.includes('AND agent_id = $1'))
   assert.ok(translated.includes('AND seq > $2'))
   assert.ok(!translated.includes('$3'))
 

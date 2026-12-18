@@ -89,7 +89,7 @@ describe('workbench-layout-store (pure TS split-tree & tab state machine)', () =
     expect(others?.snapshot.opened).toEqual(['tab-1'])
   })
 
-  it('persists follow:<sessionId> splitTree to follow.__last__ fallback and restores it when sessionId is empty', () => {
+  it('persists follow:<agentId> splitTree to follow.__last__ fallback and restores it when agentId is empty', () => {
     const threePaneTree: SplitNode = {
       kind: 'split',
       id: 'split-root',
@@ -126,7 +126,7 @@ describe('workbench-layout-store (pure TS split-tree & tab state machine)', () =
     flushDeferredStorageWrites()
     expect(window.localStorage.getItem(FOLLOW_LAST_SPLIT_TREE_STORAGE_KEY)).toBeTruthy()
 
-    // Empty sessionId ('follow:') and explicit 'follow:__last__' both fall back to follow.__last__
+    // Empty agentId ('follow:') and explicit 'follow:__last__' both fall back to follow.__last__
     const fromEmptyFollow = readStoredSplitTree('follow:', opened, 'directory::1')
     const fromLastKey = readStoredSplitTree(FOLLOW_LAST_CONTEXT_KEY, opened, 'directory::1')
     const fromRealSession = readStoredSplitTree('follow:sess-42', opened, 'directory::1')

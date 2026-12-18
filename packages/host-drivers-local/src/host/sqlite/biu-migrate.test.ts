@@ -62,7 +62,7 @@ test('empty database fast path matches upgraded v1 fixture', async () => {
 test('BIU_MIGRATIONS versions are unique and increasing', () => {
   assertBiuMigrationLog()
   assert.equal(BIU_MIGRATIONS.at(-1)?.version, LATEST_BIU_SCHEMA)
-  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'driver_owned_shares_comments_and_channel_fts')
+  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'rename_agent_session_id_columns')
   assert.throws(() => assertBiuMigrationLog([{ version: 2 }, { version: 2 }]), /重复/)
   assert.throws(() => assertBiuMigrationLog([{ version: 3 }, { version: 1 }]), /单调递增/)
 })
@@ -606,7 +606,7 @@ test('v74 notices_and_content_turns_sqlite creates tables and indexes idempotent
   ].sort()
   const expectedTurnCols = [
     'id',
-    'session_id',
+    'agent_id',
     'workspace_id',
     'target_path',
     'created_at',
@@ -616,7 +616,7 @@ test('v74 notices_and_content_turns_sqlite creates tables and indexes idempotent
     'idx_notices_account_created',
     'idx_notices_source',
     'idx_notices_workspace',
-    'idx_content_turns_session',
+    'idx_content_turns_agent',
     'idx_content_turns_path',
   ]
 
@@ -865,5 +865,205 @@ test('v81 driver_owned_shares_comments_and_channel_fts upgrades legacy shares_ta
     ['m-v80'],
   )
   staged.prepare(`INSERT INTO channel_messages_fts(channel_messages_fts) VALUES('integrity-check')`).run()
+  staged.close()
+})
+
+test('v82 rename_agent_session_id_columns renames legacy session_id columns, updates indexes, and migrates person JSON safely', () => {
+  const staged = openSqlite(':memory:')
+  migrateBiu(staged, {}, 81)
+
+  // Simulate real v81 tables that still had session_id columns and idx_content_turns_session
+  staged.exec(`
+    DROP INDEX IF EXISTS idx_content_turns_agent;
+    DROP TABLE IF EXISTS content_turns;
+    CREATE TABLE content_turns (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      workspace_id TEXT NOT NULL DEFAULT '',
+      target_path TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      payload_json TEXT NOT NULL
+    );
+    CREATE INDEX idx_content_turns_session ON content_turns(session_id, created_at DESC);
+    CREATE INDEX idx_content_turns_path ON content_turns(target_path, created_at DESC);
+
+    DROP TABLE IF EXISTS page_revisions;
+    CREATE TABLE page_revisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      record_id TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      op TEXT NOT NULL DEFAULT 'fields',
+      actor_kind TEXT NOT NULL DEFAULT 'user',
+      actor_id TEXT NOT NULL DEFAULT '',
+      actor_name TEXT NOT NULL DEFAULT '',
+      session_id TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL DEFAULT '',
+      body_encoding TEXT NOT NULL DEFAULT 'full',
+      doc_json TEXT NOT NULL DEFAULT '',
+      doc_encoding TEXT NOT NULL DEFAULT 'full',
+      fields_json TEXT NOT NULL DEFAULT '{}',
+      changes_json TEXT NOT NULL DEFAULT '[]',
+      added_lines INTEGER NOT NULL DEFAULT 0,
+      removed_lines INTEGER NOT NULL DEFAULT 0,
+      summary TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    DROP TABLE IF EXISTS session_execution_leases;
+    CREATE TABLE session_execution_leases (
+      session_id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL,
+      lease_id TEXT NOT NULL UNIQUE,
+      executor_id TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+  `)
+
+  staged
+    .prepare(
+      `INSERT INTO content_turns (id, session_id, workspace_id, target_path, created_at, payload_json)
+       VALUES ('ct-1', 'ag-turn-1', 'ws-1', '/pages/p1', 1000, '{}')`,
+    )
+    .run()
+  staged
+    .prepare(
+      `INSERT INTO session_execution_leases (session_id, account_id, lease_id, executor_id, expires_at, created_at)
+       VALUES ('ag-lease-1', 'acc-1', 'lease-1', 'exec-1', 9999, 1000)`,
+    )
+    .run()
+  staged
+    .prepare(
+      `INSERT INTO record_meta (collection, record_id, created_by_json, updated_by_json)
+       VALUES ('/pages', 'p1', ?, ?)`,
+    )
+    .run(
+      JSON.stringify({ kind: 'agent', name: 'Bot', sessionId: 'ag-creator' }),
+      JSON.stringify([{ kind: 'agent', name: 'Bot', sessionId: 'ag-updater' }, { kind: 'user', name: 'Alice', accountId: 'u1' }]),
+    )
+  staged
+    .prepare(
+      `INSERT INTO tasks (id, title, created_at, updated_at, creator_json, assignee_json)
+       VALUES ('t-1', 'Task', 1000, 1000, ?, ?)`,
+    )
+    .run(
+      JSON.stringify({ kind: 'agent', name: 'Planner', sessionId: 'ag-planner' }),
+      JSON.stringify({ kind: 'agent', name: 'Worker', sessionId: 'ag-worker' }),
+    )
+  staged
+    .prepare(
+      `INSERT INTO tag_record_values (collection, record_id, tag_json)
+       VALUES ('/pages', 'p1', ?)`,
+    )
+    .run(
+      JSON.stringify({
+        tags: ['tag-1'],
+        values: {
+          'tag-1': {
+            owner: { kind: 'agent', name: 'OwnerBot', sessionId: 'ag-owner' },
+            note: 'literal prose mentioning "sessionId":"keep-me"',
+          },
+        },
+      }),
+    )
+  staged
+    .prepare(
+      `INSERT INTO tag_attr_index (collection, pack_id, field_key, record_id, val_text)
+       VALUES ('/pages', 'tag-1', 'owner', 'p1', ?), ('/pages', 'tag-1', 'note', 'p1', ?)`,
+    )
+    .run(
+      JSON.stringify({ kind: 'agent', name: 'OwnerBot', sessionId: 'ag-owner' }),
+      'plain text mentioning {"sessionId":"not-a-person"}',
+    )
+  staged
+    .prepare(
+      `INSERT INTO page_revisions (record_id, version, op, actor_kind, actor_id, actor_name, session_id, title, fields_json, changes_json, created_at, updated_at)
+       VALUES ('p1', 1, 'fields', 'agent', 'ag-rev-1', 'RevBot', 'ag-rev-1', 'Title', ?, ?, 1000, 1000)`,
+    )
+    .run(
+      JSON.stringify({
+        createdBy: { kind: 'agent', name: 'RevBot', sessionId: 'ag-rev-1' },
+        rawNote: 'keep "sessionId":"prose" intact',
+      }),
+      JSON.stringify([
+        { field: 'assignee', after: { kind: 'agent', name: 'Worker', sessionId: 'ag-worker' } },
+      ]),
+    )
+
+  migrateBiu(staged)
+  assert.equal(getSchemaVersion(staged), LATEST_BIU_SCHEMA)
+
+  for (const tbl of ['content_turns', 'page_revisions', 'session_execution_leases']) {
+    const cols = tableColumnNames(staged, tbl)
+    assert.equal(cols.includes('agent_id'), true, `${tbl} must have agent_id`)
+    assert.equal(cols.includes('session_id'), false, `${tbl} must not have session_id`)
+  }
+
+  const indexes = new Set(
+    (staged.prepare(`SELECT name FROM sqlite_master WHERE type = 'index'`).all() as Array<{ name: string }>).map(
+      (r) => r.name,
+    ),
+  )
+  assert.equal(indexes.has('idx_content_turns_agent'), true)
+  assert.equal(indexes.has('idx_content_turns_session'), false)
+
+  const ctRow = staged.prepare('SELECT agent_id FROM content_turns WHERE id = ?').get('ct-1') as { agent_id: string }
+  assert.equal(ctRow.agent_id, 'ag-turn-1')
+  const leaseRow = staged
+    .prepare('SELECT agent_id FROM session_execution_leases WHERE lease_id = ?')
+    .get('lease-1') as { agent_id: string }
+  assert.equal(leaseRow.agent_id, 'ag-lease-1')
+
+  const metaRow = staged
+    .prepare(`SELECT created_by_json, updated_by_json FROM record_meta WHERE collection = '/pages' AND record_id = 'p1'`)
+    .get() as { created_by_json: string; updated_by_json: string }
+  assert.deepEqual(JSON.parse(metaRow.created_by_json), { kind: 'agent', name: 'Bot', agentId: 'ag-creator' })
+  assert.deepEqual(JSON.parse(metaRow.updated_by_json), [
+    { kind: 'agent', name: 'Bot', agentId: 'ag-updater' },
+    { kind: 'user', name: 'Alice', accountId: 'u1' },
+  ])
+
+  const taskRow = staged
+    .prepare(`SELECT creator_json, assignee_json FROM tasks WHERE id = 't-1'`)
+    .get() as { creator_json: string; assignee_json: string }
+  assert.deepEqual(JSON.parse(taskRow.creator_json), { kind: 'agent', name: 'Planner', agentId: 'ag-planner' })
+  assert.deepEqual(JSON.parse(taskRow.assignee_json), { kind: 'agent', name: 'Worker', agentId: 'ag-worker' })
+
+  const tagValRow = staged
+    .prepare(`SELECT tag_json FROM tag_record_values WHERE collection = '/pages' AND record_id = 'p1'`)
+    .get() as { tag_json: string }
+  assert.deepEqual(JSON.parse(tagValRow.tag_json), {
+    tags: ['tag-1'],
+    values: {
+      'tag-1': {
+        owner: { kind: 'agent', name: 'OwnerBot', agentId: 'ag-owner' },
+        note: 'literal prose mentioning "sessionId":"keep-me"',
+      },
+    },
+  })
+
+  const attrOwner = staged
+    .prepare(`SELECT val_text FROM tag_attr_index WHERE collection = '/pages' AND field_key = 'owner' AND record_id = 'p1'`)
+    .get() as { val_text: string }
+  assert.deepEqual(JSON.parse(attrOwner.val_text), { kind: 'agent', name: 'OwnerBot', agentId: 'ag-owner' })
+  const attrNote = staged
+    .prepare(`SELECT val_text FROM tag_attr_index WHERE collection = '/pages' AND field_key = 'note' AND record_id = 'p1'`)
+    .get() as { val_text: string }
+  assert.equal(attrNote.val_text, 'plain text mentioning {"sessionId":"not-a-person"}')
+
+  const revRow = staged
+    .prepare(`SELECT agent_id, fields_json, changes_json FROM page_revisions WHERE record_id = 'p1' AND version = 1`)
+    .get() as { agent_id: string; fields_json: string; changes_json: string }
+  assert.equal(revRow.agent_id, 'ag-rev-1')
+  assert.deepEqual(JSON.parse(revRow.fields_json), {
+    createdBy: { kind: 'agent', name: 'RevBot', agentId: 'ag-rev-1' },
+    rawNote: 'keep "sessionId":"prose" intact',
+  })
+  assert.deepEqual(JSON.parse(revRow.changes_json), [
+    { field: 'assignee', after: { kind: 'agent', name: 'Worker', agentId: 'ag-worker' } },
+  ])
+
   staged.close()
 })

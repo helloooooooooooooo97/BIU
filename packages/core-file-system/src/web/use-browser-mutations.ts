@@ -241,13 +241,10 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       }
       const cornerEl =
         typeof document === 'undefined' ? null : document.querySelector('[data-testid="brand-corner-mascot"]')
-      const cornerAgentId = String(
-        cornerEl?.getAttribute('data-agent-id') ?? cornerEl?.getAttribute('data-session-id') ?? '',
-      ).trim()
+      const cornerAgentId = String(cornerEl?.getAttribute('data-agent-id') ?? '').trim()
       const actionRes = await readJson<{
-        result?: { agentId?: string; sessionId?: string }
+        result?: { agentId?: string }
         agentId?: string
-        sessionId?: string
       }>('/api/db/action', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -265,9 +262,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       await reload({ force: true })
       flashNotice?.(fsT('mutation.actionSuccess', { label: localizeBuiltinActionLabel(action.id, action.label) }))
       if (action.id === 'fork') {
-        const forkedAgentId = String(
-          actionRes?.result?.agentId ?? actionRes?.agentId ?? actionRes?.result?.sessionId ?? actionRes?.sessionId ?? '',
-        ).trim()
+        const forkedAgentId = String(actionRes?.result?.agentId ?? actionRes?.agentId ?? '').trim()
         if (forkedAgentId) {
           emitAppEvent(OPEN_SESSION_EVENT, { agentId: forkedAgentId })
         }

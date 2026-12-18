@@ -39,7 +39,7 @@ test('adoptTwoSqlite merges module sqlite files into biu + events', () => {
   assert.equal(page.title, 'Home')
   assert.equal(session.title, 'chat')
   const events = new DatabaseSync(join(dir, 'events.sqlite'))
-  const event = events.prepare('SELECT seq FROM events WHERE session_id = ?').get('s1') as { seq: number }
+  const event = events.prepare('SELECT seq FROM events WHERE agent_id = ?').get('s1') as { seq: number }
   events.close()
   assert.equal(event.seq, 1)
 })

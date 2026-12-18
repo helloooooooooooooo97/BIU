@@ -234,10 +234,10 @@ test('automatically migrates legacy single-DB workspace rows losslessly into per
       await store.attachAsAsync(wsA.id, '/agents', 'ag-a', alice.id)
       await store.attachAsAsync(wsB.id, '/agents', 'ag-b', alice.id)
       legacyEventsDb
-        .prepare('INSERT INTO events (session_id, seq, ts, type, event_json) VALUES (?, ?, ?, ?, ?)')
+        .prepare('INSERT INTO events (agent_id, seq, ts, type, event_json) VALUES (?, ?, ?, ?, ?)')
         .run('ag-a', 0, 100, 'user/message', JSON.stringify({ type: 'user/message', seq: 0, ts: 100, text: 'hi A', kind: 'wake' }))
       legacyEventsDb
-        .prepare('INSERT INTO events (session_id, seq, ts, type, event_json) VALUES (?, ?, ?, ?, ?)')
+        .prepare('INSERT INTO events (agent_id, seq, ts, type, event_json) VALUES (?, ?, ?, ?, ?)')
         .run('ag-b', 0, 200, 'user/message', JSON.stringify({ type: 'user/message', seq: 0, ts: 200, text: 'hi B', kind: 'wake' }))
 
       // Channels

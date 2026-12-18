@@ -273,7 +273,7 @@ export async function removeMemberAsync(
     await tx.execute(
       `DELETE FROM session_execution_leases
        WHERE account_id = ?
-         AND session_id IN (
+         AND agent_id IN (
            SELECT record_id FROM resource_policies
            WHERE workspace_id = ? AND collection = '/agents'
          )`,
