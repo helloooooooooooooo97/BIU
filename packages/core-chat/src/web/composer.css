@@ -318,6 +318,85 @@ html:not(.dark) .composer-plus {
   padding: 4px;
 }
 
+.composer-model-flyout.is-acp {
+  width: 224px;
+}
+
+.composer-acp-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: var(--biu-radius-full);
+  background: #a1a1aa;
+}
+
+.composer-acp-dot.is-ready {
+  background: #10b981;
+}
+
+.composer-acp-dot.is-npx {
+  background: #3b82f6;
+}
+
+.composer-acp-dot.is-missing {
+  background: #a1a1aa;
+}
+
+.composer-acp-install {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: var(--biu-stroke-width) solid var(--biu-color-border);
+  padding: 8px 10px;
+  background: var(--biu-color-bg-subtle);
+}
+
+.composer-acp-install-title {
+  color: var(--biu-color-text-muted);
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-medium);
+}
+
+.composer-acp-install-cmd {
+  display: block;
+  overflow-x: auto;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: 6px;
+  background: var(--biu-color-bg);
+  padding: 5px 7px;
+  color: var(--biu-color-text);
+  font-family: var(--biu-font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.composer-acp-install-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.composer-acp-install-btn {
+  flex: 1;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: 6px;
+  background: var(--biu-color-bg);
+  padding: 4px 8px;
+  color: var(--biu-color-text);
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-medium);
+  cursor: pointer;
+}
+
+.composer-acp-install-btn:hover {
+  background: var(--biu-color-bg-hover);
+}
+
+.composer-acp-install-btn.is-subtle {
+  color: var(--biu-color-text-muted);
+}
+
 .composer-model-search {
   display: flex;
   align-items: center;

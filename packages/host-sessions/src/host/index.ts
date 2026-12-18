@@ -254,13 +254,20 @@ export class SessionsService extends Service {
       const nextAcp = updated.config?.acp
       const runtimeDisabled = updated.config?.runtime !== 'acp'
       const acpCleared = patch.acp === null || !nextAcp
-      const acpProcessChanged =
+      const commandOrEnvChanged =
         Boolean(prevAcp && nextAcp) &&
         (prevAcp!.command !== nextAcp!.command ||
           JSON.stringify(prevAcp!.args ?? []) !== JSON.stringify(nextAcp!.args ?? []) ||
-          JSON.stringify(prevAcp!.env ?? {}) !== JSON.stringify(nextAcp!.env ?? []) ||
-          (prevAcp!.model ?? '') !== (nextAcp!.model ?? ''))
-      if (runtimeDisabled || acpCleared || acpProcessChanged) {
+          JSON.stringify(prevAcp!.env ?? {}) !== JSON.stringify(nextAcp!.env ?? ''))
+      const modelChanged = Boolean(prevAcp && nextAcp) && (prevAcp!.model ?? '') !== (nextAcp!.model ?? '')
+      if (runtimeDisabled || acpCleared || commandOrEnvChanged) {
+        this.ctx.agentLoop?.disposeAcpSession?.(id)
+      } else if (modelChanged && nextAcp?.model) {
+        const switched = await this.ctx.agentLoop?.setAcpModel?.(id, nextAcp.model)
+        if (!switched) {
+          this.ctx.agentLoop?.disposeAcpSession?.(id)
+        }
+      } else if (modelChanged) {
         this.ctx.agentLoop?.disposeAcpSession?.(id)
       }
     }

@@ -59,6 +59,18 @@ export const SessionRowMascot = memo(function SessionRowMascot({
   )
 })
 
+function acpRowBadgeLabel(item: SessionListItem): string {
+  if (item.runtime !== 'acp' || !item.acp?.command) return ''
+  const preset = item.acp.preset?.toLowerCase()
+  if (preset === 'gemini') return 'Gemini'
+  if (preset === 'claude-code') return 'Claude'
+  if (preset === 'codex') return 'Codex'
+  if (preset === 'cursor') return 'Cursor'
+  if (preset === 'agy') return 'agy'
+  if (preset === 'opencode') return 'OpenCode'
+  return item.acp.command.split(/[\\/]/).pop() ?? 'ACP'
+}
+
 export const SessionRow = memo(function SessionRow({
   item,
   active,
@@ -96,8 +108,19 @@ export const SessionRow = memo(function SessionRow({
   const pinned = Boolean(item.pinned)
   const displayTitle = localizeSessionMascotTitle(item.title, item.mascot, locale) || item.title
   const timeLabel = showTime && locale ? formatSessionTime(item.updatedAt) : ''
+  const acpBadge = acpRowBadgeLabel(item)
   const label = (
-    <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{displayTitle}</span>
+    <span className="sidebar-label flex min-w-0 flex-1 items-center gap-1.5 truncate font-medium">
+      <span className="min-w-0 truncate">{displayTitle}</span>
+      {acpBadge ? (
+        <span
+          className="shrink-0 rounded border border-(--biu-color-border) px-1 py-0.5 text-[10px] font-medium leading-none text-(--biu-color-text-subtle)"
+          data-testid="sidebar-session-acp-badge"
+        >
+          {acpBadge}
+        </span>
+      ) : null}
+    </span>
   )
   const timeNode = timeLabel ? (
     <span

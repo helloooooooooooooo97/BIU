@@ -57,11 +57,15 @@ interface SessionConfigFields {
 interface AcpPresetOption {
   id: string
   label: string
+  shortLabel?: string
   command: string
   args: string[]
   commandLine: string
   note: string
   available: boolean
+  installedNative?: boolean
+  viaNpx?: boolean
+  installCommand?: string
   resolvedPath?: string
 }
 
@@ -668,7 +672,11 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                                   >
                                     <span
                                       className={`inline-block size-1.5 rounded-full ${
-                                        preset.available ? 'bg-emerald-500' : 'bg-zinc-400'
+                                        preset.installedNative
+                                          ? 'bg-emerald-500'
+                                          : preset.available
+                                            ? 'bg-blue-500'
+                                            : 'bg-zinc-400'
                                       }`}
                                     />
                                     <span>{preset.label}</span>

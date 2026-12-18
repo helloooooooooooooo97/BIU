@@ -448,9 +448,6 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           inspector?: SessionConfig['inspector'] | null
         },
       )
-      if ('runtime' in patch || 'acp' in patch) {
-        ctx.agentLoop?.disposeAcpSession?.(route.params.id)
-      }
       const resolved = chat.resolveEffective(record.id)
       route.send(200, {
         id: record.id,
@@ -537,6 +534,8 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           ...(createdBy ? { createdBy } : {}),
           ...(item.config?.inspector ? { inspector: item.config.inspector } : {}),
           ...(item.config?.goal ? { goal: item.config.goal } : {}),
+          ...(item.config?.runtime === 'acp' ? { runtime: 'acp' as const } : {}),
+          ...(item.config?.acp ? { acp: item.config.acp } : {}),
         }
       }),
     })

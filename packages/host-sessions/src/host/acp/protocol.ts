@@ -183,6 +183,16 @@ export class AcpStdioClient {
           '未找到 ACP 命令「gemini」，请先安装 @google/gemini-cli（npm i -g @google/gemini-cli），或将 ACP 启动命令改为 npx -y @google/gemini-cli --acp',
         )
       }
+      if (command === 'agy') {
+        throw new Error(
+          '未找到 ACP 命令「agy」，请先安装 Antigravity CLI（curl -fsSL https://antigravity.google/cli/install.sh | bash），并运行 agy acp --login 登录',
+        )
+      }
+      if (command === 'cursor-agent' || command === 'agent') {
+        throw new Error(
+          '未找到 Cursor CLI（cursor-agent / agent），请先安装：curl https://cursor.com/install -fsS | bash',
+        )
+      }
       throw new Error(`未找到 ACP 命令「${command}」，请确认已在本地安装并加入 PATH`)
     }
     this.resolvedCommand = resolved

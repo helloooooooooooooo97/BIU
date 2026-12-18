@@ -82,7 +82,16 @@ rl.on('line', (line) => {
     send({
       jsonrpc: '2.0',
       id: msg.id,
-      result: { sessionId: 'gemini-sess-' + seq },
+      result: {
+        sessionId: 'gemini-sess-' + seq,
+        models: {
+          currentModelId: currentModel,
+          availableModels: [
+            { modelId: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
+            { modelId: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
+          ],
+        },
+      },
     });
     return;
   }
@@ -328,9 +337,11 @@ describe('ACP command parsing, presets & permission helpers', () => {
     )
   })
 
-  it('infers presets including Gemini CLI (direct and npx) and builds configs', async () => {
+  it('infers presets including Gemini CLI, Claude Code, Codex, Cursor and builds configs', async () => {
     assert.equal(inferAcpPreset('gemini', ['--acp']), 'gemini')
     assert.equal(inferAcpPreset('npx', ['-y', '@google/gemini-cli', '--acp']), 'gemini')
+    assert.equal(inferAcpPreset('cursor-agent', ['acp']), 'cursor')
+    assert.equal(inferAcpPreset('/Users/me/.local/bin/agent', ['acp']), 'cursor')
     assert.equal(inferAcpPreset('/usr/local/bin/agy', ['acp']), 'agy')
     assert.equal(inferAcpPreset('npx', ['-y', '@zed-industries/claude-code-acp']), 'claude-code')
     assert.equal(inferAcpPreset('npx', ['-y', '@zed-industries/codex-acp']), 'codex')
@@ -339,11 +350,25 @@ describe('ACP command parsing, presets & permission helpers', () => {
       command: 'gemini',
       args: ['--acp'],
     })
-    assert.equal(ACP_PRESETS[0]?.id, 'gemini')
+    assert.deepEqual(buildAcpConfigFromPreset('cursor'), {
+      preset: 'cursor',
+      command: 'cursor-agent',
+      args: ['acp'],
+    })
+    assert.deepEqual(
+      ACP_PRESETS.slice(0, 5).map((p) => p.id),
+      ['gemini', 'claude-code', 'codex', 'cursor', 'agy'],
+    )
+    const agyPreset = ACP_PRESETS.find((p) => p.id === 'agy')
+    assert.match(agyPreset?.installCommand ?? '', /antigravity\.google\/cli\/install\.sh/)
 
     const presets = await listAcpPresetsWithAvailability()
     assert.equal(presets.length, ACP_PRESETS.length)
-    assert.equal(presets[0]?.commandLine, 'gemini --acp')
+    const gemini = presets.find((p) => p.id === 'gemini')
+    assert.ok(gemini)
+    // 本机有 npx 时即使未全局安装 gemini，也会自动回落到 npx -y @google/gemini-cli --acp
+    assert.equal(gemini.available, true)
+    assert.ok(gemini.commandLine === 'gemini --acp' || gemini.commandLine === 'npx -y @google/gemini-cli --acp')
   })
 
   it('picks allow/reject ACP permission options accurately', () => {
@@ -370,9 +395,9 @@ describe('ACP stdio protocol client & probeAcpAgent', () => {
     assert.match(res.detail, /Gemini CLI/)
   })
 
-  it('returns actionable install hint when gemini binary is missing', async () => {
-    const client = new AcpStdioClient({ command: 'gemini', args: ['--acp'], env: { PATH: '' } })
-    await assert.rejects(() => client.initialize({ timeoutMs: 2000 }), /@google\/gemini-cli/)
+  it('returns actionable install hint when ACP binary is missing', async () => {
+    const client = new AcpStdioClient({ command: 'biu-nonexistent-acp-cli-xyz', args: ['--acp'], env: { PATH: '' } })
+    await assert.rejects(() => client.initialize({ timeoutMs: 2000 }), /未找到 ACP 命令/)
   })
 })
 
@@ -415,7 +440,17 @@ describe('AcpAgentRunner, AcpSessionPool & AgentLoopService integration', () => 
       assert.equal(finishedEvents[0]?.agentId, 'agent-acp-1')
       assert.equal(statusEvents.at(-1)?.status, 'idle')
 
-      // 第二轮复用同一个子进程与同一个 remoteSessionId
+      // 第二轮复用同一个子进程与同一个 remoteSessionId，并捕获上报的子模型列表
+      const models = pool.getModels('agent-acp-1')
+      assert.ok(models)
+      assert.equal(models.currentModelId, 'gemini-2.5-flash')
+      assert.equal(models.availableModels.length, 2)
+
+      // 原地切换子模型不重启进程，仍沿用同一个 remoteSessionId
+      const switched = await pool.setModel('agent-acp-1', 'gemini-2.5-pro')
+      assert.equal(switched, true)
+      assert.equal(pool.getModels('agent-acp-1')?.currentModelId, 'gemini-2.5-pro')
+
       const ac2 = new AbortController()
       const runner2 = new AcpAgentRunner(ctx, pool, 'agent-acp-1', ac2.signal)
       const turn2 = await runner2.run([{ id: 'm2', kind: 'wake', text: 'second turn' }])

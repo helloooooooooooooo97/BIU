@@ -29,4 +29,9 @@ export {
   type AcpSpawnOptions,
 } from './protocol.ts'
 
-export { AcpAgentRunner, AcpSessionPool } from './runner.ts'
+export {
+  AcpAgentRunner,
+  AcpSessionPool,
+  type AcpModelCatalog,
+  type AcpModelOption,
+} from './runner.ts'
