@@ -203,7 +203,11 @@ BEGIN
       SELECT 1 FROM information_schema.columns
       WHERE table_schema = ${schemaLit} AND table_name = tbl AND column_name = 'agent_id'
     ) THEN
-      EXECUTE format('ALTER TABLE %I.%I RENAME COLUMN session_id TO agent_id', ${schemaLit}, tbl);
+      BEGIN
+        EXECUTE format('ALTER TABLE %I.%I RENAME COLUMN session_id TO agent_id', ${schemaLit}, tbl);
+      EXCEPTION
+        WHEN undefined_column OR duplicate_column THEN NULL;
+      END;
     END IF;
   END LOOP;
 
