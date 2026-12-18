@@ -3605,7 +3605,7 @@ test('list with columns skips shareRole decorate', async () => {
   assert.equal(full.items[0]?.shareRole, '管理')
 })
 
-test('spec.list query keeps tag and session filters and drops group filters', () => {
+test('spec.list query keeps tag and agent filters and drops group filters', () => {
   assert.deepEqual(specListQuery({ q: 'hi', trash: true, ids: ['a'], filter: { status: 'open', $scope: 'personal' } }), {
     q: 'hi',
     trash: true,
@@ -3613,7 +3613,6 @@ test('spec.list query keeps tag and session filters and drops group filters', ()
   })
   assert.deepEqual(specListQuery({ filter: { tagId: 'work', status: 'open' } }), { filter: { tagId: 'work' } })
   assert.deepEqual(specListQuery({ filter: { agentId: 's1' } }), { filter: { agentId: 's1' } })
-  assert.deepEqual(specListQuery({ filter: { sessionId: 's1' } }), { filter: { agentId: 's1' } })
 })
 
 test('concurrent lists share a scan even when spec.list is synchronous', async () => {

@@ -204,11 +204,11 @@ describe('PostgreSQL 16 Full-Stack Async Storage Engine & Hard Cloud/Desktop Sep
 
           // 5. Events schema isolation
           await evA.execute(
-            'INSERT INTO events (session_id, seq, ts, type, event_json) VALUES ($1, $2, $3, $4, $5)',
+            'INSERT INTO events (agent_id, seq, ts, type, event_json) VALUES ($1, $2, $3, $4, $5)',
             ['sess-1', 0, now, 'user/message', JSON.stringify({ text: 'hello from wsA' })],
           )
-          const evRowsA = await evA.query<{ session_id: string }>('SELECT session_id FROM events WHERE session_id = $1', ['sess-1'])
-          const evRowsB = await evB.query<{ session_id: string }>('SELECT session_id FROM events WHERE session_id = $1', ['sess-1'])
+          const evRowsA = await evA.query<{ agent_id: string }>('SELECT agent_id FROM events WHERE agent_id = $1', ['sess-1'])
+          const evRowsB = await evB.query<{ agent_id: string }>('SELECT agent_id FROM events WHERE agent_id = $1', ['sess-1'])
           assert.equal(evRowsA.length, 1)
           assert.equal(evRowsB.length, 0)
 

@@ -484,7 +484,7 @@ test('cancel arriving while job is queued or awaiting session lock aborts queued
   assert.deepEqual(sentPrompts, ['fresh-turn-after-cancel'], 'job cancelled while awaiting lock must never run')
 })
 
-test('deserializes legacy in-flight Redis job JSON with sessionId defensively and replies with agentId', async () => {
+test('ignores Redis job payloads missing agentId (no legacy sessionId fallback) and processes canonical agentId jobs', async () => {
   const broker = new MockRedisBroker()
   const workerCtx = new Context()
   const seenAgentIds: string[] = []
@@ -494,7 +494,7 @@ test('deserializes legacy in-flight Redis job JSON with sessionId defensively an
       agentId: id,
       send: async (prompt: string) => {
         seenAgentIds.push(id)
-        return { text: `legacy-ok:${prompt}`, steps: [1] }
+        return { text: `ok:${prompt}`, steps: [1] }
       },
       cancel: () => {},
     }),
@@ -502,34 +502,43 @@ test('deserializes legacy in-flight Redis job JSON with sessionId defensively an
 
   await workerCtx.plugin(redisDispatchPlugin, {
     url: 'redis://mock:6379',
-    prefix: 'legacy-compat:',
+    prefix: 'strict-agent:',
     workerEnabled: true,
     createClient: broker.createClient,
   })
   cleanups.push(() => workerCtx.fiber.dispose())
 
   const client = broker.createClient()
-  const jobId = 'legacy-job-1'
-  const replyCh = `legacy-compat:dispatch:reply:${jobId}`
+  const canonicalJobId = 'canonical-job-1'
+  const replyCh = `strict-agent:dispatch:reply:${canonicalJobId}`
   const replyPromise = new Promise<string>((resolve) => {
     client.on('message', (ch: string, raw: string) => {
       if (ch === replyCh) resolve(raw)
     })
   })
   await client.subscribe(replyCh)
-  // Push legacy job JSON containing only `sessionId`
+  // Push a payload with only legacy `sessionId` (must be skipped) followed by a canonical `agentId` job
   await client.lpush(
-    'legacy-compat:dispatch:queue',
+    'strict-agent:dispatch:queue',
     JSON.stringify({
-      jobId,
+      jobId: 'legacy-ignored-1',
       sessionId: 'agent-legacy-42',
-      prompt: 'hello legacy',
+      prompt: 'should be ignored',
+      enqueuedAt: Date.now(),
+    }),
+  )
+  await client.lpush(
+    'strict-agent:dispatch:queue',
+    JSON.stringify({
+      jobId: canonicalJobId,
+      agentId: 'agent-canonical-99',
+      prompt: 'hello canonical',
       enqueuedAt: Date.now(),
     }),
   )
 
   const reply = JSON.parse(await replyPromise) as { ok: boolean; result?: { text: string; agentId: string; steps?: number } }
   assert.equal(reply.ok, true)
-  assert.deepEqual(reply.result, { text: 'legacy-ok:hello legacy', agentId: 'agent-legacy-42', steps: 1 })
-  assert.deepEqual(seenAgentIds, ['agent-legacy-42'])
+  assert.deepEqual(reply.result, { text: 'ok:hello canonical', agentId: 'agent-canonical-99', steps: 1 })
+  assert.deepEqual(seenAgentIds, ['agent-canonical-99'])
 })

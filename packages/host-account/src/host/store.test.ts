@@ -1201,21 +1201,21 @@ test('R2 authz hardening: shareWithAccount enforces allowExternalShare, listPubl
 
   // 3. removeMember deletes session_execution_leases ONLY for workspace sessions, preserving leases in other workspaces
   await driver.execute(
-    `INSERT INTO session_execution_leases (session_id, account_id, lease_id, executor_id, expires_at, created_at)
+    `INSERT INTO session_execution_leases (agent_id, account_id, lease_id, executor_id, expires_at, created_at)
      VALUES (?, ?, ?, ?, ?, ?)`,
     ['ag-ws-a', bob.id, 'lease-a', 'exec-1', 999_999, 100],
   )
   await driver.execute(
-    `INSERT INTO session_execution_leases (session_id, account_id, lease_id, executor_id, expires_at, created_at)
+    `INSERT INTO session_execution_leases (agent_id, account_id, lease_id, executor_id, expires_at, created_at)
      VALUES (?, ?, ?, ?, ?, ?)`,
     ['ag-ws-b', bob.id, 'lease-b', 'exec-1', 999_999, 100],
   )
 
   await collab.removeMemberAsync(ada.id, wsA.id, bob.id)
   const remainingLeases = (
-    await driver.query<{ session_id: string }>('SELECT session_id FROM session_execution_leases WHERE account_id = ?', [
+    await driver.query<{ agent_id: string }>('SELECT agent_id FROM session_execution_leases WHERE account_id = ?', [
       bob.id,
     ])
-  ).map((r) => r.session_id)
+  ).map((r) => r.agent_id)
   assert.deepEqual(remainingLeases, ['ag-ws-b'])
 })

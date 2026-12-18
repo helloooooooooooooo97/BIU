@@ -999,11 +999,10 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     const payload = raw as {
       messages?: ChatMessage[]
       agentId?: string
-      sessionId?: string
       text?: string
       locale?: string
     }
-    const targetAgentId = payload?.agentId ?? payload?.sessionId
+    const targetAgentId = payload?.agentId
     if (targetAgentId && !(await requireManageableSession(targetAgentId, route))) {
       return
     }

@@ -817,7 +817,7 @@ test('every split pane shows a direct close × button that closes the pane, and 
   localStorage.clear()
 })
 
-test('follow mode does not bounce URL back to stale sessionId while switching agents via sidebar link', async () => {
+test('follow mode does not bounce URL back to stale agentId while switching agents via sidebar link', async () => {
   localStorage.clear()
   setWorkbenchMode('follow')
   const navigated: Array<{ to: string; replace?: boolean }> = []
@@ -873,7 +873,7 @@ test('follow mode does not bounce URL back to stale sessionId while switching ag
   navigated.length = 0
 
   // Simulate clicking another agent in the left sidebar: URL updates to /agents/s-2
-  // before parent AppShell's sessionView.applyRoute updates sessionId from s-1 to s-2.
+  // before parent AppShell's sessionView.applyRoute updates agentId from s-1 to s-2.
   view.rerender(
     <SessionInspector
       open

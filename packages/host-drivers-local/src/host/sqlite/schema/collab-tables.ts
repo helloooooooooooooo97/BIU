@@ -175,7 +175,7 @@ CREATE TABLE IF NOT EXISTS workspace_place (
 );
 CREATE INDEX IF NOT EXISTS workspace_place_place ON workspace_place(place);
 CREATE TABLE IF NOT EXISTS session_execution_leases (
-  session_id TEXT PRIMARY KEY,
+  agent_id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL,
   lease_id TEXT NOT NULL UNIQUE,
   executor_id TEXT NOT NULL,

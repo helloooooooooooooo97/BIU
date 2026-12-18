@@ -38,18 +38,11 @@ export class SessionChunkCoalescer {
       return
     }
     const rec = payload as Record<string, unknown>
-    const agentId =
-      typeof rec.agentId === 'string' && rec.agentId
-        ? rec.agentId
-        : typeof rec.sessionId === 'string'
-          ? rec.sessionId
-          : ''
-    const normalizedPayload =
-      agentId && !(typeof rec.agentId === 'string' && rec.agentId) ? { ...rec, agentId } : rec
+    const agentId = typeof rec.agentId === 'string' ? rec.agentId : ''
     const ev = rec.event && typeof rec.event === 'object' ? (rec.event as Record<string, unknown>) : null
     if (!agentId || !ev || ev.type !== 'assistant/chunk' || typeof ev.text !== 'string' || coalesceMs <= 0) {
       if (agentId) this.flush(agentId)
-      this.dispatchBroadcast('session', normalizedPayload)
+      this.dispatchBroadcast('session', rec)
       return
     }
     const wsId = (typeof rec.workspaceId === 'string' ? rec.workspaceId : '') || currentRequestWorkspaceId()
@@ -70,7 +63,7 @@ export class SessionChunkCoalescer {
     }, coalesceMs)
     timer.unref?.()
     this.sessionChunkBuffers.set(agentId, {
-      payload: normalizedPayload,
+      payload: rec,
       event: {
         type: 'assistant/chunk',
         text: ev.text,

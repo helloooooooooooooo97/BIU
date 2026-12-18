@@ -19,7 +19,7 @@ export type SessionEvent = {
       type: 'user/message'
       text: string
       kind?: string
-      sender?: MessageSender | { type: 'session'; agentId?: string; sessionId: string }
+      sender?: MessageSender
       images?: Array<{ name: string; mime: string; url: string }>
     }
   | {
@@ -118,7 +118,7 @@ export type ChatNode =
       ts?: number
       images?: Array<{ name: string; mime: string; url: string }>
       /** 缺省 / user = 真人；session / agent = Live 等其它代理派工 */
-      sender?: { type: 'user' } | { type: 'session'; agentId: string } | { type: 'agent'; agentId: string }
+      sender?: MessageSender
     }
   | {
       id: string
@@ -163,14 +163,11 @@ export interface DerivedMessage {
   tool_call_id?: string
 }
 
-function normalizeUserSender(
-  sender: Extract<SessionEvent, { type: 'user/message' }>['sender'],
-): Extract<ChatNode, { kind: 'user' }>['sender'] {
+function normalizeUserSender(sender: MessageSender | undefined): MessageSender | undefined {
   if (!sender) return undefined
   if (sender.type === 'user') return { type: 'user' }
   if (sender.type === 'agent') return { type: 'agent', agentId: sender.agentId }
-  const agentId = sender.agentId ?? sender.sessionId
-  return agentId ? { type: 'session', agentId } : undefined
+  return sender.agentId ? { type: 'session', agentId: sender.agentId } : undefined
 }
 
 export function projectNodes(events: SessionEvent[]): ChatNode[] {

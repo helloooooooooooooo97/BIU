@@ -21,7 +21,7 @@ export function sanitizeLiveUiContext(raw: unknown): LiveUiContext | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const src = raw as Record<string, unknown>
   const next: LiveUiContext = {}
-  const agentId = clip(src.agentId ?? src.sessionId, 80)
+  const agentId = clip(src.agentId, 80)
   const sessionTitle = clip(src.sessionTitle, 80)
   const route = clip(src.route, 240)
   const inspectorTab = clip(src.inspectorTab, 160)

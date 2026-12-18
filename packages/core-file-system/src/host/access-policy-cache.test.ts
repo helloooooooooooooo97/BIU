@@ -238,28 +238,28 @@ describe('DatabaseAccessPolicy multi-tenant bounded LRU caches', () => {
 })
 
 describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
-  it('actorCacheKey distinguishes agent sessionId, mcp credentialId, scope, and canonical roomContext', () => {
+  it('actorCacheKey distinguishes agent agentId, mcp credentialId, scope, and canonical roomContext', () => {
     const accKey = actorCacheKey({ type: 'account', accountId: 'ada', workspaceId: 'ws-1' })
     const agentS1 = actorCacheKey({
       type: 'agent',
       accountId: 'ada',
       delegatedBy: 'ada',
       workspaceId: 'ws-1',
-      sessionId: 'sess-1',
+      agentId: 'sess-1',
     })
     const agentS2 = actorCacheKey({
       type: 'agent',
       accountId: 'ada',
       delegatedBy: 'ada',
       workspaceId: 'ws-1',
-      sessionId: 'sess-2',
+      agentId: 'sess-2',
     })
     const agentRoomDeny = actorCacheKey({
       type: 'agent',
       accountId: 'ada',
       delegatedBy: 'ada',
       workspaceId: 'ws-1',
-      sessionId: 'sess-1',
+      agentId: 'sess-1',
       roomContext: {
         channelId: 'ch-1',
         denyPersonal: true,
@@ -272,7 +272,7 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
       accountId: 'ada',
       delegatedBy: 'ada',
       workspaceId: 'ws-1',
-      sessionId: 'sess-1',
+      agentId: 'sess-1',
       roomContext: {
         channelId: 'ch-1',
         denyPersonal: true,
@@ -285,7 +285,7 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
       accountId: 'ada',
       delegatedBy: 'ada',
       workspaceId: 'ws-1',
-      sessionId: 'sess-1',
+      agentId: 'sess-1',
       roomContext: {
         channelId: 'ch-1',
         denyPersonal: true,
@@ -324,7 +324,7 @@ describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
         accountId: 'ada',
         delegatedBy: 'ada',
         workspaceId: 'ws-1',
-        sessionId: 'sess-1',
+        agentId: 'sess-1',
       }),
       true,
     )

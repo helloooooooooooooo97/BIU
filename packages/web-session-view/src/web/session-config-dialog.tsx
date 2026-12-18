@@ -164,8 +164,8 @@ async function fetchSessionInspectorPayload(
       params: { id: agentId },
     })
     if (!res.ok) return { ok: false, error: `Error: HTTP ${res.status}` }
-    const raw = res.data as unknown as InspectorPayload & { sessionId?: string }
-    return { ok: true, body: { ...raw, agentId: raw.agentId ?? raw.sessionId ?? agentId } }
+    const raw = res.data as unknown as InspectorPayload
+    return { ok: true, body: { ...raw, agentId: raw.agentId ?? agentId } }
   } catch (err) {
     return { ok: false, error: String(err) }
   }

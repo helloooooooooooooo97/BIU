@@ -94,8 +94,7 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput, opts?:
   const llm = getLlmPort(ctx)
 
   if (!chat?.resolveLlm || !llm?.forConfig) throw new Error('模型未就绪')
-  const rawAgentId = input.agentId ?? (input as { sessionId?: string }).sessionId
-  const agentId = String(rawAgentId ?? '').trim() || undefined
+  const agentId = String(input.agentId ?? '').trim() || undefined
   if (getRuntimeCapabilities().isMultiTenant) {
     const accountId = currentAccountId().trim()
     if (!accountId) throw inlineEditHttpError('需要登录后才能使用原地编辑', 401)

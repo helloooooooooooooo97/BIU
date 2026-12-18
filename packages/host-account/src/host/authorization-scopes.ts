@@ -28,7 +28,7 @@ export async function resolveCurrentActorAsync(
       accountId,
       delegatedBy: delegated.delegatedBy || accountId,
       workspaceId,
-      sessionId: delegated.actorId,
+      agentId: delegated.actorId,
       invokerId: delegated.invokerId,
       ...(delegated.roomContext ? { roomContext: delegated.roomContext } : {}),
       ...(delegated.maxRole || delegated.allowedCollections
@@ -189,7 +189,7 @@ export async function evaluateDelegatedActorAsync(
     if (!invoked.allowed) return invoked
     effectiveRole = minRole([effectiveRole, invoked.effectiveRole]) ?? 'viewer'
   }
-  const scopeActorId = actor.type === 'agent' ? actor.sessionId : actor.credentialId
+  const scopeActorId = actor.type === 'agent' ? actor.agentId : actor.credentialId
   const storedScope = scopeActorId ? await deps.getActorScopeAsync(actor.workspaceId, actor.type, scopeActorId) : null
   const scopes = [storedScope, actor.scope].filter(Boolean) as ActorScopeRule[]
   const now = Date.now()

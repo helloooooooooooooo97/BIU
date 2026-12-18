@@ -118,6 +118,7 @@ export function resolvePgSchemasForSqlitePath(dbPath: string): PgResolvedSchemas
 
 export function buildPgEventsSchemaDdl(eventsSchema = 'events'): string {
   const qSchema = eventsSchema === 'events' ? 'events' : quotePgIdentifier(eventsSchema)
+  const schemaLit = `'${String(eventsSchema).replace(/'/g, "''")}'`
   return `
 CREATE SCHEMA IF NOT EXISTS ${qSchema};
 
@@ -132,16 +133,56 @@ CREATE TABLE IF NOT EXISTS ${qSchema}.workspace_shard_meta (
 );
 
 CREATE TABLE IF NOT EXISTS ${qSchema}.events (
-  session_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
   seq BIGINT NOT NULL,
   ts BIGINT NOT NULL,
   type TEXT NOT NULL,
   event_json TEXT NOT NULL DEFAULT '{}',
-  PRIMARY KEY (session_id, seq)
+  PRIMARY KEY (agent_id, seq)
 );
-CREATE INDEX IF NOT EXISTS events_session_seq ON ${qSchema}.events(session_id, seq);
-CREATE INDEX IF NOT EXISTS events_session_ts ON ${qSchema}.events(session_id, ts);
-CREATE INDEX IF NOT EXISTS events_type_session_ts ON ${qSchema}.events(type, session_id, ts DESC);
+DO $$
+DECLARE
+  ev_row RECORD;
+  ev_jb JSONB;
+  sender_jb JSONB;
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = ${schemaLit} AND table_name = 'events' AND column_name = 'session_id'
+  ) AND NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = ${schemaLit} AND table_name = 'events' AND column_name = 'agent_id'
+  ) THEN
+    EXECUTE format('ALTER TABLE %I.events RENAME COLUMN session_id TO agent_id', ${schemaLit});
+    EXECUTE format('DROP INDEX IF EXISTS %I.events_session_seq', ${schemaLit});
+    EXECUTE format('DROP INDEX IF EXISTS %I.events_session_ts', ${schemaLit});
+    EXECUTE format('DROP INDEX IF EXISTS %I.events_type_session_ts', ${schemaLit});
+    FOR ev_row IN EXECUTE format(
+      'SELECT agent_id, seq, event_json FROM %I.events WHERE type = ''user/message'' AND event_json LIKE ''%%"sessionId"%%''',
+      ${schemaLit}
+    ) LOOP
+      BEGIN
+        ev_jb := ev_row.event_json::jsonb;
+        IF jsonb_typeof(ev_jb) = 'object' AND jsonb_typeof(ev_jb -> 'sender') = 'object' AND (ev_jb -> 'sender') ? 'sessionId' THEN
+          sender_jb := ev_jb -> 'sender';
+          IF sender_jb ? 'agentId' THEN
+            sender_jb := sender_jb - 'sessionId';
+          ELSE
+            sender_jb := (sender_jb - 'sessionId') || jsonb_build_object('agentId', sender_jb -> 'sessionId');
+          END IF;
+          EXECUTE format('UPDATE %I.events SET event_json = $1 WHERE agent_id = $2 AND seq = $3', ${schemaLit})
+            USING jsonb_set(ev_jb, '{sender}', sender_jb)::text, ev_row.agent_id, ev_row.seq;
+        END IF;
+      EXCEPTION
+        WHEN invalid_text_representation THEN
+          NULL;
+      END;
+    END LOOP;
+  END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS events_agent_seq ON ${qSchema}.events(agent_id, seq);
+CREATE INDEX IF NOT EXISTS events_agent_ts ON ${qSchema}.events(agent_id, ts);
+CREATE INDEX IF NOT EXISTS events_type_agent_ts ON ${qSchema}.events(type, agent_id, ts DESC);
 `.trim()
 }
 
@@ -429,7 +470,7 @@ CREATE INDEX IF NOT EXISTS agents_updated_at ON agents(updated_at DESC, id DESC)
 CREATE INDEX IF NOT EXISTS agents_last_message_at ON agents(last_message_at DESC, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS session_execution_leases (
-  session_id TEXT PRIMARY KEY,
+  agent_id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL,
   lease_id TEXT NOT NULL UNIQUE,
   executor_id TEXT NOT NULL,
@@ -638,7 +679,7 @@ CREATE TABLE IF NOT EXISTS page_revisions (
   actor_kind TEXT NOT NULL DEFAULT 'user',
   actor_id TEXT NOT NULL DEFAULT '',
   actor_name TEXT NOT NULL DEFAULT '',
-  session_id TEXT NOT NULL DEFAULT '',
+  agent_id TEXT NOT NULL DEFAULT '',
   title TEXT NOT NULL DEFAULT '',
   body TEXT NOT NULL DEFAULT '',
   body_encoding TEXT NOT NULL DEFAULT 'full',
@@ -939,13 +980,26 @@ CREATE INDEX IF NOT EXISTS idx_notices_workspace ON notices(workspace_id, create
 
 CREATE TABLE IF NOT EXISTS content_turns (
   id TEXT PRIMARY KEY,
-  session_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
   workspace_id TEXT NOT NULL DEFAULT '',
   target_path TEXT NOT NULL DEFAULT '',
   created_at BIGINT NOT NULL,
   payload_json TEXT NOT NULL DEFAULT '{}'
 );
-CREATE INDEX IF NOT EXISTS idx_content_turns_session ON content_turns(session_id, created_at DESC);
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'content_turns' AND column_name = 'session_id'
+  ) AND NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'content_turns' AND column_name = 'agent_id'
+  ) THEN
+    ALTER TABLE content_turns RENAME COLUMN session_id TO agent_id;
+    DROP INDEX IF EXISTS idx_content_turns_session;
+  END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS idx_content_turns_agent ON content_turns(agent_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_content_turns_path ON content_turns(target_path, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS content_mentions (

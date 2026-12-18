@@ -494,7 +494,7 @@ export function ensureWorkspaceEventsSeeded(
       try {
         shardEventsDb.exec('BEGIN IMMEDIATE')
         try {
-          copyRowsByIds(legacyEvents, shardEventsDb, 'events', 'session_id', agentIds)
+          copyRowsByIds(legacyEvents, shardEventsDb, 'events', 'agent_id', agentIds)
           markShardSeeded(shardEventsDb, 'seeded_events_from_legacy', ws)
           shardEventsDb.exec('COMMIT')
         } catch (err) {

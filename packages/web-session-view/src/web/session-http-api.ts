@@ -249,20 +249,14 @@ export async function postSessionMessageApi(
     body,
   })
   invalidateSessionInboxCache(agentId)
-  const raw = (res.ok ? res.data : res.body) as {
+  const data = (res.ok ? res.data : res.body) as {
     error?: string
     agentId?: string
-    sessionId?: string
     text?: string
     busy?: boolean
     queued?: boolean
     inbox?: InboxQueueItem[]
   }
-  const resolvedAgentId = raw?.agentId ?? raw?.sessionId
-  const data =
-    raw && resolvedAgentId !== undefined && raw.agentId === undefined
-      ? { ...raw, agentId: resolvedAgentId }
-      : raw
   return {
     ok: res.ok,
     status: res.status,

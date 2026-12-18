@@ -325,7 +325,7 @@ test('Agent and MCP actors intersect delegatedBy, invokerId, and ActorScopeRule 
     accountId: ada.id,
     delegatedBy: ada.id,
     workspaceId: workspace.id,
-    sessionId: 'ses_1',
+    agentId: 'ses_1',
   }
   assert.equal((await auth.authorizeAsync(agentByAda, 'resource:update', page('doc'))).allowed, true)
   assert.equal((await auth.authorizeAsync(agentByAda, 'resource:delete', page('doc'))).allowed, false)

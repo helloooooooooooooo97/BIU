@@ -133,7 +133,7 @@ describe('boot N+1 elimination, obs attribution, and sessions.cache hit/miss sta
       ),
     )
     const perSessionEventReplays = observedSql.filter((item) =>
-      /SELECT\s+event_json\s+FROM\s+(?:eventsdb\.)?events\s+WHERE\s+session_id\s*=\s*\?\s+ORDER\s+BY\s+seq\s+ASC/i.test(
+      /SELECT\s+event_json\s+FROM\s+(?:eventsdb\.)?events\s+WHERE\s+agent_id\s*=\s*\?\s+ORDER\s+BY\s+seq\s+ASC/i.test(
         item.sql,
       ),
     )
@@ -242,7 +242,7 @@ describe('boot N+1 elimination, obs attribution, and sessions.cache hit/miss sta
       ),
     )
     const singleEventReplays = observedSql.filter((item) =>
-      /SELECT\s+event_json\s+FROM\s+(?:eventsdb\.)?events\s+WHERE\s+session_id\s*=\s*\?\s+ORDER\s+BY\s+seq\s+ASC/i.test(
+      /SELECT\s+event_json\s+FROM\s+(?:eventsdb\.)?events\s+WHERE\s+agent_id\s*=\s*\?\s+ORDER\s+BY\s+seq\s+ASC/i.test(
         item.sql,
       ),
     )
@@ -251,7 +251,7 @@ describe('boot N+1 elimination, obs attribution, and sessions.cache hit/miss sta
         item.sql,
       ),
     )
-    const batchEventLoads = observedSql.filter((item) => /FROM\s+(?:eventsdb\.)?events\s+WHERE\s+session_id\s+IN/i.test(item.sql))
+    const batchEventLoads = observedSql.filter((item) => /FROM\s+(?:eventsdb\.)?events\s+WHERE\s+agent_id\s+IN/i.test(item.sql))
 
     assert.equal(singleAgentLoads.length, 0, 'must not run N+1 single-agent load queries')
     assert.equal(singleEventReplays.length, 0, 'must not run N+1 single-session event replays')

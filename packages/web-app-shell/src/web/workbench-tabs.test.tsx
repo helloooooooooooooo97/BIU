@@ -94,7 +94,7 @@ test('Workbench opens session-independent workbench-tabs plugins and toggles act
   // Corner dock is visible on non-plugin home tab
   expect(view.queryByTestId('corner-dock-stub')).not.toBeNull()
 
-  // Open plugin tab in independent workbench with sessionId === null
+  // Open plugin tab in independent workbench with agentId === null
   act(() => {
     window.dispatchEvent(new CustomEvent('biu:workbench-tab', { detail: 'plugin:demo-app' }))
   })
@@ -378,7 +378,7 @@ function makeThreePaneTreeWithBottomRightDirectory(): SplitNode {
   }
 }
 
-test('Workbench renders saved 3-pane split on Frame 0 without top-left directory flash as sessionId resolves (null -> sess-1)', async () => {
+test('Workbench renders saved 3-pane split on Frame 0 without top-left directory flash as agentId resolves (null -> sess-1)', async () => {
   const ctx = new Context()
   await ctx.plugin(slots)
   ctx.slots.fill('root', () => null, {

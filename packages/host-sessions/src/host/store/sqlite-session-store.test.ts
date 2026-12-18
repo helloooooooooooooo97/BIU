@@ -405,9 +405,9 @@ test('AsyncSqlSessionStore ensures covering indexes and uses index scans in EXPL
       const eventIndexes = (db.prepare('PRAGMA eventsdb.index_list(events)').all() as Array<{ name: string }>).map(
         (r) => r.name,
       )
-      assert.ok(eventIndexes.includes('events_session_seq'))
-      assert.ok(eventIndexes.includes('events_session_ts'))
-      assert.ok(eventIndexes.includes('events_type_session_ts'))
+      assert.ok(eventIndexes.includes('events_agent_seq'))
+      assert.ok(eventIndexes.includes('events_agent_ts'))
+      assert.ok(eventIndexes.includes('events_type_agent_ts'))
 
       const rpIndexes = (db.prepare('PRAGMA index_list(resource_policies)').all() as Array<{ name: string }>).map(
         (r) => r.name,
@@ -442,23 +442,23 @@ test('AsyncSqlSessionStore ensures covering indexes and uses index scans in EXPL
       assert.match(wsUnclaimedPlan, /SEARCH rp USING COVERING INDEX/i)
       assert.match(wsUnclaimedPlan, /SEARCH rp2 USING COVERING INDEX resource_policies_lookup/i)
 
-      // 4. loadEventsAfter / latestSeq use index SEARCH on (session_id, seq)
+      // 4. loadEventsAfter / latestSeq use index SEARCH on (agent_id, seq)
       const afterPlan = planDetails(
-        'SELECT event_json FROM eventsdb.events WHERE session_id = ? AND seq > ? ORDER BY seq ASC',
+        'SELECT event_json FROM eventsdb.events WHERE agent_id = ? AND seq > ? ORDER BY seq ASC',
         'sess-idx-0',
         0,
       )
       assert.match(afterPlan, /SEARCH .*events USING (COVERING )?INDEX/i)
 
-      // 5. Event type + session aggregation uses covering index events_type_session_ts (SEARCH, not full table SCAN)
+      // 5. Event type + agent aggregation uses covering index events_type_agent_ts (SEARCH, not full table SCAN)
       const typeAggPlan = planDetails(
-        `SELECT session_id, MAX(ts) FROM eventsdb.events WHERE type = 'user/message' GROUP BY session_id`,
+        `SELECT agent_id, MAX(ts) FROM eventsdb.events WHERE type = 'user/message' GROUP BY agent_id`,
       )
-      assert.match(typeAggPlan, /SEARCH .*events USING COVERING INDEX events_type_session_ts/i)
+      assert.match(typeAggPlan, /SEARCH .*events USING COVERING INDEX events_type_agent_ts/i)
 
-      // 6. Session timestamp aggregation uses covering index events_session_ts (skips event_json blobs)
-      const tsAggPlan = planDetails('SELECT session_id, MIN(ts) FROM eventsdb.events GROUP BY session_id')
-      assert.match(tsAggPlan, /USING COVERING INDEX events_session_ts/i)
+      // 6. Agent timestamp aggregation uses covering index events_agent_ts (skips event_json blobs)
+      const tsAggPlan = planDetails('SELECT agent_id, MIN(ts) FROM eventsdb.events GROUP BY agent_id')
+      assert.match(tsAggPlan, /USING COVERING INDEX events_agent_ts/i)
     } finally {
       db.close()
     }
@@ -902,12 +902,12 @@ test('AsyncSqlSessionStore invalidates cache on failed save, wraps unified singl
         first_event_at INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE events (
-        session_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
         seq INTEGER NOT NULL,
         ts INTEGER NOT NULL,
         type TEXT NOT NULL,
         event_json TEXT NOT NULL,
-        PRIMARY KEY (session_id, seq)
+        PRIMARY KEY (agent_id, seq)
       );
     `)
     let txCalls = 0

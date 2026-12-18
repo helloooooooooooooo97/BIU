@@ -125,7 +125,7 @@ export function actorCacheKey(actor: CacheableActor | null | undefined): string 
   if (actor.type === 'account' && !scopePart && !roomPart) {
     return `acc:${actor.accountId}`
   }
-  const agentId = String(rec.agentId ?? rec.sessionId ?? '')
+  const agentId = String(rec.agentId ?? '')
   const credentialId = String(rec.credentialId ?? '')
   const shareTokenId = String(rec.shareTokenId ?? '')
   const legacyActorId = String(rec.actorId ?? '')

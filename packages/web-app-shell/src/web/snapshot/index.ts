@@ -593,14 +593,9 @@ export class SnapshotService extends Service {
         if (parsed.type === 'session') {
           const detail =
             parsed.payload && typeof parsed.payload === 'object'
-              ? (parsed.payload as { agentId?: unknown; sessionId?: unknown; event?: SessionEventLike })
+              ? (parsed.payload as { agentId?: unknown; event?: SessionEventLike })
               : null
-          const agentId =
-            typeof detail?.agentId === 'string' && detail.agentId
-              ? detail.agentId
-              : typeof detail?.sessionId === 'string' && detail.sessionId
-                ? detail.sessionId
-                : ''
+          const agentId = typeof detail?.agentId === 'string' && detail.agentId ? detail.agentId : ''
           if (
             detail &&
             agentId &&
@@ -639,18 +634,12 @@ export class SnapshotService extends Service {
             parsed.payload && typeof parsed.payload === 'object'
               ? (parsed.payload as {
                   agentId?: unknown
-                  sessionId?: unknown
                   status?: unknown
                   step?: unknown
                 })
               : null
           if (status && (status.status === 'idle' || status.status === 'running')) {
-            const agentId =
-              typeof status.agentId === 'string'
-                ? status.agentId
-                : typeof status.sessionId === 'string'
-                  ? status.sessionId
-                  : undefined
+            const agentId = typeof status.agentId === 'string' ? status.agentId : undefined
             const view = this.ctx.get('sessionView') as
               | {
                   setAgentStatus: (
@@ -672,16 +661,10 @@ export class SnapshotService extends Service {
             parsed.payload && typeof parsed.payload === 'object'
               ? (parsed.payload as {
                   agentId?: unknown
-                  sessionId?: unknown
                   inbox?: Array<{ id: string; kind: 'wake' | 'inject'; text: string }>
                 })
               : null
-          const agentId =
-            typeof detail?.agentId === 'string' && detail.agentId
-              ? detail.agentId
-              : typeof detail?.sessionId === 'string' && detail.sessionId
-                ? detail.sessionId
-                : ''
+          const agentId = typeof detail?.agentId === 'string' && detail.agentId ? detail.agentId : ''
           if (detail && agentId && Array.isArray(detail.inbox)) {
             const view = this.ctx.get('sessionView') as
               | {

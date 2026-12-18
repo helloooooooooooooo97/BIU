@@ -33,7 +33,7 @@ import { tableColumnNames, tableNames } from './schema/introspect.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-export const LATEST_BIU_SCHEMA = 81
+export const LATEST_BIU_SCHEMA = 82
 
 export const CREATE_CORE_SQL = `${CREATE_CORE_DATA_SQL}\n${CREATE_COLLAB_SQL}`
 

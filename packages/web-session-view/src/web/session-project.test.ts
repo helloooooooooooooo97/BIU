@@ -117,9 +117,9 @@ test('projects live sender onto user nodes', () => {
     },
     {
       type: 'user/message',
-      text: 'legacy log',
+      text: 'agent dispatch',
       kind: 'wake',
-      sender: { type: 'session', sessionId: 'live-legacy' },
+      sender: { type: 'agent', agentId: 'live-agent' },
       seq: 2,
       ts: 3,
     },
@@ -129,10 +129,10 @@ test('projects live sender onto user nodes', () => {
   if (user?.kind !== 'user') return
   assert.deepEqual(user.sender, { type: 'session', agentId: 'live-1' })
 
-  const legacyUser = nodes[1]
-  assert.equal(legacyUser?.kind, 'user')
-  if (legacyUser?.kind !== 'user') return
-  assert.deepEqual(legacyUser.sender, { type: 'session', agentId: 'live-legacy' })
+  const agentUser = nodes[1]
+  assert.equal(agentUser?.kind, 'user')
+  if (agentUser?.kind !== 'user') return
+  assert.deepEqual(agentUser.sender, { type: 'agent', agentId: 'live-agent' })
 })
 
 test('keeps reply streaming across tools until turn/end (Details stay open)', () => {

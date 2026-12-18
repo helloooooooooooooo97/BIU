@@ -334,10 +334,9 @@ test('online HTTP and WebSocket enforce account and workspace boundaries', async
     const inferredInboxMessage = new Promise<string>((resolve) => ada.once('message', (raw) => resolve(String(raw))))
     ctx.http.broadcast('inbox', { agentId: 'session-a', inbox: [] })
     assert.match(await inferredInboxMessage, /"inbox"/)
-    // Legacy plugin defensive fallback: sessionId is resolved and normalized to emit agentId canonically
-    const legacyFallbackMessage = new Promise<string>((resolve) => ada.once('message', (raw) => resolve(String(raw))))
-    ctx.http.broadcast('approval', { sessionId: 'session-a', pending: true })
-    assert.match(await legacyFallbackMessage, /"agentId":"session-a"/)
+    const inferredApprovalMessage = new Promise<string>((resolve) => ada.once('message', (raw) => resolve(String(raw))))
+    ctx.http.broadcast('approval', { agentId: 'session-a', pending: true })
+    assert.match(await inferredApprovalMessage, /"agentId":"session-a"/)
     const adaMessage = new Promise<string>((resolve) => ada.once('message', (raw) => resolve(String(raw))))
     let bobReceived = false
     bob.once('message', () => {
