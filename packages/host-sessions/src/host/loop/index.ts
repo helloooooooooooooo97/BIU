@@ -13,6 +13,7 @@ import { liftToolImages } from '../tool-images.ts'
 import { currentPromptLocale, normalizePromptLocale } from '../agents/system-prompt.ts'
 import { contextWindowTokens, mechanicalCompactText, shouldAutoCompact } from './auto-compact.ts'
 import { runWithToolPolicy, runWithToolProgress, stringifyBounded, type AgentToolMode } from '@biu/host-tools'
+import { AcpAgentRunner, AcpSessionPool } from '../acp/index.ts'
 
 /** 工具结果写入事件日志( tool/result )时统一上限字符数；超长裁剪，避免上下文被单次工具输出撑爆。 */
 export const MAX_TOOL_RESULT_CHARS = 16_000
@@ -793,6 +794,7 @@ export class AgentLoop implements AgentRunner {
 export class AgentLoopService extends Service {
   private factory: AgentLoopFactory
   private activeLoops = 0
+  private readonly acpPool = new AcpSessionPool()
   readonly config: AgentLoopPluginConfig
 
   constructor(ctx: Context, config: AgentLoopPluginConfig = {}) {
@@ -800,9 +802,20 @@ export class AgentLoopService extends Service {
     this.config = config
     this.factory = (llmConfig, agentId, signal) => this.defaultCreate(llmConfig, agentId, signal)
 
+    ctx.effect(() => {
+      return () => {
+        this.acpPool.disposeAll()
+      }
+    }, 'agentLoop.acp-pool')
+
     bindObservability(ctx, 'agentLoop.observability', (obs) =>
-      obs.registerGauge('agentLoop', () => ({ activeLoops: this.activeLoops })),
+      obs.registerGauge('agentLoop', () => ({ activeLoops: this.activeLoops, acpProcesses: this.acpPool.size() })),
     )
+  }
+
+  /** 关闭某条代理复用的常驻 ACP CLI 进程（改配置 / 释放代理 / 删代理时调用）。 */
+  disposeAcpSession(agentId: string): boolean {
+    return this.acpPool.dispose(agentId)
   }
 
   /** 换策略（回声 / 真模型 / 评测）而不改 agents 句柄与 inbox。 */
@@ -825,18 +838,27 @@ export class AgentLoopService extends Service {
   }
 
   private defaultCreate(config: LlmConfig, agentId: string, signal: AbortSignal): AgentRunner {
-    const llm = config.apiKey
-      ? this.ctx.llm.forConfig(config)
-      : {
-          chat: async (messages: LlmMessage[], _tools?: unknown[], _signal?: AbortSignal, options?: ChatOptions) => {
-            const last = [...messages].reverse().find((item) => item.role === 'user')?.content
-            const preview = typeof last === 'string' ? last : Array.isArray(last) ? '（含图片）' : ''
-            const text = `未配置 API Key，本地回声：${preview}`
-            await options?.onDelta?.(text)
-            return { content: text, toolCalls: [] }
-          },
+    return {
+      run: async (claimed) => {
+        const sessionConfig =
+          this.ctx.sessions.peek(agentId)?.config ?? (await this.ctx.sessions.get(agentId))?.config
+        if (sessionConfig?.runtime === 'acp' && sessionConfig.acp?.command?.trim()) {
+          return new AcpAgentRunner(this.ctx, this.acpPool, agentId, signal).run(claimed)
         }
-    return new AgentLoop(this.ctx, llm, agentId, signal, this.config)
+        const llm = config.apiKey
+          ? this.ctx.llm.forConfig(config)
+          : {
+              chat: async (messages: LlmMessage[], _tools?: unknown[], _signal?: AbortSignal, options?: ChatOptions) => {
+                const last = [...messages].reverse().find((item) => item.role === 'user')?.content
+                const preview = typeof last === 'string' ? last : Array.isArray(last) ? '（含图片）' : ''
+                const text = `未配置 API Key，本地回声：${preview}`
+                await options?.onDelta?.(text)
+                return { content: text, toolCalls: [] }
+              },
+            }
+        return new AgentLoop(this.ctx, llm, agentId, signal, this.config).run(claimed)
+      },
+    }
   }
 }
 

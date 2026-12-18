@@ -1,0 +1,32 @@
+export {
+  ACP_PRESETS,
+  buildAcpConfigFromPreset,
+  buildAcpProcessEnv,
+  findAcpPreset,
+  inferAcpPreset,
+  listAcpPresetsWithAvailability,
+  resolveAcpBinaryPath,
+  type AcpPresetDef,
+  type AcpPresetStatus,
+} from './presets.ts'
+
+export {
+  ACP_PROTOCOL_VERSION,
+  AcpStdioClient,
+  pickAcpPermissionOption,
+  probeAcpAgent,
+  type AcpClientHandlers,
+  type AcpClientInfo,
+  type AcpInitializeResult,
+  type AcpPermissionOption,
+  type AcpPermissionOutcome,
+  type AcpPermissionRequestParams,
+  type AcpProbeResult,
+  type AcpPromptContentBlock,
+  type AcpPromptResult,
+  type AcpSessionNewResult,
+  type AcpSessionUpdateParams,
+  type AcpSpawnOptions,
+} from './protocol.ts'
+
+export { AcpAgentRunner, AcpSessionPool } from './runner.ts'

@@ -137,10 +137,133 @@ export function normalizeSessionGoal(value: unknown): SessionGoal | undefined {
   return { id, objective, status, turns, ...(summary ? { summary } : {}) }
 }
 
+export type SessionRuntime = 'native' | 'acp'
+
+export interface SessionAcpConfig {
+  /** 预设 id（如 'agy' | 'claude-code' | 'codex' | 'opencode' | 'gemini' | 'custom'） */
+  preset?: string
+  /** 可执行命令（如 'agy'、'/path/to/agy'、'npx'） */
+  command: string
+  /** 命令参数（如 ['acp']） */
+  args?: string[]
+  /** 额外环境变量（仅本地桌面/受信任执行端使用） */
+  env?: Record<string, string>
+  /** 上游 ACP agent 返回的 sessionId，用于同会话续跑或 session/load 恢复 */
+  remoteSessionId?: string
+  /** 可选：传给 ACP session/set_model 的模型 id */
+  model?: string
+}
+
+/** 将命令行字符串拆为 { command, args }（支持单双引号与反斜杠转义）。 */
+export function parseAcpCommandLine(raw: string): { command: string; args: string[] } | null {
+  const input = String(raw ?? '').trim()
+  if (!input) return null
+  const tokens: string[] = []
+  let cur = ''
+  let quote: '"' | "'" | null = null
+  let escaping = false
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i]!
+    if (escaping) {
+      cur += ch
+      escaping = false
+      continue
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null
+      else cur += ch
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '\\') {
+        escaping = true
+      } else if (ch === '"') {
+        quote = null
+      } else {
+        cur += ch
+      }
+      continue
+    }
+    if (ch === '\\') {
+      escaping = true
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      continue
+    }
+    if (/\s/.test(ch)) {
+      if (cur.length > 0) {
+        tokens.push(cur)
+        cur = ''
+      }
+      continue
+    }
+    cur += ch
+  }
+  if (escaping) cur += '\\'
+  if (cur.length > 0) tokens.push(cur)
+  if (!tokens.length) return null
+  return { command: tokens[0]!, args: tokens.slice(1) }
+}
+
+/** 将 SessionAcpConfig 格式化为便于表格编辑的命令行字符串。 */
+export function formatAcpCommandLine(acp?: Pick<SessionAcpConfig, 'command' | 'args'> | null): string {
+  if (!acp?.command?.trim()) return ''
+  const parts = [acp.command.trim(), ...(Array.isArray(acp.args) ? acp.args : [])]
+  return parts
+    .map((part) => {
+      const s = String(part)
+      if (!s) return '""'
+      return /[\s"'\\]/.test(s) ? `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : s
+    })
+    .join(' ')
+}
+
+export function normalizeSessionAcpConfig(value: unknown): SessionAcpConfig | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  const command = typeof raw.command === 'string' ? raw.command.trim().slice(0, 512) : ''
+  if (!command) return undefined
+  const out: SessionAcpConfig = { command }
+  if (typeof raw.preset === 'string' && raw.preset.trim()) {
+    out.preset = raw.preset.trim().slice(0, 64)
+  }
+  if (Array.isArray(raw.args)) {
+    const args = raw.args
+      .map((item) => String(item ?? '').trim())
+      .filter((item) => item.length > 0)
+      .slice(0, 64)
+      .map((item) => item.slice(0, 4096))
+    if (args.length) out.args = args
+  }
+  if (raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) {
+    const env: Record<string, string> = {}
+    for (const [k, v] of Object.entries(raw.env as Record<string, unknown>)) {
+      const key = String(k).trim()
+      if (!key || key.length > 128) continue
+      env[key] = String(v ?? '').slice(0, 2048)
+      if (Object.keys(env).length >= 32) break
+    }
+    if (Object.keys(env).length) out.env = env
+  }
+  if (typeof raw.remoteSessionId === 'string' && raw.remoteSessionId.trim()) {
+    out.remoteSessionId = raw.remoteSessionId.trim().slice(0, 256)
+  }
+  if (typeof raw.model === 'string' && raw.model.trim()) {
+    out.model = raw.model.trim().slice(0, 256)
+  }
+  return out
+}
+
 /** 会话级覆盖配置；未设字段回落到全局 chat-config。 */
 export interface SessionConfig {
   /** 侧栏显示名；未设则仍用最近 user/message 推导 */
   title?: string
+  /** 执行引擎：native（BIU 内置 agent-loop）或 acp（原生 Agent Client Protocol CLI 进程）。 */
+  runtime?: SessionRuntime
+  /** runtime='acp' 时的 CLI 启动配置。 */
+  acp?: SessionAcpConfig
   provider?: 'deepseek' | 'openai' | 'anthropic'
   model?: string
   systemPrompt?: string
@@ -308,6 +431,9 @@ export function normalizeSessionConfig(value: unknown): SessionConfig | undefine
   const raw = value as Record<string, unknown>
   const next: SessionConfig = {}
   if (typeof raw.title === 'string' && raw.title.trim()) next.title = raw.title.trim().slice(0, 80)
+  if (raw.runtime === 'native' || raw.runtime === 'acp') next.runtime = raw.runtime
+  const acp = normalizeSessionAcpConfig(raw.acp)
+  if (acp) next.acp = acp
   if (raw.provider === 'deepseek' || raw.provider === 'openai' || raw.provider === 'anthropic') next.provider = raw.provider
   if (typeof raw.model === 'string' && raw.model.trim()) next.model = raw.model.trim()
   if (typeof raw.systemPrompt === 'string') next.systemPrompt = raw.systemPrompt
@@ -344,9 +470,11 @@ export function mergeSessionConfig(
   base: SessionConfig | undefined,
   patch: Omit<
     SessionConfig,
-    'title' | 'systemPrompt' | 'inspector' | 'goal' | 'skipLlmImages' | 'locale' | 'maxSteps'
+    'title' | 'runtime' | 'acp' | 'systemPrompt' | 'inspector' | 'goal' | 'skipLlmImages' | 'locale' | 'maxSteps'
   > & {
     title?: string | null
+    runtime?: SessionRuntime | null
+    acp?: SessionAcpConfig | null
     systemPrompt?: string | null
     inspector?: SessionInspectorBind | null
     goal?: SessionGoal | null
@@ -359,6 +487,18 @@ export function mergeSessionConfig(
   if ('title' in patch) {
     if (patch.title == null || !String(patch.title).trim()) delete next.title
     else next.title = String(patch.title).trim().slice(0, 80)
+  }
+  if ('runtime' in patch) {
+    if (patch.runtime === 'acp') next.runtime = 'acp'
+    else if (patch.runtime === 'native' || patch.runtime == null) delete next.runtime
+  }
+  if ('acp' in patch) {
+    if (patch.acp == null) delete next.acp
+    else {
+      const normalized = normalizeSessionAcpConfig(patch.acp)
+      if (normalized) next.acp = normalized
+      else delete next.acp
+    }
   }
   if (patch.provider === 'deepseek' || patch.provider === 'openai' || patch.provider === 'anthropic') next.provider = patch.provider
   if (typeof patch.model === 'string') {

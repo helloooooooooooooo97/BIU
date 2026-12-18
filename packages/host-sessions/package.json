@@ -13,6 +13,7 @@
     "./trajectory": "./src/host/trajectory-index.ts",
     "./mascot": "./src/host/session-mascot.ts",
     "./store": "./src/host/store/index.ts",
+    "./acp": "./src/host/acp/index.ts",
     "./loop": "./src/host/loop/index.ts",
     "./agents": "./src/host/agents/index.ts",
     "./subagents": "./src/host/agents/subagents.ts",

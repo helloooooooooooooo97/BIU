@@ -233,3 +233,34 @@ test('D5(b): aborting tool signal immediately cleans up pending approval and tim
   assert.equal(ctx.approvals.list().length, 0, 'aborted approval must be removed from pending immediately')
   assert.throws(() => ctx.approvals.decide(approvalId, true), /unknown approval/)
 })
+
+test('requestExternal allows in auto mode and bridges hold/abort in hold mode for ACP', async () => {
+  const ctx = await setup()
+  ctx.approvals.mode = 'auto'
+  assert.equal(await ctx.approvals.requestExternal({ name: 'acp:run_shell', args: { command: 'ls' }, agentId: 'a-1' }), true)
+
+  ctx.approvals.mode = 'hold'
+  ctx.approvals.holdTimeoutMs = 60_000
+  const notified: Array<{ id: string; name: string; agentId?: string }> = []
+  const off = ctx.approvals.onNotify((p) => notified.push({ id: p.id, name: p.name, agentId: p.agentId }))
+  const allowPromise = ctx.approvals.requestExternal({ name: 'acp:run_shell', args: { command: 'ls' }, agentId: 'a-1' })
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  const [item] = ctx.approvals.list()
+  assert.ok(item)
+  assert.equal(item.name, 'acp:run_shell')
+  assert.equal(notified[0]?.agentId, 'a-1')
+  ctx.approvals.decide(item.id, true)
+  assert.equal(await allowPromise, true)
+  off()
+
+  const ac = new AbortController()
+  const abortedPromise = ctx.approvals.requestExternal(
+    { name: 'acp:write_file', args: { path: 'a.txt' }, agentId: 'a-1' },
+    ac.signal,
+  )
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(ctx.approvals.list().length, 1)
+  ac.abort()
+  await assert.rejects(() => abortedPromise, /cancelled/)
+  assert.equal(ctx.approvals.list().length, 0)
+})

@@ -164,6 +164,97 @@ export class ApprovalsService extends Service {
     })
   }
 
+  /**
+   * 外部代理（如 ACP CLI 进程）发起的权限审批桥接：
+   * - mode === 'auto'（且非群聊跨人委派）直接放行；
+   * - mode === 'hold' 时复用 BIU 同一套审批队列、超时与前端通知卡片。
+   */
+  async requestExternal(
+    req: { name: string; args: Record<string, unknown>; agentId?: string },
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (signal?.aborted) throw new Error('cancelled')
+    const actor = currentActorContext()
+    const delegatedGroupCall = Boolean(
+      actor?.type === 'agent' && actor.roomContext && actor.invokerId && actor.invokerId !== actor.delegatedBy,
+    )
+    if (this.mode === 'auto' && !delegatedGroupCall) return true
+    if (signal?.aborted) throw new Error('cancelled')
+    const id = crypto.randomUUID()
+    const tenant = currentTenantScope()
+    const accountId = (delegatedGroupCall && actor?.delegatedBy) || tenant.accountId
+    const workspaceId = tenant.workspaceId
+    const channelId = actor?.roomContext?.channelId
+    const runId = actor?.runId
+    const agentId = req.agentId || (actor?.type === 'agent' ? actor.actorId : undefined)
+    const invokerId = actor?.invokerId
+    const toolReq: ToolRequest = { name: req.name, args: req.args }
+    return new Promise<boolean>((resolve, reject) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer)
+          timer = undefined
+        }
+        signal?.removeEventListener('abort', onAbort)
+      }
+      const finishResolve = (value: boolean) => {
+        if (settled) return
+        settled = true
+        this.pending.delete(id)
+        cleanup()
+        resolve(value)
+      }
+      const onAbort = () => {
+        if (settled) return
+        settled = true
+        this.pending.delete(id)
+        cleanup()
+        reject(new Error('cancelled'))
+      }
+      if (signal?.aborted) {
+        onAbort()
+        return
+      }
+      timer = setTimeout(() => {
+        finishResolve(false)
+      }, this.holdTimeoutMs)
+      timer.unref?.()
+      signal?.addEventListener('abort', onAbort, { once: true })
+      this.pending.set(id, {
+        req: toolReq,
+        accountId,
+        workspaceId,
+        ...(channelId ? { channelId } : {}),
+        ...(runId ? { runId } : {}),
+        ...(agentId ? { agentId } : {}),
+        ...(invokerId ? { invokerId } : {}),
+        resolve: finishResolve,
+        timer,
+      })
+      const payload: ApprovalNotifyPayload = {
+        id,
+        name: toolReq.name,
+        args: toolReq.args,
+        ...(accountId ? { accountId } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(channelId ? { channelId } : {}),
+        ...(runId ? { runId } : {}),
+        ...(agentId ? { agentId } : {}),
+        ...(invokerId ? { invokerId } : {}),
+      }
+      this.notify?.(payload)
+      for (const fn of this.notifyListeners) {
+        try {
+          fn(payload)
+        } catch {
+          /* ignore */
+        }
+      }
+    })
+  }
+
   setNotify(notify: (payload: ApprovalNotifyPayload) => void) {
     this.notify = notify
   }

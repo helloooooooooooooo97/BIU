@@ -5,10 +5,12 @@ import { getSessionsEnvConfig } from '@biu/host-runtime'
 import { isVitestRuntime } from '@biu/host-runtime/env'
 import { cloudUserWorkRoot, resolveCloudFolderPhysical } from '@biu/host-runtime/cloud-folders'
 import type {
+  SessionAcpConfig,
   SessionConfig,
   SessionEvent,
   SessionProject,
   SessionRecord,
+  SessionRuntime,
   SessionSummary,
 } from '@biu/types/session'
 
@@ -28,8 +30,13 @@ export interface SessionAgentsHandle {
   get?(id: string): { cancel(): void } | undefined
 }
 
-export type SessionConfigPatch = Omit<SessionConfig, 'title' | 'systemPrompt' | 'inspector' | 'goal' | 'maxSteps'> & {
+export type SessionConfigPatch = Omit<
+  SessionConfig,
+  'title' | 'runtime' | 'acp' | 'systemPrompt' | 'inspector' | 'goal' | 'maxSteps'
+> & {
   title?: string | null
+  runtime?: SessionRuntime | null
+  acp?: SessionAcpConfig | null
   systemPrompt?: string | null
   inspector?: SessionConfig['inspector'] | null
   goal?: SessionConfig['goal'] | null

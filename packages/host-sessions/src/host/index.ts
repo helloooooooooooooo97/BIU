@@ -247,8 +247,24 @@ export class SessionsService extends Service {
     this.agentFactory = factory
   }
 
-  patchConfig(id: string, patch: SessionConfigPatch) {
-    return this.lifecycle.patchConfig(id, patch)
+  async patchConfig(id: string, patch: SessionConfigPatch) {
+    const prevAcp = this.cacheStore.peek(id)?.config?.acp
+    const updated = await this.lifecycle.patchConfig(id, patch)
+    if ('runtime' in patch || 'acp' in patch) {
+      const nextAcp = updated.config?.acp
+      const runtimeDisabled = updated.config?.runtime !== 'acp'
+      const acpCleared = patch.acp === null || !nextAcp
+      const acpProcessChanged =
+        Boolean(prevAcp && nextAcp) &&
+        (prevAcp!.command !== nextAcp!.command ||
+          JSON.stringify(prevAcp!.args ?? []) !== JSON.stringify(nextAcp!.args ?? []) ||
+          JSON.stringify(prevAcp!.env ?? {}) !== JSON.stringify(nextAcp!.env ?? []) ||
+          (prevAcp!.model ?? '') !== (nextAcp!.model ?? ''))
+      if (runtimeDisabled || acpCleared || acpProcessChanged) {
+        this.ctx.agentLoop?.disposeAcpSession?.(id)
+      }
+    }
+    return updated
   }
 
   rename(id: string, title: string) {
@@ -333,6 +349,7 @@ export class SessionsService extends Service {
   }
 
   delete(id: string) {
+    this.ctx.agentLoop?.disposeAcpSession?.(id)
     return this.lifecycle.delete(id)
   }
 }
