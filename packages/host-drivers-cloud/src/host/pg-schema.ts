@@ -153,7 +153,11 @@ BEGIN
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = ${schemaLit} AND table_name = 'events' AND column_name = 'agent_id'
   ) THEN
-    EXECUTE format('ALTER TABLE %I.events RENAME COLUMN session_id TO agent_id', ${schemaLit});
+    BEGIN
+      EXECUTE format('ALTER TABLE %I.events RENAME COLUMN session_id TO agent_id', ${schemaLit});
+    EXCEPTION
+      WHEN undefined_column OR duplicate_column THEN NULL;
+    END;
     EXECUTE format('DROP INDEX IF EXISTS %I.events_session_seq', ${schemaLit});
     EXECUTE format('DROP INDEX IF EXISTS %I.events_session_ts', ${schemaLit});
     EXECUTE format('DROP INDEX IF EXISTS %I.events_type_session_ts', ${schemaLit});
@@ -995,7 +999,11 @@ BEGIN
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = current_schema() AND table_name = 'content_turns' AND column_name = 'agent_id'
   ) THEN
-    ALTER TABLE content_turns RENAME COLUMN session_id TO agent_id;
+    BEGIN
+      EXECUTE format('ALTER TABLE %I.content_turns RENAME COLUMN session_id TO agent_id', current_schema());
+    EXCEPTION
+      WHEN undefined_column OR duplicate_column THEN NULL;
+    END;
     DROP INDEX IF EXISTS idx_content_turns_session;
   END IF;
 END $$;
