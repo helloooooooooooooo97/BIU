@@ -1,6 +1,6 @@
 import { callApi, callApiResult } from '@biu/web-client/typed-api'
-import { FSDB_CONTRACTS, SESSION_CONTRACTS, type ContractBody } from '@biu/types/api-contracts'
-import { localizeSessionMascotTitle } from '@biu/types/session'
+import { CONFIG_CONTRACTS, FSDB_CONTRACTS, SESSION_CONTRACTS, type ContractBody } from '@biu/types/api-contracts'
+import { formatAcpCommandLine, localizeSessionMascotTitle, type SessionAcpConfig, type SessionRuntime } from '@biu/types/session'
 import './session-config.css'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import {
@@ -42,6 +42,8 @@ interface InspectorTool {
 
 interface SessionConfigFields {
   title?: string
+  runtime?: SessionRuntime
+  acp?: SessionAcpConfig
   provider?: ChatProvider
   model?: string
   systemPrompt?: string
@@ -50,6 +52,17 @@ interface SessionConfigFields {
   tag?: SchemaFieldValue
   pinned?: boolean
   autoCompactInputTokens?: number
+}
+
+interface AcpPresetOption {
+  id: string
+  label: string
+  command: string
+  args: string[]
+  commandLine: string
+  note: string
+  available: boolean
+  resolvedPath?: string
 }
 
 interface InspectorPayload {
@@ -187,6 +200,29 @@ async function runSessionConfigPatch(
   }
 }
 
+async function runAcpProbe(
+  commandLine: string,
+  cwd?: string,
+): Promise<{ ok: boolean; detail: string }> {
+  try {
+    const res = await callApiResult(CONFIG_CONTRACTS.testAcp, {
+      body: {
+        commandLine,
+        ...(cwd ? { cwd } : {}),
+      },
+    })
+    if (res.ok && res.data?.ok) {
+      return { ok: true, detail: res.data.detail || 'ACP 握手成功' }
+    }
+    const bodyDetail =
+      !res.ok && typeof res.body?.detail === 'string' ? res.body.detail : undefined
+    const detail = (res.ok ? res.data?.detail : bodyDetail || res.error) || `HTTP ${res.status}`
+    return { ok: false, detail }
+  } catch (err) {
+    return { ok: false, detail: err instanceof Error ? err.message : String(err) }
+  }
+}
+
 const EMPTY_TOOLS: InspectorTool[] = []
 
 const DEFAULT_HOST_SYSTEM_PROMPT_ZH =
@@ -219,9 +255,15 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
   const [titleDraft, setTitleDraft] = useState('')
   const [promptDraft, setPromptDraft] = useState('')
   const [compactDraft, setCompactDraft] = useState('')
+  const [acpSupported, setAcpSupported] = useState(false)
+  const [acpPresets, setAcpPresets] = useState<AcpPresetOption[]>([])
+  const [acpCommandDraft, setAcpCommandDraft] = useState('')
+  const [acpProbeBusy, setAcpProbeBusy] = useState(false)
+  const [acpProbeResult, setAcpProbeResult] = useState<{ ok: boolean; detail: string } | null>(null)
   const titleFocusedRef = useRef(false)
   const promptFocusedRef = useRef(false)
   const compactFocusedRef = useRef(false)
+  const acpCommandFocusedRef = useRef(false)
   const refreshInFlightRef = useRef(false)
 
   const refresh = useCallback(async () => {
@@ -246,6 +288,9 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
         const tokens = body.config?.autoCompactInputTokens
         setCompactDraft(String(tokens && tokens > 0 ? Math.min(tokens, cap) : cap))
       }
+      if (!acpCommandFocusedRef.current) {
+        setAcpCommandDraft(formatAcpCommandLine(body.config?.acp ?? body.effective?.acp))
+      }
       setError('')
     } else {
       setError(result.error)
@@ -264,6 +309,21 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, onClose])
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    void callApiResult(CONFIG_CONTRACTS.getAcpPresets)
+      .then((res) => {
+        if (cancelled || !res.ok || !res.data || typeof res.data.supported !== 'boolean') return
+        setAcpSupported(res.data.supported)
+        setAcpPresets(Array.isArray(res.data.presets) ? (res.data.presets as AcpPresetOption[]) : [])
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [open])
 
   // 打开时刷新一次，并在打开期间轮询保持同步（隐藏页签暂停定时器，切回可见时立即刷新并恢复轮询）
   useEffect(() => {
@@ -335,10 +395,23 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
     void patchSessionConfig({ extraTools: next, agentMode: 'minimal' })
   }
 
+  async function handleTestAcp() {
+    const defaultPreset = acpPresets.find((item) => item.available) ?? acpPresets[0]
+    const commandLine = acpCommandDraft.trim() || defaultPreset?.commandLine || 'gemini --acp'
+    setAcpProbeBusy(true)
+    setAcpProbeResult(null)
+    const result = await runAcpProbe(commandLine, activeSession?.project?.path)
+    setAcpProbeResult(result)
+    setAcpProbeBusy(false)
+  }
+
   if (!open) return null
 
   const defaults = data?.defaults
   const effective = data?.effective
+  const currentRuntime: SessionRuntime = (data?.config?.runtime ?? effective?.runtime) === 'acp' ? 'acp' : 'native'
+  const showAcpSection = acpSupported || currentRuntime === 'acp'
+  const isEn = locale === 'en-US'
   const contextCap = data?.contextWindowTokens && data.contextWindowTokens > 0 ? data.contextWindowTokens : 200_000
   const effectiveTab: AgentSettingsTab =
     activeTab === 'capabilities' && !capabilitiesSection ? 'general' : activeTab
@@ -514,6 +587,150 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                       </div>
                     </div>
                   </div>
+
+                  {showAcpSection ? (
+                    <div className="scfg-section" data-testid="config-runtime-section">
+                      <div className="scfg-field">
+                        <span className="scfg-label">{isEn ? 'Execution Runtime' : '执行引擎（Runtime）'}</span>
+                        <span className="scfg-hint">
+                          {isEn
+                            ? 'Run via BIU native LLM loop or drive a local ACP CLI agent (e.g. gemini --acp, agy acp) over stdio.'
+                            : '使用 BIU 原生对话引擎，或直接通过原生 ACP 协议驱动本机 CLI（如 Gemini CLI：gemini --acp / Antigravity CLI：agy acp）。'}
+                        </span>
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            data-testid="config-runtime-native"
+                            className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                              currentRuntime === 'native'
+                                ? 'border-(--biu-color-accent) bg-(--biu-color-accent-soft) text-(--biu-color-accent)'
+                                : 'border-(--biu-color-border) text-(--biu-color-text-secondary) hover:bg-(--biu-color-hover)'
+                            }`}
+                            onClick={() => {
+                              setAcpProbeResult(null)
+                              void patchSessionConfig({ runtime: 'native' })
+                            }}
+                          >
+                            {isEn ? 'BIU Native' : 'BIU 原生引擎'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            data-testid="config-runtime-acp"
+                            className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                              currentRuntime === 'acp'
+                                ? 'border-(--biu-color-accent) bg-(--biu-color-accent-soft) text-(--biu-color-accent)'
+                                : 'border-(--biu-color-border) text-(--biu-color-text-secondary) hover:bg-(--biu-color-hover)'
+                            }`}
+                            onClick={() => {
+                              const defaultPreset = acpPresets.find((item) => item.available) ?? acpPresets[0]
+                              const nextCmd = acpCommandDraft.trim() || defaultPreset?.commandLine || 'gemini --acp'
+                              setAcpCommandDraft(nextCmd)
+                              void patchSessionConfig({ runtime: 'acp', acpCommand: nextCmd })
+                            }}
+                          >
+                            {isEn ? 'Local ACP CLI' : '本地 ACP CLI'}
+                          </button>
+                        </div>
+                      </div>
+
+                      {currentRuntime === 'acp' ? (
+                        <div className="scfg-field">
+                          {acpPresets.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5 pb-1">
+                              {acpPresets.map((preset) => {
+                                const active = acpCommandDraft.trim() === preset.commandLine
+                                return (
+                                  <button
+                                    key={preset.id}
+                                    type="button"
+                                    disabled={busy}
+                                    title={preset.note}
+                                    data-testid={`config-acp-preset-${preset.id}`}
+                                    className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors ${
+                                      active
+                                        ? 'border-(--biu-color-accent) bg-(--biu-color-accent-soft) text-(--biu-color-accent)'
+                                        : 'border-(--biu-color-border) text-(--biu-color-text-secondary) hover:bg-(--biu-color-hover)'
+                                    }`}
+                                    onClick={() => {
+                                      setAcpCommandDraft(preset.commandLine)
+                                      setAcpProbeResult(null)
+                                      void patchSessionConfig({
+                                        runtime: 'acp',
+                                        acp: {
+                                          preset: preset.id,
+                                          command: preset.command,
+                                          args: preset.args,
+                                        },
+                                      })
+                                    }}
+                                  >
+                                    <span
+                                      className={`inline-block size-1.5 rounded-full ${
+                                        preset.available ? 'bg-emerald-500' : 'bg-zinc-400'
+                                      }`}
+                                    />
+                                    <span>{preset.label}</span>
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          ) : null}
+
+                          <span className="scfg-label">{isEn ? 'ACP Command' : 'ACP 启动命令'}</span>
+                          <div className="flex items-center gap-2">
+                            <input
+                              className="scfg-input flex-1 font-mono text-xs"
+                              value={acpCommandDraft}
+                              placeholder="gemini --acp"
+                              disabled={busy}
+                              data-testid="config-acp-command"
+                              onChange={(event) => setAcpCommandDraft(event.target.value)}
+                              onFocus={() => {
+                                acpCommandFocusedRef.current = true
+                              }}
+                              onBlur={() => {
+                                acpCommandFocusedRef.current = false
+                                const next = acpCommandDraft.trim()
+                                const prev = formatAcpCommandLine(data?.config?.acp)
+                                if (!next || next === prev) return
+                                void patchSessionConfig({ runtime: 'acp', acpCommand: next })
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key !== 'Enter') return
+                                event.preventDefault()
+                                ;(event.target as HTMLInputElement).blur()
+                              }}
+                            />
+                            <button
+                              type="button"
+                              disabled={busy || acpProbeBusy}
+                              data-testid="config-acp-test"
+                              className="shrink-0 rounded-md border border-(--biu-color-border) px-2.5 py-1.5 text-xs font-medium text-(--biu-color-text) hover:bg-(--biu-color-hover) disabled:opacity-50"
+                              onClick={() => void handleTestAcp()}
+                            >
+                              {acpProbeBusy
+                                ? isEn
+                                  ? 'Testing…'
+                                  : '测试中…'
+                                : isEn
+                                  ? 'Test ACP'
+                                  : '测试握手'}
+                            </button>
+                          </div>
+                          {acpProbeResult ? (
+                            <div
+                              data-testid="config-acp-probe-result"
+                              className={`mt-1.5 text-xs ${acpProbeResult.ok ? 'text-emerald-500' : 'text-rose-500'}`}
+                            >
+                              {acpProbeResult.detail}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
 
                   <div className="scfg-section">
                     <label className="scfg-field">

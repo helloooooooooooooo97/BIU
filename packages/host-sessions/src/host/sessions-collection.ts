@@ -17,14 +17,19 @@ import {
 } from '@biu/host-storage/sql-portable'
 import { recordBuiltinValues, normalizeSchemaValue } from '@biu/type-file-system'
 import {
+  formatAcpCommandLine,
   isSessionCompactPoint,
   nameFromSessionMascot,
   normalizeSessionConfig,
+  parseAcpCommandLine,
   type MessageSender,
+  type SessionAcpConfig,
   type SessionConfig,
   type SessionEvent,
+  type SessionRuntime,
   type SessionSummary,
 } from '@biu/types/session'
+import { buildAcpConfigFromPreset, inferAcpPreset } from './acp/presets.ts'
 import { COMPACT_GUIDE, lastUsageBeforeCompact, retrieveHistory } from './session-compact.ts'
 import { projectTrajectoryRows } from './trajectory-index.ts'
 import { GROK_COLORS, GROK_SHAPES, ensureSessionMascot, isSessionMascot, mascotFromSessionId } from './session-mascot.ts'
@@ -58,7 +63,14 @@ type SessionsLike = {
   listPage?: (query: CollectionListPageQuery) => Promise<CollectionListPageResult | null> | CollectionListPageResult | null
   sqlDriver?: () => SqlDriverPort | null | undefined
   rename: (id: string, title: string) => Promise<unknown>
-  patchConfig: (id: string, patch: Omit<SessionConfig, 'maxSteps'> & { maxSteps?: number | null }) => Promise<unknown>
+  patchConfig: (
+    id: string,
+    patch: Omit<SessionConfig, 'maxSteps' | 'runtime' | 'acp'> & {
+      maxSteps?: number | null
+      runtime?: SessionRuntime | null
+      acp?: SessionAcpConfig | null
+    },
+  ) => Promise<unknown>
   delete: (id: string) => Promise<boolean>
   create?: (opts?: { id?: string; title?: string; config?: SessionConfig }) => Promise<{ id: string }>
   require?: (id: string) => Promise<SessionRecordLike>
@@ -102,6 +114,8 @@ function asRecord(row: SessionSummary): DbRecord {
     title: row.title,
     eventCount: row.eventCount,
     projectPath: row.project?.path ?? '',
+    runtime: row.config?.runtime === 'acp' ? 'acp' : 'native',
+    acpCommand: formatAcpCommandLine(row.config?.acp),
     model: row.config?.model ?? '',
     provider: row.config?.provider ?? '',
     systemPrompt: row.config?.systemPrompt ?? '',
@@ -336,6 +350,14 @@ export async function queryAgentsListPageAsync(
         addWhere(`${jsonFieldTextSql(dialect, 'a.config_json', 'provider')} = ?`, rawVal)
         continue
       }
+      if (key === 'runtime' && typeof rawVal === 'string') {
+        if (rawVal === 'acp') {
+          addWhere(`${jsonFieldTextSql(dialect, 'a.config_json', 'runtime')} = 'acp'`)
+        } else {
+          addWhere(`COALESCE(${jsonFieldTextSql(dialect, 'a.config_json', 'runtime')}, 'native') = ?`, rawVal)
+        }
+        continue
+      }
       if (key === 'model' && typeof rawVal === 'string') {
         addWhere(`${jsonFieldTextSql(dialect, 'a.config_json', 'model')} = ?`, rawVal)
         continue
@@ -453,7 +475,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       route: '/db-agents',
       title: '代理',
       inspector: true,
-      blurb: '这张表的每一行是一个代理（agent）。一个代理 = 一个 session，id 就是代理 id。用户说「再开一个 agent / 叫另一个代理去做」= 在本表 db_create 新建一行（caps.create 为真时），或直接给已有代理发消息（action=send），不要去建插件。你自己也是其中一个代理。列表 db_list /agents。改标题/emoji/标签/模型/服务商/系统提示/模式/额外工具/自动压缩输入 token/项目路径：db_update /agents/<id>。聊天记录不在这张表，不能用 db_update 写对话。删除 db_delete 进回收站（记录还在）；彻底删除用 purge=true 或 db_action /trash/agents::<id> action=delete。本表动作（db_action path=/agents/<代理id> action=…）：fork=从这个代理复制一份独立副本（可查看权限即可）；send=直接给另一个代理发消息并驱动它回复（仅代理创建者本人可用；必填 args.text；可选 args.wait 默认 true 等待它回复，false 异步入队后再用 progress 查进度）；cancel=立即中断这个代理正在执行的当前回合（仅代理创建者本人可用，用于满标或任务完成后及时停机止损）；inspect=看这个代理的配置和最近几句对话（可选 args.limit）；query=在这一行代理的时间线里查事件（args.query 匹配类型或摘要，可再传 args.type；不传 query 返回最近若干条）；progress=看它当前回合忙不忙、在用什么工具、刚说了什么以及累计 token 消耗（轮询时把上次返回的 newestSeq 当作 afterSeq）；status=看它上下文 token 用了多少；compact=压缩它的旧上下文（第一次不传 text 会返回该怎么写摘要，第二次把摘要放进 args.text）；clear=丢掉摘要、硬切压缩点；retrieve=按关键词找回被压缩的旧内容（必填 args.query）；rename=根据用户发给这个代理的最近 100 条消息（带时间戳）给这个 agent 起准确名字。',
+      blurb: '这张表的每一行是一个代理（agent）。一个代理 = 一个 session，id 就是代理 id。用户说「再开一个 agent / 叫另一个代理去做」= 在本表 db_create 新建一行（caps.create 为真时），或直接给已有代理发消息（action=send），不要去建插件。你自己也是其中一个代理。列表 db_list /agents。改标题/emoji/标签/执行引擎（runtime=native|acp）/ACP 命令（acpCommand，如 gemini --acp 或 agy acp）/模型/服务商/系统提示/模式/额外工具/自动压缩输入 token/项目路径：db_update /agents/<id>。聊天记录不在这张表，不能用 db_update 写对话。删除 db_delete 进回收站（记录还在）；彻底删除用 purge=true 或 db_action /trash/agents::<id> action=delete。本表动作（db_action path=/agents/<代理id> action=…）：fork=从这个代理复制一份独立副本（可查看权限即可）；send=直接给另一个代理发消息并驱动它回复（仅代理创建者本人可用；必填 args.text；可选 args.wait 默认 true 等待它回复，false 异步入队后再用 progress 查进度）；cancel=立即中断这个代理正在执行的当前回合（仅代理创建者本人可用，用于满标或任务完成后及时停机止损）；inspect=看这个代理的配置和最近几句对话（可选 args.limit）；query=在这一行代理的时间线里查事件（args.query 匹配类型或摘要，可再传 args.type；不传 query 返回最近若干条）；progress=看它当前回合忙不忙、在用什么工具、刚说了什么以及累计 token 消耗（轮询时把上次返回的 newestSeq 当作 afterSeq）；status=看它上下文 token 用了多少；compact=压缩它的旧上下文（第一次不传 text 会返回该怎么写摘要，第二次把摘要放进 args.text）；clear=丢掉摘要、硬切压缩点；retrieve=按关键词找回被压缩的旧内容（必填 args.query）；rename=根据用户发给这个代理的最近 100 条消息（带时间戳）给这个 agent 起准确名字。',
       order: 18,
       icon: 'cursor',
     },
@@ -468,6 +490,8 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         title: { type: 'string', label: '标题', writable: true },
         eventCount: { type: 'number', label: '事件数', computed: true, sortable: true },
         projectPath: { type: 'string', label: '项目路径', writable: true },
+        runtime: { type: 'select', label: '执行引擎', enum: ['native', 'acp'], writable: true },
+        acpCommand: { type: 'string', label: 'ACP 命令', writable: true },
         model: { type: 'string', label: '模型', writable: true },
         provider: { type: 'select', label: '服务商', enum: ['deepseek', 'openai', 'anthropic'], writable: true },
         systemPrompt: { type: 'string', label: '系统提示', writable: true },
@@ -498,7 +522,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           if (rawVal === undefined || rawVal === '') continue
           if (key === 'tag') continue
           if (key === '$tree' || key === '$treeRoot' || key.startsWith('$')) return null
-          if (!['id', 'title', 'provider', 'model', 'agentMode', 'projectPath', 'eventCount'].includes(key)) {
+          if (!['id', 'title', 'runtime', 'provider', 'model', 'agentMode', 'projectPath', 'eventCount'].includes(key)) {
             return null
           }
         }
@@ -521,6 +545,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
             if (val === undefined || val === '' || key === 'tag') continue
             if (key === 'id' && item.id !== String(val)) return false
             if (key === 'title' && item.title !== String(val)) return false
+            if (key === 'runtime' && (item.config?.runtime === 'acp' ? 'acp' : 'native') !== String(val)) return false
             if (key === 'provider' && (item.config?.provider ?? '') !== String(val)) return false
             if (key === 'model' && (item.config?.model ?? '') !== String(val)) return false
             if (key === 'agentMode' && (item.config?.agentMode ?? '') !== String(val)) return false
@@ -574,10 +599,37 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
     },
     update: async (id, patch) => {
       if (typeof patch.title === 'string') await sessions.rename(id, patch.title)
-      const config: Omit<SessionConfig, 'maxSteps'> & { maxSteps?: number | null } = {}
+      const config: Omit<SessionConfig, 'maxSteps' | 'runtime' | 'acp'> & {
+        maxSteps?: number | null
+        runtime?: SessionRuntime | null
+        acp?: SessionAcpConfig | null
+      } = {}
       if ('emoji' in patch) config.emoji = String(patch.emoji ?? '')
       if ('tag' in patch) config.tag = normalizeSchemaValue(patch.tag)
       if (typeof patch.createdAt === 'number') config.createdAt = patch.createdAt
+      if (patch.runtime === 'native' || patch.runtime === 'acp') {
+        config.runtime = patch.runtime
+      }
+      if ('acpCommand' in patch) {
+        const parsed = parseAcpCommandLine(String(patch.acpCommand ?? ''))
+        if (parsed) {
+          const preset = inferAcpPreset(parsed.command, parsed.args)
+          config.acp = {
+            ...(preset ? { preset } : {}),
+            command: parsed.command,
+            ...(parsed.args.length ? { args: parsed.args } : {}),
+          }
+          if (!('runtime' in patch)) config.runtime = 'acp'
+        } else {
+          config.acp = null
+          if (!('runtime' in patch)) config.runtime = 'native'
+        }
+      } else if (config.runtime === 'acp') {
+        const cur = sessions.peekSummaryAsync ? await sessions.peekSummaryAsync(id) : sessions.peekSummary?.(id)
+        if (!cur?.config?.acp?.command) {
+          config.acp = buildAcpConfigFromPreset('gemini') ?? { preset: 'gemini', command: 'gemini', args: ['--acp'] }
+        }
+      }
       if (typeof patch.model === 'string') config.model = patch.model
       if (patch.provider === 'deepseek' || patch.provider === 'openai' || patch.provider === 'anthropic') {
         config.provider = patch.provider
@@ -609,10 +661,38 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       ? async (rows) => {
           const out = []
           for (const fields of rows) {
+            const initConfig: SessionConfig = {}
+            if (fields.runtime === 'acp' || fields.runtime === 'native') {
+              initConfig.runtime = fields.runtime
+            }
+            if (typeof fields.acpCommand === 'string' && fields.acpCommand.trim()) {
+              const parsed = parseAcpCommandLine(fields.acpCommand)
+              if (parsed) {
+                const preset = inferAcpPreset(parsed.command, parsed.args)
+                initConfig.acp = {
+                  ...(preset ? { preset } : {}),
+                  command: parsed.command,
+                  ...(parsed.args.length ? { args: parsed.args } : {}),
+                }
+                if (!initConfig.runtime) initConfig.runtime = 'acp'
+              }
+            } else if (initConfig.runtime === 'acp') {
+              initConfig.acp = buildAcpConfigFromPreset('gemini') ?? { preset: 'gemini', command: 'gemini', args: ['--acp'] }
+            }
+            if (fields.provider === 'deepseek' || fields.provider === 'openai' || fields.provider === 'anthropic') {
+              initConfig.provider = fields.provider
+            }
+            if (typeof fields.model === 'string' && fields.model.trim()) {
+              initConfig.model = fields.model.trim()
+            }
             const rec = await sessions.create!({
               ...(typeof fields.id === 'string' && fields.id.trim() ? { id: fields.id.trim() } : {}),
               ...(typeof fields.title === 'string' ? { title: fields.title } : {}),
+              ...(Object.keys(initConfig).length ? { config: initConfig } : {}),
             })
+            if (typeof fields.projectPath === 'string' && fields.projectPath.trim() && sessions.setProject) {
+              await sessions.setProject(rec.id, { path: fields.projectPath.trim() })
+            }
             const peeked = sessions.peekSummaryAsync
               ? await sessions.peekSummaryAsync(rec.id)
               : sessions.peekSummary?.(rec.id)

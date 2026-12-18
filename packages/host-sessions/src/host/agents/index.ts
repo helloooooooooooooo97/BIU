@@ -203,6 +203,7 @@ export class AgentsService extends Service {
       if (live.running || live.inbox.length > 0) continue
       if (now - live.lastActiveAt >= ttlMs) {
         this.lives.delete(id)
+        this.ctx.agentLoop?.disposeAcpSession?.(id)
         evicted += 1
       }
     }
@@ -601,6 +602,7 @@ export class AgentsService extends Service {
         live.inbox.length = 0
         live.abort.abort()
         if (this.lives.get(id) === live) this.lives.delete(id)
+        this.ctx.agentLoop?.disposeAcpSession?.(id)
         this.notifyWorkspaceAgentsChanged()
         this.ctx.emit('agent/inbox', { agentId: id, inbox: [] })
       },

@@ -165,6 +165,9 @@ export const SESSION_CONTRACTS = {
     path: '/api/agents/:id/config',
     body: z.looseObject({
       title: z.optional(z.nullable(z.string())),
+      runtime: z.optional(z.nullable(z.enum(['native', 'acp']))),
+      acp: z.optional(z.nullable(z.record(z.string(), z.unknown()))),
+      acpCommand: z.optional(z.nullable(z.string())),
       inspector: z.optional(z.nullable(z.unknown())),
       provider: z.optional(z.string()),
       model: z.optional(z.string()),
@@ -389,6 +392,45 @@ export const CONFIG_CONTRACTS = {
       detail: z.optional(z.string()),
       latencyMs: z.optional(z.number()),
       config: z.optional(chatPublicConfigResponseSchema),
+    }),
+  }),
+
+  getAcpPresets: defineApiContract({
+    method: 'GET',
+    path: '/api/chat/acp/presets',
+    response: z.looseObject({
+      supported: z.boolean(),
+      presets: z.array(
+        z.looseObject({
+          id: z.string(),
+          label: z.string(),
+          command: z.string(),
+          args: z.array(z.string()),
+          commandLine: z.string(),
+          note: z.string(),
+          available: z.boolean(),
+          resolvedPath: z.optional(z.string()),
+        }),
+      ),
+    }),
+  }),
+
+  testAcp: defineApiContract({
+    method: 'POST',
+    path: '/api/chat/acp/test',
+    body: z.looseObject({
+      command: z.optional(z.string()),
+      args: z.optional(z.array(z.string())),
+      commandLine: z.optional(z.string()),
+      cwd: z.optional(z.string()),
+    }),
+    response: z.looseObject({
+      ok: z.boolean(),
+      detail: z.string(),
+      latencyMs: z.optional(z.number()),
+      protocolVersion: z.optional(z.number()),
+      agentInfo: z.optional(z.record(z.string(), z.unknown())),
+      resolvedPath: z.optional(z.string()),
     }),
   }),
 } as const

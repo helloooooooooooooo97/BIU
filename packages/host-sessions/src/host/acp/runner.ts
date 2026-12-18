@@ -1,0 +1,648 @@
+import { basename } from 'node:path'
+import type { Context } from 'cordis'
+import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
+import { formatLiveUiContext, type ContentEditFile, type SessionAcpConfig, type SessionEventBody } from '@biu/types/session'
+import type { AgentRunner, AgentTurn, ClaimedInput, PreStepReq } from '@biu/types/agent-loop'
+import { currentPromptLocale, normalizePromptLocale } from '../agents/system-prompt.ts'
+import { runWithAgent } from '../session-scope.ts'
+import {
+  AcpStdioClient,
+  pickAcpPermissionOption,
+  type AcpPermissionRequestParams,
+  type AcpPromptContentBlock,
+  type AcpSessionUpdateParams,
+} from './protocol.ts'
+
+const MAX_TOOL_DETAIL_CHARS = 16_000
+const CHUNK_FLUSH_INTERVAL_MS = 60
+
+interface PooledAcpEntry {
+  key: string
+  client: AcpStdioClient
+  remoteSessionId: string
+  cwd: string
+  supportsImage: boolean
+  lastActiveAt: number
+}
+
+interface TrackedToolCall {
+  id: string
+  name: string
+  argsText: string
+  finished: boolean
+}
+
+function configKey(acp: SessionAcpConfig, cwd: string): string {
+  return JSON.stringify({
+    command: acp.command,
+    args: acp.args ?? [],
+    env: acp.env ?? {},
+    model: acp.model ?? '',
+    cwd,
+  })
+}
+
+function clipDetail(text: string): string {
+  if (text.length <= MAX_TOOL_DETAIL_CHARS) return text
+  const half = MAX_TOOL_DETAIL_CHARS >> 1
+  return `${text.slice(0, half)}…[${text.length - MAX_TOOL_DETAIL_CHARS} chars clipped]…${text.slice(-half)}`
+}
+
+function extractChunkText(rawContent: unknown): string {
+  if (!rawContent) return ''
+  if (typeof rawContent === 'string') return rawContent
+  if (Array.isArray(rawContent)) {
+    return rawContent.map((item) => extractChunkText(item)).filter(Boolean).join('')
+  }
+  if (typeof rawContent === 'object') {
+    const obj = rawContent as Record<string, unknown>
+    if (obj.type === 'text' && typeof obj.text === 'string') return obj.text
+    if (typeof obj.text === 'string') return obj.text
+    if (obj.content) return extractChunkText(obj.content)
+  }
+  return ''
+}
+
+function formatToolUpdateOutput(update: Record<string, unknown>): { detail: string; edits: ContentEditFile[] } {
+  const parts: string[] = []
+  const edits: ContentEditFile[] = []
+
+  if (Array.isArray(update.content)) {
+    for (const item of update.content) {
+      if (!item || typeof item !== 'object') continue
+      const entry = item as Record<string, unknown>
+      if (entry.type === 'content' && entry.content) {
+        const text = extractChunkText(entry.content)
+        if (text) parts.push(text)
+      } else if (entry.type === 'text' && typeof entry.text === 'string') {
+        parts.push(entry.text)
+      } else if (entry.type === 'diff' && typeof entry.path === 'string') {
+        const oldText = typeof entry.oldText === 'string' ? entry.oldText : ''
+        const newText = typeof entry.newText === 'string' ? entry.newText : ''
+        const oldLines = oldText ? oldText.split('\n').length : 0
+        const newLines = newText ? newText.split('\n').length : 0
+        edits.push({
+          path: entry.path,
+          title: basename(entry.path) || entry.path,
+          added: Math.max(0, newLines - oldLines) || (newText ? newLines : 0),
+          removed: Math.max(0, oldLines - newLines),
+          jump_line: 1,
+          kind: oldText ? 'update' : 'create',
+        })
+        parts.push(`[diff] ${entry.path}`)
+      }
+    }
+  }
+
+  if (!parts.length && update.rawOutput !== undefined && update.rawOutput !== null) {
+    if (typeof update.rawOutput === 'string') {
+      parts.push(update.rawOutput)
+    } else {
+      try {
+        parts.push(JSON.stringify(update.rawOutput))
+      } catch {
+        parts.push(String(update.rawOutput))
+      }
+    }
+  }
+
+  const detail = parts.join('\n').trim() || (update.status === 'failed' ? 'tool failed' : 'ok')
+  return { detail: clipDetail(detail), edits }
+}
+
+function serializeToolInput(rawInput: unknown): string {
+  if (rawInput === undefined || rawInput === null) return '{}'
+  if (typeof rawInput === 'string') return rawInput
+  try {
+    return JSON.stringify(rawInput)
+  } catch {
+    return String(rawInput)
+  }
+}
+
+function parseDataUrl(url: string): { mimeType: string; data: string } | null {
+  const m = /^data:([^;,]+);base64,(.+)$/i.exec(url.trim())
+  if (!m) return null
+  return { mimeType: m[1]!, data: m[2]! }
+}
+
+function buildPromptBlocks(
+  messages: readonly ClaimedInput[],
+  liveContextText: string,
+  supportsImage: boolean,
+): AcpPromptContentBlock[] {
+  const blocks: AcpPromptContentBlock[] = []
+  const textParts: string[] = []
+  for (const item of messages) {
+    const trimmed = item.text.trim()
+    if (trimmed) textParts.push(trimmed)
+    if (item.images?.length) {
+      for (const img of item.images) {
+        if (supportsImage) {
+          const parsed = parseDataUrl(img.url)
+          if (parsed) {
+            blocks.push({ type: 'image', data: parsed.data, mimeType: img.mime || parsed.mimeType })
+            continue
+          }
+        }
+        if (img.path) {
+          textParts.push(`[附件图片: ${img.name} (${img.path})]`)
+        }
+      }
+    }
+  }
+  if (liveContextText.trim()) {
+    textParts.push(liveContextText.trim())
+  }
+  const combinedText = textParts.join('\n\n').trim()
+  if (combinedText) {
+    blocks.unshift({ type: 'text', text: combinedText })
+  } else if (!blocks.length) {
+    blocks.push({ type: 'text', text: '（空消息）' })
+  }
+  return blocks
+}
+
+/**
+ * 持久化 ACP 子进程池：按 BIU agentId 复用同一个活着的 ACP CLI 进程与远端会话，
+ * 避免每发一句话都冷启动一次 gemini --acp / agy acp / claude-code-acp。
+ */
+export class AcpSessionPool {
+  private entries = new Map<string, PooledAcpEntry>()
+
+  get(agentId: string): PooledAcpEntry | undefined {
+    const entry = this.entries.get(agentId)
+    if (!entry) return undefined
+    if (!entry.client.isAlive()) {
+      this.entries.delete(agentId)
+      return undefined
+    }
+    return entry
+  }
+
+  async acquire(
+    agentId: string,
+    acp: SessionAcpConfig,
+    cwd: string,
+    signal?: AbortSignal,
+    onRemoteSessionId?: (remoteSessionId: string) => Promise<void>,
+  ): Promise<PooledAcpEntry> {
+    const key = configKey(acp, cwd)
+    const existing = this.get(agentId)
+    if (existing && existing.key === key) {
+      existing.lastActiveAt = Date.now()
+      return existing
+    }
+    if (existing) {
+      this.dispose(agentId)
+    }
+
+    const client = new AcpStdioClient({
+      command: acp.command,
+      args: acp.args,
+      cwd,
+      env: acp.env,
+    })
+
+    try {
+      const init = await client.initialize({ signal })
+      let remoteSessionId = ''
+      const savedId = acp.remoteSessionId?.trim()
+      if (savedId && init.agentCapabilities?.loadSession) {
+        try {
+          await client.loadSession({ sessionId: savedId, cwd, mcpServers: [] }, signal)
+          remoteSessionId = savedId
+        } catch {
+          // 远端会话不存在或过期时回落到新建会话
+        }
+      }
+      if (!remoteSessionId) {
+        const created = await client.newSession({ cwd, mcpServers: [] }, signal)
+        remoteSessionId = created?.sessionId ? String(created.sessionId) : ''
+        if (!remoteSessionId) {
+          throw new Error('ACP session/new 未返回有效 sessionId')
+        }
+      }
+      if (acp.model?.trim()) {
+        try {
+          await client.setModel({ sessionId: remoteSessionId, modelId: acp.model.trim() }, signal)
+        } catch {
+          // 部分 ACP 实现不支持动态切模型，忽略并沿用其默认模型
+        }
+      }
+      if (remoteSessionId !== savedId && onRemoteSessionId) {
+        await onRemoteSessionId(remoteSessionId).catch(() => undefined)
+      }
+      const entry: PooledAcpEntry = {
+        key,
+        client,
+        remoteSessionId,
+        cwd,
+        supportsImage: Boolean(init.agentCapabilities?.promptCapabilities?.image),
+        lastActiveAt: Date.now(),
+      }
+      this.entries.set(agentId, entry)
+      return entry
+    } catch (error) {
+      client.close()
+      throw error
+    }
+  }
+
+  dispose(agentId: string): boolean {
+    const entry = this.entries.get(agentId)
+    if (!entry) return false
+    this.entries.delete(agentId)
+    entry.client.close()
+    return true
+  }
+
+  disposeAll(): void {
+    for (const [, entry] of this.entries) {
+      entry.client.close()
+    }
+    this.entries.clear()
+  }
+
+  size(): number {
+    return this.entries.size
+  }
+}
+
+export class AcpAgentRunner implements AgentRunner {
+  constructor(
+    private readonly ctx: Context,
+    private readonly pool: AcpSessionPool,
+    private readonly agentId: string,
+    private readonly signal: AbortSignal,
+  ) {}
+
+  async run(claimed: ClaimedInput[]): Promise<AgentTurn> {
+    return runWithAgent(this.agentId, () => this.runInSession(claimed))
+  }
+
+  private async appendMany(bodies: SessionEventBody[]) {
+    if (!bodies.length) return
+    const session = this.ctx.sessions
+    if (bodies.length > 1 && typeof session.appendBatch === 'function') {
+      await session.appendBatch(this.agentId, bodies)
+      return
+    }
+    for (const body of bodies) {
+      await session.append(this.agentId, body)
+    }
+  }
+
+  private async runInSession(claimed: ClaimedInput[]): Promise<AgentTurn> {
+    const session = this.ctx.sessions
+    if (this.signal.aborted) throw new Error('cancelled')
+
+    const record = await session.get(this.agentId)
+    const turn = record ? record.events.filter((e) => e.type === 'turn/start').length + 1 : 1
+    await session.append(this.agentId, { type: 'turn/start', turn })
+
+    let req: PreStepReq = { agentId: this.agentId, messages: claimed }
+    req = this.ctx.waterfall('agent/pre-step', req, () => req)
+    if (req.reject) {
+      await session.append(this.agentId, { type: 'turn/end', turn, reason: req.reject })
+      this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle' })
+      return { text: req.reject, steps: [] }
+    }
+    if (!req.messages.length) {
+      await session.append(this.agentId, { type: 'turn/end', turn, reason: 'empty' })
+      this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle' })
+      return { text: '（空回合）', steps: [] }
+    }
+
+    const live =
+      [...req.messages].reverse().find((item) => item.liveContext)?.liveContext ??
+      [...claimed].reverse().find((item) => item.liveContext)?.liveContext
+    const claimedLocale = [...claimed]
+      .reverse()
+      .map((item) => normalizePromptLocale(item.locale))
+      .find((item): item is NonNullable<typeof item> => item !== null)
+    const promptLocale =
+      claimedLocale ??
+      normalizePromptLocale((live as ({ locale?: string | null } | undefined))?.locale) ??
+      currentPromptLocale() ??
+      normalizePromptLocale(record?.config?.locale)
+    const liveContextText = live ? formatLiveUiContext(live, promptLocale ?? null) : ''
+    const lastUserIndex = req.messages.length - 1
+
+    this.ctx.emit('agent/status', { agentId: this.agentId, status: 'running', step: 0 })
+    await this.appendMany([
+      ...req.messages.map((item, idx) => ({
+        type: 'user/message' as const,
+        text: item.text,
+        kind: item.kind,
+        ...(item.sender ? { sender: item.sender } : {}),
+        ...(item.images?.length ? { images: item.images } : {}),
+        ...(idx === lastUserIndex && liveContextText ? { liveContext: liveContextText } : {}),
+      })),
+      { type: 'step/start' as const, turn, step: 0 },
+    ])
+
+    const acpConfig = record?.config?.acp
+    if (!getRuntimeCapabilities().allowLocalDiskState) {
+      const msg = '当前处于云端多租户模式，不允许直接拉起本地 ACP CLI 进程（请在桌面端使用）。'
+      return this.finishWithError(turn, msg)
+    }
+    if (!acpConfig?.command?.trim()) {
+      const msg = '未配置 ACP 命令（例如 gemini --acp）。请在代理配置中设置 ACP 命令后再发送。'
+      return this.finishWithError(turn, msg)
+    }
+
+    const cwd = record?.project?.path?.trim() || process.cwd()
+    let entry: PooledAcpEntry
+    try {
+      entry = await this.pool.acquire(
+        this.agentId,
+        acpConfig,
+        cwd,
+        this.signal,
+        async (remoteSessionId) => {
+          await session.patchConfig(this.agentId, {
+            acp: { ...acpConfig, remoteSessionId },
+          })
+        },
+      )
+    } catch (error) {
+      if (this.signal.aborted || /cancelled|aborted/i.test(String(error))) {
+        await this.appendMany([
+          { type: 'step/end', turn, step: 0 },
+          { type: 'turn/end', turn, reason: 'cancelled' },
+        ])
+        this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle', step: 0 })
+        throw new Error('cancelled')
+      }
+      const msg = `启动 ACP 代理失败：${error instanceof Error ? error.message : String(error)}`
+      return this.finishWithError(turn, msg)
+    }
+
+    let assistantText = ''
+    const steps: AgentTurn['steps'] = []
+    const toolCalls = new Map<string, TrackedToolCall>()
+    const recordedToolCalls: Array<{ id: string; name: string; arguments: string }> = []
+    const collectedEdits: ContentEditFile[] = []
+    let usage: { inputTokens: number; outputTokens: number; totalTokens?: number; cacheReadTokens?: number } | undefined
+
+    let chunkBuf = ''
+    let chunkChannel: 'text' | 'reasoning' = 'text'
+    let chunkTimer: ReturnType<typeof setTimeout> | null = null
+    let eventChain: Promise<void> = Promise.resolve()
+
+    const queueEvent = (body: SessionEventBody) => {
+      eventChain = eventChain
+        .then(() => session.append(this.agentId, body).then(() => undefined))
+        .catch(() => undefined)
+    }
+
+    const clearChunkTimer = () => {
+      if (chunkTimer !== null) {
+        clearTimeout(chunkTimer)
+        chunkTimer = null
+      }
+    }
+
+    const flushChunks = () => {
+      clearChunkTimer()
+      if (!chunkBuf) return
+      const text = chunkBuf
+      const channel = chunkChannel
+      chunkBuf = ''
+      queueEvent(channel === 'reasoning' ? { type: 'assistant/chunk', text, channel: 'reasoning' } : { type: 'assistant/chunk', text })
+    }
+
+    const pushChunk = (text: string, channel: 'text' | 'reasoning') => {
+      if (!text) return
+      if (chunkBuf && chunkChannel !== channel) {
+        flushChunks()
+      }
+      chunkChannel = channel
+      chunkBuf += text
+      if (chunkBuf.length >= 64) {
+        flushChunks()
+      } else if (chunkTimer === null) {
+        chunkTimer = setTimeout(flushChunks, CHUNK_FLUSH_INTERVAL_MS)
+        chunkTimer.unref?.()
+      }
+    }
+
+    const completeTrackedTool = (tracked: TrackedToolCall, update: Record<string, unknown>, ok: boolean) => {
+      if (tracked.finished) return
+      tracked.finished = true
+      const { detail, edits } = formatToolUpdateOutput(update)
+      if (edits.length) collectedEdits.push(...edits)
+      steps.push({ name: tracked.name, ok, detail })
+      queueEvent({ type: 'tool/result', id: tracked.id, name: tracked.name, ok, detail })
+    }
+
+    const handleSessionUpdate = (params: AcpSessionUpdateParams) => {
+      if (params.sessionId && params.sessionId !== entry.remoteSessionId) return
+      const update = params.update
+      if (!update || typeof update !== 'object') return
+      const kind = String(update.sessionUpdate ?? update.type ?? '')
+
+      if (kind === 'agent_message_chunk') {
+        const text = extractChunkText(update.content ?? update.text)
+        if (text) {
+          assistantText += text
+          pushChunk(text, 'text')
+        }
+        return
+      }
+
+      if (kind === 'agent_thought_chunk') {
+        const text = extractChunkText(update.content ?? update.text)
+        if (text) {
+          pushChunk(text, 'reasoning')
+        }
+        return
+      }
+
+      if (kind === 'tool_call') {
+        flushChunks()
+        const id = String(update.toolCallId ?? `acp-tool-${toolCalls.size + 1}`)
+        const name = String(update.title || update.kind || 'acp_tool').trim()
+        const argsText = serializeToolInput(update.rawInput)
+        const tracked: TrackedToolCall = { id, name, argsText, finished: false }
+        toolCalls.set(id, tracked)
+        recordedToolCalls.push({ id, name, arguments: argsText })
+        const status = String(update.status ?? '')
+        queueEvent({
+          type: 'tool/call',
+          id,
+          name,
+          arguments: argsText,
+          partial: status === 'pending' || status === 'in_progress',
+        })
+        if (status === 'completed' || status === 'failed') {
+          completeTrackedTool(tracked, update, status === 'completed')
+        }
+        return
+      }
+
+      if (kind === 'tool_call_update') {
+        flushChunks()
+        const id = String(update.toolCallId ?? '')
+        if (!id) return
+        let tracked = toolCalls.get(id)
+        if (!tracked) {
+          const name = String(update.title || update.kind || 'acp_tool').trim()
+          const argsText = serializeToolInput(update.rawInput)
+          tracked = { id, name, argsText, finished: false }
+          toolCalls.set(id, tracked)
+          recordedToolCalls.push({ id, name, arguments: argsText })
+          queueEvent({ type: 'tool/call', id, name, arguments: argsText })
+        } else {
+          if (typeof update.title === 'string' && update.title.trim()) {
+            tracked.name = update.title.trim()
+          }
+          if (update.rawInput !== undefined && tracked.argsText === '{}') {
+            tracked.argsText = serializeToolInput(update.rawInput)
+          }
+        }
+
+        const status = String(update.status ?? '')
+        if (status === 'completed' || status === 'failed') {
+          completeTrackedTool(tracked, update, status === 'completed')
+        }
+        return
+      }
+
+      if (kind === 'usage_update') {
+        const inputTokens = Number(update.inputTokens ?? update.used ?? 0) || 0
+        const outputTokens = Number(update.outputTokens ?? 0) || 0
+        const totalTokens = Number(update.totalTokens ?? inputTokens + outputTokens) || 0
+        const cacheReadTokens = Number(update.cachedReadTokens ?? update.cacheReadTokens ?? 0) || 0
+        if (inputTokens > 0 || outputTokens > 0 || totalTokens > 0) {
+          usage = {
+            inputTokens,
+            outputTokens,
+            totalTokens,
+            ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+          }
+        }
+      }
+    }
+
+    const handlePermissionRequest = async (params: AcpPermissionRequestParams) => {
+      const approvals = this.ctx.get('approvals' as never) as
+        | {
+            requestExternal?: (
+              req: { name: string; args: Record<string, unknown>; agentId?: string },
+              signal?: AbortSignal,
+            ) => Promise<boolean>
+          }
+        | undefined
+      if (!approvals?.requestExternal) {
+        return pickAcpPermissionOption(params.options, true)
+      }
+      const toolName = `acp:${String(params.toolCall?.title || params.toolCall?.kind || 'permission').trim()}`
+      const args: Record<string, unknown> = {
+        ...(params.toolCall?.rawInput && typeof params.toolCall.rawInput === 'object'
+          ? (params.toolCall.rawInput as Record<string, unknown>)
+          : params.toolCall?.rawInput !== undefined
+            ? { input: params.toolCall.rawInput }
+            : {}),
+        ...(params.toolCall?.kind ? { kind: params.toolCall.kind } : {}),
+        ...(params.toolCall?.locations?.length ? { locations: params.toolCall.locations } : {}),
+      }
+      try {
+        const allowed = await approvals.requestExternal({ name: toolName, args, agentId: this.agentId }, this.signal)
+        return pickAcpPermissionOption(params.options, allowed)
+      } catch {
+        return { outcome: 'cancelled' as const }
+      }
+    }
+
+    entry.client.setHandlers({
+      onSessionUpdate: handleSessionUpdate,
+      onPermissionRequest: handlePermissionRequest,
+      onExit: () => {
+        if (this.pool.get(this.agentId)?.client === entry.client) {
+          this.pool.dispose(this.agentId)
+        }
+      },
+    })
+
+    const onAbort = () => {
+      entry.client.cancel(entry.remoteSessionId)
+    }
+    this.signal.addEventListener('abort', onAbort, { once: true })
+
+    try {
+      const promptBlocks = buildPromptBlocks(req.messages, liveContextText, entry.supportsImage)
+      const result = await entry.client.prompt({ sessionId: entry.remoteSessionId, prompt: promptBlocks }, this.signal)
+      flushChunks()
+      await eventChain
+
+      if (result?.usage) {
+        const inputTokens = Number(result.usage.inputTokens ?? 0) || 0
+        const outputTokens = Number(result.usage.outputTokens ?? 0) || 0
+        const totalTokens = Number(result.usage.totalTokens ?? inputTokens + outputTokens) || 0
+        const cacheReadTokens = Number(result.usage.cachedReadTokens ?? result.usage.cacheReadTokens ?? 0) || 0
+        if (inputTokens > 0 || outputTokens > 0 || totalTokens > 0) {
+          usage = {
+            inputTokens,
+            outputTokens,
+            totalTokens,
+            ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+          }
+        }
+      }
+
+      const finalText = assistantText.trim() || '（空回复）'
+      const tailEvents: SessionEventBody[] = [
+        ...(collectedEdits.length ? [{ type: 'content/edits' as const, turn, files: collectedEdits }] : []),
+        {
+          type: 'assistant/message',
+          text: finalText,
+          ...(recordedToolCalls.length ? { tool_calls: recordedToolCalls } : {}),
+          ...(usage ? { usage } : {}),
+        },
+        { type: 'step/end', turn, step: 0 },
+        { type: 'turn/end', turn, reason: result?.stopReason || 'done' },
+      ]
+      await this.appendMany(tailEvents)
+      this.ctx.emit('agent/finished', { agentId: this.agentId, text: finalText })
+      this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle', step: 0 })
+      return { text: finalText, steps }
+    } catch (error) {
+      flushChunks()
+      await eventChain
+      if (this.signal.aborted || /cancelled|aborted/i.test(String(error))) {
+        await this.appendMany([
+          ...(assistantText.trim() ? [{ type: 'assistant/message' as const, text: assistantText.trim() }] : []),
+          { type: 'step/end', turn, step: 0 },
+          { type: 'turn/end', turn, reason: 'cancelled' },
+        ])
+        this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle', step: 0 })
+        throw new Error('cancelled')
+      }
+      const msg = `ACP 执行失败：${error instanceof Error ? error.message : String(error)}`
+      return this.finishWithError(turn, msg, assistantText, steps)
+    } finally {
+      clearChunkTimer()
+      this.signal.removeEventListener('abort', onAbort)
+      entry.client.setHandlers({})
+    }
+  }
+
+  private async finishWithError(
+    turn: number,
+    message: string,
+    partialText = '',
+    steps: AgentTurn['steps'] = [],
+  ): Promise<AgentTurn> {
+    const text = partialText.trim() ? `${partialText.trim()}\n\n${message}` : message
+    await this.appendMany([
+      { type: 'assistant/message', text },
+      { type: 'step/end', turn, step: 0 },
+      { type: 'turn/end', turn, reason: 'error' },
+    ])
+    this.ctx.emit('agent/finished', { agentId: this.agentId, text })
+    this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle', step: 0 })
+    return { text, steps, halt: true }
+  }
+}

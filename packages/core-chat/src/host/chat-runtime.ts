@@ -285,6 +285,8 @@ export function resolveEffectiveSessionConfig(ctx: Context, config: ChatConfig, 
   }
   const effective = {
     endpointId,
+    runtime: sessionConfig?.runtime === 'acp' ? ('acp' as const) : ('native' as const),
+    ...(sessionConfig?.acp ? { acp: sessionConfig.acp } : {}),
     provider,
     model,
     systemPrompt:

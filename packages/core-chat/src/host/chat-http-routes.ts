@@ -12,6 +12,12 @@ import {
 import { getAccountPort, getAgentDispatchPort, getBlobPort } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
 import { estimateTokens, liftToolImages } from '@biu/host-sessions'
+import {
+  buildAcpConfigFromPreset,
+  inferAcpPreset,
+  listAcpPresetsWithAvailability,
+  probeAcpAgent,
+} from '@biu/host-sessions/acp'
 import { persistDroppedFile, persistPastedImages, readArtifactFile, withPastedImagePicks } from '@biu/host-sessions/artifacts'
 import {
   DEFAULT_TRAJECTORY_TURNS,
@@ -26,9 +32,13 @@ import { allocateRecordId, isAssignableRecordId } from '@biu/type-file-system'
 import {
   formatLiveUiContext,
   isSessionCompactPoint,
+  normalizeSessionAcpConfig,
+  parseAcpCommandLine,
   sanitizeLiveUiContext,
+  type SessionAcpConfig,
   type SessionConfig,
   type SessionRecord,
+  type SessionRuntime,
 } from '@biu/types/session'
 import type { ChatConfigPatch } from './chat-config.ts'
 import { IMMUTABLE_PRIVATE_CACHE_CONTROL, sendBinaryResponse } from '@biu/host-http/binary'
@@ -185,6 +195,46 @@ function registerConfigRoutes(ctx: Context, chat: ChatService) {
       route.send(500, { ok: false, detail: String(error) })
     }
   })
+  ctx.http.route('GET', '/api/chat/acp/presets', async (route) => {
+    const supported = Boolean(getRuntimeCapabilities().allowLocalDiskState)
+    route.send(200, {
+      supported,
+      presets: supported ? await listAcpPresetsWithAvailability() : [],
+    })
+  })
+  ctx.http.route('POST', '/api/chat/acp/test', async (route) => {
+    if (!getRuntimeCapabilities().allowLocalDiskState) {
+      route.send(403, { ok: false, detail: '当前处于云端多租户模式，不允许测试或拉起本地 ACP CLI 进程' })
+      return
+    }
+    const payload = ((await route.json().catch(() => null)) ?? {}) as {
+      command?: string
+      args?: string[]
+      commandLine?: string
+      cwd?: string
+      env?: Record<string, string>
+    }
+    let command = typeof payload.command === 'string' ? payload.command.trim() : ''
+    let args = Array.isArray(payload.args) ? payload.args.map((item) => String(item)) : []
+    if (!command && typeof payload.commandLine === 'string') {
+      const parsed = parseAcpCommandLine(payload.commandLine)
+      if (parsed) {
+        command = parsed.command
+        args = parsed.args
+      }
+    }
+    if (!command) {
+      route.send(400, { ok: false, detail: '请提供 ACP 命令（例如 gemini --acp）' })
+      return
+    }
+    const result = await probeAcpAgent({
+      command,
+      args,
+      cwd: typeof payload.cwd === 'string' && payload.cwd.trim() ? payload.cwd.trim() : undefined,
+      env: payload.env && typeof payload.env === 'object' ? payload.env : undefined,
+    })
+    route.send(result.ok ? 200 : 400, result)
+  })
 }
 
 function registerWorkspaceFolderRoutes(ctx: Context) {
@@ -316,6 +366,8 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       const payload = ((await route.json().catch(() => null)) ?? {}) as Record<string, unknown>
       const patch: {
         title?: string | null
+        runtime?: SessionRuntime | null
+        acp?: SessionAcpConfig | null
         model?: string
         provider?: SessionConfig['provider']
         systemPrompt?: string | null
@@ -329,6 +381,35 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         inspector?: SessionConfig['inspector'] | null
       } = {}
       if (typeof payload.title === 'string' || payload.title === null) patch.title = payload.title as string | null
+      if (payload.runtime === 'native' || payload.runtime === 'acp' || payload.runtime === null) {
+        patch.runtime = payload.runtime as SessionRuntime | null
+      }
+      if (payload.acp === null) {
+        patch.acp = null
+      } else if (payload.acp && typeof payload.acp === 'object' && !Array.isArray(payload.acp)) {
+        const normalizedAcp = normalizeSessionAcpConfig(payload.acp)
+        if (normalizedAcp) patch.acp = normalizedAcp
+      } else if (typeof payload.acpCommand === 'string' || payload.acpCommand === null) {
+        const parsed = payload.acpCommand ? parseAcpCommandLine(payload.acpCommand) : null
+        if (parsed) {
+          const preset = inferAcpPreset(parsed.command, parsed.args)
+          patch.acp = {
+            ...(preset ? { preset } : {}),
+            command: parsed.command,
+            ...(parsed.args.length ? { args: parsed.args } : {}),
+          }
+          if (!('runtime' in patch)) patch.runtime = 'acp'
+        } else {
+          patch.acp = null
+          if (!('runtime' in patch)) patch.runtime = 'native'
+        }
+      }
+      if (patch.runtime === 'acp' && !patch.acp) {
+        const cur = ctx.sessions.peek(route.params.id)?.config ?? (await ctx.sessions.get(route.params.id))?.config
+        if (!cur?.acp?.command) {
+          patch.acp = buildAcpConfigFromPreset('gemini') ?? { preset: 'gemini', command: 'gemini', args: ['--acp'] }
+        }
+      }
       if (typeof payload.model === 'string') patch.model = payload.model
       if (payload.provider === 'deepseek' || payload.provider === 'openai' || payload.provider === 'anthropic') {
         patch.provider = payload.provider
@@ -359,8 +440,17 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       }
       const record = await ctx.sessions.patchConfig(
         route.params.id,
-        patch as SessionConfig & { title?: string | null; systemPrompt?: string | null; inspector?: SessionConfig['inspector'] | null },
+        patch as SessionConfig & {
+          title?: string | null
+          runtime?: SessionRuntime | null
+          acp?: SessionAcpConfig | null
+          systemPrompt?: string | null
+          inspector?: SessionConfig['inspector'] | null
+        },
       )
+      if ('runtime' in patch || 'acp' in patch) {
+        ctx.agentLoop?.disposeAcpSession?.(route.params.id)
+      }
       const resolved = chat.resolveEffective(record.id)
       route.send(200, {
         id: record.id,

@@ -186,4 +186,125 @@ describe('SessionConfigDialog polling visibility', () => {
       globalThis.fetch = prevFetch
     }
   })
+
+  it('supports switching to Local ACP CLI runtime, selecting Gemini CLI preset, and probing ACP handshake', async () => {
+    const prevFetch = globalThis.fetch
+    const patchBodies: Array<Record<string, unknown>> = []
+    const testBodies: Array<Record<string, unknown>> = []
+    let currentConfig: Record<string, unknown> = { runtime: 'native' }
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/chat/acp/presets') {
+        return new Response(
+          JSON.stringify({
+            supported: true,
+            presets: [
+              {
+                id: 'gemini',
+                label: 'Gemini CLI (ACP)',
+                command: 'gemini',
+                args: ['--acp'],
+                commandLine: 'gemini --acp',
+                note: 'Google Gemini CLI ACP',
+                available: true,
+                resolvedPath: '/usr/local/bin/gemini',
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url === '/api/agents/s-acp/inspector') {
+        return new Response(
+          JSON.stringify({
+            agentId: 's-acp',
+            title: 'ACP Agent',
+            agentMode: 'standard',
+            extraTools: [],
+            config: currentConfig,
+            effective: currentConfig,
+            tools: [],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url === '/api/agents/s-acp/config' && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
+        patchBodies.push(body)
+        currentConfig = {
+          ...currentConfig,
+          runtime: body.runtime ?? currentConfig.runtime,
+          ...(body.acp ? { acp: body.acp } : {}),
+          ...(typeof body.acpCommand === 'string'
+            ? { acp: { preset: 'gemini', command: 'gemini', args: ['--acp'] } }
+            : {}),
+        }
+        return new Response(JSON.stringify({ id: 's-acp', config: currentConfig, effective: currentConfig }), {
+          status: 200,
+        })
+      }
+      if (url === '/api/chat/acp/test' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
+        testBodies.push(body)
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            detail: 'ACP 握手成功：Gemini CLI v0.9.0（protocol v1）',
+            latencyMs: 42,
+            protocolVersion: 1,
+          }),
+          { status: 200 },
+        )
+      }
+      if (url === '/api/db/tags') {
+        return new Response(JSON.stringify({ tags: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as typeof globalThis.fetch
+
+    const ctx = new Context()
+    const fiber = await ctx.plugin(sessionView)
+    const view = ctx.sessionView as SessionViewService
+    view.ingest('s-acp', { type: 'session/open', version: 1, seq: 0, ts: 1 })
+    const useSessionView = bindSessionView(view)
+
+    try {
+      await act(async () => {
+        render(
+          <SessionConfigDialog
+            open
+            onClose={() => undefined}
+            useSessionView={useSessionView}
+            sessionView={view}
+          />,
+        )
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      assert.ok(screen.getByTestId('config-runtime-section'))
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('config-runtime-acp'))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      assert.equal(patchBodies.length, 1)
+      assert.equal(patchBodies[0]?.runtime, 'acp')
+      assert.equal(patchBodies[0]?.acpCommand, 'gemini --acp')
+
+      assert.ok(screen.getByTestId('config-acp-preset-gemini'))
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('config-acp-test'))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      assert.equal(testBodies.length, 1)
+      assert.equal(testBodies[0]?.commandLine, 'gemini --acp')
+      assert.match(screen.getByTestId('config-acp-probe-result').textContent ?? '', /Gemini CLI/)
+    } finally {
+      await fiber.dispose()
+      globalThis.fetch = prevFetch
+    }
+  })
 })
