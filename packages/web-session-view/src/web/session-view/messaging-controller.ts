@@ -236,21 +236,21 @@ export class SessionMessagingController {
     }
     const state = this.host.getState()
     const goal = data.goal ?? undefined
-    const busySessions = { ...state.busySessions }
+    const busyAgents = { ...state.busyAgents }
     if (action === 'resume') {
       this.host.markLocalRun(agentId)
-      busySessions[agentId] = true
+      busyAgents[agentId] = true
       this.host.markBusyHold()
     } else {
       this.host.markLocalIdle(agentId)
-      delete busySessions[agentId]
+      delete busyAgents[agentId]
     }
     const sessions = state.sessions.map((item) =>
       item.id === agentId ? { ...item, goal, busy: action === 'resume' } : item,
     )
     this.host.replace({
       sessions,
-      busySessions,
+      busyAgents,
       ...(action === 'pause' || action === 'clear' ? { pending: false, agentStatus: 'idle' as const } : {}),
       ...(action === 'resume' ? { pending: true, agentStatus: 'running' as const } : {}),
       error: undefined,

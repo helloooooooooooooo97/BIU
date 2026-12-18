@@ -102,7 +102,7 @@ export class SessionEventPipeline {
     const rt = getRealtimePort(this.ctx)
     if (rt?.isDistributed !== true) return
     try {
-      const p = rt.publish('biu:sessions:invalidate', { agentId })
+      const p = rt.publish('biu:agents:invalidate', { agentId })
       if (p && typeof (p as Promise<void>).catch === 'function') {
         ;(p as Promise<void>).catch(() => undefined)
       }
@@ -255,19 +255,19 @@ export class SessionEventPipeline {
     const { storedEvent, wireEvent, persistMode } = this.applyEventToRecord(id, record, body, Date.now())
     if (persistMode === 'schedule') {
       this.schedulePersist(id)
-      if (wireEvent) this.ctx.emit('session/event', { agentId: id, event: wireEvent })
+      if (wireEvent) this.ctx.emit('agent/event', { agentId: id, event: wireEvent })
     } else if (persistMode === 'immediate') {
       if (body.type === 'tool/result') {
         this.clearPersistTimer(id)
         await this.callbacks.persist(record)
-        if (wireEvent) this.ctx.emit('session/event', { agentId: id, event: wireEvent })
+        if (wireEvent) this.ctx.emit('agent/event', { agentId: id, event: wireEvent })
       } else {
-        if (wireEvent) this.ctx.emit('session/event', { agentId: id, event: wireEvent })
+        if (wireEvent) this.ctx.emit('agent/event', { agentId: id, event: wireEvent })
         this.clearPersistTimer(id)
         await this.callbacks.persist(record)
       }
     } else if (wireEvent) {
-      this.ctx.emit('session/event', { agentId: id, event: wireEvent })
+      this.ctx.emit('agent/event', { agentId: id, event: wireEvent })
     }
     return storedEvent
   }
@@ -298,7 +298,7 @@ export class SessionEventPipeline {
       this.schedulePersist(id)
     }
     for (const wireEvent of wireEvents) {
-      this.ctx.emit('session/event', { agentId: id, event: wireEvent })
+      this.ctx.emit('agent/event', { agentId: id, event: wireEvent })
     }
     return storedEvents
   }

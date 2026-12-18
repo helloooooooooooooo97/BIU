@@ -147,7 +147,7 @@ export class SessionViewService extends Service {
       this.ctx.effect(() => off)
     }
 
-    syncAgentBusyMap(this.value.busySessions, this)
+    syncAgentBusyMap(this.value.busyAgents, this)
 
     this.ctx.effect(() => () => {
       this.realtime.dispose()
@@ -174,7 +174,7 @@ export class SessionViewService extends Service {
   }
 
   private notifyListeners() {
-    syncAgentBusyMap(this.value.busySessions, this)
+    syncAgentBusyMap(this.value.busyAgents, this)
     for (const fn of [...this.listeners]) {
       try {
         fn()

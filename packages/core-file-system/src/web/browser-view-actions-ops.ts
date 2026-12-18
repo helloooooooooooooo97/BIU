@@ -4,7 +4,7 @@ import { countFilterRules, type FilterGroup, type SortRule } from '../query-logi
 import { createTableSandboxItem, type TableSandboxItem } from '../shared/table-sandbox-model.ts'
 import { PLUGINS_COLLECTION_PATH } from './database-path.ts'
 import { pinActionColumn, type ViewMode } from './fields.ts'
-import { OPEN_SESSION_EVENT } from './fsdb-events.ts'
+import { OPEN_AGENT_EVENT } from './fsdb-events.ts'
 import { normalizeGroupConfig, normalizePageSize, type GroupConfig } from './saved-view.ts'
 import type { UseBrowserViewActionsOptions } from './use-browser-view-actions.ts'
 import { fsT } from './locales/index.ts'
@@ -163,7 +163,7 @@ export function createBrowserViewActionOps(opts: UseBrowserViewActionsOptions) {
     if (action.id === 'chat') {
       const agentId = String(row.sourceId ?? row.id ?? '').trim()
       if (agentId) {
-        emitAppEvent(OPEN_SESSION_EVENT, { agentId })
+        emitAppEvent(OPEN_AGENT_EVENT, { agentId })
       }
       return
     }

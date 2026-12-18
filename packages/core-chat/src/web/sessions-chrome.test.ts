@@ -79,7 +79,7 @@ test('SessionRecordChat fetches recent turns with no-store and subscribes to liv
     switchingSession: false,
     hasMoreOlder: false,
     loadingOlder: false,
-    busySessions: {},
+    busyAgents: {},
   } as unknown as SessionViewState
   const sessionView = {
     subscribe: () => {

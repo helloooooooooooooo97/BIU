@@ -102,12 +102,12 @@ export { formatRelativeTime as formatSessionTime } from '@biu/biu-ui/time-format
 
 export function filterSessionsByPrefs(
   sessions: SessionListItem[],
-  busySessions: Record<string, true>,
+  busyAgents: Record<string, true>,
   prefs: Pick<AgentSidebarPrefs, 'orderBy' | 'starred' | 'status'>,
 ): SessionListItem[] {
   const filtered = sessions.filter((item) => {
-    if (prefs.status === 'busy' && !busySessions[item.id]) return false
-    if (prefs.status === 'idle' && busySessions[item.id]) return false
+    if (prefs.status === 'busy' && !busyAgents[item.id]) return false
+    if (prefs.status === 'idle' && busyAgents[item.id]) return false
     if (prefs.starred === 'starred' && !item.pinned) return false
     return true
   })

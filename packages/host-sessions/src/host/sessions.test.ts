@@ -973,12 +973,12 @@ test('deriveMessages projects raster artifact image URLs and rejects svg artifac
   assert.equal(parts[1]?.image_url?.url, '/api/agents/s1/artifacts/shot.png')
 })
 
-test('append persists system/prompt without broadcasting full text over session/event WS', async () => {
+test('append persists system/prompt without broadcasting full text over agent/event WS', async () => {
   const ctx = new Context()
   await ctx.plugin(sessionStore, { driver: 'memory' })
   await ctx.plugin(sessions)
   const emitted: Array<{ agentId: string; type: string }> = []
-  ctx.on('session/event', (payload) => {
+  ctx.on('agent/event', (payload) => {
     emitted.push({ agentId: payload.agentId, type: payload.event.type })
   })
   const record = await ctx.sessions.create()
@@ -1010,7 +1010,7 @@ test('assistant/chunk streaming skips SQLite writes, coalesces in memory, and co
   }
 
   const emitted: SessionEvent[] = []
-  ctx.on('session/event', (payload) => {
+  ctx.on('agent/event', (payload) => {
     emitted.push(payload.event)
   })
 

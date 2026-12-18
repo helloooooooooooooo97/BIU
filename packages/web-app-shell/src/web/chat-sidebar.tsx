@@ -71,7 +71,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
   activeView = '',
   expandedSessions,
   onToggleExpand,
-  busySessions,
+  busyAgents,
   dancing,
   creatorOf,
   showTime = true,
@@ -86,7 +86,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
   activeView?: AgentSubView
   expandedSessions?: Record<string, boolean>
   onToggleExpand?: (id: string) => void
-  busySessions: Record<string, true>
+  busyAgents: Record<string, true>
   dancing: boolean
   creatorOf?: (item: SessionListItem) => ChatMemberInfo | null
   showTime?: boolean
@@ -175,7 +175,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
               expanded={expanded}
               canExpand={canExpand}
               iconRail={iconRail}
-              busy={Boolean(busySessions[item.id])}
+              busy={Boolean(busyAgents[item.id])}
               dancing={dancing}
               creator={creatorOf?.(item) ?? null}
               showTime={showTime}
@@ -222,13 +222,13 @@ export const ChatSidebar = memo(function ChatSidebar({
   const sessionSource = sessionView ?? useSessionView
   const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
   const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
-  // 用签名订阅，避免 busySessions 对象引用抖动导致整栏重渲
+  // 用签名订阅，避免 busyAgents 对象引用抖动导致整栏重渲
   const busySignature = useSessionViewValue(sessionSource, (state) =>
-    Object.keys(state.busySessions)
+    Object.keys(state.busyAgents)
       .sort()
       .join(','),
   )
-  const busySessions = useMemo(() => {
+  const busyAgents = useMemo(() => {
     const map: Record<string, true> = {}
     if (!busySignature) return map
     for (const id of busySignature.split(',')) {
@@ -247,8 +247,8 @@ export const ChatSidebar = memo(function ChatSidebar({
     showTime: true,
   })
   const filteredSessions = useMemo(
-    () => (locale ? filterSessionsByPrefs(sessions, busySessions, agentPrefs) : []),
-    [agentPrefs, busySessions, locale, sessions],
+    () => (locale ? filterSessionsByPrefs(sessions, busyAgents, agentPrefs) : []),
+    [agentPrefs, busyAgents, locale, sessions],
   )
   const sections = useMemo(
     () => (locale ? groupSessionsForSidebar(filteredSessions, agentPrefs) : []),
@@ -290,7 +290,7 @@ export const ChatSidebar = memo(function ChatSidebar({
     (id: string) => {
       if (isChatPagePath(window.location.pathname)) {
         if (getWorkbenchState().mode === 'independent') {
-          emitAppEvent('biu:open-session', { agentId: id, keepUrl: true })
+          emitAppEvent('biu:open-agent', { agentId: id, keepUrl: true })
         } else {
           navigate(sessionAppPath(id))
         }
@@ -382,7 +382,7 @@ export const ChatSidebar = memo(function ChatSidebar({
       activeView={activeAgentView}
       expandedSessions={expandedSessions}
       onToggleExpand={popover ? undefined : toggleSessionExpand}
-      busySessions={busySessions}
+      busyAgents={busyAgents}
       dancing={dancing}
       creatorOf={creatorOf}
       showTime={agentPrefs.showTime}
@@ -416,7 +416,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               sessions={railSessions}
               rowKey="rail"
               highlightId={highlightId}
-              busySessions={busySessions}
+              busyAgents={busyAgents}
               dancing={dancing}
               onDelete={deleteChat}
               onPin={pinChat}

@@ -346,7 +346,7 @@ describe('Agent chat frontend rendering performance benchmark (Before vs After)'
       switchingSession: false,
       hasMoreOlder: false,
       loadingOlder: false,
-      busySessions: {},
+      busyAgents: {},
     } as unknown as SessionViewState
 
     const sessionView = {

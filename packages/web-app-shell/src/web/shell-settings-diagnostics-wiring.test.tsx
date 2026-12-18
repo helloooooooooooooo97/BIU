@@ -219,7 +219,7 @@ describe('ShellSettingsNav and ShellSettingsOtherPane diagnostics wiring', () =>
       const fakeState = {
         agentId: null,
         sessions: [],
-        busySessions: {},
+        busyAgents: {},
         focusCallId: null,
         inspectorReady: true,
         sessionInspector: undefined,

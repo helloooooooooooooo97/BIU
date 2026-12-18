@@ -39,7 +39,7 @@ function makeFakeSessionView(activeAgentId: string): {
     events: [],
     pending: false,
     inbox: [],
-    busySessions: {},
+    busyAgents: {},
     error: undefined,
   } as unknown as SessionViewState
   const service = {

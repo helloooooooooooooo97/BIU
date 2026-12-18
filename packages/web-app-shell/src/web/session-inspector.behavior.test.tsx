@@ -40,7 +40,7 @@ function harness() {
   let state = {
     agentId: 's1',
     sessions: [{ id: 's1', title: '会话', mascot: null, inspector: { tab: pages, opened: [pages, tags], dbPaths: {} } }],
-    busySessions: {},
+    busyAgents: {},
     focusCallId: null,
     inspectorReady: true,
     sessionInspector: { tab: pages, opened: [pages, tags], dbPaths: {} },
@@ -154,7 +154,7 @@ test('empty workbench shows default 主页 tab in header and plus adds another h
   const state = {
     agentId: 's1',
     sessions: [{ id: 's1', title: '会话', mascot: null, inspector: { tab: '', opened: [] as string[], dbPaths: {} } }],
-    busySessions: {},
+    busyAgents: {},
     focusCallId: null,
     inspectorReady: true,
     sessionInspector: { tab: '', opened: [] as string[], dbPaths: {} },
@@ -197,7 +197,7 @@ test('a closed inspector is hidden', () => {
   const state = {
     agentId: 's1',
     sessions: [{ id: 's1', title: '会话', mascot: null }],
-    busySessions: {},
+    busyAgents: {},
     focusCallId: null,
     inspectorReady: true,
     sessionInspector: { tab: '', opened: [] as string[], dbPaths: {} },
@@ -234,7 +234,7 @@ test('persists and restores inspector tabs locally when session inspector is not
   const state = {
     agentId: 's1',
     sessions: [{ id: 's1', title: '会话', mascot: null }],
-    busySessions: {},
+    busyAgents: {},
     focusCallId: null,
     inspectorReady: false,
     sessionInspector: undefined,
@@ -302,7 +302,7 @@ test('default empty inspector renders the 6 curated collections as a table with 
   const state = {
     agentId: 's1',
     sessions: [{ id: 's1', title: '会话', mascot: null }],
-    busySessions: {},
+    busyAgents: {},
     focusCallId: null,
     inspectorReady: true,
     sessionInspector: { tab: '', opened: [] as string[], dbPaths: {} },
@@ -387,7 +387,7 @@ test('prunes abandoned panes on restore and when opening from the catalog', () =
     const state = {
       agentId: 's-abandoned',
       sessions: [{ id: 's-abandoned', title: '会话', mascot: null }],
-      busySessions: {},
+      busyAgents: {},
       focusCallId: null,
       inspectorReady: true,
       sessionInspector: {
@@ -449,7 +449,7 @@ test('inspector mode toggle switches between follow (per-agent desktop) and inde
       { id: 's-1', title: 'Agent One' },
       { id: 's-2', title: 'Agent Two' },
     ],
-    busySessions: {},
+    busyAgents: {},
     focusCallId: null,
     inspectorReady: true,
     sessionInspector: bySession['s-1'],
@@ -630,7 +630,7 @@ test('URL routing follows workbench navigation and hydrates from workbench deep 
     const mockState = {
       agentId: 's-url',
       sessions: [{ id: 's-url', title: 'URL Agent' }],
-      busySessions: {},
+      busyAgents: {},
       focusCallId: null,
       inspectorReady: true,
       sessionInspector: { tab: 'database:/pages', opened: ['database:/pages'] },
@@ -759,7 +759,7 @@ test('every split pane shows a direct close × button that closes the pane, and 
   const mockState = {
     agentId: 's-close-x',
     sessions: [{ id: 's-close-x', title: 'Close X Agent' }],
-    busySessions: {},
+    busyAgents: {},
     focusCallId: null,
     inspectorReady: true,
     sessionInspector: { tab: 'database:/pages', opened: ['database:/pages'] },
@@ -827,7 +827,7 @@ test('follow mode does not bounce URL back to stale agentId while switching agen
       { id: 's-1', title: '代理 A', createdAt: 1, updatedAt: 1 },
       { id: 's-2', title: '代理 B', createdAt: 2, updatedAt: 2 },
     ],
-    busySessions: {},
+    busyAgents: {},
     focusCallId: null,
     inspectorReady: true,
     sessionInspector: { tab: '', opened: [] as string[] },
@@ -916,7 +916,7 @@ test('opening other tabs from 首页 keeps 首页 open and never triggers self-e
   let mockState = {
     agentId: 's-home-keep',
     sessions: [{ id: 's-home-keep', title: 'Home Agent' }],
-    busySessions: {},
+    busyAgents: {},
     focusCallId: null,
     inspectorReady: true,
     sessionInspector: { tab: '', opened: [] as string[], pinned: [] as string[], dbPaths: {} as Record<string, string> },
@@ -1047,7 +1047,7 @@ test('Home omits floating left navigation rail and switches cleanly between 主�
   const state = {
     agentId: 's-rail',
     sessions: [{ id: 's-rail', title: 'Rail Agent' }],
-    busySessions: {},
+    busyAgents: {},
     focusCallId: null,
     inspectorReady: true,
     sessionInspector: { tab: '', opened: [] as string[], dbPaths: {} },

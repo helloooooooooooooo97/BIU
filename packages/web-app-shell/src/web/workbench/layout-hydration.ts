@@ -60,7 +60,7 @@ export function useWorkbenchSessionViewData(
     [rawSessions],
   )
   const sessionBusy = useSessionViewState(sessionView, useSessionView, (state) =>
-    Boolean(state.agentId && state.busySessions[state.agentId]),
+    Boolean(state.agentId && state.busyAgents[state.agentId]),
   )
   const sessionIdentity = agentId ? resolveSessionMascot(agentId, currentSession?.mascot) : null
   const sessionLabel = (currentSession?.title || '').trim() || (sessionIdentity ? `${sessionIdentity.shape}` : '')

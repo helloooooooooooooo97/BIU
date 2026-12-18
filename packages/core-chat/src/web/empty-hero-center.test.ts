@@ -21,7 +21,7 @@ function makeEmptySessionView(): SessionViewService {
     switchingSession: false,
     hasMoreOlder: false,
     loadingOlder: false,
-    busySessions: {},
+    busyAgents: {},
   } as unknown as SessionViewState
   return {
     subscribe: () => () => undefined,

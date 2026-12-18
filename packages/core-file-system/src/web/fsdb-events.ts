@@ -72,7 +72,7 @@ export const TOGGLE_SHELL_SIDEBAR_EVENT = 'biu:toggle-shell-sidebar' as const
 export const EXPAND_SHELL_SIDEBAR_EVENT = 'biu:expand-shell-sidebar' as const
 
 export const PICK_MODE_EVENT = 'biu:pick-mode' as const
-export const OPEN_SESSION_EVENT = 'biu:open-session' as const
+export const OPEN_AGENT_EVENT = 'biu:open-agent' as const
 export const ENABLE_PAGE_BLOCK_PLUGIN_EVENT = 'biu:enable-page-block-plugin' as const
 export const PAGE_OUTLINE_EVENT = 'biu:page-outline' as const
 export const PAGE_PREFS_EVENT = 'biu:page-prefs' as const

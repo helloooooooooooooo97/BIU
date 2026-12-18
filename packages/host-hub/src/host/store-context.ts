@@ -117,7 +117,7 @@ const BLOCKED_EMIT_EVENTS = new Set<string>([
 /** 禁止商店插件监听窃听的敏感内核事件（防止跨租户窃取会话 Token 或流式内容）。 */
 export const STORE_BLOCKED_LISTEN_EVENTS = new Set<string>([
   'account/request',
-  'session/event',
+  'agent/event',
   'agent/status',
   'agent/inbox',
   'tenant/revoked',
