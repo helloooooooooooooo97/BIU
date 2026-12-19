@@ -1,9 +1,144 @@
 import type { CliWritable, Palette } from '../io.ts'
-import { displayWidth } from './card.ts'
+import { displayWidth, stripAnsi } from './card.ts'
 
 export interface MarkdownStreamState {
   inCodeBlock: boolean
   codeLang: string
+}
+
+export interface MarkdownGutter {
+  /** Prefix on the first non-empty line of a block (e.g. `● `). Defaults to `indent`. */
+  firstPrefix?: string
+  /** Left gutter prefix on every subsequent & wrapped line (e.g. `  `). */
+  indent?: string
+  /** Right breathing margin in terminal columns (default 0, e.g. 2 for TTY). */
+  rightMargin?: number
+}
+
+// eslint-disable-next-line no-control-regex
+const ANSI_TOKEN_RE = /\x1b\[[0-9;]*m/g
+
+function updateSgrStack(stack: string[], seq: string): void {
+  if (seq === '\x1b[0m' || seq === '\x1b[m') {
+    stack.length = 0
+    return
+  }
+  if (seq === '\x1b[22m') {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      if (stack[i] === '\x1b[1m' || stack[i] === '\x1b[2m') stack.splice(i, 1)
+    }
+    return
+  }
+  if (seq === '\x1b[39m') {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      if (/^\x1b\[(3[0-78]|9[0-7])(;.*)?m$/.test(stack[i]!)) stack.splice(i, 1)
+    }
+    return
+  }
+  stack.push(seq)
+}
+
+/**
+ * Wrap one ANSI-styled line to `maxCols` display columns (CJK-aware, prefers breaking at ASCII
+ * spaces for Latin words, preserves open ANSI SGR styles across line breaks).
+ */
+export function wrapAnsiLine(
+  rendered: string,
+  maxCols: number,
+  firstPrefix = '',
+  contPrefix = '',
+): string[] {
+  const firstW = displayWidth(stripAnsi(firstPrefix))
+  const contW = displayWidth(stripAnsi(contPrefix))
+  const firstLimit = Math.max(8, maxCols - firstW)
+  const contLimit = Math.max(8, maxCols - contW)
+
+  if (!rendered) return firstPrefix ? [firstPrefix.trimEnd()] : ['']
+  if (displayWidth(stripAnsi(rendered)) <= firstLimit) return [`${firstPrefix}${rendered}`]
+
+  type Unit = { text: string; width: number; isSpace: boolean; sgrAfter: string[] }
+  const units: Unit[] = []
+  const sgrStack: string[] = []
+  let lastIndex = 0
+  ANSI_TOKEN_RE.lastIndex = 0
+  let pendingSgr = ''
+  const pushPlain = (segment: string) => {
+    for (const ch of segment) {
+      units.push({
+        text: `${pendingSgr}${ch}`,
+        width: displayWidth(ch),
+        isSpace: ch === ' ',
+        sgrAfter: sgrStack.slice(),
+      })
+      pendingSgr = ''
+    }
+  }
+  let m: RegExpExecArray | null
+  while ((m = ANSI_TOKEN_RE.exec(rendered)) !== null) {
+    if (m.index > lastIndex) pushPlain(rendered.slice(lastIndex, m.index))
+    const seq = m[0]
+    updateSgrStack(sgrStack, seq)
+    pendingSgr += seq
+    lastIndex = m.index + seq.length
+  }
+  if (lastIndex < rendered.length) pushPlain(rendered.slice(lastIndex))
+  if (pendingSgr && units.length) {
+    units[units.length - 1]!.text += pendingSgr
+    units[units.length - 1]!.sgrAfter = sgrStack.slice()
+  }
+
+  const out: string[] = []
+  let pos = 0
+  let rowIndex = 0
+  let openSgr: string[] = []
+
+  while (pos < units.length) {
+    // Trim leading spaces on wrapped continuation rows so text stays flush with contPrefix.
+    if (rowIndex > 0) {
+      while (pos < units.length && units[pos]!.isSpace) {
+        openSgr = units[pos]!.sgrAfter
+        pos++
+      }
+      if (pos >= units.length) break
+    }
+
+    const prefix = rowIndex === 0 ? firstPrefix : contPrefix
+    const limit = rowIndex === 0 ? firstLimit : contLimit
+    let used = 0
+    let end = pos
+    let lastSpace = -1
+
+    while (end < units.length) {
+      const u = units[end]!
+      if (used + u.width > limit && end > pos) break
+      used += u.width
+      if (u.isSpace) lastSpace = end
+      end++
+    }
+
+    // Prefer breaking on an ASCII space when a Latin word straddles the boundary.
+    if (end < units.length && lastSpace > pos) {
+      const prev = units[end - 1]!
+      const next = units[end]!
+      if (!prev.isSpace && !next.isSpace && prev.width === 1 && next.width === 1) {
+        end = lastSpace
+      }
+    }
+
+    let body = openSgr.join('')
+    for (let i = pos; i < end; i++) body += units[i]!.text
+    const endSgr = end > pos ? units[end - 1]!.sgrAfter : openSgr
+    // Trim trailing spaces when we broke right before or at a space.
+    if (end < units.length) body = body.replace(/ +$/, '')
+    if (endSgr.length > 0 && end < units.length) body += '\x1b[0m'
+    out.push(`${prefix}${body}`)
+
+    openSgr = endSgr
+    pos = end
+    rowIndex++
+  }
+
+  return out.length ? out : [`${firstPrefix}`]
 }
 
 export function createMarkdownState(): MarkdownStreamState {
@@ -215,27 +350,108 @@ export class StreamingMarkdownWriter {
   private readonly out: CliWritable
   private readonly pal: Palette
   private readonly enabled: boolean
+  private readonly gutter: MarkdownGutter | null
   private maxWidth: number
   private buffer = ''
   private table: string[] = []
   private state = createMarkdownState()
+  private anchorUsed = false
 
-  constructor(out: CliWritable, pal: Palette, enabled: boolean, maxWidth = DEFAULT_MAX_WIDTH) {
+  constructor(out: CliWritable, pal: Palette, enabled: boolean, maxWidth = DEFAULT_MAX_WIDTH, gutter?: MarkdownGutter) {
     this.out = out
     this.pal = pal
     this.enabled = enabled
     this.maxWidth = maxWidth
+    this.gutter = gutter ?? null
   }
 
   setMaxWidth(maxWidth: number): void {
     this.maxWidth = maxWidth
   }
 
+  private contentWidth(): number {
+    const margin = this.gutter?.rightMargin ?? 0
+    return Math.max(16, this.maxWidth - margin)
+  }
+
+  private nextBasePrefix(): string {
+    if (!this.gutter) return ''
+    if (!this.anchorUsed) {
+      this.anchorUsed = true
+      return this.gutter.firstPrefix ?? this.gutter.indent ?? ''
+    }
+    return this.gutter.indent ?? ''
+  }
+
+  private contIndent(): string {
+    return this.gutter?.indent ?? ''
+  }
+
+  private formatGutteredLine(line: string): string[] {
+    if (!this.gutter) return [renderMarkdownLine(line, this.pal, this.state)]
+
+    // Skip leading blank lines before the very first content line so `● ` never sits alone.
+    if (!this.state.inCodeBlock && !line.trim()) {
+      return this.anchorUsed ? [''] : []
+    }
+
+    const fence = FENCE_RE.exec(line)
+    if (this.state.inCodeBlock) {
+      const rendered = renderMarkdownLine(line, this.pal, this.state)
+      return [`${this.nextBasePrefix()}${rendered}`]
+    }
+    if (fence) {
+      const rendered = renderMarkdownLine(line, this.pal, this.state)
+      return [`${this.nextBasePrefix()}${rendered}`]
+    }
+
+    const base = this.nextBasePrefix()
+    const indent = this.contIndent()
+    const maxCols = this.contentWidth()
+
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line)
+    if (heading) {
+      const inner = renderInline(heading[2], this.pal)
+      const styled = heading[1].length <= 2 ? this.pal.bold(this.pal.cyan(inner)) : this.pal.bold(inner)
+      return wrapAnsiLine(styled, maxCols, base, indent)
+    }
+    if (HR_RE.test(line)) {
+      const ruleW = Math.max(10, Math.min(40, maxCols - displayWidth(stripAnsi(indent))))
+      return [`${base}${this.pal.dim('─'.repeat(ruleW))}`]
+    }
+    const quote = /^\s*>\s?(.*)$/.exec(line)
+    if (quote) {
+      const bar = `${this.pal.dim('│')} `
+      return wrapAnsiLine(this.pal.dim(renderInline(quote[1], this.pal)), maxCols, `${base}${bar}`, `${indent}${bar}`)
+    }
+    const bullet = /^(\s*)[-*+]\s+(.*)$/.exec(line)
+    if (bullet) {
+      const lead = bullet[1]
+      const marker = `${lead}${this.pal.dim('•')} `
+      const hang = `${lead}  `
+      return wrapAnsiLine(renderInline(bullet[2], this.pal), maxCols, `${base}${marker}`, `${indent}${hang}`)
+    }
+    const ordered = /^(\s*)(\d+[.)])\s+(.*)$/.exec(line)
+    if (ordered) {
+      const lead = ordered[1]
+      const num = ordered[2]
+      const marker = `${lead}${this.pal.dim(num)} `
+      const hang = `${lead}${' '.repeat(num.length + 1)}`
+      return wrapAnsiLine(renderInline(ordered[3], this.pal), maxCols, `${base}${marker}`, `${indent}${hang}`)
+    }
+    return wrapAnsiLine(renderInline(line, this.pal), maxCols, base, indent)
+  }
+
   private emitTable(trailingNewline: boolean): void {
     if (!this.table.length) return
     const rows = this.table
     this.table = []
-    const lines = renderTable(rows, this.pal, this.state, this.maxWidth)
+    const indentW = displayWidth(stripAnsi(this.contIndent()))
+    const tableMax = this.gutter ? Math.max(20, this.contentWidth() - indentW) : this.maxWidth
+    const rendered = renderTable(rows, this.pal, this.state, tableMax)
+    const lines = this.gutter
+      ? rendered.flatMap((row) => wrapAnsiLine(row, this.contentWidth(), this.nextBasePrefix(), `${this.contIndent()}  `))
+      : rendered
     this.out.write(lines.map((l, i) => (i === lines.length - 1 && !trailingNewline ? l : `${l}\n`)).join(''))
   }
 
@@ -245,7 +461,9 @@ export class StreamingMarkdownWriter {
       return
     }
     this.emitTable(true)
-    this.out.write(`${renderMarkdownLine(line, this.pal, this.state)}\n`)
+    const lines = this.formatGutteredLine(line)
+    if (!lines.length) return
+    this.out.write(`${lines.join('\n')}\n`)
   }
 
   write(chunk: string): void {
@@ -279,12 +497,14 @@ export class StreamingMarkdownWriter {
       return
     }
     this.emitTable(true)
-    this.out.write(renderMarkdownLine(line, this.pal, this.state))
+    const lines = this.formatGutteredLine(line)
+    if (lines.length) this.out.write(lines.join('\n'))
   }
 
   reset(): void {
     this.buffer = ''
     this.table = []
     this.state = createMarkdownState()
+    this.anchorUsed = false
   }
 }

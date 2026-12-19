@@ -10,7 +10,7 @@ import {
 } from './events.ts'
 import type { CliWritable, Palette } from './io.ts'
 import { displayWidth, formatElapsed } from './tui/card.ts'
-import { looksLikeDiff, renderDiffLine, StreamingMarkdownWriter } from './tui/markdown.ts'
+import { looksLikeDiff, renderDiffLine, StreamingMarkdownWriter, wrapAnsiLine } from './tui/markdown.ts'
 import { StatusSpinner } from './tui/spinner.ts'
 
 export function sortAgentsByRecent(agents: AgentSummary[]): AgentSummary[] {
@@ -118,6 +118,7 @@ export class TurnRenderer {
   private readonly out: CliWritable
   private readonly pal: Palette
   private readonly tty: boolean
+  private readonly markdownEnabled: boolean
   private readonly collapseReasoning: boolean
   private readonly maxToolLines: number
   private readonly spinner: StatusSpinner
@@ -140,13 +141,22 @@ export class TurnRenderer {
     this.out = out
     this.pal = pal
     this.tty = options.tty === true
+    this.markdownEnabled = options.renderMarkdown === true
     this.collapseReasoning = options.collapseReasoning ?? this.tty
     this.maxToolLines = Math.max(0, options.maxToolLines ?? 6)
     this.width = Math.max(20, Math.floor(options.width ?? 80))
     this.color = options.color ?? (this.tty && pal.bold('x') !== 'x')
     this.onActivity = options.onActivity
     this.spinner = new StatusSpinner(out, pal, this.tty && !this.onActivity)
-    this.markdown = new StreamingMarkdownWriter(out, pal, options.renderMarkdown === true, this.width)
+    this.markdown = new StreamingMarkdownWriter(
+      out,
+      pal,
+      options.renderMarkdown === true,
+      this.width,
+      this.tty && options.renderMarkdown === true
+        ? { firstPrefix: `${pal.bold('●')} `, indent: '  ', rightMargin: 2 }
+        : undefined,
+    )
   }
 
   /** Update the terminal width after a resize. */
@@ -206,7 +216,8 @@ export class TurnRenderer {
     if (this.tty) {
       this.turnHadActivity = false
       const tag = source === 'web' ? '[Web] ' : ''
-      const rows = `${tag}${text}`.split('\n')
+      const maxBandContent = Math.max(16, this.width - 4)
+      const rows = `${tag}${text}`.split('\n').flatMap((raw) => wrapAnsiLine(raw, maxBandContent))
       const band = (index: number, row: string) => {
         const content = `${index === 0 ? ' ❯ ' : '   '}${row}`
         if (!this.color) return index === 0 ? `❯ ${row}` : `  ${row}`
@@ -228,7 +239,8 @@ export class TurnRenderer {
     this.lastThought = this.thoughtBuffer.trim()
     this.thoughtBuffer = ''
     this.turnHadActivity = true
-    this.out.write(`${this.pal.dim(`✻ Thought for ${elapsed} (Ctrl+O to expand)`)}\n`)
+    const thoughtLine = this.pal.dim(`✻ Thought for ${elapsed} (Ctrl+O to expand)`)
+    this.out.write(`${this.tty ? '  ' : ''}${thoughtLine}\n`)
     this.channel = null
     this.lineOpen = false
   }
@@ -277,7 +289,10 @@ export class TurnRenderer {
           this.breakLine()
           this.channel = update.channel
           if (update.channel === 'reasoning') this.out.write(this.pal.dim('✻ '))
-          else if (this.tty) this.out.write(`${this.turnHadActivity ? '\n' : ''}${this.pal.bold('●')} `)
+          else if (this.tty) {
+            if (this.turnHadActivity) this.out.write('\n')
+            if (!this.markdownEnabled) this.out.write(`${this.pal.bold('●')} `)
+          }
         }
         this.activityStop()
         if (update.channel === 'reasoning') this.out.write(this.pal.dim(update.text))
@@ -287,13 +302,19 @@ export class TurnRenderer {
       }
       case 'tool_call': {
         if (update.partial) return
+        const hadPrior = this.turnHadActivity || this.channel === 'text'
         this.breakLine()
         this.turnHadActivity = true
         const args = summarizeToolArgs(update.args)
-        this.out.write(`${this.pal.magenta('⏺')} ${this.pal.bold(update.name)}${args ? this.pal.dim(`(${args})`) : ''}\n`)
         if (this.tty) {
+          if (hadPrior) this.out.write('\n')
+          const callBody = `${this.pal.bold(update.name)}${args ? this.pal.dim(`(${args})`) : ''}`
+          const wrapped = wrapAnsiLine(callBody, Math.max(20, this.width - 2), `${this.pal.green('●')} `, '  ')
+          this.out.write(`${wrapped.join('\n')}\n`)
           this.toolStarts.set(update.id, { name: update.name, startedAt: Date.now(), args })
           this.activityStart(`Running ${update.name}…`)
+        } else {
+          this.out.write(`${this.pal.magenta('⏺')} ${this.pal.bold(update.name)}${args ? this.pal.dim(`(${args})`) : ''}\n`)
         }
         return
       }
@@ -312,17 +333,30 @@ export class TurnRenderer {
         const started = this.toolStarts.get(update.id)
         this.toolStarts.delete(update.id)
         const timing = this.tty && started ? this.pal.dim(` (${formatElapsed(Date.now() - started.startedAt)})`) : ''
-        this.out.write(`  ${this.pal.dim('⎿')} ${mark} ${this.pal.dim(detail || update.name)}${timing}\n`)
+        if (this.tty) {
+          const timingPlain = started ? ` (${formatElapsed(Date.now() - started.startedAt)})` : ''
+          const rawText = `${detail || update.name}${timingPlain}`
+          const wrapped = wrapAnsiLine(rawText, Math.max(20, this.width - 7))
+          for (let i = 0; i < wrapped.length; i++) {
+            const prefix = i === 0 ? `  ${this.pal.dim('⎿')}  ${mark} ` : '       '
+            this.out.write(`${prefix}${this.pal.dim(wrapped[i]!)}\n`)
+          }
+        } else {
+          this.out.write(`  ${this.pal.dim('⎿')} ${mark} ${this.pal.dim(detail || update.name)}${timing}\n`)
+        }
         if (isDiff && diffStart >= 0 && this.maxToolLines > 0) {
           const diffLines = lines.slice(diffStart)
-          for (const line of diffLines.slice(0, this.maxToolLines)) this.out.write(`    ${renderDiffLine(line, this.pal)}\n`)
+          for (const line of diffLines.slice(0, this.maxToolLines)) this.out.write(`     ${renderDiffLine(line, this.pal)}\n`)
           const rest = diffLines.length - this.maxToolLines
-          if (rest > 0) this.out.write(`    ${this.pal.dim(`… +${rest} more lines (Ctrl+O to expand)`)}\n`)
+          if (rest > 0) this.out.write(`     ${this.pal.dim(`… +${rest} more lines (Ctrl+O to expand)`)}\n`)
         } else if (unpacked && this.tty && this.maxToolLines > 0 && lines.length > 1) {
           const preview = lines.slice(1).filter((line, index, all) => line.trim() || index < all.length - 1)
-          for (const line of preview.slice(0, this.maxToolLines)) this.out.write(`    ${this.pal.dim(line)}\n`)
+          for (const line of preview.slice(0, this.maxToolLines)) {
+            const wrapped = wrapAnsiLine(this.pal.dim(line), Math.max(20, this.width - 2), '     ', '     ')
+            this.out.write(`${wrapped.join('\n')}\n`)
+          }
           const rest = preview.length - this.maxToolLines
-          if (rest > 0) this.out.write(`    ${this.pal.dim(`… +${rest} more lines (Ctrl+O to expand)`)}\n`)
+          if (rest > 0) this.out.write(`     ${this.pal.dim(`… +${rest} more lines (Ctrl+O to expand)`)}\n`)
         }
         const running = [...this.toolStarts.values()].pop()
         if (running) this.activityStart(`Running ${running.name}…`)

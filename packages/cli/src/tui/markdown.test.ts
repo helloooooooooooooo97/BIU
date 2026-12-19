@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import type { Palette } from '../io.ts'
+import { palette, type Palette } from '../io.ts'
 import { formatToolResultDetail, TurnRenderer } from '../session.ts'
-import { displayWidth, formatElapsed, renderSessionCard } from './card.ts'
-import { createMarkdownState, looksLikeDiff, renderMarkdown, renderMarkdownLine, StreamingMarkdownWriter } from './markdown.ts'
+import { displayWidth, formatElapsed, renderSessionCard, stripAnsi } from './card.ts'
+import { createMarkdownState, looksLikeDiff, renderMarkdown, renderMarkdownLine, StreamingMarkdownWriter, wrapAnsiLine } from './markdown.ts'
 import { StatusSpinner } from './spinner.ts'
 
 const tag = (name: string) => (text: string) => `<${name}>${text}</${name}>`
@@ -240,5 +240,32 @@ describe('TurnRenderer claude-style chrome', () => {
     r.render({ kind: 'text', text: 'x\n', channel: 'text' })
     r.render({ kind: 'turn_end', reason: 'cancelled' })
     expect(out.text()).toMatch(/<y>\* Interrupted \(/)
+  })
+
+  it('indents all markdown paragraphs, lists and wrapped CJK lines on a 2-space editorial gutter', () => {
+    const out = sink()
+    const ansiPal = palette({ stdoutIsTTY: true, env: {} })
+    const r = new TurnRenderer(out, ansiPal, { tty: true, renderMarkdown: true, width: 34 })
+    r.render({ kind: 'text', text: '## Notion 优秀在哪里\n\n1. 一个数据结构撑起所有产品形态：这是最根本的护城河\n- 所有内容都是 `block` 对象\n', channel: 'text' })
+    r.render({ kind: 'turn_end', reason: 'complete' })
+    const lines = out.text().split('\n').map((l) => stripAnsi(l))
+    expect(lines[0]).toBe('● Notion 优秀在哪里')
+    const numIdx = lines.findIndex((l) => l.includes('1.'))
+    expect(numIdx).toBeGreaterThan(0)
+    expect(lines[numIdx]!.startsWith('  1. ')).toBe(true)
+    expect(lines[numIdx + 1]!.startsWith('     ')).toBe(true)
+    // Every rendered line stays within width - rightMargin (32 cols)
+    for (const line of lines.slice(0, -2)) {
+      expect(displayWidth(line)).toBeLessThanOrEqual(32)
+    }
+    const bulletLine = lines.find((l) => l.includes('•'))
+    expect(bulletLine?.startsWith('  • ')).toBe(true)
+  })
+
+  it('wraps ANSI-colored text without leaking or losing color across lines', () => {
+    const wrapped = wrapAnsiLine('\x1b[1mhello world foo bar\x1b[22m', 14, '● ', '  ')
+    expect(wrapped.length).toBeGreaterThan(1)
+    expect(wrapped[0]).toMatch(/^● \x1b\[1m.*\x1b\[0m$/)
+    expect(wrapped[1]).toMatch(/^  \x1b\[1m/)
   })
 })
