@@ -24,7 +24,13 @@ test('tool panels match the step bar CSS tokens and render bash/diff/chart/artif
   assert.doesNotMatch(css, /\.tool-call-head\.is-open\.is-fail::before/)
   assert.match(css, /\.tool-call-chevron\.is-ok\s*\{[^}]*color:\s*var\(--biu-color-ink-green\)/s)
   assert.match(css, /\.tool-call-chevron\.is-fail\s*\{[^}]*color:\s*var\(--biu-color-ink-red\)/s)
-  assert.match(css, /\.tool-call-title\s*\{[^}]*color:\s*var\(--biu-color-text-muted\)/s)
+  assert.match(css, /\.tool-call-head\s*\{[^}]*overflow:\s*hidden/s)
+  assert.match(css, /\.tool-call-toggle\s*\{[^}]*overflow:\s*hidden/s)
+  assert.match(
+    css,
+    /\.tool-call-title\s*\{[^}]*min-width:\s*0[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis[^}]*white-space:\s*nowrap[^}]*color:\s*var\(--biu-color-text-muted\)/s,
+  )
+  assert.doesNotMatch(css, /\.tool-call-title\s*\{[^}]*flex-shrink:\s*0/s)
   assert.match(css, /html:not\(\.dark\) \.tool-call-title[\s\S]*color:\s*var\(--biu-color-text-muted\)/)
   assert.match(css, /\.tool-call-chevron\s*\{[^}]*color:\s*var\(--biu-color-icon\)/s)
   assert.match(css, /\.tool-call-inspect\s*\{[^}]*color:\s*var\(--biu-color-icon-muted\)/s)

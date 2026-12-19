@@ -173,6 +173,7 @@ test('running composer keeps clean Cursor UX: submits to queue by default, click
   stubConfigFetch([{ name: 'search', description: '搜索代码' }])
   const sent: Array<{ text: string; kind?: string; extraTools?: string[] }> = []
   const steered: Array<string | undefined> = []
+  let flushedCount = 0
   const target: ChatComposerTarget = {
     agentId: 'sess-steer',
     pending: true,
@@ -185,7 +186,10 @@ test('running composer keeps clean Cursor UX: submits to queue by default, click
       sent.push({ text, kind, extraTools })
     },
     cancel: async () => undefined,
-    flushInbox: async () => undefined,
+    flushInbox: async () => {
+      flushedCount += 1
+      return true
+    },
     steerInbox: async (itemId) => {
       steered.push(itemId)
       return true
@@ -206,16 +210,21 @@ test('running composer keeps clean Cursor UX: submits to queue by default, click
   assert.equal(screen.queryByTestId('composer-inbox-kind'), null)
   assert.equal(screen.queryByTestId('composer-inbox-flush'), null)
 
-  // Each queued row has a Send (steer) button; already-steering rows are disabled/marked
+  // Each queued row has an enabled Send button; already-steering rows stay clickable to force-flush
   const steerButtons = await waitFor(() => {
     const found = screen.getAllByTestId('composer-inbox-steer') as HTMLButtonElement[]
     assert.equal(found.length, 3)
     return found
   })
-  assert.equal(steerButtons[0]!.disabled, true)
+  assert.equal(steerButtons[0]!.disabled, false)
+  assert.equal(steerButtons[0]!.classList.contains('is-active'), true)
   assert.equal(steerButtons[1]!.disabled, false)
 
-  // Clicking send on a queued row triggers true mid-turn steer for that item
+  // Clicking send on an already-steering row triggers immediate flushInbox
+  fireEvent.click(steerButtons[0]!)
+  await waitFor(() => assert.equal(flushedCount, 1))
+
+  // Clicking send on a queued wake row triggers true mid-turn steer for that item
   fireEvent.click(steerButtons[1]!)
   await waitFor(() => assert.deepEqual(steered, ['i-2']))
 

@@ -28,6 +28,7 @@ import {
 } from './fsdb-events.ts'
 import { FS_NAMESPACE } from './locales/index.ts'
 import { loadTags, subscribeTags } from './tag-catalog.ts'
+import { DetailTabsBar, type DetailTabBarItem } from './detail-tabs-bar.tsx'
 import { TagFieldsTable } from './tag-fields-table.tsx'
 import { TagMentionsTable } from './tag-mentions-table.tsx'
 
@@ -224,68 +225,40 @@ export function TagCollectBoard({
   const stampCount = Number(record.stampCount ?? 0) || 0
   const mentionsCount = backlinks.counts.mentions
 
+  const tabItems: DetailTabBarItem[] = [
+    ...(hasDetail ? [{ id: 'detail', label: t('tag.collect.tabDetail'), Icon: DocumentTextIcon }] : []),
+    {
+      id: 'fields',
+      label: t('tag.collect.tabFields'),
+      Icon: ListBulletIcon,
+      badge: <span className="fsdb-tag-board-tab-count">{fieldCount}</span>,
+    },
+    {
+      id: 'collect',
+      label: t('tag.collect.tabReferences'),
+      Icon: RectangleStackIcon,
+      badge: <span className="fsdb-tag-board-tab-count">{stampCount}</span>,
+    },
+    {
+      id: 'mentions',
+      label: t('tag.collect.tabMentions'),
+      Icon: AtSymbolIcon,
+      badge: <span className="fsdb-tag-board-tab-count">{mentionsCount}</span>,
+    },
+  ]
+
   const tabsBar = (
-    <div className="fsdb-tag-board-tabs-wrap">
-      <div className="fsdb-tag-board-tabs" role="tablist" aria-label={t('tag.collect.tabsAria')}>
-        {hasDetail ? (
-          <button
-            type="button"
-            role="tab"
-            id="fsdb-tag-tab-detail"
-            aria-selected={activeTab === 'detail'}
-            aria-controls="fsdb-tag-panel-detail"
-            className={`fsdb-tag-board-tab${activeTab === 'detail' ? ' is-on' : ''}`}
-            data-testid="fsdb-tag-tab-detail"
-            onClick={() => setTab('detail')}
-          >
-            <DocumentTextIcon aria-hidden className="size-3.5" />
-            <span>{t('tag.collect.tabDetail')}</span>
-          </button>
-        ) : null}
-        <button
-          type="button"
-          role="tab"
-          id="fsdb-tag-tab-fields"
-          aria-selected={activeTab === 'fields'}
-          aria-controls="fsdb-tag-panel-fields"
-          className={`fsdb-tag-board-tab${activeTab === 'fields' ? ' is-on' : ''}`}
-          data-testid="fsdb-tag-tab-fields"
-          onClick={() => setTab('fields')}
-        >
-          <ListBulletIcon aria-hidden className="size-3.5" />
-          <span>{t('tag.collect.tabFields')}</span>
-          <span className="fsdb-tag-board-tab-count">{fieldCount}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="fsdb-tag-tab-collect"
-          aria-selected={activeTab === 'collect'}
-          aria-controls="fsdb-tag-panel-collect"
-          className={`fsdb-tag-board-tab${activeTab === 'collect' ? ' is-on' : ''}`}
-          data-testid="fsdb-tag-tab-collect"
-          onClick={() => setTab('collect')}
-        >
-          <RectangleStackIcon aria-hidden className="size-3.5" />
-          <span>{t('tag.collect.tabReferences')}</span>
-          <span className="fsdb-tag-board-tab-count">{stampCount}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="fsdb-tag-tab-mentions"
-          aria-selected={activeTab === 'mentions'}
-          aria-controls="fsdb-tag-panel-mentions"
-          className={`fsdb-tag-board-tab${activeTab === 'mentions' ? ' is-on' : ''}`}
-          data-testid="fsdb-tag-tab-mentions"
-          onClick={() => setTab('mentions')}
-        >
-          <AtSymbolIcon aria-hidden className="size-3.5" />
-          <span>{t('tag.collect.tabMentions')}</span>
-          <span className="fsdb-tag-board-tab-count">{mentionsCount}</span>
-        </button>
-      </div>
-    </div>
+    <DetailTabsBar
+      items={tabItems}
+      activeId={activeTab}
+      ariaLabel={t('tag.collect.tabsAria')}
+      idPrefix="fsdb-tag-tab"
+      panelIdPrefix="fsdb-tag-panel"
+      testIdPrefix="fsdb-tag-tab"
+      dropdownTestId="fsdb-tag-tab-dropdown"
+      menuTestId="fsdb-tag-tab-menu"
+      onSelect={(nextId) => setTab(nextId as TagBoardTab)}
+    />
   )
 
   if (activeTab === 'detail' && hasDetail) {

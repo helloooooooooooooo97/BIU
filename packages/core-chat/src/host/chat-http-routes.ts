@@ -1182,12 +1182,19 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     if (!(await requireWritableSession(id, route))) {
       return
     }
-    await ctx.agents.create(id)
+    const requestLocale = resolveRoutePromptLocale(route.req?.headers)
+    const agent = await ctx.agents.create(id)
+    chat.syncRuntimeLlm?.()
     const payload = ((await route.json().catch(() => null)) ?? {}) as { id?: string }
     const itemId = typeof payload.id === 'string' && payload.id.trim() ? payload.id.trim() : undefined
-    const steered = ctx.agents.steerInbox(id, itemId)
+    const wasBusy = ctx.agents.isBusy(id)
+    const steered = runWithPromptLocale(requestLocale, () => ctx.agents.steerInbox(id, itemId))
     if (!steered && itemId) {
       return route.send(404, { error: 'unknown inbox item', agentId: id, inbox: ctx.agents.listInbox(id) })
+    }
+    // 空闲时 steerInbox 已启动消费；若队列仍未清空则补一次 flush 确保响应返回最新队列态
+    if (steered && !wasBusy && ctx.agents.listInbox(id).length > 0) {
+      await runWithPromptLocale(requestLocale, () => agent.flush({ wait: false })).catch(() => undefined)
     }
     route.send(200, {
       ok: true,
