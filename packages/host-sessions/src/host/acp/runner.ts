@@ -835,7 +835,6 @@ export class AcpAgentRunner implements AgentRunner {
     let assistantText = ''
     const steps: AgentTurn['steps'] = []
     const toolCalls = new Map<string, TrackedToolCall>()
-    const recordedToolCalls: Array<{ id: string; name: string; arguments: string }> = []
     const collectedEdits: ContentEditFile[] = []
     let usage: { inputTokens: number; outputTokens: number; totalTokens?: number; cacheReadTokens?: number } | undefined
 
@@ -928,15 +927,22 @@ export class AcpAgentRunner implements AgentRunner {
         const id = String(update.toolCallId ?? `acp-tool-${toolCalls.size + 1}`)
         const name = String(update.title || update.kind || 'acp_tool').trim()
         const argsText = serializeToolInput(update.rawInput)
-        const tracked: TrackedToolCall = { id, name, argsText, finished: false }
-        toolCalls.set(id, tracked)
-        recordedToolCalls.push({ id, name, arguments: argsText })
+        const existing = toolCalls.get(id)
+        const tracked: TrackedToolCall = existing ?? { id, name, argsText, finished: false }
+        if (existing) {
+          if (name) tracked.name = name
+          if (update.rawInput !== undefined && (tracked.argsText === '{}' || argsText !== '{}')) {
+            tracked.argsText = argsText
+          }
+        } else {
+          toolCalls.set(id, tracked)
+        }
         const status = String(update.status ?? '')
         queueEvent({
           type: 'tool/call',
           id,
-          name,
-          arguments: argsText,
+          name: tracked.name,
+          arguments: tracked.argsText,
           partial: status === 'pending' || status === 'in_progress',
         })
         if (status === 'completed' || status === 'failed') {
@@ -955,7 +961,6 @@ export class AcpAgentRunner implements AgentRunner {
           const argsText = serializeToolInput(update.rawInput)
           tracked = { id, name, argsText, finished: false }
           toolCalls.set(id, tracked)
-          recordedToolCalls.push({ id, name, arguments: argsText })
           queueEvent({ type: 'tool/call', id, name, arguments: argsText })
         } else {
           if (typeof update.title === 'string' && update.title.trim()) {
@@ -1078,7 +1083,6 @@ export class AcpAgentRunner implements AgentRunner {
         {
           type: 'assistant/message',
           text: finalText,
-          ...(recordedToolCalls.length ? { tool_calls: recordedToolCalls } : {}),
           ...(usage ? { usage } : {}),
         },
         { type: 'step/end', turn, step: 0 },

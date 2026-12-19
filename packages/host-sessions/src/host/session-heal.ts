@@ -81,6 +81,36 @@ function stripSeqTs(event: SessionEvent): SessionEventBody {
   return body as SessionEventBody
 }
 
+type ToolCallSpec = { id: string; name: string; arguments: string }
+
+/** 按 tool_call id 去重（保留首次出现顺序，合并后续更完整的 name/arguments），防止 LLM 报 Duplicate tool_call_id。 */
+export function dedupeToolCalls(calls: readonly ToolCallSpec[]): { items: ToolCallSpec[]; deduped: boolean } {
+  const indexById = new Map<string, number>()
+  const items: ToolCallSpec[] = []
+  let deduped = false
+  for (const call of calls) {
+    const id = call?.id?.trim()
+    if (!id) {
+      deduped = true
+      continue
+    }
+    const existingIdx = indexById.get(id)
+    if (existingIdx !== undefined) {
+      deduped = true
+      const prev = items[existingIdx]!
+      items[existingIdx] = {
+        id,
+        name: call.name?.trim() ? call.name : prev.name,
+        arguments: call.arguments && call.arguments !== '{}' ? call.arguments : prev.arguments,
+      }
+      continue
+    }
+    indexById.set(id, items.length)
+    items.push({ id, name: call.name, arguments: call.arguments })
+  }
+  return { items, deduped }
+}
+
 /**
  * 按对话顺序重建事件：
  * - 在带 tool_calls 的 assistant 之后、下一条 user/assistant 之前插入缺失的 tool/result
@@ -98,6 +128,7 @@ export function rebuildHealedEvents(
   const out: SessionEvent[] = []
   const pending = new Map<string, string>()
   let pendingOrder: string[] = []
+  const standaloneToolCalls = new Set<string>()
   let changed = false
 
   const push = (body: SessionEventBody, ts: number) => {
@@ -165,6 +196,11 @@ export function rebuildHealedEvents(
         continue
       }
       if (!pending.has(event.id)) {
+        if (standaloneToolCalls.has(event.id)) {
+          standaloneToolCalls.delete(event.id)
+          push(stripSeqTs(event), event.ts)
+          continue
+        }
         changed = true
         continue
       }
@@ -176,14 +212,33 @@ export function rebuildHealedEvents(
 
     if (event.type === 'user/message' || event.type === 'assistant/message') {
       flushPending()
-      push(stripSeqTs(event), event.ts)
+      standaloneToolCalls.clear()
       if (event.type === 'assistant/message' && event.tool_calls?.length) {
-        pendingOrder = event.tool_calls.map((call) => call.id)
-        for (const call of event.tool_calls) {
-          pending.set(call.id, call.name)
+        const { items, deduped } = dedupeToolCalls(event.tool_calls)
+        if (deduped) changed = true
+        const body = stripSeqTs(event)
+        if (deduped && body.type === 'assistant/message') {
+          const { tool_calls: _old, ...rest } = body
+          push(items.length ? { ...rest, tool_calls: items } : rest, event.ts)
+        } else {
+          push(body, event.ts)
         }
+        if (items.length) {
+          pendingOrder = items.map((call) => call.id)
+          for (const call of items) {
+            pending.set(call.id, call.name)
+          }
+        }
+      } else {
+        push(stripSeqTs(event), event.ts)
       }
       continue
+    }
+
+    if (event.type === 'tool/call' && !pending.has(event.id)) {
+      standaloneToolCalls.add(event.id)
+    } else if (event.type === 'turn/end') {
+      standaloneToolCalls.clear()
     }
 
     // chunk / tool/call 可夹在 tool_calls 与 tool/result 之间；其余事件前先闭合未配对 tool
