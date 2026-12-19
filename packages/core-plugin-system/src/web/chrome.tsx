@@ -1,13 +1,14 @@
 import type { CSSProperties } from 'react'
-import { ArrowTopRightOnSquareIcon } from '@heroicons/react/16/solid'
+import { ArrowTopRightOnSquareIcon, ClockIcon } from '@heroicons/react/16/solid'
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import { actionTone } from '@biu/biu-ui/tag-chip'
 import { useT } from '@biu/public-i18n/react'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome, FsActionProps, FsCellProps } from '@biu/type-file-system/ui'
-import { PLUGINS_I18N_NS } from './locales/index.ts'
+import { PLUGINS_I18N_NS, tPlugins } from './locales/index.ts'
 import { isTabPluginRow, requestOpenPluginTab } from './page-block-plugin.ts'
 import { PluginVersionCell } from './plugin-version-cell.tsx'
+import { PluginVersionsTabPanel } from './plugin-versions-tab.tsx'
 
 function PluginTitle({ record, label }: { record: DbRecord; label: string }) {
   const t = useT(PLUGINS_I18N_NS)
@@ -155,4 +156,14 @@ export const pluginsChrome: CollectionChrome = {
     activationScope: PluginActivationCell,
     codeVersion: PluginVersionCell,
   },
+  detailTabs: [
+    {
+      id: 'versions',
+      label: () => tPlugins('tab.versions'),
+      Icon: ClockIcon,
+      when: (record) => Boolean(String(record.id ?? '').trim()),
+      kind: 'custom',
+      Panel: PluginVersionsTabPanel,
+    },
+  ],
 }
