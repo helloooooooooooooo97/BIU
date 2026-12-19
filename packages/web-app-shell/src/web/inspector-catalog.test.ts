@@ -167,6 +167,8 @@ test('inspector header tabs sit on the same vertical center as the main header',
   assert.match(css, /\.app-stage-pane[\s\S]*?content-visibility:\s*hidden/)
   assert.match(css, /\.app-stage-pane\[data-stage="agent"\][\s\S]*?content-visibility:\s*visible/)
   assert.match(css, /\.app-stage-pane\.is-active[\s\S]*?opacity:\s*1/)
+  assert.match(css, /\.inspector-head-tools\s*\{[^}]*gap:\s*6px/s)
+  assert.match(css, /\.inspector-pane-tools\s*\{[^}]*gap:\s*6px/s)
 })
 
 test('opened rows in the inspector add menu use the icon gray for every glyph', () => {
