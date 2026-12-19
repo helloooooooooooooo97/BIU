@@ -170,7 +170,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   padding: var(--biu-pad-flyout-item);
   border: 0;
@@ -183,15 +183,26 @@
   cursor: pointer;
 }
 
+.biu-terminal-cli-row svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--biu-color-icon);
+}
+
 .biu-terminal-cli-row:hover {
   background: var(--biu-color-bg-popover-hover);
   color: var(--biu-color-text);
 }
 
+.biu-terminal-cli-row:hover svg {
+  color: var(--biu-color-icon-active);
+}
+
 .biu-terminal-cli-row-main {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
 }
 

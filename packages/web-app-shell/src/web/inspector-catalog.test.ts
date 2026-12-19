@@ -232,18 +232,30 @@ test('workbench tabs support browser-style pinning, unified pane menu with Heroi
   assert.match(css, /\.inspector-split-leaf:not\(\.is-focused\) \.inspector-tab\.is-active[\s\S]*?color:\s*var\(--biu-color-text-muted\)/)
   // Non-home views do not mount the left floating rail, so workbench.css must not override .fsdb-page.is-full-width padding.
   assert.doesNotMatch(css, /\.inspector-split-leaf-stage \.fsdb-page\.is-full-width/)
-  // Layout prefs embedded in pane more-menu must beat .fsdb-tool-flyout specificity and match .inspector-tab-context-item (12.5px, 400).
+  // Layout prefs embedded in pane more-menu must beat .fsdb-tool-flyout specificity and align with breadcrumb & .inspector-tab-context-item (var(--biu-font-size-4), var(--biu-font-weight-medium), 16px icons).
   assert.match(
     css,
-    /\.inspector-pane-layout-prefs \.fsdb-layout-menu\.is-anchored\s*\{[^}]*font-size:\s*12\.5px[^}]*font-weight:\s*var\(--biu-font-weight-regular,\s*400\)/,
+    /\.inspector-tab-context-item\s*\{[^}]*gap:\s*6px[^}]*padding:\s*var\(--biu-pad-flyout-item\)[^}]*font-size:\s*var\(--biu-font-size-4\)[^}]*font-weight:\s*var\(--biu-font-weight-medium\)/s,
   )
   assert.match(
     css,
-    /\.inspector-pane-layout-prefs \.fsdb-layout-menu\.is-anchored \.fsdb-layout-row,\s*\.inspector-pane-layout-prefs \.fsdb-layout-menu\.is-anchored \.fsdb-layout-scale\s*\{[^}]*font-size:\s*12\.5px[^}]*font-weight:\s*var\(--biu-font-weight-regular,\s*400\)/,
+    /\.inspector-tab-context-item svg\s*\{[^}]*width:\s*16px[^}]*height:\s*16px/s,
   )
   assert.match(
     css,
-    /\.inspector-pane-layout-prefs \.fsdb-layout-menu\.is-anchored \.fsdb-layout-opt\s*\{[^}]*font-size:\s*12\.5px[^}]*font-weight:\s*var\(--biu-font-weight-regular,\s*400\)/,
+    /\.inspector-pane-layout-prefs \.fsdb-layout-menu\.is-anchored\s*\{[^}]*font-size:\s*var\(--biu-font-size-4\)[^}]*font-weight:\s*var\(--biu-font-weight-medium\)/s,
+  )
+  assert.match(
+    css,
+    /\.inspector-pane-layout-prefs \.fsdb-layout-menu\.is-anchored \.fsdb-layout-row,\s*\.inspector-pane-layout-prefs \.fsdb-layout-menu\.is-anchored \.fsdb-layout-scale\s*\{[^}]*padding:\s*var\(--biu-pad-flyout-item\)[^}]*color:\s*var\(--biu-color-text-muted\)[^}]*font-size:\s*var\(--biu-font-size-4\)[^}]*font-weight:\s*var\(--biu-font-weight-medium\)/s,
+  )
+  assert.match(
+    css,
+    /\.inspector-pane-layout-prefs \.fsdb-layout-menu\.is-anchored \.fsdb-layout-row svg,\s*\.inspector-pane-layout-prefs \.fsdb-layout-menu\.is-anchored \.fsdb-layout-scale svg\s*\{[^}]*width:\s*16px[^}]*height:\s*16px/s,
+  )
+  assert.match(
+    css,
+    /\.inspector-pane-layout-prefs \.fsdb-layout-menu\.is-anchored \.fsdb-layout-opt\s*\{[^}]*font-size:\s*var\(--biu-font-size-3\)[^}]*font-weight:\s*var\(--biu-font-weight-medium\)/s,
   )
 
   const ordered = orderOpenedTabsWithPinned(['a', 'b', 'c', 'd'], ['c', 'a'])

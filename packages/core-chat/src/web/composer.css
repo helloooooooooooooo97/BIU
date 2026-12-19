@@ -469,7 +469,7 @@ html:not(.dark) .composer-plus {
   border: 0;
   background: transparent;
   color: var(--biu-color-text);
-  font-size: var(--biu-font-size-3);
+  font-size: var(--biu-font-size-4);
   outline: none;
 }
 
@@ -496,14 +496,14 @@ html:not(.dark) .composer-plus {
   display: flex;
   width: 100%;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   border: 0;
   background: transparent;
   padding: 8px 12px;
   color: var(--biu-color-text-muted);
-  font-size: var(--biu-font-size-3);
+  font-size: var(--biu-font-size-4);
   font-weight: var(--biu-font-weight-medium);
-  line-height: 1.35;
+  line-height: 1.4;
   text-align: left;
   cursor: pointer;
 }
