@@ -68,6 +68,7 @@ function UserSenderAvatar({
 export function UserTurnBar({
   user,
   reply,
+  running,
   detailsOpen,
   onToggleDetails,
   canExpand,
@@ -78,6 +79,8 @@ export function UserTurnBar({
 }: {
   user: Extract<ChatNode, { kind: 'user' }>
   reply?: Extract<ChatNode, { kind: 'reply' }>
+  /** 本回合已发出但尚未收到 reply 节点时也视为运行中，右侧立即展示转圈态 */
+  running?: boolean
   detailsOpen: boolean
   onToggleDetails: (replyId: string) => void
   canExpand?: boolean
@@ -89,6 +92,7 @@ export function UserTurnBar({
   const t = useT(CHAT_I18N_NS)
   const locale = useLocale()
   const streaming = Boolean(reply?.streaming)
+  const isRunning = streaming || (!reply && Boolean(running))
   const { hasDetails } = reply && !streaming ? splitReplyForDisplay(reply) : { hasDetails: false }
   const stats = reply ? turnBarStats(reply) : null
   const hasMeta = Boolean(stats && turnBarHasMeta(stats))
@@ -140,7 +144,30 @@ export function UserTurnBar({
             <span>{sentLabel}</span>
           </span>
         ) : null}
-        {reply && !streaming ? (
+        {isRunning ? (
+          <span
+            className="chat-reply-end-status tool-call-status is-running"
+            title={t('thread.waitingModel')}
+            aria-label={t('thread.waitingModel')}
+            role="status"
+            data-testid="user-turn-running-status"
+          >
+            <svg
+              className="user-turn-spinner size-3"
+              viewBox="0 0 16 16"
+              fill="none"
+              aria-hidden="true"
+            >
+              <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.8" opacity="0.24" />
+              <path
+                d="M14 8a6 6 0 0 0-6-6"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+              />
+            </svg>
+          </span>
+        ) : reply ? (
           reply.endReason &&
           reply.endReason !== 'complete' &&
           reply.endReason !== 'end_turn' &&
