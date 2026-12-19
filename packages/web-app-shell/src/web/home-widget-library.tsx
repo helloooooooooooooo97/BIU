@@ -24,7 +24,7 @@ import {
   SparklesIcon,
   Squares2X2Icon,
   XMarkIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import {
   HOME_BACKDROP_PRESETS,
   uploadHomeBackdropImage,

@@ -1,6 +1,6 @@
 import { Suspense, lazy } from 'react'
 import type { Context } from 'cordis'
-import { CommandLineIcon } from '@heroicons/react/24/outline'
+import { CommandLineIcon } from '@heroicons/react/16/solid'
 import { disposeSlot, type SlotProps } from '@biu/web-slots'
 import { emitAppEvent, onAppEvent, type OpenTerminalTabEventDetail } from '@biu/web-client/app-events'
 import {

@@ -7,7 +7,7 @@ import {
   ShieldCheckIcon,
   UserGroupIcon,
   XMarkIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { runWithFinally } from '@biu/web-client/async-utils'
 import { useT } from '@biu/public-i18n/react'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'

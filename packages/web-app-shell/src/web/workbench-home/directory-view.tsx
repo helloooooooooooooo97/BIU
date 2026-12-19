@@ -1,6 +1,6 @@
 import { memo, useCallback, useMemo } from 'react'
 import { useI18n } from '@biu/public-i18n/react'
-import { Squares2X2Icon } from '@heroicons/react/24/outline'
+import { Squares2X2Icon } from '@heroicons/react/16/solid'
 import { InspectorHomeCatalog, type ShellInspectorCatalogItem } from '../data-bridge.ts'
 import { inspectorCollectionMeta } from '../inspector-panels.ts'
 import type { WorkbenchTabMeta } from '../workbench-stage-pane.tsx'

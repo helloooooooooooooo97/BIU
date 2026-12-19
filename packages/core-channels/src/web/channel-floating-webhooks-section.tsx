@@ -6,7 +6,7 @@ import {
   DocumentDuplicateIcon,
   PaperAirplaneIcon,
   PlusIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import type { ChannelMemberView, ChannelWebhookView } from '../shared/channel-types.ts'
 import {

@@ -16,7 +16,7 @@ import {
   ClipboardDocumentIcon,
   TrashIcon,
   XMarkIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { TagChips } from '@biu/biu-ui'
 import { useT } from '@biu/public-i18n/react'
 import { FS_NAMESPACE } from './locales/index.ts'

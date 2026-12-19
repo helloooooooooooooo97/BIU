@@ -8,7 +8,7 @@ import {
   NewspaperIcon,
   UserGroupIcon,
   XMarkIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { Button } from '@biu/biu-ui'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { useT } from '@biu/public-i18n/react'

@@ -13,7 +13,7 @@ import {
   InformationCircleIcon,
   PlusIcon,
   XMarkIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { HeadlessPopover, TagChips } from '@biu/biu-ui'
 import type { TranslateFn } from '@biu/public-i18n'
 import { useT } from '@biu/public-i18n/react'

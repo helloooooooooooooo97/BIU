@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type RefObject } from 'react'
 import { useStore } from 'zustand'
 import { useT } from '@biu/public-i18n/react'
-import { CommandLineIcon, HomeIcon, PlusIcon, Squares2X2Icon, XMarkIcon } from '@heroicons/react/24/outline'
+import { CommandLineIcon, HomeIcon, PlusIcon, Squares2X2Icon, XMarkIcon } from '@heroicons/react/16/solid'
 import './locales/index.ts'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { RecordIconView } from '@biu/biu-ui/record-icon'

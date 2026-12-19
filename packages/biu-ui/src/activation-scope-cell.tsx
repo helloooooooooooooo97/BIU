@@ -8,7 +8,7 @@ import {
   ShieldCheckIcon,
   Squares2X2Icon,
   UsersIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { apiFetch } from '@biu/web-client/api-client'
 import { useT } from '@biu/public-i18n/react'
 import { HeadlessPopover } from './headless-popover.tsx'

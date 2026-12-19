@@ -14,7 +14,7 @@ import {
   RectangleGroupIcon,
   TableCellsIcon,
   ViewColumnsIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import type { SlashItem } from './slash-catalog.ts'
 import { filterSlashItems, slashGroups } from './slash-catalog.ts'
 import { useBlockEditorVersion } from './service.ts'

@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from 'react'
 import { useT } from '@biu/public-i18n/react'
-import { HashtagIcon } from '@heroicons/react/24/outline'
+import { HashtagIcon } from '@heroicons/react/16/solid'
 import { FS_NAMESPACE } from './locales/index.ts'
 import type { CollectionInfo, CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-system'
 import type { EditorContentConflictState, EditorDoc } from '@biu/type-file-system/editor-doc'

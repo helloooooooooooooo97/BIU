@@ -9,7 +9,7 @@ import {
   PauseIcon,
   PencilSquareIcon,
   PlayIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { callApiResult } from '@biu/web-client/typed-api'
 import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'

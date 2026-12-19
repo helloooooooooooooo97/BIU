@@ -4,7 +4,7 @@ import {
   CheckIcon,
   ClipboardDocumentIcon,
   SparklesIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useT } from '@biu/public-i18n/react'
 import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { DocumentTextIcon, LinkIcon, TagIcon } from '@heroicons/react/24/outline'
+import { DocumentTextIcon, LinkIcon, TagIcon } from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import { listMentionRefs } from '../mention-markup.ts'
 import { TAGS_COLLECTION_PATH } from '../paths.ts'

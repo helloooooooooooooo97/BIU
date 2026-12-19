@@ -7,7 +7,7 @@ import {
   ChatBubbleLeftRightIcon,
   CheckIcon,
   ArrowUturnLeftIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { runWithFinally } from '@biu/web-client/async-utils'

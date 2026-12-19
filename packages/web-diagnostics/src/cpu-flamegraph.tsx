@@ -5,7 +5,7 @@ import {
   ArrowUpTrayIcon,
   CpuChipIcon,
   MagnifyingGlassMinusIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import { downloadCpuProfileText } from './api.ts'
 import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'

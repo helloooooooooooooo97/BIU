@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowLeftIcon, MapPinIcon, XMarkIcon } from '@heroicons/react/24/outline'
+import { ArrowLeftIcon, MapPinIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import type { bindSessionView } from '@biu/web-session-view'
 import type {

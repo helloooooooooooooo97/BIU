@@ -1,7 +1,7 @@
 import { Fragment, Suspense, lazy, memo, useEffect, useRef, useState, type CSSProperties, type MouseEventHandler, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocale, useT } from '@biu/public-i18n/react'
-import { CheckIcon, ShareIcon } from '@heroicons/react/24/outline'
+import { CheckIcon, ShareIcon } from '@heroicons/react/16/solid'
 import { FS_NAMESPACE } from './locales/index.ts'
 import { localizeBuiltinActionLabel } from '../shared/locales/index.ts'
 import { BoolBox } from '@biu/biu-ui/bool-box'

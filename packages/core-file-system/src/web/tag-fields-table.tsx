@@ -19,7 +19,7 @@ import {
   SparklesIcon,
   TrashIcon,
   XMarkIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { TagChip, TagChips } from '@biu/biu-ui'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { OVERLAY_Z } from '@biu/biu-ui/overlay-portal'

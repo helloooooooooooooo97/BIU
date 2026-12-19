@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { MagnifyingGlassIcon } from '@heroicons/react/24/outline'
+import { MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import { TimeseriesChart, type ChartAnomalyMarker } from './charts.tsx'
 import { DIAGNOSTICS_I18N_NS, ensureDiagnosticsLocales } from './locales/index.ts'

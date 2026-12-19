@@ -7,7 +7,7 @@ import {
   useShellAccountStore,
 } from '@biu/web-app-shell/account-api'
 import { ChatCount } from '@biu/biu-ui/chat-count'
-import { LockClosedIcon, UserGroupIcon, UserIcon, UsersIcon } from '@heroicons/react/24/outline'
+import { LockClosedIcon, UserGroupIcon, UserIcon, UsersIcon } from '@heroicons/react/16/solid'
 import type { CollectionInfo } from '@biu/type-file-system'
 import { collectionNoun } from '../../catalog-views.ts'
 import { WORKSPACE_MEMBERS_COLLECTION_PATH, normalizeCollectionPath } from '../../paths.ts'

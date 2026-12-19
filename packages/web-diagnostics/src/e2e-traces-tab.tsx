@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowPathIcon } from '@heroicons/react/24/outline'
+import { ArrowPathIcon } from '@heroicons/react/16/solid'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useT } from '@biu/public-i18n/react'
 import { emitAppEvent } from '@biu/web-client/app-events'

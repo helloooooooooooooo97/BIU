@@ -5,7 +5,6 @@ import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import './locales/index.ts'
 import { getPagePrefs, LayoutPrefsMenu } from './data-bridge.ts'
 import {
-  ArrowsPointingInIcon,
   BookmarkIcon,
   BookmarkSlashIcon,
   ChatBubbleLeftRightIcon,
@@ -13,8 +12,9 @@ import {
   PencilIcon,
   Square2StackIcon,
   ViewColumnsIcon,
-  XMarkIcon,
-} from '@heroicons/react/24/outline'
+  WindowIcon,
+  XCircleIcon,
+} from '@heroicons/react/16/solid'
 import {
   clampSplitRatio,
   DEFAULT_SPLIT_RATIO,
@@ -32,7 +32,7 @@ export function SplitDownIcon({ className = 'size-4' }: { className?: string }) 
 }
 
 export function MergePanesIcon({ className = 'size-4' }: { className?: string }) {
-  return <ArrowsPointingInIcon aria-hidden className={className} />
+  return <WindowIcon aria-hidden className={className} />
 }
 
 export function WorkbenchPaneMoreMenu({
@@ -150,7 +150,7 @@ export function WorkbenchPaneMoreMenu({
                     data-testid={`inspector-pane-close-${leafId}`}
                     onSelect={() => onCloseLeaf()}
                   >
-                    <XMarkIcon className="size-3.5" />
+                    <XCircleIcon className="size-3.5" />
                     <span>{t('workbench.tabMenu.closePane')}</span>
                   </DropdownMenu.Item>
                 ) : null}
@@ -400,7 +400,7 @@ export function WorkbenchTabContextMenu({
                 onClose()
               }}
             >
-              <XMarkIcon className="size-3.5" />
+              <XCircleIcon className="size-3.5" />
               <span>{t('workbench.tabMenu.closeTab')}</span>
             </DropdownMenu.Item>
           ) : null}
@@ -438,7 +438,7 @@ export function WorkbenchTabContextMenu({
                   onClose()
                 }}
               >
-                <XMarkIcon className="size-3.5" />
+                <XCircleIcon className="size-3.5" />
                 <span>{t('workbench.tabMenu.closePane')}</span>
               </DropdownMenu.Item>
               <DropdownMenu.Item

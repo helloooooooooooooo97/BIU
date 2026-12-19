@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import './composer.css'
-import { ArrowUpIcon, ChevronDownIcon, PlusIcon } from '@heroicons/react/24/outline'
+import { ArrowUpIcon, ChevronDownIcon, PlusIcon } from '@heroicons/react/16/solid'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
 import { onAppEvents } from '@biu/web-client/app-events'

@@ -9,7 +9,7 @@ import {
   TableCellsIcon,
   TrashIcon,
   ViewColumnsIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import type { DbRecord } from '@biu/type-file-system'
 import type { PickRef } from '@biu/core-pick/web'
 import { PAGE_I18N_NS, tPage } from './locales/index.ts'

@@ -9,7 +9,7 @@ import {
   ClockIcon,
   ShareIcon,
   StarIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { SandboxKindIcon } from '@biu/web-sandbox/kind-icon'
 import { useT } from '@biu/public-i18n/react'
 import { createViewCatalog } from '@biu/core-file-system/view-catalog'

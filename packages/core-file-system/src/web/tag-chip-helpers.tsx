@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { normalizeSchemaValue, type CollectionSchemaPack, type FieldType } from '@biu/type-file-system'
-import { TagIcon } from '@heroicons/react/24/outline'
+import { TagIcon } from '@heroicons/react/16/solid'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { TagChip, TagChips, tagTone } from '@biu/biu-ui/tag-chip'
 import { TAGS_COLLECTION_PATH } from './database-path.ts'

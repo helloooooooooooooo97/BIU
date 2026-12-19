@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react'
-import { CodeBracketIcon, EyeSlashIcon, TableCellsIcon } from '@heroicons/react/24/outline'
+import { CodeBracketIcon, EyeSlashIcon, TableCellsIcon } from '@heroicons/react/16/solid'
 import {
   DEFAULT_RECORD_PROP_VIEW_ID,
   HIDDEN_CONTENT_VIEW_ID,

@@ -8,7 +8,7 @@ import {
   MagnifyingGlassIcon,
   StarIcon,
   UserPlusIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import type {

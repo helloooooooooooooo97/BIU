@@ -8,7 +8,7 @@ import {
   ChevronRightIcon,
   MapIcon,
   XMarkIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { CopyIconButton } from './copy-icon-button.tsx'
 import type { ChatToolPart } from '@biu/web-session-view'
 import { pickDomAttrs } from '@biu/core-pick/web'

@@ -7,7 +7,7 @@ import {
   ChevronRightIcon,
   EllipsisHorizontalIcon,
   ViewColumnsIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { createExternalStore } from '@biu/web-client/external-store'
 import { AcpCliIcon, resolveAcpCliIconKey } from '@biu/biu-ui/acp-cli-icon'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'

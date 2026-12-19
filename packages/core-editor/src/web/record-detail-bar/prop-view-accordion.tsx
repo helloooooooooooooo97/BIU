@@ -10,7 +10,7 @@ import {
   SparklesIcon,
   Square2StackIcon,
   TableCellsIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { SandboxKindIcon } from '@biu/web-sandbox/kind-icon'
 import {

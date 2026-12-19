@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowPathIcon } from '@heroicons/react/24/outline'
+import { ArrowPathIcon } from '@heroicons/react/16/solid'
 import { PickOption, PickPanel } from '@biu/biu-ui/db-search'
 import { useT } from '@biu/public-i18n/react'
 import type { DbRecord, FieldSpec } from '@biu/type-file-system'

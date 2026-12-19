@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { EyeIcon } from '@heroicons/react/24/outline'
+import { EyeIcon } from '@heroicons/react/16/solid'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { apiFetch } from '@biu/web-client/api-client'
 import { onAppEvents } from '@biu/web-client/app-events'

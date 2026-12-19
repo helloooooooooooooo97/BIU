@@ -1,4 +1,4 @@
-import { LockClosedIcon, UserGroupIcon, UserIcon, UsersIcon } from '@heroicons/react/24/outline'
+import { LockClosedIcon, UserGroupIcon, UserIcon, UsersIcon } from '@heroicons/react/16/solid'
 import type { TranslateFn } from '@biu/public-i18n'
 import { useT } from '@biu/public-i18n/react'
 import { FS_NAMESPACE, fsT } from './locales/index.ts'

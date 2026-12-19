@@ -7,7 +7,7 @@ import {
   AdjustmentsHorizontalIcon,
   CheckIcon,
   PlusIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import { getPagePrefs, subscribePageWidth } from './data-bridge.ts'
 import type { HomeWidgetSpan } from './home-widgets.ts'

@@ -19,7 +19,7 @@ import {
   PlusIcon,
   Square2StackIcon,
   UsersIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { DbCommandItem } from '@biu/biu-ui/db-search'
 import { OVERLAY_Z, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { useLocale, useT } from '@biu/public-i18n/react'

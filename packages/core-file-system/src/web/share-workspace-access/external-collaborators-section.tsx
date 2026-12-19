@@ -1,5 +1,5 @@
 import { useT } from '@biu/public-i18n/react'
-import { LinkIcon, XMarkIcon } from '@heroicons/react/24/outline'
+import { LinkIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { FS_NAMESPACE } from '../locales/index.ts'
 import {
   ShareSelect,

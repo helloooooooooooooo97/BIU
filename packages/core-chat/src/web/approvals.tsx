@@ -10,7 +10,7 @@ import {
   ChatBubbleLeftRightIcon,
   PauseIcon,
   Squares2X2Icon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import type { SlotProps } from '@biu/web-slots'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import { BrandCornerMascot } from '@biu/public-mascot'

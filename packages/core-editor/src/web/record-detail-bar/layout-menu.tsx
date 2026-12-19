@@ -8,7 +8,7 @@ import {
   PlusIcon,
   Square2StackIcon,
   Squares2X2Icon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { useT } from '@biu/public-i18n/react'
 import { copyRecordLayout, setRecordInheritExternalView } from '@biu/core-file-system/record-layouts'

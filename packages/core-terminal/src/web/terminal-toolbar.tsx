@@ -3,7 +3,7 @@ import {
   ChevronDownIcon,
   CommandLineIcon,
   PlusIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { useT } from '@biu/public-i18n/react'
 import { emitAppEvent } from '@biu/web-client/app-events'

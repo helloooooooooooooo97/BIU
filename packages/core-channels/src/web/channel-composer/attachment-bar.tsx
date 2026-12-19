@@ -1,4 +1,4 @@
-import { ArrowUturnLeftIcon, DocumentIcon } from '@heroicons/react/24/outline'
+import { ArrowUturnLeftIcon, DocumentIcon } from '@heroicons/react/16/solid'
 import { ImageThumbs } from '@biu/core-chat/image-thumbs'
 import { useT } from '@biu/public-i18n/react'
 import { resolveAssetUrl } from '@biu/web-client/workspace-transport'

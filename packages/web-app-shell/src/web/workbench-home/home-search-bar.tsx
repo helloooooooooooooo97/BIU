@@ -16,7 +16,7 @@ import {
   PlusIcon,
   Squares2X2Icon,
   XMarkIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import {
   SEARCH_SCOPES,
   SearchHitRow,

@@ -12,7 +12,7 @@ import {
   FaceSmileIcon,
   MegaphoneIcon,
   ShieldCheckIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { Button } from '@biu/biu-ui'
 import { resolveAssetUrl } from '@biu/web-client/workspace-transport'
 import { pickPreview } from '@biu/core-pick/web'

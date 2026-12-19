@@ -1,4 +1,4 @@
-import { CodeBracketIcon, DocumentTextIcon, ListBulletIcon } from '@heroicons/react/24/outline'
+import { CodeBracketIcon, DocumentTextIcon, ListBulletIcon } from '@heroicons/react/16/solid'
 import type { FsContentProps, FsDetailTools, FsRecordContentView } from '@biu/type-file-system/ui'
 import type { ComponentType } from 'react'
 import { kindLabel } from './block-kind-label.ts'
