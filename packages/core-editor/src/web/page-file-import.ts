@@ -7,6 +7,7 @@ import { pageResourcePath } from './editor-image.ts'
 import { HTML_BLOCK_PLUGIN_NAME } from './html/register.tsx'
 import { htmlNeedsShadowIsolation } from './html/sandbox.ts'
 import { assetName, pageFileUrl } from './sandbox/page-file.ts'
+import { ensureTrailingParagraph } from './trailing-paragraph.ts'
 
 export type PageImportKind = 'markdown' | 'text' | 'html'
 
@@ -230,6 +231,7 @@ export async function importFilesIntoEditor(
           },
         }
         insertNodesAt(editor, [blockNode], { replaceEmpty, pos: replaceEmpty ? undefined : nextPos })
+        ensureTrailingParagraph(editor)
         imported += 1
         nextPos = editor.state.doc.content.size
       }

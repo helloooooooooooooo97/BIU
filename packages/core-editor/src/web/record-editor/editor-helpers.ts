@@ -76,6 +76,8 @@ export function hasExternalFiles(dt: DataTransfer | null | undefined): boolean {
   return Array.from(dt.types ?? []).includes('Files')
 }
 
+export { ensureTrailingParagraph, ensureTrailingParagraphAndFocus } from '../trailing-paragraph.ts'
+
 export function isEditorDocEmpty(editor: Editor | null | undefined): boolean {
   if (!editor || editor.isDestroyed) return false
   const doc = editor.state.doc

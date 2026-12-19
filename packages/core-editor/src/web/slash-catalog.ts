@@ -18,6 +18,7 @@ import {
   rememberedPageBlocks,
 } from './slash-memory.ts'
 import { tEditor } from './locales/index.ts'
+import { ensureTrailingParagraph } from './trailing-paragraph.ts'
 
 export type SlashItem = {
   id: string
@@ -132,6 +133,7 @@ export const SLASH_ITEMS: SlashItem[] = [
     aliases: ['code', 'pre', '代码'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).toggleCodeBlock().run()
+      ensureTrailingParagraph(editor)
     },
   }),
   builtinSlashItem({
@@ -141,6 +143,7 @@ export const SLASH_ITEMS: SlashItem[] = [
     aliases: ['hr', 'divider', 'line', '分割线', '分割'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).setHorizontalRule().run()
+      ensureTrailingParagraph(editor)
     },
   }),
   builtinSlashItem({
@@ -153,6 +156,7 @@ export const SLASH_ITEMS: SlashItem[] = [
       pickLocalImageSrc(editor).then((picked) => {
         if (!picked.src || editor.isDestroyed) return
         editor.chain().focus().setImage({ src: picked.src, alt: picked.alt }).run()
+        ensureTrailingParagraph(editor)
       })
     },
   }),
@@ -163,6 +167,7 @@ export const SLASH_ITEMS: SlashItem[] = [
     aliases: ['columns', 'column', 'col', '2col', 'two columns', '分栏', '双栏', '两栏', '多栏', '列'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).insertColumns(2).run()
+      ensureTrailingParagraph(editor)
     },
   }),
   builtinSlashItem({
@@ -172,6 +177,7 @@ export const SLASH_ITEMS: SlashItem[] = [
     aliases: ['3col', 'three columns', 'columns3', '三栏', '三列'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).insertColumns(3).run()
+      ensureTrailingParagraph(editor)
     },
   }),
   builtinSlashItem({
@@ -181,6 +187,7 @@ export const SLASH_ITEMS: SlashItem[] = [
     aliases: ['slide', 'deck', 'ppt', 'gamma', '幻灯片', '演示', '卡片'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).insertSlide('split').run()
+      ensureTrailingParagraph(editor)
     },
   }),
   builtinSlashItem({
@@ -190,6 +197,7 @@ export const SLASH_ITEMS: SlashItem[] = [
     aliases: ['table', 'grid', '表格'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+      ensureTrailingParagraph(editor)
     },
   }),
   builtinSlashItem({
@@ -199,6 +207,7 @@ export const SLASH_ITEMS: SlashItem[] = [
     aliases: ['math', 'latex', 'katex', 'formula', '公式', '方程'],
     command: ({ editor, range }) => {
       editor.chain().focus().deleteRange(range).insertBlockMath({ latex: 'E = mc^2' }).run()
+      ensureTrailingParagraph(editor)
     },
   }),
   builtinSlashItem({
@@ -257,12 +266,30 @@ function runInsert(editor: Editor, range: Range, insert: SlashInsert) {
   if (insert === 'bullet') return chain.toggleBulletList().run()
   if (insert === 'ordered') return chain.toggleOrderedList().run()
   if (insert === 'quote') return chain.toggleNode('paragraph', 'paragraph').toggleBlockquote().run()
-  if (insert === 'code') return chain.toggleCodeBlock().run()
-  if (insert === 'image') return chain.setImage({ src: '', alt: '' }).run()
-  if (insert === 'table') return chain.insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
-  if (insert === 'math') return chain.insertBlockMath({ latex: 'E = mc^2' }).run()
+  if (insert === 'code') {
+    const ok = chain.toggleCodeBlock().run()
+    ensureTrailingParagraph(editor)
+    return ok
+  }
+  if (insert === 'image') {
+    const ok = chain.setImage({ src: '', alt: '' }).run()
+    ensureTrailingParagraph(editor)
+    return ok
+  }
+  if (insert === 'table') {
+    const ok = chain.insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+    ensureTrailingParagraph(editor)
+    return ok
+  }
+  if (insert === 'math') {
+    const ok = chain.insertBlockMath({ latex: 'E = mc^2' }).run()
+    ensureTrailingParagraph(editor)
+    return ok
+  }
   if (insert === 'mathInline') return chain.insertInlineMath({ latex: 'x^2' }).run()
-  return chain.setHorizontalRule().run()
+  const ok = chain.setHorizontalRule().run()
+  ensureTrailingParagraph(editor)
+  return ok
 }
 
 function insertPageBlock(editor: Editor, range: Range, block: EditorBlockSpec) {
@@ -284,6 +311,7 @@ function insertPageBlock(editor: Editor, range: Range, block: EditorBlockSpec) {
       },
     })
     .run()
+  ensureTrailingParagraph(editor)
 }
 
 function livePageBlock(plugin: string, kind?: string) {
