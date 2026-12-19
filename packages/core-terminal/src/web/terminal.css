@@ -244,9 +244,11 @@
 
 .biu-terminal-xterm-host .xterm {
   height: 100%;
+  background-color: var(--biu-color-bg);
 }
 
 .biu-terminal-xterm-host .xterm-viewport {
+  background-color: var(--biu-color-bg) !important;
   scrollbar-width: thin;
 }
 

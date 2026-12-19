@@ -62,9 +62,10 @@ function readTerminalTheme(): ITheme {
   const style = getComputedStyle(root)
   const themeAttr = root.getAttribute('data-theme')
   const isDark =
+    root.classList.contains('dark') ||
     themeAttr === 'dark' ||
     (themeAttr !== 'light' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
-  const bg = style.getPropertyValue('--biu-color-bg').trim() || (isDark ? '#141414' : '#ffffff')
+  const bg = style.getPropertyValue('--biu-color-bg').trim() || (isDark ? '#191919' : '#ffffff')
   const fg = style.getPropertyValue('--biu-color-text').trim() || (isDark ? '#e5e7eb' : '#1f2937')
   const cursor = style.getPropertyValue('--biu-color-accent').trim() || (isDark ? '#60a5fa' : '#2563eb')
   const selectionBg = isDark ? 'rgba(96, 165, 250, 0.28)' : 'rgba(37, 99, 235, 0.2)'

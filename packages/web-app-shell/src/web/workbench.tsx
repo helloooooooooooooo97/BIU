@@ -192,7 +192,10 @@ export const Workbench = memo(function Workbench({
   const splitLayout = useMemo(() => computeSplitLayout(splitTree), [splitTree])
   const leafCount = splitLayout.leaves.length
   const hasActivePluginTab = splitLayout.leaves.some(
-    ({ leaf }) => leaf.activeTab.startsWith('plugin:') || slotTabId(leaf.activeTab) === 'observability',
+    ({ leaf }) =>
+      leaf.activeTab.startsWith('plugin:') ||
+      slotTabId(leaf.activeTab) === 'observability' ||
+      slotTabId(leaf.activeTab) === 'terminal',
   )
   const pinnedSet = useMemo(() => new Set(pinned), [pinned])
   const topLeftLeafId = splitActive ? findTopLeftLeafId(splitTree) : focusedLeaf.id
