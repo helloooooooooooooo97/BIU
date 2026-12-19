@@ -32,6 +32,7 @@ export {
 export {
   AcpAgentRunner,
   AcpSessionPool,
+  extractAcpModelCatalog,
   type AcpModelCatalog,
   type AcpModelOption,
 } from './runner.ts'

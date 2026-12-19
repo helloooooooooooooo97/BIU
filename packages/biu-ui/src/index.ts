@@ -1,4 +1,5 @@
 export { RenderBoundary, isChunkLoadError, reloadForChunkError } from './render-boundary.tsx'
+export { AcpCliIcon, resolveAcpCliIconKey, type AcpCliIconKey } from './acp-cli-icon.tsx'
 export { copyTextToClipboard } from './clipboard.ts'
 export { runWithFinally } from '@biu/web-client/async-utils'
 export { ensureStyleTag } from './style-tag.ts'

@@ -55,6 +55,36 @@ function configKey(acp: SessionAcpConfig, cwd: string): string {
   })
 }
 
+function catalogKey(acp: SessionAcpConfig): string {
+  return JSON.stringify({
+    command: acp.command.trim(),
+    args: acp.args ?? [],
+    env: acp.env ?? {},
+  })
+}
+
+export function extractAcpModelCatalog(raw: unknown): AcpModelCatalog | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const m = (raw as { models?: { currentModelId?: unknown; availableModels?: unknown } }).models
+  if (!m || typeof m !== 'object') return undefined
+  const availableModels = Array.isArray(m.availableModels)
+    ? m.availableModels
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => ({
+          modelId: String(item.modelId ?? '').trim(),
+          ...(typeof item.name === 'string' && item.name.trim() ? { name: item.name.trim() } : {}),
+          ...(typeof item.description === 'string' && item.description.trim()
+            ? { description: item.description.trim() }
+            : {}),
+        }))
+        .filter((item) => item.modelId.length > 0)
+    : []
+  const currentModelId =
+    typeof m.currentModelId === 'string' && m.currentModelId.trim() ? m.currentModelId.trim() : undefined
+  if (!availableModels.length && !currentModelId) return undefined
+  return { ...(currentModelId ? { currentModelId } : {}), availableModels }
+}
+
 function clipDetail(text: string): string {
   if (text.length <= MAX_TOOL_DETAIL_CHARS) return text
   const half = MAX_TOOL_DETAIL_CHARS >> 1
@@ -182,6 +212,8 @@ function buildPromptBlocks(
  */
 export class AcpSessionPool {
   private entries = new Map<string, PooledAcpEntry>()
+  private modelCatalogs = new Map<string, AcpModelCatalog>()
+  private catalogProbes = new Map<string, Promise<AcpModelCatalog | null>>()
 
   get(agentId: string): PooledAcpEntry | undefined {
     const entry = this.entries.get(agentId)
@@ -222,25 +254,11 @@ export class AcpSessionPool {
       let remoteSessionId = ''
       let models: AcpModelCatalog | undefined
       const captureModels = (raw: unknown) => {
-        if (!raw || typeof raw !== 'object') return
-        const m = (raw as { models?: { currentModelId?: unknown; availableModels?: unknown } }).models
-        if (!m || typeof m !== 'object') return
-        const list = Array.isArray(m.availableModels)
-          ? m.availableModels
-              .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-              .map((item) => ({
-                modelId: String(item.modelId ?? '').trim(),
-                ...(typeof item.name === 'string' && item.name.trim() ? { name: item.name.trim() } : {}),
-                ...(typeof item.description === 'string' && item.description.trim()
-                  ? { description: item.description.trim() }
-                  : {}),
-              }))
-              .filter((item) => item.modelId.length > 0)
-          : []
-        const currentModelId =
-          typeof m.currentModelId === 'string' && m.currentModelId.trim() ? m.currentModelId.trim() : undefined
-        if (list.length || currentModelId) {
-          models = { ...(currentModelId ? { currentModelId } : {}), availableModels: list }
+        const parsed = extractAcpModelCatalog(raw)
+        if (!parsed) return
+        models = parsed
+        if (parsed.availableModels.length > 0) {
+          this.modelCatalogs.set(catalogKey(acp), parsed)
         }
       }
       const savedId = acp.remoteSessionId?.trim()
@@ -291,8 +309,83 @@ export class AcpSessionPool {
     }
   }
 
-  getModels(agentId: string): AcpModelCatalog | undefined {
-    return this.get(agentId)?.models
+  getModels(agentId: string, fallbackAcp?: SessionAcpConfig): AcpModelCatalog | undefined {
+    const entry = this.get(agentId)
+    if (entry?.models?.availableModels.length) {
+      return entry.models
+    }
+    const lookupAcp = fallbackAcp?.command?.trim() ? fallbackAcp : entry?.acp
+    if (lookupAcp?.command?.trim()) {
+      const cached = this.modelCatalogs.get(catalogKey(lookupAcp))
+      if (cached?.availableModels.length) {
+        const currentModelId = lookupAcp.model?.trim() || entry?.models?.currentModelId || cached.currentModelId
+        return {
+          ...(currentModelId ? { currentModelId } : {}),
+          availableModels: cached.availableModels,
+        }
+      }
+    }
+    return entry?.models
+  }
+
+  /**
+   * 获取指定 ACP CLI 的子模型列表：优先命中进程池/共享缓存，未命中则做一次轻量 initialize + session/new 探测并缓存。
+   */
+  async probeModels(acp: SessionAcpConfig, cwd?: string): Promise<AcpModelCatalog | null> {
+    const command = acp.command?.trim()
+    if (!command) return null
+    const key = catalogKey(acp)
+    const cached = this.modelCatalogs.get(key)
+    if (cached?.availableModels.length) {
+      const currentModelId = acp.model?.trim() || cached.currentModelId
+      return { ...(currentModelId ? { currentModelId } : {}), availableModels: cached.availableModels }
+    }
+    for (const [, entry] of this.entries) {
+      if (entry.client.isAlive() && catalogKey(entry.acp) === key && entry.models?.availableModels.length) {
+        this.modelCatalogs.set(key, entry.models)
+        const currentModelId = acp.model?.trim() || entry.models.currentModelId
+        return { ...(currentModelId ? { currentModelId } : {}), availableModels: entry.models.availableModels }
+      }
+    }
+    const inflight = this.catalogProbes.get(key)
+    if (inflight) {
+      const resolved = await inflight
+      if (!resolved) return null
+      const currentModelId = acp.model?.trim() || resolved.currentModelId
+      return { ...(currentModelId ? { currentModelId } : {}), availableModels: resolved.availableModels }
+    }
+    const promise = (async (): Promise<AcpModelCatalog | null> => {
+      const client = new AcpStdioClient({
+        command,
+        args: acp.args,
+        cwd: cwd?.trim() || process.cwd(),
+        env: acp.env,
+      })
+      try {
+        const timeoutMs = command === 'npx' ? 45_000 : 15_000
+        await client.initialize({ timeoutMs })
+        const created = await client.newSession({ cwd: cwd?.trim() || process.cwd(), mcpServers: [] })
+        const catalog = extractAcpModelCatalog(created)
+        if (catalog?.availableModels.length) {
+          this.modelCatalogs.set(key, catalog)
+          return catalog
+        }
+        return catalog ?? null
+      } catch {
+        return null
+      } finally {
+        client.close()
+      }
+    })().finally(() => {
+      if (this.catalogProbes.get(key) === promise) {
+        this.catalogProbes.delete(key)
+      }
+    })
+    this.catalogProbes.set(key, promise)
+    const resolved = await promise
+    if (!resolved) return null
+    const currentModelId = acp.model?.trim() || resolved.currentModelId
+    return { ...(currentModelId ? { currentModelId } : {}), availableModels: resolved.availableModels }
   }
 
   /** 在活着的 ACP 进程上原地切换子模型，失败则返回 false 由调用方决定是否重启。 */

@@ -52,6 +52,7 @@ import {
 } from './chat-runtime.ts'
 import type { ChatMessage } from './chat-types.ts'
 import type { ChatService } from './index.ts'
+import { stripAcpRemoteSessionId } from './chat-config.ts'
 
 export function createSessionAccessHelpers(ctx: Context) {
   const isInWorkspace = async (id: string): Promise<boolean> => {
@@ -202,6 +203,59 @@ function registerConfigRoutes(ctx: Context, chat: ChatService) {
       presets: supported ? await listAcpPresetsWithAvailability() : [],
     })
   })
+  ctx.http.route('POST', '/api/chat/acp/models', async (route) => {
+    if (!getRuntimeCapabilities().allowLocalDiskState) {
+      route.send(403, { ok: false, models: null, detail: '当前处于云端多租户模式，不允许探测本地 ACP CLI 模型' })
+      return
+    }
+    const payload = ((await route.json().catch(() => null)) ?? {}) as {
+      preset?: string
+      command?: string
+      args?: string[]
+      commandLine?: string
+      model?: string
+      cwd?: string
+      env?: Record<string, string>
+    }
+    let command = typeof payload.command === 'string' ? payload.command.trim() : ''
+    let args = Array.isArray(payload.args) ? payload.args.map((item) => String(item)) : []
+    if (!command && typeof payload.commandLine === 'string') {
+      const parsed = parseAcpCommandLine(payload.commandLine)
+      if (parsed) {
+        command = parsed.command
+        args = parsed.args
+      }
+    }
+    if (!command) {
+      route.send(400, { ok: false, models: null, detail: '请提供 ACP 命令（例如 agy acp）' })
+      return
+    }
+    const probeAcpModels = ctx.agentLoop?.probeAcpModels?.bind(ctx.agentLoop)
+    if (!probeAcpModels) {
+      route.send(200, { ok: false, models: null, detail: 'ACP 探测服务暂不可用' })
+      return
+    }
+    const preset = typeof payload.preset === 'string' && payload.preset.trim()
+      ? payload.preset.trim()
+      : inferAcpPreset(command, args)
+    const acp = stripAcpRemoteSessionId({
+      ...(preset ? { preset } : {}),
+      command,
+      ...(args.length ? { args } : {}),
+      ...(typeof payload.model === 'string' && payload.model.trim() ? { model: payload.model.trim() } : {}),
+      ...(payload.env && typeof payload.env === 'object' ? { env: payload.env } : {}),
+    })
+    if (!acp) {
+      route.send(400, { ok: false, models: null, detail: '无效的 ACP 配置' })
+      return
+    }
+    const cwd = typeof payload.cwd === 'string' && payload.cwd.trim() ? payload.cwd.trim() : undefined
+    const models = await probeAcpModels(acp, cwd)
+    route.send(200, {
+      ok: Boolean(models?.availableModels?.length),
+      models: models ?? null,
+    })
+  })
   ctx.http.route('POST', '/api/chat/acp/test', async (route) => {
     if (!getRuntimeCapabilities().allowLocalDiskState) {
       route.send(403, { ok: false, detail: '当前处于云端多租户模式，不允许测试或拉起本地 ACP CLI 进程' })
@@ -306,14 +360,37 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       id?: string
       projectPath?: string
       createProject?: boolean
+      runtime?: SessionRuntime
+      acp?: Record<string, unknown> | null
     }
     const requestedId = typeof payload.id === 'string' ? payload.id.trim() : ''
     const agentId = isAssignableRecordId(requestedId) ? requestedId : allocateRecordId()
     const rawProjectPath = typeof payload.projectPath === 'string' ? payload.projectPath.trim() : ''
     const requestLocale = resolveRoutePromptLocale(route.req?.headers)
+    let seededConfig: SessionConfig | undefined
+    const allowLocalAcp = Boolean(getRuntimeCapabilities().allowLocalDiskState)
+    if (allowLocalAcp) {
+      if (payload.runtime === 'acp') {
+        const explicitAcp = stripAcpRemoteSessionId(payload.acp)
+        const fallbackAcp = explicitAcp ?? stripAcpRemoteSessionId(buildAcpConfigFromPreset('gemini'))
+        if (fallbackAcp) {
+          seededConfig = { runtime: 'acp', acp: fallbackAcp }
+        }
+      } else if (payload.runtime !== 'native') {
+        await chat.activateAccount?.()
+        const defaults = chat.getDefaultAcpRuntime?.()
+        if (defaults?.runtime === 'acp' && defaults.acp) {
+          const inherited = stripAcpRemoteSessionId(defaults.acp)
+          if (inherited) {
+            seededConfig = { runtime: 'acp', acp: inherited }
+          }
+        }
+      }
+    }
     const record = await ctx.sessions.create(agentId, {
       ...(typeof payload.title === 'string' ? { title: payload.title } : {}),
       ...(requestLocale ? { locale: requestLocale } : {}),
+      ...(seededConfig ? { config: seededConfig } : {}),
     })
     if (rawProjectPath) {
       try {
@@ -448,6 +525,16 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           inspector?: SessionConfig['inspector'] | null
         },
       )
+      if (getRuntimeCapabilities().allowLocalDiskState && ('runtime' in patch || 'acp' in patch)) {
+        if (record.config?.runtime === 'acp' && record.config?.acp?.command) {
+          const cleanedDefault = stripAcpRemoteSessionId(record.config.acp)
+          if (cleanedDefault) {
+            await chat.patch?.({ defaultRuntime: 'acp', defaultAcp: cleanedDefault })
+          }
+        } else if (patch.runtime === 'native') {
+          await chat.patch?.({ defaultRuntime: 'native' })
+        }
+      }
       const resolved = chat.resolveEffective(record.id)
       route.send(200, {
         id: record.id,

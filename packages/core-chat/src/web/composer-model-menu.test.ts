@@ -158,10 +158,11 @@ test('ComposerModelMenu supports T3-style Local CLI switching, install hints, su
   )
 
   fireEvent.click(screen.getByTestId('composer-acp-row'))
-  assert.ok(screen.getByTestId('composer-acp-option-gemini'))
-  assert.ok(screen.getByTestId('composer-acp-option-codex'))
-  assert.ok(screen.getByTestId('composer-acp-option-cursor'))
-  assert.ok(screen.getByTestId('composer-acp-option-agy'))
+  assert.ok(screen.getByTestId('composer-acp-option-gemini').querySelector('svg[data-acp-icon="gemini"]'))
+  assert.ok(screen.getByTestId('composer-acp-option-codex').querySelector('svg[data-acp-icon="codex"]'))
+  assert.ok(screen.getByTestId('composer-acp-option-cursor').querySelector('svg[data-acp-icon="cursor"]'))
+  assert.ok(screen.getByTestId('composer-acp-option-agy').querySelector('svg[data-acp-icon="agy"]'))
+  assert.match(document.body.textContent ?? '', /新代理默认沿用当前 CLI 和模型/)
 
   // 点未安装的 Cursor：展示一键安装引导而不直接失败
   fireEvent.click(screen.getByTestId('composer-acp-option-cursor'))
@@ -173,7 +174,38 @@ test('ComposerModelMenu supports T3-style Local CLI switching, install hints, su
   fireEvent.click(screen.getByTestId('composer-acp-option-agy'))
   assert.deepEqual(selectedAcp, ['gemini', 'agy'])
 
-  // 2) ACP 模式下：同为 npx 启动的预设不会互相误高亮，并展示「自动执行工具」开关与「子模型」切换
+  // 2) ACP 模式下：即使模型列表还在加载中，「子模型」入口也常驻可见
+  rerender(
+    createElement(ComposerModelMenu, {
+      models,
+      current: models[0]!,
+      endpointLabels: { deepseek: 'DeepSeek' },
+      mode: { thinking: 'disabled', speed: 'slow', effort: 'max', context: '200k' },
+      capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
+      acpSupported: true,
+      acpPresets: presets,
+      activeAcp: { preset: 'agy', command: 'agy', args: ['acp'] },
+      acpModels: null,
+      acpModelsLoading: true,
+      approvalMode: 'auto',
+      onSelect: () => undefined,
+      onMode: () => undefined,
+      onAddModels: () => undefined,
+      onSelectAcp: (preset) => selectedAcp.push(preset.id),
+      onSelectAcpModel: (modelId) => selectedSubModels.push(modelId),
+      onToggleApprovalMode: () => {
+        approvalToggles += 1
+      },
+    }),
+  )
+  fireEvent.click(screen.getByTestId('composer-acp-submodel-row'))
+  assert.ok(screen.getByTestId('composer-acp-models-loading'))
+
+  // 3) ACP 模式下：同为 npx 启动的预设不会互相误高亮，且子模型超过 6 个时展示搜索框
+  const manyModels = Array.from({ length: 8 }, (_, idx) => ({
+    modelId: idx === 0 ? 'gemini-2.5-pro' : idx === 1 ? 'gemini-2.5-flash' : `model-${idx}`,
+    name: idx === 0 ? 'Gemini 2.5 Pro' : idx === 1 ? 'Gemini 2.5 Flash' : `Model ${idx}`,
+  }))
   rerender(
     createElement(ComposerModelMenu, {
       models,
@@ -186,10 +218,7 @@ test('ComposerModelMenu supports T3-style Local CLI switching, install hints, su
       activeAcp: { preset: 'gemini', command: 'npx', args: ['-y', '@google/gemini-cli', '--acp'], model: 'gemini-2.5-flash' },
       acpModels: {
         currentModelId: 'gemini-2.5-flash',
-        availableModels: [
-          { modelId: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
-          { modelId: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
-        ],
+        availableModels: manyModels,
       },
       approvalMode: 'auto',
       onSelect: () => undefined,
@@ -203,14 +232,17 @@ test('ComposerModelMenu supports T3-style Local CLI switching, install hints, su
     }),
   )
 
-  assert.equal(screen.getByTestId('composer-acp-option-gemini').getAttribute('aria-selected'), 'true')
-  assert.equal(screen.getByTestId('composer-acp-option-codex').getAttribute('aria-selected'), 'false')
-  assert.equal(screen.getByTestId('composer-acp-option-agy').getAttribute('aria-selected'), 'false')
-
   fireEvent.click(screen.getByTestId('acp-approval-toggle'))
   assert.equal(approvalToggles, 1)
 
-  fireEvent.click(screen.getByTestId('composer-acp-submodel-row'))
+  const subSearch = screen.getByPlaceholderText('搜索子模型')
+  fireEvent.change(subSearch, { target: { value: 'pro' } })
+  assert.equal(screen.queryByTestId('composer-acp-submodel-gemini-2.5-flash'), null)
   fireEvent.click(screen.getByTestId('composer-acp-submodel-gemini-2.5-pro'))
   assert.deepEqual(selectedSubModels, ['gemini-2.5-pro'])
+
+  fireEvent.click(screen.getByTestId('composer-acp-row'))
+  assert.equal(screen.getByTestId('composer-acp-option-gemini').getAttribute('aria-selected'), 'true')
+  assert.equal(screen.getByTestId('composer-acp-option-codex').getAttribute('aria-selected'), 'false')
+  assert.equal(screen.getByTestId('composer-acp-option-agy').getAttribute('aria-selected'), 'false')
 })

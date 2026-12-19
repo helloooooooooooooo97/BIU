@@ -741,3 +741,104 @@ test('GET /api/agents/:id/inbox does not allocate LiveAgent and malformed JSON b
     assert.equal(nullStatus, 400, `${key} should return 400 on null JSON body`)
   }
 })
+
+test('PATCH /api/agents/:id/config persists defaultRuntime/defaultAcp (without remoteSessionId) for subsequent POST /api/agents', async () => {
+  const { applyChatConfigPatch, defaults, mergePersisted, persistedChatConfig } = await import('./chat-config.ts')
+  const base = defaults()
+  applyChatConfigPatch(base, {
+    defaultRuntime: 'acp',
+    defaultAcp: { preset: 'agy', command: 'agy', args: ['acp'], model: 'gemini-4-neon-high', remoteSessionId: 'drop-me' },
+  })
+  const saved = persistedChatConfig(base, false)
+  assert.deepEqual(saved.defaultAcp, { preset: 'agy', command: 'agy', args: ['acp'], model: 'gemini-4-neon-high' })
+  const restored = mergePersisted(defaults(), saved as never)
+  assert.equal(restored.defaultRuntime, 'acp')
+  assert.deepEqual(restored.defaultAcp, { preset: 'agy', command: 'agy', args: ['acp'], model: 'gemini-4-neon-high' })
+
+  const routes = new Map<string, RouteHandler>()
+  const records = new Map<string, { id: string; version: number; config: Record<string, unknown>; events: unknown[] }>()
+  let defaultState: { runtime: 'native' | 'acp'; acp?: Record<string, unknown> } = { runtime: 'native' }
+
+  const fakeCtx = {
+    http: {
+      route: (method: string, path: string, handler: RouteHandler) => {
+        routes.set(`${method} ${path}`, handler)
+      },
+    },
+    sessions: {
+      create: async (id: string, opts: { title?: string; config?: Record<string, unknown> } = {}) => {
+        const rec = { id: id || `agent-${records.size + 1}`, version: 1, config: { ...(opts.config ?? {}) }, events: [] }
+        records.set(rec.id, rec)
+        return rec
+      },
+      peek: (id: string) => records.get(id),
+      get: async (id: string) => records.get(id) ?? null,
+      inWorkspace: () => true,
+      patchConfig: async (id: string, patch: Record<string, unknown>) => {
+        const rec = records.get(id)!
+        rec.config = { ...rec.config, ...patch }
+        return rec
+      },
+    },
+  }
+  const fakeChat = {
+    activateAccount: async () => undefined,
+    resolveEffective: (id: string) => ({ defaults: {}, effective: records.get(id)?.config ?? {} }),
+    getDefaultAcpRuntime: () => defaultState,
+    patch: async (next: { defaultRuntime?: 'native' | 'acp'; defaultAcp?: Record<string, unknown> }) => {
+      if (next.defaultRuntime) defaultState.runtime = next.defaultRuntime
+      if (next.defaultAcp) defaultState.acp = next.defaultAcp
+    },
+  }
+
+  registerChatHttpRoutes(fakeCtx as never, fakeChat as never)
+  const callRoute = async (method: string, path: string, id = '', body: unknown = {}) => {
+    const handler = routes.get(`${method} ${path}`)!
+    let status = 0
+    let payload: Record<string, unknown> = {}
+    await handler({
+      params: id ? { id } : {},
+      query: new URLSearchParams(),
+      req: { headers: {} },
+      res: {
+        headersSent: false,
+        statusCode: 0,
+        headers: {},
+        body: null,
+        writeHead() {},
+        end() {},
+      },
+      json: async () => body,
+      bytes: async () => Buffer.alloc(0),
+      send: (s, b) => {
+        status = s
+        payload = (b ?? {}) as Record<string, unknown>
+      },
+    })
+    return { status, payload }
+  }
+
+  const created1 = await callRoute('POST', '/api/agents')
+  assert.equal(created1.status, 201)
+  const agent1Id = String(created1.payload.id)
+
+  const patched = await callRoute('PATCH', '/api/agents/:id/config', agent1Id, {
+    runtime: 'acp',
+    acp: { preset: 'agy', command: 'agy', args: ['acp'], model: 'gemini-4-neon-high', remoteSessionId: 'old-remote-1' },
+  })
+  assert.equal(patched.status, 200)
+  assert.equal(defaultState.runtime, 'acp')
+  assert.deepEqual(defaultState.acp, { preset: 'agy', command: 'agy', args: ['acp'], model: 'gemini-4-neon-high' })
+
+  const created2 = await callRoute('POST', '/api/agents')
+  assert.equal(created2.status, 201)
+  assert.deepEqual(created2.payload.config, {
+    runtime: 'acp',
+    acp: { preset: 'agy', command: 'agy', args: ['acp'], model: 'gemini-4-neon-high' },
+  })
+
+  await callRoute('PATCH', '/api/agents/:id/config', agent1Id, { runtime: 'native' })
+  const created3 = await callRoute('POST', '/api/agents')
+  assert.equal(created3.status, 201)
+  assert.deepEqual(created3.payload.config, {})
+})
