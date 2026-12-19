@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterAll, beforeAll, describe, it } from 'vitest'
@@ -25,6 +25,7 @@ import {
   pickAcpPermissionOption,
   probeAcpAgent,
 } from './index.ts'
+import { resetAcpPresetsCache } from './presets.ts'
 import { AgentLoopService } from '../loop/index.ts'
 
 /**
@@ -475,6 +476,40 @@ describe('ACP command parsing, presets & permission helpers', () => {
     assert.ok(gemini.commandLine === 'gemini --acp' || gemini.commandLine === 'npx -y @google/gemini-cli --acp')
   })
 
+  it('caches listAcpPresetsWithAvailability per PATH and resets via resetAcpPresetsCache()', async () => {
+    const binDir = await mkdtemp(join(tmpdir(), 'biu-acp-bin-'))
+    const agyBin = join(binDir, 'agy')
+    try {
+      await writeFile(agyBin, '#!/bin/sh\nexit 0\n', 'utf8')
+      await chmod(agyBin, 0o755)
+      resetAcpPresetsCache()
+
+      const first = await listAcpPresetsWithAvailability({ PATH: binDir })
+      const firstAgy = first.find((p) => p.id === 'agy')
+      assert.equal(firstAgy?.installedNative, true)
+      assert.equal(firstAgy?.resolvedPath, agyBin)
+
+      // 篡改返回数组不应污染缓存，删除可执行文件后 TTL 内仍命中缓存
+      firstAgy!.args.push('--mutated')
+      await unlink(agyBin)
+
+      const second = await listAcpPresetsWithAvailability({ PATH: binDir })
+      const secondAgy = second.find((p) => p.id === 'agy')
+      assert.equal(secondAgy?.installedNative, true)
+      assert.equal(secondAgy?.resolvedPath, agyBin)
+      assert.deepEqual(secondAgy?.args, ['acp'])
+
+      // 重置缓存后重新扫描 PATH，不再命中已删除的临时 binDir 路径
+      resetAcpPresetsCache()
+      const third = await listAcpPresetsWithAvailability({ PATH: binDir })
+      const thirdAgy = third.find((p) => p.id === 'agy')
+      assert.notEqual(thirdAgy?.resolvedPath, agyBin)
+    } finally {
+      resetAcpPresetsCache()
+      await rm(binDir, { recursive: true, force: true })
+    }
+  })
+
   it('picks allow/reject ACP permission options accurately', () => {
     const options = [
       { optionId: 'a1', kind: 'allow_once', name: 'Allow once' },
@@ -638,6 +673,8 @@ describe('AcpAgentRunner, AcpSessionPool & AgentLoopService integration', () => 
     }
     ctx.provide('sessions' as never, coldSessions as never)
 
+    const prevBiuHome = process.env.BIU_HOME
+    process.env.BIU_HOME = mockDir
     const loopService = new AgentLoopService(ctx)
     try {
       const runner = loopService.create({ provider: 'deepseek', model: 'deepseek-chat', apiKey: '' }, 'agent-acp-cold', new AbortController().signal)
@@ -645,6 +682,8 @@ describe('AcpAgentRunner, AcpSessionPool & AgentLoopService integration', () => 
       assert.equal(turn.text, 'Echo[gemini-sess-1]: after eviction')
     } finally {
       loopService.disposeAcpSession('agent-acp-cold')
+      if (prevBiuHome === undefined) delete process.env.BIU_HOME
+      else process.env.BIU_HOME = prevBiuHome
     }
   })
 
@@ -703,6 +742,84 @@ describe('AcpAgentRunner, AcpSessionPool & AgentLoopService integration', () => 
       assert.equal(pool.getModels('agent-opt-live')?.configOptions?.[1]?.currentValue, 'xhigh')
     } finally {
       pool.disposeAll()
+    }
+  })
+
+  it('negative-caches failing probeModels() calls and resets via resetNegativeCache()', async () => {
+    const failScript = join(mockDir, 'fail-probe.cjs')
+    const countFile = join(mockDir, 'fail-probe-count.txt')
+    await writeFile(
+      failScript,
+      `
+const fs = require('node:fs');
+const file = ${JSON.stringify(countFile)};
+const prev = fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8')) || 0 : 0;
+fs.writeFileSync(file, String(prev + 1), 'utf8');
+process.exit(1);
+`,
+      'utf8',
+    )
+    const pool = new AcpSessionPool({ negativeCacheTtlMs: 60_000 })
+    const acp = { preset: 'cursor', command: process.execPath, args: [failScript] }
+    try {
+      assert.equal(await pool.probeModels(acp), null)
+      assert.equal(await pool.probeModels(acp), null)
+      assert.equal(Number(await readFile(countFile, 'utf8')), 1)
+
+      pool.resetNegativeCache()
+      assert.equal(await pool.probeModels(acp), null)
+      assert.equal(Number(await readFile(countFile, 'utf8')), 2)
+    } finally {
+      pool.disposeAll()
+    }
+  })
+
+  it('persists model catalogs to disk safely across restarts, ignores corrupt files, and enforces TTL', async () => {
+    const cacheFile = join(mockDir, 'acp-model-catalogs-test.json')
+    const secretVal = 'super-secret-env-value-do-not-persist'
+    const acp = {
+      ...mockAcpConfig({ model: 'gemini-2.5-pro' }),
+      env: { TEST_SECRET_TOKEN: secretVal },
+    }
+    const pool1 = new AcpSessionPool({ cacheFilePath: cacheFile, diskCacheTtlMs: 60_000 })
+    try {
+      const probed = await pool1.probeModels(acp)
+      assert.ok(probed)
+      await pool1.flushModelCatalogCache()
+    } finally {
+      pool1.disposeAll()
+    }
+
+    const rawDisk = await readFile(cacheFile, 'utf8')
+    assert.ok(!rawDisk.includes(secretVal), 'disk cache must not persist raw env secret values')
+
+    // 新 pool 实例（模拟重启后）首次同步 getModels 即可命中磁盘缓存
+    const pool2 = new AcpSessionPool({ cacheFilePath: cacheFile, diskCacheTtlMs: 60_000 })
+    try {
+      const hydrated = pool2.getModels('after-restart-agent', acp)
+      assert.ok(hydrated)
+      assert.equal(hydrated.availableModels.length, 2)
+      assert.equal(hydrated.configOptions?.length, 2)
+    } finally {
+      pool2.disposeAll()
+    }
+
+    // 过期的磁盘缓存条目不会命中
+    await new Promise((r) => setTimeout(r, 15))
+    const expiredPool = new AcpSessionPool({ cacheFilePath: cacheFile, diskCacheTtlMs: 1 })
+    try {
+      assert.equal(expiredPool.getModels('after-restart-agent', acp), undefined)
+    } finally {
+      expiredPool.disposeAll()
+    }
+
+    // 损坏的磁盘缓存静默忽略
+    await writeFile(cacheFile, '{not valid json', 'utf8')
+    const corruptPool = new AcpSessionPool({ cacheFilePath: cacheFile })
+    try {
+      assert.equal(corruptPool.getModels('after-restart-agent', acp), undefined)
+    } finally {
+      corruptPool.disposeAll()
     }
   })
 })

@@ -630,7 +630,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
                 {isAcp ? <AcpCliIcon preset={activeAcp?.preset} command={activeAcp?.command} size={14} /> : null}
                 <span className="composer-model-label">
                   {isAcp
-                    ? `${acpLabel}${acpModelName ? ` · ${acpModelName}` : ''}`
+                    ? (acpModelName || acpLabel)
                     : `${localizeModelLabel(modelOption, locale)}${modeSuffix ? ` · ${modeSuffix}` : ''}`}
                 </span>
                 <ChevronDownIcon className="size-3.5" />

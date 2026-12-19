@@ -308,7 +308,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     ) : null
 
   const currentAcpLabel = isAcp ? acpPresetShortName(activeAcp, acpPresets) : ''
-  const currentAcpModelId = activeAcp?.model || acpModels?.currentModelId || ''
+  const currentAcpModelId = activeAcp?.configOptions?.model || activeAcp?.model || acpModels?.currentModelId || ''
   const currentAcpModelLabel =
     acpAvailableModels.find((m) => m.modelId === currentAcpModelId)?.name ||
     currentAcpModelId ||
@@ -574,6 +574,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
             type="button"
             className={`composer-model-row${pane === 'acp-model' ? ' is-open' : ''}`}
             data-testid="composer-acp-submodel-row"
+            aria-busy={acpModelsLoading || undefined}
             disabled={disabled}
             onClick={() => {
               setSubModelQuery('')
