@@ -170,7 +170,10 @@ export const SLASH_COMMANDS: ReadonlyArray<readonly [string, string]> = [
   ['/exit', 'leave (also Ctrl+D, Ctrl+C twice)'],
 ]
 
-const ATTACH_HELP = SLASH_COMMANDS.map(([usage, description]) => `${usage.padEnd(18)} ${description}`)
+const ATTACH_HELP = [
+  ...SLASH_COMMANDS.map(([usage, description]) => `${usage.padEnd(18)} ${description}`),
+  `${'PgUp/PgDn'.padEnd(18)} scroll the transcript (also mouse wheel, Shift+↑/↓)`,
+]
 
 const SLASH_NAMES = SLASH_COMMANDS.map(([usage]) => usage.split(' ')[0]!).filter((name) => name.startsWith('/'))
 
@@ -261,6 +264,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
         pal,
         completer: slashCompleter,
         getColumns: columns,
+        getRows: () => (io.stdout as { rows?: number }).rows || 24,
         onSubmit: (line) => submit(line),
         onEscape: () => onEscape(),
         onSigint: (currentLine) => onSigint(currentLine),
@@ -340,8 +344,9 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
     )
   }
 
-  const printHeader = async (id = agentId) => {
+  const printHeader = async (id = agentId, beforePrint?: () => void) => {
     const detail = await client.getAgent(id, { turns })
+    beforePrint?.()
     agentId = id
     currentDetail = detail
     updateFooter()
@@ -586,7 +591,9 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
     const prevTracker = liveTracker
     liveTracker = new TurnTracker({ gate: false })
     try {
-      const next = await printHeader(nextId)
+      // Start from a clean transcript so the new agent's card + recent turns replace the previous one's.
+      // (Fetched first inside printHeader would be nicer, but a failed switch must keep the old transcript.)
+      const next = await printHeader(nextId, () => dock?.clearScreen())
       busy = Boolean(next.busy)
       lastExpandable = null
     } catch (error) {
@@ -699,11 +706,9 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
           for (const helpLine of ATTACH_HELP) say(pal.dim(helpLine))
           return
         case '/clear':
-          if (io.stdoutIsTTY) {
-            dock?.suspend()
-            io.stdout.write('\x1b[2J\x1b[3J\x1b[H')
-            dock?.resume()
-          }
+          // The dock owns the alt-screen transcript: clear its buffer instead of writing raw escapes around it.
+          if (dock) dock.clearScreen()
+          else if (io.stdoutIsTTY) io.stdout.write('\x1b[2J\x1b[3J\x1b[H')
           if (interactive && currentDetail) printBanner({ ...currentDetail, busy })
           else say(`${pal.bold('BIU CLI')} ${pal.dim('·')} ${agentId} ${pal.dim(`· ${client.host}`)}`)
           return
@@ -801,6 +806,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
   }
 
   let disposeInterrupt: (() => void) | undefined
+  let disposeSignals: (() => void) | undefined
   let resolveDone: (code: number) => void = () => {}
   const done = new Promise<number>((resolve) => (resolveDone = resolve))
 
@@ -815,6 +821,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
       })
       .finally(() => {
         disposeInterrupt?.()
+        disposeSignals?.()
         renderer.breakLine()
         if (dock) {
           stdoutEvents.removeListener?.('resize', onResize)
@@ -827,6 +834,23 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
   function closeInput() {
     if (!dock && rl) rl.close()
     else finish()
+  }
+
+  // Never leave the terminal stuck in the alt-screen / mouse tracking when killed (real process only).
+  if (dock && io.stdout === process.stdout) {
+    const signals: NodeJS.Signals[] = ['SIGTERM', 'SIGHUP']
+    const handlers = signals.map((signal) => {
+      const handler = () => {
+        disposeSignals?.()
+        dock.close()
+        process.kill(process.pid, signal) // re-raise with the default disposition
+      }
+      process.on(signal, handler)
+      return [signal, handler] as const
+    })
+    disposeSignals = () => {
+      for (const [signal, handler] of handlers) process.off(signal, handler)
+    }
   }
 
   if (!dock) {

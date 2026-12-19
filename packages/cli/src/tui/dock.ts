@@ -3,16 +3,20 @@ import type { CliWritable, Palette } from '../io.ts'
 import { clipWidth, displayWidth, formatElapsed, stripAnsi } from './card.ts'
 
 /**
- * TerminalDock — a Claude Code-style fixed bottom composer for the BIU CLI.
+ * TerminalDock — a Claude Code v2.1-style fixed bottom composer for the BIU CLI.
  *
- * No alt-screen, no scroll regions: completed output lines are written to the native scrollback
- * (so terminal scrollback + mouse selection keep working) while the dock — an ephemeral streaming
- * partial line, activity spinner, queued-inbox bar, rule / composer / rule / footer — is re-drawn
- * below the cursor after every write. Before ANY scrollback write the dock is erased using exact
- * `dockHeight` / `cursorRow` bookkeeping, so streaming output and typing never collide.
+ * The dock owns the Alternate Screen Buffer (`CSI ?1049h`) and repaints the WHOLE viewport on every
+ * frame with absolute positioning (`CSI row;1H CSI 2K <line>`) inside DEC synchronized output. There is
+ * no relative cursor-up erasing anywhere, so resizing a browser xterm.js pane over an async WebSocket PTY
+ * can never leave orphan rules / prompt lines behind: a stale frame is simply overwritten by the next one.
  *
- * The composer is always exactly ONE visual row (horizontal scrolling window around the cursor),
- * which keeps cursor positioning immune to terminal wrap drift with CJK / wide characters.
+ * Layout (top to bottom): transcript viewport (top-aligned, wrapped to the current width, scrollable with
+ * PageUp/PageDown, Shift+Up/Down and the SGR mouse wheel) · activity row · queued-inbox row · rule ·
+ * composer · rule · footer. Every painted row is guaranteed to be at most `cols` display columns wide so
+ * the terminal never auto-wraps mid-frame.
+ *
+ * The composer is always exactly ONE visual row (horizontal scrolling window around the cursor), which keeps
+ * cursor positioning immune to CJK / wide character wrap drift.
  */
 
 export interface DockInboxItem {
@@ -27,6 +31,7 @@ export interface TerminalDockOptions {
   pal: Palette
   prompt?: string // default '❯ '
   getColumns?: () => number // default () => (stdout as { columns?: number }).columns || 80
+  getRows?: () => number // default () => (stdout as { rows?: number }).rows || 24
   completer?: (line: string) => [string[], string]
   onSubmit: (line: string) => void
   onEscape?: () => void
@@ -53,28 +58,39 @@ type RawStdin = NodeJS.ReadableStream & {
 const FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
 const SPINNER_INTERVAL_MS = 80
 const RESIZE_DEBOUNCE_MS = 60
-const MAX_PARTIAL_ROWS = 8
 const SYNC_START = '\x1b[?2026h'
 const SYNC_END = '\x1b[?2026l'
+const ALT_ON = '\x1b[?1049h'
+const ALT_OFF = '\x1b[?1049l'
+const MOUSE_ON = '\x1b[?1000h\x1b[?1006h'
+const MOUSE_OFF = '\x1b[?1006l\x1b[?1000l'
+const CURSOR_HIDE = '\x1b[?25l'
+const CURSOR_SHOW = '\x1b[?25h'
 const MAX_HISTORY = 500
+const MAX_TRANSCRIPT_LINES = 5000
+const WHEEL_LINES = 3
+const SHIFT_SCROLL_LINES = 1
 const ANSI_AT = /\x1b\[[0-9;?]*[A-Za-z]/y
+const SGR_MOUSE_FULL = /^\x1b\[<(\d+);\d+;\d+([Mm])$/
 
 function charCols(ch: string): number {
   return displayWidth(ch)
 }
 
-/** Split text into rows of at most `cols` display columns, ANSI-aware (escape sequences take 0 columns). */
+/**
+ * Split text into rows of at most `cols` display columns, ANSI-aware (escape sequences take 0 columns).
+ * Active SGR styling is closed at the end of every row and re-opened at the start of the next one.
+ */
 function wrapRows(text: string, cols: number): string[] {
   const width = Math.max(1, cols)
   const rows: string[] = []
+  let active = '' // SGR sequences currently in effect
   let row = ''
   let used = 0
-  let styled = false
   const flush = () => {
-    rows.push(styled ? `${row}\x1b[0m` : row)
-    row = ''
+    rows.push(active ? `${row}\x1b[0m` : row)
+    row = active
     used = 0
-    styled = false
   }
   let i = 0
   while (i < text.length) {
@@ -83,7 +99,10 @@ function wrapRows(text: string, cols: number): string[] {
       const m = ANSI_AT.exec(text)
       if (m) {
         row += m[0]
-        styled = true
+        if (m[0].endsWith('m')) {
+          const params = m[0].slice(2, -1)
+          active = params === '' || /^0+$/.test(params) ? '' : active + m[0]
+        }
         i += m[0].length
         continue
       }
@@ -96,8 +115,29 @@ function wrapRows(text: string, cols: number): string[] {
     row += ch
     used += w
   }
-  flush()
+  rows.push(active ? `${row}\x1b[0m` : row)
   return rows
+}
+
+/** Strip everything that could move the cursor / corrupt absolute painting; keep SGR colours only. */
+function sanitizeTranscript(text: string): string {
+  return (
+    text
+      // eslint-disable-next-line no-control-regex
+      .replace(/\x1b\[[0-9;:?<>=! ]*[@-ln-~]/g, '')
+      // eslint-disable-next-line no-control-regex
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+      .replace(/\t/g, '  ')
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f]/g, '')
+      // eslint-disable-next-line no-control-regex
+      .replace(/\x1b(?!\[)/g, '')
+  )
+}
+
+/** Guarantee a painted row never exceeds `cols` display columns (ANSI-aware hard clip). */
+function fitRow(line: string, cols: number): string {
+  return displayWidth(line) <= cols ? line : (wrapRows(line, cols)[0] ?? '')
 }
 
 function sanitizeInput(text: string): string {
@@ -122,8 +162,13 @@ export class TerminalDock {
   private historyIndex = -1 // -1 = editing the live draft
   private draft = ''
 
-  // dock content
+  // transcript (logical lines; wrapped to the current width at render time)
+  private historyLines: string[] = []
   private partialLine = ''
+  private scrollOffset = 0 // visual lines scrolled up from the bottom
+  private mouseBuf: string | null = null // collecting the tail of a fragmented SGR mouse report
+
+  // dock content
   private activityLabel: string | null = null
   private activityDetail = ''
   private activityStartedAt = 0
@@ -131,18 +176,13 @@ export class TerminalDock {
   private timer: ReturnType<typeof setInterval> | null = null
   private inbox: DockInboxItem[] = []
   private footerText = ''
-
-  // terminal bookkeeping
-  private dockHeight = 0
-  private cursorRow = 0
-  private cursorCol = 0
-  private rowWidths: number[] = []
   private resizeTimer: ReturnType<typeof setTimeout> | null = null
 
   // lifecycle
   private started = false
   private active = false // keypress listener attached + dock visible
   private closed = false
+  private inAltScreen = false
   private wasRaw = false
   private rawSaved = false
   private resumedStdin = false
@@ -169,12 +209,12 @@ export class TerminalDock {
     this.attach()
   }
 
-  /** Erase the dock and give the terminal back (raw mode + keypress listener) so a picker can run. */
+  /** Clear the viewport and give the terminal back (raw mode + listeners) so a picker can run in it. */
   suspend(): void {
     if (!this.active) return
     this.detach()
     this.stopTimer()
-    this.write(this.eraseSeq())
+    this.write(`${MOUSE_OFF}\x1b[2J\x1b[H${CURSOR_SHOW}`)
   }
 
   resume(): void {
@@ -182,19 +222,17 @@ export class TerminalDock {
     this.attach()
   }
 
-  /** Commit any partial stream line, erase the dock, stop timers, restore raw mode & listeners. */
+  /** Restore the terminal: mouse tracking off, cursor shown, Alt-Screen left; stop timers, listeners & raw mode. */
   close(): void {
     if (this.closed) return
     this.closed = true
-    const wasActive = this.active
+    const wasStarted = this.started
     this.stopTimer()
     this.detach()
-    let seq = wasActive ? this.eraseSeq() : ''
-    if (this.partialLine) {
-      seq += `${this.partialLine}\n`
-      this.partialLine = ''
+    if (wasStarted || this.inAltScreen) {
+      this.write(`${MOUSE_OFF}${CURSOR_SHOW}${ALT_OFF}`)
+      this.inAltScreen = false
     }
-    if (seq) this.write(seq)
     if (this.resumedStdin) {
       this.resumedStdin = false
       ;(this.stdin as { pause?: () => unknown }).pause?.()
@@ -218,12 +256,16 @@ export class TerminalDock {
     const out = this.stdout as CliWritable & { on?: (event: string, fn: () => void) => unknown }
     if (typeof out.on === 'function') out.on('resize', this.onResize)
     this.active = true
+    this.mouseBuf = null
+    this.write(`${this.inAltScreen ? '' : ALT_ON}${MOUSE_ON}`)
+    this.inAltScreen = true
     if (this.activityLabel !== null) this.startTimer()
     this.redraw()
   }
 
   private detach(): void {
     this.stopResizeTimer()
+    this.mouseBuf = null
     if (!this.active && !this.rawSaved) return
     this.active = false
     this.stdin.removeListener('keypress', this.onKeypress)
@@ -260,27 +302,28 @@ export class TerminalDock {
 
   writeOutput(chunk: string): void {
     if (!chunk) return
-    const text = this.partialLine + chunk.replace(/\r\n/g, '\n')
-    const cut = text.lastIndexOf('\n')
-    if (cut < 0) {
-      this.partialLine = text
-      this.refresh('')
+    if (!this.started || this.closed) {
+      // Not managing the screen (not started / closed): behave like plain stdout.
+      this.write(chunk)
       return
     }
-    this.partialLine = text.slice(cut + 1)
-    this.refresh(text.slice(0, cut + 1))
+    this.ingest(chunk.replace(/\r\n/g, '\n'))
+    if (this.active) this.redraw()
+    else this.write(chunk) // suspended: a picker owns the viewport; the transcript is repainted on resume
   }
 
   /** Write complete lines. A pending partial stream line is committed first so lines never glue onto it. */
   writeLines(lines: string[]): void {
     if (!lines.length) return
-    let commit = ''
-    if (this.partialLine) {
-      commit += `${this.partialLine}\n`
-      this.partialLine = ''
-    }
-    commit += lines.map((line) => `${line}\n`).join('')
-    this.refresh(commit)
+    this.writeOutput(`${this.partialLine ? '\n' : ''}${lines.map((line) => `${line}\n`).join('')}`)
+  }
+
+  /** Drop the whole transcript (e.g. `/clear`) and repaint with the dock still pinned to the bottom. */
+  clearScreen(): void {
+    this.historyLines = []
+    this.partialLine = ''
+    this.scrollOffset = 0
+    this.redraw()
   }
 
   /**
@@ -335,7 +378,52 @@ export class TerminalDock {
 
   redraw(): void {
     if (!this.active) return
-    this.write(`${SYNC_START}${this.eraseSeq()}${this.drawSeq()}${SYNC_END}`)
+    this.write(this.renderFrame())
+  }
+
+  // ── transcript ───────────────────────────────────────────────────────────────
+
+  /** Append raw output to the transcript buffer; keeps the reading position stable while scrolled up. */
+  private ingest(text: string): void {
+    const cols = this.columns()
+    const joined = this.partialLine + text
+    const parts = joined.split('\n')
+    const nextPartial = parts.pop() ?? ''
+    if (this.scrollOffset > 0) {
+      const countRows = (s: string) => (s ? wrapRows(this.partialDisplay(s), cols).length : 0)
+      let added = countRows(nextPartial) - countRows(this.partialLine)
+      for (const line of parts) added += wrapRows(sanitizeTranscript(line), cols).length
+      if (parts.length > 0 || nextPartial !== this.partialLine) this.scrollOffset += Math.max(0, added)
+    }
+    for (const line of parts) this.historyLines.push(sanitizeTranscript(line))
+    if (this.historyLines.length > MAX_TRANSCRIPT_LINES) this.historyLines.splice(0, this.historyLines.length - MAX_TRANSCRIPT_LINES)
+    this.partialLine = nextPartial
+  }
+
+  private partialDisplay(raw = this.partialLine): string {
+    // eslint-disable-next-line no-control-regex
+    return sanitizeTranscript(raw.replace(/\x1b\[[0-9;:?<>=! ]*$/, ''))
+  }
+
+  /** Visual transcript rows for the viewport, wrapping only as many logical lines as needed (bottom-up). */
+  private transcriptRows(cols: number, viewportRows: number): string[] {
+    const partial = this.partialLine ? this.partialDisplay() : ''
+    const hasPartial = partial !== ''
+    const total = this.historyLines.length + (hasPartial ? 1 : 0)
+    const need = viewportRows + this.scrollOffset
+    const chunks: string[][] = []
+    let count = 0
+    for (let i = total - 1; i >= 0 && count < need; i--) {
+      const line = i < this.historyLines.length ? this.historyLines[i]! : partial
+      const rows = wrapRows(line, cols)
+      chunks.push(rows)
+      count += rows.length
+    }
+    const flat: string[] = []
+    for (let i = chunks.length - 1; i >= 0; i--) flat.push(...chunks[i]!)
+    if (count < need) this.scrollOffset = Math.max(0, flat.length - viewportRows) // ran out of history: clamp
+    const end = flat.length - this.scrollOffset
+    return flat.slice(Math.max(0, end - viewportRows), end)
   }
 
   // ── rendering ────────────────────────────────────────────────────────────────
@@ -351,79 +439,54 @@ export class TerminalDock {
     return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 80
   }
 
-  /** Commit `scrollback` (complete lines) above the dock and redraw the dock, in one terminal write. */
-  private refresh(scrollback: string): void {
-    if (!this.active) {
-      // Not showing a dock (not started / suspended / closed): behave like plain stdout.
-      this.write(scrollback)
-      return
-    }
-    this.write(`${SYNC_START}${this.eraseSeq()}${scrollback}${this.drawSeq()}${SYNC_END}`)
+  private rowCount(): number {
+    const raw = this.options.getRows ? this.options.getRows() : (this.stdout as { rows?: number }).rows || 24
+    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 24
   }
 
-  /**
-   * Erase the previously drawn dock, accounting for terminal reflow when the viewport narrowed since
-   * the last draw (a logical row of width `w` wraps to `ceil(w / cols)` visual rows in xterm.js).
-   */
-  private eraseSeq(): string {
-    if (this.dockHeight <= 0) return ''
-    const cols = this.columns()
-    let visualUp = 0
-    for (let i = 0; i < this.cursorRow; i++) {
-      const w = this.rowWidths[i] ?? 0
-      visualUp += w > 0 ? Math.ceil(w / cols) : 1
-    }
-    if (this.cursorCol >= cols) {
-      const composerWidth = this.rowWidths[this.cursorRow] ?? this.cursorCol
-      const colIndex = this.cursorCol >= composerWidth ? this.cursorCol - 1 : this.cursorCol
-      visualUp += Math.floor(colIndex / cols)
-    }
-    const up = visualUp > 0 ? `\x1b[${visualUp}A` : ''
-    this.dockHeight = 0
-    this.cursorRow = 0
-    this.cursorCol = 0
-    this.rowWidths = []
-    return `${up}\r\x1b[J`
+  /** Pinned bottom rows (activity / inbox / rule / composer / rule / footer) for a `rows`-tall screen. */
+  private buildDock(cols: number, rows: number): { dock: string[]; composerIdx: number; cursorCol: number; viewportRows: number } {
+    const pal = this.pal
+    const optional: string[] = []
+    if (this.activityLabel !== null) optional.push(this.activityRow(cols))
+    if (this.inbox.length > 0) optional.push(this.inboxRow(cols))
+    // On tiny screens drop the optional rows first (activity before inbox) so the composer always fits.
+    while (optional.length > 0 && optional.length + 4 > rows - 1) optional.shift()
+    const rule = pal.dim('─'.repeat(cols))
+    const composer = this.composerRow(cols)
+    const dock = [...optional, rule, composer.text, rule, this.footerRow(cols)]
+    return { dock, composerIdx: optional.length + 1, cursorCol: composer.cursorCol, viewportRows: Math.max(1, rows - dock.length) }
   }
 
-  private drawSeq(): string {
+  /** One complete frame: every row 1..rows painted at absolute coordinates, then the cursor parked on the composer. */
+  private renderFrame(): string {
     this.stopResizeTimer()
     const cols = this.columns()
-    const { rows, composerRow, cursorCol } = this.layout(cols)
-    const body = rows.join('\n')
-    const up = rows.length - 1 - composerRow
-    this.dockHeight = rows.length
-    this.cursorRow = composerRow
-    this.cursorCol = cursorCol
-    this.rowWidths = rows.map((row) => displayWidth(stripAnsi(row)))
-    return `${body}${up > 0 ? `\x1b[${up}A` : ''}\r${cursorCol > 0 ? `\x1b[${cursorCol}C` : ''}`
+    const rows = this.rowCount()
+    const { dock, composerIdx, cursorCol, viewportRows } = this.buildDock(cols, rows)
+    const transcript = this.transcriptRows(cols, viewportRows)
+    dock[dock.length - 1] = this.footerRow(cols) // after transcriptRows: it may have clamped scrollOffset
+    const screen: string[] = [...transcript]
+    while (screen.length < viewportRows) screen.push('')
+    let composerRow = viewportRows + composerIdx
+    screen.push(...dock)
+    if (screen.length > rows) {
+      const cut = screen.length - rows
+      screen.splice(0, cut)
+      composerRow = Math.max(0, composerRow - cut)
+    }
+    let out = `${SYNC_START}${CURSOR_HIDE}`
+    for (let r = 0; r < screen.length; r++) out += `\x1b[${r + 1};1H\x1b[2K${fitRow(screen[r]!, cols)}`
+    out += `\x1b[${composerRow + 1};${Math.min(cols, cursorCol + 1)}H${CURSOR_SHOW}${SYNC_END}`
+    return out
   }
 
-  private layout(cols: number): { rows: string[]; composerRow: number; cursorCol: number } {
-    const pal = this.pal
-    const rows: string[] = []
-
-    if (this.partialLine) {
-      const display = this.partialLine.replace(/\r/g, '').replace(/\t/g, '  ')
-      let wrapped = wrapRows(display, cols)
-      const termRows = (this.stdout as { rows?: number }).rows
-      const cap = termRows && termRows > 0 ? Math.max(1, Math.min(MAX_PARTIAL_ROWS, termRows - 8)) : MAX_PARTIAL_ROWS
-      if (wrapped.length > cap) wrapped = wrapped.slice(wrapped.length - cap)
-      rows.push(...wrapped)
-    }
-
-    if (this.activityLabel !== null) rows.push(this.activityRow(cols))
-
-    if (this.inbox.length > 0) rows.push(this.inboxRow(cols))
-
-    const rule = pal.dim('─'.repeat(cols))
-    rows.push(rule)
-    const composerRow = rows.length
-    const composer = this.composerRow(cols)
-    rows.push(composer.text)
-    rows.push(rule)
-    rows.push(pal.dim(clipWidth(`  ${this.footerText}`, Math.max(1, cols - 1))))
-    return { rows, composerRow, cursorCol: composer.cursorCol }
+  private footerRow(cols: number): string {
+    const width = Math.max(1, cols - 1)
+    const hint = this.scrollOffset > 0 ? ` · ↑${this.scrollOffset} (End to bottom)` : ''
+    const hintWidth = displayWidth(hint)
+    if (!hint || hintWidth >= width) return this.pal.dim(clipWidth(`  ${this.footerText}${hint}`, width))
+    return this.pal.dim(`${clipWidth(`  ${this.footerText}`, width - hintWidth)}${hint}`)
   }
 
   private activityRow(cols: number): string {
@@ -497,6 +560,7 @@ export class TerminalDock {
   private readonly onKeypress = (str: string | undefined, key: DockKey | undefined): void => {
     if (!this.active) return
     const k = key ?? {}
+    if (this.consumeMouse(str, k)) return
     const name = k.name
     let changed = true
 
@@ -591,12 +655,30 @@ export class TerminalDock {
         this.cursor = 0
         break
       case 'end':
+        if (this.scrollOffset > 0) {
+          this.scrollOffset = 0 // End jumps back to the live bottom first (see footer hint)
+          break
+        }
         this.cursor = this.chars.length
         break
+      case 'pageup':
+        this.scrollBy(Math.max(3, Math.floor(this.buildDock(this.columns(), this.rowCount()).viewportRows * 0.7)))
+        return
+      case 'pagedown':
+        this.scrollBy(-Math.max(3, Math.floor(this.buildDock(this.columns(), this.rowCount()).viewportRows * 0.7)))
+        return
       case 'up':
+        if (k.shift) {
+          this.scrollBy(SHIFT_SCROLL_LINES)
+          return
+        }
         this.historyMove(-1)
         break
       case 'down':
+        if (k.shift) {
+          this.scrollBy(-SHIFT_SCROLL_LINES)
+          return
+        }
         this.historyMove(1)
         break
       case 'tab':
@@ -624,9 +706,54 @@ export class TerminalDock {
         this.chars.splice(this.cursor, 0, ...inserted)
         this.cursor += inserted.length
         this.historyIndex = -1
+        this.scrollOffset = 0
       }
     }
     if (changed) this.redraw()
+  }
+
+  private scrollBy(delta: number): void {
+    this.scrollOffset = Math.max(0, this.scrollOffset + delta) // renderFrame clamps to the available history
+    this.redraw()
+  }
+
+  /**
+   * Swallow SGR mouse reports (`CSI < b;x;y M|m`). Node's keypress decoder only recognises the `CSI <` prefix and
+   * then emits the remaining `64;10;5M` bytes as ordinary key events, so reassemble them here — nothing from a mouse
+   * report may ever reach the editor. Wheel up/down scroll the transcript; clicks / drags / motion are ignored.
+   */
+  private consumeMouse(str: string | undefined, k: DockKey): boolean {
+    const seq = k.sequence ?? str ?? ''
+    const full = SGR_MOUSE_FULL.exec(seq)
+    if (full) {
+      this.mouseEvent(Number(full[1]), full[2]!)
+      return true
+    }
+    if (this.mouseBuf !== null) {
+      if (/^[0-9;]$/.test(seq) && this.mouseBuf.length < 24) {
+        this.mouseBuf += seq
+        return true
+      }
+      const buf = this.mouseBuf
+      this.mouseBuf = null
+      if ((seq === 'M' || seq === 'm') && /^\d+;\d+;\d+$/.test(buf)) {
+        this.mouseEvent(Number(buf.split(';')[0]), seq)
+        return true
+      }
+      return false // malformed report: let this key through normally
+    }
+    if (seq === '\x1b[<') {
+      this.mouseBuf = ''
+      return true
+    }
+    return false
+  }
+
+  private mouseEvent(button: number, final: string): void {
+    if (final !== 'M') return
+    const base = button & ~(4 | 8 | 16 | 32) // strip shift / meta / ctrl / motion modifier bits
+    if (base === 64) this.scrollBy(WHEEL_LINES)
+    else if (base === 65) this.scrollBy(-WHEEL_LINES)
   }
 
   private deleteForward(): void {
@@ -716,6 +843,7 @@ export class TerminalDock {
     this.viewStart = 0
     this.historyIndex = -1
     this.draft = ''
+    this.scrollOffset = 0
     this.redraw()
     this.options.onSubmit(line)
   }
