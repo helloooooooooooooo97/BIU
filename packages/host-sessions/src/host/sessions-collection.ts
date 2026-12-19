@@ -501,7 +501,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         model: { type: 'string', label: '模型', writable: true },
         provider: { type: 'select', label: '服务商', enum: ['deepseek', 'openai', 'anthropic'], writable: true },
         systemPrompt: { type: 'string', label: '系统提示', writable: true },
-        agentMode: { type: 'select', label: '模式', enum: ['standard', 'plan', 'file', 'minimal'], writable: true },
+        agentMode: { type: 'select', label: '模式', enum: ['standard', 'file', 'minimal'], writable: true },
         extraTools: { type: 'multi-select', label: '额外工具', writable: true },
         autoCompactInputTokens: { type: 'number', label: '自动压缩上限', writable: true },
         maxSteps: { type: 'number', label: '单回合最大步数', writable: true },

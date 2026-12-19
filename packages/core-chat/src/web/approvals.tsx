@@ -4,7 +4,6 @@ import { runWithFinally } from '@biu/web-client/async-utils'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import {
   BoltIcon,
-  ClipboardDocumentListIcon,
   CommandLineIcon,
   ExclamationCircleIcon,
   CircleStackIcon,
@@ -28,10 +27,10 @@ import { getChatConfig } from './chat-config.ts'
 import { useT } from '@biu/public-i18n/react'
 import { CHAT_I18N_NS } from './locales/index.ts'
 
-type AgentMode = 'minimal' | 'file' | 'plan' | 'standard'
+type AgentMode = 'minimal' | 'file' | 'standard'
 
 function parseAgentMode(value: unknown): AgentMode {
-  if (value === 'minimal' || value === 'file' || value === 'plan') return value
+  if (value === 'minimal' || value === 'file') return value
   return 'standard'
 }
 
@@ -275,12 +274,6 @@ export function ApprovalsRail(props: SlotProps) {
                 label: t('agentMode.file'),
                 icon: <CircleStackIcon className="size-4" aria-hidden />,
                 hint: t('agentMode.fileHint'),
-              },
-              {
-                id: 'plan',
-                label: t('agentMode.plan'),
-                icon: <ClipboardDocumentListIcon className="size-4" aria-hidden />,
-                hint: t('agentMode.planHint'),
               },
               {
                 id: 'standard',
