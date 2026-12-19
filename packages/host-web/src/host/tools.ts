@@ -21,22 +21,26 @@ export function registerWebTools(ctx: Context) {
   ctx.tools.register({
     name: 'web_search',
     description:
-      '在网上搜索当前信息。不知道 URL 时用这个：传 queries 数组（可单条或多条批量搜，单次最多 5 条），返回去重后的标题、链接和摘要。需要读正文再对链接调用 web_fetch。',
+      '在网上搜索当前信息。不知道 URL 时用这个：传 queries 数组（可单条或多条批量搜，单次最多 5 条）或单条 query 字符串别名，返回去重后的标题、链接和摘要。需要读正文再对链接调用 web_fetch。',
     parameters: {
       type: 'object',
       properties: {
         queries: {
           type: 'array',
           items: { type: 'string' },
-          description: `搜索词数组（至少一条非空字符串，最多 ${MAX_SEARCH_QUERIES} 条）`,
+          description: `搜索词数组（至少一条非空字符串，最多 ${MAX_SEARCH_QUERIES} 条）；省略时可改传 query`,
+        },
+        query: {
+          type: 'string',
+          description: '可选单条搜索词别名；未传 queries 时等价于 queries: [query]',
         },
       },
-      required: ['queries'],
     },
     execution: 'parallel',
     execute: async (args, signal) => {
-      const queries = collectQueries(args.queries)
-      if (!queries.length) throw new Error('queries must include at least one non-empty string')
+      const rawQueries = args.queries !== undefined ? args.queries : typeof args.query === 'string' ? [args.query] : []
+      const queries = collectQueries(rawQueries)
+      if (!queries.length) throw new Error('queries (or query) must include at least one non-empty string')
       const maxResults = ctx.web.searchMaxResults()
       const batches: WebSearchResult[] = []
       for (const query of queries) {

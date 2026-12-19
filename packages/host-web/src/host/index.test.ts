@@ -310,6 +310,50 @@ test('runCurl escalates SIGTERM to SIGKILL on abort and enforces stdout byte cap
   assert.ok(capSignals.includes('SIGTERM'))
 })
 
+test('web_search accepts query string alias when queries is omitted and prefers queries when provided', async () => {
+  const ctx = new Context()
+  await ctx.plugin(tools)
+  await ctx.plugin(systemPrompt)
+  await ctx.plugin(web)
+  const seenQueries: string[] = []
+  ctx.web.config.searchProvider = 'stub'
+  ctx.web.registerSearchProvider({
+    id: 'stub',
+    available: () => true,
+    search: async (req) => {
+      seenQueries.push(req.query)
+      return { sources: [{ url: `https://example.com/${encodeURIComponent(req.query)}`, title: req.query }], truncated: false }
+    },
+  })
+
+  const schema = ctx.tools.schemas().find((item) => item.function.name === 'web_search')
+  assert.match(schema?.function.description ?? '', /query/)
+  assert.equal((schema?.function.parameters as { additionalProperties?: boolean }).additionalProperties, false)
+  const props = (schema?.function.parameters as { properties?: Record<string, unknown> }).properties
+  assert.ok(props && 'queries' in props && 'query' in props)
+
+  const single = (await ctx.tools.invoke('web_search', { query: '  biu docs  ' })) as {
+    sources: Array<{ title: string }>
+  }
+  assert.equal(single.sources[0]?.title, 'biu docs')
+  assert.deepEqual(seenQueries, ['biu docs'])
+
+  seenQueries.length = 0
+  await ctx.tools.invoke('web_search', { queries: ['primary'], query: 'ignored' })
+  assert.deepEqual(seenQueries, ['primary'])
+
+  await assert.rejects(() => ctx.tools.invoke('web_search', {}), /queries \(or query\) must include at least one non-empty/)
+  await assert.rejects(
+    () => ctx.tools.invoke('web_search', { query: '   ' }),
+    /queries \(or query\) must include at least one non-empty/,
+  )
+  await assert.rejects(
+    () => ctx.tools.invoke('web_search', { queries: ['   '], query: 'fallback-not-used' }),
+    /queries \(or query\) must include at least one non-empty/,
+  )
+  await assert.rejects(() => ctx.tools.invoke('web_search', { q: 'bad-key' }), /unknown argument/)
+})
+
 test('web_search caps queries array length to MAX_SEARCH_QUERIES', async () => {
   const ctx = new Context()
   await ctx.plugin(tools)
