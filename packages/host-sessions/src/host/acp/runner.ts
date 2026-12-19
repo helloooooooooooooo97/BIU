@@ -16,12 +16,25 @@ import {
 const MAX_TOOL_DETAIL_CHARS = 16_000
 const CHUNK_FLUSH_INTERVAL_MS = 60
 
+export interface AcpModelOption {
+  modelId: string
+  name?: string
+  description?: string
+}
+
+export interface AcpModelCatalog {
+  currentModelId?: string
+  availableModels: AcpModelOption[]
+}
+
 interface PooledAcpEntry {
   key: string
+  acp: SessionAcpConfig
   client: AcpStdioClient
   remoteSessionId: string
   cwd: string
   supportsImage: boolean
+  models?: AcpModelCatalog
   lastActiveAt: number
 }
 
@@ -207,10 +220,34 @@ export class AcpSessionPool {
     try {
       const init = await client.initialize({ signal })
       let remoteSessionId = ''
+      let models: AcpModelCatalog | undefined
+      const captureModels = (raw: unknown) => {
+        if (!raw || typeof raw !== 'object') return
+        const m = (raw as { models?: { currentModelId?: unknown; availableModels?: unknown } }).models
+        if (!m || typeof m !== 'object') return
+        const list = Array.isArray(m.availableModels)
+          ? m.availableModels
+              .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+              .map((item) => ({
+                modelId: String(item.modelId ?? '').trim(),
+                ...(typeof item.name === 'string' && item.name.trim() ? { name: item.name.trim() } : {}),
+                ...(typeof item.description === 'string' && item.description.trim()
+                  ? { description: item.description.trim() }
+                  : {}),
+              }))
+              .filter((item) => item.modelId.length > 0)
+          : []
+        const currentModelId =
+          typeof m.currentModelId === 'string' && m.currentModelId.trim() ? m.currentModelId.trim() : undefined
+        if (list.length || currentModelId) {
+          models = { ...(currentModelId ? { currentModelId } : {}), availableModels: list }
+        }
+      }
       const savedId = acp.remoteSessionId?.trim()
       if (savedId && init.agentCapabilities?.loadSession) {
         try {
-          await client.loadSession({ sessionId: savedId, cwd, mcpServers: [] }, signal)
+          const loaded = await client.loadSession({ sessionId: savedId, cwd, mcpServers: [] }, signal)
+          captureModels(loaded)
           remoteSessionId = savedId
         } catch {
           // 远端会话不存在或过期时回落到新建会话
@@ -218,6 +255,7 @@ export class AcpSessionPool {
       }
       if (!remoteSessionId) {
         const created = await client.newSession({ cwd, mcpServers: [] }, signal)
+        captureModels(created)
         remoteSessionId = created?.sessionId ? String(created.sessionId) : ''
         if (!remoteSessionId) {
           throw new Error('ACP session/new 未返回有效 sessionId')
@@ -226,6 +264,8 @@ export class AcpSessionPool {
       if (acp.model?.trim()) {
         try {
           await client.setModel({ sessionId: remoteSessionId, modelId: acp.model.trim() }, signal)
+          if (models) models = { ...models, currentModelId: acp.model.trim() }
+          else models = { currentModelId: acp.model.trim(), availableModels: [] }
         } catch {
           // 部分 ACP 实现不支持动态切模型，忽略并沿用其默认模型
         }
@@ -235,10 +275,12 @@ export class AcpSessionPool {
       }
       const entry: PooledAcpEntry = {
         key,
+        acp: { ...acp, remoteSessionId },
         client,
         remoteSessionId,
         cwd,
         supportsImage: Boolean(init.agentCapabilities?.promptCapabilities?.image),
+        ...(models ? { models } : {}),
         lastActiveAt: Date.now(),
       }
       this.entries.set(agentId, entry)
@@ -246,6 +288,29 @@ export class AcpSessionPool {
     } catch (error) {
       client.close()
       throw error
+    }
+  }
+
+  getModels(agentId: string): AcpModelCatalog | undefined {
+    return this.get(agentId)?.models
+  }
+
+  /** 在活着的 ACP 进程上原地切换子模型，失败则返回 false 由调用方决定是否重启。 */
+  async setModel(agentId: string, modelId: string): Promise<boolean> {
+    const entry = this.get(agentId)
+    const nextModel = modelId.trim()
+    if (!entry || !nextModel) return false
+    try {
+      await entry.client.setModel({ sessionId: entry.remoteSessionId, modelId: nextModel })
+      entry.acp = { ...entry.acp, model: nextModel }
+      entry.key = configKey(entry.acp, entry.cwd)
+      entry.models = entry.models
+        ? { ...entry.models, currentModelId: nextModel }
+        : { currentModelId: nextModel, availableModels: [] }
+      entry.lastActiveAt = Date.now()
+      return true
+    } catch {
+      return false
     }
   }
 
@@ -511,10 +576,27 @@ export class AcpAgentRunner implements AgentRunner {
       }
 
       if (kind === 'usage_update') {
-        const inputTokens = Number(update.inputTokens ?? update.used ?? 0) || 0
-        const outputTokens = Number(update.outputTokens ?? 0) || 0
-        const totalTokens = Number(update.totalTokens ?? inputTokens + outputTokens) || 0
-        const cacheReadTokens = Number(update.cachedReadTokens ?? update.cacheReadTokens ?? 0) || 0
+        const meta =
+          update._meta && typeof update._meta === 'object' ? (update._meta as Record<string, unknown>) : null
+        const agyMeta =
+          meta?.antigravity && typeof meta.antigravity === 'object'
+            ? (meta.antigravity as Record<string, unknown>)
+            : null
+        const turnUsage =
+          agyMeta?.turnUsage && typeof agyMeta.turnUsage === 'object'
+            ? (agyMeta.turnUsage as Record<string, unknown>)
+            : null
+        const inputTokens = Number(turnUsage?.inputTokens ?? update.inputTokens ?? update.used ?? 0) || 0
+        const outputTokens = Number(turnUsage?.outputTokens ?? update.outputTokens ?? 0) || 0
+        const totalTokens = Number(turnUsage?.totalTokens ?? update.totalTokens ?? inputTokens + outputTokens) || 0
+        const cacheReadTokens =
+          Number(
+            turnUsage?.cachedReadTokens ??
+              turnUsage?.cacheReadTokens ??
+              update.cachedReadTokens ??
+              update.cacheReadTokens ??
+              0,
+          ) || 0
         if (inputTokens > 0 || outputTokens > 0 || totalTokens > 0) {
           usage = {
             inputTokens,

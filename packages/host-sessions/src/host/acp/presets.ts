@@ -7,51 +7,95 @@ import { formatAcpCommandLine, type SessionAcpConfig } from '@biu/types/session'
 export interface AcpPresetDef {
   id: string
   label: string
+  shortLabel: string
   command: string
   args: string[]
+  /** 本机原生 CLI 可执行名候选（用于区分原生已安装 vs 仅 npx 临时拉起） */
+  nativeBinaries?: readonly string[]
+  /** 原生 CLI 未全局安装时的兜底启动命令（例如 Gemini CLI 走 npx -y @google/gemini-cli --acp） */
+  fallbackCommand?: string
+  fallbackArgs?: readonly string[]
+  /** 引导用户的安装命令（未安装时前端一键复制） */
+  installCommand?: string
   note: string
 }
 
-export interface AcpPresetStatus extends AcpPresetDef {
+export interface AcpPresetStatus {
+  id: string
+  label: string
+  shortLabel: string
+  command: string
+  args: string[]
+  note: string
   commandLine: string
   available: boolean
+  installedNative: boolean
+  viaNpx: boolean
+  installCommand?: string
   resolvedPath?: string
 }
 
 export const ACP_PRESETS: readonly AcpPresetDef[] = [
   {
     id: 'gemini',
-    label: 'Gemini CLI (ACP)',
+    label: 'Gemini CLI',
+    shortLabel: 'Gemini',
     command: 'gemini',
     args: ['--acp'],
-    note: 'Google Gemini CLI 原生 ACP 协议（需安装 @google/gemini-cli；未全局安装也可改用 npx -y @google/gemini-cli --acp）',
-  },
-  {
-    id: 'agy',
-    label: 'Antigravity CLI (agy)',
-    command: 'agy',
-    args: ['acp'],
-    note: 'Google Antigravity CLI 原生 ACP 协议（需本机已安装并登录 agy）',
+    nativeBinaries: ['gemini'],
+    fallbackCommand: 'npx',
+    fallbackArgs: ['-y', '@google/gemini-cli', '--acp'],
+    installCommand: 'npm i -g @google/gemini-cli',
+    note: 'Google Gemini CLI 原生 ACP 协议（未全局安装时可自动通过 npx 拉起）',
   },
   {
     id: 'claude-code',
-    label: 'Claude Code (ACP)',
+    label: 'Claude Code',
+    shortLabel: 'Claude Code',
     command: 'npx',
     args: ['-y', '@zed-industries/claude-code-acp'],
+    nativeBinaries: ['claude'],
+    installCommand: 'npm i -g @anthropic-ai/claude-code',
     note: 'Anthropic Claude Code ACP 适配器（复用本机 claude 登录态）',
   },
   {
     id: 'codex',
-    label: 'Codex CLI (ACP)',
+    label: 'Codex CLI',
+    shortLabel: 'Codex',
     command: 'npx',
     args: ['-y', '@zed-industries/codex-acp'],
+    nativeBinaries: ['codex'],
+    installCommand: 'npm i -g @openai/codex',
     note: 'OpenAI Codex ACP 适配器（复用本机 codex 登录态）',
   },
   {
+    id: 'cursor',
+    label: 'Cursor CLI',
+    shortLabel: 'Cursor',
+    command: 'cursor-agent',
+    args: ['acp'],
+    nativeBinaries: ['cursor-agent', 'agent'],
+    installCommand: 'curl https://cursor.com/install -fsS | bash',
+    note: 'Cursor Agent CLI 原生 ACP 协议（支持 cursor-agent acp / agent acp）',
+  },
+  {
+    id: 'agy',
+    label: 'Antigravity CLI',
+    shortLabel: 'Antigravity',
+    command: 'agy',
+    args: ['acp'],
+    nativeBinaries: ['agy'],
+    installCommand: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+    note: 'Google Antigravity CLI 原生 ACP 协议（安装后运行 agy acp --login 登录即可）',
+  },
+  {
     id: 'opencode',
-    label: 'OpenCode (ACP)',
+    label: 'OpenCode',
+    shortLabel: 'OpenCode',
     command: 'opencode',
     args: ['acp'],
+    nativeBinaries: ['opencode'],
+    installCommand: 'curl -fsSL https://opencode.ai/install | bash',
     note: 'OpenCode 原生 ACP 协议',
   },
 ]
@@ -67,7 +111,10 @@ export function inferAcpPreset(command: string, args: readonly string[] = []): s
   if (base === 'agy' || base === 'antigravity') return 'agy'
   if (base === 'opencode') return 'opencode'
   if (base === 'gemini') return 'gemini'
+  if (base === 'cursor-agent') return 'cursor'
   const joined = `${base} ${args.join(' ')}`.toLowerCase()
+  if (base === 'agent' && /\bacp\b/.test(joined)) return 'cursor'
+  if (joined.includes('cursor-agent')) return 'cursor'
   if (joined.includes('@google/gemini-cli') || joined.includes('gemini-cli')) return 'gemini'
   if (joined.includes('claude-code-acp')) return 'claude-code'
   if (joined.includes('codex-acp')) return 'codex'
@@ -103,6 +150,7 @@ export function buildAcpProcessEnv(
   const extraDirs = [
     ...(execDir ? [execDir] : []),
     join(home, '.local', 'bin'),
+    join(home, '.gemini', 'bin'),
     join(home, '.gemini', 'antigravity', 'bin'),
     join(home, '.antigravity', 'bin'),
     join(home, '.npm-global', 'bin'),
@@ -158,11 +206,55 @@ export async function listAcpPresetsWithAvailability(
   const env = buildAcpProcessEnv(undefined, baseEnv)
   return Promise.all(
     ACP_PRESETS.map(async (preset) => {
-      const resolvedPath = await resolveAcpBinaryPath(preset.command, env)
+      const candidates = preset.nativeBinaries?.length ? preset.nativeBinaries : [preset.command]
+      let nativeBinary: string | undefined
+      let nativePath: string | undefined
+      for (const bin of candidates) {
+        const hit = await resolveAcpBinaryPath(bin, env)
+        if (hit) {
+          nativeBinary = bin
+          nativePath = hit
+          break
+        }
+      }
+
+      let command = preset.command
+      let args = [...preset.args]
+      let resolvedPath: string | undefined
+      let viaNpx = preset.command === 'npx'
+
+      if (preset.command === 'npx') {
+        resolvedPath = await resolveAcpBinaryPath('npx', env)
+      } else if (nativeBinary && nativePath) {
+        command = nativeBinary
+        resolvedPath = nativePath
+        viaNpx = false
+      } else if (preset.fallbackCommand) {
+        const fallbackPath = await resolveAcpBinaryPath(preset.fallbackCommand, env)
+        if (fallbackPath) {
+          command = preset.fallbackCommand
+          args = [...(preset.fallbackArgs ?? [])]
+          resolvedPath = fallbackPath
+          viaNpx = preset.fallbackCommand === 'npx'
+        }
+      } else {
+        resolvedPath = await resolveAcpBinaryPath(preset.command, env)
+      }
+
+      const installedNative = Boolean(nativePath)
+      const available = Boolean(resolvedPath)
       return {
-        ...preset,
-        commandLine: formatAcpCommandLine(preset),
-        available: Boolean(resolvedPath),
+        id: preset.id,
+        label: preset.label,
+        shortLabel: preset.shortLabel,
+        command,
+        args,
+        note: preset.note,
+        commandLine: formatAcpCommandLine({ command, args }),
+        available,
+        installedNative,
+        viaNpx,
+        ...(preset.installCommand ? { installCommand: preset.installCommand } : {}),
         ...(resolvedPath ? { resolvedPath } : {}),
       }
     }),

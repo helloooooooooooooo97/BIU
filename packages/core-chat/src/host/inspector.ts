@@ -105,6 +105,7 @@ export function registerChatInspectorRoutes(
       'title' in resolved.effective && typeof resolved.effective.title === 'string'
         ? resolved.effective.title
         : record.config?.title ?? null
+    const acpModels = ctx.agentLoop?.getAcpModels?.(id) ?? null
     const body: Record<string, unknown> = {
       agentId: id,
       title,
@@ -113,6 +114,7 @@ export function registerChatInspectorRoutes(
       defaults: resolved.defaults,
       config: resolved.config ?? null,
       effective: resolved.effective,
+      ...(acpModels ? { acpModels } : {}),
       sources: SOURCE_INFO,
       tools,
       contextWindow: ctx.chat.contextWindowFor(id),

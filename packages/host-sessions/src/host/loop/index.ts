@@ -818,6 +818,16 @@ export class AgentLoopService extends Service {
     return this.acpPool.dispose(agentId)
   }
 
+  /** 读取当前活跃 ACP 会话上报的子模型列表（用于输入框快捷切换）。 */
+  getAcpModels(agentId: string) {
+    return this.acpPool.getModels(agentId)
+  }
+
+  /** 尝试在活跃 ACP 进程上原地切换子模型（不重启 CLI）。 */
+  setAcpModel(agentId: string, modelId: string): Promise<boolean> {
+    return this.acpPool.setModel(agentId, modelId)
+  }
+
   /** 换策略（回声 / 真模型 / 评测）而不改 agents 句柄与 inbox。 */
   setFactory(factory: AgentLoopFactory) {
     this.factory = factory

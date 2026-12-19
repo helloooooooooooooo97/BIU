@@ -6,7 +6,7 @@ import { ChevronDownIcon, FlagIcon, PauseIcon, PencilSquareIcon, PlayIcon, XMark
 import { useLocation, useNavigate } from 'react-router-dom'
 import { EditorContent, useEditor } from '@tiptap/react'
 import type { SlotProps } from '@biu/web-slots'
-import { bindSessionView, useSessionViewValue, type InboxQueueItem, type SessionViewService } from '@biu/web-session-view'
+import { bindSessionView, useSessionViewValue, type ApprovalMode, type InboxQueueItem, type SessionListItem, type SessionViewService } from '@biu/web-session-view'
 import {
   consumePlainPasteIntent,
   filePickFromPath,
@@ -57,6 +57,7 @@ import {
   type PendingImage,
   type ToolCatalogItem,
 } from './composer-helpers.ts'
+import { useComposerAcp } from './use-composer-acp.ts'
 import { useComposerModel } from './use-composer-model.ts'
 import { COMPOSER_SLASH_PLUGIN_KEY, useComposerSlash } from './use-composer-slash.ts'
 import { useComposerTimers } from './use-composer-timers.ts'
@@ -91,7 +92,12 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
   const pending = useSessionViewValue(sessionSource, (state) => state.pending)
   const inbox = useSessionViewValue(sessionSource, (state) => state.inbox)
   const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
-  const goal = useSessionViewValue(sessionSource, (state) => state.sessions.find((item) => item.id === state.agentId)?.goal)
+  const activeSession = useSessionViewValue(
+    sessionSource,
+    (state) => state.sessions.find((item) => item.id === state.agentId) ?? null,
+  )
+  const approvalMode = useSessionViewValue(sessionSource, (state) => state.approvalMode)
+  const goal = activeSession?.goal
   const target = useMemo<ChatComposerTarget>(
     () => ({
       agentId,
@@ -107,7 +113,16 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
     }),
     [agentId, goal, inbox, pending, sessionView],
   )
-  return <ChatComposerCore embed={false} target={target} pick={props.pick as PickService | undefined} sessionView={sessionView} />
+  return (
+    <ChatComposerCore
+      embed={false}
+      target={target}
+      pick={props.pick as PickService | undefined}
+      sessionView={sessionView}
+      activeSession={activeSession}
+      approvalMode={approvalMode}
+    />
+  )
 })
 
 const ChatComposerCore = memo(function ChatComposerCore({
@@ -115,11 +130,15 @@ const ChatComposerCore = memo(function ChatComposerCore({
   target,
   pick,
   sessionView,
+  activeSession = null,
+  approvalMode = 'auto',
 }: {
   embed: boolean
   target: ChatComposerTarget
   pick?: PickService
   sessionView?: SessionViewService
+  activeSession?: SessionListItem | null
+  approvalMode?: ApprovalMode
 }) {
   const t = useT(CHAT_I18N_NS)
   const locale = useLocale()
@@ -150,6 +169,18 @@ const ChatComposerCore = memo(function ChatComposerCore({
     catalog, setCatalog, modelOption, modelBusy, thinking, reasoningEffort, contextWindow,
     speed, modelCaps, allModels, modelProviders, endpointLabels, selectModel, patchModelMode,
   } = useComposerModel(modelOpen)
+
+  const {
+    acpSupported, acpPresets, acpModels, acpBusy, isAcp, activeAcp, acpLabel, acpModelName,
+    selectAcpPreset, selectAcpSubModel, switchToNative, toggleApprovalMode,
+  } = useComposerAcp({
+    agentId,
+    activeSession,
+    approvalMode,
+    modelOpen,
+    ensureSession: target.ensureSession,
+    sessionView,
+  })
 
   useEffect(() => {
     if (embed) return
@@ -587,16 +618,19 @@ const ChatComposerCore = memo(function ChatComposerCore({
             <div className="composer-model">
               <button
                 type="button"
-                className="composer-model-trigger"
+                className={`composer-model-trigger${isAcp ? ' is-acp' : ''}`}
                 aria-haspopup="listbox"
                 aria-expanded={modelOpen}
-                disabled={modelBusy}
+                disabled={modelBusy || acpBusy}
                 title={t('composer.selectModel')}
+                data-testid="composer-model-trigger"
                 onClick={() => setModelOpen((open) => !open)}
               >
+                {isAcp ? <span className="composer-acp-dot is-ready" aria-hidden /> : null}
                 <span className="composer-model-label">
-                  {localizeModelLabel(modelOption, locale)}
-                  {modeSuffix ? ` · ${modeSuffix}` : ''}
+                  {isAcp
+                    ? `${acpLabel}${acpModelName ? ` · ${acpModelName}` : ''}`
+                    : `${localizeModelLabel(modelOption, locale)}${modeSuffix ? ` · ${modeSuffix}` : ''}`}
                 </span>
                 <ChevronDownIcon className="size-3.5" />
               </button>
@@ -613,8 +647,30 @@ const ChatComposerCore = memo(function ChatComposerCore({
                     endpointLabels={endpointLabels}
                     mode={modeValues}
                     capabilities={modelCaps}
-                    disabled={modelBusy}
-                    onSelect={(option) => void selectModel(option)}
+                    disabled={modelBusy || acpBusy}
+                    acpSupported={acpSupported}
+                    acpPresets={acpPresets}
+                    activeAcp={activeAcp}
+                    acpModels={acpModels}
+                    approvalMode={approvalMode}
+                    onSelect={(option) => {
+                      void (async () => {
+                        if (isAcp) await switchToNative()
+                        await selectModel(option)
+                        setModelOpen(false)
+                      })()
+                    }}
+                    onSelectAcp={(preset) => {
+                      void selectAcpPreset(preset).then((ok) => {
+                        if (ok) setModelOpen(false)
+                      })
+                    }}
+                    onSelectAcpModel={(modelId) => {
+                      void selectAcpSubModel(modelId).then((ok) => {
+                        if (ok) setModelOpen(false)
+                      })
+                    }}
+                    onToggleApprovalMode={() => void toggleApprovalMode()}
                     onMode={(next) => void patchModelMode(next)}
                     onAddModels={openModelConfig}
                   />

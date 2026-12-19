@@ -77,3 +77,140 @@ test('ComposerModelMenu renders catalog knobs, toggles modes, searches portaled 
   fireEvent.click(screen.getByTestId('open-model-config'))
   assert.equal(addClicks, 1)
 })
+
+test('ComposerModelMenu supports T3-style Local CLI switching, install hints, sub-models, and approval toggle', () => {
+  const models: ComposerModelOption[] = [
+    { id: 'deepseek:deepseek-v4', label: 'DeepSeek V4', provider: 'deepseek', endpointId: 'deepseek', model: 'deepseek-v4' },
+  ]
+  const presets = [
+    {
+      id: 'gemini',
+      label: 'Gemini CLI',
+      shortLabel: 'Gemini',
+      command: 'npx',
+      args: ['-y', '@google/gemini-cli', '--acp'],
+      commandLine: 'npx -y @google/gemini-cli --acp',
+      note: 'Google Gemini CLI',
+      available: true,
+      installedNative: false,
+      viaNpx: true,
+      installCommand: 'npm i -g @google/gemini-cli',
+    },
+    {
+      id: 'codex',
+      label: 'Codex CLI',
+      shortLabel: 'Codex',
+      command: 'npx',
+      args: ['-y', '@zed-industries/codex-acp'],
+      commandLine: 'npx -y @zed-industries/codex-acp',
+      note: 'OpenAI Codex CLI',
+      available: true,
+      installedNative: true,
+      viaNpx: true,
+    },
+    {
+      id: 'cursor',
+      label: 'Cursor CLI',
+      shortLabel: 'Cursor',
+      command: 'cursor-agent',
+      args: ['acp'],
+      commandLine: 'cursor-agent acp',
+      note: 'Cursor Agent CLI',
+      available: false,
+      installedNative: false,
+      viaNpx: false,
+      installCommand: 'curl https://cursor.com/install -fsS | bash',
+    },
+    {
+      id: 'agy',
+      label: 'Antigravity CLI',
+      shortLabel: 'Antigravity',
+      command: 'agy',
+      args: ['acp'],
+      commandLine: 'agy acp',
+      note: 'Google Antigravity CLI',
+      available: true,
+      installedNative: true,
+      viaNpx: false,
+      installCommand: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+    },
+  ]
+  const selectedAcp: string[] = []
+  const selectedSubModels: string[] = []
+  let approvalToggles = 0
+
+  // 1) 原生模式下：可直接通过「本地 CLI」行选择 Gemini/Codex，点未安装的 Cursor 弹出安装引导
+  const { rerender } = render(
+    createElement(ComposerModelMenu, {
+      models,
+      current: models[0]!,
+      endpointLabels: { deepseek: 'DeepSeek' },
+      mode: { thinking: 'disabled', speed: 'slow', effort: 'max', context: '200k' },
+      capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
+      acpSupported: true,
+      acpPresets: presets,
+      activeAcp: null,
+      onSelect: () => undefined,
+      onMode: () => undefined,
+      onAddModels: () => undefined,
+      onSelectAcp: (preset) => selectedAcp.push(preset.id),
+    }),
+  )
+
+  fireEvent.click(screen.getByTestId('composer-acp-row'))
+  assert.ok(screen.getByTestId('composer-acp-option-gemini'))
+  assert.ok(screen.getByTestId('composer-acp-option-codex'))
+  assert.ok(screen.getByTestId('composer-acp-option-cursor'))
+  assert.ok(screen.getByTestId('composer-acp-option-agy'))
+
+  // 点未安装的 Cursor：展示一键安装引导而不直接失败
+  fireEvent.click(screen.getByTestId('composer-acp-option-cursor'))
+  assert.equal(selectedAcp.length, 0)
+  assert.match(screen.getByTestId('composer-acp-install-hint').textContent ?? '', /cursor\.com\/install/)
+
+  // 点可用的 Gemini（npx 兜底）与 Antigravity CLI：直接选中
+  fireEvent.click(screen.getByTestId('composer-acp-option-gemini'))
+  fireEvent.click(screen.getByTestId('composer-acp-option-agy'))
+  assert.deepEqual(selectedAcp, ['gemini', 'agy'])
+
+  // 2) ACP 模式下：同为 npx 启动的预设不会互相误高亮，并展示「自动执行工具」开关与「子模型」切换
+  rerender(
+    createElement(ComposerModelMenu, {
+      models,
+      current: models[0]!,
+      endpointLabels: { deepseek: 'DeepSeek' },
+      mode: { thinking: 'disabled', speed: 'slow', effort: 'max', context: '200k' },
+      capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
+      acpSupported: true,
+      acpPresets: presets,
+      activeAcp: { preset: 'gemini', command: 'npx', args: ['-y', '@google/gemini-cli', '--acp'], model: 'gemini-2.5-flash' },
+      acpModels: {
+        currentModelId: 'gemini-2.5-flash',
+        availableModels: [
+          { modelId: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
+          { modelId: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
+        ],
+      },
+      approvalMode: 'auto',
+      onSelect: () => undefined,
+      onMode: () => undefined,
+      onAddModels: () => undefined,
+      onSelectAcp: (preset) => selectedAcp.push(preset.id),
+      onSelectAcpModel: (modelId) => selectedSubModels.push(modelId),
+      onToggleApprovalMode: () => {
+        approvalToggles += 1
+      },
+    }),
+  )
+
+  assert.equal(screen.getByTestId('composer-acp-option-gemini').getAttribute('aria-selected'), 'true')
+  assert.equal(screen.getByTestId('composer-acp-option-codex').getAttribute('aria-selected'), 'false')
+  assert.equal(screen.getByTestId('composer-acp-option-agy').getAttribute('aria-selected'), 'false')
+
+  fireEvent.click(screen.getByTestId('acp-approval-toggle'))
+  assert.equal(approvalToggles, 1)
+
+  fireEvent.click(screen.getByTestId('composer-acp-submodel-row'))
+  fireEvent.click(screen.getByTestId('composer-acp-submodel-gemini-2.5-pro'))
+  assert.deepEqual(selectedSubModels, ['gemini-2.5-pro'])
+})

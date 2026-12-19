@@ -1,5 +1,11 @@
 import { deepEqual } from 'fast-equals'
-import { mergeContentEditFiles, type SessionGoal, type SessionInspectorBind } from '@biu/types/session'
+import {
+  mergeContentEditFiles,
+  type SessionAcpConfig,
+  type SessionGoal,
+  type SessionInspectorBind,
+  type SessionRuntime,
+} from '@biu/types/session'
 import type { ChatNode, SessionEvent, TrajectoryRow } from './session-project.ts'
 
 export interface ApprovalItem {
@@ -27,6 +33,8 @@ export interface SessionListItem {
   remote?: boolean
   inspector?: SessionInspectorBind
   goal?: SessionGoal
+  runtime?: SessionRuntime
+  acp?: SessionAcpConfig
 }
 
 export type ConversationView = 'chat' | 'debug'
