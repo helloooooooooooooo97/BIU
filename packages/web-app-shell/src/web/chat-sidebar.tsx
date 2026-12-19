@@ -52,7 +52,7 @@ export { resolveSidebarGroupProjectPath } from './chat-sidebar-helpers.ts'
 const SESSION_ROW_PX = 33
 const SESSION_RAIL_ROW_PX = 36
 const SESSION_WINDOW_OVERSCAN = 4
-const SESSION_SUB_ROWS_PX = SESSION_ROW_PX + 2
+const SESSION_SUB_ROWS_PX = SESSION_ROW_PX
 
 const sessionRowMainClass = SIDEBAR_ROW_MAIN_CLASS
 
@@ -120,14 +120,14 @@ const WindowedSessionList = memo(function WindowedSessionList({
     setScrollMargin((prev) => (prev === next ? prev : next))
   }, [count, iconRail, scrollEl])
 
-  const remeasureKey = useMemo(
-    () => ({}),
-    [activeView, count, expandedSessions, highlightId, iconRail, sessions],
-  )
+  const remeasureKey = iconRail
+    ? `rail:${count}`
+    : sessions.map((item) => (isRowExpanded(item.id) ? `${item.id}:1` : `${item.id}:0`)).join('|')
 
   const { items, totalSize, scrollMargin: virtualScrollMargin } = useCompilerSafeVirtualizer({
     count,
     getScrollElement: () => scrollEl,
+    getItemKey: (index) => sessions[index]?.id ?? index,
     estimateSize: (index) => {
       if (iconRail) return SESSION_RAIL_ROW_PX
       const item = sessions[index]

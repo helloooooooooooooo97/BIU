@@ -743,6 +743,13 @@ html.dark .fsdb-views {
   padding-left: 11px;
 }
 
+:is(.app-side-bar, .chat-sidebar-popover, .fsdb-views)
+  .sidebar-session-list
+  .sidebar-session-list
+  .chat-session-row>.chat-session-row-main {
+  padding-left: 22px;
+}
+
 .app-side-bar.is-narrow .sidebar-session-list .chat-session-row>a,
 .app-side-bar.is-narrow .sidebar-session-list .chat-session-row>.chat-session-row-main {
   padding-left: 0;

@@ -138,6 +138,36 @@ describe('agent sidebar fold for trajectory & usage with in-place breadcrumb', (
     assert.equal(subRows.length, 1, 'expanded agent subviews should contain only the single trajectory row')
     assert.ok(view.getByTestId('sidebar-session-trajectory-s-1'))
     assert.equal(view.queryByTestId('sidebar-session-usage-s-1'), null)
+    assert.equal(subviews.classList.contains('pl-[11px]'), false, 'sub-row wrapper must not shift row background pill right')
+  })
+
+  it('remeasures virtual row offsets when expanding and collapsing trajectory sub-row without blank gaps', () => {
+    const sessions = [makeSession('s-1', '研发助手'), makeSession('s-2', '代码评审')]
+    const state = { sessions, agentId: 's-1', busyAgents: {} as Record<string, true> }
+    const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+    const sessionView = {
+      get: () => state,
+      newSession: async () => 'x',
+      load: async () => undefined,
+      deleteSession: async () => undefined,
+      setSessionPinned: async () => undefined,
+    } as unknown as SessionViewService
+
+    const view = render(
+      <MemoryRouter initialEntries={['/agents/s-1']}>
+        <ChatSidebar routeAgentId="s-1" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+
+    const secondRowSlot = () => view.container.querySelector<HTMLElement>('[data-session-window] > [data-index="1"]')
+    assert.equal(secondRowSlot()?.style.transform, 'translateY(33px)')
+
+    const foldBtn = view.getByTestId('sidebar-session-fold-s-1')
+    fireEvent.click(foldBtn)
+    assert.equal(secondRowSlot()?.style.transform, 'translateY(66px)')
+
+    fireEvent.click(foldBtn)
+    assert.equal(secondRowSlot()?.style.transform, 'translateY(33px)')
   })
 })
 
