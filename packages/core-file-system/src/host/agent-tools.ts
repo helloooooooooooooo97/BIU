@@ -179,31 +179,222 @@ async function withInspectorReveal<T>(
   }
 }
 
+const TAG_FIELD_ALLOWED_KEYS = [
+  'key',
+  'label',
+  'type',
+  'writable',
+  'deleted',
+  'description',
+  'enum',
+  'enumLabels',
+  'views',
+] as const
+
+const TAG_FIELD_ECHO_KEYS = new Set(['observedOptions', 'example'])
+
+const TOP_LEVEL_SIDE_CHANNEL_KEYS = new Set([
+  'id',
+  'content',
+  'banner',
+  'scope',
+  'tag',
+  'views',
+  'propViews',
+  'layouts',
+  'emoji',
+  'sortOrder',
+])
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function nonEmptyTagValue(value: unknown): unknown {
+  if (!isPlainRecord(value)) return null
+  const tag = value.tag
+  if (!isPlainRecord(tag)) return null
+  const tags = tag.tags
+  if (!Array.isArray(tags) || !tags.length) return null
+  return tag
+}
+
+function parseFieldSpecArray(raw: unknown): Record<string, unknown>[] | null {
+  if (Array.isArray(raw)) {
+    return raw.filter((item): item is Record<string, unknown> => isPlainRecord(item))
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed.startsWith('[')) return null
+    try {
+      const parsed = JSON.parse(trimmed) as unknown
+      if (!Array.isArray(parsed)) return null
+      return parsed.filter((item): item is Record<string, unknown> => isPlainRecord(item))
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+function isTagsPath(path: string): boolean {
+  return path === '/tags' || path.startsWith('/tags/')
+}
+
+function collectTagFieldWarnings(requestedFields: unknown, persistedFields: unknown): string[] {
+  const reqList = parseFieldSpecArray(requestedFields)
+  const savedList = parseFieldSpecArray(persistedFields)
+  if (!reqList?.length || !savedList) return []
+  const warnings: string[] = []
+  const allowedText = TAG_FIELD_ALLOWED_KEYS.join(', ')
+  for (const req of reqList) {
+    const reqKey = typeof req.key === 'string' ? req.key.trim() : ''
+    const reqLabel = typeof req.label === 'string' ? req.label.trim() : ''
+    const name = reqLabel || reqKey || '(unnamed)'
+    const matched =
+      (reqKey ? savedList.find((item) => String(item.key ?? '').trim() === reqKey) : undefined) ??
+      (reqLabel ? savedList.find((item) => String(item.label ?? '').trim() === reqLabel) : undefined) ??
+      (reqKey ? savedList.find((item) => String(item.label ?? '').trim() === reqKey) : undefined)
+    if (!matched) {
+      warnings.push(`标签字段「${name}」在写入后未出现在 fields 中`)
+      continue
+    }
+    for (const [k, v] of Object.entries(req)) {
+      if (v === undefined || v === null || v === '') continue
+      if (k === 'key' || k === 'label' || k === 'writable' || TAG_FIELD_ECHO_KEYS.has(k)) continue
+      if (k === 'deleted' && v === false) continue
+      if (k === 'description' && typeof v === 'string' && !v.trim()) continue
+      if (k === 'views' && Array.isArray(v) && v.length === 0) continue
+      if (k === 'enumLabels' && (!isPlainRecord(v) || Object.keys(v).length === 0)) continue
+      if (!(k in matched) || matched[k] === undefined) {
+        warnings.push(`标签字段「${name}」的属性「${k}」未被保留（允许键：${allowedText}）`)
+      }
+    }
+  }
+  return warnings
+}
+
+function collectWriteWarnings(
+  targetPath: string,
+  requested: Record<string, unknown> | undefined,
+  persisted: unknown,
+): string[] {
+  if (!requested || !isPlainRecord(persisted)) return []
+  const warnings: string[] = []
+  if (isTagsPath(targetPath) && 'fields' in requested) {
+    warnings.push(...collectTagFieldWarnings(requested.fields, persisted.fields))
+  }
+  for (const [k, v] of Object.entries(requested)) {
+    if (TOP_LEVEL_SIDE_CHANNEL_KEYS.has(k)) continue
+    if (v === undefined || v === null || v === '') continue
+    if (Array.isArray(v) && v.length === 0) continue
+    if (isPlainRecord(v) && Object.keys(v).length === 0) continue
+    if (!(k in persisted) || persisted[k] === undefined) {
+      warnings.push(`字段「${k}」在写入后未出现在返回记录中，请检查是否被忽略或为只读字段`)
+    }
+  }
+  return warnings
+}
+
+function formatWriteResult(
+  rawResult: unknown,
+  targetPath: string,
+  requestedPayloads?: Record<string, unknown>[],
+) {
+  const compact = agentDbCompact.write(rawResult)
+  if (!isPlainRecord(compact) || !isPlainRecord(rawResult)) return compact
+  const warnings: string[] = []
+  if (Array.isArray(rawResult.warnings)) {
+    for (const item of rawResult.warnings) {
+      const text = String(item ?? '').trim()
+      if (text) warnings.push(text)
+    }
+  }
+  if (rawResult.kind === 'record' && requestedPayloads?.[0]) {
+    warnings.push(...collectWriteWarnings(targetPath, requestedPayloads[0], rawResult.value))
+  } else if (rawResult.kind === 'created' && Array.isArray(rawResult.items)) {
+    const items = rawResult.items
+    if (items.length > 1) {
+      const taggedItems: Array<{ id: string; tag: unknown }> = []
+      for (const item of items) {
+        if (!isPlainRecord(item)) continue
+        const val = item.value
+        const id =
+          isPlainRecord(val) && typeof val.id === 'string'
+            ? val.id
+            : typeof item.path === 'string'
+              ? item.path.slice(item.path.lastIndexOf('/') + 1)
+              : ''
+        const tag = nonEmptyTagValue(val)
+        if (id && tag) taggedItems.push({ id, tag })
+      }
+      if (taggedItems.length > 0 && !('tags' in compact)) {
+        compact.tags = taggedItems
+      }
+    }
+    if (requestedPayloads?.length) {
+      if (items.length === requestedPayloads.length) {
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i]
+          if (isPlainRecord(item)) {
+            warnings.push(...collectWriteWarnings(targetPath, requestedPayloads[i], item.value))
+          }
+        }
+      } else {
+        for (const item of items) {
+          if (!isPlainRecord(item) || !isPlainRecord(item.value)) continue
+          const id = typeof item.value.id === 'string' ? item.value.id : ''
+          if (!id) continue
+          const req = requestedPayloads.find((r) => typeof r.id === 'string' && r.id.trim() === id)
+          if (req) warnings.push(...collectWriteWarnings(targetPath, req, item.value))
+        }
+      }
+    }
+  }
+  const uniqueWarnings = [...new Set(warnings)]
+  if (uniqueWarnings.length > 0) {
+    compact.warnings = uniqueWarnings
+  }
+  return compact
+}
+
 export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
   const registerDbTool = (def: Parameters<typeof ctx.tools.register>[0]) => {
     ctx.tools.register(def)
   }
   registerDbTool({
     name: 'db_list',
-    description: '列出 File System 路径：/ 为已登记表（path、中文名、view.blurb 说明书），/<表> 返回列式 JSON { columns: string[], rows: unknown[][], total }（不含 content、默认不含 createdAt/updatedAt/createdBy/updatedBy）。默认每页 20，最多 200。可传 view_id（视图 id 或名称）直接按已保存视图的筛选/排序条件查询；columns 参数只取需要的列；count_only=true 只返回 { path, total } 省 token。表结构用 db_stat。',
+    description:
+      '列出 File System 路径：/ 为已登记表（path、中文名、view.blurb 说明书），/<表> 返回列式 JSON { columns: string[], rows: unknown[][], total }（不含 content、默认不含 createdAt/updatedAt/createdBy/updatedBy）。默认每页 20，最多 200。可传 view_id（视图 id 或名称）直接按已保存视图的筛选/排序条件查询；按标签筛选记录用 filter: { tag: "<标签id>" } 或 { "tag::<标签id>::<字段key>": 值 }（filter.tagId 仅用于 /tags 表）。columns 参数只取需要的列；count_only=true 只返回 { path, total } 省 token。表结构用 db_stat，读单条记录（含 /tags/<id> 的 fields 定义）用 db_read。',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string' },
-        view_id: { type: 'string', description: '可选，按已保存视图的 id 或名称复用其筛选与排序条件（与 viewId 等价）' },
-        viewId: { type: 'string' },
-        filter: { type: 'object', description: '可选，按列等值过滤' },
+        path: {
+          type: 'string',
+          description: '集合路径，如 /、/pages、/tags（/tags/<id>/fields 不是可列路径，请用 db_read /tags/<id>）',
+        },
+        view_id: {
+          type: 'string',
+          description: '可选，按已保存视图的 id 或名称复用其筛选与排序条件（规范参数名）',
+        },
+        viewId: { type: 'string', description: '旧别名，等价于 view_id（推荐用 view_id）' },
+        filter: {
+          type: 'object',
+          description:
+            '可选，按列等值过滤。在业务表（如 /pages）筛带某标签的记录用 { tag: "<标签id>" }，筛标签属性用 { "tag::<标签id>::<字段key>": 值 }；注意 filter.tagId 仅适用于 /tags 表。',
+        },
         q: { type: 'string', description: '可选，全文搜索' },
-        sort_field: { type: 'string', description: '排序字段名（与 sortField 等价）' },
-        sort_dir: { type: 'string', enum: ['asc', 'desc'], description: '排序方向（与 sortDir 等价）' },
-        sortField: { type: 'string' },
-        sortDir: { type: 'string', enum: ['asc', 'desc'] },
+        sort_field: { type: 'string', description: '排序字段名（规范参数名）' },
+        sort_dir: { type: 'string', enum: ['asc', 'desc'], description: '排序方向（规范参数名）' },
+        sortField: { type: 'string', description: '旧别名，等价于 sort_field（推荐用 sort_field）' },
+        sortDir: { type: 'string', enum: ['asc', 'desc'], description: '旧别名，等价于 sort_dir（推荐用 sort_dir）' },
         limit: { type: 'number', description: '每页条数，默认 20，最大 200' },
         offset: { type: 'number' },
         columns: {
           type: 'array',
           items: { type: 'string' },
-          description: '可选，只返回这些列。始终带 id。label 等于标题列（默认 title）。不传则除 content 外全返回。标签属性列写成 tag::<标签id>::<字段key>，例如 tag::tag::category。',
+          description:
+            '可选，只返回这些列。始终带 id。label 等于标题列（默认 title）。不传则除 content 外全返回。标签属性列写成 tag::<标签id>::<字段key>，例如 tag::tag-2::导演。',
         },
         count_only: {
           type: 'boolean',
@@ -261,7 +452,8 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
   })
   registerDbTool({
     name: 'db_read',
-    description: '读取单条或多条记录（path 或 paths）：返回记录 JSON（空字段省略）。默认不含正文；传 include_content=true 可在同一次调用里附带前 content_lines（默认 80）行正文预览，省去再调 db_content。查表列表请用 db_list。',
+    description:
+      '读取单条或多条记录（path 或 paths）：返回记录 JSON（空字段省略）。默认不含正文；传 include_content=true 可在同一次调用里附带前 content_lines（默认 80）行正文预览，省去再调 db_content。带标签记录返回分组形状 tag: { tags: [...], values: { "<标签id>": { ... } } }；标签定义（/tags/<id>）直接包含结构化 fields 数组（无 /tags/<id>/fields 子路径）。查表列表请用 db_list。',
     parameters: {
       type: 'object',
       properties: {
@@ -324,7 +516,8 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
   })
   registerDbTool({
     name: 'db_update',
-    description: '按表结构 schema 的可写字段更新已有记录，支持单条与批量两种模式：1）单条更新：path 为 /<表>/<id>，属性对象传在 fields 中，可选传 content 整篇覆写正文（也可只传 content 单独覆写正文）；2）批量更新：path 为表路径 /<表>（如 /pages），传 view_id（视图 id 或名称）、ids、filter、q 之一配合 fields 统一打补丁，或传 updates=[{id, fields}] 逐条异构更新；可先传 dry_run=true 预览命中条数。标签 tag 统一按标签 id 分组写 values：{tags:["tag-2"],values:{"tag-2":{导演:"查泽雷"}}}（支持直接传对象或 JSON 字符串，含 + / - 等符号键名均可）；省略 tags 则合并更新当前已贴标签的属性，不撕掉其它标签。新建用 db_create，局部改正文用 db_content。',
+    description:
+      '按表结构 schema 的可写字段更新已有记录，支持单条与批量两种模式：1）单条更新：path 为 /<表>/<id>，属性对象传在 fields 中，可选传 content 整篇覆写正文（也可只传 content 单独覆写正文）；2）批量更新：path 为表路径 /<表>（如 /pages），传 view_id（视图 id 或名称）、ids、filter、q 之一配合 fields 统一打补丁，或传 updates=[{id, fields}] 逐条异构更新；可先传 dry_run=true 预览命中条数。标签 tag 统一按标签 id 分组写 values：{tags:["tag-2"],values:{"tag-2":{导演:"查泽雷"}}}（支持直接传对象或 JSON 字符串，含 + / - 等符号键名均可）；省略 tags 则合并更新当前已贴标签的属性，不撕掉其它标签。成功返回 {ok, path}（带标签时附带 tag，有丢弃/忽略字段时附带 warnings，有返回值时带 result）。新建用 db_create，局部改正文用 db_content。',
     parameters: {
       type: 'object',
       properties: {
@@ -332,7 +525,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
         fields: {
           type: 'object',
           description:
-            '要更新的字段对象（单条模式传 content 时可省略）。标签写 tag：{tag:{tags:["tag-2"],values:{"tag-2":{导演:"查泽雷"}}}}（支持对象或 JSON 字符串）。省略 tags 只改属性，不撕掉其它标签。',
+            '要更新的字段对象（单条模式传 content 时可省略）。标签写 tag：{tag:{tags:["tag-2"],values:{"tag-2":{导演:"查泽雷"}}}}（支持对象或 JSON 字符串）。省略 tags 只合并当前已贴标签的属性，不撕掉其它标签。',
         },
         content: {
           type: 'string',
@@ -349,7 +542,8 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
         },
         filter: {
           type: 'object',
-          description: '可选（批量模式）：按列等值过滤命中记录',
+          description:
+            '可选（批量模式）：按列等值过滤命中记录（业务表筛标签用 { tag: "<标签id>" } 或 { "tag::<标签id>::<字段key>": 值 }；tagId 仅用于 /tags）',
         },
         q: {
           type: 'string',
@@ -406,7 +600,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
             dryRun: args.dry_run === true,
             maxRecords: args.max_records != null ? Number(args.max_records) : undefined,
           }),
-        ).then((body) => agentDbCompact.write(body))
+        ).then((body) => formatWriteResult(body, target))
       }
       const payload = (args.fields && typeof args.fields === 'object' && !Array.isArray(args.fields)
         ? args.fields
@@ -422,12 +616,13 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
           await db.editContent(target, { command: 'write', value: args.content as string })
         }
         return updated
-      }).then((body) => agentDbCompact.write(body))
+      }).then((body) => formatWriteResult(body, target, hasFields ? [payload] : undefined))
     },
   })
   registerDbTool({
     name: 'db_create',
-    description: '在已登记且允许新建的表中新增记录。路径为 /<表>，传 records 非空对象数组；记录内可直接附带正文（字段名 content）及标签 tag（支持对象 {tags:["tag-2"],values:{"tag-2":{...}}} 或 JSON 字符串，含 + / - 等符号键名均可一步写入）。成功返回 {ok, path, ids}（单条带标签时附带 tag）。能否新建看 db_stat 的 caps。新建标签用 db_create path=/tags records=[{title}]。',
+    description:
+      '在已登记且允许新建的表中新增记录。路径为 /<表>，传 records 非空对象数组；记录内可直接附带正文（字段名 content）及标签 tag（统一分组形状 {tags:["tag-2"],values:{"tag-2":{...}}}，支持对象或 JSON 字符串，含 + / - 等符号键名均可一步写入）。成功返回 {ok, path, ids}（单条带标签附带 tag，多条带标签附带 tags:[{id,tag}]，有丢弃/忽略字段时附带 warnings）。能否新建看 db_stat 的 caps。新建标签用 db_create path=/tags records=[{title}]。',
     parameters: {
       type: 'object',
       properties: {
@@ -435,7 +630,8 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
         records: {
           type: 'array',
           items: { type: 'object' },
-          description: '要创建的记录（非空对象数组），按 schema 可写字段给初值；正文用 content 字段，标签 tag 支持对象或 JSON 字符串',
+          description:
+            '要创建的记录（非空对象数组），按 schema 可写字段给初值；正文用 content 字段，标签 tag 统一用分组形状 {tags:["tag-2"],values:{"tag-2":{...}}}（支持对象或 JSON 字符串）',
         },
         scope: {
           type: 'string',
@@ -446,14 +642,16 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
       required: ['path', 'records'],
     },
     annotations: { readOnly: false },
-    execute: (args) =>
-      withInspectorReveal(ctx, String(args.path), () =>
-        db.create(String(args.path), asCreateRecords(args), {
+    execute: (args) => {
+      const target = String(args.path)
+      const records = asCreateRecords(args)
+      const requestedPayloads = records.filter((item): item is Record<string, unknown> => isPlainRecord(item))
+      return withInspectorReveal(ctx, target, () =>
+        db.create(target, records, {
           scope: (args.scope as 'personal' | 'workspace' | 'shared' | 'local' | undefined) ?? 'personal',
         }),
-      ).then(
-        (body) => agentDbCompact.write(body),
-      ),
+      ).then((body) => formatWriteResult(body, target, requestedPayloads))
+    },
   })
   registerDbTool({
     name: 'db_delete',
