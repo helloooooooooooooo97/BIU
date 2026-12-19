@@ -49,18 +49,54 @@ export interface ToolRequest {
 
 export type ToolGuard = (req: ToolRequest, signal?: AbortSignal) => ToolRequest | Promise<ToolRequest>
 
-/** 极简=底座两工具；文件=文件系统 db_*；标准=全部。旧创造配置并入标准。 */
-const AGENT_TOOL_MODES = ['minimal', 'file', 'standard'] as const
+/**
+ * 极简=底座两工具；文件=文件系统 db_*；计划=只读调研（禁止一切写入，先出方案待用户批准）；标准=全部。
+ * 旧创造配置并入标准。
+ */
+export const AGENT_TOOL_MODES = ['minimal', 'file', 'plan', 'standard'] as const
 export type AgentToolMode = (typeof AGENT_TOOL_MODES)[number]
 
 export function isAgentToolMode(value: unknown): value is AgentToolMode {
-  return value === 'minimal' || value === 'file' || value === 'standard'
+  return value === 'minimal' || value === 'file' || value === 'plan' || value === 'standard'
 }
 
 export function normalizeAgentMode(value: unknown, fallback: AgentToolMode = 'standard'): AgentToolMode {
-  if (value === 'minimal' || value === 'file') return value
+  if (value === 'minimal' || value === 'file' || value === 'plan') return value
   if (value === 'standard' || value === 'create') return 'standard'
   return fallback
+}
+
+/**
+ * Plan Mode 下始终可见/可调用的内置只读工具（即使工具本身未显式声明 annotations）。
+ * `str_replace_editor` 只在 `command === 'view'` 时放行，见 {@link isPlanModeAllowed}。
+ */
+export const PLAN_MODE_READ_TOOL_NAMES = [
+  'db_list',
+  'db_read',
+  'db_stat',
+  'fs_read',
+  'fs_list',
+  'fs_search',
+  'clock_now',
+  'job_list',
+  'lsp_hover',
+  'web_search',
+  'web_fetch',
+] as const
+
+/** Plan Mode 下允许的会话控制类工具（只改会话元状态，不改工作区数据）。 */
+export const PLAN_MODE_CONTROL_TOOL_NAMES = ['goal_complete', 'goal_blocked'] as const
+
+const PLAN_MODE_CONTROL_PREFIXES = ['context_compact_'] as const
+
+export function planModeDenial(name: string): string {
+  return (
+    `Plan Mode: "${name}" would modify state and is blocked. ` +
+    'You are in read-only Plan Mode — only read/inspect tools may run. ' +
+    'Do NOT retry mutating tools. Finish your investigation, then present a concrete step-by-step plan ' +
+    '(files/pages to change, commands to run, risks) and ask the user to approve it; ' +
+    'the user will switch out of Plan Mode to let you execute.'
+  )
 }
 
 export const MINIMAL_TOOL_NAMES = ['bash', 'str_replace_editor'] as const
@@ -302,11 +338,40 @@ export class ToolsService extends Service {
     await Promise.all([...ids].map((pluginId) => this.canCurrentTenantAccessPluginAsync(pluginId)))
   }
 
+  /** 当前回合生效的工具模式（会话策略优先，其次账号全局模式）。 */
+  activeMode(): AgentToolMode {
+    return toolPolicyStorage.getStore()?.mode ?? this.getMode()
+  }
+
+  /** Plan Mode 可见性：只暴露可能只读的工具（静态只读标注、内置只读白名单、动态标注待 invoke 时判定）。 */
+  private visibleInPlanMode(name: string): boolean {
+    const canonical = this.resolveName(name)
+    if ((PLAN_MODE_READ_TOOL_NAMES as readonly string[]).includes(canonical)) return true
+    if ((PLAN_MODE_CONTROL_TOOL_NAMES as readonly string[]).includes(canonical)) return true
+    if (PLAN_MODE_CONTROL_PREFIXES.some((prefix) => canonical.startsWith(prefix))) return true
+    if (canonical === 'str_replace_editor') return true
+    const raw = this.tools.get(canonical)?.annotations
+    if (typeof raw === 'function') return true
+    return raw?.readOnly === true
+  }
+
+  /** Plan Mode 调用期判定：只有本次参数下确定只读的调用才允许执行。 */
+  isPlanModeAllowed(name: string, args: Record<string, unknown> = {}): boolean {
+    const canonical = this.resolveName(name)
+    if (canonical === 'str_replace_editor') return args.command === 'view'
+    if ((PLAN_MODE_CONTROL_TOOL_NAMES as readonly string[]).includes(canonical)) return true
+    if (PLAN_MODE_CONTROL_PREFIXES.some((prefix) => canonical.startsWith(prefix))) return true
+    const ann = this.annotationsOf(canonical, args)
+    if ((PLAN_MODE_READ_TOOL_NAMES as readonly string[]).includes(canonical)) return ann.readOnly !== false
+    return ann.readOnly === true && ann.destructive !== true
+  }
+
   private visibleByPolicy(name: string) {
     const policy = toolPolicyStorage.getStore()
     const mode = policy?.mode ?? this.getMode()
     const pinnedExtras = this.pinnedExtrasMap.get() ?? []
     if (mode === 'standard') return true
+    if (mode === 'plan') return this.visibleInPlanMode(name)
     if (this.originOf(name) === 'store') return false
     if (mode === 'file') return (FILE_TOOL_NAMES as readonly string[]).includes(name)
     if ((MINIMAL_TOOL_NAMES as readonly string[]).includes(name)) return true
@@ -525,6 +590,14 @@ export class ToolsService extends Service {
     }
   }
 
+  /**
+   * 公开的工具标注查询（供审批引擎 / guard 按 readOnly / destructive / idempotent 动态决策）。
+   * 未注册或未标注的工具返回 `{}`；动态标注求值失败时保守返回 `{ readOnly: false }`。
+   */
+  getAnnotations(name: string, args: Record<string, unknown> = {}): ToolAnnotations {
+    return this.annotationsOf(name, isPlainObject(args) ? args : {})
+  }
+
   /** 显式只读判定：优先读 annotations.readOnly，未显式标注时回退到 executionMode === 'parallel'。 */
   isReadOnly(name: string, args: Record<string, unknown> = {}): boolean {
     const ann = this.annotationsOf(name, args)
@@ -553,11 +626,29 @@ export class ToolsService extends Service {
     const resolved = this.resolveName(name)
     if (signal.aborted) throw new Error('cancelled')
     if (!(await this.visibleAsync(resolved))) {
-      const mode = toolPolicyStorage.getStore()?.mode ?? this.getMode()
+      const mode = this.activeMode()
+      if (
+        mode === 'plan' &&
+        this.tools.has(resolved) &&
+        (await this.canCurrentTenantAccessPluginAsync(this.pluginIds.get(resolved)))
+      ) {
+        const deny = planModeDenial(resolved)
+        if (this.hasPostExecuteListeners()) {
+          this.emitPostExecute({ name: resolved, ok: false, detail: deny })
+        }
+        throw new Error(deny)
+      }
       throw new Error(`tool not available in ${mode} mode: ${resolved}`)
     }
     if (!isPlainObject(args)) {
       throw new Error(`invalid arguments for ${resolved}: expected JSON object`)
+    }
+    if (this.activeMode() === 'plan' && !this.isPlanModeAllowed(resolved, args)) {
+      const deny = planModeDenial(resolved)
+      if (this.hasPostExecuteListeners()) {
+        this.emitPostExecute({ name: resolved, ok: false, detail: deny })
+      }
+      throw new Error(deny)
     }
     let req: ToolRequest = { name: resolved, args }
     for (const guard of this.guards) req = await raceAbort(signal, Promise.resolve(guard(req, signal)))

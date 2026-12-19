@@ -23,6 +23,8 @@ export interface AgentHandle {
   agentId: string
   send(text: string, opts?: AgentSendOptions): Promise<AgentTurn>
   inject(text: string, opts?: AgentSendOptions): void
+  /** 回合进行中在步间纠偏（不 abort）；空闲时退化为 send。 */
+  steer?(text: string, opts?: AgentSendOptions): void
   /** 空回车：abort 当前回合，立刻 kick/claim 队列（需至少一条 wake） */
   flush(opts?: { wait?: boolean }): Promise<{ flushed: boolean }>
   cancel(): void
@@ -65,6 +67,11 @@ export interface PostStepReq {
   config?: SessionConfig
 }
 
+export interface AgentRunOptions {
+  /** 步与步之间调用：原子领走回合中到达的 steer（及无 wake 排队的 inject），按入队顺序返回。 */
+  drainMidTurn?: () => ClaimedInput[]
+}
+
 export interface AgentRunner {
-  run(claimed: ClaimedInput[]): Promise<AgentTurn>
+  run(claimed: ClaimedInput[], opts?: AgentRunOptions): Promise<AgentTurn>
 }

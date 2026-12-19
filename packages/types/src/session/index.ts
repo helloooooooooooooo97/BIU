@@ -14,7 +14,10 @@ export { isSessionCompactPoint, sessionCompactSummaryText } from './compact-poin
 export { formatLiveUiContext, sanitizeLiveUiContext, type LiveUiContext } from './live-ui-context.ts'
 export const SESSION_FORMAT_VERSION = 1
 
-export type InboxKind = 'wake' | 'inject'
+/**
+ * wake：触发回合；inject：并入下一回合；steer：回合进行中在步间注入（不打断）。
+ */
+export type InboxKind = 'wake' | 'inject' | 'steer'
 
 /** 谁写入这条 user/message：真人用户，或其它 agent（如 Live 派工）。缺省按 user。 */
 export type MessageSender =
@@ -324,7 +327,7 @@ export interface SessionConfig {
   provider?: 'deepseek' | 'openai' | 'anthropic'
   model?: string
   systemPrompt?: string
-  agentMode?: 'standard' | 'minimal' | 'file'
+  agentMode?: 'standard' | 'minimal' | 'file' | 'plan'
   /** /goal 挂上的会话目标；与极简/标准/数据无关。未完成前自动续跑。 */
   goal?: SessionGoal
   /** 极简模式下常驻额外工具 */
@@ -517,7 +520,7 @@ export function normalizeSessionConfig(value: unknown): SessionConfig | undefine
   if (raw.provider === 'deepseek' || raw.provider === 'openai' || raw.provider === 'anthropic') next.provider = raw.provider
   if (typeof raw.model === 'string' && raw.model.trim()) next.model = raw.model.trim()
   if (typeof raw.systemPrompt === 'string') next.systemPrompt = raw.systemPrompt
-  if (raw.agentMode === 'minimal' || raw.agentMode === 'file') next.agentMode = raw.agentMode
+  if (raw.agentMode === 'minimal' || raw.agentMode === 'file' || raw.agentMode === 'plan') next.agentMode = raw.agentMode
   if (raw.agentMode === 'standard' || raw.agentMode === 'create') next.agentMode = 'standard'
   const goal = normalizeSessionGoal(raw.goal)
   if (goal) next.goal = goal
@@ -635,7 +638,7 @@ export function mergeSessionConfig(
     else next.systemPrompt = String(patch.systemPrompt)
   }
   const rawMode: string | undefined = patch.agentMode
-  if (rawMode === 'minimal' || rawMode === 'file') next.agentMode = rawMode
+  if (rawMode === 'minimal' || rawMode === 'file' || rawMode === 'plan') next.agentMode = rawMode
   if (rawMode === 'standard' || rawMode === 'create') next.agentMode = 'standard'
   if ('goal' in patch) {
     if (patch.goal == null) delete next.goal

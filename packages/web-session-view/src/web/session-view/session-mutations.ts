@@ -19,6 +19,7 @@ import {
   sessionsEqual,
   type ApprovalItem,
   type ApprovalMode,
+  type ApprovalScope,
   type SessionListItem,
   type SessionViewState,
 } from '../session-state-helpers.ts'
@@ -116,8 +117,8 @@ export class SessionMutationsController {
     this.host.replace({ approvalMode })
   }
 
-  async decideApproval(id: string, allow: boolean) {
-    await postApprovalDecisionApi(id, allow)
+  async decideApproval(id: string, allow: boolean, opts?: { scope?: ApprovalScope; pattern?: string }) {
+    await postApprovalDecisionApi(id, allow, opts)
     this.removeApproval(id)
   }
 

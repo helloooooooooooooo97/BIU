@@ -11,7 +11,7 @@ import {
   APICallError, InvalidResponseDataError, TypeValidationError,
   generateText, jsonSchema, streamText, tool,
   type FilePart, type JSONSchema7, type JSONValue, type LanguageModel, type LanguageModelUsage,
-  type ModelMessage, type TextPart, type ToolCallPart, type ToolResultPart, type ToolSet,
+  type ModelMessage, type SystemModelMessage, type TextPart, type ToolCallPart, type ToolResultPart, type ToolSet,
 } from 'ai'
 
 type Protocol = 'openai-compat' | 'anthropic'
@@ -19,7 +19,15 @@ type ToolResultOutput = ToolResultPart['output']
 type JsonObject = { [key: string]: JSONValue | undefined }
 
 export type ChatProvider = 'deepseek' | 'openai' | 'anthropic'
-export type LlmErrorKind = 'cancel' | 'images' | 'orphan-tools' | 'fatal'
+export type LlmErrorKind =
+  | 'cancel'
+  | 'images'
+  | 'orphan-tools'
+  | 'rate-limit'
+  | 'overloaded'
+  | 'transient'
+  | 'context-overflow'
+  | 'fatal'
 export type LlmContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
 export type LlmMessageContent = string | LlmContentPart[] | null
 export type LlmProbeResult = { ok: boolean; latencyMs: number; detail: string }
@@ -50,6 +58,23 @@ export interface ChatOptions {
   onToolDelta?: (call: { id: string; name: string; arguments: string }) => void | Promise<void>
   firstByteTimeoutMs?: number
   idleTimeoutMs?: number
+  /** 可重试错误（限流 / 过载 / 瞬时网络）最大重试次数；默认 `DEFAULT_LLM_MAX_RETRIES`，设 0 关闭。 */
+  maxRetries?: number
+  /** 指数退避基准延迟（ms），默认 `DEFAULT_LLM_RETRY_BASE_DELAY_MS`。 */
+  retryBaseDelayMs?: number
+  /** 单次退避上限（ms），默认 `DEFAULT_LLM_RETRY_MAX_DELAY_MS`。 */
+  retryMaxDelayMs?: number
+  /** 每次退避重试前回调（可用于 UI 提示「限流，N 秒后重试」）。 */
+  onRetry?: (info: LlmRetryInfo) => void | Promise<void>
+}
+
+export interface LlmRetryInfo {
+  /** 即将进行的第几次重试（从 1 开始）。 */
+  attempt: number
+  maxRetries: number
+  kind: LlmErrorKind
+  delayMs: number
+  error: unknown
 }
 
 export interface LlmClient {
@@ -61,6 +86,12 @@ export const DEEPSEEK_VISION_MODEL = 'deepseek-v4-flash-vision-exp'
 export const DEFAULT_LLM_FIRST_BYTE_TIMEOUT_MS = 120_000
 export const DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS = 90_000
 export const DEFAULT_LLM_PROBE_TIMEOUT_MS = 15_000
+/** 限流 / 过载 / 瞬时网络错误的默认最大重试次数（不含首次请求）。 */
+export const DEFAULT_LLM_MAX_RETRIES = 3
+export const DEFAULT_LLM_RETRY_BASE_DELAY_MS = 1_000
+export const DEFAULT_LLM_RETRY_MAX_DELAY_MS = 30_000
+/** 服务端 Retry-After 的采纳上限，避免一个超长 Retry-After 把回合挂死。 */
+export const LLM_MAX_RETRY_AFTER_MS = 60_000
 
 const VISION_DATA_URL = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i
 const IMAGE_DATA_URL_PARTS = /^data:(image\/(?:png|jpeg|jpg|gif|webp));base64,([A-Za-z0-9+/=\s]+)$/i
@@ -331,6 +362,91 @@ function extractApiErrorDetail(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/**
+ * chatWithModel 抛出的结构化错误：message 与旧版 `new Error(detail)` 保持一致（`String(err)` 仍是 `Error: ...`），
+ * 额外保留 HTTP 状态码 / Retry-After / 底层网络错误码，供 classifyLlmError 与退避重试精确判断。
+ */
+export class LlmCallError extends Error {
+  readonly statusCode?: number
+  readonly retryAfterMs?: number
+  readonly code?: string
+
+  constructor(message: string, opts: { statusCode?: number; retryAfterMs?: number; code?: string; cause?: unknown } = {}) {
+    super(message, opts.cause !== undefined ? { cause: opts.cause } : undefined)
+    if (opts.statusCode !== undefined) this.statusCode = opts.statusCode
+    if (opts.retryAfterMs !== undefined) this.retryAfterMs = opts.retryAfterMs
+    if (opts.code !== undefined) this.code = opts.code
+  }
+}
+
+function headerValue(headers: Record<string, string | undefined> | undefined, name: string): string | undefined {
+  if (!headers) return undefined
+  const direct = headers[name]
+  if (direct !== undefined) return direct
+  const lower = name.toLowerCase()
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === lower) return value
+  }
+  return undefined
+}
+
+/** 解析 `retry-after-ms` / `retry-after`（秒数或 HTTP 日期）。无效或缺失返回 undefined。 */
+export function parseRetryAfterMs(
+  headers: Record<string, string | undefined> | undefined,
+  now: number = Date.now(),
+): number | undefined {
+  const ms = headerValue(headers, 'retry-after-ms')?.trim()
+  if (ms && /^\d+(?:\.\d+)?$/.test(ms)) return Math.max(0, Math.round(Number(ms)))
+  const raw = headerValue(headers, 'retry-after')?.trim()
+  if (!raw) return undefined
+  if (/^\d+(?:\.\d+)?$/.test(raw)) return Math.max(0, Math.round(Number(raw) * 1000))
+  const at = Date.parse(raw)
+  if (!Number.isFinite(at)) return undefined
+  return Math.max(0, at - now)
+}
+
+function numericStatus(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599 ? value : undefined
+}
+
+/** 沿 error → cause 链找第一个满足条件的字段（最多 5 层，防环）。 */
+function findInCauseChain<T>(error: unknown, pick: (e: Record<string, unknown>) => T | undefined): T | undefined {
+  let current: unknown = error
+  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth += 1) {
+    const hit = pick(current as Record<string, unknown>)
+    if (hit !== undefined) return hit
+    current = (current as { cause?: unknown }).cause
+  }
+  return undefined
+}
+
+function llmErrorStatus(error: unknown): number | undefined {
+  return findInCauseChain(error, (e) => numericStatus(e.statusCode) ?? numericStatus(e.status))
+}
+
+function llmErrorCode(error: unknown): string | undefined {
+  return findInCauseChain(error, (e) => (typeof e.code === 'string' && /^[A-Z][A-Z0-9_]+$/.test(e.code) ? e.code : undefined))
+}
+
+/** 把 SDK / fetch 原始错误规整成 LlmCallError（保留 statusCode / Retry-After / 网络错误码）。 */
+export function toLlmCallError(error: unknown): LlmCallError {
+  if (error instanceof LlmCallError) return error
+  const inner = (error as { lastError?: unknown } | null)?.lastError ?? error // AI SDK RetryError
+  let message = extractApiErrorDetail(inner)
+  const statusCode = llmErrorStatus(inner)
+  const code = llmErrorCode(inner)
+  if (code && !message.includes(code)) message = `${message} (${code})`
+  const retryAfterMs = APICallError.isInstance(inner)
+    ? parseRetryAfterMs(inner.responseHeaders as Record<string, string | undefined> | undefined)
+    : undefined
+  return new LlmCallError(message, {
+    ...(statusCode !== undefined ? { statusCode } : {}),
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    ...(code !== undefined ? { code } : {}),
+    cause: error,
+  })
+}
+
 function createSdkModel(config: LlmConfig, modelId: string, fetchFn: typeof fetch): LanguageModel {
   const baseURL = resolveSdkBaseUrl(config)
   if (config.provider === 'anthropic') return createAnthropic({ apiKey: config.apiKey, baseURL, fetch: fetchFn })(modelId)
@@ -431,12 +547,123 @@ export function omitImageContent(messages: LlmMessage[]): LlmMessage[] {
   })
 }
 
+const LLM_QUOTA_EXHAUSTED = /insufficient_quota|exceeded your current quota|insufficient[ _]balance|billing (?:hard )?limit|余额不足/i
+const LLM_RATE_LIMIT = /rate[ _-]?limit|too many requests|tokens per min|requests per min|\b(?:TPM|RPM)\b|\b(?:HTTP|status|code)\s*:?\s*429\b|请求过于频繁|限流/i
+const LLM_CONTEXT_OVERFLOW =
+  /context[_ ]length[_ ]exceeded|maximum context length|context (?:window|length) (?:is )?(?:exceeded|too long|limit)|exceeds? (?:the )?(?:model'?s? )?(?:maximum )?context|prompt is too long|input (?:is )?too long|too many input tokens|(?:input|prompt) token count .*exceeds|exceeds? the (?:maximum|max)(?: number of)? (?:allowed )?(?:input )?tokens|reduce the length of the (?:messages|prompt|input)|上下文(?:长度)?超(?:出|过)/i
+const LLM_OVERLOADED =
+  /overloaded|server is busy|service unavailable|bad gateway|temporarily unavailable|(?:over|at) capacity|\b(?:HTTP|status|code)\s*:?\s*(?:502|503|529)\b|服务器繁忙/i
+const LLM_TRANSIENT =
+  /ECONNRESET|ETIMEDOUT|ECONNABORTED|EPIPE|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ENETDOWN|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|socket hang up|fetch failed|network (?:error|connection was lost)|\bterminated\b|other side closed|premature close|stream (?:was )?(?:closed|ended|disconnected|interrupted) unexpectedly|internal server error|gateway time-?out|\b(?:HTTP|status|code)\s*:?\s*(?:500|504)\b/i
+
 export function classifyLlmError(error: unknown): LlmErrorKind {
   const detail = String(error)
   if (/cancelled|AbortError|aborted/i.test(detail)) return 'cancel'
   if (/unsupported image|invalid image|image format|uploaded an unsupported|messages\[\d+\](?:\.image|\[.image)/i.test(detail)) return 'images'
   if (/tool_calls[\s\S]*followed by tool|tool message|tool_call_id/i.test(detail)) return 'orphan-tools'
+  const status = llmErrorStatus(error)
+  // 余额 / 配额耗尽（OpenAI 429 insufficient_quota、DeepSeek 402）重试无意义。
+  if (LLM_QUOTA_EXHAUSTED.test(detail) || status === 402) return 'fatal'
+  if (status === 429) return 'rate-limit'
+  if (status === 413 || LLM_CONTEXT_OVERFLOW.test(detail)) return 'context-overflow'
+  if (LLM_RATE_LIMIT.test(detail)) return 'rate-limit'
+  if (status === 502 || status === 503 || status === 529 || LLM_OVERLOADED.test(detail)) return 'overloaded'
+  if (status === 500 || status === 504 || status === 408 || LLM_TRANSIENT.test(detail)) return 'transient'
   return 'fatal'
+}
+
+const RETRYABLE_LLM_ERROR_KINDS: ReadonlySet<LlmErrorKind> = new Set(['rate-limit', 'overloaded', 'transient'])
+
+export const isRetryableLlmErrorKind = (kind: LlmErrorKind): boolean => RETRYABLE_LLM_ERROR_KINDS.has(kind)
+
+/** 从错误（含 cause 链）里取服务端建议的 Retry-After（ms）。 */
+export function llmRetryAfterMs(error: unknown): number | undefined {
+  return findInCauseChain(error, (e) => {
+    if (typeof e.retryAfterMs === 'number' && Number.isFinite(e.retryAfterMs) && e.retryAfterMs >= 0) return e.retryAfterMs
+    if (APICallError.isInstance(e)) return parseRetryAfterMs(e.responseHeaders as Record<string, string | undefined> | undefined)
+    return undefined
+  })
+}
+
+/**
+ * 第 `attempt`（0 起）次重试前的等待时长：
+ * - 服务端给了 Retry-After：直接采纳（夹到 `LLM_MAX_RETRY_AFTER_MS`）；
+ * - 否则指数退避 `base * 2^attempt`（夹到 maxDelay）+ equal jitter（[50%, 100%]），打散并发客户端的重试风暴。
+ */
+export function computeLlmRetryDelayMs(
+  attempt: number,
+  opts: { baseDelayMs?: number; maxDelayMs?: number; retryAfterMs?: number; random?: () => number } = {},
+): number {
+  if (opts.retryAfterMs !== undefined && Number.isFinite(opts.retryAfterMs) && opts.retryAfterMs >= 0) {
+    return Math.min(Math.round(opts.retryAfterMs), LLM_MAX_RETRY_AFTER_MS)
+  }
+  const base = Math.max(0, opts.baseDelayMs ?? DEFAULT_LLM_RETRY_BASE_DELAY_MS)
+  const cap = Math.max(0, opts.maxDelayMs ?? DEFAULT_LLM_RETRY_MAX_DELAY_MS)
+  const exp = Math.min(cap, base * 2 ** Math.max(0, attempt))
+  const random = opts.random ?? Math.random
+  return Math.round(exp / 2 + (exp / 2) * Math.min(1, Math.max(0, random())))
+}
+
+/** 可被 AbortSignal 打断的 sleep；打断时抛 `cancelled`（classifyLlmError → 'cancel'）。 */
+export function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new Error('cancelled'))
+  if (ms <= 0) return Promise.resolve()
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new Error('cancelled'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+export interface LlmRetryOptions {
+  signal?: AbortSignal
+  maxRetries?: number
+  baseDelayMs?: number
+  maxDelayMs?: number
+  /** 返回 false 时不再重试（例如本次尝试已经向调用方推送过增量输出）。 */
+  canRetry?: (error: unknown, kind: LlmErrorKind) => boolean
+  onRetry?: (info: LlmRetryInfo) => void | Promise<void>
+  /** 测试注入。 */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  random?: () => number
+}
+
+export function resolveLlmMaxRetries(override?: number): number {
+  return override !== undefined && Number.isFinite(override) && override >= 0
+    ? Math.min(Math.floor(override), 10)
+    : DEFAULT_LLM_MAX_RETRIES
+}
+
+/** 对限流 / 过载 / 瞬时网络错误做有界指数退避重试；取消、致命错误、上下文溢出等直接抛出。 */
+export async function withLlmRetry<T>(run: (attempt: number) => Promise<T>, opts: LlmRetryOptions = {}): Promise<T> {
+  const maxRetries = resolveLlmMaxRetries(opts.maxRetries)
+  const sleep = opts.sleep ?? sleepWithAbort
+  for (let attempt = 0; ; attempt += 1) {
+    if (opts.signal?.aborted) throw new Error('cancelled')
+    try {
+      return await run(attempt)
+    } catch (error) {
+      if (opts.signal?.aborted) throw new Error('cancelled')
+      const kind = classifyLlmError(error)
+      if (attempt >= maxRetries || !isRetryableLlmErrorKind(kind) || opts.canRetry?.(error, kind) === false) throw error
+      const delayMs = computeLlmRetryDelayMs(attempt, {
+        ...(opts.baseDelayMs !== undefined ? { baseDelayMs: opts.baseDelayMs } : {}),
+        ...(opts.maxDelayMs !== undefined ? { maxDelayMs: opts.maxDelayMs } : {}),
+        ...(opts.random ? { random: opts.random } : {}),
+        retryAfterMs: llmRetryAfterMs(error),
+      })
+      try {
+        await opts.onRetry?.({ attempt: attempt + 1, maxRetries, kind, delayMs, error })
+      } catch { /* 提示回调失败不影响重试 */ }
+      await sleep(delayMs, opts.signal)
+    }
+  }
 }
 
 export function messageEventSeqs(message: LlmMessage): number[] {
@@ -587,7 +814,41 @@ function toSdkToolResultOutput(content: LlmMessageContent | undefined, protocol:
   return items.length ? { type: 'content', value: items } : { type: 'text', value: '' }
 }
 
-function toSdkPrompt(messages: LlmMessage[], protocol: Protocol): { instructions?: string; messages: ModelMessage[] } {
+/** Anthropic 显式 prompt cache 断点（ephemeral，5 分钟 TTL）。 */
+export const ANTHROPIC_CACHE_BREAKPOINT = { anthropic: { cacheControl: { type: 'ephemeral' } } } as const
+
+type SdkInstructions = string | SystemModelMessage | SystemModelMessage[]
+
+function modelMessageHasContent(message: ModelMessage): boolean {
+  const content = (message as { content: unknown }).content
+  if (typeof content === 'string') return content.trim().length > 0
+  return Array.isArray(content) && content.some((part) => {
+    const p = part as { type?: string; text?: string }
+    return p.type !== 'text' || Boolean(p.text?.trim())
+  })
+}
+
+/**
+ * Anthropic 前缀缓存：系统提示（末尾一条 system）+ 对话尾部检查点各打一个 ephemeral 断点（共 2 个，低于上限 4）。
+ * 下一步请求的前缀与本步尾部断点重合，Anthropic 会在新断点向前回溯命中上一步写入的缓存。
+ * 空文本块不能挂 cache_control，跳过。OpenAI 兼容 / DeepSeek 走服务端自动前缀缓存，不动。
+ */
+function applyAnthropicCacheBreakpoints(systemParts: string[], out: ModelMessage[]): SdkInstructions | undefined {
+  for (let i = out.length - 1; i >= 0; i -= 1) {
+    const message = out[i]!
+    if (!modelMessageHasContent(message)) continue
+    out[i] = { ...message, providerOptions: { ...(message.providerOptions ?? {}), ...ANTHROPIC_CACHE_BREAKPOINT } } as ModelMessage
+    break
+  }
+  if (!systemParts.length) return undefined
+  return systemParts.map((content, index): SystemModelMessage => (
+    index === systemParts.length - 1
+      ? { role: 'system', content, providerOptions: { ...ANTHROPIC_CACHE_BREAKPOINT } }
+      : { role: 'system', content }
+  ))
+}
+
+function toSdkPrompt(messages: LlmMessage[], protocol: Protocol): { instructions?: SdkInstructions; messages: ModelMessage[] } {
   const systemParts: string[] = []
   const out: ModelMessage[] = []
   const toolNameById = new Map<string, string>()
@@ -629,8 +890,13 @@ function toSdkPrompt(messages: LlmMessage[], protocol: Protocol): { instructions
     out.push({ role: 'user', content: toSdkUserContent(m.content) })
   }
   flushTools()
+  if (!out.length) out.push({ role: 'user', content: '' })
+  if (protocol === 'anthropic') {
+    const instructions = applyAnthropicCacheBreakpoints(systemParts, out)
+    return { ...(instructions ? { instructions } : {}), messages: out }
+  }
   const instructions = systemParts.join('\n\n')
-  return { ...(instructions ? { instructions } : {}), messages: out.length ? out : [{ role: 'user', content: '' }] }
+  return { ...(instructions ? { instructions } : {}), messages: out }
 }
 
 function toSdkTools(tools: unknown[]): ToolSet | undefined {
@@ -657,6 +923,8 @@ export async function chatWithModel(
     maxOutputTokens?: number
     signal?: AbortSignal
     chatOptions?: ChatOptions
+    /** AI SDK 内置重试次数，默认 0：退避重试统一由 `withLlmRetry` 接管（可感知 Retry-After / 增量是否已推送）。 */
+    sdkMaxRetries?: number
   } = {},
 ): Promise<AssistantReply> {
   const { signal, chatOptions } = opts
@@ -676,6 +944,7 @@ export async function chatWithModel(
     ...(opts.maxOutputTokens ? { maxOutputTokens: opts.maxOutputTokens } : {}),
     ...(opts.providerOptions ? { providerOptions: opts.providerOptions } : {}),
     ...(idleTimeoutMs > 0 ? { timeout: { chunkMs: idleTimeoutMs } } : {}),
+    maxRetries: opts.sdkMaxRetries ?? 0,
     abortSignal: signal,
     onError: () => {},
   })
@@ -744,11 +1013,11 @@ export async function chatWithModel(
     if (signal?.aborted) throw new Error('cancelled')
     throw error instanceof Error && /llm (?:request|stream idle) timeout/i.test(error.message)
       ? error
-      : new Error(extractApiErrorDetail(error))
+      : toLlmCallError(error)
   }
 
   if (signal?.aborted) throw new Error('cancelled')
-  if (streamError !== undefined) throw new Error(extractApiErrorDetail(streamError))
+  if (streamError !== undefined) throw toLlmCallError(streamError)
 
   const toolCalls: ToolCall[] = [...tools.values()]
     .filter((c) => c.name)
@@ -815,28 +1084,45 @@ export class LlmService extends Service {
       chat: async (messages, tools = [], signal, options) => {
         const started = performance.now()
         let ttftMs: number | undefined
-        const markFirstToken = () => { if (ttftMs === undefined) ttftMs = performance.now() - started }
+        // 本次 chat 是否已向调用方推送过增量（正文 / 推理 / 工具参数）。推送过就不能再静默重试，否则 UI 会重复渲染。
+        let committed = false
+        const markFirstToken = () => {
+          committed = true
+          if (ttftMs === undefined) ttftMs = performance.now() - started
+        }
         const hasImage = protocol === 'openai-compat' && messages.some((m) => hasImageContent(m.content))
         const modelId = config.provider === 'deepseek' && hasImage ? DEEPSEEK_VISION_MODEL : config.model
         const firstByteTimeoutMs = resolveTimeoutMs(options?.firstByteTimeoutMs, getLlmEnvConfig().firstByteTimeoutMs)
         const model = createSdkModel(config, modelId, createFirstByteFetch(firstByteTimeoutMs))
         const maxOutputTokens = resolveAnthropicMaxOutputTokens(config)
+        const providerOptions = buildSdkProviderOptions(config)
+        const chatOptions: ChatOptions = {
+          ...options,
+          onDelta: async (text) => { markFirstToken(); await options?.onDelta?.(text) },
+          onReasoningDelta: async (text) => { markFirstToken(); await options?.onReasoningDelta?.(text) },
+          onToolDelta: async (call) => { markFirstToken(); await options?.onToolDelta?.(call) },
+        }
 
         this.inFlight += 1
         try {
-          const reply = await chatWithModel(model, messages, {
-            protocol,
-            tools,
-            providerOptions: buildSdkProviderOptions(config),
-            ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
-            signal,
-            chatOptions: {
-              ...options,
-              onDelta: async (text) => { markFirstToken(); await options?.onDelta?.(text) },
-              onReasoningDelta: async (text) => { markFirstToken(); await options?.onReasoningDelta?.(text) },
-              onToolDelta: async (call) => { markFirstToken(); await options?.onToolDelta?.(call) },
+          const reply = await withLlmRetry(
+            () => chatWithModel(model, messages, {
+              protocol,
+              tools,
+              providerOptions,
+              ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+              signal,
+              chatOptions,
+            }),
+            {
+              signal,
+              maxRetries: options?.maxRetries,
+              ...(options?.retryBaseDelayMs !== undefined ? { baseDelayMs: options.retryBaseDelayMs } : {}),
+              ...(options?.retryMaxDelayMs !== undefined ? { maxDelayMs: options.retryMaxDelayMs } : {}),
+              canRetry: () => !committed,
+              ...(options?.onRetry ? { onRetry: options.onRetry } : {}),
             },
-          })
+          )
           recordMetric({
             ...(ttftMs !== undefined ? { ttftMs } : {}),
             totalMs: performance.now() - started,

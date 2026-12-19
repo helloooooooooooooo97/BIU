@@ -362,8 +362,11 @@ html.dark .chat-config-banner-action {
   right: 12px;
   bottom: 8px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
+  max-width: calc(100% - 24px);
 }
 
 .dock-approval-mark {

@@ -1,8 +1,8 @@
 import { memo, useEffect, useRef } from 'react'
-import { ArrowUpIcon, PlusIcon } from '@heroicons/react/16/solid'
+import { ArrowUpIcon, ForwardIcon, PlusIcon, QueueListIcon } from '@heroicons/react/16/solid'
 import type { InboxQueueItem } from '@biu/web-session-view'
 import { ImageThumbs } from './image-thumbs.tsx'
-import type { PendingImage, SlashState, ToolCatalogItem } from './composer-helpers.ts'
+import type { ComposerSendMode, PendingImage, SlashState, ToolCatalogItem } from './composer-helpers.ts'
 import { useT } from '@biu/public-i18n/react'
 import { CHAT_I18N_NS } from './locales/index.ts'
 
@@ -134,16 +134,49 @@ export const ComposerSubmitButtons = memo(function ComposerSubmitButtons({
   pending,
   canSubmit,
   inbox,
+  sendMode = 'steer',
+  onSendModeChange,
   onCancel,
 }: {
   pending: boolean
   canSubmit: boolean
   inbox: InboxQueueItem[]
+  sendMode?: ComposerSendMode
+  onSendModeChange?: (mode: ComposerSendMode) => void
   onCancel: () => void
 }) {
   const t = useT(CHAT_I18N_NS)
+  const steering = pending && sendMode === 'steer'
+  const submitLabel = !pending
+    ? t('composer.send')
+    : steering
+      ? t('composer.steer')
+      : inbox.some((item) => item.kind === 'wake')
+        ? t('composer.queueInject')
+        : t('composer.queue')
+  const nextMode: ComposerSendMode = sendMode === 'steer' ? 'queue' : 'steer'
+  const modeLabel = sendMode === 'steer' ? t('composer.steerModeOn') : t('composer.queueModeOn')
   return (
     <>
+      {pending && onSendModeChange ? (
+        <button
+          type="button"
+          className={`composer-send-mode is-${sendMode}`}
+          data-testid="composer-send-mode"
+          data-send-mode={sendMode}
+          title={modeLabel}
+          aria-label={modeLabel}
+          aria-pressed={sendMode === 'steer'}
+          onClick={() => onSendModeChange(nextMode)}
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          {sendMode === 'steer' ? (
+            <ForwardIcon className="size-4" aria-hidden />
+          ) : (
+            <QueueListIcon className="size-4" aria-hidden />
+          )}
+        </button>
+      ) : null}
       {pending ? (
         <button
           type="button"
@@ -160,8 +193,9 @@ export const ComposerSubmitButtons = memo(function ComposerSubmitButtons({
         type="submit"
         className="composer-send"
         disabled={!canSubmit}
-        aria-label={pending ? t('composer.queue') : t('composer.send')}
-        title={pending ? (inbox.some((item) => item.kind === 'wake') ? t('composer.queueInject') : t('composer.queue')) : t('composer.send')}
+        aria-label={submitLabel}
+        title={submitLabel}
+        data-send-kind={steering ? 'steer' : pending ? 'queue' : 'send'}
       >
         <ArrowUpIcon className="size-3.5" aria-hidden />
       </button>

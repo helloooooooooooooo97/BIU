@@ -29,6 +29,18 @@ export function formatReplyLanguageHint(locale?: string | null): string {
   return '回复语言偏好：用户当前界面语言为简体中文（zh-CN）。当用户未明确使用或指定其他语言时（包括无明确语言特征的符号/标点/数字等输入），默认使用简体中文回复；若用户使用其他语言提问，请跟随用户的语言回复。'
 }
 
+/**
+ * 动态工具可用性说明。工具名去重 + 按码点排序，使同一工具集合无论插件加载顺序如何都产出逐字节相同的文本，
+ * 保证 system 提示前缀缓存稳定。
+ */
+export function formatToolAvailabilityNote(toolNames: readonly string[], locale?: string | null): string {
+  const tools = [...new Set(toolNames.map((name) => String(name ?? '').trim()).filter(Boolean))].sort()
+  if (normalizePromptLocale(locale) === 'en-US') {
+    return `Available tools change as plugins load or unload: ${tools.join(', ') || '(none)'}. Do not call tools that are not listed.`
+  }
+  return `可用工具会随插件装卸变化：${tools.join(', ') || '（无）'}。没有的工具不要调用。`
+}
+
 export type PromptSectionSyncFn = (locale?: PromptLocale | null) => string
 export type PromptSectionAsyncFn = (locale?: PromptLocale | null) => Promise<string> | string
 
@@ -95,17 +107,17 @@ export class SystemPromptService extends Service {
     return text
   }
 
+  /**
+   * 拼装顺序按「稳定 → 易变」排列，保证提示前缀（KV / prompt cache）尽可能长期不变：
+   * 1. 静态分段（按 id 排序，内容与 locale 决定）；
+   * 2. 回复语言偏好（随 locale 固定）；
+   * 3. 动态工具可用性说明（随插件装卸变化；工具名排序去重，避免注册顺序抖动破坏缓存）；
+   * 4. live UI 上下文（最易变，放最后；AgentLoop 默认不传，挂在尾部用户消息上）。
+   */
   private finalizeParts(parts: string[], live: LiveUiContext | undefined, resolvedLocale: PromptLocale | null): string {
-    const tools = this.ctx.tools?.names() ?? []
-    if (resolvedLocale === 'en-US') {
-      parts.push(
-        `Available tools change as plugins load or unload: ${tools.join(', ') || '(none)'}. Do not call tools that are not listed.`,
-      )
-    } else {
-      parts.push(`可用工具会随插件装卸变化：${tools.join(', ') || '（无）'}。没有的工具不要调用。`)
-    }
     const languageHint = formatReplyLanguageHint(resolvedLocale)
     if (languageHint) parts.push(languageHint)
+    parts.push(formatToolAvailabilityNote(this.ctx.tools?.names() ?? [], resolvedLocale))
     const ui = formatLiveUiContext(live, resolvedLocale)
     if (ui) parts.push(ui)
     return parts.join('\n')

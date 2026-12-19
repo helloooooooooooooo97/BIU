@@ -5,7 +5,7 @@ import { defineApiContract, queryInt } from './common.ts'
 // Sessions / Agents & Approvals Contracts
 // ---------------------------------------------------------------------------
 
-const approvalModeSchema = z.enum(['auto', 'hold'])
+const approvalModeSchema = z.enum(['auto', 'accept-edits', 'hold'])
 const goalActionSchema = z.enum(['pause', 'resume', 'clear'])
 
 const sessionProjectSchema = z.looseObject({
@@ -284,6 +284,8 @@ export const SESSION_CONTRACTS = {
     path: '/api/approvals/:id',
     body: z.object({
       allow: z.boolean(),
+      scope: z.optional(z.enum(['once', 'session', 'always'])),
+      pattern: z.optional(z.string()),
     }),
     response: z.record(z.string(), z.unknown()),
   }),

@@ -974,7 +974,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     }
     const payload = raw as {
       text?: string
-      kind?: 'wake' | 'inject'
+      kind?: 'wake' | 'inject' | 'steer'
       wait?: boolean
       extraTools?: string[]
       images?: Array<{ name?: string; mime?: string; url?: string }>
@@ -1067,6 +1067,16 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       return route.send(200, {
         agentId: agent.agentId,
         queued: true,
+        inbox: ctx.agents.listInbox(agent.agentId),
+      })
+    }
+    // steer：回合进行中步间纠偏（不 abort）；空闲 / 句柄不支持时退化为普通 send，避免 steer 搁浅。
+    if (payload.kind === 'steer' && agent.steer && ctx.agents.isBusy(agent.agentId)) {
+      runWithPromptLocale(requestLocale, () => agent.steer!(text, sendOpts))
+      return route.send(200, {
+        agentId: agent.agentId,
+        queued: true,
+        busy: ctx.agents.isBusy(agent.agentId),
         inbox: ctx.agents.listInbox(agent.agentId),
       })
     }

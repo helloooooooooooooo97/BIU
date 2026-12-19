@@ -4,11 +4,13 @@ import { runWithFinally } from '@biu/web-client/async-utils'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import {
   BoltIcon,
+  ClipboardDocumentListIcon,
   CommandLineIcon,
   ExclamationCircleIcon,
   CircleStackIcon,
   ChatBubbleLeftRightIcon,
   PauseIcon,
+  PencilSquareIcon,
   Squares2X2Icon,
 } from '@heroicons/react/16/solid'
 import type { SlotProps } from '@biu/web-slots'
@@ -26,10 +28,10 @@ import { getChatConfig } from './chat-config.ts'
 import { useT } from '@biu/public-i18n/react'
 import { CHAT_I18N_NS } from './locales/index.ts'
 
-type AgentMode = 'minimal' | 'file' | 'standard'
+type AgentMode = 'minimal' | 'file' | 'plan' | 'standard'
 
 function parseAgentMode(value: unknown): AgentMode {
-  if (value === 'minimal' || value === 'file') return value
+  if (value === 'minimal' || value === 'file' || value === 'plan') return value
   return 'standard'
 }
 
@@ -199,13 +201,23 @@ export function ApprovalsRail(props: SlotProps) {
                   type="button"
                   className="rounded-full px-3 py-1 text-(length:--biu-chat-ui-font-size) text-(--biu-color-bg)"
                   style={{ background: 'var(--biu-color-text)' }}
-                  onClick={() => void sessionView.decideApproval(item.id, true)}
+                  data-testid="approval-allow-once"
+                  onClick={() => void sessionView.decideApproval(item.id, true, { scope: 'once' })}
                 >
-                  {t('approval.allow')}
+                  {t('approval.allowOnce')}
                 </button>
                 <button
                   type="button"
                   className="rounded-full border border-(--biu-color-border) px-3 py-1 text-(length:--biu-chat-ui-font-size)"
+                  data-testid="approval-allow-session"
+                  onClick={() => void sessionView.decideApproval(item.id, true, { scope: 'session' })}
+                >
+                  {t('approval.allowSession')}
+                </button>
+                <button
+                  type="button"
+                  className="rounded-full border border-(--biu-color-border) px-3 py-1 text-(length:--biu-chat-ui-font-size)"
+                  data-testid="approval-deny"
                   onClick={() => void sessionView.decideApproval(item.id, false)}
                 >
                   {t('approval.deny')}
@@ -265,6 +277,12 @@ export function ApprovalsRail(props: SlotProps) {
                 hint: t('agentMode.fileHint'),
               },
               {
+                id: 'plan',
+                label: t('agentMode.plan'),
+                icon: <ClipboardDocumentListIcon className="size-4" aria-hidden />,
+                hint: t('agentMode.planHint'),
+              },
+              {
                 id: 'standard',
                 label: t('agentMode.standard'),
                 icon: <Squares2X2Icon className="size-4" aria-hidden />,
@@ -274,7 +292,7 @@ export function ApprovalsRail(props: SlotProps) {
           />
           <DockIconMenu
             label={t('approvalMode.label')}
-            value={approvalMode === 'hold' ? 'hold' : 'auto'}
+            value={approvalMode === 'hold' || approvalMode === 'accept-edits' ? approvalMode : 'auto'}
             align="end"
             open={approvalMenuOpen}
             wrapRef={approvalMenuRef}
@@ -289,6 +307,12 @@ export function ApprovalsRail(props: SlotProps) {
                 label: t('approvalMode.auto'),
                 icon: <BoltIcon className="size-4" aria-hidden />,
                 hint: t('approvalMode.autoHint'),
+              },
+              {
+                id: 'accept-edits',
+                label: t('approvalMode.acceptEdits'),
+                icon: <PencilSquareIcon className="size-4" aria-hidden />,
+                hint: t('approvalMode.acceptEditsHint'),
               },
               {
                 id: 'hold',

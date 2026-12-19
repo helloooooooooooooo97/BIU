@@ -11,6 +11,7 @@ ensureSessionViewLocales()
 import type {
   ApprovalItem,
   ApprovalMode,
+  ApprovalScope,
   InboxQueueItem,
   SessionListItem,
   SessionPayload,
@@ -38,6 +39,10 @@ function sessionErrorMessage(body: Record<string, unknown>, fallback: string): s
   return typeof body.error === 'string' && body.error ? body.error : fallback
 }
 
+function normalizeApprovalMode(mode: unknown): ApprovalMode {
+  return mode === 'hold' || mode === 'accept-edits' ? mode : 'auto'
+}
+
 export async function fetchApprovalsApi(): Promise<{
   approvalMode: ApprovalMode
   approvals: ApprovalItem[]
@@ -45,7 +50,7 @@ export async function fetchApprovalsApi(): Promise<{
   const res = await callApiResult(SESSION_CONTRACTS.listApprovals)
   if (!res.ok) return null
   return {
-    approvalMode: res.data.mode === 'hold' ? 'hold' : 'auto',
+    approvalMode: normalizeApprovalMode(res.data.mode),
     approvals: Array.isArray(res.data.pending) ? (res.data.pending as ApprovalItem[]) : [],
   }
 }
@@ -55,13 +60,22 @@ export async function postApprovalModeApi(mode: ApprovalMode): Promise<ApprovalM
     body: { mode },
   })
   if (!res.ok) throw new Error('failed to set approval mode')
-  return res.data.mode === 'hold' ? 'hold' : 'auto'
+  return normalizeApprovalMode(res.data.mode)
 }
 
-export async function postApprovalDecisionApi(id: string, allow: boolean): Promise<void> {
+export async function postApprovalDecisionApi(
+  id: string,
+  allow: boolean,
+  opts?: { scope?: ApprovalScope; pattern?: string },
+): Promise<void> {
+  const pattern = opts?.pattern?.trim()
   await callApiResult(SESSION_CONTRACTS.decideApproval, {
     params: { id },
-    body: { allow },
+    body: {
+      allow,
+      ...(opts?.scope ? { scope: opts.scope } : {}),
+      ...(pattern ? { pattern } : {}),
+    },
     allowEmptyResponse: true,
   })
 }
