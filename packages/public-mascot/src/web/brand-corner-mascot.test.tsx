@@ -104,6 +104,8 @@ test('mascot busy status dot is never clipped by paint containment or svg stacki
   assert.ok(statusBlock, 'expected .sidebar-mascot-status rule')
   assert.match(statusBlock, /z-index:\s*1;/)
   assert.match(statusBlock, /box-sizing:\s*border-box;/)
+  assert.doesNotMatch(statusBlock, /box-shadow:/)
+  assert.doesNotMatch(statusBlock, /border:/)
 
   const cornerCss = readFileSync(resolve(import.meta.dirname, './brand-corner.css'), 'utf8')
   assert.match(cornerCss, /\.brand-corner-mascot-btn\s*\{[^}]*overflow:\s*visible;/s)
