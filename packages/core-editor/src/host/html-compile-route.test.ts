@@ -34,11 +34,31 @@ test('core-editor host registers builtin html_block_compile tool and compile rou
     assert.deepEqual(htmlTool?.execute({ source: '<div>ok</div>' }), {
       ok: true,
       mode: 'markup',
-      report: 'ok mode=markup',
     })
-    const bad = htmlTool?.execute({ source: '<script src="https://x.test/a.js"></script>' }) as { ok: boolean; error?: string }
+    const bad = htmlTool?.execute({ source: '<script src="https://x.test/a.js"></script>' }) as {
+      ok: boolean
+      error?: string
+      mode?: string
+      report?: string
+    }
     assert.equal(bad.ok, false)
+    assert.equal(bad.report, undefined)
     assert.match(bad.error ?? '', /external script src/)
+
+    const sandboxTool = tools.get('sandbox_compile')
+    assert.ok(sandboxTool, 'sandbox_compile tool registered')
+    assert.deepEqual(sandboxTool?.execute({ source: 'function App() { return <div>ok</div> }' }), {
+      ok: true,
+      mode: 'jsx',
+    })
+    const badSandbox = sandboxTool?.execute({ source: 'import React from "react"; function App() { return null }' }) as {
+      ok: boolean
+      error?: string
+      report?: string
+    }
+    assert.equal(badSandbox.ok, false)
+    assert.equal(badSandbox.report, undefined)
+    assert.ok(badSandbox.error)
 
     assert.ok(annotations.some((item) => item.name === 'db_content' && item.text.includes('HTML 是内置块')))
     assert.ok(annotations.some((item) => item.name === 'db_file' && item.text.includes('.html')))

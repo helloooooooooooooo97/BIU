@@ -156,3 +156,17 @@ test('subagents enforce per-parent and global concurrency caps and release slots
   assert.equal(res4.text, 'done')
   assert.equal(ctx.agents.get(res4.agentId), undefined)
 })
+
+test('clock_now returns structured { iso, epochMs } consistent with Date.now()', async () => {
+  const ctx = await spine()
+  const before = Date.now()
+  const result = (await ctx.tools.invoke('clock_now', {})) as { iso: string; epochMs: number }
+  const after = Date.now()
+  assert.equal(typeof result, 'object')
+  assert.equal(typeof result.iso, 'string')
+  assert.equal(typeof result.epochMs, 'number')
+  assert.equal(Number.isFinite(result.epochMs), true)
+  assert.ok(result.epochMs >= before && result.epochMs <= after)
+  assert.equal(Date.parse(result.iso), result.epochMs)
+  assert.equal(new Date(result.epochMs).toISOString(), result.iso)
+})

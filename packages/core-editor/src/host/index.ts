@@ -88,7 +88,7 @@ export function apply(ctx: Context) {
   ctx.tools.register({
     name: 'sandbox_compile',
     description:
-      '只校验沙箱的 React/JSX，不落盘。源码在 db_file 的 .jsx 附件里，围栏只留 file/dataFile。不要 import/require。运行时数据用 biu.write 写到 dataFile 的 .json，不要写进源码。返回 ok + mode，或 error。',
+      '只校验沙箱的 React/JSX，不落盘。源码在 db_file 的 .jsx 附件里，围栏只留 file/dataFile。不要 import/require。运行时数据用 biu.write 写到 dataFile 的 .json，不要写进源码。返回 { ok: true, mode } 或 { ok: false, error, mode }。',
     parameters: {
       type: 'object',
       properties: {
@@ -101,15 +101,15 @@ export function apply(ctx: Context) {
         return { ok: false, error: `sandbox source too large (max ${MAX_SANDBOX_SOURCE_BYTES} bytes)` }
       }
       const result = compileSandboxSource(source)
-      if (!result.ok) return { ok: false, error: result.error, mode: result.mode, report: formatCompileReport(result) }
-      return { ok: true, mode: result.mode, report: formatCompileReport(result) }
+      if (!result.ok) return { ok: false, error: result.error, mode: result.mode }
+      return { ok: true, mode: result.mode }
     },
   })
 
   ctx.tools.register({
     name: 'html_block_compile',
     description:
-      '校验内置 HTML 块源码（静态 HTML/CSS 或动态 HTML/JS/JSX）。源码用 db_file 写到 .html 附件，围栏只留 file。本工具只编译、不落盘。外链 script、import/require 会失败。返回 ok + mode，或 error。',
+      '校验内置 HTML 块源码（静态 HTML/CSS 或动态 HTML/JS/JSX）。源码用 db_file 写到 .html 附件，围栏只留 file。本工具只编译、不落盘。外链 script、import/require 会失败。返回 { ok: true, mode } 或 { ok: false, error, mode }。',
     parameters: {
       type: 'object',
       properties: {
@@ -123,8 +123,8 @@ export function apply(ctx: Context) {
         return { ok: false, error: `html source too large (max ${MAX_SANDBOX_SOURCE_BYTES} bytes)` }
       }
       const result = compileHtmlSource(source)
-      if (!result.ok) return { ok: false, error: result.error, mode: result.mode, report: formatHtmlCompileReport(result) }
-      return { ok: true, mode: result.mode, report: formatHtmlCompileReport(result) }
+      if (!result.ok) return { ok: false, error: result.error, mode: result.mode }
+      return { ok: true, mode: result.mode }
     },
   })
 

@@ -561,10 +561,13 @@ export function apply(ctx: Context, config: SubagentsConfig = {}) {
   })
   ctx.tools.register({
     name: 'clock_now',
-    description: '读取当前 ISO 时间',
+    description: '读取当前时间，返回 { iso, epochMs }（iso 为 ISO 8601 字符串，epochMs 为 Unix 毫秒时间戳，可直接用于 BIU datetime 字段）',
     parameters: { type: 'object', properties: {} },
     execution: 'parallel',
     annotations: { readOnly: true, idempotent: true },
-    execute: () => new Date().toISOString(),
+    execute: () => {
+      const now = new Date()
+      return { iso: now.toISOString(), epochMs: now.getTime() }
+    },
   })
 }
