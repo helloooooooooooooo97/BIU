@@ -617,6 +617,7 @@ export const zhCN: Record<string, string> = {
   'sidebar.deleteSession': '删除代理 {title}',
   'sidebar.unstar': '取消收藏 {title}',
   'sidebar.star': '收藏 {title}',
+  'sidebar.openCliTerminal': '在终端打开 {name}',
   'sidebar.trajectoryLabel': '{title} · 轨迹',
   'sidebar.viewTrajectory': '查看 {title} 的运行轨迹',
   'sidebar.filterTitle': '代理分组、排序与筛选',
