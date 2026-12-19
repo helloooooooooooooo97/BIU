@@ -3,8 +3,10 @@ import type { ChatNode, SessionEvent } from './session-project.ts'
 import {
   applySessionEvent,
   BUSY_HOLD_MS,
+  clearAgentAttentionPatch,
   forgetStaleListBusy,
   hydrateSessionDeltaEvent,
+  isErrorTurnEndReason,
   matchesOptimisticUserMessage,
   patchSessionBusyList,
   patchStreamingNodes,
@@ -199,7 +201,7 @@ export class SessionRealtimeController {
   ingest(agentId: string, rawEvent: SessionEvent) {
     if (this.disposed || !rawEvent || typeof rawEvent !== 'object') return
     if (rawEvent.type === 'turn/end' || rawEvent.type === 'turn/start') {
-      this.applyTurnBusy(agentId, rawEvent.type)
+      this.applyTurnBusy(agentId, rawEvent.type, rawEvent.type === 'turn/end' ? rawEvent.reason : undefined)
     }
     const streamPreview = isStreamingPreviewEvent(rawEvent)
     const wantsSessionListRefresh = !streamPreview && shouldRefreshSessionsForEvent(rawEvent)
@@ -446,18 +448,45 @@ export class SessionRealtimeController {
     })
   }
 
-  applyTurnBusy(agentId: string, type: 'turn/start' | 'turn/end') {
+  applyTurnBusy(agentId: string, type: 'turn/start' | 'turn/end', reason?: string) {
     const state = this.host.getState()
     const busyAgents = { ...state.busyAgents }
+    const attentionPatch: Partial<Pick<SessionViewState, 'unreadAgents' | 'errorAgents'>> = {}
     if (type === 'turn/start') {
       this.markLocalRun(agentId)
       busyAgents[agentId] = true
       this.markBusyHold()
+      Object.assign(attentionPatch, clearAgentAttentionPatch(state, agentId))
     } else {
       this.markLocalIdle(agentId)
       delete busyAgents[agentId]
       if (agentId === state.agentId) {
         this.clearBusyHold()
+      }
+      if (isErrorTurnEndReason(reason)) {
+        if (!state.errorAgents[agentId]) {
+          attentionPatch.errorAgents = { ...state.errorAgents, [agentId]: true }
+        }
+        if (state.unreadAgents[agentId]) {
+          const nextUnread = { ...state.unreadAgents }
+          delete nextUnread[agentId]
+          attentionPatch.unreadAgents = nextUnread
+        }
+      } else {
+        if (state.errorAgents[agentId]) {
+          const nextError = { ...state.errorAgents }
+          delete nextError[agentId]
+          attentionPatch.errorAgents = nextError
+        }
+        const normReason = String(reason ?? '').trim().toLowerCase()
+        const shouldMarkUnread =
+          agentId !== state.agentId &&
+          normReason !== 'cancelled' &&
+          normReason !== 'canceled' &&
+          normReason !== 'empty'
+        if (shouldMarkUnread && !state.unreadAgents[agentId]) {
+          attentionPatch.unreadAgents = { ...state.unreadAgents, [agentId]: true }
+        }
       }
     }
     const current = agentId === state.agentId
@@ -465,6 +494,7 @@ export class SessionRealtimeController {
     const sessions = patchSessionBusyList(state.sessions, agentId, type === 'turn/start')
     this.host.replace({
       busyAgents,
+      ...attentionPatch,
       ...(sessions ? { sessions } : {}),
       ...(current ? { pending: running, agentStatus: running ? 'running' : 'idle' } : {}),
     })

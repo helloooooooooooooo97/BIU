@@ -84,11 +84,18 @@ export {
   clearSidebarMascotFresh,
 } from './session-mascot-fresh.ts'
 export {
+  getAgentStatus,
   isAgentBusy,
   resetAgentBusyMap,
+  resetAgentStatusMap,
+  resolveAgentStatus,
   subscribeAgentBusy,
+  subscribeAgentStatus,
   syncAgentBusyMap,
+  syncAgentStatusMap,
   useAgentBusy,
+  useAgentStatus,
+  type AgentRingStatus,
 } from './agent-busy-store.ts'
 export { SESSION_LOAD_TURNS }
 export function resetSessionsListGet() {
@@ -100,6 +107,9 @@ export {
   TRAJECTORY_TAIL_TURNS,
   BUSY_HOLD_MS,
   turnInProgress,
+  isErrorTurnEndReason,
+  clearAgentAttentionPatch,
+  computeAgentStatusMap,
   hydrateSessionDeltaEvent,
   applySessionEvent,
   type ApprovalItem,

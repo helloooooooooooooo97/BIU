@@ -4,7 +4,7 @@ import { RecordIconView, tagTone } from '@biu/biu-ui'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { resolveSessionMascot, SidebarMascot } from '@biu/public-mascot'
-import { useAgentBusy } from '@biu/web-session-view'
+import { useAgentBusy, useAgentStatus } from '@biu/web-session-view'
 import { AGENTS_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
 import { TableGlyph } from './table-glyph.tsx'
 import { recordPreviewEmoji } from './sidebar-preview.ts'
@@ -45,6 +45,7 @@ const AgentRecordMascot = memo(function AgentRecordMascot({
   size: 'sm' | 'lg'
 }) {
   const busy = useAgentBusy(agentId)
+  const status = useAgentStatus(agentId)
   const mascot =
     mascotShape && mascotColor
       ? { shape: mascotShape, color: mascotColor, ...(mascotEye !== undefined ? { eye: mascotEye } : {}) }
@@ -56,6 +57,7 @@ const AgentRecordMascot = memo(function AgentRecordMascot({
         agentId={agentId}
         identity={resolveSessionMascot(agentId, mascot)}
         busy={busy}
+        status={status}
         animate={false}
         title=""
       />

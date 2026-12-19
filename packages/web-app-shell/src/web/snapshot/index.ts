@@ -616,17 +616,35 @@ export class SnapshotService extends Service {
         if (parsed.type === 'approval') {
           const item =
             parsed.payload && typeof parsed.payload === 'object'
-              ? (parsed.payload as { id?: unknown; name?: unknown; args?: unknown })
+              ? (parsed.payload as { id?: unknown; name?: unknown; args?: unknown; agentId?: unknown })
               : null
           if (item && typeof item.id === 'string' && typeof item.name === 'string') {
             const view = this.ctx.get('sessionView') as
-              | { upsertApproval: (item: { id: string; name: string; args: Record<string, unknown> }) => void }
+              | {
+                  upsertApproval: (item: {
+                    id: string
+                    name: string
+                    args: Record<string, unknown>
+                    agentId?: string
+                  }) => void
+                }
               | undefined
             const args =
               item.args && typeof item.args === 'object' && !Array.isArray(item.args)
                 ? (item.args as Record<string, unknown>)
                 : {}
-            view?.upsertApproval({ id: item.id, name: item.name, args })
+            const agentId = typeof item.agentId === 'string' && item.agentId.trim() ? item.agentId.trim() : undefined
+            view?.upsertApproval({ id: item.id, name: item.name, args, ...(agentId ? { agentId } : {}) })
+          }
+        }
+        if (parsed.type === 'approval-resolved') {
+          const item =
+            parsed.payload && typeof parsed.payload === 'object'
+              ? (parsed.payload as { id?: unknown })
+              : null
+          if (item && typeof item.id === 'string' && item.id) {
+            const view = this.ctx.get('sessionView') as { removeApproval?: (id: string) => void } | undefined
+            view?.removeApproval?.(item.id)
           }
         }
         if (parsed.type === 'agent') {

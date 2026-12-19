@@ -14,9 +14,11 @@ import { useCompilerSafeVirtualizer } from '@biu/biu-ui/virtualizer'
 import { useActiveWorkspaceLocation } from './shell-auth-gate.tsx'
 import {
   bindSessionView,
+  computeAgentStatusMap,
   sessionAppPath,
   useSessionViewValue,
   useSidebarCollapseStore,
+  type AgentRingStatus,
   type SessionListItem,
   type SessionViewService,
   type SidebarSection,
@@ -72,6 +74,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
   expandedSessions,
   onToggleExpand,
   busyAgents,
+  statusMap,
   dancing,
   creatorOf,
   showTime = true,
@@ -87,6 +90,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
   expandedSessions?: Record<string, boolean>
   onToggleExpand?: (id: string) => void
   busyAgents: Record<string, true>
+  statusMap: Record<string, AgentRingStatus>
   dancing: boolean
   creatorOf?: (item: SessionListItem) => ChatMemberInfo | null
   showTime?: boolean
@@ -176,6 +180,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
               canExpand={canExpand}
               iconRail={iconRail}
               busy={Boolean(busyAgents[item.id])}
+              status={statusMap[item.id] ?? (busyAgents[item.id] ? 'working' : 'idle')}
               dancing={dancing}
               creator={creatorOf?.(item) ?? null}
               showTime={showTime}
@@ -236,6 +241,24 @@ export const ChatSidebar = memo(function ChatSidebar({
     }
     return map
   }, [busySignature])
+  const statusSignature = useSessionViewValue(sessionSource, (state) => {
+    const map = computeAgentStatusMap(state)
+    return Object.entries(map)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, st]) => `${id}:${st}`)
+      .join(',')
+  })
+  const statusMap = useMemo(() => {
+    const map: Record<string, AgentRingStatus> = {}
+    if (!statusSignature) return map
+    for (const pair of statusSignature.split(',')) {
+      const idx = pair.lastIndexOf(':')
+      if (idx > 0) {
+        map[pair.slice(0, idx)] = pair.slice(idx + 1) as AgentRingStatus
+      }
+    }
+    return map
+  }, [statusSignature])
   const collapsedProjects = useSidebarCollapseStore((state) => state.collapsed)
   const toggleProjectGroup = useSidebarCollapseStore((state) => state.toggle)
   const expandProjectGroup = useSidebarCollapseStore((state) => state.expand)
@@ -383,6 +406,7 @@ export const ChatSidebar = memo(function ChatSidebar({
       expandedSessions={expandedSessions}
       onToggleExpand={popover ? undefined : toggleSessionExpand}
       busyAgents={busyAgents}
+      statusMap={statusMap}
       dancing={dancing}
       creatorOf={creatorOf}
       showTime={agentPrefs.showTime}
@@ -417,6 +441,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               rowKey="rail"
               highlightId={highlightId}
               busyAgents={busyAgents}
+              statusMap={statusMap}
               dancing={dancing}
               onDelete={deleteChat}
               onPin={pinChat}

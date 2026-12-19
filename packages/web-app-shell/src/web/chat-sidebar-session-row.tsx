@@ -13,6 +13,7 @@ import { SidebarFilterMenu } from '@biu/biu-ui/sidebar-filter-menu'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
 import {
   sessionAppPath,
+  type AgentRingStatus,
   type SessionListItem,
   type SessionSidebarGroup,
 } from '@biu/web-session-view'
@@ -40,12 +41,14 @@ export const SessionRowMascot = memo(function SessionRowMascot({
   displayTitle,
   size = 16,
   busy,
+  status,
   dancing,
 }: {
   item: SessionListItem
   displayTitle?: string
   size?: number
   busy: boolean
+  status?: AgentRingStatus
   dancing: boolean
 }) {
   return (
@@ -54,6 +57,7 @@ export const SessionRowMascot = memo(function SessionRowMascot({
       agentId={item.id}
       identity={resolveSessionMascot(item.id, item.mascot)}
       busy={busy}
+      status={status}
       animate={false}
       dancing={dancing}
       title={displayTitle ?? item.title}
@@ -86,6 +90,7 @@ export const SessionRow = memo(function SessionRow({
   canExpand = false,
   iconRail = false,
   busy,
+  status,
   dancing,
   creator,
   showTime = true,
@@ -102,6 +107,7 @@ export const SessionRow = memo(function SessionRow({
   canExpand?: boolean
   iconRail?: boolean
   busy: boolean
+  status?: AgentRingStatus
   dancing: boolean
   creator?: ChatMemberInfo | null
   showTime?: boolean
@@ -130,7 +136,7 @@ export const SessionRow = memo(function SessionRow({
   const mascotSize = iconRail ? 20 : 18
   const main = onOpen ? (
     <button type="button" {...rowMainProps} data-dock-tip={displayTitle} onClick={() => onOpen(item)}>
-      <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} busy={busy} dancing={dancing} />
+      <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} busy={busy} status={status} dancing={dancing} />
       {label}
       {timeNode}
     </button>
@@ -151,7 +157,7 @@ export const SessionRow = memo(function SessionRow({
       >
         <span className="sidebar-rail-icon sidebar-group-fold">
           <span className="sidebar-group-fold-face relative group-hover:hidden! group-hover/fold:hidden!">
-            <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} busy={busy} dancing={dancing} />
+            <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} busy={busy} status={status} dancing={dancing} />
           </span>
           <span className="sidebar-group-fold-chevron group-hover:grid! group-hover/fold:grid!">
             <ChevronRightIcon
@@ -196,7 +202,7 @@ export const SessionRow = memo(function SessionRow({
       }}
       data-dock-tip={displayTitle}
     >
-      <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} busy={busy} dancing={dancing} />
+      <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} busy={busy} status={status} dancing={dancing} />
       {label}
       {timeNode}
     </Link>

@@ -1,5 +1,6 @@
 import './brand-corner.css'
-import { memo, useEffect, useId, useMemo, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useState, type CSSProperties } from 'react'
+import type { AgentRingStatus } from '@biu/web-session-view'
 import { loadGrokGeo } from './grok-bot-loader.ts'
 import type { GrokColor, GrokShape, SessionMascotIdentity } from './grok-bot-types.ts'
 import { buildMascotMesh, mascotSwatch } from './mascot-palette.ts'
@@ -8,6 +9,7 @@ export type StaticMascotMarkProps = {
   identity: SessionMascotIdentity
   size?: number
   busy?: boolean
+  status?: AgentRingStatus
   className?: string
   title?: string
 }
@@ -32,10 +34,24 @@ export const StaticMascotMark = memo(function StaticMascotMark({
   identity,
   size = 28,
   busy = false,
+  status,
   className,
   title = 'Session mascot',
 }: StaticMascotMarkProps) {
   const [geo, setGeo] = useState<GeoSnapshot | null>(() => readGeo(identity))
+  const resolvedStatus: AgentRingStatus = status ?? (busy ? 'working' : 'idle')
+  const isBusy = busy || resolvedStatus === 'working'
+  const showRing = resolvedStatus !== 'idle'
+  const ringGap = size <= 18 ? 2 : size >= 36 ? 3.5 : 3
+  const ringWidth = size <= 18 ? 1.5 : size >= 36 ? 2 : 1.75
+  const wrapStyle = {
+    width: size,
+    height: size,
+    display: 'inline-grid',
+    placeItems: 'center',
+    '--mascot-ring-gap': `${ringGap}px`,
+    '--mascot-ring-width': `${ringWidth}px`,
+  } as CSSProperties
   const rawId = useId()
   const uid = rawId.replace(/[^a-zA-Z0-9_-]/g, '')
   const mesh = useMemo(() => buildMascotMesh(identity.color, identity.shape), [identity.color, identity.shape])
@@ -67,10 +83,11 @@ export const StaticMascotMark = memo(function StaticMascotMark({
 
   return (
     <span
-      className={`sidebar-mascot session-mascot-mark${busy ? ' is-busy' : ''}${className ? ` ${className}` : ''}`}
-      style={{ width: size, height: size, display: 'inline-grid', placeItems: 'center' }}
+      className={`sidebar-mascot session-mascot-mark${isBusy ? ' is-busy' : ''}${showRing ? ` has-status is-status-${resolvedStatus}` : ''}${className ? ` ${className}` : ''}`}
+      style={wrapStyle}
       title={title}
-      data-busy={busy ? 'true' : undefined}
+      data-busy={isBusy ? 'true' : undefined}
+      data-status={showRing ? resolvedStatus : undefined}
     >
       <svg
         role="img"
@@ -165,7 +182,7 @@ export const StaticMascotMark = memo(function StaticMascotMark({
           </>
         )}
       </svg>
-      {busy ? <span className="sidebar-mascot-status" aria-hidden /> : null}
+      {showRing ? <span className={`sidebar-mascot-status is-${resolvedStatus}`} data-status={resolvedStatus} aria-hidden /> : null}
     </span>
   )
 })

@@ -6,7 +6,7 @@ import {
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { useI18n } from '@biu/public-i18n/react'
-import { SidebarMascot, type resolveSessionMascot } from '@biu/public-mascot'
+import { SidebarMascot, type AgentRingStatus, type resolveSessionMascot } from '@biu/public-mascot'
 import { chromeIcon } from '../chrome-icon.ts'
 import type { SplitDirection, SplitLeafNode } from '../workbench-split-tree.ts'
 import { WorkbenchPaneMoreMenu } from '../workbench-split-view.tsx'
@@ -21,6 +21,7 @@ export type WorkbenchTopLeftControlsProps = {
   sessionIdentity: ReturnType<typeof resolveSessionMascot> | null
   sessionLabel: string
   sessionBusy: boolean
+  sessionStatus?: AgentRingStatus
   activeCustomWorkbenchName?: string
   onToggleInspectorMode: () => void
 }
@@ -33,6 +34,7 @@ export function WorkbenchTopLeftControls({
   sessionIdentity,
   sessionLabel,
   sessionBusy,
+  sessionStatus,
   activeCustomWorkbenchName,
   onToggleInspectorMode,
 }: WorkbenchTopLeftControlsProps) {
@@ -72,6 +74,7 @@ export function WorkbenchTopLeftControls({
               agentId={agentId}
               identity={sessionIdentity}
               busy={sessionBusy}
+              status={sessionStatus}
               animate={false}
               title=""
             />

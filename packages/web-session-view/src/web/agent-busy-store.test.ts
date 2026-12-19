@@ -1,14 +1,26 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import {
+  getAgentStatus,
   isAgentBusy,
   resetAgentBusyMap,
+  resetAgentStatusMap,
+  resolveAgentStatus,
   subscribeAgentBusy,
+  subscribeAgentStatus,
   syncAgentBusyMap,
+  syncAgentStatusMap,
+  type AgentRingStatus,
 } from './agent-busy-store.ts'
+import {
+  clearAgentAttentionPatch,
+  computeAgentStatusMap,
+  isErrorTurnEndReason,
+} from './session-state-helpers.ts'
 
 afterEach(() => {
   resetAgentBusyMap()
+  resetAgentStatusMap()
 })
 
 test('syncAgentBusyMap notifies only agents whose busy state flipped', () => {
@@ -70,4 +82,82 @@ test('resetAgentBusyMap respects owner guard so stale service dispose does not w
   // Active owner2 disposing clears state
   resetAgentBusyMap(owner2)
   assert.equal(isAgentBusy('agent-2'), false)
+})
+
+test('resolveAgentStatus prioritizes waiting > error > working > unread > idle', () => {
+  assert.equal(resolveAgentStatus({}), 'idle')
+  assert.equal(resolveAgentStatus({ unread: true }), 'unread')
+  assert.equal(resolveAgentStatus({ unread: true, working: true }), 'working')
+  assert.equal(resolveAgentStatus({ unread: true, working: true, error: true }), 'error')
+  assert.equal(resolveAgentStatus({ unread: true, working: true, error: true, waiting: true }), 'waiting')
+})
+
+test('computeAgentStatusMap merges approvals, errorAgents, busyAgents, and unreadAgents', () => {
+  const map = computeAgentStatusMap({
+    busyAgents: { a: true, b: true },
+    approvals: [{ id: 'p1', name: 'bash', args: {}, agentId: 'b' }],
+    unreadAgents: { a: true, c: true },
+    errorAgents: { d: true, a: true },
+  })
+  assert.deepEqual(map, {
+    a: 'error',
+    b: 'waiting',
+    c: 'unread',
+    d: 'error',
+  })
+})
+
+test('syncAgentStatusMap notifies only agents whose status actually changed', () => {
+  let aCalls = 0
+  let bCalls = 0
+  const unsubA = subscribeAgentStatus('agent-a', () => {
+    aCalls += 1
+  })
+  const unsubB = subscribeAgentStatus('agent-b', () => {
+    bCalls += 1
+  })
+
+  try {
+    const first: Record<string, AgentRingStatus> = { 'agent-a': 'working' }
+    syncAgentStatusMap(first)
+    assert.equal(getAgentStatus('agent-a'), 'working')
+    assert.equal(getAgentStatus('agent-b'), 'idle')
+    assert.equal(aCalls, 1)
+    assert.equal(bCalls, 0)
+
+    syncAgentStatusMap(first)
+    assert.equal(aCalls, 1)
+    assert.equal(bCalls, 0)
+
+    syncAgentStatusMap({ 'agent-a': 'waiting', 'agent-b': 'unread' })
+    assert.equal(getAgentStatus('agent-a'), 'waiting')
+    assert.equal(getAgentStatus('agent-b'), 'unread')
+    assert.equal(aCalls, 2)
+    assert.equal(bCalls, 1)
+
+    syncAgentStatusMap({ 'agent-a': 'waiting' })
+    assert.equal(getAgentStatus('agent-a'), 'waiting')
+    assert.equal(getAgentStatus('agent-b'), 'idle')
+    assert.equal(aCalls, 2)
+    assert.equal(bCalls, 2)
+  } finally {
+    unsubA()
+    unsubB()
+  }
+})
+
+test('isErrorTurnEndReason and clearAgentAttentionPatch classify and clear attention state', () => {
+  assert.equal(isErrorTurnEndReason('error'), true)
+  assert.equal(isErrorTurnEndReason('llm-error'), true)
+  assert.equal(isErrorTurnEndReason('tool-loop-detected'), true)
+  assert.equal(isErrorTurnEndReason('failed'), true)
+  assert.equal(isErrorTurnEndReason('complete'), false)
+  assert.equal(isErrorTurnEndReason('cancelled'), false)
+  assert.equal(isErrorTurnEndReason(undefined), false)
+
+  const patch = clearAgentAttentionPatch(
+    { unreadAgents: { a: true, b: true }, errorAgents: { a: true } },
+    'a',
+  )
+  assert.deepEqual(patch, { unreadAgents: { b: true }, errorAgents: {} })
 })

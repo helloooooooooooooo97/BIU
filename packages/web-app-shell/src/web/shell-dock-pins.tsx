@@ -7,8 +7,10 @@ import type { SlotProps, SlotsService } from '@biu/web-slots'
 import { useSlotEntries } from '@biu/web-slots'
 import {
   bindSessionView,
+  computeAgentStatusMap,
   sessionAppPath,
   useSessionViewValue,
+  type AgentRingStatus,
   type SessionViewService,
 } from '@biu/web-session-view'
 import {
@@ -53,12 +55,18 @@ export function DockSessionMascot({
     if (!id) return false
     return Boolean(state.busyAgents[id])
   })
+  const status = useSessionViewValue(useSessionView, (state): AgentRingStatus => {
+    const id = state.agentId
+    if (!id) return 'idle'
+    return computeAgentStatusMap(state)[id] ?? 'idle'
+  })
   if (!onChatPage && overlayOpen) return null
   return (
     <BrandCornerMascot
       agents={agents}
       activeId={activeId}
       busy={busy}
+      status={status}
       open={onChatPage ? false : overlayOpen}
       tapToDance={false}
       onToggle={() => {

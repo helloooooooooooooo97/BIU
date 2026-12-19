@@ -19,7 +19,7 @@ import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { useI18n, useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { localizeSessionMascotTitle } from '@biu/types/session'
-import { bindSessionView, useAgentBusy, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
+import { bindSessionView, useAgentBusy, useAgentStatus, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import { chromeIcon } from './chrome-icon.ts'
 import './locales/index.ts'
@@ -264,12 +264,16 @@ const CrumbAgentMascot = memo(function CrumbAgentMascot({
 }) {
   const viewBusy = useSessionViewValue(sessionSource, (state) => Boolean(agentId && state.busyAgents?.[agentId]))
   const storeBusy = useAgentBusy(agentId)
+  const storeStatus = useAgentStatus(agentId)
+  const resolvedBusy = viewBusy || storeBusy
+  const status = storeStatus !== 'idle' ? storeStatus : resolvedBusy ? 'working' : 'idle'
   return (
     <SidebarMascot
       size={16}
       agentId={agentId}
       identity={identity}
-      busy={viewBusy || storeBusy}
+      busy={resolvedBusy}
+      status={status}
       animate={false}
       title=""
     />

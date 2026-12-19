@@ -1,4 +1,5 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState, type CSSProperties } from 'react'
+import type { AgentRingStatus } from '@biu/web-session-view'
 import { loadGrokBot } from './grok-bot-loader.ts'
 import {
   applySidebarMood,
@@ -13,8 +14,10 @@ export type GrokBotAvatarProps = {
   shape: GrokShape
   color: GrokColor
   size?: number
-  /** Agent running → thinking + green status dot */
+  /** Agent running → thinking + outer status ring */
   busy?: boolean
+  /** 外环状态：waiting > error > working > unread > idle */
+  status?: AgentRingStatus
   /** 刚创建：播放 intro 动画（毫秒），默认 0 表示不播 */
   introMs?: number
   /** 彩蛋：进入持续庆祝/跳舞动画（spinWild 循环） */
@@ -74,6 +77,7 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
   color,
   size = 44,
   busy = false,
+  status,
   introMs = 0,
   dancing = false,
   playNonce = 0,
@@ -228,13 +232,28 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
     bot.burstOnce?.()
   }, [ready, dancing, playNonce])
 
+  const resolvedStatus: AgentRingStatus = status ?? (busy ? 'working' : 'idle')
+  const isBusy = busy || resolvedStatus === 'working'
+  const showRing = resolvedStatus !== 'idle'
+  const ringGap = size <= 18 ? 2 : size >= 36 ? 3.5 : 3
+  const ringWidth = size <= 18 ? 1.5 : size >= 36 ? 2 : 1.75
+  const wrapStyle = {
+    width: size,
+    height: size,
+    display: 'inline-grid',
+    placeItems: 'center',
+    '--mascot-ring-gap': `${ringGap}px`,
+    '--mascot-ring-width': `${ringWidth}px`,
+  } as CSSProperties
+
   return (
     <span
       ref={wrapRef}
-      className={`sidebar-mascot grok-bot-avatar${busy ? ' is-busy' : ''}${className ? ` ${className}` : ''}`}
-      style={{ width: size, height: size, display: 'inline-grid', placeItems: 'center' }}
+      className={`sidebar-mascot grok-bot-avatar${isBusy ? ' is-busy' : ''}${showRing ? ` has-status is-status-${resolvedStatus}` : ''}${className ? ` ${className}` : ''}`}
+      style={wrapStyle}
       title={title}
-      data-busy={busy ? 'true' : undefined}
+      data-busy={isBusy ? 'true' : undefined}
+      data-status={showRing ? resolvedStatus : undefined}
     >
       <svg
         ref={svgRef}
@@ -251,7 +270,7 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
           transform: 'translateZ(0)',
         }}
       />
-      {busy ? <span className="sidebar-mascot-status" aria-hidden /> : null}
+      {showRing ? <span className={`sidebar-mascot-status is-${resolvedStatus}`} data-status={resolvedStatus} aria-hidden /> : null}
     </span>
   )
 })

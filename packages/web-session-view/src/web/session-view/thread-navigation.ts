@@ -6,6 +6,7 @@ import { invalidateSessionTurnsCache } from '../sessions-list.ts'
 import { fetchOlderSessionEventsApi, invalidateSessionInboxCache } from '../session-http-api.ts'
 import {
   SESSION_TAIL_TURNS,
+  clearAgentAttentionPatch,
   compareSessionEvents,
   emptyThreadResetPatch,
   pendingInspectorPatch,
@@ -110,6 +111,7 @@ export class SessionNavigationController {
       error: undefined,
       agentId: null,
       busyAgents,
+      ...clearAgentAttentionPatch(this.host.getState(), agentId),
       pending: false,
       agentStatus: 'idle',
       ...emptyThreadResetPatch(),

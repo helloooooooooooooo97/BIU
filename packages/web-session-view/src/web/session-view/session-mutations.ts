@@ -14,6 +14,7 @@ import {
   postPinSessionApi,
 } from '../session-http-api.ts'
 import {
+  clearAgentAttentionPatch,
   emptyThreadResetPatch,
   isSameProjectMeta,
   sessionsEqual,
@@ -102,7 +103,9 @@ export class SessionMutationsController {
       if (
         state.approvalMode === approvalMode &&
         state.approvals.length === approvals.length &&
-        state.approvals.every((item, index) => item.id === approvals[index]?.id)
+        state.approvals.every(
+          (item, index) => item.id === approvals[index]?.id && item.agentId === approvals[index]?.agentId,
+        )
       ) {
         return
       }
@@ -277,6 +280,7 @@ export class SessionMutationsController {
     this.host.replace({
       sessions: prevSessions.filter((item) => item.id !== id),
       busyAgents,
+      ...clearAgentAttentionPatch(state, id),
       ...(wasActive
         ? {
             agentId: null,

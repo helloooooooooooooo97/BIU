@@ -4,7 +4,7 @@ import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import { useT } from '@biu/public-i18n/react'
 import { MASCOT_I18N_NS, ensureMascotLocales } from './locales/index.ts'
-import { SidebarMascot } from './sidebar-mascot.tsx'
+import { SidebarMascot, type AgentRingStatus } from './sidebar-mascot.tsx'
 import { resolveSessionMascot } from './session-mascot.ts'
 
 ensureMascotLocales()
@@ -84,11 +84,13 @@ export function BrandAgentMenu({
   activeId,
   onSelect,
   busyIds,
+  statusMap,
 }: {
   agents: CornerAgent[]
   activeId?: string | null
   onSelect: (id: string) => void
   busyIds?: Record<string, true>
+  statusMap?: Record<string, AgentRingStatus>
 }) {
   const t = useT(MASCOT_I18N_NS)
   const ranked = useMemo(() => rankCornerAgents(agents), [agents])
@@ -99,6 +101,7 @@ export function BrandAgentMenu({
         ranked.map((item) => {
           const face = resolveSessionMascot(item.id, item.mascot)
           const active = item.id === currentId
+          const itemStatus = statusMap?.[item.id] ?? (busyIds?.[item.id] ? 'working' : 'idle')
           return (
             <button
               key={item.id}
@@ -108,7 +111,7 @@ export function BrandAgentMenu({
               data-testid={`brand-agent-${item.id}`}
               onClick={() => onSelect(item.id)}
             >
-              <SidebarMascot size={24} agentId={item.id} identity={face} busy={Boolean(busyIds?.[item.id])} animate={false} title={item.title} />
+              <SidebarMascot size={24} agentId={item.id} identity={face} busy={itemStatus === 'working'} status={itemStatus} animate={false} title={item.title} />
               <span className="min-w-0 flex-1 truncate">{item.title}</span>
             </button>
           )
@@ -132,7 +135,9 @@ export function BrandCornerMascot({
   menu,
   size = 36,
   busy = false,
+  status,
   busyIds,
+  statusMap,
   tapToDance = false,
   face,
   label,
@@ -146,7 +151,9 @@ export function BrandCornerMascot({
   menu?: ReactNode | ((close: () => void) => ReactNode)
   size?: number
   busy?: boolean
+  status?: AgentRingStatus
   busyIds?: Record<string, true>
+  statusMap?: Record<string, AgentRingStatus>
   /** 聊天页点不开悬浮窗时，点击改播一段 Grok 跳舞。 */
   tapToDance?: boolean
   face?: ReactNode
@@ -174,6 +181,7 @@ export function BrandCornerMascot({
           agents={ranked}
           activeId={activeId ?? current?.id}
           busyIds={busyIds}
+          statusMap={statusMap}
           onSelect={(id) => {
             onSelect?.(id)
             closeMenu()
@@ -249,7 +257,8 @@ export function BrandCornerMascot({
               size={size}
               agentId={current.id}
               identity={identity}
-              busy={busy}
+              busy={busy || status === 'working'}
+              status={status}
               animate={false}
               dancing={tapDance}
               playNonce={playNonce}

@@ -1,6 +1,12 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { resolveSessionMascot } from '@biu/public-mascot'
-import type { bindSessionView, SessionViewService, SessionViewState } from '@biu/web-session-view'
+import {
+  computeAgentStatusMap,
+  type AgentRingStatus,
+  type bindSessionView,
+  type SessionViewService,
+  type SessionViewState,
+} from '@biu/web-session-view'
 import type { SessionInspectorBind } from '@biu/types/session'
 import { isInspectorPaneAbandoned, restoreInspectorDbPaths, snapshotInspectorDbPaths } from '../data-bridge.ts'
 import { slotTabId, touchInspectorMountedPanes } from '../inspector-panels.ts'
@@ -62,6 +68,11 @@ export function useWorkbenchSessionViewData(
   const sessionBusy = useSessionViewState(sessionView, useSessionView, (state) =>
     Boolean(state.agentId && state.busyAgents[state.agentId]),
   )
+  const sessionStatus = useSessionViewState(sessionView, useSessionView, (state): AgentRingStatus => {
+    const id = state.agentId
+    if (!id) return 'idle'
+    return computeAgentStatusMap(state)[id] ?? 'idle'
+  })
   const sessionIdentity = agentId ? resolveSessionMascot(agentId, currentSession?.mascot) : null
   const sessionLabel = (currentSession?.title || '').trim() || (sessionIdentity ? `${sessionIdentity.shape}` : '')
   const sessionProjectPath = currentSession?.project?.path?.trim() || undefined
@@ -73,6 +84,7 @@ export function useWorkbenchSessionViewData(
     agentId,
     searchSessions,
     sessionBusy,
+    sessionStatus,
     sessionIdentity,
     sessionLabel,
     sessionProjectPath,

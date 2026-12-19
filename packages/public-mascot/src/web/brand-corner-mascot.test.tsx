@@ -112,4 +112,18 @@ test('mascot busy status dot is never clipped by paint containment or svg stacki
 
   const fsdbCss = readFileSync(resolve(import.meta.dirname, '../../../core-file-system/src/web/fsdb.css'), 'utf8')
   assert.match(fsdbCss, /\.fsdb-record-mark:has\(\.sidebar-mascot\)\{overflow:visible\}/)
+
+  // Avatar body scale-pulse animation is removed in favor of the unified outer status ring
+  assert.doesNotMatch(cornerCss, /session-mascot-pulse/)
+  assert.doesNotMatch(cornerCss, /\.brand-corner-mascot-btn \.sidebar-mascot-status/)
+
+  // Unified outer ring defines styles & animations for all 4 active states
+  assert.match(sidebarCss, /sidebar-mascot-ring-spin/)
+  assert.match(sidebarCss, /sidebar-mascot-ring-radar/)
+  assert.match(sidebarCss, /sidebar-mascot-ring-settle/)
+  assert.match(sidebarCss, /sidebar-mascot-ring-alert/)
+  assert.match(sidebarCss, /data-status='working'/)
+  assert.match(sidebarCss, /data-status='waiting'/)
+  assert.match(sidebarCss, /data-status='unread'/)
+  assert.match(sidebarCss, /data-status='error'/)
 })

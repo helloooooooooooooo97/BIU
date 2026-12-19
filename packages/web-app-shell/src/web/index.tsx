@@ -23,6 +23,7 @@ import {
   parseAppPath,
   sessionAppPath,
   useAgentBusy,
+  useAgentStatus,
   useSessionViewValue,
   setSidebarPersist,
   SIDEBAR_PERSIST,
@@ -102,12 +103,16 @@ const SubViewAgentCrumbMascot = memo(function SubViewAgentCrumbMascot({
 }) {
   const viewBusy = useSessionViewValue(sessionSource, (state) => Boolean(agentId && state.busyAgents?.[agentId]))
   const storeBusy = useAgentBusy(agentId)
+  const storeStatus = useAgentStatus(agentId)
+  const resolvedBusy = viewBusy || storeBusy
+  const status = storeStatus !== 'idle' ? storeStatus : resolvedBusy ? 'working' : 'idle'
   return (
     <SidebarMascot
       size={16}
       agentId={agentId}
       identity={identity}
-      busy={viewBusy || storeBusy}
+      busy={resolvedBusy}
+      status={status}
       animate={false}
       title=""
     />

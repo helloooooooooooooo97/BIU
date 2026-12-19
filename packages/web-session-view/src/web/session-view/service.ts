@@ -14,6 +14,7 @@ import { hasAccountToken } from '../sessions-list.ts'
 import {
   EMPTY_SESSION_VIEW_STATE,
   SESSION_CACHE_MAX,
+  computeAgentStatusMap,
   type ApprovalItem,
   type ApprovalMode,
   type ApprovalScope,
@@ -25,7 +26,13 @@ import {
   type UsageTrend,
 } from '../session-state-helpers.ts'
 import { SessionRealtimeController, bindSessionFsdbRefresh } from '../session-ws-sync.ts'
-import { resetAgentBusyMap, syncAgentBusyMap } from '../agent-busy-store.ts'
+import {
+  resetAgentBusyMap,
+  resetAgentStatusMap,
+  syncAgentBusyMap,
+  syncAgentStatusMap,
+  type AgentRingStatus,
+} from '../agent-busy-store.ts'
 import { SessionMessagingController } from './messaging-controller.ts'
 import { SessionMutationsController } from './session-mutations.ts'
 import { SessionThreadLoader } from './thread-loader.ts'
@@ -37,6 +44,13 @@ ensureSessionViewLocales()
 export class SessionViewService extends Service {
   private value: SessionViewState = EMPTY_SESSION_VIEW_STATE
   private listeners = new Set<() => void>()
+  private statusDeps: {
+    busyAgents: SessionViewState['busyAgents']
+    approvals: SessionViewState['approvals']
+    unreadAgents: SessionViewState['unreadAgents']
+    errorAgents: SessionViewState['errorAgents']
+  } | null = null
+  private lastStatusMap: Record<string, AgentRingStatus> = {}
   /** 切会话瞬时缓存：避免每次都等网络才卸掉旧 Chat DOM */
   private cache = new BoundedMap<string, SessionCacheEntry>(SESSION_CACHE_MAX)
   private readonly realtime: SessionRealtimeController
@@ -150,17 +164,23 @@ export class SessionViewService extends Service {
     }
 
     syncAgentBusyMap(this.value.busyAgents, this)
+    this.syncStatusMap()
 
     this.ctx.effect(() => () => {
       this.realtime.dispose()
       resetAgentBusyMap(this)
+      resetAgentStatusMap(this)
     })
 
     const unregisterCache = registerWorkspaceCache('web-session-view-service', () => {
       this.threadLoader.resetWorkspace()
       this.realtime.resetWorkspace()
       this.trajectory.bumpGen()
+      this.statusDeps = null
+      this.lastStatusMap = {}
+      this.value = { ...this.value, unreadAgents: {}, errorAgents: {} }
       resetAgentBusyMap(this)
+      resetAgentStatusMap(this)
     })
     this.ctx.effect(() => unregisterCache)
 
@@ -175,8 +195,31 @@ export class SessionViewService extends Service {
     return reuseStableNodes(this.value.nodes, projectNodes(events))
   }
 
+  private syncStatusMap() {
+    const v = this.value
+    const d = this.statusDeps
+    if (
+      d &&
+      d.busyAgents === v.busyAgents &&
+      d.approvals === v.approvals &&
+      d.unreadAgents === v.unreadAgents &&
+      d.errorAgents === v.errorAgents
+    ) {
+      return
+    }
+    this.statusDeps = {
+      busyAgents: v.busyAgents,
+      approvals: v.approvals,
+      unreadAgents: v.unreadAgents,
+      errorAgents: v.errorAgents,
+    }
+    this.lastStatusMap = computeAgentStatusMap(v)
+    syncAgentStatusMap(this.lastStatusMap, this)
+  }
+
   private notifyListeners() {
     syncAgentBusyMap(this.value.busyAgents, this)
+    this.syncStatusMap()
     for (const fn of [...this.listeners]) {
       try {
         fn()

@@ -71,6 +71,8 @@ type DecidePayload = {
   channelId?: string
   runId?: string
   accountId: string
+  workspaceId?: string
+  agentId?: string
   scope?: ApprovalScope
   pattern?: string
 }
@@ -87,7 +89,7 @@ type PendingItem = {
   external?: boolean
   /** 群聊跨人委派调用：审批绑定 Owner，允许规则不得自动放行。 */
   delegated?: boolean
-  resolve: (allow: boolean) => void
+  resolve: (allow: boolean, emit?: boolean) => void
   timer?: ReturnType<typeof setTimeout>
 }
 
@@ -212,11 +214,22 @@ export class ApprovalsService extends Service {
         }
         signal?.removeEventListener('abort', onAbort)
       }
-      const finishResolve = (value: boolean) => {
+      const finishResolve = (value: boolean, emit = true) => {
         if (settled) return
         settled = true
         this.pending.delete(id)
         cleanup()
+        if (emit) {
+          this.emitDecide({
+            id,
+            allow: value,
+            channelId,
+            runId,
+            accountId,
+            ...(workspaceId ? { workspaceId } : {}),
+            ...(agentId ? { agentId } : {}),
+          })
+        }
         resolve(value)
       }
       const onAbort = () => {
@@ -224,6 +237,15 @@ export class ApprovalsService extends Service {
         settled = true
         this.pending.delete(id)
         cleanup()
+        this.emitDecide({
+          id,
+          allow: false,
+          channelId,
+          runId,
+          accountId,
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(agentId ? { agentId } : {}),
+        })
         reject(new Error('cancelled'))
       }
       if (signal?.aborted) {
@@ -297,7 +319,12 @@ export class ApprovalsService extends Service {
   list() {
     return [...this.pending.entries()]
       .filter(([, item]) => this.matchesCurrentTenant(item))
-      .map(([id, item]) => ({ id, name: item.req.name, args: item.req.args }))
+      .map(([id, item]) => ({
+        id,
+        name: item.req.name,
+        args: item.req.args,
+        ...(item.agentId ? { agentId: item.agentId } : {}),
+      }))
   }
 
   decide(id: string, allow: boolean, opts: ApprovalDecideOptions = {}) {
@@ -318,13 +345,15 @@ export class ApprovalsService extends Service {
     }
     this.pending.delete(id)
     if (item.timer) clearTimeout(item.timer)
-    item.resolve(allow)
+    item.resolve(allow, false)
     this.emitDecide({
       id,
       allow,
       channelId: item.channelId,
       runId: item.runId,
       accountId: item.accountId,
+      ...(item.workspaceId ? { workspaceId: item.workspaceId } : {}),
+      ...(item.agentId ? { agentId: item.agentId } : {}),
       ...(scope !== 'once' && allow ? { scope } : {}),
       ...(rule ? { pattern: rule.pattern } : {}),
     })
@@ -353,13 +382,15 @@ export class ApprovalsService extends Service {
       if (!matchRulePattern(rule.pattern, item.req.name, item.req.args)) continue
       this.pending.delete(id)
       if (item.timer) clearTimeout(item.timer)
-      item.resolve(true)
+      item.resolve(true, false)
       this.emitDecide({
         id,
         allow: true,
         channelId: item.channelId,
         runId: item.runId,
         accountId: item.accountId,
+        ...(item.workspaceId ? { workspaceId: item.workspaceId } : {}),
+        ...(item.agentId ? { agentId: item.agentId } : {}),
         scope: rule.scope,
         pattern: rule.pattern,
       })
@@ -637,6 +668,15 @@ export function apply(ctx: Context) {
     approvals.setNotify((payload) => {
       inner.http.broadcast('approval', payload, payload.workspaceId, payload.accountId)
     })
+    const offDecide = approvals.onDecide((payload) => {
+      inner.http.broadcast(
+        'approval-resolved',
+        { id: payload.id, allow: payload.allow, ...(payload.agentId ? { agentId: payload.agentId } : {}) },
+        payload.workspaceId,
+        payload.accountId,
+      )
+    })
+    inner.effect?.(() => offDecide)
     inner.http.route('GET', '/api/approvals', (route) => {
       route.send(200, { mode: approvals.mode, pending: approvals.list(), rules: approvals.listRules() })
     })

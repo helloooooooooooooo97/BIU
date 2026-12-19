@@ -5,6 +5,7 @@ import { getSessionTurns, invalidateSessionTurnsCache } from '../sessions-list.t
 import { invalidateSessionInboxCache } from '../session-http-api.ts'
 import {
   SESSION_TAIL_TURNS,
+  clearAgentAttentionPatch,
   latestPersistedSessionSeq,
   mergeIncrementalSessionEvents,
   pendingInspectorPatch,
@@ -80,6 +81,7 @@ export class SessionThreadLoader {
       view,
       focusCallId: view === 'chat' ? undefined : state.focusCallId,
       error: undefined,
+      ...clearAgentAttentionPatch(state, agentId),
       ...this.host.busyFlagsFor(agentId),
       loadingOlder: false,
       trajectoryHasMore: false,
@@ -313,6 +315,7 @@ export class SessionThreadLoader {
       focusCallId: view === 'chat' ? undefined : state.focusCallId,
       error: undefined,
       inbox: agentId === state.agentId ? state.inbox : [],
+      ...(agentId !== state.agentId ? clearAgentAttentionPatch(state, agentId) : clearAgentAttentionPatch(state, agentId, { unread: true, error: false })),
       ...this.host.busyFlagsFor(agentId),
       hasMoreOlder: cached.hasMoreOlder,
       loadingOlder: false,

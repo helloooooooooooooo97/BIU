@@ -7,11 +7,13 @@ import {
   type SessionRuntime,
 } from '@biu/types/session'
 import type { ChatNode, SessionEvent, TrajectoryRow } from './session-project.ts'
+import { resolveAgentStatus, type AgentRingStatus } from './agent-busy-store.ts'
 
 export interface ApprovalItem {
   id: string
   name: string
   args: Record<string, unknown>
+  agentId?: string
 }
 
 export interface SessionListItem {
@@ -86,6 +88,10 @@ export interface SessionViewState {
   inbox: InboxQueueItem[]
   /** 任意 session 的 busy（含 Live 派工的 worker）；侧栏 mascot 用 */
   busyAgents: Record<string, true>
+  /** 非当前 session 回合正常结束且尚未打开查看的代理 */
+  unreadAgents: Record<string, true>
+  /** 最近一回合异常结束的代理（发起新回合或从其它会话切换查看时清除） */
+  errorAgents: Record<string, true>
   approvalMode: ApprovalMode
   approvals: ApprovalItem[]
   project?: { name: string; path?: string; boundAt: number }
@@ -115,6 +121,8 @@ export const EMPTY_SESSION_VIEW_STATE: SessionViewState = {
   pending: false,
   inbox: [],
   busyAgents: {},
+  unreadAgents: {},
+  errorAgents: {},
   approvalMode: 'auto',
   approvals: [],
   hasMoreOlder: false,
@@ -992,4 +1000,64 @@ export function patchStreamingToolCall(
     ...(activeStep != null ? { step: activeStep } : {}),
   })
   return replaceLast(nodes, { ...last, parts, streaming: true, finished: false })
+}
+
+const ERROR_TURN_END_REASONS = new Set(['error', 'llm-error', 'tool-loop-detected', 'failed'])
+
+export function isErrorTurnEndReason(reason?: string | null): boolean {
+  const normalized = String(reason ?? '').trim().toLowerCase()
+  return normalized.length > 0 && ERROR_TURN_END_REASONS.has(normalized)
+}
+
+export function clearAgentAttentionPatch(
+  state: Pick<SessionViewState, 'unreadAgents' | 'errorAgents'>,
+  agentId: string | null | undefined,
+  opts: { unread?: boolean; error?: boolean } = { unread: true, error: true },
+): Partial<Pick<SessionViewState, 'unreadAgents' | 'errorAgents'>> {
+  if (!agentId) return {}
+  const unreadAgents = state.unreadAgents ?? {}
+  const errorAgents = state.errorAgents ?? {}
+  const patch: Partial<Pick<SessionViewState, 'unreadAgents' | 'errorAgents'>> = {}
+  if (opts.unread !== false && unreadAgents[agentId]) {
+    const nextUnread = { ...unreadAgents }
+    delete nextUnread[agentId]
+    patch.unreadAgents = nextUnread
+  }
+  if (opts.error !== false && errorAgents[agentId]) {
+    const nextError = { ...errorAgents }
+    delete nextError[agentId]
+    patch.errorAgents = nextError
+  }
+  return patch
+}
+
+export function computeAgentStatusMap(
+  state: Partial<Pick<SessionViewState, 'busyAgents' | 'approvals' | 'unreadAgents' | 'errorAgents'>>,
+): Record<string, AgentRingStatus> {
+  const approvals = Array.isArray(state.approvals) ? state.approvals : []
+  const errorAgents = state.errorAgents ?? {}
+  const busyAgents = state.busyAgents ?? {}
+  const unreadAgents = state.unreadAgents ?? {}
+  const waiting = new Set<string>()
+  for (const item of approvals) {
+    if (item.agentId) waiting.add(item.agentId)
+  }
+  const ids = new Set<string>([
+    ...waiting,
+    ...Object.keys(errorAgents),
+    ...Object.keys(busyAgents),
+    ...Object.keys(unreadAgents),
+  ])
+  const out: Record<string, AgentRingStatus> = {}
+  for (const id of ids) {
+    if (!id) continue
+    const status = resolveAgentStatus({
+      waiting: waiting.has(id),
+      error: Boolean(errorAgents[id]),
+      working: Boolean(busyAgents[id]),
+      unread: Boolean(unreadAgents[id]),
+    })
+    if (status !== 'idle') out[id] = status
+  }
+  return out
 }
