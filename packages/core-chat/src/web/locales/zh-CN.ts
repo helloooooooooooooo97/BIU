@@ -111,7 +111,7 @@ export const zhCN = {
   'modelMenu.localCliGroup': '本地 CLI（ACP）',
   'modelMenu.localCliShort': 'BIU 内置',
   'modelMenu.nativeAgentGroup': '内置代理',
-  'modelMenu.nativeAgentLabel': 'BIU 内置代理',
+  'modelMenu.nativeAgentLabel': 'BIU CLI',
   'modelMenu.nativeAgentTag': '内置',
   'modelMenu.acpSubModel': '子模型',
   'modelMenu.acpOptModel': '模型',
