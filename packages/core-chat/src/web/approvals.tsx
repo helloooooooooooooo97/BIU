@@ -25,7 +25,6 @@ import {
 } from '@biu/web-app-shell/chat-overlay'
 import { SessionProjectPanel } from './project-panel.tsx'
 import { getChatConfig } from './chat-config.ts'
-import { ChatLiveMetrics } from './live-hud.tsx'
 import { useT } from '@biu/public-i18n/react'
 import { CHAT_I18N_NS } from './locales/index.ts'
 
@@ -251,7 +250,6 @@ export function ApprovalsRail(props: SlotProps) {
             />
           ) : null}
         </div>
-        <ChatLiveMetrics useSessionView={useSessionView} />
         <div className="chat-dock-toolbar-end flex min-w-0 flex-1 items-center justify-end gap-1">
           {overlayOpen ? (
             <button

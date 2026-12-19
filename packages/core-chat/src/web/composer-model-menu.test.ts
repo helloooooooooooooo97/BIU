@@ -801,6 +801,8 @@ test('ComposerModelMenu shows BIU built-in agent option inside runtime flyout an
   const nativeBtn = screen.getByTestId('composer-acp-option-native')
   assert.equal(nativeBtn.getAttribute('aria-selected'), 'false')
   assert.ok(nativeBtn.querySelector('[data-biu-official-avatar="brand-mark"]'))
+  // ACP 模式下已有「执行引擎 -> BIU 内置代理」，不再重复展示冗余的「API 模型 · 切换 API」行
+  assert.equal(screen.queryByTestId('composer-api-model-row'), null)
   fireEvent.click(nativeBtn)
   assert.equal(switchedNative, 1)
 })

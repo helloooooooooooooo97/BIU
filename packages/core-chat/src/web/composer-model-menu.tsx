@@ -173,20 +173,6 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     return [...acpPresets].sort((a, b) => Number(isPresetInstalled(b)) - Number(isPresetInstalled(a)))
   }, [acpPresets])
 
-  const filteredAcpPresets = useMemo(() => {
-    if (!showLocalCli) return []
-    const q = query.trim().toLowerCase()
-    if (!q) return sortedAcpPresets
-    return sortedAcpPresets.filter(
-      (p) =>
-        p.label.toLowerCase().includes(q) ||
-        (p.shortLabel ?? '').toLowerCase().includes(q) ||
-        p.id.toLowerCase().includes(q) ||
-        p.commandLine.toLowerCase().includes(q) ||
-        p.note.toLowerCase().includes(q),
-    )
-  }, [sortedAcpPresets, query, showLocalCli])
-
   const grouped = useMemo(() => {
     const q = query.trim().toLowerCase()
     const visible = models.filter((m) => {
@@ -496,46 +482,37 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
           />
         </div>
         <div className="composer-model-flyout-list">
-          {models.length === 0 && filteredAcpPresets.length === 0 ? (
+          {models.length === 0 ? (
             <div className="composer-model-empty">{t('modelMenu.noConfigured')}</div>
-          ) : grouped.every((g) => !g.items.length) && filteredAcpPresets.length === 0 ? (
+          ) : grouped.every((g) => !g.items.length) ? (
             <div className="composer-model-empty">{t('modelMenu.noMatch')}</div>
           ) : (
-            <>
-              {grouped.map((group) => (
-                <div key={group.id} className="composer-model-group">
-                  <div className="composer-model-group-label">{group.title}</div>
-                  {group.items.map((option) => {
-                    const active = !isAcp && option.id === current.id
-                    const tag = tagFor(option, current, mode, capabilities)
-                    return (
-                      <button
-                        key={option.id}
-                        type="button"
-                        role="option"
-                        aria-selected={active}
-                        className={`composer-model-item${active ? ' is-active' : ''}`}
-                        onClick={() => onSelect(option)}
-                      >
-                        <span className="composer-model-item-main">
-                          <span className="composer-model-item-label">{localizeModelLabel(option, locale)}</span>
-                          {tag ? <span className="composer-model-item-tag">{tag}</span> : null}
-                        </span>
-                      </button>
-                    )
-                  })}
-                </div>
-              ))}
-              {filteredAcpPresets.length > 0 ? (
-                <div className="composer-model-group">
-                  <div className="composer-model-group-label">{t('modelMenu.localCliGroup')}</div>
-                  {filteredAcpPresets.map((preset) => renderPresetRow(preset, 'composer-model-acp'))}
-                </div>
-              ) : null}
-            </>
+            grouped.map((group) => (
+              <div key={group.id} className="composer-model-group">
+                <div className="composer-model-group-label">{group.title}</div>
+                {group.items.map((option) => {
+                  const active = !isAcp && option.id === current.id
+                  const tag = tagFor(option, current, mode, capabilities)
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      className={`composer-model-item${active ? ' is-active' : ''}`}
+                      onClick={() => onSelect(option)}
+                    >
+                      <span className="composer-model-item-main">
+                        <span className="composer-model-item-label">{localizeModelLabel(option, locale)}</span>
+                        {tag ? <span className="composer-model-item-tag">{tag}</span> : null}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            ))
           )}
         </div>
-        {installHintBox}
         <button type="button" className="composer-model-add-models" data-testid="open-model-config" onClick={onAddModels}>
           {t('modelMenu.addModels')}
         </button>
@@ -698,18 +675,20 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
             <ChevronRightIcon className="size-3.5 opacity-50" aria-hidden />
           </button>
         ) : null}
-        <button
-          type="button"
-          className={`composer-model-row${pane === 'model' ? ' is-open' : ''}`}
-          data-testid="composer-api-model-row"
-          onClick={() => setPane((p) => (p === 'model' ? 'root' : 'model'))}
-        >
-          <span className="composer-model-row-label">{isAcp ? t('modelMenu.apiModels') : t('modelMenu.model')}</span>
-          <span className="composer-model-row-val">
-            {isAcp ? t('modelMenu.switchToApi') : localizeModelLabel(current, locale)}
-          </span>
-          <ChevronRightIcon className="size-3.5 opacity-50" aria-hidden />
-        </button>
+        {!isAcp || !showLocalCli || !onSelectNative ? (
+          <button
+            type="button"
+            className={`composer-model-row${pane === 'model' ? ' is-open' : ''}`}
+            data-testid="composer-api-model-row"
+            onClick={() => setPane((p) => (p === 'model' ? 'root' : 'model'))}
+          >
+            <span className="composer-model-row-label">{isAcp ? t('modelMenu.apiModels') : t('modelMenu.model')}</span>
+            <span className="composer-model-row-val">
+              {isAcp ? t('modelMenu.switchToApi') : localizeModelLabel(current, locale)}
+            </span>
+            <ChevronRightIcon className="size-3.5 opacity-50" aria-hidden />
+          </button>
+        ) : null}
       </div>
     </div>
   )
