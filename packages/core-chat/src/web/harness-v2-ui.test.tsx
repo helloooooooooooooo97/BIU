@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import type { ComponentProps } from 'react'
 import { MemoryRouter } from 'react-router-dom'
+import { onAppEvent } from '@biu/web-client/app-events'
 import { afterEach, beforeEach, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { bindSessionView, type SessionViewService, type SessionViewState } from '@biu/web-session-view'
@@ -233,4 +234,68 @@ test('running composer keeps clean Cursor UX: submits to queue by default, click
   await waitFor(() => assert.equal(sent.length, 1))
   assert.equal(sent[0]?.kind, 'wake')
   assert.deepEqual(sent[0]?.extraTools, ['search'])
+})
+
+test('ApprovalsRail renders open-in-terminal icon button in toolbar-start and emits biu:open-terminal-tab for native and ACP sessions', async () => {
+  stubConfigFetch()
+  const events: Array<Record<string, unknown>> = []
+  const off = onAppEvent('biu:open-terminal-tab', (payload) => {
+    events.push((payload ?? {}) as Record<string, unknown>)
+  })
+  try {
+    // 1. Native BIU session -> `biu attach <agentId>` with session cwd
+    const native = makeSessionView({
+      agentId: 'sess-native-1',
+      sessions: [
+        {
+          id: 'sess-native-1',
+          title: 'Native',
+          eventCount: 2,
+          updatedAt: Date.now(),
+          project: { name: 'demo', path: '/tmp/demo-proj', boundAt: Date.now() },
+        },
+      ],
+    })
+    const rendered = renderRail(native.view)
+    const btn = await screen.findByTestId('dock-open-terminal')
+    assert.ok(btn.closest('.chat-dock-toolbar-start'), 'button sits in toolbar-start right after folder/pick icons')
+    fireEvent.click(btn)
+    assert.equal(events.length, 1)
+    assert.deepEqual(events[0], {
+      cliId: 'biu',
+      mode: 'interactive',
+      cwd: '/tmp/demo-proj',
+      title: 'BIU CLI',
+      initialCommand: 'biu attach sess-native-1',
+      agentId: 'sess-native-1',
+    })
+    rendered.unmount()
+
+    // 2. ACP CLI session -> launches matching CLI interactively with session agentId
+    const acp = makeSessionView({
+      agentId: 'sess-acp-1',
+      sessions: [
+        {
+          id: 'sess-acp-1',
+          title: 'Claude',
+          eventCount: 2,
+          updatedAt: Date.now(),
+          runtime: 'acp',
+          acp: { preset: 'claude-code', command: 'claude' },
+          project: { name: 'demo', path: '/tmp/demo-acp', boundAt: Date.now() },
+        },
+      ],
+    })
+    renderRail(acp.view)
+    fireEvent.click(await screen.findByTestId('dock-open-terminal'))
+    assert.equal(events.length, 2)
+    assert.deepEqual(events[1], {
+      cliId: 'claude-code',
+      mode: 'interactive',
+      cwd: '/tmp/demo-acp',
+      agentId: 'sess-acp-1',
+    })
+  } finally {
+    off()
+  }
 })
