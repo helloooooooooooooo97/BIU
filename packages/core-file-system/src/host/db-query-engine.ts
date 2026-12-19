@@ -256,7 +256,16 @@ export class DatabaseQueryEngine {
         items: this.host.collectionsList().map((item) => this.host.publishCollection(item)),
       }
     }
-    if (parts.length !== 1) throw new Error(`cannot list: ${normalizeCollectionPath(path)}`)
+    if (parts.length !== 1) {
+      const normalized = normalizeCollectionPath(path)
+      const tagFieldsMatch = normalized.match(/^\/tags\/([^/]+)\/fields$/)
+      if (tagFieldsMatch) {
+        throw new Error(
+          `cannot list: ${normalized} is a virtual view; use db_read /tags/${tagFieldsMatch[1]} to inspect fields`,
+        )
+      }
+      throw new Error(`cannot list: ${normalized}`)
+    }
     const spec = this.host.collection(`/${parts[0]}`)
     if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
     if (spec.path === DATA_COLLECTION_PATH) {
@@ -276,6 +285,19 @@ export class DatabaseQueryEngine {
     }
     const parsed = parseCollectionListArgs(this.host, spec, filter, page)
     let { schema } = parsed
+    if (
+      spec.path !== TAGS_COLLECTION_PATH &&
+      !schema.fields.tagId &&
+      filter &&
+      Object.prototype.hasOwnProperty.call(filter, 'tagId') &&
+      filter.tagId != null &&
+      String(filter.tagId).trim() !== ''
+    ) {
+      const tagId = String(filter.tagId).trim()
+      throw new Error(
+        `filter.tagId is only supported on ${TAGS_COLLECTION_PATH}; on ${spec.path} use filter={tag:"${tagId}"} (or db_list ${TAGS_COLLECTION_PATH} filter={tagId:"${tagId}"} to list tagged records across all tables)`,
+      )
+    }
     const { limit, offset, q, sortField, sortDir, schemaFilter, scopeFilter, columnKeys, trash, liveFilter, treeRootField, idFilter, query } = parsed
     const currentSchemaAsync = () =>
       this.host.schemaForCurrentAsync

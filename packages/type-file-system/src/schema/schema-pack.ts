@@ -117,6 +117,56 @@ function atomicSchemaField(key: string, row: Record<string, unknown>, fieldLabel
   return field
 }
 
+/** 标签属性写入时允许的规范字段键名。 */
+export const SCHEMA_FIELD_ALLOWED_KEYS = [
+  'key',
+  'label',
+  'type',
+  'writable',
+  'deleted',
+  'description',
+  'enum',
+  'enumLabels',
+  'views',
+] as const
+
+/** 读取 /tags/<id> 时动态附加的只读回显键；写回时允许透传并自动剥离。 */
+export const SCHEMA_FIELD_ECHO_KEYS = [
+  'observedOptions',
+  'example',
+] as const
+
+/** 常见误写键名到规范键名的提示映射。 */
+export const SCHEMA_FIELD_KEY_HINTS: Readonly<Record<string, (typeof SCHEMA_FIELD_ALLOWED_KEYS)[number]>> = {
+  options: 'enum',
+  choices: 'enum',
+  optionLabels: 'enumLabels',
+  summary: 'description',
+  desc: 'description',
+  name: 'label',
+  title: 'label',
+}
+
+const ALLOWED_SCHEMA_FIELD_KEY_SET: ReadonlySet<string> = new Set(SCHEMA_FIELD_ALLOWED_KEYS)
+const ECHO_SCHEMA_FIELD_KEY_SET: ReadonlySet<string> = new Set(SCHEMA_FIELD_ECHO_KEYS)
+
+/** 检查单个标签属性定义对象中未被允许（且非只读回显）的未知键名及修正建议。 */
+export function findUnknownSchemaFieldKeys(row: Record<string, unknown>): {
+  unknownKeys: string[]
+  hints: string[]
+} {
+  const unknownKeys = Object.keys(row).filter(
+    (k) => !ALLOWED_SCHEMA_FIELD_KEY_SET.has(k) && !ECHO_SCHEMA_FIELD_KEY_SET.has(k),
+  )
+  const hints = unknownKeys
+    .map((k) => {
+      const suggested = SCHEMA_FIELD_KEY_HINTS[k]
+      return suggested ? `use "${suggested}" instead of "${k}"` : ''
+    })
+    .filter(Boolean)
+  return { unknownKeys, hints }
+}
+
 /** 写入标签属性定义：数组或 JSON 字符串均可；显式区分稳定 key 与展示 label，省略 key 时自动复用或分配稳定 ID。 */
 export function parseAtomicFields(
   raw: unknown,
@@ -151,6 +201,14 @@ export function parseAtomicFields(
     const rawKey = String(row.key ?? '').trim()
     const rawLabel = String(row.label ?? '').trim()
     const fieldLabel = rawLabel || rawKey
+    const { unknownKeys, hints } = findUnknownSchemaFieldKeys(row)
+    if (unknownKeys.length) {
+      const hintText = hints.length ? ` Hint: ${hints.join('; ')}.` : ''
+      const target = fieldLabel || '(unnamed)'
+      throw new Error(
+        `unknown field key(s) on "${target}": ${unknownKeys.join(', ')}.${hintText} Allowed: ${SCHEMA_FIELD_ALLOWED_KEYS.join(', ')}`,
+      )
+    }
     if (!fieldLabel) throw new Error('invalid field key: (empty)')
     if (isReservedSchemaFieldLabel(fieldLabel)) throw new Error(`reserved field name: ${fieldLabel}`)
     if (seenLabels.has(fieldLabel.toLowerCase())) throw new Error(`duplicate field name: ${fieldLabel}`)

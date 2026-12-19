@@ -88,3 +88,17 @@ test('tagsCollection lists tags with stamp counts and supports create/update/del
   assert.equal(deleteAction.tone, 'danger')
   assert.deepEqual(deleteAction.when, { sourceId: '' })
 })
+
+test('tagsCollection documents supported field keys and stampCount semantics', () => {
+  const driver = new SqliteAsyncDriver({ path: ':memory:' })
+  const store = new TagStore(driver)
+  const spec = tagsCollection(store)
+  const fieldsDesc = spec.schema.fields.fields?.description ?? ''
+  for (const token of ['key', 'label', 'type', 'description', 'enum', 'enumLabels', 'writable', 'deleted']) {
+    assert.match(fieldsDesc, new RegExp(`\\b${token}\\b`), `TAG_FIELDS_DESCRIPTION should mention ${token}`)
+  }
+  assert.match(fieldsDesc, /不是 summary/)
+  assert.match(fieldsDesc, /不是 options/)
+  const stampCountDesc = spec.schema.fields.stampCount?.description ?? ''
+  assert.match(stampCountDesc, /filter\.tagId|filter=\{tagId:/)
+})

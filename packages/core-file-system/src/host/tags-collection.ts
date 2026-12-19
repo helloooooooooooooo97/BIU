@@ -6,7 +6,7 @@ import { TAGS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
 const TAG_FIELDS_EXAMPLE = '[{"key":"类别","type":"string"}]'
 const TAG_FIELD_EXAMPLE_DATETIME = 1795142384000
 const TAG_FIELDS_DESCRIPTION =
-  '属性定义。db_update / db_create 可传数组或 JSON 字符串，两种形状等价。例 [{"key":"类别","type":"string"}]。同一标签下属性名不能重复。type 必须是 string|number|boolean|select|multi-select|datetime|url|image|attachment|document|action|tag|person|ref|multi-ref（没有 text，也没有 file：file 是记录正文，用 db_content。document 是可覆盖的命名文档）。其它表读该属性的列 key 为 tag::<本标签id>::<字段key>，例如 tag::tag::类别。'
+  '属性定义。db_update / db_create 可传数组或 JSON 字符串，两种形状等价。例 [{"key":"类别","type":"select","label":"类别","description":"说明","enum":["A","B"],"enumLabels":{"A":"甲","B":"乙"}}]。字段对象支持的键：key、label、type、description（不是 summary）、enum（不是 options）、enumLabels、writable、deleted、views（其它未知键会被拒绝）。同一标签下属性名不能重复。type 必须是 string|number|boolean|select|multi-select|datetime|url|image|attachment|document|action|tag|person|ref|multi-ref（没有 text，也没有 file：file 是记录正文，用 db_content。document 是可覆盖的命名文档）。其它表读该属性的列 key 为 tag::<本标签id>::<字段key>，例如 tag::tag::类别。'
 
 export function tagFieldDefaultExample(
   field: { type?: string; enum?: string[]; example?: unknown },
@@ -172,7 +172,13 @@ export function tagsCollection(
       fields: {
         title: { type: 'string', label: '标签', writable: true },
         fieldCount: { type: 'number', label: '字段', computed: true },
-        stampCount: { type: 'number', label: '引用', computed: true, sortable: true },
+        stampCount: {
+          type: 'number',
+          label: '引用',
+          computed: true,
+          sortable: true,
+          description: '计算属性。当前标签在各表中未进回收站的已贴记录数；查看明细用 db_list /tags filter={tagId:"<id>"}。',
+        },
         fields: {
           type: 'string',
           label: '属性',

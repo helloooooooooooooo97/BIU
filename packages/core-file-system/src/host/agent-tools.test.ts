@@ -1,0 +1,276 @@
+import assert from 'node:assert/strict'
+import { Context } from 'cordis'
+import { describe, expect, it } from 'vitest'
+import * as tools from '@biu/host-tools'
+import { registerDatabaseTools, type DatabaseToolsTarget } from './agent-tools.ts'
+
+type RegisteredToolMeta = {
+  description?: string
+  parameters?: {
+    properties?: Record<string, { description?: string }>
+  }
+}
+
+function createMockDb(overrides?: Partial<DatabaseToolsTarget>): DatabaseToolsTarget {
+  return {
+    list: async () => ({ kind: 'collection', path: '/pages', items: [], total: 0 }),
+    read: async (path) => ({ kind: 'record', path, value: { id: 'p1', title: '测试' } }),
+    update: async (path, content) => ({
+      kind: 'record',
+      path,
+      value: { id: path.slice(path.lastIndexOf('/') + 1), ...(content as Record<string, unknown>) },
+    }),
+    create: async (path, content) => {
+      const list = Array.isArray(content) ? content : []
+      return {
+        kind: 'created',
+        path,
+        items: list.map((item, idx) => {
+          const rec = (item ?? {}) as Record<string, unknown>
+          const id = typeof rec.id === 'string' && rec.id ? rec.id : `r${idx + 1}`
+          return { kind: 'record', path: `${path}/${id}`, value: { ...rec, id } }
+        }),
+      }
+    },
+    remove: async (path) => ({ kind: 'deleted', path, ids: [] }),
+    restore: async (path) => ({ kind: 'deleted', path, ids: [] }),
+    action: async (path) => ({ kind: 'record', path, value: { id: 'p1' } }),
+    stat: async (path) => ({ kind: 'collection', path, caps: ['list', 'read'], schema: { fields: {} } }),
+    editContent: async (path) => ({ kind: 'content', path, ok: true, command: 'write' }),
+    editAsset: async (path) => ({ kind: 'asset', path, ok: true, command: 'write', name: 'a.png', etag: '1' }),
+    editDoc: async (path) => ({ kind: 'doc', path, ok: true, command: 'write', name: 'a.jsx', etag: '1' }),
+    ...overrides,
+  }
+}
+
+async function setupTools(overrides?: Partial<DatabaseToolsTarget>) {
+  const ctx = new Context()
+  await ctx.plugin(tools)
+  registerDatabaseTools(ctx, createMockDb(overrides))
+  const list = () =>
+    (ctx.tools.schemas() as Array<{ function: { name: string } & RegisteredToolMeta }>).map((entry) => entry.function)
+  const toolMeta = (name: string) => {
+    const hit = list().find((t) => t.name === name)
+    assert.ok(hit, `expected tool ${name} to be registered`)
+    return hit
+  }
+  return { ctx, toolMeta }
+}
+
+describe('agent-tools descriptions and parameter clarity', () => {
+  it('clarifies db_list filter.tagId scope, canonical params vs legacy aliases, and tag column example', async () => {
+    const { toolMeta } = await setupTools()
+    const meta = toolMeta('db_list')
+    const desc = meta.description ?? ''
+    const props = meta.parameters?.properties ?? {}
+
+    expect(desc).toMatch(/filter\.tagId.*\/tags/)
+    expect(desc).toMatch(/tag.*<标签id>/)
+    expect(props.filter?.description).toMatch(/tagId.*\/tags/)
+    expect(props.path?.description).toMatch(/\/tags\/<id>\/fields/)
+    expect(props.columns?.description).toMatch(/tag::tag-2::导演/)
+    expect(props.columns?.description).not.toMatch(/tag::tag::category/)
+
+    expect(props.view_id?.description).toMatch(/规范参数名/)
+    expect(props.viewId?.description).toMatch(/旧别名.*view_id/)
+    expect(props.sort_field?.description).toMatch(/规范参数名/)
+    expect(props.sortField?.description).toMatch(/旧别名.*sort_field/)
+    expect(props.sort_dir?.description).toMatch(/规范参数名/)
+    expect(props.sortDir?.description).toMatch(/旧别名.*sort_dir/)
+  })
+
+  it('uses canonical grouped tag shape consistently across db_read, db_update, and db_create', async () => {
+    const { toolMeta } = await setupTools()
+    const readDesc = toolMeta('db_read').description ?? ''
+    const updateMeta = toolMeta('db_update')
+    const createMeta = toolMeta('db_create')
+
+    expect(readDesc).toMatch(/tag:\s*\{\s*tags:.*values:\s*\{\s*"<标签id>"/)
+    expect(readDesc).toMatch(/\/tags\/<id>/)
+
+    expect(updateMeta.description).toMatch(/\{tags:\["tag-2"\],values:\{"tag-2":\{/)
+    expect(updateMeta.description).toMatch(/warnings/)
+    expect(updateMeta.parameters?.properties?.fields?.description).toMatch(/\{tag:\{tags:\["tag-2"\],values:\{"tag-2":\{/)
+    expect(updateMeta.parameters?.properties?.filter?.description).toMatch(/tagId.*\/tags/)
+
+    expect(createMeta.description).toMatch(/\{tags:\["tag-2"\],values:\{"tag-2":\{/)
+    expect(createMeta.description).toMatch(/tags:\[\{id,tag\}\]/)
+    expect(createMeta.description).toMatch(/warnings/)
+    expect(createMeta.parameters?.properties?.records?.description).toMatch(/\{tags:\["tag-2"\],values:\{"tag-2":\{/)
+  })
+
+  it('keeps db_list legacy camelCase aliases working while preferring snake_case', async () => {
+    const calls: Array<{ page?: Record<string, unknown>; view?: string }> = []
+    const { ctx } = await setupTools({
+      resolveViewFilter: (_path, viewId) => ({
+        viewId,
+        viewName: 'v',
+        filter: { status: 'open' },
+      }),
+      list: async (_path, _filter, page) => {
+        calls.push({ page: page as Record<string, unknown> })
+        return { kind: 'collection', path: '/pages', items: [], total: 0 }
+      },
+    })
+
+    await ctx.tools.invoke('db_list', { path: '/pages', viewId: 'v-old', sortField: 'title', sortDir: 'desc' })
+    expect(calls[0]?.page?.sortField).toBe('title')
+    expect(calls[0]?.page?.sortDir).toBe('desc')
+
+    await ctx.tools.invoke('db_list', {
+      path: '/pages',
+      sort_field: 'updatedAt',
+      sortField: 'title',
+      sort_dir: 'asc',
+      sortDir: 'desc',
+    })
+    expect(calls[1]?.page?.sortField).toBe('updatedAt')
+    expect(calls[1]?.page?.sortDir).toBe('asc')
+  })
+})
+
+describe('agent-tools write result echoes and warnings', () => {
+  it('echoes per-record tags on batch db_create while keeping single-record tag unchanged', async () => {
+    const { ctx } = await setupTools()
+
+    const single = (await ctx.tools.invoke('db_create', {
+      path: '/pages',
+      records: [{ id: 'p1', title: '单条', tag: { tags: ['tag-2'], values: { 'tag-2': { 导演: '查泽雷' } } } }],
+    })) as Record<string, unknown>
+    assert.deepEqual(single, {
+      ok: true,
+      path: '/pages',
+      ids: ['p1'],
+      tag: { tags: ['tag-2'], values: { 'tag-2': { 导演: '查泽雷' } } },
+    })
+
+    const batch = (await ctx.tools.invoke('db_create', {
+      path: '/pages',
+      records: [
+        { id: 'p1', title: '一', tag: { tags: ['tag-2'], values: { 'tag-2': { 导演: '查泽雷' } } } },
+        { id: 'p2', title: '二' },
+        { id: 'p3', title: '三', tag: { tags: ['tag-3'], values: { 'tag-3': { 状态: '完成' } } } },
+      ],
+    })) as Record<string, unknown>
+    assert.deepEqual(batch, {
+      ok: true,
+      path: '/pages',
+      ids: ['p1', 'p2', 'p3'],
+      tags: [
+        { id: 'p1', tag: { tags: ['tag-2'], values: { 'tag-2': { 导演: '查泽雷' } } } },
+        { id: 'p3', tag: { tags: ['tag-3'], values: { 'tag-3': { 状态: '完成' } } } },
+      ],
+    })
+  })
+
+  it('emits warnings when /tags field keys or top-level keys are silently dropped', async () => {
+    const { ctx } = await setupTools({
+      update: async (path) => {
+        if (path === '/tags/tag-1') {
+          return {
+            kind: 'record',
+            path,
+            value: {
+              id: 'tag-1',
+              title: '标签',
+              fields: JSON.stringify([{ key: 'k1', label: '优先级', type: 'select', writable: true }]),
+            },
+          }
+        }
+        return {
+          kind: 'record',
+          path,
+          value: { id: 'p1', title: '保留了标题' },
+        }
+      },
+      create: async (path) => ({
+        kind: 'created',
+        path,
+        items: [
+          {
+            kind: 'record',
+            path: `${path}/tag-9`,
+            value: {
+              id: 'tag-9',
+              title: '新标签',
+              fields: JSON.stringify([{ key: 'k2', label: '分类', type: 'string', writable: true }]),
+            },
+          },
+        ],
+      }),
+    })
+
+    const tagUpdated = (await ctx.tools.invoke('db_update', {
+      path: '/tags/tag-1',
+      fields: {
+        fields: [{ key: 'k1', label: '优先级', type: 'select', summary: '丢弃的说明', options: ['P0', 'P1'] }],
+      },
+    })) as { ok: boolean; path: string; warnings?: string[] }
+    expect(tagUpdated.ok).toBe(true)
+    expect(tagUpdated.path).toBe('/tags/tag-1')
+    expect(tagUpdated.warnings?.some((w) => w.includes('summary'))).toBe(true)
+    expect(tagUpdated.warnings?.some((w) => w.includes('options'))).toBe(true)
+
+    const tagCreated = (await ctx.tools.invoke('db_create', {
+      path: '/tags',
+      records: [{ title: '新标签', fields: [{ key: 'k2', label: '分类', type: 'string', desc: '旧键' }] }],
+    })) as { ok: boolean; path: string; ids: string[]; warnings?: string[] }
+    expect(tagCreated.ok).toBe(true)
+    expect(tagCreated.warnings?.some((w) => w.includes('desc'))).toBe(true)
+
+    const pageUpdated = (await ctx.tools.invoke('db_update', {
+      path: '/pages/p1',
+      fields: { title: '保留了标题', ghost: '会被忽略' },
+    })) as { ok: boolean; warnings?: string[] }
+    expect(pageUpdated.ok).toBe(true)
+    expect(pageUpdated.warnings?.some((w) => w.includes('ghost'))).toBe(true)
+    expect(pageUpdated.warnings?.some((w) => w.includes('title'))).toBe(false)
+  })
+
+  it('passes through backend warnings and skips tag echo keys without false positives', async () => {
+    const { ctx } = await setupTools({
+      update: async (path, content) => {
+        if (path === '/notes/n1') {
+          return { kind: 'record', path, value: { id: 'n1', ...(content as Record<string, unknown>) } }
+        }
+        if (path === '/tags/tag-echo') {
+          return {
+            kind: 'record',
+            path,
+            value: {
+              id: 'tag-echo',
+              title: '标签',
+              fields: JSON.stringify([{ key: 'k1', label: '优先级', type: 'select', writable: true }]),
+            },
+          }
+        }
+        return {
+          kind: 'record',
+          path,
+          value: { id: 'n2', ...(content as Record<string, unknown>) },
+          warnings: ['backend note'],
+        }
+      },
+    })
+
+    const clean = await ctx.tools.invoke('db_update', { path: '/notes/n1', fields: { status: 'done' } })
+    assert.deepEqual(clean, { ok: true, path: '/notes/n1' })
+
+    const cleared = await ctx.tools.invoke('db_update', { path: '/notes/n1', fields: { status: '' } })
+    assert.deepEqual(cleared, { ok: true, path: '/notes/n1' })
+
+    const echoRoundTrip = await ctx.tools.invoke('db_update', {
+      path: '/tags/tag-echo',
+      fields: {
+        fields: [{ key: 'k1', label: '优先级', type: 'select', observedOptions: ['P0'], example: 'P0' }],
+      },
+    })
+    assert.deepEqual(echoRoundTrip, { ok: true, path: '/tags/tag-echo' })
+
+    const withBackendWarning = (await ctx.tools.invoke('db_update', {
+      path: '/notes/n2',
+      fields: { status: 'done' },
+    })) as { ok: boolean; path: string; warnings?: string[] }
+    assert.deepEqual(withBackendWarning, { ok: true, path: '/notes/n2', warnings: ['backend note'] })
+  })
+})
