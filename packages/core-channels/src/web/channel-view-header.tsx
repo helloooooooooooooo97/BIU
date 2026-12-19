@@ -345,24 +345,24 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
         <div className="chat-view-header-right shrink-0">
           <button
             type="button"
-            className={`inline-flex h-[var(--biu-size-control-md)] cursor-pointer items-center gap-1 rounded-[6px] border-0 bg-transparent px-2 text-[12px] font-medium transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)${floatingTab === 'search' ? ' bg-(--biu-color-bg-hover) text-(--biu-color-text)' : ' text-(--biu-color-text-muted)'}`}
+            className={`chat-view-header-expand${floatingTab === 'search' ? ' is-active' : ''}`}
             title={t('header.searchTitle')}
             aria-label={t('header.searchAria')}
             data-testid="channel-search-toggle"
             onClick={onToggleSearch}
           >
-            <MagnifyingGlassIcon className="size-3.5 shrink-0" />
+            <MagnifyingGlassIcon className="size-4 shrink-0" aria-hidden />
           </button>
           <div ref={headerMenuRef} className="relative">
             <button
               type="button"
-              className={`inline-flex h-[var(--biu-size-control-md)] cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent px-2 text-(--biu-color-text-muted) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)${headerMenuOpen ? ' bg-(--biu-color-bg-hover) text-(--biu-color-text)' : ''}`}
+              className={`chat-view-header-expand${headerMenuOpen ? ' is-active' : ''}`}
               title={t('header.moreTitle')}
               aria-label={t('header.moreTitle')}
               data-testid="channel-more-menu-btn"
               onClick={onToggleHeaderMenu}
             >
-              <EllipsisHorizontalIcon className="size-4 shrink-0" />
+              <EllipsisHorizontalIcon className="size-4 shrink-0" aria-hidden />
             </button>
             {headerMenuOpen ? (
               <div

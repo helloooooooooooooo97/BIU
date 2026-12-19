@@ -614,16 +614,12 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
 }
 
 .chat-view-session-title-wrap {
-  position: absolute;
-  left: 50%;
-  z-index: 12;
-  display: flex;
-  max-width: min(480px, calc(100% - 220px));
+  position: relative;
+  display: inline-flex;
+  max-width: min(360px, 100%);
   min-width: 0;
   align-items: center;
   gap: 2px;
-  transform: translateX(-50%);
-  pointer-events: none;
 }
 
 .chat-view-session-title-magic {
@@ -828,6 +824,7 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
 }
 
 .chat-view-header-right {
+  flex-shrink: 0;
   justify-content: flex-end;
 }
 

@@ -15,11 +15,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 36px;
-  min-height: 36px;
-  padding: 0 10px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--biu-color-border);
-  background: var(--biu-color-surface, var(--biu-color-bg));
+  background: var(--biu-color-bg);
   flex: none;
   user-select: none;
 }
@@ -27,7 +27,7 @@
 .biu-terminal-toolbar-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   flex: 1 1 auto;
 }
@@ -35,8 +35,15 @@
 .biu-terminal-toolbar-right {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex: none;
+}
+
+.biu-terminal-crumb-sep {
+  flex: none;
+  color: var(--biu-color-text-subtle);
+  font-size: 13px;
+  user-select: none;
 }
 
 .biu-terminal-status-dot {
@@ -122,12 +129,12 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 26px;
+  height: var(--biu-size-control-md);
   padding: 0 8px;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--biu-color-text-muted);
+  color: var(--biu-color-icon-active);
   font-size: 12px;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
@@ -135,12 +142,7 @@
 
 .biu-terminal-action-btn:hover {
   background: var(--biu-color-bg-hover);
-  color: var(--biu-color-text);
-}
-
-.biu-terminal-action-btn.is-icon-only {
-  width: 26px;
-  padding: 0;
+  color: var(--biu-color-icon-active);
 }
 
 .biu-terminal-cli-menu-wrap {

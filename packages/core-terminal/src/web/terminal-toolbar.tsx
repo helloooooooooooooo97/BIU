@@ -159,9 +159,12 @@ export function TerminalToolbar({
           </button>
         )}
         {compactCwd ? (
-          <span className="biu-terminal-cwd" title={t('toolbar.cwd', { cwd: cwd ?? '' })}>
-            {compactCwd}
-          </span>
+          <>
+            <span className="biu-terminal-crumb-sep" aria-hidden>/</span>
+            <span className="biu-terminal-cwd" title={t('toolbar.cwd', { cwd: cwd ?? '' })}>
+              {compactCwd}
+            </span>
+          </>
         ) : null}
       </div>
 
@@ -210,35 +213,35 @@ export function TerminalToolbar({
 
         <button
           type="button"
-          className="biu-terminal-action-btn is-icon-only"
+          className="chat-view-header-expand"
           data-testid="terminal-new-btn"
           title={t('toolbar.newTerminal')}
           aria-label={t('toolbar.newTerminal')}
           onClick={() => emitAppEvent('biu:open-terminal-tab', { mode: 'shell', cwd })}
         >
-          <PlusIcon className="size-3.5" aria-hidden />
+          <PlusIcon className="size-4" aria-hidden />
         </button>
 
         <button
           type="button"
-          className="biu-terminal-action-btn is-icon-only"
+          className="chat-view-header-expand"
           data-testid="terminal-clear-btn"
           title={t('toolbar.clear')}
           aria-label={t('toolbar.clear')}
           onClick={onClear}
         >
-          <TrashIcon className="size-3.5" aria-hidden />
+          <TrashIcon className="size-4" aria-hidden />
         </button>
 
         <button
           type="button"
-          className="biu-terminal-action-btn is-icon-only"
+          className="chat-view-header-expand"
           data-testid="terminal-restart-btn"
           title={t('toolbar.restart')}
           aria-label={t('toolbar.restart')}
           onClick={onRestart}
         >
-          <ArrowPathIcon className="size-3.5" aria-hidden />
+          <ArrowPathIcon className="size-4" aria-hidden />
         </button>
       </div>
     </div>

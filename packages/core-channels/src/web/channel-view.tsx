@@ -343,7 +343,7 @@ export const ChannelStage = memo(function ChannelStage({
   const rightToggleControl = toggleInspector ? (
     <button
       type="button"
-      className={`chat-view-header-expand${inspectorOpen && !rightToggleTitle ? ' is-active' : ''}`}
+      className="chat-view-header-expand"
       title={rightToggleTitle ?? (inspectorOpen ? t('header.collapseInspector') : t('header.openInspector'))}
       aria-label={rightToggleTitle ?? (inspectorOpen ? t('header.collapseInspector') : t('header.openInspector'))}
       data-testid={rightToggleTitle ? 'chat-pane-collapse' : 'inspector-toggle'}

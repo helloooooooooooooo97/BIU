@@ -454,18 +454,27 @@ function Shell(props: SlotProps) {
               <span className="truncate">{t('shell.trajectory')}</span>
             </span>
           </nav>
-        ) : project ? (
-          <div className="chat-view-project" title={project.path ?? project.name}>
-            <FolderGlyph className="chat-view-project-icon" />
-            <span className="chat-view-project-name">{project.name}</span>
-          </div>
-        ) : null}
+        ) : (
+          <nav
+            className="flex min-w-0 items-center gap-1"
+            aria-label={t('shell.breadcrumbAria')}
+            data-testid="agent-chat-breadcrumb"
+          >
+            {project ? (
+              <>
+                <div className="chat-view-project shrink-0" title={project.path ?? project.name}>
+                  <FolderGlyph className="chat-view-project-icon" />
+                  <span className="chat-view-project-name">{project.name}</span>
+                </div>
+                <span className="shrink-0 select-none text-[13px] text-(--biu-color-text-subtle)" aria-hidden>
+                  /
+                </span>
+              </>
+            ) : null}
+            <ChatSessionTitle useSessionView={useSessionView} sessionView={sessionView} />
+          </nav>
+        )}
       </div>
-      {activeAgentView === 'chat' ? (
-        <ChatSessionTitle useSessionView={useSessionView} sessionView={sessionView} />
-      ) : (
-        <div />
-      )}
       <div className="chat-view-header-right">
         <ChatSessionShare useSessionView={useSessionView} localOnly={workspaceLocation === 'device'} />
         <button
@@ -492,7 +501,7 @@ function Shell(props: SlotProps) {
         ) : (
           <button
             type="button"
-            className={`chat-view-header-expand${inspectorOpen ? ' is-active' : ''}`}
+            className="chat-view-header-expand"
             title={inspectorOpen ? t('shell.collapseWorkbench') : t('shell.openWorkbench')}
             aria-label={inspectorOpen ? t('shell.collapseWorkbench') : t('shell.openWorkbench')}
             aria-pressed={inspectorOpen}
@@ -513,15 +522,25 @@ function Shell(props: SlotProps) {
   const overlayHeader = useMemo(
     () => (
       <header className="chat-view-header" data-biu-ignore>
-        <div className="chat-view-header-left">
-          {project ? (
-            <div className="chat-view-project" title={project.path ?? project.name}>
-              <FolderGlyph className="chat-view-project-icon" />
-              <span className="chat-view-project-name">{project.name}</span>
-            </div>
-          ) : null}
+        <div className="chat-view-header-left min-w-0">
+          <nav
+            className="flex min-w-0 items-center gap-1"
+            aria-label={t('shell.breadcrumbAria')}
+          >
+            {project ? (
+              <>
+                <div className="chat-view-project shrink-0" title={project.path ?? project.name}>
+                  <FolderGlyph className="chat-view-project-icon" />
+                  <span className="chat-view-project-name">{project.name}</span>
+                </div>
+                <span className="shrink-0 select-none text-[13px] text-(--biu-color-text-subtle)" aria-hidden>
+                  /
+                </span>
+              </>
+            ) : null}
+            <ChatSessionTitle useSessionView={useSessionView} sessionView={sessionView} />
+          </nav>
         </div>
-        <ChatSessionTitle useSessionView={useSessionView} sessionView={sessionView} />
         <div className="chat-view-header-right">
           <button
             type="button"
