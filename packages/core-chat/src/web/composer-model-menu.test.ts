@@ -179,13 +179,36 @@ test('ComposerModelMenu supports T3-style Local CLI switching, install hints, su
   assert.ok(screen.getByTestId('composer-acp-option-agy').querySelector('svg[data-acp-icon="agy"]'))
   assert.match(document.body.textContent ?? '', /新代理默认沿用当前 CLI 和模型/)
 
-  // 点未安装的 Cursor：展示一键安装引导而不直接失败
+  // 列表按「已就绪」优先排序（codex、agy 在前，未原生安装的 gemini、cursor 在后），且不暴露技术词 npx 作为状态标签
+  const acpOptionIds = Array.from(document.body.querySelectorAll('[data-testid^="composer-acp-option-"]'))
+    .map((el) => el.getAttribute('data-testid'))
+    .filter((id): id is string => Boolean(id && id !== 'composer-acp-option-native'))
+  assert.deepEqual(acpOptionIds, [
+    'composer-acp-option-codex',
+    'composer-acp-option-agy',
+    'composer-acp-option-gemini',
+    'composer-acp-option-cursor',
+  ])
+  assert.match(screen.getByTestId('composer-acp-option-codex').textContent ?? '', /已就绪/)
+  assert.match(screen.getByTestId('composer-acp-option-gemini').textContent ?? '', /未安装/)
+  assert.doesNotMatch(screen.getByTestId('composer-acp-option-gemini').textContent ?? '', /\bnpx\b/)
+  assert.ok(screen.getByTestId('composer-acp-option-gemini').classList.contains('is-uninstalled'))
+
+  // 点未安装的 Cursor：展示一键安装引导 +「仍尝试使用」而不直接切换
   fireEvent.click(screen.getByTestId('composer-acp-option-cursor'))
   assert.equal(selectedAcp.length, 0)
   assert.match(screen.getByTestId('composer-acp-install-hint').textContent ?? '', /cursor\.com\/install/)
+  assert.match(screen.getByTestId('composer-acp-use-anyway').textContent ?? '', /仍尝试使用/)
 
-  // 点可用的 Gemini（npx 兜底）与 Antigravity CLI：直接选中
+  // 点仅支持 npx 兜底而未原生安装的 Gemini：统一展示安装引导，但次要按钮明确为「通过 npx 临时运行」
   fireEvent.click(screen.getByTestId('composer-acp-option-gemini'))
+  assert.equal(selectedAcp.length, 0)
+  assert.match(screen.getByTestId('composer-acp-install-hint').textContent ?? '', /@google\/gemini-cli/)
+  assert.match(screen.getByTestId('composer-acp-use-anyway').textContent ?? '', /通过 npx 临时运行/)
+  fireEvent.click(screen.getByTestId('composer-acp-use-anyway'))
+  assert.deepEqual(selectedAcp, ['gemini'])
+
+  // 点本机已就绪的 Antigravity CLI：直接选中
   fireEvent.click(screen.getByTestId('composer-acp-option-agy'))
   assert.deepEqual(selectedAcp, ['gemini', 'agy'])
 

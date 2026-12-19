@@ -61,10 +61,16 @@ function toggleOn(knob: Extract<ModelKnob, { kind: 'toggle' }>, mode: ModelModeV
   return knobValue(knob, mode) === knob.on
 }
 
+function isPresetInstalled(preset: ComposerAcpPreset): boolean {
+  return preset.installedNative ?? (preset.available && !preset.viaNpx)
+}
+
+function canRunViaNpx(preset: ComposerAcpPreset): boolean {
+  return !isPresetInstalled(preset) && Boolean(preset.available && preset.viaNpx)
+}
+
 function acpDotClass(preset: ComposerAcpPreset): string {
-  if (preset.installedNative) return 'is-ready'
-  if (preset.available) return 'is-npx'
-  return 'is-missing'
+  return isPresetInstalled(preset) ? 'is-ready' : 'is-missing'
 }
 
 export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelOption>(props: {
@@ -162,11 +168,16 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     return opt.name || opt.id
   }
 
+  const sortedAcpPresets = useMemo(() => {
+    if (acpPresets.length <= 1) return acpPresets
+    return [...acpPresets].sort((a, b) => Number(isPresetInstalled(b)) - Number(isPresetInstalled(a)))
+  }, [acpPresets])
+
   const filteredAcpPresets = useMemo(() => {
     if (!showLocalCli) return []
     const q = query.trim().toLowerCase()
-    if (!q) return acpPresets
-    return acpPresets.filter(
+    if (!q) return sortedAcpPresets
+    return sortedAcpPresets.filter(
       (p) =>
         p.label.toLowerCase().includes(q) ||
         (p.shortLabel ?? '').toLowerCase().includes(q) ||
@@ -174,7 +185,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         p.commandLine.toLowerCase().includes(q) ||
         p.note.toLowerCase().includes(q),
     )
-  }, [acpPresets, query, showLocalCli])
+  }, [sortedAcpPresets, query, showLocalCli])
 
   const grouped = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -223,7 +234,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
 
   function handlePresetClick(preset: ComposerAcpPreset) {
     if (!onSelectAcp) return
-    if (!preset.available && preset.installCommand) {
+    if (!isPresetInstalled(preset) && preset.installCommand) {
       setInstallHint((prev) => (prev?.id === preset.id ? null : preset))
       return
     }
@@ -249,11 +260,17 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         ? activeAcp.preset === preset.id
         : activeAcp?.command === preset.command &&
           JSON.stringify(activeAcp?.args ?? []) === JSON.stringify(preset.args ?? []))
-    const statusText = preset.installedNative
-      ? t('modelMenu.acpReady')
-      : preset.available
-        ? t('modelMenu.acpNpx')
-        : t('modelMenu.acpNotInstalled')
+    const installed = isPresetInstalled(preset)
+    const hintOpen = installHint?.id === preset.id
+    const statusText = installed ? t('modelMenu.acpReady') : t('modelMenu.acpNotInstalled')
+    const itemClass = [
+      'composer-model-item',
+      active ? 'is-active' : '',
+      !installed && !active ? 'is-uninstalled' : '',
+      hintOpen ? 'is-hint-open' : '',
+    ]
+      .filter(Boolean)
+      .join(' ')
     return (
       <button
         key={preset.id}
@@ -263,7 +280,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         disabled={disabled}
         title={preset.note}
         data-testid={`${testIdPrefix}-${preset.id}`}
-        className={`composer-model-item${active ? ' is-active' : ''}`}
+        className={itemClass}
         onClick={() => handlePresetClick(preset)}
       >
         <AcpCliIcon preset={preset.id} command={preset.command} size={15} />
@@ -288,7 +305,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         <div className="composer-acp-install-actions">
           <button
             type="button"
-            className="composer-acp-install-btn"
+            className="composer-acp-install-btn is-copy"
             data-testid="composer-acp-copy-install"
             onClick={() => handleCopyInstall(installHint)}
           >
@@ -304,7 +321,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
               onSelectAcp?.(target)
             }}
           >
-            {t('modelMenu.acpUseAnyway')}
+            {canRunViaNpx(installHint) ? t('modelMenu.acpRunViaNpx') : t('modelMenu.acpUseAnyway')}
           </button>
         </div>
       </div>
@@ -356,7 +373,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
           ) : null}
           <div className="composer-model-group">
             <div className="composer-model-group-label">{t('modelMenu.localCliGroup')}</div>
-            {acpPresets.map((preset) => renderPresetRow(preset, 'composer-acp-option'))}
+            {sortedAcpPresets.map((preset) => renderPresetRow(preset, 'composer-acp-option'))}
           </div>
         </div>
         {installHintBox}
