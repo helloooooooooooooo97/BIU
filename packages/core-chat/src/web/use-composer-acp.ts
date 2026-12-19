@@ -1,3 +1,4 @@
+import { emitAppEvent } from '@biu/web-client/app-events'
 import { callApiResult } from '@biu/web-client/typed-api'
 import { CONFIG_CONTRACTS, SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import type { SessionAcpConfig, SessionRuntime } from '@biu/types/session'
@@ -832,6 +833,7 @@ export function useComposerAcp(opts: {
         const ok = await patchSessionRuntime(targetId, body)
         if (mutationSeqRef.current !== seq) return ok
         if (ok) {
+          emitAppEvent('fsdb:change', { scope: 'records', path: '/agents', source: 'session-realtime' })
           await sessionView?.refreshSessions({ refresh: true })
         } else {
           setOptimistic(null)
