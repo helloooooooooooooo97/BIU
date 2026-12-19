@@ -243,7 +243,7 @@ export const SessionRow = memo(function SessionRow({
       />
       {canExpand && expanded ? (
         <SidebarFold open animate={false} className="sidebar-session-list min-w-0">
-          <div className="flex min-w-0 flex-col pl-[11px]" data-testid={`sidebar-session-subviews-${item.id}`}>
+          <div className="flex min-w-0 flex-col" data-testid={`sidebar-session-subviews-${item.id}`}>
             <SidebarRow
               active={active && activeView === 'trajectory'}
               attrs={{
