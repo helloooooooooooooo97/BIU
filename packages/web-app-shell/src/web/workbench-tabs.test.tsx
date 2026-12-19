@@ -1,4 +1,6 @@
 /** @vitest-environment jsdom */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { useEffect } from 'react'
@@ -802,4 +804,13 @@ test('Workbench click-to-rename only triggers on already-active terminal tab in 
   emitAppEvent('biu:inspector-caption', { id: 'terminal::t1', label: '' })
   emitAppEvent('biu:inspector-caption', { id: 'terminal::t2', label: '' })
   offRename()
+})
+
+test('CLI brand icons in workbench tabs match standard tab icon optical size (13px)', () => {
+  const css = readFileSync(resolve(import.meta.dirname, 'workbench.css'), 'utf8')
+  expect(css).toMatch(
+    /\.inspector-tab\s+\[data-acp-icon\][^{]*\{[^}]*width:\s*13px[^}]*height:\s*13px/s,
+  )
+  const tsx = readFileSync(resolve(import.meta.dirname, 'workbench-tab-bar.tsx'), 'utf8')
+  expect(tsx).toMatch(/<AcpCliIcon\s+preset=\{itemCaption\.icon\.slice\(4\)\}\s+size=\{13\}\s*\/>/)
 })
