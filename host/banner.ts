@@ -6,72 +6,58 @@ const bold = '\x1b[1m'
 const cyan = '\x1b[36m'
 const green = '\x1b[32m'
 
-type Rgb = readonly [number, number, number]
-
 /**
- * 与官网 BrandMark / public/favicon.svg / BiuOfficialAvatar 同源的深海配色：
- * 白色圆形底板 + 居中 45° 对角 2:1:1（皇室蓝 #1e3a8a / 天青 #0ea5e9 / 深海夜蓝 #0f172a）。
+ * 与官网 BrandMark / public/favicon.svg 同源的深海配色（xterm 256-color）：
+ * 使用纯背景色空格（\x1b[48;5;Nm）而非 24-bit TrueColor 与半块字符：
+ * 1) 兼容 macOS Terminal.app 等不支持 38;2;R;G;B 的终端（避免 ;2; / ;42m 被误解析成灰/绿）；
+ * 2) 背景色填满整行行高，消除字体 line-height 导致的横条纹缝隙。
+ *
+ * 12 列 × 6 行严格 2:1:1（28 : 14 : 14 像素）45° 对角圆形几何：
+ *   B = 25 (#005faf 皇室蓝，上 90° 扇区)
+ *   C = 39 (#00afff 天青色，右 90° 扇区)
+ *   N = 17 (#00005f 深海夜蓝，左下 180° 半圆)
  */
-const BIU_PLATE_RGB: Rgb = [255, 255, 255]
-const BIU_TOP_RGB: Rgb = [30, 58, 138]
-const BIU_RIGHT_RGB: Rgb = [14, 165, 233]
-const BIU_BOTTOM_RGB: Rgb = [15, 23, 42]
-
-const fgRgb = ([r, g, b]: Rgb) => `\x1b[38;2;${r};${g};${b}m`
-const bgRgb = ([r, g, b]: Rgb) => `\x1b[48;2;${r};${g};${b}m`
-
-function sameRgb(a: Rgb | null, b: Rgb | null): boolean {
-  return Boolean(a && b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2])
+const BIU_BG_BY_TOKEN: Record<string, number> = {
+  B: 25,
+  C: 39,
+  N: 17,
 }
 
-function sampleBiuIconPixel(px: number, py: number, size: number): Rgb | null {
-  const center = (size - 1) / 2
-  const dx = px - center
-  const dy = py - center
-  const outerR = size / 2 - 0.2
-  const dist = Math.hypot(dx, dy)
-  if (dist > outerR) return null
-  const innerR = outerR * 0.72
-  if (dist > innerR) return BIU_PLATE_RGB
-  // 逆时针旋转 45° 还原未旋转坐标系，匹配 SVG rotate(45) 的 2:1:1 扇区分布
-  const rx = (dx + dy) * Math.SQRT1_2
-  const ry = (-dx + dy) * Math.SQRT1_2
-  if (ry >= 0) return BIU_BOTTOM_RGB
-  return rx < 0 ? BIU_TOP_RGB : BIU_RIGHT_RGB
-}
+const BIU_ICON_GRID = [
+  '...BBBBBB...',
+  '.NNBBBBBBCC.',
+  'NNNNNBBCCCCC',
+  'NNNNNNNCCCCC',
+  '.NNNNNNNNCC.',
+  '...NNNNNN...',
+] as const
+
+const bg256 = (code: number) => `\x1b[48;5;${code}m`
 
 /**
- * 使用 24-bit TrueColor 半块像素（▀ / ▄ / █）渲染官方圆形 BIU 品牌图标。
- * 12×12 像素 → 12 列 × 6 行，在等宽终端中接近正圆。
+ * 使用 xterm 256-color 实心背景色块渲染官方圆形 BIU 品牌图标（12 列 × 6 行）。
  */
-export function renderBiuIconLines(size = 12): string[] {
-  const rows: string[] = []
-  for (let y = 0; y < size; y += 2) {
-    let line = ''
-    for (let x = 0; x < size; x++) {
-      const top = sampleBiuIconPixel(x, y, size)
-      const bottom = y + 1 < size ? sampleBiuIconPixel(x, y + 1, size) : null
-      if (!top && !bottom) {
-        line += ' '
-      } else if (top && !bottom) {
-        line += `${fgRgb(top)}▀${reset}`
-      } else if (!top && bottom) {
-        line += `${fgRgb(bottom)}▄${reset}`
-      } else if (sameRgb(top, bottom)) {
-        line += `${fgRgb(top!)}█${reset}`
-      } else {
-        line += `${fgRgb(top!)}${bgRgb(bottom!)}▀${reset}`
-      }
+export function renderBiuIconLines(): string[] {
+  return BIU_ICON_GRID.map((row) => {
+    let out = ''
+    let i = 0
+    while (i < row.length) {
+      const ch = row[i]!
+      let j = i + 1
+      while (j < row.length && row[j] === ch) j++
+      const span = ' '.repeat(j - i)
+      const color = BIU_BG_BY_TOKEN[ch]
+      out += color !== undefined ? `${bg256(color)}${span}${reset}` : span
+      i = j
     }
-    rows.push(line)
-  }
-  return rows
+    return out
+  })
 }
 
-const BIU_ICON_SIZE = 12
-const BIU_ICON_LINES = renderBiuIconLines(BIU_ICON_SIZE)
+const BIU_ICON_COLS = BIU_ICON_GRID[0].length
+const BIU_ICON_LINES = renderBiuIconLines()
 
-/** 官方圆形 BIU 图标（TrueColor 半块像素渲染）。 */
+/** 官方圆形 BIU 图标（256-color 实心背景色块渲染）。 */
 export const BIU_MARK = `\n${BIU_ICON_LINES.map((row) => `  ${row}`).join('\n')}\n`
 
 export function hyperlink(url: string, label = url) {
@@ -112,7 +98,7 @@ export function formatReadyBanner(urls: ReadyBanner) {
 
   const totalRows = Math.max(BIU_ICON_LINES.length, infoLines.length)
   const infoOffset = Math.max(0, Math.ceil((totalRows - infoLines.length) / 2))
-  const emptyIcon = ' '.repeat(BIU_ICON_SIZE)
+  const emptyIcon = ' '.repeat(BIU_ICON_COLS)
 
   const lines = ['']
   for (let i = 0; i < totalRows; i++) {
