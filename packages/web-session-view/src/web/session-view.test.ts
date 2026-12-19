@@ -2288,3 +2288,24 @@ test('image-only optimistic message ("（图片）") is replaced when server sen
     ['user', 'reply'],
   )
 })
+
+test('patchSessionRuntimeOptimistic updates session runtime and acp immediately in memory', async () => {
+  mockFetch({
+    '/api/agents': () => ({
+      sessions: [{ id: 's-opt', title: 'opt', busy: false, eventCount: 0, updatedAt: 1 }],
+    }),
+    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
+  })
+  const ctx = new Context()
+  await ctx.plugin(sessionView)
+  const view = ctx.sessionView as SessionViewService
+  await view.refreshSessions()
+
+  view.patchSessionRuntimeOptimistic('s-opt', 'acp', { preset: 'agy', command: 'agy', args: ['acp'] })
+  assert.equal(view.get().sessions[0]?.runtime, 'acp')
+  assert.equal(view.get().sessions[0]?.acp?.preset, 'agy')
+
+  view.patchSessionRuntimeOptimistic('s-opt', 'native', null)
+  assert.equal(view.get().sessions[0]?.runtime, 'native')
+  assert.equal(view.get().sessions[0]?.acp, undefined)
+})

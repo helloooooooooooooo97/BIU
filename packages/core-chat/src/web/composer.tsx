@@ -656,21 +656,19 @@ const ChatComposerCore = memo(function ChatComposerCore({
                     acpModelsLoading={acpModelsLoading}
                     approvalMode={approvalMode}
                     onSelect={(option) => {
+                      setModelOpen(false)
                       void (async () => {
                         if (isAcp) await switchToNative()
                         await selectModel(option)
-                        setModelOpen(false)
                       })()
                     }}
                     onSelectAcp={(preset) => {
-                      void selectAcpPreset(preset).then((ok) => {
-                        if (ok) setModelOpen(false)
-                      })
+                      setModelOpen(false)
+                      void selectAcpPreset(preset)
                     }}
                     onSelectAcpModel={(modelId) => {
-                      void selectAcpSubModel(modelId).then((ok) => {
-                        if (ok) setModelOpen(false)
-                      })
+                      setModelOpen(false)
+                      void selectAcpSubModel(modelId)
                     }}
                     onSelectAcpConfigOption={(configId, value) => {
                       void selectAcpConfigOption(configId, value)

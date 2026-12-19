@@ -14,7 +14,7 @@ import { liftToolImages } from '../tool-images.ts'
 import { currentPromptLocale, normalizePromptLocale } from '../agents/system-prompt.ts'
 import { contextWindowTokens, mechanicalCompactText, shouldAutoCompact } from './auto-compact.ts'
 import { runWithToolPolicy, runWithToolProgress, stringifyBounded, type AgentToolMode } from '@biu/host-tools'
-import { AcpAgentRunner, AcpSessionPool } from '../acp/index.ts'
+import { AcpAgentRunner, AcpSessionPool, listAcpPresetsWithAvailability } from '../acp/index.ts'
 
 /** 工具结果写入事件日志( tool/result )时统一上限字符数；超长裁剪，避免上下文被单次工具输出撑爆。 */
 export const MAX_TOOL_RESULT_CHARS = 16_000
@@ -808,7 +808,31 @@ export class AgentLoopService extends Service {
     this.factory = (llmConfig, agentId, signal) => this.defaultCreate(llmConfig, agentId, signal)
 
     ctx.effect(() => {
+      let warmupTimer: ReturnType<typeof setTimeout> | null = null
+      let disposed = false
+      // 桌面端启动后静默预热已安装的原生 ACP CLI（不拉起 npx），提前落盘模型目录缓存
+      if (cacheFilePath && !process.env.VITEST) {
+        warmupTimer = setTimeout(() => {
+          void (async () => {
+            try {
+              const presets = await listAcpPresetsWithAvailability()
+              for (const preset of presets) {
+                if (disposed) return
+                if (!preset.installedNative || preset.viaNpx) continue
+                const cfg = { preset: preset.id, command: preset.command, args: preset.args }
+                if (this.acpPool.getModels('__acp_warmup__', cfg)) continue
+                await this.acpPool.probeModels(cfg).catch(() => null)
+              }
+            } catch {
+              /* 预热失败静默忽略，按需探测仍可正常工作 */
+            }
+          })()
+        }, 1_500)
+        warmupTimer.unref?.()
+      }
       return () => {
+        disposed = true
+        if (warmupTimer) clearTimeout(warmupTimer)
         this.acpPool.disposeAll()
       }
     }, 'agentLoop.acp-pool')
