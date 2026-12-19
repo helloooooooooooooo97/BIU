@@ -97,6 +97,15 @@
   pointer-events: none;
 }
 
+/* ACP / CLI 品牌图标为满幅 0..24 viewBox（无 Heroicons 内留白），在标签页内按视觉等高收敛到 13px */
+.inspector-tab [data-acp-icon],
+.inspector-tab [data-acp-icon] svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  pointer-events: none;
+}
+
 .inspector-tab:hover,
 .inspector-tab.is-active,
 .inspector-tab.is-active:hover {
