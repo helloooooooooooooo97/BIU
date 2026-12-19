@@ -279,3 +279,44 @@ test('matchCollectionRows and visibleSortedCollectionRowsNow preload CollectionS
     await ctx.fiber.dispose()
   }
 })
+
+test('db.list gives actionable errors for /tags/<id>/fields and non-/tags filter.tagId', async () => {
+  const ctx = new Context()
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
+  const pagesSpec: CollectionSpec = {
+    id: 'pages',
+    path: '/pages',
+    label: '页面',
+    schema: {
+      labelField: 'title',
+      fields: {
+        ...REQUIRED_RECORD_FIELDS,
+        title: { type: 'string', writable: true },
+        tag: { type: 'tag', writable: true },
+      },
+    },
+    records: { create: false, update: false, delete: false },
+    list: async () => [{ id: 'p1', title: 'Page 1' }],
+    get: async (id) => (id === 'p1' ? { id: 'p1', title: 'Page 1' } : null),
+  }
+  db.register(pagesSpec)
+  try {
+    await assert.rejects(
+      () => db.list('/tags/tag-19/fields'),
+      /cannot list: \/tags\/tag-19\/fields is a virtual view; use db_read \/tags\/tag-19 to inspect fields/,
+    )
+    await assert.rejects(
+      () => db.list('/other/a/b'),
+      /cannot list: \/other\/a\/b$/,
+    )
+    await assert.rejects(
+      () => db.list('/pages', { tagId: 'tag-19' }),
+      /filter\.tagId is only supported on \/tags; on \/pages use filter=\{tag:"tag-19"\}/,
+    )
+    const emptyTagId = await db.list('/pages', { tagId: '' })
+    assert.equal(emptyTagId.kind, 'collection')
+    assert.equal(emptyTagId.total, 1)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

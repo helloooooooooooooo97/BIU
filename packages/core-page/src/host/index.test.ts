@@ -88,6 +88,8 @@ test('page plugin stores pages in SQLite under .biu', async () => {
   assert.equal(registered[0]?.view?.route, '/pages')
   assert.equal(registered[0]?.view?.moduleId, 'page')
   assert.equal(registered[0]?.view?.icon, 'document')
+  assert.match(registered[0]?.view?.blurb ?? '', /\{tags:\["tag-2"\],values:\{"tag-2":\{导演:"查泽雷"\}\}\}/)
+  assert.doesNotMatch(registered[0]?.view?.blurb ?? '', /values:\{导演:/)
   const fields = withBuiltinFields(
     registered[0]!.schema.fields,
     registered[0]!.schema.contentField,
