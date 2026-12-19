@@ -234,7 +234,7 @@ html:not(.dark) .composer-plus {
 
 .composer-model-panel {
   display: flex;
-  width: 228px;
+  width: 248px;
   flex-direction: column;
   padding: 4px;
 }
@@ -261,12 +261,14 @@ html:not(.dark) .composer-plus {
 }
 
 .composer-model-row-label {
-  flex: 1;
-  min-width: 0;
+  flex: 1 0 auto;
+  white-space: nowrap;
 }
 
 .composer-model-row-val {
+  margin-left: auto;
   min-width: 0;
+  max-width: 156px;
   overflow: hidden;
   color: var(--biu-color-text-muted);
   text-overflow: ellipsis;

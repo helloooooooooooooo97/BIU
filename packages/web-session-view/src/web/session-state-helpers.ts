@@ -224,7 +224,9 @@ export function sessionsEqual(a: SessionListItem[], b: SessionListItem[]): boole
       Boolean(left.pinned) !== Boolean(right.pinned) ||
       !tagsEqual(left.tag?.tags, right.tag?.tags) ||
       !jsonOptionalEqual(left.inspector, right.inspector) ||
-      !jsonOptionalEqual(left.goal, right.goal)
+      !jsonOptionalEqual(left.goal, right.goal) ||
+      (left.runtime ?? 'native') !== (right.runtime ?? 'native') ||
+      !jsonOptionalEqual(left.acp, right.acp)
     ) {
       return false
     }
