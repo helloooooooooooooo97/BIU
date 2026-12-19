@@ -1,13 +1,30 @@
 import { apiFetch } from '@biu/web-client/api-client'
-import { memo, useEffect, useRef, useState } from 'react'
-import { SparklesIcon } from '@heroicons/react/16/solid'
+import { emitAppEvent } from '@biu/web-client/app-events'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import {
+  AdjustmentsHorizontalIcon,
+  EllipsisHorizontalIcon,
+  MagnifyingGlassIcon,
+  PencilIcon,
+  PlusIcon,
+  ShareIcon,
+  SparklesIcon,
+} from '@heroicons/react/16/solid'
+import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
+import { useFloatingPosition } from '@biu/biu-ui/floating-position'
+import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { useI18n, useT } from '@biu/public-i18n/react'
+import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { localizeSessionMascotTitle } from '@biu/types/session'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
+import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
+import { chromeIcon } from './chrome-icon.ts'
 import './locales/index.ts'
 import { ShareButton } from './data-bridge.ts'
 
-async function requestModelSessionRename(
+export async function requestModelSessionRename(
   agentId: string,
   sessionView: SessionViewService,
   onNamed: (next: string) => void,
@@ -162,5 +179,491 @@ export const ChatSessionShare = memo(function ChatSessionShare({
         title: title.trim() || t('sessionTitle.unnamed'),
       }}
     />
+  )
+})
+
+function InlineAgentRenameInput({
+  initialTitle,
+  placeholder,
+  ariaLabel,
+  onCommit,
+  onCancel,
+}: {
+  initialTitle: string
+  placeholder: string
+  ariaLabel: string
+  onCommit: (next: string) => void
+  onCancel: () => void
+}) {
+  const [draft, setDraft] = useState(initialTitle)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const settledRef = useRef(false)
+
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.focus()
+    el.select()
+  }, [])
+
+  const finishCommit = () => {
+    if (settledRef.current) return
+    settledRef.current = true
+    onCommit(draft.trim())
+  }
+
+  const finishCancel = () => {
+    if (settledRef.current) return
+    settledRef.current = true
+    onCancel()
+  }
+
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      className="chat-view-session-title is-editing"
+      value={draft}
+      placeholder={placeholder}
+      aria-label={ariaLabel}
+      data-testid="chat-session-title"
+      size={Math.max(4, (draft || placeholder).length)}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={finishCommit}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          finishCancel()
+        } else if (event.key === 'Enter') {
+          event.preventDefault()
+          finishCommit()
+        }
+      }}
+    />
+  )
+}
+
+interface CrumbOption {
+  id: string
+  label: string
+  kind: 'project' | 'agent'
+  agentId: string
+  mascot?: Parameters<typeof resolveSessionMascot>[1]
+  active: boolean
+}
+
+function ChatCrumbPopover({
+  anchorEl,
+  trailRef,
+  options,
+  onSelect,
+  onCreateAgent,
+  onClose,
+}: {
+  anchorEl: HTMLElement | null
+  trailRef: React.RefObject<HTMLElement | null>
+  options: CrumbOption[]
+  onSelect: (option: CrumbOption) => void
+  onCreateAgent?: () => void
+  onClose: () => void
+}) {
+  const t = useT('shell')
+  const [query, setQuery] = useState('')
+  const panelRef = useRef<HTMLDivElement>(null)
+  const pos = useFloatingPosition(anchorEl, panelRef, {
+    placement: 'bottom-start',
+    offset: 4,
+    padding: 8,
+    fallbackWidth: 240,
+    fallbackHeight: 280,
+    enabled: Boolean(anchorEl),
+  })
+
+  const q = query.trim().toLowerCase()
+  const filtered = useMemo(
+    () => options.filter((item) => !q || item.label.toLowerCase().includes(q)),
+    [options, q],
+  )
+
+  return (
+    <HeadlessDismiss onDismiss={onClose} insideRef={trailRef}>
+      <div
+        ref={panelRef}
+        className="chat-crumb-menu"
+        role="menu"
+        data-testid="chat-crumb-menu"
+        style={{
+          left: pos.left,
+          top: pos.top,
+          zIndex: overlayZ(340, anchorEl),
+        }}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <label className="chat-crumb-search">
+          <MagnifyingGlassIcon aria-hidden className="size-[14px] shrink-0" />
+          <input
+            type="text"
+            value={query}
+            placeholder={t('shell.searchPlaceholder')}
+            aria-label={t('shell.searchPlaceholder')}
+            autoFocus
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                onClose()
+              }
+            }}
+          />
+        </label>
+        <div className="chat-crumb-list">
+          {filtered.length === 0 ? (
+            <div className="chat-crumb-empty">{t('search.empty')}</div>
+          ) : (
+            filtered.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="menuitem"
+                className={`chat-crumb-option${item.active ? ' is-active' : ''}`}
+                data-testid={`chat-crumb-option-${item.id}`}
+                onClick={() => {
+                  onSelect(item)
+                  onClose()
+                }}
+              >
+                {item.kind === 'project' ? (
+                  <FolderGlyph className="chat-view-project-icon" />
+                ) : (
+                  <SidebarMascot
+                    size={16}
+                    agentId={item.agentId}
+                    identity={resolveSessionMascot(item.agentId, item.mascot)}
+                    animate={false}
+                    title=""
+                  />
+                )}
+                <span className="chat-view-project-name">{item.label}</span>
+              </button>
+            ))
+          )}
+        </div>
+        {onCreateAgent ? (
+          <div className="chat-crumb-foot">
+            <button
+              type="button"
+              className="chat-crumb-create"
+              data-testid="chat-crumb-create-agent"
+              onClick={() => {
+                onClose()
+                onCreateAgent()
+              }}
+            >
+              <PlusIcon className="size-3.5 shrink-0" aria-hidden />
+              <span>{t('sidebar.addAgent')}</span>
+            </button>
+          </div>
+        ) : null}
+      </div>
+    </HeadlessDismiss>
+  )
+}
+
+export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
+  useSessionView,
+  sessionView,
+  project,
+  renaming = false,
+  onRenameDone,
+}: {
+  useSessionView: ReturnType<typeof bindSessionView>
+  sessionView: SessionViewService
+  project?: { name: string; path?: string } | null
+  renaming?: boolean
+  onRenameDone?: () => void
+}) {
+  const { t, locale } = useI18n('shell')
+  const sessionSource = sessionView ?? useSessionView
+  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
+  const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
+  const activeSession = useMemo(
+    () => (agentId ? sessions.find((item) => item.id === agentId) : undefined),
+    [sessions, agentId],
+  )
+  const title = activeSession
+    ? localizeSessionMascotTitle(activeSession.title, activeSession.mascot, locale) || activeSession.title || ''
+    : ''
+  const unnamed = t('sessionTitle.unnamed')
+  const displayTitle = title.trim() || unnamed
+
+  const [openMenu, setOpenMenu] = useState<'project' | 'agent' | null>(null)
+  const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null)
+  const trailRef = useRef<HTMLElement>(null)
+
+  const currentProjectKey = project?.path?.trim() || project?.name?.trim() || ''
+
+  const projectOptions = useMemo<CrumbOption[]>(() => {
+    const groups = new Map<string, { label: string; agentId: string; updatedAt: number }>()
+    for (const item of sessions) {
+      const key = item.project?.path?.trim() || item.project?.name?.trim() || '__ungrouped__'
+      const label = item.project?.name?.trim() || (key === '__ungrouped__' ? t('shell.ungrouped') : key)
+      const prev = groups.get(key)
+      if (!prev || (item.updatedAt ?? 0) > prev.updatedAt) {
+        groups.set(key, { label, agentId: item.id, updatedAt: item.updatedAt ?? 0 })
+      }
+    }
+    return Array.from(groups.entries()).map(([key, info]) => ({
+      id: key,
+      label: info.label,
+      kind: 'project',
+      agentId: info.agentId,
+      active: currentProjectKey ? key === currentProjectKey : key === '__ungrouped__',
+    }))
+  }, [sessions, currentProjectKey, t])
+
+  const agentOptions = useMemo<CrumbOption[]>(() => {
+    const inGroup = currentProjectKey
+      ? sessions.filter((item) => (item.project?.path?.trim() || item.project?.name?.trim() || '') === currentProjectKey)
+      : sessions
+    const list = inGroup.length > 0 ? inGroup : sessions
+    return list.map((item) => ({
+      id: item.id,
+      label:
+        localizeSessionMascotTitle(item.title, item.mascot, locale) ||
+        item.title?.trim() ||
+        unnamed,
+      kind: 'agent',
+      agentId: item.id,
+      mascot: item.mascot,
+      active: item.id === agentId,
+    }))
+  }, [sessions, currentProjectKey, locale, unnamed, agentId])
+
+  if (!agentId) return null
+
+  const activeIdentity = resolveSessionMascot(agentId, activeSession?.mascot)
+
+  const handleSelectOption = (option: CrumbOption) => {
+    if (option.agentId && option.agentId !== agentId) {
+      emitAppEvent('biu:open-agent', { agentId: option.agentId })
+    }
+  }
+
+  const handleCreateAgent = () => {
+    void sessionView.newSession({ projectPath: project?.path })
+  }
+
+  return (
+    <nav
+      ref={trailRef}
+      className="chat-crumb-trail"
+      aria-label={t('shell.breadcrumbAria')}
+      data-testid="agent-chat-breadcrumb"
+    >
+      {project ? (
+        <span className="chat-crumb">
+          <button
+            type="button"
+            className={`chat-crumb-btn${openMenu === 'project' ? ' is-open' : ''}`}
+            data-testid="chat-crumb-project"
+            title={project.path ?? project.name}
+            aria-haspopup="menu"
+            aria-expanded={openMenu === 'project'}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (openMenu === 'project') {
+                setOpenMenu(null)
+                setAnchorEl(null)
+              } else {
+                setAnchorEl(event.currentTarget)
+                setOpenMenu('project')
+              }
+            }}
+          >
+            <FolderGlyph className="chat-view-project-icon" />
+            <span className="chat-view-project-name">{project.name}</span>
+          </button>
+          <span className="chat-crumb-sep" aria-hidden>/</span>
+        </span>
+      ) : null}
+
+      <span className="chat-crumb">
+        {renaming ? (
+          <div className="chat-view-session-title-wrap">
+            <SidebarMascot size={16} agentId={agentId} identity={activeIdentity} animate={false} title="" />
+            <InlineAgentRenameInput
+              initialTitle={title}
+              placeholder={unnamed}
+              ariaLabel={t('sessionTitle.label')}
+              onCommit={(next) => {
+                onRenameDone?.()
+                if (next && next !== title.trim()) {
+                  void sessionView.setSessionTitle(agentId, next)
+                }
+              }}
+              onCancel={() => onRenameDone?.()}
+            />
+          </div>
+        ) : (
+          <button
+            type="button"
+            className={`chat-crumb-btn${openMenu === 'agent' ? ' is-open' : ''}`}
+            data-testid="chat-crumb-agent"
+            title={displayTitle}
+            aria-haspopup="menu"
+            aria-expanded={openMenu === 'agent'}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (openMenu === 'agent') {
+                setOpenMenu(null)
+                setAnchorEl(null)
+              } else {
+                setAnchorEl(event.currentTarget)
+                setOpenMenu('agent')
+              }
+            }}
+          >
+            <SidebarMascot size={16} agentId={agentId} identity={activeIdentity} animate={false} title="" />
+            <span className="chat-view-project-name">{displayTitle}</span>
+          </button>
+        )}
+      </span>
+
+      {openMenu && anchorEl && typeof document !== 'undefined'
+        ? createPortal(
+            <ChatCrumbPopover
+              anchorEl={anchorEl}
+              trailRef={trailRef}
+              options={openMenu === 'project' ? projectOptions : agentOptions}
+              onSelect={handleSelectOption}
+              onCreateAgent={openMenu === 'agent' ? handleCreateAgent : undefined}
+              onClose={() => {
+                setOpenMenu(null)
+                setAnchorEl(null)
+              }}
+            />,
+            overlayPortalRoot(anchorEl) ?? document.body,
+          )
+        : null}
+    </nav>
+  )
+})
+
+export const ChatHeaderMoreMenu = memo(function ChatHeaderMoreMenu({
+  useSessionView,
+  sessionView,
+  localOnly,
+  onStartRename,
+  onOpenConfig,
+}: {
+  useSessionView: ReturnType<typeof bindSessionView>
+  sessionView: SessionViewService
+  localOnly: boolean
+  onStartRename: () => void
+  onOpenConfig: () => void
+}) {
+  const t = useT('shell')
+  const sessionSource = sessionView ?? useSessionView
+  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
+  const title = useSessionViewValue(sessionSource, (state) => {
+    const id = state.agentId
+    if (!id) return ''
+    return state.sessions.find((item) => item.id === id)?.title ?? ''
+  })
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [shareOpen, setShareOpen] = useState(false)
+  const [naming, setNaming] = useState(false)
+
+  const handleAutoName = () => {
+    if (!agentId || naming) return
+    setNaming(true)
+    void requestModelSessionRename(
+      agentId,
+      sessionView,
+      () => undefined,
+      () => setNaming(false),
+    )
+  }
+
+  return (
+    <div className="relative inline-flex items-center">
+      {agentId ? (
+        <ShareButton
+          hideTrigger
+          open={shareOpen}
+          onOpenChange={setShareOpen}
+          localOnly={localOnly}
+          target={{
+            kind: 'record',
+            collection: '/agents',
+            recordId: agentId,
+            title: title.trim() || t('sessionTitle.unnamed'),
+          }}
+        />
+      ) : null}
+      <DropdownMenu.Root open={menuOpen} onOpenChange={setMenuOpen} modal={false}>
+        <DropdownMenu.Trigger asChild>
+          <button
+            type="button"
+            className={`chat-view-header-expand${menuOpen ? ' is-active' : ''}`}
+            title={t('shell.more')}
+            aria-label={t('shell.more')}
+            data-testid="chat-header-more"
+          >
+            <EllipsisHorizontalIcon {...chromeIcon} />
+          </button>
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal container={overlayPortalRoot() ?? undefined}>
+          <DropdownMenu.Content
+            align="end"
+            sideOffset={6}
+            collisionPadding={8}
+            className="inspector-tab-context-menu"
+            data-testid="chat-header-more-menu"
+            style={{ zIndex: overlayZ(340) }}
+            onCloseAutoFocus={(event) => event.preventDefault()}
+          >
+            {agentId ? (
+              <>
+                <DropdownMenu.Item
+                  className="inspector-tab-context-item"
+                  data-testid="chat-more-rename"
+                  onSelect={() => onStartRename()}
+                >
+                  <PencilIcon className="size-3.5" aria-hidden />
+                  <span>{t('workbench.tabMenu.rename')}</span>
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  className="inspector-tab-context-item"
+                  data-testid="chat-more-auto-name"
+                  disabled={naming}
+                  onSelect={() => handleAutoName()}
+                >
+                  <SparklesIcon className="size-3.5" aria-hidden />
+                  <span>{t('sessionTitle.nameAria')}</span>
+                </DropdownMenu.Item>
+                <DropdownMenu.Separator className="inspector-tab-context-sep" />
+                <DropdownMenu.Item
+                  className="inspector-tab-context-item"
+                  data-testid="chat-more-share"
+                  onSelect={() => setShareOpen(true)}
+                >
+                  <ShareIcon className="size-3.5" aria-hidden />
+                  <span>{t('shell.share')}</span>
+                </DropdownMenu.Item>
+              </>
+            ) : null}
+            <DropdownMenu.Item
+              className="inspector-tab-context-item"
+              data-testid="chat-more-config"
+              onSelect={() => onOpenConfig()}
+            >
+              <AdjustmentsHorizontalIcon className="size-3.5" aria-hidden />
+              <span>{t('shell.config')}</span>
+            </DropdownMenu.Item>
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
+    </div>
   )
 })

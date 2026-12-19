@@ -1,7 +1,7 @@
 import '@biu/core-chat/chat-dock.css'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { ChevronDoubleLeftIcon, ChevronDoubleRightIcon, MegaphoneIcon } from '@heroicons/react/16/solid'
+import { ChevronDoubleLeftIcon, ChevronDoubleRightIcon, MegaphoneIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { ChatStage as BiuChatStage } from '@biu/biu-ui/chat-pane'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import type { PickService } from '@biu/core-pick/web'
@@ -349,7 +349,7 @@ export const ChannelStage = memo(function ChannelStage({
       data-testid={rightToggleTitle ? 'chat-pane-collapse' : 'inspector-toggle'}
       onClick={toggleInspector}
     >
-      {inspectorOpen ? <ChevronDoubleRightIcon className="size-4" /> : <ChevronDoubleLeftIcon className="size-4" />}
+      {rightToggleTitle || inspectorOpen ? <XMarkIcon className="size-4" /> : <ChevronDoubleLeftIcon className="size-4" />}
     </button>
   ) : null
 

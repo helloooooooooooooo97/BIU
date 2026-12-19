@@ -51,6 +51,9 @@ export interface ShellShareButtonProps {
   target: ShellShareTarget | null
   buttonClassName?: string
   localOnly?: boolean
+  open?: boolean
+  onOpenChange?: (next: boolean) => void
+  hideTrigger?: boolean
 }
 
 export interface ShellInspectorCatalogItem {

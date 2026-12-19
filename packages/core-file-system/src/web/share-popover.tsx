@@ -133,21 +133,34 @@ export function ShareButton({
   target,
   buttonClassName = 'chat-view-header-expand',
   localOnly = false,
+  open: controlledOpen,
+  onOpenChange,
+  hideTrigger = false,
 }: {
   target: ShareTarget | null
   buttonClassName?: string
   localOnly?: boolean
+  open?: boolean
+  onOpenChange?: (next: boolean) => void
+  hideTrigger?: boolean
 }) {
   const t = useT(FS_NAMESPACE)
   const wrapRef = useRef<HTMLDivElement>(null)
-  const buttonRef = useRef<HTMLButtonElement | null>(null)
-  const [buttonEl, setButtonEl] = useState<HTMLButtonElement | null>(null)
+  const buttonRef = useRef<HTMLElement | null>(null)
+  const [buttonEl, setButtonEl] = useState<HTMLElement | null>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const overlayIdRef = useRef(Symbol('fsdb-share-button'))
-  const [open, setOpen] = useState(false)
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
+  const isControlled = controlledOpen !== undefined
+  const open = isControlled ? controlledOpen : uncontrolledOpen
+  const setOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(open) : next
+    if (!isControlled) setUncontrolledOpen(resolved)
+    onOpenChange?.(resolved)
+  }
   const [hasActiveShare, setHasActiveShare] = useState(false)
   const anchorEl = open ? buttonEl : null
-  const setButtonNode = (node: HTMLButtonElement | null) => {
+  const setButtonNode = (node: HTMLElement | null) => {
     buttonRef.current = node
     setButtonEl(node)
   }
@@ -214,20 +227,24 @@ export function ShareButton({
   if (!target) return null
   return (
     <div className="fsdb-share-wrap" ref={wrapRef}>
-      <button
-        ref={setButtonNode}
-        type="button"
-        className={`${buttonClassName}${open || hasActiveShare ? ' is-active' : ''}`}
-        style={hasActiveShare ? { color: 'var(--biu-color-emphasis)' } : undefined}
-        title={hasActiveShare ? t('share.popover.activeTitle') : t('share.popover.share')}
-        aria-label={t('share.popover.share')}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        data-testid="fsdb-share-toggle"
-        onClick={() => setOpen((prev) => !prev)}
-      >
-        <ShareIcon aria-hidden className="size-4" />
-      </button>
+      {hideTrigger ? (
+        <span ref={setButtonNode} aria-hidden className="inline-block size-0" />
+      ) : (
+        <button
+          ref={setButtonNode}
+          type="button"
+          className={`${buttonClassName}${open || hasActiveShare ? ' is-active' : ''}`}
+          style={hasActiveShare ? { color: 'var(--biu-color-emphasis)' } : undefined}
+          title={hasActiveShare ? t('share.popover.activeTitle') : t('share.popover.share')}
+          aria-label={t('share.popover.share')}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          data-testid="fsdb-share-toggle"
+          onClick={() => setOpen((prev) => !prev)}
+        >
+          <ShareIcon aria-hidden className="size-4" />
+        </button>
+      )}
       {open
         ? createPortal(
             <HeadlessDismiss

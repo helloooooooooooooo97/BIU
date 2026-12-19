@@ -36,9 +36,8 @@ import {
   useAppModulesValue,
   type AppModulesService,
 } from '@biu/web-slots/app-modules'
-import { ChatSessionShare, ChatSessionTitle } from './chat-session-title.tsx'
+import { ChatHeaderBreadcrumb, ChatHeaderMoreMenu } from './chat-session-title.tsx'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
-import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import { AuthGate } from './shell-auth-gate.tsx'
 import { getThemeVersion, readLayout, subscribeTheme } from './theme.ts'
 import { ShellDataService } from './data-bridge.ts'
@@ -75,7 +74,6 @@ import {
   ChevronDoubleRightIcon,
   ArrowsPointingOutIcon,
   MinusIcon,
-  AdjustmentsHorizontalIcon,
   MapIcon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
@@ -204,6 +202,11 @@ function Shell(props: SlotProps) {
   })
   const focusCallId = useSessionViewValue(sessionSource, (state) => state.focusCallId)
   const [configOpen, setConfigOpen] = useState(false)
+  const [renamingTitle, setRenamingTitle] = useState(false)
+
+  useEffect(() => {
+    setRenamingTitle(false)
+  }, [agentId])
 
   useShellBootstrap()
   const {
@@ -455,38 +458,23 @@ function Shell(props: SlotProps) {
             </span>
           </nav>
         ) : (
-          <nav
-            className="flex min-w-0 items-center gap-1"
-            aria-label={t('shell.breadcrumbAria')}
-            data-testid="agent-chat-breadcrumb"
-          >
-            {project ? (
-              <>
-                <div className="chat-view-project shrink-0" title={project.path ?? project.name}>
-                  <FolderGlyph className="chat-view-project-icon" />
-                  <span className="chat-view-project-name">{project.name}</span>
-                </div>
-                <span className="shrink-0 select-none text-[13px] text-(--biu-color-text-subtle)" aria-hidden>
-                  /
-                </span>
-              </>
-            ) : null}
-            <ChatSessionTitle useSessionView={useSessionView} sessionView={sessionView} />
-          </nav>
+          <ChatHeaderBreadcrumb
+            useSessionView={useSessionView}
+            sessionView={sessionView}
+            project={project}
+            renaming={renamingTitle}
+            onRenameDone={() => setRenamingTitle(false)}
+          />
         )}
       </div>
       <div className="chat-view-header-right">
-        <ChatSessionShare useSessionView={useSessionView} localOnly={workspaceLocation === 'device'} />
-        <button
-          type="button"
-          className="chat-view-header-expand"
-          title={t('shell.config')}
-          aria-label={t('shell.config')}
-          data-testid="header-config-toggle"
-          onClick={() => setConfigOpen(true)}
-        >
-          <AdjustmentsHorizontalIcon {...chromeIcon} />
-        </button>
+        <ChatHeaderMoreMenu
+          useSessionView={useSessionView}
+          sessionView={sessionView}
+          localOnly={workspaceLocation === 'device'}
+          onStartRename={() => setRenamingTitle(true)}
+          onOpenConfig={() => setConfigOpen(true)}
+        />
         {canCollapseChat ? (
           <button
             type="button"
@@ -496,7 +484,7 @@ function Shell(props: SlotProps) {
             data-testid="chat-pane-collapse"
             onClick={() => applyChatCollapsed(true)}
           >
-            <ChevronDoubleRightIcon {...chromeIcon} />
+            <XMarkIcon {...chromeIcon} />
           </button>
         ) : (
           <button
@@ -508,7 +496,9 @@ function Shell(props: SlotProps) {
             data-testid="inspector-toggle"
             onClick={toggleInspector}
           >
-            {(inspectorOnLeft ? !inspectorOpen : inspectorOpen) ? (
+            {inspectorOpen ? (
+              <XMarkIcon {...chromeIcon} />
+            ) : inspectorOnLeft ? (
               <ChevronDoubleRightIcon {...chromeIcon} />
             ) : (
               <ChevronDoubleLeftIcon {...chromeIcon} />
@@ -523,23 +513,11 @@ function Shell(props: SlotProps) {
     () => (
       <header className="chat-view-header" data-biu-ignore>
         <div className="chat-view-header-left min-w-0">
-          <nav
-            className="flex min-w-0 items-center gap-1"
-            aria-label={t('shell.breadcrumbAria')}
-          >
-            {project ? (
-              <>
-                <div className="chat-view-project shrink-0" title={project.path ?? project.name}>
-                  <FolderGlyph className="chat-view-project-icon" />
-                  <span className="chat-view-project-name">{project.name}</span>
-                </div>
-                <span className="shrink-0 select-none text-[13px] text-(--biu-color-text-subtle)" aria-hidden>
-                  /
-                </span>
-              </>
-            ) : null}
-            <ChatSessionTitle useSessionView={useSessionView} sessionView={sessionView} />
-          </nav>
+          <ChatHeaderBreadcrumb
+            useSessionView={useSessionView}
+            sessionView={sessionView}
+            project={project}
+          />
         </div>
         <div className="chat-view-header-right">
           <button
