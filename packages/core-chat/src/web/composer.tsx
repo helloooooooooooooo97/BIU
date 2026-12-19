@@ -81,11 +81,28 @@ export type { ChatComposerTarget }
 export const EmbeddedChatComposer = memo(function EmbeddedChatComposer({
   target,
   embed = true,
+  pick,
+  sessionView,
+  activeSession = null,
+  approvalMode = 'auto',
 }: {
   target: ChatComposerTarget
   embed?: boolean
+  pick?: PickService
+  sessionView?: SessionViewService
+  activeSession?: SessionListItem | null
+  approvalMode?: ApprovalMode
 }) {
-  return <ChatComposerCore embed={embed} target={target} />
+  return (
+    <ChatComposerCore
+      embed={embed}
+      target={target}
+      pick={pick}
+      sessionView={sessionView}
+      activeSession={activeSession}
+      approvalMode={approvalMode}
+    />
+  )
 })
 
 export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
