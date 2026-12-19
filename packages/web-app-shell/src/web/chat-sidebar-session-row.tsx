@@ -7,6 +7,7 @@ import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { localizeSessionMascotTitle } from '@biu/types/session'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
+import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { SidebarFilterMenu } from '@biu/biu-ui/sidebar-filter-menu'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
@@ -195,8 +196,8 @@ export const SessionRow = memo(function SessionRow({
       {timeNode}
     </Link>
   )
-  const acpTrail =
-    !iconRail && acpBadge ? (
+  const runtimeTrail = !iconRail ? (
+    acpBadge ? (
       <span
         className="ml-1.5 inline-flex size-4 shrink-0 items-center justify-center"
         data-testid="sidebar-session-acp-badge"
@@ -205,7 +206,17 @@ export const SessionRow = memo(function SessionRow({
       >
         <AcpCliIcon preset={item.acp?.preset} command={item.acp?.command} size={14} />
       </span>
-    ) : null
+    ) : (
+      <span
+        className="ml-1.5 inline-flex size-4 shrink-0 items-center justify-center"
+        data-testid="sidebar-session-native-badge"
+        title="BIU"
+        aria-label="BIU"
+      >
+        <BiuOfficialAvatar size={14} className="shrink-0" />
+      </span>
+    )
+  ) : null
   const creatorTrail = creator ? (
     <span
       className="sidebar-creator-avatar ml-1.5"
@@ -224,7 +235,7 @@ export const SessionRow = memo(function SessionRow({
         pinned={pinned}
         main={main}
         trail={creatorTrail}
-        endTrail={acpTrail}
+        endTrail={runtimeTrail}
         onDelete={() => onDelete(item)}
         deleteLabel={t('sidebar.deleteSession', { title: displayTitle })}
         deleteIcon={<TrashGlyph {...chromeIcon} />}
