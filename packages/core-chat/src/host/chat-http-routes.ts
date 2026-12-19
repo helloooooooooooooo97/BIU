@@ -1177,6 +1177,26 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     }
   })
 
+  ctx.http.route('POST', '/api/agents/:id/inbox/steer', async (route) => {
+    const id = route.params.id
+    if (!(await requireWritableSession(id, route))) {
+      return
+    }
+    await ctx.agents.create(id)
+    const payload = ((await route.json().catch(() => null)) ?? {}) as { id?: string }
+    const itemId = typeof payload.id === 'string' && payload.id.trim() ? payload.id.trim() : undefined
+    const steered = ctx.agents.steerInbox(id, itemId)
+    if (!steered && itemId) {
+      return route.send(404, { error: 'unknown inbox item', agentId: id, inbox: ctx.agents.listInbox(id) })
+    }
+    route.send(200, {
+      ok: true,
+      steered,
+      agentId: id,
+      inbox: ctx.agents.listInbox(id),
+    })
+  })
+
   ctx.http.route('POST', '/api/chat', async (route) => {
     await chat.activateAccount()
     let raw: unknown

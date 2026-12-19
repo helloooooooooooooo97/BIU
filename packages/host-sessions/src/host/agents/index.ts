@@ -267,6 +267,30 @@ export class AgentsService extends Service {
     return true
   }
 
+  /**
+   * 真·步间 Steer：把排队中的指定项（或全部项）提升为 `steer`，不 abort 当前回合。
+   * - 运行中：当前工具步结束、下一次 LLM 调用前由 `drainMidTurn` 无损注入；若恰巧已无下一步，本轮收尾后会自动续跑。
+   * - 已空闲：立刻启动消费队列，不会把消息搁浅在收件箱。
+   */
+  steerInbox(agentId: string, itemId?: string) {
+    const live = this.lives.get(agentId)
+    if (!live || live.disposed || live.inbox.length === 0) return false
+    if (itemId) {
+      const target = live.inbox.find((row) => (row.id ?? '') === itemId)
+      if (!target) return false
+      target.kind = 'steer'
+    } else {
+      for (const row of live.inbox) {
+        row.kind = 'steer'
+      }
+    }
+    this.emitInbox(agentId)
+    if (!live.running) {
+      void live.handle.flush({ wait: false }).catch(() => undefined)
+    }
+    return true
+  }
+
   private emitInbox(agentId: string) {
     this.ctx.emit('agent/inbox', { agentId, inbox: this.listInbox(agentId) })
   }

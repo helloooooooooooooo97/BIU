@@ -168,10 +168,10 @@ test('resolveComposerSendKind steers while running and wakes when idle', () => {
   assert.equal(resolveComposerSendKind(false, 'steer'), 'wake')
 })
 
-test('running composer shows steer/queue badges on inbox chips and submits steer by default', async () => {
+test('running composer keeps clean Cursor UX: submits to queue by default, clicking send on a queued row triggers true mid-turn steer', async () => {
   stubConfigFetch([{ name: 'search', description: '搜索代码' }])
   const sent: Array<{ text: string; kind?: string; extraTools?: string[] }> = []
-  const flushed: number[] = []
+  const steered: Array<string | undefined> = []
   const target: ChatComposerTarget = {
     agentId: 'sess-steer',
     pending: true,
@@ -184,8 +184,10 @@ test('running composer shows steer/queue badges on inbox chips and submits steer
       sent.push({ text, kind, extraTools })
     },
     cancel: async () => undefined,
-    flushInbox: async () => {
-      flushed.push(1)
+    flushInbox: async () => undefined,
+    steerInbox: async (itemId) => {
+      steered.push(itemId)
+      return true
     },
     dropInboxItem: async () => true,
     controlGoal: async () => undefined,
@@ -198,47 +200,37 @@ test('running composer shows steer/queue badges on inbox chips and submits steer
     </MemoryRouter>,
   )
 
-  const badges = await waitFor(() => {
-    const found = screen.getAllByTestId('composer-inbox-kind')
+  // No extra mode toggle in the composer bar
+  assert.equal(screen.queryByTestId('composer-send-mode'), null)
+  assert.equal(screen.queryByTestId('composer-inbox-kind'), null)
+  assert.equal(screen.queryByTestId('composer-inbox-flush'), null)
+
+  // Each queued row has a Send (steer) button; already-steering rows are disabled/marked
+  const steerButtons = await waitFor(() => {
+    const found = screen.getAllByTestId('composer-inbox-steer') as HTMLButtonElement[]
     assert.equal(found.length, 3)
     return found
   })
-  assert.deepEqual(
-    badges.map((item) => item.textContent),
-    ['纠偏', '排队', '排队'],
-  )
-  assert.ok(badges[0]!.classList.contains('composer-inbox-kind-steer'))
+  assert.equal(steerButtons[0]!.disabled, true)
+  assert.equal(steerButtons[1]!.disabled, false)
 
-  // 插队打断 flushes the queue
-  fireEvent.click(screen.getByTestId('composer-inbox-flush'))
-  await waitFor(() => assert.equal(flushed.length, 1))
+  // Clicking send on a queued row triggers true mid-turn steer for that item
+  fireEvent.click(steerButtons[1]!)
+  await waitFor(() => assert.deepEqual(steered, ['i-2']))
 
-  // default send mode while running = steer
-  const toggle = screen.getByTestId('composer-send-mode')
-  assert.equal(toggle.getAttribute('data-send-mode'), 'steer')
+  // Submitting from the composer while running queues (wake) by default
   const submit = document.querySelector<HTMLButtonElement>('.composer-send')!
-  assert.equal(submit.getAttribute('data-send-kind'), 'steer')
-  assert.equal(submit.title, '步间纠偏（下一步注入，不中断）')
+  assert.equal(submit.getAttribute('data-send-kind'), 'queue')
 
   const textbox = await waitFor(() => screen.getByRole('textbox', { name: '会话输入' }))
-  async function submitWithPickedTool() {
-    fireEvent.click(screen.getByRole('button', { name: '添加工具' }))
-    const listbox = await waitFor(() => screen.getByRole('listbox', { name: '工具列表' }))
-    await waitFor(() => assert.equal(listbox.querySelectorAll('[role="option"]').length, 1))
-    fireEvent.keyDown(textbox, { key: 'Enter' })
-    await waitFor(() => assert.ok(screen.getByRole('button', { name: /\/search/ })))
-    fireEvent.keyDown(textbox, { key: 'Enter' })
-  }
+  fireEvent.click(screen.getByRole('button', { name: '添加工具' }))
+  const listbox = await waitFor(() => screen.getByRole('listbox', { name: '工具列表' }))
+  await waitFor(() => assert.equal(listbox.querySelectorAll('[role="option"]').length, 1))
+  fireEvent.keyDown(textbox, { key: 'Enter' })
+  await waitFor(() => assert.ok(screen.getByRole('button', { name: /\/search/ })))
+  fireEvent.keyDown(textbox, { key: 'Enter' })
 
-  await submitWithPickedTool()
   await waitFor(() => assert.equal(sent.length, 1))
-  assert.equal(sent[0]?.kind, 'steer')
+  assert.equal(sent[0]?.kind, 'wake')
   assert.deepEqual(sent[0]?.extraTools, ['search'])
-
-  // toggle to queue → plain wake
-  fireEvent.click(screen.getByTestId('composer-send-mode'))
-  assert.equal(screen.getByTestId('composer-send-mode').getAttribute('data-send-mode'), 'queue')
-  await submitWithPickedTool()
-  await waitFor(() => assert.equal(sent.length, 2))
-  assert.equal(sent[1]?.kind, 'wake')
 })

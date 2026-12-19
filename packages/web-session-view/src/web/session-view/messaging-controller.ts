@@ -9,6 +9,7 @@ import {
   postFlushInboxApi,
   postPatchInboxItemApi,
   postSessionMessageApi,
+  postSteerInboxApi,
 } from '../session-http-api.ts'
 import { reconcileInboxWithLocals, type InboxKind, type InboxQueueItem } from '../session-state-helpers.ts'
 import type { SessionMessagingHost } from './types.ts'
@@ -267,6 +268,38 @@ export class SessionMessagingController {
   /** 步间纠偏：忙碌时下一步注入且不中断当前回合；空闲时等同 wake。 */
   steer(text: string, extraTools: string[] = [], images: Array<{ name: string; mime: string; url: string }> = []) {
     return this.send(text, 'steer', extraTools, images)
+  }
+
+  /** 真·步间 Steer：把排队中的指定项（或全部项）提升为 steer，下一步无损注入，不 abort 当前回合。 */
+  async steerInbox(itemId?: string) {
+    const state = this.host.getState()
+    const agentId = state.agentId
+    if (!agentId || !state.inbox.length) return false
+    if (itemId && itemId.startsWith('local-')) {
+      this.host.replace({
+        inbox: state.inbox.map((item) => (item.id === itemId ? { ...item, kind: 'steer' as const } : item)),
+      })
+      return true
+    }
+    try {
+      const { ok, status, data } = await postSteerInboxApi(agentId, itemId)
+      if (!ok) {
+        if (status === 404 || data.error === 'unknown inbox item') {
+          if (Array.isArray(data.inbox)) this.setInbox(data.inbox, agentId)
+          else void this.refreshInbox(agentId)
+          return false
+        }
+        this.host.replace({
+          error: data.error || t('error.flushInboxFailed', { status }, { ns: SESSION_VIEW_I18N_NS }),
+        })
+        return false
+      }
+      if (Array.isArray(data.inbox)) this.setInbox(data.inbox, agentId)
+      return Boolean(data.steered)
+    } catch (error) {
+      this.host.replace({ error: String(error) })
+      return false
+    }
   }
 
   /** 空回车：abort 当前回合并立刻 claim 队列（队列非空即可，服务端会把首项提升为 wake） */

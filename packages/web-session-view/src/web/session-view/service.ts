@@ -378,6 +378,10 @@ export class SessionViewService extends Service {
     return this.messaging.flushInbox()
   }
 
+  steerInbox(itemId?: string) {
+    return this.messaging.steerInbox(itemId)
+  }
+
   decideApproval(id: string, allow: boolean, opts?: { scope?: ApprovalScope; pattern?: string }) {
     return this.mutations.decideApproval(id, allow, opts)
   }

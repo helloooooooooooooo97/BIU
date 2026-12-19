@@ -289,3 +289,37 @@ test('evictIdle never drops agents with pending inbox, and listInbox does not al
   assert.deepEqual(ctx.agents.listInbox('pending-1'), [])
   assert.equal(ctx.agents.get('pending-1'), undefined)
 })
+
+test('steerInbox promotes a queued wake item into mid-turn steer without aborting the running turn', async () => {
+  const ctx = await boot()
+  const step1 = gate()
+  let drainedMidTurn: string[] = []
+  let wasAborted = false
+  stubRunner(ctx, async (_claimed, opts, signal, i) => {
+    if (i === 0) {
+      await step1.promise
+      wasAborted = signal.aborted
+      drainedMidTurn = (opts?.drainMidTurn?.() ?? []).map((item) => `${item.kind}:${item.text}`)
+    }
+  })
+
+  const agent = await ctx.agents.create()
+  void agent.send('first-turn', { wait: false })
+  await waitFor(() => ctx.agents.isBusy(agent.agentId))
+
+  // Default send while busy queues as wake (stays queued, not drained mid-turn)
+  await agent.send('queued-msg', { wait: false })
+  const rows = ctx.agents.listInbox(agent.agentId)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0]!.kind, 'wake')
+
+  // Clicking send on that queued row promotes it to steer without aborting
+  assert.equal(ctx.agents.steerInbox(agent.agentId, rows[0]!.id), true)
+  assert.equal(ctx.agents.listInbox(agent.agentId)[0]!.kind, 'steer')
+
+  step1.release()
+  await waitFor(() => !ctx.agents.isBusy(agent.agentId))
+  assert.equal(wasAborted, false, 'steerInbox must NOT abort the running turn')
+  assert.deepEqual(drainedMidTurn, ['steer:queued-msg'])
+  assert.equal(ctx.agents.listInbox(agent.agentId).length, 0)
+})
