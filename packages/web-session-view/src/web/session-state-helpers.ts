@@ -881,22 +881,40 @@ export function patchStreamingNodes(
     const prevParts = last.parts
     const lastPart = prevParts.at(-1)
     const isThink = chunk.channel === 'reasoning'
+    const activeStep = last.activeStep ?? last.steps?.at(-1)?.step
     let parts: typeof prevParts
     if (lastPart?.kind === (isThink ? 'think' : 'assistant') && lastPart.streaming) {
-      if (lastPart.text === chunk.text) return nodes
-      parts = replaceLast(prevParts, { ...lastPart, text: chunk.text, streaming: true })
+      if (lastPart.text === chunk.text && (lastPart.step != null || activeStep == null)) return nodes
+      parts = replaceLast(prevParts, {
+        ...lastPart,
+        text: chunk.text,
+        streaming: true,
+        ...(lastPart.step == null && activeStep != null ? { step: activeStep } : {}),
+      })
     } else {
       parts = prevParts.slice()
       if (isThink) {
         if (lastPart?.kind === 'assistant' && lastPart.streaming) {
           parts[parts.length - 1] = { ...lastPart, streaming: false }
         }
-        parts.push({ id: `think-${chunk.seq}`, kind: 'think', text: chunk.text, streaming: true })
+        parts.push({
+          id: `think-${chunk.seq}`,
+          kind: 'think',
+          text: chunk.text,
+          streaming: true,
+          ...(activeStep != null ? { step: activeStep } : {}),
+        })
       } else {
         if (lastPart?.kind === 'think' && lastPart.streaming) {
           parts[parts.length - 1] = { ...lastPart, streaming: false }
         }
-        parts.push({ id: `a-${chunk.seq}`, kind: 'assistant', text: chunk.text, streaming: true })
+        parts.push({
+          id: `a-${chunk.seq}`,
+          kind: 'assistant',
+          text: chunk.text,
+          streaming: true,
+          ...(activeStep != null ? { step: activeStep } : {}),
+        })
       }
     }
     // 60Hz 流式不重做全量 filter/map/trim/join('\n\n')；定稿后由 projectNodes 生成完整 copyText。
@@ -961,7 +979,7 @@ export function patchStreamingToolCall(
       parts[i] = { ...p, streaming: false }
     }
   }
-  const activeStep = last.steps?.at(-1)?.step
+  const activeStep = last.activeStep ?? last.steps?.at(-1)?.step
   parts.push({
     id: `t-${call.id}`,
     kind: 'tool',

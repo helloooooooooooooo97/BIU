@@ -209,8 +209,12 @@ export const ReplyParts = memo(function ReplyParts({
 }) {
   const stepMap = useMemo(() => new Map((node.steps ?? []).map((item) => [item.step, item])), [node.steps])
   const streaming = Boolean(node.streaming)
+  const hasActiveStreamingOutput = node.parts.some(
+    (part) => Boolean(part.streaming) && (part.kind === 'tool' || part.text.length > 0),
+  )
   const waitingModel =
     streaming &&
+    !hasActiveStreamingOutput &&
     (node.parts.length === 0 ||
       (node.activeStep != null && !node.parts.some((part) => part.step === node.activeStep)))
   const split = useMemo(() => (streaming ? null : splitReplyForDisplay(node)), [node, streaming])
