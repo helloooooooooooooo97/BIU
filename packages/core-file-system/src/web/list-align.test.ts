@@ -248,6 +248,14 @@ test('list and detail share the chat column max width with side padding', () => 
   assert.match(css, /\.fsdb-page \.fsdb-query-menu \.fsdb-cellselect\.is-field \.fsdb-cellselect-trigger\{[^}]*overflow:hidden/)
   assert.match(css, /\.fsdb-query-grip\{[^}]*color:var\(--biu-color-icon\)/)
   assert.match(css, /\.fsdb-query-grip\{[^}]*cursor:grab/)
+  // Portaled drag overlays render outside .fsdb-page; they must keep single-row flex layout, grip, and switch styling
+  assert.match(
+    css,
+    /\.fsdb-query-drag-overlay \.fsdb-col-drag-row,\.fsdb-query-drag-overlay \.fsdb-query-row,\.fsdb-query-drag-overlay \.tasks-viewdd-item\{[^}]*display:flex;[^}]*flex-direction:row;[^}]*flex-wrap:nowrap;[^}]*align-items:center;/,
+  )
+  assert.match(css, /\.fsdb-query-drag-overlay \.fsdb-col-drag-row \.fsdb-checkrow\{[^}]*flex:1;[^}]*background:transparent/)
+  assert.match(css, /\.fsdb-query-drag-overlay \.fsdb-checkrow-right\{[^}]*margin-left:auto/)
+  assert.match(css, /\.fsdb-query-drag-overlay \.fsdb-group-switch\{[^}]*width:30px;[^}]*height:18px/)
   assert.match(css, /\.fsdb-query-menu \.fsdb-query-grip\{[^}]*height:28px/)
   assert.match(css, /\.fsdb-query-x\{[^}]*height:28px/)
   assert.match(css, /\.fsdb-query-input\{[^}]*height:28px/)
