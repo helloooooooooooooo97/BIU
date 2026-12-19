@@ -13,6 +13,7 @@ import { loadTags, persistTags } from './tag-catalog.ts'
 import { tagsChrome } from './tag-chrome.tsx'
 import { TagCollectBoard } from './tag-collect.tsx'
 import { TagFieldsTable } from './tag-fields-table.tsx'
+import { TagMentionsTable } from './tag-mentions-table.tsx'
 
 beforeAll(() => {
   if (typeof window.matchMedia !== 'function') {
@@ -237,6 +238,9 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
     assert.match(css, /\.fsdb-tag-collect \.fsdb-page\.is-sheet \.fsdb-main > \.tasks-toolbar\{[^}]*padding-top:0/)
     assert.match(css, /\.fsdb-detail-main > \.fsdb-tag-collect\.is-tabs-only \+ \[data-fsdb-stick-mark\]\{[^}]*margin:-10px 0 -1px!important/)
     assert.match(css, /\.fsdb-page \.fsdb-detail-main > \.fsdb-tag-collect\.is-tabs-only ~ \.tasks-toolbar:not\(\.is-stuck\)\{[^}]*padding-top:0/)
+    assert.match(css, /\.fsdb-tag-collect \.fsdb-page\.is-sheet,\.fsdb-tag-collect \.fsdb-page\.is-sheet \.fsdb-right\{overflow:visible\}/)
+    assert.match(css, /\.fsdb-page\.is-sheet \.fsdb-right-body\{scroll-timeline-name:none\}/)
+    assert.match(css, /\.fsdb-tag-collect \.fsdb-page\.is-sheet \.fsdb-main > \.tasks-toolbar:not\(\.is-stuck\)::after,\.fsdb-page \.fsdb-detail-main > \.fsdb-tag-collect\.is-tabs-only ~ \.tasks-toolbar:not\(\.is-stuck\)::after\{top:-11px\}/)
 
     await seedCatalog([
       {
@@ -330,5 +334,62 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
       const row = view.container.querySelector('tr[data-record-id="stage"]')
       assert.ok(row?.classList.contains('fsdb-tag-ft-row-hi'))
     })
+  })
+
+  it('TagMentionsTable renders mentions as a database table grouped by source page and opens source record on row click', async () => {
+    const opened: Array<{ id: string; collection?: string }> = []
+    const view = render(
+      <TagMentionsTable
+        tagId="tag-19"
+        tagTitle="新媒体运营"
+        highlightId="tag/tag-19"
+        items={[
+          {
+            sourceCollection: '/pages',
+            sourceCollectionLabel: '页面',
+            sourceId: 'page-a',
+            sourceTitle: '内容复盘周报',
+            sourceEmoji: '📝',
+            updatedAt: 1700000000000,
+            snippets: [
+              { blockId: 'b1', text: '本周重点跟进 [@ id="tag/tag-19" label="新媒体运营"] 指标' },
+              { blockId: 'b2', text: '复盘 [@ id="tag/tag-19" label="新媒体运营"] 转化率' },
+            ],
+          },
+          {
+            sourceCollection: '/pages',
+            sourceCollectionLabel: '页面',
+            sourceId: 'page-b',
+            sourceTitle: '运营规划',
+            updatedAt: 1700000100000,
+            snippets: [{ blockId: 'b3', text: '对齐 [@ id="tag/tag-19" label="新媒体运营"] 排期' }],
+          },
+        ]}
+        onOpenRecord={(id, collection) => opened.push({ id, collection })}
+      />,
+    )
+
+    await waitFor(() => {
+      assert.ok(view.container.querySelector('.fsdb-page.is-sheet[data-list-ready="1"]'))
+      const table = view.container.querySelector('.tasks-table')
+      assert.ok(table)
+      assert.ok(table.textContent?.includes('提及内容'))
+      assert.ok(table.textContent?.includes('来源'))
+      assert.ok(table.textContent?.includes('更新时间'))
+      // Grouped by source page
+      assert.ok(table.textContent?.includes('📝 内容复盘周报'))
+      assert.ok(table.textContent?.includes('运营规划'))
+      // Highlights @mention chip
+      const chip = table.querySelector('.fsdb-backlink-chip.is-target')
+      assert.ok(chip)
+      assert.equal(chip.textContent, '@新媒体运营')
+    })
+
+    const firstCell = view.container.querySelector('tbody tr[data-record-id] td[data-col-key="title"]')!
+    assert.ok(firstCell)
+    fireEvent.click(firstCell)
+    assert.equal(opened.length, 1)
+    assert.equal(opened[0]!.collection, '/pages')
+    assert.ok(opened[0]!.id === 'page-a' || opened[0]!.id === 'page-b')
   })
 })

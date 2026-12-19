@@ -16,11 +16,13 @@ afterEach(() => {
 
 function installFakeIntersectionObserver() {
   const callbacks: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = []
+  const roots: Array<Element | Document | null | undefined> = []
   class FakeIO {
     cb: (entries: Array<{ isIntersecting: boolean }>) => void
-    constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
+    constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void, opts?: IntersectionObserverInit) {
       this.cb = cb
       callbacks.push(cb)
+      roots.push(opts?.root)
     }
     observe() {}
     disconnect() {}
@@ -28,6 +30,7 @@ function installFakeIntersectionObserver() {
   const prev = globalThis.IntersectionObserver
   globalThis.IntersectionObserver = FakeIO as unknown as typeof IntersectionObserver
   return {
+    roots,
     trigger(isIntersecting: boolean) {
       for (const cb of callbacks) cb([{ isIntersecting }])
     },
@@ -127,6 +130,38 @@ describe('sticky toolbar reading progress bar', () => {
       expect(scrollListeners.length).toBe(0)
     } finally {
       globalThis.CSS = prevCss
+      io.restore()
+    }
+  })
+
+  it('observes the outer scrolling .fsdb-right-body when mounted inside an embedded .fsdb-page.is-sheet', () => {
+    const io = installFakeIntersectionObserver()
+    try {
+      function NestedSheetHarness() {
+        const ref = useRef<HTMLDivElement>(null)
+        useStickyToolbar(ref)
+        return createElement(
+          'div',
+          { className: 'fsdb-page' },
+          createElement(
+            'div',
+            { className: 'fsdb-right-body', 'data-testid': 'outer-scroller' },
+            createElement(
+              'div',
+              { className: 'fsdb-page is-sheet' },
+              createElement(
+                'div',
+                { className: 'fsdb-right-body', 'data-testid': 'inner-scroller' },
+                createElement('div', { ref, className: 'tasks-toolbar', 'data-testid': 'sheet-bar' }),
+              ),
+            ),
+          ),
+        )
+      }
+
+      const view = render(createElement(NestedSheetHarness))
+      expect(io.roots[0]).toBe(view.getByTestId('outer-scroller'))
+    } finally {
       io.restore()
     }
   })

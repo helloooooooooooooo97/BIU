@@ -5,6 +5,7 @@ import {
   observePaneActive,
   subscribeSplitResizeEnd,
 } from './inspector-pane-cost.ts'
+import { tableVertScroller } from './table-drag-scroll.ts'
 export type PinnedHeadLayout = { host: HTMLElement; width: number; tableWidth: number }
 
 export function usePinnedTableHead(tableRef: RefObject<HTMLTableElement | null>, wrapRef: RefObject<HTMLDivElement | null>) {
@@ -12,7 +13,7 @@ export function usePinnedTableHead(tableRef: RefObject<HTMLTableElement | null>,
   useEffect(() => {
     const table = tableRef.current, wrap = wrapRef.current
     const toolbar = wrap?.closest('.fsdb-main')?.querySelector<HTMLElement>(':scope > .tasks-toolbar')
-    const page = wrap?.closest<HTMLElement>('.fsdb-right-body')
+    const page = wrap?.closest('.fsdb-page-db-block') ? null : tableVertScroller(wrap ?? null)
     if (!table || !wrap || !toolbar || !page) return
     const host = document.createElement('div'); host.className = 'fsdb-pinned-head-host'; toolbar.append(host)
     let pinned = false, frame = 0, deferredByResize = false

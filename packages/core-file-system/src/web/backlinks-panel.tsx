@@ -68,7 +68,7 @@ export function useRecordBacklinks(path: string | null) {
   }
 }
 
-function renderSnippetNodes(text: string, highlightId?: string): ReactNode[] {
+export function renderMentionSnippetNodes(text: string, highlightId?: string): ReactNode[] {
   const refs = listMentionRefs(text)
   if (!refs.length) return [text]
   const nodes: ReactNode[] = []
@@ -159,7 +159,7 @@ export function BacklinksMentionsList({
                   className="fsdb-backlink-snippet"
                   onClick={() => onOpenRecord?.(item.sourceId, item.sourceCollection)}
                 >
-                  {renderSnippetNodes(snippet.text, highlightId)}
+                  {renderMentionSnippetNodes(snippet.text, highlightId)}
                 </button>
               ))}
             </div>

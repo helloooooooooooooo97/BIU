@@ -9,7 +9,7 @@ import { useT } from '@biu/public-i18n/react'
 import type { CollectionInfo } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { CollectionBrowser } from './browser.tsx'
-import { BacklinksMentionsList, useRecordBacklinks } from './backlinks-panel.tsx'
+import { useRecordBacklinks } from './backlinks-panel.tsx'
 import { stampRowOpenTarget } from '../catalog-views.ts'
 import { normalizeCollectionPath } from '../paths.ts'
 import {
@@ -23,6 +23,7 @@ import { FOCUS_RECORD_CONTENT, TAG_DETAIL_TAB_EVENT, onFsdbEvent } from './fsdb-
 import { FS_NAMESPACE } from './locales/index.ts'
 import { loadTags, subscribeTags } from './tag-catalog.ts'
 import { TagFieldsTable } from './tag-fields-table.tsx'
+import { TagMentionsTable } from './tag-mentions-table.tsx'
 
 type TagBoardTab = 'detail' | 'fields' | 'collect' | 'mentions'
 
@@ -265,17 +266,15 @@ export function TagCollectBoard({
           id="fsdb-tag-panel-mentions"
           role="tabpanel"
           aria-labelledby="fsdb-tag-tab-mentions"
-          className="fsdb-tag-board-panel is-backlinks"
-          data-testid="fsdb-tag-mentions-panel"
+          className="fsdb-tag-board-panel is-browser is-mentions"
         >
-          <div className="fsdb-tag-board-tabs-wrap">
-            <BacklinksMentionsList
-              items={backlinks.mentions}
-              highlightId={`tag/${tagId}`}
-              loading={backlinks.loading}
-              onOpenRecord={openRecord}
-            />
-          </div>
+          <TagMentionsTable
+            tagId={tagId}
+            tagTitle={tagTitle}
+            items={backlinks.mentions}
+            highlightId={`tag/${tagId}`}
+            onOpenRecord={openRecord}
+          />
         </div>
       )}
     </div>
