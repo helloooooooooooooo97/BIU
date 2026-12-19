@@ -32,6 +32,42 @@ function mockFetch(handlers: Record<string, (init?: RequestInit) => unknown>) {
   return calls
 }
 
+import { sessionsEqual } from './session-state-helpers.ts'
+
+test('sessionsEqual detects runtime and acp preset/model/configOptions changes', () => {
+  const base = {
+    id: 'agent-1',
+    title: 'Test',
+    eventCount: 2,
+    updatedAt: 1000,
+    busy: false,
+    pinned: false,
+  }
+  assert.equal(sessionsEqual([base], [{ ...base }]), true)
+  assert.equal(sessionsEqual([base], [{ ...base, runtime: 'acp', acp: { preset: 'agy', command: 'agy', args: ['acp'] } }]), false)
+  assert.equal(
+    sessionsEqual(
+      [{ ...base, runtime: 'acp', acp: { preset: 'cursor', command: 'cursor-agent', args: ['acp'] } }],
+      [{ ...base, runtime: 'acp', acp: { preset: 'claude-code', command: 'npx', args: ['-y', '@zed-industries/claude-code-acp'] } }],
+    ),
+    false,
+  )
+  assert.equal(
+    sessionsEqual(
+      [{ ...base, runtime: 'acp', acp: { preset: 'agy', command: 'agy', args: ['acp'], configOptions: { model: 'gemini-4-neon' } } }],
+      [{ ...base, runtime: 'acp', acp: { preset: 'agy', command: 'agy', args: ['acp'], configOptions: { model: 'gemini-helium' } } }],
+    ),
+    false,
+  )
+  assert.equal(
+    sessionsEqual(
+      [{ ...base, runtime: 'acp', acp: { preset: 'agy', command: 'agy', args: ['acp'], configOptions: { model: 'gemini-helium' } } }],
+      [{ ...base, runtime: 'acp', acp: { preset: 'agy', command: 'agy', args: ['acp'], configOptions: { model: 'gemini-helium' } } }],
+    ),
+    true,
+  )
+})
+
 test('refreshSessions shares one in-flight GET /api/agents', async () => {
   resetSessionsListGet()
   let listHits = 0

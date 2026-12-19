@@ -111,18 +111,7 @@ export const SessionRow = memo(function SessionRow({
   const timeLabel = showTime && locale ? formatSessionTime(item.updatedAt) : ''
   const acpBadge = acpRowBadgeLabel(item)
   const label = (
-    <span className="sidebar-label flex min-w-0 flex-1 items-center gap-1.5 truncate font-medium">
-      <span className="min-w-0 truncate">{displayTitle}</span>
-      {acpBadge ? (
-        <span
-          className="inline-flex shrink-0 items-center gap-1 rounded border border-(--biu-color-border) px-1 py-0.5 text-[10px] font-medium leading-none text-(--biu-color-text-subtle)"
-          data-testid="sidebar-session-acp-badge"
-        >
-          <AcpCliIcon preset={item.acp?.preset} command={item.acp?.command} size={10} />
-          <span>{acpBadge}</span>
-        </span>
-      ) : null}
-    </span>
+    <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{displayTitle}</span>
   )
   const timeNode = timeLabel ? (
     <span
@@ -132,7 +121,7 @@ export const SessionRow = memo(function SessionRow({
       {timeLabel}
     </span>
   ) : null
-  const mascotSize = iconRail ? 18 : 16
+  const mascotSize = iconRail ? 20 : 18
   const main = onOpen ? (
     <button type="button" {...rowMainProps} data-dock-tip={displayTitle} onClick={() => onOpen(item)}>
       <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} busy={busy} dancing={dancing} />
@@ -206,6 +195,17 @@ export const SessionRow = memo(function SessionRow({
       {timeNode}
     </Link>
   )
+  const acpTrail =
+    !iconRail && acpBadge ? (
+      <span
+        className="inline-flex size-4 shrink-0 items-center justify-center"
+        data-testid="sidebar-session-acp-badge"
+        title={acpBadge}
+        aria-label={acpBadge}
+      >
+        <AcpCliIcon preset={item.acp?.preset} command={item.acp?.command} size={16} />
+      </span>
+    ) : null
   const creatorTrail = creator ? (
     <span
       className="sidebar-creator-avatar"
@@ -216,6 +216,13 @@ export const SessionRow = memo(function SessionRow({
       {creator.avatar ? <img src={creator.avatar} alt="" /> : <AiAvatar seed={creator.id} size={16} />}
     </span>
   ) : null
+  const trail =
+    acpTrail || creatorTrail ? (
+      <span className="flex shrink-0 items-center gap-1">
+        {creatorTrail}
+        {acpTrail}
+      </span>
+    ) : null
   const rowActive = active
   return (
     <div className="min-w-0">
@@ -223,7 +230,7 @@ export const SessionRow = memo(function SessionRow({
         active={rowActive}
         pinned={pinned}
         main={main}
-        trail={creatorTrail}
+        trail={trail}
         onDelete={() => onDelete(item)}
         deleteLabel={t('sidebar.deleteSession', { title: displayTitle })}
         deleteIcon={<TrashGlyph {...chromeIcon} />}
