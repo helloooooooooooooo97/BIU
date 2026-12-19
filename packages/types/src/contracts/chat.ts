@@ -247,6 +247,22 @@ export const SESSION_CONTRACTS = {
     }),
   }),
 
+  steerInbox: defineApiContract({
+    method: 'POST',
+    path: '/api/agents/:id/inbox/steer',
+    body: z.optional(
+      z.object({
+        id: z.optional(z.string()),
+      }),
+    ),
+    response: z.looseObject({
+      error: z.optional(z.string()),
+      ok: z.optional(z.boolean()),
+      steered: z.optional(z.boolean()),
+      inbox: z.optional(z.array(z.unknown())),
+    }),
+  }),
+
   controlGoal: defineApiContract({
     method: 'POST',
     path: '/api/agents/:id/goal',

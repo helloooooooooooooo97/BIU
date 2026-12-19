@@ -38,6 +38,7 @@ export type ChatComposerTarget = {
   ) => Promise<void>
   cancel: () => Promise<void>
   flushInbox: () => Promise<boolean | void>
+  steerInbox?: (itemId?: string) => Promise<boolean | void>
   dropInboxItem: (itemId: string) => Promise<boolean>
   controlGoal: (action: 'pause' | 'resume' | 'clear') => Promise<void>
   ensureSession: () => Promise<string>

@@ -381,3 +381,28 @@ export async function postFlushInboxApi(
     },
   }
 }
+
+export async function postSteerInboxApi(
+  agentId: string,
+  itemId?: string,
+): Promise<{
+  ok: boolean
+  status: number
+  data: { error?: string; steered?: boolean; inbox?: InboxQueueItem[] }
+}> {
+  invalidateSessionInboxCache(agentId)
+  const res = await callApiResult(SESSION_CONTRACTS.steerInbox, {
+    params: { id: agentId },
+    body: itemId ? { id: itemId } : {},
+  })
+  invalidateSessionInboxCache(agentId)
+  return {
+    ok: res.ok,
+    status: res.status,
+    data: (res.ok ? res.data : res.body) as {
+      error?: string
+      steered?: boolean
+      inbox?: InboxQueueItem[]
+    },
+  }
+}

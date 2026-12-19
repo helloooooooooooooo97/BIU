@@ -2,7 +2,7 @@ import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-event
 import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import './composer.css'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
-import { BoltIcon, ChevronDownIcon, FlagIcon, PauseIcon, PencilSquareIcon, PlayIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import { ArrowUpIcon, ChevronDownIcon, FlagIcon, PauseIcon, PencilSquareIcon, PlayIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { EditorContent, useEditor } from '@tiptap/react'
 import type { SlotProps } from '@biu/web-slots'
@@ -46,12 +46,10 @@ import {
   composerPlaceholderExtension,
   handleComposerEditorKeyDown,
   handleComposerFormDragOver,
-  inboxKindBadge,
   popLastPendingImage,
   readDraftMap,
   readDroppedUriList,
   removePendingImageAt,
-  resolveComposerSendKind,
   revokePendingImages,
   runBoolSafe,
   runWithBoolFlag,
@@ -59,7 +57,6 @@ import {
   syncComposerEditorUpdate,
   writeDraft,
   type ChatComposerTarget,
-  type ComposerSendMode,
   type PendingImage,
   type ToolCatalogItem,
 } from './composer-helpers.ts'
@@ -130,6 +127,7 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
       send: (text, kind, extraTools, images) => sessionView.send(text, kind, extraTools, images),
       cancel: () => sessionView.cancel(),
       flushInbox: () => sessionView.flushInbox(),
+      steerInbox: (itemId) => sessionView.steerInbox(itemId),
       dropInboxItem: (itemId) => sessionView.dropInboxItem(itemId),
       controlGoal: (action) => sessionView.controlGoal(action),
       ensureSession: () => sessionView.ensureSession(),
@@ -174,8 +172,6 @@ const ChatComposerCore = memo(function ChatComposerCore({
   const [modelOpen, setModelOpen] = useState(() => !embed && consumeComposerModelMenuOpen())
   const [configOpen, setConfigOpen] = useState(false)
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([])
-  // 运行中默认步间纠偏（steer）：消息在下一步注入，不中断当前回合。
-  const [sendMode, setSendMode] = useState<ComposerSendMode>('steer')
   const { pending, inbox, agentId, goal } = target
   const { refs: pickRefs } = usePickState(pick)
   const navigate = useNavigate()
@@ -521,10 +517,11 @@ const ChatComposerCore = memo(function ChatComposerCore({
     cancelCanSubmitTimer()
     const packedEditor = serializeComposer(editor)
     const content = packedEditor.plain.trim()
-    // 空回车 + 队列非空：插队打断（abort 当前回合并立刻 claim）
+    // 空回车 + 队列非空：真·步间 Steer（把排队消息提升为 steer，下一步无损注入，不中止当前回合）
     if (!content && !picked.length && !packedEditor.refs.length && !pendingImages.length) {
       if (inbox.length) {
-        await runBoolSafe(() => target.flushInbox().then(() => undefined))
+        const triggerSteer = target.steerInbox ?? target.flushInbox
+        await runBoolSafe(() => triggerSteer().then(() => undefined))
       }
       return
     }
@@ -533,7 +530,6 @@ const ChatComposerCore = memo(function ChatComposerCore({
       packedEditor.text,
       picked,
       pendingImages,
-      resolveComposerSendKind(pending, sendMode),
     )
     if (result !== true) {
       /* error 已写入 sessionView；输入与待发图片保留 */
@@ -591,32 +587,31 @@ const ChatComposerCore = memo(function ChatComposerCore({
         <div className="composer-inbox" aria-label={t('composer.queuedAria')}>
           <div className="composer-inbox-head">
             <span>{t('composer.queuedHeader', { count: inbox.length })}</span>
-            <button
-              type="button"
-              className="composer-inbox-flush"
-              data-testid="composer-inbox-flush"
-              title={t('composer.flushHint')}
-              aria-label={t('composer.flushNow')}
-              onClick={() => void runBoolSafe(() => target.flushInbox().then(() => undefined))}
-              onMouseDown={(event) => event.preventDefault()}
-            >
-              <BoltIcon className="size-3.5" aria-hidden />
-              {t('composer.flushNow')}
-            </button>
           </div>
           <ul className="composer-inbox-list">
             {inbox.map((item) => {
-              const badge = inboxKindBadge(item.kind)
+              const steering = item.kind === 'steer'
+              const triggerRowSteer = () => {
+                const fn = target.steerInbox
+                if (fn) void runBoolSafe(() => fn(item.id).then(() => undefined))
+                else void runBoolSafe(() => target.flushInbox().then(() => undefined))
+              }
               return (
-                <li key={item.id} className="composer-inbox-item" data-inbox-kind={item.kind}>
-                  <span
-                    className={`composer-inbox-kind composer-inbox-kind-${item.kind} composer-inbox-kind-${badge}`}
-                    data-testid="composer-inbox-kind"
-                  >
-                    {badge === 'steer' ? t('composer.inboxKindSteer') : t('composer.inboxKindQueue')}
-                  </span>
+                <li key={item.id} className={`composer-inbox-item${steering ? ' is-steering' : ''}`} data-inbox-kind={item.kind}>
                   <span className="composer-inbox-text" title={item.text}>{item.text}</span>
                   <div className="composer-inbox-actions">
+                    <button
+                      type="button"
+                      className={`composer-inbox-btn${steering ? ' is-active' : ''}`}
+                      data-testid="composer-inbox-steer"
+                      disabled={steering}
+                      title={steering ? t('composer.steerPending') : t('composer.steer')}
+                      aria-label={steering ? t('composer.steerPending') : t('composer.steer')}
+                      onClick={triggerRowSteer}
+                      onMouseDown={(event) => event.preventDefault()}
+                    >
+                      <ArrowUpIcon className="size-3.5" aria-hidden />
+                    </button>
                     <button type="button" className="composer-inbox-btn" title={t('composer.edit')} aria-label={t('composer.editQueued')} onClick={() => handleEditInboxItem(item)}>
                       <PencilSquareIcon className="size-4" aria-hidden />
                     </button>
@@ -763,8 +758,6 @@ const ChatComposerCore = memo(function ChatComposerCore({
               pending={pending}
               canSubmit={canSubmit}
               inbox={inbox}
-              sendMode={sendMode}
-              onSendModeChange={setSendMode}
               onCancel={() => void target.cancel()}
             />
           </div>
