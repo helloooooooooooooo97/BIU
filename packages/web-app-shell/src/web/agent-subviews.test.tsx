@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
+import { onAppEvent, type OpenTerminalTabEventDetail } from '@biu/web-client/app-events'
 import type { SessionListItem, SessionViewService } from '@biu/web-session-view'
 import { ChatSidebar } from './chat-sidebar.tsx'
 import { SessionRow } from './chat-sidebar-session-row.tsx'
@@ -293,5 +294,79 @@ describe('sidebar ACP session row layout', () => {
     assert.equal(svg?.getAttribute('data-biu-official-avatar'), 'brand-mark')
     assert.equal(svg?.getAttribute('width'), '14')
     assert.equal(svg?.getAttribute('height'), '14')
+  })
+
+  it('opens the matching CLI terminal in workbench when clicking the right-most runtime badge without opening the row', () => {
+    const received: Array<OpenTerminalTabEventDetail | undefined> = []
+    const off = onAppEvent('biu:open-terminal-tab', (detail) => {
+      received.push(detail)
+    })
+    try {
+      const onOpen = vi.fn()
+      const acpItem: SessionListItem = {
+        id: 'acp-cli-1',
+        title: '架构问题排查',
+        eventCount: 2,
+        updatedAt: Date.now(),
+        project: { name: 'cordis-web', path: '/Users/a97/Documents/ChatGPT/cordis-web', boundAt: 1 },
+        runtime: 'acp',
+        acp: { preset: 'claude-code', command: 'claude' },
+      }
+      const nativeItem: SessionListItem = {
+        id: 'native-cli-1',
+        title: '测试6',
+        eventCount: 2,
+        updatedAt: Date.now(),
+        project: { name: 'cordis-web', path: '/Users/a97/Documents/ChatGPT/cordis-web', boundAt: 1 },
+      }
+
+      const view = render(
+        <MemoryRouter initialEntries={['/w/default']}>
+          <SessionRow
+            item={acpItem}
+            active={false}
+            busy={false}
+            dancing={false}
+            rowMainProps={rowMainProps}
+            onDelete={() => undefined}
+            onPin={() => undefined}
+            onOpen={onOpen}
+          />
+          <SessionRow
+            item={nativeItem}
+            active={false}
+            busy={false}
+            dancing={false}
+            rowMainProps={rowMainProps}
+            onDelete={() => undefined}
+            onPin={() => undefined}
+            onOpen={onOpen}
+          />
+        </MemoryRouter>,
+      )
+
+      fireEvent.click(view.getByTestId('sidebar-session-acp-badge'))
+      fireEvent.click(view.getByTestId('sidebar-session-native-badge'))
+
+      assert.equal(onOpen.mock.calls.length, 0)
+      assert.deepEqual(received, [
+        {
+          cliId: 'claude-code',
+          mode: 'interactive',
+          cwd: '/Users/a97/Documents/ChatGPT/cordis-web',
+          agentId: 'acp-cli-1',
+        },
+        {
+          cliId: 'biu',
+          mode: 'interactive',
+          cwd: '/Users/a97/Documents/ChatGPT/cordis-web',
+          title: 'BIU CLI',
+          initialCommand: 'biu attach native-cli-1',
+          agentId: 'native-cli-1',
+        },
+      ])
+    } finally {
+      off()
+    }
   })
 })

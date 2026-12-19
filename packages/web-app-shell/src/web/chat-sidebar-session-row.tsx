@@ -1,4 +1,4 @@
-import { memo, type DragEvent } from 'react'
+import { memo, type DragEvent, type MouseEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useI18n, useT } from '@biu/public-i18n/react'
 import { ChevronRightIcon, FolderMinusIcon, MapIcon, PlusIcon, StarIcon } from '@heroicons/react/16/solid'
@@ -60,6 +60,11 @@ export const SessionRowMascot = memo(function SessionRowMascot({
     />
   )
 })
+
+function buildBiuCliCommand(agentId?: string): string {
+  const id = agentId?.trim() || ''
+  return id && /^[A-Za-z0-9._:-]+$/.test(id) ? `biu attach ${id}` : 'biu'
+}
 
 function acpRowBadgeLabel(item: SessionListItem): string {
   if (item.runtime !== 'acp' || !item.acp?.command) return ''
@@ -196,25 +201,56 @@ export const SessionRow = memo(function SessionRow({
       {timeNode}
     </Link>
   )
+  const handleOpenRuntimeTerminal = (event: MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault()
+    event.stopPropagation()
+    const cwd = item.project?.path?.trim() || undefined
+    const resolvedAgentId = item.id?.trim() || undefined
+    const activeAcp = item.runtime === 'acp' ? item.acp : undefined
+    const acpCliId = activeAcp?.preset?.trim() || activeAcp?.command?.trim() || ''
+    if (activeAcp && acpCliId) {
+      emitAppEvent('biu:open-terminal-tab', {
+        cliId: acpCliId,
+        mode: 'interactive',
+        cwd,
+        ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
+      })
+      return
+    }
+    emitAppEvent('biu:open-terminal-tab', {
+      cliId: 'biu',
+      mode: 'interactive',
+      cwd,
+      title: 'BIU CLI',
+      initialCommand: buildBiuCliCommand(resolvedAgentId),
+      ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
+    })
+  }
+  const runtimeLabel = acpBadge || 'BIU CLI'
+  const runtimeTooltip = t('sidebar.openCliTerminal', { name: runtimeLabel })
   const runtimeTrail = !iconRail ? (
     acpBadge ? (
-      <span
-        className="ml-1.5 inline-flex size-4 shrink-0 items-center justify-center"
+      <button
+        type="button"
+        className="ml-1.5 inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 transition-transform hover:scale-110"
         data-testid="sidebar-session-acp-badge"
-        title={acpBadge}
-        aria-label={acpBadge}
+        title={runtimeTooltip}
+        aria-label={runtimeTooltip}
+        onClick={handleOpenRuntimeTerminal}
       >
         <AcpCliIcon preset={item.acp?.preset} command={item.acp?.command} size={14} />
-      </span>
+      </button>
     ) : (
-      <span
-        className="ml-1.5 inline-flex size-4 shrink-0 items-center justify-center"
+      <button
+        type="button"
+        className="ml-1.5 inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 transition-transform hover:scale-110"
         data-testid="sidebar-session-native-badge"
-        title="BIU"
-        aria-label="BIU"
+        title={runtimeTooltip}
+        aria-label={runtimeTooltip}
+        onClick={handleOpenRuntimeTerminal}
       >
         <BiuOfficialAvatar size={14} className="shrink-0" />
-      </span>
+      </button>
     )
   ) : null
   const creatorTrail = creator ? (
