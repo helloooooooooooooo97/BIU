@@ -14,10 +14,12 @@ import {
   type TerminalSessionSummary,
 } from '../shared/index.ts'
 import {
+  buildBiuCliEnv,
   buildBiuMcpEnv,
   buildTerminalEnv,
   resolveDefaultShell,
   resolveSafeCwd,
+  type TerminalBiuCliTarget,
   type TerminalMcpEndpoint,
 } from './shell-env.ts'
 
@@ -33,6 +35,8 @@ export type PtySpawnFn = (file: string, args: string[], options: IPtyForkOptions
 export interface TerminalSessionSpawnExtras {
   extraEnv?: Record<string, string>
   mcpEndpoint?: TerminalMcpEndpoint | null
+  /** BIU CLI target (`BIU_HOST_URL` / `BIU_TOKEN` / `BIU_WORKSPACE_ID`); injected into the PTY env only. */
+  biuCli?: TerminalBiuCliTarget | null
 }
 
 export interface TerminalPtyPoolOptions {
@@ -241,6 +245,7 @@ export class TerminalPtyPool {
       initialCommand: req.initialCommand,
       extraEnv: extras?.extraEnv,
       mcpEndpoint: extras?.mcpEndpoint,
+      biuCli: extras?.biuCli,
     })
     this.sessions.set(id, session)
     return this.toSummary(session)
@@ -323,6 +328,7 @@ export class TerminalPtyPool {
       listeners,
       extraEnv: extras?.extraEnv,
       mcpEndpoint: extras?.mcpEndpoint,
+      biuCli: extras?.biuCli,
     })
     this.sessions.set(id, next)
     return this.toSummary(next)
@@ -379,6 +385,7 @@ export class TerminalPtyPool {
       listeners?: Set<TerminalListener>
       extraEnv?: Record<string, string>
       mcpEndpoint?: TerminalMcpEndpoint | null
+      biuCli?: TerminalBiuCliTarget | null
     },
   ): InternalSession {
     const shellCmd = resolveDefaultShell()
@@ -411,6 +418,7 @@ export class TerminalPtyPool {
     const mergedExtraEnv: Record<string, string> = {
       ...this.defaultExtraEnv,
       ...buildBiuMcpEnv(validMcpEndpoint, mcpConfigPath),
+      ...buildBiuCliEnv(opts.biuCli),
       ...opts.extraEnv,
     }
     const env = buildTerminalEnv(Object.keys(mergedExtraEnv).length > 0 ? mergedExtraEnv : undefined)

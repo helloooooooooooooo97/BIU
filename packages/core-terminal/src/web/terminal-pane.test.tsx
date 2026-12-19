@@ -140,6 +140,25 @@ describe('core-terminal web UI', () => {
     offCaption()
   })
 
+  test('openTerminalWorkbenchTab launches BIU CLI attach with acp:biu icon', () => {
+    const captions: unknown[] = []
+    const offCaption = onAppEvent('biu:inspector-caption', (detail) => captions.push(detail))
+
+    const paneId = openTerminalWorkbenchTab({
+      cliId: 'biu',
+      mode: 'interactive',
+      initialCommand: 'biu attach ag-1',
+      title: 'BIU CLI',
+    })
+
+    expect(getTerminalPaneMeta(paneId)?.cliId).toBe('biu')
+    expect(consumeTerminalPendingCommand(paneId)).toBe('biu attach ag-1')
+    expect(captions).toEqual([expect.objectContaining({ id: paneId, icon: 'acp:biu' })])
+
+    removeTerminalPaneMeta(paneId)
+    offCaption()
+  })
+
   test('TerminalWorkbenchPane handles biu:terminal-send-context only when active', () => {
     window.history.replaceState({}, '', '/w/ws-demo/pages/record/page-42')
     document.title = 'Q2 Roadmap - BIU'

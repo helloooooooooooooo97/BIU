@@ -922,7 +922,8 @@ test('ComposerModelMenu triggers terminal launch from primary menu, runtime flyo
   assert.match(openRow.textContent ?? '', /BIU CLI/)
   assert.doesNotMatch(openRow.textContent ?? '', /本地终端|Local Shell/)
   fireEvent.click(openRow)
-  assert.deepEqual(launched[3], { cliId: undefined, mode: 'shell', title: 'BIU CLI', cmd: 'biu' })
+  assert.deepEqual(launched[3], { cliId: 'biu', mode: 'interactive', title: 'BIU CLI', cmd: 'biu' })
+  assert.ok(openRow.querySelector('[data-acp-icon="biu"]'))
 })
 
 test('ComposerModelMenu launches `biu attach <agentId>` from BIU CLI [>_] button and native open-in-terminal row', () => {
@@ -970,11 +971,11 @@ test('ComposerModelMenu launches `biu attach <agentId>` from BIU CLI [>_] button
   assert.match(screen.getByTestId('composer-acp-option-native').textContent ?? '', /BIU CLI/)
   assert.match(screen.getByTestId('composer-acp-option-native').textContent ?? '', /内置|Built-in/)
   fireEvent.click(screen.getByTestId('composer-acp-terminal-biu'))
-  assert.deepEqual(launched[0], { cliId: undefined, mode: 'shell', title: 'BIU CLI', cmd: 'biu attach agent-123' })
+  assert.deepEqual(launched[0], { cliId: 'biu', mode: 'interactive', title: 'BIU CLI', cmd: 'biu attach agent-123' })
 
   // 一级菜单「在终端打开」同样 attach 当前代理
   fireEvent.click(screen.getByTestId('composer-acp-open-terminal'))
-  assert.deepEqual(launched[1], { cliId: undefined, mode: 'shell', title: 'BIU CLI', cmd: 'biu attach agent-123' })
+  assert.deepEqual(launched[1], { cliId: 'biu', mode: 'interactive', title: 'BIU CLI', cmd: 'biu attach agent-123' })
 
   // 没有会话 ID 或 ID 含非法字符时回退为 `biu`
   rerender(createElement(ComposerModelMenu, props(null)))

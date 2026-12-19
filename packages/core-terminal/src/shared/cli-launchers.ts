@@ -14,6 +14,14 @@ export interface TerminalCliLauncher {
 
 export const TERMINAL_CLI_LAUNCHERS: readonly TerminalCliLauncher[] = [
   {
+    id: 'biu',
+    label: 'BIU CLI',
+    shortLabel: 'BIU',
+    runCommand: 'biu',
+    installCommand: 'npm i -g @biu/cli',
+    iconKey: 'acp:biu',
+  },
+  {
     id: 'agy',
     label: 'Antigravity CLI',
     shortLabel: 'Antigravity',
