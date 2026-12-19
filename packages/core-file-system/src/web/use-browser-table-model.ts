@@ -40,6 +40,7 @@ import {
   groupableFields,
   listProjectionKeys,
   mergeListFilters,
+  normalizeVisibleColumns,
   parentFieldKey,
   parseTagFlatColumnKey,
   pinActionColumn,
@@ -287,7 +288,7 @@ function deriveViewColumnsMeta(params: {
     : sheet && !hasExternalViews
       ? collectSheetColumns(sheetPack)
       : schemaDefaultKeys
-  const order = pinActionColumn(
+  const order = normalizeVisibleColumns(
     schema,
     requestedCols.filter((key) => retainSavedColumn(key, schema, allColumnKeys)),
     rowActionColumn,
@@ -549,7 +550,7 @@ export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
       const packKeys = defaults.filter((key) => key !== 'title' && key !== 'actions' && key !== 'table')
       const base = prev.length ? prev : defaults
       const added = packKeys.filter((key) => !base.includes(key))
-      const next = pinActionColumn(schema, [...base, ...added], rowActionColumn)
+      const next = normalizeVisibleColumns(schema, [...base, ...added], rowActionColumn)
       if (next.length === prev.length && next.every((key, index) => key === prev[index])) return prev
       return next
     })
@@ -565,7 +566,7 @@ export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
       const source = prev.length ? prev : saved
       const grown =
         prev.length && prevDefaults.length ? schemaDefaultKeys.filter((key) => !prevDefaults.includes(key)) : []
-      const kept = pinActionColumn(
+      const kept = normalizeVisibleColumns(
         schema,
         [
           ...source.filter((key) => retainSavedColumn(key, schema, allColumnKeys)),
@@ -574,7 +575,7 @@ export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
         rowActionColumn,
       )
       if (source.length) {
-        if (!kept.length) return prev.length ? prev : pinActionColumn(schema, source, rowActionColumn)
+        if (!kept.length) return prev.length ? prev : normalizeVisibleColumns(schema, source, rowActionColumn)
         if (kept.length === prev.length && kept.every((key, index) => key === prev[index])) return prev
         return kept
       }

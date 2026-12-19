@@ -46,7 +46,8 @@
   --biu-color-border-strong: #f0efed;
   --biu-color-bg-popover: #f0efed;
   --biu-color-bg-popover-hover: #e4e3e0;
-  --biu-color-border-popover: color-mix(in srgb, #f0efed 70%, transparent);
+  --biu-color-border-popover: color-mix(in srgb, var(--biu-color-text) 10%, transparent);
+  --biu-color-divider-popover: color-mix(in srgb, var(--biu-color-text) 10%, transparent);
   --biu-stroke-width: 1px;
   --biu-stroke-width-thick: 2px;
 
@@ -214,7 +215,8 @@ html.dark {
   --biu-color-border-strong: #323232;
   --biu-color-bg-popover: #262626;
   --biu-color-bg-popover-hover: #333332;
-  --biu-color-border-popover: color-mix(in srgb, #323232 70%, transparent);
+  --biu-color-border-popover: color-mix(in srgb, var(--biu-color-text) 12%, transparent);
+  --biu-color-divider-popover: color-mix(in srgb, var(--biu-color-text) 12%, transparent);
   --biu-color-danger: #ff5949;
   --biu-color-ok: #1fac60;
   --biu-color-warning: #ff8000;
@@ -1002,7 +1004,7 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
 
 .chat-crumb-foot {
   flex: none;
-  border-top: var(--biu-stroke-width) solid color-mix(in srgb, var(--biu-color-text) 12%, transparent);
+  border-top: var(--biu-stroke-width) solid var(--biu-color-divider-popover);
   margin-top: 2px;
   padding-top: 4px;
 }
@@ -1027,6 +1029,69 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
 .chat-crumb-create:hover {
   background: var(--biu-color-bg-hover);
   color: var(--biu-color-text);
+}
+
+/* Global action/context popover menu — aligned with breadcrumb & flyout tokens */
+.inspector-tab-context-menu {
+  --biu-color-bg-hover: var(--biu-color-bg-popover-hover);
+  z-index: var(--biu-z-dropdown);
+  min-width: 184px;
+  padding: var(--biu-pad-flyout);
+  border: var(--biu-stroke-width) solid var(--biu-color-border-popover);
+  border-radius: var(--biu-radius-popover);
+  background: var(--biu-color-bg-popover);
+  box-shadow: var(--biu-shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--biu-gap-flyout);
+  outline: none;
+}
+
+.inspector-tab-context-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: var(--biu-pad-flyout-item);
+  border: 0;
+  border-radius: var(--biu-radius-md);
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  font-family: inherit;
+  font-size: var(--biu-font-size-4);
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+}
+
+.inspector-tab-context-item svg {
+  flex: none;
+  color: var(--biu-color-icon);
+}
+
+.inspector-tab-context-item:hover,
+.inspector-tab-context-item[data-highlighted] {
+  background: var(--biu-color-bg-popover-hover);
+  color: var(--biu-color-text);
+}
+
+.inspector-tab-context-item:hover svg,
+.inspector-tab-context-item[data-highlighted] svg {
+  color: var(--biu-color-icon-active);
+}
+
+.inspector-tab-context-item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.inspector-tab-context-sep {
+  height: var(--biu-stroke-width);
+  margin: 2px 4px;
+  background: var(--biu-color-divider-popover);
 }
 
 .app-shell-agent {
@@ -1676,6 +1741,12 @@ html.dark .traj-usage-ring.is-hist {
 .page-color-menu,
 .page-math-pop,
 .db-search-menu,
+.chat-crumb-menu,
+.inspector-tab-context-menu,
+.sidebar-row-menu,
+.settings-select-menu,
+.biu-terminal-cli-menu,
+.fsdb-row-actions-menu,
 .composer-model-panel,
 .composer-model-flyout,
 .fsdb-page .tasks-viewdd-menu,

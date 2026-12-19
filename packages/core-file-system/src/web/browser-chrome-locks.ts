@@ -231,7 +231,7 @@ export function buildColumnHeaderOverlayProps(params: {
   const { colHeaderMenu, colHeaderLabelField } = params
   return {
     isTitleCol: colHeaderMenu?.col.key === colHeaderLabelField,
-    canHideCol: colHeaderMenu?.col.key !== colHeaderLabelField && colHeaderMenu?.col.key !== 'actions',
+    canHideCol: colHeaderMenu?.col.key !== colHeaderLabelField,
     canSortCol: Boolean(colHeaderMenu && params.sortFields.some((item) => item.key === colHeaderMenu.col.key)),
     canFilterCol: Boolean(colHeaderMenu && params.filterFields.some((item) => item.key === colHeaderMenu.col.key)),
     canGroupCol: Boolean(colHeaderMenu && params.groupFields.some((item) => item.key === colHeaderMenu.col.key)),

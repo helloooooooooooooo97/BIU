@@ -524,16 +524,17 @@ html.dark .fsdb-views {
   color: var(--biu-color-text);
 }
 .sidebar-row-menu {
+  --biu-color-bg-hover: var(--biu-color-bg-popover-hover);
   position: fixed;
-  min-width: 124px;
-  padding: 4px;
-  border: var(--biu-stroke-width) solid var(--biu-color-border-popover, var(--biu-color-border));
-  border-radius: var(--biu-radius-popover, 10px);
-  background: var(--biu-color-bg-popover, var(--biu-color-surface));
-  box-shadow: var(--biu-shadow-popover, 0 8px 24px rgba(0, 0, 0, 0.24));
+  min-width: 140px;
+  padding: var(--biu-pad-flyout);
+  border: var(--biu-stroke-width) solid var(--biu-color-border-popover);
+  border-radius: var(--biu-radius-popover);
+  background: var(--biu-color-bg-popover);
+  box-shadow: var(--biu-shadow-popover);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--biu-gap-flyout);
 }
 .sidebar-row-menu-item {
   display: flex;
@@ -542,18 +543,19 @@ html.dark .fsdb-views {
   width: 100%;
   margin: 0;
   border: 0;
-  border-radius: 6px;
-  padding: 6px 8px;
+  border-radius: var(--biu-radius-md);
+  padding: var(--biu-pad-flyout-item);
   background: transparent;
-  color: var(--biu-color-text);
+  color: var(--biu-color-text-muted);
   font: inherit;
-  font-size: var(--biu-font-size-4, 13px);
-  font-weight: var(--biu-font-weight-medium, 500);
+  font-size: var(--biu-font-size-4);
+  font-weight: var(--biu-font-weight-medium);
   text-align: left;
   cursor: pointer;
 }
 .sidebar-row-menu-item:hover {
-  background: var(--biu-color-bg-hover);
+  background: var(--biu-color-bg-popover-hover);
+  color: var(--biu-color-text);
 }
 .sidebar-row-menu-item.is-danger {
   color: var(--biu-color-danger);

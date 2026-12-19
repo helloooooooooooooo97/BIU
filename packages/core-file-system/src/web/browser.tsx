@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, type ComponentProps, useLayoutEffect, useRef } from 'react'
+import { lazy, memo, Suspense, type ComponentProps, useLayoutEffect, useRef, useState } from 'react'
 import type { CollectionInfo, DbRecord, FieldSpec } from '@biu/type-file-system'
 import { BrowserCellPopOverlay, renderBrowserCell } from './browser-cell-renderer.tsx'
 import { BrowserHeader } from './browser-header.tsx'
@@ -13,7 +13,7 @@ import {
   buildTablePaintNonRefOpts,
 } from './browser-props-builders.ts'
 import { BrowserRecordStage } from './browser-record-stage.tsx'
-import { RecordActions } from './browser-row-controls.tsx'
+import { RecordActions, RowActionsPopover } from './browser-row-controls.tsx'
 import { BrowserListChrome } from './browser-toolbar.tsx'
 import { publishDataSidebar, releaseDataSidebar, type DataSidebarLive } from './data-sidebar-host.ts'
 import { PLUGINS_COLLECTION_PATH, isShareableCollection } from './database-path.ts'
@@ -210,7 +210,16 @@ export function CollectionBrowser(props: CollectionBrowserProps) {
     )
   }
 
-  const paintNonRef = buildTablePaintNonRefOpts(props, s, { renderCell, renderRecordActions })
+  const [rowActionsMenu, setRowActionsMenu] = useState<{ row: DbRecord; anchor: HTMLElement } | null>(null)
+  const handleOpenRowActions = (row: DbRecord, anchor: HTMLElement) => {
+    setRowActionsMenu((prev) => (prev && prev.row.id === row.id ? null : { row, anchor }))
+  }
+
+  const paintNonRef = buildTablePaintNonRefOpts(props, s, {
+    renderCell,
+    renderRecordActions,
+    onOpenRowActions: handleOpenRowActions,
+  })
   const paint = useBrowserTablePaint({
     ...paintNonRef,
     tableHoldRef: ctrl.tableHoldRef,
@@ -316,6 +325,16 @@ export function CollectionBrowser(props: CollectionBrowserProps) {
         </div>
       </div>
       <BrowserOverlays {...overlaysProps} />
+      {rowActionsMenu ? (
+        <RowActionsPopover
+          anchor={rowActionsMenu.anchor}
+          onClose={() => setRowActionsMenu(null)}
+        >
+          {renderRecordActions(
+            s.items.find((item) => String(item.id) === String(rowActionsMenu.row.id)) ?? rowActionsMenu.row,
+          )}
+        </RowActionsPopover>
+      ) : null}
     </div>
   )
 }

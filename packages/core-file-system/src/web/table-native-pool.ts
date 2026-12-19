@@ -27,6 +27,7 @@ export type NativeTitleSpec = {
   shareScope?: NativeTitleBadgeSpec
   shareRole?: NativeTitleBadgeSpec
   openPickAttrs?: Record<string, string>
+  showMore?: boolean
 }
 
 export type NativeCellSpec =
@@ -36,7 +37,7 @@ export type NativeCellSpec =
   | NativeTitleSpec
   | { kind: 'portal' }
 
-export type NativeTitleAction = 'open' | 'split' | 'tree-toggle' | 'emoji'
+export type NativeTitleAction = 'open' | 'split' | 'more' | 'tree-toggle' | 'emoji'
 export type NativeTitleActionHandler = (
   rowId: string,
   action: NativeTitleAction,
@@ -110,6 +111,8 @@ const VIEW_COLUMNS_D =
   'M9.836 3h-3.67v10h3.67V3ZM11.336 13H13.5a1.5 1.5 0 0 0 1.5-1.5v-7A1.5 1.5 0 0 0 13.5 3h-2.164v10ZM2.5 3h2.166v10H2.5A1.5 1.5 0 0 1 1 11.5v-7A1.5 1.5 0 0 1 2.5 3Z'
 const ARROWS_OUT_D =
   'M2.75 9a.75.75 0 0 1 .75.75v1.69l2.22-2.22a.75.75 0 0 1 1.06 1.06L4.56 12.5h1.69a.75.75 0 0 1 0 1.5h-3.5a.75.75 0 0 1-.75-.75v-3.5A.75.75 0 0 1 2.75 9ZM2.75 7a.75.75 0 0 0 .75-.75V4.56l2.22 2.22a.75.75 0 0 0 1.06-1.06L4.56 3.5h1.69a.75.75 0 0 0 0-1.5h-3.5a.75.75 0 0 0-.75.75v3.5c0 .414.336.75.75.75ZM13.25 9a.75.75 0 0 0-.75.75v1.69l-2.22-2.22a.75.75 0 1 0-1.06 1.06l2.22 2.22H9.75a.75.75 0 0 0 0 1.5h3.5a.75.75 0 0 0 .75-.75v-3.5a.75.75 0 0 0-.75-.75ZM13.25 7a.75.75 0 0 1-.75-.75V4.56l-2.22 2.22a.75.75 0 1 1-1.06-1.06l2.22-2.22H9.75a.75.75 0 0 1 0-1.5h3.5a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-.75.75Z'
+const ELLIPSIS_HORIZONTAL_D =
+  'M2 8a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0ZM6.5 8a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0ZM12.5 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z'
 
 const SCOPE_ICON_PATHS: Record<string, readonly string[]> = {
   shared: [
@@ -187,6 +190,7 @@ type PooledCellSlot = {
   titleRoleTone: string
   titleToolsSlot: HTMLSpanElement | null
   titleOpenBtn: HTMLButtonElement | null
+  titleMoreBtn: HTMLButtonElement | null
   titleOpenPickKeys: string[]
 }
 
@@ -259,6 +263,7 @@ function clearNativeChildren(slot: PooledCellSlot) {
     slot.titleToolsSlot.remove()
     slot.titleToolsSlot = null
     slot.titleOpenBtn = null
+    slot.titleMoreBtn = null
     slot.titleOpenPickKeys = []
   }
 }
@@ -483,12 +488,26 @@ function paintNativeTitleSpec(slot: PooledCellSlot, spec: NativeTitleSpec) {
     zoom.appendChild(openBtn)
     aside.appendChild(zoom)
 
+    const moreBtn = document.createElement('button')
+    moreBtn.type = 'button'
+    moreBtn.className = 'tasks-icon-btn tasks-title-open tasks-title-more'
+    moreBtn.setAttribute('data-testid', 'record-title-more')
+    moreBtn.setAttribute('data-native-title-action', 'more')
+    moreBtn.setAttribute('aria-label', fsT('toolbar.moreActions'))
+    moreBtn.setAttribute('title', fsT('toolbar.moreActions'))
+    moreBtn.appendChild(makeIconSvg([ELLIPSIS_HORIZONTAL_D], 'size-[14px]'))
+    aside.appendChild(moreBtn)
+
     toolsSlot.appendChild(aside)
     slot.td.appendChild(toolsSlot)
     slot.titleToolsSlot = toolsSlot
     slot.titleOpenBtn = openBtn
+    slot.titleMoreBtn = moreBtn
   }
 
+  if (slot.titleMoreBtn) {
+    slot.titleMoreBtn.style.display = spec.showMore ? '' : 'none'
+  }
   if (slot.titleOpenBtn) {
     slot.titleOpenPickKeys = syncDataAttrs(slot.titleOpenBtn, spec.openPickAttrs, slot.titleOpenPickKeys)
   }
@@ -712,6 +731,7 @@ export class NativeRowPool {
       titleRoleTone: '',
       titleToolsSlot: null,
       titleOpenBtn: null,
+      titleMoreBtn: null,
       titleOpenPickKeys: [],
     }
     slot.cellsByKey.set(colKey, cell)

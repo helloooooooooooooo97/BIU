@@ -285,7 +285,7 @@ export function ColumnOrderMenu({
       liveFields.some((field) => flyoutQueryMatch(field.label ?? field.key, queryText))
     )
   })
-  const locked = new Set([labelField, 'actions'].filter(Boolean))
+  const locked = new Set([labelField].filter(Boolean))
   const sortableIds = menuCols.map((item) => item.key)
   const active = menuCols.find((item) => item.key === activeId)
   const searching = Boolean(query.trim())

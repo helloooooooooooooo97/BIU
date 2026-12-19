@@ -662,7 +662,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
             </button>
             {headerMenuOpen ? (
               <div
-                className="absolute top-[calc(100%+4px)] right-0 z-50 w-44 rounded-[var(--biu-radius-popover)] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) p-1 shadow-(--biu-shadow-popover)"
+                className="inspector-tab-context-menu absolute top-[calc(100%+6px)] right-0 z-50 w-48"
                 role="menu"
                 data-testid="channel-header-menu"
               >
@@ -671,13 +671,13 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                     type="button"
                     role="menuitem"
                     data-testid="channel-rename-btn"
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
+                    className="inspector-tab-context-item"
                     onClick={() => {
                       onCloseHeaderMenu()
                       onStartEditTitle()
                     }}
                   >
-                    <PencilIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
+                    <PencilIcon className="size-3.5 shrink-0" />
                     <span>{t('header.menuRename')}</span>
                   </button>
                 ) : null}
@@ -687,43 +687,43 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                     role="menuitem"
                     data-testid="channel-auto-name"
                     disabled={namingTitle}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover) disabled:opacity-50"
+                    className="inspector-tab-context-item"
                     onClick={() => {
                       onCloseHeaderMenu()
                       onAutoName()
                     }}
                   >
-                    <SparklesIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
+                    <SparklesIcon className="size-3.5 shrink-0" />
                     <span>{t('header.autoName')}</span>
                   </button>
                 ) : null}
                 {!isDm && (canManageMembers || channel) ? (
-                  <div className="my-1 h-px bg-(--biu-color-border)" role="separator" />
+                  <div className="inspector-tab-context-sep" role="separator" />
                 ) : null}
                 <button
                   type="button"
                   role="menuitem"
                   data-testid="channel-summarize-btn"
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
+                  className="inspector-tab-context-item"
                   onClick={() => {
                     onCloseHeaderMenu()
                     onSummarize()
                   }}
                 >
-                  <SparklesIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
+                  <SparklesIcon className="size-3.5 shrink-0" />
                   <span>{t('header.menuSummarize')}</span>
                 </button>
                 <button
                   type="button"
                   role="menuitem"
                   data-testid="channel-pins-btn"
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
+                  className="inspector-tab-context-item"
                   onClick={() => {
                     onCloseHeaderMenu()
                     onOpenPins()
                   }}
                 >
-                  <BookmarkIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
+                  <BookmarkIcon className="size-3.5 shrink-0" />
                   <span className="flex-1">{t('header.menuPins')}</span>
                   {pinnedMessageCount > 0 ? (
                     <span className="text-[11px] text-(--biu-color-text-subtle) tabular-nums">
@@ -735,26 +735,26 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                   type="button"
                   role="menuitem"
                   data-testid="channel-saved-btn"
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
+                  className="inspector-tab-context-item"
                   onClick={() => {
                     onCloseHeaderMenu()
                     onOpenSaved()
                   }}
                 >
-                  <StarIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
+                  <StarIcon className="size-3.5 shrink-0" />
                   <span>{t('header.menuSaved')}</span>
                 </button>
                 <button
                   type="button"
                   role="menuitem"
                   data-testid="channel-manage-members"
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
+                  className="inspector-tab-context-item"
                   onClick={() => {
                     onCloseHeaderMenu()
                     onOpenManage()
                   }}
                 >
-                  <UserGroupIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
+                  <UserGroupIcon className="size-3.5 shrink-0" />
                   <span>{t('header.menuManage')}</span>
                 </button>
               </div>
