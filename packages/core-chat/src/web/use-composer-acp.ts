@@ -559,6 +559,38 @@ export function acpPresetShortName(
   return base
 }
 
+export function resolveAcpTriggerPreview(acp: SessionAcpConfig | null | undefined): string {
+  if (!acp?.command) return ''
+  hydrateFromStorage()
+  const key = acpModelCacheKey(acp)
+  const catalog = mergeCatalogWithSelectedModel(
+    cachedModelsByKey.get(key) ?? getPresetFallbackCatalog(acp),
+    acp.model,
+    acp.configOptions,
+  )
+  const configOptions = catalog?.configOptions ?? []
+  const modelOpt = configOptions.find((o) => o.id === 'model' || o.category === 'model')
+  const thoughtOpt = configOptions.find((o) => o.id === 'thought_level' || o.category === 'thought_level')
+  const modelOptVal = modelOpt ? acp.configOptions?.[modelOpt.id] || modelOpt.currentValue || '' : ''
+  const modelOptLabel = modelOpt
+    ? (modelOpt.options.find((c) => c.value === modelOptVal)?.name ?? modelOptVal)
+    : ''
+  const thoughtOptVal = thoughtOpt ? acp.configOptions?.[thoughtOpt.id] || thoughtOpt.currentValue || '' : ''
+  const thoughtOptLabel = thoughtOpt
+    ? (thoughtOpt.options.find((c) => c.value === thoughtOptVal)?.name ?? thoughtOptVal)
+    : ''
+  const modelName = modelOptLabel
+    ? `${modelOptLabel}${thoughtOptLabel ? ` · ${thoughtOptLabel}` : ''}`
+    : (catalog?.availableModels.find((m) => m.modelId === (acp.model || catalog.currentModelId))?.name ??
+        acp.configOptions?.model ??
+        acp.model ??
+        catalog?.currentModelId ??
+        '')
+  if (modelName) return modelName
+  const fullLabel = acpPresetShortName(acp, cachedPresets?.presets ?? [])
+  return fullLabel.replace(/\s+CLI$/i, '') || fullLabel
+}
+
 export function useComposerAcp(opts: {
   agentId: string | null
   activeSession: SessionListItem | null

@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom'
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
-import { ChevronRightIcon, MagnifyingGlassIcon, SparklesIcon } from '@heroicons/react/16/solid'
+import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
+import { ChevronRightIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import {
   inferModelCapabilities,
   localizeEndpointLabel,
@@ -342,7 +343,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
                   onSelectNative()
                 }}
               >
-                <SparklesIcon className="size-3.5 shrink-0 opacity-85" aria-hidden />
+                <BiuOfficialAvatar size={15} className="shrink-0" />
                 <span className="composer-model-item-main">
                   <span className="composer-model-item-label">{t('modelMenu.nativeAgentLabel')}</span>
                   <span className="composer-model-item-tag inline-flex items-center gap-1">
@@ -671,7 +672,10 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
                   <span>{currentAcpLabel}</span>
                 </>
               ) : (
-                t('modelMenu.localCliShort')
+                <>
+                  <BiuOfficialAvatar size={13} className="shrink-0" />
+                  <span>{t('modelMenu.localCliShort')}</span>
+                </>
               )}
             </span>
             <ChevronRightIcon className="size-3.5 opacity-50" aria-hidden />

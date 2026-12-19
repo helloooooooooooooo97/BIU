@@ -2,7 +2,37 @@ import { readStorageString, writeStorageString } from '@biu/web-client/client-st
 
 /** 草稿持久化：跟随 session 存客户端持久化存储，停止输入该时长后写入。草稿内容完整保存、完整恢复，不限制长度。 */
 const DRAFT_KEY = 'chat.draft'
+const NATIVE_MODEL_PREVIEW_KEY = 'biu:composer-native-model-preview:v1'
 const MAX_DRAFT_ENTRIES = 30
+let pendingModelMenuOpen = false
+
+export function requestComposerModelMenuOpen() {
+  pendingModelMenuOpen = true
+}
+
+export function consumeComposerModelMenuOpen(): boolean {
+  if (!pendingModelMenuOpen) return false
+  pendingModelMenuOpen = false
+  return true
+}
+
+export function readNativeModelPreview(): string {
+  try {
+    return readStorageString(NATIVE_MODEL_PREVIEW_KEY)?.trim() ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function writeNativeModelPreview(label: string) {
+  const trimmed = label.trim()
+  if (!trimmed) return
+  try {
+    writeStorageString(NATIVE_MODEL_PREVIEW_KEY, trimmed)
+  } catch {
+    /* ignore */
+  }
+}
 
 export function readDraftMap(): Record<string, string> {
   try {

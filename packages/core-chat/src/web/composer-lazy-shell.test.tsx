@@ -75,9 +75,74 @@ describe('LazyChatComposerShell', () => {
     const right = row.querySelector('.composer-pill-right')
     assert.equal(right?.parentElement, row)
     assert.ok(
+      right?.querySelector('[data-testid="composer-model-trigger"]'),
+      'lazy shell must render model trigger button immediately without requiring input focus',
+    )
+    assert.ok(
+      right?.querySelector('[data-biu-official-avatar="brand-mark"]'),
+      'native lazy shell model trigger must render BIU round blue logo',
+    )
+    assert.ok(
       right?.querySelector('.composer-send'),
       'lazy shell send button must sit inside .composer-pill-right grid area',
     )
+  })
+
+  it('renders ACP CLI icon and model name immediately in lazy shell before clicking input', () => {
+    const state = {
+      agentId: 's-acp-lazy',
+      sessions: [
+        {
+          id: 's-acp-lazy',
+          title: 'ACP',
+          eventCount: 1,
+          updatedAt: 1,
+          runtime: 'acp' as const,
+          acp: {
+            preset: 'agy',
+            command: 'agy',
+            args: ['acp'],
+            configOptions: { model: 'gemini-4-neon', thought_level: 'high' },
+          },
+        },
+      ],
+      events: [],
+      nodes: [],
+      trajectory: [],
+      view: 'chat' as const,
+      agentStatus: 'idle' as const,
+      pending: false,
+      inbox: [],
+      busyAgents: {},
+      approvalMode: 'auto' as const,
+      approvals: [],
+      hasMoreOlder: false,
+      loadingOlder: false,
+      trajectoryHasMore: false,
+      trajectoryLoading: false,
+      totalTurns: 0,
+      switchingSession: false,
+      inspectorReady: false,
+    }
+    const source = {
+      subscribe: () => () => {},
+      get: () => state,
+      send: async () => {},
+      cancel: () => {},
+      flushInbox: () => {},
+      dropInboxItem: () => {},
+      controlGoal: () => {},
+      ensureSession: async () => 's-acp-lazy',
+    } as unknown as SessionViewService
+    const useSessionView = bindSessionView(source)
+    const view = render(
+      <MemoryRouter>
+        <LazyChatComposerShell sessionView={source} useSessionView={useSessionView} renderSlot={() => null} />
+      </MemoryRouter>,
+    )
+    const trigger = view.getByTestId('composer-model-trigger')
+    assert.ok(trigger.querySelector('[data-acp-icon="agy"]'))
+    assert.match(trigger.textContent ?? '', /Gemini Neon · High/)
   })
 
   it('triggers hydration when user focuses or clicks the shell, or on biu:composer-focus event', () => {
