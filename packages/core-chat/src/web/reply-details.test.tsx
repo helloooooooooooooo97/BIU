@@ -249,6 +249,40 @@ describe('WaitingModelIndicator', () => {
     expect(screen.queryByTestId('chat-waiting-model')).toBeNull()
   })
 
+  it('hides immediately as soon as streaming assistant or reasoning text starts even without part.step', () => {
+    const nodes: ChatNode[] = [
+      { id: 'u-1', kind: 'user', text: 'hi' },
+      {
+        id: 'r-1',
+        kind: 'reply',
+        parts: [{ id: 'a-live', kind: 'assistant', text: '时维九月', streaming: true }],
+        copyText: '时维九月',
+        turn: 1,
+        activeStep: 0,
+        activeStepStartTs: Date.now() - 5000,
+        streaming: true,
+        finished: false,
+      },
+    ]
+    const { rerender } = render(<ChatNodeList nodes={nodes} onInspect={() => {}} onFork={async () => {}} />)
+    expect(screen.queryByTestId('chat-waiting-model')).toBeNull()
+
+    rerender(
+      <ChatNodeList
+        nodes={[
+          nodes[0]!,
+          {
+            ...(nodes[1] as Extract<ChatNode, { kind: 'reply' }>),
+            parts: [{ id: 'think-live', kind: 'think', text: '分析中', streaming: true }],
+          },
+        ]}
+        onInspect={() => {}}
+        onFork={async () => {}}
+      />,
+    )
+    expect(screen.queryByTestId('chat-waiting-model')).toBeNull()
+  })
+
   it('does not render when reply is not streaming', () => {
     const nodes: ChatNode[] = [
       { id: 'u-1', kind: 'user', text: 'hi' },

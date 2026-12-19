@@ -7,6 +7,7 @@ import {
   reuseStableNodes,
   type SessionEvent,
 } from './session-project.ts'
+import { patchStreamingNodes, patchStreamingToolCall } from './session-state-helpers.ts'
 
 test('projects user, streaming assistant, tool call/result from session events', () => {
   const events: SessionEvent[] = [
@@ -513,4 +514,48 @@ test('projectNodes clears streaming flags on think/assistant parts when turn end
   assert.equal(reply.parts[0]?.kind === 'think' && reply.parts[0].streaming, false)
   assert.equal(reply.parts[1]?.kind === 'think' && reply.parts[1].text, '步骤1思考')
   assert.equal(reply.parts[1]?.kind === 'think' && reply.parts[1].streaming, false)
+})
+
+test('patchStreamingNodes and patchStreamingToolCall stamp activeStep onto live streaming parts', () => {
+  const waitingNodes = projectNodes([
+    { type: 'turn/start', turn: 1, seq: 1, ts: 1000 },
+    { type: 'user/message', text: 'hello', kind: 'wake', seq: 2, ts: 1010 },
+    { type: 'step/start', turn: 1, step: 0, seq: 3, ts: 1020 },
+  ])
+  const afterThink = patchStreamingNodes(waitingNodes, {
+    type: 'assistant/chunk',
+    channel: 'reasoning',
+    text: '先思考',
+    seq: 4,
+    ts: 1030,
+  })
+  const afterText = patchStreamingNodes(afterThink, {
+    type: 'assistant/chunk',
+    text: '开始吐字',
+    seq: 5,
+    ts: 1040,
+  })
+  const reply = afterText.find((node) => node.kind === 'reply')
+  assert.equal(reply?.kind, 'reply')
+  if (reply?.kind !== 'reply') return
+  assert.equal(reply.activeStep, 0)
+  assert.equal(reply.parts[0]?.kind, 'think')
+  assert.equal(reply.parts[0]?.step, 0)
+  assert.equal(reply.parts[1]?.kind, 'assistant')
+  assert.equal(reply.parts[1]?.step, 0)
+
+  const afterTool = patchStreamingToolCall(waitingNodes, {
+    type: 'tool/call',
+    id: 'call-1',
+    name: 'read_file',
+    arguments: '{}',
+    partial: true,
+    seq: 4,
+    ts: 1035,
+  })
+  const toolReply = afterTool?.find((node) => node.kind === 'reply')
+  assert.equal(toolReply?.kind, 'reply')
+  if (toolReply?.kind === 'reply') {
+    assert.equal(toolReply.parts[0]?.step, 0)
+  }
 })
