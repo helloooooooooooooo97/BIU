@@ -22,6 +22,7 @@ import {
   isWorkbenchAppPath,
   parseAppPath,
   sessionAppPath,
+  useAgentBusy,
   useSessionViewValue,
   setSidebarPersist,
   SIDEBAR_PERSIST,
@@ -89,6 +90,29 @@ export const inject = ['slots', 'snapshot', 'sessionView', 'projectView', 'appMo
 const CHAT_COLLAPSED_PERSIST_KEY = 'biu.shell.chat.collapsed'
 
 type AgentMainView = 'chat' | 'trajectory'
+
+const SubViewAgentCrumbMascot = memo(function SubViewAgentCrumbMascot({
+  sessionSource,
+  agentId,
+  identity,
+}: {
+  sessionSource: SessionViewService | ReturnType<typeof bindSessionView>
+  agentId: string
+  identity: ReturnType<typeof resolveSessionMascot>
+}) {
+  const viewBusy = useSessionViewValue(sessionSource, (state) => Boolean(agentId && state.busyAgents?.[agentId]))
+  const storeBusy = useAgentBusy(agentId)
+  return (
+    <SidebarMascot
+      size={16}
+      agentId={agentId}
+      identity={identity}
+      busy={viewBusy || storeBusy}
+      animate={false}
+      title=""
+    />
+  )
+})
 
 /** 主区承载 Agent 对话、轨迹与用量（原地切换）；悬浮形态可挂到任意页面最顶层。 */
 const AgentMainPanels = memo(function AgentMainPanels({
@@ -436,12 +460,10 @@ function Shell(props: SlotProps) {
               onClick={closeAgentSubView}
             >
               {currentAgentSession ? (
-                <SidebarMascot
-                  size={16}
+                <SubViewAgentCrumbMascot
+                  sessionSource={sessionView ?? useSessionView}
                   agentId={currentAgentSession.id}
                   identity={resolveSessionMascot(currentAgentSession.id, currentAgentSession.mascot)}
-                  animate={false}
-                  title=""
                 />
               ) : null}
               <span className="truncate">{currentAgentTitle}</span>

@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict'
 import { createElement } from 'react'
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, test } from 'vitest'
 import { flushDeferredStorageWrites } from '@biu/web-client/client-storage'
-import { bindSessionView, type SessionListItem, type SessionViewService } from '@biu/web-session-view'
+import { bindSessionView, resetAgentBusyMap, type SessionListItem, type SessionViewService } from '@biu/web-session-view'
 import type { SlotsService } from '@biu/web-slots'
+import { ChatHeaderBreadcrumb } from './chat-session-title.tsx'
 import { inspectorPanelMatches } from './inspector-panels.ts'
 import { Workbench } from './workbench.tsx'
 import { resetWorkbenchStoreForTests, setWorkbenchMode } from './workbench-store.ts'
 
 afterEach(() => {
   cleanup()
+  resetAgentBusyMap()
   flushDeferredStorageWrites()
   localStorage.clear()
   resetWorkbenchStoreForTests()
@@ -92,4 +94,57 @@ test('inspector mascot reflects live busyAgents rather than stale session list b
   assert.ok(mascot2)
   assert.equal(mascot2.getAttribute('data-busy'), null)
   assert.equal(mascot2.classList.contains('is-busy'), false)
+})
+
+test('ChatHeaderBreadcrumb trigger and popover agent mascots subscribe to live busy state', () => {
+  const listeners = new Set<() => void>()
+  let state = {
+    agentId: 'a-1',
+    sessions: [
+      { id: 'a-1', title: '架构排查', eventCount: 2, updatedAt: 1700000002000 },
+      { id: 'a-2', title: '测试6', eventCount: 1, updatedAt: 1700000001000 },
+    ] as SessionListItem[],
+    busyAgents: { 'a-1': true } as Record<string, true>,
+  }
+  const source = {
+    subscribe: (fn: () => void) => {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+    get: () => state,
+    setSessionTitle: async () => undefined,
+    newSession: async () => undefined,
+  } as unknown as SessionViewService
+  const useSessionView = bindSessionView(source)
+
+  const view = render(
+    createElement(ChatHeaderBreadcrumb, {
+      useSessionView,
+      sessionView: source,
+    }),
+  )
+
+  const crumbBtn = view.getByTestId('chat-crumb-agent')
+  const triggerMascot = () => crumbBtn.querySelector('.sidebar-mascot')
+  assert.equal(triggerMascot()?.classList.contains('is-busy'), true)
+  assert.ok(triggerMascot()?.querySelector('.sidebar-mascot-status'))
+
+  fireEvent.click(crumbBtn)
+
+  const opt1Mascot = () => view.getByTestId('chat-crumb-option-a-1').querySelector('.sidebar-mascot')
+  const opt2Mascot = () => view.getByTestId('chat-crumb-option-a-2').querySelector('.sidebar-mascot')
+  assert.equal(opt1Mascot()?.classList.contains('is-busy'), true)
+  assert.ok(opt1Mascot()?.querySelector('.sidebar-mascot-status'))
+  assert.equal(opt2Mascot()?.classList.contains('is-busy'), false)
+  assert.equal(opt2Mascot()?.querySelector('.sidebar-mascot-status'), null)
+
+  act(() => {
+    state = { ...state, busyAgents: { 'a-2': true } }
+    for (const fn of listeners) fn()
+  })
+
+  assert.equal(triggerMascot()?.classList.contains('is-busy'), false)
+  assert.equal(opt1Mascot()?.classList.contains('is-busy'), false)
+  assert.equal(opt2Mascot()?.classList.contains('is-busy'), true)
+  assert.ok(opt2Mascot()?.querySelector('.sidebar-mascot-status'))
 })

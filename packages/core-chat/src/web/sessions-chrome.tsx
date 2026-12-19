@@ -13,6 +13,7 @@ import {
   applySessionEvent,
   projectNodes,
   reuseStableNodes,
+  useAgentBusy,
   type ApprovalMode,
   type ChatNode,
   type InboxKind,
@@ -62,8 +63,10 @@ function sessionMascot(record: DbRecord) {
 }
 
 function SessionIcon({ record, size = 20 }: { record: DbRecord; size?: number }) {
-  const identity = resolveSessionMascot(String(record.id), sessionMascot(record))
-  return <SidebarMascot size={size} agentId={String(record.id)} identity={identity} animate={false} title="" />
+  const agentId = String(record.id)
+  const busy = useAgentBusy(agentId)
+  const identity = resolveSessionMascot(agentId, sessionMascot(record))
+  return <SidebarMascot size={size} agentId={agentId} identity={identity} busy={busy} animate={false} title="" />
 }
 
 function SessionTitle({ label }: { record: DbRecord; label: string }) {

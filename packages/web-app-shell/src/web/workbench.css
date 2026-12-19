@@ -154,16 +154,32 @@
   white-space: nowrap;
 }
 
+.inspector-tab-icon-wrap {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  overflow: visible;
+  line-height: 0;
+}
+
 .inspector-tab-status-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  z-index: 1;
+  box-sizing: border-box;
   width: 6px;
   height: 6px;
-  border-radius: 9999px;
-  flex: none;
+  border-radius: 50%;
   background: var(--biu-color-text-muted);
+  pointer-events: none;
 }
 
 .inspector-tab-status-dot.is-connected {
-  background: #22c55e;
+  background: var(--biu-color-ok, #22c55e);
 }
 
 .inspector-tab-status-dot.is-connecting,
@@ -214,8 +230,7 @@
 
 .inspector-tab.is-pinned .inspector-crumb-actions,
 .inspector-crumb-tab.is-pinned .inspector-crumb-actions,
-.inspector-tab.is-pinned .inspector-tab-label,
-.inspector-tab.is-pinned .inspector-tab-status-dot {
+.inspector-tab.is-pinned .inspector-tab-label {
   display: none;
 }
 

@@ -21,8 +21,9 @@ export function recordPreviewMascot(row: Pick<DbRecord, 'id'> & Record<string, u
   }
 }
 
-export function recordMarkStub(row: { id: string; emoji?: string; mascot?: unknown }): DbRecord {
+export function recordMarkStub(row: { id: string; tablePath?: string; emoji?: string; mascot?: unknown }): DbRecord {
   const stub: DbRecord = { id: row.id }
+  if (row.tablePath) stub.tablePath = row.tablePath
   const emoji = recordPreviewEmoji(row as DbRecord)
   if (emoji) stub.emoji = emoji
   const mascot = recordPreviewMascot(row as DbRecord)

@@ -432,7 +432,7 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
 
   if (pinned) {
     const pinnedTitle = leaf?.label || t('inspector.dataLabel')
-    const pinnedEmoji = leafChoice?.emoji ?? leaf?.emoji ?? rootChoice?.emoji
+    const pinnedEmoji = leaf?.kind === 'record' ? (leafChoice?.emoji ?? leaf?.emoji) : (leafChoice?.emoji ?? leaf?.emoji ?? rootChoice?.emoji)
     const pinnedIcon = pinnedEmoji ? (
       <RecordIconView value={pinnedEmoji} className="fsdb-record-emoji" />
     ) : leaf && (leaf.kind === 'record' || leaf.kind === 'scope') ? (

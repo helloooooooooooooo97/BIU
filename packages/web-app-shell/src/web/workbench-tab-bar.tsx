@@ -335,14 +335,18 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
               }
             >
               <span className="inspector-tab-indicator" aria-hidden />
-              {!isPinned && itemCaption?.statusDot ? (
-                <span
-                  className={`inspector-tab-status-dot is-${itemCaption.statusDot}`}
-                  data-testid={`inspector-tab-status-${item.id}`}
-                  aria-hidden
-                />
-              ) : null}
-              {tabIconNode}
+              {itemCaption?.statusDot ? (
+                <span className="inspector-tab-icon-wrap">
+                  {tabIconNode}
+                  <span
+                    className={`inspector-tab-status-dot is-${itemCaption.statusDot}`}
+                    data-testid={`inspector-tab-status-${item.id}`}
+                    aria-hidden
+                  />
+                </span>
+              ) : (
+                tabIconNode
+              )}
               {isPinned ? null : isRenaming ? (
                 <TabInlineRenameInput
                   tabId={item.id}
