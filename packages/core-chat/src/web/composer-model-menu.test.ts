@@ -1,5 +1,7 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, test, vi } from 'vitest'
@@ -778,4 +780,14 @@ test('ComposerModelMenu shows BIU built-in agent option inside runtime flyout an
   assert.ok(nativeBtn.querySelector('[data-biu-official-avatar="brand-mark"]'))
   fireEvent.click(nativeBtn)
   assert.equal(switchedNative, 1)
+})
+
+test('composer model/runtime menu items right-align status tags and vertically center all elements', () => {
+  const css = readFileSync(resolve(import.meta.dirname, './composer.css'), 'utf8')
+  assert.match(css, /\.composer-model-item\s*\{[^}]*align-items:\s*center;/s)
+  assert.match(css, /\.composer-model-item-main\s*\{[^}]*align-items:\s*center;[^}]*justify-content:\s*space-between;/s)
+  assert.match(
+    css,
+    /\.composer-model-item-tag\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*margin-left:\s*auto;/s,
+  )
 })
