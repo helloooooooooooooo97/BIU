@@ -7,7 +7,7 @@ const TagCollectBoardLazy = lazy(() => import('./tag-collect.tsx').then((m) => (
 
 export function TagCollectBoard(props: ComponentProps<typeof TagCollectBoardLazy>) {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={props.children ?? null}>
       <TagCollectBoardLazy {...props} />
     </Suspense>
   )
@@ -24,5 +24,6 @@ function TagRecordIcon({ record, size = 16 }: { record: DbRecord; size?: number 
 
 export const tagsChrome: CollectionChrome = {
   Board: TagCollectBoard,
+  boardPlacement: 'top',
   Icon: TagRecordIcon,
 }

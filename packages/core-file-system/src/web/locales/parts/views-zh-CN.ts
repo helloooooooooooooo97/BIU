@@ -172,6 +172,7 @@ export const viewsZhCN: Record<string, string> = {
   // tag.*
   'tag.untitled': '未命名标签',
   'tag.collect.tabsAria': '标签详情板块',
+  'tag.collect.tabDetail': '详情',
   'tag.collect.tabFields': '属性',
   'tag.collect.tabReferences': '已应用',
   'tag.collect.tabMentions': '被提及',

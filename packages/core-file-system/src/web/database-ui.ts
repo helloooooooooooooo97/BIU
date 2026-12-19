@@ -25,6 +25,7 @@ function mergeChrome(layers: CollectionChrome[]): CollectionChrome {
   let Icon: CollectionChrome['Icon']
   let Title: CollectionChrome['Title']
   let Board: CollectionChrome['Board']
+  let boardPlacement: CollectionChrome['boardPlacement']
   let Content: CollectionChrome['Content']
   let openRow: CollectionChrome['openRow']
   let listViews: CollectionChrome['listViews']
@@ -39,7 +40,12 @@ function mergeChrome(layers: CollectionChrome[]): CollectionChrome {
     if (layer.Properties) Properties = layer.Properties
     if (layer.Icon) Icon = layer.Icon
     if (layer.Title) Title = layer.Title
-    if (layer.Board) Board = layer.Board
+    if (layer.Board) {
+      Board = layer.Board
+      boardPlacement = layer.boardPlacement
+    } else if (layer.boardPlacement) {
+      boardPlacement = layer.boardPlacement
+    }
     if (layer.Content) Content = layer.Content
     if (layer.openRow) openRow = layer.openRow
     if (layer.listViews) listViews = layer.listViews
@@ -52,7 +58,7 @@ function mergeChrome(layers: CollectionChrome[]): CollectionChrome {
       }
     }
   }
-  return { cells, Action, Actions, DetailTools, DetailBar, Properties, Icon, Title, Board, Content, panes: panes.length ? panes : undefined, openRow, listViews, lockedFiltersFromSearch }
+  return { cells, Action, Actions, DetailTools, DetailBar, Properties, Icon, Title, Board, boardPlacement, Content, panes: panes.length ? panes : undefined, openRow, listViews, lockedFiltersFromSearch }
 }
 
 function mergeViews<T extends { id: string }>(layers: T[], excludedId?: string): T[] {

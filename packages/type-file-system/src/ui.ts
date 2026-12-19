@@ -60,8 +60,10 @@ export type CollectionChrome = {
   /** 记录独立图标属性。有 emoji 用 emoji；不传则详情/侧栏/面包屑用集合 glyph。 */
   Icon?: ComponentType<{ record: DbRecord; size?: number }>
   Title?: ComponentType<{ record: DbRecord; label: string }>
-  /** 详情标题下的主舞台（例如标签收集表）。不传则走字段概况 + 正文。 */
-  Board?: ComponentType<{ record: DbRecord; openRecord?: (recordId: string, collection?: string) => void }>
+  /** 详情标题下的主舞台（例如标签收集表）。当 boardPlacement 为 'top' 时通过 children 接收详情与正文板块。 */
+  Board?: ComponentType<{ record: DbRecord; openRecord?: (recordId: string, collection?: string) => void; children?: ReactNode }>
+  /** Board 摆放位置：默认 'bottom'（位于正文下方）；'top' 表示位于标题下方并直接负责顶层内容板块切换。 */
+  boardPlacement?: 'top' | 'bottom'
   /** 正文。不传则把 content 当文件默认渲染。结构由登记方自己解析。 */
   Content?: ComponentType<FsContentProps>
   /** 详情弹窗额外分区（概况之外）。旧任务详情的脚本/进度汇报走这里。 */

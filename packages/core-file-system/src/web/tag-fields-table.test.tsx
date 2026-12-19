@@ -10,6 +10,7 @@ import { TAG_DETAIL_TAB_EVENT, emitFsdbEvent, onFsdbEvent } from './fsdb-events.
 import { RecordDetail } from './record-detail.tsx'
 import { TagFieldsSummary } from './schema-field.tsx'
 import { loadTags, persistTags } from './tag-catalog.ts'
+import { tagsChrome } from './tag-chrome.tsx'
 import { TagCollectBoard } from './tag-collect.tsx'
 import { TagFieldsTable } from './tag-fields-table.tsx'
 
@@ -95,7 +96,7 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
       },
     }
 
-    const received: Array<{ tagId: string; tab: 'fields' | 'collect' | 'mentions'; fieldKey?: string }> = []
+    const received: Array<{ tagId: string; tab: 'detail' | 'fields' | 'collect' | 'mentions'; fieldKey?: string }> = []
     const stop = onFsdbEvent(TAG_DETAIL_TAB_EVENT, (detail) => received.push(detail))
 
     const view = render(
@@ -129,7 +130,7 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
 
   it('TagFieldsSummary renders empty button and emits jump event when tag has no live fields', async () => {
     await seedCatalog([{ id: 'tag-empty', label: '空标签', fields: [] }])
-    const received: Array<{ tagId: string; tab: 'fields' | 'collect' | 'mentions'; fieldKey?: string }> = []
+    const received: Array<{ tagId: string; tab: 'detail' | 'fields' | 'collect' | 'mentions'; fieldKey?: string }> = []
     const stop = onFsdbEvent(TAG_DETAIL_TAB_EVENT, (detail) => received.push(detail))
 
     const view = render(<TagFieldsSummary tagId="tag-empty" />)
@@ -228,7 +229,7 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
     })
   })
 
-  it('TagCollectBoard labels tabs 属性, 已应用 and 被提及, supports collapse/expand, and keeps equal toolbar spacing in CSS', async () => {
+  it('TagCollectBoard switches top sections (详情, 属性, 已应用, 被提及) without collapse toggle and mounts directly below title in RecordDetail', async () => {
     const css = readFileSync(resolve(process.cwd(), 'packages/core-file-system/src/web/fsdb.css'), 'utf8')
     assert.match(css, /\.fsdb-tag-collect\{[^}]*gap:0/)
     assert.match(css, /\.fsdb-tag-collect \.fsdb-page\.is-sheet \.fsdb-main\{[^}]*padding-top:10px/)
@@ -243,47 +244,86 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
       },
     ])
 
+    const schema: CollectionSchema = {
+      labelField: 'title',
+      fields: {
+        ...REQUIRED_RECORD_FIELDS,
+        title: { type: 'string', label: '标签', writable: true },
+        fields: { type: 'string', label: '属性', writable: true },
+      },
+    }
+
     const view = render(
-      <TagCollectBoard
-        record={{ id: 'tag-tab', title: '项目', fieldCount: 1, stampCount: 5 }}
+      <RecordDetail
+        selected={{ id: 'tag-tab', title: '项目', fields: '[]', fieldCount: 1, stampCount: 5 }}
+        schema={schema}
+        draft={{ title: '项目' }}
+        detailBody=""
+        collectionPath={TAGS_COLLECTION_PATH}
+        chrome={tagsChrome}
+        labelOf={(row) => String(row.title ?? row.id)}
+        renderCell={() => null}
+        setDraft={() => undefined}
+        writeOne={() => undefined}
+        writePatch={() => undefined}
       />,
     )
 
-    const toggle = view.getByTestId('fsdb-tag-board-toggle')
+    const detailTab = await view.findByTestId('fsdb-tag-tab-detail')
     const fieldsTab = view.getByTestId('fsdb-tag-tab-fields')
     const collectTab = view.getByTestId('fsdb-tag-tab-collect')
     const mentionsTab = view.getByTestId('fsdb-tag-tab-mentions')
 
-    assert.equal(fieldsTab.getAttribute('aria-selected'), 'true')
+    // No collapse/expand toggle chevron
+    assert.equal(view.queryByTestId('fsdb-tag-board-toggle'), null)
+
+    // Placed at the top directly below title-row and above properties table
+    const main = view.getByTestId('fsdb-detail-main')
+    const titleRow = main.querySelector('.fsdb-detail-title-row')!
+    const board = view.getByTestId('fsdb-tag-collect')
+    const aside = main.querySelector('.fsdb-detail-aside')!
+    assert.ok(Boolean(titleRow.compareDocumentPosition(board) & Node.DOCUMENT_POSITION_FOLLOWING))
+    assert.ok(Boolean(board.compareDocumentPosition(aside) & Node.DOCUMENT_POSITION_FOLLOWING))
+
+    // Defaults to 详情 tab showing tag properties summary
+    assert.equal(detailTab.getAttribute('aria-selected'), 'true')
+    assert.equal(fieldsTab.getAttribute('aria-selected'), 'false')
     assert.equal(collectTab.getAttribute('aria-selected'), 'false')
     assert.equal(mentionsTab.getAttribute('aria-selected'), 'false')
+    assert.ok(detailTab.textContent?.includes('详情'))
     assert.ok(fieldsTab.textContent?.includes('属性'))
     assert.ok(fieldsTab.textContent?.includes('1'))
     assert.ok(collectTab.textContent?.includes('已应用'))
     assert.ok(collectTab.textContent?.includes('5'))
     assert.ok(mentionsTab.textContent?.includes('被提及'))
+    assert.ok(view.getByTestId('fsdb-tag-fields-summary'))
+
+    // Clicking active tab does NOT collapse
+    fireEvent.click(detailTab)
+    assert.equal(detailTab.getAttribute('aria-selected'), 'true')
+    assert.ok(view.getByTestId('fsdb-tag-fields-summary'))
+
+    // Clicking 属性 switches top section to TagFieldsTable and hides detail aside
+    fireEvent.click(fieldsTab)
+    assert.equal(fieldsTab.getAttribute('aria-selected'), 'true')
+    assert.ok(view.getByTestId('fsdb-tag-fields-panel'))
+    assert.equal(view.queryByTestId('fsdb-tag-fields-summary'), null)
+
+    // Clicking active 属性 tab stays open (no collapse)
+    fireEvent.click(fieldsTab)
+    assert.equal(fieldsTab.getAttribute('aria-selected'), 'true')
     assert.ok(view.getByTestId('fsdb-tag-fields-panel'))
 
-    // Clicking active tab collapses the board
-    fireEvent.click(fieldsTab)
-    assert.equal(view.getByTestId('fsdb-tag-collect').getAttribute('data-collapsed'), 'true')
-    assert.equal(fieldsTab.getAttribute('aria-selected'), 'false')
-    assert.equal(view.queryByTestId('fsdb-tag-fields-panel'), null)
-
-    // Clicking another tab while collapsed expands and switches in one click
+    // Switching to 已应用 replaces top content panel cleanly
     fireEvent.click(collectTab)
-    assert.equal(view.getByTestId('fsdb-tag-collect').getAttribute('data-collapsed'), 'false')
     assert.equal(collectTab.getAttribute('aria-selected'), 'true')
     assert.equal(view.queryByTestId('fsdb-tag-fields-panel'), null)
 
-    // Toggle button collapses again
-    fireEvent.click(toggle)
-    assert.equal(view.getByTestId('fsdb-tag-collect').getAttribute('data-collapsed'), 'true')
-
-    // Emitting TAG_DETAIL_TAB_EVENT auto-expands, switches back to 属性 tab, and highlights the target row
+    // Switching back to 详情 restores properties summary, and clicking a field chip jumps to 属性 and highlights target row
+    fireEvent.click(detailTab)
+    assert.ok(view.getByTestId('fsdb-tag-fields-summary'))
     emitFsdbEvent(TAG_DETAIL_TAB_EVENT, { tagId: 'tag-tab', tab: 'fields', fieldKey: 'stage' })
     await waitFor(() => {
-      assert.equal(view.getByTestId('fsdb-tag-collect').getAttribute('data-collapsed'), 'false')
       assert.equal(fieldsTab.getAttribute('aria-selected'), 'true')
       const row = view.container.querySelector('tr[data-record-id="stage"]')
       assert.ok(row?.classList.contains('fsdb-tag-ft-row-hi'))
