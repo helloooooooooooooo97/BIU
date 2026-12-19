@@ -111,7 +111,7 @@ export const enUS = {
   'modelMenu.localCliGroup': 'Local CLI (ACP)',
   'modelMenu.localCliShort': 'BIU Built-in',
   'modelMenu.nativeAgentGroup': 'Built-in Agent',
-  'modelMenu.nativeAgentLabel': 'BIU Built-in Agent',
+  'modelMenu.nativeAgentLabel': 'BIU CLI',
   'modelMenu.nativeAgentTag': 'Built-in',
   'modelMenu.acpSubModel': 'CLI Model',
   'modelMenu.acpOptModel': 'Model',

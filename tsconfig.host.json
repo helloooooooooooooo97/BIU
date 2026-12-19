@@ -25,6 +25,7 @@
     "packages/public-*/src/locales",
     "packages/type-*/src",
     "packages/types/src",
+    "packages/cli/src",
     "packages/web-slots/src/web/cordis-types.ts"
   ],
   "exclude": [
