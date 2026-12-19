@@ -245,6 +245,11 @@ export class SessionLifecycleController {
     const mascot = pickSessionMascot(childId, used)
     const sourceConfig = { ...(source.config ?? {}) }
     delete sourceConfig.inspector
+    delete sourceConfig.acpRemoteSessions
+    if (sourceConfig.acp) {
+      const { remoteSessionId: _dropSid, syncedEventSeq: _dropSeq, ...cleanAcp } = sourceConfig.acp
+      sourceConfig.acp = cleanAcp
+    }
     const rawUpTo = options?.upToSeq
     const upToSeq =
       typeof rawUpTo === 'number' && Number.isFinite(rawUpTo) && rawUpTo >= 0 ? Math.floor(rawUpTo) : null
