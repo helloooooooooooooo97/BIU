@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { ArrowLeftIcon, MapPinIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import type { bindSessionView } from '@biu/web-session-view'
@@ -51,6 +52,8 @@ export type ChannelFloatingSidebarProps = {
   canManageMembers: boolean
   pinnedMessageCount: number
   useSessionView?: ReturnType<typeof bindSessionView>
+  /** 顶栏右上角成员头像挂载槽（存在时头像水平叠放于导航栏，不再悬浮在消息区右上角） */
+  headerHost?: HTMLElement | null
   /** 外部指定的活跃功能 Tab（null 表示由悬停/图钉自然控制成员面板） */
   activeTab?: ChannelFloatingTab | null
   onChangeTab?: (tab: ChannelFloatingTab | null) => void
@@ -107,6 +110,7 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
   canManageMembers,
   pinnedMessageCount,
   useSessionView,
+  headerHost = null,
   activeTab: controlledTab,
   onChangeTab,
   inspectedAgentCard,
@@ -286,22 +290,60 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
   }, [agentMembers, humanMembers])
 
   const open = pinned || hovered || Boolean(controlledTab) || Boolean(inspectedAgentCard)
+  const inHeader = Boolean(headerHost)
+
+  const handleHeaderTriggerClick = useCallback(() => {
+    clearCloseTimer()
+    if (isToolTab) {
+      selectTab('roster')
+      setHovered(true)
+      return
+    }
+    if (pinned) return
+    setHovered((prev) => !prev)
+  }, [clearCloseTimer, isToolTab, pinned, selectTab])
+
   if (!open && members.length === 0) return null
 
   const isSubView = currentTab === 'manage' || currentTab === 'agent-card'
   const channelPath = channelId ? `/channels/${channelId}` : undefined
 
+  const headerPortal =
+    headerHost && railItems.visible.length > 0
+      ? createPortal(
+          <ChannelFloatingRail
+            placement="header"
+            visible={railItems.visible}
+            overflow={railItems.overflow}
+            busyAgentIds={busyAgentIds}
+            resolveAvatar={resolveAvatar}
+            isOnline={isOnline}
+            onExpand={handleHeaderTriggerClick}
+            onMouseEnter={handleMouseEnter}
+            onMouseLeave={handleMouseLeave}
+          />,
+          headerHost,
+        )
+      : null
+
+  if (inHeader && !open) {
+    return headerPortal
+  }
+
   return (
-    <aside
-      className="pointer-events-none absolute top-0 right-3 bottom-24 z-15 flex items-start justify-end"
-      data-testid="channel-floating-sidebar"
-      data-open={open ? 'true' : 'false'}
-      data-pinned={pinned ? 'true' : 'false'}
-      data-tab={currentTab}
-      aria-label={t('floating.asideAria')}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
-    >
+    <>
+      {headerPortal}
+      <aside
+        className={`pointer-events-none absolute ${inHeader ? 'top-1.5' : 'top-0'} right-3 bottom-24 z-15 flex items-start justify-end`}
+        data-testid="channel-floating-sidebar"
+        data-placement={inHeader ? 'header' : 'rail'}
+        data-open={open ? 'true' : 'false'}
+        data-pinned={pinned ? 'true' : 'false'}
+        data-tab={currentTab}
+        aria-label={t('floating.asideAria')}
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={handleMouseLeave}
+      >
       {open ? (
         <div
           className={`pointer-events-auto flex max-h-full flex-col overflow-hidden rounded-[14px] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover)/95 shadow-(--biu-shadow-popover) backdrop-blur-xl transition-[width] duration-150 ${
@@ -495,6 +537,7 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
           onExpand={() => setHovered(true)}
         />
       )}
-    </aside>
+      </aside>
+    </>
   )
 })

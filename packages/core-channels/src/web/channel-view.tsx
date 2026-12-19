@@ -89,6 +89,7 @@ export const ChannelStage = memo(function ChannelStage({
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null)
   const [error, setError] = useState('')
   const [typingTick, setTypingTick] = useState(0)
+  const [headerMembersSlot, setHeaderMembersSlot] = useState<HTMLDivElement | null>(null)
   const composerRef = useRef<ChannelComposerHandle>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const messageListRef = useRef<ChannelMessageListHandle>(null)
@@ -387,6 +388,7 @@ export const ChannelStage = memo(function ChannelStage({
         headerMenuOpen={actions.headerMenuOpen}
         headerMenuRef={headerMenuRef}
         pinnedMessageCount={pinnedMessageCount}
+        onMembersSlotRef={setHeaderMembersSlot}
         leftExpandControl={leftExpandControl}
         rightToggleControl={rightToggleControl}
         onCloseThread={closeThread}
@@ -413,7 +415,9 @@ export const ChannelStage = memo(function ChannelStage({
       <div
         className={`${embed ? 'relative flex min-w-0 w-full flex-1 flex-col' : 'relative flex min-h-0 w-full flex-1 flex-col overflow-hidden'}${dragOver ? ' ring-2 ring-inset ring-(--biu-color-icon-active)' : ''}`}
         data-testid={embed ? undefined : 'agent-center'}
-        data-has-floating-rail={!embed && (members.length > 0 || sidebar.floatingTab !== null) ? 'true' : undefined}
+        data-has-floating-rail={
+          !embed && !headerMembersSlot && (members.length > 0 || sidebar.floatingTab !== null) ? 'true' : undefined
+        }
         onDragOver={(e) => {
           if (readOnly) return
           if (e.dataTransfer?.types?.includes('Files')) {
@@ -567,7 +571,7 @@ export const ChannelStage = memo(function ChannelStage({
           </div>
         </div>
 
-        {/* 聊天窗内部右侧悬浮控制面板：收起为等大头像轨，原地承载 成员 / 搜索 / 置顶 / 收藏 / 总结 / 管理 / 名片（零中心弹窗） */}
+        {/* 成员头像水平叠放在顶部导航栏；悬停/点击或打开工具 Tab 时原地展开右侧悬浮面板（零中心弹窗） */}
         {!embed && (members.length > 0 || sidebar.floatingTab !== null) ? (
           <ChannelFloatingSidebar
             channelId={channelId}
@@ -580,6 +584,7 @@ export const ChannelStage = memo(function ChannelStage({
             canManageMembers={Boolean(detail?.canManageMembers)}
             pinnedMessageCount={pinnedMessageCount}
             useSessionView={useSessionView}
+            headerHost={headerMembersSlot}
             activeTab={sidebar.floatingTab}
             onChangeTab={sidebar.setFloatingTab}
             inspectedAgentCard={sidebar.agentCard}

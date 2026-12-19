@@ -19,6 +19,10 @@ export const RAIL_SLOT_PX = 24
 export const RAIL_HUMAN_PX = 22
 export const RAIL_AGENT_PX = 28
 
+export const HEADER_SLOT_PX = 20
+export const HEADER_HUMAN_PX = 20
+export const HEADER_AGENT_PX = 25
+
 export const ROW_SLOT_PX = 28
 export const ROW_HUMAN_PX = 24
 export const ROW_AGENT_PX = 30
@@ -95,6 +99,9 @@ export function ChannelFloatingRail({
   resolveAvatar,
   isOnline,
   onExpand,
+  placement = 'rail',
+  onMouseEnter,
+  onMouseLeave,
 }: {
   visible: ChannelMemberView[]
   overflow: number
@@ -102,34 +109,48 @@ export function ChannelFloatingRail({
   resolveAvatar: (accountId?: string, serverAvatar?: string) => string | undefined
   isOnline: (accountId?: string) => boolean
   onExpand: () => void
+  placement?: 'rail' | 'header'
+  onMouseEnter?: () => void
+  onMouseLeave?: () => void
 }) {
   const t = useT(CHANNELS_I18N_NS)
+  const isHeader = placement === 'header'
   const isSingleRailItem = visible.length === 1 && overflow === 0
+  const slotPx = isHeader ? HEADER_SLOT_PX : RAIL_SLOT_PX
+  const humanPx = isHeader ? HEADER_HUMAN_PX : RAIL_HUMAN_PX
+  const agentPx = isHeader ? HEADER_AGENT_PX : RAIL_AGENT_PX
+
   return (
     <button
       type="button"
       data-testid="channel-floating-rail"
+      data-placement={placement}
       data-single={isSingleRailItem ? 'true' : 'false'}
       title={t('floating.railTitle')}
       aria-label={t('floating.railAria')}
       onClick={onExpand}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
       className={
-        isSingleRailItem
-          ? 'pointer-events-auto flex cursor-pointer flex-col items-center rounded-full border-0 bg-transparent p-1 transition-all'
-          : 'pointer-events-auto flex cursor-pointer flex-col items-center gap-2 rounded-full border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover)/90 px-1.5 py-2 shadow-(--biu-shadow-popover) backdrop-blur-xl transition-all hover:bg-(--biu-color-bg-popover)'
+        isHeader
+          ? 'pointer-events-auto inline-flex cursor-pointer flex-row items-center rounded-full border-0 bg-transparent px-1 py-0.5 transition-colors'
+          : isSingleRailItem
+            ? 'pointer-events-auto flex cursor-pointer flex-col items-center rounded-full border-0 bg-transparent p-1 transition-all'
+            : 'pointer-events-auto flex cursor-pointer flex-col items-center gap-2 rounded-full border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover)/90 px-1.5 py-2 shadow-(--biu-shadow-popover) backdrop-blur-xl transition-all hover:bg-(--biu-color-bg-popover)'
       }
     >
-      {visible.map((m) =>
-        m.memberType === 'agent' ? (
+      {visible.map((m, idx) => {
+        const overlapClass = isHeader && idx > 0 ? '-ml-1' : ''
+        return m.memberType === 'agent' ? (
           <span
             key={`rail:agent:${m.memberId}`}
             data-testid={`channel-floating-rail-agent-${m.memberId}`}
-            className="relative flex shrink-0 items-center justify-center overflow-visible"
-            style={{ width: RAIL_SLOT_PX, height: RAIL_SLOT_PX }}
+            className={`relative flex shrink-0 items-center justify-center overflow-visible ${overlapClass}`}
+            style={{ width: slotPx, height: slotPx }}
             title={t('floating.railAgentTitle', { name: m.name })}
           >
             <SidebarMascot
-              size={RAIL_AGENT_PX}
+              size={agentPx}
               agentId={m.memberId}
               identity={resolveSessionMascot(m.memberId, m.mascot)}
               busy={busyAgentIds.has(m.memberId)}
@@ -142,27 +163,39 @@ export function ChannelFloatingRail({
           <span
             key={`rail:account:${m.memberId}`}
             data-testid={`channel-floating-rail-account-${m.memberId}`}
-            className="relative flex shrink-0 items-center justify-center"
-            style={{ width: RAIL_SLOT_PX, height: RAIL_SLOT_PX }}
+            className={`relative flex shrink-0 items-center justify-center rounded-full ${
+              isHeader ? 'ring-[1.5px] ring-(--biu-color-bg)' : ''
+            } ${overlapClass}`}
+            style={{ width: slotPx, height: slotPx }}
             title={m.name}
           >
             <RosterAvatar
               avatar={resolveAvatar(m.memberId, m.avatar)}
               seed={m.memberId}
-              size={RAIL_HUMAN_PX}
+              size={humanPx}
             />
             {isOnline(m.memberId) ? (
               <span
-                className={`absolute right-0 bottom-0 size-2 rounded-full bg-emerald-500 ring-[1.5px] ${
-                  isSingleRailItem ? 'ring-(--biu-color-bg)' : 'ring-(--biu-color-bg-popover)'
+                className={`absolute rounded-full bg-emerald-500 ring-[1.5px] ${
+                  isHeader
+                    ? '-right-0.5 -bottom-0.5 size-[7px] ring-(--biu-color-bg)'
+                    : `right-0 bottom-0 size-2 ${
+                        isSingleRailItem ? 'ring-(--biu-color-bg)' : 'ring-(--biu-color-bg-popover)'
+                      }`
                 }`}
               />
             ) : null}
           </span>
-        ),
-      )}
+        )
+      })}
       {overflow > 0 ? (
-        <span className="text-[10px] font-medium text-(--biu-color-text-subtle) tabular-nums">
+        <span
+          className={
+            isHeader
+              ? 'ml-1.5 text-[11px] font-semibold text-(--biu-color-text-muted) tabular-nums'
+              : 'text-[10px] font-medium text-(--biu-color-text-subtle) tabular-nums'
+          }
+        >
           +{overflow}
         </span>
       ) : null}
