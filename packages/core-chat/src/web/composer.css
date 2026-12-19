@@ -220,7 +220,7 @@ html:not(.dark) .composer-plus {
   position: absolute;
   right: 0;
   bottom: calc(100% + 8px);
-  z-index: 9;
+  z-index: 40;
 }
 
 .composer-model-panel,
@@ -645,7 +645,7 @@ html:not(.dark) .composer-plus {
   .composer-pill-right {
     min-width: 0;
     max-width: 100%;
-    overflow: hidden;
+    overflow: visible;
     flex-shrink: 1;
     justify-content: flex-end;
     gap: 6px;
@@ -660,6 +660,7 @@ html:not(.dark) .composer-plus {
   .composer-model-trigger {
     max-width: 100%;
     min-width: 0;
+    overflow: hidden;
   }
 }
 
