@@ -259,7 +259,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
         const isRenaming = !isPinned && renamingTabId === item.id
         const canRenameItem = !isPinned && isRenameableTab(item.id)
         const tabIconNode = itemCaption?.icon?.startsWith('acp:') ? (
-          <AcpCliIcon preset={itemCaption.icon.slice(4)} size={14} />
+          <AcpCliIcon preset={itemCaption.icon.slice(4)} size={13} />
         ) : itemCaption?.icon === 'terminal' ? (
           <CommandLineIcon {...chromeIcon} />
         ) : itemCaption?.emoji ? (
