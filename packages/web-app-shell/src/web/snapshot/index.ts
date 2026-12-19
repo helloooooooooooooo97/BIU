@@ -661,7 +661,7 @@ export class SnapshotService extends Service {
             parsed.payload && typeof parsed.payload === 'object'
               ? (parsed.payload as {
                   agentId?: unknown
-                  inbox?: Array<{ id: string; kind: 'wake' | 'inject'; text: string }>
+                  inbox?: Array<{ id: string; kind: 'wake' | 'inject' | 'steer'; text: string }>
                 })
               : null
           const agentId = typeof detail?.agentId === 'string' && detail.agentId ? detail.agentId : ''
@@ -669,7 +669,7 @@ export class SnapshotService extends Service {
             const view = this.ctx.get('sessionView') as
               | {
                   setInbox: (
-                    inbox: Array<{ id: string; kind: 'wake' | 'inject'; text: string }>,
+                    inbox: Array<{ id: string; kind: 'wake' | 'inject' | 'steer'; text: string }>,
                     agentId?: string,
                   ) => void
                 }
