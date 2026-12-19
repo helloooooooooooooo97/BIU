@@ -18,6 +18,7 @@ import {
   type PickService,
 } from '@biu/core-pick/web'
 import { HeadlessDismiss } from '@biu/biu-ui'
+import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { focusComposerEditor, isComposerFocusPending } from '@biu/web-app-shell/chat-overlay'
 import { composerDocExtensions } from './composer-kit.ts'
 import {
@@ -171,7 +172,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
   } = useComposerModel(modelOpen)
 
   const {
-    acpSupported, acpPresets, acpModels, acpBusy, isAcp, activeAcp, acpLabel, acpModelName,
+    acpSupported, acpPresets, acpModels, acpModelsLoading, acpBusy, isAcp, activeAcp, acpLabel, acpModelName,
     selectAcpPreset, selectAcpSubModel, switchToNative, toggleApprovalMode,
   } = useComposerAcp({
     agentId,
@@ -626,7 +627,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
                 data-testid="composer-model-trigger"
                 onClick={() => setModelOpen((open) => !open)}
               >
-                {isAcp ? <span className="composer-acp-dot is-ready" aria-hidden /> : null}
+                {isAcp ? <AcpCliIcon preset={activeAcp?.preset} command={activeAcp?.command} size={14} /> : null}
                 <span className="composer-model-label">
                   {isAcp
                     ? `${acpLabel}${acpModelName ? ` · ${acpModelName}` : ''}`
@@ -652,6 +653,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
                     acpPresets={acpPresets}
                     activeAcp={activeAcp}
                     acpModels={acpModels}
+                    acpModelsLoading={acpModelsLoading}
                     approvalMode={approvalMode}
                     onSelect={(option) => {
                       void (async () => {

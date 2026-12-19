@@ -614,4 +614,22 @@ describe('AcpAgentRunner, AcpSessionPool & AgentLoopService integration', () => 
       pool.disposeAll()
     }
   })
+
+  it('shares cached model catalog across agents and probes models via probeModels()', async () => {
+    const pool = new AcpSessionPool()
+    try {
+      const probed = await pool.probeModels(mockAcpConfig({ model: 'gemini-2.5-pro' }))
+      assert.ok(probed)
+      assert.equal(probed.currentModelId, 'gemini-2.5-pro')
+      assert.equal(probed.availableModels.length, 2)
+
+      // 第二个尚未拉起子进程的 agent 也能直接从共享缓存读到同一 CLI 的可选子模型
+      const shared = pool.getModels('agent-never-started', mockAcpConfig({ model: 'gemini-2.5-flash' }))
+      assert.ok(shared)
+      assert.equal(shared.currentModelId, 'gemini-2.5-flash')
+      assert.equal(shared.availableModels.length, 2)
+    } finally {
+      pool.disposeAll()
+    }
+  })
 })

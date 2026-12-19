@@ -29,6 +29,8 @@ export const SESSION_CONTRACTS = {
     body: z.object({
       projectPath: z.optional(z.string()),
       createProject: z.optional(z.boolean()),
+      runtime: z.optional(z.enum(['native', 'acp'])),
+      acp: z.optional(z.nullable(z.record(z.string(), z.unknown()))),
     }),
     response: z.looseObject({
       id: z.string(),
@@ -416,6 +418,37 @@ export const CONFIG_CONTRACTS = {
           resolvedPath: z.optional(z.string()),
         }),
       ),
+    }),
+  }),
+
+  getAcpModels: defineApiContract({
+    method: 'POST',
+    path: '/api/chat/acp/models',
+    body: z.looseObject({
+      preset: z.optional(z.string()),
+      command: z.optional(z.string()),
+      args: z.optional(z.array(z.string())),
+      commandLine: z.optional(z.string()),
+      model: z.optional(z.string()),
+      cwd: z.optional(z.string()),
+    }),
+    response: z.looseObject({
+      ok: z.boolean(),
+      models: z.optional(
+        z.nullable(
+          z.looseObject({
+            currentModelId: z.optional(z.string()),
+            availableModels: z.array(
+              z.looseObject({
+                modelId: z.string(),
+                name: z.optional(z.string()),
+                description: z.optional(z.string()),
+              }),
+            ),
+          }),
+        ),
+      ),
+      detail: z.optional(z.string()),
     }),
   }),
 

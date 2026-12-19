@@ -818,9 +818,14 @@ export class AgentLoopService extends Service {
     return this.acpPool.dispose(agentId)
   }
 
-  /** 读取当前活跃 ACP 会话上报的子模型列表（用于输入框快捷切换）。 */
-  getAcpModels(agentId: string) {
-    return this.acpPool.getModels(agentId)
+  /** 读取当前活跃 ACP 会话（或同 CLI 共享缓存）上报的子模型列表（用于输入框快捷切换）。 */
+  getAcpModels(agentId: string, fallbackAcp?: import('@biu/types/session').SessionAcpConfig) {
+    return this.acpPool.getModels(agentId, fallbackAcp)
+  }
+
+  /** 探测并缓存指定 ACP CLI 的子模型列表。 */
+  probeAcpModels(acp: import('@biu/types/session').SessionAcpConfig, cwd?: string) {
+    return this.acpPool.probeModels(acp, cwd)
   }
 
   /** 尝试在活跃 ACP 进程上原地切换子模型（不重启 CLI）。 */

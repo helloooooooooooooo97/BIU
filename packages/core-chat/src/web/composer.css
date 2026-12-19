@@ -319,7 +319,19 @@ html:not(.dark) .composer-plus {
 }
 
 .composer-model-flyout.is-acp {
-  width: 224px;
+  width: 236px;
+}
+
+.composer-model-flyout.is-acp-models {
+  width: 256px;
+}
+
+.composer-acp-hint {
+  border-top: var(--biu-stroke-width) solid var(--biu-color-border);
+  padding: 6px 10px;
+  color: var(--biu-color-text-subtle);
+  font-size: 11px;
+  line-height: 1.35;
 }
 
 .composer-acp-dot {

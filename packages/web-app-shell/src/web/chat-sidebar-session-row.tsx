@@ -6,6 +6,7 @@ import './locales/index.ts'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { localizeSessionMascotTitle } from '@biu/types/session'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
+import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { SidebarFilterMenu } from '@biu/biu-ui/sidebar-filter-menu'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
@@ -114,10 +115,11 @@ export const SessionRow = memo(function SessionRow({
       <span className="min-w-0 truncate">{displayTitle}</span>
       {acpBadge ? (
         <span
-          className="shrink-0 rounded border border-(--biu-color-border) px-1 py-0.5 text-[10px] font-medium leading-none text-(--biu-color-text-subtle)"
+          className="inline-flex shrink-0 items-center gap-1 rounded border border-(--biu-color-border) px-1 py-0.5 text-[10px] font-medium leading-none text-(--biu-color-text-subtle)"
           data-testid="sidebar-session-acp-badge"
         >
-          {acpBadge}
+          <AcpCliIcon preset={item.acp?.preset} command={item.acp?.command} size={10} />
+          <span>{acpBadge}</span>
         </span>
       ) : null}
     </span>

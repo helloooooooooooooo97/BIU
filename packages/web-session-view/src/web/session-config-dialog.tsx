@@ -12,6 +12,7 @@ import {
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { CellMulti } from '@biu/biu-ui/db-ui'
+import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { slugTagId } from '@biu/biu-ui/ui-utils'
 import { t as translate } from '@biu/public-i18n'
 import { useLocale, useT } from '@biu/public-i18n/react'
@@ -598,8 +599,8 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                         <span className="scfg-label">{isEn ? 'Execution Runtime' : '执行引擎（Runtime）'}</span>
                         <span className="scfg-hint">
                           {isEn
-                            ? 'Run via BIU native LLM loop or drive a local ACP CLI agent (e.g. gemini --acp, agy acp) over stdio.'
-                            : '使用 BIU 原生对话引擎，或直接通过原生 ACP 协议驱动本机 CLI（如 Gemini CLI：gemini --acp / Antigravity CLI：agy acp）。'}
+                            ? 'Run via BIU native LLM loop or drive a local ACP CLI agent (e.g. gemini --acp, agy acp) over stdio. New agents inherit the last configured runtime and model.'
+                            : '使用 BIU 原生对话引擎，或通过 ACP 协议驱动本机 CLI（如 gemini --acp / agy acp）。新加代理默认沿用上次配置的引擎和模型。'}
                         </span>
                         <div className="flex flex-wrap gap-2 pt-1">
                           <button
@@ -670,6 +671,8 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                                       })
                                     }}
                                   >
+                                    <AcpCliIcon preset={preset.id} command={preset.command} size={14} />
+                                    <span>{preset.label}</span>
                                     <span
                                       className={`inline-block size-1.5 rounded-full ${
                                         preset.installedNative
@@ -679,7 +682,6 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                                             : 'bg-zinc-400'
                                       }`}
                                     />
-                                    <span>{preset.label}</span>
                                   </button>
                                 )
                               })}

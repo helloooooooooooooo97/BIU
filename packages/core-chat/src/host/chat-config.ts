@@ -16,7 +16,7 @@ import { dataHome } from '@biu/host-runtime/data-paths'
 import type { SqlDriverPort } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { isAgentToolMode, normalizeAgentMode, type AgentToolMode } from '@biu/host-tools'
-import type { SessionRecord } from '@biu/types/session'
+import { normalizeSessionAcpConfig, type SessionAcpConfig, type SessionRecord, type SessionRuntime } from '@biu/types/session'
 import {
   CHAT_PROVIDERS,
   LLM_ENDPOINT_PRESETS,
@@ -97,6 +97,17 @@ export interface ChatConfig {
     string,
     { thinking?: ThinkingMode; reasoningEffort?: ReasoningEffort; contextWindow?: ContextWindow; speed?: SpeedMode }
   >
+  /** 新建代理默认沿用的执行引擎（仅桌面端 ACP 生效）。 */
+  defaultRuntime?: SessionRuntime
+  /** 新建代理默认沿用的 ACP CLI 配置（不含 remoteSessionId）。 */
+  defaultAcp?: SessionAcpConfig
+}
+
+export function stripAcpRemoteSessionId(raw: unknown): SessionAcpConfig | undefined {
+  const normalized = normalizeSessionAcpConfig(raw)
+  if (!normalized?.command) return undefined
+  const { remoteSessionId: _drop, ...rest } = normalized
+  return rest
 }
 
 export type ChatConfigPatch = Partial<{
@@ -116,6 +127,8 @@ export type ChatConfigPatch = Partial<{
   setApiKey: Partial<Record<string, string | null>>
   /** 按入口覆盖 baseUrl；空串清除覆盖、回到 preset 默认 */
   setBaseUrl: Partial<Record<string, string | null>>
+  defaultRuntime: SessionRuntime
+  defaultAcp: SessionAcpConfig | null
   /** 追加自定义入口 */
   addEndpoint: {
     id?: string
@@ -444,6 +457,8 @@ export function persistedChatConfig(config: ChatConfig, encryptAtRest = getRunti
     customEndpoints: config.customEndpoints,
     customModels: config.customModels,
     blockedEndpoints: config.blockedEndpoints,
+    ...(config.defaultRuntime ? { defaultRuntime: config.defaultRuntime } : {}),
+    ...(config.defaultAcp ? { defaultAcp: stripAcpRemoteSessionId(config.defaultAcp) } : {}),
   }
 }
 
@@ -663,6 +678,10 @@ export function mergePersisted(base: ChatConfig, saved: Partial<ChatConfig> | nu
     customEndpoints.find((e) => e.id === endpointId) ??
     findEndpointPreset(base.endpointId)
 
+  const defaultRuntime: SessionRuntime | undefined =
+    saved.defaultRuntime === 'acp' || saved.defaultRuntime === 'native' ? saved.defaultRuntime : undefined
+  const defaultAcp = stripAcpRemoteSessionId(saved.defaultAcp)
+
   const next: ChatConfig = {
     endpointId,
     provider: endpoint?.provider ?? parseProvider(saved.provider) ?? base.provider,
@@ -684,6 +703,8 @@ export function mergePersisted(base: ChatConfig, saved: Partial<ChatConfig> | nu
     contextWindow: parseContext(saved.contextWindow) ?? base.contextWindow,
     speed: parseSpeed(saved.speed) ?? base.speed,
     modelPrefs: mergeModelPrefs(saved),
+    ...(defaultRuntime ? { defaultRuntime } : {}),
+    ...(defaultAcp ? { defaultAcp } : {}),
   }
   hydrateModelMode(next)
   return next
@@ -924,6 +945,15 @@ export function applyChatConfigPatch(config: ChatConfig, next: ChatConfigPatch):
   if (isAgentToolMode(next.agentMode)) config.agentMode = next.agentMode
   if (Array.isArray(next.extraTools)) {
     config.extraTools = [...new Set(next.extraTools.map((name) => String(name).trim()).filter(Boolean))]
+  }
+  if (next.defaultRuntime === 'acp' || next.defaultRuntime === 'native') {
+    config.defaultRuntime = next.defaultRuntime
+  }
+  if (next.defaultAcp === null) {
+    delete config.defaultAcp
+  } else if (next.defaultAcp !== undefined) {
+    const cleaned = stripAcpRemoteSessionId(next.defaultAcp)
+    if (cleaned) config.defaultAcp = cleaned
   }
   const afterKey = prefKey(config.endpointId, config.model)
   const thinkingPatch = parseThinking(next.thinking)

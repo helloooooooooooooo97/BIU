@@ -23,6 +23,7 @@ import {
   mergePersisted,
   readPersistedAsync,
   readPersistedSync,
+  stripAcpRemoteSessionId,
   writePersistedAsync,
   type ChatConfig,
   type ChatConfigPatch,
@@ -183,6 +184,13 @@ export class ChatService extends Service {
   /** 全局默认 + 会话覆盖（不含 apiKey）。 */
   resolveEffective(agentId?: string | null) {
     return resolveEffectiveSessionConfig(this.ctx, this.config, agentId)
+  }
+
+  /** 读取当前账号的新建代理默认执行引擎与 ACP CLI 配置（不含 remoteSessionId / 任何密钥）。 */
+  getDefaultAcpRuntime(): { runtime: 'native' | 'acp'; acp?: ReturnType<typeof stripAcpRemoteSessionId> } {
+    const runtime = this.config.defaultRuntime === 'acp' ? 'acp' : 'native'
+    const acp = stripAcpRemoteSessionId(this.config.defaultAcp)
+    return acp ? { runtime, acp } : { runtime }
   }
 
   /** 这条会话当前模型实际用的上下文窗口。 */

@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
+import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { ChevronRightIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import {
   inferModelCapabilities,
@@ -79,6 +80,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   acpPresets?: ComposerAcpPreset[]
   activeAcp?: SessionAcpConfig | null
   acpModels?: ComposerAcpModelCatalog | null
+  acpModelsLoading?: boolean
   approvalMode?: ApprovalMode
   onSelectAcp?: (preset: ComposerAcpPreset) => void
   onSelectAcpModel?: (modelId: string) => void
@@ -98,6 +100,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     acpPresets = [],
     activeAcp = null,
     acpModels = null,
+    acpModelsLoading = false,
     approvalMode = 'auto',
     onSelectAcp,
     onSelectAcpModel,
@@ -107,6 +110,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   const locale = useLocale()
   const [pane, setPane] = useState<Pane>('root')
   const [query, setQuery] = useState('')
+  const [subModelQuery, setSubModelQuery] = useState('')
   const [installHint, setInstallHint] = useState<ComposerAcpPreset | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [flyBox, setFlyBox] = useState({ left: 0, top: 0 })
@@ -115,6 +119,16 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   const isAcp = Boolean(activeAcp?.command)
   const showLocalCli = Boolean((acpSupported || isAcp) && acpPresets.length > 0 && onSelectAcp)
   const acpAvailableModels = acpModels?.availableModels ?? []
+  const filteredAcpModels = useMemo(() => {
+    const q = subModelQuery.trim().toLowerCase()
+    if (!q) return acpAvailableModels
+    return acpAvailableModels.filter(
+      (item) =>
+        item.modelId.toLowerCase().includes(q) ||
+        (item.name ?? '').toLowerCase().includes(q) ||
+        (item.description ?? '').toLowerCase().includes(q),
+    )
+  }, [acpAvailableModels, subModelQuery])
   const knobs = isAcp ? [] : modelKnobs(capabilities)
   const openChoice = isAcp ? undefined : choiceKnob(capabilities, pane)
   const flyoutOpen = pane === 'model' || pane === 'acp' || pane === 'acp-model' || Boolean(openChoice)
@@ -223,10 +237,13 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         className={`composer-model-item${active ? ' is-active' : ''}`}
         onClick={() => handlePresetClick(preset)}
       >
-        <span className={`composer-acp-dot ${acpDotClass(preset)}`} aria-hidden />
+        <AcpCliIcon preset={preset.id} command={preset.command} size={15} />
         <span className="composer-model-item-main">
           <span className="composer-model-item-label">{preset.label}</span>
-          <span className="composer-model-item-tag">{statusText}</span>
+          <span className="composer-model-item-tag inline-flex items-center gap-1">
+            <span className={`composer-acp-dot ${acpDotClass(preset)}`} aria-hidden />
+            <span>{statusText}</span>
+          </span>
         </span>
       </button>
     )
@@ -288,33 +305,58 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
           </div>
         </div>
         {installHintBox}
+        <div className="composer-acp-hint">{t('modelMenu.acpDefaultHint')}</div>
       </div>
-    ) : pane === 'acp-model' && isAcp && acpAvailableModels.length > 0 ? (
+    ) : pane === 'acp-model' && isAcp ? (
       <div
         ref={setFlyoutEl}
-        className="composer-model-flyout is-compact"
+        className="composer-model-flyout is-acp-models"
         role="listbox"
         aria-label={t('modelMenu.acpSubModel')}
         style={flyoutStyle}
       >
+        {acpAvailableModels.length > 6 ? (
+          <div className="composer-model-search">
+            <MagnifyingGlassIcon className="size-3.5 opacity-60" aria-hidden />
+            <input
+              type="search"
+              value={subModelQuery}
+              placeholder={t('modelMenu.acpSearchModel')}
+              aria-label={t('modelMenu.acpSearchModel')}
+              onChange={(e) => setSubModelQuery(e.target.value)}
+            />
+          </div>
+        ) : null}
         <div className="composer-model-flyout-list">
-          {acpAvailableModels.map((item) => {
-            const active = item.modelId === currentAcpModelId
-            return (
-              <button
-                key={item.modelId}
-                type="button"
-                role="option"
-                aria-selected={active}
-                disabled={disabled}
-                data-testid={`composer-acp-submodel-${item.modelId}`}
-                className={`composer-model-item${active ? ' is-active' : ''}`}
-                onClick={() => onSelectAcpModel?.(item.modelId)}
-              >
-                <span className="composer-model-item-label">{item.name || item.modelId}</span>
-              </button>
-            )
-          })}
+          {acpModelsLoading && acpAvailableModels.length === 0 ? (
+            <div className="composer-model-empty" data-testid="composer-acp-models-loading">
+              {t('modelMenu.acpLoadingModels')}
+            </div>
+          ) : acpAvailableModels.length === 0 ? (
+            <div className="composer-model-empty" data-testid="composer-acp-models-empty">
+              {t('modelMenu.acpNoModels')}
+            </div>
+          ) : filteredAcpModels.length === 0 ? (
+            <div className="composer-model-empty">{t('modelMenu.noMatch')}</div>
+          ) : (
+            filteredAcpModels.map((item) => {
+              const active = item.modelId === currentAcpModelId
+              return (
+                <button
+                  key={item.modelId}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  disabled={disabled}
+                  data-testid={`composer-acp-submodel-${item.modelId}`}
+                  className={`composer-model-item${active ? ' is-active' : ''}`}
+                  onClick={() => onSelectAcpModel?.(item.modelId)}
+                >
+                  <span className="composer-model-item-label">{item.name || item.modelId}</span>
+                </button>
+              )
+            })
+          )}
         </div>
       </div>
     ) : pane === 'model' ? (
@@ -428,16 +470,23 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
             <span className={`composer-model-switch${approvalMode !== 'hold' ? ' is-on' : ''}`} aria-hidden />
           </button>
         ) : null}
-        {isAcp && acpAvailableModels.length > 0 && onSelectAcpModel ? (
+        {isAcp && onSelectAcpModel ? (
           <button
             type="button"
             className={`composer-model-row${pane === 'acp-model' ? ' is-open' : ''}`}
             data-testid="composer-acp-submodel-row"
             disabled={disabled}
-            onClick={() => setPane((p) => (p === 'acp-model' ? 'root' : 'acp-model'))}
+            onClick={() => {
+              setSubModelQuery('')
+              setPane((p) => (p === 'acp-model' ? 'root' : 'acp-model'))
+            }}
           >
             <span className="composer-model-row-label">{t('modelMenu.acpSubModel')}</span>
-            <span className="composer-model-row-val">{currentAcpModelLabel}</span>
+            <span className="composer-model-row-val">
+              {acpModelsLoading && acpAvailableModels.length === 0
+                ? t('modelMenu.acpLoadingModels')
+                : currentAcpModelLabel}
+            </span>
             <ChevronRightIcon className="size-3.5 opacity-50" aria-hidden />
           </button>
         ) : null}
@@ -487,8 +536,15 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
             }}
           >
             <span className="composer-model-row-label">{t('modelMenu.localCli')}</span>
-            <span className="composer-model-row-val">
-              {isAcp ? currentAcpLabel : t('modelMenu.localCliShort')}
+            <span className="composer-model-row-val inline-flex items-center gap-1.5">
+              {isAcp ? (
+                <>
+                  <AcpCliIcon preset={activeAcp?.preset} command={activeAcp?.command} size={13} />
+                  <span>{currentAcpLabel}</span>
+                </>
+              ) : (
+                t('modelMenu.localCliShort')
+              )}
             </span>
             <ChevronRightIcon className="size-3.5 opacity-50" aria-hidden />
           </button>
