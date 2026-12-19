@@ -2,9 +2,11 @@
 import { afterEach, expect, test } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { useEffect } from 'react'
-import { Context } from 'cordis'
+import { Context, Service } from 'cordis'
+import { MemoryRouter } from 'react-router-dom'
 import * as slots from '@biu/web-slots'
-import type { SlotsService } from '@biu/web-slots'
+import { CordisProvider, type SlotsService } from '@biu/web-slots'
+import { ShellSidePlaces } from './shell-notices.tsx'
 import type { SessionInspectorBind } from '@biu/types/session'
 import { flushDeferredStorageWrites } from '@biu/web-client/client-storage'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
@@ -603,4 +605,61 @@ test('Workbench supports terminal tab inline rename on double-click and quick ne
 
   offRename()
   offOpenTerm()
+})
+
+test('ShellSidePlaces reads slots & sessionView via useCordisService without throwing when sessionView is not injected', async () => {
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  ctx.slots.fill('root', () => null, {
+    children: {
+      'workbench-tabs': { kind: 'list' },
+    },
+  })
+  class FakeSessionView extends Service {
+    constructor(parent: Context) {
+      super(parent, 'sessionView')
+    }
+    get() {
+      return {
+        agentId: 'agent-1',
+        sessions: [{ id: 'agent-1', project: { path: '/tmp/my-repo' } }],
+      }
+    }
+  }
+  await ctx.plugin(FakeSessionView)
+
+  let scopedCtx: Context | null = null
+  await ctx.plugin({
+    name: 'strict-react-host-sim',
+    inject: ['slots'],
+    apply(inner) {
+      scopedCtx = inner
+    },
+  })
+  expect(scopedCtx).not.toBeNull()
+  // Confirm direct property access WOULD throw on this Cordis scope
+  expect(() => (scopedCtx as unknown as { sessionView?: unknown }).sessionView).toThrow(/sessionView/)
+
+  const slotSvc = ctx.get('slots') as SlotsService
+  slotSvc.place('workbench-tabs', () => null, {
+    key: 'terminal',
+    props: () => ({ tabId: 'terminal', tabLabel: '终端', repeatable: true, requiresSession: false }),
+  })
+
+  const opened: unknown[] = []
+  const offOpen = onAppEvent('biu:open-terminal-tab', (detail) => opened.push(detail))
+
+  const view = render(
+    <MemoryRouter>
+      <CordisProvider ctx={scopedCtx}>
+        <ShellSidePlaces onSettings={() => undefined} />
+      </CordisProvider>
+    </MemoryRouter>,
+  )
+
+  const termBtn = view.getByTestId('chrome-terminal')
+  fireEvent.click(termBtn)
+  expect(opened).toEqual([{ mode: 'shell', cwd: '/tmp/my-repo' }])
+
+  offOpen()
 })
