@@ -2,12 +2,13 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PassThrough } from 'node:stream'
 import { agentPickerItems, compactPrompt, slashCompleter } from './commands/agent.ts'
 import { TurnTracker } from './events.ts'
 import { run } from './index.ts'
 import { palette } from './io.ts'
+import { TerminalDock } from './tui/dock.ts'
 import { createTestIO, startMockHost, type MockHost, type MockHostOptions } from './test-utils/mock-host.ts'
 
 let host: MockHost
@@ -605,7 +606,9 @@ describe('biu attach (interactive dock: inbox & interrupt)', () => {
 
     session.type('\x1b')
     await until(() => host.find('POST', '/api/agents/agent-old/cancel').length === 1)
-    await until(() => session.out().includes('⏹ interrupted — 1 queued message(s) waiting (press Enter to send now, or /drop all to clear)'))
+    // The alt-screen dock hard-wraps rows at 80 cols and paints each row at an absolute position: rejoin them first.
+    const unwrapped = () => session.out().replace(/\x1b\[\d+;1H\x1b\[2K/g, '')
+    await until(() => unwrapped().includes('⏹ interrupted — 1 queued message(s) waiting (press Enter to send now, or /drop all to clear)'))
 
     session.type('\n') // empty Enter → interrupt & send the queue now
     await until(() => host.find('POST', '/api/agents/agent-old/inbox/flush').length === 1)
@@ -630,5 +633,74 @@ describe('biu attach (interactive dock: inbox & interrupt)', () => {
     expect(host.find('POST', '/api/agents/agent-old/messages')[1]!.body).toEqual({ text: 'now please', wait: false })
     session.type('/exit\n')
     expect(await session.done).toBe(0)
+  })
+})
+
+describe('biu attach (interactive dock: alt-screen viewport)', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  /** Spy on clearScreen and remember how much raw output existed at that moment (the dock repaints the whole viewport every frame). */
+  function spyClear(getOut: () => string) {
+    const original = TerminalDock.prototype.clearScreen
+    const marks: number[] = []
+    const spy = vi.spyOn(TerminalDock.prototype, 'clearScreen').mockImplementation(function (this: TerminalDock) {
+      marks.push(getOut().length)
+      return original.call(this)
+    })
+    return { spy, marks }
+  }
+
+  it('/clear clears the dock transcript and re-prints the session card through the dock (no raw erase on stdout)', async () => {
+    await setup()
+    let session: ReturnType<typeof openTtySession> | undefined
+    const { spy, marks } = spyClear(() => session?.out() ?? '')
+    session = openTtySession(['attach', 'agent-old'])
+    await until(() => session!.out().includes('Esc interrupt'))
+    session.type('count pages\n')
+    await until(() => session!.out().includes('Done: 3 pages.'))
+    expect(spy).not.toHaveBeenCalled()
+    session.type('/clear\n')
+    await until(() => spy.mock.calls.length === 1)
+    await until(() => session!.out().slice(marks[0]).includes('BIU CLI')) // card re-printed into the dock
+    const after = session.out().slice(marks[0])
+    expect(after).not.toContain('\x1b[3J') // the old raw scrollback wipe bypassed the dock's transcript buffer
+    expect(after).not.toContain('Done: 3 pages.') // stale transcript lines are gone from every repaint
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+    expect(session.stdin.isRaw).toBe(false)
+  })
+
+  it('/switch (and /new) replaces the previous transcript instead of appending to it', async () => {
+    await setup()
+    let session: ReturnType<typeof openTtySession> | undefined
+    const { spy, marks } = spyClear(() => session?.out() ?? '')
+    session = openTtySession(['attach', 'agent-old'])
+    await until(() => session!.out().includes('Esc interrupt'))
+    session.type('count pages\n')
+    await until(() => session!.out().includes('Done: 3 pages.'))
+    session.type('/new fresh\n')
+    await until(() => spy.mock.calls.length === 1)
+    await until(() => session!.out().slice(marks[0]).includes('agent-new-'))
+    expect(session.out().slice(marks[0])).not.toContain('Done: 3 pages.')
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+  })
+
+  it('documents scrolling in /help', async () => {
+    await setup()
+    const res = await cli(['attach', 'agent-old'], { stdin: '/help\n/exit\n' })
+    expect(res.out).toContain('PgUp/PgDn')
+  })
+
+  it('leaves process SIGTERM/SIGHUP listeners untouched for injected (non-process) IO', async () => {
+    await setup()
+    const sigterm = process.listenerCount('SIGTERM')
+    const sighup = process.listenerCount('SIGHUP')
+    const session = openTtySession(['attach', 'agent-old'])
+    await until(() => session.out().includes('Esc interrupt'))
+    expect(process.listenerCount('SIGTERM')).toBe(sigterm)
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+    expect(process.listenerCount('SIGHUP')).toBe(sighup)
   })
 })
