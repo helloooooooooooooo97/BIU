@@ -5,8 +5,13 @@ import { Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
 import { Context } from 'cordis'
 import * as Y from 'yjs'
+import { serializeDocCleanMarkdown } from '@biu/type-file-system/editor-doc'
 import { recordEditorExtensions } from './kit.ts'
-import { ensureTrailingParagraph, ensureTrailingParagraphAndFocus } from './trailing-paragraph.ts'
+import {
+  ensureTrailingParagraph,
+  ensureTrailingParagraphAndFocus,
+  handleTrailingLineArrowDown,
+} from './trailing-paragraph.ts'
 import { filterSlashItems } from './slash-catalog.ts'
 import { BlockEditorService } from './service.ts'
 import { RecordEditor } from './record-editor.tsx'
@@ -236,4 +241,71 @@ test('RecordEditor clicking page-editor-tail below a normal non-empty text parag
   fireEvent.mouseDown(tail, { button: 0 })
   assert.equal(live.state.doc.childCount, 3)
   assert.equal(live.state.doc.lastChild?.content.size, 0)
+})
+
+test('ArrowDown on the last line (even after a single space or code/list block) creates and focuses a trailing empty line without Y.Doc sync side effects', () => {
+  const { editor, cleanup: dispose } = createCollabEditor()
+  const arrowDown = () => new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
+  try {
+    // Empty single paragraph: ArrowDown does not spawn duplicate empty lines
+    editor.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] }, { emitUpdate: false })
+    editor.chain().setTextSelection(1).run()
+    assert.equal(handleTrailingLineArrowDown(editor.view, arrowDown()), false)
+    assert.equal(editor.state.doc.childCount, 1)
+
+    // Typing even a single space into the last paragraph makes ArrowDown immediately open a new line below it
+    editor.view.dispatch(editor.state.tr.insertText(' ', 1))
+    assert.equal(handleTrailingLineArrowDown(editor.view, arrowDown()), true)
+    assert.equal(editor.state.doc.childCount, 2)
+    assert.equal(editor.state.doc.child(0).textContent, ' ')
+    assert.equal(editor.state.doc.lastChild?.type.name, 'paragraph')
+    assert.equal(editor.state.doc.lastChild?.content.size, 0)
+    assert.equal(editor.state.selection instanceof TextSelection, true)
+    assert.equal(editor.state.selection.$from.parent.content.size, 0)
+
+    // Pressing ArrowDown again while already on the empty trailing line does not create a 3rd line
+    assert.equal(handleTrailingLineArrowDown(editor.view, arrowDown()), false)
+    assert.equal(editor.state.doc.childCount, 2)
+
+    // Inside a multi-item bullet list: ArrowDown on item 1 stays in list, ArrowDown on final item opens trailing line
+    editor.commands.setContent(
+      {
+        type: 'doc',
+        content: [
+          {
+            type: 'bulletList',
+            content: [
+              { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'item 1' }] }] },
+              { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'item 2' }] }] },
+            ],
+          },
+        ],
+      },
+      { emitUpdate: false },
+    )
+    // Caret at end of item 1
+    editor.chain().setTextSelection(9).run()
+    assert.equal(handleTrailingLineArrowDown(editor.view, arrowDown()), false)
+    assert.equal(editor.state.doc.childCount, 1)
+
+    // Caret at end of item 2 (last item in last block)
+    const endOfList = editor.state.doc.content.size - 3
+    editor.chain().setTextSelection(endOfList).run()
+    assert.equal(handleTrailingLineArrowDown(editor.view, arrowDown()), true)
+    assert.equal(editor.state.doc.childCount, 2)
+    assert.equal(editor.state.doc.lastChild?.type.name, 'paragraph')
+    assert.equal(editor.state.doc.lastChild?.content.size, 0)
+
+    // Clean Markdown export automatically omits a trailing empty paragraph
+    const cleanMd = serializeDocCleanMarkdown({
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: '第一行' }] },
+        { type: 'paragraph' },
+      ],
+    })
+    assert.equal(cleanMd, '第一行')
+  } finally {
+    dispose()
+  }
 })

@@ -265,8 +265,19 @@ export function serializeNodeCleanMarkdown(node: EditorNode): string {
   return serializeNodeMarkdownInternal(node, { includeIds: false })
 }
 
+function isEmptyTrailingParagraphNode(node: EditorNode | undefined): boolean {
+  if (!node || node.type !== 'paragraph') return false
+  return !Array.isArray(node.content) || node.content.length === 0
+}
+
 export function serializeDocCleanMarkdown(doc: EditorDoc): string {
-  return doc.content
+  const nodes = doc.content
+  let end = nodes.length
+  if (end > 1 && isEmptyTrailingParagraphNode(nodes[end - 1])) {
+    end -= 1
+  }
+  return nodes
+    .slice(0, end)
     .map((node) => serializeNodeCleanMarkdown(node))
     .join('\n\n')
 }

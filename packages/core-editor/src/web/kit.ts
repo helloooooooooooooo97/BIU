@@ -24,6 +24,7 @@ import { onEditorLowlightReady, pageLowlight } from './editor-lowlight.ts'
 import { pageTextStyle, pageHighlight, Color } from './color-marks.ts'
 import { headingSkin } from './heading-skin.ts'
 import { pageBlock } from './page-block.ts'
+import { pageTrailingLine } from './trailing-paragraph.ts'
 import { slideExtensions } from './slide.ts'
 import { columnsExtensions } from './columns.ts'
 import { pageFind } from './find-plugin.ts'
@@ -489,6 +490,7 @@ export function recordEditorExtensions(opts?: RecordEditorExtensionsOptions) {
     ...slideExtensions,
     ...columnsExtensions,
     pageBlock,
+    pageTrailingLine,
     pageBlockIds,
     pageFilter,
     pageOutline,
