@@ -265,7 +265,8 @@ export class SessionRealtimeController {
           if (
             next.agentId === agentId &&
             next.event.type === 'assistant/chunk' &&
-            (next.event.channel === 'reasoning') === isReasoning
+            (next.event.channel === 'reasoning') === isReasoning &&
+            next.event.seq < 0
           ) {
             mergedText += typeof next.event.text === 'string' ? next.event.text : ''
             lastTs = next.event.ts
@@ -282,7 +283,9 @@ export class SessionRealtimeController {
         events = upsertEvent(events, coalesced)
         const tail = events.at(-1)
         nodes =
-          tail?.type === 'assistant/chunk'
+          tail?.type === 'assistant/chunk' &&
+          (tail.channel === 'reasoning') === isReasoning &&
+          tail.ts === coalesced.ts
             ? patchStreamingNodes(nodes, tail)
             : this.host.buildNodes(events)
         dirty = true

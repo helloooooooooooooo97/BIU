@@ -491,3 +491,26 @@ test('projectNodes emits streaming reply immediately on step/start before first 
     assert.equal(finishedReply.activeStepStartTs, undefined)
   }
 })
+
+test('projectNodes clears streaming flags on think/assistant parts when turn ends or step transitions', () => {
+  const nodes = projectNodes([
+    { type: 'turn/start', turn: 1, seq: 1, ts: 1000 },
+    { type: 'user/message', text: 'think only', kind: 'wake', seq: 2, ts: 1010 },
+    { type: 'step/start', turn: 1, step: 0, seq: 3, ts: 1020 },
+    { type: 'assistant/chunk', channel: 'reasoning', text: '步骤0思考', seq: 4, ts: 1030 },
+    { type: 'step/end', turn: 1, step: 0, seq: 5, ts: 1040 },
+    { type: 'step/start', turn: 1, step: 1, seq: 6, ts: 1050 },
+    { type: 'assistant/chunk', channel: 'reasoning', text: '步骤1思考', seq: 7, ts: 1060 },
+    { type: 'turn/end', turn: 1, reason: 'complete', seq: 8, ts: 1070 },
+  ])
+  const reply = nodes.find((node) => node.kind === 'reply')
+  assert.equal(reply?.kind, 'reply')
+  if (reply?.kind !== 'reply') return
+  assert.equal(reply.finished, true)
+  assert.equal(reply.streaming, false)
+  assert.equal(reply.parts.length, 2)
+  assert.equal(reply.parts[0]?.kind === 'think' && reply.parts[0].text, '步骤0思考')
+  assert.equal(reply.parts[0]?.kind === 'think' && reply.parts[0].streaming, false)
+  assert.equal(reply.parts[1]?.kind === 'think' && reply.parts[1].text, '步骤1思考')
+  assert.equal(reply.parts[1]?.kind === 'think' && reply.parts[1].streaming, false)
+})

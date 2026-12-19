@@ -374,25 +374,40 @@ export function matchesOptimisticUserMessage(
   return false
 }
 
+function shouldUpgradePersistedChunk(
+  existing: Extract<SessionEvent, { type: 'assistant/chunk' }>,
+  incoming: Extract<SessionEvent, { type: 'assistant/chunk' }>,
+): boolean {
+  if (incoming.seq < 0 || existing.seq !== incoming.seq) return false
+  if ((existing.channel === 'reasoning') !== (incoming.channel === 'reasoning')) return false
+  if (incoming.text === existing.text) return false
+  return (
+    incoming.text.length > existing.text.length ||
+    (incoming.ts > existing.ts && !existing.text.startsWith(incoming.text))
+  )
+}
+
 /** 将单条实时 SessionEvent（含增量 chunk / tool delta / 乐观消息替换）纯函数式并入事件列表。 */
 export function applySessionEvent(base: SessionEvent[], rawEvent: SessionEvent): SessionEvent[] {
   const event = hydrateSessionDeltaEvent(base, rawEvent)
   const dropPartialTools =
     event.type === 'step/end' ||
     event.type === 'turn/end' ||
+    event.type === 'turn/start' ||
+    event.type === 'user/message' ||
     (event.type === 'assistant/message' && !event.tool_calls?.length)
-  const dropTransientTextChunks =
-    event.type === 'assistant/message' || event.type === 'turn/end'
+  const dropTransientChunks =
+    event.type === 'assistant/message' ||
+    event.type === 'turn/end' ||
+    event.type === 'step/end' ||
+    event.type === 'turn/start' ||
+    event.type === 'step/start' ||
+    event.type === 'user/message'
   const cleaned =
-    dropPartialTools || dropTransientTextChunks
+    dropPartialTools || dropTransientChunks
       ? base.filter((item) => {
           if (dropPartialTools && item.type === 'tool/call' && item.partial) return false
-          if (
-            dropTransientTextChunks &&
-            item.type === 'assistant/chunk' &&
-            item.seq < 0 &&
-            item.channel !== 'reasoning'
-          ) {
+          if (dropTransientChunks && item.type === 'assistant/chunk' && item.seq < 0) {
             return false
           }
           return true
@@ -468,7 +483,7 @@ export function mergeIncrementalSessionEvents(
       contentEditsByTurn.set(item.turn, idx)
     } else if (item.type === 'user/message' && item.seq < 0) {
       optimisticUsers.push(idx)
-    } else if (item.type === 'assistant/chunk' && item.seq < 0 && item.channel !== 'reasoning') {
+    } else if (item.type === 'assistant/chunk' && item.seq < 0) {
       transientChunks.push(idx)
     }
   }
@@ -515,9 +530,16 @@ export function mergeIncrementalSessionEvents(
     const dropPartialTools =
       event.type === 'step/end' ||
       event.type === 'turn/end' ||
+      event.type === 'turn/start' ||
+      event.type === 'user/message' ||
       (event.type === 'assistant/message' && !event.tool_calls?.length)
-    const dropTransientTextChunks =
-      event.type === 'assistant/message' || event.type === 'turn/end'
+    const dropTransientChunks =
+      event.type === 'assistant/message' ||
+      event.type === 'turn/end' ||
+      event.type === 'step/end' ||
+      event.type === 'turn/start' ||
+      event.type === 'step/start' ||
+      event.type === 'user/message'
 
     if (dropPartialTools && partialTools.length > 0) {
       for (let k = 0; k < partialTools.length; k += 1) {
@@ -527,11 +549,11 @@ export function mergeIncrementalSessionEvents(
       }
       partialTools.length = 0
     }
-    if (dropTransientTextChunks && transientChunks.length > 0) {
+    if (dropTransientChunks && transientChunks.length > 0) {
       for (let k = 0; k < transientChunks.length; k += 1) {
         const idx = transientChunks[k]!
         const item = list[idx]
-        if (item && item.type === 'assistant/chunk' && item.seq < 0 && item.channel !== 'reasoning') {
+        if (item && item.type === 'assistant/chunk' && item.seq < 0) {
           removeAt(idx)
         }
       }
@@ -556,9 +578,34 @@ export function mergeIncrementalSessionEvents(
     if (event.type === 'assistant/chunk') {
       const last = findLastLive()
       if (last?.type === 'assistant/chunk' && (last.channel === 'reasoning') === (event.channel === 'reasoning')) {
-        if (last.seq === event.seq) continue
-        list[lastLiveIdx] = { ...last, text: last.text + event.text, ts: event.ts }
-        continue
+        if (last.seq < 0 && event.seq >= 0) {
+          const existingIdx = seqIndex.get(event.seq)
+          if (existingIdx !== undefined && existingIdx !== lastLiveIdx) {
+            removeAt(lastLiveIdx)
+            const cur = list[existingIdx]
+            if (cur?.type === 'assistant/chunk' && shouldUpgradePersistedChunk(cur, event)) {
+              list[existingIdx] = { ...cur, text: event.text, ts: Math.max(cur.ts, event.ts) }
+            }
+          } else {
+            removeAt(lastLiveIdx)
+            list[lastLiveIdx] = event
+            trackEntry(lastLiveIdx, event)
+            needsSort = true
+          }
+          continue
+        }
+        if (last.seq === event.seq) {
+          if (shouldUpgradePersistedChunk(last, event)) {
+            list[lastLiveIdx] = { ...last, text: event.text, ts: Math.max(last.ts, event.ts) }
+          }
+          continue
+        }
+        if (last.seq >= 0 && event.seq >= 0 && event.seq < last.seq) {
+          // Older persisted chunk arriving out-of-order / via incremental sync: fall through to seq lookup/sort.
+        } else {
+          list[lastLiveIdx] = { ...last, text: last.text + event.text, ts: event.ts }
+          continue
+        }
       }
       if (!last || (last.seq >= 0 && (event.seq < 0 || event.seq > last.seq))) {
         const idx = list.length
@@ -638,7 +685,11 @@ export function mergeIncrementalSessionEvents(
     const existingSeqIdx = seqIndex.get(event.seq)
     if (existingSeqIdx !== undefined) {
       const cur = list[existingSeqIdx]
-      if (cur && event.type === 'content/edits' && cur.type === 'content/edits') {
+      if (cur && event.type === 'assistant/chunk' && cur.type === 'assistant/chunk') {
+        if (shouldUpgradePersistedChunk(cur, event)) {
+          list[existingSeqIdx] = { ...cur, text: event.text, ts: Math.max(cur.ts, event.ts) }
+        }
+      } else if (cur && event.type === 'content/edits' && cur.type === 'content/edits') {
         list[existingSeqIdx] = { ...cur, files: mergeContentEditFiles(cur.files, event.files), ts: event.ts }
       } else if (cur && event.type === 'tool/call' && cur.type === 'tool/call') {
         list[existingSeqIdx] = { ...cur, name: event.name || cur.name, arguments: event.arguments, ts: event.ts }
@@ -675,8 +726,31 @@ export function upsertEvent(events: SessionEvent[], event: SessionEvent): Sessio
   if (event.type === 'assistant/chunk') {
     const last = events.at(-1)
     if (last?.type === 'assistant/chunk' && (last.channel === 'reasoning') === (event.channel === 'reasoning')) {
-      if (last.seq === event.seq) return events
-      return replaceLast(events, { ...last, text: last.text + event.text, ts: event.ts })
+      if (last.seq < 0 && event.seq >= 0) {
+        const existingIdx = events.findIndex((item) => item.seq === event.seq)
+        if (existingIdx >= 0 && existingIdx < events.length - 1) {
+          const next = events.slice(0, -1)
+          const existing = next[existingIdx]
+          if (existing?.type === 'assistant/chunk' && shouldUpgradePersistedChunk(existing, event)) {
+            next[existingIdx] = { ...existing, text: event.text, ts: Math.max(existing.ts, event.ts) }
+          }
+          return next
+        }
+        const next = replaceLast(events, event)
+        const prev = next.length >= 2 ? next[next.length - 2] : undefined
+        return prev && compareSessionEvents(prev, event) > 0 ? next.sort(compareSessionEvents) : next
+      }
+      if (last.seq === event.seq) {
+        if (shouldUpgradePersistedChunk(last, event)) {
+          return replaceLast(events, { ...last, text: event.text, ts: Math.max(last.ts, event.ts) })
+        }
+        return events
+      }
+      if (last.seq >= 0 && event.seq >= 0 && event.seq < last.seq) {
+        // Older persisted chunk arriving out-of-order / via incremental sync: fall through to seq lookup/sort.
+      } else {
+        return replaceLast(events, { ...last, text: last.text + event.text, ts: event.ts })
+      }
     }
     if (!last || (last.seq >= 0 && (event.seq < 0 || event.seq > last.seq))) {
       return [...events, event]
@@ -746,6 +820,17 @@ export function upsertEvent(events: SessionEvent[], event: SessionEvent): Sessio
     return [...events, event]
   }
   if (events.some((item) => item.seq === event.seq)) {
+    if (event.type === 'assistant/chunk' && event.seq >= 0) {
+      let changed = false
+      const next = events.map((item) => {
+        if (item.seq === event.seq && item.type === 'assistant/chunk' && shouldUpgradePersistedChunk(item, event)) {
+          changed = true
+          return { ...item, text: event.text, ts: Math.max(item.ts, event.ts) }
+        }
+        return item
+      })
+      return changed ? next : events
+    }
     if (event.type === 'content/edits') {
       return events.map((item) =>
         item.seq === event.seq && item.type === 'content/edits'
@@ -792,7 +877,7 @@ export function patchStreamingNodes(
   chunk: Extract<SessionEvent, { type: 'assistant/chunk' }>,
 ): ChatNode[] {
   const last = nodes.at(-1)
-  if (last?.kind === 'reply') {
+  if (last?.kind === 'reply' && !last.finished) {
     const prevParts = last.parts
     const lastPart = prevParts.at(-1)
     const isThink = chunk.channel === 'reasoning'
@@ -803,6 +888,9 @@ export function patchStreamingNodes(
     } else {
       parts = prevParts.slice()
       if (isThink) {
+        if (lastPart?.kind === 'assistant' && lastPart.streaming) {
+          parts[parts.length - 1] = { ...lastPart, streaming: false }
+        }
         parts.push({ id: `think-${chunk.seq}`, kind: 'think', text: chunk.text, streaming: true })
       } else {
         if (lastPart?.kind === 'think' && lastPart.streaming) {
@@ -819,13 +907,21 @@ export function patchStreamingNodes(
         : last.copyText || chunk.text
     return replaceLast(nodes, { ...last, parts, copyText, streaming: true, finished: false })
   }
+  const isThink = chunk.channel === 'reasoning'
   return [
     ...nodes,
     {
       id: `r-${chunk.seq}`,
       kind: 'reply',
-      parts: [{ id: `a-${chunk.seq}`, kind: chunk.channel === 'reasoning' ? 'think' : 'assistant', text: chunk.text, streaming: true }],
-      copyText: chunk.channel === 'reasoning' ? '' : chunk.text,
+      parts: [
+        {
+          id: isThink ? `think-${chunk.seq}` : `a-${chunk.seq}`,
+          kind: isThink ? 'think' : 'assistant',
+          text: chunk.text,
+          streaming: true,
+        },
+      ],
+      copyText: isThink ? '' : chunk.text,
       streaming: true,
       finished: false,
     },

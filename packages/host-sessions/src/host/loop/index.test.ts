@@ -1254,3 +1254,60 @@ test('AgentLoop batches adjacent DB writes on turn start, tool calls, and final 
   assert.equal(compactCall?.type === 'tool/call' && compactCall.name, 'context_compact_submit')
   assert.match(compactCall?.type === 'tool/call' ? compactCall.arguments : '', /all done/)
 })
+
+test('reasoning chunks flush before partial tool previews and drain before turn/end on error', async () => {
+  const { ctx, agentId } = await spine()
+  ctx.tools.register({
+    name: 'echo',
+    description: 'echo',
+    parameters: { type: 'object', properties: { text: { type: 'string' } } },
+    execute: (args) => String(args.text ?? ''),
+  })
+  const liveEvents: Array<{ type: string; channel?: string; partial?: boolean; seq: number }> = []
+  ctx.on('agent/event', (payload) => {
+    const ev = (payload as { event: { type: string; channel?: string; partial?: boolean; seq: number } }).event
+    liveEvents.push({ type: ev.type, channel: ev.channel, partial: ev.partial, seq: ev.seq })
+  })
+
+  let stepCalls = 0
+  const llm: LlmClient = {
+    async chat(_messages, _tools, _signal, options) {
+      stepCalls += 1
+      if (stepCalls === 1) {
+        options?.onReasoningDelta?.('先想一下要调用什么工具')
+        // Trigger tool preview immediately while reasoning chunk flush is still async in flight
+        options?.onToolDelta?.({ id: 'call-after-think', name: 'echo', arguments: '{"text":"hi"}' })
+        await new Promise((resolve) => setTimeout(resolve, 40))
+        return {
+          content: '',
+          toolCalls: [{ id: 'call-after-think', name: 'echo', arguments: '{"text":"hi"}' }],
+        }
+      }
+      return { content: '完成', toolCalls: [] }
+    },
+  }
+
+  const loop = new AgentLoop(ctx, llm, agentId, new AbortController().signal)
+  const result = await loop.run([{ kind: 'wake', text: 'run' }])
+  assert.equal(result.text, '完成')
+
+  const thinkIdx = liveEvents.findIndex((e) => e.type === 'assistant/chunk' && e.channel === 'reasoning')
+  const partialToolIdx = liveEvents.findIndex((e) => e.type === 'tool/call' && e.partial === true)
+  assert.ok(thinkIdx >= 0, 'reasoning chunk must be emitted')
+  assert.ok(partialToolIdx > thinkIdx, 'partial tool preview must be emitted AFTER reasoning chunk')
+
+  // Error path: reasoning chunk queued right before failure must drain BEFORE turn/end
+  liveEvents.length = 0
+  const failLlm: LlmClient = {
+    async chat(_messages, _tools, _signal, options) {
+      options?.onReasoningDelta?.('出错前的思考')
+      throw new Error('HTTP 400 invalid_request_error')
+    },
+  }
+  const failLoop = new AgentLoop(ctx, failLlm, agentId, new AbortController().signal)
+  await failLoop.run([{ kind: 'wake', text: 'trigger fail' }])
+  const turnEndIdx = liveEvents.findIndex((e) => e.type === 'turn/end')
+  assert.ok(turnEndIdx >= 0)
+  const chunksAfterTurnEnd = liveEvents.slice(turnEndIdx + 1).filter((e) => e.type === 'assistant/chunk')
+  assert.equal(chunksAfterTurnEnd.length, 0, 'no assistant/chunk may be emitted after turn/end')
+})
