@@ -5,6 +5,7 @@ import {
   BellSlashIcon,
   BookmarkIcon,
   ChatBubbleBottomCenterTextIcon,
+  ChatBubbleLeftRightIcon,
   CpuChipIcon,
   EllipsisHorizontalIcon,
   HashtagIcon,
@@ -61,7 +62,7 @@ interface ChannelCrumbOption {
   label: string
   channelId: string
   category: ChannelCategoryKey
-  isCategory?: boolean
+  kind?: 'root-channels' | 'root-agents' | 'category' | 'channel'
   peerAvatar?: string
   peerSeed?: string
   active: boolean
@@ -145,7 +146,11 @@ function ChannelCrumbPopover({
                   onClose()
                 }}
               >
-                {item.isCategory ? (
+                {item.kind === 'root-channels' ? (
+                  <ChatBubbleLeftRightIcon className="chat-view-project-icon" aria-hidden />
+                ) : item.kind === 'root-agents' ? (
+                  <SparklesIcon className="chat-view-project-icon" aria-hidden />
+                ) : item.kind === 'category' ? (
                   <CategoryGlyph category={item.category} />
                 ) : item.category === 'dm' ? (
                   <MemberAvatar avatar={item.peerAvatar} seed={item.peerSeed || item.channelId} size={16} />
@@ -209,6 +214,7 @@ export type ChannelViewHeaderProps = {
   onOpenPins: () => void
   onOpenSaved: () => void
   onOpenManage: () => void
+  onSwitchToAgents?: () => void
 }
 
 export const ChannelViewHeader = memo(function ChannelViewHeader({
@@ -258,11 +264,12 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
   onOpenPins,
   onOpenSaved,
   onOpenManage,
+  onSwitchToAgents,
 }: ChannelViewHeaderProps) {
   const locale = useLocale()
   const t = useT(CHANNELS_I18N_NS)
   const channels = useChannelStore((state) => state.channels)
-  const [openMenu, setOpenMenu] = useState<'category' | 'channel' | null>(null)
+  const [openMenu, setOpenMenu] = useState<'root' | 'category' | 'channel' | null>(null)
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null)
   const trailRef = useRef<HTMLElement>(null)
 
@@ -274,6 +281,28 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
       : isForum
         ? 'forum'
         : 'group'
+
+  const rootOptions = useMemo<ChannelCrumbOption[]>(
+    () => [
+      {
+        id: 'channels',
+        label: t('header.rootChannels'),
+        channelId,
+        category: currentCategory,
+        kind: 'root-channels',
+        active: true,
+      },
+      {
+        id: 'agents',
+        label: t('header.rootAgents'),
+        channelId: '',
+        category: 'group',
+        kind: 'root-agents',
+        active: false,
+      },
+    ],
+    [t, channelId, currentCategory],
+  )
 
   const categoryOptions = useMemo<ChannelCrumbOption[]>(() => {
     const order: ChannelCategoryKey[] = ['dm', 'announcement', 'group', 'forum']
@@ -295,7 +324,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
         label: getCategoryLabel(cat, t),
         channelId: latestByCat.get(cat)!.id,
         category: cat,
-        isCategory: true,
+        kind: 'category',
         active: cat === currentCategory,
       }))
   }, [channels, channel, currentCategory, t])
@@ -308,6 +337,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
       label: localizeChannelDisplayName(item, locale) || t('common.channel'),
       channelId: item.id,
       category: categoryOfChannel(item),
+      kind: 'channel',
       peerAvatar: item.peerAvatar,
       peerSeed: item.peerAccountId || item.id,
       active: item.id === channelId,
@@ -319,10 +349,18 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
   const channelFallbackName = channelTitle || t('common.channel')
 
   const handleSelectOption = (option: ChannelCrumbOption) => {
+    if (option.kind === 'root-agents') {
+      onSwitchToAgents?.()
+      return
+    }
+    if (option.kind === 'root-channels') return
     if (option.channelId && option.channelId !== channelId) {
       emitAppEvent('biu:open-channel', { channelId: option.channelId })
     }
   }
+
+  const activeOptions =
+    openMenu === 'root' ? rootOptions : openMenu === 'category' ? categoryOptions : channelOptions
 
   const channelGlyph = isDm ? (
     <span className="relative inline-flex shrink-0">
@@ -351,29 +389,54 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
           data-testid="channel-breadcrumb"
         >
           {!embed ? (
-            <span className="chat-crumb">
-              <button
-                type="button"
-                className={`chat-crumb-btn${openMenu === 'category' ? ' is-open' : ''}`}
-                data-testid="channel-crumb-category"
-                aria-haspopup="menu"
-                aria-expanded={openMenu === 'category'}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  if (openMenu === 'category') {
-                    setOpenMenu(null)
-                    setAnchorEl(null)
-                  } else {
-                    setAnchorEl(event.currentTarget)
-                    setOpenMenu('category')
-                  }
-                }}
-              >
-                <CategoryGlyph category={currentCategory} />
-                <span className="chat-view-project-name">{getCategoryLabel(currentCategory, t)}</span>
-              </button>
-              <span className="chat-crumb-sep" aria-hidden>/</span>
-            </span>
+            <>
+              <span className="chat-crumb">
+                <button
+                  type="button"
+                  className={`chat-crumb-btn${openMenu === 'root' ? ' is-open' : ''}`}
+                  data-testid="channel-crumb-root"
+                  aria-haspopup="menu"
+                  aria-expanded={openMenu === 'root'}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    if (openMenu === 'root') {
+                      setOpenMenu(null)
+                      setAnchorEl(null)
+                    } else {
+                      setAnchorEl(event.currentTarget)
+                      setOpenMenu('root')
+                    }
+                  }}
+                >
+                  <ChatBubbleLeftRightIcon className="chat-view-project-icon" aria-hidden />
+                  <span className="chat-view-project-name">{t('header.rootChannels')}</span>
+                </button>
+                <span className="chat-crumb-sep" aria-hidden>/</span>
+              </span>
+              <span className="chat-crumb">
+                <button
+                  type="button"
+                  className={`chat-crumb-btn${openMenu === 'category' ? ' is-open' : ''}`}
+                  data-testid="channel-crumb-category"
+                  aria-haspopup="menu"
+                  aria-expanded={openMenu === 'category'}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    if (openMenu === 'category') {
+                      setOpenMenu(null)
+                      setAnchorEl(null)
+                    } else {
+                      setAnchorEl(event.currentTarget)
+                      setOpenMenu('category')
+                    }
+                  }}
+                >
+                  <CategoryGlyph category={currentCategory} />
+                  <span className="chat-view-project-name">{getCategoryLabel(currentCategory, t)}</span>
+                </button>
+                <span className="chat-crumb-sep" aria-hidden>/</span>
+              </span>
+            </>
           ) : null}
 
           {activeThreadRootId || activeTraceId ? (
@@ -554,7 +617,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
                 <ChannelCrumbPopover
                   anchorEl={anchorEl}
                   trailRef={trailRef}
-                  options={openMenu === 'category' ? categoryOptions : channelOptions}
+                  options={activeOptions}
                   onSelect={handleSelectOption}
                   onClose={() => {
                     setOpenMenu(null)

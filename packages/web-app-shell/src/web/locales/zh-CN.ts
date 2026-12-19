@@ -595,6 +595,7 @@ export const zhCN: Record<string, string> = {
   'shell.collapseChat': '关闭聊天',
   'shell.searchPlaceholder': '搜索',
   'shell.ungrouped': '未分组',
+  'shell.channels': '频道',
   'shell.collapseWorkbench': '收起工作台',
   'shell.openWorkbench': '打开工作台',
   'shell.shrinkSession': '收起会话',

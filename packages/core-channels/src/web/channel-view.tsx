@@ -5,6 +5,7 @@ import { ChevronDoubleLeftIcon, ChevronDoubleRightIcon, MegaphoneIcon, XMarkIcon
 import { ChatStage as BiuChatStage } from '@biu/biu-ui/chat-pane'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import type { PickService } from '@biu/core-pick/web'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
 import type { SlotsService } from '@biu/web-slots'
@@ -405,6 +406,13 @@ export const ChannelStage = memo(function ChannelStage({
         onOpenPins={sidebar.openPinsPanel}
         onOpenSaved={sidebar.openSavedPanel}
         onOpenManage={() => sidebar.setFloatingTab('manage')}
+        onSwitchToAgents={() => {
+          const snap = sessionView?.get?.()
+          const targetAgentId = snap?.agentId || snap?.sessions?.[0]?.id
+          if (targetAgentId) {
+            emitAppEvent('biu:open-agent', { agentId: targetAgentId })
+          }
+        }}
       />
 
       <ChannelSavedPageNotice notice={sidebar.savedPageNotice} onClose={() => sidebar.setSavedPageNotice(null)} />

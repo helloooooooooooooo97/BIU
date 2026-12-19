@@ -172,6 +172,8 @@ export const zhCN = {
   'header.menuRename': '重命名',
   'header.searchCrumb': '搜索',
   'header.emptyCrumb': '无匹配项',
+  'header.rootChannels': '频道',
+  'header.rootAgents': '代理',
   'header.autoName': '根据聊天内容自动命名',
   'header.searchTitle': '在右侧面板搜索本聊天记录',
   'header.searchAria': '搜索聊天记录',

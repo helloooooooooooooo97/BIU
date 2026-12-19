@@ -312,9 +312,12 @@ export function useShellEventBridges({
     })
     const offChannel = onAppEvent('biu:open-channel', (detail) => {
       const nextChannelId = String(detail?.channelId ?? '').trim()
-      if (!nextChannelId) return
+      if (!nextChannelId || nextChannelId === '__latest__') return
       setActiveChatTarget({ kind: 'channel', id: nextChannelId })
       applyChatCollapsed(false)
+      if (!detail?.keepUrl && isChatPagePath(window.location.pathname) && !shouldKeepWorkbenchUrl(window.location.pathname)) {
+        navigate(`/channels/${encodeURIComponent(nextChannelId)}`)
+      }
     })
     const offWorkspaceSwitch = onAppEvent('biu:workspace-switch', () => {
       setActiveChatTarget({ kind: 'session' })

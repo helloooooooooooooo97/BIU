@@ -595,6 +595,7 @@ export const enUS: Record<string, string> = {
   'shell.collapseChat': 'Close chat',
   'shell.searchPlaceholder': 'Search',
   'shell.ungrouped': 'Ungrouped',
+  'shell.channels': 'Channels',
   'shell.collapseWorkbench': 'Collapse workbench',
   'shell.openWorkbench': 'Open workbench',
   'shell.shrinkSession': 'Minimize chat',

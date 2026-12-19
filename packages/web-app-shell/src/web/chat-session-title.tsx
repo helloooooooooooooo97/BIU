@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import {
   AdjustmentsHorizontalIcon,
+  ChatBubbleLeftRightIcon,
   EllipsisHorizontalIcon,
   MagnifyingGlassIcon,
   PencilIcon,
@@ -246,7 +247,7 @@ function InlineAgentRenameInput({
 interface CrumbOption {
   id: string
   label: string
-  kind: 'project' | 'agent'
+  kind: 'root-agents' | 'root-channels' | 'project' | 'agent'
   agentId: string
   mascot?: Parameters<typeof resolveSessionMascot>[1]
   active: boolean
@@ -332,7 +333,11 @@ function ChatCrumbPopover({
                   onClose()
                 }}
               >
-                {item.kind === 'project' ? (
+                {item.kind === 'root-agents' ? (
+                  <SparklesIcon className="chat-view-project-icon" aria-hidden />
+                ) : item.kind === 'root-channels' ? (
+                  <ChatBubbleLeftRightIcon className="chat-view-project-icon" aria-hidden />
+                ) : item.kind === 'project' ? (
                   <FolderGlyph className="chat-view-project-icon" />
                 ) : (
                   <SidebarMascot
@@ -396,11 +401,32 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
   const unnamed = t('sessionTitle.unnamed')
   const displayTitle = title.trim() || unnamed
 
-  const [openMenu, setOpenMenu] = useState<'project' | 'agent' | null>(null)
+  const [openMenu, setOpenMenu] = useState<'root' | 'project' | 'agent' | null>(null)
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null)
   const trailRef = useRef<HTMLElement>(null)
 
   const currentProjectKey = project?.path?.trim() || project?.name?.trim() || ''
+  const projectDisplayLabel = project?.name?.trim() || t('shell.ungrouped')
+
+  const rootOptions = useMemo<CrumbOption[]>(
+    () => [
+      {
+        id: 'agents',
+        label: t('sidebar.agents'),
+        kind: 'root-agents',
+        agentId: agentId ?? '',
+        active: true,
+      },
+      {
+        id: 'channels',
+        label: t('shell.channels'),
+        kind: 'root-channels',
+        agentId: '',
+        active: false,
+      },
+    ],
+    [t, agentId],
+  )
 
   const projectOptions = useMemo<CrumbOption[]>(() => {
     const groups = new Map<string, { label: string; agentId: string; updatedAt: number }>()
@@ -444,6 +470,11 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
   const activeIdentity = resolveSessionMascot(agentId, activeSession?.mascot)
 
   const handleSelectOption = (option: CrumbOption) => {
+    if (option.kind === 'root-channels') {
+      emitAppEvent('biu:open-channel', { channelId: '__latest__' })
+      return
+    }
+    if (option.kind === 'root-agents') return
     if (option.agentId && option.agentId !== agentId) {
       emitAppEvent('biu:open-agent', { agentId: option.agentId })
     }
@@ -453,6 +484,9 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
     void sessionView.newSession({ projectPath: project?.path })
   }
 
+  const activeOptions =
+    openMenu === 'root' ? rootOptions : openMenu === 'project' ? projectOptions : agentOptions
+
   return (
     <nav
       ref={trailRef}
@@ -460,32 +494,54 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
       aria-label={t('shell.breadcrumbAria')}
       data-testid="agent-chat-breadcrumb"
     >
-      {project ? (
-        <span className="chat-crumb">
-          <button
-            type="button"
-            className={`chat-crumb-btn${openMenu === 'project' ? ' is-open' : ''}`}
-            data-testid="chat-crumb-project"
-            title={project.path ?? project.name}
-            aria-haspopup="menu"
-            aria-expanded={openMenu === 'project'}
-            onClick={(event) => {
-              event.stopPropagation()
-              if (openMenu === 'project') {
-                setOpenMenu(null)
-                setAnchorEl(null)
-              } else {
-                setAnchorEl(event.currentTarget)
-                setOpenMenu('project')
-              }
-            }}
-          >
-            <FolderGlyph className="chat-view-project-icon" />
-            <span className="chat-view-project-name">{project.name}</span>
-          </button>
-          <span className="chat-crumb-sep" aria-hidden>/</span>
-        </span>
-      ) : null}
+      <span className="chat-crumb">
+        <button
+          type="button"
+          className={`chat-crumb-btn${openMenu === 'root' ? ' is-open' : ''}`}
+          data-testid="chat-crumb-root"
+          aria-haspopup="menu"
+          aria-expanded={openMenu === 'root'}
+          onClick={(event) => {
+            event.stopPropagation()
+            if (openMenu === 'root') {
+              setOpenMenu(null)
+              setAnchorEl(null)
+            } else {
+              setAnchorEl(event.currentTarget)
+              setOpenMenu('root')
+            }
+          }}
+        >
+          <SparklesIcon className="chat-view-project-icon" aria-hidden />
+          <span className="chat-view-project-name">{t('sidebar.agents')}</span>
+        </button>
+        <span className="chat-crumb-sep" aria-hidden>/</span>
+      </span>
+
+      <span className="chat-crumb">
+        <button
+          type="button"
+          className={`chat-crumb-btn${openMenu === 'project' ? ' is-open' : ''}`}
+          data-testid="chat-crumb-project"
+          title={project?.path ?? projectDisplayLabel}
+          aria-haspopup="menu"
+          aria-expanded={openMenu === 'project'}
+          onClick={(event) => {
+            event.stopPropagation()
+            if (openMenu === 'project') {
+              setOpenMenu(null)
+              setAnchorEl(null)
+            } else {
+              setAnchorEl(event.currentTarget)
+              setOpenMenu('project')
+            }
+          }}
+        >
+          <FolderGlyph className="chat-view-project-icon" />
+          <span className="chat-view-project-name">{projectDisplayLabel}</span>
+        </button>
+        <span className="chat-crumb-sep" aria-hidden>/</span>
+      </span>
 
       <span className="chat-crumb">
         {renaming ? (
@@ -534,7 +590,7 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
             <ChatCrumbPopover
               anchorEl={anchorEl}
               trailRef={trailRef}
-              options={openMenu === 'project' ? projectOptions : agentOptions}
+              options={activeOptions}
               onSelect={handleSelectOption}
               onCreateAgent={openMenu === 'agent' ? handleCreateAgent : undefined}
               onClose={() => {

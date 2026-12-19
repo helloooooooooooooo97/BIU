@@ -178,6 +178,8 @@ export const enUS = {
   'header.menuRename': 'Rename',
   'header.searchCrumb': 'Search',
   'header.emptyCrumb': 'No matches',
+  'header.rootChannels': 'Channels',
+  'header.rootAgents': 'Agents',
   'header.autoName': 'Auto-name from conversation',
   'header.searchTitle': 'Search messages in this channel',
   'header.searchAria': 'Search messages',
