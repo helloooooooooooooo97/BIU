@@ -19,7 +19,9 @@ import {
 } from '@biu/core-pick/web'
 import { HeadlessDismiss } from '@biu/biu-ui'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
+import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
 import { focusComposerEditor, isComposerFocusPending } from '@biu/web-app-shell/chat-overlay'
+import { consumeComposerModelMenuOpen, writeNativeModelPreview } from './composer-drafts.ts'
 import { composerDocExtensions } from './composer-kit.ts'
 import {
   COMPOSER_PASTE_PICK_CHARS,
@@ -149,7 +151,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
   const restoringDraftRef = useRef(false)
   const [expanded, setExpanded] = useState(false)
   const [picked, setPicked] = useState<string[]>([])
-  const [modelOpen, setModelOpen] = useState(false)
+  const [modelOpen, setModelOpen] = useState(() => !embed && consumeComposerModelMenuOpen())
   const [configOpen, setConfigOpen] = useState(false)
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([])
   const { pending, inbox, agentId, goal } = target
@@ -521,6 +523,13 @@ const ChatComposerCore = memo(function ChatComposerCore({
 
   const modeValues = { thinking, speed, effort: reasoningEffort, context: contextWindow }
   const modeSuffix = modelModeSuffix(modeValues, modelCaps)
+  const nativeModelLabel = `${localizeModelLabel(modelOption, locale)}${modeSuffix ? ` · ${modeSuffix}` : ''}`
+
+  useEffect(() => {
+    if (!isAcp && nativeModelLabel) {
+      writeNativeModelPreview(nativeModelLabel)
+    }
+  }, [isAcp, nativeModelLabel])
 
   return (
     <div className="composer-stack" data-biu-ignore>
@@ -627,11 +636,15 @@ const ChatComposerCore = memo(function ChatComposerCore({
                 data-testid="composer-model-trigger"
                 onClick={() => setModelOpen((open) => !open)}
               >
-                {isAcp ? <AcpCliIcon preset={activeAcp?.preset} command={activeAcp?.command} size={14} /> : null}
+                {isAcp ? (
+                  <AcpCliIcon preset={activeAcp?.preset} command={activeAcp?.command} size={14} />
+                ) : (
+                  <BiuOfficialAvatar size={14} className="shrink-0" />
+                )}
                 <span className="composer-model-label">
                   {isAcp
                     ? (acpModelName || acpLabel)
-                    : `${localizeModelLabel(modelOption, locale)}${modeSuffix ? ` · ${modeSuffix}` : ''}`}
+                    : nativeModelLabel}
                 </span>
                 <ChevronDownIcon className="size-3.5" />
               </button>

@@ -1,14 +1,17 @@
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import './composer.css'
-import { ArrowUpIcon, PlusIcon } from '@heroicons/react/16/solid'
-import { onAppEvent } from '@biu/web-client/app-events'
+import { ArrowUpIcon, ChevronDownIcon, PlusIcon } from '@heroicons/react/16/solid'
+import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
+import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
+import { onAppEvents } from '@biu/web-client/app-events'
 import type { SlotProps } from '@biu/web-slots'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import { usePickState, type PickService } from '@biu/core-pick/web'
 import { isComposerFocusPending, requestComposerFocus } from '@biu/web-app-shell/chat-overlay'
 import { useT } from '@biu/public-i18n/react'
-import { readDraftMap } from './composer-drafts.ts'
+import { readDraftMap, readNativeModelPreview, requestComposerModelMenuOpen } from './composer-drafts.ts'
 import { CHAT_I18N_NS } from './locales/index.ts'
+import { resolveAcpTriggerPreview } from './use-composer-acp.ts'
 
 const FullChatComposer = lazy(() =>
   import('./composer.tsx').then((m) => ({ default: m.ChatComposer })),
@@ -16,8 +19,9 @@ const FullChatComposer = lazy(() =>
 
 /**
  * 渐进式轻壳聊天输入框：
- * 首屏零 Tiptap 依赖秒开；当用户点击/聚焦/拖入、存在草稿/Pick 引用/审批队列/活跃 Goal、
- * 或触发 `biu:composer-focus` 事件时无缝水合完整的 Tiptap `ChatComposer`。
+ * 首屏零 Tiptap 依赖秒开，同时直接展示当前执行引擎 logo 与模型名；
+ * 当用户点击/聚焦/点模型按钮/拖入、存在草稿/Pick 引用/审批队列/活跃 Goal、
+ * 或触发 `biu:composer-focus` / `biu:open-model-menu` 事件时无缝水合完整的 Tiptap `ChatComposer`。
  */
 export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: SlotProps) {
   const t = useT(CHAT_I18N_NS)
@@ -27,12 +31,15 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
   const sessionSource = sessionView ?? useSessionView
 
   const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
+  const activeSession = useSessionViewValue(
+    sessionSource,
+    (state) => state.sessions.find((item) => item.id === state.agentId) ?? null,
+  )
   const pending = useSessionViewValue(sessionSource, (state) => state.pending)
   const inboxLen = useSessionViewValue(sessionSource, (state) => state.inbox.length)
-  const hasGoal = useSessionViewValue(sessionSource, (state) => {
-    const goal = state.sessions.find((item) => item.id === state.agentId)?.goal
-    return Boolean(goal && (goal.status === 'pursuing' || goal.status === 'paused'))
-  })
+  const hasGoal = Boolean(
+    activeSession?.goal && (activeSession.goal.status === 'pursuing' || activeSession.goal.status === 'paused'),
+  )
   const pickState = usePickState(pick)
 
   const [hydrated, setHydrated] = useState(
@@ -68,8 +75,9 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
       if (!hydrated) setHydrated(true)
       return
     }
-    return onAppEvent('biu:composer-focus', () => {
+    return onAppEvents(['biu:composer-focus', 'biu:open-model-menu', 'biu:open-model-config'], (type) => {
       activatedRef.current = true
+      if (type === 'biu:open-model-menu') requestComposerModelMenuOpen()
       setHydrated(true)
     })
   }, [shouldHydrate, hydrated])
@@ -80,6 +88,14 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
     if (focusAfter) requestComposerFocus()
     setHydrated(true)
   }
+
+  const lazyAcp = activeSession?.runtime === 'acp' && activeSession.acp?.command ? activeSession.acp : null
+  const lazyIsAcp = Boolean(lazyAcp)
+  const lazyModelLabel = shouldHydrate
+    ? ''
+    : lazyIsAcp
+      ? resolveAcpTriggerPreview(lazyAcp)
+      : (readNativeModelPreview() || 'DeepSeek Flash')
 
   const shellFallback = (
     <div className="composer-stack" data-biu-ignore>
@@ -111,6 +127,29 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
             />
           </div>
           <div className="composer-pill-right">
+            <div className="composer-model">
+              <button
+                type="button"
+                className={`composer-model-trigger${lazyIsAcp ? ' is-acp' : ''}`}
+                aria-haspopup="listbox"
+                aria-expanded={false}
+                title={t('composer.selectModel')}
+                data-testid="composer-model-trigger"
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={() => {
+                  requestComposerModelMenuOpen()
+                  activate(false)
+                }}
+              >
+                {lazyIsAcp ? (
+                  <AcpCliIcon preset={lazyAcp?.preset} command={lazyAcp?.command} size={14} />
+                ) : (
+                  <BiuOfficialAvatar size={14} className="shrink-0" />
+                )}
+                <span className="composer-model-label">{lazyModelLabel}</span>
+                <ChevronDownIcon className="size-3.5" />
+              </button>
+            </div>
             <button
               type="button"
               className="composer-send"

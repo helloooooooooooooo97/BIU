@@ -775,6 +775,7 @@ test('ComposerModelMenu shows BIU built-in agent option inside runtime flyout an
   fireEvent.click(screen.getByTestId('composer-acp-row'))
   const nativeBtn = screen.getByTestId('composer-acp-option-native')
   assert.equal(nativeBtn.getAttribute('aria-selected'), 'false')
+  assert.ok(nativeBtn.querySelector('[data-biu-official-avatar="brand-mark"]'))
   fireEvent.click(nativeBtn)
   assert.equal(switchedNative, 1)
 })
