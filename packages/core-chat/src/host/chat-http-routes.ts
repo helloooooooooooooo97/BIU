@@ -537,7 +537,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           if (cleanedDefault) {
             await chat.patch?.({ defaultRuntime: 'acp', defaultAcp: cleanedDefault })
           }
-        } else if (patch.runtime === 'native') {
+        } else if (patch.runtime === 'native' || patch.runtime === null) {
           await chat.patch?.({ defaultRuntime: 'native' })
         }
       }
