@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { describe, test } from 'vitest'
+import type { Context } from 'cordis'
 import type { IPty } from 'node-pty'
+import { apply } from './index.ts'
 import { TerminalPtyPool, type PtySpawnFn } from './pty-pool.ts'
 
 class MockPty implements IPty {
@@ -59,13 +62,15 @@ class MockPty implements IPty {
 
 function createMockSpawn() {
   const created: MockPty[] = []
+  const spawnedEnv: Array<Record<string, string | undefined>> = []
   let pidSeq = 1000
   const spawnFn: PtySpawnFn = (_file, _args, options) => {
     const pty = new MockPty(++pidSeq, options.cols ?? 80, options.rows ?? 24)
     created.push(pty)
+    spawnedEnv.push({ ...(options.env ?? {}) })
     return pty
   }
-  return { created, spawnFn }
+  return { created, spawnedEnv, spawnFn }
 }
 
 describe('TerminalPtyPool', () => {
@@ -217,5 +222,173 @@ describe('TerminalPtyPool', () => {
 
     assert.ok(output.includes('CORE_TERMINAL_PTY_OK'), `expected marker in output, got: ${output}`)
     pool.destroyAll()
+  })
+
+  test('injects BIU MCP env vars and Claude --mcp-config file, and cleans up temp file on destroy', async () => {
+    const { created, spawnedEnv, spawnFn } = createMockSpawn()
+    const pool = new TerminalPtyPool({ spawnFn, initialCommandDelayMs: 40 })
+    const endpoint = {
+      url: 'http://127.0.0.1:4321/mcp',
+      token: 'secret-token-123',
+      workspaceId: 'ws-alpha',
+    }
+
+    // Interactive Claude launch gets MCP env + temp config file + --mcp-config flag
+    pool.createOrGet(
+      {
+        id: 'claude-mcp-1',
+        cliId: 'claude',
+        initialCommand: 'claude',
+      },
+      { mcpEndpoint: endpoint },
+    )
+
+    const env = spawnedEnv[0]
+    assert.equal(env.BIU_MCP_URL, 'http://127.0.0.1:4321/mcp')
+    assert.equal(env.BIU_MCP_TOKEN, 'secret-token-123')
+    assert.equal(env.BIU_WORKSPACE_ID, 'ws-alpha')
+    const configPath = env.BIU_MCP_CONFIG_PATH
+    assert.ok(configPath && configPath.includes('biu-terminal-mcp-claude-mcp-1.json'))
+    assert.equal(existsSync(configPath), true)
+
+    const parsedConfig = JSON.parse(readFileSync(configPath, 'utf8')) as {
+      mcpServers: {
+        biu: {
+          type: string
+          url: string
+          headers: Record<string, string>
+        }
+      }
+    }
+    assert.deepEqual(parsedConfig, {
+      mcpServers: {
+        biu: {
+          type: 'http',
+          url: 'http://127.0.0.1:4321/mcp',
+          headers: {
+            Authorization: 'Bearer secret-token-123',
+            'X-Biu-Workspace-Id': 'ws-alpha',
+          },
+        },
+      },
+    })
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(configPath).mode & 0o777, 0o600)
+    }
+
+    await new Promise((r) => setTimeout(r, 70))
+    assert.deepEqual(created[0].writes, [`claude --mcp-config "${configPath}"\r`])
+
+    // Install command for Claude must NOT be augmented or generate a config file
+    pool.createOrGet(
+      {
+        id: 'claude-install-1',
+        cliId: 'claude-code',
+        initialCommand: 'npm i -g @anthropic-ai/claude-code',
+      },
+      { mcpEndpoint: endpoint },
+    )
+    assert.equal(spawnedEnv[1].BIU_MCP_URL, 'http://127.0.0.1:4321/mcp')
+    assert.equal(spawnedEnv[1].BIU_MCP_TOKEN, 'secret-token-123')
+    assert.equal(spawnedEnv[1].BIU_WORKSPACE_ID, 'ws-alpha')
+    assert.equal(spawnedEnv[1].BIU_MCP_CONFIG_PATH, undefined)
+
+    await new Promise((r) => setTimeout(r, 70))
+    assert.deepEqual(created[1].writes, ['npm i -g @anthropic-ai/claude-code\r'])
+
+    // No MCP endpoint => graceful fallback to plain claude without BIU_MCP_* env
+    pool.createOrGet({
+      id: 'claude-plain-1',
+      cliId: 'claude-code',
+      initialCommand: 'claude',
+    })
+    assert.equal(spawnedEnv[2].BIU_MCP_URL, undefined)
+    assert.equal(spawnedEnv[2].BIU_MCP_TOKEN, undefined)
+    assert.equal(spawnedEnv[2].BIU_MCP_CONFIG_PATH, undefined)
+
+    await new Promise((r) => setTimeout(r, 70))
+    assert.deepEqual(created[2].writes, ['claude\r'])
+
+    // Destroying session removes the per-session temp MCP config file
+    assert.equal(pool.destroy('claude-mcp-1'), true)
+    assert.equal(existsSync(configPath), false)
+
+    pool.destroyAll()
+  })
+
+  test('host routes resolve local MCP endpoint via config or McpPort and inject into PTY', async () => {
+    const { created, spawnedEnv, spawnFn } = createMockSpawn()
+    const routes = new Map<string, (rc: unknown) => Promise<void> | void>()
+    const cleanups: Array<() => void> = []
+    const requestedWorkspaces: Array<string | undefined> = []
+
+    const fakeCtx = {
+      http: {
+        route(method: string, path: string, handler: (rc: unknown) => Promise<void> | void) {
+          routes.set(`${method} ${path}`, handler)
+        },
+        ws() {},
+      },
+      effect(fn: () => (() => void) | void) {
+        const teardown = fn()
+        if (teardown) cleanups.push(teardown)
+      },
+    } as unknown as Context
+
+    apply(fakeCtx, {
+      spawnFn,
+      initialCommandDelayMs: 30,
+      allowDesktopOverride: () => true,
+      resolveMcpEndpoint: async (workspaceId) => {
+        requestedWorkspaces.push(workspaceId)
+        return {
+          url: 'http://127.0.0.1:5100/mcp',
+          token: 'host-route-token',
+          workspaceId,
+        }
+      },
+    })
+
+    const createHandler = routes.get('POST /api/terminal/sessions')
+    const deleteHandler = routes.get('DELETE /api/terminal/sessions/:id')
+    assert.ok(createHandler)
+    assert.ok(deleteHandler)
+
+    let statusCode = 0
+    let responseBody: unknown = null
+    await createHandler({
+      req: { headers: { 'x-biu-workspace-id': 'ws-from-header' } },
+      params: {},
+      json: async () => ({
+        id: 'route-claude',
+        cliId: 'claude-code',
+        initialCommand: 'claude',
+      }),
+      send(code: number, body: unknown) {
+        statusCode = code
+        responseBody = body
+      },
+    })
+
+    assert.equal(statusCode, 200)
+    assert.deepEqual(requestedWorkspaces, ['ws-from-header'])
+    assert.ok((responseBody as { session?: { id?: string } })?.session?.id === 'route-claude')
+    assert.equal(spawnedEnv[0].BIU_MCP_URL, 'http://127.0.0.1:5100/mcp')
+    assert.equal(spawnedEnv[0].BIU_MCP_TOKEN, 'host-route-token')
+    assert.equal(spawnedEnv[0].BIU_WORKSPACE_ID, 'ws-from-header')
+    const cfgPath = spawnedEnv[0].BIU_MCP_CONFIG_PATH
+    assert.ok(cfgPath && existsSync(cfgPath))
+
+    await new Promise((r) => setTimeout(r, 60))
+    assert.deepEqual(created[0].writes, [`claude --mcp-config "${cfgPath}"\r`])
+
+    await deleteHandler({
+      req: { headers: {} },
+      params: { id: 'route-claude' },
+      send() {},
+    })
+    assert.equal(existsSync(cfgPath), false)
+
+    for (const fn of cleanups) fn()
   })
 })

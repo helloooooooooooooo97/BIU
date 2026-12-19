@@ -3,18 +3,28 @@ import { readFileSync } from 'node:fs'
 import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
 import type { Context } from 'cordis'
+import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { getAccountPort, getMcpPort, type LocalMcpEndpointInfo } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
-import { formatLiveUiContext, type ContentEditFile, type SessionAcpConfig, type SessionEventBody } from '@biu/types/session'
+import {
+  formatLiveUiContext,
+  type ContentEditFile,
+  type SessionAcpConfig,
+  type SessionEvent,
+  type SessionEventBody,
+} from '@biu/types/session'
 import type { AgentRunner, AgentTurn, ClaimedInput, PreStepReq } from '@biu/types/agent-loop'
-import { currentPromptLocale, normalizePromptLocale } from '../agents/system-prompt.ts'
+import { currentPromptLocale, normalizePromptLocale, type PromptLocale } from '../agents/system-prompt.ts'
 import { runWithAgent } from '../session-scope.ts'
 import {
   AcpStdioClient,
   pickAcpPermissionOption,
   type AcpConfigOption,
   type AcpConfigOptionChoice,
+  type AcpMcpServerSpec,
   type AcpPermissionRequestParams,
   type AcpPromptContentBlock,
+  type AcpSessionNewResult,
   type AcpSessionUpdateParams,
 } from './protocol.ts'
 
@@ -23,6 +33,9 @@ const CHUNK_FLUSH_INTERVAL_MS = 60
 const DEFAULT_NEGATIVE_CACHE_TTL_MS = 60_000
 const DEFAULT_DISK_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 const DISK_CACHE_VERSION = 1
+const MAX_HANDOFF_TURNS = 8
+const MAX_HANDOFF_CHARS = 6_000
+const MAX_HANDOFF_MESSAGE_CHARS = 1_500
 
 export interface AcpSessionPoolOptions {
   /** 探测失败或返回空目录后的负缓存 TTL（毫秒），默认 60s */
@@ -45,6 +58,16 @@ export interface AcpModelCatalog {
   configOptions?: AcpConfigOption[]
 }
 
+export interface AcpAcquireOptions {
+  mcpServers?: AcpMcpServerSpec[]
+  workspaceId?: string
+}
+
+interface AcpMcpKeyMeta {
+  hasBiuMcp: boolean
+  workspaceId: string
+}
+
 interface PooledAcpEntry {
   key: string
   acp: SessionAcpConfig
@@ -52,6 +75,10 @@ interface PooledAcpEntry {
   remoteSessionId: string
   cwd: string
   supportsImage: boolean
+  biuMcpAttached: boolean
+  freshSession: boolean
+  handoffInjected: boolean
+  mcpMeta: AcpMcpKeyMeta
   models?: AcpModelCatalog
   lastActiveAt: number
 }
@@ -63,7 +90,7 @@ interface TrackedToolCall {
   finished: boolean
 }
 
-function configKey(acp: SessionAcpConfig, cwd: string): string {
+function configKey(acp: SessionAcpConfig, cwd: string, mcpMeta?: Partial<AcpMcpKeyMeta>): string {
   return JSON.stringify({
     command: acp.command,
     args: acp.args ?? [],
@@ -71,6 +98,8 @@ function configKey(acp: SessionAcpConfig, cwd: string): string {
     model: acp.model ?? '',
     configOptions: acp.configOptions ?? {},
     cwd,
+    hasBiuMcp: Boolean(mcpMeta?.hasBiuMcp),
+    workspaceId: mcpMeta?.workspaceId?.trim() ?? '',
   })
 }
 
@@ -247,13 +276,106 @@ function parseDataUrl(url: string): { mimeType: string; data: string } | null {
   return { mimeType: m[1]!, data: m[2]! }
 }
 
+function truncateHandoffMessage(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  const suffix = '…[truncated]'
+  const keep = Math.max(0, maxChars - suffix.length)
+  return `${text.slice(0, keep).trimEnd()}${suffix}`
+}
+
+export function buildAcpHandoffPrefix(opts: {
+  priorEvents: readonly SessionEvent[]
+  biuMcpAttached: boolean
+  locale?: PromptLocale | null
+}): string {
+  const isEn = normalizePromptLocale(opts.locale) === 'en-US'
+  const parts: string[] = []
+
+  if (opts.biuMcpAttached) {
+    parts.push(
+      isEn
+        ? '[BIU Workbench] You are running inside BIU Workbench with the `biu` MCP server attached.\nUse the `biu` MCP tools (`db_list`, `db_stat`, `db_read`, `db_create`, `db_update`, `db_content`) to read or write BIU pages, tasks, tables, and records.'
+        : '[BIU Workbench] 你当前运行在 BIU 工作台内，已挂载内置 `biu` MCP 服务。\n可直接使用 `biu` MCP 工具（`db_list`、`db_stat`、`db_read`、`db_create`、`db_update`、`db_content`）读写 BIU 页面、任务、数据表与记录。',
+    )
+  }
+
+  const rawTurns: Array<{ role: 'User' | 'Assistant'; text: string }> = []
+  for (const ev of opts.priorEvents) {
+    if (ev.type === 'user/message') {
+      const text = ev.text.trim()
+      if (text) rawTurns.push({ role: 'User', text })
+    } else if (ev.type === 'assistant/message') {
+      const text = ev.text.trim()
+      if (text) rawTurns.push({ role: 'Assistant', text })
+    }
+  }
+
+  if (rawTurns.length > 0) {
+    const recent = rawTurns.slice(-MAX_HANDOFF_TURNS)
+    const selected: string[] = []
+    let usedChars = 0
+    for (let i = recent.length - 1; i >= 0; i -= 1) {
+      const item = recent[i]!
+      const prefix = `${item.role}: `
+      const body = truncateHandoffMessage(item.text, MAX_HANDOFF_MESSAGE_CHARS)
+      let line = `${prefix}${body}`
+      const sepLen = selected.length > 0 ? 1 : 0
+      if (usedChars + sepLen + line.length > MAX_HANDOFF_CHARS) {
+        const remaining = MAX_HANDOFF_CHARS - usedChars - sepLen - prefix.length
+        if (remaining >= 120) {
+          line = `${prefix}${truncateHandoffMessage(item.text, remaining)}`
+          selected.push(line)
+          usedChars += sepLen + line.length
+        }
+        break
+      }
+      selected.push(line)
+      usedChars += sepLen + line.length
+    }
+    selected.reverse()
+    if (selected.length > 0) {
+      const header = isEn
+        ? 'Prior conversation history from this BIU session before switching to this agent (continue seamlessly from here):'
+        : '以下是切换至当前代理前，本 BIU 会话的近期对话历史（请无缝延续上下文）：'
+      parts.push(`<biu_conversation_handoff>\n${header}\n${selected.join('\n')}\n</biu_conversation_handoff>`)
+    }
+  }
+
+  return parts.join('\n\n')
+}
+
+function buildBiuMcpServers(
+  endpoint: LocalMcpEndpointInfo | null | undefined,
+  fallbackWorkspaceId?: string,
+): AcpMcpServerSpec[] {
+  const url = endpoint?.url?.trim()
+  const token = endpoint?.token?.trim()
+  if (!url || !token) return []
+  const workspaceId = endpoint?.workspaceId?.trim() || fallbackWorkspaceId?.trim() || ''
+  return [
+    {
+      type: 'http',
+      name: 'biu',
+      url,
+      headers: [
+        { name: 'Authorization', value: `Bearer ${token}` },
+        ...(workspaceId ? [{ name: 'X-Biu-Workspace-Id', value: workspaceId }] : []),
+      ],
+    },
+  ]
+}
+
 function buildPromptBlocks(
   messages: readonly ClaimedInput[],
   liveContextText: string,
   supportsImage: boolean,
+  handoffPrefix = '',
 ): AcpPromptContentBlock[] {
   const blocks: AcpPromptContentBlock[] = []
   const textParts: string[] = []
+  if (handoffPrefix.trim()) {
+    textParts.push(handoffPrefix.trim())
+  }
   for (const item of messages) {
     const trimmed = item.text.trim()
     if (trimmed) textParts.push(trimmed)
@@ -437,6 +559,7 @@ export class AcpSessionPool {
     cwd: string,
     signal?: AbortSignal,
     onRemoteSessionId?: (remoteSessionId: string) => Promise<void>,
+    options?: AcpAcquireOptions,
   ): Promise<PooledAcpEntry> {
     const pendingSync = this.pendingConfigSyncs.get(agentId)
     if (pendingSync) {
@@ -445,10 +568,16 @@ export class AcpSessionPool {
         throw new Error('ACP acquire cancelled')
       }
     }
-    const key = configKey(acp, cwd)
+    const requestedMcpServers = options?.mcpServers?.length ? [...options.mcpServers] : []
+    const mcpMeta: AcpMcpKeyMeta = {
+      hasBiuMcp: requestedMcpServers.length > 0,
+      workspaceId: options?.workspaceId?.trim() ?? '',
+    }
+    const key = configKey(acp, cwd, mcpMeta)
     const existing = this.get(agentId)
     if (existing && existing.key === key) {
       existing.lastActiveAt = Date.now()
+      existing.freshSession = false
       return existing
     }
     if (existing) {
@@ -465,6 +594,8 @@ export class AcpSessionPool {
     try {
       const init = await client.initialize({ signal })
       let remoteSessionId = ''
+      let biuMcpAttached = false
+      let freshSession = false
       let models: AcpModelCatalog | undefined
       const captureModels = (raw: unknown) => {
         const parsed = extractAcpModelCatalog(raw)
@@ -474,23 +605,48 @@ export class AcpSessionPool {
           void this.storeModelCatalog(catalogKey(acp), parsed)
         }
       }
+      const allowHttpMcp = init.agentCapabilities?.mcpCapabilities?.http !== false
+      const initialMcpServers: AcpMcpServerSpec[] = allowHttpMcp ? requestedMcpServers : []
       const savedId = acp.remoteSessionId?.trim()
       if (savedId && init.agentCapabilities?.loadSession) {
         try {
-          const loaded = await client.loadSession({ sessionId: savedId, cwd, mcpServers: [] }, signal)
+          const loaded = await client.loadSession({ sessionId: savedId, cwd, mcpServers: initialMcpServers }, signal)
           captureModels(loaded)
           remoteSessionId = savedId
+          biuMcpAttached = initialMcpServers.length > 0
         } catch {
+          if (initialMcpServers.length > 0 && !signal?.aborted && client.isAlive()) {
+            try {
+              const loaded = await client.loadSession({ sessionId: savedId, cwd, mcpServers: [] }, signal)
+              captureModels(loaded)
+              remoteSessionId = savedId
+              biuMcpAttached = false
+            } catch {
+              // 远端会话不存在或过期时回落到新建会话
+            }
+          }
           // 远端会话不存在或过期时回落到新建会话
         }
       }
       if (!remoteSessionId) {
-        const created = await client.newSession({ cwd, mcpServers: [] }, signal)
+        let created: AcpSessionNewResult
+        try {
+          created = await client.newSession({ cwd, mcpServers: initialMcpServers }, signal)
+          biuMcpAttached = initialMcpServers.length > 0
+        } catch (err) {
+          if (initialMcpServers.length > 0 && !signal?.aborted && client.isAlive()) {
+            created = await client.newSession({ cwd, mcpServers: [] }, signal)
+            biuMcpAttached = false
+          } else {
+            throw err
+          }
+        }
         captureModels(created)
         remoteSessionId = created?.sessionId ? String(created.sessionId) : ''
         if (!remoteSessionId) {
           throw new Error('ACP session/new 未返回有效 sessionId')
         }
+        freshSession = true
       }
       if (acp.model?.trim() && !acp.configOptions?.model) {
         try {
@@ -525,6 +681,10 @@ export class AcpSessionPool {
         remoteSessionId,
         cwd,
         supportsImage: Boolean(init.agentCapabilities?.promptCapabilities?.image),
+        biuMcpAttached,
+        freshSession,
+        handoffInjected: false,
+        mcpMeta,
         ...(models ? { models } : {}),
         lastActiveAt: Date.now(),
       }
@@ -663,7 +823,7 @@ export class AcpSessionPool {
         const nextConfigMap = { ...(entry.acp.configOptions ?? {}), [cid]: val }
         entry.acp = { ...entry.acp, configOptions: nextConfigMap }
         if (cid === 'model') delete entry.acp.model
-        entry.key = configKey(entry.acp, entry.cwd)
+        entry.key = configKey(entry.acp, entry.cwd, entry.mcpMeta)
         const updatedOpts = nextOpts.length
           ? nextOpts
           : applyConfigOptionOverrides(entry.models?.configOptions, nextConfigMap)
@@ -688,7 +848,7 @@ export class AcpSessionPool {
       try {
         await entry.client.setModel({ sessionId: entry.remoteSessionId, modelId: nextModel })
         entry.acp = { ...entry.acp, model: nextModel }
-        entry.key = configKey(entry.acp, entry.cwd)
+        entry.key = configKey(entry.acp, entry.cwd, entry.mcpMeta)
         entry.models = entry.models
           ? { ...entry.models, currentModelId: nextModel }
           : { currentModelId: nextModel, availableModels: [] }
@@ -746,11 +906,35 @@ export class AcpAgentRunner implements AgentRunner {
     }
   }
 
+  private async resolveWorkspaceId(): Promise<string | undefined> {
+    const reqWs = currentRequestWorkspaceId().trim()
+    if (reqWs) return reqWs
+    const store = getAccountPort(this.ctx)?.store
+    const peeked = store?.peekActiveWorkspaceId?.()?.trim()
+    if (peeked) return peeked
+    try {
+      const active = await store?.activeWorkspaceIdAsync?.()
+      if (active?.trim()) return active.trim()
+    } catch {
+      /* ignore */
+    }
+    return undefined
+  }
+
+  private async resolveBiuMcpEndpoint(workspaceId?: string): Promise<LocalMcpEndpointInfo | null> {
+    try {
+      return (await getMcpPort(this.ctx)?.getLocalEndpointAsync?.(workspaceId)) ?? null
+    } catch {
+      return null
+    }
+  }
+
   private async runInSession(claimed: ClaimedInput[]): Promise<AgentTurn> {
     const session = this.ctx.sessions
     if (this.signal.aborted) throw new Error('cancelled')
 
     const record = await session.get(this.agentId)
+    const priorEvents: SessionEvent[] = record?.events ? [...record.events] : []
     const turn = record ? record.events.filter((e) => e.type === 'turn/start').length + 1 : 1
     await session.append(this.agentId, { type: 'turn/start', turn })
 
@@ -806,6 +990,10 @@ export class AcpAgentRunner implements AgentRunner {
     }
 
     const cwd = record?.project?.path?.trim() || process.cwd()
+    const workspaceId = await this.resolveWorkspaceId()
+    const mcpEndpoint = await this.resolveBiuMcpEndpoint(workspaceId)
+    const effectiveWorkspaceId = mcpEndpoint?.workspaceId?.trim() || workspaceId
+    const biuMcpServers = buildBiuMcpServers(mcpEndpoint, effectiveWorkspaceId)
     let entry: PooledAcpEntry
     try {
       entry = await this.pool.acquire(
@@ -817,6 +1005,10 @@ export class AcpAgentRunner implements AgentRunner {
           await session.patchConfig(this.agentId, {
             acp: { ...acpConfig, remoteSessionId },
           })
+        },
+        {
+          mcpServers: biuMcpServers,
+          workspaceId: effectiveWorkspaceId,
         },
       )
     } catch (error) {
@@ -1057,7 +1249,17 @@ export class AcpAgentRunner implements AgentRunner {
     this.signal.addEventListener('abort', onAbort, { once: true })
 
     try {
-      const promptBlocks = buildPromptBlocks(req.messages, liveContextText, entry.supportsImage)
+      let handoffPrefix = ''
+      if (entry.freshSession && !entry.handoffInjected) {
+        handoffPrefix = buildAcpHandoffPrefix({
+          priorEvents,
+          biuMcpAttached: entry.biuMcpAttached,
+          locale: promptLocale,
+        })
+        entry.handoffInjected = true
+        entry.freshSession = false
+      }
+      const promptBlocks = buildPromptBlocks(req.messages, liveContextText, entry.supportsImage, handoffPrefix)
       const result = await entry.client.prompt({ sessionId: entry.remoteSessionId, prompt: promptBlocks }, this.signal)
       flushChunks()
       await eventChain

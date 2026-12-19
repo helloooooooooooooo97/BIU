@@ -9,6 +9,34 @@ export interface ResolvedShellCommand {
   name: string
 }
 
+export interface TerminalMcpEndpoint {
+  url: string
+  token: string
+  workspaceId?: string
+}
+
+export function buildBiuMcpEnv(
+  endpoint?: TerminalMcpEndpoint | null,
+  mcpConfigPath?: string | null,
+): Record<string, string> {
+  const env: Record<string, string> = {}
+  const url = endpoint?.url?.trim()
+  const token = endpoint?.token?.trim()
+  if (url && token) {
+    env.BIU_MCP_URL = url
+    env.BIU_MCP_TOKEN = token
+    const wsId = endpoint?.workspaceId?.trim()
+    if (wsId) {
+      env.BIU_WORKSPACE_ID = wsId
+    }
+  }
+  const configPath = mcpConfigPath?.trim()
+  if (configPath) {
+    env.BIU_MCP_CONFIG_PATH = configPath
+  }
+  return env
+}
+
 export function resolveDefaultShell(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,

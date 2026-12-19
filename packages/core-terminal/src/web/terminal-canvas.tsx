@@ -5,11 +5,12 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 import { apiJson } from '@biu/web-client/api-client'
 import { resolveWorkspaceWsUrl } from '@biu/web-client/workspace-transport'
-import type {
-  CreateTerminalSessionRequest,
-  TerminalClientFrame,
-  TerminalServerFrame,
-  TerminalSessionSummary,
+import {
+  parseBiuRouteContext,
+  type CreateTerminalSessionRequest,
+  type TerminalClientFrame,
+  type TerminalServerFrame,
+  type TerminalSessionSummary,
 } from '../shared/index.ts'
 import type { TerminalConnectionState } from './terminal-toolbar.tsx'
 
@@ -17,6 +18,7 @@ export interface TerminalCanvasControls {
   clear: () => void
   restart: () => Promise<void>
   focus: () => void
+  sendInput: (data: string) => void
 }
 
 export interface TerminalCanvasProps {
@@ -182,6 +184,10 @@ function mountTerminalRuntime(
     if (ensureCreated) {
       const meta = initMetaRef.current
       const initialCommand = callbacksRef.current.consumeInitialCommand()
+      const workspaceId =
+        typeof window !== 'undefined' && window.location
+          ? parseBiuRouteContext(window.location.pathname).workspaceId
+          : undefined
       const payload: CreateTerminalSessionRequest = {
         id: sessionId,
         cwd: meta.cwd,
@@ -191,6 +197,7 @@ function mountTerminalRuntime(
         titleLocked: meta.initialTitleLocked,
         cliId: meta.cliId,
         initialCommand,
+        workspaceId,
       }
       try {
         const res = await apiJson<{ session: TerminalSessionSummary }>('/api/terminal/sessions', {
@@ -300,6 +307,10 @@ function mountTerminalRuntime(
     term.reset()
     callbacksRef.current.onStateChange('connecting')
     try {
+      const workspaceId =
+        typeof window !== 'undefined' && window.location
+          ? parseBiuRouteContext(window.location.pathname).workspaceId
+          : undefined
       const res = await apiJson<{ session: TerminalSessionSummary }>(
         `/api/terminal/sessions/${encodeURIComponent(sessionId)}/restart`,
         {
@@ -310,6 +321,7 @@ function mountTerminalRuntime(
             rows: term.rows || 30,
             cwd: initMetaRef.current.cwd,
             cliId: initMetaRef.current.cliId,
+            workspaceId,
           }),
         },
       )
@@ -322,10 +334,17 @@ function mountTerminalRuntime(
     }
   }
 
+  const sendInput = (data: string) => {
+    if (disposed || !data) return
+    sendFrame({ type: 'input', data })
+    term.focus()
+  }
+
   callbacksRef.current.onRegisterControls({
     clear: () => term.clear(),
     restart: restartSession,
     focus: () => term.focus(),
+    sendInput,
   })
 
   void connectWs(true)

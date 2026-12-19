@@ -5,6 +5,8 @@ import { emitAppEvent } from '@biu/web-client/app-events'
 import {
   extractTerminalSessionId,
   findTerminalCliLauncher,
+  formatBiuContextSnippet,
+  type BiuContextSnippetInput,
   type TerminalStatusResponse,
 } from '../shared/index.ts'
 
@@ -175,6 +177,22 @@ export async function renameTerminalSessionRemote(sessionId: string, title: stri
   } catch {
     /* ignore if session has not been created yet */
   }
+}
+
+export function buildCurrentBiuContextSnippet(overrides?: BiuContextSnippetInput): string {
+  const route =
+    overrides?.route?.trim() ||
+    (typeof window !== 'undefined' && window.location ? window.location.pathname || '/' : '/')
+  const title =
+    overrides?.title?.trim() ||
+    (typeof document !== 'undefined' && typeof document.title === 'string' ? document.title.trim() : '')
+  return formatBiuContextSnippet({
+    route,
+    title,
+    workspaceId: overrides?.workspaceId,
+    recordPath: overrides?.recordPath,
+    text: overrides?.text,
+  })
 }
 
 export async function destroyTerminalSessionRemote(sessionId: string): Promise<void> {

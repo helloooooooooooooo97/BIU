@@ -10,6 +10,8 @@ export const enUS = {
   'toolbar.renamePlaceholder': 'Enter terminal name',
   'toolbar.launchCli': 'Launch CLI',
   'toolbar.launchCliTitle': 'Launch local CLI in a new terminal tab',
+  'toolbar.injectContext': 'Context',
+  'toolbar.injectContextTitle': 'Insert current BIU page context into terminal',
   'toolbar.runHere': 'Run here',
   'toolbar.clear': 'Clear',
   'toolbar.restart': 'Restart terminal',

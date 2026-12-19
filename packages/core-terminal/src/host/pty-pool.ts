@@ -1,15 +1,25 @@
 import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, readdirSync } from 'node:fs'
+import { chmodSync, existsSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { IPty, IPtyForkOptions } from 'node-pty'
 import {
+  augmentClaudeCommandWithMcpConfig,
   findTerminalCliLauncher,
+  isClaudeCliId,
+  isInteractiveClaudeCommand,
   type CreateTerminalSessionRequest,
   type RestartTerminalSessionRequest,
   type TerminalSessionSummary,
 } from '../shared/index.ts'
-import { buildTerminalEnv, resolveDefaultShell, resolveSafeCwd } from './shell-env.ts'
+import {
+  buildBiuMcpEnv,
+  buildTerminalEnv,
+  resolveDefaultShell,
+  resolveSafeCwd,
+  type TerminalMcpEndpoint,
+} from './shell-env.ts'
 
 export type TerminalEvent =
   | { type: 'output'; data: string }
@@ -20,11 +30,17 @@ export type TerminalListener = (event: TerminalEvent) => void
 
 export type PtySpawnFn = (file: string, args: string[], options: IPtyForkOptions) => IPty
 
+export interface TerminalSessionSpawnExtras {
+  extraEnv?: Record<string, string>
+  mcpEndpoint?: TerminalMcpEndpoint | null
+}
+
 export interface TerminalPtyPoolOptions {
   maxSessions?: number
   maxReplayBytes?: number
   spawnFn?: PtySpawnFn
   initialCommandDelayMs?: number
+  extraEnv?: Record<string, string>
 }
 
 const DEFAULT_MAX_SESSIONS = 20
@@ -102,6 +118,44 @@ function extractOscTitle(chunk: string): string | null {
   return latest
 }
 
+function writeSessionMcpConfigFile(sessionId: string, endpoint: TerminalMcpEndpoint): string {
+  const safeId = sessionId.replace(/[^a-zA-Z0-9._-]/g, '_') || 'session'
+  const filePath = join(tmpdir(), `biu-terminal-mcp-${safeId}.json`)
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${endpoint.token}`,
+  }
+  const wsId = endpoint.workspaceId?.trim()
+  if (wsId) {
+    headers['X-Biu-Workspace-Id'] = wsId
+  }
+  const payload = {
+    mcpServers: {
+      biu: {
+        type: 'http',
+        url: endpoint.url,
+        headers,
+      },
+    },
+  }
+  writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+  if (process.platform !== 'win32') {
+    try {
+      chmodSync(filePath, 0o600)
+    } catch {
+      /* ignore */
+    }
+  }
+  return filePath
+}
+
+function removeFileQuietly(filePath: string): void {
+  try {
+    unlinkSync(filePath)
+  } catch {
+    /* ignore */
+  }
+}
+
 interface InternalSession {
   id: string
   title: string
@@ -121,6 +175,7 @@ interface InternalSession {
   listeners: Set<TerminalListener>
   pendingCommandTimer: ReturnType<typeof setTimeout> | null
   pendingCommandText: string | null
+  mcpConfigPath: string | null
   dataDisposable: { dispose(): void }
   exitDisposable: { dispose(): void }
 }
@@ -131,12 +186,14 @@ export class TerminalPtyPool {
   readonly maxReplayBytes: number
   private readonly spawnFn: PtySpawnFn
   private readonly initialCommandDelayMs: number
+  private readonly defaultExtraEnv?: Record<string, string>
 
   constructor(options?: TerminalPtyPoolOptions) {
     this.maxSessions = options?.maxSessions ?? DEFAULT_MAX_SESSIONS
     this.maxReplayBytes = options?.maxReplayBytes ?? DEFAULT_MAX_REPLAY_BYTES
     this.spawnFn = options?.spawnFn ?? getDefaultPtySpawn()
     this.initialCommandDelayMs = options?.initialCommandDelayMs ?? DEFAULT_INITIAL_COMMAND_DELAY_MS
+    this.defaultExtraEnv = options?.extraEnv
   }
 
   get activeCount(): number {
@@ -152,7 +209,10 @@ export class TerminalPtyPool {
     return session ? this.toSummary(session) : null
   }
 
-  createOrGet(req: CreateTerminalSessionRequest = {}): TerminalSessionSummary {
+  createOrGet(
+    req: CreateTerminalSessionRequest = {},
+    extras?: TerminalSessionSpawnExtras,
+  ): TerminalSessionSummary {
     const id = sanitizeId(req.id)
     const existing = this.sessions.get(id)
     if (existing) {
@@ -179,6 +239,8 @@ export class TerminalPtyPool {
       titleLocked: req.titleLocked,
       cliId: req.cliId,
       initialCommand: req.initialCommand,
+      extraEnv: extras?.extraEnv,
+      mcpEndpoint: extras?.mcpEndpoint,
     })
     this.sessions.set(id, session)
     return this.toSummary(session)
@@ -240,7 +302,11 @@ export class TerminalPtyPool {
     return this.toSummary(session)
   }
 
-  restart(id: string, opts: RestartTerminalSessionRequest = {}): TerminalSessionSummary | null {
+  restart(
+    id: string,
+    opts: RestartTerminalSessionRequest = {},
+    extras?: TerminalSessionSpawnExtras,
+  ): TerminalSessionSummary | null {
     const prev = this.sessions.get(id)
     if (!prev) return null
     const listeners = new Set(prev.listeners)
@@ -255,6 +321,8 @@ export class TerminalPtyPool {
       cliId: opts.cliId !== undefined ? opts.cliId : prev.cliId,
       initialCommand: opts.initialCommand,
       listeners,
+      extraEnv: extras?.extraEnv,
+      mcpEndpoint: extras?.mcpEndpoint,
     })
     this.sessions.set(id, next)
     return this.toSummary(next)
@@ -309,27 +377,61 @@ export class TerminalPtyPool {
       cliId?: string
       initialCommand?: string
       listeners?: Set<TerminalListener>
+      extraEnv?: Record<string, string>
+      mcpEndpoint?: TerminalMcpEndpoint | null
     },
   ): InternalSession {
     const shellCmd = resolveDefaultShell()
     const cwd = resolveSafeCwd(opts.cwd)
     const cols = clampCols(opts.cols)
     const rows = clampRows(opts.rows)
-    const env = buildTerminalEnv()
-
-    const ptyProc = this.spawnFn(shellCmd.file, shellCmd.args, {
-      name: 'xterm-256color',
-      cols,
-      rows,
-      cwd,
-      env,
-    })
-
     const cliLauncher = findTerminalCliLauncher(opts.cliId)
+    const effectiveCliId = cliLauncher?.id ?? (opts.cliId?.trim() || undefined)
+    const validMcpEndpoint =
+      opts.mcpEndpoint?.url?.trim() && opts.mcpEndpoint?.token?.trim()
+        ? {
+            url: opts.mcpEndpoint.url.trim(),
+            token: opts.mcpEndpoint.token.trim(),
+            workspaceId: opts.mcpEndpoint.workspaceId?.trim() || undefined,
+          }
+        : null
+
+    let pendingCommand = opts.initialCommand?.trim() || null
+    let mcpConfigPath: string | null = null
+
+    if (validMcpEndpoint && isClaudeCliId(effectiveCliId) && isInteractiveClaudeCommand(pendingCommand)) {
+      try {
+        mcpConfigPath = writeSessionMcpConfigFile(id, validMcpEndpoint)
+        pendingCommand = augmentClaudeCommandWithMcpConfig(pendingCommand!, mcpConfigPath)
+      } catch {
+        mcpConfigPath = null
+      }
+    }
+
+    const mergedExtraEnv: Record<string, string> = {
+      ...this.defaultExtraEnv,
+      ...buildBiuMcpEnv(validMcpEndpoint, mcpConfigPath),
+      ...opts.extraEnv,
+    }
+    const env = buildTerminalEnv(Object.keys(mergedExtraEnv).length > 0 ? mergedExtraEnv : undefined)
+
+    let ptyProc: IPty
+    try {
+      ptyProc = this.spawnFn(shellCmd.file, shellCmd.args, {
+        name: 'xterm-256color',
+        cols,
+        rows,
+        cwd,
+        env,
+      })
+    } catch (err) {
+      if (mcpConfigPath) removeFileQuietly(mcpConfigPath)
+      throw err
+    }
+
     const defaultTitle = opts.title?.trim() || cliLauncher?.label || shellCmd.name || 'Terminal'
     const titleLocked = opts.titleLocked ?? Boolean(opts.title?.trim() || cliLauncher)
     const now = Date.now()
-    const pendingCommand = opts.initialCommand?.trim() || null
 
     const session: InternalSession = {
       id,
@@ -337,7 +439,7 @@ export class TerminalPtyPool {
       titleLocked,
       cwd,
       shell: shellCmd.file,
-      cliId: cliLauncher?.id ?? (opts.cliId?.trim() || undefined),
+      cliId: effectiveCliId,
       cols,
       rows,
       createdAt: now,
@@ -349,6 +451,7 @@ export class TerminalPtyPool {
       listeners: opts.listeners ?? new Set(),
       pendingCommandTimer: null,
       pendingCommandText: pendingCommand,
+      mcpConfigPath,
       dataDisposable: { dispose() {} },
       exitDisposable: { dispose() {} },
     }
@@ -442,6 +545,10 @@ export class TerminalPtyPool {
       session.pendingCommandTimer = null
     }
     session.pendingCommandText = null
+    if (session.mcpConfigPath) {
+      removeFileQuietly(session.mcpConfigPath)
+      session.mcpConfigPath = null
+    }
     try {
       session.dataDisposable.dispose()
     } catch {

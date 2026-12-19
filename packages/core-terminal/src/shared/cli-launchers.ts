@@ -70,6 +70,30 @@ export function findTerminalCliLauncher(id?: string | null): TerminalCliLauncher
   return TERMINAL_CLI_LAUNCHERS.find((item) => item.id === key)
 }
 
+export function isClaudeCliId(cliId?: string | null): boolean {
+  const key = String(cliId ?? '').trim().toLowerCase()
+  return key === 'claude' || key === 'claude-code'
+}
+
+export function isInteractiveClaudeCommand(command?: string | null): boolean {
+  const trimmed = String(command ?? '').trim()
+  if (!trimmed) return false
+  return /^claude(?:\s|$)/.test(trimmed)
+}
+
+export function augmentClaudeCommandWithMcpConfig(command: string, configPath?: string | null): string {
+  const trimmed = command.trim()
+  const path = String(configPath ?? '').trim()
+  if (!trimmed || !path || !isInteractiveClaudeCommand(trimmed)) {
+    return trimmed
+  }
+  if (/(?:^|\s)--mcp-config(?:=|\s|$)/.test(trimmed)) {
+    return trimmed
+  }
+  const escapedPath = path.replace(/(["\\$`])/g, '\\$1')
+  return `${trimmed} --mcp-config "${escapedPath}"`
+}
+
 export function resolveTerminalLaunchCommand(
   cliId?: string | null,
   mode: 'shell' | 'interactive' | 'install' = 'shell',

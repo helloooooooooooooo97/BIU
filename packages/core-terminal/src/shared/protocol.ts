@@ -51,6 +51,7 @@ export interface CreateTerminalSessionRequest {
   titleLocked?: boolean
   cliId?: string
   initialCommand?: string
+  workspaceId?: string
 }
 
 export interface UpdateTerminalSessionRequest {
@@ -64,6 +65,70 @@ export interface RestartTerminalSessionRequest {
   rows?: number
   initialCommand?: string
   cliId?: string
+  workspaceId?: string
+}
+
+export interface BiuRouteContext {
+  route: string
+  workspaceId?: string
+  recordPath?: string
+}
+
+export interface BiuContextSnippetInput {
+  route?: string
+  title?: string
+  workspaceId?: string
+  recordPath?: string
+  text?: string
+}
+
+export function parseBiuRouteContext(pathname: string): BiuRouteContext {
+  const cleanRoute = (pathname || '/').split('?')[0]?.split('#')[0]?.trim() || '/'
+  let rest = cleanRoute
+  let workspaceId: string | undefined
+
+  const wsMatch = /^\/w\/([^/]+)(\/.*)?$/.exec(rest)
+  if (wsMatch) {
+    try {
+      workspaceId = decodeURIComponent(wsMatch[1] ?? '').trim() || undefined
+    } catch {
+      workspaceId = (wsMatch[1] ?? '').trim() || undefined
+    }
+    rest = wsMatch[2] || '/'
+  }
+
+  let recordPath: string | undefined
+  const recordMatch = /^\/([^/]+)\/record\/([^/]+)(?:\/|$)/.exec(rest)
+  if (recordMatch) {
+    try {
+      const col = decodeURIComponent(recordMatch[1] ?? '').trim()
+      const recId = decodeURIComponent(recordMatch[2] ?? '').trim()
+      if (col && recId) recordPath = `/${col}/${recId}`
+    } catch {
+      const col = (recordMatch[1] ?? '').trim()
+      const recId = (recordMatch[2] ?? '').trim()
+      if (col && recId) recordPath = `/${col}/${recId}`
+    }
+  }
+
+  return { route: cleanRoute, workspaceId, recordPath }
+}
+
+export function formatBiuContextSnippet(input: BiuContextSnippetInput): string {
+  const direct = input.text?.trim()
+  if (direct) return direct
+
+  const parsed = parseBiuRouteContext(input.route || '/')
+  const workspaceId = input.workspaceId?.trim() || parsed.workspaceId
+  const recordPath = input.recordPath?.trim() || parsed.recordPath
+  const title = input.title?.trim()
+
+  const parts: string[] = [`route: ${parsed.route}`]
+  if (workspaceId) parts.push(`workspace: ${workspaceId}`)
+  if (recordPath) parts.push(`record: ${recordPath}`)
+  if (title) parts.push(`title: ${title}`)
+
+  return `[BIU Context] ${parts.join(' | ')} `
 }
 
 export type TerminalClientFrame =
