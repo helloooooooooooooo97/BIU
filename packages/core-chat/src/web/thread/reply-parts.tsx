@@ -108,7 +108,7 @@ function renderReplyPartList({
     }
 
     if (part.kind === 'think') {
-      const partStreaming = Boolean(part.streaming)
+      const partStreaming = streaming && Boolean(part.streaming)
       elements.push(
         <div
           key={part.id}
@@ -128,7 +128,7 @@ function renderReplyPartList({
         </div>,
       )
     } else if (part.kind === 'assistant') {
-      const partStreaming = Boolean(part.streaming)
+      const partStreaming = streaming && Boolean(part.streaming)
       elements.push(
         <div
           key={part.id}

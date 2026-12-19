@@ -241,6 +241,24 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
     }
   }
 
+  function closeStreamingThink() {
+    if (reply && reply.streamingThinkId && reply.streamingThinkIdx >= 0) {
+      const current = reply.parts[reply.streamingThinkIdx]
+      if (current?.kind === 'think') reply.parts[reply.streamingThinkIdx] = { ...current, streaming: false }
+      reply.streamingThinkId = null
+      reply.streamingThinkIdx = -1
+    }
+  }
+
+  function closeStreamingAssistant() {
+    if (reply && reply.streamingId && reply.streamingIdx >= 0) {
+      const current = reply.parts[reply.streamingIdx]
+      if (current?.kind === 'assistant') reply.parts[reply.streamingIdx] = { ...current, streaming: false }
+      reply.streamingId = null
+      reply.streamingIdx = -1
+    }
+  }
+
   function ensureStepStat(step: number): ChatStepStat {
     const r = reply!
     const existing = r.steps.get(step)
@@ -303,6 +321,26 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
       currentStep = undefined
       stepStartTs = undefined
       return
+    }
+    if (finished) {
+      for (let i = 0; i < reply.parts.length; i += 1) {
+        const part = reply.parts[i]!
+        if (part.kind === 'tool') {
+          if (part.streaming || part.result?.streaming) {
+            reply.parts[i] = {
+              ...part,
+              ...(part.streaming ? { streaming: false } : {}),
+              ...(part.result?.streaming ? { result: { ...part.result, streaming: false } } : {}),
+            }
+          }
+        } else if (part.streaming) {
+          reply.parts[i] = { ...part, streaming: false }
+        }
+      }
+      reply.streamingId = null
+      reply.streamingIdx = -1
+      reply.streamingThinkId = null
+      reply.streamingThinkIdx = -1
     }
     const lastSeq = endSeq != null ? Math.max(reply.lastSeq, endSeq) : reply.lastSeq
     // 兜底：当前 step 若恰好没有 step/end（回合就直接结束），用 flush 时间补算耗时
@@ -369,6 +407,8 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
       currentStep = undefined
       stepStartTs = undefined
     } else if (event.type === 'step/start') {
+      closeStreamingThink()
+      closeStreamingAssistant()
       currentStep = event.step
       stepStartTs = event.ts
       const r = ensureReply(event.seq)
@@ -376,6 +416,8 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
       ensureStepStat(event.step)
     } else if (event.type === 'step/end') {
       touchReplySeq(event.seq)
+      closeStreamingThink()
+      closeStreamingAssistant()
       clearPendingAssistant()
       if (currentStep === event.step) {
         recordStepDuration(event.step, event.ts)
@@ -398,6 +440,7 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
       const r = ensureReply(event.seq)
       const chunkText = typeof event.text === 'string' ? event.text : ''
       if (event.channel === 'reasoning') {
+        closeStreamingAssistant()
         if (r.streamingThinkId && r.streamingThinkIdx >= 0) {
           const current = r.parts[r.streamingThinkIdx]
           if (current?.kind === 'think') {

@@ -17,7 +17,7 @@ export function compactSessionEvents(events: SessionEvent[]): SessionEvent[] {
   for (const event of events) {
     if (event.type === 'assistant/chunk') {
       const prev = coalesced.at(-1)
-      if (prev?.type === 'assistant/chunk') {
+      if (prev?.type === 'assistant/chunk' && (prev.channel === 'reasoning') === (event.channel === 'reasoning')) {
         coalesced[coalesced.length - 1] = {
           ...prev,
           text: prev.text + event.text,
@@ -32,7 +32,7 @@ export function compactSessionEvents(events: SessionEvent[]): SessionEvent[] {
   for (let i = 0; i < coalesced.length; i++) {
     const event = coalesced[i]!
     const next = coalesced[i + 1]
-    if (event.type === 'assistant/chunk' && next?.type === 'assistant/message') continue
+    if (event.type === 'assistant/chunk' && event.channel !== 'reasoning' && next?.type === 'assistant/message') continue
     out.push(event)
   }
   return out

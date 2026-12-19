@@ -8,6 +8,7 @@ import {
   latestPersistedSessionSeq,
   mergeIncrementalSessionEvents,
   pendingInspectorPatch,
+  turnInProgress,
   type ConversationView,
   type SessionCacheEntry,
   type SessionListItem,
@@ -186,10 +187,23 @@ export class SessionThreadLoader {
       if (isIncremental) {
         const current = this.host.getState()
         const deltaEvents = rawEvents.length ? compactSessionEvents(rawEvents) : []
-        const events = deltaEvents.length
+        let events = deltaEvents.length
           ? mergeIncrementalSessionEvents(current.events, deltaEvents)
           : current.events
-        const nodes = deltaEvents.length ? this.host.buildNodes(events) : current.nodes
+        let prunedStaleTransient = false
+        if (!deltaEvents.length && body.busy === false && !turnInProgress(events)) {
+          const cleaned = events.filter(
+            (item) =>
+              !(item.type === 'assistant/chunk' && item.seq < 0) &&
+              !(item.type === 'tool/call' && item.partial),
+          )
+          if (cleaned.length !== events.length) {
+            events = cleaned
+            prunedStaleTransient = true
+          }
+        }
+        const eventsChanged = deltaEvents.length > 0 || prunedStaleTransient
+        const nodes = eventsChanged ? this.host.buildNodes(events) : current.nodes
         const hasMoreOlder = typeof body.hasMore === 'boolean' ? body.hasMore : current.hasMoreOlder
         const totalTurns = typeof body.totalTurns === 'number' ? body.totalTurns : current.totalTurns
         const project = body.project !== undefined ? body.project : current.project
@@ -201,7 +215,7 @@ export class SessionThreadLoader {
           totalTurns,
         })
         const busyPatch = this.host.reconcileBusyFromDetail(agentId, body, events)
-        if (!deltaEvents.length) {
+        if (!eventsChanged) {
           this.host.replace({
             ...(project !== current.project ? { project } : {}),
             ...(totalTurns !== current.totalTurns ? { totalTurns } : {}),
