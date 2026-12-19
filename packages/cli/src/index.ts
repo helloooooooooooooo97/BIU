@@ -1,0 +1,199 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { ArgError, flagBool, flagString, parseArgs, type ParsedArgs } from './args.ts'
+import { BiuConnectionError, BiuHttpError } from './client.ts'
+import { createContext } from './context.ts'
+import { processIO, writeLine, type CliIO } from './io.ts'
+import { cmdAcp } from './commands/acp.ts'
+import { cmdAgents, cmdAttach, cmdPrompt } from './commands/agent.ts'
+import { cmdAction, cmdContent, cmdCreate, cmdDelete, cmdList, cmdRead, cmdStat, cmdUpdate } from './commands/db.ts'
+import { cmdDoctor, cmdLogin, cmdLogout } from './commands/system.ts'
+
+export function cliVersion(): string {
+  try {
+    const pkgPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json')
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: string }
+    return pkg.version ?? '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+}
+
+export const HELP = `biu — BIU CLI: your BIU workspace and agents from the terminal
+
+Usage
+  biu                              attach to the latest agent (TTY) or run piped stdin as a prompt
+  biu -p "<prompt>" [options]      one-shot headless prompt (stdin is appended when piped)
+  biu <command> [args] [options]
+
+Agent plane
+  agents                           list agents
+  attach [agentId]                 interactive session over /ws (/status /compact /clear /new /exit)
+  -p, --print [prompt]             headless prompt
+      -a, --agent <id>             target agent (default: create a new BIU agent)
+      -c, --continue               reuse the most recently active agent
+      -m, --model <model>          set the agent model before running
+      -o, --output-format <fmt>    text | json | stream-json
+
+Data plane
+  ls [path]                        list collections (/) or records (/pages)
+      -q, --query <text>  -n, --limit <n>  --offset <n>  -t, --tag <tagId>
+      --filter <json>  --sort <field>  --dir asc|desc  --view <viewId>  --columns a,b
+  stat <path>                      schema, caps and counts
+  read <path>                      read one record (e.g. /pages/<id>)
+  content <path>                   print the Markdown body
+      --set <text> | --file <file> | --stdin    overwrite the body   --raw  print verbatim
+  create <collection>              create a record: --title  --set k=v...  --tag <id>...  --data <json>
+                                   body from --file <file> or --stdin
+  update <path>                    patch fields: --set k=v...  --tag <id>...  --title  --data <json>
+  delete|rm <path> [--purge]       move to trash (or purge)
+  action <path> <action>           run a record action: --set k=v...  --data <json>
+
+Protocol plane
+  acp                              Agent Client Protocol server on stdio (for Zed, Neovim, JetBrains…)
+
+Setup
+  login [--host <url>] [--token <t> | --email <e> [--password <p>]] [--workspace <id>]
+  logout                           forget the stored token
+  doctor                           check config, host, auth, agents API and /ws
+
+Global options
+  -H, --host <url>       BIU host (env BIU_HOST_URL / BIU_URL, default http://127.0.0.1:3141)
+      --token <token>    session token (env BIU_TOKEN)
+  -w, --workspace <id>   workspace id (env BIU_WORKSPACE_ID)
+      --json             machine-readable output
+  -h, --help             show help
+  -v, --version          show version
+
+Config is resolved as flags > env > ~/.biu/cli.json (written by \`biu login\`, mode 0600) > defaults.
+`
+
+const COMMAND_ALIASES: Record<string, string> = {
+  list: 'ls',
+  cat: 'read',
+  get: 'read',
+  new: 'create',
+  rm: 'delete',
+  del: 'delete',
+  remove: 'delete',
+  sessions: 'agents',
+  chat: 'attach',
+}
+
+const KNOWN_COMMANDS = new Set([
+  'ls',
+  'stat',
+  'read',
+  'content',
+  'create',
+  'update',
+  'delete',
+  'action',
+  'agents',
+  'attach',
+  'acp',
+  'login',
+  'logout',
+  'doctor',
+  'help',
+  'version',
+  'prompt',
+])
+
+export async function run(argv: string[], io: CliIO): Promise<number> {
+  let args: ParsedArgs
+  try {
+    args = parseArgs(argv)
+  } catch (error) {
+    writeLine(io.stderr, `biu: ${(error as Error).message}`)
+    return 2
+  }
+  const rawCommand = args.positionals[0]
+  const command = rawCommand ? (COMMAND_ALIASES[rawCommand] ?? rawCommand) : ''
+  const promptFlag = flagString(args, 'print')
+
+  if (flagBool(args, 'version') || command === 'version') {
+    writeLine(io.stdout, cliVersion())
+    return 0
+  }
+  if (flagBool(args, 'help') || command === 'help') {
+    io.stdout.write(HELP)
+    return 0
+  }
+  if (args.unknown.length) {
+    writeLine(io.stderr, `biu: unknown option ${args.unknown.join(', ')} (see \`biu --help\`)`)
+    return 2
+  }
+  if (command && !KNOWN_COMMANDS.has(command) && promptFlag === undefined) {
+    writeLine(io.stderr, `biu: unknown command "${rawCommand}" (see \`biu --help\`)`)
+    return 2
+  }
+
+  const ctx = createContext(io, args)
+  try {
+    if (promptFlag !== undefined || command === 'prompt') {
+      const positionals = command === 'prompt' ? args.positionals.slice(1) : args.positionals
+      const inline = [promptFlag ?? '', ...positionals].filter(Boolean).join(' ')
+      return await cmdPrompt(ctx, inline)
+    }
+    switch (command) {
+      case '':
+        if (io.stdinIsPiped) return await cmdPrompt(ctx, '')
+        if (io.stdinIsTTY) return await cmdAttach(ctx)
+        io.stdout.write(HELP)
+        return 0
+      case 'ls':
+        return await cmdList(ctx)
+      case 'stat':
+        return await cmdStat(ctx)
+      case 'read':
+        return await cmdRead(ctx)
+      case 'content':
+        return await cmdContent(ctx)
+      case 'create':
+        return await cmdCreate(ctx)
+      case 'update':
+        return await cmdUpdate(ctx)
+      case 'delete':
+        return await cmdDelete(ctx)
+      case 'action':
+        return await cmdAction(ctx)
+      case 'agents':
+        return await cmdAgents(ctx)
+      case 'attach':
+        return await cmdAttach(ctx, args.positionals[1])
+      case 'acp':
+        return await cmdAcp(ctx, cliVersion())
+      case 'login':
+        return await cmdLogin(ctx)
+      case 'logout':
+        return await cmdLogout(ctx)
+      case 'doctor':
+        return await cmdDoctor(ctx)
+      default:
+        io.stdout.write(HELP)
+        return 2
+    }
+  } catch (error) {
+    if (error instanceof ArgError) {
+      writeLine(io.stderr, `biu: ${error.message}`)
+      return 2
+    }
+    if (error instanceof BiuHttpError) {
+      writeLine(io.stderr, `biu: ${error.message}`)
+      if (error.status === 401) writeLine(io.stderr, 'hint: run `biu login` or pass --token')
+      return 1
+    }
+    if (error instanceof BiuConnectionError) {
+      writeLine(io.stderr, `biu: ${error.message}`)
+      return 1
+    }
+    writeLine(io.stderr, `biu: ${error instanceof Error ? error.message : String(error)}`)
+    return 1
+  }
+}
+
+export function main(argv: string[] = process.argv.slice(2)): Promise<number> {
+  return run(argv, processIO())
+}

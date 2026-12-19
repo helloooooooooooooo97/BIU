@@ -1,0 +1,28 @@
+{
+  "name": "@biu/cli",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "BIU CLI：在终端里读写 BIU 数据、驱动 BIU 智能体，并以 ACP 协议对接任意编辑器",
+  "bin": {
+    "biu": "./bin/biu.mjs"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "src"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node20 --external:ws --outfile=dist/index.js"
+  },
+  "peerDependencies": {
+    "ws": "^8.18.3"
+  }
+}

@@ -12,6 +12,9 @@
   "description": "BIU：一切即插件，页面即服务，人与智能体共享结构化工作区。基于 Cordis，事件流驱动，一切可溯源。",
   "type": "module",
   "main": "electron/out/main.js",
+  "bin": {
+    "biu": "./packages/cli/bin/biu.mjs"
+  },
   "workspaces": [
     "packages/*",
     "electron/host-runtime"
@@ -34,6 +37,7 @@
     "check:compiler": "node scripts/check-react-compiler.mjs --all",
     "check:compiler:hot": "node scripts/check-react-compiler.mjs",
     "build:site": "vite build --config vite.site.config.ts",
+    "build:cli": "esbuild packages/cli/src/index.ts --bundle --platform=node --format=esm --target=node20 --external:ws --outfile=packages/cli/dist/index.js",
     "preview:site": "vite preview --config vite.site.config.ts",
     "start": "PORT=3141 HTTP_HOST=0.0.0.0 BIU_HOME=.cloud-data node scripts/run-cloud-host.mjs",
     "start:cloud-api": "BIU_ONLINE=1 BIU_PROFILE=cloud-api PORT=3141 HTTP_HOST=0.0.0.0 BIU_HOME=.cloud-data node scripts/run-cloud-host.mjs",
