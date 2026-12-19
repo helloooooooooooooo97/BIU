@@ -27,6 +27,7 @@ export interface TerminalCanvasProps {
   initialTitleLocked?: boolean
   cliId?: string
   cwd?: string
+  agentId?: string
   consumeInitialCommand: () => string | undefined
   onStateChange: (state: TerminalConnectionState, exitCode?: number) => void
   onSessionMeta: (session: TerminalSessionSummary) => void
@@ -47,6 +48,7 @@ interface TerminalInitMeta {
   initialTitleLocked?: boolean
   cliId?: string
   cwd?: string
+  agentId?: string
 }
 
 interface MountedTerminalHandle {
@@ -222,6 +224,7 @@ function mountTerminalRuntime(
         title: meta.initialTitle,
         titleLocked: meta.initialTitleLocked,
         cliId: meta.cliId,
+        agentId: meta.agentId,
         initialCommand,
       }
       try {
@@ -342,6 +345,7 @@ function mountTerminalRuntime(
             rows: term.rows || 30,
             cwd: initMetaRef.current.cwd,
             cliId: initMetaRef.current.cliId,
+            agentId: initMetaRef.current.agentId,
           }),
         },
       )
@@ -425,6 +429,7 @@ export function TerminalCanvas({
   initialTitleLocked,
   cliId,
   cwd,
+  agentId,
   consumeInitialCommand,
   onStateChange,
   onSessionMeta,
@@ -440,7 +445,7 @@ export function TerminalCanvas({
     onRemoteTitle,
     onRegisterControls,
   })
-  const initMetaRef = useRef<TerminalInitMeta>({ initialTitle, initialTitleLocked, cliId, cwd })
+  const initMetaRef = useRef<TerminalInitMeta>({ initialTitle, initialTitleLocked, cliId, cwd, agentId })
 
   useEffect(() => {
     callbacksRef.current = {
@@ -453,8 +458,8 @@ export function TerminalCanvas({
   })
 
   useEffect(() => {
-    initMetaRef.current = { initialTitle, initialTitleLocked, cliId, cwd }
-  }, [initialTitle, initialTitleLocked, cliId, cwd])
+    initMetaRef.current = { initialTitle, initialTitleLocked, cliId, cwd, agentId }
+  }, [initialTitle, initialTitleLocked, cliId, cwd, agentId])
 
   useEffect(() => {
     const container = hostRef.current

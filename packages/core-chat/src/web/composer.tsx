@@ -710,14 +710,17 @@ const ChatComposerCore = memo(function ChatComposerCore({
                     onToggleApprovalMode={() => void toggleApprovalMode()}
                     projectPath={activeSession?.project?.path?.trim() || undefined}
                     agentId={agentId}
-                    onOpenCliTerminal={(cliId, mode, title, initialCommand) => {
+                    onOpenCliTerminal={(cliId, mode, title, initialCommand, targetAgentId) => {
                       setModelOpen(false)
+                      const resolvedAgentId =
+                        mode === 'interactive' ? (targetAgentId ?? agentId)?.trim() || undefined : undefined
                       emitAppEvent('biu:open-terminal-tab', {
                         cliId,
                         mode,
                         cwd: activeSession?.project?.path?.trim() || undefined,
                         title,
                         initialCommand,
+                        ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
                       })
                     }}
                     onMode={(next) => void patchModelMode(next)}

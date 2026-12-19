@@ -50,6 +50,7 @@ export interface CreateTerminalSessionRequest {
   title?: string
   titleLocked?: boolean
   cliId?: string
+  agentId?: string
   initialCommand?: string
   workspaceId?: string
 }
@@ -65,6 +66,7 @@ export interface RestartTerminalSessionRequest {
   rows?: number
   initialCommand?: string
   cliId?: string
+  agentId?: string
   workspaceId?: string
 }
 

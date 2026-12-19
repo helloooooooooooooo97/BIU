@@ -57,6 +57,7 @@ export function openTerminalWorkbenchTab(detail?: OpenTerminalTabEventDetail): s
     titleLocked: Boolean(detail?.title?.trim() || launcher),
     cliId: launcher?.id,
     cwd: detail?.cwd?.trim() || undefined,
+    agentId: mode === 'interactive' ? detail?.agentId?.trim() || undefined : undefined,
     pendingCommand: command,
   })
   reportTerminalCaption(paneId, fallbackTitle, launcher?.id)

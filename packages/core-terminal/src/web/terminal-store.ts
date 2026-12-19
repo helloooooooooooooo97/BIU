@@ -17,6 +17,7 @@ export interface TerminalPaneMeta {
   titleLocked: boolean
   cliId?: string
   cwd?: string
+  agentId?: string
   /** 仅内存中一次性消费，不持久化到 localStorage，防止刷新页面重复执行安装或启动命令 */
   pendingCommand?: string
   updatedAt: number
@@ -29,6 +30,7 @@ interface PersistedTerminalPaneMeta {
   titleLocked: boolean
   cliId?: string
   cwd?: string
+  agentId?: string
   updatedAt: number
 }
 
@@ -48,6 +50,7 @@ function loadPersistedPanes(): Map<string, TerminalPaneMeta> {
       titleLocked: Boolean(item.titleLocked),
       cliId: typeof item.cliId === 'string' && item.cliId.trim() ? item.cliId.trim() : undefined,
       cwd: typeof item.cwd === 'string' && item.cwd.trim() ? item.cwd.trim() : undefined,
+      agentId: typeof item.agentId === 'string' && item.agentId.trim() ? item.agentId.trim() : undefined,
       updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now(),
     })
   }
@@ -91,6 +94,7 @@ export function upsertTerminalPaneMeta(
     titleLocked: patch.titleLocked !== undefined ? patch.titleLocked : (existing?.titleLocked ?? false),
     cliId: patch.cliId !== undefined ? patch.cliId || undefined : existing?.cliId,
     cwd: patch.cwd !== undefined ? patch.cwd || undefined : existing?.cwd,
+    agentId: patch.agentId !== undefined ? patch.agentId.trim() || undefined : existing?.agentId,
     pendingCommand: patch.pendingCommand !== undefined ? patch.pendingCommand : existing?.pendingCommand,
     updatedAt: Date.now(),
   }

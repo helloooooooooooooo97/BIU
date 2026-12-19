@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import type { IPty, IPtyForkOptions } from 'node-pty'
 import {
   augmentClaudeCommandWithMcpConfig,
+  augmentCliCommandWithResume,
   findTerminalCliLauncher,
   isClaudeCliId,
   isInteractiveClaudeCommand,
@@ -32,11 +33,18 @@ export type TerminalListener = (event: TerminalEvent) => void
 
 export type PtySpawnFn = (file: string, args: string[], options: IPtyForkOptions) => IPty
 
+export interface TerminalAgentResumeExtras {
+  agentId?: string
+  remoteSessionId?: string
+  handoffText?: string
+}
+
 export interface TerminalSessionSpawnExtras {
   extraEnv?: Record<string, string>
   mcpEndpoint?: TerminalMcpEndpoint | null
   /** BIU CLI target (`BIU_HOST_URL` / `BIU_TOKEN` / `BIU_WORKSPACE_ID`); injected into the PTY env only. */
   biuCli?: TerminalBiuCliTarget | null
+  agentResume?: TerminalAgentResumeExtras | null
 }
 
 export interface TerminalPtyPoolOptions {
@@ -152,6 +160,20 @@ function writeSessionMcpConfigFile(sessionId: string, endpoint: TerminalMcpEndpo
   return filePath
 }
 
+function writeSessionHandoffFile(sessionId: string, handoffText: string): string {
+  const safeId = sessionId.replace(/[^a-zA-Z0-9._-]/g, '_') || 'session'
+  const filePath = join(tmpdir(), `biu-terminal-handoff-${safeId}.md`)
+  writeFileSync(filePath, `${handoffText.trimEnd()}\n`, { encoding: 'utf8', mode: 0o600 })
+  if (process.platform !== 'win32') {
+    try {
+      chmodSync(filePath, 0o600)
+    } catch {
+      /* ignore */
+    }
+  }
+  return filePath
+}
+
 function removeFileQuietly(filePath: string): void {
   try {
     unlinkSync(filePath)
@@ -180,6 +202,7 @@ interface InternalSession {
   pendingCommandTimer: ReturnType<typeof setTimeout> | null
   pendingCommandText: string | null
   mcpConfigPath: string | null
+  handoffFilePath: string | null
   dataDisposable: { dispose(): void }
   exitDisposable: { dispose(): void }
 }
@@ -246,6 +269,7 @@ export class TerminalPtyPool {
       extraEnv: extras?.extraEnv,
       mcpEndpoint: extras?.mcpEndpoint,
       biuCli: extras?.biuCli,
+      agentResume: extras?.agentResume,
     })
     this.sessions.set(id, session)
     return this.toSummary(session)
@@ -329,6 +353,7 @@ export class TerminalPtyPool {
       extraEnv: extras?.extraEnv,
       mcpEndpoint: extras?.mcpEndpoint,
       biuCli: extras?.biuCli,
+      agentResume: extras?.agentResume,
     })
     this.sessions.set(id, next)
     return this.toSummary(next)
@@ -386,6 +411,7 @@ export class TerminalPtyPool {
       extraEnv?: Record<string, string>
       mcpEndpoint?: TerminalMcpEndpoint | null
       biuCli?: TerminalBiuCliTarget | null
+      agentResume?: TerminalAgentResumeExtras | null
     },
   ): InternalSession {
     const shellCmd = resolveDefaultShell()
@@ -405,6 +431,7 @@ export class TerminalPtyPool {
 
     let pendingCommand = opts.initialCommand?.trim() || null
     let mcpConfigPath: string | null = null
+    let handoffFilePath: string | null = null
 
     if (validMcpEndpoint && isClaudeCliId(effectiveCliId) && isInteractiveClaudeCommand(pendingCommand)) {
       try {
@@ -415,10 +442,35 @@ export class TerminalPtyPool {
       }
     }
 
+    if (opts.agentResume && pendingCommand) {
+      const handoffText = opts.agentResume.handoffText?.trim()
+      if (handoffText && isClaudeCliId(effectiveCliId) && isInteractiveClaudeCommand(pendingCommand)) {
+        try {
+          handoffFilePath = writeSessionHandoffFile(id, handoffText)
+        } catch {
+          handoffFilePath = null
+        }
+      }
+      pendingCommand = augmentCliCommandWithResume(pendingCommand, effectiveCliId, {
+        remoteSessionId: opts.agentResume.remoteSessionId,
+        handoffFilePath,
+      })
+    }
+
+    const agentResumeEnv: Record<string, string> = {}
+    const resumeAgentId = opts.agentResume?.agentId?.trim()
+    if (resumeAgentId) {
+      agentResumeEnv.BIU_AGENT_ID = resumeAgentId
+    }
+    if (handoffFilePath) {
+      agentResumeEnv.BIU_HANDOFF_FILE = handoffFilePath
+    }
+
     const mergedExtraEnv: Record<string, string> = {
       ...this.defaultExtraEnv,
       ...buildBiuMcpEnv(validMcpEndpoint, mcpConfigPath),
       ...buildBiuCliEnv(opts.biuCli),
+      ...agentResumeEnv,
       ...opts.extraEnv,
     }
     const env = buildTerminalEnv(Object.keys(mergedExtraEnv).length > 0 ? mergedExtraEnv : undefined)
@@ -434,6 +486,7 @@ export class TerminalPtyPool {
       })
     } catch (err) {
       if (mcpConfigPath) removeFileQuietly(mcpConfigPath)
+      if (handoffFilePath) removeFileQuietly(handoffFilePath)
       throw err
     }
 
@@ -460,6 +513,7 @@ export class TerminalPtyPool {
       pendingCommandTimer: null,
       pendingCommandText: pendingCommand,
       mcpConfigPath,
+      handoffFilePath,
       dataDisposable: { dispose() {} },
       exitDisposable: { dispose() {} },
     }
@@ -556,6 +610,10 @@ export class TerminalPtyPool {
     if (session.mcpConfigPath) {
       removeFileQuietly(session.mcpConfigPath)
       session.mcpConfigPath = null
+    }
+    if (session.handoffFilePath) {
+      removeFileQuietly(session.handoffFilePath)
+      session.handoffFilePath = null
     }
     try {
       session.dataDisposable.dispose()

@@ -1,10 +1,13 @@
 export {
   TERMINAL_CLI_LAUNCHERS,
   augmentClaudeCommandWithMcpConfig,
+  augmentCliCommandWithResume,
   findTerminalCliLauncher,
   isClaudeCliId,
   isInteractiveClaudeCommand,
+  isSafeCliSessionId,
   resolveTerminalLaunchCommand,
+  type AugmentCliCommandWithResumeOptions,
   type TerminalCliLauncher,
 } from './cli-launchers.ts'
 

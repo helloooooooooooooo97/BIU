@@ -89,6 +89,26 @@ export function isInteractiveClaudeCommand(command?: string | null): boolean {
   return /^claude(?:\s|$)/.test(trimmed)
 }
 
+const SAFE_CLI_SESSION_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
+const RESUME_FLAG_RE = /(?:^|\s)(?:--resume(?:=|\s|$)|-r(?:=|\s|$))/
+const APPEND_SYSTEM_PROMPT_FILE_FLAG_RE = /(?:^|\s)--append-system-prompt-file(?:=|\s|$)/
+const GEMINI_INTERACTIVE_RE = /^(?:gemini|npx\s+-y\s+@google\/gemini-cli)(?:\s|$)/
+const CODEX_INTERACTIVE_RE = /^codex(?:\s|$)/
+
+function escapeShellDoubleQuoted(value: string): string {
+  return value.replace(/(["\\$`])/g, '\\$1')
+}
+
+export function isSafeCliSessionId(id?: string | null): boolean {
+  const trimmed = String(id ?? '').trim()
+  return Boolean(trimmed) && SAFE_CLI_SESSION_ID_RE.test(trimmed)
+}
+
+export interface AugmentCliCommandWithResumeOptions {
+  remoteSessionId?: string | null
+  handoffFilePath?: string | null
+}
+
 export function augmentClaudeCommandWithMcpConfig(command: string, configPath?: string | null): string {
   const trimmed = command.trim()
   const path = String(configPath ?? '').trim()
@@ -98,8 +118,49 @@ export function augmentClaudeCommandWithMcpConfig(command: string, configPath?: 
   if (/(?:^|\s)--mcp-config(?:=|\s|$)/.test(trimmed)) {
     return trimmed
   }
-  const escapedPath = path.replace(/(["\\$`])/g, '\\$1')
+  const escapedPath = escapeShellDoubleQuoted(path)
   return `${trimmed} --mcp-config "${escapedPath}"`
+}
+
+export function augmentCliCommandWithResume(
+  command: string,
+  cliId?: string | null,
+  opts?: AugmentCliCommandWithResumeOptions,
+): string {
+  const trimmed = command.trim()
+  if (!trimmed) return trimmed
+
+  const normalizedCliId = String(cliId ?? '').trim().toLowerCase()
+  const rawRemoteId = String(opts?.remoteSessionId ?? '').trim()
+  const safeRemoteId = isSafeCliSessionId(rawRemoteId) ? rawRemoteId : ''
+  const handoffPath = String(opts?.handoffFilePath ?? '').trim()
+
+  if (isClaudeCliId(normalizedCliId) && isInteractiveClaudeCommand(trimmed)) {
+    let result = trimmed
+    if (safeRemoteId && !RESUME_FLAG_RE.test(result)) {
+      result = `${result} --resume "${escapeShellDoubleQuoted(safeRemoteId)}"`
+    }
+    if (handoffPath && !APPEND_SYSTEM_PROMPT_FILE_FLAG_RE.test(result)) {
+      result = `${result} --append-system-prompt-file "${escapeShellDoubleQuoted(handoffPath)}"`
+    }
+    return result
+  }
+
+  if (normalizedCliId === 'gemini' && GEMINI_INTERACTIVE_RE.test(trimmed)) {
+    if (safeRemoteId && !RESUME_FLAG_RE.test(trimmed)) {
+      return `${trimmed} --resume "${escapeShellDoubleQuoted(safeRemoteId)}"`
+    }
+    return trimmed
+  }
+
+  if (normalizedCliId === 'codex' && CODEX_INTERACTIVE_RE.test(trimmed)) {
+    if (safeRemoteId && !/\bresume\b/.test(trimmed)) {
+      return trimmed.replace(/^codex(?=\s|$)/, `codex resume "${escapeShellDoubleQuoted(safeRemoteId)}"`)
+    }
+    return trimmed
+  }
+
+  return trimmed
 }
 
 export function resolveTerminalLaunchCommand(

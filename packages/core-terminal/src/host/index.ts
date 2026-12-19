@@ -3,8 +3,10 @@ import type { Context } from 'cordis'
 import type { WebSocket } from 'ws'
 import '@biu/host-http'
 import { getAccountPort, getCloudBridgePort, getMcpPort } from '@biu/host-runtime/ports'
-import { runWithAccount } from '@biu/host-runtime/data-paths'
+import { currentAccountId, runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
+import { buildTerminalAgentHandoff } from '@biu/host-sessions/acp'
+import type { SessionConfig, SessionEvent } from '@biu/types/session'
 import {
   type CreateTerminalSessionRequest,
   type RestartTerminalSessionRequest,
@@ -13,12 +15,35 @@ import {
   type TerminalStatusResponse,
   type UpdateTerminalSessionRequest,
 } from '../shared/index.ts'
-import { resolveBiuCliTarget, resolveValidatedWorkspaceId, type BiuCliTargetDeps } from './biu-cli-target.ts'
-import { TerminalPtyPool, type TerminalPtyPoolOptions } from './pty-pool.ts'
+import {
+  requestBearerToken,
+  resolveBiuCliTarget,
+  resolveValidatedWorkspaceId,
+  type BiuCliTargetDeps,
+} from './biu-cli-target.ts'
+import {
+  TerminalPtyPool,
+  type TerminalAgentResumeExtras,
+  type TerminalPtyPoolOptions,
+  type TerminalSessionSpawnExtras,
+} from './pty-pool.ts'
 import { resolveDefaultShell, type TerminalBiuCliTarget, type TerminalMcpEndpoint } from './shell-env.ts'
 
 export const name = 'core-terminal'
 export const inject = ['http'] as const
+
+export interface TerminalAgentResumeInput {
+  agentId: string
+  cliId?: string
+  workspaceId?: string
+  mcpAttached: boolean
+  request: IncomingMessage
+}
+
+export interface TerminalAgentResumeResult {
+  remoteSessionId?: string
+  handoffText?: string
+}
 
 export interface CoreTerminalHostConfig extends TerminalPtyPoolOptions {
   /** 测试可覆盖桌面端能力判断 */
@@ -30,6 +55,16 @@ export interface CoreTerminalHostConfig extends TerminalPtyPoolOptions {
    * 关联云端空间 → desktop-cloud-link 中的云端 origin + 云端 token）。结果只注入 PTY env。
    */
   resolveBiuCliTarget?: (request: IncomingMessage, workspaceId?: string) => Promise<TerminalBiuCliTarget | null>
+  /** 可选：覆盖 Agent 会话恢复/交接上下文解析（默认通过 sessions 服务与 buildTerminalAgentHandoff 解析） */
+  resolveAgentResume?: (input: TerminalAgentResumeInput) => Promise<TerminalAgentResumeResult | null>
+}
+
+interface SessionsLookupService {
+  get?: (id: string) => Promise<{ config?: SessionConfig; events?: readonly SessionEvent[] } | undefined>
+}
+
+interface AgentLoopLookupService {
+  disposeAcpSession?: (agentId: string) => boolean | void
 }
 
 function sendWsFrame(socket: WebSocket, frame: TerminalServerFrame): void {
@@ -104,11 +139,91 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     }
   }
 
-  const resolveSpawnExtras = async (request: IncomingMessage, requestedWorkspaceId?: string) => {
+  const resolveRequestAccountId = async (request: IncomingMessage): Promise<string> => {
+    const scoped = currentAccountId().trim()
+    if (scoped) return scoped
+    const token = requestBearerToken(request)
+    const store = getAccountPort(ctx)?.store
+    if (!token || !store?.accountByTokenAsync) return ''
+    try {
+      return (await store.accountByTokenAsync(token))?.id?.trim() ?? ''
+    } catch {
+      return ''
+    }
+  }
+
+  const disposeActiveAcpSession = (agentId: string): void => {
+    try {
+      const agentLoop = (ctx as unknown as { get?: (name: string) => unknown }).get?.('agentLoop') as
+        | AgentLoopLookupService
+        | undefined
+      agentLoop?.disposeAcpSession?.(agentId)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const resolveAgentResume = async (
+    request: IncomingMessage,
+    agentId: string | undefined,
+    cliId: string | undefined,
+    workspaceId: string | undefined,
+    mcpAttached: boolean,
+  ): Promise<TerminalAgentResumeExtras | null> => {
+    const cleanAgentId = agentId?.trim()
+    const normalizedCliId = cliId?.trim().toLowerCase()
+    if (!cleanAgentId || normalizedCliId === 'biu') return null
+
+    let result: TerminalAgentResumeResult | null = null
+    try {
+      if (config?.resolveAgentResume) {
+        result =
+          (await config.resolveAgentResume({
+            agentId: cleanAgentId,
+            cliId,
+            workspaceId,
+            mcpAttached,
+            request,
+          })) ?? null
+      } else {
+        const sessions = (ctx as unknown as { get?: (name: string) => unknown }).get?.('sessions') as
+          | SessionsLookupService
+          | undefined
+        if (sessions?.get) {
+          const accountId = await resolveRequestAccountId(request)
+          const record = await runWithAccount(accountId, () =>
+            runWithRequestWorkspace(workspaceId ?? '', () => sessions.get!(cleanAgentId)),
+          )
+          result = buildTerminalAgentHandoff(record, cliId, { biuMcpAttached: mcpAttached })
+        }
+      }
+    } catch {
+      result = null
+    }
+
+    if (result?.remoteSessionId?.trim()) {
+      disposeActiveAcpSession(cleanAgentId)
+    }
+
+    return {
+      agentId: cleanAgentId,
+      ...(result?.remoteSessionId ? { remoteSessionId: result.remoteSessionId } : {}),
+      ...(result?.handoffText ? { handoffText: result.handoffText } : {}),
+    }
+  }
+
+  const resolveSpawnExtras = async (
+    request: IncomingMessage,
+    requestedWorkspaceId?: string,
+    agentId?: string,
+    cliId?: string,
+  ): Promise<TerminalSessionSpawnExtras> => {
     // Drop non-member / stale ids (e.g. a legacy "default") before they reach MCP or the PTY env.
     const workspaceId = await resolveValidatedWorkspaceId(request, requestedWorkspaceId, buildCliTargetDeps())
     const [mcpEndpoint, biuCli] = await Promise.all([resolveLocalMcpEndpoint(workspaceId), resolveCliTarget(request, workspaceId)])
-    return { mcpEndpoint, biuCli }
+    const mcpAttached = Boolean(mcpEndpoint?.url?.trim() && mcpEndpoint?.token?.trim())
+    const agentResume = await resolveAgentResume(request, agentId, cliId, workspaceId, mcpAttached)
+    return { mcpEndpoint, biuCli, agentResume }
   }
 
   const pool = new TerminalPtyPool(config)
@@ -167,7 +282,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       }
       try {
         const workspaceId = extractWorkspaceId(rc.req, body.workspaceId)
-        const session = pool.createOrGet(body, await resolveSpawnExtras(rc.req, workspaceId))
+        const session = pool.createOrGet(body, await resolveSpawnExtras(rc.req, workspaceId, body.agentId, body.cliId))
         rc.send(200, { session })
       } catch (err) {
         rc.send(500, {
@@ -233,7 +348,12 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       }
       try {
         const workspaceId = extractWorkspaceId(rc.req, body.workspaceId)
-        const restarted = pool.restart(id, body, await resolveSpawnExtras(rc.req, workspaceId))
+        const effectiveCliId = body.cliId !== undefined ? body.cliId : pool.get(id)?.cliId
+        const restarted = pool.restart(
+          id,
+          body,
+          await resolveSpawnExtras(rc.req, workspaceId, body.agentId, effectiveCliId),
+        )
         if (!restarted) {
           rc.send(404, { error: 'terminal_not_found' })
           return
@@ -327,6 +447,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
 export {
   TerminalPtyPool,
   ensureSpawnHelperExecutable,
+  type TerminalAgentResumeExtras,
   type TerminalSessionSpawnExtras,
 } from './pty-pool.ts'
 export { requestBearerToken, resolveBiuCliTarget, type BiuCliTargetDeps } from './biu-cli-target.ts'

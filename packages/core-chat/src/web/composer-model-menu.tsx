@@ -102,13 +102,14 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   onSelectAcpConfigOption?: (configId: string, value: string) => void
   onToggleApprovalMode?: () => void
   projectPath?: string
-  /** 当前会话 / 代理 ID；原生模式下用于 `biu attach <agentId>` */
+  /** 当前会话 / 代理 ID；原生模式下用于 `biu attach <agentId>`，交互式打开外部 CLI 时传给终端用于会话续聊 */
   agentId?: string | null
   onOpenCliTerminal?: (
     cliId: string | undefined,
     mode: 'shell' | 'interactive' | 'install',
     title?: string,
     initialCommand?: string,
+    agentId?: string,
   ) => void
 }) {
   const {
@@ -264,8 +265,9 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     title?: string,
     initialCommand?: string,
   ) {
+    const resolvedAgentId = openMode === 'interactive' ? agentId?.trim() || undefined : undefined
     if (onOpenCliTerminal) {
-      onOpenCliTerminal(cliId, openMode, title, initialCommand)
+      onOpenCliTerminal(cliId, openMode, title, initialCommand, resolvedAgentId)
       return
     }
     emitAppEvent('biu:open-terminal-tab', {
@@ -274,6 +276,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
       cwd: projectPath,
       title,
       initialCommand,
+      ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
     })
   }
 

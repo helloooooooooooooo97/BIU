@@ -7,12 +7,15 @@ import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import { getAccountPort, getMcpPort, type LocalMcpEndpointInfo } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import {
+  acpEngineSessionKey,
   formatLiveUiContext,
   isSameAcpEngine,
   isSessionCompactPoint,
+  parseAcpCommandLine,
   sessionCompactSummaryText,
   type ContentEditFile,
   type SessionAcpConfig,
+  type SessionConfig,
   type SessionEvent,
   type SessionEventBody,
   type SessionGoal,
@@ -20,6 +23,7 @@ import {
 import type { AgentRunner, AgentTurn, ClaimedInput, PreStepReq } from '@biu/types/agent-loop'
 import { currentPromptLocale, normalizePromptLocale, type PromptLocale } from '../agents/system-prompt.ts'
 import { runWithAgent } from '../session-scope.ts'
+import { buildAcpConfigFromPreset, findAcpPreset, inferAcpPreset } from './presets.ts'
 import {
   AcpStdioClient,
   pickAcpPermissionOption,
@@ -503,6 +507,156 @@ export function buildAcpHandoffPrefix(opts: {
   }
 
   return parts.join('\n\n')
+}
+
+export interface TerminalAgentHandoffResult {
+  remoteSessionId?: string
+  handoffText?: string
+}
+
+function normalizeCliPresetId(cliId: string | undefined): string | undefined {
+  const raw = String(cliId ?? '').trim().toLowerCase()
+  if (!raw || raw === 'biu') return undefined
+  if (raw === 'claude') return 'claude-code'
+  if (raw === 'antigravity') return 'agy'
+  return findAcpPreset(raw)?.id ?? raw
+}
+
+function normalizeSyncedEventSeq(seq: unknown): number | undefined {
+  return typeof seq === 'number' && Number.isInteger(seq) && seq >= 0 ? seq : undefined
+}
+
+function inferAcpPresetForCommand(command: string, args: readonly string[] = []): string | undefined {
+  const inferred = inferAcpPreset(command, args)
+  if (inferred) return inferred
+  const base = (command.trim().split(/[\\/]/).pop() ?? '').toLowerCase().replace(/\.(exe|cmd|bat)$/i, '')
+  if (base === 'claude' || base === 'claude-code') return 'claude-code'
+  if (base === 'codex') return 'codex'
+  return undefined
+}
+
+function matchesEngineKeyPreset(key: string, targetPreset: string): boolean {
+  const parsed = parseAcpCommandLine(key)
+  if (parsed && inferAcpPresetForCommand(parsed.command, parsed.args) === targetPreset) {
+    return true
+  }
+  const tokens = key.trim().split(/\s+/).filter(Boolean)
+  if (tokens.length > 0 && inferAcpPresetForCommand(tokens[0]!, tokens.slice(1)) === targetPreset) {
+    return true
+  }
+  return false
+}
+
+export function findAcpRemoteSessionForCli(
+  config: SessionConfig | undefined,
+  cliId: string | undefined,
+): { sessionId: string; syncedEventSeq?: number } | undefined {
+  const targetPreset = normalizeCliPresetId(cliId)
+  if (!config || !targetPreset) return undefined
+
+  const activeAcp = config.acp
+  const activeSessionId = activeAcp?.remoteSessionId?.trim()
+  if (
+    activeAcp &&
+    activeSessionId &&
+    (normalizeCliPresetId(activeAcp.preset) === targetPreset ||
+      inferAcpPresetForCommand(activeAcp.command, activeAcp.args) === targetPreset)
+  ) {
+    const syncedEventSeq = normalizeSyncedEventSeq(activeAcp.syncedEventSeq)
+    return {
+      sessionId: activeSessionId,
+      ...(syncedEventSeq !== undefined ? { syncedEventSeq } : {}),
+    }
+  }
+
+  const savedMap = config.acpRemoteSessions
+  if (!savedMap) return undefined
+
+  const presetConfig = buildAcpConfigFromPreset(targetPreset)
+  if (presetConfig) {
+    const exactKey = acpEngineSessionKey(presetConfig)
+    const exactState = exactKey ? savedMap[exactKey] : undefined
+    const exactSessionId = exactState?.sessionId?.trim()
+    if (exactSessionId) {
+      const syncedEventSeq = normalizeSyncedEventSeq(exactState?.syncedEventSeq)
+      return {
+        sessionId: exactSessionId,
+        ...(syncedEventSeq !== undefined ? { syncedEventSeq } : {}),
+      }
+    }
+  }
+
+  for (const [key, state] of Object.entries(savedMap)) {
+    const sid = state?.sessionId?.trim()
+    if (!sid) continue
+    if (matchesEngineKeyPreset(key, targetPreset)) {
+      const syncedEventSeq = normalizeSyncedEventSeq(state?.syncedEventSeq)
+      return {
+        sessionId: sid,
+        ...(syncedEventSeq !== undefined ? { syncedEventSeq } : {}),
+      }
+    }
+  }
+
+  return undefined
+}
+
+export function buildTerminalAgentHandoff(
+  record: { config?: SessionConfig; events?: readonly SessionEvent[] } | undefined | null,
+  cliId: string | undefined,
+  opts?: { biuMcpAttached?: boolean; locale?: PromptLocale },
+): TerminalAgentHandoffResult {
+  if (!record) return {}
+  if (!normalizeCliPresetId(cliId)) return {}
+
+  const remote = findAcpRemoteSessionForCli(record.config, cliId)
+  const events = record.events ?? []
+  const systemPrompt = record.config?.systemPrompt
+  const goal = record.config?.goal
+  const locale = opts?.locale ?? record.config?.locale
+  const biuMcpAttached = Boolean(opts?.biuMcpAttached)
+
+  if (remote?.sessionId) {
+    if (
+      typeof remote.syncedEventSeq === 'number' &&
+      Number.isInteger(remote.syncedEventSeq) &&
+      remote.syncedEventSeq >= 0 &&
+      events.some((ev) => ev.seq > remote.syncedEventSeq!)
+    ) {
+      const handoffText =
+        buildAcpHandoffPrefix({
+          priorEvents: events,
+          biuMcpAttached,
+          locale,
+          mode: 'delta',
+          sinceSeq: remote.syncedEventSeq,
+          systemPrompt,
+          goal,
+        }).trim() || undefined
+      return {
+        remoteSessionId: remote.sessionId,
+        ...(handoffText ? { handoffText } : {}),
+      }
+    }
+    return { remoteSessionId: remote.sessionId }
+  }
+
+  const hasActiveGoal = Boolean(goal?.objective?.trim() && goal.status === 'pursuing')
+  if (events.length === 0 && !systemPrompt?.trim() && !hasActiveGoal && !goal?.summary?.trim()) {
+    return {}
+  }
+
+  const handoffText =
+    buildAcpHandoffPrefix({
+      priorEvents: events,
+      biuMcpAttached,
+      locale,
+      mode: 'full',
+      systemPrompt,
+      goal,
+    }).trim() || undefined
+
+  return handoffText ? { handoffText } : {}
 }
 
 function buildBiuMcpServers(

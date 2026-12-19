@@ -6,6 +6,7 @@ import { createElement } from 'react'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, test, vi } from 'vitest'
 import { CONFIG_CONTRACTS, SESSION_CONTRACTS } from '@biu/types/api-contracts'
+import { onAppEvent, type OpenTerminalTabEventDetail } from '@biu/web-client/app-events'
 import { inferModelCapabilities, type ModelModeValues } from '../shared/model-catalog.ts'
 import { modelKnobs } from './model-mode.tsx'
 import { ComposerModelMenu, type ComposerModelOption } from './composer-model-menu.tsx'
@@ -984,4 +985,87 @@ test('ComposerModelMenu launches `biu attach <agentId>` from BIU CLI [>_] button
   rerender(createElement(ComposerModelMenu, props('a; rm -rf /')))
   fireEvent.click(screen.getByTestId('composer-acp-open-terminal'))
   assert.equal(launched[3]?.cmd, 'biu')
+})
+
+test('ComposerModelMenu emits biu:open-terminal-tab with agentId for interactive ACP CLI but omits agentId for install', () => {
+  const models: ComposerModelOption[] = [
+    { id: 'deepseek:deepseek-v4', label: 'DeepSeek V4', provider: 'deepseek', endpointId: 'deepseek', model: 'deepseek-v4' },
+  ]
+  const presets = [
+    {
+      id: 'claude-code',
+      label: 'Claude Code',
+      shortLabel: 'Claude',
+      command: 'claude',
+      args: ['--acp'],
+      commandLine: 'claude --acp',
+      note: 'Claude Code CLI',
+      available: true,
+      installedNative: true,
+    },
+    {
+      id: 'gemini',
+      label: 'Gemini CLI',
+      shortLabel: 'Gemini',
+      command: 'gemini',
+      args: ['--acp'],
+      commandLine: 'gemini --acp',
+      note: 'Gemini CLI',
+      available: false,
+      installedNative: false,
+      installCommand: 'npm i -g @google/gemini-cli',
+    },
+  ]
+  const events: Array<OpenTerminalTabEventDetail | undefined> = []
+  const off = onAppEvent('biu:open-terminal-tab', (detail) => {
+    events.push(detail)
+  })
+
+  try {
+    render(
+      createElement(ComposerModelMenu, {
+        models,
+        current: models[0]!,
+        endpointLabels: { deepseek: 'DeepSeek' },
+        mode: { thinking: 'enabled', speed: 'slow', effort: 'high', context: '200k' },
+        capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
+        acpSupported: true,
+        acpPresets: presets,
+        activeAcp: { preset: 'claude-code', command: 'claude', args: ['--acp'] },
+        agentId: '  ag-42  ',
+        projectPath: '/Users/dev/demo',
+        onSelect: () => {},
+        onMode: () => {},
+        onAddModels: () => {},
+        onSelectAcp: () => {},
+        onSelectNative: () => {},
+      }),
+    )
+
+    // Clicking [>_] on an installed ACP preset emits agentId for interactive resume
+    fireEvent.click(screen.getByTestId('composer-acp-row'))
+    fireEvent.click(screen.getByTestId('composer-acp-terminal-claude-code'))
+    assert.deepEqual(events[0], {
+      cliId: 'claude-code',
+      mode: 'interactive',
+      cwd: '/Users/dev/demo',
+      title: 'Claude Code',
+      initialCommand: undefined,
+      agentId: 'ag-42',
+    })
+
+    // Clicking install in terminal must NOT pass agentId
+    fireEvent.click(screen.getByTestId('composer-acp-option-gemini'))
+    fireEvent.click(screen.getByTestId('composer-acp-install-terminal'))
+    assert.deepEqual(events[1], {
+      cliId: 'gemini',
+      mode: 'install',
+      cwd: '/Users/dev/demo',
+      title: undefined,
+      initialCommand: 'npm i -g @google/gemini-cli',
+    })
+    assert.equal('agentId' in (events[1] ?? {}), false)
+  } finally {
+    off()
+  }
 })
