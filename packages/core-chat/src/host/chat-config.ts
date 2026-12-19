@@ -106,7 +106,7 @@ export interface ChatConfig {
 export function stripAcpRemoteSessionId(raw: unknown): SessionAcpConfig | undefined {
   const normalized = normalizeSessionAcpConfig(raw)
   if (!normalized?.command) return undefined
-  const { remoteSessionId: _drop, ...rest } = normalized
+  const { remoteSessionId: _drop, syncedEventSeq: _dropSeq, ...rest } = normalized
   return rest
 }
 

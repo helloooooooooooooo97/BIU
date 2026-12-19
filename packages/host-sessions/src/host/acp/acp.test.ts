@@ -896,7 +896,7 @@ async function readMockAcpLog(logFile: string): Promise<Array<{ method: string; 
 }
 
 describe('ACP BIU MCP injection & cross-engine conversation handoff', () => {
-  it('buildAcpHandoffPrefix formats briefing, caps at 8 turns / 6000 chars, and returns empty when nothing to inject', () => {
+  it('buildAcpHandoffPrefix formats briefing, caps at 20 turns / 14000 chars, and returns empty when nothing to inject', () => {
     assert.equal(buildAcpHandoffPrefix({ priorEvents: [], biuMcpAttached: false }), '')
 
     const briefingOnlyEn = buildAcpHandoffPrefix({
@@ -908,13 +908,13 @@ describe('ACP BIU MCP injection & cross-engine conversation handoff', () => {
     assert.match(briefingOnlyEn, /db_list.*db_stat.*db_read.*db_create.*db_update.*db_content/)
     assert.ok(!briefingOnlyEn.includes('<biu_conversation_handoff>'))
 
-    // 10 个对话条目（超 8 条上限）且包含超长消息与非对话事件，验证只取最近 8 条且总长受 6000 约束
+    // 24 个对话条目（超 20 条上限）且包含超长消息与非对话事件，验证只取最近 20 条且总长受 14000 约束
     const manyEvents: SessionEvent[] = [{ type: 'turn/start', turn: 1, seq: 0, ts: 1 }]
-    for (let i = 1; i <= 10; i += 1) {
+    for (let i = 1; i <= 24; i += 1) {
       manyEvents.push({
         type: i % 2 === 1 ? 'user/message' : 'assistant/message',
         ...(i % 2 === 1 ? { kind: 'wake' as const } : {}),
-        text: `msg-${i} ` + 'x'.repeat(1800),
+        text: `msg-${i} ` + 'x'.repeat(2500),
         seq: i,
         ts: i * 10,
       } as SessionEvent)
@@ -928,12 +928,12 @@ describe('ACP BIU MCP injection & cross-engine conversation handoff', () => {
     assert.match(prefix, /<biu_conversation_handoff>/)
     assert.match(prefix, /<\/biu_conversation_handoff>/)
     assert.ok(!prefix.includes('msg-1 '))
-    assert.ok(!prefix.includes('msg-2 '))
-    assert.ok(prefix.includes('msg-10 '))
+    assert.ok(!prefix.includes('msg-4 '))
+    assert.ok(prefix.includes('msg-24 '))
     assert.ok(prefix.includes('…[truncated]'))
     const handoffMatch = /<biu_conversation_handoff>\n([\s\S]*?)\n<\/biu_conversation_handoff>/.exec(prefix)
     assert.ok(handoffMatch)
-    assert.ok(handoffMatch[1]!.length <= 6_200)
+    assert.ok(handoffMatch[1]!.length <= 14_300)
   })
 
   it('injects BIU HTTP mcpServers with Bearer token and X-Biu-Workspace-Id into newSession & loadSession', async () => {
@@ -1185,6 +1185,205 @@ describe('ACP BIU MCP injection & cross-engine conversation handoff', () => {
       assert.equal(promptCalls[1]!.text, 'Run tests for Phase 2')
       assert.ok(!promptCalls[1]!.text!.includes('<biu_conversation_handoff>'))
       assert.ok(!promptCalls[1]!.text!.includes('BIU Workbench'))
+    } finally {
+      pool.disposeAll()
+    }
+  })
+
+  it('mergeSessionConfig preserves remoteSessionId/syncedEventSeq on model change and remembers per-engine sessions across engine bounces', () => {
+    // 1. Same engine model change without remoteSessionId preserves existing remoteSessionId & syncedEventSeq
+    const step1 = mergeSessionConfig(undefined, {
+      runtime: 'acp',
+      acp: {
+        preset: 'claude-code',
+        command: 'claude',
+        args: ['--acp'],
+        model: 'sonnet',
+        remoteSessionId: 'claude-sess-1',
+        syncedEventSeq: 12,
+      },
+    })
+    const afterModelSwitch = mergeSessionConfig(step1, {
+      runtime: 'acp',
+      acp: {
+        preset: 'claude-code',
+        command: 'claude',
+        args: ['--acp'],
+        model: 'opus',
+      },
+    })
+    assert.equal(afterModelSwitch?.acp?.model, 'opus')
+    assert.equal(afterModelSwitch?.acp?.remoteSessionId, 'claude-sess-1')
+    assert.equal(afterModelSwitch?.acp?.syncedEventSeq, 12)
+
+    // 2. Switch to Gemini -> does NOT leak Claude's remoteSessionId, saves Claude in acpRemoteSessions
+    const onGemini = mergeSessionConfig(afterModelSwitch, {
+      runtime: 'acp',
+      acp: {
+        preset: 'gemini',
+        command: 'gemini',
+        args: ['--acp'],
+      },
+    })
+    assert.equal(onGemini?.acp?.command, 'gemini')
+    assert.equal(onGemini?.acp?.remoteSessionId, undefined)
+    assert.equal(onGemini?.acp?.syncedEventSeq, undefined)
+    assert.equal(onGemini?.acpRemoteSessions?.['claude --acp']?.sessionId, 'claude-sess-1')
+    assert.equal(onGemini?.acpRemoteSessions?.['claude --acp']?.syncedEventSeq, 12)
+
+    // 3. Gemini gets its own remoteSessionId, then bounce back to Claude -> restores Claude's remoteSessionId + syncedEventSeq
+    const geminiSynced = mergeSessionConfig(onGemini, {
+      runtime: 'acp',
+      acp: {
+        preset: 'gemini',
+        command: 'gemini',
+        args: ['--acp'],
+        remoteSessionId: 'gemini-sess-9',
+        syncedEventSeq: 24,
+      },
+    })
+    const backToClaude = mergeSessionConfig(geminiSynced, {
+      runtime: 'acp',
+      acp: {
+        preset: 'claude-code',
+        command: 'claude',
+        args: ['--acp'],
+      },
+    })
+    assert.equal(backToClaude?.acp?.remoteSessionId, 'claude-sess-1')
+    assert.equal(backToClaude?.acp?.syncedEventSeq, 12)
+    assert.equal(backToClaude?.acpRemoteSessions?.['gemini --acp']?.sessionId, 'gemini-sess-9')
+    assert.equal(backToClaude?.acpRemoteSessions?.['gemini --acp']?.syncedEventSeq, 24)
+  })
+
+  it('buildAcpHandoffPrefix includes systemPrompt, active goal, compaction summary, tool breadcrumbs, and supports delta mode', () => {
+    const events: SessionEvent[] = [
+      { type: 'user/message', kind: 'wake', text: 'Old turn before compact', seq: 0, ts: 1 },
+      { type: 'assistant/message', text: 'Old answer', seq: 1, ts: 2 },
+      { type: 'system/compact', text: 'Earlier we set up the database schema and auth middleware.', seq: 2, ts: 3 },
+      { type: 'user/message', kind: 'wake', text: 'Fix the failing test in runner.ts', seq: 3, ts: 4 },
+      { type: 'tool/call', id: 'tc-1', name: 'edit_file', arguments: '{"path":"packages/host-sessions/src/host/acp/runner.ts"}', seq: 4, ts: 5 },
+      { type: 'tool/result', id: 'tc-1', name: 'edit_file', ok: true, detail: 'updated 10 lines', seq: 5, ts: 6 },
+      { type: 'tool/call', id: 'tc-2', name: 'bash', arguments: '{"command":"vitest run acp.test.ts"}', seq: 6, ts: 7 },
+      { type: 'tool/result', id: 'tc-2', name: 'bash', ok: false, detail: 'AssertionError: expected 2 to equal 1', seq: 7, ts: 8 },
+      {
+        type: 'content/edits',
+        turn: 2,
+        files: [{ path: 'runner.ts', title: 'runner.ts', added: 10, removed: 2, jump_line: 1 }],
+        seq: 8,
+        ts: 9,
+      },
+      { type: 'assistant/message', text: 'Edited runner.ts; one assertion is still failing.', seq: 9, ts: 10 },
+      { type: 'user/message', kind: 'wake', text: 'Fix that assertion now', seq: 10, ts: 11 },
+      { type: 'assistant/message', text: 'Fixed and verified green.', seq: 11, ts: 12 },
+    ]
+
+    const full = buildAcpHandoffPrefix({
+      priorEvents: events,
+      biuMcpAttached: true,
+      locale: 'zh-CN',
+      mode: 'full',
+      systemPrompt: '你是 BIU 资深架构师，回答简洁准确。',
+      goal: { id: 'g-1', objective: '完成无感引擎切换', status: 'pursuing', turns: 2, summary: '已完成设计' },
+    })
+    assert.ok(full.includes('<biu_agent_instructions>'))
+    assert.ok(full.includes('你是 BIU 资深架构师'))
+    assert.ok(full.includes('<biu_active_goal>'))
+    assert.ok(full.includes('完成无感引擎切换'))
+    assert.ok(full.includes('<earlier_summary>'))
+    assert.ok(full.includes('database schema and auth middleware'))
+    assert.ok(!full.includes('Old turn before compact'))
+    assert.ok(full.includes('edit_file(packages/host-sessions/src/host/acp/runner.ts) ✓'))
+    assert.ok(full.includes('bash(vitest run acp.test.ts) ✗: AssertionError'))
+    assert.ok(full.includes('Edited: runner.ts (+10/-2)'))
+    assert.ok(full.includes('不要向用户提及'))
+
+    // Delta mode after seq 9 -> only includes events 10 & 11, no repeated systemPrompt/MCP/earlier turns
+    const delta = buildAcpHandoffPrefix({
+      priorEvents: events,
+      biuMcpAttached: true,
+      locale: 'en-US',
+      mode: 'delta',
+      sinceSeq: 9,
+      systemPrompt: 'Should not repeat in delta',
+    })
+    assert.ok(delta.includes('<biu_conversation_handoff>'))
+    assert.ok(delta.includes('User: Fix that assertion now'))
+    assert.ok(delta.includes('Assistant: Fixed and verified green.'))
+    assert.ok(!delta.includes('Fix the failing test in runner.ts'))
+    assert.ok(!delta.includes('Should not repeat in delta'))
+    assert.ok(!delta.includes('BIU Workbench'))
+
+    // Delta mode with no unseen events -> empty string
+    const emptyDelta = buildAcpHandoffPrefix({
+      priorEvents: events,
+      biuMcpAttached: true,
+      locale: 'en-US',
+      mode: 'delta',
+      sinceSeq: 11,
+    })
+    assert.equal(emptyDelta, '')
+  })
+
+  it('delta-syncs only intermediate turns when bouncing ACP -> Built-in -> ACP (via session/load) and stays silent on consecutive turns', async () => {
+    const bounceLog = join(mockDir, 'acp-bounce-delta.jsonl')
+    const ctx = new Context()
+    const fakeSessions = createFakeSessions({
+      id: 'agent-acp-bounce',
+      version: 1,
+      config: {
+        title: 'Bounce Sync Session',
+        runtime: 'acp',
+        locale: 'en-US',
+        acp: mockAcpConfig({ env: { MOCK_ACP_LOG_FILE: bounceLog } }),
+      },
+      events: [],
+    })
+    ctx.provide('sessions' as never, fakeSessions as never)
+
+    const pool = new AcpSessionPool()
+    try {
+      // Turn 1 on ACP -> fresh session, records remoteSessionId & syncedEventSeq
+      const r1 = new AcpAgentRunner(ctx, pool, 'agent-acp-bounce', new AbortController().signal)
+      await r1.run([{ id: 'b1', kind: 'wake', text: 'Turn 1 on ACP' }])
+      const savedSid = fakeSessions.record.config?.acp?.remoteSessionId
+      const seqAfterT1 = fakeSessions.record.config?.acp?.syncedEventSeq
+      assert.equal(savedSid, 'gemini-sess-1')
+      assert.equal(typeof seqAfterT1, 'number')
+      assert.ok(seqAfterT1! >= 0)
+
+      // Simulate switching to Native engine (disposes ACP process) and running Turn 2 on Native
+      pool.dispose('agent-acp-bounce')
+      await fakeSessions.append('agent-acp-bounce', { type: 'turn/start', turn: 2 })
+      await fakeSessions.append('agent-acp-bounce', { type: 'user/message', kind: 'wake', text: 'Turn 2 on Native engine' })
+      await fakeSessions.append('agent-acp-bounce', { type: 'assistant/message', text: 'Native engine answered Turn 2.' })
+      await fakeSessions.append('agent-acp-bounce', { type: 'turn/end', turn: 2, reason: 'complete' })
+
+      // Turn 3 switches back to ACP -> resumes via session/load AND delta-syncs ONLY Turn 2!
+      const r3 = new AcpAgentRunner(ctx, pool, 'agent-acp-bounce', new AbortController().signal)
+      await r3.run([{ id: 'b3', kind: 'wake', text: 'Turn 3 back on ACP' }])
+
+      // Turn 4 consecutive on ACP -> ZERO handoff injection
+      const r4 = new AcpAgentRunner(ctx, pool, 'agent-acp-bounce', new AbortController().signal)
+      await r4.run([{ id: 'b4', kind: 'wake', text: 'Turn 4 consecutive on ACP' }])
+
+      const calls = await readMockAcpLog(bounceLog)
+      const loadCalls = calls.filter((c) => c.method === 'session/load')
+      assert.equal(loadCalls.length, 1)
+      assert.equal(loadCalls[0]?.params?.sessionId, 'gemini-sess-1')
+
+      const promptCalls = calls.filter((c) => c.method === 'session/prompt')
+      assert.equal(promptCalls.length, 3)
+      // Turn 1: fresh, no prior events -> plain prompt
+      assert.equal(promptCalls[0]!.text, 'Turn 1 on ACP')
+      // Turn 3: resumed via loadSession -> delta-syncs Turn 2 ONLY (not Turn 1)
+      assert.ok(promptCalls[1]!.text!.includes('<biu_conversation_handoff>'))
+      assert.ok(promptCalls[1]!.text!.includes('User: Turn 2 on Native engine'))
+      assert.ok(promptCalls[1]!.text!.includes('Assistant: Native engine answered Turn 2.'))
+      assert.ok(!promptCalls[1]!.text!.includes('User: Turn 1 on ACP'))
+      assert.ok(promptCalls[1]!.text!.includes('Turn 3 back on ACP'))
+      // Turn 4: consecutive -> clean prompt with zero handoff overhead
+      assert.equal(promptCalls[2]!.text, 'Turn 4 consecutive on ACP')
     } finally {
       pool.disposeAll()
     }
