@@ -447,6 +447,12 @@ describe('composer dock stacking above sticky user', () => {
     expect(css).toMatch(/@container composer \(max-width: 360px\)\s*\{[\s\S]*border-radius:\s*16px/)
     expect(css).toMatch(/@container composer \(max-width: 360px\)[\s\S]*"editor editor editor"[\s\S]*"plus \. right"/)
     expect(css).toMatch(/@container composer \(max-width: 360px\)[\s\S]*\.composer-pill-right\s*\{[^}]*min-width:\s*0/s)
+    // Narrow composer must NOT clip .composer-model-pop with overflow: hidden on .composer-pill-right
+    const narrowBlock = css.match(/@container composer \(max-width: 360px\)\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
+    const narrowRight = narrowBlock.match(/\.composer-pill-right\s*\{[^}]*\}/)?.[0] ?? ''
+    expect(narrowRight).toMatch(/overflow:\s*visible/)
+    expect(narrowRight).not.toMatch(/overflow:\s*hidden/)
+    expect(narrowBlock).toMatch(/\.composer-model-trigger\s*\{[^}]*overflow:\s*hidden/s)
     expect(css).toMatch(/\.composer-tiptap p\.is-empty::before,[\s\S]*white-space:\s*nowrap/)
 
     // Behavioral check on editorWrapsInCompactRow
