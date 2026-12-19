@@ -297,3 +297,58 @@ test('SessionRecordChat hides embedded composer when readOnly is true', async ()
   })
   assert.equal(view.queryByTestId('session-record-composer'), null)
 })
+
+test('SessionRecordChat passes activeSession into embedded composer so ACP runtime icon matches primary composer', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://test.local')
+      if (url.pathname === '/api/chat/config') {
+        return new Response(JSON.stringify({ provider: 'deepseek', model: 'deepseek-v4-flash', toolCatalog: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/acp/presets') {
+        return new Response(JSON.stringify({ supported: true, presets: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ id: 'agent-acp', busy: false, events: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }),
+  )
+
+  const { service } = makeFakeSessionView('agent-sidebar')
+  const state = service.get()
+  ;(state.sessions as unknown as Array<Record<string, unknown>>).push({
+    id: 'agent-acp',
+    title: 'ACP 代理',
+    eventCount: 1,
+    updatedAt: 2,
+    runtime: 'acp',
+    acp: { preset: 'claude', command: 'npx', args: ['-y', '@zed-industries/claude-code-acp'], model: 'opus' },
+  })
+
+  const view = render(
+    <MemoryRouter>
+      <SessionRecordChat
+        record={{ id: 'agent-acp', title: 'ACP 代理' }}
+        field="events"
+        spec={{ type: 'file', label: '会话' }}
+        value={[]}
+        sessionView={service}
+      />
+    </MemoryRouter>,
+  )
+
+  await waitFor(() => {
+    const trigger = view.container.querySelector('[data-testid="composer-model-trigger"]')
+    assert.ok(trigger, 'embedded composer should render model trigger')
+    assert.ok(trigger.classList.contains('is-acp'), 'embedded composer should reflect ACP runtime from activeSession')
+    assert.ok(trigger.querySelector('svg[data-acp-icon="claude-code"]'), 'embedded composer should render Claude ACP icon')
+  })
+})

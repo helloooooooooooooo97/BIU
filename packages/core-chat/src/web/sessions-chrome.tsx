@@ -4,7 +4,7 @@ import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { runWithFinally } from '@biu/web-client/async-utils'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ChatPane, ChatStage } from '@biu/biu-ui/chat-pane'
+import { ChatDockStack, ChatPane, ChatStage } from '@biu/biu-ui/chat-pane'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { MASCOT_COLOR_NAME, MASCOT_EYE_NAME, MASCOT_SHAPE_NAME } from '@biu/types/session'
 import type { CollectionChrome, FsCellProps, FsContentProps } from '@biu/type-file-system/ui'
@@ -13,6 +13,7 @@ import {
   applySessionEvent,
   projectNodes,
   reuseStableNodes,
+  type ApprovalMode,
   type ChatNode,
   type InboxQueueItem,
   type SessionEvent,
@@ -132,6 +133,8 @@ type SessionRecordLiveSlice = {
   busy: boolean
   inbox: InboxQueueItem[]
   goal: SessionListItem['goal']
+  sessionItem: SessionListItem | null
+  approvalMode: ApprovalMode
   error: string | undefined
   hasMoreOlder: boolean
   loadingOlder: boolean
@@ -155,7 +158,9 @@ function useSessionRecordLive(
     const nextPending = isLive ? Boolean(state.pending) : false
     const nextBusy = Boolean(state.busyAgents?.[agentId])
     const nextInbox = isLive ? state.inbox : EMPTY_LIVE_INBOX
-    const nextGoal = state.sessions?.find((item) => item.id === agentId)?.goal
+    const nextSessionItem = state.sessions?.find((item) => item.id === agentId) ?? null
+    const nextGoal = nextSessionItem?.goal
+    const nextApprovalMode: ApprovalMode = state.approvalMode ?? 'auto'
     const nextError = isLive ? state.error : undefined
     const nextHasMoreOlder = isLive ? Boolean(state.hasMoreOlder) : false
     const nextLoadingOlder = isLive ? Boolean(state.loadingOlder) : false
@@ -168,6 +173,8 @@ function useSessionRecordLive(
       prev.busy === nextBusy &&
       prev.inbox === nextInbox &&
       prev.goal === nextGoal &&
+      prev.sessionItem === nextSessionItem &&
+      prev.approvalMode === nextApprovalMode &&
       prev.error === nextError &&
       prev.hasMoreOlder === nextHasMoreOlder &&
       prev.loadingOlder === nextLoadingOlder
@@ -181,6 +188,8 @@ function useSessionRecordLive(
       busy: nextBusy,
       inbox: nextInbox,
       goal: nextGoal,
+      sessionItem: nextSessionItem,
+      approvalMode: nextApprovalMode,
       error: nextError,
       hasMoreOlder: nextHasMoreOlder,
       loadingOlder: nextLoadingOlder,
@@ -825,6 +834,22 @@ export function SessionRecordChat({
     [agentId, sessionView],
   )
 
+  const activeSession = useMemo<SessionListItem | null>(() => {
+    if (live?.sessionItem) return live.sessionItem
+    const runtime = record.runtime === 'acp' ? 'acp' : undefined
+    const acp =
+      record.acp && typeof record.acp === 'object' ? (record.acp as SessionListItem['acp']) : undefined
+    if (!runtime && !acp) return null
+    return {
+      id: agentId,
+      title: typeof record.title === 'string' ? record.title : '',
+      eventCount: 0,
+      updatedAt: 0,
+      ...(runtime ? { runtime } : {}),
+      ...(acp ? { acp } : {}),
+    }
+  }, [agentId, live?.sessionItem, record.acp, record.runtime, record.title])
+
   const composerTarget = useMemo<ChatComposerTarget>(
     () => ({
       agentId,
@@ -885,14 +910,22 @@ export function SessionRecordChat({
       footer={
         !readOnly ? (
           <div className="chat-pane-embed-composer" data-testid="session-record-composer">
-            {shownError ? (
-              <div className="scfg-error !mb-2" role="alert">
-                {shownError}
-              </div>
-            ) : null}
-            <Suspense fallback={null}>
-              <EmbeddedChatComposer embed target={composerTarget} />
-            </Suspense>
+            <ChatDockStack>
+              {shownError ? (
+                <div className="scfg-error !mb-2" role="alert">
+                  {shownError}
+                </div>
+              ) : null}
+              <Suspense fallback={null}>
+                <EmbeddedChatComposer
+                  embed
+                  target={composerTarget}
+                  sessionView={sessionView}
+                  activeSession={activeSession}
+                  approvalMode={live?.approvalMode ?? 'auto'}
+                />
+              </Suspense>
+            </ChatDockStack>
           </div>
         ) : undefined
       }
@@ -920,23 +953,6 @@ if (typeof document !== 'undefined') {
     style.id = id
     style.textContent = `
 .sessions-title-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:var(--biu-font-weight-medium)}
-.fsdb-right-body:has(.fsdb-detail-stage .chat-pane-embed){overflow-x:hidden;overflow-y:auto}
-.fsdb-right-body:has(.fsdb-detail-stage .chat-pane-embed) > .app-pane-in,.inspector-database-page .fsdb-right-body:has(.chat-pane-embed) > .app-pane-in{display:flex;flex-direction:column;flex:1 0 auto;min-height:100%;width:100%;max-width:100%;min-width:0}
-.fsdb-detail-stage:has(.chat-pane-embed){flex:1 0 auto;min-height:100%;width:100%;max-width:100%;min-width:0}
-.fsdb-detail-stage .fsdb-detail-screen:has(.chat-pane-embed){display:flex;flex-direction:column;flex:1 1 0%;width:0;min-width:0;max-width:100%;align-self:stretch}
-.fsdb-detail-screen .fsdb-detail-split:has(.chat-pane-embed){display:flex;flex-direction:column;flex:1 0 auto;min-height:100%;width:100%;max-width:100%;min-width:0}
-.fsdb-detail-main:has(.chat-pane-embed){--biu-chat-max-width:none}
-.fsdb-detail-split .fsdb-detail-main:has(.chat-pane-embed){flex:1 0 auto;min-height:100%;width:100%;max-width:100%;min-width:0;padding-bottom:0}
-.fsdb-detail-main:has(.chat-pane-embed) > :not(.fsdb-page-banner){max-width:none;width:100%;margin-inline:0}
-.fsdb-fileview:has(.chat-pane-embed),.fsdb-detail-main .fsdb-fileview:has(.chat-pane-embed){display:flex;flex-direction:column;flex:1 0 auto;min-width:0;min-height:0;height:auto;width:100%;max-width:100%;background:var(--biu-color-bg)}
-.inspector-database-page .fsdb-fileview:has(.chat-pane-embed){min-height:0;flex:1 0 auto}
-.fsdb-detail-main:has(.chat-pane-embed),.fsdb-detail-screen:has(.chat-pane-embed){background:var(--biu-color-bg)}
-.fsdb-detail-main:has(.chat-pane-embed) .chat-pane-embed{padding:0;display:flex;flex-direction:column;flex:1 0 auto;overflow:visible;min-width:0;min-height:0;height:auto;width:100%;max-width:100%;box-sizing:border-box}
-.fsdb-detail-main:has(.chat-pane-embed) .chat-overlay-thread,.fsdb-detail-main:has(.chat-pane-embed) .chat-stage{overflow:visible;flex:none;min-width:0;min-height:0;height:auto;max-width:100%;width:100%;overscroll-behavior:auto;align-items:stretch;scrollbar-gutter:auto}
-.fsdb-detail-main:has(.chat-pane-embed) .chat-stage{padding-inline:0}
-.fsdb-detail-main:has(.chat-pane-embed) .chat-stage>*,.fsdb-detail-main:has(.chat-pane-embed) .chat-node-list,.fsdb-detail-main:has(.chat-pane-embed) .chat-turn,.fsdb-detail-main:has(.chat-pane-embed) .chat-user-card{max-width:none;width:100%;min-width:0;margin-inline:0;box-sizing:border-box}
-.chat-pane-embed-composer{position:sticky;bottom:0;z-index:20;margin-top:auto;width:100%;max-width:100%;min-width:0;box-sizing:border-box;padding:12px 0 calc(1rem + 5px);background:linear-gradient(to bottom,transparent,var(--biu-color-bg) 24%)}
-.chat-pane-embed-composer .composer-stack,.chat-pane-embed-composer .composer-pill{max-width:100%;width:100%;min-width:0;box-sizing:border-box}
 `
     document.head.appendChild(style)
   }

@@ -470,4 +470,19 @@ describe('composer dock stacking above sticky user', () => {
     Object.defineProperty(editorDom, 'scrollHeight', { value: 28, configurable: true })
     expect(editorWrapsInCompactRow(form, editorDom)).toBe(false)
   })
+
+  it('aligns embedded detail-page composer level and transparent dock style with primary chat composer', () => {
+    const css = cssBundle()
+    expect(css).toMatch(/\.chat-pane-embed-composer\s*\{[^}]*padding:\s*0 0 calc\(1rem \+ 5px\);/s)
+    expect(css).toMatch(/\.chat-pane-embed-composer\s*\{[^}]*background:\s*transparent;/s)
+    expect(css).toMatch(/\.chat-pane-embed-composer\s*\{[^}]*pointer-events:\s*none;/s)
+    expect(css).toMatch(/\.chat-pane-embed-composer\s*\{[^}]*font-size:\s*var\(--biu-chat-ui-font-size\);/s)
+    expect(css).not.toMatch(/\.chat-pane-embed-composer\s*\{[^}]*linear-gradient/s)
+    expect(css).toMatch(
+      /\.session-inspector \.chat-pane-embed-composer\s*\{[^}]*padding-bottom:\s*max\(0px,\s*calc\(1rem \+ 5px - var\(--brand-corner-clearance,\s*1\.25rem\)\)\);/s,
+    )
+    expect(css).toMatch(
+      /\.session-inspector:has\(> \.brand-corner-cluster\) \.chat-pane-embed-composer\s*\{[^}]*padding-right:\s*max\(0px,\s*calc\(64px - max\(var\(--biu-pad-page\),\s*var\(--fsdb-side-min,\s*52px\)\)\)\);/s,
+    )
+  })
 })
