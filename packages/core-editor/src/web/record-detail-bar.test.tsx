@@ -561,3 +561,180 @@ test('detail bar inherits external view layout by default, supports toggling inh
     resetDetailSessionOverrides()
   }
 })
+
+test('writes prop/content view edits back to the external view when inheriting with edit permission, and blocks with notice when read-only or locked', async () => {
+  const original = globalThis.fetch
+  const updates: Array<{ path: string; content: Record<string, unknown> }> = []
+  const uploads: string[] = []
+  const viewPatches: Array<Record<string, unknown>> = []
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString()
+    if (url.includes('/api/db/update')) {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { path: string; content: Record<string, unknown> }
+      updates.push(body)
+      return new Response('{}', { status: 200 })
+    }
+    if (init?.method === 'PUT') {
+      uploads.push(url)
+      return new Response('{}', { status: 200 })
+    }
+    return new Response('{}', { status: 200 })
+  }) as typeof fetch
+
+  try {
+    resetDetailSessionOverrides()
+
+    // 1) Inheriting external view on 默认视图 (no pre-existing detailLayouts) WITH edit permission
+    const editableDefaultView: ExternalDetailViewContextValue = {
+      collectionPath: '/pages',
+      viewId: 'v-default-ext',
+      viewName: '代码提交',
+      ownerPath: '/views/pages::v-default-ext',
+      ownerRecordId: 'pages::v-default-ext',
+      canEdit: true,
+      locked: false,
+      detailViews: [],
+      detailPropViews: [],
+      detailLayouts: [
+        {
+          id: 'tpl-compact',
+          name: '紧凑详情',
+          source: 'view',
+          contentViewId: 'doc',
+          propViewId: 'hidden',
+          sort: 'doc',
+          filterKinds: [],
+        },
+      ],
+      defaultDetailLayoutId: '',
+      patchView: (patch) => viewPatches.push(patch as Record<string, unknown>),
+    }
+
+    const editable = render(
+      <ExternalDetailViewProvider value={editableDefaultView}>
+        <RecordDetailBar record={{ id: 'p-ext-edit-1', title: '记录A' }} collectionPath="/pages" />
+      </ExternalDetailViewProvider>,
+    )
+
+    // Open settings popover -> sync banner is shown
+    fireEvent.click(editable.getByTestId('fsdb-detail-view-settings-btn'))
+    const syncBanner = editable.getByTestId('fsdb-detail-external-sync-banner')
+    assert.ok(syncBanner.textContent?.includes('代码提交'))
+    assert.equal(editable.queryByTestId('fsdb-detail-external-readonly-banner'), null)
+
+    // Changing prop view on 默认视图 writes back to external view (NOT single record)
+    const propAccBtn = editable.getByTestId('fsdb-detail-prop-acc').querySelector('button.fsdb-group-acc-btn')!
+    fireEvent.click(propAccBtn)
+    fireEvent.click(editable.getByTestId('page-prop-view-source'))
+    assert.equal(viewPatches.length, 1)
+    assert.equal((viewPatches[0]?.detailLayouts as Array<{ id: string; propViewId: string }> | undefined)?.find((l) => l.id === DEFAULT_RECORD_LAYOUT_ID)?.propViewId, 'source')
+    assert.equal(updates.length, 0)
+
+    // Changing content view writes back to external view
+    const contentAccBtn = editable.getByTestId('fsdb-detail-content-acc').querySelector('button.fsdb-group-acc-btn')!
+    fireEvent.click(contentAccBtn)
+    fireEvent.click(editable.getByTestId('page-view-hidden'))
+    assert.equal(viewPatches.length, 2)
+    assert.equal((viewPatches[1]?.detailLayouts as Array<{ id: string; contentViewId: string }> | undefined)?.find((l) => l.id === DEFAULT_RECORD_LAYOUT_ID)?.contentViewId, 'hidden')
+
+    // Creating a prop sandbox while inheriting writes to /views/pages::v-default-ext and patches externalView
+    fireEvent.click(propAccBtn)
+    fireEvent.click(editable.getByTestId('page-prop-view-create'))
+    await waitFor(() => {
+      assert.equal(uploads.length, 1)
+      assert.ok(uploads[0]?.includes('path=%2Fviews%2Fpages%3A%3Av-default-ext'))
+      assert.equal(viewPatches.length, 3)
+      assert.equal((viewPatches[2]?.detailPropViews as unknown[] | undefined)?.length, 1)
+    })
+
+    // Switching external layout in LayoutMenu updates externalView.defaultDetailLayoutId
+    fireEvent.click(editable.getByTestId('page-layout-tab'))
+    fireEvent.click(editable.getByTestId('page-layout-tpl-compact'))
+    assert.equal(viewPatches.length, 4)
+    assert.equal(viewPatches[3]?.defaultDetailLayoutId, 'tpl-compact')
+
+    // 2) Inheriting external view WITHOUT edit permission (read-only)
+    cleanup()
+    viewPatches.length = 0
+    updates.length = 0
+
+    const readOnlyView: ExternalDetailViewContextValue = {
+      ...editableDefaultView,
+      viewId: 'v-ro-ext',
+      viewName: '团队只读视图',
+      canEdit: false,
+      locked: false,
+    }
+    const ro = render(
+      <ExternalDetailViewProvider value={readOnlyView}>
+        <RecordDetailBar
+          record={{ id: 'p-ext-ro-1', title: '只读记录' }}
+          collectionPath="/pages"
+          columnMenu={<div data-testid="mock-ext-columns">external columns</div>}
+        />
+      </ExternalDetailViewProvider>,
+    )
+
+    // Settings popover shows read-only notice and disables prop/content mutations
+    fireEvent.click(ro.getByTestId('fsdb-detail-view-settings-btn'))
+    const roBanner = ro.getByTestId('fsdb-detail-external-readonly-banner')
+    assert.ok(roBanner.textContent?.includes('团队只读视图'))
+    assert.ok(roBanner.textContent?.includes('没有编辑权限'))
+    assert.equal(ro.queryByTestId('page-prop-view-create'), null)
+    assert.equal(ro.queryByTestId('page-view-create'), null)
+
+    const roPropSourceBtn = ro.getByTestId('page-prop-view-source') as HTMLButtonElement
+    assert.equal(roPropSourceBtn.disabled, true)
+    fireEvent.click(roPropSourceBtn)
+    assert.equal(viewPatches.length, 0)
+    assert.equal(updates.length, 0)
+
+    const roContentHiddenBtn = ro.getByTestId('page-view-hidden') as HTMLButtonElement
+    assert.equal(roContentHiddenBtn.disabled, true)
+    fireEvent.click(roContentHiddenBtn)
+    assert.equal(viewPatches.length, 0)
+
+    // Columns tab also shows read-only notice & disables external column menu
+    openSettingsTab(ro, '属性')
+    assert.ok(ro.getByTestId('fsdb-detail-external-readonly-banner'))
+    assert.equal(ro.getByTestId('fsdb-detail-columns-readonly').getAttribute('aria-disabled'), 'true')
+
+    // LayoutMenu shows read-only hint and disables switching external templates
+    fireEvent.click(ro.getByTestId('page-layout-tab'))
+    assert.ok(ro.getByTestId('page-layout-readonly-hint').textContent?.includes('没有编辑权限'))
+    const otherTplBtn = ro.getByTestId('page-layout-tpl-compact') as HTMLButtonElement
+    assert.equal(otherTplBtn.disabled, true)
+    fireEvent.click(otherTplBtn)
+    assert.equal(viewPatches.length, 0)
+
+    // Clicking "关闭继承，仅编辑本条" turns off inheritExternalView and unlocks single-record editing
+    fireEvent.click(ro.getByTestId('fsdb-detail-view-settings-btn'))
+    fireEvent.click(ro.getByTestId('fsdb-detail-disable-inherit-btn'))
+    await waitFor(() => {
+      assert.equal(ro.queryByTestId('fsdb-detail-external-readonly-banner'), null)
+      assert.equal((ro.getByTestId('page-prop-view-source') as HTMLButtonElement).disabled, false)
+      assert.ok(ro.getByTestId('page-prop-view-create'))
+    })
+
+    // 3) Locked external view shows locked-specific notice
+    cleanup()
+    const lockedView: ExternalDetailViewContextValue = {
+      ...editableDefaultView,
+      viewId: 'v-locked-ext',
+      viewName: '锁定视图',
+      canEdit: false,
+      locked: true,
+    }
+    const locked = render(
+      <ExternalDetailViewProvider value={lockedView}>
+        <RecordDetailBar record={{ id: 'p-ext-locked-1', title: '锁定记录' }} collectionPath="/pages" />
+      </ExternalDetailViewProvider>,
+    )
+    fireEvent.click(locked.getByTestId('fsdb-detail-view-settings-btn'))
+    assert.ok(locked.getByTestId('fsdb-detail-external-readonly-banner').textContent?.includes('已锁定'))
+  } finally {
+    globalThis.fetch = original
+    resetDetailSessionOverrides()
+  }
+})

@@ -7,6 +7,7 @@ import {
   EyeSlashIcon,
   PencilSquareIcon,
   PlusIcon,
+  SparklesIcon,
   Square2StackIcon,
   TableCellsIcon,
 } from '@heroicons/react/16/solid'
@@ -19,16 +20,27 @@ import {
 } from '@biu/type-file-system/record-views'
 import { useT } from '@biu/public-i18n/react'
 import { copyViewCatalog, createViewCatalog, deleteViewCatalog, renameViewCatalog } from '@biu/core-file-system/view-catalog'
+import {
+  askAgentEditExternalDetailSandbox,
+  createExternalDetailSlotSandbox,
+  deleteExternalDetailSlotSandbox,
+  renameExternalDetailSlotSandbox,
+} from '@biu/core-file-system/view-detail-template'
 import { EDITOR_I18N_NS } from '../locales/index.ts'
 import { ExternalViewBadge, type EffectiveDetailViews } from './detail-bar-shared.tsx'
 
 export interface PropViewAccordionProps {
   path: string
   record: FsDetailBarProps['record']
+  fallback: string
+  activeLayoutId: string
   propViewId: string
   activePropLabel: string
   listedPropViews: EffectiveDetailViews['propViews']
   externalView: EffectiveDetailViews['externalView']
+  editingExternalLayout: boolean
+  canEditExternalView: boolean
+  readOnly: boolean
   isOpen: boolean
   onToggleOpen: () => void
   onCloseAcc: () => void
@@ -39,10 +51,15 @@ export interface PropViewAccordionProps {
 export function PropViewAccordion({
   path,
   record,
+  fallback,
+  activeLayoutId,
   propViewId,
   activePropLabel,
   listedPropViews,
   externalView,
+  editingExternalLayout,
+  canEditExternalView,
+  readOnly,
   isOpen,
   onToggleOpen,
   onCloseAcc,
@@ -54,9 +71,22 @@ export function PropViewAccordion({
   const [renamingPropView, setRenamingPropView] = useState('')
   const [renamePropDraft, setRenamePropDraft] = useState('')
 
-  async function renamePropView(viewId: string, name: string) {
+  const readOnlyTip =
+    readOnly && externalView
+      ? externalView.locked
+        ? t('detailBar.externalLockedTip', { view: externalView.viewName })
+        : t('detailBar.externalReadOnlyTip', { view: externalView.viewName })
+      : undefined
+
+  async function renamePropView(viewId: string, name: string, isViewTemplate: boolean) {
     const nextName = name.trim()
     if (!nextName) return
+    if (isViewTemplate) {
+      if (externalView && canEditExternalView) {
+        renameExternalDetailSlotSandbox(externalView, 'prop', viewId, nextName)
+      }
+      return
+    }
     await Promise.resolve(renameViewCatalog(path, record, 'propViews', viewId, nextName))
   }
 
@@ -87,7 +117,10 @@ export function PropViewAccordion({
                 aria-checked={propViewId === DEFAULT_RECORD_PROP_VIEW_ID}
                 className="tasks-viewdd-item-main fsdb-tool-row"
                 data-testid="page-prop-view-table"
+                disabled={readOnly}
+                title={readOnlyTip}
                 onClick={() => {
+                  if (readOnly) return
                   void onSelectPropView(DEFAULT_RECORD_PROP_VIEW_ID)
                   onCloseAcc()
                 }}
@@ -106,7 +139,10 @@ export function PropViewAccordion({
                 aria-checked={propViewId === SOURCE_RECORD_PROP_VIEW_ID}
                 className="tasks-viewdd-item-main fsdb-tool-row"
                 data-testid="page-prop-view-source"
+                disabled={readOnly}
+                title={readOnlyTip}
                 onClick={() => {
+                  if (readOnly) return
                   void onSelectPropView(SOURCE_RECORD_PROP_VIEW_ID)
                   onCloseAcc()
                 }}
@@ -125,7 +161,10 @@ export function PropViewAccordion({
                 aria-checked={propViewId === HIDDEN_CONTENT_VIEW_ID}
                 className="tasks-viewdd-item-main fsdb-tool-row"
                 data-testid="page-prop-view-hidden"
+                disabled={readOnly}
+                title={readOnlyTip}
                 onClick={() => {
+                  if (readOnly) return
                   void onSelectPropView(HIDDEN_CONTENT_VIEW_ID)
                   onCloseAcc()
                 }}
@@ -140,9 +179,11 @@ export function PropViewAccordion({
             {listedPropViews.map((item) => {
               const active = item.id === propViewId
               const isViewTemplate = item.source === 'view'
+              const canMutateExternalItem = Boolean(isViewTemplate && editingExternalLayout && canEditExternalView && externalView)
+              const canRenameItem = !isViewTemplate || canMutateExternalItem
               return (
                 <div key={item.id} className={`tasks-viewdd-item${active ? ' is-active' : ''}`}>
-                  {renamingPropView === item.id && !isViewTemplate ? (
+                  {renamingPropView === item.id && canRenameItem ? (
                     <div className="tasks-viewdd-item-main fsdb-tool-row">
                       <SandboxKindIcon className="tasks-viewdd-item-ico" />
                       <input
@@ -154,7 +195,7 @@ export function PropViewAccordion({
                         onKeyDown={(event) => {
                           if (event.key === 'Enter') {
                             event.preventDefault()
-                            void renamePropView(item.id, renamePropDraft).catch((error) => {
+                            void renamePropView(item.id, renamePropDraft, isViewTemplate).catch((error) => {
                               console.warn('[record-detail-bar] rename prop view failed', item.id, error)
                             })
                             setRenamingPropView('')
@@ -162,7 +203,7 @@ export function PropViewAccordion({
                           if (event.key === 'Escape') setRenamingPropView('')
                         }}
                         onBlur={() => {
-                          void renamePropView(item.id, renamePropDraft).catch((error) => {
+                          void renamePropView(item.id, renamePropDraft, isViewTemplate).catch((error) => {
                             console.warn('[record-detail-bar] rename prop view failed', item.id, error)
                           })
                           setRenamingPropView('')
@@ -176,7 +217,10 @@ export function PropViewAccordion({
                       aria-checked={active}
                       className="tasks-viewdd-item-main fsdb-tool-row"
                       data-testid={`page-prop-view-${item.id}`}
+                      disabled={readOnly}
+                      title={readOnlyTip}
                       onClick={() => {
+                        if (readOnly) return
                         void onSelectPropView(item.id)
                         onCloseAcc()
                       }}
@@ -193,7 +237,56 @@ export function PropViewAccordion({
                       {active ? <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check ml-auto" /> : null}
                     </button>
                   )}
-                  {isViewTemplate ? null : (
+                  {canMutateExternalItem && externalView ? (
+                    <span className="tasks-viewdd-item-actions">
+                      <button
+                        type="button"
+                        className="tasks-viewdd-act"
+                        title={t('detailBar.askAgentEditSandbox')}
+                        aria-label={t('detailBar.askAgentEditSandbox')}
+                        data-testid={`page-prop-view-ask-agent-${item.id}`}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={(event) => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          askAgentEditExternalDetailSandbox(externalView, 'prop', item)
+                          onCloseSettings()
+                        }}
+                      >
+                        <SparklesIcon aria-hidden className="size-[14px]" />
+                      </button>
+                      <button
+                        type="button"
+                        className="tasks-viewdd-act"
+                        title={t('detailBar.rename')}
+                        aria-label={t('detailBar.renameTargetAria', { name: item.name })}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={(event) => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          setRenamingPropView(item.id)
+                          setRenamePropDraft(item.name)
+                        }}
+                      >
+                        <PencilSquareIcon aria-hidden className="size-[14px]" />
+                      </button>
+                      <button
+                        type="button"
+                        className="tasks-viewdd-act is-danger"
+                        title={t('handle.delete')}
+                        aria-label={t('detailBar.deleteTargetAria', { name: item.name })}
+                        data-testid={`page-prop-view-delete-${item.id}`}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={(event) => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          deleteExternalDetailSlotSandbox(externalView, 'prop', item.id, fallback)
+                        }}
+                      >
+                        <TrashGlyph aria-hidden className="size-[14px]" />
+                      </button>
+                    </span>
+                  ) : isViewTemplate ? null : (
                     <span className="tasks-viewdd-item-actions">
                       <button
                         type="button"
@@ -243,28 +336,39 @@ export function PropViewAccordion({
                 </div>
               )
             })}
-            <button
-              type="button"
-              role="menuitem"
-              className="fsdb-vset-mode-add"
-              data-testid="page-prop-view-create"
-              disabled={creatingPropView}
-              onClick={() => {
-                if (creatingPropView) return
-                setCreatingPropView(true)
-                void Promise.resolve(createViewCatalog(path, record, 'propViews'))
-                  .catch((error) => {
-                    console.warn('[record-detail-bar] create prop view failed', path, error)
-                  })
-                  .finally(() => {
-                    setCreatingPropView(false)
-                    onCloseSettings()
-                  })
-              }}
-            >
-              <PlusIcon aria-hidden className="size-[14px]" />
-              {creatingPropView ? t('detailBar.creating') : t('detailBar.createPropView')}
-            </button>
+            {readOnly ? null : (
+              <button
+                type="button"
+                role="menuitem"
+                className="fsdb-vset-mode-add"
+                data-testid="page-prop-view-create"
+                disabled={creatingPropView}
+                onClick={() => {
+                  if (creatingPropView || readOnly) return
+                  setCreatingPropView(true)
+                  const task =
+                    editingExternalLayout && canEditExternalView && externalView
+                      ? createExternalDetailSlotSandbox({
+                          externalView,
+                          layoutId: activeLayoutId,
+                          kind: 'prop',
+                          fallbackContent: fallback,
+                        })
+                      : Promise.resolve(createViewCatalog(path, record, 'propViews'))
+                  void task
+                    .catch((error) => {
+                      console.warn('[record-detail-bar] create prop view failed', path, error)
+                    })
+                    .finally(() => {
+                      setCreatingPropView(false)
+                      onCloseSettings()
+                    })
+                }}
+              >
+                <PlusIcon aria-hidden className="size-[14px]" />
+                {creatingPropView ? t('detailBar.creating') : t('detailBar.createPropView')}
+              </button>
+            )}
           </div>
         </div>
       </div>

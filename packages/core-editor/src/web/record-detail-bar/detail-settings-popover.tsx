@@ -41,6 +41,11 @@ export interface DetailSettingsPopoverProps {
   contentCustom: boolean
   onSelectContentView: (next: string) => void
   externalView: EffectiveDetailViews['externalView']
+  fallback: string
+  editingExternalLayout: boolean
+  canEditExternalView: boolean
+  externalViewReadOnly: boolean
+  onDisableInheritExternal: () => void
   configMenu?: ReactNode
   columnMenu?: ReactNode
   propsList: Array<{ key: string; label: string }>
@@ -84,6 +89,11 @@ export function DetailSettingsPopover({
   contentCustom,
   onSelectContentView,
   externalView,
+  fallback,
+  editingExternalLayout,
+  canEditExternalView,
+  externalViewReadOnly,
+  onDisableInheritExternal,
   configMenu,
   columnMenu,
   propsList,
@@ -175,15 +185,82 @@ export function DetailSettingsPopover({
                 })}
               </div>
               <div className="fsdb-vset-body">
+                {externalViewReadOnly &&
+                externalView &&
+                (settingsTab === 'view' || (settingsTab === 'columns' && Boolean(columnMenu))) ? (
+                  <div
+                    className="fsdb-vset-readonly-banner"
+                    data-testid="fsdb-detail-external-readonly-banner"
+                    role="status"
+                    style={{
+                      padding: '8px 10px',
+                      marginBottom: 8,
+                      borderRadius: 8,
+                      background: 'var(--bg-subtle, rgba(255,255,255,0.04))',
+                      fontSize: 12,
+                      lineHeight: 1.5,
+                      color: 'var(--text-muted, #9aa0a6)',
+                    }}
+                  >
+                    <div>
+                      {externalView.locked
+                        ? t('detailBar.externalLockedNotice', { view: externalView.viewName })
+                        : t('detailBar.externalReadOnlyNotice', { view: externalView.viewName })}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="fsdb-vset-mode-add"
+                        data-testid="fsdb-detail-disable-inherit-btn"
+                        onClick={onDisableInheritExternal}
+                      >
+                        <span>{t('detailBar.disableInheritAction')}</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+                {editingExternalLayout && canEditExternalView && externalView && settingsTab === 'view' ? (
+                  <div
+                    className="fsdb-vset-readonly-banner"
+                    data-testid="fsdb-detail-external-sync-banner"
+                    role="status"
+                    style={{
+                      padding: '6px 10px',
+                      marginBottom: 8,
+                      borderRadius: 8,
+                      background: 'var(--bg-subtle, rgba(255,255,255,0.04))',
+                      fontSize: 11,
+                      lineHeight: 1.45,
+                      color: 'var(--text-muted, #9aa0a6)',
+                    }}
+                  >
+                    <div>{t('detailBar.externalSyncNotice', { view: externalView.viewName })}</div>
+                    <div style={{ display: 'flex', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="fsdb-vset-mode-add"
+                        data-testid="fsdb-detail-disable-inherit-btn"
+                        onClick={onDisableInheritExternal}
+                      >
+                        <span>{t('detailBar.disableInheritAction')}</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
                 {settingsTab === 'view' ? (
                   <>
                     <PropViewAccordion
                       path={path}
                       record={record}
+                      fallback={fallback}
+                      activeLayoutId={activeLayout.id}
                       propViewId={propViewId}
                       activePropLabel={activePropLabel}
                       listedPropViews={listedPropViews}
                       externalView={externalView}
+                      editingExternalLayout={editingExternalLayout}
+                      canEditExternalView={canEditExternalView}
+                      readOnly={externalViewReadOnly}
                       isOpen={openAcc === 'prop'}
                       onToggleOpen={() => setOpenAcc((prev) => (prev === 'prop' ? null : 'prop'))}
                       onCloseAcc={() => setOpenAcc(null)}
@@ -193,11 +270,16 @@ export function DetailSettingsPopover({
                     <ContentViewAccordion
                       path={path}
                       record={record}
+                      fallback={fallback}
+                      activeLayoutId={activeLayout.id}
                       contentId={contentId}
                       activeContentLabel={activeContentLabel}
                       builtinModes={builtinModes}
                       listedContentViews={listedContentViews}
                       externalView={externalView}
+                      editingExternalLayout={editingExternalLayout}
+                      canEditExternalView={canEditExternalView}
+                      readOnly={externalViewReadOnly}
                       isOpen={openAcc === 'content'}
                       onToggleOpen={() => setOpenAcc((prev) => (prev === 'content' ? null : 'content'))}
                       onCloseAcc={() => setOpenAcc(null)}
@@ -214,7 +296,19 @@ export function DetailSettingsPopover({
 
                 {settingsTab === 'columns' ? (
                   propViewId === DEFAULT_RECORD_PROP_VIEW_ID ? (
-                    columnMenu ?? (
+                    columnMenu ? (
+                      externalViewReadOnly ? (
+                        <div
+                          aria-disabled="true"
+                          data-testid="fsdb-detail-columns-readonly"
+                          style={{ pointerEvents: 'none', opacity: 0.55 }}
+                        >
+                          {columnMenu}
+                        </div>
+                      ) : (
+                        columnMenu
+                      )
+                    ) : (
                       <div className="fsdb-col-menu-list">
                         {propsList.length ? (
                           propsList.map((item) => (

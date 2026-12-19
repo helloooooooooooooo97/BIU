@@ -35,6 +35,7 @@ export type ExternalDetailViewContextValue = {
   /** `<tableId>::<viewId>` */
   ownerRecordId: string
   canEdit: boolean
+  locked?: boolean
   detailViews: RecordSandboxView[]
   detailPropViews: RecordSandboxView[]
   detailLayouts: RecordLayoutView[]
@@ -116,6 +117,7 @@ export function buildExternalDetailViewContext(
     ownerPath,
     ownerRecordId,
     canEdit: canEditSavedView(activeView),
+    locked: Boolean(activeView.locked),
     detailViews,
     detailPropViews,
     detailLayouts,
@@ -228,14 +230,15 @@ export function resolveEffectiveRecordDetailViews(params: {
 
   const viewLayouts = isInheriting && externalView ? externalView.detailLayouts : []
   const viewDefaultLayout = viewLayouts.find((item) => item.id === DEFAULT_RECORD_LAYOUT_ID)
-  const effectiveBuiltin: RecordLayoutView = viewDefaultLayout
-    ? {
-        ...builtin,
-        propViewId: viewDefaultLayout.propViewId || builtin.propViewId,
-        contentViewId: viewDefaultLayout.contentViewId || builtin.contentViewId,
-        source: 'view',
-      }
-    : builtin
+  const effectiveBuiltin: RecordLayoutView =
+    isInheriting && externalView
+      ? {
+          ...builtin,
+          propViewId: viewDefaultLayout?.propViewId || DEFAULT_RECORD_PROP_VIEW_ID,
+          contentViewId: viewDefaultLayout?.contentViewId || fallbackContent,
+          source: 'view',
+        }
+      : builtin
   const seenLayoutIds = new Set<string>([effectiveBuiltin.id])
   const mergedCustomLayouts: RecordLayoutView[] = []
   for (const item of [...viewLayouts, ...recordCustom]) {
@@ -244,13 +247,6 @@ export function resolveEffectiveRecordDetailViews(params: {
     mergedCustomLayouts.push(item)
   }
   const layouts: RecordLayoutView[] = [effectiveBuiltin, ...mergedCustomLayouts]
-
-  const propViews = isInheriting && externalView
-    ? mergeSandboxes(externalView.detailPropViews, recordPropViews)
-    : recordPropViews
-  const contentViews = isInheriting && externalView
-    ? mergeSandboxes(externalView.detailViews, recordContentViews)
-    : recordContentViews
 
   let activeLayout: RecordLayoutView = recordActiveLayout
   if (isInheriting && externalView) {
@@ -263,11 +259,24 @@ export function resolveEffectiveRecordDetailViews(params: {
     } else if (inheritedHit) {
       activeLayout = inheritedHit
     } else {
-      activeLayout = layouts.find((item) => item.id === recordActiveLayout.id) ?? effectiveBuiltin
+      activeLayout = effectiveBuiltin
     }
   } else {
     activeLayout = layouts.find((item) => item.id === recordActiveLayout.id) ?? effectiveBuiltin
   }
+
+  const propViews =
+    isInheriting && externalView
+      ? activeLayout.source === 'view'
+        ? externalView.detailPropViews
+        : mergeSandboxes(externalView.detailPropViews, recordPropViews)
+      : recordPropViews
+  const contentViews =
+    isInheriting && externalView
+      ? activeLayout.source === 'view'
+        ? externalView.detailViews
+        : mergeSandboxes(externalView.detailViews, recordContentViews)
+      : recordContentViews
 
   let propViewId: string
   let contentViewId: string
@@ -608,6 +617,129 @@ export function renameViewDetailLayout(
     detailLayouts: nextLayouts,
     ...(activeView.detailPropViews?.length ? { detailPropViews: nextPropViews } : {}),
     ...(activeView.detailViews?.length ? { detailViews: nextViews } : {}),
+  })
+}
+
+function stripSandboxMeta(list: RecordSandboxView[]): RecordSandboxView[] {
+  return list.map(({ source: _s, ownerPath: _o, ...rest }) => rest)
+}
+
+function stripLayoutMeta(list: RecordLayoutView[]): RecordLayoutView[] {
+  return list.map(({ source: _s, ...rest }) => rest)
+}
+
+function externalViewAsSavedSlice(externalView: ExternalDetailViewContextValue): SavedView {
+  return {
+    id: externalView.viewId,
+    name: externalView.viewName,
+    mode: 'table',
+    sortField: '',
+    sortDir: 'asc',
+    filters: {},
+    columns: [],
+    detailViews: stripSandboxMeta(externalView.detailViews),
+    detailPropViews: stripSandboxMeta(externalView.detailPropViews),
+    detailLayouts: stripLayoutMeta(externalView.detailLayouts),
+    defaultDetailLayoutId: externalView.defaultDetailLayoutId || undefined,
+  }
+}
+
+export function patchExternalDetailLayout(
+  externalView: ExternalDetailViewContextValue,
+  layoutId: string,
+  patch: { propViewId?: string; contentViewId?: string },
+  fallbackContent = 'doc',
+): boolean {
+  if (!externalView.canEdit || !externalView.patchView) return false
+  patchViewDetailLayout(externalViewAsSavedSlice(externalView), layoutId, patch, externalView.patchView, fallbackContent)
+  return true
+}
+
+export function setExternalDefaultDetailLayout(
+  externalView: ExternalDetailViewContextValue,
+  layoutId: string,
+): boolean {
+  if (!externalView.canEdit || !externalView.patchView) return false
+  const nextId = layoutId === DEFAULT_RECORD_LAYOUT_ID ? undefined : layoutId
+  const currentId = externalView.defaultDetailLayoutId || undefined
+  if (nextId === currentId) return true
+  externalView.patchView({ defaultDetailLayoutId: nextId })
+  return true
+}
+
+export async function createExternalDetailSlotSandbox(opts: {
+  externalView: ExternalDetailViewContextValue
+  layoutId: string
+  kind: 'prop' | 'content'
+  name?: string
+  fallbackContent?: string
+}): Promise<RecordSandboxView | null> {
+  if (!opts.externalView.canEdit || !opts.externalView.patchView) return null
+  return createViewDetailSlotSandbox({
+    collectionPath: opts.externalView.collectionPath,
+    activeView: externalViewAsSavedSlice(opts.externalView),
+    layoutId: opts.layoutId,
+    kind: opts.kind,
+    name: opts.name,
+    fallbackContent: opts.fallbackContent,
+    patchView: opts.externalView.patchView,
+  })
+}
+
+export function renameExternalDetailSlotSandbox(
+  externalView: ExternalDetailViewContextValue,
+  kind: 'prop' | 'content',
+  sandboxId: string,
+  nextName: string,
+): boolean {
+  if (!externalView.canEdit || !externalView.patchView) return false
+  const trimmed = nextName.trim()
+  if (!trimmed) return false
+  if (kind === 'prop') {
+    const list = stripSandboxMeta(externalView.detailPropViews)
+    const target = list.find((item) => item.id === sandboxId)
+    if (!target || target.name === trimmed) return false
+    externalView.patchView({
+      detailPropViews: list.map((item) => (item.id === sandboxId ? { ...item, name: trimmed } : item)),
+    })
+    return true
+  }
+  const list = stripSandboxMeta(externalView.detailViews)
+  const target = list.find((item) => item.id === sandboxId)
+  if (!target || target.name === trimmed) return false
+  externalView.patchView({
+    detailViews: list.map((item) => (item.id === sandboxId ? { ...item, name: trimmed } : item)),
+  })
+  return true
+}
+
+export function deleteExternalDetailSlotSandbox(
+  externalView: ExternalDetailViewContextValue,
+  kind: 'prop' | 'content',
+  sandboxId: string,
+  fallbackContent = 'doc',
+): boolean {
+  if (!externalView.canEdit || !externalView.patchView) return false
+  deleteViewDetailSlotSandbox(
+    externalViewAsSavedSlice(externalView),
+    kind,
+    sandboxId,
+    fallbackContent,
+    externalView.patchView,
+  )
+  return true
+}
+
+export function askAgentEditExternalDetailSandbox(
+  externalView: ExternalDetailViewContextValue,
+  kind: 'prop' | 'content',
+  sandbox: RecordSandboxView,
+): void {
+  askAgentEditViewDetailSandbox({
+    collectionPath: externalView.collectionPath,
+    activeView: externalViewAsSavedSlice(externalView),
+    kind,
+    sandbox,
   })
 }
 
