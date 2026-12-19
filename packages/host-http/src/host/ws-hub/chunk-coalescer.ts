@@ -48,11 +48,24 @@ export class SessionChunkCoalescer {
     const wsId = (typeof rec.workspaceId === 'string' ? rec.workspaceId : '') || currentRequestWorkspaceId()
     const acctId = (typeof rec.accountId === 'string' ? rec.accountId : '') || currentAccountId()
     const channel = typeof ev.channel === 'string' ? ev.channel : undefined
+    const evSeq = typeof ev.seq === 'number' ? ev.seq : undefined
     const existing = this.sessionChunkBuffers.get(agentId)
     if (existing) {
-      if (existing.event.channel === channel && existing.workspaceId === wsId && existing.accountId === acctId) {
+      const incomingIsNewPersisted =
+        evSeq !== undefined && evSeq >= 0 && evSeq !== existing.event.seq
+      if (
+        !incomingIsNewPersisted &&
+        existing.event.channel === channel &&
+        existing.workspaceId === wsId &&
+        existing.accountId === acctId
+      ) {
         existing.event.text += ev.text
-        if (typeof ev.seq === 'number') existing.event.seq = ev.seq
+        if (evSeq !== undefined) {
+          // Never overwrite a persisted non-negative seq with a transient negative delta seq.
+          if (typeof existing.event.seq !== 'number' || existing.event.seq < 0 || evSeq >= 0) {
+            existing.event.seq = evSeq
+          }
+        }
         if (typeof ev.ts === 'number') existing.event.ts = ev.ts
         return
       }

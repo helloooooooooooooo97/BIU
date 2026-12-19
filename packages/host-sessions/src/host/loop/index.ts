@@ -405,6 +405,23 @@ export class AgentLoop implements AgentRunner {
       })
     }
 
+    let toolPreviewEpoch = 0
+    let pendingChunkFlushes = 0
+
+    const emitToolPreviewOrdered = (calls: Array<{ id: string; name: string; arguments: string }>) => {
+      if (!calls.length || this.signal.aborted) return
+      if (chunkBuf) void flushChunks().catch(() => undefined)
+      if (pendingChunkFlushes === 0) {
+        for (const call of calls) emitToolPreview(call)
+        return
+      }
+      const epoch = toolPreviewEpoch
+      void chunkFlush.then(() => {
+        if (this.signal.aborted || toolPreviewEpoch !== epoch) return
+        for (const call of calls) emitToolPreview(call)
+      })
+    }
+
     const flushToolPreviews = () => {
       if (toolPreviewTimer != null) {
         clearTimeout(toolPreviewTimer)
@@ -413,10 +430,11 @@ export class AgentLoop implements AgentRunner {
       if (!toolPreviewBuf.size) return
       const pending = [...toolPreviewBuf.values()]
       toolPreviewBuf = new Map()
-      for (const call of pending) emitToolPreview(call)
+      emitToolPreviewOrdered(pending)
     }
 
     const clearToolPreviews = () => {
+      toolPreviewEpoch += 1
       if (toolPreviewTimer != null) {
         clearTimeout(toolPreviewTimer)
         toolPreviewTimer = null
@@ -430,12 +448,12 @@ export class AgentLoop implements AgentRunner {
 
     const queueToolPreview = (call: { id: string; name: string; arguments: string }) => {
       if (this.signal.aborted || !call.id || !call.name) return
-      if (chunkBuf) void flushChunks().catch(() => undefined)
       if (!toolPreviewSent.has(call.id)) {
         toolPreviewSent.add(call.id)
-        emitToolPreview(call)
+        emitToolPreviewOrdered([call])
         return
       }
+      if (chunkBuf) void flushChunks().catch(() => undefined)
       toolPreviewBuf.set(call.id, call)
       if (toolPreviewTimer != null) return
       toolPreviewTimer = setTimeout(() => {
@@ -454,6 +472,7 @@ export class AgentLoop implements AgentRunner {
       const text = chunkBuf
       const channel = chunkChannel
       chunkBuf = ''
+      pendingChunkFlushes += 1
       chunkFlush = chunkFlush
         .then(async () => {
           if (this.signal.aborted) return
@@ -467,7 +486,23 @@ export class AgentLoop implements AgentRunner {
           // Swallow transient append failures (e.g. session deleted/disposed mid-stream)
           // so background chunk flushes never trigger unhandled rejections or poison chunkFlush.
         })
+        .finally(() => {
+          pendingChunkFlushes = Math.max(0, pendingChunkFlushes - 1)
+        })
       return chunkFlush
+    }
+
+    const drainPendingChunks = async () => {
+      if (chunkTimer != null) {
+        clearTimeout(chunkTimer)
+        chunkTimer = null
+      }
+      if (this.signal.aborted) {
+        chunkBuf = ''
+        await chunkFlush
+        return
+      }
+      await flushChunks()
     }
 
     const queueChunk = (text: string, channel: 'text' | 'reasoning' = 'text') => {
@@ -494,7 +529,7 @@ export class AgentLoop implements AgentRunner {
           }
         } else {
           if (this.signal.aborted) {
-            await flushChunks()
+            await drainPendingChunks()
             await session.append(this.agentId, { type: 'turn/end', turn, reason: 'cancelled' })
             throw new Error('cancelled')
           }
@@ -558,15 +593,17 @@ export class AgentLoop implements AgentRunner {
           await flushChunks()
         } catch (error) {
           clearToolPreviews()
-          await flushChunks()
+          await drainPendingChunks()
           const recovered = await this.recoverLlmChat(session, messages, error, chatOptions)
           clearToolPreviews()
           if (recovered.kind === 'cancel') {
+            await drainPendingChunks()
             await session.append(this.agentId, { type: 'turn/end', turn, reason: 'cancelled' })
             this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle' })
             throw new Error('cancelled')
           }
           if (recovered.kind === 'fail') {
+            await drainPendingChunks()
             const text = `模型调用失败：${recovered.detail}`
             await this.appendMany(session, [
               { type: 'assistant/message', text },

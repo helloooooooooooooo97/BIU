@@ -20,6 +20,23 @@ test('compactSessionEvents drops chunks superseded by message', () => {
   )
 })
 
+test('compactSessionEvents preserves reasoning chunks separately from text chunks before assistant/message', () => {
+  const out = compactSessionEvents([
+    ev({ type: 'user/message', text: 'hi', kind: 'wake', seq: 1 }),
+    ev({ type: 'assistant/chunk', channel: 'reasoning', text: '先', seq: 2 }),
+    ev({ type: 'assistant/chunk', channel: 'reasoning', text: '想', seq: 3 }),
+    ev({ type: 'assistant/chunk', text: '答', seq: 4 }),
+    ev({ type: 'assistant/message', text: '答', seq: 5 }),
+  ])
+  assert.deepEqual(
+    out.map((item) =>
+      item.type === 'assistant/chunk' ? `${item.type}:${item.channel ?? 'text'}:${item.text}` : item.type,
+    ),
+    ['user/message', 'assistant/chunk:reasoning:先想', 'assistant/message'],
+  )
+  assert.equal(out[1]?.seq, 2)
+})
+
 test('sliceTailTurns returns only last N user turns with preamble', () => {
   const raw: SessionEvent[] = [
     ev({ type: 'session/open', version: 1, seq: 0 }),

@@ -2309,3 +2309,218 @@ test('patchSessionRuntimeOptimistic updates session runtime and acp immediately 
   assert.equal(view.get().sessions[0]?.runtime, 'native')
   assert.equal(view.get().sessions[0]?.acp, undefined)
 })
+
+test('orphan negative-seq reasoning chunk never sticks below later completed turns or swallows new user messages', async () => {
+  mockFetch({
+    '/api/agents/s-think-stick/messages': () => ({ agentId: 's-think-stick', queued: true, inbox: [] }),
+    '/api/agents/s-think-stick': () => ({
+      id: 's-think-stick',
+      busy: false,
+      events: [{ type: 'session/open', version: 1, seq: 0, ts: 1 }],
+    }),
+    '/api/agents': () => ({
+      sessions: [{ id: 's-think-stick', title: 'think', busy: false, eventCount: 1, updatedAt: 1 }],
+    }),
+    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
+  })
+  const ctx = new Context()
+  await ctx.plugin(sessionView)
+  const view = ctx.sessionView as SessionViewService
+  await view.load('s-think-stick', { wait: true })
+
+  // Turn 1 (goal continuation): browser only received a negative-seq reasoning delta before assistant/message + turn/end
+  view.ingest('s-think-stick', { type: 'turn/start', turn: 1, seq: 1, ts: 100 })
+  view.ingest('s-think-stick', { type: 'user/message', text: '继续', kind: 'wake', seq: 2, ts: 101 })
+  view.ingest('s-think-stick', { type: 'step/start', turn: 1, step: 0, seq: 3, ts: 102 })
+  view.ingest('s-think-stick', {
+    type: 'assistant/chunk',
+    channel: 'reasoning',
+    text: '陈旧的思考内容',
+    seq: -1_000_001,
+    ts: 103,
+  })
+  view.flushPendingStreamEvents()
+  view.ingest('s-think-stick', { type: 'assistant/message', text: '目标已推进', seq: 4, ts: 104 })
+  view.ingest('s-think-stick', { type: 'step/end', turn: 1, step: 0, seq: 5, ts: 105 })
+  view.ingest('s-think-stick', { type: 'turn/end', turn: 1, reason: 'complete', seq: 6, ts: 106 })
+
+  // Turn 1's transient negative-seq reasoning must be dropped; no negative-seq events left
+  assert.equal(view.get().events.some((e) => e.seq < 0), false)
+
+  // Turn 2 (#9): persisted positive-seq reasoning + subsequent negative delta + reply + turn/end
+  view.ingest('s-think-stick', { type: 'turn/start', turn: 2, seq: 7, ts: 200 })
+  view.ingest('s-think-stick', { type: 'user/message', text: '继续排查', kind: 'wake', seq: 8, ts: 201 })
+  view.ingest('s-think-stick', { type: 'step/start', turn: 2, step: 0, seq: 9, ts: 202 })
+  view.ingest('s-think-stick', { type: 'assistant/chunk', channel: 'reasoning', text: '先查', seq: 10, ts: 203 })
+  view.ingest('s-think-stick', { type: 'assistant/chunk', channel: 'reasoning', text: '日志', seq: -1_000_002, ts: 204 })
+  view.flushPendingStreamEvents()
+  view.ingest('s-think-stick', { type: 'assistant/message', text: '排查完成', seq: 11, ts: 205 })
+  view.ingest('s-think-stick', { type: 'step/end', turn: 2, step: 0, seq: 12, ts: 206 })
+  view.ingest('s-think-stick', { type: 'turn/end', turn: 2, reason: 'complete', seq: 13, ts: 207 })
+
+  // Turn 2's persisted reasoning (seq=10) stays inside Turn 2's finished reply with streaming=false
+  const afterTurn2Nodes = view.get().nodes
+  assert.deepEqual(
+    afterTurn2Nodes.map((n) => n.kind),
+    ['user', 'reply', 'user', 'reply'],
+  )
+  const turn2Reply = afterTurn2Nodes[3]!
+  assert.equal(turn2Reply.kind, 'reply')
+  if (turn2Reply.kind === 'reply') {
+    assert.equal(turn2Reply.finished, true)
+    assert.equal(turn2Reply.streaming, false)
+    assert.deepEqual(
+      turn2Reply.parts.map((p) => p.kind),
+      ['think', 'assistant'],
+    )
+    assert.equal(turn2Reply.parts[0]?.kind === 'think' && turn2Reply.parts[0].text, '先查日志')
+    assert.equal(turn2Reply.parts[0]?.kind === 'think' && turn2Reply.parts[0].streaming, false)
+  }
+
+  // Simulate a late stray negative reasoning chunk arriving after Turn 2 ended, then user sends a new message
+  view.ingest('s-think-stick', {
+    type: 'assistant/chunk',
+    channel: 'reasoning',
+    text: '迟到的孤儿思考',
+    seq: -1_000_003,
+    ts: 250,
+  })
+  view.flushPendingStreamEvents()
+  // Even before user sends, the finished Turn 2 reply must NOT be mutated/re-opened by patchStreamingNodes
+  const nodesWithStray = view.get().nodes
+  assert.equal(nodesWithStray[3]?.kind === 'reply' && nodesWithStray[3].finished, true)
+
+  // Now user sends a new message -> stray negative-seq chunk must be purged and NOT swallow the new turn
+  await view.send('为什么下面的思考不消失')
+  view.ingest('s-think-stick', { type: 'turn/start', turn: 3, seq: 14, ts: 300 })
+  view.ingest('s-think-stick', { type: 'user/message', text: '为什么下面的思考不消失', kind: 'wake', seq: 15, ts: 301 })
+  view.ingest('s-think-stick', { type: 'step/start', turn: 3, step: 0, seq: 16, ts: 302 })
+  view.ingest('s-think-stick', { type: 'assistant/chunk', channel: 'reasoning', text: '新一轮思考', seq: 17, ts: 303 })
+  view.ingest('s-think-stick', { type: 'assistant/chunk', text: '已定位原因', seq: -1_000_004, ts: 304 })
+  view.flushPendingStreamEvents()
+
+  const finalNodes = view.get().nodes
+  assert.deepEqual(
+    finalNodes.map((n) => n.kind),
+    ['user', 'reply', 'user', 'reply', 'user', 'reply'],
+  )
+  const turn3Reply = finalNodes[5]!
+  assert.equal(turn3Reply.kind, 'reply')
+  if (turn3Reply.kind === 'reply') {
+    const thinkPart = turn3Reply.parts.find((p) => p.kind === 'think')
+    assert.equal(thinkPart?.kind === 'think' && thinkPart.text, '新一轮思考')
+    assert.equal(thinkPart?.kind === 'think' && thinkPart.text.includes('迟到的孤儿思考'), false)
+    assert.equal(thinkPart?.kind === 'think' && thinkPart.text.includes('陈旧的思考内容'), false)
+  }
+})
+
+test('afterSeq incremental sync upgrades dirtySeq reasoning chunks without duplication and prunes stale idle transients', async () => {
+  let stage: 'initial' | 'reconnect_grown' | 'idle_empty' = 'initial'
+  const calls = mockFetch({
+    '/api/agents/s-inc-think': () => {
+      if (stage === 'initial') {
+        return {
+          id: 's-inc-think',
+          busy: true,
+          events: [
+            { type: 'session/open', version: 1, seq: 0, ts: 1 },
+            { type: 'turn/start', turn: 1, seq: 1, ts: 10 },
+            { type: 'user/message', text: 'hello', kind: 'wake', seq: 2, ts: 11 },
+            { type: 'step/start', turn: 1, step: 0, seq: 3, ts: 12 },
+          ],
+        }
+      }
+      if (stage === 'reconnect_grown') {
+        return {
+          id: 's-inc-think',
+          busy: false,
+          incremental: true,
+          afterSeq: 3,
+          events: [
+            { type: 'assistant/chunk', channel: 'reasoning', text: '完整思考内容', seq: 4, ts: 30 },
+            { type: 'assistant/message', text: '完整回答', seq: 5, ts: 31 },
+            { type: 'step/end', turn: 1, step: 0, seq: 6, ts: 32 },
+            { type: 'turn/end', turn: 1, reason: 'complete', seq: 7, ts: 33 },
+          ],
+        }
+      }
+      return {
+        id: 's-inc-think',
+        busy: false,
+        incremental: true,
+        afterSeq: 7,
+        events: [],
+      }
+    },
+    '/api/agents': () => ({
+      sessions: [{ id: 's-inc-think', title: 'inc', busy: false, eventCount: 4, updatedAt: 1 }],
+    }),
+    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
+  })
+
+  const ctx = new Context()
+  await ctx.plugin(sessionView)
+  const view = ctx.sessionView as SessionViewService
+  await view.load('s-inc-think', { wait: true })
+
+  // Mid-stream WS received partial persisted reasoning chunk seq=4
+  view.ingest('s-inc-think', { type: 'assistant/chunk', channel: 'reasoning', text: '完整', seq: 4, ts: 20 })
+  view.flushPendingStreamEvents()
+
+  // Reconnect triggers incremental sync with >2 events (hits mergeIncrementalSessionEvents fast path)
+  stage = 'reconnect_grown'
+  await view.load('s-inc-think', { wait: true })
+  assert.equal(calls.some((c) => c.url.includes('/api/agents/s-inc-think') && c.url.includes('afterSeq=3')), true)
+
+  const eventsAfterReconnect = view.get().events
+  const reasoningEvents = eventsAfterReconnect.filter(
+    (e) => e.type === 'assistant/chunk' && e.channel === 'reasoning',
+  )
+  assert.equal(reasoningEvents.length, 1)
+  assert.equal(reasoningEvents[0]?.seq, 4)
+  assert.equal(
+    reasoningEvents[0]?.type === 'assistant/chunk' && reasoningEvents[0].text,
+    '完整思考内容',
+  )
+
+  // Now simulate a stranded negative-seq reasoning chunk while session is already idle, then empty incremental revalidate
+  view.ingest('s-inc-think', {
+    type: 'assistant/chunk',
+    channel: 'reasoning',
+    text: '孤儿',
+    seq: -1_000_009,
+    ts: 50,
+  })
+  view.flushPendingStreamEvents()
+  assert.equal(view.get().events.some((e) => e.seq < 0), true)
+
+  stage = 'idle_empty'
+  await view.load('s-inc-think', { wait: true })
+  assert.equal(view.get().events.some((e) => e.seq < 0), false)
+  const reply = view.get().nodes.at(-1)
+  assert.equal(reply?.kind === 'reply' && reply.finished, true)
+})
+
+test('flushPendingStreamEvents replaces negative reasoning chunk when authoritative positive seq arrives in same frame without duplicating text', async () => {
+  mockFetch({
+    '/api/agents': () => ({ sessions: [] }),
+    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
+  })
+  const ctx = new Context()
+  await ctx.plugin(sessionView)
+  const view = ctx.sessionView as SessionViewService
+  view.ingest('s-batch', { type: 'session/open', version: 1, seq: 0, ts: 1 })
+  view.ingest('s-batch', { type: 'turn/start', turn: 1, seq: 1, ts: 2 })
+  view.ingest('s-batch', { type: 'step/start', turn: 1, step: 0, seq: 2, ts: 3 })
+  // Negative delta followed by authoritative positive chunk in the same animation frame
+  view.ingest('s-batch', { type: 'assistant/chunk', channel: 'reasoning', text: '想', seq: -1_000_001, ts: 4 })
+  view.ingest('s-batch', { type: 'assistant/chunk', channel: 'reasoning', text: '先想', seq: 3, ts: 5 })
+  view.flushPendingStreamEvents()
+
+  const chunks = view.get().events.filter((e) => e.type === 'assistant/chunk')
+  assert.equal(chunks.length, 1)
+  assert.equal(chunks[0]?.seq, 3)
+  assert.equal(chunks[0]?.type === 'assistant/chunk' && chunks[0].text, '先想')
+  const reply = view.get().nodes.find((n) => n.kind === 'reply')
+  assert.equal(reply?.kind === 'reply' && reply.parts[0]?.kind === 'think' && reply.parts[0].text, '先想')
+})

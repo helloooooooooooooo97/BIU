@@ -6,6 +6,7 @@ import { invalidateSessionTurnsCache } from '../sessions-list.ts'
 import { fetchOlderSessionEventsApi, invalidateSessionInboxCache } from '../session-http-api.ts'
 import {
   SESSION_TAIL_TURNS,
+  compareSessionEvents,
   emptyThreadResetPatch,
   pendingInspectorPatch,
 } from '../session-state-helpers.ts'
@@ -147,7 +148,7 @@ export class SessionNavigationController {
       }
       const seen = new Set(events.map((event) => event.seq))
       const merged = [...older.filter((event) => !seen.has(event.seq)), ...events].sort(
-        (a, b) => a.seq - b.seq,
+        compareSessionEvents,
       )
       this.host.replace({
         events: merged,
