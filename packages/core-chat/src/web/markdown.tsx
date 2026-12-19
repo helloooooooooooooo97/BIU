@@ -9,6 +9,7 @@ import {
   parseMarkdownLiveParts,
   parseMarkdownSync,
 } from './markdown-render.ts'
+import { reconcileLiveMarkdownDom, useSmoothedStreamText } from './stream-smooth.tsx'
 
 /**
  * 已定稿前缀容器：只在 frozenHtml 字符串变化时更新 innerHTML 并按需补充一次代码复制按钮。
@@ -39,13 +40,24 @@ const FrozenMarkdownHtml = memo(function FrozenMarkdownHtml({
   )
 })
 
-/** 尾部正在流式增长的段落/未闭合围栏：独立兄弟节点，高频更新不触碰已定稿前缀 DOM。 */
+/** 尾部正在流式增长的段落/未闭合围栏：增量 DOM 对账 + 新到达词段柔焦淡入，不触碰已定稿前缀 DOM。 */
 const LiveMarkdownHtml = memo(function LiveMarkdownHtml({ html }: { html: string }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const mountedRef = useRef(false)
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const animateNew = mountedRef.current
+    mountedRef.current = true
+    reconcileLiveMarkdownDom(el, html, animateNew)
+  }, [html])
+
   return (
     <div
+      ref={ref}
       className="chat-md-live"
       data-testid="chat-md-live"
-      dangerouslySetInnerHTML={{ __html: html }}
     />
   )
 })
@@ -84,9 +96,10 @@ export const MarkdownBody = memo(function MarkdownBody({
 }) {
   const rootRef = useRef<HTMLDivElement>(null)
   const [hlVersion, setHlVersion] = useState(() => (isMarkdownHighlightReady() ? 1 : 0))
+  const displayText = useSmoothedStreamText(text, streaming)
 
   const hlReady = hlVersion > 0 || isMarkdownHighlightReady()
-  const { frozenHtml, liveHtml } = resolveMarkdownParts(text, streaming, hlVersion)
+  const { frozenHtml, liveHtml } = resolveMarkdownParts(displayText, streaming, hlVersion)
 
   const frozenHasPre = frozenHtml.includes('<pre')
   const hasPre = frozenHasPre || liveHtml.includes('<pre')

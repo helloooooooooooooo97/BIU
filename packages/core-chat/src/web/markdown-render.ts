@@ -133,11 +133,86 @@ export function splitStreamingMarkdown(text: string): { frozen: string; live: st
   return { frozen: text.slice(0, cut), live: text.slice(cut) }
 }
 
-/** 未闭合的 ``` 在流式里会把后面全吃进代码块，补一个结束围栏再 parse。 */
+/**
+ * 稳定流式尾段 Markdown：
+ * 1. 未闭合的 ``` 补上结束围栏，防止后续正文被整段吞进代码块；
+ * 2. 代码围栏外自动稳定未闭合的行内 ` / ** / ~~，避免字面符号闪现后突然跳变。
+ */
 export function stabilizeStreamingMarkdown(text: string): string {
+  if (!text) return text
   const starts = fenceStarts(text)
   if (starts.length % 2 === 1) return `${text}\n\`\`\``
-  return text
+
+  const fenceEnd = starts.length > 0 ? lineEndAfter(text, starts[starts.length - 1]!) : 0
+  const prefix = text.slice(0, fenceEnd)
+  let tail = text.slice(fenceEnd)
+  if (!tail) return text
+
+  let inCode = false
+  let codeTicks = 0
+  let lastCodeAt = -1
+  let boldOpen = false
+  let lastBoldAt = -1
+  let strikeOpen = false
+  let lastStrikeAt = -1
+
+  for (let i = 0; i < tail.length; i += 1) {
+    const ch = tail[i]!
+    if (ch === '\\' && !inCode) {
+      i += 1
+      continue
+    }
+    if (ch === '`') {
+      let len = 1
+      while (i + len < tail.length && tail[i + len] === '`') len += 1
+      if (!inCode) {
+        inCode = true
+        codeTicks = len
+        lastCodeAt = i
+      } else if (len === codeTicks) {
+        inCode = false
+        codeTicks = 0
+        lastCodeAt = -1
+      }
+      i += len - 1
+      continue
+    }
+    if (inCode) continue
+    if (ch === '*' && tail[i + 1] === '*') {
+      boldOpen = !boldOpen
+      lastBoldAt = boldOpen ? i : -1
+      i += 1
+      continue
+    }
+    if (ch === '~' && tail[i + 1] === '~') {
+      strikeOpen = !strikeOpen
+      lastStrikeAt = strikeOpen ? i : -1
+      i += 1
+      continue
+    }
+  }
+
+  if (inCode && lastCodeAt >= 0) {
+    const after = tail.slice(lastCodeAt + codeTicks)
+    tail = after ? `${tail}${'`'.repeat(codeTicks)}` : tail.slice(0, lastCodeAt)
+    return prefix + tail
+  }
+
+  const unclosed: Array<{ at: number; marker: string }> = []
+  if (boldOpen && lastBoldAt >= 0) unclosed.push({ at: lastBoldAt, marker: '**' })
+  if (strikeOpen && lastStrikeAt >= 0) unclosed.push({ at: lastStrikeAt, marker: '~~' })
+  unclosed.sort((a, b) => b.at - a.at)
+
+  for (const item of unclosed) {
+    const after = tail.slice(item.at + item.marker.length)
+    if (!after.trim()) {
+      tail = tail.slice(0, item.at)
+    } else {
+      tail += item.marker
+    }
+  }
+
+  return prefix + tail
 }
 
 function parseLiveFragment(text: string): string {

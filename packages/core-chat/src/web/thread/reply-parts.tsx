@@ -25,6 +25,7 @@ import { MetaItem } from '../live-hud.tsx'
 import { CHAT_I18N_NS } from '../locales/index.ts'
 import { MarkdownBody } from '../markdown.tsx'
 import { splitReplyForDisplay } from '../reply-display.ts'
+import { StreamingPlainText } from '../stream-smooth.tsx'
 import { ToolCard } from '../tool-card.tsx'
 import { UsageInline } from '../usage-inline.tsx'
 
@@ -118,12 +119,9 @@ function renderReplyPartList({
         >
           <div className="mb-1 text-[length:var(--biu-font-size-2)] font-medium tracking-wide">{t('thread.thinking')}</div>
           {part.text ? (
-            <div className="whitespace-pre-wrap">{part.text}</div>
+            <StreamingPlainText text={part.text} streaming={partStreaming} className="whitespace-pre-wrap" />
           ) : partStreaming ? (
-            '…'
-          ) : null}
-          {partStreaming ? (
-            <span className="ml-1 inline-block animate-pulse">▍</span>
+            <span className="chat-stream-pending-dot" aria-hidden="true" />
           ) : null}
         </div>,
       )
@@ -138,10 +136,7 @@ function renderReplyPartList({
           {part.text ? (
             <MarkdownBody text={part.text} streaming={partStreaming} />
           ) : partStreaming ? (
-            '…'
-          ) : null}
-          {partStreaming ? (
-            <span className="ml-1 inline-block animate-pulse text-(--biu-color-text-subtle)">▍</span>
+            <span className="chat-stream-pending-dot" aria-hidden="true" />
           ) : null}
         </div>,
       )
