@@ -141,7 +141,10 @@ export function UserTurnBar({
           </span>
         ) : null}
         {reply && !streaming ? (
-          reply.endReason && reply.endReason !== 'complete' ? (
+          reply.endReason &&
+          reply.endReason !== 'complete' &&
+          reply.endReason !== 'end_turn' &&
+          reply.endReason !== 'done' ? (
             <span
               className="chat-reply-end-status tool-call-status is-fail"
               title={t('thread.turnCancelled')}

@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
 import { createElement } from 'react'
-import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, test, vi } from 'vitest'
 import { CONFIG_CONTRACTS, SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import { inferModelCapabilities, type ModelModeValues } from '../shared/model-catalog.ts'
@@ -570,4 +570,164 @@ test('useComposerAcp handles 403 from getAcpModels silently without retrying', a
     callApiResultMock.mock.calls.filter((c) => c[0] === CONFIG_CONTRACTS.getAcpModels).length,
     1,
   )
+})
+
+test('useComposerAcp switches configOptions instantaneously without locking out rapid follow-up clicks', async () => {
+  window.localStorage.setItem(
+    'biu:composer-acp-presets:v1',
+    JSON.stringify({
+      supported: true,
+      fetchedAt: Date.now(),
+      presets: [
+        {
+          id: 'agy',
+          label: 'Antigravity CLI',
+          shortLabel: 'Antigravity',
+          command: 'agy',
+          args: ['acp'],
+          commandLine: 'agy acp',
+          note: 'Antigravity',
+          available: true,
+          installedNative: true,
+        },
+      ],
+    }),
+  )
+  window.localStorage.setItem(
+    'biu:composer-acp-models:v1',
+    JSON.stringify({
+      [JSON.stringify({ command: 'agy', args: ['acp'] })]: {
+        updatedAt: Date.now(),
+        catalog: {
+          availableModels: [],
+          configOptions: [
+            {
+              id: 'model',
+              category: 'model',
+              currentValue: 'gemini-neon',
+              options: [
+                { value: 'gemini-neon', name: 'Gemini Neon' },
+                { value: 'gemini-helium', name: 'Gemini Helium' },
+                { value: 'orchestrator-neon', name: 'Orchestrator (Neon)' },
+              ],
+            },
+            {
+              id: 'thought_level',
+              category: 'thought_level',
+              currentValue: 'high',
+              options: [
+                { value: 'high', name: 'High' },
+                { value: 'low', name: 'Low' },
+              ],
+            },
+          ],
+        },
+      },
+    }),
+  )
+
+  const patchDeferreds: Array<() => void> = []
+  const patchBodies: Array<Record<string, unknown>> = []
+  const refreshSessions = vi.fn(async () => {})
+  callApiResultMock.mockImplementation((contract: unknown, opts?: { body?: Record<string, unknown> }) => {
+    if (contract === SESSION_CONTRACTS.updateConfig) {
+      patchBodies.push(opts?.body ?? {})
+      return new Promise((resolve) => {
+        patchDeferreds.push(() => resolve({ ok: true, status: 200, data: {} }))
+      })
+    }
+    return Promise.resolve({ ok: true, status: 200, data: {} })
+  })
+
+  const { result } = renderHook(() =>
+    useComposerAcp({
+      agentId: 'agent-fast-switch',
+      activeSession: {
+        id: 'agent-fast-switch',
+        runtime: 'acp',
+        acp: { preset: 'agy', command: 'agy', args: ['acp'], configOptions: { model: 'gemini-neon', thought_level: 'high' } },
+      } as never,
+      approvalMode: 'auto',
+      modelOpen: true,
+      ensureSession: async () => 'agent-fast-switch',
+      sessionView: { refreshSessions } as never,
+    }),
+  )
+
+  assert.equal(result.current.acpModelName, 'Gemini Neon · High')
+
+  // First click: immediately updates UI to Gemini Helium while PATCH is still pending, without freezing acpBusy
+  let p1!: Promise<boolean>
+  let p2!: Promise<boolean>
+  act(() => {
+    p1 = result.current.selectAcpConfigOption('model', 'gemini-helium')
+  })
+  assert.equal(result.current.acpBusy, false)
+  assert.equal(result.current.acpModelName, 'Gemini Helium · High')
+
+  // Rapid second click BEFORE first PATCH resolves: must NOT be blocked and must preserve merged configOptions
+  act(() => {
+    p2 = result.current.selectAcpConfigOption('model', 'orchestrator-neon')
+  })
+  assert.equal(result.current.acpModelName, 'Orchestrator (Neon) · High')
+
+  // Patches are serialized so second PATCH only fires after first resolves
+  await waitFor(() => {
+    assert.equal(patchBodies.length, 1)
+  })
+  assert.equal((patchBodies[0]!.acp as Record<string, Record<string, string>>).configOptions.model, 'gemini-helium')
+  await act(async () => {
+    patchDeferreds[0]!()
+    await p1
+  })
+  // First (superseded) patch must not trigger premature refreshSessions
+  assert.equal(refreshSessions.mock.calls.length, 0)
+  await waitFor(() => {
+    assert.equal(patchBodies.length, 2)
+  })
+  assert.equal((patchBodies[1]!.acp as Record<string, Record<string, string>>).configOptions.model, 'orchestrator-neon')
+
+  await act(async () => {
+    patchDeferreds[1]!()
+    await p2
+  })
+  assert.equal(refreshSessions.mock.calls.length, 1)
+  assert.equal(result.current.acpModelName, 'Orchestrator (Neon) · High')
+})
+
+test('useComposerAcp serves built-in preset fallback catalog when CLI does not report models, and upgrades when live probe succeeds', async () => {
+  callApiResultMock.mockImplementation((contract: unknown) => {
+    if (contract === CONFIG_CONTRACTS.getAcpPresets) {
+      return Promise.resolve({ ok: true, status: 200, data: { supported: true, presets: [] } })
+    }
+    if (contract === SESSION_CONTRACTS.inspector) {
+      return Promise.resolve({ ok: true, status: 200, data: { acpModels: null } })
+    }
+    if (contract === CONFIG_CONTRACTS.getAcpModels) {
+      return Promise.resolve({ ok: true, status: 200, data: { ok: false, models: null } })
+    }
+    return Promise.resolve({ ok: false, status: 404 })
+  })
+
+  const { result } = renderHook(() =>
+    useComposerAcp({
+      agentId: 'agent-gemini-fallback',
+      activeSession: {
+        id: 'agent-gemini-fallback',
+        runtime: 'acp',
+        acp: { preset: 'gemini', command: 'gemini', args: ['--acp'] },
+      } as never,
+      approvalMode: 'auto',
+      modelOpen: true,
+      ensureSession: async () => 'agent-gemini-fallback',
+    }),
+  )
+
+  // Immediately has built-in Gemini fallback models even before/after failed probe
+  assert.ok((result.current.acpModels?.availableModels.length ?? 0) >= 3)
+  assert.equal(result.current.acpModelName, 'Gemini 2.5 Pro')
+  await waitFor(() => {
+    assert.equal(result.current.acpModelsLoading, false)
+  })
+  assert.ok(result.current.acpModels?.availableModels.some((m) => m.modelId === 'gemini-2.5-flash'))
 })

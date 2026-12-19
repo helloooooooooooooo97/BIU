@@ -575,6 +575,8 @@ describe('AcpAgentRunner, AcpSessionPool & AgentLoopService integration', () => 
       assert.ok(types.includes('tool/result'))
       assert.ok(types.includes('content/edits'))
       assert.ok(types.includes('assistant/message'))
+      const turn1End = fakeSessions.record.events.findLast((e) => e.type === 'turn/end')
+      assert.equal(turn1End?.type === 'turn/end' ? turn1End.reason : '', 'complete')
       assert.equal(finishedEvents.length, 1)
       assert.equal(finishedEvents[0]?.agentId, 'agent-acp-1')
       assert.equal(statusEvents.at(-1)?.status, 'idle')
@@ -820,6 +822,30 @@ process.exit(1);
       assert.equal(corruptPool.getModels('after-restart-agent', acp), undefined)
     } finally {
       corruptPool.disposeAll()
+    }
+  })
+
+  it('queues concurrent setConfigOption updates in FIFO order and awaits them in acquire()', async () => {
+    const pool = new AcpSessionPool()
+    try {
+      const baseAcp = { ...mockAcpConfig(), configOptions: { model: 'gemini-4-neon', thought_level: 'high' } }
+      const entry1 = await pool.acquire('agent-fifo', baseAcp, mockDir)
+
+      // 连续发出两次热更新（不等待第一次结束），随后立刻 acquire 新配置
+      const p1 = pool.setConfigOption('agent-fifo', 'model', 'gemini-4-helium')
+      const p2 = pool.setConfigOption('agent-fifo', 'thought_level', 'xhigh')
+      const targetAcp = { ...mockAcpConfig(), configOptions: { model: 'gemini-4-helium', thought_level: 'xhigh' } }
+      const entry2 = await pool.acquire('agent-fifo', targetAcp, mockDir)
+      const [ok1, ok2] = await Promise.all([p1, p2])
+
+      assert.equal(ok1, true)
+      assert.equal(ok2, true)
+      // 复用同一个活跃子进程与远端会话，不因竞态重启
+      assert.equal(entry2, entry1)
+      assert.equal(entry2.acp.configOptions?.model, 'gemini-4-helium')
+      assert.equal(entry2.acp.configOptions?.thought_level, 'xhigh')
+    } finally {
+      pool.disposeAll()
     }
   })
 })

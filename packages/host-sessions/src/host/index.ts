@@ -269,20 +269,26 @@ export class SessionsService extends Service {
       } else if (removedOptionKeys.length > 0) {
         this.ctx.agentLoop?.disposeAcpSession?.(id)
       } else if (changedOptionEntries.length > 0 || (modelChanged && nextAcp?.model)) {
-        let allApplied = true
-        for (const [k, v] of changedOptionEntries) {
-          const ok = await this.ctx.agentLoop?.setAcpConfigOption?.(id, k, v)
-          if (!ok) {
-            allApplied = false
-            break
+        const loop = this.ctx.agentLoop
+        if (loop) {
+          // 配置已落库，活跃 ACP 子进程的 RPC 热切换放到后台队列异步执行，避免阻塞 PATCH HTTP 响应；
+          // AcpSessionPool.acquire 会在下一次发消息前自动等待同 agentId 挂起的同步完成。
+          const syncTasks: Array<Promise<boolean> | undefined> = []
+          for (const [k, v] of changedOptionEntries) {
+            syncTasks.push(loop.setAcpConfigOption?.(id, k, v))
           }
-        }
-        if (allApplied && modelChanged && nextAcp?.model) {
-          const ok = await this.ctx.agentLoop?.setAcpModel?.(id, nextAcp.model)
-          if (!ok) allApplied = false
-        }
-        if (!allApplied) {
-          this.ctx.agentLoop?.disposeAcpSession?.(id)
+          if (modelChanged && nextAcp?.model) {
+            syncTasks.push(loop.setAcpModel?.(id, nextAcp.model))
+          }
+          void Promise.all(syncTasks)
+            .then((results) => {
+              if (results.some((ok) => ok === false)) {
+                loop.disposeAcpSession?.(id)
+              }
+            })
+            .catch(() => {
+              loop.disposeAcpSession?.(id)
+            })
         }
       } else if (modelChanged) {
         this.ctx.agentLoop?.disposeAcpSession?.(id)

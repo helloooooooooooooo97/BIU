@@ -118,6 +118,24 @@ describe('sticky user message markers', () => {
     expect(document.querySelector('[data-testid="user-bubble"] [data-testid="user-sender-human"]')).toBeNull()
   })
 
+  it('treats ACP end_turn and done endReasons as completed (is-ok) and cancelled as failed (is-fail)', () => {
+    const onInspect = vi.fn()
+    const onFork = vi.fn(async () => {})
+    const nodes: ChatNode[] = [
+      { id: 'u-acp-1', kind: 'user', text: 'hi 1', ts: 1 },
+      { id: 'r-acp-1', kind: 'reply', parts: [{ id: 'a-1', kind: 'assistant', text: 'ok 1' }], copyText: 'ok 1', finished: true, endReason: 'end_turn' },
+      { id: 'u-acp-2', kind: 'user', text: 'hi 2', ts: 2 },
+      { id: 'r-acp-2', kind: 'reply', parts: [{ id: 'a-2', kind: 'assistant', text: 'ok 2' }], copyText: 'ok 2', finished: true, endReason: 'done' },
+      { id: 'u-acp-3', kind: 'user', text: 'hi 3', ts: 3 },
+      { id: 'r-acp-3', kind: 'reply', parts: [{ id: 'a-3', kind: 'assistant', text: 'cancel' }], copyText: 'cancel', finished: true, endReason: 'cancelled' },
+    ]
+    render(<ChatNodeList nodes={nodes} onInspect={onInspect} onFork={onFork} />)
+
+    expect(document.querySelector('[data-node-id="u-acp-1"] [data-testid="user-turn-end-status"]')?.className).toMatch(/is-ok/)
+    expect(document.querySelector('[data-node-id="u-acp-2"] [data-testid="user-turn-end-status"]')?.className).toMatch(/is-ok/)
+    expect(document.querySelector('[data-node-id="u-acp-3"] [data-testid="user-turn-end-status"]')?.className).toMatch(/is-fail/)
+  })
+
   it('shows live usage while the reply is still streaming', () => {
     const onInspect = vi.fn()
     const onFork = vi.fn(async () => {})
