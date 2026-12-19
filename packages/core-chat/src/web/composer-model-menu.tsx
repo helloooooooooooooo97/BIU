@@ -62,6 +62,12 @@ function toggleOn(knob: Extract<ModelKnob, { kind: 'toggle' }>, mode: ModelModeV
   return knobValue(knob, mode) === knob.on
 }
 
+/** 仅允许安全的 ID 字符进入 shell 命令，避免注入。 */
+export function biuCliCommand(agentId?: string | null): string {
+  const id = String(agentId ?? '').trim()
+  return id && /^[A-Za-z0-9._:-]+$/.test(id) ? `biu attach ${id}` : 'biu'
+}
+
 function isPresetInstalled(preset: ComposerAcpPreset): boolean {
   return preset.installedNative ?? (preset.available && !preset.viaNpx)
 }
@@ -96,6 +102,8 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   onSelectAcpConfigOption?: (configId: string, value: string) => void
   onToggleApprovalMode?: () => void
   projectPath?: string
+  /** 当前会话 / 代理 ID；原生模式下用于 `biu attach <agentId>` */
+  agentId?: string | null
   onOpenCliTerminal?: (
     cliId: string | undefined,
     mode: 'shell' | 'interactive' | 'install',
@@ -125,6 +133,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     onSelectAcpConfigOption,
     onToggleApprovalMode,
     projectPath,
+    agentId,
     onOpenCliTerminal,
   } = props
   const t = useT(CHAT_I18N_NS)
@@ -268,6 +277,11 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     })
   }
 
+  /** 在终端打开 BIU CLI：有会话时 `biu attach <agentId>`，否则 `biu`。 */
+  function handleOpenBiuCli() {
+    handleOpenCliTerminal(undefined, 'shell', t('modelMenu.nativeAgentLabel'), biuCliCommand(agentId))
+  }
+
   function renderPresetRow(preset: ComposerAcpPreset, testIdPrefix: string) {
     const active =
       isAcp &&
@@ -407,27 +421,45 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
           {onSelectNative ? (
             <div className="composer-model-group">
               <div className="composer-model-group-label">{t('modelMenu.nativeAgentGroup')}</div>
-              <button
-                type="button"
-                role="option"
-                aria-selected={!isAcp}
-                disabled={disabled}
-                data-testid="composer-acp-option-native"
-                className={`composer-model-item${!isAcp ? ' is-active' : ''}`}
-                onClick={() => {
-                  setInstallHint(null)
-                  onSelectNative()
-                }}
-              >
-                <BiuOfficialAvatar size={15} className="shrink-0" />
-                <span className="composer-model-item-main">
-                  <span className="composer-model-item-label">{t('modelMenu.nativeAgentLabel')}</span>
-                  <span className="composer-model-item-tag inline-flex items-center gap-1">
-                    <span className="composer-acp-dot is-ready" aria-hidden />
-                    <span>{t('modelMenu.nativeAgentTag')}</span>
+              <div className="composer-acp-option-row">
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={!isAcp}
+                  disabled={disabled}
+                  data-testid="composer-acp-option-native"
+                  className={`composer-model-item${!isAcp ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setInstallHint(null)
+                    onSelectNative()
+                  }}
+                >
+                  <BiuOfficialAvatar size={15} className="shrink-0" />
+                  <span className="composer-model-item-main">
+                    <span className="composer-model-item-label">{t('modelMenu.nativeAgentLabel')}</span>
+                    <span className="composer-model-item-tag inline-flex items-center gap-1">
+                      <span className="composer-acp-dot is-ready" aria-hidden />
+                      <span>{t('modelMenu.nativeAgentTag')}</span>
+                    </span>
                   </span>
-                </span>
-              </button>
+                </button>
+                {acpSupported ? (
+                  <button
+                    type="button"
+                    className="composer-acp-terminal-btn"
+                    data-testid="composer-acp-terminal-biu"
+                    title={t('modelMenu.openCliInTerminal', { name: t('modelMenu.nativeAgentLabel') })}
+                    aria-label={t('modelMenu.openCliInTerminal', { name: t('modelMenu.nativeAgentLabel') })}
+                    disabled={disabled}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      handleOpenBiuCli()
+                    }}
+                  >
+                    <CommandLineIcon className="size-3.5" aria-hidden />
+                  </button>
+                ) : null}
+              </div>
             </div>
           ) : null}
           <div className="composer-model-group">
@@ -757,6 +789,8 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
             onClick={() => {
               if (isAcp && activeAcpCliId) {
                 handleOpenCliTerminal(activeAcpCliId, 'interactive', activeAcpPreset?.label || currentAcpLabel)
+              } else if (!isAcp) {
+                handleOpenBiuCli()
               } else {
                 handleOpenCliTerminal(undefined, 'shell')
               }
@@ -765,7 +799,13 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
             <span className="composer-model-row-label">{t('modelMenu.openInTerminal')}</span>
             <span className="composer-model-row-val inline-flex items-center gap-1.5">
               <CommandLineIcon className="size-3.5 opacity-80" aria-hidden />
-              <span>{isAcp && activeAcpCliId ? currentAcpLabel : t('modelMenu.openTerminalShell')}</span>
+              <span>
+                {isAcp
+                  ? activeAcpCliId
+                    ? currentAcpLabel
+                    : t('modelMenu.openTerminalShell')
+                  : t('modelMenu.nativeAgentLabel')}
+              </span>
             </span>
           </button>
         ) : null}
