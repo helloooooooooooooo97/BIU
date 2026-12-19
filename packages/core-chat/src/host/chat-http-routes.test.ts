@@ -842,3 +842,62 @@ test('PATCH /api/agents/:id/config persists defaultRuntime/defaultAcp (without r
   assert.equal(created3.status, 201)
   assert.deepEqual(created3.payload.config, {})
 })
+
+test('POST /api/chat/acp/models reads agentLoop via ctx.get without requiring inject', async () => {
+  const ctx = new Context()
+  const probed: Array<{ command: string; args?: string[] }> = []
+  ctx.provide('agentLoop' as never, {
+    probeAcpModels: async (acp: { command: string; args?: string[] }) => {
+      probed.push(acp)
+      return {
+        availableModels: [{ modelId: 'gemini-helium-high', name: 'Gemini Helium (High)' }],
+        configOptions: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            currentValue: 'gemini-helium',
+            options: [{ value: 'gemini-helium', name: 'Gemini Helium' }],
+          },
+        ],
+      }
+    },
+  } as never)
+
+  const routes = new Map<string, RouteHandler>()
+  const fakeHttp = {
+    route: (method: string, path: string, handler: RouteHandler) => {
+      routes.set(`${method} ${path}`, handler)
+    },
+  }
+  ctx.provide('http' as never, fakeHttp as never)
+  // 模拟一个未声明 inject: ['agentLoop'] 的 Cordis 派生上下文，确认不会抛出 "cannot get property agentLoop without inject"
+  ctx.inject(['http'], (httpCtx) => {
+    registerChatHttpRoutes(httpCtx, {
+      activateAccount: async () => undefined,
+      resolveEffective: () => ({ defaults: {}, effective: {} }),
+    } as never)
+  })
+  await new Promise((r) => setTimeout(r, 20))
+
+  const handler = routes.get('POST /api/chat/acp/models')!
+  assert.ok(handler)
+  let status = 0
+  let body: Record<string, unknown> = {}
+  await handler({
+    params: {},
+    query: new URLSearchParams(),
+    req: { headers: {} },
+    res: { headersSent: false, statusCode: 0, headers: {}, body: null, writeHead() {}, end() {} },
+    json: async () => ({ preset: 'agy', command: 'agy', args: ['acp'] }),
+    bytes: async () => Buffer.alloc(0),
+    send: (s, b) => {
+      status = s
+      body = (b ?? {}) as Record<string, unknown>
+    },
+  })
+  assert.equal(status, 200)
+  assert.equal(body.ok, true)
+  assert.equal(probed.length, 1)
+  assert.equal(probed[0]?.command, 'agy')
+})

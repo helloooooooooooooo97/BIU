@@ -1,6 +1,6 @@
 import type { Context } from 'cordis'
 import { FILE_TOOL_NAMES, MINIMAL_TOOL_NAMES, normalizeAgentMode, type AgentToolMode } from '@biu/host-tools'
-import type { SessionRecord } from '@biu/types/session'
+import type { SessionAcpConfig, SessionRecord } from '@biu/types/session'
 
 export type ToolSourceId = 'minimal' | 'db' | 'plugin' | 'store'
 
@@ -105,7 +105,13 @@ export function registerChatInspectorRoutes(
       'title' in resolved.effective && typeof resolved.effective.title === 'string'
         ? resolved.effective.title
         : record.config?.title ?? null
-    const acpModels = ctx.agentLoop?.getAcpModels?.(id, record.config?.acp) ?? null
+    const loop =
+      typeof ctx.get === 'function'
+        ? (ctx.get('agentLoop' as never) as {
+            getAcpModels?: (agentId: string, fallbackAcp?: SessionAcpConfig) => unknown
+          } | undefined)
+        : undefined
+    const acpModels = loop?.getAcpModels?.(id, record.config?.acp) ?? null
     const body: Record<string, unknown> = {
       agentId: id,
       title,

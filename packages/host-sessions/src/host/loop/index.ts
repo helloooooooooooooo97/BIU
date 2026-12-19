@@ -833,6 +833,11 @@ export class AgentLoopService extends Service {
     return this.acpPool.setModel(agentId, modelId)
   }
 
+  /** 尝试在活跃 ACP 进程上原地更新动态配置项（如 model / thought_level / mode）。 */
+  setAcpConfigOption(agentId: string, configId: string, value: string): Promise<boolean> {
+    return this.acpPool.setConfigOption(agentId, configId, value)
+  }
+
   /** 换策略（回声 / 真模型 / 评测）而不改 agents 句柄与 inbox。 */
   setFactory(factory: AgentLoopFactory) {
     this.factory = factory

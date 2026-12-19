@@ -20,7 +20,7 @@ import type { ApprovalMode } from '@biu/web-session-view'
 import { copyText } from './copy-text.ts'
 import { choiceKnob, knobValue, modelKnobs, modelModeSuffix, patchKnob } from './model-mode.tsx'
 import { CHAT_I18N_NS } from './locales/index.ts'
-import { acpPresetShortName, type ComposerAcpModelCatalog, type ComposerAcpPreset } from './use-composer-acp.ts'
+import { acpPresetShortName, type ComposerAcpConfigOption, type ComposerAcpModelCatalog, type ComposerAcpPreset } from './use-composer-acp.ts'
 
 export type ComposerModelOption = {
   id: string
@@ -84,6 +84,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   approvalMode?: ApprovalMode
   onSelectAcp?: (preset: ComposerAcpPreset) => void
   onSelectAcpModel?: (modelId: string) => void
+  onSelectAcpConfigOption?: (configId: string, value: string) => void
   onToggleApprovalMode?: () => void
 }) {
   const {
@@ -104,6 +105,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     approvalMode = 'auto',
     onSelectAcp,
     onSelectAcpModel,
+    onSelectAcpConfigOption,
     onToggleApprovalMode,
   } = props
   const t = useT(CHAT_I18N_NS)
@@ -119,6 +121,11 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   const isAcp = Boolean(activeAcp?.command)
   const showLocalCli = Boolean((acpSupported || isAcp) && acpPresets.length > 0 && onSelectAcp)
   const acpAvailableModels = acpModels?.availableModels ?? []
+  const acpConfigOptions = acpModels?.configOptions ?? []
+  const openAcpOption: ComposerAcpConfigOption | undefined =
+    isAcp && pane.startsWith('acp-opt:')
+      ? acpConfigOptions.find((opt) => `acp-opt:${opt.id}` === pane)
+      : undefined
   const filteredAcpModels = useMemo(() => {
     const q = subModelQuery.trim().toLowerCase()
     if (!q) return acpAvailableModels
@@ -129,9 +136,28 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         (item.description ?? '').toLowerCase().includes(q),
     )
   }, [acpAvailableModels, subModelQuery])
+  const filteredAcpChoices = useMemo(() => {
+    if (!openAcpOption) return []
+    const q = subModelQuery.trim().toLowerCase()
+    if (!q) return openAcpOption.options
+    return openAcpOption.options.filter(
+      (choice) =>
+        choice.value.toLowerCase().includes(q) ||
+        (choice.name ?? '').toLowerCase().includes(q) ||
+        (choice.description ?? '').toLowerCase().includes(q),
+    )
+  }, [openAcpOption, subModelQuery])
   const knobs = isAcp ? [] : modelKnobs(capabilities)
   const openChoice = isAcp ? undefined : choiceKnob(capabilities, pane)
-  const flyoutOpen = pane === 'model' || pane === 'acp' || pane === 'acp-model' || Boolean(openChoice)
+  const flyoutOpen =
+    pane === 'model' || pane === 'acp' || pane === 'acp-model' || Boolean(openAcpOption) || Boolean(openChoice)
+
+  function acpOptionLabel(opt: ComposerAcpConfigOption): string {
+    if (opt.id === 'model' || opt.category === 'model') return t('modelMenu.acpOptModel')
+    if (opt.id === 'thought_level' || opt.category === 'thought_level') return t('modelMenu.acpOptThought')
+    if (opt.id === 'mode' || opt.category === 'mode') return t('modelMenu.acpOptMode')
+    return opt.name || opt.id
+  }
 
   const filteredAcpPresets = useMemo(() => {
     if (!showLocalCli) return []
@@ -307,6 +333,52 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         {installHintBox}
         <div className="composer-acp-hint">{t('modelMenu.acpDefaultHint')}</div>
       </div>
+    ) : openAcpOption ? (
+      <div
+        ref={setFlyoutEl}
+        className="composer-model-flyout is-acp-models"
+        role="listbox"
+        aria-label={acpOptionLabel(openAcpOption)}
+        style={flyoutStyle}
+      >
+        {openAcpOption.options.length > 6 ? (
+          <div className="composer-model-search">
+            <MagnifyingGlassIcon className="size-3.5 opacity-60" aria-hidden />
+            <input
+              type="search"
+              value={subModelQuery}
+              placeholder={t('modelMenu.acpSearchModel')}
+              aria-label={t('modelMenu.acpSearchModel')}
+              onChange={(e) => setSubModelQuery(e.target.value)}
+            />
+          </div>
+        ) : null}
+        <div className="composer-model-flyout-list">
+          {filteredAcpChoices.length === 0 ? (
+            <div className="composer-model-empty">{t('modelMenu.noMatch')}</div>
+          ) : (
+            filteredAcpChoices.map((choice) => {
+              const currentVal = activeAcp?.configOptions?.[openAcpOption.id] || openAcpOption.currentValue || ''
+              const active = choice.value === currentVal
+              return (
+                <button
+                  key={choice.value}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  disabled={disabled}
+                  title={choice.description}
+                  data-testid={`composer-acp-opt-${openAcpOption.id}-${choice.value}`}
+                  className={`composer-model-item${active ? ' is-active' : ''}`}
+                  onClick={() => onSelectAcpConfigOption?.(openAcpOption.id, choice.value)}
+                >
+                  <span className="composer-model-item-label">{choice.name || choice.value}</span>
+                </button>
+              )
+            })
+          )}
+        </div>
+      </div>
     ) : pane === 'acp-model' && isAcp ? (
       <div
         ref={setFlyoutEl}
@@ -470,7 +542,34 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
             <span className={`composer-model-switch${approvalMode !== 'hold' ? ' is-on' : ''}`} aria-hidden />
           </button>
         ) : null}
-        {isAcp && onSelectAcpModel ? (
+        {isAcp && acpConfigOptions.length > 0 && onSelectAcpConfigOption
+          ? acpConfigOptions.map((opt) => {
+              const currentVal = activeAcp?.configOptions?.[opt.id] || opt.currentValue || ''
+              const currentLabel =
+                opt.options.find((choice) => choice.value === currentVal)?.name ||
+                currentVal ||
+                t('modelMenu.acpDefaultModel')
+              const optPane = `acp-opt:${opt.id}`
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`composer-model-row${pane === optPane ? ' is-open' : ''}`}
+                  data-testid={`composer-acp-opt-row-${opt.id}`}
+                  disabled={disabled}
+                  onClick={() => {
+                    setSubModelQuery('')
+                    setPane((p) => (p === optPane ? 'root' : optPane))
+                  }}
+                >
+                  <span className="composer-model-row-label">{acpOptionLabel(opt)}</span>
+                  <span className="composer-model-row-val">{currentLabel}</span>
+                  <ChevronRightIcon className="size-3.5 opacity-50" aria-hidden />
+                </button>
+              )
+            })
+          : null}
+        {isAcp && acpConfigOptions.length === 0 && onSelectAcpModel ? (
           <button
             type="button"
             className={`composer-model-row${pane === 'acp-model' ? ' is-open' : ''}`}

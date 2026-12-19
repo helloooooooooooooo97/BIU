@@ -69,14 +69,11 @@ export const AI_AVATAR_THEMES: readonly AiAvatarTheme[] = [
   makeAiTheme('graphite-rose', '#4c0519', ['#0c0609', '#1f0f17', '#831843', '#be185d', '#2b1320', '#9d174d']),
 ]
 
-const AI_PALETTES: readonly AiPalette[] = [
-  ['#1d1b4b', '#312e81', '#38bdf8', '#c084fc', '#f472b6', '#34d399'],
-  ['#1e1b4b', '#3b0764', '#22d3ee', '#a855f7', '#fb7185', '#fbbf24'],
-  ['#0f172a', '#1e3a8a', '#2dd4bf', '#60a5fa', '#c084fc', '#f472b6'],
-  ['#2e1065', '#4c1d95', '#f472b6', '#fb923c', '#38bdf8', '#a78bfa'],
-  ['#0c4a6e', '#312e81', '#34d399', '#22d3ee', '#818cf8', '#f472b6'],
-  ['#1e293b', '#3730a3', '#fb7185', '#c084fc', '#38bdf8', '#fde047'],
-]
+export const DEFAULT_AI_AVATAR_THEME_ID = 'obsidian'
+
+function resolveDefaultAiTheme(): AiAvatarTheme {
+  return AI_AVATAR_THEMES.find((item) => item.id === DEFAULT_AI_AVATAR_THEME_ID) ?? AI_AVATAR_THEMES[0]!
+}
 
 function hashSeed(input: string): number {
   const text = input.trim() || 'biu-ai'
@@ -135,8 +132,8 @@ function toSvgDataUrl(svg: string) {
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`
 }
 
-export function buildAiAvatarDataUrl(themeId: string, seed = 'biu-ai'): string {
-  const theme = AI_AVATAR_THEMES.find((item) => item.id === themeId) ?? AI_AVATAR_THEMES[0]!
+export function buildAiAvatarDataUrl(themeId: string = DEFAULT_AI_AVATAR_THEME_ID, seed = 'biu-ai'): string {
+  const theme = AI_AVATAR_THEMES.find((item) => item.id === themeId) ?? resolveDefaultAiTheme()
   const blobs = buildBlobs(`${theme.id}:${seed}`, theme.palette)
   const ellipses = blobs
     .map(
@@ -177,8 +174,8 @@ export function AiAvatar({
 }) {
   const rawId = useId()
   const uid = rawId.replace(/[^a-zA-Z0-9_-]/g, '')
-  const palette = AI_PALETTES[hashSeed(seed) % AI_PALETTES.length]!
-  const blobs = buildBlobs(seed, palette)
+  const palette = resolveDefaultAiTheme().palette
+  const blobs = buildBlobs(`${DEFAULT_AI_AVATAR_THEME_ID}:${seed}`, palette)
 
   const baseGradId = `ai-base-${uid}`
   const glowGradId = `ai-glow-${uid}`

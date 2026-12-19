@@ -230,7 +230,13 @@ function registerConfigRoutes(ctx: Context, chat: ChatService) {
       route.send(400, { ok: false, models: null, detail: '请提供 ACP 命令（例如 agy acp）' })
       return
     }
-    const probeAcpModels = ctx.agentLoop?.probeAcpModels?.bind(ctx.agentLoop)
+    const loop =
+      typeof ctx.get === 'function'
+        ? (ctx.get('agentLoop' as never) as {
+            probeAcpModels?: (acp: SessionAcpConfig, cwd?: string) => Promise<{ availableModels?: unknown[]; configOptions?: unknown[] } | null>
+          } | undefined)
+        : undefined
+    const probeAcpModels = loop?.probeAcpModels?.bind(loop)
     if (!probeAcpModels) {
       route.send(200, { ok: false, models: null, detail: 'ACP 探测服务暂不可用' })
       return
@@ -252,7 +258,7 @@ function registerConfigRoutes(ctx: Context, chat: ChatService) {
     const cwd = typeof payload.cwd === 'string' && payload.cwd.trim() ? payload.cwd.trim() : undefined
     const models = await probeAcpModels(acp, cwd)
     route.send(200, {
-      ok: Boolean(models?.availableModels?.length),
+      ok: Boolean(models?.availableModels?.length || models?.configOptions?.length),
       models: models ?? null,
     })
   })

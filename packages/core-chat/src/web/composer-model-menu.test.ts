@@ -245,4 +245,66 @@ test('ComposerModelMenu supports T3-style Local CLI switching, install hints, su
   assert.equal(screen.getByTestId('composer-acp-option-gemini').getAttribute('aria-selected'), 'true')
   assert.equal(screen.getByTestId('composer-acp-option-codex').getAttribute('aria-selected'), 'false')
   assert.equal(screen.getByTestId('composer-acp-option-agy').getAttribute('aria-selected'), 'false')
+
+  // 4) 当 CLI 上报动态 configOptions（如 Antigravity 的 model / thought_level / mode）时，直接展示所有调整项
+  const pickedOpts: Array<[string, string]> = []
+  rerender(
+    createElement(ComposerModelMenu, {
+      models,
+      current: models[0]!,
+      endpointLabels: { deepseek: 'DeepSeek' },
+      mode: { thinking: 'disabled', speed: 'slow', effort: 'max', context: '200k' },
+      capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
+      acpSupported: true,
+      acpPresets: presets,
+      activeAcp: {
+        preset: 'agy',
+        command: 'agy',
+        args: ['acp'],
+        configOptions: { model: 'gemini-4-neon', thought_level: 'high' },
+      },
+      acpModels: {
+        availableModels: [],
+        configOptions: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            currentValue: 'gemini-4-neon',
+            options: [
+              { value: 'gemini-4-neon', name: 'Gemini Neon' },
+              { value: 'gemini-helium', name: 'Gemini Helium' },
+            ],
+          },
+          {
+            id: 'thought_level',
+            name: 'Thinking Level',
+            category: 'thought_level',
+            currentValue: 'high',
+            options: [
+              { value: 'low', name: 'Low' },
+              { value: 'high', name: 'High' },
+              { value: 'xhigh', name: 'Extra' },
+            ],
+          },
+        ],
+      },
+      approvalMode: 'auto',
+      onSelect: () => undefined,
+      onMode: () => undefined,
+      onAddModels: () => undefined,
+      onSelectAcp: (preset) => selectedAcp.push(preset.id),
+      onSelectAcpModel: (modelId) => selectedSubModels.push(modelId),
+      onSelectAcpConfigOption: (cid, val) => pickedOpts.push([cid, val]),
+      onToggleApprovalMode: () => undefined,
+    }),
+  )
+  fireEvent.click(screen.getByTestId('composer-acp-opt-row-model'))
+  fireEvent.click(screen.getByTestId('composer-acp-opt-model-gemini-helium'))
+  fireEvent.click(screen.getByTestId('composer-acp-opt-row-thought_level'))
+  fireEvent.click(screen.getByTestId('composer-acp-opt-thought_level-xhigh'))
+  assert.deepEqual(pickedOpts, [
+    ['model', 'gemini-helium'],
+    ['thought_level', 'xhigh'],
+  ])
 })
