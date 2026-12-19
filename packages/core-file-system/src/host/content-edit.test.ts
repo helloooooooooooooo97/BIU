@@ -81,6 +81,27 @@ test('find_replace reports a locus at the first match', () => {
   )
 })
 
+test('mutationLocus strips trailing biu block anchor comments from preview text', () => {
+  assert.deepEqual(
+    mutationLocus(
+      'str_replace',
+      '第一段 alpha <!-- biu:8bc12db8 -->',
+      '第一段 ALPHA <!-- biu:8bc12db8 -->',
+      { old_str: 'alpha', new_str: 'ALPHA' },
+    ),
+    { start_line: 1, end_line: 1, text: '第一段 ALPHA' },
+  )
+  assert.deepEqual(
+    mutationLocus(
+      'str_replace',
+      '## 旧标题 <!-- biu:a1b2c3d4 -->',
+      '## 新标题 <!-- biu:a1b2c3d4 -->',
+      { old_str: '旧标题', new_str: '新标题' },
+    ),
+    { start_line: 1, end_line: 1, text: '新标题' },
+  )
+})
+
 test('mutationLocus reports 1-based lines in the new text', () => {
   const before = 'one\ntwo\nthree\nfour'
   assert.deepEqual(

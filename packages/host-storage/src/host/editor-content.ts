@@ -993,7 +993,11 @@ export async function patchEditorBlockAsync(
       if (!patched.found) throw new Error(`unknown editorBlock: ${needle}`)
       nextDoc = patched.doc
     } else if (patch.attrs !== undefined) {
-      const parsed = parseMarkdownBlocks(current.body).doc
+      const existingBlocks = await listEditorBlocksAsync(tx, collection, recordId)
+      const parsed =
+        existingBlocks.length > 0
+          ? normalizeEditorDoc(blockRowsToDoc(existingBlocks)).doc
+          : parseMarkdownBlocks(current.body).doc
       const patched = patchBlockInDoc(parsed, needle, patch)
       if (!patched.found) throw new Error(`unknown block: ${needle}`)
       nextDoc = patched.doc
@@ -1059,11 +1063,16 @@ export async function mutateEditorBlockAsync(
       })
     }
 
-    const baseDoc =
+    let baseDoc =
       (await readLatestYjsEditorDocAsync(tx, rootDriver, collection, recordId)) ??
-      (current.doc
-        ? normalizeEditorDoc(current.doc).doc
-        : parseMarkdownBlocks(current.body).doc)
+      (current.doc ? normalizeEditorDoc(current.doc).doc : null)
+    if (!baseDoc) {
+      const existingBlocks = await listEditorBlocksAsync(tx, collection, recordId)
+      baseDoc =
+        existingBlocks.length > 0
+          ? normalizeEditorDoc(blockRowsToDoc(existingBlocks)).doc
+          : parseMarkdownBlocks(current.body).doc
+    }
 
     const makeIncomingNodes = (
       raw: {

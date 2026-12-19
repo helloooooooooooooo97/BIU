@@ -435,3 +435,94 @@ test('Agent db_content recursive block-tree API & tool output: blocks tree, colu
     cleanup()
   }
 })
+
+test('insert_block preserves existing markdown blockIds, blocks returns tree pre-order, and find_replace strips biu anchors', async () => {
+  const { db, cleanup } = setupDb()
+  try {
+    await db.create('/pages', { id: 'p-stable', title: 'Stable IDs' })
+    await db.editContent('/pages/p-stable', {
+      command: 'write',
+      value: '# 复杂测试 A\n\n第一段 alpha\n\n## 子章节\n\n第二段 alpha\n\n```ts\nconst x = 1\n```',
+    })
+
+    const initialBlocks = (await db.editContent('/pages/p-stable', { command: 'blocks' })) as {
+      blocks: Array<{ blockId: string; parentId: string; rank: number; type: string }>
+    }
+    const initialIds = initialBlocks.blocks.map((b) => b.blockId)
+    assert.equal(initialIds.length, 5)
+
+    // Inserting columns, table, and paragraph must keep all 5 original blockIds unchanged
+    const cols = (await db.editContent('/pages/p-stable', {
+      command: 'insert_block',
+      after_block_id: '$end',
+      columns: { ratios: [1, 1], columns: ['左列', '右列'] },
+    })) as { block_id: string }
+    const tbl = (await db.editContent('/pages/p-stable', {
+      command: 'insert_block',
+      after_block_id: '$end',
+      table: { rows: [['H1', 'H2'], ['A', 'B']] },
+    })) as { block_id: string }
+    const para = (await db.editContent('/pages/p-stable', {
+      command: 'insert_block',
+      after_block_id: '$end',
+      markdown: '结尾段落',
+    })) as { block_id: string }
+
+    const afterInsert = (await db.editContent('/pages/p-stable', { command: 'blocks' })) as {
+      tree: string
+      blocks: Array<{ blockId: string; parentId: string; rank: number; type: string }>
+    }
+    assert.deepEqual(afterInsert.blocks.slice(0, 5).map((b) => b.blockId), initialIds)
+
+    // Verify flat blocks array is in tree pre-order (matches tree outline order, not global rank)
+    const treeIds = Array.from(afterInsert.tree.matchAll(/\[([a-z0-9]+)\]/g), (m) => m[1]!)
+    const flatIds = afterInsert.blocks.map((b) => b.blockId)
+    assert.deepEqual(flatIds, treeIds)
+    const colsIdx = flatIds.indexOf(cols.block_id)
+    const tblIdx = flatIds.indexOf(tbl.block_id)
+    const paraIdx = flatIds.indexOf(para.block_id)
+    assert.ok(colsIdx === 5 && tblIdx > colsIdx && paraIdx === flatIds.length - 1)
+
+    // Verify every nested child of columns appears strictly between cols and table
+    const colsChildren = afterInsert.blocks.filter((b) => b.parentId === cols.block_id)
+    assert.equal(colsChildren.length, 2)
+    for (const child of colsChildren) {
+      const idx = flatIds.indexOf(child.blockId)
+      assert.ok(idx > colsIdx && idx < tblIdx, `expected column ${child.blockId} between columns and table`)
+    }
+
+    // Verify find_replace returns replaced count and strips internal <!-- biu:... --> anchor comment
+    const replaced = (await db.editContent('/pages/p-stable', {
+      command: 'find_replace',
+      old_str: '第一段 alpha',
+      new_str: '第一段 ALPHA',
+    })) as { replaced?: number; text?: string }
+    assert.equal(replaced.replaced, 1)
+    assert.equal(replaced.text, '第一段 ALPHA')
+    assert.ok(!replaced.text?.includes('<!-- biu:'))
+
+    // Verify patch_block on a markdown-format page also preserves existing blockIds
+    await db.create('/pages', { id: 'p-patch-md', title: 'Patch MD' })
+    await db.editContent('/pages/p-patch-md', {
+      command: 'write',
+      value: '# 标题\n\n正文\n\n```js\nconsole.log(1)\n```',
+    })
+    const mdBefore = (await db.editContent('/pages/p-patch-md', { command: 'blocks' })) as {
+      blocks: Array<{ blockId: string; type: string }>
+    }
+    const codeBlock = mdBefore.blocks.find((b) => b.type === 'codeBlock')
+    assert.ok(codeBlock)
+    await db.editContent('/pages/p-patch-md', {
+      command: 'patch_block',
+      block_id: codeBlock!.blockId,
+      attrs: { language: 'ts' },
+    })
+    const mdAfter = (await db.editContent('/pages/p-patch-md', { command: 'blocks' })) as {
+      blocks: Array<{ blockId: string; type: string; attrs?: Record<string, unknown> }>
+    }
+    assert.deepEqual(mdAfter.blocks.map((b) => b.blockId), mdBefore.blocks.map((b) => b.blockId))
+    assert.equal(mdAfter.blocks.find((b) => b.blockId === codeBlock!.blockId)?.attrs?.language, 'ts')
+  } finally {
+    cleanup()
+  }
+})
