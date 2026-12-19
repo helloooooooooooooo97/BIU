@@ -1,10 +1,13 @@
-import { Fragment, Suspense, lazy, memo, useState, type CSSProperties, type MouseEventHandler, type ReactNode } from 'react'
+import { Fragment, Suspense, lazy, memo, useEffect, useRef, useState, type CSSProperties, type MouseEventHandler, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import { CheckIcon, ShareIcon } from '@heroicons/react/16/solid'
 import { FS_NAMESPACE } from './locales/index.ts'
 import { localizeBuiltinActionLabel } from '../shared/locales/index.ts'
 import { BoolBox } from '@biu/biu-ui/bool-box'
+import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
+import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { actionTone } from '@biu/biu-ui/tag-chip'
 import type { CollectionActionInfo, CollectionSchema, DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
@@ -249,3 +252,73 @@ export const RecordActions = memo(function RecordActions({
   }
   return wrap(items)
 })
+
+export function RowActionsPopover({
+  anchor,
+  onClose,
+  children,
+}: {
+  anchor: HTMLElement
+  onClose: () => void
+  children: ReactNode
+}) {
+  const menuRef = useRef<HTMLDivElement>(null)
+  const pos = useFloatingPosition(anchor, menuRef, {
+    placement: 'bottom-end',
+    offset: 6,
+    padding: 8,
+    flip: true,
+    shift: true,
+    fallbackWidth: 184,
+    fallbackHeight: 160,
+    enabled: true,
+  })
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null
+      if (!target) return
+      if (menuRef.current?.contains(target) || anchor.contains(target)) return
+      if (target.closest('[data-radix-popper-content-wrapper], .fsdb-share-panel, .biu-act-pop, .biu-headless-pop')) {
+        return
+      }
+      onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [anchor, onClose])
+
+  if (typeof document === 'undefined' || !children) return null
+  return createPortal(
+    <div
+      ref={menuRef}
+      className="fsdb-row-actions-menu"
+      role="menu"
+      data-testid="record-title-more-menu"
+      data-biu-ignore
+      style={{
+        position: 'fixed',
+        top: pos.top,
+        left: pos.left,
+        maxHeight: pos.maxHeight,
+        zIndex: overlayZ(340),
+      }}
+      onClick={(event) => {
+        const btn = (event.target as HTMLElement | null)?.closest('button.fsdb-action-btn')
+        if (btn && !btn.hasAttribute('aria-haspopup') && !btn.hasAttribute('aria-expanded')) {
+          onClose()
+        }
+      }}
+    >
+      {children}
+    </div>,
+    overlayPortalRoot(anchor) ?? document.body,
+  )
+}

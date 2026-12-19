@@ -1320,12 +1320,13 @@
 }
 
 .settings-select-menu {
+  --biu-color-bg-hover: var(--biu-color-bg-popover-hover);
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 4px;
+  gap: var(--biu-gap-flyout);
+  padding: var(--biu-pad-flyout);
   border: var(--biu-stroke-width) solid var(--biu-color-border-popover);
-  border-radius: 10px;
+  border-radius: var(--biu-radius-popover);
   background: var(--biu-color-bg-popover);
   box-shadow: var(--biu-shadow-popover);
   outline: none;

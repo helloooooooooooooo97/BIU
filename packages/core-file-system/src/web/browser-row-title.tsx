@@ -5,6 +5,7 @@ import { FS_NAMESPACE, fsT } from './locales/index.ts'
 import {
   ArrowsPointingOutIcon,
   ChevronRightIcon,
+  EllipsisHorizontalIcon,
   ViewColumnsIcon,
 } from '@heroicons/react/16/solid'
 import { createExternalStore } from '@biu/web-client/external-store'
@@ -215,6 +216,7 @@ export function RecordOpenControls({
   pick,
   onOpenSplit,
   onOpenRow,
+  onOpenMore,
 }: {
   row: DbRecord
   kidCount?: number
@@ -222,6 +224,7 @@ export function RecordOpenControls({
   pick: object
   onOpenSplit: () => void
   onOpenRow: () => void
+  onOpenMore?: (anchor: HTMLElement) => void
 }) {
   const t = useT(FS_NAMESPACE)
   return (
@@ -260,6 +263,22 @@ export function RecordOpenControls({
           </button>
         ) : null}
       </span>
+      {toolsLive && onOpenMore ? (
+        <button
+          type="button"
+          className="tasks-icon-btn tasks-title-open tasks-title-more"
+          data-testid="record-title-more"
+          aria-label={t('toolbar.moreActions')}
+          title={t('toolbar.moreActions')}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation()
+            onOpenMore(event.currentTarget)
+          }}
+        >
+          <EllipsisHorizontalIcon aria-hidden className="size-[14px]" />
+        </button>
+      ) : null}
     </span>
   )
 }
@@ -402,6 +421,7 @@ export function RecordTitle({
   pick,
   onOpenSplit,
   onOpenRow,
+  onOpenMore,
   onWriteEmoji,
   toolsArmed = false,
 }: {
@@ -420,6 +440,7 @@ export function RecordTitle({
   pick: object
   onOpenSplit: () => void
   onOpenRow: () => void
+  onOpenMore?: (anchor: HTMLElement) => void
   onWriteEmoji: (next: string) => void
   toolsArmed?: boolean
 }) {
@@ -503,6 +524,7 @@ export function RecordTitle({
             pick={pick}
             onOpenSplit={onOpenSplit}
             onOpenRow={onOpenRow}
+            onOpenMore={onOpenMore}
           />
         </span>
       ) : null}

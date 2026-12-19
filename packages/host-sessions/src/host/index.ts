@@ -247,6 +247,27 @@ export class SessionsService extends Service {
     this.agentFactory = factory
   }
 
+  private getAgentLoop():
+    | {
+        disposeAcpSession?: (id: string) => void
+        setAcpConfigOption?: (id: string, configId: string, value: string) => Promise<boolean>
+        setAcpModel?: (id: string, modelId: string) => Promise<boolean>
+      }
+    | undefined {
+    // sessions 是 agentLoop 的上游依赖，不能在 inject 中声明 agentLoop；
+    // 必须通过 ctx.get('agentLoop') 安全获取，否则 Cordis 4 会抛出
+    // `cannot get property "agentLoop" without inject`。
+    return typeof this.ctx.get === 'function'
+      ? (this.ctx.get('agentLoop' as never) as
+          | {
+              disposeAcpSession?: (id: string) => void
+              setAcpConfigOption?: (id: string, configId: string, value: string) => Promise<boolean>
+              setAcpModel?: (id: string, modelId: string) => Promise<boolean>
+            }
+          | undefined)
+      : undefined
+  }
+
   async patchConfig(id: string, patch: SessionConfigPatch) {
     const prevAcp = this.cacheStore.peek(id)?.config?.acp
     const updated = await this.lifecycle.patchConfig(id, patch)
@@ -258,18 +279,18 @@ export class SessionsService extends Service {
         Boolean(prevAcp && nextAcp) &&
         (prevAcp!.command !== nextAcp!.command ||
           JSON.stringify(prevAcp!.args ?? []) !== JSON.stringify(nextAcp!.args ?? []) ||
-          JSON.stringify(prevAcp!.env ?? {}) !== JSON.stringify(nextAcp!.env ?? ''))
+          JSON.stringify(prevAcp!.env ?? {}) !== JSON.stringify(nextAcp!.env ?? {}))
       const modelChanged = Boolean(prevAcp && nextAcp) && (prevAcp!.model ?? '') !== (nextAcp!.model ?? '')
       const prevOpts = prevAcp?.configOptions ?? {}
       const nextOpts = nextAcp?.configOptions ?? {}
       const changedOptionEntries = Object.entries(nextOpts).filter(([k, v]) => prevOpts[k] !== v)
       const removedOptionKeys = Object.keys(prevOpts).filter((k) => !(k in nextOpts))
+      const loop = this.getAgentLoop()
       if (runtimeDisabled || acpCleared || commandOrEnvChanged) {
-        this.ctx.agentLoop?.disposeAcpSession?.(id)
+        loop?.disposeAcpSession?.(id)
       } else if (removedOptionKeys.length > 0) {
-        this.ctx.agentLoop?.disposeAcpSession?.(id)
+        loop?.disposeAcpSession?.(id)
       } else if (changedOptionEntries.length > 0 || (modelChanged && nextAcp?.model)) {
-        const loop = this.ctx.agentLoop
         if (loop) {
           // 配置已落库，活跃 ACP 子进程的 RPC 热切换放到后台队列异步执行，避免阻塞 PATCH HTTP 响应；
           // AcpSessionPool.acquire 会在下一次发消息前自动等待同 agentId 挂起的同步完成。
@@ -291,7 +312,7 @@ export class SessionsService extends Service {
             })
         }
       } else if (modelChanged) {
-        this.ctx.agentLoop?.disposeAcpSession?.(id)
+        loop?.disposeAcpSession?.(id)
       }
     }
     return updated
@@ -379,7 +400,7 @@ export class SessionsService extends Service {
   }
 
   delete(id: string) {
-    this.ctx.agentLoop?.disposeAcpSession?.(id)
+    this.getAgentLoop()?.disposeAcpSession?.(id)
     return this.lifecycle.delete(id)
   }
 }

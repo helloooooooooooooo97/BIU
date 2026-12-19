@@ -14,6 +14,7 @@ import {
   overlayListed,
   parentFieldKey,
   parseTagFlatColumnKey,
+  normalizeVisibleColumns,
   pinActionColumn,
   resolveFieldType,
   uniqueValues,
@@ -661,7 +662,9 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
               view,
               sheet
                 ? collectSheetColumns(sheetPack)
-                : pinActionColumn(nextSchema, view.columns, hasRowActionColumn(dataPath, nextSchema)),
+                : view.columns.length
+                  ? normalizeVisibleColumns(nextSchema, view.columns, hasRowActionColumn(dataPath, nextSchema))
+                  : pinActionColumn(nextSchema, view.columns, hasRowActionColumn(dataPath, nextSchema)),
               {
                 sorts: pendingView.sorts,
                 groupBy: pendingView.groupBy,

@@ -6,7 +6,8 @@ import type { SlotProps } from '@biu/web-slots'
 import { bindProjectView, type ProjectViewService } from '@biu/web-slots/project-view'
 import type { PickService } from '@biu/core-pick/web'
 import type { DatabaseUi } from '@biu/type-file-system/ui'
-import { bindChannelRealtime } from './channel-store.ts'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { bindChannelRealtime, getChannelStoreState, loadChannels } from './channel-store.ts'
 import { tChannels } from './locales/index.ts'
 
 export const name = 'channels-ui'
@@ -42,6 +43,27 @@ export function apply(ctx: Context) {
     const snap = inner.snapshot as { onMessage?: (type: string, handler: (payload: unknown) => void) => () => void }
     return bindChannelRealtime(snap)
   })
+
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => {
+      return onAppEvent('biu:open-channel', (detail) => {
+        if (detail?.channelId !== '__latest__') return
+        const resolveAndOpen = () => {
+          const snap = getChannelStoreState()
+          const targetId = snap.activeChannelId || snap.channels[0]?.id
+          if (targetId) {
+            emitAppEvent('biu:open-channel', { channelId: targetId })
+          }
+        }
+        const snap = getChannelStoreState()
+        if (snap.activeChannelId || snap.channels.length > 0) {
+          resolveAndOpen()
+        } else {
+          void loadChannels().then(resolveAndOpen).catch(() => undefined)
+        }
+      })
+    }, 'channels-ui.open-latest')
+  }
 
   ctx.slots.place('chat-sidebar-channels', ChannelSidebarSections, { key: 'chat-channels-sidebar', order: 1, props })
   ctx.slots.place('channel-stage', ChannelStage, {

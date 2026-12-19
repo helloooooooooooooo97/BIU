@@ -47,6 +47,28 @@ export interface AcpConfigOption {
   options: AcpConfigOptionChoice[]
 }
 
+export interface AcpMcpHeader {
+  name: string
+  value: string
+}
+
+export interface AcpMcpHttpServerSpec {
+  type: 'http'
+  name: string
+  url: string
+  headers: AcpMcpHeader[]
+}
+
+export interface AcpMcpStdioServerSpec {
+  type?: 'stdio'
+  name: string
+  command: string
+  args: string[]
+  env?: AcpMcpHeader[]
+}
+
+export type AcpMcpServerSpec = AcpMcpHttpServerSpec | AcpMcpStdioServerSpec
+
 export interface AcpSessionNewResult {
   sessionId: string
   models?: {
@@ -473,7 +495,10 @@ export class AcpStdioClient {
     return this.initResult
   }
 
-  async newSession(params: { cwd: string; mcpServers?: unknown[] }, signal?: AbortSignal): Promise<AcpSessionNewResult> {
+  async newSession(
+    params: { cwd: string; mcpServers?: AcpMcpServerSpec[] },
+    signal?: AbortSignal,
+  ): Promise<AcpSessionNewResult> {
     return this.request<AcpSessionNewResult>(
       'session/new',
       {
@@ -485,7 +510,7 @@ export class AcpStdioClient {
   }
 
   async loadSession(
-    params: { sessionId: string; cwd: string; mcpServers?: unknown[] },
+    params: { sessionId: string; cwd: string; mcpServers?: AcpMcpServerSpec[] },
     signal?: AbortSignal,
   ): Promise<AcpSessionNewResult | Record<string, unknown>> {
     return this.request(

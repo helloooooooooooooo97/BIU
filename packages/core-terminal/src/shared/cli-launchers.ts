@@ -1,0 +1,109 @@
+export interface TerminalCliLauncher {
+  readonly id: string
+  readonly label: string
+  readonly shortLabel: string
+  /** 交互式 TUI 启动命令（当本机已安装原生 CLI 时直接运行） */
+  readonly runCommand: string
+  /** 备用交互命令（如本机未全局安装 Gemini CLI 时走 npx） */
+  readonly fallbackRunCommand?: string
+  /** 安装命令（在未安装卡片点击「在终端中安装」时执行） */
+  readonly installCommand: string
+  /** 对应工作台标签图标标识（workbench-tab-bar 解析 `acp:<id>` 为品牌 Logo） */
+  readonly iconKey: string
+}
+
+export const TERMINAL_CLI_LAUNCHERS: readonly TerminalCliLauncher[] = [
+  {
+    id: 'agy',
+    label: 'Antigravity CLI',
+    shortLabel: 'Antigravity',
+    runCommand: 'agy',
+    installCommand: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+    iconKey: 'acp:agy',
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini CLI',
+    shortLabel: 'Gemini',
+    runCommand: 'gemini',
+    fallbackRunCommand: 'npx -y @google/gemini-cli',
+    installCommand: 'npm i -g @google/gemini-cli',
+    iconKey: 'acp:gemini',
+  },
+  {
+    id: 'claude-code',
+    label: 'Claude Code',
+    shortLabel: 'Claude Code',
+    runCommand: 'claude',
+    installCommand: 'npm i -g @anthropic-ai/claude-code',
+    iconKey: 'acp:claude-code',
+  },
+  {
+    id: 'codex',
+    label: 'Codex CLI',
+    shortLabel: 'Codex',
+    runCommand: 'codex',
+    installCommand: 'npm i -g @openai/codex',
+    iconKey: 'acp:codex',
+  },
+  {
+    id: 'cursor',
+    label: 'Cursor CLI',
+    shortLabel: 'Cursor',
+    runCommand: 'cursor-agent',
+    installCommand: 'curl https://cursor.com/install -fsS | bash',
+    iconKey: 'acp:cursor',
+  },
+  {
+    id: 'opencode',
+    label: 'OpenCode',
+    shortLabel: 'OpenCode',
+    runCommand: 'opencode',
+    installCommand: 'curl -fsSL https://opencode.ai/install | bash',
+    iconKey: 'acp:opencode',
+  },
+] as const
+
+export function findTerminalCliLauncher(id?: string | null): TerminalCliLauncher | undefined {
+  const key = String(id ?? '').trim().toLowerCase()
+  if (!key) return undefined
+  return TERMINAL_CLI_LAUNCHERS.find((item) => item.id === key)
+}
+
+export function isClaudeCliId(cliId?: string | null): boolean {
+  const key = String(cliId ?? '').trim().toLowerCase()
+  return key === 'claude' || key === 'claude-code'
+}
+
+export function isInteractiveClaudeCommand(command?: string | null): boolean {
+  const trimmed = String(command ?? '').trim()
+  if (!trimmed) return false
+  return /^claude(?:\s|$)/.test(trimmed)
+}
+
+export function augmentClaudeCommandWithMcpConfig(command: string, configPath?: string | null): string {
+  const trimmed = command.trim()
+  const path = String(configPath ?? '').trim()
+  if (!trimmed || !path || !isInteractiveClaudeCommand(trimmed)) {
+    return trimmed
+  }
+  if (/(?:^|\s)--mcp-config(?:=|\s|$)/.test(trimmed)) {
+    return trimmed
+  }
+  const escapedPath = path.replace(/(["\\$`])/g, '\\$1')
+  return `${trimmed} --mcp-config "${escapedPath}"`
+}
+
+export function resolveTerminalLaunchCommand(
+  cliId?: string | null,
+  mode: 'shell' | 'interactive' | 'install' = 'shell',
+  overrideCommand?: string | null,
+): string | undefined {
+  const explicit = String(overrideCommand ?? '').trim()
+  if (explicit) return explicit
+  if (mode === 'shell') return undefined
+  const launcher = findTerminalCliLauncher(cliId)
+  if (!launcher) return undefined
+  if (mode === 'install') return launcher.installCommand
+  return launcher.runCommand
+}

@@ -2,7 +2,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import type { CollectionSchema } from '@biu/type-file-system'
 import { REQUIRED_RECORD_FIELDS, normalizeSchemaPack, normalizeSchemaValue, parseAtomicFields } from '@biu/type-file-system'
-import { actionWhenKeys, columnHeadTip, defaultColumnKeys, tagFlatColumnKey, flattenTagColumns, tagColumnHeadLabel, tagColumnTagTip, tagColumnTitle, inferPackFieldType, hasMissingProjectedColumns, listProjectionKeys, parseTagFlatColumnKey, patchTagFlatValue, pinActionColumn, pinLabelColumn, contentFieldKey, flattenTree, formatField, fieldHasValue, fieldValueOptions, filterFieldValueOptions, GROUP_STRATEGIES, groupField, groupListFilter, groupListKeys, groupRecords, groupableFields, hasTreeLinks, treeChildren, isGroupableKind, isViewModeId, matchActionWhen, mergeListFilters, overlayListed, parentFieldKey, readTagFlatValue, recordGroupLabels, recordLinkIds, resolveFieldType, uniqueValues } from './fields'
+import { actionWhenKeys, columnHeadTip, defaultColumnKeys, tagFlatColumnKey, flattenTagColumns, tagColumnHeadLabel, tagColumnTagTip, tagColumnTitle, inferPackFieldType, hasMissingProjectedColumns, listProjectionKeys, normalizeVisibleColumns, parseTagFlatColumnKey, patchTagFlatValue, pinActionColumn, pinLabelColumn, contentFieldKey, flattenTree, formatField, fieldHasValue, fieldValueOptions, filterFieldValueOptions, GROUP_STRATEGIES, groupField, groupListFilter, groupListKeys, groupRecords, groupableFields, hasTreeLinks, treeChildren, isGroupableKind, isViewModeId, matchActionWhen, mergeListFilters, overlayListed, parentFieldKey, readTagFlatValue, recordGroupLabels, recordLinkIds, resolveFieldType, uniqueValues } from './fields'
 import { placedActions, visibleActions } from './fsdb-cells.tsx'
 
 test('isViewModeId accepts builtin and custom slugs', () => {
@@ -187,6 +187,9 @@ test('default columns skip id and timestamps unless schema.columns lists them; t
   assert.deepEqual(pinActionColumn(schema, ['status', 'title', 'actions'], true), ['status', 'title', 'actions'])
   assert.deepEqual(pinActionColumn(schema, ['status', 'title'], true), ['status', 'title', 'actions'])
   assert.deepEqual(pinActionColumn(schema, ['title', 'actions', 'status'], false), ['title', 'status'])
+  assert.deepEqual(normalizeVisibleColumns(schema, ['title', 'actions', 'status'], true), ['title', 'actions', 'status'])
+  assert.deepEqual(normalizeVisibleColumns(schema, ['title', 'status'], true), ['title', 'status'])
+  assert.deepEqual(normalizeVisibleColumns(schema, ['title', 'actions', 'status'], false), ['title', 'status'])
 })
 
 test('default columns omit flattened type properties', () => {

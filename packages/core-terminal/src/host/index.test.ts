@@ -1,0 +1,394 @@
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { describe, test } from 'vitest'
+import type { Context } from 'cordis'
+import type { IPty } from 'node-pty'
+import { apply } from './index.ts'
+import { TerminalPtyPool, type PtySpawnFn } from './pty-pool.ts'
+
+class MockPty implements IPty {
+  pid: number
+  cols: number
+  rows: number
+  process = 'mock-shell'
+  handleFlowControl = false
+  writes: string[] = []
+  killed = false
+  private dataListeners = new Set<(data: string) => void>()
+  private exitListeners = new Set<(e: { exitCode: number; signal?: number }) => void>()
+
+  constructor(pid: number, cols: number, rows: number) {
+    this.pid = pid
+    this.cols = cols
+    this.rows = rows
+  }
+
+  onData = (listener: (data: string) => void) => {
+    this.dataListeners.add(listener)
+    return { dispose: () => this.dataListeners.delete(listener) }
+  }
+
+  onExit = (listener: (e: { exitCode: number; signal?: number }) => void) => {
+    this.exitListeners.add(listener)
+    return { dispose: () => this.exitListeners.delete(listener) }
+  }
+
+  write(data: string): void {
+    this.writes.push(data)
+  }
+
+  resize(columns: number, rows: number): void {
+    this.cols = columns
+    this.rows = rows
+  }
+
+  clear(): void {}
+
+  kill(): void {
+    this.killed = true
+  }
+
+  pause(): void {}
+  resume(): void {}
+
+  emitData(data: string): void {
+    for (const fn of this.dataListeners) fn(data)
+  }
+
+  emitExit(exitCode: number, signal?: number): void {
+    for (const fn of this.exitListeners) fn({ exitCode, signal })
+  }
+}
+
+function createMockSpawn() {
+  const created: MockPty[] = []
+  const spawnedEnv: Array<Record<string, string | undefined>> = []
+  let pidSeq = 1000
+  const spawnFn: PtySpawnFn = (_file, _args, options) => {
+    const pty = new MockPty(++pidSeq, options.cols ?? 80, options.rows ?? 24)
+    created.push(pty)
+    spawnedEnv.push({ ...(options.env ?? {}) })
+    return pty
+  }
+  return { created, spawnedEnv, spawnFn }
+}
+
+describe('TerminalPtyPool', () => {
+  test('creates, reuses, replays output, resizes, renames with lock, and destroys sessions', () => {
+    const { created, spawnFn } = createMockSpawn()
+    const pool = new TerminalPtyPool({ spawnFn, maxReplayBytes: 64 })
+
+    const session = pool.createOrGet({ id: 'pane-1', cols: 120, rows: 36 })
+    assert.equal(session.id, 'pane-1')
+    assert.equal(session.cols, 120)
+    assert.equal(session.rows, 36)
+    assert.equal(session.titleLocked, false)
+    assert.equal(created.length, 1)
+
+    // Reusing existing id does not spawn a duplicate PTY
+    const reused = pool.createOrGet({ id: 'pane-1', cols: 90, rows: 28 })
+    assert.equal(reused.pid, session.pid)
+    assert.equal(created.length, 1)
+    assert.equal(created[0].cols, 90)
+    assert.equal(created[0].rows, 28)
+
+    // OSC title updates when unlocked
+    const events: string[] = []
+    const attached = pool.attach('pane-1', (ev) => {
+      if (ev.type === 'title') events.push(`title:${ev.title}`)
+      if (ev.type === 'output') events.push(`out:${ev.data}`)
+    })
+    assert.ok(attached)
+
+    created[0].emitData('\x1b]0;~/project\x07hello ')
+    assert.equal(pool.get('pane-1')?.title, '~/project')
+    assert.ok(events.includes('title:~/project'))
+
+    // Manual rename locks title against subsequent OSC sequences
+    const renamed = pool.rename('pane-1', 'My Build Shell', true)
+    assert.equal(renamed?.title, 'My Build Shell')
+    assert.equal(renamed?.titleLocked, true)
+
+    created[0].emitData('\x1b]2;zsh\x07world')
+    assert.equal(pool.get('pane-1')?.title, 'My Build Shell')
+
+    // New subscriber receives buffered replay
+    const secondAttach = pool.attach('pane-1', () => {})
+    assert.ok(secondAttach?.replay.includes('hello '))
+    assert.ok(secondAttach?.replay.includes('world'))
+    attached.detach()
+    secondAttach?.detach()
+
+    // Input writes through to PTY
+    assert.equal(pool.write('pane-1', 'ls\r'), true)
+    assert.deepEqual(created[0].writes, ['ls\r'])
+
+    // Destroy kills PTY and removes from pool
+    assert.equal(pool.destroy('pane-1'), true)
+    assert.equal(created[0].killed, true)
+    assert.equal(pool.get('pane-1'), null)
+  })
+
+  test('runs initialCommand once shell is ready and restarts cleanly', async () => {
+    const { created, spawnFn } = createMockSpawn()
+    const pool = new TerminalPtyPool({ spawnFn, initialCommandDelayMs: 60 })
+
+    const createdSession = pool.createOrGet({
+      id: 'cli-1',
+      cliId: 'agy',
+      initialCommand: 'agy',
+    })
+    assert.equal(createdSession.title, 'Antigravity CLI')
+    assert.equal(createdSession.titleLocked, true)
+    assert.equal(createdSession.cliId, 'agy')
+
+    await new Promise((r) => setTimeout(r, 90))
+    assert.deepEqual(created[0].writes, ['agy\r'])
+
+    // Restart replaces underlying PTY process while preserving title & listeners
+    const outputs: string[] = []
+    pool.attach('cli-1', (ev) => {
+      if (ev.type === 'output') outputs.push(ev.data)
+    })
+    const restarted = pool.restart('cli-1', { initialCommand: 'gemini' })
+    assert.ok(restarted)
+    assert.equal(created[0].killed, true)
+    assert.equal(created.length, 2)
+    assert.notEqual(restarted.pid, createdSession.pid)
+    assert.equal(restarted.title, 'Antigravity CLI')
+
+    created[1].emitData('restarted>')
+    assert.deepEqual(outputs, ['restarted>'])
+
+    await new Promise((r) => setTimeout(r, 90))
+    assert.deepEqual(created[1].writes, ['gemini\r'])
+    pool.destroyAll()
+  })
+
+  test('evicts oldest detached session when maxSessions is reached', () => {
+    const { created, spawnFn } = createMockSpawn()
+    const pool = new TerminalPtyPool({ spawnFn, maxSessions: 2 })
+
+    pool.createOrGet({ id: 't1' })
+    pool.createOrGet({ id: 't2' })
+    const keepT1 = pool.attach('t1', () => {})
+    // t1 is attached, t2 is detached => t2 should be evicted when t3 arrives
+    pool.createOrGet({ id: 't3' })
+
+    assert.ok(pool.get('t1'))
+    assert.equal(pool.get('t2'), null)
+    assert.ok(pool.get('t3'))
+    assert.equal(created[1].killed, true)
+    keepT1?.detach()
+    pool.destroyAll()
+  })
+
+  test('spawns a real local PTY process and echoes output', async () => {
+    const pool = new TerminalPtyPool({ initialCommandDelayMs: 60 })
+    const session = pool.createOrGet({
+      id: 'real-smoke',
+      cols: 80,
+      rows: 24,
+      initialCommand: 'echo CORE_TERMINAL_PTY_OK && exit',
+    })
+    assert.ok(session.pid > 0)
+
+    let output = ''
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`PTY timed out. Output so far: ${output}`)), 8000)
+      const attached = pool.attach('real-smoke', (ev) => {
+        if (ev.type === 'output') {
+          output += ev.data
+          if (output.includes('CORE_TERMINAL_PTY_OK')) {
+            clearTimeout(timer)
+            attached?.detach()
+            resolve()
+          }
+        } else if (ev.type === 'exit') {
+          clearTimeout(timer)
+          attached?.detach()
+          resolve()
+        }
+      })
+      if (attached?.replay) {
+        output += attached.replay
+        if (output.includes('CORE_TERMINAL_PTY_OK')) {
+          clearTimeout(timer)
+          attached.detach()
+          resolve()
+        }
+      }
+    })
+
+    assert.ok(output.includes('CORE_TERMINAL_PTY_OK'), `expected marker in output, got: ${output}`)
+    pool.destroyAll()
+  })
+
+  test('injects BIU MCP env vars and Claude --mcp-config file, and cleans up temp file on destroy', async () => {
+    const { created, spawnedEnv, spawnFn } = createMockSpawn()
+    const pool = new TerminalPtyPool({ spawnFn, initialCommandDelayMs: 40 })
+    const endpoint = {
+      url: 'http://127.0.0.1:4321/mcp',
+      token: 'secret-token-123',
+      workspaceId: 'ws-alpha',
+    }
+
+    // Interactive Claude launch gets MCP env + temp config file + --mcp-config flag
+    pool.createOrGet(
+      {
+        id: 'claude-mcp-1',
+        cliId: 'claude',
+        initialCommand: 'claude',
+      },
+      { mcpEndpoint: endpoint },
+    )
+
+    const env = spawnedEnv[0]
+    assert.equal(env.BIU_MCP_URL, 'http://127.0.0.1:4321/mcp')
+    assert.equal(env.BIU_MCP_TOKEN, 'secret-token-123')
+    assert.equal(env.BIU_WORKSPACE_ID, 'ws-alpha')
+    const configPath = env.BIU_MCP_CONFIG_PATH
+    assert.ok(configPath && configPath.includes('biu-terminal-mcp-claude-mcp-1.json'))
+    assert.equal(existsSync(configPath), true)
+
+    const parsedConfig = JSON.parse(readFileSync(configPath, 'utf8')) as {
+      mcpServers: {
+        biu: {
+          type: string
+          url: string
+          headers: Record<string, string>
+        }
+      }
+    }
+    assert.deepEqual(parsedConfig, {
+      mcpServers: {
+        biu: {
+          type: 'http',
+          url: 'http://127.0.0.1:4321/mcp',
+          headers: {
+            Authorization: 'Bearer secret-token-123',
+            'X-Biu-Workspace-Id': 'ws-alpha',
+          },
+        },
+      },
+    })
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(configPath).mode & 0o777, 0o600)
+    }
+
+    await new Promise((r) => setTimeout(r, 70))
+    assert.deepEqual(created[0].writes, [`claude --mcp-config "${configPath}"\r`])
+
+    // Install command for Claude must NOT be augmented or generate a config file
+    pool.createOrGet(
+      {
+        id: 'claude-install-1',
+        cliId: 'claude-code',
+        initialCommand: 'npm i -g @anthropic-ai/claude-code',
+      },
+      { mcpEndpoint: endpoint },
+    )
+    assert.equal(spawnedEnv[1].BIU_MCP_URL, 'http://127.0.0.1:4321/mcp')
+    assert.equal(spawnedEnv[1].BIU_MCP_TOKEN, 'secret-token-123')
+    assert.equal(spawnedEnv[1].BIU_WORKSPACE_ID, 'ws-alpha')
+    assert.equal(spawnedEnv[1].BIU_MCP_CONFIG_PATH, undefined)
+
+    await new Promise((r) => setTimeout(r, 70))
+    assert.deepEqual(created[1].writes, ['npm i -g @anthropic-ai/claude-code\r'])
+
+    // No MCP endpoint => graceful fallback to plain claude without BIU_MCP_* env
+    pool.createOrGet({
+      id: 'claude-plain-1',
+      cliId: 'claude-code',
+      initialCommand: 'claude',
+    })
+    assert.equal(spawnedEnv[2].BIU_MCP_URL, undefined)
+    assert.equal(spawnedEnv[2].BIU_MCP_TOKEN, undefined)
+    assert.equal(spawnedEnv[2].BIU_MCP_CONFIG_PATH, undefined)
+
+    await new Promise((r) => setTimeout(r, 70))
+    assert.deepEqual(created[2].writes, ['claude\r'])
+
+    // Destroying session removes the per-session temp MCP config file
+    assert.equal(pool.destroy('claude-mcp-1'), true)
+    assert.equal(existsSync(configPath), false)
+
+    pool.destroyAll()
+  })
+
+  test('host routes resolve local MCP endpoint via config or McpPort and inject into PTY', async () => {
+    const { created, spawnedEnv, spawnFn } = createMockSpawn()
+    const routes = new Map<string, (rc: unknown) => Promise<void> | void>()
+    const cleanups: Array<() => void> = []
+    const requestedWorkspaces: Array<string | undefined> = []
+
+    const fakeCtx = {
+      http: {
+        route(method: string, path: string, handler: (rc: unknown) => Promise<void> | void) {
+          routes.set(`${method} ${path}`, handler)
+        },
+        ws() {},
+      },
+      effect(fn: () => (() => void) | void) {
+        const teardown = fn()
+        if (teardown) cleanups.push(teardown)
+      },
+    } as unknown as Context
+
+    apply(fakeCtx, {
+      spawnFn,
+      initialCommandDelayMs: 30,
+      allowDesktopOverride: () => true,
+      resolveMcpEndpoint: async (workspaceId) => {
+        requestedWorkspaces.push(workspaceId)
+        return {
+          url: 'http://127.0.0.1:5100/mcp',
+          token: 'host-route-token',
+          workspaceId,
+        }
+      },
+    })
+
+    const createHandler = routes.get('POST /api/terminal/sessions')
+    const deleteHandler = routes.get('DELETE /api/terminal/sessions/:id')
+    assert.ok(createHandler)
+    assert.ok(deleteHandler)
+
+    let statusCode = 0
+    let responseBody: unknown = null
+    await createHandler({
+      req: { headers: { 'x-biu-workspace-id': 'ws-from-header' } },
+      params: {},
+      json: async () => ({
+        id: 'route-claude',
+        cliId: 'claude-code',
+        initialCommand: 'claude',
+      }),
+      send(code: number, body: unknown) {
+        statusCode = code
+        responseBody = body
+      },
+    })
+
+    assert.equal(statusCode, 200)
+    assert.deepEqual(requestedWorkspaces, ['ws-from-header'])
+    assert.ok((responseBody as { session?: { id?: string } })?.session?.id === 'route-claude')
+    assert.equal(spawnedEnv[0].BIU_MCP_URL, 'http://127.0.0.1:5100/mcp')
+    assert.equal(spawnedEnv[0].BIU_MCP_TOKEN, 'host-route-token')
+    assert.equal(spawnedEnv[0].BIU_WORKSPACE_ID, 'ws-from-header')
+    const cfgPath = spawnedEnv[0].BIU_MCP_CONFIG_PATH
+    assert.ok(cfgPath && existsSync(cfgPath))
+
+    await new Promise((r) => setTimeout(r, 60))
+    assert.deepEqual(created[0].writes, [`claude --mcp-config "${cfgPath}"\r`])
+
+    await deleteHandler({
+      req: { headers: {} },
+      params: { id: 'route-claude' },
+      send() {},
+    })
+    assert.equal(existsSync(cfgPath), false)
+
+    for (const fn of cleanups) fn()
+  })
+})

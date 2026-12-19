@@ -528,10 +528,10 @@ html.dark .fsdb-views {
   position: fixed;
   min-width: 140px;
   padding: var(--biu-pad-flyout);
-  border: var(--biu-stroke-width) solid var(--biu-color-border-popover, var(--biu-color-border));
-  border-radius: var(--biu-radius-popover, 10px);
-  background: var(--biu-color-bg-popover, var(--biu-color-surface));
-  box-shadow: var(--biu-shadow-popover, 0 8px 24px rgba(0, 0, 0, 0.24));
+  border: var(--biu-stroke-width) solid var(--biu-color-border-popover);
+  border-radius: var(--biu-radius-popover);
+  background: var(--biu-color-bg-popover);
+  box-shadow: var(--biu-shadow-popover);
   display: flex;
   flex-direction: column;
   gap: var(--biu-gap-flyout);
@@ -989,18 +989,23 @@ html.dark .fsdb-views {
   padding-top: 0;
 }
 
+/* 左侧导航栏（频道/代理列表）完全隐藏滚动条，仍支持滚轮/触控板滚动，右侧保持干净对齐 */
+.app-side-bar [data-chat-scroll],
+.app-side-bar .fsdb-icon-rail {
+  scrollbar-width: none;
+}
+
+.app-side-bar [data-chat-scroll]::-webkit-scrollbar,
+.app-side-bar .fsdb-icon-rail::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
 .app-side-bar.is-narrow [data-chat-scroll],
 .app-side-bar.is-narrow .fsdb-icon-rail {
   overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-width: none;
-}
-
-.app-side-bar.is-narrow [data-chat-scroll]::-webkit-scrollbar,
-.app-side-bar.is-narrow .fsdb-icon-rail::-webkit-scrollbar {
-  display: none;
-  width: 0;
-  height: 0;
 }
 
 .shell-sidebar-account-wrap {

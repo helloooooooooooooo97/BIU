@@ -145,6 +145,7 @@ export const ChatNodeList = memo(function ChatNodeList({
               <NodeViewMemo
                 node={node}
                 replyForUser={replyForUser}
+                turnRunning={Boolean(pending && node.kind === 'user' && anchor.id === liveTurnId && !replyForUser)}
                 detailsOpen={detailsOpen}
                 onToggleDetails={onToggleDetails}
                 onInspect={onInspect}

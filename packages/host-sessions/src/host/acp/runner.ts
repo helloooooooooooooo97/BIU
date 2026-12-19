@@ -3,18 +3,32 @@ import { readFileSync } from 'node:fs'
 import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
 import type { Context } from 'cordis'
+import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
+import { getAccountPort, getMcpPort, type LocalMcpEndpointInfo } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
-import { formatLiveUiContext, type ContentEditFile, type SessionAcpConfig, type SessionEventBody } from '@biu/types/session'
+import {
+  formatLiveUiContext,
+  isSameAcpEngine,
+  isSessionCompactPoint,
+  sessionCompactSummaryText,
+  type ContentEditFile,
+  type SessionAcpConfig,
+  type SessionEvent,
+  type SessionEventBody,
+  type SessionGoal,
+} from '@biu/types/session'
 import type { AgentRunner, AgentTurn, ClaimedInput, PreStepReq } from '@biu/types/agent-loop'
-import { currentPromptLocale, normalizePromptLocale } from '../agents/system-prompt.ts'
+import { currentPromptLocale, normalizePromptLocale, type PromptLocale } from '../agents/system-prompt.ts'
 import { runWithAgent } from '../session-scope.ts'
 import {
   AcpStdioClient,
   pickAcpPermissionOption,
   type AcpConfigOption,
   type AcpConfigOptionChoice,
+  type AcpMcpServerSpec,
   type AcpPermissionRequestParams,
   type AcpPromptContentBlock,
+  type AcpSessionNewResult,
   type AcpSessionUpdateParams,
 } from './protocol.ts'
 
@@ -23,6 +37,12 @@ const CHUNK_FLUSH_INTERVAL_MS = 60
 const DEFAULT_NEGATIVE_CACHE_TTL_MS = 60_000
 const DEFAULT_DISK_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 const DISK_CACHE_VERSION = 1
+const MAX_HANDOFF_TURNS = 20
+const MAX_HANDOFF_CHARS = 14_000
+const MAX_HANDOFF_MESSAGE_CHARS = 2_200
+const MAX_HANDOFF_SYSTEM_PROMPT_CHARS = 2_000
+const MAX_HANDOFF_SUMMARY_CHARS = 3_500
+const MAX_HANDOFF_TOOL_BREADCRUMBS = 6
 
 export interface AcpSessionPoolOptions {
   /** 探测失败或返回空目录后的负缓存 TTL（毫秒），默认 60s */
@@ -45,6 +65,16 @@ export interface AcpModelCatalog {
   configOptions?: AcpConfigOption[]
 }
 
+export interface AcpAcquireOptions {
+  mcpServers?: AcpMcpServerSpec[]
+  workspaceId?: string
+}
+
+interface AcpMcpKeyMeta {
+  hasBiuMcp: boolean
+  workspaceId: string
+}
+
 interface PooledAcpEntry {
   key: string
   acp: SessionAcpConfig
@@ -52,6 +82,12 @@ interface PooledAcpEntry {
   remoteSessionId: string
   cwd: string
   supportsImage: boolean
+  biuMcpAttached: boolean
+  freshSession: boolean
+  handoffInjected: boolean
+  /** 该 remoteSessionId 已同步到的最新 BIU event seq；-1 表示新建未同步 */
+  syncedEventSeq: number
+  mcpMeta: AcpMcpKeyMeta
   models?: AcpModelCatalog
   lastActiveAt: number
 }
@@ -63,7 +99,7 @@ interface TrackedToolCall {
   finished: boolean
 }
 
-function configKey(acp: SessionAcpConfig, cwd: string): string {
+function configKey(acp: SessionAcpConfig, cwd: string, mcpMeta?: Partial<AcpMcpKeyMeta>): string {
   return JSON.stringify({
     command: acp.command,
     args: acp.args ?? [],
@@ -71,6 +107,8 @@ function configKey(acp: SessionAcpConfig, cwd: string): string {
     model: acp.model ?? '',
     configOptions: acp.configOptions ?? {},
     cwd,
+    hasBiuMcp: Boolean(mcpMeta?.hasBiuMcp),
+    workspaceId: mcpMeta?.workspaceId?.trim() ?? '',
   })
 }
 
@@ -247,13 +285,258 @@ function parseDataUrl(url: string): { mimeType: string; data: string } | null {
   return { mimeType: m[1]!, data: m[2]! }
 }
 
+function truncateHandoffMessage(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  const suffix = '…[truncated]'
+  const keep = Math.max(0, maxChars - suffix.length)
+  return `${text.slice(0, keep).trimEnd()}${suffix}`
+}
+
+function extractCompactToolTarget(rawArgs: string): string {
+  const trimmed = rawArgs.trim()
+  if (!trimmed || trimmed === '{}') return ''
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const key of ['path', 'file', 'filePath', 'target', 'command', 'cmd', 'query', 'url', 'id', 'name']) {
+        const val = parsed[key]
+        if (typeof val === 'string' && val.trim()) {
+          const single = val.replace(/\s+/g, ' ').trim()
+          return single.length > 64 ? `${single.slice(0, 61)}…` : single
+        }
+      }
+    }
+  } catch {
+    /* ignore non-JSON args */
+  }
+  return ''
+}
+
+function summarizeToolBreadcrumbs(events: readonly SessionEvent[]): string {
+  const callArgs = new Map<string, string>()
+  const items: string[] = []
+  const seenResultIds = new Set<string>()
+  const editedPaths: string[] = []
+
+  for (const ev of events) {
+    if (ev.type === 'tool/call') {
+      if (ev.arguments) callArgs.set(ev.id, ev.arguments)
+    } else if (ev.type === 'tool/result' && !ev.partial) {
+      if (seenResultIds.has(ev.id)) continue
+      seenResultIds.add(ev.id)
+      const target = extractCompactToolTarget(callArgs.get(ev.id) ?? '')
+      const label = target ? `${ev.name}(${target})` : ev.name
+      if (ev.ok) {
+        items.push(`${label} ✓`)
+      } else {
+        const errSnippet = ev.detail.replace(/\s+/g, ' ').trim().slice(0, 80)
+        items.push(errSnippet ? `${label} ✗: ${errSnippet}` : `${label} ✗`)
+      }
+    } else if (ev.type === 'content/edits' && Array.isArray(ev.files)) {
+      for (const file of ev.files) {
+        if (file.reverted) continue
+        const p = String(file.path || file.title || '').trim()
+        if (!p) continue
+        const stat = file.added || file.removed ? ` (+${file.added}/-${file.removed})` : ''
+        editedPaths.push(`${p}${stat}`)
+      }
+    }
+  }
+
+  const parts: string[] = []
+  if (items.length) {
+    const clipped =
+      items.length > MAX_HANDOFF_TOOL_BREADCRUMBS
+        ? [...items.slice(0, MAX_HANDOFF_TOOL_BREADCRUMBS), `…+${items.length - MAX_HANDOFF_TOOL_BREADCRUMBS}`]
+        : items
+    parts.push(`Tools: ${clipped.join('; ')}`)
+  }
+  if (editedPaths.length) {
+    const uniqueEdits = [...new Set(editedPaths)].slice(0, 8)
+    parts.push(`Edited: ${uniqueEdits.join(', ')}`)
+  }
+  return parts.length ? `[${parts.join(' | ')}]` : ''
+}
+
+export function buildAcpHandoffPrefix(opts: {
+  priorEvents: readonly SessionEvent[]
+  biuMcpAttached: boolean
+  locale?: PromptLocale | null
+  mode?: 'full' | 'delta'
+  sinceSeq?: number
+  systemPrompt?: string
+  goal?: SessionGoal | null
+}): string {
+  const isEn = normalizePromptLocale(opts.locale) === 'en-US'
+  const mode = opts.mode ?? 'full'
+  const parts: string[] = []
+
+  if (mode === 'full' && opts.biuMcpAttached) {
+    parts.push(
+      isEn
+        ? '[BIU Workbench] You are running inside BIU Workbench with the `biu` MCP server attached.\nUse the `biu` MCP tools (`db_list`, `db_stat`, `db_read`, `db_create`, `db_update`, `db_content`) to read or write BIU pages, tasks, tables, and records.'
+        : '[BIU Workbench] 你当前运行在 BIU 工作台内，已挂载内置 `biu` MCP 服务。\n可直接使用 `biu` MCP 工具（`db_list`、`db_stat`、`db_read`、`db_create`、`db_update`、`db_content`）读写 BIU 页面、任务、数据表与记录。',
+    )
+  }
+
+  if (mode === 'full' && opts.systemPrompt?.trim()) {
+    const instructions = truncateHandoffMessage(opts.systemPrompt.trim(), MAX_HANDOFF_SYSTEM_PROMPT_CHARS)
+    parts.push(`<biu_agent_instructions>\n${instructions}\n</biu_agent_instructions>`)
+  }
+
+  if (mode === 'full' && opts.goal?.objective?.trim() && opts.goal.status === 'pursuing') {
+    const goalLines = [opts.goal.objective.trim()]
+    if (opts.goal.summary?.trim()) {
+      goalLines.push(isEn ? `Progress: ${opts.goal.summary.trim()}` : `当前进展：${opts.goal.summary.trim()}`)
+    }
+    parts.push(`<biu_active_goal>\n${goalLines.join('\n')}\n</biu_active_goal>`)
+  }
+
+  const scopedEvents =
+    mode === 'delta' && typeof opts.sinceSeq === 'number'
+      ? opts.priorEvents.filter((ev) => ev.seq > opts.sinceSeq!)
+      : opts.priorEvents
+
+  let latestCompactIndex = -1
+  let latestCompactRaw = ''
+  for (let i = scopedEvents.length - 1; i >= 0; i -= 1) {
+    const ev = scopedEvents[i]!
+    if (ev.type === 'system/compact') {
+      latestCompactIndex = i
+      latestCompactRaw = ev.text
+      break
+    }
+    if (isSessionCompactPoint(ev)) {
+      latestCompactIndex = i
+      latestCompactRaw = sessionCompactSummaryText(ev)
+      break
+    }
+  }
+  const compactSummary =
+    latestCompactIndex >= 0 && latestCompactRaw.trim()
+      ? truncateHandoffMessage(latestCompactRaw.trim(), MAX_HANDOFF_SUMMARY_CHARS)
+      : ''
+  const eventsForTurns = latestCompactIndex >= 0 ? scopedEvents.slice(latestCompactIndex + 1) : scopedEvents
+
+  const rawTurns: Array<{ role: 'User' | 'Assistant'; text: string; breadcrumbs?: string }> = []
+  let pendingToolEvents: SessionEvent[] = []
+  for (const ev of eventsForTurns) {
+    if (ev.type === 'user/message') {
+      if (pendingToolEvents.length) {
+        const crumbs = summarizeToolBreadcrumbs(pendingToolEvents)
+        if (crumbs) rawTurns.push({ role: 'Assistant', text: crumbs })
+        pendingToolEvents = []
+      }
+      const textParts: string[] = []
+      if (ev.text.trim()) textParts.push(ev.text.trim())
+      if (ev.images?.length) {
+        const imgNames = ev.images.map((img) => img.name || 'image').filter(Boolean)
+        if (imgNames.length) textParts.push(`[Images: ${imgNames.join(', ')}]`)
+      }
+      const combined = textParts.join(' ')
+      if (combined) rawTurns.push({ role: 'User', text: combined })
+    } else if (ev.type === 'tool/call' || ev.type === 'tool/result' || ev.type === 'content/edits') {
+      pendingToolEvents.push(ev)
+    } else if (ev.type === 'assistant/message') {
+      const crumbs = pendingToolEvents.length ? summarizeToolBreadcrumbs(pendingToolEvents) : ''
+      pendingToolEvents = []
+      const text = ev.text.trim()
+      if (text || crumbs) {
+        rawTurns.push({ role: 'Assistant', text, ...(crumbs ? { breadcrumbs: crumbs } : {}) })
+      }
+    }
+  }
+  if (pendingToolEvents.length) {
+    const crumbs = summarizeToolBreadcrumbs(pendingToolEvents)
+    if (crumbs) rawTurns.push({ role: 'Assistant', text: crumbs })
+  }
+
+  const handoffSections: string[] = []
+  if (compactSummary) {
+    handoffSections.push(
+      isEn
+        ? `<earlier_summary>\n${compactSummary}\n</earlier_summary>`
+        : `<earlier_summary>\n${compactSummary}\n</earlier_summary>`,
+    )
+  }
+
+  if (rawTurns.length > 0) {
+    const recent = rawTurns.slice(-MAX_HANDOFF_TURNS)
+    const selected: string[] = []
+    let usedChars = compactSummary.length
+    for (let i = recent.length - 1; i >= 0; i -= 1) {
+      const item = recent[i]!
+      const prefix = `${item.role}: `
+      const crumbPrefix = item.breadcrumbs ? `${item.breadcrumbs}\n` : ''
+      const fullBody = item.text ? `${crumbPrefix}${item.text}` : item.breadcrumbs ?? ''
+      const body = truncateHandoffMessage(fullBody, MAX_HANDOFF_MESSAGE_CHARS)
+      let line = `${prefix}${body}`
+      const sepLen = selected.length > 0 ? 1 : 0
+      if (usedChars + sepLen + line.length > MAX_HANDOFF_CHARS) {
+        const remaining = MAX_HANDOFF_CHARS - usedChars - sepLen - prefix.length
+        if (remaining >= 120) {
+          line = `${prefix}${truncateHandoffMessage(fullBody, remaining)}`
+          selected.push(line)
+          usedChars += sepLen + line.length
+        }
+        break
+      }
+      selected.push(line)
+      usedChars += sepLen + line.length
+    }
+    selected.reverse()
+    if (selected.length > 0) {
+      handoffSections.push(selected.join('\n'))
+    }
+  }
+
+  if (handoffSections.length > 0) {
+    const header =
+      mode === 'delta'
+        ? isEn
+          ? 'New conversation turns that occurred in this session since your last reply. Continue naturally and seamlessly as the same assistant without mentioning engine switching, handoff, or context sync:'
+          : '以下是你上次回复之后，本会话中新增的对话进展。请作为同一位助手自然无缝衔接继续回答用户的新消息，不要向用户提及“切换引擎/交接/上下文同步”等内部机制（除非用户主动问起）：'
+        : isEn
+          ? 'Prior conversation context from this session. Continue naturally and seamlessly as the same assistant; do not mention engine switching, handoff, or context sync to the user unless asked:'
+          : '以下是本会话此前的对话上下文。请作为同一位助手自然无缝衔接继续对话，不要向用户提及“切换引擎/交接/上下文同步”等内部机制（除非用户主动问起）：'
+    parts.push(`<biu_conversation_handoff>\n${header}\n${handoffSections.join('\n')}\n</biu_conversation_handoff>`)
+  }
+
+  return parts.join('\n\n')
+}
+
+function buildBiuMcpServers(
+  endpoint: LocalMcpEndpointInfo | null | undefined,
+  fallbackWorkspaceId?: string,
+): AcpMcpServerSpec[] {
+  const url = endpoint?.url?.trim()
+  const token = endpoint?.token?.trim()
+  if (!url || !token) return []
+  const workspaceId = endpoint?.workspaceId?.trim() || fallbackWorkspaceId?.trim() || ''
+  return [
+    {
+      type: 'http',
+      name: 'biu',
+      url,
+      headers: [
+        { name: 'Authorization', value: `Bearer ${token}` },
+        ...(workspaceId ? [{ name: 'X-Biu-Workspace-Id', value: workspaceId }] : []),
+      ],
+    },
+  ]
+}
+
 function buildPromptBlocks(
   messages: readonly ClaimedInput[],
   liveContextText: string,
   supportsImage: boolean,
+  handoffPrefix = '',
 ): AcpPromptContentBlock[] {
   const blocks: AcpPromptContentBlock[] = []
   const textParts: string[] = []
+  if (handoffPrefix.trim()) {
+    textParts.push(handoffPrefix.trim())
+  }
   for (const item of messages) {
     const trimmed = item.text.trim()
     if (trimmed) textParts.push(trimmed)
@@ -437,6 +720,7 @@ export class AcpSessionPool {
     cwd: string,
     signal?: AbortSignal,
     onRemoteSessionId?: (remoteSessionId: string) => Promise<void>,
+    options?: AcpAcquireOptions,
   ): Promise<PooledAcpEntry> {
     const pendingSync = this.pendingConfigSyncs.get(agentId)
     if (pendingSync) {
@@ -445,10 +729,16 @@ export class AcpSessionPool {
         throw new Error('ACP acquire cancelled')
       }
     }
-    const key = configKey(acp, cwd)
+    const requestedMcpServers = options?.mcpServers?.length ? [...options.mcpServers] : []
+    const mcpMeta: AcpMcpKeyMeta = {
+      hasBiuMcp: requestedMcpServers.length > 0,
+      workspaceId: options?.workspaceId?.trim() ?? '',
+    }
+    const key = configKey(acp, cwd, mcpMeta)
     const existing = this.get(agentId)
     if (existing && existing.key === key) {
       existing.lastActiveAt = Date.now()
+      existing.freshSession = false
       return existing
     }
     if (existing) {
@@ -465,6 +755,8 @@ export class AcpSessionPool {
     try {
       const init = await client.initialize({ signal })
       let remoteSessionId = ''
+      let biuMcpAttached = false
+      let freshSession = false
       let models: AcpModelCatalog | undefined
       const captureModels = (raw: unknown) => {
         const parsed = extractAcpModelCatalog(raw)
@@ -474,23 +766,48 @@ export class AcpSessionPool {
           void this.storeModelCatalog(catalogKey(acp), parsed)
         }
       }
+      const allowHttpMcp = init.agentCapabilities?.mcpCapabilities?.http !== false
+      const initialMcpServers: AcpMcpServerSpec[] = allowHttpMcp ? requestedMcpServers : []
       const savedId = acp.remoteSessionId?.trim()
       if (savedId && init.agentCapabilities?.loadSession) {
         try {
-          const loaded = await client.loadSession({ sessionId: savedId, cwd, mcpServers: [] }, signal)
+          const loaded = await client.loadSession({ sessionId: savedId, cwd, mcpServers: initialMcpServers }, signal)
           captureModels(loaded)
           remoteSessionId = savedId
+          biuMcpAttached = initialMcpServers.length > 0
         } catch {
+          if (initialMcpServers.length > 0 && !signal?.aborted && client.isAlive()) {
+            try {
+              const loaded = await client.loadSession({ sessionId: savedId, cwd, mcpServers: [] }, signal)
+              captureModels(loaded)
+              remoteSessionId = savedId
+              biuMcpAttached = false
+            } catch {
+              // 远端会话不存在或过期时回落到新建会话
+            }
+          }
           // 远端会话不存在或过期时回落到新建会话
         }
       }
       if (!remoteSessionId) {
-        const created = await client.newSession({ cwd, mcpServers: [] }, signal)
+        let created: AcpSessionNewResult
+        try {
+          created = await client.newSession({ cwd, mcpServers: initialMcpServers }, signal)
+          biuMcpAttached = initialMcpServers.length > 0
+        } catch (err) {
+          if (initialMcpServers.length > 0 && !signal?.aborted && client.isAlive()) {
+            created = await client.newSession({ cwd, mcpServers: [] }, signal)
+            biuMcpAttached = false
+          } else {
+            throw err
+          }
+        }
         captureModels(created)
         remoteSessionId = created?.sessionId ? String(created.sessionId) : ''
         if (!remoteSessionId) {
           throw new Error('ACP session/new 未返回有效 sessionId')
         }
+        freshSession = true
       }
       if (acp.model?.trim() && !acp.configOptions?.model) {
         try {
@@ -525,6 +842,15 @@ export class AcpSessionPool {
         remoteSessionId,
         cwd,
         supportsImage: Boolean(init.agentCapabilities?.promptCapabilities?.image),
+        biuMcpAttached,
+        freshSession,
+        handoffInjected: false,
+        syncedEventSeq: freshSession
+          ? -1
+          : typeof acp.syncedEventSeq === 'number' && Number.isInteger(acp.syncedEventSeq) && acp.syncedEventSeq >= 0
+            ? acp.syncedEventSeq
+            : Number.MAX_SAFE_INTEGER,
+        mcpMeta,
         ...(models ? { models } : {}),
         lastActiveAt: Date.now(),
       }
@@ -663,7 +989,7 @@ export class AcpSessionPool {
         const nextConfigMap = { ...(entry.acp.configOptions ?? {}), [cid]: val }
         entry.acp = { ...entry.acp, configOptions: nextConfigMap }
         if (cid === 'model') delete entry.acp.model
-        entry.key = configKey(entry.acp, entry.cwd)
+        entry.key = configKey(entry.acp, entry.cwd, entry.mcpMeta)
         const updatedOpts = nextOpts.length
           ? nextOpts
           : applyConfigOptionOverrides(entry.models?.configOptions, nextConfigMap)
@@ -688,7 +1014,7 @@ export class AcpSessionPool {
       try {
         await entry.client.setModel({ sessionId: entry.remoteSessionId, modelId: nextModel })
         entry.acp = { ...entry.acp, model: nextModel }
-        entry.key = configKey(entry.acp, entry.cwd)
+        entry.key = configKey(entry.acp, entry.cwd, entry.mcpMeta)
         entry.models = entry.models
           ? { ...entry.models, currentModelId: nextModel }
           : { currentModelId: nextModel, availableModels: [] }
@@ -746,11 +1072,35 @@ export class AcpAgentRunner implements AgentRunner {
     }
   }
 
+  private async resolveWorkspaceId(): Promise<string | undefined> {
+    const reqWs = currentRequestWorkspaceId().trim()
+    if (reqWs) return reqWs
+    const store = getAccountPort(this.ctx)?.store
+    const peeked = store?.peekActiveWorkspaceId?.()?.trim()
+    if (peeked) return peeked
+    try {
+      const active = await store?.activeWorkspaceIdAsync?.()
+      if (active?.trim()) return active.trim()
+    } catch {
+      /* ignore */
+    }
+    return undefined
+  }
+
+  private async resolveBiuMcpEndpoint(workspaceId?: string): Promise<LocalMcpEndpointInfo | null> {
+    try {
+      return (await getMcpPort(this.ctx)?.getLocalEndpointAsync?.(workspaceId)) ?? null
+    } catch {
+      return null
+    }
+  }
+
   private async runInSession(claimed: ClaimedInput[]): Promise<AgentTurn> {
     const session = this.ctx.sessions
     if (this.signal.aborted) throw new Error('cancelled')
 
     const record = await session.get(this.agentId)
+    const priorEvents: SessionEvent[] = record?.events ? [...record.events] : []
     const turn = record ? record.events.filter((e) => e.type === 'turn/start').length + 1 : 1
     await session.append(this.agentId, { type: 'turn/start', turn })
 
@@ -806,6 +1156,10 @@ export class AcpAgentRunner implements AgentRunner {
     }
 
     const cwd = record?.project?.path?.trim() || process.cwd()
+    const workspaceId = await this.resolveWorkspaceId()
+    const mcpEndpoint = await this.resolveBiuMcpEndpoint(workspaceId)
+    const effectiveWorkspaceId = mcpEndpoint?.workspaceId?.trim() || workspaceId
+    const biuMcpServers = buildBiuMcpServers(mcpEndpoint, effectiveWorkspaceId)
     let entry: PooledAcpEntry
     try {
       entry = await this.pool.acquire(
@@ -817,6 +1171,10 @@ export class AcpAgentRunner implements AgentRunner {
           await session.patchConfig(this.agentId, {
             acp: { ...acpConfig, remoteSessionId },
           })
+        },
+        {
+          mcpServers: biuMcpServers,
+          workspaceId: effectiveWorkspaceId,
         },
       )
     } catch (error) {
@@ -835,7 +1193,6 @@ export class AcpAgentRunner implements AgentRunner {
     let assistantText = ''
     const steps: AgentTurn['steps'] = []
     const toolCalls = new Map<string, TrackedToolCall>()
-    const recordedToolCalls: Array<{ id: string; name: string; arguments: string }> = []
     const collectedEdits: ContentEditFile[] = []
     let usage: { inputTokens: number; outputTokens: number; totalTokens?: number; cacheReadTokens?: number } | undefined
 
@@ -928,15 +1285,22 @@ export class AcpAgentRunner implements AgentRunner {
         const id = String(update.toolCallId ?? `acp-tool-${toolCalls.size + 1}`)
         const name = String(update.title || update.kind || 'acp_tool').trim()
         const argsText = serializeToolInput(update.rawInput)
-        const tracked: TrackedToolCall = { id, name, argsText, finished: false }
-        toolCalls.set(id, tracked)
-        recordedToolCalls.push({ id, name, arguments: argsText })
+        const existing = toolCalls.get(id)
+        const tracked: TrackedToolCall = existing ?? { id, name, argsText, finished: false }
+        if (existing) {
+          if (name) tracked.name = name
+          if (update.rawInput !== undefined && (tracked.argsText === '{}' || argsText !== '{}')) {
+            tracked.argsText = argsText
+          }
+        } else {
+          toolCalls.set(id, tracked)
+        }
         const status = String(update.status ?? '')
         queueEvent({
           type: 'tool/call',
           id,
-          name,
-          arguments: argsText,
+          name: tracked.name,
+          arguments: tracked.argsText,
           partial: status === 'pending' || status === 'in_progress',
         })
         if (status === 'completed' || status === 'failed') {
@@ -955,7 +1319,6 @@ export class AcpAgentRunner implements AgentRunner {
           const argsText = serializeToolInput(update.rawInput)
           tracked = { id, name, argsText, finished: false }
           toolCalls.set(id, tracked)
-          recordedToolCalls.push({ id, name, arguments: argsText })
           queueEvent({ type: 'tool/call', id, name, arguments: argsText })
         } else {
           if (typeof update.title === 'string' && update.title.trim()) {
@@ -1052,7 +1415,31 @@ export class AcpAgentRunner implements AgentRunner {
     this.signal.addEventListener('abort', onAbort, { once: true })
 
     try {
-      const promptBlocks = buildPromptBlocks(req.messages, liveContextText, entry.supportsImage)
+      let handoffPrefix = ''
+      if (entry.freshSession && !entry.handoffInjected) {
+        handoffPrefix = buildAcpHandoffPrefix({
+          priorEvents,
+          biuMcpAttached: entry.biuMcpAttached,
+          locale: promptLocale,
+          mode: 'full',
+          systemPrompt: record?.config?.systemPrompt,
+          goal: record?.config?.goal,
+        })
+        entry.handoffInjected = true
+        entry.freshSession = false
+      } else if (entry.syncedEventSeq >= 0 && entry.syncedEventSeq < Number.MAX_SAFE_INTEGER) {
+        const hasUnseenEvents = priorEvents.some((ev) => ev.seq > entry.syncedEventSeq)
+        if (hasUnseenEvents) {
+          handoffPrefix = buildAcpHandoffPrefix({
+            priorEvents,
+            biuMcpAttached: entry.biuMcpAttached,
+            locale: promptLocale,
+            mode: 'delta',
+            sinceSeq: entry.syncedEventSeq,
+          })
+        }
+      }
+      const promptBlocks = buildPromptBlocks(req.messages, liveContextText, entry.supportsImage, handoffPrefix)
       const result = await entry.client.prompt({ sessionId: entry.remoteSessionId, prompt: promptBlocks }, this.signal)
       flushChunks()
       await eventChain
@@ -1078,13 +1465,26 @@ export class AcpAgentRunner implements AgentRunner {
         {
           type: 'assistant/message',
           text: finalText,
-          ...(recordedToolCalls.length ? { tool_calls: recordedToolCalls } : {}),
           ...(usage ? { usage } : {}),
         },
         { type: 'step/end', turn, step: 0 },
         { type: 'turn/end', turn, reason: normalizeAcpTurnEndReason(result?.stopReason) },
       ]
       await this.appendMany(tailEvents)
+      const afterTurn = await session.get(this.agentId).catch(() => undefined)
+      const latestSeq = afterTurn?.events?.reduce((max, ev) => (ev.seq > max ? ev.seq : max), -1) ?? -1
+      if (latestSeq >= 0) {
+        entry.syncedEventSeq = latestSeq
+        entry.acp = { ...entry.acp, remoteSessionId: entry.remoteSessionId, syncedEventSeq: latestSeq }
+        const liveAcpConfig = afterTurn?.config?.acp
+        if (!liveAcpConfig || isSameAcpEngine(liveAcpConfig, acpConfig)) {
+          await session
+            .patchConfig(this.agentId, {
+              acp: { ...(liveAcpConfig ?? acpConfig), remoteSessionId: entry.remoteSessionId, syncedEventSeq: latestSeq },
+            })
+            .catch(() => undefined)
+        }
+      }
       this.ctx.emit('agent/finished', { agentId: this.agentId, text: finalText })
       this.ctx.emit('agent/status', { agentId: this.agentId, status: 'idle', step: 0 })
       return { text: finalText, steps }

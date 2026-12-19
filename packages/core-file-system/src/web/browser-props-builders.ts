@@ -31,13 +31,14 @@ type RefKeys<T> = Extract<
 export type BrowserPaintRenderers = {
   renderCell: (row: DbRecord, key: string, field: FieldSpec, surface?: 'table' | 'detail') => ReactNode
   renderRecordActions: (row: DbRecord) => ReactNode
+  onOpenRowActions?: (row: DbRecord, anchor: HTMLElement) => void
   renderVisibleColumnsFlyout: () => ReactElement
 }
 
 export function buildTablePaintNonRefOpts(
   props: CollectionBrowserProps,
   s: BrowserControllerState,
-  renderers: Pick<BrowserPaintRenderers, 'renderCell' | 'renderRecordActions'>,
+  renderers: Pick<BrowserPaintRenderers, 'renderCell' | 'renderRecordActions' | 'onOpenRowActions'>,
 ) {
   const { collectionPath, chrome, routeViewId, sheet = false, embed = false } = props
   return {
@@ -87,6 +88,7 @@ export function buildTablePaintNonRefOpts(
     cellFieldWritable,
     recordPick: s.recordPick,
     renderRecordActions: renderers.renderRecordActions,
+    onOpenRowActions: renderers.onOpenRowActions,
     openRow: s.openRow,
     openRowSplit: s.detailCtrl.openRowSplit,
     writePatch: s.mutations.writePatch,

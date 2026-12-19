@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { BugAntIcon, MapIcon } from '@heroicons/react/16/solid'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -134,14 +134,24 @@ describe('Details collapse UI', () => {
   })
 })
 
-describe('WaitingModelIndicator', () => {
-  it('renders while waiting for Step 0 first token, ticks elapsed seconds, and hides on first token', () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
-    const startTs = Date.now()
+describe('UserTurnBar running spinner status', () => {
+  it('renders spinning status icon in user-turn-bar right slot while waiting/streaming (no text under reply) and transitions to complete icon when done', () => {
+    const startTs = Date.parse('2026-01-01T00:00:00.000Z')
 
+    // 1. Optimistic user message right after send (pending=true, before reply arrives)
+    const pendingOnlyNodes: ChatNode[] = [{ id: 'u-1', kind: 'user', text: 'hi', ts: startTs }]
+    const { rerender } = render(
+      <ChatNodeList nodes={pendingOnlyNodes} pending onInspect={() => {}} onFork={async () => {}} />,
+    )
+    expect(screen.queryByTestId('chat-waiting-model')).toBeNull()
+    const runningBeforeReply = screen.getByTestId('user-turn-running-status')
+    expect(runningBeforeReply.className).toMatch(/is-running/)
+    expect(runningBeforeReply.querySelector('.user-turn-spinner')).toBeTruthy()
+    expect(screen.queryByTestId('user-turn-end-status')).toBeNull()
+
+    // 2. Reply started & waiting for first token -> spinner stays in user-turn-bar, no text below reply
     const waitingNodes: ChatNode[] = [
-      { id: 'u-1', kind: 'user', text: 'hi' },
+      pendingOnlyNodes[0]!,
       {
         id: 'r-1',
         kind: 'reply',
@@ -155,114 +165,39 @@ describe('WaitingModelIndicator', () => {
         finished: false,
       },
     ]
+    rerender(<ChatNodeList nodes={waitingNodes} pending onInspect={() => {}} onFork={async () => {}} />)
+    expect(screen.queryByTestId('chat-waiting-model')).toBeNull()
+    expect(screen.getByTestId('user-turn-running-status').className).toMatch(/is-running/)
+    expect(screen.queryByTestId('user-turn-end-status')).toBeNull()
 
-    const { rerender } = render(<ChatNodeList nodes={waitingNodes} onInspect={() => {}} onFork={async () => {}} />)
-
-    const indicator = screen.getByTestId('chat-waiting-model')
-    expect(indicator.textContent).toContain('等待模型响应')
-
-    act(() => {
-      vi.advanceTimersByTime(3000)
-    })
-    expect(screen.getByTestId('chat-waiting-model').textContent).toBe('等待模型响应（3s）')
-
-    // First streaming chunk arrives for Step 0 -> indicator hides
-    const streamingTextNodes: ChatNode[] = [
-      waitingNodes[0]!,
+    // 3. Streaming assistant text -> spinner stays in user-turn-bar, still no text below reply
+    const streamingNodes: ChatNode[] = [
+      pendingOnlyNodes[0]!,
       {
         ...(waitingNodes[1] as Extract<ChatNode, { kind: 'reply' }>),
-        parts: [{ id: 'a-1', kind: 'assistant', text: 'Hel', streaming: true, step: 0 }],
+        parts: [{ id: 'a-1', kind: 'assistant', text: '时维九月', streaming: true, step: 0 }],
+        copyText: '时维九月',
       },
     ]
-    rerender(<ChatNodeList nodes={streamingTextNodes} onInspect={() => {}} onFork={async () => {}} />)
+    rerender(<ChatNodeList nodes={streamingNodes} pending onInspect={() => {}} onFork={async () => {}} />)
     expect(screen.queryByTestId('chat-waiting-model')).toBeNull()
-  })
+    expect(screen.getByTestId('user-turn-running-status').className).toMatch(/is-running/)
+    expect(screen.queryByTestId('user-turn-end-status')).toBeNull()
 
-  it('renders while waiting for Step 1 first token after Step 0 tool finishes, and hides once Step 1 part arrives', () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date('2026-01-01T00:00:10.000Z'))
-    const step1StartTs = Date.now()
-
-    const step0Tool = {
-      id: 't-1',
-      kind: 'tool' as const,
-      callId: 'c1',
-      name: 'bash',
-      arguments: '{}',
-      step: 0,
-      result: { ok: true, detail: 'ok' },
-    }
-
-    const waitingStep1: ChatNode[] = [
-      { id: 'u-1', kind: 'user', text: 'run' },
+    // 4. Turn finished -> spinner is replaced in-place by completed checkmark
+    const finishedNodes: ChatNode[] = [
+      pendingOnlyNodes[0]!,
       {
-        id: 'r-1',
-        kind: 'reply',
-        parts: [step0Tool],
-        copyText: '',
-        turn: 1,
-        startTs: step1StartTs - 5000,
-        activeStep: 1,
-        activeStepStartTs: step1StartTs,
-        streaming: true,
-        finished: false,
-        steps: [
-          { step: 0, inputTokens: 10, outputTokens: 5, toolCount: 1, messageChars: 0 },
-          { step: 1, inputTokens: 0, outputTokens: 0, toolCount: 0, messageChars: 0 },
-        ],
-      },
-    ]
-
-    const { rerender } = render(<ChatNodeList nodes={waitingStep1} onInspect={() => {}} onFork={async () => {}} />)
-
-    // Uses activeStepStartTs (0s elapsed), not turn startTs (5s ago)
-    expect(screen.getByTestId('chat-waiting-model').textContent).toBe('等待模型响应…')
-
-    act(() => {
-      vi.advanceTimersByTime(2000)
-    })
-    expect(screen.getByTestId('chat-waiting-model').textContent).toBe('等待模型响应（2s）')
-
-    // Think part arrives in Step 1 -> hides indicator
-    const step1Think: ChatNode[] = [
-      waitingStep1[0]!,
-      {
-        ...(waitingStep1[1] as Extract<ChatNode, { kind: 'reply' }>),
-        parts: [step0Tool, { id: 'think-2', kind: 'think', text: 'considering', streaming: true, step: 1 }],
-      },
-    ]
-    rerender(<ChatNodeList nodes={step1Think} onInspect={() => {}} onFork={async () => {}} />)
-    expect(screen.queryByTestId('chat-waiting-model')).toBeNull()
-
-    // Tool call in Step 1 also hides indicator
-    const step1Tool: ChatNode[] = [
-      waitingStep1[0]!,
-      {
-        ...(waitingStep1[1] as Extract<ChatNode, { kind: 'reply' }>),
-        parts: [
-          step0Tool,
-          { id: 't-2', kind: 'tool', callId: 'c2', name: 'read_file', arguments: '{}', streaming: true, step: 1 },
-        ],
-      },
-    ]
-    rerender(<ChatNodeList nodes={step1Tool} onInspect={() => {}} onFork={async () => {}} />)
-    expect(screen.queryByTestId('chat-waiting-model')).toBeNull()
-  })
-
-  it('does not render when reply is not streaming', () => {
-    const nodes: ChatNode[] = [
-      { id: 'u-1', kind: 'user', text: 'hi' },
-      {
-        id: 'r-1',
-        kind: 'reply',
-        parts: [],
-        copyText: '',
-        turn: 1,
+        ...(streamingNodes[1] as Extract<ChatNode, { kind: 'reply' }>),
+        parts: [{ id: 'a-1', kind: 'assistant', text: '时维九月', streaming: false, step: 0 }],
         streaming: false,
         finished: true,
+        endReason: 'complete',
       },
     ]
-    render(<ChatNodeList nodes={nodes} onInspect={() => {}} onFork={async () => {}} />)
+    rerender(<ChatNodeList nodes={finishedNodes} pending={false} onInspect={() => {}} onFork={async () => {}} />)
     expect(screen.queryByTestId('chat-waiting-model')).toBeNull()
+    expect(screen.queryByTestId('user-turn-running-status')).toBeNull()
+    expect(screen.getByTestId('user-turn-end-status').className).toMatch(/is-ok/)
   })
 })

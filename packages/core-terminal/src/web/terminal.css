@@ -1,0 +1,338 @@
+.biu-terminal-pane {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--biu-color-bg);
+  color: var(--biu-color-text);
+  overflow: hidden;
+}
+
+.biu-terminal-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--biu-color-border);
+  background: var(--biu-color-bg);
+  flex: none;
+  user-select: none;
+}
+
+.biu-terminal-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.biu-terminal-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.biu-terminal-crumb-sep {
+  flex: none;
+  color: var(--biu-color-text-subtle);
+  font-size: 13px;
+  user-select: none;
+}
+
+.biu-terminal-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  flex: none;
+  background: var(--biu-color-text-muted);
+}
+
+.biu-terminal-status-dot.is-connected {
+  background: #22c55e;
+}
+
+.biu-terminal-status-dot.is-connecting {
+  background: #f59e0b;
+}
+
+.biu-terminal-status-dot.is-exited,
+.biu-terminal-status-dot.is-error {
+  background: #ef4444;
+}
+
+.biu-terminal-title-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 240px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--biu-color-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: text;
+  transition: background-color 120ms ease;
+}
+
+.biu-terminal-title-btn:hover {
+  background: var(--biu-color-bg-hover);
+}
+
+.biu-terminal-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.biu-terminal-title-input {
+  width: 180px;
+  max-width: 240px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--biu-color-accent, #3b82f6);
+  border-radius: 6px;
+  background: var(--biu-color-bg);
+  color: var(--biu-color-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  outline: none;
+}
+
+.biu-terminal-cwd {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 260px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--biu-color-bg-hover) 70%, transparent);
+  color: var(--biu-color-text-muted);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.biu-terminal-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--biu-size-control-md);
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--biu-color-icon-active);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.biu-terminal-action-btn:hover {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-icon-active);
+}
+
+.biu-terminal-cli-menu-wrap {
+  position: relative;
+}
+
+.biu-terminal-cli-menu {
+  --biu-color-bg-hover: var(--biu-color-bg-popover-hover);
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 60;
+  min-width: 220px;
+  padding: var(--biu-pad-flyout);
+  border: var(--biu-stroke-width) solid var(--biu-color-border-popover);
+  border-radius: var(--biu-radius-popover);
+  background: var(--biu-color-bg-popover);
+  box-shadow: var(--biu-shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--biu-gap-flyout);
+}
+
+.biu-terminal-cli-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: var(--biu-pad-flyout-item);
+  border: 0;
+  border-radius: var(--biu-radius-md);
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  font-size: var(--biu-font-size-4);
+  font-weight: var(--biu-font-weight-medium);
+  text-align: left;
+  cursor: pointer;
+}
+
+.biu-terminal-cli-row svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--biu-color-icon);
+}
+
+.biu-terminal-cli-row:hover {
+  background: var(--biu-color-bg-popover-hover);
+  color: var(--biu-color-text);
+}
+
+.biu-terminal-cli-row:hover svg {
+  color: var(--biu-color-icon-active);
+}
+
+.biu-terminal-cli-row-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.biu-terminal-cli-row-cmd {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  color: var(--biu-color-text-muted);
+}
+
+.biu-terminal-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--biu-color-border);
+  background: color-mix(in srgb, #ef4444 10%, var(--biu-color-bg));
+  color: var(--biu-color-text);
+  font-size: 12px;
+  flex: none;
+}
+
+.biu-terminal-banner-btn {
+  padding: 3px 10px;
+  border: 1px solid var(--biu-color-border);
+  border-radius: 6px;
+  background: var(--biu-color-surface, var(--biu-color-bg));
+  color: var(--biu-color-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.biu-terminal-banner-btn:hover {
+  background: var(--biu-color-bg-hover);
+}
+
+.biu-terminal-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 10px var(--biu-pad-page, 24px) 12px;
+  overflow: hidden;
+  background: var(--biu-color-bg);
+}
+
+@container inspector-pane (max-width: 960px) {
+  .biu-terminal-stage {
+    padding-left: clamp(24px, calc((100cqi - 640px) / 2), var(--biu-pad-page, 80px));
+    padding-right: clamp(24px, calc((100cqi - 640px) / 2), var(--biu-pad-page, 80px));
+  }
+}
+
+.biu-terminal-xterm-host {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.biu-terminal-xterm-host .xterm {
+  height: 100%;
+  background-color: var(--biu-color-bg);
+}
+
+.biu-terminal-xterm-host .xterm-viewport {
+  background-color: var(--biu-color-bg) !important;
+}
+
+/* 统一 @xterm/xterm 6.x 内置 DOM 滚动条为极细圆角条：默认隐身，仅滚动或悬停/拖拽滑块时淡入 */
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar {
+  opacity: 0 !important;
+  transition: opacity 220ms ease !important;
+}
+
+.biu-terminal-xterm-host.is-scrolling .xterm .xterm-scrollable-element > .scrollbar.visible,
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.visible:hover,
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar:has(.slider.active) {
+  opacity: 1 !important;
+  transition: opacity 100ms ease !important;
+}
+
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.vertical {
+  width: 10px !important;
+  background: transparent !important;
+}
+
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  width: 6px !important;
+  left: 2px !important;
+  border-radius: var(--biu-radius-full, 9999px) !important;
+  background: color-mix(in srgb, var(--biu-color-text-subtle) 55%, transparent) !important;
+  transition: background-color 120ms ease;
+}
+
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider:hover,
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+  background: color-mix(in srgb, var(--biu-color-text-muted) 70%, transparent) !important;
+}
+
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.horizontal {
+  height: 10px !important;
+  background: transparent !important;
+}
+
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.horizontal > .slider {
+  height: 6px !important;
+  top: 2px !important;
+  border-radius: var(--biu-radius-full, 9999px) !important;
+  background: color-mix(in srgb, var(--biu-color-text-subtle) 55%, transparent) !important;
+  transition: background-color 120ms ease;
+}
+
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.horizontal > .slider:hover,
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.horizontal > .slider.active {
+  background: color-mix(in srgb, var(--biu-color-text-muted) 70%, transparent) !important;
+}
+
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .shadow {
+  display: none !important;
+  box-shadow: none !important;
+}
+
+.biu-terminal-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--biu-color-text-muted);
+  font-size: 13px;
+}

@@ -5,6 +5,18 @@ import {
   type SessionEvent,
 } from '@biu/types/session'
 import { isVisionArtifactUrl } from './artifacts.ts'
+import { dedupeToolCalls } from './session-heal.ts'
+
+const VALID_LLM_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/
+
+function sanitizeToolCallNameForApi(name: string): string {
+  if (VALID_LLM_TOOL_NAME.test(name)) return name
+  const cleaned = name
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64)
+  return cleaned || 'acp_tool'
+}
 
 function pushDerived(messages: LlmMessage[], message: LlmMessage, seq: number) {
   messages.push(stampMessageSeqs(message, [seq]))
@@ -107,7 +119,8 @@ export function advanceDerivedState(
       }
     } else if (event.type === 'assistant/message') {
       flushOrphanTools()
-      const hasToolCalls = Boolean(event.tool_calls?.length)
+      const uniqueToolCalls = event.tool_calls?.length ? dedupeToolCalls(event.tool_calls).items : []
+      const hasToolCalls = uniqueToolCalls.length > 0
       pushDerived(
         state.body,
         {
@@ -115,10 +128,10 @@ export function advanceDerivedState(
           content: assistantContentForApi(event.text, hasToolCalls),
           ...(hasToolCalls
             ? {
-                tool_calls: event.tool_calls!.map((call) => ({
+                tool_calls: uniqueToolCalls.map((call) => ({
                   id: call.id,
                   type: 'function',
-                  function: { name: call.name, arguments: call.arguments },
+                  function: { name: sanitizeToolCallNameForApi(call.name), arguments: call.arguments },
                 })),
               }
             : {}),
@@ -126,8 +139,8 @@ export function advanceDerivedState(
         event.seq,
       )
       if (hasToolCalls) {
-        state.pendingOrder = event.tool_calls!.map((call) => call.id)
-        for (const call of event.tool_calls!) state.pendingNames.set(call.id, call.name)
+        state.pendingOrder = uniqueToolCalls.map((call) => call.id)
+        for (const call of uniqueToolCalls) state.pendingNames.set(call.id, call.name)
       }
     } else if (event.type === 'tool/result') {
       // 错位/重复的 tool/result 不能进 LLM（否则报 tool 必须跟在 tool_calls 后）

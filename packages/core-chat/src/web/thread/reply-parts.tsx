@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useMemo, useState, type ReactNode } from 'react'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import {
   CheckIcon,
@@ -25,6 +25,7 @@ import { MetaItem } from '../live-hud.tsx'
 import { CHAT_I18N_NS } from '../locales/index.ts'
 import { MarkdownBody } from '../markdown.tsx'
 import { splitReplyForDisplay } from '../reply-display.ts'
+import { StreamingPlainText } from '../stream-smooth.tsx'
 import { ToolCard } from '../tool-card.tsx'
 import { UsageInline } from '../usage-inline.tsx'
 
@@ -118,12 +119,9 @@ function renderReplyPartList({
         >
           <div className="mb-1 text-[length:var(--biu-font-size-2)] font-medium tracking-wide">{t('thread.thinking')}</div>
           {part.text ? (
-            <div className="whitespace-pre-wrap">{part.text}</div>
+            <StreamingPlainText text={part.text} streaming={partStreaming} className="whitespace-pre-wrap" />
           ) : partStreaming ? (
-            '…'
-          ) : null}
-          {partStreaming ? (
-            <span className="ml-1 inline-block animate-pulse">▍</span>
+            <span className="chat-stream-pending-dot" aria-hidden="true" />
           ) : null}
         </div>,
       )
@@ -138,10 +136,7 @@ function renderReplyPartList({
           {part.text ? (
             <MarkdownBody text={part.text} streaming={partStreaming} />
           ) : partStreaming ? (
-            '…'
-          ) : null}
-          {partStreaming ? (
-            <span className="ml-1 inline-block animate-pulse text-(--biu-color-text-subtle)">▍</span>
+            <span className="chat-stream-pending-dot" aria-hidden="true" />
           ) : null}
         </div>,
       )
@@ -172,36 +167,6 @@ const ReplyPartList = memo(function ReplyPartList({
   return <>{renderReplyPartList({ parts, stepMap, onInspect, showSteps, replyId, streaming, t })}</>
 })
 
-const WaitingModelIndicator = memo(function WaitingModelIndicator({ startTs }: { startTs?: number }) {
-  const t = useT(CHAT_I18N_NS)
-  const [now, setNow] = useState(() => Date.now())
-  const [fallbackStartTs] = useState(() => Date.now())
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [])
-
-  const originTs = startTs ?? fallbackStartTs
-  const elapsedSeconds = Math.max(0, Math.floor((now - originTs) / 1000))
-  const label =
-    elapsedSeconds >= 1
-      ? t('thread.waitingModelElapsed', { seconds: elapsedSeconds })
-      : `${t('thread.waitingModel')}…`
-
-  return (
-    <div
-      className="chat-waiting-model"
-      data-testid="chat-waiting-model"
-      role="status"
-      aria-live="polite"
-    >
-      <span className="chat-waiting-model-dot" aria-hidden="true" />
-      <span className="chat-waiting-model-label">{label}</span>
-    </div>
-  )
-})
-
 export const ReplyParts = memo(function ReplyParts({
   node,
   onInspect,
@@ -214,19 +179,12 @@ export const ReplyParts = memo(function ReplyParts({
 }) {
   const stepMap = useMemo(() => new Map((node.steps ?? []).map((item) => [item.step, item])), [node.steps])
   const streaming = Boolean(node.streaming)
-  const waitingModel =
-    streaming &&
-    (node.parts.length === 0 ||
-      (node.activeStep != null && !node.parts.some((part) => part.step === node.activeStep)))
   const split = useMemo(() => (streaming ? null : splitReplyForDisplay(node)), [node, streaming])
 
   // 流式中结构还在变，整段展开渲染
   if (streaming || !split) {
     return (
-      <>
-        <ReplyPartList parts={node.parts} stepMap={stepMap} onInspect={onInspect} showSteps replyId={node.id} streaming={streaming} />
-        {waitingModel ? <WaitingModelIndicator startTs={node.activeStepStartTs ?? node.startTs} /> : null}
-      </>
+      <ReplyPartList parts={node.parts} stepMap={stepMap} onInspect={onInspect} showSteps replyId={node.id} streaming={streaming} />
     )
   }
 
