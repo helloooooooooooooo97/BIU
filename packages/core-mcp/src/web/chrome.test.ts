@@ -3,6 +3,7 @@ import { createElement } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
+import { WrenchScrewdriverIcon } from '@heroicons/react/16/solid'
 import { catalogOf, namesOf, asNameList, mcpChrome } from './chrome.tsx'
 import './index.tsx'
 
@@ -29,18 +30,26 @@ test('asNameList keeps allow/deny as exact tool names', () => {
   assert.deepEqual(asNameList(['read_file', ' write_file ', '']), ['read_file', 'write_file'])
 })
 
-test('mcp chrome lists tools under the record properties', () => {
-  assert.equal(mcpChrome.panes?.[0]?.id, 'tools')
-  assert.equal(mcpChrome.panes?.[0]?.label, '工具')
-  assert.equal(mcpChrome.panes?.[0]?.place, 'properties')
-  assert.equal(mcpChrome.panes?.[0]?.badge?.({ id: 'fs', catalog: [{ name: 'a', allowed: true }] }), 1)
+test('mcp chrome exposes tools as a top-level detail tab instead of an inline properties pane', () => {
+  assert.equal(mcpChrome.panes, undefined)
+  assert.equal(mcpChrome.detailTabs?.length, 1)
+
+  const tab = mcpChrome.detailTabs?.[0]
+  assert.ok(tab)
+  assert.equal(tab.id, 'tools')
+  assert.equal(typeof tab.label, 'function')
+  assert.equal(typeof tab.label === 'function' ? tab.label({ id: 'fs' }) : tab.label, '工具')
+  assert.equal(tab.Icon, WrenchScrewdriverIcon)
+  assert.equal(tab.kind, 'custom')
+  assert.equal(tab.badge?.({ id: 'fs', catalog: [{ name: 'a', allowed: true }, { name: 'b', allowed: false }] }), 2)
+  assert.equal(tab.badge?.({ id: 'fs', catalog: [] }), undefined)
   assert.equal(typeof mcpChrome.cells?.allow, 'function')
   assert.equal(typeof mcpChrome.cells?.deny, 'function')
 })
 
-test('mcp tool cards render status dot and allow/deny controls, and inject positioning styles', async () => {
-  const ToolsPane = mcpChrome.panes?.[0]?.Pane
-  assert.ok(ToolsPane)
+test('mcp tools detail tab panel renders full-width tool cards, status dot, allow/deny controls, and empty state', async () => {
+  const ToolsPanel = mcpChrome.detailTabs?.[0]?.Panel
+  assert.ok(ToolsPanel)
 
   const posted: Array<{ url: string; body: unknown }> = []
   const prevFetch = globalThis.fetch
@@ -54,7 +63,7 @@ test('mcp tool cards render status dot and allow/deny controls, and inject posit
 
   try {
     const view = render(
-      createElement(ToolsPane, {
+      createElement(ToolsPanel, {
         record: {
           id: 'fs',
           allow: ['read_file'],
@@ -64,18 +73,23 @@ test('mcp tool cards render status dot and allow/deny controls, and inject posit
             { name: 'write_file', description: '写文件', allowed: false },
           ],
         },
-        path: '/mcp',
-        schema: { fields: [] },
-        records: [],
-        onChange: () => undefined,
-      } as never),
+        collectionPath: '/mcp',
+        active: true,
+      }),
     )
 
+    assert.ok(view.container.querySelector('[data-testid="mcp-tools-panel"]'))
     const items = view.container.querySelectorAll('li.mcp-tool')
     assert.equal(items.length, 2)
     assert.equal(view.container.querySelector('.mcp-tool-state'), null)
 
-    // Allowed card shows top-right dot; blocked card omits dot and has is-blocked
+    // Tool names and descriptions render clearly inside .mcp-tool-copy
+    assert.equal(items[0]?.querySelector('.mcp-tool-name')?.textContent, 'read_file')
+    assert.equal(items[0]?.querySelector('.mcp-tool-desc')?.textContent, '读文件')
+    assert.equal(items[1]?.querySelector('.mcp-tool-name')?.textContent, 'write_file')
+    assert.equal(items[1]?.querySelector('.mcp-tool-desc')?.textContent, '写文件')
+
+    // Allowed card shows exposed dot; blocked card omits dot and has is-blocked
     assert.ok(items[0]?.querySelector('.mcp-tool-dot'))
     assert.equal(items[0]?.classList.contains('is-blocked'), false)
     assert.equal(items[1]?.querySelector('.mcp-tool-dot'), null)
@@ -93,16 +107,42 @@ test('mcp tool cards render status dot and allow/deny controls, and inject posit
     assert.equal(posted[0]?.url, '/api/db/update')
     assert.deepEqual(posted[0]?.body, { path: '/mcp/fs', content: { allow: ['read_file', 'write_file'] } })
 
-    // Injected stylesheet positions .mcp-tool-dot in top-right and .mcp-tool-actions in bottom-right
+    // Built-in MCP server hides allow/deny controls
+    cleanup()
+    const builtinView = render(
+      createElement(ToolsPanel, {
+        record: {
+          id: 'biu-builtin',
+          builtin: true,
+          catalog: [{ name: 'db_read', description: '读取记录', allowed: true }],
+        },
+        collectionPath: '/mcp',
+        active: true,
+      }),
+    )
+    assert.equal(builtinView.container.querySelectorAll('li.mcp-tool').length, 1)
+    assert.equal(builtinView.container.querySelector('.mcp-tool-actions'), null)
+
+    // Empty catalog renders empty hint inside the panel
+    cleanup()
+    const emptyView = render(
+      createElement(ToolsPanel, {
+        record: { id: 'empty', catalog: [] },
+        collectionPath: '/mcp',
+        active: true,
+      }),
+    )
+    assert.ok(emptyView.container.querySelector('[data-testid="mcp-tools-panel"]'))
+    assert.ok(emptyView.container.querySelector('.mcp-tools-empty'))
+
+    // Injected stylesheet styles the top-level panel and row cards cleanly
     const styleEl = document.getElementById('biu-mcp-ui-style')
     assert.ok(styleEl)
     const css = styleEl.textContent ?? ''
-    assert.match(css, /\.mcp-tool-dot\{[^}]*position:absolute/)
-    assert.match(css, /\.mcp-tool-dot\{[^}]*top:10px/)
-    assert.match(css, /\.mcp-tool-dot\{[^}]*right:10px/)
+    assert.match(css, /\.mcp-tools-panel\{[^}]*display:flex/)
+    assert.match(css, /\.mcp-tool\{[^}]*justify-content:space-between/)
     assert.match(css, /\.mcp-tool-dot\{[^}]*background:var\(--biu-color-ok/)
-    assert.match(css, /\.mcp-tool-actions\{[^}]*right:8px/)
-    assert.match(css, /\.mcp-tool-actions\{[^}]*bottom:8px/)
+    assert.match(css, /\.mcp-tool-actions\{[^}]*display:flex/)
   } finally {
     globalThis.fetch = prevFetch
   }

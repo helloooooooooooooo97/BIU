@@ -1,3 +1,4 @@
+import { WrenchScrewdriverIcon } from '@heroicons/react/16/solid'
 import { apiFetch } from '@biu/web-client/api-client'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
@@ -5,7 +6,7 @@ import { actionTone } from '@biu/biu-ui/tag-chip'
 import { CellMulti } from '@biu/biu-ui/db-ui'
 import { useT } from '@biu/public-i18n/react'
 import type { DbRecord } from '@biu/type-file-system'
-import type { CollectionChrome, FsActionProps, FsCellProps, FsDetailPaneProps } from '@biu/type-file-system/ui'
+import type { CollectionChrome, FsActionProps, FsCellProps, FsDetailTabProps } from '@biu/type-file-system/ui'
 import { MCP_I18N_NS, tMcp } from './locales/index.ts'
 
 export type McpCatalogItem = {
@@ -75,59 +76,67 @@ function FilterCell({ field, value, record }: FsCellProps) {
   )
 }
 
-function ToolsPane({ record }: FsDetailPaneProps) {
+function toggleToolName(list: string[], name: string, on: boolean) {
+  if (on) return list.includes(name) ? list : [...list, name]
+  return list.filter((item) => item !== name)
+}
+
+function ToolsPane({ record }: FsDetailTabProps) {
   const t = useT(MCP_I18N_NS)
   const tools = catalogOf(record)
   const allow = asNameList(record.allow)
   const deny = asNameList(record.deny)
   const locked = record.builtin === true || record.builtin === 'true'
   if (!tools.length) {
-    return <p className="mcp-tools-empty">{t('tools.empty')}</p>
-  }
-
-  function toggle(list: string[], name: string, on: boolean) {
-    if (on) return list.includes(name) ? list : [...list, name]
-    return list.filter((item) => item !== name)
+    return (
+      <div className="mcp-tools-panel" data-testid="mcp-tools-panel">
+        <p className="mcp-tools-empty">{t('tools.empty')}</p>
+      </div>
+    )
   }
 
   return (
-    <ul className="mcp-tools" data-testid="mcp-tools">
-      {tools.map((tool) => {
-        const excluded = deny.includes(tool.name)
-        const allowOn = allow.includes(tool.name)
-        return (
-          <li key={tool.name} className={`mcp-tool${tool.allowed ? '' : ' is-blocked'}`}>
-            <div className="mcp-tool-copy">
-              <code className="mcp-tool-name">{tool.name}</code>
-              {tool.description ? <span className="mcp-tool-desc">{tool.description}</span> : null}
-            </div>
-            {tool.allowed ? (
-              <span className="mcp-tool-dot" title={t('tools.available')} aria-label={t('tools.available')} />
-            ) : null}
-            {locked ? null : (
-              <div className="mcp-tool-actions">
-                <button
-                  type="button"
-                  className={`mcp-tool-toggle${allowOn ? ' is-on' : ''}`}
-                  aria-pressed={allowOn}
-                  onClick={() => void patchMcp(String(record.id), { allow: toggle(allow, tool.name, !allowOn) })}
-                >
-                  {t('tools.allowOnly')}
-                </button>
-                <button
-                  type="button"
-                  className={`mcp-tool-toggle is-deny${excluded ? ' is-on' : ''}`}
-                  aria-pressed={excluded}
-                  onClick={() => void patchMcp(String(record.id), { deny: toggle(deny, tool.name, !excluded) })}
-                >
-                  {t('tools.deny')}
-                </button>
+    <div className="mcp-tools-panel" data-testid="mcp-tools-panel">
+      <ul className="mcp-tools" data-testid="mcp-tools">
+        {tools.map((tool) => {
+          const excluded = deny.includes(tool.name)
+          const allowOn = allow.includes(tool.name)
+          return (
+            <li key={tool.name} className={`mcp-tool${tool.allowed ? '' : ' is-blocked'}`}>
+              <div className="mcp-tool-copy">
+                <div className="mcp-tool-head">
+                  <code className="mcp-tool-name">{tool.name}</code>
+                  {tool.allowed ? (
+                    <span className="mcp-tool-dot" title={t('tools.available')} aria-label={t('tools.available')} />
+                  ) : null}
+                </div>
+                {tool.description ? <span className="mcp-tool-desc">{tool.description}</span> : null}
               </div>
-            )}
-          </li>
-        )
-      })}
-    </ul>
+              {locked ? null : (
+                <div className="mcp-tool-actions">
+                  <button
+                    type="button"
+                    className={`mcp-tool-toggle${allowOn ? ' is-on' : ''}`}
+                    aria-pressed={allowOn}
+                    onClick={() => void patchMcp(String(record.id), { allow: toggleToolName(allow, tool.name, !allowOn) })}
+                  >
+                    {t('tools.allowOnly')}
+                  </button>
+                  <button
+                    type="button"
+                    className={`mcp-tool-toggle is-deny${excluded ? ' is-on' : ''}`}
+                    aria-pressed={excluded}
+                    onClick={() => void patchMcp(String(record.id), { deny: toggleToolName(deny, tool.name, !excluded) })}
+                  >
+                    {t('tools.deny')}
+                  </button>
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    </div>
   )
 }
 
@@ -171,15 +180,14 @@ export const mcpChrome: CollectionChrome = {
     allow: FilterCell,
     deny: FilterCell,
   },
-  panes: [
+  detailTabs: [
     {
       id: 'tools',
-      get label() {
-        return tMcp('panes.tools')
-      },
-      place: 'properties',
+      label: () => tMcp('panes.tools'),
+      Icon: WrenchScrewdriverIcon,
       badge: (record) => catalogOf(record).length || undefined,
-      Pane: ToolsPane,
+      kind: 'custom',
+      Panel: ToolsPane,
     },
   ],
 }

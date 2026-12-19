@@ -22,6 +22,7 @@
     "@biu/type-file-system": "0.1.0",
     "@biu/types": "0.1.0",
     "@biu/web-client": "0.1.0",
+    "@heroicons/react": "^2.2.0",
     "@modelcontextprotocol/sdk": "^1.30.0"
   }
 }
