@@ -365,7 +365,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
   registerDbTool({
     name: 'db_list',
     description:
-      '列出 File System 路径：/ 为已登记表（path、中文名、view.blurb 说明书），/<表> 返回列式 JSON { columns: string[], rows: unknown[][], total }（不含 content、默认不含 createdAt/updatedAt/createdBy/updatedBy）。默认每页 20，最多 200。可传 view_id（视图 id 或名称）直接按已保存视图的筛选/排序条件查询；按标签筛选记录用 filter: { tag: "<标签id>" } 或 { "tag::<标签id>::<字段key>": 值 }（filter.tagId 仅用于 /tags 表）。columns 参数只取需要的列；count_only=true 只返回 { path, total } 省 token。表结构用 db_stat，读单条记录（含 /tags/<id> 的 fields 定义）用 db_read。',
+      '列出 File System 路径：/ 为已登记表（path、中文名、view.blurb 说明书），/<表> 返回列式 JSON { columns: string[], rows: unknown[][], total }（表级 blurb 每调用只含一次；不含 content、默认不含 createdAt/updatedAt/createdBy/updatedBy）。默认每页 20，最多 200。可传 view_id（视图 id 或名称）直接按已保存视图的筛选/排序条件查询；按标签筛选记录用 filter: { tag: "<标签id>" } 或 { "tag::<标签id>::<字段key>": 值 }（filter.tagId 仅用于 /tags 表，且未传 columns 时默认只返回 title、tablePath、sourceId、tagId）。columns 参数只取需要的列；count_only=true 只返回 { path, total } 省 token。表结构用 db_stat，读单条记录（含 /tags/<id> 的 fields 定义）用 db_read。',
     parameters: {
       type: 'object',
       properties: {
@@ -394,7 +394,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
           type: 'array',
           items: { type: 'string' },
           description:
-            '可选，只返回这些列。始终带 id。label 等于标题列（默认 title）。不传则除 content 外全返回。标签属性列写成 tag::<标签id>::<字段key>，例如 tag::tag-2::导演。',
+            '可选，只返回这些列。始终带 id。label 等于标题列（默认 title）。不传则除 content 外全返回（但 /tags 且传了 filter.tagId 时默认只返回 title、tablePath、sourceId、tagId，避免输出庞大 tag JSON）。标签属性列写成 tag::<标签id>::<字段key>，例如 tag::tag-2::导演。',
         },
         count_only: {
           type: 'boolean',
@@ -425,6 +425,18 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
       const rawSortField = args.sort_field ?? args.sortField ?? viewResolved?.sortField
       const rawSortDir = args.sort_dir ?? args.sortDir ?? viewResolved?.sortDir
       const q = args.q != null ? String(args.q) : (viewResolved?.q ?? '')
+      const explicitColumns = asColumnKeys(args.columns)
+      const isTagsRefQuery =
+        path.trim().replace(/\/+$/, '') === '/tags' &&
+        typeof mergedFilter?.tagId === 'string' &&
+        mergedFilter.tagId.trim().length > 0
+      const resolvedColumns = countOnly
+        ? ['id']
+        : explicitColumns?.length
+          ? explicitColumns
+          : isTagsRefQuery
+            ? ['title', 'tablePath', 'sourceId', 'tagId']
+            : undefined
       return withInspectorReveal(ctx, path, () =>
         db
           .list(path, mergedFilter && Object.keys(mergedFilter).length ? mergedFilter : undefined, {
@@ -433,7 +445,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
             sortDir: rawSortDir === 'desc' ? 'desc' : 'asc',
             limit: countOnly ? 1 : args.limit != null ? Number(args.limit) : undefined,
             offset: countOnly ? 0 : args.offset != null ? Number(args.offset) : undefined,
-            columns: countOnly ? ['id'] : asColumnKeys(args.columns),
+            columns: resolvedColumns,
           })
           .then((body) => {
             if (countOnly) {
@@ -675,7 +687,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
   })
   registerDbTool({
     name: 'db_restore',
-    description: '从回收站恢复记录。路径为 /<表>，必须带 ids、q 或 filter 之一。记录仍在原表，只是去掉删除标记。',
+    description: '从回收站恢复记录。路径为 /<表>，必须带 ids、q 或 filter 之一。记录仍在原表，只是去掉删除标记。成功返回 {ok: true, kind: "restored", path, ids}。',
     parameters: {
       type: 'object',
       properties: {
@@ -689,7 +701,13 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
     annotations: { readOnly: false, idempotent: true },
     execute: (args) =>
       withInspectorReveal(ctx, String(args.path), () => db.restore(String(args.path), asDeleteQuery(args))).then(
-        (body) => agentDbCompact.write(body),
+        (body) => {
+          const out = agentDbCompact.write(body)
+          if (isPlainRecord(out) && out.kind === 'restored') {
+            return { ok: true, ...out }
+          }
+          return out
+        },
       ),
   })
   registerDbTool({
@@ -782,7 +800,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
       'command=find_replace：批量替换。默认等价 str_replace（old_str 必须唯一）；all=true 替换所有匹配（可用 count 限制次数），regex=true 时 old_str 按正则解释。返回 replaced 为实际替换次数。新文本同样：短用 new_str，长用 from。',
       'command=write：整篇覆盖。短全文用 value 内联，长全文用 from=<本地文件路径>（工作区或 /tmp）。new_str / value 与 from 都保留；同时给时以 from 为准。写成功只返回 {ok, path}，不含全文。str_replace / find_replace / replace_lines / insert 成功额外返回 start_line、end_line（改后正文的 1-based 行）。',
       '【递归块树命令（适合分栏/表格/幻灯片/插件块精准编辑）】',
-      'command=blocks：返回紧凑缩进块树大纲 tree 及扁平 blocks 数组（含 blockId、parentId、rank、type、attrs、summary），支持任意嵌套层级（column、tableCell、tableHeader、slide、blockquote、listItem）。',
+      'command=blocks：同时返回 tree（紧凑缩进块树大纲字符串）与 blocks（结构化扁平数组，含 blockId、parentId、rank、type、attrs、summary），支持任意嵌套层级（column、tableCell、tableHeader、slide、blockquote、listItem）。',
       'command=insert_block：在文档顶层或任意容器块（parent_id，如某列 column 或单元格 tableCell 的 blockId）中插入新块；after_block_id 指定插在哪个兄弟块后（"" 插到开头，"$end" 或省略追加到末尾）。内容支持 new_str/markdown/from，也支持结构化 columns={ratios?, columns:[...]} 或 table={rows:[[...]]} 直接创建分栏/表格。',
       'command=replace_block：按 block_id 替换任意层级的块（支持 new_str/markdown/from/columns/table）。',
       'command=move_block：将 block_id 移动到 target_parent_id（或 parent_id，省略则按 after_block_id 所在容器或文档根）下、after_block_id 之后，完整保留原 blockId 及所有子树 ID。',
@@ -941,7 +959,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
       'command=view：列出已引用附件；带 name 读该文件。missing=true 合法。',
       'command=write：内容寻址，只增不改。可带 block_id / source / kind=core|asset；refs 为该块当前引用完整列表。',
       '插图：write from=本地路径，再用返回的 name 插入 ![说明](/api/db/file/<name>)。',
-      '写成功只返回 {ok, path, name, etag}。',
+      '写成功只返回 {ok, path, name, etag}（不可变内容寻址写入中 etag 等于 name，保留该字段以兼容旧调用方）。',
     ].join(' '),
     parameters: {
       type: 'object',
@@ -983,7 +1001,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
     name: 'db_file',
     description: [
       '读写一条记录上的可变文件（画板、视频脚本、htmlframe、页面沙盒 jsx、外部视图详情模板 jsx）。不可变附件用 db_media。正文用 db_content。',
-      'path 为 /<表>/<id>，name 为稳定逻辑名。单页沙盒用 path=/pages/<id> name=view-<id>-<viewId>.jsx；外部视图共享详情模板用 path=/views/<表名>::<viewId> name=<file>（如 path=/views/pages::xxx name=view-prop-xxx.jsx，具体文件名见 db_read /views/<表名>::<viewId> 的 detailPropViews / detailViews）。',
+      'path 为 /<表>/<id>，name 为稳定逻辑名，且必须已被该记录引用（例如来自 sandbox/html 围栏或 db_media write；db_file write 只覆盖已有引用）。单页沙盒用 path=/pages/<id> name=view-<id>-<viewId>.jsx；外部视图共享详情模板用 path=/views/<表名>::<viewId> name=<file>（如 path=/views/pages::xxx name=view-prop-xxx.jsx，具体文件名见 db_read /views/<表名>::<viewId> 的 detailPropViews / detailViews）。',
       '命令与 db_content 相同：view / str_replace / find_replace / replace_lines / insert / write。局部改写会先读当前文件再覆盖，不必先 view 再带 etag；并发冲突仍返回 etag conflict。write 整篇覆盖。',
       'command=view：不带 name 列出引用；带 name 按行号读（可用 view_range）。',
     ].join(' '),
@@ -991,14 +1009,18 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
       type: 'object',
       properties: {
         path: { type: 'string' },
-        name: { type: 'string', description: '稳定逻辑名，如 view-p194-8fdbc4f8.jsx' },
+        name: { type: 'string', description: '稳定逻辑名，如 view-p194-8fdbc4f8.jsx（必须已被该记录引用；不传 name 调 command=view 可列出已有引用）' },
         command: {
           type: 'string',
           enum: ['view', 'outline', 'str_replace', 'find_replace', 'replace_lines', 'insert', 'write'],
           description:
             'view | outline | str_replace | find_replace | replace_lines | insert | write。省略时：有 value 或 from 则 write，否则 view。',
         },
-        value: { type: 'string', description: 'command=write 的全文内容（必填 value 或 from，示例：{"path":"/pages/<id>","command":"write","value":"# 标题\\n正文"}）。' },
+        value: {
+          type: 'string',
+          description:
+            'command=write 的全文内容（必填 value 或 from，且 name 必须已被该记录引用，示例：{"path":"/pages/<id>","name":"view-<id>-<viewId>.jsx","command":"write","value":"export default () => null"}）。',
+        },
         from: {
           type: 'string',
           description:

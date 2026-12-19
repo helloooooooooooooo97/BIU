@@ -870,7 +870,11 @@ export async function executeEditDoc(
     return { kind: 'doc' as const, path: recPath, command: 'view' as const, assets }
   }
   if (!isAssetFileName(file)) throw new Error('invalid asset')
-  if (!names.has(file)) throw new Error(`doc not referenced: ${file}`)
+  if (!names.has(file)) {
+    throw new Error(
+      `doc not referenced: ${file}. db_file write only overwrites files already referenced by the record (e.g. from a sandbox/html fence or db_media write); use db_file command=view (without name) to list existing references.`,
+    )
+  }
   const readDoc = async () => host.assets.readDoc(file)
   let current: { text: string; etag: string; type: string } | null = null
   try {

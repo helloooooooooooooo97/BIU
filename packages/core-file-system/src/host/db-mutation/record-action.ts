@@ -29,7 +29,10 @@ export async function executeRecordAction(
   const spec = host.collection(`/${parts[0]}`)
   if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
   const action = spec.actions?.find((item) => item.id === actionId)
-  if (!action) throw new Error(`unknown action: ${actionId}`)
+  if (!action) {
+    const allowedIds = (spec.actions ?? []).map((item) => item.id).filter(Boolean)
+    throw new Error(`unknown action: ${actionId}. Allowed: ${allowedIds.length ? allowedIds.join(', ') : '(none)'}`)
+  }
   const loaded = await spec.get(parts[1]!)
   const record = loaded ?? (action.allowMissing ? { id: parts[1]! } : null)
   if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)

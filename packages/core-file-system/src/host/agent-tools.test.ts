@@ -271,6 +271,68 @@ describe('agent-tools write result echoes and warnings', () => {
       path: '/notes/n2',
       fields: { status: 'done' },
     })) as { ok: boolean; path: string; warnings?: string[] }
+    expect(withBackendWarning).toBeTruthy()
     assert.deepEqual(withBackendWarning, { ok: true, path: '/notes/n2', warnings: ['backend note'] })
+  })
+})
+
+describe('agent-tools fsdb docs, db_restore ok, and /tags ref default columns', () => {
+  it('fixes db_file example and clarifies referenced requirement, db_media etag, db_content blocks, and db_list blurb', async () => {
+    const { toolMeta } = await setupTools()
+
+    const listMeta = toolMeta('db_list')
+    expect(listMeta.description).toMatch(/blurb.*一次/)
+    expect(listMeta.description).toMatch(/filter\.tagId.*title.*tablePath.*sourceId.*tagId/)
+    expect(listMeta.parameters?.properties?.columns?.description).toMatch(/title、tablePath、sourceId、tagId/)
+
+    const fileMeta = toolMeta('db_file')
+    expect(fileMeta.description).toMatch(/必须已被该记录引用/)
+    expect(fileMeta.parameters?.properties?.name?.description).toMatch(/必须已被该记录引用/)
+    expect(fileMeta.parameters?.properties?.value?.description).toMatch(/"name":"view-<id>-<viewId>\.jsx"/)
+    expect(fileMeta.parameters?.properties?.value?.description).not.toMatch(/# 标题/)
+
+    const contentMeta = toolMeta('db_content')
+    expect(contentMeta.description).toMatch(/command=blocks：同时返回 tree.*字符串.*blocks.*数组/)
+    expect(contentMeta.parameters?.properties?.value?.description).toMatch(/# 标题/)
+
+    const mediaMeta = toolMeta('db_media')
+    expect(mediaMeta.description).toMatch(/etag 等于 name/)
+
+    const restoreMeta = toolMeta('db_restore')
+    expect(restoreMeta.description).toMatch(/\{ok: true, kind: "restored", path, ids\}/)
+  })
+
+  it('adds ok: true to db_restore response when kind is restored', async () => {
+    const { ctx } = await setupTools({
+      restore: async (path) => ({ kind: 'restored', path, ids: ['p1', 'p2'] }),
+    })
+
+    const res = await ctx.tools.invoke('db_restore', { path: '/pages', ids: ['p1', 'p2'] })
+    assert.deepEqual(res, { ok: true, kind: 'restored', path: '/pages', ids: ['p1', 'p2'] })
+  })
+
+  it('defaults columns for db_list /tags with non-empty filter.tagId only when columns omitted', async () => {
+    const calls: Array<{ path: string; filter?: Record<string, unknown>; columns?: string[] }> = []
+    const { ctx } = await setupTools({
+      list: async (path, filter, page) => {
+        calls.push({ path, filter, columns: page?.columns })
+        return { kind: 'collection', path, items: [], total: 0 }
+      },
+    })
+
+    await ctx.tools.invoke('db_list', { path: '/tags', filter: { tagId: 'tag-2' } })
+    expect(calls[0]?.columns).toEqual(['title', 'tablePath', 'sourceId', 'tagId'])
+
+    await ctx.tools.invoke('db_list', { path: '/tags/', filter: { tagId: 'tag-2' } })
+    expect(calls[1]?.columns).toEqual(['title', 'tablePath', 'sourceId', 'tagId'])
+
+    await ctx.tools.invoke('db_list', { path: '/tags', filter: { tagId: 'tag-2' }, columns: ['title', 'tag'] })
+    expect(calls[2]?.columns).toEqual(['title', 'tag'])
+
+    await ctx.tools.invoke('db_list', { path: '/tags' })
+    expect(calls[3]?.columns).toBeUndefined()
+
+    await ctx.tools.invoke('db_list', { path: '/tags', filter: { tagId: '   ' } })
+    expect(calls[4]?.columns).toBeUndefined()
   })
 })
