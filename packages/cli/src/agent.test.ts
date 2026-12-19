@@ -441,3 +441,194 @@ describe('biu doctor', () => {
     expect(report.checks.find((check: { name: string }) => check.name === 'auth')).toMatchObject({ ok: false })
   })
 })
+
+type TestInboxItem = { id: string; kind: string; text: string }
+
+/** Stateful mock of the host inbox endpoints for one test. */
+function mockInbox(initial: TestInboxItem[] = []) {
+  const state = { items: initial }
+  host.route('GET /api/agents/:id/inbox', () => ({ body: { inbox: state.items } }))
+  host.route('POST /api/agents/:id/inbox/drop', (req) => {
+    const id = (req.body as { id?: string }).id
+    state.items = state.items.filter((item) => item.id !== id)
+    return { body: { ok: true, inbox: state.items } }
+  })
+  host.route('POST /api/agents/:id/inbox/flush', () => {
+    const flushed = state.items.length > 0
+    state.items = []
+    return { body: { flushed, inbox: [] } }
+  })
+  return state
+}
+
+const LONG_TURN: MockHostOptions = {
+  script: (_agentId, text) => [{ event: { type: 'user/message', text, kind: 'wake' } }, { delayMs: 1500, event: { type: 'turn/end', turn: 1, reason: 'complete' } }],
+}
+
+describe('biu attach (inbox & interrupt, scripted)', () => {
+  it('/inbox lists queued items, /drop removes by index, /flush interrupts and sends the queue', async () => {
+    await setup()
+    mockInbox([
+      { id: 'i1', kind: 'wake', text: 'first' },
+      { id: 'i2', kind: 'inject', text: 'second\nline' },
+    ])
+    const session = openSession(['attach', 'agent-old'])
+    await until(() => session.io.out().includes('/help for commands'))
+    session.type('/inbox\n')
+    await until(() => session.io.out().includes('2. [inject] second line'))
+    expect(session.io.out()).toContain('1. [wake] first')
+
+    session.type('/drop 1\n')
+    await until(() => session.io.out().includes('dropped 1 queued message(s) — 1 still queued'))
+    expect(host.find('POST', '/api/agents/agent-old/inbox/drop')[0]!.body).toEqual({ id: 'i1' })
+
+    session.type('/drop 9\n')
+    await until(() => session.io.out().includes('usage: /drop [1-1|all]'))
+
+    session.type('/flush\n')
+    await until(() => session.io.out().includes('⚡ flushing queued message(s)…'))
+    expect(host.find('POST', '/api/agents/agent-old/inbox/flush')).toHaveLength(1)
+
+    session.type('/inbox\n/now\n')
+    await until(() => host.find('POST', '/api/agents/agent-old/inbox/flush').length === 2)
+    await until(() => session.io.out().split('(inbox is empty)').length >= 3)
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+  })
+
+  it('/drop all clears every queued item and /drop with one item needs no argument', async () => {
+    await setup()
+    const state = mockInbox([
+      { id: 'a', kind: 'wake', text: 'one' },
+      { id: 'b', kind: 'wake', text: 'two' },
+    ])
+    const session = openSession(['attach', 'agent-old'])
+    await until(() => session.io.out().includes('/help for commands'))
+    session.type('/drop all\n')
+    await until(() => session.io.out().includes('dropped 2 queued message(s)'))
+    expect(host.find('POST', '/api/agents/agent-old/inbox/drop').map((req) => (req.body as { id: string }).id)).toEqual(['a', 'b'])
+    expect(state.items).toEqual([])
+    session.type('/drop\n')
+    await until(() => session.io.out().includes('(inbox is empty)'))
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+  })
+
+  it('syncs the inbox from WS `inbox` frames (current agent only) and empty Enter flushes it', async () => {
+    await setup()
+    const state = mockInbox()
+    const session = openSession(['attach', 'agent-old'])
+    await until(() => session.io.out().includes('/help for commands'))
+    await until(() => host.sockets.size > 0)
+    state.items = [{ id: 'w1', kind: 'wake', text: 'from the web' }]
+    host.broadcast({ type: 'inbox', payload: { agentId: 'agent-recent', inbox: [{ id: 'x', kind: 'wake', text: 'other agent' }] } })
+    host.broadcast({ type: 'inbox', payload: { agentId: 'agent-old', inbox: [{ id: 'w1', kind: 'wake', text: 'from the web' }] } })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    session.type('/inbox\n')
+    await until(() => session.io.out().includes('1. [wake] from the web'))
+    expect(session.io.out()).not.toContain('other agent')
+
+    session.type('\n') // empty Enter with a queued item → flush
+    await until(() => host.find('POST', '/api/agents/agent-old/inbox/flush').length === 1)
+    await until(() => session.io.out().includes('⚡ flushing queued message(s)…'))
+
+    session.type('\n') // inbox is now empty → ignored
+    session.type('/inbox\n')
+    await until(() => session.io.out().includes('(inbox is empty)'))
+    expect(host.find('POST', '/api/agents/agent-old/inbox/flush')).toHaveLength(1)
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+  })
+
+  it('!msg interrupts a running turn: sends the message, then flushes the inbox', async () => {
+    await setup(LONG_TURN)
+    mockInbox()
+    const session = openSession(['attach', 'agent-old'])
+    await until(() => session.io.out().includes('/help for commands'))
+    session.type('long task\n')
+    await until(() => host.find('POST', '/api/agents/agent-old/messages').length === 1)
+    session.type('!do this now\n')
+    await until(() => host.find('POST', '/api/agents/agent-old/inbox/flush').length === 1)
+    const bodies = host.find('POST', '/api/agents/agent-old/messages').map((req) => req.body)
+    expect(bodies).toEqual([
+      { text: 'long task', wait: false },
+      { text: 'do this now', wait: false },
+    ])
+    expect(session.io.out()).toContain('(queued — the agent will pick it up after the current turn)')
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+  })
+
+  it('!msg on an idle agent just sends the message without flushing', async () => {
+    await setup()
+    mockInbox()
+    const session = openSession(['attach', 'agent-old'])
+    await until(() => session.io.out().includes('/help for commands'))
+    session.type('!hello\n')
+    await until(() => session.io.out().includes('Done: 3 pages.'))
+    expect(host.find('POST', '/api/agents/agent-old/messages')[0]!.body).toEqual({ text: 'hello', wait: false })
+    expect(host.find('POST', '/api/agents/agent-old/inbox/flush')).toHaveLength(0)
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+  })
+
+  it('documents the inbox commands in /help', async () => {
+    await setup()
+    const res = await cli(['attach', 'agent-old'], { stdin: '/help\n/exit\n' })
+    expect(res.out).toContain('/inbox')
+    expect(res.out).toContain('/flush')
+    expect(res.out).toContain('/drop [n|all]')
+    expect(res.out).toContain('!<message>')
+    expect(slashCompleter('/d')[0]).toEqual(['/drop'])
+    expect(slashCompleter('/')[0]).not.toContain('!<message>')
+  })
+})
+
+describe('biu attach (interactive dock: inbox & interrupt)', () => {
+  it('shows queued messages in the dock, Esc warns about stranded items and Enter flushes them', async () => {
+    await setup(LONG_TURN)
+    const state = mockInbox()
+    let sends = 0
+    host.route('POST /api/agents/:id/messages', () => {
+      sends += 1
+      if (sends === 1) return undefined // default behaviour: plays the scripted turn
+      state.items = [{ id: 'q1', kind: 'wake', text: 'second thing' }]
+      return { body: { agentId: 'agent-old', busy: true, queued: true, inbox: [{ id: 'q1', kind: 'wake', text: 'second thing' }] } }
+    })
+    const session = openTtySession(['attach', 'agent-old'])
+    await until(() => session.out().includes('Esc interrupt'))
+    session.type('long task\n')
+    await until(() => host.find('POST', '/api/agents/agent-old/messages').length === 1)
+    session.type('second thing\n')
+    await until(() => session.out().includes('Queued (1)'))
+    expect(session.out()).not.toContain('(queued — the agent') // the dock's queue bar replaces the plain line
+
+    session.type('\x1b')
+    await until(() => host.find('POST', '/api/agents/agent-old/cancel').length === 1)
+    await until(() => session.out().includes('⏹ interrupted — 1 queued message(s) waiting (press Enter to send now, or /drop all to clear)'))
+
+    session.type('\n') // empty Enter → interrupt & send the queue now
+    await until(() => host.find('POST', '/api/agents/agent-old/inbox/flush').length === 1)
+    await until(() => session.out().includes('⚡ flushing queued message(s)…'))
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+    expect(session.stdin.isRaw).toBe(false)
+  })
+
+  it('follows live WS inbox frames and `!msg` interrupts & sends in one shot', async () => {
+    await setup(LONG_TURN)
+    mockInbox()
+    const session = openTtySession(['attach', 'agent-old'])
+    await until(() => session.out().includes('Esc interrupt'))
+    await until(() => host.sockets.size > 0)
+    host.broadcast({ type: 'inbox', payload: { agentId: 'agent-old', inbox: [{ id: 'w1', kind: 'inject', text: 'typed in browser' }] } })
+    await until(() => session.out().includes('Queued (1)'))
+    session.type('long task\n')
+    await until(() => host.find('POST', '/api/agents/agent-old/messages').length === 1)
+    session.type('!now please\n')
+    await until(() => host.find('POST', '/api/agents/agent-old/inbox/flush').length === 1)
+    expect(host.find('POST', '/api/agents/agent-old/messages')[1]!.body).toEqual({ text: 'now please', wait: false })
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+  })
+})

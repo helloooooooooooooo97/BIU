@@ -38,6 +38,22 @@ export function agentStatusFromFrame(frame: WsFrame): { agentId: string; status:
   return { agentId: payload.agentId, status: payload.status }
 }
 
+/** Extract `{ agentId, inbox }` from a `/ws` `inbox` frame (`{ type: 'inbox', payload: { agentId, inbox } }`). */
+export function inboxFromFrame(frame: WsFrame): { agentId: string; inbox: Array<{ id: string; kind: string; text: string }> } | null {
+  if (frame.type !== 'inbox' || !frame.payload || typeof frame.payload !== 'object') return null
+  const payload = frame.payload as { agentId?: unknown; inbox?: unknown }
+  if (typeof payload.agentId !== 'string') return null
+  const raw = Array.isArray(payload.inbox) ? payload.inbox : []
+  const inbox: Array<{ id: string; kind: string; text: string }> = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const entry = item as { id?: unknown; kind?: unknown; text?: unknown }
+    if (typeof entry.id !== 'string') continue
+    inbox.push({ id: entry.id, kind: typeof entry.kind === 'string' ? entry.kind : 'wake', text: typeof entry.text === 'string' ? entry.text : '' })
+  }
+  return { agentId: payload.agentId, inbox }
+}
+
 export type TurnUpdate =
   | { kind: 'user'; text: string }
   | { kind: 'text'; text: string; channel: 'text' | 'reasoning' }
