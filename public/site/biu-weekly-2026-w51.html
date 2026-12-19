@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>BIU Weekly · Nº 51 · 2026.12.13 — 12.20</title>
+<style>
+  :root{
+    --paper:#ece7dc;--card:#f7f4ed;--ink:#161513;--ink2:#3a3732;--mute:#7c766a;--faint:#a59f92;
+    --hair:rgba(22,21,19,.11);--hair2:rgba(22,21,19,.24);
+    --signal:#ff5a1f;--signal-soft:#ffd9c7;--cobalt:#2b4dff;--lime:#c6f25e;
+    --t-feat:#ff5a1f;--t-fix:#efe9dc;--t-refactor:#6b85ff;--t-style:#8d8679;--t-perf:#c6f25e;--t-other:#45423c;
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Songti SC","Times New Roman",serif;
+    --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    --mono:"SF Mono",ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace;
+  }
+  body.dark{
+    --paper:#11100e;--card:#1a1916;--ink:#f1ece2;--ink2:#cfc8ba;--mute:#8d877b;--faint:#5f5a51;
+    --hair:rgba(241,236,226,.09);--hair2:rgba(241,236,226,.2);--signal-soft:#4a2416;
+  }
+  *{box-sizing:border-box;-webkit-font-smoothing:antialiased}
+  html,body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);transition:background .3s,color .3s}
+  body.standalone{overflow:hidden}
+  #scaler{position:relative;overflow:hidden;margin:0 auto}
+  #board{position:absolute;left:0;top:0;width:1920px;height:1080px;padding:28px 34px 20px;transform-origin:top left;
+    display:flex;flex-direction:column;gap:14px;background:var(--paper)}
+  #board::before{content:"";position:absolute;inset:0;pointer-events:none;opacity:.5;mix-blend-mode:multiply;
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .08 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>")}
+  body.dark #board::before{mix-blend-mode:screen;opacity:.25}
+
+  /* ── masthead ── */
+  .mast{position:relative;height:52px;display:flex;align-items:center;gap:22px}
+  .word{display:flex;align-items:baseline;gap:10px}
+  .word b{font-family:var(--serif);font-size:40px;font-weight:700;letter-spacing:-.02em;line-height:1}
+  .word i{font-family:var(--serif);font-size:30px;font-style:italic;color:var(--mute);line-height:1}
+  .word .dot{width:10px;height:10px;border-radius:50%;background:var(--signal);align-self:center;margin-left:-4px}
+  .rule{flex:1;height:1px;background:var(--hair2)}
+  .meta{display:flex;gap:26px;font-family:var(--mono);font-size:12px;letter-spacing:.08em;color:var(--mute);text-transform:uppercase}
+  .meta strong{color:var(--ink);font-weight:600}
+
+  /* ── grid ── */
+  .grid{position:relative;flex:1;min-height:0;display:grid;gap:12px;
+    grid-template-columns:repeat(12,minmax(0,1fr));grid-template-rows:repeat(6,minmax(0,1fr))}
+  .card{position:relative;min-height:0;overflow:hidden;border-radius:16px;background:var(--card);
+    border:1px solid var(--hair);padding:18px 20px;display:flex;flex-direction:column;
+    animation:rise .8s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--i,0) * 45ms);
+    transition:border-color .25s,transform .35s cubic-bezier(.2,.8,.2,1)}
+  .card:hover{border-color:var(--hair2);transform:translateY(-2px)}
+  @keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+  .k{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:10.5px;font-weight:600;
+    letter-spacing:.14em;text-transform:uppercase;color:var(--mute)}
+  .k em{font-style:normal;color:var(--signal)}
+  .k .sep{flex:1;height:1px;background:var(--hair)}
+  .h{font-size:19px;font-weight:650;letter-spacing:-.01em;line-height:1.3;margin-top:10px}
+  .h.sm{font-size:16px;margin-top:8px}
+  .p{font-size:12.5px;line-height:1.6;color:var(--ink2);margin-top:6px}
+  .p.sm{font-size:12px;line-height:1.55;color:var(--mute);margin-top:4px}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto;padding-top:12px}
+  .chip{font-family:var(--mono);font-size:10.5px;padding:4px 9px;border-radius:999px;border:1px solid var(--hair2);color:var(--ink2);white-space:nowrap}
+  code{font-family:var(--mono);font-size:.92em}
+
+  .ink{background:#161513;color:#f1ece2;border-color:#161513}
+  body.dark .ink{background:#050505;border-color:var(--hair)}
+  .ink .k{color:#8d877b}.ink .p{color:#bdb6a8}.ink .chip{border-color:rgba(241,236,226,.2);color:#d9d2c4}
+  .signal{background:var(--signal);border-color:var(--signal);color:#161513}
+  .signal .k,.signal .k em{color:rgba(22,21,19,.62)}
+  .cobalt{background:var(--cobalt);border-color:var(--cobalt);color:#fff}
+  .cobalt .k{color:rgba(255,255,255,.62)}.cobalt .k em{color:var(--lime)}.cobalt .k .sep{background:rgba(255,255,255,.2)}
+
+  /* ── hero ── */
+  .hero{grid-column:1/6;grid-row:1/4;padding:30px 34px;display:grid;grid-template-columns:1fr 222px;gap:36px}
+  .hero .k .sep{background:rgba(241,236,226,.14)}
+  .ver{font-family:var(--serif);font-size:132px;font-weight:500;letter-spacing:-.045em;line-height:.9;margin:26px 0 0 -6px}
+  .ver i{color:var(--signal);font-weight:400;margin-right:4px}
+  .thesis{font-size:30px;font-weight:650;letter-spacing:.01em;margin:22px 0 0}
+  .lede{font-size:13.5px;line-height:1.7;color:#a9a294;margin:12px 0 0;max-width:420px}
+  .stats{display:grid;grid-template-columns:repeat(4,auto);justify-content:space-between;margin-top:26px;padding-top:16px;border-top:1px solid rgba(241,236,226,.14)}
+  .stat b{display:block;font-family:var(--serif);font-size:34px;font-weight:500;letter-spacing:-.03em;line-height:1}
+  .stat span{display:block;margin-top:6px;font-family:var(--mono);font-size:10.5px;letter-spacing:.1em;color:#8d877b;text-transform:uppercase}
+  .stat .plus{color:var(--lime)}.stat .minus{color:var(--signal)}
+  .mosaic-wrap{position:relative;display:flex;flex-direction:column;justify-content:flex-end}
+  .mosaic-cap{font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;color:#8d877b;text-transform:uppercase;margin-bottom:12px}
+  .mosaic{display:grid;grid-template-columns:repeat(9,20px);gap:5px}
+  .tile{width:20px;height:20px;border-radius:5px;cursor:default;opacity:0;animation:pop .5s cubic-bezier(.2,.8,.2,1) forwards;
+    transition:transform .15s}
+  .tile:hover{transform:scale(1.35);outline:2px solid #f1ece2;outline-offset:1px;z-index:2}
+  @keyframes pop{from{opacity:0;transform:scale(.4)}to{opacity:1;transform:none}}
+  .legend{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;margin-top:16px}
+  .legend span{display:flex;align-items:center;gap:7px;font-family:var(--mono);font-size:10.5px;color:#bdb6a8}
+  .legend i{width:9px;height:9px;border-radius:3px;display:inline-block}
+  .legend b{margin-left:auto;font-weight:500;color:#8d877b}
+  .tip{position:absolute;z-index:10;width:260px;padding:10px 12px;border-radius:10px;background:#f1ece2;color:#161513;
+    font-size:11.5px;line-height:1.45;box-shadow:0 16px 40px rgba(0,0,0,.35);pointer-events:none;opacity:0;transition:opacity .12s}
+  .tip .t{font-family:var(--mono);font-size:10px;letter-spacing:.06em;color:#7c766a;margin-bottom:4px}
+
+  /* ── cadence ── */
+  .cad{grid-column:6/9;grid-row:1/3}
+  .cad-top{display:flex;justify-content:space-between;align-items:flex-end;margin-top:10px}
+  .cad-top .avg{text-align:right;font-family:var(--mono);font-size:10px;letter-spacing:.1em;color:var(--mute);text-transform:uppercase}
+  .cad-top .avg b{display:block;font-family:var(--serif);font-size:30px;font-weight:500;letter-spacing:-.03em;color:var(--ink);text-transform:none}
+  .bars{flex:1;display:grid;grid-template-columns:repeat(8,1fr);gap:10px;align-items:end;margin-top:12px;position:relative}
+  .bar{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%}
+  .bar .v{font-family:var(--mono);font-size:11px;color:var(--mute);margin-bottom:5px}
+  .bar .col{width:100%;border-radius:6px 6px 2px 2px;background:var(--ink);transform-origin:bottom;animation:grow .9s cubic-bezier(.2,.8,.2,1) both}
+  .bar.peak .col{background:var(--signal)}.bar.peak .v{color:var(--signal);font-weight:700}
+  .bar .d{margin-top:7px;font-family:var(--mono);font-size:10.5px;color:var(--ink2);text-align:center;line-height:1.3}
+  .bar .d small{display:block;color:var(--faint);font-size:9.5px}
+  @keyframes grow{from{transform:scaleY(0)}to{transform:none}}
+  .peak-note{position:absolute;right:112px;top:4px;font-size:11.5px;color:var(--ink2);text-align:right;line-height:1.45}
+  .peak-note b{color:var(--signal)}
+
+  /* ── compiler ── */
+  .comp{grid-column:9/11;grid-row:1/3}
+  .big{font-family:var(--serif);font-size:104px;font-weight:500;letter-spacing:-.05em;line-height:.85;margin-top:auto}
+  .big sup{font-size:.42em;letter-spacing:0;vertical-align:.95em;margin-left:2px}
+  .comp .h{margin-top:14px;font-size:17px}
+  .comp .p{color:rgba(22,21,19,.72)}
+
+  /* ── terminal ── */
+  .term{grid-column:11/13;grid-row:1/4}
+  .term .h code{font-size:.95em;background:rgba(241,236,226,.1);padding:1px 6px;border-radius:5px}
+  .shell{margin-top:14px;flex:1;min-height:0;border-radius:11px;background:#0b0b0a;border:1px solid rgba(241,236,226,.1);
+    padding:12px 13px;font-family:var(--mono);font-size:11px;line-height:1.75;color:#cfc8ba;overflow:hidden;white-space:pre}
+  .shell .bar3{display:flex;gap:6px;margin-bottom:8px}.shell .bar3 i{width:8px;height:8px;border-radius:50%;background:#3a3732}
+  .shell .pr{color:var(--signal)}.shell .ok{color:var(--lime)}.shell .dim{color:#6f695e}.shell .cmd{color:#f1ece2}
+  .cursor{display:inline-block;width:7px;height:13px;background:var(--lime);vertical-align:-2px;animation:blink 1.1s steps(1) infinite}
+  @keyframes blink{50%{opacity:0}}
+
+  /* ── storage ── */
+  .store{grid-column:6/11;grid-row:3/5;display:grid;grid-template-columns:330px 1fr;gap:22px}
+  .store .txt{display:flex;flex-direction:column;min-height:0}
+  .store svg{width:100%;height:100%}
+  .s-ink{fill:var(--ink)}.s-card{fill:var(--card)}.s-paper{fill:#f1ece2}.s-mute{fill:var(--mute)}.s-sig{fill:var(--signal)}.s-dark{fill:#161513}
+  .l-ink{stroke:var(--ink)}.l-mute{stroke:var(--mute)}.l-hair{stroke:var(--hair2)}
+  .serif{font-family:var(--serif)}.mono{font-family:var(--mono)}
+
+  /* ── ACP ── */
+  .acp{grid-column:1/4;grid-row:4/7}
+  .menu{margin-top:14px;border:1px solid var(--hair2);border-radius:12px;background:var(--paper);padding:6px}
+  .mi{display:flex;align-items:center;gap:10px;height:29px;padding:0 9px;border-radius:7px;font-size:12.5px}
+  .mi.on{background:var(--ink);color:var(--card)}
+  .mi .av{width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:9.5px;font-weight:700;color:#fff;flex-shrink:0}
+  .mi .st{margin-left:auto;font-family:var(--mono);font-size:10px;letter-spacing:.06em;color:var(--mute)}
+  .mi.on .st{color:var(--signal);font-weight:600}
+  .mi .st.no{color:var(--signal)}
+  .composer{margin-top:10px;display:flex;align-items:center;gap:8px;height:42px;padding:0 6px 0 14px;border-radius:999px;border:1px solid var(--hair2);background:var(--card);font-size:12.5px;color:var(--mute)}
+  .composer .pick{margin-left:auto;font-family:var(--mono);font-size:10.5px;padding:5px 10px;border-radius:999px;background:var(--paper);color:var(--ink2);border:1px solid var(--hair)}
+  .composer .go{width:30px;height:30px;border-radius:50%;background:var(--signal);display:flex;align-items:center;justify-content:center}
+
+  /* ── waves ── */
+  .waves{grid-column:4/6;grid-row:4/7}
+  .wl{list-style:none;margin:14px 0 0;padding:0;flex:1;display:flex;flex-direction:column;justify-content:space-between}
+  .wl li{display:flex;align-items:baseline;gap:12px;font-size:12.5px;line-height:1.3;padding:7px 0;border-top:1px solid rgba(255,255,255,.16)}
+  .wl li b{font-family:var(--mono);font-size:10.5px;font-weight:600;color:var(--lime);min-width:22px}
+  .wl li.hl{color:var(--lime)}
+  .waves .foot{margin-top:10px;font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;color:rgba(255,255,255,.7)}
+
+  /* ── observability ── */
+  .obs{grid-column:6/9;grid-row:5/7}
+  .flame{margin-top:auto;padding-top:12px}
+  .flame svg{width:100%;display:block}
+
+  /* ── small tiles ── */
+  .id{grid-column:9/11;grid-row:5/6}.yjs{grid-column:9/11;grid-row:6/7}
+  .icons{grid-column:11/13;grid-row:4/5}.chat{grid-column:11/13;grid-row:5/6}.px{grid-column:11/13;grid-row:6/7}
+  .small{padding:15px 18px}
+  .id .h{font-family:var(--mono);font-size:14.5px;font-weight:600;letter-spacing:-.01em}
+  .id .h s{color:var(--faint);text-decoration-thickness:1.5px}
+  .id .h span{color:var(--signal)}
+  .ico-row{position:absolute;right:16px;top:14px;display:flex;gap:5px}
+  .ico-row svg{width:16px;height:16px;fill:var(--ink)}
+
+  /* ── footer ── */
+  .foot-bar{height:18px;display:flex;justify-content:space-between;align-items:center;font-family:var(--mono);font-size:10.5px;
+    letter-spacing:.1em;text-transform:uppercase;color:var(--mute)}
+  .foot-bar kbd{font-family:var(--mono);border:1px solid var(--hair2);border-radius:4px;padding:0 5px;color:var(--ink2)}
+  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.tile{opacity:1}}
+</style>
+</head>
+<body>
+<div id="scaler"><div id="board">
+
+  <header class="mast">
+    <div class="word"><b>BIU</b><span class="dot"></span><i>Weekly</i></div>
+    <div class="rule"></div>
+    <div class="meta">
+      <span>Issue <strong>Nº 51</strong></span>
+      <span><strong>2026.12.13 — 12.20</strong></span>
+      <span>PR <strong>#2814 → #2916</strong></span>
+    </div>
+  </header>
+
+  <main class="grid">
+
+    <!-- 01 HERO -->
+    <section class="card ink hero">
+      <div style="display:flex;flex-direction:column;min-height:0">
+        <div class="k"><em>01</em> This week on main <span class="sep"></span></div>
+        <div class="ver"><i>v</i>0.1.6</div>
+        <p class="thesis">底座重铸，终端登场。</p>
+        <p class="lede">存储换上 SQLite × PostgreSQL 16 双原生异步引擎，架构完成九轮收敛；ACP 与 <code>biu</code> CLI 把本地编码代理请进同一个工作区。</p>
+        <div class="stats">
+          <div class="stat"><b>90</b><span>PRs merged</span></div>
+          <div class="stat"><b class="plus">+172k</b><span>lines added</span></div>
+          <div class="stat"><b class="minus">−86k</b><span>lines removed</span></div>
+          <div class="stat"><b>1,229</b><span>files touched</span></div>
+        </div>
+      </div>
+      <div class="mosaic-wrap">
+        <div class="mosaic-cap">一格一个 PR · 悬停查看</div>
+        <div class="mosaic" id="mosaic"></div>
+        <div class="legend" id="legend"></div>
+        <div class="tip" id="tip"></div>
+      </div>
+    </section>
+
+    <!-- 02 CADENCE -->
+    <section class="card cad">
+      <div class="k"><em>02</em> Cadence <span class="sep"></span></div>
+      <div class="cad-top">
+        <div class="h" style="margin-top:0">8 天，90 个 PR</div>
+        <div class="avg"><b>11.3</b>PR / day</div>
+      </div>
+      <div class="bars" id="bars">
+        <div class="peak-note">周六单日 <b>39</b> 个<br/>ACP 与终端集中落地</div>
+      </div>
+    </section>
+
+    <!-- 03 COMPILER -->
+    <section class="card signal comp">
+      <div class="k"><em>03</em> React Compiler</div>
+      <div class="big">100<sup>%</sup></div>
+      <div class="h">全量编译，0 bailout</div>
+      <div class="p">React 19 Compiler 覆盖全部组件；业务文件全部压到 1200 行以内。</div>
+    </section>
+
+    <!-- 04 TERMINAL -->
+    <section class="card ink term">
+      <div class="k"><em>04</em> Terminal <span class="sep" style="background:rgba(241,236,226,.14)"></span></div>
+      <div class="h"><code>biu</code>，终端里的 BIU</div>
+      <div class="p">读写工作区、驱动代理，再经 ACP 暴露给任何编辑器。</div>
+      <div class="shell"><div class="bar3"><i></i><i></i><i></i></div><span class="pr">~</span> <span class="cmd">biu login --profile cloud</span>
+<span class="ok">✓</span> <span class="dim">saved profile "cloud"</span>
+<span class="pr">~</span> <span class="cmd">biu ls /pages -n 2</span>
+<span class="dim">  /pages/a1f   周报 Nº51</span>
+<span class="dim">  /pages/9c2   发布清单</span>
+<span class="pr">~</span> <span class="cmd">biu -p "总结本周提交"</span>
+<span class="pr">~</span> <span class="cmd">biu attach</span>
+<span class="dim">  /status /switch /compact</span>
+<span class="pr">~</span> <span class="cmd">biu acp</span>  <span class="dim"># stdio</span>
+<span class="pr">~</span> <span class="cursor"></span></div>
+      <div class="chips"><span class="chip">多 Profile</span><span class="chip">PTY 鉴权注入</span><span class="chip">桌面自动发现</span></div>
+    </section>
+
+    <!-- 05 STORAGE -->
+    <section class="card store">
+      <div class="txt">
+        <div class="k"><em>05</em> Engine · Storage <span class="sep"></span></div>
+        <div class="h">SQLite × PostgreSQL 16<br/>双原生异步引擎</div>
+        <div class="p">桌面只跑 SQLite，云端只跑 PG16，源码与构建产物双向隔离；<code>sqlite-bridge</code> 整体删除，所有业务包收敛到纯异步 <code>SqlDriverPort</code>。</div>
+        <div class="chips"><span class="chip">Docker Compose 一键部署</span><span class="chip">零 SQLite 云包</span><span class="chip">pg_trgm GIN</span></div>
+      </div>
+      <svg viewBox="0 0 400 236" fill="none">
+        <!-- removed bridge -->
+        <rect x="8" y="10" width="104" height="46" rx="9" class="l-mute" stroke-dasharray="4 4"/>
+        <text x="60" y="31" text-anchor="middle" class="mono s-mute" font-size="10.5">sqlite-bridge</text>
+        <line x1="22" y1="27" x2="98" y2="27" class="l-mute" stroke-width="1.2"/>
+        <text x="60" y="46" text-anchor="middle" class="s-mute" font-size="9.5">已删除</text>
+        <!-- port -->
+        <rect x="130" y="10" width="140" height="46" rx="9" class="s-ink"/>
+        <text x="200" y="31" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" style="fill:var(--card)">SqlDriverPort</text>
+        <text x="200" y="46" text-anchor="middle" class="mono" font-size="9" style="fill:var(--faint)">pure async</text>
+        <!-- deleted stat -->
+        <text x="392" y="34" text-anchor="end" class="serif s-ink" font-size="24" letter-spacing="-.5">−19,026</text>
+        <text x="392" y="50" text-anchor="end" class="s-mute" font-size="9.5">行双轨同步代码</text>
+        <!-- links -->
+        <path d="M200 56V82H100V104M200 82H300V104" class="l-ink" stroke-width="1.3"/>
+        <circle cx="200" cy="82" r="3" class="s-ink"/>
+        <!-- local -->
+        <rect x="10" y="104" width="180" height="78" rx="12" class="s-card l-ink" stroke-width="1.3"/>
+        <text x="26" y="128" class="mono s-mute" font-size="9" letter-spacing="1.2">DESKTOP</text>
+        <text x="26" y="155" class="serif s-ink" font-size="24">SQLite</text>
+        <text x="26" y="172" class="mono s-mute" font-size="9.5">host-drivers-local</text>
+        <!-- cloud -->
+        <rect x="210" y="104" width="180" height="78" rx="12" class="s-sig"/>
+        <text x="226" y="128" class="mono" font-size="9" letter-spacing="1.2" style="fill:rgba(22,21,19,.6)">CLOUD</text>
+        <text x="226" y="155" class="serif s-dark" font-size="21">PostgreSQL 16</text>
+        <text x="226" y="172" class="mono" font-size="9.5" style="fill:rgba(22,21,19,.65)">host-drivers-cloud</text>
+        <!-- notes -->
+        <text x="26" y="206" class="s-mute" font-size="10.5">piscina 只读池 · 按工作区分片</text>
+        <text x="226" y="206" class="s-mute" font-size="10.5">版本化迁移 · 连接池可观测</text>
+        <line x1="10" y1="222" x2="390" y2="222" class="l-hair"/>
+      </svg>
+    </section>
+
+    <!-- 06 ACP -->
+    <section class="card acp">
+      <div class="k"><em>06</em> Agents · ACP <span class="sep"></span></div>
+      <div class="h">一个输入框，指挥所有编码 CLI</div>
+      <div class="p">原生 ACP 客户端运行时：在 composer 里随手切换本地编码代理，模型切换 0ms 乐观生效。</div>
+      <div class="menu">
+        <div class="mi"><span class="av" style="background:#2b4dff">B</span>BIU 内置代理<span class="st">READY</span></div>
+        <div class="mi on"><span class="av" style="background:var(--signal);color:#161513">A</span>Antigravity <span style="opacity:.55;font-family:var(--mono);font-size:10.5px">agy</span><span class="st">● ACTIVE</span></div>
+        <div class="mi"><span class="av" style="background:linear-gradient(135deg,#4f7bff,#a35cff)">G</span>Gemini CLI<span class="st">READY</span></div>
+        <div class="mi"><span class="av" style="background:#d97757">C</span>Claude Code<span class="st">READY</span></div>
+        <div class="mi"><span class="av" style="background:#3a3732">X</span>Codex<span class="st">READY</span></div>
+        <div class="mi"><span class="av" style="background:#8d8679">▲</span>Cursor<span class="st no">INSTALL →</span></div>
+      </div>
+      <div class="composer">让 Antigravity 整理本周提交…<span class="pick">agy · model ▾</span>
+        <span class="go"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#161513" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span></div>
+      <div class="chips"><span class="chip">子模型搜索</span><span class="chip">磁盘 + 负缓存</span><span class="chip">后台预热</span></div>
+    </section>
+
+    <!-- 07 WAVES -->
+    <section class="card cobalt waves">
+      <div class="k"><em>07</em> Architecture <span class="sep"></span></div>
+      <div class="h">九轮架构收敛</div>
+      <ul class="wl">
+        <li><b>W1</b>AccountStorePort 纯异步化</li>
+        <li><b>W2</b>账户端口隔离 · 可移植 SQL</li>
+        <li><b>W3</b>host-runtime 按领域拆分</li>
+        <li><b>W4</b>清零 &gt;1500 行 God 文件</li>
+        <li><b>W5</b>类型化 env · 单源 DDL</li>
+        <li><b>W6</b>22 包 env Gate · 有界缓存</li>
+        <li class="hl"><b>W7</b>React Compiler 0 bailout</li>
+        <li><b>W8</b>65 处 async void 治理</li>
+        <li><b>W9</b>清除阻塞式 Sync I/O</li>
+      </ul>
+      <div class="foot">GATE 6 – 9 · 永久守门</div>
+    </section>
+
+    <!-- 08 OBSERVABILITY -->
+    <section class="card obs">
+      <div class="k"><em>08</em> Insight <span class="sep"></span></div>
+      <div class="h">可观测工作台，升级成全屏 IDE</div>
+      <div class="p">端到端路由追踪、可刷选瀑布图、V8 CPU 火焰图与 SQL EXPLAIN，顺手消灭 N+1 SQL 风暴。</div>
+      <div class="flame"><svg viewBox="0 0 420 112" id="flame"></svg></div>
+    </section>
+
+    <!-- 09 -->
+    <section class="card small id">
+      <div class="k"><em>09</em> Identity</div>
+      <div class="h sm"><s>sessionId</s> → <span>agentId</span></div>
+      <div class="p sm">243 个文件统一命名，SQLite / PG 列同步迁移。</div>
+    </section>
+
+    <!-- 10 -->
+    <section class="card small yjs">
+      <div class="k"><em>10</em> Editor</div>
+      <div class="h sm">Yjs 零丢失</div>
+      <div class="p sm">修复旧版列表 / 引用 / 表格 AST，恢复光标选区；补齐只读守卫。</div>
+    </section>
+
+    <!-- 11 -->
+    <section class="card small icons">
+      <div class="k"><em>11</em> Craft</div>
+      <div class="ico-row">
+        <svg viewBox="0 0 16 16"><path d="M8 1.5 9.9 5.4l4.3.6-3.1 3 .7 4.3L8 11.3l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>
+        <svg viewBox="0 0 16 16"><path d="M2 3.5A1.5 1.5 0 0 1 3.5 2h3.1l1.5 1.5h4.4A1.5 1.5 0 0 1 14 5v7.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12.5z"/></svg>
+        <svg viewBox="0 0 16 16"><path d="M3 2h7l3 3v9H3z"/></svg>
+      </div>
+      <div class="h sm">图标重回 16/solid</div>
+      <div class="p sm">Heroicons 横跨 188 个文件统一，菜单告别细线图标。</div>
+    </section>
+
+    <!-- 12 -->
+    <section class="card small chat">
+      <div class="k"><em>12</em> Chat</div>
+      <div class="h sm">对话流更稳</div>
+      <div class="p sm">推理残片不再吸附新回合；WS 广播不乱序，KV cache 更稳。</div>
+    </section>
+
+    <!-- 13 -->
+    <section class="card small px">
+      <div class="k"><em>13</em> Detail</div>
+      <div class="h sm">像素级对齐</div>
+      <div class="p sm">弹层菜单、头部 2px 间距、频道成员头像叠放、状态点不再被裁切。</div>
+    </section>
+  </main>
+
+  <footer class="foot-bar">
+    <span>BIU Weekly — 内容取自 main 分支本周合并的 90 个 PR</span>
+    <span>按 <kbd>D</kbd> 切换深浅 · Open source · Apache 2.0</span>
+  </footer>
+</div></div>
+
+<script>
+// [pr, day, type, scope, subject] —— git log --since=2026-12-13 --no-merges origin/main
+const COMMITS = [[2814,"13","fix","core-editor","unscope portaled comment popover and table cell bg popover styles"],[2815,"13","fix","editor,storage","repair legacy flat list/quote/table AST to restore cursor selection and prevent Yjs data loss"],[2816,"13","fix","observability,fsdb,account","eliminate diagnostics false positives, lazy-hydrate RBAC scans, and restore sheet table virtualization"],[2817,"13","feat","observability,diagnostics,shell","introduce end-to-end route tracing and dedicated Workbench Observability tab"],[2818,"13","feat","storage,cloud,deploy","full-stack PostgreSQL 16 engine, multi-mode cloud topologies, and one-click Docker Compose deployment"],[2819,"13","refactor","core","eliminate toxic tech debt, N+1 SQL storms, swallowed errors, and dead code across core packages"],[2820,"13","feat","diagnostics,observability","upgrade Observability Workbench to full-viewport IDE shell, brush waterfall, V8 CPU flamegraph & SQL explain"],[2821,"13","perf","observability,fsdb,channels,account,plugins","fix E2E route-trace attribution & eliminate SQL storms"],[2822,"13","fix","core,host,web","Round 2 full-stack hardening for PG16/S3, sandbox/authz, plugins/skills/tools, and web shell"],[2823,"13","fix","core-editor,host-storage","shard CommentsStore per workspace so soft-deleted comments vanish from listPage"],[2824,"13","refactor","storage,host,core","make SQLite & PostgreSQL 16 equal first-class native async engines"],[2825,"13","refactor","runtime,storage,core","enforce PG16-only cloud, SQLite-only desktop, and remove legacy dual-track sync code"],[2826,"14","refactor","storage,host,pack","cleanly decouple Cloud PostgreSQL 16 and Local SQLite with versioned PG migrations and bundle gates"],[2827,"14","refactor","storage,cloud,pack,plugins","physically move PG16 into @biu/host-drivers-cloud, fix async plugin RBAC, and enforce zero-SQLite cloud bundles"],[2828,"14","refactor","storage,authz,skills,mcp","move piscina SQLite read pool to @biu/host-drivers-local and eliminate remaining Cloud PG sync RBAC traps"],[2829,"14","feat","cloud-pg,storage,obs","add PG16 pg_trgm GIN indexes & live pool observability, mirror SqliteAsyncDriver in @biu/host-drivers-local, and prune dead sync code"],[2830,"14","fix","scripts","auto-provision local dev PostgreSQL 16 container for cloud dev/start scripts"],[2831,"14","fix","runtime,host","isolate explicit desktop mode from shared .env cloud infra vars"],[2832,"14","refactor","web,host,sessions","tighten layering, eliminate controller anys, bound draft cache, and add per-agent maxSteps with cloud safety cap"],[2833,"14","fix","core-chat,core-file-system","unify async deleted-agent checks across desktop sharded SQLite and multi-pod PostgreSQL 16"],[2834,"14","refactor","storage,build","complete source-level and build-level local SQLite vs cloud PostgreSQL separation"],[2835,"15","fix","cloud-pg,tags","bound tag_attr_index val_text B-tree indexes to left(val_text, 256) for PG16"],[2836,"15","refactor","storage,cloud","complete local vs cloud blob/state/schema isolation and lock boundary gates"],[2837,"15","fix","home,core-file-system","restore quick-access group card surfaces and keep view toolbar search ephemeral"],[2838,"15","refactor","storage","eliminate all sqlite-bridge/sync SQLite paths across all core-* business packages (Wave 2)"],[2839,"15","refactor","storage","converge host-account, host-sessions, host-observability, and host-storage onto pure async SqlDriverPort (Wave 3)"],[2840,"15","refactor","storage","delete sqlite-bridge completely and seal all cloud local-disk paths (Wave 4 — 100% Storage Isolation)"],[2841,"16","refactor","arch","purify async AccountStorePort, decouple core-* cross-imports, and split Top 4 God files"],[2842,"16","refactor","arch","Wave 2 — host-account port isolation, portable SQL & runtime capabilities, and 3 God-file splits"],[2843,"16","refactor","arch","Wave 3 — domain-split host-runtime ports, SQL dialect & capabilities convergence, and 4 God-file splits"],[2844,"16","refactor","arch","Wave 4 — zero non-migration >1500L God files & permanent capabilities Gate 8"],[2845,"16","refactor","arch","Wave 5 — central typed env-config, single-source DDL (Gate 6), zero host core->core imports & 5 splits"],[2846,"17","refactor","arch","Wave 6 — 22-pkg env-config Gate 9, full DDL Gate 6, backend core->core Gate 7, bounded caches, client-storage gate & 4 splits"],[2847,"17","refactor","arch","Wave 7 — React 19 Compiler 100% (0 bailouts), host timer hygiene & zero >1200L business files"],[2848,"17","refactor","arch","Wave 8 — React Compiler --all 100%, 65 safe async voids, SQLite schema/migrate splits, web ratchet Gate 8, async CAS/GC & bundle budget green"],[2849,"17","refactor","arch","Wave 9 — tighten web core->core Gate 8 ratchet & eliminate blocking *Sync FS I/O"],[2850,"17","fix","chat,ws,home","fix desktop WS auth drop, virtualized sticky user card, and shortcut hover highlight"],[2851,"17","feat","views,pick","support prop/content slots in default view, quick-edit detail sandboxes in Agent, and attach /agents/<id> path to session picks"],[2852,"17","refactor","pick","rename canonical pick kind from session to agent across UI and prompts"],[2853,"17","fix","ws,chat,directory","eliminate WS session broadcast reordering, reduce chunk latency, and fix data directory top-left flash"],[2854,"17","fix","chat,sessions,llm","dedup lifted images, stabilize KV cache, optimize SQLite saves, and show waiting state"],[2855,"17","feat","agents,table","pulse running agent avatar in RecordMark via per-session busy store"],[2856,"17","refactor","agents","unify busy store, RecordMark, and SidebarMascot prop naming to agentId"],[2857,"17","refactor","agents","unify agent sessionId to agentId across host and web packages"],[2858,"18","refactor","db,agents","migrate SQLite/PG session_id columns to agent_id and purge legacy sessionId fallbacks"],[2859,"18","refactor","agents","unify internal agent events and busyAgents state naming"],[2860,"18","fix","pg","guard concurrent session_id -> agent_id column renames against undefined_column race"],[2861,"18","feat","acp,sessions,chat","add native ACP client runtime to control Gemini CLI and local coding CLIs"],[2862,"19","feat","acp,chat,shell","add composer CLI switcher and Antigravity (agy) ACP support"],[2863,"19","feat","acp,chat,ui","add CLI brand logos, shared sub-model probe/picker with search, and new-agent default inheritance"],[2864,"19","feat","acp,ui","fix agentLoop inject 500, add dynamic configOptions, official brand icons, and obsidian default avatar"],[2865,"19","fix","acp,sidebar","fix CLI switch state sync & jitter, prevent row wrapping, enlarge agent icon +2px, far-right CLI icon"],[2866,"19","fix","sidebar","pin ACP icon in endTrail, size to 14px, hide time on row hover"],[2867,"19","perf","acp","cache presets/models, add negative & disk cache, eliminate waterfall, show model on trigger"],[2868,"19","fix","sidebar","fix virtualizer remeasureKey hoisting and trajectory sub-row pill alignment"],[2869,"19","fix","acp,chat","instant non-blocking model switching, green ACP turn status, and preset fallback catalogs"],[2870,"19","perf","acp,chat,sidebar","0ms optimistic sidebar CLI sync, instant menu close, background native CLI warmup, and full fallback catalogs"],[2871,"19","feat","chat,acp","add BIU built-in agent option inside runtime switcher and fix native optimistic cleanup"],[2872,"19","fix","chat,ui","render BIU official round blue logo on native engine and show model trigger in lazy composer before focus"],[2873,"19","feat","sidebar","show BIU official round blue logo in endTrail for native agent rows"],[2874,"19","style","chat","right-align runtime status tags and vertically center model menu items"],[2875,"19","feat","chat","unify local CLI status to ready/not-installed with install card"],[2876,"19","feat","fsdb","show agent runtime icon at far right of title column"],[2877,"19","fix","chat,agents","preserve pasted image artifacts and match sent user thumbnail layout with composer"],[2878,"19","fix","chat","remove redundant ACP API row and composer dock live metrics strip"],[2879,"19","fix","mascot","prevent busy green status dot from being clipped"],[2880,"19","fix","chat","prevent narrow composer pill-right overflow from clipping model menu popover"],[2881,"19","style","mascot","remove bullseye border and outer ring from busy green dot"],[2882,"19","fix","fsdb","keep portaled column/view/sort drag overlays on a single horizontal row"],[2883,"19","fix","shell","allow switching from channel/agent routes to agent URLs when not on /w/..."],[2884,"19","style","sidebar","always show group item count on the right of channel and agent group rows"],[2885,"19","feat","terminal","add standalone @biu/core-terminal package"],[2886,"19","style","chat","align detail-page embedded composer vertical level, dock style, and runtime state with primary composer"],[2887,"19","revert","terminal","revert @biu/core-terminal from main"],[2890,"19","style","channels","stack channel member avatars in top header like documents"],[2891,"19","fix","editor,fsdb","sync inherited detail view edits to external view and enforce read-only permission guards"],[2894,"19","style","workbench","align right header action gap (6px) with chat header right actions"],[2896,"19","fix","sessions,ws,chat","prevent stale reasoning chunks from sticking at bottom and absorbing new turns"],[2897,"19","style","header","unify right header icon-button group gap to 2px across workbench and chat/channel headers"],[2901,"19","style","popovers","align all popover menu text, spacing, and 16px icon styles with breadcrumb dropdown standard"],[2905,"19","feat","cli","add @biu/cli (biu) with File System, Agent, attach, and ACP server commands"],[2908,"19","feat","terminal,acp,chat,table","sync terminal branch into main"],[2909,"19","feat","chat,terminal","wire BIU CLI row and open-in-terminal to launch biu attach"],[2910,"19","refactor","ui","unify Heroicons across all packages to 24/outline with crisp 1.75 stroke weight"],[2911,"19","fix","ui","restore Heroicons 16/solid globally and replace thin-line pane menu icons with solid equivalents"],[2912,"19","feat","cli,terminal,ui","add BIU terminal icon, PTY workspace auth injection, desktop discovery, and CLI multi-profiles"],[2913,"19","chore","release","bump version to 0.1.6"],[2914,"20","style","chat","remove mascot button from composer dock toolbar above input"],[2915,"20","fix","terminal","resolve real workspaceId instead of workbench route /w/default"],[2916,"20","refactor","terminal","rely directly on global x-biu-workspace-id header"]];
+
+const TYPES = [
+  ['feat','var(--t-feat)'],['fix','var(--t-fix)'],['refactor','var(--t-refactor)'],
+  ['style','var(--t-style)'],['perf','var(--t-perf)'],['other','var(--t-other)']
+];
+const colorOf = t => (TYPES.find(([k])=>k===t) || TYPES[5])[1];
+const typeKey = t => TYPES.some(([k])=>k===t) ? t : 'other';
+
+// mosaic
+const mosaic = document.getElementById('mosaic'), tip = document.getElementById('tip'), wrap = mosaic.parentElement;
+COMMITS.forEach(([pr,day,type,scope,subj],i)=>{
+  const el = document.createElement('div');
+  el.className = 'tile';
+  el.style.background = colorOf(type);
+  el.style.animationDelay = (300 + i*12) + 'ms';
+  el.addEventListener('mouseenter',()=>{
+    tip.innerHTML = `<div class="t">#${pr} · 12.${day} · ${type}${scope?`(${scope})`:''}</div>${subj}`;
+    const x = el.offsetLeft, y = el.offsetTop; // offsetParent = .mosaic-wrap
+    tip.style.left = Math.max(-40, Math.min(x - 120, wrap.clientWidth - 250)) + 'px';
+    tip.style.top = (y - tip.offsetHeight - 10) + 'px';
+    tip.style.opacity = 1;
+  });
+  el.addEventListener('mouseleave',()=>{ tip.style.opacity = 0; });
+  mosaic.appendChild(el);
+});
+const counts = {}; COMMITS.forEach(c=>{ const k=typeKey(c[2]); counts[k]=(counts[k]||0)+1; });
+document.getElementById('legend').innerHTML = TYPES.filter(([k])=>counts[k])
+  .map(([k,c])=>`<span><i style="background:${c}"></i>${k}<b>${counts[k]}</b></span>`).join('');
+
+// cadence
+const WD = ['SUN','MON','TUE','WED','THU','FRI','SAT'];
+const days = {}; COMMITS.forEach(c=>{ days[c[1]]=(days[c[1]]||0)+1; });
+const keys = Object.keys(days).sort(), max = Math.max(...Object.values(days));
+const bars = document.getElementById('bars');
+keys.forEach((d,i)=>{
+  const v = days[d], wd = WD[new Date(2026,11,+d).getDay()];
+  const b = document.createElement('div');
+  b.className = 'bar' + (v===max?' peak':'');
+  b.innerHTML = `<span class="v">${v}</span><span class="col" style="height:${Math.max(4, v/max*118)}px;animation-delay:${200+i*60}ms"></span><span class="d">${d}<small>${wd}</small></span>`;
+  bars.appendChild(b);
+});
+
+// flame graph
+const F = [
+  [0,0,420,'route  /w/:id/p/:page','var(--ink)','var(--card)'],
+  [1,0,246,'loadPage','#ff5a1f','#161513'],[1,250,170,'render','#ff5a1f','#161513'],
+  [2,0,118,'db.read','#ff8d5e','#161513'],[2,122,124,'hydrate','#ff8d5e','#161513'],[2,250,96,'Editor','#ff8d5e','#161513'],[2,350,70,'Sidebar','#ff8d5e','#161513'],
+  [3,0,58,'SQL','#ffc2a6','#161513'],[3,62,56,'EXPLAIN','#ffc2a6','#161513'],[3,122,72,'yjs.apply','#ffc2a6','#161513'],[3,250,54,'blocks','#ffc2a6','#161513'],
+];
+document.getElementById('flame').innerHTML =
+  F.map(([r,x,w,t,bg,fg])=>`<rect x="${x}" y="${r*25}" width="${w}" height="22" rx="4" style="fill:${bg}"/>`+
+    (w>40?`<text x="${x+7}" y="${r*25+15}" font-size="10" font-family="SF Mono,ui-monospace,Menlo,monospace" style="fill:${fg}">${t}</text>`:'')).join('')
+  + `<rect x="-1" y="74" width="122" height="24" rx="5" fill="none" stroke="#2b4dff" stroke-width="1.5" stroke-dasharray="4 3"/>`
+  + `<text x="128" y="109" font-size="9.5" font-family="SF Mono,ui-monospace,Menlo,monospace" style="fill:#2b4dff">↖ brush · N+1 storm cleared</text>`;
+
+// stagger cards
+document.querySelectorAll('.card').forEach((c,i)=>c.style.setProperty('--i',i));
+
+// fit 1920×1080 board into viewport
+const W=1920,H=1080, scaler=document.getElementById('scaler'), board=document.getElementById('board');
+const embedded = window.self !== window.top;
+if(!embedded) document.body.classList.add('standalone');
+function fit(){
+  const vw=document.documentElement.clientWidth, vh=window.innerHeight;
+  const s = embedded ? vw/W : Math.min(vw/W, vh/H);
+  scaler.style.width=Math.floor(W*s)+'px'; scaler.style.height=Math.floor(H*s)+'px';
+  scaler.style.marginTop = embedded ? '0' : Math.max(0,(vh-H*s)/2)+'px';
+  board.style.transform=`scale(${s})`;
+}
+addEventListener('resize',fit); fit();
+if(new URLSearchParams(location.search).get('theme')==='dark') document.body.classList.add('dark');
+addEventListener('keydown',e=>{ if(e.key==='d'||e.key==='D') document.body.classList.toggle('dark'); });
+</script>
+</body>
+</html>
