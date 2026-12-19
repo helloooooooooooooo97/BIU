@@ -1,7 +1,7 @@
 import { currentAccountId } from '@biu/host-runtime/data-paths'
 import { resolveScopedWorkspaceId } from '@biu/host-runtime/runtime'
 import { BoundedMap } from '@biu/web-client/cache'
-import type { CollectionListQuery, CollectionSpec, DbRecord, ListPage } from '@biu/type-file-system'
+import type { CollectionListQuery, CollectionSchema, CollectionSchemaPack, CollectionSpec, DbRecord, ListPage } from '@biu/type-file-system'
 import {
   CHANNELS_COLLECTION_PATH,
   DATA_COLLECTION_PATH,
@@ -11,7 +11,7 @@ import {
   VIEWS_COLLECTION_PATH,
   normalizeCollectionPath,
 } from '../paths.ts'
-import { normalizeSorts } from '../query-logic.ts'
+import { TAG_FLAT_PREFIX, normalizeSorts, parseTagFlatColumnKey } from '../query-logic.ts'
 import { actorCacheKey, shouldBypassActorReadCache } from './access-policy.ts'
 import { queryRecordBacklinks, type RecordBacklinksResult } from './backlinks.ts'
 import {
@@ -59,6 +59,22 @@ import {
 } from './db-query/visible-cache.ts'
 
 export type { DatabaseQueryHost } from './db-query/types.ts'
+
+const BUILTIN_FILTER_KEYS = new Set([
+  'id',
+  'tag',
+  'parentId',
+  'dependsOn',
+  'emoji',
+  'sortOrder',
+  'createdAt',
+  'updatedAt',
+  'createdBy',
+  'updatedBy',
+  'shareScope',
+  'shareRole',
+  'label',
+])
 
 export class DatabaseQueryEngine {
   private inflightMatches = new Map<string, Promise<DbRecord[]>>()
@@ -299,6 +315,16 @@ export class DatabaseQueryEngine {
       )
     }
     const { limit, offset, q, sortField, sortDir, schemaFilter, scopeFilter, columnKeys, trash, liveFilter, treeRootField, idFilter, query } = parsed
+    if (liveFilter && Object.keys(liveFilter).length > 0) {
+      let validationSchema = schema
+      if (spec.path === TAGS_COLLECTION_PATH) {
+        const tagFilter = String(liveFilter.tagId ?? '').trim()
+        if (tagFilter) {
+          validationSchema = schemaWithTagPack(schema, await this.host.tags.getAsync(tagFilter))
+        }
+      }
+      await this.validateFilterKeysAsync(spec.path, liveFilter, validationSchema)
+    }
     const currentSchemaAsync = () =>
       this.host.schemaForCurrentAsync
         ? this.host.schemaForCurrentAsync(spec, schema)
@@ -372,6 +398,47 @@ export class DatabaseQueryEngine {
       offset: pageResult.offset,
       limit: pageResult.limit,
       items: pageResult.items,
+    }
+  }
+
+  private async validateFilterKeysAsync(
+    collectionPath: string,
+    filter: Record<string, unknown>,
+    schema: CollectionSchema,
+  ) {
+    const schemaFields = schema?.fields
+    if (!schemaFields || typeof schemaFields !== 'object') return
+    let packs: CollectionSchemaPack[] | null = null
+    for (const [key, value] of Object.entries(filter)) {
+      if (!key || key.startsWith('$') || value == null || value === '') continue
+      if (BUILTIN_FILTER_KEYS.has(key)) continue
+      if (collectionPath === TAGS_COLLECTION_PATH && key === 'tagId') continue
+      if (Object.prototype.hasOwnProperty.call(schemaFields, key)) continue
+      if (key.startsWith(TAG_FLAT_PREFIX)) {
+        const parsed = parseTagFlatColumnKey(key)
+        if (!parsed) {
+          throw new Error(
+            `invalid tag filter key "${key}" on ${collectionPath}; expected "tag::<tagId>::<fieldKey>"`,
+          )
+        }
+        if (!packs) packs = await this.host.tags.listAsync()
+        const pack = packs.find((item) => item.id === parsed.packId)
+        if (!pack) {
+          throw new Error(`unknown tag in filter: ${parsed.packId}`)
+        }
+        const activeFields = pack.fields.filter((f) => !f.deleted)
+        if (!activeFields.some((f) => f.key === parsed.fieldKey)) {
+          const available = activeFields.map((f) => f.key)
+          throw new Error(
+            `unknown field "${parsed.fieldKey}" for tag "${parsed.packId}" in filter on ${collectionPath}. Available fields: ${available.length ? available.join(', ') : '(none)'}`,
+          )
+        }
+        continue
+      }
+      const available = Object.keys(schemaFields).sort()
+      throw new Error(
+        `unknown filter key "${key}" on ${collectionPath}. Available fields: ${available.join(', ')}`,
+      )
     }
   }
 

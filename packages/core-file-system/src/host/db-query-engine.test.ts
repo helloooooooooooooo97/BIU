@@ -320,3 +320,83 @@ test('db.list gives actionable errors for /tags/<id>/fields and non-/tags filter
     await ctx.fiber.dispose()
   }
 })
+
+test('db.list rejects unknown filter keys and invalid tag::<id>::<field> filters with actionable errors', async () => {
+  const ctx = new Context()
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
+  const pagesSpec: CollectionSpec = {
+    id: 'pages',
+    path: '/pages',
+    label: '页面',
+    schema: {
+      labelField: 'title',
+      fields: {
+        ...REQUIRED_RECORD_FIELDS,
+        title: { type: 'string', writable: true },
+        status: { type: 'select', writable: true, enum: ['open', 'done'] },
+        tag: { type: 'tag', writable: true },
+      },
+    },
+    records: { create: false, update: false, delete: false },
+    list: async () => [{ id: 'p1', title: 'Page 1', status: 'open' }],
+    get: async (id) => (id === 'p1' ? { id: 'p1', title: 'Page 1', status: 'open' } : null),
+  }
+  db.register(pagesSpec)
+  await db.tags.upsertAsync({
+    id: 'tag-19',
+    label: '需求',
+    fields: [
+      { key: '类型', type: 'select', enum: ['功能', '缺陷'] },
+      { key: '状态', type: 'select', enum: ['待办', '完成'] },
+      { key: '已删字段', type: 'string', deleted: true },
+    ],
+  })
+  try {
+    // Unknown plain column key
+    await assert.rejects(
+      () => db.list('/pages', { bogusCol: 'x' }),
+      /unknown filter key "bogusCol" on \/pages\. Available fields:.*status.*title/,
+    )
+
+    // Unknown tag in tag::<tagId>::<fieldKey>
+    await assert.rejects(
+      () => db.list('/pages', { 'tag::tag-missing::状态': 'x' }),
+      /unknown tag in filter: tag-missing/,
+    )
+
+    // Unknown field (or deleted field) on existing tag
+    await assert.rejects(
+      () => db.list('/pages', { 'tag::tag-19::不存在的列': 'x' }),
+      /unknown field "不存在的列" for tag "tag-19" in filter on \/pages\. Available fields: 类型, 状态/,
+    )
+    await assert.rejects(
+      () => db.list('/pages', { 'tag::tag-19::已删字段': 'x' }),
+      /unknown field "已删字段" for tag "tag-19" in filter on \/pages\. Available fields: 类型, 状态/,
+    )
+
+    // Malformed tag:: key
+    await assert.rejects(
+      () => db.list('/pages', { 'tag::onlyid': 'x' }),
+      /invalid tag filter key "tag::onlyid" on \/pages; expected "tag::<tagId>::<fieldKey>"/,
+    )
+
+    // Valid schema field, built-in key, empty bogus value, and valid tag field all succeed
+    const byStatus = await db.list('/pages', { status: 'open' })
+    assert.equal(byStatus.kind, 'collection')
+    assert.equal(byStatus.total, 1)
+
+    const byEmptyBogus = await db.list('/pages', { bogusCol: '' })
+    assert.equal(byEmptyBogus.kind, 'collection')
+    assert.equal(byEmptyBogus.total, 1)
+
+    const byValidTagField = await db.list('/pages', { 'tag::tag-19::状态': '完成' })
+    assert.equal(byValidTagField.kind, 'collection')
+    assert.equal(byValidTagField.total, 0)
+
+    const byBuiltin = await db.list('/pages', { id: 'p1' })
+    assert.equal(byBuiltin.kind, 'collection')
+    assert.equal(byBuiltin.total, 1)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
