@@ -848,6 +848,18 @@ html.dark .fsdb-views {
   color: var(--biu-color-icon);
 }
 
+/* 频道与代理分组行右侧常驻展示成员/条目数量，hover 时提亮 */
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-group-head .sidebar-chat-count {
+  width: auto;
+  min-width: 24px;
+  padding: 0 4px;
+  opacity: 1;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-group-head:hover .sidebar-chat-count {
+  color: var(--biu-color-text-muted);
+}
+
 .sidebar-view-switch-btn {
   display: inline-grid;
   width: 24px;
