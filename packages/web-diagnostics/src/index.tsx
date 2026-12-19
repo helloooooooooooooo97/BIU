@@ -7,7 +7,7 @@ import {
   ChevronRightIcon,
   CpuChipIcon,
   ExclamationTriangleIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { useT } from '@biu/public-i18n/react'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { readStorageString, writeStorageString } from '@biu/web-client/client-storage'

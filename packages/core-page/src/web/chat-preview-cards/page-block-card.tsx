@@ -10,7 +10,7 @@ import {
   RectangleGroupIcon,
   TrashIcon,
   ViewColumnsIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { PageBlockStage } from '@biu/core-editor/page-blocks-stage'
 import { getBlockEditor, useBlockEditorVersion } from '@biu/core-editor/service'
 import { parsePageBlockRecordId } from '@biu/type-file-system/page-block-fence'

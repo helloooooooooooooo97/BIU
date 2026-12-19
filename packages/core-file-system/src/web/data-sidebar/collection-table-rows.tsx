@@ -1,7 +1,7 @@
 import { useLocale, useT } from '@biu/public-i18n/react'
 import { ChatCount } from '@biu/biu-ui/chat-count'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
-import { ChevronRightIcon, PlusIcon, StarIcon } from '@heroicons/react/16/solid'
+import { ChevronRightIcon, PlusIcon, StarIcon } from '@heroicons/react/24/outline'
 import { SidebarRow, SidebarRowMain } from '@biu/web-session-view/sidebar-row'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import type { CollectionInfo } from '@biu/type-file-system'

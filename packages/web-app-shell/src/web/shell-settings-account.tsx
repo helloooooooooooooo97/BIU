@@ -4,7 +4,7 @@ import './locales/index.ts'
 import { translateApiError } from '@biu/web-client/api-client'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { useI18n, useT } from '@biu/public-i18n/react'
-import { ArrowPathIcon, CameraIcon } from '@heroicons/react/16/solid'
+import { ArrowPathIcon, CameraIcon } from '@heroicons/react/24/outline'
 import {
   AI_AVATAR_THEMES,
   AiAvatar,

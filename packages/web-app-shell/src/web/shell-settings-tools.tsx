@@ -14,7 +14,7 @@ import {
   ClipboardDocumentIcon,
   EyeIcon,
   EyeSlashIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { ConfirmDialog } from '@biu/biu-ui/confirm-dialog'
 import { chromeIcon } from './chrome-icon.ts'
 import { accountFetch, readAccountToken } from './shell-account-api.ts'

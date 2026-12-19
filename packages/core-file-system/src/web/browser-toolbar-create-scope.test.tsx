@@ -277,7 +277,7 @@ test('view toolbar star button toggles view favorite and syncs to /api/account/s
     render(<BrowserListChrome {...makeProps(view, { sheet: false })} />)
     const starBtn = screen.getByTestId('fsdb-view-star-btn')
     assert.equal(starBtn.getAttribute('aria-pressed'), 'false')
-    assert.equal(starBtn.querySelector('svg')?.getAttribute('fill'), 'currentColor', 'unstarred toolbar star uses solid StarIcon matching Home')
+    assert.equal(starBtn.querySelector('svg')?.getAttribute('fill'), 'none', 'unstarred toolbar star uses outline StarIcon')
     fireEvent.click(starBtn)
     await waitFor(() => {
       assert.equal(starBtn.getAttribute('aria-pressed'), 'true')
@@ -298,14 +298,14 @@ test('view toolbar star button toggles view favorite and syncs to /api/account/s
   }
 })
 
-test('fsdb.css styles toolbar star button as solid grey unstarred and yellow starred matching Home', () => {
+test('fsdb.css styles toolbar star button as outline unstarred and yellow filled starred', () => {
   const css = readFileSync(resolve(process.cwd(), 'packages/core-file-system/src/web/fsdb.css'), 'utf8')
   const baseIdx = css.indexOf('.fsdb-page .tasks-toolbar-right .tasks-refresh:not(.is-active)')
   const starIdx = css.indexOf('.fsdb-page .tasks-toolbar-right .tasks-refresh.fsdb-star-btn.is-starred')
   assert.ok(baseIdx >= 0 && starIdx > baseIdx)
   assert.match(
     css,
-    /\.fsdb-page \.tasks-toolbar-right \.tasks-refresh\.fsdb-star-btn:not\(\.is-starred\) svg\{fill:currentColor\}/,
+    /\.fsdb-page \.tasks-toolbar-right \.tasks-refresh\.fsdb-star-btn:not\(\.is-starred\) svg\{fill:none\}/,
   )
   assert.match(
     css,

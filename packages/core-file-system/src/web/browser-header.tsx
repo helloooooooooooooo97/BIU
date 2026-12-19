@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, type RefObject } from 'react'
 import { useT } from '@biu/public-i18n/react'
-import { EllipsisHorizontalIcon } from '@heroicons/react/16/solid'
+import { EllipsisHorizontalIcon } from '@heroicons/react/24/outline'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import type { CollectionSchema, DbRecord } from '@biu/type-file-system'

@@ -7,7 +7,7 @@ import {
   FolderIcon,
   FolderPlusIcon,
   XMarkIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { Button, Input, overlayPortalRoot, overlayZ } from '@biu/biu-ui'
 import { apiFetch } from '@biu/web-client/api-client'
 import { runWithFinally } from '@biu/web-client/async-utils'

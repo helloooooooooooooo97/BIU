@@ -4,7 +4,7 @@ import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/d
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
-import { ChevronRightIcon, CommandLineIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
+import { ChevronRightIcon, CommandLineIcon, MagnifyingGlassIcon } from '@heroicons/react/24/outline'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import {
   inferModelCapabilities,

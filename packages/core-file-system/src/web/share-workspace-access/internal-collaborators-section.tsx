@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useLocale, useT } from '@biu/public-i18n/react'
-import { ChatBubbleLeftRightIcon, LockClosedIcon, UserGroupIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import { ChatBubbleLeftRightIcon, LockClosedIcon, UserGroupIcon, XMarkIcon } from '@heroicons/react/24/outline'
 import { localizeDefaultRecordTitle, localizeSeededViewName } from '../../shared/locales/index.ts'
 import type { AuthzChannelSummary } from '../authz-api.ts'
 import { WORKSPACE_MEMBERS_COLLECTION_PATH } from '../database-path.ts'

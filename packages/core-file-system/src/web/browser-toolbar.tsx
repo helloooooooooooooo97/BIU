@@ -12,7 +12,7 @@ import {
   StarIcon,
   UserGroupIcon,
   UserIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { HEADLESS_DISMISS_IGNORE, HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { RecordIconView, isRecordImageIcon } from '@biu/biu-ui/record-icon'

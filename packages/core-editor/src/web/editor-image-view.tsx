@@ -8,7 +8,7 @@ import {
   Bars3BottomRightIcon,
   Bars3CenterLeftIcon,
   ViewfinderCircleIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import type { NodeViewProps } from '@tiptap/react'
 import { NodeViewWrapper } from '@tiptap/react'
 import { clampImageWidth, pageImageAlign, type PageImageAlign } from './editor-image-attrs.ts'

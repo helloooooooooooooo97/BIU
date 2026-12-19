@@ -8,7 +8,7 @@ import {
   ArrowUpIcon,
   SparklesIcon,
   StopIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { resolveSessionMascot, SidebarMascot } from '@biu/public-mascot'
 import { useT } from '@biu/public-i18n/react'
 import { useCordisService } from '@biu/web-slots'

@@ -7,7 +7,7 @@ import {
   SparklesIcon,
   Squares2X2Icon,
   TableCellsIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { RecordIconView } from '@biu/biu-ui'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { formatRelativeTime } from '@biu/biu-ui/time-format'

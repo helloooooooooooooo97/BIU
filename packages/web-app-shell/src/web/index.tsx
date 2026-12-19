@@ -76,7 +76,7 @@ import {
   MinusIcon,
   MapIcon,
   XMarkIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 
 export { isAgentSwitchHotkey, parseLegacyDatabaseReveal } from './shell-route-utils.ts'
 

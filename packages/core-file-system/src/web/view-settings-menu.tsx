@@ -13,7 +13,7 @@ import {
   Squares2X2Icon,
   TableCellsIcon,
   TrashIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import type { CollectionRowViewType, CollectionViewType } from '@biu/type-file-system/ui'
 import {
   DEFAULT_RECORD_LAYOUT_ID,

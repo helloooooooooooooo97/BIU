@@ -12,7 +12,7 @@ import {
   LinkIcon,
   RectangleGroupIcon,
   ViewColumnsIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionViewType, FsContentProps, FsViewProps } from '@biu/type-file-system/ui'
 import { PageBlockStage } from '@biu/core-editor/page-blocks-stage'

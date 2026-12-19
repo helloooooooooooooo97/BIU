@@ -9,7 +9,7 @@ import {
   ShieldCheckIcon,
   TagIcon,
   TrashIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import type { DbRecord } from '@biu/type-file-system'

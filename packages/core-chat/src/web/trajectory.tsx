@@ -2,7 +2,7 @@ import { apiFetch } from '@biu/web-client/api-client'
 import { runWithFinally } from '@biu/web-client/async-utils'
 import './trajectory.css'
 import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUpIcon } from '@heroicons/react/16/solid'
+import { ArrowUpIcon } from '@heroicons/react/24/outline'
 import type { SlotProps } from '@biu/web-slots'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import {

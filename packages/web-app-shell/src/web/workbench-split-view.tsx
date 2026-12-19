@@ -14,7 +14,7 @@ import {
   Square2StackIcon,
   ViewColumnsIcon,
   XMarkIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import {
   clampSplitRatio,
   DEFAULT_SPLIT_RATIO,

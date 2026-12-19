@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { afterEach, test, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
-import * as lu from '@heroicons/react/16/solid'
+import * as lu from '@heroicons/react/24/outline'
 import { tagTone } from '@biu/biu-ui'
 import {
   PickChip,

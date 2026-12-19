@@ -7,7 +7,7 @@ import {
   SparklesIcon,
   UserIcon,
   XMarkIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import type { TranslateFn } from '@biu/public-i18n'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import { apiFetch } from '@biu/web-client/api-client'

@@ -2,7 +2,7 @@ import { readStorageString, removeStorageKey, writeStorageString } from '@biu/we
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowPathIcon, CheckIcon, LinkIcon, ShareIcon } from '@heroicons/react/16/solid'
+import { ArrowPathIcon, CheckIcon, LinkIcon, ShareIcon } from '@heroicons/react/24/outline'
 import { useT } from '@biu/public-i18n/react'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'

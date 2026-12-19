@@ -750,6 +750,7 @@
 
 .workbench-home-section-label svg.workbench-home-fav-head-star {
   color: var(--biu-color-warning-on-surface);
+  fill: currentColor;
 }
 
 .workbench-home-section-count {
@@ -786,6 +787,11 @@
 
 .workbench-home-card-star:not(.is-starred) {
   color: var(--biu-color-icon);
+}
+
+.workbench-home-fav-unstar svg,
+.workbench-home-card-star.is-starred svg {
+  fill: currentColor;
 }
 
 .workbench-home-card-star.is-starred,

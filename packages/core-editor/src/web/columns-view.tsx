@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { ArrowsRightLeftIcon, PlusIcon, ViewColumnsIcon } from '@heroicons/react/16/solid'
+import { ArrowsRightLeftIcon, PlusIcon, ViewColumnsIcon } from '@heroicons/react/24/outline'
 import { useT } from '@biu/public-i18n/react'
 import type { NodeViewProps } from '@tiptap/react'
 import { NodeViewContent, NodeViewWrapper } from '@tiptap/react'

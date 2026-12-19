@@ -5,7 +5,7 @@ import {
   FunnelIcon,
   MagnifyingGlassIcon,
   XMarkIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { useT } from '@biu/public-i18n/react'
 import { DIAGNOSTICS_I18N_NS } from '../locales/index.ts'
 import { resolveTraceSpans } from '../span-utils.ts'

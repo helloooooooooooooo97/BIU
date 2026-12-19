@@ -18,7 +18,7 @@ import {
   TableCellsIcon,
   TagIcon,
   UsersIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { ConfirmDialog, RecordIconView, TagChip, TagChips } from '@biu/biu-ui'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { actionTone } from '@biu/biu-ui/tag-chip'

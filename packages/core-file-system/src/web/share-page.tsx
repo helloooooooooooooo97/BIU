@@ -12,7 +12,7 @@ import {
   HashtagIcon,
   MoonIcon,
   SunIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { HeadlessDismiss } from '@biu/biu-ui'
 import { useT } from '@biu/public-i18n/react'
 import { FS_NAMESPACE, fsT } from './locales/index.ts'

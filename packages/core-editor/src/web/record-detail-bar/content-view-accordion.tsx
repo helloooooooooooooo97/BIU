@@ -7,7 +7,7 @@ import {
   PlusIcon,
   SparklesIcon,
   Square2StackIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { SandboxKindIcon } from '@biu/web-sandbox/kind-icon'
 import { HIDDEN_CONTENT_VIEW_ID } from '@biu/type-file-system/record-views'
