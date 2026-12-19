@@ -20,7 +20,7 @@
 .page-source .cm-editor.cm-focused>.cm-scroller>.cm-selectionLayer .cm-selectionBackground,.page-source .cm-selectionLayer .cm-selectionBackground{background:color-mix(in srgb,var(--biu-color-emphasis) 40%,transparent)}
 .page-editor .tiptap{outline:none;min-height:0}
 .page-editor:has(.page-editor-tail){padding-bottom:0}
-.page-editor-tail{width:100%;min-height:max(120px,24vh);cursor:text}
+.page-editor-tail{width:100%;min-height:max(200px,35vh);cursor:text}
 .prosemirror-dropcursor-block,.prosemirror-dropcursor-inline{background-color:var(--biu-color-emphasis)!important;border-radius:999px;pointer-events:none}
 .page-editor .tiptap ::selection{background:color-mix(in srgb,var(--biu-color-emphasis) 28%,transparent)}
 html.dark .page-editor .tiptap ::selection{background:color-mix(in srgb,var(--biu-color-emphasis) 36%,transparent)}
