@@ -20,8 +20,10 @@ function step(patch: Partial<PostStepReq> = {}): PostStepReq {
 test('auto compact threshold is always on and cannot exceed the model window', () => {
   assert.equal(contextWindowTokens('200k'), 200_000)
   assert.equal(contextWindowTokens('1m'), 1_000_000)
-  assert.equal(resolveAutoCompactThreshold(undefined, 200_000), 200_000)
-  assert.equal(resolveAutoCompactThreshold(0, 200_000), 200_000)
+  // 未配置：按上下文窗口的 80% 主动压缩
+  assert.equal(resolveAutoCompactThreshold(undefined, 200_000), 160_000)
+  assert.equal(resolveAutoCompactThreshold(0, 200_000), 160_000)
+  assert.equal(resolveAutoCompactThreshold(undefined, 1_000_000), 800_000)
   assert.equal(resolveAutoCompactThreshold(80_000, 200_000), 80_000)
   assert.equal(resolveAutoCompactThreshold(400_000, 200_000), 200_000)
 })
