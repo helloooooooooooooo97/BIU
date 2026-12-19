@@ -1,8 +1,8 @@
-import { memo, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChatNode, SessionListItem } from '@biu/web-session-view'
-import { parsePicks, pickDomAttrs, pickPreview } from '@biu/core-pick/web'
+import { parsePicks, pickDomAttrs, pickPreview, splitPickStream } from '@biu/core-pick/web'
 import { ContentEditsTable } from '../content-edits-table.tsx'
-import { ImageThumbs } from '../image-thumbs.tsx'
+import { ImageThumbs, type ChatImage } from '../image-thumbs.tsx'
 import { UserBubbleEditor } from '../user-bubble-editor.tsx'
 import { ReplyActions, ReplyParts } from './reply-parts.tsx'
 import { UserTurnBar } from './user-turn-bar.tsx'
@@ -11,6 +11,73 @@ const noopToggleDetails = (_replyId: string) => undefined
 
 /** 未展开时用户气泡限高；仅真实超出才显示展开/收起。 */
 export const USER_BUBBLE_CLAMP_PX = 80
+
+const PASTED_IMAGE_PICK_LINE_RE =
+  /(?:\r?\n)?<pick>\{[^\n]*"id":"file:paste:[^\n]*\}<\/pick>|(?:\r?\n)?<pick\b[^>]*\bid="file:paste:[^"]*"[^>]*\/>/g
+
+function inferImageMime(name: string): string | null {
+  const lower = name.toLowerCase()
+  if (lower.endsWith('.png')) return 'image/png'
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg'
+  if (lower.endsWith('.gif')) return 'image/gif'
+  if (lower.endsWith('.webp')) return 'image/webp'
+  return null
+}
+
+function agentIdFromArtifactPath(path: string | undefined): string {
+  if (!path) return ''
+  const match = /[/\\]artifacts[/\\]([^/\\]+)[/\\][^/\\]+$/.exec(path)
+  return match?.[1] ?? ''
+}
+
+/**
+ * 统一用户气泡中粘贴图片的展示：
+ * - 优先使用 `node.images`（新消息或乐观发送）；
+ * - 兼容历史未落盘 `images` 的消息，从服务端追加的 `file:paste:*` pick 还原 artifact 缩略图；
+ * - 从展示正文中移除合成的 `file:paste:*` pick（以及无正文时的占位词），保证发送前后一致只展示图片缩略图而非文件 chip。
+ */
+export function extractUserBubbleMedia(
+  text: string,
+  images?: ChatImage[],
+  agentId?: string,
+): { displayText: string; displayImages: ChatImage[] } {
+  const explicitImages = images?.length ? images : []
+  const pastedImages: ChatImage[] = []
+  let hasPastedPick = false
+
+  if (text.includes('file:paste:')) {
+    for (const part of splitPickStream(text)) {
+      if (part.type !== 'pick') continue
+      const ref = part.ref
+      if (ref.kind !== 'file' || typeof ref.id !== 'string' || !ref.id.startsWith('file:paste:')) continue
+      hasPastedPick = true
+      if (explicitImages.length) continue
+      const name = ref.id.slice('file:paste:'.length) || ref.label || ref.title || ''
+      const mime = inferImageMime(name)
+      const resolvedAgentId = agentId || agentIdFromArtifactPath(ref.path)
+      if (!name || !mime || !resolvedAgentId) continue
+      pastedImages.push({
+        name,
+        mime,
+        url: `/api/agents/${encodeURIComponent(resolvedAgentId)}/artifacts/${encodeURIComponent(name)}`,
+      })
+    }
+  }
+
+  const displayImages = explicitImages.length ? explicitImages : pastedImages
+  if (!displayImages.length) {
+    return { displayText: text, displayImages }
+  }
+
+  let displayText = hasPastedPick
+    ? text.replace(PASTED_IMAGE_PICK_LINE_RE, '').replace(/^(?:\r?\n)+/, '')
+    : text
+  const trimmed = displayText.trim()
+  if (trimmed === '（图片）' || trimmed === '(Image)') {
+    displayText = ''
+  }
+  return { displayText, displayImages }
+}
 
 export function userBubbleClips(el: { scrollHeight: number; clientHeight: number }): boolean {
   return el.scrollHeight > el.clientHeight + 1
@@ -41,12 +108,22 @@ function NodeView({
   const [expanded, setExpanded] = useState(false)
   const [overflows, setOverflows] = useState(false)
   const bubbleRef = useRef<HTMLDivElement>(null)
-  const userText = node.kind === 'user' ? node.text : ''
+  const userMedia = useMemo(
+    () =>
+      node.kind === 'user'
+        ? extractUserBubbleMedia(node.text, node.images, agentId)
+        : { displayText: '', displayImages: [] as ChatImage[] },
+    [agentId, node],
+  )
+  const userText = userMedia.displayText
 
   useLayoutEffect(() => {
     if (node.kind !== 'user') return
     const el = bubbleRef.current
-    if (!el) return
+    if (!el) {
+      setOverflows(false)
+      return
+    }
     let deferredByResize = false
     const measure = () => {
       if (expanded) return
@@ -73,26 +150,30 @@ function NodeView({
   }, [expanded, node.kind, userText])
 
   if (node.kind === 'user') {
-    const picked = parsePicks(node.text)
+    const { displayText, displayImages } = userMedia
+    const hasBubbleText = Boolean(displayText || node.kindTag === 'inject' || !displayImages.length)
+    const picked = parsePicks(displayText || node.text)
     const canExpand = overflows || expanded
     return (
       <div
         className="chat-user-card"
-        {...pickDomAttrs('message', node.id, pickPreview(picked.rest || node.text) || 'user')}
+        {...pickDomAttrs('message', node.id, pickPreview(picked.rest || displayText || node.text) || 'user')}
       >
         <div className="chat-user-card-body text-(--biu-color-text)">
-          <div
-            ref={bubbleRef}
-            className={`w-full max-w-full border-0 bg-transparent p-0 text-(--biu-color-text) outline-none${expanded ? ' overflow-visible' : ' overflow-hidden'}`}
-            style={expanded ? undefined : { maxHeight: USER_BUBBLE_CLAMP_PX }}
-            data-testid="user-bubble"
-          >
-            {node.kindTag === 'inject' ? (
-              <div className="mb-1 text-(length:--biu-chat-ui-font-size) text-(--biu-color-text-subtle)">inject</div>
-            ) : null}
-            <UserBubbleEditor text={node.text} />
-          </div>
-          {node.images?.length ? <ImageThumbs images={node.images} /> : null}
+          {displayImages.length ? <ImageThumbs images={displayImages} /> : null}
+          {hasBubbleText ? (
+            <div
+              ref={bubbleRef}
+              className={`w-full max-w-full border-0 bg-transparent p-0 text-(--biu-color-text) outline-none${expanded ? ' overflow-visible' : ' overflow-hidden'}`}
+              style={expanded ? undefined : { maxHeight: USER_BUBBLE_CLAMP_PX }}
+              data-testid="user-bubble"
+            >
+              {node.kindTag === 'inject' ? (
+                <div className="mb-1 text-(length:--biu-chat-ui-font-size) text-(--biu-color-text-subtle)">inject</div>
+              ) : null}
+              <UserBubbleEditor text={displayText} />
+            </div>
+          ) : null}
         </div>
         <UserTurnBar
           user={node}

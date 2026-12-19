@@ -878,8 +878,12 @@ html:not(.dark) .composer-plus {
   padding: 10px 12px 0;
 }
 
-[data-testid="user-bubble"]+.composer-image-row {
-  padding: 8px 0 0;
+.chat-user-card-body > .composer-image-row {
+  padding: 0;
+}
+
+.chat-user-card-body > .composer-image-row + [data-testid="user-bubble"] {
+  margin-top: 8px;
 }
 
 .composer-image-thumb-wrap {
