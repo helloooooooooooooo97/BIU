@@ -195,3 +195,45 @@ test('RecordEditor hides page-editor-tail when read-only', async () => {
   })
   assert.equal(view.queryByTestId('page-editor-tail'), null)
 })
+
+test('RecordEditor clicking page-editor-tail below a normal non-empty text paragraph appends a fresh empty line without duplicating', async () => {
+  const view = render(
+    <RecordEditor
+      path="/pages/tail-text"
+      record={{ id: 'tail-text', title: 'Text Tail Test' }}
+      field="notes"
+      spec={{ type: 'file', label: '正文', writable: true }}
+      value="这是一段普通文本"
+      writable
+      status="ready"
+    />,
+  )
+  await waitFor(() => {
+    assert.ok(view.container.querySelector('[data-testid="page-editor"]'))
+  })
+  const live = getLivePageEditor()
+  assert.ok(live)
+  assert.equal(live.state.doc.childCount, 1)
+  assert.equal(live.state.doc.lastChild?.type.name, 'paragraph')
+  assert.equal(live.state.doc.lastChild?.textContent, '这是一段普通文本')
+
+  const tail = await view.findByTestId('page-editor-tail')
+  fireEvent.mouseDown(tail, { button: 0 })
+
+  assert.equal(live.state.doc.childCount, 2)
+  assert.equal(live.state.doc.lastChild?.type.name, 'paragraph')
+  assert.equal(live.state.doc.lastChild?.content.size, 0)
+  assert.equal(live.state.selection instanceof TextSelection, true)
+  assert.equal(live.state.selection.$from.parent.content.size, 0)
+
+  // Clicking below again while the trailing line is still empty must not add a 3rd paragraph
+  fireEvent.mouseDown(tail, { button: 0 })
+  assert.equal(live.state.doc.childCount, 2)
+
+  // Typing into that new line and clicking below again creates the next fresh trailing empty line
+  live.commands.insertContent('第二段文本')
+  assert.equal(live.state.doc.lastChild?.textContent, '第二段文本')
+  fireEvent.mouseDown(tail, { button: 0 })
+  assert.equal(live.state.doc.childCount, 3)
+  assert.equal(live.state.doc.lastChild?.content.size, 0)
+})
