@@ -172,6 +172,7 @@ export const viewsEnUS: Record<string, string> = {
   // tag.*
   'tag.untitled': 'Untitled tag',
   'tag.collect.tabsAria': 'Tag detail sections',
+  'tag.collect.tabDetail': 'Details',
   'tag.collect.tabFields': 'Properties',
   'tag.collect.tabReferences': 'Applied',
   'tag.collect.tabMentions': 'Mentions',

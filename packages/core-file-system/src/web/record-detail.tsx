@@ -606,29 +606,32 @@ export function RecordDetail({
                 )}
                 </div>
                 </div>
-                {chrome?.DetailBar ? (
-                  <chrome.DetailBar
-                    record={selected}
-                    schema={schema}
-                    collectionPath={collectionPath}
-                    visiblePropertyKeys={visiblePropertyKeys ?? undefined}
-                    onVisiblePropertyKeys={(next) => {
-                      setVisiblePropertyKeys(next)
-                      onVisibleColumns?.(next)
-                    }}
-                    columnMenu={columnMenu}
-                    onRetry={onRetryBody}
-                    onHistory={onHistory}
-                    share={share}
-                    shareLabel={shareLabel}
-                    onPrev={onPrev}
-                    onNext={onNext}
-                    canPrev={canPrev}
-                    canNext={canNext}
-                  />
-                ) : null}
                 {(() => {
-                  const Properties = chrome?.Properties ?? RecordProperties
+                  const detailSections = (
+                    <>
+                      {chrome?.DetailBar ? (
+                        <chrome.DetailBar
+                          record={selected}
+                          schema={schema}
+                          collectionPath={collectionPath}
+                          visiblePropertyKeys={visiblePropertyKeys ?? undefined}
+                          onVisiblePropertyKeys={(next) => {
+                            setVisiblePropertyKeys(next)
+                            onVisibleColumns?.(next)
+                          }}
+                          columnMenu={columnMenu}
+                          onRetry={onRetryBody}
+                          onHistory={onHistory}
+                          share={share}
+                          shareLabel={shareLabel}
+                          onPrev={onPrev}
+                          onNext={onNext}
+                          canPrev={canPrev}
+                          canNext={canNext}
+                        />
+                      ) : null}
+                      {(() => {
+                        const Properties = chrome?.Properties ?? RecordProperties
                   const table = (
                 <div className="fsdb-detail-aside">
                   <table className="tasks-table is-wrap">
@@ -820,8 +823,23 @@ export function RecordDetail({
                     </div>
                   )
                 })() : null}
-                {renderDetailPanes(chrome?.panes?.filter((pane) => pane.place !== 'properties'), selected, onOpenRecord, 'fsdb-detail-extras')}
-                {chrome?.Board ? <chrome.Board record={selected} openRecord={onOpenRecord} /> : null}
+                      {renderDetailPanes(chrome?.panes?.filter((pane) => pane.place !== 'properties'), selected, onOpenRecord, 'fsdb-detail-extras')}
+                    </>
+                  )
+                  if (chrome?.Board && chrome.boardPlacement === 'top') {
+                    return (
+                      <chrome.Board record={selected} openRecord={onOpenRecord}>
+                        {detailSections}
+                      </chrome.Board>
+                    )
+                  }
+                  return (
+                    <>
+                      {detailSections}
+                      {chrome?.Board ? <chrome.Board record={selected} openRecord={onOpenRecord} /> : null}
+                    </>
+                  )
+                })()}
               </div>
             </div>
           </div>
