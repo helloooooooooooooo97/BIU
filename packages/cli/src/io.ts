@@ -84,3 +84,8 @@ export function palette(io: Pick<CliIO, 'stdoutIsTTY' | 'env'>): Palette {
     magenta: wrap(35, 39),
   }
 }
+
+/** Terminal width of stdout (falls back to 80 when not a TTY or unknown). */
+export function stdoutColumns(io: Pick<CliIO, 'stdout'>): number {
+  return (io.stdout as { columns?: number }).columns || 80
+}

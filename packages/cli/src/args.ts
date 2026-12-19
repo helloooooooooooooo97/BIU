@@ -48,6 +48,7 @@ export const FLAG_SPECS: Record<string, FlagSpec> = {
   'output-format': { kind: 'string', alias: ['o'] },
   continue: { kind: 'boolean', alias: ['c'] },
   turns: { kind: 'string' },
+  resume: { kind: 'boolean', alias: ['r'] },
   // login
   email: { kind: 'string' },
   password: { kind: 'string' },

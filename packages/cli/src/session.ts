@@ -9,6 +9,9 @@ import {
   type TurnUpdate,
 } from './events.ts'
 import type { CliWritable, Palette } from './io.ts'
+import { formatElapsed } from './tui/card.ts'
+import { looksLikeDiff, renderDiffLine, StreamingMarkdownWriter } from './tui/markdown.ts'
+import { StatusSpinner } from './tui/spinner.ts'
 
 export function sortAgentsByRecent(agents: AgentSummary[]): AgentSummary[] {
   const key = (agent: AgentSummary) => Number(agent.lastMessageAt ?? agent.updatedAt ?? 0) || 0
@@ -93,38 +96,117 @@ export function runLiveTurn(options: LiveTurnOptions): Promise<LiveTurnResult> {
   })
 }
 
+export interface TurnRendererOptions {
+  /** Interactive terminal: enables spinner, collapsed reasoning, tool timings and diff previews. */
+  tty?: boolean
+  /** Collapse reasoning into a spinner + `✻ Thought for …` line (default: same as `tty`). */
+  collapseReasoning?: boolean
+  /** Render assistant text as markdown (default: false). */
+  renderMarkdown?: boolean
+  /** Max diff lines previewed under a tool result (default 6). */
+  maxToolLines?: number
+}
+
 /** Incremental terminal renderer for session updates (reasoning dimmed, tool calls as `⏺ name(args)`). */
 export class TurnRenderer {
   private readonly out: CliWritable
   private readonly pal: Palette
+  private readonly tty: boolean
+  private readonly collapseReasoning: boolean
+  private readonly maxToolLines: number
+  private readonly spinner: StatusSpinner
+  private readonly markdown: StreamingMarkdownWriter
   private channel: 'text' | 'reasoning' | null = null
   private lineOpen = false
+  private thoughtBuffer = ''
+  private thoughtStartedAt = 0
+  private lastThought = ''
+  private lastToolDetail: { name: string; detail: string } | null = null
+  private readonly toolStarts = new Map<string, { name: string; startedAt: number; args: string }>()
 
-  constructor(out: CliWritable, pal: Palette) {
+  constructor(out: CliWritable, pal: Palette, options: TurnRendererOptions = {}) {
     this.out = out
     this.pal = pal
+    this.tty = options.tty === true
+    this.collapseReasoning = options.collapseReasoning ?? this.tty
+    this.maxToolLines = Math.max(0, options.maxToolLines ?? 6)
+    this.spinner = new StatusSpinner(out, pal, this.tty)
+    this.markdown = new StreamingMarkdownWriter(out, pal, options.renderMarkdown === true)
+  }
+
+  getLastThought(): string {
+    return this.lastThought
+  }
+
+  getLastToolDetail(): { name: string; detail: string } | null {
+    return this.lastToolDetail
+  }
+
+  stopSpinner(): void {
+    this.spinner.stop()
   }
 
   breakLine() {
+    this.spinner.stop()
+    this.markdown.flush()
+    this.markdown.reset()
     if (this.lineOpen) this.out.write('\n')
     this.lineOpen = false
     this.channel = null
   }
 
+  /** Print a user prompt; `source: 'web'` marks messages typed outside the CLI. */
+  renderUser(text: string, source: 'web' | 'cli' = 'cli') {
+    this.finishThought()
+    this.breakLine()
+    const tag = source === 'web' ? `${this.pal.dim('[Web]')} ` : ''
+    this.out.write(`${this.pal.bold(this.pal.cyan('›'))} ${tag}${text}\n`)
+  }
+
+  /** Emit the collapsed `✻ Thought for …` line if a reasoning block is pending. */
+  private finishThought() {
+    if (this.channel !== 'reasoning' || !this.collapseReasoning) return
+    this.spinner.stop()
+    const elapsed = formatElapsed(Date.now() - this.thoughtStartedAt)
+    this.lastThought = this.thoughtBuffer.trim()
+    this.thoughtBuffer = ''
+    this.out.write(`${this.pal.dim(`✻ Thought for ${elapsed} (Ctrl+O to expand)`)}\n`)
+    this.channel = null
+    this.lineOpen = false
+  }
+
   render(update: TurnUpdate) {
+    if (update.kind !== 'text' || update.channel !== 'reasoning') this.finishThought()
     switch (update.kind) {
       case 'user':
-        this.breakLine()
-        this.out.write(`${this.pal.bold(this.pal.cyan('›'))} ${update.text}\n`)
+        this.renderUser(update.text, (update as { source?: 'web' | 'cli' }).source ?? 'cli')
         return
       case 'text': {
+        if (update.channel === 'reasoning' && this.collapseReasoning) {
+          if (this.channel !== 'reasoning') {
+            this.breakLine()
+            this.channel = 'reasoning'
+            this.thoughtBuffer = ''
+            this.thoughtStartedAt = Date.now()
+          }
+          this.thoughtBuffer += update.text
+          const preview =
+            this.thoughtBuffer
+              .split('\n')
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .pop() ?? ''
+          this.spinner.update('Thinking…', preview)
+          return
+        }
         if (this.channel !== update.channel) {
           this.breakLine()
           this.channel = update.channel
           if (update.channel === 'reasoning') this.out.write(this.pal.dim('✻ '))
         }
-        const text = update.channel === 'reasoning' ? this.pal.dim(update.text) : update.text
-        this.out.write(text)
+        this.spinner.stop()
+        if (update.channel === 'reasoning') this.out.write(this.pal.dim(update.text))
+        else this.markdown.write(update.text)
         this.lineOpen = !update.text.endsWith('\n')
         return
       }
@@ -133,17 +215,38 @@ export class TurnRenderer {
         this.breakLine()
         const args = summarizeToolArgs(update.args)
         this.out.write(`${this.pal.magenta('⏺')} ${this.pal.bold(update.name)}${args ? this.pal.dim(`(${args})`) : ''}\n`)
+        if (this.tty) {
+          this.toolStarts.set(update.id, { name: update.name, startedAt: Date.now(), args })
+          this.spinner.start(`Running ${update.name}…`)
+        }
         return
       }
       case 'tool_result': {
         this.breakLine()
+        this.lastToolDetail = { name: update.name, detail: update.detail }
         const mark = update.ok ? this.pal.green('✓') : this.pal.red('✗')
-        const detail = firstLine(update.detail, 140)
-        this.out.write(`  ${this.pal.dim('⎿')} ${mark} ${this.pal.dim(detail || update.name)}\n`)
+        const isDiff = this.tty && looksLikeDiff(update.detail)
+        const lines = update.detail.split('\n')
+        const diffStart = isDiff ? lines.findIndex((line) => /^(@@|diff |--- |\+\+\+ )/.test(line)) : -1
+        const summarySource = diffStart === 0 ? '' : update.detail
+        const detail = firstLine(summarySource, 140)
+        const started = this.toolStarts.get(update.id)
+        this.toolStarts.delete(update.id)
+        const timing = this.tty && started ? this.pal.dim(` (${formatElapsed(Date.now() - started.startedAt)})`) : ''
+        this.out.write(`  ${this.pal.dim('⎿')} ${mark} ${this.pal.dim(detail || update.name)}${timing}\n`)
+        if (isDiff && diffStart >= 0 && this.maxToolLines > 0) {
+          const diffLines = lines.slice(diffStart)
+          for (const line of diffLines.slice(0, this.maxToolLines)) this.out.write(`    ${renderDiffLine(line, this.pal)}\n`)
+          const rest = diffLines.length - this.maxToolLines
+          if (rest > 0) this.out.write(`    ${this.pal.dim(`… +${rest} more lines (Ctrl+O to expand)`)}\n`)
+        }
+        const running = [...this.toolStarts.values()].pop()
+        if (running) this.spinner.start(`Running ${running.name}…`)
         return
       }
       case 'turn_end':
         this.breakLine()
+        this.toolStarts.clear()
         if (update.reason && update.reason !== 'complete') this.out.write(this.pal.yellow(`(turn ended: ${update.reason})\n`))
         return
     }
