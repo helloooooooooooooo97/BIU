@@ -1,6 +1,6 @@
 import { emitKeypressEvents } from 'node:readline'
 import type { CliWritable, Palette } from '../io.ts'
-import { clipWidth, displayWidth, formatElapsed } from './card.ts'
+import { clipWidth, displayWidth, formatElapsed, stripAnsi } from './card.ts'
 
 /**
  * TerminalDock — a Claude Code-style fixed bottom composer for the BIU CLI.
@@ -33,6 +33,8 @@ export interface TerminalDockOptions {
   onSigint?: (currentLine: string) => void
   onEof?: () => void
   onExpand?: () => void // Ctrl+O
+  /** Debounce resize redraws so dragging the browser/terminal window doesn't send stale-width frames (default 60ms). */
+  resizeDebounceMs?: number
 }
 
 interface DockKey {
@@ -50,7 +52,10 @@ type RawStdin = NodeJS.ReadableStream & {
 
 const FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
 const SPINNER_INTERVAL_MS = 80
+const RESIZE_DEBOUNCE_MS = 60
 const MAX_PARTIAL_ROWS = 8
+const SYNC_START = '\x1b[?2026h'
+const SYNC_END = '\x1b[?2026l'
 const MAX_HISTORY = 500
 const ANSI_AT = /\x1b\[[0-9;?]*[A-Za-z]/y
 
@@ -130,6 +135,9 @@ export class TerminalDock {
   // terminal bookkeeping
   private dockHeight = 0
   private cursorRow = 0
+  private cursorCol = 0
+  private rowWidths: number[] = []
+  private resizeTimer: ReturnType<typeof setTimeout> | null = null
 
   // lifecycle
   private started = false
@@ -215,6 +223,7 @@ export class TerminalDock {
   }
 
   private detach(): void {
+    this.stopResizeTimer()
     if (!this.active && !this.rawSaved) return
     this.active = false
     this.stdin.removeListener('keypress', this.onKeypress)
@@ -228,7 +237,23 @@ export class TerminalDock {
   }
 
   private readonly onResize = (): void => {
-    this.redraw()
+    if (!this.active) return
+    const delay = this.options.resizeDebounceMs ?? RESIZE_DEBOUNCE_MS
+    if (delay <= 0) {
+      this.redraw()
+      return
+    }
+    this.stopResizeTimer()
+    this.resizeTimer = setTimeout(() => {
+      this.resizeTimer = null
+      this.redraw()
+    }, delay)
+    ;(this.resizeTimer as { unref?: () => void }).unref?.()
+  }
+
+  private stopResizeTimer(): void {
+    if (this.resizeTimer) clearTimeout(this.resizeTimer)
+    this.resizeTimer = null
   }
 
   // ── public content API ───────────────────────────────────────────────────────
@@ -310,7 +335,7 @@ export class TerminalDock {
 
   redraw(): void {
     if (!this.active) return
-    this.write(this.eraseSeq() + this.drawSeq())
+    this.write(`${SYNC_START}${this.eraseSeq()}${this.drawSeq()}${SYNC_END}`)
   }
 
   // ── rendering ────────────────────────────────────────────────────────────────
@@ -333,24 +358,44 @@ export class TerminalDock {
       this.write(scrollback)
       return
     }
-    this.write(this.eraseSeq() + scrollback + this.drawSeq())
+    this.write(`${SYNC_START}${this.eraseSeq()}${scrollback}${this.drawSeq()}${SYNC_END}`)
   }
 
+  /**
+   * Erase the previously drawn dock, accounting for terminal reflow when the viewport narrowed since
+   * the last draw (a logical row of width `w` wraps to `ceil(w / cols)` visual rows in xterm.js).
+   */
   private eraseSeq(): string {
     if (this.dockHeight <= 0) return ''
-    const up = this.cursorRow > 0 ? `\x1b[${this.cursorRow}A` : ''
+    const cols = this.columns()
+    let visualUp = 0
+    for (let i = 0; i < this.cursorRow; i++) {
+      const w = this.rowWidths[i] ?? 0
+      visualUp += w > 0 ? Math.ceil(w / cols) : 1
+    }
+    if (this.cursorCol >= cols) {
+      const composerWidth = this.rowWidths[this.cursorRow] ?? this.cursorCol
+      const colIndex = this.cursorCol >= composerWidth ? this.cursorCol - 1 : this.cursorCol
+      visualUp += Math.floor(colIndex / cols)
+    }
+    const up = visualUp > 0 ? `\x1b[${visualUp}A` : ''
     this.dockHeight = 0
     this.cursorRow = 0
+    this.cursorCol = 0
+    this.rowWidths = []
     return `${up}\r\x1b[J`
   }
 
   private drawSeq(): string {
+    this.stopResizeTimer()
     const cols = this.columns()
     const { rows, composerRow, cursorCol } = this.layout(cols)
     const body = rows.join('\n')
     const up = rows.length - 1 - composerRow
     this.dockHeight = rows.length
     this.cursorRow = composerRow
+    this.cursorCol = cursorCol
+    this.rowWidths = rows.map((row) => displayWidth(stripAnsi(row)))
     return `${body}${up > 0 ? `\x1b[${up}A` : ''}\r${cursorCol > 0 ? `\x1b[${cursorCol}C` : ''}`
   }
 
@@ -377,7 +422,7 @@ export class TerminalDock {
     const composer = this.composerRow(cols)
     rows.push(composer.text)
     rows.push(rule)
-    rows.push(pal.dim(clipWidth(`  ${this.footerText}`, cols)))
+    rows.push(pal.dim(clipWidth(`  ${this.footerText}`, Math.max(1, cols - 1))))
     return { rows, composerRow, cursorCol: composer.cursorCol }
   }
 
@@ -436,7 +481,8 @@ export class TerminalDock {
     if (this.timer) return
     this.timer = setInterval(() => {
       this.frame = (this.frame + 1) % FRAMES.length
-      this.redraw()
+      // Don't fight an in-progress window resize drag; the debounced resize will redraw cleanly.
+      if (!this.resizeTimer) this.redraw()
     }, SPINNER_INTERVAL_MS)
     ;(this.timer as { unref?: () => void }).unref?.()
   }

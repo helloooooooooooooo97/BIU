@@ -7,20 +7,94 @@ import { TerminalDock, type TerminalDockOptions } from './dock.ts'
 
 const pal = palette({ stdoutIsTTY: false, env: {} })
 
-/** Minimal VT emulator (unbounded buffer): \n (ONLCR), \r, CSI A/C/J/K, wide chars, auto-wrap. */
+/** Minimal VT emulator (unbounded buffer): \n (ONLCR), \r, CSI A/C/J/K, wide chars, auto-wrap, and xterm-style reflow on resize. */
 class Screen {
   lines: string[][] = [[]]
+  wrapped: boolean[] = [false] // true when lines[r] is a soft-wrap continuation of lines[r-1]
   row = 0
   col = 0
-  constructor(readonly cols: number) {}
+  cols: number
+  constructor(cols: number) {
+    this.cols = cols
+  }
+
+  /** Simulate xterm.js reflow when the viewport width changes. */
+  resize(newCols: number) {
+    // Group physical rows back into logical lines, tracking cursor's logical (lineIdx, colOffset).
+    const logical: string[][] = []
+    let curLogical = 0
+    let curOffset = 0
+    for (let r = 0; r < this.lines.length; r++) {
+      const cells = this.lines[r]!
+      if (r === 0 || !this.wrapped[r]) {
+        logical.push([...cells])
+      } else {
+        const prev = logical[logical.length - 1]!
+        if (r === this.row) curOffset = prev.length + this.col
+        prev.push(...cells)
+      }
+      if (r === this.row && (r === 0 || !this.wrapped[r])) {
+        curLogical = logical.length - 1
+        curOffset = this.col
+      } else if (r === this.row) {
+        curLogical = logical.length - 1
+      }
+    }
+    this.cols = newCols
+    this.lines = []
+    this.wrapped = []
+    let newRow = 0
+    let newCol = 0
+    for (let li = 0; li < logical.length; li++) {
+      const cells = logical[li]!
+      // Trim trailing empty slots
+      let end = cells.length
+      while (end > 0 && (cells[end - 1] === ' ' || cells[end - 1] === undefined)) end--
+      const trimmed = cells.slice(0, end)
+      if (trimmed.length === 0) {
+        if (li === curLogical) {
+          newRow = this.lines.length
+          newCol = Math.min(curOffset, newCols - 1)
+        }
+        this.lines.push([])
+        this.wrapped.push(false)
+        continue
+      }
+      const chunks: string[][] = []
+      for (let off = 0; off < trimmed.length; off += newCols) {
+        chunks.push(trimmed.slice(off, off + newCols))
+      }
+      const baseRow = this.lines.length
+      for (let ci = 0; ci < chunks.length; ci++) {
+        this.lines.push(chunks[ci]!)
+        this.wrapped.push(ci > 0)
+      }
+      if (li === curLogical) {
+        const idx = curOffset >= trimmed.length && curOffset > 0 ? curOffset - 1 : curOffset
+        const subRow = Math.min(chunks.length - 1, Math.floor(idx / newCols))
+        newRow = baseRow + subRow
+        newCol = curOffset - subRow * newCols
+      }
+    }
+    this.row = newRow
+    this.col = newCol
+  }
 
   private put(ch: string) {
     const w = displayWidth(ch)
     if (this.col + w > this.cols) {
       this.row++
       this.col = 0
+      while (this.lines.length <= this.row) {
+        this.lines.push([])
+        this.wrapped.push(false)
+      }
+      this.wrapped[this.row] = true
     }
-    while (this.lines.length <= this.row) this.lines.push([])
+    while (this.lines.length <= this.row) {
+      this.lines.push([])
+      this.wrapped.push(false)
+    }
     const line = this.lines[this.row]!
     while (line.length < this.col) line.push(' ')
     line[this.col] = ch
@@ -39,6 +113,7 @@ class Screen {
         else if (m[2] === 'J') {
           this.lines[this.row] = (this.lines[this.row] ?? []).slice(0, this.col)
           this.lines.length = this.row + 1
+          this.wrapped.length = this.row + 1
         } else if (m[2] === 'K') this.lines[this.row] = (this.lines[this.row] ?? []).slice(0, this.col)
         i += m[0].length
         continue
@@ -47,7 +122,11 @@ class Screen {
       if (ch === '\n') {
         this.row++
         this.col = 0
-        while (this.lines.length <= this.row) this.lines.push([])
+        while (this.lines.length <= this.row) {
+          this.lines.push([])
+          this.wrapped.push(false)
+        }
+        this.wrapped[this.row] = false
       } else if (ch === '\r') this.col = 0
       else {
         const cp = data.codePointAt(i - 1)!
@@ -554,12 +633,62 @@ describe('TerminalDock lifecycle', () => {
 
   it('redraws on terminal resize using the new width', () => {
     let cols = 40
-    const t = make({ getColumns: () => cols })
+    const t = make({ getColumns: () => cols, resizeDebounceMs: 0 })
     t.dock.start()
     cols = 40
     t.stdout.emit('resize')
     expect(plain(t.screen)).toHaveLength(4)
     expect(stripAnsi(plain(t.screen)[0]!)).toBe('─'.repeat(40))
+  })
+
+  it('leaves zero orphan horizontal rules when narrowing and widening across multiple resizes', () => {
+    let cols = 100
+    const t = make({ getColumns: () => cols, resizeDebounceMs: 0 }, cols)
+    t.dock.start()
+    t.dock.setFooter('local · deepseek-flash')
+    t.dock.writeOutput('hello\n')
+    t.dock.setActivity('Running bash', 'ls')
+    t.dock.setInbox([{ id: '1', kind: 'wake', text: 'next' }])
+    t.type('draft message while resizing')
+
+    for (const next of [85, 70, 50, 35, 60, 90, 42]) {
+      cols = next
+      t.stdout.columns = next
+      t.screen.resize(next)
+      t.stdout.emit('resize')
+      const lines = plain(t.screen)
+      // Scrollback line 0 must remain 'hello', followed strictly by the 6 dock rows (activity + inbox + rule + composer + rule + footer)
+      expect(lines[0]).toBe('hello')
+      expect(lines).toHaveLength(7)
+      expect(lines.filter((l) => /^─+$/.test(l))).toHaveLength(2)
+      expect(lines[3]).toBe('─'.repeat(next))
+      expect(lines[5]).toBe('─'.repeat(next))
+    }
+  })
+
+  it('debounces rapid resize drags into a single clean redraw without leaving orphan rules', () => {
+    vi.useFakeTimers()
+    let cols = 100
+    const t = make({ getColumns: () => cols, resizeDebounceMs: 60 }, cols)
+    t.dock.start()
+    t.dock.writeOutput('above\n')
+    t.clearRaw()
+
+    // Simulate 5 rapid drag steps 10ms apart from 100 -> 50 cols
+    for (const next of [92, 84, 72, 60, 50]) {
+      cols = next
+      t.stdout.columns = next
+      t.screen.resize(next)
+      t.stdout.emit('resize')
+      vi.advanceTimersByTime(10)
+    }
+    // Not redrawn yet mid-drag
+    expect(t.raw()).toBe('')
+
+    // After drag settles (60ms), single atomic redraw erases reflowed 100-col rule cleanly
+    vi.advanceTimersByTime(60)
+    const lines = plain(t.screen)
+    expect(lines).toEqual(['above', '─'.repeat(50), '❯', '─'.repeat(50), ''])
   })
 
   it('does not require setRawMode (non-TTY stdin)', () => {
