@@ -61,12 +61,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       if (config?.resolveMcpEndpoint) {
         return (await config.resolveMcpEndpoint(workspaceId)) ?? null
       }
-      const mcpPort = getMcpPort(ctx) as
-        | {
-            getLocalEndpointAsync?: (workspaceId?: string) => Promise<TerminalMcpEndpoint | null>
-          }
-        | undefined
-      return (await mcpPort?.getLocalEndpointAsync?.(workspaceId)) ?? null
+      return (await getMcpPort(ctx)?.getLocalEndpointAsync?.(workspaceId)) ?? null
     } catch {
       return null
     }

@@ -4,7 +4,7 @@ import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
 import type { Context } from 'cordis'
 import { currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
-import { getAccountPort, getMcpPort } from '@biu/host-runtime/ports'
+import { getAccountPort, getMcpPort, type LocalMcpEndpointInfo } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import {
   formatLiveUiContext,
@@ -344,13 +344,10 @@ export function buildAcpHandoffPrefix(opts: {
   return parts.join('\n\n')
 }
 
-interface LocalMcpEndpoint {
-  url: string
-  token: string
-  workspaceId?: string
-}
-
-function buildBiuMcpServers(endpoint: LocalMcpEndpoint | null | undefined, fallbackWorkspaceId?: string): AcpMcpServerSpec[] {
+function buildBiuMcpServers(
+  endpoint: LocalMcpEndpointInfo | null | undefined,
+  fallbackWorkspaceId?: string,
+): AcpMcpServerSpec[] {
   const url = endpoint?.url?.trim()
   const token = endpoint?.token?.trim()
   if (!url || !token) return []
@@ -924,14 +921,9 @@ export class AcpAgentRunner implements AgentRunner {
     return undefined
   }
 
-  private async resolveBiuMcpEndpoint(workspaceId?: string): Promise<LocalMcpEndpoint | null> {
+  private async resolveBiuMcpEndpoint(workspaceId?: string): Promise<LocalMcpEndpointInfo | null> {
     try {
-      const mcpPort = getMcpPort(this.ctx) as
-        | {
-            getLocalEndpointAsync?: (workspaceId?: string) => Promise<LocalMcpEndpoint | null>
-          }
-        | undefined
-      return (await mcpPort?.getLocalEndpointAsync?.(workspaceId)) ?? null
+      return (await getMcpPort(this.ctx)?.getLocalEndpointAsync?.(workspaceId)) ?? null
     } catch {
       return null
     }
