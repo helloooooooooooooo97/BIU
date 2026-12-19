@@ -71,6 +71,12 @@ export interface AgentSummary {
   [key: string]: unknown
 }
 
+export interface InboxItem {
+  id: string
+  kind: 'wake' | 'inject' | string
+  text: string
+}
+
 export interface WorkspaceSummary {
   id: string
   name?: string
@@ -253,6 +259,24 @@ export class BiuClient {
 
   cancelAgent(id: string) {
     return this.post<{ ok?: boolean }>(`/api/agents/${encodeURIComponent(id)}/cancel`, {})
+  }
+
+  /** `GET /api/agents/:id/inbox` — queued wake / inject items waiting for the agent. */
+  async listInbox(id: string): Promise<InboxItem[]> {
+    const res = await this.get<{ inbox?: InboxItem[] }>(`/api/agents/${encodeURIComponent(id)}/inbox`)
+    return Array.isArray(res?.inbox) ? res.inbox : []
+  }
+
+  flushInbox(id: string) {
+    return this.post<{ agentId?: string; flushed?: boolean; inbox?: InboxItem[] }>(`/api/agents/${encodeURIComponent(id)}/inbox/flush`, {})
+  }
+
+  dropInbox(id: string, itemId: string) {
+    return this.post<{ ok?: boolean; inbox?: InboxItem[] }>(`/api/agents/${encodeURIComponent(id)}/inbox/drop`, { id: itemId })
+  }
+
+  patchInbox(id: string, itemId: string, text: string) {
+    return this.post<{ ok?: boolean; inbox?: InboxItem[] }>(`/api/agents/${encodeURIComponent(id)}/inbox/patch`, { id: itemId, text })
   }
 
   patchAgentConfig(id: string, patch: Record<string, unknown>) {

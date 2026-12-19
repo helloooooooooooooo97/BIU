@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Palette } from '../io.ts'
-import { TurnRenderer } from '../session.ts'
+import { formatToolResultDetail, TurnRenderer } from '../session.ts'
 import { displayWidth, formatElapsed, renderSessionCard } from './card.ts'
 import { createMarkdownState, looksLikeDiff, renderMarkdown, renderMarkdownLine, StreamingMarkdownWriter } from './markdown.ts'
 import { StatusSpinner } from './spinner.ts'
@@ -138,5 +138,107 @@ describe('TurnRenderer (tty)', () => {
     const r = new TurnRenderer(out, pal)
     r.renderUser('hi', 'web')
     expect(out.text()).toContain('[Web]')
+  })
+})
+
+describe('markdown tables', () => {
+  const table = '| Name | Count |\n|---|---:|\n| `alpha` | 1 |\n| **be** | 22 |'
+
+  it('renders aligned tables when they fit', () => {
+    const lines = renderMarkdown(table, pal, 80).split('\n')
+    expect(lines).toHaveLength(4)
+    expect(lines[0]).toBe('<b>Name</b>   <d>  │  </d><b>Count</b>'.replace('Name</b>   ', 'Name</b> '))
+    expect(lines[1]).toContain('┼')
+    expect(lines[2]).toContain('<c>alpha</c>')
+    expect(lines.join('\n')).not.toContain('|')
+  })
+
+  it('falls back to compact key-value rows on narrow widths', () => {
+    const wide = '| Name | Description |\n|---|---|\n| alpha | a very long description of alpha that overflows |\n| beta | short |'
+    const out = renderMarkdown(wide, pal, 30).split('\n')
+    expect(out.join('\n')).not.toContain('|')
+    expect(out[0]).toContain('<b>Name:</b> alpha')
+    expect(out.some((l) => l.includes('Description:'))).toBe(true)
+    expect(out.join('\n')).toContain('beta')
+  })
+
+  it('buffers streamed table rows until the table ends', () => {
+    const out = sink()
+    const writer = new StreamingMarkdownWriter(out, pal, true, 80)
+    writer.write('| a | b |\n|---|---|\n')
+    writer.write('| 1 | 2 |\n')
+    expect(out.text()).toBe('')
+    writer.write('after\n')
+    expect(out.text()).toContain('┼')
+    expect(out.text().endsWith('after\n')).toBe(true)
+  })
+
+  it('flushes a trailing table', () => {
+    const out = sink()
+    const writer = new StreamingMarkdownWriter(out, pal, true, 80)
+    writer.write('| a | b |\n|---|---|\n| 1 | 2 |')
+    writer.flush()
+    expect(out.text()).toContain('┼')
+    expect(out.text().endsWith('\n')).toBe(false)
+  })
+
+  it('leaves lone pipe lines without a separator as text', () => {
+    expect(renderMarkdown('| not a table |', pal)).toBe('| not a table |')
+  })
+})
+
+describe('formatToolResultDetail', () => {
+  it('unpacks bash stdout/stderr JSON', () => {
+    const r = formatToolResultDetail('bash', JSON.stringify({ code: 0, stdout: 'a\nb\nc\n', stderr: '' }))
+    expect(r.body).toBe('a\nb\nc')
+    expect(r.summary).toBe('a (+2 lines)')
+    expect(r.exitCode).toBe(0)
+  })
+
+  it('reports exit codes and empty output', () => {
+    expect(formatToolResultDetail('bash', '{"code":0,"stdout":"","stderr":""}').summary).toBe('(no output)')
+    const failed = formatToolResultDetail('bash', '{"code":2,"stdout":"","stderr":"boom\\n"}')
+    expect(failed.body).toBe('boom')
+    expect(failed.summary).toBe('boom (exit 2)')
+    expect(failed.exitCode).toBe(2)
+  })
+
+  it('formats error / items payloads and passes plain text through', () => {
+    expect(formatToolResultDetail('x', '{"error":"nope"}').summary).toBe('nope')
+    expect(formatToolResultDetail('x', '{"items":["a","b"]}')).toMatchObject({ summary: '2 items', body: 'a\nb' })
+    expect(formatToolResultDetail('x', '3 records').body).toBe('3 records')
+    expect(formatToolResultDetail('x', '{"foo":1}').body).toBe('{"foo":1}')
+  })
+})
+
+describe('TurnRenderer claude-style chrome', () => {
+  it('prints a full-width user band, assistant anchor, unpacked tool output and a done footer', () => {
+    const out = sink()
+    const acts: Array<string | null> = []
+    const r = new TurnRenderer(out, pal, { tty: true, width: 40, onActivity: (label) => void acts.push(label) })
+    r.renderUser('hello', 'web')
+    r.render({ kind: 'tool_call', id: 't1', name: 'bash', args: '{}', partial: false, first: true })
+    r.render({ kind: 'tool_result', id: 't1', name: 'bash', ok: true, detail: '{"code":0,"stdout":"l1\\nl2\\n","stderr":""}' })
+    r.render({ kind: 'text', text: 'done\n', channel: 'text' })
+    r.render({ kind: 'turn_end', reason: 'complete' })
+    const text = out.text()
+    expect(text).toContain('\x1b[48;5;236m ❯ [Web] hello')
+    expect(text).toMatch(/\x1b\[48;5;236m ❯ \[Web\] hello {26}\x1b\[0m/)
+    expect(text).toContain('l1 (+1 lines)')
+    expect(text).not.toContain('\\n')
+    expect(text).toContain('<b>●</b> done')
+    expect(text).toMatch(/<d>\* Done in \d.*· \d\d:\d\d<\/d>/)
+    expect(r.getLastToolDetail()?.detail).toBe('l1\nl2')
+    expect(acts).toContain('Running bash…')
+    expect(acts.at(-1)).toBeNull()
+    expect(text).not.toContain('⠋')
+  })
+
+  it('shows an interrupted footer when cancelled', () => {
+    const out = sink()
+    const r = new TurnRenderer(out, pal, { tty: true })
+    r.render({ kind: 'text', text: 'x\n', channel: 'text' })
+    r.render({ kind: 'turn_end', reason: 'cancelled' })
+    expect(out.text()).toMatch(/<y>\* Interrupted \(/)
   })
 })
