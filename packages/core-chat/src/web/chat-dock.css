@@ -413,20 +413,6 @@ html.dark .chat-config-banner-action {
   flex: none;
 }
 
-.chat-dock-toolbar .brand-corner-cluster {
-  position: relative;
-  right: auto;
-  bottom: auto;
-  z-index: 2;
-  flex: none;
-}
-
-.chat-dock-toolbar .brand-corner-mascot-btn {
-  width: 32px;
-  height: 32px;
-  border-radius: 6px;
-}
-
 /* Render containment for offscreen heavy list/trajectory cards */
 .channel-msg { contain: layout style; }
 }
