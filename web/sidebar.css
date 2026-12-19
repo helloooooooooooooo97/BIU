@@ -504,6 +504,15 @@ html.dark .fsdb-views {
   opacity: 1;
 }
 
+:is(.app-side-bar, .chat-sidebar-popover, .fsdb-views)
+  .chat-session-row:has(> .chat-session-row-star, > .chat-session-row-more):is(:hover, .is-menu-open)
+  .sidebar-session-time,
+:is(.app-side-bar, .chat-sidebar-popover, .fsdb-views)
+  .chat-session-row:has(> .chat-session-row-star:focus, > .chat-session-row-more:focus)
+  .sidebar-session-time {
+  display: none;
+}
+
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row-star:hover {
   background: var(--biu-color-bg-hover);
   color: var(--biu-color-icon-muted);

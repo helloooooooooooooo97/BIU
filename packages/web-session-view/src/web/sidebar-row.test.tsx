@@ -43,3 +43,30 @@ test('SidebarRow places more-actions button to the right of star and opens a flo
   assert.equal(deleted, 1)
   assert.equal(screen.queryByTestId('sidebar-row-menu'), null)
 })
+
+test('SidebarRow renders endTrail after both star and more-actions buttons', () => {
+  const { container } = render(
+    <SidebarRow
+      main={<span>ACP 会话</span>}
+      trail={<span data-testid="row-trail">T</span>}
+      endTrail={<span data-testid="row-end-trail">E</span>}
+      onStar={() => undefined}
+      starIcon={<span>★</span>}
+      onDelete={() => undefined}
+      deleteIcon={<span>🗑</span>}
+    />,
+  )
+
+  const row = container.querySelector('.chat-session-row')!
+  const children = [...row.children]
+  const trail = screen.getByTestId('row-trail')
+  const buttons = [...row.querySelectorAll('button')]
+  const endTrail = screen.getByTestId('row-end-trail')
+
+  assert.equal(buttons.length, 2)
+  assert.ok(buttons[0]!.classList.contains('chat-session-row-star'))
+  assert.equal(buttons[1]!.getAttribute('data-testid'), 'sidebar-row-more')
+  assert.ok(children.indexOf(trail) < children.indexOf(buttons[0]!))
+  assert.ok(children.indexOf(buttons[1]!) < children.indexOf(endTrail))
+  assert.equal(children.at(-1), endTrail)
+})

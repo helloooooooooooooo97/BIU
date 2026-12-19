@@ -115,7 +115,7 @@ export const SessionRow = memo(function SessionRow({
   )
   const timeNode = timeLabel ? (
     <span
-      className="shrink-0 text-[11.5px] font-medium leading-none text-(--biu-color-text-subtle) tabular-nums"
+      className="sidebar-session-time shrink-0 text-[11.5px] font-medium leading-none text-(--biu-color-text-subtle) tabular-nums"
       data-testid="sidebar-session-time"
     >
       {timeLabel}
@@ -198,17 +198,17 @@ export const SessionRow = memo(function SessionRow({
   const acpTrail =
     !iconRail && acpBadge ? (
       <span
-        className="inline-flex size-4 shrink-0 items-center justify-center"
+        className="ml-1.5 inline-flex size-4 shrink-0 items-center justify-center"
         data-testid="sidebar-session-acp-badge"
         title={acpBadge}
         aria-label={acpBadge}
       >
-        <AcpCliIcon preset={item.acp?.preset} command={item.acp?.command} size={16} />
+        <AcpCliIcon preset={item.acp?.preset} command={item.acp?.command} size={14} />
       </span>
     ) : null
   const creatorTrail = creator ? (
     <span
-      className="sidebar-creator-avatar"
+      className="sidebar-creator-avatar ml-1.5"
       data-testid="sidebar-session-creator-avatar"
       title={t('sidebar.creator', { name: creator.name })}
       aria-label={t('sidebar.creator', { name: creator.name })}
@@ -216,13 +216,6 @@ export const SessionRow = memo(function SessionRow({
       {creator.avatar ? <img src={creator.avatar} alt="" /> : <AiAvatar seed={creator.id} size={16} />}
     </span>
   ) : null
-  const trail =
-    acpTrail || creatorTrail ? (
-      <span className="flex shrink-0 items-center gap-1">
-        {creatorTrail}
-        {acpTrail}
-      </span>
-    ) : null
   const rowActive = active
   return (
     <div className="min-w-0">
@@ -230,7 +223,8 @@ export const SessionRow = memo(function SessionRow({
         active={rowActive}
         pinned={pinned}
         main={main}
-        trail={trail}
+        trail={creatorTrail}
+        endTrail={acpTrail}
         onDelete={() => onDelete(item)}
         deleteLabel={t('sidebar.deleteSession', { title: displayTitle })}
         deleteIcon={<TrashGlyph {...chromeIcon} />}

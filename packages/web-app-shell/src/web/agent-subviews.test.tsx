@@ -1,10 +1,13 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import type { SessionListItem, SessionViewService } from '@biu/web-session-view'
 import { ChatSidebar } from './chat-sidebar.tsx'
+import { SessionRow } from './chat-sidebar-session-row.tsx'
 
 function makeSession(id: string, title: string): SessionListItem {
   return { id, title, eventCount: 3, updatedAt: Date.now() }
@@ -135,5 +138,97 @@ describe('agent sidebar fold for trajectory & usage with in-place breadcrumb', (
     assert.equal(subRows.length, 1, 'expanded agent subviews should contain only the single trajectory row')
     assert.ok(view.getByTestId('sidebar-session-trajectory-s-1'))
     assert.equal(view.queryByTestId('sidebar-session-usage-s-1'), null)
+  })
+})
+
+describe('sidebar ACP session row layout', () => {
+  const rowMainProps = {
+    draggable: false as const,
+    onDragStart: () => undefined,
+    className: 'chat-session-row-main flex h-full min-w-0 flex-1 items-center gap-1.5',
+    'data-dock-tip-at': 'e' as const,
+  }
+
+  it('pins the borderless 14px ACP icon in endTrail after star and more buttons with clean spacing and 18px mascot', () => {
+    const item: SessionListItem = {
+      id: 'acp-1',
+      title: '玫蛋暖',
+      eventCount: 1,
+      updatedAt: Date.now(),
+      runtime: 'acp',
+      acp: { preset: 'agy', command: 'agy' },
+    }
+    const view = render(
+      <MemoryRouter initialEntries={['/agents/acp-1']}>
+        <SessionRow
+          item={item}
+          active
+          busy={false}
+          dancing={false}
+          creator={{ id: 'u-1', name: 'Alice' }}
+          rowMainProps={rowMainProps}
+          onDelete={() => undefined}
+          onPin={() => undefined}
+        />
+      </MemoryRouter>,
+    )
+
+    const row = view.container.querySelector('.chat-session-row')!
+    const children = [...row.children]
+    const creator = view.getByTestId('sidebar-session-creator-avatar')
+    const starBtn = row.querySelector<HTMLButtonElement>('.chat-session-row-star')!
+    const moreBtn = view.getByTestId('sidebar-row-more')
+    const badge = view.getByTestId('sidebar-session-acp-badge')
+    const timeEl = view.getByTestId('sidebar-session-time')
+    const mascotSvg = row.querySelector('svg[width="18"][height="18"]')
+    const acpSvg = badge.querySelector('svg')
+
+    assert.ok(mascotSvg, 'expected session mascot to render at 18px')
+    assert.ok(timeEl.classList.contains('sidebar-session-time'))
+    assert.ok(creator.classList.contains('ml-1.5'))
+    assert.ok(badge.classList.contains('ml-1.5'))
+    assert.ok(badge.classList.contains('size-4'))
+    assert.equal(badge.textContent, '')
+    assert.equal(acpSvg?.getAttribute('width'), '14')
+    assert.equal(acpSvg?.getAttribute('height'), '14')
+    assert.equal(acpSvg?.getAttribute('data-acp-icon'), 'agy')
+    assert.ok(children.indexOf(creator) < children.indexOf(starBtn))
+    assert.ok(children.indexOf(starBtn) < children.indexOf(moreBtn))
+    assert.ok(children.indexOf(moreBtn) < children.indexOf(badge))
+    assert.equal(children.at(-1), badge)
+
+    const sidebarCss = readFileSync(resolve(import.meta.dirname, '../../../../web/sidebar.css'), 'utf8')
+    assert.match(
+      sidebarCss,
+      /\.chat-session-row:has\(> \.chat-session-row-star, > \.chat-session-row-more\):is\(:hover, \.is-menu-open\)\s+\.sidebar-session-time/,
+    )
+  })
+
+  it('hides the ACP badge in iconRail mode and uses a 20px mascot', () => {
+    const item: SessionListItem = {
+      id: 'acp-2',
+      title: '玫蛋暖',
+      eventCount: 1,
+      updatedAt: Date.now(),
+      runtime: 'acp',
+      acp: { preset: 'agy', command: 'agy' },
+    }
+    const view = render(
+      <MemoryRouter initialEntries={['/agents/acp-2']}>
+        <SessionRow
+          item={item}
+          active={false}
+          iconRail
+          busy={false}
+          dancing={false}
+          rowMainProps={rowMainProps}
+          onDelete={() => undefined}
+          onPin={() => undefined}
+        />
+      </MemoryRouter>,
+    )
+
+    assert.equal(view.queryByTestId('sidebar-session-acp-badge'), null)
+    assert.ok(view.container.querySelector('svg[width="20"][height="20"]'))
   })
 })
