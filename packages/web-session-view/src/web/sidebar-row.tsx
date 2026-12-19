@@ -46,6 +46,7 @@ export function SidebarRow({
   pinned,
   main,
   trail,
+  endTrail,
   onClick,
   onDelete,
   deleteLabel,
@@ -62,6 +63,7 @@ export function SidebarRow({
   pinned?: boolean
   main: ReactNode
   trail?: ReactNode
+  endTrail?: ReactNode
   onClick?: (event: MouseEvent<HTMLElement>) => void
   onDelete?: () => void
   deleteLabel?: string
@@ -170,6 +172,7 @@ export function SidebarRow({
           <MoreDotsGlyph />
         </button>
       ) : null}
+      {endTrail}
       {menuOpen && portalRoot
         ? createPortal(
             <div
