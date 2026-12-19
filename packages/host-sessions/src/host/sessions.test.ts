@@ -1153,3 +1153,59 @@ test('SessionsService.cache evicts idle heavy sessions under byte budget', async
   }
 })
 
+test('SessionsService.patchConfig and delete access agentLoop via ctx.get without inject error', async () => {
+  const ctx = new Context()
+  const disposed: string[] = []
+  const modelUpdates: Array<[string, string]> = []
+  const optionUpdates: Array<[string, string, string]> = []
+  ctx.provide('agentLoop' as never)
+  ctx.set('agentLoop' as never, {
+    disposeAcpSession: (id: string) => {
+      disposed.push(id)
+    },
+    setAcpModel: async (id: string, model: string) => {
+      modelUpdates.push([id, model])
+      return true
+    },
+    setAcpConfigOption: async (id: string, configId: string, value: string) => {
+      optionUpdates.push([id, configId, value])
+      return true
+    },
+  } as never)
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+
+  const record = await ctx.sessions.create('acp-switch')
+  // 1. native -> codex ACP
+  await ctx.sessions.patchConfig(record.id, {
+    runtime: 'acp',
+    acp: { preset: 'codex', command: 'npx', args: ['-y', '@zed-industries/codex-acp'] },
+  })
+  // 2. same ACP engine, change sub-model + configOption -> hot sync without throwing
+  await ctx.sessions.patchConfig(record.id, {
+    runtime: 'acp',
+    acp: {
+      preset: 'codex',
+      command: 'npx',
+      args: ['-y', '@zed-industries/codex-acp'],
+      model: 'gpt-5.4',
+      configOptions: { thought_level: 'high' },
+    },
+  })
+  assert.deepEqual(modelUpdates, [[record.id, 'gpt-5.4']])
+  assert.deepEqual(optionUpdates, [[record.id, 'thought_level', 'high']])
+  // 3. codex ACP -> claude-code ACP -> disposes old ACP process without throwing
+  await ctx.sessions.patchConfig(record.id, {
+    runtime: 'acp',
+    acp: { preset: 'claude-code', command: 'npx', args: ['-y', '@zed-industries/claude-code-acp'] },
+  })
+  // 4. claude-code ACP -> native -> disposes ACP process without throwing
+  const backToNative = await ctx.sessions.patchConfig(record.id, { runtime: 'native' })
+  assert.equal(backToNative.config?.runtime, undefined)
+  // 5. delete -> disposes ACP process without throwing
+  const deleted = await ctx.sessions.delete(record.id)
+  assert.equal(deleted, true)
+  assert.deepEqual(disposed, [record.id, record.id, record.id])
+})
+
+

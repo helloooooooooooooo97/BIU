@@ -901,3 +901,98 @@ test('POST /api/chat/acp/models reads agentLoop via ctx.get without requiring in
   assert.equal(probed.length, 1)
   assert.equal(probed[0]?.command, 'agy')
 })
+
+test('PATCH /api/agents/:id/config updates defaultRuntime across codex -> native -> claude-code with real SessionsService', async () => {
+  const ctx = new Context()
+  const disposed: string[] = []
+  ctx.provide('agentLoop' as never, {
+    disposeAcpSession: (id: string) => disposed.push(id),
+  } as never)
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+
+  const routes = new Map<string, RouteHandler>()
+  ctx.provide('http' as never, {
+    route: (method: string, path: string, handler: RouteHandler) => {
+      routes.set(`${method} ${path}`, handler)
+    },
+  } as never)
+
+  let defaultRuntime: 'native' | 'acp' = 'native'
+  let defaultAcp: { preset?: string; command: string; args?: string[] } | undefined
+  const fakeChat = {
+    activateAccount: async () => undefined,
+    getDefaultAcpRuntime: () => (defaultAcp ? { runtime: defaultRuntime, acp: defaultAcp } : { runtime: defaultRuntime }),
+    patch: async (next: { defaultRuntime?: 'native' | 'acp'; defaultAcp?: { preset?: string; command: string; args?: string[] } | null }) => {
+      if (next.defaultRuntime) defaultRuntime = next.defaultRuntime
+      if (next.defaultAcp === null) defaultAcp = undefined
+      else if (next.defaultAcp) defaultAcp = next.defaultAcp
+      return {}
+    },
+    resolveEffective: () => ({ defaults: {}, effective: {} }),
+  }
+
+  ctx.inject(['http', 'sessions'], (routeCtx) => {
+    registerChatHttpRoutes(routeCtx, fakeChat as never)
+  })
+  await new Promise((r) => setTimeout(r, 20))
+
+  async function call(key: string, params: Record<string, string>, payload: Record<string, unknown>) {
+    let status = 0
+    let body: Record<string, unknown> = {}
+    const handler = routes.get(key)!
+    assert.ok(handler, `missing route ${key}`)
+    await handler({
+      params,
+      query: new URLSearchParams(),
+      req: { headers: {} },
+      res: { headersSent: false, statusCode: 0, headers: {}, body: null, writeHead() {}, end() {} },
+      json: async () => payload,
+      bytes: async () => Buffer.alloc(0),
+      send: (s, b) => {
+        status = s
+        body = (b ?? {}) as Record<string, unknown>
+      },
+    })
+    return { status, body }
+  }
+
+  // 1. Create initial agent -> native, then switch it to codex
+  const a1 = await call('POST /api/agents', {}, {})
+  assert.equal(a1.status, 201)
+  const a1Id = String(a1.body.id)
+  const pCodex = await call('PATCH /api/agents/:id/config', { id: a1Id }, {
+    runtime: 'acp',
+    acp: { preset: 'codex', command: 'npx', args: ['-y', '@zed-industries/codex-acp'] },
+  })
+  assert.equal(pCodex.status, 200)
+  assert.equal(defaultRuntime, 'acp')
+  assert.equal(defaultAcp?.preset, 'codex')
+
+  // 2. Create a2 -> inherits codex, then switch a2 to native (must NOT throw agentLoop inject error)
+  const a2 = await call('POST /api/agents', {}, {})
+  assert.equal(a2.status, 201)
+  assert.equal((a2.body.config as { acp?: { preset?: string } })?.acp?.preset, 'codex')
+  const a2Id = String(a2.body.id)
+  const pNative = await call('PATCH /api/agents/:id/config', { id: a2Id }, { runtime: 'native' })
+  assert.equal(pNative.status, 200)
+  assert.equal(defaultRuntime, 'native')
+  assert.equal(disposed.includes(a2Id), true)
+
+  // 3. Create a3 -> must inherit native (NOT stuck on codex!)
+  const a3 = await call('POST /api/agents', {}, {})
+  assert.equal(a3.status, 201)
+  assert.equal((a3.body.config as { runtime?: string } | undefined)?.runtime, undefined)
+
+  // 4. Switch a3 to claude-code -> a4 inherits claude-code
+  const a3Id = String(a3.body.id)
+  const pClaude = await call('PATCH /api/agents/:id/config', { id: a3Id }, {
+    runtime: 'acp',
+    acp: { preset: 'claude-code', command: 'npx', args: ['-y', '@zed-industries/claude-code-acp'] },
+  })
+  assert.equal(pClaude.status, 200)
+  const a4 = await call('POST /api/agents', {}, {})
+  assert.equal(a4.status, 201)
+  assert.equal((a4.body.config as { acp?: { preset?: string } })?.acp?.preset, 'claude-code')
+})
+
