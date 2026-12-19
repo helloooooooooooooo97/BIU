@@ -6,7 +6,7 @@ import { BiuConnectionError, BiuHttpError } from './client.ts'
 import { createContext } from './context.ts'
 import { processIO, writeLine, type CliIO } from './io.ts'
 import { cmdAcp } from './commands/acp.ts'
-import { cmdAgents, cmdAttach, cmdPrompt } from './commands/agent.ts'
+import { cmdAgents, cmdAttach, cmdPrompt, cmdResume } from './commands/agent.ts'
 import { cmdAction, cmdContent, cmdCreate, cmdDelete, cmdList, cmdRead, cmdStat, cmdUpdate } from './commands/db.ts'
 import { cmdDoctor, cmdLogin, cmdLogout, cmdProfiles, cmdUse } from './commands/system.ts'
 
@@ -29,7 +29,9 @@ Usage
 
 Agent plane
   agents                           list agents
-  attach [agentId]                 interactive session over /ws (/status /compact /clear /new /exit)
+  attach [agentId]                 interactive session over /ws (/help lists /status /compact /model /switch …)
+  resume [query|agentId]           pick a recent agent with an interactive fuzzy picker and attach
+                                   (aliases: r, --resume / -r; Esc cancels)
   -p, --print [prompt]             headless prompt
       -a, --agent <id>             target agent (default: create a new BIU agent)
       -c, --continue               reuse the most recently active agent
@@ -67,6 +69,7 @@ Global options
   -w, --workspace <id>   workspace id (env BIU_WORKSPACE_ID)
       --profile <name>   use a saved profile for this command (env BIU_CLI_PROFILE)
       --json             machine-readable output
+  -r, --resume           with no command: open the agent picker (same as \`biu resume\`)
   -h, --help             show help
   -v, --version          show version
 
@@ -84,6 +87,7 @@ const COMMAND_ALIASES: Record<string, string> = {
   remove: 'delete',
   sessions: 'agents',
   chat: 'attach',
+  r: 'resume',
 }
 
 const KNOWN_COMMANDS = new Set([
@@ -97,6 +101,7 @@ const KNOWN_COMMANDS = new Set([
   'action',
   'agents',
   'attach',
+  'resume',
   'acp',
   'login',
   'logout',
@@ -122,6 +127,7 @@ export async function run(argv: string[], io: CliIO): Promise<number> {
   const rawCommand = args.positionals[0]
   const command = rawCommand ? (COMMAND_ALIASES[rawCommand] ?? rawCommand) : ''
   const promptFlag = flagString(args, 'print')
+  const resumeFlag = flagBool(args, 'resume')
 
   if (flagBool(args, 'version') || command === 'version') {
     writeLine(io.stdout, cliVersion())
@@ -154,8 +160,9 @@ export async function run(argv: string[], io: CliIO): Promise<number> {
     }
     switch (command) {
       case '':
+        if (resumeFlag) return await cmdResume(ctx, '', { version: cliVersion() })
         if (io.stdinIsPiped) return await cmdPrompt(ctx, '')
-        if (io.stdinIsTTY) return await cmdAttach(ctx)
+        if (io.stdinIsTTY) return await cmdAttach(ctx, undefined, { version: cliVersion() })
         io.stdout.write(HELP)
         return 0
       case 'ls':
@@ -177,7 +184,10 @@ export async function run(argv: string[], io: CliIO): Promise<number> {
       case 'agents':
         return await cmdAgents(ctx)
       case 'attach':
-        return await cmdAttach(ctx, args.positionals[1])
+        if (resumeFlag) return await cmdResume(ctx, args.positionals[1] ?? '', { version: cliVersion() })
+        return await cmdAttach(ctx, args.positionals[1], { version: cliVersion() })
+      case 'resume':
+        return await cmdResume(ctx, args.positionals.slice(1).join(' '), { version: cliVersion() })
       case 'acp':
         return await cmdAcp(ctx, cliVersion())
       case 'login':

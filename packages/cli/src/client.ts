@@ -71,6 +71,13 @@ export interface AgentSummary {
   [key: string]: unknown
 }
 
+export interface WorkspaceSummary {
+  id: string
+  name?: string
+  location?: 'device' | 'cloud'
+  [key: string]: unknown
+}
+
 export interface WsFrame {
   type: string
   payload?: unknown
@@ -258,6 +265,12 @@ export class BiuClient {
     return this.get<{ id?: string; name?: string; email?: string; [key: string]: unknown }>('/api/account/me')
   }
 
+  /** `GET /api/account/workspaces` — device + cloud workspaces visible to the signed-in account. */
+  async listWorkspaces(): Promise<WorkspaceSummary[]> {
+    const res = await this.get<{ workspaces?: WorkspaceSummary[] }>('/api/account/workspaces')
+    return Array.isArray(res?.workspaces) ? res.workspaces : []
+  }
+
   activeWorkspace() {
     return this.get<{ workspaceId?: string | null; location?: string }>('/api/account/active')
   }
@@ -311,13 +324,48 @@ export class BiuClient {
 
 export type FrameListener = (frame: WsFrame) => void
 
+export interface EventStreamConnectOptions {
+  /** Handshake timeout (default 8000ms). */
+  timeoutMs?: number
+  /** Re-open the socket after an unexpected close (default false). Never retries on 4401/4403. */
+  autoReconnect?: boolean
+  /** Max consecutive reconnect attempts before giving up (default Infinity). */
+  maxRetries?: number
+  /** First backoff delay (default 500ms); doubles each attempt. */
+  baseDelayMs?: number
+  /** Backoff ceiling (default 10000ms). */
+  maxDelayMs?: number
+}
+
+type HelloPayload = { workspaceId?: string; seq?: number }
+
+/** Handshake failure carrying the ws close code (when the server closed the socket). */
+class HandshakeError extends Error {
+  readonly closeCode?: number
+  constructor(message: string, closeCode?: number) {
+    super(message)
+    this.closeCode = closeCode
+  }
+}
+
+const FATAL_CLOSE_CODES = new Set([4401, 4403])
+
 /** A live `/ws` subscription. The host pushes `{ type, payload, ts, seq }` frames; `hello` arrives first. */
 export class EventStream {
   private socket: WebSocket | null = null
   private readonly listeners = new Set<FrameListener>()
   private closedByUser = false
   private readonly client: BiuClient
-  hello: { workspaceId?: string; seq?: number } | null = null
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private reconnectAttempt = 0
+  private opts: Required<Omit<EventStreamConnectOptions, 'autoReconnect'>> & { autoReconnect: boolean } = {
+    timeoutMs: 8_000,
+    autoReconnect: false,
+    maxRetries: Infinity,
+    baseDelayMs: 500,
+    maxDelayMs: 10_000,
+  }
+  hello: HelloPayload | null = null
 
   constructor(client: BiuClient) {
     this.client = client
@@ -334,18 +382,37 @@ export class EventStream {
     return this.socket?.readyState === WebSocket.OPEN
   }
 
-  async connect(timeoutMs = 8_000): Promise<{ workspaceId?: string; seq?: number }> {
+  private emit(frame: WsFrame) {
+    for (const listener of [...this.listeners]) listener(frame)
+  }
+
+  async connect(options?: number | EventStreamConnectOptions): Promise<HelloPayload> {
+    const given = typeof options === 'number' ? { timeoutMs: options } : (options ?? {})
+    this.opts = {
+      timeoutMs: given.timeoutMs ?? 8_000,
+      autoReconnect: given.autoReconnect ?? false,
+      maxRetries: given.maxRetries ?? Infinity,
+      baseDelayMs: given.baseDelayMs ?? 500,
+      maxDelayMs: given.maxDelayMs ?? 10_000,
+    }
+    this.closedByUser = false
+    return this.openSocket()
+  }
+
+  private async openSocket(): Promise<HelloPayload> {
     const target = await this.client.wsTarget()
+    if (this.closedByUser) throw new Error('event stream closed')
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(target.url, { headers: target.headers })
       this.socket = socket
       let settled = false
+      let established = false
       const timer = setTimeout(() => {
         if (settled) return
         settled = true
         socket.terminate()
-        reject(new Error(`timed out waiting for /ws hello from ${this.client.host}`))
-      }, timeoutMs)
+        reject(new HandshakeError(`timed out waiting for /ws hello from ${this.client.host}`))
+      }, this.opts.timeoutMs)
       timer.unref?.()
       socket.on('message', (data) => {
         let frame: WsFrame
@@ -357,11 +424,12 @@ export class EventStream {
         if (!frame || typeof frame.type !== 'string') return
         if (frame.type === 'hello' && !settled) {
           settled = true
+          established = true
           clearTimeout(timer)
-          this.hello = (frame.payload as { workspaceId?: string; seq?: number }) ?? {}
+          this.hello = (frame.payload as HelloPayload) ?? {}
           resolve(this.hello)
         }
-        for (const listener of [...this.listeners]) listener(frame)
+        this.emit(frame)
       })
       socket.on('error', (error) => {
         if (settled) return
@@ -374,18 +442,62 @@ export class EventStream {
         if (!settled) {
           settled = true
           const why = code === 4401 ? 'unauthorized (run `biu login`)' : code === 4403 ? 'workspace forbidden' : String(reason || code)
-          reject(new Error(`/ws closed during handshake: ${why}`))
+          reject(new HandshakeError(`/ws closed during handshake: ${why}`, code))
           return
         }
-        if (!this.closedByUser) {
-          for (const listener of [...this.listeners]) listener({ type: 'ws/closed', payload: { code, reason: String(reason) } })
-        }
+        if (!established || this.closedByUser || this.socket !== socket) return
+        this.handleUnexpectedClose(code, String(reason))
       })
     })
   }
 
+  private handleUnexpectedClose(code: number, reason: string) {
+    if (!this.opts.autoReconnect || FATAL_CLOSE_CODES.has(code)) {
+      this.emit({ type: 'ws/closed', payload: { code, reason } })
+      return
+    }
+    this.scheduleReconnect(code, reason)
+  }
+
+  private scheduleReconnect(code: number, reason: string) {
+    if (this.closedByUser) return
+    if (this.reconnectAttempt >= this.opts.maxRetries) {
+      this.emit({ type: 'ws/closed', payload: { code, reason } })
+      return
+    }
+    const attempt = ++this.reconnectAttempt
+    const delayMs = Math.min(this.opts.maxDelayMs, this.opts.baseDelayMs * 2 ** (attempt - 1))
+    this.emit({ type: 'ws/reconnecting', payload: { attempt, delayMs, code } })
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      void this.attemptReconnect(attempt, code, reason)
+    }, delayMs)
+  }
+
+  private async attemptReconnect(attempt: number, code: number, reason: string) {
+    if (this.closedByUser) return
+    try {
+      const hello = await this.openSocket()
+      if (this.closedByUser) return
+      this.reconnectAttempt = 0
+      this.emit({ type: 'ws/reconnected', payload: { attempt, hello } })
+    } catch (error) {
+      if (this.closedByUser) return
+      const closeCode = error instanceof HandshakeError ? error.closeCode : undefined
+      if (closeCode !== undefined && FATAL_CLOSE_CODES.has(closeCode)) {
+        this.emit({ type: 'ws/closed', payload: { code: closeCode, reason: error instanceof Error ? error.message : String(reason) } })
+        return
+      }
+      this.scheduleReconnect(closeCode ?? code, error instanceof Error ? error.message : reason)
+    }
+  }
+
   close() {
     this.closedByUser = true
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
     const socket = this.socket
     this.socket = null
     if (!socket) return

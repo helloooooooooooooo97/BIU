@@ -3,9 +3,11 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { compactPrompt } from './commands/agent.ts'
+import { PassThrough } from 'node:stream'
+import { agentPickerItems, compactPrompt, slashCompleter } from './commands/agent.ts'
 import { TurnTracker } from './events.ts'
 import { run } from './index.ts'
+import { palette } from './io.ts'
 import { createTestIO, startMockHost, type MockHost, type MockHostOptions } from './test-utils/mock-host.ts'
 
 let host: MockHost
@@ -190,6 +192,231 @@ describe('biu attach', () => {
     expect(host.find('POST', '/api/agents')[0]!.body).toEqual({ title: 'Fresh', runtime: 'native' })
     expect(host.find('POST', '/api/agents/agent-new-1/messages')[0]!.body).toEqual({ text: 'ping', wait: false })
     expect(res.out).toContain('(agent-new-1)')
+  })
+})
+
+async function until(predicate: () => boolean, timeoutMs = 4000) {
+  const start = Date.now()
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) throw new Error('timed out waiting for condition')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+/** Scripted (non-TTY) attach session whose stdin stays open so tests can type line by line. */
+function openSession(argv: string[]) {
+  const io = createTestIO({ homeDir: home, env: { BIU_HOST_URL: host.url } })
+  const done = run(argv, io)
+  return { io, done, type: (text: string) => io.stdinStream.write(text), end: () => io.stdinStream.end() }
+}
+
+/** Fake interactive terminal: stdin reports isTTY/setRawMode, stdout is an EventEmitter-capable stream. */
+function openTtySession(argv: string[]) {
+  const base = createTestIO({ homeDir: home, env: { BIU_HOST_URL: host.url, NO_COLOR: '1' } })
+  const stdin = Object.assign(base.stdinStream, {
+    isTTY: true,
+    isRaw: false,
+    setRawMode(mode: boolean) {
+      this.isRaw = mode
+      return this
+    },
+  })
+  let out = ''
+  let err = ''
+  const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24 })
+  stdout.on('data', (chunk: Buffer) => (out += chunk.toString()))
+  const io = { ...base, stdin, stdout, stderr: { write: (chunk: string) => ((err += chunk), true) }, stdinIsTTY: true, stdoutIsTTY: true }
+  const done = run(argv, io)
+  return { stdin, done, out: () => out, err: () => err, type: (text: string) => stdin.write(text) }
+}
+
+describe('biu attach (scripted slash commands)', () => {
+  it('/model shows and patches the agent model', async () => {
+    await setup()
+    const res = await cli(['attach', 'agent-old'], { stdin: '/model\n/model deepseek-chat\n/exit\n' })
+    expect(res.code).toBe(0)
+    expect(res.out).toMatch(/model\s+\(default\)/)
+    expect(res.out).toMatch(/model\s+deepseek-chat/)
+    expect(host.find('PATCH', '/api/agents/agent-old/config')[0]!.body).toEqual({ model: 'deepseek-chat' })
+  })
+
+  it('/thought and /expand report when nothing is collapsed yet, then print the last tool output', async () => {
+    await setup()
+    const session = openSession(['attach', 'agent-old'])
+    await until(() => session.io.out().includes('/help for commands'))
+    session.type('/thought\n/expand\n')
+    await until(() => session.io.out().includes('(no collapsed thought yet)') && session.io.out().includes('(nothing to expand yet)'))
+    session.type('count pages\n')
+    await until(() => session.io.out().includes('Done: 3 pages.'))
+    session.type('/expand\n')
+    await until(() => session.io.out().includes('  - a'))
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+    expect(session.io.out()).toMatch(/⏺ db_list\n\s+3 records/)
+  })
+
+  it('prints a command menu for a bare `/`', async () => {
+    await setup()
+    const res = await cli(['attach', 'agent-old'], { stdin: '/\n/exit\n' })
+    expect(res.out).toContain('/switch [id]')
+    expect(res.out).toContain('/thought')
+    expect(host.find('POST', '/api/agents/agent-old/messages')).toHaveLength(0)
+  })
+
+  it('keeps the old agent when /switch targets an unknown id', async () => {
+    await setup()
+    host.route('GET /api/agents/missing', () => ({ status: 404, body: { error: 'not found' } }))
+    const session = openSession(['attach', 'agent-old'])
+    await until(() => session.io.out().includes('/help for commands'))
+    session.type('/switch missing\n')
+    await until(() => session.io.err().includes('error:'))
+    session.type('/status\n')
+    await until(() => /agent\s+agent-old/.test(session.io.out()))
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+  })
+
+  it('marks messages typed in the Web UI with [Web]', async () => {
+    await setup()
+    const session = openSession(['attach', 'agent-old'])
+    await until(() => session.io.out().includes('/help for commands'))
+    await until(() => host.sockets.size > 0)
+    host.emitEvent('agent-old', { type: 'user/message', text: 'typed in browser', kind: 'wake' })
+    await until(() => session.io.out().includes('[Web] typed in browser'))
+    session.end()
+    expect(await session.done).toBe(0)
+  })
+})
+
+describe('slash completion and picker rows', () => {
+  it('completes slash commands on the first word only', () => {
+    expect(slashCompleter('/mo')[0]).toEqual(['/model'])
+    expect(slashCompleter('/s')[0]).toEqual(['/status', '/switch'])
+    expect(slashCompleter('/')[0]).toContain('/resume')
+    expect(slashCompleter('/model x')[0]).toEqual([])
+    expect(slashCompleter('hello')[0]).toEqual([])
+  })
+
+  it('builds picker rows with status dot, title, engine, relative time and id', () => {
+    const rows = agentPickerItems(
+      [
+        { id: 'a-old', title: 'Old', updatedAt: 1_000 },
+        { id: 'a-new', title: 'Busy one', busy: true, lastMessageAt: 9_000_000, runtime: 'acp', acp: { preset: 'claude' } },
+      ],
+      'a-old',
+      palette({ stdoutIsTTY: false, env: {} }),
+      9_000_000 + 5 * 60_000,
+    )
+    expect(rows.map((row) => row.value)).toEqual(['a-new', 'a-old'])
+    expect(rows[0]).toMatchObject({ label: 'Busy one', marker: '●', detail: 'claude · 5m ago · a-new' })
+    expect(rows[1]!.label).toBe('Old (current)')
+    expect(rows[1]!.marker).toBe('○')
+  })
+})
+
+describe('biu resume', () => {
+  it('attaches directly when the argument is an exact agent id', async () => {
+    await setup()
+    const res = await cli(['resume', 'agent-old'], { stdin: '/exit\n' })
+    expect(res.code).toBe(0)
+    expect(res.out).toContain('(agent-old)')
+  })
+
+  it('accepts the `r` alias and a unique fuzzy query without a TTY', async () => {
+    await setup()
+    const res = await cli(['r', 'Old agent'], { stdin: '/exit\n' })
+    expect(res.code).toBe(0)
+    expect(res.out).toContain('(agent-old)')
+  })
+
+  it('fails cleanly without a terminal when the choice is ambiguous', async () => {
+    await setup()
+    const res = await cli(['resume'], { piped: false })
+    expect(res.code).toBe(2)
+    expect(res.err).toContain('resume needs an interactive terminal')
+    expect(res.err).toContain('agent-recent')
+    const missing = await cli(['resume', 'zzzz'])
+    expect(missing.code).toBe(2)
+    expect(missing.err).toContain('no match for "zzzz"')
+  })
+
+  it('is advertised in --help and parsed as --resume flag', async () => {
+    await setup()
+    const res = await cli(['--help'])
+    expect(res.out).toContain('resume [query|agentId]')
+    const attached = await cli(['attach', '--resume', 'agent-old'], { stdin: '/exit\n' })
+    expect(attached.code).toBe(0)
+    expect(attached.out).toContain('(agent-old)')
+    const bare = await cli(['-r'], { piped: false })
+    expect(bare.code).toBe(2) // no TTY → the picker cannot open
+    expect(bare.err).toContain('resume needs an interactive terminal')
+  })
+})
+
+describe('biu attach (interactive terminal)', () => {
+  it('renders the welcome card and survives a dropped /ws with a reconnect notice', async () => {
+    await setup()
+    const session = openTtySession(['attach', 'agent-old'])
+    await until(() => session.out().includes('Esc interrupt'))
+    expect(session.out()).toContain('╭─ BIU CLI v')
+    expect(session.out()).toContain('Old agent')
+    await until(() => host.sockets.size === 1)
+    for (const socket of host.sockets) socket.terminate()
+    await until(() => session.err().includes('reconnecting'))
+    expect(session.err()).toContain('connection to BIU host lost')
+    await until(() => session.err().includes('✓ reconnected'), 6000)
+    expect(session.err()).not.toContain('lost connection to BIU host')
+    expect(host.wsConnections.length).toBeGreaterThanOrEqual(2)
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+  })
+
+  it('Ctrl+C is two-stage: hint first, exit on the second press', async () => {
+    await setup()
+    const session = openTtySession(['attach', 'agent-old'])
+    await until(() => session.out().includes('Esc interrupt'))
+    session.type('half typed')
+    session.type('\x03') // clears the line
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(session.out()).not.toContain('(press Ctrl+C again to exit)')
+    session.type('\x03')
+    await until(() => session.out().includes('(press Ctrl+C again to exit)'))
+    session.type('\x03')
+    expect(await session.done).toBe(0)
+    expect(session.stdin.isRaw).toBe(false)
+  })
+
+  it('/switch opens the fuzzy picker and attaches to the chosen agent', async () => {
+    await setup()
+    const session = openTtySession(['attach', 'agent-recent'])
+    await until(() => session.out().includes('Esc interrupt'))
+    session.type('/switch\n')
+    await until(() => session.out().includes('Switch session'))
+    session.type('old') // filter to "Old agent"
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    session.type('\r')
+    await until(() => session.out().includes('(agent-old)'))
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+    expect(session.stdin.isRaw).toBe(false)
+  })
+
+  it('Esc interrupts a running turn', async () => {
+    await setup({
+      script: (_agentId, text) => [
+        { event: { type: 'user/message', text, kind: 'wake' } },
+        { delayMs: 2000, event: { type: 'turn/end', turn: 1, reason: 'complete' } },
+      ],
+    })
+    const session = openTtySession(['attach', 'agent-old'])
+    await until(() => session.out().includes('Esc interrupt'))
+    session.type('long task\n')
+    await until(() => host.find('POST', '/api/agents/agent-old/messages').length === 1)
+    session.type('\x1b')
+    await until(() => host.find('POST', '/api/agents/agent-old/cancel').length === 1)
+    await until(() => session.out().includes('(turn ended: cancelled)'))
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
   })
 })
 

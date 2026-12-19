@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline'
 import { ArgError, flagBool, flagInt, flagString } from '../args.ts'
-import { EventStream } from '../client.ts'
+import { EventStream, type AgentSummary } from '../client.ts'
 import {
   formatTable,
   printJson,
@@ -13,8 +13,9 @@ import {
   sessionEventFromFrame,
   TurnTracker,
   type SessionEvent,
+  type TurnUpdate,
 } from '../events.ts'
-import { readAll, writeLine } from '../io.ts'
+import { readAll, writeLine, type CliWritable, type Palette } from '../io.ts'
 import {
   historyUpdates,
   mostRecentAgentId,
@@ -23,6 +24,8 @@ import {
   titleFromPrompt,
   TurnRenderer,
 } from '../session.ts'
+import { renderSessionCard } from '../tui/card.ts'
+import { filterItems, interactiveSelect, type PickerItem } from '../tui/picker.ts'
 
 export const OUTPUT_FORMATS = ['text', 'json', 'stream-json'] as const
 export type OutputFormat = (typeof OUTPUT_FORMATS)[number]
@@ -144,30 +147,136 @@ export async function cmdPrompt(ctx: CommandContext, inlinePrompt: string): Prom
   return isFailureReason(reason) ? 1 : 0
 }
 
-const ATTACH_HELP = [
-  '/status            show agent status',
-  '/compact [focus]   ask the agent to compact its context',
-  '/clear             clear the screen',
-  '/new               start a fresh BIU agent and attach to it',
-  '/agents            list agents',
-  '/switch <id>       attach to another agent',
-  '/cancel            stop the running turn',
-  '/exit              leave (also Ctrl+D)',
+/** Slash commands of the attach REPL: [usage, description]. The first word of `usage` is the command name. */
+export const SLASH_COMMANDS: ReadonlyArray<readonly [string, string]> = [
+  ['/help', 'show this help'],
+  ['/status', 'show agent status'],
+  ['/compact [focus]', 'ask the agent to compact its context'],
+  ['/clear', 'clear the screen'],
+  ['/new [title]', 'start a fresh BIU agent and attach to it'],
+  ['/agents', 'list agents'],
+  ['/switch [id]', 'attach to another agent (no id: interactive picker)'],
+  ['/resume [query]', 'pick a recent agent with the fuzzy picker'],
+  ['/model [name]', 'show or set the agent model'],
+  ['/thought', 'print the last collapsed thought (Ctrl+O)'],
+  ['/expand', 'print the last collapsed thought / tool output (Ctrl+O)'],
+  ['/cancel', 'stop the running turn (Esc)'],
+  ['/exit', 'leave (also Ctrl+D, Ctrl+C twice)'],
 ]
 
+const ATTACH_HELP = SLASH_COMMANDS.map(([usage, description]) => `${usage.padEnd(18)} ${description}`)
+
+const SLASH_NAMES = SLASH_COMMANDS.map(([usage]) => usage.split(' ')[0]!)
+
+/** Readline completer for slash commands (first word only). */
+export function slashCompleter(line: string): [string[], string] {
+  if (!line.startsWith('/') || /\s/.test(line)) return [[], line]
+  const hits = SLASH_NAMES.filter((name) => name.startsWith(line))
+  return [hits.length ? hits : SLASH_NAMES, line]
+}
+
+const MAX_EXPAND_LINES = 120
+const DOUBLE_CTRL_C_MS = 1500
+
+function engineOf(agent: { runtime?: unknown; acp?: unknown }): string {
+  return agent.runtime === 'acp' ? String((agent.acp as { preset?: string } | undefined)?.preset ?? 'acp') : 'biu'
+}
+
+/** Picker rows for `biu resume` / `/switch`: status dot, title, engine · relative time · id. */
+export function agentPickerItems(agents: AgentSummary[], currentId: string, pal: Palette, now = Date.now()): Array<PickerItem<string>> {
+  return sortAgentsByRecent(agents).map((agent) => {
+    const when = relativeTime(agent.lastMessageAt ?? agent.updatedAt, now)
+    const parts = [engineOf(agent), when, agent.id].filter(Boolean)
+    const current = agent.id === currentId ? ' (current)' : ''
+    return {
+      value: agent.id,
+      label: `${String(agent.title ?? '').trim() || 'Untitled'}${current}`,
+      detail: parts.join(' · '),
+      marker: agent.busy ? pal.yellow('●') : pal.dim('○'),
+    }
+  })
+}
+
+export interface AttachOptions {
+  /** CLI version shown in the welcome card. */
+  version?: string
+}
+
+/** `biu resume [query|agentId]`: fuzzy-pick a recent agent (TTY) and attach to it. */
+export async function cmdResume(ctx: CommandContext, query = '', options: AttachOptions = {}): Promise<number> {
+  const { io, client, pal } = ctx
+  const target = query.trim()
+  const agents = sortAgentsByRecent(await client.listAgents())
+  const exact = target ? agents.find((agent) => agent.id === target) : undefined
+  if (exact) return cmdAttach(ctx, exact.id, options)
+  if (!agents.length) {
+    writeLine(io.stderr, pal.dim('(no agents yet — starting a new session)'))
+    return cmdAttach(ctx, undefined, options)
+  }
+  const items = agentPickerItems(agents, '', pal)
+  const interactive = io.stdinIsTTY && io.stdoutIsTTY
+  if (!interactive) {
+    const matches = target ? filterItems(items, target) : []
+    if (matches.length === 1) return cmdAttach(ctx, matches[0]!.value, options)
+    writeLine(io.stderr, `biu: resume needs an interactive terminal${target ? ` (${matches.length ? 'ambiguous' : 'no'} match for "${target}")` : ''}; use \`biu attach <agentId>\``)
+    for (const line of formatTable(agents.slice(0, 20).map((agent) => [agent.id, String(agent.title ?? '')]), ['ID', 'TITLE'], pal)) writeLine(io.stderr, line)
+    return 2
+  }
+  const picked = await interactiveSelect({ title: 'Resume a session', items, stdin: io.stdin, stdout: io.stdout, pal, initialQuery: target })
+  if (!picked) {
+    writeLine(io.stderr, pal.dim('(cancelled)'))
+    return 0
+  }
+  return cmdAttach(ctx, picked, options)
+}
+
 /** `biu attach [agentId]`: interactive REPL bound to a live BIU agent over `/ws`. */
-export async function cmdAttach(ctx: CommandContext, agentIdArg?: string): Promise<number> {
+export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, options: AttachOptions = {}): Promise<number> {
   const { io, client, pal } = ctx
   let agentId = agentIdArg || flagString(ctx.args, 'agent') || (await mostRecentAgentId(client))
   if (!agentId) agentId = (await client.createAgent({ title: 'BIU CLI', runtime: 'native' })).id
   const turns = flagInt(ctx.args, 'turns') ?? 3
   const interactive = io.stdinIsTTY && io.stdoutIsTTY
-  const renderer = new TurnRenderer(io.stdout, pal)
+  const renderer = new TurnRenderer(io.stdout, pal, { tty: interactive, collapseReasoning: interactive, renderMarkdown: interactive })
+  const columns = () => Number((io.stdout as { columns?: number }).columns) || 80
 
-  const printHeader = async () => {
-    const detail = await client.getAgent(agentId, { turns })
-    const title = String((detail.config as { title?: unknown } | undefined)?.title ?? detail.title ?? '')
-    writeLine(io.stdout, `${pal.bold('BIU CLI')} ${pal.dim('·')} ${title || agentId} ${pal.dim(`(${agentId}) · ${client.host}`)}`)
+  type AgentDetail = Awaited<ReturnType<typeof client.getAgent>>
+  let currentDetail: AgentDetail | null = null
+
+  const printBanner = (detail: AgentDetail) => {
+    const config = (detail.config ?? {}) as { title?: unknown; model?: unknown; reasoningEffort?: unknown; effort?: unknown }
+    const title = String(config.title ?? detail.title ?? '')
+    if (!interactive) {
+      writeLine(io.stdout, `${pal.bold('BIU CLI')} ${pal.dim('·')} ${title || agentId} ${pal.dim(`(${agentId}) · ${client.host}`)}`)
+      return
+    }
+    const effort = config.reasoningEffort ?? config.effort
+    writeLine(
+      io.stdout,
+      renderSessionCard(
+        {
+          version: options.version ?? '0.0.0',
+          title,
+          agentId,
+          host: client.host,
+          workspaceId: client.workspaceId || undefined,
+          model: typeof config.model === 'string' ? config.model : undefined,
+          effort: typeof effort === 'string' ? effort : undefined,
+          engine: engineOf(detail as { runtime?: unknown; acp?: unknown }),
+          projectPath: detail.project?.path,
+          busy: Boolean(detail.busy),
+          width: Math.min(80, Math.max(40, columns())),
+        },
+        pal,
+      ),
+    )
+  }
+
+  const printHeader = async (id = agentId) => {
+    const detail = await client.getAgent(id, { turns })
+    agentId = id
+    currentDetail = detail
+    printBanner(detail)
     const history = historyUpdates(Array.isArray(detail.events) ? detail.events : [])
     if (history.length) {
       writeLine(io.stdout, pal.dim('─── recent turns ───'))
@@ -179,7 +288,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string): Promi
       writeLine(io.stdout, pal.dim('────────────────────'))
     }
     if (detail.busy) writeLine(io.stdout, pal.yellow('(agent is running a turn…)'))
-    writeLine(io.stdout, pal.dim('Type a message and press Enter. /help for commands, /exit to quit.'))
+    if (!interactive) writeLine(io.stdout, pal.dim('Type a message and press Enter. /help for commands, /exit to quit.'))
     return detail
   }
 
@@ -187,7 +296,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string): Promi
   let busy = Boolean(detail.busy)
 
   const stream = new EventStream(client)
-  await stream.connect()
+  await stream.connect({ autoReconnect: interactive })
 
   // Live rendering of everything this agent does (including turns started from the web UI).
   let liveTracker = new TurnTracker({ gate: false })
@@ -195,11 +304,57 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string): Promi
   const waiters = new Set<{ tracker: TurnTracker; resolve: () => void }>()
   const outstanding: Array<Promise<void>> = []
   let rl: ReturnType<typeof createInterface> | null = null
+  let lastExpandable: 'thought' | 'tool' | null = null
   const reprompt = () => {
     if (interactive && rl) rl.prompt(true)
   }
+  /** Print lines above the (idle) prompt without leaving it garbled. */
+  const printAbovePrompt = (lines: string[], out: CliWritable = io.stdout) => {
+    renderer.stopSpinner()
+    if (interactive) out.write('\r\x1b[2K')
+    for (const line of lines) writeLine(out, line)
+    if (!busy) reprompt()
+  }
+
+  const renderUpdate = (update: TurnUpdate) => {
+    if (update.kind === 'text' && update.channel === 'reasoning') lastExpandable = 'thought'
+    else if (update.kind === 'tool_result') lastExpandable = 'tool'
+    renderer.render(update)
+  }
+
+  const releaseWaiters = () => {
+    for (const waiter of [...waiters]) {
+      if (waiter.tracker.started) {
+        waiters.delete(waiter)
+        waiter.resolve()
+      }
+    }
+  }
 
   stream.on((frame) => {
+    if (frame.type === 'ws/reconnecting') {
+      const { attempt, delayMs } = (frame.payload ?? {}) as { attempt?: number; delayMs?: number }
+      renderer.breakLine()
+      printAbovePrompt([pal.dim(`⟳ connection to BIU host lost — reconnecting (attempt ${attempt ?? '?'}, in ${((delayMs ?? 0) / 1000).toFixed(1)}s)…`)], io.stderr)
+      return
+    }
+    if (frame.type === 'ws/reconnected') {
+      renderer.breakLine()
+      printAbovePrompt([pal.dim('✓ reconnected to BIU host')], io.stderr)
+      // Frames may have been missed while offline: re-sync the busy flag so waiters / the prompt cannot hang.
+      void client
+        .getAgent(agentId, { turns: 0 })
+        .then((fresh) => {
+          busy = Boolean(fresh.busy)
+          if (!busy) {
+            liveTracker = new TurnTracker({ gate: false })
+            releaseWaiters()
+            reprompt()
+          }
+        })
+        .catch(() => undefined)
+      return
+    }
     if (frame.type === 'ws/closed') {
       renderer.breakLine()
       writeLine(io.stderr, pal.red('lost connection to BIU host'))
@@ -211,14 +366,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string): Promi
     const status = agentStatusFromFrame(frame)
     if (status && status.agentId === agentId) {
       busy = status.status !== 'idle'
-      if (!busy) {
-        for (const waiter of [...waiters]) {
-          if (waiter.tracker.started) {
-            waiters.delete(waiter)
-            waiter.resolve()
-          }
-        }
-      }
+      if (!busy) releaseWaiters()
       return
     }
     const parsed = sessionEventFromFrame(frame)
@@ -237,8 +385,11 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string): Promi
           echoed.splice(index, 1)
           continue
         }
+        // Not typed here: the message came from the Web UI (or another client) — make the sync visible.
+        renderer.renderUser(update.text, 'web')
+        continue
       }
-      renderer.render(update)
+      renderUpdate(update)
       if (update.kind === 'turn_end') {
         liveTracker = new TurnTracker({ gate: false })
         reprompt()
@@ -262,16 +413,62 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string): Promi
     } catch (error) {
       waiters.delete(waiter)
       waiter.resolve()
+      echoed.pop()
+      busy = wasBusy
       throw error
     }
   }
 
   const switchTo = async (nextId: string) => {
-    agentId = nextId
-    liveTracker = new TurnTracker({ gate: false })
+    const previous = agentId
     renderer.breakLine()
-    const next = await printHeader()
-    busy = Boolean(next.busy)
+    const prevTracker = liveTracker
+    liveTracker = new TurnTracker({ gate: false })
+    try {
+      const next = await printHeader(nextId)
+      busy = Boolean(next.busy)
+      lastExpandable = null
+    } catch (error) {
+      agentId = previous
+      liveTracker = prevTracker
+      throw error
+    }
+  }
+
+  const pickAgent = async (query: string) => {
+    const agents = await client.listAgents()
+    if (!agents.length) {
+      writeLine(io.stdout, pal.dim('(no agents)'))
+      return
+    }
+    const items = agentPickerItems(agents, agentId, pal)
+    const picked = await interactiveSelect({ title: 'Switch session', items, stdin: io.stdin, stdout: io.stdout, pal, initialQuery: query })
+    if (!picked) return
+    if (picked === agentId) {
+      writeLine(io.stdout, pal.dim('(already attached to this agent)'))
+      return
+    }
+    await switchTo(picked)
+  }
+
+  const showThought = () => {
+    const thought = renderer.getLastThought()
+    if (!thought) return [pal.dim('(no collapsed thought yet)')]
+    return [pal.dim('✻ Thought'), ...thought.split('\n').map((line) => pal.dim(`  ${line}`))]
+  }
+  const showToolDetail = () => {
+    const tool = renderer.getLastToolDetail()
+    if (!tool) return [pal.dim('(no tool output yet)')]
+    const lines = tool.detail.replace(/\s+$/, '').split('\n')
+    const shown = lines.slice(0, MAX_EXPAND_LINES).map((line) => `  ${pal.dim(line)}`)
+    if (lines.length > MAX_EXPAND_LINES) shown.push(pal.dim(`  … +${lines.length - MAX_EXPAND_LINES} more lines`))
+    return [`${pal.magenta('⏺')} ${pal.bold(tool.name)}`, ...shown]
+  }
+  const expandLines = (): string[] => {
+    if (lastExpandable === 'tool') return showToolDetail()
+    if (lastExpandable === 'thought') return showThought()
+    const thought = renderer.getLastThought()
+    return thought ? showThought() : renderer.getLastToolDetail() ? showToolDetail() : [pal.dim('(nothing to expand yet)')]
   }
 
   const pending: Array<Promise<void>> = []
@@ -279,6 +476,10 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string): Promi
   const handleLine = async (line: string) => {
     const input = line.trim()
     if (!input) return
+    if (input === '/') {
+      for (const helpLine of ATTACH_HELP) writeLine(io.stdout, pal.dim(helpLine))
+      return
+    }
     if (input.startsWith('/')) {
       const [command = '', ...rest] = input.split(/\s+/)
       const argText = rest.join(' ')
@@ -293,7 +494,8 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string): Promi
           return
         case '/clear':
           if (io.stdoutIsTTY) io.stdout.write('\x1b[2J\x1b[3J\x1b[H')
-          writeLine(io.stdout, `${pal.bold('BIU CLI')} ${pal.dim('·')} ${agentId} ${pal.dim(`· ${client.host}`)}`)
+          if (interactive && currentDetail) printBanner({ ...currentDetail, busy })
+          else writeLine(io.stdout, `${pal.bold('BIU CLI')} ${pal.dim('·')} ${agentId} ${pal.dim(`· ${client.host}`)}`)
           return
         case '/status': {
           const agents = await client.listAgents()
@@ -326,11 +528,35 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string): Promi
           return
         }
         case '/switch':
-          if (!argText) {
-            writeLine(io.stdout, pal.yellow('usage: /switch <agentId>'))
+        case '/resume':
+          if (command === '/switch' && argText) {
+            await switchTo(argText)
             return
           }
-          await switchTo(argText)
+          if (!interactive) {
+            if (argText) await switchTo(argText)
+            else writeLine(io.stdout, pal.yellow(`usage: ${command} <agentId>`))
+            return
+          }
+          await pickAgent(argText)
+          return
+        case '/model': {
+          if (!argText) {
+            const fresh = await client.getAgent(agentId, { turns: 0 })
+            const model = (fresh.config as { model?: unknown } | undefined)?.model
+            writeLine(io.stdout, `${pal.dim('model    ')} ${typeof model === 'string' && model ? model : pal.dim('(default)')}`)
+            return
+          }
+          await client.patchAgentConfig(agentId, { model: argText })
+          if (currentDetail) currentDetail = { ...currentDetail, config: { ...(currentDetail.config ?? {}), model: argText } }
+          writeLine(io.stdout, `${pal.dim('model    ')} ${pal.green(argText)}`)
+          return
+        }
+        case '/thought':
+          for (const out of showThought()) writeLine(io.stdout, out)
+          return
+        case '/expand':
+          for (const out of expandLines()) writeLine(io.stdout, out)
           return
         default:
           break // unknown slash text goes to the agent as-is
@@ -344,6 +570,8 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string): Promi
       input: io.stdin,
       output: interactive ? (io.stdout as NodeJS.WritableStream) : undefined,
       terminal: interactive,
+      completer: interactive ? slashCompleter : undefined,
+      escapeCodeTimeout: 50,
     })
     rl.setPrompt(pal.cyan('› '))
     reprompt()
@@ -359,19 +587,57 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string): Promi
           return task.then(() => undefined)
         })
         .then(() => {
-          if (!closing) reprompt()
+          // While a turn streams, the prompt returns on `turn/end` instead of fighting the output.
+          if (!closing && !(interactive && busy)) reprompt()
         })
     })
-    rl.on('SIGINT', () => {
-      if (busy) {
-        writeLine(io.stdout, pal.yellow('\ncancelling…'))
-        void client.cancelAgent(agentId).catch(() => undefined)
-      } else {
-        closing = true
-        rl?.close()
+
+    let disposeInterrupt: (() => void) | undefined
+    let removeKeys: (() => void) | undefined
+    if (interactive) {
+      let armedAt = 0
+      rl.on('SIGINT', () => {
+        const active = rl!
+        if (active.line.length > 0) {
+          armedAt = 0
+          // Clear the pending input (readline exposes no public "kill line" call).
+          const editable = active as unknown as { line: string; cursor: number }
+          editable.line = ''
+          editable.cursor = 0
+          active.prompt(true)
+          return
+        }
+        if (busy) {
+          armedAt = 0
+          printAbovePrompt([pal.yellow('cancelling… (Ctrl+C again to exit)')])
+          armedAt = Date.now()
+          void client.cancelAgent(agentId).catch(() => undefined)
+          return
+        }
+        if (armedAt && Date.now() - armedAt < DOUBLE_CTRL_C_MS) {
+          closing = true
+          active.close()
+          return
+        }
+        armedAt = Date.now()
+        printAbovePrompt([pal.dim('(press Ctrl+C again to exit)')])
+      })
+      const onKeypress = (_str: string | undefined, key: { name?: string; ctrl?: boolean; meta?: boolean } | undefined) => {
+        if (!key) return
+        // A lone Esc arrives as `{ name: 'escape', meta: true }` in Node's keypress decoder.
+        if (key.name === 'escape' && !key.ctrl) {
+          if (!busy) return
+          printAbovePrompt([pal.yellow('interrupting…')])
+          void client.cancelAgent(agentId).catch(() => undefined)
+          return
+        }
+        if (key.ctrl && key.name === 'o') printAbovePrompt(expandLines())
       }
-    })
-    const disposeInterrupt = interactive ? undefined : io.onInterrupt?.(() => rl?.close())
+      io.stdin.on('keypress', onKeypress)
+      removeKeys = () => io.stdin.removeListener('keypress', onKeypress)
+    } else {
+      disposeInterrupt = io.onInterrupt?.(() => rl?.close())
+    }
     rl.on('close', () => {
       // Drain queued lines and any turn we started (EOF on piped stdin waits for the reply).
       void chain
@@ -380,6 +646,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string): Promi
           if (!closing) await Promise.all(outstanding)
         })
         .finally(() => {
+          removeKeys?.()
           disposeInterrupt?.()
           renderer.breakLine()
           stream.close()
