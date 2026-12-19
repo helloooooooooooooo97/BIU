@@ -1,11 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowPathIcon,
   ChevronDownIcon,
   CommandLineIcon,
-  DocumentTextIcon,
   PlusIcon,
-  TrashIcon,
 } from '@heroicons/react/16/solid'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { useT } from '@biu/public-i18n/react'
@@ -22,9 +19,6 @@ export interface TerminalToolbarProps {
   state: TerminalConnectionState
   exitCode?: number
   onRename: (nextTitle: string) => void
-  onInjectContext?: () => void
-  onClear: () => void
-  onRestart: () => void
 }
 
 function formatCompactCwd(cwd?: string): string {
@@ -43,9 +37,6 @@ export function TerminalToolbar({
   state,
   exitCode,
   onRename,
-  onInjectContext,
-  onClear,
-  onRestart,
 }: TerminalToolbarProps) {
   const t = useT('terminal')
   const [editing, setEditing] = useState(false)
@@ -172,17 +163,6 @@ export function TerminalToolbar({
       </div>
 
       <div className="biu-terminal-toolbar-right">
-        <button
-          type="button"
-          className="biu-terminal-action-btn"
-          data-testid="terminal-inject-context"
-          title={t('toolbar.injectContextTitle')}
-          onClick={() => onInjectContext?.()}
-        >
-          <DocumentTextIcon className="size-3.5 shrink-0" aria-hidden />
-          <span>{t('toolbar.injectContext')}</span>
-        </button>
-
         <div className="biu-terminal-cli-menu-wrap" ref={menuWrapRef}>
           <button
             type="button"
@@ -234,28 +214,6 @@ export function TerminalToolbar({
           onClick={() => emitAppEvent('biu:open-terminal-tab', { mode: 'shell', cwd })}
         >
           <PlusIcon className="size-4" aria-hidden />
-        </button>
-
-        <button
-          type="button"
-          className="chat-view-header-expand"
-          data-testid="terminal-clear-btn"
-          title={t('toolbar.clear')}
-          aria-label={t('toolbar.clear')}
-          onClick={onClear}
-        >
-          <TrashIcon className="size-4" aria-hidden />
-        </button>
-
-        <button
-          type="button"
-          className="chat-view-header-expand"
-          data-testid="terminal-restart-btn"
-          title={t('toolbar.restart')}
-          aria-label={t('toolbar.restart')}
-          onClick={onRestart}
-        >
-          <ArrowPathIcon className="size-4" aria-hidden />
         </button>
       </div>
     </div>
