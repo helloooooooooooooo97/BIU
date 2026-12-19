@@ -1,7 +1,7 @@
 import { Service, type Context } from 'cordis'
 import type { LlmConfig } from '@biu/host-llm'
 import type { AgentHandle, AgentSendOptions, AgentTurn, ClaimedInput } from '@biu/types/agent-loop'
-import type { SessionGoal } from '@biu/types/session'
+import type { InboxKind, SessionGoal } from '@biu/types/session'
 import { currentAgentId } from '../session-scope.ts'
 import { isVisionArtifactUrl } from '../artifacts.ts'
 import { getSessionsEnvConfig } from '@biu/host-runtime'
@@ -30,7 +30,7 @@ export type { AgentTurn, AgentSendOptions, AgentHandle, LlmConfig }
 
 export type InboxRow = {
   id: string
-  kind: 'wake' | 'inject'
+  kind: InboxKind
   text: string
 }
 
@@ -336,6 +336,14 @@ export class AgentsService extends Service {
       workspaceId: currentRequestWorkspaceId().trim() || tenant?.workspaceId || undefined,
     }
 
+    /** 回合进行中由 AgentLoop 在步与步之间调用：原子领走 steer（及无 wake 排队时的 inject），不打断回合。 */
+    const drainMidTurn = (): ClaimedInput[] => {
+      if (live.disposed || live.abort.signal.aborted) return []
+      const drained = drainMidTurnItems(live.inbox)
+      if (drained.length) this.emitInbox(id)
+      return drained
+    }
+
     const kick = async (): Promise<AgentTurn> => {
       let last: AgentTurn = { text: '', steps: [] }
       while (true) {
@@ -379,7 +387,9 @@ export class AgentsService extends Service {
             .find((val): val is string => Boolean(val))
           const effectiveWsId = live.workspaceId || this.resolveAgentTenant(id, live).workspaceId || ''
           const runLoop = () =>
-            this.ctx.agentLoop.create(this.resolveLlm(id), id, live.abort.signal).run(claimed)
+            this.ctx.agentLoop
+              .create(this.resolveLlm(id), id, live.abort.signal)
+              .run(claimed, { drainMidTurn })
           const runTracedLoop = () => {
             const obs = getObservabilityPort(this.ctx)
             if (typeof obs?.runWithTrace === 'function' && obs.currentTrace?.()?.kind !== 'agent') {
@@ -447,6 +457,10 @@ export class AgentsService extends Service {
             if (live.restartWhenIdle) {
               live.restartWhenIdle = false
               if (live.inbox.some((item) => item.kind === 'wake')) startKick(false)
+            } else if (!live.abort.signal.aborted && promoteStrandedSteer(live.inbox)) {
+              // 回合尾声才到的 steer 没人在步间领走：升级成 wake 立刻续跑，避免卡在 inbox。
+              this.emitInbox(id)
+              startKick(false)
             } else if (live.inbox.length === 0 && this.lives.size > maxLiveAgents()) {
               this.trimIdleToCapacity(maxLiveAgents())
             }
@@ -465,6 +479,44 @@ export class AgentsService extends Service {
         }
         throw error
       })
+    }
+
+    const queueSideInput = (kind: 'inject' | 'steer', text: string, opts?: AgentSendOptions) => {
+      if (live.disposed) return
+      this.touchLive(id, live)
+      const trimmed = text.trim()
+      const images = sanitizeImages(opts?.images)
+      if (!trimmed && !images?.length) return
+      const extraTools = sanitizeExtraTools(opts?.extraTools)
+      const resolvedLocale =
+        normalizePromptLocale(opts?.locale) ??
+        normalizePromptLocale((opts?.liveContext as ({ locale?: string | null } | undefined))?.locale) ??
+        currentPromptLocale()
+      if (resolvedLocale) live.lastLocale = resolvedLocale
+      const traceOpts = opts as
+        | (AgentSendOptions & { parentTraceId?: string; clientRoute?: string })
+        | undefined
+      const callerTrace = getObservabilityPort(this.ctx)?.currentTrace?.()
+      const parentTraceId =
+        traceOpts?.parentTraceId ||
+        (callerTrace?.kind === 'agent'
+          ? callerTrace.parentTraceId || callerTrace.traceId
+          : callerTrace?.traceId) ||
+        undefined
+      const clientRoute = traceOpts?.clientRoute || callerTrace?.clientRoute || undefined
+      pushInboxItem(live, {
+        kind,
+        text: trimmed || '（图片）',
+        id: nextInboxId(),
+        ...(extraTools.length ? { extraTools } : {}),
+        ...(opts?.sender ? { sender: opts.sender } : {}),
+        ...(images ? { images } : {}),
+        ...(opts?.liveContext ? { liveContext: opts.liveContext } : {}),
+        ...(resolvedLocale ? { locale: resolvedLocale } : {}),
+        ...(parentTraceId ? { parentTraceId } : {}),
+        ...(clientRoute ? { clientRoute } : {}),
+      })
+      this.emitInbox(id)
     }
 
     const handle: AgentHandle = {
@@ -543,48 +595,23 @@ export class AgentsService extends Service {
         }
         return startKick(wait)
       },
-      inject: (text: string, opts?: AgentSendOptions) => {
+      inject: (text: string, opts?: AgentSendOptions) => queueSideInput('inject', text, opts),
+      steer: (text: string, opts?: AgentSendOptions) => {
         if (live.disposed) return
-        this.touchLive(id, live)
-        const trimmed = text.trim()
-        const images = sanitizeImages(opts?.images)
-        if (!trimmed && !images?.length) return
-        const extraTools = sanitizeExtraTools(opts?.extraTools)
-        const resolvedLocale =
-          normalizePromptLocale(opts?.locale) ??
-          normalizePromptLocale((opts?.liveContext as ({ locale?: string | null } | undefined))?.locale) ??
-          currentPromptLocale()
-        if (resolvedLocale) live.lastLocale = resolvedLocale
-        const traceOpts = opts as
-          | (AgentSendOptions & { parentTraceId?: string; clientRoute?: string })
-          | undefined
-        const callerTrace = getObservabilityPort(this.ctx)?.currentTrace?.()
-        const parentTraceId =
-          traceOpts?.parentTraceId ||
-          (callerTrace?.kind === 'agent'
-            ? callerTrace.parentTraceId || callerTrace.traceId
-            : callerTrace?.traceId) ||
-          undefined
-        const clientRoute = traceOpts?.clientRoute || callerTrace?.clientRoute || undefined
-        pushInboxItem(live, {
-          kind: 'inject',
-          text: trimmed || '（图片）',
-          id: nextInboxId(),
-          ...(extraTools.length ? { extraTools } : {}),
-          ...(opts?.sender ? { sender: opts.sender } : {}),
-          ...(images ? { images } : {}),
-          ...(opts?.liveContext ? { liveContext: opts.liveContext } : {}),
-          ...(resolvedLocale ? { locale: resolvedLocale } : {}),
-          ...(parentTraceId ? { parentTraceId } : {}),
-          ...(clientRoute ? { clientRoute } : {}),
-        })
-        this.emitInbox(id)
+        // 空闲（或刚好收尾）时没有步间可插：退化成普通 send，不让 steer 搁浅。
+        if (!live.running) {
+          void handle.send(text, { ...opts, wait: false }).catch(() => undefined)
+          return
+        }
+        queueSideInput('steer', text, opts)
       },
       flush: async (opts?: { wait?: boolean }) => {
         const wait = opts?.wait !== false
-        // claim 需要 wake；队列里没有 wake 时空回车无意义
+        if (live.inbox.length === 0) return { flushed: false }
+        // claim 需要 wake；只剩 inject / steer 时把最早一条升级为 wake，空回车才不会无声无息。
         if (!live.inbox.some((item) => item.kind === 'wake')) {
-          return { flushed: false }
+          live.inbox[0]!.kind = 'wake'
+          this.emitInbox(id)
         }
         live.abort.abort()
         if (live.running) {
@@ -728,14 +755,46 @@ function sanitizeExtraTools(names: string[] | undefined): string[] {
   return [...new Set(names.map((name) => String(name).trim()).filter((name) => name && name !== 'goal'))]
 }
 
+/**
+ * 领走一条 wake + 当前所有 inject / steer，保持入队时间顺序（不再把后到的 inject 倒插到 wake 前面）。
+ * 其余 wake 留在队列里等下一回合。
+ */
 function claim(inbox: ClaimedInput[]): ClaimedInput[] | undefined {
   const wakeAt = inbox.findIndex((item) => item.kind === 'wake')
   if (wakeAt < 0) return undefined
   const all = inbox.splice(0)
-  const taken = all[wakeAt]!
-  const injects = all.filter((item, index) => item.kind === 'inject' && index !== wakeAt)
-  inbox.push(...all.filter((item, index) => index !== wakeAt && item.kind !== 'inject'))
-  return [...injects, taken]
+  const taken: ClaimedInput[] = []
+  for (const [index, item] of all.entries()) {
+    if (index === wakeAt || item.kind !== 'wake') taken.push(item)
+    else inbox.push(item)
+  }
+  return taken
+}
+
+/**
+ * 回合中途领走：steer 一律领；inject 只在没有排队 wake 时领
+ * （有 wake 排队时 inject 是并入那条 wake 的下一回合，不能被抢走）。保持入队顺序。
+ */
+function drainMidTurnItems(inbox: ClaimedInput[]): ClaimedInput[] {
+  const hasWake = inbox.some((item) => item.kind === 'wake')
+  const drained: ClaimedInput[] = []
+  const keep: ClaimedInput[] = []
+  for (const item of inbox) {
+    if (item.kind === 'steer' || (item.kind === 'inject' && !hasWake)) drained.push(item)
+    else keep.push(item)
+  }
+  if (!drained.length) return drained
+  inbox.splice(0, inbox.length, ...keep)
+  return drained
+}
+
+/** 回合收尾时队列里没有 wake 却还有 steer：把最早一条 steer 升级为 wake，让它不被搁浅。 */
+function promoteStrandedSteer(inbox: ClaimedInput[]): boolean {
+  if (inbox.some((item) => item.kind === 'wake')) return false
+  const steer = inbox.find((item) => item.kind === 'steer')
+  if (!steer) return false
+  steer.kind = 'wake'
+  return true
 }
 
 export const name = 'agents'

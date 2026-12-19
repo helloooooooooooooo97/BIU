@@ -14,7 +14,10 @@ export { isSessionCompactPoint, sessionCompactSummaryText } from './compact-poin
 export { formatLiveUiContext, sanitizeLiveUiContext, type LiveUiContext } from './live-ui-context.ts'
 export const SESSION_FORMAT_VERSION = 1
 
-export type InboxKind = 'wake' | 'inject'
+/**
+ * wake：触发回合；inject：并入下一回合；steer：回合进行中在步间注入（不打断）。
+ */
+export type InboxKind = 'wake' | 'inject' | 'steer'
 
 /** 谁写入这条 user/message：真人用户，或其它 agent（如 Live 派工）。缺省按 user。 */
 export type MessageSender =

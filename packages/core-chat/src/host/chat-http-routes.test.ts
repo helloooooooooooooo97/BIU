@@ -996,3 +996,71 @@ test('PATCH /api/agents/:id/config updates defaultRuntime across codex -> native
   assert.equal((a4.body.config as { acp?: { preset?: string } })?.acp?.preset, 'claude-code')
 })
 
+
+test('POST /api/agents/:id/messages kind=steer steers a busy agent and falls back to send when idle', async () => {
+  const ctx = new Context()
+  const routes = new Map<string, RouteHandler>()
+  ctx.provide('http' as never)
+  ctx.set('http' as never, {
+    route(method: string, path: string, handler: RouteHandler) {
+      routes.set(`${method} ${path}`, handler)
+    },
+  } as never)
+
+  const calls: string[] = []
+  let busy = true
+  ctx.provide('agents' as never)
+  ctx.set('agents' as never, {
+    isBusy: () => busy,
+    listInbox: () => [],
+    create: async (agentId: string) => ({
+      agentId,
+      send: async (text: string) => {
+        calls.push(`send:${text}`)
+        return { text: 'ok', steps: [] }
+      },
+      inject: (text: string) => calls.push(`inject:${text}`),
+      steer: (text: string) => calls.push(`steer:${text}`),
+      flush: async () => ({ flushed: true }),
+      cancel: () => {},
+    }),
+  } as never)
+
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+  await ctx.plugin(tools)
+  const stubChat = {
+    activateAccount: async () => {},
+    resolveEffective: () => ({ defaults: {}, effective: {} }),
+  } as unknown as ChatService
+  registerChatHttpRoutes(ctx, stubChat)
+  const record = await ctx.sessions.create()
+
+  const post = async (json: unknown) => {
+    let status = 0
+    let body: unknown
+    await routes.get('POST /api/agents/:id/messages')!({
+      params: { id: record.id },
+      query: new URLSearchParams(),
+      req: { headers: {} },
+      res: { headersSent: false, statusCode: 0, headers: {}, body: null, writeHead() {}, end() {} },
+      json: async () => json,
+      bytes: async () => Buffer.alloc(0),
+      send: (s: number, b: unknown) => {
+        status = s
+        body = b
+      },
+    } as never)
+    return { status, body: body as { queued?: boolean } }
+  }
+
+  const running = await post({ text: 'nudge', kind: 'steer' })
+  assert.equal(running.status, 200)
+  assert.equal(running.body.queued, true)
+  assert.deepEqual(calls, ['steer:nudge'])
+
+  busy = false
+  const idle = await post({ text: 'nudge-idle', kind: 'steer' })
+  assert.equal(idle.status, 200)
+  assert.deepEqual(calls, ['steer:nudge', 'send:nudge-idle'])
+})

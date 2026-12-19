@@ -22,7 +22,7 @@ declare module 'cordis' {
     'agent/status'(payload: { agentId: string; status: 'idle' | 'running'; step?: number }): void
     'agent/inbox'(payload: {
       agentId: string
-      inbox: Array<{ id: string; kind: 'wake' | 'inject'; text: string }>
+      inbox: Array<{ id: string; kind: 'wake' | 'inject' | 'steer'; text: string }>
     }): void
     'agent/pre-step'(req: PreStepReq, next: () => PreStepReq): PreStepReq
     'agent/post-step'(req: PostStepReq, next: () => PostStepReq): PostStepReq
