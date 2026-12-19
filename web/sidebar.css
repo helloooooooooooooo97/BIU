@@ -868,15 +868,17 @@ html.dark .fsdb-views {
   flex-shrink: 0;
   overflow: visible;
   line-height: 0;
-  /* 侧栏行 hover 时不要跟着父级背景一起重绘 */
-  contain: layout paint;
+  /* 侧栏行 hover 时不要跟着父级背景一起重绘；禁用 contain: paint，避免裁切右下角工作绿点 */
+  contain: layout style;
   -webkit-user-drag: none;
 }.sidebar-mascot-status {
   position: absolute;
   right: -1px;
   bottom: -1px;
-  width: 6px;
-  height: 6px;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--biu-color-ok);
   border: 1.5px solid var(--biu-color-bg-subtle);
