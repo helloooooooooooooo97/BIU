@@ -768,7 +768,7 @@ describe('Agent resume & handoff in built-in terminals', () => {
     assert.equal(isSafeCliSessionId('id with spaces'), false)
   })
 
-  test('augmentCliCommandWithResume handles Claude, Gemini, Codex, unsafe IDs, idempotency, and no-op commands', () => {
+  test('augmentCliCommandWithResume handles Claude, Agy, Gemini, Codex, Cursor, OpenCode, unsafe IDs, idempotency, and no-op commands', () => {
     // Claude Code: both --resume and --append-system-prompt-file, plus shell escaping
     assert.equal(
       augmentCliCommandWithResume('claude --mcp-config "/tmp/mcp.json"', 'claude-code', {
@@ -841,7 +841,92 @@ describe('Agent resume & handoff in built-in terminals', () => {
       'codex resume existing-thread',
     )
 
-    // Unsafe session IDs are rejected (handoff file still allowed for Claude)
+    // Antigravity CLI (agy / antigravity): --resume, idempotent with --resume/--conversation/-r, skips subcommands
+    assert.equal(
+      augmentCliCommandWithResume('agy', 'agy', {
+        remoteSessionId: '30367557-86a3-4418-b6b2-5b1227924bbe',
+        handoffFilePath: '/tmp/ignored.md',
+      }),
+      'agy --resume "30367557-86a3-4418-b6b2-5b1227924bbe"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('agy --model gemini-3', 'antigravity', {
+        remoteSessionId: 'agy-conv-2',
+      }),
+      'agy --model gemini-3 --resume "agy-conv-2"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('agy --conversation existing-conv', 'agy', {
+        remoteSessionId: 'agy-conv-3',
+      }),
+      'agy --conversation existing-conv',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('agy -r existing-conv', 'agy', {
+        remoteSessionId: 'agy-conv-3',
+      }),
+      'agy -r existing-conv',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('agy acp', 'agy', {
+        remoteSessionId: 'agy-conv-3',
+      }),
+      'agy acp',
+    )
+
+    // Cursor CLI (cursor / cursor-agent / agent): --resume, idempotent, skips subcommands
+    assert.equal(
+      augmentCliCommandWithResume('cursor-agent', 'cursor', {
+        remoteSessionId: 'cur-chat-1',
+      }),
+      'cursor-agent --resume "cur-chat-1"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('agent --trust', 'cursor-agent', {
+        remoteSessionId: 'cur-chat-2',
+      }),
+      'agent --trust --resume "cur-chat-2"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('cursor-agent --resume existing-chat', 'cursor', {
+        remoteSessionId: 'cur-chat-3',
+      }),
+      'cursor-agent --resume existing-chat',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('cursor-agent acp', 'cursor', {
+        remoteSessionId: 'cur-chat-3',
+      }),
+      'cursor-agent acp',
+    )
+
+    // OpenCode CLI: --session, idempotent with --session/-s, skips subcommands
+    assert.equal(
+      augmentCliCommandWithResume('opencode', 'opencode', {
+        remoteSessionId: 'ses_4f2a1c',
+      }),
+      'opencode --session "ses_4f2a1c"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('opencode --model gpt-5', 'opencode', {
+        remoteSessionId: 'ses_4f2a1c',
+      }),
+      'opencode --model gpt-5 --session "ses_4f2a1c"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('opencode -s existing-ses', 'opencode', {
+        remoteSessionId: 'ses_4f2a1c',
+      }),
+      'opencode -s existing-ses',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('opencode run "hello"', 'opencode', {
+        remoteSessionId: 'ses_4f2a1c',
+      }),
+      'opencode run "hello"',
+    )
+
+    // Unsafe session IDs are rejected across all CLIs (handoff file still allowed for Claude)
     assert.equal(
       augmentCliCommandWithResume('claude', 'claude-code', {
         remoteSessionId: 'bad;rm -rf /',
@@ -860,6 +945,24 @@ describe('Agent resume & handoff in built-in terminals', () => {
         remoteSessionId: 'bad"id',
       }),
       'codex',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('agy', 'agy', {
+        remoteSessionId: 'bad;id',
+      }),
+      'agy',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('cursor-agent', 'cursor', {
+        remoteSessionId: '$(whoami)',
+      }),
+      'cursor-agent',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('opencode', 'opencode', {
+        remoteSessionId: 'bad id',
+      }),
+      'opencode',
     )
 
     // No-op on biu attach, install commands, and non-interactive commands
@@ -940,6 +1043,25 @@ describe('Agent resume & handoff in built-in terminals', () => {
 
     await new Promise((r) => setTimeout(r, 60))
     assert.deepEqual(created[1]!.writes, ['gemini --resume "gem-remote-7"\r'])
+
+    // Agy, Cursor, and OpenCode CLIs also receive their native resume flags
+    pool.createOrGet(
+      { id: 'agy-resume-1', cliId: 'agy', initialCommand: 'agy' },
+      { agentResume: { agentId: 'agent-44', remoteSessionId: '30367557-86a3-4418-b6b2-5b1227924bbe' } },
+    )
+    pool.createOrGet(
+      { id: 'cursor-resume-1', cliId: 'cursor', initialCommand: 'cursor-agent' },
+      { agentResume: { agentId: 'agent-45', remoteSessionId: 'cursor-sess-5' } },
+    )
+    pool.createOrGet(
+      { id: 'opencode-resume-1', cliId: 'opencode', initialCommand: 'opencode' },
+      { agentResume: { agentId: 'agent-46', remoteSessionId: 'ses_99abc' } },
+    )
+
+    await new Promise((r) => setTimeout(r, 60))
+    assert.deepEqual(created[2]!.writes, ['agy --resume "30367557-86a3-4418-b6b2-5b1227924bbe"\r'])
+    assert.deepEqual(created[3]!.writes, ['cursor-agent --resume "cursor-sess-5"\r'])
+    assert.deepEqual(created[4]!.writes, ['opencode --session "ses_99abc"\r'])
 
     // Destroying session removes the handoff temp file
     assert.equal(pool.destroy('claude-resume-1'), true)

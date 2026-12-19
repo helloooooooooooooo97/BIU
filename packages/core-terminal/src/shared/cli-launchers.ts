@@ -72,8 +72,17 @@ export const TERMINAL_CLI_LAUNCHERS: readonly TerminalCliLauncher[] = [
   },
 ] as const
 
-export function findTerminalCliLauncher(id?: string | null): TerminalCliLauncher | undefined {
+export function normalizeTerminalCliId(id?: string | null): string {
   const key = String(id ?? '').trim().toLowerCase()
+  if (!key) return ''
+  if (key === 'claude') return 'claude-code'
+  if (key === 'antigravity') return 'agy'
+  if (key === 'cursor-agent' || key === 'agent') return 'cursor'
+  return key
+}
+
+export function findTerminalCliLauncher(id?: string | null): TerminalCliLauncher | undefined {
+  const key = normalizeTerminalCliId(id)
   if (!key) return undefined
   return TERMINAL_CLI_LAUNCHERS.find((item) => item.id === key)
 }
@@ -91,9 +100,14 @@ export function isInteractiveClaudeCommand(command?: string | null): boolean {
 
 const SAFE_CLI_SESSION_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
 const RESUME_FLAG_RE = /(?:^|\s)(?:--resume(?:=|\s|$)|-r(?:=|\s|$))/
+const AGY_RESUME_FLAG_RE = /(?:^|\s)(?:--resume(?:=|\s|$)|--conversation(?:=|\s|$)|-r(?:=|\s|$))/
+const OPENCODE_SESSION_FLAG_RE = /(?:^|\s)(?:--session(?:=|\s|$)|-s(?:=|\s|$))/
 const APPEND_SYSTEM_PROMPT_FILE_FLAG_RE = /(?:^|\s)--append-system-prompt-file(?:=|\s|$)/
+const AGY_INTERACTIVE_RE = /^agy(?:\s+-|$)/
 const GEMINI_INTERACTIVE_RE = /^(?:gemini|npx\s+-y\s+@google\/gemini-cli)(?:\s|$)/
 const CODEX_INTERACTIVE_RE = /^codex(?:\s|$)/
+const CURSOR_INTERACTIVE_RE = /^(?:cursor-agent|agent)(?:\s+-|$)/
+const OPENCODE_INTERACTIVE_RE = /^opencode(?:\s+-|$)/
 
 function escapeShellDoubleQuoted(value: string): string {
   return value.replace(/(["\\$`])/g, '\\$1')
@@ -130,7 +144,7 @@ export function augmentCliCommandWithResume(
   const trimmed = command.trim()
   if (!trimmed) return trimmed
 
-  const normalizedCliId = String(cliId ?? '').trim().toLowerCase()
+  const normalizedCliId = normalizeTerminalCliId(cliId)
   const rawRemoteId = String(opts?.remoteSessionId ?? '').trim()
   const safeRemoteId = isSafeCliSessionId(rawRemoteId) ? rawRemoteId : ''
   const handoffPath = String(opts?.handoffFilePath ?? '').trim()
@@ -146,6 +160,13 @@ export function augmentCliCommandWithResume(
     return result
   }
 
+  if (normalizedCliId === 'agy' && AGY_INTERACTIVE_RE.test(trimmed)) {
+    if (safeRemoteId && !AGY_RESUME_FLAG_RE.test(trimmed)) {
+      return `${trimmed} --resume "${escapeShellDoubleQuoted(safeRemoteId)}"`
+    }
+    return trimmed
+  }
+
   if (normalizedCliId === 'gemini' && GEMINI_INTERACTIVE_RE.test(trimmed)) {
     if (safeRemoteId && !RESUME_FLAG_RE.test(trimmed)) {
       return `${trimmed} --resume "${escapeShellDoubleQuoted(safeRemoteId)}"`
@@ -156,6 +177,20 @@ export function augmentCliCommandWithResume(
   if (normalizedCliId === 'codex' && CODEX_INTERACTIVE_RE.test(trimmed)) {
     if (safeRemoteId && !/\bresume\b/.test(trimmed)) {
       return trimmed.replace(/^codex(?=\s|$)/, `codex resume "${escapeShellDoubleQuoted(safeRemoteId)}"`)
+    }
+    return trimmed
+  }
+
+  if (normalizedCliId === 'cursor' && CURSOR_INTERACTIVE_RE.test(trimmed)) {
+    if (safeRemoteId && !RESUME_FLAG_RE.test(trimmed)) {
+      return `${trimmed} --resume "${escapeShellDoubleQuoted(safeRemoteId)}"`
+    }
+    return trimmed
+  }
+
+  if (normalizedCliId === 'opencode' && OPENCODE_INTERACTIVE_RE.test(trimmed)) {
+    if (safeRemoteId && !OPENCODE_SESSION_FLAG_RE.test(trimmed)) {
+      return `${trimmed} --session "${escapeShellDoubleQuoted(safeRemoteId)}"`
     }
     return trimmed
   }
