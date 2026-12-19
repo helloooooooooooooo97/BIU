@@ -259,6 +259,39 @@ describe('sidebar ACP session row layout', () => {
     )
 
     assert.equal(view.queryByTestId('sidebar-session-acp-badge'), null)
+    assert.equal(view.queryByTestId('sidebar-session-native-badge'), null)
     assert.ok(view.container.querySelector('svg[width="20"][height="20"]'))
+  })
+
+  it('pins the 14px BIU official round blue logo in endTrail for native BIU sessions', () => {
+    const item: SessionListItem = {
+      id: 'native-1',
+      title: '测试10',
+      eventCount: 1,
+      updatedAt: Date.now(),
+    }
+    const view = render(
+      <MemoryRouter initialEntries={['/agents/native-1']}>
+        <SessionRow
+          item={item}
+          active={false}
+          busy={false}
+          dancing={false}
+          rowMainProps={rowMainProps}
+          onDelete={() => undefined}
+          onPin={() => undefined}
+        />
+      </MemoryRouter>,
+    )
+
+    const row = view.container.querySelector('.chat-session-row')!
+    const badge = view.getByTestId('sidebar-session-native-badge')
+    const svg = badge.querySelector('svg')
+    assert.equal([...row.children].at(-1), badge)
+    assert.ok(badge.classList.contains('ml-1.5'))
+    assert.ok(badge.classList.contains('size-4'))
+    assert.equal(svg?.getAttribute('data-biu-official-avatar'), 'brand-mark')
+    assert.equal(svg?.getAttribute('width'), '14')
+    assert.equal(svg?.getAttribute('height'), '14')
   })
 })
