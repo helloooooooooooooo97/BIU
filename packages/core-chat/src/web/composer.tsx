@@ -1,4 +1,4 @@
-import { onAppEvent, onAppEvents } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
 import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import './composer.css'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
@@ -691,6 +691,17 @@ const ChatComposerCore = memo(function ChatComposerCore({
                       void selectAcpConfigOption(configId, value)
                     }}
                     onToggleApprovalMode={() => void toggleApprovalMode()}
+                    projectPath={activeSession?.project?.path?.trim() || undefined}
+                    onOpenCliTerminal={(cliId, mode, title, initialCommand) => {
+                      setModelOpen(false)
+                      emitAppEvent('biu:open-terminal-tab', {
+                        cliId,
+                        mode,
+                        cwd: activeSession?.project?.path?.trim() || undefined,
+                        title,
+                        initialCommand,
+                      })
+                    }}
                     onMode={(next) => void patchModelMode(next)}
                     onAddModels={openModelConfig}
                   />

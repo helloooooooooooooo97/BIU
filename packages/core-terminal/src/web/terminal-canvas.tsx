@@ -1,0 +1,442 @@
+import { useEffect, useRef, type MutableRefObject } from 'react'
+import { Terminal, type ITheme } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import { WebLinksAddon } from '@xterm/addon-web-links'
+import '@xterm/xterm/css/xterm.css'
+import { apiJson } from '@biu/web-client/api-client'
+import { resolveWorkspaceWsUrl } from '@biu/web-client/workspace-transport'
+import type {
+  CreateTerminalSessionRequest,
+  TerminalClientFrame,
+  TerminalServerFrame,
+  TerminalSessionSummary,
+} from '../shared/index.ts'
+import type { TerminalConnectionState } from './terminal-toolbar.tsx'
+
+export interface TerminalCanvasControls {
+  clear: () => void
+  restart: () => Promise<void>
+  focus: () => void
+}
+
+export interface TerminalCanvasProps {
+  sessionId: string
+  active: boolean
+  initialTitle?: string
+  initialTitleLocked?: boolean
+  cliId?: string
+  cwd?: string
+  consumeInitialCommand: () => string | undefined
+  onStateChange: (state: TerminalConnectionState, exitCode?: number) => void
+  onSessionMeta: (session: TerminalSessionSummary) => void
+  onRemoteTitle: (title: string) => void
+  onRegisterControls: (controls: TerminalCanvasControls | null) => void
+}
+
+interface TerminalCallbacks {
+  consumeInitialCommand: () => string | undefined
+  onStateChange: (state: TerminalConnectionState, exitCode?: number) => void
+  onSessionMeta: (session: TerminalSessionSummary) => void
+  onRemoteTitle: (title: string) => void
+  onRegisterControls: (controls: TerminalCanvasControls | null) => void
+}
+
+interface TerminalInitMeta {
+  initialTitle?: string
+  initialTitleLocked?: boolean
+  cliId?: string
+  cwd?: string
+}
+
+interface MountedTerminalHandle {
+  fitAndFocus: () => void
+  focus: () => void
+  dispose: () => void
+}
+
+const LOCAL_HOST_ENDPOINT = { mode: 'local' as const, origin: '', workspaceId: '' }
+const MAX_RECONNECT_ATTEMPTS = 6
+
+function readTerminalTheme(): ITheme {
+  const root = document.documentElement
+  const style = getComputedStyle(root)
+  const themeAttr = root.getAttribute('data-theme')
+  const isDark =
+    themeAttr === 'dark' ||
+    (themeAttr !== 'light' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
+  const bg = style.getPropertyValue('--biu-color-bg').trim() || (isDark ? '#141414' : '#ffffff')
+  const fg = style.getPropertyValue('--biu-color-text').trim() || (isDark ? '#e5e7eb' : '#1f2937')
+  const cursor = style.getPropertyValue('--biu-color-accent').trim() || (isDark ? '#60a5fa' : '#2563eb')
+  const selectionBg = isDark ? 'rgba(96, 165, 250, 0.28)' : 'rgba(37, 99, 235, 0.2)'
+
+  if (isDark) {
+    return {
+      background: bg,
+      foreground: fg,
+      cursor,
+      cursorAccent: bg,
+      selectionBackground: selectionBg,
+      black: '#1f2937',
+      red: '#f87171',
+      green: '#4ade80',
+      yellow: '#facc15',
+      blue: '#60a5fa',
+      magenta: '#c084fc',
+      cyan: '#22d3ee',
+      white: '#e5e7eb',
+      brightBlack: '#6b7280',
+      brightRed: '#fca5a5',
+      brightGreen: '#86efac',
+      brightYellow: '#fde047',
+      brightBlue: '#93c5fd',
+      brightMagenta: '#d8b4fe',
+      brightCyan: '#67e8f9',
+      brightWhite: '#f9fafb',
+    }
+  }
+  return {
+    background: bg,
+    foreground: fg,
+    cursor,
+    cursorAccent: bg,
+    selectionBackground: selectionBg,
+    black: '#111827',
+    red: '#dc2626',
+    green: '#16a34a',
+    yellow: '#ca8a04',
+    blue: '#2563eb',
+    magenta: '#9333ea',
+    cyan: '#0891b2',
+    white: '#d1d5db',
+    brightBlack: '#6b7280',
+    brightRed: '#ef4444',
+    brightGreen: '#22c55e',
+    brightYellow: '#eab308',
+    brightBlue: '#3b82f6',
+    brightMagenta: '#a855f7',
+    brightCyan: '#06b6d4',
+    brightWhite: '#f9fafb',
+  }
+}
+
+function mountTerminalRuntime(
+  container: HTMLDivElement,
+  sessionId: string,
+  callbacksRef: MutableRefObject<TerminalCallbacks>,
+  initMetaRef: MutableRefObject<TerminalInitMeta>,
+): MountedTerminalHandle {
+  let disposed = false
+  let exited = false
+  let reconnectAttempt = 0
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let resizeRaf: number | null = null
+  let ws: WebSocket | null = null
+
+  const term = new Terminal({
+    cursorBlink: true,
+    fontSize: 13,
+    lineHeight: 1.32,
+    fontFamily:
+      'var(--font-mono, "JetBrains Mono", "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace)',
+    scrollback: 5000,
+    theme: readTerminalTheme(),
+    allowProposedApi: true,
+  })
+  const fitAddon = new FitAddon()
+  const webLinksAddon = new WebLinksAddon()
+  term.loadAddon(fitAddon)
+  term.loadAddon(webLinksAddon)
+  term.open(container)
+
+  const sendFrame = (frame: TerminalClientFrame) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    try {
+      ws.send(JSON.stringify(frame))
+    } catch {
+      /* ignore broken socket */
+    }
+  }
+
+  const fitAndNotifyResize = () => {
+    if (disposed) return
+    if (container.clientWidth < 16 || container.clientHeight < 16) return
+    try {
+      fitAddon.fit()
+    } catch {
+      return
+    }
+    sendFrame({ type: 'resize', cols: term.cols, rows: term.rows })
+  }
+
+  fitAndNotifyResize()
+
+  const dataDisposable = term.onData((data) => {
+    sendFrame({ type: 'input', data })
+  })
+
+  const connectWs = async (ensureCreated: boolean) => {
+    if (disposed) return
+    callbacksRef.current.onStateChange(reconnectAttempt > 0 ? 'reconnecting' : 'connecting')
+
+    if (ensureCreated) {
+      const meta = initMetaRef.current
+      const initialCommand = callbacksRef.current.consumeInitialCommand()
+      const payload: CreateTerminalSessionRequest = {
+        id: sessionId,
+        cwd: meta.cwd,
+        cols: term.cols || 100,
+        rows: term.rows || 30,
+        title: meta.initialTitle,
+        titleLocked: meta.initialTitleLocked,
+        cliId: meta.cliId,
+        initialCommand,
+      }
+      try {
+        const res = await apiJson<{ session: TerminalSessionSummary }>('/api/terminal/sessions', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+        if (disposed) return
+        if (res?.session) {
+          callbacksRef.current.onSessionMeta(res.session)
+        }
+      } catch {
+        if (disposed) return
+        callbacksRef.current.onStateChange('error')
+        return
+      }
+    }
+
+    if (disposed) return
+    let wsUrl: string
+    try {
+      wsUrl = await resolveWorkspaceWsUrl(`/ws/terminal?id=${encodeURIComponent(sessionId)}`, {
+        endpoint: LOCAL_HOST_ENDPOINT,
+        sameOriginTicket: true,
+      })
+    } catch {
+      if (disposed) return
+      callbacksRef.current.onStateChange('error')
+      return
+    }
+    if (disposed) return
+
+    const socket = new WebSocket(wsUrl)
+    ws = socket
+
+    socket.onopen = () => {
+      if (disposed) {
+        socket.close()
+        return
+      }
+      reconnectAttempt = 0
+      exited = false
+      callbacksRef.current.onStateChange('connected')
+      fitAndNotifyResize()
+    }
+
+    socket.onmessage = (event) => {
+      if (disposed) return
+      let frame: TerminalServerFrame | null = null
+      try {
+        frame = JSON.parse(String(event.data)) as TerminalServerFrame
+      } catch {
+        return
+      }
+      if (!frame) return
+      if (frame.type === 'ready') {
+        callbacksRef.current.onSessionMeta(frame.session)
+      } else if (frame.type === 'replay') {
+        term.reset()
+        term.write(frame.data)
+      } else if (frame.type === 'output') {
+        term.write(frame.data)
+      } else if (frame.type === 'title') {
+        callbacksRef.current.onRemoteTitle(frame.title)
+      } else if (frame.type === 'exit') {
+        exited = true
+        callbacksRef.current.onStateChange('exited', frame.exitCode)
+      } else if (frame.type === 'error') {
+        callbacksRef.current.onStateChange('error')
+      }
+    }
+
+    socket.onclose = (event) => {
+      if (ws === socket) ws = null
+      if (disposed || exited) return
+      if (event.code === 4403) {
+        callbacksRef.current.onStateChange('error')
+        return
+      }
+      if (reconnectAttempt < MAX_RECONNECT_ATTEMPTS) {
+        reconnectAttempt += 1
+        const delay = Math.min(4000, 350 * 2 ** (reconnectAttempt - 1))
+        callbacksRef.current.onStateChange('reconnecting')
+        reconnectTimer = setTimeout(() => {
+          void connectWs(event.code === 4404)
+        }, delay)
+      } else {
+        callbacksRef.current.onStateChange('error')
+      }
+    }
+  }
+
+  const restartSession = async () => {
+    if (disposed) return
+    exited = false
+    reconnectAttempt = 0
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
+    const prevWs = ws
+    ws = null
+    if (prevWs && prevWs.readyState <= WebSocket.OPEN) {
+      prevWs.onclose = null
+      prevWs.close()
+    }
+    term.reset()
+    callbacksRef.current.onStateChange('connecting')
+    try {
+      const res = await apiJson<{ session: TerminalSessionSummary }>(
+        `/api/terminal/sessions/${encodeURIComponent(sessionId)}/restart`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            cols: term.cols || 100,
+            rows: term.rows || 30,
+            cwd: initMetaRef.current.cwd,
+            cliId: initMetaRef.current.cliId,
+          }),
+        },
+      )
+      if (disposed) return
+      if (res?.session) callbacksRef.current.onSessionMeta(res.session)
+      await connectWs(false)
+    } catch {
+      if (disposed) return
+      await connectWs(true)
+    }
+  }
+
+  callbacksRef.current.onRegisterControls({
+    clear: () => term.clear(),
+    restart: restartSession,
+    focus: () => term.focus(),
+  })
+
+  void connectWs(true)
+
+  const resizeObserver = new ResizeObserver(() => {
+    if (resizeRaf !== null) cancelAnimationFrame(resizeRaf)
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = null
+      fitAndNotifyResize()
+    })
+  })
+  resizeObserver.observe(container)
+
+  const themeObserver = new MutationObserver(() => {
+    term.options.theme = readTerminalTheme()
+  })
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-theme', 'class', 'style'],
+  })
+
+  return {
+    fitAndFocus() {
+      fitAndNotifyResize()
+      term.focus()
+    },
+    focus() {
+      term.focus()
+    },
+    dispose() {
+      disposed = true
+      callbacksRef.current.onRegisterControls(null)
+      if (reconnectTimer) clearTimeout(reconnectTimer)
+      if (resizeRaf !== null) cancelAnimationFrame(resizeRaf)
+      resizeObserver.disconnect()
+      themeObserver.disconnect()
+      dataDisposable.dispose()
+      const currentWs = ws
+      ws = null
+      if (currentWs && currentWs.readyState <= WebSocket.OPEN) {
+        currentWs.onclose = null
+        currentWs.close()
+      }
+      term.dispose()
+    },
+  }
+}
+
+export function TerminalCanvas({
+  sessionId,
+  active,
+  initialTitle,
+  initialTitleLocked,
+  cliId,
+  cwd,
+  consumeInitialCommand,
+  onStateChange,
+  onSessionMeta,
+  onRemoteTitle,
+  onRegisterControls,
+}: TerminalCanvasProps) {
+  const hostRef = useRef<HTMLDivElement>(null)
+  const handleRef = useRef<MountedTerminalHandle | null>(null)
+  const callbacksRef = useRef<TerminalCallbacks>({
+    consumeInitialCommand,
+    onStateChange,
+    onSessionMeta,
+    onRemoteTitle,
+    onRegisterControls,
+  })
+  const initMetaRef = useRef<TerminalInitMeta>({ initialTitle, initialTitleLocked, cliId, cwd })
+
+  useEffect(() => {
+    callbacksRef.current = {
+      consumeInitialCommand,
+      onStateChange,
+      onSessionMeta,
+      onRemoteTitle,
+      onRegisterControls,
+    }
+  })
+
+  useEffect(() => {
+    initMetaRef.current = { initialTitle, initialTitleLocked, cliId, cwd }
+  }, [initialTitle, initialTitleLocked, cliId, cwd])
+
+  useEffect(() => {
+    const container = hostRef.current
+    if (!container) return
+    const handle = mountTerminalRuntime(container, sessionId, callbacksRef, initMetaRef)
+    handleRef.current = handle
+    return () => {
+      handleRef.current = null
+      handle.dispose()
+    }
+  }, [sessionId])
+
+  useEffect(() => {
+    if (!active) return
+    const raf = requestAnimationFrame(() => {
+      handleRef.current?.fitAndFocus()
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [active])
+
+  return (
+    <div
+      className="biu-terminal-stage"
+      onClick={() => handleRef.current?.focus()}
+      data-testid="terminal-stage"
+    >
+      <div ref={hostRef} className="biu-terminal-xterm-host" data-testid="terminal-xterm-host" />
+    </div>
+  )
+}

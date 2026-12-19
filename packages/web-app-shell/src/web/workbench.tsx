@@ -1,5 +1,6 @@
 import { memo, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useI18n } from '@biu/public-i18n/react'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import './locales/index.ts'
 import './workbench.css'
 import { slotTabId } from './inspector-panels.ts'
@@ -76,6 +77,7 @@ export const Workbench = memo(function Workbench({
     sessionBusy,
     sessionIdentity,
     sessionLabel,
+    sessionProjectPath,
     focusCallId,
     inspectorReady,
     sessionInspector,
@@ -199,6 +201,7 @@ export const Workbench = memo(function Workbench({
   const topEdgeLeafIds = splitActive ? collectTopEdgeLeafIds(splitTree) : null
   const closeWorkbenchAction = onCloseWorkbench ?? onCloseOverlay
   const expandChatAction = chatCollapsed && onExpandChat ? onExpandChat : undefined
+  const terminalSupported = allowedTabs.includes('terminal')
 
   const topLeftControls = (
     <WorkbenchTopLeftControls
@@ -264,6 +267,8 @@ export const Workbench = memo(function Workbench({
                 getTabHandlers={getTabHandlers}
                 onCloseTab={closeOpenedTab}
                 onAddCatalogTab={addCatalogTab}
+                terminalSupported={terminalSupported}
+                onOpenTerminal={() => emitAppEvent('biu:open-terminal-tab', { mode: 'shell', cwd: sessionProjectPath })}
               />
             )
             return (
@@ -332,6 +337,7 @@ export const Workbench = memo(function Workbench({
         <WorkbenchTabContextMenuHost
           layoutStore={layoutStore}
           onTogglePin={(leafId, tabId) => layoutStore.getState().togglePinTab(leafId, tabId)}
+          onRenameTab={(leafId, tabId) => layoutStore.getState().setRenamingTab({ leafId, tabId })}
           onDuplicateTab={duplicateTabInLeaf}
           onSplitDuplicate={(leafId, tabId, direction) => splitLeafDuplicate(leafId, direction, tabId)}
           onSplitMove={(leafId, tabId, direction) => layoutStore.getState().splitLeafMove(leafId, tabId, direction)}

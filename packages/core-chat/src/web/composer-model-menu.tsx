@@ -4,7 +4,8 @@ import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/d
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
-import { ChevronRightIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
+import { ChevronRightIcon, CommandLineIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import {
   inferModelCapabilities,
   localizeEndpointLabel,
@@ -94,6 +95,13 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   onSelectAcpModel?: (modelId: string) => void
   onSelectAcpConfigOption?: (configId: string, value: string) => void
   onToggleApprovalMode?: () => void
+  projectPath?: string
+  onOpenCliTerminal?: (
+    cliId: string,
+    mode: 'interactive' | 'install',
+    title?: string,
+    initialCommand?: string,
+  ) => void
 }) {
   const {
     models,
@@ -116,6 +124,8 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     onSelectAcpModel,
     onSelectAcpConfigOption,
     onToggleApprovalMode,
+    projectPath,
+    onOpenCliTerminal,
   } = props
   const t = useT(CHAT_I18N_NS)
   const locale = useLocale()
@@ -239,6 +249,25 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     })
   }
 
+  function handleOpenCliTerminal(
+    cliId: string,
+    openMode: 'interactive' | 'install',
+    title?: string,
+    initialCommand?: string,
+  ) {
+    if (onOpenCliTerminal) {
+      onOpenCliTerminal(cliId, openMode, title, initialCommand)
+      return
+    }
+    emitAppEvent('biu:open-terminal-tab', {
+      cliId,
+      mode: openMode,
+      cwd: projectPath,
+      title,
+      initialCommand,
+    })
+  }
+
   function renderPresetRow(preset: ComposerAcpPreset, testIdPrefix: string) {
     const active =
       isAcp &&
@@ -257,7 +286,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     ]
       .filter(Boolean)
       .join(' ')
-    return (
+    const optionButton = (
       <button
         key={preset.id}
         type="button"
@@ -279,6 +308,26 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         </span>
       </button>
     )
+    if (!acpSupported || !installed) return optionButton
+    return (
+      <div key={preset.id} className="composer-acp-option-row">
+        {optionButton}
+        <button
+          type="button"
+          className="composer-acp-terminal-btn"
+          data-testid={`composer-acp-terminal-${preset.id}`}
+          title={t('modelMenu.openCliInTerminal', { name: preset.label })}
+          aria-label={t('modelMenu.openCliInTerminal', { name: preset.label })}
+          disabled={disabled}
+          onClick={(event) => {
+            event.stopPropagation()
+            handleOpenCliTerminal(preset.id, 'interactive', preset.label)
+          }}
+        >
+          <CommandLineIcon className="size-3.5" aria-hidden />
+        </button>
+      </div>
+    )
   }
 
   const installHintBox =
@@ -289,6 +338,20 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         </div>
         <code className="composer-acp-install-cmd">{installHint.installCommand}</code>
         <div className="composer-acp-install-actions">
+          {acpSupported ? (
+            <button
+              type="button"
+              className="composer-acp-install-btn is-primary"
+              data-testid="composer-acp-install-terminal"
+              onClick={() => {
+                const target = installHint
+                setInstallHint(null)
+                handleOpenCliTerminal(target.id, 'install', undefined, target.installCommand)
+              }}
+            >
+              {t('modelMenu.acpInstallInTerminal')}
+            </button>
+          ) : null}
           <button
             type="button"
             className="composer-acp-install-btn is-copy"
@@ -312,6 +375,16 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         </div>
       </div>
     ) : null
+
+  const activeAcpPreset = isAcp
+    ? acpPresets.find(
+        (preset) =>
+          (activeAcp?.preset && preset.id === activeAcp.preset) ||
+          (activeAcp?.command === preset.command &&
+            JSON.stringify(activeAcp?.args ?? []) === JSON.stringify(preset.args ?? [])),
+      )
+    : undefined
+  const activeAcpCliId = activeAcp?.preset || activeAcpPreset?.id || ''
 
   const currentAcpLabel = isAcp ? acpPresetShortName(activeAcp, acpPresets) : ''
   const currentAcpModelId = activeAcp?.configOptions?.model || activeAcp?.model || acpModels?.currentModelId || ''
@@ -673,6 +746,23 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
               )}
             </span>
             <ChevronRightIcon className="size-3.5 opacity-50" aria-hidden />
+          </button>
+        ) : null}
+        {isAcp && acpSupported && activeAcpCliId ? (
+          <button
+            type="button"
+            className="composer-model-row"
+            data-testid="composer-acp-open-terminal"
+            disabled={disabled}
+            onClick={() => {
+              handleOpenCliTerminal(activeAcpCliId, 'interactive', activeAcpPreset?.label || currentAcpLabel)
+            }}
+          >
+            <span className="composer-model-row-label">{t('modelMenu.openInTerminal')}</span>
+            <span className="composer-model-row-val inline-flex items-center gap-1.5">
+              <CommandLineIcon className="size-3.5 opacity-80" aria-hidden />
+              <span>{currentAcpLabel}</span>
+            </span>
           </button>
         ) : null}
         {!isAcp || !showLocalCli || !onSelectNative ? (
