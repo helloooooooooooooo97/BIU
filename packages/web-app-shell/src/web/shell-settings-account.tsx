@@ -5,7 +5,13 @@ import { translateApiError } from '@biu/web-client/api-client'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { useI18n, useT } from '@biu/public-i18n/react'
 import { ArrowPathIcon, CameraIcon } from '@heroicons/react/16/solid'
-import { AI_AVATAR_THEMES, AiAvatar, buildAiAvatarDataUrl, detectAiAvatarTheme } from '@biu/biu-ui/ai-avatar'
+import {
+  AI_AVATAR_THEMES,
+  AiAvatar,
+  DEFAULT_AI_AVATAR_THEME_ID,
+  buildAiAvatarDataUrl,
+  detectAiAvatarTheme,
+} from '@biu/biu-ui/ai-avatar'
 import { hydrateWorkspaceProfile, resetWorkspaceProfileHydrate, writeWorkspaceProfile } from '@biu/web-client/workspace-profile'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import {
@@ -264,7 +270,7 @@ export function ShellSettingsAccount() {
               onClick={() => {
                 const nextVariant = aiVariant + 1
                 setAiVariant(nextVariant)
-                const themeId = activeAiTheme || AI_AVATAR_THEMES[0]!.id
+                const themeId = activeAiTheme || DEFAULT_AI_AVATAR_THEME_ID
                 saveAccountProfile(
                   { avatar: buildAiAvatarDataUrl(themeId, `${baseSeed}:${nextVariant}`) },
                   t('account.avatarSwitched'),

@@ -32,6 +32,21 @@ export interface AcpInitializeResult {
   [key: string]: unknown
 }
 
+export interface AcpConfigOptionChoice {
+  value: string
+  name?: string
+  description?: string
+}
+
+export interface AcpConfigOption {
+  id: string
+  name?: string
+  category?: string
+  type?: string
+  currentValue?: string
+  options: AcpConfigOptionChoice[]
+}
+
 export interface AcpSessionNewResult {
   sessionId: string
   models?: {
@@ -42,6 +57,7 @@ export interface AcpSessionNewResult {
     currentModeId?: string
     availableModes?: Array<{ id: string; name?: string; description?: string }>
   }
+  configOptions?: AcpConfigOption[]
   [key: string]: unknown
 }
 
@@ -489,6 +505,21 @@ export class AcpStdioClient {
       {
         sessionId: params.sessionId,
         modelId: params.modelId,
+      },
+      { timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS, signal },
+    )
+  }
+
+  async setConfigOption(
+    params: { sessionId: string; configId: string; value: string },
+    signal?: AbortSignal,
+  ): Promise<{ configOptions?: AcpConfigOption[]; [key: string]: unknown }> {
+    return this.request(
+      'session/set_config_option',
+      {
+        sessionId: params.sessionId,
+        configId: params.configId,
+        value: params.value,
       },
       { timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS, signal },
     )

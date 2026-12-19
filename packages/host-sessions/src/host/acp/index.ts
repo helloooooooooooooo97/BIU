@@ -17,6 +17,8 @@ export {
   probeAcpAgent,
   type AcpClientHandlers,
   type AcpClientInfo,
+  type AcpConfigOption,
+  type AcpConfigOptionChoice,
   type AcpInitializeResult,
   type AcpPermissionOption,
   type AcpPermissionOutcome,

@@ -260,11 +260,28 @@ export class SessionsService extends Service {
           JSON.stringify(prevAcp!.args ?? []) !== JSON.stringify(nextAcp!.args ?? []) ||
           JSON.stringify(prevAcp!.env ?? {}) !== JSON.stringify(nextAcp!.env ?? ''))
       const modelChanged = Boolean(prevAcp && nextAcp) && (prevAcp!.model ?? '') !== (nextAcp!.model ?? '')
+      const prevOpts = prevAcp?.configOptions ?? {}
+      const nextOpts = nextAcp?.configOptions ?? {}
+      const changedOptionEntries = Object.entries(nextOpts).filter(([k, v]) => prevOpts[k] !== v)
+      const removedOptionKeys = Object.keys(prevOpts).filter((k) => !(k in nextOpts))
       if (runtimeDisabled || acpCleared || commandOrEnvChanged) {
         this.ctx.agentLoop?.disposeAcpSession?.(id)
-      } else if (modelChanged && nextAcp?.model) {
-        const switched = await this.ctx.agentLoop?.setAcpModel?.(id, nextAcp.model)
-        if (!switched) {
+      } else if (removedOptionKeys.length > 0) {
+        this.ctx.agentLoop?.disposeAcpSession?.(id)
+      } else if (changedOptionEntries.length > 0 || (modelChanged && nextAcp?.model)) {
+        let allApplied = true
+        for (const [k, v] of changedOptionEntries) {
+          const ok = await this.ctx.agentLoop?.setAcpConfigOption?.(id, k, v)
+          if (!ok) {
+            allApplied = false
+            break
+          }
+        }
+        if (allApplied && modelChanged && nextAcp?.model) {
+          const ok = await this.ctx.agentLoop?.setAcpModel?.(id, nextAcp.model)
+          if (!ok) allApplied = false
+        }
+        if (!allApplied) {
           this.ctx.agentLoop?.disposeAcpSession?.(id)
         }
       } else if (modelChanged) {

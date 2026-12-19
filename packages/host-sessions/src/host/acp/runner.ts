@@ -8,6 +8,8 @@ import { runWithAgent } from '../session-scope.ts'
 import {
   AcpStdioClient,
   pickAcpPermissionOption,
+  type AcpConfigOption,
+  type AcpConfigOptionChoice,
   type AcpPermissionRequestParams,
   type AcpPromptContentBlock,
   type AcpSessionUpdateParams,
@@ -25,6 +27,7 @@ export interface AcpModelOption {
 export interface AcpModelCatalog {
   currentModelId?: string
   availableModels: AcpModelOption[]
+  configOptions?: AcpConfigOption[]
 }
 
 interface PooledAcpEntry {
@@ -51,6 +54,7 @@ function configKey(acp: SessionAcpConfig, cwd: string): string {
     args: acp.args ?? [],
     env: acp.env ?? {},
     model: acp.model ?? '',
+    configOptions: acp.configOptions ?? {},
     cwd,
   })
 }
@@ -63,11 +67,61 @@ function catalogKey(acp: SessionAcpConfig): string {
   })
 }
 
+function extractAcpConfigOptions(raw: unknown): AcpConfigOption[] {
+  if (!Array.isArray(raw)) return []
+  const out: AcpConfigOption[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const obj = item as Record<string, unknown>
+    const id = String(obj.id ?? '').trim()
+    if (!id) continue
+    const options: AcpConfigOptionChoice[] = Array.isArray(obj.options)
+      ? obj.options
+          .filter((choice): choice is Record<string, unknown> => Boolean(choice && typeof choice === 'object'))
+          .map((choice) => ({
+            value: String(choice.value ?? '').trim(),
+            ...(typeof choice.name === 'string' && choice.name.trim() ? { name: choice.name.trim() } : {}),
+            ...(typeof choice.description === 'string' && choice.description.trim()
+              ? { description: choice.description.trim() }
+              : {}),
+          }))
+          .filter((choice) => choice.value.length > 0)
+      : []
+    if (!options.length) continue
+    out.push({
+      id,
+      ...(typeof obj.name === 'string' && obj.name.trim() ? { name: obj.name.trim() } : {}),
+      ...(typeof obj.category === 'string' && obj.category.trim() ? { category: obj.category.trim() } : {}),
+      ...(typeof obj.type === 'string' && obj.type.trim() ? { type: obj.type.trim() } : {}),
+      ...(typeof obj.currentValue === 'string' && obj.currentValue.trim()
+        ? { currentValue: obj.currentValue.trim() }
+        : {}),
+      options,
+    })
+  }
+  return out
+}
+
+function applyConfigOptionOverrides(
+  base: AcpConfigOption[] | undefined,
+  overrides: Record<string, string> | undefined,
+): AcpConfigOption[] | undefined {
+  if (!base?.length) return undefined
+  if (!overrides) return base
+  return base.map((opt) => {
+    const val = overrides[opt.id]?.trim()
+    return val ? { ...opt, currentValue: val } : opt
+  })
+}
+
 export function extractAcpModelCatalog(raw: unknown): AcpModelCatalog | undefined {
   if (!raw || typeof raw !== 'object') return undefined
-  const m = (raw as { models?: { currentModelId?: unknown; availableModels?: unknown } }).models
-  if (!m || typeof m !== 'object') return undefined
-  const availableModels = Array.isArray(m.availableModels)
+  const obj = raw as {
+    models?: { currentModelId?: unknown; availableModels?: unknown }
+    configOptions?: unknown
+  }
+  const m = obj.models
+  const availableModels = m && typeof m === 'object' && Array.isArray(m.availableModels)
     ? m.availableModels
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
         .map((item) => ({
@@ -80,9 +134,16 @@ export function extractAcpModelCatalog(raw: unknown): AcpModelCatalog | undefine
         .filter((item) => item.modelId.length > 0)
     : []
   const currentModelId =
-    typeof m.currentModelId === 'string' && m.currentModelId.trim() ? m.currentModelId.trim() : undefined
-  if (!availableModels.length && !currentModelId) return undefined
-  return { ...(currentModelId ? { currentModelId } : {}), availableModels }
+    m && typeof m === 'object' && typeof m.currentModelId === 'string' && m.currentModelId.trim()
+      ? m.currentModelId.trim()
+      : undefined
+  const configOptions = extractAcpConfigOptions(obj.configOptions)
+  if (!availableModels.length && !currentModelId && !configOptions.length) return undefined
+  return {
+    ...(currentModelId ? { currentModelId } : {}),
+    availableModels,
+    ...(configOptions.length ? { configOptions } : {}),
+  }
 }
 
 function clipDetail(text: string): string {
@@ -257,7 +318,7 @@ export class AcpSessionPool {
         const parsed = extractAcpModelCatalog(raw)
         if (!parsed) return
         models = parsed
-        if (parsed.availableModels.length > 0) {
+        if (parsed.availableModels.length > 0 || parsed.configOptions?.length) {
           this.modelCatalogs.set(catalogKey(acp), parsed)
         }
       }
@@ -279,13 +340,27 @@ export class AcpSessionPool {
           throw new Error('ACP session/new 未返回有效 sessionId')
         }
       }
-      if (acp.model?.trim()) {
+      if (acp.model?.trim() && !acp.configOptions?.model) {
         try {
           await client.setModel({ sessionId: remoteSessionId, modelId: acp.model.trim() }, signal)
           if (models) models = { ...models, currentModelId: acp.model.trim() }
           else models = { currentModelId: acp.model.trim(), availableModels: [] }
         } catch {
           // 部分 ACP 实现不支持动态切模型，忽略并沿用其默认模型
+        }
+      }
+      if (acp.configOptions) {
+        for (const [configId, value] of Object.entries(acp.configOptions)) {
+          if (!configId.trim() || !value.trim()) continue
+          try {
+            const res = await client.setConfigOption({ sessionId: remoteSessionId, configId, value }, signal)
+            const nextOpts = extractAcpConfigOptions(res?.configOptions)
+            if (nextOpts.length) {
+              models = models ? { ...models, configOptions: nextOpts } : { availableModels: [], configOptions: nextOpts }
+            }
+          } catch {
+            // 部分 ACP 实现不支持动态配置项，忽略并沿用默认值
+          }
         }
       }
       if (remoteSessionId !== savedId && onRemoteSessionId) {
@@ -311,17 +386,19 @@ export class AcpSessionPool {
 
   getModels(agentId: string, fallbackAcp?: SessionAcpConfig): AcpModelCatalog | undefined {
     const entry = this.get(agentId)
-    if (entry?.models?.availableModels.length) {
+    if (entry?.models?.availableModels.length || entry?.models?.configOptions?.length) {
       return entry.models
     }
     const lookupAcp = fallbackAcp?.command?.trim() ? fallbackAcp : entry?.acp
     if (lookupAcp?.command?.trim()) {
       const cached = this.modelCatalogs.get(catalogKey(lookupAcp))
-      if (cached?.availableModels.length) {
+      if (cached?.availableModels.length || cached?.configOptions?.length) {
         const currentModelId = lookupAcp.model?.trim() || entry?.models?.currentModelId || cached.currentModelId
+        const configOptions = applyConfigOptionOverrides(cached.configOptions, lookupAcp.configOptions)
         return {
           ...(currentModelId ? { currentModelId } : {}),
           availableModels: cached.availableModels,
+          ...(configOptions?.length ? { configOptions } : {}),
         }
       }
     }
@@ -329,30 +406,39 @@ export class AcpSessionPool {
   }
 
   /**
-   * 获取指定 ACP CLI 的子模型列表：优先命中进程池/共享缓存，未命中则做一次轻量 initialize + session/new 探测并缓存。
+   * 获取指定 ACP CLI 的子模型与动态配置项列表：优先命中进程池/共享缓存，未命中则做一次轻量 initialize + session/new 探测并缓存。
    */
   async probeModels(acp: SessionAcpConfig, cwd?: string): Promise<AcpModelCatalog | null> {
     const command = acp.command?.trim()
     if (!command) return null
     const key = catalogKey(acp)
+    const materialize = (base: AcpModelCatalog): AcpModelCatalog => {
+      const currentModelId = acp.model?.trim() || base.currentModelId
+      const configOptions = applyConfigOptionOverrides(base.configOptions, acp.configOptions)
+      return {
+        ...(currentModelId ? { currentModelId } : {}),
+        availableModels: base.availableModels,
+        ...(configOptions?.length ? { configOptions } : {}),
+      }
+    }
     const cached = this.modelCatalogs.get(key)
-    if (cached?.availableModels.length) {
-      const currentModelId = acp.model?.trim() || cached.currentModelId
-      return { ...(currentModelId ? { currentModelId } : {}), availableModels: cached.availableModels }
+    if (cached?.availableModels.length || cached?.configOptions?.length) {
+      return materialize(cached)
     }
     for (const [, entry] of this.entries) {
-      if (entry.client.isAlive() && catalogKey(entry.acp) === key && entry.models?.availableModels.length) {
+      if (
+        entry.client.isAlive() &&
+        catalogKey(entry.acp) === key &&
+        (entry.models?.availableModels.length || entry.models?.configOptions?.length)
+      ) {
         this.modelCatalogs.set(key, entry.models)
-        const currentModelId = acp.model?.trim() || entry.models.currentModelId
-        return { ...(currentModelId ? { currentModelId } : {}), availableModels: entry.models.availableModels }
+        return materialize(entry.models)
       }
     }
     const inflight = this.catalogProbes.get(key)
     if (inflight) {
       const resolved = await inflight
-      if (!resolved) return null
-      const currentModelId = acp.model?.trim() || resolved.currentModelId
-      return { ...(currentModelId ? { currentModelId } : {}), availableModels: resolved.availableModels }
+      return resolved ? materialize(resolved) : null
     }
     const promise = (async (): Promise<AcpModelCatalog | null> => {
       const client = new AcpStdioClient({
@@ -366,7 +452,7 @@ export class AcpSessionPool {
         await client.initialize({ timeoutMs })
         const created = await client.newSession({ cwd: cwd?.trim() || process.cwd(), mcpServers: [] })
         const catalog = extractAcpModelCatalog(created)
-        if (catalog?.availableModels.length) {
+        if (catalog?.availableModels.length || catalog?.configOptions?.length) {
           this.modelCatalogs.set(key, catalog)
           return catalog
         }
@@ -383,9 +469,31 @@ export class AcpSessionPool {
     })
     this.catalogProbes.set(key, promise)
     const resolved = await promise
-    if (!resolved) return null
-    const currentModelId = acp.model?.trim() || resolved.currentModelId
-    return { ...(currentModelId ? { currentModelId } : {}), availableModels: resolved.availableModels }
+    return resolved ? materialize(resolved) : null
+  }
+
+  /** 在活着的 ACP 进程上原地更新 configOption（如 model / thought_level / mode）。 */
+  async setConfigOption(agentId: string, configId: string, value: string): Promise<boolean> {
+    const entry = this.get(agentId)
+    const cid = configId.trim()
+    const val = value.trim()
+    if (!entry || !cid || !val) return false
+    try {
+      const res = await entry.client.setConfigOption({ sessionId: entry.remoteSessionId, configId: cid, value: val })
+      const nextOpts = extractAcpConfigOptions(res?.configOptions)
+      const nextConfigMap = { ...(entry.acp.configOptions ?? {}), [cid]: val }
+      entry.acp = { ...entry.acp, configOptions: nextConfigMap }
+      if (cid === 'model') delete entry.acp.model
+      entry.key = configKey(entry.acp, entry.cwd)
+      const updatedOpts = nextOpts.length ? nextOpts : applyConfigOptionOverrides(entry.models?.configOptions, nextConfigMap)
+      entry.models = entry.models
+        ? { ...entry.models, ...(updatedOpts?.length ? { configOptions: updatedOpts } : {}) }
+        : { availableModels: [], ...(updatedOpts?.length ? { configOptions: updatedOpts } : {}) }
+      entry.lastActiveAt = Date.now()
+      return true
+    } catch {
+      return false
+    }
   }
 
   /** 在活着的 ACP 进程上原地切换子模型，失败则返回 false 由调用方决定是否重启。 */
@@ -600,6 +708,16 @@ export class AcpAgentRunner implements AgentRunner {
       const update = params.update
       if (!update || typeof update !== 'object') return
       const kind = String(update.sessionUpdate ?? update.type ?? '')
+
+      if (kind === 'config_option_update') {
+        const nextOpts = extractAcpConfigOptions(update.configOptions)
+        if (nextOpts.length) {
+          entry.models = entry.models
+            ? { ...entry.models, configOptions: nextOpts }
+            : { availableModels: [], configOptions: nextOpts }
+        }
+        return
+      }
 
       if (kind === 'agent_message_chunk') {
         const text = extractChunkText(update.content ?? update.text)

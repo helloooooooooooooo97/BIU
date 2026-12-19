@@ -92,6 +92,66 @@ rl.on('line', (line) => {
             { modelId: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
           ],
         },
+        configOptions: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            currentValue: 'gemini-4-neon',
+            options: [
+              { value: 'gemini-4-neon', name: 'Gemini Neon' },
+              { value: 'gemini-helium', name: 'Gemini Helium' },
+            ],
+          },
+          {
+            id: 'thought_level',
+            name: 'Thinking Level',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: 'high',
+            options: [
+              { value: 'low', name: 'Low' },
+              { value: 'high', name: 'High' },
+              { value: 'xhigh', name: 'Extra' },
+            ],
+          },
+        ],
+      },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/set_config_option') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        configOptions: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            currentValue: msg.params.configId === 'model' ? msg.params.value : 'gemini-4-neon',
+            options: [
+              { value: 'gemini-4-neon', name: 'Gemini Neon' },
+              { value: 'gemini-helium', name: 'Gemini Helium' },
+            ],
+          },
+          {
+            id: 'thought_level',
+            name: 'Thinking Level',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: msg.params.configId === 'thought_level' ? msg.params.value : 'high',
+            options: [
+              { value: 'low', name: 'Low' },
+              { value: 'high', name: 'High' },
+              { value: 'xhigh', name: 'Extra' },
+            ],
+          },
+        ],
       },
     });
     return;
@@ -622,12 +682,25 @@ describe('AcpAgentRunner, AcpSessionPool & AgentLoopService integration', () => 
       assert.ok(probed)
       assert.equal(probed.currentModelId, 'gemini-2.5-pro')
       assert.equal(probed.availableModels.length, 2)
+      assert.equal(probed.configOptions?.length, 2)
+      assert.equal(probed.configOptions?.[0]?.options[1]?.value, 'gemini-helium')
 
-      // 第二个尚未拉起子进程的 agent 也能直接从共享缓存读到同一 CLI 的可选子模型
-      const shared = pool.getModels('agent-never-started', mockAcpConfig({ model: 'gemini-2.5-flash' }))
+      // 第二个尚未拉起子进程的 agent 也能直接从共享缓存读到同一 CLI 的可选子模型与 configOptions
+      const shared = pool.getModels('agent-never-started', {
+        ...mockAcpConfig({ model: 'gemini-2.5-flash' }),
+        configOptions: { model: 'gemini-helium', thought_level: 'xhigh' },
+      })
       assert.ok(shared)
       assert.equal(shared.currentModelId, 'gemini-2.5-flash')
       assert.equal(shared.availableModels.length, 2)
+      assert.equal(shared.configOptions?.[0]?.currentValue, 'gemini-helium')
+      assert.equal(shared.configOptions?.[1]?.currentValue, 'xhigh')
+
+      // 原地更新 configOptions（不重启进程）
+      await pool.acquire('agent-opt-live', mockAcpConfig(), process.cwd())
+      const ok = await pool.setConfigOption('agent-opt-live', 'thought_level', 'xhigh')
+      assert.equal(ok, true)
+      assert.equal(pool.getModels('agent-opt-live')?.configOptions?.[1]?.currentValue, 'xhigh')
     } finally {
       pool.disposeAll()
     }

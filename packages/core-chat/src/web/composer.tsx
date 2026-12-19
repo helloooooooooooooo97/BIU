@@ -173,7 +173,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
 
   const {
     acpSupported, acpPresets, acpModels, acpModelsLoading, acpBusy, isAcp, activeAcp, acpLabel, acpModelName,
-    selectAcpPreset, selectAcpSubModel, switchToNative, toggleApprovalMode,
+    selectAcpPreset, selectAcpSubModel, selectAcpConfigOption, switchToNative, toggleApprovalMode,
   } = useComposerAcp({
     agentId,
     activeSession,
@@ -671,6 +671,9 @@ const ChatComposerCore = memo(function ChatComposerCore({
                       void selectAcpSubModel(modelId).then((ok) => {
                         if (ok) setModelOpen(false)
                       })
+                    }}
+                    onSelectAcpConfigOption={(configId, value) => {
+                      void selectAcpConfigOption(configId, value)
                     }}
                     onToggleApprovalMode={() => void toggleApprovalMode()}
                     onMode={(next) => void patchModelMode(next)}

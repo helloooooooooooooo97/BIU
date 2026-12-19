@@ -152,6 +152,8 @@ export interface SessionAcpConfig {
   remoteSessionId?: string
   /** 可选：传给 ACP session/set_model 的模型 id */
   model?: string
+  /** 可选：传给 ACP session/set_config_option 的动态配置项（如 model / thought_level / mode） */
+  configOptions?: Record<string, string>
 }
 
 /** 将命令行字符串拆为 { command, args }（支持单双引号与反斜杠转义）。 */
@@ -252,6 +254,17 @@ export function normalizeSessionAcpConfig(value: unknown): SessionAcpConfig | un
   }
   if (typeof raw.model === 'string' && raw.model.trim()) {
     out.model = raw.model.trim().slice(0, 256)
+  }
+  if (raw.configOptions && typeof raw.configOptions === 'object' && !Array.isArray(raw.configOptions)) {
+    const configOptions: Record<string, string> = {}
+    for (const [k, v] of Object.entries(raw.configOptions as Record<string, unknown>)) {
+      const key = String(k).trim()
+      const val = typeof v === 'string' ? v.trim() : ''
+      if (!key || !val || key.length > 64 || val.length > 256) continue
+      configOptions[key] = val
+      if (Object.keys(configOptions).length >= 16) break
+    }
+    if (Object.keys(configOptions).length) out.configOptions = configOptions
   }
   return out
 }
