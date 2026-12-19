@@ -109,13 +109,19 @@ function sessionCreatedAt(row: SessionSummary) {
 function asRecord(row: SessionSummary): DbRecord {
   const mascot =
     row.mascot && isSessionMascot(row.mascot) ? ensureSessionMascot(row.id, row.mascot) : mascotFromSessionId(row.id)
+  const isAcp = row.config?.runtime === 'acp'
+  const acpPreset = isAcp
+    ? (row.config?.acp?.preset ??
+      (row.config?.acp?.command ? inferAcpPreset(row.config.acp.command, row.config.acp.args) : undefined))
+    : undefined
   return {
     id: row.id,
     title: row.title,
     eventCount: row.eventCount,
     projectPath: row.project?.path ?? '',
-    runtime: row.config?.runtime === 'acp' ? 'acp' : 'native',
+    runtime: isAcp ? 'acp' : 'native',
     acpCommand: formatAcpCommandLine(row.config?.acp),
+    ...(acpPreset ? { acpPreset } : {}),
     model: row.config?.model ?? '',
     provider: row.config?.provider ?? '',
     systemPrompt: row.config?.systemPrompt ?? '',

@@ -741,7 +741,12 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
   ): NativeCellSpec {
     if (chrome?.Title || chrome?.Icon) return { kind: 'portal' }
     const row = node.row
-    if (Boolean(recordPreviewMascot(row)) || row.tablePath === AGENTS_COLLECTION_PATH) {
+    if (
+      Boolean(recordPreviewMascot(row)) ||
+      row.tablePath === AGENTS_COLLECTION_PATH ||
+      row.runtime === 'acp' ||
+      row.runtime === 'native'
+    ) {
       return { kind: 'portal' }
     }
     if (row.tablePath === TAGS_COLLECTION_PATH) {

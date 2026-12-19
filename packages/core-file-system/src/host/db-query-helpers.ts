@@ -198,7 +198,7 @@ export function withoutContent(spec: CollectionSpec, row: DbRecord): DbRecord {
 
 const LIST_FIELD_COMPANIONS: Record<string, string[]> = {
   usage: ['usageParts'],
-  title: ['parentChain', 'blocked', 'emoji', 'actionIds'],
+  title: ['parentChain', 'blocked', 'emoji', 'actionIds', 'runtime', 'acpCommand', 'acpPreset'],
   table: ['tablePath', 'tableIcon', 'sourceId'],
   shareScope: ['hasExternal'],
 }

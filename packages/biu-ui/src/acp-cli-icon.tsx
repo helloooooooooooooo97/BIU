@@ -12,7 +12,8 @@ export function resolveAcpCliIconKey(preset?: string | null, command?: string | 
   if (p === 'opencode') return 'opencode'
 
   const cmd = String(command ?? '').trim().toLowerCase()
-  const base = cmd.split(/[\\/]/).pop() ?? cmd
+  const firstToken = cmd.split(/\s+/)[0] ?? cmd
+  const base = firstToken.split(/[\\/]/).pop() ?? firstToken
   if (base === 'gemini' || cmd.includes('gemini-cli')) return 'gemini'
   if (cmd.includes('claude-code') || base === 'claude') return 'claude-code'
   if (cmd.includes('codex-acp') || base === 'codex') return 'codex'

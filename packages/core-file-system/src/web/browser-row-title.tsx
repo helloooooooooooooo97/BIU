@@ -8,9 +8,11 @@ import {
   ViewColumnsIcon,
 } from '@heroicons/react/16/solid'
 import { createExternalStore } from '@biu/web-client/external-store'
+import { AcpCliIcon, resolveAcpCliIconKey } from '@biu/biu-ui/acp-cli-icon'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { TOOLTIP_OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
+import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { AGENTS_COLLECTION_PATH, PLUGINS_COLLECTION_PATH } from './database-path.ts'
@@ -302,14 +304,66 @@ export function TitleRoleIcon({ role }: { role: unknown }) {
   )
 }
 
+function agentRowRuntime(row: DbRecord): { isAcp: boolean; preset?: string; command?: string; label: string } | null {
+  const isAgent =
+    row.tablePath === AGENTS_COLLECTION_PATH ||
+    Boolean(recordPreviewMascot(row)) ||
+    row.runtime === 'acp' ||
+    row.runtime === 'native'
+  if (!isAgent) return null
+  const runtime = typeof row.runtime === 'string' ? row.runtime.trim().toLowerCase() : ''
+  const acpCommand = typeof row.acpCommand === 'string' ? row.acpCommand.trim() : ''
+  const acpPreset = typeof row.acpPreset === 'string' ? row.acpPreset.trim() : ''
+  if (runtime === 'acp' && (acpPreset || acpCommand)) {
+    const key = resolveAcpCliIconKey(acpPreset, acpCommand)
+    const label =
+      key === 'gemini'
+        ? 'Gemini'
+        : key === 'claude-code'
+          ? 'Claude Code'
+          : key === 'codex'
+            ? 'Codex'
+            : key === 'cursor'
+              ? 'Cursor'
+              : key === 'agy'
+                ? 'Antigravity'
+                : key === 'opencode'
+                  ? 'OpenCode'
+                  : acpCommand.split(/\s+/)[0]?.split(/[\\/]/).pop() || 'ACP'
+    return { isAcp: true, preset: acpPreset || undefined, command: acpCommand || undefined, label }
+  }
+  return { isAcp: false, label: 'BIU' }
+}
+
+export function TitleRuntimeIcon({ row }: { row: DbRecord }) {
+  const info = agentRowRuntime(row)
+  if (!info) return null
+  return (
+    <span
+      className="fsdb-title-runtime"
+      data-testid={info.isAcp ? 'fsdb-title-acp-icon' : 'fsdb-title-native-icon'}
+      data-dock-tip={info.label}
+      aria-label={info.label}
+    >
+      {info.isAcp ? (
+        <AcpCliIcon preset={info.preset} command={info.command} size={14} />
+      ) : (
+        <BiuOfficialAvatar size={14} className="shrink-0" />
+      )}
+    </span>
+  )
+}
+
 export function TitleMetaIcons({ row }: { row: DbRecord }) {
   const hasScope = typeof row.shareScope === 'string' && row.shareScope.trim().length > 0
   const hasRole = typeof row.shareRole === 'string' && row.shareRole.trim().length > 0
-  if (!hasScope && !hasRole) return null
+  const hasRuntime = agentRowRuntime(row) !== null
+  if (!hasScope && !hasRole && !hasRuntime) return null
   return (
     <span className="fsdb-title-badges">
       <TitleScopeIcon scope={row.shareScope} hasExternal={Boolean((row as { hasExternal?: unknown }).hasExternal)} />
       <TitleRoleIcon role={row.shareRole} />
+      <TitleRuntimeIcon row={row} />
     </span>
   )
 }
