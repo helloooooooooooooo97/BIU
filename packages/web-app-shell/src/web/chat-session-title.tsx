@@ -19,7 +19,7 @@ import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { useI18n, useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { localizeSessionMascotTitle } from '@biu/types/session'
-import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
+import { bindSessionView, useAgentBusy, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import { chromeIcon } from './chrome-icon.ts'
 import './locales/index.ts'
@@ -253,10 +253,34 @@ interface CrumbOption {
   active: boolean
 }
 
+const CrumbAgentMascot = memo(function CrumbAgentMascot({
+  sessionSource,
+  agentId,
+  identity,
+}: {
+  sessionSource: SessionViewService | ReturnType<typeof bindSessionView>
+  agentId: string
+  identity: ReturnType<typeof resolveSessionMascot>
+}) {
+  const viewBusy = useSessionViewValue(sessionSource, (state) => Boolean(agentId && state.busyAgents?.[agentId]))
+  const storeBusy = useAgentBusy(agentId)
+  return (
+    <SidebarMascot
+      size={16}
+      agentId={agentId}
+      identity={identity}
+      busy={viewBusy || storeBusy}
+      animate={false}
+      title=""
+    />
+  )
+})
+
 function ChatCrumbPopover({
   anchorEl,
   trailRef,
   options,
+  sessionSource,
   onSelect,
   onCreateAgent,
   onClose,
@@ -264,6 +288,7 @@ function ChatCrumbPopover({
   anchorEl: HTMLElement | null
   trailRef: React.RefObject<HTMLElement | null>
   options: CrumbOption[]
+  sessionSource: SessionViewService | ReturnType<typeof bindSessionView>
   onSelect: (option: CrumbOption) => void
   onCreateAgent?: () => void
   onClose: () => void
@@ -340,12 +365,10 @@ function ChatCrumbPopover({
                 ) : item.kind === 'project' ? (
                   <FolderGlyph className="chat-view-project-icon" />
                 ) : (
-                  <SidebarMascot
-                    size={16}
+                  <CrumbAgentMascot
+                    sessionSource={sessionSource}
                     agentId={item.agentId}
                     identity={resolveSessionMascot(item.agentId, item.mascot)}
-                    animate={false}
-                    title=""
                   />
                 )}
                 <span className="chat-view-project-name">{item.label}</span>
@@ -546,7 +569,7 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
       <span className="chat-crumb">
         {renaming ? (
           <div className="chat-view-session-title-wrap">
-            <SidebarMascot size={16} agentId={agentId} identity={activeIdentity} animate={false} title="" />
+            <CrumbAgentMascot sessionSource={sessionSource} agentId={agentId} identity={activeIdentity} />
             <InlineAgentRenameInput
               initialTitle={title}
               placeholder={unnamed}
@@ -579,7 +602,7 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
               }
             }}
           >
-            <SidebarMascot size={16} agentId={agentId} identity={activeIdentity} animate={false} title="" />
+            <CrumbAgentMascot sessionSource={sessionSource} agentId={agentId} identity={activeIdentity} />
             <span className="chat-view-project-name">{displayTitle}</span>
           </button>
         )}
@@ -591,6 +614,7 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
               anchorEl={anchorEl}
               trailRef={trailRef}
               options={activeOptions}
+              sessionSource={sessionSource}
               onSelect={handleSelectOption}
               onCreateAgent={openMenu === 'agent' ? handleCreateAgent : undefined}
               onClose={() => {

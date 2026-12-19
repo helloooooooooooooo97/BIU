@@ -48,7 +48,7 @@ export function CrumbItemGlyph({
 }) {
   if (kind === 'record') {
     const Icon = collection ? getDatabaseUi()?.chrome(collection).Icon : undefined
-    const record = recordId ? recordMarkStub({ id: recordId, emoji, mascot }) : undefined
+    const record = recordId ? recordMarkStub({ id: recordId, tablePath: collection, emoji, mascot }) : undefined
     return <RecordMark record={record} emoji={emoji} tableIcon={icon} Icon={Icon} className={className} />
   }
   if (kind === 'scope') {

@@ -648,6 +648,7 @@ test('Workbench renders terminal statusDot and subtitle tooltip from biu:inspect
     emitAppEvent('biu:inspector-caption', {
       id: 'terminal::t1',
       label: 'zsh',
+      icon: 'acp:agy',
       statusDot: 'connected',
       subtitle: '/Users/dev/app',
     })
@@ -657,6 +658,9 @@ test('Workbench renders terminal statusDot and subtitle tooltip from biu:inspect
     const dot = view.getByTestId('inspector-tab-status-terminal::t1')
     expect(dot.classList.contains('inspector-tab-status-dot')).toBe(true)
     expect(dot.classList.contains('is-connected')).toBe(true)
+    const wrap = dot.closest('.inspector-tab-icon-wrap')
+    expect(wrap).not.toBeNull()
+    expect(wrap?.querySelector('[data-acp-icon="agy"]')).not.toBeNull()
     expect(view.getByTestId('inspector-tab-terminal::t1').getAttribute('title')).toBe('zsh · /Users/dev/app')
   })
 
