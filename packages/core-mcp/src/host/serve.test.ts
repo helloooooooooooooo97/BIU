@@ -4,7 +4,13 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, Service } from 'cordis'
-import type { SqlDialect, SqlDriverPort, SqlRow } from '@biu/host-runtime/ports'
+import {
+  getMcpPort,
+  type LocalMcpEndpointInfo,
+  type SqlDialect,
+  type SqlDriverPort,
+  type SqlRow,
+} from '@biu/host-runtime/ports'
 import * as tools from '@biu/host-tools'
 import * as http from '@biu/host-http'
 import * as mcp from './index.ts'
@@ -66,10 +72,10 @@ async function boot() {
   return { ctx, port }
 }
 
-async function mcpClient(url: string, token: string) {
+async function mcpClient(url: string, token: string, extraHeaders?: Record<string, string>) {
   const client = new Client({ name: 'biu-test', version: '0.0.0' }, { capabilities: {} })
   const transport = new StreamableHTTPClientTransport(new URL(url), {
-    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+    requestInit: { headers: { Authorization: `Bearer ${token}`, ...extraHeaders } },
   })
   await client.connect(transport)
   return client
@@ -568,3 +574,140 @@ test('desktop MCP host token persists and rotates atomically via fs/promises', a
   const leftovers = readdirSync(dir).filter((name) => name.endsWith('.tmp'))
   assert.deepEqual(leftovers, [])
 })
+
+test('getLocalEndpointAsync exposes local MCP url/token/workspaceId via McpPort and returns null in cloud mode or before listen', async () => {
+  const { ctx, port } = await boot()
+  try {
+    const mcpPort = getMcpPort(ctx)
+    assert.ok(mcpPort?.getLocalEndpointAsync, 'McpPort should expose getLocalEndpointAsync')
+
+    const withWorkspace: LocalMcpEndpointInfo | null = await mcpPort.getLocalEndpointAsync('ws-acp-1')
+    assert.ok(withWorkspace)
+    assert.equal(withWorkspace.url, `http://127.0.0.1:${port}/api/mcp`)
+    assert.match(withWorkspace.token, /^biu_mcp_/)
+    assert.equal(withWorkspace.workspaceId, 'ws-acp-1')
+
+    const withoutWorkspace = await mcpPort.getLocalEndpointAsync()
+    assert.ok(withoutWorkspace)
+    assert.equal(withoutWorkspace.url, `http://127.0.0.1:${port}/api/mcp`)
+    assert.equal(withoutWorkspace.token, withWorkspace.token)
+    assert.equal('workspaceId' in withoutWorkspace, false)
+
+    // Cloud mode must return null
+    const prevOnline = process.env.BIU_ONLINE
+    process.env.BIU_ONLINE = '1'
+    try {
+      assert.equal(await mcpPort.getLocalEndpointAsync('ws-acp-1'), null)
+    } finally {
+      if (prevOnline === undefined) delete process.env.BIU_ONLINE
+      else process.env.BIU_ONLINE = prevOnline
+    }
+  } finally {
+    await ctx.fiber.dispose()
+  }
+
+  // Before listenPort > 0, getLocalEndpointAsync must return null
+  const unreadyCtx = new Context()
+  unreadyCtx.provide('tools')
+  unreadyCtx.set('tools', { register: () => {}, schemas: () => [] } as never)
+  unreadyCtx.provide('http')
+  unreadyCtx.set('http', {
+    config: { host: '127.0.0.1', port: 0, shareHost: '0.0.0.0', sharePort: 0 },
+    route: () => {},
+  } as never)
+  const fork = unreadyCtx.plugin(mcp)
+  await fork
+  try {
+    const mcpPort = getMcpPort(unreadyCtx)
+    assert.equal(await mcpPort?.getLocalEndpointAsync?.('ws-acp-1'), null)
+  } finally {
+    await fork.dispose()
+  }
+}, 20000)
+
+test('POST /api/mcp respects X-Biu-Workspace-Id in local mode with and without an account service', async () => {
+  // 1. Bare local mode (no account service mounted)
+  const bare = await boot()
+  const bareWorkspaces: string[] = []
+  bare.ctx.tools.register({
+    name: 'db_read',
+    description: 'read workspace context',
+    parameters: { type: 'object', properties: {} },
+    execution: 'parallel',
+    execute: () => {
+      const workspaceId = currentRequestWorkspaceId()
+      bareWorkspaces.push(workspaceId)
+      return { workspaceId }
+    },
+  })
+  try {
+    const endpoint = await getMcpPort(bare.ctx)?.getLocalEndpointAsync?.('ws-terminal-42')
+    assert.ok(endpoint)
+    const client = await mcpClient(endpoint.url, endpoint.token, {
+      'X-Biu-Workspace-Id': endpoint.workspaceId!,
+    })
+    const called = await client.callTool({ name: 'db_read', arguments: {} })
+    assert.equal(called.isError, undefined)
+    assert.deepEqual(bareWorkspaces, ['ws-terminal-42'])
+    await client.close()
+  } finally {
+    await bare.ctx.fiber.dispose()
+  }
+
+  // 2. Local mode with account service: X-Biu-Workspace-Id selects target workspace over active UI workspace
+  const ctx = new Context()
+  const seenActors: Array<{ accountId: string; workspaceId: string }> = []
+  class MultiWorkspaceAccount extends Service {
+    store = {
+      isMemberAsync: async (accountId: string, workspaceId: string) =>
+        accountId === 'acc-ada' && (workspaceId === 'ws-a' || workspaceId === 'ws-b'),
+      activeLocalActorAsync: async (requestedWorkspaceId?: string) => {
+        const requested = String(requestedWorkspaceId ?? '').trim()
+        const workspaceId = requested && (await this.store.isMemberAsync('acc-ada', requested)) ? requested : 'ws-a'
+        return { accountId: 'acc-ada', workspaceId }
+      },
+    }
+    constructor(inner: Context) {
+      super(inner, 'account')
+    }
+  }
+  const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
+  await ctx.plugin(MultiWorkspaceAccount)
+  await ctx.plugin(http, { port: 0, host: '127.0.0.1', sharePort: 0 })
+  await ctx.plugin(tools)
+  ctx.tools.register({
+    name: 'db_read',
+    description: 'read actor & workspace context',
+    parameters: { type: 'object', properties: {} },
+    execution: 'parallel',
+    execute: () => {
+      const actor = { accountId: currentAccountId(), workspaceId: currentRequestWorkspaceId() }
+      seenActors.push(actor)
+      return actor
+    },
+  })
+  await ctx.plugin(mcp)
+  await ready
+  try {
+    const endpoint = await getMcpPort(ctx)?.getLocalEndpointAsync?.('ws-b')
+    assert.ok(endpoint)
+    const targetedClient = await mcpClient(endpoint.url, endpoint.token, {
+      'X-Biu-Workspace-Id': endpoint.workspaceId!,
+    })
+    const targetedRes = await targetedClient.callTool({ name: 'db_read', arguments: {} })
+    assert.equal(targetedRes.isError, undefined)
+    await targetedClient.close()
+
+    const defaultClient = await mcpClient(endpoint.url, endpoint.token)
+    const defaultRes = await defaultClient.callTool({ name: 'db_read', arguments: {} })
+    assert.equal(defaultRes.isError, undefined)
+    await defaultClient.close()
+
+    assert.deepEqual(seenActors, [
+      { accountId: 'acc-ada', workspaceId: 'ws-b' },
+      { accountId: 'acc-ada', workspaceId: 'ws-a' },
+    ])
+  } finally {
+    await ctx.fiber.dispose()
+  }
+}, 20000)

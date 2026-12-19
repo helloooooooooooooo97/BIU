@@ -44,6 +44,12 @@ export interface PluginStorePort {
   isTakenDown?(pluginId: string): boolean
 }
 
+export interface LocalMcpEndpointInfo {
+  url: string
+  token: string
+  workspaceId?: string
+}
+
 export interface McpPort {
   listServers?(): Array<{
     id: string
@@ -67,6 +73,7 @@ export interface McpPort {
   >
   configOf?(id: string): { enabled: boolean }
   syncActivationConnection?(id: string): Promise<void>
+  getLocalEndpointAsync?(workspaceId?: string): Promise<LocalMcpEndpointInfo | null>
 }
 
 export interface SkillsPort {

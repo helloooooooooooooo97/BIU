@@ -1,7 +1,11 @@
 import { Service, type Context } from 'cordis'
 import type { EffectiveAgentActivation, EffectiveViewerActivation } from '@biu/host-storage/activation'
 import { currentAgentId } from '@biu/host-runtime/data-paths'
-import { bindObservability, getObservabilityPort } from '@biu/host-runtime/ports'
+import {
+  bindObservability,
+  getObservabilityPort,
+  type LocalMcpEndpointInfo,
+} from '@biu/host-runtime/ports'
 import { mcpCollection } from './collection.ts'
 import { incompleteReason, toolAllowed, type McpServerConfig, type McpToolFilter } from './config.ts'
 import { applyHostServer } from './serve.ts'
@@ -28,6 +32,7 @@ export class McpService extends Service {
   private readonly connections: McpConnectionManager
   private readonly mutations: McpServerMutations
   private readonly defaultServers: Map<string, ServerState>
+  private localEndpointResolver: ((workspaceId?: string) => Promise<LocalMcpEndpointInfo | null>) | null = null
 
   constructor(ctx: Context) {
     super(ctx, 'mcp')
@@ -299,6 +304,18 @@ export class McpService extends Service {
     )
   }
 
+  /** @internal */
+  setLocalEndpointResolver(
+    resolver: ((workspaceId?: string) => Promise<LocalMcpEndpointInfo | null>) | null,
+  ) {
+    this.localEndpointResolver = resolver
+  }
+
+  async getLocalEndpointAsync(workspaceId?: string): Promise<LocalMcpEndpointInfo | null> {
+    if (!this.localEndpointResolver) return null
+    return this.localEndpointResolver(workspaceId)
+  }
+
   call(serverId: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) {
     return invokeMcpToolCall(
       this.ctx,
@@ -325,6 +342,12 @@ export const inject = ['tools']
 export function apply(ctx: Context) {
   const mcp = new McpService(ctx)
   void mcp.restore().catch(() => undefined)
-  ctx.inject(['http'], (inner) => applyHostServer(inner))
+  ctx.inject(['http'], (inner) => {
+    const hostServer = applyHostServer(inner)
+    mcp.setLocalEndpointResolver(hostServer.getLocalEndpointAsync)
+    inner.effect(() => () => {
+      mcp.setLocalEndpointResolver(null)
+    })
+  })
   registerMcpTools(ctx, mcp)
 }
