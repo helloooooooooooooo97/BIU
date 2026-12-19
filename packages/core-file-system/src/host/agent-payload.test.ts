@@ -331,3 +331,38 @@ test('AgentDbCompact adds default examples for writable non-string schema fields
   assert.equal(compact.fields.lane?.example, '待办')
   assert.equal(compact.fields.link?.example, 'https://example.com')
 })
+
+test('AgentDbCompact.content strips locus from write and preserves replaced on find_replace', () => {
+  const written = pack.query({
+    kind: 'content',
+    path: '/pages/p1',
+    field: 'content',
+    command: 'write',
+    ok: true,
+    start_line: 1,
+    end_line: 10,
+    text: '复杂测试 A\n第一段 alpha',
+  }) as Record<string, unknown>
+  assert.deepEqual(written, { ok: true, path: '/pages/p1' })
+
+  const replaced = pack.query({
+    kind: 'content',
+    path: '/pages/p1',
+    field: 'content',
+    command: 'find_replace',
+    ok: true,
+    start_line: 3,
+    end_line: 3,
+    text: '第一段 ALPHA',
+    replaced: 2,
+  }) as Record<string, unknown>
+  assert.deepEqual(replaced, {
+    ok: true,
+    path: '/pages/p1',
+    command: 'find_replace',
+    start_line: 3,
+    end_line: 3,
+    text: '第一段 ALPHA',
+    replaced: 2,
+  })
+})
