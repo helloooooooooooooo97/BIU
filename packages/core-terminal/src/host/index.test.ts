@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, test } from 'vitest'
 import type { Context } from 'cordis'
 import type { IPty } from 'node-pty'
+import { augmentCliCommandWithResume, isSafeCliSessionId } from '../shared/index.ts'
 import { apply, resolveBiuCliTarget } from './index.ts'
 import { TerminalPtyPool, type PtySpawnFn } from './pty-pool.ts'
 import { buildBiuCliEnv, buildTerminalEnv, normalizeBiuHostUrl } from './shell-env.ts'
@@ -746,5 +749,406 @@ describe('BIU CLI env injection for built-in terminals', () => {
       },
     )
     assert.deepEqual(throwing, { mode: 'local', hostUrl: 'http://127.0.0.1:3151', workspaceId: 'ws' })
+  })
+})
+
+describe('Agent resume & handoff in built-in terminals', () => {
+  test('isSafeCliSessionId accepts safe identifiers and rejects shell injection payloads', () => {
+    assert.equal(isSafeCliSessionId('sess_123-abc:456.789'), true)
+    assert.equal(isSafeCliSessionId('  550e8400-e29b-41d4-a716-446655440000  '), true)
+    assert.equal(isSafeCliSessionId(''), false)
+    assert.equal(isSafeCliSessionId('   '), false)
+    assert.equal(isSafeCliSessionId(null), false)
+    assert.equal(isSafeCliSessionId(undefined), false)
+    assert.equal(isSafeCliSessionId('a'.repeat(129)), false)
+    assert.equal(isSafeCliSessionId('abc; rm -rf /'), false)
+    assert.equal(isSafeCliSessionId('$(whoami)'), false)
+    assert.equal(isSafeCliSessionId('id`touch /tmp/pwn`'), false)
+    assert.equal(isSafeCliSessionId('id"quote'), false)
+    assert.equal(isSafeCliSessionId('id with spaces'), false)
+  })
+
+  test('augmentCliCommandWithResume handles Claude, Gemini, Codex, unsafe IDs, idempotency, and no-op commands', () => {
+    // Claude Code: both --resume and --append-system-prompt-file, plus shell escaping
+    assert.equal(
+      augmentCliCommandWithResume('claude --mcp-config "/tmp/mcp.json"', 'claude-code', {
+        remoteSessionId: 'claude-sess-42',
+        handoffFilePath: '/tmp/biu-$handoff "1".md',
+      }),
+      'claude --mcp-config "/tmp/mcp.json" --resume "claude-sess-42" --append-system-prompt-file "/tmp/biu-\\$handoff \\"1\\".md"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('claude', 'claude', {
+        handoffFilePath: '/tmp/handoff.md',
+      }),
+      'claude --append-system-prompt-file "/tmp/handoff.md"',
+    )
+
+    // Claude idempotency when flags already present
+    assert.equal(
+      augmentCliCommandWithResume('claude --resume "old" --append-system-prompt-file "/tmp/a.md"', 'claude-code', {
+        remoteSessionId: 'new-id',
+        handoffFilePath: '/tmp/b.md',
+      }),
+      'claude --resume "old" --append-system-prompt-file "/tmp/a.md"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('claude -r existing', 'claude-code', {
+        remoteSessionId: 'new-id',
+      }),
+      'claude -r existing',
+    )
+
+    // Gemini CLI: native binary and npx fallback, plus idempotency
+    assert.equal(
+      augmentCliCommandWithResume('gemini', 'gemini', {
+        remoteSessionId: 'gem-sess-1',
+        handoffFilePath: '/tmp/ignored.md',
+      }),
+      'gemini --resume "gem-sess-1"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('npx -y @google/gemini-cli', 'gemini', {
+        remoteSessionId: 'gem-sess-2',
+      }),
+      'npx -y @google/gemini-cli --resume "gem-sess-2"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('gemini -r already-set', 'gemini', {
+        remoteSessionId: 'gem-sess-3',
+      }),
+      'gemini -r already-set',
+    )
+
+    // Codex CLI: inserts `resume "<id>"` right after leading `codex`, preserves trailing args, idempotent
+    assert.equal(
+      augmentCliCommandWithResume('codex', 'codex', {
+        remoteSessionId: 'codex-thread-9',
+        handoffFilePath: '/tmp/ignored.md',
+      }),
+      'codex resume "codex-thread-9"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('codex --model o3', 'codex', {
+        remoteSessionId: 'codex-thread-9',
+      }),
+      'codex resume "codex-thread-9" --model o3',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('codex resume existing-thread', 'codex', {
+        remoteSessionId: 'codex-thread-9',
+      }),
+      'codex resume existing-thread',
+    )
+
+    // Unsafe session IDs are rejected (handoff file still allowed for Claude)
+    assert.equal(
+      augmentCliCommandWithResume('claude', 'claude-code', {
+        remoteSessionId: 'bad;rm -rf /',
+        handoffFilePath: '/tmp/safe.md',
+      }),
+      'claude --append-system-prompt-file "/tmp/safe.md"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('gemini', 'gemini', {
+        remoteSessionId: '$(id)',
+      }),
+      'gemini',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('codex', 'codex', {
+        remoteSessionId: 'bad"id',
+      }),
+      'codex',
+    )
+
+    // No-op on biu attach, install commands, and non-interactive commands
+    assert.equal(
+      augmentCliCommandWithResume('biu attach agent-1', 'biu', {
+        remoteSessionId: 'sess-1',
+        handoffFilePath: '/tmp/h.md',
+      }),
+      'biu attach agent-1',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('npm i -g @anthropic-ai/claude-code', 'claude-code', {
+        remoteSessionId: 'sess-1',
+        handoffFilePath: '/tmp/h.md',
+      }),
+      'npm i -g @anthropic-ai/claude-code',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('curl -fsSL https://example.com/install.sh | bash', 'codex', {
+        remoteSessionId: 'sess-1',
+      }),
+      'curl -fsSL https://example.com/install.sh | bash',
+    )
+  })
+
+  test('TerminalPtyPool writes 0o600 handoff file, augments command, sets BIU_AGENT_ID/BIU_HANDOFF_FILE, and cleans up on destroy or spawn error', async () => {
+    const { created, spawnedEnv, spawnFn } = createMockSpawn()
+    const pool = new TerminalPtyPool({ spawnFn, initialCommandDelayMs: 30 })
+
+    pool.createOrGet(
+      {
+        id: 'claude-resume-1',
+        cliId: 'claude-code',
+        initialCommand: 'claude',
+      },
+      {
+        agentResume: {
+          agentId: 'agent-42',
+          remoteSessionId: 'claude-remote-99',
+          handoffText: '# Previous Context\nContinue refactoring auth.',
+        },
+      },
+    )
+
+    const env = spawnedEnv[0]!
+    assert.equal(env.BIU_AGENT_ID, 'agent-42')
+    const handoffPath = env.BIU_HANDOFF_FILE
+    assert.ok(handoffPath && handoffPath.includes('biu-terminal-handoff-claude-resume-1.md'))
+    assert.equal(existsSync(handoffPath), true)
+    assert.equal(readFileSync(handoffPath, 'utf8'), '# Previous Context\nContinue refactoring auth.\n')
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(handoffPath).mode & 0o777, 0o600)
+    }
+
+    await new Promise((r) => setTimeout(r, 60))
+    assert.deepEqual(created[0]!.writes, [
+      `claude --resume "claude-remote-99" --append-system-prompt-file "${handoffPath}"\r`,
+    ])
+
+    // Non-Claude CLI gets resume flag + BIU_AGENT_ID without creating a handoff file
+    pool.createOrGet(
+      {
+        id: 'gemini-resume-1',
+        cliId: 'gemini',
+        initialCommand: 'gemini',
+      },
+      {
+        agentResume: {
+          agentId: 'agent-43',
+          remoteSessionId: 'gem-remote-7',
+          handoffText: '# Should not write file for Gemini',
+        },
+      },
+    )
+    assert.equal(spawnedEnv[1]!.BIU_AGENT_ID, 'agent-43')
+    assert.equal(spawnedEnv[1]!.BIU_HANDOFF_FILE, undefined)
+    assert.equal(existsSync(join(tmpdir(), 'biu-terminal-handoff-gemini-resume-1.md')), false)
+
+    await new Promise((r) => setTimeout(r, 60))
+    assert.deepEqual(created[1]!.writes, ['gemini --resume "gem-remote-7"\r'])
+
+    // Destroying session removes the handoff temp file
+    assert.equal(pool.destroy('claude-resume-1'), true)
+    assert.equal(existsSync(handoffPath), false)
+    pool.destroyAll()
+
+    // Spawn error also cleans up the handoff temp file
+    const failingPool = new TerminalPtyPool({
+      spawnFn: () => {
+        throw new Error('pty spawn failed')
+      },
+    })
+    assert.throws(() => {
+      failingPool.createOrGet(
+        {
+          id: 'claude-spawn-fail',
+          cliId: 'claude-code',
+          initialCommand: 'claude',
+        },
+        {
+          agentResume: {
+            agentId: 'agent-fail',
+            handoffText: 'temporary handoff',
+          },
+        },
+      )
+    }, /pty spawn failed/)
+    assert.equal(existsSync(join(tmpdir(), 'biu-terminal-handoff-claude-spawn-fail.md')), false)
+  })
+
+  test('POST /api/terminal/sessions with agentId disposes active ACP session and forwards resume/handoff into PTY spawn', async () => {
+    const { created, spawnedEnv, spawnFn } = createMockSpawn()
+    const routes = new Map<string, RouteHandler>()
+    const cleanups: Array<() => void> = []
+    const disposedAgents: string[] = []
+    const fetchedAgents: string[] = []
+
+    const services: Record<string, unknown> = {
+      sessions: {
+        get: async (id: string) => {
+          fetchedAgents.push(id)
+          if (id === 'agent-acp-claude') {
+            return {
+              config: {
+                acp: {
+                  preset: 'claude-code',
+                  remoteSessionId: 'acp-claude-sess-777',
+                  syncedEventSeq: 1,
+                },
+              },
+              events: [
+                {
+                  type: 'user/message',
+                  seq: 1,
+                  ts: 1,
+                  text: 'Please fix the terminal resume flow',
+                },
+                {
+                  type: 'user/message',
+                  seq: 2,
+                  ts: 2,
+                  text: 'Also support delta handoff',
+                },
+                {
+                  type: 'assistant/message',
+                  seq: 3,
+                  ts: 3,
+                  text: 'Investigating core-terminal now.',
+                },
+              ],
+            }
+          }
+          if (id === 'agent-no-remote') {
+            return {
+              config: {},
+              events: [
+                {
+                  type: 'user/message',
+                  seq: 1,
+                  ts: 1,
+                  text: 'Summarize the repo',
+                },
+              ],
+            }
+          }
+          return undefined
+        },
+      },
+      agentLoop: {
+        disposeAcpSession: (agentId: string) => {
+          disposedAgents.push(agentId)
+          return true
+        },
+      },
+    }
+
+    const fakeCtx = {
+      http: {
+        route(method: string, path: string, handler: RouteHandler) {
+          routes.set(`${method} ${path}`, handler)
+        },
+        ws() {},
+      },
+      get(name: string) {
+        return services[name]
+      },
+      effect(fn: () => (() => void) | void) {
+        const teardown = fn()
+        if (teardown) cleanups.push(teardown)
+      },
+    } as unknown as Context
+
+    apply(fakeCtx, {
+      spawnFn,
+      initialCommandDelayMs: 25,
+      allowDesktopOverride: () => true,
+      resolveMcpEndpoint: async () => null,
+    })
+
+    const createHandler = routes.get('POST /api/terminal/sessions')!
+    const restartHandler = routes.get('POST /api/terminal/sessions/:id/restart')!
+
+    // 1. Matching ACP remoteSessionId => disposes ACP session & passes --resume + --append-system-prompt-file
+    let statusCode = 0
+    await createHandler({
+      req: { headers: {} },
+      params: {},
+      json: async () => ({
+        id: 'route-resume-claude',
+        cliId: 'claude-code',
+        agentId: 'agent-acp-claude',
+        initialCommand: 'claude',
+      }),
+      send(code: number) {
+        statusCode = code
+      },
+    })
+
+    assert.equal(statusCode, 200)
+    assert.deepEqual(fetchedAgents, ['agent-acp-claude'])
+    assert.deepEqual(disposedAgents, ['agent-acp-claude'])
+    assert.equal(spawnedEnv[0]!.BIU_AGENT_ID, 'agent-acp-claude')
+    const handoffPath = spawnedEnv[0]!.BIU_HANDOFF_FILE
+    assert.ok(handoffPath && existsSync(handoffPath))
+
+    await new Promise((r) => setTimeout(r, 60))
+    assert.deepEqual(created[0]!.writes, [
+      `claude --resume "acp-claude-sess-777" --append-system-prompt-file "${handoffPath}"\r`,
+    ])
+
+    // 2. Agent without remoteSessionId => does NOT dispose ACP session, still forwards handoff & BIU_AGENT_ID
+    await createHandler({
+      req: { headers: {} },
+      params: {},
+      json: async () => ({
+        id: 'route-handoff-only',
+        cliId: 'claude-code',
+        agentId: 'agent-no-remote',
+        initialCommand: 'claude',
+      }),
+      send(code: number) {
+        statusCode = code
+      },
+    })
+    assert.equal(statusCode, 200)
+    assert.deepEqual(disposedAgents, ['agent-acp-claude'])
+    assert.equal(spawnedEnv[1]!.BIU_AGENT_ID, 'agent-no-remote')
+    const handoffOnlyPath = spawnedEnv[1]!.BIU_HANDOFF_FILE
+    assert.ok(handoffOnlyPath && existsSync(handoffOnlyPath))
+
+    await new Promise((r) => setTimeout(r, 60))
+    assert.deepEqual(created[1]!.writes, [`claude --append-system-prompt-file "${handoffOnlyPath}"\r`])
+
+    // 3. cliId === 'biu' skips agent resume resolution completely
+    await createHandler({
+      req: { headers: {} },
+      params: {},
+      json: async () => ({
+        id: 'route-biu-skip',
+        cliId: 'biu',
+        agentId: 'agent-acp-claude',
+        initialCommand: 'biu attach agent-acp-claude',
+      }),
+      send(code: number) {
+        statusCode = code
+      },
+    })
+    assert.equal(statusCode, 200)
+    assert.deepEqual(fetchedAgents, ['agent-acp-claude', 'agent-no-remote'])
+    assert.equal(spawnedEnv[2]!.BIU_AGENT_ID, undefined)
+
+    // 4. Restart route also forwards agentId and resolves resume
+    await restartHandler({
+      req: { headers: {} },
+      params: { id: 'route-resume-claude' },
+      json: async () => ({
+        agentId: 'agent-acp-claude',
+        initialCommand: 'claude',
+      }),
+      send(code: number) {
+        statusCode = code
+      },
+    })
+    assert.equal(statusCode, 200)
+    assert.deepEqual(disposedAgents, ['agent-acp-claude', 'agent-acp-claude'])
+    assert.equal(spawnedEnv[3]!.BIU_AGENT_ID, 'agent-acp-claude')
+
+    for (const fn of cleanups) fn()
+    assert.equal(existsSync(handoffPath), false)
+    assert.equal(existsSync(handoffOnlyPath), false)
   })
 })

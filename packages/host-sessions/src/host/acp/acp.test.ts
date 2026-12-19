@@ -20,14 +20,16 @@ import {
   AcpSessionPool,
   AcpStdioClient,
   buildAcpConfigFromPreset,
+  buildAcpHandoffPrefix,
   buildAcpProcessEnv,
+  buildTerminalAgentHandoff,
+  findAcpRemoteSessionForCli,
   inferAcpPreset,
   listAcpPresetsWithAvailability,
   pickAcpPermissionOption,
   probeAcpAgent,
 } from './index.ts'
 import { resetAcpPresetsCache } from './presets.ts'
-import { buildAcpHandoffPrefix } from './runner.ts'
 import { AgentLoopService } from '../loop/index.ts'
 
 /**
@@ -1387,5 +1389,178 @@ describe('ACP BIU MCP injection & cross-engine conversation handoff', () => {
     } finally {
       pool.disposeAll()
     }
+  })
+})
+
+describe('Terminal agent resume lookup & handoff resolver', () => {
+  it('resolves active Claude ACP session (up to date) with remoteSessionId and no redundant handoffText', () => {
+    const record = {
+      config: {
+        runtime: 'acp' as const,
+        locale: 'en-US' as const,
+        systemPrompt: 'Be concise.',
+        acp: {
+          preset: 'claude-code',
+          command: 'npx',
+          args: ['-y', '@zed-industries/claude-code-acp'],
+          remoteSessionId: 'claude-sess-live-1',
+          syncedEventSeq: 3,
+        },
+      },
+      events: [
+        { type: 'turn/start' as const, turn: 1, seq: 0, ts: 10 },
+        { type: 'user/message' as const, kind: 'wake' as const, text: 'Inspect router.ts', seq: 1, ts: 11 },
+        { type: 'assistant/message' as const, text: 'Checked router.ts.', seq: 2, ts: 12 },
+        { type: 'turn/end' as const, turn: 1, reason: 'complete', seq: 3, ts: 13 },
+      ],
+    }
+
+    assert.deepEqual(findAcpRemoteSessionForCli(record.config, 'claude-code'), {
+      sessionId: 'claude-sess-live-1',
+      syncedEventSeq: 3,
+    })
+    assert.deepEqual(findAcpRemoteSessionForCli(record.config, 'claude'), {
+      sessionId: 'claude-sess-live-1',
+      syncedEventSeq: 3,
+    })
+
+    const handoff = buildTerminalAgentHandoff(record, 'claude', { biuMcpAttached: true })
+    assert.equal(handoff.handoffText, undefined)
+    assert.deepEqual(handoff, { remoteSessionId: 'claude-sess-live-1' })
+  })
+
+  it('resolves saved Claude session in acpRemoteSessions after switching to BIU/Gemini and returns delta handoffText for unseen turns only', () => {
+    const events: SessionEvent[] = [
+      { type: 'user/message', kind: 'wake', text: 'Turn 1 with Claude', seq: 0, ts: 1 },
+      { type: 'assistant/message', text: 'Claude answered Turn 1.', seq: 1, ts: 2 },
+      { type: 'user/message', kind: 'wake', text: 'Turn 2 after switching to Gemini', seq: 2, ts: 3 },
+      { type: 'assistant/message', text: 'Gemini answered Turn 2.', seq: 3, ts: 4 },
+      { type: 'user/message', kind: 'wake', text: 'Turn 3 on BIU native', seq: 4, ts: 5 },
+      { type: 'assistant/message', text: 'BIU native answered Turn 3.', seq: 5, ts: 6 },
+    ]
+
+    // Variant A: saved under `claude --acp` key while active config is Gemini
+    const configWithClaudeKey = {
+      runtime: 'acp' as const,
+      locale: 'en-US' as const,
+      systemPrompt: 'Do not repeat this in delta.',
+      acp: {
+        preset: 'gemini',
+        command: '/usr/local/bin/gemini',
+        args: ['--acp'],
+        remoteSessionId: 'gemini-sess-9',
+        syncedEventSeq: 3,
+      },
+      acpRemoteSessions: {
+        'claude --acp': { sessionId: 'claude-saved-42', syncedEventSeq: 1 },
+        '/usr/local/bin/gemini --acp': { sessionId: 'gemini-sess-9', syncedEventSeq: 3 },
+      },
+    }
+
+    assert.deepEqual(findAcpRemoteSessionForCli(configWithClaudeKey, 'claude-code'), {
+      sessionId: 'claude-saved-42',
+      syncedEventSeq: 1,
+    })
+
+    const res = buildTerminalAgentHandoff({ config: configWithClaudeKey, events }, 'claude-code', {
+      biuMcpAttached: true,
+      locale: 'en-US',
+    })
+    assert.equal(res.remoteSessionId, 'claude-saved-42')
+    assert.ok(res.handoffText)
+    assert.ok(res.handoffText.includes('<biu_conversation_handoff>'))
+    assert.ok(res.handoffText.includes('User: Turn 2 after switching to Gemini'))
+    assert.ok(res.handoffText.includes('Assistant: Gemini answered Turn 2.'))
+    assert.ok(res.handoffText.includes('User: Turn 3 on BIU native'))
+    assert.ok(res.handoffText.includes('Assistant: BIU native answered Turn 3.'))
+    assert.ok(!res.handoffText.includes('Turn 1 with Claude'))
+    assert.ok(!res.handoffText.includes('Claude answered Turn 1.'))
+    assert.ok(!res.handoffText.includes('Do not repeat this in delta.'))
+    assert.ok(!res.handoffText.includes('BIU Workbench'))
+
+    // Variant B: exact preset key `npx -y @zed-industries/claude-code-acp` & custom path `/usr/local/bin/gemini --acp`
+    const configWithExactPresetKey = {
+      runtime: 'native' as const,
+      acpRemoteSessions: {
+        'npx -y @zed-industries/claude-code-acp': { sessionId: 'claude-npx-77', syncedEventSeq: 1 },
+        '/usr/local/bin/gemini --acp': { sessionId: 'gemini-abs-88', syncedEventSeq: 3 },
+      },
+    }
+    assert.deepEqual(findAcpRemoteSessionForCli(configWithExactPresetKey, 'claude'), {
+      sessionId: 'claude-npx-77',
+      syncedEventSeq: 1,
+    })
+    assert.deepEqual(findAcpRemoteSessionForCli(configWithExactPresetKey, 'gemini'), {
+      sessionId: 'gemini-abs-88',
+      syncedEventSeq: 3,
+    })
+  })
+
+  it('builds full handoffText (with systemPrompt, active goal, recent turns) for pure BIU native agent with no remoteSessionId', () => {
+    const record = {
+      config: {
+        runtime: 'native' as const,
+        locale: 'en-US' as const,
+        systemPrompt: 'You are a TypeScript reliability engineer.',
+        goal: {
+          id: 'goal-1',
+          objective: 'Ship terminal session resume cleanly',
+          status: 'pursuing' as const,
+          turns: 2,
+          summary: 'Helper API implemented',
+        },
+      },
+      events: [
+        { type: 'user/message' as const, kind: 'wake' as const, text: 'Design the resume flow', seq: 0, ts: 100 },
+        { type: 'assistant/message' as const, text: 'Outlined remote session lookup and delta handoff.', seq: 1, ts: 101 },
+      ],
+    }
+
+    assert.equal(findAcpRemoteSessionForCli(record.config, 'claude-code'), undefined)
+
+    const handoff = buildTerminalAgentHandoff(record, 'claude-code', { biuMcpAttached: true })
+    assert.equal(handoff.remoteSessionId, undefined)
+    assert.ok(handoff.handoffText)
+    assert.ok(handoff.handoffText.includes('BIU Workbench'))
+    assert.ok(handoff.handoffText.includes('<biu_agent_instructions>'))
+    assert.ok(handoff.handoffText.includes('TypeScript reliability engineer'))
+    assert.ok(handoff.handoffText.includes('<biu_active_goal>'))
+    assert.ok(handoff.handoffText.includes('Ship terminal session resume cleanly'))
+    assert.ok(handoff.handoffText.includes('Helper API implemented'))
+    assert.ok(handoff.handoffText.includes('<biu_conversation_handoff>'))
+    assert.ok(handoff.handoffText.includes('User: Design the resume flow'))
+    assert.ok(handoff.handoffText.includes('Assistant: Outlined remote session lookup and delta handoff.'))
+  })
+
+  it('returns {} for empty/null agents or biu/empty cliId', () => {
+    const nonEmptyRecord = {
+      config: {
+        runtime: 'acp' as const,
+        systemPrompt: 'System prompt',
+        acp: {
+          preset: 'claude-code',
+          command: 'claude',
+          args: ['--acp'],
+          remoteSessionId: 'claude-sess-1',
+          syncedEventSeq: 1,
+        },
+      },
+      events: [
+        { type: 'user/message' as const, kind: 'wake' as const, text: 'Hello', seq: 0, ts: 1 },
+        { type: 'assistant/message' as const, text: 'Hi', seq: 1, ts: 2 },
+      ],
+    }
+
+    assert.equal(findAcpRemoteSessionForCli(nonEmptyRecord.config, 'biu'), undefined)
+    assert.equal(findAcpRemoteSessionForCli(nonEmptyRecord.config, '  BIU  '), undefined)
+    assert.equal(findAcpRemoteSessionForCli(nonEmptyRecord.config, ''), undefined)
+    assert.equal(findAcpRemoteSessionForCli(nonEmptyRecord.config, undefined), undefined)
+
+    assert.deepEqual(buildTerminalAgentHandoff(null, 'claude-code'), {})
+    assert.deepEqual(buildTerminalAgentHandoff(undefined, 'claude-code'), {})
+    assert.deepEqual(buildTerminalAgentHandoff({ config: {}, events: [] }, 'claude-code', { biuMcpAttached: true }), {})
+    assert.deepEqual(buildTerminalAgentHandoff(nonEmptyRecord, 'biu', { biuMcpAttached: true }), {})
+    assert.deepEqual(buildTerminalAgentHandoff(nonEmptyRecord, '  BIU ', { biuMcpAttached: true }), {})
+    assert.deepEqual(buildTerminalAgentHandoff(nonEmptyRecord, undefined, { biuMcpAttached: true }), {})
   })
 })

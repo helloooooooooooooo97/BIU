@@ -34,7 +34,11 @@ export {
 export {
   AcpAgentRunner,
   AcpSessionPool,
+  buildAcpHandoffPrefix,
+  buildTerminalAgentHandoff,
   extractAcpModelCatalog,
+  findAcpRemoteSessionForCli,
   type AcpModelCatalog,
   type AcpModelOption,
+  type TerminalAgentHandoffResult,
 } from './runner.ts'

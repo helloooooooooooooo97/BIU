@@ -159,6 +159,7 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
         initialTitleLocked={titleLocked}
         cliId={cliId}
         cwd={cwd}
+        agentId={meta?.agentId}
         consumeInitialCommand={consumeCommand}
         onStateChange={handleStateChange}
         onSessionMeta={handleSessionMeta}

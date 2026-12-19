@@ -17,9 +17,12 @@ import {
 
 const mockSendInputs = vi.hoisted(() => new Map<string, ReturnType<typeof vi.fn>>())
 const mockStateHandlers = vi.hoisted(() => new Map<string, TerminalCanvasProps['onStateChange']>())
+const mockCanvasProps = vi.hoisted(() => new Map<string, TerminalCanvasProps>())
 
 vi.mock('./terminal-canvas.tsx', () => ({
-  TerminalCanvas: ({ sessionId, onRegisterControls, onStateChange }: TerminalCanvasProps) => {
+  TerminalCanvas: (props: TerminalCanvasProps) => {
+    const { sessionId, onRegisterControls, onStateChange } = props
+    mockCanvasProps.set(sessionId, props)
     useEffect(() => {
       const sendInput = vi.fn()
       mockSendInputs.set(sessionId, sendInput)
@@ -34,6 +37,7 @@ vi.mock('./terminal-canvas.tsx', () => ({
         onRegisterControls(null)
         mockSendInputs.delete(sessionId)
         mockStateHandlers.delete(sessionId)
+        mockCanvasProps.delete(sessionId)
       }
     }, [sessionId, onRegisterControls, onStateChange])
     return <div data-testid="mock-terminal-canvas" />
@@ -47,6 +51,7 @@ afterEach(() => {
   localStorage.clear()
   mockSendInputs.clear()
   mockStateHandlers.clear()
+  mockCanvasProps.clear()
 })
 
 describe('core-terminal web UI', () => {
@@ -159,6 +164,40 @@ describe('core-terminal web UI', () => {
     offCaption()
   })
 
+  test('openTerminalWorkbenchTab persists agentId only for interactive mode and forwards it to TerminalCanvas', () => {
+    const interactivePaneId = openTerminalWorkbenchTab({
+      cliId: 'claude-code',
+      mode: 'interactive',
+      agentId: '  ag-42  ',
+    })
+    const interactiveMeta = getTerminalPaneMeta(interactivePaneId)
+    expect(interactiveMeta?.cliId).toBe('claude-code')
+    expect(interactiveMeta?.agentId).toBe('ag-42')
+
+    const persistedRaw = localStorage.getItem('biu.terminal.panes.v1') ?? '[]'
+    const persisted = JSON.parse(persistedRaw) as Array<{ paneId: string; agentId?: string }>
+    expect(persisted.find((item) => item.paneId === interactivePaneId)?.agentId).toBe('ag-42')
+
+    render(<TerminalWorkbenchPane paneId={interactivePaneId} active={true} />)
+    expect(mockCanvasProps.get(interactiveMeta!.sessionId)?.agentId).toBe('ag-42')
+
+    const installPaneId = openTerminalWorkbenchTab({
+      cliId: 'claude-code',
+      mode: 'install',
+      agentId: 'ag-42',
+    })
+    expect(getTerminalPaneMeta(installPaneId)?.agentId).toBeUndefined()
+
+    const shellPaneId = openTerminalWorkbenchTab({
+      mode: 'shell',
+    })
+    expect(getTerminalPaneMeta(shellPaneId)?.agentId).toBeUndefined()
+
+    removeTerminalPaneMeta(interactivePaneId)
+    removeTerminalPaneMeta(installPaneId)
+    removeTerminalPaneMeta(shellPaneId)
+  })
+
   test('TerminalWorkbenchPane handles biu:terminal-send-context only when active', () => {
     window.history.replaceState({}, '', '/w/ws-demo/pages/record/page-42')
     document.title = 'Q2 Roadmap - BIU'
@@ -266,6 +305,40 @@ describe('core-terminal web UI', () => {
 
     removeTerminalPaneMeta(paneId)
     offCaption()
+  })
+
+  test('openTerminalWorkbenchTab persists agentId only for interactive mode and forwards it to TerminalCanvas', () => {
+    const interactivePaneId = openTerminalWorkbenchTab({
+      cliId: 'claude-code',
+      mode: 'interactive',
+      agentId: '  ag-42  ',
+    })
+    const interactiveMeta = getTerminalPaneMeta(interactivePaneId)
+    expect(interactiveMeta?.cliId).toBe('claude-code')
+    expect(interactiveMeta?.agentId).toBe('ag-42')
+
+    const persistedRaw = localStorage.getItem('biu.terminal.panes.v1') ?? '[]'
+    const persisted = JSON.parse(persistedRaw) as Array<{ paneId: string; agentId?: string }>
+    expect(persisted.find((item) => item.paneId === interactivePaneId)?.agentId).toBe('ag-42')
+
+    render(<TerminalWorkbenchPane paneId={interactivePaneId} active={true} />)
+    expect(mockCanvasProps.get(interactiveMeta!.sessionId)?.agentId).toBe('ag-42')
+
+    const installPaneId = openTerminalWorkbenchTab({
+      cliId: 'claude-code',
+      mode: 'install',
+      agentId: 'ag-42',
+    })
+    expect(getTerminalPaneMeta(installPaneId)?.agentId).toBeUndefined()
+
+    const shellPaneId = openTerminalWorkbenchTab({
+      mode: 'shell',
+    })
+    expect(getTerminalPaneMeta(shellPaneId)?.agentId).toBeUndefined()
+
+    removeTerminalPaneMeta(interactivePaneId)
+    removeTerminalPaneMeta(installPaneId)
+    removeTerminalPaneMeta(shellPaneId)
   })
 
   test('terminal.css hides xterm 6 scrollbar by default and reveals thin pill slider only while scrolling', () => {

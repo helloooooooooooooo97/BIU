@@ -61,6 +61,8 @@ export interface OpenTerminalTabEventDetail {
   title?: string
   /** 覆盖默认执行的初始命令 */
   initialCommand?: string
+  /** 可选：关联来源代理 ID；从代理聊天框打开外部 CLI 终端时传入，用于原生 --resume 续聊或注入跨引擎交接摘要 */
+  agentId?: string
   /** 是否在打开后分屏展示 */
   split?: 'right' | 'left' | 'down' | 'up'
 }
