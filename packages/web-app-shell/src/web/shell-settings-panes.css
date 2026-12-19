@@ -1336,13 +1336,15 @@
   width: 100%;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 7px 10px;
+  gap: 6px;
+  padding: var(--biu-pad-flyout-item);
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--biu-radius-md);
   background: transparent;
-  color: var(--biu-color-text);
+  color: var(--biu-color-text-muted);
   font: inherit;
+  font-size: var(--biu-font-size-4);
+  font-weight: var(--biu-font-weight-medium);
   text-align: left;
   cursor: pointer;
   outline: none;
@@ -1352,10 +1354,12 @@
 .settings-select-option:hover,
 .settings-select-option[data-highlighted] {
   background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
 }
 
 .settings-select-option.is-active {
   background: color-mix(in srgb, var(--biu-color-emphasis) 12%, transparent);
+  color: var(--biu-color-text);
 }
 
 .settings-select-option-copy {
@@ -1366,10 +1370,10 @@
 }
 
 .settings-select-option-copy strong {
-  font-size: var(--biu-font-size-2);
-  font-weight: var(--biu-font-weight-semibold);
-  color: var(--biu-color-text);
-  line-height: 1.3;
+  font-size: var(--biu-font-size-4);
+  font-weight: var(--biu-font-weight-medium);
+  color: inherit;
+  line-height: 1.4;
 }
 
 .settings-select-option-copy small {
