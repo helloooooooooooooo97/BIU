@@ -64,6 +64,7 @@ export function useWorkbenchSessionViewData(
   )
   const sessionIdentity = agentId ? resolveSessionMascot(agentId, currentSession?.mascot) : null
   const sessionLabel = (currentSession?.title || '').trim() || (sessionIdentity ? `${sessionIdentity.shape}` : '')
+  const sessionProjectPath = currentSession?.project?.path?.trim() || undefined
   const focusCallId = useSessionViewState(sessionView, useSessionView, (state) => state.focusCallId)
   const inspectorReady = useSessionViewState(sessionView, useSessionView, (state) => state.inspectorReady)
   const sessionInspector = useSessionViewState(sessionView, useSessionView, (state) => state.sessionInspector)
@@ -74,6 +75,7 @@ export function useWorkbenchSessionViewData(
     sessionBusy,
     sessionIdentity,
     sessionLabel,
+    sessionProjectPath,
     focusCallId,
     inspectorReady,
     sessionInspector,

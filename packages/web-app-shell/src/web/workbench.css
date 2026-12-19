@@ -153,6 +153,20 @@
   white-space: nowrap;
 }
 
+.inspector-tab-rename-input {
+  width: 112px;
+  max-width: 148px;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--biu-color-accent, #3b82f6);
+  border-radius: 4px;
+  background: var(--biu-color-bg);
+  color: var(--biu-color-text);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
 .inspector-tab.is-pinned,
 .inspector-crumb-tab.is-pinned {
   width: 30px;

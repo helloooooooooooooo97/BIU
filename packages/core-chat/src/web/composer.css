@@ -409,6 +409,47 @@ html:not(.dark) .composer-plus {
   background: var(--biu-color-bg-hover);
 }
 
+.composer-acp-option-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.composer-acp-option-row > .composer-model-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.composer-acp-terminal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.composer-acp-terminal-btn:hover {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
+}
+
+.composer-acp-install-btn.is-primary {
+  background: var(--biu-color-accent, #3b82f6);
+  border-color: var(--biu-color-accent, #3b82f6);
+  color: #ffffff;
+}
+
+.composer-acp-install-btn.is-primary:hover {
+  filter: brightness(1.06);
+}
+
 .composer-acp-install-btn.is-subtle {
   color: var(--biu-color-text-muted);
 }

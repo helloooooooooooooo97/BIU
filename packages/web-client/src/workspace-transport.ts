@@ -125,6 +125,7 @@ export const HOST_CONTROL_ROUTE_PATTERNS: readonly HostControlRoutePattern[] = [
   { pattern: '/api/account/workspaces', match: 'exact', reason: 'Unified device + linked cloud workspace listing and creation (scope: host)' },
   { pattern: '/api/account/cloud', match: 'prefix', reason: 'Desktop cloud-bridge linking and endpoint discovery (scope: host)' },
   { pattern: '/api/account/invites/', match: 'prefix', reason: 'Workspace invite acceptance bridged by local host (scope: host)' },
+  { pattern: '/api/terminal', match: 'prefix', reason: 'Desktop local PTY terminal sessions (scope: host)' },
 ] as const
 
 const HOST_CONTROL_EXACT_PATHS = new Set(
