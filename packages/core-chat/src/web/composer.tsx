@@ -709,6 +709,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
                     }}
                     onToggleApprovalMode={() => void toggleApprovalMode()}
                     projectPath={activeSession?.project?.path?.trim() || undefined}
+                    agentId={agentId}
                     onOpenCliTerminal={(cliId, mode, title, initialCommand) => {
                       setModelOpen(false)
                       emitAppEvent('biu:open-terminal-tab', {
