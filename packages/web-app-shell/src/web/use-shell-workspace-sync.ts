@@ -28,6 +28,7 @@ import { hydratePagePrefs } from './data-bridge.ts'
 import { parseLegacyDatabaseReveal } from './shell-route-utils.ts'
 import { hydrateTheme } from './theme.ts'
 import { getWorkbenchState } from './workbench-store.ts'
+import { shouldKeepWorkbenchUrl } from './workbench-url-sync.ts'
 
 export type ActiveChatTarget = { kind: 'session'; id?: string } | { kind: 'channel'; id: string }
 
@@ -302,7 +303,7 @@ export function useShellEventBridges({
       void sessionView.load(nextId, { view: 'chat' })
       if (detail?.keepUrl) return
       if (isChatPagePath(window.location.pathname)) {
-        if (getWorkbenchState().mode !== 'independent') {
+        if (!shouldKeepWorkbenchUrl(window.location.pathname)) {
           navigate(sessionAppPath(nextId))
         }
       } else {

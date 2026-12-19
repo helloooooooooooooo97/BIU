@@ -6,7 +6,22 @@ import {
   type WorkbenchContentRoute,
 } from '@biu/web-session-view'
 import { slotTabId } from './inspector-panels.ts'
-import { DEFAULT_CUSTOM_WORKBENCH_ID, type InspectorFollowMode } from './workbench-store.ts'
+import {
+  DEFAULT_CUSTOM_WORKBENCH_ID,
+  getWorkbenchState,
+  type InspectorFollowMode,
+} from './workbench-store.ts'
+
+/**
+ * 仅当当前 URL 确实停留在独立工作台路由（/w/...）且工作台处于 independent 模式时，
+ * 切换右侧代理才保留当前工作台 URL；在频道路由（/channels/...）或普通代理路由（/agents/...）下必须正常切换 URL。
+ */
+export function shouldKeepWorkbenchUrl(
+  pathname: string,
+  mode: InspectorFollowMode = getWorkbenchState().mode,
+): boolean {
+  return mode === 'independent' && parseAppPath(pathname).kind === 'workbench'
+}
 
 function normalizeSyncPath(pathname: string): string {
   return pathname.replace(/\/+$/, '') || '/'

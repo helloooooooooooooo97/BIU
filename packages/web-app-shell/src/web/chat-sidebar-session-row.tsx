@@ -26,7 +26,7 @@ import {
   type AgentSubView,
   type ChatMemberInfo,
 } from './chat-sidebar-helpers.ts'
-import { getWorkbenchState } from './workbench-store.ts'
+import { shouldKeepWorkbenchUrl } from './workbench-url-sync.ts'
 
 export type SessionRowMainProps = {
   readonly draggable: false
@@ -161,7 +161,7 @@ export const SessionRow = memo(function SessionRow({
         onDragStart={(event: DragEvent<HTMLElement>) => event.preventDefault()}
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-          if (getWorkbenchState().mode === 'independent') {
+          if (shouldKeepWorkbenchUrl(window.location.pathname)) {
             event.preventDefault()
             emitAppEvent('biu:open-agent', { agentId: item.id, keepUrl: true })
           } else {
@@ -182,7 +182,7 @@ export const SessionRow = memo(function SessionRow({
       {...rowMainProps}
       onClick={(event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-        if (getWorkbenchState().mode === 'independent') {
+        if (shouldKeepWorkbenchUrl(window.location.pathname)) {
           event.preventDefault()
           emitAppEvent('biu:open-agent', { agentId: item.id, keepUrl: true })
         } else {

@@ -30,7 +30,7 @@ import {
   ClockIcon,
   PlusIcon,
 } from '@heroicons/react/16/solid'
-import { getWorkbenchState } from './workbench-store.ts'
+import { shouldKeepWorkbenchUrl } from './workbench-url-sync.ts'
 import {
   filterSessionsByPrefs,
   flattenRailSessions,
@@ -285,11 +285,11 @@ export const ChatSidebar = memo(function ChatSidebar({
 
   const popover = Boolean(popoverClose)
   const highlightId = routeChannelId ? null : popover ? agentId : routeAgentId
-  // 已经在主壳层里就直接换 session；独立工作台模式下保持工作台 URL 不变。
+  // 已经在主壳层里就直接换 session；仅当停留在独立工作台 URL (/w/...) 时保留工作台 URL 不变。
   const openSessionPath = useCallback(
     (id: string) => {
       if (isChatPagePath(window.location.pathname)) {
-        if (getWorkbenchState().mode === 'independent') {
+        if (shouldKeepWorkbenchUrl(window.location.pathname)) {
           emitAppEvent('biu:open-agent', { agentId: id, keepUrl: true })
         } else {
           navigate(sessionAppPath(id))
