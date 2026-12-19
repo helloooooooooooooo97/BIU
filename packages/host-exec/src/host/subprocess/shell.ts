@@ -86,13 +86,13 @@ export function apply(ctx: Context) {
     name: 'bash',
     description:
       hostShellKind() === 'cmd'
-        ? '在沙箱工作区执行命令（当前为 Windows cmd.exe /c）。用 dir/type/del，不要用 ls/cat。支持 cwd / timeout_ms / max_output_chars 控制目录、超时与输出长度。图片路径会尽量收录到代理 artifacts。'
-        : '在沙箱工作区执行命令（当前为 POSIX shell）。支持 cwd / timeout_ms / max_output_chars 控制目录、超时与输出长度。截图/图片文件会尽量收录到代理 artifacts，并在对话里展示（命令或输出中带图片路径，或工作区内新写入的图片）。',
+        ? '在 BIU agent 工作区（.workspace）执行命令，而非宿主 git 仓库根目录（若 Session 已绑定项目路径，则为该目录；当前为 Windows cmd.exe /c）。用 dir/type/del，不要用 ls/cat。支持 cwd / timeout_ms / max_output_chars 控制目录、超时与输出长度。图片路径会尽量收录到代理 artifacts。'
+        : '在 BIU agent 工作区（.workspace）执行命令，而非宿主 git 仓库根目录（若 Session 已绑定项目路径，则为该目录；当前为 POSIX shell）。支持 cwd / timeout_ms / max_output_chars 控制目录、超时与输出长度。截图/图片文件会尽量收录到代理 artifacts，并在对话里展示（命令或输出中带图片路径，或工作区内新写入的图片）。',
     parameters: {
       type: 'object',
       properties: {
         command: { type: 'string' },
-        cwd: { type: 'string', description: '可选：命令执行目录（相对工作区或绝对路径）' },
+        cwd: { type: 'string', description: '可选：命令执行目录（相对 BIU agent 工作区 `.workspace` 或绝对路径；默认不是宿主 git 仓库根目录）' },
         timeout_ms: { type: 'integer', description: '可选：超时毫秒数，默认 15000，上限 600000（10 分钟）' },
         max_output_chars: {
           type: 'integer',

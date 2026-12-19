@@ -156,7 +156,7 @@ export function apply(ctx: Context, config: { root?: string } = {}) {
   void mkdir(root, { recursive: true }).catch(() => undefined)
   ctx.tools.register({
     name: 'fs_read',
-    description: '读取工作区内文件（若 Session 已绑定项目路径，则为该目录）。默认最多返回 32KB 防止上下文溢出；大文件建议传 view_range=[start, end]（1-based，end=-1 到末尾）或 max_bytes。',
+    description: '读取 BIU agent 工作区（.workspace）内文件，而非宿主 git 仓库根目录（若 Session 已绑定项目路径，则为该目录）。默认最多返回 32KB 防止上下文溢出；大文件建议传 view_range=[start, end]（1-based，end=-1 到末尾）或 max_bytes。',
     parameters: {
       type: 'object',
       properties: {
@@ -195,7 +195,7 @@ export function apply(ctx: Context, config: { root?: string } = {}) {
   })
   ctx.tools.register({
     name: 'fs_write',
-    description: '写入工作区内文件（若 Session 已绑定项目路径，则为该目录）',
+    description: '写入 BIU agent 工作区（.workspace）内文件，而非宿主 git 仓库根目录（若 Session 已绑定项目路径，则为该目录）。',
     parameters: {
       type: 'object',
       properties: { path: { type: 'string' }, content: { type: 'string' } },
@@ -206,7 +206,7 @@ export function apply(ctx: Context, config: { root?: string } = {}) {
   })
   ctx.tools.register({
     name: 'fs_list',
-    description: '列出工作区目录（若 Session 已绑定项目路径，则为该目录）。默认最多返回 200 项，超出时截断提示。',
+    description: '列出 BIU agent 工作区（.workspace）目录，而非宿主 git 仓库根目录（若 Session 已绑定项目路径，则为该目录）。默认最多返回 200 项，超出时截断提示。',
     parameters: {
       type: 'object',
       properties: {
