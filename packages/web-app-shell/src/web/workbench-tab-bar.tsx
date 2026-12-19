@@ -141,6 +141,9 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
   onAddCatalogTab,
 }: WorkbenchTabBarProps) {
   const t = useT('shell')
+  const focusedLeafId = useStore(layoutStore, (s) => s.focusedLeafId)
+  const isLeafFocused = !splitActive || focusedLeafId === leaf.id
+  const wasLeafFocusedOnPointerDownRef = useRef<boolean | null>(null)
   const draggingTabId = useStore(layoutStore, (s) => s.draggingTabId)
   const dropIndicator = useStore(layoutStore, (s) =>
     s.dropIndicator?.leafId === leaf.id ? s.dropIndicator : null,
@@ -247,6 +250,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
         const itemCaption =
           captionRev >= 0 ? (getInspectorCaption(item.id) ?? getInspectorCaption(slotTabId(item.id))) : undefined
         const itemLabel = itemCaption?.label || item.label
+        const itemTitle = itemCaption?.subtitle ? `${itemLabel} · ${itemCaption.subtitle}` : itemLabel
         const isDragging = draggingTabId === item.id
         const dropPos = dropIndicator?.id === item.id ? dropIndicator.position : null
         const slotClass = `inspector-tab-drag-slot${isPinned ? ' is-pinned' : ''}${isDragging ? ' is-dragging' : ''}${
@@ -297,7 +301,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
             role="tab"
             aria-selected={active}
             aria-label={isPinned ? itemLabel : undefined}
-            title={itemLabel}
+            title={itemTitle}
             className={`inspector-tab${active ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}`}
             data-testid={`inspector-tab-${item.id}`}
             data-pinned={isPinned ? 'true' : undefined}
@@ -305,7 +309,21 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
             <button
               type="button"
               className="inspector-tab-main"
-              onClick={() => layoutStore.getState().setTabInLeaf(leaf.id, item.id)}
+              onPointerDown={() => {
+                wasLeafFocusedOnPointerDownRef.current = !splitActive || layoutStore.getState().focusedLeafId === leaf.id
+              }}
+              onPointerCancel={() => {
+                wasLeafFocusedOnPointerDownRef.current = null
+              }}
+              onClick={() => {
+                const focusedBeforeClick = wasLeafFocusedOnPointerDownRef.current ?? isLeafFocused
+                wasLeafFocusedOnPointerDownRef.current = null
+                if (active && focusedBeforeClick && canRenameItem && !isRenaming) {
+                  layoutStore.getState().setRenamingTab({ leafId: leaf.id, tabId: item.id })
+                  return
+                }
+                layoutStore.getState().setTabInLeaf(leaf.id, item.id)
+              }}
               onDoubleClick={
                 canRenameItem
                   ? (event) => {
@@ -317,6 +335,13 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
               }
             >
               <span className="inspector-tab-indicator" aria-hidden />
+              {!isPinned && itemCaption?.statusDot ? (
+                <span
+                  className={`inspector-tab-status-dot is-${itemCaption.statusDot}`}
+                  data-testid={`inspector-tab-status-${item.id}`}
+                  aria-hidden
+                />
+              ) : null}
               {tabIconNode}
               {isPinned ? null : isRenaming ? (
                 <TabInlineRenameInput
@@ -367,6 +392,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
                 }
               }}
               onDragStart={(event) => {
+                wasLeafFocusedOnPointerDownRef.current = null
                 layoutStore.getState().setDraggingTabId(item.id)
                 setTabDragPayload(event.dataTransfer, item.id)
               }}

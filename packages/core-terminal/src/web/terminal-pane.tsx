@@ -15,7 +15,7 @@ import {
   subscribeTerminalPanes,
   upsertTerminalPaneMeta,
 } from './terminal-store.ts'
-import { TerminalToolbar, type TerminalConnectionState } from './terminal-toolbar.tsx'
+import type { TerminalConnectionState } from './terminal-toolbar.tsx'
 
 export interface TerminalWorkbenchPaneProps {
   paneId?: string
@@ -37,18 +37,19 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
   const controlsRef = useRef<TerminalCanvasControls | null>(null)
 
   useEffect(() => {
-    reportTerminalCaption(paneId, title, cliId)
-  }, [paneId, title, cliId])
+    reportTerminalCaption(paneId, title, cliId, connState, cwd)
+  }, [paneId, title, cliId, connState, cwd])
 
   const handleRename = useCallback(
     (nextTitle: string) => {
       const trimmed = nextTitle.trim()
       if (!trimmed) return
       upsertTerminalPaneMeta(paneId, { title: trimmed, titleLocked: true })
-      reportTerminalCaption(paneId, trimmed, getTerminalPaneMeta(paneId)?.cliId)
+      const latest = getTerminalPaneMeta(paneId)
+      reportTerminalCaption(paneId, trimmed, latest?.cliId, connState, latest?.cwd)
       void renameTerminalSessionRemote(sessionId, trimmed)
     },
-    [paneId, sessionId],
+    [paneId, sessionId, connState],
   )
 
   useEffect(() => {
@@ -137,14 +138,6 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
 
   return (
     <div className="biu-terminal-pane" data-testid={`terminal-pane-${paneId}`}>
-      <TerminalToolbar
-        title={title}
-        cliId={cliId}
-        cwd={cwd}
-        state={connState}
-        exitCode={exitCode}
-        onRename={handleRename}
-      />
       {connState === 'exited' ? (
         <div className="biu-terminal-banner" data-testid="terminal-exited-banner">
           <span>{t('banner.exited', { code: exitCode ?? 0 })}</span>

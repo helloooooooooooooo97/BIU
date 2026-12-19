@@ -598,5 +598,208 @@ test('Workbench supports terminal tab inline rename on double-click without tab-
   expect(renamedEvents).toEqual([{ paneId: 'terminal::t1', label: 'API Server' }])
   expect(view.getByTestId('inspector-tab-terminal::t1').textContent).toContain('API Server')
 
+  emitAppEvent('biu:inspector-caption', { id: 'terminal::t1', label: '' })
+  offRename()
+})
+
+test('Workbench renders terminal statusDot and subtitle tooltip from biu:inspector-caption', async () => {
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  ctx.slots.fill('root', () => null, {
+    children: {
+      'workbench-tabs': { kind: 'list' },
+      'inspector-panels': { kind: 'list' },
+    },
+  })
+  const slotSvc = ctx.get('slots') as SlotsService
+  slotSvc.place('workbench-tabs', (props: Record<string, unknown>) => (
+    <div data-testid="mock-terminal-pane" data-pane-id={String(props.paneId ?? '')}>Terminal</div>
+  ), {
+    key: 'terminal',
+    props: () => ({ tabId: 'terminal', tabLabel: '终端', repeatable: true, requiresSession: false }),
+  })
+
+  const { useSessionView, sessionView } = makeReactiveSessionView({
+    agentId: null,
+    inspectorReady: true,
+  })
+
+  const view = render(
+    <Workbench
+      open
+      width={960}
+      onWidthChange={() => undefined}
+      useSessionView={useSessionView as never}
+      sessionView={sessionView as never}
+      slots={slotSvc}
+      renderSlot={() => null}
+      collections={[]}
+    />,
+  )
+
+  act(() => {
+    emitAppEvent('biu:workbench-tab', { tabId: 'terminal::t1' })
+  })
+  await view.findByTestId('inspector-tab-terminal::t1')
+
+  act(() => {
+    emitAppEvent('biu:inspector-caption', {
+      id: 'terminal::t1',
+      label: 'zsh',
+      statusDot: 'connected',
+      subtitle: '/Users/dev/app',
+    })
+  })
+
+  await waitFor(() => {
+    const dot = view.getByTestId('inspector-tab-status-terminal::t1')
+    expect(dot.classList.contains('inspector-tab-status-dot')).toBe(true)
+    expect(dot.classList.contains('is-connected')).toBe(true)
+    expect(view.getByTestId('inspector-tab-terminal::t1').getAttribute('title')).toBe('zsh · /Users/dev/app')
+  })
+
+  emitAppEvent('biu:inspector-caption', { id: 'terminal::t1', label: '' })
+})
+
+test('Workbench click-to-rename only triggers on already-active terminal tab in focused leaf', async () => {
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  ctx.slots.fill('root', () => null, {
+    children: {
+      'workbench-tabs': { kind: 'list' },
+      'inspector-panels': { kind: 'list' },
+    },
+  })
+  const slotSvc = ctx.get('slots') as SlotsService
+  slotSvc.place('workbench-tabs', (props: Record<string, unknown>) => (
+    <div data-testid="mock-terminal-pane" data-pane-id={String(props.paneId ?? '')}>Terminal</div>
+  ), {
+    key: 'terminal',
+    props: () => ({ tabId: 'terminal', tabLabel: '终端', repeatable: true, requiresSession: false }),
+  })
+
+  const renamedEvents: unknown[] = []
+  const offRename = onAppEvent('biu:workbench-rename-tab', (detail) => renamedEvents.push(detail))
+
+  const { useSessionView, sessionView } = makeReactiveSessionView({
+    agentId: null,
+    inspectorReady: true,
+  })
+
+  const view = render(
+    <Workbench
+      open
+      width={960}
+      onWidthChange={() => undefined}
+      useSessionView={useSessionView as never}
+      sessionView={sessionView as never}
+      slots={slotSvc}
+      renderSlot={() => null}
+      collections={[]}
+    />,
+  )
+
+  act(() => {
+    emitAppEvent('biu:workbench-tab', { tabId: 'terminal::t1' })
+    emitAppEvent('biu:workbench-tab', { tabId: 'terminal::t2' })
+  })
+
+  const tab1 = await view.findByTestId('inspector-tab-terminal::t1')
+  const tab2 = await view.findByTestId('inspector-tab-terminal::t2')
+  expect(tab1.getAttribute('aria-selected')).toBe('false')
+  expect(tab2.getAttribute('aria-selected')).toBe('true')
+
+  // Clicking an inactive terminal tab activates it without opening rename
+  fireEvent.click(tab1.querySelector('.inspector-tab-main')!)
+  await waitFor(() => {
+    expect(view.getByTestId('inspector-tab-terminal::t1').getAttribute('aria-selected')).toBe('true')
+  })
+  expect(view.queryByTestId('inspector-tab-rename-input-terminal::t1')).toBeNull()
+
+  // Clicking the already-active terminal tab in the focused leaf opens inline rename and commits on Enter
+  fireEvent.click(view.getByTestId('inspector-tab-terminal::t1').querySelector('.inspector-tab-main')!)
+  const input = view.getByTestId('inspector-tab-rename-input-terminal::t1') as HTMLInputElement
+  fireEvent.change(input, { target: { value: 'Build Shell' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+
+  expect(renamedEvents).toEqual([{ paneId: 'terminal::t1', label: 'Build Shell' }])
+  expect(view.getByTestId('inspector-tab-terminal::t1').textContent).toContain('Build Shell')
+
+  // Split view: clicking an active tab in an unfocused leaf focuses that leaf without immediately opening rename
+  cleanup()
+  resetWorkbenchStoreForTests()
+  window.localStorage.clear()
+  window.sessionStorage.clear()
+
+  const twoPaneTree: SplitNode = {
+    kind: 'split',
+    id: 'split-root',
+    direction: 'row',
+    ratio: 0.5,
+    first: {
+      kind: 'leaf',
+      id: 'leaf-left',
+      opened: ['terminal::t1'],
+      activeTab: 'terminal::t1',
+    },
+    second: {
+      kind: 'leaf',
+      id: 'leaf-right',
+      opened: ['terminal::t2'],
+      activeTab: 'terminal::t2',
+    },
+  }
+  setWorkbenchMode('independent')
+  saveCustomWorkbenchBind(DEFAULT_CUSTOM_WORKBENCH_ID, {
+    tab: 'terminal::t2',
+    opened: ['terminal::t1', 'terminal::t2'],
+    pinned: [],
+  })
+  writeStoredSplitTree(`independent:${DEFAULT_CUSTOM_WORKBENCH_ID}`, twoPaneTree)
+  flushDeferredStorageWrites()
+
+  const splitView = render(
+    <Workbench
+      open
+      width={960}
+      onWidthChange={() => undefined}
+      useSessionView={useSessionView as never}
+      sessionView={sessionView as never}
+      slots={slotSvc}
+      renderSlot={() => null}
+      collections={[]}
+    />,
+  )
+
+  await waitFor(() => {
+    expect(splitView.getByTestId('inspector-split-leaf-leaf-right').getAttribute('data-focused')).toBe('true')
+    expect(splitView.getByTestId('inspector-split-leaf-leaf-left').getAttribute('data-focused')).toBe('false')
+  })
+
+  // Real browser sequence (pointerDown + click) on active tab in unfocused leaf-left must focus leaf without opening rename
+  const leftMainBtn = splitView.getByTestId('inspector-tab-terminal::t1').querySelector('.inspector-tab-main')!
+  fireEvent.pointerDown(leftMainBtn)
+  fireEvent.click(leftMainBtn)
+
+  await waitFor(() => {
+    expect(splitView.getByTestId('inspector-split-leaf-leaf-left').getAttribute('data-focused')).toBe('true')
+  })
+  expect(splitView.queryByTestId('inspector-tab-rename-input-terminal::t1')).toBeNull()
+
+  // Direct click on active tab in unfocused leaf-right also focuses without opening rename
+  const rightMainBtn = splitView.getByTestId('inspector-tab-terminal::t2').querySelector('.inspector-tab-main')!
+  fireEvent.click(rightMainBtn)
+  await waitFor(() => {
+    expect(splitView.getByTestId('inspector-split-leaf-leaf-right').getAttribute('data-focused')).toBe('true')
+  })
+  expect(splitView.queryByTestId('inspector-tab-rename-input-terminal::t2')).toBeNull()
+
+  // Second click on now-focused active tab opens inline rename
+  fireEvent.pointerDown(splitView.getByTestId('inspector-tab-terminal::t2').querySelector('.inspector-tab-main')!)
+  fireEvent.click(splitView.getByTestId('inspector-tab-terminal::t2').querySelector('.inspector-tab-main')!)
+  expect(splitView.getByTestId('inspector-tab-rename-input-terminal::t2')).toBeTruthy()
+
+  emitAppEvent('biu:inspector-caption', { id: 'terminal::t1', label: '' })
+  emitAppEvent('biu:inspector-caption', { id: 'terminal::t2', label: '' })
   offRename()
 })

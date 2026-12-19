@@ -13,8 +13,13 @@
   overflow-x: auto;
   overflow-y: hidden;
   flex-wrap: nowrap;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--biu-color-text-subtle) 55%, transparent) transparent;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .inspector-tabs {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--biu-color-text-subtle) 55%, transparent) transparent;
+  }
 }
 
 .inspector-tabs::-webkit-scrollbar {
@@ -145,6 +150,28 @@
   white-space: nowrap;
 }
 
+.inspector-tab-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex: none;
+  background: var(--biu-color-text-muted);
+}
+
+.inspector-tab-status-dot.is-connected {
+  background: #22c55e;
+}
+
+.inspector-tab-status-dot.is-connecting,
+.inspector-tab-status-dot.is-reconnecting {
+  background: #f59e0b;
+}
+
+.inspector-tab-status-dot.is-exited,
+.inspector-tab-status-dot.is-error {
+  background: #ef4444;
+}
+
 .inspector-tab-label {
   min-width: 0;
   max-width: 148px;
@@ -183,7 +210,8 @@
 
 .inspector-tab.is-pinned .inspector-crumb-actions,
 .inspector-crumb-tab.is-pinned .inspector-crumb-actions,
-.inspector-tab.is-pinned .inspector-tab-label {
+.inspector-tab.is-pinned .inspector-tab-label,
+.inspector-tab.is-pinned .inspector-tab-status-dot {
   display: none;
 }
 

@@ -120,12 +120,23 @@ export function removeTerminalPaneMeta(paneId: string): void {
   persistPanes(nextMap)
 }
 
-export function reportTerminalCaption(paneId: string, title: string, cliId?: string): void {
+export type TerminalCaptionStatusDot = 'connected' | 'connecting' | 'reconnecting' | 'exited' | 'error'
+
+export function reportTerminalCaption(
+  paneId: string,
+  title: string,
+  cliId?: string,
+  statusDot?: TerminalCaptionStatusDot,
+  cwd?: string,
+): void {
   const launcher = findTerminalCliLauncher(cliId)
+  const trimmedCwd = typeof cwd === 'string' ? cwd.trim() : ''
   emitAppEvent('biu:inspector-caption', {
     id: paneId,
     label: title,
     icon: launcher ? launcher.iconKey : 'terminal',
+    ...(statusDot ? { statusDot } : {}),
+    ...(trimmedCwd ? { subtitle: trimmedCwd } : {}),
   })
 }
 
