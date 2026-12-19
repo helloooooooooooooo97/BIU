@@ -10,7 +10,7 @@ import {
   postPatchInboxItemApi,
   postSessionMessageApi,
 } from '../session-http-api.ts'
-import { reconcileInboxWithLocals, type InboxQueueItem } from '../session-state-helpers.ts'
+import { reconcileInboxWithLocals, type InboxKind, type InboxQueueItem } from '../session-state-helpers.ts'
 import type { SessionMessagingHost } from './types.ts'
 
 export class SessionMessagingController {
@@ -18,7 +18,7 @@ export class SessionMessagingController {
 
   async send(
     text: string,
-    kind: 'wake' | 'inject' = 'wake',
+    kind: InboxKind = 'wake',
     extraTools: string[] = [],
     images: Array<{ name: string; mime: string; url: string }> = [],
   ) {
@@ -37,15 +37,22 @@ export class SessionMessagingController {
     // 忙碌且已有 wake：再发 → inject；否则 wake。
     // 空闲 wake 也必须 wait:false：否则 POST 会卡到整段生成完（背长文会空等七八秒，
     // 轨迹里也没有 assistant/chunk），HTTP/1 还可能堵住同域 WS。
-    const effectiveKind: 'wake' | 'inject' =
-      kind === 'inject' || (kind === 'wake' && busy && hasWake) ? 'inject' : 'wake'
+    // steer：忙碌时步间纠偏（下一步注入、不中断当前回合）；空闲时退化为普通 wake，避免被搁置。
+    const effectiveKind: InboxKind =
+      kind === 'steer'
+        ? busy
+          ? 'steer'
+          : 'wake'
+        : kind === 'inject' || (kind === 'wake' && busy && hasWake)
+          ? 'inject'
+          : 'wake'
     const imagePayload = pics.length ? { images: pics } : {}
     const imageFallbackText = t('message.imageFallback', undefined, { ns: SESSION_VIEW_I18N_NS })
     const body: Record<string, unknown> =
-      effectiveKind === 'inject'
+      effectiveKind !== 'wake'
         ? {
             text: content || imageFallbackText,
-            kind: 'inject',
+            kind: effectiveKind,
             ...(tools.length ? { extraTools: tools } : {}),
             ...(liveContext ? { liveContext } : {}),
             ...imagePayload,
@@ -60,7 +67,7 @@ export class SessionMessagingController {
 
     const localId = busy ? this.enqueueLocalInbox(effectiveKind, content || imageFallbackText) : null
 
-    if (effectiveKind === 'inject') {
+    if (effectiveKind !== 'wake') {
       try {
         const { ok, status, data } = await postSessionMessageApi(agentId, body)
         if (localId) this.removeLocalInbox(localId)
@@ -111,7 +118,7 @@ export class SessionMessagingController {
     // 成功后不要在 finally 里强行 idle：agent 仍在跑，状态交给 WS agent/status
   }
 
-  private enqueueLocalInbox(kind: 'wake' | 'inject', text: string) {
+  private enqueueLocalInbox(kind: InboxKind, text: string) {
     const id = `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
     this.host.replace({ inbox: [...this.host.getState().inbox, { id, kind, text }] })
     return id
@@ -257,12 +264,17 @@ export class SessionMessagingController {
     })
   }
 
-  /** 空回车：abort 当前回合并立刻 claim 队列（需队列里有 wake） */
+  /** 步间纠偏：忙碌时下一步注入且不中断当前回合；空闲时等同 wake。 */
+  steer(text: string, extraTools: string[] = [], images: Array<{ name: string; mime: string; url: string }> = []) {
+    return this.send(text, 'steer', extraTools, images)
+  }
+
+  /** 空回车：abort 当前回合并立刻 claim 队列（队列非空即可，服务端会把首项提升为 wake） */
   async flushInbox() {
     const state = this.host.getState()
     const agentId = state.agentId
     if (!agentId) return false
-    if (!state.inbox.some((item) => item.kind === 'wake')) return false
+    if (!state.inbox.length) return false
     this.host.markBusyHold()
     this.host.setAgentStatus('running', undefined, agentId)
     try {

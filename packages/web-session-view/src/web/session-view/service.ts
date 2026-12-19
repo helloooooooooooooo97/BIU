@@ -16,7 +16,9 @@ import {
   SESSION_CACHE_MAX,
   type ApprovalItem,
   type ApprovalMode,
+  type ApprovalScope,
   type ConversationView,
+  type InboxKind,
   type InboxQueueItem,
   type SessionCacheEntry,
   type SessionViewState,
@@ -333,11 +335,19 @@ export class SessionViewService extends Service {
 
   send(
     text: string,
-    kind: 'wake' | 'inject' = 'wake',
+    kind: InboxKind = 'wake',
     extraTools: string[] = [],
     images: Array<{ name: string; mime: string; url: string }> = [],
   ) {
     return this.messaging.send(text, kind, extraTools, images)
+  }
+
+  steer(
+    text: string,
+    extraTools: string[] = [],
+    images: Array<{ name: string; mime: string; url: string }> = [],
+  ) {
+    return this.messaging.steer(text, extraTools, images)
   }
 
   setInbox(inbox: InboxQueueItem[], agentId?: string) {
@@ -368,7 +378,7 @@ export class SessionViewService extends Service {
     return this.messaging.flushInbox()
   }
 
-  decideApproval(id: string, allow: boolean) {
-    return this.mutations.decideApproval(id, allow)
+  decideApproval(id: string, allow: boolean, opts?: { scope?: ApprovalScope; pattern?: string }) {
+    return this.mutations.decideApproval(id, allow, opts)
   }
 }

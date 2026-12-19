@@ -106,6 +106,8 @@ export {
   type SessionListItem,
   type ConversationView,
   type ApprovalMode,
+  type ApprovalScope,
+  type InboxKind,
   type InboxQueueItem,
   type UsageTrendPoint,
   type UsageTrend,

@@ -38,12 +38,14 @@ export interface SessionListItem {
 }
 
 export type ConversationView = 'chat' | 'debug'
-export type ApprovalMode = 'auto' | 'hold'
+export type ApprovalMode = 'auto' | 'accept-edits' | 'hold'
+export type ApprovalScope = 'once' | 'session' | 'always'
+export type InboxKind = 'wake' | 'inject' | 'steer'
 
 /** 当前 session agent inbox 中尚未 claim 的排队消息 */
 export type InboxQueueItem = {
   id: string
-  kind: 'wake' | 'inject'
+  kind: InboxKind
   text: string
 }
 

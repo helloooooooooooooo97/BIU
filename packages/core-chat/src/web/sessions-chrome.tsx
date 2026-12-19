@@ -15,6 +15,7 @@ import {
   reuseStableNodes,
   type ApprovalMode,
   type ChatNode,
+  type InboxKind,
   type InboxQueueItem,
   type SessionEvent,
   type SessionListItem,
@@ -213,7 +214,7 @@ async function postSessionRecordMessage(
   body: Record<string, unknown>,
   opts: {
     localId: string | null
-    effectiveKind: 'wake' | 'inject'
+    effectiveKind: InboxKind
     onClearLocalId: (id: string) => void
     onSetInbox: (inbox: InboxQueueItem[]) => void
     onSetPending: (pending: boolean) => void
@@ -692,7 +693,7 @@ export function SessionRecordChat({
   const sendToSession = useCallback(
     async (
       text: string,
-      kind: 'wake' | 'inject' = 'wake',
+      kind: InboxKind = 'wake',
       extraTools: string[] = [],
       images: Array<{ name: string; mime: string; url: string }> = [],
     ) => {
@@ -711,15 +712,21 @@ export function SessionRecordChat({
       const tools = [...new Set(extraTools.map((name) => name.trim()).filter(Boolean))]
       const busy = pendingRef.current
       const hasWake = inboxRef.current.some((item) => item.kind === 'wake')
-      const effectiveKind: 'wake' | 'inject' =
-        kind === 'inject' || (kind === 'wake' && busy && hasWake) ? 'inject' : 'wake'
+      const effectiveKind: InboxKind =
+        kind === 'steer'
+          ? busy
+            ? 'steer'
+            : 'wake'
+          : kind === 'inject' || (kind === 'wake' && busy && hasWake)
+            ? 'inject'
+            : 'wake'
       const imagePayload = pics.length ? { images: pics } : {}
       const imageFallback = tChat('composer.imagePlaceholder')
       const body: Record<string, unknown> =
-        effectiveKind === 'inject'
+        effectiveKind !== 'wake'
           ? {
               text: content || imageFallback,
-              kind: 'inject',
+              kind: effectiveKind,
               ...(tools.length ? { extraTools: tools } : {}),
               ...imagePayload,
             }

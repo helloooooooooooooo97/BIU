@@ -587,6 +587,29 @@ html:not(.dark) .composer-plus {
   cursor: pointer;
 }
 
+.composer-send-mode {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  border: 0;
+  border-radius: var(--biu-radius-full);
+  padding: 0;
+  background: transparent;
+  color: var(--biu-color-icon);
+  cursor: pointer;
+}
+
+.composer-send-mode.is-steer {
+  color: var(--biu-color-icon-active);
+}
+
+.composer-send-mode:hover {
+  background: var(--biu-color-bg-hover);
+}
+
 .composer-send {
   background: var(--biu-color-bg-muted);
   color: var(--biu-color-icon);
@@ -769,6 +792,10 @@ html:not(.dark) .composer-plus {
 }
 
 .composer-inbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 6px;
   color: var(--biu-color-text);
   font-size: var(--biu-chat-ui-font-size);
@@ -812,6 +839,31 @@ html:not(.dark) .composer-plus {
 .composer-inbox-kind-inject {
   color: var(--biu-color-text);
   background: var(--biu-color-bg-hover-strong);
+}
+
+.composer-inbox-kind-steer {
+  color: var(--biu-color-icon-active);
+  background: var(--biu-color-bg-hover-strong);
+}
+
+.composer-inbox-flush {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  border: 0;
+  border-radius: var(--biu-radius-full);
+  padding: 2px 8px;
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  font-size: var(--biu-chat-ui-font-size);
+  font-weight: var(--biu-font-weight-normal, 400);
+  cursor: pointer;
+}
+
+.composer-inbox-flush:hover {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
 }
 
 .composer-inbox-text {

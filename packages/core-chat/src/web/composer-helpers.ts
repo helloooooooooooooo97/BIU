@@ -32,7 +32,7 @@ export type ChatComposerTarget = {
   goal?: SessionGoal
   send: (
     text: string,
-    kind?: 'wake' | 'inject',
+    kind?: 'wake' | 'inject' | 'steer',
     extraTools?: string[],
     images?: Array<{ name: string; mime: string; url: string }>,
   ) => Promise<void>
@@ -323,11 +323,25 @@ export function syncComposerEditorUpdate(opts: {
   return liveKeys
 }
 
+/** 运行中发送模式：steer = 步间纠偏（不中断，下一步注入）；queue = 排队等本轮结束。 */
+export type ComposerSendMode = 'steer' | 'queue'
+
+/** 运行中默认步间纠偏；空闲时一律 wake。 */
+export function resolveComposerSendKind(pending: boolean, mode: ComposerSendMode): 'wake' | 'steer' {
+  return pending && mode === 'steer' ? 'steer' : 'wake'
+}
+
+/** 队列 chip 的展示分类：steer → 纠偏，其余 → 排队。 */
+export function inboxKindBadge(kind: string): 'steer' | 'queue' {
+  return kind === 'steer' ? 'steer' : 'queue'
+}
+
 export async function sendComposerPayload(
   target: ChatComposerTarget,
   editorText: string,
   picked: string[],
   pendingImages: PendingImage[],
+  kind: 'wake' | 'inject' | 'steer' = 'wake',
 ): Promise<boolean | 'read-failed'> {
   const tools = [...picked]
   const fallback = tools.length
@@ -341,7 +355,7 @@ export async function sendComposerPayload(
   return runBoolSafe(() =>
     target.send(
       text,
-      'wake',
+      kind,
       tools,
       packed.filter((item) => /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i.test(item.url)),
     ),
