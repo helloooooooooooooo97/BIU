@@ -2,6 +2,7 @@ import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
 import type { WebSocket } from 'ws'
 import '@biu/host-http'
+import { getMcpPort } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import {
   type CreateTerminalSessionRequest,
@@ -12,7 +13,7 @@ import {
   type UpdateTerminalSessionRequest,
 } from '../shared/index.ts'
 import { TerminalPtyPool, type TerminalPtyPoolOptions } from './pty-pool.ts'
-import { resolveDefaultShell } from './shell-env.ts'
+import { resolveDefaultShell, type TerminalMcpEndpoint } from './shell-env.ts'
 
 export const name = 'core-terminal'
 export const inject = ['http'] as const
@@ -20,6 +21,8 @@ export const inject = ['http'] as const
 export interface CoreTerminalHostConfig extends TerminalPtyPoolOptions {
   /** 测试可覆盖桌面端能力判断 */
   allowDesktopOverride?: () => boolean
+  /** 可选：覆盖本地 BIU MCP endpoint 解析（默认读取 McpPort.getLocalEndpointAsync） */
+  resolveMcpEndpoint?: (workspaceId?: string) => Promise<TerminalMcpEndpoint | null>
 }
 
 function sendWsFrame(socket: WebSocket, frame: TerminalServerFrame): void {
@@ -40,9 +43,34 @@ function parseQuerySessionId(request: IncomingMessage): string {
   }
 }
 
+function extractWorkspaceId(request: IncomingMessage, bodyWorkspaceId?: string): string | undefined {
+  const fromBody = typeof bodyWorkspaceId === 'string' ? bodyWorkspaceId.trim() : ''
+  if (fromBody) return fromBody
+  const rawHeader = request.headers?.['x-biu-workspace-id']
+  const headerValue = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader
+  const trimmed = typeof headerValue === 'string' ? headerValue.trim() : ''
+  return trimmed || undefined
+}
+
 export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
   const isDesktopAllowed = () =>
     config?.allowDesktopOverride ? config.allowDesktopOverride() : getRuntimeCapabilities().allowLocalDiskState
+
+  const resolveLocalMcpEndpoint = async (workspaceId?: string): Promise<TerminalMcpEndpoint | null> => {
+    try {
+      if (config?.resolveMcpEndpoint) {
+        return (await config.resolveMcpEndpoint(workspaceId)) ?? null
+      }
+      const mcpPort = getMcpPort(ctx) as
+        | {
+            getLocalEndpointAsync?: (workspaceId?: string) => Promise<TerminalMcpEndpoint | null>
+          }
+        | undefined
+      return (await mcpPort?.getLocalEndpointAsync?.(workspaceId)) ?? null
+    } catch {
+      return null
+    }
+  }
 
   const pool = new TerminalPtyPool(config)
   const routeOpts = { scope: 'host' as const }
@@ -99,7 +127,9 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         body = {}
       }
       try {
-        const session = pool.createOrGet(body)
+        const workspaceId = extractWorkspaceId(rc.req, body.workspaceId)
+        const mcpEndpoint = await resolveLocalMcpEndpoint(workspaceId)
+        const session = pool.createOrGet(body, { mcpEndpoint })
         rc.send(200, { session })
       } catch (err) {
         rc.send(500, {
@@ -164,7 +194,9 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         body = {}
       }
       try {
-        const restarted = pool.restart(id, body)
+        const workspaceId = extractWorkspaceId(rc.req, body.workspaceId)
+        const mcpEndpoint = await resolveLocalMcpEndpoint(workspaceId)
+        const restarted = pool.restart(id, body, { mcpEndpoint })
         if (!restarted) {
           rc.send(404, { error: 'terminal_not_found' })
           return
@@ -255,5 +287,15 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
   })
 }
 
-export { TerminalPtyPool, ensureSpawnHelperExecutable } from './pty-pool.ts'
-export { buildTerminalEnv, resolveDefaultShell, resolveSafeCwd } from './shell-env.ts'
+export {
+  TerminalPtyPool,
+  ensureSpawnHelperExecutable,
+  type TerminalSessionSpawnExtras,
+} from './pty-pool.ts'
+export {
+  buildBiuMcpEnv,
+  buildTerminalEnv,
+  resolveDefaultShell,
+  resolveSafeCwd,
+  type TerminalMcpEndpoint,
+} from './shell-env.ts'

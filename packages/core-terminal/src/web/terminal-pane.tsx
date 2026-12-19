@@ -6,6 +6,7 @@ import './locales/index.ts'
 import './terminal.css'
 import { TerminalCanvas, type TerminalCanvasControls } from './terminal-canvas.tsx'
 import {
+  buildCurrentBiuContextSnippet,
   consumeTerminalPendingCommand,
   getTerminalPaneMeta,
   getTerminalPanesSnapshot,
@@ -93,6 +94,52 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
     controlsRef.current = controls
   }, [])
 
+  const handleInjectContext = useCallback(() => {
+    const snippet = buildCurrentBiuContextSnippet()
+    controlsRef.current?.sendInput(snippet)
+  }, [])
+
+  useEffect(() => {
+    if (!active || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return
+    }
+    const listener = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail
+      let snippet = ''
+      if (typeof detail === 'string') {
+        snippet = detail
+      } else if (detail && typeof detail === 'object') {
+        const obj = detail as {
+          text?: string
+          snippet?: string
+          route?: string
+          title?: string
+          workspaceId?: string
+          recordPath?: string
+        }
+        if (typeof obj.text === 'string' && obj.text) {
+          snippet = obj.text
+        } else if (typeof obj.snippet === 'string' && obj.snippet) {
+          snippet = obj.snippet
+        } else {
+          snippet = buildCurrentBiuContextSnippet({
+            route: obj.route,
+            title: obj.title,
+            workspaceId: obj.workspaceId,
+            recordPath: obj.recordPath,
+          })
+        }
+      } else {
+        snippet = buildCurrentBiuContextSnippet()
+      }
+      if (snippet) {
+        controlsRef.current?.sendInput(snippet)
+      }
+    }
+    window.addEventListener('biu:terminal-send-context', listener)
+    return () => window.removeEventListener('biu:terminal-send-context', listener)
+  }, [active])
+
   return (
     <div className="biu-terminal-pane" data-testid={`terminal-pane-${paneId}`}>
       <TerminalToolbar
@@ -102,6 +149,7 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
         state={connState}
         exitCode={exitCode}
         onRename={handleRename}
+        onInjectContext={handleInjectContext}
         onClear={() => controlsRef.current?.clear()}
         onRestart={() => {
           void controlsRef.current?.restart()

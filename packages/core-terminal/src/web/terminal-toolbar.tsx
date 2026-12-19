@@ -3,6 +3,7 @@ import {
   ArrowPathIcon,
   ChevronDownIcon,
   CommandLineIcon,
+  DocumentTextIcon,
   PlusIcon,
   TrashIcon,
 } from '@heroicons/react/16/solid'
@@ -21,6 +22,7 @@ export interface TerminalToolbarProps {
   state: TerminalConnectionState
   exitCode?: number
   onRename: (nextTitle: string) => void
+  onInjectContext?: () => void
   onClear: () => void
   onRestart: () => void
 }
@@ -41,6 +43,7 @@ export function TerminalToolbar({
   state,
   exitCode,
   onRename,
+  onInjectContext,
   onClear,
   onRestart,
 }: TerminalToolbarProps) {
@@ -169,6 +172,17 @@ export function TerminalToolbar({
       </div>
 
       <div className="biu-terminal-toolbar-right">
+        <button
+          type="button"
+          className="biu-terminal-action-btn"
+          data-testid="terminal-inject-context"
+          title={t('toolbar.injectContextTitle')}
+          onClick={() => onInjectContext?.()}
+        >
+          <DocumentTextIcon className="size-3.5 shrink-0" aria-hidden />
+          <span>{t('toolbar.injectContext')}</span>
+        </button>
+
         <div className="biu-terminal-cli-menu-wrap" ref={menuWrapRef}>
           <button
             type="button"

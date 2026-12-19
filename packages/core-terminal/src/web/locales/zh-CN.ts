@@ -10,6 +10,8 @@ export const zhCN = {
   'toolbar.renamePlaceholder': '输入终端名称',
   'toolbar.launchCli': '启动 CLI',
   'toolbar.launchCliTitle': '在新终端标签中启动本地 CLI',
+  'toolbar.injectContext': '上下文',
+  'toolbar.injectContextTitle': '将当前 BIU 页面上下文插入终端',
   'toolbar.runHere': '在当前终端运行',
   'toolbar.clear': '清屏',
   'toolbar.restart': '重启终端',
