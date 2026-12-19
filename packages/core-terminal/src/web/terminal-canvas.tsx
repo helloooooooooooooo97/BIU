@@ -138,6 +138,7 @@ function mountTerminalRuntime(
   let exited = false
   let reconnectAttempt = 0
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let scrollHideTimer: ReturnType<typeof setTimeout> | null = null
   let resizeRaf: number | null = null
   let ws: WebSocket | null = null
 
@@ -181,6 +182,30 @@ function mountTerminalRuntime(
 
   const dataDisposable = term.onData((data) => {
     sendFrame({ type: 'input', data })
+  })
+
+  // 默认隐藏终端滚动条，仅在用户主动滚轮/触控板滚动或翻阅历史缓冲区时短暂淡入
+  const revealScrollbarBriefly = () => {
+    if (disposed) return
+    container.classList.add('is-scrolling')
+    if (scrollHideTimer) clearTimeout(scrollHideTimer)
+    scrollHideTimer = setTimeout(() => {
+      scrollHideTimer = null
+      container.classList.remove('is-scrolling')
+    }, 900)
+  }
+
+  const handleUserScrollGesture = () => {
+    revealScrollbarBriefly()
+  }
+  container.addEventListener('wheel', handleUserScrollGesture, { passive: true })
+  container.addEventListener('touchmove', handleUserScrollGesture, { passive: true })
+
+  const scrollDisposable = term.onScroll(() => {
+    const activeBuf = term.buffer?.active
+    if (activeBuf && activeBuf.viewportY < activeBuf.baseY) {
+      revealScrollbarBriefly()
+    }
   })
 
   const connectWs = async (ensureCreated: boolean) => {
@@ -384,10 +409,15 @@ function mountTerminalRuntime(
       disposed = true
       callbacksRef.current.onRegisterControls(null)
       if (reconnectTimer) clearTimeout(reconnectTimer)
+      if (scrollHideTimer) clearTimeout(scrollHideTimer)
       if (resizeRaf !== null) cancelAnimationFrame(resizeRaf)
+      container.classList.remove('is-scrolling')
+      container.removeEventListener('wheel', handleUserScrollGesture)
+      container.removeEventListener('touchmove', handleUserScrollGesture)
       resizeObserver.disconnect()
       themeObserver.disconnect()
       dataDisposable.dispose()
+      scrollDisposable.dispose()
       const currentWs = ws
       ws = null
       if (currentWs && currentWs.readyState <= WebSocket.OPEN) {

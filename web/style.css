@@ -473,17 +473,15 @@ body {
 }
 
 /*
- * 全局细滚动条：与聊天页 .chat-stage 同一套（固定窄轨 + 内边距让 thumb 更细）。
- * 上下（纵向）width:10px；横向一并变细，避免侧栏/弹层仍用系统粗条。
- * Chromium 121+ / Electron 中 scrollbar-color 为可继承属性，若直接写在 :root 上会令全站所有后代
- * 禁用 ::-webkit-scrollbar 并回退为平直/方角系统条；仅在 @supports not selector(::-webkit-scrollbar)
- * 下为 Firefox 等非 WebKit 引擎设置 :root 的 scrollbar-width / scrollbar-color，且避免通配符 *。
+ * 全局细滚动条：
+ * - :root 直接设置 scrollbar-width: thin + scrollbar-color（不包在 @supports 中），
+ *   在 macOS Chromium/Electron 上保留系统原生「默认隐身、仅滚动时淡入」悬浮细条，不常驻占位；
+ * - 同时通过 :root 继承避免通配符 * 在每个 DOM 节点上重复求值 color-mix()；
+ * - 非原生悬浮滚动条环境回退到 10px 窄轨 + 6px 圆角 ::-webkit-scrollbar。
  */
-@supports not selector(::-webkit-scrollbar) {
-  :root {
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--biu-color-text-subtle) 55%, transparent) transparent;
-  }
+:root {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--biu-color-text-subtle) 55%, transparent) transparent;
 }
 
 ::-webkit-scrollbar {

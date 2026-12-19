@@ -273,7 +273,19 @@
   background-color: var(--biu-color-bg) !important;
 }
 
-/* 统一 @xterm/xterm 6.x 内置 DOM 滚动条为 BIU 全局细圆角滚动条（10px 轨宽 + 6px 胶囊滑块） */
+/* 统一 @xterm/xterm 6.x 内置 DOM 滚动条为极细圆角条：默认隐身，仅滚动或悬停/拖拽滑块时淡入 */
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar {
+  opacity: 0 !important;
+  transition: opacity 220ms ease !important;
+}
+
+.biu-terminal-xterm-host.is-scrolling .xterm .xterm-scrollable-element > .scrollbar.visible,
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.visible:hover,
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar:has(.slider.active) {
+  opacity: 1 !important;
+  transition: opacity 100ms ease !important;
+}
+
 .biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.vertical {
   width: 10px !important;
   background: transparent !important;

@@ -248,8 +248,14 @@ describe('core-terminal web UI', () => {
     offCaption()
   })
 
-  test('terminal.css aligns xterm 6 vertical scrollbar track (10px) and pill slider (6px) with BIU slim scrollbar', () => {
+  test('terminal.css hides xterm 6 scrollbar by default and reveals thin pill slider only while scrolling', () => {
     const css = readFileSync(resolve(import.meta.dirname, 'terminal.css'), 'utf8')
+    expect(css).toMatch(
+      /\.biu-terminal-xterm-host\s+\.xterm\s+\.xterm-scrollable-element\s*>\s*\.scrollbar\s*\{[^}]*opacity:\s*0\s*!important/s,
+    )
+    expect(css).toMatch(
+      /\.biu-terminal-xterm-host\.is-scrolling\s+\.xterm\s+\.xterm-scrollable-element\s*>\s*\.scrollbar\.visible[^{]*\{[^}]*opacity:\s*1\s*!important/s,
+    )
     expect(css).toMatch(
       /\.xterm-scrollable-element\s*>\s*\.scrollbar\.vertical\s*\{[^}]*width:\s*10px\s*!important/s,
     )
