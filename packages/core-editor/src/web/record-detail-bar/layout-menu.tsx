@@ -33,6 +33,7 @@ export interface LayoutMenuProps {
   activeLayout: EffectiveDetailViews['activeLayout']
   externalView: EffectiveDetailViews['externalView']
   inheritExternalView: boolean
+  canEditExternalView: boolean
   propViewId: string
   contentId: string
   recordPropViews: RecordSandboxView[]
@@ -51,6 +52,7 @@ export function LayoutMenu({
   activeLayout,
   externalView,
   inheritExternalView,
+  canEditExternalView,
   propViewId,
   contentId,
   recordPropViews,
@@ -67,6 +69,13 @@ export function LayoutMenu({
   const [renameDraft, setRenameDraft] = useState('')
   const [syncingToView, setSyncingToView] = useState(false)
   const [syncMessage, setSyncMessage] = useState('')
+  const externalReadOnly = Boolean(inheritExternalView && externalView && !canEditExternalView)
+  const externalReadOnlyTip =
+    externalReadOnly && externalView
+      ? externalView.locked
+        ? t('detailBar.externalLockedTip', { view: externalView.viewName })
+        : t('detailBar.externalReadOnlyTip', { view: externalView.viewName })
+      : undefined
 
   useEffect(() => {
     setSyncMessage('')
@@ -155,6 +164,25 @@ export function LayoutMenu({
                 </button>
               </div>
             ) : null}
+            {externalReadOnly && externalView ? (
+              <div
+                role="status"
+                data-testid="page-layout-readonly-hint"
+                style={{
+                  padding: '6px 10px',
+                  margin: '0 6px 6px',
+                  borderRadius: 6,
+                  background: 'var(--bg-subtle, rgba(255,255,255,0.04))',
+                  fontSize: 11,
+                  lineHeight: 1.45,
+                  color: 'var(--text-muted, #9aa0a6)',
+                }}
+              >
+                {externalView.locked
+                  ? t('detailBar.externalLockedNotice', { view: externalView.viewName })
+                  : t('detailBar.externalReadOnlyNotice', { view: externalView.viewName })}
+              </div>
+            ) : null}
             <div className="tasks-sort-list">
               {layouts.map((item) => {
                 const isViewTemplate = item.source === 'view'
@@ -194,7 +222,10 @@ export function LayoutMenu({
                         aria-checked={item.id === activeLayout.id}
                         className="tasks-viewdd-item-main fsdb-tool-row"
                         data-testid={`page-layout-${item.id}`}
+                        disabled={Boolean(externalReadOnly && isViewTemplate && item.id !== activeLayout.id)}
+                        title={externalReadOnly && isViewTemplate && item.id !== activeLayout.id ? externalReadOnlyTip : undefined}
                         onClick={() => {
+                          if (externalReadOnly && isViewTemplate && item.id !== activeLayout.id) return
                           onSelectLayout(item)
                           onClose()
                         }}
