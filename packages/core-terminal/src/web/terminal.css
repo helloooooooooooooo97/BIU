@@ -244,9 +244,17 @@
   flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
-  padding: 6px 8px 8px;
+  box-sizing: border-box;
+  padding: 10px var(--biu-pad-page, 24px) 12px;
   overflow: hidden;
   background: var(--biu-color-bg);
+}
+
+@container inspector-pane (max-width: 960px) {
+  .biu-terminal-stage {
+    padding-left: clamp(24px, calc((100cqi - 640px) / 2), var(--biu-pad-page, 80px));
+    padding-right: clamp(24px, calc((100cqi - 640px) / 2), var(--biu-pad-page, 80px));
+  }
 }
 
 .biu-terminal-xterm-host {
@@ -263,7 +271,48 @@
 
 .biu-terminal-xterm-host .xterm-viewport {
   background-color: var(--biu-color-bg) !important;
-  scrollbar-width: thin;
+}
+
+/* 统一 @xterm/xterm 6.x 内置 DOM 滚动条为 BIU 全局细圆角滚动条（10px 轨宽 + 6px 胶囊滑块） */
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.vertical {
+  width: 10px !important;
+  background: transparent !important;
+}
+
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  width: 6px !important;
+  left: 2px !important;
+  border-radius: var(--biu-radius-full, 9999px) !important;
+  background: color-mix(in srgb, var(--biu-color-text-subtle) 55%, transparent) !important;
+  transition: background-color 120ms ease;
+}
+
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider:hover,
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+  background: color-mix(in srgb, var(--biu-color-text-muted) 70%, transparent) !important;
+}
+
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.horizontal {
+  height: 10px !important;
+  background: transparent !important;
+}
+
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.horizontal > .slider {
+  height: 6px !important;
+  top: 2px !important;
+  border-radius: var(--biu-radius-full, 9999px) !important;
+  background: color-mix(in srgb, var(--biu-color-text-subtle) 55%, transparent) !important;
+  transition: background-color 120ms ease;
+}
+
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.horizontal > .slider:hover,
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .scrollbar.horizontal > .slider.active {
+  background: color-mix(in srgb, var(--biu-color-text-muted) 70%, transparent) !important;
+}
+
+.biu-terminal-xterm-host .xterm .xterm-scrollable-element > .shadow {
+  display: none !important;
+  box-shadow: none !important;
 }
 
 .biu-terminal-loading {

@@ -40,9 +40,13 @@ export type WorkbenchTabEventDetail =
       [key: string]: unknown
     }
 
+export type InspectorCaptionStatusDot = 'connected' | 'connecting' | 'reconnecting' | 'exited' | 'error'
+
 export interface InspectorCaptionEventDetail {
   id?: string
   label?: string
+  statusDot?: InspectorCaptionStatusDot
+  subtitle?: string
   [key: string]: unknown
 }
 

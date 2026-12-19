@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { useEffect } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { onAppEvent } from '@biu/web-client/app-events'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { emitAppEvent, onAppEvent, type InspectorCaptionEventDetail } from '@biu/web-client/app-events'
 import type { TerminalCanvasProps } from './terminal-canvas.tsx'
 import { TerminalToolbar } from './terminal-toolbar.tsx'
 import { openTerminalWorkbenchTab } from './index.tsx'
@@ -10,15 +12,18 @@ import {
   consumeTerminalPendingCommand,
   getTerminalPaneMeta,
   removeTerminalPaneMeta,
+  upsertTerminalPaneMeta,
 } from './terminal-store.ts'
 
 const mockSendInputs = vi.hoisted(() => new Map<string, ReturnType<typeof vi.fn>>())
+const mockStateHandlers = vi.hoisted(() => new Map<string, TerminalCanvasProps['onStateChange']>())
 
 vi.mock('./terminal-canvas.tsx', () => ({
-  TerminalCanvas: ({ sessionId, onRegisterControls }: TerminalCanvasProps) => {
+  TerminalCanvas: ({ sessionId, onRegisterControls, onStateChange }: TerminalCanvasProps) => {
     useEffect(() => {
       const sendInput = vi.fn()
       mockSendInputs.set(sessionId, sendInput)
+      mockStateHandlers.set(sessionId, onStateChange)
       onRegisterControls({
         clear: vi.fn(),
         restart: vi.fn(async () => {}),
@@ -28,8 +33,9 @@ vi.mock('./terminal-canvas.tsx', () => ({
       return () => {
         onRegisterControls(null)
         mockSendInputs.delete(sessionId)
+        mockStateHandlers.delete(sessionId)
       }
-    }, [sessionId, onRegisterControls])
+    }, [sessionId, onRegisterControls, onStateChange])
     return <div data-testid="mock-terminal-canvas" />
   },
 }))
@@ -40,6 +46,7 @@ afterEach(() => {
   cleanup()
   localStorage.clear()
   mockSendInputs.clear()
+  mockStateHandlers.clear()
 })
 
 describe('core-terminal web UI', () => {
@@ -170,5 +177,98 @@ describe('core-terminal web UI', () => {
     expect(activeSend).toHaveBeenCalledTimes(2)
     expect(activeSend).toHaveBeenLastCalledWith('[BIU Context] custom snippet ')
     expect(inactiveSend).not.toHaveBeenCalled()
+  })
+
+  test('TerminalWorkbenchPane omits internal toolbar row and reports statusDot + cwd subtitle on caption updates', () => {
+    const paneId = 'terminal::caption-pane'
+    upsertTerminalPaneMeta(paneId, {
+      title: 'Dev Shell',
+      titleLocked: true,
+      cliId: 'agy',
+      cwd: '/Users/dev/cordis-web',
+    })
+
+    const captions: Array<InspectorCaptionEventDetail | undefined> = []
+    const offCaption = onAppEvent('biu:inspector-caption', (detail) => {
+      if (detail?.id === paneId) captions.push(detail)
+    })
+
+    const { container } = render(<TerminalWorkbenchPane paneId={paneId} active={true} />)
+
+    // Internal toolbar row is completely removed
+    expect(container.querySelector('.biu-terminal-toolbar')).toBeNull()
+    expect(screen.queryByTestId('terminal-toolbar')).toBeNull()
+
+    // Initial mount emits connecting statusDot and cwd subtitle
+    expect(captions.at(-1)).toMatchObject({
+      id: paneId,
+      label: 'Dev Shell',
+      icon: 'acp:agy',
+      statusDot: 'connecting',
+      subtitle: '/Users/dev/cordis-web',
+    })
+
+    // Connection state transition updates statusDot while preserving cwd subtitle
+    act(() => {
+      mockStateHandlers.get('caption-pane')?.('connected')
+    })
+    expect(captions.at(-1)).toMatchObject({
+      id: paneId,
+      label: 'Dev Shell',
+      icon: 'acp:agy',
+      statusDot: 'connected',
+      subtitle: '/Users/dev/cordis-web',
+    })
+
+    // Tab rename preserves connected statusDot and cwd subtitle
+    act(() => {
+      emitAppEvent('biu:workbench-rename-tab', { paneId, label: 'API Server' })
+    })
+    expect(captions.at(-1)).toMatchObject({
+      id: paneId,
+      label: 'API Server',
+      icon: 'acp:agy',
+      statusDot: 'connected',
+      subtitle: '/Users/dev/cordis-web',
+    })
+
+    // Exited state still shows restart banner
+    act(() => {
+      mockStateHandlers.get('caption-pane')?.('exited', 1)
+    })
+    expect(screen.getByTestId('terminal-exited-banner')).toBeTruthy()
+    expect(captions.at(-1)).toMatchObject({
+      id: paneId,
+      label: 'API Server',
+      statusDot: 'exited',
+      subtitle: '/Users/dev/cordis-web',
+    })
+
+    removeTerminalPaneMeta(paneId)
+    offCaption()
+  })
+
+  test('terminal.css aligns xterm 6 vertical scrollbar track (10px) and pill slider (6px) with BIU slim scrollbar', () => {
+    const css = readFileSync(resolve(import.meta.dirname, 'terminal.css'), 'utf8')
+    expect(css).toMatch(
+      /\.xterm-scrollable-element\s*>\s*\.scrollbar\.vertical\s*\{[^}]*width:\s*10px\s*!important/s,
+    )
+    expect(css).toMatch(
+      /\.xterm-scrollable-element\s*>\s*\.scrollbar\.vertical\s*>\s*\.slider\s*\{[^}]*width:\s*6px\s*!important/s,
+    )
+    expect(css).toMatch(
+      /\.xterm-scrollable-element\s*>\s*\.scrollbar\.vertical\s*>\s*\.slider\s*\{[^}]*border-radius:\s*var\(--biu-radius-full,\s*9999px\)\s*!important/s,
+    )
+    expect(css).not.toMatch(/\.xterm-viewport\s*\{[^}]*scrollbar-width:\s*thin/s)
+  })
+
+  test('terminal.css gives .biu-terminal-stage balanced --biu-pad-page horizontal padding with inspector-pane container fallback', () => {
+    const css = readFileSync(resolve(import.meta.dirname, 'terminal.css'), 'utf8')
+    expect(css).toMatch(
+      /\.biu-terminal-stage\s*\{[^}]*box-sizing:\s*border-box[^}]*padding:\s*10px\s+var\(--biu-pad-page,\s*24px\)\s+12px/s,
+    )
+    expect(css).toMatch(
+      /@container\s+inspector-pane\s*\(max-width:\s*960px\)\s*\{\s*\.biu-terminal-stage\s*\{[^}]*padding-left:\s*clamp\(24px,\s*calc\(\(100cqi\s*-\s*640px\)\s*\/\s*2\),\s*var\(--biu-pad-page,\s*80px\)\)[^}]*padding-right:\s*clamp\(24px,\s*calc\(\(100cqi\s*-\s*640px\)\s*\/\s*2\),\s*var\(--biu-pad-page,\s*80px\)\)/s,
+    )
   })
 })
