@@ -460,6 +460,7 @@ html:not(.dark) .composer-plus {
   color: var(--biu-color-text-muted);
   font-size: var(--biu-font-size-3);
   font-weight: var(--biu-font-weight-medium);
+  line-height: 1.35;
   text-align: left;
   cursor: pointer;
 }
@@ -474,7 +475,8 @@ html:not(.dark) .composer-plus {
   display: flex;
   min-width: 0;
   flex: 1;
-  align-items: baseline;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
 }
 
@@ -486,9 +488,15 @@ html:not(.dark) .composer-plus {
 }
 
 .composer-model-item-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
   flex-shrink: 0;
   color: var(--biu-color-text-subtle);
   font-size: var(--biu-font-size-2);
+  line-height: 1.25;
+  white-space: nowrap;
 }
 
 .composer-model-empty {
