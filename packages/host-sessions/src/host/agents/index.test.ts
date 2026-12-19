@@ -605,3 +605,54 @@ test('propagates parentTraceId & clientRoute to async agent:turn traces and repo
     await ctx.fiber.dispose()
   }
 })
+
+test('agent.send preserves persisted vision artifact image URLs on user/message and rejects invalid ones', async () => {
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+  await ctx.plugin(tools)
+  await ctx.plugin(systemPrompt)
+  await ctx.plugin(llm)
+  await ctx.plugin(agentLoop)
+  await ctx.plugin(agents)
+  ctx.agents.configure({ provider: 'deepseek', apiKey: '', model: 'x' })
+
+  try {
+    const agent = await ctx.agents.create()
+    await agent.send('看看这张图', {
+      images: [
+        {
+          name: 'image-1.png',
+          mime: 'image/png',
+          url: `/api/agents/${agent.agentId}/artifacts/image-1.png`,
+          path: `/tmp/.biu/artifacts/${agent.agentId}/image-1.png`,
+        },
+        {
+          name: 'logo.svg',
+          mime: 'image/png',
+          url: `/api/agents/${agent.agentId}/artifacts/logo.svg`,
+        },
+        {
+          name: 'evil.png',
+          mime: 'image/png',
+          url: `/api/agents/${agent.agentId}/artifacts/..%2Fsecret.png`,
+        },
+        {
+          name: 'remote.png',
+          mime: 'image/png',
+          url: 'https://example.com/remote.png',
+        },
+      ],
+    })
+
+    const rec = await ctx.sessions.require(agent.agentId)
+    const userMsg = rec.events.find((ev) => ev.type === 'user/message')
+    assert.ok(userMsg && userMsg.type === 'user/message')
+    assert.equal(userMsg.images?.length, 1)
+    assert.equal(userMsg.images?.[0]?.name, 'image-1.png')
+    assert.equal(userMsg.images?.[0]?.url, `/api/agents/${agent.agentId}/artifacts/image-1.png`)
+    assert.equal(userMsg.images?.[0]?.path, `/tmp/.biu/artifacts/${agent.agentId}/image-1.png`)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

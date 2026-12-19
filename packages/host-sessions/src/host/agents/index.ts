@@ -3,6 +3,7 @@ import type { LlmConfig } from '@biu/host-llm'
 import type { AgentHandle, AgentSendOptions, AgentTurn, ClaimedInput } from '@biu/types/agent-loop'
 import type { SessionGoal } from '@biu/types/session'
 import { currentAgentId } from '../session-scope.ts'
+import { isVisionArtifactUrl } from '../artifacts.ts'
 import { getSessionsEnvConfig } from '@biu/host-runtime'
 import {
   currentAccountId,
@@ -712,7 +713,9 @@ function sanitizeImages(raw: AgentSendOptions['images']): ClaimedInput['images']
     const url = String(item.url ?? '')
     const name = String(item.name ?? 'image.png').slice(0, 80)
     if (!/^image\/(png|jpe?g|gif|webp)$/i.test(mime)) continue
-    if (!/^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i.test(url) || url.length > 8 * 1024 * 1024) continue
+    const isDataUrl =
+      /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i.test(url) && url.length <= 8 * 1024 * 1024
+    if (!isDataUrl && !isVisionArtifactUrl(url)) continue
     const path = typeof (item as { path?: unknown }).path === 'string' ? String((item as { path: string }).path).trim() : ''
     out.push({ name: name || 'image.png', mime, url, ...(path && !path.includes('..') ? { path } : {}) })
     if (out.length >= 6) break
