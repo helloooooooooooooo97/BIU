@@ -176,6 +176,10 @@ export const viewsZhCN: Record<string, string> = {
   'tag.collect.tabFields': '属性',
   'tag.collect.tabReferences': '已应用',
   'tag.collect.tabMentions': '被提及',
+  'tag.mentions.col.snippet': '提及内容',
+  'tag.mentions.col.page': '页面',
+  'tag.mentions.col.source': '来源',
+  'tag.mentions.col.updatedAt': '更新时间',
   'tag.collect.collapseAria': '收起板块',
   'tag.collect.expandAria': '展开板块',
 

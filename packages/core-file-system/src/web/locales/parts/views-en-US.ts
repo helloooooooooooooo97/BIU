@@ -176,6 +176,10 @@ export const viewsEnUS: Record<string, string> = {
   'tag.collect.tabFields': 'Properties',
   'tag.collect.tabReferences': 'Applied',
   'tag.collect.tabMentions': 'Mentions',
+  'tag.mentions.col.snippet': 'Mention',
+  'tag.mentions.col.page': 'Page',
+  'tag.mentions.col.source': 'Source',
+  'tag.mentions.col.updatedAt': 'Updated',
   'tag.collect.collapseAria': 'Collapse section',
   'tag.collect.expandAria': 'Expand section',
 

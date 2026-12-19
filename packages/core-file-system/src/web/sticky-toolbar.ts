@@ -1,6 +1,7 @@
 import { useLayoutEffect, type RefObject } from 'react'
 import { isElementInResizingSplit, subscribeSplitResizeEnd } from './inspector-pane-cost.ts'
 import { bindPageRead, supportsScrollDrivenProgress } from './page-read.ts'
+import { tableVertScroller } from './table-drag-scroll.ts'
 
 export function stickyHeadOffset(desired: number, tableTop: number, tableH: number, headH: number) {
   const max = Math.max(0, tableH - headH)
@@ -16,7 +17,7 @@ export function useStickyToolbar(ref: RefObject<HTMLElement | null>) {
     mark.setAttribute('aria-hidden', 'true')
     mark.style.cssText = 'display:block;height:1px;margin:0 0 -1px;padding:0;border:0;pointer-events:none;visibility:hidden'
     el.before(mark)
-    const root = el.closest('.fsdb-right-body')
+    const root = tableVertScroller(el)
     const scroller = root instanceof HTMLElement ? root : null
     const io = new IntersectionObserver(
       ([entry]) => {
