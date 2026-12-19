@@ -72,7 +72,7 @@ function buildTagMentionsSchema(
         enum: sourceEnum,
       },
       updatedAt: {
-        type: 'date',
+        type: 'datetime',
         label: t('tag.mentions.col.updatedAt'),
         writable: false,
         sortable: true,
@@ -89,7 +89,7 @@ function buildDefaultTagMentionsViews(title: string, t: TranslateFn = fsT): Save
       mode: 'table',
       columns: ['title', 'source', 'updatedAt'],
       groupBy: 'page',
-      sorts: [{ field: 'updatedAt', dir: 'desc' }],
+      sorts: [{ id: 'updated-desc', field: 'updatedAt', dir: 'desc' }],
       wrapCells: true,
     },
   ]
