@@ -13,13 +13,8 @@
   overflow-x: auto;
   overflow-y: hidden;
   flex-wrap: nowrap;
-}
-
-@supports not selector(::-webkit-scrollbar) {
-  .inspector-tabs {
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--biu-color-text-subtle) 55%, transparent) transparent;
-  }
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--biu-color-text-subtle) 55%, transparent) transparent;
 }
 
 .inspector-tabs::-webkit-scrollbar {
