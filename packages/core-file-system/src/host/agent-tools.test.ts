@@ -336,3 +336,83 @@ describe('agent-tools fsdb docs, db_restore ok, and /tags ref default columns', 
     expect(calls[4]?.columns).toBeUndefined()
   })
 })
+
+describe('agent-tools db_read batch resilience, db_update docs, and db_delete notFound', () => {
+  it('db_read batch paths returns per-item errors instead of failing the entire batch, while single path still throws', async () => {
+    const { ctx } = await setupTools({
+      read: async (path) => {
+        if (path === '/pages/missing') throw new Error(`not found: ${path}`)
+        return { kind: 'record', path, value: { id: path.slice(path.lastIndexOf('/') + 1), title: 'OK' } }
+      },
+    })
+
+    const batch = (await ctx.tools.invoke('db_read', {
+      paths: ['/pages/p1', '/pages/missing', '/pages/p3'],
+    })) as { items: Array<Record<string, unknown>> }
+
+    assert.deepEqual(batch.items, [
+      { kind: 'record', path: '/pages/p1', value: { id: 'p1', title: 'OK' } },
+      { path: '/pages/missing', ok: false, error: 'not found: /pages/missing' },
+      { kind: 'record', path: '/pages/p3', value: { id: 'p3', title: 'OK' } },
+    ])
+
+    await assert.rejects(() => ctx.tools.invoke('db_read', { path: '/pages/missing' }), /not found: \/pages\/missing/)
+  })
+
+  it('documents db_update batch non-atomicity and tag.tags replacement semantics', async () => {
+    const { toolMeta } = await setupTools()
+    const updateMeta = toolMeta('db_update')
+    expect(updateMeta.description).toMatch(/非原子/)
+    expect(updateMeta.description).toMatch(/ok: false/)
+    expect(updateMeta.description).toMatch(/updated.*failed/)
+    expect(updateMeta.description).toMatch(/传入 tag\.tags 会替换/)
+    expect(updateMeta.parameters?.properties?.fields?.description).toMatch(/传入 tag\.tags 会替换/)
+
+    const readMeta = toolMeta('db_read')
+    expect(readMeta.parameters?.properties?.paths?.description).toMatch(/ok: false/)
+
+    const deleteMeta = toolMeta('db_delete')
+    expect(deleteMeta.description).toMatch(/notFound/)
+  })
+
+  it('db_delete includes notFound when explicit ids contain missing records and omits it when all found', async () => {
+    const { ctx } = await setupTools({
+      remove: async (path, query) => {
+        const existing = new Set(['p1', 'p3'])
+        const deleted = (query?.ids ?? []).filter((id) => existing.has(id))
+        return { kind: 'deleted', path, ids: deleted }
+      },
+    })
+
+    const partial = (await ctx.tools.invoke('db_delete', {
+      path: '/pages',
+      ids: ['p1', 'p2', 'p3', 'p2', 'p4'],
+    })) as Record<string, unknown>
+    assert.deepEqual(partial, {
+      ok: true,
+      path: '/pages',
+      ids: ['p1', 'p3'],
+      notFound: ['p2', 'p4'],
+    })
+
+    const allFound = (await ctx.tools.invoke('db_delete', {
+      path: '/pages',
+      ids: ['p1', 'p3'],
+    })) as Record<string, unknown>
+    assert.deepEqual(allFound, {
+      ok: true,
+      path: '/pages',
+      ids: ['p1', 'p3'],
+    })
+
+    const byFilter = (await ctx.tools.invoke('db_delete', {
+      path: '/pages',
+      filter: { status: 'done' },
+    })) as Record<string, unknown>
+    assert.deepEqual(byFilter, {
+      ok: true,
+      path: '/pages',
+      ids: [],
+    })
+  })
+})

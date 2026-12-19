@@ -140,6 +140,7 @@ function lineAtOffset(text: string, offset: number) {
 
 function stripJumpLine(line: string) {
   return line
+    .replace(/\s*<!--\s*biu:[a-z0-9]{6,32}\s*-->\s*$/i, '')
     .replace(/^#{1,6}\s+/, '')
     .replace(/^>\s+/, '')
     .replace(/^[-*+]\s+/, '')

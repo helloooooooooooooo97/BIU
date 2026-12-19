@@ -473,7 +473,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
         paths: {
           type: 'array',
           items: { type: 'string' },
-          description: '批量读取多条记录路径（与 path 二选一），一次返回 { items } 减少轮次',
+          description: '批量读取多条记录路径（与 path 二选一），一次返回 { items } 减少轮次；单条失败不中断整批，失败项返回 { path, ok: false, error }',
         },
         include_content: {
           type: 'boolean',
@@ -515,7 +515,13 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
         const items = []
         for (const p of list) {
           if (signal.aborted) throw new Error('cancelled')
-          items.push(await readOne(p))
+          try {
+            items.push(await readOne(p))
+          } catch (error) {
+            if (signal.aborted) throw new Error('cancelled')
+            const message = error instanceof Error ? error.message : String(error)
+            items.push({ path: p, ok: false, error: message })
+          }
         }
         return { items }
       }
@@ -529,7 +535,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
   registerDbTool({
     name: 'db_update',
     description:
-      '按表结构 schema 的可写字段更新已有记录，支持单条与批量两种模式：1）单条更新：path 为 /<表>/<id>，属性对象传在 fields 中，可选传 content 整篇覆写正文（也可只传 content 单独覆写正文）；2）批量更新：path 为表路径 /<表>（如 /pages），传 view_id（视图 id 或名称）、ids、filter、q 之一配合 fields 统一打补丁，或传 updates=[{id, fields}] 逐条异构更新；可先传 dry_run=true 预览命中条数。标签 tag 统一按标签 id 分组写 values：{tags:["tag-2"],values:{"tag-2":{导演:"查泽雷"}}}（支持直接传对象或 JSON 字符串，含 + / - 等符号键名均可）；省略 tags 则合并更新当前已贴标签的属性，不撕掉其它标签。成功返回 {ok, path}（带标签时附带 tag，有丢弃/忽略字段时附带 warnings，有返回值时带 result）。新建用 db_create，局部改正文用 db_content。',
+      '按表结构 schema 的可写字段更新已有记录，支持单条与批量两种模式：1）单条更新：path 为 /<表>/<id>，属性对象传在 fields 中，可选传 content 整篇覆写正文（也可只传 content 单独覆写正文）；2）批量更新（非原子操作：部分失败时返回 ok: false、updated 与 failed）：path 为表路径 /<表>（如 /pages），传 view_id（视图 id 或名称）、ids、filter、q 之一配合 fields 统一打补丁，或传 updates=[{id, fields}] 逐条异构更新；可先传 dry_run=true 预览命中条数。标签 tag 统一按标签 id 分组写 values：{tags:["tag-2"],values:{"tag-2":{导演:"查泽雷"}}}（支持直接传对象或 JSON 字符串，含 + / - 等符号键名均可）；传入 tag.tags 会替换该记录的标签集合，省略 tags 则合并更新当前已贴标签的属性，不撕掉其它标签。成功返回 {ok, path}（带标签时附带 tag，有丢弃/忽略字段时附带 warnings，有返回值时带 result）。新建用 db_create，局部改正文用 db_content。',
     parameters: {
       type: 'object',
       properties: {
@@ -537,7 +543,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
         fields: {
           type: 'object',
           description:
-            '要更新的字段对象（单条模式传 content 时可省略）。标签写 tag：{tag:{tags:["tag-2"],values:{"tag-2":{导演:"查泽雷"}}}}（支持对象或 JSON 字符串）。省略 tags 只合并当前已贴标签的属性，不撕掉其它标签。',
+            '要更新的字段对象（单条模式传 content 时可省略）。标签写 tag：{tag:{tags:["tag-2"],values:{"tag-2":{导演:"查泽雷"}}}}（支持对象或 JSON 字符串）。传入 tag.tags 会替换该记录的标签集合；省略 tags 只合并当前已贴标签的属性，不撕掉其它标签。',
         },
         content: {
           type: 'string',
@@ -667,7 +673,7 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
   })
   registerDbTool({
     name: 'db_delete',
-    description: '按条件把记录放进回收站（软删除）。路径为 /<表>，必须带 ids、q 或 filter 之一。purge=true 才从原表彻底删掉。成功返回 {ok, path, ids}。',
+    description: '按条件把记录放进回收站（软删除）。路径为 /<表>，必须带 ids、q 或 filter 之一。purge=true 才从原表彻底删掉。成功返回 {ok, path, ids}（传了显式 ids 且有未找到/未删除项时附带 notFound）。',
     parameters: {
       type: 'object',
       properties: {
@@ -680,10 +686,29 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
       required: ['path'],
     },
     annotations: { readOnly: false, destructive: true },
-    execute: (args) =>
-      withInspectorReveal(ctx, String(args.path), () => db.remove(String(args.path), asDeleteQuery(args)), true).then(
-        (body) => agentDbCompact.write(body),
-      ),
+    execute: (args) => {
+      const target = String(args.path)
+      const query = asDeleteQuery(args)
+      return withInspectorReveal(ctx, target, () => db.remove(target, query), true).then((body) => {
+        const out = agentDbCompact.write(body)
+        if (isPlainRecord(out) && query.ids?.length && Array.isArray(out.ids)) {
+          const deletedSet = new Set(out.ids.map((id) => String(id)))
+          const seenMissing = new Set<string>()
+          const notFound: string[] = []
+          for (const rawId of query.ids) {
+            const id = String(rawId)
+            if (!deletedSet.has(id) && !seenMissing.has(id)) {
+              seenMissing.add(id)
+              notFound.push(id)
+            }
+          }
+          if (notFound.length > 0) {
+            return { ...out, notFound }
+          }
+        }
+        return out
+      })
+    },
   })
   registerDbTool({
     name: 'db_restore',

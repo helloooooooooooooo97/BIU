@@ -72,6 +72,42 @@ const LEGACY_FLAT_CONTAINER_TYPES = new Set([
   'taskItem',
 ])
 
+function sortBlockRowsPreOrder(rows: readonly EditorBlockRow[]): EditorBlockRow[] {
+  if (rows.length <= 1) return rows.slice()
+  const byParent = new Map<string, EditorBlockRow[]>()
+  for (const row of rows) {
+    const parent = row.parentId || ''
+    let list = byParent.get(parent)
+    if (!list) {
+      list = []
+      byParent.set(parent, list)
+    }
+    list.push(row)
+  }
+  for (const list of byParent.values()) {
+    list.sort((a, b) => a.rank - b.rank || a.blockId.localeCompare(b.blockId))
+  }
+  const ordered: EditorBlockRow[] = []
+  const visited = new Set<string>()
+  const visit = (row: EditorBlockRow) => {
+    if (visited.has(row.blockId)) return
+    visited.add(row.blockId)
+    ordered.push(row)
+    const children = byParent.get(row.blockId)
+    if (children) {
+      for (const child of children) visit(child)
+    }
+  }
+  for (const root of byParent.get('') ?? []) visit(root)
+  if (ordered.length < rows.length) {
+    const remaining = rows
+      .filter((row) => !visited.has(row.blockId))
+      .sort((a, b) => a.rank - b.rank || a.blockId.localeCompare(b.blockId))
+    for (const row of remaining) visit(row)
+  }
+  return ordered
+}
+
 export type DatabaseContentHost = {
   tags: TagStore
   revisions: PageRevisionStore
@@ -309,7 +345,7 @@ export class DatabaseContentRevisions {
       const hasLegacyFlatContainer = rows.some(
         (row) => row.content.length > 0 && LEGACY_FLAT_CONTAINER_TYPES.has(row.type),
       )
-      if (!hasLegacyFlatContainer) return rows
+      if (!hasLegacyFlatContainer) return sortBlockRowsPreOrder(rows)
       const stored = await readEditorDocRecordAsync(driver, spec.path, record.id)
       if (stored.doc) return docToBlockRows(stored.doc)
       return rows
