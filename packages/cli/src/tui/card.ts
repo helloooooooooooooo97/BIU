@@ -83,7 +83,7 @@ const HINT = 'Esc interrupt · Ctrl+O expand · /switch · /model · /help'
 
 /** Render the session banner as a rounded box (no trailing newline). */
 export function renderSessionCard(info: SessionCardInfo, pal: Palette): string {
-  const width = Math.max(40, Math.floor(info.width ?? 72))
+  const width = Math.max(28, Math.floor(info.width ?? 72))
   const inner = width - 2
   const contentWidth = inner - 2
   const labelWidth = 10

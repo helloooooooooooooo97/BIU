@@ -703,4 +703,17 @@ describe('biu attach (interactive dock: alt-screen viewport)', () => {
     expect(await session.done).toBe(0)
     expect(process.listenerCount('SIGHUP')).toBe(sighup)
   })
+
+  it('renders the BIU CLI welcome banner inside Alt-Screen after ?1049h (not lost on main screen)', async () => {
+    await setup()
+    const session = openTtySession(['attach', 'agent-old'])
+    await until(() => session.out().includes('BIU CLI v'))
+    const raw = session.out()
+    const altIdx = raw.indexOf('\x1b[?1049h')
+    const cardIdx = raw.indexOf('BIU CLI v')
+    expect(altIdx).toBeGreaterThanOrEqual(0)
+    expect(cardIdx).toBeGreaterThan(altIdx)
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+  })
 })

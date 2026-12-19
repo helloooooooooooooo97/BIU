@@ -337,15 +337,15 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
           engine: engineOf(detail as { runtime?: unknown; acp?: unknown }),
           projectPath: detail.project?.path,
           busy: Boolean(detail.busy),
-          width: Math.min(80, Math.max(40, columns())),
+          width: Math.min(80, Math.max(28, columns() - 2)),
         },
         pal,
       ),
     )
   }
 
-  const printHeader = async (id = agentId, beforePrint?: () => void) => {
-    const detail = await client.getAgent(id, { turns })
+  const printHeader = async (id = agentId, beforePrint?: () => void, prefetched?: AgentDetail) => {
+    const detail = prefetched ?? (await client.getAgent(id, { turns }))
     beforePrint?.()
     agentId = id
     currentDetail = detail
@@ -368,12 +368,13 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
     return detail
   }
 
-  const detail = await printHeader()
-  busy = Boolean(detail.busy)
-
+  const initialDetail = await client.getAgent(agentId, { turns })
   const stream = new EventStream(client)
   await stream.connect({ autoReconnect: interactive })
+  // Enter Alt-Screen BEFORE printing the session card & recent turns so they render inside the viewport instead of being hidden on the main screen.
   dock?.start()
+  const detail = await printHeader(agentId, undefined, initialDetail)
+  busy = Boolean(detail.busy)
 
   // Keep the markdown / user-band width in sync with the terminal.
   const stdoutEvents = io.stdout as { on?: (event: string, fn: () => void) => unknown; removeListener?: (event: string, fn: () => void) => unknown }
