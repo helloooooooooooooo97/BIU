@@ -45,8 +45,6 @@ afterEach(() => {
 describe('core-terminal web UI', () => {
   test('TerminalToolbar supports inline rename commit & cancel and launches CLI tabs', () => {
     const onRename = vi.fn()
-    const onClear = vi.fn()
-    const onRestart = vi.fn()
     const openedDetails: unknown[] = []
     const offOpen = onAppEvent('biu:open-terminal-tab', (detail) => {
       openedDetails.push(detail)
@@ -58,8 +56,6 @@ describe('core-terminal web UI', () => {
         cwd="/Users/dev/my-app"
         state="connected"
         onRename={onRename}
-        onClear={onClear}
-        onRestart={onRestart}
       />,
     )
 
@@ -90,11 +86,9 @@ describe('core-terminal web UI', () => {
       },
     ])
 
-    fireEvent.click(screen.getByTestId('terminal-clear-btn'))
-    expect(onClear).toHaveBeenCalledTimes(1)
-
-    fireEvent.click(screen.getByTestId('terminal-restart-btn'))
-    expect(onRestart).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('terminal-inject-context')).toBeNull()
+    expect(screen.queryByTestId('terminal-clear-btn')).toBeNull()
+    expect(screen.queryByTestId('terminal-restart-btn')).toBeNull()
 
     offOpen()
   })
@@ -139,7 +133,7 @@ describe('core-terminal web UI', () => {
     offCaption()
   })
 
-  test('TerminalWorkbenchPane injects formatted BIU context on button click and handles biu:terminal-send-context only when active', () => {
+  test('TerminalWorkbenchPane handles biu:terminal-send-context only when active', () => {
     window.history.replaceState({}, '', '/w/ws-demo/pages/record/page-42')
     document.title = 'Q2 Roadmap - BIU'
 
@@ -155,9 +149,8 @@ describe('core-terminal web UI', () => {
     expect(activeSend).toBeDefined()
     expect(inactiveSend).toBeDefined()
 
-    const injectButtons = screen.getAllByTestId('terminal-inject-context')
-    fireEvent.click(injectButtons[0])
-
+    // Event without explicit text formats current BIU context into active pane
+    window.dispatchEvent(new CustomEvent('biu:terminal-send-context'))
     expect(activeSend).toHaveBeenCalledTimes(1)
     const injected = activeSend?.mock.calls[0]?.[0] as string
     expect(injected).toContain('[BIU Context]')

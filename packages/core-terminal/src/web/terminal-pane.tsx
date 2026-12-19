@@ -94,11 +94,6 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
     controlsRef.current = controls
   }, [])
 
-  const handleInjectContext = useCallback(() => {
-    const snippet = buildCurrentBiuContextSnippet()
-    controlsRef.current?.sendInput(snippet)
-  }, [])
-
   useEffect(() => {
     if (!active || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
       return
@@ -149,11 +144,6 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
         state={connState}
         exitCode={exitCode}
         onRename={handleRename}
-        onInjectContext={handleInjectContext}
-        onClear={() => controlsRef.current?.clear()}
-        onRestart={() => {
-          void controlsRef.current?.restart()
-        }}
       />
       {connState === 'exited' ? (
         <div className="biu-terminal-banner" data-testid="terminal-exited-banner">
