@@ -2,11 +2,9 @@
 import { afterEach, expect, test } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { useEffect } from 'react'
-import { Context, Service } from 'cordis'
-import { MemoryRouter } from 'react-router-dom'
+import { Context } from 'cordis'
 import * as slots from '@biu/web-slots'
-import { CordisProvider, type SlotsService } from '@biu/web-slots'
-import { ShellSidePlaces } from './shell-notices.tsx'
+import type { SlotsService } from '@biu/web-slots'
 import type { SessionInspectorBind } from '@biu/types/session'
 import { flushDeferredStorageWrites } from '@biu/web-client/client-storage'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
@@ -543,7 +541,7 @@ test('Workbench /w/default/directory refresh focuses existing bottom-right direc
   expect(view.container.querySelectorAll('[data-testid^="inspector-tab-slot-directory"]').length).toBe(1)
 })
 
-test('Workbench supports terminal tab inline rename on double-click and quick new-terminal button', async () => {
+test('Workbench supports terminal tab inline rename on double-click without tab-bar terminal shortcut button', async () => {
   const ctx = new Context()
   await ctx.plugin(slots)
   ctx.slots.fill('root', () => null, {
@@ -561,9 +559,7 @@ test('Workbench supports terminal tab inline rename on double-click and quick ne
   })
 
   const renamedEvents: unknown[] = []
-  const openTerminalEvents: unknown[] = []
   const offRename = onAppEvent('biu:workbench-rename-tab', (detail) => renamedEvents.push(detail))
-  const offOpenTerm = onAppEvent('biu:open-terminal-tab', (detail) => openTerminalEvents.push(detail))
 
   const { useSessionView, sessionView } = makeReactiveSessionView({
     agentId: null,
@@ -583,9 +579,8 @@ test('Workbench supports terminal tab inline rename on double-click and quick ne
     />,
   )
 
-  // Quick new-terminal button is shown when terminal slot is registered
-  fireEvent.click(view.getByTestId('inspector-add-terminal'))
-  expect(openTerminalEvents.length).toBe(1)
+  // Tab bar does not render an extra terminal button next to +
+  expect(view.queryByTestId('inspector-add-terminal')).toBeNull()
 
   // Open a terminal tab instance via event
   act(() => {
@@ -604,62 +599,4 @@ test('Workbench supports terminal tab inline rename on double-click and quick ne
   expect(view.getByTestId('inspector-tab-terminal::t1').textContent).toContain('API Server')
 
   offRename()
-  offOpenTerm()
-})
-
-test('ShellSidePlaces reads slots & sessionView via useCordisService without throwing when sessionView is not injected', async () => {
-  const ctx = new Context()
-  await ctx.plugin(slots)
-  ctx.slots.fill('root', () => null, {
-    children: {
-      'workbench-tabs': { kind: 'list' },
-    },
-  })
-  class FakeSessionView extends Service {
-    constructor(parent: Context) {
-      super(parent, 'sessionView')
-    }
-    get() {
-      return {
-        agentId: 'agent-1',
-        sessions: [{ id: 'agent-1', project: { path: '/tmp/my-repo' } }],
-      }
-    }
-  }
-  await ctx.plugin(FakeSessionView)
-
-  let scopedCtx: Context | null = null
-  await ctx.plugin({
-    name: 'strict-react-host-sim',
-    inject: ['slots'],
-    apply(inner) {
-      scopedCtx = inner
-    },
-  })
-  expect(scopedCtx).not.toBeNull()
-  // Confirm direct property access WOULD throw on this Cordis scope
-  expect(() => (scopedCtx as unknown as { sessionView?: unknown }).sessionView).toThrow(/sessionView/)
-
-  const slotSvc = ctx.get('slots') as SlotsService
-  slotSvc.place('workbench-tabs', () => null, {
-    key: 'terminal',
-    props: () => ({ tabId: 'terminal', tabLabel: '终端', repeatable: true, requiresSession: false }),
-  })
-
-  const opened: unknown[] = []
-  const offOpen = onAppEvent('biu:open-terminal-tab', (detail) => opened.push(detail))
-
-  const view = render(
-    <MemoryRouter>
-      <CordisProvider ctx={scopedCtx}>
-        <ShellSidePlaces onSettings={() => undefined} />
-      </CordisProvider>
-    </MemoryRouter>,
-  )
-
-  const termBtn = view.getByTestId('chrome-terminal')
-  fireEvent.click(termBtn)
-  expect(opened).toEqual([{ mode: 'shell', cwd: '/tmp/my-repo' }])
-
-  offOpen()
 })

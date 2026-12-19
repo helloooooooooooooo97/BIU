@@ -127,6 +127,7 @@ export const zhCN = {
   'modelMenu.acpInstallTitle': '先在终端安装 {name}',
   'modelMenu.acpInstallInTerminal': '在终端中安装',
   'modelMenu.openInTerminal': '在终端打开',
+  'modelMenu.openTerminalShell': '本地终端',
   'modelMenu.openCliInTerminal': '在新终端标签打开 {name}',
   'modelMenu.acpRunViaNpx': '通过 npx 临时运行',
   'modelMenu.acpUseAnyway': '仍尝试使用',

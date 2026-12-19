@@ -846,10 +846,10 @@ test('ComposerModelMenu triggers terminal launch from primary menu, runtime flyo
       installCommand: 'curl -fsSL https://opencode.ai/install | bash',
     },
   ]
-  const launched: Array<{ cliId: string; mode: string; title?: string; cmd?: string }> = []
+  const launched: Array<{ cliId?: string; mode: string; title?: string; cmd?: string }> = []
   let selectedCount = 0
 
-  render(
+  const { rerender } = render(
     createElement(ComposerModelMenu, {
       models,
       current: models[0]!,
@@ -894,4 +894,29 @@ test('ComposerModelMenu triggers terminal launch from primary menu, runtime flyo
     title: undefined,
     cmd: 'curl -fsSL https://opencode.ai/install | bash',
   })
+
+  // 4) Native (non-ACP) mode also provides "在终端打开 · 本地终端" opening a plain shell
+  rerender(
+    createElement(ComposerModelMenu, {
+      models,
+      current: models[0]!,
+      endpointLabels: { deepseek: 'DeepSeek' },
+      mode: { thinking: 'enabled', speed: 'slow', effort: 'high', context: '200k' },
+      capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
+      acpSupported: true,
+      acpPresets: presets,
+      activeAcp: null,
+      projectPath: '/Users/dev/demo',
+      onSelect: () => {},
+      onMode: () => {},
+      onAddModels: () => {},
+      onSelectAcp: () => {},
+      onSelectNative: () => {},
+      onOpenCliTerminal: (cliId, mode, title, cmd) => {
+        launched.push({ cliId, mode, title, cmd })
+      },
+    }),
+  )
+  fireEvent.click(screen.getByTestId('composer-acp-open-terminal'))
+  assert.deepEqual(launched[3], { cliId: undefined, mode: 'shell', title: undefined, cmd: undefined })
 })

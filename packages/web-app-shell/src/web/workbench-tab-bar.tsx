@@ -114,8 +114,6 @@ export interface WorkbenchTabBarProps {
   getTabHandlers: (id: string) => { onActivate: () => void; onClose: () => void }
   onCloseTab: (tabId: string) => void
   onAddCatalogTab: (leafId: string) => void
-  terminalSupported?: boolean
-  onOpenTerminal?: () => void
 }
 
 function resolveTabDropPosition(event: { clientX: number; currentTarget: HTMLElement }): 'before' | 'after' {
@@ -141,8 +139,6 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
   getTabHandlers,
   onCloseTab,
   onAddCatalogTab,
-  terminalSupported = false,
-  onOpenTerminal,
 }: WorkbenchTabBarProps) {
   const t = useT('shell')
   const draggingTabId = useStore(layoutStore, (s) => s.draggingTabId)
@@ -420,18 +416,6 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
       >
         <PlusIcon {...chromeIcon} />
       </button>
-      {terminalSupported && onOpenTerminal ? (
-        <button
-          type="button"
-          className="chat-view-header-expand inspector-tab-add shrink-0"
-          title={t('workbench.tabs.newTerminal')}
-          aria-label={t('workbench.tabs.newTerminal')}
-          data-testid={attachRef ? 'inspector-add-terminal' : `inspector-pane-add-terminal-${leaf.id}`}
-          onClick={onOpenTerminal}
-        >
-          <CommandLineIcon {...chromeIcon} />
-        </button>
-      ) : null}
     </div>
   )
 })

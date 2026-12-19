@@ -127,6 +127,7 @@ export const enUS = {
   'modelMenu.acpInstallTitle': 'Install {name} in terminal first',
   'modelMenu.acpInstallInTerminal': 'Install in Terminal',
   'modelMenu.openInTerminal': 'Open in Terminal',
+  'modelMenu.openTerminalShell': 'Local Shell',
   'modelMenu.openCliInTerminal': 'Open {name} in a new terminal tab',
   'modelMenu.acpRunViaNpx': 'Try via npx',
   'modelMenu.acpUseAnyway': 'Use anyway',

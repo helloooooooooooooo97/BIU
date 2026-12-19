@@ -97,8 +97,8 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   onToggleApprovalMode?: () => void
   projectPath?: string
   onOpenCliTerminal?: (
-    cliId: string,
-    mode: 'interactive' | 'install',
+    cliId: string | undefined,
+    mode: 'shell' | 'interactive' | 'install',
     title?: string,
     initialCommand?: string,
   ) => void
@@ -250,8 +250,8 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   }
 
   function handleOpenCliTerminal(
-    cliId: string,
-    openMode: 'interactive' | 'install',
+    cliId: string | undefined,
+    openMode: 'shell' | 'interactive' | 'install',
     title?: string,
     initialCommand?: string,
   ) {
@@ -748,20 +748,24 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
             <ChevronRightIcon className="size-3.5 opacity-50" aria-hidden />
           </button>
         ) : null}
-        {isAcp && acpSupported && activeAcpCliId ? (
+        {acpSupported ? (
           <button
             type="button"
             className="composer-model-row"
             data-testid="composer-acp-open-terminal"
             disabled={disabled}
             onClick={() => {
-              handleOpenCliTerminal(activeAcpCliId, 'interactive', activeAcpPreset?.label || currentAcpLabel)
+              if (isAcp && activeAcpCliId) {
+                handleOpenCliTerminal(activeAcpCliId, 'interactive', activeAcpPreset?.label || currentAcpLabel)
+              } else {
+                handleOpenCliTerminal(undefined, 'shell')
+              }
             }}
           >
             <span className="composer-model-row-label">{t('modelMenu.openInTerminal')}</span>
             <span className="composer-model-row-val inline-flex items-center gap-1.5">
               <CommandLineIcon className="size-3.5 opacity-80" aria-hidden />
-              <span>{currentAcpLabel}</span>
+              <span>{isAcp && activeAcpCliId ? currentAcpLabel : t('modelMenu.openTerminalShell')}</span>
             </span>
           </button>
         ) : null}
