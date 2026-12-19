@@ -70,6 +70,14 @@ export interface RestartTerminalSessionRequest {
 
 export interface BiuRouteContext {
   route: string
+  /**
+   * Workbench ID from a `/w/<workbenchId>` route. This is NOT a workspace ID.
+   */
+  workbenchId?: string
+  /**
+   * Real workspace ID. Never derived from the URL path: `/w/<id>` is a workbench route,
+   * so this is always undefined for parsed routes.
+   */
   workspaceId?: string
   recordPath?: string
 }
@@ -85,14 +93,14 @@ export interface BiuContextSnippetInput {
 export function parseBiuRouteContext(pathname: string): BiuRouteContext {
   const cleanRoute = (pathname || '/').split('?')[0]?.split('#')[0]?.trim() || '/'
   let rest = cleanRoute
-  let workspaceId: string | undefined
+  let workbenchId: string | undefined
 
   const wsMatch = /^\/w\/([^/]+)(\/.*)?$/.exec(rest)
   if (wsMatch) {
     try {
-      workspaceId = decodeURIComponent(wsMatch[1] ?? '').trim() || undefined
+      workbenchId = decodeURIComponent(wsMatch[1] ?? '').trim() || undefined
     } catch {
-      workspaceId = (wsMatch[1] ?? '').trim() || undefined
+      workbenchId = (wsMatch[1] ?? '').trim() || undefined
     }
     rest = wsMatch[2] || '/'
   }
@@ -111,7 +119,8 @@ export function parseBiuRouteContext(pathname: string): BiuRouteContext {
     }
   }
 
-  return { route: cleanRoute, workspaceId, recordPath }
+  // `/w/<id>` carries the workbench ID; the workspace ID must come from the workspace endpoint.
+  return { route: cleanRoute, workbenchId, workspaceId: undefined, recordPath }
 }
 
 export function formatBiuContextSnippet(input: BiuContextSnippetInput): string {

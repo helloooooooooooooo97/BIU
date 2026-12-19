@@ -181,7 +181,8 @@ describe('core-terminal web UI', () => {
     const injected = activeSend?.mock.calls[0]?.[0] as string
     expect(injected).toContain('[BIU Context]')
     expect(injected).toContain('route: /w/ws-demo/pages/record/page-42')
-    expect(injected).toContain('workspace: ws-demo')
+    // /w/<id> is a workbench ID, never reported as the workspace.
+    expect(injected).not.toContain('workspace:')
     expect(injected).toContain('record: /pages/page-42')
     expect(injected).toContain('title: Q2 Roadmap - BIU')
     expect(injected.endsWith('\r')).toBe(false)

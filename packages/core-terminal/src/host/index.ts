@@ -3,6 +3,7 @@ import type { Context } from 'cordis'
 import type { WebSocket } from 'ws'
 import '@biu/host-http'
 import { getAccountPort, getCloudBridgePort, getMcpPort } from '@biu/host-runtime/ports'
+import { runWithAccount } from '@biu/host-runtime/data-paths'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import {
   type CreateTerminalSessionRequest,
@@ -12,7 +13,7 @@ import {
   type TerminalStatusResponse,
   type UpdateTerminalSessionRequest,
 } from '../shared/index.ts'
-import { resolveBiuCliTarget } from './biu-cli-target.ts'
+import { resolveBiuCliTarget, resolveValidatedWorkspaceId, type BiuCliTargetDeps } from './biu-cli-target.ts'
 import { TerminalPtyPool, type TerminalPtyPoolOptions } from './pty-pool.ts'
 import { resolveDefaultShell, type TerminalBiuCliTarget, type TerminalMcpEndpoint } from './shell-env.ts'
 
@@ -50,12 +51,14 @@ function parseQuerySessionId(request: IncomingMessage): string {
 }
 
 function extractWorkspaceId(request: IncomingMessage, bodyWorkspaceId?: string): string | undefined {
-  const fromBody = typeof bodyWorkspaceId === 'string' ? bodyWorkspaceId.trim() : ''
-  if (fromBody) return fromBody
+  // The `x-biu-workspace-id` header is set by the shell to the real active workspace; a body value
+  // from older/buggy clients may be a stale placeholder (e.g. "default"), so the header wins.
   const rawHeader = request.headers?.['x-biu-workspace-id']
   const headerValue = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader
   const trimmed = typeof headerValue === 'string' ? headerValue.trim() : ''
-  return trimmed || undefined
+  if (trimmed) return trimmed
+  const fromBody = typeof bodyWorkspaceId === 'string' ? bodyWorkspaceId.trim() : ''
+  return fromBody || undefined
 }
 
 export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
@@ -78,22 +81,32 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     if (typeof event?.port === 'number' && event.port > 0) readyPort = event.port
   })
 
+  const buildCliTargetDeps = (): BiuCliTargetDeps => {
+    const store = getAccountPort(ctx)?.store
+    return {
+      accountByToken: store?.accountByTokenAsync ? (token) => store.accountByTokenAsync!(token) : undefined,
+      cloudBridge: getCloudBridgePort(ctx) ?? null,
+      activeWorkspaceId: (accountId) =>
+        accountId && store?.activeWorkspaceIdAsync
+          ? runWithAccount(accountId, () => store.activeWorkspaceIdAsync!())
+          : (store?.peekActiveWorkspaceId?.() ?? null),
+      isMember: store?.isMemberAsync ? (accountId, wsId) => store.isMemberAsync!(accountId, wsId) : undefined,
+      localPort: () => readyPort,
+    }
+  }
+
   const resolveCliTarget = async (request: IncomingMessage, workspaceId?: string): Promise<TerminalBiuCliTarget | null> => {
     try {
       if (config?.resolveBiuCliTarget) return (await config.resolveBiuCliTarget(request, workspaceId)) ?? null
-      const store = getAccountPort(ctx)?.store
-      return await resolveBiuCliTarget(request, workspaceId, {
-        accountByToken: store?.accountByTokenAsync ? (token) => store.accountByTokenAsync!(token) : undefined,
-        cloudBridge: getCloudBridgePort(ctx) ?? null,
-        activeWorkspaceId: () => store?.peekActiveWorkspaceId?.() ?? null,
-        localPort: () => readyPort,
-      })
+      return await resolveBiuCliTarget(request, workspaceId, buildCliTargetDeps())
     } catch {
       return null
     }
   }
 
-  const resolveSpawnExtras = async (request: IncomingMessage, workspaceId?: string) => {
+  const resolveSpawnExtras = async (request: IncomingMessage, requestedWorkspaceId?: string) => {
+    // Drop non-member / stale ids (e.g. a legacy "default") before they reach MCP or the PTY env.
+    const workspaceId = await resolveValidatedWorkspaceId(request, requestedWorkspaceId, buildCliTargetDeps())
     const [mcpEndpoint, biuCli] = await Promise.all([resolveLocalMcpEndpoint(workspaceId), resolveCliTarget(request, workspaceId)])
     return { mcpEndpoint, biuCli }
   }

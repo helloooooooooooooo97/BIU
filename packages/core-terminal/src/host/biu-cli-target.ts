@@ -13,7 +13,13 @@ export interface BiuCliTargetDeps {
   /** Desktop-only cloud bridge (`desktop-cloud-link`): absent in cloud profiles. */
   cloudBridge?: Pick<CloudBridgePort, 'workspaceLocation' | 'resolveCloudTarget'> | null
   /** Host active workspace pointer, used when the browser did not name a workspace. */
-  activeWorkspaceId?: () => Promise<string | null | undefined> | string | null | undefined
+  activeWorkspaceId?: (accountId?: string) => Promise<string | null | undefined> | string | null | undefined
+  /**
+   * Local workspace membership check (`AccountStorePort.isMemberAsync`). Used to drop stale/invalid
+   * requested ids (e.g. a legacy client sending `"default"`) instead of injecting them and hitting
+   * `403` later. Never consulted for cloud-linked workspaces (they live on the remote origin).
+   */
+  isMember?: (accountId: string, workspaceId: string) => Promise<boolean> | boolean
   /** Port the local host listens on (from `http/ready`), used when the request socket has none. */
   localPort?: () => number | undefined
 }
@@ -48,6 +54,69 @@ function requestLocalPort(req: Pick<IncomingMessage, 'socket'> | undefined): num
   return typeof port === 'number' && Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined
 }
 
+function isCloudWorkspace(bridge: BiuCliTargetDeps['cloudBridge'], workspaceId: string): boolean {
+  try {
+    return Boolean(bridge && workspaceId && bridge.workspaceLocation(workspaceId) === 'cloud')
+  } catch {
+    return false
+  }
+}
+
+/** Cloud-linked ids are always accepted (checked first); local ids must pass `isMember` when it is available. */
+async function isUsableWorkspace(accountId: string, workspaceId: string, deps: BiuCliTargetDeps): Promise<boolean> {
+  if (!workspaceId) return false
+  if (isCloudWorkspace(deps.cloudBridge, workspaceId)) return true
+  if (!accountId || !deps.isMember) return true
+  try {
+    return Boolean(await deps.isMember(accountId, workspaceId))
+  } catch {
+    return false
+  }
+}
+
+async function pickWorkspaceId(
+  accountId: string,
+  requestedWorkspaceId: string | undefined,
+  deps: BiuCliTargetDeps,
+): Promise<string> {
+  const requested = requestedWorkspaceId?.trim() ?? ''
+  if (requested && (await isUsableWorkspace(accountId, requested, deps))) return requested
+  if (!deps.activeWorkspaceId) return ''
+  let active = ''
+  try {
+    active = String((await deps.activeWorkspaceId(accountId || undefined)) ?? '').trim()
+  } catch {
+    active = ''
+  }
+  return active && (await isUsableWorkspace(accountId, active, deps)) ? active : ''
+}
+
+/**
+ * Validate the workspace id a terminal request names: returns it when usable (cloud-linked, or a
+ * local workspace the requester is a member of), else the requester's active workspace when usable,
+ * else `undefined` so downstream consumers default to the account's active workspace.
+ */
+export async function resolveValidatedWorkspaceId(
+  req: Pick<IncomingMessage, 'headers'> | undefined,
+  requestedWorkspaceId: string | undefined,
+  deps: BiuCliTargetDeps,
+): Promise<string | undefined> {
+  try {
+    const token = requestBearerToken(req)
+    let accountId = ''
+    if (token && deps.accountByToken) {
+      try {
+        accountId = (await deps.accountByToken(token))?.id?.trim() ?? ''
+      } catch {
+        accountId = ''
+      }
+    }
+    return (await pickWorkspaceId(accountId, requestedWorkspaceId, deps)) || undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Resolve the `{ hostUrl, token, workspaceId }` a built-in terminal session should inject:
  *
@@ -74,17 +143,10 @@ export async function resolveBiuCliTarget(
         accountId = ''
       }
     }
-    let workspaceId = requestedWorkspaceId?.trim() ?? ''
-    if (!workspaceId && deps.activeWorkspaceId) {
-      try {
-        workspaceId = String((await deps.activeWorkspaceId()) ?? '').trim()
-      } catch {
-        workspaceId = ''
-      }
-    }
+    const workspaceId = await pickWorkspaceId(accountId, requestedWorkspaceId, deps)
 
     const bridge = deps.cloudBridge
-    if (workspaceId && bridge && bridge.workspaceLocation(workspaceId) === 'cloud') {
+    if (workspaceId && bridge && isCloudWorkspace(bridge, workspaceId)) {
       if (!accountId) return null
       const remote = bridge.resolveCloudTarget(workspaceId, accountId)
       const hostUrl = normalizeBiuHostUrl(remote?.origin)

@@ -6,12 +6,12 @@ import '@xterm/xterm/css/xterm.css'
 import { apiJson } from '@biu/web-client/api-client'
 import { resolveWorkspaceWsUrl } from '@biu/web-client/workspace-transport'
 import {
-  parseBiuRouteContext,
   type CreateTerminalSessionRequest,
   type TerminalClientFrame,
   type TerminalServerFrame,
   type TerminalSessionSummary,
 } from '../shared/index.ts'
+import { resolveTerminalWorkspaceId } from './terminal-workspace.ts'
 import type { TerminalConnectionState } from './terminal-toolbar.tsx'
 
 export interface TerminalCanvasControls {
@@ -215,10 +215,7 @@ function mountTerminalRuntime(
     if (ensureCreated) {
       const meta = initMetaRef.current
       const initialCommand = callbacksRef.current.consumeInitialCommand()
-      const workspaceId =
-        typeof window !== 'undefined' && window.location
-          ? parseBiuRouteContext(window.location.pathname).workspaceId
-          : undefined
+      const workspaceId = resolveTerminalWorkspaceId()
       const payload: CreateTerminalSessionRequest = {
         id: sessionId,
         cwd: meta.cwd,
@@ -338,10 +335,7 @@ function mountTerminalRuntime(
     term.reset()
     callbacksRef.current.onStateChange('connecting')
     try {
-      const workspaceId =
-        typeof window !== 'undefined' && window.location
-          ? parseBiuRouteContext(window.location.pathname).workspaceId
-          : undefined
+      const workspaceId = resolveTerminalWorkspaceId()
       const res = await apiJson<{ session: TerminalSessionSummary }>(
         `/api/terminal/sessions/${encodeURIComponent(sessionId)}/restart`,
         {
