@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { LockClosedIcon } from '@heroicons/react/24/outline'
+import { LockClosedIcon } from '@heroicons/react/16/solid'
 import type { TranslateFn } from '@biu/public-i18n'
 import { useT } from '@biu/public-i18n/react'
 import { runWithFinally } from '@biu/web-client/async-utils'

@@ -14,7 +14,7 @@ import {
   SparklesIcon,
   Squares2X2Icon,
   TrashIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { OVERLAY_Z } from '@biu/biu-ui/overlay-portal'
 import { useT } from '@biu/public-i18n/react'

@@ -1,5 +1,5 @@
 import { useEffect, useRef, type MutableRefObject } from 'react'
-import { DocumentIcon, RectangleGroupIcon, UserGroupIcon } from '@heroicons/react/24/outline'
+import { DocumentIcon, RectangleGroupIcon, UserGroupIcon } from '@heroicons/react/16/solid'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'

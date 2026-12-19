@@ -1,6 +1,6 @@
 import { useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ChatBubbleLeftRightIcon, TrashIcon } from '@heroicons/react/24/outline'
+import { ChatBubbleLeftRightIcon, TrashIcon } from '@heroicons/react/16/solid'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { actionTone } from '@biu/biu-ui/tag-chip'
 import type { CollectionChrome } from '@biu/type-file-system/ui'

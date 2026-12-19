@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { FsDetailBarProps } from '@biu/type-file-system/ui'
-import { EyeSlashIcon, FunnelIcon } from '@heroicons/react/24/outline'
+import { EyeSlashIcon, FunnelIcon } from '@heroicons/react/16/solid'
 import { usePageFind } from './editor-view-state.ts'
 import { useStickyToolbar } from './sticky-toolbar.ts'
 import { useToolbarOverflow } from '@biu/core-file-system/toolbar-overflow'

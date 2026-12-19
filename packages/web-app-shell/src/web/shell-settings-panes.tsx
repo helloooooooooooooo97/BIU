@@ -16,7 +16,7 @@ import {
   SwatchIcon,
   UserCircleIcon,
   UserGroupIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
 import { stashPendingObservabilityTarget, type OpenObservabilityTabDetail } from '@biu/web-diagnostics/target'
 import type { SlotProps, SlotsService } from '@biu/web-slots'

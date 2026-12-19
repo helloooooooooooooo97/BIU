@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowsUpDownIcon, PhotoIcon, SparklesIcon, Square2StackIcon, XMarkIcon } from '@heroicons/react/24/outline'
+import { ArrowsUpDownIcon, PhotoIcon, SparklesIcon, Square2StackIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import { apiFetch } from '@biu/web-client/api-client'
 import { runWithFinally } from '@biu/web-client/async-utils'

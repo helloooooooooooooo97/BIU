@@ -8,7 +8,7 @@ import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-event
 import { apiFetch } from '@biu/web-client/api-client'
 import { callApi, callApiResult } from '@biu/web-client/typed-api'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
-import { BellIcon, CheckIcon, Cog6ToothIcon, HomeIcon, MagnifyingGlassIcon } from '@heroicons/react/24/outline'
+import { BellIcon, CheckIcon, Cog6ToothIcon, HomeIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { hydrateWorkspaceProfile, resetWorkspaceProfileHydrate } from '@biu/web-client/workspace-profile'

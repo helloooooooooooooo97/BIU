@@ -24,7 +24,7 @@ import {
   RectangleGroupIcon,
   PhotoIcon,
   PaperClipIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { useState, type ComponentType, type CSSProperties } from 'react'
 import { ensureTagChipStyle, HeadlessPopover, TagChipCloseMark, overlayZ, tagTone } from '@biu/biu-ui'
 import { useT } from '@biu/public-i18n/react'

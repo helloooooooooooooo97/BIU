@@ -13,7 +13,7 @@ import {
 import { restrictToVerticalAxis } from '@dnd-kit/modifiers'
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { CSS as DndCSS } from '@dnd-kit/utilities'
-import { ChevronRightIcon } from '@heroicons/react/24/outline'
+import { ChevronRightIcon } from '@heroicons/react/16/solid'
 import type { CollectionSchemaPack, FieldSpec, FieldType } from '@biu/type-file-system'
 import { OVERLAY_Z, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { tagTone as schemaTagTone } from '@biu/biu-ui/tag-chip'

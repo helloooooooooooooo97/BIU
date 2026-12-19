@@ -6,7 +6,7 @@ import {
   PlusIcon,
   StarIcon,
   TableCellsIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { RecordIconView } from '@biu/biu-ui'
 import { formatRelativeTime } from '@biu/biu-ui/time-format'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'

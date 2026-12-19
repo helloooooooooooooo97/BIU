@@ -4,7 +4,7 @@ import {
   ChevronRightIcon,
   ListBulletIcon,
   RectangleStackIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import type { CollectionInfo } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'

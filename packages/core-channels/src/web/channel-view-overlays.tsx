@@ -10,7 +10,7 @@ import {
   PencilSquareIcon,
   Square2StackIcon,
   StarIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { HeadlessDismiss, ImageLightbox } from '@biu/biu-ui'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { overlayPortalRoot } from '@biu/biu-ui/overlay-portal'

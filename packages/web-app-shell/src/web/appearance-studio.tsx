@@ -2,7 +2,7 @@ import { useState, type MouseEvent } from 'react'
 import './appearance-studio.css'
 import './locales/index.ts'
 import { useT } from '@biu/public-i18n/react'
-import { ArrowPathIcon, CheckIcon, SparklesIcon } from '@heroicons/react/24/outline'
+import { ArrowPathIcon, CheckIcon, SparklesIcon } from '@heroicons/react/16/solid'
 import {
   AMBIENT_TINTS,
   APPEARANCE_PRESETS,

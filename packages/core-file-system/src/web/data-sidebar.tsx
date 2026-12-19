@@ -1,7 +1,7 @@
 import { writeStorageString } from '@biu/web-client/client-storage'
 import { useT } from '@biu/public-i18n/react'
 import { memo, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { ChevronDoubleLeftIcon } from '@heroicons/react/24/outline'
+import { ChevronDoubleLeftIcon } from '@heroicons/react/16/solid'
 import { FSDB_CHANGE_EVENT, parseFsdbChange, type CollectionInfo, type DbRecord } from '@biu/type-file-system'
 import { SidebarBrandLockup } from '@biu/public-mascot'
 import { useSidebarCollapseStore } from '@biu/web-session-view'

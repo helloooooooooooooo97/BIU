@@ -7,7 +7,7 @@ import {
   AcademicCapIcon,
   ArrowTopRightOnSquareIcon,
   LinkIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { useCallback, useEffect, useState } from 'react'
 
 interface AgentMcpCapability {

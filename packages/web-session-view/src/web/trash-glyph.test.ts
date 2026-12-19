@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { createElement } from 'react'
 import { cleanup, render } from '@testing-library/react'
-import { TrashIcon } from '@heroicons/react/24/outline'
+import { TrashIcon } from '@heroicons/react/16/solid'
 import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { TrashGlyph } from './trash-glyph.tsx'
@@ -10,7 +10,7 @@ afterEach(() => {
   cleanup()
 })
 
-test('trash glyph renders the Heroicons 24/outline TrashIcon with default and custom classes', () => {
+test('trash glyph renders the Heroicons 16/solid TrashIcon with default and custom classes', () => {
   const glyphView = render(createElement(TrashGlyph))
   const glyphSvg = glyphView.container.querySelector('svg')
   assert.ok(glyphSvg)

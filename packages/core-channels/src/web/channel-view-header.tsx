@@ -17,7 +17,7 @@ import {
   StarIcon,
   UserGroupIcon,
   UserIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'

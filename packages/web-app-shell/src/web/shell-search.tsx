@@ -3,7 +3,7 @@ import './locales/index.ts'
 import { useT } from '@biu/public-i18n/react'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { MagnifyingGlassIcon } from '@heroicons/react/24/outline'
+import { MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import { TagChip, TagChips } from '@biu/biu-ui'
 import {
   PER_KIND,

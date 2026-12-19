@@ -5,7 +5,7 @@ import { translateApiError } from '@biu/web-client/api-client'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { useT } from '@biu/public-i18n/react'
 import { HeadlessDialog } from '@biu/biu-ui/headless-dialog'
-import { CloudIcon, ComputerDesktopIcon, XMarkIcon } from '@heroicons/react/24/outline'
+import { CloudIcon, ComputerDesktopIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { accountFetch } from './shell-account-api.ts'
 
 export interface CloudAccountItem {

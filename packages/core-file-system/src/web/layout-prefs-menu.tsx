@@ -1,12 +1,12 @@
 import type { ComponentType, SVGProps } from 'react'
 import { useSyncExternalStore } from 'react'
 import {
-  ArrowsRightLeftIcon,
   BookmarkIcon,
   BookOpenIcon,
   MoonIcon,
   SunIcon,
-} from '@heroicons/react/24/outline'
+  TvIcon,
+} from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import { applyTheme, getThemeVersion, persistTheme, readTheme, subscribeTheme, type ThemeMode } from '@biu/web-app-shell/theme'
 import { FS_NAMESPACE } from './locales/index.ts'
@@ -15,7 +15,7 @@ import { getPagePrefs, getPageWidthVersion, persistPagePrefs, subscribePageWidth
 type Icon = ComponentType<SVGProps<SVGSVGElement>>
 
 const BOOLS: { key: keyof Pick<PagePrefs, 'wide' | 'outlinePin' | 'navPin'>; labelKey: string; testId: string; icon: Icon }[] = [
-  { key: 'wide', labelKey: 'layout.prefs.wide', testId: 'fsdb-layout-wide', icon: ArrowsRightLeftIcon },
+  { key: 'wide', labelKey: 'layout.prefs.wide', testId: 'fsdb-layout-wide', icon: TvIcon },
   { key: 'outlinePin', labelKey: 'layout.prefs.outlinePin', testId: 'fsdb-layout-outline-pin', icon: BookmarkIcon },
   { key: 'navPin', labelKey: 'layout.prefs.navPin', testId: 'fsdb-layout-nav-pin', icon: BookOpenIcon },
 ]

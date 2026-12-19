@@ -28,7 +28,7 @@ import {
   SparklesIcon,
   Squares2X2Icon,
   StarIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { onAppEvent } from '@biu/web-client/app-events'
 import {
   HOME_CANVAS_DROPPABLE_ID,

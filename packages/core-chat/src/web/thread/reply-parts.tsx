@@ -8,7 +8,7 @@ import {
   Square2StackIcon,
   Square3Stack3DIcon,
   WrenchScrewdriverIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import {
   formatTokens,
   type ChatNode,

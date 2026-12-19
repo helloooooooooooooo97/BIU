@@ -7,7 +7,7 @@ import {
   CodeBracketIcon,
   EyeIcon,
   ViewColumnsIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { compileSandboxSource, looksLikeJsx, sandboxModuleFile } from '@biu/web-sandbox/compile'

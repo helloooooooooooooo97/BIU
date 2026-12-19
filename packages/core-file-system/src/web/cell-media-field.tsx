@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useT } from '@biu/public-i18n/react'
 import { Image } from '@biu/biu-ui'
 import { FS_NAMESPACE } from './locales/index.ts'
-import { ArrowUpTrayIcon, XMarkIcon } from '@heroicons/react/24/outline'
+import { ArrowUpTrayIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { asAttachmentList, asHttpHref, asImageSrcList, commitAttachments } from '@biu/type-file-system'
 import { LocalText } from './controls.tsx'
 import {

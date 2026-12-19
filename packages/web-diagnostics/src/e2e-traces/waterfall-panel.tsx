@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDownIcon, ChevronRightIcon } from '@heroicons/react/24/outline'
+import { ChevronDownIcon, ChevronRightIcon } from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import { DIAGNOSTICS_I18N_NS } from '../locales/index.ts'
 import {

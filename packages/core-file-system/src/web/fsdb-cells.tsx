@@ -21,7 +21,7 @@ import {
   SparklesIcon,
   StopIcon,
   TrashIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import type { CollectionSchema, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import { actionVisibleToUser, asAttachmentList, asHttpHref, asImageSrc, asImageSrcList, asPerson, asPersonList, commitAttachments, normalizeSchemaValue } from '@biu/type-file-system'
 import type { CollectionRowViewType, CollectionViewType } from '@biu/type-file-system/ui'

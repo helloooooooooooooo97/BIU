@@ -1,6 +1,6 @@
 import { createElement, useSyncExternalStore, type ComponentType, type SVGProps } from 'react'
 
-type SolidIconsModule = typeof import('@heroicons/react/24/outline')
+type SolidIconsModule = typeof import('@heroicons/react/16/solid')
 type IconComponent = ComponentType<SVGProps<SVGSVGElement>>
 type IconMap = Record<string, IconComponent>
 
@@ -20,11 +20,11 @@ function getLoadedSandboxIcons(): IconMap | null {
   return loadedIcons
 }
 
-/** Lazily loads the full `@heroicons/react/24/outline` namespace only when a sandbox actually touches `ui.icons`. */
+/** Lazily loads the full `@heroicons/react/16/solid` namespace only when a sandbox actually touches `ui.icons`. */
 export function loadSandboxIcons(): Promise<IconMap> {
   if (loadedIcons) return Promise.resolve(loadedIcons)
   if (!iconsPromise) {
-    iconsPromise = import('@heroicons/react/24/outline').then((mod) => {
+    iconsPromise = import('@heroicons/react/16/solid').then((mod) => {
       loadedIcons = mod as unknown as IconMap
       for (const fn of iconListeners) fn()
       return loadedIcons

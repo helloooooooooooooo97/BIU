@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { FieldSpec } from '@biu/type-file-system'
-import { ChevronRightIcon, InformationCircleIcon } from '@heroicons/react/24/outline'
+import { ChevronRightIcon, InformationCircleIcon } from '@heroicons/react/16/solid'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import { resolveFieldType } from './fields.ts'

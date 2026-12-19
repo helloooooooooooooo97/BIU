@@ -423,11 +423,6 @@ html.dark ::selection {
   background: color-mix(in srgb, var(--biu-color-emphasis) 36%, transparent);
 }
 
-/* 统一 Heroicons 24/outline 描边粗细，保证 14–16px 菜单与按钮图标在明暗主题下清晰平衡。 */
-svg[data-slot='icon'][stroke='currentColor'] {
-  stroke-width: 1.75;
-}
-
 input,
 textarea,
 [contenteditable="true"],

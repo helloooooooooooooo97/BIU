@@ -16,7 +16,7 @@ import {
   TableCellsIcon,
   TrashIcon,
   UserGroupIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 
 export function idleTableIconKind(icon?: string) {
   const name = (icon ?? '').trim().toLowerCase()

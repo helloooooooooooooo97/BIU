@@ -19,7 +19,7 @@ import {
   Squares2X2Icon,
   TableCellsIcon,
   XMarkIcon,
-} from '@heroicons/react/24/outline'
+} from '@heroicons/react/16/solid'
 import { RecordIconView, normalizeRecordIconValue } from '@biu/biu-ui'
 import { apiFetch } from '@biu/web-client/api-client'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
