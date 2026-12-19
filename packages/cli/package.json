@@ -1,7 +1,7 @@
 {
   "name": "@biu/cli",
   "license": "Apache-2.0",
-  "version": "0.1.0",
+  "version": "0.1.6",
   "private": true,
   "type": "module",
   "description": "BIU CLI：在终端里读写 BIU 数据、驱动 BIU 智能体，并以 ACP 协议对接任意编辑器",
