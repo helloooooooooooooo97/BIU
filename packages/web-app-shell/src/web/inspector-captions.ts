@@ -1,12 +1,36 @@
-import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent, type InspectorCaptionStatusDot } from '@biu/web-client/app-events'
 import { createExternalStore } from '@biu/web-client/external-store'
 
-type InspectorCaption = {
+export type { InspectorCaptionStatusDot }
+
+export type InspectorCaption = {
   label: string
   kind?: string
   mode?: string
   icon?: string
   emoji?: string
+  statusDot?: InspectorCaptionStatusDot
+  subtitle?: string
+}
+
+const VALID_STATUS_DOTS: ReadonlySet<string> = new Set<InspectorCaptionStatusDot>([
+  'connected',
+  'connecting',
+  'reconnecting',
+  'exited',
+  'error',
+])
+
+function parseStatusDot(value: unknown): InspectorCaptionStatusDot | undefined {
+  return typeof value === 'string' && VALID_STATUS_DOTS.has(value)
+    ? (value as InspectorCaptionStatusDot)
+    : undefined
+}
+
+function parseSubtitle(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed || undefined
 }
 
 const captionsStore = createExternalStore<ReadonlyMap<string, InspectorCaption>>(new Map())
@@ -29,6 +53,8 @@ function applyCaptionDetail(detail: Record<string, unknown> | undefined) {
     mode: typeof detail?.mode === 'string' ? detail.mode : undefined,
     icon: typeof detail?.icon === 'string' ? detail.icon : undefined,
     emoji: typeof detail?.emoji === 'string' ? detail.emoji : undefined,
+    statusDot: parseStatusDot(detail?.statusDot),
+    subtitle: parseSubtitle(detail?.subtitle),
   }
   const prev = prevMap.get(id)
   if (
@@ -37,7 +63,9 @@ function applyCaptionDetail(detail: Record<string, unknown> | undefined) {
     prev.kind === next.kind &&
     prev.mode === next.mode &&
     prev.icon === next.icon &&
-    prev.emoji === next.emoji
+    prev.emoji === next.emoji &&
+    prev.statusDot === next.statusDot &&
+    prev.subtitle === next.subtitle
   ) {
     return
   }

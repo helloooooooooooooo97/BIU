@@ -126,25 +126,23 @@ html.dark .chat-overlay-panel {
 }
 
 .chat-overlay-panel .chat-view-header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  padding-inline: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 8px;
   color: var(--biu-color-text);
 }
 
 .chat-overlay-panel .chat-view-header-left {
-  justify-self: start;
+  min-width: 0;
 }
 
 .chat-overlay-panel .chat-view-session-title-wrap {
-  position: relative;
-  left: auto;
   max-width: min(220px, 100%);
-  transform: none;
 }
 
 .chat-overlay-panel .chat-view-header-right {
-  justify-self: end;
+  flex-shrink: 0;
 }
 
 .chat-overlay-panel .chat-pane .chat-stage,

@@ -51,15 +51,16 @@
 
 /* Floating Add-to-Home Popover */
 .workbench-home-add-popover {
+  --biu-color-bg-hover: var(--biu-color-bg-popover-hover);
   display: flex;
   flex-direction: column;
   width: 344px;
   max-width: calc(100vw - 76px);
   max-height: min(460px, 72vh);
-  border: var(--biu-stroke-width) solid var(--biu-color-border-strong);
-  border-radius: 14px;
-  background: var(--biu-color-bg-elevated);
-  box-shadow: var(--biu-shadow-lg);
+  border: var(--biu-stroke-width) solid var(--biu-color-border-popover);
+  border-radius: var(--biu-radius-popover);
+  background: var(--biu-color-bg-popover);
+  box-shadow: var(--biu-shadow-popover);
   color: var(--biu-color-text);
   overflow: hidden;
 }

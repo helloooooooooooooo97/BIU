@@ -10,6 +10,7 @@ import {
   BookmarkSlashIcon,
   ChatBubbleLeftRightIcon,
   EllipsisHorizontalIcon,
+  PencilIcon,
   Square2StackIcon,
   ViewColumnsIcon,
   XMarkIcon,
@@ -218,6 +219,7 @@ export type TabContextMenuState = {
   canMoveSplit: boolean
   isSplit: boolean
   isPinned: boolean
+  canRename?: boolean
   canDuplicate: boolean
   canCloseTab: boolean
   canCloseOthers: boolean
@@ -228,6 +230,7 @@ export function WorkbenchTabContextMenu({
   menu,
   onClose,
   onTogglePin,
+  onRenameTab,
   onDuplicateTab,
   onSplitDuplicate,
   onSplitMove,
@@ -240,6 +243,7 @@ export function WorkbenchTabContextMenu({
   menu: TabContextMenuState | null
   onClose: () => void
   onTogglePin: (leafId: string, tabId: string) => void
+  onRenameTab?: (leafId: string, tabId: string) => void
   onDuplicateTab: (leafId: string, tabId: string) => void
   onSplitDuplicate: (leafId: string, tabId: string, direction: SplitDirection) => void
   onSplitMove: (leafId: string, tabId: string, direction: SplitDirection) => void
@@ -308,6 +312,19 @@ export function WorkbenchTabContextMenu({
             {menu.isPinned ? <UnpinTabIcon className="size-3.5" /> : <PinTabIcon className="size-3.5" />}
             <span>{menu.isPinned ? t('workbench.tabMenu.unpin') : t('workbench.tabMenu.pin')}</span>
           </DropdownMenu.Item>
+          {menu.canRename && onRenameTab ? (
+            <DropdownMenu.Item
+              className="inspector-tab-context-item"
+              data-testid="inspector-ctx-rename"
+              onSelect={() => {
+                onRenameTab(menu.leafId, menu.tabId)
+                onClose()
+              }}
+            >
+              <PencilIcon className="size-3.5" />
+              <span>{t('workbench.tabMenu.rename')}</span>
+            </DropdownMenu.Item>
+          ) : null}
           {menu.canDuplicate ? (
             <DropdownMenu.Item
               className="inspector-tab-context-item"

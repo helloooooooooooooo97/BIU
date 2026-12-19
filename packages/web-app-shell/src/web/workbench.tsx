@@ -332,6 +332,7 @@ export const Workbench = memo(function Workbench({
         <WorkbenchTabContextMenuHost
           layoutStore={layoutStore}
           onTogglePin={(leafId, tabId) => layoutStore.getState().togglePinTab(leafId, tabId)}
+          onRenameTab={(leafId, tabId) => layoutStore.getState().setRenamingTab({ leafId, tabId })}
           onDuplicateTab={duplicateTabInLeaf}
           onSplitDuplicate={(leafId, tabId, direction) => splitLeafDuplicate(leafId, direction, tabId)}
           onSplitMove={(leafId, tabId, direction) => layoutStore.getState().splitLeafMove(leafId, tabId, direction)}

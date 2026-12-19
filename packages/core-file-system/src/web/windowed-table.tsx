@@ -587,7 +587,7 @@ const NativeTableBody = memo(function NativeTableBody({
         onPointerDown={(event) => {
           const target = event.target as Element | null
           if (!target) return
-          if (target.closest('button.tasks-tree-toggle, button.fsdb-table-emoji-btn')) {
+          if (target.closest('button.tasks-tree-toggle, button.fsdb-table-emoji-btn, button.tasks-title-more')) {
             event.stopPropagation()
             return
           }

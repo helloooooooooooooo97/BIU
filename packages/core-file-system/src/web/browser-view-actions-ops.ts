@@ -3,7 +3,7 @@ import type { CollectionActionInfo, DbRecord } from '@biu/type-file-system'
 import { countFilterRules, type FilterGroup, type SortRule } from '../query-logic.ts'
 import { createTableSandboxItem, type TableSandboxItem } from '../shared/table-sandbox-model.ts'
 import { PLUGINS_COLLECTION_PATH } from './database-path.ts'
-import { pinActionColumn, type ViewMode } from './fields.ts'
+import { normalizeVisibleColumns, type ViewMode } from './fields.ts'
 import { OPEN_AGENT_EVENT } from './fsdb-events.ts'
 import { normalizeGroupConfig, normalizePageSize, type GroupConfig } from './saved-view.ts'
 import type { UseBrowserViewActionsOptions } from './use-browser-view-actions.ts'
@@ -51,7 +51,7 @@ export function createBrowserViewActionOps(opts: UseBrowserViewActionsOptions) {
   } = opts
 
   function setVisibleColumns(next: string[]) {
-    const pinned = pinActionColumn(schema, next, rowActionColumn)
+    const pinned = normalizeVisibleColumns(schema, next, rowActionColumn)
     if (!pinned.length) return
     setColumnKeys(pinned)
     if ((sheet && !hasExternalViews) || !activeViewId) return
@@ -59,7 +59,7 @@ export function createBrowserViewActionOps(opts: UseBrowserViewActionsOptions) {
   }
 
   function toggleColumn(key: string) {
-    if (key === schema?.labelField || key === 'actions') return
+    if (key === schema?.labelField) return
     const current = columnKeys.length ? columnKeys : columns.map((col) => col.key)
     const next = current.includes(key) ? current.filter((item) => item !== key) : [...current, key]
     if (!next.length) return
@@ -68,7 +68,7 @@ export function createBrowserViewActionOps(opts: UseBrowserViewActionsOptions) {
 
   function toggleManyColumns(keys: string[], show: boolean) {
     const lockedKey = schema?.labelField
-    const targets = keys.filter((key) => key !== lockedKey && key !== 'actions')
+    const targets = keys.filter((key) => key !== lockedKey)
     if (!targets.length) return
     const current = columnKeys.length ? columnKeys : columns.map((col) => col.key)
     const targetSet = new Set(targets)

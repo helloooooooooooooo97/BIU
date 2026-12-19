@@ -86,6 +86,7 @@ export function userBubbleClips(el: { scrollHeight: number; clientHeight: number
 function NodeView({
   node,
   replyForUser,
+  turnRunning,
   detailsOpen,
   onToggleDetails = noopToggleDetails,
   onInspect,
@@ -97,6 +98,8 @@ function NodeView({
   node: ChatNode
   /** 用户消息发起的本回合回复（统计挂在用户气泡下） */
   replyForUser?: Extract<ChatNode, { kind: 'reply' }>
+  /** 本回合已发送待响应（尚无 reply 节点） */
+  turnRunning?: boolean
   detailsOpen?: boolean
   onToggleDetails?: (replyId: string) => void
   onInspect: (callId: string) => void
@@ -178,6 +181,7 @@ function NodeView({
         <UserTurnBar
           user={node}
           reply={replyForUser}
+          running={turnRunning}
           detailsOpen={Boolean(detailsOpen)}
           onToggleDetails={onToggleDetails}
           canExpand={canExpand}

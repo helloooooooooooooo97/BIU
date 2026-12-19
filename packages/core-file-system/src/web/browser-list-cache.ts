@@ -21,6 +21,7 @@ import {
   groupRowBucketKeys,
   isTagFlatColumnKey,
   parseTagFlatColumnKey,
+  normalizeVisibleColumns,
   pinActionColumn,
   resolveFieldType,
   type GroupBucket,
@@ -911,7 +912,11 @@ export function emptyListHold(prev: TableHoldSnap | null, view: SavedView | null
 
 export function listHoldFromCache(cached: ListCacheSnap, view: SavedView | null, path: string): TableHoldSnap {
   const schema = cached.stat?.schema
-  const keys = pinActionColumn(schema, view?.columns ?? [], hasRowActionColumn(path, schema))
+  const allowActions = hasRowActionColumn(path, schema)
+  const rawCols = view?.columns ?? []
+  const keys = rawCols.length
+    ? normalizeVisibleColumns(schema, rawCols, allowActions)
+    : pinActionColumn(schema, [], allowActions)
   const pageSize = normalizePageSize(view?.pageSize)
   const groupBy = view?.groupBy ?? ''
   const buckets = (cached.groupBuckets ?? []).filter((item) => (item.total ?? item.rows.length) > 0)

@@ -15,7 +15,12 @@ import {
   runWithRequestWorkspace,
 } from '@biu/host-runtime/data-paths'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
-import { getAccountPort, getCloudBridgePort, getSqlDriverPort } from '@biu/host-runtime/ports'
+import {
+  getAccountPort,
+  getCloudBridgePort,
+  getSqlDriverPort,
+  type LocalMcpEndpointInfo,
+} from '@biu/host-runtime/ports'
 import type { Context } from 'cordis'
 import type { RouteContext } from '@biu/types/http'
 import {
@@ -243,6 +248,19 @@ export function applyHostServer(ctx: Context) {
     return `http://${host}:${listenPort}/api/mcp`
   }
 
+  async function getLocalEndpointAsync(workspaceId?: string): Promise<LocalMcpEndpointInfo | null> {
+    if (getRuntimeCapabilities().isCloudMode) return null
+    if (listenPort <= 0) return null
+    const resolvedToken = await ensureTokenAsync()
+    if (!resolvedToken) return null
+    const trimmedWorkspaceId = workspaceId?.trim()
+    return {
+      url: localUrl(),
+      token: resolvedToken,
+      ...(trimmedWorkspaceId ? { workspaceId: trimmedWorkspaceId } : {}),
+    }
+  }
+
   function publicUrl() {
     if (sharePort > 0) {
       const bind = ctx.http.config.shareHost
@@ -350,7 +368,9 @@ export function applyHostServer(ctx: Context) {
     const existingAccount = currentAccountId()
     if (existingAccount) {
       const headerAllowed = headerWorkspace
-        ? Boolean(await store?.isMemberAsync?.(existingAccount, headerWorkspace))
+        ? store?.isMemberAsync
+          ? Boolean(await store.isMemberAsync(existingAccount, headerWorkspace))
+          : true
         : false
       const workspaceId = headerAllowed
         ? headerWorkspace
@@ -367,6 +387,7 @@ export function applyHostServer(ctx: Context) {
     applyCors(route)
     const tenant = await mcpTenantAsync(route)
     if (tenant === false) return
+    const headerWorkspace = String(route.req.headers['x-biu-workspace-id'] ?? '').trim()
     const actor = tenant ? null : await localActorAsync(route)
     const method = (route.req.method ?? 'GET').toUpperCase()
     let parsed: unknown
@@ -390,9 +411,16 @@ export function applyHostServer(ctx: Context) {
     try {
       await server.connect(transport)
       const run = () => transport.handleRequest(route.req, route.res, parsed)
-      if (tenant) await runWithMcpTenant(tenant, run)
-      else if (actor) await runWithAccount(actor.accountId, () => runWithRequestWorkspace(actor.workspaceId, run))
-      else await run()
+      if (tenant) {
+        await runWithMcpTenant(tenant, run)
+      } else if (actor) {
+        const workspaceId = actor.workspaceId || headerWorkspace
+        await runWithAccount(actor.accountId, () => runWithRequestWorkspace(workspaceId, run))
+      } else if (headerWorkspace) {
+        await runWithRequestWorkspace(headerWorkspace, run)
+      } else {
+        await run()
+      }
     } finally {
       await transport.close().catch(() => undefined)
       await server.close().catch(() => undefined)
@@ -402,4 +430,8 @@ export function applyHostServer(ctx: Context) {
   ctx.http.route('POST', '/api/mcp', handle)
   ctx.http.route('GET', '/api/mcp', handle)
   ctx.http.route('DELETE', '/api/mcp', handle)
+
+  return {
+    getLocalEndpointAsync,
+  }
 }

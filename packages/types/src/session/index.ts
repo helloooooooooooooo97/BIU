@@ -150,10 +150,49 @@ export interface SessionAcpConfig {
   env?: Record<string, string>
   /** 上游 ACP agent 返回的 sessionId，用于同会话续跑或 session/load 恢复 */
   remoteSessionId?: string
+  /** 当前 remoteSessionId 已同步到的 BIU session event seq（用于跨引擎来回切换时做增量上下文补同步） */
+  syncedEventSeq?: number
   /** 可选：传给 ACP session/set_model 的模型 id */
   model?: string
   /** 可选：传给 ACP session/set_config_option 的动态配置项（如 model / thought_level / mode） */
   configOptions?: Record<string, string>
+}
+
+export interface SessionAcpRemoteSessionState {
+  sessionId: string
+  syncedEventSeq?: number
+}
+
+/** 按 ACP 引擎命令与参数生成稳定的会话记忆键（不包含 env 密钥）。 */
+export function acpEngineSessionKey(acp?: Pick<SessionAcpConfig, 'command' | 'args'> | null): string {
+  const command = acp?.command?.trim() ?? ''
+  if (!command) return ''
+  const args = Array.isArray(acp?.args) ? acp.args.map((item) => String(item ?? '').trim()).filter(Boolean) : []
+  return (args.length ? `${command} ${args.join(' ')}` : command).slice(0, 256)
+}
+
+/** 判断两份 ACP 配置是否指向同一个 CLI 引擎（忽略 model/configOptions/remoteSessionId）。 */
+export function isSameAcpEngine(
+  a?: Pick<SessionAcpConfig, 'command' | 'args' | 'env'> | null,
+  b?: Pick<SessionAcpConfig, 'command' | 'args' | 'env'> | null,
+): boolean {
+  if (!a?.command?.trim() || !b?.command?.trim()) return false
+  if (a.command.trim() !== b.command.trim()) return false
+  const argsA = Array.isArray(a.args) ? a.args : []
+  const argsB = Array.isArray(b.args) ? b.args : []
+  if (argsA.length !== argsB.length) return false
+  for (let i = 0; i < argsA.length; i += 1) {
+    if (argsA[i] !== argsB[i]) return false
+  }
+  const envA = a.env ?? {}
+  const envB = b.env ?? {}
+  const keysA = Object.keys(envA)
+  const keysB = Object.keys(envB)
+  if (keysA.length !== keysB.length) return false
+  for (const k of keysA) {
+    if (envA[k] !== envB[k]) return false
+  }
+  return true
 }
 
 /** 将命令行字符串拆为 { command, args }（支持单双引号与反斜杠转义）。 */
@@ -252,6 +291,9 @@ export function normalizeSessionAcpConfig(value: unknown): SessionAcpConfig | un
   if (typeof raw.remoteSessionId === 'string' && raw.remoteSessionId.trim()) {
     out.remoteSessionId = raw.remoteSessionId.trim().slice(0, 256)
   }
+  if (typeof raw.syncedEventSeq === 'number' && Number.isInteger(raw.syncedEventSeq) && raw.syncedEventSeq >= 0) {
+    out.syncedEventSeq = raw.syncedEventSeq
+  }
   if (typeof raw.model === 'string' && raw.model.trim()) {
     out.model = raw.model.trim().slice(0, 256)
   }
@@ -277,6 +319,8 @@ export interface SessionConfig {
   runtime?: SessionRuntime
   /** runtime='acp' 时的 CLI 启动配置。 */
   acp?: SessionAcpConfig
+  /** 按 ACP 引擎记忆各自的 remoteSessionId 与已同步 event seq，跨引擎来回切换时无缝恢复并只补同步增量。 */
+  acpRemoteSessions?: Record<string, SessionAcpRemoteSessionState>
   provider?: 'deepseek' | 'openai' | 'anthropic'
   model?: string
   systemPrompt?: string
@@ -439,6 +483,27 @@ export function mergeInspectorBind(
   return Object.keys(next).length ? next : undefined
 }
 
+function normalizeAcpRemoteSessions(
+  raw: unknown,
+): Record<string, SessionAcpRemoteSessionState> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, SessionAcpRemoteSessionState> = {}
+  for (const [rawKey, rawVal] of Object.entries(raw as Record<string, unknown>)) {
+    const key = String(rawKey).trim().slice(0, 256)
+    if (!key || !rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) continue
+    const rec = rawVal as Record<string, unknown>
+    const sessionId = typeof rec.sessionId === 'string' ? rec.sessionId.trim().slice(0, 256) : ''
+    if (!sessionId) continue
+    const syncedEventSeq =
+      typeof rec.syncedEventSeq === 'number' && Number.isInteger(rec.syncedEventSeq) && rec.syncedEventSeq >= 0
+        ? rec.syncedEventSeq
+        : undefined
+    out[key] = syncedEventSeq !== undefined ? { sessionId, syncedEventSeq } : { sessionId }
+    if (Object.keys(out).length >= 8) break
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
 export function normalizeSessionConfig(value: unknown): SessionConfig | undefined {
   if (!value || typeof value !== 'object') return undefined
   const raw = value as Record<string, unknown>
@@ -447,6 +512,8 @@ export function normalizeSessionConfig(value: unknown): SessionConfig | undefine
   if (raw.runtime === 'native' || raw.runtime === 'acp') next.runtime = raw.runtime
   const acp = normalizeSessionAcpConfig(raw.acp)
   if (acp) next.acp = acp
+  const acpRemoteSessions = normalizeAcpRemoteSessions(raw.acpRemoteSessions)
+  if (acpRemoteSessions) next.acpRemoteSessions = acpRemoteSessions
   if (raw.provider === 'deepseek' || raw.provider === 'openai' || raw.provider === 'anthropic') next.provider = raw.provider
   if (typeof raw.model === 'string' && raw.model.trim()) next.model = raw.model.trim()
   if (typeof raw.systemPrompt === 'string') next.systemPrompt = raw.systemPrompt
@@ -505,13 +572,58 @@ export function mergeSessionConfig(
     if (patch.runtime === 'acp') next.runtime = 'acp'
     else if (patch.runtime === 'native' || patch.runtime == null) delete next.runtime
   }
+  if ('acpRemoteSessions' in patch) {
+    const normalizedMap = normalizeAcpRemoteSessions(patch.acpRemoteSessions)
+    if (normalizedMap) next.acpRemoteSessions = normalizedMap
+    else delete next.acpRemoteSessions
+  }
   if ('acp' in patch) {
-    if (patch.acp == null) delete next.acp
-    else {
-      const normalized = normalizeSessionAcpConfig(patch.acp)
-      if (normalized) next.acp = normalized
-      else delete next.acp
+    const remoteMap: Record<string, SessionAcpRemoteSessionState> = { ...(next.acpRemoteSessions ?? {}) }
+    const baseKey = acpEngineSessionKey(base?.acp)
+    if (baseKey && base?.acp?.remoteSessionId) {
+      remoteMap[baseKey] = {
+        sessionId: base.acp.remoteSessionId,
+        ...(base.acp.syncedEventSeq !== undefined ? { syncedEventSeq: base.acp.syncedEventSeq } : {}),
+      }
     }
+    if (patch.acp == null) {
+      delete next.acp
+    } else {
+      const normalized = normalizeSessionAcpConfig(patch.acp)
+      if (normalized) {
+        const mergedAcp: SessionAcpConfig = { ...normalized }
+        const nextKey = acpEngineSessionKey(mergedAcp)
+        if (isSameAcpEngine(base?.acp, mergedAcp)) {
+          if (!mergedAcp.remoteSessionId && base?.acp?.remoteSessionId) {
+            mergedAcp.remoteSessionId = base.acp.remoteSessionId
+          }
+          if (
+            mergedAcp.syncedEventSeq === undefined &&
+            base?.acp?.syncedEventSeq !== undefined &&
+            mergedAcp.remoteSessionId === base?.acp?.remoteSessionId
+          ) {
+            mergedAcp.syncedEventSeq = base.acp.syncedEventSeq
+          }
+        } else if (!mergedAcp.remoteSessionId && nextKey && remoteMap[nextKey]) {
+          mergedAcp.remoteSessionId = remoteMap[nextKey]!.sessionId
+          if (mergedAcp.syncedEventSeq === undefined && remoteMap[nextKey]!.syncedEventSeq !== undefined) {
+            mergedAcp.syncedEventSeq = remoteMap[nextKey]!.syncedEventSeq
+          }
+        }
+        if (nextKey && mergedAcp.remoteSessionId) {
+          remoteMap[nextKey] = {
+            sessionId: mergedAcp.remoteSessionId,
+            ...(mergedAcp.syncedEventSeq !== undefined ? { syncedEventSeq: mergedAcp.syncedEventSeq } : {}),
+          }
+        }
+        next.acp = mergedAcp
+      } else {
+        delete next.acp
+      }
+    }
+    const normalizedMap = normalizeAcpRemoteSessions(remoteMap)
+    if (normalizedMap) next.acpRemoteSessions = normalizedMap
+    else delete next.acpRemoteSessions
   }
   if (patch.provider === 'deepseek' || patch.provider === 'openai' || patch.provider === 'anthropic') next.provider = patch.provider
   if (typeof patch.model === 'string') {

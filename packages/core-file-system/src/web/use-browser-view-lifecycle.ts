@@ -44,7 +44,14 @@ import type { ColumnViewConfig } from './column-sandbox-model.ts'
 import type { ColumnSummaryOp } from './column-summary.ts'
 import { DATA_COLLECTION_PATH } from './database-path.ts'
 import { statCollection } from './db-client.ts'
-import { hasMissingProjectedColumns, listProjectionKeys, pinActionColumn, type GroupBucket, type ViewMode } from './fields.ts'
+import {
+  hasMissingProjectedColumns,
+  listProjectionKeys,
+  normalizeVisibleColumns,
+  pinActionColumn,
+  type GroupBucket,
+  type ViewMode,
+} from './fields.ts'
 import { hasRowActionColumn } from './fsdb-cells.tsx'
 import { onFsdbEvent } from './fsdb-events.ts'
 import { placeCreatedRow } from './group-insert.ts'
@@ -373,7 +380,9 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
         view,
         sheet && !hasExternalViews
           ? collectSheetColumns(sheetPack)
-          : pinActionColumn(nextSchema, view.columns, hasRowActionColumn(dataPath, nextSchema)),
+          : view.columns.length
+            ? normalizeVisibleColumns(nextSchema, view.columns, hasRowActionColumn(dataPath, nextSchema))
+            : pinActionColumn(nextSchema, view.columns, hasRowActionColumn(dataPath, nextSchema)),
       )
     }
     if (cached) {
@@ -625,11 +634,17 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
           next,
           sheet && !hasExternalViews
             ? collectSheetColumns(sheetPack)
-            : pinActionColumn(
-                cached?.stat?.schema,
-                next.columns,
-                hasRowActionColumn(collectionPath, cached?.stat?.schema),
-              ),
+            : next.columns.length
+              ? normalizeVisibleColumns(
+                  cached?.stat?.schema,
+                  next.columns,
+                  hasRowActionColumn(collectionPath, cached?.stat?.schema),
+                )
+              : pinActionColumn(
+                  cached?.stat?.schema,
+                  next.columns,
+                  hasRowActionColumn(collectionPath, cached?.stat?.schema),
+                ),
         )
       }
     } else {
@@ -784,7 +799,9 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
     const sourceColumns = next.columns.length
       ? next.columns.filter((key) => retainSavedColumn(key, schema, allColumnKeys))
       : schemaDefaultKeys
-    const nextColumns = pinActionColumn(schema, sourceColumns, rowActionColumn)
+    const nextColumns = next.columns.length
+      ? normalizeVisibleColumns(schema, sourceColumns, rowActionColumn)
+      : pinActionColumn(schema, sourceColumns, rowActionColumn)
     // 搜索词属于工具栏临时查询状态，不随视图持久化；同视图更新时保留当前输入，切视图时重置。
     const sameActiveView = next.id === activeViewId
     const nextQuery = sameActiveView ? query : (next.query ?? '')

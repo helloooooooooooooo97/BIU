@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterAll, beforeAll, describe, it } from 'vitest'
 import { Context } from 'cordis'
+import { runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import {
   formatAcpCommandLine,
   mergeSessionConfig,
@@ -26,6 +27,7 @@ import {
   probeAcpAgent,
 } from './index.ts'
 import { resetAcpPresetsCache } from './presets.ts'
+import { buildAcpHandoffPrefix } from './runner.ts'
 import { AgentLoopService } from '../loop/index.ts'
 
 /**
@@ -35,6 +37,7 @@ import { AgentLoopService } from '../loop/index.ts'
  * - 在 prompt 中演示：思考流、工具调用（含 permission 请求 + diff 输出）、正文分片与 usage 回报。
  */
 const MOCK_ACP_SERVER_SCRIPT = `
+const fs = require('node:fs');
 const readline = require('node:readline');
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 let nextId = 100;
@@ -42,6 +45,14 @@ let seq = 0;
 let currentModel = 'gemini-2.5-pro';
 const pendingPerm = new Map();
 let activePrompt = null;
+const logFile = process.env.MOCK_ACP_LOG_FILE || '';
+const httpMcpCap = process.env.MOCK_ACP_HTTP_MCP_CAP;
+const rejectHttpMcp = process.env.MOCK_ACP_REJECT_HTTP_MCP === '1';
+
+function recordCall(entry) {
+  if (!logFile) return;
+  fs.appendFileSync(logFile, JSON.stringify(entry) + '\\n', 'utf8');
+}
 
 // 非 JSON 提示行（验证客户端不会崩）
 process.stdout.write('Gemini CLI ACP ready (banner)\\n');
@@ -64,22 +75,37 @@ rl.on('line', (line) => {
   }
 
   if (msg.method === 'initialize') {
+    const agentCapabilities = {
+      loadSession: true,
+      promptCapabilities: { image: true },
+    };
+    if (httpMcpCap === 'false') {
+      agentCapabilities.mcpCapabilities = { http: false };
+    } else if (httpMcpCap === 'true') {
+      agentCapabilities.mcpCapabilities = { http: true };
+    }
     send({
       jsonrpc: '2.0',
       id: msg.id,
       result: {
         protocolVersion: 1,
         agentInfo: { name: 'gemini-cli', title: 'Gemini CLI', version: '0.9.0-test' },
-        agentCapabilities: {
-          loadSession: true,
-          promptCapabilities: { image: true },
-        },
+        agentCapabilities,
       },
     });
     return;
   }
 
   if (msg.method === 'session/new') {
+    recordCall({ method: 'session/new', params: msg.params });
+    if (rejectHttpMcp && Array.isArray(msg.params?.mcpServers) && msg.params.mcpServers.length > 0) {
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: { code: -32602, message: 'HTTP MCP servers not supported' },
+      });
+      return;
+    }
     seq += 1;
     send({
       jsonrpc: '2.0',
@@ -159,6 +185,15 @@ rl.on('line', (line) => {
   }
 
   if (msg.method === 'session/load') {
+    recordCall({ method: 'session/load', params: msg.params });
+    if (rejectHttpMcp && Array.isArray(msg.params?.mcpServers) && msg.params.mcpServers.length > 0) {
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: { code: -32602, message: 'HTTP MCP servers not supported on loadSession' },
+      });
+      return;
+    }
     send({
       jsonrpc: '2.0',
       id: msg.id,
@@ -186,6 +221,7 @@ rl.on('line', (line) => {
   if (msg.method === 'session/prompt') {
     const { sessionId, prompt } = msg.params;
     const text = (prompt || []).filter((b) => b.type === 'text').map((b) => b.text).join('\\n');
+    recordCall({ method: 'session/prompt', sessionId, text });
 
     if (text.includes('__SLOW__')) {
       send({
@@ -371,7 +407,7 @@ afterAll(async () => {
   if (mockDir) await rm(mockDir, { recursive: true, force: true })
 })
 
-function mockAcpConfig(extra?: { model?: string; remoteSessionId?: string }) {
+function mockAcpConfig(extra?: { model?: string; remoteSessionId?: string; env?: Record<string, string> }) {
   return {
     preset: 'gemini',
     command: process.execPath,
@@ -844,6 +880,510 @@ process.exit(1);
       assert.equal(entry2, entry1)
       assert.equal(entry2.acp.configOptions?.model, 'gemini-4-helium')
       assert.equal(entry2.acp.configOptions?.thought_level, 'xhigh')
+    } finally {
+      pool.disposeAll()
+    }
+  })
+})
+
+async function readMockAcpLog(logFile: string): Promise<Array<{ method: string; params?: Record<string, unknown>; sessionId?: string; text?: string }>> {
+  const raw = await readFile(logFile, 'utf8')
+  return raw
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { method: string; params?: Record<string, unknown>; sessionId?: string; text?: string })
+}
+
+describe('ACP BIU MCP injection & cross-engine conversation handoff', () => {
+  it('buildAcpHandoffPrefix formats briefing, caps at 20 turns / 14000 chars, and returns empty when nothing to inject', () => {
+    assert.equal(buildAcpHandoffPrefix({ priorEvents: [], biuMcpAttached: false }), '')
+
+    const briefingOnlyEn = buildAcpHandoffPrefix({
+      priorEvents: [],
+      biuMcpAttached: true,
+      locale: 'en-US',
+    })
+    assert.match(briefingOnlyEn, /BIU Workbench/)
+    assert.match(briefingOnlyEn, /db_list.*db_stat.*db_read.*db_create.*db_update.*db_content/)
+    assert.ok(!briefingOnlyEn.includes('<biu_conversation_handoff>'))
+
+    // 24 个对话条目（超 20 条上限）且包含超长消息与非对话事件，验证只取最近 20 条且总长受 14000 约束
+    const manyEvents: SessionEvent[] = [{ type: 'turn/start', turn: 1, seq: 0, ts: 1 }]
+    for (let i = 1; i <= 24; i += 1) {
+      manyEvents.push({
+        type: i % 2 === 1 ? 'user/message' : 'assistant/message',
+        ...(i % 2 === 1 ? { kind: 'wake' as const } : {}),
+        text: `msg-${i} ` + 'x'.repeat(2500),
+        seq: i,
+        ts: i * 10,
+      } as SessionEvent)
+    }
+    const prefix = buildAcpHandoffPrefix({
+      priorEvents: manyEvents,
+      biuMcpAttached: true,
+      locale: 'zh-CN',
+    })
+    assert.match(prefix, /BIU 工作台/)
+    assert.match(prefix, /<biu_conversation_handoff>/)
+    assert.match(prefix, /<\/biu_conversation_handoff>/)
+    assert.ok(!prefix.includes('msg-1 '))
+    assert.ok(!prefix.includes('msg-4 '))
+    assert.ok(prefix.includes('msg-24 '))
+    assert.ok(prefix.includes('…[truncated]'))
+    const handoffMatch = /<biu_conversation_handoff>\n([\s\S]*?)\n<\/biu_conversation_handoff>/.exec(prefix)
+    assert.ok(handoffMatch)
+    assert.ok(handoffMatch[1]!.length <= 14_300)
+  })
+
+  it('injects BIU HTTP mcpServers with Bearer token and X-Biu-Workspace-Id into newSession & loadSession', async () => {
+    const newLog = join(mockDir, 'mcp-new-session.jsonl')
+    const loadLog = join(mockDir, 'mcp-load-session.jsonl')
+    const requestedWorkspaces: Array<string | undefined> = []
+
+    const ctx = new Context()
+    const fakeSessionsNew = createFakeSessions({
+      id: 'agent-acp-mcp-new',
+      version: 1,
+      config: {
+        title: 'MCP New Agent',
+        runtime: 'acp',
+        acp: mockAcpConfig({ env: { MOCK_ACP_LOG_FILE: newLog, MOCK_ACP_HTTP_MCP_CAP: 'true' } }),
+      },
+      events: [],
+    })
+    ctx.provide('sessions' as never, fakeSessionsNew as never)
+    ctx.provide('mcp' as never, {
+      getLocalEndpointAsync: async (workspaceId?: string) => {
+        requestedWorkspaces.push(workspaceId)
+        return {
+          url: 'http://127.0.0.1:3151/api/mcp',
+          token: 'secret-local-token',
+          ...(workspaceId ? { workspaceId } : {}),
+        }
+      },
+    } as never)
+
+    const pool = new AcpSessionPool()
+    try {
+      await runWithRequestWorkspace('ws-alpha', async () => {
+        const runner = new AcpAgentRunner(ctx, pool, 'agent-acp-mcp-new', new AbortController().signal)
+        const turn = await runner.run([{ id: 'm1', kind: 'wake', text: 'list my pages' }])
+        assert.match(turn.text, /list my pages/)
+      })
+
+      assert.deepEqual(requestedWorkspaces, ['ws-alpha'])
+      const newCalls = await readMockAcpLog(newLog)
+      const sessionNewCall = newCalls.find((c) => c.method === 'session/new')
+      assert.ok(sessionNewCall)
+      assert.deepEqual(sessionNewCall.params?.mcpServers, [
+        {
+          type: 'http',
+          name: 'biu',
+          url: 'http://127.0.0.1:3151/api/mcp',
+          headers: [
+            { name: 'Authorization', value: 'Bearer secret-local-token' },
+            { name: 'X-Biu-Workspace-Id', value: 'ws-alpha' },
+          ],
+        },
+      ])
+      assert.equal(pool.get('agent-acp-mcp-new')?.biuMcpAttached, true)
+
+      // 切换 workspaceId 时 configKey 变化，自动重新 acquire 并携带新 workspace 头
+      await runWithRequestWorkspace('ws-beta', async () => {
+        const runner = new AcpAgentRunner(ctx, pool, 'agent-acp-mcp-new', new AbortController().signal)
+        await runner.run([{ id: 'm2', kind: 'wake', text: 'check ws beta' }])
+      })
+      const afterSwitchCalls = await readMockAcpLog(newLog)
+      const loadAfterSwitch = afterSwitchCalls.find((c) => c.method === 'session/load')
+      assert.ok(loadAfterSwitch)
+      assert.deepEqual(loadAfterSwitch.params?.mcpServers, [
+        {
+          type: 'http',
+          name: 'biu',
+          url: 'http://127.0.0.1:3151/api/mcp',
+          headers: [
+            { name: 'Authorization', value: 'Bearer secret-local-token' },
+            { name: 'X-Biu-Workspace-Id', value: 'ws-beta' },
+          ],
+        },
+      ])
+
+      // 已有 remoteSessionId 时走 loadSession，携带 BIU HTTP mcpServers 且 freshSession=false（不重复注入 handoff）
+      const ctxLoad = new Context()
+      const fakeSessionsLoad = createFakeSessions({
+        id: 'agent-acp-mcp-load',
+        version: 1,
+        config: {
+          title: 'MCP Load Agent',
+          runtime: 'acp',
+          acp: mockAcpConfig({
+            remoteSessionId: 'persisted-remote-42',
+            env: { MOCK_ACP_LOG_FILE: loadLog, MOCK_ACP_HTTP_MCP_CAP: 'true' },
+          }),
+        },
+        events: [
+          { type: 'user/message', kind: 'wake', text: 'earlier question', seq: 0, ts: 100 },
+          { type: 'assistant/message', text: 'earlier answer', seq: 1, ts: 200 },
+        ],
+      })
+      ctxLoad.provide('sessions' as never, fakeSessionsLoad as never)
+      ctxLoad.provide('mcp' as never, {
+        getLocalEndpointAsync: async () => ({
+          url: 'http://127.0.0.1:3151/api/mcp',
+          token: 'load-token',
+          workspaceId: 'ws-load',
+        }),
+      } as never)
+
+      const runnerLoad = new AcpAgentRunner(ctxLoad, pool, 'agent-acp-mcp-load', new AbortController().signal)
+      const loadTurn = await runnerLoad.run([{ id: 'l1', kind: 'wake', text: 'continue here' }])
+      assert.equal(loadTurn.text, 'Echo[persisted-remote-42]: continue here')
+
+      const loadCalls = await readMockAcpLog(loadLog)
+      const loadCall = loadCalls.find((c) => c.method === 'session/load')
+      assert.ok(loadCall)
+      assert.deepEqual(loadCall.params?.mcpServers, [
+        {
+          type: 'http',
+          name: 'biu',
+          url: 'http://127.0.0.1:3151/api/mcp',
+          headers: [
+            { name: 'Authorization', value: 'Bearer load-token' },
+            { name: 'X-Biu-Workspace-Id', value: 'ws-load' },
+          ],
+        },
+      ])
+      const loadPromptCall = loadCalls.find((c) => c.method === 'session/prompt')
+      assert.equal(loadPromptCall?.text, 'continue here')
+      assert.equal(pool.get('agent-acp-mcp-load')?.biuMcpAttached, true)
+      assert.equal(pool.get('agent-acp-mcp-load')?.freshSession, false)
+    } finally {
+      pool.disposeAll()
+    }
+  })
+
+  it('falls back cleanly to mcpServers: [] when mcpCapabilities.http is false or when session/new rejects HTTP MCP', async () => {
+    const capFalseLog = join(mockDir, 'mcp-cap-false.jsonl')
+    const rejectLog = join(mockDir, 'mcp-reject-fallback.jsonl')
+
+    const mockMcpPort = {
+      getLocalEndpointAsync: async () => ({
+        url: 'http://127.0.0.1:3151/api/mcp',
+        token: 'tok-fallback',
+        workspaceId: 'ws-1',
+      }),
+    }
+
+    const pool = new AcpSessionPool()
+    try {
+      // 1. mcpCapabilities.http === false -> 直接传 mcpServers: []，不传 HTTP MCP，也不注入 BIU MCP briefing
+      const ctx1 = new Context()
+      const sessions1 = createFakeSessions({
+        id: 'agent-cap-false',
+        version: 1,
+        config: {
+          title: 'Stdio Only Agent',
+          runtime: 'acp',
+          acp: mockAcpConfig({ env: { MOCK_ACP_LOG_FILE: capFalseLog, MOCK_ACP_HTTP_MCP_CAP: 'false' } }),
+        },
+        events: [],
+      })
+      ctx1.provide('sessions' as never, sessions1 as never)
+      ctx1.provide('mcp' as never, mockMcpPort as never)
+
+      const r1 = new AcpAgentRunner(ctx1, pool, 'agent-cap-false', new AbortController().signal)
+      const t1 = await r1.run([{ id: 'f1', kind: 'wake', text: 'hello stdio-only' }])
+      assert.equal(t1.text, 'Echo[gemini-sess-1]: hello stdio-only')
+      assert.equal(pool.get('agent-cap-false')?.biuMcpAttached, false)
+
+      const calls1 = await readMockAcpLog(capFalseLog)
+      const newCalls1 = calls1.filter((c) => c.method === 'session/new')
+      assert.equal(newCalls1.length, 1)
+      assert.deepEqual(newCalls1[0]?.params?.mcpServers, [])
+
+      // 2. agent 未声明 http: false 但 session/new 拒绝 HTTP mcpServers -> 捕获并自动重试一次 mcpServers: []
+      const ctx2 = new Context()
+      const sessions2 = createFakeSessions({
+        id: 'agent-reject-http',
+        version: 1,
+        config: {
+          title: 'Reject HTTP MCP Agent',
+          runtime: 'acp',
+          acp: mockAcpConfig({ env: { MOCK_ACP_LOG_FILE: rejectLog, MOCK_ACP_REJECT_HTTP_MCP: '1' } }),
+        },
+        events: [],
+      })
+      ctx2.provide('sessions' as never, sessions2 as never)
+      ctx2.provide('mcp' as never, mockMcpPort as never)
+
+      const r2 = new AcpAgentRunner(ctx2, pool, 'agent-reject-http', new AbortController().signal)
+      const t2 = await r2.run([{ id: 'f2', kind: 'wake', text: 'hello fallback' }])
+      assert.equal(t2.text, 'Echo[gemini-sess-1]: hello fallback')
+      assert.equal(pool.get('agent-reject-http')?.biuMcpAttached, false)
+
+      const calls2 = await readMockAcpLog(rejectLog)
+      const newCalls2 = calls2.filter((c) => c.method === 'session/new')
+      assert.equal(newCalls2.length, 2)
+      assert.equal((newCalls2[0]?.params?.mcpServers as unknown[]).length, 1)
+      assert.deepEqual(newCalls2[1]?.params?.mcpServers, [])
+    } finally {
+      pool.disposeAll()
+    }
+  })
+
+  it('injects <biu_conversation_handoff> and BIU MCP briefing on Turn 1 of a fresh session and never repeats on Turn 2', async () => {
+    const handoffLog = join(mockDir, 'mcp-handoff.jsonl')
+    const ctx = new Context()
+    const fakeSessions = createFakeSessions({
+      id: 'agent-acp-handoff',
+      version: 1,
+      config: {
+        title: 'Switched From Built-in',
+        runtime: 'acp',
+        locale: 'en-US',
+        acp: mockAcpConfig({ env: { MOCK_ACP_LOG_FILE: handoffLog, MOCK_ACP_HTTP_MCP_CAP: 'true' } }),
+      },
+      events: [
+        { type: 'turn/start', turn: 1, seq: 0, ts: 100 },
+        { type: 'user/message', kind: 'wake', text: 'We are designing BIU v2 architecture.', seq: 1, ts: 101 },
+        { type: 'assistant/message', text: 'Got it, Phase 1 is complete.', seq: 2, ts: 102 },
+        { type: 'turn/end', turn: 1, reason: 'complete', seq: 3, ts: 103 },
+      ],
+    })
+    ctx.provide('sessions' as never, fakeSessions as never)
+    ctx.provide('mcp' as never, {
+      getLocalEndpointAsync: async () => ({
+        url: 'http://127.0.0.1:3151/api/mcp',
+        token: 'handoff-token',
+        workspaceId: 'ws-handoff',
+      }),
+    } as never)
+
+    const pool = new AcpSessionPool()
+    try {
+      const r1 = new AcpAgentRunner(ctx, pool, 'agent-acp-handoff', new AbortController().signal)
+      const t1 = await r1.run([{ id: 'h1', kind: 'wake', text: 'Now implement Phase 2' }])
+      assert.match(t1.text, /BIU Workbench/)
+      assert.match(t1.text, /db_list/)
+      assert.match(t1.text, /<biu_conversation_handoff>/)
+      assert.match(t1.text, /User: We are designing BIU v2 architecture\./)
+      assert.match(t1.text, /Assistant: Got it, Phase 1 is complete\./)
+      assert.match(t1.text, /Now implement Phase 2/)
+
+      // Turn 2 复用同一个 remoteSessionId：绝不再重复注入 handoff 或 BIU briefing
+      const r2 = new AcpAgentRunner(ctx, pool, 'agent-acp-handoff', new AbortController().signal)
+      const t2 = await r2.run([{ id: 'h2', kind: 'wake', text: 'Run tests for Phase 2' }])
+      assert.equal(t2.text, 'Echo[gemini-sess-1]: Run tests for Phase 2')
+
+      const calls = await readMockAcpLog(handoffLog)
+      const promptCalls = calls.filter((c) => c.method === 'session/prompt')
+      assert.equal(promptCalls.length, 2)
+      assert.ok(promptCalls[0]!.text!.includes('<biu_conversation_handoff>'))
+      assert.ok(promptCalls[0]!.text!.includes('BIU Workbench'))
+      assert.ok(!promptCalls[0]!.text!.includes('User: Now implement Phase 2'))
+      assert.equal(promptCalls[1]!.text, 'Run tests for Phase 2')
+      assert.ok(!promptCalls[1]!.text!.includes('<biu_conversation_handoff>'))
+      assert.ok(!promptCalls[1]!.text!.includes('BIU Workbench'))
+    } finally {
+      pool.disposeAll()
+    }
+  })
+
+  it('mergeSessionConfig preserves remoteSessionId/syncedEventSeq on model change and remembers per-engine sessions across engine bounces', () => {
+    // 1. Same engine model change without remoteSessionId preserves existing remoteSessionId & syncedEventSeq
+    const step1 = mergeSessionConfig(undefined, {
+      runtime: 'acp',
+      acp: {
+        preset: 'claude-code',
+        command: 'claude',
+        args: ['--acp'],
+        model: 'sonnet',
+        remoteSessionId: 'claude-sess-1',
+        syncedEventSeq: 12,
+      },
+    })
+    const afterModelSwitch = mergeSessionConfig(step1, {
+      runtime: 'acp',
+      acp: {
+        preset: 'claude-code',
+        command: 'claude',
+        args: ['--acp'],
+        model: 'opus',
+      },
+    })
+    assert.equal(afterModelSwitch?.acp?.model, 'opus')
+    assert.equal(afterModelSwitch?.acp?.remoteSessionId, 'claude-sess-1')
+    assert.equal(afterModelSwitch?.acp?.syncedEventSeq, 12)
+
+    // 2. Switch to Gemini -> does NOT leak Claude's remoteSessionId, saves Claude in acpRemoteSessions
+    const onGemini = mergeSessionConfig(afterModelSwitch, {
+      runtime: 'acp',
+      acp: {
+        preset: 'gemini',
+        command: 'gemini',
+        args: ['--acp'],
+      },
+    })
+    assert.equal(onGemini?.acp?.command, 'gemini')
+    assert.equal(onGemini?.acp?.remoteSessionId, undefined)
+    assert.equal(onGemini?.acp?.syncedEventSeq, undefined)
+    assert.equal(onGemini?.acpRemoteSessions?.['claude --acp']?.sessionId, 'claude-sess-1')
+    assert.equal(onGemini?.acpRemoteSessions?.['claude --acp']?.syncedEventSeq, 12)
+
+    // 3. Gemini gets its own remoteSessionId, then bounce back to Claude -> restores Claude's remoteSessionId + syncedEventSeq
+    const geminiSynced = mergeSessionConfig(onGemini, {
+      runtime: 'acp',
+      acp: {
+        preset: 'gemini',
+        command: 'gemini',
+        args: ['--acp'],
+        remoteSessionId: 'gemini-sess-9',
+        syncedEventSeq: 24,
+      },
+    })
+    const backToClaude = mergeSessionConfig(geminiSynced, {
+      runtime: 'acp',
+      acp: {
+        preset: 'claude-code',
+        command: 'claude',
+        args: ['--acp'],
+      },
+    })
+    assert.equal(backToClaude?.acp?.remoteSessionId, 'claude-sess-1')
+    assert.equal(backToClaude?.acp?.syncedEventSeq, 12)
+    assert.equal(backToClaude?.acpRemoteSessions?.['gemini --acp']?.sessionId, 'gemini-sess-9')
+    assert.equal(backToClaude?.acpRemoteSessions?.['gemini --acp']?.syncedEventSeq, 24)
+  })
+
+  it('buildAcpHandoffPrefix includes systemPrompt, active goal, compaction summary, tool breadcrumbs, and supports delta mode', () => {
+    const events: SessionEvent[] = [
+      { type: 'user/message', kind: 'wake', text: 'Old turn before compact', seq: 0, ts: 1 },
+      { type: 'assistant/message', text: 'Old answer', seq: 1, ts: 2 },
+      { type: 'system/compact', text: 'Earlier we set up the database schema and auth middleware.', seq: 2, ts: 3 },
+      { type: 'user/message', kind: 'wake', text: 'Fix the failing test in runner.ts', seq: 3, ts: 4 },
+      { type: 'tool/call', id: 'tc-1', name: 'edit_file', arguments: '{"path":"packages/host-sessions/src/host/acp/runner.ts"}', seq: 4, ts: 5 },
+      { type: 'tool/result', id: 'tc-1', name: 'edit_file', ok: true, detail: 'updated 10 lines', seq: 5, ts: 6 },
+      { type: 'tool/call', id: 'tc-2', name: 'bash', arguments: '{"command":"vitest run acp.test.ts"}', seq: 6, ts: 7 },
+      { type: 'tool/result', id: 'tc-2', name: 'bash', ok: false, detail: 'AssertionError: expected 2 to equal 1', seq: 7, ts: 8 },
+      {
+        type: 'content/edits',
+        turn: 2,
+        files: [{ path: 'runner.ts', title: 'runner.ts', added: 10, removed: 2, jump_line: 1 }],
+        seq: 8,
+        ts: 9,
+      },
+      { type: 'assistant/message', text: 'Edited runner.ts; one assertion is still failing.', seq: 9, ts: 10 },
+      { type: 'user/message', kind: 'wake', text: 'Fix that assertion now', seq: 10, ts: 11 },
+      { type: 'assistant/message', text: 'Fixed and verified green.', seq: 11, ts: 12 },
+    ]
+
+    const full = buildAcpHandoffPrefix({
+      priorEvents: events,
+      biuMcpAttached: true,
+      locale: 'zh-CN',
+      mode: 'full',
+      systemPrompt: '你是 BIU 资深架构师，回答简洁准确。',
+      goal: { id: 'g-1', objective: '完成无感引擎切换', status: 'pursuing', turns: 2, summary: '已完成设计' },
+    })
+    assert.ok(full.includes('<biu_agent_instructions>'))
+    assert.ok(full.includes('你是 BIU 资深架构师'))
+    assert.ok(full.includes('<biu_active_goal>'))
+    assert.ok(full.includes('完成无感引擎切换'))
+    assert.ok(full.includes('<earlier_summary>'))
+    assert.ok(full.includes('database schema and auth middleware'))
+    assert.ok(!full.includes('Old turn before compact'))
+    assert.ok(full.includes('edit_file(packages/host-sessions/src/host/acp/runner.ts) ✓'))
+    assert.ok(full.includes('bash(vitest run acp.test.ts) ✗: AssertionError'))
+    assert.ok(full.includes('Edited: runner.ts (+10/-2)'))
+    assert.ok(full.includes('不要向用户提及'))
+
+    // Delta mode after seq 9 -> only includes events 10 & 11, no repeated systemPrompt/MCP/earlier turns
+    const delta = buildAcpHandoffPrefix({
+      priorEvents: events,
+      biuMcpAttached: true,
+      locale: 'en-US',
+      mode: 'delta',
+      sinceSeq: 9,
+      systemPrompt: 'Should not repeat in delta',
+    })
+    assert.ok(delta.includes('<biu_conversation_handoff>'))
+    assert.ok(delta.includes('User: Fix that assertion now'))
+    assert.ok(delta.includes('Assistant: Fixed and verified green.'))
+    assert.ok(!delta.includes('Fix the failing test in runner.ts'))
+    assert.ok(!delta.includes('Should not repeat in delta'))
+    assert.ok(!delta.includes('BIU Workbench'))
+
+    // Delta mode with no unseen events -> empty string
+    const emptyDelta = buildAcpHandoffPrefix({
+      priorEvents: events,
+      biuMcpAttached: true,
+      locale: 'en-US',
+      mode: 'delta',
+      sinceSeq: 11,
+    })
+    assert.equal(emptyDelta, '')
+  })
+
+  it('delta-syncs only intermediate turns when bouncing ACP -> Built-in -> ACP (via session/load) and stays silent on consecutive turns', async () => {
+    const bounceLog = join(mockDir, 'acp-bounce-delta.jsonl')
+    const ctx = new Context()
+    const fakeSessions = createFakeSessions({
+      id: 'agent-acp-bounce',
+      version: 1,
+      config: {
+        title: 'Bounce Sync Session',
+        runtime: 'acp',
+        locale: 'en-US',
+        acp: mockAcpConfig({ env: { MOCK_ACP_LOG_FILE: bounceLog } }),
+      },
+      events: [],
+    })
+    ctx.provide('sessions' as never, fakeSessions as never)
+
+    const pool = new AcpSessionPool()
+    try {
+      // Turn 1 on ACP -> fresh session, records remoteSessionId & syncedEventSeq
+      const r1 = new AcpAgentRunner(ctx, pool, 'agent-acp-bounce', new AbortController().signal)
+      await r1.run([{ id: 'b1', kind: 'wake', text: 'Turn 1 on ACP' }])
+      const savedSid = fakeSessions.record.config?.acp?.remoteSessionId
+      const seqAfterT1 = fakeSessions.record.config?.acp?.syncedEventSeq
+      assert.equal(savedSid, 'gemini-sess-1')
+      assert.equal(typeof seqAfterT1, 'number')
+      assert.ok(seqAfterT1! >= 0)
+
+      // Simulate switching to Native engine (disposes ACP process) and running Turn 2 on Native
+      pool.dispose('agent-acp-bounce')
+      await fakeSessions.append('agent-acp-bounce', { type: 'turn/start', turn: 2 })
+      await fakeSessions.append('agent-acp-bounce', { type: 'user/message', kind: 'wake', text: 'Turn 2 on Native engine' })
+      await fakeSessions.append('agent-acp-bounce', { type: 'assistant/message', text: 'Native engine answered Turn 2.' })
+      await fakeSessions.append('agent-acp-bounce', { type: 'turn/end', turn: 2, reason: 'complete' })
+
+      // Turn 3 switches back to ACP -> resumes via session/load AND delta-syncs ONLY Turn 2!
+      const r3 = new AcpAgentRunner(ctx, pool, 'agent-acp-bounce', new AbortController().signal)
+      await r3.run([{ id: 'b3', kind: 'wake', text: 'Turn 3 back on ACP' }])
+
+      // Turn 4 consecutive on ACP -> ZERO handoff injection
+      const r4 = new AcpAgentRunner(ctx, pool, 'agent-acp-bounce', new AbortController().signal)
+      await r4.run([{ id: 'b4', kind: 'wake', text: 'Turn 4 consecutive on ACP' }])
+
+      const calls = await readMockAcpLog(bounceLog)
+      const loadCalls = calls.filter((c) => c.method === 'session/load')
+      assert.equal(loadCalls.length, 1)
+      assert.equal(loadCalls[0]?.params?.sessionId, 'gemini-sess-1')
+
+      const promptCalls = calls.filter((c) => c.method === 'session/prompt')
+      assert.equal(promptCalls.length, 3)
+      // Turn 1: fresh, no prior events -> plain prompt
+      assert.equal(promptCalls[0]!.text, 'Turn 1 on ACP')
+      // Turn 3: resumed via loadSession -> delta-syncs Turn 2 ONLY (not Turn 1)
+      assert.ok(promptCalls[1]!.text!.includes('<biu_conversation_handoff>'))
+      assert.ok(promptCalls[1]!.text!.includes('User: Turn 2 on Native engine'))
+      assert.ok(promptCalls[1]!.text!.includes('Assistant: Native engine answered Turn 2.'))
+      assert.ok(!promptCalls[1]!.text!.includes('User: Turn 1 on ACP'))
+      assert.ok(promptCalls[1]!.text!.includes('Turn 3 back on ACP'))
+      // Turn 4: consecutive -> clean prompt with zero handoff overhead
+      assert.equal(promptCalls[2]!.text, 'Turn 4 consecutive on ACP')
     } finally {
       pool.disposeAll()
     }

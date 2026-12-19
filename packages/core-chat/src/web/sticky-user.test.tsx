@@ -166,6 +166,7 @@ describe('sticky user message markers', () => {
     expect(user?.querySelector('[data-testid="user-turn-bar"]')).toBeTruthy()
     expect(user?.querySelector('[data-testid="user-tool-count"]')?.textContent).toBe('1')
     expect(user?.querySelector('.chat-reply-meta')?.textContent).toMatch(/12/)
+    expect(user?.querySelector('[data-testid="user-turn-running-status"]')?.className).toMatch(/is-running/)
     expect(user?.querySelector('[data-testid="user-turn-end-status"]')).toBeNull()
     expect(user?.querySelector('[data-testid="details-toggle"]')).toBeNull()
   })

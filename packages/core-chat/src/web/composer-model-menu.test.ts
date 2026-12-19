@@ -817,3 +817,107 @@ test('composer model/runtime menu items right-align status tags and vertically c
     /\.composer-model-item-tag\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*margin-left:\s*auto;/s,
   )
 })
+
+test('ComposerModelMenu triggers terminal launch from primary menu, runtime flyout, and install card', () => {
+  const models: ComposerModelOption[] = [
+    { id: 'deepseek:deepseek-v4', label: 'DeepSeek V4', provider: 'deepseek', endpointId: 'deepseek', model: 'deepseek-v4' },
+  ]
+  const presets = [
+    {
+      id: 'agy',
+      label: 'Antigravity CLI',
+      shortLabel: 'Antigravity',
+      command: 'agy',
+      args: ['acp'],
+      commandLine: 'agy acp',
+      note: 'Antigravity',
+      available: true,
+      installedNative: true,
+    },
+    {
+      id: 'opencode',
+      label: 'OpenCode',
+      shortLabel: 'OpenCode',
+      command: 'opencode',
+      args: ['acp'],
+      commandLine: 'opencode acp',
+      note: 'OpenCode',
+      available: false,
+      installedNative: false,
+      installCommand: 'curl -fsSL https://opencode.ai/install | bash',
+    },
+  ]
+  const launched: Array<{ cliId?: string; mode: string; title?: string; cmd?: string }> = []
+  let selectedCount = 0
+
+  const { rerender } = render(
+    createElement(ComposerModelMenu, {
+      models,
+      current: models[0]!,
+      endpointLabels: { deepseek: 'DeepSeek' },
+      mode: { thinking: 'enabled', speed: 'slow', effort: 'high', context: '200k' },
+      capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
+      acpSupported: true,
+      acpPresets: presets,
+      activeAcp: { preset: 'agy', command: 'agy', args: ['acp'] },
+      projectPath: '/Users/dev/demo',
+      onSelect: () => {},
+      onMode: () => {},
+      onAddModels: () => {},
+      onSelectAcp: () => {
+        selectedCount += 1
+      },
+      onSelectNative: () => {},
+      onOpenCliTerminal: (cliId, mode, title, cmd) => {
+        launched.push({ cliId, mode, title, cmd })
+      },
+    }),
+  )
+
+  // 1) Primary ACP menu "在终端打开" launches active CLI interactively
+  fireEvent.click(screen.getByTestId('composer-acp-open-terminal'))
+  assert.deepEqual(launched[0], { cliId: 'agy', mode: 'interactive', title: 'Antigravity CLI', cmd: undefined })
+
+  // 2) Flyout right-hand terminal button launches CLI without switching chat runtime
+  fireEvent.click(screen.getByTestId('composer-acp-row'))
+  fireEvent.click(screen.getByTestId('composer-acp-terminal-agy'))
+  assert.equal(selectedCount, 0)
+  assert.equal(launched.length, 2)
+  assert.deepEqual(launched[1], { cliId: 'agy', mode: 'interactive', title: 'Antigravity CLI', cmd: undefined })
+
+  // 3) Uninstalled CLI card has "在终端中安装" button running installCommand
+  fireEvent.click(screen.getByTestId('composer-acp-option-opencode'))
+  fireEvent.click(screen.getByTestId('composer-acp-install-terminal'))
+  assert.equal(launched.length, 3)
+  assert.deepEqual(launched[2], {
+    cliId: 'opencode',
+    mode: 'install',
+    title: undefined,
+    cmd: 'curl -fsSL https://opencode.ai/install | bash',
+  })
+
+  // 4) Native (non-ACP) mode also provides "在终端打开 · 本地终端" opening a plain shell
+  rerender(
+    createElement(ComposerModelMenu, {
+      models,
+      current: models[0]!,
+      endpointLabels: { deepseek: 'DeepSeek' },
+      mode: { thinking: 'enabled', speed: 'slow', effort: 'high', context: '200k' },
+      capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
+      acpSupported: true,
+      acpPresets: presets,
+      activeAcp: null,
+      projectPath: '/Users/dev/demo',
+      onSelect: () => {},
+      onMode: () => {},
+      onAddModels: () => {},
+      onSelectAcp: () => {},
+      onSelectNative: () => {},
+      onOpenCliTerminal: (cliId, mode, title, cmd) => {
+        launched.push({ cliId, mode, title, cmd })
+      },
+    }),
+  )
+  fireEvent.click(screen.getByTestId('composer-acp-open-terminal'))
+  assert.deepEqual(launched[3], { cliId: undefined, mode: 'shell', title: undefined, cmd: undefined })
+})

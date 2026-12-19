@@ -44,7 +44,7 @@ import {
 } from './table-native-pool.ts'
 import { EMPTY_HOLD_NODES, type TableHoldSnap } from './browser-list-cache.ts'
 import { isRecordActive, RecordTitle } from './browser-row-title.tsx'
-import { FieldGlyph } from './fsdb-cells.tsx'
+import { FieldGlyph, hasRowActionColumn } from './fsdb-cells.tsx'
 import { TagChip } from '@biu/biu-ui/tag-chip'
 import { idleTableIconKind, TableGlyph, UiGlyph } from './nav-glyphs.tsx'
 import { AGENTS_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
@@ -141,6 +141,7 @@ export type BrowserTablePaintDeps = {
   cellFieldWritable: (field: FieldSpec) => boolean
   recordPick: (row: DbRecord) => Record<string, string>
   renderRecordActions: (row: DbRecord) => ReactNode
+  onOpenRowActions?: (row: DbRecord, anchor: HTMLElement) => void
   openRow: (row: DbRecord) => void
   openRowSplit: (row: DbRecord) => void
   writePatch: (row: DbRecord, patch: Record<string, unknown>) => Promise<void>
@@ -346,6 +347,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     cellFieldWritable,
     recordPick,
     renderRecordActions,
+    onOpenRowActions,
     openRow,
     openRowSplit,
     writePatch,
@@ -497,7 +499,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     const flat = parseTagFlatColumnKey(col.key)
     const tone = flat ? schemaTagTone(flat.packId) : undefined
     const headTip = columnHeadTip(col)
-    const interactive = Boolean(onOpenColMenu && col.key !== 'actions')
+    const interactive = Boolean(onOpenColMenu)
     const draggableCol = Boolean(onReorderColumns)
     const menuOpen = interactive && openColMenuKey === col.key
     const pin = resolvePinOf(col.key)
@@ -667,6 +669,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     hasKids: boolean,
     kidCount: number,
   ) {
+    const showMore = Boolean(onOpenRowActions && hasRowActionColumn(collectionPath, paintSchema ?? undefined))
     return (
       <RecordTitle
         row={row}
@@ -688,6 +691,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
         pick={recordPick(row)}
         onOpenSplit={() => openRowSplit(row)}
         onOpenRow={() => openRow(row)}
+        onOpenMore={showMore ? (anchor) => onOpenRowActions?.(row, anchor) : undefined}
         onWriteEmoji={(next) => void writePatch(row, { emoji: next })}
         toolsArmed
       />
@@ -784,6 +788,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
         })()
       : undefined
     const prefetchPath = prefetchPathForRow(row)
+    const showMore = Boolean(onOpenRowActions && hasRowActionColumn(collectionPath, paintSchema ?? undefined))
     return {
       kind: 'title',
       label,
@@ -798,6 +803,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
       ...(shareScope ? { shareScope } : {}),
       ...(shareRole ? { shareRole } : {}),
       openPickAttrs: recordPick(row),
+      showMore,
     }
   }
 
@@ -911,7 +917,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     return findPaintedRow?.(rowId) ?? items?.find((item) => String(item.id) === rowId)
   }
 
-  function onNativeTitleAction(rowId: string, action: NativeTitleAction, payload?: { emoji?: string }) {
+  function onNativeTitleAction(rowId: string, action: NativeTitleAction, payload?: { emoji?: string; anchor?: HTMLElement }) {
     const row = resolveRowById(rowId)
     if (!row) return
     if (action === 'open') {
@@ -920,6 +926,10 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     }
     if (action === 'split') {
       openRowSplit(row)
+      return
+    }
+    if (action === 'more') {
+      if (payload?.anchor) onOpenRowActions?.(row, payload.anchor)
       return
     }
     if (action === 'tree-toggle') {

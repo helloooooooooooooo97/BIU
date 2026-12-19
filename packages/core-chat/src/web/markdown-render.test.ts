@@ -74,4 +74,15 @@ describe('markdown-render', () => {
     expect(getCachedMarkdownHtml(closed)).toBeUndefined()
     expect(getCachedMarkdownHtml('```js\nconst n = 1\n```\n')).toBeTruthy()
   })
+
+  it('stabilizes unclosed inline bold, inline code, and strikethrough without flashing raw delimiters', () => {
+    expect(stabilizeStreamingMarkdown('这是 **重点')).toBe('这是 **重点**')
+    expect(stabilizeStreamingMarkdown('这是 **')).toBe('这是 ')
+    expect(stabilizeStreamingMarkdown('调用 `parseMarkdown')).toBe('调用 `parseMarkdown`')
+    expect(stabilizeStreamingMarkdown('调用 `')).toBe('调用 ')
+    expect(stabilizeStreamingMarkdown('旧逻辑 ~~废弃')).toBe('旧逻辑 ~~废弃~~')
+    expect(stabilizeStreamingMarkdown('**已闭合** 正常')).toBe('**已闭合** 正常')
+    expect(parseMarkdownLive('这是 **重点')).toContain('<strong>重点</strong>')
+    expect(parseMarkdownLive('调用 `foo')).toContain('<code>foo</code>')
+  })
 })

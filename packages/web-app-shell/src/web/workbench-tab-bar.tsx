@@ -1,12 +1,85 @@
-import { memo, useSyncExternalStore, type MouseEvent, type RefObject } from 'react'
+import { memo, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type RefObject } from 'react'
 import { useStore } from 'zustand'
 import { useT } from '@biu/public-i18n/react'
-import { HomeIcon, PlusIcon, Squares2X2Icon, XMarkIcon } from '@heroicons/react/16/solid'
+import { CommandLineIcon, HomeIcon, PlusIcon, Squares2X2Icon, XMarkIcon } from '@heroicons/react/16/solid'
 import './locales/index.ts'
+import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import { chromeIcon } from './chrome-icon.ts'
-import { getInspectorCaption, getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
+import {
+  getInspectorCaption,
+  getInspectorCaptionVersion,
+  reportInspectorCaption,
+  subscribeInspectorCaptions,
+} from './inspector-captions.ts'
 import { inspectorViewProps, slotTabId } from './inspector-panels.ts'
+
+function isRenameableTab(tabId: string): boolean {
+  return slotTabId(tabId) === 'terminal'
+}
+
+function TabInlineRenameInput({
+  tabId,
+  initialValue,
+  onCommit,
+  onCancel,
+}: {
+  tabId: string
+  initialValue: string
+  onCommit: (nextLabel: string) => void
+  onCancel: () => void
+}) {
+  const [draft, setDraft] = useState(initialValue)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const finishedRef = useRef(false)
+
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.focus()
+    el.select()
+  }, [])
+
+  const finishCommit = () => {
+    if (finishedRef.current) return
+    finishedRef.current = true
+    const trimmed = draft.trim()
+    if (trimmed) onCommit(trimmed)
+    else onCancel()
+  }
+
+  const finishCancel = () => {
+    if (finishedRef.current) return
+    finishedRef.current = true
+    onCancel()
+  }
+
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      className="inspector-tab-rename-input"
+      data-testid={`inspector-tab-rename-input-${tabId}`}
+      value={draft}
+      onClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onMouseDown={(event) => event.stopPropagation()}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={finishCommit}
+      onKeyDown={(event) => {
+        event.stopPropagation()
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          finishCommit()
+        } else if (event.key === 'Escape') {
+          event.preventDefault()
+          finishCancel()
+        }
+      }}
+    />
+  )
+}
 
 function setTabDragPayload(dt: DataTransfer | null | undefined, tabId: string) {
   if (!dt) return
@@ -68,9 +141,15 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
   onAddCatalogTab,
 }: WorkbenchTabBarProps) {
   const t = useT('shell')
+  const focusedLeafId = useStore(layoutStore, (s) => s.focusedLeafId)
+  const isLeafFocused = !splitActive || focusedLeafId === leaf.id
+  const wasLeafFocusedOnPointerDownRef = useRef<boolean | null>(null)
   const draggingTabId = useStore(layoutStore, (s) => s.draggingTabId)
   const dropIndicator = useStore(layoutStore, (s) =>
     s.dropIndicator?.leafId === leaf.id ? s.dropIndicator : null,
+  )
+  const renamingTabId = useStore(layoutStore, (s) =>
+    s.renamingTab?.leafId === leaf.id ? s.renamingTab.tabId : null,
   )
   const captionRev = useSyncExternalStore(subscribeInspectorCaptions, getInspectorCaptionVersion, () => 0)
 
@@ -99,6 +178,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
       canMoveSplit: leaf.opened.length >= 2,
       isSplit: splitActive,
       isPinned: targetPinned,
+      canRename: !targetPinned && isRenameableTab(targetTabId),
       canDuplicate:
         repeatable ||
         slotTabId(targetTabId) === WORKBENCH_CATALOG_TAB_ID ||
@@ -170,11 +250,36 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
         const itemCaption =
           captionRev >= 0 ? (getInspectorCaption(item.id) ?? getInspectorCaption(slotTabId(item.id))) : undefined
         const itemLabel = itemCaption?.label || item.label
+        const itemTitle = itemCaption?.subtitle ? `${itemLabel} · ${itemCaption.subtitle}` : itemLabel
         const isDragging = draggingTabId === item.id
         const dropPos = dropIndicator?.id === item.id ? dropIndicator.position : null
         const slotClass = `inspector-tab-drag-slot${isPinned ? ' is-pinned' : ''}${isDragging ? ' is-dragging' : ''}${
           dropPos === 'before' ? ' is-drop-before' : dropPos === 'after' ? ' is-drop-after' : ''
         }`
+        const isRenaming = !isPinned && renamingTabId === item.id
+        const canRenameItem = !isPinned && isRenameableTab(item.id)
+        const tabIconNode = itemCaption?.icon?.startsWith('acp:') ? (
+          <AcpCliIcon preset={itemCaption.icon.slice(4)} size={14} />
+        ) : itemCaption?.icon === 'terminal' ? (
+          <CommandLineIcon {...chromeIcon} />
+        ) : itemCaption?.emoji ? (
+          <RecordIconView value={itemCaption.emoji} className="fsdb-record-emoji" />
+        ) : item.Icon ? (
+          <item.Icon {...chromeIcon} />
+        ) : (
+          <Squares2X2Icon {...chromeIcon} />
+        )
+        const commitRename = (nextLabel: string) => {
+          layoutStore.getState().setRenamingTab(null)
+          reportInspectorCaption(item.id, {
+            ...itemCaption,
+            label: nextLabel,
+          })
+          emitAppEvent('biu:workbench-rename-tab', { paneId: item.id, label: nextLabel })
+        }
+        const cancelRename = () => {
+          layoutStore.getState().setRenamingTab(null)
+        }
         const openContextMenu = (event: MouseEvent) => openMenuForTab(event, item.id, Boolean(item.repeatable))
         const content = Tab ? (
           (() => {
@@ -196,7 +301,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
             role="tab"
             aria-selected={active}
             aria-label={isPinned ? itemLabel : undefined}
-            title={itemLabel}
+            title={itemTitle}
             className={`inspector-tab${active ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}`}
             data-testid={`inspector-tab-${item.id}`}
             data-pinned={isPinned ? 'true' : undefined}
@@ -204,17 +309,50 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
             <button
               type="button"
               className="inspector-tab-main"
-              onClick={() => layoutStore.getState().setTabInLeaf(leaf.id, item.id)}
+              onPointerDown={() => {
+                wasLeafFocusedOnPointerDownRef.current = !splitActive || layoutStore.getState().focusedLeafId === leaf.id
+              }}
+              onPointerCancel={() => {
+                wasLeafFocusedOnPointerDownRef.current = null
+              }}
+              onClick={() => {
+                const focusedBeforeClick = wasLeafFocusedOnPointerDownRef.current ?? isLeafFocused
+                wasLeafFocusedOnPointerDownRef.current = null
+                if (active && focusedBeforeClick && canRenameItem && !isRenaming) {
+                  layoutStore.getState().setRenamingTab({ leafId: leaf.id, tabId: item.id })
+                  return
+                }
+                layoutStore.getState().setTabInLeaf(leaf.id, item.id)
+              }}
+              onDoubleClick={
+                canRenameItem
+                  ? (event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      layoutStore.getState().setRenamingTab({ leafId: leaf.id, tabId: item.id })
+                    }
+                  : undefined
+              }
             >
               <span className="inspector-tab-indicator" aria-hidden />
-              {itemCaption?.emoji ? (
-                <RecordIconView value={itemCaption.emoji} className="fsdb-record-emoji" />
-              ) : item.Icon ? (
-                <item.Icon {...chromeIcon} />
+              {!isPinned && itemCaption?.statusDot ? (
+                <span
+                  className={`inspector-tab-status-dot is-${itemCaption.statusDot}`}
+                  data-testid={`inspector-tab-status-${item.id}`}
+                  aria-hidden
+                />
+              ) : null}
+              {tabIconNode}
+              {isPinned ? null : isRenaming ? (
+                <TabInlineRenameInput
+                  tabId={item.id}
+                  initialValue={itemLabel}
+                  onCommit={commitRename}
+                  onCancel={cancelRename}
+                />
               ) : (
-                <Squares2X2Icon {...chromeIcon} />
+                <span className="inspector-tab-label">{itemLabel}</span>
               )}
-              {isPinned ? null : <span className="inspector-tab-label">{itemLabel}</span>}
             </button>
             {isPinned ? null : (
               <span className="inspector-crumb-actions">
@@ -254,6 +392,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
                 }
               }}
               onDragStart={(event) => {
+                wasLeafFocusedOnPointerDownRef.current = null
                 layoutStore.getState().setDraggingTabId(item.id)
                 setTabDragPayload(event.dataTransfer, item.id)
               }}

@@ -379,3 +379,80 @@ test('rebuildHealedEvents returns null when log is already healthy', () => {
     null,
   )
 })
+
+test('rebuildHealedEvents & deriveMessages deduplicate duplicate tool_call_id and sanitize non-identifier names', () => {
+  const events = [
+    ev({ type: 'turn/start', turn: 1, seq: 0 }),
+    ev({ type: 'user/message', text: '讲解一下这些是什么？', kind: 'wake', seq: 1 }),
+    ev({
+      type: 'assistant/message',
+      text: '结果如下',
+      tool_calls: [
+        { id: 'call_00_dup', name: 'Terminal', arguments: '{}' },
+        { id: 'call_00_dup', name: '`ls /Users/a97/Documents/ChatGPT/cordis-web`', arguments: '{"cmd":"ls"}' },
+        { id: 'call_01_ok', name: 'Read File', arguments: '{}' },
+      ],
+      seq: 2,
+    }),
+    ev({ type: 'tool/result', id: 'call_00_dup', name: 'Terminal', ok: false, detail: INTERRUPTED_TOOL_DETAIL, seq: 3 }),
+    ev({ type: 'tool/result', id: 'call_00_dup', name: 'Terminal', ok: false, detail: INTERRUPTED_TOOL_DETAIL, seq: 4 }),
+    ev({ type: 'tool/result', id: 'call_01_ok', name: 'Read File', ok: false, detail: INTERRUPTED_TOOL_DETAIL, seq: 5 }),
+    ev({ type: 'turn/end', turn: 1, reason: 'complete', seq: 6 }),
+    ev({ type: 'user/message', text: '你好吗？', kind: 'wake', seq: 7 }),
+  ]
+
+  // deriveMessages immediately produces unique tool_call_ids and valid API function names even before healing
+  const derivedBefore = deriveMessages(events)
+  const assistantBefore = derivedBefore.find((m) => m.role === 'assistant' && m.tool_calls?.length)
+  assert.deepEqual(
+    assistantBefore?.tool_calls?.map((c) => c.id),
+    ['call_00_dup', 'call_01_ok'],
+  )
+  assert.ok(assistantBefore?.tool_calls?.every((c) => /^[a-zA-Z0-9_-]{1,64}$/.test(c.function.name)))
+  const toolMessagesBefore = derivedBefore.filter((m) => m.role === 'tool')
+  assert.deepEqual(
+    toolMessagesBefore.map((m) => m.tool_call_id),
+    ['call_00_dup', 'call_01_ok'],
+  )
+
+  // rebuildHealedEvents rewrites the persisted log cleanly with unique tool_calls and unique tool/results
+  const rebuilt = rebuildHealedEvents(events, 99)
+  assert.ok(rebuilt)
+  const assistantEv = rebuilt!.find((e) => e.type === 'assistant/message')
+  assert.equal(assistantEv?.type, 'assistant/message')
+  if (assistantEv?.type === 'assistant/message') {
+    assert.deepEqual(
+      assistantEv.tool_calls?.map((c) => c.id),
+      ['call_00_dup', 'call_01_ok'],
+    )
+    assert.equal(assistantEv.tool_calls?.[0]?.arguments, '{"cmd":"ls"}')
+  }
+  const resultEvs = rebuilt!.filter((e) => e.type === 'tool/result')
+  assert.deepEqual(
+    resultEvs.map((e) => (e.type === 'tool/result' ? e.id : '')),
+    ['call_00_dup', 'call_01_ok'],
+  )
+  // Second pass sees a completely healthy log
+  assert.equal(rebuildHealedEvents(rebuilt!, 100), null)
+})
+
+test('rebuildHealedEvents preserves standalone ACP tool/call + tool/result before final assistant/message', () => {
+  const events = [
+    ev({ type: 'turn/start', turn: 1, seq: 0 }),
+    ev({ type: 'user/message', text: 'check repo', kind: 'wake', seq: 1 }),
+    ev({ type: 'step/start', turn: 1, step: 0, seq: 2 }),
+    ev({ type: 'tool/call', id: 'acp_1', name: 'Terminal', arguments: '{"cmd":"ls"}', seq: 3 }),
+    ev({ type: 'tool/result', id: 'acp_1', name: 'Terminal', ok: true, detail: 'README.md', seq: 4 }),
+    ev({ type: 'assistant/message', text: 'Done!', seq: 5 }),
+    ev({ type: 'step/end', turn: 1, step: 0, seq: 6 }),
+    ev({ type: 'turn/end', turn: 1, reason: 'complete', seq: 7 }),
+  ]
+
+  assert.equal(rebuildHealedEvents(events, 99), null)
+  const derived = deriveMessages(events)
+  assert.deepEqual(
+    derived.map((m) => m.role),
+    ['user', 'assistant'],
+  )
+  assert.equal(derived[1]?.content, 'Done!')
+})

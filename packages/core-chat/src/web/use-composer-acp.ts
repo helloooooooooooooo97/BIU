@@ -849,6 +849,15 @@ export function useComposerAcp(opts: {
   }
 
   async function selectAcpPreset(preset: ComposerAcpPreset): Promise<boolean> {
+    const cur = activeAcpRef.current ?? activeAcp
+    if (
+      isAcp &&
+      cur &&
+      cur.command.trim() === preset.command.trim() &&
+      JSON.stringify(cur.args ?? []) === JSON.stringify(preset.args)
+    ) {
+      return true
+    }
     let targetId = agentId
     if (!targetId) {
       if (acpBusy) return false

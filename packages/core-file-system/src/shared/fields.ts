@@ -209,6 +209,15 @@ export function pinActionColumn(schema: CollectionSchema | undefined, keys: stri
   return ['actions', ...withLabel]
 }
 
+/** 规范化用户可见列：始终保留标题列；集合不支持动作列时移除 actions，否则尊重用户的显隐选择。 */
+export function normalizeVisibleColumns(
+  schema: CollectionSchema | undefined,
+  keys: string[],
+  allowActions: boolean,
+): string[] {
+  return pinLabelColumn(schema, allowActions ? keys : keys.filter((key) => key !== 'actions'))
+}
+
 export function defaultColumnKeys(schema: CollectionSchema | undefined, allKeys: string[]): string[] {
   const listed = schema?.columns?.filter((key) => allKeys.includes(key)) ?? []
   const parent = declaredParentField(schema)
