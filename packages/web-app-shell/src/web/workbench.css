@@ -551,7 +551,7 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
 .inspector-pane-tools {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 6px;
   flex-shrink: 0;
   margin-left: auto;
 }
@@ -954,7 +954,7 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
   display: flex;
   flex: none;
   align-items: center;
-  gap: 2px;
+  gap: 6px;
 }
 
 .inspector-head-tools:empty {
