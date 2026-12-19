@@ -112,7 +112,7 @@ test('pluginsChrome.detailTabs declares the top-level versions tab', () => {
   assert.equal(label, '版本记录')
   assert.equal(versionsTab.when?.({ id: 'demo' }), true)
   assert.equal(versionsTab.when?.({ id: '  ' }), false)
-  assert.equal(versionsTab.when?.({}), false)
+  assert.equal(versionsTab.when?.({ id: '' }), false)
 })
 
 test('PluginVersionsTabPanel waits until active, fetches versions, and renders releases, snapshots, and actions', async () => {
