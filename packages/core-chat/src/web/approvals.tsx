@@ -1,5 +1,6 @@
 import './chat-dock.css'
 import { apiFetch } from '@biu/web-client/api-client'
+import { emitAppEvent } from '@biu/web-client/app-events'
 import { runWithFinally } from '@biu/web-client/async-utils'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import {
@@ -23,6 +24,7 @@ import {
   toggleOverlayThread,
 } from '@biu/web-app-shell/chat-overlay'
 import { SessionProjectPanel } from './project-panel.tsx'
+import { biuCliCommand } from './composer-model-menu.tsx'
 import { getChatConfig } from './chat-config.ts'
 import { useT } from '@biu/public-i18n/react'
 import { CHAT_I18N_NS } from './locales/index.ts'
@@ -145,6 +147,11 @@ export function ApprovalsRail(props: SlotProps) {
   const sessionSource = sessionView ?? useSessionView
   const approvals = useSessionViewValue(sessionSource, (state) => state.approvals)
   const approvalMode = useSessionViewValue(sessionSource, (state) => state.approvalMode)
+  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
+  const activeSession = useSessionViewValue(
+    sessionSource,
+    (state) => state.sessions.find((item) => item.id === state.agentId) ?? null,
+  )
   const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
   const overlayThread = useSyncExternalStore(subscribeOverlayThread, getOverlayThread, () => false)
   const [agentMode, setAgentMode] = useState<AgentMode>('standard')
@@ -173,6 +180,30 @@ export function ApprovalsRail(props: SlotProps) {
       },
       () => setModeBusy(false),
     )
+  }
+
+  function handleOpenInTerminal() {
+    const cwd = activeSession?.project?.path?.trim() || undefined
+    const resolvedAgentId = agentId?.trim() || undefined
+    const activeAcp = activeSession?.runtime === 'acp' ? activeSession.acp : undefined
+    const acpCliId = activeAcp?.preset?.trim() || activeAcp?.command?.trim() || ''
+    if (activeAcp && acpCliId) {
+      emitAppEvent('biu:open-terminal-tab', {
+        cliId: acpCliId,
+        mode: 'interactive',
+        cwd,
+        ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
+      })
+      return
+    }
+    emitAppEvent('biu:open-terminal-tab', {
+      cliId: 'biu',
+      mode: 'interactive',
+      cwd,
+      title: t('modelMenu.nativeAgentLabel'),
+      initialCommand: biuCliCommand(resolvedAgentId),
+      ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
+    })
   }
 
   return (
@@ -235,6 +266,16 @@ export function ApprovalsRail(props: SlotProps) {
         <div className="chat-dock-toolbar-start flex min-w-0 flex-1 items-center gap-1">
           <SessionProjectPanel {...props} />
           {typeof props.renderSlot === 'function' ? props.renderSlot('header-tools') : null}
+          <button
+            type="button"
+            className="dock-icon-btn"
+            data-testid="dock-open-terminal"
+            aria-label={t('modelMenu.openInTerminal')}
+            data-dock-tip={t('modelMenu.openInTerminal')}
+            onClick={handleOpenInTerminal}
+          >
+            <CommandLineIcon className="size-4" aria-hidden />
+          </button>
         </div>
         <div className="chat-dock-toolbar-end flex min-w-0 flex-1 items-center justify-end gap-1">
           {overlayOpen ? (
