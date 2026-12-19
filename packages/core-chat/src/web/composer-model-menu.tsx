@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
-import { ChevronRightIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
+import { ChevronRightIcon, MagnifyingGlassIcon, SparklesIcon } from '@heroicons/react/16/solid'
 import {
   inferModelCapabilities,
   localizeEndpointLabel,
@@ -83,6 +83,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   acpModelsLoading?: boolean
   approvalMode?: ApprovalMode
   onSelectAcp?: (preset: ComposerAcpPreset) => void
+  onSelectNative?: () => void
   onSelectAcpModel?: (modelId: string) => void
   onSelectAcpConfigOption?: (configId: string, value: string) => void
   onToggleApprovalMode?: () => void
@@ -104,6 +105,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     acpModelsLoading = false,
     approvalMode = 'auto',
     onSelectAcp,
+    onSelectNative,
     onSelectAcpModel,
     onSelectAcpConfigOption,
     onToggleApprovalMode,
@@ -325,6 +327,32 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         style={flyoutStyle}
       >
         <div className="composer-model-flyout-list">
+          {onSelectNative ? (
+            <div className="composer-model-group">
+              <div className="composer-model-group-label">{t('modelMenu.nativeAgentGroup')}</div>
+              <button
+                type="button"
+                role="option"
+                aria-selected={!isAcp}
+                disabled={disabled}
+                data-testid="composer-acp-option-native"
+                className={`composer-model-item${!isAcp ? ' is-active' : ''}`}
+                onClick={() => {
+                  setInstallHint(null)
+                  onSelectNative()
+                }}
+              >
+                <SparklesIcon className="size-3.5 shrink-0 opacity-85" aria-hidden />
+                <span className="composer-model-item-main">
+                  <span className="composer-model-item-label">{t('modelMenu.nativeAgentLabel')}</span>
+                  <span className="composer-model-item-tag inline-flex items-center gap-1">
+                    <span className="composer-acp-dot is-ready" aria-hidden />
+                    <span>{t('modelMenu.nativeAgentTag')}</span>
+                  </span>
+                </span>
+              </button>
+            </div>
+          ) : null}
           <div className="composer-model-group">
             <div className="composer-model-group-label">{t('modelMenu.localCliGroup')}</div>
             {acpPresets.map((preset) => renderPresetRow(preset, 'composer-acp-option'))}

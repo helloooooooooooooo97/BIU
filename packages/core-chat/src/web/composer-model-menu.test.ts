@@ -733,3 +733,48 @@ test('useComposerAcp serves built-in preset fallback catalog when CLI does not r
   })
   assert.ok(result.current.acpModels?.availableModels.some((m) => m.modelId === 'gemini-2.5-flash'))
 })
+
+test('ComposerModelMenu shows BIU built-in agent option inside runtime flyout and switches back from ACP in 1 click', () => {
+  const models: ComposerModelOption[] = [
+    { id: 'deepseek:deepseek-v4', label: 'DeepSeek V4', provider: 'deepseek', endpointId: 'deepseek', model: 'deepseek-v4' },
+  ]
+  const presets = [
+    {
+      id: 'agy',
+      label: 'Antigravity CLI',
+      shortLabel: 'Antigravity',
+      command: 'agy',
+      args: ['acp'],
+      commandLine: 'agy acp',
+      note: 'Antigravity',
+      available: true,
+      installedNative: true,
+    },
+  ]
+  let switchedNative = 0
+  render(
+    createElement(ComposerModelMenu, {
+      models,
+      current: models[0],
+      endpointLabels: { deepseek: 'DeepSeek' },
+      mode: { thinking: 'enabled', speed: 'slow', effort: 'high', context: '200k' },
+      capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
+      acpSupported: true,
+      acpPresets: presets,
+      activeAcp: { preset: 'agy', command: 'agy', args: ['acp'] },
+      onSelect: () => {},
+      onMode: () => {},
+      onAddModels: () => {},
+      onSelectAcp: () => {},
+      onSelectNative: () => {
+        switchedNative += 1
+      },
+    }),
+  )
+
+  fireEvent.click(screen.getByTestId('composer-acp-row'))
+  const nativeBtn = screen.getByTestId('composer-acp-option-native')
+  assert.equal(nativeBtn.getAttribute('aria-selected'), 'false')
+  fireEvent.click(nativeBtn)
+  assert.equal(switchedNative, 1)
+})

@@ -646,11 +646,12 @@ export function useComposerAcp(opts: {
     const optOpts = JSON.stringify(optimistic.acp?.configOptions ?? {})
     if (
       serverRuntime === optimistic.runtime &&
-      serverPreset === optPreset &&
-      serverCmd === optCmd &&
-      serverArgs === optArgs &&
-      serverModel === optModel &&
-      serverOpts === optOpts
+      (optimistic.runtime === 'native' ||
+        (serverPreset === optPreset &&
+          serverCmd === optCmd &&
+          serverArgs === optArgs &&
+          serverModel === optModel &&
+          serverOpts === optOpts))
     ) {
       setOptimistic(null)
     }
