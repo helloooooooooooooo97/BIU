@@ -95,7 +95,7 @@ export const enUS = {
   'composer.clear': 'Clear',
   'composer.clearGoal': 'Clear Goal',
   'composer.steer': 'Send now (inject at next step)',
-  'composer.steerPending': 'Queued for next step injection',
+  'composer.steerPending': 'Queued for next step (click again to send now)',
   'composer.steerModeOn': 'Steer: message is injected at the next step without interrupting (click to queue instead)',
   'composer.queueModeOn': 'Queue: send after the current turn ends (click to steer instead)',
   'composer.inboxKindSteer': 'Steer',

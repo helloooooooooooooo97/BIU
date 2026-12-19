@@ -336,6 +336,54 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
     })
   })
 
+  it('TagCollectBoard collapses tabs into a single dropdown popover trigger on narrow containers', async () => {
+    const origGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect
+    HTMLElement.prototype.getBoundingClientRect = function mockRect(this: HTMLElement) {
+      if (this.classList.contains('fsdb-tag-board-tabs')) {
+        return {
+          width: 260,
+          height: 36,
+          top: 0,
+          left: 0,
+          right: 260,
+          bottom: 36,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect
+      }
+      return origGetBoundingClientRect.call(this)
+    }
+    try {
+      const view = render(
+        <TagCollectBoard record={{ id: 'tag-narrow', title: '新媒体运营', fieldCount: 16, stampCount: 31 }}>
+          <div data-testid="narrow-detail-body">detail body</div>
+        </TagCollectBoard>,
+      )
+
+      const trigger = await waitFor(() => view.getByTestId('fsdb-tag-tab-dropdown'))
+      assert.ok(trigger.textContent?.includes('详情'))
+      assert.equal(view.queryByTestId('fsdb-tag-tab-fields'), null)
+      assert.equal(view.queryByTestId('fsdb-tag-tab-menu'), null)
+
+      fireEvent.click(trigger)
+      const menu = view.getByTestId('fsdb-tag-tab-menu')
+      assert.ok(menu)
+      assert.ok(view.getByTestId('fsdb-tag-tab-menu-fields').textContent?.includes('属性'))
+      assert.ok(view.getByTestId('fsdb-tag-tab-menu-collect').textContent?.includes('已应用'))
+      assert.ok(view.getByTestId('fsdb-tag-tab-menu-mentions').textContent?.includes('被提及'))
+
+      fireEvent.click(view.getByTestId('fsdb-tag-tab-menu-fields'))
+      await waitFor(() => {
+        assert.equal(view.queryByTestId('fsdb-tag-tab-menu'), null)
+        assert.ok(view.getByTestId('fsdb-tag-tab-dropdown').textContent?.includes('属性'))
+        assert.ok(view.getByTestId('fsdb-tag-fields-panel'))
+      })
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = origGetBoundingClientRect
+    }
+  })
+
   it('TagMentionsTable renders mentions as a database table grouped by source page and opens source record on row click', async () => {
     const opened: Array<{ id: string; collection?: string }> = []
     const view = render(

@@ -268,26 +268,44 @@ export class AgentsService extends Service {
   }
 
   /**
-   * 真·步间 Steer：把排队中的指定项（或全部项）提升为 `steer`，不 abort 当前回合。
-   * - 运行中：当前工具步结束、下一次 LLM 调用前由 `drainMidTurn` 无损注入；若恰巧已无下一步，本轮收尾后会自动续跑。
-   * - 已空闲：立刻启动消费队列，不会把消息搁浅在收件箱。
+   * 排队项立即发送 / 真·步间 Steer：
+   * - 运行中（native）且尚未 steer：提升为 `steer`，当前工具步结束、下一次 LLM 调用前由 `drainMidTurn` 无损注入，不 abort 当前回合；
+   * - 已空闲 / ACP 引擎（无步间 `drainMidTurn` 钩子） / 已经是 `steer` 再次触发：直接置顶为 `wake` 并立即 `flush` 消费，绝不搁浅在队列里。
    */
   steerInbox(agentId: string, itemId?: string) {
     const live = this.lives.get(agentId)
     if (!live || live.disposed || live.inbox.length === 0) return false
+    const isAcpRuntime = this.ctx.sessions.peek(agentId)?.config?.runtime === 'acp'
     if (itemId) {
-      const target = live.inbox.find((row) => (row.id ?? '') === itemId)
-      if (!target) return false
-      target.kind = 'steer'
-    } else {
-      for (const row of live.inbox) {
-        row.kind = 'steer'
+      const idx = live.inbox.findIndex((row) => (row.id ?? '') === itemId)
+      if (idx < 0) return false
+      const target = live.inbox[idx]!
+      const shouldFlushNow = !live.running || isAcpRuntime || target.kind === 'steer'
+      if (shouldFlushNow) {
+        if (idx > 0) {
+          live.inbox.splice(idx, 1)
+          live.inbox.unshift(target)
+        }
+        target.kind = 'wake'
+        this.emitInbox(agentId)
+        void live.handle.flush({ wait: false }).catch(() => undefined)
+        return true
       }
+      target.kind = 'steer'
+      this.emitInbox(agentId)
+      return true
+    }
+    const allSteering = live.inbox.every((row) => row.kind === 'steer')
+    if (!live.running || isAcpRuntime || allSteering) {
+      live.inbox[0]!.kind = 'wake'
+      this.emitInbox(agentId)
+      void live.handle.flush({ wait: false }).catch(() => undefined)
+      return true
+    }
+    for (const row of live.inbox) {
+      row.kind = 'steer'
     }
     this.emitInbox(agentId)
-    if (!live.running) {
-      void live.handle.flush({ wait: false }).catch(() => undefined)
-    }
     return true
   }
 
@@ -478,11 +496,17 @@ export class AgentsService extends Service {
               live.inbox.length = 0
               return
             }
-            if (live.restartWhenIdle) {
-              live.restartWhenIdle = false
-              if (live.inbox.some((item) => item.kind === 'wake')) startKick(false)
+            const shouldRestart = live.restartWhenIdle
+            live.restartWhenIdle = false
+            if (shouldRestart && live.inbox.some((item) => item.kind === 'wake')) {
+              startKick(false)
             } else if (!live.abort.signal.aborted && promoteStrandedSteer(live.inbox)) {
-              // 回合尾声才到的 steer 没人在步间领走：升级成 wake 立刻续跑，避免卡在 inbox。
+              // 回合尾声才到的 steer（或由 wake 升级来的 steer）没人在步间领走：升级成 wake 立刻续跑，避免卡在 inbox。
+              this.emitInbox(id)
+              startKick(false)
+            } else if (shouldRestart && !live.abort.signal.aborted && live.inbox.length > 0) {
+              // 原 wake 被删/改写但仍有残留排队项时，把首项升级为 wake 续跑，避免队列搁浅。
+              live.inbox[0]!.kind = 'wake'
               this.emitInbox(id)
               startKick(false)
             } else if (live.inbox.length === 0 && this.lives.size > maxLiveAgents()) {

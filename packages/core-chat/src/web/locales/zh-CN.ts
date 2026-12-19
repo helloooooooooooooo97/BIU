@@ -95,7 +95,7 @@ export const zhCN = {
   'composer.clear': '清除',
   'composer.clearGoal': '清除 Goal',
   'composer.steer': '立即发送（下一步无损注入）',
-  'composer.steerPending': '已安排在下一步注入',
+  'composer.steerPending': '已安排在下一步注入（再次点击可立即发送）',
   'composer.steerModeOn': '步间纠偏：消息在下一步注入，不中断当前回合（点击改为排队）',
   'composer.queueModeOn': '排队：等当前回合结束后再发送（点击改为步间纠偏）',
   'composer.inboxKindSteer': '纠偏',

@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   AtSymbolIcon,
+  CheckIcon,
+  ChevronDownIcon,
   DocumentTextIcon,
   ListBulletIcon,
   RectangleStackIcon,
@@ -74,6 +76,10 @@ export function TagCollectBoard({
   const hasDetail = children !== undefined && children !== null
   const lockedFilters = useMemo(() => ({ tag: tagId }), [tagId])
   const [tab, setTab] = useState<TagBoardTab>(() => (hasDetail ? 'detail' : 'fields'))
+  const [compactTabs, setCompactTabs] = useState(false)
+  const [tabMenuOpen, setTabMenuOpen] = useState(false)
+  const tabsWrapRef = useRef<HTMLDivElement | null>(null)
+  const tabMenuWrapRef = useRef<HTMLDivElement | null>(null)
   const [focusTarget, setFocusTarget] = useState<{ key: string; seq: number } | null>(null)
   const [catalog, setCatalog] = useState(() => loadTags())
   const [tables, setTables] = useState<CollectionInfo[]>(() => filterCollectTables(peekRootCollections() ?? []))
@@ -128,6 +134,52 @@ export function TagCollectBoard({
     }
   }, [activeTab])
 
+  const tabCount = hasDetail ? 4 : 3
+  const compactThreshold = tabCount * 92
+
+  useEffect(() => {
+    const el = tabsWrapRef.current
+    if (!el) return
+    const update = (width: number) => {
+      if (!(width > 0)) return
+      setCompactTabs((prev) => {
+        const next = width < compactThreshold
+        return prev === next ? prev : next
+      })
+    }
+    update(el.getBoundingClientRect().width)
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? el.getBoundingClientRect().width
+      update(width)
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [compactThreshold])
+
+  useEffect(() => {
+    if (!compactTabs) setTabMenuOpen(false)
+  }, [compactTabs])
+
+  useEffect(() => {
+    if (!tabMenuOpen) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (tabMenuWrapRef.current && event.target instanceof Node && tabMenuWrapRef.current.contains(event.target)) {
+        return
+      }
+      setTabMenuOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setTabMenuOpen(false)
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [tabMenuOpen])
+
   if (!isRealTag) return hasDetail ? <>{children}</> : null
 
   const liveTag = catalog.find((item) => item.id === tagId)
@@ -137,66 +189,101 @@ export function TagCollectBoard({
   const stampCount = Number(record.stampCount ?? 0) || 0
   const mentionsCount = backlinks.counts.mentions
 
+  const tabItems: Array<{
+    id: TagBoardTab
+    label: string
+    Icon: typeof DocumentTextIcon
+    count?: number
+  }> = [
+    ...(hasDetail ? [{ id: 'detail' as const, label: t('tag.collect.tabDetail'), Icon: DocumentTextIcon }] : []),
+    { id: 'fields', label: t('tag.collect.tabFields'), Icon: ListBulletIcon, count: fieldCount },
+    { id: 'collect', label: t('tag.collect.tabReferences'), Icon: RectangleStackIcon, count: stampCount },
+    { id: 'mentions', label: t('tag.collect.tabMentions'), Icon: AtSymbolIcon, count: mentionsCount },
+  ]
+  const activeTabItem = tabItems.find((item) => item.id === activeTab) ?? tabItems[0]!
+
   const tabsBar = (
     <div className="fsdb-tag-board-tabs-wrap">
-      <div className="fsdb-tag-board-tabs" role="tablist" aria-label={t('tag.collect.tabsAria')}>
-        {hasDetail ? (
-          <button
-            type="button"
-            role="tab"
-            id="fsdb-tag-tab-detail"
-            aria-selected={activeTab === 'detail'}
-            aria-controls="fsdb-tag-panel-detail"
-            className={`fsdb-tag-board-tab${activeTab === 'detail' ? ' is-on' : ''}`}
-            data-testid="fsdb-tag-tab-detail"
-            onClick={() => setTab('detail')}
-          >
-            <DocumentTextIcon aria-hidden className="size-3.5" />
-            <span>{t('tag.collect.tabDetail')}</span>
-          </button>
-        ) : null}
-        <button
-          type="button"
-          role="tab"
-          id="fsdb-tag-tab-fields"
-          aria-selected={activeTab === 'fields'}
-          aria-controls="fsdb-tag-panel-fields"
-          className={`fsdb-tag-board-tab${activeTab === 'fields' ? ' is-on' : ''}`}
-          data-testid="fsdb-tag-tab-fields"
-          onClick={() => setTab('fields')}
-        >
-          <ListBulletIcon aria-hidden className="size-3.5" />
-          <span>{t('tag.collect.tabFields')}</span>
-          <span className="fsdb-tag-board-tab-count">{fieldCount}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="fsdb-tag-tab-collect"
-          aria-selected={activeTab === 'collect'}
-          aria-controls="fsdb-tag-panel-collect"
-          className={`fsdb-tag-board-tab${activeTab === 'collect' ? ' is-on' : ''}`}
-          data-testid="fsdb-tag-tab-collect"
-          onClick={() => setTab('collect')}
-        >
-          <RectangleStackIcon aria-hidden className="size-3.5" />
-          <span>{t('tag.collect.tabReferences')}</span>
-          <span className="fsdb-tag-board-tab-count">{stampCount}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="fsdb-tag-tab-mentions"
-          aria-selected={activeTab === 'mentions'}
-          aria-controls="fsdb-tag-panel-mentions"
-          className={`fsdb-tag-board-tab${activeTab === 'mentions' ? ' is-on' : ''}`}
-          data-testid="fsdb-tag-tab-mentions"
-          onClick={() => setTab('mentions')}
-        >
-          <AtSymbolIcon aria-hidden className="size-3.5" />
-          <span>{t('tag.collect.tabMentions')}</span>
-          <span className="fsdb-tag-board-tab-count">{mentionsCount}</span>
-        </button>
+      <div
+        ref={tabsWrapRef}
+        className={`fsdb-tag-board-tabs${compactTabs ? ' is-compact' : ''}`}
+        role={compactTabs ? undefined : 'tablist'}
+        aria-label={t('tag.collect.tabsAria')}
+      >
+        {compactTabs ? (
+          <div ref={tabMenuWrapRef} className="fsdb-tag-board-dd-wrap">
+            <button
+              type="button"
+              id={`fsdb-tag-tab-${activeTabItem.id}`}
+              className={`fsdb-tag-board-tab is-on fsdb-tag-board-dd-trigger${tabMenuOpen ? ' is-open' : ''}`}
+              aria-haspopup="menu"
+              aria-expanded={tabMenuOpen}
+              aria-label={t('tag.collect.tabsAria')}
+              data-testid="fsdb-tag-tab-dropdown"
+              onClick={() => setTabMenuOpen((prev) => !prev)}
+            >
+              <activeTabItem.Icon aria-hidden className="size-3.5" />
+              <span>{activeTabItem.label}</span>
+              {activeTabItem.count !== undefined ? (
+                <span className="fsdb-tag-board-tab-count">{activeTabItem.count}</span>
+              ) : null}
+              <ChevronDownIcon aria-hidden className="size-3.5 fsdb-tag-board-dd-caret" />
+            </button>
+            {tabMenuOpen ? (
+              <div
+                className="fsdb-tag-board-dd-menu"
+                role="menu"
+                aria-label={t('tag.collect.tabsAria')}
+                data-testid="fsdb-tag-tab-menu"
+              >
+                {tabItems.map((item) => {
+                  const selected = item.id === activeTab
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      className={`fsdb-tag-board-dd-item${selected ? ' is-on' : ''}`}
+                      data-testid={`fsdb-tag-tab-menu-${item.id}`}
+                      onClick={() => {
+                        setTab(item.id)
+                        setTabMenuOpen(false)
+                      }}
+                    >
+                      <item.Icon aria-hidden className="fsdb-tag-board-dd-icon" />
+                      <span className="fsdb-tag-board-dd-label">{item.label}</span>
+                      {item.count !== undefined ? (
+                        <span className="fsdb-tag-board-tab-count">{item.count}</span>
+                      ) : null}
+                      {selected ? <CheckIcon aria-hidden className="fsdb-tag-board-dd-check" /> : null}
+                    </button>
+                  )
+                })}
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          tabItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              id={`fsdb-tag-tab-${item.id}`}
+              aria-selected={activeTab === item.id}
+              aria-controls={`fsdb-tag-panel-${item.id}`}
+              className={`fsdb-tag-board-tab${activeTab === item.id ? ' is-on' : ''}`}
+              data-testid={`fsdb-tag-tab-${item.id}`}
+              onClick={() => setTab(item.id)}
+            >
+              <item.Icon aria-hidden className="size-3.5" />
+              <span>{item.label}</span>
+              {item.count !== undefined ? (
+                <span className="fsdb-tag-board-tab-count">{item.count}</span>
+              ) : null}
+            </button>
+          ))
+        )}
       </div>
     </div>
   )
