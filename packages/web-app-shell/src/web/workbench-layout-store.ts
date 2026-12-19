@@ -187,7 +187,6 @@ interface WorkbenchLayoutState {
   dropIndicator: WorkbenchTabDropIndicator | null
   stageDropTarget: WorkbenchStageDropTarget | null
   tabContextMenu: TabContextMenuState | null
-  renamingTab: { leafId: string; tabId: string } | null
 
   /** 注册统一提交回调（持久化 + 事件广播），避免宿主为每个 action 手写重复 wrapper */
   setCommitListener: (listener: WorkbenchCommitListener | null) => void
@@ -241,7 +240,6 @@ interface WorkbenchLayoutState {
   setDropIndicator: (next: WorkbenchTabDropIndicator | null) => void
   setStageDropTarget: (next: WorkbenchStageDropTarget | null) => void
   setTabContextMenu: (menu: TabContextMenuState | null) => void
-  setRenamingTab: (target: { leafId: string; tabId: string } | null) => void
   clearTabDrag: () => void
 }
 
@@ -358,7 +356,6 @@ export function createWorkbenchLayoutStore(initial?: {
       dropIndicator: null,
       stageDropTarget: null,
       tabContextMenu: null,
-      renamingTab: null,
 
       setCommitListener(listener) {
         commitListener = listener
@@ -616,9 +613,6 @@ export function createWorkbenchLayoutStore(initial?: {
       },
       setTabContextMenu(tabContextMenu) {
         set({ tabContextMenu })
-      },
-      setRenamingTab(renamingTab) {
-        set({ renamingTab })
       },
       clearTabDrag,
     }

@@ -7,7 +7,6 @@ import * as slots from '@biu/web-slots'
 import type { SlotsService } from '@biu/web-slots'
 import type { SessionInspectorBind } from '@biu/types/session'
 import { flushDeferredStorageWrites } from '@biu/web-client/client-storage'
-import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { Workbench } from './workbench.tsx'
 import { writeLocalWorkbenchBind, writeStoredSplitTree } from './workbench-layout-store.ts'
 import type { SplitNode } from './workbench-split-tree.ts'
@@ -539,68 +538,4 @@ test('Workbench /w/default/directory refresh focuses existing bottom-right direc
   expect(view.getByTestId('inspector-split-leaf-leaf-tl').querySelector('[data-testid^="inspector-directory"]')).toBeNull()
   expect(view.getByTestId('inspector-split-leaf-leaf-br').querySelector('[data-testid="inspector-directory"]')).not.toBeNull()
   expect(view.container.querySelectorAll('[data-testid^="inspector-tab-slot-directory"]').length).toBe(1)
-})
-
-test('Workbench supports terminal tab inline rename on double-click and quick new-terminal button', async () => {
-  const ctx = new Context()
-  await ctx.plugin(slots)
-  ctx.slots.fill('root', () => null, {
-    children: {
-      'workbench-tabs': { kind: 'list' },
-      'inspector-panels': { kind: 'list' },
-    },
-  })
-  const slotSvc = ctx.get('slots') as SlotsService
-  slotSvc.place('workbench-tabs', (props: Record<string, unknown>) => (
-    <div data-testid="mock-terminal-pane" data-pane-id={String(props.paneId ?? '')}>Terminal</div>
-  ), {
-    key: 'terminal',
-    props: () => ({ tabId: 'terminal', tabLabel: '终端', repeatable: true, requiresSession: false }),
-  })
-
-  const renamedEvents: unknown[] = []
-  const openTerminalEvents: unknown[] = []
-  const offRename = onAppEvent('biu:workbench-rename-tab', (detail) => renamedEvents.push(detail))
-  const offOpenTerm = onAppEvent('biu:open-terminal-tab', (detail) => openTerminalEvents.push(detail))
-
-  const { useSessionView, sessionView } = makeReactiveSessionView({
-    agentId: null,
-    inspectorReady: true,
-  })
-
-  const view = render(
-    <Workbench
-      open
-      width={960}
-      onWidthChange={() => undefined}
-      useSessionView={useSessionView as never}
-      sessionView={sessionView as never}
-      slots={slotSvc}
-      renderSlot={() => null}
-      collections={[]}
-    />,
-  )
-
-  // Quick new-terminal button is shown when terminal slot is registered
-  fireEvent.click(view.getByTestId('inspector-add-terminal'))
-  expect(openTerminalEvents.length).toBe(1)
-
-  // Open a terminal tab instance via event
-  act(() => {
-    emitAppEvent('biu:workbench-tab', { tabId: 'terminal::t1' })
-  })
-
-  const tabEl = await view.findByTestId('inspector-tab-terminal::t1')
-  const mainBtn = tabEl.querySelector('.inspector-tab-main')!
-  fireEvent.doubleClick(mainBtn)
-
-  const input = view.getByTestId('inspector-tab-rename-input-terminal::t1') as HTMLInputElement
-  fireEvent.change(input, { target: { value: 'API Server' } })
-  fireEvent.keyDown(input, { key: 'Enter' })
-
-  expect(renamedEvents).toEqual([{ paneId: 'terminal::t1', label: 'API Server' }])
-  expect(view.getByTestId('inspector-tab-terminal::t1').textContent).toContain('API Server')
-
-  offRename()
-  offOpenTerm()
 })

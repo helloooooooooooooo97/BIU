@@ -3,7 +3,7 @@
  * 按 cordis.plugins.json 把 packages/* 链到 node_modules。
  * 根 package.json 不写死任何插件包名。
  */
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -127,22 +127,4 @@ for (const name of allConfiguredNames()) {
     if (e?.code !== 'EEXIST') throw e
   }
   console.log(`[link-cordis-plugins] ${name} -> ${dir}`)
-}
-
-// node-pty prebuilt spawn-helper on macOS/Linux sometimes ships without +x in npm tarballs.
-const nodePtyPrebuilds = join(root, 'node_modules', 'node-pty', 'prebuilds')
-if (existsSync(nodePtyPrebuilds)) {
-  try {
-    for (const archDir of readdirSync(nodePtyPrebuilds)) {
-      const helper = join(nodePtyPrebuilds, archDir, 'spawn-helper')
-      if (!existsSync(helper)) continue
-      try {
-        chmodSync(helper, 0o755)
-      } catch {
-        /* ignore permission errors */
-      }
-    }
-  } catch {
-    /* ignore */
-  }
 }
