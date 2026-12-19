@@ -5,6 +5,7 @@ import {
   ChevronRightIcon,
   EyeSlashIcon,
   PlusIcon,
+  SparklesIcon,
   Square2StackIcon,
 } from '@heroicons/react/16/solid'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
@@ -12,6 +13,11 @@ import { SandboxKindIcon } from '@biu/web-sandbox/kind-icon'
 import { HIDDEN_CONTENT_VIEW_ID } from '@biu/type-file-system/record-views'
 import { useT } from '@biu/public-i18n/react'
 import { copyViewCatalog, createViewCatalog, deleteViewCatalog } from '@biu/core-file-system/view-catalog'
+import {
+  askAgentEditExternalDetailSandbox,
+  createExternalDetailSlotSandbox,
+  deleteExternalDetailSlotSandbox,
+} from '@biu/core-file-system/view-detail-template'
 import { EDITOR_I18N_NS } from '../locales/index.ts'
 import {
   ExternalViewBadge,
@@ -22,11 +28,16 @@ import {
 export interface ContentViewAccordionProps {
   path: string
   record: FsDetailBarProps['record']
+  fallback: string
+  activeLayoutId: string
   contentId: string
   activeContentLabel: string
   builtinModes: DetailContentModeItem[]
   listedContentViews: EffectiveDetailViews['contentViews']
   externalView: EffectiveDetailViews['externalView']
+  editingExternalLayout: boolean
+  canEditExternalView: boolean
+  readOnly: boolean
   isOpen: boolean
   onToggleOpen: () => void
   onCloseAcc: () => void
@@ -37,11 +48,16 @@ export interface ContentViewAccordionProps {
 export function ContentViewAccordion({
   path,
   record,
+  fallback,
+  activeLayoutId,
   contentId,
   activeContentLabel,
   builtinModes,
   listedContentViews,
   externalView,
+  editingExternalLayout,
+  canEditExternalView,
+  readOnly,
   isOpen,
   onToggleOpen,
   onCloseAcc,
@@ -50,6 +66,12 @@ export function ContentViewAccordion({
 }: ContentViewAccordionProps) {
   const t = useT(EDITOR_I18N_NS)
   const [creatingView, setCreatingView] = useState(false)
+  const readOnlyTip =
+    readOnly && externalView
+      ? externalView.locked
+        ? t('detailBar.externalLockedTip', { view: externalView.viewName })
+        : t('detailBar.externalReadOnlyTip', { view: externalView.viewName })
+      : undefined
 
   return (
     <div className="fsdb-group-acc-row" data-testid="fsdb-detail-content-acc">
@@ -82,7 +104,10 @@ export function ContentViewAccordion({
                     aria-checked={active}
                     className="tasks-viewdd-item-main fsdb-tool-row"
                     data-testid={item.id === HIDDEN_CONTENT_VIEW_ID ? 'page-view-hidden' : undefined}
+                    disabled={readOnly}
+                    title={readOnlyTip}
                     onClick={() => {
+                      if (readOnly) return
                       onSelectContentView(item.id)
                       onCloseAcc()
                     }}
@@ -97,6 +122,7 @@ export function ContentViewAccordion({
             {listedContentViews.map((item) => {
               const active = item.id === contentId
               const isViewTemplate = item.source === 'view'
+              const canMutateExternalItem = Boolean(isViewTemplate && editingExternalLayout && canEditExternalView && externalView)
               return (
                 <div key={item.id} className={`tasks-viewdd-item${active ? ' is-active' : ''}`}>
                   <button
@@ -105,7 +131,10 @@ export function ContentViewAccordion({
                     aria-checked={active}
                     className="tasks-viewdd-item-main fsdb-tool-row"
                     data-testid={`page-view-${item.id}`}
+                    disabled={readOnly}
+                    title={readOnlyTip}
                     onClick={() => {
+                      if (readOnly) return
                       onSelectContentView(item.id)
                       onCloseAcc()
                     }}
@@ -121,7 +150,41 @@ export function ContentViewAccordion({
                     ) : null}
                     {active ? <CheckIcon aria-hidden className="size-3.5 fsdb-col-menu-check ml-auto" /> : null}
                   </button>
-                  {isViewTemplate ? null : (
+                  {canMutateExternalItem && externalView ? (
+                    <span className="tasks-viewdd-item-actions">
+                      <button
+                        type="button"
+                        className="tasks-viewdd-act"
+                        title={t('detailBar.askAgentEditSandbox')}
+                        aria-label={t('detailBar.askAgentEditSandbox')}
+                        data-testid={`page-view-ask-agent-${item.id}`}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={(event) => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          askAgentEditExternalDetailSandbox(externalView, 'content', item)
+                          onCloseSettings()
+                        }}
+                      >
+                        <SparklesIcon aria-hidden className="size-[14px]" />
+                      </button>
+                      <button
+                        type="button"
+                        className="tasks-viewdd-act is-danger"
+                        title={t('handle.delete')}
+                        aria-label={t('detailBar.deleteTargetAria', { name: item.name })}
+                        data-testid={`page-view-delete-${item.id}`}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={(event) => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          deleteExternalDetailSlotSandbox(externalView, 'content', item.id, fallback)
+                        }}
+                      >
+                        <TrashGlyph aria-hidden className="size-[14px]" />
+                      </button>
+                    </span>
+                  ) : isViewTemplate ? null : (
                     <span className="tasks-viewdd-item-actions">
                       <button
                         type="button"
@@ -156,28 +219,39 @@ export function ContentViewAccordion({
                 </div>
               )
             })}
-            <button
-              type="button"
-              role="menuitem"
-              className="fsdb-vset-mode-add"
-              data-testid="page-view-create"
-              disabled={creatingView}
-              onClick={() => {
-                if (creatingView) return
-                setCreatingView(true)
-                void Promise.resolve(createViewCatalog(path, record, 'views'))
-                  .catch((error) => {
-                    console.warn('[record-detail-bar] create content view failed', path, error)
-                  })
-                  .finally(() => {
-                    setCreatingView(false)
-                    onCloseSettings()
-                  })
-              }}
-            >
-              <PlusIcon aria-hidden className="size-[14px]" />
-              {creatingView ? t('detailBar.creating') : t('detailBar.createContentView')}
-            </button>
+            {readOnly ? null : (
+              <button
+                type="button"
+                role="menuitem"
+                className="fsdb-vset-mode-add"
+                data-testid="page-view-create"
+                disabled={creatingView}
+                onClick={() => {
+                  if (creatingView || readOnly) return
+                  setCreatingView(true)
+                  const task =
+                    editingExternalLayout && canEditExternalView && externalView
+                      ? createExternalDetailSlotSandbox({
+                          externalView,
+                          layoutId: activeLayoutId,
+                          kind: 'content',
+                          fallbackContent: fallback,
+                        })
+                      : Promise.resolve(createViewCatalog(path, record, 'views'))
+                  void task
+                    .catch((error) => {
+                      console.warn('[record-detail-bar] create content view failed', path, error)
+                    })
+                    .finally(() => {
+                      setCreatingView(false)
+                      onCloseSettings()
+                    })
+                }}
+              >
+                <PlusIcon aria-hidden className="size-[14px]" />
+                {creatingView ? t('detailBar.creating') : t('detailBar.createContentView')}
+              </button>
+            )}
           </div>
         </div>
       </div>

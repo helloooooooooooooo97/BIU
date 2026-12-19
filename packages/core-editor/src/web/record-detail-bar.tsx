@@ -14,12 +14,15 @@ import { recordContentFallback, useDatabaseUi } from '@biu/core-file-system/data
 import { useT } from '@biu/public-i18n/react'
 import { EDITOR_CONTENT_VIEWS, EDITOR_DETAIL_TOOLS } from './editor-content-views.ts'
 import { EDITOR_I18N_NS } from './locales/index.ts'
-import { loadRecordLayouts, patchActiveRecordLayout } from '@biu/core-file-system/record-layouts'
-import { hydrateRecordViewCatalog, useRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import {
+  clearDetailSessionOverride,
+  patchExternalDetailLayout,
   setDetailSessionOverride,
+  setExternalDefaultDetailLayout,
   useEffectiveRecordDetailViews,
 } from '@biu/core-file-system/view-detail-template'
+import { loadRecordLayouts, patchActiveRecordLayout, setRecordInheritExternalView } from '@biu/core-file-system/record-layouts'
+import { hydrateRecordViewCatalog, useRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import { selectViewCatalog, selectedViewCatalogId } from '@biu/core-file-system/view-catalog'
 import {
   HIDDEN_MODE,
@@ -100,17 +103,31 @@ export function RecordDetailBar({
     .map(([key, field]) => ({ key, label: field.label ?? key }))
   const visibleKeys = visiblePropertyKeys ?? propsList.map((item) => item.key).filter((key) => !hiddenPropertyKeys.includes(key))
 
+  const editingExternalLayout = Boolean(effective.isInheriting && externalView && activeLayout.source === 'view')
+  const canEditExternalView = Boolean(externalView?.canEdit && externalView?.patchView)
+  const externalViewReadOnly = Boolean(editingExternalLayout && !canEditExternalView)
+
+  function disableInheritExternal() {
+    if (!externalView) return
+    clearDetailSessionOverride(externalView.viewId, path, record.id)
+    void setRecordInheritExternalView(path, record.id, false)
+  }
+
   async function setPropView(next: string) {
-    if (effective.isInheriting && externalView && activeLayout.source === 'view') {
-      setDetailSessionOverride(externalView.viewId, path, record.id, { propViewId: next })
+    if (editingExternalLayout && externalView) {
+      if (!canEditExternalView) return
+      clearDetailSessionOverride(externalView.viewId, path, record.id)
+      patchExternalDetailLayout(externalView, activeLayout.id, { propViewId: next }, fallback)
       return
     }
     selectViewCatalog(path, record, 'propViews', next)
   }
 
   function selectContentView(next: string) {
-    if (effective.isInheriting && externalView && activeLayout.source === 'view') {
-      setDetailSessionOverride(externalView.viewId, path, record.id, { contentViewId: next })
+    if (editingExternalLayout && externalView) {
+      if (!canEditExternalView) return
+      clearDetailSessionOverride(externalView.viewId, path, record.id)
+      patchExternalDetailLayout(externalView, activeLayout.id, { contentViewId: next }, fallback)
       return
     }
     selectViewCatalog(path, record, 'views', next)
@@ -118,6 +135,12 @@ export function RecordDetailBar({
 
   function selectLayoutItem(item: DetailLayoutItem) {
     if (effective.isInheriting && externalView) {
+      if (item.source === 'view') {
+        if (!canEditExternalView) return
+        clearDetailSessionOverride(externalView.viewId, path, record.id)
+        setExternalDefaultDetailLayout(externalView, item.id)
+        return
+      }
       setDetailSessionOverride(externalView.viewId, path, record.id, {
         layoutId: item.id,
         propViewId: item.propViewId,
@@ -192,6 +215,7 @@ export function RecordDetailBar({
           activeLayout={activeLayout}
           externalView={externalView}
           inheritExternalView={inheritExternalView}
+          canEditExternalView={canEditExternalView}
           propViewId={propViewId}
           contentId={contentId}
           recordPropViews={catalog.propViews}
@@ -289,6 +313,11 @@ export function RecordDetailBar({
               contentCustom={contentCustom}
               onSelectContentView={selectContentView}
               externalView={externalView}
+              fallback={fallback}
+              editingExternalLayout={editingExternalLayout}
+              canEditExternalView={canEditExternalView}
+              externalViewReadOnly={externalViewReadOnly}
+              onDisableInheritExternal={disableInheritExternal}
               configMenu={configMenu}
               columnMenu={columnMenu}
               propsList={propsList}
