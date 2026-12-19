@@ -8,8 +8,7 @@ import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-event
 import { apiFetch } from '@biu/web-client/api-client'
 import { callApi, callApiResult } from '@biu/web-client/typed-api'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
-import { BellIcon, CheckIcon, Cog6ToothIcon, CommandLineIcon, HomeIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
-import { SlotEvent, useOptionalCordisContext, type SlotsService } from '@biu/web-slots'
+import { BellIcon, CheckIcon, Cog6ToothIcon, HomeIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { hydrateWorkspaceProfile, resetWorkspaceProfileHydrate } from '@biu/web-client/workspace-profile'
@@ -357,16 +356,6 @@ function NoticeBell({
 }
 
 /** 公共入口：聊天与数据侧栏共用。 */
-function useHasTerminalWorkbenchSlot(): boolean {
-  const cordis = useOptionalCordisContext() as { slots?: SlotsService } | null
-  const slots = cordis?.slots
-  return useSyncExternalStore(
-    (onStoreChange) => (slots ? slots.subscribe('workbench-tabs', SlotEvent.Entries, onStoreChange) : () => {}),
-    () => (slots ? slots.snapshot('workbench-tabs').some((entry) => entry.id === 'terminal') : false),
-    () => false,
-  )
-}
-
 export function ShellSidePlaces({
   onSettings,
   onSearch,
@@ -383,10 +372,6 @@ export function ShellSidePlaces({
   const t = useT('shell')
   const [notifyOpen, setNotifyOpen] = useState(false)
   const workbenchState = useWorkbenchState()
-  const terminalAvailable = useHasTerminalWorkbenchSlot()
-  const cordis = useOptionalCordisContext() as {
-    sessionView?: { get?: () => { agentId?: string | null; sessions?: Array<{ id: string; project?: { path?: string } }> } }
-  } | null
   const exploreActive = inspectorOpen && workbenchState.mode === 'independent'
 
   return (
@@ -416,20 +401,6 @@ export function ShellSidePlaces({
           onExplore?.()
         }}
       />
-      {terminalAvailable ? (
-        <SideAction
-          title={t('notices.terminal')}
-          testId="chrome-terminal"
-          icon={<CommandLineIcon {...chromeIcon} />}
-          onClick={() => {
-            setNotifyOpen(false)
-            const snap = cordis?.sessionView?.get?.()
-            const activeSession = snap?.agentId ? snap.sessions?.find((item) => item.id === snap.agentId) : undefined
-            const cwd = activeSession?.project?.path?.trim() || undefined
-            emitAppEvent('biu:open-terminal-tab', { mode: 'shell', cwd })
-          }}
-        />
-      ) : null}
       <SideAction
         title={t('notices.settings')}
         testId="chrome-settings"

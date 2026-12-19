@@ -136,17 +136,6 @@
       "web": "@biu/core-page/web",
       "togglable": false,
       "enabled": true
-    },
-    {
-      "id": "core-terminal",
-      "name": "Core-Terminal",
-      "layer": "core",
-      "blurb": "桌面端本地交互式终端与本机 CLI 启动器（仅 desktop profile 加载）。",
-      "package": "@biu/core-terminal/host",
-      "web": "@biu/core-terminal/web",
-      "togglable": false,
-      "enabled": true,
-      "profiles": ["desktop"]
     }
   ]
 }

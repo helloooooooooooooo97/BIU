@@ -114,7 +114,6 @@ export const WorkbenchPaneMenuSlot = memo(function WorkbenchPaneMenuSlot({
 export const WorkbenchTabContextMenuHost = memo(function WorkbenchTabContextMenuHost({
   layoutStore,
   onTogglePin,
-  onRenameTab,
   onDuplicateTab,
   onSplitDuplicate,
   onSplitMove,
@@ -126,7 +125,6 @@ export const WorkbenchTabContextMenuHost = memo(function WorkbenchTabContextMenu
 }: {
   layoutStore: WorkbenchLayoutStore
   onTogglePin: (leafId: string, tabId: string) => void
-  onRenameTab?: (leafId: string, tabId: string) => void
   onDuplicateTab: (leafId: string, tabId: string) => void
   onSplitDuplicate: (leafId: string, tabId: string, direction: SplitDirection) => void
   onSplitMove: (leafId: string, tabId: string, direction: SplitDirection) => void
@@ -142,7 +140,6 @@ export const WorkbenchTabContextMenuHost = memo(function WorkbenchTabContextMenu
       menu={menu}
       onClose={() => layoutStore.getState().setTabContextMenu(null)}
       onTogglePin={onTogglePin}
-      onRenameTab={onRenameTab}
       onDuplicateTab={onDuplicateTab}
       onSplitDuplicate={onSplitDuplicate}
       onSplitMove={onSplitMove}

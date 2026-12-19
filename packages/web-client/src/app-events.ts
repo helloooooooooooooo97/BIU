@@ -46,26 +46,6 @@ export interface InspectorCaptionEventDetail {
   [key: string]: unknown
 }
 
-export interface OpenTerminalTabEventDetail {
-  /** 指定要运行的本地 CLI 预设 ID（如 'agy' | 'gemini' | 'claude-code' | 'codex' | 'cursor' | 'opencode'） */
-  cliId?: string
-  /** 'interactive' 启动交互式 CLI；'install' 运行安装命令；缺省为纯 Shell */
-  mode?: 'shell' | 'interactive' | 'install'
-  /** 启动目录（默认取当前代理绑定的项目目录，回退 $HOME） */
-  cwd?: string
-  /** 自定义初始标签标题 */
-  title?: string
-  /** 覆盖默认执行的初始命令 */
-  initialCommand?: string
-  /** 是否在打开后分屏展示 */
-  split?: 'right' | 'left' | 'down' | 'up'
-}
-
-export interface WorkbenchRenameTabEventDetail {
-  paneId: string
-  label: string
-}
-
 export interface ShellLayoutEventDetail {
   left?: number
   inspector?: number
@@ -130,8 +110,6 @@ export interface BiuEventMap {
   'biu:workbench-tab': WorkbenchTabEventDetail | undefined
   'biu:workbench-width': number | Record<string, unknown> | undefined
   'biu:workbench-pane-closed': string | Record<string, unknown> | undefined
-  'biu:workbench-rename-tab': WorkbenchRenameTabEventDetail | undefined
-  'biu:open-terminal-tab': OpenTerminalTabEventDetail | undefined
   'biu:split-resize-end': undefined
 
   // Shell & sidebar chrome
