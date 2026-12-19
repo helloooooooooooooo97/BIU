@@ -68,12 +68,12 @@ html.dark .page-editor .editor-pending-selection{background:color-mix(in srgb,va
 .page-block-handle-grip:hover,.page-block-handle-grip:focus-visible{background:var(--biu-color-bg-hover);color:var(--biu-color-icon-active)}
 .page-block-handle-grip:active{cursor:grabbing}
 .page-block-handle-dots{display:block;width:10px;height:16px;background-image:radial-gradient(circle,currentColor 1.35px,transparent 1.45px);background-size:5px 5.2px;background-position:0 0}
-.page-block-handle-menu{position:absolute;left:26px;top:0;z-index:40;min-width:132px;padding:4px;display:flex;flex-direction:column;gap:1px;background:var(--biu-color-bg-popover);border:var(--biu-stroke-width) solid var(--biu-color-border-popover);border-radius:var(--biu-radius-popover);box-shadow:var(--biu-shadow-popover);pointer-events:auto;animation:page-menu-in 120ms cubic-bezier(.22,1,.36,1)}
+.page-block-handle-menu{position:absolute;left:26px;top:0;z-index:40;min-width:132px;padding:var(--biu-pad-flyout);display:flex;flex-direction:column;gap:var(--biu-gap-flyout);background:var(--biu-color-bg-popover);border:var(--biu-stroke-width) solid var(--biu-color-border-popover);border-radius:var(--biu-radius-popover);box-shadow:var(--biu-shadow-popover);pointer-events:auto;animation:page-menu-in 120ms cubic-bezier(.22,1,.36,1)}
 @keyframes page-menu-in{from{opacity:0;transform:scale(.97) translateY(3px)}to{opacity:1;transform:none}}
-.page-block-handle-menu button{display:flex;align-items:center;gap:8px;width:100%;margin:0;border:0;border-radius:6px;padding:6px 8px;background:transparent;color:var(--biu-color-text-muted);font:inherit;font-size:var(--biu-font-size-3);font-weight:var(--biu-font-weight-semibold);text-align:left;cursor:pointer}
-.page-block-handle-menu button svg{flex:none;color:var(--biu-color-icon)}
-.page-block-handle-menu button:hover{background:var(--biu-color-bg-hover);color:var(--biu-color-text-muted)}
-.page-block-handle-menu button:hover svg{color:var(--biu-color-icon)}
+.page-block-handle-menu button{display:flex;align-items:center;gap:6px;width:100%;margin:0;border:0;border-radius:var(--biu-radius-md);padding:var(--biu-pad-flyout-item);background:transparent;color:var(--biu-color-text-muted);font:inherit;font-size:var(--biu-font-size-4);font-weight:var(--biu-font-weight-medium);text-align:left;cursor:pointer}
+.page-block-handle-menu button svg{width:16px;height:16px;flex:none;color:var(--biu-color-icon)}
+.page-block-handle-menu button:hover{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
+.page-block-handle-menu button:hover svg{color:var(--biu-color-icon-active)}
 .page-editor .tiptap>:first-child{margin-top:0}
 .page-editor-doc .tiptap>*{content-visibility:auto;contain-intrinsic-size:auto var(--biu-block-intrinsic-h,44px)}
 .page-editor-doc .tiptap>.ProseMirror-selectednode,.page-editor-doc .tiptap>.page-find-hit.is-current,.page-editor-doc .tiptap>:focus-within,.page-editor-doc .tiptap>:has(.editor-comment-mark,.page-find-hit.is-current,.editor-pending-selection,.editor-inline-diff-del,.editor-inline-diff-add,.page-slide.is-focus,.ProseMirror-yjs-cursor,.ProseMirror-yjs-selection),.page-editor.is-outline .page-editor-doc .tiptap>.page-outline-block,.page-editor-doc .tiptap>.react-renderer.node-columns:hover,.page-editor-doc .tiptap>.react-renderer.node-columns:has(.is-inside,.is-resizing){content-visibility:visible}

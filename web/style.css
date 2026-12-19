@@ -997,6 +997,20 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
   color: var(--biu-color-text);
 }
 
+.chat-crumb-option svg,
+.chat-crumb-create svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--biu-color-icon);
+}
+
+.chat-crumb-option:hover svg,
+.chat-crumb-option.is-active svg,
+.chat-crumb-create:hover svg {
+  color: var(--biu-color-icon-active);
+}
+
 .chat-crumb-empty {
   padding: 8px;
   color: var(--biu-color-text-subtle);
@@ -1051,7 +1065,7 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
 .inspector-tab-context-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   margin: 0;
   padding: var(--biu-pad-flyout-item);
@@ -1069,6 +1083,8 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
 }
 
 .inspector-tab-context-item svg {
+  width: 16px;
+  height: 16px;
   flex: none;
   color: var(--biu-color-icon);
 }

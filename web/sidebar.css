@@ -539,7 +539,7 @@ html.dark .fsdb-views {
 .sidebar-row-menu-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   margin: 0;
   border: 0;
@@ -570,6 +570,14 @@ html.dark .fsdb-views {
   width: 16px;
   height: 16px;
   flex: none;
+  color: var(--biu-color-icon);
+}
+.sidebar-row-menu-item:hover .sidebar-row-menu-ico {
+  color: var(--biu-color-icon-active);
+}
+.sidebar-row-menu-item.is-danger .sidebar-row-menu-ico,
+.sidebar-row-menu-item.is-danger:hover .sidebar-row-menu-ico {
+  color: var(--biu-color-danger);
 }/* 分组添加按钮(+)：默认宽度塌陷；展开为 24×24，与收藏/删除同一套圆角底 */
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .sidebar-add {
   display: inline-grid;
