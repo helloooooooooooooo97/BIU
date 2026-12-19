@@ -497,6 +497,88 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
     assert.equal(view.getByTestId('fsdb-detail-tab-fields').getAttribute('aria-selected'), 'true')
   })
 
+  it('RecordDetail and TagCollectBoard collapse top detail tabs into a single dropdown popover trigger on narrow containers', async () => {
+    const origGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect
+    HTMLElement.prototype.getBoundingClientRect = function mockRect(this: HTMLElement) {
+      if (this.classList.contains('fsdb-tag-board-tabs')) {
+        return {
+          width: 260,
+          height: 36,
+          top: 0,
+          left: 0,
+          right: 260,
+          bottom: 36,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect
+      }
+      return origGetBoundingClientRect.call(this)
+    }
+    try {
+      const schema: CollectionSchema = {
+        labelField: 'title',
+        fields: {
+          ...REQUIRED_RECORD_FIELDS,
+          title: { type: 'string', label: '标题', writable: true },
+        },
+      }
+      const detailView = render(
+        <RecordDetail
+          selected={{ id: 'tag-narrow', title: '新媒体运营', fieldCount: 16, stampCount: 31 }}
+          schema={schema}
+          draft={{ title: '新媒体运营' }}
+          detailBody=""
+          collectionPath={TAGS_COLLECTION_PATH}
+          chrome={tagsChrome}
+          labelOf={(row) => String(row.title ?? row.id)}
+          renderCell={() => null}
+          setDraft={() => undefined}
+          writeOne={() => undefined}
+          writePatch={() => undefined}
+        />,
+      )
+
+      const detailTrigger = await waitFor(() => detailView.getByTestId('fsdb-detail-tab-dropdown'))
+      assert.ok(detailTrigger.textContent?.includes('详情'))
+      assert.equal(detailView.queryByTestId('fsdb-detail-tab-fields'), null)
+      assert.equal(detailView.queryByTestId('fsdb-detail-tab-menu'), null)
+
+      fireEvent.click(detailTrigger)
+      assert.ok(detailView.getByTestId('fsdb-detail-tab-menu'))
+      assert.ok(detailView.getByTestId('fsdb-detail-tab-menu-fields').textContent?.includes('属性'))
+      assert.ok(detailView.getByTestId('fsdb-detail-tab-menu-collect').textContent?.includes('已应用'))
+      assert.ok(detailView.getByTestId('fsdb-detail-tab-menu-mentions').textContent?.includes('被提及'))
+
+      fireEvent.click(detailView.getByTestId('fsdb-detail-tab-menu-fields'))
+      await waitFor(() => {
+        assert.equal(detailView.queryByTestId('fsdb-detail-tab-menu'), null)
+        assert.ok(detailView.getByTestId('fsdb-detail-tab-dropdown').textContent?.includes('属性'))
+        assert.ok(detailView.getByTestId('fsdb-tag-fields-panel'))
+      })
+      detailView.unmount()
+
+      const boardView = render(
+        <TagCollectBoard record={{ id: 'tag-narrow', title: '新媒体运营', fieldCount: 16, stampCount: 31 }}>
+          <div data-testid="narrow-detail-body">detail body</div>
+        </TagCollectBoard>,
+      )
+
+      const trigger = await waitFor(() => boardView.getByTestId('fsdb-tag-tab-dropdown'))
+      assert.ok(trigger.textContent?.includes('详情'))
+      assert.equal(boardView.queryByTestId('fsdb-tag-tab-fields'), null)
+      fireEvent.click(trigger)
+      fireEvent.click(boardView.getByTestId('fsdb-tag-tab-menu-fields'))
+      await waitFor(() => {
+        assert.equal(boardView.queryByTestId('fsdb-tag-tab-menu'), null)
+        assert.ok(boardView.getByTestId('fsdb-tag-tab-dropdown').textContent?.includes('属性'))
+        assert.ok(boardView.getByTestId('fsdb-tag-fields-panel'))
+      })
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = origGetBoundingClientRect
+    }
+  })
+
   it('TagMentionsTable renders mentions as a database table grouped by source page and opens source record on row click', async () => {
     const opened: Array<{ id: string; collection?: string }> = []
     const view = render(

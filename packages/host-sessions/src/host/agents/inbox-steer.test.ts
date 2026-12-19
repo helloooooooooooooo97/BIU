@@ -323,3 +323,70 @@ test('steerInbox promotes a queued wake item into mid-turn steer without abortin
   assert.deepEqual(drainedMidTurn, ['steer:queued-msg'])
   assert.equal(ctx.agents.listInbox(agent.agentId).length, 0)
 })
+
+test('steerInbox promoted from queued wake still runs follow-up turn if turn ends without draining mid-turn', async () => {
+  const ctx = await boot()
+  const step1 = gate()
+  const runs = stubRunner(ctx, async (_claimed, _opts, _signal, i) => {
+    if (i === 0) await step1.promise
+    // Intentionally never calls drainMidTurn (e.g. last step or turn ending right away)
+  })
+
+  const agent = await ctx.agents.create()
+  void agent.send('first-turn', { wait: false })
+  await waitFor(() => ctx.agents.isBusy(agent.agentId))
+
+  // Queuing a wake while busy sets restartWhenIdle = true
+  await agent.send('queued-msg', { wait: false })
+  const rows = ctx.agents.listInbox(agent.agentId)
+  assert.equal(rows[0]!.kind, 'wake')
+
+  // Promoting wake -> steer must NOT deadlock when turn 1 finishes with restartWhenIdle = true
+  assert.equal(ctx.agents.steerInbox(agent.agentId, rows[0]!.id), true)
+  assert.equal(ctx.agents.listInbox(agent.agentId)[0]!.kind, 'steer')
+
+  step1.release()
+  await waitFor(() => runs.length === 2 && !ctx.agents.isBusy(agent.agentId))
+  assert.deepEqual(
+    runs[1]!.claimed.map((item) => item.text),
+    ['queued-msg'],
+  )
+  assert.equal(ctx.agents.listInbox(agent.agentId).length, 0)
+})
+
+test('clicking steerInbox a second time on an already-steering item interrupts and flushes immediately', async () => {
+  const ctx = await boot()
+  const step1 = gate()
+  let aborted = false
+  const runs = stubRunner(ctx, async (_claimed, _opts, signal, i) => {
+    if (i === 0) {
+      signal.addEventListener('abort', () => {
+        aborted = true
+        step1.release()
+      })
+      await step1.promise
+    }
+  })
+
+  const agent = await ctx.agents.create()
+  void agent.send('long-running', { wait: false })
+  await waitFor(() => ctx.agents.isBusy(agent.agentId))
+
+  await agent.send('urgent-msg', { wait: false })
+  const row = ctx.agents.listInbox(agent.agentId)[0]!
+
+  // 1st steer promotes wake -> steer without aborting
+  assert.equal(ctx.agents.steerInbox(agent.agentId, row.id), true)
+  assert.equal(aborted, false)
+  assert.equal(ctx.agents.listInbox(agent.agentId)[0]!.kind, 'steer')
+
+  // 2nd steer on already-steering item force-flushes immediately
+  assert.equal(ctx.agents.steerInbox(agent.agentId, row.id), true)
+  await waitFor(() => runs.length === 2 && !ctx.agents.isBusy(agent.agentId))
+  assert.equal(aborted, true)
+  assert.deepEqual(
+    runs[1]!.claimed.map((item) => item.text),
+    ['urgent-msg'],
+  )
+  assert.equal(ctx.agents.listInbox(agent.agentId).length, 0)
+})

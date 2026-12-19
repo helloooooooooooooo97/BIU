@@ -37,6 +37,7 @@ import { RecordProperties } from './record-properties.tsx'
 import { RecordViewersRail } from './record-viewers-rail.tsx'
 import { useRecordContentBody } from './record-content.tsx'
 import { isRecordActive } from './browser-row-title.tsx'
+import { DetailTabsBar, type DetailTabBarItem } from './detail-tabs-bar.tsx'
 
 export { PageContentFailed, PageContentLoading } from './page-content-status.tsx'
 
@@ -903,60 +904,44 @@ export function RecordDetail({
                     const activeTabDef =
                       activeTab === 'detail' ? undefined : visibleTabs.find((tab) => tab.id === activeTab)
                     const resolvedActiveTab = activeTabDef ? activeTabDef.id : 'detail'
+                    const detailTabItems: DetailTabBarItem[] = [
+                      {
+                        id: 'detail',
+                        label: t('record.detail.tabDetail'),
+                        Icon: DocumentTextIcon,
+                      },
+                      ...visibleTabs.map((tab) => {
+                        const TabBadge = tab.Badge
+                        const label = typeof tab.label === 'function' ? tab.label(selected) : tab.label
+                        const syncBadge = !TabBadge ? tab.badge?.(selected) : null
+                        return {
+                          id: tab.id,
+                          label,
+                          Icon: tab.Icon,
+                          badge: TabBadge ? (
+                            <TabBadge record={selected} collectionPath={collectionPath} />
+                          ) : syncBadge !== null && syncBadge !== undefined && syncBadge !== '' ? (
+                            <span className="fsdb-tag-board-tab-count">{syncBadge}</span>
+                          ) : null,
+                        }
+                      }),
+                    ]
                     const tabBar = (
-                      <div className="fsdb-tag-board-tabs-wrap">
-                        <div className="fsdb-tag-board-tabs" role="tablist" aria-label={t('record.detail.tabsAria')}>
-                          <button
-                            type="button"
-                            role="tab"
-                            id="fsdb-detail-tab-detail"
-                            aria-selected={resolvedActiveTab === 'detail'}
-                            aria-controls="fsdb-detail-panel-detail"
-                            className={`fsdb-tag-board-tab${resolvedActiveTab === 'detail' ? ' is-on' : ''}`}
-                            data-testid="fsdb-detail-tab-detail"
-                            onClick={() => {
-                              setDetailTabFieldFocus(selected.id, null)
-                              writeSavedDetailTab(collectionPath, 'detail')
-                              setActiveTab('detail')
-                            }}
-                          >
-                            <DocumentTextIcon aria-hidden className="size-3.5" />
-                            <span>{t('record.detail.tabDetail')}</span>
-                          </button>
-                          {visibleTabs.map((tab) => {
-                            const isOn = resolvedActiveTab === tab.id
-                            const TabIcon = tab.Icon
-                            const TabBadge = tab.Badge
-                            const label = typeof tab.label === 'function' ? tab.label(selected) : tab.label
-                            const syncBadge = !TabBadge ? tab.badge?.(selected) : null
-                            return (
-                              <button
-                                key={tab.id}
-                                type="button"
-                                role="tab"
-                                id={`fsdb-detail-tab-${tab.id}`}
-                                aria-selected={isOn}
-                                aria-controls={`fsdb-detail-panel-${tab.id}`}
-                                className={`fsdb-tag-board-tab${isOn ? ' is-on' : ''}`}
-                                data-testid={`fsdb-detail-tab-${tab.id}`}
-                                onClick={() => {
-                                  setDetailTabFieldFocus(selected.id, null)
-                                  writeSavedDetailTab(collectionPath, tab.id)
-                                  setActiveTab(tab.id)
-                                }}
-                              >
-                                {TabIcon ? <TabIcon aria-hidden className="size-3.5" /> : null}
-                                <span>{label}</span>
-                                {TabBadge ? (
-                                  <TabBadge record={selected} collectionPath={collectionPath} />
-                                ) : syncBadge !== null && syncBadge !== undefined && syncBadge !== '' ? (
-                                  <span className="fsdb-tag-board-tab-count">{syncBadge}</span>
-                                ) : null}
-                              </button>
-                            )
-                          })}
-                        </div>
-                      </div>
+                      <DetailTabsBar
+                        items={detailTabItems}
+                        activeId={resolvedActiveTab}
+                        ariaLabel={t('record.detail.tabsAria')}
+                        idPrefix="fsdb-detail-tab"
+                        panelIdPrefix="fsdb-detail-panel"
+                        testIdPrefix="fsdb-detail-tab"
+                        dropdownTestId="fsdb-detail-tab-dropdown"
+                        menuTestId="fsdb-detail-tab-menu"
+                        onSelect={(nextId) => {
+                          setDetailTabFieldFocus(selected.id, null)
+                          writeSavedDetailTab(collectionPath, nextId)
+                          setActiveTab(nextId)
+                        }}
+                      />
                     )
                     let panel: ReactNode = null
                     if (activeTabDef) {

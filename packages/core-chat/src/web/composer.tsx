@@ -517,11 +517,13 @@ const ChatComposerCore = memo(function ChatComposerCore({
     cancelCanSubmitTimer()
     const packedEditor = serializeComposer(editor)
     const content = packedEditor.plain.trim()
-    // 空回车 + 队列非空：真·步间 Steer（把排队消息提升为 steer，下一步无损注入，不中止当前回合）
+    // 空回车 + 队列非空：运行中原生模式先走步间 Steer；若已空闲 / ACP / 全部已在 steer 中则直接 flush 立即发送
     if (!content && !picked.length && !packedEditor.refs.length && !pendingImages.length) {
       if (inbox.length) {
-        const triggerSteer = target.steerInbox ?? target.flushInbox
-        await runBoolSafe(() => triggerSteer().then(() => undefined))
+        const shouldFlushNow =
+          !pending || isAcp || inbox.every((item) => item.kind === 'steer') || !target.steerInbox
+        const triggerSend = shouldFlushNow ? () => target.flushInbox() : () => target.steerInbox!()
+        await runBoolSafe(() => triggerSend().then(() => undefined))
       }
       return
     }
@@ -592,9 +594,12 @@ const ChatComposerCore = memo(function ChatComposerCore({
             {inbox.map((item) => {
               const steering = item.kind === 'steer'
               const triggerRowSteer = () => {
-                const fn = target.steerInbox
-                if (fn) void runBoolSafe(() => fn(item.id).then(() => undefined))
-                else void runBoolSafe(() => target.flushInbox().then(() => undefined))
+                // 已空闲 / ACP（无步间钩子） / 已在 steer 中再次点击 → 直接 flush 立即发送，永不卡死
+                if (steering || !pending || isAcp || !target.steerInbox) {
+                  void runBoolSafe(() => target.flushInbox().then(() => undefined))
+                  return
+                }
+                void runBoolSafe(() => target.steerInbox!(item.id).then(() => undefined))
               }
               return (
                 <li key={item.id} className={`composer-inbox-item${steering ? ' is-steering' : ''}`} data-inbox-kind={item.kind}>
@@ -604,7 +609,6 @@ const ChatComposerCore = memo(function ChatComposerCore({
                       type="button"
                       className={`composer-inbox-btn${steering ? ' is-active' : ''}`}
                       data-testid="composer-inbox-steer"
-                      disabled={steering}
                       title={steering ? t('composer.steerPending') : t('composer.steer')}
                       aria-label={steering ? t('composer.steerPending') : t('composer.steer')}
                       onClick={triggerRowSteer}
