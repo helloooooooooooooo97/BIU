@@ -93,7 +93,7 @@ function stubConfigFetch(toolCatalog: Array<{ name: string; description: string 
   )
 }
 
-test('Agent mode menu offers Plan mode and posts agentMode=plan', async () => {
+test('Agent mode menu stays strictly tool-scope modes (minimal / file / standard) without Plan', async () => {
   stubConfigFetch()
   const { view } = makeSessionView()
   renderRail(view)
@@ -103,18 +103,18 @@ test('Agent mode menu offers Plan mode and posts agentMode=plan', async () => {
   const options = within(menu).getAllByRole('menuitemradio')
   assert.deepEqual(
     options.map((item) => item.textContent?.trim()),
-    ['极简', '数据', '计划', '标准'],
+    ['极简', '数据', '标准'],
   )
-  assert.ok(within(menu).getByRole('menuitemradio', { name: /计划/ }))
+  assert.equal(within(menu).queryByRole('menuitemradio', { name: /计划/ }), null)
   // solid 16px heroicons only: icons render as filled svg
-  assert.ok(menu.querySelectorAll('svg[fill="currentColor"]').length >= 4)
+  assert.ok(menu.querySelectorAll('svg[fill="currentColor"]').length >= 3)
 
-  fireEvent.click(within(menu).getByRole('menuitemradio', { name: /计划/ }))
+  fireEvent.click(within(menu).getByRole('menuitemradio', { name: /数据/ }))
   await waitFor(() => {
     const calls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls
     const posted = calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'POST')
     assert.ok(posted, 'POST /api/chat/config expected')
-    assert.deepEqual(JSON.parse(String((posted![1] as RequestInit).body)), { agentMode: 'plan' })
+    assert.deepEqual(JSON.parse(String((posted![1] as RequestInit).body)), { agentMode: 'file' })
   })
 })
 
