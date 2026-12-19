@@ -87,10 +87,13 @@ function buildDefaultTagMentionsViews(title: string, t: TranslateFn = fsT): Save
       id: 'by-page',
       name: title || t('tag.collect.tabMentions'),
       mode: 'table',
+      sortField: 'updatedAt',
+      sortDir: 'desc',
+      sorts: [{ id: 'updated-desc', field: 'updatedAt', dir: 'desc' }],
+      filters: {},
       columns: ['title', 'source', 'updatedAt'],
       groupBy: 'page',
-      sorts: [{ id: 'updated-desc', field: 'updatedAt', dir: 'desc' }],
-      wrapCells: true,
+      wrap: true,
     },
   ]
 }
