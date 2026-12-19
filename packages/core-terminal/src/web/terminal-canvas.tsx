@@ -11,7 +11,6 @@ import {
   type TerminalServerFrame,
   type TerminalSessionSummary,
 } from '../shared/index.ts'
-import { resolveTerminalWorkspaceId } from './terminal-workspace.ts'
 import type { TerminalConnectionState } from './terminal-toolbar.tsx'
 
 export interface TerminalCanvasControls {
@@ -215,7 +214,6 @@ function mountTerminalRuntime(
     if (ensureCreated) {
       const meta = initMetaRef.current
       const initialCommand = callbacksRef.current.consumeInitialCommand()
-      const workspaceId = resolveTerminalWorkspaceId()
       const payload: CreateTerminalSessionRequest = {
         id: sessionId,
         cwd: meta.cwd,
@@ -225,7 +223,6 @@ function mountTerminalRuntime(
         titleLocked: meta.initialTitleLocked,
         cliId: meta.cliId,
         initialCommand,
-        workspaceId,
       }
       try {
         const res = await apiJson<{ session: TerminalSessionSummary }>('/api/terminal/sessions', {
@@ -335,7 +332,6 @@ function mountTerminalRuntime(
     term.reset()
     callbacksRef.current.onStateChange('connecting')
     try {
-      const workspaceId = resolveTerminalWorkspaceId()
       const res = await apiJson<{ session: TerminalSessionSummary }>(
         `/api/terminal/sessions/${encodeURIComponent(sessionId)}/restart`,
         {
@@ -346,7 +342,6 @@ function mountTerminalRuntime(
             rows: term.rows || 30,
             cwd: initMetaRef.current.cwd,
             cliId: initMetaRef.current.cliId,
-            workspaceId,
           }),
         },
       )
