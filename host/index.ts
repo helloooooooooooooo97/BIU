@@ -24,6 +24,7 @@ import {
 } from '@biu/host-runtime/ports'
 import { lanIPv4, printReadyBanner } from './banner.ts'
 import { loadAndRegisterHostPlugins } from './boot-plugins.ts'
+import { installDesktopRuntimeDiscovery } from './desktop-runtime.ts'
 import './types.ts'
 
 export interface HostLogMessage {
@@ -148,6 +149,14 @@ export function shouldAdoptPackedUserData(profile: HostProfile, online: boolean 
   if (profile === 'all') return !online
   return false
 }
+
+export {
+  desktopRuntimeFilePath,
+  installDesktopRuntimeDiscovery,
+  removeDesktopRuntimeFile,
+  shouldPublishDesktopRuntime,
+  writeDesktopRuntimeFile,
+} from './desktop-runtime.ts'
 
 export function resolveDrainDelayMs(raw: string | undefined = process.env.BIU_DRAIN_DELAY_MS): number {
   const clean = String(raw ?? '').trim()
@@ -291,6 +300,8 @@ function startHost() {
   attachHostLoggerExporter(ctx)
   installUnhandledRejectionGuard(ctx)
   installUncaughtExceptionMonitor(ctx)
+  // Desktop-only: publish ~/.biu/desktop-runtime.json on http/ready so `biu` auto-discovers this host.
+  installDesktopRuntimeDiscovery(ctx, { profile })
 
   let shuttingDown = false
   async function gracefulShutdown(signal: string) {

@@ -3,8 +3,9 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { describe, test } from 'vitest'
 import type { Context } from 'cordis'
 import type { IPty } from 'node-pty'
-import { apply } from './index.ts'
+import { apply, resolveBiuCliTarget } from './index.ts'
 import { TerminalPtyPool, type PtySpawnFn } from './pty-pool.ts'
+import { buildBiuCliEnv, buildTerminalEnv, normalizeBiuHostUrl } from './shell-env.ts'
 
 class MockPty implements IPty {
   pid: number
@@ -390,5 +391,247 @@ describe('TerminalPtyPool', () => {
     assert.equal(existsSync(cfgPath), false)
 
     for (const fn of cleanups) fn()
+  })
+})
+
+type RouteHandler = (rc: unknown) => Promise<void> | void
+
+interface FakeHostOptions {
+  account?: { id: string; token: string } | null
+  cloudWorkspaces?: Record<string, { origin: string; token: string } | null>
+  activeWorkspaceId?: string
+}
+
+function createFakeTerminalHost(opts: FakeHostOptions = {}) {
+  const { spawnedEnv, spawnFn } = createMockSpawn()
+  const routes = new Map<string, RouteHandler>()
+  const cleanups: Array<() => void> = []
+  const readyListeners: Array<(event: { port: number }) => void> = []
+  const resolveCalls: Array<{ workspaceId?: string; accountId?: string }> = []
+  const cloudWorkspaces = opts.cloudWorkspaces ?? {}
+  const services: Record<string, unknown> = {
+    account: {
+      store: {
+        accountByTokenAsync: async (token: string) =>
+          opts.account && token === opts.account.token ? { id: opts.account.id } : null,
+        peekActiveWorkspaceId: () => opts.activeWorkspaceId ?? null,
+      },
+    },
+    cloudBridge: {
+      workspaceLocation: (workspaceId: string) => (workspaceId in cloudWorkspaces ? 'cloud' : 'device'),
+      resolveCloudTarget: (workspaceId?: string, accountId?: string) => {
+        resolveCalls.push({ workspaceId, accountId })
+        const link = workspaceId ? cloudWorkspaces[workspaceId] : null
+        return link ? { origin: link.origin, token: link.token, workspaceId: workspaceId! } : null
+      },
+    },
+  }
+  const fakeCtx = {
+    http: {
+      route(method: string, path: string, handler: RouteHandler) {
+        routes.set(`${method} ${path}`, handler)
+      },
+      ws() {},
+    },
+    on(name: string, listener: (event: { port: number }) => void) {
+      if (name === 'http/ready') readyListeners.push(listener)
+      return () => {}
+    },
+    get(name: string) {
+      return services[name]
+    },
+    effect(fn: () => (() => void) | void) {
+      const teardown = fn()
+      if (teardown) cleanups.push(teardown)
+    },
+  } as unknown as Context
+
+  apply(fakeCtx, {
+    spawnFn,
+    initialCommandDelayMs: 5,
+    allowDesktopOverride: () => true,
+    resolveMcpEndpoint: async () => null,
+  })
+
+  async function open(input: {
+    id: string
+    headers?: Record<string, string>
+    localPort?: number
+    workspaceId?: string
+    restart?: boolean
+  }) {
+    const key = input.restart ? 'POST /api/terminal/sessions/:id/restart' : 'POST /api/terminal/sessions'
+    const handler = routes.get(key)!
+    let statusCode = 0
+    let responseBody: unknown = null
+    await handler({
+      req: { headers: input.headers ?? {}, socket: input.localPort ? { localPort: input.localPort } : {} },
+      params: { id: input.id },
+      json: async () => ({ id: input.id, ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}) }),
+      send(code: number, body: unknown) {
+        statusCode = code
+        responseBody = body
+      },
+    })
+    return { statusCode, responseBody, env: spawnedEnv[spawnedEnv.length - 1]! }
+  }
+
+  return {
+    open,
+    resolveCalls,
+    emitReady: (port: number) => readyListeners.forEach((fn) => fn({ port })),
+    dispose: () => cleanups.forEach((fn) => fn()),
+  }
+}
+
+describe('BIU CLI env injection for built-in terminals', () => {
+  test('normalizeBiuHostUrl accepts only http(s) origins without embedded credentials', () => {
+    assert.equal(normalizeBiuHostUrl('http://127.0.0.1:3141/'), 'http://127.0.0.1:3141')
+    assert.equal(normalizeBiuHostUrl('https://cloud.biu.dev'), 'https://cloud.biu.dev')
+    assert.equal(normalizeBiuHostUrl('https://cloud.biu.dev/base/'), 'https://cloud.biu.dev/base')
+    assert.equal(normalizeBiuHostUrl('javascript:alert(1)'), null)
+    assert.equal(normalizeBiuHostUrl('file:///etc/passwd'), null)
+    assert.equal(normalizeBiuHostUrl('ws://127.0.0.1:3141'), null)
+    assert.equal(normalizeBiuHostUrl('https://user:pass@cloud.biu.dev'), null)
+    assert.equal(normalizeBiuHostUrl('not a url'), null)
+    assert.equal(normalizeBiuHostUrl(''), null)
+    assert.deepEqual(buildBiuCliEnv({ hostUrl: 'ftp://x', token: 'leak', workspaceId: 'ws' }), {})
+    assert.deepEqual(buildBiuCliEnv({ hostUrl: 'http://127.0.0.1:1/', token: ' t ', workspaceId: ' ws ' }), {
+      BIU_HOST_URL: 'http://127.0.0.1:1',
+      BIU_TOKEN: 't',
+      BIU_WORKSPACE_ID: 'ws',
+    })
+  })
+
+  test('buildTerminalEnv scrubs inherited host BIU CLI credentials', () => {
+    const env = buildTerminalEnv(undefined, {
+      PATH: '/usr/bin',
+      BIU_TOKEN: 'host-process-secret',
+      BIU_HOST_URL: 'https://elsewhere.example',
+      BIU_URL: 'https://elsewhere.example',
+      BIU_WORKSPACE_ID: 'ws-host',
+      BIU_CLI_PROFILE: 'cloud',
+      BIU_HOME: '/data',
+    })
+    assert.equal(env.BIU_TOKEN, undefined)
+    assert.equal(env.BIU_HOST_URL, undefined)
+    assert.equal(env.BIU_URL, undefined)
+    assert.equal(env.BIU_WORKSPACE_ID, undefined)
+    assert.equal(env.BIU_CLI_PROFILE, undefined)
+    assert.equal(env.BIU_HOME, '/data')
+    const injected = buildTerminalEnv({ BIU_TOKEN: 'session-token' }, { BIU_TOKEN: 'host-process-secret' })
+    assert.equal(injected.BIU_TOKEN, 'session-token')
+  })
+
+  test('local workspace: injects this host URL, the requester token and the workspace id', async () => {
+    const host = createFakeTerminalHost({ account: { id: 'acc-local', token: 'local-session-token' } })
+    const { statusCode, responseBody, env } = await host.open({
+      id: 'local-1',
+      headers: { authorization: 'Bearer local-session-token' },
+      localPort: 3151,
+      workspaceId: 'ws-local',
+    })
+    assert.equal(statusCode, 200)
+    assert.equal(env.BIU_HOST_URL, 'http://127.0.0.1:3151')
+    assert.equal(env.BIU_TOKEN, 'local-session-token')
+    assert.equal(env.BIU_WORKSPACE_ID, 'ws-local')
+    assert.equal(host.resolveCalls.length, 0)
+    // Token never appears in the session summary returned to the browser.
+    assert.equal(JSON.stringify(responseBody).includes('local-session-token'), false)
+    host.dispose()
+  })
+
+  test('local workspace: falls back to biu_account cookie, http/ready port and host active workspace', async () => {
+    const host = createFakeTerminalHost({
+      account: { id: 'acc-local', token: 'cookie-token' },
+      activeWorkspaceId: 'ws-active',
+    })
+    host.emitReady(3141)
+    const { env } = await host.open({ id: 'local-2', headers: { cookie: 'theme=dark; biu_account=cookie-token' } })
+    assert.equal(env.BIU_HOST_URL, 'http://127.0.0.1:3141')
+    assert.equal(env.BIU_TOKEN, 'cookie-token')
+    assert.equal(env.BIU_WORKSPACE_ID, 'ws-active')
+    host.dispose()
+  })
+
+  test('cloud workspace: injects the linked cloud origin, cloud token and cloud workspace id', async () => {
+    const host = createFakeTerminalHost({
+      account: { id: 'acc-local', token: 'local-session-token' },
+      cloudWorkspaces: { 'ws-cloud': { origin: 'https://cloud.biu.dev/', token: 'cloud-session-token' } },
+    })
+    const { env, responseBody } = await host.open({
+      id: 'cloud-1',
+      headers: { authorization: 'Bearer local-session-token' },
+      localPort: 3151,
+      workspaceId: 'ws-cloud',
+    })
+    assert.equal(env.BIU_HOST_URL, 'https://cloud.biu.dev')
+    assert.equal(env.BIU_TOKEN, 'cloud-session-token')
+    assert.equal(env.BIU_WORKSPACE_ID, 'ws-cloud')
+    assert.deepEqual(host.resolveCalls, [{ workspaceId: 'ws-cloud', accountId: 'acc-local' }])
+    assert.equal(JSON.stringify(responseBody).includes('cloud-session-token'), false)
+
+    // Restart re-resolves the target (e.g. after switching workspace) instead of reusing stale creds.
+    const restarted = await host.open({
+      id: 'cloud-1',
+      restart: true,
+      headers: { authorization: 'Bearer local-session-token' },
+      localPort: 3151,
+      workspaceId: 'ws-local',
+    })
+    assert.equal(restarted.statusCode, 200)
+    assert.equal(restarted.env.BIU_HOST_URL, 'http://127.0.0.1:3151')
+    assert.equal(restarted.env.BIU_TOKEN, 'local-session-token')
+    assert.equal(restarted.env.BIU_WORKSPACE_ID, 'ws-local')
+    host.dispose()
+  })
+
+  test('zero credential leakage when unauthenticated or the cloud link is missing/unsafe', async () => {
+    const host = createFakeTerminalHost({
+      account: { id: 'acc-local', token: 'good-token' },
+      cloudWorkspaces: {
+        'ws-cloud': { origin: 'https://cloud.biu.dev', token: 'cloud-session-token' },
+        'ws-unlinked': null,
+        'ws-evil': { origin: 'javascript:alert(1)', token: 'cloud-evil-token' },
+      },
+    })
+    // Unauthenticated local request: host URL only, never a token.
+    const anon = await host.open({ id: 'anon-local', localPort: 3151, workspaceId: 'ws-local' })
+    assert.equal(anon.env.BIU_HOST_URL, 'http://127.0.0.1:3151')
+    assert.equal(anon.env.BIU_TOKEN, undefined)
+    // Forged token is rejected by the account store.
+    const forged = await host.open({ id: 'forged', headers: { authorization: 'Bearer forged' }, localPort: 3151 })
+    assert.equal(forged.env.BIU_TOKEN, undefined)
+    // Unauthenticated request for a cloud workspace: no cloud credentials at all.
+    const anonCloud = await host.open({ id: 'anon-cloud', localPort: 3151, workspaceId: 'ws-cloud' })
+    assert.equal(anonCloud.env.BIU_HOST_URL, undefined)
+    assert.equal(anonCloud.env.BIU_TOKEN, undefined)
+    assert.equal(anonCloud.env.BIU_WORKSPACE_ID, undefined)
+    // Cloud workspace without a linked connection, or with a non-http origin: nothing injected.
+    for (const workspaceId of ['ws-unlinked', 'ws-evil']) {
+      const { env } = await host.open({
+        id: `cloud-${workspaceId}`,
+        headers: { authorization: 'Bearer good-token' },
+        localPort: 3151,
+        workspaceId,
+      })
+      assert.equal(env.BIU_HOST_URL, undefined)
+      assert.equal(env.BIU_TOKEN, undefined)
+    }
+    host.dispose()
+  })
+
+  test('resolveBiuCliTarget degrades to null without a port or on resolver errors', async () => {
+    assert.equal(await resolveBiuCliTarget({ headers: {}, socket: {} as never }, 'ws', {}), null)
+    const throwing = await resolveBiuCliTarget(
+      { headers: { authorization: 'Bearer t' }, socket: { localPort: 3151 } as never },
+      'ws',
+      {
+        accountByToken: async () => {
+          throw new Error('db down')
+        },
+      },
+    )
+    assert.deepEqual(throwing, { mode: 'local', hostUrl: 'http://127.0.0.1:3151', workspaceId: 'ws' })
   })
 })

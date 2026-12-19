@@ -19,6 +19,7 @@ export const FLAG_SPECS: Record<string, FlagSpec> = {
   host: { kind: 'string', alias: ['H'] },
   token: { kind: 'string' },
   workspace: { kind: 'string', alias: ['w'] },
+  profile: { kind: 'string' },
   json: { kind: 'boolean' },
   help: { kind: 'boolean', alias: ['h'] },
   version: { kind: 'boolean', alias: ['v', 'V'] },
@@ -50,6 +51,8 @@ export const FLAG_SPECS: Record<string, FlagSpec> = {
   // login
   email: { kind: 'string' },
   password: { kind: 'string' },
+  // profiles
+  auto: { kind: 'boolean' },
 }
 
 const ALIAS_TO_NAME: Record<string, string> = (() => {

@@ -2,7 +2,7 @@ import type { IncomingMessage } from 'node:http'
 import type { Context } from 'cordis'
 import type { WebSocket } from 'ws'
 import '@biu/host-http'
-import { getMcpPort } from '@biu/host-runtime/ports'
+import { getAccountPort, getCloudBridgePort, getMcpPort } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import {
   type CreateTerminalSessionRequest,
@@ -12,8 +12,9 @@ import {
   type TerminalStatusResponse,
   type UpdateTerminalSessionRequest,
 } from '../shared/index.ts'
+import { resolveBiuCliTarget } from './biu-cli-target.ts'
 import { TerminalPtyPool, type TerminalPtyPoolOptions } from './pty-pool.ts'
-import { resolveDefaultShell, type TerminalMcpEndpoint } from './shell-env.ts'
+import { resolveDefaultShell, type TerminalBiuCliTarget, type TerminalMcpEndpoint } from './shell-env.ts'
 
 export const name = 'core-terminal'
 export const inject = ['http'] as const
@@ -23,6 +24,11 @@ export interface CoreTerminalHostConfig extends TerminalPtyPoolOptions {
   allowDesktopOverride?: () => boolean
   /** 可选：覆盖本地 BIU MCP endpoint 解析（默认读取 McpPort.getLocalEndpointAsync） */
   resolveMcpEndpoint?: (workspaceId?: string) => Promise<TerminalMcpEndpoint | null>
+  /**
+   * 可选：覆盖 BIU CLI 目标解析（默认：本机空间 → 本机 host + 请求者会话 token；
+   * 关联云端空间 → desktop-cloud-link 中的云端 origin + 云端 token）。结果只注入 PTY env。
+   */
+  resolveBiuCliTarget?: (request: IncomingMessage, workspaceId?: string) => Promise<TerminalBiuCliTarget | null>
 }
 
 function sendWsFrame(socket: WebSocket, frame: TerminalServerFrame): void {
@@ -65,6 +71,31 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     } catch {
       return null
     }
+  }
+
+  let readyPort: number | undefined
+  ctx.on?.('http/ready', (event: { port?: number }) => {
+    if (typeof event?.port === 'number' && event.port > 0) readyPort = event.port
+  })
+
+  const resolveCliTarget = async (request: IncomingMessage, workspaceId?: string): Promise<TerminalBiuCliTarget | null> => {
+    try {
+      if (config?.resolveBiuCliTarget) return (await config.resolveBiuCliTarget(request, workspaceId)) ?? null
+      const store = getAccountPort(ctx)?.store
+      return await resolveBiuCliTarget(request, workspaceId, {
+        accountByToken: store?.accountByTokenAsync ? (token) => store.accountByTokenAsync!(token) : undefined,
+        cloudBridge: getCloudBridgePort(ctx) ?? null,
+        activeWorkspaceId: () => store?.peekActiveWorkspaceId?.() ?? null,
+        localPort: () => readyPort,
+      })
+    } catch {
+      return null
+    }
+  }
+
+  const resolveSpawnExtras = async (request: IncomingMessage, workspaceId?: string) => {
+    const [mcpEndpoint, biuCli] = await Promise.all([resolveLocalMcpEndpoint(workspaceId), resolveCliTarget(request, workspaceId)])
+    return { mcpEndpoint, biuCli }
   }
 
   const pool = new TerminalPtyPool(config)
@@ -123,8 +154,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       }
       try {
         const workspaceId = extractWorkspaceId(rc.req, body.workspaceId)
-        const mcpEndpoint = await resolveLocalMcpEndpoint(workspaceId)
-        const session = pool.createOrGet(body, { mcpEndpoint })
+        const session = pool.createOrGet(body, await resolveSpawnExtras(rc.req, workspaceId))
         rc.send(200, { session })
       } catch (err) {
         rc.send(500, {
@@ -190,8 +220,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       }
       try {
         const workspaceId = extractWorkspaceId(rc.req, body.workspaceId)
-        const mcpEndpoint = await resolveLocalMcpEndpoint(workspaceId)
-        const restarted = pool.restart(id, body, { mcpEndpoint })
+        const restarted = pool.restart(id, body, await resolveSpawnExtras(rc.req, workspaceId))
         if (!restarted) {
           rc.send(404, { error: 'terminal_not_found' })
           return
@@ -287,10 +316,15 @@ export {
   ensureSpawnHelperExecutable,
   type TerminalSessionSpawnExtras,
 } from './pty-pool.ts'
+export { requestBearerToken, resolveBiuCliTarget, type BiuCliTargetDeps } from './biu-cli-target.ts'
 export {
+  BIU_CLI_ENV_KEYS,
+  buildBiuCliEnv,
   buildBiuMcpEnv,
   buildTerminalEnv,
   resolveDefaultShell,
+  normalizeBiuHostUrl,
   resolveSafeCwd,
+  type TerminalBiuCliTarget,
   type TerminalMcpEndpoint,
 } from './shell-env.ts'

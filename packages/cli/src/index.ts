@@ -8,7 +8,7 @@ import { processIO, writeLine, type CliIO } from './io.ts'
 import { cmdAcp } from './commands/acp.ts'
 import { cmdAgents, cmdAttach, cmdPrompt } from './commands/agent.ts'
 import { cmdAction, cmdContent, cmdCreate, cmdDelete, cmdList, cmdRead, cmdStat, cmdUpdate } from './commands/db.ts'
-import { cmdDoctor, cmdLogin, cmdLogout } from './commands/system.ts'
+import { cmdDoctor, cmdLogin, cmdLogout, cmdProfiles, cmdUse } from './commands/system.ts'
 
 export function cliVersion(): string {
   try {
@@ -54,19 +54,24 @@ Protocol plane
   acp                              Agent Client Protocol server on stdio (for Zed, Neovim, JetBrains…)
 
 Setup
-  login [--host <url>] [--token <t> | --email <e> [--password <p>]] [--workspace <id>]
-  logout                           forget the stored token
-  doctor                           check config, host, auth, agents API and /ws
+  login [--host <url>] [--token <t> | --email <e> [--password <p>]] [--workspace <id>] [--profile <name>]
+                                   save credentials into a profile (default: local | <hostname>) and activate it
+  logout [--profile <name>]        forget the token of the active (or named) profile
+  profiles                         list saved profiles (* = active) and the live desktop host
+  use <profile> | use --auto       switch the active profile (--auto / auto: follow the running desktop app)
+  doctor                           check config, profile, host, auth, agents API and /ws
 
 Global options
   -H, --host <url>       BIU host (env BIU_HOST_URL / BIU_URL, default http://127.0.0.1:3141)
       --token <token>    session token (env BIU_TOKEN)
   -w, --workspace <id>   workspace id (env BIU_WORKSPACE_ID)
+      --profile <name>   use a saved profile for this command (env BIU_CLI_PROFILE)
       --json             machine-readable output
   -h, --help             show help
   -v, --version          show version
 
-Config is resolved as flags > env > ~/.biu/cli.json (written by \`biu login\`, mode 0600) > defaults.
+Config is resolved as flags > env > saved profile in ~/.biu/cli.json (written by \`biu login\`, mode 0600)
+> running BIU desktop app (~/.biu/desktop-runtime.json) > http://127.0.0.1:3141.
 `
 
 const COMMAND_ALIASES: Record<string, string> = {
@@ -95,11 +100,16 @@ const KNOWN_COMMANDS = new Set([
   'acp',
   'login',
   'logout',
+  'profiles',
+  'use',
   'doctor',
   'help',
   'version',
   'prompt',
 ])
+
+/** Commands that make sense even when `--profile` names a profile that is not saved yet. */
+const PROFILE_TOLERANT_COMMANDS = new Set(['login', 'logout', 'profiles', 'use'])
 
 export async function run(argv: string[], io: CliIO): Promise<number> {
   let args: ParsedArgs
@@ -131,6 +141,11 @@ export async function run(argv: string[], io: CliIO): Promise<number> {
   }
 
   const ctx = createContext(io, args)
+  if (ctx.config.profileMissing && !PROFILE_TOLERANT_COMMANDS.has(command)) {
+    const missing = flagString(args, 'profile') ?? io.env.BIU_CLI_PROFILE ?? ''
+    writeLine(io.stderr, `biu: unknown profile "${missing.trim()}" (see \`biu profiles\`, or \`biu login --profile ${missing.trim()}\`)`)
+    return 2
+  }
   try {
     if (promptFlag !== undefined || command === 'prompt') {
       const positionals = command === 'prompt' ? args.positionals.slice(1) : args.positionals
@@ -169,6 +184,10 @@ export async function run(argv: string[], io: CliIO): Promise<number> {
         return await cmdLogin(ctx)
       case 'logout':
         return await cmdLogout(ctx)
+      case 'profiles':
+        return await cmdProfiles(ctx)
+      case 'use':
+        return await cmdUse(ctx)
       case 'doctor':
         return await cmdDoctor(ctx)
       default:

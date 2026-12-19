@@ -13,7 +13,12 @@ export interface CommandContext {
 
 export function createContext(io: CliIO, args: ParsedArgs): CommandContext {
   const config = resolveConfig(
-    { host: flagString(args, 'host'), token: flagString(args, 'token'), workspace: flagString(args, 'workspace') },
+    {
+      host: flagString(args, 'host'),
+      token: flagString(args, 'token'),
+      workspace: flagString(args, 'workspace'),
+      profile: flagString(args, 'profile'),
+    },
     io.env,
     io.homeDir,
   )

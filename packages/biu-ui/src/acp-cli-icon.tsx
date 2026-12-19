@@ -1,6 +1,7 @@
 import { useId } from 'react'
+import { BiuOfficialAvatar } from './workspace-avatar.tsx'
 
-export type AcpCliIconKey = 'gemini' | 'claude-code' | 'codex' | 'cursor' | 'agy' | 'opencode' | 'default'
+export type AcpCliIconKey = 'gemini' | 'claude-code' | 'codex' | 'cursor' | 'agy' | 'opencode' | 'biu' | 'default'
 
 export function resolveAcpCliIconKey(preset?: string | null, command?: string | null): AcpCliIconKey {
   const p = String(preset ?? '').trim().toLowerCase()
@@ -10,6 +11,7 @@ export function resolveAcpCliIconKey(preset?: string | null, command?: string | 
   if (p === 'cursor') return 'cursor'
   if (p === 'agy' || p === 'antigravity') return 'agy'
   if (p === 'opencode') return 'opencode'
+  if (p === 'biu' || p === 'biu-cli') return 'biu'
 
   const cmd = String(command ?? '').trim().toLowerCase()
   const firstToken = cmd.split(/\s+/)[0] ?? cmd
@@ -20,6 +22,7 @@ export function resolveAcpCliIconKey(preset?: string | null, command?: string | 
   if (base === 'cursor-agent' || base === 'agent') return 'cursor'
   if (base === 'agy' || base === 'antigravity') return 'agy'
   if (base === 'opencode') return 'opencode'
+  if (base === 'biu') return 'biu'
   return 'default'
 }
 
@@ -55,6 +58,19 @@ export function AcpCliIcon({
   const uid = useId().replace(/:/g, '')
   const key = resolveAcpCliIconKey(preset, command)
   const cls = `inline-block shrink-0 ${className}`.trim()
+
+  if (key === 'biu') {
+    return (
+      <span
+        aria-hidden="true"
+        className={`${cls} inline-flex items-center justify-center`}
+        style={{ width: size, height: size }}
+        data-acp-icon="biu"
+      >
+        <BiuOfficialAvatar size={size} />
+      </span>
+    )
+  }
 
   if (key === 'gemini') {
     const g0 = `biu-gem-0-${uid}`

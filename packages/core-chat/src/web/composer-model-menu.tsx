@@ -279,7 +279,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
 
   /** 在终端打开 BIU CLI：有会话时 `biu attach <agentId>`，否则 `biu`。 */
   function handleOpenBiuCli() {
-    handleOpenCliTerminal(undefined, 'shell', t('modelMenu.nativeAgentLabel'), biuCliCommand(agentId))
+    handleOpenCliTerminal('biu', 'interactive', t('modelMenu.nativeAgentLabel'), biuCliCommand(agentId))
   }
 
   function renderPresetRow(preset: ComposerAcpPreset, testIdPrefix: string) {
@@ -798,7 +798,11 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
           >
             <span className="composer-model-row-label">{t('modelMenu.openInTerminal')}</span>
             <span className="composer-model-row-val inline-flex items-center gap-1.5">
-              <CommandLineIcon className="size-3.5 opacity-80" aria-hidden />
+              {isAcp && !activeAcpCliId ? (
+                <CommandLineIcon className="size-3.5 opacity-80" aria-hidden />
+              ) : (
+                <AcpCliIcon preset={isAcp ? activeAcpCliId : 'biu'} size={13} />
+              )}
               <span>
                 {isAcp
                   ? activeAcpCliId

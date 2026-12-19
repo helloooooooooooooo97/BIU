@@ -1,12 +1,18 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import { loadAndRegisterHostPlugins } from './boot-plugins.ts'
 import {
   attachHostLoggerExporter,
+  desktopRuntimeFilePath,
   formatHostDeploymentSummary,
+  installDesktopRuntimeDiscovery,
+  removeDesktopRuntimeFile,
+  shouldPublishDesktopRuntime,
+  writeDesktopRuntimeFile,
   formatHostLogLine,
   installUncaughtExceptionMonitor,
   installUnhandledRejectionGuard,
@@ -417,4 +423,97 @@ test('shouldCloseSharedSqliteOnShutdown skips SQLite shutdown in PostgreSQL and 
   assert.equal(shouldCloseSharedSqliteOnShutdown(bareCtx, { DATABASE_URL: 'postgres://u:p@localhost/biu' }), false)
   assert.equal(shouldCloseSharedSqliteOnShutdown(bareCtx, { BIU_PROFILE: 'cloud-api' }), false)
   assert.equal(shouldCloseSharedSqliteOnShutdown(bareCtx, { BIU_PROFILE: 'desktop' }), true)
+})
+
+test('shouldPublishDesktopRuntime is strictly desktop/offline only', () => {
+  assert.equal(shouldPublishDesktopRuntime('desktop', false), true)
+  assert.equal(shouldPublishDesktopRuntime('all', false), true)
+  assert.equal(shouldPublishDesktopRuntime('desktop', true), false)
+  assert.equal(shouldPublishDesktopRuntime('all', true), false)
+  assert.equal(shouldPublishDesktopRuntime('cloud-api', false), false)
+  assert.equal(shouldPublishDesktopRuntime('cloud-worker', false), false)
+})
+
+test('desktopRuntimeFilePath honours BIU_CLI_RUNTIME_FILE and defaults to ~/.biu/desktop-runtime.json', () => {
+  assert.equal(desktopRuntimeFilePath({}, '/home/ada'), join('/home/ada', '.biu', 'desktop-runtime.json'))
+  assert.equal(desktopRuntimeFilePath({ BIU_CLI_RUNTIME_FILE: '/tmp/rt.json' }, '/home/ada'), '/tmp/rt.json')
+})
+
+test('writeDesktopRuntimeFile is atomic with 0700 dir / 0600 file and removal is pid-guarded', () => {
+  const root = mkdtempSync(join(tmpdir(), 'biu-desktop-rt-'))
+  try {
+    const path = join(root, '.biu', 'desktop-runtime.json')
+    writeDesktopRuntimeFile(path, { pid: 4242, host: 'http://127.0.0.1:3141', port: 3141, updatedAt: 1 })
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), {
+      pid: 4242,
+      host: 'http://127.0.0.1:3141',
+      port: 3141,
+      updatedAt: 1,
+    })
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(path).mode & 0o777, 0o600)
+      assert.equal(statSync(join(root, '.biu')).mode & 0o777, 0o700)
+    }
+    assert.equal(removeDesktopRuntimeFile(path, 9999), false)
+    assert.equal(existsSync(path), true)
+    assert.equal(removeDesktopRuntimeFile(path, 4242), true)
+    assert.equal(existsSync(path), false)
+    assert.equal(removeDesktopRuntimeFile(path, 4242), false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('installDesktopRuntimeDiscovery publishes on http/ready and cleans up on dispose (desktop only)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'biu-desktop-rt-'))
+  const exitHandlers = new Set<() => void>()
+  const fakeProc = {
+    once: (_event: string, fn: () => void) => {
+      exitHandlers.add(fn)
+      return fakeProc
+    },
+    off: (_event: string, fn: () => void) => {
+      exitHandlers.delete(fn)
+      return fakeProc
+    },
+  } as unknown as Pick<NodeJS.Process, 'once' | 'off'>
+  try {
+    const path = join(root, 'rt.json')
+    const env = { BIU_CLI_RUNTIME_FILE: path }
+
+    // Cloud profiles never publish.
+    for (const [profile, online] of [
+      ['cloud-api', false],
+      ['cloud-worker', false],
+      ['desktop', true],
+    ] as const) {
+      const cloudCtx = new Context()
+      installDesktopRuntimeDiscovery(cloudCtx, { profile, online, env, pid: 1, proc: fakeProc })
+      cloudCtx.emit('http/ready', { port: 3141 })
+      assert.equal(existsSync(path), false, `${profile} online=${online} must not write desktop-runtime.json`)
+    }
+
+    const ctx = new Context()
+    installDesktopRuntimeDiscovery(ctx, { profile: 'desktop', online: false, env, pid: 777, now: () => 123, proc: fakeProc })
+    ctx.emit('http/ready', { port: 3151 })
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), {
+      pid: 777,
+      host: 'http://127.0.0.1:3151',
+      port: 3151,
+      updatedAt: 123,
+    })
+    if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o777, 0o600)
+
+    // Another host took over the file: our shutdown must not delete it.
+    writeFileSync(path, JSON.stringify({ pid: 888, host: 'http://127.0.0.1:3999', port: 3999, updatedAt: 1 }))
+    for (const fn of [...exitHandlers]) fn()
+    assert.equal(existsSync(path), true)
+
+    // Our own record is removed on ctx.fiber.dispose().
+    ctx.emit('http/ready', { port: 3151 })
+    await ctx.fiber.dispose()
+    assert.equal(existsSync(path), false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

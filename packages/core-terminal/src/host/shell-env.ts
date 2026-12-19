@@ -15,6 +15,49 @@ export interface TerminalMcpEndpoint {
   workspaceId?: string
 }
 
+/**
+ * BIU CLI connection target injected into built-in terminal PTYs so `biu` inside the terminal
+ * talks to the workspace the user is looking at (local desktop host or linked cloud origin).
+ * Lives only in the spawned PTY `env`: never logged, never part of session summaries, never on disk.
+ */
+export interface TerminalBiuCliTarget {
+  hostUrl: string
+  token?: string
+  workspaceId?: string
+  mode?: 'local' | 'cloud'
+}
+
+/** Credential-bearing BIU CLI env keys; inherited host values are scrubbed from every PTY env. */
+export const BIU_CLI_ENV_KEYS = ['BIU_HOST_URL', 'BIU_URL', 'BIU_TOKEN', 'BIU_WORKSPACE_ID', 'BIU_CLI_PROFILE'] as const
+
+/** Accept only absolute `http(s)://` origins without embedded credentials; returns the normalized origin or null. */
+export function normalizeBiuHostUrl(raw?: string | null): string | null {
+  const value = String(raw ?? '').trim()
+  if (!value) return null
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+  if (url.username || url.password || !url.hostname) return null
+  const path = url.pathname.replace(/\/+$/, '')
+  return `${url.protocol}//${url.host}${path}`
+}
+
+export function buildBiuCliEnv(target?: TerminalBiuCliTarget | null): Record<string, string> {
+  const env: Record<string, string> = {}
+  const hostUrl = normalizeBiuHostUrl(target?.hostUrl)
+  if (!hostUrl) return env
+  env.BIU_HOST_URL = hostUrl
+  const token = target?.token?.trim()
+  if (token) env.BIU_TOKEN = token
+  const workspaceId = target?.workspaceId?.trim()
+  if (workspaceId) env.BIU_WORKSPACE_ID = workspaceId
+  return env
+}
+
 export function buildBiuMcpEnv(
   endpoint?: TerminalMcpEndpoint | null,
   mcpConfigPath?: string | null,
@@ -95,7 +138,11 @@ export function buildTerminalEnv(
   extraEnv?: Record<string, string>,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
-  const merged = buildAcpProcessEnv(extraEnv, baseEnv)
+  // Never let the host process's own BIU CLI credentials leak into user terminals: the only
+  // BIU_* connection values a PTY sees are the ones resolved for this session (via extraEnv).
+  const scrubbedBase: NodeJS.ProcessEnv = { ...baseEnv }
+  for (const key of BIU_CLI_ENV_KEYS) delete scrubbedBase[key]
+  const merged = buildAcpProcessEnv(extraEnv, scrubbedBase)
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(merged)) {
     if (typeof value === 'string') {
