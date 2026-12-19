@@ -117,47 +117,19 @@
   /* 流式时也不加框，仅靠正文本身 */
 }
 
-.chat-waiting-model {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--biu-color-text-subtle);
-  font-size: var(--biu-font-size-3);
-  line-height: 1.25rem;
-  font-variant-numeric: tabular-nums;
+.user-turn-spinner {
+  animation: user-turn-spin 0.85s linear infinite;
 }
 
-.chat-waiting-model-dot {
-  width: 6px;
-  height: 6px;
-  flex-shrink: 0;
-  border-radius: 9999px;
-  background: var(--biu-color-text-subtle);
-  animation: chat-waiting-model-pulse 1.4s ease-in-out infinite;
-}
-
-.chat-waiting-model-label {
-  min-width: 0;
-}
-
-@keyframes chat-waiting-model-pulse {
-  0%,
-  100% {
-    opacity: 0.35;
-    transform: scale(0.85);
-  }
-
-  50% {
-    opacity: 1;
-    transform: scale(1);
+@keyframes user-turn-spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chat-waiting-model-dot {
+  .user-turn-spinner {
     animation: none;
-    opacity: 0.75;
-    transform: none;
   }
 }
 
