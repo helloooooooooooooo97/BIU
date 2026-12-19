@@ -828,6 +828,7 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
 .chat-view-header-right {
   flex-shrink: 0;
   justify-content: flex-end;
+  gap: 2px;
 }
 
 .chat-view-header-expand {
