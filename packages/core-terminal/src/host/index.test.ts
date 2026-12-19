@@ -400,6 +400,10 @@ interface FakeHostOptions {
   account?: { id: string; token: string } | null
   cloudWorkspaces?: Record<string, { origin: string; token: string } | null>
   activeWorkspaceId?: string
+  /** When set, installs `isMemberAsync` that only accepts these local workspace ids. */
+  members?: string[]
+  /** Observe the workspace id handed to the MCP endpoint resolver. */
+  mcpWorkspaces?: Array<string | undefined>
 }
 
 function createFakeTerminalHost(opts: FakeHostOptions = {}) {
@@ -415,6 +419,9 @@ function createFakeTerminalHost(opts: FakeHostOptions = {}) {
         accountByTokenAsync: async (token: string) =>
           opts.account && token === opts.account.token ? { id: opts.account.id } : null,
         peekActiveWorkspaceId: () => opts.activeWorkspaceId ?? null,
+        ...(opts.members
+          ? { isMemberAsync: async (_accountId: string, workspaceId: string) => opts.members!.includes(workspaceId) }
+          : {}),
       },
     },
     cloudBridge: {
@@ -450,7 +457,10 @@ function createFakeTerminalHost(opts: FakeHostOptions = {}) {
     spawnFn,
     initialCommandDelayMs: 5,
     allowDesktopOverride: () => true,
-    resolveMcpEndpoint: async () => null,
+    resolveMcpEndpoint: async (workspaceId) => {
+      opts.mcpWorkspaces?.push(workspaceId)
+      return null
+    },
   })
 
   async function open(input: {
@@ -619,6 +629,109 @@ describe('BIU CLI env injection for built-in terminals', () => {
       assert.equal(env.BIU_TOKEN, undefined)
     }
     host.dispose()
+  })
+
+  test('stale body workspaceId "default" loses to the valid x-biu-workspace-id header', async () => {
+    const mcpWorkspaces: Array<string | undefined> = []
+    const host = createFakeTerminalHost({
+      account: { id: 'acc-local', token: 'tok' },
+      members: ['ws-real'],
+      activeWorkspaceId: 'ws-active',
+      mcpWorkspaces,
+    })
+    const { env } = await host.open({
+      id: 'stale-header',
+      headers: { authorization: 'Bearer tok', 'x-biu-workspace-id': 'ws-real' },
+      localPort: 3151,
+      workspaceId: 'default',
+    })
+    assert.equal(env.BIU_WORKSPACE_ID, 'ws-real')
+    assert.equal(env.BIU_TOKEN, 'tok')
+    assert.deepEqual(mcpWorkspaces, ['ws-real'])
+    host.dispose()
+  })
+
+  test('non-member workspaceId "default" without header falls back to a member active workspace', async () => {
+    const mcpWorkspaces: Array<string | undefined> = []
+    const host = createFakeTerminalHost({
+      account: { id: 'acc-local', token: 'tok' },
+      members: ['ws-active'],
+      activeWorkspaceId: 'ws-active',
+      mcpWorkspaces,
+    })
+    const { env } = await host.open({
+      id: 'stale-fallback',
+      headers: { authorization: 'Bearer tok' },
+      localPort: 3151,
+      workspaceId: 'default',
+    })
+    assert.equal(env.BIU_WORKSPACE_ID, 'ws-active')
+    assert.deepEqual(mcpWorkspaces, ['ws-active'])
+    host.dispose()
+  })
+
+  test('non-member workspaceId never injects BIU_WORKSPACE_ID when no valid fallback exists', async () => {
+    const mcpWorkspaces: Array<string | undefined> = []
+    const host = createFakeTerminalHost({ account: { id: 'acc-local', token: 'tok' }, members: ['ws-other'], mcpWorkspaces })
+    const none = await host.open({
+      id: 'stale-none',
+      headers: { authorization: 'Bearer tok' },
+      localPort: 3151,
+      workspaceId: 'default',
+    })
+    assert.equal(none.env.BIU_WORKSPACE_ID, undefined)
+    assert.equal(none.env.BIU_HOST_URL, 'http://127.0.0.1:3151')
+    assert.equal(none.env.BIU_TOKEN, 'tok')
+    // Active workspace that the account is not a member of is not injected either.
+    const badActive = createFakeTerminalHost({
+      account: { id: 'acc-local', token: 'tok' },
+      members: ['ws-other'],
+      activeWorkspaceId: 'default',
+      mcpWorkspaces,
+    })
+    const res = await badActive.open({
+      id: 'stale-bad-active',
+      headers: { authorization: 'Bearer tok' },
+      localPort: 3151,
+      workspaceId: 'default',
+    })
+    assert.equal(res.env.BIU_WORKSPACE_ID, undefined)
+    assert.deepEqual(mcpWorkspaces, [undefined, undefined])
+    host.dispose()
+    badActive.dispose()
+  })
+
+  test('cloud-linked workspace still resolves to the cloud target when local isMember would be false', async () => {
+    const host = createFakeTerminalHost({
+      account: { id: 'acc-local', token: 'tok' },
+      members: [],
+      cloudWorkspaces: { 'ws-cloud': { origin: 'https://cloud.biu.dev', token: 'cloud-tok' } },
+    })
+    const { env } = await host.open({
+      id: 'cloud-nonmember',
+      headers: { authorization: 'Bearer tok', 'x-biu-workspace-id': 'ws-cloud' },
+      localPort: 3151,
+      workspaceId: 'default',
+    })
+    assert.equal(env.BIU_HOST_URL, 'https://cloud.biu.dev')
+    assert.equal(env.BIU_TOKEN, 'cloud-tok')
+    assert.equal(env.BIU_WORKSPACE_ID, 'ws-cloud')
+    host.dispose()
+  })
+
+  test('resolveBiuCliTarget validates membership via isMember and awaits activeWorkspaceId(accountId)', async () => {
+    const req = { headers: { authorization: 'Bearer t' }, socket: { localPort: 3151 } as never }
+    const seen: string[] = []
+    const target = await resolveBiuCliTarget(req, 'default', {
+      accountByToken: async () => ({ id: 'acc' }),
+      isMember: async (accountId, workspaceId) => workspaceId === 'ws-a' && accountId === 'acc',
+      activeWorkspaceId: async (accountId) => {
+        seen.push(String(accountId))
+        return 'ws-a'
+      },
+    })
+    assert.deepEqual(target, { mode: 'local', hostUrl: 'http://127.0.0.1:3151', token: 't', workspaceId: 'ws-a' })
+    assert.deepEqual(seen, ['acc'])
   })
 
   test('resolveBiuCliTarget degrades to null without a port or on resolver errors', async () => {
