@@ -2,16 +2,16 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { BIU_MARK, formatReadyBanner, hyperlink, renderBiuIconLines } from './banner.ts'
 
-test('BIU mark renders the official circular BIU brand icon with TrueColor half-blocks', () => {
-  const iconLines = renderBiuIconLines(12)
+test('BIU mark renders the official circular BIU icon with solid 256-color background cells', () => {
+  const iconLines = renderBiuIconLines()
   assert.equal(iconLines.length, 6)
-  // Contains white circular plate (#ffffff) and deep-sea 2:1:1 colors (#1e3a8a / #0ea5e9 / #0f172a)
-  assert.match(BIU_MARK, /38;2;255;255;255m/)
-  assert.match(BIU_MARK, /(?:38|48);2;30;58;138m/)
-  assert.match(BIU_MARK, /(?:38|48);2;14;165;233m/)
-  assert.match(BIU_MARK, /(?:38|48);2;15;23;42m/)
-  // No longer renders the legacy wide ASCII block letters
-  assert.doesNotMatch(BIU_MARK, /▄▄▄▄▄▄▄▄▄▄▄▄/)
+  // Uses xterm 256-color deep-sea palette (25 royal blue, 39 sky cyan, 17 midnight navy)
+  assert.match(BIU_MARK, /\x1b\[48;5;25m/)
+  assert.match(BIU_MARK, /\x1b\[48;5;39m/)
+  assert.match(BIU_MARK, /\x1b\[48;5;17m/)
+  // Never emits 24-bit TrueColor (38;2 / 48;2) or block glyphs that break on macOS Terminal.app
+  assert.doesNotMatch(BIU_MARK, /\x1b\[(?:38|48);2;/)
+  assert.doesNotMatch(BIU_MARK, /[▀▄█]/)
 })
 
 test('ready banner prints BIU icon side-by-side with OSC-8 clickable Local / API / Share / Mode lines', () => {
@@ -21,7 +21,7 @@ test('ready banner prints BIU icon side-by-side with OSC-8 clickable Local / API
     share: 'http://192.168.1.8:3141/',
     mode: 'desktop',
   })
-  assert.match(text, /38;2;255;255;255m/)
+  assert.match(text, /\x1b\[48;5;25m/)
   assert.match(text, /\x1b\]8;;http:\/\/127\.0\.0\.1:3141\//)
   assert.match(text, /BIU/)
   assert.match(text, /Local/)
