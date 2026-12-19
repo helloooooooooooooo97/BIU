@@ -375,3 +375,62 @@ test('ChannelFloatingSidebar hides pill background when collapsed rail has only 
   assert.equal(multiRail.className.includes('bg-(--biu-color-bg-popover)'), true)
   assert.equal(multiRail.className.includes('shadow-(--biu-shadow-popover)'), true)
 })
+
+test('ChannelFloatingSidebar portals horizontally stacked avatars into headerHost and keeps stage clear when collapsed', async () => {
+  const headerHost = document.createElement('div')
+  headerHost.setAttribute('data-testid', 'channel-header-members-slot')
+  document.body.appendChild(headerHost)
+
+  try {
+    const view = render(
+      <ChannelFloatingSidebar
+        channel={CHANNEL}
+        isDm={false}
+        members={MEMBERS}
+        activities={[]}
+        myAccountId="acc-97"
+        canManageMembers
+        pinnedMessageCount={0}
+        headerHost={headerHost}
+        resolveAvatar={() => undefined}
+        isOnline={(id) => id === 'acc-97'}
+        onMention={() => {}}
+        onAgentClick={() => {}}
+        onOpenDm={() => {}}
+        onToggleChannelPinned={() => {}}
+        onToggleChannelMuted={() => {}}
+      />,
+    )
+
+    // 收起态：头像水平叠放挂载到导航栏槽位内，消息舞台内不渲染右侧悬浮侧栏
+    const headerRail = view.getByTestId('channel-floating-rail')
+    assert.equal(headerRail.parentElement, headerHost)
+    assert.equal(headerRail.getAttribute('data-placement'), 'header')
+    assert.equal(headerRail.classList.contains('flex-row'), true)
+    assert.equal(headerRail.classList.contains('bg-transparent'), true)
+    assert.equal(view.queryByTestId('channel-floating-sidebar'), null)
+    assert.equal(view.queryByTestId('channel-floating-panel'), null)
+
+    // 多个头像水平叠放（除第一个外带负左边距 -ml-1）
+    const firstSlot = view.getByTestId('channel-floating-rail-account-acc-97')
+    const secondSlot = view.getByTestId('channel-floating-rail-account-acc-lulu')
+    const thirdSlot = view.getByTestId('channel-floating-rail-agent-ag-1')
+    assert.equal(firstSlot.classList.contains('-ml-1'), false)
+    assert.equal(secondSlot.classList.contains('-ml-1'), true)
+    assert.equal(thirdSlot.classList.contains('-ml-1'), true)
+
+    // 悬停顶栏头像叠放区展开悬浮面板，同时顶栏头像保持原位不跳动
+    fireEvent.mouseEnter(headerRail)
+    assert.equal(Boolean(view.queryByTestId('channel-floating-panel')), true)
+    assert.equal(view.getByTestId('channel-floating-sidebar').getAttribute('data-placement'), 'header')
+    assert.equal(view.getByTestId('channel-floating-rail').parentElement, headerHost)
+
+    // 点击顶栏头像叠放区可收起面板
+    fireEvent.click(headerRail)
+    assert.equal(view.queryByTestId('channel-floating-panel'), null)
+    assert.equal(view.queryByTestId('channel-floating-sidebar'), null)
+    assert.equal(view.getByTestId('channel-floating-rail').parentElement, headerHost)
+  } finally {
+    headerHost.remove()
+  }
+})

@@ -55,6 +55,7 @@ export type ChannelViewHeaderProps = {
   headerMenuOpen: boolean
   headerMenuRef: RefObject<HTMLDivElement | null>
   pinnedMessageCount: number
+  onMembersSlotRef?: (el: HTMLDivElement | null) => void
   leftExpandControl: ReactNode
   rightToggleControl: ReactNode
   onCloseThread: () => void
@@ -104,6 +105,7 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
   headerMenuOpen,
   headerMenuRef,
   pinnedMessageCount,
+  onMembersSlotRef,
   leftExpandControl,
   rightToggleControl,
   onCloseThread,
@@ -343,6 +345,11 @@ export const ChannelViewHeader = memo(function ChannelViewHeader({
 
       {!embed ? (
         <div className="chat-view-header-right shrink-0">
+          <div
+            ref={onMembersSlotRef}
+            className="channel-header-members-slot relative mr-1 inline-flex shrink-0 items-center empty:hidden"
+            data-testid="channel-header-members-slot"
+          />
           <button
             type="button"
             className={`inline-flex h-[var(--biu-size-control-md)] cursor-pointer items-center gap-1 rounded-[6px] border-0 bg-transparent px-2 text-[12px] font-medium transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)${floatingTab === 'search' ? ' bg-(--biu-color-bg-hover) text-(--biu-color-text)' : ' text-(--biu-color-text-muted)'}`}
