@@ -13,9 +13,7 @@ import {
 } from '@heroicons/react/16/solid'
 import type { SlotProps } from '@biu/web-slots'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
-import { BrandCornerMascot } from '@biu/public-mascot'
 import { HeadlessDismiss } from '@biu/biu-ui'
-import { ChatSidebar } from '@biu/web-app-shell/chat-sidebar'
 import {
   getChatOverlay,
   getOverlayThread,
@@ -144,13 +142,6 @@ export function ApprovalsRail(props: SlotProps) {
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
   const sessionView = props.sessionView as SessionViewService
   const sessionSource = sessionView ?? useSessionView
-  const agentId = useSessionViewValue(sessionSource, (state) => state.agentId)
-  const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
-  const sessionBusy = useSessionViewValue(sessionSource, (state) => {
-    const id = state.agentId
-    if (!id) return false
-    return Boolean(state.busyAgents[id])
-  })
   const approvals = useSessionViewValue(sessionSource, (state) => state.approvals)
   const approvalMode = useSessionViewValue(sessionSource, (state) => state.approvalMode)
   const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
@@ -233,22 +224,6 @@ export function ApprovalsRail(props: SlotProps) {
         <div className="chat-dock-toolbar-start flex min-w-0 flex-1 items-center gap-1">
           <SessionProjectPanel {...props} />
           {typeof props.renderSlot === 'function' ? props.renderSlot('header-tools') : null}
-          {agentId ? (
-            <BrandCornerMascot
-              agents={sessions}
-              activeId={agentId}
-              size={28}
-              busy={sessionBusy}
-              menu={(close) => (
-                <ChatSidebar
-                  routeAgentId={agentId}
-                  useSessionView={useSessionView}
-                  sessionView={sessionView}
-                  popoverClose={close}
-                />
-              )}
-            />
-          ) : null}
         </div>
         <div className="chat-dock-toolbar-end flex min-w-0 flex-1 items-center justify-end gap-1">
           {overlayOpen ? (

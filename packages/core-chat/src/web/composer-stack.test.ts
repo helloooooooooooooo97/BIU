@@ -174,7 +174,7 @@ describe('composer dock stacking above sticky user', () => {
 
   it('keeps overlay chat window styling and approval dock toolbar structure', () => {
     const css = cssBundle()
-    expect(css).toMatch(/\.chat-dock-toolbar \.brand-corner-cluster\s*\{[^}]*position:\s*relative/s)
+    expect(css).not.toMatch(/\.chat-dock-toolbar \.brand-corner-cluster/)
     expect(css).toMatch(/\.chat-overlay-panel \{/)
     expect(css).toMatch(/\.chat-overlay-panel\s*\{[^}]*justify-content:\s*flex-end/s)
     expect(css).toMatch(/\.chat-overlay-panel\s*\{[^}]*overflow:\s*hidden/s)
@@ -267,7 +267,7 @@ describe('composer dock stacking above sticky user', () => {
     expect(onRemove).toHaveBeenCalledTimes(1)
     cleanup()
 
-    // ApprovalsRail renders approval card with mark/head/actions, mascot, and overlay thread toggle
+    // ApprovalsRail renders approval card with mark/head/actions and overlay thread toggle (without dock mascot)
     setChatOverlay(true)
     const sessionView = makeSessionView({
       approvals: [{ id: 'ap-1', name: 'bash', args: { command: 'ls' } }],
@@ -293,7 +293,7 @@ describe('composer dock stacking above sticky user', () => {
       expect(railView.container.textContent).not.toContain('待确认工具 · 先处理后再发')
       expect(railView.container.querySelector('.project-chip-clear-ctx')).toBeNull()
       expect(railView.container.querySelector('.project-chip-hist-bar')).toBeNull()
-      expect(screen.getByTestId('brand-corner-mascot')).toBeTruthy()
+      expect(screen.queryByTestId('brand-corner-mascot')).toBeNull()
       const toggleBtn = screen.getByTestId('chat-overlay-thread-toggle')
       expect(getOverlayThread()).toBe(false)
       fireEvent.click(toggleBtn)
