@@ -494,8 +494,8 @@ test('useComposerAcp fetches inspector and models in parallel without double-fet
     }),
   )
 
-  // Before catalog arrives, acpModelName falls back to activeAcp.configOptions.model
-  assert.equal(result.current.acpModelName, 'gemini-4-neon')
+  // Before live probe arrives, agy immediately resolves readable name from built-in fallback catalog
+  assert.equal(result.current.acpModelName, 'Gemini Neon · High')
   // Both inspector and getAcpModels start immediately in parallel before presets resolves
   assert.deepEqual(callOrder.sort(), ['inspector', 'models', 'presets'])
 
@@ -629,6 +629,7 @@ test('useComposerAcp switches configOptions instantaneously without locking out 
   const patchDeferreds: Array<() => void> = []
   const patchBodies: Array<Record<string, unknown>> = []
   const refreshSessions = vi.fn(async () => {})
+  const patchSessionRuntimeOptimistic = vi.fn()
   callApiResultMock.mockImplementation((contract: unknown, opts?: { body?: Record<string, unknown> }) => {
     if (contract === SESSION_CONTRACTS.updateConfig) {
       patchBodies.push(opts?.body ?? {})
@@ -650,7 +651,7 @@ test('useComposerAcp switches configOptions instantaneously without locking out 
       approvalMode: 'auto',
       modelOpen: true,
       ensureSession: async () => 'agent-fast-switch',
-      sessionView: { refreshSessions } as never,
+      sessionView: { refreshSessions, patchSessionRuntimeOptimistic } as never,
     }),
   )
 
@@ -664,6 +665,7 @@ test('useComposerAcp switches configOptions instantaneously without locking out 
   })
   assert.equal(result.current.acpBusy, false)
   assert.equal(result.current.acpModelName, 'Gemini Helium · High')
+  assert.equal(patchSessionRuntimeOptimistic.mock.calls.length, 1)
 
   // Rapid second click BEFORE first PATCH resolves: must NOT be blocked and must preserve merged configOptions
   act(() => {

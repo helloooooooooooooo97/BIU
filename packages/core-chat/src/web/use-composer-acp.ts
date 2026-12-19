@@ -77,17 +77,21 @@ const ACP_PRESET_FALLBACK_CATALOGS: Record<string, ComposerAcpModelCatalog> = {
     currentModelId: 'default',
     availableModels: [
       { modelId: 'default', name: 'Default (recommended)' },
+      { modelId: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+      { modelId: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
       { modelId: 'sonnet', name: 'Claude Sonnet' },
       { modelId: 'opus', name: 'Claude Opus' },
       { modelId: 'haiku', name: 'Claude Haiku' },
     ],
   },
   codex: {
-    currentModelId: 'gpt-5.4',
+    currentModelId: 'gpt-6.3-astra',
     availableModels: [
+      { modelId: 'gpt-6.3-astra', name: 'GPT-6.3 Astra' },
+      { modelId: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' },
+      { modelId: 'gpt-6.1-sol', name: 'GPT-6.1 Sol' },
       { modelId: 'gpt-5.4', name: 'GPT-5.4' },
       { modelId: 'gpt-5.3-codex', name: 'GPT-5.3 Codex' },
-      { modelId: 'gpt-5.2-codex', name: 'GPT-5.2 Codex' },
       { modelId: 'o4-mini', name: 'o4-mini' },
       { modelId: 'o3', name: 'o3' },
     ],
@@ -115,6 +119,10 @@ const ACP_PRESET_FALLBACK_CATALOGS: Record<string, ComposerAcpModelCatalog> = {
           { value: 'gemini-4-carbon', name: 'Gemini Carbon' },
           { value: 'gemini-4-helium', name: 'Gemini Helium' },
           { value: 'gemini-4-hydrogen', name: 'Gemini Hydrogen' },
+          { value: 'orchestrator-neon', name: 'Orchestrator (Neon)' },
+          { value: 'orchestrator-carbon', name: 'Orchestrator (Carbon)' },
+          { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+          { value: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
         ],
       },
       {
@@ -164,13 +172,9 @@ function resolveFallbackPresetId(acp: SessionAcpConfig | null | undefined): stri
   return ''
 }
 
-function getPresetFallbackCatalog(
-  acp: SessionAcpConfig | null | undefined,
-  loading: boolean,
-): ComposerAcpModelCatalog | null {
+function getPresetFallbackCatalog(acp: SessionAcpConfig | null | undefined): ComposerAcpModelCatalog | null {
   const presetId = resolveFallbackPresetId(acp)
   if (!presetId) return null
-  if (presetId === 'agy' && loading) return null
   return ACP_PRESET_FALLBACK_CATALOGS[presetId] ?? null
 }
 
@@ -673,7 +677,7 @@ export function useComposerAcp(opts: {
       : activeAcpKey && cachedModelsByKey.has(activeAcpKey)
         ? (cachedModelsByKey.get(activeAcpKey) ?? null)
         : null
-  const fallbackCatalog = !liveCatalog && isAcp ? getPresetFallbackCatalog(activeAcp, acpModelsLoading) : null
+  const fallbackCatalog = !liveCatalog && isAcp ? getPresetFallbackCatalog(activeAcp) : null
   const acpModels = mergeCatalogWithSelectedModel(
     liveCatalog ?? fallbackCatalog,
     activeAcpModel,
@@ -798,6 +802,7 @@ export function useComposerAcp(opts: {
           await sessionView?.refreshSessions({ refresh: true })
         } else {
           setOptimistic(null)
+          await sessionView?.refreshSessions({ refresh: true })
         }
         return ok
       })
@@ -827,6 +832,7 @@ export function useComposerAcp(opts: {
     latestAcpKeyRef.current = nextKey
     activeAcpRef.current = nextAcp
     setOptimistic({ agentId: targetId, runtime: 'acp', acp: nextAcp })
+    sessionView?.patchSessionRuntimeOptimistic?.(targetId, 'acp', nextAcp)
     const cachedNext = mergeCatalogWithSelectedModel(
       cachedModelsByKey.get(nextKey) ?? null,
       nextAcp.model,
@@ -853,6 +859,7 @@ export function useComposerAcp(opts: {
     activeAcpRef.current = nextAcp
     latestAcpKeyRef.current = key
     setOptimistic({ agentId, runtime: 'acp', acp: nextAcp })
+    sessionView?.patchSessionRuntimeOptimistic?.(agentId, 'acp', nextAcp)
     setAcpModelsEntry((prev) =>
       prev && prev.key === key
         ? { key, catalog: { ...prev.catalog, currentModelId: trimmed || undefined } }
@@ -881,6 +888,7 @@ export function useComposerAcp(opts: {
     activeAcpRef.current = nextAcp
     latestAcpKeyRef.current = key
     setOptimistic({ agentId, runtime: 'acp', acp: nextAcp })
+    sessionView?.patchSessionRuntimeOptimistic?.(agentId, 'acp', nextAcp)
     setAcpModelsEntry((prev) =>
       prev && prev.key === key
         ? {
@@ -907,6 +915,7 @@ export function useComposerAcp(opts: {
     activeAcpRef.current = null
     latestAcpKeyRef.current = ''
     setOptimistic({ agentId, runtime: 'native' })
+    sessionView?.patchSessionRuntimeOptimistic?.(agentId, 'native', null)
     setAcpModelsEntry(null)
     return enqueuePatch(seq, agentId, { runtime: 'native' })
   }

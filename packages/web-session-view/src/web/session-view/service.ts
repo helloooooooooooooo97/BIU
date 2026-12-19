@@ -247,6 +247,14 @@ export class SessionViewService extends Service {
     return this.mutations.refreshSessions(opts)
   }
 
+  patchSessionRuntimeOptimistic(
+    agentId: string,
+    runtime: import('@biu/types/session').SessionRuntime,
+    acp?: import('@biu/types/session').SessionAcpConfig | null,
+  ) {
+    this.mutations.patchSessionRuntimeOptimistic(agentId, runtime, acp)
+  }
+
   refreshApprovals() {
     return this.mutations.refreshApprovals()
   }

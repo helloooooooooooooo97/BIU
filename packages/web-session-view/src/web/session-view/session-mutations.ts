@@ -1,5 +1,5 @@
 import { t } from '@biu/public-i18n'
-import { mergeInspectorBind, type SessionInspectorBind } from '@biu/types/session'
+import { mergeInspectorBind, type SessionAcpConfig, type SessionInspectorBind, type SessionRuntime } from '@biu/types/session'
 import { SESSION_VIEW_I18N_NS } from '../locales/index.ts'
 import { markSidebarMascotFresh } from '../session-mascot-fresh.ts'
 import { getSessionsList } from '../sessions-list.ts'
@@ -36,6 +36,25 @@ export class SessionMutationsController {
 
   removeApproval(id: string) {
     this.host.replace({ approvals: this.host.getState().approvals.filter((row) => row.id !== id) })
+  }
+
+  /** 本地乐观更新指定代理的 runtime / acp 字段，使侧边栏图标与输入框 0ms 同步切换。 */
+  patchSessionRuntimeOptimistic(agentId: string, runtime: SessionRuntime, acp?: SessionAcpConfig | null) {
+    const state = this.host.getState()
+    let changed = false
+    const sessions = state.sessions.map((item) => {
+      if (item.id !== agentId) return item
+      changed = true
+      if (runtime === 'acp' && acp) {
+        return { ...item, runtime: 'acp' as const, acp }
+      }
+      const rest = { ...item, runtime: 'native' as const }
+      delete rest.acp
+      return rest
+    })
+    if (changed) {
+      this.host.replace({ sessions })
+    }
   }
 
   async refreshSessions(opts?: { refresh?: boolean }) {
