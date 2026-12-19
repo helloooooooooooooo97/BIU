@@ -6,6 +6,7 @@ export {
   isClaudeCliId,
   isInteractiveClaudeCommand,
   isSafeCliSessionId,
+  normalizeTerminalCliId,
   resolveTerminalLaunchCommand,
   type AugmentCliCommandWithResumeOptions,
   type TerminalCliLauncher,

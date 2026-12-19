@@ -519,6 +519,7 @@ function normalizeCliPresetId(cliId: string | undefined): string | undefined {
   if (!raw || raw === 'biu') return undefined
   if (raw === 'claude') return 'claude-code'
   if (raw === 'antigravity') return 'agy'
+  if (raw === 'cursor-agent' || raw === 'agent') return 'cursor'
   return findAcpPreset(raw)?.id ?? raw
 }
 
@@ -532,6 +533,10 @@ function inferAcpPresetForCommand(command: string, args: readonly string[] = [])
   const base = (command.trim().split(/[\\/]/).pop() ?? '').toLowerCase().replace(/\.(exe|cmd|bat)$/i, '')
   if (base === 'claude' || base === 'claude-code') return 'claude-code'
   if (base === 'codex') return 'codex'
+  if (base === 'agy' || base === 'antigravity') return 'agy'
+  if (base === 'gemini') return 'gemini'
+  if (base === 'cursor-agent' || base === 'agent') return 'cursor'
+  if (base === 'opencode') return 'opencode'
   return undefined
 }
 

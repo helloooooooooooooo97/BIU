@@ -1563,4 +1563,47 @@ describe('Terminal agent resume lookup & handoff resolver', () => {
     assert.deepEqual(buildTerminalAgentHandoff(nonEmptyRecord, '  BIU ', { biuMcpAttached: true }), {})
     assert.deepEqual(buildTerminalAgentHandoff(nonEmptyRecord, undefined, { biuMcpAttached: true }), {})
   })
+
+  it('resolves remoteSessionId across agy, cursor, opencode, codex, gemini, and aliases', () => {
+    const config = {
+      runtime: 'acp' as const,
+      acp: {
+        preset: 'agy',
+        command: 'agy',
+        args: ['acp'],
+        remoteSessionId: '30367557-86a3-4418-b6b2-5b1227924bbe',
+        syncedEventSeq: 2,
+      },
+      acpRemoteSessions: {
+        'cursor-agent acp': { sessionId: 'cur-sess-1', syncedEventSeq: 1 },
+        'opencode acp': { sessionId: 'ses_open_2', syncedEventSeq: 2 },
+        'codex-acp': { sessionId: 'codex-thread-3', syncedEventSeq: 0 },
+      },
+    }
+
+    assert.deepEqual(findAcpRemoteSessionForCli(config, 'agy'), {
+      sessionId: '30367557-86a3-4418-b6b2-5b1227924bbe',
+      syncedEventSeq: 2,
+    })
+    assert.deepEqual(findAcpRemoteSessionForCli(config, 'antigravity'), {
+      sessionId: '30367557-86a3-4418-b6b2-5b1227924bbe',
+      syncedEventSeq: 2,
+    })
+    assert.deepEqual(findAcpRemoteSessionForCli(config, 'cursor'), {
+      sessionId: 'cur-sess-1',
+      syncedEventSeq: 1,
+    })
+    assert.deepEqual(findAcpRemoteSessionForCli(config, 'cursor-agent'), {
+      sessionId: 'cur-sess-1',
+      syncedEventSeq: 1,
+    })
+    assert.deepEqual(findAcpRemoteSessionForCli(config, 'opencode'), {
+      sessionId: 'ses_open_2',
+      syncedEventSeq: 2,
+    })
+    assert.deepEqual(findAcpRemoteSessionForCli(config, 'codex'), {
+      sessionId: 'codex-thread-3',
+      syncedEventSeq: 0,
+    })
+  })
 })
