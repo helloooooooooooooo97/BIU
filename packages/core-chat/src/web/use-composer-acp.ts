@@ -58,6 +58,122 @@ const PERSISTED_CATALOG_TTL_MS = 7 * 24 * 60 * 60 * 1000
 const MAX_PERSISTED_CATALOGS = 20
 const NEGATIVE_PROBE_TTL_MS = 30_000
 
+/**
+ * 兜底预设模型目录：当本地 CLI 尚未登录/未完成探测/未在 session/new 中上报模型列表时，
+ * 依然立即可选常用模型，避免出现“当前 CLI 未上报可选子模型”的空白状态；
+ * 一旦真实 CLI 探测成功，服务端磁盘缓存与浏览器 localStorage 会立即覆盖并持久化真实列表。
+ */
+const ACP_PRESET_FALLBACK_CATALOGS: Record<string, ComposerAcpModelCatalog> = {
+  gemini: {
+    currentModelId: 'gemini-2.5-pro',
+    availableModels: [
+      { modelId: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
+      { modelId: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
+      { modelId: 'gemini-2.5-flash-lite', name: 'Gemini 2.5 Flash-Lite' },
+      { modelId: 'auto', name: 'Auto' },
+    ],
+  },
+  'claude-code': {
+    currentModelId: 'default',
+    availableModels: [
+      { modelId: 'default', name: 'Default (recommended)' },
+      { modelId: 'sonnet', name: 'Claude Sonnet' },
+      { modelId: 'opus', name: 'Claude Opus' },
+      { modelId: 'haiku', name: 'Claude Haiku' },
+    ],
+  },
+  codex: {
+    currentModelId: 'gpt-5.4',
+    availableModels: [
+      { modelId: 'gpt-5.4', name: 'GPT-5.4' },
+      { modelId: 'gpt-5.3-codex', name: 'GPT-5.3 Codex' },
+      { modelId: 'gpt-5.2-codex', name: 'GPT-5.2 Codex' },
+      { modelId: 'o4-mini', name: 'o4-mini' },
+      { modelId: 'o3', name: 'o3' },
+    ],
+  },
+  cursor: {
+    currentModelId: 'auto',
+    availableModels: [
+      { modelId: 'auto', name: 'Auto' },
+      { modelId: 'claude-4-sonnet', name: 'Claude 4 Sonnet' },
+      { modelId: 'claude-4-opus', name: 'Claude 4 Opus' },
+      { modelId: 'gpt-5', name: 'GPT-5' },
+      { modelId: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
+    ],
+  },
+  agy: {
+    availableModels: [],
+    configOptions: [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        currentValue: 'gemini-4-neon',
+        options: [
+          { value: 'gemini-4-neon', name: 'Gemini Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini Carbon' },
+          { value: 'gemini-4-helium', name: 'Gemini Helium' },
+          { value: 'gemini-4-hydrogen', name: 'Gemini Hydrogen' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        name: 'Thought Level',
+        category: 'thought_level',
+        currentValue: 'high',
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+          { value: 'xhigh', name: 'Extra High' },
+        ],
+      },
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        currentValue: 'default',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept_edits', name: 'Accept Edits' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ],
+  },
+  opencode: {
+    currentModelId: 'default',
+    availableModels: [{ modelId: 'default', name: 'Default' }],
+  },
+}
+
+function resolveFallbackPresetId(acp: SessionAcpConfig | null | undefined): string {
+  if (!acp?.command) return ''
+  const preset = acp.preset?.trim().toLowerCase()
+  if (preset && ACP_PRESET_FALLBACK_CATALOGS[preset]) return preset
+  const base = acp.command.trim().split(/[\\/]/).pop()?.toLowerCase() ?? ''
+  const joined = `${base} ${(acp.args ?? []).join(' ')}`.toLowerCase()
+  if (base === 'gemini' || joined.includes('gemini-cli')) return 'gemini'
+  if (joined.includes('claude-code-acp') || base === 'claude') return 'claude-code'
+  if (joined.includes('codex-acp') || base === 'codex') return 'codex'
+  if (base === 'cursor-agent' || (base === 'agent' && /\bacp\b/.test(joined))) return 'cursor'
+  if (base === 'agy' || base === 'antigravity') return 'agy'
+  if (base === 'opencode') return 'opencode'
+  return ''
+}
+
+function getPresetFallbackCatalog(
+  acp: SessionAcpConfig | null | undefined,
+  loading: boolean,
+): ComposerAcpModelCatalog | null {
+  const presetId = resolveFallbackPresetId(acp)
+  if (!presetId) return null
+  if (presetId === 'agy' && loading) return null
+  return ACP_PRESET_FALLBACK_CATALOGS[presetId] ?? null
+}
+
 let storageHydrated = false
 let cachedPresets: AcpPresetsSnapshot | null = null
 let cachedPresetsFetchedAt = 0
@@ -466,6 +582,8 @@ export function useComposerAcp(opts: {
   } | null>(null)
   const activeAcpRef = useRef<SessionAcpConfig | null>(null)
   const latestAcpKeyRef = useRef('')
+  const mutationSeqRef = useRef(0)
+  const patchChainRef = useRef<Promise<void>>(Promise.resolve())
 
   useEffect(() => {
     hydrateFromStorage()
@@ -549,12 +667,18 @@ export function useComposerAcp(opts: {
   activeAcpRef.current = activeAcp
   latestAcpKeyRef.current = activeAcpKey
 
-  const acpModels =
+  const liveCatalog =
     activeAcpKey && acpModelsEntry?.key === activeAcpKey
-      ? mergeCatalogWithSelectedModel(acpModelsEntry.catalog, activeAcpModel, activeAcp?.configOptions)
+      ? acpModelsEntry.catalog
       : activeAcpKey && cachedModelsByKey.has(activeAcpKey)
-        ? mergeCatalogWithSelectedModel(cachedModelsByKey.get(activeAcpKey) ?? null, activeAcpModel, activeAcp?.configOptions)
+        ? (cachedModelsByKey.get(activeAcpKey) ?? null)
         : null
+  const fallbackCatalog = !liveCatalog && isAcp ? getPresetFallbackCatalog(activeAcp, acpModelsLoading) : null
+  const acpModels = mergeCatalogWithSelectedModel(
+    liveCatalog ?? fallbackCatalog,
+    activeAcpModel,
+    activeAcp?.configOptions,
+  )
 
   const serverMatchesActiveAcp = Boolean(
     isAcp &&
@@ -660,14 +784,40 @@ export function useComposerAcp(opts: {
     }
   }, [activeAcpKey, activeAcpModel, activeAcpOptsKey, agentId, isAcp, modelOpen, serverMatchesActiveAcp])
 
+  function enqueuePatch(
+    seq: number,
+    targetId: string,
+    body: { runtime: SessionRuntime; acp?: Record<string, unknown> | null },
+  ): Promise<boolean> {
+    const task = patchChainRef.current
+      .catch(() => undefined)
+      .then(async () => {
+        const ok = await patchSessionRuntime(targetId, body)
+        if (mutationSeqRef.current !== seq) return ok
+        if (ok) {
+          await sessionView?.refreshSessions({ refresh: true })
+        } else {
+          setOptimistic(null)
+        }
+        return ok
+      })
+    patchChainRef.current = task.then(
+      () => undefined,
+      () => undefined,
+    )
+    return task
+  }
+
   async function selectAcpPreset(preset: ComposerAcpPreset): Promise<boolean> {
-    if (acpBusy) return false
-    setAcpBusy(true)
-    const targetId = agentId || (await ensureSession())
+    let targetId = agentId
     if (!targetId) {
+      if (acpBusy) return false
+      setAcpBusy(true)
+      targetId = await ensureSession()
       setAcpBusy(false)
-      return false
+      if (!targetId) return false
     }
+    const seq = ++mutationSeqRef.current
     const nextAcp: SessionAcpConfig = {
       preset: preset.id,
       command: preset.command,
@@ -683,102 +833,82 @@ export function useComposerAcp(opts: {
       nextAcp.configOptions,
     )
     setAcpModelsEntry(cachedNext ? { key: nextKey, catalog: cachedNext } : null)
-    const ok = await patchSessionRuntime(targetId, {
+    return enqueuePatch(seq, targetId, {
       runtime: 'acp',
       acp: { preset: preset.id, command: preset.command, args: [...preset.args] },
     })
-    if (ok) {
-      await sessionView?.refreshSessions({ refresh: true })
-    } else {
-      setOptimistic(null)
-    }
-    setAcpBusy(false)
-    return ok
   }
 
   async function selectAcpSubModel(modelId: string): Promise<boolean> {
-    if (acpBusy || !agentId || !activeAcp) return false
-    setAcpBusy(true)
+    const baseAcp = activeAcpRef.current ?? activeAcp
+    if (!agentId || !baseAcp) return false
+    const seq = ++mutationSeqRef.current
     const trimmed = modelId.trim()
     const nextAcp: SessionAcpConfig = {
-      ...activeAcp,
+      ...baseAcp,
       ...(trimmed ? { model: trimmed } : {}),
     }
     if (!trimmed) delete nextAcp.model
+    const key = acpModelCacheKey(nextAcp)
+    activeAcpRef.current = nextAcp
+    latestAcpKeyRef.current = key
     setOptimistic({ agentId, runtime: 'acp', acp: nextAcp })
-    const ok = await patchSessionRuntime(agentId, {
+    setAcpModelsEntry((prev) =>
+      prev && prev.key === key
+        ? { key, catalog: { ...prev.catalog, currentModelId: trimmed || undefined } }
+        : prev,
+    )
+    return enqueuePatch(seq, agentId, {
       runtime: 'acp',
       acp: { ...nextAcp },
     })
-    if (ok) {
-      const key = acpModelCacheKey(nextAcp)
-      setAcpModelsEntry((prev) =>
-        prev && prev.key === key
-          ? { key, catalog: { ...prev.catalog, currentModelId: trimmed || undefined } }
-          : prev,
-      )
-      await sessionView?.refreshSessions({ refresh: true })
-    } else {
-      setOptimistic(null)
-    }
-    setAcpBusy(false)
-    return ok
   }
 
   async function selectAcpConfigOption(configId: string, value: string): Promise<boolean> {
-    if (acpBusy || !agentId || !activeAcp) return false
+    const baseAcp = activeAcpRef.current ?? activeAcp
+    if (!agentId || !baseAcp) return false
     const cid = configId.trim()
     const val = value.trim()
     if (!cid || !val) return false
-    setAcpBusy(true)
-    const nextConfigOptions = { ...(activeAcp.configOptions ?? {}), [cid]: val }
+    const seq = ++mutationSeqRef.current
+    const nextConfigOptions = { ...(baseAcp.configOptions ?? {}), [cid]: val }
     const nextAcp: SessionAcpConfig = {
-      ...activeAcp,
+      ...baseAcp,
       configOptions: nextConfigOptions,
     }
     if (cid === 'model') delete nextAcp.model
+    const key = acpModelCacheKey(nextAcp)
+    activeAcpRef.current = nextAcp
+    latestAcpKeyRef.current = key
     setOptimistic({ agentId, runtime: 'acp', acp: nextAcp })
-    const ok = await patchSessionRuntime(agentId, {
+    setAcpModelsEntry((prev) =>
+      prev && prev.key === key
+        ? {
+            key,
+            catalog: {
+              ...prev.catalog,
+              configOptions: prev.catalog.configOptions?.map((opt) =>
+                opt.id === cid ? { ...opt, currentValue: val } : opt,
+              ),
+            },
+          }
+        : prev,
+    )
+    return enqueuePatch(seq, agentId, {
       runtime: 'acp',
       acp: { ...nextAcp },
     })
-    if (ok) {
-      const key = acpModelCacheKey(nextAcp)
-      setAcpModelsEntry((prev) =>
-        prev && prev.key === key
-          ? {
-              key,
-              catalog: {
-                ...prev.catalog,
-                configOptions: prev.catalog.configOptions?.map((opt) =>
-                  opt.id === cid ? { ...opt, currentValue: val } : opt,
-                ),
-              },
-            }
-          : prev,
-      )
-      await sessionView?.refreshSessions({ refresh: true })
-    } else {
-      setOptimistic(null)
-    }
-    setAcpBusy(false)
-    return ok
   }
 
   async function switchToNative(): Promise<boolean> {
     if (!isAcp) return true
     if (!agentId) return true
-    setAcpBusy(true)
+    const seq = ++mutationSeqRef.current
+    activeAcpRef.current = null
+    latestAcpKeyRef.current = ''
     setOptimistic({ agentId, runtime: 'native' })
     setAcpModelsEntry(null)
-    const ok = await patchSessionRuntime(agentId, { runtime: 'native' })
-    if (ok) {
-      await sessionView?.refreshSessions({ refresh: true })
-    } else {
-      setOptimistic(null)
-    }
-    setAcpBusy(false)
-    return ok
+    return enqueuePatch(seq, agentId, { runtime: 'native' })
   }
 
   async function toggleApprovalMode(): Promise<void> {

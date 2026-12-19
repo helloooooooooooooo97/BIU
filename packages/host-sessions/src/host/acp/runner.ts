@@ -288,8 +288,20 @@ function buildPromptBlocks(
  * 持久化 ACP 子进程池：按 BIU agentId 复用同一个活着的 ACP CLI 进程与远端会话，
  * 避免每发一句话都冷启动一次 gemini --acp / agy acp / claude-code-acp。
  */
+function normalizeAcpTurnEndReason(stopReason?: string): string {
+  const raw = String(stopReason ?? '').trim().toLowerCase()
+  if (!raw || raw === 'end_turn' || raw === 'done' || raw === 'complete' || raw === 'stop') {
+    return 'complete'
+  }
+  if (raw === 'cancelled' || raw === 'canceled') {
+    return 'cancelled'
+  }
+  return raw
+}
+
 export class AcpSessionPool {
   private entries = new Map<string, PooledAcpEntry>()
+  private pendingConfigSyncs = new Map<string, Promise<void>>()
   private modelCatalogs = new Map<string, AcpModelCatalog>()
   private catalogUpdatedAt = new Map<string, number>()
   private failedCatalogProbes = new Map<string, number>()
@@ -426,6 +438,13 @@ export class AcpSessionPool {
     signal?: AbortSignal,
     onRemoteSessionId?: (remoteSessionId: string) => Promise<void>,
   ): Promise<PooledAcpEntry> {
+    const pendingSync = this.pendingConfigSyncs.get(agentId)
+    if (pendingSync) {
+      await pendingSync.catch(() => undefined)
+      if (signal?.aborted) {
+        throw new Error('ACP acquire cancelled')
+      }
+    }
     const key = configKey(acp, cwd)
     const existing = this.get(agentId)
     if (existing && existing.key === key) {
@@ -614,50 +633,75 @@ export class AcpSessionPool {
     return resolved ? materialize(resolved) : null
   }
 
+  private enqueueAgentSync(agentId: string, fn: () => Promise<boolean>): Promise<boolean> {
+    const prev = this.pendingConfigSyncs.get(agentId) ?? Promise.resolve()
+    const run = prev.catch(() => undefined).then(() => fn())
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.pendingConfigSyncs.set(agentId, tail)
+    void tail.finally(() => {
+      if (this.pendingConfigSyncs.get(agentId) === tail) {
+        this.pendingConfigSyncs.delete(agentId)
+      }
+    })
+    return run
+  }
+
   /** 在活着的 ACP 进程上原地更新 configOption（如 model / thought_level / mode）。 */
-  async setConfigOption(agentId: string, configId: string, value: string): Promise<boolean> {
-    const entry = this.get(agentId)
+  setConfigOption(agentId: string, configId: string, value: string): Promise<boolean> {
     const cid = configId.trim()
     const val = value.trim()
-    if (!entry || !cid || !val) return false
-    try {
-      const res = await entry.client.setConfigOption({ sessionId: entry.remoteSessionId, configId: cid, value: val })
-      const nextOpts = extractAcpConfigOptions(res?.configOptions)
-      const nextConfigMap = { ...(entry.acp.configOptions ?? {}), [cid]: val }
-      entry.acp = { ...entry.acp, configOptions: nextConfigMap }
-      if (cid === 'model') delete entry.acp.model
-      entry.key = configKey(entry.acp, entry.cwd)
-      const updatedOpts = nextOpts.length ? nextOpts : applyConfigOptionOverrides(entry.models?.configOptions, nextConfigMap)
-      entry.models = entry.models
-        ? { ...entry.models, ...(updatedOpts?.length ? { configOptions: updatedOpts } : {}) }
-        : { availableModels: [], ...(updatedOpts?.length ? { configOptions: updatedOpts } : {}) }
-      entry.lastActiveAt = Date.now()
-      return true
-    } catch {
-      return false
-    }
+    if (!cid || !val || !this.get(agentId)) return Promise.resolve(false)
+    return this.enqueueAgentSync(agentId, async () => {
+      const entry = this.get(agentId)
+      if (!entry) return false
+      try {
+        const res = await entry.client.setConfigOption({ sessionId: entry.remoteSessionId, configId: cid, value: val })
+        const nextOpts = extractAcpConfigOptions(res?.configOptions)
+        const nextConfigMap = { ...(entry.acp.configOptions ?? {}), [cid]: val }
+        entry.acp = { ...entry.acp, configOptions: nextConfigMap }
+        if (cid === 'model') delete entry.acp.model
+        entry.key = configKey(entry.acp, entry.cwd)
+        const updatedOpts = nextOpts.length
+          ? nextOpts
+          : applyConfigOptionOverrides(entry.models?.configOptions, nextConfigMap)
+        entry.models = entry.models
+          ? { ...entry.models, ...(updatedOpts?.length ? { configOptions: updatedOpts } : {}) }
+          : { availableModels: [], ...(updatedOpts?.length ? { configOptions: updatedOpts } : {}) }
+        entry.lastActiveAt = Date.now()
+        return true
+      } catch {
+        return false
+      }
+    })
   }
 
   /** 在活着的 ACP 进程上原地切换子模型，失败则返回 false 由调用方决定是否重启。 */
-  async setModel(agentId: string, modelId: string): Promise<boolean> {
-    const entry = this.get(agentId)
+  setModel(agentId: string, modelId: string): Promise<boolean> {
     const nextModel = modelId.trim()
-    if (!entry || !nextModel) return false
-    try {
-      await entry.client.setModel({ sessionId: entry.remoteSessionId, modelId: nextModel })
-      entry.acp = { ...entry.acp, model: nextModel }
-      entry.key = configKey(entry.acp, entry.cwd)
-      entry.models = entry.models
-        ? { ...entry.models, currentModelId: nextModel }
-        : { currentModelId: nextModel, availableModels: [] }
-      entry.lastActiveAt = Date.now()
-      return true
-    } catch {
-      return false
-    }
+    if (!nextModel || !this.get(agentId)) return Promise.resolve(false)
+    return this.enqueueAgentSync(agentId, async () => {
+      const entry = this.get(agentId)
+      if (!entry) return false
+      try {
+        await entry.client.setModel({ sessionId: entry.remoteSessionId, modelId: nextModel })
+        entry.acp = { ...entry.acp, model: nextModel }
+        entry.key = configKey(entry.acp, entry.cwd)
+        entry.models = entry.models
+          ? { ...entry.models, currentModelId: nextModel }
+          : { currentModelId: nextModel, availableModels: [] }
+        entry.lastActiveAt = Date.now()
+        return true
+      } catch {
+        return false
+      }
+    })
   }
 
   dispose(agentId: string): boolean {
+    this.pendingConfigSyncs.delete(agentId)
     const entry = this.entries.get(agentId)
     if (!entry) return false
     this.entries.delete(agentId)
@@ -666,6 +710,7 @@ export class AcpSessionPool {
   }
 
   disposeAll(): void {
+    this.pendingConfigSyncs.clear()
     for (const [, entry] of this.entries) {
       entry.client.close()
     }
@@ -1037,7 +1082,7 @@ export class AcpAgentRunner implements AgentRunner {
           ...(usage ? { usage } : {}),
         },
         { type: 'step/end', turn, step: 0 },
-        { type: 'turn/end', turn, reason: result?.stopReason || 'done' },
+        { type: 'turn/end', turn, reason: normalizeAcpTurnEndReason(result?.stopReason) },
       ]
       await this.appendMany(tailEvents)
       this.ctx.emit('agent/finished', { agentId: this.agentId, text: finalText })
