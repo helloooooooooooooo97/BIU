@@ -235,6 +235,8 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
     assert.match(css, /\.fsdb-tag-collect \.fsdb-page\.is-sheet \.fsdb-main\{[^}]*padding-top:10px/)
     assert.match(css, /\.fsdb-tag-collect \.fsdb-page\.is-sheet \.fsdb-main > \[data-fsdb-stick-mark\]\{[^}]*position:absolute!important/)
     assert.match(css, /\.fsdb-tag-collect \.fsdb-page\.is-sheet \.fsdb-main > \.tasks-toolbar\{[^}]*padding-top:0/)
+    assert.match(css, /\.fsdb-detail-main > \.fsdb-tag-collect\.is-tabs-only \+ \[data-fsdb-stick-mark\]\{[^}]*margin:-10px 0 -1px!important/)
+    assert.match(css, /\.fsdb-page \.fsdb-detail-main > \.fsdb-tag-collect\.is-tabs-only ~ \.tasks-toolbar:not\(\.is-stuck\)\{[^}]*padding-top:0/)
 
     await seedCatalog([
       {

@@ -881,6 +881,8 @@ body.fsdb-row-dragging,body.fsdb-row-dragging *{cursor:grabbing!important;user-s
 .fsdb-tag-collect .fsdb-page.is-sheet .fsdb-main{position:relative;padding-top:10px}
 .fsdb-tag-collect .fsdb-page.is-sheet .fsdb-main > [data-fsdb-stick-mark]{position:absolute!important;top:0;left:0;margin:0!important}
 .fsdb-tag-collect .fsdb-page.is-sheet .fsdb-main > .tasks-toolbar{height:var(--biu-size-control-md);min-height:var(--biu-size-control-md);padding-top:0}
+.fsdb-detail-main > .fsdb-tag-collect.is-tabs-only + [data-fsdb-stick-mark]{margin:-10px 0 -1px!important}
+.fsdb-page .fsdb-detail-main > .fsdb-tag-collect.is-tabs-only ~ .tasks-toolbar:not(.is-stuck){height:var(--biu-size-control-md);min-height:var(--biu-size-control-md);padding-top:0}
 .fsdb-tag-board-tabs-wrap,.fsdb-tag-ft-notice-wrap{box-sizing:border-box;width:100%;max-width:var(--biu-chat-max-width);margin-inline:auto;padding-left:max(var(--biu-pad-page),var(--fsdb-side-min));padding-right:max(var(--biu-pad-page),var(--fsdb-side-min))}
 .fsdb-page.is-full-width .fsdb-tag-board-tabs-wrap,.fsdb-page.is-full-width .fsdb-tag-ft-notice-wrap{max-width:none}
 .fsdb-tag-board-tabs{display:flex;align-items:center;gap:14px;height:36px;border-bottom:var(--biu-stroke-width) solid var(--biu-color-border)}
@@ -898,7 +900,7 @@ body.fsdb-row-dragging,body.fsdb-row-dragging *{cursor:grabbing!important;user-s
 .fsdb-tag-board-tab.is-on .fsdb-tag-board-tab-count{color:var(--biu-color-text)}
 .fsdb-tag-board-panel{display:flex;flex-direction:column;min-width:0;width:100%}
 .fsdb-tag-board-panel.is-browser{flex:1;min-height:320px}
-.fsdb-tag-board-panel.is-backlinks{padding:12px 0 20px}
+.fsdb-tag-board-panel.is-backlinks{padding:10px 0 20px}
 .fsdb-backlink-empty{padding:14px 2px;color:var(--biu-color-text-subtle);font-size:var(--biu-font-size-2)}
 .fsdb-backlink-list{display:flex;flex-direction:column;gap:8px}
 .fsdb-backlink-card{display:flex;flex-direction:column;gap:6px;border:var(--biu-stroke-width) solid var(--biu-color-border);border-radius:var(--biu-radius-md);padding:10px 12px;background:transparent;transition:border-color 120ms ease,background-color 120ms ease}
