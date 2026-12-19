@@ -1,14 +1,27 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
 import { createElement } from 'react'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, test } from 'vitest'
+import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { afterEach, test, vi } from 'vitest'
+import { CONFIG_CONTRACTS, SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import { inferModelCapabilities, type ModelModeValues } from '../shared/model-catalog.ts'
 import { modelKnobs } from './model-mode.tsx'
 import { ComposerModelMenu, type ComposerModelOption } from './composer-model-menu.tsx'
+import { resetComposerAcpCache, useComposerAcp } from './use-composer-acp.ts'
+
+const { callApiResultMock } = vi.hoisted(() => ({
+  callApiResultMock: vi.fn(),
+}))
+
+vi.mock('@biu/web-client/typed-api', () => ({
+  callApiResult: callApiResultMock,
+}))
 
 afterEach(() => {
   cleanup()
+  resetComposerAcpCache()
+  callApiResultMock.mockReset()
+  vi.useRealTimers()
 })
 
 test('modelKnobs derives localized toggle and choice controls from model capabilities', () => {
@@ -307,4 +320,254 @@ test('ComposerModelMenu supports T3-style Local CLI switching, install hints, su
     ['model', 'gemini-helium'],
     ['thought_level', 'xhigh'],
   ])
+})
+
+test('useComposerAcp hydrates presets & catalogs synchronously from localStorage and revalidates only when stale', async () => {
+  const agyAcp = {
+    preset: 'agy',
+    command: 'agy',
+    args: ['acp'],
+    configOptions: { model: 'gemini-4-neon', thought_level: 'high' },
+  }
+  const cacheKey = JSON.stringify({ command: 'agy', args: ['acp'] })
+  const now = Date.now()
+  window.localStorage.setItem(
+    'biu:composer-acp-presets:v1',
+    JSON.stringify({
+      supported: true,
+      fetchedAt: now,
+      presets: [
+        {
+          id: 'agy',
+          label: 'Antigravity CLI',
+          shortLabel: 'Antigravity',
+          command: 'agy',
+          args: ['acp'],
+          commandLine: 'agy acp',
+          note: 'Google Antigravity CLI',
+          available: true,
+          installedNative: true,
+          viaNpx: false,
+        },
+      ],
+    }),
+  )
+  window.localStorage.setItem(
+    'biu:composer-acp-models:v1',
+    JSON.stringify({
+      [cacheKey]: {
+        updatedAt: now,
+        catalog: {
+          availableModels: [],
+          configOptions: [
+            {
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              currentValue: 'gemini-4-neon',
+              options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }],
+            },
+            {
+              id: 'thought_level',
+              name: 'Thinking Level',
+              category: 'thought_level',
+              currentValue: 'high',
+              options: [{ value: 'high', name: 'High' }],
+            },
+          ],
+        },
+      },
+    }),
+  )
+
+  callApiResultMock.mockResolvedValue({ ok: true, status: 200, data: { supported: true, presets: [] } })
+
+  const { result, rerender } = renderHook(
+    ({ modelOpen }: { modelOpen: boolean }) =>
+      useComposerAcp({
+        agentId: 'agent-1',
+        activeSession: {
+          id: 'agent-1',
+          runtime: 'acp',
+          acp: agyAcp,
+        } as never,
+        approvalMode: 'auto',
+        modelOpen,
+        ensureSession: async () => 'agent-1',
+      }),
+    { initialProps: { modelOpen: false } },
+  )
+
+  // Frame 1 hydrated synchronously from localStorage with zero network calls
+  assert.equal(result.current.acpSupported, true)
+  assert.equal(result.current.acpPresets.length, 1)
+  assert.equal(result.current.acpModelName, 'Gemini Neon · High')
+  assert.equal(result.current.acpModels?.configOptions?.length, 2)
+  assert.equal(callApiResultMock.mock.calls.length, 0)
+
+  // Opening menu while cache is fresh (<30s) does not spam getAcpPresets
+  rerender({ modelOpen: true })
+  await Promise.resolve()
+  assert.equal(callApiResultMock.mock.calls.length, 0)
+
+  // Stale presets (>30s) trigger background revalidation on menu open
+  resetComposerAcpCache()
+  window.localStorage.setItem(
+    'biu:composer-acp-presets:v1',
+    JSON.stringify({
+      supported: true,
+      fetchedAt: now - 31_000,
+      presets: [
+        {
+          id: 'agy',
+          label: 'Antigravity CLI',
+          command: 'agy',
+          args: ['acp'],
+          commandLine: 'agy acp',
+          note: '',
+          available: true,
+        },
+      ],
+    }),
+  )
+  renderHook(() =>
+    useComposerAcp({
+      agentId: 'agent-1',
+      activeSession: null,
+      approvalMode: 'auto',
+      modelOpen: false,
+      ensureSession: async () => 'agent-1',
+    }),
+  )
+  await waitFor(() => {
+    assert.ok(callApiResultMock.mock.calls.some((call) => call[0] === CONFIG_CONTRACTS.getAcpPresets))
+  })
+  resetComposerAcpCache()
+  assert.equal(window.localStorage.getItem('biu:composer-acp-presets:v1'), null)
+  assert.equal(window.localStorage.getItem('biu:composer-acp-models:v1'), null)
+})
+
+test('useComposerAcp fetches inspector and models in parallel without double-fetching inspector and falls back acpModelName', async () => {
+  let resolvePresets!: (val: unknown) => void
+  let resolveInspector!: (val: unknown) => void
+  let resolveModels!: (val: unknown) => void
+  const callOrder: string[] = []
+
+  callApiResultMock.mockImplementation((contract: unknown) => {
+    if (contract === CONFIG_CONTRACTS.getAcpPresets) {
+      callOrder.push('presets')
+      return new Promise((resolve) => {
+        resolvePresets = resolve
+      })
+    }
+    if (contract === SESSION_CONTRACTS.inspector) {
+      callOrder.push('inspector')
+      return new Promise((resolve) => {
+        resolveInspector = resolve
+      })
+    }
+    if (contract === CONFIG_CONTRACTS.getAcpModels) {
+      callOrder.push('models')
+      return new Promise((resolve) => {
+        resolveModels = resolve
+      })
+    }
+    return Promise.resolve({ ok: false, status: 404 })
+  })
+
+  const { result } = renderHook(() =>
+    useComposerAcp({
+      agentId: 'agent-wf',
+      activeSession: {
+        id: 'agent-wf',
+        runtime: 'acp',
+        acp: {
+          preset: 'agy',
+          command: 'agy',
+          args: ['acp'],
+          configOptions: { model: 'gemini-4-neon' },
+        },
+      } as never,
+      approvalMode: 'auto',
+      modelOpen: false,
+      ensureSession: async () => 'agent-wf',
+    }),
+  )
+
+  // Before catalog arrives, acpModelName falls back to activeAcp.configOptions.model
+  assert.equal(result.current.acpModelName, 'gemini-4-neon')
+  // Both inspector and getAcpModels start immediately in parallel before presets resolves
+  assert.deepEqual(callOrder.sort(), ['inspector', 'models', 'presets'])
+
+  resolvePresets({ ok: true, status: 200, data: { supported: true, presets: [] } })
+  resolveInspector({ ok: true, status: 200, data: { acpModels: null } })
+  resolveModels({
+    ok: true,
+    status: 200,
+    data: {
+      models: {
+        availableModels: [],
+        configOptions: [
+          {
+            id: 'model',
+            category: 'model',
+            currentValue: 'gemini-4-neon',
+            options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }],
+          },
+        ],
+      },
+    },
+  })
+
+  await waitFor(() => {
+    assert.equal(result.current.acpModelName, 'Gemini Neon')
+  })
+  // Inspector must only have been called ONCE even after acpSupported flipped false -> true
+  assert.equal(callOrder.filter((c) => c === 'inspector').length, 1)
+  assert.equal(callOrder.filter((c) => c === 'models').length, 1)
+  assert.ok(window.localStorage.getItem('biu:composer-acp-models:v1'))
+})
+
+test('useComposerAcp handles 403 from getAcpModels silently without retrying', async () => {
+  callApiResultMock.mockImplementation((contract: unknown) => {
+    if (contract === CONFIG_CONTRACTS.getAcpPresets) {
+      return Promise.resolve({ ok: true, status: 200, data: { supported: false, presets: [] } })
+    }
+    if (contract === SESSION_CONTRACTS.inspector) {
+      return Promise.resolve({ ok: true, status: 200, data: { acpModels: null } })
+    }
+    if (contract === CONFIG_CONTRACTS.getAcpModels) {
+      return Promise.resolve({ ok: false, status: 403, error: 'forbidden' })
+    }
+    return Promise.resolve({ ok: false, status: 404 })
+  })
+
+  const { rerender } = renderHook(
+    ({ modelOpen }: { modelOpen: boolean }) =>
+      useComposerAcp({
+        agentId: 'agent-cloud',
+        activeSession: {
+          id: 'agent-cloud',
+          runtime: 'acp',
+          acp: { preset: 'agy', command: 'agy', args: ['acp'] },
+        } as never,
+        approvalMode: 'auto',
+        modelOpen,
+        ensureSession: async () => 'agent-cloud',
+      }),
+    { initialProps: { modelOpen: false } },
+  )
+
+  await waitFor(() => {
+    assert.equal(
+      callApiResultMock.mock.calls.filter((c) => c[0] === CONFIG_CONTRACTS.getAcpModels).length,
+      1,
+    )
+  })
+  rerender({ modelOpen: true })
+  await Promise.resolve()
+  assert.equal(
+    callApiResultMock.mock.calls.filter((c) => c[0] === CONFIG_CONTRACTS.getAcpModels).length,
+    1,
+  )
 })

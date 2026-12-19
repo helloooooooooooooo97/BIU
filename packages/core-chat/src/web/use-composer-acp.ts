@@ -51,19 +51,156 @@ interface AcpPresetsSnapshot {
   presets: ComposerAcpPreset[]
 }
 
-let cachedPresets: AcpPresetsSnapshot | null = null
-let inflightPresets: Promise<AcpPresetsSnapshot | null> | null = null
-const cachedModelsByKey = new Map<string, ComposerAcpModelCatalog>()
-const failedProbeAtByKey = new Map<string, number>()
-const inflightModelsByKey = new Map<string, Promise<ComposerAcpModelCatalog | null>>()
+const ACP_PRESETS_STORAGE_KEY = 'biu:composer-acp-presets:v1'
+const ACP_MODELS_STORAGE_KEY = 'biu:composer-acp-models:v1'
+const PRESETS_REVALIDATE_TTL_MS = 30_000
+const PERSISTED_CATALOG_TTL_MS = 7 * 24 * 60 * 60 * 1000
+const MAX_PERSISTED_CATALOGS = 20
 const NEGATIVE_PROBE_TTL_MS = 30_000
 
+let storageHydrated = false
+let cachedPresets: AcpPresetsSnapshot | null = null
+let cachedPresetsFetchedAt = 0
+let inflightPresets: Promise<AcpPresetsSnapshot | null> | null = null
+const cachedModelsByKey = new Map<string, ComposerAcpModelCatalog>()
+const cachedModelsUpdatedAt = new Map<string, number>()
+const failedProbeAtByKey = new Map<string, number>()
+const failedInspectorAtByKey = new Map<string, number>()
+const inflightModelsByKey = new Map<string, Promise<ComposerAcpModelCatalog | null>>()
+
+function readStorageItem(key: string): string | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null
+    return window.localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writeStorageItem(key: string, value: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    window.localStorage.setItem(key, value)
+  } catch {
+    /* ignore storage quota / privacy errors */
+  }
+}
+
+function removeStorageItem(key: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    window.localStorage.removeItem(key)
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+function sanitizePresets(raw: unknown): ComposerAcpPreset[] {
+  if (!Array.isArray(raw)) return []
+  const out: ComposerAcpPreset[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const obj = item as Record<string, unknown>
+    if (typeof obj.id !== 'string' || !obj.id.trim()) continue
+    if (typeof obj.label !== 'string' || !obj.label.trim()) continue
+    if (typeof obj.command !== 'string' || !obj.command.trim()) continue
+    const args = Array.isArray(obj.args) ? obj.args.filter((a): a is string => typeof a === 'string') : []
+    out.push({
+      id: obj.id,
+      label: obj.label,
+      ...(typeof obj.shortLabel === 'string' ? { shortLabel: obj.shortLabel } : {}),
+      command: obj.command,
+      args,
+      commandLine: typeof obj.commandLine === 'string' ? obj.commandLine : [obj.command, ...args].join(' '),
+      note: typeof obj.note === 'string' ? obj.note : '',
+      available: Boolean(obj.available),
+      ...(typeof obj.installedNative === 'boolean' ? { installedNative: obj.installedNative } : {}),
+      ...(typeof obj.viaNpx === 'boolean' ? { viaNpx: obj.viaNpx } : {}),
+      ...(typeof obj.installCommand === 'string' ? { installCommand: obj.installCommand } : {}),
+      ...(typeof obj.resolvedPath === 'string' ? { resolvedPath: obj.resolvedPath } : {}),
+    })
+  }
+  return out
+}
+
+function hydrateFromStorage(): void {
+  if (storageHydrated) return
+  storageHydrated = true
+  const rawPresets = readStorageItem(ACP_PRESETS_STORAGE_KEY)
+  if (rawPresets) {
+    try {
+      const parsed = JSON.parse(rawPresets) as { supported?: unknown; presets?: unknown; fetchedAt?: unknown }
+      if (parsed && typeof parsed.supported === 'boolean') {
+        cachedPresets = {
+          supported: parsed.supported,
+          presets: sanitizePresets(parsed.presets),
+        }
+        cachedPresetsFetchedAt =
+          typeof parsed.fetchedAt === 'number' && Number.isFinite(parsed.fetchedAt) ? parsed.fetchedAt : 0
+      }
+    } catch {
+      /* ignore corrupt presets cache */
+    }
+  }
+  const rawModels = readStorageItem(ACP_MODELS_STORAGE_KEY)
+  if (rawModels) {
+    try {
+      const parsed = JSON.parse(rawModels) as Record<string, { catalog?: unknown; updatedAt?: unknown }>
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const now = Date.now()
+        for (const [key, entry] of Object.entries(parsed)) {
+          if (!key || !entry || typeof entry !== 'object') continue
+          const updatedAt =
+            typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt) ? entry.updatedAt : 0
+          if (updatedAt > 0 && now - updatedAt >= PERSISTED_CATALOG_TTL_MS) continue
+          const catalog = parseModelCatalog(entry.catalog)
+          if (catalog?.availableModels.length || catalog?.configOptions?.length) {
+            cachedModelsByKey.set(key, catalog)
+            cachedModelsUpdatedAt.set(key, updatedAt || now)
+          }
+        }
+      }
+    } catch {
+      /* ignore corrupt models cache */
+    }
+  }
+}
+
+function persistPresetsSnapshot(snap: AcpPresetsSnapshot, fetchedAt: number): void {
+  cachedPresets = snap
+  cachedPresetsFetchedAt = fetchedAt
+  writeStorageItem(ACP_PRESETS_STORAGE_KEY, JSON.stringify({ ...snap, fetchedAt }))
+}
+
+function saveModelCatalog(key: string, catalog: ComposerAcpModelCatalog): void {
+  if (!catalog.availableModels.length && !catalog.configOptions?.length) return
+  const now = Date.now()
+  failedProbeAtByKey.delete(key)
+  cachedModelsByKey.set(key, catalog)
+  cachedModelsUpdatedAt.set(key, now)
+  const ordered = [...cachedModelsByKey.entries()]
+    .map(([k, cat]) => ({ key: k, catalog: cat, updatedAt: cachedModelsUpdatedAt.get(k) ?? now }))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, MAX_PERSISTED_CATALOGS)
+  const payload: Record<string, { catalog: ComposerAcpModelCatalog; updatedAt: number }> = {}
+  for (const item of ordered) {
+    payload[item.key] = { catalog: item.catalog, updatedAt: item.updatedAt }
+  }
+  writeStorageItem(ACP_MODELS_STORAGE_KEY, JSON.stringify(payload))
+}
+
 export function resetComposerAcpCache() {
+  storageHydrated = false
   cachedPresets = null
+  cachedPresetsFetchedAt = 0
   inflightPresets = null
   cachedModelsByKey.clear()
+  cachedModelsUpdatedAt.clear()
   failedProbeAtByKey.clear()
+  failedInspectorAtByKey.clear()
   inflightModelsByKey.clear()
+  removeStorageItem(ACP_PRESETS_STORAGE_KEY)
+  removeStorageItem(ACP_MODELS_STORAGE_KEY)
 }
 
 function acpModelCacheKey(acp: Pick<SessionAcpConfig, 'command' | 'args'>): string {
@@ -157,9 +294,14 @@ function parseModelCatalog(raw: unknown): ComposerAcpModelCatalog | null {
     : null
 }
 
+function isPresetsStale(now = Date.now()): boolean {
+  return !cachedPresets || cachedPresetsFetchedAt <= 0 || now - cachedPresetsFetchedAt >= PRESETS_REVALIDATE_TTL_MS
+}
+
 async function fetchAcpPresets(refresh = false): Promise<AcpPresetsSnapshot | null> {
-  if (!refresh && cachedPresets) return cachedPresets
-  if (!refresh && inflightPresets) return inflightPresets
+  hydrateFromStorage()
+  if (!refresh && cachedPresets && !isPresetsStale()) return cachedPresets
+  if (inflightPresets) return inflightPresets
   let promise: Promise<AcpPresetsSnapshot | null> | null = null
   promise = (async () => {
     try {
@@ -167,9 +309,9 @@ async function fetchAcpPresets(refresh = false): Promise<AcpPresetsSnapshot | nu
       if (!res.ok || !res.data || typeof res.data.supported !== 'boolean') return null
       const snap: AcpPresetsSnapshot = {
         supported: res.data.supported,
-        presets: Array.isArray(res.data.presets) ? (res.data.presets as ComposerAcpPreset[]) : [],
+        presets: sanitizePresets(res.data.presets),
       }
-      cachedPresets = snap
+      persistPresetsSnapshot(snap, Date.now())
       return snap
     } catch {
       return null
@@ -192,10 +334,14 @@ async function fetchSessionAcpModels(agentId: string): Promise<ComposerAcpModelC
 }
 
 async function fetchPresetAcpModels(acp: SessionAcpConfig): Promise<ComposerAcpModelCatalog | null> {
+  hydrateFromStorage()
   const key = acpModelCacheKey(acp)
   const cached = cachedModelsByKey.get(key)
   if (cached?.availableModels.length || cached?.configOptions?.length) {
     return mergeCatalogWithSelectedModel(cached, acp.model, acp.configOptions)
+  }
+  if (cachedPresets?.supported === false) {
+    return null
   }
   const failedAt = failedProbeAtByKey.get(key)
   if (failedAt && Date.now() - failedAt < NEGATIVE_PROBE_TTL_MS) {
@@ -218,13 +364,15 @@ async function fetchPresetAcpModels(acp: SessionAcpConfig): Promise<ComposerAcpM
         },
       })
       if (!res.ok || !res.data) {
+        if (res.status === 403) {
+          persistPresetsSnapshot({ supported: false, presets: [] }, Date.now())
+        }
         failedProbeAtByKey.set(key, Date.now())
         return null
       }
       const parsed = parseModelCatalog(res.data.models)
       if (parsed?.availableModels.length || parsed?.configOptions?.length) {
-        failedProbeAtByKey.delete(key)
-        cachedModelsByKey.set(key, parsed)
+        saveModelCatalog(key, parsed)
       } else {
         failedProbeAtByKey.set(key, Date.now())
       }
@@ -300,8 +448,14 @@ export function useComposerAcp(opts: {
   sessionView?: SessionViewService
 }) {
   const { agentId, activeSession, approvalMode, modelOpen, ensureSession, sessionView } = opts
-  const [acpSupported, setAcpSupported] = useState(Boolean(cachedPresets?.supported))
-  const [acpPresets, setAcpPresets] = useState<ComposerAcpPreset[]>(cachedPresets?.presets ?? [])
+  const [acpSupported, setAcpSupported] = useState(() => {
+    hydrateFromStorage()
+    return Boolean(cachedPresets?.supported)
+  })
+  const [acpPresets, setAcpPresets] = useState<ComposerAcpPreset[]>(() => {
+    hydrateFromStorage()
+    return cachedPresets?.presets ?? []
+  })
   const [acpModelsEntry, setAcpModelsEntry] = useState<{ key: string; catalog: ComposerAcpModelCatalog } | null>(null)
   const [acpModelsLoading, setAcpModelsLoading] = useState(false)
   const [acpBusy, setAcpBusy] = useState(false)
@@ -314,8 +468,10 @@ export function useComposerAcp(opts: {
   const latestAcpKeyRef = useRef('')
 
   useEffect(() => {
+    hydrateFromStorage()
+    if (!isPresetsStale()) return
     let cancelled = false
-    void fetchAcpPresets(false).then((snap) => {
+    void fetchAcpPresets(Boolean(cachedPresets)).then((snap) => {
       if (cancelled || !snap) return
       setAcpSupported(snap.supported)
       setAcpPresets(snap.presets)
@@ -327,6 +483,8 @@ export function useComposerAcp(opts: {
 
   useEffect(() => {
     if (!modelOpen) return
+    hydrateFromStorage()
+    if (!isPresetsStale()) return
     let cancelled = false
     void fetchAcpPresets(true).then((snap) => {
       if (cancelled || !snap) return
@@ -398,8 +556,16 @@ export function useComposerAcp(opts: {
         ? mergeCatalogWithSelectedModel(cachedModelsByKey.get(activeAcpKey) ?? null, activeAcpModel, activeAcp?.configOptions)
         : null
 
-  // 切换代理或打开菜单时：严格按 activeAcpKey 隔离缓存，避免旧 CLI 模型串台与对象引用变更引起抖动
+  const serverMatchesActiveAcp = Boolean(
+    isAcp &&
+      activeSession?.runtime === 'acp' &&
+      activeSession.acp?.command &&
+      acpModelCacheKey(activeSession.acp) === activeAcpKey,
+  )
+
+  // 切换代理或打开菜单时：严格按 activeAcpKey 隔离缓存；未命中时并行请求 inspector 与 models 消除串行瀑布
   useEffect(() => {
+    hydrateFromStorage()
     const reqAcp = activeAcpRef.current
     if (!isAcp || !reqAcp || !activeAcpKey) {
       setAcpModelsEntry(null)
@@ -410,51 +576,89 @@ export function useComposerAcp(opts: {
     const cached = mergeCatalogWithSelectedModel(cachedModelsByKey.get(activeAcpKey) ?? null, activeAcpModel, parsedOpts)
     const hasCached = Boolean(cached?.availableModels.length || cached?.configOptions?.length)
     if (cached && hasCached) {
+      const nextSerialized = JSON.stringify(cached)
       setAcpModelsEntry((prev) =>
-        prev?.key === activeAcpKey && prev.catalog === cached ? prev : { key: activeAcpKey, catalog: cached },
+        prev?.key === activeAcpKey && JSON.stringify(prev.catalog) === nextSerialized
+          ? prev
+          : { key: activeAcpKey, catalog: cached },
       )
-    } else {
-      setAcpModelsEntry((prev) => (prev && prev.key !== activeAcpKey ? null : prev))
-    }
-    if (!modelOpen && hasCached) {
       setAcpModelsLoading(false)
       return
     }
-    if (hasCached) {
+    setAcpModelsEntry((prev) => (prev && prev.key !== activeAcpKey ? null : prev))
+
+    const now = Date.now()
+    const inspectorKey = agentId ? `${agentId}\0${activeAcpKey}` : ''
+    const inspectorFailedAt = inspectorKey ? failedInspectorAtByKey.get(inspectorKey) : undefined
+    const allowInspector = Boolean(
+      agentId &&
+        serverMatchesActiveAcp &&
+        !(inspectorFailedAt && now - inspectorFailedAt < NEGATIVE_PROBE_TTL_MS),
+    )
+    const probeFailedAt = failedProbeAtByKey.get(activeAcpKey)
+    const allowProbe =
+      cachedPresets?.supported !== false && !(probeFailedAt && now - probeFailedAt < NEGATIVE_PROBE_TTL_MS)
+
+    if (!allowInspector && !allowProbe) {
       setAcpModelsLoading(false)
       return
     }
+
     let cancelled = false
+    let resolvedAny = false
     setAcpModelsLoading(true)
-    void (async () => {
-      try {
-        let nextCatalog: ComposerAcpModelCatalog | null = null
-        if (agentId) {
-          const fromInspector = await fetchSessionAcpModels(agentId)
+
+    const applyCatalog = (catalog: ComposerAcpModelCatalog) => {
+      if (cancelled || latestAcpKeyRef.current !== activeAcpKey) return
+      const currentAcp = activeAcpRef.current
+      const merged = mergeCatalogWithSelectedModel(
+        catalog,
+        currentAcp?.model ?? activeAcpModel,
+        currentAcp?.configOptions ?? parsedOpts,
+      )
+      if (!merged) return
+      resolvedAny = true
+      setAcpModelsEntry({ key: activeAcpKey, catalog: merged })
+      setAcpModelsLoading(false)
+    }
+
+    const tasks: Array<Promise<unknown>> = []
+    if (allowInspector && agentId) {
+      tasks.push(
+        fetchSessionAcpModels(agentId).then((fromInspector) => {
+          if (cancelled || latestAcpKeyRef.current !== activeAcpKey) return
           if (fromInspector?.availableModels.length || fromInspector?.configOptions?.length) {
-            cachedModelsByKey.set(activeAcpKey, fromInspector)
-            nextCatalog = mergeCatalogWithSelectedModel(fromInspector, activeAcpModel, parsedOpts)
+            saveModelCatalog(activeAcpKey, fromInspector)
+            applyCatalog(fromInspector)
+          } else if (inspectorKey) {
+            failedInspectorAtByKey.set(inspectorKey, Date.now())
           }
-        }
-        if (!(nextCatalog?.availableModels.length || nextCatalog?.configOptions?.length) && acpSupported) {
-          nextCatalog = await fetchPresetAcpModels(reqAcp)
-        }
-        if (cancelled || latestAcpKeyRef.current !== activeAcpKey) return
-        if (nextCatalog?.availableModels.length || nextCatalog?.configOptions?.length) {
-          setAcpModelsEntry({ key: activeAcpKey, catalog: nextCatalog })
-        } else {
-          setAcpModelsEntry((prev) => (prev?.key === activeAcpKey ? prev : null))
-        }
-      } finally {
-        if (!cancelled && latestAcpKeyRef.current === activeAcpKey) {
-          setAcpModelsLoading(false)
-        }
+        }),
+      )
+    }
+    if (allowProbe) {
+      tasks.push(
+        fetchPresetAcpModels(reqAcp).then((fromProbe) => {
+          if (cancelled || latestAcpKeyRef.current !== activeAcpKey) return
+          if (fromProbe?.availableModels.length || fromProbe?.configOptions?.length) {
+            applyCatalog(fromProbe)
+          }
+        }),
+      )
+    }
+
+    void Promise.all(tasks).finally(() => {
+      if (cancelled || latestAcpKeyRef.current !== activeAcpKey) return
+      if (!resolvedAny) {
+        setAcpModelsEntry((prev) => (prev?.key === activeAcpKey ? prev : null))
       }
-    })()
+      setAcpModelsLoading(false)
+    })
+
     return () => {
       cancelled = true
     }
-  }, [acpSupported, activeAcpKey, activeAcpModel, activeAcpOptsKey, agentId, isAcp, modelOpen])
+  }, [activeAcpKey, activeAcpModel, activeAcpOptsKey, agentId, isAcp, modelOpen, serverMatchesActiveAcp])
 
   async function selectAcpPreset(preset: ComposerAcpPreset): Promise<boolean> {
     if (acpBusy) return false
@@ -598,13 +802,12 @@ export function useComposerAcp(opts: {
   const thoughtOptLabel = thoughtOpt
     ? (thoughtOpt.options.find((c) => c.value === thoughtOptVal)?.name ?? thoughtOptVal)
     : ''
+  const rawFallbackModel = activeAcp?.configOptions?.model?.trim() || activeAcp?.model?.trim() || ''
   const acpModelName = isAcp
     ? modelOptLabel
       ? `${modelOptLabel}${thoughtOptLabel ? ` · ${thoughtOptLabel}` : ''}`
       : (acpModels?.availableModels.find((m) => m.modelId === (activeAcp?.model || acpModels.currentModelId))?.name ??
-          activeAcp?.model ??
-          acpModels?.currentModelId ??
-          '')
+          (rawFallbackModel || acpModels?.currentModelId || ''))
     : ''
 
   return {

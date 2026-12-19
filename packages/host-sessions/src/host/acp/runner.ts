@@ -1,4 +1,7 @@
-import { basename } from 'node:path'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { basename, dirname } from 'node:path'
 import type { Context } from 'cordis'
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
 import { formatLiveUiContext, type ContentEditFile, type SessionAcpConfig, type SessionEventBody } from '@biu/types/session'
@@ -17,6 +20,18 @@ import {
 
 const MAX_TOOL_DETAIL_CHARS = 16_000
 const CHUNK_FLUSH_INTERVAL_MS = 60
+const DEFAULT_NEGATIVE_CACHE_TTL_MS = 60_000
+const DEFAULT_DISK_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+const DISK_CACHE_VERSION = 1
+
+export interface AcpSessionPoolOptions {
+  /** 探测失败或返回空目录后的负缓存 TTL（毫秒），默认 60s */
+  negativeCacheTtlMs?: number
+  /** 可选的模型目录磁盘缓存路径（仅在显式传入时读写磁盘，避免单测污染本地文件） */
+  cacheFilePath?: string
+  /** 磁盘缓存条目的过期 TTL（毫秒），默认 24h */
+  diskCacheTtlMs?: number
+}
 
 export interface AcpModelOption {
   modelId: string
@@ -60,11 +75,13 @@ function configKey(acp: SessionAcpConfig, cwd: string): string {
 }
 
 function catalogKey(acp: SessionAcpConfig): string {
-  return JSON.stringify({
+  const raw = JSON.stringify({
     command: acp.command.trim(),
     args: acp.args ?? [],
     env: acp.env ?? {},
   })
+  // 对 key 做 SHA-256 哈希，既保持内存与磁盘一致，也避免自定义 env 值落盘泄露
+  return createHash('sha256').update(raw).digest('hex')
 }
 
 function extractAcpConfigOptions(raw: unknown): AcpConfigOption[] {
@@ -274,7 +291,123 @@ function buildPromptBlocks(
 export class AcpSessionPool {
   private entries = new Map<string, PooledAcpEntry>()
   private modelCatalogs = new Map<string, AcpModelCatalog>()
+  private catalogUpdatedAt = new Map<string, number>()
+  private failedCatalogProbes = new Map<string, number>()
   private catalogProbes = new Map<string, Promise<AcpModelCatalog | null>>()
+  private readonly negativeCacheTtlMs: number
+  private readonly diskCacheTtlMs: number
+  private readonly cacheFilePath?: string
+  private diskLoaded = false
+  private diskWriteChain: Promise<void> = Promise.resolve()
+  private writeSeq = 0
+
+  constructor(options: AcpSessionPoolOptions = {}) {
+    this.negativeCacheTtlMs = options.negativeCacheTtlMs ?? DEFAULT_NEGATIVE_CACHE_TTL_MS
+    this.diskCacheTtlMs = options.diskCacheTtlMs ?? DEFAULT_DISK_CACHE_TTL_MS
+    this.cacheFilePath = options.cacheFilePath?.trim() || undefined
+  }
+
+  private ensureDiskCacheLoaded(): void {
+    if (this.diskLoaded) return
+    this.diskLoaded = true
+    if (!this.cacheFilePath) return
+    try {
+      const raw = readFileSync(this.cacheFilePath, 'utf8')
+      const parsed = JSON.parse(raw) as {
+        version?: unknown
+        entries?: Record<string, { updatedAt?: unknown; catalog?: unknown }>
+      }
+      if (!parsed || parsed.version !== DISK_CACHE_VERSION || !parsed.entries || typeof parsed.entries !== 'object') {
+        return
+      }
+      const now = Date.now()
+      for (const [key, item] of Object.entries(parsed.entries)) {
+        if (!key || !item || typeof item !== 'object') continue
+        const updatedAt = typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt) ? item.updatedAt : 0
+        if (updatedAt <= 0 || now - updatedAt >= this.diskCacheTtlMs) continue
+        const catalogRaw = item.catalog as AcpModelCatalog | undefined
+        if (!catalogRaw || typeof catalogRaw !== 'object') continue
+        const catalog = extractAcpModelCatalog({
+          models: {
+            currentModelId: catalogRaw.currentModelId,
+            availableModels: catalogRaw.availableModels,
+          },
+          configOptions: catalogRaw.configOptions,
+        })
+        if (catalog?.availableModels.length || catalog?.configOptions?.length) {
+          this.modelCatalogs.set(key, catalog)
+          this.catalogUpdatedAt.set(key, updatedAt)
+        }
+      }
+    } catch {
+      // 缓存文件不存在或损坏时静默忽略，回落到实时探测
+    }
+  }
+
+  private getCachedCatalog(key: string): AcpModelCatalog | undefined {
+    this.ensureDiskCacheLoaded()
+    const cached = this.modelCatalogs.get(key)
+    if (!cached) return undefined
+    const updatedAt = this.catalogUpdatedAt.get(key) ?? 0
+    if (updatedAt > 0 && Date.now() - updatedAt >= this.diskCacheTtlMs) {
+      this.modelCatalogs.delete(key)
+      this.catalogUpdatedAt.delete(key)
+      return undefined
+    }
+    return cached.availableModels.length || cached.configOptions?.length ? cached : undefined
+  }
+
+  private schedulePersistDiskCache(): Promise<void> {
+    const filePath = this.cacheFilePath
+    if (!filePath) return Promise.resolve()
+    const entries: Record<string, { updatedAt: number; catalog: AcpModelCatalog }> = {}
+    const now = Date.now()
+    for (const [key, catalog] of this.modelCatalogs) {
+      if (!catalog.availableModels.length && !catalog.configOptions?.length) continue
+      const updatedAt = this.catalogUpdatedAt.get(key) ?? now
+      if (now - updatedAt >= this.diskCacheTtlMs) continue
+      entries[key] = { updatedAt, catalog }
+    }
+    const payload = JSON.stringify({ version: DISK_CACHE_VERSION, entries })
+    const tmpPath = `${filePath}.${process.pid}.${++this.writeSeq}.tmp`
+    this.diskWriteChain = this.diskWriteChain.then(async () => {
+      try {
+        await mkdir(dirname(filePath), { recursive: true })
+        await writeFile(tmpPath, payload, 'utf8')
+        await rename(tmpPath, filePath)
+      } catch {
+        await unlink(tmpPath).catch(() => undefined)
+      }
+    })
+    return this.diskWriteChain
+  }
+
+  private storeModelCatalog(key: string, catalog: AcpModelCatalog): Promise<void> {
+    if (!catalog.availableModels.length && !catalog.configOptions?.length) return Promise.resolve()
+    this.ensureDiskCacheLoaded()
+    this.failedCatalogProbes.delete(key)
+    this.modelCatalogs.set(key, catalog)
+    this.catalogUpdatedAt.set(key, Date.now())
+    return this.schedulePersistDiskCache()
+  }
+
+  /** 重置模型目录探测的负缓存（供测试或用户手动重试探测）。 */
+  resetNegativeCache(): void {
+    this.failedCatalogProbes.clear()
+  }
+
+  /** 重置内存中的模型目录与负缓存。 */
+  resetModelCatalogCache(): void {
+    this.diskLoaded = true
+    this.modelCatalogs.clear()
+    this.catalogUpdatedAt.clear()
+    this.failedCatalogProbes.clear()
+  }
+
+  /** 等待挂起的磁盘缓存写入完成。 */
+  flushModelCatalogCache(): Promise<void> {
+    return this.diskWriteChain
+  }
 
   get(agentId: string): PooledAcpEntry | undefined {
     const entry = this.entries.get(agentId)
@@ -319,7 +452,7 @@ export class AcpSessionPool {
         if (!parsed) return
         models = parsed
         if (parsed.availableModels.length > 0 || parsed.configOptions?.length) {
-          this.modelCatalogs.set(catalogKey(acp), parsed)
+          void this.storeModelCatalog(catalogKey(acp), parsed)
         }
       }
       const savedId = acp.remoteSessionId?.trim()
@@ -391,7 +524,7 @@ export class AcpSessionPool {
     }
     const lookupAcp = fallbackAcp?.command?.trim() ? fallbackAcp : entry?.acp
     if (lookupAcp?.command?.trim()) {
-      const cached = this.modelCatalogs.get(catalogKey(lookupAcp))
+      const cached = this.getCachedCatalog(catalogKey(lookupAcp))
       if (cached?.availableModels.length || cached?.configOptions?.length) {
         const currentModelId = lookupAcp.model?.trim() || entry?.models?.currentModelId || cached.currentModelId
         const configOptions = applyConfigOptionOverrides(cached.configOptions, lookupAcp.configOptions)
@@ -421,8 +554,8 @@ export class AcpSessionPool {
         ...(configOptions?.length ? { configOptions } : {}),
       }
     }
-    const cached = this.modelCatalogs.get(key)
-    if (cached?.availableModels.length || cached?.configOptions?.length) {
+    const cached = this.getCachedCatalog(key)
+    if (cached) {
       return materialize(cached)
     }
     for (const [, entry] of this.entries) {
@@ -431,9 +564,16 @@ export class AcpSessionPool {
         catalogKey(entry.acp) === key &&
         (entry.models?.availableModels.length || entry.models?.configOptions?.length)
       ) {
-        this.modelCatalogs.set(key, entry.models)
+        await this.storeModelCatalog(key, entry.models)
         return materialize(entry.models)
       }
+    }
+    const failedAt = this.failedCatalogProbes.get(key)
+    if (failedAt !== undefined) {
+      if (Date.now() - failedAt < this.negativeCacheTtlMs) {
+        return null
+      }
+      this.failedCatalogProbes.delete(key)
     }
     const inflight = this.catalogProbes.get(key)
     if (inflight) {
@@ -453,11 +593,13 @@ export class AcpSessionPool {
         const created = await client.newSession({ cwd: cwd?.trim() || process.cwd(), mcpServers: [] })
         const catalog = extractAcpModelCatalog(created)
         if (catalog?.availableModels.length || catalog?.configOptions?.length) {
-          this.modelCatalogs.set(key, catalog)
+          await this.storeModelCatalog(key, catalog)
           return catalog
         }
+        this.failedCatalogProbes.set(key, Date.now())
         return catalog ?? null
       } catch {
+        this.failedCatalogProbes.set(key, Date.now())
         return null
       } finally {
         client.close()

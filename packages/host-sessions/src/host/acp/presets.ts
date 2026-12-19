@@ -200,63 +200,110 @@ export async function resolveAcpBinaryPath(
   return undefined
 }
 
+const PRESET_AVAILABILITY_CACHE_TTL_MS = 20_000
+const availabilityCache = new Map<string, { expiresAt: number; presets: AcpPresetStatus[] }>()
+const inflightAvailability = new Map<string, Promise<AcpPresetStatus[]>>()
+
+function clonePresetStatuses(list: readonly AcpPresetStatus[]): AcpPresetStatus[] {
+  return list.map((item) => ({ ...item, args: [...item.args] }))
+}
+
+export function resetAcpPresetsCache(): void {
+  availabilityCache.clear()
+  inflightAvailability.clear()
+}
+
 export async function listAcpPresetsWithAvailability(
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): Promise<AcpPresetStatus[]> {
   const env = buildAcpProcessEnv(undefined, baseEnv)
-  return Promise.all(
-    ACP_PRESETS.map(async (preset) => {
-      const candidates = preset.nativeBinaries?.length ? preset.nativeBinaries : [preset.command]
-      let nativeBinary: string | undefined
-      let nativePath: string | undefined
-      for (const bin of candidates) {
-        const hit = await resolveAcpBinaryPath(bin, env)
-        if (hit) {
-          nativeBinary = bin
-          nativePath = hit
-          break
+  const cacheKey = `${process.platform}\0${String(env.PATH ?? '')}`
+  const now = Date.now()
+  const cached = availabilityCache.get(cacheKey)
+  if (cached && cached.expiresAt > now) {
+    return clonePresetStatuses(cached.presets)
+  }
+  const inflight = inflightAvailability.get(cacheKey)
+  if (inflight) {
+    return clonePresetStatuses(await inflight)
+  }
+
+  const scan = (async (): Promise<AcpPresetStatus[]> => {
+    const resolvedByBin = new Map<string, Promise<string | undefined>>()
+    const resolveCached = (bin: string): Promise<string | undefined> => {
+      const hit = resolvedByBin.get(bin)
+      if (hit) return hit
+      const pending = resolveAcpBinaryPath(bin, env)
+      resolvedByBin.set(bin, pending)
+      return pending
+    }
+
+    const list = await Promise.all(
+      ACP_PRESETS.map(async (preset) => {
+        const candidates = preset.nativeBinaries?.length ? preset.nativeBinaries : [preset.command]
+        let nativeBinary: string | undefined
+        let nativePath: string | undefined
+        for (const bin of candidates) {
+          const hit = await resolveCached(bin)
+          if (hit) {
+            nativeBinary = bin
+            nativePath = hit
+            break
+          }
         }
-      }
 
-      let command = preset.command
-      let args = [...preset.args]
-      let resolvedPath: string | undefined
-      let viaNpx = preset.command === 'npx'
+        let command = preset.command
+        let args = [...preset.args]
+        let resolvedPath: string | undefined
+        let viaNpx = preset.command === 'npx'
 
-      if (preset.command === 'npx') {
-        resolvedPath = await resolveAcpBinaryPath('npx', env)
-      } else if (nativeBinary && nativePath) {
-        command = nativeBinary
-        resolvedPath = nativePath
-        viaNpx = false
-      } else if (preset.fallbackCommand) {
-        const fallbackPath = await resolveAcpBinaryPath(preset.fallbackCommand, env)
-        if (fallbackPath) {
-          command = preset.fallbackCommand
-          args = [...(preset.fallbackArgs ?? [])]
-          resolvedPath = fallbackPath
-          viaNpx = preset.fallbackCommand === 'npx'
+        if (preset.command === 'npx') {
+          resolvedPath = await resolveCached('npx')
+        } else if (nativeBinary && nativePath) {
+          command = nativeBinary
+          resolvedPath = nativePath
+          viaNpx = false
+        } else if (preset.fallbackCommand) {
+          const fallbackPath = await resolveCached(preset.fallbackCommand)
+          if (fallbackPath) {
+            command = preset.fallbackCommand
+            args = [...(preset.fallbackArgs ?? [])]
+            resolvedPath = fallbackPath
+            viaNpx = preset.fallbackCommand === 'npx'
+          }
+        } else {
+          resolvedPath = await resolveCached(preset.command)
         }
-      } else {
-        resolvedPath = await resolveAcpBinaryPath(preset.command, env)
-      }
 
-      const installedNative = Boolean(nativePath)
-      const available = Boolean(resolvedPath)
-      return {
-        id: preset.id,
-        label: preset.label,
-        shortLabel: preset.shortLabel,
-        command,
-        args,
-        note: preset.note,
-        commandLine: formatAcpCommandLine({ command, args }),
-        available,
-        installedNative,
-        viaNpx,
-        ...(preset.installCommand ? { installCommand: preset.installCommand } : {}),
-        ...(resolvedPath ? { resolvedPath } : {}),
-      }
-    }),
-  )
+        const installedNative = Boolean(nativePath)
+        const available = Boolean(resolvedPath)
+        return {
+          id: preset.id,
+          label: preset.label,
+          shortLabel: preset.shortLabel,
+          command,
+          args,
+          note: preset.note,
+          commandLine: formatAcpCommandLine({ command, args }),
+          available,
+          installedNative,
+          viaNpx,
+          ...(preset.installCommand ? { installCommand: preset.installCommand } : {}),
+          ...(resolvedPath ? { resolvedPath } : {}),
+        }
+      }),
+    )
+    availabilityCache.set(cacheKey, {
+      expiresAt: Date.now() + PRESET_AVAILABILITY_CACHE_TTL_MS,
+      presets: list,
+    })
+    return list
+  })().finally(() => {
+    if (inflightAvailability.get(cacheKey) === scan) {
+      inflightAvailability.delete(cacheKey)
+    }
+  })
+
+  inflightAvailability.set(cacheKey, scan)
+  return clonePresetStatuses(await scan)
 }

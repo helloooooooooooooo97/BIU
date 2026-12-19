@@ -2,8 +2,9 @@ import { getSessionsEnvConfig } from '@biu/host-runtime'
 import { bindObservability, getBlobPort, getChatPort, getObservabilityPort } from '@biu/host-runtime/ports'
 import { Service, type Context } from 'cordis'
 import { hostCtxBudget } from '@biu/host-runtime/env'
-import { getRuntimePolicy } from '@biu/host-runtime/runtime'
-import { currentAccountId, currentActorContext, runWithActorContext } from '@biu/host-runtime/data-paths'
+import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
+import { currentAccountId, currentActorContext, dataHome, runWithActorContext } from '@biu/host-runtime/data-paths'
+import { dataPath } from '@biu/host-storage/data-dir'
 import { formatLiveUiContext, MAX_SESSION_STEPS_CEILING, type SessionEventBody } from '@biu/types/session'
 import type { AssistantReply, ChatOptions, LlmClient, LlmConfig, LlmMessage, LlmUsage } from '@biu/host-llm'
 import { classifyLlmError, messagesHaveImages, omitImageContent, omitRejectedImages } from '@biu/host-llm'
@@ -794,12 +795,16 @@ export class AgentLoop implements AgentRunner {
 export class AgentLoopService extends Service {
   private factory: AgentLoopFactory
   private activeLoops = 0
-  private readonly acpPool = new AcpSessionPool()
+  private readonly acpPool: AcpSessionPool
   readonly config: AgentLoopPluginConfig
 
   constructor(ctx: Context, config: AgentLoopPluginConfig = {}) {
     super(ctx, 'agentLoop')
     this.config = config
+    const cacheFilePath = getRuntimeCapabilities().allowLocalDiskState
+      ? dataPath(dataHome(), 'acp-model-catalogs.json')
+      : undefined
+    this.acpPool = new AcpSessionPool({ cacheFilePath })
     this.factory = (llmConfig, agentId, signal) => this.defaultCreate(llmConfig, agentId, signal)
 
     ctx.effect(() => {
