@@ -85,12 +85,40 @@ test('file-system web plugin applies cleanly, injects styles, binds open-tag lis
   assert.ok(dbUi)
   assert.equal(dbUi.chrome(DEFAULT_CHROME_PATH).Properties?.name, 'RecordProperties')
 
-  // Tags chrome mounts TagCollectBoard on Board without DetailBar, Content, or panes
-  assert.equal(tagsChrome.Board, TagCollectBoard)
+  // Tags chrome mounts unified detailTabs (fields, collect, mentions) without Board, DetailBar, Content, or panes
+  assert.equal(typeof TagCollectBoard, 'function')
+  assert.equal(tagsChrome.Board, undefined)
+  assert.equal(tagsChrome.boardPlacement, undefined)
   assert.equal(tagsChrome.DetailBar, undefined)
   assert.equal(tagsChrome.Content, undefined)
   assert.equal(tagsChrome.panes, undefined)
-  assert.equal(dbUi.chrome(TAGS_COLLECTION_PATH).Board, TagCollectBoard)
+  assert.deepEqual(
+    tagsChrome.detailTabs?.map((tab) => tab.id),
+    ['fields', 'collect', 'mentions'],
+  )
+  assert.deepEqual(
+    dbUi.chrome(TAGS_COLLECTION_PATH).detailTabs?.map((tab) => tab.id),
+    ['fields', 'collect', 'mentions'],
+  )
+  // DatabaseUiService merges and overrides detailTabs by id
+  const OverrideTabPanel = () => createElement('div', null, 'override')
+  const ExtraTabPanel = () => createElement('div', null, 'extra')
+  const customTabDispose = dbUi.decorate(TAGS_COLLECTION_PATH, {
+    detailTabs: [
+      { id: 'fields', label: '自定义属性', Panel: OverrideTabPanel },
+      { id: 'extra', label: '扩展', Panel: ExtraTabPanel },
+    ],
+  })
+  assert.deepEqual(
+    dbUi.chrome(TAGS_COLLECTION_PATH).detailTabs?.map((tab) => tab.id),
+    ['fields', 'collect', 'mentions', 'extra'],
+  )
+  assert.equal(dbUi.chrome(TAGS_COLLECTION_PATH).detailTabs?.[0]?.Panel, OverrideTabPanel)
+  customTabDispose.dispose()
+  assert.deepEqual(
+    dbUi.chrome(TAGS_COLLECTION_PATH).detailTabs?.map((tab) => tab.id),
+    ['fields', 'collect', 'mentions'],
+  )
   assert.ok(dbUi.chrome(DATA_COLLECTION_PATH))
   assert.equal(typeof viewsChrome.openRow, 'function')
 

@@ -2,11 +2,12 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { afterEach, beforeAll, describe, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { REQUIRED_RECORD_FIELDS, type CollectionSchema, type CollectionSchemaPack } from '@biu/type-file-system'
-import { TAGS_COLLECTION_PATH } from './database-path.ts'
-import { TAG_DETAIL_TAB_EVENT, emitFsdbEvent, onFsdbEvent } from './fsdb-events.ts'
+import type { CollectionChrome } from '@biu/type-file-system/ui'
+import { PAGES_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
+import { DETAIL_TAB_EVENT, TAG_DETAIL_TAB_EVENT, emitFsdbEvent, onFsdbEvent } from './fsdb-events.ts'
 import { RecordDetail } from './record-detail.tsx'
 import { TagFieldsSummary } from './schema-field.tsx'
 import { loadTags, persistTags } from './tag-catalog.ts'
@@ -69,8 +70,13 @@ async function seedCatalog(tags: CollectionSchemaPack[]) {
   await persistTags(tags)
 }
 
+beforeEach(() => {
+  window.localStorage.clear()
+})
+
 afterEach(async () => {
   cleanup()
+  window.localStorage.clear()
   await seedCatalog([])
   vi.restoreAllMocks()
 })
@@ -230,7 +236,7 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
     })
   })
 
-  it('TagCollectBoard switches top sections (详情, 属性, 已应用, 被提及) without collapse toggle and mounts directly below title in RecordDetail', async () => {
+  it('RecordDetail unified detailTabs switches top sections (详情, 属性, 已应用, 被提及) without collapse toggle and mounts directly below title', async () => {
     const css = readFileSync(resolve(process.cwd(), 'packages/core-file-system/src/web/fsdb.css'), 'utf8')
     assert.match(css, /\.fsdb-tag-collect\{[^}]*gap:0/)
     assert.match(css, /\.fsdb-tag-collect \.fsdb-page\.is-sheet \.fsdb-main\{[^}]*padding-top:10px/)
@@ -241,6 +247,7 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
     assert.match(css, /\.fsdb-tag-collect \.fsdb-page\.is-sheet,\.fsdb-tag-collect \.fsdb-page\.is-sheet \.fsdb-right\{overflow:visible\}/)
     assert.match(css, /\.fsdb-page\.is-sheet \.fsdb-right-body\{scroll-timeline-name:none\}/)
     assert.match(css, /\.fsdb-tag-collect \.fsdb-page\.is-sheet \.fsdb-main > \.tasks-toolbar:not\(\.is-stuck\)::after,\.fsdb-page \.fsdb-detail-main > \.fsdb-tag-collect\.is-tabs-only ~ \.tasks-toolbar:not\(\.is-stuck\)::after\{top:-11px\}/)
+    assert.match(css, /\.fsdb-tag-board-panel\.is-custom\{padding:10px 0 24px\}/)
 
     await seedCatalog([
       {
@@ -275,10 +282,10 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
       />,
     )
 
-    const detailTab = await view.findByTestId('fsdb-tag-tab-detail')
-    const fieldsTab = view.getByTestId('fsdb-tag-tab-fields')
-    const collectTab = view.getByTestId('fsdb-tag-tab-collect')
-    const mentionsTab = view.getByTestId('fsdb-tag-tab-mentions')
+    const detailTab = view.getByTestId('fsdb-detail-tab-detail')
+    const fieldsTab = view.getByTestId('fsdb-detail-tab-fields')
+    const collectTab = view.getByTestId('fsdb-detail-tab-collect')
+    const mentionsTab = view.getByTestId('fsdb-detail-tab-mentions')
 
     // No collapse/expand toggle chevron
     assert.equal(view.queryByTestId('fsdb-tag-board-toggle'), null)
@@ -286,10 +293,10 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
     // Placed at the top directly below title-row and above properties table
     const main = view.getByTestId('fsdb-detail-main')
     const titleRow = main.querySelector('.fsdb-detail-title-row')!
-    const board = view.getByTestId('fsdb-tag-collect')
+    const tabsHost = view.getByTestId('fsdb-detail-tabs')
     const aside = main.querySelector('.fsdb-detail-aside')!
-    assert.ok(Boolean(titleRow.compareDocumentPosition(board) & Node.DOCUMENT_POSITION_FOLLOWING))
-    assert.ok(Boolean(board.compareDocumentPosition(aside) & Node.DOCUMENT_POSITION_FOLLOWING))
+    assert.ok(Boolean(titleRow.compareDocumentPosition(tabsHost) & Node.DOCUMENT_POSITION_FOLLOWING))
+    assert.ok(Boolean(tabsHost.compareDocumentPosition(aside) & Node.DOCUMENT_POSITION_FOLLOWING))
 
     // Defaults to 详情 tab showing tag properties summary
     assert.equal(detailTab.getAttribute('aria-selected'), 'true')
@@ -312,7 +319,7 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
     // Clicking 属性 switches top section to TagFieldsTable and hides detail aside
     fireEvent.click(fieldsTab)
     assert.equal(fieldsTab.getAttribute('aria-selected'), 'true')
-    assert.ok(view.getByTestId('fsdb-tag-fields-panel'))
+    assert.ok(await view.findByTestId('fsdb-tag-fields-panel'))
     assert.equal(view.queryByTestId('fsdb-tag-fields-summary'), null)
 
     // Clicking active 属性 tab stays open (no collapse)
@@ -325,6 +332,12 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
     assert.equal(collectTab.getAttribute('aria-selected'), 'true')
     assert.equal(view.queryByTestId('fsdb-tag-fields-panel'), null)
 
+    // DETAIL_TAB_EVENT switches tabs by recordId
+    emitFsdbEvent(DETAIL_TAB_EVENT, { recordId: 'tag-tab', tab: 'mentions' })
+    await waitFor(() => {
+      assert.equal(mentionsTab.getAttribute('aria-selected'), 'true')
+    })
+
     // Switching back to 详情 restores properties summary, and clicking a field chip jumps to 属性 and highlights target row
     fireEvent.click(detailTab)
     assert.ok(view.getByTestId('fsdb-tag-fields-summary'))
@@ -334,6 +347,154 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
       const row = view.container.querySelector('tr[data-record-id="stage"]')
       assert.ok(row?.classList.contains('fsdb-tag-ft-row-hi'))
     })
+  })
+
+  it('RecordDetail persists selected detail tab in localStorage per collection type and supports custom panels', async () => {
+    await seedCatalog([
+      {
+        id: 'tag-a',
+        label: '标签A',
+        fields: [{ key: 'k1', label: '字段1', type: 'string', writable: true }],
+      },
+      {
+        id: 'tag-b',
+        label: '标签B',
+        fields: [{ key: 'k2', label: '字段2', type: 'string', writable: true }],
+      },
+    ])
+
+    const schema: CollectionSchema = {
+      labelField: 'title',
+      fields: {
+        ...REQUIRED_RECORD_FIELDS,
+        title: { type: 'string', label: '标题', writable: true },
+      },
+    }
+
+    const pageChrome: CollectionChrome = {
+      detailTabs: [
+        {
+          id: 'activity',
+          label: '活动',
+          badge: () => 3,
+          kind: 'custom',
+          Panel: ({ record }) => <div data-testid="custom-activity-panel">Activity for {record.id}</div>,
+        },
+        {
+          id: 'secret',
+          label: '隐藏',
+          when: (record) => record.id === 'page-secret',
+          kind: 'custom',
+          Panel: () => <div data-testid="secret-panel">Secret</div>,
+        },
+      ],
+    }
+
+    const view = render(
+      <RecordDetail
+        selected={{ id: 'tag-a', title: '标签A', fieldCount: 1, stampCount: 2 }}
+        schema={schema}
+        draft={{ title: '标签A' }}
+        detailBody=""
+        collectionPath={TAGS_COLLECTION_PATH}
+        chrome={tagsChrome}
+        labelOf={(row) => String(row.title ?? row.id)}
+        renderCell={() => null}
+        setDraft={() => undefined}
+        writeOne={() => undefined}
+        writePatch={() => undefined}
+      />,
+    )
+
+    // Select 'fields' tab on /tags -> persisted under biu:detail-tab:/tags
+    fireEvent.click(view.getByTestId('fsdb-detail-tab-fields'))
+    assert.equal(window.localStorage.getItem('biu:detail-tab:/tags'), 'fields')
+    assert.ok(await view.findByTestId('fsdb-tag-fields-panel'))
+
+    // Switching to another record in /tags restores 'fields' tab
+    view.rerender(
+      <RecordDetail
+        selected={{ id: 'tag-b', title: '标签B', fieldCount: 1, stampCount: 0 }}
+        schema={schema}
+        draft={{ title: '标签B' }}
+        detailBody=""
+        collectionPath={TAGS_COLLECTION_PATH}
+        chrome={tagsChrome}
+        labelOf={(row) => String(row.title ?? row.id)}
+        renderCell={() => null}
+        setDraft={() => undefined}
+        writeOne={() => undefined}
+        writePatch={() => undefined}
+      />,
+    )
+    assert.equal(view.getByTestId('fsdb-detail-tab-fields').getAttribute('aria-selected'), 'true')
+
+    // Switching to /pages starts on 'detail' (independent per collection)
+    view.rerender(
+      <RecordDetail
+        selected={{ id: 'page-1', title: '页面1' }}
+        schema={schema}
+        draft={{ title: '页面1' }}
+        detailBody=""
+        collectionPath={PAGES_COLLECTION_PATH}
+        chrome={pageChrome}
+        labelOf={(row) => String(row.title ?? row.id)}
+        renderCell={() => null}
+        setDraft={() => undefined}
+        writeOne={() => undefined}
+        writePatch={() => undefined}
+      />,
+    )
+    assert.equal(view.getByTestId('fsdb-detail-tab-detail').getAttribute('aria-selected'), 'true')
+    const activityTab = view.getByTestId('fsdb-detail-tab-activity')
+    assert.ok(activityTab.textContent?.includes('活动'))
+    assert.ok(activityTab.textContent?.includes('3'))
+    assert.equal(view.queryByTestId('fsdb-detail-tab-secret'), null)
+
+    // Clicking custom tab renders wrapped in .fsdb-tag-board-tabs-wrap > .fsdb-tag-board-panel.is-custom
+    fireEvent.click(activityTab)
+    assert.equal(window.localStorage.getItem('biu:detail-tab:/pages'), 'activity')
+    const customPanel = view.getByTestId('fsdb-detail-panel-activity')
+    assert.ok(customPanel.classList.contains('is-custom'))
+    assert.ok(customPanel.parentElement?.classList.contains('fsdb-tag-board-tabs-wrap'))
+    assert.equal(view.getByTestId('custom-activity-panel').textContent, 'Activity for page-1')
+
+    // Saved tab missing from visibleTabs on a record falls back cleanly to 'detail'
+    window.localStorage.setItem('biu:detail-tab:/pages', 'secret')
+    view.rerender(
+      <RecordDetail
+        selected={{ id: 'page-2', title: '页面2' }}
+        schema={schema}
+        draft={{ title: '页面2' }}
+        detailBody=""
+        collectionPath={PAGES_COLLECTION_PATH}
+        chrome={pageChrome}
+        labelOf={(row) => String(row.title ?? row.id)}
+        renderCell={() => null}
+        setDraft={() => undefined}
+        writeOne={() => undefined}
+        writePatch={() => undefined}
+      />,
+    )
+    assert.equal(view.getByTestId('fsdb-detail-tab-detail').getAttribute('aria-selected'), 'true')
+
+    // Returning to /tags still restores 'fields'
+    view.rerender(
+      <RecordDetail
+        selected={{ id: 'tag-a', title: '标签A', fieldCount: 1, stampCount: 2 }}
+        schema={schema}
+        draft={{ title: '标签A' }}
+        detailBody=""
+        collectionPath={TAGS_COLLECTION_PATH}
+        chrome={tagsChrome}
+        labelOf={(row) => String(row.title ?? row.id)}
+        renderCell={() => null}
+        setDraft={() => undefined}
+        writeOne={() => undefined}
+        writePatch={() => undefined}
+      />,
+    )
+    assert.equal(view.getByTestId('fsdb-detail-tab-fields').getAttribute('aria-selected'), 'true')
   })
 
   it('TagMentionsTable renders mentions as a database table grouped by source page and opens source record on row click', async () => {

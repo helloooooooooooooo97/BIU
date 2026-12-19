@@ -44,6 +44,25 @@ export type FsDetailPane = {
   Pane: ComponentType<FsDetailPaneProps>
 }
 
+export type FsDetailTabProps = {
+  record: DbRecord
+  collectionPath?: string
+  openRecord?: (recordId: string, collection?: string) => void
+  active: boolean
+}
+
+export type FsDetailTab = {
+  id: string
+  label: string | ((record: DbRecord) => string)
+  Icon?: ComponentType<{ className?: string; 'aria-hidden'?: boolean }>
+  badge?: (record: DbRecord) => number | string | null | undefined
+  Badge?: ComponentType<{ record: DbRecord; collectionPath?: string }>
+  when?: (record: DbRecord) => boolean
+  /** 'browser' for full-bleed CollectionBrowser tables (default), 'custom' for centered content panels. */
+  kind?: 'browser' | 'custom'
+  Panel: ComponentType<FsDetailTabProps>
+}
+
 export type CollectionChrome = {
   cells?: Partial<Record<string, ComponentType<FsCellProps>>>
   Action?: ComponentType<FsActionProps>
@@ -68,6 +87,8 @@ export type CollectionChrome = {
   Content?: ComponentType<FsContentProps>
   /** 详情弹窗额外分区（概况之外）。旧任务详情的脚本/进度汇报走这里。 */
   panes?: FsDetailPane[]
+  /** 详情标题下方的统一顶层板块 tabs（首项恒为「详情」）。 */
+  detailTabs?: FsDetailTab[]
   /** 点行：集合自己决定跳到哪。不传则打开本表记录详情。 */
   openRow?: (row: DbRecord) => FsOpenRow | null | undefined | false
   /** 覆盖该集合侧栏/下拉里的视图列表（例如视图目录）。 */

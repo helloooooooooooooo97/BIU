@@ -95,6 +95,8 @@ export const viewsZhCN: Record<string, string> = {
 
   // record.*
   'record.detail.aria': '记录详情',
+  'record.detail.tabsAria': '记录详情板块',
+  'record.detail.tabDetail': '详情',
   'record.detail.history': '历史记录',
   'record.detail.share': '分享',
   'record.detail.sharePage': '分享页面',
@@ -187,6 +189,7 @@ export const viewsZhCN: Record<string, string> = {
   'backlinks.tabsAria': '反向引用',
   'backlinks.tabMentions': '被提及',
   'backlinks.tabRelations': '字段关联',
+  'backlinks.col.field': '关联字段',
   'backlinks.emptyMentions': '暂无正文 @ 提及',
   'backlinks.emptyRelations': '暂无字段关联',
   'backlinks.viaField': '通过「{field}」引用',
@@ -400,4 +403,5 @@ export const viewsZhCN: Record<string, string> = {
     '请帮我编辑视图「{viewName}」的{kindLabel}沙箱「{sandboxName}」（资源路径：`{ownerPath}`，文件名：`{file}`）。\n你可以先用 db_read_asset(path="{ownerPath}", name="{file}") 读取当前代码，再按我的要求用 db_write_asset 修改。\n我想调整的效果：',
   'view.settings.pageSize': '每页大小',
   'view.settings.pageSizeOption': '{count}条',
+  'member.tabActivity': '活动',
 }

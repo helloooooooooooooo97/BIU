@@ -57,6 +57,7 @@ export const FSDB_DETAIL_REFRESH_EVENT = 'fsdb:detail-refresh' as const
 export const LISTED_MUTATION_EVENT = 'fsdb:list-mutation' as const
 export const SAVED_VIEW_EVENT = 'fsdb:saved-view' as const
 export const TAG_DETAIL_TAB_EVENT = 'fsdb:tag-detail-tab' as const
+export const DETAIL_TAB_EVENT = 'fsdb:detail-tab' as const
 
 export const INSPECTOR_REVEAL_EVENT = 'biu:inspector-reveal' as const
 export const INSPECTOR_PANE_CLOSED_EVENT = 'biu:inspector-pane-closed' as const
@@ -93,6 +94,7 @@ export type FsdbEventMap = {
   [LISTED_MUTATION_EVENT]: unknown
   [SAVED_VIEW_EVENT]: { collection?: string; view?: unknown } | void
   [TAG_DETAIL_TAB_EVENT]: { tagId: string; tab: 'detail' | 'fields' | 'collect' | 'mentions'; fieldKey?: string }
+  [DETAIL_TAB_EVENT]: { recordId: string; tab: string; fieldKey?: string }
   [INSPECTOR_PANE_CLOSED_EVENT]: void
   [INSPECTOR_CLOSE_EVENT]: void
   [INSPECTOR_TOGGLE_EVENT]: void
@@ -132,5 +134,40 @@ export function onFsdbEvent<K extends keyof FsdbEventMap>(
   window.addEventListener(name, listener)
   return () => {
     window.removeEventListener(name, listener)
+  }
+}
+
+export type DetailTabFieldFocus = { key: string; seq: number }
+
+let detailFieldFocusSeq = 0
+const detailFieldFocusByRecord = new Map<string, DetailTabFieldFocus>()
+const detailFieldFocusListeners = new Set<(recordId: string, target: DetailTabFieldFocus | null) => void>()
+
+export function setDetailTabFieldFocus(recordId: string, fieldKey: string | null) {
+  if (!recordId) return
+  if (!fieldKey) {
+    detailFieldFocusByRecord.delete(recordId)
+    for (const listener of detailFieldFocusListeners) listener(recordId, null)
+    return
+  }
+  const target: DetailTabFieldFocus = { key: fieldKey, seq: ++detailFieldFocusSeq }
+  detailFieldFocusByRecord.set(recordId, target)
+  for (const listener of detailFieldFocusListeners) listener(recordId, target)
+}
+
+export function getDetailTabFieldFocus(recordId: string): DetailTabFieldFocus | null {
+  return detailFieldFocusByRecord.get(recordId) ?? null
+}
+
+export function subscribeDetailTabFieldFocus(
+  recordId: string,
+  listener: (target: DetailTabFieldFocus | null) => void,
+): () => void {
+  const wrapped = (id: string, target: DetailTabFieldFocus | null) => {
+    if (id === recordId) listener(target)
+  }
+  detailFieldFocusListeners.add(wrapped)
+  return () => {
+    detailFieldFocusListeners.delete(wrapped)
   }
 }

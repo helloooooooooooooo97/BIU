@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { CollectionChrome, FsDetailPane } from '@biu/type-file-system/ui'
 import type { CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-system'
 import type { EditorContentConflictState, EditorDoc } from '@biu/type-file-system/editor-doc'
-import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, ClockIcon, HashtagIcon, ShareIcon } from '@heroicons/react/16/solid'
+import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, ClockIcon, DocumentTextIcon, HashtagIcon, ShareIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu, RecordEmojiBoard, RecordIconView, isRecordImageIcon } from '@biu/biu-ui'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
@@ -15,8 +15,16 @@ import { FS_NAMESPACE } from './locales/index.ts'
 import { PropertyRow } from './property-row.tsx'
 import { TagFieldsSummary } from './schema-field.tsx'
 import { idleTableIconKind } from './nav-glyphs.tsx'
+import { normalizeCollectionPath } from '../paths.ts'
 import { DATA_COLLECTION_PATH, PAGES_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
-import { FSDB_CHANGE_EVENT, PAGE_OUTLINE_EVENT } from './fsdb-events.ts'
+import {
+  DETAIL_TAB_EVENT,
+  FSDB_CHANGE_EVENT,
+  PAGE_OUTLINE_EVENT,
+  TAG_DETAIL_TAB_EVENT,
+  onFsdbEvent,
+  setDetailTabFieldFocus,
+} from './fsdb-events.ts'
 import { localizeRecordTitle, normalizeRecordEmoji, recordPreviewEmoji } from './sidebar-preview.ts'
 import { FOCUS_RECORD_CONTENT, FOCUS_RECORD_TITLE, isTextareaAtLastVisualLine, shouldLeaveContentForTitle, shouldLeaveTitleForContent, focusRecordTitleNear, scheduleFocusRecordTitle, type FocusRecordContentDetail, type FocusRecordTitleDetail } from './title-content-nav.ts'
 import { HeadingOutline } from './heading-outline.tsx'
@@ -31,6 +39,36 @@ import { useRecordContentBody } from './record-content.tsx'
 import { isRecordActive } from './browser-row-title.tsx'
 
 export { PageContentFailed, PageContentLoading } from './page-content-status.tsx'
+
+const DETAIL_TAB_STORAGE_PREFIX = 'biu:detail-tab:'
+
+function detailTabStorageKey(collectionPath?: string): string | null {
+  const raw = String(collectionPath ?? '').trim()
+  if (!raw) return null
+  const normalized = normalizeCollectionPath(raw)
+  return normalized ? `${DETAIL_TAB_STORAGE_PREFIX}${normalized}` : null
+}
+
+function readSavedDetailTab(collectionPath?: string): string {
+  const key = detailTabStorageKey(collectionPath)
+  if (!key || typeof window === 'undefined') return 'detail'
+  try {
+    const saved = window.localStorage.getItem(key)
+    return saved && saved.trim() ? saved.trim() : 'detail'
+  } catch {
+    return 'detail'
+  }
+}
+
+function writeSavedDetailTab(collectionPath: string | undefined, tab: string) {
+  const key = detailTabStorageKey(collectionPath)
+  if (!key || typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(key, tab)
+  } catch {
+    // ignore storage quota / private-mode errors
+  }
+}
 
 function renderDetailPanes(
   panes: FsDetailPane[] | undefined,
@@ -473,6 +511,7 @@ export function RecordDetail({
   const [openPanes, setOpenPanes] = useState<Record<string, boolean>>({})
   const [visiblePropertyKeys, setVisiblePropertyKeys] = useState<string[] | null>(null)
   const [outlineOn, setOutlineOn] = useState(headingOutline)
+  const [activeTab, setActiveTab] = useState<string>(() => readSavedDetailTab(collectionPath))
   const visibleColumnsKey = visibleColumns?.join('\0') ?? ''
   useEffect(() => {
     const nextVisible = visibleColumnsKey ? visibleColumnsKey.split('\0') : null
@@ -481,6 +520,39 @@ export function RecordDetail({
     setOpenPanes({})
     setOpenFolds({})
   }, [selected.id, headingOutline, visibleColumnsKey])
+  useEffect(() => {
+    setActiveTab(readSavedDetailTab(collectionPath))
+    return () => {
+      setDetailTabFieldFocus(selected.id, null)
+    }
+  }, [collectionPath, selected.id])
+  useEffect(() => {
+    return onAppEvent(FOCUS_RECORD_CONTENT, (rawDetail) => {
+      const detail = rawDetail as FocusRecordContentDetail | undefined
+      if (detail?.recordId && detail.recordId !== selected.id) return
+      setDetailTabFieldFocus(selected.id, null)
+      writeSavedDetailTab(collectionPath, 'detail')
+      setActiveTab('detail')
+    })
+  }, [collectionPath, selected.id])
+  useEffect(() => {
+    const offTag = onFsdbEvent(TAG_DETAIL_TAB_EVENT, (detail) => {
+      if (!detail || detail.tagId !== selected.id) return
+      setDetailTabFieldFocus(selected.id, detail.fieldKey ?? null)
+      writeSavedDetailTab(collectionPath, detail.tab)
+      setActiveTab(detail.tab)
+    })
+    const offDetail = onFsdbEvent(DETAIL_TAB_EVENT, (detail) => {
+      if (!detail || detail.recordId !== selected.id) return
+      setDetailTabFieldFocus(selected.id, detail.fieldKey ?? null)
+      writeSavedDetailTab(collectionPath, detail.tab)
+      setActiveTab(detail.tab)
+    })
+    return () => {
+      offTag()
+      offDetail()
+    }
+  }, [collectionPath, selected.id])
   useEffect(() => onAppEvent(PAGE_OUTLINE_EVENT, () => setOutlineOn((prev) => !prev)), [])
 
   const propertyEntries = Object.entries(schema.fields)
@@ -826,6 +898,123 @@ export function RecordDetail({
                       {renderDetailPanes(chrome?.panes?.filter((pane) => pane.place !== 'properties'), selected, onOpenRecord, 'fsdb-detail-extras')}
                     </>
                   )
+                  const visibleTabs = (chrome?.detailTabs ?? []).filter((tab) => !tab.when || tab.when(selected))
+                  if (visibleTabs.length > 0) {
+                    const activeTabDef =
+                      activeTab === 'detail' ? undefined : visibleTabs.find((tab) => tab.id === activeTab)
+                    const resolvedActiveTab = activeTabDef ? activeTabDef.id : 'detail'
+                    const tabBar = (
+                      <div className="fsdb-tag-board-tabs-wrap">
+                        <div className="fsdb-tag-board-tabs" role="tablist" aria-label={t('record.detail.tabsAria')}>
+                          <button
+                            type="button"
+                            role="tab"
+                            id="fsdb-detail-tab-detail"
+                            aria-selected={resolvedActiveTab === 'detail'}
+                            aria-controls="fsdb-detail-panel-detail"
+                            className={`fsdb-tag-board-tab${resolvedActiveTab === 'detail' ? ' is-on' : ''}`}
+                            data-testid="fsdb-detail-tab-detail"
+                            onClick={() => {
+                              setDetailTabFieldFocus(selected.id, null)
+                              writeSavedDetailTab(collectionPath, 'detail')
+                              setActiveTab('detail')
+                            }}
+                          >
+                            <DocumentTextIcon aria-hidden className="size-3.5" />
+                            <span>{t('record.detail.tabDetail')}</span>
+                          </button>
+                          {visibleTabs.map((tab) => {
+                            const isOn = resolvedActiveTab === tab.id
+                            const TabIcon = tab.Icon
+                            const TabBadge = tab.Badge
+                            const label = typeof tab.label === 'function' ? tab.label(selected) : tab.label
+                            const syncBadge = !TabBadge ? tab.badge?.(selected) : null
+                            return (
+                              <button
+                                key={tab.id}
+                                type="button"
+                                role="tab"
+                                id={`fsdb-detail-tab-${tab.id}`}
+                                aria-selected={isOn}
+                                aria-controls={`fsdb-detail-panel-${tab.id}`}
+                                className={`fsdb-tag-board-tab${isOn ? ' is-on' : ''}`}
+                                data-testid={`fsdb-detail-tab-${tab.id}`}
+                                onClick={() => {
+                                  setDetailTabFieldFocus(selected.id, null)
+                                  writeSavedDetailTab(collectionPath, tab.id)
+                                  setActiveTab(tab.id)
+                                }}
+                              >
+                                {TabIcon ? <TabIcon aria-hidden className="size-3.5" /> : null}
+                                <span>{label}</span>
+                                {TabBadge ? (
+                                  <TabBadge record={selected} collectionPath={collectionPath} />
+                                ) : syncBadge !== null && syncBadge !== undefined && syncBadge !== '' ? (
+                                  <span className="fsdb-tag-board-tab-count">{syncBadge}</span>
+                                ) : null}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )
+                    let panel: ReactNode = null
+                    if (activeTabDef) {
+                      const ActivePanel = activeTabDef.Panel
+                      const panelKind = activeTabDef.kind ?? 'browser'
+                      panel =
+                        panelKind === 'browser' ? (
+                          <div
+                            id={`fsdb-detail-panel-${activeTabDef.id}`}
+                            role="tabpanel"
+                            aria-labelledby={`fsdb-detail-tab-${activeTabDef.id}`}
+                            className="fsdb-tag-board-panel is-browser"
+                            data-testid={`fsdb-detail-panel-${activeTabDef.id}`}
+                          >
+                            <ActivePanel
+                              record={selected}
+                              collectionPath={collectionPath}
+                              openRecord={onOpenRecord}
+                              active
+                            />
+                          </div>
+                        ) : (
+                          <div className="fsdb-tag-board-tabs-wrap">
+                            <div
+                              id={`fsdb-detail-panel-${activeTabDef.id}`}
+                              role="tabpanel"
+                              aria-labelledby={`fsdb-detail-tab-${activeTabDef.id}`}
+                              className="fsdb-tag-board-panel is-custom"
+                              data-testid={`fsdb-detail-panel-${activeTabDef.id}`}
+                            >
+                              <ActivePanel
+                                record={selected}
+                                collectionPath={collectionPath}
+                                openRecord={onOpenRecord}
+                                active
+                              />
+                            </div>
+                          </div>
+                        )
+                    }
+                    const isDetailTab = resolvedActiveTab === 'detail' || !activeTabDef
+                    return (
+                      <>
+                        <div
+                          className={isDetailTab ? 'fsdb-tag-collect is-tabs-only' : 'fsdb-tag-collect'}
+                          data-testid="fsdb-detail-tabs"
+                          data-active-tab={resolvedActiveTab}
+                        >
+                          {tabBar}
+                          {panel}
+                        </div>
+                        {isDetailTab ? detailSections : null}
+                        {isDetailTab && chrome?.Board && chrome.boardPlacement !== 'top' ? (
+                          <chrome.Board record={selected} openRecord={onOpenRecord} />
+                        ) : null}
+                      </>
+                    )
+                  }
                   if (chrome?.Board && chrome.boardPlacement === 'top') {
                     return (
                       <chrome.Board record={selected} openRecord={onOpenRecord}>
