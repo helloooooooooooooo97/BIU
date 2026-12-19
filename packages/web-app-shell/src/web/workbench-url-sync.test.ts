@@ -6,6 +6,7 @@ import {
   resolveUrlToWorkbenchIntent,
   resolveWorkbenchTabContent,
   resolveWorkbenchToUrlAction,
+  shouldKeepWorkbenchUrl,
 } from './workbench-url-sync.ts'
 
 describe('workbench-url-sync unidirectional state machine', () => {
@@ -263,5 +264,14 @@ describe('workbench-url-sync unidirectional state machine', () => {
       kind: 'noop',
       syncedPath: '/agents/agent-a/w/directory',
     })
+  })
+
+  it('keeps workbench URL only on actual /w/... independent routes, never trapping /channels or /agents routes', () => {
+    expect(shouldKeepWorkbenchUrl('/w/default/home', 'independent')).toBe(true)
+    expect(shouldKeepWorkbenchUrl('/w/default/pages/record/r-1', 'independent')).toBe(true)
+    expect(shouldKeepWorkbenchUrl('/w/default/home', 'follow')).toBe(false)
+    expect(shouldKeepWorkbenchUrl('/channels/ws_default_ch1', 'independent')).toBe(false)
+    expect(shouldKeepWorkbenchUrl('/agents/agent-a', 'independent')).toBe(false)
+    expect(shouldKeepWorkbenchUrl('/', 'independent')).toBe(false)
   })
 })
