@@ -666,6 +666,10 @@ const ChatComposerCore = memo(function ChatComposerCore({
                       setModelOpen(false)
                       void selectAcpPreset(preset)
                     }}
+                    onSelectNative={() => {
+                      setModelOpen(false)
+                      void switchToNative()
+                    }}
                     onSelectAcpModel={(modelId) => {
                       setModelOpen(false)
                       void selectAcpSubModel(modelId)
