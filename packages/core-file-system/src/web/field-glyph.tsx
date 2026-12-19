@@ -6,7 +6,7 @@ import {
   LinkIcon,
   PaperClipIcon,
   PhotoIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import type { FieldType } from '@biu/type-file-system'
 
 export function fieldGlyphKind(kind: FieldType) {

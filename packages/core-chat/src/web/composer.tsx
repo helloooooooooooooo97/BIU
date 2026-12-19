@@ -2,7 +2,7 @@ import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-event
 import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import './composer.css'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
-import { ChevronDownIcon, FlagIcon, PauseIcon, PencilSquareIcon, PlayIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import { ChevronDownIcon, FlagIcon, PauseIcon, PencilSquareIcon, PlayIcon, XMarkIcon } from '@heroicons/react/24/outline'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { EditorContent, useEditor } from '@tiptap/react'
 import type { SlotProps } from '@biu/web-slots'

@@ -13,7 +13,7 @@ import {
   StarIcon,
   TrashIcon,
   UserGroupIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
 import { useLocale, useT } from '@biu/public-i18n/react'

@@ -9,7 +9,7 @@ import {
   EyeIcon,
   PlayCircleIcon,
   ViewfinderCircleIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { compileHtmlSource } from '@biu/web-sandbox/html-compile'

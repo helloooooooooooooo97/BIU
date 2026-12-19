@@ -24,7 +24,7 @@ import {
 import { lazy, Suspense, useEffect, useMemo, useState, useSyncExternalStore, type ComponentType } from 'react'
 import type { Context } from 'cordis'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { CircleStackIcon } from '@heroicons/react/16/solid'
+import { CircleStackIcon } from '@heroicons/react/24/outline'
 import type { SlotProps } from '@biu/types/slots'
 import {
   DATABASE_CHANNEL,

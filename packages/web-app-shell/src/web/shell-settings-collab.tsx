@@ -10,7 +10,7 @@ import { useT } from '@biu/public-i18n/react'
 import { emitAppEvent, onAppEvents } from '@biu/web-client/app-events'
 import { resetWorkspaceClientCaches } from '@biu/web-client/cache'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
-import { CameraIcon, CheckIcon, ChevronDownIcon, ClipboardDocumentIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import { CameraIcon, CheckIcon, ChevronDownIcon, ClipboardDocumentIcon, XMarkIcon } from '@heroicons/react/24/outline'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import {
   DEFAULT_WORKSPACE_AVATAR_PRESET_ID,

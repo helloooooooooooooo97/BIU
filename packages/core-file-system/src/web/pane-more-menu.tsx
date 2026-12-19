@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AdjustmentsHorizontalIcon, ChevronLeftIcon } from '@heroicons/react/16/solid'
+import { AdjustmentsHorizontalIcon, ChevronLeftIcon } from '@heroicons/react/24/outline'
 import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { useT } from '@biu/public-i18n/react'
 import { LayoutPrefsMenu } from './layout-prefs-menu.tsx'

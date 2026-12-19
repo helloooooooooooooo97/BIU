@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useT } from '@biu/public-i18n/react'
-import { ShieldCheckIcon } from '@heroicons/react/16/solid'
+import { ShieldCheckIcon } from '@heroicons/react/24/outline'
 import { DATA_COLLECTION_PATH, isIndexCollection, WORKSPACE_MEMBERS_COLLECTION_PATH } from '../paths.ts'
 import { BatchShareDialog } from './batch-share-dialog.tsx'
 import type { SavedView } from './saved-view.ts'

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useT } from '@biu/public-i18n/react'
-import { Bars3BottomLeftIcon } from '@heroicons/react/16/solid'
+import { Bars3BottomLeftIcon } from '@heroicons/react/24/outline'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { normalizePageSize, PAGE_SIZES } from './saved-view.ts'
 import { FS_NAMESPACE } from './locales/index.ts'

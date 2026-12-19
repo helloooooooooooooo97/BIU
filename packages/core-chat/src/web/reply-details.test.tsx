@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { BugAntIcon, MapIcon } from '@heroicons/react/16/solid'
+import { BugAntIcon, MapIcon } from '@heroicons/react/24/outline'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { ChatNodeList, splitReplyForDisplay } from './thread.tsx'

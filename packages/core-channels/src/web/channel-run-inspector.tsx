@@ -5,7 +5,7 @@ import {
   StopCircleIcon,
   WrenchScrewdriverIcon,
   XCircleIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import {

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react'
-import { HomeIcon, TableCellsIcon } from '@heroicons/react/16/solid'
+import { HomeIcon, TableCellsIcon } from '@heroicons/react/24/outline'
 import { t as globalT, type TranslateFn } from '@biu/public-i18n'
 import { useSlotEntries, type SlotsService } from '@biu/web-slots'
 import { isInspectorPaneAbandoned } from '../data-bridge.ts'

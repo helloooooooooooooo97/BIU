@@ -10,7 +10,7 @@ import {
   type DragEvent,
   type FormEvent,
 } from 'react'
-import { ArrowUpIcon, AtSymbolIcon, PlusIcon } from '@heroicons/react/16/solid'
+import { ArrowUpIcon, AtSymbolIcon, PlusIcon } from '@heroicons/react/24/outline'
 import { EditorContent, type Editor } from '@tiptap/react'
 import { handleComposerFormDragOver } from '@biu/biu-ui/composer-dom'
 import { composerEditorReady } from '@biu/core-chat/composer-tiptap'

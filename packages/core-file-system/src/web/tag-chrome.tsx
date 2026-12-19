@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ComponentProps } from 'react'
-import { TagIcon } from '@heroicons/react/16/solid'
+import { TagIcon } from '@heroicons/react/24/outline'
 import { tagTone } from '@biu/biu-ui'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'

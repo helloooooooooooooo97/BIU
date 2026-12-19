@@ -1,7 +1,7 @@
 import { memo, type DragEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useI18n, useT } from '@biu/public-i18n/react'
-import { ChevronRightIcon, FolderMinusIcon, MapIcon, PlusIcon, StarIcon } from '@heroicons/react/16/solid'
+import { ChevronRightIcon, FolderMinusIcon, MapIcon, PlusIcon, StarIcon } from '@heroicons/react/24/outline'
 import './locales/index.ts'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { localizeSessionMascotTitle } from '@biu/types/session'

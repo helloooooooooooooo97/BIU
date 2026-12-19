@@ -5,7 +5,7 @@ import {
   UserGroupIcon,
   UserIcon,
   UsersIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import type { ViewMode } from './fields.ts'
 import type { CrumbKind } from './sidebar-nav.ts'

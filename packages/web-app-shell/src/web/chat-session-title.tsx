@@ -12,7 +12,7 @@ import {
   PlusIcon,
   ShareIcon,
   SparklesIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'

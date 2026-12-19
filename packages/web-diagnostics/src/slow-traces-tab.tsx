@@ -6,7 +6,7 @@ import {
   ChevronRightIcon,
   ClipboardDocumentIcon,
   MagnifyingGlassIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useT } from '@biu/public-i18n/react'
 import { fetchTraceById } from './api.ts'

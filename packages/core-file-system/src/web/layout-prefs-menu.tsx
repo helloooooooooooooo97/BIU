@@ -6,7 +6,7 @@ import {
   BookOpenIcon,
   MoonIcon,
   SunIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { useT } from '@biu/public-i18n/react'
 import { applyTheme, getThemeVersion, persistTheme, readTheme, subscribeTheme, type ThemeMode } from '@biu/web-app-shell/theme'
 import { FS_NAMESPACE } from './locales/index.ts'

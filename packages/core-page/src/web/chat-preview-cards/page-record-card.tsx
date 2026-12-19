@@ -7,7 +7,7 @@ import {
   LockClosedIcon,
   TrashIcon,
   ViewColumnsIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { PAGE_I18N_NS } from '../locales/index.ts'
 import { openSourcePage } from '../page-blocks-view.tsx'
 import { grantRecordFromChat, submitAccessRequest } from './access-actions.ts'

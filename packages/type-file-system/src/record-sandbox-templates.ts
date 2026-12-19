@@ -325,7 +325,7 @@ ${SHARED_SANDBOX_COMPONENTS}
         <>
           <Section title="组件 API">
             <Api name="React" use="React.useState / useEffect / JSX" note="宿主注入，不要 import react。" />
-            <Api name="ui.icons" use="const Star = ui.icons.StarIcon" note="宿主注入 @heroicons/react/16/solid，无需 import。" />
+            <Api name="ui.icons" use="const Star = ui.icons.StarIcon" note="宿主注入 @heroicons/react/24/outline，无需 import。" />
             <Api name="<Block id={…} />" use="<Block id={blockId} writable />" note="渲染真实块。id 用 biu.blocks()[].blockId；writable 默认跟随页面。" />
             <Api name="<Field name={…} />" use="<Field name={field.key} />" note="按表格单元格同一套控件渲染。" />
           </Section>
@@ -721,7 +721,7 @@ ${SHARED_SANDBOX_COMPONENTS}
             <Api
               name="ui.icons"
               use="const Star = ui.icons.StarIcon"
-              note="宿主注入 @heroicons/react/16/solid，无需 import。"
+              note="宿主注入 @heroicons/react/24/outline，无需 import。"
             />
             <Api
               name="<Field name={…} />"

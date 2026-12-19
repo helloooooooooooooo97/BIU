@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ComponentType } from 'react'
-import { CircleStackIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import { CircleStackIcon, XMarkIcon } from '@heroicons/react/24/outline'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { RecordIconView } from '@biu/biu-ui/record-icon'

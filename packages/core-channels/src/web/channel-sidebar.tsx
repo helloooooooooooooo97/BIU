@@ -8,7 +8,7 @@ import {
   NewspaperIcon,
   PlusIcon,
   UserIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { apiFetch } from '@biu/web-client/api-client'
 import { onAppEvents } from '@biu/web-client/app-events'
 import { ChatCount } from '@biu/biu-ui/chat-count'

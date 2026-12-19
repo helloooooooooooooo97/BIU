@@ -7,7 +7,7 @@ import {
   exactFileFingerprint,
   uniqueFiles,
 } from '@biu/biu-ui/clipboard-files'
-import { DocumentIcon, PaperClipIcon, XMarkIcon, ArrowDownTrayIcon, ArrowTopRightOnSquareIcon } from '@heroicons/react/16/solid'
+import { DocumentIcon, PaperClipIcon, XMarkIcon, ArrowDownTrayIcon, ArrowTopRightOnSquareIcon } from '@heroicons/react/24/outline'
 
 function safeFileName(name: string) {
   const base = name.replace(/^.*[/\\]/, '').replace(/[^\p{L}\p{N}._-]+/gu, '-')

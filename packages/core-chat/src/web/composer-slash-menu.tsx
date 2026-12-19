@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef } from 'react'
-import { ArrowUpIcon, PlusIcon } from '@heroicons/react/16/solid'
+import { ArrowUpIcon, PlusIcon } from '@heroicons/react/24/outline'
 import type { InboxQueueItem } from '@biu/web-session-view'
 import { ImageThumbs } from './image-thumbs.tsx'
 import type { PendingImage, SlashState, ToolCatalogItem } from './composer-helpers.ts'

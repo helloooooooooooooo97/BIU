@@ -1,6 +1,6 @@
 import { lazy, Suspense, useSyncExternalStore, type Dispatch, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject, type SetStateAction } from 'react'
 import { useT } from '@biu/public-i18n/react'
-import { PlusIcon } from '@heroicons/react/16/solid'
+import { PlusIcon } from '@heroicons/react/24/outline'
 import { FS_NAMESPACE, fsT } from './locales/index.ts'
 import type { CollectionInfo, CollectionSchema, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'

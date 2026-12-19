@@ -1,12 +1,11 @@
 import {
-  CheckCircleIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   ChevronUpIcon,
   ClockIcon,
   UserIcon,
-  XCircleIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
+import { CheckCircleIcon, XCircleIcon } from '@heroicons/react/16/solid'
 import type { ChatNode, SessionListItem } from '@biu/web-session-view'
 import { resolveSessionMascot, StaticMascotMark } from '@biu/public-mascot'
 import { useLocale, useT } from '@biu/public-i18n/react'

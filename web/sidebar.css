@@ -675,6 +675,7 @@ html.dark .fsdb-views {
 .chat-sidebar-popover .chat-session-row-star.is-on svg,
 .chat-sidebar-popover .chat-session-row-star.is-on:hover svg {
   color: var(--biu-color-warning-on-surface);
+  fill: currentColor;
 }
 
 :is(.app-side-bar, .chat-sidebar-popover, .fsdb-views) .chat-session-row.is-active .sidebar-rail-icon,

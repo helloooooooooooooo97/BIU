@@ -1,7 +1,7 @@
 import type { Context } from 'cordis'
 import type { SlotsService } from '@biu/web-slots'
 import { useT } from '@biu/public-i18n/react'
-import { CursorArrowRaysIcon } from '@heroicons/react/16/solid'
+import { CursorArrowRaysIcon } from '@heroicons/react/24/outline'
 import { PICK_I18N_NS } from './locales/index.ts'
 import { PickService, usePickService, usePickState } from './service.ts'
 import { PickOverlay } from './overlay.tsx'

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent,
 import { createPortal } from 'react-dom'
 import { useT } from '@biu/public-i18n/react'
 import { FS_NAMESPACE } from './locales/index.ts'
-import { MagnifyingGlassIcon, PlusIcon } from '@heroicons/react/16/solid'
+import { MagnifyingGlassIcon, PlusIcon } from '@heroicons/react/24/outline'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { overlayPortalRoot } from '@biu/biu-ui/overlay-portal'
 import { delayCrumbQuery, pullCrumbRecords, recordChoicesFromRows } from './crumb-records.ts'

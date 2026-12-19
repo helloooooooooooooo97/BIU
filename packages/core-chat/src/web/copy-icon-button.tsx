@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { CheckIcon, Square2StackIcon } from '@heroicons/react/16/solid'
+import { CheckIcon, Square2StackIcon } from '@heroicons/react/24/outline'
 import { useT } from '@biu/public-i18n/react'
 import { copyText } from './copy-text.ts'
 import { CHAT_I18N_NS } from './locales/index.ts'

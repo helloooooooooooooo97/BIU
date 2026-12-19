@@ -5,7 +5,7 @@ import {
   MagnifyingGlassIcon,
   SparklesIcon,
   StarIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { pickPreview } from '@biu/core-pick/web'
 import { useLocale, useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'

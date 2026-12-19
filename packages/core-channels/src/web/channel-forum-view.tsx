@@ -10,7 +10,7 @@ import {
   PlusIcon,
   TagIcon,
   XMarkIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { Button } from '@biu/biu-ui'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { runWithFinally } from '@biu/web-client/async-utils'

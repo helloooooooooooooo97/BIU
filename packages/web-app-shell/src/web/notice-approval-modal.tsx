@@ -5,7 +5,7 @@ import {
   ShieldCheckIcon,
   XCircleIcon,
   XMarkIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { apiFetch, translateApiError } from '@biu/web-client/api-client'
 import { t as i18nT } from '@biu/public-i18n'

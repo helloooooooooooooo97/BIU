@@ -6,7 +6,7 @@ import {
   QueueListIcon,
   Squares2X2Icon,
   TableCellsIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import type { ComponentType } from 'react'
 import type { ViewCatalogIcon } from './view-catalog.ts'
 import { SandboxKindIcon } from '@biu/web-sandbox/kind-icon'

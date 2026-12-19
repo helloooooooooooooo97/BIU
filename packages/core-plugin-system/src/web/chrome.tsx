@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react'
-import { ArrowTopRightOnSquareIcon } from '@heroicons/react/16/solid'
+import { ArrowTopRightOnSquareIcon } from '@heroicons/react/24/outline'
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import { actionTone } from '@biu/biu-ui/tag-chip'
 import { useT } from '@biu/public-i18n/react'

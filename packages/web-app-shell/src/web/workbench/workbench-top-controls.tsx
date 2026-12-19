@@ -4,7 +4,7 @@ import {
   LinkIcon,
   LinkSlashIcon,
   XMarkIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { useI18n } from '@biu/public-i18n/react'
 import { SidebarMascot, type resolveSessionMascot } from '@biu/public-mascot'
 import { chromeIcon } from '../chrome-icon.ts'

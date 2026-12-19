@@ -10,7 +10,7 @@ import {
   PuzzlePieceIcon,
   WrenchScrewdriverIcon,
   XMarkIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { CellMulti } from '@biu/biu-ui/db-ui'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { slugTagId } from '@biu/biu-ui/ui-utils'

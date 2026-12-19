@@ -457,7 +457,7 @@
 .fsdb-thumb-btn .biu-image img{display:block;width:28px;height:18px;object-fit:cover;border-radius:3px}
 .fsdb-file{display:inline-flex;align-items:center;gap:6px;min-width:0;width:100%;color:inherit;text-underline-offset:2px}
 .fsdb-file.is-chip{flex:0 1 auto;width:auto;max-width:100%;min-width:0;height:var(--biu-space-5);gap:var(--biu-space-1);padding:0 var(--biu-pad-chip-x);border-radius:var(--biu-radius-sm);background:color-mix(in srgb,var(--biu-color-ink-gray) 22%,transparent);color:var(--biu-color-ink-gray);font-size:var(--biu-chat-chip-font-size,var(--biu-font-size-3));font-weight:var(--biu-font-weight-medium);line-height:var(--biu-space-5)}
-.fsdb-file.is-chip svg{flex:none;display:block;width:14px;height:14px;color:inherit;fill:currentColor}
+.fsdb-file.is-chip svg{flex:none;display:block;width:14px;height:14px;color:inherit}
 .fsdb-file:hover{text-decoration:none}
 .fsdb-file-name{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fsdb-file.is-chip .fsdb-file-name{flex:1 1 auto;min-width:0;max-width:8em}
@@ -769,8 +769,8 @@ body.fsdb-row-dragging,body.fsdb-row-dragging *{cursor:grabbing!important;user-s
 .fsdb-detail-more-item.is-danger:hover{background:color-mix(in srgb,var(--biu-color-danger) 16%,transparent)}
 .fsdb-detail-more-item svg{flex:none;width:16px;height:16px;color:var(--biu-color-icon)}
 .fsdb-detail-more-item:hover svg,.fsdb-detail-more-item[aria-checked=true] svg{color:var(--biu-color-icon-active)}
-.fsdb-detail-more-item svg.is-starred{color:var(--biu-color-warning-on-surface)}
-.fsdb-star-btn.is-starred,.fsdb-star-btn.is-starred:hover,.fsdb-star-btn.is-starred svg{color:var(--biu-color-warning-on-surface)}
+.fsdb-detail-more-item svg.is-starred{color:var(--biu-color-warning-on-surface);fill:currentColor}
+.fsdb-star-btn.is-starred,.fsdb-star-btn.is-starred:hover,.fsdb-star-btn.is-starred svg{color:var(--biu-color-warning-on-surface);fill:currentColor}
 .fsdb-detail-more-item .fsdb-detail-more-caret{margin-left:auto}
 .fsdb-detail-main .tasks-filter-menu .fsdb-detail-more-item{width:100%}
 .fsdb-detail-more-item.is-danger svg{color:var(--biu-color-danger)}
@@ -1712,20 +1712,22 @@ html.share .fsdb-crumb-menu.is-fixed,html.share .fsdb-cellselect-menu,html.share
 .fsdb-page .tasks-toolbar-right .tasks-sort-btn.is-custom,
 .fsdb-page .tasks-toolbar-right .tasks-refresh.is-active{color:var(--biu-color-icon-active)}
 .fsdb-page .tasks-toolbar-right .tasks-sort-btn svg,
-.fsdb-page .tasks-toolbar-right .tasks-refresh svg{color:inherit;fill:currentColor;background:transparent;opacity:1}
-.fsdb-page .tasks-toolbar-right .tasks-refresh.fsdb-star-btn:not(.is-starred) svg{fill:currentColor}
+.fsdb-page .tasks-toolbar-right .tasks-refresh svg{color:inherit;background:transparent;opacity:1}
+.fsdb-page .tasks-toolbar-right .tasks-refresh.fsdb-star-btn:not(.is-starred) svg{fill:none}
 .fsdb-page .tasks-toolbar-right .tasks-refresh.fsdb-star-btn.is-starred,
 .fsdb-page .tasks-toolbar-right .tasks-refresh.fsdb-star-btn.is-starred:hover{color:var(--biu-color-warning-on-surface)}
 .fsdb-page .tasks-toolbar-right .tasks-refresh.fsdb-star-btn.is-starred svg{color:var(--biu-color-warning-on-surface);fill:currentColor}
 .fsdb-page .tasks-toolbar-right .tasks-sort-btn .fsdb-ui-glyph,
 .fsdb-page .tasks-toolbar-right .tasks-refresh .fsdb-ui-glyph{color:inherit;fill:currentColor;background:currentColor;opacity:1}
-.fsdb-page .tasks-viewdd-btn svg,.fsdb-page .tasks-viewdd-btn .fsdb-ui-glyph,.fsdb-page .tasks-viewtab svg,.fsdb-page .tasks-viewtab .fsdb-ui-glyph{color:var(--biu-color-icon)!important;fill:currentColor;opacity:1}
+.fsdb-page .tasks-viewdd-btn svg,.fsdb-page .tasks-viewtab svg{color:var(--biu-color-icon)!important;opacity:1}
+.fsdb-page .tasks-viewdd-btn .fsdb-ui-glyph,.fsdb-page .tasks-viewtab .fsdb-ui-glyph{color:var(--biu-color-icon)!important;fill:currentColor;opacity:1}
 .fsdb-page .tasks-viewtab.is-active svg,.fsdb-page .tasks-viewtab.is-active .fsdb-ui-glyph,.fsdb-page .tasks-viewdd-btn.is-active svg,.fsdb-page .tasks-viewdd-btn.is-active .fsdb-ui-glyph{color:var(--biu-color-icon-active)!important}
 .fsdb-page .tasks-viewdd-btn .tasks-viewdd-protection{display:inline-flex;align-items:center;justify-content:center;flex:none}
 .fsdb-page .tasks-viewdd-btn .tasks-viewdd-protection.is-public svg,.fsdb-page .tasks-viewdd-btn .tasks-viewdd-protection.is-personal svg{color:var(--biu-color-icon-active)!important;opacity:1}
 .fsdb-page .tasks-viewdd-btn .tasks-viewdd-protection.is-locked svg{color:var(--biu-color-emphasis)!important;opacity:1}
 .fsdb-page .tasks-viewdd-act.is-locked,.fsdb-page .tasks-viewdd-act.is-locked svg,html:not(.dark) .tasks-viewdd-act.is-locked,html:not(.dark) .tasks-viewdd-act.is-locked svg{color:var(--biu-color-emphasis)}
-.fsdb-page .tasks-table thead .tasks-th svg,.fsdb-page .tasks-table thead .fsdb-field-bool-glyph{color:var(--biu-color-icon)!important;fill:currentColor;opacity:1}
+.fsdb-page .tasks-table thead .tasks-th svg{color:var(--biu-color-icon)!important;opacity:1}
+.fsdb-page .tasks-table thead .tasks-th .fsdb-field-bool-glyph{color:var(--biu-color-icon)!important;fill:currentColor;opacity:1}
 .fsdb-page .tasks-table thead .tasks-th.is-on svg,.fsdb-page .tasks-table thead .tasks-th.is-on .fsdb-field-bool-glyph{color:var(--biu-color-icon-active)!important}
 html:not(.dark) .tasks-viewdd-menu,
 html:not(.dark) .tasks-viewdd-head,

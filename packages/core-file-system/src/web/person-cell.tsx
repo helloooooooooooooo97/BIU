@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowPathIcon, CpuChipIcon, UserIcon } from '@heroicons/react/16/solid'
+import { ArrowPathIcon, CpuChipIcon, UserIcon } from '@heroicons/react/24/outline'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
 import { onAppEvents } from '@biu/web-client/app-events'

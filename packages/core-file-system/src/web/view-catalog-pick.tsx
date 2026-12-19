@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore } from 'react'
-import { Square2StackIcon } from '@heroicons/react/16/solid'
+import { Square2StackIcon } from '@heroicons/react/24/outline'
 import { useT } from '@biu/public-i18n/react'
 import type { DbRecord } from '@biu/type-file-system'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'

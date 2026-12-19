@@ -8,7 +8,7 @@ import {
   EyeIcon,
   FunnelIcon,
   MagnifyingGlassIcon,
-} from '@heroicons/react/16/solid'
+} from '@heroicons/react/24/outline'
 import { HeadlessDismiss, HEADLESS_DISMISS_IGNORE } from '@biu/biu-ui/headless-dismiss'
 import { useT } from '@biu/public-i18n/react'
 import type { CollectionSchema, CollectionSchemaPack, DbRecord, FieldType } from '@biu/type-file-system'
