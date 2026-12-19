@@ -31,6 +31,7 @@ function mergeChrome(layers: CollectionChrome[]): CollectionChrome {
   let listViews: CollectionChrome['listViews']
   let lockedFiltersFromSearch: CollectionChrome['lockedFiltersFromSearch']
   const panes: NonNullable<CollectionChrome['panes']> = []
+  const detailTabs: NonNullable<CollectionChrome['detailTabs']> = []
   for (const layer of layers) {
     Object.assign(cells, layer.cells)
     if (layer.Action) Action = layer.Action
@@ -57,8 +58,32 @@ function mergeChrome(layers: CollectionChrome[]): CollectionChrome {
         else panes.push(pane)
       }
     }
+    if (layer.detailTabs?.length) {
+      for (const tab of layer.detailTabs) {
+        const i = detailTabs.findIndex((item) => item.id === tab.id)
+        if (i >= 0) detailTabs[i] = tab
+        else detailTabs.push(tab)
+      }
+    }
   }
-  return { cells, Action, Actions, DetailTools, DetailBar, Properties, Icon, Title, Board, boardPlacement, Content, panes: panes.length ? panes : undefined, openRow, listViews, lockedFiltersFromSearch }
+  return {
+    cells,
+    Action,
+    Actions,
+    DetailTools,
+    DetailBar,
+    Properties,
+    Icon,
+    Title,
+    Board,
+    boardPlacement,
+    Content,
+    panes: panes.length ? panes : undefined,
+    detailTabs: detailTabs.length ? detailTabs : undefined,
+    openRow,
+    listViews,
+    lockedFiltersFromSearch,
+  }
 }
 
 function mergeViews<T extends { id: string }>(layers: T[], excludedId?: string): T[] {

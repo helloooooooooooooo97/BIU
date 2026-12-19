@@ -904,6 +904,7 @@ body.fsdb-row-dragging,body.fsdb-row-dragging *{cursor:grabbing!important;user-s
 .fsdb-tag-board-tab.is-on .fsdb-tag-board-tab-count{color:var(--biu-color-text)}
 .fsdb-tag-board-panel{display:flex;flex-direction:column;min-width:0;width:100%}
 .fsdb-tag-board-panel.is-browser{flex:1;min-height:320px}
+.fsdb-tag-board-panel.is-custom{padding:10px 0 24px}
 .fsdb-tag-board-panel.is-backlinks{padding:10px 0 20px}
 .fsdb-backlink-empty{padding:14px 2px;color:var(--biu-color-text-subtle);font-size:var(--biu-font-size-2)}
 .fsdb-backlink-list{display:flex;flex-direction:column;gap:8px}

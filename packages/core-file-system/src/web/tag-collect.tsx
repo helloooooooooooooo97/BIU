@@ -7,7 +7,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { useT } from '@biu/public-i18n/react'
 import type { CollectionInfo } from '@biu/type-file-system'
-import type { CollectionChrome } from '@biu/type-file-system/ui'
+import type { CollectionChrome, FsDetailTabProps } from '@biu/type-file-system/ui'
 import { CollectionBrowser } from './browser.tsx'
 import { useRecordBacklinks } from './backlinks-panel.tsx'
 import { stampRowOpenTarget } from '../catalog-views.ts'
@@ -19,7 +19,13 @@ import {
   WORKSPACE_MEMBERS_COLLECTION_PATH,
 } from './database-path.ts'
 import { loadRootCollections, peekRootCollections } from './db-client.ts'
-import { FOCUS_RECORD_CONTENT, TAG_DETAIL_TAB_EVENT, onFsdbEvent } from './fsdb-events.ts'
+import {
+  FOCUS_RECORD_CONTENT,
+  TAG_DETAIL_TAB_EVENT,
+  getDetailTabFieldFocus,
+  onFsdbEvent,
+  subscribeDetailTabFieldFocus,
+} from './fsdb-events.ts'
 import { FS_NAMESPACE } from './locales/index.ts'
 import { loadTags, subscribeTags } from './tag-catalog.ts'
 import { TagFieldsTable } from './tag-fields-table.tsx'
@@ -56,6 +62,87 @@ function collectOpenRow(row: { id?: unknown; tablePath?: unknown; sourceId?: unk
 
 const collectChrome: CollectionChrome = {
   openRow: collectOpenRow,
+}
+
+export function TagFieldsPanel({ record }: FsDetailTabProps) {
+  const tagId = String(record.id ?? '').trim()
+  const tagTitle = String(record.title ?? tagId)
+  const [focusTarget, setFocusTarget] = useState(() => getDetailTabFieldFocus(tagId))
+
+  useEffect(() => {
+    setFocusTarget(getDetailTabFieldFocus(tagId))
+    return subscribeDetailTabFieldFocus(tagId, setFocusTarget)
+  }, [tagId])
+
+  return (
+    <TagFieldsTable
+      tagId={tagId}
+      tagTitle={tagTitle}
+      focusFieldKey={focusTarget?.key ?? null}
+      focusSeq={focusTarget?.seq ?? 0}
+    />
+  )
+}
+
+export function TagCollectPanel({ record, openRecord }: FsDetailTabProps) {
+  const tagId = String(record.id ?? '').trim()
+  const tagTitle = String(record.title ?? tagId)
+  const lockedFilters = useMemo(() => ({ tag: tagId }), [tagId])
+  const [tables, setTables] = useState<CollectionInfo[]>(() => filterCollectTables(peekRootCollections() ?? []))
+
+  useEffect(() => {
+    const cached = peekRootCollections()
+    if (cached) {
+      const filtered = filterCollectTables(cached)
+      setTables((prev) => (sameTablePaths(prev, filtered) ? prev : filtered))
+      return
+    }
+    let alive = true
+    void loadCollectTables().then((listed) => {
+      if (alive && listed.length) {
+        setTables((prev) => (sameTablePaths(prev, listed) ? prev : listed))
+      }
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  return (
+    <CollectionBrowser
+      embed
+      sheet
+      chrome={collectChrome}
+      collectionPath={DATA_COLLECTION_PATH}
+      title={tagTitle}
+      blurb=""
+      tables={tables}
+      lockedFilters={lockedFilters}
+      onOpenRecord={(recordId, _viewId, collection) => openRecord?.(recordId, collection)}
+      onOpenRow={(row) => {
+        const stamp = stampRowOpenTarget(row)
+        if (stamp) openRecord?.(stamp.recordId, stamp.collection)
+        return true
+      }}
+    />
+  )
+}
+
+export function TagMentionsPanel({ record, openRecord }: FsDetailTabProps) {
+  const tagId = String(record.id ?? '').trim()
+  const tagTitle = String(record.title ?? tagId)
+  const isRealTag = Boolean(tagId && !tagId.includes('::'))
+  const backlinks = useRecordBacklinks(isRealTag ? `${TAGS_COLLECTION_PATH}/${tagId}` : null)
+
+  return (
+    <TagMentionsTable
+      tagId={tagId}
+      tagTitle={tagTitle}
+      items={backlinks.mentions}
+      highlightId={`tag/${tagId}`}
+      onOpenRecord={openRecord}
+    />
+  )
 }
 
 export function TagCollectBoard({

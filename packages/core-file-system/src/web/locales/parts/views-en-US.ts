@@ -95,6 +95,8 @@ export const viewsEnUS: Record<string, string> = {
 
   // record.*
   'record.detail.aria': 'Record details',
+  'record.detail.tabsAria': 'Record detail sections',
+  'record.detail.tabDetail': 'Details',
   'record.detail.history': 'History',
   'record.detail.share': 'Share',
   'record.detail.sharePage': 'Share page',
@@ -187,6 +189,7 @@ export const viewsEnUS: Record<string, string> = {
   'backlinks.tabsAria': 'Backlinks',
   'backlinks.tabMentions': 'Mentions',
   'backlinks.tabRelations': 'Relations',
+  'backlinks.col.field': 'Relation Field',
   'backlinks.emptyMentions': 'No inline @ mentions yet',
   'backlinks.emptyRelations': 'No field relations yet',
   'backlinks.viaField': 'via {field}',
@@ -402,4 +405,5 @@ export const viewsEnUS: Record<string, string> = {
     'Please help edit the {kindLabel} sandbox "{sandboxName}" of view "{viewName}" (path: `{ownerPath}`, file: `{file}`).\nYou can read the current source via db_read_asset(path="{ownerPath}", name="{file}") and update it with db_write_asset.\nWhat I want to change: ',
   'view.settings.pageSize': 'Page size',
   'view.settings.pageSizeOption': '{count} / page',
+  'member.tabActivity': 'Activity',
 }
