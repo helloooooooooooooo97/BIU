@@ -23,7 +23,7 @@ export function apply(ctx: Context) {
   ctx.tools.register({
     name: 'mascot_dance',
     description:
-      '彩蛋：让所有 session 对应的 mascot（吉祥物）一起跳舞动起来。可选 durationMs 控制跳舞/庆祝时长（1500–60000ms，默认 8000ms）。',
+      '彩蛋：让所有 session 对应的 mascot（吉祥物）一起跳舞动起来。可选 durationMs 控制跳舞/庆祝时长（1500–60000ms，默认 8000ms），可选 shape 指定队形。返回 { ok, durationMs, formation, message }。',
     parameters: {
       type: 'object',
       properties: {
@@ -60,7 +60,12 @@ export function apply(ctx: Context) {
           ).catch(() => undefined)
         }
       }
-      return `已让所有 mascot 开始跳舞，持续 ${durationMs}ms，队形：${shape}。`
+      return {
+        ok: true,
+        durationMs,
+        formation: shape,
+        message: `已让所有 mascot 开始跳舞，持续 ${durationMs}ms，队形：${shape}。`,
+      }
     },
   })
 }

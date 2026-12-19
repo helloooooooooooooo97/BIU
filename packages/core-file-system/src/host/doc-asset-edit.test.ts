@@ -19,7 +19,7 @@ import {
 } from '@biu/host-storage/editor-content'
 import { SqliteAsyncDriver } from '@biu/host-drivers-local/sqlite-driver'
 import { DatabaseService } from './index.ts'
-import { executeEditContent, type DocAssetEditHost } from './doc-asset-edit.ts'
+import { executeEditContent, executeEditDoc, type DocAssetEditHost } from './doc-asset-edit.ts'
 
 function setupDb() {
   const dir = mkdtempSync(join(tmpdir(), 'biu-doc-asset-edit-'))
@@ -402,4 +402,31 @@ test('find_replace, insert, and replace_lines keep doc-v1 and preserve nested bl
   } finally {
     cleanup()
   }
+})
+
+test('executeEditDoc gives actionable guidance when doc is not referenced', async () => {
+  const spec = {
+    path: '/pages',
+    get: async () => ({ id: 'p1', title: 'Page 1' }),
+  } as unknown as CollectionSpec
+
+  const host = {
+    collection: (pathOrId: string) => (pathOrId === '/pages' ? spec : undefined),
+    assertLiveRecordAsync: async () => {},
+    tags: {
+      recordBannerAsync: async () => '',
+      listedAttachmentNamesAsync: async () => [],
+    },
+  } as unknown as DocAssetEditHost
+
+  await assert.rejects(
+    () => executeEditDoc(host, '/pages/p1', { command: 'write', name: 'missing.jsx', value: 'export default () => null' }),
+    (err: unknown) => {
+      assert.ok(err instanceof Error)
+      assert.match(err.message, /doc not referenced: missing\.jsx/)
+      assert.match(err.message, /db_file write only overwrites files already referenced by the record/)
+      assert.match(err.message, /db_file command=view/)
+      return true
+    },
+  )
 })

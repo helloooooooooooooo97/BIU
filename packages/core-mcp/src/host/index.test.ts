@@ -53,6 +53,56 @@ test('in-process mcp echo provider', async () => {
   assert.equal(catalog[0]?.allowed, true)
 })
 
+test('mcp_list and mcp_call accept id as alias for server, preferring server when both are provided', async () => {
+  const ctx = await boot()
+
+  const schemas = ctx.tools.schemas()
+  const listSchema = schemas.find((item) => item.function.name === 'mcp_list')
+  const callSchema = schemas.find((item) => item.function.name === 'mcp_call')
+  assert.match(listSchema?.function.description ?? '', /server.*id|id.*server/)
+  assert.match(callSchema?.function.description ?? '', /server.*id|id.*server/)
+
+  const listedById = (await ctx.tools.invoke('mcp_list', { id: 'echo' })) as Array<{ server: string; name: string }>
+  assert.equal(listedById.some((item) => item.server === 'echo' && item.name === 'mcp_echo'), true)
+
+  const listedPreferServer = (await ctx.tools.invoke('mcp_list', { server: 'echo', id: 'missing' })) as Array<{
+    server: string
+    name: string
+  }>
+  assert.equal(listedPreferServer.some((item) => item.server === 'echo' && item.name === 'mcp_echo'), true)
+
+  assert.equal(ctx.tools.executionMode('mcp_call', { id: 'echo', name: 'mcp_echo' }), 'parallel')
+  assert.equal(ctx.tools.executionMode('mcp_call', { server: 'echo', id: 'missing', name: 'mcp_echo' }), 'parallel')
+
+  const calledById = (await ctx.tools.invoke('mcp_call', {
+    id: 'echo',
+    name: 'mcp_echo',
+    arguments: { text: 'via-id' },
+  })) as { text: string }
+  assert.equal(calledById.text, 'via-id')
+
+  const calledPreferServer = (await ctx.tools.invoke('mcp_call', {
+    server: 'echo',
+    id: 'missing',
+    name: 'mcp_echo',
+    arguments: { text: 'prefer-server' },
+  })) as { text: string }
+  assert.equal(calledPreferServer.text, 'prefer-server')
+
+  await assert.rejects(
+    () => ctx.tools.invoke('mcp_call', { name: 'mcp_echo' }),
+    /missing required argument "server" \(alias: "id"\) for mcp_call/,
+  )
+  await assert.rejects(
+    () => ctx.tools.invoke('mcp_call', { server: '   ', id: '  ', name: 'mcp_echo' }),
+    /missing required argument "server" \(alias: "id"\) for mcp_call/,
+  )
+  await assert.rejects(
+    () => ctx.tools.invoke('mcp_call', { id: 'echo' }),
+    /missing required argument "name" for mcp_call/,
+  )
+})
+
 test('mcp_remove refuses built-in echo and exposes add/remove tools', async () => {
   const ctx = await boot()
   for (const name of ['mcp_add_stdio', 'mcp_remove', 'mcp_servers', 'mcp_list', 'mcp_call']) {

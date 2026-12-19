@@ -249,15 +249,25 @@ export function apply(ctx: Context) {
   const jobs = new JobsService(ctx)
   ctx.tools.register({
     name: 'job_start',
-    description: '后台启动命令，argv 为参数数组',
+    description:
+      '后台启动命令（与 bash 不同：bash 传 command 字符串，job_start 必须传 argv 字符串数组，如 ["node", "-v"] 或 ["/bin/sh", "-c", "sleep 2 && echo done"]）。',
     parameters: {
       type: 'object',
-      properties: { argv: { type: 'array', items: { type: 'string' } } },
+      properties: {
+        argv: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            '必填：命令与参数的字符串数组，例如 ["python3", "script.py", "--flag"]；需要 shell 管道/重定向时请显式传 ["/bin/sh", "-c", "..."]，不要传 command 字符串。',
+        },
+      },
       required: ['argv'],
     },
     execute: (args) => {
       if (!Array.isArray(args.argv) || args.argv.length === 0) {
-        throw new Error('argv must be a non-empty string array')
+        throw new Error(
+          'argv must be a non-empty string array (e.g. ["echo", "hi"]; unlike bash, job_start does not accept a command string)',
+        )
       }
       return jobs.start(args.argv.map(String))
     },

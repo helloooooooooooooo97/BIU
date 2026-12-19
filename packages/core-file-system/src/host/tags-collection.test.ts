@@ -99,6 +99,11 @@ test('tagsCollection documents supported field keys and stampCount semantics', (
   }
   assert.match(fieldsDesc, /不是 summary/)
   assert.match(fieldsDesc, /不是 options/)
+  assert.match(fieldsDesc, /整数组覆盖/)
+  assert.match(fieldsDesc, /漏传的字段会被删除/)
+  assert.match(fieldsDesc, /db_update\s+\{\s*path:\s*"\/tags\/<id>",\s*fields:\s*\{\s*fields:\s*\[/)
+  assert.match(fieldsDesc, /tag::tag-2::导演/)
+  assert.doesNotMatch(fieldsDesc, /tag::tag::类别/)
   const stampCountDesc = spec.schema.fields.stampCount?.description ?? ''
   assert.match(stampCountDesc, /filter\.tagId|filter=\{tagId:/)
 })

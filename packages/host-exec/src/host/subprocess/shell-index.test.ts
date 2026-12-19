@@ -241,3 +241,35 @@ test.skipIf(process.platform === 'win32')('jobs cancel preserves cancelled statu
     else process.env.BIU_JOBS_HISTORY_TTL_MS = prevTtl
   }
 })
+
+test('bash and job_start descriptions clarify workspace root and argv array vs command string', async () => {
+  const { ctx } = await runtime()
+  const schemas = new Map(ctx.tools.schemas().map((s) => [s.function.name, s.function]))
+
+  const bash = schemas.get('bash')
+  assert.ok(bash)
+  assert.match(bash.description, /\.workspace/)
+  assert.match(bash.description, /而非宿主 git 仓库根目录/)
+  const bashProps = bash.parameters.properties as Record<string, { description?: string }>
+  assert.match(bashProps.cwd?.description ?? '', /\.workspace/)
+  assert.match(bashProps.cwd?.description ?? '', /不是宿主 git 仓库根目录/)
+
+  const jobStart = schemas.get('job_start')
+  assert.ok(jobStart)
+  assert.match(jobStart.description, /bash/)
+  assert.match(jobStart.description, /command/)
+  assert.match(jobStart.description, /argv/)
+  assert.match(jobStart.description, /\["/)
+  const jobProps = jobStart.parameters.properties as Record<string, { description?: string }>
+  assert.match(jobProps.argv?.description ?? '', /\["/)
+  assert.match(jobProps.argv?.description ?? '', /command/)
+
+  await assert.rejects(
+    () => ctx.tools.invoke('job_start', { command: 'echo hi' }),
+    /missing required argument "argv" for job_start/,
+  )
+  await assert.rejects(
+    () => ctx.tools.invoke('job_start', { argv: [] }),
+    /argv must be a non-empty string array.*command string/,
+  )
+})

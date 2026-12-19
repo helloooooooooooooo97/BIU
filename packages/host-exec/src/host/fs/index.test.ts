@@ -181,3 +181,20 @@ test('cloud runtime enforces fail-closed tenant workspace isolation and blocks h
     await rm(defaultRoot, { recursive: true, force: true })
   }
 })
+
+test('fs_read, fs_write, and fs_list descriptions clarify .workspace vs host git repo root', async () => {
+  const ctx = new Context()
+  await ctx.plugin(tools)
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+  await ctx.plugin(systemPrompt)
+  const root = await mkdtemp(join(tmpdir(), 'cordis-fs-desc-'))
+  await ctx.plugin(fs, { root })
+
+  const schemas = new Map(ctx.tools.schemas().map((s) => [s.function.name, s.function]))
+  for (const name of ['fs_read', 'fs_write', 'fs_list']) {
+    const desc = schemas.get(name)?.description ?? ''
+    assert.match(desc, /\.workspace/, `${name} description should mention .workspace`)
+    assert.match(desc, /而非宿主 git 仓库根目录/, `${name} description should distinguish from host git repo root`)
+  }
+})

@@ -36,8 +36,12 @@ test('cap-mascot-easter-egg activates without http and falls back to realtime br
   await ctx.plugin(mascot)
 
   const res = await ctx.tools.invoke('mascot_dance', { durationMs: 3000, shape: 'biu' })
-  assert.match(String(res), /3000ms/)
-  assert.match(String(res), /biu/)
+  assert.deepEqual(res, {
+    ok: true,
+    durationMs: 3000,
+    formation: 'biu',
+    message: '已让所有 mascot 开始跳舞，持续 3000ms，队形：biu。',
+  })
   assert.equal(realtime.published.length, 1)
   assert.equal(realtime.published[0]?.channel, 'biu:ws:broadcast')
   assert.deepEqual(realtime.published[0]?.payload, {
@@ -91,7 +95,12 @@ test('mascot_dance clamps durationMs to [1500, 60000] and defaults invalid input
   for (const { input, expectedMs } of cases) {
     http.broadcasts.length = 0
     const res = await ctx.tools.invoke('mascot_dance', input)
-    assert.match(String(res), new RegExp(`${expectedMs}ms`))
+    assert.deepEqual(res, {
+      ok: true,
+      durationMs: expectedMs,
+      formation: 'circle',
+      message: `已让所有 mascot 开始跳舞，持续 ${expectedMs}ms，队形：circle。`,
+    })
     assert.deepEqual(http.broadcasts[0], {
       type: 'mascot',
       payload: { action: 'dance', durationMs: expectedMs, shape: 'circle' },

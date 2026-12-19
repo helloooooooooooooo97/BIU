@@ -118,6 +118,12 @@ export interface McpToolsFacade {
   remove(id: string): Promise<{ id: string; removed: true }>
 }
 
+function resolveServerArg(args: Record<string, unknown>): string {
+  const server = String(args.server ?? '').trim()
+  if (server) return server
+  return String(args.id ?? '').trim()
+}
+
 export function registerMcpTools(ctx: Context, mcp: McpToolsFacade): void {
   ctx.tools.register({
     name: 'mcp_servers',
@@ -130,11 +136,12 @@ export function registerMcpTools(ctx: Context, mcp: McpToolsFacade): void {
   ctx.tools.register({
     name: 'mcp_list',
     description:
-      '列出 MCP 工具（已按各服务器的工具选择过滤）。不传 server 就列全部；可传 query 按名称/简介过滤，或 include_schema=false 仅看名称和简介以大幅节省 token。',
+      '列出 MCP 工具（已按各服务器的工具选择过滤）。不传 server（别名：id）就列全部；可传 query 按名称/简介过滤，或 include_schema=false 仅看名称和简介以大幅节省 token。',
     parameters: {
       type: 'object',
       properties: {
-        server: { type: 'string', description: '只列这台服务器的工具' },
+        server: { type: 'string', description: '只列这台服务器的工具（规范参数名；与 mcp_servers 返回的 id 对应）' },
+        id: { type: 'string', description: '可选别名：等价于 server（与 mcp_servers 返回的 id 一致）；同时传时优先 server' },
         query: { type: 'string', description: '可选：按工具名或描述子串（不区分大小写）过滤' },
         include_schema: {
           type: 'boolean',
@@ -144,7 +151,7 @@ export function registerMcpTools(ctx: Context, mcp: McpToolsFacade): void {
     },
     execution: 'parallel',
     execute: async (args) => {
-      const server = String(args.server ?? '').trim()
+      const server = resolveServerArg(args)
       const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : ''
       const includeSchema = args.include_schema !== false
       const listed = await mcp.listToolsAsync(server || undefined)
@@ -161,19 +168,26 @@ export function registerMcpTools(ctx: Context, mcp: McpToolsFacade): void {
   })
   ctx.tools.register({
     name: 'mcp_call',
-    description: '调用 MCP 工具。server 与 name 取自 mcp_list；被禁用的工具会直接报错。',
+    description:
+      '调用 MCP 工具。server（别名：id，对应 mcp_servers 返回的 id 或 mcp_list 的 server）与 name 取自 mcp_list；被禁用的工具会直接报错。',
     parameters: {
       type: 'object',
       properties: {
-        server: { type: 'string' },
+        server: { type: 'string', description: '目标 MCP 服务器标识（别名：id）；同时传时优先 server' },
+        id: { type: 'string', description: '可选别名：等价于 server（与 mcp_servers 返回的 id 一致）；同时传时优先 server' },
         name: { type: 'string' },
         arguments: { type: 'object' },
       },
-      required: ['server', 'name'],
+      required: ['name'],
     },
-    execution: (args) => mcp.toolExecutionMode(String(args.server), String(args.name)),
-    execute: (args, signal) =>
-      mcp.call(String(args.server), String(args.name), (args.arguments as Record<string, unknown>) ?? {}, signal),
+    execution: (args) => mcp.toolExecutionMode(resolveServerArg(args), String(args.name ?? '')),
+    execute: (args, signal) => {
+      const server = resolveServerArg(args)
+      if (!server) {
+        throw new Error('missing required argument "server" (alias: "id") for mcp_call')
+      }
+      return mcp.call(server, String(args.name), (args.arguments as Record<string, unknown>) ?? {}, signal)
+    },
   })
   ctx.tools.register({
     name: 'mcp_add_stdio',
