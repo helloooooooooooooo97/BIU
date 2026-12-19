@@ -20,6 +20,7 @@ import { readLastEditorColor } from '../color-swatches.ts'
 import { pickFromEditor, pickFromLocus } from '../editor-ask.ts'
 import { recordTitle } from '../record-editor-chrome.tsx'
 import {
+  ensureTrailingParagraphAndFocus,
   forwardEditorInternalDragOver,
   forwardEditorInternalDrop,
   hasExternalFiles,
@@ -204,15 +205,48 @@ export function useEditorShellInteractions({
     })
   }
 
-  const onEditorBlankMouseDown = (event: MouseEvent<HTMLDivElement>) => {
-    if (event.target !== event.currentTarget) return
-    event.preventDefault()
+  const focusTrailingLine = (fallbackTarget?: HTMLElement | null) => {
     if (status === 'loading' || status === 'failed') return
     if (!source && effectiveWritable && editor && !editor.isDestroyed) {
-      editor.commands.focus('end')
+      ensureTrailingParagraphAndFocus(editor)
       return
     }
-    event.currentTarget.focus({ preventScroll: true })
+    fallbackTarget?.focus({ preventScroll: true })
+  }
+
+  const onEditorTailMouseDown = (event: MouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    focusTrailingLine(event.currentTarget)
+  }
+
+  const onEditorBlankMouseDown = (event: MouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    const target = event.target as HTMLElement | null
+    const isHost = target === event.currentTarget
+    const isTiptapRoot = Boolean(editor && !editor.isDestroyed && target === editor.view.dom)
+    const isInnerWrapper = Boolean(
+      target &&
+        (target.classList.contains('page-editor-main') ||
+          target.classList.contains('page-editor-doc') ||
+          target.parentElement?.classList.contains('page-editor-main')),
+    )
+    if (!isHost && !isInnerWrapper && !isTiptapRoot) return
+
+    if (!isHost && editor && !editor.isDestroyed) {
+      const lastEl = editor.view.dom.lastElementChild
+      if (lastEl) {
+        const rect = lastEl.getBoundingClientRect()
+        const hasLayout = rect.height > 0 || rect.bottom > 0
+        if (isTiptapRoot && !hasLayout) return
+        if (hasLayout && event.clientY < rect.bottom - 1) return
+      } else if (isTiptapRoot) {
+        return
+      }
+    }
+
+    event.preventDefault()
+    focusTrailingLine(event.currentTarget)
   }
 
   return {
@@ -224,5 +258,6 @@ export function useEditorShellInteractions({
     onEditorFileDragLeave,
     onEditorFileDrop,
     onEditorBlankMouseDown,
+    onEditorTailMouseDown,
   }
 }

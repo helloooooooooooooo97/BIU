@@ -276,6 +276,7 @@ export function RecordEditorShell({
     onEditorFileDragLeave,
     onEditorFileDrop,
     onEditorBlankMouseDown,
+    onEditorTailMouseDown,
   } = useEditorShellInteractions({
     editor,
     record,
@@ -341,6 +342,13 @@ export function RecordEditorShell({
               <Suspense fallback={null}>
                 <EmptyPageImportBar editor={editor} resourcePath={path || undefined} onAskAi={startInlineEditFromSelection} />
               </Suspense>
+            ) : !source && effectiveWritable && status === 'ready' ? (
+              <div
+                className="page-editor-tail"
+                data-testid="page-editor-tail"
+                aria-hidden="true"
+                onMouseDown={onEditorTailMouseDown}
+              />
             ) : null}
           </div>
           {effectiveWritable ? <PageBlockHandle editor={editor} /> : null}

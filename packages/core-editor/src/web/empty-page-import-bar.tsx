@@ -10,6 +10,7 @@ import {
   IMPORT_ACCEPT_TEXT,
   importFilesIntoEditor,
 } from './page-file-import.ts'
+import { ensureTrailingParagraph } from './trailing-paragraph.ts'
 
 type ImportActionId = 'markdown' | 'text' | 'html'
 type StarterBlockId = 'table' | 'columns' | 'sandbox' | 'html' | 'htmlframe' | 'code'
@@ -156,14 +157,17 @@ function insertStarterBlock(editor: Editor, id: StarterBlockId) {
   if (editor.isDestroyed) return
   if (id === 'table') {
     editor.chain().focus(undefined, { scrollIntoView: false }).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+    ensureTrailingParagraph(editor)
     return
   }
   if (id === 'columns') {
     editor.chain().focus(undefined, { scrollIntoView: false }).insertColumns(2).run()
+    ensureTrailingParagraph(editor)
     return
   }
   if (id === 'code') {
     editor.chain().focus(undefined, { scrollIntoView: false }).toggleCodeBlock().run()
+    ensureTrailingParagraph(editor)
     return
   }
   const spec = getBlockEditor()?.blocks().find((block) => block.kind === id)
@@ -184,6 +188,7 @@ function insertStarterBlock(editor: Editor, id: StarterBlockId) {
       },
     })
     .run()
+  ensureTrailingParagraph(editor)
 }
 
 export function EmptyPageImportBar({
