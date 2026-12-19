@@ -343,13 +343,36 @@ test('pagesCollection can add a child page', async () => {
   const addChild = pages.actions?.find((item) => item.id === 'add-child')
   assert.equal(addChild?.label, '添加')
   assert.deepEqual(addChild?.placement, ['row', 'detail'])
+  assert.deepEqual(addChild?.parameters, {
+    type: 'object',
+    properties: {
+      title: { type: 'string', description: '可选，子页面标题。缺省或空白时默认为「未命名页面」。' },
+    },
+  })
+  assert.match(addChild?.description ?? '', /args\.title/)
   const trash = pages.actions?.find((item) => item.id === 'delete')
   assert.equal(trash?.label, '删除')
   assert.equal(trash?.tone, 'danger')
   assert.deepEqual(trash?.placement, ['row', 'detail'])
   const [parent] = await pages.create!([{ title: '父页' }])
-  const child = (await addChild!.run!(parent.id, parent)) as { parentId?: string }
-  assert.equal(child.parentId, parent.id)
+
+  const childDefault = (await addChild!.run!(parent.id, parent)) as Record<string, unknown>
+  assert.equal(childDefault.parentId, parent.id)
+  assert.equal(childDefault.title, '未命名页面')
+  assert.equal('tags' in childDefault, false)
+  assert.deepEqual(childDefault.tag, { tags: [], values: {} })
+
+  const childWhitespace = (await addChild!.run!(parent.id, parent, { title: '   ' })) as Record<string, unknown>
+  assert.equal(childWhitespace.parentId, parent.id)
+  assert.equal(childWhitespace.title, '未命名页面')
+  assert.equal('tags' in childWhitespace, false)
+
+  const childTitled = (await addChild!.run!(parent.id, parent, { title: '  __db_stress_child__  ' })) as Record<string, unknown>
+  assert.equal(childTitled.parentId, parent.id)
+  assert.equal(childTitled.title, '__db_stress_child__')
+  assert.equal('tags' in childTitled, false)
+  assert.deepEqual(childTitled.tag, { tags: [], values: {} })
+  assert.equal((await store.get(String(childTitled.id)))?.title, '__db_stress_child__')
 })
 
 test('reindex rewrites duplicate pageBlock ids instead of crashing', async () => {

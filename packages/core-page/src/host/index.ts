@@ -81,11 +81,20 @@ export function pagesCollection(store: PagesStore, index: PageBlocksIndex): Coll
         for: 'both',
         placement: ['row', 'detail'],
         requiredAction: 'resource:create',
-        description: '在当前页面下新建子页面。parentId 写成这一页。',
-        run: async (id) => {
-          const row = await store.create({ parentId: id })
+        description: '在当前页面下新建子页面。parentId 写成这一页。可选传 args.title（非空字符串会去除首尾空白；缺省或空白时默认「未命名页面」）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: '可选，子页面标题。缺省或空白时默认为「未命名页面」。' },
+          },
+        },
+        run: async (id, _record, args) => {
+          const rawTitle = typeof args?.title === 'string' ? args.title.trim() : ''
+          const row = await store.create(rawTitle ? { parentId: id, title: rawTitle } : { parentId: id })
           await index.reindexPage(row)
-          return row
+          // Legacy `tags` is always [] on created pages; omit it alongside canonical `tag`.
+          const { tags: _legacyTags, ...rest } = row
+          return rest
         },
       },
       {
