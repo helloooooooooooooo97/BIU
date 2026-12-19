@@ -896,7 +896,7 @@ test('ComposerModelMenu triggers terminal launch from primary menu, runtime flyo
     cmd: 'curl -fsSL https://opencode.ai/install | bash',
   })
 
-  // 4) Native (non-ACP) mode also provides "在终端打开 · 本地终端" opening a plain shell
+  // 4) Native (non-ACP) mode also provides "在终端打开 · BIU CLI" launching `biu`
   rerender(
     createElement(ComposerModelMenu, {
       models,
@@ -918,6 +918,69 @@ test('ComposerModelMenu triggers terminal launch from primary menu, runtime flyo
       },
     }),
   )
+  const openRow = screen.getByTestId('composer-acp-open-terminal')
+  assert.match(openRow.textContent ?? '', /BIU CLI/)
+  assert.doesNotMatch(openRow.textContent ?? '', /本地终端|Local Shell/)
+  fireEvent.click(openRow)
+  assert.deepEqual(launched[3], { cliId: undefined, mode: 'shell', title: 'BIU CLI', cmd: 'biu' })
+})
+
+test('ComposerModelMenu launches `biu attach <agentId>` from BIU CLI [>_] button and native open-in-terminal row', () => {
+  const models: ComposerModelOption[] = [
+    { id: 'deepseek:deepseek-v4', label: 'DeepSeek V4', provider: 'deepseek', endpointId: 'deepseek', model: 'deepseek-v4' },
+  ]
+  const presets = [
+    {
+      id: 'agy',
+      label: 'Antigravity CLI',
+      shortLabel: 'Antigravity',
+      command: 'agy',
+      args: ['acp'],
+      commandLine: 'agy acp',
+      note: 'Antigravity',
+      available: true,
+      installedNative: true,
+    },
+  ]
+  const launched: Array<{ cliId?: string; mode: string; title?: string; cmd?: string }> = []
+  const props = (agentId: string | null) => ({
+    models,
+    current: models[0]!,
+    endpointLabels: { deepseek: 'DeepSeek' },
+    mode: { thinking: 'enabled' as const, speed: 'slow' as const, effort: 'high' as const, context: '200k' as const },
+    capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
+    acpSupported: true,
+    acpPresets: presets,
+    activeAcp: null,
+    agentId,
+    projectPath: '/Users/dev/demo',
+    onSelect: () => {},
+    onMode: () => {},
+    onAddModels: () => {},
+    onSelectAcp: () => {},
+    onSelectNative: () => {},
+    onOpenCliTerminal: (cliId: string | undefined, mode: string, title?: string, cmd?: string) => {
+      launched.push({ cliId, mode, title, cmd })
+    },
+  })
+  const { rerender } = render(createElement(ComposerModelMenu, props('agent-123')))
+
+  // 执行引擎子菜单：BIU CLI 行带 [>_] 按钮，启动 `biu attach <agentId>`，且不切换运行时
+  fireEvent.click(screen.getByTestId('composer-acp-row'))
+  assert.match(screen.getByTestId('composer-acp-option-native').textContent ?? '', /BIU CLI/)
+  assert.match(screen.getByTestId('composer-acp-option-native').textContent ?? '', /内置|Built-in/)
+  fireEvent.click(screen.getByTestId('composer-acp-terminal-biu'))
+  assert.deepEqual(launched[0], { cliId: undefined, mode: 'shell', title: 'BIU CLI', cmd: 'biu attach agent-123' })
+
+  // 一级菜单「在终端打开」同样 attach 当前代理
   fireEvent.click(screen.getByTestId('composer-acp-open-terminal'))
-  assert.deepEqual(launched[3], { cliId: undefined, mode: 'shell', title: undefined, cmd: undefined })
+  assert.deepEqual(launched[1], { cliId: undefined, mode: 'shell', title: 'BIU CLI', cmd: 'biu attach agent-123' })
+
+  // 没有会话 ID 或 ID 含非法字符时回退为 `biu`
+  rerender(createElement(ComposerModelMenu, props(null)))
+  fireEvent.click(screen.getByTestId('composer-acp-open-terminal'))
+  assert.equal(launched[2]?.cmd, 'biu')
+  rerender(createElement(ComposerModelMenu, props('a; rm -rf /')))
+  fireEvent.click(screen.getByTestId('composer-acp-open-terminal'))
+  assert.equal(launched[3]?.cmd, 'biu')
 })
