@@ -1,8 +1,11 @@
-import type { AgentActivityState, AgentStatusSnapshot } from '@biu/web-client/agent-status'
+import {
+  REVIEW_DWELL_MS,
+  type AgentActivityState,
+  type AgentStatusSnapshot,
+} from '@biu/web-client/agent-status'
 
-export type { AgentActivityState, AgentStatusSnapshot }
+export { REVIEW_DWELL_MS, type AgentActivityState, type AgentStatusSnapshot }
 
-export const REVIEW_DWELL_MS = 500
 export const AGENT_REVIEWED_AT_STORAGE_KEY = 'biu:agent-reviewed-at:v1'
 const MAX_REVIEWED_ENTRIES = 200
 
@@ -263,6 +266,99 @@ export function filterUnreviewedAgents(
     out[agentId] = reviewTs
   }
   return changed ? out : reviewAgents
+}
+
+export interface HydrateSessionActivityItem {
+  id: string
+  busy?: boolean
+  lastTurnEndedAt?: number
+  lastTurnEndReason?: string
+}
+
+export interface HydrateActivityFromSessionsInput {
+  sessions: ReadonlyArray<HydrateSessionActivityItem>
+  activeAgentId: string | null
+  busyAgents: Record<string, true>
+  errorAgents: Record<string, string>
+  reviewAgents: Record<string, number>
+  getReviewedAt?: (agentId: string) => number | undefined
+}
+
+/**
+ * Hydrates `reviewAgents` and `errorAgents` from Host `GET /api/agents` list metadata
+ * (`lastTurnEndedAt` / `lastTurnEndReason`), respecting `readAgentReviewedAt` suppression
+ * so unread `'review'` and `'error'` rings survive page reload and new tabs without
+ * resurrecting already-reviewed turns.
+ */
+export function hydrateActivityFromSessions(input: HydrateActivityFromSessionsInput): {
+  errorAgents?: Record<string, string>
+  reviewAgents?: Record<string, number>
+} {
+  const getReviewedAt = input.getReviewedAt ?? readAgentReviewedAt
+  let nextErrorAgents = input.errorAgents
+  let nextReviewAgents = input.reviewAgents
+  let errorCloned = false
+  let reviewCloned = false
+
+  const ensureErrorClone = () => {
+    if (!errorCloned) {
+      nextErrorAgents = { ...nextErrorAgents }
+      errorCloned = true
+    }
+  }
+  const ensureReviewClone = () => {
+    if (!reviewCloned) {
+      nextReviewAgents = { ...nextReviewAgents }
+      reviewCloned = true
+    }
+  }
+
+  for (const item of input.sessions) {
+    const id = typeof item?.id === 'string' ? item.id.trim() : ''
+    if (!id) continue
+    if (item.busy || input.busyAgents[id]) continue
+
+    const endedAt =
+      typeof item.lastTurnEndedAt === 'number' && Number.isFinite(item.lastTurnEndedAt) && item.lastTurnEndedAt > 0
+        ? item.lastTurnEndedAt
+        : 0
+    const reason =
+      typeof item.lastTurnEndReason === 'string' && item.lastTurnEndReason.trim()
+        ? item.lastTurnEndReason.trim()
+        : undefined
+    if (!endedAt && !reason) continue
+
+    const reviewedAt = getReviewedAt(id)
+    if (endedAt > 0 && isAgentReviewSuppressed(id, endedAt, reviewedAt)) continue
+
+    if (isErrorEndReason(reason)) {
+      if (endedAt === 0 && reviewedAt !== undefined) continue
+      if (nextErrorAgents[id] !== reason) {
+        ensureErrorClone()
+        nextErrorAgents[id] = reason!
+      }
+      if (nextReviewAgents[id] !== undefined) {
+        ensureReviewClone()
+        delete nextReviewAgents[id]
+      }
+    } else if (endedAt > 0) {
+      if (id === input.activeAgentId) continue
+      const existingReview = nextReviewAgents[id] ?? 0
+      if (endedAt > existingReview) {
+        ensureReviewClone()
+        nextReviewAgents[id] = endedAt
+      }
+    }
+  }
+
+  const filteredReviews = filterUnreviewedAgents(nextReviewAgents, getReviewedAt)
+  const reviewChanged = filteredReviews !== input.reviewAgents
+  const errorChanged = nextErrorAgents !== input.errorAgents
+
+  return {
+    ...(errorChanged ? { errorAgents: nextErrorAgents } : {}),
+    ...(reviewChanged ? { reviewAgents: filteredReviews } : {}),
+  }
 }
 
 export function writeAgentReviewedAt(agentId: string, ts = Date.now()): void {

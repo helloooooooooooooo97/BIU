@@ -62,6 +62,8 @@ export class SessionRealtimeController {
   busyHoldUntil = 0
   /** 本机已观察到该 session 结束；在再次看到 start/running 前，列表 busy:true 视为过期快照。 */
   private locallyIdle = new Set<string>()
+  /** 每个 agent 最近一次已接受的状态版本号（单调递增，用于丢弃乱序/过期的 status 重放）。 */
+  private statusVersionByAgent = new Map<string, number>()
   /** 本回合已见过 turn/end：避免紧随其后的 agent/status:idle 重复触发 review 判定。 */
   private sawTurnEnd = new Set<string>()
   /** 切会话时画面还是上一段：ingest 不能往旧 events 上叠新 session */
@@ -102,6 +104,7 @@ export class SessionRealtimeController {
       this.recordDetailTimer = null
     }
     this.locallyIdle.clear()
+    this.statusVersionByAgent.clear()
     this.sawTurnEnd.clear()
     this.busyHoldUntil = 0
     this.clearBusyReconcileTimer()
@@ -378,19 +381,30 @@ export class SessionRealtimeController {
     }
   }
 
-  setAgentStatus(status: 'idle' | 'running', step?: number, agentId?: string) {
+  setAgentStatus(
+    status: 'idle' | 'running',
+    step?: number,
+    agentId?: string,
+    opts?: { version?: number },
+  ) {
     const state = this.host.getState()
     const id = agentId ?? state.agentId
     const isOther = Boolean(agentId && state.agentId && agentId !== state.agentId)
 
+    if (id && typeof opts?.version === 'number' && Number.isFinite(opts.version)) {
+      const prevVersion = this.statusVersionByAgent.get(id)
+      if (prevVersion !== undefined && opts.version <= prevVersion) return
+      this.statusVersionByAgent.set(id, opts.version)
+    }
+
     if (status === 'running') {
       const holdOpen = Date.now() < this.busyHoldUntil && (!id || id === state.agentId)
       const locallyIdle = Boolean(id && this.locallyIdle.has(id))
-      const currentEnded =
-        !isOther &&
-        !turnInProgress(state.events) &&
-        state.events.some((item) => item.type === 'turn/end')
-      if (!holdOpen && (locallyIdle || currentEnded)) return
+      // `step === 0` is emitted exclusively when a new turn begins (native loop, ACP, external CLI, /goal, cross-agent send).
+      // While `locallyIdle` is set immediately after `turn/end`, suppress late mid-turn step replays (`step >= 1` or untagged),
+      // but NEVER block a new turn start (`step === 0`) or any `running` signal once `locallyIdle` has cleared.
+      const isNewTurnStart = step === 0
+      if (!holdOpen && locallyIdle && !isNewTurnStart) return
       this.markLocalRun(id)
       if (id) this.sawTurnEnd.delete(id)
       if (!isOther && !holdOpen) this.markBusyHold()

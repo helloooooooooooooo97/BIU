@@ -48,19 +48,49 @@ export {
   type InputComposition,
 } from './service/context-budget.ts'
 export {
+  computeSessionActivityState,
+  isErrorTurnEndReason,
   sessionsCollection,
   TITLE_FROM_USER_PROMPT,
   TITLE_FROM_USER_PROMPT_EN,
   titlePromptForLocale,
+  type SessionActivityState,
 } from './sessions-collection.ts'
 export { lastUsageBeforeCompact, retrieveHistory } from './session-compact.ts'
 export { liftToolImages, MAX_TOOL_IMAGES } from './tool-images.ts'
+
+export interface SessionLastTurnEnd {
+  endedAt: number
+  reason?: string
+}
+
+const MAX_LAST_TURN_END_ENTRIES = 2000
+
+/**
+ * Derive the latest completed `turn/end` timestamp & reason from a session's event list.
+ * Returns `undefined` if a newer `turn/start` is open or no `turn/end` exists.
+ */
+export function extractLastTurnEnd(events: readonly SessionEvent[]): SessionLastTurnEnd | undefined {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]
+    if (!ev) continue
+    if (ev.type === 'turn/start') return undefined
+    if (ev.type === 'turn/end') {
+      const endedAt = typeof ev.ts === 'number' && Number.isFinite(ev.ts) && ev.ts > 0 ? ev.ts : 0
+      if (endedAt <= 0) return undefined
+      const reason = typeof ev.reason === 'string' && ev.reason.trim() ? ev.reason.trim() : undefined
+      return reason ? { endedAt, reason } : { endedAt }
+    }
+  }
+  return undefined
+}
 
 export class SessionsService extends Service {
   private disposed = false
   private agents?: SessionAgentsHandle
   private agentFactory: ((id: string) => Promise<AgentHandle> | AgentHandle) | null = null
   private readonly externalBusyProviders = new Set<(agentId: string) => boolean>()
+  private readonly lastTurnEndByAgent = new Map<string, SessionLastTurnEnd | null>()
 
   private readonly visibility: SessionVisibilityController
   private readonly cacheStore: SessionCacheStore
@@ -125,6 +155,10 @@ export class SessionsService extends Service {
       const offStatus = ctx.on('agent/status', (payload) => {
         if (payload?.status === 'idle') this.cacheStore.evict(payload.agentId)
       })
+      const offAgentEvent = ctx.on('agent/event', (payload) => {
+        if (!payload?.agentId || !payload.event) return
+        this.recordTurnEvent(payload.agentId, payload.event)
+      })
       const rt = getRealtimePort(ctx)
       const offRealtimeInvalidate =
         rt?.isDistributed === true
@@ -137,6 +171,7 @@ export class SessionsService extends Service {
       return () => {
         this.disposed = true
         offStatus()
+        offAgentEvent()
         offRealtimeInvalidate?.()
         this.eventPipeline.flushAndDisposeTimers()
         ctx.sessionStore?.setWorkspaceFilterResolver?.(null)
@@ -156,6 +191,16 @@ export class SessionsService extends Service {
           require: (id) => this.require(id),
           setProject: (id, project) => this.setProject(id, project),
           isBusy: (id) => this.isAgentBusy(id),
+          waitingApprovals: (id) => {
+            const approvals =
+              typeof this.ctx.get === 'function'
+                ? (this.ctx.get('approvals' as never) as
+                    | { pendingCountsByAgent?: () => Record<string, number> }
+                    | undefined)
+                : undefined
+            return Number(approvals?.pendingCountsByAgent?.()[id] ?? 0)
+          },
+          getLastTurnEnd: (id) => this.getLastTurnEnd(id),
           inboxPending: (id) => Number(this.agents?.inboxPending(id) ?? 0),
           suggestTitle: (id, messages, locale) => this.suggestTitleFromUserMessages(id, messages, locale),
           sendMessage: (id, text, opts) => this.sendMessage(id, text, opts),
@@ -205,9 +250,56 @@ export class SessionsService extends Service {
     return Boolean(this.agents?.isBusy?.(agentId)) || this.isExternalBusy(agentId)
   }
 
+  private setLastTurnEnd(id: string, value: SessionLastTurnEnd | null): void {
+    if (!id) return
+    if (this.lastTurnEndByAgent.has(id)) {
+      this.lastTurnEndByAgent.delete(id)
+    } else if (this.lastTurnEndByAgent.size >= MAX_LAST_TURN_END_ENTRIES) {
+      const oldest = this.lastTurnEndByAgent.keys().next().value
+      if (oldest !== undefined) this.lastTurnEndByAgent.delete(oldest)
+    }
+    this.lastTurnEndByAgent.set(id, value)
+  }
+
+  private recordTurnEvent(id: string, event: SessionEvent): void {
+    if (event.type === 'turn/start') {
+      this.setLastTurnEnd(id, null)
+      return
+    }
+    if (event.type === 'turn/end') {
+      const endedAt =
+        typeof event.ts === 'number' && Number.isFinite(event.ts) && event.ts > 0
+          ? event.ts
+          : Date.now()
+      const reason =
+        typeof event.reason === 'string' && event.reason.trim() ? event.reason.trim() : undefined
+      this.setLastTurnEnd(id, reason ? { endedAt, reason } : { endedAt })
+    }
+  }
+
+  private syncLastTurnEndFromRecord(record: SessionRecord | undefined): void {
+    if (!record) return
+    this.setLastTurnEnd(record.id, extractLastTurnEnd(record.events) ?? null)
+  }
+
+  getLastTurnEnd(id: string): SessionLastTurnEnd | undefined {
+    if (!id || this.isAgentBusy(id)) return undefined
+    if (this.lastTurnEndByAgent.has(id)) {
+      const hit = this.lastTurnEndByAgent.get(id)
+      return hit ? { ...hit } : undefined
+    }
+    const cached = this.cacheStore.peek(id)
+    if (cached) {
+      const derived = extractLastTurnEnd(cached.events)
+      return derived ? { ...derived } : undefined
+    }
+    return undefined
+  }
+
   invalidateCache(id: string) {
     if (!id) return
     if (this.eventPipeline.hasPersistTimer(id) || this.isAgentBusy(id)) return
+    this.lastTurnEndByAgent.delete(id)
     this.deleteCache(id)
   }
 
@@ -236,8 +328,12 @@ export class SessionsService extends Service {
     return this.cacheStore.peek(id)
   }
 
-  get(id: string) {
-    return this.lifecycle.get(id)
+  async get(id: string) {
+    const record = await this.lifecycle.get(id)
+    if (record && !this.lastTurnEndByAgent.has(id)) {
+      this.syncLastTurnEndFromRecord(record)
+    }
+    return record
   }
 
   getEvent(id: string, seq: number): Promise<SessionEvent | undefined> {
@@ -248,8 +344,10 @@ export class SessionsService extends Service {
     return this.lifecycle.getEventsAfter(id, afterSeq)
   }
 
-  replace(record: SessionRecord) {
-    return this.lifecycle.replace(record)
+  async replace(record: SessionRecord) {
+    const replaced = await this.lifecycle.replace(record)
+    this.syncLastTurnEndFromRecord(replaced)
+    return replaced
   }
 
   healPersistedLogs() {
@@ -353,12 +451,18 @@ export class SessionsService extends Service {
     return this.maintenance.suggestTitleFromUserMessages(id, messages, locale)
   }
 
-  append(id: string, body: SessionEventBody) {
-    return this.eventPipeline.append(id, body)
+  async append(id: string, body: SessionEventBody) {
+    const stored = await this.eventPipeline.append(id, body)
+    this.recordTurnEvent(id, stored)
+    return stored
   }
 
-  appendBatch(id: string, bodies: readonly SessionEventBody[]): Promise<SessionEvent[]> {
-    return this.eventPipeline.appendBatch(id, bodies)
+  async appendBatch(id: string, bodies: readonly SessionEventBody[]): Promise<SessionEvent[]> {
+    const stored = await this.eventPipeline.appendBatch(id, bodies)
+    for (const ev of stored) {
+      this.recordTurnEvent(id, ev)
+    }
+    return stored
   }
 
   deriveMessages(id: string) {
@@ -423,6 +527,7 @@ export class SessionsService extends Service {
   }
 
   delete(id: string) {
+    this.lastTurnEndByAgent.delete(id)
     this.getAgentLoop()?.disposeAcpSession?.(id)
     return this.lifecycle.delete(id)
   }

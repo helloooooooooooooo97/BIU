@@ -3,6 +3,7 @@ import type { Context } from 'cordis'
 import { CommandLineIcon } from '@heroicons/react/16/solid'
 import { disposeSlot, type SlotProps } from '@biu/web-slots'
 import { emitAppEvent, onAppEvent, type OpenTerminalTabEventDetail } from '@biu/web-client/app-events'
+import { registerWorkspaceCache } from '@biu/web-client/cache'
 import { getAgentStatus, subscribeAgentStatuses } from '@biu/web-client/agent-status'
 import {
   clearTerminalTakeoverByAgent,
@@ -29,12 +30,12 @@ import {
   destroyTerminalSessionRemote,
   getTerminalPaneMeta,
   getTerminalSupportSnapshot,
+  handleTerminalSessionExit,
   isExternalCliTakeover,
   publishTerminalTakeoverForPane,
   probeTerminalSupport,
   reconcileTerminalSessionsFromHost,
   removeTerminalPaneMeta,
-  reportTerminalCaption,
   subscribeTerminalPanes,
   syncAllTerminalPaneCaptions,
   syncTerminalPaneCaption,
@@ -46,9 +47,10 @@ const LazyTerminalWorkbenchPane = lazy(() => import('./terminal-pane.tsx'))
 function TerminalPaneEntry(props: SlotProps) {
   const paneId = typeof props.paneId === 'string' ? props.paneId : undefined
   const active = typeof props.active === 'boolean' ? props.active : true
+  const focused = typeof props.focused === 'boolean' ? props.focused : active
   return (
     <Suspense fallback={<div className="biu-terminal-loading">{tTerminal('status.connecting')}</div>}>
-      <LazyTerminalWorkbenchPane paneId={paneId} active={active} />
+      <LazyTerminalWorkbenchPane paneId={paneId} active={active} focused={focused} />
     </Suspense>
   )
 }
@@ -59,6 +61,10 @@ function generateTerminalSessionId(): string {
 
 const openedTerminalPaneIds = new Set<string>()
 let terminalLaunchSeqCounter = 0
+
+registerWorkspaceCache('core-terminal-opened-panes', () => {
+  openedTerminalPaneIds.clear()
+})
 
 function extractOpenedTabIds(detail: unknown): string[] | null {
   if (Array.isArray(detail)) {
@@ -118,6 +124,7 @@ export function openTerminalWorkbenchTab(detail?: ExtendedOpenTerminalTabDetail)
   const paneId = boundAgentId ? buildAgentTerminalPaneId(boundAgentId) : buildTerminalPaneId(sessionId)
 
   let nextLaunchSeq: number | undefined
+  let pendingLegacyDestroy: Promise<void> | null = null
   if (boundAgentId) {
     const existingTakeover = getTerminalTakeoverForAgent(boundAgentId)
     const reuseTargetPaneId = existingTakeover?.paneId || paneId
@@ -156,7 +163,14 @@ export function openTerminalWorkbenchTab(detail?: ExtendedOpenTerminalTabDetail)
         clearTerminalCaption(existingTakeover.paneId)
         emitAppEvent('biu:workbench-pane-closed', existingTakeover.paneId)
       }
-      void destroyTerminalSessionRemote(existingTakeover.sessionId)
+      const isLegacySessionSwitch = existingTakeover.sessionId !== sessionId
+      const destroyTask = destroyTerminalSessionRemote(
+        existingTakeover.sessionId,
+        isLegacySessionSwitch ? [sessionId] : undefined,
+      )
+      if (isLegacySessionSwitch) {
+        pendingLegacyDestroy = destroyTask
+      }
     } else if (
       deterministicMeta &&
       requestedCliId &&
@@ -165,7 +179,10 @@ export function openTerminalWorkbenchTab(detail?: ExtendedOpenTerminalTabDetail)
       openedTerminalPaneIds.has(paneId)
     ) {
       clearTerminalPaneRuntimeState(paneId)
-      void destroyTerminalSessionRemote(deterministicMeta.sessionId)
+      void destroyTerminalSessionRemote(
+        deterministicMeta.sessionId,
+        deterministicMeta.sessionId !== sessionId ? [sessionId] : undefined,
+      )
     }
 
     // Always assign a strictly monotonic module-level launchSeq so releasing + immediately
@@ -196,25 +213,22 @@ export function openTerminalWorkbenchTab(detail?: ExtendedOpenTerminalTabDetail)
     ...(nextLaunchSeq !== undefined ? { launchSeq: nextLaunchSeq } : {}),
   })
   openedTerminalPaneIds.add(paneId)
-  reportTerminalCaption(
-    paneId,
-    fallbackTitle,
-    launcher?.id,
-    undefined,
-    cwd,
-    boundAgentId
-      ? {
-          agentId: boundAgentId,
-          status: agentSnap?.state ?? 'idle',
-          mascot: agentSnap?.mascot,
-          summary: agentSnap?.summary,
-        }
-      : undefined,
-  )
+  syncTerminalPaneCaption(paneId, fallbackTitle)
   // Lock the Web composer immediately (before the WS connects) for external CLI takeovers.
   publishTerminalTakeoverForPane(paneId)
 
-  focusTerminalTab(paneId, detail)
+  if (pendingLegacyDestroy) {
+    const expectedLaunchSeq = nextLaunchSeq
+    void (async () => {
+      await pendingLegacyDestroy
+      if (expectedLaunchSeq !== undefined && getTerminalPaneMeta(paneId)?.launchSeq !== expectedLaunchSeq) {
+        return
+      }
+      focusTerminalTab(paneId, detail)
+    })()
+  } else {
+    focusTerminalTab(paneId, detail)
+  }
   return paneId
 }
 
@@ -391,6 +405,25 @@ export function apply(ctx: Context) {
     }
   })
 
+  const offSessionExit = onAppEvent('biu:terminal-session-exit', (detail) => {
+    if (disposed || !detail) return
+    handleTerminalSessionExit(detail, tTerminal('title'))
+  })
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['snapshot' as never], (inner) => {
+      const snap = inner.get('snapshot' as never) as
+        | { onMessage?: (type: string, handler: (payload: unknown) => void) => () => void }
+        | undefined
+      if (typeof snap?.onMessage !== 'function') return
+      return snap.onMessage('terminal/session-exit', (payload) => {
+        if (disposed || !payload || typeof payload !== 'object') return
+        const p = payload as { sessionId?: string; agentId?: string; exitCode?: number }
+        handleTerminalSessionExit(p, tTerminal('title'))
+      })
+    })
+  }
+
   ctx.effect(() => {
     return () => {
       disposed = true
@@ -401,6 +434,7 @@ export function apply(ctx: Context) {
       offClosed()
       offFocus()
       offRelease()
+      offSessionExit()
       slotDispose?.()
       slotDispose = null
     }

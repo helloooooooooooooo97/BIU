@@ -889,3 +889,124 @@ test('readAgentReviewedAt suppresses stale replayed reviews across reloads and r
     }
   }
 })
+
+test('Host GET /api/agents lastTurnEndedAt & lastTurnEndReason hydrate review and error rings across page reload while respecting readAgentReviewedAt', async () => {
+  vi.useFakeTimers()
+  const origStorage = globalThis.localStorage
+  const store = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v)
+      },
+      removeItem: (k: string) => {
+        store.delete(k)
+      },
+    },
+  })
+
+  const futureBase = Date.now() + 100_000
+  // Pre-mark `a-already-reviewed` as reviewed at futureBase + 500
+  writeAgentReviewedAt('a-already-reviewed', futureBase + 500)
+  // Pre-mark `a-err-old` as reviewed AFTER its error timestamp
+  writeAgentReviewedAt('a-err-old', futureBase + 800)
+
+  const serverSessions = [
+    {
+      id: 'a-focus',
+      title: 'Focused Agent',
+      eventCount: 2,
+      updatedAt: futureBase,
+      busy: false,
+      lastTurnEndedAt: futureBase + 100,
+      lastTurnEndReason: 'complete',
+    },
+    {
+      id: 'a-bg-review',
+      title: 'Unread Review Agent',
+      eventCount: 2,
+      updatedAt: futureBase + 200,
+      busy: false,
+      lastTurnEndedAt: futureBase + 200,
+      lastTurnEndReason: 'complete',
+    },
+    {
+      id: 'a-already-reviewed',
+      title: 'Already Reviewed Agent',
+      eventCount: 2,
+      updatedAt: futureBase + 300,
+      busy: false,
+      lastTurnEndedAt: futureBase + 300,
+      lastTurnEndReason: 'complete',
+    },
+    {
+      id: 'a-err-unread',
+      title: 'Errored Agent',
+      eventCount: 2,
+      updatedAt: futureBase + 400,
+      busy: false,
+      lastTurnEndedAt: futureBase + 400,
+      lastTurnEndReason: 'rate_limit',
+    },
+    {
+      id: 'a-err-old',
+      title: 'Acknowledged Error Agent',
+      eventCount: 2,
+      updatedAt: futureBase + 600,
+      busy: false,
+      lastTurnEndedAt: futureBase + 600,
+      lastTurnEndReason: 'failed',
+    },
+  ]
+  mockSessionFetch(serverSessions)
+
+  const ctx = new Context()
+  const fork = ctx.plugin(SessionViewService)
+  try {
+    await fork
+    const view = ctx.get('sessionView') as SessionViewService
+    await view.load('a-focus', { view: 'chat', wait: true })
+    await view.refreshSessions({ refresh: true })
+
+    // Active normal completion does NOT enter review; unread background completion DOES enter review
+    assert.equal(view.get().agentStates['a-focus'], undefined)
+    assert.equal(view.get().reviewAgents['a-bg-review'], futureBase + 200)
+    assert.equal(view.get().agentStates['a-bg-review'], 'review')
+    assert.equal(getAgentStatus('a-bg-review')?.state, 'review')
+
+    // Already-reviewed normal completion and already-acknowledged error stay idle
+    assert.equal(view.get().reviewAgents['a-already-reviewed'], undefined)
+    assert.equal(view.get().agentStates['a-already-reviewed'], undefined)
+    assert.equal(view.get().errorAgents['a-err-old'], undefined)
+    assert.equal(view.get().agentStates['a-err-old'], undefined)
+
+    // Unread error hydrates across reload
+    assert.equal(view.get().errorAgents['a-err-unread'], 'rate_limit')
+    assert.equal(view.get().agentStates['a-err-unread'], 'error')
+    assert.equal(getAgentStatus('a-err-unread')?.state, 'error')
+
+    // Focusing an errored agent must NOT auto-clear error after 500ms dwell!
+    await view.load('a-err-unread', { view: 'chat', wait: true })
+    vi.advanceTimersByTime(REVIEW_DWELL_MS * 4)
+    assert.equal(view.get().errorAgents['a-err-unread'], 'rate_limit')
+    assert.equal(view.get().agentStates['a-err-unread'], 'error')
+
+    // Explicit acknowledgement clears error and writes reviewedAt >= lastTurnEndedAt so reload stays idle
+    view.markAgentReviewed('a-err-unread')
+    assert.equal(view.get().errorAgents['a-err-unread'], undefined)
+    assert.ok((readAgentReviewedAt('a-err-unread') ?? 0) >= futureBase + 400)
+
+    await view.refreshSessions({ refresh: true })
+    assert.equal(view.get().errorAgents['a-err-unread'], undefined)
+    assert.equal(view.get().agentStates['a-err-unread'], undefined)
+  } finally {
+    await fork.dispose()
+    if (origStorage === undefined) {
+      delete (globalThis as { localStorage?: unknown }).localStorage
+    } else {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origStorage })
+    }
+  }
+})

@@ -11,7 +11,7 @@ import {
 } from '@biu/host-runtime/data-paths'
 import { getAccountPort, getAgentDispatchPort, getBlobPort } from '@biu/host-runtime/ports'
 import { getRuntimeCapabilities, getRuntimePolicy } from '@biu/host-runtime/runtime'
-import { estimateTokens, liftToolImages } from '@biu/host-sessions'
+import { estimateTokens, extractLastTurnEnd, liftToolImages, type SessionLastTurnEnd } from '@biu/host-sessions'
 import {
   buildAcpConfigFromPreset,
   inferAcpPreset,
@@ -360,6 +360,29 @@ function isSessionBusy(ctx: Context, id: string): boolean {
   return Boolean(ctx.agents?.isBusy?.(id)) || Boolean(sessions?.isExternalBusy?.(id))
 }
 
+function resolveSessionLastTurnEnd(
+  ctx: Context,
+  item: { id: string; lastTurnEndedAt?: number; lastTurnEndReason?: string },
+): SessionLastTurnEnd | undefined {
+  const sessions = ctx.sessions as
+    | (typeof ctx.sessions & {
+        getLastTurnEnd?: (agentId: string) => SessionLastTurnEnd | undefined
+        peek?: (agentId: string) => SessionRecord | undefined
+      })
+    | undefined
+  const tracked = sessions?.getLastTurnEnd?.(item.id)
+  if (tracked) return tracked
+  if (typeof item.lastTurnEndedAt === 'number' && Number.isFinite(item.lastTurnEndedAt) && item.lastTurnEndedAt > 0) {
+    const reason =
+      typeof item.lastTurnEndReason === 'string' && item.lastTurnEndReason.trim()
+        ? item.lastTurnEndReason.trim()
+        : undefined
+    return reason ? { endedAt: item.lastTurnEndedAt, reason } : { endedAt: item.lastTurnEndedAt }
+  }
+  const cached = sessions?.peek?.(item.id)
+  return cached ? extractLastTurnEnd(cached.events) : undefined
+}
+
 export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   const { visibleSession, requireWritableSession, requireManageableSession } = createSessionAccessHelpers(ctx)
 
@@ -625,6 +648,8 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       sessions: items.map((item) => {
         const createdBy = ownerMap?.get(item.id)
         const waitingApprovals = waitingCounts[item.id] ?? 0
+        const busy = isSessionBusy(ctx, item.id)
+        const lastTurnEnd = busy ? undefined : resolveSessionLastTurnEnd(ctx, item)
         return {
           id: item.id,
           version: item.version,
@@ -632,7 +657,9 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           title: item.title,
           updatedAt: item.updatedAt,
           ...(item.lastMessageAt ? { lastMessageAt: item.lastMessageAt } : {}),
-          busy: isSessionBusy(ctx, item.id),
+          busy,
+          ...(lastTurnEnd?.endedAt ? { lastTurnEndedAt: lastTurnEnd.endedAt } : {}),
+          ...(lastTurnEnd?.reason ? { lastTurnEndReason: lastTurnEnd.reason } : {}),
           ...(waitingApprovals > 0 ? { waitingApprovals } : {}),
           ...(item.project ? { project: item.project } : {}),
           ...(item.mascot ? { mascot: item.mascot } : {}),

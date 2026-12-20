@@ -7,6 +7,9 @@ import { createExternalStore } from './external-store.ts'
 
 export type AgentActivityState = 'idle' | 'working' | 'waiting' | 'review' | 'error'
 
+/** Minimum dwell time (ms) a focused, visible pane stays open before auto-clearing `'review'`. */
+export const REVIEW_DWELL_MS = 500
+
 export interface AgentStatusMascot {
   shape: string
   color: string

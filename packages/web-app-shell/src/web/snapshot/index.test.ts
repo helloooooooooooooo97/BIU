@@ -421,3 +421,81 @@ test('WS approval frames dispatch once via onMessage with agentId intact and nev
     localStorage.removeItem('biu.workspaceId')
   }
 })
+
+test('WS terminal/session-exit emits biu:terminal-session-exit app event and dispatches via onMessage', async () => {
+  resetWorkspaceEndpoint()
+  localStorage.setItem('biu.account.token', 'tok_term_exit')
+  localStorage.setItem('biu.workspaceId', 'ws_term_exit')
+
+  const originalFetch = globalThis.fetch
+  const originalWs = globalThis.WebSocket
+  const sockets: FakeSocket[] = []
+
+  class MockWebSocket extends FakeSocket {
+    constructor(url: string) {
+      super(url, sockets)
+    }
+  }
+
+  globalThis.fetch = (async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ seq: 1, plugins: [], collections: [] }),
+  }) as Response) as typeof fetch
+  globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket
+
+  const appEvents: unknown[] = []
+  const onAppExit = (ev: Event) => {
+    appEvents.push((ev as CustomEvent).detail)
+  }
+  window.addEventListener('biu:terminal-session-exit', onAppExit)
+
+  const ctx = new Context()
+  const statusCalls: unknown[][] = []
+  ctx.provide('sessionView' as never)
+  ctx.set(
+    'sessionView' as never,
+    {
+      setAgentStatus: (...args: unknown[]) => {
+        statusCalls.push(args)
+      },
+    } as never,
+  )
+  const fork = ctx.plugin(snapshot)
+  try {
+    await fork
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const svc = ctx.get('snapshot') as snapshot.SnapshotService
+    const busPayloads: unknown[] = []
+    const off = svc.onMessage('terminal/session-exit', (payload) => busPayloads.push(payload))
+
+    assert.equal(sockets.length, 1)
+    sockets[0]!.emitOpen()
+    sockets[0]!.emitMessage(
+      JSON.stringify({
+        type: 'terminal/session-exit',
+        payload: { sessionId: 'agent-ag-9', agentId: 'ag-9', exitCode: 0 },
+      }),
+    )
+
+    assert.deepEqual(appEvents, [{ sessionId: 'agent-ag-9', agentId: 'ag-9', exitCode: 0 }])
+    assert.deepEqual(busPayloads, [{ sessionId: 'agent-ag-9', agentId: 'ag-9', exitCode: 0 }])
+
+    // Also verifies optional monotonic status version forwarding on `agent` frames
+    sockets[0]!.emitMessage(
+      JSON.stringify({
+        type: 'agent',
+        payload: { agentId: 'ag-9', status: 'running', step: 0, version: 42 },
+      }),
+    )
+    assert.deepEqual(statusCalls, [['running', 0, 'ag-9', { version: 42 }]])
+    off()
+  } finally {
+    window.removeEventListener('biu:terminal-session-exit', onAppExit)
+    await fork.dispose()
+    globalThis.fetch = originalFetch
+    globalThis.WebSocket = originalWs
+    localStorage.removeItem('biu.account.token')
+    localStorage.removeItem('biu.workspaceId')
+  }
+})
