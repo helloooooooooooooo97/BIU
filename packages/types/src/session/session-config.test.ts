@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { mergeSessionConfig, normalizeSessionConfig } from './index.ts'
+import { mergeInspectorBind, mergeSessionConfig, normalizeInspectorBind, normalizeSessionConfig } from './index.ts'
 
 test('normalizeSessionConfig folds legacy tags into tag and drops tags', () => {
   const next = normalizeSessionConfig({
@@ -43,4 +43,50 @@ test('normalizeSessionConfig and mergeSessionConfig preserve and normalize local
   assert.equal(merged?.locale, 'en-US')
   const cleared = mergeSessionConfig(merged, { locale: null })
   assert.equal(cleared?.locale, undefined)
+})
+
+test('normalizeInspectorBind and mergeInspectorBind support V2 splitTree, focusedLeafId, and windowMeta backward-compatibly', () => {
+  // V1 legacy bind stays 100% unchanged
+  const v1 = normalizeInspectorBind({
+    tab: 'database:/pages',
+    opened: ['database:/pages', 'terminal'],
+    pinned: ['database:/pages'],
+    dbPaths: { 'database:/pages': '/database/pages/record/p1' },
+  })
+  assert.deepEqual(v1, {
+    tab: 'database:/pages',
+    opened: ['database:/pages', 'terminal'],
+    pinned: ['database:/pages'],
+    dbPaths: { 'database:/pages': '/database/pages/record/p1' },
+  })
+  assert.equal('splitTree' in (v1 ?? {}), false)
+
+  // V2 bind preserves splitTree, focusedLeafId, and windowMeta
+  const v2 = normalizeInspectorBind({
+    tab: 'terminal',
+    opened: ['database:/pages', 'terminal'],
+    dbPaths: { 'database:/pages': '/database/pages/record/p1' },
+    splitTree: {
+      kind: 'split',
+      id: 's1',
+      direction: 'row',
+      ratio: 0.6,
+      first: { kind: 'leaf', id: 'leaf-l', opened: ['database:/pages'], activeTab: 'database:/pages' },
+      second: { kind: 'leaf', id: 'leaf-r', opened: ['terminal'], activeTab: 'terminal' },
+    },
+    focusedLeafId: 'leaf-r',
+    windowMeta: { terminal: { terminalId: 't-1', cwd: '/repo' } },
+  })
+  assert.equal(v2?.splitTree?.kind, 'split')
+  assert.equal(v2?.focusedLeafId, 'leaf-r')
+  assert.deepEqual(v2?.windowMeta, { terminal: { terminalId: 't-1', cwd: '/repo' } })
+
+  // Merging legacy opened-only patch reconciles splitTree automatically
+  const reconciled = mergeInspectorBind(v2, { opened: ['database:/pages', 'observability'], tab: 'observability' })
+  assert.equal(reconciled?.splitTree?.kind, 'leaf')
+  assert.deepEqual(
+    reconciled?.splitTree?.kind === 'leaf' ? reconciled.splitTree.opened : [],
+    ['database:/pages', 'observability'],
+  )
+  assert.equal(reconciled?.focusedLeafId, 'leaf-l')
 })

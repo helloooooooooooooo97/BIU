@@ -21,6 +21,7 @@ import {
   NOTICE_CONTRACTS,
   PLUGIN_CONTRACTS,
   SESSION_CONTRACTS,
+  WORKBENCH_CONTRACTS,
   type ContractBody,
   type ContractParams,
   type ContractQuery,
@@ -150,6 +151,11 @@ describe('@biu/types/api-contracts', () => {
     assert.equal(API_CONTRACTS.diagnostics.getSnapshot.path, '/api/ops/diagnostics')
     assert.equal(API_CONTRACTS.authz.decideAccessRequest.path, '/api/account/access-requests/:id/decide')
     assert.equal(API_CONTRACTS.notices.markAllRead.path, '/api/db/notices/read-all')
+    assert.equal(API_CONTRACTS.workbench.ack.path, '/api/workbench/ack')
+    assert.equal(API_CONTRACTS.workbench.reportLiveState.path, '/api/workbench/live-state')
+    assert.equal(API_CONTRACTS.workbench.catalog.path, '/api/workbench/catalog')
+    assert.equal(API_CONTRACTS.workbench.list.path, '/api/workbenches')
+    assert.equal(API_CONTRACTS.workbench.get.path, '/api/workbenches/:id')
     for (const c of [
       FSDB_CONTRACTS.groupedList,
       SESSION_CONTRACTS.create,
@@ -159,9 +165,38 @@ describe('@biu/types/api-contracts', () => {
       DIAGNOSTICS_CONTRACTS.getSnapshot,
       AUTHZ_CONTRACTS.grantRecordAccess,
       NOTICE_CONTRACTS.markAllRead,
+      WORKBENCH_CONTRACTS.ack,
+      WORKBENCH_CONTRACTS.reportLiveState,
+      WORKBENCH_CONTRACTS.catalog,
+      WORKBENCH_CONTRACTS.get,
+      WORKBENCH_CONTRACTS.create,
     ]) {
       assert.equal(Object.isFrozen(c), true)
     }
+
+    assert.equal(
+      safeParse(WORKBENCH_CONTRACTS.ack.body!, {
+        commandId: 'cmd-1',
+        ok: true,
+        windowId: 'database:/pages::1',
+        paneId: 'leaf-root',
+      }).ok,
+      true,
+    )
+    assert.equal(
+      safeParse(WORKBENCH_CONTRACTS.create.body!, {
+        name: 'Coding',
+        kind: 'coding',
+      }).ok,
+      true,
+    )
+    assert.equal(
+      safeParse(WORKBENCH_CONTRACTS.create.body!, {
+        name: 'Bad',
+        kind: 'nonexistent',
+      }).ok,
+      false,
+    )
 
     assert.equal(
       safeParse(AUTHZ_CONTRACTS.createAccessRequest.body!, {

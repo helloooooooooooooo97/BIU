@@ -1,17 +1,30 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import {
+  BookmarkSquareIcon,
+  CheckIcon,
   ChevronDoubleRightIcon,
+  ChevronDownIcon,
   LinkIcon,
   LinkSlashIcon,
+  PencilIcon,
+  PlusIcon,
+  TrashIcon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
+import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { useI18n } from '@biu/public-i18n/react'
 import { SidebarMascot, type AgentActivityState, type resolveSessionMascot } from '@biu/public-mascot'
+import { WORKBENCH_KINDS, WORKBENCH_PRESETS, type WorkbenchKind } from '@biu/types/workbench'
 import { chromeIcon } from '../chrome-icon.ts'
 import type { SplitDirection, SplitLeafNode } from '../workbench-split-tree.ts'
 import { WorkbenchPaneMoreMenu } from '../workbench-split-view.tsx'
 import { WorkbenchPaneMenuSlot } from '../workbench-stage-pane.tsx'
-import type { InspectorFollowMode } from '../workbench-store.ts'
+import {
+  DEFAULT_CUSTOM_WORKBENCH_ID,
+  type CustomWorkbench,
+  type InspectorFollowMode,
+} from '../workbench-store.ts'
 
 export type WorkbenchTopLeftControlsProps = {
   leftHidden: boolean
@@ -23,7 +36,354 @@ export type WorkbenchTopLeftControlsProps = {
   sessionStatus?: AgentActivityState
   sessionBusy: boolean
   activeCustomWorkbenchName?: string
+  activeWorkbenchId?: string
+  workbenches?: CustomWorkbench[]
   onToggleInspectorMode: () => void
+  onSelectFollowMode?: () => void
+  onSelectWorkbench?: (id: string) => void
+  onCreateWorkbench?: (kind: WorkbenchKind, name?: string) => void
+  onSaveCurrentAsWorkbench?: (name: string) => void
+  onRenameWorkbench?: (id: string, name: string) => void
+  onDeleteWorkbench?: (id: string) => void
+}
+
+type SwitcherSubPanel = 'none' | 'create' | 'save'
+
+function WorkbenchSwitcherMenu({
+  anchor,
+  inspectorMode,
+  activeWorkbenchId,
+  workbenches,
+  onClose,
+  onSelectFollowMode,
+  onSelectWorkbench,
+  onCreateWorkbench,
+  onSaveCurrentAsWorkbench,
+  onRenameWorkbench,
+  onDeleteWorkbench,
+}: {
+  anchor: { left: number; top: number }
+  inspectorMode: InspectorFollowMode
+  activeWorkbenchId: string
+  workbenches: CustomWorkbench[]
+  onClose: () => void
+  onSelectFollowMode: () => void
+  onSelectWorkbench: (id: string) => void
+  onCreateWorkbench: (kind: WorkbenchKind, name?: string) => void
+  onSaveCurrentAsWorkbench: (name: string) => void
+  onRenameWorkbench: (id: string, name: string) => void
+  onDeleteWorkbench: (id: string) => void
+}) {
+  const { t } = useI18n('shell')
+  const menuRef = useRef<HTMLDivElement>(null)
+  const [subPanel, setSubPanel] = useState<SwitcherSubPanel>('none')
+  const [newName, setNewName] = useState('')
+  const [saveName, setSaveName] = useState('')
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editingDraft, setEditingDraft] = useState('')
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (menuRef.current?.contains(target)) return
+      const el = target instanceof Element ? target : target.parentElement
+      if (el?.closest('[data-testid="workbench-switcher-trigger"]')) return
+      onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (editingId) {
+          setEditingId(null)
+          return
+        }
+        if (subPanel !== 'none') {
+          setSubPanel('none')
+          return
+        }
+        onClose()
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [editingId, onClose, subPanel])
+
+  const commitRename = (id: string) => {
+    const trimmed = editingDraft.trim()
+    setEditingId(null)
+    if (trimmed) onRenameWorkbench(id, trimmed)
+  }
+
+  const handleSaveCurrent = () => {
+    const trimmed = saveName.trim()
+    if (!trimmed) return
+    onSaveCurrentAsWorkbench(trimmed)
+    setSaveName('')
+    setSubPanel('none')
+    onClose()
+  }
+
+  const handleCreatePreset = (kind: WorkbenchKind) => {
+    const customName = newName.trim()
+    onCreateWorkbench(kind, customName || t(`workbench.switcher.preset.${kind}`))
+    setNewName('')
+    setSubPanel('none')
+    onClose()
+  }
+
+  const portalTarget = overlayPortalRoot() ?? (typeof document !== 'undefined' ? document.body : null)
+  if (!portalTarget) return null
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      role="dialog"
+      aria-label={t('workbench.switcher.popoverAria')}
+      className="workbench-switcher-popover"
+      data-testid="workbench-switcher-popover"
+      style={{
+        left: `${Math.max(8, anchor.left)}px`,
+        top: `${Math.max(8, anchor.top)}px`,
+        zIndex: overlayZ(340),
+      }}
+      onClick={(event) => event.stopPropagation()}
+    >
+      <button
+        type="button"
+        className={`workbench-switcher-row${inspectorMode === 'follow' ? ' is-active' : ''}`}
+        data-testid="workbench-switcher-follow"
+        onClick={() => {
+          onSelectFollowMode()
+          onClose()
+        }}
+      >
+        <span className="workbench-switcher-row-icon" aria-hidden>
+          <LinkIcon className="size-3.5" />
+        </span>
+        <span className="workbench-switcher-row-body">
+          <span className="workbench-switcher-row-name">{t('workbench.switcher.followAgent')}</span>
+          <span className="workbench-switcher-row-desc">{t('workbench.switcher.followDesc')}</span>
+        </span>
+        {inspectorMode === 'follow' ? <CheckIcon aria-hidden className="size-3.5 shrink-0" /> : null}
+      </button>
+
+      <div className="workbench-switcher-sep" />
+      <div className="workbench-switcher-section-label">{t('workbench.switcher.customSection')}</div>
+
+      <div className="workbench-switcher-list" data-testid="workbench-switcher-list">
+        {workbenches.map((wb) => {
+          const isActive = inspectorMode === 'independent' && activeWorkbenchId === wb.id
+          const canDelete = wb.id !== DEFAULT_CUSTOM_WORKBENCH_ID && workbenches.length > 1
+          const isEditing = editingId === wb.id
+          const iconText = wb.icon || WORKBENCH_PRESETS[wb.kind]?.icon || '🏠'
+
+          if (isEditing) {
+            return (
+              <div key={wb.id} className="workbench-switcher-row is-editing">
+                <span className="workbench-switcher-row-icon" aria-hidden>
+                  {iconText}
+                </span>
+                <input
+                  type="text"
+                  autoFocus
+                  className="workbench-switcher-inline-input"
+                  data-testid="workbench-switcher-rename-input"
+                  placeholder={t('workbench.switcher.renamePlaceholder')}
+                  value={editingDraft}
+                  onChange={(event) => setEditingDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    event.stopPropagation()
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      commitRename(wb.id)
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault()
+                      setEditingId(null)
+                    }
+                  }}
+                  onBlur={() => commitRename(wb.id)}
+                />
+              </div>
+            )
+          }
+
+          return (
+            <div
+              key={wb.id}
+              className={`workbench-switcher-item-wrap${isActive ? ' is-active' : ''}`}
+              data-testid={`workbench-switcher-item-${wb.id}`}
+            >
+              <button
+                type="button"
+                className="workbench-switcher-item-main"
+                onClick={() => {
+                  onSelectWorkbench(wb.id)
+                  onClose()
+                }}
+              >
+                <span className="workbench-switcher-row-icon" aria-hidden>
+                  {iconText}
+                </span>
+                <span className="workbench-switcher-row-name">{wb.name}</span>
+                {isActive ? <CheckIcon aria-hidden className="size-3.5 shrink-0" /> : null}
+              </button>
+              <span className="workbench-switcher-item-actions">
+                <button
+                  type="button"
+                  className="workbench-switcher-icon-btn"
+                  title={t('workbench.switcher.rename')}
+                  aria-label={t('workbench.switcher.rename')}
+                  data-testid={`workbench-switcher-rename-${wb.id}`}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    setEditingId(wb.id)
+                    setEditingDraft(wb.name)
+                  }}
+                >
+                  <PencilIcon aria-hidden className="size-3" />
+                </button>
+                {canDelete ? (
+                  <button
+                    type="button"
+                    className="workbench-switcher-icon-btn is-danger"
+                    title={t('workbench.switcher.delete')}
+                    aria-label={t('workbench.switcher.delete')}
+                    data-testid={`workbench-switcher-delete-${wb.id}`}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onDeleteWorkbench(wb.id)
+                    }}
+                  >
+                    <TrashIcon aria-hidden className="size-3" />
+                  </button>
+                ) : null}
+              </span>
+            </div>
+          )
+        })}
+      </div>
+
+      <div className="workbench-switcher-sep" />
+
+      {subPanel === 'create' ? (
+        <div className="workbench-switcher-subpanel" data-testid="workbench-switcher-create-panel">
+          <div className="workbench-switcher-subpanel-head">
+            <span>{t('workbench.switcher.choosePreset')}</span>
+            <button
+              type="button"
+              className="workbench-switcher-icon-btn"
+              aria-label={t('workbench.switcher.cancel')}
+              onClick={() => setSubPanel('none')}
+            >
+              <XMarkIcon aria-hidden className="size-3.5" />
+            </button>
+          </div>
+          <input
+            type="text"
+            className="workbench-switcher-inline-input"
+            data-testid="workbench-switcher-create-name"
+            placeholder={t('workbench.switcher.createPlaceholder')}
+            value={newName}
+            onChange={(event) => setNewName(event.target.value)}
+            onKeyDown={(event) => event.stopPropagation()}
+          />
+          <div className="workbench-switcher-preset-grid">
+            {WORKBENCH_KINDS.map((kind) => {
+              const preset = WORKBENCH_PRESETS[kind]
+              return (
+                <button
+                  key={kind}
+                  type="button"
+                  className="workbench-switcher-preset-btn"
+                  data-testid={`workbench-preset-${kind}`}
+                  onClick={() => handleCreatePreset(kind)}
+                >
+                  <span aria-hidden>{preset.icon}</span>
+                  <span>{t(`workbench.switcher.preset.${kind}`)}</span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      ) : subPanel === 'save' ? (
+        <div className="workbench-switcher-subpanel" data-testid="workbench-switcher-save-panel">
+          <input
+            type="text"
+            autoFocus
+            className="workbench-switcher-inline-input"
+            data-testid="workbench-switcher-save-input"
+            placeholder={t('workbench.switcher.savePlaceholder')}
+            value={saveName}
+            onChange={(event) => setSaveName(event.target.value)}
+            onKeyDown={(event) => {
+              event.stopPropagation()
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                handleSaveCurrent()
+              } else if (event.key === 'Escape') {
+                event.preventDefault()
+                setSubPanel('none')
+              }
+            }}
+          />
+          <div className="workbench-switcher-subpanel-actions">
+            <button
+              type="button"
+              className="workbench-switcher-action-btn"
+              onClick={() => setSubPanel('none')}
+            >
+              {t('workbench.switcher.cancel')}
+            </button>
+            <button
+              type="button"
+              className="workbench-switcher-action-btn is-primary"
+              data-testid="workbench-switcher-save-confirm"
+              disabled={!saveName.trim()}
+              onClick={handleSaveCurrent}
+            >
+              {t('workbench.switcher.saveConfirm')}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="workbench-switcher-footer">
+          <button
+            type="button"
+            className="workbench-switcher-row"
+            data-testid="workbench-switcher-new"
+            onClick={() => {
+              setNewName('')
+              setSubPanel('create')
+            }}
+          >
+            <span className="workbench-switcher-row-icon" aria-hidden>
+              <PlusIcon className="size-3.5" />
+            </span>
+            <span className="workbench-switcher-row-name">{t('workbench.switcher.newWorkbench')}</span>
+          </button>
+          <button
+            type="button"
+            className="workbench-switcher-row"
+            data-testid="workbench-switcher-save-current"
+            onClick={() => {
+              setSaveName('')
+              setSubPanel('save')
+            }}
+          >
+            <span className="workbench-switcher-row-icon" aria-hidden>
+              <BookmarkSquareIcon className="size-3.5" />
+            </span>
+            <span className="workbench-switcher-row-name">{t('workbench.switcher.saveCurrent')}</span>
+          </button>
+        </div>
+      )}
+    </div>,
+    portalTarget,
+  )
 }
 
 export function WorkbenchTopLeftControls({
@@ -36,9 +396,27 @@ export function WorkbenchTopLeftControls({
   sessionStatus,
   sessionBusy,
   activeCustomWorkbenchName,
+  activeWorkbenchId = DEFAULT_CUSTOM_WORKBENCH_ID,
+  workbenches = [],
   onToggleInspectorMode,
+  onSelectFollowMode,
+  onSelectWorkbench,
+  onCreateWorkbench,
+  onSaveCurrentAsWorkbench,
+  onRenameWorkbench,
+  onDeleteWorkbench,
 }: WorkbenchTopLeftControlsProps) {
   const { t } = useI18n('shell')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [anchor, setAnchor] = useState<{ left: number; top: number }>({ left: 12, top: 44 })
+  const activeWb = workbenches.find((item) => item.id === activeWorkbenchId)
+  const activeIcon = activeWb?.icon || (activeWb ? WORKBENCH_PRESETS[activeWb.kind]?.icon : undefined)
+  const switcherLabel =
+    inspectorMode === 'follow'
+      ? t('workbench.switcher.followAgent')
+      : activeCustomWorkbenchName || activeWb?.name || t('workbench.tabs.home')
+  const showSwitcher = Boolean(onSelectWorkbench && onCreateWorkbench && onSaveCurrentAsWorkbench)
+
   return (
     <>
       {leftHidden && onExpandSidebar ? (
@@ -53,38 +431,85 @@ export function WorkbenchTopLeftControls({
           <ChevronDoubleRightIcon {...chromeIcon} />
         </button>
       ) : null}
-      <button
-        type="button"
-        className="chat-view-header-expand shrink-0"
-        title={
-          inspectorMode === 'follow'
-            ? t('workbench.mode.followTitle', { session: sessionLabel || t('workbench.mode.currentAgent') })
-            : t('workbench.mode.independentTitle', { name: activeCustomWorkbenchName || t('workbench.tabs.home') })
-        }
-        aria-label={inspectorMode === 'follow' ? t('workbench.mode.followAria') : t('workbench.mode.independentAria')}
-        aria-pressed={inspectorMode === 'independent'}
-        data-testid="inspector-mode-toggle"
-        data-mode={inspectorMode}
-        onClick={onToggleInspectorMode}
-      >
-        {inspectorMode === 'follow' ? (
-          agentId && sessionIdentity ? (
-            <SidebarMascot
-              size={22}
-              agentId={agentId}
-              identity={sessionIdentity}
-              status={sessionStatus}
-              busy={sessionBusy}
-              animate={false}
-              title=""
-            />
+      <div className="workbench-switcher-group shrink-0">
+        <button
+          type="button"
+          className="chat-view-header-expand shrink-0"
+          title={
+            inspectorMode === 'follow'
+              ? t('workbench.mode.followTitle', { session: sessionLabel || t('workbench.mode.currentAgent') })
+              : t('workbench.mode.independentTitle', { name: activeCustomWorkbenchName || t('workbench.tabs.home') })
+          }
+          aria-label={inspectorMode === 'follow' ? t('workbench.mode.followAria') : t('workbench.mode.independentAria')}
+          aria-pressed={inspectorMode === 'independent'}
+          data-testid="inspector-mode-toggle"
+          data-mode={inspectorMode}
+          onClick={onToggleInspectorMode}
+        >
+          {inspectorMode === 'follow' ? (
+            agentId && sessionIdentity ? (
+              <SidebarMascot
+                size={22}
+                agentId={agentId}
+                identity={sessionIdentity}
+                status={sessionStatus}
+                busy={sessionBusy}
+                animate={false}
+                title=""
+              />
+            ) : (
+              <LinkIcon {...chromeIcon} />
+            )
           ) : (
-            <LinkIcon {...chromeIcon} />
-          )
-        ) : (
-          <LinkSlashIcon {...chromeIcon} />
-        )}
-      </button>
+            <LinkSlashIcon {...chromeIcon} />
+          )}
+        </button>
+        {showSwitcher ? (
+          <button
+            type="button"
+            className={`workbench-switcher-pill${menuOpen ? ' is-open' : ''}`}
+            aria-label={t('workbench.switcher.aria')}
+            aria-expanded={menuOpen}
+            aria-haspopup="dialog"
+            data-testid="workbench-switcher-trigger"
+            data-mode={inspectorMode}
+            data-workbench-id={inspectorMode === 'independent' ? activeWorkbenchId : 'follow'}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (menuOpen) {
+                setMenuOpen(false)
+                return
+              }
+              const rect = event.currentTarget.getBoundingClientRect()
+              setAnchor({ left: rect.left, top: rect.bottom + 6 })
+              setMenuOpen(true)
+            }}
+          >
+            {inspectorMode === 'independent' && activeIcon ? (
+              <span className="workbench-switcher-pill-icon" aria-hidden>
+                {activeIcon}
+              </span>
+            ) : null}
+            <span className="workbench-switcher-pill-label">{switcherLabel}</span>
+            <ChevronDownIcon aria-hidden className="size-3 shrink-0 opacity-70" />
+          </button>
+        ) : null}
+      </div>
+      {showSwitcher && menuOpen ? (
+        <WorkbenchSwitcherMenu
+          anchor={anchor}
+          inspectorMode={inspectorMode}
+          activeWorkbenchId={activeWorkbenchId}
+          workbenches={workbenches}
+          onClose={() => setMenuOpen(false)}
+          onSelectFollowMode={() => onSelectFollowMode?.()}
+          onSelectWorkbench={(id) => onSelectWorkbench?.(id)}
+          onCreateWorkbench={(kind, name) => onCreateWorkbench?.(kind, name)}
+          onSaveCurrentAsWorkbench={(name) => onSaveCurrentAsWorkbench?.(name)}
+          onRenameWorkbench={(id, name) => onRenameWorkbench?.(id, name)}
+          onDeleteWorkbench={(id) => onDeleteWorkbench?.(id)}
+        />
+      ) : null}
     </>
   )
 }

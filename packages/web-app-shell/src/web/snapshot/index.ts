@@ -19,6 +19,7 @@ import {
   seedSnapshotFetch,
   snapshotRequestHeaders,
 } from './snapshot-seed.ts'
+import { handleIncomingWorkbenchWsMessage } from '../workbench-command-executor.ts'
 
 export { resetSnapshotSeed, seedSnapshotFetch }
 
@@ -660,6 +661,9 @@ export class SnapshotService extends Service {
               | undefined
             view?.setInbox(detail.inbox, agentId)
           }
+        }
+        if (parsed.type === 'workbench') {
+          handleIncomingWorkbenchWsMessage(parsed.payload)
         }
         // 通用总线：把消息转发给外部通过 onMessage 注册的处理器
         this.dispatch(parsed.type, parsed.payload)

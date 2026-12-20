@@ -511,22 +511,40 @@ export function requestInspectorAction(action: string) {
 }
 export type InspectorTabEventDetail = {
   tabId: string
-  split?: 'right'
+  split?: 'right' | 'left' | 'top' | 'bottom'
+  ratio?: number
+  focus?: boolean
+  pin?: boolean
   sourcePaneId?: string
+}
+
+function parseSplitSide(raw: unknown): InspectorTabEventDetail['split'] {
+  if (raw === 'right' || raw === 'left' || raw === 'top' || raw === 'bottom') return raw
+  if (raw === 'up') return 'top'
+  if (raw === 'down') return 'bottom'
+  return undefined
 }
 
 export function inspectorTabDetailFromEvent(event: Event): InspectorTabEventDetail | undefined {
   const detail = (event as CustomEvent).detail
   if (typeof detail === 'string' && detail) return { tabId: detail }
   if (detail && typeof detail === 'object' && typeof (detail as { tabId?: unknown }).tabId === 'string') {
-    const tabId = (detail as { tabId: string }).tabId
+    const rec = detail as Record<string, unknown>
+    const tabId = String(rec.tabId)
     if (!tabId) return undefined
-    const split = (detail as { split?: unknown }).split === 'right' ? 'right' : undefined
-    const rawSource = (detail as { sourcePaneId?: unknown }).sourcePaneId
+    const split = parseSplitSide(rec.split)
+    const rawSource = rec.sourcePaneId
     const sourcePaneId = typeof rawSource === 'string' && rawSource ? rawSource : undefined
+    const rawRatio = rec.ratio
+    const ratio = typeof rawRatio === 'number' && Number.isFinite(rawRatio) ? rawRatio : undefined
+    const focus = typeof rec.focus === 'boolean' ? rec.focus : undefined
+    const pin = typeof rec.pin === 'boolean' ? rec.pin : undefined
     return {
       tabId,
       ...(split ? { split } : {}),
+      ...(ratio !== undefined ? { ratio } : {}),
+      ...(focus !== undefined ? { focus } : {}),
+      ...(pin !== undefined ? { pin } : {}),
       ...(sourcePaneId ? { sourcePaneId } : {}),
     }
   }

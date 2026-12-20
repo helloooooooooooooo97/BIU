@@ -74,3 +74,33 @@ test('formatLiveUiContext renders English labels when locale is en-US', () => {
   assert.match(text, /- Caret: line 3, offset 5/)
   assert.doesNotMatch(text, /当前界面|主代理|路由|右侧栏|焦点记录|光标/)
 })
+
+test('sanitizeLiveUiContext and formatLiveUiContext preserve workbench fields and omit clientId from prompt text', () => {
+  const sanitized = sanitizeLiveUiContext({
+    clientId: 'tab-uuid-1',
+    workbenchMode: 'independent',
+    workbenchId: 'coding',
+    workbenchOpen: true,
+    workbenchSummary: '2 panes: [left* active="/pages/p1"] | [right active="terminal"]',
+  })
+  assert.deepEqual(sanitized, {
+    clientId: 'tab-uuid-1',
+    workbenchMode: 'independent',
+    workbenchId: 'coding',
+    workbenchOpen: true,
+    workbenchSummary: '2 panes: [left* active="/pages/p1"] | [right active="terminal"]',
+  })
+
+  // clientId alone produces empty formatted text
+  assert.equal(formatLiveUiContext({ clientId: 'tab-uuid-1' }), '')
+
+  const zhText = formatLiveUiContext(sanitized)
+  assert.match(zhText, /- 工作台：独立模式 id=coding 已展开/)
+  assert.match(zhText, /- 工作台布局：2 panes: \[left\* active="\/pages\/p1"\] \| \[right active="terminal"\]/)
+  assert.doesNotMatch(zhText, /tab-uuid-1/)
+
+  const enText = formatLiveUiContext(sanitized, 'en-US')
+  assert.match(enText, /- Workbench: independent id=coding open/)
+  assert.match(enText, /- Workbench layout: 2 panes: \[left\* active="\/pages\/p1"\] \| \[right active="terminal"\]/)
+  assert.doesNotMatch(enText, /tab-uuid-1/)
+})

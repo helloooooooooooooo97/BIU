@@ -1003,6 +1003,41 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       return
     }
     const liveContext = sanitizeLiveUiContext(payload.liveContext)
+    if (liveContext && (liveContext.clientId || liveContext.workbenchMode || liveContext.workbenchId)) {
+      const workbench =
+        typeof ctx.get === 'function'
+          ? (ctx.get('workbench' as never) as
+              | {
+                  recordAgentClientContext?: (input: {
+                    agentId: string
+                    clientId?: string
+                    workspaceId?: string
+                    accountId?: string
+                    workbenchMode?: 'follow' | 'independent'
+                    workbenchId?: string
+                    workbenchOpen?: boolean
+                  }) => void
+                }
+              | undefined)
+          : undefined
+      if (workbench?.recordAgentClientContext) {
+        const accountId = currentAccountId().trim() || undefined
+        const accountStore = getAccountPort(ctx)?.store
+        const workspaceId =
+          currentRequestWorkspaceId().trim() ||
+          (await accountStore?.activeWorkspaceIdAsync?.())?.trim() ||
+          undefined
+        workbench.recordAgentClientContext({
+          agentId: route.params.id,
+          ...(liveContext.clientId ? { clientId: liveContext.clientId } : {}),
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(accountId ? { accountId } : {}),
+          ...(liveContext.workbenchMode ? { workbenchMode: liveContext.workbenchMode } : {}),
+          ...(liveContext.workbenchId ? { workbenchId: liveContext.workbenchId } : {}),
+          ...(liveContext.workbenchOpen !== undefined ? { workbenchOpen: liveContext.workbenchOpen } : {}),
+        })
+      }
+    }
     const requestLocale = resolveRoutePromptLocale(route.req?.headers, payload.locale)
     const extraTools = Array.isArray(payload.extraTools)
       ? [...new Set(payload.extraTools.map((name) => String(name).trim()).filter(Boolean))]

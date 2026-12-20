@@ -342,9 +342,12 @@ export function useWorkbenchActions({
     (branchId: string, ratio: number) => {
       const nextTree = layoutStore.getState().setSplitRatio(branchId, ratio)
       if (!nextTree) return
-      writeStoredSplitTree(contextKeyRef.current, nextTree)
+      layoutStore.getState().commitTree(nextTree, layoutStore.getState().focusedLeafId, {
+        emitOpened: false,
+        persist: true,
+      })
     },
-    [contextKeyRef, layoutStore],
+    [layoutStore],
   )
 
   const handleSplitResizeStart = useCallback(() => {
@@ -367,7 +370,10 @@ export function useWorkbenchActions({
         nextTree = setSplitRatio(nextTree, branchId, ratio)
         liveSplitTreeRef.current = nextTree
       }
-      layoutStore.setState({ splitTree: nextTree })
+      layoutStore.getState().commitTree(nextTree, layoutStore.getState().focusedLeafId, {
+        emitOpened: false,
+        persist: true,
+      })
       writeStoredSplitTree(contextKeyRef.current, nextTree)
       emitAppEvent('biu:split-resize-end')
     },
@@ -408,6 +414,7 @@ export function useWorkbenchActions({
     closeTabsToRightInLeaf,
     closeSplitLeaf,
     duplicateTabInLeaf,
+    notifyClosedTabs,
     handleSplitRatioChange,
     handleSplitResizeStart,
     handleSplitRatioLive,

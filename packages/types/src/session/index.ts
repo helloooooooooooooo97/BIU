@@ -1,4 +1,11 @@
 import { nameFromSessionMascot } from './session-mascot-name.ts'
+import {
+  findLeaf,
+  listLeaves,
+  normalizeSplitTree,
+  sanitizeSplitTree,
+  type SplitNode,
+} from '../workbench/split-tree.ts'
 export {
   isAutoSessionMascotName,
   localizeSessionMascotTitle,
@@ -368,13 +375,31 @@ export type SessionInspectorBind = {
   opened?: string[]
   pinned?: string[]
   dbPaths?: Record<string, string>
+  /** V2 新增：完整分屏树与焦点窗格，缺失时按单叶节点回退，100% 兼容旧数据 */
+  splitTree?: SplitNode
+  focusedLeafId?: string
+  /** V2 新增：非 database 窗口的轻量扩展元信息（如 terminalId / plugin params） */
+  windowMeta?: Record<string, Record<string, unknown>>
 }
 
 const INSPECTOR_OPENED_MAX = 24
 const INSPECTOR_DB_PATHS_MAX = 32
+const INSPECTOR_WINDOW_META_MAX = 32
 
 function isInspectorDbPath(value: string) {
   return value === '/database' || value.startsWith('/database/')
+}
+
+function normalizeInspectorWindowMeta(raw: unknown): Record<string, Record<string, unknown>> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, Record<string, unknown>> = {}
+  for (const [windowId, meta] of Object.entries(raw as Record<string, unknown>)) {
+    const id = String(windowId).trim().slice(0, 160)
+    if (!id || !meta || typeof meta !== 'object' || Array.isArray(meta)) continue
+    out[id] = { ...(meta as Record<string, unknown>) }
+    if (Object.keys(out).length >= INSPECTOR_WINDOW_META_MAX) break
+  }
+  return out
 }
 
 export function normalizeInspectorBind(value: unknown): SessionInspectorBind | undefined {
@@ -400,6 +425,22 @@ export function normalizeInspectorBind(value: unknown): SessionInspectorBind | u
     }
     next.dbPaths = dbPaths
   }
+  if (raw.splitTree && typeof raw.splitTree === 'object' && !Array.isArray(raw.splitTree)) {
+    if (next.opened) {
+      next.splitTree = normalizeSplitTree(raw.splitTree, next.opened, next.tab ?? '')
+    } else {
+      const sanitized = sanitizeSplitTree(raw.splitTree, INSPECTOR_OPENED_MAX)
+      if (sanitized) next.splitTree = sanitized
+    }
+  }
+  if (typeof raw.focusedLeafId === 'string' && raw.focusedLeafId.trim()) {
+    const candidate = raw.focusedLeafId.trim().slice(0, 80)
+    next.focusedLeafId = next.splitTree
+      ? (findLeaf(next.splitTree, candidate)?.id ?? listLeaves(next.splitTree)[0]?.id ?? candidate)
+      : candidate
+  }
+  const windowMeta = normalizeInspectorWindowMeta(raw.windowMeta)
+  if (windowMeta) next.windowMeta = windowMeta
   return Object.keys(next).length ? next : undefined
 }
 
@@ -468,6 +509,17 @@ export function mergeInspectorBind(
   if (Array.isArray(base?.opened)) next.opened = [...base.opened]
   if (Array.isArray(base?.pinned)) next.pinned = [...base.pinned]
   if (base?.dbPaths) next.dbPaths = { ...base.dbPaths }
+  if (base?.splitTree) next.splitTree = base.splitTree
+  if (typeof base?.focusedLeafId === 'string' && base.focusedLeafId.trim()) {
+    next.focusedLeafId = base.focusedLeafId.trim().slice(0, 80)
+  }
+  if (base?.windowMeta) {
+    const cloned: Record<string, Record<string, unknown>> = {}
+    for (const [k, v] of Object.entries(base.windowMeta)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) cloned[k] = { ...v }
+    }
+    next.windowMeta = cloned
+  }
   if (typeof patch.tab === 'string') next.tab = patch.tab.trim().slice(0, 160)
   if (Array.isArray(patch.opened)) {
     next.opened = [...new Set(patch.opened.map((item) => String(item).trim()).filter(Boolean))].slice(0, INSPECTOR_OPENED_MAX)
@@ -482,6 +534,30 @@ export function mergeInspectorBind(
     const dbPaths = normalizeInspectorBind({ dbPaths: patch.dbPaths })?.dbPaths
     if (dbPaths) next.dbPaths = dbPaths
     else delete next.dbPaths
+  }
+  if ('splitTree' in patch) {
+    if ((patch.splitTree as unknown) === null) {
+      delete next.splitTree
+    } else if (patch.splitTree) {
+      const sanitized = sanitizeSplitTree(patch.splitTree, INSPECTOR_OPENED_MAX)
+      if (sanitized) next.splitTree = sanitized
+    }
+  }
+  if (next.splitTree && next.opened && (Array.isArray(patch.opened) || patch.splitTree !== undefined)) {
+    next.splitTree = normalizeSplitTree(next.splitTree, next.opened, next.tab ?? '')
+  }
+  if (typeof patch.focusedLeafId === 'string') {
+    const clean = patch.focusedLeafId.trim().slice(0, 80)
+    if (clean) next.focusedLeafId = clean
+    else delete next.focusedLeafId
+  }
+  if (next.splitTree && next.focusedLeafId) {
+    next.focusedLeafId = findLeaf(next.splitTree, next.focusedLeafId)?.id ?? listLeaves(next.splitTree)[0]?.id
+  }
+  if (patch.windowMeta) {
+    const windowMeta = normalizeInspectorWindowMeta(patch.windowMeta)
+    if (windowMeta) next.windowMeta = windowMeta
+    else delete next.windowMeta
   }
   return Object.keys(next).length ? next : undefined
 }

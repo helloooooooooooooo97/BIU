@@ -134,6 +134,13 @@ export {
   useSessionViewValue,
   type BoundSessionViewHook,
 } from './session-view/hooks.ts'
+export {
+  captureLiveUiContext,
+  getWorkbenchClientId,
+  registerWorkbenchLiveContextProvider,
+  resetWorkbenchClientIdForTests,
+  type WorkbenchLiveContextSnapshot,
+} from './live-ui-context.ts'
 
 export const name = 'session-view'
 export const inject = [] as const

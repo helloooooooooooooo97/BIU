@@ -20,7 +20,13 @@ import {
 import {
   INDEPENDENT_INSPECTOR_BIND_KEY,
   INSPECTOR_MODE_STORAGE_KEY,
+  createCustomWorkbench,
+  deleteCustomWorkbench,
   readInspectorMode,
+  renameCustomWorkbench,
+  saveCurrentAsWorkbench,
+  selectCustomWorkbench,
+  setWorkbenchMode,
   useWorkbenchState,
   writeInspectorMode,
   type InspectorFollowMode,
@@ -30,6 +36,7 @@ import { useWorkbenchSessionViewData } from './workbench/layout-hydration.ts'
 import type { WorkbenchProps } from './workbench/types.ts'
 import { useWorkbenchActions } from './workbench/use-workbench-actions.ts'
 import { useWorkbenchDisplayState, useWorkbenchExtraTabs } from './workbench/use-workbench-catalog.ts'
+import { useWorkbenchLiveSync } from './workbench/use-workbench-live-sync.ts'
 import { useWorkbenchPersistence } from './workbench/use-workbench-persistence.ts'
 import { useWorkbenchUrlAndEvents } from './workbench/use-workbench-url-and-events.ts'
 import { WorkbenchLeafHeader, WorkbenchTopLeftControls } from './workbench/workbench-top-controls.tsx'
@@ -97,6 +104,7 @@ export const Workbench = memo(function Workbench({
   const {
     layoutStore,
     splitTree,
+    focusedLeafId,
     pinned,
     focusedLeaf,
     opened,
@@ -104,6 +112,7 @@ export const Workbench = memo(function Workbench({
     workbenchSwitchTick,
     dbPathRev,
     refs,
+    captureBind,
     handleCommit,
     focusLeaf,
     toggleInspectorMode,
@@ -171,6 +180,7 @@ export const Workbench = memo(function Workbench({
     closeTabsToRightInLeaf,
     closeSplitLeaf,
     duplicateTabInLeaf,
+    notifyClosedTabs,
     handleSplitRatioChange,
     handleSplitResizeStart,
     handleSplitRatioLive,
@@ -187,6 +197,23 @@ export const Workbench = memo(function Workbench({
     sessionView,
     pinnedRef: refs.pinnedRef,
     contextKeyRef: refs.contextKeyRef,
+  })
+
+  useWorkbenchLiveSync({
+    open,
+    inspectorMode,
+    activeWorkbenchId,
+    agentId,
+    sessionLabel,
+    splitTree,
+    focusedLeafId,
+    pinned,
+    dbPathRev,
+    allowedTabs,
+    headerTabById,
+    layoutStore,
+    captureBind,
+    onCloseTabs: (removed) => notifyClosedTabs(removed, true),
   })
 
   const splitActive = isSplitTree(splitTree)
@@ -212,7 +239,26 @@ export const Workbench = memo(function Workbench({
       sessionStatus={sessionStatus}
       sessionBusy={sessionBusy}
       activeCustomWorkbenchName={activeCustomWorkbench?.name}
+      activeWorkbenchId={activeWorkbenchId}
+      workbenches={workbenchState.workbenches}
       onToggleInspectorMode={toggleInspectorMode}
+      onSelectFollowMode={() => {
+        if (inspectorMode === 'independent') toggleInspectorMode()
+        else setWorkbenchMode('follow')
+      }}
+      onSelectWorkbench={(id) => selectCustomWorkbench(id)}
+      onCreateWorkbench={(kind, name) => {
+        createCustomWorkbench({ kind, name: name || kind, switchTo: true })
+      }}
+      onSaveCurrentAsWorkbench={(name) => {
+        saveCurrentAsWorkbench({ name, bind: captureBind(), switchTo: true })
+      }}
+      onRenameWorkbench={(id, name) => {
+        renameCustomWorkbench(id, name)
+      }}
+      onDeleteWorkbench={(id) => {
+        deleteCustomWorkbench(id)
+      }}
     />
   )
 
