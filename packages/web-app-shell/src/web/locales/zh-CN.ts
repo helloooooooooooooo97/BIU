@@ -706,6 +706,7 @@ export const zhCN: Record<string, string> = {
   'workbench.switcher.createPlaceholder': '工作台名称（可选）',
   'workbench.switcher.choosePreset': '选择预设模板',
   'workbench.switcher.rename': '重命名工作台',
+  'workbench.switcher.changeIcon': '更改工作台图标',
   'workbench.switcher.delete': '删除工作台',
   'workbench.switcher.renamePlaceholder': '工作台名称',
   'workbench.switcher.preset.general': '通用',

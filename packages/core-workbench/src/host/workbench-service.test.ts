@@ -553,6 +553,15 @@ describe('core-workbench service, tools, collection, and HTTP routes', () => {
       expect(updated.workbench?.name).toBe('重命名工作台')
       expect(updated.workbench?.icon).toBe('🛠️')
 
+      // update_workbench preserves long SVG / image RecordIconView icon values without 32-char truncation
+      const longImageIcon = 'img:rounded:/api/db/file/hash/avatar-workbench-custom-icon-1234567890.png'
+      const updatedImg = (await tools.invoke('workbench_manage', {
+        action: 'update_workbench',
+        workbenchId: customId,
+        icon: longImageIcon,
+      })) as WorkbenchCommandResult
+      expect(updatedImg.workbench?.icon).toBe(longImageIcon)
+
       // switch_workbench & set_mode
       const switched = (await tools.invoke('workbench_manage', {
         action: 'switch_workbench',

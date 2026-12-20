@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { flushDeferredStorageWrites } from '@biu/web-client/client-storage'
 import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
 import type { SessionInspectorBind } from '@biu/types/session'
@@ -117,11 +117,13 @@ describe('Top-Bar Multi-Workbench Switcher UI, Persistence V2, and Server Sync',
 
     const { view } = renderWorkbenchFixture()
 
-    // Initial state: follow mode — redundant mode toggle removed, switcher pill shows current Agent mascot + name
+    // Initial state: follow mode — icon-only switcher trigger shows current Agent mascot without text label
     expect(view.queryByTestId('inspector-mode-toggle')).toBeNull()
     const trigger = view.getByTestId('workbench-switcher-trigger')
     expect(trigger.getAttribute('data-mode')).toBe('follow')
-    expect(trigger.textContent).toContain('研发助手')
+    expect(trigger.textContent?.trim()).toBe('')
+    expect(trigger.getAttribute('title')).toBe('研发助手')
+    expect(trigger.getAttribute('data-workbench-name')).toBe('研发助手')
     expect(trigger.querySelector('.sidebar-mascot')).toBeTruthy()
 
     // Open popover — first follow-mode item also displays current Agent mascot + name
@@ -148,7 +150,45 @@ describe('Top-Bar Multi-Workbench Switcher UI, Persistence V2, and Server Sync',
     expect(codingWb?.kind).toBe('coding')
     // Coding preset seeds a 2-pane split layout (/pages + terminal)
     expect(codingWb?.bind?.splitTree && isSplitTree(codingWb.bind.splitTree)).toBe(true)
-    expect(view.getByTestId('workbench-switcher-trigger').textContent).toContain('前端研发台')
+    const independentTrigger = view.getByTestId('workbench-switcher-trigger')
+    expect(independentTrigger.getAttribute('title')).toBe('前端研发台')
+    expect(independentTrigger.getAttribute('data-workbench-name')).toBe('前端研发台')
+    expect(independentTrigger.querySelector('.workbench-switcher-pill-label')).toBeNull()
+    expect(independentTrigger.textContent).not.toContain('前端研发台')
+    expect(independentTrigger.querySelector('.workbench-switcher-pill-icon')).toBeTruthy()
+
+    // 1b. Change workbench icon via RecordEmojiBoard (emoji + SVG icon + clear back to default)
+    fireEvent.click(independentTrigger)
+    fireEvent.click(view.getByTestId(`workbench-switcher-icon-${codingWb!.id}`))
+    await waitFor(() => {
+      expect(document.body.querySelector('.biu-icon-board')).toBeTruthy()
+    })
+    const rocketCell = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.biu-icon-board-cell')).find(
+      (btn) => btn.textContent?.includes('🚀'),
+    )
+    expect(rocketCell).toBeTruthy()
+    fireEvent.click(rocketCell!)
+    expect(getWorkbenchState().workbenches.find((w) => w.id === codingWb!.id)?.icon).toBe('🚀')
+    expect(view.getByTestId('workbench-switcher-trigger').textContent).toContain('🚀')
+    // Popover remains open after picking an icon so the user can continue managing workbenches
+    expect(view.getByTestId('workbench-switcher-popover')).toBeTruthy()
+
+    // Pick a colored SVG icon from the Icons tab and verify RecordIconView renders SVG in the icon-only trigger
+    fireEvent.click(view.getByTestId(`workbench-switcher-icon-${codingWb!.id}`))
+    await waitFor(() => {
+      expect(document.body.querySelector('.biu-icon-board')).toBeTruthy()
+    })
+    const boardTabs = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.biu-icon-board-tab'))
+    expect(boardTabs.length).toBeGreaterThanOrEqual(2)
+    fireEvent.click(boardTabs[1]!)
+    const firstSvgCell = document.body.querySelector<HTMLButtonElement>('.biu-icon-board-grid.is-icons .biu-icon-board-cell')
+    expect(firstSvgCell).toBeTruthy()
+    fireEvent.click(firstSvgCell!)
+    const updatedIcon = getWorkbenchState().workbenches.find((w) => w.id === codingWb!.id)?.icon ?? ''
+    expect(updatedIcon.startsWith('icon:')).toBe(true)
+    expect(view.getByTestId('workbench-switcher-trigger').querySelector('.workbench-switcher-pill-icon svg')).toBeTruthy()
+    // Close popover before next step
+    fireEvent.click(view.getByTestId('workbench-switcher-trigger'))
 
     // 2. Re-open popover and save current layout as another workbench
     fireEvent.click(view.getByTestId('workbench-switcher-trigger'))
