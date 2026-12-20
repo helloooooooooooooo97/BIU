@@ -80,7 +80,8 @@ export class StatusSpinner {
     const glyph = FRAMES[this.frame++ % FRAMES.length]
     const timing = `${this.label} (${formatElapsed(Date.now() - this.startedAt)})`
     const head = `${glyph} ${timing}`
-    const columns = Number((process.stdout as { columns?: number }).columns) || 100
+    const rawColumns = Number((this.out as { columns?: number }).columns)
+    const columns = Number.isFinite(rawColumns) && rawColumns > 0 ? Math.floor(rawColumns) : 100
     const room = Math.max(0, columns - head.length - 2)
     const detail = this.detail && room > 8 ? ` ${clipWidth(this.detail.replace(/\s+/g, ' ').trim(), room)}` : ''
     this.out.write(`${CLEAR_LINE}${this.pal.cyan(glyph)} ${this.pal.dim(`${timing}${detail}`)}`)
