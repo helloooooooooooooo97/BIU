@@ -357,3 +357,67 @@ test('SnapshotService ignores seeded fetch when workspace scope changed before b
     localStorage.removeItem('biu.workspaceId')
   }
 })
+
+test('WS approval frames dispatch once via onMessage with agentId intact and never call sessionView.upsertApproval directly', async () => {
+  resetWorkspaceEndpoint()
+  localStorage.setItem('biu.account.token', 'tok_approval')
+  localStorage.setItem('biu.workspaceId', 'ws_approval')
+
+  const originalFetch = globalThis.fetch
+  const originalWs = globalThis.WebSocket
+  const sockets: FakeSocket[] = []
+
+  class MockWebSocket extends FakeSocket {
+    constructor(url: string) {
+      super(url, sockets)
+    }
+  }
+
+  globalThis.fetch = (async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ seq: 1, plugins: [], collections: [] }),
+  }) as Response) as typeof fetch
+  globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket
+
+  const ctx = new Context()
+  const directUpsertCalls: unknown[] = []
+  ctx.provide('sessionView' as never)
+  ctx.set(
+    'sessionView' as never,
+    {
+      upsertApproval: (item: unknown) => {
+        directUpsertCalls.push(item)
+      },
+    } as never,
+  )
+  const fork = ctx.plugin(snapshot)
+  try {
+    await fork
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const svc = ctx.get('snapshot') as snapshot.SnapshotService
+    const busPayloads: unknown[] = []
+    const off = svc.onMessage('approval', (payload) => busPayloads.push(payload))
+
+    assert.equal(sockets.length, 1)
+    sockets[0]!.emitOpen()
+    sockets[0]!.emitMessage(
+      JSON.stringify({
+        type: 'approval',
+        payload: { id: 'ap-bg-1', name: 'bash', args: { command: 'ls' }, agentId: 'agent-bg' },
+      }),
+    )
+
+    assert.equal(directUpsertCalls.length, 0, 'legacy direct sessionView.upsertApproval must not run')
+    assert.deepEqual(busPayloads, [
+      { id: 'ap-bg-1', name: 'bash', args: { command: 'ls' }, agentId: 'agent-bg' },
+    ])
+    off()
+  } finally {
+    await fork.dispose()
+    globalThis.fetch = originalFetch
+    globalThis.WebSocket = originalWs
+    localStorage.removeItem('biu.account.token')
+    localStorage.removeItem('biu.workspaceId')
+  }
+})
