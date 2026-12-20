@@ -61,6 +61,12 @@ export interface CliTranscriptSyncSink {
   ): Promise<{ config?: SessionConfig; events?: readonly SessionEvent[] } | null | undefined>
   appendEvent(agentId: string, event: CliSyncSessionEventInput, ctx: CliSyncContext): Promise<{ seq?: number } | void>
   patchConfig(agentId: string, patch: Partial<SessionConfig>, ctx: CliSyncContext): Promise<void>
+  emitAgentStatus?(
+    agentId: string,
+    status: 'idle' | 'running',
+    ctx: CliSyncContext,
+    step?: number,
+  ): void
 }
 
 export interface RegisterTerminalSyncInput {
@@ -540,12 +546,22 @@ export function parseCodexTranscriptLine(line: unknown, ctx?: TranscriptParseCon
     } else if (itemType === 'function_call' || itemType === 'custom_tool_call') {
       const id = asString(payload.call_id) ?? asString(payload.id) ?? `${ts}:${sha(stringifyArgs(payload))}`
       const name = asString(payload.name) ?? 'tool'
+      const args = stringifyArgs(payload.arguments ?? payload.input)
       c.toolNames.set(id, name)
+      const usage = c.codexPendingUsage
+      c.codexPendingUsage = undefined
+      out.push({
+        type: 'assistant/message',
+        text: '',
+        tool_calls: [{ id, name, arguments: args }],
+        ...(usage ? { usage } : {}),
+        externalId: `codex:callmsg:${id}`,
+      })
       out.push({
         type: 'tool/call',
         id,
         name,
-        arguments: stringifyArgs(payload.arguments ?? payload.input),
+        arguments: args,
         externalId: `codex:call:${id}`,
       })
     } else if (itemType === 'function_call_output' || itemType === 'custom_tool_call_output') {
@@ -638,10 +654,8 @@ export function parseGeminiTranscript(
             asNonNegNumber(rawTok.total),
           )
         : undefined
-      if (text.trim()) {
-        events.push({ type: 'assistant/message', text, ...(geminiUsage ? { usage: geminiUsage } : {}), externalId: `gemini:${mid}` })
-      }
       const mappedCalls: Array<{ id: string; name: string; arguments: string }> = []
+      const toolEvents: CliSyncSessionEventInput[] = []
       for (const call of calls) {
         const cr = asRecord(call)
         if (!cr) continue
@@ -650,11 +664,11 @@ export function parseGeminiTranscript(
         const args = stringifyArgs(cr.args)
         c.toolNames.set(id, name)
         mappedCalls.push({ id, name, arguments: args })
-        events.push({ type: 'tool/call', id, name, arguments: args, externalId: `gemini:call:${id}` })
+        toolEvents.push({ type: 'tool/call', id, name, arguments: args, externalId: `gemini:call:${id}` })
         if (cr.result !== undefined || cr.status !== undefined) {
           const status = asString(cr.status)
           if (cr.result !== undefined || status === 'error' || status === 'cancelled' || status === 'success') {
-            events.push({
+            toolEvents.push({
               type: 'tool/result',
               id,
               name,
@@ -665,9 +679,16 @@ export function parseGeminiTranscript(
           }
         }
       }
-      if (!text.trim() && mappedCalls.length > 0 && geminiUsage) {
-        events.push({ type: 'assistant/message', text: '', tool_calls: mappedCalls, usage: geminiUsage, externalId: `gemini:${mid}:usage` })
+      if (text.trim() || mappedCalls.length > 0) {
+        events.push({
+          type: 'assistant/message',
+          text: text.trim() ? text : '',
+          ...(mappedCalls.length > 0 ? { tool_calls: mappedCalls } : {}),
+          ...(geminiUsage ? { usage: geminiUsage } : {}),
+          externalId: text.trim() ? `gemini:${mid}` : `gemini:${mid}:tools`,
+        })
       }
+      events.push(...toolEvents)
       if (text.trim() && calls.length === 0) events.push({ type: 'turn/end', reason: 'end_turn', externalId: `gemini:turnend:${mid}` })
     }
   }
@@ -824,7 +845,58 @@ const AGY_TRANSCRIPT_REL = ['.system_generated', 'logs', 'transcript.jsonl']
 
 const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
 const DEFAULT_POLL_MS = 1200
+const MAX_SEEN_IDS_PER_AGENT = 20_000
 const STOP_EVENTS = new Set(['stop', 'sessionend', 'subagentstop', 'agent-turn-complete', 'agentturncomplete'])
+
+/** Coalesce adjacent tool-only assistant/message + tool/call pairs in a batch so parallel tool calls share one assistant/message. */
+function coalesceBatchToolCalls(events: CliSyncSessionEventInput[]): {
+  events: CliSyncSessionEventInput[]
+  mergedExternalIds: Map<CliSyncSessionEventInput, string[]>
+} {
+  const out: CliSyncSessionEventInput[] = []
+  const mergedExternalIds = new Map<CliSyncSessionEventInput, string[]>()
+  let i = 0
+  while (i < events.length) {
+    const cur = events[i]!
+    if (cur.type === 'assistant/message' && !cur.text && cur.tool_calls && cur.tool_calls.length > 0) {
+      const combinedToolCalls = [...cur.tool_calls]
+      const extraIds: string[] = []
+      let usage = cur.usage
+      const collectedCalls: CliSyncSessionEventInput[] = []
+      let j = i + 1
+      while (j < events.length) {
+        const next = events[j]!
+        if (next.type === 'tool/call') {
+          collectedCalls.push(next)
+          j++
+          continue
+        }
+        if (next.type === 'assistant/message' && !next.text && next.tool_calls && next.tool_calls.length > 0) {
+          combinedToolCalls.push(...next.tool_calls)
+          if (next.externalId) extraIds.push(next.externalId)
+          if (next.usage && !usage) usage = next.usage
+          j++
+          continue
+        }
+        break
+      }
+      if (extraIds.length > 0) {
+        const merged: CliSyncSessionEventInput = {
+          ...cur,
+          tool_calls: combinedToolCalls,
+          ...(usage ? { usage } : {}),
+        }
+        mergedExternalIds.set(merged, extraIds)
+        out.push(merged, ...collectedCalls)
+        i = j
+        continue
+      }
+    }
+    out.push(cur)
+    i++
+  }
+  return { events: out, mergedExternalIds }
+}
 
 interface GeminiCursor {
   mtimeMs: number
@@ -974,6 +1046,23 @@ export class TerminalCliSyncManager {
     })
   }
 
+  isAgentBusy(agentId: string): boolean {
+    const clean = agentId?.trim()
+    if (!clean) return false
+    for (const s of this.states.values()) {
+      if (s.agentId === clean && s.openTurn) return true
+    }
+    return false
+  }
+
+  getBusyAgentIds(): string[] {
+    const ids = new Set<string>()
+    for (const s of this.states.values()) {
+      if (s.openTurn) ids.add(s.agentId)
+    }
+    return [...ids]
+  }
+
   async flushAndUnregister(terminalSessionId: string): Promise<IngestCliHookResult> {
     const state = this.states.get(terminalSessionId)
     if (!state) return { ok: false, syncedCount: 0 }
@@ -987,15 +1076,59 @@ export class TerminalCliSyncManager {
   }
 
   disposeAll(): void {
+    const busyToIdle = new Map<string, CliSyncContext>()
     for (const s of this.states.values()) {
       if (s.timer) clearInterval(s.timer)
       s.timer = undefined
+      if (s.openTurn) {
+        if (!busyToIdle.has(s.agentId)) busyToIdle.set(s.agentId, s.ctx)
+        s.openTurn = undefined
+      }
     }
     this.states.clear()
     this.claimedFiles.clear()
+    this.seenByAgent.clear()
+    this.seededAgents.clear()
+    for (const [agentId, ctx] of busyToIdle) {
+      this.emitAgentStatusSafe(agentId, 'idle', ctx)
+    }
   }
 
   // ───────────── internals ─────────────
+
+  private emitAgentStatusSafe(
+    agentId: string,
+    status: 'idle' | 'running',
+    ctx: CliSyncContext,
+    step?: number,
+  ): void {
+    try {
+      this.sink.emitAgentStatus?.(agentId, status, ctx, step)
+    } catch {
+      /* best-effort status callback */
+    }
+  }
+
+  private cleanupAgentCachesIfUnused(agentId: string): void {
+    for (const s of this.states.values()) {
+      if (s.agentId === agentId) return
+    }
+    this.seenByAgent.delete(agentId)
+    this.seededAgents.delete(agentId)
+  }
+
+  private rememberSeen(seen: Set<string>, externalId: string): void {
+    if (seen.has(externalId)) return
+    seen.add(externalId)
+    if (seen.size > MAX_SEEN_IDS_PER_AGENT) {
+      const excess = seen.size - MAX_SEEN_IDS_PER_AGENT
+      let removed = 0
+      for (const oldest of seen) {
+        seen.delete(oldest)
+        if (++removed >= excess) break
+      }
+    }
+  }
 
   private newState(
     p: Pick<SyncState, 'terminalSessionId' | 'agentId' | 'cliId' | 'provider' | 'cwd' | 'ctx' | 'registered'>,
@@ -1017,8 +1150,14 @@ export class TerminalCliSyncManager {
   private dropState(state: SyncState): void {
     if (state.timer) clearInterval(state.timer)
     state.timer = undefined
+    const hadOpenTurn = Boolean(state.openTurn)
+    state.openTurn = undefined
     if (this.states.get(state.terminalSessionId) === state) this.states.delete(state.terminalSessionId)
     for (const [file, tid] of this.claimedFiles) if (tid === state.terminalSessionId) this.claimedFiles.delete(file)
+    if (hadOpenTurn && !this.isAgentBusy(state.agentId)) {
+      this.emitAgentStatusSafe(state.agentId, 'idle', state.ctx)
+    }
+    this.cleanupAgentCachesIfUnused(state.agentId)
   }
 
   private enqueue(
@@ -1278,24 +1417,39 @@ export class TerminalCliSyncManager {
     const seen = this.seenSet(state.agentId)
     for (const ev of record?.events ?? []) {
       const ext = (ev as { externalId?: unknown }).externalId
-      if (typeof ext === 'string' && ext) seen.add(ext)
+      if (typeof ext === 'string' && ext) {
+        this.rememberSeen(seen, ext)
+        if (ev.type === 'assistant/message' && ext.startsWith('codex:callmsg:') && Array.isArray(ev.tool_calls)) {
+          for (const tc of ev.tool_calls) {
+            if (tc?.id) this.rememberSeen(seen, `codex:callmsg:${tc.id}`)
+          }
+        }
+      }
     }
     this.seededAgents.add(state.agentId)
   }
 
-  /** 查询会话已有最大轮次号（不修改 state，避免写入失败后重试跳号）。 */
-  private async currentMaxTurn(state: SyncState): Promise<number> {
+  /** 查询会话已有最大轮次号及未闭合轮次（不修改 state，避免写入失败后重试跳号）。 */
+  private async sessionTurnInfo(state: SyncState): Promise<{ maxTurn: number; openTurn: number | null }> {
     let maxTurn = state.turnCounter ?? 0
+    let openTurn: number | null = null
     const record = await this.sink.getSession(state.agentId, state.ctx)
     let turnStarts = 0
     for (const ev of record?.events ?? []) {
       if (ev.type === 'turn/start') {
         turnStarts++
         const n = (ev as { turn?: unknown }).turn
-        if (typeof n === 'number' && Number.isFinite(n)) maxTurn = Math.max(maxTurn, n)
+        if (typeof n === 'number' && Number.isFinite(n)) {
+          maxTurn = Math.max(maxTurn, n)
+          openTurn = n
+        } else {
+          openTurn = Math.max(maxTurn, turnStarts)
+        }
+      } else if (ev.type === 'turn/end') {
+        openTurn = null
       }
     }
-    return Math.max(maxTurn, turnStarts)
+    return { maxTurn: Math.max(maxTurn, turnStarts), openTurn }
   }
 
   /** 将解析出的裸事件补齐 turn/start、step/start、step/end、turn/end 生命周期，使 Web 端展示完整轮次统计。 */
@@ -1308,12 +1462,28 @@ export class TerminalCliSyncManager {
     const out: CliSyncSessionEventInput[] = []
     let open = state.openTurn ? { ...state.openTurn } : undefined
     let lastContentType = state.lastAppendedType
-    let batchMaxTurn: number | undefined
+    let cachedTurnInfo: { maxTurn: number; openTurn: number | null } | undefined
+
+    const getTurnInfo = async (): Promise<{ maxTurn: number; openTurn: number | null }> => {
+      if (!cachedTurnInfo) cachedTurnInfo = await this.sessionTurnInfo(state)
+      return cachedTurnInfo
+    }
 
     const allocateTurn = async (): Promise<number> => {
-      if (batchMaxTurn === undefined) batchMaxTurn = await this.currentMaxTurn(state)
-      batchMaxTurn += 1
-      return batchMaxTurn
+      const info = await getTurnInfo()
+      info.maxTurn += 1
+      info.openTurn = null
+      return info.maxTurn
+    }
+
+    const resolveTurnForUnopenedEnd = async (): Promise<number> => {
+      const info = await getTurnInfo()
+      if (info.openTurn !== null) {
+        const turn = info.openTurn
+        info.openTurn = null
+        return turn
+      }
+      return allocateTurn()
     }
 
     const closeOpenTurn = (reason: string, externalId?: string) => {
@@ -1399,9 +1569,22 @@ export class TerminalCliSyncManager {
       if (ev.type === 'turn/end') {
         if (open) {
           closeOpenTurn(ev.reason ?? 'end_turn', ev.externalId)
-        } else {
+        } else if (typeof ev.turn === 'number' && Number.isFinite(ev.turn)) {
           out.push(ev)
           lastContentType = 'turn/end'
+        } else {
+          const info = await getTurnInfo()
+          if (info.openTurn !== null) {
+            const turn = info.openTurn
+            info.openTurn = null
+            out.push({ ...ev, turn, reason: ev.reason ?? 'end_turn' })
+            lastContentType = 'turn/end'
+          } else if (lastContentType && lastContentType !== 'turn/end') {
+            const turn = await allocateTurn()
+            out.push({ ...ev, turn, reason: ev.reason ?? 'end_turn' })
+            lastContentType = 'turn/end'
+          }
+          // Skip orphaned turn/end when no turn is open and no content preceded it
         }
         continue
       }
@@ -1413,7 +1596,10 @@ export class TerminalCliSyncManager {
     if (opts.stop && lastContentType === 'assistant/message') {
       const ext = `stop:${state.remoteSessionId ?? state.terminalSessionId}:${state.lastSeq ?? 0}`
       if (open) closeOpenTurn('end_turn', ext)
-      else out.push({ type: 'turn/end', reason: 'end_turn', externalId: ext })
+      else {
+        const turn = await resolveTurnForUnopenedEnd()
+        out.push({ type: 'turn/end', turn, reason: 'end_turn', externalId: ext })
+      }
     } else if (opts.closing && open) {
       closeOpenTurn('cancelled', `close:${state.remoteSessionId ?? state.terminalSessionId}:${open.turn}:${state.lastSeq ?? 0}`)
     }
@@ -1465,7 +1651,7 @@ export class TerminalCliSyncManager {
         state.needsPrescan = false
         const pre = await readIncrementalJsonl(state.filePath, { byteOffset: 0 }, { endOffset: state.seededOffset })
         for (const line of pre.lines) {
-          for (const ev of this.parseLine(state, line)) if (ev.externalId) seen.add(ev.externalId)
+          for (const ev of this.parseLine(state, line)) if (ev.externalId) this.rememberSeen(seen, ev.externalId)
         }
         state.parse.pendingTurnEnd = undefined
         state.parse.lastMessageKey = undefined
@@ -1490,30 +1676,46 @@ export class TerminalCliSyncManager {
     // 4. 去重（需先灌入时间线已有的 externalId）并补齐 turn/step 生命周期
     if (toAppend.length > 0 || opts.stop) await this.ensureAgentSeeded(state)
     const fresh = toAppend.filter((ev) => !ev.externalId || !seen.has(ev.externalId))
-    const toDeliver = await this.expandWithTurnEnvelope(state, fresh, seen, opts)
+    const { events: coalesced, mergedExternalIds } = coalesceBatchToolCalls(fresh)
+    const toDeliver = await this.expandWithTurnEnvelope(state, coalesced, seen, opts)
 
     // 5. 追加（失败则不提交 cursor，下次重读靠 externalId 去重，openTurn 随真实写入同步推进）
     let synced = 0
     for (const ev of toDeliver) {
       if (ev.externalId && seen.has(ev.externalId)) continue
       const res = await this.sink.appendEvent(state.agentId, ev, state.ctx)
-      if (ev.externalId) seen.add(ev.externalId)
+      if (ev.externalId) this.rememberSeen(seen, ev.externalId)
+      const mergedIds = mergedExternalIds.get(ev)
+      if (mergedIds) {
+        for (const extraId of mergedIds) this.rememberSeen(seen, extraId)
+      }
       synced++
       if (ev.type === 'turn/start' && typeof ev.turn === 'number') {
         state.openTurn = { turn: ev.turn, step: 0, stepOpen: false, sawToolResultInStep: false }
         state.turnCounter = Math.max(state.turnCounter ?? 0, ev.turn)
+        this.emitAgentStatusSafe(state.agentId, 'running', state.ctx, 0)
       } else if (ev.type === 'step/start') {
         if (state.openTurn) {
           state.openTurn.step = ev.step ?? state.openTurn.step
           state.openTurn.stepOpen = true
           state.openTurn.sawToolResultInStep = false
+          if (state.openTurn.step > 0) {
+            this.emitAgentStatusSafe(state.agentId, 'running', state.ctx, state.openTurn.step)
+          }
         }
       } else if (ev.type === 'tool/result') {
         if (state.openTurn) state.openTurn.sawToolResultInStep = true
       } else if (ev.type === 'step/end') {
         if (state.openTurn) state.openTurn.stepOpen = false
       } else if (ev.type === 'turn/end') {
+        const hadOpenTurn = Boolean(state.openTurn)
+        if (typeof ev.turn === 'number' && Number.isFinite(ev.turn)) {
+          state.turnCounter = Math.max(state.turnCounter ?? 0, ev.turn)
+        }
         state.openTurn = undefined
+        if (hadOpenTurn && !this.isAgentBusy(state.agentId)) {
+          this.emitAgentStatusSafe(state.agentId, 'idle', state.ctx)
+        }
       }
       if (ev.type !== 'turn/start' && ev.type !== 'step/start' && ev.type !== 'step/end') {
         state.lastAppendedType = ev.type

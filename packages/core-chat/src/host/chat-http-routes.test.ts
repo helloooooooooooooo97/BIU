@@ -1118,3 +1118,49 @@ test('GET /api/agents exposes per-agent waitingApprovals from ctx.approvals in-m
   assert.equal(item1?.waitingApprovals, 2)
   assert.equal(item2?.waitingApprovals, undefined)
 })
+
+test('GET /api/agents and GET /api/agents/:id (full & incremental) include external CLI busy state from sessions', async () => {
+  const { ctx, invoke } = await setupRoutesHarness()
+  const active = await ctx.sessions.create('agent-ext-busy')
+  const idle = await ctx.sessions.create('agent-ext-idle')
+  await ctx.sessions.append(active.id, { type: 'turn/start', turn: 1 })
+
+  let extBusy = true
+  const unregister = ctx.sessions.registerExternalBusyProvider((id) => extBusy && id === active.id)
+
+  try {
+    const listRes = await invoke('GET', '/api/agents')
+    assert.equal(listRes.status, 200)
+    const sessionsList = (listRes.json as { sessions: Array<{ id: string; busy: boolean }> }).sessions
+    assert.equal(sessionsList.find((s) => s.id === active.id)?.busy, true)
+    assert.equal(sessionsList.find((s) => s.id === idle.id)?.busy, false)
+
+    const detailRes = await invoke('GET', '/api/agents/:id', { params: { id: active.id } })
+    assert.equal(detailRes.status, 200)
+    assert.equal((detailRes.json as { busy: boolean }).busy, true)
+
+    const deltaRes = await invoke('GET', '/api/agents/:id', {
+      params: { id: active.id },
+      query: { afterSeq: '0' },
+    })
+    assert.equal(deltaRes.status, 200)
+    assert.equal((deltaRes.json as { busy: boolean }).busy, true)
+
+    // Once external CLI turn ends, all endpoints report busy: false
+    extBusy = false
+    const listAfter = await invoke('GET', '/api/agents')
+    assert.equal(
+      (listAfter.json as { sessions: Array<{ id: string; busy: boolean }> }).sessions.find((s) => s.id === active.id)?.busy,
+      false,
+    )
+    const detailAfter = await invoke('GET', '/api/agents/:id', { params: { id: active.id } })
+    assert.equal((detailAfter.json as { busy: boolean }).busy, false)
+    const deltaAfter = await invoke('GET', '/api/agents/:id', {
+      params: { id: active.id },
+      query: { afterSeq: '0' },
+    })
+    assert.equal((deltaAfter.json as { busy: boolean }).busy, false)
+  } finally {
+    unregister()
+  }
+})

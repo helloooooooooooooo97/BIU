@@ -79,6 +79,7 @@ interface SessionsLookupService {
   get?: (id: string) => Promise<{ config?: SessionConfig; events?: readonly SessionEvent[] } | undefined>
   append?: (id: string, event: CliSyncSessionEventInput) => Promise<{ seq?: number } | void>
   patchConfig?: (id: string, patch: Partial<SessionConfig>) => Promise<unknown>
+  registerExternalBusyProvider?: (provider: (agentId: string) => boolean) => () => void
 }
 
 interface AgentLoopLookupService {
@@ -273,8 +274,37 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         await sessions.patchConfig!(agentId, patch)
       })
     },
+    emitAgentStatus(agentId, status, scope, step) {
+      try {
+        runWithAccount(scope.accountId ?? '', () =>
+          runWithRequestWorkspace(scope.workspaceId ?? '', () => {
+            ;(ctx as unknown as { emit?: (event: string, payload: unknown) => void }).emit?.('agent/status', {
+              agentId,
+              status,
+              ...(typeof step === 'number' ? { step } : {}),
+            })
+          }),
+        )
+      } catch {
+        /* best-effort status broadcast */
+      }
+    },
   }
   const syncManager = config?.cliSyncManager ?? new TerminalCliSyncManager(cliSyncSink, config?.cliSyncOptions)
+  const externalBusyProvider = (agentId: string): boolean => syncManager.isAgentBusy(agentId)
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['sessions' as never], (inner) => {
+      const sessions = (inner as unknown as { sessions?: SessionsLookupService }).sessions
+      const unregister = sessions?.registerExternalBusyProvider?.(externalBusyProvider)
+      if (!unregister) return
+      if (typeof inner.effect === 'function') {
+        inner.effect(() => unregister, 'core-terminal.external-busy')
+      } else {
+        return unregister
+      }
+    })
+  }
 
   const pool = new TerminalPtyPool({
     ...config,
@@ -310,7 +340,12 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
   const routeOpts = { scope: 'host' as const }
 
   ctx.effect(() => {
+    const unregisterFallback =
+      typeof ctx.inject !== 'function'
+        ? lookupSessions()?.registerExternalBusyProvider?.(externalBusyProvider)
+        : undefined
     return () => {
+      unregisterFallback?.()
       pool.destroyAll()
       syncManager.disposeAll()
     }

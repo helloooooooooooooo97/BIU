@@ -60,6 +60,7 @@ export class SessionsService extends Service {
   private disposed = false
   private agents?: SessionAgentsHandle
   private agentFactory: ((id: string) => Promise<AgentHandle> | AgentHandle) | null = null
+  private readonly externalBusyProviders = new Set<(agentId: string) => boolean>()
 
   private readonly visibility: SessionVisibilityController
   private readonly cacheStore: SessionCacheStore
@@ -81,7 +82,7 @@ export class SessionsService extends Service {
     this.visibility = new SessionVisibilityController(ctx)
     this.cacheStore = new SessionCacheStore({
       getSummaryScope: () => this.visibility.summaryCacheScopeKey(),
-      isPinned: (id) => this.eventPipeline.hasPersistTimer(id) || Boolean(this.agents?.isBusy?.(id)),
+      isPinned: (id) => this.eventPipeline.hasPersistTimer(id) || this.isAgentBusy(id),
     })
     this.eventPipeline = new SessionEventPipeline(ctx, this.cacheStore, {
       isDisposed: () => this.disposed,
@@ -92,7 +93,7 @@ export class SessionsService extends Service {
     this.maintenance = new SessionMaintenanceController(ctx, {
       isDisposed: () => this.disposed,
       isActive: (id) =>
-        this.cacheStore.has(id) || this.eventPipeline.hasPersistTimer(id) || Boolean(this.agents?.isBusy?.(id)),
+        this.cacheStore.has(id) || this.eventPipeline.hasPersistTimer(id) || this.isAgentBusy(id),
       runWithObs: (label, fn) => this.runWithObs(label, fn),
       listIds: () => this.list(),
       peek: (id) => this.peek(id),
@@ -154,7 +155,7 @@ export class SessionsService extends Service {
           create: (opts) => this.create(opts?.id, opts),
           require: (id) => this.require(id),
           setProject: (id, project) => this.setProject(id, project),
-          isBusy: (id) => Boolean(this.agents?.isBusy(id)),
+          isBusy: (id) => this.isAgentBusy(id),
           inboxPending: (id) => Number(this.agents?.inboxPending(id) ?? 0),
           suggestTitle: (id, messages, locale) => this.suggestTitleFromUserMessages(id, messages, locale),
           sendMessage: (id, text, opts) => this.sendMessage(id, text, opts),
@@ -182,9 +183,31 @@ export class SessionsService extends Service {
     this.cacheStore.delete(id)
   }
 
+  registerExternalBusyProvider(provider: (agentId: string) => boolean): () => void {
+    this.externalBusyProviders.add(provider)
+    return () => {
+      this.externalBusyProviders.delete(provider)
+    }
+  }
+
+  isExternalBusy(agentId: string): boolean {
+    for (const provider of this.externalBusyProviders) {
+      try {
+        if (provider(agentId)) return true
+      } catch {
+        /* isolate external busy provider errors */
+      }
+    }
+    return false
+  }
+
+  private isAgentBusy(agentId: string): boolean {
+    return Boolean(this.agents?.isBusy?.(agentId)) || this.isExternalBusy(agentId)
+  }
+
   invalidateCache(id: string) {
     if (!id) return
-    if (this.eventPipeline.hasPersistTimer(id) || this.agents?.isBusy?.(id)) return
+    if (this.eventPipeline.hasPersistTimer(id) || this.isAgentBusy(id)) return
     this.deleteCache(id)
   }
 
