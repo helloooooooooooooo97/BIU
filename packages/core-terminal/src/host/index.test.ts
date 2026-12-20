@@ -1190,6 +1190,42 @@ describe('Agent resume & handoff in built-in terminals', () => {
     assert.deepEqual(leakedFailFiles, [])
   })
 
+  test('TerminalPtyPool falls back to CLI launch command + resume/handoff when persisted CLI tab reconnects without initialCommand', async () => {
+    const { created, spawnFn } = createMockSpawn()
+    const pool = new TerminalPtyPool({ spawnFn, initialCommandDelayMs: 30 })
+
+    // Persisted agy tab reloaded after daemon restart: cliId='agy', initialCommand=undefined
+    pool.createOrGet(
+      {
+        id: 'agent-reload-agy',
+        cliId: 'agy',
+        agentId: 'reload-agy',
+      },
+      {
+        agentResume: {
+          agentId: 'reload-agy',
+          remoteSessionId: '30367557-86a3-4418-b6b2-5b1227924bbe',
+        },
+      },
+    )
+
+    // Persisted biu tab reloaded after daemon restart: cliId='biu', initialCommand=undefined
+    pool.createOrGet({
+      id: 'agent-reload-biu',
+      cliId: 'biu',
+      agentId: 'reload-biu',
+    })
+
+    // Unbound plain shell without cliId still launches bare shell with zero initial command
+    pool.createOrGet({ id: 'plain-reload-shell' })
+
+    await new Promise((r) => setTimeout(r, 60))
+    assert.deepEqual(created[0]!.writes, ['agy --resume "30367557-86a3-4418-b6b2-5b1227924bbe"\r'])
+    assert.deepEqual(created[1]!.writes, ['biu attach reload-biu\r'])
+    assert.deepEqual(created[2]!.writes, [])
+    pool.destroyAll()
+  })
+
   test('POST /api/terminal/sessions with agentId disposes active ACP session and forwards resume/handoff into PTY spawn', async () => {
     const { created, spawnedEnv, spawnFn } = createMockSpawn()
     const routes = new Map<string, RouteHandler>()

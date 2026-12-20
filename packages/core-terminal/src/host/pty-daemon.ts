@@ -31,11 +31,15 @@ export type PtyDaemonMethod =
   | 'destroy'
   | 'attach'
   | 'detach'
+  | 'updateSyncMeta'
   | 'shutdown'
 
 export interface TerminalSessionSyncMeta {
   workspaceId?: string
   accountId?: string
+  transcriptFile?: string
+  transcriptByteOffset?: number
+  remoteSessionId?: string
 }
 
 export interface PtyDaemonRequest {
@@ -345,6 +349,30 @@ export async function startPtyDaemonServer(options?: StartPtyDaemonOptions): Pro
             const removed = sessionId ? pool.destroy(sessionId) : false
             if (sessionId) syncMetaBySession.delete(sessionId)
             replyOk({ removed })
+            return
+          }
+          case 'updateSyncMeta': {
+            const sessionId = typeof params.id === 'string' ? params.id : ''
+            const patch = params.meta && typeof params.meta === 'object' ? (params.meta as Record<string, unknown>) : null
+            if (!sessionId || !patch || !pool.get(sessionId)) {
+              replyOk({ ok: false })
+              return
+            }
+            const prev = syncMetaBySession.get(sessionId) ?? {}
+            const next: TerminalSessionSyncMeta = { ...prev }
+            if (typeof patch.workspaceId === 'string' && patch.workspaceId.trim()) next.workspaceId = patch.workspaceId.trim()
+            if (typeof patch.accountId === 'string' && patch.accountId.trim()) next.accountId = patch.accountId.trim()
+            if (typeof patch.transcriptFile === 'string' && patch.transcriptFile.trim()) {
+              next.transcriptFile = patch.transcriptFile.trim()
+            }
+            if (typeof patch.transcriptByteOffset === 'number' && Number.isFinite(patch.transcriptByteOffset) && patch.transcriptByteOffset >= 0) {
+              next.transcriptByteOffset = Math.floor(patch.transcriptByteOffset)
+            }
+            if (typeof patch.remoteSessionId === 'string' && patch.remoteSessionId.trim()) {
+              next.remoteSessionId = patch.remoteSessionId.trim()
+            }
+            syncMetaBySession.set(sessionId, next)
+            replyOk({ ok: true })
             return
           }
           case 'attach': {

@@ -1054,6 +1054,82 @@ describe('Batch 1 P0/P1 fixes (Gemini tail rescan, syncedEventSeq HWM, bounded m
     assert.equal(sink2.events.at(-1)!.reason, 'stopped')
     mgr2.disposeAll()
   })
+
+  test('reattaching after Host restart without saved byteOffset seeds at EOF (never replays historical ACP turns or leaves completed agents busy)', async () => {
+    const cwd = join(root, 'reattach-agy')
+    mkdirSync(cwd)
+    const sid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    const dir = join(root, '.gemini', 'antigravity-cli', 'brain', sid, '.system_generated', 'logs')
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, 'transcript.jsonl')
+    writeFileSync(
+      file,
+      j({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\nold web acp turn\n</USER_REQUEST>' }) +
+        j({
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          thinking: 'Historical architecture review thinking...',
+          content: 'old web acp reply',
+        }),
+    )
+
+    const sink = new MemorySink()
+    // Simulate a completed Web ACP session that has no externalIds on historical turns
+    sink.events.push({ type: 'turn/start', turn: 1, seq: ++sink.seq })
+    sink.events.push({ type: 'user/message', text: 'old web acp turn', seq: ++sink.seq })
+    sink.events.push({ type: 'assistant/message', text: 'old web acp reply', seq: ++sink.seq })
+    sink.events.push({ type: 'turn/end', turn: 1, reason: 'complete', seq: ++sink.seq })
+
+    const committed: Array<{ filePath: string; byteOffset: number; remoteSessionId?: string }> = []
+    const mgr = new TerminalCliSyncManager(sink, {
+      homeDir: root,
+      pollIntervalMs: 60_000,
+      onCursorCommitted: (_tid, info) => committed.push(info),
+    })
+    mgr.registerTerminal({
+      terminalSessionId: 't-reattach',
+      agentId: 'ag-done',
+      cliId: 'agy',
+      cwd,
+      initialRemoteSessionId: sid,
+      startedAt: Date.now() - 60_000,
+      catchUpExisting: true,
+    })
+
+    const res = await mgr.syncTerminal('t-reattach')
+    assert.equal(res.syncedCount, 0)
+    assert.equal(mgr.isAgentBusy('ag-done'), false)
+    assert.equal(sink.events.length, 4)
+    assert.ok(committed.length >= 1 && committed.at(-1)!.byteOffset > 0)
+
+    // With saved initialFilePath + initialByteOffset, a new turn appended during Host downtime IS caught up cleanly
+    const savedOffset = committed.at(-1)!.byteOffset
+    mgr.disposeAll()
+
+    appendFileSync(
+      file,
+      j({ step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\nduring downtime\n</USER_REQUEST>' }) +
+        j({ step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'caught up reply' }),
+    )
+    const mgr2 = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr2.registerTerminal({
+      terminalSessionId: 't-reattach',
+      agentId: 'ag-done',
+      cliId: 'agy',
+      cwd,
+      initialRemoteSessionId: sid,
+      initialFilePath: file,
+      initialByteOffset: savedOffset,
+    })
+    const res2 = await mgr2.syncTerminal('t-reattach')
+    assert.ok(res2.syncedCount > 0)
+    assert.equal(mgr2.isAgentBusy('ag-done'), false)
+    assert.equal(sink.events.filter((e) => e.type === 'user/message').at(-1)!.text, 'during downtime')
+    assert.equal(sink.events.filter((e) => e.type === 'assistant/message').at(-1)!.text, 'caught up reply')
+    mgr2.disposeAll()
+  })
 })
 
 describe('P0 regressions: busy status, event ordering, turn envelope, and cache cleanup', () => {

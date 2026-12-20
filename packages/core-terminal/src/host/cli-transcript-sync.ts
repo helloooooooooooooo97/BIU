@@ -79,7 +79,11 @@ export interface RegisterTerminalSyncInput {
   initialRemoteSessionId?: string
   /** Optional session start timestamp (e.g. reconnecting to an already-running daemon PTY after Host restart). */
   startedAt?: number
-  /** When true, catch up existing transcript content from offset 0 (relying on externalId dedup) instead of skipping to EOF. */
+  /** Previously synced transcript path saved in biu-pty-daemon before Host restart. */
+  initialFilePath?: string
+  /** Previously synced byte offset saved in biu-pty-daemon before Host restart (never replays from 0 without it). */
+  initialByteOffset?: number
+  /** @deprecated Prefer initialFilePath + initialByteOffset; kept for compatibility, never replays from 0 without saved offset. */
   catchUpExisting?: boolean
 }
 
@@ -110,6 +114,11 @@ export interface TerminalCliSyncManagerOptions {
   maxSeenPerAgent?: number
   /** Idle TTL in ms before evicting unregistered hook-only states (default 10 minutes). */
   unregisteredHookTtlMs?: number
+  /** Optional callback invoked after cursor commits so biu-pty-daemon can persist the exact synced byte offset across Host restarts. */
+  onCursorCommitted?: (
+    terminalSessionId: string,
+    info: { filePath: string; byteOffset: number; remoteSessionId?: string },
+  ) => void
 }
 
 // ───────────────────────── Incremental JSONL reader ─────────────────────────
@@ -962,6 +971,7 @@ export class TerminalCliSyncManager {
   private readonly maxToolDetailChars: number
   private readonly maxSeenPerAgent: number
   private readonly unregisteredHookTtlMs: number
+  private readonly onCursorCommitted?: TerminalCliSyncManagerOptions['onCursorCommitted']
   private readonly states = new Map<string, SyncState>()
   private readonly seenByAgent = new Map<string, Set<string>>()
   private readonly seededAgents = new Set<string>()
@@ -974,6 +984,7 @@ export class TerminalCliSyncManager {
     this.maxToolDetailChars = options?.maxToolDetailChars ?? 8000
     this.maxSeenPerAgent = Math.max(1, options?.maxSeenPerAgent ?? DEFAULT_MAX_SEEN_PER_AGENT)
     this.unregisteredHookTtlMs = Math.max(1, options?.unregisteredHookTtlMs ?? DEFAULT_UNREGISTERED_HOOK_TTL_MS)
+    this.onCursorCommitted = options?.onCursorCommitted
   }
 
   registerTerminal(input: RegisterTerminalSyncInput): void {
@@ -994,32 +1005,62 @@ export class TerminalCliSyncManager {
     if (!provider) return
 
     try {
-      state.baseline = this.snapshotFiles(state, Boolean(input.catchUpExisting))
+      // Always snapshot pre-existing transcript files so an idle reattached terminal never hijacks
+      // unrelated brain directories modified after `startedAt`.
+      state.baseline = this.snapshotFiles(state, false)
     } catch {
       /* ignore */
     }
     const sid = input.initialRemoteSessionId?.trim()
+    const explicitFile = input.initialFilePath?.trim()
+    const savedOffset =
+      typeof input.initialByteOffset === 'number' &&
+      Number.isFinite(input.initialByteOffset) &&
+      input.initialByteOffset >= 0
+        ? Math.floor(input.initialByteOffset)
+        : undefined
+    const targetFile =
+      (explicitFile && existsSync(explicitFile) ? explicitFile : undefined) ??
+      (sid ? this.locateSessionFile(state, sid) : undefined)
     if (sid) {
       state.remoteSessionId = sid
       state.persistedSid = sid
-      const file = this.locateSessionFile(state, sid)
-      if (file) {
-        try {
-          const st = statSync(file)
-          state.filePath = file
-          if (input.catchUpExisting) {
-            state.cursor = { byteOffset: 0, ino: st.ino || undefined }
-            state.seededOffset = 0
-            state.needsPrescan = false
-          } else {
-            state.cursor = { byteOffset: st.size, ino: st.ino || undefined }
-            state.seededOffset = st.size
-            state.needsPrescan = provider !== 'gemini' && st.size > 0 && st.size <= 64 * 1024 * 1024
+    }
+    if (targetFile) {
+      try {
+        const st = statSync(targetFile)
+        state.filePath = targetFile
+        if (!state.remoteSessionId) {
+          const derivedSid = this.sessionIdFromFile(provider, targetFile)
+          if (derivedSid) {
+            state.remoteSessionId = derivedSid
+            state.persistedSid = derivedSid
           }
-          this.claimedFiles.set(file, state.terminalSessionId)
-        } catch {
-          /* ignore */
         }
+        // Only resume from a saved offset if it matches this file and is <= current size;
+        // NEVER rewind to byte 0 on Host restart (replaying historical pre-terminal ACP turns
+        // without externalIds would pollute the timeline and open ghost `working` turns!).
+        const resumeOffset =
+          savedOffset !== undefined && (!explicitFile || explicitFile === targetFile) && savedOffset <= st.size
+            ? savedOffset
+            : st.size
+        state.cursor = { byteOffset: resumeOffset, ino: st.ino || undefined }
+        state.seededOffset = resumeOffset
+        state.needsPrescan = provider !== 'gemini' && resumeOffset > 0 && resumeOffset <= 64 * 1024 * 1024
+        this.claimedFiles.set(targetFile, state.terminalSessionId)
+        if (this.onCursorCommitted) {
+          try {
+            this.onCursorCommitted(state.terminalSessionId, {
+              filePath: targetFile,
+              byteOffset: resumeOffset,
+              ...(state.remoteSessionId ? { remoteSessionId: state.remoteSessionId } : {}),
+            })
+          } catch {
+            /* ignore */
+          }
+        }
+      } catch {
+        /* ignore */
       }
     }
     state.timer = setInterval(() => {
@@ -1832,7 +1873,16 @@ export class TerminalCliSyncManager {
 
     // 4. 去重（需先灌入时间线已有的 externalId）并补齐 turn/step 生命周期
     if (toAppend.length > 0 || opts.stop) await this.ensureAgentSeeded(state)
-    const fresh = toAppend.filter((ev) => !ev.externalId || !seen.has(ev.externalId))
+    const fresh = toAppend.filter((ev) => {
+      if (ev.externalId && seen.has(ev.externalId)) return false
+      // Defense-in-depth: never emit an orphaned historical reasoning chunk whose sibling
+      // assistant/message or turn/end from the same step was already synced in an earlier run.
+      if (ev.type === 'assistant/chunk' && ev.channel === 'reasoning' && ev.externalId?.endsWith(':think')) {
+        const prefix = ev.externalId.slice(0, -':think'.length)
+        if (seen.has(`${prefix}:assistant`) || seen.has(`${prefix}:end`)) return false
+      }
+      return true
+    })
     const { events: coalesced, mergedExternalIds } = coalesceBatchToolCalls(fresh)
     const { events: toDeliver, resumedOpenTurn } = await this.expandWithTurnEnvelope(state, coalesced, seen, opts)
 
@@ -1901,6 +1951,17 @@ export class TerminalCliSyncManager {
       if (typeof seq === 'number') state.lastSeq = Math.max(state.lastSeq ?? 0, seq)
     }
     commit()
+    if (state.filePath && this.onCursorCommitted && state.provider !== 'gemini') {
+      try {
+        this.onCursorCommitted(state.terminalSessionId, {
+          filePath: state.filePath,
+          byteOffset: state.cursor.byteOffset,
+          ...(state.remoteSessionId ? { remoteSessionId: state.remoteSessionId } : {}),
+        })
+      } catch {
+        /* best-effort cursor persistence */
+      }
+    }
 
     // 6. 持久化 remoteSessionId + syncedEventSeq
     const sid = state.remoteSessionId

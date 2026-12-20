@@ -11,6 +11,7 @@ import {
   findTerminalCliLauncher,
   isClaudeCliId,
   isInteractiveClaudeCommand,
+  isSafeCliSessionId,
   supportsInteractiveHandoffPrompt,
   type CreateTerminalSessionRequest,
   type RestartTerminalSessionRequest,
@@ -460,7 +461,22 @@ export class TerminalPtyPool {
           }
         : null
 
+    const resolvedAgentId = opts.agentResume?.agentId?.trim() || opts.agentId?.trim() || undefined
     let pendingCommand = opts.initialCommand?.trim() || null
+    // When a persisted CLI tab re-creates its PTY session (e.g. after daemon restart, reboot, or reload)
+    // without a one-shot `initialCommand` from localStorage, automatically fall back to the CLI's
+    // interactive launch command so it starts the CLI and receives --resume / handoff injection
+    // instead of dropping into a bare shell.
+    if (!pendingCommand && cliLauncher) {
+      if (effectiveCliId === 'biu') {
+        pendingCommand =
+          resolvedAgentId && isSafeCliSessionId(resolvedAgentId)
+            ? `biu attach ${resolvedAgentId}`
+            : cliLauncher.runCommand
+      } else {
+        pendingCommand = cliLauncher.runCommand
+      }
+    }
     let mcpConfigPath: string | null = null
     let handoffFilePath: string | null = null
 

@@ -360,7 +360,28 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     },
   }
   const syncHomeDir = config?.cliSyncOptions?.homeDir ?? homedir()
-  const syncManager = config?.cliSyncManager ?? new TerminalCliSyncManager(cliSyncSink, config?.cliSyncOptions)
+  const pool = new PersistentTerminalPool({
+    ...config,
+    onSessionExit: (sessionId) => {
+      void syncManager.flushAndUnregister(sessionId).catch(() => undefined)
+      config?.onSessionExit?.(sessionId)
+    },
+  })
+  const syncManager =
+    config?.cliSyncManager ??
+    new TerminalCliSyncManager(cliSyncSink, {
+      ...config?.cliSyncOptions,
+      onCursorCommitted: (terminalSessionId, info) => {
+        config?.cliSyncOptions?.onCursorCommitted?.(terminalSessionId, info)
+        void pool
+          .updateSyncMeta(terminalSessionId, {
+            transcriptFile: info.filePath,
+            transcriptByteOffset: info.byteOffset,
+            ...(info.remoteSessionId ? { remoteSessionId: info.remoteSessionId } : {}),
+          })
+          .catch(() => undefined)
+      },
+    })
   const externalBusyProvider = (agentId: string): boolean => syncManager.isAgentBusy(agentId)
 
   if (typeof ctx.inject === 'function') {
@@ -376,20 +397,17 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     })
   }
 
-  const pool = new PersistentTerminalPool({
-    ...config,
-    onSessionExit: (sessionId) => {
-      void syncManager.flushAndUnregister(sessionId).catch(() => undefined)
-      config?.onSessionExit?.(sessionId)
-    },
-  })
-
   const registerCliSync = (
     session: { id: string; cwd: string; cliId?: string },
     agentId: string | undefined,
     cliId: string | undefined,
     extras: TerminalSessionSpawnExtras & { workspaceId?: string; accountId?: string },
-    opts?: { startedAt?: number; catchUpExisting?: boolean },
+    opts?: {
+      startedAt?: number
+      initialFilePath?: string
+      initialByteOffset?: number
+      catchUpExisting?: boolean
+    },
   ): void => {
     const cleanAgentId = agentId?.trim()
     const effectiveCliId = (cliId ?? session.cliId)?.trim()
@@ -404,6 +422,8 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         accountId: extras.accountId,
         initialRemoteSessionId: extras.agentResume?.remoteSessionId,
         ...(opts?.startedAt !== undefined ? { startedAt: opts.startedAt } : {}),
+        ...(opts?.initialFilePath ? { initialFilePath: opts.initialFilePath } : {}),
+        ...(opts?.initialByteOffset !== undefined ? { initialByteOffset: opts.initialByteOffset } : {}),
         ...(opts?.catchUpExisting ? { catchUpExisting: true } : {}),
       })
     } catch {
@@ -437,6 +457,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
           /* best-effort lookup */
         }
         if (disposed) return
+        const effectiveRemoteSessionId = remoteSessionId ?? meta.remoteSessionId
         registerCliSync(
           session,
           cleanAgentId,
@@ -444,9 +465,13 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
           {
             workspaceId: meta.workspaceId,
             accountId: meta.accountId,
-            ...(remoteSessionId ? { agentResume: { agentId: cleanAgentId, remoteSessionId } } : {}),
+            ...(effectiveRemoteSessionId ? { agentResume: { agentId: cleanAgentId, remoteSessionId: effectiveRemoteSessionId } } : {}),
           },
-          { startedAt: session.createdAt, catchUpExisting: true },
+          {
+            startedAt: session.createdAt,
+            ...(meta.transcriptFile ? { initialFilePath: meta.transcriptFile } : {}),
+            ...(meta.transcriptByteOffset !== undefined ? { initialByteOffset: meta.transcriptByteOffset } : {}),
+          },
         )
         void syncManager.syncTerminal(session.id).catch(() => undefined)
       }
