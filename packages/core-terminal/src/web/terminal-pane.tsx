@@ -4,7 +4,6 @@ import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import {
   REVIEW_DWELL_MS,
   getAgentStatus,
-  getAgentStatusesSnapshot,
   subscribeAgentStatuses,
 } from '@biu/web-client/agent-status'
 import { clearTerminalTakeoverByPane } from '@biu/web-client/terminal-takeover'
@@ -21,7 +20,6 @@ import {
   clearTerminalPaneRuntimeState,
   consumeTerminalPendingCommand,
   getTerminalPaneMeta,
-  getTerminalPanesSnapshot,
   isExternalCliTakeover,
   peekTerminalPendingCommand,
   publishTerminalTakeoverForPane,
@@ -40,6 +38,8 @@ export interface TerminalWorkbenchPaneProps {
 }
 
 const MODIFIER_ONLY_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock'])
+const noopUnsubscribe = () => {}
+const subscribeNoop = () => noopUnsubscribe
 
 export function TerminalWorkbenchPane({
   paneId = 'terminal',
@@ -48,20 +48,20 @@ export function TerminalWorkbenchPane({
 }: TerminalWorkbenchPaneProps) {
   const t = useT('terminal')
   const isFocused = focused ?? active
-  const panesMap = useSyncExternalStore(subscribeTerminalPanes, getTerminalPanesSnapshot, getTerminalPanesSnapshot)
-  const agentStatuses = useSyncExternalStore(
-    subscribeAgentStatuses,
-    getAgentStatusesSnapshot,
-    getAgentStatusesSnapshot,
-  )
-  const meta = panesMap.get(paneId)
+  const getPaneMetaSnapshot = useCallback(() => getTerminalPaneMeta(paneId), [paneId])
+  const meta = useSyncExternalStore(subscribeTerminalPanes, getPaneMetaSnapshot, getPaneMetaSnapshot)
   const sessionId = meta?.sessionId ?? extractTerminalSessionId(paneId)
   const title = meta?.title || t('title')
   const titleLocked = Boolean(meta?.titleLocked)
   const cliId = meta?.cliId
   const cwd = meta?.cwd
   const takeoverAgentId = meta?.agentId ?? extractAgentIdFromTerminalPaneId(paneId)
-  const agentSnap = takeoverAgentId ? agentStatuses.get(takeoverAgentId) : undefined
+  const subscribeBoundAgent = takeoverAgentId ? subscribeAgentStatuses : subscribeNoop
+  const getBoundAgentSnapshot = useCallback(
+    () => (takeoverAgentId ? getAgentStatus(takeoverAgentId) : null),
+    [takeoverAgentId],
+  )
+  const agentSnap = useSyncExternalStore(subscribeBoundAgent, getBoundAgentSnapshot, getBoundAgentSnapshot)
   const boundAgentTitle = agentSnap?.title?.trim() || ''
   const effectiveTitle = (takeoverAgentId ? boundAgentTitle : '') || title
   const agentState = agentSnap?.state

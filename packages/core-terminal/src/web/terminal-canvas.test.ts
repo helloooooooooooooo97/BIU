@@ -1,9 +1,20 @@
 // @vitest-environment jsdom
 import { createElement } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, render, waitFor } from '@testing-library/react'
 
 const mockApiJson = vi.hoisted(() => vi.fn())
+const mockFitFn = vi.hoisted(() => vi.fn())
+const mockTerminalState = vi.hoisted(() => ({
+  instances: [] as Array<{
+    cols: number
+    rows: number
+    options: Record<string, unknown>
+    focus: ReturnType<typeof vi.fn>
+  }>,
+  nextFitCols: 80,
+  nextFitRows: 24,
+}))
 
 vi.mock('@biu/web-client/api-client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@biu/web-client/api-client')>()),
@@ -20,6 +31,11 @@ vi.mock('@xterm/xterm', () => ({
     rows = 24
     options: Record<string, unknown> = {}
     buffer = { active: { viewportY: 0, baseY: 0 } }
+    focus = vi.fn()
+    constructor(opts?: Record<string, unknown>) {
+      this.options = opts ? { ...opts } : {}
+      mockTerminalState.instances.push(this)
+    }
     loadAddon() {}
     open() {}
     onData() {
@@ -31,14 +47,20 @@ vi.mock('@xterm/xterm', () => ({
     clear() {}
     reset() {}
     write() {}
-    focus() {}
     dispose() {}
   },
 }))
 
 vi.mock('@xterm/addon-fit', () => ({
   FitAddon: class MockFitAddon {
-    fit() {}
+    fit() {
+      mockFitFn()
+      const latest = mockTerminalState.instances.at(-1)
+      if (latest) {
+        latest.cols = mockTerminalState.nextFitCols
+        latest.rows = mockTerminalState.nextFitRows
+      }
+    }
   },
 }))
 
@@ -49,14 +71,21 @@ vi.mock('@xterm/addon-web-links', () => ({
 import {
   TERMINAL_FONT_SIZE,
   TERMINAL_LINE_HEIGHT,
+  TERMINAL_SCROLLBACK,
   TerminalCanvas,
   resolveTerminalFontFamily,
 } from './terminal-canvas.tsx'
 
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
   mockApiJson.mockReset()
+  mockFitFn.mockReset()
+  mockTerminalState.instances.length = 0
+  mockTerminalState.nextFitCols = 80
+  mockTerminalState.nextFitRows = 24
   document.documentElement.style.removeProperty('--font-mono')
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -177,5 +206,303 @@ describe('terminal-canvas pendingCommand consumption safety (StrictMode / retry)
       initialCommand?: string
     }
     expect(secondPostBody.initialCommand).toBe('claude --resume s-1')
+  })
+})
+
+describe('terminal-canvas resize freeze, inactive sleep, debounce, scrollback & WS resize dedup', () => {
+  function setupResizeAndWsHarness() {
+    const resizeCallbacks: Array<() => void> = []
+    class ControllableResizeObserver {
+      private cb: () => void
+      constructor(cb: () => void) {
+        this.cb = cb
+        resizeCallbacks.push(cb)
+      }
+      observe() {}
+      disconnect() {
+        const idx = resizeCallbacks.indexOf(this.cb)
+        if (idx >= 0) resizeCallbacks.splice(idx, 1)
+      }
+    }
+
+    const sockets: ControllableWebSocket[] = []
+    const sentFrames: Array<Record<string, unknown>> = []
+    class ControllableWebSocket {
+      static OPEN = 1
+      readyState = 0
+      onopen: (() => void) | null = null
+      onmessage: ((e: MessageEvent) => void) | null = null
+      onclose: ((e: CloseEvent) => void) | null = null
+      constructor(_url: string) {
+        sockets.push(this)
+      }
+      open() {
+        this.readyState = ControllableWebSocket.OPEN
+        this.onopen?.()
+      }
+      closeWithCode(code: number) {
+        this.readyState = 3
+        this.onclose?.({ code } as CloseEvent)
+      }
+      send(raw: string) {
+        sentFrames.push(JSON.parse(raw) as Record<string, unknown>)
+      }
+      close() {
+        this.readyState = 3
+      }
+    }
+
+    vi.stubGlobal('ResizeObserver', ControllableResizeObserver)
+    vi.stubGlobal('WebSocket', ControllableWebSocket)
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400)
+
+    mockApiJson.mockResolvedValue({
+      session: {
+        id: 'perf-session',
+        title: 'Shell',
+        titleLocked: false,
+        cwd: '/tmp',
+        shell: '/bin/zsh',
+        pid: 1,
+        cols: 80,
+        rows: 24,
+        createdAt: 1,
+        lastActiveAt: 1,
+        exited: false,
+      },
+    })
+
+    const triggerResize = () => {
+      for (const cb of [...resizeCallbacks]) cb()
+    }
+    const resizeFrames = () => sentFrames.filter((f) => f.type === 'resize')
+
+    return { sockets, sentFrames, resizeFrames, triggerResize }
+  }
+
+  async function flushMicrotasks(turns = 6) {
+    for (let i = 0; i < turns; i += 1) {
+      await Promise.resolve()
+    }
+  }
+
+  test('freezes fit() & WS resize while .is-split-resizing or .is-resizing is active and flushes once on biu:split-resize-end', async () => {
+    vi.useFakeTimers()
+    const { sockets, sentFrames, resizeFrames, triggerResize } = setupResizeAndWsHarness()
+
+    const view = render(
+      createElement(
+        'div',
+        { className: 'inspector-stage', 'data-testid': 'stage-wrap' },
+        createElement(TerminalCanvas, {
+          sessionId: 'perf-freeze',
+          active: true,
+          consumeInitialCommand: () => undefined,
+          onStateChange: vi.fn(),
+          onSessionMeta: vi.fn(),
+          onRemoteTitle: vi.fn(),
+          onRegisterControls: vi.fn(),
+        }),
+      ),
+    )
+
+    expect(TERMINAL_SCROLLBACK).toBe(2500)
+    expect(mockTerminalState.instances[0]?.options.scrollback).toBe(2500)
+
+    await act(async () => {
+      await flushMicrotasks()
+    })
+    expect(sockets).toHaveLength(1)
+    act(() => {
+      sockets[0]!.open()
+      vi.advanceTimersByTime(50)
+    })
+    expect(resizeFrames()).toEqual([{ type: 'resize', cols: 80, rows: 24 }])
+
+    // 1) Split drag freeze (.is-split-resizing)
+    mockFitFn.mockClear()
+    sentFrames.length = 0
+    const stageWrap = view.getByTestId('stage-wrap')
+    stageWrap.classList.add('is-split-resizing')
+    mockTerminalState.nextFitCols = 110
+    mockTerminalState.nextFitRows = 32
+
+    act(() => {
+      for (let i = 0; i < 8; i += 1) {
+        triggerResize()
+        vi.advanceTimersByTime(16)
+      }
+      vi.advanceTimersByTime(300)
+    })
+    expect(mockFitFn).not.toHaveBeenCalled()
+    expect(resizeFrames()).toEqual([])
+
+    // End split drag: flushes ONCE
+    act(() => {
+      stageWrap.classList.remove('is-split-resizing')
+      window.dispatchEvent(new CustomEvent('biu:split-resize-end'))
+    })
+    expect(mockFitFn).toHaveBeenCalledTimes(1)
+    expect(resizeFrames()).toEqual([{ type: 'resize', cols: 110, rows: 32 }])
+
+    // Subsequent resize-end with clean dirty flag is a no-op
+    act(() => {
+      window.dispatchEvent(new CustomEvent('biu:split-resize-end'))
+    })
+    expect(mockFitFn).toHaveBeenCalledTimes(1)
+    expect(resizeFrames()).toHaveLength(1)
+
+    // 2) Shell column drag freeze (.is-resizing)
+    mockFitFn.mockClear()
+    sentFrames.length = 0
+    stageWrap.classList.add('is-resizing')
+    mockTerminalState.nextFitCols = 95
+    mockTerminalState.nextFitRows = 28
+
+    act(() => {
+      triggerResize()
+      vi.advanceTimersByTime(250)
+    })
+    expect(mockFitFn).not.toHaveBeenCalled()
+    expect(resizeFrames()).toEqual([])
+
+    act(() => {
+      stageWrap.classList.remove('is-resizing')
+      window.dispatchEvent(new CustomEvent('biu:split-resize-end'))
+    })
+    expect(mockFitFn).toHaveBeenCalledTimes(1)
+    expect(resizeFrames()).toEqual([{ type: 'resize', cols: 95, rows: 28 }])
+  })
+
+  test('skips fit() & WS resize while inactive/hidden (.inspector-stage-pane:not(.is-active)) until activated', async () => {
+    vi.useFakeTimers()
+    const { sockets, resizeFrames, triggerResize } = setupResizeAndWsHarness()
+
+    const renderPane = (active: boolean) =>
+      createElement(
+        'div',
+        { className: `inspector-stage-pane${active ? ' is-active' : ''}` },
+        createElement(TerminalCanvas, {
+          sessionId: 'perf-hidden',
+          active,
+          consumeInitialCommand: () => undefined,
+          onStateChange: vi.fn(),
+          onSessionMeta: vi.fn(),
+          onRemoteTitle: vi.fn(),
+          onRegisterControls: vi.fn(),
+        }),
+      )
+
+    const view = render(renderPane(false))
+
+    await act(async () => {
+      await flushMicrotasks()
+    })
+    expect(sockets).toHaveLength(1)
+
+    mockTerminalState.nextFitCols = 104
+    mockTerminalState.nextFitRows = 30
+    act(() => {
+      sockets[0]!.open()
+      triggerResize()
+      triggerResize()
+      vi.advanceTimersByTime(300)
+      window.dispatchEvent(new CustomEvent('biu:split-resize-end'))
+    })
+
+    // While inactive/hidden, fit() and WS resize MUST NOT run
+    expect(mockFitFn).not.toHaveBeenCalled()
+    expect(resizeFrames()).toEqual([])
+
+    // Activating the tab flushes the deferred fit & sends WS resize once
+    act(() => {
+      view.rerender(renderPane(true))
+    })
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+
+    expect(mockFitFn).toHaveBeenCalledTimes(1)
+    expect(resizeFrames()).toEqual([{ type: 'resize', cols: 104, rows: 30 }])
+  })
+
+  test('deduplicates unchanged cols/rows WS resize frames and resets dedup state on WS reconnect', async () => {
+    vi.useFakeTimers()
+    const { sockets, sentFrames, resizeFrames, triggerResize } = setupResizeAndWsHarness()
+
+    const renderCanvas = (active: boolean) =>
+      createElement(TerminalCanvas, {
+        sessionId: 'perf-dedup',
+        active,
+        consumeInitialCommand: () => undefined,
+        onStateChange: vi.fn(),
+        onSessionMeta: vi.fn(),
+        onRemoteTitle: vi.fn(),
+        onRegisterControls: vi.fn(),
+      })
+
+    const view = render(renderCanvas(true))
+
+    await act(async () => {
+      await flushMicrotasks()
+    })
+    act(() => {
+      sockets[0]!.open()
+      vi.advanceTimersByTime(50)
+    })
+    expect(resizeFrames()).toEqual([{ type: 'resize', cols: 80, rows: 24 }])
+
+    // Non-drag ResizeObserver burst is debounced (~80-120ms) and unchanged cols/rows does NOT re-send WS resize
+    mockFitFn.mockClear()
+    sentFrames.length = 0
+    act(() => {
+      triggerResize()
+      vi.advanceTimersByTime(20)
+      triggerResize()
+      vi.advanceTimersByTime(20)
+      triggerResize()
+      vi.advanceTimersByTime(50)
+    })
+    // Still inside debounce window after last trigger
+    expect(mockFitFn).not.toHaveBeenCalled()
+
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    expect(mockFitFn).toHaveBeenCalledTimes(1)
+    expect(resizeFrames()).toEqual([])
+
+    // Switching inactive -> active with unchanged dimensions also does NOT re-send WS resize
+    act(() => {
+      view.rerender(renderCanvas(false))
+    })
+    act(() => {
+      view.rerender(renderCanvas(true))
+      vi.advanceTimersByTime(50)
+    })
+    expect(resizeFrames()).toEqual([])
+
+    // Changing cols/rows sends ONE resize frame after debounce
+    mockTerminalState.nextFitCols = 120
+    mockTerminalState.nextFitRows = 40
+    act(() => {
+      triggerResize()
+      vi.advanceTimersByTime(150)
+    })
+    expect(resizeFrames()).toEqual([{ type: 'resize', cols: 120, rows: 40 }])
+
+    // Reconnecting WS resets lastSentCols/lastSentRows so the new connection receives the current size
+    sentFrames.length = 0
+    await act(async () => {
+      sockets[0]!.closeWithCode(1006)
+      vi.advanceTimersByTime(400)
+      await flushMicrotasks()
+    })
+    expect(sockets).toHaveLength(2)
+    act(() => {
+      sockets[1]!.open()
+    })
+    expect(resizeFrames()).toEqual([{ type: 'resize', cols: 120, rows: 40 }])
   })
 })

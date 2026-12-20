@@ -1,9 +1,10 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react'
+import { useLayoutEffect, useMemo, useRef, type ComponentType } from 'react'
 import { HomeIcon, TableCellsIcon } from '@heroicons/react/16/solid'
 import { t as globalT, type TranslateFn } from '@biu/public-i18n'
 import { useSlotEntries, type SlotsService } from '@biu/web-slots'
 import { isInspectorPaneAbandoned } from '../data-bridge.ts'
 import {
+  INSPECTOR_KEEP_ALIVE_LIMIT,
   inspectorCollectionMeta,
   inspectorHomeRank,
   inspectorPanelMatches,
@@ -87,6 +88,23 @@ export function useWorkbenchExtraTabs(params: {
   return { extraTabs, allowedTabs, allowedTabsKey, displayTabs, focusTabId }
 }
 
+function sameTabMeta(a: WorkbenchTabMeta, b: WorkbenchTabMeta): boolean {
+  return (
+    a.entry === b.entry &&
+    a.id === b.id &&
+    a.label === b.label &&
+    a.Icon === b.Icon &&
+    a.iconName === b.iconName &&
+    a.description === b.description &&
+    a.Tab === b.Tab &&
+    a.ensureTrajectory === b.ensureTrajectory &&
+    a.focusOnCall === b.focusOnCall &&
+    a.common === b.common &&
+    a.repeatable === b.repeatable &&
+    a.action === b.action
+  )
+}
+
 export function useWorkbenchDisplayState(params: {
   open: boolean
   splitTree: SplitNode
@@ -98,61 +116,82 @@ export function useWorkbenchDisplayState(params: {
 }) {
   const { open, splitTree, opened, displayTabs, layoutStore, t, locale } = params
 
-  const headerTabs = useMemo<WorkbenchTabMeta[]>(
-    () =>
-      opened.flatMap((openedId): WorkbenchTabMeta[] => {
-        if (isInspectorPaneAbandoned(openedId)) return []
-        if (slotTabId(openedId) === WORKBENCH_CATALOG_TAB_ID) {
-          return [
-            {
-              entry: null,
-              id: openedId,
-              label: t('workbench.tabs.home'),
-              Icon: HomeIcon as ComponentType<{ className?: string }> | undefined,
-              iconName: '',
-              description: '',
-              Tab: undefined as ComponentType<Record<string, unknown>> | undefined,
-              ensureTrajectory: false,
-              focusOnCall: false,
-              common: false,
-              repeatable: true,
-              action: '',
-            },
-          ]
-        }
-        if (slotTabId(openedId) === WORKBENCH_DIRECTORY_TAB_ID) {
-          return [
-            {
-              entry: null,
-              id: openedId,
-              label: t('workbench.tabs.directory'),
-              Icon: TableCellsIcon as ComponentType<{ className?: string }> | undefined,
-              iconName: '',
-              description: '',
-              Tab: undefined as ComponentType<Record<string, unknown>> | undefined,
-              ensureTrajectory: false,
-              focusOnCall: false,
-              common: false,
-              repeatable: true,
-              action: '',
-            },
-          ]
-        }
-        const item = displayTabs.find((tabItem) => tabItem.id === slotTabId(openedId))
-        if (!item) return []
-        const meta = inspectorCollectionMeta(item.id, item.label, item.description, locale)
-        return [{ ...item, id: openedId, label: meta.path ? meta.label : item.label }]
-      }),
-    [displayTabs, locale, opened, t],
+  const displayTabById = useMemo(
+    () => new Map(displayTabs.map((tabItem) => [tabItem.id, tabItem])),
+    [displayTabs],
   )
-  const headerTabById = useMemo(() => new Map(headerTabs.map((item) => [item.id, item])), [headerTabs])
 
-  const mountedRef = useRef<string[]>([])
-  const [mountedPanes, setMountedPanes] = useState<string[]>(() =>
-    computeInitialMountedPanes(open, layoutStore.getState().splitTree),
-  )
-  const nextMountedPanes = useMemo(() => {
-    let next = mountedPanes
+  const tabMetaCacheRef = useRef<Map<string, WorkbenchTabMeta>>(new Map())
+  const headerTabsRef = useRef<WorkbenchTabMeta[]>([])
+  const headerTabByIdRef = useRef<Map<string, WorkbenchTabMeta>>(new Map())
+
+  const { headerTabs, headerTabById, nextTabMetaCache } = useMemo(() => {
+    const prevCache = tabMetaCacheRef.current
+    const nextCache = new Map<string, WorkbenchTabMeta>()
+    const nextList: WorkbenchTabMeta[] = []
+    for (const openedId of opened) {
+      if (isInspectorPaneAbandoned(openedId)) continue
+      const baseId = slotTabId(openedId)
+      let candidate: WorkbenchTabMeta | null = null
+      if (baseId === WORKBENCH_CATALOG_TAB_ID) {
+        candidate = {
+          entry: null,
+          id: openedId,
+          label: t('workbench.tabs.home'),
+          Icon: HomeIcon as ComponentType<{ className?: string }> | undefined,
+          iconName: '',
+          description: '',
+          Tab: undefined as ComponentType<Record<string, unknown>> | undefined,
+          ensureTrajectory: false,
+          focusOnCall: false,
+          common: false,
+          repeatable: true,
+          action: '',
+        }
+      } else if (baseId === WORKBENCH_DIRECTORY_TAB_ID) {
+        candidate = {
+          entry: null,
+          id: openedId,
+          label: t('workbench.tabs.directory'),
+          Icon: TableCellsIcon as ComponentType<{ className?: string }> | undefined,
+          iconName: '',
+          description: '',
+          Tab: undefined as ComponentType<Record<string, unknown>> | undefined,
+          ensureTrajectory: false,
+          focusOnCall: false,
+          common: false,
+          repeatable: true,
+          action: '',
+        }
+      } else {
+        const item = displayTabById.get(baseId)
+        if (!item) continue
+        const meta = inspectorCollectionMeta(item.id, item.label, item.description, locale)
+        candidate = { ...item, id: openedId, label: meta.path ? meta.label : item.label }
+      }
+      const prev = prevCache.get(openedId)
+      const resolved = prev && sameTabMeta(prev, candidate) ? prev : candidate
+      nextCache.set(openedId, resolved)
+      nextList.push(resolved)
+    }
+
+    const prevList = headerTabsRef.current
+    const listUnchanged =
+      prevList.length === nextList.length && nextList.every((item, idx) => item === prevList[idx])
+    const stableList = listUnchanged ? prevList : nextList
+    const stableMap = listUnchanged && headerTabByIdRef.current.size === nextCache.size ? headerTabByIdRef.current : nextCache
+    return { headerTabs: stableList, headerTabById: stableMap, nextTabMetaCache: nextCache }
+  }, [displayTabById, locale, opened, t])
+
+  const mountedRef = useRef<string[] | null>(null)
+  if (mountedRef.current === null) {
+    mountedRef.current = computeInitialMountedPanes(open, layoutStore.getState().splitTree)
+  }
+  const mountedSetRef = useRef<Set<string> | null>(null)
+
+  const { nextMountedPanes, mountedSet } = useMemo(() => {
+    const prev = mountedRef.current ?? []
+    let next = prev
     if (open) {
       const visibleTabs = listLeaves(splitTree)
         .map((leaf) => leaf.activeTab)
@@ -162,35 +201,47 @@ export function useWorkbenchDisplayState(params: {
             slotTabId(id) !== WORKBENCH_CATALOG_TAB_ID &&
             slotTabId(id) !== WORKBENCH_DIRECTORY_TAB_ID,
         )
+      const limit = Math.max(INSPECTOR_KEEP_ALIVE_LIMIT, visibleTabs.length + 3)
       for (const activeId of visibleTabs) {
-        next = touchInspectorMountedPanes(next, activeId, opened)
+        next = touchInspectorMountedPanes(next, activeId, opened, limit)
       }
       if (!visibleTabs.length) {
-        next = touchInspectorMountedPanes(next, '', opened)
+        next = touchInspectorMountedPanes(next, '', opened, limit)
       }
     } else {
-      next = touchInspectorMountedPanes(next, '', opened)
+      next = touchInspectorMountedPanes(next, '', opened, Math.max(INSPECTOR_KEEP_ALIVE_LIMIT, prev.length))
+    }
+    const stableList = sameStringList(next, prev) ? prev : next
+    const prevSet = mountedSetRef.current
+    const stableSet =
+      prevSet && prevSet.size === stableList.length && stableList.every((id) => prevSet.has(id))
+        ? prevSet
+        : new Set(stableList)
+    return { nextMountedPanes: stableList, mountedSet: stableSet }
+  }, [open, splitTree, opened])
+
+  const homeOffersRef = useRef<WorkbenchTabMeta[]>([])
+  const homeOffers = useMemo(() => {
+    const next = displayTabs
+      .filter((item) => isInspectorHomeOffer(item.id))
+      .filter((item) => item.repeatable || !opened.some((id) => slotTabId(id) === item.id))
+      .slice()
+      .sort((a, b) => inspectorHomeRank(a.id) - inspectorHomeRank(b.id))
+    const prev = homeOffersRef.current
+    if (prev.length === next.length && next.every((item, idx) => item === prev[idx])) {
+      return prev
     }
     return next
-  }, [mountedPanes, open, splitTree, opened])
+  }, [displayTabs, opened])
 
   useLayoutEffect(() => {
+    tabMetaCacheRef.current = nextTabMetaCache
+    headerTabsRef.current = headerTabs
+    headerTabByIdRef.current = headerTabById
     mountedRef.current = nextMountedPanes
-    if (!sameStringList(nextMountedPanes, mountedPanes)) {
-      setMountedPanes(nextMountedPanes)
-    }
-  }, [mountedPanes, nextMountedPanes])
-  const mountedSet = useMemo(() => new Set(nextMountedPanes), [nextMountedPanes])
-
-  const homeOffers = useMemo(
-    () =>
-      displayTabs
-        .filter((item) => isInspectorHomeOffer(item.id))
-        .filter((item) => item.repeatable || !opened.some((id) => slotTabId(id) === item.id))
-        .slice()
-        .sort((a, b) => inspectorHomeRank(a.id) - inspectorHomeRank(b.id)),
-    [displayTabs, opened],
-  )
+    mountedSetRef.current = mountedSet
+    homeOffersRef.current = homeOffers
+  }, [headerTabById, headerTabs, homeOffers, mountedSet, nextMountedPanes, nextTabMetaCache])
   const homeCatalogItems = useMemo(
     () =>
       locale

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { useEffect } from 'react'
+import { Profiler, useEffect } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { emitAppEvent, onAppEvent, type InspectorCaptionEventDetail } from '@biu/web-client/app-events'
@@ -1447,5 +1447,101 @@ describe('core-terminal web UI', () => {
       removeTerminalPaneMeta(legacyPaneId)
       removeTerminalPaneMeta(newPaneId)
     }
+  })
+
+  test('unrelated agent status updates and unrelated terminal pane updates do not re-render TerminalWorkbenchPane', () => {
+    const boundPaneId = 'terminal::agent-ag-a'
+    const shellPaneId = 'terminal::plain-shell-1'
+    const otherPaneId = 'terminal::other-shell-2'
+
+    upsertTerminalPaneMeta(boundPaneId, {
+      title: 'Agent A',
+      titleLocked: true,
+      cliId: 'claude-code',
+      agentId: 'ag-a',
+    })
+    upsertTerminalPaneMeta(shellPaneId, {
+      title: 'Plain Shell',
+      titleLocked: true,
+    })
+
+    const initialAgA = { state: 'idle' as AgentActivityState, title: 'Agent A', summary: '空闲' }
+    setAgentStatuses(
+      new Map([
+        ['ag-a', initialAgA],
+        ['ag-b', { state: 'idle' as AgentActivityState, title: 'Agent B', summary: '空闲' }],
+      ]),
+    )
+
+    let boundRenderCount = 0
+    let shellRenderCount = 0
+
+    render(
+      <>
+        <Profiler
+          id="bound-pane"
+          onRender={() => {
+            boundRenderCount += 1
+          }}
+        >
+          <TerminalWorkbenchPane paneId={boundPaneId} active={true} />
+        </Profiler>
+        <Profiler
+          id="shell-pane"
+          onRender={() => {
+            shellRenderCount += 1
+          }}
+        >
+          <TerminalWorkbenchPane paneId={shellPaneId} active={false} />
+        </Profiler>
+      </>,
+    )
+
+    // Reset counts after initial mount & effects settle
+    boundRenderCount = 0
+    shellRenderCount = 0
+
+    // 1) Unrelated agent status ticks MUST NOT re-render either pane
+    act(() => {
+      setAgentStatuses(
+        new Map([
+          ['ag-a', initialAgA],
+          ['ag-b', { state: 'working', title: 'Agent B', summary: '执行工具' }],
+        ]),
+      )
+      setAgentStatuses(
+        new Map([
+          ['ag-a', initialAgA],
+          ['ag-b', { state: 'review', title: 'Agent B', summary: '刚完成' }],
+          ['ag-c', { state: 'waiting', title: 'Agent C', summary: '等待确认' }],
+        ]),
+      )
+    })
+    expect(boundRenderCount).toBe(0)
+    expect(shellRenderCount).toBe(0)
+
+    // 2) Unrelated terminal pane store updates MUST NOT re-render either pane
+    act(() => {
+      upsertTerminalPaneMeta(otherPaneId, { title: 'Other Shell', titleLocked: true })
+      upsertTerminalPaneMeta(otherPaneId, { title: 'Other Shell Renamed', titleLocked: true })
+    })
+    expect(boundRenderCount).toBe(0)
+    expect(shellRenderCount).toBe(0)
+
+    // 3) Bound agent's own status change re-renders ONLY the bound pane, NOT the plain shell pane
+    act(() => {
+      setAgentStatuses(
+        new Map([
+          ['ag-a', { state: 'working', title: 'Agent A', summary: '思考中' }],
+          ['ag-b', { state: 'review', title: 'Agent B', summary: '刚完成' }],
+        ]),
+      )
+    })
+    expect(boundRenderCount).toBeGreaterThanOrEqual(1)
+    expect(shellRenderCount).toBe(0)
+
+    removeTerminalPaneMeta(boundPaneId)
+    removeTerminalPaneMeta(shellPaneId)
+    removeTerminalPaneMeta(otherPaneId)
   })
 })

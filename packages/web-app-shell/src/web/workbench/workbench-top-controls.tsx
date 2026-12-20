@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Suspense, lazy, memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   BookmarkSquareIcon,
@@ -20,6 +20,7 @@ import { chromeIcon } from '../chrome-icon.ts'
 import type { SplitDirection, SplitLeafNode } from '../workbench-split-tree.ts'
 import { WorkbenchPaneMoreMenu } from '../workbench-split-view.tsx'
 import { WorkbenchPaneMenuSlot } from '../workbench-stage-pane.tsx'
+import { WorkbenchTabBar, areTabBarPropsEqual, type WorkbenchTabBarProps } from '../workbench-tab-bar.tsx'
 import {
   DEFAULT_CUSTOM_WORKBENCH_ID,
   type CustomWorkbench,
@@ -472,7 +473,7 @@ function WorkbenchSwitcherMenu({
   )
 }
 
-export function WorkbenchTopLeftControls({
+export const WorkbenchTopLeftControls = memo(function WorkbenchTopLeftControls({
   leftHidden,
   onExpandSidebar,
   inspectorMode,
@@ -624,7 +625,7 @@ export function WorkbenchTopLeftControls({
       ) : null}
     </>
   )
-}
+})
 
 export type WorkbenchLeafHeaderProps = {
   leaf: SplitLeafNode
@@ -633,7 +634,8 @@ export type WorkbenchLeafHeaderProps = {
   isTopEdge: boolean
   showTopLeftControls: boolean
   topLeftControls: ReactNode
-  tabBar: ReactNode
+  tabBar?: ReactNode
+  tabBarProps?: WorkbenchTabBarProps
   expandChatAction?: () => void
   closeWorkbenchAction?: () => void
   onSplitDuplicate: (leafId: string, direction: SplitDirection) => void
@@ -641,7 +643,35 @@ export type WorkbenchLeafHeaderProps = {
   onCollapseAll: () => void
 }
 
-export function WorkbenchLeafHeader({
+function areLeafHeaderPropsEqual(
+  prev: WorkbenchLeafHeaderProps,
+  next: WorkbenchLeafHeaderProps,
+): boolean {
+  if (
+    prev.leaf !== next.leaf ||
+    prev.activeTab !== next.activeTab ||
+    prev.splitActive !== next.splitActive ||
+    prev.isTopEdge !== next.isTopEdge ||
+    prev.showTopLeftControls !== next.showTopLeftControls ||
+    prev.topLeftControls !== next.topLeftControls ||
+    prev.tabBar !== next.tabBar ||
+    prev.expandChatAction !== next.expandChatAction ||
+    prev.closeWorkbenchAction !== next.closeWorkbenchAction ||
+    prev.onSplitDuplicate !== next.onSplitDuplicate ||
+    prev.onCloseSplitLeaf !== next.onCloseSplitLeaf ||
+    prev.onCollapseAll !== next.onCollapseAll
+  ) {
+    return false
+  }
+  if (prev.tabBarProps !== next.tabBarProps) {
+    if (!prev.tabBarProps || !next.tabBarProps || !areTabBarPropsEqual(prev.tabBarProps, next.tabBarProps)) {
+      return false
+    }
+  }
+  return true
+}
+
+export const WorkbenchLeafHeader = memo(function WorkbenchLeafHeader({
   leaf,
   activeTab,
   splitActive,
@@ -649,6 +679,7 @@ export function WorkbenchLeafHeader({
   showTopLeftControls,
   topLeftControls,
   tabBar,
+  tabBarProps,
   expandChatAction,
   closeWorkbenchAction,
   onSplitDuplicate,
@@ -656,12 +687,13 @@ export function WorkbenchLeafHeader({
   onCollapseAll,
 }: WorkbenchLeafHeaderProps) {
   const { t } = useI18n('shell')
+  const renderedTabBar = tabBarProps ? <WorkbenchTabBar {...tabBarProps} /> : tabBar
 
   if (!splitActive) {
     return (
       <div className="app-side-bar-head" data-biu-ignore>
         {topLeftControls}
-        {tabBar}
+        {renderedTabBar}
         <WorkbenchPaneMenuSlot paneId={activeTab} className="inspector-head-tools">
           <div
             className="inspector-pane-presence-slot"
@@ -695,7 +727,7 @@ export function WorkbenchLeafHeader({
   return (
     <div className={`inspector-pane-head${isTopEdge ? ' is-top-edge' : ''}`} data-biu-ignore>
       {showTopLeftControls ? topLeftControls : null}
-      {tabBar}
+      {renderedTabBar}
       <WorkbenchPaneMenuSlot paneId={leaf.activeTab} className="inspector-pane-tools">
         <div
           className="inspector-pane-presence-slot"
@@ -728,4 +760,4 @@ export function WorkbenchLeafHeader({
       </WorkbenchPaneMenuSlot>
     </div>
   )
-}
+}, areLeafHeaderPropsEqual)

@@ -177,6 +177,57 @@ export interface WorkbenchLeafStageProps {
   onOpenDirectory: (opts: { newTab?: boolean; split?: 'right' } | undefined, leafId: string) => void
 }
 
+function areLeafStagePropsEqual(
+  prev: WorkbenchLeafStageProps,
+  next: WorkbenchLeafStageProps,
+): boolean {
+  if (
+    prev.leaf !== next.leaf ||
+    prev.layoutStore !== next.layoutStore ||
+    prev.isSingle !== next.isSingle ||
+    prev.isFocused !== next.isFocused ||
+    prev.open !== next.open ||
+    prev.renderSlot !== next.renderSlot
+  ) {
+    return false
+  }
+  if (prev.headerTabById !== next.headerTabById) {
+    for (const id of next.leaf.opened) {
+      if (prev.headerTabById.get(id) !== next.headerTabById.get(id)) {
+        return false
+      }
+    }
+  }
+  if (prev.mountedSet !== next.mountedSet) {
+    for (const id of next.leaf.opened) {
+      if (prev.mountedSet.has(id) !== next.mountedSet.has(id)) {
+        return false
+      }
+    }
+  }
+  const activeTab = next.leaf.activeTab
+  const activeBaseId = slotTabId(activeTab)
+  const hasActiveExtraTab =
+    Boolean(activeTab) &&
+    activeBaseId !== WORKBENCH_CATALOG_TAB_ID &&
+    activeBaseId !== WORKBENCH_DIRECTORY_TAB_ID &&
+    next.leaf.opened.includes(activeTab) &&
+    Boolean(next.headerTabById.get(activeTab))
+  if (!hasActiveExtraTab) {
+    if (
+      prev.homeOffers !== next.homeOffers ||
+      prev.homeCatalogItems !== next.homeCatalogItems ||
+      prev.sessions !== next.sessions ||
+      prev.onNavigate !== next.onNavigate ||
+      prev.onPickOffer !== next.onPickOffer ||
+      prev.onOpenDirectory !== next.onOpenDirectory
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 /**
  * 纯展示分栏舞台组件：
  * 直接局部订阅当前分栏的拖拽热区（stageDropTarget），拖拽悬停不触发顶层 Workbench 或兄弟分栏重渲染。
@@ -304,4 +355,4 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
       <WorkbenchDropOverlay zone={dropZone} />
     </div>
   )
-})
+}, areLeafStagePropsEqual)

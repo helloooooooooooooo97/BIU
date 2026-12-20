@@ -3,7 +3,7 @@ import { resolveSessionMascot } from '@biu/public-mascot'
 import type { bindSessionView, SessionViewService, SessionViewState } from '@biu/web-session-view'
 import type { SessionInspectorBind } from '@biu/types/session'
 import { isInspectorPaneAbandoned, restoreInspectorDbPaths, snapshotInspectorDbPaths } from '../data-bridge.ts'
-import { slotTabId, touchInspectorMountedPanes } from '../inspector-panels.ts'
+import { INSPECTOR_KEEP_ALIVE_LIMIT, slotTabId, touchInspectorMountedPanes } from '../inspector-panels.ts'
 import type { SessionHint } from '../shell-search.tsx'
 import {
   FOLLOW_LAST_CONTEXT_KEY,
@@ -67,7 +67,10 @@ export function useWorkbenchSessionViewData(
   const sessionStatus = useSessionViewState(sessionView, useSessionView, (state) =>
     state.agentId ? state.agentStates?.[state.agentId] : undefined,
   )
-  const sessionIdentity = agentId ? resolveSessionMascot(agentId, currentSession?.mascot) : null
+  const sessionIdentity = useMemo(
+    () => (agentId ? resolveSessionMascot(agentId, currentSession?.mascot) : null),
+    [agentId, currentSession?.mascot],
+  )
   const sessionLabel = (currentSession?.title || '').trim() || (sessionIdentity ? `${sessionIdentity.shape}` : '')
   const sessionProjectPath = currentSession?.project?.path?.trim() || undefined
   const focusCallId = useSessionViewState(sessionView, useSessionView, (state) => state.focusCallId)
@@ -212,11 +215,17 @@ export function computeInitialMountedPanes(open: boolean, splitTree: SplitNode):
   let initial: string[] = []
   if (open) {
     const initOpened = allOpenedTabs(splitTree)
-    for (const leaf of listLeaves(splitTree)) {
-      const id = leaf.activeTab
-      if (id && slotTabId(id) !== WORKBENCH_CATALOG_TAB_ID && slotTabId(id) !== WORKBENCH_DIRECTORY_TAB_ID) {
-        initial = touchInspectorMountedPanes(initial, id, initOpened)
-      }
+    const visibleTabs = listLeaves(splitTree)
+      .map((leaf) => leaf.activeTab)
+      .filter(
+        (id) =>
+          Boolean(id) &&
+          slotTabId(id) !== WORKBENCH_CATALOG_TAB_ID &&
+          slotTabId(id) !== WORKBENCH_DIRECTORY_TAB_ID,
+      )
+    const limit = Math.max(INSPECTOR_KEEP_ALIVE_LIMIT, visibleTabs.length + 3)
+    for (const id of visibleTabs) {
+      initial = touchInspectorMountedPanes(initial, id, initOpened, limit)
     }
   }
   return initial

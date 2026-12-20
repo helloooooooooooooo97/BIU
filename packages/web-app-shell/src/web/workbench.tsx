@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useSyncExternalStore } from 'react'
+import { memo, useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useI18n } from '@biu/public-i18n/react'
 import './locales/index.ts'
 import './workbench.css'
@@ -10,6 +10,7 @@ import {
   computeSplitLayout,
   findTopLeftLeafId,
   isSplitTree,
+  type SplitDirection,
 } from './workbench-split-tree.ts'
 import { WorkbenchSplitDividers } from './workbench-split-view.tsx'
 import {
@@ -32,7 +33,7 @@ import {
   writeInspectorMode,
   type InspectorFollowMode,
 } from './workbench-store.ts'
-import { WorkbenchTabBar } from './workbench-tab-bar.tsx'
+import type { WorkbenchKind } from '@biu/types/workbench'
 import { useWorkbenchSessionViewData } from './workbench/layout-hydration.ts'
 import type { WorkbenchProps } from './workbench/types.ts'
 import { useWorkbenchActions } from './workbench/use-workbench-actions.ts'
@@ -52,6 +53,26 @@ export {
   writeInspectorMode,
   type InspectorFollowMode,
   type WorkbenchProps,
+}
+
+const handleSelectWorkbench = (id: string) => {
+  selectCustomWorkbench(id)
+}
+
+const handleCreateWorkbench = (kind: WorkbenchKind, name?: string) => {
+  createCustomWorkbench({ kind, name: name || kind, switchTo: true })
+}
+
+const handleRenameWorkbench = (id: string, name: string) => {
+  renameCustomWorkbench(id, name)
+}
+
+const handleUpdateWorkbenchIcon = (id: string, icon: string | null) => {
+  updateCustomWorkbench(id, { icon })
+}
+
+const handleDeleteWorkbench = (id: string) => {
+  deleteCustomWorkbench(id)
 }
 
 export const Workbench = memo(function Workbench({
@@ -97,10 +118,8 @@ export const Workbench = memo(function Workbench({
     locale,
   })
 
-  const workbenchState = useWorkbenchState()
-  const inspectorMode = workbenchState.mode
-  const activeWorkbenchId = workbenchState.activeWorkbenchId
-  const activeCustomWorkbench = workbenchState.workbenches.find((item) => item.id === activeWorkbenchId)
+  const { mode: inspectorMode, activeWorkbenchId, workbenches } = useWorkbenchState()
+  const activeCustomWorkbench = workbenches.find((item) => item.id === activeWorkbenchId)
 
   const {
     layoutStore,
@@ -120,7 +139,7 @@ export const Workbench = memo(function Workbench({
   } = useWorkbenchPersistence({
     inspectorMode,
     activeWorkbenchId,
-    workbenches: workbenchState.workbenches,
+    workbenches,
     agentId,
     inspectorReady,
     sessionInspector,
@@ -229,41 +248,79 @@ export const Workbench = memo(function Workbench({
   const closeWorkbenchAction = onCloseWorkbench ?? onCloseOverlay
   const expandChatAction = chatCollapsed && onExpandChat ? onExpandChat : undefined
 
-  const topLeftControls = (
-    <WorkbenchTopLeftControls
-      leftHidden={leftHidden}
-      onExpandSidebar={onExpandSidebar}
-      inspectorMode={inspectorMode}
-      agentId={agentId}
-      sessionIdentity={sessionIdentity}
-      sessionLabel={sessionLabel}
-      sessionStatus={sessionStatus}
-      sessionBusy={sessionBusy}
-      activeCustomWorkbenchName={activeCustomWorkbench?.name}
-      activeWorkbenchId={activeWorkbenchId}
-      workbenches={workbenchState.workbenches}
-      onToggleInspectorMode={toggleInspectorMode}
-      onSelectFollowMode={() => {
-        if (inspectorMode === 'independent') toggleInspectorMode()
-        else setWorkbenchMode('follow')
-      }}
-      onSelectWorkbench={(id) => selectCustomWorkbench(id)}
-      onCreateWorkbench={(kind, name) => {
-        createCustomWorkbench({ kind, name: name || kind, switchTo: true })
-      }}
-      onSaveCurrentAsWorkbench={(name) => {
-        saveCurrentAsWorkbench({ name, bind: captureBind(), switchTo: true })
-      }}
-      onRenameWorkbench={(id, name) => {
-        renameCustomWorkbench(id, name)
-      }}
-      onUpdateWorkbenchIcon={(id, icon) => {
-        updateCustomWorkbench(id, { icon })
-      }}
-      onDeleteWorkbench={(id) => {
-        deleteCustomWorkbench(id)
-      }}
-    />
+  const handleSelectFollowMode = useCallback(() => {
+    if (inspectorMode === 'independent') toggleInspectorMode()
+    else setWorkbenchMode('follow')
+  }, [inspectorMode, toggleInspectorMode])
+  const handleSaveCurrentAsWorkbench = useCallback(
+    (name: string) => {
+      saveCurrentAsWorkbench({ name, bind: captureBind(), switchTo: true })
+    },
+    [captureBind],
+  )
+
+  const handleCollapseAll = useCallback(() => {
+    layoutStore.getState().collapseSplits()
+  }, [layoutStore])
+  const handleTogglePin = useCallback(
+    (leafId: string, tabId: string) => layoutStore.getState().togglePinTab(leafId, tabId),
+    [layoutStore],
+  )
+  const handleRenameTab = useCallback(
+    (leafId: string, tabId: string) => layoutStore.getState().setRenamingTab({ leafId, tabId }),
+    [layoutStore],
+  )
+  const handleContextSplitDuplicate = useCallback(
+    (leafId: string, tabId: string, direction: SplitDirection) => splitLeafDuplicate(leafId, direction, tabId),
+    [splitLeafDuplicate],
+  )
+  const handleContextSplitMove = useCallback(
+    (leafId: string, tabId: string, direction: SplitDirection) =>
+      layoutStore.getState().splitLeafMove(leafId, tabId, direction),
+    [layoutStore],
+  )
+
+  const activeCustomWorkbenchName = activeCustomWorkbench?.name
+  const topLeftControls = useMemo(
+    () => (
+      <WorkbenchTopLeftControls
+        leftHidden={leftHidden}
+        onExpandSidebar={onExpandSidebar}
+        inspectorMode={inspectorMode}
+        agentId={agentId}
+        sessionIdentity={sessionIdentity}
+        sessionLabel={sessionLabel}
+        sessionStatus={sessionStatus}
+        sessionBusy={sessionBusy}
+        activeCustomWorkbenchName={activeCustomWorkbenchName}
+        activeWorkbenchId={activeWorkbenchId}
+        workbenches={workbenches}
+        onToggleInspectorMode={toggleInspectorMode}
+        onSelectFollowMode={handleSelectFollowMode}
+        onSelectWorkbench={handleSelectWorkbench}
+        onCreateWorkbench={handleCreateWorkbench}
+        onSaveCurrentAsWorkbench={handleSaveCurrentAsWorkbench}
+        onRenameWorkbench={handleRenameWorkbench}
+        onUpdateWorkbenchIcon={handleUpdateWorkbenchIcon}
+        onDeleteWorkbench={handleDeleteWorkbench}
+      />
+    ),
+    [
+      activeCustomWorkbenchName,
+      activeWorkbenchId,
+      agentId,
+      handleSaveCurrentAsWorkbench,
+      handleSelectFollowMode,
+      inspectorMode,
+      leftHidden,
+      onExpandSidebar,
+      sessionBusy,
+      sessionIdentity,
+      sessionLabel,
+      sessionStatus,
+      toggleInspectorMode,
+      workbenches,
+    ],
   )
 
   return (
@@ -302,22 +359,7 @@ export const Workbench = memo(function Workbench({
           {splitLayout.leaves.map(({ leaf, rect }) => {
             const isFocused = !splitActive || leaf.id === focusedLeaf.id
             const isTopEdge = !splitActive || Boolean(topEdgeLeafIds?.has(leaf.id))
-            const tabBar = (
-              <WorkbenchTabBar
-                leaf={leaf}
-                layoutStore={layoutStore}
-                attachRef={!splitActive || isFocused}
-                tabsRef={tabsRef}
-                workbenchSwitchTick={workbenchSwitchTick}
-                pinned={pinned}
-                pinnedSet={pinnedSet}
-                splitActive={splitActive}
-                headerTabById={headerTabById}
-                getTabHandlers={getTabHandlers}
-                onCloseTab={closeOpenedTab}
-                onAddCatalogTab={addCatalogTab}
-              />
-            )
+            const showTopLeftControls = !splitActive || leaf.id === topLeftLeafId
             return (
               <section
                 key={leaf.id}
@@ -339,17 +381,30 @@ export const Workbench = memo(function Workbench({
               >
                 <WorkbenchLeafHeader
                   leaf={leaf}
-                  activeTab={tab}
+                  activeTab={splitActive ? leaf.activeTab : tab}
                   splitActive={splitActive}
                   isTopEdge={isTopEdge}
-                  showTopLeftControls={leaf.id === topLeftLeafId}
-                  topLeftControls={topLeftControls}
-                  tabBar={tabBar}
+                  showTopLeftControls={showTopLeftControls}
+                  topLeftControls={showTopLeftControls ? topLeftControls : null}
+                  tabBarProps={{
+                    leaf,
+                    layoutStore,
+                    attachRef: !splitActive || isFocused,
+                    tabsRef,
+                    workbenchSwitchTick,
+                    pinned,
+                    pinnedSet,
+                    splitActive,
+                    headerTabById,
+                    getTabHandlers,
+                    onCloseTab: closeOpenedTab,
+                    onAddCatalogTab: addCatalogTab,
+                  }}
                   expandChatAction={expandChatAction}
                   closeWorkbenchAction={closeWorkbenchAction}
                   onSplitDuplicate={splitLeafDuplicate}
                   onCloseSplitLeaf={closeSplitLeaf}
-                  onCollapseAll={() => layoutStore.getState().collapseSplits()}
+                  onCollapseAll={handleCollapseAll}
                 />
                 <WorkbenchLeafStage
                   leaf={leaf}
@@ -383,16 +438,16 @@ export const Workbench = memo(function Workbench({
         </div>
         <WorkbenchTabContextMenuHost
           layoutStore={layoutStore}
-          onTogglePin={(leafId, tabId) => layoutStore.getState().togglePinTab(leafId, tabId)}
-          onRenameTab={(leafId, tabId) => layoutStore.getState().setRenamingTab({ leafId, tabId })}
+          onTogglePin={handleTogglePin}
+          onRenameTab={handleRenameTab}
           onDuplicateTab={duplicateTabInLeaf}
-          onSplitDuplicate={(leafId, tabId, direction) => splitLeafDuplicate(leafId, direction, tabId)}
-          onSplitMove={(leafId, tabId, direction) => layoutStore.getState().splitLeafMove(leafId, tabId, direction)}
+          onSplitDuplicate={handleContextSplitDuplicate}
+          onSplitMove={handleContextSplitMove}
           onCloseTab={closeOpenedTab}
           onCloseOtherTabs={closeOtherTabsInLeaf}
           onCloseTabsToRight={closeTabsToRightInLeaf}
           onCloseLeaf={closeSplitLeaf}
-          onCollapseAll={() => layoutStore.getState().collapseSplits()}
+          onCollapseAll={handleCollapseAll}
         />
         {hasActivePluginTab ? null : cornerDock}
       </aside>
