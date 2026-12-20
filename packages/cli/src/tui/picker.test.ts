@@ -170,4 +170,11 @@ describe('interactiveSelect', () => {
     tty.stdin.write('\r')
     await expect(promise).resolves.toBe('b2')
   })
+
+  it('starts on initialCursor when provided', async () => {
+    const tty = fakeTty()
+    const promise = interactiveSelect({ title: 'Select model', items, stdin: tty.stdin, stdout: tty.stdout, pal, initialCursor: 2 })
+    tty.stdin.emit('keypress', undefined, { name: 'return' })
+    await expect(promise).resolves.toBe('c3')
+  })
 })
