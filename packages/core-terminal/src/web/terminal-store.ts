@@ -1,4 +1,5 @@
 import { createExternalStore } from '@biu/web-client/external-store'
+import { registerWorkspaceCache } from '@biu/web-client/cache'
 import { readStorageJson, writeStorageJson } from '@biu/web-client/client-storage'
 import { apiJson } from '@biu/web-client/api-client'
 import { emitAppEvent } from '@biu/web-client/app-events'
@@ -8,8 +9,11 @@ import {
   type AgentStatusMascot,
 } from '@biu/web-client/agent-status'
 import {
+  clearTerminalTakeoverByAgent,
   clearTerminalTakeoverByPane,
   getTerminalTakeoverForAgent,
+  getTerminalTakeoversSnapshot,
+  resetTerminalTakeovers,
   setTerminalTakeover,
 } from '@biu/web-client/terminal-takeover'
 import {
@@ -87,11 +91,28 @@ const paneStore = createExternalStore<ReadonlyMap<string, TerminalPaneMeta>>(loa
 const supportStore = createExternalStore<TerminalStatusResponse | null>(null)
 const runtimeStateByPane = new Map<string, { connState: TerminalCaptionStatusDot; exitCode?: number }>()
 
+/** Single source of truth for deriving a bound terminal tab's Agent status from runtime + agent snapshot. */
+export function deriveBoundAgentStatus(
+  agentState: AgentActivityState | undefined,
+  runtime?: { connState: TerminalCaptionStatusDot; exitCode?: number },
+): AgentActivityState {
+  if (
+    runtime &&
+    (runtime.connState === 'error' ||
+      (runtime.connState === 'exited' && runtime.exitCode !== undefined && runtime.exitCode !== 0))
+  ) {
+    return 'error'
+  }
+  return agentState ?? 'idle'
+}
+
 export function setTerminalPaneRuntimeState(
   paneId: string,
   state: { connState: TerminalCaptionStatusDot; exitCode?: number },
+  fallbackTitle = '终端',
 ): void {
   runtimeStateByPane.set(paneId, state)
+  syncTerminalPaneCaption(paneId, fallbackTitle)
 }
 
 export function clearTerminalPaneRuntimeState(paneId: string): void {
@@ -192,6 +213,8 @@ export function findTerminalPaneForAgent(
   return best
 }
 
+let syncingCaptionsDepth = 0
+
 /**
  * Push a terminal pane's latest caption (title, engine icon, and bound Agent status ring/mascot)
  * to `inspector-captions` even when the tab is currently unmounted in the background.
@@ -200,45 +223,44 @@ export function syncTerminalPaneCaption(paneId: string, fallbackTitle = '终端'
   const meta = paneStore.getSnapshot().get(paneId)
   const boundAgentId = meta?.agentId?.trim() || extractAgentIdFromTerminalPaneId(paneId) || ''
   if (!meta && !boundAgentId) return
-  const runtime = runtimeStateByPane.get(paneId)
-  const agentSnap = boundAgentId ? getAgentStatus(boundAgentId) : null
-  const takeover = boundAgentId ? getTerminalTakeoverForAgent(boundAgentId) : null
-  const effectiveCliId = meta?.cliId ?? (takeover?.paneId === paneId ? takeover.cliId : undefined)
-  const boundTitle = agentSnap?.title?.trim() || ''
-  const effectiveTitle =
-    (boundAgentId ? boundTitle : '') || meta?.title || (takeover?.paneId === paneId ? takeover.title : '') || fallbackTitle
-  if (meta && boundAgentId && boundTitle && (meta.title !== boundTitle || !meta.titleLocked)) {
-    upsertTerminalPaneMeta(paneId, { title: boundTitle, titleLocked: true })
+  syncingCaptionsDepth += 1
+  try {
+    const runtime = runtimeStateByPane.get(paneId)
+    const agentSnap = boundAgentId ? getAgentStatus(boundAgentId) : null
+    const takeover = boundAgentId ? getTerminalTakeoverForAgent(boundAgentId) : null
+    const effectiveCliId = meta?.cliId ?? (takeover?.paneId === paneId ? takeover.cliId : undefined)
+    const boundTitle = agentSnap?.title?.trim() || ''
+    const effectiveTitle =
+      (boundAgentId ? boundTitle : '') || meta?.title || (takeover?.paneId === paneId ? takeover.title : '') || fallbackTitle
+    if (meta && boundAgentId && boundTitle && (meta.title !== boundTitle || !meta.titleLocked)) {
+      upsertTerminalPaneMeta(paneId, { title: boundTitle, titleLocked: true })
+    }
+    const boundStatus: AgentActivityState | undefined = boundAgentId
+      ? deriveBoundAgentStatus(agentSnap?.state, runtime)
+      : undefined
+    reportTerminalCaption(
+      paneId,
+      effectiveTitle,
+      effectiveCliId,
+      boundAgentId ? undefined : runtime?.connState,
+      meta?.cwd,
+      boundAgentId && boundStatus
+        ? {
+            agentId: boundAgentId,
+            status: boundStatus,
+            mascot: agentSnap?.mascot,
+            summary: agentSnap?.summary,
+          }
+        : undefined,
+    )
+  } finally {
+    syncingCaptionsDepth -= 1
   }
-  const boundStatus: AgentActivityState | undefined = boundAgentId
-    ? runtime &&
-      (runtime.connState === 'error' ||
-        (runtime.connState === 'exited' && runtime.exitCode !== undefined && runtime.exitCode !== 0))
-      ? 'error'
-      : (agentSnap?.state ?? 'idle')
-    : undefined
-  reportTerminalCaption(
-    paneId,
-    effectiveTitle,
-    effectiveCliId,
-    boundAgentId ? undefined : runtime?.connState,
-    meta?.cwd,
-    boundAgentId && boundStatus
-      ? {
-          agentId: boundAgentId,
-          status: boundStatus,
-          mascot: agentSnap?.mascot,
-          summary: agentSnap?.summary,
-        }
-      : undefined,
-  )
 }
 
-let syncingAllCaptions = false
-
 export function syncAllTerminalPaneCaptions(fallbackTitle = '终端', extraPaneIds?: Iterable<string>): void {
-  if (syncingAllCaptions) return
-  syncingAllCaptions = true
+  if (syncingCaptionsDepth > 0) return
+  syncingCaptionsDepth += 1
   try {
     const paneIds = new Set<string>(paneStore.getSnapshot().keys())
     if (extraPaneIds) {
@@ -250,7 +272,53 @@ export function syncAllTerminalPaneCaptions(fallbackTitle = '终端', extraPaneI
       syncTerminalPaneCaption(paneId, fallbackTitle)
     }
   } finally {
-    syncingAllCaptions = false
+    syncingCaptionsDepth -= 1
+  }
+}
+
+/**
+ * Handle a Host WS `terminal/session-exit` broadcast even when the terminal pane is detached/unmounted:
+ * immediately unlocks external CLI takeovers and marks runtime state as `exited` (preserving `exitCode`).
+ */
+export function handleTerminalSessionExit(
+  detail: { sessionId?: string; agentId?: string; exitCode?: number },
+  fallbackTitle = '终端',
+): void {
+  const sessionId = typeof detail.sessionId === 'string' ? detail.sessionId.trim() : ''
+  const agentId = typeof detail.agentId === 'string' ? detail.agentId.trim() : ''
+  const exitCode =
+    typeof detail.exitCode === 'number' && Number.isFinite(detail.exitCode)
+      ? detail.exitCode
+      : undefined
+  if (!sessionId && !agentId) return
+
+  const matchedPaneIds = new Set<string>()
+  const panes = paneStore.getSnapshot()
+  if (sessionId) {
+    const directPaneId = buildTerminalPaneId(sessionId)
+    if (panes.has(directPaneId) || runtimeStateByPane.has(directPaneId) || extractAgentIdFromTerminalPaneId(directPaneId)) {
+      matchedPaneIds.add(directPaneId)
+    }
+    for (const meta of panes.values()) {
+      if (meta.sessionId === sessionId) matchedPaneIds.add(meta.paneId)
+    }
+    for (const takeover of getTerminalTakeoversSnapshot().values()) {
+      if (takeover.sessionId === sessionId) {
+        matchedPaneIds.add(takeover.paneId)
+      }
+    }
+  }
+  if (agentId) {
+    const takeover = getTerminalTakeoverForAgent(agentId)
+    if (takeover && (!sessionId || takeover.sessionId === sessionId)) {
+      matchedPaneIds.add(takeover.paneId)
+      clearTerminalTakeoverByAgent(agentId)
+    }
+  }
+
+  for (const paneId of matchedPaneIds) {
+    clearTerminalTakeoverByPane(paneId)
+    setTerminalPaneRuntimeState(paneId, { connState: 'exited', exitCode }, fallbackTitle)
   }
 }
 
@@ -449,7 +517,16 @@ export async function waitForPendingTerminalDestroy(sessionId: string): Promise<
   }
 }
 
-export async function destroyTerminalSessionRemote(sessionId: string): Promise<void> {
+export async function destroyTerminalSessionRemote(
+  sessionId: string,
+  extraPendingSessionIds?: readonly string[],
+): Promise<void> {
+  const keys = new Set<string>([sessionId])
+  if (extraPendingSessionIds) {
+    for (const extra of extraPendingSessionIds) {
+      if (extra) keys.add(extra)
+    }
+  }
   const task = (async () => {
     try {
       await apiJson(`/api/terminal/sessions/${encodeURIComponent(sessionId)}`, {
@@ -459,12 +536,26 @@ export async function destroyTerminalSessionRemote(sessionId: string): Promise<v
       /* ignore cleanup errors */
     }
   })()
-  pendingDestroyBySession.set(sessionId, task)
+  for (const key of keys) {
+    pendingDestroyBySession.set(key, task)
+  }
   try {
     await task
   } finally {
-    if (pendingDestroyBySession.get(sessionId) === task) {
-      pendingDestroyBySession.delete(sessionId)
+    for (const key of keys) {
+      if (pendingDestroyBySession.get(key) === task) {
+        pendingDestroyBySession.delete(key)
+      }
     }
   }
 }
+
+registerWorkspaceCache('core-terminal-store', () => {
+  runtimeStateByPane.clear()
+  statusPromise = null
+  supportStore.set(null)
+  if (paneStore.getSnapshot().size > 0) {
+    paneStore.set(new Map())
+  }
+  resetTerminalTakeovers()
+})

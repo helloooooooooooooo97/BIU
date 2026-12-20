@@ -4,7 +4,9 @@ import type { SessionEvent } from '@biu/types/session'
 import {
   TITLE_FROM_USER_PROMPT,
   TITLE_FROM_USER_PROMPT_EN,
+  computeSessionActivityState,
   formatUserMessagesForTitle,
+  isErrorTurnEndReason,
   lastUserMessages,
   sanitizeGeneratedTitle,
   sessionsCollection,
@@ -596,4 +598,138 @@ test('sessions.autoRenameOnFirstReply propagates en-US locale to database.action
     { path: `/agents/${created2.id}`, action: 'rename', args: { onlyIfUnchanged: true, locale: 'en-US' } },
   ])
 })
+
+test('FSDB /agents schema registers read-only computed activityState and synthesizes live waiting/working/error/review/idle dynamically without persisting ephemeral state', async () => {
+  assert.equal(isErrorTurnEndReason('rate_limit'), true)
+  assert.equal(isErrorTurnEndReason('cancelled'), true)
+  assert.equal(isErrorTurnEndReason('complete'), false)
+  assert.equal(computeSessionActivityState({ waitingApprovals: 1, busy: true, lastTurnEndReason: 'failed' }), 'waiting')
+  assert.equal(computeSessionActivityState({ waitingApprovals: 0, busy: true, lastTurnEndReason: 'failed' }), 'working')
+  assert.equal(computeSessionActivityState({ busy: false, lastTurnEndedAt: 2000, lastTurnEndReason: 'rate_limit' }), 'error')
+  assert.equal(
+    computeSessionActivityState({ busy: false, lastTurnEndedAt: 2000, lastTurnEndReason: 'rate_limit', reviewedAt: 2000 }),
+    'idle',
+  )
+  assert.equal(
+    computeSessionActivityState({ busy: false, lastTurnEndedAt: 3000, lastTurnEndReason: 'complete', reviewedAt: 2000 }),
+    'review',
+  )
+  assert.equal(computeSessionActivityState({ busy: false, lastTurnEndedAt: 3000, lastTurnEndReason: 'complete' }), 'idle')
+
+  const summaries = [
+    { id: 'ag-wait', version: 1, eventCount: 2, title: 'Waiting', updatedAt: 500 },
+    { id: 'ag-work', version: 1, eventCount: 2, title: 'Working', updatedAt: 400 },
+    { id: 'ag-err', version: 1, eventCount: 2, title: 'Errored', updatedAt: 300 },
+    { id: 'ag-rev', version: 1, eventCount: 2, title: 'Review', updatedAt: 200 },
+    { id: 'ag-idle', version: 1, eventCount: 1, title: 'Idle', updatedAt: 100 },
+  ]
+  const patchCalls: unknown[] = []
+  const spec = sessionsCollection({
+    listSummaries: async () => summaries,
+    peekSummary: (id) => summaries.find((s) => s.id === id) ?? null,
+    rename: async () => {},
+    patchConfig: async (id, patch) => {
+      patchCalls.push([id, patch])
+    },
+    delete: async () => true,
+    isBusy: (id) => id === 'ag-wait' || id === 'ag-work',
+    waitingApprovals: (id) => (id === 'ag-wait' ? 2 : 0),
+    getLastTurnEnd: (id) => {
+      if (id === 'ag-err') return { endedAt: 3000, reason: 'rate_limit' }
+      if (id === 'ag-rev') return { endedAt: 4000, reason: 'complete' }
+      if (id === 'ag-idle') return { endedAt: 1000, reason: 'complete' }
+      return undefined
+    },
+    getReviewedAt: (id) => (id === 'ag-rev' ? 2000 : id === 'ag-idle' ? 1500 : undefined),
+  })
+
+  // Schema registers read-only computed activityState + turn-outcome fields
+  assert.deepEqual(spec.schema.fields.activityState, {
+    type: 'select',
+    label: '状态',
+    enum: ['idle', 'working', 'waiting', 'review', 'error'],
+    computed: true,
+    writable: false,
+  })
+  assert.equal(spec.schema.fields.lastTurnEndedAt?.writable, false)
+  assert.equal(spec.schema.fields.lastTurnEndReason?.writable, false)
+
+  // db_list /agents synthesizes all 5 states accurately
+  const listed = await spec.list()
+  const byId = new Map(listed.map((r) => [r.id, r]))
+  assert.equal(byId.get('ag-wait')?.activityState, 'waiting')
+  assert.equal(byId.get('ag-work')?.activityState, 'working')
+  assert.equal(byId.get('ag-err')?.activityState, 'error')
+  assert.equal(byId.get('ag-err')?.lastTurnEndedAt, 3000)
+  assert.equal(byId.get('ag-err')?.lastTurnEndReason, 'rate_limit')
+  assert.equal(byId.get('ag-rev')?.activityState, 'review')
+  assert.equal(byId.get('ag-idle')?.activityState, 'idle')
+
+  // db_read /agents/<id> and sync peek return live computed activityState
+  assert.equal((await spec.get?.('ag-wait'))?.activityState, 'waiting')
+  assert.equal((await spec.get?.('ag-work'))?.activityState, 'working')
+  assert.equal((await spec.get?.('ag-err'))?.activityState, 'error')
+  assert.equal(spec.peek('ag-err')?.activityState, 'error')
+
+  // listPage supports filtering by activityState on pre-authorized ID-scoped pages
+  const filteredPage = await spec.listPage?.({
+    ids: summaries.map((s) => s.id),
+    filter: { activityState: 'error' },
+    sortField: 'updatedAt',
+    sortDir: 'desc',
+    offset: 0,
+    limit: 20,
+  })
+  assert.equal(filteredPage?.total, 1)
+  assert.equal(filteredPage?.rows[0]?.id, 'ag-err')
+  assert.equal(filteredPage?.rows[0]?.activityState, 'error')
+
+  // Updating activityState via db_update is ignored (never persisted to config)
+  await spec.update?.('ag-idle', { activityState: 'working' })
+  assert.equal(patchCalls.length, 0)
+
+  // Full SessionsService integration: wires waitingApprovals + isBusy + getLastTurnEnd into /agents collection
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  const registeredSpecs: Array<ReturnType<typeof sessionsCollection>> = []
+  ctx.provide('database' as never)
+  ctx.set('database' as never, {
+    register: (s: ReturnType<typeof sessionsCollection>) => {
+      registeredSpecs.push(s)
+      return () => {}
+    },
+  } as never)
+  let pendingMap: Record<string, number> = {}
+  ctx.provide('approvals' as never)
+  ctx.set('approvals' as never, {
+    pendingCountsByAgent: () => pendingMap,
+  } as never)
+  await ctx.plugin(sessionsPlugin)
+
+  const liveAgent = await ctx.sessions.create('fsdb-live-1')
+  await ctx.sessions.append(liveAgent.id, { type: 'turn/start', turn: 1 })
+  const endEv = await ctx.sessions.append(liveAgent.id, { type: 'turn/end', turn: 1, reason: 'cancelled' })
+
+  const registeredSpec = registeredSpecs[0]
+  assert.ok(registeredSpec)
+  const errRec = await registeredSpec.get?.(liveAgent.id)
+  assert.equal(errRec?.activityState, 'error')
+  assert.equal(errRec?.lastTurnEndedAt, endEv.ts)
+  assert.equal(errRec?.lastTurnEndReason, 'cancelled')
+
+  let extBusy = true
+  const unregBusy = ctx.sessions.registerExternalBusyProvider((id) => extBusy && id === liveAgent.id)
+  try {
+    assert.equal((await registeredSpec.get?.(liveAgent.id))?.activityState, 'working')
+    pendingMap = { [liveAgent.id]: 1 }
+    assert.equal((await registeredSpec.get?.(liveAgent.id))?.activityState, 'waiting')
+    pendingMap = {}
+    extBusy = false
+    assert.equal((await registeredSpec.get?.(liveAgent.id))?.activityState, 'error')
+  } finally {
+    unregBusy()
+    await ctx.fiber.dispose()
+  }
+})
+
 

@@ -621,24 +621,57 @@ export class SnapshotService extends Service {
                   agentId?: unknown
                   status?: unknown
                   step?: unknown
+                  version?: unknown
                 })
               : null
           if (status && (status.status === 'idle' || status.status === 'running')) {
             const agentId = typeof status.agentId === 'string' ? status.agentId : undefined
+            const step = typeof status.step === 'number' ? status.step : undefined
+            const version =
+              typeof status.version === 'number' && Number.isFinite(status.version)
+                ? status.version
+                : undefined
             const view = this.ctx.get('sessionView') as
               | {
                   setAgentStatus: (
                     status: 'idle' | 'running',
                     step?: number,
                     agentId?: string,
+                    opts?: { version?: number },
                   ) => void
                 }
               | undefined
-            view?.setAgentStatus(
-              status.status,
-              typeof status.step === 'number' ? status.step : undefined,
-              agentId,
-            )
+            if (version !== undefined) {
+              view?.setAgentStatus(status.status, step, agentId, { version })
+            } else {
+              view?.setAgentStatus(status.status, step, agentId)
+            }
+          }
+        }
+        if (parsed.type === 'terminal/session-exit') {
+          const detail =
+            parsed.payload && typeof parsed.payload === 'object'
+              ? (parsed.payload as {
+                  sessionId?: unknown
+                  agentId?: unknown
+                  exitCode?: unknown
+                })
+              : null
+          const sessionId = typeof detail?.sessionId === 'string' ? detail.sessionId.trim() : ''
+          if (sessionId) {
+            const agentId =
+              typeof detail?.agentId === 'string' && detail.agentId.trim()
+                ? detail.agentId.trim()
+                : undefined
+            const exitCode =
+              typeof detail?.exitCode === 'number' && Number.isFinite(detail.exitCode)
+                ? detail.exitCode
+                : undefined
+            emitAppEvent('biu:terminal-session-exit', {
+              sessionId,
+              ...(agentId ? { agentId } : {}),
+              ...(exitCode !== undefined ? { exitCode } : {}),
+            })
           }
         }
         if (parsed.type === 'inbox') {

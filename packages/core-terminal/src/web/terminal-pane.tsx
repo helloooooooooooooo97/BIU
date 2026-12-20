@@ -2,10 +2,10 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { useT } from '@biu/public-i18n/react'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import {
+  REVIEW_DWELL_MS,
   getAgentStatus,
   getAgentStatusesSnapshot,
   subscribeAgentStatuses,
-  type AgentActivityState,
 } from '@biu/web-client/agent-status'
 import { clearTerminalTakeoverByPane } from '@biu/web-client/terminal-takeover'
 import {
@@ -26,9 +26,9 @@ import {
   peekTerminalPendingCommand,
   publishTerminalTakeoverForPane,
   renameTerminalSessionRemote,
-  reportTerminalCaption,
   setTerminalPaneRuntimeState,
   subscribeTerminalPanes,
+  syncTerminalPaneCaption,
   upsertTerminalPaneMeta,
 } from './terminal-store.ts'
 import type { TerminalConnectionState } from './terminal-toolbar.tsx'
@@ -36,12 +36,18 @@ import type { TerminalConnectionState } from './terminal-toolbar.tsx'
 export interface TerminalWorkbenchPaneProps {
   paneId?: string
   active?: boolean
+  focused?: boolean
 }
 
-const REVIEW_DWELL_MS = 500
+const MODIFIER_ONLY_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock'])
 
-export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: TerminalWorkbenchPaneProps) {
+export function TerminalWorkbenchPane({
+  paneId = 'terminal',
+  active = true,
+  focused,
+}: TerminalWorkbenchPaneProps) {
   const t = useT('terminal')
+  const isFocused = focused ?? active
   const panesMap = useSyncExternalStore(subscribeTerminalPanes, getTerminalPanesSnapshot, getTerminalPanesSnapshot)
   const agentStatuses = useSyncExternalStore(
     subscribeAgentStatuses,
@@ -59,27 +65,28 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
   const boundAgentTitle = agentSnap?.title?.trim() || ''
   const effectiveTitle = (takeoverAgentId ? boundAgentTitle : '') || title
   const agentState = agentSnap?.state
-  const agentMascot = agentSnap?.mascot
-  const agentSummary = agentSnap?.summary
 
   const [connState, setConnState] = useState<TerminalConnectionState>('connecting')
   const [exitCode, setExitCode] = useState<number | undefined>(undefined)
+  const [docVisible, setDocVisible] = useState<boolean>(
+    () => typeof document === 'undefined' || document.visibilityState === 'visible',
+  )
   const controlsRef = useRef<TerminalCanvasControls | null>(null)
   const lastSyncedRemoteTitleRef = useRef<{ sessionId: string; title: string } | null>(
     meta?.title ? { sessionId, title: meta.title } : null,
   )
 
-  const boundAgentStatus: AgentActivityState | undefined = takeoverAgentId
-    ? connState === 'error' || (connState === 'exited' && exitCode !== undefined && exitCode !== 0)
-      ? 'error'
-      : (agentState ?? 'idle')
-    : undefined
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return
+    const onVisibilityChange = () => {
+      setDocVisible(document.visibilityState === 'visible')
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [])
 
   useEffect(() => {
     if (!takeoverAgentId || !boundAgentTitle) return
-    if (meta?.title !== boundAgentTitle || !meta?.titleLocked) {
-      upsertTerminalPaneMeta(paneId, { title: boundAgentTitle, titleLocked: true })
-    }
     if (
       sessionId &&
       connState === 'connected' &&
@@ -89,37 +96,44 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
       lastSyncedRemoteTitleRef.current = { sessionId, title: boundAgentTitle }
       void renameTerminalSessionRemote(sessionId, boundAgentTitle)
     }
-  }, [paneId, sessionId, takeoverAgentId, boundAgentTitle, meta?.title, meta?.titleLocked, connState])
+  }, [sessionId, takeoverAgentId, boundAgentTitle, connState])
 
+  // Report runtime connection state to terminal-store (single owner of boundAgentStatus & caption publishing).
   useEffect(() => {
-    setTerminalPaneRuntimeState(paneId, { connState, exitCode })
-    reportTerminalCaption(
-      paneId,
-      effectiveTitle,
-      cliId,
-      takeoverAgentId ? undefined : connState,
-      cwd,
-      takeoverAgentId && boundAgentStatus
-        ? {
-            agentId: takeoverAgentId,
-            status: boundAgentStatus,
-            mascot: agentMascot,
-            summary: agentSummary,
-          }
-        : undefined,
-    )
-  }, [paneId, effectiveTitle, cliId, connState, exitCode, cwd, takeoverAgentId, boundAgentStatus, agentMascot, agentSummary])
+    setTerminalPaneRuntimeState(paneId, { connState, exitCode }, t('title'))
+  }, [paneId, connState, exitCode, t])
+
+  // Keep standalone/unplugged mounts in sync when pane metadata or agent status changes.
+  useEffect(() => {
+    syncTerminalPaneCaption(paneId, t('title'))
+  }, [paneId, meta, agentSnap, t])
 
   useEffect(() => () => clearTerminalPaneRuntimeState(paneId), [paneId])
 
+  // Auto-clear `'review'` ONLY after dwelling on a focused, active, visible pane.
+  // Never auto-clear `'error'` after 500ms without explicit user interaction.
   useEffect(() => {
-    if (!active || !takeoverAgentId) return
-    if (agentState !== 'review' && agentState !== 'error') return
+    if (!active || !isFocused || !docVisible || !takeoverAgentId) return
+    if (agentState !== 'review') return
     const timer = setTimeout(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
       emitAppEvent('biu:agent-reviewed', { agentId: takeoverAgentId })
     }, REVIEW_DWELL_MS)
     return () => clearTimeout(timer)
-  }, [active, takeoverAgentId, agentState])
+  }, [active, isFocused, docVisible, takeoverAgentId, agentState])
+
+  const handleUserInteraction = useCallback(() => {
+    if (!takeoverAgentId || agentState !== 'error') return
+    emitAppEvent('biu:agent-reviewed', { agentId: takeoverAgentId })
+  }, [takeoverAgentId, agentState])
+
+  const handleKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (MODIFIER_ONLY_KEYS.has(event.key)) return
+      handleUserInteraction()
+    },
+    [handleUserInteraction],
+  )
 
   useEffect(() => {
     if (!isExternalCliTakeover(takeoverAgentId, cliId)) return
@@ -139,25 +153,11 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
       const latestAgentId = latest?.agentId
       const latestSnap = latestAgentId ? getAgentStatus(latestAgentId) : null
       const captionTitle = latestSnap?.title?.trim() || trimmed
-      reportTerminalCaption(
-        paneId,
-        captionTitle,
-        latest?.cliId,
-        latestAgentId ? undefined : connState,
-        latest?.cwd,
-        latestAgentId
-          ? {
-              agentId: latestAgentId,
-              status: boundAgentStatus ?? latestSnap?.state ?? 'idle',
-              mascot: latestSnap?.mascot,
-              summary: latestSnap?.summary,
-            }
-          : undefined,
-      )
+      syncTerminalPaneCaption(paneId, t('title'))
       lastSyncedRemoteTitleRef.current = { sessionId, title: captionTitle }
       void renameTerminalSessionRemote(sessionId, captionTitle)
     },
-    [paneId, sessionId, connState, boundAgentStatus],
+    [paneId, sessionId, t],
   )
 
   useEffect(() => {
@@ -214,7 +214,7 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
   }, [])
 
   useEffect(() => {
-    if (!active || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+    if (!active || !isFocused || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
       return
     }
     const listener = (event: Event) => {
@@ -252,10 +252,15 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
     }
     window.addEventListener('biu:terminal-send-context', listener)
     return () => window.removeEventListener('biu:terminal-send-context', listener)
-  }, [active])
+  }, [active, isFocused])
 
   return (
-    <div className="biu-terminal-pane" data-testid={`terminal-pane-${paneId}`}>
+    <div
+      className="biu-terminal-pane"
+      data-testid={`terminal-pane-${paneId}`}
+      onPointerDown={handleUserInteraction}
+      onKeyDown={handleKeyDown}
+    >
       {connState === 'exited' ? (
         <div className="biu-terminal-banner" data-testid="terminal-exited-banner">
           <span>{t('banner.exited', { code: exitCode ?? 0 })}</span>

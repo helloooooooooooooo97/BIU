@@ -10,6 +10,7 @@ import {
   buildAgentStatusMap,
   deriveAgentStatesRecord,
   filterUnreviewedAgents,
+  hydrateActivityFromSessions,
   isAgentReviewSuppressed,
   readAgentReviewedAt,
   writeAgentReviewedAt,
@@ -62,6 +63,7 @@ export class SessionViewService extends Service {
   private reviewDwellTimer: ReturnType<typeof setTimeout> | null = null
   private reviewDwellAgentId: string | null = null
   private pendingTurnEndTs = new Map<string, number>()
+  private refreshingSessionsDepth = 0
   private disposed = false
   private lastSyncedStatusInputs: {
     busyAgents: SessionViewState['busyAgents']
@@ -313,10 +315,29 @@ export class SessionViewService extends Service {
 
   private reconcileReviewedAgents() {
     if (this.disposed) return
-    const current = this.value.reviewAgents
-    const filtered = filterUnreviewedAgents(current, readAgentReviewedAt)
-    if (filtered !== current) {
-      this.replace({ reviewAgents: filtered })
+    const state = this.value
+    const filteredReviews = filterUnreviewedAgents(state.reviewAgents, readAgentReviewedAt)
+    let nextErrors = state.errorAgents
+    let errorsChanged = false
+    for (const id of Object.keys(state.errorAgents)) {
+      const endedAt = state.sessions.find((s) => s.id === id)?.lastTurnEndedAt
+      if (
+        typeof endedAt === 'number' &&
+        endedAt > 0 &&
+        isAgentReviewSuppressed(id, endedAt, readAgentReviewedAt(id))
+      ) {
+        if (!errorsChanged) {
+          nextErrors = { ...state.errorAgents }
+          errorsChanged = true
+        }
+        delete nextErrors[id]
+      }
+    }
+    const patch: Partial<SessionViewState> = {}
+    if (filteredReviews !== state.reviewAgents) patch.reviewAgents = filteredReviews
+    if (errorsChanged) patch.errorAgents = nextErrors
+    if (Object.keys(patch).length > 0) {
+      this.replace(patch)
     }
   }
 
@@ -334,7 +355,8 @@ export class SessionViewService extends Service {
       this.clearReviewDwell()
       return
     }
-    if (!this.value.reviewAgents[id] && !this.value.errorAgents[id]) {
+    // Auto-clear dwell applies ONLY to `'review'` — NEVER auto-clear `'error'` after 500ms without user interaction.
+    if (!this.value.reviewAgents[id] || this.value.errorAgents[id]) {
       if (this.reviewDwellAgentId && this.reviewDwellAgentId !== id) {
         this.clearReviewDwell()
       }
@@ -350,7 +372,8 @@ export class SessionViewService extends Service {
       if (this.disposed || !pendingId) return
       if (!this.isDocumentVisible()) return
       if (this.value.agentId !== pendingId) return
-      this.markAgentReviewed(pendingId)
+      if (!this.value.reviewAgents[pendingId] || this.value.errorAgents[pendingId]) return
+      this.markAgentReviewed(pendingId, { includeError: false })
     }, REVIEW_DWELL_MS)
   }
 
@@ -448,8 +471,25 @@ export class SessionViewService extends Service {
   private replace(patch: Partial<SessionViewState>) {
     const prev = this.value
     let normalizedPatch = patch
-    if (patch.reviewAgents) {
-      let candidate = patch.reviewAgents
+    if (this.refreshingSessionsDepth > 0 && patch.sessions) {
+      const hydrated = hydrateActivityFromSessions({
+        sessions: patch.sessions,
+        activeAgentId: patch.agentId !== undefined ? patch.agentId : prev.agentId,
+        busyAgents: patch.busyAgents ?? prev.busyAgents,
+        errorAgents: patch.errorAgents ?? prev.errorAgents,
+        reviewAgents: patch.reviewAgents ?? prev.reviewAgents,
+        getReviewedAt: readAgentReviewedAt,
+      })
+      if (hydrated.errorAgents || hydrated.reviewAgents) {
+        normalizedPatch = {
+          ...normalizedPatch,
+          ...(hydrated.errorAgents ? { errorAgents: hydrated.errorAgents } : {}),
+          ...(hydrated.reviewAgents ? { reviewAgents: hydrated.reviewAgents } : {}),
+        }
+      }
+    }
+    if (normalizedPatch.reviewAgents) {
+      let candidate = normalizedPatch.reviewAgents
       if (this.pendingTurnEndTs.size > 0) {
         let cloned: Record<string, number> | null = null
         for (const [id, eventTs] of this.pendingTurnEndTs) {
@@ -464,8 +504,8 @@ export class SessionViewService extends Service {
       const resolvedReviewAgents = this.reviewMapsEqual(prev.reviewAgents, filtered)
         ? prev.reviewAgents
         : filtered
-      if (resolvedReviewAgents !== patch.reviewAgents) {
-        normalizedPatch = { ...patch, reviewAgents: resolvedReviewAgents }
+      if (resolvedReviewAgents !== normalizedPatch.reviewAgents) {
+        normalizedPatch = { ...normalizedPatch, reviewAgents: resolvedReviewAgents }
       }
     }
     let next: SessionViewState = { ...prev, ...normalizedPatch }
@@ -484,6 +524,8 @@ export class SessionViewService extends Service {
     if (prev.agentId !== next.agentId) {
       if (next.agentId) this.scheduleReviewDwell(next.agentId)
       else this.clearReviewDwell()
+    } else if (next.agentId && next.reviewAgents[next.agentId] && !prev.reviewAgents[next.agentId]) {
+      this.scheduleReviewDwell(next.agentId)
     }
     this.notifyListeners()
   }
@@ -547,8 +589,13 @@ export class SessionViewService extends Service {
     }
   }
 
-  setAgentStatus(status: 'idle' | 'running', step?: number, agentId?: string) {
-    this.realtime.setAgentStatus(status, step, agentId)
+  setAgentStatus(
+    status: 'idle' | 'running',
+    step?: number,
+    agentId?: string,
+    opts?: { version?: number },
+  ) {
+    this.realtime.setAgentStatus(status, step, agentId, opts)
   }
 
   upsertApproval(item: ApprovalItem) {
@@ -567,15 +614,17 @@ export class SessionViewService extends Service {
     this.mutations.setAgentWaitingApprovals(agentId, count)
   }
 
-  markAgentReviewed(agentId: string) {
+  markAgentReviewed(agentId: string, opts?: { includeError?: boolean }) {
     const id = typeof agentId === 'string' ? agentId.trim() : ''
     if (!id) return
+    const includeError = opts?.includeError !== false
     if (this.reviewDwellAgentId === id) this.clearReviewDwell()
     const currentReviewTs = this.value.reviewAgents[id] ?? 0
-    writeAgentReviewedAt(id, Math.max(Date.now(), currentReviewTs))
+    const sessionEndedAt = this.value.sessions.find((item) => item.id === id)?.lastTurnEndedAt ?? 0
+    writeAgentReviewedAt(id, Math.max(Date.now(), currentReviewTs, sessionEndedAt))
     const state = this.value
     const hasReview = Boolean(state.reviewAgents[id])
-    const hasError = Boolean(state.errorAgents[id])
+    const hasError = includeError && Boolean(state.errorAgents[id])
     if (!hasReview && !hasError) return
     const patch: Partial<SessionViewState> = {}
     if (hasReview) {
@@ -591,8 +640,13 @@ export class SessionViewService extends Service {
     this.replace(patch)
   }
 
-  refreshSessions(opts?: { refresh?: boolean }) {
-    return this.mutations.refreshSessions(opts)
+  async refreshSessions(opts?: { refresh?: boolean }) {
+    this.refreshingSessionsDepth += 1
+    try {
+      await this.mutations.refreshSessions(opts)
+    } finally {
+      this.refreshingSessionsDepth -= 1
+    }
   }
 
   patchSessionRuntimeOptimistic(

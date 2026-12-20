@@ -1208,4 +1208,66 @@ test('SessionsService.patchConfig and delete access agentLoop via ctx.get withou
   assert.deepEqual(disposed, [record.id, record.id, record.id])
 })
 
+test('getLastTurnEnd tracks latest turn/end across append, cache eviction, turn/start, and persisted reload', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-last-turn-end-'))
+  const dbPath = join(dir, 'biu.sqlite')
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, {
+    driver: 'sqlite',
+    sqlDriver: new SqliteAsyncDriver({ path: dbPath }),
+    ownsSqlDriver: true,
+  })
+  await ctx.plugin(sessions)
+
+  const rec = await ctx.sessions.create('turn-end-track')
+  assert.equal(ctx.sessions.getLastTurnEnd(rec.id), undefined)
+
+  // Normal turn completes -> recorded with endedAt & reason
+  await ctx.sessions.append(rec.id, { type: 'turn/start', turn: 1 })
+  const end1 = await ctx.sessions.append(rec.id, { type: 'turn/end', turn: 1, reason: 'complete' })
+  assert.deepEqual(ctx.sessions.getLastTurnEnd(rec.id), {
+    endedAt: end1.ts,
+    reason: 'complete',
+  })
+
+  // Turn 2 starts -> clears previous turn/end while running
+  await ctx.sessions.append(rec.id, { type: 'turn/start', turn: 2 })
+  assert.equal(ctx.sessions.getLastTurnEnd(rec.id), undefined)
+
+  // Turn 2 ends in error -> recorded with error reason
+  const end2 = await ctx.sessions.append(rec.id, { type: 'turn/end', turn: 2, reason: 'rate_limit' })
+  assert.deepEqual(ctx.sessions.getLastTurnEnd(rec.id), {
+    endedAt: end2.ts,
+    reason: 'rate_limit',
+  })
+
+  // External busy provider masks lastTurnEnd while active
+  let extBusy = true
+  const unregister = ctx.sessions.registerExternalBusyProvider((id) => extBusy && id === rec.id)
+  assert.equal(ctx.sessions.getLastTurnEnd(rec.id), undefined)
+  extBusy = false
+  assert.deepEqual(ctx.sessions.getLastTurnEnd(rec.id), {
+    endedAt: end2.ts,
+    reason: 'rate_limit',
+  })
+  unregister()
+
+  // Fresh context loading persisted record hydrates lastTurnEnd from events tail
+  const ctx2 = new Context()
+  await ctx2.plugin(sessionStore, {
+    driver: 'sqlite',
+    sqlDriver: new SqliteAsyncDriver({ path: dbPath }),
+    ownsSqlDriver: true,
+  })
+  await ctx2.plugin(sessions)
+  await ctx2.sessions.get(rec.id)
+  assert.deepEqual(ctx2.sessions.getLastTurnEnd(rec.id), {
+    endedAt: end2.ts,
+    reason: 'rate_limit',
+  })
+  await ctx2.fiber.dispose()
+  await ctx.fiber.dispose()
+})
+
+
 

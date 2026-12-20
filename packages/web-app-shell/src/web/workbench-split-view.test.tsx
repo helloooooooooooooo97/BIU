@@ -3,7 +3,9 @@ import { act, createElement, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, test, vi } from 'vitest'
 import { WorkbenchSplitDividers } from './workbench-split-view.tsx'
-import type { SplitDividerLayout } from './workbench-split-tree.ts'
+import { WorkbenchLeafStage, type WorkbenchTabMeta } from './workbench-stage-pane.tsx'
+import { createWorkbenchLayoutStore } from './workbench-layout-store.ts'
+import type { SplitDividerLayout, SplitLeafNode } from './workbench-split-tree.ts'
 
 afterEach(() => {
   document.body.replaceChildren()
@@ -121,6 +123,96 @@ test('WorkbenchSplitDividers coalesces pointermove into rAF live callbacks and c
   } finally {
     globalThis.requestAnimationFrame = origRAF
     globalThis.cancelAnimationFrame = origCancelRAF
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv
+  }
+})
+
+test('WorkbenchLeafStage forwards focused=true ONLY to the focused split leaf while all visible leaves have active=true', () => {
+  const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+  const received = new Map<string, { active?: boolean; focused?: boolean }>()
+  function ProbePane(props: { paneId?: string; active?: boolean; focused?: boolean }) {
+    if (props.paneId) {
+      received.set(props.paneId, { active: props.active, focused: props.focused })
+    }
+    return createElement('div', { 'data-testid': `probe-${props.paneId}` })
+  }
+
+  const makeMeta = (id: string): WorkbenchTabMeta => ({
+    entry: { id, order: 1, Component: ProbePane },
+    id,
+    label: id,
+    Icon: undefined,
+    iconName: 'terminal',
+    description: '',
+    Tab: undefined,
+    ensureTrajectory: false,
+    focusOnCall: false,
+    common: false,
+    repeatable: true,
+    action: '',
+  })
+
+  const headerTabById = new Map<string, WorkbenchTabMeta>([
+    ['terminal::agent-a', makeMeta('terminal::agent-a')],
+    ['terminal::agent-b', makeMeta('terminal::agent-b')],
+  ])
+  const mountedSet = new Set(['terminal::agent-a', 'terminal::agent-b'])
+  const leafA: SplitLeafNode = { kind: 'leaf', id: 'leaf-a', opened: ['terminal::agent-a'], activeTab: 'terminal::agent-a' }
+  const leafB: SplitLeafNode = { kind: 'leaf', id: 'leaf-b', opened: ['terminal::agent-b'], activeTab: 'terminal::agent-b' }
+  const layoutStore = createWorkbenchLayoutStore()
+
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    act(() => {
+      root.render(
+        createElement(
+          'div',
+          null,
+          createElement(WorkbenchLeafStage, {
+            leaf: leafA,
+            layoutStore,
+            isSingle: false,
+            isFocused: true,
+            open: true,
+            headerTabById,
+            mountedSet,
+            homeOffers: [],
+            homeCatalogItems: [],
+            sessions: [],
+            renderSlot: () => null,
+            onPickOffer: () => {},
+            onOpenDirectory: () => {},
+          }),
+          createElement(WorkbenchLeafStage, {
+            leaf: leafB,
+            layoutStore,
+            isSingle: false,
+            isFocused: false,
+            open: true,
+            headerTabById,
+            mountedSet,
+            homeOffers: [],
+            homeCatalogItems: [],
+            sessions: [],
+            renderSlot: () => null,
+            onPickOffer: () => {},
+            onOpenDirectory: () => {},
+          }),
+        ),
+      )
+    })
+
+    assert.deepEqual(received.get('terminal::agent-a'), { active: true, focused: true })
+    assert.deepEqual(received.get('terminal::agent-b'), { active: true, focused: false })
+
+    act(() => {
+      root.unmount()
+    })
+  } finally {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv
   }
 })

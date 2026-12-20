@@ -1205,3 +1205,55 @@ test('POST /api/agents/:id/messages forwards liveContext clientId and workbench 
     workbenchOpen: true,
   })
 })
+
+test('GET /api/agents exposes lastTurnEndedAt and lastTurnEndReason for completed/errored sessions and omits while busy', async () => {
+  const { ctx, invoke } = await setupRoutesHarness()
+  const okAgent = await ctx.sessions.create('agent-review-persist')
+  const errAgent = await ctx.sessions.create('agent-error-persist')
+  const busyAgent = await ctx.sessions.create('agent-running-now')
+
+  await ctx.sessions.append(okAgent.id, { type: 'turn/start', turn: 1 })
+  const okEnd = await ctx.sessions.append(okAgent.id, { type: 'turn/end', turn: 1, reason: 'complete' })
+
+  await ctx.sessions.append(errAgent.id, { type: 'turn/start', turn: 1 })
+  const errEnd = await ctx.sessions.append(errAgent.id, { type: 'turn/end', turn: 1, reason: 'rate_limit' })
+
+  await ctx.sessions.append(busyAgent.id, { type: 'turn/start', turn: 1 })
+  await ctx.sessions.append(busyAgent.id, { type: 'turn/end', turn: 1, reason: 'cancelled' })
+  await ctx.sessions.append(busyAgent.id, { type: 'turn/start', turn: 2 })
+
+  let externalBusy = true
+  const unregister = ctx.sessions.registerExternalBusyProvider((id) => externalBusy && id === busyAgent.id)
+  try {
+    const res = await invoke('GET', '/api/agents')
+    assert.equal(res.status, 200)
+    const rows = (
+      res.json as {
+        sessions: Array<{
+          id: string
+          busy: boolean
+          lastTurnEndedAt?: number
+          lastTurnEndReason?: string
+        }>
+      }
+    ).sessions
+
+    const okRow = rows.find((r) => r.id === okAgent.id)
+    assert.equal(okRow?.busy, false)
+    assert.equal(okRow?.lastTurnEndedAt, okEnd.ts)
+    assert.equal(okRow?.lastTurnEndReason, 'complete')
+
+    const errRow = rows.find((r) => r.id === errAgent.id)
+    assert.equal(errRow?.busy, false)
+    assert.equal(errRow?.lastTurnEndedAt, errEnd.ts)
+    assert.equal(errRow?.lastTurnEndReason, 'rate_limit')
+
+    const busyRow = rows.find((r) => r.id === busyAgent.id)
+    assert.equal(busyRow?.busy, true)
+    assert.equal(busyRow?.lastTurnEndedAt, undefined)
+    assert.equal(busyRow?.lastTurnEndReason, undefined)
+  } finally {
+    externalBusy = false
+    unregister()
+  }
+})

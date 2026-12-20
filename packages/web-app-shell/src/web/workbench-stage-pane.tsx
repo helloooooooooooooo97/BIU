@@ -51,12 +51,14 @@ export interface WorkbenchHomeCatalogItem {
 export const WorkbenchStagePane = memo(function WorkbenchStagePane({
   paneId,
   active,
+  focused = active,
   component: PaneComponent,
   entryProps,
   renderSlot,
 }: {
   paneId: string
   active: boolean
+  focused?: boolean
   component?: ComponentType<any>
   entryProps?: () => Record<string, unknown>
   renderSlot?: (name: string) => ReactNode
@@ -65,6 +67,7 @@ export const WorkbenchStagePane = memo(function WorkbenchStagePane({
     <div
       className={`inspector-stage-pane${active ? ' is-active' : ''}`}
       data-testid={`inspector-${paneId}`}
+      data-focused={focused ? 'true' : 'false'}
       aria-hidden={!active}
       inert={!active || undefined}
     >
@@ -74,6 +77,7 @@ export const WorkbenchStagePane = memo(function WorkbenchStagePane({
             {...inspectorViewProps((entryProps?.() ?? {}) as Record<string, unknown>)}
             paneId={paneId}
             active={active}
+            focused={focused}
             renderSlot={renderSlot}
           />
         </RenderBoundary>
@@ -83,6 +87,7 @@ export const WorkbenchStagePane = memo(function WorkbenchStagePane({
 }, (prev, next) =>
   prev.paneId === next.paneId &&
   prev.active === next.active &&
+  prev.focused === next.focused &&
   prev.component === next.component &&
   prev.entryProps === next.entryProps &&
   prev.renderSlot === next.renderSlot)
@@ -256,6 +261,7 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
             key={item.id}
             paneId={item.id}
             active={open && item.id === leaf.activeTab}
+            focused={open && isFocused && item.id === leaf.activeTab}
             component={item.entry.Component}
             entryProps={item.entry.props}
             renderSlot={renderSlot}

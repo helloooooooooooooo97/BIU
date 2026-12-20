@@ -2561,3 +2561,62 @@ test('flushPendingStreamEvents replaces negative reasoning chunk when authoritat
   const reply = view.get().nodes.find((n) => n.kind === 'reply')
   assert.equal(reply?.kind === 'reply' && reply.parts[0]?.kind === 'think' && reply.parts[0].text, '先想')
 })
+
+test('Turn 2 agent/status:running from external CLI / another tab / /goal is never dropped after Turn 1 turn/end, while stale mid-turn replays and older versions remain suppressed', async () => {
+  let serverBusy = false
+  mockFetch({
+    '/api/agents': () => ({
+      sessions: [{ id: 's1', title: 'Main', busy: serverBusy, eventCount: 3, updatedAt: 10 }],
+    }),
+    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
+  })
+  const ctx = new Context()
+  await ctx.plugin(sessionView)
+  const view = ctx.sessionView as SessionViewService
+
+  // Turn 1 runs and completes -> state.events now contains `turn/end`
+  view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
+  view.ingest('s1', { type: 'turn/start', turn: 1, seq: 1, ts: 2 })
+  view.ingest('s1', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 3 })
+  assert.equal(view.get().busyAgents.s1, undefined)
+  assert.equal(view.get().pending, false)
+
+  // Stale mid-turn step replay (`step: 2`) immediately after Turn 1's turn/end stays suppressed
+  view.setAgentStatus('running', 2, 's1')
+  assert.equal(view.get().busyAgents.s1, undefined)
+  assert.equal(view.get().pending, false)
+
+  // Case 1: Back-to-back Turn 2 from external CLI / `/goal` / another tab arrives BEFORE refreshSessions
+  // with `step: 0` (new turn start) and BEFORE `turn/start`: must transition cleanly to `working`!
+  view.setAgentStatus('running', 0, 's1')
+  assert.equal(view.get().busyAgents.s1, true)
+  assert.equal(view.get().pending, true)
+  assert.equal(view.get().agentStatus, 'running')
+
+  // Turn 2 ends in error, then server confirms idle (clears locallyIdle)
+  view.ingest('s1', { type: 'turn/end', turn: 2, reason: 'rate_limit', seq: 3, ts: 4 })
+  assert.equal(view.get().errorAgents.s1, 'rate_limit')
+  serverBusy = false
+  await view.refreshSessions({ refresh: true })
+
+  // Case 2: Turn 3 triggered from another tab / cross-agent send arrives AFTER server confirmed idle,
+  // with `step: 1` (or `step: undefined`) while state.events STILL contains Turn 1 & Turn 2 `turn/end`!
+  // Previously dropped by broken `currentEnded` check; must now transition to `working` and clear error!
+  view.setAgentStatus('running', 1, 's1')
+  assert.equal(view.get().busyAgents.s1, true)
+  assert.equal(view.get().pending, true)
+  assert.equal(view.get().agentStatus, 'running')
+  assert.equal(view.get().errorAgents.s1, undefined)
+
+  // Case 3: Monotonic status version prevents stale out-of-order replays
+  view.setAgentStatus('idle', undefined, 's1', { version: 10 })
+  assert.equal(view.get().busyAgents.s1, undefined)
+  assert.equal(view.get().pending, false)
+  // Older version (9 <= 10) must be ignored even with step=0
+  view.setAgentStatus('running', 0, 's1', { version: 9 })
+  assert.equal(view.get().busyAgents.s1, undefined)
+  // Newer version (11 > 10) transitions to working cleanly
+  view.setAgentStatus('running', 0, 's1', { version: 11 })
+  assert.equal(view.get().busyAgents.s1, true)
+  assert.equal(view.get().pending, true)
+})

@@ -3,6 +3,7 @@
  * is currently driving an agent, so the Web composer can lock / focus / release it.
  * Zero React dependency; consumers use `useSyncExternalStore` with the exports below.
  */
+import { registerWorkspaceCache } from './cache.ts'
 import { createExternalStore } from './external-store.ts'
 
 export interface TerminalTakeoverInfo {
@@ -15,6 +16,12 @@ export interface TerminalTakeoverInfo {
 }
 
 const takeoverStore = createExternalStore<ReadonlyMap<string, TerminalTakeoverInfo>>(new Map())
+
+registerWorkspaceCache('web-terminal-takeover', () => {
+  if (takeoverStore.getSnapshot().size > 0) {
+    takeoverStore.set(new Map())
+  }
+})
 
 function sameInfo(a: TerminalTakeoverInfo, b: TerminalTakeoverInfo): boolean {
   return (

@@ -25,6 +25,10 @@ export interface SessionListItem {
   lastMessageAt?: number
   /** host 列表快照：该 session 的 agent 是否在跑 */
   busy?: boolean
+  /** host 列表快照：最近一次已完成回合的结束时间戳（用于重载后恢复 review / error 状态环） */
+  lastTurnEndedAt?: number
+  /** host 列表快照：最近一次已完成回合的结束原因（如 complete / rate_limit / cancelled） */
+  lastTurnEndReason?: string
   /** host 列表快照：该 session 当前挂起等待审批的数量 */
   waitingApprovals?: number
   project?: { name: string; path?: string; boundAt: number }
@@ -239,6 +243,8 @@ export function sessionsEqual(a: SessionListItem[], b: SessionListItem[]): boole
       left.mascot?.color !== right.mascot?.color ||
       left.mascot?.eye !== right.mascot?.eye ||
       Boolean(left.busy) !== Boolean(right.busy) ||
+      (left.lastTurnEndedAt ?? 0) !== (right.lastTurnEndedAt ?? 0) ||
+      (left.lastTurnEndReason ?? '') !== (right.lastTurnEndReason ?? '') ||
       (left.waitingApprovals ?? 0) !== (right.waitingApprovals ?? 0) ||
       Boolean(left.pinned) !== Boolean(right.pinned) ||
       !tagsEqual(left.tag?.tags, right.tag?.tags) ||

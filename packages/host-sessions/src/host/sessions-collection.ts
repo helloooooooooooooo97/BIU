@@ -58,6 +58,73 @@ type SessionRecordLike = {
   project?: { path?: string; name?: string } | null
 }
 
+export type SessionActivityState = 'idle' | 'working' | 'waiting' | 'review' | 'error'
+
+const NON_ERROR_TURN_END_REASONS = new Set(['complete', 'end_turn', 'done', 'empty', 'stop'])
+const ERROR_TURN_END_REASONS = new Set([
+  'error',
+  'llm-error',
+  'failed',
+  'cancelled',
+  'canceled',
+  'aborted',
+  'rate_limit',
+  'rate-limit',
+  'interrupted',
+  'timeout',
+  'max-steps',
+  'max_steps',
+  'tool-loop-detected',
+  'host-restart',
+])
+
+export function isErrorTurnEndReason(reason?: string | null): boolean {
+  if (typeof reason !== 'string') return false
+  const normalized = reason.trim().toLowerCase()
+  if (!normalized) return false
+  if (NON_ERROR_TURN_END_REASONS.has(normalized)) return false
+  if (ERROR_TURN_END_REASONS.has(normalized)) return true
+  return (
+    normalized.includes('error') ||
+    normalized.includes('fail') ||
+    normalized.includes('cancel') ||
+    normalized.includes('abort') ||
+    normalized.includes('rate_limit') ||
+    normalized.includes('rate-limit') ||
+    normalized.includes('interrupt')
+  )
+}
+
+export function computeSessionActivityState(input: {
+  waitingApprovals?: number
+  busy?: boolean
+  lastTurnEndedAt?: number
+  lastTurnEndReason?: string
+  reviewedAt?: number
+}): SessionActivityState {
+  if (typeof input.waitingApprovals === 'number' && input.waitingApprovals > 0) return 'waiting'
+  if (input.busy) return 'working'
+  const endedAt =
+    typeof input.lastTurnEndedAt === 'number' && Number.isFinite(input.lastTurnEndedAt) && input.lastTurnEndedAt > 0
+      ? input.lastTurnEndedAt
+      : 0
+  const reviewedAt =
+    typeof input.reviewedAt === 'number' && Number.isFinite(input.reviewedAt) && input.reviewedAt > 0
+      ? input.reviewedAt
+      : undefined
+  const unreviewed = reviewedAt === undefined || (endedAt > 0 && endedAt > reviewedAt)
+  if (isErrorTurnEndReason(input.lastTurnEndReason) && unreviewed) return 'error'
+  if (endedAt > 0 && reviewedAt !== undefined && endedAt > reviewedAt) return 'review'
+  return 'idle'
+}
+
+type SessionLiveActivityHooks = {
+  isBusy?: (id: string) => boolean
+  waitingApprovals?: (id: string) => number
+  getLastTurnEnd?: (id: string) => { endedAt: number; reason?: string } | undefined
+  getReviewedAt?: (id: string) => number | undefined
+}
+
 type SessionsLike = {
   listSummaries: () => Promise<SessionSummary[]>
   listPage?: (query: CollectionListPageQuery) => Promise<CollectionListPageResult | null> | CollectionListPageResult | null
@@ -76,6 +143,9 @@ type SessionsLike = {
   require?: (id: string) => Promise<SessionRecordLike>
   setProject?: (id: string, project: { path: string } | null) => Promise<unknown>
   isBusy?: (id: string) => boolean
+  waitingApprovals?: (id: string) => number
+  getLastTurnEnd?: (id: string) => { endedAt: number; reason?: string } | undefined
+  getReviewedAt?: (id: string) => number | undefined
   inboxPending?: (id: string) => number
   /**
    * 同步读一条会话的轻量摘要（不碰 events）。
@@ -106,7 +176,38 @@ function sessionCreatedAt(row: SessionSummary) {
   return Number.isFinite(fromUpdated) && fromUpdated > 0 ? fromUpdated : 0
 }
 
-function asRecord(row: SessionSummary): DbRecord {
+function applyLiveActivityFields(record: DbRecord, hooks?: SessionLiveActivityHooks): DbRecord {
+  const id = String(record.id ?? '')
+  const waitingApprovals = id ? Number(hooks?.waitingApprovals?.(id) ?? 0) : 0
+  const busy = Boolean(id && hooks?.isBusy?.(id))
+  const trackedEnd = !busy && id ? hooks?.getLastTurnEnd?.(id) : undefined
+  const rawEndedAt =
+    trackedEnd?.endedAt ??
+    (typeof record.lastTurnEndedAt === 'number' && Number.isFinite(record.lastTurnEndedAt) && record.lastTurnEndedAt > 0
+      ? record.lastTurnEndedAt
+      : undefined)
+  const rawEndReason =
+    trackedEnd?.reason ??
+    (typeof record.lastTurnEndReason === 'string' && record.lastTurnEndReason.trim()
+      ? record.lastTurnEndReason.trim()
+      : undefined)
+  const reviewedAt = id ? hooks?.getReviewedAt?.(id) : undefined
+  const activityState = computeSessionActivityState({
+    waitingApprovals,
+    busy,
+    lastTurnEndedAt: busy ? undefined : rawEndedAt,
+    lastTurnEndReason: busy ? undefined : rawEndReason,
+    reviewedAt,
+  })
+  const next: DbRecord = { ...record, activityState }
+  if (!busy && rawEndedAt) next.lastTurnEndedAt = rawEndedAt
+  else delete next.lastTurnEndedAt
+  if (!busy && rawEndReason) next.lastTurnEndReason = rawEndReason
+  else delete next.lastTurnEndReason
+  return next
+}
+
+function asRecord(row: SessionSummary, hooks?: SessionLiveActivityHooks): DbRecord {
   const mascot =
     row.mascot && isSessionMascot(row.mascot) ? ensureSessionMascot(row.id, row.mascot) : mascotFromSessionId(row.id)
   const isAcp = row.config?.runtime === 'acp'
@@ -114,7 +215,7 @@ function asRecord(row: SessionSummary): DbRecord {
     ? (row.config?.acp?.preset ??
       (row.config?.acp?.command ? inferAcpPreset(row.config.acp.command, row.config.acp.args) : undefined))
     : undefined
-  return {
+  const base: DbRecord = {
     id: row.id,
     title: row.title,
     eventCount: row.eventCount,
@@ -141,6 +242,7 @@ function asRecord(row: SessionSummary): DbRecord {
       tag: row.config?.tag,
     }),
   }
+  return applyLiveActivityFields(base, hooks)
 }
 
 const RENAME_USER_LIMIT = 100
@@ -471,7 +573,8 @@ function summarySortValue(row: SessionSummary, field: string): number | string {
 }
 
 export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { peek: (id: string) => DbRecord | undefined } {
-  const list = async () => (await sessions.listSummaries()).map(asRecord)
+  const toRecord = (row: SessionSummary) => asRecord(row, sessions)
+  const list = async () => (await sessions.listSummaries()).map(toRecord)
   return {
     id: 'agents',
     path: '/agents',
@@ -490,10 +593,19 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       builtins: ['appearance', 'tag', 'tree', 'order', 'audit', 'recordViews'],
       contentField: 'events',
       contentBackend: 'computed',
-      columns: ['title', 'tag', 'eventCount', 'projectPath', 'updatedAt'],
+      columns: ['title', 'activityState', 'tag', 'eventCount', 'projectPath', 'updatedAt'],
       fields: {
         events: { type: 'file', label: '会话', writable: false },
         title: { type: 'string', label: '标题', writable: true },
+        activityState: {
+          type: 'select',
+          label: '状态',
+          enum: ['idle', 'working', 'waiting', 'review', 'error'],
+          computed: true,
+          writable: false,
+        },
+        lastTurnEndedAt: { type: 'datetime', label: '最近回合结束', computed: true, writable: false },
+        lastTurnEndReason: { type: 'string', label: '最近结束原因', computed: true, writable: false },
         eventCount: { type: 'number', label: '事件数', computed: true, sortable: true },
         projectPath: { type: 'string', label: '项目路径', writable: true },
         runtime: { type: 'select', label: '执行引擎', enum: ['native', 'acp'], writable: true },
@@ -514,12 +626,19 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
     },
     list,
     listPage: async (query) => {
+      const enrichPage = (page: CollectionListPageResult | null): CollectionListPageResult | null => {
+        if (!page) return null
+        return {
+          ...page,
+          rows: page.rows.map((row) => applyLiveActivityFields(row, sessions)),
+        }
+      }
       if (typeof sessions.listPage === 'function') {
-        return sessions.listPage(query)
+        return enrichPage(await sessions.listPage(query))
       }
       const driver = sessions.sqlDriver?.()
       if (driver) {
-        return queryAgentsListPageAsync(driver, query)
+        return enrichPage(await queryAgentsListPageAsync(driver, query))
       }
       // Without direct SQLite access, only push down pre-authorized ID-scoped requests (trash already resolved by RBAC)
       if (!query.ids?.length || query.trash || query.tagId) return null
@@ -528,7 +647,19 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           if (rawVal === undefined || rawVal === '') continue
           if (key === 'tag') continue
           if (key === '$tree' || key === '$treeRoot' || key.startsWith('$')) return null
-          if (!['id', 'title', 'runtime', 'provider', 'model', 'agentMode', 'projectPath', 'eventCount'].includes(key)) {
+          if (
+            ![
+              'id',
+              'title',
+              'activityState',
+              'runtime',
+              'provider',
+              'model',
+              'agentMode',
+              'projectPath',
+              'eventCount',
+            ].includes(key)
+          ) {
             return null
           }
         }
@@ -551,6 +682,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
             if (val === undefined || val === '' || key === 'tag') continue
             if (key === 'id' && item.id !== String(val)) return false
             if (key === 'title' && item.title !== String(val)) return false
+            if (key === 'activityState' && toRecord(item).activityState !== String(val)) return false
             if (key === 'runtime' && (item.config?.runtime === 'acp' ? 'acp' : 'native') !== String(val)) return false
             if (key === 'provider' && (item.config?.provider ?? '') !== String(val)) return false
             if (key === 'model' && (item.config?.model ?? '') !== String(val)) return false
@@ -579,7 +711,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       const total = matched.length
       if (total === 0 || query.offset >= total) return { rows: [], total }
       return {
-        rows: matched.slice(query.offset, query.offset + query.limit).map(asRecord),
+        rows: matched.slice(query.offset, query.offset + query.limit).map(toRecord),
         total,
       }
     },
@@ -587,7 +719,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       // 只有真正要读正文（events）时才 require；列表投影只需要摘要字段。
       // 不要在这里 await list()：那是全表重列 + 逐条 mascot 迁移，会把表格卡住。
       const peeked = sessions.peekSummaryAsync ? await sessions.peekSummaryAsync(id) : sessions.peekSummary?.(id)
-      if (peeked) return asRecord(peeked)
+      if (peeked) return toRecord(peeked)
       const row = (await list()).find((item) => item.id === id) ?? null
       if (!row) return null
       if (!sessions.require) return row
@@ -601,7 +733,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
     /** 同步 peek：只读摘要，不碰 events。页面表格的创建人列靠它，避免渲染时读会话日志。 */
     peek: (id: string) => {
       const peeked = sessions.peekSummary?.(id)
-      return peeked ? asRecord(peeked) : undefined
+      return peeked ? toRecord(peeked) : undefined
     },
     update: async (id, patch) => {
       if (typeof patch.title === 'string') await sessions.rename(id, patch.title)
@@ -659,7 +791,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         await sessions.setProject(id, path ? { path } : null)
       }
       const peeked = sessions.peekSummaryAsync ? await sessions.peekSummaryAsync(id) : sessions.peekSummary?.(id)
-      const next = peeked ? asRecord(peeked) : (await list()).find((row) => row.id === id)
+      const next = peeked ? toRecord(peeked) : (await list()).find((row) => row.id === id)
       if (!next) throw new Error(`unknown session: ${id}`)
       return next
     },
@@ -702,7 +834,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
             const peeked = sessions.peekSummaryAsync
               ? await sessions.peekSummaryAsync(rec.id)
               : sessions.peekSummary?.(rec.id)
-            const next = peeked ? asRecord(peeked) : (await list()).find((row) => row.id === rec.id)
+            const next = peeked ? toRecord(peeked) : (await list()).find((row) => row.id === rec.id)
             if (!next) throw new Error(`unknown session: ${rec.id}`)
             out.push(next)
           }

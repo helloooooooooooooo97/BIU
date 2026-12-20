@@ -5,7 +5,9 @@ import { useEffect } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { emitAppEvent, onAppEvent, type InspectorCaptionEventDetail } from '@biu/web-client/app-events'
+import { resetWorkspaceClientCaches } from '@biu/web-client/cache'
 import {
+  REVIEW_DWELL_MS,
   clearAgentStatusesForTests,
   setAgentStatuses,
   type AgentActivityState,
@@ -23,12 +25,15 @@ import {
   peekTerminalPendingCommand,
   consumeTerminalPendingCommand,
   getTerminalPaneMeta,
+  getTerminalPaneRuntimeState,
+  getTerminalPanesSnapshot,
   publishTerminalTakeoverForPane,
   reconcileTerminalSessionsFromHost,
   removeTerminalPaneMeta,
   syncAllTerminalPaneCaptions,
   syncTerminalPaneCaption,
   upsertTerminalPaneMeta,
+  waitForPendingTerminalDestroy,
 } from './terminal-store.ts'
 
 const mockSendInputs = vi.hoisted(() => new Map<string, ReturnType<typeof vi.fn>>())
@@ -890,7 +895,7 @@ describe('core-terminal web UI', () => {
     offCaption()
   })
 
-  test('focusing an active bound terminal tab in review/error state emits biu:agent-reviewed after 500ms dwell', () => {
+  test('focusing an active visible bound terminal tab auto-clears review after REVIEW_DWELL_MS, never auto-clears error, and clears error on explicit user interaction', () => {
     vi.useFakeTimers()
     const paneId = 'terminal::review-dwell'
     upsertTerminalPaneMeta(paneId, {
@@ -918,26 +923,26 @@ describe('core-terminal web UI', () => {
     })
     expect(reviewed).toEqual([])
 
-    // Activating tab starts the 500ms dwell timer; leaving before 500ms cancels it
+    // Activating tab (standalone caller omitting focused -> focused defaults to active) starts dwell timer; leaving before 500ms cancels it
     rerender(<TerminalWorkbenchPane paneId={paneId} active={true} />)
     act(() => {
-      vi.advanceTimersByTime(499)
+      vi.advanceTimersByTime(REVIEW_DWELL_MS - 1)
     })
     expect(reviewed).toEqual([])
     rerender(<TerminalWorkbenchPane paneId={paneId} active={false} />)
     act(() => {
-      vi.advanceTimersByTime(500)
+      vi.advanceTimersByTime(REVIEW_DWELL_MS)
     })
     expect(reviewed).toEqual([])
 
-    // Staying active for 500ms emits biu:agent-reviewed for review state
+    // Staying active & focused for REVIEW_DWELL_MS emits biu:agent-reviewed for review state
     rerender(<TerminalWorkbenchPane paneId={paneId} active={true} />)
     act(() => {
-      vi.advanceTimersByTime(500)
+      vi.advanceTimersByTime(REVIEW_DWELL_MS)
     })
     expect(reviewed).toEqual([{ agentId: 'ag-review' }])
 
-    // Also works for error state
+    // Error state must NEVER be auto-cleared after 500ms (or even 2000ms) without user interaction
     act(() => {
       setAgentStatuses({
         'ag-review': {
@@ -947,12 +952,114 @@ describe('core-terminal web UI', () => {
       })
     })
     act(() => {
-      vi.advanceTimersByTime(500)
+      vi.advanceTimersByTime(REVIEW_DWELL_MS * 4)
     })
+    expect(reviewed).toEqual([{ agentId: 'ag-review' }])
+
+    // Modifier-only keyDown (e.g. Shift) does not clear error
+    const paneEl = screen.getByTestId(`terminal-pane-${paneId}`)
+    fireEvent.keyDown(paneEl, { key: 'Shift' })
+    expect(reviewed).toEqual([{ agentId: 'ag-review' }])
+
+    // Explicit user click (pointerDown) or typing (keyDown) clears error immediately
+    fireEvent.pointerDown(paneEl)
     expect(reviewed).toEqual([{ agentId: 'ag-review' }, { agentId: 'ag-review' }])
+
+    fireEvent.keyDown(paneEl, { key: 'Enter' })
+    expect(reviewed).toEqual([
+      { agentId: 'ag-review' },
+      { agentId: 'ag-review' },
+      { agentId: 'ag-review' },
+    ])
 
     removeTerminalPaneMeta(paneId)
     offReviewed()
+  })
+
+  test('4-way split view only auto-clears review on the focused visible pane and respects document visibilityState', () => {
+    vi.useFakeTimers()
+    const origVisDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    let visibilityState: DocumentVisibilityState = 'visible'
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    })
+
+    const paneIds = [
+      'terminal::agent-split-1',
+      'terminal::agent-split-2',
+      'terminal::agent-split-3',
+      'terminal::agent-split-4',
+    ]
+    const statuses: Record<string, { state: AgentActivityState; title: string }> = {}
+    for (let i = 0; i < paneIds.length; i += 1) {
+      const id = `split-${i + 1}`
+      upsertTerminalPaneMeta(paneIds[i]!, {
+        title: `Agent ${i + 1}`,
+        titleLocked: true,
+        cliId: 'agy',
+        agentId: id,
+      })
+      statuses[id] = { state: 'review', title: `Agent ${i + 1}` }
+    }
+    setAgentStatuses(statuses)
+
+    const reviewed: string[] = []
+    const offReviewed = onAppEvent('biu:agent-reviewed', (detail) => {
+      if (detail?.agentId) reviewed.push(detail.agentId)
+    })
+
+    try {
+      // All 4 panes are visible (`active={true}`), only pane 2 is focused (`focused={true}`)
+      render(
+        <>
+          <TerminalWorkbenchPane paneId={paneIds[0]!} active={true} focused={false} />
+          <TerminalWorkbenchPane paneId={paneIds[1]!} active={true} focused={true} />
+          <TerminalWorkbenchPane paneId={paneIds[2]!} active={true} focused={false} />
+          <TerminalWorkbenchPane paneId={paneIds[3]!} active={true} focused={false} />
+        </>,
+      )
+
+      act(() => {
+        vi.advanceTimersByTime(REVIEW_DWELL_MS)
+      })
+      // ONLY split-2 (focused) auto-cleared review; split-1/3/4 were NOT wiped!
+      expect(reviewed).toEqual(['split-2'])
+
+      // Now hide document and set split-2 back to review -> must NOT clear while hidden
+      act(() => {
+        visibilityState = 'hidden'
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      act(() => {
+        setAgentStatuses({ ...statuses, 'split-2': { state: 'idle', title: 'Agent 2' } })
+      })
+      act(() => {
+        setAgentStatuses({ ...statuses, 'split-2': { state: 'review', title: 'Agent 2' } })
+      })
+      act(() => {
+        vi.advanceTimersByTime(REVIEW_DWELL_MS * 3)
+      })
+      expect(reviewed).toEqual(['split-2'])
+
+      // Becoming visible starts the dwell timer and clears split-2 after REVIEW_DWELL_MS
+      act(() => {
+        visibilityState = 'visible'
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      act(() => {
+        vi.advanceTimersByTime(REVIEW_DWELL_MS)
+      })
+      expect(reviewed).toEqual(['split-2', 'split-2'])
+    } finally {
+      if (origVisDescriptor) {
+        Object.defineProperty(document, 'visibilityState', origVisDescriptor)
+      } else {
+        delete (document as { visibilityState?: unknown }).visibilityState
+      }
+      offReviewed()
+      for (const id of paneIds) removeTerminalPaneMeta(id)
+    }
   })
 
   test('plain unbound shell tab still emits statusDot and accepts OSC remote title updates', () => {
@@ -1198,6 +1305,147 @@ describe('core-terminal web UI', () => {
       removeTerminalPaneMeta(stalePaneId)
       removeTerminalPaneMeta(openPaneId)
       removeTerminalPaneMeta(livePaneId)
+    }
+  })
+
+  test('detached external CLI takeover unlocks immediately on biu:terminal-session-exit and updates runtime state + caption', () => {
+    const cleanups: Array<() => void> = []
+    const fakeCtx = {
+      slots: {
+        place: vi.fn(() => ({ dispose: vi.fn() })),
+      },
+      effect: (fn: () => void | (() => void)) => {
+        const res = fn()
+        if (typeof res === 'function') cleanups.push(res)
+      },
+    } as unknown as Context
+
+    const captions = new Map<string, InspectorCaptionEventDetail>()
+    const offCaption = onAppEvent('biu:inspector-caption', (detail) => {
+      if (detail?.id) captions.set(detail.id, detail)
+    })
+
+    try {
+      applyTerminalWeb(fakeCtx)
+      // Open external CLI for agent, then detach (close tab) so pane is unmounted
+      const paneId = openTerminalWorkbenchTab({
+        cliId: 'agy',
+        mode: 'interactive',
+        agentId: 'ag-detached',
+        title: 'Detached CLI',
+      })
+      emitAppEvent('biu:inspector-pane-closed', paneId)
+      expect(getTerminalTakeoverForAgent('ag-detached')?.paneId).toBe(paneId)
+
+      // Exit of a DIFFERENT sessionId must NOT clear the active takeover
+      emitAppEvent('biu:terminal-session-exit', {
+        sessionId: 'old-unrelated-session',
+        agentId: 'ag-detached',
+        exitCode: 0,
+      })
+      expect(getTerminalTakeoverForAgent('ag-detached')?.paneId).toBe(paneId)
+
+      // Host broadcasts terminal/session-exit for the detached CLI with non-zero exitCode ->
+      // takeover lock is cleared immediately AND runtime state/caption reflect exit!
+      emitAppEvent('biu:terminal-session-exit', {
+        sessionId: 'agent-ag-detached',
+        agentId: 'ag-detached',
+        exitCode: 137,
+      })
+      expect(getTerminalTakeoverForAgent('ag-detached')).toBeNull()
+      expect(getTerminalPaneRuntimeState(paneId)).toEqual({ connState: 'exited', exitCode: 137 })
+      expect(captions.get(paneId)?.agentStatus).toBe('error')
+    } finally {
+      for (const fn of cleanups) fn()
+      offCaption()
+      removeTerminalPaneMeta('terminal::agent-ag-detached')
+    }
+  })
+
+  test('resetWorkspaceClientCaches clears terminal paneStore, runtimeStateByPane, openedTerminalPaneIds, and takeoverStore', () => {
+    const paneId = openTerminalWorkbenchTab({
+      cliId: 'claude-code',
+      mode: 'interactive',
+      agentId: 'ag-ws-1',
+      title: 'Workspace 1 CLI',
+    })
+    emitAppEvent('biu:terminal-session-exit', { sessionId: 'unrelated' })
+    expect(getTerminalPanesSnapshot().has(paneId)).toBe(true)
+    expect(getTerminalTakeoverForAgent('ag-ws-1')?.paneId).toBe(paneId)
+
+    // Switch workspace -> all terminal stores & takeover locks must be wiped cleanly
+    resetWorkspaceClientCaches()
+    expect(getTerminalPanesSnapshot().size).toBe(0)
+    expect(getTerminalPaneMeta(paneId)).toBeUndefined()
+    expect(getTerminalPaneRuntimeState(paneId)).toBeUndefined()
+    expect(getTerminalTakeoverForAgent('ag-ws-1')).toBeNull()
+    expect(getTerminalTakeoversSnapshot().size).toBe(0)
+  })
+
+  test('switching CLIs from a legacy random-ID session awaits old DELETE before focusing the new deterministic CLI tab', async () => {
+    const legacySessionId = 'legacyrand99'
+    const legacyPaneId = `terminal::${legacySessionId}`
+    const agentId = 'ag-legacy-switch'
+    const newSessionId = `agent-${agentId}`
+    const newPaneId = `terminal::${newSessionId}`
+
+    upsertTerminalPaneMeta(legacyPaneId, {
+      title: 'Legacy Agent',
+      titleLocked: true,
+      cliId: 'agy',
+      agentId,
+    })
+    publishTerminalTakeoverForPane(legacyPaneId)
+
+    let resolveDelete!: () => void
+    const deleteGate = new Promise<void>((resolve) => {
+      resolveDelete = resolve
+    })
+    mockApiJson.mockImplementation(async (path: string, init?: { method?: string }) => {
+      if (path === `/api/terminal/sessions/${legacySessionId}` && init?.method === 'DELETE') {
+        await deleteGate
+        return { ok: true }
+      }
+      return {}
+    })
+
+    const activatedTabs: string[] = []
+    const offTab = onAppEvent('biu:workbench-tab', (detail) => {
+      const tabId = typeof detail === 'string' ? detail : detail?.tabId
+      if (tabId) activatedTabs.push(tabId)
+    })
+
+    try {
+      const returnedPane = openTerminalWorkbenchTab({
+        cliId: 'claude-code',
+        mode: 'interactive',
+        agentId,
+        title: 'Legacy Agent',
+      })
+      expect(returnedPane).toBe(newPaneId)
+
+      // Before old DELETE resolves, new tab must NOT have been opened/focused yet
+      await Promise.resolve()
+      expect(activatedTabs).toEqual([])
+
+      // Pending destroy gate is ALSO registered under the new deterministic sessionId
+      let waitDone = false
+      const waitPromise = waitForPendingTerminalDestroy(newSessionId).then(() => {
+        waitDone = true
+      })
+      await Promise.resolve()
+      expect(waitDone).toBe(false)
+
+      // Once old legacy DELETE finishes flushing, both wait gate and new tab focus resolve!
+      resolveDelete()
+      await waitPromise
+      await new Promise((r) => setTimeout(r, 0))
+      expect(waitDone).toBe(true)
+      expect(activatedTabs).toEqual([newPaneId])
+    } finally {
+      offTab()
+      removeTerminalPaneMeta(legacyPaneId)
+      removeTerminalPaneMeta(newPaneId)
     }
   })
 })

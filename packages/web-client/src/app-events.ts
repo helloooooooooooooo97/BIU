@@ -105,6 +105,12 @@ export interface WsReconnectEventDetail {
   afterSeq?: number
 }
 
+export interface TerminalSessionExitEventDetail {
+  sessionId: string
+  agentId?: string
+  exitCode?: number
+}
+
 export interface BiuEventMap {
   // Account & workspace
   'biu:account-token': { token?: string; action?: string } | undefined
@@ -151,6 +157,7 @@ export interface BiuEventMap {
   'biu:open-terminal-tab': OpenTerminalTabEventDetail | undefined
   'biu:focus-terminal-tab': { paneId: string }
   'biu:release-terminal-takeover': { agentId: string; paneId?: string }
+  'biu:terminal-session-exit': TerminalSessionExitEventDetail
   'biu:split-resize-end': undefined
 
   // Shell & sidebar chrome
