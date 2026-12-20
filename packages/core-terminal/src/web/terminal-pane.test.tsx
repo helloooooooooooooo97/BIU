@@ -22,7 +22,9 @@ import { apply as applyTerminalWeb, openTerminalWorkbenchTab } from './index.tsx
 import {
   consumeTerminalPendingCommand,
   getTerminalPaneMeta,
+  reconcileTerminalSessionsFromHost,
   removeTerminalPaneMeta,
+  syncAllTerminalPaneCaptions,
   upsertTerminalPaneMeta,
 } from './terminal-store.ts'
 
@@ -30,7 +32,7 @@ const mockSendInputs = vi.hoisted(() => new Map<string, ReturnType<typeof vi.fn>
 const mockStateHandlers = vi.hoisted(() => new Map<string, TerminalCanvasProps['onStateChange']>())
 const mockCanvasProps = vi.hoisted(() => new Map<string, TerminalCanvasProps>())
 const mockApiJson = vi.hoisted(() =>
-  vi.fn(async (path: string) => {
+  vi.fn(async (path: string): Promise<unknown> => {
     if (path === '/api/terminal/status') {
       return { supported: false, platform: '', defaultShell: '', activeCount: 0, maxSessions: 0 }
     }
@@ -834,6 +836,129 @@ describe('core-terminal web UI', () => {
     })
 
     removeTerminalPaneMeta(paneId)
+    offCaption()
+  })
+
+  test('startup plugin hydrates unmounted background terminal tabs, reacts to agent status updates, and reconciles host sessions + takeover locks', async () => {
+    const bgPaneId = 'terminal::bg-reload-1'
+    upsertTerminalPaneMeta(bgPaneId, {
+      title: '旧名字',
+      titleLocked: true,
+      cliId: 'agy',
+      cwd: '/Users/dev/app',
+      agentId: 'ag-bg-1',
+    })
+
+    const captions = new Map<string, InspectorCaptionEventDetail>()
+    const offCaption = onAppEvent('biu:inspector-caption', (detail) => {
+      if (detail?.id) captions.set(detail.id, detail)
+    })
+
+    const cleanups: Array<() => void> = []
+    const fakeCtx = {
+      slots: {
+        place: vi.fn(() => ({ dispose: vi.fn() })),
+      },
+      effect: (fn: () => void | (() => void)) => {
+        const res = fn()
+        if (typeof res === 'function') cleanups.push(res)
+      },
+    } as unknown as Context
+
+    // 1. Apply plugin WITHOUT mounting <TerminalWorkbenchPane>: persisted pane hydrates immediately!
+    applyTerminalWeb(fakeCtx)
+    expect(captions.get(bgPaneId)).toMatchObject({
+      id: bgPaneId,
+      label: '旧名字',
+      icon: 'acp:agy',
+      agentId: 'ag-bg-1',
+      agentStatus: 'idle',
+    })
+
+    // 2. When GET /api/agents later populates agent-status, unmounted background tab updates live!
+    setAgentStatuses({
+      'ag-bg-1': {
+        state: 'working',
+        title: '后台智能体',
+        mascot: { shape: 'gem', color: 'sky', eye: 2 },
+        summary: '运行中',
+      },
+    })
+    expect(captions.get(bgPaneId)).toMatchObject({
+      id: bgPaneId,
+      label: '后台智能体',
+      icon: 'acp:agy',
+      agentId: 'ag-bg-1',
+      agentStatus: 'working',
+      agentMascot: { shape: 'gem', color: 'sky', eye: 2 },
+      statusSummary: '运行中',
+    })
+
+    // 3. Reconciling from GET /api/terminal/sessions recovers host-known panes & restores takeover locks
+    mockApiJson.mockImplementationOnce(async (path: string) => {
+      if (path === '/api/terminal/sessions') {
+        return {
+          sessions: [
+            {
+              id: 'host-only-2',
+              title: 'Host Agent',
+              titleLocked: true,
+              cwd: '/Users/dev/host',
+              shell: '/bin/zsh',
+              cliId: 'claude-code',
+              agentId: 'ag-host-2',
+              pid: 123,
+              cols: 80,
+              rows: 24,
+              createdAt: 1,
+              lastActiveAt: 1,
+              exited: false,
+            },
+            {
+              id: 'bg-reload-1',
+              title: '后台智能体',
+              titleLocked: true,
+              cwd: '/Users/dev/app',
+              shell: '/bin/zsh',
+              cliId: 'agy',
+              agentId: 'ag-bg-1',
+              pid: 124,
+              cols: 80,
+              rows: 24,
+              createdAt: 1,
+              lastActiveAt: 1,
+              exited: true,
+              exitCode: 0,
+            },
+          ],
+        }
+      }
+      return {}
+    })
+
+    await reconcileTerminalSessionsFromHost('终端')
+    expect(getTerminalPaneMeta('terminal::host-only-2')).toMatchObject({
+      agentId: 'ag-host-2',
+      cliId: 'claude-code',
+    })
+    expect(captions.get('terminal::host-only-2')).toMatchObject({
+      id: 'terminal::host-only-2',
+      icon: 'acp:claude-code',
+      agentId: 'ag-host-2',
+    })
+    // Live external CLI restores takeover lock; exited session does NOT lock Web composer
+    expect(getTerminalTakeoverForAgent('ag-host-2')?.paneId).toBe('terminal::host-only-2')
+    expect(getTerminalTakeoverForAgent('ag-bg-1')).toBeNull()
+
+    // 4. Re-opening terminal for an already-open bound (agentId, cliId) focuses & reuses the existing tab
+    emitAppEvent('biu:inspector-opened', { opened: ['terminal::host-only-2'] })
+    const reusedPane = openTerminalWorkbenchTab({ cliId: 'claude-code', mode: 'interactive', agentId: 'ag-host-2' })
+    expect(reusedPane).toBe('terminal::host-only-2')
+
+    syncAllTerminalPaneCaptions('终端')
+    for (const fn of cleanups) fn()
+    removeTerminalPaneMeta(bgPaneId)
+    removeTerminalPaneMeta('terminal::host-only-2')
     offCaption()
   })
 })

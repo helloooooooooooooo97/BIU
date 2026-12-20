@@ -3,7 +3,7 @@ import type { Context } from 'cordis'
 import { CommandLineIcon } from '@heroicons/react/16/solid'
 import { disposeSlot, type SlotProps } from '@biu/web-slots'
 import { emitAppEvent, onAppEvent, type OpenTerminalTabEventDetail } from '@biu/web-client/app-events'
-import { getAgentStatus } from '@biu/web-client/agent-status'
+import { getAgentStatus, subscribeAgentStatuses } from '@biu/web-client/agent-status'
 import {
   clearTerminalTakeoverByAgent,
   clearTerminalTakeoverByPane,
@@ -21,11 +21,16 @@ import './locales/index.ts'
 import { tTerminal } from './locales/index.ts'
 import {
   clearTerminalCaption,
+  clearTerminalPaneRuntimeState,
   destroyTerminalSessionRemote,
+  findTerminalPaneForAgent,
   publishTerminalTakeoverForPane,
   probeTerminalSupport,
+  reconcileTerminalSessionsFromHost,
   removeTerminalPaneMeta,
   reportTerminalCaption,
+  subscribeTerminalPanes,
+  syncAllTerminalPaneCaptions,
   upsertTerminalPaneMeta,
 } from './terminal-store.ts'
 
@@ -45,13 +50,37 @@ function generateTerminalSessionId(): string {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
 }
 
+const openedTerminalPaneIds = new Set<string>()
+let hasOpenedPanesSnapshot = false
+
+function extractOpenedTabIds(detail: unknown): string[] | null {
+  if (Array.isArray(detail)) {
+    return detail.filter((id): id is string => typeof id === 'string')
+  }
+  if (detail && typeof detail === 'object' && Array.isArray((detail as { opened?: unknown }).opened)) {
+    return ((detail as { opened: unknown[] }).opened).filter((id): id is string => typeof id === 'string')
+  }
+  return null
+}
+
 export function openTerminalWorkbenchTab(detail?: OpenTerminalTabEventDetail): string {
-  const sessionId = generateTerminalSessionId()
-  const paneId = buildTerminalPaneId(sessionId)
   const mode = detail?.mode ?? (detail?.cliId ? 'interactive' : 'shell')
   const launcher = findTerminalCliLauncher(detail?.cliId)
-  const command = resolveTerminalLaunchCommand(detail?.cliId, mode, detail?.initialCommand)
   const boundAgentId = mode === 'interactive' ? detail?.agentId?.trim() || undefined : undefined
+  if (boundAgentId && hasOpenedPanesSnapshot) {
+    const existing = findTerminalPaneForAgent(boundAgentId, {
+      cliId: launcher?.id ?? detail?.cliId,
+      openedPaneIds: openedTerminalPaneIds,
+    })
+    if (existing) {
+      focusTerminalTab(existing.paneId, detail?.split)
+      return existing.paneId
+    }
+  }
+
+  const sessionId = generateTerminalSessionId()
+  const paneId = buildTerminalPaneId(sessionId)
+  const command = resolveTerminalLaunchCommand(detail?.cliId, mode, detail?.initialCommand)
   const agentSnap = boundAgentId ? getAgentStatus(boundAgentId) : null
   const fallbackTitle =
     agentSnap?.title?.trim() ||
@@ -71,6 +100,7 @@ export function openTerminalWorkbenchTab(detail?: OpenTerminalTabEventDetail): s
     agentId: boundAgentId,
     pendingCommand: command,
   })
+  openedTerminalPaneIds.add(paneId)
   reportTerminalCaption(
     paneId,
     fallbackTitle,
@@ -101,6 +131,8 @@ function focusTerminalTab(paneId: string, split?: OpenTerminalTabEventDetail['sp
 /** Flush & close an external CLI terminal: DELETE session (host flushes transcript), drop meta, close the tab. */
 async function releaseTerminalPane(paneId: string): Promise<void> {
   const sessionId = extractTerminalSessionId(paneId)
+  openedTerminalPaneIds.delete(paneId)
+  clearTerminalPaneRuntimeState(paneId)
   clearTerminalTakeoverByPane(paneId)
   removeTerminalPaneMeta(paneId)
   clearTerminalCaption(paneId)
@@ -137,10 +169,31 @@ export function apply(ctx: Context) {
     return true
   }
 
-  void probeTerminalSupport().then((status) => {
-    if (status.supported) {
-      registerTerminalSlot()
+  // Immediately hydrate captions for all persisted terminal tabs (even unmounted background ones)
+  // and keep them live-synced whenever Agent status/title/mascot or pane metadata changes.
+  const syncCaptions = () => {
+    if (disposed) return
+    syncAllTerminalPaneCaptions(tTerminal('title'))
+  }
+  syncCaptions()
+  const offAgentStatuses = subscribeAgentStatuses(syncCaptions)
+  const offTerminalPanes = subscribeTerminalPanes(syncCaptions)
+
+  const offOpened = onAppEvent('biu:inspector-opened', (detail) => {
+    const ids = extractOpenedTabIds(detail)
+    if (!ids) return
+    hasOpenedPanesSnapshot = true
+    openedTerminalPaneIds.clear()
+    for (const id of ids) {
+      if (isTerminalPaneId(id)) openedTerminalPaneIds.add(id)
     }
+    syncCaptions()
+  })
+
+  void probeTerminalSupport().then((status) => {
+    if (disposed || !status.supported) return
+    registerTerminalSlot()
+    void reconcileTerminalSessionsFromHost(tTerminal('title'))
   })
 
   const offOpen = onAppEvent('biu:open-terminal-tab', (detail) => {
@@ -159,6 +212,8 @@ export function apply(ctx: Context) {
     const paneId = typeof rawId === 'string' ? rawId : ''
     if (!paneId || !isTerminalPaneId(paneId)) return
     const sessionId = extractTerminalSessionId(paneId)
+    openedTerminalPaneIds.delete(paneId)
+    clearTerminalPaneRuntimeState(paneId)
     clearTerminalTakeoverByPane(paneId)
     removeTerminalPaneMeta(paneId)
     clearTerminalCaption(paneId)
@@ -190,6 +245,9 @@ export function apply(ctx: Context) {
   ctx.effect(() => {
     return () => {
       disposed = true
+      offAgentStatuses()
+      offTerminalPanes()
+      offOpened()
       offOpen()
       offClosed()
       offFocus()

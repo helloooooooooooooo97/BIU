@@ -168,6 +168,8 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
     event.preventDefault()
     event.stopPropagation()
     const targetPinned = pinnedSet.has(targetTabId)
+    const targetCaption = getInspectorCaption(targetTabId) ?? getInspectorCaption(slotTabId(targetTabId))
+    const targetBoundAgentId = targetCaption?.agentId
     const targetIdx = orderedLeafIds.indexOf(targetTabId)
     const canCloseOthers = orderedLeafIds.some((id) => id !== targetTabId && !pinnedSet.has(id))
     const canCloseRight = targetIdx >= 0 && orderedLeafIds.slice(targetIdx + 1).some((id) => !pinnedSet.has(id))
@@ -179,7 +181,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
       canMoveSplit: leaf.opened.length >= 2,
       isSplit: splitActive,
       isPinned: targetPinned,
-      canRename: !targetPinned && isRenameableTab(targetTabId),
+      canRename: !targetPinned && !targetBoundAgentId && isRenameableTab(targetTabId),
       canDuplicate:
         repeatable ||
         slotTabId(targetTabId) === WORKBENCH_CATALOG_TAB_ID ||
@@ -259,8 +261,8 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
         const slotClass = `inspector-tab-drag-slot${isPinned ? ' is-pinned' : ''}${isDragging ? ' is-dragging' : ''}${
           dropPos === 'before' ? ' is-drop-before' : dropPos === 'after' ? ' is-drop-after' : ''
         }`
-        const isRenaming = !isPinned && renamingTabId === item.id
-        const canRenameItem = !isPinned && isRenameableTab(item.id)
+        const isRenaming = !isPinned && !boundAgentId && renamingTabId === item.id
+        const canRenameItem = !isPinned && !boundAgentId && isRenameableTab(item.id)
         const tabIconNode = itemCaption?.icon?.startsWith('acp:') ? (
           <AcpCliIcon preset={itemCaption.icon.slice(4)} size={13} />
         ) : itemCaption?.icon === 'terminal' ? (
@@ -328,6 +330,9 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
                   return
                 }
                 layoutStore.getState().setTabInLeaf(leaf.id, item.id)
+                if (boundAgentId) {
+                  emitAppEvent('biu:open-agent', { agentId: boundAgentId, keepUrl: true })
+                }
               }}
               onDoubleClick={
                 canRenameItem

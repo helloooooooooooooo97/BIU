@@ -14,6 +14,7 @@ import './terminal.css'
 import { TerminalCanvas, type TerminalCanvasControls } from './terminal-canvas.tsx'
 import {
   buildCurrentBiuContextSnippet,
+  clearTerminalPaneRuntimeState,
   consumeTerminalPendingCommand,
   getTerminalPaneMeta,
   getTerminalPanesSnapshot,
@@ -21,6 +22,7 @@ import {
   publishTerminalTakeoverForPane,
   renameTerminalSessionRemote,
   reportTerminalCaption,
+  setTerminalPaneRuntimeState,
   subscribeTerminalPanes,
   upsertTerminalPaneMeta,
 } from './terminal-store.ts'
@@ -85,6 +87,7 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
   }, [paneId, sessionId, takeoverAgentId, boundAgentTitle, meta?.title, meta?.titleLocked, connState])
 
   useEffect(() => {
+    setTerminalPaneRuntimeState(paneId, { connState, exitCode })
     reportTerminalCaption(
       paneId,
       effectiveTitle,
@@ -100,7 +103,9 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
           }
         : undefined,
     )
-  }, [paneId, effectiveTitle, cliId, connState, cwd, takeoverAgentId, boundAgentStatus, agentMascot, agentSummary])
+  }, [paneId, effectiveTitle, cliId, connState, exitCode, cwd, takeoverAgentId, boundAgentStatus, agentMascot, agentSummary])
+
+  useEffect(() => () => clearTerminalPaneRuntimeState(paneId), [paneId])
 
   useEffect(() => {
     if (!active || !takeoverAgentId) return
@@ -165,7 +170,7 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
   const handleSessionMeta = useCallback(
     (session: TerminalSessionSummary) => {
       const current = getTerminalPaneMeta(paneId)
-      const currentAgentId = current?.agentId
+      const currentAgentId = current?.agentId ?? session.agentId?.trim() ?? undefined
       const boundTitle = currentAgentId ? getAgentStatus(currentAgentId)?.title?.trim() : ''
       const locked = Boolean(currentAgentId || current?.titleLocked)
       const nextTitle = boundTitle || (locked ? current?.title || t('title') : session.title || current?.title || t('title'))
@@ -174,6 +179,7 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
         titleLocked: currentAgentId ? true : (current?.titleLocked ?? session.titleLocked),
         cwd: session.cwd || current?.cwd,
         cliId: current?.cliId ?? session.cliId,
+        agentId: currentAgentId,
       })
     },
     [paneId, t],

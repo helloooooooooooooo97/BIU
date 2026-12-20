@@ -13,6 +13,7 @@ import {
   restoreInspectorDbPaths,
   snapshotInspectorDbPaths,
 } from '../data-bridge.ts'
+import { getInspectorCaption } from '../inspector-captions.ts'
 import { nextRepeatableTabId, resolveInspectorTab, slotTabId } from '../inspector-panels.ts'
 import {
   WORKBENCH_CATALOG_TAB_ID,
@@ -407,4 +408,25 @@ export function useWorkbenchUrlAndEvents({
     )
     activeTab?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
   }, [tab, tabsRef])
+
+  // Bidirectional Agent ↔ Terminal view binding (Agent → Terminal direction):
+  // When switching the active Agent while viewing a terminal tab, automatically focus that Agent's
+  // open bound terminal tab if one exists in the workbench (never stealing focus from docs/home).
+  const prevBoundAgentIdRef = useRef<string | null>(agentId)
+  useEffect(() => {
+    const prevAgentId = prevBoundAgentIdRef.current
+    prevBoundAgentIdRef.current = agentId
+    if (!open || !agentId || !prevAgentId || prevAgentId === agentId) return
+    const curState = layoutStore.getState()
+    const focused = findLeaf(curState.splitTree, curState.focusedLeafId) ?? listLeaves(curState.splitTree)[0]
+    if (!focused || slotTabId(focused.activeTab) !== 'terminal') return
+    if (getInspectorCaption(focused.activeTab)?.agentId === agentId) return
+    const matchingTabId = allOpenedTabs(curState.splitTree).find(
+      (id) => slotTabId(id) === 'terminal' && getInspectorCaption(id)?.agentId === agentId,
+    )
+    if (!matchingTabId) return
+    const targetLeaf = findLeafByTab(curState.splitTree, matchingTabId)
+    if (!targetLeaf || targetLeaf.activeTab === matchingTabId) return
+    curState.setTabInLeaf(targetLeaf.id, matchingTabId)
+  }, [agentId, layoutStore, open])
 }
