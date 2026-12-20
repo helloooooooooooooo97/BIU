@@ -141,7 +141,7 @@ export function BrandCornerMascot({
   open,
   leading,
   menu,
-  size = 36,
+  size = 26,
   status,
   busy = false,
   busyIds,

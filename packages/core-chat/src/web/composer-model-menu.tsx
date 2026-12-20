@@ -775,50 +775,17 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
             <span className="composer-model-row-val inline-flex items-center gap-1.5">
               {isAcp ? (
                 <>
-                  <AcpCliIcon preset={activeAcp?.preset} command={activeAcp?.command} size={13} />
+                  <AcpCliIcon preset={activeAcp?.preset} command={activeAcp?.command} size={14} />
                   <span>{currentAcpLabel}</span>
                 </>
               ) : (
                 <>
-                  <BiuOfficialAvatar size={13} className="shrink-0" />
+                  <BiuOfficialAvatar size={14} className="shrink-0" />
                   <span>{t('modelMenu.localCliShort')}</span>
                 </>
               )}
             </span>
             <ChevronRightIcon className="size-3.5 opacity-50" aria-hidden />
-          </button>
-        ) : null}
-        {acpSupported ? (
-          <button
-            type="button"
-            className="composer-model-row"
-            data-testid="composer-acp-open-terminal"
-            disabled={disabled}
-            onClick={() => {
-              if (isAcp && activeAcpCliId) {
-                handleOpenCliTerminal(activeAcpCliId, 'interactive', activeAcpPreset?.label || currentAcpLabel)
-              } else if (!isAcp) {
-                handleOpenBiuCli()
-              } else {
-                handleOpenCliTerminal(undefined, 'shell')
-              }
-            }}
-          >
-            <span className="composer-model-row-label">{t('modelMenu.openInTerminal')}</span>
-            <span className="composer-model-row-val inline-flex items-center gap-1.5">
-              {isAcp && !activeAcpCliId ? (
-                <CommandLineIcon className="size-3.5 opacity-80" aria-hidden />
-              ) : (
-                <AcpCliIcon preset={isAcp ? activeAcpCliId : 'biu'} size={13} />
-              )}
-              <span>
-                {isAcp
-                  ? activeAcpCliId
-                    ? currentAcpLabel
-                    : t('modelMenu.openTerminalShell')
-                  : t('modelMenu.nativeAgentLabel')}
-              </span>
-            </span>
           </button>
         ) : null}
         {!isAcp || !showLocalCli || !onSelectNative ? (

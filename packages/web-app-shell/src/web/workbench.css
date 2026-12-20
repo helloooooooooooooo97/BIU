@@ -143,6 +143,13 @@
   color: inherit;
 }
 
+.inspector-tab-engine-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
 .inspector-tab.is-agent-working {
   background: color-mix(in srgb, var(--biu-color-ink-blue) 22%, transparent);
 }

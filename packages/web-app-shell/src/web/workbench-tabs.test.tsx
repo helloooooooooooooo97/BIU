@@ -878,14 +878,15 @@ test('Workbench renders bound agent SidebarMascot + 5-state orbital ring instead
     expect(tab.getAttribute('data-agent-id')).toBe('agent-99')
     expect(tab.getAttribute('data-agent-status')).toBe('waiting')
     expect(tab.getAttribute('title')).toBe('架构师 Agent · 等待审批 · /Users/dev/project')
-    // Legacy statusDot and generic ACP icon are replaced by the bound agent mascot + orbital ring
+    // Legacy statusDot is replaced by the bound agent mascot + orbital ring, with the CLI engine icon right beside it
     expect(tab.querySelector('.inspector-tab-status-dot')).toBeNull()
-    expect(tab.querySelector('[data-acp-icon]')).toBeNull()
     const mascot = tab.querySelector('.sidebar-mascot')
     expect(mascot).not.toBeNull()
     expect(mascot?.getAttribute('data-agent-status')).toBe('waiting')
     const ring = mascot?.querySelector('.agent-status-ring.is-waiting')
     expect(ring).not.toBeNull()
+    const engineWrap = view.getByTestId('inspector-tab-engine-terminal::agent-cli')
+    expect(engineWrap.querySelector('[data-acp-icon="claude-code"]')).not.toBeNull()
   })
 
   // Transition to review and idle updates the ring cleanly
