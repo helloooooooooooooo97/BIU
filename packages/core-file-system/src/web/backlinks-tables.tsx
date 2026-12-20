@@ -250,11 +250,11 @@ function buildMentionsSchema(items: BacklinkMentionItem[], t: TranslateFn): Coll
   }
 }
 
-function buildDefaultMentionsViews(title: string, t: TranslateFn = fsT): SavedView[] {
+function buildDefaultMentionsViews(t: TranslateFn = fsT): SavedView[] {
   return [
     {
       id: 'by-page',
-      name: title || t('backlinks.tabMentions'),
+      name: t('view.defaultName'),
       mode: 'table',
       sortField: 'updatedAt',
       sortDir: 'desc',
@@ -347,11 +347,11 @@ function buildRelationsSchema(items: BacklinkRelationItem[], t: TranslateFn): Co
   }
 }
 
-function buildDefaultRelationsViews(title: string, t: TranslateFn = fsT): SavedView[] {
+function buildDefaultRelationsViews(t: TranslateFn = fsT): SavedView[] {
   return [
     {
       id: 'all',
-      name: title || t('backlinks.tabRelations'),
+      name: t('view.defaultName'),
       mode: 'table',
       sortField: 'updatedAt',
       sortDir: 'desc',
@@ -400,14 +400,14 @@ export function RecordMentionsTable({
   const handleOpen = openRecord ?? onOpenRecord
 
   const [viewState, setViewState] = useState<{ views: SavedView[]; activeViewId: string }>(() => {
-    const defaults = buildDefaultMentionsViews(title, t)
+    const defaults = buildDefaultMentionsViews(t)
     return { views: defaults, activeViewId: defaults[0]!.id }
   })
 
   useEffect(() => {
-    const defaults = buildDefaultMentionsViews(title, t)
+    const defaults = buildDefaultMentionsViews(t)
     setViewState({ views: defaults, activeViewId: defaults[0]!.id })
-  }, [resolvedCollectionPath, title, t])
+  }, [resolvedCollectionPath, t])
 
   const staticSource = useMemo<StaticCollectionSource>(() => {
     const schema = buildMentionsSchema(items, t)
@@ -459,7 +459,7 @@ export function RecordMentionsTable({
         sheet
         openOnRowClick
         collectionPath={resolvedCollectionPath}
-        title={title || t('backlinks.tabMentions')}
+        title={t('view.defaultName')}
         blurb=""
         chrome={chrome}
         staticSource={staticSource}
@@ -498,14 +498,14 @@ export function RecordRelationsTable({
   const handleOpen = openRecord ?? onOpenRecord
 
   const [viewState, setViewState] = useState<{ views: SavedView[]; activeViewId: string }>(() => {
-    const defaults = buildDefaultRelationsViews(title, t)
+    const defaults = buildDefaultRelationsViews(t)
     return { views: defaults, activeViewId: defaults[0]!.id }
   })
 
   useEffect(() => {
-    const defaults = buildDefaultRelationsViews(title, t)
+    const defaults = buildDefaultRelationsViews(t)
     setViewState({ views: defaults, activeViewId: defaults[0]!.id })
-  }, [resolvedCollectionPath, title, t])
+  }, [resolvedCollectionPath, t])
 
   const staticSource = useMemo<StaticCollectionSource>(() => {
     const schema = buildRelationsSchema(items, t)
@@ -552,7 +552,7 @@ export function RecordRelationsTable({
         sheet
         openOnRowClick
         collectionPath={resolvedCollectionPath}
-        title={title || t('backlinks.tabRelations')}
+        title={t('view.defaultName')}
         blurb=""
         chrome={chrome}
         staticSource={staticSource}

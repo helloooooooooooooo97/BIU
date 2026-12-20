@@ -427,8 +427,29 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
       mode: leafChoice?.mode,
       icon: leafChoice?.icon ?? leaf?.icon,
       emoji: leafChoice?.emoji ?? leaf?.emoji,
+      active,
+      path: inspectorPath,
+      collection: parsedRoute.collection || undefined,
+      recordId: parsedRoute.recordId || undefined,
+      collectionLabel: rootChoice?.label || undefined,
     })
-  }, [id, leaf?.emoji, leaf?.icon, leaf?.id, leaf?.kind, leaf?.label, leafChoice?.emoji, leafChoice?.icon, leafChoice?.mode, t])
+  }, [
+    active,
+    id,
+    inspectorPath,
+    leaf?.emoji,
+    leaf?.icon,
+    leaf?.id,
+    leaf?.kind,
+    leaf?.label,
+    leafChoice?.emoji,
+    leafChoice?.icon,
+    leafChoice?.mode,
+    parsedRoute.collection,
+    parsedRoute.recordId,
+    rootChoice?.label,
+    t,
+  ])
 
   if (pinned) {
     const pinnedTitle = leaf?.label || t('inspector.dataLabel')

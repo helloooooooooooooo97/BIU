@@ -7,16 +7,26 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type MouseEvent,
 } from 'react'
 import { useI18n } from '@biu/public-i18n/react'
 import {
+  DocumentTextIcon,
   MagnifyingGlassIcon,
   PlusIcon,
   Squares2X2Icon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
+import { emitAppEvent } from '@biu/web-client/app-events'
+import {
+  clearRecentVisits,
+  getRecentVisitsSnapshot,
+  recordRecentVisit,
+  subscribeRecentVisits,
+  type RecentVisitedEntry,
+} from '../recent-visits.ts'
 import {
   SEARCH_SCOPES,
   SearchHitRow,
@@ -28,6 +38,9 @@ import {
 } from '../shell-search.tsx'
 import type { WorkbenchTabMeta } from '../workbench-stage-pane.tsx'
 import type { EnrichedOffer, UnifiedSearchEntry } from './types.ts'
+
+const EMPTY_RECENT_VISITS: readonly RecentVisitedEntry[] = []
+const MAX_HOME_RECENT_SUGGESTIONS = 8
 
 /**
  * 独立隔离的首页全局搜索框与结果浮层：
@@ -52,15 +65,27 @@ export const HomeSearchBar = memo(function HomeSearchBar({
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState<'all' | SearchKind>('all')
   const [activeIndex, setActiveIndex] = useState(0)
+  const [focused, setFocused] = useState(false)
   const [resultsDismissed, setResultsDismissed] = useState(false)
 
   const searchWrapRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const resultsRef = useRef<HTMLDivElement>(null)
 
+  const recentVisits = useSyncExternalStore(
+    subscribeRecentVisits,
+    getRecentVisitsSnapshot,
+    () => EMPTY_RECENT_VISITS,
+  )
+  const visibleRecentVisits = useMemo(
+    () => recentVisits.slice(0, MAX_HOME_RECENT_SUGGESTIONS),
+    [recentVisits],
+  )
+
   const trimmedQuery = query.trim()
   const isSearching = Boolean(trimmedQuery) || scope !== 'all'
-  const showResults = isSearching && !resultsDismissed
+  const showRecentSuggestions = focused && !isSearching && !resultsDismissed
+  const showResults = (isSearching && !resultsDismissed) || showRecentSuggestions
 
   useEffect(() => {
     if (!showResults) return
@@ -68,6 +93,7 @@ export const HomeSearchBar = memo(function HomeSearchBar({
       const wrap = searchWrapRef.current
       if (!wrap) return
       if (event.target instanceof Node && wrap.contains(event.target)) return
+      setFocused(false)
       setResultsDismissed(true)
     }
     document.addEventListener('pointerdown', onPointerDown, true)
@@ -101,17 +127,16 @@ export const HomeSearchBar = memo(function HomeSearchBar({
     return [...catalogEntries, ...hitEntries]
   }, [matchingCatalogOffers, remoteFlat])
 
-  const clampedActive = unifiedEntries.length
-    ? Math.min(activeIndex, unifiedEntries.length - 1)
-    : 0
+  const activeListLength = showRecentSuggestions ? visibleRecentVisits.length : unifiedEntries.length
+  const clampedActive = activeListLength ? Math.min(activeIndex, activeListLength - 1) : 0
 
   useLayoutEffect(() => {
-    if (!isSearching) return
+    if (!showResults) return
     const root = resultsRef.current
     if (!root) return
     const node = root.querySelector<HTMLElement>(`[data-home-hit="${clampedActive}"]`)
     if (typeof node?.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' })
-  }, [clampedActive, isSearching, unifiedEntries.length])
+  }, [clampedActive, showResults, activeListLength])
 
   const clearSearch = useCallback(() => {
     setQuery('')
@@ -120,8 +145,34 @@ export const HomeSearchBar = memo(function HomeSearchBar({
     setResultsDismissed(false)
   }, [])
 
+  const handleOpenRecentVisit = useCallback((visit: RecentVisitedEntry) => {
+    recordRecentVisit({
+      collection: visit.collection,
+      recordId: visit.recordId,
+      title: visit.title,
+      emoji: visit.emoji,
+      collectionLabel: visit.collectionLabel,
+      path: visit.path,
+    })
+    setFocused(false)
+    setResultsDismissed(true)
+    emitAppEvent('biu:inspector-reveal', {
+      collection: visit.collection,
+      recordId: visit.recordId,
+      unique: true,
+    })
+  }, [])
+
   const handleSelectHit = useCallback(
     (hit: SearchHit, side: 'right' | 'left') => {
+      if (hit.collection && hit.id && hit.kind !== 'session' && hit.kind !== 'message' && hit.kind !== 'command') {
+        recordRecentVisit({
+          collection: hit.collection,
+          recordId: hit.id,
+          title: hit.title,
+          emoji: hit.emoji,
+        })
+      }
       executeSearchHitOpen(hit, side, {
         navigate: onNavigate ? (to) => onNavigate(to) : undefined,
       })
@@ -141,21 +192,33 @@ export const HomeSearchBar = memo(function HomeSearchBar({
       if (trimmedQuery || scope !== 'all') {
         event.preventDefault()
         clearSearch()
+      } else if (showRecentSuggestions) {
+        event.preventDefault()
+        setFocused(false)
+        setResultsDismissed(true)
+        inputRef.current?.blur()
       }
       return
     }
-    if (!isSearching) return
-    if (event.key === 'ArrowDown' && unifiedEntries.length) {
+    if (!showResults) return
+    if (event.key === 'ArrowDown' && activeListLength) {
       event.preventDefault()
-      setActiveIndex((prev) => Math.min(prev + 1, unifiedEntries.length - 1))
+      setActiveIndex((prev) => Math.min(prev + 1, activeListLength - 1))
       return
     }
-    if (event.key === 'ArrowUp' && unifiedEntries.length) {
+    if (event.key === 'ArrowUp' && activeListLength) {
       event.preventDefault()
       setActiveIndex((prev) => Math.max(prev - 1, 0))
       return
     }
     if (event.key === 'Enter') {
+      if (showRecentSuggestions) {
+        const visit = visibleRecentVisits[clampedActive]
+        if (!visit) return
+        event.preventDefault()
+        handleOpenRecentVisit(visit)
+        return
+      }
       const current = unifiedEntries[clampedActive]
       if (!current) return
       event.preventDefault()
@@ -193,6 +256,7 @@ export const HomeSearchBar = memo(function HomeSearchBar({
           aria-label={t('workbench.home.globalSearch')}
           aria-busy={busy}
           onClick={() => {
+            setFocused(true)
             setResultsDismissed(false)
             inputRef.current?.focus()
           }}
@@ -207,7 +271,11 @@ export const HomeSearchBar = memo(function HomeSearchBar({
           placeholder={t('workbench.home.searchPlaceholder')}
           aria-label={t('workbench.home.globalSearch')}
           data-testid="workbench-home-search-input"
-          onFocus={() => setResultsDismissed(false)}
+          onFocus={() => {
+            setFocused(true)
+            setActiveIndex(0)
+            setResultsDismissed(false)
+          }}
           onChange={(event) => {
             setQuery(event.target.value)
             setActiveIndex(0)
@@ -215,6 +283,7 @@ export const HomeSearchBar = memo(function HomeSearchBar({
           }}
           onKeyDown={(event) => {
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              setFocused(true)
               setResultsDismissed(false)
             }
             handleSearchKeyDown(event)
@@ -234,6 +303,7 @@ export const HomeSearchBar = memo(function HomeSearchBar({
             data-testid="workbench-home-search-clear"
             onClick={() => {
               clearSearch()
+              setFocused(true)
               inputRef.current?.focus()
             }}
           >
@@ -297,75 +367,133 @@ export const HomeSearchBar = memo(function HomeSearchBar({
           </div>
 
           <div className="workbench-home-results-body">
-            {matchingCatalogOffers.length ? (
-              <section className="shell-search-group">
-                <h3 className="shell-search-group-title">{t('workbench.home.quickShortcuts')}</h3>
-                {matchingCatalogOffers.map((offer, idx) => {
-                  const isActive = idx === clampedActive
-                  const Icon = offer.item.Icon ?? Squares2X2Icon
-                  return (
-                    <div
-                      key={offer.item.id}
-                      role="option"
-                      aria-selected={isActive}
-                      data-home-hit={idx}
-                      data-testid={`workbench-home-catalog-hit-${offer.item.id}`}
-                      className={`shell-search-hit${isActive ? ' is-active' : ''}`}
-                      onMouseEnter={() => setActiveIndex(idx)}
-                      onClick={(event) => handleShortcutClick(event, offer.item)}
+            {showRecentSuggestions ? (
+              <section className="shell-search-group" data-testid="workbench-home-recent-visits">
+                <div className="workbench-home-recent-visits-head">
+                  <h3 className="shell-search-group-title">{t('workbench.home.recentVisits')}</h3>
+                  {visibleRecentVisits.length ? (
+                    <button
+                      type="button"
+                      className="workbench-home-recent-clear"
+                      data-testid="workbench-home-recent-visits-clear"
+                      onClick={() => {
+                        clearRecentVisits()
+                        setActiveIndex(0)
+                      }}
                     >
-                      <span className="shell-search-hit-icon" aria-hidden>
-                        <Icon className="size-4 shrink-0" />
-                      </span>
-                      <span className="shell-search-hit-title">
-                        <span className="shell-search-hit-title-text">{offer.item.label}</span>
-                      </span>
-                      <span className="workbench-home-hit-muted">{offer.group}</span>
-                    </div>
-                  )
-                })}
-              </section>
-            ) : null}
-
-            {indexedRemoteGroups.map(({ group, entries }) => (
-              <section key={group.kind} className="shell-search-group">
-                {scope === 'all' ? (
-                  <h3 className="shell-search-group-title">{group.label}</h3>
-                ) : null}
-                {entries.map(({ item, idx }) => (
-                  <div key={`${item.kind}:${item.id}`} data-home-hit={idx}>
-                    <SearchHitRow
-                      item={item}
-                      index={idx}
-                      active={idx === clampedActive}
-                      onHover={setActiveIndex}
-                      onSelect={handleSelectHit}
-                    />
+                      {t('workbench.home.clearRecentVisits')}
+                    </button>
+                  ) : null}
+                </div>
+                {visibleRecentVisits.length ? (
+                  visibleRecentVisits.map((visit, idx) => {
+                    const isActive = idx === clampedActive
+                    return (
+                      <div
+                        key={visit.key}
+                        role="option"
+                        aria-selected={isActive}
+                        data-home-hit={idx}
+                        data-testid={`workbench-home-recent-visit-${visit.recordId}`}
+                        className={`shell-search-hit${isActive ? ' is-active' : ''}`}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => handleOpenRecentVisit(visit)}
+                      >
+                        <span className="shell-search-hit-icon" aria-hidden>
+                          {visit.emoji ? (
+                            <span>{visit.emoji}</span>
+                          ) : (
+                            <DocumentTextIcon className="size-4 shrink-0" />
+                          )}
+                        </span>
+                        <span className="shell-search-hit-title">
+                          <span className="shell-search-hit-title-text">{visit.title}</span>
+                        </span>
+                        {visit.collectionLabel ? (
+                          <span className="workbench-home-hit-muted">{visit.collectionLabel}</span>
+                        ) : null}
+                      </div>
+                    )
+                  })
+                ) : (
+                  <div className="workbench-home-empty">
+                    <p className="workbench-home-empty-text">{t('workbench.home.recentVisitsEmpty')}</p>
                   </div>
-                ))}
+                )}
               </section>
-            ))}
+            ) : (
+              <>
+                {matchingCatalogOffers.length ? (
+                  <section className="shell-search-group">
+                    <h3 className="shell-search-group-title">{t('workbench.home.quickShortcuts')}</h3>
+                    {matchingCatalogOffers.map((offer, idx) => {
+                      const isActive = idx === clampedActive
+                      const Icon = offer.item.Icon ?? Squares2X2Icon
+                      return (
+                        <div
+                          key={offer.item.id}
+                          role="option"
+                          aria-selected={isActive}
+                          data-home-hit={idx}
+                          data-testid={`workbench-home-catalog-hit-${offer.item.id}`}
+                          className={`shell-search-hit${isActive ? ' is-active' : ''}`}
+                          onMouseEnter={() => setActiveIndex(idx)}
+                          onClick={(event) => handleShortcutClick(event, offer.item)}
+                        >
+                          <span className="shell-search-hit-icon" aria-hidden>
+                            <Icon className="size-4 shrink-0" />
+                          </span>
+                          <span className="shell-search-hit-title">
+                            <span className="shell-search-hit-title-text">{offer.item.label}</span>
+                          </span>
+                          <span className="workbench-home-hit-muted">{offer.group}</span>
+                        </div>
+                      )
+                    })}
+                  </section>
+                ) : null}
 
-            {!busy && !unifiedEntries.length ? (
-              <div className="workbench-home-empty">
-                <p className="workbench-home-empty-text">
-                  {trimmedQuery ? t('workbench.home.noMatch', { query: trimmedQuery }) : t('workbench.home.emptySearchHint')}
-                </p>
-              </div>
-            ) : null}
+                {indexedRemoteGroups.map(({ group, entries }) => (
+                  <section key={group.kind} className="shell-search-group">
+                    {scope === 'all' ? (
+                      <h3 className="shell-search-group-title">{group.label}</h3>
+                    ) : null}
+                    {entries.map(({ item, idx }) => (
+                      <div key={`${item.kind}:${item.id}`} data-home-hit={idx}>
+                        <SearchHitRow
+                          item={item}
+                          index={idx}
+                          active={idx === clampedActive}
+                          onHover={setActiveIndex}
+                          onSelect={handleSelectHit}
+                        />
+                      </div>
+                    ))}
+                  </section>
+                ))}
 
-            {trimmedQuery ? (
-              <button
-                type="button"
-                className="workbench-home-create-row"
-                disabled={creatingPage}
-                data-testid="workbench-home-create-from-query"
-                onClick={() => void onCreatePage(trimmedQuery, clearSearch)}
-              >
-                <PlusIcon className="size-4 shrink-0" />
-                <span>{t('workbench.home.createPageWithTitle', { title: trimmedQuery })}</span>
-              </button>
-            ) : null}
+                {!busy && !unifiedEntries.length ? (
+                  <div className="workbench-home-empty">
+                    <p className="workbench-home-empty-text">
+                      {trimmedQuery ? t('workbench.home.noMatch', { query: trimmedQuery }) : t('workbench.home.emptySearchHint')}
+                    </p>
+                  </div>
+                ) : null}
+
+                {trimmedQuery ? (
+                  <button
+                    type="button"
+                    className="workbench-home-create-row"
+                    disabled={creatingPage}
+                    data-testid="workbench-home-create-from-query"
+                    onClick={() => void onCreatePage(trimmedQuery, clearSearch)}
+                  >
+                    <PlusIcon className="size-4 shrink-0" />
+                    <span>{t('workbench.home.createPageWithTitle', { title: trimmedQuery })}</span>
+                  </button>
+                ) : null}
+              </>
+            )}
           </div>
 
           <div className="workbench-home-results-foot">
