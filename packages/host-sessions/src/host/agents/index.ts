@@ -1,7 +1,7 @@
 import { Service, type Context } from 'cordis'
 import type { LlmConfig } from '@biu/host-llm'
 import type { AgentHandle, AgentSendOptions, AgentTurn, ClaimedInput } from '@biu/types/agent-loop'
-import type { InboxKind, SessionGoal } from '@biu/types/session'
+import type { InboxKind, SessionGoal, SessionRuntime } from '@biu/types/session'
 import { currentAgentId } from '../session-scope.ts'
 import { isVisionArtifactUrl } from '../artifacts.ts'
 import { getSessionsEnvConfig } from '@biu/host-runtime'
@@ -34,17 +34,25 @@ export type InboxRow = {
   text: string
 }
 
+interface TurnWaiter {
+  resolve: (turn: AgentTurn) => void
+  reject: (error: unknown) => void
+}
+
 type QueuedInput = ClaimedInput & {
   callChain?: AgentCallChain
   locale?: PromptLocale
   parentTraceId?: string
   clientRoute?: string
+  waiter?: TurnWaiter
 }
 
 interface LiveAgent {
   handle: AgentHandle
   inbox: QueuedInput[]
   running?: Promise<void>
+  flushing?: Promise<void>
+  lastTurn?: AgentTurn
   abort: AbortController
   /** 上一回合还在收尾时又 resume / 入队：结束后立刻再 kick，避免 wake 停在 inbox 没人领 */
   restartWhenIdle?: boolean
@@ -53,6 +61,7 @@ interface LiveAgent {
   accountId?: string
   workspaceId?: string
   lastLocale?: PromptLocale
+  runtime?: SessionRuntime
 }
 
 const AGENT_SWEEP_INTERVAL_MS = 5 * 60_000
@@ -201,8 +210,10 @@ export class AgentsService extends Service {
   evictIdle(now = Date.now(), ttlMs = agentIdleTtlMs()): number {
     let evicted = 0
     for (const [id, live] of [...this.lives]) {
-      if (live.running || live.inbox.length > 0) continue
+      if (live.running || live.flushing || live.inbox.length > 0) continue
       if (now - live.lastActiveAt >= ttlMs) {
+        live.disposed = true
+        live.restartWhenIdle = false
         this.lives.delete(id)
         this.ctx.agentLoop?.disposeAcpSession?.(id)
         evicted += 1
@@ -226,7 +237,47 @@ export class AgentsService extends Service {
 
   /** Live progress：该 agent 是否正在跑回合。 */
   isBusy(agentId: string) {
-    return Boolean(this.lives.get(agentId)?.running)
+    const live = this.lives.get(agentId)
+    return Boolean(live?.running || live?.flushing)
+  }
+
+  /** 等待当前正在运行/刷新的回合彻底空闲，返回最后一次回合结果（若有）。 */
+  async waitIdle(agentId: string): Promise<AgentTurn | undefined> {
+    for (;;) {
+      const live = this.lives.get(agentId)
+      if (!live || live.disposed) return undefined
+      const pending = live.running ?? live.flushing
+      if (!pending) return live.lastTurn
+      await pending.catch(() => undefined)
+    }
+  }
+
+  private resolveRuntime(agentId: string, live: LiveAgent): SessionRuntime | undefined {
+    const peeked = this.ctx.sessions.peek(agentId)
+    if (peeked) {
+      live.runtime = peeked.config?.runtime
+      return live.runtime
+    }
+    return live.runtime
+  }
+
+  private refreshUncachedRuntimeAndFlushIfAcp(agentId: string, live: LiveAgent, itemId?: string) {
+    if (this.ctx.sessions.peek(agentId) || live.runtime === 'acp') return
+    void this.ctx.sessions
+      .get(agentId)
+      .then((rec) => {
+        if (!rec || live.disposed || this.lives.get(agentId) !== live) return
+        live.runtime = rec.config?.runtime
+        if (live.runtime !== 'acp' || live.inbox.length === 0) return
+        if (itemId) {
+          if (live.inbox.some((row) => (row.id ?? '') === itemId)) {
+            this.steerInbox(agentId, itemId)
+          }
+        } else if (live.inbox.some((row) => row.kind === 'steer')) {
+          this.steerInbox(agentId)
+        }
+      })
+      .catch(() => undefined)
   }
 
   inboxPending(agentId: string) {
@@ -249,7 +300,12 @@ export class AgentsService extends Service {
     if (!live || !itemId) return false
     const index = live.inbox.findIndex((item) => (item.id ?? '') === itemId)
     if (index < 0) return false
-    live.inbox.splice(index, 1)
+    const [removed] = live.inbox.splice(index, 1)
+    if (removed?.waiter) {
+      const w = removed.waiter
+      removed.waiter = undefined
+      w.resolve({ text: '', steps: [] })
+    }
     this.emitInbox(agentId)
     return true
   }
@@ -275,7 +331,7 @@ export class AgentsService extends Service {
   steerInbox(agentId: string, itemId?: string) {
     const live = this.lives.get(agentId)
     if (!live || live.disposed || live.inbox.length === 0) return false
-    const isAcpRuntime = this.ctx.sessions.peek(agentId)?.config?.runtime === 'acp'
+    const isAcpRuntime = this.resolveRuntime(agentId, live) === 'acp'
     if (itemId) {
       const idx = live.inbox.findIndex((row) => (row.id ?? '') === itemId)
       if (idx < 0) return false
@@ -293,6 +349,7 @@ export class AgentsService extends Service {
       }
       target.kind = 'steer'
       this.emitInbox(agentId)
+      this.refreshUncachedRuntimeAndFlushIfAcp(agentId, live, itemId)
       return true
     }
     const allSteering = live.inbox.every((row) => row.kind === 'steer')
@@ -306,6 +363,7 @@ export class AgentsService extends Service {
       row.kind = 'steer'
     }
     this.emitInbox(agentId)
+    this.refreshUncachedRuntimeAndFlushIfAcp(agentId, live)
     return true
   }
 
@@ -320,8 +378,11 @@ export class AgentsService extends Service {
     if (this.lives.size <= targetSize) return evicted
     for (const [id, live] of [...this.lives]) {
       if (this.lives.size <= targetSize) break
-      if (live.running || live.inbox.length > 0) continue
+      if (live.running || live.flushing || live.inbox.length > 0) continue
+      live.disposed = true
+      live.restartWhenIdle = false
       this.lives.delete(id)
+      this.ctx.agentLoop?.disposeAcpSession?.(id)
       evicted += 1
     }
     return evicted
@@ -352,7 +413,7 @@ export class AgentsService extends Service {
   }
 
   private async createLocked(id: string): Promise<AgentHandle> {
-    if (!(await this.ctx.sessions.get(id))) await this.ctx.sessions.create(id)
+    const initialSession = (await this.ctx.sessions.get(id)) ?? (await this.ctx.sessions.create(id))
     const existing = this.lives.get(id)
     if (existing && !existing.disposed) {
       this.touchLive(id, existing)
@@ -376,103 +437,42 @@ export class AgentsService extends Service {
       lastActiveAt: Date.now(),
       accountId: currentAccountId().trim() || tenant?.accountId || undefined,
       workspaceId: currentRequestWorkspaceId().trim() || tenant?.workspaceId || undefined,
+      runtime: initialSession.config?.runtime,
     }
 
-    /** 回合进行中由 AgentLoop 在步与步之间调用：原子领走 steer（及无 wake 排队时的 inject），不打断回合。 */
-    const drainMidTurn = (): ClaimedInput[] => {
-      if (live.disposed || live.abort.signal.aborted) return []
-      const drained = drainMidTurnItems(live.inbox)
-      if (drained.length) this.emitInbox(id)
-      return drained
+    const settleWaitersResolve = (waiters: TurnWaiter[], turn: AgentTurn) => {
+      if (!waiters.length) return
+      const batch = waiters.splice(0)
+      for (const waiter of batch) waiter.resolve(turn)
     }
 
-    const kick = async (): Promise<AgentTurn> => {
-      let last: AgentTurn = { text: '', steps: [] }
-      while (true) {
-        const claimed = claim(live.inbox)
-        this.emitInbox(id)
-        if (!claimed) {
-          if (live.abort.signal.aborted) break
-          const queued = await this.queueGoalContinuation(id, live)
-          if (!queued) break
-          continue
-        }
-        try {
-          const inheritedChain =
-            (
-              [...claimed].reverse().find((item) => Boolean((item as QueuedInput).callChain)) as
-                | QueuedInput
-                | undefined
-            )?.callChain ?? null
-          const activeChain: AgentCallChain = inheritedChain
-            ? {
-                chain: inheritedChain.chain.includes(id)
-                  ? inheritedChain.chain
-                  : [...inheritedChain.chain, id],
-              }
-            : { chain: [id] }
-          const claimedLocale =
-            [...claimed]
-              .reverse()
-              .map((item) => normalizePromptLocale((item as QueuedInput).locale))
-              .find((item): item is PromptLocale => item !== null) ??
-            live.lastLocale ??
-            currentPromptLocale()
-          if (claimedLocale) live.lastLocale = claimedLocale
-          const claimedParentTraceId = [...claimed]
-            .reverse()
-            .map((item) => (item as QueuedInput).parentTraceId)
-            .find((val): val is string => Boolean(val))
-          const claimedClientRoute = [...claimed]
-            .reverse()
-            .map((item) => (item as QueuedInput).clientRoute)
-            .find((val): val is string => Boolean(val))
-          const effectiveWsId = live.workspaceId || this.resolveAgentTenant(id, live).workspaceId || ''
-          const runLoop = () =>
-            this.ctx.agentLoop
-              .create(this.resolveLlm(id), id, live.abort.signal)
-              .run(claimed, { drainMidTurn })
-          const runTracedLoop = () => {
-            const obs = getObservabilityPort(this.ctx)
-            if (typeof obs?.runWithTrace === 'function' && obs.currentTrace?.()?.kind !== 'agent') {
-              return Promise.resolve(
-                obs.runWithTrace(
-                  {
-                    method: 'AGENT',
-                    pattern: 'agent:turn',
-                    ...(effectiveWsId ? { workspaceId: effectiveWsId } : {}),
-                    ...(claimedParentTraceId ? { parentTraceId: claimedParentTraceId } : {}),
-                    ...(claimedClientRoute ? { clientRoute: claimedClientRoute } : {}),
-                    kind: 'agent',
-                  },
-                  runLoop,
-                ),
-              )
-            }
-            return runLoop()
-          }
-          const runTurn = () =>
-            runWithPromptLocale(claimedLocale, () =>
-              runWithAgentCallChain(activeChain, runTracedLoop),
-            )
-          const runWithWs = () =>
-            effectiveWsId ? runWithRequestWorkspace(effectiveWsId, runTurn) : runTurn()
-          last = await (live.accountId && !currentAccountId()
-            ? runWithAccount(live.accountId, runWithWs)
-            : runWithWs())
-        } catch (error) {
-          if (/cancelled|AbortError|aborted/i.test(String(error))) break
-          throw error
-        }
-        if (last.halt || live.abort.signal.aborted) break
+    const settleWaitersReject = (waiters: TurnWaiter[], error: unknown) => {
+      if (!waiters.length) return
+      const batch = waiters.splice(0)
+      for (const waiter of batch) waiter.reject(error)
+    }
+
+    const collectWaiters = (items: readonly QueuedInput[], target: TurnWaiter[]) => {
+      for (const item of items) {
+        if (!item.waiter) continue
+        target.push(item.waiter)
+        item.waiter = undefined
       }
-      return last
+    }
+
+    const resolvePendingInboxWaiters = (inbox: QueuedInput[]) => {
+      for (const item of inbox) {
+        if (!item.waiter) continue
+        const w = item.waiter
+        item.waiter = undefined
+        w.resolve({ text: '', steps: [] })
+      }
     }
 
     const startKick = (wait: boolean): Promise<AgentTurn> => {
       if (live.running) {
         if (!wait) return Promise.resolve({ text: '', steps: [] })
-        return live.running.then(() => ({ text: '', steps: [] })).catch((error) => {
+        return live.running.then(() => live.lastTurn ?? { text: '', steps: [] }).catch((error) => {
           if (/cancelled|AbortError|aborted/i.test(String(error))) {
             return { text: '', steps: [] }
           }
@@ -480,7 +480,143 @@ export class AgentsService extends Service {
         })
       }
       live.abort = new AbortController()
+      const activeWaiters: TurnWaiter[] = []
       let result: AgentTurn = { text: '', steps: [] }
+      let turnCancelled = false
+      let turnError: unknown
+      let hasTurnError = false
+
+      /** 回合进行中由 AgentLoop 在步与步之间调用：原子领走 steer（及无 wake 排队时的 inject），不打断回合。 */
+      const drainMidTurn = (): ClaimedInput[] => {
+        if (live.disposed || live.abort.signal.aborted) return []
+        const drained = drainMidTurnItems(live.inbox) as QueuedInput[]
+        if (drained.length) {
+          collectWaiters(drained, activeWaiters)
+          this.emitInbox(id)
+        }
+        return drained
+      }
+
+      const kick = async (): Promise<AgentTurn> => {
+        let last: AgentTurn = { text: '', steps: [] }
+        let accumulatedSteps: AgentTurn['steps'] = []
+        let ranAnyTurn = false
+        while (true) {
+          let claimed = claim(live.inbox) as QueuedInput[] | undefined
+          let promotedSideInput = false
+          if (!claimed && ranAnyTurn && !live.abort.signal.aborted && promoteStrandedSideInput(live.inbox)) {
+            promotedSideInput = true
+            claimed = claim(live.inbox) as QueuedInput[] | undefined
+          }
+          this.emitInbox(id)
+          if (!claimed) {
+            if (live.abort.signal.aborted) break
+            const queued = await this.queueGoalContinuation(id, live)
+            if (!queued) break
+            continue
+          }
+          collectWaiters(claimed, activeWaiters)
+          if (!promotedSideInput && !ranAnyTurn) {
+            accumulatedSteps = []
+          }
+          try {
+            const peeked = this.ctx.sessions.peek(id)
+            if (peeked) {
+              live.runtime = peeked.config?.runtime
+            } else {
+              const loaded = await this.ctx.sessions.get(id)
+              if (loaded) live.runtime = loaded.config?.runtime
+            }
+            const inheritedChain =
+              (
+                [...claimed].reverse().find((item) => Boolean(item.callChain)) as
+                  | QueuedInput
+                  | undefined
+              )?.callChain ?? null
+            const activeChain: AgentCallChain = inheritedChain
+              ? {
+                  chain: inheritedChain.chain.includes(id)
+                    ? inheritedChain.chain
+                    : [...inheritedChain.chain, id],
+                }
+              : { chain: [id] }
+            const claimedLocale =
+              [...claimed]
+                .reverse()
+                .map((item) => normalizePromptLocale(item.locale))
+                .find((item): item is PromptLocale => item !== null) ??
+              live.lastLocale ??
+              currentPromptLocale()
+            if (claimedLocale) live.lastLocale = claimedLocale
+            const claimedParentTraceId = [...claimed]
+              .reverse()
+              .map((item) => item.parentTraceId)
+              .find((val): val is string => Boolean(val))
+            const claimedClientRoute = [...claimed]
+              .reverse()
+              .map((item) => item.clientRoute)
+              .find((val): val is string => Boolean(val))
+            const effectiveWsId = live.workspaceId || this.resolveAgentTenant(id, live).workspaceId || ''
+            const runLoop = () =>
+              this.ctx.agentLoop
+                .create(this.resolveLlm(id), id, live.abort.signal)
+                .run(claimed, { drainMidTurn })
+            const runTracedLoop = () => {
+              const obs = getObservabilityPort(this.ctx)
+              if (typeof obs?.runWithTrace === 'function' && obs.currentTrace?.()?.kind !== 'agent') {
+                return Promise.resolve(
+                  obs.runWithTrace(
+                    {
+                      method: 'AGENT',
+                      pattern: 'agent:turn',
+                      ...(effectiveWsId ? { workspaceId: effectiveWsId } : {}),
+                      ...(claimedParentTraceId ? { parentTraceId: claimedParentTraceId } : {}),
+                      ...(claimedClientRoute ? { clientRoute: claimedClientRoute } : {}),
+                      kind: 'agent',
+                    },
+                    runLoop,
+                  ),
+                )
+              }
+              return runLoop()
+            }
+            const runTurn = () =>
+              runWithPromptLocale(claimedLocale, () =>
+                runWithAgentCallChain(activeChain, runTracedLoop),
+              )
+            const runWithWs = () =>
+              effectiveWsId ? runWithRequestWorkspace(effectiveWsId, runTurn) : runTurn()
+            const turn = await (live.accountId && !currentAccountId()
+              ? runWithAccount(live.accountId, runWithWs)
+              : runWithWs())
+            ranAnyTurn = true
+            if (promotedSideInput && accumulatedSteps.length > 0) {
+              last = { ...turn, steps: [...accumulatedSteps, ...turn.steps] }
+            } else {
+              last = turn
+            }
+            accumulatedSteps = last.steps
+            live.lastTurn = last
+          } catch (error) {
+            if (/cancelled|AbortError|aborted/i.test(String(error))) {
+              turnCancelled = true
+              break
+            }
+            turnError = error
+            hasTurnError = true
+            throw error
+          }
+          if (last.halt || live.abort.signal.aborted) break
+          // If another explicit wake is already queued, settle the just-finished turn's waiters
+          // so each waiting caller gets its own turn result instead of waiting for later callers' turns.
+          if (live.inbox.some((item) => item.kind === 'wake')) {
+            settleWaitersResolve(activeWaiters, last)
+            accumulatedSteps = []
+          }
+        }
+        return last
+      }
+
       const running = kick()
         .then((turn) => {
           result = turn
@@ -493,25 +629,33 @@ export class AgentsService extends Service {
             this.ctx.emit('agent/status', { agentId: id, status: 'idle' })
             if (live.disposed || this.lives.get(id) !== live) {
               live.restartWhenIdle = false
+              resolvePendingInboxWaiters(live.inbox)
               live.inbox.length = 0
-              return
+            } else {
+              const shouldRestart = live.restartWhenIdle
+              live.restartWhenIdle = false
+              if (shouldRestart && live.inbox.some((item) => item.kind === 'wake')) {
+                startKick(false)
+              } else if (!live.abort.signal.aborted && promoteStrandedSideInput(live.inbox)) {
+                // 回合尾声才到的 steer / inject 没人在步间领走：升级成 wake 立刻续跑，避免卡在 inbox 或阻断 Goal 续跑。
+                this.emitInbox(id)
+                startKick(false)
+              } else if (shouldRestart && !live.abort.signal.aborted && live.inbox.length > 0) {
+                // 原 wake 被删/改写但仍有残留排队项时，把首项升级为 wake 续跑，避免队列搁浅。
+                live.inbox[0]!.kind = 'wake'
+                this.emitInbox(id)
+                startKick(false)
+              } else if (live.inbox.length === 0 && this.lives.size > maxLiveAgents()) {
+                this.trimIdleToCapacity(maxLiveAgents())
+              }
             }
-            const shouldRestart = live.restartWhenIdle
-            live.restartWhenIdle = false
-            if (shouldRestart && live.inbox.some((item) => item.kind === 'wake')) {
-              startKick(false)
-            } else if (!live.abort.signal.aborted && promoteStrandedSteer(live.inbox)) {
-              // 回合尾声才到的 steer（或由 wake 升级来的 steer）没人在步间领走：升级成 wake 立刻续跑，避免卡在 inbox。
-              this.emitInbox(id)
-              startKick(false)
-            } else if (shouldRestart && !live.abort.signal.aborted && live.inbox.length > 0) {
-              // 原 wake 被删/改写但仍有残留排队项时，把首项升级为 wake 续跑，避免队列搁浅。
-              live.inbox[0]!.kind = 'wake'
-              this.emitInbox(id)
-              startKick(false)
-            } else if (live.inbox.length === 0 && this.lives.size > maxLiveAgents()) {
-              this.trimIdleToCapacity(maxLiveAgents())
-            }
+          }
+          if (hasTurnError) {
+            settleWaitersReject(activeWaiters, turnError)
+          } else if (turnCancelled) {
+            settleWaitersResolve(activeWaiters, { text: '', steps: [] })
+          } else {
+            settleWaitersResolve(activeWaiters, result)
           }
         })
       live.running = running
@@ -529,12 +673,12 @@ export class AgentsService extends Service {
       })
     }
 
-    const queueSideInput = (kind: 'inject' | 'steer', text: string, opts?: AgentSendOptions) => {
-      if (live.disposed) return
+    const queueSideInput = (kind: 'inject' | 'steer', text: string, opts?: AgentSendOptions): QueuedInput | null => {
+      if (live.disposed) return null
       this.touchLive(id, live)
       const trimmed = text.trim()
       const images = sanitizeImages(opts?.images)
-      if (!trimmed && !images?.length) return
+      if (!trimmed && !images?.length) return null
       const extraTools = sanitizeExtraTools(opts?.extraTools)
       const resolvedLocale =
         normalizePromptLocale(opts?.locale) ??
@@ -552,7 +696,7 @@ export class AgentsService extends Service {
           : callerTrace?.traceId) ||
         undefined
       const clientRoute = traceOpts?.clientRoute || callerTrace?.clientRoute || undefined
-      pushInboxItem(live, {
+      const item: QueuedInput = {
         kind,
         text: trimmed || '（图片）',
         id: nextInboxId(),
@@ -563,8 +707,10 @@ export class AgentsService extends Service {
         ...(resolvedLocale ? { locale: resolvedLocale } : {}),
         ...(parentTraceId ? { parentTraceId } : {}),
         ...(clientRoute ? { clientRoute } : {}),
-      })
+      }
+      pushInboxItem(live, item)
       this.emitInbox(id)
+      return item
     }
 
     const handle: AgentHandle = {
@@ -584,6 +730,7 @@ export class AgentsService extends Service {
             return { text: control, steps: [] }
           }
         }
+        if (live.disposed) throw new Error(`agent disposed: ${id}`)
         if (!live.workspaceId) {
           const reqWs = currentRequestWorkspaceId().trim()
           if (reqWs) live.workspaceId = reqWs
@@ -611,6 +758,13 @@ export class AgentsService extends Service {
           normalizePromptLocale((opts?.liveContext as ({ locale?: string | null } | undefined))?.locale) ??
           currentPromptLocale()
         if (resolvedLocale) live.lastLocale = resolvedLocale
+        let waiter: TurnWaiter | undefined
+        let turnPromise: Promise<AgentTurn> | undefined
+        if (wait) {
+          turnPromise = new Promise<AgentTurn>((resolve, reject) => {
+            waiter = { resolve, reject }
+          })
+        }
         const entry = {
           text: trimmed || '（图片）',
           id: nextInboxId(),
@@ -622,28 +776,30 @@ export class AgentsService extends Service {
           ...(activeCallChain ? { callChain: activeCallChain } : {}),
           ...(parentTraceId ? { parentTraceId } : {}),
           ...(clientRoute ? { clientRoute } : {}),
+          ...(waiter ? { waiter } : {}),
         }
 
         // Cursor 同款：忙碌且已有 wake 排队时，再发送 → inject（并入该 wake 的下一回合）
         if (live.running && live.inbox.some((item) => item.kind === 'wake')) {
           pushInboxItem(live, { kind: 'inject', ...entry })
+          live.restartWhenIdle = true
           this.emitInbox(id)
-          return { text: '', steps: [] }
+          return turnPromise ?? { text: '', steps: [] }
         }
 
         pushInboxItem(live, { kind: 'wake', ...entry })
         this.emitInbox(id)
 
         if (live.running) {
-          if (!wait) {
-            live.restartWhenIdle = true
-            return { text: '', steps: [] }
-          }
-          await live.running.catch(() => undefined)
+          live.restartWhenIdle = true
+          return turnPromise ?? { text: '', steps: [] }
         }
-        return startKick(wait)
+        void startKick(false)
+        return turnPromise ?? { text: '', steps: [] }
       },
-      inject: (text: string, opts?: AgentSendOptions) => queueSideInput('inject', text, opts),
+      inject: (text: string, opts?: AgentSendOptions) => {
+        queueSideInput('inject', text, opts)
+      },
       steer: (text: string, opts?: AgentSendOptions) => {
         if (live.disposed) return
         // 空闲（或刚好收尾）时没有步间可插：退化成普通 send，不让 steer 搁浅。
@@ -651,36 +807,67 @@ export class AgentsService extends Service {
           void handle.send(text, { ...opts, wait: false }).catch(() => undefined)
           return
         }
-        queueSideInput('steer', text, opts)
+        const item = queueSideInput('steer', text, opts)
+        if (!item) return
+        // ACP 引擎没有步间 drainMidTurn 钩子：走 steerInbox 立即置顶为 wake 并 flush，避免在回合中途静默卡死。
+        if (this.resolveRuntime(id, live) === 'acp') {
+          this.steerInbox(id, item.id)
+        } else {
+          this.refreshUncachedRuntimeAndFlushIfAcp(id, live, item.id)
+        }
       },
       flush: async (opts?: { wait?: boolean }) => {
         const wait = opts?.wait !== false
-        if (live.inbox.length === 0) return { flushed: false }
+        if (live.disposed || live.inbox.length === 0) return { flushed: false }
         // claim 需要 wake；只剩 inject / steer 时把最早一条升级为 wake，空回车才不会无声无息。
         if (!live.inbox.some((item) => item.kind === 'wake')) {
           live.inbox[0]!.kind = 'wake'
           this.emitInbox(id)
         }
-        live.abort.abort()
-        if (live.running) {
-          await live.running.catch(() => undefined)
+        // Clear restartWhenIdle before aborting so the previous turn's .finally()
+        // cannot race to start a turn before flush() calls startKick(wait).
+        live.restartWhenIdle = false
+        const runFlush = (async () => {
+          live.abort.abort()
+          if (live.running) {
+            await live.running.catch(() => undefined)
+          }
+          if (live.disposed || live.inbox.length === 0) return { flushed: false }
+          if (!live.inbox.some((item) => item.kind === 'wake')) {
+            live.inbox[0]!.kind = 'wake'
+            this.emitInbox(id)
+          }
+          await startKick(wait)
+          return { flushed: true }
+        })()
+        const flushToken = runFlush.then(
+          () => undefined,
+          () => undefined,
+        )
+        live.flushing = flushToken
+        try {
+          return await runFlush
+        } finally {
+          if (live.flushing === flushToken) live.flushing = undefined
         }
-        await startKick(wait)
-        return { flushed: true }
       },
       cancel: () => {
         live.restartWhenIdle = false
+        resolvePendingInboxWaiters(live.inbox)
         live.abort.abort()
       },
       dispose: () => {
+        const wasDisposed = Boolean(live.disposed)
         live.disposed = true
         live.restartWhenIdle = false
+        resolvePendingInboxWaiters(live.inbox)
         live.inbox.length = 0
         live.abort.abort()
         if (this.lives.get(id) === live) this.lives.delete(id)
         this.ctx.agentLoop?.disposeAcpSession?.(id)
         this.notifyWorkspaceAgentsChanged()
         this.ctx.emit('agent/inbox', { agentId: id, inbox: [] })
+        if (!wasDisposed) this.ctx.emit('agent/disposed', { agentId: id })
       },
     }
     live.handle = handle
@@ -836,13 +1023,19 @@ function drainMidTurnItems(inbox: ClaimedInput[]): ClaimedInput[] {
   return drained
 }
 
-/** 回合收尾时队列里没有 wake 却还有 steer：把最早一条 steer 升级为 wake，让它不被搁浅。 */
-function promoteStrandedSteer(inbox: ClaimedInput[]): boolean {
+/** 回合收尾时队列里没有 wake 却还有 steer / inject：优先把最早一条 steer（否则最早一条 inject）升级为 wake，避免搁浅或卡死 Goal 续跑。 */
+function promoteStrandedSideInput(inbox: ClaimedInput[]): boolean {
   if (inbox.some((item) => item.kind === 'wake')) return false
-  const steer = inbox.find((item) => item.kind === 'steer')
-  if (!steer) return false
-  steer.kind = 'wake'
+  const target = inbox.find((item) => item.kind === 'steer') ?? inbox.find((item) => item.kind === 'inject')
+  if (!target) return false
+  target.kind = 'wake'
   return true
+}
+
+declare module 'cordis' {
+  interface Events {
+    'agent/disposed'(payload: { agentId: string }): void
+  }
 }
 
 export const name = 'agents'
