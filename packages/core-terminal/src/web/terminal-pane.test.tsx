@@ -1154,4 +1154,50 @@ describe('core-terminal web UI', () => {
     offTab()
     removeTerminalPaneMeta(legacyPaneId)
   })
+
+  test('reconcileTerminalSessionsFromHost removes stale dead paneStore meta while keeping open tabs intact', async () => {
+    const stalePaneId = 'terminal::stale-dead-session'
+    const openPaneId = 'terminal::still-open-session'
+    const livePaneId = 'terminal::live-host-session'
+
+    upsertTerminalPaneMeta(stalePaneId, {
+      title: 'Stale CLI',
+      cliId: 'agy',
+      agentId: 'agent-stale',
+    })
+    upsertTerminalPaneMeta(openPaneId, {
+      title: 'Open Local Tab',
+      cliId: 'agy',
+      agentId: 'agent-open',
+    })
+
+    mockApiJson.mockImplementationOnce(async (path: string) => {
+      if (path === '/api/terminal/sessions') {
+        return {
+          sessions: [
+            {
+              id: 'live-host-session',
+              title: 'Live CLI',
+              cwd: '/tmp',
+              cliId: 'agy',
+              agentId: 'agent-live',
+              exited: false,
+            },
+          ],
+        }
+      }
+      return {}
+    })
+
+    try {
+      await reconcileTerminalSessionsFromHost('终端', new Set([openPaneId]))
+      expect(getTerminalPaneMeta(stalePaneId)).toBeUndefined()
+      expect(getTerminalPaneMeta(openPaneId)?.agentId).toBe('agent-open')
+      expect(getTerminalPaneMeta(livePaneId)?.agentId).toBe('agent-live')
+    } finally {
+      removeTerminalPaneMeta(stalePaneId)
+      removeTerminalPaneMeta(openPaneId)
+      removeTerminalPaneMeta(livePaneId)
+    }
+  })
 })

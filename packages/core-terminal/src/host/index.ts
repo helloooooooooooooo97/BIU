@@ -12,6 +12,7 @@ import { buildTerminalAgentHandoff, findAcpRemoteSessionForCli } from '@biu/host
 import type { SessionConfig, SessionEvent } from '@biu/types/session'
 import {
   findTerminalCliLauncher,
+  normalizeTerminalCliId,
   type CreateTerminalSessionRequest,
   type RestartTerminalSessionRequest,
   type TerminalClientFrame,
@@ -25,6 +26,12 @@ import {
   resolveValidatedWorkspaceId,
   type BiuCliTargetDeps,
 } from './biu-cli-target.ts'
+import {
+  TerminalCliMessageBridge,
+  type ExternalCliBinding,
+  type ExternalCliMessageBridgeDeps,
+  type ExternalCliTurnDelivery,
+} from './cli-message-bridge.ts'
 import {
   TerminalCliSyncManager,
   normalizeSyncCliId,
@@ -79,8 +86,22 @@ export interface CoreTerminalHostConfig extends PersistentTerminalPoolOptions {
    * 关联云端空间 → desktop-cloud-link 中的云端 origin + 云端 token）。结果只注入 PTY env。
    */
   resolveBiuCliTarget?: (request: IncomingMessage, workspaceId?: string) => Promise<TerminalBiuCliTarget | null>
+  /** 可选：自定义 CLI 消息桥接时序配置（测试用）。 */
+  cliBridgeOptions?: Partial<
+    Pick<
+      ExternalCliMessageBridgeDeps,
+      'submitDelayMs' | 'userInputBackoffMs' | 'busyPollMs' | 'fireSpacingMs' | 'waitTimeoutMs'
+    >
+  >
   /** 可选：覆盖 Agent 会话恢复/交接上下文解析（默认通过 sessions 服务与 buildTerminalAgentHandoff 解析） */
   resolveAgentResume?: (input: TerminalAgentResumeInput) => Promise<TerminalAgentResumeResult | null>
+}
+
+interface AgentsLookupService {
+  registerExternalCliBridge?: (bridge: {
+    isTakenOver(agentId: string): boolean
+    deliver(input: ExternalCliTurnDelivery): Promise<{ text: string; steps: unknown[] }>
+  }) => () => void
 }
 
 interface SessionsLookupService {
@@ -363,6 +384,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
   const pool = new PersistentTerminalPool({
     ...config,
     onSessionExit: (sessionId) => {
+      messageBridge.unbindByTerminal(sessionId, 'external CLI process exited')
       void syncManager.flushAndUnregister(sessionId).catch(() => undefined)
       config?.onSessionExit?.(sessionId)
     },
@@ -382,7 +404,15 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
           .catch(() => undefined)
       },
     })
+  const messageBridge = new TerminalCliMessageBridge({
+    writePty: (terminalSessionId, data) => pool.write(terminalSessionId, data),
+    isAgentBusy: (agentId) => syncManager.isAgentBusy(agentId),
+    ...config?.cliBridgeOptions,
+  })
   const externalBusyProvider = (agentId: string): boolean => syncManager.isAgentBusy(agentId)
+
+  const lookupAgents = (): AgentsLookupService | undefined =>
+    (ctx as unknown as { get?: (name: string) => unknown }).get?.('agents') as AgentsLookupService | undefined
 
   if (typeof ctx.inject === 'function') {
     ctx.inject(['sessions' as never], (inner) => {
@@ -395,10 +425,34 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         return unregister
       }
     })
+    ctx.inject(['agents' as never], (inner) => {
+      const agents = (inner as unknown as { agents?: AgentsLookupService }).agents
+      const unregister = agents?.registerExternalCliBridge?.(messageBridge)
+      if (!unregister) return
+      if (typeof inner.effect === 'function') {
+        inner.effect(() => unregister, 'core-terminal.external-cli-bridge')
+      } else {
+        return unregister
+      }
+    })
+  }
+
+  /** Serialize terminal spawn/rebind operations per agentId so concurrent POSTs never spawn two CLIs. */
+  const agentSpawnChains = new Map<string, Promise<unknown>>()
+  const runSerializedForAgent = <T>(agentId: string | undefined, fn: () => Promise<T>): Promise<T> => {
+    const key = agentId?.trim()
+    if (!key) return fn()
+    const prev = agentSpawnChains.get(key) ?? Promise.resolve()
+    const next = prev.catch(() => undefined).then(fn)
+    const tracked = next.finally(() => {
+      if (agentSpawnChains.get(key) === tracked) agentSpawnChains.delete(key)
+    })
+    agentSpawnChains.set(key, tracked)
+    return next
   }
 
   const registerCliSync = (
-    session: { id: string; cwd: string; cliId?: string },
+    session: { id: string; cwd: string; cliId?: string; exited?: boolean },
     agentId: string | undefined,
     cliId: string | undefined,
     extras: TerminalSessionSpawnExtras & { workspaceId?: string; accountId?: string },
@@ -412,6 +466,9 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     const cleanAgentId = agentId?.trim()
     const effectiveCliId = (cliId ?? session.cliId)?.trim()
     if (!cleanAgentId || !effectiveCliId || !isExternalCliId(effectiveCliId)) return
+    if (!session.exited) {
+      messageBridge.bind(cleanAgentId, session.id, effectiveCliId)
+    }
     try {
       syncManager.registerTerminal({
         terminalSessionId: session.id,
@@ -486,9 +543,27 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       typeof ctx.inject !== 'function'
         ? lookupSessions()?.registerExternalBusyProvider?.(externalBusyProvider)
         : undefined
+    const unregisterBridgeFallback =
+      typeof ctx.inject !== 'function'
+        ? lookupAgents()?.registerExternalCliBridge?.(messageBridge)
+        : undefined
+    const offAgentEvent = ctx.on?.('agent/event', (payload: { agentId?: string; event?: { type?: string; text?: string } }) => {
+      if (payload?.agentId && payload?.event) {
+        messageBridge.onAgentEvent(payload.agentId, payload.event)
+      }
+    })
+    const offAgentStatus = ctx.on?.('agent/status', (payload: { agentId?: string; status?: 'idle' | 'running' }) => {
+      if (payload?.agentId && (payload.status === 'idle' || payload.status === 'running')) {
+        messageBridge.onAgentStatus(payload.agentId, payload.status)
+      }
+    })
     return () => {
       disposed = true
+      offAgentEvent?.()
+      offAgentStatus?.()
       unregisterFallback?.()
+      unregisterBridgeFallback?.()
+      messageBridge.disposeAll()
       pool.cleanupOnHostStop()
       syncManager.disposeAll()
     }
@@ -540,12 +615,47 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         body = {}
       }
       try {
-        const workspaceId = extractWorkspaceId(rc.req, body.workspaceId)
-        const extras = await resolveSpawnExtras(rc.req, workspaceId, body.agentId, body.cliId)
-        const sanitizedId = sanitizeTerminalSessionId(body.id)
-        const existedBefore = sanitizedId ? Boolean(await pool.get(sanitizedId)) : false
-        const { session, existed } = await pool.createOrGet(body, extras)
-        if (!existedBefore && !existed) registerCliSync(session, body.agentId, body.cliId ?? session.cliId, extras)
+        const cleanAgentId = body.agentId?.trim()
+        const requestedCliId = body.cliId?.trim()
+        const isExternalAgent = Boolean(cleanAgentId && isExternalCliId(requestedCliId))
+
+        const session = await runSerializedForAgent(isExternalAgent ? cleanAgentId : undefined, async () => {
+          // Host-authoritative 1:1 binding for external CLI terminals:
+          // - Same (agentId, cliId) already alive (even under a different id) -> reuse it instead of spawning a second CLI.
+          // - Different external CLI alive for the same agentId -> flush & replace it cleanly so two CLIs never race.
+          if (isExternalAgent && cleanAgentId) {
+            const liveList = await pool.list()
+            const normalizedReqCli = normalizeTerminalCliId(requestedCliId)
+            const liveForAgent = liveList.filter(
+              (s) => !s.exited && s.agentId?.trim() === cleanAgentId && isExternalCliId(s.cliId),
+            )
+            const sameEngine = liveForAgent.find(
+              (s) => normalizeTerminalCliId(s.cliId) === normalizedReqCli,
+            )
+            if (sameEngine) {
+              const reused = (await pool.createOrGet({ ...body, id: sameEngine.id })).session
+              messageBridge.bind(cleanAgentId, reused.id, reused.cliId ?? requestedCliId!)
+              return reused
+            }
+            for (const conflicting of liveForAgent) {
+              messageBridge.unbindByTerminal(conflicting.id, 'replaced by another external CLI')
+              await syncManager.flushAndUnregister(conflicting.id).catch(() => undefined)
+              await pool.destroy(conflicting.id).catch(() => undefined)
+            }
+          }
+
+          const workspaceId = extractWorkspaceId(rc.req, body.workspaceId)
+          const extras = await resolveSpawnExtras(rc.req, workspaceId, body.agentId, body.cliId)
+          const sanitizedId = sanitizeTerminalSessionId(body.id)
+          const existedBefore = sanitizedId ? Boolean(await pool.get(sanitizedId)) : false
+          const { session: created, existed } = await pool.createOrGet(body, extras)
+          if (!existedBefore && !existed) {
+            registerCliSync(created, body.agentId, body.cliId ?? created.cliId, extras)
+          } else if (!created.exited && cleanAgentId && isExternalCliId(body.cliId ?? created.cliId)) {
+            messageBridge.bind(cleanAgentId, created.id, (body.cliId ?? created.cliId)!)
+          }
+          return created
+        })
         rc.send(200, { session })
       } catch (err) {
         rc.send(500, {
@@ -620,6 +730,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         const effectiveAgentId = body.agentId !== undefined ? body.agentId : existing.agentId
         // The previous CLI process is gone after restart: flush its final turns first so the
         // resume lookup below sees the freshest remoteSessionId, then re-register.
+        messageBridge.unbindByTerminal(id, 'external CLI terminal restarted')
         await syncManager.flushAndUnregister(id).catch(() => undefined)
         const extras = await resolveSpawnExtras(rc.req, workspaceId, effectiveAgentId, effectiveCliId)
         const resolvedInitialCommand =
@@ -659,6 +770,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         return
       }
       // Closing a tab must never lose the final CLI turns: flush the sidecar sync before killing the PTY.
+      messageBridge.unbindByTerminal(id, 'external CLI terminal destroyed')
       await syncManager.flushAndUnregister(id).catch(() => undefined)
       const removed = await pool.destroy(id)
       rc.send(200, { ok: true, removed })
@@ -758,6 +870,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
 
     const handleClientFrame = (frame: TerminalClientFrame) => {
       if (frame.type === 'input' && typeof frame.data === 'string') {
+        messageBridge.noteUserInput(sessionId)
         void pool.write(sessionId, frame.data).catch(() => undefined)
       } else if (frame.type === 'resize') {
         void pool.resize(sessionId, frame.cols, frame.rows).catch(() => undefined)
@@ -854,6 +967,14 @@ export {
   type PtyDaemonClientOptions,
 } from './pty-daemon-client.ts'
 export { requestBearerToken, resolveBiuCliTarget, type BiuCliTargetDeps } from './biu-cli-target.ts'
+export {
+  TerminalCliMessageBridge,
+  formatExternalCliMessage,
+  sanitizeBracketedPastePayload,
+  type ExternalCliBinding,
+  type ExternalCliMessageBridgeDeps,
+  type ExternalCliTurnDelivery,
+} from './cli-message-bridge.ts'
 export {
   TerminalCliSyncManager,
   type CliTranscriptSyncSink,

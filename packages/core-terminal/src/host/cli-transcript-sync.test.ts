@@ -1510,4 +1510,243 @@ describe('P0 regressions: busy status, event ordering, turn envelope, and cache 
     assert.equal(turnEnds[0]!.turn, 4)
     mgr.disposeAll()
   })
+
+  test('agy CANCELED and ERROR planner responses & ERROR_MESSAGE emit turn/end and clear busy state immediately', async () => {
+    const cwd = join(root, 'agy-cancel')
+    mkdirSync(cwd)
+    const sid = '33333333-4444-5555-6666-777777777777'
+    const logDir = join(root, '.gemini', 'antigravity-cli', 'brain', sid, '.system_generated', 'logs')
+    const file = join(logDir, 'transcript.jsonl')
+
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({ terminalSessionId: 't-cancel', agentId: 'ag-cancel', cliId: 'agy', cwd })
+
+    // 1. User starts turn -> busy=true
+    mkdirSync(logDir, { recursive: true })
+    writeFileSync(
+      file,
+      j({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>do work</USER_REQUEST>' }) +
+        j({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'read_file', args: {} }] }) +
+        j({ step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: 'ok' }),
+    )
+    await mgr.syncTerminal('t-cancel')
+    assert.equal(mgr.isAgentBusy('ag-cancel'), true)
+
+    // 2. User presses Esc -> agy writes PLANNER_RESPONSE status=CANCELED with empty content
+    appendFileSync(
+      file,
+      j({ step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'CANCELED', thinking: 'aborted mid-thought' }),
+    )
+    await mgr.syncTerminal('t-cancel')
+    assert.equal(mgr.isAgentBusy('ag-cancel'), false, 'CANCELED must close openTurn and clear busy')
+    assert.equal(sink.statusEvents.at(-1)?.status, 'idle')
+    const cancelEnd = sink.events.filter((e) => e.type === 'turn/end').at(-1)
+    assert.equal(cancelEnd?.reason, 'cancelled')
+
+    // 3. New turn hits ERROR_MESSAGE -> closes openTurn with reason=error and clears busy
+    appendFileSync(
+      file,
+      j({ step_index: 4, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>retry</USER_REQUEST>' }),
+    )
+    await mgr.syncTerminal('t-cancel')
+    assert.equal(mgr.isAgentBusy('ag-cancel'), true)
+
+    appendFileSync(
+      file,
+      j({ step_index: 5, source: 'SYSTEM', type: 'ERROR_MESSAGE', status: 'DONE', error: 'quota exceeded' }),
+    )
+    await mgr.syncTerminal('t-cancel')
+    assert.equal(mgr.isAgentBusy('ag-cancel'), false, 'ERROR_MESSAGE must close openTurn and clear busy')
+    assert.equal(sink.statusEvents.at(-1)?.status, 'idle')
+    assert.equal(sink.events.filter((e) => e.type === 'turn/end').at(-1)?.reason, 'error')
+    mgr.disposeAll()
+  })
+
+  test('codex turn_aborted closes openTurn and clears busy state immediately', async () => {
+    const cwd = join(root, 'codex-abort')
+    mkdirSync(cwd)
+    const now = new Date()
+    const dayDir = join(
+      root,
+      '.codex',
+      'sessions',
+      String(now.getFullYear()),
+      String(now.getMonth() + 1).padStart(2, '0'),
+      String(now.getDate()).padStart(2, '0'),
+    )
+    mkdirSync(dayDir, { recursive: true })
+    const sid = '11111111-2222-3333-4444-555555555555'
+    const file = join(dayDir, `rollout-2026-${sid}.jsonl`)
+
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({ terminalSessionId: 't-codex-abort', agentId: 'ag-codex-abort', cliId: 'codex', cwd })
+
+    writeFileSync(
+      file,
+      j({ type: 'session_meta', timestamp: '2026-12-20T14:00:00Z', payload: { id: sid, cwd } }) +
+        j({ type: 'event_msg', timestamp: '2026-12-20T14:00:01Z', payload: { type: 'user_message', message: 'long task' } }),
+    )
+    await mgr.syncTerminal('t-codex-abort')
+    assert.equal(mgr.isAgentBusy('ag-codex-abort'), true)
+
+    // User interrupts Codex -> rollout records <turn_aborted> noise + event_msg turn_aborted
+    appendFileSync(
+      file,
+      j({
+        type: 'response_item',
+        timestamp: '2026-12-20T14:00:05Z',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<turn_aborted>The user interrupted the previous turn.</turn_aborted>' }] },
+      }) +
+        j({
+          type: 'event_msg',
+          timestamp: '2026-12-20T14:00:05Z',
+          payload: { type: 'turn_aborted', turn_id: 'turn-abort-1', reason: 'interrupted' },
+        }),
+    )
+    await mgr.syncTerminal('t-codex-abort')
+    assert.equal(mgr.isAgentBusy('ag-codex-abort'), false, 'turn_aborted must clear busy immediately')
+    assert.equal(sink.statusEvents.at(-1)?.status, 'idle')
+    assert.equal(sink.events.filter((e) => e.type === 'turn/end').at(-1)?.reason, 'interrupted')
+    mgr.disposeAll()
+  })
+
+  test('claude [Request interrupted by user] closes openTurn instead of opening a new stuck turn', async () => {
+    const cwd = join(root, 'claude-interrupt')
+    mkdirSync(cwd)
+    const dir = join(root, '.claude', 'projects', encodeClaudeProjectDir(cwd))
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, 'sid-int.jsonl')
+
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({ terminalSessionId: 't-cl-int', agentId: 'ag-cl-int', cliId: 'claude', cwd })
+
+    writeFileSync(
+      file,
+      j({ type: 'user', uuid: 'u-1', message: { content: 'run tests' } }) +
+        j({
+          type: 'assistant',
+          uuid: 'a-1',
+          message: { id: 'm-1', content: [{ type: 'tool_use', id: 'tu-1', name: 'Bash', input: { command: 'npm test' } }] },
+        }),
+    )
+    await mgr.syncTerminal('t-cl-int')
+    assert.equal(mgr.isAgentBusy('ag-cl-int'), true)
+
+    // User presses Esc -> Claude writes tool_result + [Request interrupted by user for tool use]
+    appendFileSync(
+      file,
+      j({
+        type: 'user',
+        uuid: 'u-2',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'tu-1', is_error: true, content: 'Rejected' }] },
+      }) +
+        j({
+          type: 'user',
+          uuid: 'u-3',
+          message: { content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] },
+        }),
+    )
+    await mgr.syncTerminal('t-cl-int')
+    assert.equal(mgr.isAgentBusy('ag-cl-int'), false, 'interrupt marker must close turn and clear busy')
+    assert.equal(sink.statusEvents.at(-1)?.status, 'idle')
+    assert.equal(
+      sink.events.filter((e) => e.type === 'user/message').length,
+      1,
+      'interrupt marker must not be appended as a new user/message',
+    )
+    assert.equal(sink.events.filter((e) => e.type === 'turn/end').at(-1)?.reason, 'interrupted')
+    mgr.disposeAll()
+  })
+
+  test('idle resumed agy terminal never hijacks a new agy conversation started by another terminal', async () => {
+    const cwd = join(root, 'agy-two-terms')
+    mkdirSync(cwd)
+    const sidA = 'aaaaaaaa-1111-2222-3333-444444444444'
+    const sidB = 'bbbbbbbb-1111-2222-3333-444444444444'
+    const logDirA = join(root, '.gemini', 'antigravity-cli', 'brain', sidA, '.system_generated', 'logs')
+    const logDirB = join(root, '.gemini', 'antigravity-cli', 'brain', sidB, '.system_generated', 'logs')
+    mkdirSync(logDirA, { recursive: true })
+    writeFileSync(
+      join(logDirA, 'transcript.jsonl'),
+      j({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>old</USER_REQUEST>' }) +
+        j({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'done' }),
+    )
+
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    // Terminal A is resumed on sidA and stays idle (untouchedSeed=true)
+    mgr.registerTerminal({
+      terminalSessionId: 'term-A',
+      agentId: 'ag-A',
+      cliId: 'agy',
+      cwd,
+      initialRemoteSessionId: sidA,
+    })
+    // Terminal B is a fresh agy terminal with no initialRemoteSessionId yet
+    mgr.registerTerminal({
+      terminalSessionId: 'term-B',
+      agentId: 'ag-B',
+      cliId: 'agy',
+      cwd,
+    })
+
+    // Terminal B starts a new interactive conversation (sidB)
+    mkdirSync(logDirB, { recursive: true })
+    writeFileSync(
+      join(logDirB, 'transcript.jsonl'),
+      j({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>hello B</USER_REQUEST>' }),
+    )
+
+    // Even if Terminal A polls BEFORE Terminal B, A must stay bound to sidA and stay idle!
+    await mgr.syncTerminal('term-A')
+    assert.equal(mgr.isAgentBusy('ag-A'), false, 'idle resumed agy terminal A must not hijack B')
+
+    // Terminal B discovers sidB and becomes busy
+    await mgr.syncTerminal('term-B')
+    assert.equal(mgr.isAgentBusy('ag-B'), true, 'fresh agy terminal B must claim its own conversation')
+    assert.equal(mgr.isAgentBusy('ag-A'), false)
+    mgr.disposeAll()
+  })
+
+  test('agy duplicate step_index entries do not collide in dedup and still close turns cleanly', async () => {
+    const cwd = join(root, 'agy-dup-step')
+    mkdirSync(cwd)
+    const sid = 'cccccccc-1111-2222-3333-444444444444'
+    const logDir = join(root, '.gemini', 'antigravity-cli', 'brain', sid, '.system_generated', 'logs')
+    const file = join(logDir, 'transcript.jsonl')
+
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({ terminalSessionId: 't-dup', agentId: 'ag-dup', cliId: 'agy', cwd })
+
+    mkdirSync(logDir, { recursive: true })
+    writeFileSync(
+      file,
+      j({ step_index: 10, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>first</USER_REQUEST>' }) +
+        j({ step_index: 11, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'first reply' }),
+    )
+    await mgr.syncTerminal('t-dup')
+    assert.equal(mgr.isAgentBusy('ag-dup'), false)
+
+    // Reused step_index 10 and 11 (e.g. after undo or stale step counter)
+    appendFileSync(
+      file,
+      j({ step_index: 10, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>second</USER_REQUEST>' }),
+    )
+    await mgr.syncTerminal('t-dup')
+    assert.equal(mgr.isAgentBusy('ag-dup'), true, 'reused step_index USER_INPUT must still open turn')
+
+    appendFileSync(
+      file,
+      j({ step_index: 11, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'second reply' }),
+    )
+    await mgr.syncTerminal('t-dup')
+    assert.equal(mgr.isAgentBusy('ag-dup'), false, 'reused step_index PLANNER_RESPONSE must close turn')
+    assert.equal(sink.events.filter((e) => e.type === 'user/message').length, 2)
+    assert.equal(sink.events.filter((e) => e.type === 'turn/end').length, 2)
+    mgr.disposeAll()
+  })
 })

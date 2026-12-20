@@ -259,7 +259,10 @@ export function syncAllTerminalPaneCaptions(fallbackTitle = '终端', extraPaneI
  * (`GET /api/terminal/sessions`) so hard-refreshed background tabs immediately show bound Agent
  * info and restore external CLI takeover locks without waiting for the user to click each tab.
  */
-export async function reconcileTerminalSessionsFromHost(fallbackTitle = '终端'): Promise<TerminalSessionSummary[]> {
+export async function reconcileTerminalSessionsFromHost(
+  fallbackTitle = '终端',
+  openedPaneIds?: ReadonlySet<string>,
+): Promise<TerminalSessionSummary[]> {
   try {
     const res = await apiJson<{ sessions?: TerminalSessionSummary[] }>('/api/terminal/sessions')
     const sessions = Array.isArray(res?.sessions) ? res.sessions : []
@@ -291,9 +294,17 @@ export async function reconcileTerminalSessionsFromHost(fallbackTitle = '终端'
         clearTerminalTakeoverByPane(paneId)
       }
     }
-    for (const paneId of paneStore.getSnapshot().keys()) {
-      if (!liveByPane.has(paneId)) {
+    for (const [paneId, meta] of [...paneStore.getSnapshot().entries()]) {
+      const liveSession = liveByPane.get(paneId)
+      if (!liveSession) {
         clearTerminalTakeoverByPane(paneId)
+        // Drop stale persisted meta when the session no longer exists on Host and is not an active open tab / pending launch.
+        if (!meta.pendingCommand && !(openedPaneIds && openedPaneIds.has(paneId))) {
+          removeTerminalPaneMeta(paneId)
+        }
+      } else if (liveSession.exited && !meta.pendingCommand && openedPaneIds && !openedPaneIds.has(paneId)) {
+        clearTerminalTakeoverByPane(paneId)
+        removeTerminalPaneMeta(paneId)
       }
     }
     syncAllTerminalPaneCaptions(fallbackTitle)

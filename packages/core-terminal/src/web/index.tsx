@@ -300,7 +300,7 @@ export function apply(ctx: Context) {
   void probeTerminalSupport().then((status) => {
     if (disposed || !status.supported) return
     registerTerminalSlot()
-    void reconcileTerminalSessionsFromHost(tTerminal('title'))
+    void reconcileTerminalSessionsFromHost(tTerminal('title'), openedTerminalPaneIds)
   })
 
   const offOpen = onAppEvent('biu:open-terminal-tab', (rawDetail) => {
