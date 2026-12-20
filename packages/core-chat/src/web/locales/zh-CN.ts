@@ -69,7 +69,6 @@ export const zhCN = {
   'composer.inputAria': '会话输入',
   'composer.takeoverTitle': '{cli} 终端正在接管此会话',
   'composer.takeoverHint': '终端对话会实时同步至此，切回 Web 后可继续输入',
-  'composer.takeoverFocus': '聚焦终端',
   'composer.takeoverRelease': '切回 Web',
   'composer.lazyInputAria': '输入消息',
   'composer.placeholder': '继续输入…',

@@ -69,7 +69,6 @@ export const enUS = {
   'composer.inputAria': 'Agent input',
   'composer.takeoverTitle': '{cli} terminal is controlling this session',
   'composer.takeoverHint': 'Terminal turns sync here automatically. Switch back to Web to send messages.',
-  'composer.takeoverFocus': 'Focus Terminal',
   'composer.takeoverRelease': 'Switch to Web',
   'composer.lazyInputAria': 'Message input',
   'composer.placeholder': 'Add a follow up',
