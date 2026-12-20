@@ -239,6 +239,8 @@ export interface InteractiveSelectOptions<T> {
   pal: Palette
   maxVisible?: number
   initialQuery?: string
+  /** Initial cursor index into the filtered list (e.g. currently active model). */
+  initialCursor?: number
   hint?: string
   /** Override terminal width (defaults to `stdout.columns || 80`). */
   columns?: number
@@ -264,7 +266,9 @@ export async function interactiveSelect<T>(options: InteractiveSelectOptions<T>)
   const savedListeners = stdin.listeners('keypress') as Array<(...args: unknown[]) => void>
   for (const listener of savedListeners) stdin.removeListener('keypress', listener)
 
-  let state = initialPickerState(options.initialQuery ?? '')
+  const initialQuery = options.initialQuery ?? ''
+  const initialCount = filterItems(items, initialQuery).length
+  let state = clampState({ query: initialQuery, cursor: options.initialCursor ?? 0, scroll: 0 }, initialCount, maxVisible)
   let drawn = 0
   const draw = () => {
     const lines = renderPicker(state, items, pal, { title: options.title, columns: columns(), maxVisible, hint: options.hint })

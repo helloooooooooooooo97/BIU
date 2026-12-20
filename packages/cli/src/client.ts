@@ -77,6 +77,66 @@ export interface InboxItem {
   text: string
 }
 
+export interface ChatEndpointSummary {
+  id: string
+  label?: string
+  provider?: string
+  configured?: boolean
+  note?: string
+}
+
+export interface ChatModelCatalogItem {
+  id: string
+  label?: string
+  provider: string
+  endpointId?: string
+  model: string
+  note?: string
+  endpointConfigured?: boolean
+}
+
+export interface ChatConfigSummary {
+  endpointId?: string
+  provider?: string
+  model?: string
+  endpoints?: ChatEndpointSummary[]
+  modelCatalog?: ChatModelCatalogItem[]
+  [key: string]: unknown
+}
+
+export interface AcpPresetInfo {
+  id: string
+  label: string
+  shortLabel?: string
+  command: string
+  args?: string[]
+  commandLine?: string
+  available?: boolean
+  installedNative?: boolean
+  viaNpx?: boolean
+  note?: string
+}
+
+export interface AcpModelOption {
+  modelId: string
+  name?: string
+  description?: string
+}
+
+export interface AcpConfigOption {
+  id: string
+  name?: string
+  category?: string
+  currentValue?: string
+  options?: Array<{ value: string; name?: string; description?: string }>
+}
+
+export interface AcpModelCatalog {
+  currentModelId?: string
+  availableModels?: AcpModelOption[]
+  configOptions?: AcpConfigOption[]
+}
+
 export interface WorkspaceSummary {
   id: string
   name?: string
@@ -281,6 +341,29 @@ export class BiuClient {
 
   patchAgentConfig(id: string, patch: Record<string, unknown>) {
     return this.request<Record<string, unknown>>('PATCH', `/api/agents/${encodeURIComponent(id)}/config`, { body: patch })
+  }
+
+  getChatConfig() {
+    return this.get<ChatConfigSummary>('/api/chat/config')
+  }
+
+  async listAcpPresets(): Promise<{ supported: boolean; presets: AcpPresetInfo[] }> {
+    const res = await this.get<{ supported?: boolean; presets?: AcpPresetInfo[] }>('/api/chat/acp/presets')
+    return {
+      supported: Boolean(res?.supported),
+      presets: Array.isArray(res?.presets) ? res.presets : [],
+    }
+  }
+
+  async probeAcpModels(input: {
+    preset?: string
+    command: string
+    args?: string[]
+    model?: string
+    cwd?: string
+  }): Promise<AcpModelCatalog | null> {
+    const res = await this.post<{ ok?: boolean; models?: AcpModelCatalog | null }>('/api/chat/acp/models', input)
+    return res?.models && typeof res.models === 'object' ? res.models : null
   }
 
   // ------------------------------------------------------------------- account

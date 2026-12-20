@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PassThrough } from 'node:stream'
-import { agentPickerItems, compactPrompt, slashCompleter } from './commands/agent.ts'
+import { agentPickerItems, compactPrompt, modelPickerItems, resolveActiveModelSummary, slashCompleter } from './commands/agent.ts'
 import { TurnTracker } from './events.ts'
 import { run } from './index.ts'
 import { palette } from './io.ts'
@@ -400,6 +400,110 @@ describe('biu attach (interactive terminal)', () => {
     session.type('/exit\n')
     expect(await session.done).toBe(0)
     expect(session.stdin.isRaw).toBe(false)
+  })
+
+  it('/model opens an interactive fuzzy picker for configured models and ACP engines and updates the footer', async () => {
+    await setup()
+    host.route('GET /api/chat/config', () => ({
+      status: 200,
+      body: {
+        endpointId: 'deepseek',
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        endpoints: [
+          { id: 'deepseek', label: 'DeepSeek', provider: 'deepseek', configured: true },
+          { id: 'anthropic', label: 'Anthropic', provider: 'anthropic', configured: true },
+          { id: 'openai', label: 'OpenAI', provider: 'openai', configured: false },
+        ],
+        modelCatalog: [
+          { id: 'ds-chat', label: 'DeepSeek Chat', provider: 'deepseek', endpointId: 'deepseek', model: 'deepseek-chat', endpointConfigured: true },
+          { id: 'claude-sonnet', label: 'Claude Sonnet 4.5', provider: 'anthropic', endpointId: 'anthropic', model: 'claude-sonnet-4-5', endpointConfigured: true },
+          { id: 'gpt-5', label: 'GPT-5', provider: 'openai', endpointId: 'openai', model: 'gpt-5', endpointConfigured: false },
+        ],
+      },
+    }))
+    host.route('GET /api/chat/acp/presets', () => ({
+      status: 200,
+      body: {
+        supported: true,
+        presets: [
+          { id: 'agy', label: 'Antigravity CLI', command: 'agy', args: ['acp'], commandLine: 'agy acp', available: true },
+        ],
+      },
+    }))
+
+    const session = openTtySession(['attach', 'agent-old'])
+    await until(() => session.out().includes('deepseek-chat'))
+    session.type('/model\n')
+    await until(() => session.out().includes('Select model'))
+    session.type('sonnet')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    session.type('\r')
+    await until(() => host.find('PATCH', '/api/agents/agent-old/config').length === 1)
+    expect(host.find('PATCH', '/api/agents/agent-old/config')[0]!.body).toEqual({
+      model: 'claude-sonnet-4-5',
+      provider: 'anthropic',
+    })
+    await until(() => session.out().includes('claude-sonnet-4-5'))
+
+    // Switch directly to an ACP engine from /model
+    session.type('/model agy\n')
+    await until(() => host.find('PATCH', '/api/agents/agent-old/config').length === 2)
+    expect(host.find('PATCH', '/api/agents/agent-old/config')[1]!.body).toEqual({
+      runtime: 'acp',
+      acp: { preset: 'agy', command: 'agy', args: ['acp'] },
+    })
+
+    session.type('/exit\n')
+    expect(await session.done).toBe(0)
+    expect(session.stdin.isRaw).toBe(false)
+  })
+
+  it('modelPickerItems surfaces ACP configOptions models (agy) alongside configured native models and ACP engines', () => {
+    const pal = palette({ stdoutIsTTY: false, env: {} })
+    const { items, currentIndex } = modelPickerItems({
+      agentConfig: {
+        runtime: 'acp',
+        acp: { preset: 'agy', command: 'agy', args: ['acp'], configOptions: { model: 'gemini-4-carbon' } },
+      },
+      acpCatalog: {
+        configOptions: [
+          {
+            id: 'model',
+            category: 'model',
+            currentValue: 'gemini-4-neon',
+            options: [
+              { value: 'gemini-4-neon', name: 'Gemini Neon' },
+              { value: 'gemini-4-carbon', name: 'Gemini Carbon' },
+            ],
+          },
+        ],
+      },
+      chatConfig: {
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        endpoints: [{ id: 'deepseek', label: 'DeepSeek', provider: 'deepseek', configured: true }],
+        modelCatalog: [
+          { id: 'ds-chat', label: 'DeepSeek Chat', provider: 'deepseek', endpointId: 'deepseek', model: 'deepseek-chat', endpointConfigured: true },
+        ],
+      },
+      acpPresets: [
+        { id: 'agy', label: 'Antigravity CLI', command: 'agy', args: ['acp'], available: true },
+        { id: 'claude-code', label: 'Claude Code', command: 'npx', args: ['-y', '@zed-industries/claude-code-acp'], available: true },
+      ],
+      pal,
+    })
+
+    expect(currentIndex).toBe(1)
+    expect(items.map((item) => item.value.kind)).toEqual(['acp-model', 'acp-model', 'native', 'acp-engine'])
+    expect(items[1]!.label).toContain('Gemini Carbon')
+    expect(items[1]!.label).toContain('(current)')
+    expect(resolveActiveModelSummary({ config: { runtime: 'acp', acp: { preset: 'agy', configOptions: { model: 'gemini-4-carbon' } } } })).toMatchObject({
+      runtime: 'acp',
+      engine: 'agy',
+      model: 'gemini-4-carbon',
+      label: 'agy · gemini-4-carbon',
+    })
   })
 
   it('Esc interrupts a running turn', async () => {

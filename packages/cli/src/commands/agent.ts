@@ -1,6 +1,13 @@
 import { createInterface } from 'node:readline'
 import { ArgError, flagBool, flagInt, flagString } from '../args.ts'
-import { EventStream, type AgentSummary, type InboxItem } from '../client.ts'
+import {
+  EventStream,
+  type AcpModelCatalog,
+  type AcpPresetInfo,
+  type AgentSummary,
+  type ChatConfigSummary,
+  type InboxItem,
+} from '../client.ts'
 import {
   formatTable,
   printJson,
@@ -159,7 +166,7 @@ export const SLASH_COMMANDS: ReadonlyArray<readonly [string, string]> = [
   ['/agents', 'list agents'],
   ['/switch [id]', 'attach to another agent (no id: interactive picker)'],
   ['/resume [query]', 'pick a recent agent with the fuzzy picker'],
-  ['/model [name]', 'show or set the agent model'],
+  ['/model [name]', 'pick or set the agent model / engine'],
   ['/thought', 'print the last collapsed thought (Ctrl+O)'],
   ['/expand', 'print the last collapsed thought / tool output (Ctrl+O)'],
   ['/cancel', 'stop the running turn (Esc)'],
@@ -187,8 +194,266 @@ export function slashCompleter(line: string): [string[], string] {
 const MAX_EXPAND_LINES = 120
 const DOUBLE_CTRL_C_MS = 1500
 
-function engineOf(agent: { runtime?: unknown; acp?: unknown }): string {
-  return agent.runtime === 'acp' ? String((agent.acp as { preset?: string } | undefined)?.preset ?? 'acp') : 'biu'
+function engineOf(agent: { runtime?: unknown; acp?: unknown; config?: Record<string, unknown> }): string {
+  const cfg = (agent.config ?? {}) as { runtime?: unknown; acp?: unknown }
+  const runtime = cfg.runtime ?? agent.runtime
+  const acp = (cfg.acp ?? agent.acp) as { preset?: string; command?: string } | undefined
+  if (runtime === 'acp') return String(acp?.preset || acp?.command || 'acp')
+  return 'biu'
+}
+
+export type ModelChoice =
+  | {
+      kind: 'native'
+      model: string
+      provider?: string
+      endpointId?: string
+      label: string
+    }
+  | {
+      kind: 'acp-model'
+      preset: string
+      command: string
+      args: string[]
+      modelId: string
+      configOptionId?: string
+      label: string
+    }
+  | {
+      kind: 'acp-engine'
+      preset: string
+      command: string
+      args: string[]
+      label: string
+    }
+
+interface AgentConfigView {
+  runtime?: unknown
+  model?: unknown
+  provider?: unknown
+  acp?: {
+    preset?: string
+    command?: string
+    args?: string[]
+    model?: string
+    configOptions?: Record<string, string>
+  }
+}
+
+function providerDisplayName(provider: string): string {
+  if (provider === 'deepseek') return 'DeepSeek'
+  if (provider === 'anthropic') return 'Anthropic'
+  if (provider === 'openai') return 'OpenAI'
+  return provider
+}
+
+export function resolveActiveModelSummary(
+  detail: { config?: Record<string, unknown>; runtime?: unknown; acp?: unknown } | null | undefined,
+  chatConfig?: ChatConfigSummary | null,
+): { runtime: 'native' | 'acp'; engine: string; model?: string; label: string } {
+  const cfg = (detail?.config ?? {}) as AgentConfigView
+  const runtime = (cfg.runtime ?? detail?.runtime) === 'acp' ? 'acp' : 'native'
+  const acp = (cfg.acp ?? (detail?.acp as AgentConfigView['acp'] | undefined))
+  if (runtime === 'acp' && acp) {
+    const engine = String(acp.preset || acp.command || 'acp').trim() || 'acp'
+    const subModel = String(acp.configOptions?.model || acp.model || '').trim() || undefined
+    return {
+      runtime: 'acp',
+      engine,
+      model: subModel,
+      label: subModel ? `${engine} · ${subModel}` : engine,
+    }
+  }
+  const explicitModel = typeof cfg.model === 'string' && cfg.model.trim() ? cfg.model.trim() : undefined
+  const fallbackModel = typeof chatConfig?.model === 'string' && chatConfig.model.trim() ? chatConfig.model.trim() : undefined
+  const model = explicitModel ?? fallbackModel
+  return {
+    runtime: 'native',
+    engine: 'biu',
+    model,
+    label: model ?? 'default',
+  }
+}
+
+/** Build interactive picker rows for `/model`: current ACP sub-models, configured BIU native models, and local ACP engines. */
+export function modelPickerItems(options: {
+  chatConfig?: ChatConfigSummary | null
+  acpPresets?: AcpPresetInfo[] | null
+  acpCatalog?: AcpModelCatalog | null
+  agentConfig?: Record<string, unknown> | null
+  pal: Palette
+}): { items: Array<PickerItem<ModelChoice>>; currentIndex: number } {
+  const { chatConfig, acpPresets, acpCatalog, agentConfig, pal } = options
+  const cfg = (agentConfig ?? {}) as AgentConfigView
+  const isAcp = cfg.runtime === 'acp' && Boolean(cfg.acp?.command)
+  const activeAcp = isAcp ? cfg.acp : undefined
+  const activePreset = String(activeAcp?.preset || activeAcp?.command || '').trim().toLowerCase()
+  const activeAcpModel = String(activeAcp?.configOptions?.model || activeAcp?.model || acpCatalog?.currentModelId || '').trim()
+  const activeNativeModel = String(cfg.model || chatConfig?.model || '').trim()
+  const activeNativeProvider = String(cfg.provider || chatConfig?.provider || '').trim()
+
+  const items: Array<PickerItem<ModelChoice>> = []
+  let currentIndex = -1
+  const push = (item: PickerItem<ModelChoice>, isCurrent: boolean) => {
+    if (isCurrent && currentIndex < 0) currentIndex = items.length
+    items.push(item)
+  }
+
+  // 1. If currently on an ACP engine, put its sub-models at the top.
+  let shownAcpSubModels = false
+  if (isAcp && activeAcp?.command && acpCatalog) {
+    const engineTag = activeAcp.preset || activeAcp.command
+    const args = Array.isArray(activeAcp.args) ? activeAcp.args : []
+    const modelOpt = (acpCatalog.configOptions ?? []).find(
+      (opt) => (opt.category === 'model' || opt.id === 'model') && Array.isArray(opt.options) && opt.options.length > 0,
+    )
+    if (modelOpt?.options?.length) {
+      shownAcpSubModels = true
+      const currentVal = activeAcp.configOptions?.[modelOpt.id] || modelOpt.currentValue || activeAcpModel
+      for (const opt of modelOpt.options) {
+        const value = String(opt.value ?? '').trim()
+        if (!value) continue
+        const name = String(opt.name ?? '').trim() || value
+        const isCurrent = Boolean(currentVal) && value === currentVal
+        const detailParts = [`[${engineTag}]`, value !== name ? value : '', opt.description?.trim() ?? ''].filter(Boolean)
+        push(
+          {
+            value: {
+              kind: 'acp-model',
+              preset: engineTag,
+              command: activeAcp.command,
+              args,
+              modelId: value,
+              configOptionId: modelOpt.id,
+              label: name,
+            },
+            label: `${name}${isCurrent ? ' (current)' : ''}`,
+            detail: detailParts.join(' · '),
+            marker: isCurrent ? pal.green('✓') : pal.dim('○'),
+            searchText: `acp ${engineTag} ${value} ${name}`,
+          },
+          isCurrent,
+        )
+      }
+    } else if (Array.isArray(acpCatalog.availableModels) && acpCatalog.availableModels.length > 0) {
+      shownAcpSubModels = true
+      for (const opt of acpCatalog.availableModels) {
+        const modelId = String(opt.modelId ?? '').trim()
+        if (!modelId) continue
+        const name = String(opt.name ?? '').trim() || modelId
+        const isCurrent = Boolean(activeAcpModel) && modelId === activeAcpModel
+        const detailParts = [`[${engineTag}]`, modelId !== name ? modelId : '', opt.description?.trim() ?? ''].filter(Boolean)
+        push(
+          {
+            value: {
+              kind: 'acp-model',
+              preset: engineTag,
+              command: activeAcp.command,
+              args,
+              modelId,
+              label: name,
+            },
+            label: `${name}${isCurrent ? ' (current)' : ''}`,
+            detail: detailParts.join(' · '),
+            marker: isCurrent ? pal.green('✓') : pal.dim('○'),
+            searchText: `acp ${engineTag} ${modelId} ${name}`,
+          },
+          isCurrent,
+        )
+      }
+    }
+  }
+
+  // 2. Configured BIU Native models from GET /api/chat/config.
+  const endpointLabels = new Map<string, string>()
+  for (const ep of chatConfig?.endpoints ?? []) {
+    if (ep?.id && ep.label) endpointLabels.set(ep.id, ep.label)
+  }
+  const rawCatalog = Array.isArray(chatConfig?.modelCatalog) ? chatConfig.modelCatalog : []
+  const configuredCatalog = rawCatalog.filter((m) => m.endpointConfigured !== false)
+  const nativeCatalog = configuredCatalog.length > 0 ? configuredCatalog : rawCatalog
+  const seenNative = new Set<string>()
+  for (const entry of nativeCatalog) {
+    const model = String(entry.model ?? '').trim()
+    if (!model) continue
+    const provider = String(entry.provider ?? '').trim()
+    const endpointId = String(entry.endpointId ?? provider).trim()
+    const dedupKey = `${endpointId}::${model}`
+    if (seenNative.has(dedupKey)) continue
+    seenNative.add(dedupKey)
+    const label = String(entry.label ?? '').trim() || model
+    const providerLabel = endpointLabels.get(endpointId) || providerDisplayName(provider || endpointId)
+    const isCurrent =
+      !isAcp &&
+      Boolean(activeNativeModel) &&
+      model === activeNativeModel &&
+      (!activeNativeProvider || !provider || provider === activeNativeProvider)
+    const detailParts = [providerLabel, model !== label ? model : '', entry.note?.trim() ?? ''].filter(Boolean)
+    push(
+      {
+        value: {
+          kind: 'native',
+          model,
+          ...(provider ? { provider } : {}),
+          ...(endpointId ? { endpointId } : {}),
+          label,
+        },
+        label: `${label}${isCurrent ? ' (current)' : ''}`,
+        detail: detailParts.join(' · '),
+        marker: isCurrent ? pal.green('✓') : pal.dim('○'),
+        searchText: `biu native ${entry.id ?? ''} ${model} ${provider} ${endpointId} ${providerLabel}`,
+      },
+      isCurrent,
+    )
+  }
+
+  // 3. Available local ACP engines (switching engine directly from /model).
+  const presets = (acpPresets ?? []).filter((preset) => preset && preset.command && preset.available !== false)
+  for (const preset of presets) {
+    const presetId = String(preset.id ?? '').trim()
+    const isCurrentEngine =
+      isAcp &&
+      Boolean(activePreset) &&
+      (presetId.toLowerCase() === activePreset || preset.command.trim().toLowerCase() === activePreset)
+    if (isCurrentEngine && shownAcpSubModels) continue
+    const label = String(preset.label || preset.shortLabel || presetId).trim()
+    const args = Array.isArray(preset.args) ? preset.args : []
+    const cmdLine = preset.commandLine || [preset.command, ...args].join(' ')
+    push(
+      {
+        value: {
+          kind: 'acp-engine',
+          preset: presetId || preset.command,
+          command: preset.command,
+          args,
+          label,
+        },
+        label: `${label}${isCurrentEngine ? ' (current)' : ''}`,
+        detail: `ACP engine · ${cmdLine}`,
+        marker: isCurrentEngine ? pal.green('✓') : pal.cyan('⚡'),
+        searchText: `acp engine ${presetId} ${preset.shortLabel ?? ''} ${preset.command} ${label}`,
+      },
+      isCurrentEngine,
+    )
+  }
+
+  return { items, currentIndex: currentIndex >= 0 ? currentIndex : 0 }
+}
+
+function findExactModelChoice(items: Array<PickerItem<ModelChoice>>, query: string): ModelChoice | undefined {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return undefined
+  for (const item of items) {
+    const v = item.value
+    if (v.kind === 'native') {
+      if (v.model.toLowerCase() === needle || v.label.toLowerCase() === needle) return v
+    } else if (v.kind === 'acp-model') {
+      if (v.modelId.toLowerCase() === needle || v.label.toLowerCase() === needle) return v
+    } else if (v.kind === 'acp-engine') {
+      if (v.preset.toLowerCase() === needle || v.label.toLowerCase() === needle) return v
+    }
+  }
+  return undefined
 }
 
 /** Picker rows for `biu resume` / `/switch`: status dot, title, engine · relative time · id. */
@@ -299,12 +564,13 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
 
   type AgentDetail = Awaited<ReturnType<typeof client.getAgent>>
   let currentDetail: AgentDetail | null = null
+  let cachedChatConfig: ChatConfigSummary | null = null
 
   const updateFooter = () => {
     if (!dock) return
-    const model = (currentDetail?.config as { model?: unknown } | undefined)?.model
+    const active = resolveActiveModelSummary(currentDetail, cachedChatConfig)
     const where = /^(https?:\/\/)?(localhost|127\.|0\.0\.0\.0|\[::1\])/i.test(String(client.host)) ? 'local' : 'cloud'
-    dock.setFooter(`● ${where} · ${typeof model === 'string' && model ? model : 'default'} · Esc interrupt · Ctrl+O expand · /help`)
+    dock.setFooter(`● ${where} · ${active.label} · Esc interrupt · Ctrl+O expand · /help`)
   }
 
   const setInbox = (items: InboxItem[]) => {
@@ -324,6 +590,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
       return
     }
     const effort = config.reasoningEffort ?? config.effort
+    const active = resolveActiveModelSummary(detail, cachedChatConfig)
     say(
       renderSessionCard(
         {
@@ -332,9 +599,9 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
           agentId,
           host: client.host,
           workspaceId: client.workspaceId || undefined,
-          model: typeof config.model === 'string' ? config.model : undefined,
+          model: active.model,
           effort: typeof effort === 'string' ? effort : undefined,
-          engine: engineOf(detail as { runtime?: unknown; acp?: unknown }),
+          engine: active.engine,
           projectPath: detail.project?.path,
           busy: Boolean(detail.busy),
           width: Math.min(80, Math.max(28, columns() - 2)),
@@ -345,7 +612,11 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
   }
 
   const printHeader = async (id = agentId, beforePrint?: () => void, prefetched?: AgentDetail) => {
-    const detail = prefetched ?? (await client.getAgent(id, { turns }))
+    const [detail, chatCfg] = await Promise.all([
+      prefetched ? Promise.resolve(prefetched) : client.getAgent(id, { turns }),
+      cachedChatConfig ? Promise.resolve(cachedChatConfig) : client.getChatConfig().catch(() => null),
+    ])
+    if (chatCfg) cachedChatConfig = chatCfg
     beforePrint?.()
     agentId = id
     currentDetail = detail
@@ -604,6 +875,167 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
     }
   }
 
+  const applyModelChoice = async (choice: ModelChoice, freshConfig?: Record<string, unknown>) => {
+    const baseConfig = (freshConfig ?? currentDetail?.config ?? {}) as AgentConfigView
+    const wasAcp = baseConfig.runtime === 'acp'
+    let patch: Record<string, unknown>
+    let summary: string
+    if (choice.kind === 'native') {
+      patch = {
+        model: choice.model,
+        ...(choice.provider ? { provider: choice.provider } : {}),
+        ...(wasAcp ? { runtime: 'native' } : {}),
+      }
+      const suffix = choice.label && choice.label !== choice.model ? ` ${pal.dim(`(${choice.model})`)}` : ''
+      summary = `${pal.dim('model    ')} ${pal.green(choice.label || choice.model)}${suffix}`
+    } else if (choice.kind === 'acp-model') {
+      const baseAcp = baseConfig.acp ?? { preset: choice.preset, command: choice.command, args: choice.args }
+      const nextAcp: Record<string, unknown> = {
+        ...baseAcp,
+        preset: baseAcp.preset || choice.preset,
+        command: baseAcp.command || choice.command,
+        args: Array.isArray(baseAcp.args) ? baseAcp.args : choice.args,
+      }
+      if (choice.configOptionId) {
+        nextAcp.configOptions = { ...(baseAcp.configOptions ?? {}), [choice.configOptionId]: choice.modelId }
+        if (choice.configOptionId === 'model') delete nextAcp.model
+      } else {
+        nextAcp.model = choice.modelId
+      }
+      patch = { runtime: 'acp', acp: nextAcp }
+      summary = `${pal.dim('model    ')} ${pal.green(choice.label)} ${pal.dim(`[${choice.preset}]`)}`
+    } else {
+      patch = {
+        runtime: 'acp',
+        acp: { preset: choice.preset, command: choice.command, args: choice.args },
+      }
+      summary = `${pal.dim('engine   ')} ${pal.green(choice.label)} ${pal.dim('(acp)')}`
+    }
+    const patched = await client.patchAgentConfig(agentId, patch)
+    const nextConfig =
+      patched?.config && typeof patched.config === 'object'
+        ? (patched.config as Record<string, unknown>)
+        : { ...(currentDetail?.config ?? {}), ...patch }
+    if (currentDetail) currentDetail = { ...currentDetail, config: nextConfig }
+    updateFooter()
+    say(summary)
+  }
+
+  const handleModelCommand = async (query: string) => {
+    const [fresh, chatCfg, presetsRes] = await Promise.all([
+      client.getAgent(agentId, { turns: 0 }),
+      client.getChatConfig().catch(() => null),
+      client.listAcpPresets().catch(() => null),
+    ])
+    if (chatCfg) cachedChatConfig = chatCfg
+    const freshConfig = (fresh.config ?? {}) as AgentConfigView
+    const acpCatalog =
+      freshConfig.runtime === 'acp' && freshConfig.acp?.command
+        ? await client
+            .probeAcpModels({
+              preset: freshConfig.acp.preset,
+              command: freshConfig.acp.command,
+              args: freshConfig.acp.args,
+              model: freshConfig.acp.model,
+              cwd: fresh.project?.path,
+            })
+            .catch(() => null)
+        : null
+
+    const { items, currentIndex } = modelPickerItems({
+      chatConfig: chatCfg,
+      acpPresets: presetsRes?.supported ? presetsRes.presets : null,
+      acpCatalog,
+      agentConfig: fresh.config,
+      pal,
+    })
+
+    const target = query.trim()
+    if (!target) {
+      if (interactive && items.length > 0) {
+        dock?.suspend()
+        let picked: ModelChoice | null = null
+        try {
+          picked = await interactiveSelect({
+            title: 'Select model',
+            items,
+            stdin: io.stdin,
+            stdout: io.stdout,
+            pal,
+            initialCursor: currentIndex,
+            hint: '↑/↓ move · type to filter · Enter select · Esc cancel',
+          })
+        } finally {
+          dock?.resume()
+        }
+        if (picked) await applyModelChoice(picked, fresh.config)
+        return
+      }
+      const active = resolveActiveModelSummary(fresh, chatCfg)
+      const shown = active.runtime === 'acp' ? active.label : active.model ? active.model : pal.dim('(default)')
+      say(`${pal.dim('model    ')} ${shown}`)
+      if (items.length > 0) {
+        for (const item of items) {
+          say(`  ${item.marker ?? ' '} ${item.label}${item.detail ? `  ${pal.dim(item.detail)}` : ''}`)
+        }
+      }
+      return
+    }
+
+    const exact = findExactModelChoice(items, target)
+    if (exact) {
+      await applyModelChoice(exact, fresh.config)
+      return
+    }
+
+    if (interactive && items.length > 0) {
+      const matches = filterItems(items, target)
+      if (matches.length === 1) {
+        await applyModelChoice(matches[0]!.value, fresh.config)
+        return
+      }
+      if (matches.length > 1) {
+        dock?.suspend()
+        let picked: ModelChoice | null = null
+        try {
+          picked = await interactiveSelect({
+            title: 'Select model',
+            items,
+            stdin: io.stdin,
+            stdout: io.stdout,
+            pal,
+            initialQuery: target,
+            hint: '↑/↓ move · type to filter · Enter select · Esc cancel',
+          })
+        } finally {
+          dock?.resume()
+        }
+        if (picked) await applyModelChoice(picked, fresh.config)
+        return
+      }
+    }
+
+    // Fallback: patch arbitrary/custom model ID directly (preserves scripted CLI usage).
+    if (freshConfig.runtime === 'acp' && freshConfig.acp?.command) {
+      await applyModelChoice(
+        {
+          kind: 'acp-model',
+          preset: freshConfig.acp.preset || freshConfig.acp.command,
+          command: freshConfig.acp.command,
+          args: Array.isArray(freshConfig.acp.args) ? freshConfig.acp.args : [],
+          modelId: target,
+          label: target,
+        },
+        fresh.config,
+      )
+      return
+    }
+    await client.patchAgentConfig(agentId, { model: target })
+    if (currentDetail) currentDetail = { ...currentDetail, config: { ...(currentDetail.config ?? {}), model: target } }
+    updateFooter()
+    say(`${pal.dim('model    ')} ${pal.green(target)}`)
+  }
+
   const pickAgent = async (query: string) => {
     const agents = await client.listAgents()
     if (!agents.length) {
@@ -768,19 +1200,9 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
           }
           await pickAgent(argText)
           return
-        case '/model': {
-          if (!argText) {
-            const fresh = await client.getAgent(agentId, { turns: 0 })
-            const model = (fresh.config as { model?: unknown } | undefined)?.model
-            say(`${pal.dim('model    ')} ${typeof model === 'string' && model ? model : pal.dim('(default)')}`)
-            return
-          }
-          await client.patchAgentConfig(agentId, { model: argText })
-          if (currentDetail) currentDetail = { ...currentDetail, config: { ...(currentDetail.config ?? {}), model: argText } }
-          updateFooter()
-          say(`${pal.dim('model    ')} ${pal.green(argText)}`)
+        case '/model':
+          await handleModelCommand(argText)
           return
-        }
         case '/thought':
           for (const out of showThought()) say(out)
           return
