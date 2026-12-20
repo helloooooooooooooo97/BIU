@@ -4,10 +4,14 @@ import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
 import { Service, type Context } from 'cordis'
 import type { SessionInspectorBind } from '@biu/types/session'
 import {
+  AGENT_REVIEWED_AT_STORAGE_KEY,
   REVIEW_DWELL_MS,
   agentStatesEqual,
   buildAgentStatusMap,
   deriveAgentStatesRecord,
+  filterUnreviewedAgents,
+  isAgentReviewSuppressed,
+  readAgentReviewedAt,
   writeAgentReviewedAt,
 } from '../agent-activity-state.ts'
 import { ensureSessionViewLocales } from '../locales/index.ts'
@@ -55,6 +59,7 @@ export class SessionViewService extends Service {
   private readonly messaging: SessionMessagingController
   private reviewDwellTimer: ReturnType<typeof setTimeout> | null = null
   private reviewDwellAgentId: string | null = null
+  private pendingTurnEndTs = new Map<string, number>()
   private disposed = false
   private lastSyncedStatusInputs: {
     busyAgents: SessionViewState['busyAgents']
@@ -200,6 +205,15 @@ export class SessionViewService extends Service {
     })
     this.ctx.effect(() => offReviewed)
 
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      const onStorage = (event: StorageEvent) => {
+        if (event.key !== null && event.key !== AGENT_REVIEWED_AT_STORAGE_KEY) return
+        this.reconcileReviewedAgents()
+      }
+      window.addEventListener('storage', onStorage)
+      this.ctx.effect(() => () => window.removeEventListener('storage', onStorage))
+    }
+
     this.ctx.inject(['snapshot' as never], (inner) => {
       const snap = inner.get('snapshot' as never) as
         | { onMessage?: (type: string, handler: (payload: unknown) => void) => () => void }
@@ -238,9 +252,36 @@ export class SessionViewService extends Service {
     this.reviewDwellAgentId = null
   }
 
+  private reviewMapsEqual(a: Record<string, number>, b: Record<string, number>): boolean {
+    if (a === b) return true
+    const keysA = Object.keys(a)
+    const keysB = Object.keys(b)
+    if (keysA.length !== keysB.length) return false
+    for (const key of keysA) {
+      if (a[key] !== b[key]) return false
+    }
+    return true
+  }
+
+  private reconcileReviewedAgents() {
+    if (this.disposed) return
+    const current = this.value.reviewAgents
+    const filtered = filterUnreviewedAgents(current, readAgentReviewedAt)
+    if (filtered !== current) {
+      this.replace({ reviewAgents: filtered })
+    }
+  }
+
   private scheduleReviewDwell(agentId: string) {
     const id = typeof agentId === 'string' ? agentId.trim() : ''
     if (!id || this.disposed) return
+    const pendingReviewTs = this.value.reviewAgents[id]
+    if (
+      typeof pendingReviewTs === 'number' &&
+      isAgentReviewSuppressed(id, pendingReviewTs, readAgentReviewedAt(id))
+    ) {
+      this.reconcileReviewedAgents()
+    }
     if (!this.value.reviewAgents[id] && !this.value.errorAgents[id]) {
       if (this.reviewDwellAgentId && this.reviewDwellAgentId !== id) {
         this.clearReviewDwell()
@@ -353,7 +394,28 @@ export class SessionViewService extends Service {
 
   private replace(patch: Partial<SessionViewState>) {
     const prev = this.value
-    let next: SessionViewState = { ...prev, ...patch }
+    let normalizedPatch = patch
+    if (patch.reviewAgents) {
+      let candidate = patch.reviewAgents
+      if (this.pendingTurnEndTs.size > 0) {
+        let cloned: Record<string, number> | null = null
+        for (const [id, eventTs] of this.pendingTurnEndTs) {
+          if (candidate[id] !== undefined && candidate[id] !== prev.reviewAgents[id]) {
+            if (!cloned) cloned = { ...candidate }
+            cloned[id] = eventTs
+          }
+        }
+        if (cloned) candidate = cloned
+      }
+      const filtered = filterUnreviewedAgents(candidate, readAgentReviewedAt)
+      const resolvedReviewAgents = this.reviewMapsEqual(prev.reviewAgents, filtered)
+        ? prev.reviewAgents
+        : filtered
+      if (resolvedReviewAgents !== patch.reviewAgents) {
+        normalizedPatch = { ...patch, reviewAgents: resolvedReviewAgents }
+      }
+    }
+    let next: SessionViewState = { ...prev, ...normalizedPatch }
     if (
       next.busyAgents !== prev.busyAgents ||
       next.waitingAgents !== prev.waitingAgents ||
@@ -412,7 +474,23 @@ export class SessionViewService extends Service {
   }
 
   ingest(agentId: string, rawEvent: SessionEvent) {
-    this.realtime.ingest(agentId, rawEvent)
+    const hasTurnEndTs =
+      rawEvent &&
+      typeof rawEvent === 'object' &&
+      rawEvent.type === 'turn/end' &&
+      typeof rawEvent.ts === 'number' &&
+      Number.isFinite(rawEvent.ts) &&
+      rawEvent.ts > 0
+    if (hasTurnEndTs) {
+      this.pendingTurnEndTs.set(agentId, rawEvent.ts)
+    }
+    try {
+      this.realtime.ingest(agentId, rawEvent)
+    } finally {
+      if (hasTurnEndTs) {
+        this.pendingTurnEndTs.delete(agentId)
+      }
+    }
   }
 
   setAgentStatus(status: 'idle' | 'running', step?: number, agentId?: string) {
@@ -439,7 +517,8 @@ export class SessionViewService extends Service {
     const id = typeof agentId === 'string' ? agentId.trim() : ''
     if (!id) return
     if (this.reviewDwellAgentId === id) this.clearReviewDwell()
-    writeAgentReviewedAt(id, Date.now())
+    const currentReviewTs = this.value.reviewAgents[id] ?? 0
+    writeAgentReviewedAt(id, Math.max(Date.now(), currentReviewTs))
     const state = this.value
     const hasReview = Boolean(state.reviewAgents[id])
     const hasError = Boolean(state.errorAgents[id])

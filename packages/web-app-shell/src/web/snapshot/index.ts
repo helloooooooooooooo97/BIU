@@ -613,22 +613,6 @@ export class SnapshotService extends Service {
             }
           }
         }
-        if (parsed.type === 'approval') {
-          const item =
-            parsed.payload && typeof parsed.payload === 'object'
-              ? (parsed.payload as { id?: unknown; name?: unknown; args?: unknown })
-              : null
-          if (item && typeof item.id === 'string' && typeof item.name === 'string') {
-            const view = this.ctx.get('sessionView') as
-              | { upsertApproval: (item: { id: string; name: string; args: Record<string, unknown> }) => void }
-              | undefined
-            const args =
-              item.args && typeof item.args === 'object' && !Array.isArray(item.args)
-                ? (item.args as Record<string, unknown>)
-                : {}
-            view?.upsertApproval({ id: item.id, name: item.name, args })
-          }
-        }
         if (parsed.type === 'agent') {
           const status =
             parsed.payload && typeof parsed.payload === 'object'

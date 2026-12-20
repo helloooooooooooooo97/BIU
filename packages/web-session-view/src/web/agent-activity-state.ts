@@ -223,9 +223,46 @@ function readReviewedMap(): Record<string, number> {
   }
 }
 
+/**
+ * Reads the persisted timestamp (Unix ms) when `agentId` was last reviewed by the user.
+ *
+ * Hydration / suppression contract:
+ * - `SessionViewService.markAgentReviewed` persists `Math.max(Date.now(), reviewTs)` via
+ *   `writeAgentReviewedAt`.
+ * - Whenever `SessionViewService` records or reconciles a background `'review'` entry
+ *   (e.g. a replayed `turn/end` after WS reconnect / reload, an idle transition, or a cross-tab
+ *   `storage` update), it consults `readAgentReviewedAt(agentId)` via `filterUnreviewedAgents`.
+ * - Any completion timestamp `<= reviewedAt` is suppressed so already-reviewed agents never
+ *   flash `'review'` again; any newer completion (`> reviewedAt`) transitions to `'review'`.
+ */
 export function readAgentReviewedAt(agentId: string): number | undefined {
   if (!agentId) return undefined
   return readReviewedMap()[agentId]
+}
+
+export function isAgentReviewSuppressed(
+  agentId: string,
+  reviewTs: number,
+  reviewedAt: number | undefined = readAgentReviewedAt(agentId),
+): boolean {
+  if (!agentId || !Number.isFinite(reviewTs)) return false
+  return typeof reviewedAt === 'number' && Number.isFinite(reviewedAt) && reviewedAt >= reviewTs
+}
+
+export function filterUnreviewedAgents(
+  reviewAgents: Record<string, number>,
+  getReviewedAt: (agentId: string) => number | undefined = readAgentReviewedAt,
+): Record<string, number> {
+  let changed = false
+  const out: Record<string, number> = {}
+  for (const [agentId, reviewTs] of Object.entries(reviewAgents)) {
+    if (isAgentReviewSuppressed(agentId, reviewTs, getReviewedAt(agentId))) {
+      changed = true
+      continue
+    }
+    out[agentId] = reviewTs
+  }
+  return changed ? out : reviewAgents
 }
 
 export function writeAgentReviewedAt(agentId: string, ts = Date.now()): void {

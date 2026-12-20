@@ -525,11 +525,19 @@ async function patchSessionRuntime(
   }
 }
 
+const APPROVAL_MODE_CYCLE: readonly ApprovalMode[] = ['hold', 'accept-edits', 'auto']
+
+export function nextApprovalMode(current: ApprovalMode): ApprovalMode {
+  const idx = APPROVAL_MODE_CYCLE.indexOf(current)
+  return APPROVAL_MODE_CYCLE[(idx + 1) % APPROVAL_MODE_CYCLE.length]!
+}
+
 async function postApprovalMode(mode: ApprovalMode): Promise<ApprovalMode | null> {
   try {
     const res = await callApiResult(SESSION_CONTRACTS.setApprovalMode, { body: { mode } })
     if (!res.ok) return null
-    return res.data?.mode === 'hold' ? 'hold' : 'auto'
+    if (res.data?.mode === 'hold' || res.data?.mode === 'accept-edits') return res.data.mode
+    return 'auto'
   } catch {
     return null
   }
@@ -964,8 +972,8 @@ export function useComposerAcp(opts: {
     return enqueuePatch(seq, agentId, { runtime: 'native' })
   }
 
-  async function toggleApprovalMode(): Promise<void> {
-    const nextMode: ApprovalMode = approvalMode === 'hold' ? 'auto' : 'hold'
+  async function toggleApprovalMode(explicitMode?: ApprovalMode): Promise<void> {
+    const nextMode: ApprovalMode = explicitMode ?? nextApprovalMode(approvalMode)
     const applied = await postApprovalMode(nextMode)
     if (applied && sessionView) {
       await sessionView.refreshApprovals()

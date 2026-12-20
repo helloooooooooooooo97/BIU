@@ -72,7 +72,10 @@ function renderRail(view: SessionViewService) {
   )
 }
 
-function stubConfigFetch(toolCatalog: Array<{ name: string; description: string }> = []) {
+function stubConfigFetch(
+  toolCatalog: Array<{ name: string; description: string }> = [],
+  agentMode: 'minimal' | 'file' | 'plan' | 'standard' = 'standard',
+) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
@@ -80,7 +83,7 @@ function stubConfigFetch(toolCatalog: Array<{ name: string; description: string 
       if (url.includes('/api/chat/config')) {
         return new Response(
           JSON.stringify({
-            agentMode: 'standard',
+            agentMode,
             provider: 'deepseek',
             model: 'deepseek-v4',
             toolCatalog,
@@ -116,6 +119,34 @@ test('Agent mode menu stays strictly tool-scope modes (minimal / file / standard
     const posted = calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'POST')
     assert.ok(posted, 'POST /api/chat/config expected')
     assert.deepEqual(JSON.parse(String((posted![1] as RequestInit).body)), { agentMode: 'file' })
+  })
+})
+
+test('Agent mode preserves server plan state on trigger without re-adding Plan to tool-scope menu and allows switching to standard', async () => {
+  stubConfigFetch([], 'plan')
+  const { view } = makeSessionView()
+  renderRail(view)
+
+  const trigger = await screen.findByRole('button', { name: /Agent 模式：计划/ })
+  fireEvent.click(trigger)
+  const menu = await screen.findByRole('menu')
+  const options = within(menu).getAllByRole('menuitemradio')
+  assert.deepEqual(
+    options.map((item) => item.textContent?.trim()),
+    ['极简', '数据', '标准'],
+  )
+  assert.equal(within(menu).queryByRole('menuitemradio', { name: /计划/ }), null)
+  assert.equal(
+    options.every((item) => item.getAttribute('aria-checked') === 'false'),
+    true,
+  )
+
+  fireEvent.click(within(menu).getByRole('menuitemradio', { name: /标准/ }))
+  await waitFor(() => {
+    const calls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls
+    const posted = calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'POST')
+    assert.ok(posted, 'switching from plan to standard must POST /api/chat/config')
+    assert.deepEqual(JSON.parse(String((posted![1] as RequestInit).body)), { agentMode: 'standard' })
   })
 })
 
