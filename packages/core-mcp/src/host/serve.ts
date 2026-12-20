@@ -47,6 +47,124 @@ export function isMcpWriteCall(
   return tools.executionMode(name, args) !== 'parallel'
 }
 
+/**
+ * 为 MCP `ListTools` 计算静态、保守的工具标注（ToolAnnotations）。
+ * 多命令工具（如 `db_content`、`db_media`、`db_file`）在空参数下默认走只读命令 `view`，
+ * 不能直接把空参数求值结果暴露为 `readOnlyHint: true` / `idempotentHint: true`；
+ * 这里结合 schema enum 与常见写探测参数做保守聚合，确保可写工具绝不会误报为只读/幂等。
+ */
+export function resolveStaticMcpAnnotations(
+  tools: {
+    annotationsOf?(name: string, args?: Record<string, unknown>): {
+      readOnly?: boolean
+      destructive?: boolean
+      idempotent?: boolean
+    }
+  },
+  name: string,
+  inputSchema?: Record<string, unknown>,
+): Record<string, boolean> {
+  if (typeof tools.annotationsOf !== 'function') return {}
+  const probes: Array<Record<string, unknown>> = [
+    {},
+    { command: 'write' },
+    { command: 'delete' },
+    { action: 'write' },
+    { action: 'delete' },
+    { value: '' },
+    { from: '' },
+  ]
+  const properties =
+    inputSchema &&
+    typeof inputSchema.properties === 'object' &&
+    inputSchema.properties &&
+    !Array.isArray(inputSchema.properties)
+      ? (inputSchema.properties as Record<string, unknown>)
+      : null
+  if (properties) {
+    for (const [key, rawProp] of Object.entries(properties)) {
+      if (!rawProp || typeof rawProp !== 'object' || Array.isArray(rawProp)) continue
+      const enumValues = (rawProp as { enum?: unknown }).enum
+      if (!Array.isArray(enumValues)) continue
+      for (const val of enumValues.slice(0, 64)) {
+        probes.push({ [key]: val })
+      }
+    }
+  }
+
+  let sawReadOnly = false
+  let allReadOnly = true
+  let anyNotReadOnly = false
+
+  let sawDestructive = false
+  let anyDestructive = false
+  let allNotDestructive = true
+
+  let sawIdempotent = false
+  let allIdempotent = true
+  let anyNotIdempotent = false
+
+  for (const args of probes) {
+    let ann: { readOnly?: boolean; destructive?: boolean; idempotent?: boolean }
+    try {
+      ann = tools.annotationsOf(name, args) ?? {}
+    } catch {
+      ann = { readOnly: false }
+    }
+
+    if (typeof ann.readOnly === 'boolean') {
+      sawReadOnly = true
+      if (!ann.readOnly) {
+        allReadOnly = false
+        anyNotReadOnly = true
+      }
+    } else {
+      allReadOnly = false
+    }
+
+    if (typeof ann.destructive === 'boolean') {
+      sawDestructive = true
+      if (ann.destructive) {
+        anyDestructive = true
+        allNotDestructive = false
+      }
+    } else {
+      allNotDestructive = false
+    }
+
+    if (typeof ann.idempotent === 'boolean') {
+      sawIdempotent = true
+      if (!ann.idempotent) {
+        allIdempotent = false
+        anyNotIdempotent = true
+      }
+    } else {
+      allIdempotent = false
+    }
+  }
+
+  const out: Record<string, boolean> = {}
+  if (anyNotReadOnly) {
+    out.readOnlyHint = false
+  } else if (sawReadOnly && allReadOnly) {
+    out.readOnlyHint = true
+  }
+
+  if (anyDestructive) {
+    out.destructiveHint = true
+  } else if (sawDestructive && allNotDestructive) {
+    out.destructiveHint = false
+  }
+
+  if (anyNotIdempotent) {
+    out.idempotentHint = false
+  } else if (sawIdempotent && allIdempotent) {
+    out.idempotentHint = true
+  }
+
+  return out
+}
+
 const MCP_CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
@@ -118,15 +236,12 @@ function createBiuMcpServer(ctx: Context) {
         .filter((item) => !tenant || tenant.allowedTools.includes(item.function.name))
       return {
         tools: schemas.map((item) => {
-          const ann = ctx.tools.annotationsOf?.(item.function.name) ?? {}
-          const mcpAnnotations: Record<string, boolean> = {}
-          if (typeof ann.readOnly === 'boolean') mcpAnnotations.readOnlyHint = ann.readOnly
-          if (typeof ann.destructive === 'boolean') mcpAnnotations.destructiveHint = ann.destructive
-          if (typeof ann.idempotent === 'boolean') mcpAnnotations.idempotentHint = ann.idempotent
+          const inputSchema = asInputSchema(item.function.parameters)
+          const mcpAnnotations = resolveStaticMcpAnnotations(ctx.tools, item.function.name, inputSchema)
           return {
             name: item.function.name,
             description: item.function.description,
-            inputSchema: asInputSchema(item.function.parameters),
+            inputSchema,
             ...(Object.keys(mcpAnnotations).length ? { annotations: mcpAnnotations } : {}),
           }
         }),

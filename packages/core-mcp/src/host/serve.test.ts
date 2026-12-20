@@ -24,7 +24,7 @@ import {
   rotateMcpTokenAsync,
   tokensMatch,
 } from './host-token.ts'
-import { isLoopbackAddress } from './serve.ts'
+import { isLoopbackAddress, isMcpWriteCall, resolveStaticMcpAnnotations } from './serve.ts'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-runtime/data-paths'
 import WebSocket from 'ws'
 
@@ -711,3 +711,214 @@ test('POST /api/mcp respects X-Biu-Workspace-Id in local mode with and without a
     await ctx.fiber.dispose()
   }
 }, 20000)
+
+test('ListTools never falsely advertises readOnlyHint/idempotentHint on multi-command write tools while preserving pure read tools and per-call viewer enforcement', async () => {
+  const ctx = new Context()
+  const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
+  await ctx.plugin(http, { port: 0, host: '127.0.0.1', sharePort: 0 })
+  await ctx.plugin(tools)
+
+  const resolveCmd = (args: Record<string, unknown>) =>
+    String(args.command ?? (args.value !== undefined || args.from !== undefined ? 'write' : 'view'))
+
+  ctx.tools.register({
+    name: 'db_list',
+    description: 'list records',
+    parameters: { type: 'object', properties: { path: { type: 'string' } } },
+    execution: 'parallel',
+    annotations: { readOnly: true, idempotent: true },
+    execute: () => ({ rows: [] }),
+  })
+  ctx.tools.register({
+    name: 'db_read',
+    description: 'read record',
+    parameters: { type: 'object', properties: { path: { type: 'string' } } },
+    execution: 'parallel',
+    annotations: { readOnly: true, idempotent: true },
+    execute: () => ({ id: 'p1' }),
+  })
+  ctx.tools.register({
+    name: 'db_content',
+    description: 'read or edit page content',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        command: {
+          type: 'string',
+          enum: ['view', 'outline', 'blocks', 'str_replace', 'write', 'delete_block'],
+        },
+        value: { type: 'string' },
+      },
+      required: ['path'],
+    },
+    execution: (args) => {
+      const cmd = resolveCmd(args)
+      return cmd === 'view' || cmd === 'outline' || cmd === 'blocks' ? 'parallel' : 'exclusive'
+    },
+    annotations: (args) => {
+      const cmd = resolveCmd(args)
+      const ro = cmd === 'view' || cmd === 'outline' || cmd === 'blocks'
+      return { readOnly: ro, ...(ro ? { idempotent: true } : cmd === 'write' ? { destructive: true } : {}) }
+    },
+    execute: () => ({ ok: true }),
+  })
+  ctx.tools.register({
+    name: 'db_media',
+    description: 'read or write immutable media',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        command: { type: 'string', enum: ['view', 'write'] },
+        value: { type: 'string' },
+        from: { type: 'string' },
+      },
+      required: ['path'],
+    },
+    execution: (args) => (resolveCmd(args) === 'view' ? 'parallel' : 'exclusive'),
+    annotations: (args) => {
+      const ro = resolveCmd(args) === 'view'
+      return { readOnly: ro, ...(ro ? { idempotent: true } : {}) }
+    },
+    execute: () => ({ ok: true }),
+  })
+  ctx.tools.register({
+    name: 'db_file',
+    description: 'read or edit mutable record file',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        command: { type: 'string', enum: ['view', 'outline', 'str_replace', 'write'] },
+        value: { type: 'string' },
+      },
+      required: ['path'],
+    },
+    execution: (args) => {
+      const cmd = resolveCmd(args)
+      return cmd === 'view' || cmd === 'outline' ? 'parallel' : 'exclusive'
+    },
+    annotations: (args) => {
+      const cmd = resolveCmd(args)
+      const ro = cmd === 'view' || cmd === 'outline'
+      return { readOnly: ro, ...(ro ? { idempotent: true } : cmd === 'write' ? { destructive: true } : {}) }
+    },
+    execute: () => ({ ok: true }),
+  })
+
+  await ctx.plugin(mcp)
+  const port = await ready
+  try {
+    const info = (await (await fetch(`http://127.0.0.1:${port}/api/mcp/info`)).json()) as {
+      url: string
+      token: string
+    }
+    const client = await mcpClient(info.url, info.token)
+    const listed = await client.listTools()
+    const byName = new Map(listed.tools.map((tool) => [tool.name, tool]))
+
+    // Pure read tools keep readOnlyHint: true and idempotentHint: true
+    assert.deepEqual(byName.get('db_list')?.annotations, { readOnlyHint: true, idempotentHint: true })
+    assert.deepEqual(byName.get('db_read')?.annotations, { readOnlyHint: true, idempotentHint: true })
+
+    // Multi-command tools must NEVER advertise readOnlyHint: true or idempotentHint: true
+    const contentAnn = byName.get('db_content')?.annotations
+    assert.equal(contentAnn?.readOnlyHint, false)
+    assert.equal(contentAnn?.destructiveHint, true)
+    assert.notEqual(contentAnn?.idempotentHint, true)
+
+    const mediaAnn = byName.get('db_media')?.annotations
+    assert.equal(mediaAnn?.readOnlyHint, false)
+    assert.notEqual(mediaAnn?.idempotentHint, true)
+
+    const fileAnn = byName.get('db_file')?.annotations
+    assert.equal(fileAnn?.readOnlyHint, false)
+    assert.equal(fileAnn?.destructiveHint, true)
+    assert.notEqual(fileAnn?.idempotentHint, true)
+
+    // Per-call viewer-role enforcement remains accurate for read vs write commands
+    assert.equal(isMcpWriteCall(ctx.tools, 'db_content', { path: '/pages/p1', command: 'view' }), false)
+    assert.equal(isMcpWriteCall(ctx.tools, 'db_content', { path: '/pages/p1', command: 'blocks' }), false)
+    assert.equal(isMcpWriteCall(ctx.tools, 'db_content', { path: '/pages/p1', command: 'write', value: '# x' }), true)
+    assert.equal(isMcpWriteCall(ctx.tools, 'db_content', { path: '/pages/p1', command: 'delete_block' }), true)
+    assert.equal(isMcpWriteCall(ctx.tools, 'db_media', { path: '/pages/p1', command: 'view' }), false)
+    assert.equal(isMcpWriteCall(ctx.tools, 'db_media', { path: '/pages/p1', from: '/tmp/a.png' }), true)
+    assert.equal(isMcpWriteCall(ctx.tools, 'db_file', { path: '/pages/p1', command: 'outline' }), false)
+    assert.equal(isMcpWriteCall(ctx.tools, 'db_file', { path: '/pages/p1', command: 'write', value: 'x' }), true)
+
+    await client.close()
+  } finally {
+    await ctx.fiber.dispose()
+  }
+}, 20000)
+
+test('mcp_* tools declare explicit readOnly/destructive/idempotent annotations and static MCP hints', async () => {
+  const ctx = new Context()
+  await ctx.plugin(tools)
+  await ctx.plugin(mcp)
+  try {
+    assert.deepEqual(ctx.tools.annotationsOf('mcp_servers'), {
+      readOnly: true,
+      destructive: false,
+      idempotent: true,
+    })
+    assert.deepEqual(ctx.tools.annotationsOf('mcp_list'), {
+      readOnly: true,
+      destructive: false,
+      idempotent: true,
+    })
+    assert.deepEqual(ctx.tools.annotationsOf('mcp_call'), {
+      readOnly: false,
+      destructive: true,
+      idempotent: false,
+    })
+    assert.deepEqual(ctx.tools.annotationsOf('mcp_add_stdio'), {
+      readOnly: false,
+      destructive: false,
+      idempotent: false,
+    })
+    assert.deepEqual(ctx.tools.annotationsOf('mcp_remove'), {
+      readOnly: false,
+      destructive: true,
+      idempotent: false,
+    })
+
+    // Static MCP ListTools hints match the declared annotations
+    assert.deepEqual(resolveStaticMcpAnnotations(ctx.tools, 'mcp_servers'), {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    })
+    assert.deepEqual(resolveStaticMcpAnnotations(ctx.tools, 'mcp_list'), {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    })
+    assert.deepEqual(resolveStaticMcpAnnotations(ctx.tools, 'mcp_call'), {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+    })
+    assert.deepEqual(resolveStaticMcpAnnotations(ctx.tools, 'mcp_add_stdio'), {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+    })
+    assert.deepEqual(resolveStaticMcpAnnotations(ctx.tools, 'mcp_remove'), {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+    })
+
+    // isReadOnly reflects explicit annotations without breaking mcp_call parallel scheduling
+    assert.equal(ctx.tools.isReadOnly('mcp_servers'), true)
+    assert.equal(ctx.tools.isReadOnly('mcp_list'), true)
+    assert.equal(ctx.tools.isReadOnly('mcp_call', { server: 'echo', name: 'mcp_echo' }), false)
+    assert.equal(ctx.tools.executionMode('mcp_call', { server: 'echo', name: 'mcp_echo' }), 'parallel')
+    assert.equal(ctx.tools.isReadOnly('mcp_add_stdio'), false)
+    assert.equal(ctx.tools.isReadOnly('mcp_remove'), false)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

@@ -131,6 +131,7 @@ export function registerMcpTools(ctx: Context, mcp: McpToolsFacade): void {
       '列出已挂载的 MCP 服务器及连接状态（status: ready/idle/connecting/error）。toolCount 是工具选择后暴露的数量，totalToolCount 是服务器实际提供的数量。',
     parameters: { type: 'object', properties: {} },
     execution: 'parallel',
+    annotations: { readOnly: true, destructive: false, idempotent: true },
     execute: () => mcp.listVisibleServersAsync(),
   })
   ctx.tools.register({
@@ -150,6 +151,7 @@ export function registerMcpTools(ctx: Context, mcp: McpToolsFacade): void {
       },
     },
     execution: 'parallel',
+    annotations: { readOnly: true, destructive: false, idempotent: true },
     execute: async (args) => {
       const server = resolveServerArg(args)
       const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : ''
@@ -181,6 +183,7 @@ export function registerMcpTools(ctx: Context, mcp: McpToolsFacade): void {
       required: ['name'],
     },
     execution: (args) => mcp.toolExecutionMode(resolveServerArg(args), String(args.name ?? '')),
+    annotations: { readOnly: false, destructive: true, idempotent: false },
     execute: (args, signal) => {
       const server = resolveServerArg(args)
       if (!server) {
@@ -204,6 +207,7 @@ export function registerMcpTools(ctx: Context, mcp: McpToolsFacade): void {
       },
       required: ['id', 'command'],
     },
+    annotations: { readOnly: false, destructive: false, idempotent: false },
     execute: (args) =>
       mcp.addStdio(String(args.id), String(args.command), Array.isArray(args.args) ? args.args.map(String) : [], {
         env: args.env,
@@ -218,6 +222,7 @@ export function registerMcpTools(ctx: Context, mcp: McpToolsFacade): void {
       properties: { id: { type: 'string' } },
       required: ['id'],
     },
+    annotations: { readOnly: false, destructive: true, idempotent: false },
     execute: (args) => mcp.remove(String(args.id)),
   })
 }
