@@ -225,6 +225,24 @@ test('$scope pushdown on /pages and Top-K pushdown on /data avoid full-table spe
     assert.equal(listPageCalls[0]?.limit, 5)
     assert.equal(listPageCalls[0]?.offset, 10)
 
+    // 3b. /data with $excludeTables skips excluded sources while preserving SQL pushdown
+    listPageCalls.length = 0
+    const withoutNotes = await asAlice(() =>
+      ctx.database.list(
+        '/data',
+        { $excludeTables: ['/notes'], $scope: 'workspace' },
+        { limit: 5, offset: 0, sortField: 'updatedAt', sortDir: 'desc' },
+      ),
+    )
+    assert.equal(withoutNotes.kind, 'collection')
+    assert.equal(withoutNotes.items.length, 5)
+    assert.equal(withoutNotes.items[0]?.title, 'Doc 089')
+    assert.equal(
+      withoutNotes.items.some((item) => item.tablePath === '/notes'),
+      false,
+    )
+    assert.equal(fullListCalls, 0, '$excludeTables must preserve SQL pushdown')
+
     // 4. Verify exact total parity against non-pushdown reference path (sortField: 'shareScope' forces pre-decorate)
     const refOverview = await asAlice(() =>
       ctx.database.list('/data', { $scope: 'workspace' }, { limit: 5, offset: 0, sortField: 'shareScope', sortDir: 'asc' }),

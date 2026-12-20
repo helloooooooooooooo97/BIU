@@ -22,6 +22,17 @@ export type RecentPageRow = {
   record: Record<string, unknown>
 }
 
+export type RecentDataRow = {
+  id: string
+  collection: string
+  collectionLabel: string
+  title: string
+  emoji?: string
+  banner?: RecentCardBanner
+  updatedAt: number
+  record: Record<string, unknown>
+}
+
 export type RecentViewRow = {
   id: string
   title: string
@@ -45,6 +56,18 @@ export type RecentVisitedCard =
   | {
       key: string
       kind: 'page'
+      id: string
+      title: string
+      emoji?: string
+      banner?: RecentCardBanner
+      updatedAt: number
+      record: Record<string, unknown>
+    }
+  | {
+      key: string
+      kind: 'record'
+      collection: string
+      collectionLabel: string
       id: string
       title: string
       emoji?: string
@@ -128,6 +151,7 @@ export type StarredRecordMeta = {
 }
 
 export type HomeFeedSnapshot = {
+  recentData?: RecentDataRow[]
   recentPages?: RecentPageRow[]
   recentViews?: RecentViewRow[]
   recentNotices?: RecentNoticeRow[]

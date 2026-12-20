@@ -50,9 +50,15 @@ export async function listDataOverviewNow(
   }
   const tableFilter = normalizeCollectionPath(String(liveFilter?.tablePath ?? ''))
   const tableNameFilter = String(liveFilter?.table ?? '').trim()
+  const excludedTables = new Set(
+    (Array.isArray(liveFilter?.$excludeTables) ? liveFilter.$excludeTables : [])
+      .map((item) => normalizeCollectionPath(String(item ?? '')))
+      .filter((item) => Boolean(item && item !== '/')),
+  )
   if (liveFilter) {
     delete liveFilter.tablePath
     delete liveFilter.table
+    delete liveFilter.$excludeTables
     if (liveFilter.$tree && typeof liveFilter.$tree === 'object') {
       const hasRules = (node: unknown): boolean => {
         if (!node || typeof node !== 'object' || Array.isArray(node)) return false
@@ -99,6 +105,7 @@ export async function listDataOverviewNow(
   const overviewTagId = overviewTagFilter ? ((await host.tags.getAsync(overviewTagFilter))?.id ?? overviewTagFilter) : undefined
   const candidateSources = host.collectionsList().filter((source) => {
     if (!isDataOverviewSource(source.path)) return false
+    if (excludedTables.size > 0 && excludedTables.has(normalizeCollectionPath(source.path))) return false
     if (tableFilter && tableFilter !== '/' && source.path !== tableFilter) return false
     if (tableNameFilter) {
       const title = String(source.view?.title ?? source.label ?? source.id).trim() || source.path

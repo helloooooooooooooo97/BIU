@@ -834,7 +834,7 @@ export const enUS: Record<string, string> = {
   'workbench.home.widgets.openLibrary': 'Open Widget Library',
   'workbench.home.widgets.activeAgentsTitle': 'Active Agents',
   'workbench.home.widgets.noAgents': 'No recent agents yet',
-  'workbench.home.widgets.descRecent': 'Horizontal strip of recently updated pages',
+  'workbench.home.widgets.descRecent': 'Horizontal strip of recently updated records',
   'workbench.home.widgets.descFavorites': 'Starred records, views, and pinned agents in this workspace',
   'workbench.home.widgets.descQuickAccess': 'Grouped directory shortcuts across core, shared, and system',
   'workbench.home.widgets.descRecentPages': 'Quickly open or create recently edited pages',

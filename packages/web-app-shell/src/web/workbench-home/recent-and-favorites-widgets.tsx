@@ -1,11 +1,18 @@
 import { memo } from 'react'
 import { useI18n } from '@biu/public-i18n/react'
 import {
+  BellIcon,
+  ChatBubbleLeftEllipsisIcon,
   ClockIcon,
+  CpuChipIcon,
+  CubeIcon,
   DocumentTextIcon,
   PlusIcon,
+  PuzzlePieceIcon,
+  SparklesIcon,
   StarIcon,
   TableCellsIcon,
+  TagIcon,
 } from '@heroicons/react/16/solid'
 import { RecordIconView } from '@biu/biu-ui'
 import { formatRelativeTime } from '@biu/biu-ui/time-format'
@@ -13,6 +20,29 @@ import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { COLLECTION_STAR_VIEW_ID } from '../workbench-nav-rail.tsx'
 import { RecentCardCover } from './visual-layers.tsx'
 import type { FavoriteCard, RecentVisitedCard } from './types.ts'
+
+function renderRecentRecordFallbackIcon(collection: string) {
+  switch (collection) {
+    case '/pages':
+      return <DocumentTextIcon className="size-4 shrink-0" />
+    case '/tags':
+      return <TagIcon className="size-4 shrink-0" />
+    case '/plugins':
+      return <PuzzlePieceIcon className="size-4 shrink-0" />
+    case '/skills':
+      return <SparklesIcon className="size-4 shrink-0" />
+    case '/mcp':
+      return <CpuChipIcon className="size-4 shrink-0" />
+    case '/notices':
+      return <BellIcon className="size-4 shrink-0" />
+    case '/comments':
+      return <ChatBubbleLeftEllipsisIcon className="size-4 shrink-0" />
+    case '/editor-blocks':
+      return <CubeIcon className="size-4 shrink-0" />
+    default:
+      return <TableCellsIcon className="size-4 shrink-0" />
+  }
+}
 
 export const RecentlyVisitedWidget = memo(function RecentlyVisitedWidget({
   recentVisited,
@@ -51,16 +81,20 @@ export const RecentlyVisitedWidget = memo(function RecentlyVisitedWidget({
           const kindLabel =
             card.kind === 'page'
               ? t('search.scope.page')
-              : card.kind === 'view'
-                ? t('search.scope.view')
-                : t('search.scope.session')
+              : card.kind === 'record'
+                ? card.collectionLabel
+                : card.kind === 'view'
+                  ? t('search.scope.view')
+                  : t('search.scope.session')
           const timeText = card.updatedAt && locale ? formatRelativeTime(card.updatedAt) : ''
           const starred =
             card.kind === 'page'
               ? starredRecordKeys.has(`/pages\0${card.id}`)
-              : card.kind === 'view'
-                ? starredViewKeys.has(`${card.tablePath}\0${card.viewId}`)
-                : pinnedAgentSet.has(card.id) || starredRecordKeys.has(`/agents\0${card.id}`)
+              : card.kind === 'record'
+                ? starredRecordKeys.has(`${card.collection}\0${card.id}`)
+                : card.kind === 'view'
+                  ? starredViewKeys.has(`${card.tablePath}\0${card.viewId}`)
+                  : pinnedAgentSet.has(card.id) || starredRecordKeys.has(`/agents\0${card.id}`)
           return (
             <div
               key={card.key}
@@ -68,6 +102,13 @@ export const RecentlyVisitedWidget = memo(function RecentlyVisitedWidget({
               tabIndex={0}
               className="workbench-home-recent-card workbench-home-fav-card"
               data-testid={`workbench-home-recent-${card.kind}-${card.id}`}
+              data-collection={
+                card.kind === 'page'
+                  ? '/pages'
+                  : card.kind === 'record'
+                    ? card.collection
+                    : undefined
+              }
               onClick={() => onOpenCard(card)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' || event.key === ' ') {
@@ -97,11 +138,11 @@ export const RecentlyVisitedWidget = memo(function RecentlyVisitedWidget({
               </button>
               <div className="workbench-home-recent-body">
                 <span className="workbench-home-recent-icon" aria-hidden>
-                  {card.kind === 'page' ? (
+                  {card.kind === 'page' || card.kind === 'record' ? (
                     card.emoji ? (
                       <RecordIconView value={card.emoji} className="workbench-home-recent-emoji" />
                     ) : (
-                      <DocumentTextIcon className="size-4 shrink-0" />
+                      renderRecentRecordFallbackIcon(card.kind === 'page' ? '/pages' : card.collection)
                     )
                   ) : card.kind === 'view' ? (
                     <TableCellsIcon className="size-4 shrink-0" />

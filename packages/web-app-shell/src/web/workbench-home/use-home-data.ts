@@ -25,6 +25,7 @@ import type {
   FavoriteCard,
   OfferGroup,
   RecentCardBanner,
+  RecentDataRow,
   RecentNoticeRow,
   RecentPageRow,
   RecentViewRow,
@@ -56,6 +57,7 @@ export function useHomeData({
   const { t, locale } = useI18n('shell')
   const creatingPageRef = useRef(false)
   const [creatingPage, setCreatingPage] = useState(false)
+  const [recentData, setRecentData] = useState<RecentDataRow[]>([])
   const [recentPages, setRecentPages] = useState<RecentPageRow[]>([])
   const [recentViews, setRecentViews] = useState<RecentViewRow[]>([])
   const [recentNotices, setRecentNotices] = useState<RecentNoticeRow[]>([])
@@ -91,6 +93,7 @@ export function useHomeData({
     void fetchHomeFeedSnapshot(ac.signal).then((snap) => {
       if (!snap || ac.signal.aborted) return
       startTransition(() => {
+        if (snap.recentData) setRecentData(snap.recentData)
         if (snap.recentPages) setRecentPages(snap.recentPages)
         if (snap.recentViews) setRecentViews(snap.recentViews)
         if (snap.recentNotices) setRecentNotices(snap.recentNotices)
@@ -359,13 +362,16 @@ export function useHomeData({
 
   const handleToggleRecentCardStar = useCallback(
     (card: RecentVisitedCard) => {
-      if (card.kind === 'page') {
-        const exists = starredRecords.some((item) => item.path === '/pages' && item.recordId === card.id)
+      if (card.kind === 'page' || card.kind === 'record') {
+        const collectionPath = card.kind === 'page' ? '/pages' : card.collection
+        const exists = starredRecords.some(
+          (item) => item.path === collectionPath && item.recordId === card.id,
+        )
         const next = exists
-          ? starredRecords.filter((item) => item.path !== '/pages' || item.recordId !== card.id)
+          ? starredRecords.filter((item) => item.path !== collectionPath || item.recordId !== card.id)
           : [
               {
-                path: '/pages',
+                path: collectionPath,
                 recordId: card.id,
                 label: card.title,
                 ...(card.emoji ? { emoji: card.emoji } : {}),
@@ -424,22 +430,63 @@ export function useHomeData({
     [pinnedAgents, starredRecords, starredViews],
   )
 
-  // 最近改动只收页面：不再混入视图与代理会话。
+  // 最近更新收录全空间记录（排除 agent / member / channel 等集合）；当 /data 不可用时回退到页面列表。
   const recentVisited = useMemo<RecentVisitedCard[]>(() => {
-    const cards: RecentVisitedCard[] = recentPages.map((page) => ({
-      key: `page:${page.id}`,
-      kind: 'page' as const,
-      id: page.id,
-      title: page.title === '未命名页面' ? t('workbench.home.unnamedPage') : page.title,
-      emoji: page.emoji,
-      banner: page.banner,
-      updatedAt: page.updatedAt,
-      record: page.record,
-    }))
+    const cards: RecentVisitedCard[] = []
+    const seen = new Set<string>()
+    if (recentData.length > 0) {
+      for (const row of recentData) {
+        const dedupeKey = `${row.collection}\0${row.id}`
+        if (seen.has(dedupeKey)) continue
+        seen.add(dedupeKey)
+        if (row.collection === '/pages') {
+          cards.push({
+            key: `page:${row.id}`,
+            kind: 'page',
+            id: row.id,
+            title: row.title === '未命名页面' ? t('workbench.home.unnamedPage') : row.title,
+            emoji: row.emoji,
+            banner: row.banner,
+            updatedAt: row.updatedAt,
+            record: row.record,
+          })
+          continue
+        }
+        cards.push({
+          key: `record:${row.collection}:${row.id}`,
+          kind: 'record',
+          collection: row.collection,
+          collectionLabel:
+            collectionLabelByPath.get(row.collection) ||
+            row.collectionLabel ||
+            row.collection.replace(/^\/+/, '') ||
+            t('workbench.home.recordFallback'),
+          id: row.id,
+          title: row.title === '未命名' ? t('workbench.home.unnamed') : row.title,
+          emoji: row.emoji,
+          banner: row.banner,
+          updatedAt: row.updatedAt,
+          record: row.record,
+        })
+      }
+    } else {
+      for (const page of recentPages) {
+        cards.push({
+          key: `page:${page.id}`,
+          kind: 'page',
+          id: page.id,
+          title: page.title === '未命名页面' ? t('workbench.home.unnamedPage') : page.title,
+          emoji: page.emoji,
+          banner: page.banner,
+          updatedAt: page.updatedAt,
+          record: page.record,
+        })
+      }
+    }
     return cards
       .sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
       .slice(0, 12)
-  }, [recentPages, t])
+  }, [collectionLabelByPath, recentData, recentPages, t])
 
   const handleOpenDirectoryClick = useCallback(
     (event: MouseEvent) => {
@@ -507,6 +554,10 @@ export function useHomeData({
   const handleOpenRecentCard = useCallback((card: RecentVisitedCard) => {
     if (card.kind === 'page') {
       emitAppEvent('biu:inspector-reveal', { collection: '/pages', recordId: card.id, unique: true })
+      return
+    }
+    if (card.kind === 'record') {
+      emitAppEvent('biu:inspector-reveal', { collection: card.collection, recordId: card.id, unique: true })
       return
     }
     if (card.kind === 'view') {
