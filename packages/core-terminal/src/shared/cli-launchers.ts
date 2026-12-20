@@ -116,6 +116,36 @@ function escapeShellDoubleQuoted(value: string): string {
   return value.replace(/(["\\$`])/g, '\\$1')
 }
 
+export type TerminalShellKind = 'posix' | 'powershell' | 'cmd'
+
+export function detectTerminalShellKind(
+  shell?: string | null,
+  platform: NodeJS.Platform = process.platform,
+): TerminalShellKind {
+  const raw = String(shell ?? '').trim().toLowerCase()
+  const base = raw.split(/[\\/]/).pop() ?? ''
+  if (base === 'cmd' || base === 'cmd.exe') return 'cmd'
+  if (base === 'powershell' || base === 'powershell.exe' || base === 'pwsh' || base === 'pwsh.exe') {
+    return 'powershell'
+  }
+  if (base === 'sh' || base === 'bash' || base === 'bash.exe' || base === 'zsh' || base === 'fish') {
+    return 'posix'
+  }
+  if (platform === 'win32') {
+    const comspec = (typeof process !== 'undefined' ? process.env?.COMSPEC : undefined)?.trim().toLowerCase() ?? ''
+    const comspecBase = comspec.split(/[\\/]/).pop() ?? ''
+    if (comspecBase === 'powershell.exe' || comspecBase === 'pwsh.exe') return 'powershell'
+    return 'cmd'
+  }
+  return 'posix'
+}
+
+function escapeDoubleQuotedForShell(value: string, shellKind: TerminalShellKind): string {
+  if (shellKind === 'cmd') return value.replace(/"/g, '""')
+  if (shellKind === 'powershell') return value.replace(/(["`$])/g, '`$1')
+  return escapeShellDoubleQuoted(value)
+}
+
 export function supportsInteractiveHandoffPrompt(cliId?: string | null, command?: string | null): boolean {
   const trimmed = String(command ?? '').trim()
   if (!trimmed) return false
@@ -144,12 +174,28 @@ export function buildInteractiveHandoffPromptText(handoffText: string): string {
   ].join('\n\n')
 }
 
-function shellFileReadArg(filePath: string, platform: NodeJS.Platform = process.platform): string {
-  const escaped = escapeShellDoubleQuoted(filePath)
-  if (platform === 'win32') {
-    return `"$(Get-Content -Raw "${escaped}")"`
+export interface ShellFileReadArgOptions {
+  platform?: NodeJS.Platform
+  shell?: string | null
+}
+
+/**
+ * Returns a shell-appropriate inline command-substitution argument that reads `filePath`,
+ * or `null` when the target shell (`cmd.exe`) does not support safe multi-line inline file substitution.
+ */
+export function shellFileReadArg(
+  filePath: string,
+  opts?: NodeJS.Platform | ShellFileReadArgOptions,
+): string | null {
+  const platform = typeof opts === 'string' ? opts : (opts?.platform ?? process.platform)
+  const shell = typeof opts === 'string' ? undefined : opts?.shell
+  const shellKind = detectTerminalShellKind(shell, platform)
+  if (shellKind === 'cmd') return null
+  if (shellKind === 'powershell') {
+    const escaped = filePath.replace(/'/g, "''")
+    return `"$(Get-Content -Raw '${escaped}')"`
   }
-  return `"$(cat "${escaped}")"`
+  return `"$(cat "${escapeShellDoubleQuoted(filePath)}")"`
 }
 
 export function isSafeCliSessionId(id?: string | null): boolean {
@@ -160,9 +206,15 @@ export function isSafeCliSessionId(id?: string | null): boolean {
 export interface AugmentCliCommandWithResumeOptions {
   remoteSessionId?: string | null
   handoffFilePath?: string | null
+  shell?: string | null
+  platform?: NodeJS.Platform
 }
 
-export function augmentClaudeCommandWithMcpConfig(command: string, configPath?: string | null): string {
+export function augmentClaudeCommandWithMcpConfig(
+  command: string,
+  configPath?: string | null,
+  opts?: ShellFileReadArgOptions,
+): string {
   const trimmed = command.trim()
   const path = String(configPath ?? '').trim()
   if (!trimmed || !path || !isInteractiveClaudeCommand(trimmed)) {
@@ -171,7 +223,8 @@ export function augmentClaudeCommandWithMcpConfig(command: string, configPath?: 
   if (/(?:^|\s)--mcp-config(?:=|\s|$)/.test(trimmed)) {
     return trimmed
   }
-  const escapedPath = escapeShellDoubleQuoted(path)
+  const shellKind = detectTerminalShellKind(opts?.shell, opts?.platform ?? process.platform)
+  const escapedPath = escapeDoubleQuotedForShell(path, shellKind)
   return `${trimmed} --mcp-config "${escapedPath}"`
 }
 
@@ -187,14 +240,16 @@ export function augmentCliCommandWithResume(
   const rawRemoteId = String(opts?.remoteSessionId ?? '').trim()
   const safeRemoteId = isSafeCliSessionId(rawRemoteId) ? rawRemoteId : ''
   const handoffPath = String(opts?.handoffFilePath ?? '').trim()
+  const shellOpts: ShellFileReadArgOptions = { shell: opts?.shell, platform: opts?.platform }
+  const shellKind = detectTerminalShellKind(opts?.shell, opts?.platform ?? process.platform)
 
   if (isClaudeCliId(normalizedCliId) && isInteractiveClaudeCommand(trimmed)) {
     let result = trimmed
     if (safeRemoteId && !RESUME_FLAG_RE.test(result)) {
-      result = `${result} --resume "${escapeShellDoubleQuoted(safeRemoteId)}"`
+      result = `${result} --resume "${escapeDoubleQuotedForShell(safeRemoteId, shellKind)}"`
     }
     if (handoffPath && !APPEND_SYSTEM_PROMPT_FILE_FLAG_RE.test(result)) {
-      result = `${result} --append-system-prompt-file "${escapeShellDoubleQuoted(handoffPath)}"`
+      result = `${result} --append-system-prompt-file "${escapeDoubleQuotedForShell(handoffPath, shellKind)}"`
     }
     return result
   }
@@ -202,10 +257,11 @@ export function augmentCliCommandWithResume(
   if (normalizedCliId === 'agy' && AGY_INTERACTIVE_RE.test(trimmed)) {
     let result = trimmed
     if (safeRemoteId && !AGY_RESUME_FLAG_RE.test(result)) {
-      result = `${result} --resume "${escapeShellDoubleQuoted(safeRemoteId)}"`
+      result = `${result} --resume "${escapeDoubleQuotedForShell(safeRemoteId, shellKind)}"`
     }
     if (handoffPath && !INTERACTIVE_PROMPT_FLAG_RE.test(result)) {
-      result = `${result} -i ${shellFileReadArg(handoffPath)}`
+      const fileArg = shellFileReadArg(handoffPath, shellOpts)
+      if (fileArg) result = `${result} -i ${fileArg}`
     }
     return result
   }
@@ -217,10 +273,11 @@ export function augmentCliCommandWithResume(
   ) {
     let result = trimmed
     if (safeRemoteId && !RESUME_FLAG_RE.test(result)) {
-      result = `${result} --resume "${escapeShellDoubleQuoted(safeRemoteId)}"`
+      result = `${result} --resume "${escapeDoubleQuotedForShell(safeRemoteId, shellKind)}"`
     }
     if (handoffPath && !INTERACTIVE_PROMPT_FLAG_RE.test(result)) {
-      result = `${result} -i ${shellFileReadArg(handoffPath)}`
+      const fileArg = shellFileReadArg(handoffPath, shellOpts)
+      if (fileArg) result = `${result} -i ${fileArg}`
     }
     return result
   }
@@ -228,24 +285,25 @@ export function augmentCliCommandWithResume(
   if (normalizedCliId === 'codex' && CODEX_INTERACTIVE_RE.test(trimmed)) {
     let result = trimmed
     if (safeRemoteId && !/\bresume\b/.test(result)) {
-      result = result.replace(/^codex(?=\s|$)/, `codex resume "${escapeShellDoubleQuoted(safeRemoteId)}"`)
+      result = result.replace(/^codex(?=\s|$)/, `codex resume "${escapeDoubleQuotedForShell(safeRemoteId, shellKind)}"`)
     }
     if (handoffPath && !/\$\(cat\s/.test(result) && !/\$\(Get-Content\s/.test(result)) {
-      result = `${result} ${shellFileReadArg(handoffPath)}`
+      const fileArg = shellFileReadArg(handoffPath, shellOpts)
+      if (fileArg) result = `${result} ${fileArg}`
     }
     return result
   }
 
   if (normalizedCliId === 'cursor' && CURSOR_INTERACTIVE_RE.test(trimmed)) {
     if (safeRemoteId && !RESUME_FLAG_RE.test(trimmed)) {
-      return `${trimmed} --resume "${escapeShellDoubleQuoted(safeRemoteId)}"`
+      return `${trimmed} --resume "${escapeDoubleQuotedForShell(safeRemoteId, shellKind)}"`
     }
     return trimmed
   }
 
   if (normalizedCliId === 'opencode' && OPENCODE_INTERACTIVE_RE.test(trimmed)) {
     if (safeRemoteId && !OPENCODE_SESSION_FLAG_RE.test(trimmed)) {
-      return `${trimmed} --session "${escapeShellDoubleQuoted(safeRemoteId)}"`
+      return `${trimmed} --session "${escapeDoubleQuotedForShell(safeRemoteId, shellKind)}"`
     }
     return trimmed
   }

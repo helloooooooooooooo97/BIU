@@ -5,6 +5,7 @@ import { runWithFinally } from '@biu/web-client/async-utils'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import {
   BoltIcon,
+  ClipboardDocumentListIcon,
   CommandLineIcon,
   ExclamationCircleIcon,
   CircleStackIcon,
@@ -29,10 +30,11 @@ import { getChatConfig } from './chat-config.ts'
 import { useT } from '@biu/public-i18n/react'
 import { CHAT_I18N_NS } from './locales/index.ts'
 
-type AgentMode = 'minimal' | 'file' | 'standard'
+type AgentMode = 'minimal' | 'file' | 'plan' | 'standard'
+type DockAgentScopeMode = 'minimal' | 'file' | 'standard'
 
 function parseAgentMode(value: unknown): AgentMode {
-  if (value === 'minimal' || value === 'file') return value
+  if (value === 'minimal' || value === 'file' || value === 'plan') return value
   return 'standard'
 }
 
@@ -40,6 +42,7 @@ function parseAgentMode(value: unknown): AgentMode {
 function DockIconMenu<T extends string>({
   label,
   value,
+  fallbackCurrent,
   options,
   disabled,
   align = 'start',
@@ -49,7 +52,8 @@ function DockIconMenu<T extends string>({
   onSelect,
 }: {
   label: string
-  value: T
+  value: string
+  fallbackCurrent?: { label: string; labelKey?: string; icon: ReactNode }
   options: { id: T; label: string; labelKey?: string; icon: ReactNode; hint?: string }[]
   disabled?: boolean
   align?: 'start' | 'end'
@@ -61,7 +65,7 @@ function DockIconMenu<T extends string>({
   const t = useT(CHAT_I18N_NS)
   const resolveLabel = (opt: { label: string; labelKey?: string }) =>
     opt.labelKey ? t(opt.labelKey, undefined, { fallback: opt.label }) : opt.label
-  const current = options.find((item) => item.id === value) ?? options[0]!
+  const current = options.find((item) => item.id === value) ?? fallbackCurrent ?? options[0]!
   const menuAria = t('dock.menuAria', { label, current: resolveLabel(current) })
   return (
     <div className={`dock-icon-wrap${align === 'end' ? ' is-end' : ''}`} ref={wrapRef}>
@@ -293,9 +297,17 @@ export function ApprovalsRail(props: SlotProps) {
               <ChatBubbleLeftRightIcon className="size-4" aria-hidden />
             </button>
           ) : null}
-          <DockIconMenu
+          <DockIconMenu<DockAgentScopeMode>
             label={t('agentMode.label')}
             value={agentMode}
+            fallbackCurrent={
+              agentMode === 'plan'
+                ? {
+                    label: t('agentMode.plan'),
+                    icon: <ClipboardDocumentListIcon className="size-4" aria-hidden />,
+                  }
+                : undefined
+            }
             disabled={modeBusy}
             align="end"
             open={agentMenuOpen}

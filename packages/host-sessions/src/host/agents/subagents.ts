@@ -24,6 +24,10 @@ export interface SubagentsConfig {
   maxPerParent?: number
   /** 全局并发运行子 agent 上限（默认读 `BIU_SUBAGENT_MAX_GLOBAL` 或 16）。 */
   maxGlobal?: number
+  /** 空闲 keepAlive 子 agent 句柄回收 TTL（毫秒，默认 30 分钟）。 */
+  keepAliveIdleTtlMs?: number
+  /** 内存中保留的子 agent 记录上限（默认 256）。 */
+  maxTracked?: number
 }
 
 export type SubagentRole = 'general' | 'explore' | 'plan' | 'verify'
@@ -34,6 +38,8 @@ const SUBAGENT_ROLES: readonly SubagentRole[] = ['general', 'explore', 'plan', '
 const READ_ONLY_ROLES: ReadonlySet<SubagentRole> = new Set(['explore', 'plan'])
 const MAX_SUMMARY_CHARS = 2000
 const MAX_TRACKED_SUBAGENTS = 256
+export const DEFAULT_KEEPALIVE_IDLE_TTL_MS = 30 * 60_000
+const SUBAGENT_SWEEP_INTERVAL_MS = 5 * 60_000
 
 export function parseSubagentRole(value: unknown): SubagentRole {
   if (typeof value === 'string' && (SUBAGENT_ROLES as readonly string[]).includes(value)) {
@@ -101,6 +107,8 @@ interface ManagedSubagent extends SubagentInfo {
   slotHeld: boolean
   /** 每次发起回合自增；过期回合（已 kill / 被新回合取代）的收尾不再改写状态。 */
   runId: number
+  /** 运行中收到但尚未交给 handle.steer（例如句柄正在创建或回合刚结束的微任务窗口）的后续消息。 */
+  pendingPrompts: string[]
   detachParent?: () => void
 }
 
@@ -116,18 +124,82 @@ export class SubagentsService extends Service {
   private activeGlobal = 0
   private activeByParent = new Map<string, number>()
   private managed = new Map<string, ManagedSubagent>()
+  private pruning = false
 
   constructor(
     ctx: Context,
     private readonly config: SubagentsConfig = {},
   ) {
     super(ctx, 'subagents')
-    ctx.effect(() => () => this.disposeAll(), 'subagents.cascade-dispose')
+    ctx.effect(() => {
+      const offDisposed = ctx.on('agent/disposed', ({ agentId }) => {
+        this.disposeByParent(agentId)
+      })
+      const sessionsSvc = ctx.sessions
+      const hadOwnDelete = Boolean(sessionsSvc && Object.prototype.hasOwnProperty.call(sessionsSvc, 'delete'))
+      const prevDelete = sessionsSvc?.delete
+      let restoreDelete: (() => void) | undefined
+      if (sessionsSvc && typeof prevDelete === 'function') {
+        const wrappedDelete: typeof sessionsSvc.delete = (id: string) => {
+          const self = this.managed.get(id)
+          if (self && (self.status === 'running' || self.handle)) {
+            this.killRecord(self)
+          }
+          this.disposeByParent(id)
+          return prevDelete.call(sessionsSvc, id)
+        }
+        sessionsSvc.delete = wrappedDelete
+        restoreDelete = () => {
+          if (sessionsSvc.delete === wrappedDelete) {
+            if (hadOwnDelete) sessionsSvc.delete = prevDelete
+            else delete (sessionsSvc as { delete?: unknown }).delete
+          }
+        }
+      }
+      const timer = setInterval(() => {
+        this.prune()
+      }, SUBAGENT_SWEEP_INTERVAL_MS)
+      timer.unref?.()
+      return () => {
+        clearInterval(timer)
+        offDisposed()
+        restoreDelete?.()
+        this.disposeAll()
+      }
+    }, 'subagents.cascade-dispose')
+  }
+
+  private resolveKeepAliveIdleTtlMs(): number {
+    const raw = this.config.keepAliveIdleTtlMs
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_KEEPALIVE_IDLE_TTL_MS
+  }
+
+  private resolveMaxTracked(): number {
+    return resolvePositiveLimit(this.config.maxTracked, MAX_TRACKED_SUBAGENTS, MAX_TRACKED_SUBAGENTS)
   }
 
   /** 当前占用并发槽位（正在跑回合）的子 agent 数。 */
   activeCount(): number {
     return this.activeGlobal
+  }
+
+  /** 级联停止并销毁指定父代理名下所有子代理（运行中或 keepAlive 空闲句柄）。 */
+  disposeByParent(parentAgentId: string, visited = new Set<string>()): number {
+    const key = String(parentAgentId ?? '').trim()
+    if (!key || visited.has(key)) return 0
+    visited.add(key)
+    let count = 0
+    for (const rec of [...this.managed.values()]) {
+      if (rec.parentAgentId !== key) continue
+      if (rec.status === 'running' || rec.handle) {
+        this.killRecord(rec)
+        count += 1
+      }
+      if (rec.agentId) {
+        count += this.disposeByParent(rec.agentId, visited)
+      }
+    }
+    return count
   }
 
   private acquireSlot(parentKey: string): void {
@@ -167,12 +239,63 @@ export class SubagentsService extends Service {
     this.releaseSlotFor(rec.parentAgentId)
   }
 
-  private prune(): void {
-    if (this.managed.size <= MAX_TRACKED_SUBAGENTS) return
-    for (const [id, rec] of this.managed) {
-      if (this.managed.size <= MAX_TRACKED_SUBAGENTS) break
-      if (rec.status === 'running' || rec.handle) continue
-      this.managed.delete(id)
+  /**
+   * 回收超长空闲的 keepAlive 子代理句柄，并在超出跟踪上限时按最久未活跃淘汰非运行中记录。
+   * 返回本次释放句柄或移除记录的总数。
+   */
+  prune(now = Date.now(), idleTtlMs = this.resolveKeepAliveIdleTtlMs()): number {
+    if (this.pruning) return 0
+    this.pruning = true
+    let evicted = 0
+    try {
+      // 1) 释放超过 idleTtlMs 的空闲 keepAlive 句柄（保留落盘会话，仍可通过 subagent_send 恢复）
+      for (const rec of [...this.managed.values()]) {
+        if (rec.status !== 'idle' || !rec.handle) continue
+        const idleSince = rec.finishedAt ?? rec.updatedAt
+        if (now - idleSince >= idleTtlMs) {
+          rec.detachParent?.()
+          rec.detachParent = undefined
+          const handle = rec.handle
+          rec.handle = undefined
+          rec.status = 'completed'
+          handle.dispose()
+          evicted += 1
+        }
+      }
+
+      const maxTracked = this.resolveMaxTracked()
+      if (this.managed.size <= maxTracked) return evicted
+
+      // 2) 超上限时先淘汰最老的无句柄终态记录
+      const withoutHandle = [...this.managed.entries()]
+        .filter(([, rec]) => rec.status !== 'running' && !rec.handle)
+        .sort((a, b) => (a[1].finishedAt ?? a[1].updatedAt) - (b[1].finishedAt ?? b[1].updatedAt))
+      for (const [id] of withoutHandle) {
+        if (this.managed.size <= maxTracked) break
+        this.managed.delete(id)
+        evicted += 1
+      }
+
+      if (this.managed.size <= maxTracked) return evicted
+
+      // 3) 仍超上限时按 LRU 淘汰最老的空闲 keepAlive 记录并销毁其句柄（绝不淘汰 running）
+      const idleWithHandle = [...this.managed.entries()]
+        .filter(([, rec]) => rec.status === 'idle' && Boolean(rec.handle))
+        .sort((a, b) => (a[1].finishedAt ?? a[1].updatedAt) - (b[1].finishedAt ?? b[1].updatedAt))
+      for (const [id, rec] of idleWithHandle) {
+        if (this.managed.size <= maxTracked) break
+        rec.detachParent?.()
+        rec.detachParent = undefined
+        const handle = rec.handle
+        rec.handle = undefined
+        rec.status = 'completed'
+        this.managed.delete(id)
+        handle?.dispose()
+        evicted += 1
+      }
+      return evicted
+    } finally {
+      this.pruning = false
     }
   }
 
@@ -249,19 +372,40 @@ export class SubagentsService extends Service {
     const handle = rec.handle
     if (!handle) throw new Error(`subagent ${rec.agentId} has no live handle`)
     try {
-      const turn = await subagentDepthStorage.run(rec.depth, () => handle.send(prompt))
-      if (rec.runId !== runId || this.statusOf(rec) === 'killed') {
-        throw new Error('cancelled')
+      let currentPrompt = prompt
+      let lastTurn: AgentTurn = { text: '', steps: [] }
+      let totalSteps: AgentTurn['steps'] = []
+      while (true) {
+        let turn = await subagentDepthStorage.run(rec.depth, () => handle.send(currentPrompt))
+        if (rec.runId !== runId || this.statusOf(rec) === 'killed' || rec.abort.signal.aborted) {
+          throw new Error('cancelled')
+        }
+        // ACP 引擎上 steer 会触发内部 flush 并启动纠偏回合：在释放槽位 / teardown 前等待其完成。
+        if (this.ctx.agents?.isBusy?.(rec.agentId) && typeof this.ctx.agents.waitIdle === 'function') {
+          const steeredTurn = await this.ctx.agents.waitIdle(rec.agentId)
+          if (rec.runId !== runId || this.statusOf(rec) === 'killed' || rec.abort.signal.aborted) {
+            throw new Error('cancelled')
+          }
+          if (steeredTurn) turn = steeredTurn
+        }
+        totalSteps = totalSteps.length ? [...totalSteps, ...turn.steps] : [...turn.steps]
+        lastTurn = { ...turn, steps: totalSteps }
+        rec.turns += 1
+        rec.steps += turn.steps.length
+        rec.lastResult = clip(turn.text)
+        rec.updatedAt = Date.now()
+        const queuedNext = rec.pendingPrompts.shift()
+        if (queuedNext !== undefined) {
+          currentPrompt = queuedNext
+          continue
+        }
+        break
       }
-      if (rec.abort.signal.aborted) throw new Error('cancelled')
-      rec.turns += 1
-      rec.steps += turn.steps.length
-      rec.lastResult = clip(turn.text)
       rec.status = rec.keepAlive ? 'idle' : 'completed'
       rec.finishedAt = rec.updatedAt = Date.now()
       this.finishTurn(rec, runId)
       if (notifyParent) this.notifyParent(rec)
-      return turn
+      return lastTurn
     } catch (error) {
       if (rec.runId === runId && this.statusOf(rec) !== 'killed') {
         const cancelled = isCancelError(error)
@@ -275,16 +419,20 @@ export class SubagentsService extends Service {
     }
   }
 
-  /** 回合正常结束：释放槽位；非 keepAlive 则立即销毁句柄。 */
+  /** 回合正常结束：释放槽位与父回合信号监听；非 keepAlive 则立即销毁句柄。 */
   private finishTurn(rec: ManagedSubagent, runId: number): void {
     if (rec.runId !== runId) return
     this.releaseSlot(rec)
+    rec.detachParent?.()
+    rec.detachParent = undefined
     if (!rec.keepAlive) this.teardown(rec)
+    else this.prune()
   }
 
   /** 释放句柄 / 槽位 / 父信号监听，但保留记录供 list/status 查看。 */
   private teardown(rec: ManagedSubagent): void {
     this.releaseSlot(rec)
+    rec.pendingPrompts.length = 0
     rec.detachParent?.()
     rec.detachParent = undefined
     const handle = rec.handle
@@ -346,6 +494,7 @@ export class SubagentsService extends Service {
       depth: nextDepth,
       slotHeld: true,
       runId: 0,
+      pendingPrompts: [],
     }
 
     const onAbort = () => {
@@ -362,8 +511,9 @@ export class SubagentsService extends Service {
         ? await this.ctx.sessions.fork(forkFrom)
         : await this.ctx.sessions.create()
       rec.agentId = child.id
-      if (opts.signal?.aborted) throw new Error('cancelled')
+      if (opts.signal?.aborted || this.statusOf(rec) === 'killed') throw new Error('cancelled')
       await this.configureChild(child.id, role, rec.model)
+      if (opts.signal?.aborted || this.statusOf(rec) === 'killed') throw new Error('cancelled')
       rec.handle = await this.ctx.agents.create(child.id)
       if (opts.signal?.aborted || this.statusOf(rec) === 'killed') {
         rec.handle.cancel()
@@ -377,6 +527,10 @@ export class SubagentsService extends Service {
     }
 
     if (background) {
+      // background 子代理拥有独立生命周期（仅受 subagent_kill / 父代理销毁 / 父会话删除控制），
+      // 绝不绑定父会话单回合的 opts.signal（否则父 flush 或单回合取消会误杀后台任务）。
+      rec.detachParent?.()
+      rec.detachParent = undefined
       void this.runTurn(rec, opts.prompt, true).catch(() => undefined)
       return { agentId: rec.agentId, status: 'running', role, inherited: rec.inherited }
     }
@@ -393,6 +547,8 @@ export class SubagentsService extends Service {
         status: rec.status,
       }
     } finally {
+      rec.detachParent?.()
+      rec.detachParent = undefined
       if (!rec.keepAlive || this.statusOf(rec) === 'failed' || this.statusOf(rec) === 'killed') this.teardown(rec)
     }
   }
@@ -407,30 +563,78 @@ export class SubagentsService extends Service {
     if (rec.status === 'killed') throw new Error(`subagent ${rec.agentId} was killed`)
     if (opts.signal?.aborted) throw new Error('cancelled')
 
-    if (rec.status === 'running' && rec.handle) {
-      // 正在跑：并入它的 inbox，下一步纠偏，不占新槽位。
-      await rec.handle.send(prompt, { wait: false, sender: { type: 'agent', agentId: rec.parentAgentId || rec.agentId } })
+    if (rec.status === 'running') {
+      // 正在跑：走真·步间 steer（不占新槽位、不绕过并发计数与递归深度上下文）；
+      // 若句柄仍在初始化或刚离开 running 进入微任务收尾窗口，则挂到 pendingPrompts 由同一 runTurn 续跑，绝不丢消息。
+      if (rec.handle && this.ctx.agents?.isBusy?.(rec.agentId) && typeof rec.handle.steer === 'function') {
+        subagentDepthStorage.run(rec.depth, () => {
+          rec.handle!.steer!(prompt, {
+            sender: { type: 'agent', agentId: rec.parentAgentId || rec.agentId },
+          })
+        })
+      } else {
+        rec.pendingPrompts.push(prompt)
+      }
       return { agentId: rec.agentId, status: 'running', role: rec.role, inherited: rec.inherited, queued: true }
     }
 
+    const prevStatus = rec.status
+    const background = Boolean(opts.background)
     this.acquireSlot(rec.parentAgentId)
     rec.slotHeld = true
-    try {
-      if (!rec.handle) rec.handle = await this.ctx.agents.create(rec.agentId)
-    } catch (error) {
-      this.releaseSlot(rec)
-      throw error
-    }
-    rec.keepAlive = rec.keepAlive || Boolean(opts.background)
-    rec.background = Boolean(opts.background)
+    rec.status = 'running'
+    rec.updatedAt = Date.now()
     rec.abort = new AbortController()
 
-    if (opts.background) {
+    const onAbort = () => {
+      rec.abort.abort()
+      this.killRecord(rec)
+    }
+    opts.signal?.addEventListener('abort', onAbort, { once: true })
+    rec.detachParent = () => opts.signal?.removeEventListener('abort', onAbort)
+
+    try {
+      if (opts.signal?.aborted || this.statusOf(rec) === 'killed') {
+        throw new Error('cancelled')
+      }
+      if (rec.handle && this.ctx.agents?.get?.(rec.agentId) !== rec.handle) {
+        rec.handle = undefined
+      }
+      if (!rec.handle) {
+        const created = await this.ctx.agents.create(rec.agentId)
+        if (opts.signal?.aborted || this.statusOf(rec) === 'killed') {
+          created.cancel()
+          created.dispose()
+          throw new Error('cancelled')
+        }
+        rec.handle = created
+      }
+      if (opts.signal?.aborted || this.statusOf(rec) === 'killed') {
+        throw new Error('cancelled')
+      }
+    } catch (error) {
+      const wasKilled = this.statusOf(rec) === 'killed' || Boolean(opts.signal?.aborted)
+      rec.detachParent?.()
+      rec.detachParent = undefined
+      if (wasKilled) {
+        this.killRecord(rec)
+      } else {
+        rec.status = prevStatus
+        this.releaseSlot(rec)
+      }
+      throw error
+    }
+
+    rec.keepAlive = rec.keepAlive || background
+    rec.background = background
+
+    if (background) {
+      rec.detachParent?.()
+      rec.detachParent = undefined
       void this.runTurn(rec, prompt, true).catch(() => undefined)
       return { agentId: rec.agentId, status: 'running', role: rec.role, inherited: rec.inherited }
     }
-    const onAbort = () => this.killRecord(rec)
-    opts.signal?.addEventListener('abort', onAbort, { once: true })
+
     try {
       const turn = await this.runTurn(rec, prompt, false)
       return {
@@ -442,7 +646,8 @@ export class SubagentsService extends Service {
         status: rec.status,
       }
     } finally {
-      opts.signal?.removeEventListener('abort', onAbort)
+      rec.detachParent?.()
+      rec.detachParent = undefined
       if (!rec.keepAlive || this.statusOf(rec) === 'failed' || this.statusOf(rec) === 'killed') this.teardown(rec)
     }
   }

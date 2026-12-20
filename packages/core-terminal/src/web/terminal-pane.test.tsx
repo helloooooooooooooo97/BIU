@@ -481,25 +481,43 @@ describe('core-terminal web UI', () => {
       expect(getTerminalPaneMeta(biuPane)).toBeUndefined()
       expect(mockApiJson).toHaveBeenCalledWith(`/api/terminal/sessions/${biuSession}`, { method: 'DELETE' })
 
-      // 2) Explicit release by agentId stops PTY, clears takeover, removes metadata, and closes tab
+      // 2) Release by agentId — takeover stays locked while DELETE (host flushAndUnregister) is in-flight
+      let resolveDeleteB: (() => void) | null = null
+      mockApiJson.mockImplementationOnce(
+        () =>
+          new Promise<Record<string, unknown>>((resolve) => {
+            resolveDeleteB = () => resolve({ ok: true })
+          }),
+      )
       const paneB = openTerminalWorkbenchTab({ cliId: 'agy', mode: 'interactive', agentId: 'ag-7' })
       const sessionB = getTerminalPaneMeta(paneB)!.sessionId
       emitAppEvent('biu:release-terminal-takeover', { agentId: 'ag-7' })
       await vi.waitFor(() =>
         expect(mockApiJson).toHaveBeenCalledWith(`/api/terminal/sessions/${sessionB}`, { method: 'DELETE' }),
       )
-      expect(getTerminalTakeoverForAgent('ag-7')).toBeNull()
+      expect(getTerminalTakeoverForAgent('ag-7')).not.toBeNull()
       expect(getTerminalPaneMeta(paneB)).toBeUndefined()
       expect(closedPanes).toContain(paneB)
+      resolveDeleteB!()
+      await vi.waitFor(() => expect(getTerminalTakeoverForAgent('ag-7')).toBeNull())
 
-      // 3) Release by explicit paneId
+      // 3) Release by explicit paneId — even if DELETE fails, finally still clears takeover
+      let rejectDeleteC: ((err: Error) => void) | null = null
+      mockApiJson.mockImplementationOnce(
+        () =>
+          new Promise<Record<string, unknown>>((_resolve, reject) => {
+            rejectDeleteC = reject
+          }),
+      )
       const paneC = openTerminalWorkbenchTab({ cliId: 'agy', mode: 'interactive', agentId: 'ag-8' })
       const sessionC = getTerminalPaneMeta(paneC)!.sessionId
       emitAppEvent('biu:release-terminal-takeover', { agentId: 'ag-8', paneId: paneC })
       await vi.waitFor(() =>
         expect(mockApiJson).toHaveBeenCalledWith(`/api/terminal/sessions/${sessionC}`, { method: 'DELETE' }),
       )
-      expect(getTerminalTakeoverForAgent('ag-8')).toBeNull()
+      expect(getTerminalTakeoverForAgent('ag-8')).not.toBeNull()
+      rejectDeleteC!(new Error('network error'))
+      await vi.waitFor(() => expect(getTerminalTakeoverForAgent('ag-8')).toBeNull())
       expect(closedPanes).toContain(paneC)
 
       // Clean up detached paneA

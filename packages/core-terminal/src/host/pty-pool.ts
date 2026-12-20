@@ -16,6 +16,7 @@ import {
   type RestartTerminalSessionRequest,
   type TerminalSessionSummary,
 } from '../shared/index.ts'
+import { shellFileReadArg } from '../shared/cli-launchers.ts'
 import {
   buildBiuCliEnv,
   buildBiuMcpEnv,
@@ -140,7 +141,8 @@ function extractOscTitle(chunk: string): string | null {
 
 function writeSessionMcpConfigFile(sessionId: string, endpoint: TerminalMcpEndpoint): string {
   const safeId = sessionId.replace(/[^a-zA-Z0-9._-]/g, '_') || 'session'
-  const filePath = join(tmpdir(), `biu-terminal-mcp-${safeId}.json`)
+  const nonce = randomUUID().replace(/-/g, '').slice(0, 12)
+  const filePath = join(tmpdir(), `biu-terminal-mcp-${safeId}-${nonce}.json`)
   const headers: Record<string, string> = {
     Authorization: `Bearer ${endpoint.token}`,
   }
@@ -157,7 +159,7 @@ function writeSessionMcpConfigFile(sessionId: string, endpoint: TerminalMcpEndpo
       },
     },
   }
-  writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+  writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
   if (process.platform !== 'win32') {
     try {
       chmodSync(filePath, 0o600)
@@ -170,8 +172,9 @@ function writeSessionMcpConfigFile(sessionId: string, endpoint: TerminalMcpEndpo
 
 function writeSessionHandoffFile(sessionId: string, handoffText: string): string {
   const safeId = sessionId.replace(/[^a-zA-Z0-9._-]/g, '_') || 'session'
-  const filePath = join(tmpdir(), `biu-terminal-handoff-${safeId}.md`)
-  writeFileSync(filePath, `${handoffText.trimEnd()}\n`, { encoding: 'utf8', mode: 0o600 })
+  const nonce = randomUUID().replace(/-/g, '').slice(0, 12)
+  const filePath = join(tmpdir(), `biu-terminal-handoff-${safeId}-${nonce}.md`)
+  writeFileSync(filePath, `${handoffText.trimEnd()}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
   if (process.platform !== 'win32') {
     try {
       chmodSync(filePath, 0o600)
@@ -457,7 +460,7 @@ export class TerminalPtyPool {
     if (validMcpEndpoint && isClaudeCliId(effectiveCliId) && isInteractiveClaudeCommand(pendingCommand)) {
       try {
         mcpConfigPath = writeSessionMcpConfigFile(id, validMcpEndpoint)
-        pendingCommand = augmentClaudeCommandWithMcpConfig(pendingCommand!, mcpConfigPath)
+        pendingCommand = augmentClaudeCommandWithMcpConfig(pendingCommand!, mcpConfigPath, { shell: shellCmd.file })
       } catch {
         mcpConfigPath = null
       }
@@ -471,7 +474,11 @@ export class TerminalPtyPool {
         } catch {
           handoffFilePath = null
         }
-      } else if (handoffText && supportsInteractiveHandoffPrompt(effectiveCliId, pendingCommand)) {
+      } else if (
+        handoffText &&
+        supportsInteractiveHandoffPrompt(effectiveCliId, pendingCommand) &&
+        shellFileReadArg('handoff', { shell: shellCmd.file }) !== null
+      ) {
         try {
           handoffFilePath = writeSessionHandoffFile(id, buildInteractiveHandoffPromptText(handoffText))
         } catch {
@@ -481,6 +488,7 @@ export class TerminalPtyPool {
       pendingCommand = augmentCliCommandWithResume(pendingCommand, effectiveCliId, {
         remoteSessionId: opts.agentResume.remoteSessionId,
         handoffFilePath,
+        shell: shellCmd.file,
       })
     }
 
@@ -598,6 +606,7 @@ export class TerminalPtyPool {
         clearTimeout(session.pendingCommandTimer)
         session.pendingCommandTimer = null
       }
+      this.cleanupSessionTempFiles(session)
       this.emit(session, { type: 'exit', exitCode, signal })
       try {
         this.onSessionExit?.(id)
@@ -636,12 +645,7 @@ export class TerminalPtyPool {
     }
   }
 
-  private disposeSessionProcess(session: InternalSession): void {
-    if (session.pendingCommandTimer) {
-      clearTimeout(session.pendingCommandTimer)
-      session.pendingCommandTimer = null
-    }
-    session.pendingCommandText = null
+  private cleanupSessionTempFiles(session: InternalSession): void {
     if (session.mcpConfigPath) {
       removeFileQuietly(session.mcpConfigPath)
       session.mcpConfigPath = null
@@ -650,6 +654,15 @@ export class TerminalPtyPool {
       removeFileQuietly(session.handoffFilePath)
       session.handoffFilePath = null
     }
+  }
+
+  private disposeSessionProcess(session: InternalSession): void {
+    if (session.pendingCommandTimer) {
+      clearTimeout(session.pendingCommandTimer)
+      session.pendingCommandTimer = null
+    }
+    session.pendingCommandText = null
+    this.cleanupSessionTempFiles(session)
     try {
       session.dataDisposable.dispose()
     } catch {

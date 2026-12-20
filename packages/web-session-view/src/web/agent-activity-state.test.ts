@@ -9,12 +9,15 @@ import {
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { resetWorkspaceClientCaches } from '@biu/web-client/cache'
 import {
+  AGENT_REVIEWED_AT_STORAGE_KEY,
   REVIEW_DWELL_MS,
   buildAgentStatusMap,
   clearAgentReviewedAtForTests,
   deriveAgentActivityState,
   deriveAgentStatesRecord,
+  filterUnreviewedAgents,
   formatAgentActivitySummary,
+  isAgentReviewSuppressed,
   isErrorEndReason,
   readAgentReviewedAt,
   writeAgentReviewedAt,
@@ -293,12 +296,26 @@ test('SessionViewService syncs 5-state pipeline, waitingApprovals, WS approval e
   assert.equal(view.get().agentStates['a-bg'], 'working')
   assert.equal(getAgentStatus('a-bg')?.state, 'working')
 
-  // WS approval request for background agent (simulating snapshot direct call without agentId + bus dispatch with agentId)
-  view.upsertApproval({ id: 'ap-2', name: 'bash', args: { command: 'ls' } })
+  // WS approval request for background agent must attribute strictly to a-bg and NEVER flash waiting on a-focus
+  const observedFocusStates: Array<string | undefined> = []
+  const observedFocusWaiting: Array<number | undefined> = []
+  const unsub = view.subscribe(() => {
+    observedFocusStates.push(view.get().agentStates['a-focus'])
+    observedFocusWaiting.push(view.get().waitingAgents['a-focus'])
+  })
   snap.emit('approval', { id: 'ap-2', name: 'bash', args: { command: 'ls' }, agentId: 'a-bg' })
+  unsub()
+  assert.equal(observedFocusStates.includes('waiting'), false, 'focused agent must never flash waiting')
+  assert.equal(
+    observedFocusWaiting.some((count) => typeof count === 'number' && count > 0),
+    false,
+    'focused agent must never receive transient waiting count',
+  )
   assert.equal(view.get().waitingAgents['a-focus'], undefined)
   assert.equal(view.get().waitingAgents['a-bg'], 1)
   assert.equal(view.get().agentStates['a-bg'], 'waiting')
+  assert.equal(getAgentStatus('a-focus')?.state, 'idle')
+  assert.equal(getAgentStatus('a-bg')?.state, 'waiting')
 
   // WS agent/approvals clears waiting count
   snap.emit('agent/approvals', { agentId: 'a-bg', count: 0 })
@@ -758,6 +775,117 @@ test('P1 #11: auto-review dwell timer skips clearing review/error while browser 
       delete (globalThis as { document?: unknown }).document
     } else {
       Object.defineProperty(globalThis, 'document', { configurable: true, value: origDocument })
+    }
+  }
+})
+
+test('readAgentReviewedAt suppresses stale replayed reviews across reloads and reconciles cross-tab storage updates', async () => {
+  const origStorage = globalThis.localStorage
+  const origWindow = globalThis.window
+  const store = new Map<string, string>()
+  const fakeWindow = new EventTarget()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v)
+      },
+      removeItem: (k: string) => {
+        store.delete(k)
+      },
+    },
+  })
+  if (origWindow === undefined) {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: fakeWindow })
+  }
+
+  const sessions = [
+    { id: 'a-focus', title: 'Focus', eventCount: 2, updatedAt: 1000, busy: false },
+    { id: 'a-bg', title: 'Background', eventCount: 2, updatedAt: 2000, busy: false },
+  ]
+  mockSessionFetch(sessions)
+
+  // Pure helper contract checks
+  writeAgentReviewedAt('a-bg', 5000)
+  assert.equal(isAgentReviewSuppressed('a-bg', 4000), true)
+  assert.equal(isAgentReviewSuppressed('a-bg', 5000), true)
+  assert.equal(isAgentReviewSuppressed('a-bg', 5001), false)
+  assert.deepEqual(filterUnreviewedAgents({ 'a-bg': 4000, 'a-other': 1000 }), { 'a-other': 1000 })
+
+  const ctx1 = new Context()
+  const fork1 = ctx1.plugin(SessionViewService)
+  try {
+    await fork1
+    const view1 = ctx1.get('sessionView') as SessionViewService
+    await view1.refreshSessions({ refresh: true })
+    await view1.load('a-focus', { view: 'chat', wait: true })
+
+    // Replayed turn/end older than persisted reviewedAt (5000) must NOT flash review
+    const seenBgStates: Array<string | undefined> = []
+    const unsub = view1.subscribe(() => {
+      seenBgStates.push(view1.get().agentStates['a-bg'])
+    })
+    view1.ingest('a-bg', { type: 'turn/end', turn: 1, reason: 'complete', seq: 10, ts: 4500 })
+    unsub()
+    assert.equal(seenBgStates.includes('review'), false, 'stale replayed turn/end must never flash review')
+    assert.equal(view1.get().reviewAgents['a-bg'], undefined)
+    assert.equal(getAgentStatus('a-bg')?.state, 'idle')
+
+    // Newer turn/end strictly after reviewedAt DOES enter review
+    const newerTs = Date.now() + 60_000
+    view1.ingest('a-bg', { type: 'turn/end', turn: 2, reason: 'complete', seq: 11, ts: newerTs })
+    assert.equal(view1.get().reviewAgents['a-bg'], newerTs)
+    assert.equal(view1.get().agentStates['a-bg'], 'review')
+    assert.equal(getAgentStatus('a-bg')?.state, 'review')
+
+    // Marking reviewed persists a timestamp >= newerTs so reload suppresses replay of newerTs too
+    view1.markAgentReviewed('a-bg')
+    assert.ok((readAgentReviewedAt('a-bg') ?? 0) >= newerTs)
+    assert.equal(view1.get().agentStates['a-bg'], undefined)
+
+    await fork1.dispose()
+
+    // Simulate reload: fresh SessionViewService hydrates with persisted localStorage
+    const ctx2 = new Context()
+    const fork2 = ctx2.plugin(SessionViewService)
+    try {
+      await fork2
+      const view2 = ctx2.get('sessionView') as SessionViewService
+      await view2.refreshSessions({ refresh: true })
+      await view2.load('a-focus', { view: 'chat', wait: true })
+
+      // Replaying the already-reviewed turn/end on reload stays idle
+      view2.ingest('a-bg', { type: 'turn/end', turn: 2, reason: 'complete', seq: 11, ts: newerTs })
+      assert.equal(view2.get().reviewAgents['a-bg'], undefined)
+      assert.equal(view2.get().agentStates['a-bg'], undefined)
+
+      // Even newer turn enters review, then another tab writes reviewedAt and fires storage event
+      const evenNewerTs = newerTs + 5000
+      view2.ingest('a-bg', { type: 'turn/end', turn: 3, reason: 'complete', seq: 12, ts: evenNewerTs })
+      assert.equal(view2.get().agentStates['a-bg'], 'review')
+
+      writeAgentReviewedAt('a-bg', evenNewerTs + 100)
+      const storageEv = new Event('storage') as Event & { key: string | null }
+      storageEv.key = AGENT_REVIEWED_AT_STORAGE_KEY
+      window.dispatchEvent(storageEv)
+      assert.equal(view2.get().reviewAgents['a-bg'], undefined)
+      assert.equal(view2.get().agentStates['a-bg'], undefined)
+      assert.equal(getAgentStatus('a-bg')?.state, 'idle')
+    } finally {
+      await fork2.dispose()
+    }
+  } finally {
+    await fork1.dispose()
+    if (origStorage === undefined) {
+      delete (globalThis as { localStorage?: unknown }).localStorage
+    } else {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origStorage })
+    }
+    if (origWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window
+    } else {
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: origWindow })
     }
   }
 })

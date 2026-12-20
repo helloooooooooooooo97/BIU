@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, renameSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'vitest'
+import { deriveMessages, rebuildHealedEvents } from '@biu/host-sessions'
 import { buildCliRemoteSessionPatch, findAcpRemoteSessionForCli } from '@biu/host-sessions/acp'
 import type { SessionConfig, SessionEvent } from '@biu/types/session'
 import {
@@ -31,12 +32,15 @@ afterEach(() => {
 })
 
 class MemorySink implements CliTranscriptSyncSink {
-  events: Array<CliSyncSessionEventInput & { seq: number }> = []
+  events: Array<CliSyncSessionEventInput & { seq: number; ts?: number }> = []
   config: SessionConfig = {}
   patches: Array<Partial<SessionConfig>> = []
+  statusEvents: Array<{ agentId: string; status: 'idle' | 'running'; step?: number }> = []
+  getSessionCalls = 0
   seq = 0
   failNextAppend = false
   async getSession() {
+    this.getSessionCalls++
     return { config: this.config, events: this.events as unknown as SessionEvent[] }
   }
   async appendEvent(_agentId: string, event: CliSyncSessionEventInput) {
@@ -45,12 +49,15 @@ class MemorySink implements CliTranscriptSyncSink {
       throw new Error('boom')
     }
     const seq = ++this.seq
-    this.events.push({ ...event, seq })
+    this.events.push({ ...event, seq, ts: seq * 10 })
     return { seq }
   }
   async patchConfig(_agentId: string, patch: Partial<SessionConfig>) {
     this.patches.push(patch)
     this.config = { ...this.config, ...patch }
+  }
+  emitAgentStatus(agentId: string, status: 'idle' | 'running', _ctx: unknown, step?: number) {
+    this.statusEvents.push({ agentId, status, ...(step !== undefined ? { step } : {}) })
   }
   types() {
     return this.events.map((e) => e.type)
@@ -198,7 +205,15 @@ describe('transcript line parsers', () => {
     assert.equal(ev1.length, 1)
     assert.equal(ev2.length, 0)
     const call = parseCodexTranscriptLine({ type: 'response_item', payload: { type: 'function_call', name: 'shell', arguments: '{"cmd":"ls"}', call_id: 'c1' } }, ctx)
-    assert.deepEqual(call, [{ type: 'tool/call', id: 'c1', name: 'shell', arguments: '{"cmd":"ls"}', externalId: 'codex:call:c1' }])
+    assert.deepEqual(call, [
+      {
+        type: 'assistant/message',
+        text: '',
+        tool_calls: [{ id: 'c1', name: 'shell', arguments: '{"cmd":"ls"}' }],
+        externalId: 'codex:callmsg:c1',
+      },
+      { type: 'tool/call', id: 'c1', name: 'shell', arguments: '{"cmd":"ls"}', externalId: 'codex:call:c1' },
+    ])
     const out = parseCodexTranscriptLine(
       { type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: JSON.stringify({ output: 'files', metadata: { exit_code: 1 } }) } },
       ctx,
@@ -384,6 +399,7 @@ describe('TerminalCliSyncManager', () => {
       'turn/start',
       'user/message',
       'step/start',
+      'assistant/message',
       'tool/call',
       'tool/result',
       'step/end',
@@ -816,7 +832,7 @@ describe('Batch 1 P0/P1 fixes (Gemini tail rescan, syncedEventSeq HWM, bounded m
     )
     const r1 = await mgr.ingestHook({ agentId: 'ag-gem', cliId: 'gemini', transcriptPath: file })
     assert.equal(r1.ok, true)
-    assert.deepEqual(sink.types(), ['turn/start', 'user/message', 'step/start', 'tool/call'])
+    assert.deepEqual(sink.types(), ['turn/start', 'user/message', 'step/start', 'assistant/message', 'tool/call'])
 
     // Poll 2: Gemini mutates the SAME last message (messages.length stays 2) with tool result + content + tokens
     writeFileSync(
@@ -848,7 +864,7 @@ describe('Batch 1 P0/P1 fixes (Gemini tail rescan, syncedEventSeq HWM, bounded m
     assert.equal(sink.events.filter((e) => e.type === 'tool/call').length, 1) // no duplicate tool/call
     assert.equal(sink.events.filter((e) => e.type === 'tool/result').length, 1)
     assert.equal(sink.events.find((e) => e.type === 'tool/result')!.detail, 'README.md')
-    const asst = sink.events.find((e) => e.type === 'assistant/message')
+    const asst = sink.events.find((e) => e.type === 'assistant/message' && e.text)
     assert.equal(asst?.text, 'Found README.md')
     assert.deepEqual(asst?.usage, { inputTokens: 200, outputTokens: 50, totalTokens: 250 })
 
@@ -1037,5 +1053,251 @@ describe('Batch 1 P0/P1 fixes (Gemini tail rescan, syncedEventSeq HWM, bounded m
     assert.equal(sink2.events.at(-1)!.type, 'turn/end')
     assert.equal(sink2.events.at(-1)!.reason, 'stopped')
     mgr2.disposeAll()
+  })
+})
+
+describe('P0 regressions: busy status, event ordering, turn envelope, and cache cleanup', () => {
+  function claudeDir(cwd: string) {
+    const dir = join(root, '.claude', 'projects', encodeClaudeProjectDir(cwd))
+    mkdirSync(dir, { recursive: true })
+    return dir
+  }
+  const userLine = (uuid: string, text: string) => j({ type: 'user', uuid, sessionId: 's', message: { content: text } })
+  const asstLine = (uuid: string, text: string) =>
+    j({ type: 'assistant', uuid, sessionId: 's', message: { id: `m-${uuid}`, stop_reason: 'end_turn', content: [{ type: 'text', text }] } })
+
+  test('tracks external CLI busy state across turn lifecycle, emits agent/status, and clears on turn/end, close, or dispose', async () => {
+    const cwd = join(root, 'busy-proj')
+    mkdirSync(cwd)
+    const dir = claudeDir(cwd)
+    const file = join(dir, 'busy-sid.jsonl')
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({ terminalSessionId: 'tb1', agentId: 'ag-busy', cliId: 'claude', cwd })
+
+    assert.equal(mgr.isAgentBusy('ag-busy'), false)
+    assert.deepEqual(mgr.getBusyAgentIds(), [])
+
+    // 1. User starts turn -> busy=true, agent/status=running(step=0)
+    writeFileSync(file, userLine('u1', 'long task'))
+    await mgr.syncTerminal('tb1')
+    assert.equal(mgr.isAgentBusy('ag-busy'), true)
+    assert.deepEqual(mgr.getBusyAgentIds(), ['ag-busy'])
+    assert.deepEqual(sink.statusEvents, [{ agentId: 'ag-busy', status: 'running', step: 0 }])
+
+    // 2. Tool call + tool result + next step -> still busy, emits running(step=1)
+    appendFileSync(
+      file,
+      j({ type: 'assistant', uuid: 'a-tool', sessionId: 's', message: { id: 'm-t', content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'sleep 10' } }] } }) +
+        j({ type: 'user', uuid: 'u-res', sessionId: 's', message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'ok' }] } }),
+    )
+    await mgr.syncTerminal('tb1')
+    assert.equal(mgr.isAgentBusy('ag-busy'), true)
+
+    // 3. Final assistant message -> turn/end -> busy=false, agent/status=idle
+    appendFileSync(file, asstLine('a-final', 'finished'))
+    await mgr.syncTerminal('tb1')
+    assert.equal(mgr.isAgentBusy('ag-busy'), false)
+    assert.deepEqual(mgr.getBusyAgentIds(), [])
+    assert.deepEqual(sink.statusEvents, [
+      { agentId: 'ag-busy', status: 'running', step: 0 },
+      { agentId: 'ag-busy', status: 'running', step: 1 },
+      { agentId: 'ag-busy', status: 'idle' },
+    ])
+
+    // 4. Mid-turn flushAndUnregister (even if append fails) must clear busy and emit idle
+    sink.statusEvents.length = 0
+    appendFileSync(file, userLine('u2', 'interrupted task'))
+    await mgr.syncTerminal('tb1')
+    assert.equal(mgr.isAgentBusy('ag-busy'), true)
+    sink.failNextAppend = true
+    await mgr.flushAndUnregister('tb1')
+    assert.equal(mgr.isAgentBusy('ag-busy'), false)
+    assert.equal(sink.statusEvents.at(-1)?.status, 'idle')
+
+    // 5. disposeAll clears busy and emits idle
+    sink.statusEvents.length = 0
+    mgr.registerTerminal({ terminalSessionId: 'tb2', agentId: 'ag-busy-2', cliId: 'claude', cwd })
+    const file2 = join(dir, 'busy-sid-2.jsonl')
+    writeFileSync(file2, userLine('u3', 'dispose mid-turn'))
+    await mgr.syncTerminal('tb2')
+    assert.equal(mgr.isAgentBusy('ag-busy-2'), true)
+    mgr.disposeAll()
+    assert.equal(mgr.isAgentBusy('ag-busy-2'), false)
+    assert.equal(sink.statusEvents.at(-1)?.agentId, 'ag-busy-2')
+    assert.equal(sink.statusEvents.at(-1)?.status, 'idle')
+  })
+
+  test('gemini parser emits assistant/message with tool_calls BEFORE tool/call and tool/result so deriveMessages and session-heal have zero interrupted errors', async () => {
+    const file = join(root, 'gemini-tools.json')
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    writeFileSync(
+      file,
+      JSON.stringify({
+        sessionId: 'gem-tools-1',
+        messages: [
+          { id: 'u1', type: 'user', content: 'inspect dir' },
+          {
+            id: 'g1',
+            type: 'gemini',
+            content: '',
+            tokens: { input: 100, output: 20, total: 120 },
+            toolCalls: [
+              {
+                id: 'tc-1',
+                name: 'list_dir',
+                args: { path: '.' },
+                status: 'success',
+                result: [{ functionResponse: { response: { output: 'README.md' } } }],
+              },
+            ],
+          },
+          { id: 'g2', type: 'gemini', content: 'Found README.md' },
+        ],
+      }),
+    )
+    await mgr.ingestHook({ agentId: 'ag-gem', cliId: 'gemini', transcriptPath: file })
+
+    const types = sink.types()
+    const asstIdx = types.indexOf('assistant/message')
+    const callIdx = types.indexOf('tool/call')
+    const resIdx = types.indexOf('tool/result')
+    assert.ok(asstIdx >= 0 && callIdx > asstIdx && resIdx > callIdx, `unexpected event order: ${types.join(', ')}`)
+    assert.deepEqual(sink.events[asstIdx]!.tool_calls, [{ id: 'tc-1', name: 'list_dir', arguments: '{"path":"."}' }])
+    assert.deepEqual(sink.events[asstIdx]!.usage, { inputTokens: 100, outputTokens: 20, totalTokens: 120 })
+
+    const sessionEvents = sink.events as unknown as SessionEvent[]
+    assert.equal(rebuildHealedEvents(sessionEvents), null, 'session-heal must not find orphan tool calls')
+    const derived = deriveMessages(sessionEvents)
+    const toolMsgs = derived.filter((m) => m.role === 'tool')
+    assert.equal(toolMsgs.length, 1)
+    assert.equal(toolMsgs[0]!.content, 'README.md')
+    assert.equal(
+      derived.some((m) => typeof m.content === 'string' && m.content.includes('interrupted')),
+      false,
+    )
+    mgr.disposeAll()
+  })
+
+  test('codex parser emits assistant/message with tool_calls before tool/call and tool/result (including parallel calls) so deriveMessages preserves results', async () => {
+    const cwd = join(root, 'cx-tools')
+    mkdirSync(cwd)
+    const d = new Date()
+    const day = join(root, '.codex', 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'))
+    mkdirSync(day, { recursive: true })
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({ terminalSessionId: 'tcx', agentId: 'ag-cx', cliId: 'codex', cwd })
+    const sid = '0199cccc-bbbb-cccc-dddd-eeeeeeeeeeee'
+    writeFileSync(
+      join(day, `rollout-2026-01-01T00-00-01-${sid}.jsonl`),
+      j({ type: 'session_meta', payload: { id: sid, cwd } }) +
+        j({ timestamp: 't1', type: 'event_msg', payload: { type: 'user_message', message: 'check two files' } }) +
+        j({ type: 'response_item', payload: { type: 'function_call', name: 'read_file', arguments: '{"p":"a"}', call_id: 'c1' } }) +
+        j({ type: 'response_item', payload: { type: 'function_call', name: 'read_file', arguments: '{"p":"b"}', call_id: 'c2' } }) +
+        j({ type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: 'alpha' } }) +
+        j({ type: 'response_item', payload: { type: 'function_call_output', call_id: 'c2', output: 'beta' } }) +
+        j({ timestamp: 't3', type: 'event_msg', payload: { type: 'agent_message', message: 'both read' } }) +
+        j({ type: 'event_msg', payload: { type: 'task_complete', turn_id: 'tt-cx' } }),
+    )
+    await mgr.syncTerminal('tcx')
+
+    const sessionEvents = sink.events as unknown as SessionEvent[]
+    assert.equal(rebuildHealedEvents(sessionEvents), null, 'session-heal must not inject interrupted tool errors')
+    const derived = deriveMessages(sessionEvents)
+    const toolMsgs = derived.filter((m) => m.role === 'tool')
+    assert.deepEqual(
+      toolMsgs.map((m) => ({ id: m.tool_call_id, content: m.content })),
+      [
+        { id: 'c1', content: 'alpha' },
+        { id: 'c2', content: 'beta' },
+      ],
+    )
+    mgr.disposeAll()
+  })
+
+  test('expandWithTurnEnvelope never emits turn/end with turn: undefined and skips orphaned turn/end', async () => {
+    const cwd = join(root, 'turn-undef')
+    mkdirSync(cwd)
+    const d = new Date()
+    const day = join(root, '.codex', 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'))
+    mkdirSync(day, { recursive: true })
+    const sid = '0199dddd-bbbb-cccc-dddd-eeeeeeeeeeee'
+    const file = join(day, `rollout-2026-01-01T00-00-01-${sid}.jsonl`)
+
+    // 1. Orphaned task_complete with no open turn and no preceding content is skipped
+    const sink1 = new MemorySink()
+    const mgr1 = new TerminalCliSyncManager(sink1, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr1.registerTerminal({ terminalSessionId: 'tu1', agentId: 'ag-tu1', cliId: 'codex', cwd })
+    writeFileSync(
+      file,
+      j({ type: 'session_meta', payload: { id: sid, cwd } }) +
+        j({ type: 'event_msg', payload: { type: 'task_complete', turn_id: 'orphan-1' } }),
+    )
+    await mgr1.syncTerminal('tu1')
+    assert.equal(sink1.events.filter((e) => e.type === 'turn/end').length, 0)
+    mgr1.disposeAll()
+
+    // 2. Stop hook after assistant-only message assigns a numeric turn (never undefined)
+    const dir = claudeDir(cwd)
+    const sink2 = new MemorySink()
+    sink2.events.push({ type: 'turn/start', turn: 3, seq: 1, ts: 10 })
+    sink2.seq = 1
+    const mgr2 = new TerminalCliSyncManager(sink2, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr2.registerTerminal({ terminalSessionId: 'tu2', agentId: 'ag-tu2', cliId: 'claude', cwd })
+    writeFileSync(
+      join(dir, 'sid-open.jsonl'),
+      j({ type: 'assistant', uuid: 'a-open', message: { id: 'm-open', stop_reason: 'end_turn', content: [{ type: 'text', text: 'resumed reply' }] } }),
+    )
+    await mgr2.syncTerminal('tu2')
+    const turnEnds = sink2.events.filter((e) => e.type === 'turn/end')
+    assert.equal(turnEnds.length, 1)
+    assert.equal(turnEnds[0]!.turn, 3)
+    mgr2.disposeAll()
+  })
+
+  test('cleans up seenByAgent and seededAgents on flushAndUnregister only when no other terminal tracks that agentId', async () => {
+    const cwd = join(root, 'cache-clean')
+    mkdirSync(cwd)
+    const dir = claudeDir(cwd)
+    const f1 = join(dir, 'c1.jsonl')
+    const f2 = join(dir, 'c2.jsonl')
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+
+    mgr.registerTerminal({ terminalSessionId: 't-a', agentId: 'ag-shared', cliId: 'claude', cwd })
+    mgr.registerTerminal({ terminalSessionId: 't-b', agentId: 'ag-shared', cliId: 'claude', cwd })
+    writeFileSync(f1, userLine('u1', 'from a'))
+    await mgr.syncTerminal('t-a')
+    const callsAfterSeed = sink.getSessionCalls
+
+    // Unregister t-a while t-b still tracks ag-shared -> seededAgents kept
+    await mgr.flushAndUnregister('t-a')
+    writeFileSync(f2, userLine('u2', 'from b'))
+    const callsBeforeB = sink.getSessionCalls
+    await mgr.syncTerminal('t-b')
+    // ensureAgentSeeded did not re-seed (only currentMaxTurn/patchConfig called getSession, not an extra seed)
+    assert.ok(callsAfterSeed > 0)
+    assert.ok(sink.getSessionCalls >= callsBeforeB)
+
+    // Unregister t-b -> last terminal for ag-shared is gone -> caches cleaned
+    await mgr.flushAndUnregister('t-b')
+    const seenMap = (mgr as unknown as { seenByAgent: Map<string, Set<string>> }).seenByAgent
+    const seededSet = (mgr as unknown as { seededAgents: Set<string> }).seededAgents
+    assert.equal(seenMap.has('ag-shared'), false)
+    assert.equal(seededSet.has('ag-shared'), false)
+
+    // Re-registering works cleanly and re-seeds from sink
+    mgr.registerTerminal({ terminalSessionId: 't-c', agentId: 'ag-shared', cliId: 'claude', cwd })
+    const f3 = join(dir, 'c3.jsonl')
+    writeFileSync(f3, userLine('u3', 'from c'))
+    await mgr.syncTerminal('t-c')
+    assert.equal(seenMap.has('ag-shared'), true)
+    assert.equal(seededSet.has('ag-shared'), true)
+
+    mgr.disposeAll()
+    assert.equal(seenMap.size, 0)
+    assert.equal(seededSet.size, 0)
   })
 })

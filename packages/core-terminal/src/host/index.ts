@@ -88,6 +88,7 @@ interface SessionsLookupService {
   append?: (id: string, event: CliSyncSessionEventInput) => Promise<{ seq?: number } | void>
   patchConfig?: (id: string, patch: Partial<SessionConfig>) => Promise<unknown>
   inWorkspaceAsync?: (id: string) => Promise<boolean>
+  registerExternalBusyProvider?: (provider: (agentId: string) => boolean) => () => void
 }
 
 interface AgentLoopLookupService {
@@ -342,9 +343,38 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         await sessions.patchConfig!(agentId, patch)
       })
     },
+    emitAgentStatus(agentId, status, scope, step) {
+      try {
+        runWithAccount(scope.accountId ?? '', () =>
+          runWithRequestWorkspace(scope.workspaceId ?? '', () => {
+            ;(ctx as unknown as { emit?: (event: string, payload: unknown) => void }).emit?.('agent/status', {
+              agentId,
+              status,
+              ...(typeof step === 'number' ? { step } : {}),
+            })
+          }),
+        )
+      } catch {
+        /* best-effort status broadcast */
+      }
+    },
   }
   const syncHomeDir = config?.cliSyncOptions?.homeDir ?? homedir()
   const syncManager = config?.cliSyncManager ?? new TerminalCliSyncManager(cliSyncSink, config?.cliSyncOptions)
+  const externalBusyProvider = (agentId: string): boolean => syncManager.isAgentBusy(agentId)
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['sessions' as never], (inner) => {
+      const sessions = (inner as unknown as { sessions?: SessionsLookupService }).sessions
+      const unregister = sessions?.registerExternalBusyProvider?.(externalBusyProvider)
+      if (!unregister) return
+      if (typeof inner.effect === 'function') {
+        inner.effect(() => unregister, 'core-terminal.external-busy')
+      } else {
+        return unregister
+      }
+    })
+  }
 
   const pool = new PersistentTerminalPool({
     ...config,
@@ -427,8 +457,13 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
 
   ctx.effect(() => {
     void reattachDaemonSessions()
+    const unregisterFallback =
+      typeof ctx.inject !== 'function'
+        ? lookupSessions()?.registerExternalBusyProvider?.(externalBusyProvider)
+        : undefined
     return () => {
       disposed = true
+      unregisterFallback?.()
       pool.cleanupOnHostStop()
       syncManager.disposeAll()
     }

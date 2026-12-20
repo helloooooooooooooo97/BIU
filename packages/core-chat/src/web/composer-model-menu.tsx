@@ -39,7 +39,7 @@ export type ComposerModelOption = {
   note?: string
 }
 
-type Pane = 'root' | 'model' | 'acp' | 'acp-model' | string
+type Pane = 'root' | 'model' | 'acp' | 'acp-model' | 'acp-approval' | string
 
 const FLYOUT_GAP = 6
 const FLYOUT_PAD = 8
@@ -107,6 +107,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   onSelectAcpModel?: (modelId: string) => void
   onSelectAcpConfigOption?: (configId: string, value: string) => void
   onToggleApprovalMode?: () => void
+  onSelectApprovalMode?: (mode: ApprovalMode) => void
   projectPath?: string
   /** 当前会话 / 代理 ID；原生模式下用于 `biu attach <agentId>`，交互式打开外部 CLI 时传给终端用于会话续聊 */
   agentId?: string | null
@@ -141,6 +142,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     onSelectAcpModel,
     onSelectAcpConfigOption,
     onToggleApprovalMode,
+    onSelectApprovalMode,
     projectPath,
     agentId,
     agentTitle,
@@ -200,8 +202,24 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   }, [openAcpOption, subModelQuery])
   const knobs = isAcp ? [] : modelKnobs(capabilities)
   const openChoice = isAcp ? undefined : choiceKnob(capabilities, pane)
+  const normalizedApprovalMode: ApprovalMode =
+    approvalMode === 'hold' || approvalMode === 'accept-edits' ? approvalMode : 'auto'
+  const approvalModeOptions: ReadonlyArray<{ id: ApprovalMode; label: string; hint: string }> = [
+    { id: 'auto', label: t('approvalMode.auto'), hint: t('approvalMode.autoHint') },
+    { id: 'accept-edits', label: t('approvalMode.acceptEdits'), hint: t('approvalMode.acceptEditsHint') },
+    { id: 'hold', label: t('approvalMode.hold'), hint: t('approvalMode.holdHint') },
+  ]
+  const currentApprovalOption =
+    approvalModeOptions.find((opt) => opt.id === normalizedApprovalMode) ?? approvalModeOptions[0]!
+  const canPickApprovalMode = Boolean(onSelectApprovalMode)
+  const showAcpApprovalRow = Boolean(isAcp && (onSelectApprovalMode || onToggleApprovalMode))
   const flyoutOpen =
-    pane === 'model' || pane === 'acp' || pane === 'acp-model' || Boolean(openAcpOption) || Boolean(openChoice)
+    pane === 'model' ||
+    pane === 'acp' ||
+    pane === 'acp-model' ||
+    (pane === 'acp-approval' && canPickApprovalMode) ||
+    Boolean(openAcpOption) ||
+    Boolean(openChoice)
 
   function acpOptionLabel(opt: ComposerAcpConfigOption): string {
     if (opt.id === 'model' || opt.category === 'model') return t('modelMenu.acpOptModel')
@@ -683,6 +701,36 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
           {t('modelMenu.addModels')}
         </button>
       </div>
+    ) : pane === 'acp-approval' && isAcp && onSelectApprovalMode ? (
+      <div
+        ref={setFlyoutEl}
+        className="composer-model-flyout is-compact"
+        role="listbox"
+        aria-label={t('approvalMode.label')}
+        style={flyoutStyle}
+      >
+        {approvalModeOptions.map((opt) => {
+          const active = opt.id === normalizedApprovalMode
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              role="option"
+              aria-selected={active}
+              title={opt.hint}
+              className={`composer-model-item${active ? ' is-active' : ''}`}
+              data-testid={`acp-approval-option-${opt.id}`}
+              disabled={disabled}
+              onClick={() => {
+                onSelectApprovalMode(opt.id)
+                setPane('root')
+              }}
+            >
+              <span className="composer-model-item-label">{opt.label}</span>
+            </button>
+          )
+        })}
+      </div>
     ) : openChoice ? (
       <div
         ref={setFlyoutEl}
@@ -739,18 +787,31 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
         ? createPortal(flyout, overlayPortalRoot(panelEl) ?? document.body)
         : flyout}
       <div className="composer-model-panel" ref={setPanelEl} data-testid="composer-model-panel">
-        {isAcp && onToggleApprovalMode ? (
+        {showAcpApprovalRow ? (
           <button
             type="button"
-            role="switch"
-            aria-checked={approvalMode !== 'hold'}
-            className="composer-model-row"
+            className={`composer-model-row${canPickApprovalMode && pane === 'acp-approval' ? ' is-open' : ''}`}
             data-testid="acp-approval-toggle"
+            data-approval-mode={normalizedApprovalMode}
+            aria-label={t('dock.menuAria', {
+              label: t('approvalMode.label'),
+              current: currentApprovalOption.label,
+            })}
+            aria-haspopup={canPickApprovalMode ? 'listbox' : undefined}
+            aria-expanded={canPickApprovalMode ? pane === 'acp-approval' : undefined}
+            title={currentApprovalOption.hint}
             disabled={disabled}
-            onClick={() => onToggleApprovalMode()}
+            onClick={() => {
+              if (canPickApprovalMode) {
+                setPane((p) => (p === 'acp-approval' ? 'root' : 'acp-approval'))
+                return
+              }
+              onToggleApprovalMode?.()
+            }}
           >
-            <span className="composer-model-row-label">{t('modelMenu.acpAutoApprove')}</span>
-            <span className={`composer-model-switch${approvalMode !== 'hold' ? ' is-on' : ''}`} aria-hidden />
+            <span className="composer-model-row-label">{t('approvalMode.label')}</span>
+            <span className="composer-model-row-val">{currentApprovalOption.label}</span>
+            {canPickApprovalMode ? <ChevronRightIcon className="size-3.5 opacity-50" aria-hidden /> : null}
           </button>
         ) : null}
         {isAcp && acpConfigOptions.length > 0 && onSelectAcpConfigOption

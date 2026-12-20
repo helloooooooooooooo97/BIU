@@ -181,6 +181,7 @@ export class TerminalDock {
   // lifecycle
   private started = false
   private active = false // keypress listener attached + dock visible
+  private suspended = false
   private closed = false
   private inAltScreen = false
   private wasRaw = false
@@ -212,6 +213,7 @@ export class TerminalDock {
   /** Clear the viewport and give the terminal back (raw mode + listeners) so a picker can run in it. */
   suspend(): void {
     if (!this.active) return
+    this.suspended = true
     this.detach()
     this.stopTimer()
     this.write(`${MOUSE_OFF}\x1b[2J\x1b[H${CURSOR_SHOW}`)
@@ -226,6 +228,7 @@ export class TerminalDock {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.suspended = false
     const wasStarted = this.started
     this.stopTimer()
     this.detach()
@@ -255,6 +258,7 @@ export class TerminalDock {
     stdin.on('keypress', this.onKeypress)
     const out = this.stdout as CliWritable & { on?: (event: string, fn: () => void) => unknown }
     if (typeof out.on === 'function') out.on('resize', this.onResize)
+    this.suspended = false
     this.active = true
     this.mouseBuf = null
     this.write(`${this.inAltScreen ? '' : ALT_ON}${MOUSE_ON}`)
@@ -309,7 +313,8 @@ export class TerminalDock {
     }
     this.ingest(chunk.replace(/\r\n/g, '\n'))
     if (this.active) this.redraw()
-    // When suspended (!this.active), a picker owns the viewport; ingest() already buffered the output for repaint on resume().
+    // When suspended, a picker owns the viewport; ingest() already buffered the output for repaint on resume().
+    else if (!this.suspended) this.write(chunk)
   }
 
   /** Write complete lines. A pending partial stream line is committed first so lines never glue onto it. */

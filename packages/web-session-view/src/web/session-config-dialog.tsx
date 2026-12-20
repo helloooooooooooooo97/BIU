@@ -29,7 +29,7 @@ import { SESSION_VIEW_I18N_NS, ensureSessionViewLocales } from './locales/index.
 ensureSessionViewLocales()
 
 type ToolSourceId = 'minimal' | 'db' | 'plugin' | 'store'
-type AgentMode = 'standard' | 'file' | 'minimal'
+type AgentMode = 'standard' | 'plan' | 'file' | 'minimal'
 type ChatProvider = 'deepseek' | 'openai'
 type AgentSettingsTab = 'general' | 'context' | 'capabilities' | 'tools'
 

@@ -171,11 +171,14 @@ async function releaseTerminalPane(paneId: string): Promise<void> {
   const sessionId = extractTerminalSessionId(paneId)
   openedTerminalPaneIds.delete(paneId)
   clearTerminalPaneRuntimeState(paneId)
-  clearTerminalTakeoverByPane(paneId)
   removeTerminalPaneMeta(paneId)
   clearTerminalCaption(paneId)
   emitAppEvent('biu:workbench-pane-closed', paneId)
-  await destroyTerminalSessionRemote(sessionId)
+  try {
+    await destroyTerminalSessionRemote(sessionId)
+  } finally {
+    clearTerminalTakeoverByPane(paneId)
+  }
 }
 
 export const name = 'core-terminal-web'
@@ -255,7 +258,6 @@ export function apply(ctx: Context) {
 
     openedTerminalPaneIds.delete(paneId)
     clearTerminalPaneRuntimeState(paneId)
-
     // Bound external CLI (agy / claude-code / codex / gemini / ...):
     // Closing the tab ONLY detaches the view so the CLI keeps running in the background daemon,
     // sidebar status ring stays live, and Web composer stays in takeover mode.
@@ -265,10 +267,15 @@ export function apply(ctx: Context) {
 
     // Unbound plain shell OR `biu` (`biu attach`) tab: destroy PTY & clean up metadata.
     const sessionId = meta?.sessionId ?? extractTerminalSessionId(paneId)
-    clearTerminalTakeoverByPane(paneId)
     removeTerminalPaneMeta(paneId)
     clearTerminalCaption(paneId)
-    void destroyTerminalSessionRemote(sessionId)
+    void (async () => {
+      try {
+        await destroyTerminalSessionRemote(sessionId)
+      } finally {
+        clearTerminalTakeoverByPane(paneId)
+      }
+    })()
   })
 
   const offFocus = onAppEvent('biu:focus-terminal-tab', (detail) => {
@@ -293,9 +300,12 @@ export function apply(ctx: Context) {
         paneIds.add(deterministicPaneId)
       }
     }
-    if (agentId) clearTerminalTakeoverByAgent(agentId)
-    for (const paneId of paneIds) {
-      if (!isTerminalPaneId(paneId)) continue
+    const terminalPaneIds = [...paneIds].filter(isTerminalPaneId)
+    if (terminalPaneIds.length === 0) {
+      if (agentId) clearTerminalTakeoverByAgent(agentId)
+      return
+    }
+    for (const paneId of terminalPaneIds) {
       void releaseTerminalPane(paneId)
     }
   })

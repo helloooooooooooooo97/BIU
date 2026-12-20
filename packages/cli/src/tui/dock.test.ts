@@ -834,10 +834,11 @@ describe('TerminalDock lifecycle', () => {
     expect(t.stdin.isRaw).toBe(false)
     expect(t.stdin.listenerCount('keypress')).toBe(0)
     expect(t.stdout.listenerCount('resize')).toBe(0)
+    t.clearRaw()
     t.type('zzz') // ignored while suspended
     t.clearRaw()
     t.dock.writeOutput('while suspended\n')
-    expect(t.raw()).toBe('') // picker owns the viewport: must NOT write raw chunks directly to stdout
+    expect(t.raw()).toBe('') // buffered only: never leak raw bytes onto the picker's viewport
     expect(plain(t.screen).every((l) => l === '')).toBe(true)
     t.dock.resume()
     expect(t.stdin.isRaw).toBe(true)
@@ -868,6 +869,35 @@ describe('TerminalDock lifecycle', () => {
     // On resume, dock repaints the full viewport including buffered chunks
     t.dock.resume()
     expect(plain(t.screen).slice(0, 3)).toEqual(['before', 'stream-1 stream-2', ''])
+  })
+
+  it('writeOutput during suspend emits zero bytes to stdout and replays buffered lines on resume', () => {
+    const t = make()
+    t.dock.start()
+    t.dock.writeOutput('before\n')
+    t.dock.suspend()
+    t.clearRaw()
+
+    // Simulate background output arriving while interactiveSelect owns the terminal.
+    t.dock.writeOutput('bg-chunk-1 ')
+    t.dock.writeOutput('continued\n')
+    t.dock.output.write('bg-via-output\n')
+    t.dock.writeLines(['bg-line-1', 'bg-line-2'])
+
+    expect(t.raw()).toBe('')
+    expect(plain(t.screen).every((l) => l === '')).toBe(true)
+
+    t.dock.resume()
+    const lines = plain(t.screen)
+    expect(lines.slice(0, 6)).toEqual([
+      'before',
+      'bg-chunk-1 continued',
+      'bg-via-output',
+      'bg-line-1',
+      'bg-line-2',
+      '',
+    ])
+    expect(lines.filter(isRule)).toHaveLength(2)
   })
 
   it('suspend / resume are idempotent and pause the spinner timer', () => {

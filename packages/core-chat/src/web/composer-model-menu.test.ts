@@ -10,7 +10,7 @@ import { onAppEvent, type OpenTerminalTabEventDetail } from '@biu/web-client/app
 import { inferModelCapabilities, type ModelModeValues } from '../shared/model-catalog.ts'
 import { modelKnobs } from './model-mode.tsx'
 import { ComposerModelMenu, type ComposerModelOption } from './composer-model-menu.tsx'
-import { resetComposerAcpCache, useComposerAcp } from './use-composer-acp.ts'
+import { nextApprovalMode, resetComposerAcpCache, useComposerAcp } from './use-composer-acp.ts'
 
 const { callApiResultMock } = vi.hoisted(() => ({
   callApiResultMock: vi.fn(),
@@ -1126,4 +1126,141 @@ test('ComposerModelMenu uses agentTitle as interactive terminal tab title but ke
   } finally {
     off()
   }
+})
+
+test('ACP approval control distinguishes all 3 modes (hold / accept-edits / auto) and never swallows accept-edits', async () => {
+  assert.equal(nextApprovalMode('hold'), 'accept-edits')
+  assert.equal(nextApprovalMode('accept-edits'), 'auto')
+  assert.equal(nextApprovalMode('auto'), 'hold')
+
+  const models: ComposerModelOption[] = [
+    { id: 'deepseek:deepseek-v4', label: 'DeepSeek V4', provider: 'deepseek', endpointId: 'deepseek', model: 'deepseek-v4' },
+  ]
+  const activeAcp = { preset: 'agy', command: 'agy', args: ['acp'] }
+
+  // 1) Cycle mode (onToggleApprovalMode): distinct labels, aria-label, data-approval-mode, no binary switch role
+  let cycleClicks = 0
+  const { rerender } = render(
+    createElement(ComposerModelMenu, {
+      models,
+      current: models[0]!,
+      endpointLabels: { deepseek: 'DeepSeek' },
+      mode: { thinking: 'disabled', speed: 'slow', effort: 'max', context: '200k' },
+      capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
+      acpSupported: true,
+      activeAcp,
+      approvalMode: 'accept-edits',
+      onSelect: () => undefined,
+      onMode: () => undefined,
+      onAddModels: () => undefined,
+      onToggleApprovalMode: () => {
+        cycleClicks += 1
+      },
+    }),
+  )
+  const acceptBtn = screen.getByTestId('acp-approval-toggle')
+  assert.equal(acceptBtn.getAttribute('role'), null, '3-mode control must not masquerade as binary switch')
+  assert.equal(acceptBtn.getAttribute('data-approval-mode'), 'accept-edits')
+  assert.equal(acceptBtn.getAttribute('aria-label'), '工具审批：接受编辑')
+  assert.match(acceptBtn.textContent ?? '', /接受编辑/)
+  fireEvent.click(acceptBtn)
+  assert.equal(cycleClicks, 1)
+
+  for (const [mode, label] of [
+    ['hold', '拦截'],
+    ['auto', '自动'],
+  ] as const) {
+    rerender(
+      createElement(ComposerModelMenu, {
+        models,
+        current: models[0]!,
+        endpointLabels: { deepseek: 'DeepSeek' },
+        mode: { thinking: 'disabled', speed: 'slow', effort: 'max', context: '200k' },
+        capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
+        acpSupported: true,
+        activeAcp,
+        approvalMode: mode,
+        onSelect: () => undefined,
+        onMode: () => undefined,
+        onAddModels: () => undefined,
+        onToggleApprovalMode: () => {
+          cycleClicks += 1
+        },
+      }),
+    )
+    const btn = screen.getByTestId('acp-approval-toggle')
+    assert.equal(btn.getAttribute('data-approval-mode'), mode)
+    assert.equal(btn.getAttribute('aria-label'), `工具审批：${label}`)
+    assert.match(btn.textContent ?? '', new RegExp(label))
+  }
+
+  // 2) Direct flyout selection (onSelectApprovalMode) exposes all 3 options with accurate aria-selected
+  const pickedModes: string[] = []
+  rerender(
+    createElement(ComposerModelMenu, {
+      models,
+      current: models[0]!,
+      endpointLabels: { deepseek: 'DeepSeek' },
+      mode: { thinking: 'disabled', speed: 'slow', effort: 'max', context: '200k' },
+      capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
+      acpSupported: true,
+      activeAcp,
+      approvalMode: 'hold',
+      onSelect: () => undefined,
+      onMode: () => undefined,
+      onAddModels: () => undefined,
+      onSelectApprovalMode: (next) => pickedModes.push(next),
+    }),
+  )
+  const pickerTrigger = screen.getByTestId('acp-approval-toggle')
+  assert.equal(pickerTrigger.getAttribute('aria-haspopup'), 'listbox')
+  fireEvent.click(pickerTrigger)
+  assert.equal(screen.getByTestId('acp-approval-option-hold').getAttribute('aria-selected'), 'true')
+  assert.equal(screen.getByTestId('acp-approval-option-accept-edits').getAttribute('aria-selected'), 'false')
+  assert.equal(screen.getByTestId('acp-approval-option-auto').getAttribute('aria-selected'), 'false')
+  fireEvent.click(screen.getByTestId('acp-approval-option-accept-edits'))
+  assert.deepEqual(pickedModes, ['accept-edits'])
+
+  // 3) useComposerAcp.toggleApprovalMode cycles hold -> accept-edits -> auto -> hold and preserves accept-edits response
+  const postedModes: string[] = []
+  const refreshApprovals = vi.fn(async () => undefined)
+  callApiResultMock.mockImplementation(async (contract: unknown, opts?: { body?: { mode?: string } }) => {
+    if (contract === SESSION_CONTRACTS.setApprovalMode) {
+      const mode = opts?.body?.mode ?? 'auto'
+      postedModes.push(mode)
+      return { ok: true, status: 200, data: { mode } }
+    }
+    if (contract === CONFIG_CONTRACTS.getAcpPresets) {
+      return { ok: true, status: 200, data: { supported: true, presets: [] } }
+    }
+    return { ok: true, status: 200, data: {} }
+  })
+
+  const { result, rerender: rerenderHook } = renderHook(
+    ({ approvalMode }: { approvalMode: 'hold' | 'accept-edits' | 'auto' }) =>
+      useComposerAcp({
+        agentId: 'agent-approval',
+        activeSession: { id: 'agent-approval', runtime: 'acp', acp: activeAcp } as never,
+        approvalMode,
+        modelOpen: false,
+        ensureSession: async () => 'agent-approval',
+        sessionView: { refreshApprovals } as never,
+      }),
+    { initialProps: { approvalMode: 'hold' as 'hold' | 'accept-edits' | 'auto' } },
+  )
+
+  await act(async () => {
+    await result.current.toggleApprovalMode()
+  })
+  rerenderHook({ approvalMode: 'accept-edits' })
+  await act(async () => {
+    await result.current.toggleApprovalMode()
+  })
+  rerenderHook({ approvalMode: 'auto' })
+  await act(async () => {
+    await result.current.toggleApprovalMode()
+  })
+
+  assert.deepEqual(postedModes, ['accept-edits', 'auto', 'hold'])
+  assert.equal(refreshApprovals.mock.calls.length, 3)
 })

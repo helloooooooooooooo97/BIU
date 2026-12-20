@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it, vi } from 'vitest'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { emitAppEvent } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import {
+  clearTerminalTakeoverByPane,
+  resetTerminalTakeovers,
+  setTerminalTakeover,
+} from '@biu/web-client/terminal-takeover'
 import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
 import { LazyChatComposerShell } from './composer-lazy-shell.tsx'
 
@@ -44,10 +49,12 @@ function makeSessionFixture(overrides: Partial<{ pending: boolean; agentId: stri
 describe('LazyChatComposerShell', () => {
   beforeEach(() => {
     localStorage.clear()
+    resetTerminalTakeovers()
   })
 
   afterEach(() => {
     cleanup()
+    resetTerminalTakeovers()
     localStorage.clear()
   })
 
@@ -176,5 +183,72 @@ describe('LazyChatComposerShell', () => {
     const draftReads = getItemSpy.mock.calls.filter(([key]) => key === 'chat.draft')
     assert.equal(draftReads.length, 0)
     getItemSpy.mockRestore()
+  })
+
+  it('renders disabled takeover pill on unhydrated lazy shell when external CLI holds the agent', () => {
+    const released: Array<Record<string, unknown>> = []
+    const focused: Array<Record<string, unknown>> = []
+    const offRelease = onAppEvent('biu:release-terminal-takeover', (detail) =>
+      released.push(detail as Record<string, unknown>),
+    )
+    const offFocus = onAppEvent('biu:focus-terminal-tab', (detail) =>
+      focused.push(detail as Record<string, unknown>),
+    )
+    try {
+      setTerminalTakeover({
+        agentId: 's-lazy-1',
+        paneId: 'terminal::term-lazy-1',
+        sessionId: 'term-lazy-1',
+        cliId: 'claude-code',
+        cliLabel: 'Claude Code',
+        title: 'Test',
+      })
+      const { source, useSessionView } = makeSessionFixture({ agentId: 's-lazy-1' })
+      const view = render(
+        <MemoryRouter>
+          <LazyChatComposerShell sessionView={source} useSessionView={useSessionView} renderSlot={() => null} />
+        </MemoryRouter>,
+      )
+
+      const banner = view.getByTestId('composer-takeover')
+      assert.ok(banner.classList.contains('composer-pill'))
+      assert.ok(banner.classList.contains('is-takeover'))
+      assert.equal(banner.getAttribute('aria-disabled'), 'true')
+      assert.equal(banner.getAttribute('data-cli-id'), 'claude-code')
+      assert.equal(view.queryByTestId('composer-lazy-shell'), null)
+
+      fireEvent.click(view.getByTestId('composer-takeover-focus'))
+      assert.deepEqual(focused, [{ paneId: 'terminal::term-lazy-1' }])
+      assert.deepEqual(released, [])
+
+      // Release requires explicit confirmation dialog before killing PTY
+      fireEvent.click(view.getByTestId('composer-takeover-release'))
+      const dialog = view.getByTestId('composer-takeover-release-confirm')
+      assert.deepEqual(released, [])
+      fireEvent.click(within(dialog).getByRole('button', { name: '停止并切回 Web' }))
+      assert.deepEqual(released, [{ agentId: 's-lazy-1', paneId: 'terminal::term-lazy-1' }])
+
+      // Clearing takeover restores the lightweight unhydrated composer shell live
+      act(() => clearTerminalTakeoverByPane('terminal::term-lazy-1'))
+      assert.equal(view.queryByTestId('composer-takeover'), null)
+      assert.ok(view.getByTestId('composer-lazy-shell'))
+
+      // Takeover for another agent leaves this agent's lazy shell unlocked
+      act(() =>
+        setTerminalTakeover({
+          agentId: 'other-agent',
+          paneId: 'terminal::term-other',
+          sessionId: 'term-other',
+          cliId: 'codex',
+          cliLabel: 'Codex CLI',
+          title: 'Other',
+        }),
+      )
+      assert.equal(view.queryByTestId('composer-takeover'), null)
+      assert.ok(view.getByTestId('composer-lazy-shell'))
+    } finally {
+      offFocus()
+      offRelease()
+    }
   })
 })

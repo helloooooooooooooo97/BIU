@@ -1,6 +1,23 @@
 import type { Context } from 'cordis'
-import { FILE_TOOL_NAMES, MINIMAL_TOOL_NAMES, normalizeAgentMode, type AgentToolMode } from '@biu/host-tools'
+import {
+  FILE_TOOL_NAMES,
+  MINIMAL_TOOL_NAMES,
+  PLAN_MODE_CONTROL_TOOL_NAMES,
+  PLAN_MODE_READ_TOOL_NAMES,
+  normalizeAgentMode,
+  type AgentToolMode,
+} from '@biu/host-tools'
 import type { SessionAcpConfig, SessionRecord } from '@biu/types/session'
+
+const PLAN_MODE_CONTROL_PREFIXES = ['context_compact_'] as const
+
+function isStaticPlanModeTool(name: string): boolean {
+  return (
+    (PLAN_MODE_READ_TOOL_NAMES as readonly string[]).includes(name) ||
+    (PLAN_MODE_CONTROL_TOOL_NAMES as readonly string[]).includes(name) ||
+    PLAN_MODE_CONTROL_PREFIXES.some((prefix) => name.startsWith(prefix))
+  )
+}
 
 export type ToolSourceId = 'minimal' | 'db' | 'plugin' | 'store'
 
@@ -53,8 +70,13 @@ export function isToolActiveForSession(opts: {
   mode: AgentToolMode
   pinnedExtras: readonly string[]
   origin?: 'core' | 'store'
+  planModeAllowed?: boolean
 }): boolean {
   if (opts.mode === 'standard') return true
+  if (opts.mode === 'plan') {
+    if (typeof opts.planModeAllowed === 'boolean') return opts.planModeAllowed
+    return isStaticPlanModeTool(opts.name)
+  }
   if (opts.origin === 'store' || toolSourceOf(opts.name, opts.origin) === 'store') return false
   if (opts.mode === 'file') return (FILE_TOOL_NAMES as readonly string[]).includes(opts.name)
   if ((MINIMAL_TOOL_NAMES as readonly string[]).includes(opts.name)) return true
@@ -63,11 +85,19 @@ export function isToolActiveForSession(opts: {
 
 export function buildInspectorTools(
   catalog: Array<{ name: string; description: string; origin?: 'core' | 'store' }>,
-  opts: { mode: AgentToolMode; pinnedExtras: readonly string[] },
+  opts: {
+    mode: AgentToolMode
+    pinnedExtras: readonly string[]
+    isPlanModeAllowed?: (name: string) => boolean
+  },
 ): InspectorToolRow[] {
   return catalog
     .map((item) => {
       const source = toolSourceOf(item.name, item.origin)
+      const planModeAllowed =
+        opts.mode === 'plan' && typeof opts.isPlanModeAllowed === 'function'
+          ? opts.isPlanModeAllowed(item.name)
+          : undefined
       return {
         name: item.name,
         description: item.description,
@@ -77,6 +107,7 @@ export function buildInspectorTools(
           mode: opts.mode,
           pinnedExtras: opts.pinnedExtras,
           origin: item.origin,
+          planModeAllowed,
         }),
         configurable: opts.mode === 'minimal' && source === 'plugin',
       }
@@ -100,7 +131,14 @@ export function registerChatInspectorRoutes(
     const resolved = ctx.chat.resolveEffective(id)
     const mode: AgentToolMode = normalizeAgentMode(resolved.effective.agentMode)
     const pinnedExtras = Array.isArray(resolved.effective.extraTools) ? resolved.effective.extraTools : []
-    const tools = buildInspectorTools(ctx.tools.catalog(), { mode, pinnedExtras })
+    const tools = buildInspectorTools(ctx.tools.catalog(), {
+      mode,
+      pinnedExtras,
+      isPlanModeAllowed:
+        typeof ctx.tools.isPlanModeAllowed === 'function'
+          ? (name) => ctx.tools.isPlanModeAllowed(name)
+          : undefined,
+    })
     const title =
       'title' in resolved.effective && typeof resolved.effective.title === 'string'
         ? resolved.effective.title

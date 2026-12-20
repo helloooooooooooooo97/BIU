@@ -107,6 +107,57 @@ test('buildInspectorTools marks configurable plugin tools in minimal mode', () =
   assert.equal(rows.find((row) => row.name === 'gomoku_move')?.configurable, false)
 })
 
+test('plan mode activates only read-only / plan-control tools and blocks bash, str_replace_editor, and mutating tools', () => {
+  // Static plan-mode fallback (without host-tools callback)
+  for (const allowed of ['db_read', 'db_list', 'db_stat', 'fs_read', 'web_search', 'clock_now', 'goal_complete', 'context_compact_submit']) {
+    assert.equal(
+      isToolActiveForSession({ name: allowed, mode: 'plan', pinnedExtras: [] }),
+      true,
+      `expected ${allowed} active in plan mode`,
+    )
+  }
+  for (const blocked of ['bash', 'str_replace_editor', 'db_update', 'db_delete', 'fs_write', 'gomoku_move']) {
+    assert.equal(
+      isToolActiveForSession({
+        name: blocked,
+        mode: 'plan',
+        pinnedExtras: [blocked],
+        origin: blocked === 'gomoku_move' ? 'store' : 'core',
+      }),
+      false,
+      `expected ${blocked} inactive in plan mode even when pinned`,
+    )
+  }
+
+  // With host-tools isPlanModeAllowed callback, custom readOnly tools are honored and bash/str_replace_editor stay inactive
+  const rows = buildInspectorTools(
+    [
+      { name: 'bash', description: 'shell' },
+      { name: 'str_replace_editor', description: 'editor' },
+      { name: 'db_read', description: 'read record' },
+      { name: 'db_update', description: 'update record' },
+      { name: 'custom_lookup', description: 'readonly lookup' },
+      { name: 'custom_mutate', description: 'mutate state' },
+    ],
+    {
+      mode: 'plan',
+      pinnedExtras: ['bash', 'custom_mutate'],
+      isPlanModeAllowed: (name) => name === 'db_read' || name === 'custom_lookup',
+    },
+  )
+  assert.equal(rows.find((row) => row.name === 'bash')?.active, false)
+  assert.equal(rows.find((row) => row.name === 'str_replace_editor')?.active, false)
+  assert.equal(rows.find((row) => row.name === 'db_read')?.active, true)
+  assert.equal(rows.find((row) => row.name === 'db_update')?.active, false)
+  assert.equal(rows.find((row) => row.name === 'custom_lookup')?.active, true)
+  assert.equal(rows.find((row) => row.name === 'custom_mutate')?.active, false)
+  assert.equal(
+    rows.every((row) => row.configurable === false),
+    true,
+    'plan mode rows must not be marked configurable as minimal pinned extras',
+  )
+})
+
 test('inspector tool sources do not use a live type', async () => {
   const { readFileSync } = await import('node:fs')
   const { resolve } = await import('node:path')

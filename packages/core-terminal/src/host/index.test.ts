@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'vitest'
@@ -259,7 +259,7 @@ describe('TerminalPtyPool', () => {
     assert.equal(env.BIU_MCP_TOKEN, 'secret-token-123')
     assert.equal(env.BIU_WORKSPACE_ID, 'ws-alpha')
     const configPath = env.BIU_MCP_CONFIG_PATH
-    assert.ok(configPath && configPath.includes('biu-terminal-mcp-claude-mcp-1.json'))
+    assert.ok(configPath && /biu-terminal-mcp-claude-mcp-1-[a-f0-9]{12}\.json$/.test(configPath))
     assert.equal(existsSync(configPath), true)
 
     const parsedConfig = JSON.parse(readFileSync(configPath, 'utf8')) as {
@@ -323,6 +323,29 @@ describe('TerminalPtyPool', () => {
     // Destroying session removes the per-session temp MCP config file
     assert.equal(pool.destroy('claude-mcp-1'), true)
     assert.equal(existsSync(configPath), false)
+
+    // Re-creating the same session id generates a distinct random-nonce filename, and PTY onExit cleans up both temp files
+    pool.createOrGet(
+      {
+        id: 'claude-mcp-1',
+        cliId: 'claude',
+        initialCommand: 'claude',
+      },
+      {
+        mcpEndpoint: endpoint,
+        agentResume: { agentId: 'ag-exit', handoffText: '# Handoff on exit' },
+      },
+    )
+    const secondConfigPath = spawnedEnv[3]!.BIU_MCP_CONFIG_PATH
+    const exitHandoffPath = spawnedEnv[3]!.BIU_HANDOFF_FILE
+    assert.ok(secondConfigPath && /biu-terminal-mcp-claude-mcp-1-[a-f0-9]{12}\.json$/.test(secondConfigPath))
+    assert.notEqual(secondConfigPath, configPath)
+    assert.ok(exitHandoffPath && existsSync(exitHandoffPath))
+    assert.equal(existsSync(secondConfigPath), true)
+    // Natural PTY exit cleans up temp files immediately even before destroy() is called
+    created[3]!.emitExit(0)
+    assert.equal(existsSync(secondConfigPath), false)
+    assert.equal(existsSync(exitHandoffPath), false)
 
     pool.destroyAll()
   })
@@ -1061,7 +1084,7 @@ describe('Agent resume & handoff in built-in terminals', () => {
     const env = spawnedEnv[0]!
     assert.equal(env.BIU_AGENT_ID, 'agent-42')
     const handoffPath = env.BIU_HANDOFF_FILE
-    assert.ok(handoffPath && handoffPath.includes('biu-terminal-handoff-claude-resume-1.md'))
+    assert.ok(handoffPath && /biu-terminal-handoff-claude-resume-1-[a-f0-9]{12}\.md$/.test(handoffPath))
     assert.equal(existsSync(handoffPath), true)
     assert.equal(readFileSync(handoffPath, 'utf8'), '# Previous Context\nContinue refactoring auth.\n')
     if (process.platform !== 'win32') {
@@ -1090,7 +1113,7 @@ describe('Agent resume & handoff in built-in terminals', () => {
     )
     assert.equal(spawnedEnv[1]!.BIU_AGENT_ID, 'agent-43')
     const geminiHandoffPath = spawnedEnv[1]!.BIU_HANDOFF_FILE
-    assert.ok(geminiHandoffPath && geminiHandoffPath.includes('biu-terminal-handoff-gemini-resume-1.md'))
+    assert.ok(geminiHandoffPath && /biu-terminal-handoff-gemini-resume-1-[a-f0-9]{12}\.md$/.test(geminiHandoffPath))
     assert.equal(existsSync(geminiHandoffPath), true)
     assert.ok(readFileSync(geminiHandoffPath, 'utf8').startsWith('[BIU Handoff]\n\n# Delta turns from Web'))
 
@@ -1163,7 +1186,8 @@ describe('Agent resume & handoff in built-in terminals', () => {
         },
       )
     }, /pty spawn failed/)
-    assert.equal(existsSync(join(tmpdir(), 'biu-terminal-handoff-claude-spawn-fail.md')), false)
+    const leakedFailFiles = readdirSync(tmpdir()).filter((f) => f.startsWith('biu-terminal-handoff-claude-spawn-fail-'))
+    assert.deepEqual(leakedFailFiles, [])
   })
 
   test('POST /api/terminal/sessions with agentId disposes active ACP session and forwards resume/handoff into PTY spawn', async () => {
@@ -1746,6 +1770,121 @@ describe('external CLI sidecar transcript sync wiring', () => {
         })
         assert.equal(host.appended.length, before)
         host.dispose()
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
+    })
+
+    test('registers external busy provider on sessions and emits agent/status running/idle across CLI turns', async () => {
+      const home = mkdtempSync(join(tmpdir(), 'biu-cli-busy-home-'))
+      try {
+        const transcriptDir = join(home, '.claude', 'projects', 'busy-proj')
+        mkdirSync(transcriptDir, { recursive: true })
+        const transcriptPath = join(transcriptDir, 'busy-hook.jsonl')
+        const busyProviders = new Set<(agentId: string) => boolean>()
+        const emittedStatuses: Array<{ agentId: string; status: string; step?: number }> = []
+        const routes = new Map<string, RouteHandler>()
+        const cleanups: Array<() => void> = []
+        const { spawnFn } = createMockSpawn()
+        const events: Array<Record<string, unknown>> = []
+        let seq = 0
+
+        const sessionsSvc = {
+          get: async () => ({ config: {}, events }),
+          append: async (_id: string, event: Record<string, unknown>) => {
+            seq += 1
+            events.push({ ...event, seq })
+            return { seq }
+          },
+          patchConfig: async () => {},
+          registerExternalBusyProvider: (provider: (agentId: string) => boolean) => {
+            busyProviders.add(provider)
+            return () => busyProviders.delete(provider)
+          },
+        }
+        const isExternalBusy = (agentId: string) => [...busyProviders].some((p) => p(agentId))
+
+        const fakeCtx = {
+          http: {
+            route(method: string, path: string, handler: RouteHandler) {
+              routes.set(`${method} ${path}`, handler)
+            },
+            ws() {},
+          },
+          on() {
+            return () => {}
+          },
+          emit(event: string, payload: unknown) {
+            if (event === 'agent/status') {
+              emittedStatuses.push(payload as { agentId: string; status: string; step?: number })
+            }
+          },
+          get(name: string) {
+            return name === 'sessions' ? sessionsSvc : undefined
+          },
+          effect(fn: () => (() => void) | void) {
+            const teardown = fn()
+            if (teardown) cleanups.push(teardown)
+          },
+        } as unknown as Context
+
+        apply(fakeCtx, {
+          spawnFn,
+          initialCommandDelayMs: 5,
+          allowDesktopOverride: () => true,
+          resolveMcpEndpoint: async () => null,
+          cliSyncOptions: { homeDir: home, pollIntervalMs: 600_000 },
+        })
+
+        const call = async (key: string, body: unknown, params: Record<string, string> = {}) => {
+          let statusCode = 0
+          await routes.get(key)!({
+            req: { headers: {}, socket: {} },
+            params,
+            json: async () => body,
+            send(code: number) {
+              statusCode = code
+            },
+          })
+          return statusCode
+        }
+
+        // Open terminal bound to agent-live
+        assert.equal(
+          await call('POST /api/terminal/sessions', {
+            id: 'term-live',
+            cliId: 'claude-code',
+            agentId: 'agent-live',
+            cwd: home,
+            initialCommand: 'claude',
+          }),
+          200,
+        )
+        assert.equal(isExternalBusy('agent-live'), false)
+
+        // Turn starts (user message only, no reply yet) -> busy=true & agent/status=running
+        writeFileSync(transcriptPath, userLine('u1', 'working hard'))
+        assert.equal(
+          await call('POST /api/terminal/cli-sync', {
+            agentId: 'agent-live',
+            terminalSessionId: 'term-live',
+            cliId: 'claude-code',
+            remoteSessionId: 'busy-hook',
+            transcriptPath,
+          }),
+          200,
+        )
+        assert.equal(isExternalBusy('agent-live'), true)
+        assert.deepEqual(emittedStatuses, [{ agentId: 'agent-live', status: 'running', step: 0 }])
+
+        // DELETE terminal mid-turn -> flushes turn/end, clears external busy, emits idle
+        assert.equal(await call('DELETE /api/terminal/sessions/:id', {}, { id: 'term-live' }), 200)
+        assert.equal(isExternalBusy('agent-live'), false)
+        assert.equal(emittedStatuses.at(-1)?.agentId, 'agent-live')
+        assert.equal(emittedStatuses.at(-1)?.status, 'idle')
+
+        for (const fn of cleanups) fn()
+        assert.equal(busyProviders.size, 0)
       } finally {
         rmSync(home, { recursive: true, force: true })
       }
