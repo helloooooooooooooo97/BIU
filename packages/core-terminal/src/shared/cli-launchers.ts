@@ -98,19 +98,58 @@ export function isInteractiveClaudeCommand(command?: string | null): boolean {
   return /^claude(?:\s|$)/.test(trimmed)
 }
 
+export const BIU_TERMINAL_HANDOFF_MARKER = '[BIU Handoff]'
+
 const SAFE_CLI_SESSION_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
 const RESUME_FLAG_RE = /(?:^|\s)(?:--resume(?:=|\s|$)|-r(?:=|\s|$))/
 const AGY_RESUME_FLAG_RE = /(?:^|\s)(?:--resume(?:=|\s|$)|--conversation(?:=|\s|$)|-r(?:=|\s|$))/
 const OPENCODE_SESSION_FLAG_RE = /(?:^|\s)(?:--session(?:=|\s|$)|-s(?:=|\s|$))/
 const APPEND_SYSTEM_PROMPT_FILE_FLAG_RE = /(?:^|\s)--append-system-prompt-file(?:=|\s|$)/
+const INTERACTIVE_PROMPT_FLAG_RE = /(?:^|\s)(?:--prompt-interactive(?:=|\s|$)|-i(?:=|\s|$)|--prompt(?:=|\s|$)|--print(?:=|\s|$)|-p(?:=|\s|$))/
 const AGY_INTERACTIVE_RE = /^agy(?:\s+-|$)/
-const GEMINI_INTERACTIVE_RE = /^(?:gemini|npx\s+-y\s+@google\/gemini-cli)(?:\s|$)/
-const CODEX_INTERACTIVE_RE = /^codex(?:\s|$)/
+const GEMINI_INTERACTIVE_RE = /^(?:gemini|npx\s+-y\s+@google\/gemini-cli)(?:\s+-|$)/
+const CODEX_INTERACTIVE_RE = /^codex(?:\s+-|\s+resume\b|$)/
 const CURSOR_INTERACTIVE_RE = /^(?:cursor-agent|agent)(?:\s+-|$)/
 const OPENCODE_INTERACTIVE_RE = /^opencode(?:\s+-|$)/
 
 function escapeShellDoubleQuoted(value: string): string {
   return value.replace(/(["\\$`])/g, '\\$1')
+}
+
+export function supportsInteractiveHandoffPrompt(cliId?: string | null, command?: string | null): boolean {
+  const trimmed = String(command ?? '').trim()
+  if (!trimmed) return false
+  const normalizedCliId = normalizeTerminalCliId(cliId)
+  if (normalizedCliId === 'agy') return AGY_INTERACTIVE_RE.test(trimmed) && !INTERACTIVE_PROMPT_FLAG_RE.test(trimmed)
+  if (normalizedCliId === 'gemini') {
+    return (
+      GEMINI_INTERACTIVE_RE.test(trimmed) &&
+      !/(?:^|\s)(?:--acp|--experimental-acp)(?:=|\s|$)/.test(trimmed) &&
+      !INTERACTIVE_PROMPT_FLAG_RE.test(trimmed)
+    )
+  }
+  if (normalizedCliId === 'codex') {
+    return CODEX_INTERACTIVE_RE.test(trimmed) && !/\$\(cat\s/.test(trimmed) && !/\$\(Get-Content\s/.test(trimmed)
+  }
+  return false
+}
+
+export function buildInteractiveHandoffPromptText(handoffText: string): string {
+  const body = handoffText.trim()
+  if (!body) return ''
+  return [
+    BIU_TERMINAL_HANDOFF_MARKER,
+    body,
+    '请先消化以上历史上下文与当前目标，用一句简短确认回复已接手（不要执行工具或修改文件），等待我的下一步指令。',
+  ].join('\n\n')
+}
+
+function shellFileReadArg(filePath: string, platform: NodeJS.Platform = process.platform): string {
+  const escaped = escapeShellDoubleQuoted(filePath)
+  if (platform === 'win32') {
+    return `"$(Get-Content -Raw "${escaped}")"`
+  }
+  return `"$(cat "${escaped}")"`
 }
 
 export function isSafeCliSessionId(id?: string | null): boolean {
@@ -161,24 +200,40 @@ export function augmentCliCommandWithResume(
   }
 
   if (normalizedCliId === 'agy' && AGY_INTERACTIVE_RE.test(trimmed)) {
-    if (safeRemoteId && !AGY_RESUME_FLAG_RE.test(trimmed)) {
-      return `${trimmed} --resume "${escapeShellDoubleQuoted(safeRemoteId)}"`
+    let result = trimmed
+    if (safeRemoteId && !AGY_RESUME_FLAG_RE.test(result)) {
+      result = `${result} --resume "${escapeShellDoubleQuoted(safeRemoteId)}"`
     }
-    return trimmed
+    if (handoffPath && !INTERACTIVE_PROMPT_FLAG_RE.test(result)) {
+      result = `${result} -i ${shellFileReadArg(handoffPath)}`
+    }
+    return result
   }
 
-  if (normalizedCliId === 'gemini' && GEMINI_INTERACTIVE_RE.test(trimmed)) {
-    if (safeRemoteId && !RESUME_FLAG_RE.test(trimmed)) {
-      return `${trimmed} --resume "${escapeShellDoubleQuoted(safeRemoteId)}"`
+  if (
+    normalizedCliId === 'gemini' &&
+    GEMINI_INTERACTIVE_RE.test(trimmed) &&
+    !/(?:^|\s)(?:--acp|--experimental-acp)(?:=|\s|$)/.test(trimmed)
+  ) {
+    let result = trimmed
+    if (safeRemoteId && !RESUME_FLAG_RE.test(result)) {
+      result = `${result} --resume "${escapeShellDoubleQuoted(safeRemoteId)}"`
     }
-    return trimmed
+    if (handoffPath && !INTERACTIVE_PROMPT_FLAG_RE.test(result)) {
+      result = `${result} -i ${shellFileReadArg(handoffPath)}`
+    }
+    return result
   }
 
   if (normalizedCliId === 'codex' && CODEX_INTERACTIVE_RE.test(trimmed)) {
-    if (safeRemoteId && !/\bresume\b/.test(trimmed)) {
-      return trimmed.replace(/^codex(?=\s|$)/, `codex resume "${escapeShellDoubleQuoted(safeRemoteId)}"`)
+    let result = trimmed
+    if (safeRemoteId && !/\bresume\b/.test(result)) {
+      result = result.replace(/^codex(?=\s|$)/, `codex resume "${escapeShellDoubleQuoted(safeRemoteId)}"`)
     }
-    return trimmed
+    if (handoffPath && !/\$\(cat\s/.test(result) && !/\$\(Get-Content\s/.test(result)) {
+      result = `${result} ${shellFileReadArg(handoffPath)}`
+    }
+    return result
   }
 
   if (normalizedCliId === 'cursor' && CURSOR_INTERACTIVE_RE.test(trimmed)) {

@@ -701,4 +701,93 @@ describe('agy (Antigravity CLI)', () => {
     assert.equal(gm.events[0]!.text, 'Plan\nstep 1')
     assert.deepEqual(gm.events[1]!.usage, { inputTokens: 3000, outputTokens: 150, totalTokens: 3150, cacheReadTokens: 2000 })
   })
+
+  test('suppresses internal [BIU Handoff] handshake turn for agy, gemini, and codex while still persisting remoteSessionId', async () => {
+    const handoffPrompt = '[BIU Handoff]\n\nPrevious conversation summary...\n\n请先消化以上历史上下文'
+
+    // 1. agy end-to-end: handoff turn produces 0 Web events, persists SID, next real turn syncs cleanly
+    const cwd = join(root, 'agy-handoff')
+    mkdirSync(cwd)
+    const sinkAgy = new MemorySink()
+    const mgrAgy = new TerminalCliSyncManager(sinkAgy, { homeDir: root, pollIntervalMs: 60_000 })
+    mgrAgy.registerTerminal({ terminalSessionId: 'th-agy', agentId: 'ag-h1', cliId: 'agy', cwd })
+    const agyLog = agyFile(SID)
+    writeFileSync(
+      agyLog,
+      userEntry(0, handoffPrompt) +
+        plannerEntry(1, '已接手历史上下文，等待你的下一步指令。'),
+    )
+    const rHandoff = await mgrAgy.syncTerminal('th-agy')
+    assert.equal(rHandoff.ok, true)
+    assert.equal(rHandoff.remoteSessionId, SID)
+    assert.equal(rHandoff.syncedCount, 0)
+    assert.equal(sinkAgy.events.length, 0)
+    assert.deepEqual(findAcpRemoteSessionForCli(sinkAgy.config, 'agy'), { sessionId: SID })
+
+    appendFileSync(agyLog, userEntry(2, '继续排查刚才的 bug') + plannerEntry(3, '好的，我们来看日志'))
+    const rReal = await mgrAgy.syncTerminal('th-agy')
+    assert.equal(rReal.syncedCount, 6)
+    assert.deepEqual(sinkAgy.types(), ['turn/start', 'user/message', 'step/start', 'assistant/message', 'step/end', 'turn/end'])
+    assert.equal(sinkAgy.events[1]!.text, '继续排查刚才的 bug')
+    assert.equal(sinkAgy.events[3]!.text, '好的，我们来看日志')
+    mgrAgy.disposeAll()
+
+    // 2. gemini parser: suppresses [BIU Handoff] user + ack even across incremental polls
+    const gCtx = createParseContext()
+    const g1 = parseGeminiTranscript(
+      {
+        sessionId: 'gem-h1',
+        messages: [{ id: 'm1', type: 'user', content: handoffPrompt }],
+      },
+      0,
+      gCtx,
+    )
+    assert.equal(g1.sessionId, 'gem-h1')
+    assert.equal(g1.events.length, 0)
+    const g2 = parseGeminiTranscript(
+      {
+        sessionId: 'gem-h1',
+        messages: [
+          { id: 'm1', type: 'user', content: handoffPrompt },
+          { id: 'm2', type: 'gemini', content: '已接手' },
+          { id: 'm3', type: 'user', content: '帮我写个单测' },
+          { id: 'm4', type: 'gemini', content: '马上写' },
+        ],
+      },
+      g1.messageCount,
+      gCtx,
+    )
+    assert.deepEqual(
+      g2.events.map((e) => e.type),
+      ['user/message', 'assistant/message', 'turn/end'],
+    )
+    assert.equal(g2.events[0]!.text, '帮我写个单测')
+    assert.equal(g2.events[1]!.text, '马上写')
+
+    // 3. codex parser: suppresses [BIU Handoff] user + ack + task_complete, then resumes on next real turn
+    const cCtx = createParseContext()
+    assert.deepEqual(
+      parseCodexTranscriptLine({ type: 'session_meta', payload: { id: 'cx-h1', cwd: '/w' } }, cCtx),
+      [],
+    )
+    assert.equal(cCtx.sessionId, 'cx-h1')
+    assert.deepEqual(
+      parseCodexTranscriptLine({ timestamp: 't0', type: 'event_msg', payload: { type: 'user_message', message: handoffPrompt } }, cCtx),
+      [],
+    )
+    assert.deepEqual(
+      parseCodexTranscriptLine({ timestamp: 't1', type: 'event_msg', payload: { type: 'agent_message', message: '已接手' } }, cCtx),
+      [],
+    )
+    assert.deepEqual(
+      parseCodexTranscriptLine({ timestamp: 't2', type: 'event_msg', payload: { type: 'task_complete', turn_id: 'h0' } }, cCtx),
+      [],
+    )
+    const cxRealUser = parseCodexTranscriptLine({ timestamp: 't3', type: 'event_msg', payload: { type: 'user_message', message: '修一下 lint' } }, cCtx)
+    const cxRealReply = parseCodexTranscriptLine({ timestamp: 't4', type: 'event_msg', payload: { type: 'agent_message', message: '已修复' } }, cCtx)
+    const cxRealEnd = parseCodexTranscriptLine({ timestamp: 't5', type: 'event_msg', payload: { type: 'task_complete', turn_id: 'h1' } }, cCtx)
+    assert.equal(cxRealUser[0]!.text, '修一下 lint')
+    assert.equal(cxRealReply[0]!.text, '已修复')
+    assert.equal(cxRealEnd[0]!.type, 'turn/end')
+  })
 })

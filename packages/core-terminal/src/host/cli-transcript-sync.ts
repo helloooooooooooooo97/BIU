@@ -11,6 +11,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { buildCliRemoteSessionPatch } from '@biu/host-sessions/acp'
 import type { SessionConfig, SessionEvent } from '@biu/types/session'
+import { BIU_TERMINAL_HANDOFF_MARKER } from '../shared/index.ts'
 
 // ───────────────────────── Public contracts ─────────────────────────
 
@@ -184,6 +185,12 @@ export interface TranscriptParseContext {
   countedUsageMessageIds?: Set<string>
   /** agy：已发出 tool/call、尚未配对 tool/result 的队列（按出现顺序配对）。 */
   agyPendingTools?: Array<{ id: string; name: string }>
+  /** 正在抑制内部 `[BIU Handoff]` 跨引擎握手回合（避免污染 Web 时间线，仍保留 remoteSessionId 落盘）。 */
+  suppressHandoffTurn?: boolean
+}
+
+function isBiuHandoffText(text: string): boolean {
+  return text.trimStart().startsWith(BIU_TERMINAL_HANDOFF_MARKER)
 }
 
 export function createParseContext(maxToolDetailChars = 8000): TranscriptParseContext {
@@ -486,6 +493,16 @@ export function parseCodexTranscriptLine(line: unknown, ctx?: TranscriptParseCon
   const pushMessage = (role: 'user' | 'assistant', text: string) => {
     if (!text.trim()) return
     if (role === 'user' && isCodexNoiseText(text)) return
+    if (role === 'user') {
+      if (isBiuHandoffText(text)) {
+        c.suppressHandoffTurn = true
+        return
+      }
+      c.suppressHandoffTurn = false
+    } else if (c.suppressHandoffTurn) {
+      c.codexPendingUsage = undefined
+      return
+    }
     const key = `${role}:${text}`
     if (c.lastMessageKey === key) return
     c.lastMessageKey = key
@@ -510,6 +527,8 @@ export function parseCodexTranscriptLine(line: unknown, ctx?: TranscriptParseCon
     if (itemType === 'message') {
       const role = asString(payload.role)
       if (role === 'user' || role === 'assistant') pushMessage(role, blocksToText(payload.content))
+    } else if (c.suppressHandoffTurn) {
+      return out
     } else if (itemType === 'reasoning') {
       const summary = Array.isArray(payload.summary) ? (payload.summary as unknown[]) : []
       const text = summary
@@ -552,6 +571,11 @@ export function parseCodexTranscriptLine(line: unknown, ctx?: TranscriptParseCon
         c.codexPendingUsage = buildUsage(input, output, cacheRead, total)
       }
     } else if (evType === 'task_complete') {
+      if (c.suppressHandoffTurn) {
+        c.suppressHandoffTurn = false
+        c.codexPendingUsage = undefined
+        return out
+      }
       const turnId = asString(payload.turn_id) ?? ts
       out.push({ type: 'turn/end', reason: 'end_turn', externalId: `codex:turnend:${turnId}` })
     }
@@ -577,8 +601,20 @@ export function parseGeminiTranscript(
     const kind = asString(m.type) ?? asString(m.role)
     const text = blocksToText(m.content) || (typeof m.displayContent === 'string' ? m.displayContent : '')
     if (kind === 'user') {
-      if (text.trim()) events.push({ type: 'user/message', text, externalId: `gemini:${mid}` })
+      if (text.trim()) {
+        if (isBiuHandoffText(text)) {
+          c.suppressHandoffTurn = true
+        } else {
+          c.suppressHandoffTurn = false
+          events.push({ type: 'user/message', text, externalId: `gemini:${mid}` })
+        }
+      }
     } else if (kind === 'gemini' || kind === 'assistant' || kind === 'model') {
+      const calls = Array.isArray(m.toolCalls) ? (m.toolCalls as unknown[]) : []
+      if (c.suppressHandoffTurn) {
+        if (text.trim() && calls.length === 0) c.suppressHandoffTurn = false
+        continue
+      }
       const thoughts = Array.isArray(m.thoughts) ? (m.thoughts as unknown[]) : []
       const thoughtText = thoughts
         .map((th) => {
@@ -605,7 +641,6 @@ export function parseGeminiTranscript(
       if (text.trim()) {
         events.push({ type: 'assistant/message', text, ...(geminiUsage ? { usage: geminiUsage } : {}), externalId: `gemini:${mid}` })
       }
-      const calls = Array.isArray(m.toolCalls) ? (m.toolCalls as unknown[]) : []
       const mappedCalls: Array<{ id: string; name: string; arguments: string }> = []
       for (const call of calls) {
         const cr = asRecord(call)
@@ -703,11 +738,23 @@ export function parseAgyTranscriptLine(line: unknown, ctx?: TranscriptParseConte
   if (type === 'USER_INPUT') {
     if (content === undefined) return out
     const text = cleanAgyUserText(content)
-    if (text) out.push({ type: 'user/message', text, externalId: `${prefix}:user` })
+    if (text) {
+      if (isBiuHandoffText(text)) {
+        c.suppressHandoffTurn = true
+      } else {
+        c.suppressHandoffTurn = false
+        out.push({ type: 'user/message', text, externalId: `${prefix}:user` })
+      }
+    }
     return out
   }
 
   if (type === 'PLANNER_RESPONSE') {
+    const calls = Array.isArray(rec.tool_calls) ? (rec.tool_calls as unknown[]) : []
+    if (c.suppressHandoffTurn) {
+      if (calls.length === 0 && content && content.trim()) c.suppressHandoffTurn = false
+      return out
+    }
     const thinking = asString(rec.thinking)?.trim()
     if (thinking) {
       out.push({ type: 'assistant/chunk', channel: 'reasoning', text: thinking, externalId: `${prefix}:think` })
@@ -717,7 +764,6 @@ export function parseAgyTranscriptLine(line: unknown, ctx?: TranscriptParseConte
     const output = asNonNegNumber(rec.output_tokens) ?? 0
     const usage = buildUsage(rawInput + cacheRead, output, cacheRead)
 
-    const calls = Array.isArray(rec.tool_calls) ? (rec.tool_calls as unknown[]) : []
     const mappedCalls: Array<{ id: string; name: string; arguments: string }> = []
     calls.forEach((call, i) => {
       const cr = asRecord(call)
@@ -739,6 +785,7 @@ export function parseAgyTranscriptLine(line: unknown, ctx?: TranscriptParseConte
   }
 
   if (type === 'GENERIC' && source !== 'USER_EXPLICIT') {
+    if (c.suppressHandoffTurn) return out
     const body = (content ?? '').replace(AGY_META_LINE_RE, '').replace(/^\s*\n/, '')
     const next = pending.shift()
     const exit = rec.exit_code
@@ -1425,6 +1472,7 @@ export class TerminalCliSyncManager {
         state.parse.codexPendingUsage = undefined
         state.parse.countedUsageMessageIds = undefined
         state.parse.agyPendingTools = undefined
+        state.parse.suppressHandoffTurn = undefined
       }
       const r = await readIncrementalJsonl(state.filePath, state.cursor)
       if (r.reset) {
@@ -1522,7 +1570,10 @@ export class TerminalCliSyncManager {
       return { events: [], commit: () => undefined } // 正在写入的半份 JSON：下次再读
     }
     let parsed = parseGeminiTranscript(json, state.gemini.messageCount, state.parse)
-    if (parsed.messageCount < state.gemini.messageCount) parsed = parseGeminiTranscript(json, 0, state.parse)
+    if (parsed.messageCount < state.gemini.messageCount) {
+      state.parse.suppressHandoffTurn = undefined
+      parsed = parseGeminiTranscript(json, 0, state.parse)
+    }
     if (parsed.sessionId && !state.remoteSessionId) state.remoteSessionId = parsed.sessionId
     return {
       events: parsed.events,

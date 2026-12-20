@@ -7,9 +7,11 @@ import type { IPty, IPtyForkOptions } from 'node-pty'
 import {
   augmentClaudeCommandWithMcpConfig,
   augmentCliCommandWithResume,
+  buildInteractiveHandoffPromptText,
   findTerminalCliLauncher,
   isClaudeCliId,
   isInteractiveClaudeCommand,
+  supportsInteractiveHandoffPrompt,
   type CreateTerminalSessionRequest,
   type RestartTerminalSessionRequest,
   type TerminalSessionSummary,
@@ -463,6 +465,12 @@ export class TerminalPtyPool {
       if (handoffText && isClaudeCliId(effectiveCliId) && isInteractiveClaudeCommand(pendingCommand)) {
         try {
           handoffFilePath = writeSessionHandoffFile(id, handoffText)
+        } catch {
+          handoffFilePath = null
+        }
+      } else if (handoffText && supportsInteractiveHandoffPrompt(effectiveCliId, pendingCommand)) {
+        try {
+          handoffFilePath = writeSessionHandoffFile(id, buildInteractiveHandoffPromptText(handoffText))
         } catch {
           handoffFilePath = null
         }

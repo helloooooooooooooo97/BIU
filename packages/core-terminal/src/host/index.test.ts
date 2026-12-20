@@ -807,13 +807,19 @@ describe('Agent resume & handoff in built-in terminals', () => {
       'claude -r existing',
     )
 
-    // Gemini CLI: native binary and npx fallback, plus idempotency
+    // Gemini CLI: native binary, npx fallback, interactive handoff prompt (-i), and idempotency
     assert.equal(
       augmentCliCommandWithResume('gemini', 'gemini', {
         remoteSessionId: 'gem-sess-1',
-        handoffFilePath: '/tmp/ignored.md',
+        handoffFilePath: '/tmp/handoff-gem.md',
       }),
-      'gemini --resume "gem-sess-1"',
+      'gemini --resume "gem-sess-1" -i "$(cat "/tmp/handoff-gem.md")"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('gemini', 'gemini', {
+        handoffFilePath: '/tmp/handoff-gem.md',
+      }),
+      'gemini -i "$(cat "/tmp/handoff-gem.md")"',
     )
     assert.equal(
       augmentCliCommandWithResume('npx -y @google/gemini-cli', 'gemini', {
@@ -827,14 +833,33 @@ describe('Agent resume & handoff in built-in terminals', () => {
       }),
       'gemini -r already-set',
     )
+    assert.equal(
+      augmentCliCommandWithResume('gemini -i "existing"', 'gemini', {
+        handoffFilePath: '/tmp/handoff-gem.md',
+      }),
+      'gemini -i "existing"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('gemini --acp', 'gemini', {
+        remoteSessionId: 'gem-sess-1',
+        handoffFilePath: '/tmp/handoff-gem.md',
+      }),
+      'gemini --acp',
+    )
 
-    // Codex CLI: inserts `resume "<id>"` right after leading `codex`, preserves trailing args, idempotent
+    // Codex CLI: inserts `resume "<id>"`, appends positional prompt from file, preserves trailing args, idempotent
     assert.equal(
       augmentCliCommandWithResume('codex', 'codex', {
         remoteSessionId: 'codex-thread-9',
-        handoffFilePath: '/tmp/ignored.md',
+        handoffFilePath: '/tmp/handoff-codex.md',
       }),
-      'codex resume "codex-thread-9"',
+      'codex resume "codex-thread-9" "$(cat "/tmp/handoff-codex.md")"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('codex', 'codex', {
+        handoffFilePath: '/tmp/handoff-codex.md',
+      }),
+      'codex "$(cat "/tmp/handoff-codex.md")"',
     )
     assert.equal(
       augmentCliCommandWithResume('codex --model o3', 'codex', {
@@ -848,14 +873,32 @@ describe('Agent resume & handoff in built-in terminals', () => {
       }),
       'codex resume existing-thread',
     )
+    assert.equal(
+      augmentCliCommandWithResume('codex "$(cat "/tmp/already.md")"', 'codex', {
+        handoffFilePath: '/tmp/handoff-codex.md',
+      }),
+      'codex "$(cat "/tmp/already.md")"',
+    )
 
-    // Antigravity CLI (agy / antigravity): --resume, idempotent with --resume/--conversation/-r, skips subcommands
+    // Antigravity CLI (agy / antigravity): --resume + -i handoff prompt, idempotent, skips subcommands
     assert.equal(
       augmentCliCommandWithResume('agy', 'agy', {
         remoteSessionId: '30367557-86a3-4418-b6b2-5b1227924bbe',
-        handoffFilePath: '/tmp/ignored.md',
+        handoffFilePath: '/tmp/handoff-agy.md',
       }),
-      'agy --resume "30367557-86a3-4418-b6b2-5b1227924bbe"',
+      'agy --resume "30367557-86a3-4418-b6b2-5b1227924bbe" -i "$(cat "/tmp/handoff-agy.md")"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('agy', 'agy', {
+        handoffFilePath: '/tmp/handoff-agy.md',
+      }),
+      'agy -i "$(cat "/tmp/handoff-agy.md")"',
+    )
+    assert.equal(
+      augmentCliCommandWithResume('agy -i "existing"', 'agy', {
+        handoffFilePath: '/tmp/handoff-agy.md',
+      }),
+      'agy -i "existing"',
     )
     assert.equal(
       augmentCliCommandWithResume('agy --model gemini-3', 'antigravity', {
@@ -878,6 +921,7 @@ describe('Agent resume & handoff in built-in terminals', () => {
     assert.equal(
       augmentCliCommandWithResume('agy acp', 'agy', {
         remoteSessionId: 'agy-conv-3',
+        handoffFilePath: '/tmp/handoff-agy.md',
       }),
       'agy acp',
     )
@@ -1030,7 +1074,7 @@ describe('Agent resume & handoff in built-in terminals', () => {
       `claude --resume "claude-remote-99" --append-system-prompt-file "${handoffPath}"\r`,
     ])
 
-    // Non-Claude CLI gets resume flag + BIU_AGENT_ID without creating a handoff file
+    // Gemini CLI gets resume flag + interactive handoff prompt file wrapped with [BIU Handoff]
     pool.createOrGet(
       {
         id: 'gemini-resume-1',
@@ -1041,40 +1085,63 @@ describe('Agent resume & handoff in built-in terminals', () => {
         agentResume: {
           agentId: 'agent-43',
           remoteSessionId: 'gem-remote-7',
-          handoffText: '# Should not write file for Gemini',
+          handoffText: '# Delta turns from Web',
         },
       },
     )
     assert.equal(spawnedEnv[1]!.BIU_AGENT_ID, 'agent-43')
-    assert.equal(spawnedEnv[1]!.BIU_HANDOFF_FILE, undefined)
-    assert.equal(existsSync(join(tmpdir(), 'biu-terminal-handoff-gemini-resume-1.md')), false)
+    const geminiHandoffPath = spawnedEnv[1]!.BIU_HANDOFF_FILE
+    assert.ok(geminiHandoffPath && geminiHandoffPath.includes('biu-terminal-handoff-gemini-resume-1.md'))
+    assert.equal(existsSync(geminiHandoffPath), true)
+    assert.ok(readFileSync(geminiHandoffPath, 'utf8').startsWith('[BIU Handoff]\n\n# Delta turns from Web'))
 
     await new Promise((r) => setTimeout(r, 60))
-    assert.deepEqual(created[1]!.writes, ['gemini --resume "gem-remote-7"\r'])
+    assert.deepEqual(created[1]!.writes, [`gemini --resume "gem-remote-7" -i "$(cat "${geminiHandoffPath}")"\r`])
 
-    // Agy, Cursor, and OpenCode CLIs also receive their native resume flags
+    // Agy cross-engine handoff (no remoteSessionId), Codex cross-engine handoff, and Cursor/OpenCode resume
+    pool.createOrGet(
+      { id: 'agy-handoff-1', cliId: 'agy', initialCommand: 'agy' },
+      { agentResume: { agentId: 'agent-44', handoffText: '# From DeepSeek\nFinish review.' } },
+    )
+    const agyHandoffPath = spawnedEnv[2]!.BIU_HANDOFF_FILE
+    assert.ok(agyHandoffPath && existsSync(agyHandoffPath))
+    assert.ok(readFileSync(agyHandoffPath, 'utf8').startsWith('[BIU Handoff]\n\n# From DeepSeek'))
+
+    pool.createOrGet(
+      { id: 'codex-handoff-1', cliId: 'codex', initialCommand: 'codex' },
+      { agentResume: { agentId: 'agent-44b', handoffText: '# From Web\nFix tests.' } },
+    )
+    const codexHandoffPath = spawnedEnv[3]!.BIU_HANDOFF_FILE
+    assert.ok(codexHandoffPath && existsSync(codexHandoffPath))
+
     pool.createOrGet(
       { id: 'agy-resume-1', cliId: 'agy', initialCommand: 'agy' },
-      { agentResume: { agentId: 'agent-44', remoteSessionId: '30367557-86a3-4418-b6b2-5b1227924bbe' } },
+      { agentResume: { agentId: 'agent-44c', remoteSessionId: '30367557-86a3-4418-b6b2-5b1227924bbe' } },
     )
     pool.createOrGet(
       { id: 'cursor-resume-1', cliId: 'cursor', initialCommand: 'cursor-agent' },
-      { agentResume: { agentId: 'agent-45', remoteSessionId: 'cursor-sess-5' } },
+      { agentResume: { agentId: 'agent-45', remoteSessionId: 'cursor-sess-5', handoffText: '# Ignored for cursor' } },
     )
+    assert.equal(spawnedEnv[5]!.BIU_HANDOFF_FILE, undefined)
     pool.createOrGet(
       { id: 'opencode-resume-1', cliId: 'opencode', initialCommand: 'opencode' },
       { agentResume: { agentId: 'agent-46', remoteSessionId: 'ses_99abc' } },
     )
 
     await new Promise((r) => setTimeout(r, 60))
-    assert.deepEqual(created[2]!.writes, ['agy --resume "30367557-86a3-4418-b6b2-5b1227924bbe"\r'])
-    assert.deepEqual(created[3]!.writes, ['cursor-agent --resume "cursor-sess-5"\r'])
-    assert.deepEqual(created[4]!.writes, ['opencode --session "ses_99abc"\r'])
+    assert.deepEqual(created[2]!.writes, [`agy -i "$(cat "${agyHandoffPath}")"\r`])
+    assert.deepEqual(created[3]!.writes, [`codex "$(cat "${codexHandoffPath}")"\r`])
+    assert.deepEqual(created[4]!.writes, ['agy --resume "30367557-86a3-4418-b6b2-5b1227924bbe"\r'])
+    assert.deepEqual(created[5]!.writes, ['cursor-agent --resume "cursor-sess-5"\r'])
+    assert.deepEqual(created[6]!.writes, ['opencode --session "ses_99abc"\r'])
 
-    // Destroying session removes the handoff temp file
+    // Destroying sessions removes all handoff temp files
     assert.equal(pool.destroy('claude-resume-1'), true)
     assert.equal(existsSync(handoffPath), false)
     pool.destroyAll()
+    assert.equal(existsSync(geminiHandoffPath), false)
+    assert.equal(existsSync(agyHandoffPath), false)
+    assert.equal(existsSync(codexHandoffPath), false)
 
     // Spawn error also cleans up the handoff temp file
     const failingPool = new TerminalPtyPool({

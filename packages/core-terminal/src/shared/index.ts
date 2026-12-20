@@ -1,13 +1,16 @@
 export {
+  BIU_TERMINAL_HANDOFF_MARKER,
   TERMINAL_CLI_LAUNCHERS,
   augmentClaudeCommandWithMcpConfig,
   augmentCliCommandWithResume,
+  buildInteractiveHandoffPromptText,
   findTerminalCliLauncher,
   isClaudeCliId,
   isInteractiveClaudeCommand,
   isSafeCliSessionId,
   normalizeTerminalCliId,
   resolveTerminalLaunchCommand,
+  supportsInteractiveHandoffPrompt,
   type AugmentCliCommandWithResumeOptions,
   type TerminalCliLauncher,
 } from './cli-launchers.ts'
