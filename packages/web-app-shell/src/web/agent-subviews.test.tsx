@@ -180,7 +180,7 @@ describe('sidebar ACP session row layout', () => {
     'data-dock-tip-at': 'e' as const,
   }
 
-  it('pins the borderless 14px ACP icon in endTrail after star and more buttons with clean spacing and 18px mascot', () => {
+  it('pins the borderless 14px ACP icon in endTrail after star and more buttons with clean spacing and 16px mascot', () => {
     const item: SessionListItem = {
       id: 'acp-1',
       title: '玫蛋暖',
@@ -211,10 +211,10 @@ describe('sidebar ACP session row layout', () => {
     const moreBtn = view.getByTestId('sidebar-row-more')
     const badge = view.getByTestId('sidebar-session-acp-badge')
     const timeEl = view.getByTestId('sidebar-session-time')
-    const mascotSvg = row.querySelector('svg[width="18"][height="18"]')
+    const mascotSvg = row.querySelector('svg[width="16"][height="16"]')
     const acpSvg = badge.querySelector('svg')
 
-    assert.ok(mascotSvg, 'expected session mascot to render at 18px')
+    assert.ok(mascotSvg, 'expected session mascot to render at 16px')
     assert.ok(timeEl.classList.contains('sidebar-session-time'))
     assert.ok(creator.classList.contains('ml-1.5'))
     assert.ok(badge.classList.contains('ml-1.5'))
@@ -235,7 +235,7 @@ describe('sidebar ACP session row layout', () => {
     )
   })
 
-  it('hides the ACP badge in iconRail mode and uses a 20px mascot', () => {
+  it('hides the ACP badge in iconRail mode and uses an 18px mascot', () => {
     const item: SessionListItem = {
       id: 'acp-2',
       title: '玫蛋暖',
@@ -261,7 +261,7 @@ describe('sidebar ACP session row layout', () => {
 
     assert.equal(view.queryByTestId('sidebar-session-acp-badge'), null)
     assert.equal(view.queryByTestId('sidebar-session-native-badge'), null)
-    assert.ok(view.container.querySelector('svg[width="20"][height="20"]'))
+    assert.ok(view.container.querySelector('svg[width="18"][height="18"]'))
   })
 
   it('pins the 14px BIU official round blue logo in endTrail for native BIU sessions', () => {
