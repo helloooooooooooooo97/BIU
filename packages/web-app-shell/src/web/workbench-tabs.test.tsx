@@ -921,3 +921,100 @@ test('Workbench renders bound agent SidebarMascot + 5-state orbital ring instead
 
   emitAppEvent('biu:inspector-caption', { id: 'terminal::agent-cli', label: '' })
 })
+
+test('Workbench bidirectionally binds Agent-bound terminal tabs: clicking tab opens Agent, switching Agent switches active terminal view, and inline rename is disabled', async () => {
+  setWorkbenchMode('independent')
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  ctx.slots.fill('root', () => null, {
+    children: {
+      'workbench-tabs': { kind: 'list' },
+      'inspector-panels': { kind: 'list' },
+    },
+  })
+  const slotSvc = ctx.get('slots') as SlotsService
+  slotSvc.place(
+    'workbench-tabs',
+    (props: Record<string, unknown>) => (
+      <div data-testid="mock-terminal-pane" data-pane-id={String(props.paneId ?? '')}>
+        Terminal
+      </div>
+    ),
+    {
+      key: 'terminal',
+      props: () => ({ tabId: 'terminal', tabLabel: '终端', repeatable: true, requiresSession: false }),
+    },
+  )
+
+  const { useSessionView, sessionView, update } = makeReactiveSessionView({
+    agentId: 'agent-a',
+    inspectorReady: true,
+  })
+
+  const openedAgents: Array<{ agentId: string; keepUrl?: boolean }> = []
+  const offOpenAgent = onAppEvent('biu:open-agent', (detail) => {
+    if (detail) openedAgents.push(detail)
+  })
+
+  const view = render(
+    <Workbench
+      open
+      width={960}
+      onWidthChange={() => undefined}
+      useSessionView={useSessionView as never}
+      sessionView={sessionView as never}
+      slots={slotSvc}
+      renderSlot={() => null}
+      collections={[]}
+    />,
+  )
+
+  act(() => {
+    emitAppEvent('biu:workbench-tab', { tabId: 'terminal::ta' })
+    emitAppEvent('biu:workbench-tab', { tabId: 'terminal::tb' })
+    emitAppEvent('biu:inspector-caption', {
+      id: 'terminal::ta',
+      label: 'Agent A',
+      icon: 'acp:agy',
+      agentId: 'agent-a',
+      agentStatus: 'idle',
+    })
+    emitAppEvent('biu:inspector-caption', {
+      id: 'terminal::tb',
+      label: 'Agent B',
+      icon: 'acp:claude-code',
+      agentId: 'agent-b',
+      agentStatus: 'working',
+    })
+  })
+
+  await waitFor(() => {
+    expect(view.getByTestId('inspector-tab-terminal::ta').getAttribute('data-agent-id')).toBe('agent-a')
+    expect(view.getByTestId('inspector-tab-terminal::tb').getAttribute('data-agent-id')).toBe('agent-b')
+  })
+
+  // Direction A: Clicking Agent A's terminal tab activates it AND emits biu:open-agent(agent-a)
+  const tabABtn = view.getByTestId('inspector-tab-terminal::ta').querySelector('button.inspector-tab-main')!
+  fireEvent.click(tabABtn)
+  expect(openedAgents.at(-1)).toEqual({ agentId: 'agent-a', keepUrl: true })
+  await waitFor(() => {
+    expect(view.getByTestId('inspector-tab-terminal::ta').getAttribute('aria-selected')).toBe('true')
+  })
+
+  // Clicking an already-active bound terminal tab must NOT enter inline rename (name is locked to Agent)
+  fireEvent.click(tabABtn)
+  expect(view.queryByTestId('inspector-tab-rename-input-terminal::ta')).toBeNull()
+
+  // Direction B: Switching active Agent from agent-a -> agent-b while viewing a terminal tab
+  // automatically activates Agent B's open bound terminal tab!
+  act(() => {
+    update({ agentId: 'agent-b' })
+  })
+  await waitFor(() => {
+    expect(view.getByTestId('inspector-tab-terminal::tb').getAttribute('aria-selected')).toBe('true')
+  })
+
+  offOpenAgent()
+  emitAppEvent('biu:inspector-caption', { id: 'terminal::ta', label: '' })
+  emitAppEvent('biu:inspector-caption', { id: 'terminal::tb', label: '' })
+})

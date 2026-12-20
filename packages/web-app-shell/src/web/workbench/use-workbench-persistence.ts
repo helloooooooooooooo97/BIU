@@ -182,6 +182,15 @@ export function useWorkbenchPersistence({
 
   useEffect(() => () => layoutStore.getState().setCommitListener(null), [layoutStore])
 
+  const lastAnnouncedOpenedKeyRef = useRef<string | null>(null)
+  useEffect(() => {
+    const scopedAgentId = inspectorMode === 'follow' ? agentId : null
+    const key = `${scopedAgentId ?? ''}|${opened.join(',')}`
+    if (lastAnnouncedOpenedKeyRef.current === key) return
+    lastAnnouncedOpenedKeyRef.current = key
+    emitAppEvent('biu:inspector-opened', { agentId: scopedAgentId, opened })
+  }, [agentId, inspectorMode, opened])
+
   const focusLeaf = useCallback(
     (leafId: string) => {
       const changed = layoutStore.getState().focusLeaf(leafId)
