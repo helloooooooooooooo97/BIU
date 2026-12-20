@@ -20,6 +20,7 @@ import {
   type TerminalStatusResponse,
   type UpdateTerminalSessionRequest,
 } from '../shared/index.ts'
+import { isInstallTerminalTitle, resolveInteractiveCliCommand } from '../shared/cli-launchers.ts'
 import {
   requestBearerToken,
   resolveBiuCliTarget,
@@ -44,7 +45,7 @@ import {
   type PersistentTerminalPoolOptions,
 } from './pty-daemon-client.ts'
 import {
-  sanitizeTerminalSessionId,
+  isExecutableOnPath,
   type TerminalAgentResumeExtras,
   type TerminalSessionSpawnExtras,
 } from './pty-pool.ts'
@@ -349,17 +350,17 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
   const cliSyncSink: CliTranscriptSyncSink = {
     async getSession(agentId, scope) {
       const sessions = lookupSessions()
-      if (!sessions?.get) return null
+      if (!sessions?.get) throw new Error('cli_sync_sessions_unavailable')
       return (await runInScope(scope, () => sessions.get!(agentId))) ?? null
     },
     async appendEvent(agentId, event, scope) {
       const sessions = lookupSessions()
-      if (!sessions?.append) return undefined
+      if (!sessions?.append) throw new Error('cli_sync_sessions_unavailable')
       return runInScope(scope, async () => (await sessions.append!(agentId, event)) ?? undefined)
     },
     async patchConfig(agentId, patch, scope) {
       const sessions = lookupSessions()
-      if (!sessions?.patchConfig) return
+      if (!sessions?.patchConfig) throw new Error('cli_sync_sessions_unavailable')
       await runInScope(scope, async () => {
         await sessions.patchConfig!(agentId, patch)
       })
@@ -380,13 +381,38 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       }
     },
   }
+  const sessionScopeById = new Map<string, { agentId?: string; workspaceId?: string; accountId?: string }>()
   const syncHomeDir = config?.cliSyncOptions?.homeDir ?? homedir()
   const pool = new PersistentTerminalPool({
     ...config,
-    onSessionExit: (sessionId) => {
+    onSessionExit: (sessionId, info) => {
       messageBridge.unbindByTerminal(sessionId, 'external CLI process exited')
+      const scope = sessionScopeById.get(sessionId)
+      sessionScopeById.delete(sessionId)
       void syncManager.flushAndUnregister(sessionId).catch(() => undefined)
-      config?.onSessionExit?.(sessionId)
+      const agentId = info?.agentId ?? scope?.agentId
+      const exitCode = info?.exitCode
+      const workspaceId = info?.workspaceId ?? scope?.workspaceId
+      const accountId = info?.accountId ?? scope?.accountId
+      const exitPayload: { sessionId: string; agentId?: string; exitCode?: number } = {
+        sessionId,
+        ...(agentId ? { agentId } : {}),
+        ...(exitCode !== undefined ? { exitCode } : {}),
+      }
+      try {
+        ;(
+          ctx.http as {
+            broadcast?: (type: string, payload: unknown, workspaceId?: string, accountId?: string) => void
+          }
+        ).broadcast?.('terminal/session-exit', exitPayload, workspaceId, accountId)
+      } catch {
+        /* best-effort WS broadcast */
+      }
+      config?.onSessionExit?.(sessionId, info)
+    },
+    onPtySignal: (signal) => {
+      syncManager.reportPtySignal(signal)
+      config?.onPtySignal?.(signal)
     },
   })
   const syncManager =
@@ -399,6 +425,8 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
           .updateSyncMeta(terminalSessionId, {
             transcriptFile: info.filePath,
             transcriptByteOffset: info.byteOffset,
+            ...(info.ino !== undefined ? { transcriptIno: info.ino } : {}),
+            ...(info.messageCount !== undefined ? { transcriptMessageCount: info.messageCount } : {}),
             ...(info.remoteSessionId ? { remoteSessionId: info.remoteSessionId } : {}),
           })
           .catch(() => undefined)
@@ -414,29 +442,6 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
   const lookupAgents = (): AgentsLookupService | undefined =>
     (ctx as unknown as { get?: (name: string) => unknown }).get?.('agents') as AgentsLookupService | undefined
 
-  if (typeof ctx.inject === 'function') {
-    ctx.inject(['sessions' as never], (inner) => {
-      const sessions = (inner as unknown as { sessions?: SessionsLookupService }).sessions
-      const unregister = sessions?.registerExternalBusyProvider?.(externalBusyProvider)
-      if (!unregister) return
-      if (typeof inner.effect === 'function') {
-        inner.effect(() => unregister, 'core-terminal.external-busy')
-      } else {
-        return unregister
-      }
-    })
-    ctx.inject(['agents' as never], (inner) => {
-      const agents = (inner as unknown as { agents?: AgentsLookupService }).agents
-      const unregister = agents?.registerExternalCliBridge?.(messageBridge)
-      if (!unregister) return
-      if (typeof inner.effect === 'function') {
-        inner.effect(() => unregister, 'core-terminal.external-cli-bridge')
-      } else {
-        return unregister
-      }
-    })
-  }
-
   /** Serialize terminal spawn/rebind operations per agentId so concurrent POSTs never spawn two CLIs. */
   const agentSpawnChains = new Map<string, Promise<unknown>>()
   const runSerializedForAgent = <T>(agentId: string | undefined, fn: () => Promise<T>): Promise<T> => {
@@ -450,7 +455,6 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     agentSpawnChains.set(key, tracked)
     return next
   }
-
   const registerCliSync = (
     session: { id: string; cwd: string; cliId?: string; exited?: boolean },
     agentId: string | undefined,
@@ -460,6 +464,8 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       startedAt?: number
       initialFilePath?: string
       initialByteOffset?: number
+      initialIno?: number
+      initialMessageCount?: number
       catchUpExisting?: boolean
     },
   ): void => {
@@ -481,6 +487,8 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         ...(opts?.startedAt !== undefined ? { startedAt: opts.startedAt } : {}),
         ...(opts?.initialFilePath ? { initialFilePath: opts.initialFilePath } : {}),
         ...(opts?.initialByteOffset !== undefined ? { initialByteOffset: opts.initialByteOffset } : {}),
+        ...(opts?.initialIno !== undefined ? { initialIno: opts.initialIno } : {}),
+        ...(opts?.initialMessageCount !== undefined ? { initialMessageCount: opts.initialMessageCount } : {}),
         ...(opts?.catchUpExisting ? { catchUpExisting: true } : {}),
       })
     } catch {
@@ -490,8 +498,10 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
   const routeOpts = { scope: 'host' as const }
 
   let disposed = false
+  let reattachStarted = false
   const reattachDaemonSessions = async (): Promise<void> => {
-    if (disposed || !isDesktopAllowed() || !pool.isDaemon) return
+    if (disposed || reattachStarted || !isDesktopAllowed() || !pool.isDaemon) return
+    reattachStarted = true
     try {
       const connected = await pool.connectIfRunning()
       if (!connected || disposed) return
@@ -499,10 +509,15 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       if (disposed) return
       for (const session of liveSessions) {
         if (disposed || session.exited) continue
+        const meta = syncMeta[session.id] ?? {}
+        sessionScopeById.set(session.id, {
+          ...(session.agentId ? { agentId: session.agentId } : {}),
+          ...(meta.workspaceId ? { workspaceId: meta.workspaceId } : {}),
+          ...(meta.accountId ? { accountId: meta.accountId } : {}),
+        })
         const cleanAgentId = session.agentId?.trim()
         const effectiveCliId = session.cliId?.trim()
         if (!cleanAgentId || !effectiveCliId || !isExternalCliId(effectiveCliId)) continue
-        const meta = syncMeta[session.id] ?? {}
         let remoteSessionId: string | undefined
         try {
           const sessionsSvc = lookupSessions()
@@ -528,6 +543,10 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
             startedAt: session.createdAt,
             ...(meta.transcriptFile ? { initialFilePath: meta.transcriptFile } : {}),
             ...(meta.transcriptByteOffset !== undefined ? { initialByteOffset: meta.transcriptByteOffset } : {}),
+            ...(meta.transcriptIno !== undefined ? { initialIno: meta.transcriptIno } : {}),
+            ...(meta.transcriptMessageCount !== undefined
+              ? { initialMessageCount: meta.transcriptMessageCount }
+              : {}),
           },
         )
         void syncManager.syncTerminal(session.id).catch(() => undefined)
@@ -537,8 +556,35 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     }
   }
 
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['sessions' as never], (inner) => {
+      const sessions = (inner as unknown as { sessions?: SessionsLookupService }).sessions
+      // Gate daemon reattachment on `sessions` readiness so startup never drops transcript events.
+      void reattachDaemonSessions()
+      const unregister = sessions?.registerExternalBusyProvider?.(externalBusyProvider)
+      if (!unregister) return
+      if (typeof inner.effect === 'function') {
+        inner.effect(() => unregister, 'core-terminal.external-busy')
+      } else {
+        return unregister
+      }
+    })
+    ctx.inject(['agents' as never], (inner) => {
+      const agents = (inner as unknown as { agents?: AgentsLookupService }).agents
+      const unregister = agents?.registerExternalCliBridge?.(messageBridge)
+      if (!unregister) return
+      if (typeof inner.effect === 'function') {
+        inner.effect(() => unregister, 'core-terminal.external-cli-bridge')
+      } else {
+        return unregister
+      }
+    })
+  }
+
   ctx.effect(() => {
-    void reattachDaemonSessions()
+    if (typeof ctx.inject !== 'function') {
+      void reattachDaemonSessions()
+    }
     const unregisterFallback =
       typeof ctx.inject !== 'function'
         ? lookupSessions()?.registerExternalBusyProvider?.(externalBusyProvider)
@@ -564,6 +610,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       unregisterFallback?.()
       unregisterBridgeFallback?.()
       messageBridge.disposeAll()
+      sessionScopeById.clear()
       pool.cleanupOnHostStop()
       syncManager.disposeAll()
     }
@@ -646,15 +693,22 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
 
           const workspaceId = extractWorkspaceId(rc.req, body.workspaceId)
           const extras = await resolveSpawnExtras(rc.req, workspaceId, body.agentId, body.cliId)
-          const sanitizedId = sanitizeTerminalSessionId(body.id)
-          const existedBefore = sanitizedId ? Boolean(await pool.get(sanitizedId)) : false
-          const { session: created, existed } = await pool.createOrGet(body, extras)
-          if (!existedBefore && !existed) {
-            registerCliSync(created, body.agentId, body.cliId ?? created.cliId, extras)
-          } else if (!created.exited && cleanAgentId && isExternalCliId(body.cliId ?? created.cliId)) {
-            messageBridge.bind(cleanAgentId, created.id, (body.cliId ?? created.cliId)!)
+          const { session: createdSession, created } = await pool.createOrGet(body, extras)
+          sessionScopeById.set(createdSession.id, {
+            ...(createdSession.agentId
+              ? { agentId: createdSession.agentId }
+              : body.agentId
+                ? { agentId: body.agentId }
+                : {}),
+            ...(extras.workspaceId ? { workspaceId: extras.workspaceId } : {}),
+            ...(extras.accountId ? { accountId: extras.accountId } : {}),
+          })
+          if (created) {
+            registerCliSync(createdSession, body.agentId ?? createdSession.agentId, body.cliId ?? createdSession.cliId, extras)
+          } else if (!createdSession.exited && cleanAgentId && isExternalCliId(body.cliId ?? createdSession.cliId)) {
+            messageBridge.bind(cleanAgentId, createdSession.id, (body.cliId ?? createdSession.cliId)!)
           }
-          return created
+          return createdSession
         })
         rc.send(200, { session })
       } catch (err) {
@@ -733,8 +787,23 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         messageBridge.unbindByTerminal(id, 'external CLI terminal restarted')
         await syncManager.flushAndUnregister(id).catch(() => undefined)
         const extras = await resolveSpawnExtras(rc.req, workspaceId, effectiveAgentId, effectiveCliId)
+        const launcher = effectiveCliId ? findTerminalCliLauncher(effectiveCliId) : undefined
+        const isInstallTab = isInstallTerminalTitle(existing.title, launcher)
         const resolvedInitialCommand =
-          body.initialCommand?.trim() || (effectiveCliId ? findTerminalCliLauncher(effectiveCliId)?.runCommand : undefined)
+          body.initialCommand?.trim() ||
+          (launcher && !isInstallTab
+            ? launcher.fallbackRunCommand
+              ? resolveInteractiveCliCommand(
+                  launcher,
+                  config?.commandExists
+                    ? config.commandExists(launcher.runCommand.split(/\s+/)[0] ?? '', {
+                        ...(process.env as Record<string, string>),
+                        ...config.extraEnv,
+                      })
+                    : isExecutableOnPath(launcher.runCommand, config?.extraEnv?.PATH ?? process.env.PATH),
+                )
+              : launcher.runCommand
+            : undefined)
         const restartBody: RestartTerminalSessionRequest =
           resolvedInitialCommand && !body.initialCommand?.trim()
             ? { ...body, initialCommand: resolvedInitialCommand }
@@ -744,6 +813,11 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
           rc.send(404, { error: 'terminal_not_found' })
           return
         }
+        sessionScopeById.set(restarted.id, {
+          ...(restarted.agentId ? { agentId: restarted.agentId } : effectiveAgentId ? { agentId: effectiveAgentId } : {}),
+          ...(extras.workspaceId ? { workspaceId: extras.workspaceId } : {}),
+          ...(extras.accountId ? { accountId: extras.accountId } : {}),
+        })
         registerCliSync(restarted, effectiveAgentId, effectiveCliId, extras)
         rc.send(200, { session: restarted })
       } catch (err) {
@@ -772,6 +846,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       // Closing a tab must never lose the final CLI turns: flush the sidecar sync before killing the PTY.
       messageBridge.unbindByTerminal(id, 'external CLI terminal destroyed')
       await syncManager.flushAndUnregister(id).catch(() => undefined)
+      sessionScopeById.delete(id)
       const removed = await pool.destroy(id)
       rc.send(200, { ok: true, removed })
     },
@@ -942,18 +1017,31 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
 
 export {
   TerminalPtyPool,
+  classifyOscTitleSignal,
+  detectPtyTailSignals,
   ensureSpawnHelperExecutable,
+  isExecutableOnPath,
+  parseOsc7501Signals,
   sanitizeTerminalSessionId,
+  stripAnsiForSignal,
+  type PtySignalEvent,
+  type PtySignalSource,
+  type PtySignalState,
   type TerminalAgentResumeExtras,
+  type TerminalSessionExitInfo,
   type TerminalSessionSpawnExtras,
 } from './pty-pool.ts'
 export {
+  MAX_PTY_DAEMON_FRAME_BYTES,
+  PTY_DAEMON_CAPABILITIES,
   PTY_DAEMON_PROTOCOL_VERSION,
   probePtyDaemonSocket,
   resolvePtyDaemonSocketPath,
+  resolvePtyDaemonTokenPath,
   startPtyDaemonServer,
   type PtyDaemonHelloResult,
   type PtyDaemonListResult,
+  type ResolvePtyDaemonSocketOptions,
   type RunningPtyDaemon,
   type StartPtyDaemonOptions,
   type TerminalSessionSyncMeta,
@@ -965,6 +1053,7 @@ export {
   shutdownPtyDaemon,
   type PersistentTerminalPoolOptions,
   type PtyDaemonClientOptions,
+  type PtyDaemonSessionExitInfo,
 } from './pty-daemon-client.ts'
 export { requestBearerToken, resolveBiuCliTarget, type BiuCliTargetDeps } from './biu-cli-target.ts'
 export {
@@ -976,8 +1065,12 @@ export {
   type ExternalCliTurnDelivery,
 } from './cli-message-bridge.ts'
 export {
+  DEFAULT_STALE_TURN_TIMEOUT_MS,
+  SILENCE_FALLBACK_MS,
   TerminalCliSyncManager,
+  isAgyLocalSlashCommand,
   type CliTranscriptSyncSink,
+  type CommittedCursorInfo,
   type IngestCliHookInput,
   type IngestCliHookResult,
   type RegisterTerminalSyncInput,

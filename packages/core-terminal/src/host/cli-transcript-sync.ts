@@ -12,8 +12,12 @@ import { basename, dirname, join } from 'node:path'
 import { buildCliRemoteSessionPatch, findAcpRemoteSessionForCli } from '@biu/host-sessions/acp'
 import type { SessionConfig, SessionEvent } from '@biu/types/session'
 import { BIU_TERMINAL_HANDOFF_MARKER } from '../shared/index.ts'
+import type { PtySignalEvent, PtySignalSource, PtySignalState } from './pty-pool.ts'
 
 // ───────────────────────── Public contracts ─────────────────────────
+
+export const SILENCE_FALLBACK_MS = 2_500
+export const DEFAULT_STALE_TURN_TIMEOUT_MS = 25_000
 
 export interface CliSyncUsage {
   inputTokens: number
@@ -83,6 +87,10 @@ export interface RegisterTerminalSyncInput {
   initialFilePath?: string
   /** Previously synced byte offset saved in biu-pty-daemon before Host restart (never replays from 0 without it). */
   initialByteOffset?: number
+  /** Previously synced file inode saved in biu-pty-daemon so file rotation resets cleanly to byte 0. */
+  initialIno?: number
+  /** Previously synced Gemini message count saved in biu-pty-daemon before Host restart. */
+  initialMessageCount?: number
   /** @deprecated Prefer initialFilePath + initialByteOffset; kept for compatibility, never replays from 0 without saved offset. */
   catchUpExisting?: boolean
 }
@@ -106,6 +114,14 @@ export interface IngestCliHookResult {
   syncedCount: number
 }
 
+export interface CommittedCursorInfo {
+  filePath: string
+  byteOffset: number
+  ino?: number
+  messageCount?: number
+  remoteSessionId?: string
+}
+
 export interface TerminalCliSyncManagerOptions {
   pollIntervalMs?: number
   homeDir?: string
@@ -114,11 +130,14 @@ export interface TerminalCliSyncManagerOptions {
   maxSeenPerAgent?: number
   /** Idle TTL in ms before evicting unregistered hook-only states (default 10 minutes). */
   unregisteredHookTtlMs?: number
-  /** Optional callback invoked after cursor commits so biu-pty-daemon can persist the exact synced byte offset across Host restarts. */
-  onCursorCommitted?: (
-    terminalSessionId: string,
-    info: { filePath: string; byteOffset: number; remoteSessionId?: string },
-  ) => void
+  /** Orca-style silence fallback window (ms) before debounced PTY idle closes a stuck openTurn (default 2500). */
+  silenceFallbackMs?: number
+  /** L3 stale watchdog timeout (ms) with zero PTY output, zero transcript growth, and no spinner (default 25000; 0 disables). */
+  staleTurnTimeoutMs?: number
+  /** Optional clock override for deterministic unit tests (default Date.now). */
+  now?: () => number
+  /** Optional callback invoked after cursor commits so biu-pty-daemon can persist the exact synced cursor across Host restarts. */
+  onCursorCommitted?: (terminalSessionId: string, info: CommittedCursorInfo) => void
 }
 
 // ───────────────────────── Incremental JSONL reader ─────────────────────────
@@ -372,35 +391,48 @@ export function parseClaudeTranscriptLine(line: unknown, ctx?: TranscriptParseCo
     if (rec.isMeta === true) return out
     if (typeof content === 'string') {
       if (isClaudeInterruptText(content)) {
-        out.push({ type: 'turn/end', reason: 'interrupted', externalId: `claude:interrupt:${uuid}:0` })
+        out.push({ type: 'turn/end', reason: 'cancelled', externalId: `claude:interrupted:${uuid}:0` })
         return out
       }
       if (content.trim() && !isClaudeNoiseText(content)) out.push({ type: 'user/message', text: content, externalId: `claude:${uuid}:0` })
       return out
     }
     if (!Array.isArray(content)) return out
+    let sawInterrupt = false
+    let sawUserText = false
+    let interruptIdx = -1
     content.forEach((b, i) => {
       const block = asRecord(b)
       if (!block) return
       if (block.type === 'text') {
         const t = asString(block.text)
         if (t && isClaudeInterruptText(t)) {
-          out.push({ type: 'turn/end', reason: 'interrupted', externalId: `claude:interrupt:${uuid}:${i}` })
+          sawInterrupt = true
+          if (interruptIdx < 0) interruptIdx = i
         } else if (t && t.trim() && !isClaudeNoiseText(t)) {
+          sawUserText = true
           out.push({ type: 'user/message', text: t, externalId: `claude:${uuid}:${i}` })
         }
       } else if (block.type === 'tool_result') {
         const id = asString(block.tool_use_id) ?? `${uuid}:${i}`
+        const detail = toolResultDetail(block.content, c.maxToolDetailChars)
         out.push({
           type: 'tool/result',
           id,
           name: c.toolNames.get(id) ?? 'tool',
           ok: block.is_error !== true,
-          detail: toolResultDetail(block.content, c.maxToolDetailChars),
+          detail,
           externalId: `claude:tool_result:${id}`,
         })
+        if (block.is_error === true && isClaudeInterruptText(detail)) {
+          sawInterrupt = true
+          if (interruptIdx < 0) interruptIdx = i
+        }
       }
     })
+    if (sawInterrupt && !sawUserText) {
+      out.push({ type: 'turn/end', reason: 'cancelled', externalId: `claude:interrupted:${uuid}:${interruptIdx}` })
+    }
     return out
   }
 
@@ -490,11 +522,15 @@ export function flushPendingTurnEnd(ctx: TranscriptParseContext): CliSyncSession
   return [ev]
 }
 
-const CODEX_NOISE_PREFIXES = ['<environment_context>', '<user_instructions>', '<INSTRUCTIONS>', '# AGENTS.md', '<user_action>', '<turn_aborted>']
+const CODEX_NOISE_PREFIXES = ['<environment_context>', '<user_instructions>', '<INSTRUCTIONS>', '# AGENTS.md', '<user_action>']
 
 function isCodexNoiseText(text: string): boolean {
   const t = text.trimStart()
   return CODEX_NOISE_PREFIXES.some((p) => t.startsWith(p))
+}
+
+function isCodexTurnAbortedText(text: string): boolean {
+  return text.trimStart().startsWith('<turn_aborted>')
 }
 
 function codexOutputText(output: unknown, max: number): { detail: string; ok: boolean } {
@@ -536,6 +572,16 @@ export function parseCodexTranscriptLine(line: unknown, ctx?: TranscriptParseCon
 
   const pushMessage = (role: 'user' | 'assistant', text: string) => {
     if (!text.trim()) return
+    if (role === 'user' && isCodexTurnAbortedText(text)) {
+      if (c.suppressHandoffTurn) {
+        c.suppressHandoffTurn = false
+        c.codexPendingUsage = undefined
+        return
+      }
+      c.codexPendingUsage = undefined
+      out.push({ type: 'turn/end', reason: 'cancelled', externalId: `codex:aborted:${ts}:${sha(text)}` })
+      return
+    }
     if (role === 'user' && isCodexNoiseText(text)) return
     if (role === 'user') {
       if (isBiuHandoffText(text)) {
@@ -638,9 +684,9 @@ export function parseCodexTranscriptLine(line: unknown, ctx?: TranscriptParseCon
         c.codexPendingUsage = undefined
         return out
       }
+      c.codexPendingUsage = undefined
       const turnId = asString(payload.turn_id) ?? ts
-      const reason = asString(payload.reason)?.trim() || 'interrupted'
-      out.push({ type: 'turn/end', reason, externalId: `codex:turnabort:${turnId}` })
+      out.push({ type: 'turn/end', reason: 'cancelled', externalId: `codex:turnaborted:${turnId}` })
     }
   }
   return out
@@ -787,8 +833,33 @@ export function cleanAgyUserText(raw: string): string {
 }
 
 const AGY_IN_FLIGHT_STATUSES = new Set(['RUNNING', 'PENDING', 'GENERATING', 'IN_PROGRESS', 'STARTED'])
-const AGY_CANCELLED_STATUSES = new Set(['CANCELED', 'CANCELLED', 'ABORTED', 'INTERRUPTED'])
+const AGY_CANCELLED_STATUSES = new Set(['CANCELED', 'CANCELLED', 'INTERRUPTED', 'ABORTED'])
 const AGY_ERROR_STATUSES = new Set(['ERROR', 'FAILED'])
+const AGY_LOCAL_SLASH_COMMANDS = new Set([
+  '/config',
+  '/help',
+  '/clear',
+  '/model',
+  '/exit',
+  '/permissions',
+  '/status',
+  '/settings',
+])
+
+export function isAgyLocalSlashCommand(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed.startsWith('/')) return false
+  const cmd = trimmed.split(/\s+/)[0]?.toLowerCase() ?? ''
+  return AGY_LOCAL_SLASH_COMMANDS.has(cmd)
+}
+
+function agyTerminalCloseReason(status?: string): 'cancelled' | 'error' | null {
+  if (!status) return null
+  const upper = status.trim().toUpperCase()
+  if (AGY_CANCELLED_STATUSES.has(upper)) return 'cancelled'
+  if (AGY_ERROR_STATUSES.has(upper)) return 'error'
+  return null
+}
 
 /** 解析一行 Antigravity CLI（agy）`.system_generated/logs/transcript.jsonl`。sessionId 取自 ctx.sessionId。 */
 export function parseAgyTranscriptLine(line: unknown, ctx?: TranscriptParseContext): CliSyncSessionEventInput[] {
@@ -801,6 +872,7 @@ export function parseAgyTranscriptLine(line: unknown, ctx?: TranscriptParseConte
   const status = asString(rec.status)
   const upperStatus = status?.toUpperCase()
   if (upperStatus && AGY_IN_FLIGHT_STATUSES.has(upperStatus)) return out
+  const terminalCloseReason = agyTerminalCloseReason(status)
   const stepRaw = rec.step_index
   const step = typeof stepRaw === 'number' ? stepRaw : Number(stepRaw)
   if (!Number.isFinite(step)) return out
@@ -823,9 +895,18 @@ export function parseAgyTranscriptLine(line: unknown, ctx?: TranscriptParseConte
   const pending = (c.agyPendingTools ??= [])
 
   if (type === 'USER_INPUT') {
+    if (terminalCloseReason) {
+      if (c.suppressHandoffTurn) {
+        c.suppressHandoffTurn = false
+        return out
+      }
+      out.push({ type: 'turn/end', reason: terminalCloseReason, externalId: `${prefix}:end` })
+      return out
+    }
     if (content === undefined) return out
     const text = cleanAgyUserText(content)
     if (text) {
+      if (isAgyLocalSlashCommand(text)) return out
       if (isBiuHandoffText(text)) {
         c.suppressHandoffTurn = true
       } else {
@@ -841,7 +922,7 @@ export function parseAgyTranscriptLine(line: unknown, ctx?: TranscriptParseConte
     const isCancelled = Boolean(upperStatus && AGY_CANCELLED_STATUSES.has(upperStatus))
     const isError = Boolean(upperStatus && AGY_ERROR_STATUSES.has(upperStatus))
     if (c.suppressHandoffTurn) {
-      if (isCancelled || isError || (calls.length === 0 && content && content.trim())) {
+      if (terminalCloseReason || (calls.length === 0 && content && content.trim())) {
         c.suppressHandoffTurn = false
       }
       return out
@@ -885,26 +966,50 @@ export function parseAgyTranscriptLine(line: unknown, ctx?: TranscriptParseConte
     } else if (mappedCalls.length > 0 && usage) {
       out.push({ type: 'assistant/message', text: '', tool_calls: mappedCalls, usage, externalId: `${prefix}:usage` })
     }
-    if (calls.length === 0) out.push({ type: 'turn/end', reason: 'complete', externalId: `${prefix}:end` })
+    if (terminalCloseReason) {
+      out.push({ type: 'turn/end', reason: terminalCloseReason, externalId: `${prefix}:end` })
+    } else {
+      const hasSwarmWait = mappedCalls.some((tc) => tc.name === 'swarm_wait')
+      if (!hasSwarmWait && calls.length === 0) {
+        out.push({ type: 'turn/end', reason: 'complete', externalId: `${prefix}:end` })
+      }
+    }
     return out
   }
 
   if (type === 'GENERIC' && source !== 'USER_EXPLICIT') {
-    if (c.suppressHandoffTurn) return out
+    if (c.suppressHandoffTurn) {
+      if (terminalCloseReason) c.suppressHandoffTurn = false
+      return out
+    }
     const body = (content ?? '').replace(AGY_META_LINE_RE, '').replace(/^\s*\n/, '')
     const next = pending.shift()
     const exit = rec.exit_code
     const statusFailed = Boolean(
-      upperStatus && (AGY_ERROR_STATUSES.has(upperStatus) || upperStatus === 'INVALID'),
+      terminalCloseReason || upperStatus === 'INVALID',
     )
-    out.push({
-      type: 'tool/result',
-      id: next?.id ?? `agy-res-${step}`,
-      name: next?.name ?? 'tool',
-      ok: !statusFailed && (exit === undefined || exit === null || exit === 0),
-      detail: capDetail(body, c.maxToolDetailChars),
-      externalId: `${prefix}:tr`,
-    })
+    if (next || body.trim() || !terminalCloseReason) {
+      out.push({
+        type: 'tool/result',
+        id: next?.id ?? `agy-res-${step}`,
+        name: next?.name ?? 'tool',
+        ok: !statusFailed && (exit === undefined || exit === null || exit === 0),
+        detail: capDetail(body, c.maxToolDetailChars),
+        externalId: `${prefix}:tr`,
+      })
+    }
+    if (terminalCloseReason) {
+      out.push({ type: 'turn/end', reason: terminalCloseReason, externalId: `${prefix}:end` })
+    }
+    return out
+  }
+
+  if (terminalCloseReason) {
+    if (c.suppressHandoffTurn) {
+      c.suppressHandoffTurn = false
+      return out
+    }
+    out.push({ type: 'turn/end', reason: terminalCloseReason, externalId: `${prefix}:end` })
   }
   return out
 }
@@ -1008,6 +1113,8 @@ interface SyncState {
   ctx: CliSyncContext
   startedAt: number
   lastActivityAt: number
+  lastTranscriptEventAt: number
+  lastTranscriptFileSize?: number
   registered: boolean
   remoteSessionId?: string
   filePath?: string
@@ -1023,7 +1130,18 @@ interface SyncState {
   lastAppendedType?: string
   openTurn?: OpenTurnState
   turnCounter?: number
+  ptySignalState?: PtySignalState
+  ptySignalAt?: number
+  ptySignalSource?: PtySignalSource
+  lastPtyOutputAt: number
+  lastPtyInterruptAt: number
+  ptyHasActiveSpinner: boolean
+  ptyHasActiveBackgroundWorkers: boolean
+  backgroundBusyHold: boolean
+  deferredBackgroundTurnEnd?: { reason: string; externalId?: string }
+  lastCommittedCursor?: CommittedCursorInfo
   timer?: ReturnType<typeof setInterval>
+  silenceFallbackTimer?: ReturnType<typeof setTimeout>
   chain: Promise<unknown>
   inflight: number
 }
@@ -1035,6 +1153,9 @@ export class TerminalCliSyncManager {
   private readonly maxToolDetailChars: number
   private readonly maxSeenPerAgent: number
   private readonly unregisteredHookTtlMs: number
+  private readonly silenceFallbackMs: number
+  private readonly staleTurnTimeoutMs: number
+  private readonly now: () => number
   private readonly onCursorCommitted?: TerminalCliSyncManagerOptions['onCursorCommitted']
   private readonly states = new Map<string, SyncState>()
   private readonly seenByAgent = new Map<string, Set<string>>()
@@ -1048,6 +1169,9 @@ export class TerminalCliSyncManager {
     this.maxToolDetailChars = options?.maxToolDetailChars ?? 8000
     this.maxSeenPerAgent = Math.max(1, options?.maxSeenPerAgent ?? DEFAULT_MAX_SEEN_PER_AGENT)
     this.unregisteredHookTtlMs = Math.max(1, options?.unregisteredHookTtlMs ?? DEFAULT_UNREGISTERED_HOOK_TTL_MS)
+    this.silenceFallbackMs = Math.max(0, options?.silenceFallbackMs ?? SILENCE_FALLBACK_MS)
+    this.staleTurnTimeoutMs = Math.max(0, options?.staleTurnTimeoutMs ?? DEFAULT_STALE_TURN_TIMEOUT_MS)
+    this.now = options?.now ?? Date.now
     this.onCursorCommitted = options?.onCursorCommitted
   }
 
@@ -1083,6 +1207,16 @@ export class TerminalCliSyncManager {
       input.initialByteOffset >= 0
         ? Math.floor(input.initialByteOffset)
         : undefined
+    const savedIno =
+      typeof input.initialIno === 'number' && Number.isFinite(input.initialIno) && input.initialIno > 0
+        ? Math.floor(input.initialIno)
+        : undefined
+    const savedMessageCount =
+      typeof input.initialMessageCount === 'number' &&
+      Number.isFinite(input.initialMessageCount) &&
+      input.initialMessageCount >= 0
+        ? Math.floor(input.initialMessageCount)
+        : undefined
     const targetFile =
       (explicitFile && existsSync(explicitFile) ? explicitFile : undefined) ??
       (sid ? this.locateSessionFile(state, sid) : undefined)
@@ -1094,6 +1228,7 @@ export class TerminalCliSyncManager {
       try {
         const st = statSync(targetFile)
         state.filePath = targetFile
+        state.lastTranscriptFileSize = st.size
         if (!state.remoteSessionId) {
           const derivedSid = this.sessionIdFromFile(provider, targetFile)
           if (derivedSid) {
@@ -1101,28 +1236,29 @@ export class TerminalCliSyncManager {
             state.persistedSid = derivedSid
           }
         }
-        // Only resume from a saved offset if it matches this file and is <= current size;
-        // NEVER rewind to byte 0 on Host restart (replaying historical pre-terminal ACP turns
-        // without externalIds would pollute the timeline and open ghost `working` turns!).
-        const resumeOffset =
-          savedOffset !== undefined && (!explicitFile || explicitFile === targetFile) && savedOffset <= st.size
-            ? savedOffset
-            : st.size
-        state.cursor = { byteOffset: resumeOffset, ino: st.ino || undefined }
-        state.seededOffset = resumeOffset
-        state.needsPrescan = provider !== 'gemini' && resumeOffset > 0 && resumeOffset <= 64 * 1024 * 1024
-        this.claimedFiles.set(targetFile, state.terminalSessionId)
-        if (this.onCursorCommitted) {
-          try {
-            this.onCursorCommitted(state.terminalSessionId, {
-              filePath: targetFile,
-              byteOffset: resumeOffset,
-              ...(state.remoteSessionId ? { remoteSessionId: state.remoteSessionId } : {}),
-            })
-          } catch {
-            /* ignore */
+        if (provider === 'gemini') {
+          state.cursor = { byteOffset: st.size, ...(st.ino ? { ino: st.ino } : {}) }
+          state.gemini = { mtimeMs: 0, size: 0, messageCount: savedMessageCount ?? 0 }
+          state.seededOffset = 0
+          state.needsPrescan = false
+        } else {
+          // If a saved cursor exists for this exact file and the file rotated (ino changed) or shrank
+          // (size < savedOffset), reset to byte 0 instead of skipping the new file at st.size!
+          // If no saved cursor exists at all (fresh --resume), start at st.size to avoid replaying old turns.
+          let resumeOffset: number
+          if (savedOffset !== undefined && (!explicitFile || explicitFile === targetFile)) {
+            const rotated = savedIno !== undefined && st.ino !== 0 && st.ino !== savedIno
+            const shrank = st.size < savedOffset
+            resumeOffset = rotated || shrank ? 0 : savedOffset
+          } else {
+            resumeOffset = st.size
           }
+          state.cursor = { byteOffset: resumeOffset, ...(st.ino ? { ino: st.ino } : {}) }
+          state.seededOffset = resumeOffset
+          state.needsPrescan = resumeOffset > 0 && resumeOffset <= 64 * 1024 * 1024
         }
+        this.claimedFiles.set(targetFile, state.terminalSessionId)
+        this.notifyCursorCommittedIfChanged(state)
       } catch {
         /* ignore */
       }
@@ -1132,6 +1268,67 @@ export class TerminalCliSyncManager {
       void this.syncTerminal(state.terminalSessionId).catch(() => undefined)
     }, this.pollIntervalMs)
     state.timer.unref?.()
+  }
+
+  /**
+   * Feeds PTY telemetry / OSC 7501 / OSC title / background worker / debounced prompt signals
+   * into the multi-facet status tracker (L2 silence fallback + agy swarm worker hold).
+   */
+  reportPtySignal(signal: PtySignalEvent): void {
+    const state = this.states.get(signal.sessionId)
+    if (!state) return
+    const prevBg = state.ptyHasActiveBackgroundWorkers
+    state.ptySignalState = signal.state
+    state.ptySignalAt = signal.timestamp
+    state.ptySignalSource = signal.source
+    state.lastPtyOutputAt = Math.max(state.lastPtyOutputAt, signal.lastOutputAt)
+    state.lastPtyInterruptAt = Math.max(state.lastPtyInterruptAt, signal.lastInterruptAt)
+    state.ptyHasActiveSpinner = signal.hasActiveSpinner
+    state.ptyHasActiveBackgroundWorkers = Boolean(signal.hasActiveBackgroundWorkers)
+
+    if (state.provider === 'agy') {
+      if (state.ptyHasActiveBackgroundWorkers) {
+        if (!state.backgroundBusyHold) {
+          const wasBusy = this.isAgentBusy(state.agentId)
+          state.backgroundBusyHold = true
+          if (!wasBusy) {
+            this.emitAgentStatusSafe(state.agentId, 'running', state.ctx, state.openTurn?.step ?? 0)
+          }
+        }
+        return
+      }
+      if (prevBg && !state.ptyHasActiveBackgroundWorkers && signal.state === 'idle') {
+        void this.syncTerminal(signal.sessionId).catch(() => undefined)
+        return
+      }
+    }
+
+    if (
+      signal.state === 'idle' &&
+      !state.ptyHasActiveSpinner &&
+      !state.ptyHasActiveBackgroundWorkers &&
+      (state.openTurn || state.backgroundBusyHold || state.deferredBackgroundTurnEnd)
+    ) {
+      if (state.silenceFallbackTimer) {
+        clearTimeout(state.silenceFallbackTimer)
+        state.silenceFallbackTimer = undefined
+      }
+      const remaining = this.silenceFallbackMs - (this.now() - state.lastTranscriptEventAt)
+      if (
+        signal.source !== 'interrupt_prompt' &&
+        remaining > 0 &&
+        state.openTurn &&
+        !state.deferredBackgroundTurnEnd
+      ) {
+        state.silenceFallbackTimer = setTimeout(() => {
+          state.silenceFallbackTimer = undefined
+          void this.syncTerminal(signal.sessionId).catch(() => undefined)
+        }, remaining + 5)
+        state.silenceFallbackTimer.unref?.()
+      } else {
+        void this.syncTerminal(signal.sessionId).catch(() => undefined)
+      }
+    }
   }
 
   syncTerminal(terminalSessionId: string): Promise<IngestCliHookResult> {
@@ -1191,7 +1388,7 @@ export class TerminalCliSyncManager {
     const clean = agentId?.trim()
     if (!clean) return false
     for (const s of this.states.values()) {
-      if (s.agentId === clean && s.openTurn) return true
+      if (s.agentId === clean && (s.openTurn || s.backgroundBusyHold)) return true
     }
     return false
   }
@@ -1199,7 +1396,7 @@ export class TerminalCliSyncManager {
   getBusyAgentIds(): string[] {
     const ids = new Set<string>()
     for (const s of this.states.values()) {
-      if (s.openTurn) ids.add(s.agentId)
+      if (s.openTurn || s.backgroundBusyHold) ids.add(s.agentId)
     }
     return [...ids]
   }
@@ -1221,9 +1418,13 @@ export class TerminalCliSyncManager {
     for (const s of this.states.values()) {
       if (s.timer) clearInterval(s.timer)
       s.timer = undefined
-      if (s.openTurn) {
+      if (s.silenceFallbackTimer) clearTimeout(s.silenceFallbackTimer)
+      s.silenceFallbackTimer = undefined
+      if (s.openTurn || s.backgroundBusyHold) {
         if (!busyToIdle.has(s.agentId)) busyToIdle.set(s.agentId, s.ctx)
         s.openTurn = undefined
+        s.backgroundBusyHold = false
+        s.deferredBackgroundTurnEnd = undefined
       }
     }
     this.states.clear()
@@ -1236,6 +1437,34 @@ export class TerminalCliSyncManager {
   }
 
   // ───────────── internals ─────────────
+
+  private notifyCursorCommittedIfChanged(state: SyncState): void {
+    if (!state.filePath || !this.onCursorCommitted) return
+    const next: CommittedCursorInfo = {
+      filePath: state.filePath,
+      byteOffset: state.provider === 'gemini' ? state.gemini.size : state.cursor.byteOffset,
+      ...(state.cursor.ino !== undefined ? { ino: state.cursor.ino } : {}),
+      ...(state.provider === 'gemini' ? { messageCount: state.gemini.messageCount } : {}),
+      ...(state.remoteSessionId ? { remoteSessionId: state.remoteSessionId } : {}),
+    }
+    const prev = state.lastCommittedCursor
+    if (
+      prev &&
+      prev.filePath === next.filePath &&
+      prev.byteOffset === next.byteOffset &&
+      prev.ino === next.ino &&
+      prev.messageCount === next.messageCount &&
+      prev.remoteSessionId === next.remoteSessionId
+    ) {
+      return
+    }
+    state.lastCommittedCursor = next
+    try {
+      this.onCursorCommitted(state.terminalSessionId, next)
+    } catch {
+      /* best-effort cursor persistence */
+    }
+  }
 
   private emitAgentStatusSafe(
     agentId: string,
@@ -1263,23 +1492,29 @@ export class TerminalCliSyncManager {
       startedAt?: number
     },
   ): SyncState {
-    const now = Date.now()
+    const now = this.now()
     return {
       ...p,
       startedAt: typeof p.startedAt === 'number' && Number.isFinite(p.startedAt) ? p.startedAt : now,
       lastActivityAt: now,
+      lastTranscriptEventAt: now,
       cursor: { byteOffset: 0 },
       gemini: { mtimeMs: 0, size: 0, messageCount: 0 },
       baseline: new Set(),
       parse: createParseContext(this.maxToolDetailChars),
       seededOffset: 0,
       needsPrescan: false,
+      lastPtyOutputAt: 0,
+      lastPtyInterruptAt: 0,
+      ptyHasActiveSpinner: false,
+      ptyHasActiveBackgroundWorkers: false,
+      backgroundBusyHold: false,
       chain: Promise.resolve(),
       inflight: 0,
     }
   }
 
-  private pruneIdleHookStates(now = Date.now()): void {
+  private pruneIdleHookStates(now = this.now()): void {
     for (const s of this.states.values()) {
       if (!s.registered && s.inflight === 0 && now - s.lastActivityAt > this.unregisteredHookTtlMs) {
         this.dropState(s)
@@ -1290,11 +1525,15 @@ export class TerminalCliSyncManager {
   private dropState(state: SyncState): void {
     if (state.timer) clearInterval(state.timer)
     state.timer = undefined
-    const hadOpenTurn = Boolean(state.openTurn)
+    if (state.silenceFallbackTimer) clearTimeout(state.silenceFallbackTimer)
+    state.silenceFallbackTimer = undefined
+    const wasBusy = Boolean(state.openTurn || state.backgroundBusyHold)
     state.openTurn = undefined
+    state.backgroundBusyHold = false
+    state.deferredBackgroundTurnEnd = undefined
     if (this.states.get(state.terminalSessionId) === state) this.states.delete(state.terminalSessionId)
     for (const [file, tid] of this.claimedFiles) if (tid === state.terminalSessionId) this.claimedFiles.delete(file)
-    if (hadOpenTurn && !this.isAgentBusy(state.agentId)) {
+    if (wasBusy && !this.isAgentBusy(state.agentId)) {
       this.emitAgentStatusSafe(state.agentId, 'idle', state.ctx)
     }
     this.cleanupAgentCachesIfUnused(state.agentId)
@@ -1868,12 +2107,135 @@ export class TerminalCliSyncManager {
     return { events: out, ...(resumedOpenTurn !== undefined ? { resumedOpenTurn } : {}) }
   }
 
+  private async appendSyntheticTurnClose(
+    state: SyncState,
+    seen: Set<string>,
+    reason: string,
+    externalId: string,
+  ): Promise<number> {
+    const open = state.openTurn
+    if (!open) return 0
+    let count = 0
+    const events: CliSyncSessionEventInput[] = []
+    if (open.stepOpen) {
+      events.push({
+        type: 'step/end',
+        turn: open.turn,
+        step: open.step,
+        externalId: `${externalId}:step-end`,
+      })
+    }
+    events.push({
+      type: 'turn/end',
+      turn: open.turn,
+      reason,
+      externalId,
+    })
+    for (const ev of events) {
+      if (ev.externalId && seen.has(ev.externalId)) continue
+      const res = await this.sink.appendEvent(state.agentId, ev, state.ctx)
+      if (ev.externalId) this.rememberSeen(seen, ev.externalId)
+      count++
+      const seq = res && typeof res === 'object' ? res.seq : undefined
+      if (typeof seq === 'number') state.lastSeq = Math.max(state.lastSeq ?? 0, seq)
+    }
+    state.turnCounter = Math.max(state.turnCounter ?? 0, open.turn)
+    state.openTurn = undefined
+    state.backgroundBusyHold = false
+    state.deferredBackgroundTurnEnd = undefined
+    state.lastAppendedType = 'turn/end'
+    if (!this.isAgentBusy(state.agentId)) {
+      this.emitAgentStatusSafe(state.agentId, 'idle', state.ctx)
+    }
+    return count
+  }
+
+  private async settlePtyAndWatchdogState(
+    state: SyncState,
+    seen: Set<string>,
+    opts: { closing?: boolean },
+  ): Promise<number> {
+    if (opts.closing) return 0
+    const currentNow = this.now()
+
+    // 1. agy background workers cleared & PTY settled on idle
+    if (!state.ptyHasActiveBackgroundWorkers && state.ptySignalState === 'idle' && !state.ptyHasActiveSpinner) {
+      if (state.deferredBackgroundTurnEnd && state.openTurn) {
+        const deferred = state.deferredBackgroundTurnEnd
+        const ext = deferred.externalId ?? `bg-idle:${state.terminalSessionId}:${state.openTurn.turn}`
+        return this.appendSyntheticTurnClose(state, seen, deferred.reason, ext)
+      }
+      if (state.backgroundBusyHold && !state.openTurn) {
+        state.backgroundBusyHold = false
+        state.deferredBackgroundTurnEnd = undefined
+        if (!this.isAgentBusy(state.agentId)) {
+          this.emitAgentStatusSafe(state.agentId, 'idle', state.ctx)
+        }
+        return 0
+      }
+    }
+
+    if (!state.openTurn) return 0
+    if (state.ptyHasActiveBackgroundWorkers) return 0
+
+    const transcriptQuietMs = currentNow - state.lastTranscriptEventAt
+
+    // 2. L2 Orca-style Silence Fallback (or immediate explicit `interrupt_prompt` confirmation)
+    const immediateInterrupt =
+      state.ptySignalSource === 'interrupt_prompt' &&
+      state.ptySignalState === 'idle' &&
+      !state.ptyHasActiveSpinner &&
+      (state.ptySignalAt ?? 0) >= state.lastTranscriptEventAt
+    if (
+      immediateInterrupt ||
+      (state.ptySignalState === 'idle' &&
+        !state.ptyHasActiveSpinner &&
+        (state.ptySignalAt ?? 0) >= state.lastTranscriptEventAt &&
+        transcriptQuietMs >= this.silenceFallbackMs)
+    ) {
+      const interrupted =
+        immediateInterrupt ||
+        (state.lastPtyInterruptAt > 0 && state.lastPtyInterruptAt >= state.lastTranscriptEventAt - 2_000)
+      const reason =
+        immediateInterrupt
+          ? 'cancelled'
+          : (state.deferredBackgroundTurnEnd?.reason ?? (interrupted ? 'cancelled' : 'end_turn'))
+      const ext =
+        state.deferredBackgroundTurnEnd?.externalId ??
+        `pty-idle:${state.terminalSessionId}:${state.openTurn.turn}`
+      return this.appendSyntheticTurnClose(state, seen, reason, ext)
+    }
+
+    // 3. L3 Stale Watchdog: zero PTY output AND zero transcript growth AND no active spinner for staleTurnTimeoutMs
+    if (
+      this.staleTurnTimeoutMs > 0 &&
+      !state.ptyHasActiveSpinner &&
+      state.ptySignalState !== 'waiting'
+    ) {
+      const lastActivity = Math.max(state.lastTranscriptEventAt, state.lastPtyOutputAt)
+      if (currentNow - lastActivity >= this.staleTurnTimeoutMs) {
+        const interrupted =
+          state.lastPtyInterruptAt > 0 && state.lastPtyInterruptAt >= state.lastTranscriptEventAt - 2_000
+        const reason = interrupted ? 'cancelled' : 'end_turn'
+        const ext = `stale-watchdog:${state.terminalSessionId}:${state.openTurn.turn}`
+        return this.appendSyntheticTurnClose(state, seen, reason, ext)
+      }
+    }
+
+    return 0
+  }
+
   private async syncNow(
     state: SyncState,
     opts: { remoteSessionId?: string; transcriptPath?: string; stop?: boolean; closing?: boolean },
   ): Promise<IngestCliHookResult> {
     const fail = (): IngestCliHookResult => ({ ok: false, agentId: state.agentId, remoteSessionId: state.remoteSessionId, syncedCount: 0 })
     if (!state.provider) return fail()
+
+    if (opts.closing) {
+      state.ptyHasActiveBackgroundWorkers = false
+      state.backgroundBusyHold = false
+    }
 
     // 1. hook 提供的 sid / transcriptPath
     if (opts.transcriptPath && opts.transcriptPath !== state.filePath) {
@@ -1899,16 +2261,21 @@ export class TerminalCliSyncManager {
       if (found && (!state.filePath || untouchedSeed)) this.adoptFile(state, found)
     }
 
-    if (!state.filePath) return { ok: true, agentId: state.agentId, remoteSessionId: state.remoteSessionId, syncedCount: 0 }
+    const seen = this.seenSet(state.agentId)
+    if (!state.filePath) {
+      const settled = await this.settlePtyAndWatchdogState(state, seen, opts)
+      return { ok: true, agentId: state.agentId, remoteSessionId: state.remoteSessionId, syncedCount: settled }
+    }
 
     // 3. 读取
-    const seen = this.seenSet(state.agentId)
     const toAppend: CliSyncSessionEventInput[] = []
     let commit: () => void = () => undefined
+    let observedFileSize: number | undefined
 
     if (state.provider === 'gemini' || state.filePath.endsWith('.json')) {
       const r = await this.readGemini(state)
       toAppend.push(...r.events)
+      observedFileSize = r.fileSize
       commit = r.commit
     } else {
       if (state.needsPrescan) {
@@ -1917,17 +2284,26 @@ export class TerminalCliSyncManager {
         for (const line of pre.lines) {
           for (const ev of this.parseLine(state, line)) if (ev.externalId) this.rememberSeen(seen, ev.externalId)
         }
-        state.parse.pendingTurnEnd = undefined
+        // Preserve unresolved pendingTurnEnd across mid-turn restart prescan so a Claude turn
+        // that ended right before Host restart is never left stuck in `working`.
+        const unresolvedPendingTurnEnd = state.parse.pendingTurnEnd
         state.parse.lastMessageKey = undefined
         state.parse.codexPendingUsage = undefined
         state.parse.countedUsageMessageIds = undefined
         state.parse.agyPendingTools = undefined
         state.parse.suppressHandoffTurn = undefined
+        state.parse.pendingTurnEnd =
+          unresolvedPendingTurnEnd && !seen.has(unresolvedPendingTurnEnd.externalId)
+            ? unresolvedPendingTurnEnd
+            : undefined
       }
       const r = await readIncrementalJsonl(state.filePath, state.cursor)
       if (r.reset) {
         state.parse = createParseContext(this.maxToolDetailChars)
         state.seededOffset = 0
+      }
+      if (r.exists) {
+        observedFileSize = r.cursor.byteOffset
       }
       for (const line of r.lines) toAppend.push(...this.parseLine(state, line))
       if (r.lines.length === 0 || opts.stop) toAppend.push(...flushPendingTurnEnd(state.parse))
@@ -1935,6 +2311,17 @@ export class TerminalCliSyncManager {
       commit = () => {
         state.cursor = r.cursor
       }
+    }
+
+    if (
+      observedFileSize !== undefined &&
+      state.lastTranscriptFileSize !== undefined &&
+      observedFileSize > state.lastTranscriptFileSize
+    ) {
+      state.lastTranscriptEventAt = this.now()
+    }
+    if (observedFileSize !== undefined) {
+      state.lastTranscriptFileSize = observedFileSize
     }
 
     // 4. 去重（需先灌入时间线已有的 externalId）并补齐 turn/step 生命周期
@@ -1950,7 +2337,34 @@ export class TerminalCliSyncManager {
       return true
     })
     const { events: coalesced, mergedExternalIds } = coalesceBatchToolCalls(fresh)
-    const { events: toDeliver, resumedOpenTurn } = await this.expandWithTurnEnvelope(state, coalesced, seen, opts)
+    const { events: rawDeliver, resumedOpenTurn } = await this.expandWithTurnEnvelope(state, coalesced, seen, opts)
+
+    // Hold interim agy coordinator turn/end while PTY footer reports active background swarm/subagent workers
+    let toDeliver = rawDeliver
+    if (state.provider === 'agy' && state.ptyHasActiveBackgroundWorkers && !opts.closing) {
+      const filtered: CliSyncSessionEventInput[] = []
+      for (let i = 0; i < rawDeliver.length; i++) {
+        const ev = rawDeliver[i]!
+        const next = rawDeliver[i + 1]
+        if (
+          ev.type === 'step/end' &&
+          next?.type === 'turn/end' &&
+          next.reason !== 'cancelled' &&
+          next.reason !== 'error'
+        ) {
+          continue
+        }
+        if (ev.type === 'turn/end' && ev.reason !== 'cancelled' && ev.reason !== 'error') {
+          state.deferredBackgroundTurnEnd = {
+            reason: ev.reason ?? 'complete',
+            ...(ev.externalId ? { externalId: ev.externalId } : {}),
+          }
+          continue
+        }
+        filtered.push(ev)
+      }
+      toDeliver = filtered
+    }
 
     // 5. 追加（失败则不提交 cursor，下次重读靠 externalId 去重，openTurn 随真实写入同步推进）
     let synced = 0
@@ -2001,11 +2415,15 @@ export class TerminalCliSyncManager {
       } else if (ev.type === 'step/end') {
         if (state.openTurn) state.openTurn.stepOpen = false
       } else if (ev.type === 'turn/end') {
-        const hadOpenTurn = Boolean(state.openTurn)
+        const hadOpenTurn = Boolean(state.openTurn || state.backgroundBusyHold)
         if (typeof ev.turn === 'number' && Number.isFinite(ev.turn)) {
           state.turnCounter = Math.max(state.turnCounter ?? 0, ev.turn)
         }
         state.openTurn = undefined
+        state.deferredBackgroundTurnEnd = undefined
+        if (!state.ptyHasActiveBackgroundWorkers) {
+          state.backgroundBusyHold = false
+        }
         if (hadOpenTurn && !this.isAgentBusy(state.agentId)) {
           this.emitAgentStatusSafe(state.agentId, 'idle', state.ctx)
         }
@@ -2016,18 +2434,15 @@ export class TerminalCliSyncManager {
       const seq = res && typeof res === 'object' ? res.seq : undefined
       if (typeof seq === 'number') state.lastSeq = Math.max(state.lastSeq ?? 0, seq)
     }
-    commit()
-    if (state.filePath && this.onCursorCommitted && state.provider !== 'gemini') {
-      try {
-        this.onCursorCommitted(state.terminalSessionId, {
-          filePath: state.filePath,
-          byteOffset: state.cursor.byteOffset,
-          ...(state.remoteSessionId ? { remoteSessionId: state.remoteSessionId } : {}),
-        })
-      } catch {
-        /* best-effort cursor persistence */
-      }
+    if (synced > 0) {
+      state.lastTranscriptEventAt = this.now()
     }
+    commit()
+    this.notifyCursorCommittedIfChanged(state)
+
+    // 5b. L2 silence fallback / agy background worker settle / L3 stale watchdog
+    const settled = await this.settlePtyAndWatchdogState(state, seen, opts)
+    synced += settled
 
     // 6. 持久化 remoteSessionId + syncedEventSeq
     const sid = state.remoteSessionId
@@ -2055,7 +2470,7 @@ export class TerminalCliSyncManager {
         }
       }
     }
-    state.lastActivityAt = Date.now()
+    state.lastActivityAt = this.now()
     return { ok: true, agentId: state.agentId, ...(sid ? { remoteSessionId: sid } : {}), syncedCount: synced }
   }
 
@@ -2069,7 +2484,7 @@ export class TerminalCliSyncManager {
 
   private async readGemini(
     state: SyncState,
-  ): Promise<{ events: CliSyncSessionEventInput[]; commit: () => void }> {
+  ): Promise<{ events: CliSyncSessionEventInput[]; fileSize?: number; commit: () => void }> {
     const file = state.filePath!
     let st
     try {
@@ -2077,12 +2492,14 @@ export class TerminalCliSyncManager {
     } catch {
       return { events: [], commit: () => undefined }
     }
-    if (st.mtimeMs === state.gemini.mtimeMs && st.size === state.gemini.size) return { events: [], commit: () => undefined }
+    if (st.mtimeMs === state.gemini.mtimeMs && st.size === state.gemini.size) {
+      return { events: [], fileSize: st.size, commit: () => undefined }
+    }
     let json: unknown
     try {
       json = JSON.parse(await readFile(file, 'utf8'))
     } catch {
-      return { events: [], commit: () => undefined } // 正在写入的半份 JSON：下次再读
+      return { events: [], fileSize: st.size, commit: () => undefined } // 正在写入的半份 JSON：下次再读
     }
     const rescanFrom = Math.max(0, state.gemini.messageCount - 1)
     let parsed = parseGeminiTranscript(json, rescanFrom, state.parse)
@@ -2094,8 +2511,10 @@ export class TerminalCliSyncManager {
     if (parsed.sessionId && !state.remoteSessionId) state.remoteSessionId = parsed.sessionId
     return {
       events: parsed.events,
+      fileSize: st.size,
       commit: () => {
         state.gemini = { mtimeMs: st.mtimeMs, size: st.size, messageCount: parsed.messageCount }
+        state.cursor = { byteOffset: st.size, ...(st.ino ? { ino: st.ino } : {}) }
       },
     }
   }

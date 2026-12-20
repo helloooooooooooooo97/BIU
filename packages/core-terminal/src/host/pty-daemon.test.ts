@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, test } from 'vitest'
 import type { Context } from 'cordis'
+import type { IPty } from 'node-pty'
 import { apply } from './index.ts'
 import { encodeClaudeProjectDir } from './cli-transcript-sync.ts'
-import { PtyDaemonClient, shutdownPtyDaemon } from './pty-daemon-client.ts'
+import {
+  PTY_DAEMON_CAPABILITIES,
+  resolvePtyDaemonSocketPath,
+  startPtyDaemonServer,
+} from './pty-daemon.ts'
+import { PtyDaemonClient, shutdownPtyDaemon, type PtyDaemonSessionExitInfo } from './pty-daemon-client.ts'
+import type { PtySignalEvent, PtySpawnFn } from './pty-pool.ts'
 
 const activeSockets: string[] = []
 const activeDirs: string[] = []
@@ -292,5 +300,309 @@ describe('biu-pty-daemon detached lifecycle', () => {
     assert.equal(pids.includes(101), false)
     assert.equal(pids.includes(102), false)
     assert.equal(pids.includes(103), false)
+  })
+
+  test('resolvePtyDaemonSocketPath isolates multi-host dataDirs, includes Windows username, and preserves BIU_PTY_DAEMON_SOCKET override', () => {
+    const cloudSock = resolvePtyDaemonSocketPath(undefined, {
+      dataDir: '/srv/biu/.cloud-data',
+      platform: 'darwin',
+      homeDir: '/Users/dev',
+      env: {},
+    })
+    const localSock = resolvePtyDaemonSocketPath(undefined, {
+      dataDir: '/srv/biu/.local-data',
+      platform: 'darwin',
+      homeDir: '/Users/dev',
+      env: {},
+    })
+    assert.notEqual(cloudSock, localSock, 'cloud (:3141) and local (:3151) dataDirs must never collide')
+    assert.match(cloudSock, /\/Users\/dev\/\.biu\/pty-daemon-[a-f0-9]{12}\.sock$/)
+    assert.match(localSock, /\/Users\/dev\/\.biu\/pty-daemon-[a-f0-9]{12}\.sock$/)
+
+    const winAlice = resolvePtyDaemonSocketPath(undefined, {
+      dataDir: 'C:\\biu\\data',
+      platform: 'win32',
+      username: 'alice',
+      env: {},
+    })
+    const winBob = resolvePtyDaemonSocketPath(undefined, {
+      dataDir: 'C:\\biu\\data',
+      platform: 'win32',
+      username: 'bob',
+      env: {},
+    })
+    assert.notEqual(winAlice, winBob)
+    assert.match(winAlice, /^\\\\\.\\pipe\\biu-pty-daemon-alice-[a-f0-9]{12}$/)
+
+    const overrideEnv = resolvePtyDaemonSocketPath(undefined, {
+      dataDir: '/srv/biu/.local-data',
+      platform: 'darwin',
+      homeDir: '/Users/dev',
+      env: { BIU_PTY_DAEMON_SOCKET: '/custom/override.sock' },
+    })
+    assert.equal(overrideEnv, '/custom/override.sock')
+  })
+
+  test('auth token 0o600 handshake, capabilities, unauthenticated rejection, and bounded frame buffer cap', async () => {
+    const { sockPath } = makeTempSocket()
+    const daemon = await startPtyDaemonServer({
+      socketPath: sockPath,
+      maxFrameBytes: 2048,
+      spawnFn: (() => {
+        throw new Error('not needed')
+      }) as unknown as PtySpawnFn,
+    })
+
+    try {
+      if (process.platform !== 'win32') {
+        assert.equal(statSync(daemon.tokenPath).mode & 0o777, 0o600, 'auth token file must be 0o600')
+      }
+
+      // 1. Valid client authenticates via token file and receives capabilities
+      const validClient = new PtyDaemonClient({ socketPath: sockPath })
+      const hello = await validClient.connectIfRunning()
+      assert.ok(hello)
+      assert.deepEqual(hello.capabilities, [...PTY_DAEMON_CAPABILITIES])
+      assert.deepEqual(validClient.capabilities, ['updateSyncMeta', 'ptySignals'])
+
+      // 2. Wrong explicit authToken is rejected with unauthorized
+      const badClient = new PtyDaemonClient({ socketPath: sockPath, authToken: 'wrong-token' })
+      await assert.rejects(() => badClient.connectIfRunning(), /unauthorized/)
+
+      // 3. Raw unauthenticated socket cannot invoke RPCs before hello
+      const rawResp = await new Promise<Record<string, unknown>>((resolveResp, rejectResp) => {
+        const s = createConnection(sockPath)
+        s.setEncoding('utf8')
+        let buf = ''
+        s.on('connect', () => {
+          s.write(`${JSON.stringify({ id: 7, method: 'list' })}\n`)
+        })
+        s.on('data', (chunk) => {
+          buf += chunk
+          const nl = buf.indexOf('\n')
+          if (nl >= 0) {
+            s.destroy()
+            resolveResp(JSON.parse(buf.slice(0, nl)) as Record<string, unknown>)
+          }
+        })
+        s.on('error', rejectResp)
+      })
+      assert.equal(rawResp.id, 7)
+      assert.equal(rawResp.ok, false)
+      assert.equal(rawResp.error, 'unauthorized')
+
+      // 4. Oversized frame (> maxFrameBytes) receives frame_too_large and disconnects without harming daemon
+      const oversizeResp = await new Promise<Record<string, unknown>>((resolveResp, rejectResp) => {
+        const s = createConnection(sockPath)
+        s.setEncoding('utf8')
+        let buf = ''
+        s.on('connect', () => {
+          s.write('x'.repeat(3000))
+        })
+        s.on('data', (chunk) => {
+          buf += chunk
+          const nl = buf.indexOf('\n')
+          if (nl >= 0) {
+            resolveResp(JSON.parse(buf.slice(0, nl)) as Record<string, unknown>)
+          }
+        })
+        s.on('error', rejectResp)
+      })
+      assert.equal(oversizeResp.ok, false)
+      assert.equal(oversizeResp.error, 'frame_too_large')
+
+      // Healthy client still works after abusive client was disconnected
+      const sessions = await validClient.list()
+      assert.deepEqual(sessions, [])
+      validClient.disconnect()
+    } finally {
+      await daemon.close({ destroySessions: true })
+    }
+  })
+
+  test('attach fixes push-before-replay microtask race: replay is received before buffered live output', async () => {
+    const { sockPath } = makeTempSocket()
+    const tokenPath = `${sockPath}.token`
+    writeFileSync(tokenPath, 'test-race-tok\n', { mode: 0o600 })
+
+    // Custom mock daemon server that sends attach response AND live output in a SINGLE TCP chunk!
+    const server = createServer((sock) => {
+      sock.setEncoding('utf8')
+      let buf = ''
+      sock.on('data', (chunk) => {
+        buf += chunk
+        let nl = buf.indexOf('\n')
+        while (nl >= 0) {
+          const req = JSON.parse(buf.slice(0, nl)) as { id: number; method: string; params?: Record<string, unknown> }
+          buf = buf.slice(nl + 1)
+          if (req.method === 'hello') {
+            sock.write(
+              `${JSON.stringify({
+                id: req.id,
+                ok: true,
+                result: { version: 1, pid: process.pid, maxSessions: 20, activeCount: 1, capabilities: ['updateSyncMeta', 'ptySignals'] },
+              })}\n`,
+            )
+          } else if (req.method === 'attach') {
+            const subId = String(req.params?.subId ?? '')
+            const attachResp = JSON.stringify({
+              id: req.id,
+              ok: true,
+              result: {
+                attached: {
+                  session: {
+                    id: 'race-s1',
+                    title: 'Race',
+                    titleLocked: true,
+                    cwd: '/tmp',
+                    shell: '/bin/sh',
+                    pid: 123,
+                    cols: 80,
+                    rows: 24,
+                    createdAt: 1,
+                    lastActiveAt: 1,
+                    exited: false,
+                  },
+                  replay: 'REPLAY_FIRST',
+                  subId,
+                },
+              },
+            })
+            const livePush = JSON.stringify({
+              event: 'output',
+              sessionId: 'race-s1',
+              subId,
+              data: 'LIVE_SECOND',
+            })
+            // Combined single write simulates push-before-replay microtask race!
+            sock.write(`${attachResp}\n${livePush}\n`)
+          }
+          nl = buf.indexOf('\n')
+        }
+      })
+    })
+    await new Promise<void>((resolveListen) => server.listen(sockPath, resolveListen))
+
+    try {
+      const client = new PtyDaemonClient({ socketPath: sockPath, authToken: 'test-race-tok' })
+      const order: string[] = []
+      const attached = await client.attach('race-s1', (ev) => {
+        if (ev.type === 'output') order.push(`live:${ev.data}`)
+      })
+      assert.ok(attached)
+      order.push(`replay:${attached.replay}`)
+      await new Promise((r) => setTimeout(r, 20))
+      assert.deepEqual(order, ['replay:REPLAY_FIRST', 'live:LIVE_SECOND'])
+      attached.detach()
+      client.disconnect()
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()))
+    }
+  })
+
+  test('connectIfRunning + ensureConnected concurrently never leaks sockets, and daemon cleans syncMeta on exit/eviction/restart + forwards sessionExit & ptySignals', async () => {
+    const { sockPath } = makeTempSocket()
+    let nextPid = 5000
+    const fakePtys = new Map<
+      number,
+      {
+        emitData: (d: string) => void
+        emitExit: (code: number) => void
+      }
+    >()
+    const spawnFn: PtySpawnFn = () => {
+      const pid = nextPid++
+      const dataLs = new Set<(d: string) => void>()
+      const exitLs = new Set<(e: { exitCode: number; signal?: number }) => void>()
+      fakePtys.set(pid, {
+        emitData: (d) => dataLs.forEach((l) => l(d)),
+        emitExit: (exitCode) => exitLs.forEach((l) => l({ exitCode })),
+      })
+      return {
+        pid,
+        cols: 80,
+        rows: 24,
+        process: 'mock',
+        handleFlowControl: false,
+        onData: (cb: (d: string) => void) => {
+          dataLs.add(cb)
+          return { dispose: () => dataLs.delete(cb) }
+        },
+        onExit: (cb: (e: { exitCode: number; signal?: number }) => void) => {
+          exitLs.add(cb)
+          return { dispose: () => exitLs.delete(cb) }
+        },
+        write: () => {},
+        resize: () => {},
+        kill: () => {},
+        pause: () => {},
+        resume: () => {},
+        clear: () => {},
+      } as unknown as IPty
+    }
+
+    const daemon = await startPtyDaemonServer({
+      socketPath: sockPath,
+      maxSessions: 2,
+      spawnFn,
+      ptySignalIdleDebounceMs: 40,
+    })
+
+    try {
+      const exits: Array<{ sessionId: string; info?: PtyDaemonSessionExitInfo }> = []
+      const signals: PtySignalEvent[] = []
+      const client = new PtyDaemonClient({
+        socketPath: sockPath,
+        onSessionExit: (sessionId, info) => exits.push({ sessionId, info }),
+        onPtySignal: (sig) => signals.push(sig),
+      })
+
+      // Concurrent connectIfRunning + ensureConnected share connection cleanly
+      const [h1, h2] = await Promise.all([client.connectIfRunning(), client.ensureConnected()])
+      assert.ok(h1 && h2)
+      assert.equal(h1.pid, h2.pid)
+
+      // Create session with syncMeta -> restart with empty extras MUST clear stale syncMeta!
+      const created = await client.createOrGet(
+        { id: 'agent-meta-1', agentId: 'meta-1', cliId: 'claude-code' },
+        { workspaceId: 'ws-old', accountId: 'acc-old' },
+      )
+      assert.equal(created.created, true)
+      await client.updateSyncMeta('agent-meta-1', {
+        transcriptFile: '/tmp/old.jsonl',
+        transcriptByteOffset: 123,
+        transcriptIno: 456,
+        transcriptMessageCount: 7,
+      })
+      let listed = await client.listWithMeta()
+      assert.equal(listed.syncMeta['agent-meta-1']?.transcriptIno, 456)
+      assert.equal(listed.syncMeta['agent-meta-1']?.transcriptMessageCount, 7)
+
+      await client.restart('agent-meta-1', {})
+      listed = await client.listWithMeta()
+      assert.equal(listed.syncMeta['agent-meta-1'], undefined, 'restart with empty extras must clear stale syncMeta')
+
+      // Set fresh syncMeta, emit OSC 7501 signal & natural exit -> forwards ptySignal + sessionExit info & cleans syncMeta
+      const restartedSession = await client.get('agent-meta-1')
+      assert.ok(restartedSession)
+      await client.updateSyncMeta('agent-meta-1', { workspaceId: 'ws-new', accountId: 'acc-new' })
+      fakePtys.get(restartedSession.pid)!.emitData('\x1b]7501;idle\x07')
+      await waitFor(() => signals.some((s) => s.sessionId === 'agent-meta-1' && s.state === 'idle'), 2000, 'ptySignal')
+
+      fakePtys.get(restartedSession.pid)!.emitExit(42)
+      await waitFor(() => exits.some((e) => e.sessionId === 'agent-meta-1'), 2000, 'sessionExit')
+      const exitEv = exits.find((e) => e.sessionId === 'agent-meta-1')!
+      assert.equal(exitEv.info?.agentId, 'meta-1')
+      assert.equal(exitEv.info?.exitCode, 42)
+      assert.equal(exitEv.info?.workspaceId, 'ws-new')
+      assert.equal(exitEv.info?.accountId, 'acc-new')
+
+      listed = await client.listWithMeta()
+      assert.equal(listed.syncMeta['agent-meta-1'], undefined, 'syncMeta must be cleaned up on session exit')
+
+      client.disconnect()
+    } finally {
+      await daemon.close({ destroySessions: true })
+    }
   })
 })

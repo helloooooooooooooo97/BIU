@@ -315,10 +315,41 @@ export function augmentCliCommandWithResume(
   return trimmed
 }
 
+const INSTALL_TITLE_PREFIX_RE = /^(?:install\s+|安装\s*)/i
+
+export function isInstallTerminalTitle(
+  title?: string | null,
+  launcher?: TerminalCliLauncher | null,
+): boolean {
+  const trimmed = String(title ?? '').trim()
+  if (!trimmed) return false
+  if (!INSTALL_TITLE_PREFIX_RE.test(trimmed)) return false
+  if (!launcher) return true
+  const rest = trimmed.replace(INSTALL_TITLE_PREFIX_RE, '').trim().toLowerCase()
+  if (!rest) return false
+  return (
+    rest === launcher.label.toLowerCase() ||
+    rest === launcher.shortLabel.toLowerCase() ||
+    rest === launcher.id.toLowerCase() ||
+    rest === launcher.runCommand.toLowerCase()
+  )
+}
+
+export function resolveInteractiveCliCommand(
+  launcher: TerminalCliLauncher,
+  isRunCommandInstalled: boolean,
+): string {
+  if (!isRunCommandInstalled && launcher.fallbackRunCommand?.trim()) {
+    return launcher.fallbackRunCommand.trim()
+  }
+  return launcher.runCommand
+}
+
 export function resolveTerminalLaunchCommand(
   cliId?: string | null,
   mode: 'shell' | 'interactive' | 'install' = 'shell',
   overrideCommand?: string | null,
+  opts?: { useFallback?: boolean },
 ): string | undefined {
   const explicit = String(overrideCommand ?? '').trim()
   if (explicit) return explicit
@@ -326,5 +357,5 @@ export function resolveTerminalLaunchCommand(
   const launcher = findTerminalCliLauncher(cliId)
   if (!launcher) return undefined
   if (mode === 'install') return launcher.installCommand
-  return launcher.runCommand
+  return resolveInteractiveCliCommand(launcher, !opts?.useFallback)
 }
