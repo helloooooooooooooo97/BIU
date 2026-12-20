@@ -291,6 +291,16 @@ export class PtyDaemonClient {
     return Boolean(res.removed)
   }
 
+  async updateSyncMeta(id: string, meta: Partial<TerminalSessionSyncMeta>): Promise<boolean> {
+    if (!this.connected) return false
+    try {
+      const res = await this.sendRpc<{ ok: boolean }>('updateSyncMeta', { id, meta })
+      return Boolean(res.ok)
+    } catch {
+      return false
+    }
+  }
+
   async attach(
     id: string,
     listener: TerminalListener,
@@ -637,6 +647,11 @@ export class PersistentTerminalPool {
   async destroy(id: string): Promise<boolean> {
     if (this.daemonClient) return this.daemonClient.destroy(id)
     return this.localPool!.destroy(id)
+  }
+
+  async updateSyncMeta(id: string, meta: Partial<TerminalSessionSyncMeta>): Promise<boolean> {
+    if (this.daemonClient) return this.daemonClient.updateSyncMeta(id, meta)
+    return false
   }
 
   async attach(
