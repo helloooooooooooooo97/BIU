@@ -308,20 +308,334 @@ test('killing an idle keepAlive subagent disposes its handle without touching sl
   assert.equal(ctx.subagents.status(idle.agentId).status, 'killed')
 })
 
-test('parent abort signal cascades to background subagents', async () => {
+test('background subagent survives parent Turn-1 abort and is stopped by subagent_kill, parent dispose, or session delete', async () => {
   const ctx = await spine()
   const gates = gatedLoop(ctx)
-  const parentAbort = new AbortController()
-  const started = (await ctx.tools.invoke(
+  const parent = await ctx.sessions.create()
+  const parentHandle = await ctx.agents.create(parent.id)
+  const notifications: string[] = []
+  parentHandle.send = async (text) => {
+    notifications.push(text)
+    return { text: '', steps: [] }
+  }
+
+  // 1) Parent Turn-1 AbortSignal (e.g. parent flush) must NOT kill a running background subagent
+  const turn1Abort = new AbortController()
+  const survivor = (await ctx.tools.invoke(
     'subagent_spawn',
-    { prompt: 'bg', background: true },
-    parentAbort.signal,
+    { prompt: 'bg-survive', background: true, parentAgentId: parent.id },
+    turn1Abort.signal,
   )) as { agentId: string }
-  await waitFor(() => gates.length === 1, 'child start')
-  parentAbort.abort()
-  await waitFor(() => ctx.subagents.status(started.agentId).status === 'killed', 'cascade kill')
+  await waitFor(() => gates.length === 1, 'survivor start')
+  turn1Abort.abort()
+  await tick(30)
+  assert.equal(ctx.subagents.status(survivor.agentId).status, 'running')
+  assert.equal(ctx.subagents.activeCount(), 1)
+  gates[0]!.resolve('still alive')
+  await waitFor(() => notifications.length === 1, 'survivor notification')
+  assert.equal(ctx.subagents.status(survivor.agentId).status, 'idle')
+  assert.match(notifications[0]!, /still alive/)
+
+  // 2) Parent handle.dispose() cascades to kill both running and idle keepAlive children
+  const bgRunning = (await ctx.subagents.spawn({
+    prompt: 'bg-dispose',
+    background: true,
+    parentAgentId: parent.id,
+  })) as { agentId: string }
+  await waitFor(() => gates.length === 2, 'bgRunning start')
+  assert.ok(ctx.agents.get(survivor.agentId), 'idle keepAlive child handle still live before parent dispose')
+  assert.ok(ctx.agents.get(bgRunning.agentId), 'running child handle live before parent dispose')
+
+  parentHandle.dispose()
+  await waitFor(() => ctx.subagents.status(bgRunning.agentId).status === 'killed', 'cascade kill running child')
+  assert.equal(ctx.subagents.status(survivor.agentId).status, 'killed')
   assert.equal(ctx.subagents.activeCount(), 0)
-  assert.equal(ctx.agents.get(started.agentId), undefined)
+  assert.equal(ctx.agents.get(bgRunning.agentId), undefined)
+  assert.equal(ctx.agents.get(survivor.agentId), undefined)
+
+  // 3) Direct ctx.sessions.delete(parentId) also cascades even without calling parentHandle.dispose()
+  const parent2 = await ctx.sessions.create()
+  const bgDelete = (await ctx.subagents.spawn({
+    prompt: 'bg-delete',
+    background: true,
+    parentAgentId: parent2.id,
+  })) as { agentId: string }
+  await waitFor(() => gates.length === 3, 'bgDelete start')
+  await ctx.sessions.delete(parent2.id)
+  assert.equal(ctx.subagents.status(bgDelete.agentId).status, 'killed')
+  assert.equal(ctx.subagents.activeCount(), 0)
+  assert.equal(ctx.agents.get(bgDelete.agentId), undefined)
+})
+
+test('subagents.send on a running subagent steers mid-turn without slot escape or double notifyParent', async () => {
+  const ctx = await spine({ maxPerParent: 1, maxGlobal: 1 })
+  const parent = await ctx.sessions.create()
+  const parentHandle = await ctx.agents.create(parent.id)
+  const notifications: string[] = []
+  parentHandle.send = async (text) => {
+    notifications.push(text)
+    return { text: '', steps: [] }
+  }
+
+  let runCount = 0
+  let releaseStep1!: () => void
+  const step1Gate = new Promise<void>((r) => {
+    releaseStep1 = r
+  })
+  let drainedTexts: string[] = []
+  ctx.agentLoop.setFactory(() => ({
+    run: async (claimed, opts) => {
+      runCount += 1
+      await step1Gate
+      drainedTexts = (opts?.drainMidTurn?.() ?? []).map((item) => `${item.kind}:${item.text}`)
+      return { text: `steered:${claimed[0]?.text}|${drainedTexts.join(',')}`, steps: [{ name: 's', ok: true, detail: '' }] }
+    },
+  }))
+
+  const bg = (await ctx.subagents.spawn({
+    prompt: 'initial',
+    background: true,
+    parentAgentId: parent.id,
+  })) as { agentId: string }
+  await waitFor(() => runCount === 1, 'child run started')
+
+  const queued = (await ctx.subagents.send(bg.agentId, 'adjust course')) as { status: string; queued?: boolean }
+  assert.equal(queued.status, 'running')
+  assert.equal(queued.queued, true)
+  assert.equal(ctx.subagents.activeCount(), 1)
+  assert.deepEqual(ctx.agents.listInbox(bg.agentId).map((row) => row.kind), ['steer'])
+
+  releaseStep1()
+  await waitFor(() => notifications.length === 1, 'parent notified once')
+  await tick(30)
+  assert.equal(runCount, 1, 'must NOT start a second untracked turn after finishTurn')
+  assert.deepEqual(drainedTexts, ['steer:adjust course'])
+  assert.equal(notifications.length, 1)
+  assert.match(notifications[0]!, /steer:adjust course/)
+  assert.equal(ctx.subagents.activeCount(), 0)
+  assert.equal(ctx.subagents.status(bg.agentId).status, 'idle')
+})
+
+test('late steer on a running non-keepAlive subagent preserves message, concurrency slot, and recursion depth', async () => {
+  const ctx = await spine({ maxDepth: 1, maxPerParent: 1, maxGlobal: 1 })
+  let runIdx = 0
+  let releaseFirst!: () => void
+  const firstGate = new Promise<void>((r) => {
+    releaseFirst = r
+  })
+  let depthBlockedOnSecond = false
+  let activeCountDuringSecond = -1
+  const seenPrompts: string[] = []
+
+  ctx.agentLoop.setFactory(() => ({
+    run: async (claimed) => {
+      runIdx += 1
+      const text = claimed.map((c) => c.text).join('+')
+      seenPrompts.push(text)
+      if (runIdx === 1) {
+        // Deliberately do NOT call drainMidTurn so the steer arrives after the last step
+        await firstGate
+        return { text: 'part-1', steps: [{ name: 's1', ok: true, detail: '' }] }
+      }
+      activeCountDuringSecond = ctx.subagents.activeCount()
+      try {
+        await ctx.subagents.spawn({ prompt: 'nested-forbidden', parentAgentId: 'P' })
+      } catch (err) {
+        if (/recursion depth limit exceeded/i.test(String(err))) depthBlockedOnSecond = true
+      }
+      return { text: `part-2:${text}`, steps: [{ name: 's2', ok: true, detail: '' }] }
+    },
+  }))
+
+  // Sync non-keepAlive subagent
+  const spawnPromise = ctx.subagents.spawn({
+    prompt: 'first',
+    keepAlive: false,
+    parentAgentId: 'P',
+  }) as Promise<{ agentId: string; text: string; steps: unknown[]; status: string }>
+  await waitFor(() => runIdx === 1, 'first turn started')
+  const childId = ctx.subagents.list('P')[0]!.agentId
+
+  // Send follow-up while running (accepted as queued)
+  const sent = await ctx.subagents.send(childId, 'follow-up-steer')
+  assert.equal((sent as { queued?: boolean }).queued, true)
+
+  releaseFirst()
+  const final = await spawnPromise
+  assert.deepEqual(seenPrompts, ['first', 'follow-up-steer'])
+  assert.equal(activeCountDuringSecond, 1, 'slot must remain held during promoted follow-up turn')
+  assert.equal(depthBlockedOnSecond, true, 'subagentDepthStorage must remain enforced during promoted follow-up turn')
+  assert.equal(final.text, 'part-2:follow-up-steer')
+  assert.equal(final.steps.length, 2)
+  assert.equal(final.status, 'completed')
+  assert.equal(ctx.subagents.activeCount(), 0)
+  assert.equal(ctx.agents.get(childId), undefined, 'non-keepAlive handle disposed only after steered turn finishes')
+})
+
+test('subagents.send abort window across await agents.create cleans up handle and slot', async () => {
+  const ctx = await spine({ maxPerParent: 1, maxGlobal: 1 })
+  const completed = (await ctx.subagents.spawn({ prompt: 'done', parentAgentId: 'P' })) as { agentId: string }
+  assert.equal(ctx.agents.get(completed.agentId), undefined)
+
+  // Delay agents.create so AbortSignal fires while create() is in flight
+  let releaseCreate!: () => void
+  const createGate = new Promise<void>((r) => {
+    releaseCreate = r
+  })
+  const origCreate = ctx.agents.create.bind(ctx.agents)
+  let createdCalled = false
+  ctx.agents.create = (async (id?: string) => {
+    createdCalled = true
+    await createGate
+    return origCreate(id)
+  }) as typeof ctx.agents.create
+
+  const ac = new AbortController()
+  const pending = ctx.subagents.send(completed.agentId, 'resume', { signal: ac.signal })
+  await waitFor(() => createdCalled, 'agents.create invoked')
+  ac.abort()
+  releaseCreate()
+
+  await assert.rejects(() => pending, /cancelled/)
+  assert.equal(ctx.subagents.activeCount(), 0, 'slot released after abort during agents.create')
+  assert.equal(ctx.agents.get(completed.agentId), undefined, 'created handle disposed after abort')
+  assert.equal(ctx.subagents.status(completed.agentId).status, 'killed')
+})
+
+test('sync keepAlive subagent detaches Turn-1 AbortSignal after Turn 1 finishes', async () => {
+  const ctx = await spine()
+  const turn1Abort = new AbortController()
+  const res = (await ctx.subagents.spawn({
+    prompt: 'first',
+    keepAlive: true,
+    signal: turn1Abort.signal,
+  })) as { agentId: string; status: string }
+  assert.equal(res.status, 'idle')
+  assert.ok(ctx.agents.get(res.agentId))
+
+  // Aborting Turn-1 signal after Turn 1 already finished must NOT kill the idle keepAlive subagent
+  turn1Abort.abort()
+  await tick(20)
+  assert.equal(ctx.subagents.status(res.agentId).status, 'idle')
+  assert.ok(ctx.agents.get(res.agentId))
+})
+
+test('prune evicts long-idle keepAlive subagents by TTL and enforces maxTracked cap without touching running ones', async () => {
+  const ctx = await spine({ keepAliveIdleTtlMs: 1_000, maxTracked: 3 })
+  const gates = gatedLoop(ctx)
+
+  const s1 = (await ctx.subagents.spawn({ prompt: 'a', background: true, parentAgentId: 'P' })) as { agentId: string }
+  const s2 = (await ctx.subagents.spawn({ prompt: 'b', background: true, parentAgentId: 'P' })) as { agentId: string }
+  const s3 = (await ctx.subagents.spawn({ prompt: 'c', background: true, parentAgentId: 'P' })) as { agentId: string }
+  await waitFor(() => gates.length === 3, 'all 3 running')
+
+  // Complete s1 and s2; keep s3 running
+  gates[0]!.resolve('r1')
+  await waitFor(() => ctx.subagents.status(s1.agentId).status === 'idle', 's1 idle')
+  await tick(15)
+  gates[1]!.resolve('r2')
+  await waitFor(() => ctx.subagents.status(s2.agentId).status === 'idle', 's2 idle')
+
+  // TTL eviction disposes idle keepAlive handles and keeps running s3 alive
+  const evictedByTtl = ctx.subagents.prune(Date.now() + 5_000, 1_000)
+  assert.equal(evictedByTtl, 2)
+  assert.equal(ctx.agents.get(s1.agentId), undefined)
+  assert.equal(ctx.agents.get(s2.agentId), undefined)
+  assert.equal(ctx.subagents.status(s1.agentId).status, 'completed')
+  assert.equal(ctx.subagents.status(s2.agentId).status, 'completed')
+  assert.ok(ctx.agents.get(s3.agentId), 'running subagent must never be evicted')
+  assert.equal(ctx.subagents.status(s3.agentId).status, 'running')
+
+  // TTL-evicted subagent (s2) is still resumable from disk
+  const resumed = (await ctx.subagents.send(s2.agentId, 'wake-again', { background: true })) as { status: string }
+  assert.equal(resumed.status, 'running')
+  await waitFor(() => gates.length === 4, 'resumed s2 running')
+  gates[3]!.resolve('r2-again')
+  await waitFor(() => ctx.subagents.status(s2.agentId).status === 'idle', 'resumed s2 idle')
+
+  // Exceeding maxTracked=3 evicts oldest non-running record (s1) and then oldest idle keepAlive with handle when needed
+  const s4 = (await ctx.subagents.spawn({ prompt: 'd', background: true, parentAgentId: 'P' })) as { agentId: string }
+  await waitFor(() => gates.length === 5, 's4 running')
+  gates[4]!.resolve('r4')
+  await waitFor(() => ctx.subagents.list('P').length <= 3, 'maxTracked enforced')
+  assert.equal(ctx.subagents.status(s3.agentId).status, 'running', 'running s3 never evicted by cap')
+
+  // Spawn s5 so 3 idle keepAlive + 1 running -> cap=3 must evict oldest idle keepAlive AND dispose its handle
+  const s5 = (await ctx.subagents.spawn({ prompt: 'e', background: true, parentAgentId: 'P' })) as { agentId: string }
+  await waitFor(() => gates.length === 6, 's5 running')
+  gates[5]!.resolve('r5')
+  await waitFor(() => ctx.subagents.list('P').length <= 3 && ctx.agents.get(s2.agentId) === undefined, 'oldest idle keepAlive evicted')
+  assert.equal(ctx.subagents.status(s3.agentId).status, 'running', 'running s3 still untouched')
+
+  gates[2]!.resolve('r3')
+  await waitFor(() => ctx.subagents.activeCount() === 0, 'all done')
+})
+
+test('subagents.send transparently recreates handle if AgentsService.evictIdle evicted a keepAlive child', async () => {
+  const ctx = await spine()
+  const child = (await ctx.subagents.spawn({ prompt: 'hello', keepAlive: true })) as { agentId: string }
+  assert.ok(ctx.agents.get(child.agentId))
+
+  // Simulate AgentsService idle sweep evicting the child LiveAgent
+  assert.equal(ctx.agents.evictIdle(Date.now() + 10 * 60 * 60_000, 1), 1)
+  assert.equal(ctx.agents.get(child.agentId), undefined)
+
+  // subagents.send should transparently recreate the handle instead of failing with 'agent disposed'
+  const follow = (await ctx.subagents.send(child.agentId, 'still there?')) as { text: string }
+  assert.match(follow.text, /still there\?/)
+})
+
+test('subagents.send steering a running ACP subagent waits for flushed steered turn before releasing slot or tearing down', async () => {
+  const ctx = await spine({ maxPerParent: 1, maxGlobal: 1 })
+  let runIdx = 0
+  let releaseTurn1!: () => void
+  let releaseTurn2!: () => void
+  const turn1Gate = new Promise<void>((r) => {
+    releaseTurn1 = r
+  })
+  const turn2Gate = new Promise<void>((r) => {
+    releaseTurn2 = r
+  })
+  let activeDuringTurn2 = -1
+
+  ctx.agentLoop.setFactory((_cfg, _id, signal) => ({
+    run: async (claimed) => {
+      const idx = ++runIdx
+      const text = claimed.map((c) => c.text).join('+')
+      if (idx === 1) {
+        signal.addEventListener('abort', () => releaseTurn1(), { once: true })
+        await turn1Gate
+        if (signal.aborted) throw new Error('cancelled')
+        return { text: 'turn-1', steps: [] }
+      }
+      activeDuringTurn2 = ctx.subagents.activeCount()
+      await turn2Gate
+      return { text: `acp-steered:${text}`, steps: [{ name: 'acp', ok: true, detail: '' }] }
+    },
+  }))
+
+  const spawnPromise = ctx.subagents.spawn({
+    prompt: 'acp-initial',
+    keepAlive: false,
+    parentAgentId: 'P',
+  }) as Promise<{ agentId: string; text: string; status: string }>
+  await waitFor(() => runIdx === 1, 'acp turn 1 started')
+  const childId = ctx.subagents.list('P')[0]!.agentId
+  await ctx.sessions.patchConfig(childId, { runtime: 'acp', acp: { command: 'fake-acp' } })
+
+  // Steering a running ACP subagent triggers internal flush; slot & handle must remain live until Turn 2 completes
+  const queued = (await ctx.subagents.send(childId, 'acp-correction')) as { queued?: boolean }
+  assert.equal(queued.queued, true)
+  await waitFor(() => runIdx === 2, 'acp steered turn 2 started')
+  assert.equal(activeDuringTurn2, 1, 'slot must stay held during ACP flushed steer turn')
+  assert.ok(ctx.agents.get(childId), 'non-keepAlive handle must not be torn down mid-ACP-steer')
+
+  releaseTurn2()
+  const final = await spawnPromise
+  assert.equal(final.text, 'acp-steered:acp-correction')
+  assert.equal(final.status, 'completed')
+  assert.equal(ctx.subagents.activeCount(), 0)
+  assert.equal(ctx.agents.get(childId), undefined)
 })
 
 test('disposing the subagents service kills every managed child and frees slots', async () => {
