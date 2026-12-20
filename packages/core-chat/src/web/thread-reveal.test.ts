@@ -503,4 +503,76 @@ describe('thread follows the latest message', () => {
       globalThis.ResizeObserver = prevRO
     }
   })
+
+  it('clears reserved min-height on the previous turn when a new turn arrives externally without pending', () => {
+    const listeners = new Set<() => void>()
+    let state = {
+      agentId: 's-external-sync',
+      sessions: [],
+      nodes: [user('u-1'), reply('r-1')],
+      trajectory: [],
+      inbox: [],
+      pending: true,
+      switchingSession: false,
+      hasMoreOlder: false,
+      loadingOlder: false,
+      busyAgents: {},
+    } as unknown as SessionViewState
+
+    const sessionView = {
+      subscribe: (fn: () => void) => {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      },
+      get: () => state,
+      inspectCall: () => undefined,
+      forkCurrent: async () => 'fork-1',
+      loadOlder: async () => false,
+    } as unknown as SessionViewService
+
+    const scroller = document.createElement('div')
+    scroller.style.overflowY = 'auto'
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1600, writable: true, configurable: true })
+    Object.defineProperty(scroller, 'clientHeight', { value: 800, configurable: true })
+    Object.defineProperty(scroller, 'scrollTop', { value: 0, writable: true, configurable: true })
+    scroller.getBoundingClientRect = () => box(0, 800)
+    document.body.appendChild(scroller)
+
+    try {
+      render(
+        createElement(
+          MemoryRouter,
+          null,
+          createElement(ChatThread, {
+            sessionView,
+            useSessionView: bindSessionView(sessionView),
+            renderSlot: () => null,
+          }),
+        ),
+        { container: scroller },
+      )
+
+      const firstTurn = scroller.querySelector<HTMLElement>('[data-turn-anchor="u-1"]')
+      expect(firstTurn).toBeTruthy()
+      expect(firstTurn?.style.minHeight).toBe('800px')
+
+      // Turn 1 finishes, then Turn 2 arrives from CLI sidecar sync with pending=false
+      act(() => {
+        state = {
+          ...state,
+          pending: false,
+          nodes: [user('u-1'), reply('r-1'), user('u-2'), reply('r-2')],
+        }
+        for (const fn of listeners) fn()
+      })
+
+      const olderTurn = scroller.querySelector<HTMLElement>('[data-turn-anchor="u-1"]')
+      const syncedTurn = scroller.querySelector<HTMLElement>('[data-turn-anchor="u-2"]')
+      expect(olderTurn?.style.minHeight).toBe('')
+      expect(syncedTurn?.classList.contains('is-live')).toBe(true)
+      expect(scroller.scrollTop).toBe(1600)
+    } finally {
+      scroller.remove()
+    }
+  })
 })

@@ -14,6 +14,7 @@ import { nodeIdFromOutlineEvent, type ChatNode, type SessionViewService } from '
 import {
   bumpRevealStart,
   captureChatScroll,
+  clearReservedTurnRoom,
   didRevealOlderTurns,
   distanceFromChatBottom,
   nextStickToLatest,
@@ -189,6 +190,18 @@ export function useThreadScroll({
       cachedPaddingBottomRef.current,
     )
   }, [])
+
+  // 外部来源（如 CLI sidecar 同步 / 其他端）追加了新回合而未触发本地 pending 时，
+  // 立即释放上一回合残留的 min-height 占位与过期 followAnchor，避免两回合之间留出整屏空白。
+  useLayoutEffect(() => {
+    if (!latestUserId) return
+    if (followAnchorRef.current && followAnchorRef.current !== latestUserId) {
+      followAnchorRef.current = null
+      followHintsCacheRef.current = null
+    }
+    const parent = scrollRef.current
+    if (parent) clearReservedTurnRoom(parent, latestUserId)
+  }, [latestUserId, scrollEpoch])
 
   useLayoutEffect(() => {
     if (!pending || !latestUserId) return

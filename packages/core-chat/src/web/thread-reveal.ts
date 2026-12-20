@@ -161,6 +161,24 @@ export interface FollowDomHints {
   replyEl?: HTMLElement | null
 }
 
+/** 清理已不再是当前活跃回合的 min-height 占位，避免外部同步新回合后在旧回合下留下整屏空白。 */
+export function clearReservedTurnRoom(parent: HTMLElement, keepAnchorId?: string | null) {
+  const prev = lastReservedTurnByParent.get(parent)
+  if (prev && prev.isConnected) {
+    if (!keepAnchorId || prev.dataset.turnAnchor !== keepAnchorId) {
+      if (prev.style.minHeight !== '') prev.style.minHeight = ''
+      lastReservedTurnByParent.delete(parent)
+    }
+    return
+  }
+  if (prev) lastReservedTurnByParent.delete(parent)
+  for (const turn of parent.querySelectorAll<HTMLElement>('.chat-turn[style*="min-height"]')) {
+    if (!keepAnchorId || turn.dataset.turnAnchor !== keepAnchorId) {
+      if (turn.style.minHeight !== '') turn.style.minHeight = ''
+    }
+  }
+}
+
 /** 让最新一回合至少有一屏可见高度，短回复也能把用户消息顶到视口上沿。 */
 export function reserveLiveTurnRoom(parent: HTMLElement, anchorId: string, hints?: FollowDomHints) {
   const height = parent.clientHeight > 0 ? `${chatVisibleRoom(parent, hints?.paddingBottom)}px` : ''
@@ -172,7 +190,7 @@ export function reserveLiveTurnRoom(parent: HTMLElement, anchorId: string, hints
 
   if (prev && prev.isConnected && prev !== target && prev.style.minHeight !== '') {
     prev.style.minHeight = ''
-  } else if (!prev) {
+  } else if (!prev || !prev.isConnected) {
     // 首次针对该容器设置时，顺带清理历史上残留的 minHeight，避免后续每次都扫全部 .chat-turn
     for (const turn of parent.querySelectorAll<HTMLElement>('.chat-turn[style*="min-height"]')) {
       if (turn !== target && turn.style.minHeight !== '') turn.style.minHeight = ''
