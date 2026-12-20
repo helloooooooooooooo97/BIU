@@ -1229,18 +1229,15 @@ html:not(.dark) .inspector-add-menu .inspector-catalog-item:hover svg {
 .workbench-switcher-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
+  width: var(--biu-size-control-md, 28px);
   height: var(--biu-size-control-md, 28px);
-  max-width: 148px;
-  padding: 0 8px;
+  padding: 0;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   color: var(--biu-color-text-muted);
-  font-size: 12.5px;
-  font-weight: var(--biu-font-weight-medium, 500);
   cursor: pointer;
-  white-space: nowrap;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
@@ -1251,16 +1248,21 @@ html:not(.dark) .inspector-add-menu .inspector-catalog-item:hover svg {
 }
 
 .workbench-switcher-pill-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
   flex: none;
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1;
 }
 
-.workbench-switcher-pill-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.workbench-switcher-record-icon {
+  width: 16px;
+  height: 16px;
+  font-size: 14px;
+  line-height: 1;
 }
 
 .workbench-switcher-popover {
@@ -1324,13 +1326,31 @@ html:not(.dark) .inspector-add-menu .inspector-catalog-item:hover svg {
 
 .workbench-switcher-row-icon {
   display: inline-flex;
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   flex: none;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--biu-color-icon);
+}
+
+.workbench-switcher-icon-trigger {
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.workbench-switcher-row.is-editing .workbench-switcher-icon-trigger {
+  margin-left: 0;
+}
+
+.workbench-switcher-icon-trigger:hover {
+  background: var(--biu-color-bg-active, var(--biu-color-bg-hover));
 }
 
 .workbench-switcher-row-body {
@@ -1376,7 +1396,7 @@ html:not(.dark) .inspector-add-menu .inspector-catalog-item:hover svg {
   flex: 1;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px;
+  padding: 6px 8px 6px 4px;
   border: 0;
   background: transparent;
   color: var(--biu-color-text);

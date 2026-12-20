@@ -1,10 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   BookmarkSquareIcon,
   CheckIcon,
   ChevronDoubleRightIcon,
-  ChevronDownIcon,
   LinkIcon,
   LinkSlashIcon,
   PencilIcon,
@@ -13,6 +12,7 @@ import {
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
+import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { useI18n } from '@biu/public-i18n/react'
 import { SidebarMascot, type AgentActivityState, type resolveSessionMascot } from '@biu/public-mascot'
 import { WORKBENCH_KINDS, WORKBENCH_PRESETS, type WorkbenchKind } from '@biu/types/workbench'
@@ -25,6 +25,10 @@ import {
   type CustomWorkbench,
   type InspectorFollowMode,
 } from '../workbench-store.ts'
+
+const RecordEmojiBoard = lazy(() =>
+  import('@biu/biu-ui/emoji-board').then((m) => ({ default: m.RecordEmojiBoard })),
+)
 
 export type WorkbenchTopLeftControlsProps = {
   leftHidden: boolean
@@ -44,6 +48,7 @@ export type WorkbenchTopLeftControlsProps = {
   onCreateWorkbench?: (kind: WorkbenchKind, name?: string) => void
   onSaveCurrentAsWorkbench?: (name: string) => void
   onRenameWorkbench?: (id: string, name: string) => void
+  onUpdateWorkbenchIcon?: (id: string, icon: string | null) => void
   onDeleteWorkbench?: (id: string) => void
 }
 
@@ -65,6 +70,7 @@ function WorkbenchSwitcherMenu({
   onCreateWorkbench,
   onSaveCurrentAsWorkbench,
   onRenameWorkbench,
+  onUpdateWorkbenchIcon,
   onDeleteWorkbench,
 }: {
   anchor: { left: number; top: number }
@@ -82,6 +88,7 @@ function WorkbenchSwitcherMenu({
   onCreateWorkbench: (kind: WorkbenchKind, name?: string) => void
   onSaveCurrentAsWorkbench: (name: string) => void
   onRenameWorkbench: (id: string, name: string) => void
+  onUpdateWorkbenchIcon: (id: string, icon: string | null) => void
   onDeleteWorkbench: (id: string) => void
 }) {
   const { t } = useI18n('shell')
@@ -91,6 +98,7 @@ function WorkbenchSwitcherMenu({
   const [saveName, setSaveName] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingDraft, setEditingDraft] = useState('')
+  const [iconPicker, setIconPicker] = useState<{ workbenchId: string; anchorEl: HTMLElement } | null>(null)
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
@@ -99,10 +107,15 @@ function WorkbenchSwitcherMenu({
       if (menuRef.current?.contains(target)) return
       const el = target instanceof Element ? target : target.parentElement
       if (el?.closest('[data-testid="workbench-switcher-trigger"]')) return
+      if (el?.closest('.biu-icon-board, .fsdb-emoji-picker')) return
       onClose()
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (iconPicker) {
+          setIconPicker(null)
+          return
+        }
         if (editingId) {
           setEditingId(null)
           return
@@ -120,7 +133,7 @@ function WorkbenchSwitcherMenu({
       document.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [editingId, onClose, subPanel])
+  }, [editingId, iconPicker, onClose, subPanel])
 
   const commitRename = (id: string) => {
     const trimmed = editingDraft.trim()
@@ -203,14 +216,30 @@ function WorkbenchSwitcherMenu({
           const isActive = inspectorMode === 'independent' && activeWorkbenchId === wb.id
           const canDelete = wb.id !== DEFAULT_CUSTOM_WORKBENCH_ID && workbenches.length > 1
           const isEditing = editingId === wb.id
-          const iconText = wb.icon || WORKBENCH_PRESETS[wb.kind]?.icon || '🏠'
+          const iconValue = wb.icon || WORKBENCH_PRESETS[wb.kind]?.icon || '🏠'
+          const openIconPicker = (anchorEl: HTMLElement) => {
+            setIconPicker((prev) =>
+              prev?.workbenchId === wb.id ? null : { workbenchId: wb.id, anchorEl },
+            )
+          }
 
           if (isEditing) {
             return (
               <div key={wb.id} className="workbench-switcher-row is-editing">
-                <span className="workbench-switcher-row-icon" aria-hidden>
-                  {iconText}
-                </span>
+                <button
+                  type="button"
+                  className="workbench-switcher-row-icon workbench-switcher-icon-trigger"
+                  title={t('workbench.switcher.changeIcon')}
+                  aria-label={t('workbench.switcher.changeIcon')}
+                  data-testid={`workbench-switcher-icon-${wb.id}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    openIconPicker(event.currentTarget)
+                  }}
+                >
+                  <RecordIconView value={iconValue} className="workbench-switcher-record-icon" />
+                </button>
                 <input
                   type="text"
                   autoFocus
@@ -243,15 +272,25 @@ function WorkbenchSwitcherMenu({
             >
               <button
                 type="button"
+                className="workbench-switcher-row-icon workbench-switcher-icon-trigger"
+                title={t('workbench.switcher.changeIcon')}
+                aria-label={t('workbench.switcher.changeIcon')}
+                data-testid={`workbench-switcher-icon-${wb.id}`}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  openIconPicker(event.currentTarget)
+                }}
+              >
+                <RecordIconView value={iconValue} className="workbench-switcher-record-icon" />
+              </button>
+              <button
+                type="button"
                 className="workbench-switcher-item-main"
                 onClick={() => {
                   onSelectWorkbench(wb.id)
                   onClose()
                 }}
               >
-                <span className="workbench-switcher-row-icon" aria-hidden>
-                  {iconText}
-                </span>
                 <span className="workbench-switcher-row-name">{wb.name}</span>
                 {isActive ? <CheckIcon aria-hidden className="size-3.5 shrink-0" /> : null}
               </button>
@@ -405,6 +444,29 @@ function WorkbenchSwitcherMenu({
           </button>
         </div>
       )}
+      {iconPicker ? (
+        <Suspense fallback={null}>
+          <RecordEmojiBoard
+            anchor={iconPicker.anchorEl}
+            value={
+              workbenches.find((item) => item.id === iconPicker.workbenchId)?.icon ??
+              WORKBENCH_PRESETS[
+                workbenches.find((item) => item.id === iconPicker.workbenchId)?.kind ?? 'general'
+              ]?.icon
+            }
+            resourcePath={`/workbenches/${iconPicker.workbenchId}`}
+            onPick={(nextIcon) => {
+              onUpdateWorkbenchIcon(iconPicker.workbenchId, nextIcon)
+              setIconPicker(null)
+            }}
+            onClear={() => {
+              onUpdateWorkbenchIcon(iconPicker.workbenchId, null)
+              setIconPicker(null)
+            }}
+            onClose={() => setIconPicker(null)}
+          />
+        </Suspense>
+      ) : null}
     </div>,
     portalTarget,
   )
@@ -428,13 +490,17 @@ export function WorkbenchTopLeftControls({
   onCreateWorkbench,
   onSaveCurrentAsWorkbench,
   onRenameWorkbench,
+  onUpdateWorkbenchIcon,
   onDeleteWorkbench,
 }: WorkbenchTopLeftControlsProps) {
   const { t } = useI18n('shell')
   const [menuOpen, setMenuOpen] = useState(false)
   const [anchor, setAnchor] = useState<{ left: number; top: number }>({ left: 12, top: 44 })
   const activeWb = workbenches.find((item) => item.id === activeWorkbenchId)
-  const activeIcon = activeWb?.icon || (activeWb ? WORKBENCH_PRESETS[activeWb.kind]?.icon : undefined)
+  const activeIcon =
+    activeWb?.icon ||
+    (activeWb ? WORKBENCH_PRESETS[activeWb.kind]?.icon : undefined) ||
+    WORKBENCH_PRESETS.general.icon
   const followLabel = (agentId && sessionLabel.trim()) || t('workbench.switcher.followAgent')
   const switcherLabel =
     inspectorMode === 'follow'
@@ -461,12 +527,14 @@ export function WorkbenchTopLeftControls({
           <button
             type="button"
             className={`workbench-switcher-pill${menuOpen ? ' is-open' : ''}`}
-            aria-label={t('workbench.switcher.aria')}
+            title={switcherLabel}
+            aria-label={`${t('workbench.switcher.aria')}: ${switcherLabel}`}
             aria-expanded={menuOpen}
             aria-haspopup="dialog"
             data-testid="workbench-switcher-trigger"
             data-mode={inspectorMode}
             data-workbench-id={inspectorMode === 'independent' ? activeWorkbenchId : 'follow'}
+            data-workbench-name={switcherLabel}
             onClick={(event) => {
               event.stopPropagation()
               if (menuOpen) {
@@ -492,13 +560,11 @@ export function WorkbenchTopLeftControls({
               ) : (
                 <LinkIcon className="size-3.5 shrink-0 opacity-75" aria-hidden />
               )
-            ) : activeIcon ? (
+            ) : (
               <span className="workbench-switcher-pill-icon" aria-hidden>
-                {activeIcon}
+                <RecordIconView value={activeIcon} className="workbench-switcher-record-icon" />
               </span>
-            ) : null}
-            <span className="workbench-switcher-pill-label">{switcherLabel}</span>
-            <ChevronDownIcon aria-hidden className="size-3 shrink-0 opacity-70" />
+            )}
           </button>
         ) : (
           <button
@@ -552,6 +618,7 @@ export function WorkbenchTopLeftControls({
           onCreateWorkbench={(kind, name) => onCreateWorkbench?.(kind, name)}
           onSaveCurrentAsWorkbench={(name) => onSaveCurrentAsWorkbench?.(name)}
           onRenameWorkbench={(id, name) => onRenameWorkbench?.(id, name)}
+          onUpdateWorkbenchIcon={(id, icon) => onUpdateWorkbenchIcon?.(id, icon)}
           onDeleteWorkbench={(id) => onDeleteWorkbench?.(id)}
         />
       ) : null}

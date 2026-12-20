@@ -706,6 +706,7 @@ export const enUS: Record<string, string> = {
   'workbench.switcher.createPlaceholder': 'Workbench name (optional)',
   'workbench.switcher.choosePreset': 'Choose a preset',
   'workbench.switcher.rename': 'Rename workbench',
+  'workbench.switcher.changeIcon': 'Change workbench icon',
   'workbench.switcher.delete': 'Delete workbench',
   'workbench.switcher.renamePlaceholder': 'Workbench name',
   'workbench.switcher.preset.general': 'General',

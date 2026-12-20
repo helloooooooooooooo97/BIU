@@ -27,6 +27,7 @@ import {
   saveCurrentAsWorkbench,
   selectCustomWorkbench,
   setWorkbenchMode,
+  updateCustomWorkbench,
   useWorkbenchState,
   writeInspectorMode,
   type InspectorFollowMode,
@@ -255,6 +256,9 @@ export const Workbench = memo(function Workbench({
       }}
       onRenameWorkbench={(id, name) => {
         renameCustomWorkbench(id, name)
+      }}
+      onUpdateWorkbenchIcon={(id, icon) => {
+        updateCustomWorkbench(id, { icon })
       }}
       onDeleteWorkbench={(id) => {
         deleteCustomWorkbench(id)

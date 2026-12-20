@@ -89,6 +89,15 @@ function normalizePreferredKinds(raw: unknown): WorkbenchWindowKind[] | undefine
   return out
 }
 
+const MAX_WORKBENCH_ICON_LEN = 256 * 1024
+
+function normalizeWorkbenchIcon(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  return trimmed.slice(0, MAX_WORKBENCH_ICON_LEN)
+}
+
 function normalizeDefinition(raw: unknown, fallbackWorkspaceId: string): WorkbenchDefinition | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const rec = raw as Record<string, unknown>
@@ -104,7 +113,7 @@ function normalizeDefinition(raw: unknown, fallbackWorkspaceId: string): Workben
     typeof rec.ownerAccountId === 'string' && rec.ownerAccountId.trim()
       ? rec.ownerAccountId.trim()
       : undefined
-  const icon = typeof rec.icon === 'string' && rec.icon.trim() ? rec.icon.trim().slice(0, 32) : undefined
+  const icon = normalizeWorkbenchIcon(rec.icon)
   const description =
     typeof rec.description === 'string' && rec.description.trim()
       ? rec.description.trim().slice(0, 500)
@@ -386,10 +395,7 @@ export class WorkbenchesStore {
         : buildBindFromDeclarativeLayout(preset.defaultLayout)
 
     const now = this.nextTs()
-    const icon =
-      typeof input.icon === 'string' && input.icon.trim()
-        ? input.icon.trim().slice(0, 32)
-        : preset.icon
+    const icon = normalizeWorkbenchIcon(input.icon) ?? preset.icon
     const description =
       typeof input.description === 'string' && input.description.trim()
         ? input.description.trim().slice(0, 500)
@@ -437,8 +443,9 @@ export class WorkbenchesStore {
       next.kind = normalizeWorkbenchKind(patch.kind, current.kind)
     }
     if (patch.icon !== undefined) {
-      if (patch.icon === null || !String(patch.icon).trim()) delete next.icon
-      else next.icon = String(patch.icon).trim().slice(0, 32)
+      const normalizedIcon = patch.icon === null ? undefined : normalizeWorkbenchIcon(String(patch.icon))
+      if (!normalizedIcon) delete next.icon
+      else next.icon = normalizedIcon
     }
     if (patch.description !== undefined) {
       if (patch.description === null || !String(patch.description).trim()) delete next.description
