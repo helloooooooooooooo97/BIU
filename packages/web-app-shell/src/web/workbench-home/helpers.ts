@@ -12,11 +12,38 @@ import {
 import type {
   HomeFeedSnapshot,
   RecentCardBanner,
+  RecentDataRow,
   RecentNoticeRow,
   RecentPageRow,
   RecentViewRow,
   StarredRecordMeta,
 } from './types.ts'
+
+export const RECENT_UPDATED_EXCLUDED_COLLECTIONS = [
+  '/agents',
+  '/sessions',
+  '/workspace-members',
+  '/channels',
+  '/_inspector-catalog',
+  '/data',
+  '/trash',
+] as const
+
+const RECENT_UPDATED_EXCLUDED_SET = new Set<string>(RECENT_UPDATED_EXCLUDED_COLLECTIONS)
+
+export function normalizeRecentCollectionPath(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed === '/') return ''
+  const withSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  const normalized = withSlash.replace(/\/+$/, '')
+  if (!normalized || normalized === '/') return ''
+  return normalized === '/sessions' ? '/agents' : normalized
+}
+
+export function isExcludedRecentUpdatedCollection(path: string): boolean {
+  const normalized = normalizeRecentCollectionPath(path)
+  return !normalized || RECENT_UPDATED_EXCLUDED_SET.has(normalized)
+}
 
 export function greetingKeyForHour(hour: number) {
   if (hour >= 5 && hour < 11) return 'workbench.home.greeting.morning'
@@ -97,6 +124,34 @@ export function parsePageRow(row: Record<string, unknown>): RecentPageRow | null
   }
 }
 
+export function parseDataOverviewRow(row: Record<string, unknown>): RecentDataRow | null {
+  const collection = normalizeRecentCollectionPath(String(row.tablePath ?? ''))
+  if (isExcludedRecentUpdatedCollection(collection)) return null
+  const rawSourceId = String(row.sourceId ?? '').trim()
+  const rawId = String(row.id ?? '').trim()
+  const stampedPrefix = `${collection}::`
+  const id =
+    rawSourceId ||
+    (rawId.startsWith(stampedPrefix) ? rawId.slice(stampedPrefix.length).trim() : rawId)
+  if (!id) return null
+  const banner = parseRecentBanner(row.banner) ?? undefined
+  const fallbackTitle =
+    collection === '/pages'
+      ? i18nT('shell:workbench.home.unnamedPage')
+      : i18nT('shell:workbench.home.unnamed')
+  const collectionLabel = String(row.table ?? '').trim() || collection.replace(/^\/+/, '')
+  return {
+    id,
+    collection,
+    collectionLabel,
+    title: rowTitle(row, fallbackTitle),
+    emoji: normalizeRecordIconValue(row.emoji) || undefined,
+    ...(banner ? { banner } : {}),
+    updatedAt: recordUpdatedAt(row),
+    record: row,
+  }
+}
+
 export function parseViewRow(row: Record<string, unknown>): RecentViewRow | null {
   const id = String(row.id ?? '').trim()
   const tablePath = String(row.tablePath ?? '').trim()
@@ -159,7 +214,20 @@ export function extractCreatedId(data: Record<string, unknown> | undefined): str
 
 export async function fetchHomeFeedSnapshot(signal: AbortSignal): Promise<HomeFeedSnapshot | null> {
   try {
-    const [pagesRes, viewsRes, noticesRes, agentsRes, starredRes] = await Promise.all([
+    const [dataRes, pagesRes, viewsRes, noticesRes, agentsRes, starredRes] = await Promise.all([
+      callApiResult(FSDB_CONTRACTS.list, {
+        query: {
+          path: '/data',
+          limit: 24,
+          offset: 0,
+          q: '',
+          sort: 'updatedAt',
+          dir: 'desc',
+          filter: JSON.stringify({ $excludeTables: RECENT_UPDATED_EXCLUDED_COLLECTIONS }),
+          columns: 'id,title,table,tablePath,sourceId,emoji,banner,updatedAt,createdAt',
+        },
+        signal,
+      }),
       callApiResult(FSDB_CONTRACTS.list, {
         query: {
           path: '/pages',
@@ -210,6 +278,12 @@ export async function fetchHomeFeedSnapshot(signal: AbortSignal): Promise<HomeFe
     if (signal.aborted) return null
 
     const out: HomeFeedSnapshot = {}
+    if (dataRes.ok) {
+      const rows = Array.isArray((dataRes.data as { items?: unknown }).items)
+        ? (dataRes.data as { items: Array<Record<string, unknown>> }).items
+        : []
+      out.recentData = rows.map(parseDataOverviewRow).filter((row): row is RecentDataRow => Boolean(row))
+    }
     if (pagesRes.ok) {
       const rows = Array.isArray((pagesRes.data as { items?: unknown }).items)
         ? (pagesRes.data as { items: Array<Record<string, unknown>> }).items

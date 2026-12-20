@@ -786,3 +786,157 @@ test('focusing Home global search shows locally cached recently visited pages an
     window.removeEventListener('biu:inspector-reveal', onReveal)
   }
 })
+
+test('最近更新 includes non-excluded collections from /data while filtering out agent, member, and channel', async () => {
+  const revealed: Array<Record<string, unknown>> = []
+  const starredPosts: Array<Record<string, unknown>> = []
+  const seenUrls: string[] = []
+  const onReveal = (event: Event) => {
+    revealed.push((event as CustomEvent).detail as Record<string, unknown>)
+  }
+  window.addEventListener('biu:inspector-reveal', onReveal)
+
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input)
+    seenUrls.push(url)
+    if (url.includes('/api/account/starred')) {
+      if ((init?.method ?? 'GET').toUpperCase() === 'POST') {
+        starredPosts.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(
+        JSON.stringify({ workspaceId: 'ws-1', starredRecords: [], starredViews: [], pinnedAgents: [] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.includes('path=%2Fdata')) {
+      const now = Date.now()
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: '/agents::ag-1',
+              sourceId: 'ag-1',
+              title: '值班代理',
+              table: '代理',
+              tablePath: '/agents',
+              updatedAt: now - 10_000,
+            },
+            {
+              id: '/workspace-members::mem-1',
+              sourceId: 'mem-1',
+              title: '张三',
+              table: '成员',
+              tablePath: '/workspace-members',
+              updatedAt: now - 15_000,
+            },
+            {
+              id: '/channels::ch-1',
+              sourceId: 'ch-1',
+              title: '飞书通知频道',
+              table: '频道',
+              tablePath: '/channels',
+              updatedAt: now - 20_000,
+            },
+            {
+              id: '/tasks::t-1',
+              sourceId: 't-1',
+              title: '首页重构',
+              table: '任务',
+              tablePath: '/tasks',
+              emoji: '📋',
+              updatedAt: now - 30_000,
+            },
+            {
+              id: '/tags::tag-19',
+              sourceId: 'tag-19',
+              title: '新媒体运营',
+              table: '标签',
+              tablePath: '/tags',
+              emoji: '📣',
+              updatedAt: now - 40_000,
+            },
+            {
+              id: '/plugins::plg-1',
+              sourceId: 'plg-1',
+              title: '定时任务插件',
+              table: '插件',
+              tablePath: '/plugins',
+              updatedAt: now - 50_000,
+            },
+            {
+              id: '/pages::p-10',
+              sourceId: 'p-10',
+              title: '周报汇总',
+              table: '页面',
+              tablePath: '/pages',
+              emoji: '📝',
+              updatedAt: now - 60_000,
+            },
+          ],
+          schema: { actions: [] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  try {
+    const view = render(
+      <WorkbenchHome
+        leafId="leaf-1"
+        homeOffers={SAMPLE_OFFERS}
+        homeCatalogItems={SAMPLE_CATALOG_ITEMS}
+        sessions={[]}
+        onPickOffer={() => {}}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(view.getByTestId('workbench-home-recent-record-t-1')).toBeTruthy()
+      expect(view.getByTestId('workbench-home-recent-record-tag-19')).toBeTruthy()
+      expect(view.getByTestId('workbench-home-recent-record-plg-1')).toBeTruthy()
+      expect(view.getByTestId('workbench-home-recent-page-p-10')).toBeTruthy()
+    })
+
+    // Excluded collections (agent / member / channel) must never render in 最近更新
+    expect(view.queryByTestId('workbench-home-recent-record-ag-1')).toBeNull()
+    expect(view.queryByTestId('workbench-home-recent-record-mem-1')).toBeNull()
+    expect(view.queryByTestId('workbench-home-recent-record-ch-1')).toBeNull()
+
+    // Request to /data must pass $excludeTables filter for backend pushdown
+    const dataUrl = seenUrls.find((u) => u.includes('path=%2Fdata')) ?? ''
+    expect(decodeURIComponent(dataUrl)).toContain('"$excludeTables"')
+    expect(decodeURIComponent(dataUrl)).toContain('"/agents"')
+    expect(decodeURIComponent(dataUrl)).toContain('"/workspace-members"')
+    expect(decodeURIComponent(dataUrl)).toContain('"/channels"')
+
+    // Collection labels appear in card metadata
+    expect(view.getByTestId('workbench-home-recent-record-t-1').textContent).toContain('任务')
+    expect(view.getByTestId('workbench-home-recent-record-tag-19').textContent).toContain('标签')
+    expect(view.getByTestId('workbench-home-recent-record-plg-1').textContent).toContain('插件')
+    expect(view.getByTestId('workbench-home-recent-page-p-10').textContent).toContain('页面')
+
+    // Clicking a non-page record opens its source collection & recordId
+    fireEvent.click(view.getByTestId('workbench-home-recent-record-tag-19'))
+    expect(revealed.at(-1)).toEqual({ collection: '/tags', recordId: 'tag-19', unique: true })
+
+    fireEvent.click(view.getByTestId('workbench-home-recent-record-t-1'))
+    expect(revealed.at(-1)).toEqual({ collection: '/tasks', recordId: 't-1', unique: true })
+
+    // Starring a non-page record persists { path: '/tasks', recordId: 't-1', ... }
+    fireEvent.click(view.getByTestId('workbench-home-recent-star-record-t-1'))
+    await waitFor(() => {
+      expect(starredPosts.length).toBe(1)
+    })
+    expect(starredPosts[0]).toEqual({
+      starredRecords: [{ path: '/tasks', recordId: 't-1', label: '首页重构', emoji: '📋' }],
+    })
+  } finally {
+    window.removeEventListener('biu:inspector-reveal', onReveal)
+  }
+})

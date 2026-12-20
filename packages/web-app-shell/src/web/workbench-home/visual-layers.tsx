@@ -7,7 +7,7 @@ export const RecentCardCover = memo(function RecentCardCover({
   kind,
   banner,
 }: {
-  kind: 'page' | 'view' | 'session'
+  kind: 'page' | 'record' | 'view' | 'session'
   banner?: RecentCardBanner
 }) {
   const [imgBroken, setImgBroken] = useState(false)
