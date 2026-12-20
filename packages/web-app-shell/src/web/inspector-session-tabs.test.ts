@@ -137,6 +137,8 @@ test('ChatHeaderBreadcrumb trigger and popover agent mascots subscribe to live b
   assert.ok(opt1Mascot()?.querySelector('.sidebar-mascot-status'))
   assert.equal(opt2Mascot()?.classList.contains('is-busy'), false)
   assert.equal(opt2Mascot()?.querySelector('.sidebar-mascot-status'), null)
+  assert.ok(view.getByTestId('chat-crumb-option-engine-a-1'))
+  assert.ok(view.getByTestId('chat-crumb-option-engine-a-2'))
 
   act(() => {
     state = { ...state, busyAgents: { 'a-2': true } }

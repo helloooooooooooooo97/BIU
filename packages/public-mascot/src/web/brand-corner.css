@@ -25,8 +25,8 @@
 
 .brand-corner-cluster {
   position: fixed;
-  right: 20px;
-  bottom: calc(1rem + 5px);
+  right: 16px;
+  bottom: 16px;
   z-index: var(--biu-z-corner);
   display: flex;
   overflow: visible;
@@ -37,8 +37,8 @@
 
 .session-inspector > .brand-corner-cluster {
   position: absolute;
-  right: 20px;
-  bottom: calc(1rem + 5px);
+  right: 16px;
+  bottom: 16px;
 }
 
 .brand-corner-leading {
@@ -53,11 +53,11 @@
 .brand-corner-mascot-btn {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 26px;
+  height: 26px;
   overflow: visible;
   border: 0;
-  border-radius: 10px;
+  border-radius: 50%;
   background: transparent;
   padding: 0;
   cursor: pointer;

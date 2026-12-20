@@ -875,29 +875,28 @@ test('ComposerModelMenu triggers terminal launch from primary menu, runtime flyo
     }),
   )
 
-  // 1) Primary ACP menu "在终端打开" launches active CLI interactively
-  fireEvent.click(screen.getByTestId('composer-acp-open-terminal'))
-  assert.deepEqual(launched[0], { cliId: 'agy', mode: 'interactive', title: 'Antigravity CLI', cmd: undefined })
+  // 1) Primary menu no longer duplicates "在终端打开" (already on outer composer toolbar)
+  assert.equal(screen.queryByTestId('composer-acp-open-terminal'), null)
 
   // 2) Flyout right-hand terminal button launches CLI without switching chat runtime
   fireEvent.click(screen.getByTestId('composer-acp-row'))
   fireEvent.click(screen.getByTestId('composer-acp-terminal-agy'))
   assert.equal(selectedCount, 0)
-  assert.equal(launched.length, 2)
-  assert.deepEqual(launched[1], { cliId: 'agy', mode: 'interactive', title: 'Antigravity CLI', cmd: undefined })
+  assert.equal(launched.length, 1)
+  assert.deepEqual(launched[0], { cliId: 'agy', mode: 'interactive', title: 'Antigravity CLI', cmd: undefined })
 
   // 3) Uninstalled CLI card has "在终端中安装" button running installCommand
   fireEvent.click(screen.getByTestId('composer-acp-option-opencode'))
   fireEvent.click(screen.getByTestId('composer-acp-install-terminal'))
-  assert.equal(launched.length, 3)
-  assert.deepEqual(launched[2], {
+  assert.equal(launched.length, 2)
+  assert.deepEqual(launched[1], {
     cliId: 'opencode',
     mode: 'install',
     title: undefined,
     cmd: 'curl -fsSL https://opencode.ai/install | bash',
   })
 
-  // 4) Native (non-ACP) mode also provides "在终端打开 · BIU CLI" launching `biu`
+  // 4) Native (non-ACP) mode also omits duplicate primary "在终端打开" row
   rerender(
     createElement(ComposerModelMenu, {
       models,
@@ -919,15 +918,10 @@ test('ComposerModelMenu triggers terminal launch from primary menu, runtime flyo
       },
     }),
   )
-  const openRow = screen.getByTestId('composer-acp-open-terminal')
-  assert.match(openRow.textContent ?? '', /BIU CLI/)
-  assert.doesNotMatch(openRow.textContent ?? '', /本地终端|Local Shell/)
-  fireEvent.click(openRow)
-  assert.deepEqual(launched[3], { cliId: 'biu', mode: 'interactive', title: 'BIU CLI', cmd: 'biu' })
-  assert.ok(openRow.querySelector('[data-acp-icon="biu"]'))
+  assert.equal(screen.queryByTestId('composer-acp-open-terminal'), null)
 })
 
-test('ComposerModelMenu launches `biu attach <agentId>` from BIU CLI [>_] button and native open-in-terminal row', () => {
+test('ComposerModelMenu launches `biu attach <agentId>` from BIU CLI [>_] button and falls back cleanly for invalid ids', () => {
   const models: ComposerModelOption[] = [
     { id: 'deepseek:deepseek-v4', label: 'DeepSeek V4', provider: 'deepseek', endpointId: 'deepseek', model: 'deepseek-v4' },
   ]
@@ -974,17 +968,13 @@ test('ComposerModelMenu launches `biu attach <agentId>` from BIU CLI [>_] button
   fireEvent.click(screen.getByTestId('composer-acp-terminal-biu'))
   assert.deepEqual(launched[0], { cliId: 'biu', mode: 'interactive', title: 'BIU CLI', cmd: 'biu attach agent-123' })
 
-  // 一级菜单「在终端打开」同样 attach 当前代理
-  fireEvent.click(screen.getByTestId('composer-acp-open-terminal'))
-  assert.deepEqual(launched[1], { cliId: 'biu', mode: 'interactive', title: 'BIU CLI', cmd: 'biu attach agent-123' })
-
   // 没有会话 ID 或 ID 含非法字符时回退为 `biu`
   rerender(createElement(ComposerModelMenu, props(null)))
-  fireEvent.click(screen.getByTestId('composer-acp-open-terminal'))
-  assert.equal(launched[2]?.cmd, 'biu')
+  fireEvent.click(screen.getByTestId('composer-acp-terminal-biu'))
+  assert.equal(launched[1]?.cmd, 'biu')
   rerender(createElement(ComposerModelMenu, props('a; rm -rf /')))
-  fireEvent.click(screen.getByTestId('composer-acp-open-terminal'))
-  assert.equal(launched[3]?.cmd, 'biu')
+  fireEvent.click(screen.getByTestId('composer-acp-terminal-biu'))
+  assert.equal(launched[2]?.cmd, 'biu')
 })
 
 test('ComposerModelMenu emits biu:open-terminal-tab with agentId for interactive ACP CLI but omits agentId for install', () => {

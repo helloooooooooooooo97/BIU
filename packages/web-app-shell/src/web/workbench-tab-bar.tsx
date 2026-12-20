@@ -341,14 +341,25 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
             >
               <span className="inspector-tab-indicator" aria-hidden />
               {boundAgentId ? (
-                <SidebarMascot
-                  size={15}
-                  agentId={boundAgentId}
-                  status={boundAgentStatus}
-                  identity={resolveSessionMascot(boundAgentId, itemCaption?.agentMascot)}
-                  animate={false}
-                  title=""
-                />
+                <>
+                  <SidebarMascot
+                    size={15}
+                    agentId={boundAgentId}
+                    status={boundAgentStatus}
+                    identity={resolveSessionMascot(boundAgentId, itemCaption?.agentMascot)}
+                    animate={false}
+                    title=""
+                  />
+                  {itemCaption?.icon ? (
+                    <span
+                      className="inspector-tab-engine-icon"
+                      data-testid={`inspector-tab-engine-${item.id}`}
+                      aria-hidden
+                    >
+                      {tabIconNode}
+                    </span>
+                  ) : null}
+                </>
               ) : itemCaption?.statusDot ? (
                 <span className="inspector-tab-icon-wrap">
                   {tabIconNode}

@@ -13,13 +13,21 @@ import {
   ShareIcon,
   SparklesIcon,
 } from '@heroicons/react/16/solid'
+import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
+import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { useI18n, useT } from '@biu/public-i18n/react'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { localizeSessionMascotTitle } from '@biu/types/session'
-import { bindSessionView, useAgentBusy, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
+import {
+  bindSessionView,
+  useAgentBusy,
+  useSessionViewValue,
+  type SessionListItem,
+  type SessionViewService,
+} from '@biu/web-session-view'
 import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import { chromeIcon } from './chrome-icon.ts'
 import './locales/index.ts'
@@ -250,6 +258,8 @@ interface CrumbOption {
   kind: 'root-agents' | 'root-channels' | 'project' | 'agent'
   agentId: string
   mascot?: Parameters<typeof resolveSessionMascot>[1]
+  runtime?: SessionListItem['runtime']
+  acp?: SessionListItem['acp']
   active: boolean
 }
 
@@ -374,6 +384,19 @@ function ChatCrumbPopover({
                   />
                 )}
                 <span className="chat-view-project-name">{item.label}</span>
+                {item.kind === 'agent' ? (
+                  <span
+                    className="chat-crumb-engine-icon ml-auto inline-flex size-4 shrink-0 items-center justify-center"
+                    data-testid={`chat-crumb-option-engine-${item.id}`}
+                    aria-hidden
+                  >
+                    {item.runtime === 'acp' && (item.acp?.preset?.trim() || item.acp?.command?.trim()) ? (
+                      <AcpCliIcon preset={item.acp?.preset} command={item.acp?.command} size={14} />
+                    ) : (
+                      <BiuOfficialAvatar size={14} className="shrink-0" />
+                    )}
+                  </span>
+                ) : null}
               </button>
             ))
           )}
@@ -486,6 +509,8 @@ export const ChatHeaderBreadcrumb = memo(function ChatHeaderBreadcrumb({
       kind: 'agent',
       agentId: item.id,
       mascot: item.mascot,
+      runtime: item.runtime,
+      acp: item.acp,
       active: item.id === agentId,
     }))
   }, [sessions, currentProjectKey, locale, unnamed, agentId])

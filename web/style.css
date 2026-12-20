@@ -1011,6 +1011,27 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
   color: var(--biu-color-icon);
 }
 
+.chat-crumb-option .chat-view-project-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-crumb-option .chat-crumb-engine-icon svg,
+.chat-crumb-option:hover .chat-crumb-engine-icon svg,
+.chat-crumb-option.is-active .chat-crumb-engine-icon svg {
+  width: 14px;
+  height: 14px;
+  color: inherit;
+}
+
+.chat-crumb-option .sidebar-mascot .agent-status-ring-svg,
+.chat-crumb-option:hover .sidebar-mascot .agent-status-ring-svg,
+.chat-crumb-option.is-active .sidebar-mascot .agent-status-ring-svg {
+  width: 100%;
+  height: 100%;
+  color: inherit;
+}
+
 .chat-crumb-option:hover svg,
 .chat-crumb-option.is-active svg,
 .chat-crumb-create:hover svg {

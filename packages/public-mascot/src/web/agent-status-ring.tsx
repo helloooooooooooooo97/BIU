@@ -71,6 +71,7 @@ export const AgentStatusRing = memo(function AgentStatusRing({
               stroke="currentColor"
               strokeOpacity="0.18"
               strokeWidth={isMini ? 2.2 : 1.75}
+              vectorEffect="non-scaling-stroke"
             />
             <circle
               className="agent-status-ring-arc"
@@ -82,6 +83,7 @@ export const AgentStatusRing = memo(function AgentStatusRing({
               strokeLinecap="round"
               strokeDasharray={`${WORKING_ARC} ${WORKING_GAP}`}
               transform="rotate(-90 12 12)"
+              vectorEffect="non-scaling-stroke"
             />
           </>
         ) : null}
@@ -95,6 +97,7 @@ export const AgentStatusRing = memo(function AgentStatusRing({
               r={RING_RADIUS}
               stroke="currentColor"
               strokeWidth={isMini ? 1.6 : 1.35}
+              vectorEffect="non-scaling-stroke"
             />
             <circle
               className="agent-status-ring-arcs"
@@ -106,6 +109,7 @@ export const AgentStatusRing = memo(function AgentStatusRing({
               strokeLinecap="round"
               strokeDasharray={`${WAITING_ARC} ${WAITING_GAP}`}
               transform="rotate(-60 12 12)"
+              vectorEffect="non-scaling-stroke"
             />
           </>
         ) : null}
@@ -121,6 +125,7 @@ export const AgentStatusRing = memo(function AgentStatusRing({
             strokeLinecap="round"
             strokeDasharray={RING_CIRCUMFERENCE}
             transform="rotate(-90 12 12)"
+            vectorEffect="non-scaling-stroke"
           />
         ) : null}
 
@@ -132,6 +137,7 @@ export const AgentStatusRing = memo(function AgentStatusRing({
             r={RING_RADIUS}
             stroke="currentColor"
             strokeWidth={isMini ? 2.2 : 1.85}
+            vectorEffect="non-scaling-stroke"
           />
         ) : null}
       </svg>
