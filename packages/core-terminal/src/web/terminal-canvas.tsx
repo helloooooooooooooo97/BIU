@@ -67,9 +67,18 @@ const LOCAL_HOST_ENDPOINT = { mode: 'local' as const, origin: '', workspaceId: '
 const MAX_RECONNECT_ATTEMPTS = 6
 const DEFAULT_TERMINAL_FONT_FAMILY =
   '"SF Mono", "JetBrains Mono", "Fira Code", ui-monospace, Menlo, Monaco, Consolas, monospace'
+const RESIZING_SPLIT_SELECTOR = '.is-resizing, .is-split-resizing'
+const INACTIVE_STAGE_PANE_SELECTOR = '.inspector-stage-pane:not(.is-active)'
+const SPLIT_RESIZE_END_EVENT = 'biu:split-resize-end'
 
 export const TERMINAL_FONT_SIZE = 12
 export const TERMINAL_LINE_HEIGHT = 1.35
+export const TERMINAL_SCROLLBACK = 2500
+export const TERMINAL_RESIZE_DEBOUNCE_MIN_MS = 80
+export const TERMINAL_RESIZE_DEBOUNCE_STEP_MS = 12
+export const TERMINAL_RESIZE_DEBOUNCE_SLOTS = 4
+
+let resizeStaggerCounter = 0
 
 /**
  * Resolve `--font-mono` to a concrete CSS font-family stack without `var(...)`.
@@ -162,21 +171,28 @@ function mountTerminalRuntime(
   sessionId: string,
   callbacksRef: MutableRefObject<TerminalCallbacks>,
   initMetaRef: MutableRefObject<TerminalInitMeta>,
+  activeRef: MutableRefObject<boolean>,
 ): MountedTerminalHandle {
   let disposed = false
   let exited = false
   let reconnectAttempt = 0
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let scrollHideTimer: ReturnType<typeof setTimeout> | null = null
-  let resizeRaf: number | null = null
+  let resizeTimer: ReturnType<typeof setTimeout> | null = null
+  let resizeDirty = false
+  let lastSentCols: number | null = null
+  let lastSentRows: number | null = null
   let ws: WebSocket | null = null
+  const resizeDebounceMs =
+    TERMINAL_RESIZE_DEBOUNCE_MIN_MS +
+    (resizeStaggerCounter++ % TERMINAL_RESIZE_DEBOUNCE_SLOTS) * TERMINAL_RESIZE_DEBOUNCE_STEP_MS
 
   const term = new Terminal({
     cursorBlink: true,
     fontSize: TERMINAL_FONT_SIZE,
     lineHeight: TERMINAL_LINE_HEIGHT,
     fontFamily: resolveTerminalFontFamily(),
-    scrollback: 5000,
+    scrollback: TERMINAL_SCROLLBACK,
     theme: readTerminalTheme(),
     allowProposedApi: true,
   })
@@ -186,24 +202,55 @@ function mountTerminalRuntime(
   term.loadAddon(webLinksAddon)
   term.open(container)
 
-  const sendFrame = (frame: TerminalClientFrame) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
+  const isSplitResizing = (): boolean => Boolean(container.closest(RESIZING_SPLIT_SELECTOR))
+
+  const isInactiveOrHidden = (): boolean =>
+    !activeRef.current || Boolean(container.closest(INACTIVE_STAGE_PANE_SELECTOR))
+
+  const cancelScheduledResize = () => {
+    if (resizeTimer !== null) {
+      clearTimeout(resizeTimer)
+      resizeTimer = null
+    }
+  }
+
+  const sendFrame = (frame: TerminalClientFrame): boolean => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false
     try {
       ws.send(JSON.stringify(frame))
+      return true
     } catch {
       /* ignore broken socket */
+      return false
+    }
+  }
+
+  const sendResizeIfChanged = () => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    const cols = term.cols
+    const rows = term.rows
+    if (cols <= 0 || rows <= 0) return
+    if (cols === lastSentCols && rows === lastSentRows) return
+    if (sendFrame({ type: 'resize', cols, rows })) {
+      lastSentCols = cols
+      lastSentRows = rows
     }
   }
 
   const fitAndNotifyResize = () => {
     if (disposed) return
+    if (isSplitResizing() || isInactiveOrHidden()) {
+      resizeDirty = true
+      return
+    }
     if (container.clientWidth < 16 || container.clientHeight < 16) return
+    resizeDirty = false
     try {
       fitAddon.fit()
     } catch {
       return
     }
-    sendFrame({ type: 'resize', cols: term.cols, rows: term.rows })
+    sendResizeIfChanged()
   }
 
   fitAndNotifyResize()
@@ -303,6 +350,8 @@ function mountTerminalRuntime(
       }
       reconnectAttempt = 0
       exited = false
+      lastSentCols = null
+      lastSentRows = null
       callbacksRef.current.onStateChange('connected')
       fitAndNotifyResize()
     }
@@ -334,7 +383,11 @@ function mountTerminalRuntime(
     }
 
     socket.onclose = (event) => {
-      if (ws === socket) ws = null
+      if (ws === socket) {
+        ws = null
+        lastSentCols = null
+        lastSentRows = null
+      }
       if (disposed || exited) return
       if (event.code === 4403) {
         callbacksRef.current.onStateChange('error')
@@ -363,6 +416,8 @@ function mountTerminalRuntime(
     }
     const prevWs = ws
     ws = null
+    lastSentCols = null
+    lastSentRows = null
     if (prevWs && prevWs.readyState <= WebSocket.OPEN) {
       prevWs.onclose = null
       prevWs.close()
@@ -409,13 +464,28 @@ function mountTerminalRuntime(
   void connectWs(true)
 
   const resizeObserver = new ResizeObserver(() => {
-    if (resizeRaf !== null) cancelAnimationFrame(resizeRaf)
-    resizeRaf = requestAnimationFrame(() => {
-      resizeRaf = null
+    if (disposed) return
+    if (isSplitResizing() || isInactiveOrHidden()) {
+      resizeDirty = true
+      cancelScheduledResize()
+      return
+    }
+    cancelScheduledResize()
+    resizeTimer = setTimeout(() => {
+      resizeTimer = null
       fitAndNotifyResize()
-    })
+    }, resizeDebounceMs)
   })
   resizeObserver.observe(container)
+
+  const onSplitResizeEnd = () => {
+    if (disposed || !resizeDirty) return
+    cancelScheduledResize()
+    fitAndNotifyResize()
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener(SPLIT_RESIZE_END_EVENT, onSplitResizeEnd)
+  }
 
   const themeObserver = new MutationObserver(() => {
     term.options.theme = readTerminalTheme()
@@ -432,6 +502,7 @@ function mountTerminalRuntime(
 
   return {
     fitAndFocus() {
+      cancelScheduledResize()
       fitAndNotifyResize()
       term.focus()
     },
@@ -443,7 +514,10 @@ function mountTerminalRuntime(
       callbacksRef.current.onRegisterControls(null)
       if (reconnectTimer) clearTimeout(reconnectTimer)
       if (scrollHideTimer) clearTimeout(scrollHideTimer)
-      if (resizeRaf !== null) cancelAnimationFrame(resizeRaf)
+      cancelScheduledResize()
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener(SPLIT_RESIZE_END_EVENT, onSplitResizeEnd)
+      }
       container.classList.remove('is-scrolling')
       container.removeEventListener('wheel', handleUserScrollGesture)
       container.removeEventListener('touchmove', handleUserScrollGesture)
@@ -453,6 +527,8 @@ function mountTerminalRuntime(
       scrollDisposable.dispose()
       const currentWs = ws
       ws = null
+      lastSentCols = null
+      lastSentRows = null
       if (currentWs && currentWs.readyState <= WebSocket.OPEN) {
         currentWs.onclose = null
         currentWs.close()
@@ -489,6 +565,7 @@ export function TerminalCanvas({
     onRegisterControls,
   })
   const initMetaRef = useRef<TerminalInitMeta>({ initialTitle, initialTitleLocked, cliId, cwd, agentId })
+  const activeRef = useRef(active)
 
   useEffect(() => {
     callbacksRef.current = {
@@ -506,9 +583,13 @@ export function TerminalCanvas({
   }, [initialTitle, initialTitleLocked, cliId, cwd, agentId])
 
   useEffect(() => {
+    activeRef.current = active
+  }, [active])
+
+  useEffect(() => {
     const container = hostRef.current
     if (!container) return
-    const handle = mountTerminalRuntime(container, sessionId, callbacksRef, initMetaRef)
+    const handle = mountTerminalRuntime(container, sessionId, callbacksRef, initMetaRef, activeRef)
     handleRef.current = handle
     return () => {
       handleRef.current = null
