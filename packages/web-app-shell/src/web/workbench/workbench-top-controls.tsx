@@ -196,7 +196,7 @@ function WorkbenchSwitcherMenu({
               title=""
             />
           ) : (
-            <LinkIcon className="size-3.5" />
+            <LinkIcon className="size-4" />
           )}
         </span>
         <span className="workbench-switcher-row-body">
@@ -205,7 +205,7 @@ function WorkbenchSwitcherMenu({
           </span>
           <span className="workbench-switcher-row-desc">{t('workbench.switcher.followDesc')}</span>
         </span>
-        {inspectorMode === 'follow' ? <CheckIcon aria-hidden className="size-3.5 shrink-0" /> : null}
+        {inspectorMode === 'follow' ? <CheckIcon aria-hidden className="workbench-switcher-check-icon" /> : null}
       </button>
 
       <div className="workbench-switcher-sep" />
@@ -292,7 +292,7 @@ function WorkbenchSwitcherMenu({
                 }}
               >
                 <span className="workbench-switcher-row-name">{wb.name}</span>
-                {isActive ? <CheckIcon aria-hidden className="size-3.5 shrink-0" /> : null}
+                {isActive ? <CheckIcon aria-hidden className="workbench-switcher-check-icon" /> : null}
               </button>
               <span className="workbench-switcher-item-actions">
                 <button
@@ -307,7 +307,7 @@ function WorkbenchSwitcherMenu({
                     setEditingDraft(wb.name)
                   }}
                 >
-                  <PencilIcon aria-hidden className="size-3" />
+                  <PencilIcon aria-hidden className="size-3.5" />
                 </button>
                 {canDelete ? (
                   <button
@@ -321,7 +321,7 @@ function WorkbenchSwitcherMenu({
                       onDeleteWorkbench(wb.id)
                     }}
                   >
-                    <TrashIcon aria-hidden className="size-3" />
+                    <TrashIcon aria-hidden className="size-3.5" />
                   </button>
                 ) : null}
               </span>
@@ -424,7 +424,7 @@ function WorkbenchSwitcherMenu({
             }}
           >
             <span className="workbench-switcher-row-icon" aria-hidden>
-              <PlusIcon className="size-3.5" />
+              <PlusIcon className="size-4" />
             </span>
             <span className="workbench-switcher-row-name">{t('workbench.switcher.newWorkbench')}</span>
           </button>
@@ -438,7 +438,7 @@ function WorkbenchSwitcherMenu({
             }}
           >
             <span className="workbench-switcher-row-icon" aria-hidden>
-              <BookmarkSquareIcon className="size-3.5" />
+              <BookmarkSquareIcon className="size-4" />
             </span>
             <span className="workbench-switcher-row-name">{t('workbench.switcher.saveCurrent')}</span>
           </button>
