@@ -154,7 +154,7 @@ export const SessionRow = memo(function SessionRow({
         {timeLabel}
       </span>
     ) : null
-  const mascotSize = iconRail ? 20 : 18
+  const mascotSize = iconRail ? 18 : 16
   const main = onOpen ? (
     <button type="button" {...rowMainProps} data-dock-tip={displayTitle} onClick={() => onOpen(item)}>
       <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} status={resolvedStatus} busy={busy} dancing={dancing} />
