@@ -659,14 +659,6 @@ const ChatComposerCore = memo(function ChatComposerCore({
             <div className="composer-pill-right">
               <button
                 type="button"
-                className="composer-takeover-action"
-                data-testid="composer-takeover-focus"
-                onClick={() => emitAppEvent('biu:focus-terminal-tab', { paneId: terminalTakeover.paneId })}
-              >
-                {t('composer.takeoverFocus')}
-              </button>
-              <button
-                type="button"
                 className="composer-takeover-action is-release"
                 data-testid="composer-takeover-release"
                 onClick={() =>

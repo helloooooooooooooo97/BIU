@@ -817,8 +817,8 @@ html:not(.dark) .composer-plus {
   border: 0;
   border-radius: var(--biu-radius-full);
   padding: 0 10px;
-  background: transparent;
-  color: var(--biu-color-text-muted);
+  background: var(--biu-color-bg-muted);
+  color: var(--biu-color-text);
   font-size: var(--biu-chat-ui-font-size);
   white-space: nowrap;
   cursor: pointer;
@@ -826,16 +826,6 @@ html:not(.dark) .composer-plus {
 }
 
 .composer-takeover-action:hover {
-  background: var(--biu-color-bg-hover);
-  color: var(--biu-color-text);
-}
-
-.composer-takeover-action.is-release {
-  background: var(--biu-color-bg-muted);
-  color: var(--biu-color-text);
-}
-
-.composer-takeover-action.is-release:hover {
   background: var(--biu-color-bg-hover);
 }
 

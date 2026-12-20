@@ -90,10 +90,8 @@ function takeoverFor(agentId: string, paneId = 'pane-1') {
   }
 }
 
-test('active takeover locks the composer, shows the CLI banner and wires focus / release events', async () => {
-  const focus: Array<Record<string, unknown>> = []
+test('active takeover locks the composer, shows the CLI banner and wires release event', async () => {
   const release: Array<Record<string, unknown>> = []
-  const offFocus = onAppEvent('biu:focus-terminal-tab', (p) => focus.push(p as Record<string, unknown>))
   const offRelease = onAppEvent('biu:release-terminal-takeover', (p) => release.push(p as Record<string, unknown>))
   try {
     setTerminalTakeover(takeoverFor('agent-a'))
@@ -107,14 +105,11 @@ test('active takeover locks the composer, shows the CLI banner and wires focus /
     assert.equal(screen.queryByRole('textbox', { name: '会话输入' }), null)
     assert.equal(document.querySelector('form.composer-pill'), null)
     assert.equal(document.querySelector('.composer-send'), null)
-
-    fireEvent.click(screen.getByRole('button', { name: '聚焦终端' }))
-    assert.deepEqual(focus, [{ paneId: 'pane-1' }])
+    assert.equal(screen.queryByTestId('composer-takeover-focus'), null)
 
     fireEvent.click(screen.getByRole('button', { name: '切回 Web' }))
     assert.deepEqual(release, [{ agentId: 'agent-a', paneId: 'pane-1' }])
   } finally {
-    offFocus()
     offRelease()
   }
 })
