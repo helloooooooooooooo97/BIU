@@ -265,10 +265,12 @@ describe('TerminalCliSyncManager', () => {
     appendFileSync(file, userLine('u2', 'new q') + asstLine('a2', 'new a'))
     const res = await mgr.syncTerminal('t1')
     assert.equal(res.ok, true)
-    assert.equal(res.syncedCount, 3) // user, assistant, turn/end
-    assert.deepEqual(sink.types(), ['user/message', 'assistant/message', 'turn/end'])
+    assert.equal(res.syncedCount, 6) // turn/start, user, step/start, assistant, step/end, turn/end
+    assert.deepEqual(sink.types(), ['turn/start', 'user/message', 'step/start', 'assistant/message', 'step/end', 'turn/end'])
+    assert.equal(sink.events[0]!.turn, 1)
+    assert.equal(sink.events.at(-1)!.turn, 1)
     const last = sink.patches.at(-1)!
-    assert.deepEqual(last.acpRemoteSessions, { 'npx -y @zed-industries/claude-code-acp': { sessionId: 'sid-A', syncedEventSeq: 13 } })
+    assert.deepEqual(last.acpRemoteSessions, { 'npx -y @zed-industries/claude-code-acp': { sessionId: 'sid-A', syncedEventSeq: 16 } })
 
     // idempotent
     assert.equal((await mgr.syncTerminal('t1')).syncedCount, 0)
@@ -291,10 +293,10 @@ describe('TerminalCliSyncManager', () => {
     writeFileSync(file, first + second.slice(0, 20)) // partial tail
     const r1 = await mgr.syncTerminal('t2')
     assert.equal(r1.remoteSessionId, 'fresh-sid')
-    assert.deepEqual(sink.types(), ['user/message'])
+    assert.deepEqual(sink.types(), ['turn/start', 'user/message', 'step/start'])
     appendFileSync(file, second.slice(20))
     await mgr.syncTerminal('t2')
-    assert.deepEqual(sink.types(), ['user/message', 'assistant/message', 'turn/end'])
+    assert.deepEqual(sink.types(), ['turn/start', 'user/message', 'step/start', 'assistant/message', 'step/end', 'turn/end'])
 
     // truncate + rewrite the same content: dedup prevents duplicates
     writeFileSync(file, first + second)
@@ -304,8 +306,11 @@ describe('TerminalCliSyncManager', () => {
 
     appendFileSync(file, userLine('u2', 'last words'))
     const closed = await mgr.flushAndUnregister('t2')
-    assert.equal(closed.syncedCount, 1)
-    assert.equal(sink.events.at(-1)!.type, 'user/message')
+    // turn/start + user/message + step/start + closing step/end + turn/end(cancelled)
+    assert.equal(closed.syncedCount, 5)
+    assert.equal(sink.events.at(-1)!.type, 'turn/end')
+    assert.equal(sink.events.at(-1)!.reason, 'cancelled')
+    assert.equal(sink.events.at(-1)!.turn, 2)
     const patch = sink.patches.at(-1)!
     assert.equal(patch.acpRemoteSessions!['npx -y @zed-industries/claude-code-acp']!.sessionId, 'fresh-sid')
     assert.equal(patch.acpRemoteSessions!['npx -y @zed-industries/claude-code-acp']!.syncedEventSeq, sink.seq)
@@ -323,8 +328,15 @@ describe('TerminalCliSyncManager', () => {
     sink.failNextAppend = true
     assert.equal((await mgr.syncTerminal('t3')).ok, false)
     const ok = await mgr.syncTerminal('t3')
-    assert.equal(ok.syncedCount, 2)
-    assert.deepEqual(sink.events.map((e) => e.text), ['a', 'b'])
+    assert.ok(ok.ok)
+    assert.deepEqual(
+      sink.events.filter((e) => e.type === 'user/message').map((e) => e.text),
+      ['a', 'b'],
+    )
+    assert.deepEqual(
+      sink.events.filter((e) => e.type === 'turn/start').map((e) => e.turn),
+      [1, 2],
+    )
     mgr.disposeAll()
   })
 
@@ -338,8 +350,11 @@ describe('TerminalCliSyncManager', () => {
     const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
     mgr.registerTerminal({ terminalSessionId: 't4', agentId: 'ag4', cliId: 'claude', cwd })
     writeFileSync(join(dir, 'sid4.jsonl'), userLine('u1', 'a') + userLine('u2', 'b'))
-    assert.equal((await mgr.syncTerminal('t4')).syncedCount, 1)
-    assert.deepEqual(sink.events.map((e) => e.text), ['a', 'b'])
+    assert.equal((await mgr.syncTerminal('t4')).syncedCount, 3) // turn/start, user/message(b), step/start
+    assert.deepEqual(
+      sink.events.filter((e) => e.type === 'user/message').map((e) => e.text),
+      ['a', 'b'],
+    )
     mgr.disposeAll()
   })
 
@@ -365,7 +380,18 @@ describe('TerminalCliSyncManager', () => {
     )
     const res = await mgr.syncTerminal('tc')
     assert.equal(res.remoteSessionId, sid)
-    assert.deepEqual(sink.types(), ['user/message', 'tool/call', 'tool/result', 'assistant/message', 'turn/end'])
+    assert.deepEqual(sink.types(), [
+      'turn/start',
+      'user/message',
+      'step/start',
+      'tool/call',
+      'tool/result',
+      'step/end',
+      'step/start',
+      'assistant/message',
+      'step/end',
+      'turn/end',
+    ])
     assert.equal(sink.patches.at(-1)!.acpRemoteSessions!['npx -y @zed-industries/codex-acp']!.sessionId, sid)
     mgr.disposeAll()
   })
@@ -383,8 +409,8 @@ describe('TerminalCliSyncManager', () => {
     mgr.registerTerminal({ terminalSessionId: 'tc2', agentId: 'agc2', cliId: 'codex', cwd, initialRemoteSessionId: sid })
     assert.equal((await mgr.syncTerminal('tc2')).syncedCount, 0)
     appendFileSync(file, j({ timestamp: 'b', type: 'event_msg', payload: { type: 'user_message', message: 'new' } }))
-    assert.equal((await mgr.syncTerminal('tc2')).syncedCount, 1)
-    assert.equal(sink.events[0]!.text, 'new')
+    assert.equal((await mgr.syncTerminal('tc2')).syncedCount, 3)
+    assert.equal(sink.events.find((e) => e.type === 'user/message')!.text, 'new')
     mgr.disposeAll()
   })
 
@@ -396,7 +422,7 @@ describe('TerminalCliSyncManager', () => {
     const r1 = await mgr.ingestHook({ agentId: 'agg', cliId: 'gemini', transcriptPath: file, event: 'AfterAgent' })
     assert.equal(r1.ok, true)
     assert.equal(r1.remoteSessionId, 'gs')
-    assert.equal(r1.syncedCount, 1)
+    assert.equal(r1.syncedCount, 3) // turn/start, user/message, step/start
     writeFileSync(
       file,
       JSON.stringify({
@@ -408,7 +434,7 @@ describe('TerminalCliSyncManager', () => {
       }),
     )
     const r2 = await mgr.ingestHook({ agentId: 'agg', cliId: 'gemini', transcriptPath: file })
-    assert.equal(r2.syncedCount, 2) // assistant + turn/end
+    assert.equal(r2.syncedCount, 3) // assistant + step/end + turn/end
     assert.equal((await mgr.ingestHook({ agentId: 'agg', cliId: 'gemini', transcriptPath: file })).syncedCount, 0)
     assert.equal(sink.config.acpRemoteSessions!['gemini --acp']!.sessionId, 'gs')
     mgr.disposeAll()
@@ -514,13 +540,24 @@ describe('agy (Antigravity CLI)', () => {
     writeFileSync(file, userEntry(0, 'hello') + plannerEntry(1, '', [{ name: 'run', args: { c: 1 } }]))
     const r1 = await mgr.syncTerminal('ta')
     assert.equal(r1.remoteSessionId, SID)
-    assert.deepEqual(sink.types(), ['user/message', 'tool/call'])
+    assert.deepEqual(sink.types(), ['turn/start', 'user/message', 'step/start', 'tool/call'])
     appendFileSync(file, genericEntry(2, 'Created At: t\nok', 0) + plannerEntry(3, 'all done'))
     await mgr.syncTerminal('ta')
-    assert.deepEqual(sink.types(), ['user/message', 'tool/call', 'tool/result', 'assistant/message', 'turn/end'])
-    assert.equal(sink.events[2]!.id, 'agy-1-0')
+    assert.deepEqual(sink.types(), [
+      'turn/start',
+      'user/message',
+      'step/start',
+      'tool/call',
+      'tool/result',
+      'step/end',
+      'step/start',
+      'assistant/message',
+      'step/end',
+      'turn/end',
+    ])
+    assert.equal(sink.events.find((e) => e.type === 'tool/result')!.id, 'agy-1-0')
     const last = sink.patches.at(-1)!
-    assert.deepEqual(last.acpRemoteSessions, { 'agy acp': { sessionId: SID, syncedEventSeq: 5 } })
+    assert.deepEqual(last.acpRemoteSessions, { 'agy acp': { sessionId: SID, syncedEventSeq: 10 } })
     assert.equal((await mgr.syncTerminal('ta')).syncedCount, 0)
     mgr.disposeAll()
   })
@@ -537,10 +574,131 @@ describe('agy (Antigravity CLI)', () => {
     assert.equal(sink.events.length, 0)
     appendFileSync(file, userEntry(2, 'new q') + plannerEntry(3, 'new a'))
     const res = await mgr.syncTerminal('tb')
-    assert.equal(res.syncedCount, 3)
-    assert.deepEqual(sink.types(), ['user/message', 'assistant/message', 'turn/end'])
-    assert.equal(sink.events[0]!.text, 'new q')
-    assert.deepEqual(findAcpRemoteSessionForCli(sink.config, 'agy'), { sessionId: SID, syncedEventSeq: 3 })
+    assert.equal(res.syncedCount, 6)
+    assert.deepEqual(sink.types(), ['turn/start', 'user/message', 'step/start', 'assistant/message', 'step/end', 'turn/end'])
+    assert.equal(sink.events.find((e) => e.type === 'user/message')!.text, 'new q')
+    assert.deepEqual(findAcpRemoteSessionForCli(sink.config, 'agy'), { sessionId: SID, syncedEventSeq: 6 })
     mgr.disposeAll()
+  })
+
+  test('agy sync continues turn numbers after Web turns and forwards thinking + token usage', async () => {
+    const cwd = join(root, 'agyproj3')
+    mkdirSync(cwd)
+    const file = agyFile(SID)
+    writeFileSync(file, userEntry(0, 'old q') + plannerEntry(1, 'old a'))
+    const sink = new MemorySink()
+    // Simulate 4 pre-existing Web turns in the BIU session
+    for (let t = 1; t <= 4; t++) {
+      sink.events.push({ type: 'turn/start', turn: t, seq: ++sink.seq })
+    }
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({ terminalSessionId: 'tc-stats', agentId: 'ag-stats', cliId: 'agy', cwd, initialRemoteSessionId: SID })
+    assert.equal((await mgr.syncTerminal('tc-stats')).syncedCount, 0)
+
+    appendFileSync(
+      file,
+      userEntry(2, '其实我是做安全产品的') +
+        j({
+          step_index: 3,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          input_tokens: 2711,
+          cache_read_tokens: 38622,
+          output_tokens: 589,
+          thinking: 'Let me analyze the security product landscape.',
+          content: '先别急着下结论',
+        }),
+    )
+    const res = await mgr.syncTerminal('tc-stats')
+    assert.equal(res.ok, true)
+    const added = sink.events.slice(4)
+    assert.deepEqual(
+      added.map((e) => e.type),
+      ['turn/start', 'user/message', 'step/start', 'assistant/chunk', 'assistant/message', 'step/end', 'turn/end'],
+    )
+    assert.equal(added[0]!.turn, 5)
+    assert.equal(added[2]!.turn, 5)
+    assert.equal(added[2]!.step, 0)
+    assert.equal(added[3]!.channel, 'reasoning')
+    assert.equal(added[3]!.text, 'Let me analyze the security product landscape.')
+    assert.deepEqual(added[4]!.usage, {
+      inputTokens: 41333,
+      outputTokens: 589,
+      totalTokens: 41922,
+      cacheReadTokens: 38622,
+    })
+    assert.equal(added[5]!.turn, 5)
+    assert.equal(added[6]!.turn, 5)
+    mgr.disposeAll()
+  })
+
+  test('claude, codex and gemini parsers forward thinking and token usage', () => {
+    const claudeCtx = createParseContext()
+    const c1 = parseClaudeTranscriptLine(
+      j({
+        type: 'assistant',
+        uuid: 'cu1',
+        message: {
+          id: 'cm1',
+          usage: { input_tokens: 200, cache_read_input_tokens: 1000, cache_creation_input_tokens: 50, output_tokens: 0 },
+          content: [{ type: 'thinking', thinking: 'hmm' }],
+        },
+      }),
+      claudeCtx,
+    )
+    assert.deepEqual(c1.map((e) => e.type), ['assistant/chunk'])
+    assert.equal(c1[0]!.channel, 'reasoning')
+    const c2 = parseClaudeTranscriptLine(
+      j({
+        type: 'assistant',
+        uuid: 'cu2',
+        message: {
+          id: 'cm1',
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 200, cache_read_input_tokens: 1000, cache_creation_input_tokens: 50, output_tokens: 80 },
+          content: [{ type: 'text', text: 'done' }],
+        },
+      }),
+      claudeCtx,
+    )
+    assert.deepEqual(c2[0]!.usage, { inputTokens: 1250, outputTokens: 80, totalTokens: 1330, cacheReadTokens: 1000 })
+
+    const codexCtx = createParseContext()
+    assert.deepEqual(
+      parseCodexTranscriptLine(
+        j({
+          timestamp: 't1',
+          type: 'event_msg',
+          payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 5000, cached_input_tokens: 4000, output_tokens: 120, total_tokens: 5120 } } },
+        }),
+        codexCtx,
+      ),
+      [],
+    )
+    const cx = parseCodexTranscriptLine(
+      j({ timestamp: 't2', type: 'event_msg', payload: { type: 'agent_message', message: 'ok' } }),
+      codexCtx,
+    )
+    assert.deepEqual(cx[0]!.usage, { inputTokens: 5000, outputTokens: 120, totalTokens: 5120, cacheReadTokens: 4000 })
+
+    const gm = parseGeminiTranscript(
+      {
+        sessionId: 'g1',
+        messages: [
+          {
+            id: 'm1',
+            type: 'gemini',
+            thoughts: [{ subject: 'Plan', description: 'step 1' }],
+            tokens: { input: 3000, output: 150, cached: 2000, total: 3150 },
+            content: 'hello',
+          },
+        ],
+      },
+      0,
+    )
+    assert.deepEqual(gm.events.map((e) => e.type), ['assistant/chunk', 'assistant/message', 'turn/end'])
+    assert.equal(gm.events[0]!.text, 'Plan\nstep 1')
+    assert.deepEqual(gm.events[1]!.usage, { inputTokens: 3000, outputTokens: 150, totalTokens: 3150, cacheReadTokens: 2000 })
   })
 })
