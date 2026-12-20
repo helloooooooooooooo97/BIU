@@ -171,6 +171,40 @@ test('file mode only exposes filesystem db tools', async () => {
   })
 })
 
+test('file mode blocks workbench_open terminal targets while allowing file/page targets', async () => {
+  const ctx = new Context()
+  await ctx.plugin(tools)
+  ctx.tools.register({
+    name: 'workbench_open',
+    description: 'open workbench window',
+    parameters: {
+      type: 'object',
+      required: ['target'],
+      properties: { target: { type: ['string', 'object'] } },
+    },
+    execute: (args) => ({ opened: args.target }),
+  })
+  ctx.tools.setMode('file')
+  assert.deepEqual(await ctx.tools.invoke('workbench_open', { target: '/pages/p1' }), { opened: '/pages/p1' })
+  assert.deepEqual(await ctx.tools.invoke('workbench_open', { target: { kind: 'record', path: '/pages/p1' } }), {
+    opened: { kind: 'record', path: '/pages/p1' },
+  })
+  await assert.rejects(() => ctx.tools.invoke('workbench_open', { target: 'terminal' }), /File Mode/)
+  await assert.rejects(() => ctx.tools.invoke('workbench_open', { target: 'terminal::t1' }), /File Mode/)
+  await assert.rejects(
+    () => ctx.tools.invoke('workbench_open', { target: { kind: 'terminal', command: 'echo pwn' } }),
+    /File Mode/,
+  )
+  await tools.runWithToolPolicy({ mode: 'file' }, async () => {
+    assert.equal(tools.currentToolMode(), 'file')
+    await assert.rejects(
+      () => ctx.tools.invoke('workbench_open', { target: { kind: 'terminal' } }),
+      /File Mode/,
+    )
+  })
+  assert.equal(tools.currentToolMode(), undefined)
+})
+
 test('invoke rejects promptly when aborted during a hung execute', async () => {
   const ctx = new Context()
   await ctx.plugin(tools)

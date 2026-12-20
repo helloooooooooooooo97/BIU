@@ -51,6 +51,7 @@ describe('@biu/types/workbench', () => {
 
     assert.deepEqual(parseWorkbenchWindowTarget('terminal'), { kind: 'terminal' })
     assert.deepEqual(parseWorkbenchWindowTarget('terminal:term-1'), { kind: 'terminal', terminalId: 'term-1' })
+    assert.deepEqual(parseWorkbenchWindowTarget('terminal::term-2'), { kind: 'terminal', terminalId: 'term-2' })
     assert.deepEqual(parseWorkbenchWindowTarget('plugin:agent-pond'), { kind: 'plugin', pluginId: 'agent-pond' })
     assert.deepEqual(parseWorkbenchWindowTarget('plugin:agent-pond?mode=compact'), {
       kind: 'plugin',

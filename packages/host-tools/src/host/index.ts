@@ -100,6 +100,12 @@ export function planModeDenial(name: string): string {
   )
 }
 
+export function fileModeDenial(name: string, reason?: string): string {
+  return reason
+    ? `File Mode: "${name}" is blocked (${reason}). Only file/database pages, collections, home, and directory targets are allowed in file mode.`
+    : `File Mode: "${name}" is blocked. Only file/database tools are allowed in file mode.`
+}
+
 export const MINIMAL_TOOL_NAMES = ['bash', 'str_replace_editor'] as const
 
 /** BIU 文件系统 DB 工具；文件模式下只开放这些。 */
@@ -155,6 +161,11 @@ export function runWithToolPolicy<T>(
   return toolPolicyStorage.run({ mode: policy.mode, extras: new Set(extras) }, () =>
     runWithExtraTools(extras, fn),
   )
+}
+
+/** 读取当前回合策略中显式绑定的工具模式（未设置时返回 undefined）。 */
+export function currentToolMode(): AgentToolMode | undefined {
+  return toolPolicyStorage.getStore()?.mode
 }
 
 type ToolNoteEntry = {
@@ -367,6 +378,24 @@ export class ToolsService extends Service {
     const ann = this.annotationsOf(canonical, args)
     if ((PLAN_MODE_READ_TOOL_NAMES as readonly string[]).includes(canonical)) return ann.readOnly !== false
     return ann.readOnly === true && ann.destructive !== true
+  }
+
+  /** File Mode 调用期判定：阻止 `workbench_open` 在文件模式下打开终端窗口（防止绕过文件模式执行 shell 命令）。 */
+  isFileModeAllowed(name: string, args: Record<string, unknown> = {}): boolean {
+    const canonical = this.resolveName(name)
+    if (!(FILE_TOOL_NAMES as readonly string[]).includes(canonical)) return false
+    if (canonical === 'workbench_open') {
+      const target = args.target
+      if (typeof target === 'string') {
+        const lower = target.trim().toLowerCase()
+        if (lower === 'terminal' || lower.startsWith('terminal:')) return false
+      } else if (isPlainObject(target)) {
+        const kind = typeof target.kind === 'string' ? target.kind.trim().toLowerCase() : ''
+        if (kind === 'terminal') return false
+        if (typeof target.command === 'string' && target.command.trim().length > 0) return false
+      }
+    }
+    return true
   }
 
   private visibleByPolicy(name: string) {
@@ -648,6 +677,13 @@ export class ToolsService extends Service {
     }
     if (this.activeMode() === 'plan' && !this.isPlanModeAllowed(resolved, args)) {
       const deny = planModeDenial(resolved)
+      if (this.hasPostExecuteListeners()) {
+        this.emitPostExecute({ name: resolved, ok: false, detail: deny })
+      }
+      throw new Error(deny)
+    }
+    if (this.activeMode() === 'file' && !this.isFileModeAllowed(resolved, args)) {
+      const deny = fileModeDenial(resolved, 'terminal target is forbidden in file mode')
       if (this.hasPostExecuteListeners()) {
         this.emitPostExecute({ name: resolved, ok: false, detail: deny })
       }

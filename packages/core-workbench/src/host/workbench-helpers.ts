@@ -72,15 +72,21 @@ export function materializeWindowTarget(
       }
     }
     case 'terminal': {
-      const base = target.terminalId ? `terminal:${target.terminalId}` : 'terminal'
+      const explicitId = target.terminalId?.trim()
+      const explicitWindowId = explicitId ? `terminal::${explicitId}` : ''
+      const windowId =
+        preferredWindowId && !usedWindowIds.has(preferredWindowId)
+          ? preferredWindowId
+          : explicitWindowId && !usedWindowIds.has(explicitWindowId)
+            ? explicitWindowId
+            : pickUnique('terminal', true)
       const meta: Record<string, unknown> = {}
-      if (target.terminalId) meta.terminalId = target.terminalId
+      if (explicitId) meta.terminalId = explicitId
       if (target.agentId) meta.agentId = target.agentId
       if (target.cwd) meta.cwd = target.cwd
-      if (target.command) meta.command = target.command
       if (target.launcher) meta.launcher = target.launcher
       return {
-        windowId: pickUnique(base),
+        windowId,
         ...(Object.keys(meta).length ? { windowMeta: meta } : {}),
       }
     }
@@ -233,8 +239,9 @@ export function resolvePaneId(
   const byTab = findLeafByTab(tree, clean)
   if (byTab) return byTab.id
   const hints = computePositionHints(tree)
+  const lower = clean.toLowerCase()
   for (const [leafId, hint] of Object.entries(hints)) {
-    if (hint === clean) return leafId
+    if (hint.toLowerCase() === lower) return leafId
   }
   return fallbackPaneId
 }
@@ -360,20 +367,34 @@ export function applyOpToBind(
 
     case 'close': {
       if (op.closeOthers) {
-        const keepWindowId =
-          op.windowId ||
-          (op.paneId
-            ? findLeaf(state.tree, resolvePaneId(state.tree, op.paneId, state.focusedLeafId))?.activeTab
-            : findLeaf(state.tree, state.focusedLeafId)?.activeTab)
-        if (!keepWindowId) return { ok: false, error: 'no target window to keep' }
-        const keepPinned = pinned.filter((id) => id !== keepWindowId && state.opened.includes(id))
-        const keepTabs = [keepWindowId, ...keepPinned]
-        const single = createSingleLeaf(keepTabs, keepWindowId, ROOT_LEAF_ID)
-        const nextBind = finalizeBind(single, single.id, pinned, dbPaths, windowMeta)
-        return { ok: true, bind: nextBind, windowId: keepWindowId, paneId: single.id }
+        let keepWindowId = op.windowId || ''
+        if (!keepWindowId && op.paneId) {
+          const targetPaneId = resolvePaneId(state.tree, op.paneId, '')
+          if (!targetPaneId) return { ok: false, error: `pane not found: ${op.paneId}` }
+          keepWindowId = findLeaf(state.tree, targetPaneId)?.activeTab || ''
+        } else if (!keepWindowId) {
+          keepWindowId = findLeaf(state.tree, state.focusedLeafId)?.activeTab || ''
+        }
+        const owner = keepWindowId ? findLeafByTab(state.tree, keepWindowId) : null
+        if (!owner || !keepWindowId) return { ok: false, error: 'no target window to keep' }
+        const pinnedSet = new Set(pinned)
+        const toRemove = owner.opened.filter((id) => id !== keepWindowId && !pinnedSet.has(id))
+        let nextTree = state.tree
+        let nextFocus = owner.id
+        for (const id of toRemove) {
+          const res = closeTabInTree(nextTree, id, nextFocus)
+          nextTree = res.tree
+          nextFocus = res.focusedLeafId
+        }
+        nextTree = setLeafActiveTab(nextTree, owner.id, keepWindowId)
+        const nextBind = finalizeBind(nextTree, owner.id, pinned, dbPaths, windowMeta)
+        return { ok: true, bind: nextBind, windowId: keepWindowId, paneId: owner.id }
       }
 
       if (op.windowId) {
+        if (pinned.includes(op.windowId)) {
+          return { ok: false, error: `Window "${op.windowId}" is pinned; unpin it before closing.` }
+        }
         if (!findLeafByTab(state.tree, op.windowId)) {
           return { ok: false, error: `window not found: ${op.windowId}` }
         }
@@ -395,6 +416,9 @@ export function applyOpToBind(
       // Default: close active window in focused pane
       const focusedLeaf = findLeaf(state.tree, state.focusedLeafId) ?? listLeaves(state.tree)[0]
       if (!focusedLeaf?.activeTab) return { ok: false, error: 'no active window to close' }
+      if (pinned.includes(focusedLeaf.activeTab)) {
+        return { ok: false, error: `Window "${focusedLeaf.activeTab}" is pinned; unpin it before closing.` }
+      }
       const closed = closeTabInTree(state.tree, focusedLeaf.activeTab, state.focusedLeafId)
       const nextBind = finalizeBind(closed.tree, closed.focusedLeafId, pinned, dbPaths, windowMeta)
       return { ok: true, bind: nextBind, windowId: closed.activeTab || undefined, paneId: closed.focusedLeafId }
@@ -404,7 +428,11 @@ export function applyOpToBind(
       if (!findLeafByTab(state.tree, op.windowId)) {
         return { ok: false, error: `window not found: ${op.windowId}` }
       }
-      const targetPaneId = resolvePaneId(state.tree, op.targetPaneId, state.focusedLeafId)
+      let targetPaneId = state.focusedLeafId
+      if (op.targetPaneId) {
+        targetPaneId = resolvePaneId(state.tree, op.targetPaneId, '')
+        if (!targetPaneId) return { ok: false, error: `pane not found: ${op.targetPaneId}` }
+      }
       const moved =
         op.placement === 'tab'
           ? moveTabToLeaf(state.tree, op.windowId, targetPaneId)
@@ -435,7 +463,8 @@ export function applyOpToBind(
       const ratio = clampSplitRatio(op.ratio)
       let branchId = op.branchId?.trim() || ''
       if (!branchId && op.paneId) {
-        const targetPaneId = resolvePaneId(state.tree, op.paneId, state.focusedLeafId)
+        const targetPaneId = resolvePaneId(state.tree, op.paneId, '')
+        if (!targetPaneId) return { ok: false, error: `pane not found: ${op.paneId}` }
         const parent = findParentBranchForLeaf(state.tree, targetPaneId)
         if (parent) branchId = parent.id
       }

@@ -161,4 +161,94 @@ describe('workbench-helpers', () => {
     expect(listLeaves(closed.bind.splitTree!)).toHaveLength(1)
     expect(closed.bind.opened).not.toContain(rightTab)
   })
+
+  it('aligns Host/Web parity: terminal::<id> format, pinned close guard, leaf-scoped closeOthers, and unknown paneId errors', () => {
+    // 1. Terminal window ID uses terminal::<id> format and never persists command in windowMeta
+    const base = buildBindFromDeclarativeLayout(WORKBENCH_PRESETS.general.defaultLayout)
+    const termExplicit = applyOpToBind(base, {
+      action: 'open',
+      target: { kind: 'terminal', terminalId: 'ops-1', command: 'rm -rf /' },
+      placement: 'right',
+    })
+    expect(termExplicit.ok).toBe(true)
+    if (!termExplicit.ok) return
+    expect(termExplicit.windowId).toBe('terminal::ops-1')
+    expect(termExplicit.bind.windowMeta?.['terminal::ops-1']?.command).toBeUndefined()
+
+    const termAnon = applyOpToBind(termExplicit.bind, {
+      action: 'open',
+      target: { kind: 'terminal' },
+      placement: 'tab',
+      reuseExisting: false,
+    })
+    expect(termAnon.ok).toBe(true)
+    if (!termAnon.ok) return
+    expect(termAnon.windowId).toMatch(/^terminal::[a-f0-9]+$/)
+
+    // 2. Pinned window cannot be closed by windowId OR by default focused close
+    const pinnedRes = applyOpToBind(termAnon.bind, { action: 'pin', windowId: 'terminal::ops-1' })
+    expect(pinnedRes.ok).toBe(true)
+    if (!pinnedRes.ok) return
+
+    const closePinnedExplicit = applyOpToBind(pinnedRes.bind, { action: 'close', windowId: 'terminal::ops-1' })
+    expect(closePinnedExplicit.ok).toBe(false)
+    if (!closePinnedExplicit.ok) expect(closePinnedExplicit.error).toMatch(/pinned/i)
+
+    const focusPinned = applyOpToBind(pinnedRes.bind, { action: 'focus', windowId: 'terminal::ops-1' })
+    expect(focusPinned.ok).toBe(true)
+    if (!focusPinned.ok) return
+    const closePinnedDefault = applyOpToBind(focusPinned.bind, { action: 'close' })
+    expect(closePinnedDefault.ok).toBe(false)
+    if (!closePinnedDefault.ok) expect(closePinnedDefault.error).toMatch(/pinned/i)
+
+    // 3. closeOthers only closes unpinned tabs inside the target leaf and preserves unrelated split panes
+    const withExtraTab = applyOpToBind(pinnedRes.bind, {
+      action: 'open',
+      target: { kind: 'record', path: '/pages/extra-in-right' },
+      placement: 'tab',
+      relativeTo: 'right',
+    })
+    expect(withExtraTab.ok).toBe(true)
+    if (!withExtraTab.ok) return
+    const leavesBefore = listLeaves(withExtraTab.bind.splitTree!)
+    expect(leavesBefore).toHaveLength(2)
+    const leftTabBefore = leavesBefore[0]!.opened[0]!
+
+    const closeOthersRight = applyOpToBind(withExtraTab.bind, {
+      action: 'close',
+      windowId: withExtraTab.windowId,
+      closeOthers: true,
+    })
+    expect(closeOthersRight.ok).toBe(true)
+    if (!closeOthersRight.ok) return
+    // Unrelated left split pane is STILL intact!
+    const leavesAfter = listLeaves(closeOthersRight.bind.splitTree!)
+    expect(leavesAfter).toHaveLength(2)
+    expect(leavesAfter[0]!.opened).toContain(leftTabBefore)
+    // Pinned terminal::ops-1 and kept window remain in right leaf, while unpinned termAnon was closed
+    expect(leavesAfter[1]!.opened).toContain('terminal::ops-1')
+    expect(leavesAfter[1]!.opened).toContain(withExtraTab.windowId)
+    expect(leavesAfter[1]!.opened).not.toContain(termAnon.windowId)
+
+    // 4. Unknown paneId errors cleanly for closeOthers, move, and resize
+    const badCloseOthers = applyOpToBind(withExtraTab.bind, {
+      action: 'close',
+      paneId: 'stale-pane',
+      closeOthers: true,
+    })
+    expect(badCloseOthers.ok).toBe(false)
+    const badMove = applyOpToBind(withExtraTab.bind, {
+      action: 'move',
+      windowId: leftTabBefore,
+      placement: 'right',
+      targetPaneId: 'stale-pane',
+    })
+    expect(badMove.ok).toBe(false)
+    const badResize = applyOpToBind(withExtraTab.bind, {
+      action: 'resize',
+      paneId: 'stale-pane',
+      ratio: 0.4,
+    })
+    expect(badResize.ok).toBe(false)
+  })
 })

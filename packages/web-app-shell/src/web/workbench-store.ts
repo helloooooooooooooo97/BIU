@@ -5,6 +5,7 @@ import { emitAppEvent } from '@biu/web-client/app-events'
 import { registerWorkspaceCache } from '@biu/web-client/cache'
 import { readStorageString, writeStorageString, writeStorageStringDeferred } from '@biu/web-client/client-storage'
 import { createExternalStore } from '@biu/web-client/external-store'
+import { getWorkbenchClientId } from '@biu/web-session-view'
 import { normalizeInspectorBind, type SessionInspectorBind } from '@biu/types/session'
 import {
   WORKBENCH_PRESETS,
@@ -26,6 +27,8 @@ export const INDEPENDENT_INSPECTOR_BIND_KEY = 'biu.inspector.independent.bind'
 export const INSPECTOR_MODE_STORAGE_KEY = 'biu.inspector.mode'
 const CUSTOM_WORKBENCHES_STORAGE_KEY = 'biu.inspector.workbenches'
 const ACTIVE_WORKBENCH_ID_STORAGE_KEY = 'biu.inspector.activeWorkbenchId'
+const LEGACY_MIGRATION_DONE_STORAGE_KEY = 'biu.inspector.workbenches.legacyMigrated'
+const WORKSPACE_LOCAL_STORAGE_OPTS = { area: 'local', scope: 'workspace' } as const
 export const DEFAULT_CUSTOM_WORKBENCH_ID = 'default'
 
 export type InspectorFollowMode = 'follow' | 'independent'
@@ -39,6 +42,7 @@ export interface CustomWorkbench {
   preferredWindowKinds?: WorkbenchWindowKind[]
   workspaceId?: string
   ownerAccountId?: string
+  revision?: number
   createdAt: number
   updatedAt: number
   bind?: SessionInspectorBind
@@ -161,7 +165,6 @@ export function buildInspectorBindFromDeclarativeLayout(
         if (target.terminalId) meta.terminalId = target.terminalId
         if (target.agentId) meta.agentId = target.agentId
         if (target.cwd) meta.cwd = target.cwd
-        if (target.command) meta.command = target.command
         if (target.launcher) meta.launcher = target.launcher
         if (Object.keys(meta).length > 0) windowMeta[id] = meta
         return id
@@ -222,7 +225,7 @@ export function writeInspectorMode(mode: InspectorFollowMode) {
 
 function readLegacyIndependentBind(): SessionInspectorBind | undefined {
   try {
-    const raw = readStorageString(INDEPENDENT_INSPECTOR_BIND_KEY)
+    const raw = readStorageString(INDEPENDENT_INSPECTOR_BIND_KEY, WORKSPACE_LOCAL_STORAGE_OPTS)
     if (!raw) return undefined
     return normalizeInspectorBind(JSON.parse(raw))
   } catch {
@@ -232,7 +235,7 @@ function readLegacyIndependentBind(): SessionInspectorBind | undefined {
 
 function writeLegacyIndependentBind(bind?: SessionInspectorBind) {
   try {
-    writeStorageStringDeferred(INDEPENDENT_INSPECTOR_BIND_KEY, JSON.stringify(bind ?? {}))
+    writeStorageStringDeferred(INDEPENDENT_INSPECTOR_BIND_KEY, JSON.stringify(bind ?? {}), WORKSPACE_LOCAL_STORAGE_OPTS)
   } catch {
     /* ignore */
   }
@@ -270,6 +273,10 @@ function normalizeCustomWorkbenchItem(raw: unknown): CustomWorkbench | null {
   const workspaceId = typeof rec.workspaceId === 'string' && rec.workspaceId.trim() ? rec.workspaceId.trim() : undefined
   const ownerAccountId =
     typeof rec.ownerAccountId === 'string' && rec.ownerAccountId.trim() ? rec.ownerAccountId.trim() : undefined
+  const revision =
+    typeof rec.revision === 'number' && Number.isInteger(rec.revision) && rec.revision >= 1
+      ? rec.revision
+      : undefined
   return {
     id,
     name,
@@ -279,6 +286,7 @@ function normalizeCustomWorkbenchItem(raw: unknown): CustomWorkbench | null {
     ...(preferredWindowKinds?.length ? { preferredWindowKinds } : {}),
     ...(workspaceId ? { workspaceId } : {}),
     ...(ownerAccountId ? { ownerAccountId } : {}),
+    ...(revision !== undefined ? { revision } : {}),
     createdAt,
     updatedAt,
     ...(bind ? { bind } : {}),
@@ -300,7 +308,7 @@ function normalizeCustomWorkbenches(raw: unknown): CustomWorkbench[] {
 
 function readStoredWorkbenches(): CustomWorkbench[] {
   try {
-    const raw = readStorageString(CUSTOM_WORKBENCHES_STORAGE_KEY)
+    const raw = readStorageString(CUSTOM_WORKBENCHES_STORAGE_KEY, WORKSPACE_LOCAL_STORAGE_OPTS)
     if (raw) {
       const parsed = normalizeCustomWorkbenches(JSON.parse(raw))
       if (parsed.length > 0) return parsed
@@ -313,7 +321,7 @@ function readStoredWorkbenches(): CustomWorkbench[] {
 
 function writeStoredWorkbenches(workbenches: CustomWorkbench[]) {
   try {
-    writeStorageStringDeferred(CUSTOM_WORKBENCHES_STORAGE_KEY, JSON.stringify(workbenches))
+    writeStorageStringDeferred(CUSTOM_WORKBENCHES_STORAGE_KEY, JSON.stringify(workbenches), WORKSPACE_LOCAL_STORAGE_OPTS)
   } catch {
     /* ignore */
   }
@@ -321,7 +329,7 @@ function writeStoredWorkbenches(workbenches: CustomWorkbench[]) {
 
 function readStoredActiveWorkbenchId(workbenches: CustomWorkbench[]): string {
   try {
-    const raw = String(readStorageString(ACTIVE_WORKBENCH_ID_STORAGE_KEY) ?? '').trim()
+    const raw = String(readStorageString(ACTIVE_WORKBENCH_ID_STORAGE_KEY, WORKSPACE_LOCAL_STORAGE_OPTS) ?? '').trim()
     if (raw && workbenches.some((item) => item.id === raw)) return raw
   } catch {
     /* ignore */
@@ -331,7 +339,23 @@ function readStoredActiveWorkbenchId(workbenches: CustomWorkbench[]): string {
 
 function writeStoredActiveWorkbenchId(id: string) {
   try {
-    writeStorageString(ACTIVE_WORKBENCH_ID_STORAGE_KEY, id)
+    writeStorageString(ACTIVE_WORKBENCH_ID_STORAGE_KEY, id, WORKSPACE_LOCAL_STORAGE_OPTS)
+  } catch {
+    /* ignore */
+  }
+}
+
+function readLegacyMigrationDone(): boolean {
+  try {
+    return readStorageString(LEGACY_MIGRATION_DONE_STORAGE_KEY, WORKSPACE_LOCAL_STORAGE_OPTS) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeLegacyMigrationDone(): void {
+  try {
+    writeStorageString(LEGACY_MIGRATION_DONE_STORAGE_KEY, '1', WORKSPACE_LOCAL_STORAGE_OPTS)
   } catch {
     /* ignore */
   }
@@ -366,14 +390,42 @@ const workbenchStore = createExternalStore<WorkbenchStoreState>(initWorkbenchSta
 // 非标签页元信息（如 dbPaths）变更时暂存在独立缓存，避免就地修改 store 快照对象或触发无意义重渲染。
 const latestBindOverlay = new Map<string, SessionInspectorBind>()
 const pendingBindSyncTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const inflightBindPatchIds = new Set<string>()
+const pendingCreateIds = new Set<string>()
 let serverSyncInflight: Promise<CustomWorkbench[]> | null = null
-let hasMigratedLegacyLocal = false
+let remoteBindSyncSuppressDepth = 0
 
 function clearPendingBindSyncTimers() {
   for (const timer of pendingBindSyncTimers.values()) {
     clearTimeout(timer)
   }
   pendingBindSyncTimers.clear()
+  inflightBindPatchIds.clear()
+}
+
+export function hasPendingLocalBindSync(id: string): boolean {
+  return pendingBindSyncTimers.has(id) || inflightBindPatchIds.has(id)
+}
+
+export function isSuppressingRemoteBindSync(): boolean {
+  return remoteBindSyncSuppressDepth > 0
+}
+
+export function runWithoutRemoteBindSync<T>(fn: () => T): T {
+  remoteBindSyncSuppressDepth += 1
+  try {
+    return fn()
+  } finally {
+    remoteBindSyncSuppressDepth = Math.max(0, remoteBindSyncSuppressDepth - 1)
+  }
+}
+
+function workbenchClientHeaders(withJson = true): Record<string, string> {
+  const headers: Record<string, string> = {}
+  if (withJson) headers['content-type'] = 'application/json'
+  const clientId = getWorkbenchClientId()
+  if (clientId) headers['x-biu-client-id'] = clientId
+  return headers
 }
 
 function ensureState(): WorkbenchStoreState {
@@ -390,10 +442,29 @@ function commit(
   workbenchStore.set(next)
 }
 
+function recordServerRevisionQuietly(id: string, revision: number | undefined, updatedAt?: number) {
+  if (revision === undefined) return
+  const cur = ensureState()
+  const idx = cur.workbenches.findIndex((item) => item.id === id)
+  if (idx < 0) return
+  const existing = cur.workbenches[idx]!
+  if (existing.revision !== undefined && existing.revision >= revision) return
+  const nextList = cur.workbenches.map((item) =>
+    item.id === id
+      ? {
+          ...item,
+          revision,
+          ...(updatedAt && updatedAt > item.updatedAt ? { updatedAt } : {}),
+        }
+      : item,
+  )
+  commit({ ...cur, workbenches: nextList }, { persistList: true })
+}
+
 function resetStore() {
   clearPendingBindSyncTimers()
+  pendingCreateIds.clear()
   serverSyncInflight = null
-  hasMigratedLegacyLocal = false
   latestBindOverlay.clear()
   workbenchStore.reset()
 }
@@ -417,16 +488,28 @@ function canSyncRemote(): boolean {
 }
 
 function scheduleRemoteBindPatch(id: string, bind: SessionInspectorBind) {
-  if (!canSyncRemote() || !id) return
+  if (!canSyncRemote() || !id || isSuppressingRemoteBindSync()) return
   const prev = pendingBindSyncTimers.get(id)
   if (prev) clearTimeout(prev)
   const timer = setTimeout(() => {
     pendingBindSyncTimers.delete(id)
+    inflightBindPatchIds.add(id)
     void apiFetch(`/api/workbenches/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
+      headers: workbenchClientHeaders(true),
       body: JSON.stringify({ bind }),
-    }).catch(() => undefined)
+    })
+      .then(async (res) => {
+        if (!res.ok) return
+        const body = (await res.json()) as { workbench?: WorkbenchDefinition }
+        if (body?.workbench) {
+          recordServerRevisionQuietly(body.workbench.id, body.workbench.revision, body.workbench.updatedAt)
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        inflightBindPatchIds.delete(id)
+      })
   }, 450)
   pendingBindSyncTimers.set(id, timer)
 }
@@ -616,9 +699,10 @@ export function createCustomWorkbench(input: CreateCustomWorkbenchInput): Custom
   }
 
   if (canSyncRemote()) {
+    pendingCreateIds.add(created.id)
     void apiFetch('/api/workbenches', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: workbenchClientHeaders(true),
       body: JSON.stringify({
         id: created.id,
         name: created.name,
@@ -637,6 +721,9 @@ export function createCustomWorkbench(input: CreateCustomWorkbenchInput): Custom
         }
       })
       .catch(() => undefined)
+      .finally(() => {
+        pendingCreateIds.delete(created.id)
+      })
   }
 
   return created
@@ -696,7 +783,7 @@ export function updateCustomWorkbench(id: string, patch: UpdateCustomWorkbenchPa
   if (canSyncRemote()) {
     void apiFetch(`/api/workbenches/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
+      headers: workbenchClientHeaders(true),
       body: JSON.stringify({
         ...(patch.name !== undefined ? { name: updated.name } : {}),
         ...(patch.kind !== undefined ? { kind: updated.kind } : {}),
@@ -705,7 +792,15 @@ export function updateCustomWorkbench(id: string, patch: UpdateCustomWorkbenchPa
         ...(patch.preferredWindowKinds !== undefined ? { preferredWindowKinds: updated.preferredWindowKinds } : {}),
         ...(patch.bind !== undefined ? { bind: updated.bind } : {}),
       }),
-    }).catch(() => undefined)
+    })
+      .then(async (res) => {
+        if (!res.ok) return
+        const body = (await res.json()) as { workbench?: WorkbenchDefinition }
+        if (body?.workbench) {
+          recordServerRevisionQuietly(body.workbench.id, body.workbench.revision, body.workbench.updatedAt)
+        }
+      })
+      .catch(() => undefined)
   }
 
   return updated
@@ -725,6 +820,8 @@ export function deleteCustomWorkbench(id: string, fallbackWorkbenchId?: string):
   if (workbenches.length === 0) return false
 
   latestBindOverlay.delete(id)
+  pendingCreateIds.delete(id)
+  inflightBindPatchIds.delete(id)
   const pendingTimer = pendingBindSyncTimers.get(id)
   if (pendingTimer) {
     clearTimeout(pendingTimer)
@@ -747,6 +844,7 @@ export function deleteCustomWorkbench(id: string, fallbackWorkbenchId?: string):
   if (canSyncRemote()) {
     void apiFetch(`/api/workbenches/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      headers: workbenchClientHeaders(false),
     }).catch(() => undefined)
   }
   return true
@@ -761,11 +859,19 @@ export function applyRemoteWorkbenchUpsert(
   if (!normalized) return null
   const cur = ensureState()
   const existing = cur.workbenches.find((item) => item.id === normalized.id)
-  const hasPendingLocalBind = pendingBindSyncTimers.has(normalized.id)
+  // Drop stale out-of-order WS revisions when both sides carry a server revision
+  if (
+    existing &&
+    existing.revision !== undefined &&
+    normalized.revision !== undefined &&
+    normalized.revision < existing.revision
+  ) {
+    return existing
+  }
+  const hasPendingLocalBind = hasPendingLocalBindSync(normalized.id)
   const localOverlay = latestBindOverlay.get(normalized.id)
-  const keepLocalBind = Boolean(
-    existing && (hasPendingLocalBind || (localOverlay && existing.updatedAt > normalized.updatedAt)),
-  )
+  // Only preserve local bind while this tab has an active unsynced edit (never drop remote updates due to clock skew!)
+  const keepLocalBind = Boolean(existing && hasPendingLocalBind)
   const mergedItem: CustomWorkbench = existing
     ? {
         ...existing,
@@ -783,6 +889,7 @@ export function applyRemoteWorkbenchUpsert(
     existing.kind === mergedItem.kind &&
     existing.icon === mergedItem.icon &&
     existing.description === mergedItem.description &&
+    existing.revision === mergedItem.revision &&
     sameStringArray(existing.preferredWindowKinds, mergedItem.preferredWindowKinds) &&
     JSON.stringify(existing.bind ?? null) === JSON.stringify(mergedItem.bind ?? null)
   ) {
@@ -819,6 +926,13 @@ export function applyRemoteWorkbenchDelete(id: string, fallbackWorkbenchId?: str
     workbenches = [defaultCustomWorkbench()]
   }
   latestBindOverlay.delete(id)
+  pendingCreateIds.delete(id)
+  inflightBindPatchIds.delete(id)
+  const pendingTimer = pendingBindSyncTimers.get(id)
+  if (pendingTimer) {
+    clearTimeout(pendingTimer)
+    pendingBindSyncTimers.delete(id)
+  }
   let nextActiveId = cur.activeWorkbenchId
   if (nextActiveId === id) {
     nextActiveId =
@@ -833,7 +947,7 @@ export function applyRemoteWorkbenchDelete(id: string, fallbackWorkbenchId?: str
   return true
 }
 
-/** 从服务端 `/api/workbenches` 拉取多工作台列表，并自动将浏览器旧版 localStorage 自定义工作台迁移上云（离线时静默回退本地）。 */
+/** 从服务端 `/api/workbenches` 拉取多工作台列表，并仅在首次迁移时将旧版 localStorage 自定义工作台迁移上云（离线时静默回退本地）。 */
 export async function syncWorkbenchesFromServer(): Promise<CustomWorkbench[]> {
   if (!canSyncRemote()) return ensureState().workbenches
   if (serverSyncInflight) return serverSyncInflight
@@ -850,17 +964,21 @@ export async function syncWorkbenchesFromServer(): Promise<CustomWorkbench[]> {
       const localState = ensureState()
       const remoteById = new Map(remoteList.map((item) => [item.id, item]))
 
-      // Auto-migrate legacy localStorage custom workbenches that are not yet on server
-      if (!hasMigratedLegacyLocal) {
-        hasMigratedLegacyLocal = true
+      // Auto-migrate legacy localStorage custom workbenches ONCE per workspace (persisted marker in
+      // localStorage ensures workbenches deleted on the server NEVER resurrect on reload or workspace switch).
+      if (!readLegacyMigrationDone()) {
         const toMigrate = localState.workbenches.filter(
-          (localWb) => localWb.id !== DEFAULT_CUSTOM_WORKBENCH_ID && !remoteById.has(localWb.id),
+          (localWb) =>
+            localWb.id !== DEFAULT_CUSTOM_WORKBENCH_ID &&
+            !remoteById.has(localWb.id) &&
+            !pendingCreateIds.has(localWb.id),
         )
+        let migrationNetworkFailed = false
         for (const legacy of toMigrate) {
           try {
             const createdRes = await apiFetch('/api/workbenches', {
               method: 'POST',
-              headers: { 'content-type': 'application/json' },
+              headers: workbenchClientHeaders(true),
               body: JSON.stringify({
                 id: legacy.id,
                 name: legacy.name,
@@ -879,8 +997,20 @@ export async function syncWorkbenchesFromServer(): Promise<CustomWorkbench[]> {
               remoteById.set(legacy.id, legacy)
             }
           } catch {
+            migrationNetworkFailed = true
             remoteById.set(legacy.id, legacy)
           }
+        }
+        if (!migrationNetworkFailed) {
+          writeLegacyMigrationDone()
+        }
+      }
+
+      // Preserve any workbenches currently being created in-flight by this tab
+      for (const id of pendingCreateIds) {
+        if (!remoteById.has(id)) {
+          const localCreated = localState.workbenches.find((w) => w.id === id)
+          if (localCreated) remoteById.set(id, localCreated)
         }
       }
 
@@ -889,12 +1019,12 @@ export async function syncWorkbenchesFromServer(): Promise<CustomWorkbench[]> {
         merged.push(defaultCustomWorkbench(readLegacyIndependentBind()))
       }
 
-      // Preserve any fresher local bind overlays
+      // Only preserve local bind overlays that have an active pending/in-flight local edit
+      // (avoid comparing browser vs server wall clocks which causes clock-skew data loss).
       const finalList = merged.map((remoteWb) => {
-        const localWb = localState.workbenches.find((w) => w.id === remoteWb.id)
         const overlay = latestBindOverlay.get(remoteWb.id)
-        if (localWb && overlay && localWb.updatedAt > remoteWb.updatedAt) {
-          return { ...remoteWb, bind: overlay, updatedAt: localWb.updatedAt }
+        if (overlay && hasPendingLocalBindSync(remoteWb.id)) {
+          return { ...remoteWb, bind: overlay }
         }
         if (remoteWb.bind) {
           latestBindOverlay.set(remoteWb.id, remoteWb.bind)

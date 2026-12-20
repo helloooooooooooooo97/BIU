@@ -26,6 +26,7 @@ export {
   WORKBENCHES_COLLECTION_PATH,
   workbenchesCollection,
   workbenchToRecord,
+  type WorkbenchesCollectionHooks,
 } from './workbenches-collection.ts'
 export {
   DEFAULT_WORKBENCH_ACK_TIMEOUT_MS,

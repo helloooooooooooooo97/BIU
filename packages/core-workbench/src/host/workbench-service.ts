@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import path from 'node:path'
 import { Service, type Context } from 'cordis'
 import {
   currentAccountId,
   currentAgentId,
   currentRequestWorkspaceId,
+  currentWorkspace,
+  dataHome,
 } from '@biu/host-runtime/data-paths'
 import {
   getDatabasePort,
@@ -20,6 +24,7 @@ import {
   normalizeWorkbenchKind,
   WORKBENCH_PRESETS,
   workbenchTargetCollectionPath,
+  workbenchTargetFromTabAndDbPath,
   workbenchTargetToDbPath,
   type DeclarativeLayoutNode,
   type WorkbenchAckPayload,
@@ -171,12 +176,30 @@ function bindFromLayoutView(layout: WorkbenchLayoutView): SessionInspectorBind {
   return normalizeInspectorBind(raw) ?? raw
 }
 
+function resolveRealPathBestEffort(targetPath: string): string {
+  const abs = path.resolve(targetPath)
+  const tail: string[] = []
+  let cur = abs
+  while (true) {
+    try {
+      const real = realpathSync(cur)
+      return tail.length ? path.join(real, ...tail.reverse()) : real
+    } catch {
+      const parent = path.dirname(cur)
+      if (parent === cur) return abs
+      tail.push(path.basename(cur))
+      cur = parent
+    }
+  }
+}
+
 export class WorkbenchService extends Service {
   readonly store = new WorkbenchesStore()
   private ackTimeoutMs: number
   private liveStates = new Map<string, StoredLiveState>()
   private latestClientByAgent = new Map<string, StoredAgentClientContext>()
   private pendingAcks = new Map<string, PendingAck>()
+  private lastLiveTs = 0
 
   constructor(ctx: Context, options: WorkbenchServiceOptions = {}) {
     super(ctx, 'workbench')
@@ -201,7 +224,23 @@ export class WorkbenchService extends Service {
       }
     })
     ctx.inject(['database'], (inner) => {
-      inner.database.register(workbenchesCollection(this.store))
+      inner.database.register(
+        workbenchesCollection(this.store, {
+          checkBindAccess: (bind) => this.checkBindAccess(bind),
+          onCreate: (wb) => {
+            this.notifyCommand({ action: 'create_workbench', workbench: wb }, { workbenchId: wb.id, mode: 'independent' })
+          },
+          onUpdate: (wb) => {
+            this.notifyCommand({ action: 'update_workbench', workbench: wb }, { workbenchId: wb.id, mode: 'independent' })
+          },
+          onRemove: (id, fallbackWorkbenchId) => {
+            this.notifyCommand(
+              { action: 'delete_workbench', workbenchId: id, fallbackWorkbenchId },
+              { workbenchId: fallbackWorkbenchId, mode: 'independent' },
+            )
+          },
+        }),
+      )
     })
 
     ctx.on('tenant/revoked', (payload) => {
@@ -238,7 +277,7 @@ export class WorkbenchService extends Service {
       currentRequestWorkspaceId().trim() ||
       resolveScopedWorkspaceId(this.ctx).trim()
     )
-    const accountId = ((override?.accountId ?? '').trim() || currentAccountId().trim())
+    const accountId = override?.accountId !== undefined ? override.accountId.trim() : currentAccountId().trim()
     return {
       workspaceId: normalizeWs(rawWorkspaceId),
       rawWorkspaceId,
@@ -252,6 +291,21 @@ export class WorkbenchService extends Service {
     } catch {
       return undefined
     }
+  }
+
+  private activeToolMode(): string | undefined {
+    try {
+      const tools = this.ctx.get('tools' as never) as { activeMode?: () => string } | undefined
+      return tools?.activeMode?.()
+    } catch {
+      return undefined
+    }
+  }
+
+  private nextLiveTs(): number {
+    const now = Date.now()
+    this.lastLiveTs = now > this.lastLiveTs ? now : this.lastLiveTs + 1
+    return this.lastLiveTs
   }
 
   private pruneTenant(workspaceId?: string, accountId?: string) {
@@ -326,7 +380,7 @@ export class WorkbenchService extends Service {
     const clientId = String(payload.clientId ?? '').trim()
     if (!clientId) throw new Error('clientId is required')
     const scope = this.resolveScope(override)
-    const now = Date.now()
+    const now = this.nextLiveTs()
     this.evictStaleLiveStates(now)
     const bind = payload.bind ? normalizeInspectorBind(payload.bind) : bindFromLayoutView(payload.layout)
     const entry: StoredLiveState = {
@@ -339,7 +393,8 @@ export class WorkbenchService extends Service {
       workbenchId: String(payload.workbenchId ?? '').trim() || DEFAULT_WORKBENCH_ID,
       layout: payload.layout,
       ...(bind ? { bind } : {}),
-      updatedAt: typeof payload.updatedAt === 'number' && Number.isFinite(payload.updatedAt) ? payload.updatedAt : now,
+      // Always use server monotonic clock so client clock skew cannot poison recency or TTL
+      updatedAt: now,
     }
     const key = liveKey(scope.workspaceId, scope.accountId, clientId)
     this.liveStates.delete(key)
@@ -388,7 +443,7 @@ export class WorkbenchService extends Service {
     let best: StoredLiveState | null = null
     for (const entry of this.liveStates.values()) {
       if (entry.workspaceId !== scope.workspaceId) continue
-      if (scope.accountId && entry.accountId && entry.accountId !== scope.accountId) continue
+      if (entry.accountId !== scope.accountId) continue
       if (workbenchId && entry.workbenchId !== workbenchId) continue
       if (agentId && !workbenchId && entry.agentId && entry.agentId !== agentId) continue
       if (!best || entry.updatedAt > best.updatedAt) {
@@ -412,7 +467,7 @@ export class WorkbenchService extends Service {
     if (pending.workspaceId !== scope.workspaceId) {
       return { ok: true, matched: false }
     }
-    if (pending.accountId && scope.accountId && pending.accountId !== scope.accountId) {
+    if (pending.accountId !== scope.accountId) {
       return { ok: true, matched: false }
     }
 
@@ -459,10 +514,38 @@ export class WorkbenchService extends Service {
   }
 
   /**
-   * Permission & existence guard executed BEFORE opening `record` / `collection` / `plugin` targets.
-   * Uses `DatabaseService.read` / `DatabaseService.list` so full RBAC + workspace isolation applies.
+   * Permission & existence guard executed BEFORE opening `record` / `collection` / `plugin` / `terminal` targets.
+   * Uses `DatabaseService.read` / `DatabaseService.list` so full RBAC + workspace isolation applies,
+   * and blocks arbitrary terminal command injection, out-of-workspace cwd escape, and file-mode terminal bypass.
    */
   async checkTargetAccess(target: WorkbenchWindowTarget): Promise<{ ok: true } | { ok: false; error: string }> {
+    if (target.kind === 'terminal') {
+      if (this.activeToolMode() === 'file') {
+        return { ok: false, error: '文件模式下禁止打开终端窗口' }
+      }
+      if (typeof target.command === 'string' && target.command.trim().length > 0) {
+        return {
+          ok: false,
+          error: '禁止通过 workbench 注入或执行任意终端命令，请使用受审批的命令行工具',
+        }
+      }
+      if (typeof target.cwd === 'string' && target.cwd.trim().length > 0) {
+        const rawCwd = target.cwd.trim()
+        if (rawCwd.includes('\0')) {
+          return { ok: false, error: '终端工作目录包含非法字符' }
+        }
+        const rootRaw = currentWorkspace()?.root || dataHome()
+        const realRoot = resolveRealPathBestEffort(rootRaw)
+        const resolvedCandidate = path.isAbsolute(rawCwd) ? path.resolve(rawCwd) : path.resolve(realRoot, rawCwd)
+        const realCandidate = resolveRealPathBestEffort(resolvedCandidate)
+        const rel = path.relative(realRoot, realCandidate)
+        if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+          return { ok: false, error: `终端工作目录必须在工作区根目录内: ${rawCwd}` }
+        }
+      }
+      return { ok: true }
+    }
+
     if (target.kind === 'record') {
       const db = getDatabasePort(this.ctx)
       if (!db) return { ok: true }
@@ -523,6 +606,73 @@ export class WorkbenchService extends Service {
     return { ok: true }
   }
 
+  /** Validate every window target embedded in a declarative layout tree. */
+  async checkLayoutAccess(
+    layout: DeclarativeLayoutNode<WorkbenchWindowTarget> | undefined,
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    if (!layout) return { ok: true }
+    const targets: WorkbenchWindowTarget[] = []
+    const collect = (node: DeclarativeLayoutNode<WorkbenchWindowTarget>) => {
+      if (node.kind === 'leaf') {
+        for (const w of node.windows) targets.push(w)
+      } else {
+        collect(node.first)
+        collect(node.second)
+      }
+    }
+    collect(layout)
+    for (const target of targets) {
+      const access = await this.checkTargetAccess(target)
+      if (!access.ok) return access
+    }
+    return { ok: true }
+  }
+
+  /** Validate every window target embedded in a persisted `SessionInspectorBind`. */
+  async checkBindAccess(
+    bind: SessionInspectorBind | undefined,
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    if (!bind) return { ok: true }
+    const windowIds = new Set<string>()
+    if (bind.splitTree) {
+      for (const id of allOpenedTabs(bind.splitTree)) {
+        if (id) windowIds.add(id)
+      }
+    }
+    if (Array.isArray(bind.opened)) {
+      for (const id of bind.opened) {
+        if (typeof id === 'string' && id.trim()) windowIds.add(id.trim())
+      }
+    }
+    if (typeof bind.tab === 'string' && bind.tab.trim()) {
+      windowIds.add(bind.tab.trim())
+    }
+    if (bind.dbPaths) {
+      for (const id of Object.keys(bind.dbPaths)) {
+        if (id.trim()) windowIds.add(id.trim())
+      }
+    }
+    if (bind.windowMeta) {
+      for (const id of Object.keys(bind.windowMeta)) {
+        if (id.trim()) windowIds.add(id.trim())
+      }
+    }
+
+    for (const windowId of windowIds) {
+      const meta = bind.windowMeta?.[windowId]
+      if (meta && typeof meta.command === 'string' && meta.command.trim().length > 0) {
+        return {
+          ok: false,
+          error: '禁止通过 workbench 注入或执行任意终端命令，请使用受审批的命令行工具',
+        }
+      }
+      const target = workbenchTargetFromTabAndDbPath(windowId, bind.dbPaths?.[windowId], meta)
+      const access = await this.checkTargetAccess(target)
+      if (!access.ok) return access
+    }
+    return { ok: true }
+  }
+
   private resolveTargetContext(opts: {
     workbenchId?: string
     mode?: WorkbenchMode
@@ -537,6 +687,7 @@ export class WorkbenchService extends Service {
     mode: WorkbenchMode
     workbenchId: string
     liveState: StoredLiveState | null
+    explicitOrKnownTarget: boolean
   } {
     const scope = this.resolveScope()
     const activeAgentId = String(opts.agentId ?? currentAgentId() ?? '').trim() || undefined
@@ -544,21 +695,34 @@ export class WorkbenchService extends Service {
       ? this.latestClientByAgent.get(agentKey(scope.workspaceId, scope.accountId, activeAgentId))
       : undefined
 
-    const preferredClientId = String(opts.clientId ?? '').trim() || agentMapping?.clientId
-    const live =
-      this.getLiveState({
-        clientId: preferredClientId,
-        agentId: activeAgentId,
-        workbenchId: opts.workbenchId,
-      }) ??
-      (preferredClientId
-        ? this.getLiveState({ clientId: preferredClientId })
-        : this.getLiveState({ agentId: activeAgentId }))
-
+    const explicitClientId = String(opts.clientId ?? '').trim() || undefined
+    const preferredClientId = explicitClientId || agentMapping?.clientId
     const explicitWb = String(opts.workbenchId ?? '').trim()
+
+    let live: StoredLiveState | null = null
+    if (explicitWb) {
+      live =
+        this.getLiveState({
+          clientId: preferredClientId,
+          agentId: activeAgentId,
+          workbenchId: explicitWb,
+        }) ??
+        this.getLiveState({ workbenchId: explicitWb }) ??
+        (preferredClientId ? this.getLiveState({ clientId: preferredClientId }) : null) ??
+        this.getLiveState({})
+    } else {
+      // When workbenchId is omitted, prefer the user's active live browser state (even if a
+      // different agent or subagent invoked the tool) so we never hijack an active independent workbench.
+      live =
+        (preferredClientId ? this.getLiveState({ clientId: preferredClientId }) : null) ??
+        (activeAgentId ? this.getLiveState({ agentId: activeAgentId }) : null) ??
+        this.getLiveState({})
+    }
+
     let mode: WorkbenchMode
     let workbenchId: string
     let resolvedAgentId = activeAgentId
+    let explicitOrKnownTarget = true
 
     if (explicitWb) {
       if (explicitWb.startsWith('agent:')) {
@@ -596,20 +760,25 @@ export class WorkbenchService extends Service {
     } else if (activeAgentId) {
       mode = 'follow'
       workbenchId = `agent:${activeAgentId}`
+      explicitOrKnownTarget = false
     } else {
       mode = 'independent'
       workbenchId = DEFAULT_WORKBENCH_ID
+      explicitOrKnownTarget = false
     }
+
+    const resolvedTargetClientId = explicitClientId || live?.clientId || agentMapping?.clientId
 
     return {
       workspaceId: scope.workspaceId,
       rawWorkspaceId: scope.rawWorkspaceId,
       accountId: scope.accountId,
       ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
-      ...(preferredClientId || live?.clientId ? { targetClientId: preferredClientId || live?.clientId } : {}),
+      ...(resolvedTargetClientId ? { targetClientId: resolvedTargetClientId } : {}),
       mode,
       workbenchId,
       liveState: live,
+      explicitOrKnownTarget,
     }
   }
 
@@ -696,14 +865,21 @@ export class WorkbenchService extends Service {
   }
 
   /**
-   * Broadcast a non-blocking notification command (used by HTTP CRUD routes so other tabs stay synced).
+   * Broadcast a non-blocking notification command (used by HTTP CRUD routes & FSDB so other tabs stay synced).
+   * Always sets `requiresAck: false` to prevent N-tab ACK storms.
    */
-  notifyCommand(op: WorkbenchCommandOp, opts?: { workbenchId?: string; mode?: WorkbenchMode }): void {
+  notifyCommand(
+    op: WorkbenchCommandOp,
+    opts?: { workbenchId?: string; mode?: WorkbenchMode; originClientId?: string },
+  ): void {
     const scope = this.resolveScope()
+    const originClientId = opts?.originClientId?.trim() || undefined
     const cmd: WorkbenchCommand = {
       commandId: randomUUID(),
       workspaceId: scope.workspaceId,
       ...(scope.accountId ? { accountId: scope.accountId } : {}),
+      ...(originClientId ? { originClientId } : {}),
+      requiresAck: false,
       ...(opts?.workbenchId ? { workbenchId: opts.workbenchId } : {}),
       ...(opts?.mode ? { mode: opts.mode } : {}),
       op,
@@ -808,21 +984,9 @@ export class WorkbenchService extends Service {
         return { ok: false, applied: 'persisted_only', error: access.error }
       }
     } else if (op.action === 'apply_layout') {
-      const targets: WorkbenchWindowTarget[] = []
-      const collect = (node: DeclarativeLayoutNode<WorkbenchWindowTarget>) => {
-        if (node.kind === 'leaf') {
-          for (const w of node.windows) targets.push(w)
-        } else {
-          collect(node.first)
-          collect(node.second)
-        }
-      }
-      collect(op.layout)
-      for (const t of targets) {
-        const access = await this.checkTargetAccess(t)
-        if (!access.ok) {
-          return { ok: false, applied: 'persisted_only', error: access.error }
-        }
+      const access = await this.checkLayoutAccess(op.layout)
+      if (!access.ok) {
+        return { ok: false, applied: 'persisted_only', error: access.error }
       }
     }
 
@@ -842,8 +1006,8 @@ export class WorkbenchService extends Service {
       ...(target.accountId ? { accountId: target.accountId } : {}),
       ...(target.agentId ? { agentId: target.agentId } : {}),
       ...(target.targetClientId ? { targetClientId: target.targetClientId } : {}),
-      workbenchId: target.workbenchId,
-      mode: target.mode,
+      requiresAck: true,
+      ...(target.explicitOrKnownTarget ? { workbenchId: target.workbenchId, mode: target.mode } : {}),
       op,
       issuedAt: Date.now(),
     }
@@ -1011,6 +1175,19 @@ export class WorkbenchService extends Service {
   async createWorkbench(
     input: CreateWorkbenchInput & { fromCurrent?: boolean; switchTo?: boolean },
   ): Promise<WorkbenchCommandResult> {
+    if (input.layout) {
+      const layoutAccess = await this.checkLayoutAccess(input.layout)
+      if (!layoutAccess.ok) {
+        return { ok: false, applied: 'persisted_only', error: layoutAccess.error }
+      }
+    }
+    if (input.bind) {
+      const bindAccess = await this.checkBindAccess(input.bind)
+      if (!bindAccess.ok) {
+        return { ok: false, applied: 'persisted_only', error: bindAccess.error }
+      }
+    }
+
     const target = this.resolveTargetContext({})
     let bind = input.bind
     if (!bind && input.fromCurrent) {
@@ -1041,6 +1218,7 @@ export class WorkbenchService extends Service {
       ...(target.accountId ? { accountId: target.accountId } : {}),
       ...(target.agentId ? { agentId: target.agentId } : {}),
       ...(target.targetClientId ? { targetClientId: target.targetClientId } : {}),
+      requiresAck: true,
       workbenchId: created.id,
       mode: input.switchTo ? 'independent' : target.mode,
       op: {
@@ -1086,13 +1264,26 @@ export class WorkbenchService extends Service {
   }
 
   /** Update workbench metadata or bind, persist, and notify connected clients. */
-  async updateWorkbench(id: string, patch: UpdateWorkbenchInput): Promise<WorkbenchCommandResult> {
+  async updateWorkbench(
+    id: string,
+    patch: UpdateWorkbenchInput,
+    opts?: { originClientId?: string },
+  ): Promise<WorkbenchCommandResult> {
+    if (patch.bind) {
+      const bindAccess = await this.checkBindAccess(patch.bind)
+      if (!bindAccess.ok) {
+        return { ok: false, applied: 'persisted_only', error: bindAccess.error }
+      }
+    }
     const scope = this.resolveScope()
     const updated = await this.store.updateAsync(id, patch, {
       workspaceId: scope.workspaceId,
       accountId: scope.accountId,
     })
-    this.notifyCommand({ action: 'update_workbench', workbench: updated }, { workbenchId: updated.id, mode: 'independent' })
+    this.notifyCommand(
+      { action: 'update_workbench', workbench: updated },
+      { workbenchId: updated.id, mode: 'independent', originClientId: opts?.originClientId },
+    )
     const layout = buildWorkbenchLayoutView({
       workbenchId: updated.id,
       mode: 'independent',
@@ -1112,7 +1303,7 @@ export class WorkbenchService extends Service {
   }
 
   /** Delete a custom workbench, persist removal, and notify connected clients. */
-  async deleteWorkbench(id: string): Promise<WorkbenchCommandResult> {
+  async deleteWorkbench(id: string, opts?: { originClientId?: string }): Promise<WorkbenchCommandResult> {
     const scope = this.resolveScope()
     await this.store.removeAsync(id, {
       workspaceId: scope.workspaceId,
@@ -1125,7 +1316,7 @@ export class WorkbenchService extends Service {
     const fallbackId = remaining[0]?.id ?? DEFAULT_WORKBENCH_ID
     this.notifyCommand(
       { action: 'delete_workbench', workbenchId: id, fallbackWorkbenchId: fallbackId },
-      { workbenchId: fallbackId, mode: 'independent' },
+      { workbenchId: fallbackId, mode: 'independent', originClientId: opts?.originClientId },
     )
     const hasLive = Boolean(this.getLiveState({}, { workspaceId: scope.rawWorkspaceId || scope.workspaceId, accountId: scope.accountId }))
     return {

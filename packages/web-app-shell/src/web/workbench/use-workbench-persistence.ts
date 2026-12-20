@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useStore } from 'zustand'
 import type { SessionViewService, WorkbenchContentRoute } from '@biu/web-session-view'
 import { mergeInspectorBind, type SessionInspectorBind } from '@biu/types/session'
-import { emitAppEvent } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvents } from '@biu/web-client/app-events'
 import {
   isInspectorPaneAbandoned,
   restoreInspectorDbPaths,
@@ -26,6 +26,7 @@ import {
 } from '../workbench-split-tree.ts'
 import {
   getCustomWorkbenchBind,
+  isSuppressingRemoteBindSync,
   orderOpenedTabsWithPinned,
   saveCustomWorkbenchBind,
   setWorkbenchMode,
@@ -183,6 +184,9 @@ export function useWorkbenchPersistence({
 
   useEffect(() => {
     void syncWorkbenchesFromServer()
+    return onAppEvents(['biu:workspace-switch', 'biu:account-token'], () => {
+      void syncWorkbenchesFromServer()
+    })
   }, [])
 
   useLayoutEffect(() => {
@@ -410,7 +414,9 @@ export function useWorkbenchPersistence({
   useEffect(() => {
     return subscribeInspectorDbPath(() => {
       setDbPathRev((n) => n + 1)
-      pushInspector({ dbPaths: snapshotInspectorDbPaths() })
+      if (!isSuppressingRemoteBindSync()) {
+        pushInspector({ dbPaths: snapshotInspectorDbPaths() })
+      }
     })
   }, [pushInspector])
 

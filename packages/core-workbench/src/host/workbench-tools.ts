@@ -316,7 +316,7 @@ export function registerWorkbenchTools(ctx: Context, service: WorkbenchService) 
           if (args.layout !== undefined && !layout) {
             throw new Error('create_workbench layout is invalid')
           }
-          return service.createWorkbench({
+          const res = await service.createWorkbench({
             name,
             ...(isWorkbenchKind(args.kind) ? { kind: args.kind } : {}),
             ...(asOptionalString(args.icon) ? { icon: asOptionalString(args.icon) } : {}),
@@ -325,6 +325,8 @@ export function registerWorkbenchTools(ctx: Context, service: WorkbenchService) 
             ...(layout ? { layout } : {}),
             ...(typeof args.switchTo === 'boolean' ? { switchTo: args.switchTo } : {}),
           })
+          if (!res.ok) throw new Error(res.error || 'create_workbench failed')
+          return res
         }
 
         case 'switch_workbench': {
@@ -361,7 +363,7 @@ export function registerWorkbenchTools(ctx: Context, service: WorkbenchService) 
 
         case 'update_workbench': {
           if (!workbenchId) throw new Error('update_workbench requires workbenchId')
-          return service.updateWorkbench(workbenchId, {
+          const res = await service.updateWorkbench(workbenchId, {
             ...(asOptionalString(args.name) ? { name: asOptionalString(args.name) } : {}),
             ...(isWorkbenchKind(args.kind) ? { kind: args.kind } : {}),
             ...(args.icon === null || typeof args.icon === 'string' ? { icon: args.icon as string | null } : {}),
@@ -369,6 +371,8 @@ export function registerWorkbenchTools(ctx: Context, service: WorkbenchService) 
               ? { description: args.description as string | null }
               : {}),
           })
+          if (!res.ok) throw new Error(res.error || 'update_workbench failed')
+          return res
         }
 
         case 'delete_workbench': {

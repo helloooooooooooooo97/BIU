@@ -1,5 +1,7 @@
 import { apiFetch } from '@biu/web-client/api-client'
-import { emitAppEvent } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { getActiveWorkspaceScope, registerWorkspaceCache } from '@biu/web-client/cache'
+import { currentStorageWorkspaceId } from '@biu/web-client/client-storage'
 import { stashPendingObservabilityTarget } from '@biu/web-diagnostics/target'
 import { getWorkbenchClientId } from '@biu/web-session-view'
 import type { SessionInspectorBind } from '@biu/types/session'
@@ -32,6 +34,7 @@ import { nextRepeatableTabId, slotTabId } from './inspector-panels.ts'
 import {
   WORKBENCH_CATALOG_TAB_ID,
   WORKBENCH_DIRECTORY_TAB_ID,
+  sameSplitTree,
   type WorkbenchLayoutStore,
 } from './workbench-layout-store.ts'
 import {
@@ -41,11 +44,18 @@ import {
   buildInspectorBindFromDeclarativeLayout,
   getCustomWorkbenchBind,
   getWorkbenchState,
+  hasPendingLocalBindSync,
+  runWithoutRemoteBindSync,
   selectCustomWorkbench,
   setWorkbenchMode,
   syncWorkbenchesFromServer,
 } from './workbench-store.ts'
-import { resolveHydratedWorkbenchLayout } from './workbench/layout-hydration.ts'
+import {
+  resolveHydratedWorkbenchLayout,
+  sameDbPathMap,
+  sameStringList,
+  sameWindowMetaMap,
+} from './workbench/layout-hydration.ts'
 
 export interface WorkbenchExecutorHost {
   getLayoutStore: () => WorkbenchLayoutStore
@@ -66,6 +76,29 @@ export interface ExecuteWorkbenchCommandResult {
 const MAX_QUEUED_COMMANDS = 12
 let activeHost: WorkbenchExecutorHost | null = null
 const queuedCommands: WorkbenchCommand[] = []
+const liveReporterResetters = new Set<() => void>()
+
+function clearWorkspaceTransientState(): void {
+  queuedCommands.length = 0
+  for (const reset of liveReporterResetters) {
+    try {
+      reset()
+    } catch {
+      /* isolate resetter errors */
+    }
+  }
+}
+
+registerWorkspaceCache('workbench-command-executor', clearWorkspaceTransientState)
+onAppEvent('biu:workspace-switch', clearWorkspaceTransientState)
+
+function isCommandForCurrentWorkspace(cmd: WorkbenchCommand): boolean {
+  const activeWs = getActiveWorkspaceScope().trim() || currentStorageWorkspaceId().trim()
+  if (!activeWs) return true
+  const cmdWs = String(cmd.workspaceId ?? '').trim()
+  if (!cmdWs) return true
+  return cmdWs === activeWs
+}
 
 function isValidWorkbenchCommand(raw: unknown): raw is WorkbenchCommand {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
@@ -132,7 +165,7 @@ export function buildCurrentWorkbenchLiveSummary(host: WorkbenchExecutorHost): {
   }
 }
 
-function resolveLeafIdByRef(layoutStore: WorkbenchLayoutStore, ref?: string): string {
+function resolveLeafIdByRef(layoutStore: WorkbenchLayoutStore, ref?: string): string | null {
   const state = layoutStore.getState()
   const tree = state.splitTree
   const trimmed = ref?.trim()
@@ -146,8 +179,9 @@ function resolveLeafIdByRef(layoutStore: WorkbenchLayoutStore, ref?: string): st
     for (const [leafId, hint] of Object.entries(hints)) {
       if (hint.toLowerCase() === lower) return leafId
     }
+    return null
   }
-  return state.focusedLeafId || listLeaves(tree)[0]!.id
+  return state.focusedLeafId || listLeaves(tree)[0]?.id || null
 }
 
 function findExistingWindowForTarget(
@@ -204,7 +238,6 @@ function openTerminalViaEvent(
       ...(launcher ? { cliId: launcher } : {}),
       ...(target.agentId ? { agentId: target.agentId } : {}),
       ...(target.cwd ? { cwd: target.cwd } : {}),
-      ...(target.command ? { initialCommand: target.command } : {}),
       ...(target.terminalId ? { terminalId: target.terminalId } : {}),
       reuseExisting: opts.reuseExisting,
       ...(split ? { split } : {}),
@@ -272,13 +305,31 @@ function hydrateLayoutStoreForIndependentWorkbench(
   explicitBind?: SessionInspectorBind,
 ): void {
   const bind = explicitBind ?? getCustomWorkbenchBind(workbenchId)
-  restoreInspectorDbPaths({ ...(bind?.dbPaths ?? {}) })
+  const nextDbPaths = bind?.dbPaths ?? {}
+  const dbPathsChanged = !sameDbPathMap(nextDbPaths, snapshotInspectorDbPaths())
   const hydrated = resolveHydratedWorkbenchLayout(bind, `independent:${workbenchId || DEFAULT_CUSTOM_WORKBENCH_ID}`)
-  layoutStore.getState().commitTree(hydrated.tree, hydrated.focusedLeafId, {
-    pinned: hydrated.pinned,
-    windowMeta: hydrated.windowMeta,
-    emitOpened: true,
-    persist: false,
+  const curState = layoutStore.getState()
+  const curOpened = allOpenedTabs(curState.splitTree)
+  if (
+    !dbPathsChanged &&
+    sameSplitTree(curState.splitTree, hydrated.tree) &&
+    curState.focusedLeafId === hydrated.focusedLeafId &&
+    sameStringList(curOpened, hydrated.opened) &&
+    sameStringList(curState.pinned, hydrated.pinned) &&
+    sameWindowMetaMap(curState.windowMeta, hydrated.windowMeta)
+  ) {
+    return
+  }
+  runWithoutRemoteBindSync(() => {
+    if (dbPathsChanged) {
+      restoreInspectorDbPaths({ ...nextDbPaths })
+    }
+    layoutStore.getState().commitTree(hydrated.tree, hydrated.focusedLeafId, {
+      pinned: hydrated.pinned,
+      windowMeta: hydrated.windowMeta,
+      emitOpened: true,
+      persist: false,
+    })
   })
 }
 
@@ -293,7 +344,21 @@ export async function executeWorkbenchCommand(
     skipAck?: boolean
   },
 ): Promise<ExecuteWorkbenchCommandResult> {
+  if (!isCommandForCurrentWorkspace(cmd)) {
+    return { ignored: true }
+  }
+
   const myClientId = getWorkbenchClientId()
+  if (cmd.originClientId && cmd.originClientId === myClientId) {
+    if (
+      cmd.op.action === 'update_workbench' ||
+      (cmd.requiresAck === false &&
+        (cmd.op.action === 'create_workbench' || cmd.op.action === 'delete_workbench'))
+    ) {
+      return { ignored: true }
+    }
+  }
+
   const isTarget = !cmd.targetClientId || cmd.targetClientId === myClientId
 
   if (!isTarget) {
@@ -302,7 +367,17 @@ export async function executeWorkbenchCommand(
       if (cmd.op.action === 'create_workbench') {
         applyRemoteWorkbenchUpsert(cmd.op.workbench, { switchTo: false })
       } else if (cmd.op.action === 'update_workbench') {
-        applyRemoteWorkbenchUpsert(cmd.op.workbench, { switchTo: false })
+        const upserted = applyRemoteWorkbenchUpsert(cmd.op.workbench, { switchTo: false })
+        const curWb = getWorkbenchState()
+        if (
+          upserted &&
+          curWb.mode === 'independent' &&
+          curWb.activeWorkbenchId === upserted.id &&
+          cmd.op.workbench.bind &&
+          !hasPendingLocalBindSync(upserted.id)
+        ) {
+          hydrateLayoutStoreForIndependentWorkbench(host.getLayoutStore(), upserted.id, upserted.bind)
+        }
       } else if (cmd.op.action === 'delete_workbench') {
         applyRemoteWorkbenchDelete(cmd.op.workbenchId, cmd.op.fallbackWorkbenchId)
       } else if (cmd.op.action === 'sync_workbenches') {
@@ -361,8 +436,18 @@ export async function executeWorkbenchCommand(
         const reuseExisting = op.reuseExisting !== false
         const pin = op.pin === true
         const ratio = op.ratio
-        const sourceLeafId = resolveLeafIdByRef(layoutStore, op.relativeTo)
-        const sourceLeaf = findLeaf(layoutStore.getState().splitTree, sourceLeafId)
+        const curState = layoutStore.getState()
+        const sourceLeafId =
+          resolveLeafIdByRef(layoutStore, op.relativeTo) ??
+          curState.focusedLeafId ??
+          listLeaves(curState.splitTree)[0]!.id
+        const sourceLeaf = findLeaf(curState.splitTree, sourceLeafId)
+
+        if (op.target.kind === 'terminal' && typeof op.target.command === 'string' && op.target.command.trim().length > 0) {
+          ok = false
+          error = 'Arbitrary terminal command execution via workbench is forbidden.'
+          break
+        }
 
         if (reuseExisting) {
           const existingId = findExistingWindowForTarget(layoutStore, op.target)
@@ -567,7 +652,7 @@ export async function executeWorkbenchCommand(
           resultPaneId = owner.id
         } else if (op.paneId) {
           const targetLeafId = resolveLeafIdByRef(layoutStore, op.paneId)
-          const leaf = findLeaf(state.splitTree, targetLeafId)
+          const leaf = targetLeafId ? findLeaf(state.splitTree, targetLeafId) : null
           if (!leaf) {
             ok = false
             error = `Pane "${op.paneId}" not found.`
@@ -586,12 +671,18 @@ export async function executeWorkbenchCommand(
       case 'close': {
         const state = layoutStore.getState()
         if (op.closeOthers) {
-          const keepId =
-            op.windowId ||
-            (op.paneId
-              ? findLeaf(state.splitTree, resolveLeafIdByRef(layoutStore, op.paneId))?.activeTab
-              : findLeaf(state.splitTree, state.focusedLeafId)?.activeTab) ||
-            ''
+          let keepId = op.windowId || ''
+          if (!keepId && op.paneId) {
+            const targetLeafId = resolveLeafIdByRef(layoutStore, op.paneId)
+            if (!targetLeafId) {
+              ok = false
+              error = `Pane "${op.paneId}" not found.`
+              break
+            }
+            keepId = findLeaf(state.splitTree, targetLeafId)?.activeTab || ''
+          } else if (!keepId) {
+            keepId = findLeaf(state.splitTree, state.focusedLeafId)?.activeTab || ''
+          }
           const owner = keepId ? findLeafByTab(state.splitTree, keepId) : null
           if (!owner || !keepId) {
             ok = false
@@ -619,7 +710,7 @@ export async function executeWorkbenchCommand(
           resultWindowId = res?.snapshot.activeTab || undefined
         } else if (op.paneId) {
           const leafId = resolveLeafIdByRef(layoutStore, op.paneId)
-          if (!findLeaf(state.splitTree, leafId)) {
+          if (!leafId || !findLeaf(state.splitTree, leafId)) {
             ok = false
             error = `Pane "${op.paneId}" not found.`
             break
@@ -650,9 +741,18 @@ export async function executeWorkbenchCommand(
       }
 
       case 'move': {
-        const targetPaneId = op.targetPaneId
-          ? resolveLeafIdByRef(layoutStore, op.targetPaneId)
-          : layoutStore.getState().focusedLeafId
+        let targetPaneId: string
+        if (op.targetPaneId) {
+          const resolved = resolveLeafIdByRef(layoutStore, op.targetPaneId)
+          if (!resolved) {
+            ok = false
+            error = `Pane "${op.targetPaneId}" not found.`
+            break
+          }
+          targetPaneId = resolved
+        } else {
+          targetPaneId = layoutStore.getState().focusedLeafId
+        }
         const snap = layoutStore
           .getState()
           .moveTabWithPlacement(op.windowId, op.placement, targetPaneId, { ratio: op.ratio })
@@ -680,7 +780,16 @@ export async function executeWorkbenchCommand(
       }
 
       case 'resize': {
-        const paneId = op.paneId ? resolveLeafIdByRef(layoutStore, op.paneId) : undefined
+        let paneId: string | undefined
+        if (op.paneId) {
+          const resolved = resolveLeafIdByRef(layoutStore, op.paneId)
+          if (!resolved) {
+            ok = false
+            error = `Pane "${op.paneId}" not found.`
+            break
+          }
+          paneId = resolved
+        }
         const snap = layoutStore.getState().resizeBranch({ branchId: op.branchId, paneId }, op.ratio)
         if (!snap) {
           ok = false
@@ -809,6 +918,16 @@ export async function executeWorkbenchCommand(
         if (!upserted) {
           ok = false
           error = 'Invalid workbench payload.'
+          break
+        }
+        const curWb = getWorkbenchState()
+        if (
+          curWb.mode === 'independent' &&
+          curWb.activeWorkbenchId === upserted.id &&
+          op.workbench.bind &&
+          !hasPendingLocalBindSync(upserted.id)
+        ) {
+          hydrateLayoutStoreForIndependentWorkbench(layoutStore, upserted.id, upserted.bind)
         }
         break
       }
@@ -867,7 +986,7 @@ export async function executeWorkbenchCommand(
     ...(bind ? { bind } : {}),
   }
 
-  if (!opts?.skipAck) {
+  if (!opts?.skipAck && cmd.requiresAck !== false) {
     await sendCommandAck(ack, opts?.sendAck)
   }
 
@@ -877,6 +996,7 @@ export async function executeWorkbenchCommand(
 /** 供 `SnapshotService` 在收到 WS `type === 'workbench'` 消息时直接转发。 */
 export function handleIncomingWorkbenchWsMessage(payload: unknown): void {
   if (!isValidWorkbenchCommand(payload)) return
+  if (!isCommandForCurrentWorkspace(payload)) return
   if (!activeHost) {
     if (queuedCommands.length < MAX_QUEUED_COMMANDS) {
       queuedCommands.push(payload)
@@ -892,7 +1012,9 @@ export function registerWorkbenchExecutorHost(host: WorkbenchExecutorHost): () =
   if (queuedCommands.length > 0) {
     const pending = queuedCommands.splice(0, queuedCommands.length)
     for (const cmd of pending) {
-      void executeWorkbenchCommand(host, cmd)
+      if (isCommandForCurrentWorkspace(cmd)) {
+        void executeWorkbenchCommand(host, cmd)
+      }
     }
   }
   return () => {
@@ -904,7 +1026,7 @@ export function registerWorkbenchExecutorHost(host: WorkbenchExecutorHost): () =
 
 export function resetWorkbenchExecutorForTests(): void {
   activeHost = null
-  queuedCommands.length = 0
+  clearWorkspaceTransientState()
 }
 
 /**
@@ -919,6 +1041,15 @@ export function createWorkbenchLiveStateReporter(opts?: {
   let timer: ReturnType<typeof setTimeout> | null = null
   let lastDigest = ''
   let disposed = false
+
+  const resetDigest = () => {
+    lastDigest = ''
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+  liveReporterResetters.add(resetDigest)
 
   const flush = async (host: WorkbenchExecutorHost) => {
     if (disposed) return
@@ -976,8 +1107,10 @@ export function createWorkbenchLiveStateReporter(opts?: {
       }
       return flush(host)
     },
+    resetDigest,
     dispose() {
       disposed = true
+      liveReporterResetters.delete(resetDigest)
       if (timer !== null) {
         clearTimeout(timer)
         timer = null

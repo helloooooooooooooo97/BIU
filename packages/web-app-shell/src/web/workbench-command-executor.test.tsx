@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { onAppEvent } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { setActiveWorkspaceScope } from '@biu/web-client/cache'
 import { flushDeferredStorageWrites } from '@biu/web-client/client-storage'
 import { resetWorkbenchClientIdForTests } from '@biu/web-session-view'
 import type { WorkbenchAckPayload, WorkbenchCommand, WorkbenchLiveStatePayload } from '@biu/types/workbench'
@@ -10,6 +11,8 @@ import {
   buildCurrentWorkbenchLayoutView,
   createWorkbenchLiveStateReporter,
   executeWorkbenchCommand,
+  handleIncomingWorkbenchWsMessage,
+  registerWorkbenchExecutorHost,
   resetWorkbenchExecutorForTests,
   type WorkbenchExecutorHost,
 } from './workbench-command-executor.ts'
@@ -20,10 +23,13 @@ import {
 import { createSingleLeaf, listLeaves, ROOT_LEAF_ID } from './workbench-split-tree.ts'
 import {
   DEFAULT_CUSTOM_WORKBENCH_ID,
+  applyRemoteWorkbenchUpsert,
   createCustomWorkbench,
   getWorkbenchState,
   resetWorkbenchStoreForTests,
+  selectCustomWorkbench,
   setWorkbenchMode,
+  syncWorkbenchesFromServer,
 } from './workbench-store.ts'
 
 function createTestHost(opts?: {
@@ -127,6 +133,7 @@ describe('workbench-command-executor', () => {
 
   afterEach(() => {
     while (cleanups.length) cleanups.pop()?.()
+    setActiveWorkspaceScope('')
     flushDeferredStorageWrites()
     window.localStorage.clear()
     resetWorkbenchStoreForTests()
@@ -641,5 +648,305 @@ describe('workbench-command-executor', () => {
     )
     expect(res2.ack?.ok).toBe(true)
     expect(getWorkbenchState().mode).toBe('follow')
+  })
+
+  it('prevents N-tab ACK storm when requiresAck:false, skips originClientId echo, and hydrates active independent workbench from non-origin update_workbench without ping-pong', async () => {
+    const fixture = createTestHost({
+      initialOpened: ['database:/pages::old-doc'],
+      initialActive: 'database:/pages::old-doc',
+    })
+    fixture.dbPaths['database:/pages::old-doc'] = '/database/pages/record/old-doc'
+    cleanups.push(fixture.cleanup)
+
+    let persistCommits = 0
+    fixture.store.getState().setCommitListener((_snap, meta) => {
+      if (meta.persist) persistCommits += 1
+    })
+
+    const wb = createCustomWorkbench({ name: 'Shared Bench', kind: 'general', switchTo: true })
+    selectCustomWorkbench(wb.id)
+    expect(getWorkbenchState().mode).toBe('independent')
+    expect(getWorkbenchState().activeWorkbenchId).toBe(wb.id)
+
+    const acks: WorkbenchAckPayload[] = []
+    const sendAck = async (ack: WorkbenchAckPayload) => {
+      acks.push(ack)
+    }
+
+    // 1. Echo from own originClientId is ignored (no hydration, no ACK)
+    const echoRes = await executeWorkbenchCommand(
+      fixture.host,
+      makeCmd(
+        {
+          action: 'update_workbench',
+          workbench: {
+            id: wb.id,
+            workspaceId: 'ws-1',
+            name: 'Echoed Name',
+            kind: 'general',
+            revision: 2,
+            bind: {
+              tab: 'database:/pages::echo-doc',
+              opened: ['database:/pages::echo-doc'],
+              dbPaths: { 'database:/pages::echo-doc': '/database/pages/record/echo-doc' },
+            },
+            createdAt: wb.createdAt,
+            updatedAt: Date.now() + 100,
+          },
+        },
+        {
+          targetClientId: undefined,
+          originClientId: 'web-client-primary',
+          requiresAck: false,
+        },
+      ),
+      { sendAck },
+    )
+    expect(echoRes.ignored).toBe(true)
+    expect(acks).toHaveLength(0)
+    expect(fixture.store.getState().splitTree).toBeTruthy()
+    expect(listLeaves(fixture.store.getState().splitTree)[0]?.opened).toEqual(['database:/pages::old-doc'])
+
+    // 2. Non-origin update_workbench with requiresAck:false hydrates layoutStore cleanly without persist ping-pong or ACK
+    const remoteRes = await executeWorkbenchCommand(
+      fixture.host,
+      makeCmd(
+        {
+          action: 'update_workbench',
+          workbench: {
+            id: wb.id,
+            workspaceId: 'ws-1',
+            name: 'Updated By Tab B',
+            kind: 'general',
+            revision: 3,
+            bind: {
+              tab: 'database:/pages::remote-doc',
+              opened: ['database:/pages::remote-doc'],
+              dbPaths: { 'database:/pages::remote-doc': '/database/pages/record/remote-doc' },
+            },
+            createdAt: wb.createdAt,
+            updatedAt: Date.now() + 200,
+          },
+        },
+        {
+          targetClientId: undefined,
+          originClientId: 'web-client-tab-B',
+          requiresAck: false,
+        },
+      ),
+      { sendAck },
+    )
+    expect(remoteRes.ack?.ok).toBe(true)
+    expect(acks).toHaveLength(0) // NO ACK storm!
+    expect(persistCommits).toBe(0) // NO persist ping-pong!
+    expect(listLeaves(fixture.store.getState().splitTree)[0]?.opened).toEqual(['database:/pages::remote-doc'])
+    expect(fixture.dbPaths['database:/pages::remote-doc']).toBe('/database/pages/record/remote-doc')
+    expect(getWorkbenchState().workbenches.find((w) => w.id === wb.id)?.name).toBe('Updated By Tab B')
+  })
+
+  it('rejects unknown/stale paneId on close, closeOthers, focus, move, and resize without harming the active pane', async () => {
+    const fixture = createTestHost({
+      initialOpened: ['database:/pages::p1', 'database:/tasks::t1'],
+      initialActive: 'database:/pages::p1',
+    })
+    cleanups.push(fixture.cleanup)
+
+    const staleClose = await executeWorkbenchCommand(
+      fixture.host,
+      makeCmd({ action: 'close', paneId: 'stale-leaf-999' }),
+      { skipAck: true },
+    )
+    expect(staleClose.ack?.ok).toBe(false)
+    expect(staleClose.ack?.error).toContain('stale-leaf-999')
+    expect(fixture.closedLog).toHaveLength(0)
+    expect(listLeaves(fixture.store.getState().splitTree)[0]?.opened).toEqual([
+      'database:/pages::p1',
+      'database:/tasks::t1',
+    ])
+
+    const staleCloseOthers = await executeWorkbenchCommand(
+      fixture.host,
+      makeCmd({ action: 'close', paneId: 'stale-leaf-999', closeOthers: true }),
+      { skipAck: true },
+    )
+    expect(staleCloseOthers.ack?.ok).toBe(false)
+    expect(listLeaves(fixture.store.getState().splitTree)[0]?.opened).toHaveLength(2)
+
+    const staleFocus = await executeWorkbenchCommand(
+      fixture.host,
+      makeCmd({ action: 'focus', paneId: 'stale-leaf-999' }),
+      { skipAck: true },
+    )
+    expect(staleFocus.ack?.ok).toBe(false)
+
+    const staleMove = await executeWorkbenchCommand(
+      fixture.host,
+      makeCmd({
+        action: 'move',
+        windowId: 'database:/tasks::t1',
+        placement: 'right',
+        targetPaneId: 'stale-leaf-999',
+      }),
+      { skipAck: true },
+    )
+    expect(staleMove.ack?.ok).toBe(false)
+    expect(listLeaves(fixture.store.getState().splitTree)).toHaveLength(1)
+
+    const staleResize = await executeWorkbenchCommand(
+      fixture.host,
+      makeCmd({ action: 'resize', paneId: 'stale-leaf-999', ratio: 0.4 }),
+      { skipAck: true },
+    )
+    expect(staleResize.ack?.ok).toBe(false)
+
+    // Defense in depth: terminal command injection is also refused on the Web executor side
+    const evilTerm = await executeWorkbenchCommand(
+      fixture.host,
+      makeCmd({ action: 'open', target: { kind: 'terminal', command: 'echo pwn' } }),
+      { skipAck: true },
+    )
+    expect(evilTerm.ack?.ok).toBe(false)
+    expect(evilTerm.ack?.error).toMatch(/forbidden/i)
+  })
+
+  it('drops cross-workspace WS commands and clears queuedCommands + reporter digest on workspace switch', async () => {
+    vi.useFakeTimers()
+    const fixture = createTestHost()
+    cleanups.push(fixture.cleanup)
+
+    setActiveWorkspaceScope('ws-A')
+
+    // 1. Cross-workspace command is ignored directly
+    const wrongWs = await executeWorkbenchCommand(
+      fixture.host,
+      makeCmd({ action: 'open', target: { kind: 'directory' } }, { workspaceId: 'ws-B' }),
+      { skipAck: true },
+    )
+    expect(wrongWs.ignored).toBe(true)
+
+    // 2. Queued commands from ws-A are dropped when switching to ws-B before host mounts
+    handleIncomingWorkbenchWsMessage(
+      makeCmd({ action: 'open', target: { kind: 'directory' } }, { workspaceId: 'ws-A', requiresAck: false }),
+    )
+    setActiveWorkspaceScope('ws-B')
+    const unregister = registerWorkbenchExecutorHost(fixture.host)
+    cleanups.push(unregister)
+    await Promise.resolve()
+    expect(listLeaves(fixture.store.getState().splitTree)[0]?.opened).toEqual(['database:/pages::p1'])
+
+    // 3. Live-state reporter resets lastDigest on workspace switch so identical layout re-reports to the new workspace
+    const sent: WorkbenchLiveStatePayload[] = []
+    const reporter = createWorkbenchLiveStateReporter({
+      debounceMs: 100,
+      transport: async (payload) => {
+        sent.push(payload)
+      },
+    })
+    cleanups.push(() => reporter.dispose())
+
+    reporter.schedule(fixture.host)
+    await vi.advanceTimersByTimeAsync(150)
+    expect(sent).toHaveLength(1)
+
+    // Without workspace switch, identical layout is deduplicated
+    reporter.schedule(fixture.host)
+    await vi.advanceTimersByTimeAsync(150)
+    expect(sent).toHaveLength(1)
+
+    // After workspace switch, digest is cleared so the layout reports to the new workspace
+    emitAppEvent('biu:workspace-switch', { workspaceId: 'ws-C' })
+    reporter.schedule(fixture.host)
+    await vi.advanceTimersByTimeAsync(150)
+    expect(sent).toHaveLength(2)
+  })
+
+  it('prevents zombie workbench resurrection via persisted migration marker and avoids clock-skew loss via revision', async () => {
+    const origFetch = globalThis.fetch
+    cleanups.push(() => {
+      globalThis.fetch = origFetch
+    })
+
+    // Seed initial server with default + wb-temp
+    let serverWorkbenches: Array<Record<string, unknown>> = [
+      { id: 'default', name: '主页', kind: 'general', revision: 1, createdAt: 1000, updatedAt: 1000, bind: {} },
+      { id: 'wb-temp', name: '临时台', kind: 'custom', revision: 1, createdAt: 1500, updatedAt: 1500, bind: {} },
+    ]
+    const postCalls: Array<Record<string, unknown>> = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      if (url.includes('/api/workbenches') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify({ workbenches: serverWorkbenches }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/api/workbenches') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body || '{}')) as Record<string, unknown>
+        postCalls.push(body)
+        return new Response(JSON.stringify({ workbench: { ...body, revision: 1, createdAt: 2000, updatedAt: 2000 } }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }) as typeof fetch
+
+    // First sync writes persisted legacyMigrated marker and caches wb-temp in localStorage
+    const first = await syncWorkbenchesFromServer()
+    expect(first.some((w) => w.id === 'wb-temp')).toBe(true)
+    flushDeferredStorageWrites()
+
+    // Another tab deletes wb-temp on the server
+    serverWorkbenches = serverWorkbenches.filter((w) => w.id !== 'wb-temp')
+
+    // Simulate reload / workspace switch reset (in-memory state cleared, localStorage still has stale wb-temp + persisted marker)
+    resetWorkbenchStoreForTests()
+    expect(getWorkbenchState().workbenches.some((w) => w.id === 'wb-temp')).toBe(true)
+
+    const second = await syncWorkbenchesFromServer()
+    // wb-temp MUST NOT be re-POSTed / resurrected!
+    expect(postCalls).toHaveLength(0)
+    expect(second.some((w) => w.id === 'wb-temp')).toBe(false)
+
+    // Clock-skew immunity: even if local updatedAt is 60s ahead of server clock, remote update with higher revision applies!
+    const skewedLocal = applyRemoteWorkbenchUpsert({
+      id: 'wb-skew',
+      workspaceId: 'ws-1',
+      name: 'Skew Bench',
+      kind: 'general',
+      revision: 2,
+      bind: { tab: 'catalog', opened: ['catalog'] },
+      createdAt: 1000,
+      updatedAt: Date.now() + 60_000,
+    })
+    expect(skewedLocal?.revision).toBe(2)
+
+    // Newer server revision (3) with EARLIER wall-clock timestamp MUST NOT be dropped
+    const applied = applyRemoteWorkbenchUpsert({
+      id: 'wb-skew',
+      workspaceId: 'ws-1',
+      name: 'Skew Bench Updated',
+      kind: 'general',
+      revision: 3,
+      bind: { tab: 'directory', opened: ['directory'] },
+      createdAt: 1000,
+      updatedAt: 5000,
+    })
+    expect(applied?.name).toBe('Skew Bench Updated')
+    expect(applied?.bind?.opened).toEqual(['directory'])
+
+    // Stale out-of-order revision (2 < 3) IS dropped
+    const stale = applyRemoteWorkbenchUpsert({
+      id: 'wb-skew',
+      workspaceId: 'ws-1',
+      name: 'Stale Name',
+      kind: 'general',
+      revision: 2,
+      bind: { tab: 'catalog', opened: ['catalog'] },
+      createdAt: 1000,
+      updatedAt: Date.now() + 120_000,
+    })
+    expect(stale?.name).toBe('Skew Bench Updated')
+    expect(stale?.revision).toBe(3)
   })
 })

@@ -121,6 +121,10 @@ function normalizeDefinition(raw: unknown, fallbackWorkspaceId: string): Workben
   const preferredWindowKinds = normalizePreferredKinds(rec.preferredWindowKinds)
   const bind =
     normalizeInspectorBind(rec.bind) ?? buildBindFromDeclarativeLayout(preset.defaultLayout)
+  const revision =
+    typeof rec.revision === 'number' && Number.isInteger(rec.revision) && rec.revision >= 1
+      ? rec.revision
+      : 1
   const createdAt =
     typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt) && rec.createdAt > 0
       ? rec.createdAt
@@ -140,6 +144,7 @@ function normalizeDefinition(raw: unknown, fallbackWorkspaceId: string): Workben
     ...(description ? { description } : {}),
     ...(preferredWindowKinds ? { preferredWindowKinds } : {}),
     bind,
+    revision,
     createdAt,
     updatedAt,
   }
@@ -156,6 +161,7 @@ export function buildDefaultWorkbench(workspaceId: string, now = Date.now()): Wo
     description: preset.descriptionZh,
     preferredWindowKinds: [...preset.preferredWindowKinds],
     bind: buildBindFromDeclarativeLayout(preset.defaultLayout),
+    revision: 1,
     createdAt: now,
     updatedAt: now,
   }
@@ -163,7 +169,6 @@ export function buildDefaultWorkbench(workspaceId: string, now = Date.now()): Wo
 
 function isVisibleToAccount(wb: WorkbenchDefinition, accountId: string): boolean {
   if (!wb.ownerAccountId) return true
-  if (!accountId) return true
   return wb.ownerAccountId === accountId
 }
 
@@ -414,6 +419,7 @@ export class WorkbenchesStore {
       ...(description ? { description } : {}),
       preferredWindowKinds,
       bind,
+      revision: 1,
       createdAt: now,
       updatedAt: now,
     }
@@ -462,6 +468,7 @@ export class WorkbenchesStore {
         next.bind = mergeInspectorBind(current.bind, patch.bind) ?? current.bind
       }
     }
+    next.revision = (typeof current.revision === 'number' && Number.isInteger(current.revision) && current.revision >= 1 ? current.revision : 1) + 1
     next.updatedAt = this.nextTs()
     await this.writeOneToStorageAsync(next)
     return next
