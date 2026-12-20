@@ -504,6 +504,43 @@ test('stale agent/status running after worker turn/end does not restore breathin
   assert.equal(view.get().busyAgents['worker-9'], undefined)
 })
 
+test('locallyIdle clears once server confirms busy:false or on socket reconnect so subsequent turns become working', async () => {
+  let workerBusy = false
+  mockFetch({
+    '/api/agents': () => ({
+      sessions: [
+        { id: 'live-1', title: 'live', busy: false, eventCount: 1, updatedAt: 1 },
+        { id: 'worker-9', title: 'w', busy: workerBusy, eventCount: 2, updatedAt: 2 },
+      ],
+    }),
+    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
+  })
+  const ctx = new Context()
+  await ctx.plugin(sessionView)
+  const view = ctx.sessionView as SessionViewService
+  view.ingest('live-1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
+
+  // Turn 1 ends -> worker-9 is locallyIdle
+  view.setAgentStatus('running', 0, 'worker-9')
+  view.ingest('worker-9', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 2 })
+  assert.equal(view.get().busyAgents['worker-9'], undefined)
+
+  // Server confirms worker-9 is not busy -> clears locallyIdle
+  await view.refreshSessions({ refresh: true })
+
+  // Turn 2 starts -> agent/status running and list busy:true are accepted
+  workerBusy = true
+  view.setAgentStatus('running', 0, 'worker-9')
+  assert.equal(view.get().busyAgents['worker-9'], true)
+
+  // Turn 2 ends, then WS disconnects while Turn 3 starts on server -> reconnect clears locallyIdle and recovers busy:true
+  view.ingest('worker-9', { type: 'turn/end', turn: 2, reason: 'complete', seq: 3, ts: 3 })
+  assert.equal(view.get().busyAgents['worker-9'], undefined)
+  view.onSocketReconnect()
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(view.get().busyAgents['worker-9'], true)
+})
+
 test('send clears optimistic breathing immediately when server responds busy:false (e.g. slash command)', async () => {
   mockFetch({
     '/api/agents': () => ({ sessions: [{ id: 's1', title: 'a', busy: false, eventCount: 1, updatedAt: 1 }] }),

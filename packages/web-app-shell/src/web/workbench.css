@@ -571,6 +571,14 @@
   pointer-events: none;
 }
 
+.inspector-split-leaf.is-focused .inspector-tab.is-active {
+  background: color-mix(in srgb, var(--biu-color-emphasis) 16%, transparent);
+}
+
+.inspector-split-leaf.is-focused .inspector-tab.is-active:hover {
+  background: color-mix(in srgb, var(--biu-color-emphasis) 22%, transparent);
+}
+
 .inspector-split-leaf:not(.is-focused) .inspector-tab,
 .inspector-split-leaf:not(.is-focused) .inspector-tab.is-active,
 .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab .fsdb-crumb-btn,

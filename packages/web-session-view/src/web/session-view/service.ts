@@ -470,6 +470,7 @@ export class SessionViewService extends Service {
   }
 
   onSocketReconnect() {
+    this.realtime.clearLocallyIdle()
     this.navigation.onSocketReconnect()
   }
 

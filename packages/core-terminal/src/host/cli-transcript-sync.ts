@@ -1359,6 +1359,34 @@ export class TerminalCliSyncManager {
     return best?.file
   }
 
+  /** Subagent / swarm worker agy sessions always begin with `SYSTEM_MESSAGE` (`source: 'SYSTEM'`), whereas interactive CLI terminals start with `USER_INPUT`. Skip system-originated transcripts so idle terminals never hijack background worker sessions. */
+  private agyFileIsInteractive(file: string): boolean {
+    let fd: number | undefined
+    try {
+      fd = openSync(file, 'r')
+      const buf = Buffer.alloc(64 * 1024)
+      const n = readSync(fd, buf, 0, buf.length, 0)
+      const nl = buf.subarray(0, n).indexOf(0x0a)
+      if (nl < 0) return false
+      const rec = parseJsonLine(buf.subarray(0, nl).toString('utf8'))
+      if (!rec) return false
+      const type = asString(rec.type)
+      const source = asString(rec.source)
+      if (type === 'SYSTEM_MESSAGE' || source === 'SYSTEM') return false
+      return true
+    } catch {
+      return false
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd)
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
   private discoverNewAgyFile(state: SyncState): string | undefined {
     let best: { file: string; mtime: number } | undefined
     for (const brain of this.agyBrainDirs()) {
@@ -1381,6 +1409,7 @@ export class TerminalCliSyncManager {
           continue
         }
         if (mtime < state.startedAt - 2000) continue
+        if (!this.agyFileIsInteractive(file)) continue
         if (!best || mtime < best.mtime) best = { file, mtime }
       }
     }
@@ -1458,9 +1487,10 @@ export class TerminalCliSyncManager {
     fresh: CliSyncSessionEventInput[],
     seen: Set<string>,
     opts: { stop?: boolean; closing?: boolean },
-  ): Promise<CliSyncSessionEventInput[]> {
+  ): Promise<{ events: CliSyncSessionEventInput[]; resumedOpenTurn?: number }> {
     const out: CliSyncSessionEventInput[] = []
     let open = state.openTurn ? { ...state.openTurn } : undefined
+    let resumedOpenTurn: number | undefined
     let lastContentType = state.lastAppendedType
     let cachedTurnInfo: { maxTurn: number; openTurn: number | null } | undefined
 
@@ -1486,6 +1516,52 @@ export class TerminalCliSyncManager {
       return allocateTurn()
     }
 
+    const hasTrailingTurnEnd = (startIndex: number): boolean => {
+      for (let j = startIndex + 1; j < fresh.length; j++) {
+        const next = fresh[j]!
+        if (next.type === 'user/message') return false
+        if (next.type === 'turn/end') return true
+      }
+      return false
+    }
+
+    const shouldOpenTurnForActivity = (ev: CliSyncSessionEventInput, index: number): boolean => {
+      if (ev.type === 'tool/call' || ev.type === 'tool/result' || ev.type === 'assistant/chunk') return true
+      if (ev.type === 'assistant/message') {
+        if (ev.tool_calls && ev.tool_calls.length > 0) return true
+        if (opts.stop || hasTrailingTurnEnd(index)) return false
+        return true
+      }
+      return false
+    }
+
+    const ensureOpenTurn = async (ev: CliSyncSessionEventInput): Promise<void> => {
+      if (open) return
+      const info = await getTurnInfo()
+      if (info.openTurn !== null) {
+        // Session already has an unclosed turn/start (e.g. host restarted or resumed mid-turn):
+        // adopt it without emitting a duplicate turn/start.
+        open = { turn: info.openTurn, step: 0, stepOpen: true, sawToolResultInStep: false }
+        resumedOpenTurn = info.openTurn
+        info.openTurn = null
+        return
+      }
+      const turn = await allocateTurn()
+      const turnStartExt = ev.externalId ? `${ev.externalId}:turn-start` : undefined
+      out.push({
+        type: 'turn/start',
+        turn,
+        ...(turnStartExt ? { externalId: turnStartExt } : {}),
+      })
+      out.push({
+        type: 'step/start',
+        turn,
+        step: 0,
+        ...(ev.externalId ? { externalId: `${ev.externalId}:step-start` } : {}),
+      })
+      open = { turn, step: 0, stepOpen: true, sawToolResultInStep: false }
+    }
+
     const closeOpenTurn = (reason: string, externalId?: string) => {
       if (!open) return
       if (open.stepOpen) {
@@ -1506,7 +1582,8 @@ export class TerminalCliSyncManager {
       lastContentType = 'turn/end'
     }
 
-    for (const ev of fresh) {
+    for (let i = 0; i < fresh.length; i++) {
+      const ev = fresh[i]!
       if (ev.type === 'user/message') {
         const turnStartExt = ev.externalId ? `${ev.externalId}:turn-start` : undefined
         const resumingSameTurn = Boolean(turnStartExt && seen.has(turnStartExt) && open)
@@ -1537,6 +1614,9 @@ export class TerminalCliSyncManager {
       }
 
       if (ev.type === 'assistant/chunk' || ev.type === 'assistant/message' || ev.type === 'tool/call') {
+        if (!open && shouldOpenTurnForActivity(ev, i)) {
+          await ensureOpenTurn(ev)
+        }
         if (open && open.sawToolResultInStep) {
           if (open.stepOpen) {
             out.push({
@@ -1560,6 +1640,9 @@ export class TerminalCliSyncManager {
       }
 
       if (ev.type === 'tool/result') {
+        if (!open && shouldOpenTurnForActivity(ev, i)) {
+          await ensureOpenTurn(ev)
+        }
         out.push(ev)
         if (open) open.sawToolResultInStep = true
         lastContentType = ev.type
@@ -1603,7 +1686,7 @@ export class TerminalCliSyncManager {
     } else if (opts.closing && open) {
       closeOpenTurn('cancelled', `close:${state.remoteSessionId ?? state.terminalSessionId}:${open.turn}:${state.lastSeq ?? 0}`)
     }
-    return out
+    return { events: out, ...(resumedOpenTurn !== undefined ? { resumedOpenTurn } : {}) }
   }
 
   private async syncNow(
@@ -1677,10 +1760,11 @@ export class TerminalCliSyncManager {
     if (toAppend.length > 0 || opts.stop) await this.ensureAgentSeeded(state)
     const fresh = toAppend.filter((ev) => !ev.externalId || !seen.has(ev.externalId))
     const { events: coalesced, mergedExternalIds } = coalesceBatchToolCalls(fresh)
-    const toDeliver = await this.expandWithTurnEnvelope(state, coalesced, seen, opts)
+    const { events: toDeliver, resumedOpenTurn } = await this.expandWithTurnEnvelope(state, coalesced, seen, opts)
 
     // 5. 追加（失败则不提交 cursor，下次重读靠 externalId 去重，openTurn 随真实写入同步推进）
     let synced = 0
+    let resumedActive = false
     for (const ev of toDeliver) {
       if (ev.externalId && seen.has(ev.externalId)) continue
       const res = await this.sink.appendEvent(state.agentId, ev, state.ctx)
@@ -1690,6 +1774,25 @@ export class TerminalCliSyncManager {
         for (const extraId of mergedIds) this.rememberSeen(seen, extraId)
       }
       synced++
+      if (
+        !state.openTurn &&
+        !resumedActive &&
+        resumedOpenTurn !== undefined &&
+        (ev.type === 'assistant/chunk' ||
+          ev.type === 'assistant/message' ||
+          ev.type === 'tool/call' ||
+          ev.type === 'tool/result')
+      ) {
+        resumedActive = true
+        state.openTurn = {
+          turn: resumedOpenTurn,
+          step: 0,
+          stepOpen: true,
+          sawToolResultInStep: ev.type === 'tool/result',
+        }
+        state.turnCounter = Math.max(state.turnCounter ?? 0, resumedOpenTurn)
+        this.emitAgentStatusSafe(state.agentId, 'running', state.ctx, 0)
+      }
       if (ev.type === 'turn/start' && typeof ev.turn === 'number') {
         state.openTurn = { turn: ev.turn, step: 0, stepOpen: false, sawToolResultInStep: false }
         state.turnCounter = Math.max(state.turnCounter ?? 0, ev.turn)
