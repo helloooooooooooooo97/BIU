@@ -14,6 +14,11 @@ const WAIT_PORT = /(?:^|[\s'"])node\b.*(?:^|[\s'"])scripts\/wait-port\.mjs(?:\s|
 const VITE_BIN = /(?:^|[\s/])vite(?:\.js)?(?:\s|$)/
 const CONCURRENTLY = /\bconcurrently\b/
 const NPM_APP = /\bnpm\b.*\b(?:dev|start)(?::[\w-]+)?\b/
+const PTY_DAEMON = /(?:^|[\s'"/\\])pty-daemon(?:\.(?:ts|mjs|js))?(?:['"\s]|$)/
+
+export function isPtyDaemon(command) {
+  return PTY_DAEMON.test(command)
+}
 
 export function isStopSeed(command) {
   return HOST_ENTRY.test(command) || RUN_CLOUD_HOST.test(command) || WAIT_PORT.test(command)
@@ -47,6 +52,22 @@ export function selectStopPids({ processes, listeners, selfPid, repoRoot = '', c
     seen.add(current)
     protectedPids.add(current)
     current = byPid.get(current)?.ppid ?? 0
+  }
+  // Never kill detached biu-pty-daemon or its child PTYs during `make stop` / `make rebuild`.
+  const protectedDown = []
+  for (const proc of processes) {
+    if (isPtyDaemon(proc.command) && !protectedPids.has(proc.pid)) {
+      protectedPids.add(proc.pid)
+      protectedDown.push(proc.pid)
+    }
+  }
+  while (protectedDown.length) {
+    for (const child of children.get(protectedDown.pop()) ?? []) {
+      if (!protectedPids.has(child)) {
+        protectedPids.add(child)
+        protectedDown.push(child)
+      }
+    }
   }
 
   const kill = new Set()

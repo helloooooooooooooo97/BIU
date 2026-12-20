@@ -1,5 +1,6 @@
 export const TERMINAL_TAB_ID = 'terminal' as const
 export const TERMINAL_PANE_PREFIX = 'terminal::' as const
+export const AGENT_TERMINAL_SESSION_PREFIX = 'agent-' as const
 
 export function isTerminalPaneId(paneId: string): boolean {
   return paneId === TERMINAL_TAB_ID || paneId.startsWith(TERMINAL_PANE_PREFIX)
@@ -16,6 +17,28 @@ export function extractTerminalSessionId(paneId: string): string {
     if (rest) return rest
   }
   return paneId.trim() || 'default'
+}
+
+export function buildAgentTerminalSessionId(agentId: string): string {
+  const trimmed = String(agentId ?? '').trim()
+  if (!trimmed) return ''
+  const sanitized = trimmed.replace(/[^a-zA-Z0-9._-]/g, '_')
+  return `${AGENT_TERMINAL_SESSION_PREFIX}${sanitized}`.slice(0, 96)
+}
+
+export function buildAgentTerminalPaneId(agentId: string): string {
+  return buildTerminalPaneId(buildAgentTerminalSessionId(agentId))
+}
+
+export function extractAgentIdFromTerminalPaneId(paneId?: string | null): string | undefined {
+  const raw = String(paneId ?? '').trim()
+  if (!raw) return undefined
+  const sessionId = raw.startsWith(TERMINAL_PANE_PREFIX)
+    ? raw.slice(TERMINAL_PANE_PREFIX.length).trim()
+    : raw
+  if (!sessionId.startsWith(AGENT_TERMINAL_SESSION_PREFIX)) return undefined
+  const agentId = sessionId.slice(AGENT_TERMINAL_SESSION_PREFIX.length).trim()
+  return agentId || undefined
 }
 
 export interface TerminalSessionSummary {

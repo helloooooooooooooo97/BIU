@@ -685,6 +685,7 @@ export const zhCN: Record<string, string> = {
   'workbench.tabs.observabilityDesc': '从前端路由到后端 Span 的全链路追踪与运行时诊断',
   'workbench.tabs.close': '关闭',
   'workbench.tabs.closePane': '关闭此栏',
+  'workbench.tabs.hideTerminalView': '收起终端视图（后台 CLI 继续运行）',
   'workbench.tabs.newTab': '新建标签页',
   'workbench.tabs.newTerminal': '新建终端',
   'workbench.mode.followTitle': '跟随模式（{session} 的工作台）· 切换主代理时同步切换 · 点击切为独立模式',

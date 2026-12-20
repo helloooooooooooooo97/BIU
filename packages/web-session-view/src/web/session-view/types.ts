@@ -44,6 +44,7 @@ export interface SessionNavigationHost extends SessionStateHost {
   load(agentId: string, options?: { view?: ConversationView; wait?: boolean }): Promise<void>
   revalidate(agentId: string, view: ConversationView): Promise<void>
   refreshSessions(opts?: { refresh?: boolean }): Promise<void>
+  refreshApprovals(): Promise<void>
   wantsTrajectory(view?: ConversationView): boolean
   ensureTrajectory(): Promise<void>
   scheduleReviewDwell?(agentId: string): void

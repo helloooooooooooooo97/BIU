@@ -170,6 +170,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
     const targetPinned = pinnedSet.has(targetTabId)
     const targetCaption = getInspectorCaption(targetTabId) ?? getInspectorCaption(slotTabId(targetTabId))
     const targetBoundAgentId = targetCaption?.agentId
+    const isBoundAgentTab = Boolean(targetBoundAgentId) || targetTabId.startsWith('terminal::agent-')
     const targetIdx = orderedLeafIds.indexOf(targetTabId)
     const canCloseOthers = orderedLeafIds.some((id) => id !== targetTabId && !pinnedSet.has(id))
     const canCloseRight = targetIdx >= 0 && orderedLeafIds.slice(targetIdx + 1).some((id) => !pinnedSet.has(id))
@@ -181,12 +182,13 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
       canMoveSplit: leaf.opened.length >= 2,
       isSplit: splitActive,
       isPinned: targetPinned,
-      canRename: !targetPinned && !targetBoundAgentId && isRenameableTab(targetTabId),
+      canRename: !targetPinned && !isBoundAgentTab && isRenameableTab(targetTabId),
       canDuplicate:
-        repeatable ||
-        slotTabId(targetTabId) === WORKBENCH_CATALOG_TAB_ID ||
-        slotTabId(targetTabId) === WORKBENCH_DIRECTORY_TAB_ID ||
-        slotTabId(targetTabId).startsWith('database:'),
+        !isBoundAgentTab &&
+        (repeatable ||
+          slotTabId(targetTabId) === WORKBENCH_CATALOG_TAB_ID ||
+          slotTabId(targetTabId) === WORKBENCH_DIRECTORY_TAB_ID ||
+          slotTabId(targetTabId).startsWith('database:')),
       canCloseTab: !targetPinned && orderedLeafIds.includes(targetTabId),
       canCloseOthers,
       canCloseRight,
@@ -256,6 +258,10 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
         const itemTitle = [itemLabel, itemCaption?.statusSummary, itemCaption?.subtitle].filter(Boolean).join(' · ')
         const boundAgentId = itemCaption?.agentId
         const boundAgentStatus = boundAgentId ? (itemCaption?.agentStatus ?? 'idle') : undefined
+        const isBoundTerminalTab =
+          slotTabId(item.id) === 'terminal' && (Boolean(boundAgentId) || item.id.startsWith('terminal::agent-'))
+        const closeTabTitle = isBoundTerminalTab ? t('workbench.tabs.hideTerminalView') : t('workbench.tabs.close')
+        const closeTabAria = isBoundTerminalTab ? t('workbench.tabs.hideTerminalView') : t('workbench.tabs.closePane')
         const isDragging = draggingTabId === item.id
         const dropPos = dropIndicator?.id === item.id ? dropIndicator.position : null
         const slotClass = `inspector-tab-drag-slot${isPinned ? ' is-pinned' : ''}${isDragging ? ' is-dragging' : ''}${
@@ -393,8 +399,8 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
                 <button
                   type="button"
                   className="inspector-crumb-close"
-                  title={t('workbench.tabs.close')}
-                  aria-label={t('workbench.tabs.closePane')}
+                  title={closeTabTitle}
+                  aria-label={closeTabAria}
                   data-testid={`inspector-tab-close-${item.id}`}
                   onClick={(event) => {
                     event.preventDefault()

@@ -1018,3 +1018,91 @@ test('Workbench bidirectionally binds Agent-bound terminal tabs: clicking tab op
   emitAppEvent('biu:inspector-caption', { id: 'terminal::ta', label: '' })
   emitAppEvent('biu:inspector-caption', { id: 'terminal::tb', label: '' })
 })
+
+test('Agent-bound terminal tabs disable duplicate & split-duplicate (keeping split-move) and show detach tooltip on close button', async () => {
+  setWorkbenchMode('independent')
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  ctx.slots.fill('root', () => null, {
+    children: {
+      'workbench-tabs': { kind: 'list' },
+      'inspector-panels': { kind: 'list' },
+    },
+  })
+  const slotSvc = ctx.get('slots') as SlotsService
+  slotSvc.place(
+    'workbench-tabs',
+    (props: Record<string, unknown>) => (
+      <div data-testid="mock-terminal-pane" data-pane-id={String(props.paneId ?? '')}>
+        Terminal
+      </div>
+    ),
+    {
+      key: 'terminal',
+      props: () => ({ tabId: 'terminal', tabLabel: '终端', repeatable: true, requiresSession: false }),
+    },
+  )
+
+  const { useSessionView, sessionView } = makeFakeSessionView(null)
+  const view = render(
+    <Workbench
+      open
+      width={960}
+      onWidthChange={() => undefined}
+      useSessionView={useSessionView as never}
+      sessionView={sessionView as never}
+      slots={slotSvc}
+      renderSlot={() => null}
+      collections={[]}
+    />,
+  )
+
+  act(() => {
+    emitAppEvent('biu:workbench-tab', { tabId: 'terminal::agent-ag1' })
+    emitAppEvent('biu:workbench-tab', { tabId: 'terminal::plain-1' })
+    emitAppEvent('biu:inspector-caption', {
+      id: 'terminal::agent-ag1',
+      label: 'Agent One',
+      icon: 'acp:agy',
+      agentId: 'ag1',
+      agentStatus: 'working',
+    })
+    emitAppEvent('biu:inspector-caption', {
+      id: 'terminal::plain-1',
+      label: 'Plain Shell',
+      icon: 'terminal',
+      statusDot: 'connected',
+    })
+  })
+
+  await waitFor(() => {
+    expect(view.getByTestId('inspector-tab-close-terminal::agent-ag1')).toBeTruthy()
+    expect(view.getByTestId('inspector-tab-close-terminal::plain-1')).toBeTruthy()
+  })
+
+  // Close button tooltip on bound terminal tab explains background CLI keeps running
+  const boundClose = view.getByTestId('inspector-tab-close-terminal::agent-ag1')
+  expect(boundClose.getAttribute('title')).toBe('收起终端视图（后台 CLI 继续运行）')
+  expect(boundClose.getAttribute('aria-label')).toBe('收起终端视图（后台 CLI 继续运行）')
+
+  const plainClose = view.getByTestId('inspector-tab-close-terminal::plain-1')
+  expect(plainClose.getAttribute('title')).toBe('关闭')
+
+  // Right-click bound terminal tab: duplicate & split-duplicate are disabled/hidden, while split-move stays enabled
+  fireEvent.contextMenu(view.getByTestId('inspector-tab-slot-terminal::agent-ag1'), { clientX: 80, clientY: 20 })
+  await waitFor(() => expect(view.getByTestId('inspector-tab-context-menu')).toBeTruthy())
+  expect(view.queryByTestId('inspector-ctx-duplicate')).toBeNull()
+  expect(view.queryByTestId('inspector-ctx-split-right')).toBeNull()
+  expect(view.queryByTestId('inspector-ctx-split-down')).toBeNull()
+  expect(view.getByTestId('inspector-ctx-move-right')).toBeTruthy()
+  expect(view.getByTestId('inspector-ctx-move-down')).toBeTruthy()
+
+  // Right-click unbound terminal tab: duplicate & split-duplicate remain available
+  fireEvent.contextMenu(view.getByTestId('inspector-tab-slot-terminal::plain-1'), { clientX: 160, clientY: 20 })
+  await waitFor(() => expect(view.getByTestId('inspector-ctx-duplicate')).toBeTruthy())
+  expect(view.getByTestId('inspector-ctx-split-right')).toBeTruthy()
+  expect(view.getByTestId('inspector-ctx-split-down')).toBeTruthy()
+
+  emitAppEvent('biu:inspector-caption', { id: 'terminal::agent-ag1', label: '' })
+  emitAppEvent('biu:inspector-caption', { id: 'terminal::plain-1', label: '' })
+})

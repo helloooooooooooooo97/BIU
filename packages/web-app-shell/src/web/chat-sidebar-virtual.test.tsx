@@ -349,3 +349,75 @@ test('ChatSidebar hides section status pills when all agents are idle', () => {
   )
   assert.equal(view.queryByTestId('sidebar-agent-status-pills'), null)
 })
+
+test('P1 #12: ChatSidebar keeps agentStates and WindowedSessionList memoized when agentStatusSnapshots only updates title or non-attention summary', async () => {
+  window.localStorage.removeItem('biu.sidebar.agents.view')
+  let trackIdReads = false
+  let idReads = 0
+  const watchedSession: SessionListItem = {
+    get id() {
+      if (trackIdReads) idReads += 1
+      return 'ag-work'
+    },
+    title: '运行代理',
+    eventCount: 1,
+    updatedAt: Date.now() - 10_000,
+  }
+  const waitingSession: SessionListItem = {
+    id: 'ag-wait',
+    title: '审批代理',
+    eventCount: 1,
+    updatedAt: Date.now() - 5_000,
+  }
+  const sessions: SessionListItem[] = [watchedSession, waitingSession]
+  setAgentStatuses({
+    'ag-work': { state: 'working', summary: 'Working', title: '运行代理' },
+    'ag-wait': { state: 'waiting', waitingCount: 1, summary: '1 项待确认审批', title: '审批代理' },
+  })
+  const state = {
+    sessions,
+    agentId: 'ag-work',
+    busyAgents: { 'ag-work': true } as Record<string, true>,
+    agentStates: {
+      'ag-work': 'working',
+      'ag-wait': 'waiting',
+    } as Record<string, AgentActivityState>,
+  }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    newSession: async () => 'x',
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+  } as unknown as SessionViewService
+
+  const view = render(
+    <MemoryRouter>
+      <ChatSidebar routeAgentId="ag-work" useSessionView={useSessionView} sessionView={sessionView} />
+    </MemoryRouter>,
+  )
+
+  // Start tracking after initial paint
+  trackIdReads = true
+  idReads = 0
+
+  // Updating title and working-agent summary must NOT rebuild agentStates or re-render WindowedSessionList
+  await act(async () => {
+    setAgentStatuses({
+      'ag-work': { state: 'working', summary: 'Still working step 2', title: '运行代理 (更新)' },
+      'ag-wait': { state: 'waiting', waitingCount: 1, summary: '1 项待确认审批', title: '审批代理 (更新)' },
+    })
+  })
+  assert.equal(idReads, 0, 'WindowedSessionList and status memos must stay memoized on title/working-summary updates')
+
+  // Updating waiting-agent summary SHOULD update the waiting hint tooltip while still leaving agentStates untouched
+  await act(async () => {
+    setAgentStatuses({
+      'ag-work': { state: 'working', summary: 'Still working step 2', title: '运行代理 (更新)' },
+      'ag-wait': { state: 'waiting', waitingCount: 2, summary: '2 项待确认审批', title: '审批代理 (更新)' },
+    })
+  })
+  const waitHint = view.container.querySelector('[data-biu-id="ag-wait"] [data-testid="sidebar-session-status-hint"]')
+  assert.equal(waitHint?.getAttribute('title'), '2 项待确认审批')
+})

@@ -836,6 +836,7 @@ describe('TerminalDock lifecycle', () => {
     expect(t.stdout.listenerCount('resize')).toBe(0)
     t.clearRaw()
     t.type('zzz') // ignored while suspended
+    t.clearRaw()
     t.dock.writeOutput('while suspended\n')
     expect(t.raw()).toBe('') // buffered only: never leak raw bytes onto the picker's viewport
     expect(plain(t.screen).every((l) => l === '')).toBe(true)
@@ -851,6 +852,23 @@ describe('TerminalDock lifecycle', () => {
     expect(t.screen.col).toBe(6)
     expect(t.screen.alt).toBe(true)
     expect(t.raw()).not.toMatch(/\x1b\[\?1049h.*\x1b\[\?1049h/s)
+  })
+
+  it('buffers streaming chunks while suspended without corrupting picker output on stdout', () => {
+    const t = make()
+    t.dock.start()
+    t.dock.writeOutput('before\n')
+    t.dock.suspend()
+    // Simulate a fuzzy picker owning stdout while background stream chunks arrive
+    t.stdout.write('Select model:\n> gemini-3\n')
+    t.clearRaw()
+    t.dock.writeOutput('stream-1 ')
+    t.dock.writeOutput('stream-2\n')
+    expect(t.raw()).toBe('')
+    expect(plain(t.screen).slice(0, 2)).toEqual(['Select model:', '> gemini-3'])
+    // On resume, dock repaints the full viewport including buffered chunks
+    t.dock.resume()
+    expect(plain(t.screen).slice(0, 3)).toEqual(['before', 'stream-1 stream-2', ''])
   })
 
   it('writeOutput during suspend emits zero bytes to stdout and replays buffered lines on resume', () => {

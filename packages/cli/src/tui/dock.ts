@@ -313,6 +313,7 @@ export class TerminalDock {
     }
     this.ingest(chunk.replace(/\r\n/g, '\n'))
     if (this.active) this.redraw()
+    // When suspended, a picker owns the viewport; ingest() already buffered the output for repaint on resume().
     else if (!this.suspended) this.write(chunk)
   }
 

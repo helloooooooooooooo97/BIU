@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import {
@@ -187,8 +187,12 @@ describe('LazyChatComposerShell', () => {
 
   it('renders disabled takeover pill on unhydrated lazy shell when external CLI holds the agent', () => {
     const released: Array<Record<string, unknown>> = []
+    const focused: Array<Record<string, unknown>> = []
     const offRelease = onAppEvent('biu:release-terminal-takeover', (detail) =>
       released.push(detail as Record<string, unknown>),
+    )
+    const offFocus = onAppEvent('biu:focus-terminal-tab', (detail) =>
+      focused.push(detail as Record<string, unknown>),
     )
     try {
       setTerminalTakeover({
@@ -213,7 +217,15 @@ describe('LazyChatComposerShell', () => {
       assert.equal(banner.getAttribute('data-cli-id'), 'claude-code')
       assert.equal(view.queryByTestId('composer-lazy-shell'), null)
 
+      fireEvent.click(view.getByTestId('composer-takeover-focus'))
+      assert.deepEqual(focused, [{ paneId: 'terminal::term-lazy-1' }])
+      assert.deepEqual(released, [])
+
+      // Release requires explicit confirmation dialog before killing PTY
       fireEvent.click(view.getByTestId('composer-takeover-release'))
+      const dialog = view.getByTestId('composer-takeover-release-confirm')
+      assert.deepEqual(released, [])
+      fireEvent.click(within(dialog).getByRole('button', { name: '停止并切回 Web' }))
       assert.deepEqual(released, [{ agentId: 's-lazy-1', paneId: 'terminal::term-lazy-1' }])
 
       // Clearing takeover restores the lightweight unhydrated composer shell live
@@ -235,6 +247,7 @@ describe('LazyChatComposerShell', () => {
       assert.equal(view.queryByTestId('composer-takeover'), null)
       assert.ok(view.getByTestId('composer-lazy-shell'))
     } finally {
+      offFocus()
       offRelease()
     }
   })

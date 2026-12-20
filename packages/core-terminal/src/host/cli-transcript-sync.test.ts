@@ -321,10 +321,10 @@ describe('TerminalCliSyncManager', () => {
 
     appendFileSync(file, userLine('u2', 'last words'))
     const closed = await mgr.flushAndUnregister('t2')
-    // turn/start + user/message + step/start + closing step/end + turn/end(cancelled)
+    // turn/start + user/message + step/start + closing step/end + turn/end(stopped)
     assert.equal(closed.syncedCount, 5)
     assert.equal(sink.events.at(-1)!.type, 'turn/end')
-    assert.equal(sink.events.at(-1)!.reason, 'cancelled')
+    assert.equal(sink.events.at(-1)!.reason, 'stopped')
     assert.equal(sink.events.at(-1)!.turn, 2)
     const patch = sink.patches.at(-1)!
     assert.equal(patch.acpRemoteSessions!['npx -y @zed-industries/claude-code-acp']!.sessionId, 'fresh-sid')
@@ -805,6 +805,254 @@ describe('agy (Antigravity CLI)', () => {
     assert.equal(cxRealUser[0]!.text, '修一下 lint')
     assert.equal(cxRealReply[0]!.text, '已修复')
     assert.equal(cxRealEnd[0]!.type, 'turn/end')
+  })
+})
+
+describe('Batch 1 P0/P1 fixes (Gemini tail rescan, syncedEventSeq HWM, bounded memory, non-error close)', () => {
+  test('P0 #2: Gemini tail re-scan captures in-place mutations (toolCalls[].result, final content, tokens, turn/end) without duplicates', async () => {
+    const file = join(root, 'gemini-inplace.json')
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+
+    // Poll 1: user message + in-flight gemini tool call (no result / no final content yet)
+    writeFileSync(
+      file,
+      JSON.stringify({
+        sessionId: 'gem-live',
+        messages: [
+          { id: 'u1', type: 'user', content: 'list files' },
+          {
+            id: 'g1',
+            type: 'gemini',
+            content: '',
+            toolCalls: [{ id: 'tc-1', name: 'ls', args: { dir: '.' } }],
+          },
+        ],
+      }),
+    )
+    const r1 = await mgr.ingestHook({ agentId: 'ag-gem', cliId: 'gemini', transcriptPath: file })
+    assert.equal(r1.ok, true)
+    assert.deepEqual(sink.types(), ['turn/start', 'user/message', 'step/start', 'assistant/message', 'tool/call'])
+
+    // Poll 2: Gemini mutates the SAME last message (messages.length stays 2) with tool result + content + tokens
+    writeFileSync(
+      file,
+      JSON.stringify({
+        sessionId: 'gem-live',
+        messages: [
+          { id: 'u1', type: 'user', content: 'list files' },
+          {
+            id: 'g1',
+            type: 'gemini',
+            content: 'Found README.md',
+            tokens: { input: 200, output: 50, total: 250 },
+            toolCalls: [
+              {
+                id: 'tc-1',
+                name: 'ls',
+                args: { dir: '.' },
+                status: 'success',
+                result: [{ functionResponse: { response: { output: 'README.md' } } }],
+              },
+            ],
+          },
+        ],
+      }),
+    )
+    const r2 = await mgr.ingestHook({ agentId: 'ag-gem', cliId: 'gemini', transcriptPath: file })
+    assert.equal(r2.ok, true)
+    assert.equal(sink.events.filter((e) => e.type === 'tool/call').length, 1) // no duplicate tool/call
+    assert.equal(sink.events.filter((e) => e.type === 'tool/result').length, 1)
+    assert.equal(sink.events.find((e) => e.type === 'tool/result')!.detail, 'README.md')
+    const asst = sink.events.find((e) => e.type === 'assistant/message' && e.text)
+    assert.equal(asst?.text, 'Found README.md')
+    assert.deepEqual(asst?.usage, { inputTokens: 200, outputTokens: 50, totalTokens: 250 })
+
+    // Poll 3: in-place streaming completion on a pure text message emits turn/end
+    writeFileSync(
+      file,
+      JSON.stringify({
+        sessionId: 'gem-live',
+        messages: [
+          { id: 'u1', type: 'user', content: 'list files' },
+          {
+            id: 'g1',
+            type: 'gemini',
+            content: 'Found README.md',
+            tokens: { input: 200, output: 50, total: 250 },
+            toolCalls: [
+              {
+                id: 'tc-1',
+                name: 'ls',
+                args: { dir: '.' },
+                status: 'success',
+                result: [{ functionResponse: { response: { output: 'README.md' } } }],
+              },
+            ],
+          },
+          { id: 'g2', type: 'gemini', content: '' },
+        ],
+      }),
+    )
+    await mgr.ingestHook({ agentId: 'ag-gem', cliId: 'gemini', transcriptPath: file })
+    writeFileSync(
+      file,
+      JSON.stringify({
+        sessionId: 'gem-live',
+        messages: [
+          { id: 'u1', type: 'user', content: 'list files' },
+          {
+            id: 'g1',
+            type: 'gemini',
+            content: 'Found README.md',
+            tokens: { input: 200, output: 50, total: 250 },
+            toolCalls: [
+              {
+                id: 'tc-1',
+                name: 'ls',
+                args: { dir: '.' },
+                status: 'success',
+                result: [{ functionResponse: { response: { output: 'README.md' } } }],
+              },
+            ],
+          },
+          { id: 'g2', type: 'gemini', content: 'All done!', tokens: { input: 300, output: 20, total: 320 } },
+        ],
+      }),
+    )
+    await mgr.ingestHook({ agentId: 'ag-gem', cliId: 'gemini', transcriptPath: file })
+    assert.equal(sink.events.at(-1)!.type, 'turn/end')
+    assert.equal(sink.events.filter((e) => e.type === 'assistant/message').at(-1)!.text, 'All done!')
+    mgr.disposeAll()
+  })
+
+  test('P0 #4: syncedEventSeq is never seeded from pre-existing Web events when synced === 0 and preserves prior HWM', async () => {
+    const cwd = join(root, 'hwm-proj')
+    mkdirSync(cwd)
+
+    const sink = new MemorySink()
+    // Pre-existing Web events (seq 1..5) and a prior syncedEventSeq of 2
+    for (let i = 1; i <= 5; i++) {
+      sink.events.push({ type: 'user/message', text: `web-${i}`, seq: ++sink.seq })
+    }
+    sink.config = {
+      acpRemoteSessions: {
+        'agy acp': { sessionId: 'old-sid', syncedEventSeq: 2 },
+      },
+    }
+
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({ terminalSessionId: 't-hwm', agentId: 'ag-hwm', cliId: 'agy', cwd })
+
+    // Only a suppressed handoff turn => synced === 0, new sid discovered
+    const brainDir = join(root, '.gemini', 'antigravity-cli', 'brain', 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', '.system_generated', 'logs')
+    mkdirSync(brainDir, { recursive: true })
+    const agyLog = join(brainDir, 'transcript.jsonl')
+    writeFileSync(
+      agyLog,
+      j({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '[BIU Handoff]\n\nctx' }) +
+        j({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: '已接手' }),
+    )
+    const r0 = await mgr.syncTerminal('t-hwm')
+    assert.equal(r0.syncedCount, 0)
+    assert.equal(r0.remoteSessionId, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')
+    // Must preserve prior syncedEventSeq=2 instead of jumping to Web's seq=5!
+    assert.deepEqual(findAcpRemoteSessionForCli(sink.config, 'agy'), {
+      sessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      syncedEventSeq: 2,
+    })
+
+    // Once a real turn syncs (synced > 0), syncedEventSeq advances to the newly appended seq
+    appendFileSync(
+      agyLog,
+      j({ step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 'real prompt' }),
+    )
+    const r1 = await mgr.syncTerminal('t-hwm')
+    assert.ok(r1.syncedCount > 0)
+    assert.equal(findAcpRemoteSessionForCli(sink.config, 'agy')?.syncedEventSeq, sink.seq)
+    mgr.disposeAll()
+  })
+
+  test('P0 #7: evicts unregistered hook states on stop/TTL, caps seenByAgent, and clears caches on disposeAll', async () => {
+    const file = join(root, 'mem-claude.jsonl')
+    writeFileSync(
+      file,
+      j({ type: 'user', uuid: 'u1', sessionId: 's1', message: { content: 'hi' } }) +
+        j({ type: 'user', uuid: 'u2', sessionId: 's1', message: { content: 'there' } }) +
+        j({ type: 'user', uuid: 'u3', sessionId: 's1', message: { content: 'friend' } }),
+    )
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, {
+      homeDir: root,
+      pollIntervalMs: 60_000,
+      maxSeenPerAgent: 4,
+      unregisteredHookTtlMs: 30,
+    })
+    const internals = mgr as unknown as {
+      states: Map<string, unknown>
+      seenByAgent: Map<string, Set<string>>
+      seededAgents: Set<string>
+    }
+
+    // Non-stop hook creates unregistered state; seenByAgent is capped at maxSeenPerAgent=4
+    await mgr.ingestHook({ agentId: 'ag-mem', cliId: 'claude', transcriptPath: file })
+    assert.equal(internals.states.size, 1)
+    assert.ok((internals.seenByAgent.get('ag-mem')?.size ?? 0) <= 4)
+
+    // Stop hook evicts unregistered state immediately
+    await mgr.ingestHook({ agentId: 'ag-mem', cliId: 'claude', transcriptPath: file, event: 'Stop' })
+    assert.equal(internals.states.size, 0)
+
+    // Idle unregistered state is evicted after TTL on next ingestHook
+    await mgr.ingestHook({ agentId: 'ag-idle', cliId: 'claude', transcriptPath: file })
+    assert.equal(internals.states.size, 1)
+    await new Promise((r) => setTimeout(r, 50))
+    await mgr.ingestHook({ agentId: 'ag-fresh', cliId: 'claude', transcriptPath: file })
+    assert.equal(internals.states.size, 1)
+
+    // disposeAll clears seenByAgent & seededAgents
+    assert.ok(internals.seenByAgent.size > 0)
+    assert.ok(internals.seededAgents.size > 0)
+    mgr.disposeAll()
+    assert.equal(internals.states.size, 0)
+    assert.equal(internals.seenByAgent.size, 0)
+    assert.equal(internals.seededAgents.size, 0)
+  })
+
+  test('P1 #9: closing an open turn emits end_turn after assistant/tool content and stopped (non-error) after user prompt', async () => {
+    const cwd = join(root, 'close-proj')
+    mkdirSync(cwd)
+    const dir = join(root, '.claude', 'projects', encodeClaudeProjectDir(cwd))
+    mkdirSync(dir, { recursive: true })
+
+    // Case 1: open turn with assistant/tool content => reason: 'end_turn'
+    const sink1 = new MemorySink()
+    const mgr1 = new TerminalCliSyncManager(sink1, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr1.registerTerminal({ terminalSessionId: 't-asst', agentId: 'ag-c1', cliId: 'claude', cwd })
+    writeFileSync(
+      join(dir, 'close-tool.jsonl'),
+      j({ type: 'user', uuid: 'u1', sessionId: 'c1', message: { content: 'run ls' } }) +
+        j({ type: 'assistant', uuid: 'a1', sessionId: 'c1', message: { id: 'm1', content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: {} }] } }),
+    )
+    await mgr1.syncTerminal('t-asst')
+    await mgr1.flushAndUnregister('t-asst')
+    assert.equal(sink1.events.at(-1)!.type, 'turn/end')
+    assert.equal(sink1.events.at(-1)!.reason, 'end_turn')
+    mgr1.disposeAll()
+
+    // Case 2: open turn with only user prompt => reason: 'stopped' (never 'cancelled')
+    const sink2 = new MemorySink()
+    const mgr2 = new TerminalCliSyncManager(sink2, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr2.registerTerminal({ terminalSessionId: 't-user', agentId: 'ag-c2', cliId: 'claude', cwd })
+    writeFileSync(
+      join(dir, 'close-user.jsonl'),
+      j({ type: 'user', uuid: 'u2', sessionId: 'c2', message: { content: 'pending question' } }),
+    )
+    await mgr2.syncTerminal('t-user')
+    await mgr2.flushAndUnregister('t-user')
+    assert.equal(sink2.events.at(-1)!.type, 'turn/end')
+    assert.equal(sink2.events.at(-1)!.reason, 'stopped')
+    mgr2.disposeAll()
   })
 })
 

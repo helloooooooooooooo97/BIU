@@ -97,6 +97,40 @@ describe('biu hook (inside BIU terminal)', () => {
     expect(host.find('POST', SYNC)[0]!.body).toMatchObject({ agentId: 'agent-1', cliId: 'gemini', remoteSessionId: 'g-1', event: 'AfterAgent' })
   })
 
+  it('recognizes agy as a known CLI and infers agy before gemini from /.gemini/antigravity paths', async () => {
+    const explicit = await cli(['hook', 'agy'], {
+      env,
+      stdin: JSON.stringify({ session_id: 'agy-1', hook_event_name: 'Stop' }),
+    })
+    expect(explicit.code).toBe(0)
+    expect(explicit.out).toBe('{}\n')
+
+    await cli(['hook'], {
+      env,
+      stdin: JSON.stringify({
+        session_id: 'agy-2',
+        transcript_path: '/Users/a/.gemini/antigravity/brain/conv-2/.system_generated/logs/transcript.jsonl',
+        hook_event_name: 'Stop',
+      }),
+    })
+    await cli(['hook'], {
+      env,
+      stdin: JSON.stringify({
+        session_id: 'agy-3',
+        transcript_path: 'C:\\Users\\a\\.gemini\\antigravity-cli\\brain\\conv-3\\transcript.jsonl',
+      }),
+    })
+    await cli(['hook', 'agy'], { env, stdin: '' })
+
+    const bodies = host.find('POST', SYNC).map((r) => r.body)
+    expect(bodies).toHaveLength(4)
+    expect(bodies[0]).toMatchObject({ cliId: 'agy', remoteSessionId: 'agy-1', event: 'Stop' })
+    expect(bodies[1]).toMatchObject({ cliId: 'agy', remoteSessionId: 'agy-2', event: 'Stop' })
+    expect(bodies[2]).toMatchObject({ cliId: 'agy', remoteSessionId: 'agy-3' })
+    // Bare `biu hook agy` identifies the CLI, not the event name
+    expect(bodies[3]).toEqual({ agentId: 'agent-1', terminalSessionId: 'term-1', cliId: 'agy' })
+  })
+
   it('uses conversation_id and the event argument as fallbacks', async () => {
     await cli(['hook', 'stop'], { env, stdin: JSON.stringify({ conversation_id: 'conv-9' }) })
     expect(host.find('POST', SYNC)[0]!.body).toEqual({ agentId: 'agent-1', terminalSessionId: 'term-1', remoteSessionId: 'conv-9', event: 'stop' })
@@ -133,6 +167,7 @@ describe('biu hook snippet', () => {
     ['claude', ['SessionStart', 'Stop']],
     ['codex', ['SessionStart', 'Stop']],
     ['gemini', ['SessionStart', 'AfterAgent']],
+    ['agy', ['SessionStart', 'Stop']],
   ])('prints parseable %s hook config', async (cliName, events) => {
     const res = await cli(['hook', 'snippet', cliName])
     expect(res.code).toBe(0)

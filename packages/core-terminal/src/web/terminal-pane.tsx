@@ -8,7 +8,11 @@ import {
   type AgentActivityState,
 } from '@biu/web-client/agent-status'
 import { clearTerminalTakeoverByPane } from '@biu/web-client/terminal-takeover'
-import { extractTerminalSessionId, type TerminalSessionSummary } from '../shared/index.ts'
+import {
+  extractAgentIdFromTerminalPaneId,
+  extractTerminalSessionId,
+  type TerminalSessionSummary,
+} from '../shared/index.ts'
 import './locales/index.ts'
 import './terminal.css'
 import { TerminalCanvas, type TerminalCanvasControls } from './terminal-canvas.tsx'
@@ -19,6 +23,7 @@ import {
   getTerminalPaneMeta,
   getTerminalPanesSnapshot,
   isExternalCliTakeover,
+  peekTerminalPendingCommand,
   publishTerminalTakeoverForPane,
   renameTerminalSessionRemote,
   reportTerminalCaption,
@@ -49,7 +54,7 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
   const titleLocked = Boolean(meta?.titleLocked)
   const cliId = meta?.cliId
   const cwd = meta?.cwd
-  const takeoverAgentId = meta?.agentId
+  const takeoverAgentId = meta?.agentId ?? extractAgentIdFromTerminalPaneId(paneId)
   const agentSnap = takeoverAgentId ? agentStatuses.get(takeoverAgentId) : undefined
   const boundAgentTitle = agentSnap?.title?.trim() || ''
   const effectiveTitle = (takeoverAgentId ? boundAgentTitle : '') || title
@@ -170,7 +175,8 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
   const handleSessionMeta = useCallback(
     (session: TerminalSessionSummary) => {
       const current = getTerminalPaneMeta(paneId)
-      const currentAgentId = current?.agentId ?? session.agentId?.trim() ?? undefined
+      const currentAgentId =
+        current?.agentId ?? session.agentId?.trim() ?? extractAgentIdFromTerminalPaneId(paneId)
       const boundTitle = currentAgentId ? getAgentStatus(currentAgentId)?.title?.trim() : ''
       const locked = Boolean(currentAgentId || current?.titleLocked)
       const nextTitle = boundTitle || (locked ? current?.title || t('title') : session.title || current?.title || t('title'))
@@ -197,7 +203,11 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
     [paneId, takeoverAgentId],
   )
 
-  const consumeCommand = useCallback(() => consumeTerminalPendingCommand(paneId), [paneId])
+  const peekCommand = useCallback(() => peekTerminalPendingCommand(paneId), [paneId])
+  const consumeCommand = useCallback(
+    (expectedCommand?: string) => consumeTerminalPendingCommand(paneId, expectedCommand),
+    [paneId],
+  )
 
   const handleRegisterControls = useCallback((controls: TerminalCanvasControls | null) => {
     controlsRef.current = controls
@@ -267,7 +277,9 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
         initialTitleLocked={Boolean(takeoverAgentId) || titleLocked}
         cliId={cliId}
         cwd={cwd}
-        agentId={meta?.agentId}
+        agentId={takeoverAgentId}
+        launchSeq={meta?.launchSeq ?? 0}
+        peekInitialCommand={peekCommand}
         consumeInitialCommand={consumeCommand}
         onStateChange={handleStateChange}
         onSessionMeta={handleSessionMeta}

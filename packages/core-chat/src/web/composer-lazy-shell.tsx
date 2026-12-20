@@ -1,9 +1,11 @@
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import './composer.css'
 import { ArrowUpIcon, ChevronDownIcon, PlusIcon } from '@heroicons/react/16/solid'
+import { ConfirmDialog } from '@biu/biu-ui'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
 import { emitAppEvent, onAppEvents } from '@biu/web-client/app-events'
+import { getAgentStatusesSnapshot, subscribeAgentStatuses } from '@biu/web-client/agent-status'
 import { getTerminalTakeoversSnapshot, subscribeTerminalTakeovers } from '@biu/web-client/terminal-takeover'
 import type { SlotProps } from '@biu/web-slots'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
@@ -47,7 +49,20 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
     getTerminalTakeoversSnapshot,
     getTerminalTakeoversSnapshot,
   )
+  const agentStatuses = useSyncExternalStore(
+    subscribeAgentStatuses,
+    getAgentStatusesSnapshot,
+    getAgentStatusesSnapshot,
+  )
   const terminalTakeover = agentId ? terminalTakeovers.get(agentId) ?? null : null
+  const takeoverAgentRunning = Boolean(
+    pending || (terminalTakeover ? agentStatuses.get(terminalTakeover.agentId)?.state === 'working' : false),
+  )
+  const [releaseConfirmOpen, setReleaseConfirmOpen] = useState(false)
+
+  useEffect(() => {
+    if (!terminalTakeover) setReleaseConfirmOpen(false)
+  }, [terminalTakeover, agentId])
 
   const [hydrated, setHydrated] = useState(
     () =>
@@ -125,20 +140,48 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
           <div className="composer-pill-right">
             <button
               type="button"
-              className="composer-takeover-action is-release"
-              data-testid="composer-takeover-release"
+              className="composer-takeover-action is-focus"
+              data-testid="composer-takeover-focus"
               onClick={() =>
-                emitAppEvent('biu:release-terminal-takeover', {
-                  agentId: terminalTakeover.agentId,
+                emitAppEvent('biu:focus-terminal-tab', {
                   paneId: terminalTakeover.paneId,
                 })
               }
+            >
+              {t('composer.takeoverOpenTerminal')}
+            </button>
+            <button
+              type="button"
+              className="composer-takeover-action is-release"
+              data-testid="composer-takeover-release"
+              onClick={() => setReleaseConfirmOpen(true)}
             >
               {t('composer.takeoverRelease')}
             </button>
           </div>
         </div>
       </div>
+      {releaseConfirmOpen ? (
+        <ConfirmDialog
+          testId="composer-takeover-release-confirm"
+          danger
+          title={t('composer.takeoverReleaseConfirmTitle')}
+          message={
+            takeoverAgentRunning
+              ? t('composer.takeoverReleaseConfirmMessageWorking', { cli: terminalTakeover.cliLabel })
+              : t('composer.takeoverReleaseConfirmMessage', { cli: terminalTakeover.cliLabel })
+          }
+          confirmLabel={t('composer.takeoverReleaseConfirmAction')}
+          onCancel={() => setReleaseConfirmOpen(false)}
+          onConfirm={() => {
+            setReleaseConfirmOpen(false)
+            emitAppEvent('biu:release-terminal-takeover', {
+              agentId: terminalTakeover.agentId,
+              paneId: terminalTakeover.paneId,
+            })
+          }}
+        />
+      ) : null}
     </div>
   ) : (
     <div className="composer-stack" data-biu-ignore>

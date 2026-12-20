@@ -685,6 +685,7 @@ export const enUS: Record<string, string> = {
   'workbench.tabs.observabilityDesc': 'End-to-end route tracing, span waterfall, and runtime diagnostics',
   'workbench.tabs.close': 'Close',
   'workbench.tabs.closePane': 'Close tab',
+  'workbench.tabs.hideTerminalView': 'Hide terminal view (CLI keeps running)',
   'workbench.tabs.newTab': 'New Tab',
   'workbench.tabs.newTerminal': 'New Terminal',
   'workbench.mode.followTitle': 'Follow mode ({session}’s workbench) · Syncs with active agent · Click for independent mode',

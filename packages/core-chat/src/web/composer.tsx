@@ -1,4 +1,5 @@
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
+import { getAgentStatusesSnapshot, subscribeAgentStatuses } from '@biu/web-client/agent-status'
 import { getTerminalTakeoversSnapshot, subscribeTerminalTakeovers } from '@biu/web-client/terminal-takeover'
 import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import './composer.css'
@@ -18,7 +19,7 @@ import {
   usePickState,
   type PickService,
 } from '@biu/core-pick/web'
-import { HeadlessDismiss } from '@biu/biu-ui'
+import { ConfirmDialog, HeadlessDismiss } from '@biu/biu-ui'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
 import { focusComposerEditor, isComposerFocusPending } from '@biu/web-app-shell/chat-overlay'
@@ -172,6 +173,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
   const [picked, setPicked] = useState<string[]>([])
   const [modelOpen, setModelOpen] = useState(() => !embed && consumeComposerModelMenuOpen())
   const [configOpen, setConfigOpen] = useState(false)
+  const [releaseConfirmOpen, setReleaseConfirmOpen] = useState(false)
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([])
   const { pending, inbox, agentId, goal } = target
   const terminalTakeovers = useSyncExternalStore(
@@ -179,7 +181,19 @@ const ChatComposerCore = memo(function ChatComposerCore({
     getTerminalTakeoversSnapshot,
     getTerminalTakeoversSnapshot,
   )
+  const agentStatuses = useSyncExternalStore(
+    subscribeAgentStatuses,
+    getAgentStatusesSnapshot,
+    getAgentStatusesSnapshot,
+  )
   const terminalTakeover = agentId ? terminalTakeovers.get(agentId) ?? null : null
+  const takeoverAgentRunning = Boolean(
+    pending || (terminalTakeover ? agentStatuses.get(terminalTakeover.agentId)?.state === 'working' : false),
+  )
+
+  useEffect(() => {
+    if (!terminalTakeover) setReleaseConfirmOpen(false)
+  }, [terminalTakeover, agentId])
   const { refs: pickRefs } = usePickState(pick)
   const navigate = useNavigate()
   const location = useLocation()
@@ -503,6 +517,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
   }, [catalog.length, editor, setCatalog])
 
   function handleEditInboxItem(item: InboxQueueItem) {
+    if (terminalTakeover) return
     void (async () => {
       const ok = await target.dropInboxItem(item.id)
       if (!ok || !composerEditorReady(editor)) return
@@ -594,7 +609,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
           </div>
         </div>
       ) : null}
-      {inbox.length > 0 ? (
+      {inbox.length > 0 && !terminalTakeover ? (
         <div className="composer-inbox" aria-label={t('composer.queuedAria')}>
           <div className="composer-inbox-head">
             <span>{t('composer.queuedHeader', { count: inbox.length })}</span>
@@ -603,6 +618,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
             {inbox.map((item) => {
               const steering = item.kind === 'steer'
               const triggerRowSteer = () => {
+                if (terminalTakeover) return
                 // 已空闲 / ACP（无步间钩子） / 已在 steer 中再次点击 → 直接 flush 立即发送，永不卡死
                 if (steering || !pending || isAcp || !target.steerInbox) {
                   void runBoolSafe(() => target.flushInbox().then(() => undefined))
@@ -659,14 +675,21 @@ const ChatComposerCore = memo(function ChatComposerCore({
             <div className="composer-pill-right">
               <button
                 type="button"
-                className="composer-takeover-action is-release"
-                data-testid="composer-takeover-release"
+                className="composer-takeover-action is-focus"
+                data-testid="composer-takeover-focus"
                 onClick={() =>
-                  emitAppEvent('biu:release-terminal-takeover', {
-                    agentId: terminalTakeover.agentId,
+                  emitAppEvent('biu:focus-terminal-tab', {
                     paneId: terminalTakeover.paneId,
                   })
                 }
+              >
+                {t('composer.takeoverOpenTerminal')}
+              </button>
+              <button
+                type="button"
+                className="composer-takeover-action is-release"
+                data-testid="composer-takeover-release"
+                onClick={() => setReleaseConfirmOpen(true)}
               >
                 {t('composer.takeoverRelease')}
               </button>
@@ -742,7 +765,11 @@ const ChatComposerCore = memo(function ChatComposerCore({
                 <HeadlessDismiss
                   onDismiss={() => setModelOpen(false)}
                   inside={(node) =>
-                    Boolean(node instanceof Element ? node.closest('.composer-model, .composer-model-flyout') : null)
+                    Boolean(
+                      node instanceof Element
+                        ? node.closest('.composer-model, .composer-model-flyout, .biu-confirm-overlay, .biu-confirm-dialog')
+                        : null,
+                    )
                   }
                 >
                   <ComposerModelMenu
@@ -814,6 +841,27 @@ const ChatComposerCore = memo(function ChatComposerCore({
       </form>
       )}
       <ModelConfigDialog open={configOpen} onClose={() => setConfigOpen(false)} />
+      {releaseConfirmOpen && terminalTakeover ? (
+        <ConfirmDialog
+          testId="composer-takeover-release-confirm"
+          danger
+          title={t('composer.takeoverReleaseConfirmTitle')}
+          message={
+            takeoverAgentRunning
+              ? t('composer.takeoverReleaseConfirmMessageWorking', { cli: terminalTakeover.cliLabel })
+              : t('composer.takeoverReleaseConfirmMessage', { cli: terminalTakeover.cliLabel })
+          }
+          confirmLabel={t('composer.takeoverReleaseConfirmAction')}
+          onCancel={() => setReleaseConfirmOpen(false)}
+          onConfirm={() => {
+            setReleaseConfirmOpen(false)
+            emitAppEvent('biu:release-terminal-takeover', {
+              agentId: terminalTakeover.agentId,
+              paneId: terminalTakeover.paneId,
+            })
+          }}
+        />
+      ) : null}
     </div>
   )
 })

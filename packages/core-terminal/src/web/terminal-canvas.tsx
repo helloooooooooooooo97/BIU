@@ -11,6 +11,7 @@ import {
   type TerminalServerFrame,
   type TerminalSessionSummary,
 } from '../shared/index.ts'
+import { waitForPendingTerminalDestroy } from './terminal-store.ts'
 import type { TerminalConnectionState } from './terminal-toolbar.tsx'
 
 export interface TerminalCanvasControls {
@@ -28,7 +29,11 @@ export interface TerminalCanvasProps {
   cliId?: string
   cwd?: string
   agentId?: string
-  consumeInitialCommand: () => string | undefined
+  /** Optional launch generation bumped when replacing CLI on a deterministic agent paneId */
+  launchSeq?: number
+  /** Non-destructive read of pendingCommand before POST /api/terminal/sessions */
+  peekInitialCommand?: () => string | undefined
+  consumeInitialCommand: (expectedCommand?: string) => string | undefined
   onStateChange: (state: TerminalConnectionState, exitCode?: number) => void
   onSessionMeta: (session: TerminalSessionSummary) => void
   onRemoteTitle: (title: string) => void
@@ -36,7 +41,8 @@ export interface TerminalCanvasProps {
 }
 
 interface TerminalCallbacks {
-  consumeInitialCommand: () => string | undefined
+  peekInitialCommand?: () => string | undefined
+  consumeInitialCommand: (expectedCommand?: string) => string | undefined
   onStateChange: (state: TerminalConnectionState, exitCode?: number) => void
   onSessionMeta: (session: TerminalSessionSummary) => void
   onRemoteTitle: (title: string) => void
@@ -235,8 +241,13 @@ function mountTerminalRuntime(
     callbacksRef.current.onStateChange(reconnectAttempt > 0 ? 'reconnecting' : 'connecting')
 
     if (ensureCreated) {
+      await waitForPendingTerminalDestroy(sessionId)
+      if (disposed) return
       const meta = initMetaRef.current
-      const initialCommand = callbacksRef.current.consumeInitialCommand()
+      const peek = callbacksRef.current.peekInitialCommand
+      // Read pendingCommand non-destructively so React StrictMode double-mount or a
+      // transient POST failure does not lose the initial command before creation succeeds.
+      const initialCommand = peek ? peek() : callbacksRef.current.consumeInitialCommand()
       const payload: CreateTerminalSessionRequest = {
         id: sessionId,
         cwd: meta.cwd,
@@ -254,6 +265,9 @@ function mountTerminalRuntime(
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(payload),
         })
+        if (initialCommand && peek) {
+          callbacksRef.current.consumeInitialCommand(initialCommand)
+        }
         if (disposed) return
         if (res?.session) {
           callbacksRef.current.onSessionMeta(res.session)
@@ -456,6 +470,8 @@ export function TerminalCanvas({
   cliId,
   cwd,
   agentId,
+  launchSeq = 0,
+  peekInitialCommand,
   consumeInitialCommand,
   onStateChange,
   onSessionMeta,
@@ -465,6 +481,7 @@ export function TerminalCanvas({
   const hostRef = useRef<HTMLDivElement>(null)
   const handleRef = useRef<MountedTerminalHandle | null>(null)
   const callbacksRef = useRef<TerminalCallbacks>({
+    peekInitialCommand,
     consumeInitialCommand,
     onStateChange,
     onSessionMeta,
@@ -475,6 +492,7 @@ export function TerminalCanvas({
 
   useEffect(() => {
     callbacksRef.current = {
+      peekInitialCommand,
       consumeInitialCommand,
       onStateChange,
       onSessionMeta,
@@ -496,7 +514,7 @@ export function TerminalCanvas({
       handleRef.current = null
       handle.dispose()
     }
-  }, [sessionId])
+  }, [sessionId, launchSeq])
 
   useEffect(() => {
     if (!active) return

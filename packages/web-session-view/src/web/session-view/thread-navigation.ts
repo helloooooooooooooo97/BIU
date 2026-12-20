@@ -138,6 +138,7 @@ export class SessionNavigationController {
     invalidateSessionTurnsCache()
     invalidateSessionInboxCache()
     void this.host.refreshSessions({ refresh: true })
+    void this.host.refreshApprovals()
     const state = this.host.getState()
     if (!state.agentId || state.switchingSession) return
     void this.host.revalidate(state.agentId, state.view)

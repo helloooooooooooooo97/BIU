@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
 import { Context } from 'cordis'
-import { clearAgentStatusesForTests, getAgentStatus } from '@biu/web-client/agent-status'
+import {
+  clearAgentStatusesForTests,
+  getAgentStatus,
+  getAgentStatusesSnapshot,
+} from '@biu/web-client/agent-status'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { resetWorkspaceClientCaches } from '@biu/web-client/cache'
 import {
@@ -414,6 +418,363 @@ test('500ms focus dwell timer and biu:agent-reviewed event clear review/error st
       delete (globalThis as { window?: unknown }).window
     } else {
       Object.defineProperty(globalThis, 'window', { configurable: true, value: origWindow })
+    }
+  }
+})
+
+test('P0 #5: workspace switch resets SessionViewService state and prevents parallel refreshApprovals/stale refreshSessions from leaking old workspace statuses', async () => {
+  let releaseOldSessions!: () => void
+  const oldSessionsGate = new Promise<void>((resolve) => {
+    releaseOldSessions = resolve
+  })
+  let sessionsPhase: 'initial' | 'inflight-old' | 'new-ws' = 'initial'
+  let approvalsPending: Array<{ id: string; name: string; args: Record<string, unknown>; agentId?: string }> = [
+    { id: 'ap-old', name: 'bash', args: { command: 'ls' }, agentId: 'old-wait' },
+  ]
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/api/approvals')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ mode: 'hold', pending: approvalsPending }),
+      } as Response
+    }
+    if (url.includes('/api/agents/')) {
+      const id = url.split('/api/agents/')[1]?.split('?')[0] ?? 'old-focus'
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id,
+          busy: false,
+          events: [{ type: 'session/open', version: 1, seq: 0, ts: 1 }],
+          hasMore: false,
+          totalTurns: 0,
+        }),
+      } as Response
+    }
+    if (url.includes('/api/agents')) {
+      if (sessionsPhase === 'inflight-old') {
+        await oldSessionsGate
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            sessions: [
+              { id: 'old-wait', title: 'Old Waiting', eventCount: 2, updatedAt: 1000, busy: true, waitingApprovals: 2 },
+            ],
+          }),
+        } as Response
+      }
+      if (sessionsPhase === 'new-ws') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            sessions: [{ id: 'new-1', title: 'New Workspace Agent', eventCount: 1, updatedAt: 2000, busy: false }],
+          }),
+        } as Response
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          sessions: [
+            { id: 'old-focus', title: 'Old Focus', eventCount: 1, updatedAt: 1000, busy: false },
+            { id: 'old-wait', title: 'Old Waiting', eventCount: 2, updatedAt: 900, busy: true, waitingApprovals: 1 },
+            { id: 'old-err', title: 'Old Error', eventCount: 2, updatedAt: 800, busy: false },
+            { id: 'old-rev', title: 'Old Review', eventCount: 2, updatedAt: 700, busy: false },
+          ],
+        }),
+      } as Response
+    }
+    return { ok: true, status: 200, json: async () => ({}) } as Response
+  }) as typeof fetch
+
+  const ctx = new Context()
+  const fork = ctx.plugin(SessionViewService)
+  try {
+    await fork
+    const view = ctx.get('sessionView') as SessionViewService
+    await view.refreshSessions({ refresh: true })
+    await view.refreshApprovals()
+    await view.load('old-focus', { view: 'chat', wait: true })
+    view.ingest('old-err', { type: 'turn/end', turn: 1, reason: 'failed', seq: 2, ts: 100 })
+    view.ingest('old-rev', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 100 })
+
+    assert.equal(view.get().agentId, 'old-focus')
+    assert.equal(view.get().waitingAgents['old-wait'], 1)
+    assert.equal(view.get().agentStates['old-err'], 'error')
+    assert.equal(view.get().agentStates['old-rev'], 'review')
+    assert.equal(getAgentStatus('old-wait')?.state, 'waiting')
+
+    // Start a slow in-flight refreshSessions from the old workspace, then switch workspaces
+    sessionsPhase = 'inflight-old'
+    const staleRefresh = view.refreshSessions({ refresh: true })
+
+    approvalsPending = []
+    resetWorkspaceClientCaches()
+
+    // Immediately after reset, internal state and shared store are completely wiped
+    assert.equal(view.get().agentId, null)
+    assert.deepEqual(view.get().sessions, [])
+    assert.deepEqual(view.get().approvals, [])
+    assert.deepEqual(view.get().busyAgents, {})
+    assert.deepEqual(view.get().waitingAgents, {})
+    assert.deepEqual(view.get().errorAgents, {})
+    assert.deepEqual(view.get().reviewAgents, {})
+    assert.deepEqual(view.get().agentStates, {})
+    assert.equal(getAgentStatusesSnapshot().size, 0)
+
+    // Parallel refreshApprovals in the new workspace must NOT re-publish old workspace states
+    await view.refreshApprovals()
+    assert.equal(getAgentStatus('old-wait'), null)
+    assert.equal(getAgentStatus('old-err'), null)
+    assert.equal(getAgentStatus('old-rev'), null)
+    assert.equal(getAgentStatusesSnapshot().size, 0)
+
+    // Stale in-flight refreshSessions from old workspace resolving late is discarded
+    releaseOldSessions()
+    await staleRefresh
+    assert.deepEqual(view.get().sessions, [])
+    assert.equal(getAgentStatus('old-wait'), null)
+
+    // New workspace refreshSessions populates only new workspace agents
+    sessionsPhase = 'new-ws'
+    await view.refreshSessions({ refresh: true })
+    assert.deepEqual(
+      view.get().sessions.map((s) => s.id),
+      ['new-1'],
+    )
+    assert.equal(getAgentStatus('new-1')?.state, 'idle')
+    assert.equal(getAgentStatus('old-wait'), null)
+  } finally {
+    await fork.dispose()
+  }
+})
+
+test('P0 #6: onSocketReconnect refreshes approvals and refreshSessions prunes stale approvals when server waitingApprovals is 0', async () => {
+  let approvalsHits = 0
+  let serverPending: Array<{ id: string; name: string; args: Record<string, unknown>; agentId?: string }> = [
+    { id: 'ap-1', name: 'bash', args: { command: 'rm -rf' }, agentId: 'a-1' },
+  ]
+  let serverSessions: Array<Record<string, unknown>> = [
+    { id: 'a-1', title: 'Agent One', eventCount: 2, updatedAt: 1000, busy: true, waitingApprovals: 1 },
+  ]
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/api/approvals')) {
+      approvalsHits += 1
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ mode: 'hold', pending: serverPending }),
+      } as Response
+    }
+    if (url.includes('/api/agents/a-1')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 'a-1',
+          busy: false,
+          events: [{ type: 'session/open', version: 1, seq: 0, ts: 1 }],
+          hasMore: false,
+          totalTurns: 0,
+        }),
+      } as Response
+    }
+    if (url.includes('/api/agents')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ sessions: serverSessions }),
+      } as Response
+    }
+    return { ok: true, status: 200, json: async () => ({}) } as Response
+  }) as typeof fetch
+
+  const ctx = new Context()
+  const fork = ctx.plugin(SessionViewService)
+  try {
+    await fork
+    const view = ctx.get('sessionView') as SessionViewService
+    await view.refreshSessions({ refresh: true })
+    await view.refreshApprovals()
+
+    assert.equal(view.get().approvals.length, 1)
+    assert.equal(view.get().waitingAgents['a-1'], 1)
+    assert.equal(view.get().agentStates['a-1'], 'waiting')
+
+    // Case 1: approval resolved while WS was disconnected -> refreshSessions alone reports waitingApprovals=0 (omitted)
+    // Stale entry in state.approvals must be pruned so Math.max(serverCounts, fromApprovals) never traps waiting ring.
+    serverSessions = [{ id: 'a-1', title: 'Agent One', eventCount: 3, updatedAt: 2000, busy: false }]
+    await view.refreshSessions({ refresh: true })
+    assert.deepEqual(view.get().approvals, [])
+    assert.equal(view.get().waitingAgents['a-1'], undefined)
+    assert.equal(view.get().agentStates['a-1'], undefined)
+    assert.equal(getAgentStatus('a-1')?.state, 'idle')
+
+    // Case 2: onSocketReconnect invokes refreshApprovals() so pending approvals re-hydrate on reconnect
+    serverPending = [{ id: 'ap-2', name: 'bash', args: { command: 'ls' }, agentId: 'a-1' }]
+    serverSessions = [{ id: 'a-1', title: 'Agent One', eventCount: 4, updatedAt: 3000, busy: true, waitingApprovals: 1 }]
+    const hitsBefore = approvalsHits
+    view.onSocketReconnect()
+    await new Promise((r) => setTimeout(r, 30))
+    assert.ok(approvalsHits > hitsBefore, 'onSocketReconnect must trigger GET /api/approvals')
+    assert.equal(view.get().approvals[0]?.id, 'ap-2')
+    assert.equal(view.get().agentStates['a-1'], 'waiting')
+  } finally {
+    await fork.dispose()
+  }
+})
+
+test('P1 #15: deleteSession rolls back activity maps, serverWaitingCounts, agentStates, and active session on API failure', async () => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (init?.method === 'DELETE' && url.includes('/api/agents/')) {
+      return { ok: false, status: 500, json: async () => ({ error: 'delete failed' }) } as Response
+    }
+    if (url.includes('/api/approvals')) {
+      return { ok: true, status: 200, json: async () => ({ mode: 'hold', pending: [] }) } as Response
+    }
+    if (url.includes('/api/agents/')) {
+      const id = url.split('/api/agents/')[1]?.split('?')[0] ?? 'a-active'
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id,
+          busy: id === 'a-active',
+          events: [
+            { type: 'session/open', version: 1, seq: 0, ts: 1 },
+            { type: 'user/message', text: 'hello', kind: 'wake', seq: 1, ts: 2 },
+          ],
+          hasMore: false,
+          totalTurns: 1,
+        }),
+      } as Response
+    }
+    if (url.includes('/api/agents')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          sessions: [
+            { id: 'a-active', title: 'Active', eventCount: 2, updatedAt: 2000, busy: true, waitingApprovals: 2 },
+            { id: 'a-bg', title: 'Background', eventCount: 2, updatedAt: 1000, busy: false },
+          ],
+        }),
+      } as Response
+    }
+    return { ok: true, status: 200, json: async () => ({}) } as Response
+  }) as typeof fetch
+
+  const ctx = new Context()
+  const fork = ctx.plugin(SessionViewService)
+  try {
+    await fork
+    const view = ctx.get('sessionView') as SessionViewService
+    await view.refreshSessions({ refresh: true })
+    await view.load('a-active', { view: 'chat', wait: true })
+    view.ingest('a-bg', { type: 'turn/end', turn: 1, reason: 'rate_limit', seq: 3, ts: 10 })
+
+    assert.equal(view.get().agentId, 'a-active')
+    assert.equal(view.get().busyAgents['a-active'], true)
+    assert.equal(view.get().waitingAgents['a-active'], 2)
+    assert.equal(view.get().agentStates['a-active'], 'waiting')
+    assert.equal(view.get().errorAgents['a-bg'], 'rate_limit')
+    assert.equal(view.get().events.length, 2)
+
+    // Rollback active session deletion failure
+    await assert.rejects(() => view.deleteSession('a-active'))
+    assert.equal(view.get().agentId, 'a-active')
+    assert.equal(view.get().sessions.length, 2)
+    assert.equal(view.get().busyAgents['a-active'], true)
+    assert.equal(view.get().waitingAgents['a-active'], 2)
+    assert.equal(view.get().agentStates['a-active'], 'waiting')
+    assert.equal(view.get().events.length, 2)
+    assert.equal(getAgentStatus('a-active')?.state, 'waiting')
+
+    // serverWaitingCounts must also have been restored (refreshApprovals with empty pending keeps server count = 2)
+    await view.refreshApprovals()
+    assert.equal(view.get().waitingAgents['a-active'], 2)
+
+    // Rollback background session deletion failure
+    await assert.rejects(() => view.deleteSession('a-bg'))
+    assert.equal(view.get().errorAgents['a-bg'], 'rate_limit')
+    assert.equal(view.get().agentStates['a-bg'], 'error')
+    assert.equal(view.get().agentId, 'a-active')
+  } finally {
+    await fork.dispose()
+  }
+})
+
+test('P1 #11: auto-review dwell timer skips clearing review/error while browser tab is hidden and clears once visible', async () => {
+  vi.useFakeTimers()
+  const origDocument = globalThis.document
+  const visibilityTarget = new EventTarget()
+  let visibilityState: DocumentVisibilityState = 'hidden'
+  const fakeDocument = {
+    get visibilityState() {
+      return visibilityState
+    },
+    addEventListener: visibilityTarget.addEventListener.bind(visibilityTarget),
+    removeEventListener: visibilityTarget.removeEventListener.bind(visibilityTarget),
+  }
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: fakeDocument })
+
+  const sessions = [
+    { id: 'a-1', title: 'One', eventCount: 1, updatedAt: 1000, busy: false },
+    { id: 'a-2', title: 'Two', eventCount: 1, updatedAt: 900, busy: false },
+  ]
+  mockSessionFetch(sessions)
+
+  const ctx = new Context()
+  const fork = ctx.plugin(SessionViewService)
+  try {
+    await fork
+    const view = ctx.get('sessionView') as SessionViewService
+    await view.refreshSessions({ refresh: true })
+    await view.load('a-1', { view: 'chat', wait: true })
+
+    // Background a-2 finishes while tab is hidden -> review ring appears
+    view.ingest('a-2', { type: 'turn/start', turn: 1, seq: 1, ts: 100 })
+    view.ingest('a-2', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 200 })
+    assert.equal(view.get().agentStates['a-2'], 'review')
+
+    // Navigating to a-2 while hidden must NOT wipe review even past REVIEW_DWELL_MS
+    await view.load('a-2', { view: 'chat', wait: true })
+    vi.advanceTimersByTime(REVIEW_DWELL_MS * 3)
+    assert.equal(view.get().agentStates['a-2'], 'review')
+    assert.equal(getAgentStatus('a-2')?.state, 'review')
+
+    // Become visible -> starts dwell timer; hiding again mid-dwell cancels clearing
+    visibilityState = 'visible'
+    visibilityTarget.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(REVIEW_DWELL_MS - 100)
+    assert.equal(view.get().agentStates['a-2'], 'review')
+
+    visibilityState = 'hidden'
+    visibilityTarget.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(REVIEW_DWELL_MS * 2)
+    assert.equal(view.get().agentStates['a-2'], 'review')
+
+    // Return to visible tab and dwell full REVIEW_DWELL_MS -> review clears
+    visibilityState = 'visible'
+    visibilityTarget.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(REVIEW_DWELL_MS)
+    assert.equal(view.get().agentStates['a-2'], undefined)
+    assert.equal(getAgentStatus('a-2')?.state, 'idle')
+  } finally {
+    await fork.dispose()
+    if (origDocument === undefined) {
+      delete (globalThis as { document?: unknown }).document
+    } else {
+      Object.defineProperty(globalThis, 'document', { configurable: true, value: origDocument })
     }
   }
 })

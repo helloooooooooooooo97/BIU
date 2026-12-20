@@ -7,9 +7,14 @@ import {
   type AgentActivityState,
   type AgentStatusMascot,
 } from '@biu/web-client/agent-status'
-import { clearTerminalTakeoverByPane, setTerminalTakeover } from '@biu/web-client/terminal-takeover'
+import {
+  clearTerminalTakeoverByPane,
+  getTerminalTakeoverForAgent,
+  setTerminalTakeover,
+} from '@biu/web-client/terminal-takeover'
 import {
   buildTerminalPaneId,
+  extractAgentIdFromTerminalPaneId,
   extractTerminalSessionId,
   findTerminalCliLauncher,
   formatBiuContextSnippet,
@@ -29,6 +34,8 @@ export interface TerminalPaneMeta {
   agentId?: string
   /** 仅内存中一次性消费，不持久化到 localStorage，防止刷新页面重复执行安装或启动命令 */
   pendingCommand?: string
+  /** 仅内存中的启动代次；同 paneId 切换不同 CLI 时递增，触发 TerminalCanvas 干净重建 */
+  launchSeq?: number
   updatedAt: number
 }
 
@@ -59,7 +66,9 @@ function loadPersistedPanes(): Map<string, TerminalPaneMeta> {
       titleLocked: Boolean(item.titleLocked),
       cliId: typeof item.cliId === 'string' && item.cliId.trim() ? item.cliId.trim() : undefined,
       cwd: typeof item.cwd === 'string' && item.cwd.trim() ? item.cwd.trim() : undefined,
-      agentId: typeof item.agentId === 'string' && item.agentId.trim() ? item.agentId.trim() : undefined,
+      agentId:
+        (typeof item.agentId === 'string' && item.agentId.trim() ? item.agentId.trim() : undefined) ??
+        extractAgentIdFromTerminalPaneId(item.paneId),
       updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now(),
     })
   }
@@ -70,7 +79,7 @@ function persistPanes(map: ReadonlyMap<string, TerminalPaneMeta>): void {
   const items: PersistedTerminalPaneMeta[] = Array.from(map.values())
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, MAX_PERSISTED_PANES)
-    .map(({ pendingCommand: _omit, ...rest }) => rest)
+    .map(({ pendingCommand: _omitCmd, launchSeq: _omitSeq, ...rest }) => rest)
   writeStorageJson(STORAGE_KEY, items)
 }
 
@@ -121,8 +130,12 @@ export function upsertTerminalPaneMeta(
     titleLocked: patch.titleLocked !== undefined ? patch.titleLocked : (existing?.titleLocked ?? false),
     cliId: patch.cliId !== undefined ? patch.cliId || undefined : existing?.cliId,
     cwd: patch.cwd !== undefined ? patch.cwd || undefined : existing?.cwd,
-    agentId: patch.agentId !== undefined ? patch.agentId.trim() || undefined : existing?.agentId,
+    agentId:
+      patch.agentId !== undefined
+        ? patch.agentId.trim() || undefined
+        : (existing?.agentId ?? extractAgentIdFromTerminalPaneId(paneId)),
     pendingCommand: patch.pendingCommand !== undefined ? patch.pendingCommand : existing?.pendingCommand,
+    launchSeq: patch.launchSeq !== undefined ? patch.launchSeq : existing?.launchSeq,
     updatedAt: Date.now(),
   }
   const nextMap = new Map(prevMap)
@@ -132,9 +145,14 @@ export function upsertTerminalPaneMeta(
   return next
 }
 
-export function consumeTerminalPendingCommand(paneId: string): string | undefined {
+export function peekTerminalPendingCommand(paneId: string): string | undefined {
+  return paneStore.getSnapshot().get(paneId)?.pendingCommand
+}
+
+export function consumeTerminalPendingCommand(paneId: string, expectedCommand?: string): string | undefined {
   const existing = paneStore.getSnapshot().get(paneId)
   if (!existing?.pendingCommand) return undefined
+  if (expectedCommand !== undefined && existing.pendingCommand !== expectedCommand) return undefined
   const cmd = existing.pendingCommand
   const nextMap = new Map(paneStore.getSnapshot())
   nextMap.set(paneId, { ...existing, pendingCommand: undefined })
@@ -180,13 +198,16 @@ export function findTerminalPaneForAgent(
  */
 export function syncTerminalPaneCaption(paneId: string, fallbackTitle = '终端'): void {
   const meta = paneStore.getSnapshot().get(paneId)
-  if (!meta) return
+  const boundAgentId = meta?.agentId?.trim() || extractAgentIdFromTerminalPaneId(paneId) || ''
+  if (!meta && !boundAgentId) return
   const runtime = runtimeStateByPane.get(paneId)
-  const boundAgentId = meta.agentId?.trim() || ''
   const agentSnap = boundAgentId ? getAgentStatus(boundAgentId) : null
+  const takeover = boundAgentId ? getTerminalTakeoverForAgent(boundAgentId) : null
+  const effectiveCliId = meta?.cliId ?? (takeover?.paneId === paneId ? takeover.cliId : undefined)
   const boundTitle = agentSnap?.title?.trim() || ''
-  const effectiveTitle = (boundAgentId ? boundTitle : '') || meta.title || fallbackTitle
-  if (boundAgentId && boundTitle && (meta.title !== boundTitle || !meta.titleLocked)) {
+  const effectiveTitle =
+    (boundAgentId ? boundTitle : '') || meta?.title || (takeover?.paneId === paneId ? takeover.title : '') || fallbackTitle
+  if (meta && boundAgentId && boundTitle && (meta.title !== boundTitle || !meta.titleLocked)) {
     upsertTerminalPaneMeta(paneId, { title: boundTitle, titleLocked: true })
   }
   const boundStatus: AgentActivityState | undefined = boundAgentId
@@ -199,9 +220,9 @@ export function syncTerminalPaneCaption(paneId: string, fallbackTitle = '终端'
   reportTerminalCaption(
     paneId,
     effectiveTitle,
-    meta.cliId,
+    effectiveCliId,
     boundAgentId ? undefined : runtime?.connState,
-    meta.cwd,
+    meta?.cwd,
     boundAgentId && boundStatus
       ? {
           agentId: boundAgentId,
@@ -215,11 +236,17 @@ export function syncTerminalPaneCaption(paneId: string, fallbackTitle = '终端'
 
 let syncingAllCaptions = false
 
-export function syncAllTerminalPaneCaptions(fallbackTitle = '终端'): void {
+export function syncAllTerminalPaneCaptions(fallbackTitle = '终端', extraPaneIds?: Iterable<string>): void {
   if (syncingAllCaptions) return
   syncingAllCaptions = true
   try {
-    for (const paneId of paneStore.getSnapshot().keys()) {
+    const paneIds = new Set<string>(paneStore.getSnapshot().keys())
+    if (extraPaneIds) {
+      for (const id of extraPaneIds) {
+        if (id) paneIds.add(id)
+      }
+    }
+    for (const paneId of paneIds) {
       syncTerminalPaneCaption(paneId, fallbackTitle)
     }
   } finally {
@@ -242,7 +269,7 @@ export async function reconcileTerminalSessionsFromHost(fallbackTitle = '终端'
       const paneId = buildTerminalPaneId(session.id)
       liveByPane.set(paneId, session)
       const existing = paneStore.getSnapshot().get(paneId)
-      const agentId = existing?.agentId ?? session.agentId?.trim() ?? undefined
+      const agentId = existing?.agentId ?? session.agentId?.trim() ?? extractAgentIdFromTerminalPaneId(paneId)
       const cliId = existing?.cliId ?? session.cliId?.trim() ?? undefined
       const agentSnap = agentId ? getAgentStatus(agentId) : null
       const nextTitle =
@@ -398,12 +425,35 @@ export function buildCurrentBiuContextSnippet(overrides?: BiuContextSnippetInput
   })
 }
 
+const pendingDestroyBySession = new Map<string, Promise<void>>()
+
+export async function waitForPendingTerminalDestroy(sessionId: string): Promise<void> {
+  const pending = pendingDestroyBySession.get(sessionId)
+  if (pending) {
+    try {
+      await pending
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 export async function destroyTerminalSessionRemote(sessionId: string): Promise<void> {
+  const task = (async () => {
+    try {
+      await apiJson(`/api/terminal/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE',
+      })
+    } catch {
+      /* ignore cleanup errors */
+    }
+  })()
+  pendingDestroyBySession.set(sessionId, task)
   try {
-    await apiJson(`/api/terminal/sessions/${encodeURIComponent(sessionId)}`, {
-      method: 'DELETE',
-    })
-  } catch {
-    /* ignore cleanup errors */
+    await task
+  } finally {
+    if (pendingDestroyBySession.get(sessionId) === task) {
+      pendingDestroyBySession.delete(sessionId)
+    }
   }
 }
