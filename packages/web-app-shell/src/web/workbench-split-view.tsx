@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { memo, useEffect, useRef, useState, type RefObject } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { useT } from '@biu/public-i18n/react'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
@@ -464,7 +464,7 @@ export function WorkbenchTabContextMenu({
   )
 }
 
-export function WorkbenchSplitDividers({
+export const WorkbenchSplitDividers = memo(function WorkbenchSplitDividers({
   dividers,
   stageRef,
   onRatioChange,
@@ -587,4 +587,4 @@ export function WorkbenchSplitDividers({
       })}
     </>
   )
-}
+})

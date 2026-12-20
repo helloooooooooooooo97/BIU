@@ -550,6 +550,7 @@
 .inspector-split-leaf.is-flat {
   position: absolute;
   box-sizing: border-box;
+  contain: layout style;
 }
 
 .inspector-split-leaf.is-flat.is-single {
@@ -569,6 +570,7 @@
 
 .inspector-stage.is-split-resizing .inspector-split-leaf {
   pointer-events: none;
+  contain: strict;
 }
 
 .inspector-split-leaf:not(.is-focused) .inspector-tab,

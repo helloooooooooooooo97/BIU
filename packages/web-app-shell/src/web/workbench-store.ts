@@ -14,6 +14,7 @@ import {
   findLeaf,
   listLeaves,
   normalizeWorkbenchKind,
+  sameSplitTree,
   workbenchTargetCollectionPath,
   workbenchTargetToDbPath,
   type DeclarativeLayoutNode,
@@ -371,6 +372,76 @@ function sameStringArray(a: readonly string[] | undefined, b: readonly string[] 
   return true
 }
 
+function sameStringRecord(
+  a: Record<string, string> | undefined,
+  b: Record<string, string> | undefined,
+): boolean {
+  if (a === b) return true
+  const keysA = a ? Object.keys(a) : []
+  const keysB = b ? Object.keys(b) : []
+  if (keysA.length !== keysB.length) return false
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i]!
+    if (!b || !(key in b) || a![key] !== b[key]) return false
+  }
+  return true
+}
+
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (!sameJsonValue(a[i], b[i])) return false
+    }
+    return true
+  }
+  const recA = a as Record<string, unknown>
+  const recB = b as Record<string, unknown>
+  const keysA = Object.keys(recA)
+  const keysB = Object.keys(recB)
+  if (keysA.length !== keysB.length) return false
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i]!
+    if (!(key in recB) || !sameJsonValue(recA[key], recB[key])) return false
+  }
+  return true
+}
+
+function sameWindowMeta(
+  a: Record<string, Record<string, unknown>> | undefined,
+  b: Record<string, Record<string, unknown>> | undefined,
+): boolean {
+  if (a === b) return true
+  const keysA = a ? Object.keys(a) : []
+  const keysB = b ? Object.keys(b) : []
+  if (keysA.length !== keysB.length) return false
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i]!
+    if (!b || !(key in b) || !sameJsonValue(a![key], b[key])) return false
+  }
+  return true
+}
+
+export function sameInspectorBind(
+  a: SessionInspectorBind | undefined,
+  b: SessionInspectorBind | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if ((a.tab ?? '') !== (b.tab ?? '')) return false
+  if ((a.focusedLeafId ?? '') !== (b.focusedLeafId ?? '')) return false
+  if (!sameStringArray(a.opened, b.opened)) return false
+  if (!sameStringArray(a.pinned, b.pinned)) return false
+  if (!sameStringRecord(a.dbPaths, b.dbPaths)) return false
+  if (a.splitTree !== b.splitTree) {
+    if (!a.splitTree || !b.splitTree || !sameSplitTree(a.splitTree, b.splitTree)) return false
+  }
+  if (!sameWindowMeta(a.windowMeta, b.windowMeta)) return false
+  return true
+}
+
 function generateWorkbenchId(kind: WorkbenchKind): string {
   const slug = kind === 'custom' ? 'wb' : kind
   return `wb-${slug}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
@@ -618,10 +689,10 @@ export function saveCustomWorkbenchBind(
     !sameStringArray(prevBind.opened, normalized.opened) ||
     !sameStringArray(prevBind.pinned, normalized.pinned) ||
     (prevBind.focusedLeafId ?? '') !== (normalized.focusedLeafId ?? '')
-  const bindChanged =
-    tabsChanged ||
-    !prevBind ||
-    JSON.stringify(prevBind) !== JSON.stringify(normalized)
+  const bindChanged = tabsChanged || !prevBind || !sameInspectorBind(prevBind, normalized)
+  if (!bindChanged && idx >= 0) {
+    return
+  }
   if (idx >= 0) {
     workbenches = workbenches.map((item) =>
       item.id === id ? { ...item, bind: normalized, updatedAt: Date.now() } : item,
@@ -891,7 +962,7 @@ export function applyRemoteWorkbenchUpsert(
     existing.description === mergedItem.description &&
     existing.revision === mergedItem.revision &&
     sameStringArray(existing.preferredWindowKinds, mergedItem.preferredWindowKinds) &&
-    JSON.stringify(existing.bind ?? null) === JSON.stringify(mergedItem.bind ?? null)
+    sameInspectorBind(existing.bind, mergedItem.bind)
   ) {
     return existing
   }

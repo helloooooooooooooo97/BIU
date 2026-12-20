@@ -123,6 +123,46 @@ function resolveTabDropPosition(event: { clientX: number; currentTarget: HTMLEle
   return 'after'
 }
 
+export function areTabBarPropsEqual(
+  prev: WorkbenchTabBarProps,
+  next: WorkbenchTabBarProps,
+): boolean {
+  if (
+    prev.leaf !== next.leaf ||
+    prev.layoutStore !== next.layoutStore ||
+    prev.attachRef !== next.attachRef ||
+    prev.tabsRef !== next.tabsRef ||
+    prev.workbenchSwitchTick !== next.workbenchSwitchTick ||
+    prev.splitActive !== next.splitActive ||
+    prev.getTabHandlers !== next.getTabHandlers ||
+    prev.onCloseTab !== next.onCloseTab ||
+    prev.onAddCatalogTab !== next.onAddCatalogTab
+  ) {
+    return false
+  }
+  if (prev.pinned !== next.pinned || prev.pinnedSet !== next.pinnedSet) {
+    if (next.leaf.opened.length === 0) {
+      if (prev.pinnedSet.has(WORKBENCH_CATALOG_TAB_ID) !== next.pinnedSet.has(WORKBENCH_CATALOG_TAB_ID)) {
+        return false
+      }
+    } else {
+      for (const id of next.leaf.opened) {
+        if (prev.pinnedSet.has(id) !== next.pinnedSet.has(id)) {
+          return false
+        }
+      }
+    }
+  }
+  if (prev.headerTabById !== next.headerTabById) {
+    for (const id of next.leaf.opened) {
+      if (prev.headerTabById.get(id) !== next.headerTabById.get(id)) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
 /**
  * 纯展示工作台标签栏：
  * 直接细粒度订阅当前分栏的拖拽状态与标题版本号，拖拽/标题更新不触发顶层 Workbench 重渲染。
@@ -484,4 +524,4 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
       </button>
     </div>
   )
-})
+}, areTabBarPropsEqual)
