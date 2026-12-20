@@ -177,6 +177,10 @@ export class SessionRealtimeController {
     if (agentId) this.locallyIdle.add(agentId)
   }
 
+  clearLocallyIdle() {
+    this.locallyIdle.clear()
+  }
+
   /** 切会话时按 busyAgents 恢复当前栏 pending/agentStatus */
   busyFlagsFor(agentId: string | null | undefined) {
     const running = Boolean(agentId && this.host.getState().busyAgents[agentId])
@@ -548,13 +552,17 @@ export class SessionRealtimeController {
           busyAgents[item.id] = true
           changed = true
         }
-      } else if (busyAgents[item.id]) {
-        if (item.id === currentId && holdOpen) {
-          this.scheduleBusyHoldReconcile()
-          continue
+      } else {
+        // Server has converged to not-busy: release stale-list guard so future turns are never suppressed.
+        this.locallyIdle.delete(item.id)
+        if (busyAgents[item.id]) {
+          if (item.id === currentId && holdOpen) {
+            this.scheduleBusyHoldReconcile()
+            continue
+          }
+          delete busyAgents[item.id]
+          changed = true
         }
-        delete busyAgents[item.id]
-        changed = true
       }
     }
     // 清理已被删除或已不在当前工作区列表中的过期 busyAgents 键
@@ -591,7 +599,10 @@ export class SessionRealtimeController {
           if (isCurrentBusy) this.scheduleBusyHoldReconcile()
           return {}
         }
-        if (!isCurrentBusy) return {}
+        if (!isCurrentBusy) {
+          this.locallyIdle.delete(agentId)
+          return {}
+        }
         this.markLocalIdle(agentId)
         this.clearBusyHold()
         const busyAgents = { ...state.busyAgents }

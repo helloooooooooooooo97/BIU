@@ -1052,4 +1052,138 @@ describe('P0 regressions: busy status, event ordering, turn envelope, and cache 
     assert.equal(seenMap.size, 0)
     assert.equal(seededSet.size, 0)
   })
+
+  test('agy discovery skips SYSTEM_MESSAGE swarm/subagent transcripts and binds only interactive USER_INPUT sessions', async () => {
+    const cwd = join(root, 'agy-disc')
+    mkdirSync(cwd)
+    const brain = join(root, '.gemini', 'antigravity-cli', 'brain')
+    const workerSid = '11111111-2222-3333-4444-555555555555'
+    const interactiveSid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    const workerDir = join(brain, workerSid, '.system_generated', 'logs')
+    const interactiveDir = join(brain, interactiveSid, '.system_generated', 'logs')
+
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({ terminalSessionId: 't-agy-1', agentId: 'ag-agy-1', cliId: 'agy', cwd })
+
+    // Swarm worker directory appears first with step 0 SYSTEM_MESSAGE
+    mkdirSync(workerDir, { recursive: true })
+    writeFileSync(
+      join(workerDir, 'transcript.jsonl'),
+      j({ step_index: 0, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: '<SYSTEM_MESSAGE>worker brief</SYSTEM_MESSAGE>' }) +
+        j({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'read_file', args: { p: 'a' } }] }),
+    )
+    await mgr.syncTerminal('t-agy-1')
+    assert.equal(mgr.isAgentBusy('ag-agy-1'), false, 'idle agy terminal must not hijack swarm worker transcript')
+    assert.equal(sink.events.length, 0)
+
+    // User types prompt into the actual interactive agy terminal -> USER_INPUT transcript appears
+    mkdirSync(interactiveDir, { recursive: true })
+    writeFileSync(
+      join(interactiveDir, 'transcript.jsonl'),
+      j({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>hello agy</USER_REQUEST>' }),
+    )
+    const res = await mgr.syncTerminal('t-agy-1')
+    assert.equal(res.remoteSessionId, interactiveSid)
+    assert.equal(mgr.isAgentBusy('ag-agy-1'), true)
+    assert.equal(sink.statusEvents.at(-1)?.status, 'running')
+    mgr.disposeAll()
+  })
+
+  test('agy background/swarm wakeup after turn/end opens a new busy turn on tool activity and stays busy until final reply', async () => {
+    const cwd = join(root, 'agy-swarm')
+    mkdirSync(cwd)
+    const sid = '22222222-3333-4444-5555-666666666666'
+    const logDir = join(root, '.gemini', 'antigravity-cli', 'brain', sid, '.system_generated', 'logs')
+    const file = join(logDir, 'transcript.jsonl')
+
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({ terminalSessionId: 't-swarm', agentId: 'ag-swarm', cliId: 'agy', cwd })
+
+    // Turn 1: user starts swarm -> assistant emits intermediate text reply (closes Turn 1)
+    mkdirSync(logDir, { recursive: true })
+    writeFileSync(
+      file,
+      j({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>/swarm go</USER_REQUEST>' }) +
+        j({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Swarm 已启动' }),
+    )
+    await mgr.syncTerminal('t-swarm')
+    assert.equal(mgr.isAgentBusy('ag-swarm'), false)
+    assert.equal(sink.statusEvents.at(-1)?.status, 'idle')
+
+    // Background swarm wakeup: SYSTEM_MESSAGE followed by PLANNER_RESPONSE with tool_calls
+    sink.statusEvents.length = 0
+    appendFileSync(
+      file,
+      j({ step_index: 2, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: '[swarm] new board message #1' }) +
+        j({ step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'read_board', args: {} }] }),
+    )
+    await mgr.syncTerminal('t-swarm')
+    assert.equal(mgr.isAgentBusy('ag-swarm'), true, 'swarm wakeup tool_calls must re-open busy turn')
+    assert.deepEqual(sink.statusEvents, [{ agentId: 'ag-swarm', status: 'running', step: 0 }])
+
+    // Tool result + next step tool call keeps busy across cycles
+    appendFileSync(
+      file,
+      j({ step_index: 4, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: '{"messages":[]}' }) +
+        j({ step_index: 5, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', args: {} }] }),
+    )
+    await mgr.syncTerminal('t-swarm')
+    assert.equal(mgr.isAgentBusy('ag-swarm'), true)
+    assert.equal(sink.statusEvents.at(-1)?.status, 'running')
+
+    // Final text-only response ends the swarm turn and clears busy -> idle
+    appendFileSync(
+      file,
+      j({ step_index: 6, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: '全部完成' }),
+    )
+    await mgr.syncTerminal('t-swarm')
+    assert.equal(mgr.isAgentBusy('ag-swarm'), false)
+    assert.equal(sink.statusEvents.at(-1)?.status, 'idle')
+    mgr.disposeAll()
+  })
+
+  test('resumed mid-turn CLI activity adopts existing open turn without duplicate turn/start and emits running until turn/end', async () => {
+    const cwd = join(root, 'resume-mid')
+    mkdirSync(cwd)
+    const dir = claudeDir(cwd)
+    const file = join(dir, 'sid-mid.jsonl')
+
+    const sink = new MemorySink()
+    // Simulate persisted session that already has an open turn/start (turn: 4) before host restart
+    sink.events.push({ type: 'turn/start', turn: 4, seq: 1, ts: 10 })
+    sink.seq = 1
+
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({ terminalSessionId: 't-mid', agentId: 'ag-mid', cliId: 'claude', cwd })
+
+    // First live event after restart is a tool_use (no new user/message)
+    writeFileSync(
+      file,
+      j({
+        type: 'assistant',
+        uuid: 'a-mid-1',
+        message: { id: 'm-mid-1', content: [{ type: 'tool_use', id: 'tu-mid', name: 'Read', input: { path: 'a.ts' } }] },
+      }),
+    )
+    await mgr.syncTerminal('t-mid')
+    assert.equal(mgr.isAgentBusy('ag-mid'), true)
+    assert.deepEqual(sink.statusEvents, [{ agentId: 'ag-mid', status: 'running', step: 0 }])
+    assert.equal(sink.events.filter((e) => e.type === 'turn/start').length, 1, 'must not emit duplicate turn/start')
+
+    // Final reply closes turn 4 and clears busy
+    appendFileSync(
+      file,
+      j({ type: 'user', uuid: 'u-mid-res', message: { content: [{ type: 'tool_result', tool_use_id: 'tu-mid', content: 'ok' }] } }) +
+        asstLine('a-mid-end', 'all done'),
+    )
+    await mgr.syncTerminal('t-mid')
+    assert.equal(mgr.isAgentBusy('ag-mid'), false)
+    assert.equal(sink.statusEvents.at(-1)?.status, 'idle')
+    const turnEnds = sink.events.filter((e) => e.type === 'turn/end')
+    assert.equal(turnEnds.length, 1)
+    assert.equal(turnEnds[0]!.turn, 4)
+    mgr.disposeAll()
+  })
 })

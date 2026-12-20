@@ -229,6 +229,14 @@ test('workbench tabs support browser-style pinning, unified pane menu with Heroi
   assert.match(css, /\.inspector-tab\.is-pinned/)
   assert.match(css, /\.inspector-tab\.is-pinned \.inspector-crumb-actions/)
   assert.doesNotMatch(css, /\.inspector-split-leaf\.is-focused::before/)
+  assert.match(
+    css,
+    /\.inspector-split-leaf\.is-focused \.inspector-tab\.is-active\s*\{[^}]*background:\s*color-mix\(in srgb,\s*var\(--biu-color-emphasis\)\s*16%,\s*transparent\)/s,
+  )
+  assert.match(
+    css,
+    /\.inspector-split-leaf\.is-focused \.inspector-tab\.is-active:hover\s*\{[^}]*background:\s*color-mix\(in srgb,\s*var\(--biu-color-emphasis\)\s*22%,\s*transparent\)/s,
+  )
   assert.match(css, /\.inspector-split-leaf:not\(\.is-focused\) \.inspector-tab\.is-active[\s\S]*?color:\s*var\(--biu-color-text-muted\)/)
   // Non-home views do not mount the left floating rail, so workbench.css must not override .fsdb-page.is-full-width padding.
   assert.doesNotMatch(css, /\.inspector-split-leaf-stage \.fsdb-page\.is-full-width/)
