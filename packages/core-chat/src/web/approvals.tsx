@@ -185,6 +185,7 @@ export function ApprovalsRail(props: SlotProps) {
   function handleOpenInTerminal() {
     const cwd = activeSession?.project?.path?.trim() || undefined
     const resolvedAgentId = agentId?.trim() || undefined
+    const agentTitle = activeSession?.title?.trim() || undefined
     const activeAcp = activeSession?.runtime === 'acp' ? activeSession.acp : undefined
     const acpCliId = activeAcp?.preset?.trim() || activeAcp?.command?.trim() || ''
     if (activeAcp && acpCliId) {
@@ -192,6 +193,7 @@ export function ApprovalsRail(props: SlotProps) {
         cliId: acpCliId,
         mode: 'interactive',
         cwd,
+        ...(agentTitle ? { title: agentTitle } : {}),
         ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
       })
       return
@@ -200,7 +202,7 @@ export function ApprovalsRail(props: SlotProps) {
       cliId: 'biu',
       mode: 'interactive',
       cwd,
-      title: t('modelMenu.nativeAgentLabel'),
+      title: agentTitle || t('modelMenu.nativeAgentLabel'),
       initialCommand: biuCliCommand(resolvedAgentId),
       ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
     })

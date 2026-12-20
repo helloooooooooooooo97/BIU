@@ -274,7 +274,7 @@ test('ApprovalsRail renders open-in-terminal icon button in toolbar-start and em
       cliId: 'biu',
       mode: 'interactive',
       cwd: '/tmp/demo-proj',
-      title: 'BIU CLI',
+      title: 'Native',
       initialCommand: 'biu attach sess-native-1',
       agentId: 'sess-native-1',
     })
@@ -302,6 +302,7 @@ test('ApprovalsRail renders open-in-terminal icon button in toolbar-start and em
       cliId: 'claude-code',
       mode: 'interactive',
       cwd: '/tmp/demo-acp',
+      title: 'Claude',
       agentId: 'sess-acp-1',
     })
   } finally {

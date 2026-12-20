@@ -1069,3 +1069,71 @@ test('ComposerModelMenu emits biu:open-terminal-tab with agentId for interactive
     off()
   }
 })
+
+test('ComposerModelMenu uses agentTitle as interactive terminal tab title but keeps launcher label for install', () => {
+  const models: ComposerModelOption[] = [
+    { id: 'deepseek:deepseek-v4', label: 'DeepSeek V4', provider: 'deepseek', endpointId: 'deepseek', model: 'deepseek-v4' },
+  ]
+  const presets = [
+    {
+      id: 'claude-code',
+      label: 'Claude Code',
+      shortLabel: 'Claude',
+      command: 'claude',
+      args: ['--acp'],
+      commandLine: 'claude --acp',
+      note: 'Claude Code CLI',
+      available: true,
+      installedNative: true,
+    },
+    {
+      id: 'gemini',
+      label: 'Gemini CLI',
+      shortLabel: 'Gemini',
+      command: 'gemini',
+      args: ['--acp'],
+      commandLine: 'gemini --acp',
+      note: 'Gemini CLI',
+      available: false,
+      installedNative: false,
+      installCommand: 'npm i -g @google/gemini-cli',
+    },
+  ]
+  const events: Array<OpenTerminalTabEventDetail | undefined> = []
+  const off = onAppEvent('biu:open-terminal-tab', (detail) => {
+    events.push(detail)
+  })
+  try {
+    render(
+      createElement(ComposerModelMenu, {
+        models,
+        current: models[0]!,
+        endpointLabels: { deepseek: 'DeepSeek' },
+        mode: { thinking: 'enabled', speed: 'slow', effort: 'high', context: '200k' },
+        capabilities: inferModelCapabilities('deepseek-v4', 'deepseek'),
+        acpSupported: true,
+        acpPresets: presets,
+        activeAcp: { preset: 'claude-code', command: 'claude', args: ['--acp'] },
+        agentId: 'ag-42',
+        agentTitle: '  测试6  ',
+        projectPath: '/Users/dev/demo',
+        onSelect: () => {},
+        onMode: () => {},
+        onAddModels: () => {},
+        onSelectAcp: () => {},
+        onSelectNative: () => {},
+      }),
+    )
+    fireEvent.click(screen.getByTestId('composer-acp-row'))
+    fireEvent.click(screen.getByTestId('composer-acp-terminal-claude-code'))
+    assert.equal(events[0]?.title, '测试6')
+    assert.equal(events[0]?.agentId, 'ag-42')
+
+    fireEvent.click(screen.getByTestId('composer-acp-option-gemini'))
+    fireEvent.click(screen.getByTestId('composer-acp-install-terminal'))
+    assert.equal(events[1]?.mode, 'install')
+    assert.equal(events[1]?.title, undefined)
+  } finally {
+    off()
+  }
+})

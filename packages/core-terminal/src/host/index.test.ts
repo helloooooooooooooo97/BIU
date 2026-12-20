@@ -5,10 +5,18 @@ import { join } from 'node:path'
 import { describe, test } from 'vitest'
 import type { Context } from 'cordis'
 import type { IPty } from 'node-pty'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { buildCliRemoteSessionPatch } from '@biu/host-sessions/acp'
 import { augmentCliCommandWithResume, isSafeCliSessionId } from '../shared/index.ts'
 import { apply, resolveBiuCliTarget } from './index.ts'
 import { TerminalPtyPool, type PtySpawnFn } from './pty-pool.ts'
-import { buildBiuCliEnv, buildTerminalEnv, normalizeBiuHostUrl } from './shell-env.ts'
+import { buildBiuCliEnv, buildBiuTerminalContextEnv, buildTerminalEnv, normalizeBiuHostUrl } from './shell-env.ts'
+import {
+  TerminalCliSyncManager,
+  type IngestCliHookInput,
+  type IngestCliHookResult,
+  type RegisterTerminalSyncInput,
+} from './cli-transcript-sync.ts'
 
 class MockPty implements IPty {
   pid: number
@@ -1251,7 +1259,11 @@ describe('Agent resume & handoff in built-in terminals', () => {
     })
     assert.equal(statusCode, 200)
     assert.deepEqual(fetchedAgents, ['agent-acp-claude', 'agent-no-remote'])
-    assert.equal(spawnedEnv[2]!.BIU_AGENT_ID, undefined)
+    // BIU_AGENT_ID is always injected when an agentId is provided (even for the built-in biu CLI),
+    // so hooks know which BIU agent owns the terminal; no resume lookup happens for it though.
+    assert.equal(spawnedEnv[2]!.BIU_AGENT_ID, 'agent-acp-claude')
+    assert.equal(spawnedEnv[2]!.BIU_TERMINAL_ID, 'route-biu-skip')
+    assert.equal(spawnedEnv[2]!.BIU_CLI_ID, 'biu')
 
     // 4. Restart route also forwards agentId and resolves resume
     await restartHandler({
@@ -1272,5 +1284,398 @@ describe('Agent resume & handoff in built-in terminals', () => {
     for (const fn of cleanups) fn()
     assert.equal(existsSync(handoffPath), false)
     assert.equal(existsSync(handoffOnlyPath), false)
+  })
+})
+
+describe('external CLI sidecar transcript sync wiring', () => {
+  test('BIU_AGENT_ID / BIU_TERMINAL_ID / BIU_CLI_ID are scrubbed from host env and injected per session', () => {
+    const scrubbed = buildTerminalEnv(undefined, {
+      PATH: '/usr/bin',
+      BIU_AGENT_ID: 'host-agent',
+      BIU_TERMINAL_ID: 'host-terminal',
+      BIU_CLI_ID: 'host-cli',
+    })
+    assert.equal(scrubbed.BIU_AGENT_ID, undefined)
+    assert.equal(scrubbed.BIU_TERMINAL_ID, undefined)
+    assert.equal(scrubbed.BIU_CLI_ID, undefined)
+
+    assert.deepEqual(buildBiuTerminalContextEnv({ agentId: ' a1 ', terminalId: 't1', cliId: ' codex ' }), {
+      BIU_AGENT_ID: 'a1',
+      BIU_TERMINAL_ID: 't1',
+      BIU_CLI_ID: 'codex',
+    })
+    assert.deepEqual(buildBiuTerminalContextEnv({}), {})
+    assert.deepEqual(buildBiuCliEnv({ hostUrl: 'http://127.0.0.1:1', agentId: 'a2', terminalId: 't2', cliId: 'gemini' }), {
+      BIU_HOST_URL: 'http://127.0.0.1:1',
+      BIU_AGENT_ID: 'a2',
+      BIU_TERMINAL_ID: 't2',
+      BIU_CLI_ID: 'gemini',
+    })
+
+    const prev = {
+      a: process.env.BIU_AGENT_ID,
+      t: process.env.BIU_TERMINAL_ID,
+      c: process.env.BIU_CLI_ID,
+    }
+    process.env.BIU_AGENT_ID = 'leaky-agent'
+    process.env.BIU_TERMINAL_ID = 'leaky-terminal'
+    process.env.BIU_CLI_ID = 'leaky-cli'
+    try {
+      const { spawnedEnv, spawnFn } = createMockSpawn()
+      const pool = new TerminalPtyPool({ spawnFn })
+      pool.createOrGet({ id: 'plain' })
+      pool.createOrGet({ id: 'with-agent', cliId: 'codex', agentId: 'agent-7' })
+      assert.equal(spawnedEnv[0]!.BIU_AGENT_ID, undefined)
+      assert.equal(spawnedEnv[0]!.BIU_TERMINAL_ID, 'plain')
+      assert.equal(spawnedEnv[0]!.BIU_CLI_ID, undefined)
+      assert.equal(spawnedEnv[1]!.BIU_AGENT_ID, 'agent-7')
+      assert.equal(spawnedEnv[1]!.BIU_TERMINAL_ID, 'with-agent')
+      assert.equal(spawnedEnv[1]!.BIU_CLI_ID, 'codex')
+      pool.destroyAll()
+    } finally {
+      for (const [key, value] of [
+        ['BIU_AGENT_ID', prev.a],
+        ['BIU_TERMINAL_ID', prev.t],
+        ['BIU_CLI_ID', prev.c],
+      ] as const) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  })
+
+  test('TerminalPtyPool invokes onSessionExit only for natural PTY exits', () => {
+    const { created, spawnFn } = createMockSpawn()
+    const exited: string[] = []
+    const pool = new TerminalPtyPool({ spawnFn, onSessionExit: (id) => exited.push(id) })
+    pool.createOrGet({ id: 'natural' })
+    pool.createOrGet({ id: 'destroyed' })
+    created[0]!.emitExit(0)
+    pool.destroy('destroyed')
+    assert.deepEqual(exited, ['natural'])
+    pool.destroyAll()
+  })
+
+  interface SyncHostOptions {
+    account?: { id: string; token: string } | null
+    withAccountStore?: boolean
+    manager?: TerminalCliSyncManager
+    cliSyncOptions?: ConstructorParameters<typeof TerminalCliSyncManager>[1]
+    sessionConfig?: Record<string, unknown>
+  }
+
+  function createSyncHost(opts: SyncHostOptions = {}) {
+    const { created, spawnedEnv, spawnFn } = createMockSpawn()
+    const routes = new Map<string, RouteHandler>()
+    const cleanups: Array<() => void> = []
+    const appended: Array<{ agentId: string; event: Record<string, unknown> }> = []
+    const patches: Array<{ agentId: string; patch: Record<string, unknown> }> = []
+    const timeline: string[] = []
+    const record: { config: Record<string, unknown>; events: Array<Record<string, unknown>> } = {
+      config: { ...(opts.sessionConfig ?? {}) },
+      events: [],
+    }
+    const services: Record<string, unknown> = {
+      sessions: {
+        get: async () => ({ config: record.config, events: record.events }),
+        append: async (agentId: string, event: Record<string, unknown>) => {
+          const seq = record.events.length + 1
+          appended.push({ agentId, event })
+          timeline.push(`append:${created.every((pty) => !pty.killed) ? 'pty-alive' : 'pty-killed'}`)
+          record.events.push({ ...event, seq, ts: seq })
+          return { seq }
+        },
+        patchConfig: async (agentId: string, patch: Record<string, unknown>) => {
+          patches.push({ agentId, patch })
+          record.config = { ...record.config, ...patch }
+        },
+      },
+    }
+    if (opts.withAccountStore ?? Boolean(opts.account)) {
+      services.account = {
+        store: {
+          accountByTokenAsync: async (token: string) =>
+            opts.account && token === opts.account.token ? { id: opts.account.id } : null,
+          peekActiveWorkspaceId: () => null,
+        },
+      }
+    }
+    const fakeCtx = {
+      http: {
+        route(method: string, path: string, handler: RouteHandler) {
+          routes.set(`${method} ${path}`, handler)
+        },
+        ws() {},
+      },
+      on() {
+        return () => {}
+      },
+      get(name: string) {
+        return services[name]
+      },
+      effect(fn: () => (() => void) | void) {
+        const teardown = fn()
+        if (teardown) cleanups.push(teardown)
+      },
+    } as unknown as Context
+    apply(fakeCtx, {
+      spawnFn,
+      initialCommandDelayMs: 5,
+      allowDesktopOverride: () => true,
+      resolveMcpEndpoint: async () => null,
+      cliSyncManager: opts.manager,
+      cliSyncOptions: opts.cliSyncOptions,
+    })
+    async function call(
+      key: string,
+      input: { body?: unknown; params?: Record<string, string>; headers?: Record<string, string> } = {},
+    ) {
+      let statusCode = 0
+      let responseBody: unknown = null
+      await routes.get(key)!({
+        req: { headers: input.headers ?? {}, socket: {} },
+        params: input.params ?? {},
+        json: async () => input.body ?? {},
+        send(code: number, body: unknown) {
+          statusCode = code
+          responseBody = body
+        },
+      })
+      return { statusCode, responseBody }
+    }
+    return {
+      created,
+      spawnedEnv,
+      appended,
+      patches,
+      timeline,
+      record,
+      call,
+      dispose: () => cleanups.forEach((fn) => fn()),
+    }
+  }
+
+  function createStubManager() {
+    const calls: Array<string> = []
+    const registered: RegisterTerminalSyncInput[] = []
+    const ingested: IngestCliHookInput[] = []
+    const stub = {
+      registerTerminal: (input: RegisterTerminalSyncInput) => {
+        calls.push(`register:${input.terminalSessionId}`)
+        registered.push(input)
+      },
+      flushAndUnregister: async (id: string): Promise<IngestCliHookResult> => {
+        calls.push(`flush:${id}`)
+        return { ok: true, syncedCount: 0 }
+      },
+      ingestHook: async (input: IngestCliHookInput): Promise<IngestCliHookResult> => {
+        calls.push('ingest')
+        ingested.push(input)
+        return { ok: true, agentId: input.agentId, syncedCount: 2 }
+      },
+      syncTerminal: async (): Promise<IngestCliHookResult> => ({ ok: true, syncedCount: 0 }),
+      disposeAll: () => {
+        calls.push('disposeAll')
+      },
+    }
+    return { manager: stub as unknown as TerminalCliSyncManager, calls, registered, ingested }
+  }
+
+  test('create/restart register external CLIs only, DELETE flushes before PTY teardown, cleanup disposes manager', async () => {
+    const { manager, calls, registered } = createStubManager()
+    const host = createSyncHost({ manager })
+
+    // external CLI + agentId => registered with resume seed context
+    let res = await host.call('POST /api/terminal/sessions', {
+      body: { id: 'tab-1', cliId: 'claude-code', agentId: 'agent-1', workspaceId: 'ws-1', initialCommand: 'claude' },
+    })
+    assert.equal(res.statusCode, 200)
+    assert.equal(registered.length, 1)
+    assert.equal(registered[0]!.terminalSessionId, 'tab-1')
+    assert.equal(registered[0]!.agentId, 'agent-1')
+    assert.equal(registered[0]!.cliId, 'claude-code')
+    assert.equal(typeof registered[0]!.cwd, 'string')
+    assert.equal(host.spawnedEnv[0]!.BIU_AGENT_ID, 'agent-1')
+    assert.equal(host.spawnedEnv[0]!.BIU_TERMINAL_ID, 'tab-1')
+    assert.equal(host.spawnedEnv[0]!.BIU_CLI_ID, 'claude-code')
+
+    // re-POST of an existing tab does not double register
+    await host.call('POST /api/terminal/sessions', { body: { id: 'tab-1', cliId: 'claude-code', agentId: 'agent-1' } })
+    assert.equal(registered.length, 1)
+
+    // built-in biu CLI, or no agent => no sidecar
+    await host.call('POST /api/terminal/sessions', { body: { id: 'tab-biu', cliId: 'biu', agentId: 'agent-1' } })
+    await host.call('POST /api/terminal/sessions', { body: { id: 'tab-noagent', cliId: 'codex' } })
+    assert.equal(registered.length, 1)
+
+    // restart flushes the old process then re-registers
+    res = await host.call('POST /api/terminal/sessions/:id/restart', {
+      params: { id: 'tab-1' },
+      body: { agentId: 'agent-1', cliId: 'codex', initialCommand: 'codex' },
+    })
+    assert.equal(res.statusCode, 200)
+    assert.equal(registered.length, 2)
+    assert.equal(registered[1]!.cliId, 'codex')
+    assert.ok(calls.indexOf('flush:tab-1') < calls.lastIndexOf('register:tab-1'))
+
+    // DELETE flushes BEFORE the PTY is killed
+    const codexPty = host.created[host.created.length - 1]!
+    let killedAtFlush: boolean | undefined
+    const origFlush = manager.flushAndUnregister.bind(manager)
+    ;(manager as unknown as { flushAndUnregister: typeof origFlush }).flushAndUnregister = async (id) => {
+      killedAtFlush = host.created.some((pty) => pty.killed && pty === codexPty)
+      return origFlush(id)
+    }
+    res = await host.call('DELETE /api/terminal/sessions/:id', { params: { id: 'tab-1' } })
+    assert.equal(res.statusCode, 200)
+    assert.deepEqual(res.responseBody, { ok: true, removed: true })
+    assert.equal(killedAtFlush, false)
+    assert.equal(codexPty.killed, true)
+
+    // natural PTY exit => flushAndUnregister
+    calls.length = 0
+    host.created[2]!.emitExit(0) // 'tab-noagent'
+    await new Promise((r) => setTimeout(r, 5))
+    assert.ok(calls.includes('flush:tab-noagent'))
+
+    host.dispose()
+    assert.ok(calls.includes('disposeAll'))
+  })
+
+  test('POST /api/terminal/cli-sync forwards validated hook payload, 401 without account, 403 when desktop disabled', async () => {
+    const { manager, ingested } = createStubManager()
+    const host = createSyncHost({ manager, account: { id: 'acct-1', token: 'tok-1' } })
+
+    const denied = await host.call('POST /api/terminal/cli-sync', { body: { agentId: 'a' } })
+    assert.equal(denied.statusCode, 401)
+    const badToken = await host.call('POST /api/terminal/cli-sync', {
+      body: { agentId: 'a' },
+      headers: { authorization: 'Bearer nope' },
+    })
+    assert.equal(badToken.statusCode, 401)
+    assert.equal(ingested.length, 0)
+
+    const ok = await host.call('POST /api/terminal/cli-sync', {
+      headers: { authorization: 'Bearer tok-1' },
+      body: {
+        agentId: ' agent-1 ',
+        terminalSessionId: 'tab-1',
+        cliId: 'claude-code',
+        remoteSessionId: 'sess-1',
+        transcriptPath: '/tmp/x.jsonl',
+        cwd: '/tmp',
+        event: 'Stop',
+        accountId: 'spoofed',
+      },
+    })
+    assert.equal(ok.statusCode, 200)
+    assert.deepEqual(ok.responseBody, { ok: true, agentId: 'agent-1', syncedCount: 2 })
+    assert.equal(ingested.length, 1)
+    assert.equal(ingested[0]!.agentId, 'agent-1')
+    assert.equal(ingested[0]!.accountId, 'acct-1')
+    assert.equal(ingested[0]!.event, 'Stop')
+
+    // no account system (local dev mode) => allowed unauthenticated
+    const dev = createSyncHost({ manager })
+    const devRes = await dev.call('POST /api/terminal/cli-sync', { body: { agentId: 'a2' } })
+    assert.equal(devRes.statusCode, 200)
+    assert.equal(ingested[ingested.length - 1]!.accountId, undefined)
+  })
+
+  describe('with the real TerminalCliSyncManager', () => {
+    const claudeLine = (obj: unknown) => `${JSON.stringify(obj)}\n`
+    const userLine = (uuid: string, text: string) =>
+      claudeLine({ type: 'user', uuid, message: { role: 'user', content: text } })
+    const assistantLine = (uuid: string, text: string) =>
+      claudeLine({ type: 'assistant', uuid, message: { role: 'assistant', content: [{ type: 'text', text }] } })
+
+    test('DELETE flushes new Claude turns into sessions.append + acpRemoteSessions before PTY is destroyed', async () => {
+      const home = mkdtempSync(join(tmpdir(), 'biu-cli-sync-home-'))
+      const cwd = mkdtempSync(join(tmpdir(), 'biu-cli-sync-cwd-'))
+      try {
+        const host = createSyncHost({ cliSyncOptions: { homeDir: home, pollIntervalMs: 600_000 } })
+        const created = await host.call('POST /api/terminal/sessions', {
+          body: { id: 'tab-real', cliId: 'claude-code', agentId: 'agent-real', cwd },
+        })
+        assert.equal(created.statusCode, 200)
+        const sessionCwd = (created.responseBody as { session: { cwd: string } }).session.cwd
+
+        // The CLI starts later and writes a brand-new transcript (auto-discovered, zero config).
+        const { encodeClaudeProjectDir } = await import('./cli-transcript-sync.ts')
+        const projectDir = join(home, '.claude', 'projects', encodeClaudeProjectDir(sessionCwd))
+        mkdirSync(projectDir, { recursive: true })
+        writeFileSync(
+          join(projectDir, 'claude-sess-9.jsonl'),
+          userLine('u1', 'hello from terminal') + assistantLine('a1', 'hi there'),
+        )
+
+        const res = await host.call('DELETE /api/terminal/sessions/:id', { params: { id: 'tab-real' } })
+        assert.equal(res.statusCode, 200)
+        const texts = host.appended.map((a) => a.event.text).filter(Boolean)
+        assert.deepEqual(texts, ['hello from terminal', 'hi there'])
+        assert.ok(host.timeline.length > 0)
+        assert.ok(host.timeline.every((entry) => entry === 'append:pty-alive'))
+        assert.equal(host.created[0]!.killed, true)
+        const expected = buildCliRemoteSessionPatch({}, 'claude-code', 'claude-sess-9')
+        const remote = (host.record.config.acpRemoteSessions ?? {}) as Record<string, { sessionId: string }>
+        const key = Object.keys(expected!.acpRemoteSessions ?? {})[0]!
+        assert.equal(remote[key]?.sessionId, 'claude-sess-9')
+        host.dispose()
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+        rmSync(cwd, { recursive: true, force: true })
+      }
+    })
+
+    test('POST /api/terminal/cli-sync ingests an explicit transcript hook and updates acpRemoteSessions', async () => {
+      const home = mkdtempSync(join(tmpdir(), 'biu-cli-sync-hook-'))
+      try {
+        const transcriptPath = join(home, 'hook-sess.jsonl')
+        writeFileSync(transcriptPath, userLine('u1', 'question') + assistantLine('a1', 'answer'))
+        const host = createSyncHost({
+          account: { id: 'acct-9', token: 'tok-9' },
+          cliSyncOptions: { homeDir: home, pollIntervalMs: 600_000 },
+        })
+        const unauth = await host.call('POST /api/terminal/cli-sync', {
+          body: { agentId: 'agent-hook', cliId: 'claude-code', remoteSessionId: 'hook-sess', transcriptPath },
+        })
+        assert.equal(unauth.statusCode, 401)
+        assert.equal(host.appended.length, 0)
+
+        const res = await host.call('POST /api/terminal/cli-sync', {
+          headers: { authorization: 'Bearer tok-9' },
+          body: {
+            agentId: 'agent-hook',
+            cliId: 'claude-code',
+            remoteSessionId: 'hook-sess',
+            transcriptPath,
+            event: 'Stop',
+          },
+        })
+        assert.equal(res.statusCode, 200)
+        const result = res.responseBody as IngestCliHookResult
+        assert.equal(result.ok, true)
+        assert.ok(result.syncedCount >= 2)
+        assert.deepEqual(
+          host.appended.map((a) => a.event.text).filter(Boolean),
+          ['question', 'answer'],
+        )
+        const expected = buildCliRemoteSessionPatch({}, 'claude-code', 'hook-sess')
+        const key = Object.keys(expected!.acpRemoteSessions ?? {})[0]!
+        const remote = (host.record.config.acpRemoteSessions ?? {}) as Record<string, { sessionId: string }>
+        assert.equal(remote[key]?.sessionId, 'hook-sess')
+
+        // replaying the same hook never duplicates turns
+        const before = host.appended.length
+        await host.call('POST /api/terminal/cli-sync', {
+          headers: { authorization: 'Bearer tok-9' },
+          body: { agentId: 'agent-hook', cliId: 'claude-code', remoteSessionId: 'hook-sess', transcriptPath },
+        })
+        assert.equal(host.appended.length, before)
+        host.dispose()
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
+    })
   })
 })

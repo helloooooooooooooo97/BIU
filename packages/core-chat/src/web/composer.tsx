@@ -739,6 +739,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
                     onToggleApprovalMode={() => void toggleApprovalMode()}
                     projectPath={activeSession?.project?.path?.trim() || undefined}
                     agentId={agentId}
+                    agentTitle={activeSession?.title}
                     onOpenCliTerminal={(cliId, mode, title, initialCommand, targetAgentId) => {
                       setModelOpen(false)
                       const resolvedAgentId =
