@@ -73,10 +73,14 @@ export const TERMINAL_CLI_LAUNCHERS: readonly TerminalCliLauncher[] = [
 ] as const
 
 export function normalizeTerminalCliId(id?: string | null): string {
-  const key = String(id ?? '').trim().toLowerCase()
+  const raw = String(id ?? '').trim().toLowerCase()
+  if (!raw) return ''
+  // Extract first token and basename when callers pass a command string like "agy acp" or "/usr/local/bin/agy"
+  const firstToken = raw.split(/\s+/)[0] ?? ''
+  const key = firstToken.replace(/^.*[/\\]/, '')
   if (!key) return ''
-  if (key === 'claude') return 'claude-code'
-  if (key === 'antigravity') return 'agy'
+  if (key === 'claude' || key === 'claude-code') return 'claude-code'
+  if (key === 'agy' || key === 'antigravity' || key === 'antigravity-cli') return 'agy'
   if (key === 'cursor-agent' || key === 'agent') return 'cursor'
   return key
 }

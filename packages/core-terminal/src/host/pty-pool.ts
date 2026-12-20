@@ -257,15 +257,22 @@ export class TerminalPtyPool {
     const id = sanitizeId(req.id)
     const existing = this.sessions.get(id)
     if (existing) {
-      existing.lastActiveAt = Date.now()
-      if (typeof req.title === 'string' && req.title.trim()) {
-        existing.title = req.title.trim().slice(0, 80)
-        if (req.titleLocked !== undefined) existing.titleLocked = Boolean(req.titleLocked)
+      // If a bare-shell session (no cliId) exists on this deterministic agent session ID,
+      // and the caller is now launching an explicit CLI with an initialCommand, replace the bare shell.
+      const upgradingBareShell = !existing.cliId && Boolean(req.cliId?.trim() && req.initialCommand?.trim())
+      if (upgradingBareShell) {
+        this.destroy(id)
+      } else {
+        existing.lastActiveAt = Date.now()
+        if (typeof req.title === 'string' && req.title.trim()) {
+          existing.title = req.title.trim().slice(0, 80)
+          if (req.titleLocked !== undefined) existing.titleLocked = Boolean(req.titleLocked)
+        }
+        if (req.cols !== undefined && req.rows !== undefined && !existing.exited) {
+          this.resize(id, req.cols, req.rows)
+        }
+        return this.toSummary(existing)
       }
-      if (req.cols !== undefined && req.rows !== undefined && !existing.exited) {
-        this.resize(id, req.cols, req.rows)
-      }
-      return this.toSummary(existing)
     }
 
     if (this.sessions.size >= this.maxSessions) {

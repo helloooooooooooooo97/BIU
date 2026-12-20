@@ -493,8 +493,9 @@ test('inspector mode toggle switches between follow (per-agent desktop) and inde
     />,
   )
 
-  const modeBtn = view.getByTestId('inspector-mode-toggle')
-  expect(modeBtn.getAttribute('data-mode')).toBe('follow')
+  const switcherTrigger = () => view.getByTestId('workbench-switcher-trigger')
+  expect(switcherTrigger().getAttribute('data-mode')).toBe('follow')
+  expect(view.queryByTestId('inspector-mode-toggle')).toBeNull()
   expect(view.getByTestId('inspector-tab-database:/pages')).toBeTruthy()
 
   // 跟随模式：切换主 agent 时同步切换检查器桌面
@@ -504,12 +505,15 @@ test('inspector mode toggle switches between follow (per-agent desktop) and inde
   expect(view.getByTestId('inspector-tab-database:/agents')).toBeTruthy()
   expect(view.queryByTestId('inspector-tab-database:/pages')).toBeNull()
 
-  // 切到独立模式：加载独立桌面（初始为空），不关联主 agent
+  // 切到独立模式：通过切换器选择默认工作台，加载独立桌面（初始为空），不关联主 agent
   patched.length = 0
   await act(async () => {
-    fireEvent.click(modeBtn)
+    fireEvent.click(switcherTrigger())
   })
-  expect(modeBtn.getAttribute('data-mode')).toBe('independent')
+  await act(async () => {
+    fireEvent.click(view.getByTestId('workbench-switcher-item-default').querySelector('.workbench-switcher-item-main')!)
+  })
+  expect(switcherTrigger().getAttribute('data-mode')).toBe('independent')
   expect(view.queryByTestId('inspector-tab-database:/agents')).toBeNull()
 
   // 在独立模式下打开新标签：绝不写回当前主 agent（s-2）
@@ -532,20 +536,26 @@ test('inspector mode toggle switches between follow (per-agent desktop) and inde
 
   // 切回跟随模式：立刻恢复当前主 agent（s-1）自己的桌面，且不把独立桌面污染给 s-1
   await act(async () => {
-    fireEvent.click(modeBtn)
+    fireEvent.click(switcherTrigger())
+  })
+  await act(async () => {
+    fireEvent.click(view.getByTestId('workbench-switcher-follow'))
     await Promise.resolve()
   })
-  expect(modeBtn.getAttribute('data-mode')).toBe('follow')
+  expect(switcherTrigger().getAttribute('data-mode')).toBe('follow')
   expect(view.getByTestId('inspector-tab-database:/pages')).toBeTruthy()
   expect(view.queryByTestId('inspector-tab-database:/skills')).toBeNull()
   expect(patched.length).toBe(0)
 
   // 再次切回独立模式：独立桌面保留之前打开的技能页
   await act(async () => {
-    fireEvent.click(modeBtn)
+    fireEvent.click(switcherTrigger())
+  })
+  await act(async () => {
+    fireEvent.click(view.getByTestId('workbench-switcher-item-default').querySelector('.workbench-switcher-item-main')!)
     await Promise.resolve()
   })
-  expect(modeBtn.getAttribute('data-mode')).toBe('independent')
+  expect(switcherTrigger().getAttribute('data-mode')).toBe('independent')
   expect(view.getByTestId('inspector-tab-database:/skills')).toBeTruthy()
   localStorage.clear()
 })
@@ -566,7 +576,7 @@ test('supports nested Split Right and Split Down, tab context menu move-split, C
   expect(view.getByTestId('inspector-split-branch-row')).toBeTruthy()
   // Split mode omits the redundant top summary row; global mode toggle moves into the top-left pane header
   expect(view.container.querySelector('.app-side-bar-head')).toBeNull()
-  expect(view.getByTestId('inspector-mode-toggle')).toBeTruthy()
+  expect(view.getByTestId('workbench-switcher-trigger')).toBeTruthy()
   // Both leaves are mounted simultaneously
   expect(view.container.querySelectorAll('[data-pane]').length).toBe(2)
 

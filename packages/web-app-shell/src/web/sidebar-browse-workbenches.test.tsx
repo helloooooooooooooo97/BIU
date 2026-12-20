@@ -158,7 +158,7 @@ describe('sidebar 主页 action (replaces 浏览 section) and default workbench 
       assert.equal(getWorkbenchState().mode, 'independent')
       assert.equal(getWorkbenchState().activeWorkbenchId, DEFAULT_CUSTOM_WORKBENCH_ID)
       assert.equal(getWorkbenchState().workbenches.length, 1)
-      assert.equal(view.getByTestId('inspector-mode-toggle').getAttribute('data-mode'), 'independent')
+      assert.equal(view.getByTestId('workbench-switcher-trigger').getAttribute('data-mode'), 'independent')
       assert.equal(exploreBtn.getAttribute('aria-pressed'), 'true')
       assert.ok(view.getByTestId('inspector-tab-catalog').textContent?.includes('主页'))
 
