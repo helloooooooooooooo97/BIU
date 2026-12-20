@@ -29,6 +29,7 @@ import {
   orderOpenedTabsWithPinned,
   saveCustomWorkbenchBind,
   setWorkbenchMode,
+  syncWorkbenchesFromServer,
   type InspectorFollowMode,
 } from '../workbench-store.ts'
 import {
@@ -37,6 +38,7 @@ import {
   resolveHydratedWorkbenchLayout,
   sameDbPathMap,
   sameStringList,
+  sameWindowMetaMap,
 } from './layout-hydration.ts'
 import type { WorkbenchSharedRefs } from './types.ts'
 
@@ -109,13 +111,17 @@ export function useWorkbenchPersistence({
   const agentIdRef = useRef(agentId)
 
   const captureBind = useCallback((): SessionInspectorBind => {
+    const state = layoutStore.getState()
     return {
       tab: tabRef.current,
       opened: openedRef.current,
       pinned: pinnedRef.current,
       dbPaths: snapshotInspectorDbPaths(),
+      splitTree: state.splitTree,
+      focusedLeafId: state.focusedLeafId,
+      ...(Object.keys(state.windowMeta).length > 0 ? { windowMeta: state.windowMeta } : {}),
     }
-  }, [])
+  }, [layoutStore])
 
   const flushPush = useCallback(() => {
     const req = pendingPushRef.current
@@ -162,11 +168,22 @@ export function useWorkbenchPersistence({
           const scopedAgentId = inspectorModeRef.current === 'follow' ? agentId : null
           emitAppEvent('biu:inspector-opened', { agentId: scopedAgentId, opened: snapshot.opened })
         }
-        pushInspector({ opened: snapshot.opened, pinned: snapshot.pinned, tab: snapshot.activeTab })
+        pushInspector({
+          opened: snapshot.opened,
+          pinned: snapshot.pinned,
+          tab: snapshot.activeTab,
+          splitTree: snapshot.tree,
+          focusedLeafId: snapshot.focusedLeafId,
+          ...(Object.keys(snapshot.windowMeta).length > 0 ? { windowMeta: snapshot.windowMeta } : {}),
+        })
       }
     },
     [agentId, pushInspector],
   )
+
+  useEffect(() => {
+    void syncWorkbenchesFromServer()
+  }, [])
 
   useLayoutEffect(() => {
     inspectorModeRef.current = inspectorMode
@@ -196,7 +213,7 @@ export function useWorkbenchPersistence({
       const changed = layoutStore.getState().focusLeaf(leafId)
       if (!changed) return
       tabRef.current = changed.activeTab
-      pushInspector({ tab: changed.activeTab })
+      pushInspector({ tab: changed.activeTab, focusedLeafId: changed.leafId })
     },
     [layoutStore, pushInspector],
   )
@@ -260,7 +277,8 @@ export function useWorkbenchPersistence({
         sameSplitTree(curState.splitTree, hydrated.tree) &&
         curState.focusedLeafId === hydrated.focusedLeafId &&
         sameStringList(curOpened, hydrated.opened) &&
-        sameStringList(curState.pinned, hydrated.pinned)
+        sameStringList(curState.pinned, hydrated.pinned) &&
+        sameWindowMetaMap(curState.windowMeta, hydrated.windowMeta)
       ) {
         return hydrated.activeTab
       }
@@ -268,6 +286,7 @@ export function useWorkbenchPersistence({
         emitOpened: false,
         persist: false,
         pinned: hydrated.pinned,
+        windowMeta: hydrated.windowMeta,
       })
       return hydrated.activeTab
     }
@@ -336,11 +355,23 @@ export function useWorkbenchPersistence({
         incomingRawTab && incomingOrdered.opened.includes(incomingRawTab)
           ? incomingRawTab
           : incomingRawTab || incomingOrdered.opened[0] || ''
+      const curState = layoutStore.getState()
+      const incomingSplitTreeSame =
+        !sessionInspector.splitTree ||
+        sameSplitTree(
+          normalizeSplitTree(sessionInspector.splitTree, incomingOrdered.opened, incomingTab),
+          curState.splitTree,
+        )
+      const incomingFocusSame =
+        !sessionInspector.focusedLeafId || sessionInspector.focusedLeafId === curState.focusedLeafId
       if (
         incomingTab === tabRef.current &&
         sameStringList(incomingOrdered.opened, openedRef.current) &&
         sameStringList(incomingOrdered.pinned, pinnedRef.current) &&
-        sameDbPathMap(sessionInspector.dbPaths, snapshotInspectorDbPaths())
+        sameDbPathMap(sessionInspector.dbPaths, snapshotInspectorDbPaths()) &&
+        incomingSplitTreeSame &&
+        incomingFocusSame &&
+        sameWindowMetaMap(sessionInspector.windowMeta, curState.windowMeta)
       ) {
         return
       }
@@ -409,6 +440,7 @@ export function useWorkbenchPersistence({
     workbenchSwitchTick,
     dbPathRev,
     refs,
+    captureBind,
     handleCommit,
     focusLeaf,
     toggleInspectorMode,

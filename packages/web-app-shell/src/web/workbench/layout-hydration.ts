@@ -15,8 +15,10 @@ import {
 } from '../workbench-layout-store.ts'
 import {
   allOpenedTabs,
+  findLeaf,
   findLeafByTab,
   listLeaves,
+  normalizeSplitTree,
   setLeafActiveTab,
   type SplitNode,
 } from '../workbench-split-tree.ts'
@@ -105,6 +107,27 @@ export function sameDbPathMap(
   return true
 }
 
+export function sameWindowMetaMap(
+  a: Record<string, Record<string, unknown>> | undefined,
+  b: Record<string, Record<string, unknown>> | undefined,
+): boolean {
+  const recA = a ?? {}
+  const recB = b ?? {}
+  const keysA = Object.keys(recA)
+  const keysB = Object.keys(recB)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (!(key in recB)) return false
+    if (recA[key] === recB[key]) continue
+    try {
+      if (JSON.stringify(recA[key]) !== JSON.stringify(recB[key])) return false
+    } catch {
+      return false
+    }
+  }
+  return true
+}
+
 export const RETIRED_INSPECTOR_TABS = new Set(['traj', 'usage', 'channel-run'])
 
 export function resolveHydratedWorkbenchLayout(bind: SessionInspectorBind | undefined, ctxKey: string) {
@@ -119,16 +142,34 @@ export function resolveHydratedWorkbenchLayout(bind: SessionInspectorBind | unde
       ? bind.tab
       : ''
   const tabNext = rawTab && openedNext.includes(rawTab) ? rawTab : rawTab || openedNext[0] || ''
-  const restoredTree = readStoredSplitTree(ctxKey, openedNext, tabNext)
+  // V2: prefer server/bind-persisted splitTree when present; fall back to localStorage splitTree for legacy binds
+  const restoredTree = bind?.splitTree
+    ? normalizeSplitTree(bind.splitTree, openedNext, tabNext)
+    : readStoredSplitTree(ctxKey, openedNext, tabNext)
+  const explicitFocusLeaf = bind?.focusedLeafId ? findLeaf(restoredTree, bind.focusedLeafId) : null
   const owner = tabNext ? findLeafByTab(restoredTree, tabNext) : null
-  const focusId = owner?.id ?? listLeaves(restoredTree)[0]!.id
+  const focusId =
+    explicitFocusLeaf && (!tabNext || explicitFocusLeaf.opened.includes(tabNext) || explicitFocusLeaf.activeTab === tabNext)
+      ? explicitFocusLeaf.id
+      : (owner?.id ?? explicitFocusLeaf?.id ?? listLeaves(restoredTree)[0]!.id)
   const finalTree = tabNext && owner ? setLeafActiveTab(restoredTree, owner.id, tabNext) : restoredTree
+  const finalOpened = allOpenedTabs(finalTree)
+  const finalOpenedSet = new Set(finalOpened)
+  const windowMeta: Record<string, Record<string, unknown>> = {}
+  if (bind?.windowMeta) {
+    for (const [windowId, meta] of Object.entries(bind.windowMeta)) {
+      if (finalOpenedSet.has(windowId) && meta && typeof meta === 'object' && !Array.isArray(meta)) {
+        windowMeta[windowId] = { ...meta }
+      }
+    }
+  }
   return {
     tree: finalTree,
     focusedLeafId: focusId,
-    opened: allOpenedTabs(finalTree),
+    opened: finalOpened,
     pinned: pinnedNext,
     activeTab: tabNext,
+    windowMeta,
   }
 }
 
@@ -163,6 +204,7 @@ export function createInitialWorkbenchLayoutStore(
     splitTree: hydrated.tree,
     focusedLeafId: hydrated.focusedLeafId,
     pinned: hydrated.pinned,
+    windowMeta: hydrated.windowMeta,
   })
 }
 

@@ -28,6 +28,7 @@ import {
   clearTerminalPaneRuntimeState,
   destroyTerminalSessionRemote,
   getTerminalPaneMeta,
+  getTerminalSupportSnapshot,
   isExternalCliTakeover,
   publishTerminalTakeoverForPane,
   probeTerminalSupport,
@@ -69,13 +70,51 @@ function extractOpenedTabIds(detail: unknown): string[] | null {
   return null
 }
 
-export function openTerminalWorkbenchTab(detail?: OpenTerminalTabEventDetail): string {
+export type TerminalSplitDirection = 'right' | 'left' | 'top' | 'bottom' | 'up' | 'down'
+
+export type ExtendedOpenTerminalTabDetail = Omit<OpenTerminalTabEventDetail, 'split'> & {
+  split?: TerminalSplitDirection
+  ratio?: number
+  sourcePaneId?: string
+  focus?: boolean
+  pin?: boolean
+  terminalId?: string
+  reuseExisting?: boolean
+  onOpened?: (paneId: string) => void
+  onError?: (error: string) => void
+}
+
+function normalizeTerminalSplit(split?: TerminalSplitDirection): 'right' | 'left' | 'top' | 'bottom' | undefined {
+  if (!split) return undefined
+  if (split === 'up') return 'top'
+  if (split === 'down') return 'bottom'
+  if (split === 'right' || split === 'left' || split === 'top' || split === 'bottom') return split
+  return undefined
+}
+
+export function openTerminalWorkbenchTab(detail?: ExtendedOpenTerminalTabDetail): string {
   const mode = detail?.mode ?? (detail?.cliId ? 'interactive' : 'shell')
   const launcher = findTerminalCliLauncher(detail?.cliId)
   const boundAgentId = mode === 'interactive' ? detail?.agentId?.trim() || undefined : undefined
+  const reuseExisting = detail?.reuseExisting !== false
+  const requestedTerminalId = detail?.terminalId?.trim() || undefined
   const requestedCliId = normalizeTerminalCliId(launcher?.id ?? detail?.cliId)
 
-  const sessionId = boundAgentId ? buildAgentTerminalSessionId(boundAgentId) : generateTerminalSessionId()
+  if (requestedTerminalId) {
+    const requestedPaneId = isTerminalPaneId(requestedTerminalId)
+      ? requestedTerminalId
+      : buildTerminalPaneId(requestedTerminalId)
+    if (reuseExisting && openedTerminalPaneIds.has(requestedPaneId)) {
+      focusTerminalTab(requestedPaneId, detail)
+      return requestedPaneId
+    }
+  }
+
+  const sessionId = boundAgentId
+    ? buildAgentTerminalSessionId(boundAgentId)
+    : requestedTerminalId
+      ? extractTerminalSessionId(requestedTerminalId)
+      : generateTerminalSessionId()
   const paneId = boundAgentId ? buildAgentTerminalPaneId(boundAgentId) : buildTerminalPaneId(sessionId)
 
   let nextLaunchSeq: number | undefined
@@ -87,10 +126,10 @@ export function openTerminalWorkbenchTab(detail?: OpenTerminalTabEventDetail): s
     const isLiveOrOpen = Boolean(existingTakeover) || openedTerminalPaneIds.has(paneId)
 
     // Same CLI already live (even if tab was closed/detached) or open -> focus/re-attach without restarting!
-    if (isSameCli && isLiveOrOpen) {
+    if (reuseExisting && isSameCli && isLiveOrOpen) {
       openedTerminalPaneIds.add(paneId)
       syncTerminalPaneCaption(paneId, tTerminal('title'))
-      focusTerminalTab(paneId, detail?.split)
+      focusTerminalTab(paneId, detail)
       return paneId
     }
 
@@ -157,13 +196,23 @@ export function openTerminalWorkbenchTab(detail?: OpenTerminalTabEventDetail): s
   // Lock the Web composer immediately (before the WS connects) for external CLI takeovers.
   publishTerminalTakeoverForPane(paneId)
 
-  focusTerminalTab(paneId, detail?.split)
+  focusTerminalTab(paneId, detail)
   return paneId
 }
 
-function focusTerminalTab(paneId: string, split?: OpenTerminalTabEventDetail['split']): void {
+function focusTerminalTab(paneId: string, detail?: ExtendedOpenTerminalTabDetail): void {
+  const split = normalizeTerminalSplit(detail?.split)
+  const payload: Record<string, unknown> = { tabId: paneId }
+  if (split) payload.split = split
+  if (typeof detail?.ratio === 'number' && Number.isFinite(detail.ratio)) payload.ratio = detail.ratio
+  if (typeof detail?.sourcePaneId === 'string' && detail.sourcePaneId.trim()) {
+    payload.sourcePaneId = detail.sourcePaneId.trim()
+  }
+  if (typeof detail?.focus === 'boolean') payload.focus = detail.focus
+  if (typeof detail?.pin === 'boolean') payload.pin = detail.pin
   emitAppEvent('biu:workbench-open')
-  emitAppEvent('biu:workbench-tab', { tabId: paneId, split })
+  emitAppEvent('biu:workbench-tab', payload as { tabId: string })
+  detail?.onOpened?.(paneId)
 }
 
 /** Flush & close an external CLI terminal: DELETE session (host flushes transcript), drop meta, close the tab. */
@@ -236,9 +285,23 @@ export function apply(ctx: Context) {
     void reconcileTerminalSessionsFromHost(tTerminal('title'))
   })
 
-  const offOpen = onAppEvent('biu:open-terminal-tab', (detail) => {
+  const offOpen = onAppEvent('biu:open-terminal-tab', (rawDetail) => {
+    const detail = rawDetail as ExtendedOpenTerminalTabDetail | undefined
+    const cached = getTerminalSupportSnapshot()
+    if (cached?.supported) {
+      const newlyRegistered = registerTerminalSlot()
+      if (newlyRegistered && typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => openTerminalWorkbenchTab(detail))
+      } else {
+        openTerminalWorkbenchTab(detail)
+      }
+      return
+    }
     void probeTerminalSupport().then((status) => {
-      if (!status.supported) return
+      if (!status.supported) {
+        detail?.onError?.('Terminal is not supported in this environment')
+        return
+      }
       const newlyRegistered = registerTerminalSlot()
       if (newlyRegistered && typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(() => openTerminalWorkbenchTab(detail))

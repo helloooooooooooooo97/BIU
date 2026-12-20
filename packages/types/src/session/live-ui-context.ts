@@ -9,6 +9,16 @@ export type LiveUiContext = {
   focusTitle?: string
   caretLine?: number
   caretInsert?: number
+  /** 当前浏览器标签页实例 ID（用于 Host WS 精确路由工作台指令，不输出给模型） */
+  clientId?: string
+  /** 当前工作台模式（follow = 跟随当前代理，independent = 独立自定义工作台） */
+  workbenchMode?: 'follow' | 'independent'
+  /** 当前工作台 ID（independent 为工作台 id，follow 为 agent:<agentId> 或 agentId） */
+  workbenchId?: string
+  /** 右侧工作台面板当前是否处于展开状态 */
+  workbenchOpen?: boolean
+  /** 当前工作台分屏与激活窗口的极简文本摘要 */
+  workbenchSummary?: string
 }
 
 function clip(value: unknown, max: number) {
@@ -30,6 +40,11 @@ export function sanitizeLiveUiContext(raw: unknown): LiveUiContext | undefined {
   const focusTitle = clip(src.focusTitle, 80)
   const caretLine = Number(src.caretLine)
   const caretInsert = Number(src.caretInsert)
+  const clientId = clip(src.clientId, 80)
+  const workbenchMode = src.workbenchMode === 'follow' || src.workbenchMode === 'independent' ? src.workbenchMode : undefined
+  const workbenchId = clip(src.workbenchId, 80)
+  const workbenchOpen = typeof src.workbenchOpen === 'boolean' ? src.workbenchOpen : undefined
+  const workbenchSummary = clip(src.workbenchSummary, 400)
   if (agentId) next.agentId = agentId
   if (sessionTitle) next.sessionTitle = sessionTitle
   if (route) next.route = route
@@ -39,6 +54,11 @@ export function sanitizeLiveUiContext(raw: unknown): LiveUiContext | undefined {
   if (focusTitle) next.focusTitle = focusTitle
   if (Number.isInteger(caretLine) && caretLine >= 1) next.caretLine = caretLine
   if (Number.isInteger(caretInsert) && caretInsert >= 0) next.caretInsert = caretInsert
+  if (clientId) next.clientId = clientId
+  if (workbenchMode) next.workbenchMode = workbenchMode
+  if (workbenchId) next.workbenchId = workbenchId
+  if (workbenchOpen !== undefined) next.workbenchOpen = workbenchOpen
+  if (workbenchSummary) next.workbenchSummary = workbenchSummary
   return Object.keys(next).length ? next : undefined
 }
 
@@ -76,6 +96,16 @@ export function formatLiveUiContext(ctx: LiveUiContext | undefined, locale?: str
       const insert = live.caretInsert != null ? `, offset ${live.caretInsert}` : ''
       lines.push(`- Caret: line ${live.caretLine}${insert}`)
     }
+    if (live.workbenchMode || live.workbenchId || live.workbenchOpen != null) {
+      const parts: string[] = []
+      if (live.workbenchMode) parts.push(live.workbenchMode)
+      if (live.workbenchId) parts.push(`id=${live.workbenchId}`)
+      if (live.workbenchOpen != null) parts.push(live.workbenchOpen ? 'open' : 'closed')
+      lines.push(`- Workbench: ${parts.join(' ')}`)
+    }
+    if (live.workbenchSummary) {
+      lines.push(`- Workbench layout: ${live.workbenchSummary}`)
+    }
     return lines.length > 1 ? lines.join('\n') : ''
   }
   const lines: string[] = [
@@ -100,6 +130,16 @@ export function formatLiveUiContext(ctx: LiveUiContext | undefined, locale?: str
   if (live.caretLine != null) {
     const insert = live.caretInsert != null ? `，插入点 ${live.caretInsert}` : ''
     lines.push(`- 光标：第 ${live.caretLine} 行${insert}`)
+  }
+  if (live.workbenchMode || live.workbenchId || live.workbenchOpen != null) {
+    const parts: string[] = []
+    if (live.workbenchMode) parts.push(live.workbenchMode === 'follow' ? '跟随模式' : '独立模式')
+    if (live.workbenchId) parts.push(`id=${live.workbenchId}`)
+    if (live.workbenchOpen != null) parts.push(live.workbenchOpen ? '已展开' : '已收起')
+    lines.push(`- 工作台：${parts.join(' ')}`)
+  }
+  if (live.workbenchSummary) {
+    lines.push(`- 工作台布局：${live.workbenchSummary}`)
   }
   return lines.length > 1 ? lines.join('\n') : ''
 }

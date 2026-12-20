@@ -82,6 +82,7 @@ export const PLAN_MODE_READ_TOOL_NAMES = [
   'lsp_hover',
   'web_search',
   'web_fetch',
+  'workbench_get',
 ] as const
 
 /** Plan Mode 下允许的会话控制类工具（只改会话元状态，不改工作区数据）。 */
@@ -114,6 +115,8 @@ export const FILE_TOOL_NAMES = [
   'db_content',
   'db_file',
   'db_media',
+  'workbench_get',
+  'workbench_open',
 ] as const
 
 /** 本回合 slash 选中的额外工具（极简模式下临时放开）。 */

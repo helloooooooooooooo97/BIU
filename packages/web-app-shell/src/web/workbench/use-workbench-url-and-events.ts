@@ -350,7 +350,7 @@ export function useWorkbenchUrlAndEvents({
     const onTab = (event: Event) => {
       const detail = inspectorTabDetailFromEvent(event)
       if (!detail) return
-      const { tabId: next, split, sourcePaneId } = detail
+      const { tabId: next, split, ratio, focus, pin, sourcePaneId } = detail
       const allowed = allowedTabs.includes(next) || allowedTabs.includes(slotTabId(next))
       if (!allowed || isInspectorPaneAbandoned(next)) return
       const cur = layoutStore.getState()
@@ -358,6 +358,9 @@ export function useWorkbenchUrlAndEvents({
         (sourcePaneId ? findLeafByTab(cur.splitTree, sourcePaneId)?.id : undefined) ?? cur.focusedLeafId
       cur.openOrActivateTab(sourceLeafId, next, split, WORKBENCH_CATALOG_TAB_ID, {
         preserveEmptyHome: true,
+        ...(ratio !== undefined ? { ratio } : {}),
+        ...(focus !== undefined ? { focus } : {}),
+        ...(pin !== undefined ? { pin } : {}),
       })
     }
     const offTab = onAppEvents(['biu:inspector-tab', 'biu:workbench-tab'], (_type, _detail, event) => {

@@ -1164,3 +1164,44 @@ test('GET /api/agents and GET /api/agents/:id (full & incremental) include exter
     unregister()
   }
 })
+
+test('POST /api/agents/:id/messages forwards liveContext clientId and workbench metadata to WorkbenchService', async () => {
+  const { ctx, invoke } = await setupRoutesHarness()
+  const record = await ctx.sessions.create('agent-wb-route')
+  const recorded: Array<Record<string, unknown>> = []
+  ctx.provide('workbench' as never)
+  ctx.set('workbench' as never, {
+    recordAgentClientContext(input: Record<string, unknown>) {
+      recorded.push(input)
+    },
+  } as never)
+
+  const res = await runWithAccount('acc-wb', () =>
+    runWithRequestWorkspace('ws-wb', () =>
+      invoke('POST', '/api/agents/:id/messages', {
+        params: { id: record.id },
+        json: {
+          text: '在右边打开一个终端',
+          liveContext: {
+            clientId: 'tab-99',
+            workbenchMode: 'independent',
+            workbenchId: 'coding-1',
+            workbenchOpen: true,
+          },
+        },
+      }),
+    ),
+  )
+
+  assert.equal(res.status, 200)
+  assert.equal(recorded.length, 1)
+  assert.deepEqual(recorded[0], {
+    agentId: record.id,
+    clientId: 'tab-99',
+    workspaceId: 'ws-wb',
+    accountId: 'acc-wb',
+    workbenchMode: 'independent',
+    workbenchId: 'coding-1',
+    workbenchOpen: true,
+  })
+})

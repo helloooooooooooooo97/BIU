@@ -6,6 +6,7 @@ import {
   ROOT_LEAF_ID,
   addOrActivateTabInLeaf,
   allOpenedTabs,
+  buildSplitTreeFromDeclarativeLayout,
   closeLeafInTree,
   closeTabInTree,
   collapseToSingleLeaf,
@@ -13,22 +14,30 @@ import {
   createSingleLeaf,
   findLeaf,
   findLeafByTab,
+  findParentBranchForLeaf,
   isSplitTree,
   listLeaves,
   moveTabToLeaf,
   moveTabToSplitEdge,
   normalizeSplitTree,
   openTabInRightSplit,
+  openTabWithPlacement as applyOpenTabWithPlacement,
   replaceTabInLeaf,
+  sameSplitTree,
   setLeafActiveTab,
   setSplitRatio as applySplitRatio,
   splitLeaf,
   updateLeaf,
+  type DeclarativeLayoutNode,
   type PaneDropZone,
   type SplitDirection,
+  type SplitEdge,
   type SplitNode,
+  type WorkbenchPlacement,
 } from './workbench-split-tree.ts'
 import type { TabContextMenuState } from './workbench-split-view.tsx'
+
+export { sameSplitTree }
 
 export const WORKBENCH_CATALOG_TAB_ID = 'catalog'
 export const WORKBENCH_DIRECTORY_TAB_ID = 'directory'
@@ -38,25 +47,51 @@ const FOLLOW_CONTEXT_PREFIX = 'follow:'
 export const FOLLOW_LAST_CONTEXT_KEY = 'follow:__last__'
 export const FOLLOW_LAST_SPLIT_TREE_STORAGE_KEY = `${SPLIT_TREE_STORAGE_PREFIX}follow.__last__`
 
+export type SplitSideInput = 'right' | 'left' | 'top' | 'bottom' | 'up' | 'down'
+
+function normalizeSplitEdge(side: SplitSideInput): SplitEdge {
+  if (side === 'up') return 'top'
+  if (side === 'down') return 'bottom'
+  return side
+}
+
 function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, idx) => item === b[idx])
 }
 
-export function sameSplitTree(a: SplitNode, b: SplitNode): boolean {
-  if (a === b) return true
-  if (a.kind !== b.kind || a.id !== b.id) return false
-  if (a.kind === 'leaf' && b.kind === 'leaf') {
-    return a.activeTab === b.activeTab && sameStringList(a.opened, b.opened)
+function sameWindowMetaMap(
+  a: Record<string, Record<string, unknown>>,
+  b: Record<string, Record<string, unknown>>,
+): boolean {
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (!(key in b)) return false
+    if (a[key] === b[key]) continue
+    try {
+      if (JSON.stringify(a[key]) !== JSON.stringify(b[key])) return false
+    } catch {
+      return false
+    }
   }
-  if (a.kind === 'split' && b.kind === 'split') {
-    return (
-      a.direction === b.direction &&
-      a.ratio === b.ratio &&
-      sameSplitTree(a.first, b.first) &&
-      sameSplitTree(a.second, b.second)
-    )
+  return true
+}
+
+function pruneWindowMeta(
+  meta: Record<string, Record<string, unknown>>,
+  opened: readonly string[],
+): Record<string, Record<string, unknown>> {
+  const keys = Object.keys(meta)
+  if (keys.length === 0) return meta
+  const openedSet = new Set(opened)
+  let pruned = false
+  const next: Record<string, Record<string, unknown>> = {}
+  for (const key of keys) {
+    if (openedSet.has(key)) next[key] = meta[key]!
+    else pruned = true
   }
-  return false
+  return pruned ? next : meta
 }
 
 export function readLocalWorkbenchBind(key = LOCAL_WORKBENCH_BIND_KEY): SessionInspectorBind | undefined {
@@ -170,6 +205,7 @@ export interface WorkbenchCommitSnapshot {
   opened: string[]
   pinned: string[]
   activeTab: string
+  windowMeta: Record<string, Record<string, unknown>>
 }
 
 export interface WorkbenchCommitMeta {
@@ -179,10 +215,21 @@ export interface WorkbenchCommitMeta {
 
 type WorkbenchCommitListener = (snapshot: WorkbenchCommitSnapshot, meta: WorkbenchCommitMeta) => void
 
+export interface OpenTabWithPlacementStoreOptions {
+  ratio?: number
+  focus?: boolean
+  pin?: boolean
+  reuseExisting?: boolean
+  fallbackTab?: string
+  persist?: boolean
+  preserveEmptyHome?: boolean
+}
+
 interface WorkbenchLayoutState {
   splitTree: SplitNode
   focusedLeafId: string
   pinned: string[]
+  windowMeta: Record<string, Record<string, unknown>>
   draggingTabId: string | null
   dropIndicator: WorkbenchTabDropIndicator | null
   stageDropTarget: WorkbenchStageDropTarget | null
@@ -194,17 +241,45 @@ interface WorkbenchLayoutState {
   commitTree: (
     rawTree: SplitNode,
     nextFocusedLeafId?: string,
-    opts?: { pinned?: string[]; emitOpened?: boolean; persist?: boolean },
+    opts?: {
+      pinned?: string[]
+      windowMeta?: Record<string, Record<string, unknown>>
+      emitOpened?: boolean
+      persist?: boolean
+      silent?: boolean
+    },
   ) => WorkbenchCommitSnapshot
+  setWindowMeta: (windowId: string, meta: Record<string, unknown> | null) => void
+  setAllWindowMeta: (meta: Record<string, Record<string, unknown>>) => void
   focusLeaf: (leafId: string) => { leafId: string; activeTab: string } | null
   setTabInLeaf: (leafId: string, nextTab: string, opts?: { persist?: boolean }) => WorkbenchCommitSnapshot
   setTab: (nextTab: string) => WorkbenchCommitSnapshot
   openOrActivateTab: (
     sourceLeafId: string,
     tabId: string,
-    split?: 'right',
+    split?: SplitSideInput,
     catalogTabId?: string,
-    opts?: { persist?: boolean; preserveEmptyHome?: boolean },
+    opts?: { persist?: boolean; preserveEmptyHome?: boolean; ratio?: number; focus?: boolean; pin?: boolean },
+  ) => WorkbenchCommitSnapshot
+  openTabWithPlacement: (
+    sourceLeafId: string,
+    tabId: string,
+    placement?: WorkbenchPlacement,
+    opts?: OpenTabWithPlacementStoreOptions,
+  ) => { snapshot: WorkbenchCommitSnapshot; leafId: string; branchId?: string }
+  moveTabWithPlacement: (
+    tabId: string,
+    placement: Exclude<WorkbenchPlacement, 'replace'>,
+    targetLeafId?: string,
+    opts?: { ratio?: number; persist?: boolean },
+  ) => WorkbenchCommitSnapshot | null
+  applyDeclarativeLayout: (
+    layout: DeclarativeLayoutNode<string>,
+    opts?: {
+      pinned?: string[]
+      windowMeta?: Record<string, Record<string, unknown>>
+      persist?: boolean
+    },
   ) => WorkbenchCommitSnapshot
   replaceTabInLeaf: (leafId: string, oldTabId: string, newTabId: string) => WorkbenchCommitSnapshot
   addCatalogTab: (
@@ -214,6 +289,7 @@ interface WorkbenchLayoutState {
     catalogTabId?: string,
   ) => WorkbenchCommitSnapshot
   togglePinTab: (leafId: string, tabId: string) => WorkbenchCommitSnapshot
+  setPinTab: (tabId: string, pinned: boolean) => WorkbenchCommitSnapshot | null
   duplicateTabInLeaf: (leafId: string, sourceTabId: string, cloneId: string) => WorkbenchCommitSnapshot
   splitLeafWithClone: (
     leafId: string,
@@ -228,6 +304,7 @@ interface WorkbenchLayoutState {
   closeLeaf: (leafId: string) => { snapshot: WorkbenchCommitSnapshot; removedTabs: string[] }
   collapseSplits: () => WorkbenchCommitSnapshot
   setSplitRatio: (branchId: string, ratio: number) => SplitNode | null
+  resizeBranch: (target: { branchId?: string; paneId?: string }, ratio: number) => WorkbenchCommitSnapshot | null
   dropTabOnTab: (
     sourceId: string,
     targetLeafId: string,
@@ -287,24 +364,32 @@ export function createWorkbenchLayoutStore(initial?: {
   splitTree?: SplitNode
   focusedLeafId?: string
   pinned?: string[]
+  windowMeta?: Record<string, Record<string, unknown>>
 }): WorkbenchLayoutStore {
   const rawInitialTree = initial?.splitTree ?? createSingleLeaf([], '')
   const initialNormalized = initial?.pinned?.length
     ? normalizeTreePins(rawInitialTree, initial.pinned)
-    : { tree: rawInitialTree, pinned: initial?.pinned ?? [] }
+    : { tree: rawInitialTree, opened: allOpenedTabs(rawInitialTree), pinned: initial?.pinned ?? [] }
   const initialTree = initialNormalized.tree
   const initialFocus =
     (initial?.focusedLeafId && findLeaf(initialTree, initial.focusedLeafId)?.id) ||
     listLeaves(initialTree)[0]?.id ||
     ROOT_LEAF_ID
   const initialPinned = initialNormalized.pinned
+  const initialWindowMeta = initial?.windowMeta ? { ...initial.windowMeta } : {}
   let commitListener: WorkbenchCommitListener | null = null
 
   return createStore<WorkbenchLayoutState>()((set, get) => {
     const commitTree = (
       rawTree: SplitNode,
       nextFocusedLeafId?: string,
-      opts?: { pinned?: string[]; emitOpened?: boolean; persist?: boolean; silent?: boolean },
+      opts?: {
+        pinned?: string[]
+        windowMeta?: Record<string, Record<string, unknown>>
+        emitOpened?: boolean
+        persist?: boolean
+        silent?: boolean
+      },
     ): WorkbenchCommitSnapshot => {
       const state = get()
       const normalized = normalizeTreePins(rawTree, opts?.pinned ?? state.pinned)
@@ -316,6 +401,9 @@ export function createWorkbenchLayoutStore(initial?: {
         listLeaves(nextTree)[0]!.id
       const pinnedUnchanged = sameStringList(state.pinned, normalized.pinned)
       const nextPinned = pinnedUnchanged ? state.pinned : normalized.pinned
+      const candidateMeta = pruneWindowMeta(opts?.windowMeta ?? state.windowMeta, normalized.opened)
+      const metaUnchanged = sameWindowMetaMap(state.windowMeta, candidateMeta)
+      const nextWindowMeta = metaUnchanged ? state.windowMeta : candidateMeta
       const focusNode = findLeaf(nextTree, targetFocus) ?? listLeaves(nextTree)[0]!
       const snapshot: WorkbenchCommitSnapshot = {
         tree: nextTree,
@@ -323,12 +411,14 @@ export function createWorkbenchLayoutStore(initial?: {
         opened: normalized.opened,
         pinned: nextPinned,
         activeTab: focusNode.activeTab,
+        windowMeta: nextWindowMeta,
       }
-      if (!treeUnchanged || state.focusedLeafId !== targetFocus || !pinnedUnchanged) {
+      if (!treeUnchanged || state.focusedLeafId !== targetFocus || !pinnedUnchanged || !metaUnchanged) {
         set({
           splitTree: nextTree,
           focusedLeafId: targetFocus,
           pinned: nextPinned,
+          windowMeta: nextWindowMeta,
         })
       }
       if (!opts?.silent && commitListener) {
@@ -350,10 +440,55 @@ export function createWorkbenchLayoutStore(initial?: {
       })
     }
 
+    const openTabWithPlacementImpl = (
+      sourceLeafId: string,
+      tabId: string,
+      placement: WorkbenchPlacement = 'tab',
+      opts: OpenTabWithPlacementStoreOptions = {},
+    ): { snapshot: WorkbenchCommitSnapshot; leafId: string; branchId?: string } => {
+      const state = get()
+      const fallbackTab = opts.fallbackTab ?? WORKBENCH_CATALOG_TAB_ID
+      let baseTree = state.splitTree
+      if (
+        placement === 'tab' &&
+        opts.preserveEmptyHome &&
+        !isSplitTree(baseTree) &&
+        tabId !== fallbackTab &&
+        !tabId.startsWith(`${fallbackTab}::`)
+      ) {
+        const target = findLeaf(baseTree, sourceLeafId) ?? listLeaves(baseTree)[0]
+        if (target && target.opened.length === 0) {
+          baseTree = updateLeaf(baseTree, target.id, (leaf) => ({
+            ...leaf,
+            opened: [fallbackTab],
+            activeTab: fallbackTab,
+          }))
+        }
+      }
+      const res = applyOpenTabWithPlacement(baseTree, sourceLeafId, tabId, placement, {
+        ratio: opts.ratio,
+        fallbackTab,
+        reuseExisting: opts.reuseExisting,
+        focus: opts.focus,
+      })
+      const shouldFocus = opts.focus !== false
+      const targetFocus = shouldFocus ? res.leafId : state.focusedLeafId
+      const nextPinned =
+        opts.pin === true && !state.pinned.includes(tabId)
+          ? [...state.pinned, tabId]
+          : state.pinned
+      const snapshot = commitTree(res.tree, targetFocus, {
+        pinned: nextPinned,
+        persist: opts.persist ?? true,
+      })
+      return { snapshot, leafId: res.leafId, branchId: res.branchId }
+    }
+
     return {
       splitTree: initialTree,
       focusedLeafId: initialFocus,
       pinned: initialPinned,
+      windowMeta: initialWindowMeta,
       draggingTabId: null,
       dropIndicator: null,
       stageDropTarget: null,
@@ -365,6 +500,28 @@ export function createWorkbenchLayoutStore(initial?: {
       },
 
       commitTree,
+
+      setWindowMeta(windowId, meta) {
+        const id = windowId.trim()
+        if (!id) return
+        const prev = get().windowMeta
+        if (meta == null) {
+          if (!(id in prev)) return
+          const next = { ...prev }
+          delete next[id]
+          set({ windowMeta: next })
+          return
+        }
+        const next = { ...prev, [id]: { ...meta } }
+        set({ windowMeta: next })
+      },
+
+      setAllWindowMeta(meta) {
+        const prev = get().windowMeta
+        const next = { ...meta }
+        if (sameWindowMetaMap(prev, next)) return
+        set({ windowMeta: next })
+      },
 
       focusLeaf(leafId) {
         const state = get()
@@ -391,9 +548,28 @@ export function createWorkbenchLayoutStore(initial?: {
 
       openOrActivateTab(sourceLeafId, tabId, split, catalogTabId = WORKBENCH_CATALOG_TAB_ID, opts) {
         const state = get()
-        if (split === 'right') {
-          const { tree, leafId } = openTabInRightSplit(state.splitTree, sourceLeafId, tabId, catalogTabId)
-          return commitTree(tree, leafId, { persist: opts?.persist ?? true })
+        if (split) {
+          const edge = normalizeSplitEdge(split)
+          if (edge === 'right' && opts?.ratio == null && opts?.focus !== false && !opts?.pin) {
+            const { tree, leafId } = openTabInRightSplit(state.splitTree, sourceLeafId, tabId, catalogTabId)
+            return commitTree(tree, leafId, { persist: opts?.persist ?? true })
+          }
+          return openTabWithPlacementImpl(sourceLeafId, tabId, edge, {
+            ratio: opts?.ratio,
+            focus: opts?.focus,
+            pin: opts?.pin,
+            fallbackTab: catalogTabId,
+            persist: opts?.persist ?? true,
+          }).snapshot
+        }
+        if (opts?.focus === false || opts?.pin) {
+          return openTabWithPlacementImpl(sourceLeafId, tabId, 'tab', {
+            focus: opts.focus,
+            pin: opts.pin,
+            fallbackTab: catalogTabId,
+            persist: opts.persist ?? true,
+            preserveEmptyHome: opts.preserveEmptyHome,
+          }).snapshot
         }
         let baseTree = state.splitTree
         if (opts?.preserveEmptyHome && !isSplitTree(baseTree) && tabId !== catalogTabId && !tabId.startsWith(`${catalogTabId}::`)) {
@@ -408,6 +584,33 @@ export function createWorkbenchLayoutStore(initial?: {
         }
         const { tree, leafId } = addOrActivateTabInLeaf(baseTree, sourceLeafId, tabId)
         return commitTree(tree, leafId, { persist: opts?.persist ?? true })
+      },
+
+      openTabWithPlacement: openTabWithPlacementImpl,
+
+      moveTabWithPlacement(tabId, placement, targetLeafId, opts) {
+        const state = get()
+        const owner = findLeafByTab(state.splitTree, tabId)
+        if (!owner) return null
+        const resolvedTarget = targetLeafId && findLeaf(state.splitTree, targetLeafId)
+          ? targetLeafId
+          : state.focusedLeafId
+        if (placement === 'tab') {
+          const moved = moveTabToLeaf(state.splitTree, tabId, resolvedTarget)
+          return commitTree(moved.tree, moved.focusedLeafId, { persist: opts?.persist ?? true })
+        }
+        const split = moveTabToSplitEdge(state.splitTree, tabId, resolvedTarget, placement, opts?.ratio)
+        return commitTree(split.tree, split.focusedLeafId, { persist: opts?.persist ?? true })
+      },
+
+      applyDeclarativeLayout(layout, opts) {
+        const built = buildSplitTreeFromDeclarativeLayout(layout)
+        return commitTree(built.tree, built.focusedLeafId, {
+          pinned: opts?.pinned ?? [],
+          windowMeta: opts?.windowMeta ?? {},
+          emitOpened: true,
+          persist: opts?.persist ?? true,
+        })
       },
 
       replaceTabInLeaf(leafId, oldTabId, newTabId) {
@@ -453,6 +656,20 @@ export function createWorkbenchLayoutStore(initial?: {
           ? state.pinned.filter((id) => id !== tabId)
           : [...state.pinned, tabId]
         return commitTree(baseTree, leaf.id, { pinned: nextPinned })
+      },
+
+      setPinTab(tabId, shouldPin) {
+        const state = get()
+        const owner = findLeafByTab(state.splitTree, tabId)
+        if (!owner) return null
+        const currentlyPinned = state.pinned.includes(tabId)
+        if (currentlyPinned === shouldPin) {
+          return commitTree(state.splitTree, state.focusedLeafId, { emitOpened: false, persist: false })
+        }
+        const nextPinned = shouldPin
+          ? [...state.pinned, tabId]
+          : state.pinned.filter((id) => id !== tabId)
+        return commitTree(state.splitTree, owner.id, { pinned: nextPinned })
       },
 
       duplicateTabInLeaf(leafId, sourceTabId, cloneId) {
@@ -559,6 +776,20 @@ export function createWorkbenchLayoutStore(initial?: {
         if (nextTree === current) return null
         set({ splitTree: nextTree })
         return nextTree
+      },
+
+      resizeBranch(target, ratio) {
+        const state = get()
+        let branchId = target.branchId?.trim() || ''
+        if (!branchId && target.paneId) {
+          branchId = findParentBranchForLeaf(state.splitTree, target.paneId)?.id ?? ''
+        }
+        if (!branchId && state.splitTree.kind === 'split') {
+          branchId = state.splitTree.id
+        }
+        if (!branchId) return null
+        const nextTree = applySplitRatio(state.splitTree, branchId, ratio)
+        return commitTree(nextTree, state.focusedLeafId, { emitOpened: false, persist: true })
       },
 
       dropTabOnTab(sourceId, targetLeafId, targetId, position) {

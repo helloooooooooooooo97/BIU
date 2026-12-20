@@ -1,10 +1,26 @@
 import { t } from '@biu/public-i18n'
 import './locales/index.ts'
+import { apiFetch } from '@biu/web-client/api-client'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { registerWorkspaceCache } from '@biu/web-client/cache'
 import { readStorageString, writeStorageString, writeStorageStringDeferred } from '@biu/web-client/client-storage'
 import { createExternalStore } from '@biu/web-client/external-store'
 import { normalizeInspectorBind, type SessionInspectorBind } from '@biu/types/session'
+import {
+  WORKBENCH_PRESETS,
+  allOpenedTabs,
+  buildSplitTreeFromDeclarativeLayout,
+  findLeaf,
+  listLeaves,
+  normalizeWorkbenchKind,
+  workbenchTargetCollectionPath,
+  workbenchTargetToDbPath,
+  type DeclarativeLayoutNode,
+  type WorkbenchDefinition,
+  type WorkbenchKind,
+  type WorkbenchWindowKind,
+  type WorkbenchWindowTarget,
+} from '@biu/types/workbench'
 
 export const INDEPENDENT_INSPECTOR_BIND_KEY = 'biu.inspector.independent.bind'
 export const INSPECTOR_MODE_STORAGE_KEY = 'biu.inspector.mode'
@@ -14,18 +30,45 @@ export const DEFAULT_CUSTOM_WORKBENCH_ID = 'default'
 
 export type InspectorFollowMode = 'follow' | 'independent'
 
-interface CustomWorkbench {
+export interface CustomWorkbench {
   id: string
   name: string
+  kind: WorkbenchKind
+  icon?: string
+  description?: string
+  preferredWindowKinds?: WorkbenchWindowKind[]
+  workspaceId?: string
+  ownerAccountId?: string
   createdAt: number
   updatedAt: number
   bind?: SessionInspectorBind
 }
 
-interface WorkbenchStoreState {
+export interface WorkbenchStoreState {
   mode: InspectorFollowMode
   activeWorkbenchId: string
   workbenches: CustomWorkbench[]
+}
+
+export interface CreateCustomWorkbenchInput {
+  id?: string
+  name: string
+  kind?: WorkbenchKind
+  icon?: string
+  description?: string
+  preferredWindowKinds?: WorkbenchWindowKind[]
+  bind?: SessionInspectorBind
+  layout?: DeclarativeLayoutNode<WorkbenchWindowTarget>
+  switchTo?: boolean
+}
+
+export interface UpdateCustomWorkbenchPatch {
+  name?: string
+  kind?: WorkbenchKind
+  icon?: string | null
+  description?: string | null
+  preferredWindowKinds?: WorkbenchWindowKind[]
+  bind?: SessionInspectorBind
 }
 
 /** 拖拽重排已打开标签页列表（纯函数，不修改原数组）。 */
@@ -85,6 +128,81 @@ export function reorderOpenedTabsRespectingPins(
   return orderOpenedTabsWithPinned(nextOpened, normalized.pinned)
 }
 
+/** 将声明式目标布局转换为可直接持久化的 `SessionInspectorBind`（V2）。 */
+export function buildInspectorBindFromDeclarativeLayout(
+  layout: DeclarativeLayoutNode<WorkbenchWindowTarget>,
+): SessionInspectorBind {
+  const dbPaths: Record<string, string> = {}
+  const windowMeta: Record<string, Record<string, unknown>> = {}
+  let idx = 0
+
+  const resolveWindow = (target: WorkbenchWindowTarget): string => {
+    idx += 1
+    const suffix = `${Date.now().toString(36)}${idx.toString(36)}`
+    switch (target.kind) {
+      case 'home':
+        return idx === 1 ? 'catalog' : `catalog::${suffix}`
+      case 'directory':
+        return `directory::${suffix}`
+      case 'observability': {
+        const id = 'observability'
+        if (target.traceId || target.tab) {
+          windowMeta[id] = {
+            ...(target.traceId ? { traceId: target.traceId } : {}),
+            ...(target.tab ? { tab: target.tab } : {}),
+          }
+        }
+        return id
+      }
+      case 'terminal': {
+        const sessionId = target.terminalId?.trim() || suffix
+        const id = `terminal::${sessionId}`
+        const meta: Record<string, unknown> = {}
+        if (target.terminalId) meta.terminalId = target.terminalId
+        if (target.agentId) meta.agentId = target.agentId
+        if (target.cwd) meta.cwd = target.cwd
+        if (target.command) meta.command = target.command
+        if (target.launcher) meta.launcher = target.launcher
+        if (Object.keys(meta).length > 0) windowMeta[id] = meta
+        return id
+      }
+      case 'plugin': {
+        const id = `plugin:${target.pluginId}`
+        if (target.params && Object.keys(target.params).length > 0) {
+          windowMeta[id] = { params: { ...target.params } }
+        }
+        return id
+      }
+      case 'collection':
+      case 'record': {
+        const col = workbenchTargetCollectionPath(target) || '/pages'
+        const id = `database:${col}::${suffix}`
+        const dbPath = workbenchTargetToDbPath(target)
+        if (dbPath) dbPaths[id] = dbPath
+        return id
+      }
+    }
+  }
+
+  const built = buildSplitTreeFromDeclarativeLayout(layout, resolveWindow)
+  const opened = allOpenedTabs(built.tree)
+  const focusedLeaf = findLeaf(built.tree, built.focusedLeafId) ?? listLeaves(built.tree)[0]
+  return {
+    tab: focusedLeaf?.activeTab ?? opened[0] ?? 'catalog',
+    opened,
+    pinned: [],
+    dbPaths,
+    splitTree: built.tree,
+    focusedLeafId: built.focusedLeafId,
+    ...(Object.keys(windowMeta).length > 0 ? { windowMeta } : {}),
+  }
+}
+
+export function buildPresetWorkbenchBind(kind: WorkbenchKind): SessionInspectorBind {
+  const preset = WORKBENCH_PRESETS[kind] ?? WORKBENCH_PRESETS.general
+  return buildInspectorBindFromDeclarativeLayout(preset.defaultLayout)
+}
+
 export function readInspectorMode(): InspectorFollowMode {
   try {
     const raw = readStorageString(INSPECTOR_MODE_STORAGE_KEY, { area: 'local', scope: 'global' })
@@ -125,9 +243,45 @@ function defaultCustomWorkbench(seedBind?: SessionInspectorBind): CustomWorkbenc
   return {
     id: DEFAULT_CUSTOM_WORKBENCH_ID,
     name: t('shell:workbench.tabs.home'),
+    kind: 'general',
+    icon: WORKBENCH_PRESETS.general.icon,
+    preferredWindowKinds: [...WORKBENCH_PRESETS.general.preferredWindowKinds],
     createdAt: now,
     updatedAt: now,
     ...(seedBind ? { bind: seedBind } : {}),
+  }
+}
+
+function normalizeCustomWorkbenchItem(raw: unknown): CustomWorkbench | null {
+  if (!raw || typeof raw !== 'object') return null
+  const rec = raw as Record<string, unknown>
+  const id = typeof rec.id === 'string' ? rec.id.trim() : ''
+  const name = typeof rec.name === 'string' ? rec.name.trim() : ''
+  if (!id || !name) return null
+  const kind = normalizeWorkbenchKind(rec.kind, id === DEFAULT_CUSTOM_WORKBENCH_ID ? 'general' : 'custom')
+  const icon = typeof rec.icon === 'string' && rec.icon.trim() ? rec.icon.trim() : WORKBENCH_PRESETS[kind]?.icon
+  const description = typeof rec.description === 'string' && rec.description.trim() ? rec.description.trim() : undefined
+  const preferredWindowKinds = Array.isArray(rec.preferredWindowKinds)
+    ? (rec.preferredWindowKinds.filter((k): k is WorkbenchWindowKind => typeof k === 'string') as WorkbenchWindowKind[])
+    : undefined
+  const bind = rec.bind ? normalizeInspectorBind(rec.bind) : undefined
+  const createdAt = Number(rec.createdAt) > 0 ? Number(rec.createdAt) : Date.now()
+  const updatedAt = Number(rec.updatedAt) > 0 ? Number(rec.updatedAt) : createdAt
+  const workspaceId = typeof rec.workspaceId === 'string' && rec.workspaceId.trim() ? rec.workspaceId.trim() : undefined
+  const ownerAccountId =
+    typeof rec.ownerAccountId === 'string' && rec.ownerAccountId.trim() ? rec.ownerAccountId.trim() : undefined
+  return {
+    id,
+    name,
+    kind,
+    ...(icon ? { icon } : {}),
+    ...(description ? { description } : {}),
+    ...(preferredWindowKinds?.length ? { preferredWindowKinds } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(ownerAccountId ? { ownerAccountId } : {}),
+    createdAt,
+    updatedAt,
+    ...(bind ? { bind } : {}),
   }
 }
 
@@ -136,22 +290,10 @@ function normalizeCustomWorkbenches(raw: unknown): CustomWorkbench[] {
   const seen = new Set<string>()
   const out: CustomWorkbench[] = []
   for (const item of raw) {
-    if (!item || typeof item !== 'object') continue
-    const rec = item as Record<string, unknown>
-    const id = typeof rec.id === 'string' ? rec.id.trim() : ''
-    const name = typeof rec.name === 'string' ? rec.name.trim() : ''
-    if (!id || !name || seen.has(id)) continue
-    seen.add(id)
-    const bind = rec.bind ? normalizeInspectorBind(rec.bind) : undefined
-    const createdAt = Number(rec.createdAt) > 0 ? Number(rec.createdAt) : Date.now()
-    const updatedAt = Number(rec.updatedAt) > 0 ? Number(rec.updatedAt) : createdAt
-    out.push({
-      id,
-      name,
-      createdAt,
-      updatedAt,
-      ...(bind ? { bind } : {}),
-    })
+    const normalized = normalizeCustomWorkbenchItem(item)
+    if (!normalized || seen.has(normalized.id)) continue
+    seen.add(normalized.id)
+    out.push(normalized)
   }
   return out
 }
@@ -205,6 +347,11 @@ function sameStringArray(a: readonly string[] | undefined, b: readonly string[] 
   return true
 }
 
+function generateWorkbenchId(kind: WorkbenchKind): string {
+  const slug = kind === 'custom' ? 'wb' : kind
+  return `wb-${slug}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+}
+
 function initWorkbenchState(): WorkbenchStoreState {
   const workbenches = readStoredWorkbenches()
   const activeWorkbenchId = readStoredActiveWorkbenchId(workbenches)
@@ -218,6 +365,16 @@ function initWorkbenchState(): WorkbenchStoreState {
 const workbenchStore = createExternalStore<WorkbenchStoreState>(initWorkbenchState)
 // 非标签页元信息（如 dbPaths）变更时暂存在独立缓存，避免就地修改 store 快照对象或触发无意义重渲染。
 const latestBindOverlay = new Map<string, SessionInspectorBind>()
+const pendingBindSyncTimers = new Map<string, ReturnType<typeof setTimeout>>()
+let serverSyncInflight: Promise<CustomWorkbench[]> | null = null
+let hasMigratedLegacyLocal = false
+
+function clearPendingBindSyncTimers() {
+  for (const timer of pendingBindSyncTimers.values()) {
+    clearTimeout(timer)
+  }
+  pendingBindSyncTimers.clear()
+}
 
 function ensureState(): WorkbenchStoreState {
   return workbenchStore.getSnapshot()
@@ -234,6 +391,9 @@ function commit(
 }
 
 function resetStore() {
+  clearPendingBindSyncTimers()
+  serverSyncInflight = null
+  hasMigratedLegacyLocal = false
   latestBindOverlay.clear()
   workbenchStore.reset()
 }
@@ -250,6 +410,25 @@ export function useWorkbenchState(): WorkbenchStoreState {
 
 function requestOpenInspectorPane() {
   emitAppEvent('biu:inspector-open')
+}
+
+function canSyncRemote(): boolean {
+  return typeof fetch === 'function'
+}
+
+function scheduleRemoteBindPatch(id: string, bind: SessionInspectorBind) {
+  if (!canSyncRemote() || !id) return
+  const prev = pendingBindSyncTimers.get(id)
+  if (prev) clearTimeout(prev)
+  const timer = setTimeout(() => {
+    pendingBindSyncTimers.delete(id)
+    void apiFetch(`/api/workbenches/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ bind }),
+    }).catch(() => undefined)
+  }, 450)
+  pendingBindSyncTimers.set(id, timer)
 }
 
 export function setWorkbenchMode(mode: InspectorFollowMode) {
@@ -340,7 +519,11 @@ export function getCustomWorkbenchBind(id?: string): SessionInspectorBind | unde
   return hit?.bind ?? (targetId === DEFAULT_CUSTOM_WORKBENCH_ID ? readLegacyIndependentBind() : undefined)
 }
 
-export function saveCustomWorkbenchBind(id: string, bind: SessionInspectorBind) {
+export function saveCustomWorkbenchBind(
+  id: string,
+  bind: SessionInspectorBind,
+  opts?: { syncRemote?: boolean },
+) {
   const cur = ensureState()
   const normalized = normalizeInspectorBind(bind) ?? {}
   let workbenches = cur.workbenches
@@ -350,7 +533,8 @@ export function saveCustomWorkbenchBind(id: string, bind: SessionInspectorBind) 
     !prevBind ||
     (prevBind.tab ?? '') !== (normalized.tab ?? '') ||
     !sameStringArray(prevBind.opened, normalized.opened) ||
-    !sameStringArray(prevBind.pinned, normalized.pinned)
+    !sameStringArray(prevBind.pinned, normalized.pinned) ||
+    (prevBind.focusedLeafId ?? '') !== (normalized.focusedLeafId ?? '')
   if (idx >= 0) {
     workbenches = workbenches.map((item) =>
       item.id === id ? { ...item, bind: normalized, updatedAt: Date.now() } : item,
@@ -365,10 +549,352 @@ export function saveCustomWorkbenchBind(id: string, bind: SessionInspectorBind) 
   if (cur.activeWorkbenchId === id) {
     writeLegacyIndependentBind(normalized)
   }
+  if (opts?.syncRemote !== false) {
+    scheduleRemoteBindPatch(id, normalized)
+  }
   // 当打开的标签页列表或激活标签变更时通知订阅者；仅 dbPaths 等元信息变化时仅更新 latestBindOverlay，不就地改写快照。
   if (tabsChanged) {
     workbenchStore.set({ ...cur, workbenches })
   }
+}
+
+/** 创建新的自定义工作台（支持类型预设或自定义初始布局），乐观写入本地并同步服务端 `/api/workbenches`。 */
+export function createCustomWorkbench(input: CreateCustomWorkbenchInput): CustomWorkbench {
+  const cur = ensureState()
+  const kind = normalizeWorkbenchKind(input.kind, 'general')
+  const preset = WORKBENCH_PRESETS[kind] ?? WORKBENCH_PRESETS.general
+  const cleanName = input.name.trim() || preset.labelZh
+  const now = Date.now()
+  let id = input.id?.trim() || generateWorkbenchId(kind)
+  while (cur.workbenches.some((item) => item.id === id)) {
+    id = generateWorkbenchId(kind)
+  }
+
+  const initialBind = input.bind
+    ? (normalizeInspectorBind(input.bind) ?? {})
+    : input.layout
+      ? buildInspectorBindFromDeclarativeLayout(input.layout)
+      : buildPresetWorkbenchBind(kind)
+
+  const created: CustomWorkbench = {
+    id,
+    name: cleanName,
+    kind,
+    icon: input.icon?.trim() || preset.icon,
+    ...(input.description?.trim() ? { description: input.description.trim() } : {}),
+    preferredWindowKinds: input.preferredWindowKinds?.length
+      ? [...input.preferredWindowKinds]
+      : [...preset.preferredWindowKinds],
+    bind: initialBind,
+    createdAt: now,
+    updatedAt: now,
+  }
+
+  latestBindOverlay.set(created.id, initialBind)
+  const workbenches = [...cur.workbenches, created]
+  const switchTo = input.switchTo !== false
+  commit(
+    {
+      ...cur,
+      mode: switchTo ? 'independent' : cur.mode,
+      activeWorkbenchId: switchTo ? created.id : cur.activeWorkbenchId,
+      workbenches,
+    },
+    {
+      persistMode: switchTo && cur.mode !== 'independent',
+      persistList: true,
+      persistActive: switchTo && cur.activeWorkbenchId !== created.id,
+    },
+  )
+  if (switchTo) {
+    writeLegacyIndependentBind(initialBind)
+    requestOpenInspectorPane()
+  }
+
+  if (canSyncRemote()) {
+    void apiFetch('/api/workbenches', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: created.id,
+        name: created.name,
+        kind: created.kind,
+        icon: created.icon,
+        description: created.description,
+        preferredWindowKinds: created.preferredWindowKinds,
+        bind: created.bind,
+      }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return
+        const body = (await res.json()) as { workbench?: WorkbenchDefinition }
+        if (body?.workbench) {
+          applyRemoteWorkbenchUpsert(body.workbench, { switchTo: false })
+        }
+      })
+      .catch(() => undefined)
+  }
+
+  return created
+}
+
+/** 将当前窗口布局另存为一个新工作台。 */
+export function saveCurrentAsWorkbench(input: {
+  name: string
+  kind?: WorkbenchKind
+  icon?: string
+  description?: string
+  bind: SessionInspectorBind
+  switchTo?: boolean
+}): CustomWorkbench {
+  return createCustomWorkbench({
+    name: input.name,
+    kind: input.kind ?? 'custom',
+    icon: input.icon,
+    description: input.description,
+    bind: normalizeInspectorBind(input.bind) ?? {},
+    switchTo: input.switchTo ?? true,
+  })
+}
+
+export function updateCustomWorkbench(id: string, patch: UpdateCustomWorkbenchPatch): CustomWorkbench | null {
+  const cur = ensureState()
+  const existing = cur.workbenches.find((item) => item.id === id)
+  if (!existing) return null
+  const nextKind = patch.kind ? normalizeWorkbenchKind(patch.kind, existing.kind) : existing.kind
+  const nextName = patch.name !== undefined ? patch.name.trim() || existing.name : existing.name
+  const nextIcon =
+    patch.icon === null ? undefined : patch.icon !== undefined ? patch.icon.trim() || existing.icon : existing.icon
+  const nextDescription =
+    patch.description === null
+      ? undefined
+      : patch.description !== undefined
+        ? patch.description.trim() || undefined
+        : existing.description
+  const nextBind = patch.bind !== undefined ? (normalizeInspectorBind(patch.bind) ?? {}) : existing.bind
+  const updated: CustomWorkbench = {
+    ...existing,
+    name: nextName,
+    kind: nextKind,
+    ...(nextIcon ? { icon: nextIcon } : {}),
+    ...(nextDescription ? { description: nextDescription } : {}),
+    ...(patch.preferredWindowKinds ? { preferredWindowKinds: [...patch.preferredWindowKinds] } : {}),
+    ...(nextBind ? { bind: nextBind } : {}),
+    updatedAt: Date.now(),
+  }
+  if (patch.icon === null) delete updated.icon
+  if (patch.description === null) delete updated.description
+  if (nextBind) latestBindOverlay.set(id, nextBind)
+
+  const workbenches = cur.workbenches.map((item) => (item.id === id ? updated : item))
+  commit({ ...cur, workbenches }, { persistList: true })
+
+  if (canSyncRemote()) {
+    void apiFetch(`/api/workbenches/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ...(patch.name !== undefined ? { name: updated.name } : {}),
+        ...(patch.kind !== undefined ? { kind: updated.kind } : {}),
+        ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.preferredWindowKinds !== undefined ? { preferredWindowKinds: updated.preferredWindowKinds } : {}),
+        ...(patch.bind !== undefined ? { bind: updated.bind } : {}),
+      }),
+    }).catch(() => undefined)
+  }
+
+  return updated
+}
+
+export function renameCustomWorkbench(id: string, name: string): CustomWorkbench | null {
+  const clean = name.trim()
+  if (!clean) return null
+  return updateCustomWorkbench(id, { name: clean })
+}
+
+export function deleteCustomWorkbench(id: string, fallbackWorkbenchId?: string): boolean {
+  const cur = ensureState()
+  if (id === DEFAULT_CUSTOM_WORKBENCH_ID || cur.workbenches.length <= 1) return false
+  if (!cur.workbenches.some((item) => item.id === id)) return false
+  const workbenches = cur.workbenches.filter((item) => item.id !== id)
+  if (workbenches.length === 0) return false
+
+  latestBindOverlay.delete(id)
+  const pendingTimer = pendingBindSyncTimers.get(id)
+  if (pendingTimer) {
+    clearTimeout(pendingTimer)
+    pendingBindSyncTimers.delete(id)
+  }
+
+  let nextActiveId = cur.activeWorkbenchId
+  if (nextActiveId === id) {
+    const preferred =
+      (fallbackWorkbenchId && workbenches.find((w) => w.id === fallbackWorkbenchId)?.id) ||
+      workbenches.find((w) => w.id === DEFAULT_CUSTOM_WORKBENCH_ID)?.id ||
+      workbenches[0]!.id
+    nextActiveId = preferred
+  }
+  commit(
+    { ...cur, activeWorkbenchId: nextActiveId, workbenches },
+    { persistList: true, persistActive: nextActiveId !== cur.activeWorkbenchId },
+  )
+
+  if (canSyncRemote()) {
+    void apiFetch(`/api/workbenches/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }).catch(() => undefined)
+  }
+  return true
+}
+
+/** 消费来自 Host WS 的工作台创建/更新事件（不反向请求服务端）。 */
+export function applyRemoteWorkbenchUpsert(
+  raw: WorkbenchDefinition | Partial<CustomWorkbench>,
+  opts?: { switchTo?: boolean },
+): CustomWorkbench | null {
+  const normalized = normalizeCustomWorkbenchItem(raw)
+  if (!normalized) return null
+  const cur = ensureState()
+  const exists = cur.workbenches.some((item) => item.id === normalized.id)
+  const workbenches = exists
+    ? cur.workbenches.map((item) => (item.id === normalized.id ? { ...item, ...normalized } : item))
+    : [...cur.workbenches, normalized]
+  if (normalized.bind) {
+    latestBindOverlay.set(normalized.id, normalized.bind)
+  }
+  const switchTo = opts?.switchTo === true
+  commit(
+    {
+      ...cur,
+      mode: switchTo ? 'independent' : cur.mode,
+      activeWorkbenchId: switchTo ? normalized.id : cur.activeWorkbenchId,
+      workbenches,
+    },
+    {
+      persistMode: switchTo && cur.mode !== 'independent',
+      persistList: true,
+      persistActive: switchTo && cur.activeWorkbenchId !== normalized.id,
+    },
+  )
+  return normalized
+}
+
+/** 消费来自 Host WS 的工作台删除事件（不反向请求服务端）。 */
+export function applyRemoteWorkbenchDelete(id: string, fallbackWorkbenchId?: string): boolean {
+  const cur = ensureState()
+  if (!cur.workbenches.some((item) => item.id === id)) return false
+  let workbenches = cur.workbenches.filter((item) => item.id !== id)
+  if (workbenches.length === 0) {
+    workbenches = [defaultCustomWorkbench()]
+  }
+  latestBindOverlay.delete(id)
+  let nextActiveId = cur.activeWorkbenchId
+  if (nextActiveId === id) {
+    nextActiveId =
+      (fallbackWorkbenchId && workbenches.find((w) => w.id === fallbackWorkbenchId)?.id) ||
+      workbenches.find((w) => w.id === DEFAULT_CUSTOM_WORKBENCH_ID)?.id ||
+      workbenches[0]!.id
+  }
+  commit(
+    { ...cur, activeWorkbenchId: nextActiveId, workbenches },
+    { persistList: true, persistActive: nextActiveId !== cur.activeWorkbenchId },
+  )
+  return true
+}
+
+/** 从服务端 `/api/workbenches` 拉取多工作台列表，并自动将浏览器旧版 localStorage 自定义工作台迁移上云（离线时静默回退本地）。 */
+export async function syncWorkbenchesFromServer(): Promise<CustomWorkbench[]> {
+  if (!canSyncRemote()) return ensureState().workbenches
+  if (serverSyncInflight) return serverSyncInflight
+
+  let task: Promise<CustomWorkbench[]> | null = null
+  task = (async (): Promise<CustomWorkbench[]> => {
+    try {
+      const res = await apiFetch('/api/workbenches')
+      if (!res.ok) return ensureState().workbenches
+      const body = (await res.json()) as { workbenches?: WorkbenchDefinition[] }
+      if (!body || !Array.isArray(body.workbenches)) return ensureState().workbenches
+
+      const remoteList = normalizeCustomWorkbenches(body.workbenches)
+      const localState = ensureState()
+      const remoteById = new Map(remoteList.map((item) => [item.id, item]))
+
+      // Auto-migrate legacy localStorage custom workbenches that are not yet on server
+      if (!hasMigratedLegacyLocal) {
+        hasMigratedLegacyLocal = true
+        const toMigrate = localState.workbenches.filter(
+          (localWb) => localWb.id !== DEFAULT_CUSTOM_WORKBENCH_ID && !remoteById.has(localWb.id),
+        )
+        for (const legacy of toMigrate) {
+          try {
+            const createdRes = await apiFetch('/api/workbenches', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                id: legacy.id,
+                name: legacy.name,
+                kind: legacy.kind,
+                icon: legacy.icon,
+                description: legacy.description,
+                preferredWindowKinds: legacy.preferredWindowKinds,
+                bind: latestBindOverlay.get(legacy.id) ?? legacy.bind,
+              }),
+            })
+            if (createdRes.ok) {
+              const createdBody = (await createdRes.json()) as { workbench?: WorkbenchDefinition }
+              const migrated = normalizeCustomWorkbenchItem(createdBody?.workbench) ?? legacy
+              remoteById.set(migrated.id, migrated)
+            } else {
+              remoteById.set(legacy.id, legacy)
+            }
+          } catch {
+            remoteById.set(legacy.id, legacy)
+          }
+        }
+      }
+
+      const merged = [...remoteById.values()]
+      if (merged.length === 0) {
+        merged.push(defaultCustomWorkbench(readLegacyIndependentBind()))
+      }
+
+      // Preserve any fresher local bind overlays
+      const finalList = merged.map((remoteWb) => {
+        const localWb = localState.workbenches.find((w) => w.id === remoteWb.id)
+        const overlay = latestBindOverlay.get(remoteWb.id)
+        if (localWb && overlay && localWb.updatedAt > remoteWb.updatedAt) {
+          return { ...remoteWb, bind: overlay, updatedAt: localWb.updatedAt }
+        }
+        if (remoteWb.bind) {
+          latestBindOverlay.set(remoteWb.id, remoteWb.bind)
+        }
+        return remoteWb
+      })
+
+      const curNow = ensureState()
+      const nextActiveId = finalList.some((w) => w.id === curNow.activeWorkbenchId)
+        ? curNow.activeWorkbenchId
+        : (finalList.find((w) => w.id === DEFAULT_CUSTOM_WORKBENCH_ID)?.id ?? finalList[0]!.id)
+
+      commit(
+        {
+          ...curNow,
+          activeWorkbenchId: nextActiveId,
+          workbenches: finalList,
+        },
+        { persistList: true, persistActive: nextActiveId !== curNow.activeWorkbenchId },
+      )
+      return finalList
+    } catch {
+      return ensureState().workbenches
+    } finally {
+      if (serverSyncInflight === task) serverSyncInflight = null
+    }
+  })()
+
+  serverSyncInflight = task
+  return task
 }
 
 export function resetWorkbenchStoreForTests() {

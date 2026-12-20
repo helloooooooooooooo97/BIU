@@ -1,6 +1,55 @@
 import { sanitizeLiveUiContext, type LiveUiContext } from '@biu/types/session'
 import { decodeCollectionSeg, normalizePath } from './session-route.ts'
 
+export interface WorkbenchLiveContextSnapshot {
+  workbenchMode?: 'follow' | 'independent'
+  workbenchId?: string
+  workbenchOpen?: boolean
+  workbenchSummary?: string
+}
+
+type WorkbenchLiveContextProvider = () => WorkbenchLiveContextSnapshot | undefined
+
+let tabClientId: string | null = null
+let liveContextProvider: WorkbenchLiveContextProvider | null = null
+
+function generateClientId(): string {
+  try {
+    if (typeof globalThis.crypto?.randomUUID === 'function') {
+      return `web-${globalThis.crypto.randomUUID()}`
+    }
+  } catch {
+    /* fallback below */
+  }
+  return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** Per-tab in-memory client ID used to route Host -> Web workbench commands to the active tab. */
+export function getWorkbenchClientId(): string {
+  if (!tabClientId) {
+    tabClientId = generateClientId()
+  }
+  return tabClientId
+}
+
+export function resetWorkbenchClientIdForTests(next?: string): void {
+  tabClientId = next ?? null
+}
+
+/**
+ * Registers the active workbench live-context provider (called by `@biu/web-app-shell`'s Workbench)
+ * so `captureLiveUiContext` can attach workbench mode, id, open state, and layout summary without
+ * introducing a circular package dependency from `web-session-view` to `web-app-shell`.
+ */
+export function registerWorkbenchLiveContextProvider(provider: WorkbenchLiveContextProvider): () => void {
+  liveContextProvider = provider
+  return () => {
+    if (liveContextProvider === provider) {
+      liveContextProvider = null
+    }
+  }
+}
+
 type LiveView = {
   get(): {
     agentId: string | null
@@ -21,6 +70,13 @@ export function captureLiveUiContext(view: LiveView): LiveUiContext | undefined 
   const inspectorTabLabel = inspectorTabLabelFromDom(inspectorTab)
   const fromRoute = focusFromRoute(route)
   const fromDom = focusFromDom()
+  let wb: WorkbenchLiveContextSnapshot | undefined
+  try {
+    wb = liveContextProvider?.()
+  } catch {
+    wb = undefined
+  }
+  const clientId = getWorkbenchClientId()
   const live = sanitizeLiveUiContext({
     agentId,
     sessionTitle,
@@ -31,6 +87,11 @@ export function captureLiveUiContext(view: LiveView): LiveUiContext | undefined 
     focusTitle: fromDom.title || fromRoute.title,
     caretLine: fromDom.caretLine,
     caretInsert: fromDom.caretInsert,
+    clientId,
+    workbenchMode: wb?.workbenchMode,
+    workbenchId: wb?.workbenchId,
+    workbenchOpen: wb?.workbenchOpen,
+    workbenchSummary: wb?.workbenchSummary,
   })
   return live
 }

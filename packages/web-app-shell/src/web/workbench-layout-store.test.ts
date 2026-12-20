@@ -168,4 +168,93 @@ describe('workbench-layout-store (pure TS split-tree & tab state machine)', () =
     expect(notifications).toBe(1)
     unsub()
   })
+
+  it('supports openTabWithPlacement in all 6 placements (tab/right/left/top/bottom/replace) with ratio, focus, and pin', () => {
+    const store = createWorkbenchLayoutStore({
+      splitTree: createSingleLeaf(['database:/pages::1'], 'database:/pages::1', ROOT_LEAF_ID),
+    })
+
+    // 1. Open right with custom ratio (new pane gets 0.4 -> first child ratio = 0.6)
+    const right = store.getState().openTabWithPlacement(ROOT_LEAF_ID, 'terminal::t1', 'right', {
+      ratio: 0.4,
+      pin: true,
+    })
+    expect(listLeaves(right.snapshot.tree)).toHaveLength(2)
+    expect(right.snapshot.tree.kind === 'split' && right.snapshot.tree.direction === 'row').toBe(true)
+    expect(right.snapshot.tree.kind === 'split' ? right.snapshot.tree.ratio : 0).toBe(0.6)
+    expect(right.snapshot.pinned).toContain('terminal::t1')
+    expect(right.snapshot.focusedLeafId).toBe(right.leafId)
+
+    // 2. Open bottom from the right leaf without stealing focus
+    const bottom = store.getState().openTabWithPlacement(right.leafId, 'observability', 'bottom', {
+      ratio: 0.3,
+      focus: false,
+    })
+    expect(listLeaves(bottom.snapshot.tree)).toHaveLength(3)
+    expect(bottom.snapshot.focusedLeafId).toBe(right.leafId)
+
+    // 3. Open left from ROOT_LEAF_ID (first child gets 0.25)
+    const left = store.getState().openTabWithPlacement(ROOT_LEAF_ID, 'directory::d1', 'left', {
+      ratio: 0.25,
+    })
+    expect(listLeaves(left.snapshot.tree)).toHaveLength(4)
+    expect(left.snapshot.focusedLeafId).toBe(left.leafId)
+
+    // 4. Open top from left leaf
+    const top = store.getState().openTabWithPlacement(left.leafId, 'plugin:demo', 'top', {
+      ratio: 0.35,
+    })
+    expect(listLeaves(top.snapshot.tree)).toHaveLength(5)
+
+    // 5. Replace active tab in top leaf
+    const replaced = store.getState().openTabWithPlacement(top.leafId, 'database:/pages::2', 'replace')
+    expect(listLeaves(replaced.snapshot.tree)).toHaveLength(5)
+    expect(replaced.snapshot.activeTab).toBe('database:/pages::2')
+    expect(replaced.snapshot.opened).not.toContain('plugin:demo')
+  })
+
+  it('supports moveTabWithPlacement, setPinTab, resizeBranch, applyDeclarativeLayout, and windowMeta pruning', () => {
+    const store = createWorkbenchLayoutStore({
+      splitTree: createSingleLeaf(['a', 'b'], 'a', ROOT_LEAF_ID),
+      windowMeta: { a: { traceId: 'tr-1' }, b: { cwd: '/tmp' } },
+    })
+
+    const moved = store.getState().moveTabWithPlacement('b', 'right', ROOT_LEAF_ID, { ratio: 0.35 })
+    expect(moved).not.toBeNull()
+    expect(listLeaves(moved!.tree)).toHaveLength(2)
+    expect(moved!.tree.kind === 'split' ? moved!.tree.ratio : 0).toBe(0.65)
+
+    const resized = store.getState().resizeBranch({ paneId: ROOT_LEAF_ID }, 0.45)
+    expect(resized?.tree.kind === 'split' ? resized.tree.ratio : 0).toBe(0.45)
+
+    const pinned = store.getState().setPinTab('b', true)
+    expect(pinned?.pinned).toEqual(['b'])
+    const unpinned = store.getState().setPinTab('b', false)
+    expect(unpinned?.pinned).toEqual([])
+
+    // Closing 'b' prunes its windowMeta entry automatically
+    const closed = store.getState().closeTab('b')
+    expect(closed?.snapshot.windowMeta).toEqual({ a: { traceId: 'tr-1' } })
+
+    // applyDeclarativeLayout builds a complete nested tree
+    const applied = store.getState().applyDeclarativeLayout(
+      {
+        kind: 'split',
+        direction: 'row',
+        ratio: 0.55,
+        first: { kind: 'leaf', focused: true, windows: ['doc-1'] },
+        second: {
+          kind: 'split',
+          direction: 'column',
+          ratio: 0.5,
+          first: { kind: 'leaf', windows: ['term-1'] },
+          second: { kind: 'leaf', windows: ['obs-1'] },
+        },
+      },
+      { windowMeta: { 'term-1': { cwd: '/repo' } } },
+    )
+    expect(listLeaves(applied.tree)).toHaveLength(3)
+    expect(applied.activeTab).toBe('doc-1')
+    expect(applied.windowMeta).toEqual({ 'term-1': { cwd: '/repo' } })
+  })
 })

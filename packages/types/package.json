@@ -14,7 +14,9 @@
     "./api-contracts": "./src/api-contracts.ts",
     "./text-diff": "./src/text-diff.ts",
     "./workspace-permissions": "./src/workspace-permissions.ts",
-    "./session": "./src/session/index.ts"
+    "./session": "./src/session/index.ts",
+    "./workbench": "./src/workbench/index.ts",
+    "./workbench/split-tree": "./src/workbench/split-tree.ts"
   },
   "dependencies": {
     "fast-diff": "^1.3.0",
