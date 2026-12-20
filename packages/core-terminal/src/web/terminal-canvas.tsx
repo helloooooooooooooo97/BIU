@@ -59,6 +59,28 @@ interface MountedTerminalHandle {
 
 const LOCAL_HOST_ENDPOINT = { mode: 'local' as const, origin: '', workspaceId: '' }
 const MAX_RECONNECT_ATTEMPTS = 6
+const DEFAULT_TERMINAL_FONT_FAMILY =
+  '"SF Mono", "JetBrains Mono", "Fira Code", ui-monospace, Menlo, Monaco, Consolas, monospace'
+
+export const TERMINAL_FONT_SIZE = 12
+export const TERMINAL_LINE_HEIGHT = 1.35
+
+/**
+ * Resolve `--font-mono` to a concrete CSS font-family stack without `var(...)`.
+ * xterm.js feeds `fontFamily` directly into Canvas 2D `ctx.font` for glyph
+ * measurement, and Canvas 2D ignores CSS custom properties (`var(...)`), which
+ * would otherwise cause xterm to fall back to the default monospace font.
+ */
+export function resolveTerminalFontFamily(): string {
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
+    return DEFAULT_TERMINAL_FONT_FAMILY
+  }
+  const raw = getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim()
+  if (!raw || raw.includes('var(')) {
+    return DEFAULT_TERMINAL_FONT_FAMILY
+  }
+  return raw
+}
 
 function readTerminalTheme(): ITheme {
   const root = document.documentElement
@@ -145,10 +167,9 @@ function mountTerminalRuntime(
 
   const term = new Terminal({
     cursorBlink: true,
-    fontSize: 13,
-    lineHeight: 1.32,
-    fontFamily:
-      'var(--font-mono, "JetBrains Mono", "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace)',
+    fontSize: TERMINAL_FONT_SIZE,
+    lineHeight: TERMINAL_LINE_HEIGHT,
+    fontFamily: resolveTerminalFontFamily(),
     scrollback: 5000,
     theme: readTerminalTheme(),
     allowProposedApi: true,
@@ -384,10 +405,15 @@ function mountTerminalRuntime(
 
   const themeObserver = new MutationObserver(() => {
     term.options.theme = readTerminalTheme()
+    const nextFont = resolveTerminalFontFamily()
+    if (term.options.fontFamily !== nextFont) {
+      term.options.fontFamily = nextFont
+      fitAndNotifyResize()
+    }
   })
   themeObserver.observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ['data-theme', 'class', 'style'],
+    attributeFilter: ['data-theme', 'data-font', 'class', 'style'],
   })
 
   return {
