@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, renameSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, unlinkSync, writeFileSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'vitest'
@@ -10,6 +10,7 @@ import {
   TerminalCliSyncManager,
   createParseContext,
   encodeClaudeProjectDir,
+  isAgyLocalSlashCommand,
   parseClaudeTranscriptLine,
   parseCodexTranscriptLine,
   parseAgyTranscriptLine,
@@ -19,6 +20,7 @@ import {
   readIncrementalJsonl,
   type CliSyncSessionEventInput,
   type CliTranscriptSyncSink,
+  type CommittedCursorInfo,
 } from './cli-transcript-sync.ts'
 
 const j = (o: unknown) => JSON.stringify(o) + '\n'
@@ -1591,7 +1593,7 @@ describe('P0 regressions: busy status, event ordering, turn envelope, and cache 
     await mgr.syncTerminal('t-codex-abort')
     assert.equal(mgr.isAgentBusy('ag-codex-abort'), true)
 
-    // User interrupts Codex -> rollout records <turn_aborted> noise + event_msg turn_aborted
+    // User interrupts Codex -> rollout records <turn_aborted> + event_msg turn_aborted
     appendFileSync(
       file,
       j({
@@ -1608,7 +1610,7 @@ describe('P0 regressions: busy status, event ordering, turn envelope, and cache 
     await mgr.syncTerminal('t-codex-abort')
     assert.equal(mgr.isAgentBusy('ag-codex-abort'), false, 'turn_aborted must clear busy immediately')
     assert.equal(sink.statusEvents.at(-1)?.status, 'idle')
-    assert.equal(sink.events.filter((e) => e.type === 'turn/end').at(-1)?.reason, 'interrupted')
+    assert.equal(sink.events.filter((e) => e.type === 'turn/end').at(-1)?.reason, 'cancelled')
     mgr.disposeAll()
   })
 
@@ -1657,7 +1659,7 @@ describe('P0 regressions: busy status, event ordering, turn envelope, and cache 
       1,
       'interrupt marker must not be appended as a new user/message',
     )
-    assert.equal(sink.events.filter((e) => e.type === 'turn/end').at(-1)?.reason, 'interrupted')
+    assert.equal(sink.events.filter((e) => e.type === 'turn/end').at(-1)?.reason, 'cancelled')
     mgr.disposeAll()
   })
 
@@ -1747,6 +1749,592 @@ describe('P0 regressions: busy status, event ordering, turn envelope, and cache 
     assert.equal(mgr.isAgentBusy('ag-dup'), false, 'reused step_index PLANNER_RESPONSE must close turn')
     assert.equal(sink.events.filter((e) => e.type === 'user/message').length, 2)
     assert.equal(sink.events.filter((e) => e.type === 'turn/end').length, 2)
+    mgr.disposeAll()
+  })
+
+  test('L1 Codex: <turn_aborted> user message and event_msg turn_aborted map to turn/end(cancelled) and clear busy', async () => {
+    const c1 = createParseContext()
+    const abortedMsgEvents = parseCodexTranscriptLine(
+      {
+        type: 'response_item',
+        timestamp: '2026-12-20T01:00:00Z',
+        payload: {
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_text', text: '<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>' }],
+        },
+      },
+      c1,
+    )
+    assert.equal(abortedMsgEvents.length, 1)
+    assert.equal(abortedMsgEvents[0]!.type, 'turn/end')
+    assert.equal(abortedMsgEvents[0]!.reason, 'cancelled')
+
+    const abortedEvEvents = parseCodexTranscriptLine(
+      {
+        type: 'event_msg',
+        timestamp: '2026-12-20T01:00:01Z',
+        payload: { type: 'turn_aborted', turn_id: 'turn-99' },
+      },
+      c1,
+    )
+    assert.equal(abortedEvEvents.length, 1)
+    assert.equal(abortedEvEvents[0]!.type, 'turn/end')
+    assert.equal(abortedEvEvents[0]!.reason, 'cancelled')
+
+    // End-to-end manager test: open turn closes cleanly on <turn_aborted> without adding a user message
+    const cwd = join(root, 'codex-abort-msg')
+    mkdirSync(cwd)
+    const now = new Date()
+    const dir = join(
+      root,
+      '.codex',
+      'sessions',
+      String(now.getFullYear()),
+      String(now.getMonth() + 1).padStart(2, '0'),
+      String(now.getDate()).padStart(2, '0'),
+    )
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, 'rollout-2026-11111111-2222-3333-4444-555555555556.jsonl')
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({ terminalSessionId: 't-codex-abort-msg', agentId: 'ag-codex-abort-msg', cliId: 'codex', cwd })
+
+    writeFileSync(
+      file,
+      j({ type: 'session_meta', payload: { id: '11111111-2222-3333-4444-555555555556', cwd } }) +
+        j({ type: 'event_msg', timestamp: 't1', payload: { type: 'user_message', message: 'do heavy work' } }),
+    )
+    await mgr.syncTerminal('t-codex-abort-msg')
+    assert.equal(mgr.isAgentBusy('ag-codex-abort-msg'), true)
+
+    appendFileSync(
+      file,
+      j({
+        type: 'response_item',
+        timestamp: 't2',
+        payload: {
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_text', text: '<turn_aborted>User pressed Esc</turn_aborted>' }],
+        },
+      }),
+    )
+    await mgr.syncTerminal('t-codex-abort-msg')
+    assert.equal(mgr.isAgentBusy('ag-codex-abort-msg'), false)
+    assert.equal(sink.statusEvents.at(-1)?.status, 'idle')
+    const turnEnd = sink.events.find((e) => e.type === 'turn/end')
+    assert.equal(turnEnd?.reason, 'cancelled')
+    assert.deepEqual(
+      sink.events.filter((e) => e.type === 'user/message').map((e) => e.text),
+      ['do heavy work'],
+    )
+    mgr.disposeAll()
+  })
+
+  test('L1 agy: CANCELED/ERROR/FAILED/INTERRUPTED map to turn/end and local slash commands never open working', async () => {
+    for (const cmd of ['/config', '/help', '/clear', '/model', '/exit', '/permissions', '/status', '/settings']) {
+      assert.equal(isAgyLocalSlashCommand(cmd), true)
+      assert.equal(isAgyLocalSlashCommand(`${cmd} --verbose`), true)
+      const evs = parseAgyTranscriptLine({
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        content: `<USER_REQUEST>${cmd}</USER_REQUEST>`,
+      })
+      assert.deepEqual(evs, [], `slash command ${cmd} must not open a turn`)
+    }
+    assert.equal(isAgyLocalSlashCommand('/swarm start'), false)
+    assert.equal(isAgyLocalSlashCommand('hello'), false)
+
+    const c = createParseContext()
+    c.sessionId = 'agy-err-sid'
+    const cancelEvs = parseAgyTranscriptLine(
+      { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'CANCELED', content: '' },
+      c,
+    )
+    assert.equal(cancelEvs.at(-1)?.type, 'turn/end')
+    assert.equal(cancelEvs.at(-1)?.reason, 'cancelled')
+
+    const interruptEvs = parseAgyTranscriptLine(
+      { step_index: 3, source: 'MODEL', type: 'GENERIC', status: 'INTERRUPTED', content: 'aborted' },
+      c,
+    )
+    assert.equal(interruptEvs.at(-1)?.type, 'turn/end')
+    assert.equal(interruptEvs.at(-1)?.reason, 'cancelled')
+
+    const errorEvs = parseAgyTranscriptLine(
+      { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'ERROR', content: 'quota exceeded' },
+      c,
+    )
+    assert.equal(errorEvs.at(-1)?.type, 'turn/end')
+    assert.equal(errorEvs.at(-1)?.reason, 'error')
+
+    const failedEvs = parseAgyTranscriptLine(
+      { step_index: 5, source: 'MODEL', type: 'AGENT_ERROR', status: 'FAILED', content: 'boom' },
+      c,
+    )
+    assert.equal(failedEvs.at(-1)?.type, 'turn/end')
+    assert.equal(failedEvs.at(-1)?.reason, 'error')
+
+    // End-to-end: /config never opens working, and CANCELED closes an active turn cleanly
+    const cwd = join(root, 'agy-l1')
+    mkdirSync(cwd)
+    const sid = '33333333-4444-5555-6666-777777777778'
+    const logDir = join(root, '.gemini', 'antigravity-cli', 'brain', sid, '.system_generated', 'logs')
+    const file = join(logDir, 'transcript.jsonl')
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({ terminalSessionId: 't-agy-l1', agentId: 'ag-agy-l1', cliId: 'agy', cwd })
+
+    mkdirSync(logDir, { recursive: true })
+    writeFileSync(
+      file,
+      j({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>/config</USER_REQUEST>' }),
+    )
+    await mgr.syncTerminal('t-agy-l1')
+    assert.equal(mgr.isAgentBusy('ag-agy-l1'), false)
+    assert.equal(sink.events.length, 0)
+
+    appendFileSync(
+      file,
+      j({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>refactor module</USER_REQUEST>' }),
+    )
+    await mgr.syncTerminal('t-agy-l1')
+    assert.equal(mgr.isAgentBusy('ag-agy-l1'), true)
+
+    appendFileSync(
+      file,
+      j({ step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'CANCELED', content: '' }),
+    )
+    await mgr.syncTerminal('t-agy-l1')
+    assert.equal(mgr.isAgentBusy('ag-agy-l1'), false)
+    assert.equal(sink.events.at(-1)?.type, 'turn/end')
+    assert.equal(sink.events.at(-1)?.reason, 'cancelled')
+    mgr.disposeAll()
+  })
+
+  test('L1 Claude: [Request interrupted by user] maps to turn/end(cancelled) and mid-turn needsPrescan preserves unresolved pendingTurnEnd', async () => {
+    const c = createParseContext()
+    const strEvs = parseClaudeTranscriptLine(
+      { type: 'user', uuid: 'int-1', message: { role: 'user', content: '[Request interrupted by user]' } },
+      c,
+    )
+    assert.equal(strEvs.length, 1)
+    assert.equal(strEvs[0]!.type, 'turn/end')
+    assert.equal(strEvs[0]!.reason, 'cancelled')
+
+    const blockEvs = parseClaudeTranscriptLine(
+      {
+        type: 'user',
+        uuid: 'int-2',
+        message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] },
+      },
+      c,
+    )
+    assert.equal(blockEvs.length, 1)
+    assert.equal(blockEvs[0]!.type, 'turn/end')
+    assert.equal(blockEvs[0]!.reason, 'cancelled')
+
+    // Mid-turn restart prescan preserves unresolved pendingTurnEnd (assistant text without stop_reason: end_turn)
+    const cwd = join(root, 'claude-prescan-pending')
+    mkdirSync(cwd)
+    const dir = claudeDir(cwd)
+    const file = join(dir, 'sid-pending.jsonl')
+    const line1 = j({ type: 'user', uuid: 'u-p1', message: { role: 'user', content: 'hi' } })
+    const line2 = j({
+      type: 'assistant',
+      uuid: 'a-p1',
+      message: { id: 'm-p1', content: [{ type: 'text', text: 'final reply without stop_reason' }] },
+    })
+    writeFileSync(file, line1 + line2)
+    const savedOffset = statSync(file).size
+
+    const sink = new MemorySink()
+    // Simulate turn/start + user/message + assistant/message already written before Host restart,
+    // while pendingTurnEnd had NOT yet been flushed before Host restarted.
+    sink.events.push(
+      { type: 'turn/start', turn: 1, seq: 1, externalId: 'claude:u-p1:0:turn-start' },
+      { type: 'user/message', text: 'hi', seq: 2, externalId: 'claude:u-p1:0' },
+      { type: 'assistant/message', text: 'final reply without stop_reason', seq: 3, externalId: 'claude:a-p1:0' },
+    )
+    sink.seq = 3
+
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({
+      terminalSessionId: 't-prescan',
+      agentId: 'ag-prescan',
+      cliId: 'claude-code',
+      cwd,
+      initialFilePath: file,
+      initialByteOffset: savedOffset,
+      initialIno: statSync(file).ino,
+    })
+    await mgr.syncTerminal('t-prescan')
+    const turnEnds = sink.events.filter((e) => e.type === 'turn/end')
+    assert.equal(turnEnds.length, 1, 'unresolved pendingTurnEnd must flush after prescan on restart')
+    assert.equal(turnEnds[0]!.turn, 1)
+    assert.equal(mgr.isAgentBusy('ag-prescan'), false)
+    mgr.disposeAll()
+  })
+
+  test('file rotation (ino change) & shrink reset offset to 0 instead of skipping to st.size, and Gemini persists transcriptFile + messageCount across restarts', async () => {
+    // 1. Rotation / shrink resets to 0
+    const cwd = join(root, 'rot-proj')
+    mkdirSync(cwd)
+    const dir = claudeDir(cwd)
+    const file = join(dir, 'rot.jsonl')
+    writeFileSync(file, userLine('old-u', 'old line 1') + asstLine('old-a', 'old reply 1'))
+    const oldStat = statSync(file)
+
+    // Replace file with a brand-new smaller file (different inode / smaller size) while Host was down
+    unlinkSync(file)
+    writeFileSync(file, userLine('new-u', 'after rotation') + asstLine('new-a', 'rotated reply'))
+
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({
+      terminalSessionId: 't-rot',
+      agentId: 'ag-rot',
+      cliId: 'claude-code',
+      cwd,
+      initialFilePath: file,
+      initialByteOffset: oldStat.size,
+      initialIno: oldStat.ino + 999999, // force inode mismatch even if FS reused inode
+    })
+    await mgr.syncTerminal('t-rot')
+    assert.deepEqual(
+      sink.events.filter((e) => e.type === 'user/message' || e.type === 'assistant/message').map((e) => e.text),
+      ['after rotation', 'rotated reply'],
+    )
+    mgr.disposeAll()
+
+    // 2. Gemini persists transcriptFile + messageCount and resumes cleanly across Host restart
+    const gemFile = join(root, 'gemini-session.json')
+    writeFileSync(
+      gemFile,
+      JSON.stringify({
+        sessionId: 'gem-sid-1',
+        messages: [
+          { id: 'm1', type: 'user', content: 'first gem q' },
+          { id: 'm2', type: 'gemini', content: 'first gem a' },
+        ],
+      }),
+    )
+    const gemCommits: CommittedCursorInfo[] = []
+    const gemSink = new MemorySink()
+    const mgr1 = new TerminalCliSyncManager(gemSink, {
+      homeDir: root,
+      pollIntervalMs: 60_000,
+      onCursorCommitted: (_id, info) => gemCommits.push(info),
+    })
+    mgr1.registerTerminal({ terminalSessionId: 't-gem', agentId: 'ag-gem', cliId: 'gemini', cwd })
+    await mgr1.ingestHook({
+      terminalSessionId: 't-gem',
+      agentId: 'ag-gem',
+      cliId: 'gemini',
+      transcriptPath: gemFile,
+    })
+    assert.ok(gemCommits.length >= 1)
+    const savedGem = gemCommits.at(-1)!
+    assert.equal(savedGem.filePath, gemFile)
+    assert.equal(savedGem.messageCount, 2)
+    mgr1.disposeAll()
+
+    // Host down: Gemini appends turn 2
+    writeFileSync(
+      gemFile,
+      JSON.stringify({
+        sessionId: 'gem-sid-1',
+        messages: [
+          { id: 'm1', type: 'user', content: 'first gem q' },
+          { id: 'm2', type: 'gemini', content: 'first gem a' },
+          { id: 'm3', type: 'user', content: 'second gem q' },
+          { id: 'm4', type: 'gemini', content: 'second gem a' },
+        ],
+      }),
+    )
+
+    // Host #2 restarts and reattaches with saved Gemini metadata
+    const mgr2 = new TerminalCliSyncManager(gemSink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr2.registerTerminal({
+      terminalSessionId: 't-gem',
+      agentId: 'ag-gem',
+      cliId: 'gemini',
+      cwd,
+      initialFilePath: savedGem.filePath,
+      initialByteOffset: savedGem.byteOffset,
+      initialIno: savedGem.ino,
+      initialMessageCount: savedGem.messageCount,
+      initialRemoteSessionId: savedGem.remoteSessionId,
+    })
+    await mgr2.syncTerminal('t-gem')
+    assert.deepEqual(
+      gemSink.events.filter((e) => e.type === 'user/message').map((e) => e.text),
+      ['first gem q', 'second gem q'],
+    )
+    assert.deepEqual(
+      gemSink.events.filter((e) => e.type === 'assistant/message').map((e) => e.text),
+      ['first gem a', 'second gem a'],
+    )
+    mgr2.disposeAll()
+  })
+
+  test('no-op onCursorCommitted / updateSyncMeta deduplication skips redundant commits when cursor did not change', async () => {
+    const cwd = join(root, 'dedup-cursor')
+    mkdirSync(cwd)
+    const dir = claudeDir(cwd)
+    const file = join(dir, 'dedup.jsonl')
+
+    const commits: CommittedCursorInfo[] = []
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, {
+      homeDir: root,
+      pollIntervalMs: 60_000,
+      onCursorCommitted: (_id, info) => commits.push(info),
+    })
+    mgr.registerTerminal({ terminalSessionId: 't-dedup', agentId: 'ag-dedup', cliId: 'claude-code', cwd })
+    writeFileSync(file, userLine('u1', 'hello') + asstLine('a1', 'world'))
+    await mgr.syncTerminal('t-dedup')
+    assert.equal(commits.length, 1)
+
+    // Polling 5 more times with no new transcript bytes must NOT trigger extra onCursorCommitted calls
+    for (let i = 0; i < 5; i++) {
+      await mgr.syncTerminal('t-dedup')
+    }
+    assert.equal(commits.length, 1, 'no-op polls must not spam updateSyncMeta')
+
+    // Appending new data DOES trigger a new commit
+    appendFileSync(file, userLine('u2', 'second') + asstLine('a2', 'reply'))
+    await mgr.syncTerminal('t-dedup')
+    assert.equal(commits.length, 2)
+    assert.ok(commits[1]!.byteOffset > commits[0]!.byteOffset)
+    mgr.disposeAll()
+  })
+
+  test('L2 Orca silence fallback: debounced PTY idle closes stuck openTurn after Ctrl+C and never closes early or with active spinner', async () => {
+    const cwd = join(root, 'l2-silence')
+    mkdirSync(cwd)
+    const dir = claudeDir(cwd)
+    const file = join(dir, 'l2.jsonl')
+
+    let fakeNow = 10_000
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, {
+      homeDir: root,
+      pollIntervalMs: 60_000,
+      silenceFallbackMs: 2_500,
+      staleTurnTimeoutMs: 60_000,
+      now: () => fakeNow,
+    })
+    mgr.registerTerminal({ terminalSessionId: 't-l2', agentId: 'ag-l2', cliId: 'claude-code', cwd })
+
+    // User sends prompt -> turn opens at t=10_000, CLI never writes turn/end after Ctrl+C
+    writeFileSync(file, userLine('u1', 'long task'))
+    await mgr.syncTerminal('t-l2')
+    assert.equal(mgr.isAgentBusy('ag-l2'), true)
+
+    // Active spinner signal must NOT close the turn even if time advances
+    fakeNow = 13_000
+    mgr.reportPtySignal({
+      sessionId: 't-l2',
+      state: 'working',
+      source: 'output_activity',
+      timestamp: fakeNow,
+      lastOutputAt: fakeNow,
+      lastInputAt: 10_000,
+      lastInterruptAt: 0,
+      hasActiveSpinner: true,
+    })
+    await mgr.syncTerminal('t-l2')
+    assert.equal(mgr.isAgentBusy('ag-l2'), true)
+
+    // User hits Ctrl+C at t=11_000, debounced PTY idle arrives at t=11_500 (only 1.5s since transcript event -> before 2.5s silence window)
+    fakeNow = 11_500
+    mgr.reportPtySignal({
+      sessionId: 't-l2',
+      state: 'idle',
+      source: 'prompt_debounce',
+      timestamp: fakeNow,
+      lastOutputAt: 11_050,
+      lastInputAt: 11_000,
+      lastInterruptAt: 11_000,
+      hasActiveSpinner: false,
+    })
+    await mgr.syncTerminal('t-l2')
+    assert.equal(mgr.isAgentBusy('ag-l2'), true, 'must not close before silenceFallbackMs elapses')
+
+    // Once silenceFallbackMs (2500ms) elapses with debounced idle confirmed -> closes ghost openTurn as cancelled + idle
+    fakeNow = 12_600
+    await mgr.syncTerminal('t-l2')
+    assert.equal(mgr.isAgentBusy('ag-l2'), false)
+    assert.equal(sink.statusEvents.at(-1)?.status, 'idle')
+    const endEv = sink.events.find((e) => e.type === 'turn/end')
+    assert.ok(endEv)
+    assert.equal(endEv.reason, 'cancelled')
+    mgr.disposeAll()
+  })
+
+  test('L2 agy active background swarm workers (#31): stays working when coordinator finishes initial reply while Swarm Worker footer is active, then transitions to idle when workers clear', async () => {
+    const cwd = join(root, 'agy-bg-swarm')
+    mkdirSync(cwd)
+    const sid = '44444444-5555-6666-7777-888888888888'
+    const logDir = join(root, '.gemini', 'antigravity-cli', 'brain', sid, '.system_generated', 'logs')
+    const file = join(logDir, 'transcript.jsonl')
+
+    let fakeNow = 20_000
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, {
+      homeDir: root,
+      pollIntervalMs: 60_000,
+      silenceFallbackMs: 2_500,
+      staleTurnTimeoutMs: 25_000,
+      now: () => fakeNow,
+    })
+    mgr.registerTerminal({ terminalSessionId: 't-bg-swarm', agentId: 'ag-bg-swarm', cliId: 'agy', cwd })
+
+    // 1. User launches /swarm -> opens turn
+    mkdirSync(logDir, { recursive: true })
+    writeFileSync(
+      file,
+      j({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>/swarm fix bugs</USER_REQUEST>' }),
+    )
+    await mgr.syncTerminal('t-bg-swarm')
+    assert.equal(mgr.isAgentBusy('ag-bg-swarm'), true)
+    assert.equal(sink.statusEvents.at(-1)?.status, 'running')
+
+    // 2. PTY footer reports active Swarm Worker rows
+    fakeNow = 20_500
+    mgr.reportPtySignal({
+      sessionId: 't-bg-swarm',
+      state: 'working',
+      source: 'background_workers',
+      timestamp: fakeNow,
+      lastOutputAt: fakeNow,
+      lastInputAt: 20_000,
+      lastInterruptAt: 0,
+      hasActiveSpinner: false,
+      hasActiveBackgroundWorkers: true,
+    })
+
+    // 3. Coordinator posts interim reply ("Run /swarm board...") with no tool_calls
+    appendFileSync(
+      file,
+      j({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Swarm started. Run /swarm board to monitor.' }),
+    )
+    await mgr.syncTerminal('t-bg-swarm')
+
+    // Reply text IS synced to timeline, yet agent MUST stay busy/working (no premature turn/end or idle!)
+    assert.equal(
+      sink.events.some((e) => e.type === 'assistant/message' && e.text?.includes('Run /swarm board')),
+      true,
+    )
+    assert.equal(mgr.isAgentBusy('ag-bg-swarm'), true, 'must remain busy while Swarm Workers are active')
+    assert.equal(sink.events.filter((e) => e.type === 'turn/end').length, 0)
+    assert.equal(sink.statusEvents.at(-1)?.status, 'running')
+
+    // Even after 60s, L3 stale watchdog must NOT kill an active swarm
+    fakeNow = 90_000
+    await mgr.syncTerminal('t-bg-swarm')
+    assert.equal(mgr.isAgentBusy('ag-bg-swarm'), true)
+
+    // 4. Swarm workers finish, footer disappears, and PTY settles on debounced idle prompt -> transitions cleanly to idle!
+    fakeNow = 95_000
+    mgr.reportPtySignal({
+      sessionId: 't-bg-swarm',
+      state: 'idle',
+      source: 'prompt_debounce',
+      timestamp: fakeNow,
+      lastOutputAt: 92_000,
+      lastInputAt: 20_000,
+      lastInterruptAt: 0,
+      hasActiveSpinner: false,
+      hasActiveBackgroundWorkers: false,
+    })
+    await mgr.syncTerminal('t-bg-swarm')
+    assert.equal(mgr.isAgentBusy('ag-bg-swarm'), false)
+    assert.equal(sink.statusEvents.at(-1)?.status, 'idle')
+    assert.equal(sink.events.filter((e) => e.type === 'turn/end').length, 1)
+
+    // 5. New turn interrupted -> Done swarm footer + `Interrupted · What should Antigravity CLI do` (`interrupt_prompt`)
+    // closes stuck openTurn IMMEDIATELY as cancelled without waiting for silenceFallbackMs!
+    fakeNow = 100_000
+    appendFileSync(
+      file,
+      j({ step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>another task</USER_REQUEST>' }),
+    )
+    await mgr.syncTerminal('t-bg-swarm')
+    assert.equal(mgr.isAgentBusy('ag-bg-swarm'), true)
+
+    fakeNow = 100_200 // only 200ms later (< silenceFallbackMs 2500ms)
+    mgr.reportPtySignal({
+      sessionId: 't-bg-swarm',
+      state: 'idle',
+      source: 'interrupt_prompt',
+      timestamp: fakeNow,
+      lastOutputAt: fakeNow,
+      lastInputAt: 100_100,
+      lastInterruptAt: fakeNow,
+      hasActiveSpinner: false,
+      hasActiveBackgroundWorkers: false,
+    })
+    await mgr.syncTerminal('t-bg-swarm')
+    assert.equal(mgr.isAgentBusy('ag-bg-swarm'), false, 'interrupt_prompt must close openTurn immediately')
+    assert.equal(sink.statusEvents.at(-1)?.status, 'idle')
+    assert.equal(sink.events.filter((e) => e.type === 'turn/end').at(-1)?.reason, 'cancelled')
+    mgr.disposeAll()
+  })
+
+  test('L3 stale watchdog: clears ghost working after staleTurnTimeoutMs only when zero PTY output, zero transcript growth, and no spinner', async () => {
+    const cwd = join(root, 'l3-stale')
+    mkdirSync(cwd)
+    const dir = claudeDir(cwd)
+    const file = join(dir, 'l3.jsonl')
+
+    let fakeNow = 50_000
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, {
+      homeDir: root,
+      pollIntervalMs: 60_000,
+      silenceFallbackMs: 2_500,
+      staleTurnTimeoutMs: 25_000,
+      now: () => fakeNow,
+    })
+    mgr.registerTerminal({ terminalSessionId: 't-l3', agentId: 'ag-l3', cliId: 'claude-code', cwd })
+
+    writeFileSync(file, userLine('u1', 'stuck turn'))
+    await mgr.syncTerminal('t-l3')
+    assert.equal(mgr.isAgentBusy('ag-l3'), true)
+
+    // At +20s: PTY output is still flowing -> watchdog must NOT fire
+    fakeNow = 70_000
+    mgr.reportPtySignal({
+      sessionId: 't-l3',
+      state: 'working',
+      source: 'output_activity',
+      timestamp: fakeNow,
+      lastOutputAt: 70_000,
+      lastInputAt: 50_000,
+      lastInterruptAt: 0,
+      hasActiveSpinner: false,
+    })
+    await mgr.syncTerminal('t-l3')
+    assert.equal(mgr.isAgentBusy('ag-l3'), true)
+
+    // At +40s (20s since last PTY output < 25s): still must NOT fire
+    fakeNow = 90_000
+    await mgr.syncTerminal('t-l3')
+    assert.equal(mgr.isAgentBusy('ag-l3'), true)
+
+    // At +46s (26s since last PTY output >= 25s, zero transcript growth, no spinner): watchdog clears ghost working!
+    fakeNow = 96_000
+    await mgr.syncTerminal('t-l3')
+    assert.equal(mgr.isAgentBusy('ag-l3'), false)
+    assert.equal(sink.statusEvents.at(-1)?.status, 'idle')
+    const endEv = sink.events.find((e) => e.type === 'turn/end')
+    assert.ok(endEv)
+    assert.equal(endEv.reason, 'end_turn')
     mgr.disposeAll()
   })
 })

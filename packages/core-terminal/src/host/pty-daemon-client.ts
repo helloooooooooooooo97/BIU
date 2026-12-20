@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createConnection, type Socket } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
@@ -13,6 +13,7 @@ import type {
 import {
   PTY_DAEMON_PROTOCOL_VERSION,
   resolvePtyDaemonSocketPath,
+  resolvePtyDaemonTokenPath,
   type PtyDaemonAttachResult,
   type PtyDaemonHelloResult,
   type PtyDaemonListResult,
@@ -24,9 +25,11 @@ import {
 } from './pty-daemon.ts'
 import {
   TerminalPtyPool,
-  sanitizeTerminalSessionId,
+  type PtySignalEvent,
+  type TerminalEvent,
   type TerminalListener,
   type TerminalPtyPoolOptions,
+  type TerminalSessionExitInfo,
   type TerminalSessionSpawnExtras,
 } from './pty-pool.ts'
 
@@ -34,20 +37,34 @@ const DEFAULT_MAX_SESSIONS = 20
 const DEFAULT_CONNECT_TIMEOUT_MS = 8_000
 const DEFAULT_RPC_TIMEOUT_MS = 15_000
 
+export interface PtyDaemonSessionExitInfo extends TerminalSessionExitInfo {
+  workspaceId?: string
+  accountId?: string
+}
+
 export interface PtyDaemonClientOptions {
   socketPath?: string
+  authToken?: string
+  authTokenPath?: string
   maxSessions?: number
   maxReplayBytes?: number
   initialCommandDelayMs?: number
   connectTimeoutMs?: number
   rpcTimeoutMs?: number
-  onSessionExit?: (sessionId: string) => void
+  onSessionExit?: (sessionId: string, info?: PtyDaemonSessionExitInfo) => void
+  onPtySignal?: (signal: PtySignalEvent) => void
 }
 
 interface PendingRpc {
   resolve: (value: unknown) => void
   reject: (err: Error) => void
   timer: ReturnType<typeof setTimeout>
+}
+
+interface SubscriptionEntry {
+  listener: TerminalListener
+  /** Non-null while attach RPC is resolving and before the caller has processed `replay`. */
+  pendingEvents: TerminalEvent[] | null
 }
 
 function resolveHostDir(): string {
@@ -92,6 +109,7 @@ function spawnDetachedDaemon(socketPath: string, options?: PtyDaemonClientOption
   const { execPath, args } = resolveDaemonSpawnSpec()
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    BIU_PTY_DAEMON_SOCKET: socketPath,
     BIU_PTY_DAEMON_SOCK: socketPath,
     ELECTRON_RUN_AS_NODE: '1',
   }
@@ -121,8 +139,17 @@ function sleep(ms: number): Promise<void> {
   })
 }
 
+function invokeListenerSafe(listener: TerminalListener, event: TerminalEvent): void {
+  try {
+    listener(event)
+  } catch {
+    /* isolate subscriber error */
+  }
+}
+
 export class PtyDaemonClient {
   readonly socketPath: string
+  readonly tokenPath: string
   private readonly options: PtyDaemonClientOptions
   private readonly connectTimeoutMs: number
   private readonly rpcTimeoutMs: number
@@ -132,13 +159,14 @@ export class PtyDaemonClient {
   private connectingAutoSpawn = false
   private nextReqId = 1
   private readonly pending = new Map<number, PendingRpc>()
-  private readonly subscriptions = new Map<string, TerminalListener>()
+  private readonly subscriptions = new Map<string, SubscriptionEntry>()
   private buffer = ''
   private cachedMaxSessions: number
 
   constructor(options?: PtyDaemonClientOptions) {
     this.options = options ?? {}
     this.socketPath = resolvePtyDaemonSocketPath(options?.socketPath)
+    this.tokenPath = options?.authTokenPath?.trim() || resolvePtyDaemonTokenPath(this.socketPath)
     this.connectTimeoutMs = options?.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
     this.rpcTimeoutMs = options?.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS
     this.cachedMaxSessions = options?.maxSessions ?? DEFAULT_MAX_SESSIONS
@@ -156,6 +184,10 @@ export class PtyDaemonClient {
     return this.helloInfo?.pid
   }
 
+  get capabilities(): readonly string[] {
+    return this.helloInfo?.capabilities ?? []
+  }
+
   async connectIfRunning(): Promise<PtyDaemonHelloResult | null> {
     if (this.connected) return this.helloInfo
     if (this.connectingPromise) return this.connectingPromise
@@ -169,9 +201,12 @@ export class PtyDaemonClient {
 
   async ensureConnected(): Promise<PtyDaemonHelloResult> {
     if (this.connected && this.helloInfo) return this.helloInfo
-    if (this.connectingPromise && this.connectingAutoSpawn) {
+    // Wait for any in-flight connectIfRunning() or connectOrSpawn() BEFORE starting a new socket
+    // so concurrent callers never race and leak an extra open socket.
+    while (this.connectingPromise) {
       const existing = await this.connectingPromise
-      if (existing) return existing
+      if (existing && this.connected) return existing
+      if (this.connected && this.helloInfo) return this.helloInfo
     }
     const promise = this.connectOrSpawn().finally(() => {
       if (this.connectingPromise === promise) {
@@ -236,12 +271,17 @@ export class PtyDaemonClient {
   async createOrGet(
     req: CreateTerminalSessionRequest = {},
     extras?: TerminalSessionSpawnExtras & TerminalSessionSyncMeta,
-  ): Promise<{ session: TerminalSessionSummary; existed: boolean }> {
+  ): Promise<{ session: TerminalSessionSummary; created: boolean; existed: boolean }> {
     await this.ensureConnected()
-    return this.sendRpc<{ session: TerminalSessionSummary; existed: boolean }>('createOrGet', {
-      req,
-      ...(extras ? { extras } : {}),
-    })
+    const res = await this.sendRpc<{ session: TerminalSessionSummary; created?: boolean; existed?: boolean }>(
+      'createOrGet',
+      {
+        req,
+        ...(extras ? { extras } : {}),
+      },
+    )
+    const created = typeof res.created === 'boolean' ? res.created : !res.existed
+    return { session: res.session, created, existed: !created }
   }
 
   async restart(
@@ -308,7 +348,8 @@ export class PtyDaemonClient {
     const info = await this.connectIfRunning()
     if (!info) return null
     const subId = randomUUID()
-    this.subscriptions.set(subId, listener)
+    const entry: SubscriptionEntry = { listener, pendingEvents: [] }
+    this.subscriptions.set(subId, entry)
     let res: PtyDaemonAttachResult
     try {
       res = await this.sendRpc<PtyDaemonAttachResult>('attach', { id, subId })
@@ -321,12 +362,28 @@ export class PtyDaemonClient {
       return null
     }
     let detached = false
+    const flushPending = () => {
+      if (detached || this.subscriptions.get(subId) !== entry) return
+      const queued = entry.pendingEvents
+      entry.pendingEvents = null
+      if (!queued || queued.length === 0) return
+      for (const ev of queued) {
+        if (detached || this.subscriptions.get(subId) !== entry) break
+        invokeListenerSafe(entry.listener, ev)
+      }
+    }
+    // Defer flushing buffered live push events until AFTER the caller's await/.then continuation
+    // processes `replay`, eliminating the attach push-before-replay microtask race.
+    queueMicrotask(() => {
+      queueMicrotask(flushPending)
+    })
     return {
       session: res.attached.session,
       replay: res.attached.replay,
       detach: () => {
         if (detached) return
         detached = true
+        entry.pendingEvents = null
         this.subscriptions.delete(subId)
         if (this.connected) {
           void this.sendRpc('detach', { subId }).catch(() => undefined)
@@ -347,6 +404,17 @@ export class PtyDaemonClient {
   }
 
   // ───────────── internals ─────────────
+
+  private readAuthToken(): string {
+    if (typeof this.options.authToken === 'string') {
+      return this.options.authToken.trim()
+    }
+    try {
+      return readFileSync(this.tokenPath, 'utf8').trim()
+    } catch {
+      return ''
+    }
+  }
 
   private async connectOrSpawn(): Promise<PtyDaemonHelloResult> {
     const direct = await this.tryConnectOnce()
@@ -400,9 +468,19 @@ export class PtyDaemonClient {
     })
     if (!sock) return null
 
+    if (this.connected && this.helloInfo) {
+      try {
+        sock.destroy()
+      } catch {
+        /* ignore */
+      }
+      return this.helloInfo
+    }
+
     this.attachSocket(sock)
     try {
-      const hello = await this.sendRpc<PtyDaemonHelloResult>('hello', {}, 2_500)
+      const token = this.readAuthToken()
+      const hello = await this.sendRpc<PtyDaemonHelloResult>('hello', token ? { token } : {}, 2_500)
       if (!hello || hello.version !== PTY_DAEMON_PROTOCOL_VERSION) {
         this.disconnect()
         throw new Error(
@@ -415,11 +493,27 @@ export class PtyDaemonClient {
     } catch (err) {
       this.disconnect()
       if (err instanceof Error && err.message.includes('protocol mismatch')) throw err
+      if (
+        typeof this.options.authToken === 'string' &&
+        err instanceof Error &&
+        err.message.includes('unauthorized')
+      ) {
+        throw err
+      }
       return null
     }
   }
 
   private attachSocket(sock: Socket): void {
+    const prev = this.socket
+    if (prev && prev !== sock) {
+      try {
+        prev.removeAllListeners()
+        prev.destroy()
+      } catch {
+        /* ignore */
+      }
+    }
     this.socket = sock
     this.buffer = ''
     sock.setEncoding('utf8')
@@ -472,29 +566,45 @@ export class PtyDaemonClient {
       const ev = msg as unknown as PtyDaemonPushEvent
       if (ev.event === 'sessionExit') {
         try {
-          this.options.onSessionExit?.(ev.sessionId)
+          this.options.onSessionExit?.(ev.sessionId, {
+            ...(ev.agentId ? { agentId: ev.agentId } : {}),
+            ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
+            ...(ev.workspaceId ? { workspaceId: ev.workspaceId } : {}),
+            ...(ev.accountId ? { accountId: ev.accountId } : {}),
+          })
         } catch {
           /* isolate callback error */
         }
         return
       }
-      const listener = this.subscriptions.get(ev.subId)
-      if (!listener) return
-      try {
-        if (ev.event === 'output') {
-          listener({ type: 'output', data: ev.data })
-        } else if (ev.event === 'title') {
-          listener({ type: 'title', title: ev.title })
-        } else if (ev.event === 'exit') {
-          listener({
-            type: 'exit',
-            exitCode: ev.exitCode,
-            ...(ev.signal !== undefined ? { signal: ev.signal } : {}),
-          })
+      if (ev.event === 'ptySignal') {
+        try {
+          this.options.onPtySignal?.(ev.signal)
+        } catch {
+          /* isolate callback error */
         }
-      } catch {
-        /* isolate subscriber error */
+        return
       }
+      const entry = this.subscriptions.get(ev.subId)
+      if (!entry) return
+      let termEvent: TerminalEvent | null = null
+      if (ev.event === 'output') {
+        termEvent = { type: 'output', data: ev.data }
+      } else if (ev.event === 'title') {
+        termEvent = { type: 'title', title: ev.title }
+      } else if (ev.event === 'exit') {
+        termEvent = {
+          type: 'exit',
+          exitCode: ev.exitCode,
+          ...(ev.signal !== undefined ? { signal: ev.signal } : {}),
+        }
+      }
+      if (!termEvent) return
+      if (entry.pendingEvents !== null) {
+        entry.pendingEvents.push(termEvent)
+        return
+      }
+      invokeListenerSafe(entry.listener, termEvent)
     }
   }
 
@@ -535,12 +645,14 @@ export class PtyDaemonClient {
   }
 }
 
-export interface PersistentTerminalPoolOptions extends TerminalPtyPoolOptions {
+export interface PersistentTerminalPoolOptions extends Omit<TerminalPtyPoolOptions, 'onSessionExit'> {
   /** Explicitly toggle detached daemon mode. Defaults to true unless `spawnFn` is given or `BIU_PTY_DAEMON=0`. */
   useDaemon?: boolean
   /** Override Unix socket / Windows named pipe path for `biu-pty-daemon`. */
   daemonSocketPath?: string
+  daemonAuthToken?: string
   daemonConnectTimeoutMs?: number
+  onSessionExit?: (sessionId: string, info?: PtyDaemonSessionExitInfo) => void
 }
 
 export function shouldUsePtyDaemon(options?: PersistentTerminalPoolOptions): boolean {
@@ -561,11 +673,13 @@ export class PersistentTerminalPool {
       this.localPool = null
       this.daemonClient = new PtyDaemonClient({
         socketPath: options?.daemonSocketPath,
+        authToken: options?.daemonAuthToken,
         maxSessions: options?.maxSessions,
         maxReplayBytes: options?.maxReplayBytes,
         initialCommandDelayMs: options?.initialCommandDelayMs,
         connectTimeoutMs: options?.daemonConnectTimeoutMs,
         onSessionExit: options?.onSessionExit,
+        onPtySignal: options?.onPtySignal,
       })
     } else {
       this.daemonClient = null
@@ -612,12 +726,10 @@ export class PersistentTerminalPool {
   async createOrGet(
     req: CreateTerminalSessionRequest = {},
     extras?: TerminalSessionSpawnExtras & TerminalSessionSyncMeta,
-  ): Promise<{ session: TerminalSessionSummary; existed: boolean }> {
+  ): Promise<{ session: TerminalSessionSummary; created: boolean; existed: boolean }> {
     if (this.daemonClient) return this.daemonClient.createOrGet(req, extras)
-    const sanitizedId = sanitizeTerminalSessionId(req.id)
-    const existed = sanitizedId ? Boolean(this.localPool!.get(sanitizedId)) : false
-    const session = this.localPool!.createOrGet(req, extras)
-    return { session, existed }
+    const { session, created } = this.localPool!.createOrGetDetailed(req, extras)
+    return { session, created, existed: !created }
   }
 
   async restart(
@@ -654,12 +766,12 @@ export class PersistentTerminalPool {
     return false
   }
 
-  async attach(
+  attach(
     id: string,
     listener: TerminalListener,
   ): Promise<{ session: TerminalSessionSummary; replay: string; detach: () => void } | null> {
     if (this.daemonClient) return this.daemonClient.attach(id, listener)
-    return this.localPool!.attach(id, listener)
+    return Promise.resolve(this.localPool!.attach(id, listener))
   }
 
   /**

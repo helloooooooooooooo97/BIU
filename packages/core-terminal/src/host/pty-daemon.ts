@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, unlinkSync } from 'node:fs'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
-import { homedir } from 'node:os'
+import { homedir, userInfo } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type {
@@ -11,13 +11,15 @@ import type {
 } from '../shared/index.ts'
 import {
   TerminalPtyPool,
-  sanitizeTerminalSessionId,
+  type PtySignalEvent,
   type PtySpawnFn,
   type TerminalEvent,
   type TerminalSessionSpawnExtras,
 } from './pty-pool.ts'
 
 export const PTY_DAEMON_PROTOCOL_VERSION = 1 as const
+export const PTY_DAEMON_CAPABILITIES = ['updateSyncMeta', 'ptySignals'] as const
+export const MAX_PTY_DAEMON_FRAME_BYTES = 4 * 1024 * 1024
 
 export type PtyDaemonMethod =
   | 'hello'
@@ -39,6 +41,8 @@ export interface TerminalSessionSyncMeta {
   accountId?: string
   transcriptFile?: string
   transcriptByteOffset?: number
+  transcriptIno?: number
+  transcriptMessageCount?: number
   remoteSessionId?: string
 }
 
@@ -59,13 +63,22 @@ export type PtyDaemonPushEvent =
   | { event: 'output'; sessionId: string; subId: string; data: string }
   | { event: 'title'; sessionId: string; subId: string; title: string }
   | { event: 'exit'; sessionId: string; subId: string; exitCode: number; signal?: number }
-  | { event: 'sessionExit'; sessionId: string }
+  | {
+      event: 'sessionExit'
+      sessionId: string
+      agentId?: string
+      exitCode?: number
+      workspaceId?: string
+      accountId?: string
+    }
+  | { event: 'ptySignal'; signal: PtySignalEvent }
 
 export interface PtyDaemonHelloResult {
   version: number
   pid: number
   maxSessions: number
   activeCount: number
+  capabilities?: readonly string[]
 }
 
 export interface PtyDaemonListResult {
@@ -83,41 +96,119 @@ export interface PtyDaemonAttachResult {
   } | null
 }
 
+export interface ResolvePtyDaemonSocketOptions {
+  dataDir?: string
+  platform?: NodeJS.Platform
+  username?: string
+  homeDir?: string
+  env?: NodeJS.ProcessEnv
+}
+
 export interface StartPtyDaemonOptions {
   socketPath?: string
+  authToken?: string
+  authTokenPath?: string
+  maxFrameBytes?: number
   maxSessions?: number
   maxReplayBytes?: number
   initialCommandDelayMs?: number
+  ptySignalWaitingDebounceMs?: number
+  ptySignalIdleDebounceMs?: number
+  ptySignalInterruptIdleDebounceMs?: number
+  ptyActivityThrottleMs?: number
   spawnFn?: PtySpawnFn
   onShutdown?: () => void
 }
 
 export interface RunningPtyDaemon {
   socketPath: string
+  tokenPath: string
+  authToken: string
   pid: number
   pool: TerminalPtyPool
   close: (opts?: { destroySessions?: boolean }) => Promise<void>
 }
 
-export function resolvePtyDaemonSocketPath(override?: string): string {
+function safeWindowsUsername(override?: string, env: NodeJS.ProcessEnv = process.env): string {
+  const raw =
+    override?.trim() ||
+    (() => {
+      try {
+        return userInfo().username
+      } catch {
+        return ''
+      }
+    })() ||
+    env.USERNAME?.trim() ||
+    env.USER?.trim() ||
+    'user'
+  return raw.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 32) || 'user'
+}
+
+export function resolvePtyDaemonSocketPath(override?: string, opts?: ResolvePtyDaemonSocketOptions): string {
   const explicit = override?.trim()
   if (explicit) return explicit
-  const envSock = process.env.BIU_PTY_DAEMON_SOCK?.trim()
-  if (envSock) return envSock
-  if (process.platform === 'win32') return '\\\\.\\pipe\\biu-pty-daemon'
-  return join(homedir(), '.biu', 'pty-daemon.sock')
+  const env = opts?.env ?? process.env
+  const envSocket = env.BIU_PTY_DAEMON_SOCKET?.trim() || env.BIU_PTY_DAEMON_SOCK?.trim()
+  if (envSocket) return envSocket
+
+  const platform = opts?.platform ?? process.platform
+  const rawDataDir = opts?.dataDir?.trim() || env.BIU_HOME?.trim() || process.cwd()
+  const normalizedDataDir = resolve(rawDataDir)
+  const hash = createHash('sha256').update(normalizedDataDir).digest('hex').slice(0, 12)
+
+  if (platform === 'win32') {
+    const user = safeWindowsUsername(opts?.username, env)
+    return `\\\\.\\pipe\\biu-pty-daemon-${user}-${hash}`
+  }
+  const home = opts?.homeDir?.trim() || homedir()
+  return join(home, '.biu', `pty-daemon-${hash}.sock`)
 }
 
 export function isUnixSocketPath(socketPath: string): boolean {
   return process.platform !== 'win32' && !socketPath.startsWith('\\\\.\\pipe\\')
 }
 
-function unlinkSocketQuietly(socketPath: string): void {
-  if (!isUnixSocketPath(socketPath)) return
+export function resolvePtyDaemonTokenPath(socketPath: string, homeDir: string = homedir()): string {
+  if (!socketPath.startsWith('\\\\.\\pipe\\')) {
+    return `${socketPath}.token`
+  }
+  const pipeName = socketPath
+    .slice('\\\\.\\pipe\\'.length)
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .slice(0, 80)
+  return join(homeDir, '.biu', `${pipeName || 'biu-pty-daemon'}.token`)
+}
+
+function unlinkQuietly(filePath: string): void {
   try {
-    unlinkSync(socketPath)
+    unlinkSync(filePath)
   } catch {
     /* ignore */
+  }
+}
+
+function unlinkSocketQuietly(socketPath: string): void {
+  if (!isUnixSocketPath(socketPath)) return
+  unlinkQuietly(socketPath)
+}
+
+function tokensEqual(expected: string, actual: string): boolean {
+  const a = Buffer.from(expected, 'utf8')
+  const b = Buffer.from(actual, 'utf8')
+  if (a.length !== b.length) return false
+  return timingSafeEqual(a, b)
+}
+
+function writeAuthTokenFile(tokenPath: string, token: string): void {
+  mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 })
+  writeFileSync(tokenPath, `${token}\n`, { encoding: 'utf8', mode: 0o600 })
+  if (process.platform !== 'win32') {
+    try {
+      chmodSync(tokenPath, 0o600)
+    } catch {
+      /* ignore */
+    }
   }
 }
 
@@ -175,6 +266,14 @@ function parseOptionalInt(raw?: string): number | undefined {
 
 export async function startPtyDaemonServer(options?: StartPtyDaemonOptions): Promise<RunningPtyDaemon> {
   const socketPath = resolvePtyDaemonSocketPath(options?.socketPath)
+  const tokenPath = options?.authTokenPath?.trim() || resolvePtyDaemonTokenPath(socketPath)
+  const authToken = options?.authToken?.trim() || randomBytes(32).toString('hex')
+  const maxFrameBytes = Math.max(
+    1024,
+    options?.maxFrameBytes ??
+      parseOptionalInt(process.env.BIU_PTY_DAEMON_MAX_FRAME_BYTES) ??
+      MAX_PTY_DAEMON_FRAME_BYTES,
+  )
 
   if (isUnixSocketPath(socketPath)) {
     mkdirSync(dirname(socketPath), { recursive: true, mode: 0o700 })
@@ -189,6 +288,9 @@ export async function startPtyDaemonServer(options?: StartPtyDaemonOptions): Pro
     }
   }
 
+  writeAuthTokenFile(tokenPath, authToken)
+
+  const allSockets = new Set<Socket>()
   const clients = new Set<Socket>()
   const syncMetaBySession = new Map<string, TerminalSessionSyncMeta>()
   let closed = false
@@ -204,9 +306,29 @@ export async function startPtyDaemonServer(options?: StartPtyDaemonOptions): Pro
     maxReplayBytes: options?.maxReplayBytes ?? parseOptionalInt(process.env.BIU_PTY_DAEMON_MAX_REPLAY_BYTES),
     initialCommandDelayMs:
       options?.initialCommandDelayMs ?? parseOptionalInt(process.env.BIU_PTY_DAEMON_INIT_CMD_DELAY_MS),
+    ptySignalWaitingDebounceMs:
+      options?.ptySignalWaitingDebounceMs ?? parseOptionalInt(process.env.BIU_PTY_DAEMON_SIGNAL_WAIT_MS),
+    ptySignalIdleDebounceMs:
+      options?.ptySignalIdleDebounceMs ?? parseOptionalInt(process.env.BIU_PTY_DAEMON_SIGNAL_IDLE_MS),
+    ptySignalInterruptIdleDebounceMs:
+      options?.ptySignalInterruptIdleDebounceMs ??
+      parseOptionalInt(process.env.BIU_PTY_DAEMON_SIGNAL_INTERRUPT_IDLE_MS),
+    ptyActivityThrottleMs: options?.ptyActivityThrottleMs,
     spawnFn: options?.spawnFn,
-    onSessionExit: (sessionId) => {
-      broadcast({ event: 'sessionExit', sessionId })
+    onSessionExit: (sessionId, info) => {
+      const meta = syncMetaBySession.get(sessionId)
+      syncMetaBySession.delete(sessionId)
+      broadcast({
+        event: 'sessionExit',
+        sessionId,
+        ...(info?.agentId ? { agentId: info.agentId } : {}),
+        ...(info?.exitCode !== undefined ? { exitCode: info.exitCode } : {}),
+        ...(meta?.workspaceId ? { workspaceId: meta.workspaceId } : {}),
+        ...(meta?.accountId ? { accountId: meta.accountId } : {}),
+      })
+    },
+    onPtySignal: (signal) => {
+      broadcast({ event: 'ptySignal', signal })
     },
   })
 
@@ -215,14 +337,15 @@ export async function startPtyDaemonServer(options?: StartPtyDaemonOptions): Pro
   const close = async (opts?: { destroySessions?: boolean }): Promise<void> => {
     if (closed) return
     closed = true
-    for (const client of clients) {
+    for (const sock of allSockets) {
       try {
-        client.end()
-        client.destroy()
+        sock.end()
+        sock.destroy()
       } catch {
         /* ignore */
       }
     }
+    allSockets.clear()
     clients.clear()
     if (opts?.destroySessions !== false) {
       pool.destroyAll()
@@ -236,12 +359,14 @@ export async function startPtyDaemonServer(options?: StartPtyDaemonOptions): Pro
       }
     })
     unlinkSocketQuietly(socketPath)
+    unlinkQuietly(tokenPath)
   }
 
   server = createServer((socket) => {
-    clients.add(socket)
+    allSockets.add(socket)
     const subscriptions = new Map<string, () => void>()
     let buffer = ''
+    let authenticated = false
 
     const detachAllForSocket = () => {
       for (const detach of subscriptions.values()) {
@@ -253,6 +378,7 @@ export async function startPtyDaemonServer(options?: StartPtyDaemonOptions): Pro
       }
       subscriptions.clear()
       clients.delete(socket)
+      allSockets.delete(socket)
     }
 
     const handleRequest = (req: PtyDaemonRequest) => {
@@ -266,13 +392,26 @@ export async function startPtyDaemonServer(options?: StartPtyDaemonOptions): Pro
       }
 
       try {
+        if (!authenticated && req.method !== 'hello') {
+          replyErr('unauthorized')
+          return
+        }
+
         switch (req.method) {
           case 'hello': {
+            const providedToken = typeof params.token === 'string' ? params.token.trim() : ''
+            if (!providedToken || !tokensEqual(authToken, providedToken)) {
+              replyErr('unauthorized')
+              return
+            }
+            authenticated = true
+            clients.add(socket)
             const payload: PtyDaemonHelloResult = {
               version: PTY_DAEMON_PROTOCOL_VERSION,
               pid: process.pid,
               maxSessions: pool.maxSessions,
               activeCount: pool.activeCount,
+              capabilities: [...PTY_DAEMON_CAPABILITIES],
             }
             replyOk(payload)
             return
@@ -301,14 +440,16 @@ export async function startPtyDaemonServer(options?: StartPtyDaemonOptions): Pro
           case 'createOrGet': {
             const createReq = (params.req ?? {}) as CreateTerminalSessionRequest
             const extras = params.extras as (TerminalSessionSpawnExtras & TerminalSessionSyncMeta) | undefined
-            const sanitizedId = sanitizeTerminalSessionId(createReq.id)
-            const existed = sanitizedId ? Boolean(pool.get(sanitizedId)) : false
-            const session = pool.createOrGet(createReq, extras)
+            const { session, created } = pool.createOrGetDetailed(createReq, extras)
+            const existed = !created
             const meta = pickSyncMeta(extras)
-            if (meta && (!existed || !syncMetaBySession.has(session.id))) {
+            if (created) {
+              if (meta) syncMetaBySession.set(session.id, meta)
+              else syncMetaBySession.delete(session.id)
+            } else if (meta && !syncMetaBySession.has(session.id)) {
               syncMetaBySession.set(session.id, meta)
             }
-            replyOk({ session, existed })
+            replyOk({ session, created, existed })
             return
           }
           case 'restart': {
@@ -319,6 +460,7 @@ export async function startPtyDaemonServer(options?: StartPtyDaemonOptions): Pro
             if (session) {
               const meta = pickSyncMeta(extras)
               if (meta) syncMetaBySession.set(session.id, meta)
+              else syncMetaBySession.delete(session.id)
             }
             replyOk({ session })
             return
@@ -365,8 +507,26 @@ export async function startPtyDaemonServer(options?: StartPtyDaemonOptions): Pro
             if (typeof patch.transcriptFile === 'string' && patch.transcriptFile.trim()) {
               next.transcriptFile = patch.transcriptFile.trim()
             }
-            if (typeof patch.transcriptByteOffset === 'number' && Number.isFinite(patch.transcriptByteOffset) && patch.transcriptByteOffset >= 0) {
+            if (
+              typeof patch.transcriptByteOffset === 'number' &&
+              Number.isFinite(patch.transcriptByteOffset) &&
+              patch.transcriptByteOffset >= 0
+            ) {
               next.transcriptByteOffset = Math.floor(patch.transcriptByteOffset)
+            }
+            if (
+              typeof patch.transcriptIno === 'number' &&
+              Number.isFinite(patch.transcriptIno) &&
+              patch.transcriptIno >= 0
+            ) {
+              next.transcriptIno = Math.floor(patch.transcriptIno)
+            }
+            if (
+              typeof patch.transcriptMessageCount === 'number' &&
+              Number.isFinite(patch.transcriptMessageCount) &&
+              patch.transcriptMessageCount >= 0
+            ) {
+              next.transcriptMessageCount = Math.floor(patch.transcriptMessageCount)
             }
             if (typeof patch.remoteSessionId === 'string' && patch.remoteSessionId.trim()) {
               next.remoteSessionId = patch.remoteSessionId.trim()
@@ -455,8 +615,21 @@ export async function startPtyDaemonServer(options?: StartPtyDaemonOptions): Pro
       buffer += chunk
       let nl = buffer.indexOf('\n')
       while (nl >= 0) {
-        const line = buffer.slice(0, nl).trim()
+        const rawLine = buffer.slice(0, nl)
         buffer = buffer.slice(nl + 1)
+        if (Buffer.byteLength(rawLine, 'utf8') > maxFrameBytes) {
+          buffer = ''
+          writeJsonLine(socket, { id: 0, ok: false, error: 'frame_too_large' }, () => {
+            detachAllForSocket()
+            try {
+              socket.destroy()
+            } catch {
+              /* ignore */
+            }
+          })
+          return
+        }
+        const line = rawLine.trim()
         if (line) {
           let req: PtyDaemonRequest | null = null
           try {
@@ -470,25 +643,41 @@ export async function startPtyDaemonServer(options?: StartPtyDaemonOptions): Pro
         }
         nl = buffer.indexOf('\n')
       }
+      if (buffer.length > 0 && Buffer.byteLength(buffer, 'utf8') > maxFrameBytes) {
+        buffer = ''
+        writeJsonLine(socket, { id: 0, ok: false, error: 'frame_too_large' }, () => {
+          detachAllForSocket()
+          try {
+            socket.destroy()
+          } catch {
+            /* ignore */
+          }
+        })
+      }
     })
 
     socket.on('close', detachAllForSocket)
     socket.on('error', detachAllForSocket)
   })
 
-  await new Promise<void>((resolveListen, rejectListen) => {
-    const onError = (err: Error) => {
-      server.off('listening', onListening)
-      rejectListen(err)
-    }
-    const onListening = () => {
-      server.off('error', onError)
-      resolveListen()
-    }
-    server.once('error', onError)
-    server.once('listening', onListening)
-    server.listen(socketPath)
-  })
+  try {
+    await new Promise<void>((resolveListen, rejectListen) => {
+      const onError = (err: Error) => {
+        server.off('listening', onListening)
+        rejectListen(err)
+      }
+      const onListening = () => {
+        server.off('error', onError)
+        resolveListen()
+      }
+      server.once('error', onError)
+      server.once('listening', onListening)
+      server.listen(socketPath)
+    })
+  } catch (err) {
+    unlinkQuietly(tokenPath)
+    throw err
+  }
 
   if (isUnixSocketPath(socketPath)) {
     try {
@@ -500,6 +689,8 @@ export async function startPtyDaemonServer(options?: StartPtyDaemonOptions): Pro
 
   return {
     socketPath,
+    tokenPath,
+    authToken,
     pid: process.pid,
     pool,
     close,

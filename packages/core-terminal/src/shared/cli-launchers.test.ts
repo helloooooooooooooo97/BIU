@@ -4,6 +4,10 @@ import {
   augmentClaudeCommandWithMcpConfig,
   augmentCliCommandWithResume,
   detectTerminalShellKind,
+  findTerminalCliLauncher,
+  isInstallTerminalTitle,
+  resolveInteractiveCliCommand,
+  resolveTerminalLaunchCommand,
   shellFileReadArg,
 } from './cli-launchers.ts'
 
@@ -91,5 +95,26 @@ describe('cli-launchers shell quoting and Windows cmd.exe safety', () => {
       augmentCliCommandWithResume('codex', 'codex', psOpts),
       'codex resume "sess-ps" "$(Get-Content -Raw \'C:\\Temp\\handoff.md\')"',
     )
+  })
+
+  test('isInstallTerminalTitle identifies English/Chinese install tab titles without matching normal interactive tabs', () => {
+    const gemini = findTerminalCliLauncher('gemini')!
+    const claude = findTerminalCliLauncher('claude-code')!
+    assert.equal(isInstallTerminalTitle('Install Gemini CLI', gemini), true)
+    assert.equal(isInstallTerminalTitle('安装 Gemini CLI', gemini), true)
+    assert.equal(isInstallTerminalTitle('安装Claude Code', claude), true)
+    assert.equal(isInstallTerminalTitle('Gemini CLI', gemini), false)
+    assert.equal(isInstallTerminalTitle('Claude Code', claude), false)
+    assert.equal(isInstallTerminalTitle('Install Claude Code', gemini), false)
+  })
+
+  test('resolveInteractiveCliCommand & resolveTerminalLaunchCommand support fallbackRunCommand when binary is missing', () => {
+    const gemini = findTerminalCliLauncher('gemini')!
+    const codex = findTerminalCliLauncher('codex')!
+    assert.equal(resolveInteractiveCliCommand(gemini, true), 'gemini')
+    assert.equal(resolveInteractiveCliCommand(gemini, false), 'npx -y @google/gemini-cli')
+    assert.equal(resolveInteractiveCliCommand(codex, false), 'codex')
+    assert.equal(resolveTerminalLaunchCommand('gemini', 'interactive', undefined, { useFallback: true }), 'npx -y @google/gemini-cli')
+    assert.equal(resolveTerminalLaunchCommand('gemini', 'interactive', undefined, { useFallback: false }), 'gemini')
   })
 })

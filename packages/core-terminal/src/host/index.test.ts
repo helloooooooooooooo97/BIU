@@ -8,7 +8,7 @@ import type { IPty } from 'node-pty'
 import { buildCliRemoteSessionPatch } from '@biu/host-sessions/acp'
 import { augmentCliCommandWithResume, isSafeCliSessionId } from '../shared/index.ts'
 import { apply, resolveBiuCliTarget, validateCliSyncTranscriptPath } from './index.ts'
-import { TerminalPtyPool, type PtySpawnFn } from './pty-pool.ts'
+import { TerminalPtyPool, type PtySignalEvent, type PtySpawnFn } from './pty-pool.ts'
 import { buildBiuCliEnv, buildBiuTerminalContextEnv, buildTerminalEnv, normalizeBiuHostUrl } from './shell-env.ts'
 import {
   TerminalCliSyncManager,
@@ -2062,6 +2062,373 @@ describe('external CLI sidecar transcript sync wiring', () => {
         rmSync(home, { recursive: true, force: true })
         rmSync(outside, { recursive: true, force: true })
       }
+    })
+
+    test('evictOldest prioritizes exited sessions BEFORE live detached sessions, and createOrGet respawns exited agent-<id> sessions', () => {
+      const { created, spawnFn } = createMockSpawn()
+      const pool = new TerminalPtyPool({ spawnFn, maxSessions: 2 })
+
+      pool.createOrGet({ id: 'live-detached' })
+      pool.createOrGet({ id: 'exited-attached' })
+      // Attach a listener to exited-attached and mark it exited
+      pool.attach('exited-attached', () => {})
+      created[1]!.emitExit(0)
+
+      // Spawning a 3rd session must evict the exited session BEFORE the live detached one!
+      pool.createOrGet({ id: 'new-session' })
+      assert.ok(pool.get('live-detached'), 'live detached session must survive when an exited session exists')
+      assert.equal(pool.get('exited-attached'), null, 'exited session must be evicted first')
+      assert.ok(pool.get('new-session'))
+
+      // Deterministic agent-<id> session that exited must be destroyed & respawned on createOrGetDetailed
+      const first = pool.createOrGetDetailed({ id: 'agent-respawn-1', agentId: 'respawn-1', cliId: 'claude-code' })
+      assert.equal(first.created, true)
+      const firstPid = first.session.pid
+      const ptyForAgent = created.find((p) => p.pid === firstPid)!
+      ptyForAgent.emitExit(1)
+      assert.equal(pool.get('agent-respawn-1')?.exited, true)
+
+      const second = pool.createOrGetDetailed({ id: 'agent-respawn-1', agentId: 'respawn-1', cliId: 'claude-code' })
+      assert.equal(second.created, true, 'exited deterministic agent session must respawn with created: true')
+      assert.equal(second.session.exited, false)
+      assert.notEqual(second.session.pid, firstPid)
+      pool.destroyAll()
+    })
+
+    test('bare-shell upgrade registers CLI sync even with empty initialCommand on reload fallback', async () => {
+      const { manager, registered } = createStubManager()
+      const host = createSyncHost({ manager })
+
+      // 1. Bare shell created first on deterministic agent session id (no cliId)
+      const bareRes = await host.call('POST /api/terminal/sessions', {
+        body: { id: 'agent-upgrade-1', agentId: 'upgrade-1' },
+      })
+      assert.equal(bareRes.statusCode, 200)
+      assert.equal(registered.length, 0)
+      const barePid = (bareRes.responseBody as { session: { pid: number } }).session.pid
+
+      // 2. Reload fallback POSTs cliId='claude-code' with NO initialCommand -> upgrades bare shell and registers CLI sync!
+      const upgradedRes = await host.call('POST /api/terminal/sessions', {
+        body: { id: 'agent-upgrade-1', agentId: 'upgrade-1', cliId: 'claude-code' },
+      })
+      assert.equal(upgradedRes.statusCode, 200)
+      const upgradedSession = (upgradedRes.responseBody as { session: { pid: number; cliId?: string } }).session
+      assert.notEqual(upgradedSession.pid, barePid, 'bare shell must be destroyed and replaced')
+      assert.equal(upgradedSession.cliId, 'claude-code')
+      assert.equal(registered.length, 1, 'upgrading bare shell must call registerCliSync')
+      assert.equal(registered[0]!.cliId, 'claude-code')
+      assert.equal(registered[0]!.agentId, 'upgrade-1')
+      host.dispose()
+    })
+
+    test('reload fallback supports fallbackRunCommand when runCommand is not installed and never auto-launches CLI for install tabs', async () => {
+      const { created, spawnFn } = createMockSpawn()
+      const installedBins = new Set<string>()
+      const pool = new TerminalPtyPool({
+        spawnFn,
+        initialCommandDelayMs: 25,
+        commandExists: (bin) => installedBins.has(bin),
+      })
+
+      // 1. gemini not installed -> falls back to npx -y @google/gemini-cli
+      pool.createOrGet({ id: 'gem-fallback', cliId: 'gemini' })
+      // 2. install tab (English title) -> NO auto-launch command!
+      pool.createOrGet({ id: 'gem-install-en', cliId: 'gemini', title: 'Install Gemini CLI' })
+      // 3. install tab (Chinese title) -> NO auto-launch command!
+      pool.createOrGet({ id: 'gem-install-zh', cliId: 'gemini', title: '安装 Gemini CLI' })
+      // 4. gemini installed -> uses native `gemini`
+      installedBins.add('gemini')
+      pool.createOrGet({ id: 'gem-native', cliId: 'gemini' })
+
+      await new Promise((r) => setTimeout(r, 60))
+      assert.deepEqual(created[0]!.writes, ['npx -y @google/gemini-cli\r'])
+      assert.deepEqual(created[1]!.writes, [])
+      assert.deepEqual(created[2]!.writes, [])
+      assert.deepEqual(created[3]!.writes, ['gemini\r'])
+      pool.destroyAll()
+    })
+
+    test('startup race: missing sessions throws in cliSyncSink without advancing byteOffset, and events flush once sessions becomes ready', async () => {
+      const home = mkdtempSync(join(tmpdir(), 'biu-race-home-'))
+      const cwd = mkdtempSync(join(tmpdir(), 'biu-race-cwd-'))
+      try {
+        const projDir = join(home, '.claude', 'projects', 'race-proj')
+        mkdirSync(projDir, { recursive: true })
+        const transcriptPath = join(projDir, 'race-sess.jsonl')
+        writeFileSync(
+          transcriptPath,
+          `${JSON.stringify({ type: 'user', uuid: 'r1', message: { role: 'user', content: 'do not drop me' } })}\n` +
+            `${JSON.stringify({ type: 'assistant', uuid: 'r2', message: { id: 'mr2', stop_reason: 'end_turn', content: [{ type: 'text', text: 'preserved reply' }] } })}\n`,
+        )
+
+        const { spawnFn } = createMockSpawn()
+        const routes = new Map<string, RouteHandler>()
+        const cleanups: Array<() => void> = []
+        const events: Array<Record<string, unknown>> = []
+        let sessionsAvailable = false
+        const injectCallbacks: Array<(inner: unknown) => void> = []
+
+        const sessionsSvc = {
+          get: async () => ({ config: {}, events }),
+          append: async (_id: string, ev: Record<string, unknown>) => {
+            const seq = events.length + 1
+            events.push({ ...ev, seq })
+            return { seq }
+          },
+          patchConfig: async () => {},
+        }
+
+        const fakeCtx = {
+          http: {
+            route(method: string, path: string, handler: RouteHandler) {
+              routes.set(`${method} ${path}`, handler)
+            },
+            ws() {},
+            broadcast() {},
+          },
+          on() {
+            return () => {}
+          },
+          get(name: string) {
+            return name === 'sessions' && sessionsAvailable ? sessionsSvc : undefined
+          },
+          inject(_deps: string[], cb: (inner: unknown) => void) {
+            injectCallbacks.push(cb)
+          },
+          effect(fn: () => (() => void) | void) {
+            const teardown = fn()
+            if (teardown) cleanups.push(teardown)
+          },
+        } as unknown as Context
+
+        apply(fakeCtx, {
+          spawnFn,
+          initialCommandDelayMs: 5,
+          allowDesktopOverride: () => true,
+          resolveMcpEndpoint: async () => null,
+          cliSyncOptions: { homeDir: home, pollIntervalMs: 600_000 },
+        })
+
+        const call = async (key: string, body: unknown) => {
+          let statusCode = 0
+          let responseBody: unknown = null
+          await routes.get(key)!({
+            req: { headers: {}, socket: {} },
+            params: {},
+            json: async () => body,
+            send(code: number, payload: unknown) {
+              statusCode = code
+              responseBody = payload
+            },
+          })
+          return { statusCode, responseBody }
+        }
+
+        // While sessions is missing, cli-sync attempt fails cleanly (ok: false) and MUST NOT advance cursor!
+        const earlyRes = await call('POST /api/terminal/cli-sync', {
+          agentId: 'ag-race',
+          cliId: 'claude-code',
+          remoteSessionId: 'race-sess',
+          transcriptPath,
+        })
+        assert.equal(earlyRes.statusCode, 200)
+        assert.equal((earlyRes.responseBody as IngestCliHookResult).ok, false)
+        assert.equal(events.length, 0)
+
+        // Now sessions becomes ready -> retry ingests ALL events (nothing was dropped!)
+        sessionsAvailable = true
+        for (const cb of injectCallbacks) cb({ sessions: sessionsSvc })
+        const retryRes = await call('POST /api/terminal/cli-sync', {
+          agentId: 'ag-race',
+          cliId: 'claude-code',
+          remoteSessionId: 'race-sess',
+          transcriptPath,
+        })
+        assert.equal(retryRes.statusCode, 200)
+        assert.equal((retryRes.responseBody as IngestCliHookResult).ok, true)
+        assert.deepEqual(
+          events.filter((e) => e.type === 'user/message' || e.type === 'assistant/message').map((e) => e.text),
+          ['do not drop me', 'preserved reply'],
+        )
+        cleanups.forEach((fn) => fn())
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+        rmSync(cwd, { recursive: true, force: true })
+      }
+    })
+
+    test('detached PTY exit broadcasts terminal/session-exit with sessionId, agentId, exitCode and workspace/account scope', async () => {
+      const { created, spawnFn } = createMockSpawn()
+      const routes = new Map<string, RouteHandler>()
+      const cleanups: Array<() => void> = []
+      const broadcasts: Array<{ type: string; payload: unknown; workspaceId?: string; accountId?: string }> = []
+      const { manager, calls } = createStubManager()
+
+      const fakeCtx = {
+        http: {
+          route(method: string, path: string, handler: RouteHandler) {
+            routes.set(`${method} ${path}`, handler)
+          },
+          ws() {},
+          broadcast(type: string, payload: unknown, workspaceId?: string, accountId?: string) {
+            broadcasts.push({ type, payload, workspaceId, accountId })
+          },
+        },
+        on() {
+          return () => {}
+        },
+        get(name: string) {
+          if (name === 'account') {
+            return {
+              store: {
+                accountByTokenAsync: async () => ({ id: 'acc-exit' }),
+                isMemberAsync: async () => true,
+                activeWorkspaceIdAsync: async () => 'ws-exit',
+              },
+            }
+          }
+          return undefined
+        },
+        effect(fn: () => (() => void) | void) {
+          const teardown = fn()
+          if (teardown) cleanups.push(teardown)
+        },
+      } as unknown as Context
+
+      apply(fakeCtx, {
+        spawnFn,
+        initialCommandDelayMs: 5,
+        allowDesktopOverride: () => true,
+        resolveMcpEndpoint: async () => null,
+        cliSyncManager: manager,
+      })
+
+      await routes.get('POST /api/terminal/sessions')!({
+        req: {
+          headers: { authorization: 'Bearer tok', 'x-biu-workspace-id': 'ws-exit' },
+          socket: {},
+        },
+        params: {},
+        json: async () => ({
+          id: 'agent-exit-1',
+          agentId: 'exit-1',
+          cliId: 'claude-code',
+          initialCommand: 'claude',
+        }),
+        send() {},
+      })
+
+      // PTY exits naturally while detached (zero WS listeners)
+      created[0]!.emitExit(130)
+      await new Promise((r) => setTimeout(r, 15))
+      assert.ok(calls.includes('flush:agent-exit-1'))
+      const exitEvent = broadcasts.find((b) => b.type === 'terminal/session-exit')
+      assert.ok(exitEvent, 'must broadcast terminal/session-exit on natural PTY exit')
+      assert.deepEqual(exitEvent.payload, {
+        sessionId: 'agent-exit-1',
+        agentId: 'exit-1',
+        exitCode: 130,
+      })
+      assert.equal(exitEvent.workspaceId, 'ws-exit')
+      assert.equal(exitEvent.accountId, 'acc-exit')
+      cleanups.forEach((fn) => fn())
+    })
+
+    test('TerminalPtyPool signal detector: OSC 7501 probe/status, OSC title spinner, debounced waiting/idle after Ctrl+C, and agy Swarm Worker footer', async () => {
+      const { created, spawnFn } = createMockSpawn()
+      const signals: PtySignalEvent[] = []
+      const pool = new TerminalPtyPool({
+        spawnFn,
+        initialCommandDelayMs: 5_000,
+        ptySignalWaitingDebounceMs: 40,
+        ptySignalIdleDebounceMs: 120,
+        ptySignalInterruptIdleDebounceMs: 45,
+        ptyActivityThrottleMs: 10,
+        onPtySignal: (sig) => signals.push(sig),
+      })
+
+      pool.createOrGet({ id: 'sig-1', cliId: 'agy', titleLocked: true })
+      const pty = created[0]!
+
+      // 1. OSC 7501 probe `?` is answered, and explicit status emits immediately
+      pty.emitData('\x1b]7501;?\x07')
+      assert.ok(pty.writes.includes('\x1b]7501;supported\x07'))
+      pty.emitData('\x1b]7501;working\x07')
+      assert.equal(signals.at(-1)?.source, 'osc7501')
+      assert.equal(signals.at(-1)?.state, 'working')
+
+      // 2. Single idle frame interrupted by spinner MUST NOT falsely emit idle
+      signals.length = 0
+      pty.emitData('\x1b[2J\x1b[H❯ ')
+      await new Promise((r) => setTimeout(r, 30))
+      pty.emitData('\r\n⠋ Thinking... esc to cancel')
+      await new Promise((r) => setTimeout(r, 130))
+      assert.equal(
+        signals.some((s) => s.state === 'idle'),
+        false,
+        'single idle frame followed by active spinner must never emit idle',
+      )
+
+      // 3. Approval prompt debounces for waitingDebounceMs -> waiting
+      signals.length = 0
+      pty.emitData('\x1b[2J\x1b[HDo you want to allow Bash(rm -rf)? [y/N] ')
+      await new Promise((r) => setTimeout(r, 70))
+      assert.equal(signals.at(-1)?.state, 'waiting')
+      assert.equal(signals.at(-1)?.source, 'prompt_debounce')
+
+      // 4. Ctrl+C (\x03) shortens idle debounce window and tracks lastInterruptAt
+      signals.length = 0
+      pool.write('sig-1', '\x03')
+      pty.emitData('\x1b[2J\x1b[H^C\r\n❯ ')
+      await new Promise((r) => setTimeout(r, 75))
+      const idleSig = signals.find((s) => s.state === 'idle')
+      assert.ok(idleSig, 'debounced idle signal should fire after interrupt quiet window')
+      assert.ok(idleSig.lastInterruptAt > 0)
+
+      // 5. agy active Swarm Worker footer -> working with hasActiveBackgroundWorkers: true, NEVER idle until cleared
+      signals.length = 0
+      pty.emitData(
+        '\x1b[2J\x1b[HSwarm started.\r\n● Agent(worker: Swarm Worker (coder)) running\r\n● coordinator: waiting · alt+s board · alt+x dismiss\r\n❯ ',
+      )
+      await new Promise((r) => setTimeout(r, 150))
+      assert.equal(signals.some((s) => s.state === 'idle'), false, 'active Swarm Worker footer must never emit idle')
+      assert.equal(signals.some((s) => s.hasActiveBackgroundWorkers === true && s.state === 'working'), true)
+
+      // Clear footer to clean idle prompt -> debounced idle fires with hasActiveBackgroundWorkers: false
+      signals.length = 0
+      pty.emitData('\x1b[2J\x1b[HAll workers completed.\r\n❯ ')
+      await new Promise((r) => setTimeout(r, 160))
+      const postSwarmIdle = signals.find((s) => s.state === 'idle')
+      assert.ok(postSwarmIdle, 'idle should fire once Swarm Worker footer clears')
+      assert.equal(postSwarmIdle.hasActiveBackgroundWorkers, false)
+
+      // 5b. Finished agy swarm footer (`● Swarm(Work...)  Done · alt+s board · alt+x dismiss`) MUST NOT count as working!
+      signals.length = 0
+      pty.emitData(
+        '\x1b[2J\x1b[H● Swarm(Work...)  Done · alt+s board · alt+x dismiss\r\n> \r\n? for shortcuts',
+      )
+      await new Promise((r) => setTimeout(r, 160))
+      const doneSwarmIdle = signals.find((s) => s.state === 'idle')
+      assert.ok(doneSwarmIdle, 'finished Swarm(...) Done footer with > prompt and ? for shortcuts must transition to idle')
+      assert.equal(doneSwarmIdle.hasActiveBackgroundWorkers, false)
+
+      // 5c. Finished agy swarm + `Interrupted · What should Antigravity CLI do` + `> ` emits IMMEDIATE idle (interrupt_prompt)
+      signals.length = 0
+      pty.emitData(
+        '\x1b[2J\x1b[HInterrupted · What should Antigravity CLI do\r\n● Swarm(Work...)  Done · alt+s board · alt+x dismiss\r\n> \r\n? for shortcuts',
+      )
+      const immediateInterruptIdle = signals.at(-1)
+      assert.equal(immediateInterruptIdle?.state, 'idle')
+      assert.equal(immediateInterruptIdle?.source, 'interrupt_prompt')
+      assert.equal(immediateInterruptIdle?.hasActiveBackgroundWorkers, false)
+
+      // 6. OSC title braille spinner works even when titleLocked is true
+      signals.length = 0
+      pty.emitData('\x1b]0;⠋ Generating...\x07')
+      assert.equal(signals.at(-1)?.state, 'working')
+      assert.equal(signals.at(-1)?.hasActiveSpinner, true)
+
+      pool.destroyAll()
     })
   })
 
