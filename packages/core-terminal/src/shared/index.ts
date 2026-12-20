@@ -16,9 +16,13 @@ export {
 } from './cli-launchers.ts'
 
 export {
+  AGENT_TERMINAL_SESSION_PREFIX,
   TERMINAL_PANE_PREFIX,
   TERMINAL_TAB_ID,
+  buildAgentTerminalPaneId,
+  buildAgentTerminalSessionId,
   buildTerminalPaneId,
+  extractAgentIdFromTerminalPaneId,
   extractTerminalSessionId,
   formatBiuContextSnippet,
   isTerminalPaneId,

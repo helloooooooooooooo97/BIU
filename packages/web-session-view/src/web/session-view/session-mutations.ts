@@ -76,10 +76,12 @@ function pruneMapByPresentIds<T>(
 export class SessionMutationsController {
   private inspectorPatchChain = new Map<string, Promise<void>>()
   private serverWaitingCounts: Record<string, number> = {}
+  private workspaceGen = 0
 
   constructor(private readonly host: SessionMutationsHost) {}
 
   resetWorkspace() {
+    this.workspaceGen += 1
     this.serverWaitingCounts = {}
   }
 
@@ -168,9 +170,10 @@ export class SessionMutationsController {
   }
 
   async refreshSessions(opts?: { refresh?: boolean }) {
+    const gen = this.workspaceGen
     try {
       const fetched = await getSessionsList<SessionListItem>(opts)
-      if (!fetched) return
+      if (!fetched || gen !== this.workspaceGen) return
       const next = this.host.forgetStaleListBusy(fetched)
       const busyAgents = this.host.syncBusyFromSessions(next)
       const state = this.host.getState()
@@ -182,13 +185,22 @@ export class SessionMutationsController {
         }
       }
       this.serverWaitingCounts = nextServerWaiting
-      const mergedWaiting = mergeWaitingCounts(state.approvals, state.agentId, this.serverWaitingCounts)
+      const prunedApprovals = state.approvals.filter((row) => {
+        const ownerId = row.agentId || state.agentId || ''
+        if (!ownerId || !presentIds.has(ownerId)) return true
+        return (nextServerWaiting[ownerId] ?? 0) > 0
+      })
+      const approvalsChanged = prunedApprovals.length !== state.approvals.length
+      const nextApprovals = approvalsChanged ? prunedApprovals : state.approvals
+      const mergedWaiting = mergeWaitingCounts(nextApprovals, state.agentId, this.serverWaitingCounts)
       const prunedWaiting = pruneMapByPresentIds(mergedWaiting, presentIds) ?? mergedWaiting
       const waitingChanged = !waitingCountsEqual(state.waitingAgents, prunedWaiting)
       const prunedErrors = pruneMapByPresentIds(state.errorAgents, presentIds)
       const prunedReviews = pruneMapByPresentIds(state.reviewAgents, presentIds)
       const sessionsChanged = !sessionsEqual(state.sessions, next)
-      if (!sessionsChanged && !busyAgents && !waitingChanged && !prunedErrors && !prunedReviews) return
+      if (!sessionsChanged && !busyAgents && !waitingChanged && !approvalsChanged && !prunedErrors && !prunedReviews) {
+        return
+      }
       const patch: Partial<SessionViewState> = {}
       const currentId = state.agentId
       if (sessionsChanged) {
@@ -206,6 +218,7 @@ export class SessionMutationsController {
           patch.pending = running
         }
       }
+      if (approvalsChanged) patch.approvals = nextApprovals
       if (waitingChanged) patch.waitingAgents = prunedWaiting
       if (prunedErrors) patch.errorAgents = prunedErrors
       if (prunedReviews) patch.reviewAgents = prunedReviews
@@ -219,9 +232,10 @@ export class SessionMutationsController {
   }
 
   async refreshApprovals() {
+    const gen = this.workspaceGen
     try {
       const got = await fetchApprovalsApi()
-      if (!got) return
+      if (!got || gen !== this.workspaceGen) return
       const { approvalMode, approvals } = got
       const state = this.host.getState()
       const waitingAgents = mergeWaitingCounts(approvals, state.agentId, this.serverWaitingCounts)
@@ -402,7 +416,32 @@ export class SessionMutationsController {
   async deleteSession(id: string) {
     const state = this.host.getState()
     const prevSessions = state.sessions
+    const prevBusyAgents = state.busyAgents
+    const prevWaitingAgents = state.waitingAgents
+    const prevErrorAgents = state.errorAgents
+    const prevReviewAgents = state.reviewAgents
+    const prevAgentStates = state.agentStates
+    const prevServerWaiting = this.serverWaitingCounts[id]
     const wasActive = state.agentId === id
+    const prevActiveSnapshot = wasActive
+      ? {
+          agentId: state.agentId,
+          pending: state.pending,
+          agentStatus: state.agentStatus,
+          project: state.project,
+          events: state.events,
+          nodes: state.nodes,
+          trajectory: state.trajectory,
+          view: state.view,
+          focusCallId: state.focusCallId,
+          hasMoreOlder: state.hasMoreOlder,
+          loadingOlder: state.loadingOlder,
+          trajectoryHasMore: state.trajectoryHasMore,
+          trajectoryLoading: state.trajectoryLoading,
+          totalTurns: state.totalTurns,
+          switchingSession: state.switchingSession,
+        }
+      : undefined
     // 乐观更新：先从侧栏拿掉，避免等网络才「卡一下消失」
     this.host.dropCache(id)
     delete this.serverWaitingCounts[id]
@@ -435,7 +474,19 @@ export class SessionMutationsController {
     try {
       await deleteSessionApi(id)
     } catch (error) {
-      this.host.replace({ sessions: prevSessions, error: String(error) })
+      if (prevServerWaiting !== undefined) {
+        this.serverWaitingCounts[id] = prevServerWaiting
+      }
+      this.host.replace({
+        sessions: prevSessions,
+        busyAgents: prevBusyAgents,
+        waitingAgents: prevWaitingAgents,
+        errorAgents: prevErrorAgents,
+        reviewAgents: prevReviewAgents,
+        agentStates: prevAgentStates,
+        ...(prevActiveSnapshot ?? {}),
+        error: String(error),
+      })
       throw error
     }
 

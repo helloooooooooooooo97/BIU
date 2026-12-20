@@ -22,6 +22,8 @@ import { hasAccountToken } from '../sessions-list.ts'
 import {
   EMPTY_SESSION_VIEW_STATE,
   SESSION_CACHE_MAX,
+  emptyThreadResetPatch,
+  pendingInspectorPatch,
   type ApprovalItem,
   type ApprovalMode,
   type ApprovalScope,
@@ -123,6 +125,7 @@ export class SessionViewService extends Service {
       load: (agentId, options) => this.threadLoader.load(agentId, options),
       revalidate: (agentId, view) => this.threadLoader.revalidate(agentId, view),
       refreshSessions: (opts) => this.mutations.refreshSessions(opts),
+      refreshApprovals: () => this.mutations.refreshApprovals(),
       wantsTrajectory: (view) => this.trajectory.wantsTrajectory(view),
       ensureTrajectory: () => this.trajectory.ensureTrajectory(),
       scheduleReviewDwell: (agentId) => this.scheduleReviewDwell(agentId),
@@ -189,11 +192,51 @@ export class SessionViewService extends Service {
       this.realtime.resetWorkspace()
       this.mutations.resetWorkspace()
       this.trajectory.bumpGen()
+      this.value = {
+        ...this.value,
+        agentId: null,
+        sessions: [],
+        approvals: [],
+        busyAgents: {},
+        waitingAgents: {},
+        errorAgents: {},
+        reviewAgents: {},
+        agentStates: {},
+        pending: false,
+        agentStatus: 'idle',
+        inbox: [],
+        project: undefined,
+        error: undefined,
+        ...emptyThreadResetPatch(),
+        ...pendingInspectorPatch(),
+      }
       this.lastSyncedStatusInputs = null
       resetAgentBusyMap(this)
       resetAgentStatuses(this)
+      for (const fn of [...this.listeners]) {
+        try {
+          fn()
+        } catch {
+          /* isolate subscriber errors */
+        }
+      }
     })
     this.ctx.effect(() => unregisterCache)
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      const onVisibilityChange = () => {
+        if (this.disposed) return
+        if (document.visibilityState === 'visible') {
+          if (this.value.agentId) this.scheduleReviewDwell(this.value.agentId)
+        } else {
+          this.clearReviewDwell()
+        }
+      }
+      document.addEventListener('visibilitychange', onVisibilityChange)
+      this.ctx.effect(() => () => {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      })
+    }
 
     const offReviewed = onAppEvent('biu:agent-reviewed', (detail) => {
       if (detail?.agentId) this.markAgentReviewed(detail.agentId)
@@ -238,9 +281,17 @@ export class SessionViewService extends Service {
     this.reviewDwellAgentId = null
   }
 
+  private isDocumentVisible(): boolean {
+    return typeof document === 'undefined' || document.visibilityState === 'visible'
+  }
+
   private scheduleReviewDwell(agentId: string) {
     const id = typeof agentId === 'string' ? agentId.trim() : ''
     if (!id || this.disposed) return
+    if (!this.isDocumentVisible()) {
+      this.clearReviewDwell()
+      return
+    }
     if (!this.value.reviewAgents[id] && !this.value.errorAgents[id]) {
       if (this.reviewDwellAgentId && this.reviewDwellAgentId !== id) {
         this.clearReviewDwell()
@@ -255,6 +306,7 @@ export class SessionViewService extends Service {
       const pendingId = this.reviewDwellAgentId
       this.reviewDwellAgentId = null
       if (this.disposed || !pendingId) return
+      if (!this.isDocumentVisible()) return
       if (this.value.agentId !== pendingId) return
       this.markAgentReviewed(pendingId)
     }, REVIEW_DWELL_MS)

@@ -841,7 +841,18 @@ html:not(.dark) .composer-plus {
   font-size: var(--biu-chat-ui-font-size);
   white-space: nowrap;
   cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.composer-takeover-action.is-focus {
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  background: transparent;
+  color: var(--biu-color-text-muted);
+}
+
+.composer-takeover-action.is-focus:hover {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
 }
 
 .composer-takeover-action:hover {

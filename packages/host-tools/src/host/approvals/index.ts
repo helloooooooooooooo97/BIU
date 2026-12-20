@@ -326,7 +326,7 @@ export class ApprovalsService extends Service {
     for (const item of this.pending.values()) {
       if (item.agentId !== agentId) continue
       if (item.accountId !== accountId) continue
-      if (workspaceId && item.workspaceId && item.workspaceId !== workspaceId) continue
+      if (item.workspaceId && item.workspaceId !== workspaceId) continue
       count += 1
     }
     return count

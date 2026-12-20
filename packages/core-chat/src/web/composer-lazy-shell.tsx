@@ -1,9 +1,10 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import './composer.css'
 import { ArrowUpIcon, ChevronDownIcon, PlusIcon } from '@heroicons/react/16/solid'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
 import { onAppEvents } from '@biu/web-client/app-events'
+import { getTerminalTakeoversSnapshot, subscribeTerminalTakeovers } from '@biu/web-client/terminal-takeover'
 import type { SlotProps } from '@biu/web-slots'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import { usePickState, type PickService } from '@biu/core-pick/web'
@@ -41,12 +42,19 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
     activeSession?.goal && (activeSession.goal.status === 'pursuing' || activeSession.goal.status === 'paused'),
   )
   const pickState = usePickState(pick)
+  const terminalTakeovers = useSyncExternalStore(
+    subscribeTerminalTakeovers,
+    getTerminalTakeoversSnapshot,
+    getTerminalTakeoversSnapshot,
+  )
+  const hasTakeover = Boolean(agentId && terminalTakeovers.has(agentId))
 
   const [hydrated, setHydrated] = useState(
     () =>
       pending ||
       inboxLen > 0 ||
       hasGoal ||
+      hasTakeover ||
       pickState.refs.length > 0 ||
       pickState.picking ||
       isComposerFocusPending(),
@@ -64,6 +72,7 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
     pending ||
     inboxLen > 0 ||
     hasGoal ||
+    hasTakeover ||
     pickState.refs.length > 0 ||
     pickState.picking ||
     isComposerFocusPending() ||

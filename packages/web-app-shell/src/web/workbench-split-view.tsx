@@ -338,29 +338,33 @@ export function WorkbenchTabContextMenu({
               <span>{t('workbench.tabMenu.duplicate')}</span>
             </DropdownMenu.Item>
           ) : null}
-          <DropdownMenu.Separator className="inspector-tab-context-sep" />
-          <DropdownMenu.Item
-            className="inspector-tab-context-item"
-            data-testid="inspector-ctx-split-right"
-            onSelect={() => {
-              onSplitDuplicate(menu.leafId, menu.tabId, 'row')
-              onClose()
-            }}
-          >
-            <SplitRightIcon className="size-3.5" />
-            <span>{t('workbench.tabMenu.splitRightCopy')}</span>
-          </DropdownMenu.Item>
-          <DropdownMenu.Item
-            className="inspector-tab-context-item"
-            data-testid="inspector-ctx-split-down"
-            onSelect={() => {
-              onSplitDuplicate(menu.leafId, menu.tabId, 'column')
-              onClose()
-            }}
-          >
-            <SplitDownIcon className="size-3.5" />
-            <span>{t('workbench.tabMenu.splitDownCopy')}</span>
-          </DropdownMenu.Item>
+          {menu.canDuplicate ? (
+            <>
+              <DropdownMenu.Separator className="inspector-tab-context-sep" />
+              <DropdownMenu.Item
+                className="inspector-tab-context-item"
+                data-testid="inspector-ctx-split-right"
+                onSelect={() => {
+                  onSplitDuplicate(menu.leafId, menu.tabId, 'row')
+                  onClose()
+                }}
+              >
+                <SplitRightIcon className="size-3.5" />
+                <span>{t('workbench.tabMenu.splitRightCopy')}</span>
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                className="inspector-tab-context-item"
+                data-testid="inspector-ctx-split-down"
+                onSelect={() => {
+                  onSplitDuplicate(menu.leafId, menu.tabId, 'column')
+                  onClose()
+                }}
+              >
+                <SplitDownIcon className="size-3.5" />
+                <span>{t('workbench.tabMenu.splitDownCopy')}</span>
+              </DropdownMenu.Item>
+            </>
+          ) : null}
           {menu.canMoveSplit ? (
             <>
               <DropdownMenu.Separator className="inspector-tab-context-sep" />

@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'vitest'
 import type { Context } from 'cordis'
 import type { IPty } from 'node-pty'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { buildCliRemoteSessionPatch } from '@biu/host-sessions/acp'
 import { augmentCliCommandWithResume, isSafeCliSessionId } from '../shared/index.ts'
-import { apply, resolveBiuCliTarget } from './index.ts'
+import { apply, resolveBiuCliTarget, validateCliSyncTranscriptPath } from './index.ts'
 import { TerminalPtyPool, type PtySpawnFn } from './pty-pool.ts'
 import { buildBiuCliEnv, buildBiuTerminalContextEnv, buildTerminalEnv, normalizeBiuHostUrl } from './shell-env.ts'
 import {
@@ -1429,6 +1428,8 @@ describe('external CLI sidecar transcript sync wiring', () => {
     manager?: TerminalCliSyncManager
     cliSyncOptions?: ConstructorParameters<typeof TerminalCliSyncManager>[1]
     sessionConfig?: Record<string, unknown>
+    inWorkspaceAsync?: (agentId: string) => Promise<boolean>
+    disposeAcpSession?: (agentId: string) => boolean | void
   }
 
   function createSyncHost(opts: SyncHostOptions = {}) {
@@ -1456,7 +1457,9 @@ describe('external CLI sidecar transcript sync wiring', () => {
           patches.push({ agentId, patch })
           record.config = { ...record.config, ...patch }
         },
+        ...(opts.inWorkspaceAsync ? { inWorkspaceAsync: opts.inWorkspaceAsync } : {}),
       },
+      ...(opts.disposeAcpSession ? { agentLoop: { disposeAcpSession: opts.disposeAcpSession } } : {}),
     }
     if (opts.withAccountStore ?? Boolean(opts.account)) {
       services.account = {
@@ -1622,6 +1625,7 @@ describe('external CLI sidecar transcript sync wiring', () => {
     assert.equal(badToken.statusCode, 401)
     assert.equal(ingested.length, 0)
 
+    const validClaudeTranscript = join(homedir(), '.claude', 'projects', 'test-proj', 'x.jsonl')
     const ok = await host.call('POST /api/terminal/cli-sync', {
       headers: { authorization: 'Bearer tok-1' },
       body: {
@@ -1629,7 +1633,7 @@ describe('external CLI sidecar transcript sync wiring', () => {
         terminalSessionId: 'tab-1',
         cliId: 'claude-code',
         remoteSessionId: 'sess-1',
-        transcriptPath: '/tmp/x.jsonl',
+        transcriptPath: validClaudeTranscript,
         cwd: '/tmp',
         event: 'Stop',
         accountId: 'spoofed',
@@ -1697,7 +1701,9 @@ describe('external CLI sidecar transcript sync wiring', () => {
     test('POST /api/terminal/cli-sync ingests an explicit transcript hook and updates acpRemoteSessions', async () => {
       const home = mkdtempSync(join(tmpdir(), 'biu-cli-sync-hook-'))
       try {
-        const transcriptPath = join(home, 'hook-sess.jsonl')
+        const projDir = join(home, '.claude', 'projects', 'hook-proj')
+        mkdirSync(projDir, { recursive: true })
+        const transcriptPath = join(projDir, 'hook-sess.jsonl')
         writeFileSync(transcriptPath, userLine('u1', 'question') + assistantLine('a1', 'answer'))
         const host = createSyncHost({
           account: { id: 'acct-9', token: 'tok-9' },
@@ -1742,6 +1748,144 @@ describe('external CLI sidecar transcript sync wiring', () => {
         host.dispose()
       } finally {
         rmSync(home, { recursive: true, force: true })
+      }
+    })
+  })
+
+  describe('host route hardening (restart, sanitized id, transcriptPath containment & workspace auth)', () => {
+    test('POST /api/terminal/sessions/:id/restart returns 404 early before flush/ACP dispose, and relaunches CLI command when initialCommand is omitted', async () => {
+      const { manager, calls } = createStubManager()
+      const disposedAcp: string[] = []
+      const host = createSyncHost({
+        manager,
+        sessionConfig: {
+          acpRemoteSessions: {
+            'npx -y @zed-industries/claude-code-acp': { sessionId: 'fresh-claude-sid' },
+          },
+        },
+        disposeAcpSession: (agentId) => {
+          disposedAcp.push(agentId)
+          return true
+        },
+      })
+
+      // 1. Missing session => 404 early, zero flush, zero ACP dispose
+      const missing = await host.call('POST /api/terminal/sessions/:id/restart', {
+        params: { id: 'does-not-exist' },
+        body: { agentId: 'agent-1', cliId: 'claude-code' },
+      })
+      assert.equal(missing.statusCode, 404)
+      assert.deepEqual(calls, [])
+      assert.deepEqual(disposedAcp, [])
+
+      // 2. Create interactive CLI session, then restart WITHOUT initialCommand => relaunches `claude --resume`
+      const created = await host.call('POST /api/terminal/sessions', {
+        body: { id: 'agent-a1', cliId: 'claude-code', agentId: 'a1', initialCommand: 'claude' },
+      })
+      assert.equal(created.statusCode, 200)
+
+      const restarted = await host.call('POST /api/terminal/sessions/:id/restart', {
+        params: { id: 'agent-a1' },
+        body: {},
+      })
+      assert.equal(restarted.statusCode, 200)
+      await new Promise((r) => setTimeout(r, 40))
+      const restartedPty = host.created[host.created.length - 1]!
+      assert.equal(restartedPty.writes.length, 1)
+      assert.ok(restartedPty.writes[0]!.startsWith('claude --resume "fresh-claude-sid"'), `got: ${restartedPty.writes[0]}`)
+      host.dispose()
+    })
+
+    test('POST /api/terminal/sessions uses sanitized id for existedBefore check so duplicate POST does not double-register sync', async () => {
+      const { manager, registered } = createStubManager()
+      const host = createSyncHost({ manager })
+
+      await host.call('POST /api/terminal/sessions', {
+        body: { id: 'tab 1!', cliId: 'claude-code', agentId: 'agent-san' },
+      })
+      assert.equal(registered.length, 1)
+      assert.equal(registered[0]!.terminalSessionId, 'tab1')
+
+      // Second POST with unsanitized id that sanitizes to 'tab1' must NOT re-register
+      await host.call('POST /api/terminal/sessions', {
+        body: { id: 'tab 1!', cliId: 'claude-code', agentId: 'agent-san' },
+      })
+      assert.equal(registered.length, 1)
+      host.dispose()
+    })
+
+    test('POST /api/terminal/cli-sync rejects transcriptPath outside provider root (incl. traversal & symlink escape) and enforces inWorkspaceAsync', async () => {
+      const home = mkdtempSync(join(tmpdir(), 'biu-sec-home-'))
+      const outside = mkdtempSync(join(tmpdir(), 'biu-sec-out-'))
+      try {
+        const claudeRoot = join(home, '.claude', 'projects')
+        const codexRoot = join(home, '.codex', 'sessions')
+        const geminiRoot = join(home, '.gemini')
+        mkdirSync(claudeRoot, { recursive: true })
+        mkdirSync(codexRoot, { recursive: true })
+        mkdirSync(geminiRoot, { recursive: true })
+
+        const outsideFile = join(outside, 'secret.jsonl')
+        writeFileSync(outsideFile, '{"secret":true}\n')
+        const symlinkEscape = join(claudeRoot, 'escape-link.jsonl')
+        symlinkSync(outsideFile, symlinkEscape)
+
+        const validClaude = join(claudeRoot, 'proj', 'ok.jsonl')
+        const validCodex = join(codexRoot, '2026', '01', 'rollout.jsonl')
+        const validGemini = join(geminiRoot, 'tmp', 'session.json')
+
+        assert.ok(validateCliSyncTranscriptPath(validClaude, 'claude-code', home))
+        assert.ok(validateCliSyncTranscriptPath(validCodex, 'codex', home))
+        assert.ok(validateCliSyncTranscriptPath(validGemini, 'gemini', home))
+        assert.ok(validateCliSyncTranscriptPath(validGemini, 'agy', home))
+
+        // Outside paths, traversal, symlink escape, and cross-provider roots must all be rejected
+        assert.equal(validateCliSyncTranscriptPath(outsideFile, 'claude-code', home), null)
+        assert.equal(validateCliSyncTranscriptPath('/etc/passwd', 'claude-code', home), null)
+        assert.equal(validateCliSyncTranscriptPath(join(claudeRoot, '..', '..', 'etc', 'passwd'), 'claude-code', home), null)
+        assert.equal(validateCliSyncTranscriptPath(symlinkEscape, 'claude-code', home), null)
+        assert.equal(validateCliSyncTranscriptPath(validGemini, 'claude-code', home), null)
+        assert.equal(validateCliSyncTranscriptPath(validClaude, 'codex', home), null)
+
+        const { manager, ingested } = createStubManager()
+        const host = createSyncHost({
+          manager,
+          cliSyncOptions: { homeDir: home },
+          inWorkspaceAsync: async (agentId) => agentId === 'allowed-agent',
+        })
+
+        // Outside transcriptPath => 400
+        const badPath = await host.call('POST /api/terminal/cli-sync', {
+          body: { agentId: 'allowed-agent', cliId: 'claude-code', transcriptPath: outsideFile },
+        })
+        assert.equal(badPath.statusCode, 400)
+        assert.equal(ingested.length, 0)
+
+        // Symlink escape => 400
+        const badSymlink = await host.call('POST /api/terminal/cli-sync', {
+          body: { agentId: 'allowed-agent', cliId: 'claude-code', transcriptPath: symlinkEscape },
+        })
+        assert.equal(badSymlink.statusCode, 400)
+        assert.equal(ingested.length, 0)
+
+        // Agent outside workspace => 403
+        const forbiddenAgent = await host.call('POST /api/terminal/cli-sync', {
+          body: { agentId: 'other-ws-agent', cliId: 'claude-code', transcriptPath: validClaude },
+        })
+        assert.equal(forbiddenAgent.statusCode, 403)
+        assert.equal(ingested.length, 0)
+
+        // Allowed agent + valid path => 200
+        const allowed = await host.call('POST /api/terminal/cli-sync', {
+          body: { agentId: 'allowed-agent', cliId: 'claude-code', transcriptPath: validClaude },
+        })
+        assert.equal(allowed.statusCode, 200)
+        assert.equal(ingested.length, 1)
+
+        host.dispose()
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+        rmSync(outside, { recursive: true, force: true })
       }
     })
   })

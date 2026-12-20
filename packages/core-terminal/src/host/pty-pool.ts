@@ -116,12 +116,15 @@ function clampRows(rows?: number): number {
   return Math.max(4, Math.min(200, Math.floor(rows)))
 }
 
-function sanitizeId(raw?: string): string {
-  const clean = String(raw ?? '')
+export function sanitizeTerminalSessionId(raw?: string): string {
+  return String(raw ?? '')
     .trim()
     .replace(/[^a-zA-Z0-9._:-]/g, '')
     .slice(0, 96)
-  return clean || randomUUID().slice(0, 12)
+}
+
+function sanitizeId(raw?: string): string {
+  return sanitizeTerminalSessionId(raw) || randomUUID().slice(0, 12)
 }
 
 function extractOscTitle(chunk: string): string | null {

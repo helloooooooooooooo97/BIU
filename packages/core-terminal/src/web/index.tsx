@@ -11,10 +11,14 @@ import {
 } from '@biu/web-client/terminal-takeover'
 import {
   TERMINAL_TAB_ID,
+  buildAgentTerminalPaneId,
+  buildAgentTerminalSessionId,
   buildTerminalPaneId,
+  extractAgentIdFromTerminalPaneId,
   extractTerminalSessionId,
   findTerminalCliLauncher,
   isTerminalPaneId,
+  normalizeTerminalCliId,
   resolveTerminalLaunchCommand,
 } from '../shared/index.ts'
 import './locales/index.ts'
@@ -23,7 +27,8 @@ import {
   clearTerminalCaption,
   clearTerminalPaneRuntimeState,
   destroyTerminalSessionRemote,
-  findTerminalPaneForAgent,
+  getTerminalPaneMeta,
+  isExternalCliTakeover,
   publishTerminalTakeoverForPane,
   probeTerminalSupport,
   reconcileTerminalSessionsFromHost,
@@ -31,6 +36,7 @@ import {
   reportTerminalCaption,
   subscribeTerminalPanes,
   syncAllTerminalPaneCaptions,
+  syncTerminalPaneCaption,
   upsertTerminalPaneMeta,
 } from './terminal-store.ts'
 
@@ -51,7 +57,7 @@ function generateTerminalSessionId(): string {
 }
 
 const openedTerminalPaneIds = new Set<string>()
-let hasOpenedPanesSnapshot = false
+let terminalLaunchSeqCounter = 0
 
 function extractOpenedTabIds(detail: unknown): string[] | null {
   if (Array.isArray(detail)) {
@@ -67,19 +73,50 @@ export function openTerminalWorkbenchTab(detail?: OpenTerminalTabEventDetail): s
   const mode = detail?.mode ?? (detail?.cliId ? 'interactive' : 'shell')
   const launcher = findTerminalCliLauncher(detail?.cliId)
   const boundAgentId = mode === 'interactive' ? detail?.agentId?.trim() || undefined : undefined
-  if (boundAgentId && hasOpenedPanesSnapshot) {
-    const existing = findTerminalPaneForAgent(boundAgentId, {
-      cliId: launcher?.id ?? detail?.cliId,
-      openedPaneIds: openedTerminalPaneIds,
-    })
-    if (existing) {
-      focusTerminalTab(existing.paneId, detail?.split)
-      return existing.paneId
+  const requestedCliId = normalizeTerminalCliId(launcher?.id ?? detail?.cliId)
+
+  const sessionId = boundAgentId ? buildAgentTerminalSessionId(boundAgentId) : generateTerminalSessionId()
+  const paneId = boundAgentId ? buildAgentTerminalPaneId(boundAgentId) : buildTerminalPaneId(sessionId)
+
+  let nextLaunchSeq: number | undefined
+  if (boundAgentId) {
+    const existingTakeover = getTerminalTakeoverForAgent(boundAgentId)
+    const existingMeta = getTerminalPaneMeta(paneId)
+    const existingCliId = normalizeTerminalCliId(existingTakeover?.cliId ?? existingMeta?.cliId)
+    const isSameCli = Boolean(requestedCliId && existingCliId && requestedCliId === existingCliId)
+    const isLiveOrOpen = Boolean(existingTakeover) || openedTerminalPaneIds.has(paneId)
+
+    // Same CLI already live (even if tab was closed/detached) or open -> focus/re-attach without restarting!
+    if (isSameCli && isLiveOrOpen) {
+      openedTerminalPaneIds.add(paneId)
+      syncTerminalPaneCaption(paneId, tTerminal('title'))
+      focusTerminalTab(paneId, detail?.split)
+      return paneId
     }
+
+    // Switching to a different CLI while an existing live takeover (or open tab) exists for this Agent:
+    // destroy/release the old PTY first before restarting on the deterministic `terminal::agent-<agentId>` pane.
+    if (existingTakeover && existingCliId && requestedCliId !== existingCliId) {
+      clearTerminalTakeoverByAgent(boundAgentId)
+      clearTerminalPaneRuntimeState(existingTakeover.paneId)
+      if (existingTakeover.paneId !== paneId) {
+        openedTerminalPaneIds.delete(existingTakeover.paneId)
+        removeTerminalPaneMeta(existingTakeover.paneId)
+        clearTerminalCaption(existingTakeover.paneId)
+        emitAppEvent('biu:workbench-pane-closed', existingTakeover.paneId)
+      }
+      void destroyTerminalSessionRemote(existingTakeover.sessionId)
+    } else if (existingMeta && existingCliId && requestedCliId && requestedCliId !== existingCliId && openedTerminalPaneIds.has(paneId)) {
+      clearTerminalPaneRuntimeState(paneId)
+      void destroyTerminalSessionRemote(existingMeta.sessionId)
+    }
+
+    // Always assign a strictly monotonic module-level launchSeq so releasing + immediately
+    // re-opening the same deterministic paneId (e.g. engine-switch confirm dialog) still
+    // forces TerminalCanvas to remount cleanly even if React batches close + open.
+    nextLaunchSeq = ++terminalLaunchSeqCounter
   }
 
-  const sessionId = generateTerminalSessionId()
-  const paneId = buildTerminalPaneId(sessionId)
   const command = resolveTerminalLaunchCommand(detail?.cliId, mode, detail?.initialCommand)
   const agentSnap = boundAgentId ? getAgentStatus(boundAgentId) : null
   const fallbackTitle =
@@ -99,6 +136,7 @@ export function openTerminalWorkbenchTab(detail?: OpenTerminalTabEventDetail): s
     cwd,
     agentId: boundAgentId,
     pendingCommand: command,
+    ...(nextLaunchSeq !== undefined ? { launchSeq: nextLaunchSeq } : {}),
   })
   openedTerminalPaneIds.add(paneId)
   reportTerminalCaption(
@@ -173,7 +211,7 @@ export function apply(ctx: Context) {
   // and keep them live-synced whenever Agent status/title/mascot or pane metadata changes.
   const syncCaptions = () => {
     if (disposed) return
-    syncAllTerminalPaneCaptions(tTerminal('title'))
+    syncAllTerminalPaneCaptions(tTerminal('title'), openedTerminalPaneIds)
   }
   syncCaptions()
   const offAgentStatuses = subscribeAgentStatuses(syncCaptions)
@@ -182,7 +220,6 @@ export function apply(ctx: Context) {
   const offOpened = onAppEvent('biu:inspector-opened', (detail) => {
     const ids = extractOpenedTabIds(detail)
     if (!ids) return
-    hasOpenedPanesSnapshot = true
     openedTerminalPaneIds.clear()
     for (const id of ids) {
       if (isTerminalPaneId(id)) openedTerminalPaneIds.add(id)
@@ -211,9 +248,23 @@ export function apply(ctx: Context) {
   const offClosed = onAppEvent('biu:inspector-pane-closed', (rawId) => {
     const paneId = typeof rawId === 'string' ? rawId : ''
     if (!paneId || !isTerminalPaneId(paneId)) return
-    const sessionId = extractTerminalSessionId(paneId)
+    const meta = getTerminalPaneMeta(paneId)
+    const boundAgentId = meta?.agentId ?? extractAgentIdFromTerminalPaneId(paneId)
+    const takeover = boundAgentId ? getTerminalTakeoverForAgent(boundAgentId) : null
+    const effectiveCliId = meta?.cliId ?? (takeover?.paneId === paneId ? takeover.cliId : undefined)
+
     openedTerminalPaneIds.delete(paneId)
     clearTerminalPaneRuntimeState(paneId)
+
+    // Bound external CLI (agy / claude-code / codex / gemini / ...):
+    // Closing the tab ONLY detaches the view so the CLI keeps running in the background daemon,
+    // sidebar status ring stays live, and Web composer stays in takeover mode.
+    if (isExternalCliTakeover(boundAgentId, effectiveCliId)) {
+      return
+    }
+
+    // Unbound plain shell OR `biu` (`biu attach`) tab: destroy PTY & clean up metadata.
+    const sessionId = meta?.sessionId ?? extractTerminalSessionId(paneId)
     clearTerminalTakeoverByPane(paneId)
     removeTerminalPaneMeta(paneId)
     clearTerminalCaption(paneId)
@@ -223,7 +274,10 @@ export function apply(ctx: Context) {
   const offFocus = onAppEvent('biu:focus-terminal-tab', (detail) => {
     const paneId = detail?.paneId
     if (!paneId || !isTerminalPaneId(paneId)) return
-    // Re-activate via the real workbench tab event; title/icon come from the pane meta/caption.
+    openedTerminalPaneIds.add(paneId)
+    // Re-sync caption before focusing so re-opening a previously closed/detached tab
+    // immediately displays the bound Agent's mascot, status ring, title, and CLI icon.
+    syncTerminalPaneCaption(paneId, tTerminal('title'))
     focusTerminalTab(paneId)
   })
 
@@ -234,6 +288,10 @@ export function apply(ctx: Context) {
     if (agentId) {
       const info = getTerminalTakeoverForAgent(agentId)
       if (info) paneIds.add(info.paneId)
+      const deterministicPaneId = buildAgentTerminalPaneId(agentId)
+      if (getTerminalPaneMeta(deterministicPaneId)) {
+        paneIds.add(deterministicPaneId)
+      }
     }
     if (agentId) clearTerminalTakeoverByAgent(agentId)
     for (const paneId of paneIds) {

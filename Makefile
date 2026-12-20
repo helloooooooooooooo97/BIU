@@ -1,4 +1,4 @@
-.PHONY: dev host web test install stop restart deploy build rebuild pack
+.PHONY: dev host web test install stop stop-pty restart deploy build rebuild pack
 
 # 默认：装依赖并同时起集中部署 host(:3141)+Vite(:5173) 与本机 host(:3151)+Vite(:5174)
 dev: install
@@ -23,6 +23,10 @@ node_modules/.package-lock.json: package.json package-lock.json $(wildcard packa
 # 页面开着时 Vite 不会自己退出，所以只等一小段时间，没退就结束进程。
 stop:
 	@node scripts/stop-dev.mjs
+
+# 显式停止持久化的 biu-pty-daemon（及其托管的终端 PTY）；未运行时无副作用。
+stop-pty:
+	@node -e "import('node:net').then(async ({createConnection})=>{const {homedir}=await import('node:os');const {join}=await import('node:path');const sock=process.env.BIU_PTY_DAEMON_SOCK||(process.platform==='win32'?'\\\\\\\\.\\\\pipe\\\\biu-pty-daemon':join(homedir(),'.biu','pty-daemon.sock'));await new Promise((done)=>{let ok=false;const s=createConnection(sock);const t=setTimeout(()=>{s.destroy();done()},2000);s.on('connect',()=>{s.write(JSON.stringify({id:1,method:'shutdown'})+'\\n')});s.on('data',()=>{ok=true;clearTimeout(t);s.destroy();done()});s.on('error',()=>{clearTimeout(t);done()});s.on('close',()=>{clearTimeout(t);done()})})})"
 
 # 先停再启。stop 会等到旧进程退出。
 restart: stop

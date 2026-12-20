@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readSync, openSync, closeSync, realpathSync, s
 import { open, stat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { buildCliRemoteSessionPatch } from '@biu/host-sessions/acp'
+import { buildCliRemoteSessionPatch, findAcpRemoteSessionForCli } from '@biu/host-sessions/acp'
 import type { SessionConfig, SessionEvent } from '@biu/types/session'
 import { BIU_TERMINAL_HANDOFF_MARKER } from '../shared/index.ts'
 
@@ -71,6 +71,10 @@ export interface RegisterTerminalSyncInput {
   workspaceId?: string
   accountId?: string
   initialRemoteSessionId?: string
+  /** Optional session start timestamp (e.g. reconnecting to an already-running daemon PTY after Host restart). */
+  startedAt?: number
+  /** When true, catch up existing transcript content from offset 0 (relying on externalId dedup) instead of skipping to EOF. */
+  catchUpExisting?: boolean
 }
 
 export interface IngestCliHookInput {
@@ -96,6 +100,10 @@ export interface TerminalCliSyncManagerOptions {
   pollIntervalMs?: number
   homeDir?: string
   maxToolDetailChars?: number
+  /** Maximum number of dedup externalIds retained per agent (default 10000). */
+  maxSeenPerAgent?: number
+  /** Idle TTL in ms before evicting unregistered hook-only states (default 10 minutes). */
+  unregisteredHookTtlMs?: number
 }
 
 // ───────────────────────── Incremental JSONL reader ─────────────────────────
@@ -187,6 +195,8 @@ export interface TranscriptParseContext {
   agyPendingTools?: Array<{ id: string; name: string }>
   /** 正在抑制内部 `[BIU Handoff]` 跨引擎握手回合（避免污染 Web 时间线，仍保留 remoteSessionId 落盘）。 */
   suppressHandoffTurn?: boolean
+  /** Gemini：已抑制的握手回复 message.id，防止尾部重扫时被重新放出。 */
+  suppressedHandoffMessageIds?: Set<string>
 }
 
 function isBiuHandoffText(text: string): boolean {
@@ -611,7 +621,11 @@ export function parseGeminiTranscript(
       }
     } else if (kind === 'gemini' || kind === 'assistant' || kind === 'model') {
       const calls = Array.isArray(m.toolCalls) ? (m.toolCalls as unknown[]) : []
+      if (c.suppressedHandoffMessageIds?.has(mid)) {
+        continue
+      }
       if (c.suppressHandoffTurn) {
+        ;(c.suppressedHandoffMessageIds ??= new Set()).add(mid)
         if (text.trim() && calls.length === 0) c.suppressHandoffTurn = false
         continue
       }
@@ -824,6 +838,8 @@ const AGY_TRANSCRIPT_REL = ['.system_generated', 'logs', 'transcript.jsonl']
 
 const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
 const DEFAULT_POLL_MS = 1200
+const DEFAULT_MAX_SEEN_PER_AGENT = 10_000
+const DEFAULT_UNREGISTERED_HOOK_TTL_MS = 10 * 60 * 1000
 const STOP_EVENTS = new Set(['stop', 'sessionend', 'subagentstop', 'agent-turn-complete', 'agentturncomplete'])
 
 interface GeminiCursor {
@@ -847,6 +863,7 @@ interface SyncState {
   cwd: string
   ctx: CliSyncContext
   startedAt: number
+  lastActivityAt: number
   registered: boolean
   remoteSessionId?: string
   filePath?: string
@@ -872,6 +889,8 @@ export class TerminalCliSyncManager {
   private readonly pollIntervalMs: number
   private readonly homeDir: string
   private readonly maxToolDetailChars: number
+  private readonly maxSeenPerAgent: number
+  private readonly unregisteredHookTtlMs: number
   private readonly states = new Map<string, SyncState>()
   private readonly seenByAgent = new Map<string, Set<string>>()
   private readonly seededAgents = new Set<string>()
@@ -882,6 +901,8 @@ export class TerminalCliSyncManager {
     this.pollIntervalMs = Math.max(250, options?.pollIntervalMs ?? DEFAULT_POLL_MS)
     this.homeDir = options?.homeDir ?? homedir()
     this.maxToolDetailChars = options?.maxToolDetailChars ?? 8000
+    this.maxSeenPerAgent = Math.max(1, options?.maxSeenPerAgent ?? DEFAULT_MAX_SEEN_PER_AGENT)
+    this.unregisteredHookTtlMs = Math.max(1, options?.unregisteredHookTtlMs ?? DEFAULT_UNREGISTERED_HOOK_TTL_MS)
   }
 
   registerTerminal(input: RegisterTerminalSyncInput): void {
@@ -896,12 +917,13 @@ export class TerminalCliSyncManager {
       cwd: input.cwd,
       ctx: { accountId: input.accountId, workspaceId: input.workspaceId },
       registered: true,
+      startedAt: input.startedAt,
     })
     this.states.set(input.terminalSessionId, state)
     if (!provider) return
 
     try {
-      state.baseline = this.snapshotFiles(state)
+      state.baseline = this.snapshotFiles(state, Boolean(input.catchUpExisting))
     } catch {
       /* ignore */
     }
@@ -914,9 +936,15 @@ export class TerminalCliSyncManager {
         try {
           const st = statSync(file)
           state.filePath = file
-          state.cursor = { byteOffset: st.size, ino: st.ino || undefined }
-          state.seededOffset = st.size
-          state.needsPrescan = provider !== 'gemini' && st.size > 0 && st.size <= 64 * 1024 * 1024
+          if (input.catchUpExisting) {
+            state.cursor = { byteOffset: 0, ino: st.ino || undefined }
+            state.seededOffset = 0
+            state.needsPrescan = false
+          } else {
+            state.cursor = { byteOffset: st.size, ino: st.ino || undefined }
+            state.seededOffset = st.size
+            state.needsPrescan = provider !== 'gemini' && st.size > 0 && st.size <= 64 * 1024 * 1024
+          }
           this.claimedFiles.set(file, state.terminalSessionId)
         } catch {
           /* ignore */
@@ -937,6 +965,7 @@ export class TerminalCliSyncManager {
   }
 
   async ingestHook(input: IngestCliHookInput): Promise<IngestCliHookResult> {
+    this.pruneIdleHookStates()
     let state = input.terminalSessionId ? this.states.get(input.terminalSessionId) : undefined
     if (!state && input.agentId) {
       const provider = providerForCli(input.cliId)
@@ -964,14 +993,22 @@ export class TerminalCliSyncManager {
         this.states.set(key, state)
       }
     }
+    state.lastActivityAt = Date.now()
     if (input.workspaceId) state.ctx.workspaceId = input.workspaceId
     if (input.accountId) state.ctx.accountId = input.accountId
     if (input.cwd && !state.cwd) state.cwd = input.cwd
-    return this.enqueue(state, {
-      remoteSessionId: input.remoteSessionId?.trim() || undefined,
-      transcriptPath: input.transcriptPath?.trim() || undefined,
-      stop: STOP_EVENTS.has(String(input.event ?? '').trim().toLowerCase()),
-    })
+    const isStop = STOP_EVENTS.has(String(input.event ?? '').trim().toLowerCase())
+    try {
+      return await this.enqueue(state, {
+        remoteSessionId: input.remoteSessionId?.trim() || undefined,
+        transcriptPath: input.transcriptPath?.trim() || undefined,
+        stop: isStop,
+      })
+    } finally {
+      if (!state.registered && isStop && state.inflight === 0) {
+        this.dropState(state)
+      }
+    }
   }
 
   async flushAndUnregister(terminalSessionId: string): Promise<IngestCliHookResult> {
@@ -993,16 +1030,22 @@ export class TerminalCliSyncManager {
     }
     this.states.clear()
     this.claimedFiles.clear()
+    this.seenByAgent.clear()
+    this.seededAgents.clear()
   }
 
   // ───────────── internals ─────────────
 
   private newState(
-    p: Pick<SyncState, 'terminalSessionId' | 'agentId' | 'cliId' | 'provider' | 'cwd' | 'ctx' | 'registered'>,
+    p: Pick<SyncState, 'terminalSessionId' | 'agentId' | 'cliId' | 'provider' | 'cwd' | 'ctx' | 'registered'> & {
+      startedAt?: number
+    },
   ): SyncState {
+    const now = Date.now()
     return {
       ...p,
-      startedAt: Date.now(),
+      startedAt: typeof p.startedAt === 'number' && Number.isFinite(p.startedAt) ? p.startedAt : now,
+      lastActivityAt: now,
       cursor: { byteOffset: 0 },
       gemini: { mtimeMs: 0, size: 0, messageCount: 0 },
       baseline: new Set(),
@@ -1011,6 +1054,14 @@ export class TerminalCliSyncManager {
       needsPrescan: false,
       chain: Promise.resolve(),
       inflight: 0,
+    }
+  }
+
+  private pruneIdleHookStates(now = Date.now()): void {
+    for (const s of this.states.values()) {
+      if (!s.registered && s.inflight === 0 && now - s.lastActivityAt > this.unregisteredHookTtlMs) {
+        this.dropState(s)
+      }
     }
   }
 
@@ -1092,20 +1143,42 @@ export class TerminalCliSyncManager {
     return this.agyBrainDirs().map((d) => join(d, sid, ...AGY_TRANSCRIPT_REL))
   }
 
-  private snapshotFiles(state: SyncState): Set<string> {
+  private snapshotFiles(state: SyncState, excludeNewerThanStart = false): Set<string> {
     const files = new Set<string>()
+    const cutoff = state.startedAt - 2000
     if (state.provider === 'agy') {
       // agy：baseline 记录 brain 目录下已有的会话目录名
       for (const dir of this.agyBrainDirs()) {
         try {
-          for (const name of readdirSync(dir)) files.add(name)
+          for (const name of readdirSync(dir)) {
+            if (excludeNewerThanStart) {
+              try {
+                const st = statSync(join(dir, name, ...AGY_TRANSCRIPT_REL))
+                if (st.mtimeMs >= cutoff) continue
+              } catch {
+                continue
+              }
+            }
+            files.add(name)
+          }
         } catch {
           /* ignore */
         }
       }
       return files
     }
-    for (const dir of this.scanDirs(state, state.startedAt)) for (const f of this.listJsonl(dir)) files.add(f)
+    for (const dir of this.scanDirs(state, state.startedAt)) {
+      for (const f of this.listJsonl(dir)) {
+        if (excludeNewerThanStart) {
+          try {
+            if (statSync(f).mtimeMs >= cutoff) continue
+          } catch {
+            continue
+          }
+        }
+        files.add(f)
+      }
+    }
     return files
   }
 
@@ -1271,6 +1344,16 @@ export class TerminalCliSyncManager {
     return seen
   }
 
+  private rememberSeen(seen: Set<string>, externalId: string): void {
+    if (!externalId || seen.has(externalId)) return
+    seen.add(externalId)
+    while (seen.size > this.maxSeenPerAgent) {
+      const oldest = seen.values().next().value
+      if (oldest === undefined) break
+      seen.delete(oldest)
+    }
+  }
+
   /** 首次写入前，把时间线里已有事件的 externalId 灌入去重集合。 */
   private async ensureAgentSeeded(state: SyncState): Promise<void> {
     if (this.seededAgents.has(state.agentId)) return
@@ -1278,7 +1361,7 @@ export class TerminalCliSyncManager {
     const seen = this.seenSet(state.agentId)
     for (const ev of record?.events ?? []) {
       const ext = (ev as { externalId?: unknown }).externalId
-      if (typeof ext === 'string' && ext) seen.add(ext)
+      if (typeof ext === 'string' && ext) this.rememberSeen(seen, ext)
     }
     this.seededAgents.add(state.agentId)
   }
@@ -1415,7 +1498,14 @@ export class TerminalCliSyncManager {
       if (open) closeOpenTurn('end_turn', ext)
       else out.push({ type: 'turn/end', reason: 'end_turn', externalId: ext })
     } else if (opts.closing && open) {
-      closeOpenTurn('cancelled', `close:${state.remoteSessionId ?? state.terminalSessionId}:${open.turn}:${state.lastSeq ?? 0}`)
+      const closeReason =
+        lastContentType === 'assistant/message' ||
+        lastContentType === 'assistant/chunk' ||
+        lastContentType === 'tool/call' ||
+        lastContentType === 'tool/result'
+          ? 'end_turn'
+          : 'stopped'
+      closeOpenTurn(closeReason, `close:${state.remoteSessionId ?? state.terminalSessionId}:${open.turn}:${state.lastSeq ?? 0}`)
     }
     return out
   }
@@ -1465,7 +1555,7 @@ export class TerminalCliSyncManager {
         state.needsPrescan = false
         const pre = await readIncrementalJsonl(state.filePath, { byteOffset: 0 }, { endOffset: state.seededOffset })
         for (const line of pre.lines) {
-          for (const ev of this.parseLine(state, line)) if (ev.externalId) seen.add(ev.externalId)
+          for (const ev of this.parseLine(state, line)) if (ev.externalId) this.rememberSeen(seen, ev.externalId)
         }
         state.parse.pendingTurnEnd = undefined
         state.parse.lastMessageKey = undefined
@@ -1497,7 +1587,7 @@ export class TerminalCliSyncManager {
     for (const ev of toDeliver) {
       if (ev.externalId && seen.has(ev.externalId)) continue
       const res = await this.sink.appendEvent(state.agentId, ev, state.ctx)
-      if (ev.externalId) seen.add(ev.externalId)
+      if (ev.externalId) this.rememberSeen(seen, ev.externalId)
       synced++
       if (ev.type === 'turn/start' && typeof ev.turn === 'number') {
         state.openTurn = { turn: ev.turn, step: 0, stepOpen: false, sawToolResultInStep: false }
@@ -1527,13 +1617,21 @@ export class TerminalCliSyncManager {
     const sid = state.remoteSessionId
     if (sid && state.cliId && (synced > 0 || sid !== state.persistedSid)) {
       const current = await this.sink.getSession(state.agentId, state.ctx)
-      let latest = state.lastSeq
-      if (latest === undefined) {
-        for (const ev of current?.events ?? []) latest = Math.max(latest ?? 0, ev.seq)
-        if (latest !== undefined) state.lastSeq = latest
+      const cliKey = state.provider === 'agy' ? 'agy' : state.cliId
+      const existingSeq = findAcpRemoteSessionForCli(current?.config, cliKey)?.syncedEventSeq ?? state.persistedSeq
+      let latest: number | undefined
+      if (synced > 0) {
+        latest = state.lastSeq
+        if (latest === undefined) {
+          for (const ev of current?.events ?? []) latest = Math.max(latest ?? 0, ev.seq)
+          if (latest !== undefined) state.lastSeq = latest
+        }
+      } else {
+        // Never seed syncedEventSeq from pre-existing Web events when synced === 0; preserve prior high-water mark.
+        latest = existingSeq
       }
-      if (sid !== state.persistedSid || latest !== state.persistedSeq) {
-        const patch = buildCliRemoteSessionPatch(current?.config, state.provider === 'agy' ? 'agy' : state.cliId, sid, latest)
+      if (sid !== state.persistedSid || (synced > 0 && latest !== state.persistedSeq)) {
+        const patch = buildCliRemoteSessionPatch(current?.config, cliKey, sid, latest)
         if (patch) {
           await this.sink.patchConfig(state.agentId, patch, state.ctx)
           state.persistedSid = sid
@@ -1541,6 +1639,7 @@ export class TerminalCliSyncManager {
         }
       }
     }
+    state.lastActivityAt = Date.now()
     return { ok: true, agentId: state.agentId, ...(sid ? { remoteSessionId: sid } : {}), syncedCount: synced }
   }
 
@@ -1569,9 +1668,11 @@ export class TerminalCliSyncManager {
     } catch {
       return { events: [], commit: () => undefined } // 正在写入的半份 JSON：下次再读
     }
-    let parsed = parseGeminiTranscript(json, state.gemini.messageCount, state.parse)
+    const rescanFrom = Math.max(0, state.gemini.messageCount - 1)
+    let parsed = parseGeminiTranscript(json, rescanFrom, state.parse)
     if (parsed.messageCount < state.gemini.messageCount) {
       state.parse.suppressHandoffTurn = undefined
+      state.parse.suppressedHandoffMessageIds = undefined
       parsed = parseGeminiTranscript(json, 0, state.parse)
     }
     if (parsed.sessionId && !state.remoteSessionId) state.remoteSessionId = parsed.sessionId

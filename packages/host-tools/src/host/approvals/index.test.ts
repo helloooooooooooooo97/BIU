@@ -1,6 +1,7 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-runtime/data-paths'
 import * as tools from '../index.ts'
 import * as approvals from './index.ts'
 
@@ -340,4 +341,62 @@ test('pendingCountsByAgent and global WS broadcasts track approval lifecycle for
   ctx.approvals.decide(remaining.id, false)
   assert.equal(await p2, false)
   assert.deepEqual(ctx.approvals.pendingCountsByAgent(), {})
+})
+
+test('P1 #15: countForScope / pendingCountForAgent with empty workspaceId never leaks approvals from other workspaces', async () => {
+  const ctx = await setup()
+  const resolved: approvals.ApprovalResolvedPayload[] = []
+  ctx.approvals.onResolved((p) => resolved.push(p))
+
+  const pWsA = runWithAccount('acc-1', () =>
+    runWithRequestWorkspace('ws-a', () => {
+      ctx.approvals.mode = 'hold'
+      return ctx.approvals.requestExternal({ name: 'bash', args: { command: 'ls' }, agentId: 'shared-agent' })
+    }),
+  )
+  const pWsB = runWithAccount('acc-1', () =>
+    runWithRequestWorkspace('ws-b', () =>
+      ctx.approvals.requestExternal({ name: 'bash', args: { command: 'pwd' }, agentId: 'shared-agent' }),
+    ),
+  )
+  const pEmpty = runWithAccount('acc-1', () =>
+    runWithRequestWorkspace('', () =>
+      ctx.approvals.requestExternal({ name: 'bash', args: { command: 'id' }, agentId: 'shared-agent' }),
+    ),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 15))
+
+  // Empty workspaceId scope must ONLY see the empty-workspace item (count = 1), NOT ws-a or ws-b
+  assert.equal(ctx.approvals.pendingCountForAgent('shared-agent', { accountId: 'acc-1', workspaceId: '' }), 1)
+  // Named workspace scopes see their own workspace item plus account-wide empty-workspace item, NOT the other workspace
+  assert.equal(ctx.approvals.pendingCountForAgent('shared-agent', { accountId: 'acc-1', workspaceId: 'ws-a' }), 2)
+  assert.equal(ctx.approvals.pendingCountForAgent('shared-agent', { accountId: 'acc-1', workspaceId: 'ws-b' }), 2)
+
+  // Resolving the empty-workspace item must report remaining count = 0 (not 2 from ws-a/ws-b)
+  runWithAccount('acc-1', () =>
+    runWithRequestWorkspace('', () => {
+      const items = ctx.approvals.list()
+      assert.equal(items.length, 1)
+      ctx.approvals.decide(items[0]!.id, true)
+    }),
+  )
+  assert.equal(await pEmpty, true)
+  assert.equal(resolved.at(-1)?.count, 0)
+  assert.equal(ctx.approvals.pendingCountForAgent('shared-agent', { accountId: 'acc-1', workspaceId: '' }), 0)
+  assert.equal(ctx.approvals.pendingCountForAgent('shared-agent', { accountId: 'acc-1', workspaceId: 'ws-a' }), 1)
+  assert.equal(ctx.approvals.pendingCountForAgent('shared-agent', { accountId: 'acc-1', workspaceId: 'ws-b' }), 1)
+
+  // Clean up remaining pending approvals
+  runWithAccount('acc-1', () =>
+    runWithRequestWorkspace('ws-a', () => {
+      for (const item of ctx.approvals.list()) ctx.approvals.decide(item.id, false)
+    }),
+  )
+  runWithAccount('acc-1', () =>
+    runWithRequestWorkspace('ws-b', () => {
+      for (const item of ctx.approvals.list()) ctx.approvals.decide(item.id, false)
+    }),
+  )
+  assert.equal(await pWsA, false)
+  assert.equal(await pWsB, false)
 })

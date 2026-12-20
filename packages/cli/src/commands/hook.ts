@@ -2,7 +2,7 @@ import type { CliSyncPayload } from '../client.ts'
 import type { CommandContext } from '../context.ts'
 import { readAll, writeLine } from '../io.ts'
 
-const KNOWN_CLIS = ['claude', 'codex', 'gemini'] as const
+const KNOWN_CLIS = ['claude', 'codex', 'gemini', 'agy'] as const
 type KnownCli = (typeof KNOWN_CLIS)[number]
 
 const STDIN_TIMEOUT_MS = 1500
@@ -24,6 +24,7 @@ export function inferCliFromArgOrPath(eventArg: string | undefined, transcriptPa
   const path = (transcriptPath ?? '').replace(/\\/g, '/').toLowerCase()
   if (path.includes('/.claude/')) return 'claude'
   if (path.includes('/.codex/')) return 'codex'
+  if (path.includes('/.gemini/antigravity')) return 'agy'
   if (path.includes('/.gemini/')) return 'gemini'
   return undefined
 }
@@ -80,12 +81,13 @@ const SNIPPET_TARGETS: Record<KnownCli, string> = {
   claude: '~/.claude/settings.json',
   codex: '~/.codex/hooks.json',
   gemini: '~/.gemini/settings.json',
+  agy: '~/.gemini/antigravity/settings.json',
 }
 
 function cmdHookSnippet(ctx: CommandContext): number {
   const requested = (ctx.args.positionals[2] ?? 'claude').trim().toLowerCase()
   if (!isKnownCli(requested)) {
-    writeLine(ctx.io.stderr, `biu: unknown hook target "${requested}" (expected claude, codex or gemini)`)
+    writeLine(ctx.io.stderr, `biu: unknown hook target "${requested}" (expected claude, codex, gemini or agy)`)
     return 2
   }
   writeLine(ctx.io.stderr, `# merge into ${SNIPPET_TARGETS[requested]} — safe to register globally: \`biu hook\` is a silent no-op outside BIU terminals (no $BIU_AGENT_ID).`)

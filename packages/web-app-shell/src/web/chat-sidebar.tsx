@@ -11,7 +11,6 @@ import {
 import {
   getAgentStatusesSnapshot,
   subscribeAgentStatuses,
-  type AgentStatusSnapshot,
 } from '@biu/web-client/agent-status'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { ChatCount } from '@biu/biu-ui/chat-count'
@@ -80,7 +79,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
   onToggleExpand,
   busyAgents,
   agentStates,
-  agentStatusSnapshots,
+  statusSummaries,
   dancing,
   creatorOf,
   showTime = true,
@@ -97,7 +96,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
   onToggleExpand?: (id: string) => void
   busyAgents: Record<string, true>
   agentStates?: Record<string, AgentActivityState>
-  agentStatusSnapshots?: ReadonlyMap<string, AgentStatusSnapshot>
+  statusSummaries?: Readonly<Record<string, string>>
   dancing: boolean
   creatorOf?: (item: SessionListItem) => ChatMemberInfo | null
   showTime?: boolean
@@ -187,7 +186,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
               canExpand={canExpand}
               iconRail={iconRail}
               status={agentStates?.[item.id]}
-              statusSummary={agentStatusSnapshots?.get(item.id)?.summary}
+              statusSummary={statusSummaries?.[item.id]}
               busy={Boolean(busyAgents[item.id])}
               dancing={dancing}
               creator={creatorOf?.(item) ?? null}
@@ -264,27 +263,61 @@ export const ChatSidebar = memo(function ChatSidebar({
     getAgentStatusesSnapshot,
     getAgentStatusesSnapshot,
   )
-  const agentStates = useMemo<Record<string, AgentActivityState>>(() => {
+  const sessionAgentStates = useMemo<Record<string, AgentActivityState>>(() => {
     const map: Record<string, AgentActivityState> = {}
-    if (hasAgentStates) {
-      if (!agentStatesSignature) return map
-      for (const pair of agentStatesSignature.split(',')) {
+    if (!agentStatesSignature) return map
+    for (const pair of agentStatesSignature.split(',')) {
+      const idx = pair.lastIndexOf(':')
+      if (idx <= 0) continue
+      const id = pair.slice(0, idx)
+      const val = pair.slice(idx + 1) as AgentActivityState
+      if (id && val) map[id] = val
+    }
+    return map
+  }, [agentStatesSignature])
+  const fallbackAgentStatesSignature = hasAgentStates
+    ? ''
+    : Array.from(agentStatusSnapshots.entries())
+        .filter(([, snap]) => snap.state && snap.state !== 'idle')
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([id, snap]) => `${id}:${snap.state}`)
+        .join(',')
+  const fallbackAgentStates = useMemo<Record<string, AgentActivityState>>(() => {
+    const map: Record<string, AgentActivityState> = {}
+    for (const id of Object.keys(busyAgents)) {
+      map[id] = 'working'
+    }
+    if (fallbackAgentStatesSignature) {
+      for (const pair of fallbackAgentStatesSignature.split(',')) {
         const idx = pair.lastIndexOf(':')
         if (idx <= 0) continue
         const id = pair.slice(0, idx)
         const val = pair.slice(idx + 1) as AgentActivityState
         if (id && val) map[id] = val
       }
-      return map
-    }
-    for (const id of Object.keys(busyAgents)) {
-      map[id] = 'working'
-    }
-    for (const [id, snap] of agentStatusSnapshots) {
-      if (snap.state && snap.state !== 'idle') map[id] = snap.state
     }
     return map
-  }, [agentStatesSignature, agentStatusSnapshots, busyAgents, hasAgentStates])
+  }, [busyAgents, fallbackAgentStatesSignature])
+  const agentStates = hasAgentStates ? sessionAgentStates : fallbackAgentStates
+  const statusSummariesSignature = Array.from(agentStatusSnapshots.entries())
+    .filter(([id, snap]) => {
+      if (!snap.summary) return false
+      const st = agentStates[id] ?? snap.state
+      return st === 'waiting' || st === 'error'
+    })
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, snap]) => `${id}\0${snap.summary}`)
+    .join('\n')
+  const statusSummaries = useMemo<Readonly<Record<string, string>>>(() => {
+    const map: Record<string, string> = {}
+    if (!statusSummariesSignature) return map
+    for (const line of statusSummariesSignature.split('\n')) {
+      const idx = line.indexOf('\0')
+      if (idx <= 0) continue
+      map[line.slice(0, idx)] = line.slice(idx + 1)
+    }
+    return map
+  }, [statusSummariesSignature])
   const statusCounts = useMemo(() => {
     let waiting = 0
     let error = 0
@@ -463,7 +496,7 @@ export const ChatSidebar = memo(function ChatSidebar({
       onToggleExpand={popover ? undefined : toggleSessionExpand}
       busyAgents={busyAgents}
       agentStates={agentStates}
-      agentStatusSnapshots={agentStatusSnapshots}
+      statusSummaries={statusSummaries}
       dancing={dancing}
       creatorOf={creatorOf}
       showTime={agentPrefs.showTime}
@@ -499,7 +532,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               highlightId={highlightId}
               busyAgents={busyAgents}
               agentStates={agentStates}
-              agentStatusSnapshots={agentStatusSnapshots}
+              statusSummaries={statusSummaries}
               dancing={dancing}
               onDelete={deleteChat}
               onPin={pinChat}

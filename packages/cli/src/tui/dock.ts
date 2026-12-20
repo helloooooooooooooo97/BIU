@@ -309,7 +309,7 @@ export class TerminalDock {
     }
     this.ingest(chunk.replace(/\r\n/g, '\n'))
     if (this.active) this.redraw()
-    else this.write(chunk) // suspended: a picker owns the viewport; the transcript is repainted on resume
+    // When suspended (!this.active), a picker owns the viewport; ingest() already buffered the output for repaint on resume().
   }
 
   /** Write complete lines. A pending partial stream line is committed first so lines never glue onto it. */
