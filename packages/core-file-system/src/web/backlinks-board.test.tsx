@@ -207,6 +207,7 @@ describe('RecordMentionsTable & RecordRelationsTable', () => {
 
     await waitFor(() => {
       assert.ok(view.container.querySelector('.fsdb-page.is-sheet[data-list-ready="1"]'))
+      assert.equal(view.container.querySelector('.tasks-viewdd-name')?.textContent, '默认视图')
       const table = view.container.querySelector('.tasks-table')
       assert.ok(table)
       assert.ok(table.textContent?.includes('提及内容'))
@@ -264,6 +265,7 @@ describe('RecordMentionsTable & RecordRelationsTable', () => {
 
     await waitFor(() => {
       assert.ok(view.container.querySelector('.fsdb-page.is-sheet[data-list-ready="1"]'))
+      assert.equal(view.container.querySelector('.tasks-viewdd-name')?.textContent, '默认视图')
       const table = view.container.querySelector('.tasks-table')
       assert.ok(table)
       assert.ok(table.textContent?.includes('页面'))

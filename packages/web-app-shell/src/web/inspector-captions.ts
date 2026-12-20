@@ -1,5 +1,6 @@
 import { emitAppEvent, onAppEvent, type InspectorCaptionStatusDot } from '@biu/web-client/app-events'
 import { createExternalStore } from '@biu/web-client/external-store'
+import './recent-visits.ts'
 
 export type { InspectorCaptionStatusDot }
 

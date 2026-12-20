@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { registerHomeWidget, unregisterHomeWidget } from './home-widgets.ts'
+import { clearRecentVisits, resetRecentVisitsCache } from './recent-visits.ts'
 import { WorkbenchDirectoryView, WorkbenchHome, extractCreatedId } from './workbench-home.tsx'
 import type { WorkbenchTabMeta } from './workbench-stage-pane.tsx'
 import { inspectorCollectionMeta } from './inspector-panels.ts'
@@ -47,12 +48,14 @@ const SAMPLE_CATALOG_ITEMS = SAMPLE_OFFERS.map((item) => {
 
 beforeEach(() => {
   window.localStorage.clear()
+  resetRecentVisitsCache()
   HTMLElement.prototype.scrollIntoView = () => {}
 })
 
 afterEach(() => {
   cleanup()
   window.localStorage.clear()
+  resetRecentVisitsCache()
   vi.restoreAllMocks()
 })
 
@@ -618,8 +621,8 @@ test('left rail + button opens floating popover to add pages and collections to 
   expect(view.queryByTestId('workbench-home-rail')).toBeNull()
   expect(view.queryByTestId('workbench-home-rail-add')).toBeNull()
 
-  // Recent section is titled 最近改动 and lets users star/unstar cards directly
-  expect(view.getByTestId('workbench-home-recent').textContent).toContain('最近改动')
+  // Recent section is titled 最近更新 and lets users star/unstar cards directly
+  expect(view.getByTestId('workbench-home-recent').textContent).toContain('最近更新')
   const starBtn = view.getByTestId('workbench-home-recent-star-page-p-add-1')
   expect(starBtn.getAttribute('aria-pressed')).toBe('false')
   fireEvent.click(starBtn)
@@ -696,5 +699,90 @@ test('typing in search and switching Activity widget tabs do not re-render unrel
   } finally {
     dispose()
     unregisterHomeWidget('plugin:inp-probe')
+  }
+})
+
+test('focusing Home global search shows locally cached recently visited pages and opens or clears them', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }),
+  )
+
+  const revealed: Array<Record<string, unknown>> = []
+  const onReveal = (event: Event) => {
+    revealed.push((event as CustomEvent).detail as Record<string, unknown>)
+  }
+  window.addEventListener('biu:inspector-reveal', onReveal)
+
+  try {
+    // Simulate visiting two pages via biu:inspector-caption -> cached in localStorage
+    emitAppEvent('biu:inspector-caption', {
+      id: 'database:/pages',
+      label: '架构方案设计',
+      kind: 'record',
+      emoji: '📐',
+      active: true,
+      collection: '/pages',
+      recordId: 'p-arch-1',
+      collectionLabel: '页面',
+      path: '/pages/record/p-arch-1',
+    })
+    emitAppEvent('biu:inspector-caption', {
+      id: 'database:/tags',
+      label: '新媒体运营',
+      kind: 'record',
+      emoji: '📣',
+      active: true,
+      collection: '/tags',
+      recordId: 'tag-19',
+      collectionLabel: '标签',
+      path: '/tags/record/tag-19',
+    })
+
+    const storedRaw = window.localStorage.getItem('biu:recent-visits:default')
+    expect(storedRaw).toBeTruthy()
+    expect(storedRaw).toContain('架构方案设计')
+    expect(storedRaw).toContain('新媒体运营')
+
+    const view = render(
+      <WorkbenchHome
+        leafId="leaf-1"
+        homeOffers={SAMPLE_OFFERS}
+        homeCatalogItems={SAMPLE_CATALOG_ITEMS}
+        sessions={[]}
+        onPickOffer={() => {}}
+      />,
+    )
+
+    const input = view.getByTestId('workbench-home-search-input') as HTMLInputElement
+    expect(view.queryByTestId('workbench-home-results')).toBeNull()
+
+    // Focusing input pops up 最近访问 dropdown with most recent visit first
+    fireEvent.focus(input)
+    const recentBox = view.getByTestId('workbench-home-recent-visits')
+    expect(recentBox.textContent).toContain('最近访问')
+    expect(recentBox.textContent).toContain('新媒体运营')
+    expect(recentBox.textContent).toContain('架构方案设计')
+
+    // ArrowDown -> Enter opens second item (架构方案设计)
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(revealed.at(-1)).toEqual({ collection: '/pages', recordId: 'p-arch-1', unique: true })
+    expect(view.queryByTestId('workbench-home-results')).toBeNull()
+
+    // Refocusing shows updated order and Clear wipes localStorage
+    fireEvent.focus(input)
+    fireEvent.click(view.getByTestId('workbench-home-recent-visits-clear'))
+    expect(window.localStorage.getItem('biu:recent-visits:default')).toBeNull()
+    expect(view.getByTestId('workbench-home-recent-visits').textContent).toContain('暂无最近访问的页面')
+
+    // Escape dismisses the empty-query dropdown
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(view.queryByTestId('workbench-home-results')).toBeNull()
+  } finally {
+    clearRecentVisits()
+    window.removeEventListener('biu:inspector-reveal', onReveal)
   }
 })

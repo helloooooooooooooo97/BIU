@@ -116,11 +116,11 @@ function buildTagFieldsSchema(t: TranslateFn): CollectionSchema {
   }
 }
 
-function buildDefaultTagFieldViews(title: string, t: TranslateFn = fsT): SavedView[] {
+function buildDefaultTagFieldViews(t: TranslateFn = fsT): SavedView[] {
   return [
     {
       id: 'live',
-      name: title || t('tag.fields.view.liveFallback'),
+      name: t('view.defaultName'),
       mode: 'table',
       sortField: 'sortOrder',
       sortDir: 'asc',
@@ -445,7 +445,7 @@ export function TagFieldsTable({
     anchorEl: HTMLElement | null
   } | null>(null)
   const [viewState, setViewState] = useState<{ views: SavedView[]; activeViewId: string }>(() => ({
-    views: buildDefaultTagFieldViews(tagTitle || t('tag.fields.view.liveFallback'), t),
+    views: buildDefaultTagFieldViews(t),
     activeViewId: 'live',
   }))
   const panelRef = useRef<HTMLDivElement>(null)
@@ -464,10 +464,10 @@ export function TagFieldsTable({
     setEditingView(null)
     setTypeNotice('')
     setViewState({
-      views: buildDefaultTagFieldViews(tagTitle || t('tag.fields.view.liveFallback'), t),
+      views: buildDefaultTagFieldViews(t),
       activeViewId: 'live',
     })
-  }, [t, tagId, tagTitle])
+  }, [t, tagId])
 
   useEffect(() => {
     if (!focusFieldKey) return
@@ -875,7 +875,7 @@ export function TagFieldsTable({
         embed
         sheet
         collectionPath={`${TAGS_COLLECTION_PATH}/${tagId}/fields`}
-        title={tagTitle || tag?.label || t('tag.fields.view.liveFallback')}
+        title={t('view.defaultName')}
         blurb=""
         chrome={chrome}
         staticSource={staticSource}

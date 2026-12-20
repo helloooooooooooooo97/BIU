@@ -81,11 +81,11 @@ function buildTagMentionsSchema(
   }
 }
 
-function buildDefaultTagMentionsViews(title: string, t: TranslateFn = fsT): SavedView[] {
+function buildDefaultTagMentionsViews(t: TranslateFn = fsT): SavedView[] {
   return [
     {
       id: 'by-page',
-      name: title || t('tag.collect.tabMentions'),
+      name: t('view.defaultName'),
       mode: 'table',
       sortField: 'updatedAt',
       sortDir: 'desc',
@@ -136,14 +136,14 @@ export function TagMentionsTable({
 }) {
   const t = useT(FS_NAMESPACE)
   const [viewState, setViewState] = useState<{ views: SavedView[]; activeViewId: string }>(() => {
-    const defaults = buildDefaultTagMentionsViews(tagTitle, t)
+    const defaults = buildDefaultTagMentionsViews(t)
     return { views: defaults, activeViewId: defaults[0]!.id }
   })
 
   useEffect(() => {
-    const defaults = buildDefaultTagMentionsViews(tagTitle, t)
+    const defaults = buildDefaultTagMentionsViews(t)
     setViewState({ views: defaults, activeViewId: defaults[0]!.id })
-  }, [tagId, tagTitle, t])
+  }, [tagId, t])
 
   const staticSource = useMemo<StaticCollectionSource>(() => {
     const schema = buildTagMentionsSchema(items, t)
@@ -188,7 +188,7 @@ export function TagMentionsTable({
         sheet
         openOnRowClick
         collectionPath={`${TAGS_COLLECTION_PATH}/${tagId}/mentions`}
-        title={tagTitle || t('tag.collect.tabMentions')}
+        title={t('view.defaultName')}
         blurb=""
         chrome={chrome}
         staticSource={staticSource}

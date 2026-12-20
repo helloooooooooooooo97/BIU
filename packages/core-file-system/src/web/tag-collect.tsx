@@ -86,8 +86,8 @@ export function TagFieldsPanel({ record }: FsDetailTabProps) {
 }
 
 export function TagCollectPanel({ record, openRecord }: FsDetailTabProps) {
+  const t = useT(FS_NAMESPACE)
   const tagId = String(record.id ?? '').trim()
-  const tagTitle = String(record.title ?? tagId)
   const lockedFilters = useMemo(() => ({ tag: tagId }), [tagId])
   const [tables, setTables] = useState<CollectionInfo[]>(() => filterCollectTables(peekRootCollections() ?? []))
 
@@ -115,7 +115,7 @@ export function TagCollectPanel({ record, openRecord }: FsDetailTabProps) {
       sheet
       chrome={collectChrome}
       collectionPath={DATA_COLLECTION_PATH}
-      title={tagTitle}
+      title={t('view.defaultName')}
       blurb=""
       tables={tables}
       lockedFilters={lockedFilters}
@@ -309,7 +309,7 @@ export function TagCollectBoard({
             sheet
             chrome={collectChrome}
             collectionPath={DATA_COLLECTION_PATH}
-            title={tagTitle}
+            title={t('view.defaultName')}
             blurb=""
             tables={tables}
             lockedFilters={lockedFilters}

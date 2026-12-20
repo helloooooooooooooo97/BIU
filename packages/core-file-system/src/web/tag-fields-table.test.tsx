@@ -182,6 +182,7 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
     // Reuses CollectionBrowser (.fsdb-page.is-sheet) and renders standard table headers
     await waitFor(() => {
       assert.ok(view.container.querySelector('.fsdb-page.is-sheet[data-list-ready="1"]'))
+      assert.equal(view.container.querySelector('.tasks-viewdd-name')?.textContent, '默认视图')
       const table = view.container.querySelector('.tasks-table')
       assert.ok(table)
       for (const heading of ['字段', '动作', '类型', '描述', '选项', '视图', 'Key']) {
@@ -614,6 +615,7 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
 
     await waitFor(() => {
       assert.ok(view.container.querySelector('.fsdb-page.is-sheet[data-list-ready="1"]'))
+      assert.equal(view.container.querySelector('.tasks-viewdd-name')?.textContent, '默认视图')
       const table = view.container.querySelector('.tasks-table')
       assert.ok(table)
       assert.ok(table.textContent?.includes('提及内容'))
