@@ -1064,3 +1064,57 @@ test('POST /api/agents/:id/messages kind=steer steers a busy agent and falls bac
   assert.equal(idle.status, 200)
   assert.deepEqual(calls, ['steer:nudge', 'send:nudge-idle'])
 })
+
+test('GET /api/agents exposes per-agent waitingApprovals from ctx.approvals in-memory map', async () => {
+  const ctx = new Context()
+  const routes = new Map<string, RouteHandler>()
+  ctx.provide('http' as never)
+  ctx.set('http' as never, {
+    route(method: string, path: string, handler: RouteHandler) {
+      routes.set(`${method} ${path}`, handler)
+    },
+  } as never)
+  ctx.provide('agents' as never)
+  ctx.set('agents' as never, {
+    isBusy: () => false,
+    listInbox: () => [],
+  } as never)
+
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+  await ctx.plugin(tools)
+  const s1 = await ctx.sessions.create('agent-wait-1')
+  const s2 = await ctx.sessions.create('agent-idle-2')
+
+  ctx.provide('approvals' as never)
+  ctx.set('approvals' as never, {
+    pendingCountsByAgent: () => ({ [s1.id]: 2 }),
+  } as never)
+
+  const stubChat = {
+    activateAccount: async () => {},
+    resolveEffective: () => ({ defaults: {}, effective: {} }),
+  } as unknown as ChatService
+  registerChatHttpRoutes(ctx, stubChat)
+
+  let status = 0
+  let body: { sessions?: Array<{ id: string; waitingApprovals?: number }> } = {}
+  await routes.get('GET /api/agents')!({
+    params: {},
+    query: new URLSearchParams(),
+    req: { headers: {} },
+    res: { headersSent: false, statusCode: 0, headers: {}, body: null, writeHead() {}, end() {} },
+    json: async () => ({}),
+    bytes: async () => Buffer.alloc(0),
+    send: (s: number, b: unknown) => {
+      status = s
+      body = b as typeof body
+    },
+  } as never)
+
+  assert.equal(status, 200)
+  const item1 = body.sessions?.find((row) => row.id === s1.id)
+  const item2 = body.sessions?.find((row) => row.id === s2.id)
+  assert.equal(item1?.waitingApprovals, 2)
+  assert.equal(item2?.waitingApprovals, undefined)
+})

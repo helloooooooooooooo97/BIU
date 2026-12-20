@@ -3,6 +3,7 @@ import { isValidElement, useCallback, useEffect, useMemo, useRef, useState, type
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import { useT } from '@biu/public-i18n/react'
+import { type AgentActivityState } from './agent-status-ring.tsx'
 import { MASCOT_I18N_NS, ensureMascotLocales } from './locales/index.ts'
 import { SidebarMascot } from './sidebar-mascot.tsx'
 import { resolveSessionMascot } from './session-mascot.ts'
@@ -84,11 +85,13 @@ export function BrandAgentMenu({
   activeId,
   onSelect,
   busyIds,
+  agentStatuses,
 }: {
   agents: CornerAgent[]
   activeId?: string | null
   onSelect: (id: string) => void
   busyIds?: Record<string, true>
+  agentStatuses?: Record<string, AgentActivityState>
 }) {
   const t = useT(MASCOT_I18N_NS)
   const ranked = useMemo(() => rankCornerAgents(agents), [agents])
@@ -108,7 +111,15 @@ export function BrandAgentMenu({
               data-testid={`brand-agent-${item.id}`}
               onClick={() => onSelect(item.id)}
             >
-              <SidebarMascot size={24} agentId={item.id} identity={face} busy={Boolean(busyIds?.[item.id])} animate={false} title={item.title} />
+              <SidebarMascot
+                size={24}
+                agentId={item.id}
+                identity={face}
+                status={agentStatuses?.[item.id]}
+                busy={Boolean(busyIds?.[item.id])}
+                animate={false}
+                title={item.title}
+              />
               <span className="min-w-0 flex-1 truncate">{item.title}</span>
             </button>
           )
@@ -131,8 +142,10 @@ export function BrandCornerMascot({
   leading,
   menu,
   size = 36,
+  status,
   busy = false,
   busyIds,
+  agentStatuses,
   tapToDance = false,
   face,
   label,
@@ -145,8 +158,10 @@ export function BrandCornerMascot({
   leading?: ReactNode
   menu?: ReactNode | ((close: () => void) => ReactNode)
   size?: number
+  status?: AgentActivityState
   busy?: boolean
   busyIds?: Record<string, true>
+  agentStatuses?: Record<string, AgentActivityState>
   /** 聊天页点不开悬浮窗时，点击改播一段 Grok 跳舞。 */
   tapToDance?: boolean
   face?: ReactNode
@@ -174,6 +189,7 @@ export function BrandCornerMascot({
           agents={ranked}
           activeId={activeId ?? current?.id}
           busyIds={busyIds}
+          agentStatuses={agentStatuses}
           onSelect={(id) => {
             onSelect?.(id)
             closeMenu()
@@ -249,6 +265,7 @@ export function BrandCornerMascot({
               size={size}
               agentId={current.id}
               identity={identity}
+              status={status ?? agentStatuses?.[current.id]}
               busy={busy}
               animate={false}
               dancing={tapDance}

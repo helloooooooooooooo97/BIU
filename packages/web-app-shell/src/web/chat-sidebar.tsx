@@ -4,8 +4,15 @@ import { useI18n } from '@biu/public-i18n/react'
 import './locales/index.ts'
 import {
   isMascotDancing,
+  resolveMascotStatus,
   subscribeMascotDance,
+  type AgentActivityState,
 } from '@biu/public-mascot'
+import {
+  getAgentStatusesSnapshot,
+  subscribeAgentStatuses,
+  type AgentStatusSnapshot,
+} from '@biu/web-client/agent-status'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { ChatCount } from '@biu/biu-ui/chat-count'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
@@ -72,6 +79,8 @@ const WindowedSessionList = memo(function WindowedSessionList({
   expandedSessions,
   onToggleExpand,
   busyAgents,
+  agentStates,
+  agentStatusSnapshots,
   dancing,
   creatorOf,
   showTime = true,
@@ -87,6 +96,8 @@ const WindowedSessionList = memo(function WindowedSessionList({
   expandedSessions?: Record<string, boolean>
   onToggleExpand?: (id: string) => void
   busyAgents: Record<string, true>
+  agentStates?: Record<string, AgentActivityState>
+  agentStatusSnapshots?: ReadonlyMap<string, AgentStatusSnapshot>
   dancing: boolean
   creatorOf?: (item: SessionListItem) => ChatMemberInfo | null
   showTime?: boolean
@@ -175,6 +186,8 @@ const WindowedSessionList = memo(function WindowedSessionList({
               expanded={expanded}
               canExpand={canExpand}
               iconRail={iconRail}
+              status={agentStates?.[item.id]}
+              statusSummary={agentStatusSnapshots?.get(item.id)?.summary}
               busy={Boolean(busyAgents[item.id])}
               dancing={dancing}
               creator={creatorOf?.(item) ?? null}
@@ -236,6 +249,64 @@ export const ChatSidebar = memo(function ChatSidebar({
     }
     return map
   }, [busySignature])
+  const hasAgentStates = useSessionViewValue(sessionSource, (state) => state.agentStates != null)
+  const agentStatesSignature = useSessionViewValue(sessionSource, (state) => {
+    const map = state.agentStates
+    if (!map) return ''
+    return Object.entries(map)
+      .filter(([, value]) => value && value !== 'idle')
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, value]) => `${id}:${value}`)
+      .join(',')
+  })
+  const agentStatusSnapshots = useSyncExternalStore(
+    subscribeAgentStatuses,
+    getAgentStatusesSnapshot,
+    getAgentStatusesSnapshot,
+  )
+  const agentStates = useMemo<Record<string, AgentActivityState>>(() => {
+    const map: Record<string, AgentActivityState> = {}
+    if (hasAgentStates) {
+      if (!agentStatesSignature) return map
+      for (const pair of agentStatesSignature.split(',')) {
+        const idx = pair.lastIndexOf(':')
+        if (idx <= 0) continue
+        const id = pair.slice(0, idx)
+        const val = pair.slice(idx + 1) as AgentActivityState
+        if (id && val) map[id] = val
+      }
+      return map
+    }
+    for (const id of Object.keys(busyAgents)) {
+      map[id] = 'working'
+    }
+    for (const [id, snap] of agentStatusSnapshots) {
+      if (snap.state && snap.state !== 'idle') map[id] = snap.state
+    }
+    return map
+  }, [agentStatesSignature, agentStatusSnapshots, busyAgents, hasAgentStates])
+  const statusCounts = useMemo(() => {
+    let waiting = 0
+    let error = 0
+    let review = 0
+    let working = 0
+    for (const item of sessions) {
+      const st = resolveMascotStatus(agentStates[item.id], Boolean(busyAgents[item.id]))
+      if (st === 'waiting') waiting += 1
+      else if (st === 'error') error += 1
+      else if (st === 'review') review += 1
+      else if (st === 'working') working += 1
+    }
+    return { waiting, error, review, working }
+  }, [agentStates, busyAgents, sessions])
+  const attentionCount = statusCounts.waiting + statusCounts.error + statusCounts.review
+  const [statusQuickFilter, setStatusQuickFilter] = useState<'all' | 'attention' | 'working'>('all')
+  const activeQuickFilter: 'all' | 'attention' | 'working' =
+    statusQuickFilter === 'attention' && attentionCount === 0
+      ? 'all'
+      : statusQuickFilter === 'working' && statusCounts.working === 0
+        ? 'all'
+        : statusQuickFilter
   const collapsedProjects = useSidebarCollapseStore((state) => state.collapsed)
   const toggleProjectGroup = useSidebarCollapseStore((state) => state.toggle)
   const expandProjectGroup = useSidebarCollapseStore((state) => state.expand)
@@ -246,10 +317,18 @@ export const ChatSidebar = memo(function ChatSidebar({
     starred: 'all',
     showTime: true,
   })
-  const filteredSessions = useMemo(
-    () => (locale ? filterSessionsByPrefs(sessions, busyAgents, agentPrefs) : []),
-    [agentPrefs, busyAgents, locale, sessions],
-  )
+  const filteredSessions = useMemo(() => {
+    if (!locale) return []
+    const base = filterSessionsByPrefs(sessions, busyAgents, agentPrefs)
+    if (activeQuickFilter === 'all') return base
+    return base.filter((item) => {
+      const st = resolveMascotStatus(agentStates[item.id], Boolean(busyAgents[item.id]))
+      if (activeQuickFilter === 'attention') {
+        return st === 'waiting' || st === 'error' || st === 'review'
+      }
+      return st === 'working'
+    })
+  }, [activeQuickFilter, agentPrefs, agentStates, busyAgents, locale, sessions])
   const sections = useMemo(
     () => (locale ? groupSessionsForSidebar(filteredSessions, agentPrefs) : []),
     [agentPrefs, filteredSessions, locale],
@@ -383,6 +462,8 @@ export const ChatSidebar = memo(function ChatSidebar({
       expandedSessions={expandedSessions}
       onToggleExpand={popover ? undefined : toggleSessionExpand}
       busyAgents={busyAgents}
+      agentStates={agentStates}
+      agentStatusSnapshots={agentStatusSnapshots}
       dancing={dancing}
       creatorOf={creatorOf}
       showTime={agentPrefs.showTime}
@@ -417,6 +498,8 @@ export const ChatSidebar = memo(function ChatSidebar({
               rowKey="rail"
               highlightId={highlightId}
               busyAgents={busyAgents}
+              agentStates={agentStates}
+              agentStatusSnapshots={agentStatusSnapshots}
               dancing={dancing}
               onDelete={deleteChat}
               onPin={pinChat}
@@ -442,6 +525,78 @@ export const ChatSidebar = memo(function ChatSidebar({
                     >
                       <span className="min-w-0 flex-1 truncate tracking-normal">{section.label}</span>
                     </button>
+                    {section.kind === 'project' && (attentionCount > 0 || statusCounts.working > 0) ? (
+                      <span className="sidebar-agent-status-pills" data-testid="sidebar-agent-status-pills">
+                        {attentionCount > 0 ? (
+                          <button
+                            type="button"
+                            className={`sidebar-status-pill-btn${activeQuickFilter === 'attention' ? ' is-active' : ''}`}
+                            data-testid="sidebar-attention-filter"
+                            aria-pressed={activeQuickFilter === 'attention'}
+                            title={
+                              activeQuickFilter === 'attention'
+                                ? t('sidebar.filterAttentionActive')
+                                : t('sidebar.filterAttention')
+                            }
+                            aria-label={
+                              activeQuickFilter === 'attention'
+                                ? t('sidebar.filterAttentionActive')
+                                : t('sidebar.filterAttention')
+                            }
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              setStatusQuickFilter((prev) => (prev === 'attention' ? 'all' : 'attention'))
+                            }}
+                          >
+                            {statusCounts.waiting > 0 ? (
+                              <span className="sidebar-status-chip is-waiting" data-status-pill="waiting">
+                                <span className="sidebar-status-dot" aria-hidden />
+                                <span>{statusCounts.waiting}</span>
+                              </span>
+                            ) : null}
+                            {statusCounts.error > 0 ? (
+                              <span className="sidebar-status-chip is-error" data-status-pill="error">
+                                <span className="sidebar-status-dot" aria-hidden />
+                                <span>{statusCounts.error}</span>
+                              </span>
+                            ) : null}
+                            {statusCounts.review > 0 ? (
+                              <span className="sidebar-status-chip is-review" data-status-pill="review">
+                                <span className="sidebar-status-dot" aria-hidden />
+                                <span>{statusCounts.review}</span>
+                              </span>
+                            ) : null}
+                          </button>
+                        ) : null}
+                        {statusCounts.working > 0 ? (
+                          <button
+                            type="button"
+                            className={`sidebar-status-pill-btn${activeQuickFilter === 'working' ? ' is-active' : ''}`}
+                            data-testid="sidebar-working-filter"
+                            aria-pressed={activeQuickFilter === 'working'}
+                            title={
+                              activeQuickFilter === 'working'
+                                ? t('sidebar.filterWorkingActive')
+                                : t('sidebar.filterWorking')
+                            }
+                            aria-label={
+                              activeQuickFilter === 'working'
+                                ? t('sidebar.filterWorkingActive')
+                                : t('sidebar.filterWorking')
+                            }
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              setStatusQuickFilter((prev) => (prev === 'working' ? 'all' : 'working'))
+                            }}
+                          >
+                            <span className="sidebar-status-chip is-working" data-status-pill="working">
+                              <span className="sidebar-status-dot" aria-hidden />
+                              <span>{statusCounts.working}</span>
+                            </span>
+                          </button>
+                        ) : null}
+                      </span>
+                    ) : null}
                     <ChatCount count={count} />
                     {section.kind === 'project' ? (
                       <AgentSectionActions

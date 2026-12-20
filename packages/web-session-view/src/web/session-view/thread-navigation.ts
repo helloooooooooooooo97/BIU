@@ -42,6 +42,7 @@ export class SessionNavigationController {
         })
       }
       if (this.host.wantsTrajectory(route.view)) void this.host.ensureTrajectory()
+      this.host.scheduleReviewDwell?.(route.agentId)
       return
     }
     if (route.kind === 'home' || route.kind === 'workbench') {
@@ -104,12 +105,23 @@ export class SessionNavigationController {
   async leaveMissingSession(agentId: string) {
     this.host.dropCache(agentId)
     this.host.clearBusyHold()
-    const busyAgents = { ...this.host.getState().busyAgents }
+    this.host.dropAgentActivity?.(agentId)
+    const state = this.host.getState()
+    const busyAgents = { ...state.busyAgents }
     delete busyAgents[agentId]
+    const waitingAgents = { ...state.waitingAgents }
+    delete waitingAgents[agentId]
+    const errorAgents = { ...state.errorAgents }
+    delete errorAgents[agentId]
+    const reviewAgents = { ...state.reviewAgents }
+    delete reviewAgents[agentId]
     this.host.replace({
       error: undefined,
       agentId: null,
       busyAgents,
+      waitingAgents,
+      errorAgents,
+      reviewAgents,
       pending: false,
       agentStatus: 'idle',
       ...emptyThreadResetPatch(),

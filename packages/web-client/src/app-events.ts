@@ -40,6 +40,8 @@ export type WorkbenchTabEventDetail =
       [key: string]: unknown
     }
 
+import type { AgentActivityState, AgentStatusMascot } from './agent-status.ts'
+
 export type InspectorCaptionStatusDot = 'connected' | 'connecting' | 'reconnecting' | 'exited' | 'error'
 
 export interface InspectorCaptionEventDetail {
@@ -47,6 +49,14 @@ export interface InspectorCaptionEventDetail {
   label?: string
   statusDot?: InspectorCaptionStatusDot
   subtitle?: string
+  /** 绑定代理 ID；存在时标签名称与 5 态圆环与该代理完全同步一致。 */
+  agentId?: string
+  /** 代理 5 态状态（与侧栏轨道圆环完全一致）。 */
+  agentStatus?: AgentActivityState
+  /** 绑定代理的头像标识（用于标签栏与侧栏一致地展示外环 + 头像）。 */
+  agentMascot?: AgentStatusMascot
+  /** 状态摘要 tooltip（如「待确认」「运行中」「刚完成」）。 */
+  statusSummary?: string
   [key: string]: unknown
 }
 
@@ -108,6 +118,7 @@ export interface BiuEventMap {
   'biu:open-agent': { agentId: string; keepUrl?: boolean }
   'biu:open-channel': { channelId: string; keepUrl?: boolean }
   'biu:agent-missing': { agentId: string }
+  'biu:agent-reviewed': { agentId: string }
   'biu:expand-chat': undefined
   'biu:overlay-closed': undefined
   'biu:composer-focus': Record<string, unknown> | undefined

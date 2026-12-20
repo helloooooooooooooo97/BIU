@@ -2,6 +2,7 @@ import { createExternalStore } from '@biu/web-client/external-store'
 import { readStorageJson, writeStorageJson } from '@biu/web-client/client-storage'
 import { apiJson } from '@biu/web-client/api-client'
 import { emitAppEvent } from '@biu/web-client/app-events'
+import type { AgentActivityState, AgentStatusMascot } from '@biu/web-client/agent-status'
 import { clearTerminalTakeoverByPane, setTerminalTakeover } from '@biu/web-client/terminal-takeover'
 import {
   extractTerminalSessionId,
@@ -149,20 +150,38 @@ export function publishTerminalTakeoverForPane(paneId: string): void {
 
 export type TerminalCaptionStatusDot = 'connected' | 'connecting' | 'reconnecting' | 'exited' | 'error'
 
+export interface TerminalCaptionAgentBinding {
+  agentId: string
+  status: AgentActivityState
+  mascot?: AgentStatusMascot
+  summary?: string
+}
+
 export function reportTerminalCaption(
   paneId: string,
   title: string,
   cliId?: string,
   statusDot?: TerminalCaptionStatusDot,
   cwd?: string,
+  agentBinding?: TerminalCaptionAgentBinding,
 ): void {
   const launcher = findTerminalCliLauncher(cliId)
   const trimmedCwd = typeof cwd === 'string' ? cwd.trim() : ''
+  const boundAgentId = agentBinding?.agentId?.trim() || ''
   emitAppEvent('biu:inspector-caption', {
     id: paneId,
     label: title,
     icon: launcher ? launcher.iconKey : 'terminal',
-    ...(statusDot ? { statusDot } : {}),
+    ...(boundAgentId
+      ? {
+          agentId: boundAgentId,
+          agentStatus: agentBinding!.status,
+          ...(agentBinding!.mascot ? { agentMascot: agentBinding!.mascot } : {}),
+          ...(agentBinding!.summary ? { statusSummary: agentBinding!.summary } : {}),
+        }
+      : statusDot
+        ? { statusDot }
+        : {}),
     ...(trimmedCwd ? { subtitle: trimmedCwd } : {}),
   })
 }

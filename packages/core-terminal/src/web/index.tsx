@@ -3,6 +3,7 @@ import type { Context } from 'cordis'
 import { CommandLineIcon } from '@heroicons/react/16/solid'
 import { disposeSlot, type SlotProps } from '@biu/web-slots'
 import { emitAppEvent, onAppEvent, type OpenTerminalTabEventDetail } from '@biu/web-client/app-events'
+import { getAgentStatus } from '@biu/web-client/agent-status'
 import {
   clearTerminalTakeoverByAgent,
   clearTerminalTakeoverByPane,
@@ -50,23 +51,41 @@ export function openTerminalWorkbenchTab(detail?: OpenTerminalTabEventDetail): s
   const mode = detail?.mode ?? (detail?.cliId ? 'interactive' : 'shell')
   const launcher = findTerminalCliLauncher(detail?.cliId)
   const command = resolveTerminalLaunchCommand(detail?.cliId, mode, detail?.initialCommand)
+  const boundAgentId = mode === 'interactive' ? detail?.agentId?.trim() || undefined : undefined
+  const agentSnap = boundAgentId ? getAgentStatus(boundAgentId) : null
   const fallbackTitle =
+    agentSnap?.title?.trim() ||
     detail?.title?.trim() ||
     (launcher
       ? mode === 'install'
         ? tTerminal('cli.installTitle', { label: launcher.label })
         : launcher.label
       : tTerminal('title'))
+  const cwd = detail?.cwd?.trim() || undefined
 
   upsertTerminalPaneMeta(paneId, {
     title: fallbackTitle,
-    titleLocked: Boolean(detail?.title?.trim() || launcher),
+    titleLocked: Boolean(boundAgentId || detail?.title?.trim() || launcher),
     cliId: launcher?.id,
-    cwd: detail?.cwd?.trim() || undefined,
-    agentId: mode === 'interactive' ? detail?.agentId?.trim() || undefined : undefined,
+    cwd,
+    agentId: boundAgentId,
     pendingCommand: command,
   })
-  reportTerminalCaption(paneId, fallbackTitle, launcher?.id)
+  reportTerminalCaption(
+    paneId,
+    fallbackTitle,
+    launcher?.id,
+    undefined,
+    cwd,
+    boundAgentId
+      ? {
+          agentId: boundAgentId,
+          status: agentSnap?.state ?? 'idle',
+          mascot: agentSnap?.mascot,
+          summary: agentSnap?.summary,
+        }
+      : undefined,
+  )
   // Lock the Web composer immediately (before the WS connects) for external CLI takeovers.
   publishTerminalTakeoverForPane(paneId)
 

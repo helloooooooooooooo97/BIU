@@ -90,7 +90,7 @@ test('BrandCornerMascot tapToDance aligns timeout to 1400ms CSS duration and cle
   assert.equal(btn.getAttribute('aria-label'), '跳舞')
 })
 
-test('mascot busy status dot is never clipped by paint containment or svg stacking context', () => {
+test('mascot status ring is never clipped by paint containment or svg stacking context', () => {
   const sidebarCss = readFileSync(resolve(import.meta.dirname, '../../../../web/sidebar.css'), 'utf8').replace(
     /\/\*[\s\S]*?\*\//g,
     '',
@@ -100,15 +100,18 @@ test('mascot busy status dot is never clipped by paint containment or svg stacki
   assert.match(mascotBlock, /overflow:\s*visible;/)
   assert.doesNotMatch(mascotBlock, /contain:[^;]*\bpaint\b/)
 
-  const statusBlock = sidebarCss.match(/\.sidebar-mascot-status\s*\{[^}]*\}/)?.[0] ?? ''
-  assert.ok(statusBlock, 'expected .sidebar-mascot-status rule')
-  assert.match(statusBlock, /z-index:\s*1;/)
-  assert.match(statusBlock, /box-sizing:\s*border-box;/)
-  assert.doesNotMatch(statusBlock, /box-shadow:/)
-  assert.doesNotMatch(statusBlock, /border:/)
+  const ringCss = readFileSync(resolve(import.meta.dirname, './agent-status-ring.css'), 'utf8')
+  const ringBlock = ringCss.match(/\.sidebar-mascot-status\.agent-status-ring\s*\{[^}]*\}/)?.[0] ?? ''
+  assert.ok(ringBlock, 'expected .sidebar-mascot-status.agent-status-ring rule')
+  assert.match(ringBlock, /inset:\s*-3px;/)
+  assert.match(ringBlock, /z-index:\s*1;/)
+  assert.match(ringBlock, /overflow:\s*visible;/)
+  assert.match(ringBlock, /pointer-events:\s*none;/)
+  assert.match(ringBlock, /background:\s*transparent;/)
 
   const cornerCss = readFileSync(resolve(import.meta.dirname, './brand-corner.css'), 'utf8')
   assert.match(cornerCss, /\.brand-corner-mascot-btn\s*\{[^}]*overflow:\s*visible;/s)
+  assert.doesNotMatch(cornerCss, /\.brand-corner-mascot-btn\s+\.sidebar-mascot-status\s*\{/)
 
   const fsdbCss = readFileSync(resolve(import.meta.dirname, '../../../core-file-system/src/web/fsdb.css'), 'utf8')
   assert.match(fsdbCss, /\.fsdb-record-mark:has\(\.sidebar-mascot\)\{overflow:visible\}/)

@@ -5,6 +5,11 @@ import { useEffect } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { emitAppEvent, onAppEvent, type InspectorCaptionEventDetail } from '@biu/web-client/app-events'
+import {
+  clearAgentStatusesForTests,
+  setAgentStatuses,
+  type AgentActivityState,
+} from '@biu/web-client/agent-status'
 import type { TerminalCanvasProps } from './terminal-canvas.tsx'
 import { TerminalToolbar } from './terminal-toolbar.tsx'
 import type { Context } from 'cordis'
@@ -66,8 +71,10 @@ vi.mock('./terminal-canvas.tsx', () => ({
 import { TerminalWorkbenchPane } from './terminal-pane.tsx'
 
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
   resetTerminalTakeovers()
+  clearAgentStatusesForTests()
   mockApiJson.mockClear()
   localStorage.clear()
   mockSendInputs.clear()
@@ -533,5 +540,300 @@ describe('core-terminal web UI', () => {
     expect(css).toMatch(
       /@container\s+inspector-pane\s*\(max-width:\s*960px\)\s*\{\s*\.biu-terminal-stage\s*\{[^}]*padding-left:\s*clamp\(24px,\s*calc\(\(100cqi\s*-\s*640px\)\s*\/\s*2\),\s*var\(--biu-pad-page,\s*80px\)\)[^}]*padding-right:\s*clamp\(24px,\s*calc\(\(100cqi\s*-\s*640px\)\s*\/\s*2\),\s*var\(--biu-pad-page,\s*80px\)\)/s,
     )
+  })
+
+  test('bound CLI terminal title stays strictly synced with AgentStatusSnapshot.title and ignores OSC titles', () => {
+    const mascot = { shape: 'circle', color: '#4ade80', eye: 1 }
+    setAgentStatuses({
+      'ag-bind-1': {
+        state: 'idle',
+        title: '代码审查助手',
+        mascot,
+      },
+    })
+
+    const captions: Array<InspectorCaptionEventDetail | undefined> = []
+    const offCaption = onAppEvent('biu:inspector-caption', (detail) => {
+      if (detail?.id) captions.push(detail)
+    })
+
+    const paneId = openTerminalWorkbenchTab({
+      cliId: 'claude-code',
+      mode: 'interactive',
+      agentId: 'ag-bind-1',
+      title: 'Stale Title',
+      cwd: '/Users/dev/repo',
+    })
+    const sessionId = getTerminalPaneMeta(paneId)!.sessionId
+
+    // Opening a bound tab immediately uses the agent's canonical name and binding metadata
+    expect(getTerminalPaneMeta(paneId)?.title).toBe('代码审查助手')
+    expect(getTerminalPaneMeta(paneId)?.titleLocked).toBe(true)
+    expect(captions.at(-1)).toMatchObject({
+      id: paneId,
+      label: '代码审查助手',
+      agentId: 'ag-bind-1',
+      agentStatus: 'idle',
+      agentMascot: mascot,
+    })
+    expect('statusDot' in (captions.at(-1) ?? {})).toBe(false)
+
+    render(<TerminalWorkbenchPane paneId={paneId} active={true} />)
+    act(() => {
+      mockStateHandlers.get(sessionId)?.('connected')
+    })
+    // Initial title already matched; no redundant PATCH should be sent
+    expect(mockApiJson).not.toHaveBeenCalled()
+
+    // OSC remote title from shell/CLI must be ignored when bound to an agent
+    act(() => {
+      mockCanvasProps.get(sessionId)?.onRemoteTitle('zsh — ~/tmp')
+    })
+    expect(getTerminalPaneMeta(paneId)?.title).toBe('代码审查助手')
+    expect(captions.at(-1)?.label).toBe('代码审查助手')
+
+    // Live rename on the bound Agent immediately updates tab caption, pane meta, takeover, and sends one PATCH
+    act(() => {
+      setAgentStatuses({
+        'ag-bind-1': {
+          state: 'working',
+          title: '性能优化专家',
+          mascot,
+        },
+      })
+    })
+    expect(getTerminalPaneMeta(paneId)?.title).toBe('性能优化专家')
+    expect(getTerminalTakeoverForAgent('ag-bind-1')?.title).toBe('性能优化专家')
+    expect(captions.at(-1)).toMatchObject({
+      id: paneId,
+      label: '性能优化专家',
+      agentId: 'ag-bind-1',
+      agentStatus: 'working',
+    })
+    expect(mockApiJson).toHaveBeenCalledTimes(1)
+    expect(mockApiJson).toHaveBeenCalledWith(
+      `/api/terminal/sessions/${sessionId}`,
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ title: '性能优化专家', titleLocked: true }),
+      }),
+    )
+
+    // Subsequent status-only updates with the same title must NOT spam PATCH requests
+    act(() => {
+      setAgentStatuses({
+        'ag-bind-1': {
+          state: 'review',
+          title: '性能优化专家',
+          mascot,
+          summary: '刚完成',
+        },
+      })
+    })
+    expect(mockApiJson).toHaveBeenCalledTimes(1)
+
+    removeTerminalPaneMeta(paneId)
+    offCaption()
+  })
+
+  test('bound CLI terminal syncs all 5 agent states + non-zero exit error, includes mascot/summary, and omits statusDot', () => {
+    const mascot = { shape: 'squircle', color: '#60a5fa', eye: 2 }
+    const paneId = 'terminal::bound-states'
+    upsertTerminalPaneMeta(paneId, {
+      title: 'Agent Five',
+      titleLocked: true,
+      cliId: 'agy',
+      agentId: 'ag-states',
+      cwd: '/Users/dev/app',
+    })
+
+    const captions: Array<InspectorCaptionEventDetail | undefined> = []
+    const offCaption = onAppEvent('biu:inspector-caption', (detail) => {
+      if (detail?.id === paneId) captions.push(detail)
+    })
+
+    render(<TerminalWorkbenchPane paneId={paneId} active={true} />)
+    act(() => {
+      mockStateHandlers.get('bound-states')?.('connected')
+    })
+
+    const states: Array<{ state: AgentActivityState; summary?: string }> = [
+      { state: 'idle' },
+      { state: 'working', summary: '运行中' },
+      { state: 'waiting', summary: '待确认' },
+      { state: 'review', summary: '刚完成' },
+      { state: 'error', summary: '出错了' },
+    ]
+
+    for (const item of states) {
+      act(() => {
+        setAgentStatuses({
+          'ag-states': {
+            state: item.state,
+            title: 'Agent Five',
+            mascot,
+            summary: item.summary,
+          },
+        })
+      })
+      const latest = captions.at(-1)
+      expect(latest).toMatchObject({
+        id: paneId,
+        label: 'Agent Five',
+        icon: 'acp:agy',
+        agentId: 'ag-states',
+        agentStatus: item.state,
+        agentMascot: mascot,
+        subtitle: '/Users/dev/app',
+      })
+      if (item.summary) {
+        expect(latest?.statusSummary).toBe(item.summary)
+      }
+      expect('statusDot' in (latest ?? {})).toBe(false)
+    }
+
+    // Zero exit code preserves agent state
+    act(() => {
+      setAgentStatuses({
+        'ag-states': {
+          state: 'review',
+          title: 'Agent Five',
+          mascot,
+        },
+      })
+    })
+    act(() => {
+      mockStateHandlers.get('bound-states')?.('exited', 0)
+    })
+    expect(captions.at(-1)?.agentStatus).toBe('review')
+    expect('statusDot' in (captions.at(-1) ?? {})).toBe(false)
+
+    // Non-zero exit code overrides boundAgentStatus to 'error'
+    act(() => {
+      mockStateHandlers.get('bound-states')?.('exited', 137)
+    })
+    expect(captions.at(-1)?.agentStatus).toBe('error')
+    expect('statusDot' in (captions.at(-1) ?? {})).toBe(false)
+
+    // Connection error also overrides boundAgentStatus to 'error'
+    act(() => {
+      mockStateHandlers.get('bound-states')?.('connected')
+    })
+    expect(captions.at(-1)?.agentStatus).toBe('review')
+    act(() => {
+      mockStateHandlers.get('bound-states')?.('error')
+    })
+    expect(captions.at(-1)?.agentStatus).toBe('error')
+    expect('statusDot' in (captions.at(-1) ?? {})).toBe(false)
+
+    removeTerminalPaneMeta(paneId)
+    offCaption()
+  })
+
+  test('focusing an active bound terminal tab in review/error state emits biu:agent-reviewed after 500ms dwell', () => {
+    vi.useFakeTimers()
+    const paneId = 'terminal::review-dwell'
+    upsertTerminalPaneMeta(paneId, {
+      title: 'Review Agent',
+      titleLocked: true,
+      cliId: 'claude-code',
+      agentId: 'ag-review',
+    })
+    setAgentStatuses({
+      'ag-review': {
+        state: 'review',
+        title: 'Review Agent',
+      },
+    })
+
+    const reviewed: Array<{ agentId: string }> = []
+    const offReviewed = onAppEvent('biu:agent-reviewed', (detail) => {
+      if (detail) reviewed.push(detail)
+    })
+
+    // Inactive tab must not emit biu:agent-reviewed even after 1s
+    const { rerender } = render(<TerminalWorkbenchPane paneId={paneId} active={false} />)
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(reviewed).toEqual([])
+
+    // Activating tab starts the 500ms dwell timer; leaving before 500ms cancels it
+    rerender(<TerminalWorkbenchPane paneId={paneId} active={true} />)
+    act(() => {
+      vi.advanceTimersByTime(499)
+    })
+    expect(reviewed).toEqual([])
+    rerender(<TerminalWorkbenchPane paneId={paneId} active={false} />)
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(reviewed).toEqual([])
+
+    // Staying active for 500ms emits biu:agent-reviewed for review state
+    rerender(<TerminalWorkbenchPane paneId={paneId} active={true} />)
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(reviewed).toEqual([{ agentId: 'ag-review' }])
+
+    // Also works for error state
+    act(() => {
+      setAgentStatuses({
+        'ag-review': {
+          state: 'error',
+          title: 'Review Agent',
+        },
+      })
+    })
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(reviewed).toEqual([{ agentId: 'ag-review' }, { agentId: 'ag-review' }])
+
+    removeTerminalPaneMeta(paneId)
+    offReviewed()
+  })
+
+  test('plain unbound shell tab still emits statusDot and accepts OSC remote title updates', () => {
+    const paneId = 'terminal::unbound-shell'
+    upsertTerminalPaneMeta(paneId, {
+      title: '终端',
+      titleLocked: false,
+      cwd: '/Users/dev/plain',
+    })
+
+    const captions: Array<InspectorCaptionEventDetail | undefined> = []
+    const offCaption = onAppEvent('biu:inspector-caption', (detail) => {
+      if (detail?.id === paneId) captions.push(detail)
+    })
+
+    render(<TerminalWorkbenchPane paneId={paneId} active={true} />)
+    act(() => {
+      mockStateHandlers.get('unbound-shell')?.('connected')
+    })
+    expect(captions.at(-1)).toMatchObject({
+      id: paneId,
+      label: '终端',
+      icon: 'terminal',
+      statusDot: 'connected',
+      subtitle: '/Users/dev/plain',
+    })
+    expect('agentId' in (captions.at(-1) ?? {})).toBe(false)
+    expect('agentStatus' in (captions.at(-1) ?? {})).toBe(false)
+
+    // Unbound, unlocked shell tab allows OSC remote title updates
+    act(() => {
+      mockCanvasProps.get('unbound-shell')?.onRemoteTitle('vim README.md')
+    })
+    expect(getTerminalPaneMeta(paneId)?.title).toBe('vim README.md')
+    expect(captions.at(-1)).toMatchObject({
+      id: paneId,
+      label: 'vim README.md',
+      statusDot: 'connected',
+    })
+
+    removeTerminalPaneMeta(paneId)
+    offCaption()
   })
 })

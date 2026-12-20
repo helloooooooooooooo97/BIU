@@ -2,7 +2,8 @@ import { afterEach, beforeEach, test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import type { SessionListItem, SessionViewService } from '@biu/web-session-view'
+import type { AgentActivityState, SessionListItem, SessionViewService } from '@biu/web-session-view'
+import { clearAgentStatusesForTests, setAgentStatuses } from '@biu/web-client/agent-status'
 import { ChatSidebar, resolveSidebarGroupProjectPath } from './chat-sidebar.tsx'
 
 function makeSessions(count: number): SessionListItem[] {
@@ -51,6 +52,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  clearAgentStatusesForTests()
   vi.unstubAllGlobals()
 })
 
@@ -214,4 +216,136 @@ test('agents sidebar defaults to ungrouped, renders plus button, and hides empty
   } finally {
     window.localStorage.removeItem('biu.sidebar.agents.view')
   }
+})
+
+test('ChatSidebar renders 5-state orbital rings, waiting/error row hints, and clickable attention filter pills', async () => {
+  window.localStorage.removeItem('biu.sidebar.agents.view')
+  const sessions: SessionListItem[] = [
+    { id: 'ag-wait', title: '审批代理', eventCount: 1, updatedAt: Date.now() - 10_000 },
+    { id: 'ag-err', title: '异常代理', eventCount: 1, updatedAt: Date.now() - 20_000 },
+    { id: 'ag-rev', title: '待看代理', eventCount: 1, updatedAt: Date.now() - 30_000 },
+    { id: 'ag-work', title: '运行代理', eventCount: 1, updatedAt: Date.now() - 40_000 },
+    { id: 'ag-idle', title: '空闲代理', eventCount: 1, updatedAt: Date.now() - 50_000 },
+  ]
+  const agentStates: Record<string, AgentActivityState> = {
+    'ag-wait': 'waiting',
+    'ag-err': 'error',
+    'ag-rev': 'review',
+    'ag-work': 'working',
+  }
+  setAgentStatuses({
+    'ag-wait': { state: 'waiting', waitingCount: 2, summary: '2 项待确认审批' },
+    'ag-err': { state: 'error', summary: '执行超时' },
+    'ag-rev': { state: 'review', summary: '刚完成' },
+    'ag-work': { state: 'working', summary: '运行中' },
+  })
+  const state = {
+    sessions,
+    agentId: 'ag-idle',
+    busyAgents: { 'ag-work': true } as Record<string, true>,
+    agentStates,
+  }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    newSession: async () => 'x',
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+  } as unknown as SessionViewService
+
+  const view = render(
+    <MemoryRouter>
+      <ChatSidebar routeAgentId="ag-idle" useSessionView={useSessionView} sessionView={sessionView} />
+    </MemoryRouter>,
+  )
+
+  // Each agent row displays the matching orbital ring status
+  const waitRow = view.container.querySelector('[data-biu-id="ag-wait"]')!
+  const errRow = view.container.querySelector('[data-biu-id="ag-err"]')!
+  const revRow = view.container.querySelector('[data-biu-id="ag-rev"]')!
+  const workRow = view.container.querySelector('[data-biu-id="ag-work"]')!
+  const idleRow = view.container.querySelector('[data-biu-id="ag-idle"]')!
+
+  assert.ok(waitRow.querySelector('.agent-status-ring.is-waiting'))
+  assert.ok(errRow.querySelector('.agent-status-ring.is-error'))
+  assert.ok(revRow.querySelector('.agent-status-ring.is-review'))
+  assert.ok(workRow.querySelector('.agent-status-ring.is-working'))
+  assert.equal(idleRow.querySelector('.agent-status-ring'), null)
+
+  // Waiting and error rows replace the time slot with status-tinted hint + summary tooltip
+  const waitHint = waitRow.querySelector('[data-testid="sidebar-session-status-hint"]')
+  assert.ok(waitHint)
+  assert.equal(waitHint.getAttribute('data-agent-status'), 'waiting')
+  assert.equal(waitHint.getAttribute('title'), '2 项待确认审批')
+  const errHint = errRow.querySelector('[data-testid="sidebar-session-status-hint"]')
+  assert.ok(errHint)
+  assert.equal(errHint.getAttribute('data-agent-status'), 'error')
+  assert.equal(errHint.getAttribute('title'), '执行超时')
+  // Working/review/idle keep normal timestamps
+  assert.ok(workRow.querySelector('[data-testid="sidebar-session-time"]'))
+  assert.ok(revRow.querySelector('[data-testid="sidebar-session-time"]'))
+  assert.ok(idleRow.querySelector('[data-testid="sidebar-session-time"]'))
+
+  // Section header shows compact count pills for waiting, error, review, and working
+  const pills = view.getByTestId('sidebar-agent-status-pills')
+  assert.equal(pills.querySelector('[data-status-pill="waiting"]')?.textContent, '1')
+  assert.equal(pills.querySelector('[data-status-pill="error"]')?.textContent, '1')
+  assert.equal(pills.querySelector('[data-status-pill="review"]')?.textContent, '1')
+  assert.equal(pills.querySelector('[data-status-pill="working"]')?.textContent, '1')
+
+  // Clicking attention filter narrows to waiting/error/review agents
+  const attentionBtn = view.getByTestId('sidebar-attention-filter')
+  await act(async () => {
+    fireEvent.click(attentionBtn)
+  })
+  assert.equal(attentionBtn.getAttribute('aria-pressed'), 'true')
+  assert.ok(view.queryByText('审批代理'))
+  assert.ok(view.queryByText('异常代理'))
+  assert.ok(view.queryByText('待看代理'))
+  assert.equal(view.queryByText('运行代理'), null)
+  assert.equal(view.queryByText('空闲代理'), null)
+
+  // Clicking again clears the filter
+  await act(async () => {
+    fireEvent.click(attentionBtn)
+  })
+  assert.equal(attentionBtn.getAttribute('aria-pressed'), 'false')
+  assert.ok(view.queryByText('空闲代理'))
+
+  // Clicking working filter narrows to working agents only
+  const workingBtn = view.getByTestId('sidebar-working-filter')
+  await act(async () => {
+    fireEvent.click(workingBtn)
+  })
+  assert.ok(view.queryByText('运行代理'))
+  assert.equal(view.queryByText('空闲代理'), null)
+  assert.equal(view.queryByText('审批代理'), null)
+})
+
+test('ChatSidebar hides section status pills when all agents are idle', () => {
+  const sessions: SessionListItem[] = [
+    { id: 'idle-1', title: '空闲一', eventCount: 1, updatedAt: 10 },
+  ]
+  const state = {
+    sessions,
+    agentId: 'idle-1',
+    busyAgents: {} as Record<string, true>,
+    agentStates: {} as Record<string, AgentActivityState>,
+  }
+  const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
+  const sessionView = {
+    get: () => state,
+    newSession: async () => 'x',
+    load: async () => undefined,
+    deleteSession: async () => undefined,
+    setSessionPinned: async () => undefined,
+  } as unknown as SessionViewService
+
+  const view = render(
+    <MemoryRouter>
+      <ChatSidebar routeAgentId="idle-1" useSessionView={useSessionView} sessionView={sessionView} />
+    </MemoryRouter>,
+  )
+  assert.equal(view.queryByTestId('sidebar-agent-status-pills'), null)
 })

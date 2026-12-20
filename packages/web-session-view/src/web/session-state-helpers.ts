@@ -6,12 +6,14 @@ import {
   type SessionInspectorBind,
   type SessionRuntime,
 } from '@biu/types/session'
+import type { AgentActivityState } from './agent-activity-state.ts'
 import type { ChatNode, SessionEvent, TrajectoryRow } from './session-project.ts'
 
 export interface ApprovalItem {
   id: string
   name: string
   args: Record<string, unknown>
+  agentId?: string
 }
 
 export interface SessionListItem {
@@ -23,6 +25,8 @@ export interface SessionListItem {
   lastMessageAt?: number
   /** host 列表快照：该 session 的 agent 是否在跑 */
   busy?: boolean
+  /** host 列表快照：该 session 当前挂起等待审批的数量 */
+  waitingApprovals?: number
   project?: { name: string; path?: string; boundAt: number }
   mascot?: { shape: string; color: string; eye?: number }
   tag?: { tags: string[]; values?: Record<string, Record<string, unknown>> }
@@ -86,6 +90,14 @@ export interface SessionViewState {
   inbox: InboxQueueItem[]
   /** 任意 session 的 busy（含 Live 派工的 worker）；侧栏 mascot 用 */
   busyAgents: Record<string, true>
+  /** 各 agent 当前挂起等待审批的数量 */
+  waitingAgents: Record<string, number>
+  /** 各 agent 最近一次异常/中止原因 */
+  errorAgents: Record<string, string>
+  /** 后台 agent 正常完成后的未读审阅时间戳 */
+  reviewAgents: Record<string, number>
+  /** 统一派生的 5 态映射（只含非 idle 项，缺失即 idle） */
+  agentStates: Record<string, AgentActivityState>
   approvalMode: ApprovalMode
   approvals: ApprovalItem[]
   project?: { name: string; path?: string; boundAt: number }
@@ -115,6 +127,10 @@ export const EMPTY_SESSION_VIEW_STATE: SessionViewState = {
   pending: false,
   inbox: [],
   busyAgents: {},
+  waitingAgents: {},
+  errorAgents: {},
+  reviewAgents: {},
+  agentStates: {},
   approvalMode: 'auto',
   approvals: [],
   hasMoreOlder: false,
@@ -223,6 +239,7 @@ export function sessionsEqual(a: SessionListItem[], b: SessionListItem[]): boole
       left.mascot?.color !== right.mascot?.color ||
       left.mascot?.eye !== right.mascot?.eye ||
       Boolean(left.busy) !== Boolean(right.busy) ||
+      (left.waitingApprovals ?? 0) !== (right.waitingApprovals ?? 0) ||
       Boolean(left.pinned) !== Boolean(right.pinned) ||
       !tagsEqual(left.tag?.tags, right.tag?.tags) ||
       !jsonOptionalEqual(left.inspector, right.inspector) ||

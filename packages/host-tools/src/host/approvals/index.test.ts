@@ -264,3 +264,80 @@ test('requestExternal allows in auto mode and bridges hold/abort in hold mode fo
   await assert.rejects(() => abortedPromise, /cancelled/)
   assert.equal(ctx.approvals.list().length, 0)
 })
+
+test('pendingCountsByAgent and global WS broadcasts track approval lifecycle for background agents', async () => {
+  const ctx = new Context()
+  const broadcasts: Array<{ type: string; payload: unknown }> = []
+  ctx.provide('http' as never)
+  ctx.set('http' as never, {
+    route() {},
+    broadcast(type: string, payload: unknown) {
+      broadcasts.push({ type, payload })
+    },
+  } as never)
+  await ctx.plugin(tools)
+  await ctx.plugin(approvals)
+  ctx.approvals.mode = 'hold'
+  ctx.approvals.holdTimeoutMs = 60_000
+
+  const p1 = ctx.approvals.requestExternal({ name: 'bash', args: { command: 'ls' }, agentId: 'bg-agent-1' })
+  const p2 = ctx.approvals.requestExternal({ name: 'bash', args: { command: 'pwd' }, agentId: 'bg-agent-1' })
+  const ac = new AbortController()
+  const p3 = ctx.approvals.requestExternal(
+    { name: 'bash', args: { command: 'whoami' }, agentId: 'bg-agent-2' },
+    ac.signal,
+  )
+  await new Promise((resolve) => setTimeout(resolve, 15))
+
+  assert.deepEqual(ctx.approvals.pendingCountsByAgent(), { 'bg-agent-1': 2, 'bg-agent-2': 1 })
+  assert.equal(ctx.approvals.pendingCountForAgent('bg-agent-1'), 2)
+  assert.equal(ctx.approvals.pendingCountForAgent('bg-agent-2'), 1)
+  assert.equal(ctx.approvals.pendingCountForAgent('unknown'), 0)
+
+  const list = ctx.approvals.list()
+  assert.equal(list.length, 3)
+  assert.equal(list.filter((row) => row.agentId === 'bg-agent-1').length, 2)
+
+  // WS received approval + agent/approvals for both agents
+  const agentApprovalsEvents = broadcasts.filter((b) => b.type === 'agent/approvals')
+  assert.ok(
+    agentApprovalsEvents.some(
+      (e) => (e.payload as { agentId?: string; count?: number }).agentId === 'bg-agent-1' &&
+        (e.payload as { count?: number }).count === 2,
+    ),
+  )
+
+  // Decide one approval on bg-agent-1 -> count drops from 2 to 1
+  const firstBg1 = list.find((row) => row.agentId === 'bg-agent-1')!
+  ctx.approvals.decide(firstBg1.id, true)
+  assert.equal(await p1, true)
+  assert.deepEqual(ctx.approvals.pendingCountsByAgent(), { 'bg-agent-1': 1, 'bg-agent-2': 1 })
+  assert.ok(
+    broadcasts.some(
+      (b) =>
+        b.type === 'approval/resolved' &&
+        (b.payload as { id?: string; agentId?: string; count?: number }).id === firstBg1.id &&
+        (b.payload as { agentId?: string }).agentId === 'bg-agent-1' &&
+        (b.payload as { count?: number }).count === 1,
+    ),
+  )
+
+  // Abort bg-agent-2 -> count drops to 0 and broadcasts approval/resolved + agent/approvals
+  ac.abort()
+  await assert.rejects(() => p3, /cancelled/)
+  assert.deepEqual(ctx.approvals.pendingCountsByAgent(), { 'bg-agent-1': 1 })
+  assert.ok(
+    broadcasts.some(
+      (b) =>
+        b.type === 'agent/approvals' &&
+        (b.payload as { agentId?: string; count?: number }).agentId === 'bg-agent-2' &&
+        (b.payload as { count?: number }).count === 0,
+    ),
+  )
+
+  // Resolve remaining approval on bg-agent-1
+  const remaining = ctx.approvals.list()[0]!
+  ctx.approvals.decide(remaining.id, false)
+  assert.equal(await p2, false)
+  assert.deepEqual(ctx.approvals.pendingCountsByAgent(), {})
+})

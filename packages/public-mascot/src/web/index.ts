@@ -1,3 +1,4 @@
+export * from './agent-status-ring.tsx'
 export * from './mascot-dance.ts'
 export * from './mascot-palette.ts'
 export * from './sidebar-mascot.tsx'

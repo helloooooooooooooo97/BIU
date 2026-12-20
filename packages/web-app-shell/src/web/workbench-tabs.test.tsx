@@ -818,3 +818,105 @@ test('CLI brand icons in workbench tabs match standard tab icon optical size (13
   const tsx = readFileSync(resolve(import.meta.dirname, 'workbench-tab-bar.tsx'), 'utf8')
   expect(tsx).toMatch(/<AcpCliIcon\s+preset=\{itemCaption\.icon\.slice\(4\)\}\s+size=\{13\}\s*\/>/)
 })
+
+test('Workbench renders bound agent SidebarMascot + 5-state orbital ring instead of legacy statusDot', async () => {
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  ctx.slots.fill('root', () => null, {
+    children: {
+      'workbench-tabs': { kind: 'list' },
+      'inspector-panels': { kind: 'list' },
+    },
+  })
+  const slotSvc = ctx.get('slots') as SlotsService
+  slotSvc.place('workbench-tabs', (props: Record<string, unknown>) => (
+    <div data-testid="mock-terminal-pane" data-pane-id={String(props.paneId ?? '')}>Terminal</div>
+  ), {
+    key: 'terminal',
+    props: () => ({ tabId: 'terminal', tabLabel: '终端', repeatable: true, requiresSession: false }),
+  })
+
+  const { useSessionView, sessionView } = makeReactiveSessionView({
+    agentId: null,
+    inspectorReady: true,
+  })
+
+  const view = render(
+    <Workbench
+      open
+      width={960}
+      onWidthChange={() => undefined}
+      useSessionView={useSessionView as never}
+      sessionView={sessionView as never}
+      slots={slotSvc}
+      renderSlot={() => null}
+      collections={[]}
+    />,
+  )
+
+  act(() => {
+    emitAppEvent('biu:workbench-tab', { tabId: 'terminal::agent-cli' })
+  })
+  await view.findByTestId('inspector-tab-terminal::agent-cli')
+
+  act(() => {
+    emitAppEvent('biu:inspector-caption', {
+      id: 'terminal::agent-cli',
+      label: '架构师 Agent',
+      icon: 'acp:claude-code',
+      statusDot: 'connected',
+      subtitle: '/Users/dev/project',
+      agentId: 'agent-99',
+      agentStatus: 'waiting',
+      agentMascot: { shape: 'gem', color: 'mint', eye: 1 },
+      statusSummary: '等待审批',
+    })
+  })
+
+  await waitFor(() => {
+    const tab = view.getByTestId('inspector-tab-terminal::agent-cli')
+    expect(tab.getAttribute('data-agent-id')).toBe('agent-99')
+    expect(tab.getAttribute('data-agent-status')).toBe('waiting')
+    expect(tab.getAttribute('title')).toBe('架构师 Agent · 等待审批 · /Users/dev/project')
+    // Legacy statusDot and generic ACP icon are replaced by the bound agent mascot + orbital ring
+    expect(tab.querySelector('.inspector-tab-status-dot')).toBeNull()
+    expect(tab.querySelector('[data-acp-icon]')).toBeNull()
+    const mascot = tab.querySelector('.sidebar-mascot')
+    expect(mascot).not.toBeNull()
+    expect(mascot?.getAttribute('data-agent-status')).toBe('waiting')
+    const ring = mascot?.querySelector('.agent-status-ring.is-waiting')
+    expect(ring).not.toBeNull()
+  })
+
+  // Transition to review and idle updates the ring cleanly
+  act(() => {
+    emitAppEvent('biu:inspector-caption', {
+      id: 'terminal::agent-cli',
+      label: '架构师 Agent',
+      agentId: 'agent-99',
+      agentStatus: 'review',
+      agentMascot: { shape: 'gem', color: 'mint', eye: 1 },
+    })
+  })
+  await waitFor(() => {
+    const tab = view.getByTestId('inspector-tab-terminal::agent-cli')
+    expect(tab.querySelector('.agent-status-ring.is-review')).not.toBeNull()
+  })
+
+  act(() => {
+    emitAppEvent('biu:inspector-caption', {
+      id: 'terminal::agent-cli',
+      label: '架构师 Agent',
+      agentId: 'agent-99',
+      agentStatus: 'idle',
+      agentMascot: { shape: 'gem', color: 'mint', eye: 1 },
+    })
+  })
+  await waitFor(() => {
+    const tab = view.getByTestId('inspector-tab-terminal::agent-cli')
+    expect(tab.querySelector('.sidebar-mascot')).not.toBeNull()
+    expect(tab.querySelector('.agent-status-ring')).toBeNull()
+  })
+
+  emitAppEvent('biu:inspector-caption', { id: 'terminal::agent-cli', label: '' })
+})

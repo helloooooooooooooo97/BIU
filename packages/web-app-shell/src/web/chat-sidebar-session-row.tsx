@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { useI18n, useT } from '@biu/public-i18n/react'
 import { ChevronRightIcon, FolderMinusIcon, MapIcon, PlusIcon, StarIcon } from '@heroicons/react/16/solid'
 import './locales/index.ts'
-import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
+import { SidebarMascot, resolveMascotStatus, resolveSessionMascot, type AgentActivityState } from '@biu/public-mascot'
 import { localizeSessionMascotTitle } from '@biu/types/session'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
@@ -39,12 +39,14 @@ export const SessionRowMascot = memo(function SessionRowMascot({
   item,
   displayTitle,
   size = 16,
+  status,
   busy,
   dancing,
 }: {
   item: SessionListItem
   displayTitle?: string
   size?: number
+  status?: AgentActivityState
   busy: boolean
   dancing: boolean
 }) {
@@ -53,6 +55,7 @@ export const SessionRowMascot = memo(function SessionRowMascot({
       size={size}
       agentId={item.id}
       identity={resolveSessionMascot(item.id, item.mascot)}
+      status={status}
       busy={busy}
       animate={false}
       dancing={dancing}
@@ -85,6 +88,8 @@ export const SessionRow = memo(function SessionRow({
   expanded = false,
   canExpand = false,
   iconRail = false,
+  status,
+  statusSummary,
   busy,
   dancing,
   creator,
@@ -101,6 +106,8 @@ export const SessionRow = memo(function SessionRow({
   expanded?: boolean
   canExpand?: boolean
   iconRail?: boolean
+  status?: AgentActivityState
+  statusSummary?: string
   busy: boolean
   dancing: boolean
   creator?: ChatMemberInfo | null
@@ -114,23 +121,43 @@ export const SessionRow = memo(function SessionRow({
   const { t, locale } = useI18n('shell')
   const pinned = Boolean(item.pinned)
   const displayTitle = localizeSessionMascotTitle(item.title, item.mascot, locale) || item.title
+  const resolvedStatus = resolveMascotStatus(status, busy)
   const timeLabel = showTime && locale ? formatSessionTime(item.updatedAt) : ''
   const acpBadge = acpRowBadgeLabel(item)
   const label = (
     <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{displayTitle}</span>
   )
-  const timeNode = timeLabel ? (
-    <span
-      className="sidebar-session-time shrink-0 text-[11.5px] font-medium leading-none text-(--biu-color-text-subtle) tabular-nums"
-      data-testid="sidebar-session-time"
-    >
-      {timeLabel}
-    </span>
-  ) : null
+  const timeNode =
+    resolvedStatus === 'waiting' ? (
+      <span
+        className="sidebar-session-time is-status-waiting shrink-0 text-[11px] font-semibold leading-none tabular-nums"
+        data-testid="sidebar-session-status-hint"
+        data-agent-status="waiting"
+        title={statusSummary || t('sidebar.statusWaiting')}
+      >
+        {t('sidebar.statusWaiting')}
+      </span>
+    ) : resolvedStatus === 'error' ? (
+      <span
+        className="sidebar-session-time is-status-error shrink-0 text-[11px] font-semibold leading-none tabular-nums"
+        data-testid="sidebar-session-status-hint"
+        data-agent-status="error"
+        title={statusSummary || t('sidebar.statusError')}
+      >
+        {t('sidebar.statusError')}
+      </span>
+    ) : timeLabel ? (
+      <span
+        className="sidebar-session-time shrink-0 text-[11.5px] font-medium leading-none text-(--biu-color-text-subtle) tabular-nums"
+        data-testid="sidebar-session-time"
+      >
+        {timeLabel}
+      </span>
+    ) : null
   const mascotSize = iconRail ? 20 : 18
   const main = onOpen ? (
     <button type="button" {...rowMainProps} data-dock-tip={displayTitle} onClick={() => onOpen(item)}>
-      <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} busy={busy} dancing={dancing} />
+      <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} status={resolvedStatus} busy={busy} dancing={dancing} />
       {label}
       {timeNode}
     </button>
@@ -151,7 +178,7 @@ export const SessionRow = memo(function SessionRow({
       >
         <span className="sidebar-rail-icon sidebar-group-fold">
           <span className="sidebar-group-fold-face relative group-hover:hidden! group-hover/fold:hidden!">
-            <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} busy={busy} dancing={dancing} />
+            <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} status={resolvedStatus} busy={busy} dancing={dancing} />
           </span>
           <span className="sidebar-group-fold-chevron group-hover:grid! group-hover/fold:grid!">
             <ChevronRightIcon
@@ -196,7 +223,7 @@ export const SessionRow = memo(function SessionRow({
       }}
       data-dock-tip={displayTitle}
     >
-      <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} busy={busy} dancing={dancing} />
+      <SessionRowMascot item={item} displayTitle={displayTitle} size={mascotSize} status={resolvedStatus} busy={busy} dancing={dancing} />
       {label}
       {timeNode}
     </Link>
@@ -286,6 +313,7 @@ export const SessionRow = memo(function SessionRow({
           'data-biu-id': item.id,
           'data-biu-path': `/agents/${item.id}`,
           'data-biu-label': displayTitle,
+          'data-agent-status': resolvedStatus,
           'data-dock-tip': displayTitle,
           'data-dock-tip-at': 'e',
         }}

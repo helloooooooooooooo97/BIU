@@ -74,6 +74,7 @@ export const Workbench = memo(function Workbench({
     agentId,
     searchSessions,
     sessionBusy,
+    sessionStatus,
     sessionIdentity,
     sessionLabel,
     focusCallId,
@@ -208,6 +209,7 @@ export const Workbench = memo(function Workbench({
       agentId={agentId}
       sessionIdentity={sessionIdentity}
       sessionLabel={sessionLabel}
+      sessionStatus={sessionStatus}
       sessionBusy={sessionBusy}
       activeCustomWorkbenchName={activeCustomWorkbench?.name}
       onToggleInspectorMode={toggleInspectorMode}

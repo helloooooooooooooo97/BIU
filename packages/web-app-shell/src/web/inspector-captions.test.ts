@@ -77,3 +77,73 @@ test('inspector captions validate statusDot and trim subtitle', async () => {
   reportInspectorCaption('terminal::t1', null)
   off()
 })
+
+test('inspector captions parse and validate agentId, agentStatus, agentMascot, and statusSummary', async () => {
+  let hits = 0
+  const off = subscribeInspectorCaptions(() => {
+    hits += 1
+  })
+
+  emitAppEvent('biu:inspector-caption', {
+    id: 'terminal::bound',
+    label: '研发助手',
+    agentId: '  agent-42  ',
+    agentStatus: 'waiting',
+    agentMascot: { shape: 'gem', color: 'mint', eye: 2 },
+    statusSummary: '  等待审批  ',
+  })
+  await Promise.resolve()
+  const cap = getInspectorCaption('terminal::bound')
+  assert.equal(cap?.agentId, 'agent-42')
+  assert.equal(cap?.agentStatus, 'waiting')
+  assert.deepEqual(cap?.agentMascot, { shape: 'gem', color: 'mint', eye: 2 })
+  assert.equal(cap?.statusSummary, '等待审批')
+  assert.equal(hits, 1)
+
+  // Identical payload does not re-notify
+  emitAppEvent('biu:inspector-caption', {
+    id: 'terminal::bound',
+    label: '研发助手',
+    agentId: 'agent-42',
+    agentStatus: 'waiting',
+    agentMascot: { shape: 'gem', color: 'mint', eye: 2 },
+    statusSummary: '等待审批',
+  })
+  await Promise.resolve()
+  assert.equal(hits, 1)
+
+  // Updating agentStatus notifies subscribers
+  for (const nextStatus of ['working', 'review', 'error', 'idle'] as const) {
+    emitAppEvent('biu:inspector-caption', {
+      id: 'terminal::bound',
+      label: '研发助手',
+      agentId: 'agent-42',
+      agentStatus: nextStatus,
+      agentMascot: { shape: 'gem', color: 'mint', eye: 2 },
+      statusSummary: '等待审批',
+    })
+    await Promise.resolve()
+    assert.equal(getInspectorCaption('terminal::bound')?.agentStatus, nextStatus)
+  }
+  assert.equal(hits, 5)
+
+  // Invalid agentStatus / partial agentMascot / whitespace statusSummary normalize to undefined
+  emitAppEvent('biu:inspector-caption', {
+    id: 'terminal::bound',
+    label: '研发助手',
+    agentId: '   ',
+    agentStatus: 'bogus' as never,
+    agentMascot: { shape: 'gem', color: '' },
+    statusSummary: '   ',
+  })
+  await Promise.resolve()
+  const normalized = getInspectorCaption('terminal::bound')
+  assert.equal(normalized?.agentId, undefined)
+  assert.equal(normalized?.agentStatus, undefined)
+  assert.equal(normalized?.agentMascot, undefined)
+  assert.equal(normalized?.statusSummary, undefined)
+  assert.equal(hits, 6)
+
+  reportInspectorCaption('terminal::bound', null)
+  off()
+})

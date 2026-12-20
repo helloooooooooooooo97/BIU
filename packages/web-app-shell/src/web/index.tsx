@@ -100,6 +100,7 @@ const SubViewAgentCrumbMascot = memo(function SubViewAgentCrumbMascot({
   agentId: string
   identity: ReturnType<typeof resolveSessionMascot>
 }) {
+  const viewStatus = useSessionViewValue(sessionSource, (state) => (agentId ? state.agentStates?.[agentId] : undefined))
   const viewBusy = useSessionViewValue(sessionSource, (state) => Boolean(agentId && state.busyAgents?.[agentId]))
   const storeBusy = useAgentBusy(agentId)
   return (
@@ -107,6 +108,7 @@ const SubViewAgentCrumbMascot = memo(function SubViewAgentCrumbMascot({
       size={16}
       agentId={agentId}
       identity={identity}
+      status={viewStatus}
       busy={viewBusy || storeBusy}
       animate={false}
       title=""

@@ -53,11 +53,15 @@ export function DockSessionMascot({
     if (!id) return false
     return Boolean(state.busyAgents[id])
   })
+  const agentStates = useSessionViewValue(useSessionView, (state) => state.agentStates)
+  const activeStatus = activeId ? agentStates?.[activeId] : undefined
   if (!onChatPage && overlayOpen) return null
   return (
     <BrandCornerMascot
       agents={agents}
       activeId={activeId}
+      status={activeStatus}
+      agentStatuses={agentStates}
       busy={busy}
       open={onChatPage ? false : overlayOpen}
       tapToDance={false}
