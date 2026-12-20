@@ -1,9 +1,16 @@
 import { recordBuiltinValues, type CollectionListQuery, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 import { normalizeInspectorBind, type SessionInspectorBind } from '@biu/types/session'
 import { WORKBENCH_KINDS, normalizeWorkbenchKind, type WorkbenchDefinition } from '@biu/types/workbench'
-import type { WorkbenchesStore } from './workbenches-store.ts'
+import { DEFAULT_WORKBENCH_ID, type WorkbenchesStore } from './workbenches-store.ts'
 
 export const WORKBENCHES_COLLECTION_PATH = '/workbenches'
+
+export interface WorkbenchesCollectionHooks {
+  checkBindAccess?: (bind: SessionInspectorBind | undefined) => Promise<{ ok: true } | { ok: false; error: string }>
+  onCreate?: (wb: WorkbenchDefinition) => void | Promise<void>
+  onUpdate?: (wb: WorkbenchDefinition) => void | Promise<void>
+  onRemove?: (id: string, fallbackWorkbenchId: string) => void | Promise<void>
+}
 
 export function workbenchToRecord(wb: WorkbenchDefinition): DbRecord {
   return {
@@ -35,7 +42,10 @@ function parseJsonOrValue<T>(raw: unknown): T | undefined {
   return raw as T
 }
 
-export function workbenchesCollection(store: WorkbenchesStore): CollectionSpec {
+export function workbenchesCollection(
+  store: WorkbenchesStore,
+  hooks?: WorkbenchesCollectionHooks,
+): CollectionSpec {
   return {
     id: 'workbenches',
     path: WORKBENCHES_COLLECTION_PATH,
@@ -99,6 +109,10 @@ export function workbenchesCollection(store: WorkbenchesStore): CollectionSpec {
         const preferredWindowKinds = parseJsonOrValue<string[]>(rec.preferredWindowKinds)
         const rawBind = parseJsonOrValue<SessionInspectorBind>(rec.bind)
         const bind = rawBind ? normalizeInspectorBind(rawBind) : undefined
+        if (bind && hooks?.checkBindAccess) {
+          const access = await hooks.checkBindAccess(bind)
+          if (!access.ok) throw new Error(access.error)
+        }
         const wb = await store.createAsync({
           ...(typeof rec.id === 'string' && rec.id.trim() ? { id: rec.id.trim() } : {}),
           name,
@@ -108,6 +122,7 @@ export function workbenchesCollection(store: WorkbenchesStore): CollectionSpec {
           ...(Array.isArray(preferredWindowKinds) ? { preferredWindowKinds } : {}),
           ...(bind ? { bind } : {}),
         })
+        await hooks?.onCreate?.(wb)
         created.push(workbenchToRecord(wb))
       }
       return created
@@ -117,6 +132,10 @@ export function workbenchesCollection(store: WorkbenchesStore): CollectionSpec {
       const preferredWindowKinds = parseJsonOrValue<string[]>(patch.preferredWindowKinds)
       const rawBind = parseJsonOrValue<SessionInspectorBind>(patch.bind)
       const bind = rawBind ? normalizeInspectorBind(rawBind) : undefined
+      if (bind && hooks?.checkBindAccess) {
+        const access = await hooks.checkBindAccess(bind)
+        if (!access.ok) throw new Error(access.error)
+      }
       const updated = await store.updateAsync(id, {
         ...(nameRaw !== undefined ? { name: String(nameRaw) } : {}),
         ...(patch.kind !== undefined ? { kind: normalizeWorkbenchKind(patch.kind, 'custom') } : {}),
@@ -127,12 +146,18 @@ export function workbenchesCollection(store: WorkbenchesStore): CollectionSpec {
         ...(Array.isArray(preferredWindowKinds) ? { preferredWindowKinds } : {}),
         ...(bind ? { bind } : {}),
       })
+      await hooks?.onUpdate?.(updated)
       return workbenchToRecord(updated)
     },
     remove: async (query) => {
       const ids = query.ids ?? []
       for (const id of ids) {
         await store.removeAsync(id)
+        if (hooks?.onRemove) {
+          const remaining = await store.listAsync()
+          const fallbackId = remaining[0]?.id ?? DEFAULT_WORKBENCH_ID
+          await hooks.onRemove(id, fallbackId)
+        }
       }
       return ids
     },

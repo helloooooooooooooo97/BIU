@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
+import { onAppEvents } from '@biu/web-client/app-events'
 import { registerWorkbenchLiveContextProvider } from '@biu/web-session-view'
 import type { SessionInspectorBind } from '@biu/types/session'
 import { subscribeInspectorCaptions } from '../inspector-captions.ts'
@@ -99,10 +100,15 @@ export function useWorkbenchLiveSync({
     const unsubCaptions = subscribeInspectorCaptions(() => {
       reporter.schedule(host)
     })
+    const unsubWorkspace = onAppEvents(['biu:workspace-switch', 'biu:account-token'], () => {
+      reporter.resetDigest()
+      reporter.schedule(host)
+    })
 
     reporter.schedule(host)
 
     return () => {
+      unsubWorkspace()
       unsubCaptions()
       unregisterLiveCtx()
       unregisterHost()

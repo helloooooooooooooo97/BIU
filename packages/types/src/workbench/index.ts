@@ -224,6 +224,7 @@ export interface WorkbenchDefinition {
   description?: string
   preferredWindowKinds?: WorkbenchWindowKind[]
   bind: SessionInspectorBind
+  revision?: number
   createdAt: number
   updatedAt: number
 }
@@ -320,6 +321,8 @@ export interface WorkbenchCommand {
   accountId?: string
   agentId?: string
   targetClientId?: string
+  originClientId?: string
+  requiresAck?: boolean
   workbenchId?: string
   mode?: WorkbenchMode
   op: WorkbenchCommandOp
@@ -467,6 +470,10 @@ export function parseWorkbenchWindowTarget(input: unknown): WorkbenchWindowTarge
   }
 
   if (lower === 'terminal') return { kind: 'terminal' }
+  if (lower.startsWith('terminal::')) {
+    const terminalId = cleanOptionalString(raw.slice('terminal::'.length), 160)
+    return terminalId ? { kind: 'terminal', terminalId } : { kind: 'terminal' }
+  }
   if (lower.startsWith('terminal:')) {
     const terminalId = cleanOptionalString(raw.slice('terminal:'.length), 160)
     return terminalId ? { kind: 'terminal', terminalId } : { kind: 'terminal' }

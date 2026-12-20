@@ -66,6 +66,7 @@ const workbenchDefinitionSchema = z.looseObject({
   description: z.optional(z.string()),
   preferredWindowKinds: z.optional(z.array(z.string())),
   bind: z.optional(workbenchBindSchema),
+  revision: z.optional(z.number()),
   createdAt: z.optional(z.number()),
   updatedAt: z.optional(z.number()),
 })
@@ -187,6 +188,7 @@ export const WORKBENCH_CONTRACTS = {
       preferredWindowKinds: z.optional(z.array(z.string())),
       bind: z.optional(workbenchBindSchema),
       layout: z.optional(z.record(z.string(), z.unknown())),
+      originClientId: z.optional(z.string()),
     }),
     response: z.looseObject({
       workbench: workbenchDefinitionSchema,
@@ -203,6 +205,7 @@ export const WORKBENCH_CONTRACTS = {
       description: z.optional(z.nullable(z.string())),
       preferredWindowKinds: z.optional(z.array(z.string())),
       bind: z.optional(workbenchBindSchema),
+      originClientId: z.optional(z.string()),
     }),
     response: z.looseObject({
       workbench: workbenchDefinitionSchema,
