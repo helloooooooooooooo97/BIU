@@ -46,6 +46,8 @@ export interface SessionNavigationHost extends SessionStateHost {
   refreshSessions(opts?: { refresh?: boolean }): Promise<void>
   wantsTrajectory(view?: ConversationView): boolean
   ensureTrajectory(): Promise<void>
+  scheduleReviewDwell?(agentId: string): void
+  dropAgentActivity?(agentId: string): void
 }
 
 export interface SessionMutationsHost extends SessionStateHost {

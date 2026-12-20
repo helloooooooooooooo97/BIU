@@ -62,6 +62,9 @@ export function useWorkbenchSessionViewData(
   const sessionBusy = useSessionViewState(sessionView, useSessionView, (state) =>
     Boolean(state.agentId && state.busyAgents[state.agentId]),
   )
+  const sessionStatus = useSessionViewState(sessionView, useSessionView, (state) =>
+    state.agentId ? state.agentStates?.[state.agentId] : undefined,
+  )
   const sessionIdentity = agentId ? resolveSessionMascot(agentId, currentSession?.mascot) : null
   const sessionLabel = (currentSession?.title || '').trim() || (sessionIdentity ? `${sessionIdentity.shape}` : '')
   const sessionProjectPath = currentSession?.project?.path?.trim() || undefined
@@ -73,6 +76,7 @@ export function useWorkbenchSessionViewData(
     agentId,
     searchSessions,
     sessionBusy,
+    sessionStatus,
     sessionIdentity,
     sessionLabel,
     sessionProjectPath,

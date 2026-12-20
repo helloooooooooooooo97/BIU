@@ -1,4 +1,5 @@
 import { callApi, callApiResult } from '@biu/web-client/typed-api'
+import { getAgentStatusesSnapshot, subscribeAgentStatuses } from '@biu/web-client/agent-status'
 import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
 import { runWithFinally } from '@biu/web-client/async-utils'
@@ -65,8 +66,14 @@ function sessionMascot(record: DbRecord) {
 function SessionIcon({ record, size = 20 }: { record: DbRecord; size?: number }) {
   const agentId = String(record.id)
   const busy = useAgentBusy(agentId)
+  const statusSnap = useSyncExternalStore(
+    subscribeAgentStatuses,
+    () => getAgentStatusesSnapshot().get(agentId),
+    () => undefined,
+  )
+  const status = statusSnap?.state ?? (busy ? 'working' : undefined)
   const identity = resolveSessionMascot(agentId, sessionMascot(record))
-  return <SidebarMascot size={size} agentId={agentId} identity={identity} busy={busy} animate={false} title="" />
+  return <SidebarMascot size={size} agentId={agentId} identity={identity} status={status} busy={busy} animate={false} title="" />
 }
 
 function SessionTitle({ label }: { record: DbRecord; label: string }) {

@@ -1,5 +1,7 @@
 import './brand-corner.css'
+import './agent-status-ring.css'
 import { memo, useEffect, useId, useMemo, useState } from 'react'
+import { AgentStatusRing, resolveMascotStatus, type AgentActivityState } from './agent-status-ring.tsx'
 import { loadGrokGeo } from './grok-bot-loader.ts'
 import type { GrokColor, GrokShape, SessionMascotIdentity } from './grok-bot-types.ts'
 import { buildMascotMesh, mascotSwatch } from './mascot-palette.ts'
@@ -7,6 +9,7 @@ import { buildMascotMesh, mascotSwatch } from './mascot-palette.ts'
 export type StaticMascotMarkProps = {
   identity: SessionMascotIdentity
   size?: number
+  status?: AgentActivityState
   busy?: boolean
   className?: string
   title?: string
@@ -31,6 +34,7 @@ const DEFAULT_VB = { minX: -15, minY: -15, width: 259, height: 259 }
 export const StaticMascotMark = memo(function StaticMascotMark({
   identity,
   size = 28,
+  status,
   busy = false,
   className,
   title = 'Session mascot',
@@ -58,6 +62,8 @@ export const StaticMascotMark = memo(function StaticMascotMark({
     }
   }, [identity.shape, identity.color, identity.eye])
 
+  const resolved = resolveMascotStatus(status, busy)
+  const isWorking = resolved === 'working'
   const vb = geo?.viewBox ?? DEFAULT_VB
   const bodyPath = geo?.path || mascotShapePath(identity.shape)
   const eyeStroke = mascotFacialStroke(mesh)
@@ -67,10 +73,11 @@ export const StaticMascotMark = memo(function StaticMascotMark({
 
   return (
     <span
-      className={`sidebar-mascot session-mascot-mark${busy ? ' is-busy' : ''}${className ? ` ${className}` : ''}`}
+      className={`sidebar-mascot session-mascot-mark${isWorking ? ' is-busy' : ''}${className ? ` ${className}` : ''}`}
       style={{ width: size, height: size, display: 'inline-grid', placeItems: 'center' }}
       title={title}
-      data-busy={busy ? 'true' : undefined}
+      data-busy={isWorking ? 'true' : undefined}
+      data-agent-status={resolved}
     >
       <svg
         role="img"
@@ -165,7 +172,7 @@ export const StaticMascotMark = memo(function StaticMascotMark({
           </>
         )}
       </svg>
-      {busy ? <span className="sidebar-mascot-status" aria-hidden /> : null}
+      <AgentStatusRing status={resolved} size={size} />
     </span>
   )
 })

@@ -70,9 +70,24 @@ type DecidePayload = {
   allow: boolean
   channelId?: string
   runId?: string
+  agentId?: string
+  workspaceId?: string
   accountId: string
   scope?: ApprovalScope
   pattern?: string
+}
+
+export interface ApprovalResolvedPayload {
+  id: string
+  allow: boolean
+  reason: 'decided' | 'rule' | 'timeout' | 'aborted' | 'revoked'
+  accountId?: string
+  workspaceId?: string
+  channelId?: string
+  runId?: string
+  agentId?: string
+  /** Remaining pending approvals for this agentId in the same tenant/workspace. */
+  count?: number
 }
 
 type PendingItem = {
@@ -102,6 +117,7 @@ export class ApprovalsService extends Service {
   private notify: ((payload: ApprovalNotifyPayload) => void) | undefined
   private notifyListeners = new Set<(payload: ApprovalNotifyPayload) => void>()
   private decideListeners = new Set<(payload: DecidePayload) => void>()
+  private resolvedListeners = new Set<(payload: ApprovalResolvedPayload) => void>()
   private pending = new Map<string, PendingItem>()
 
   get mode(): ApprovalMode {
@@ -124,6 +140,7 @@ export class ApprovalsService extends Service {
           this.pending.delete(id)
           if (item.timer) clearTimeout(item.timer)
           item.resolve(false)
+          this.emitResolved(id, item, false, 'revoked')
         }
       }
       const offRevoked = ctx.on('tenant/revoked', (payload) => {
@@ -222,8 +239,10 @@ export class ApprovalsService extends Service {
       const onAbort = () => {
         if (settled) return
         settled = true
+        const existing = this.pending.get(id)
         this.pending.delete(id)
         cleanup()
+        if (existing) this.emitResolved(id, existing, false, 'aborted')
         reject(new Error('cancelled'))
       }
       if (signal?.aborted) {
@@ -232,7 +251,9 @@ export class ApprovalsService extends Service {
       }
       if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
         timer = setTimeout(() => {
+          const existing = this.pending.get(id)
           finishResolve(false)
+          if (existing) this.emitResolved(id, existing, false, 'timeout')
         }, timeoutMs)
         timer.unref?.()
       }
@@ -287,6 +308,11 @@ export class ApprovalsService extends Service {
     return () => this.decideListeners.delete(fn)
   }
 
+  onResolved(fn: (payload: ApprovalResolvedPayload) => void): () => void {
+    this.resolvedListeners.add(fn)
+    return () => this.resolvedListeners.delete(fn)
+  }
+
   private matchesCurrentTenant(item: { accountId: string; workspaceId: string }) {
     const { accountId, workspaceId } = currentTenantScope()
     if (item.accountId !== accountId) return false
@@ -294,10 +320,52 @@ export class ApprovalsService extends Service {
     return true
   }
 
+  private countForScope(accountId: string, workspaceId: string, agentId: string): number {
+    if (!agentId) return 0
+    let count = 0
+    for (const item of this.pending.values()) {
+      if (item.agentId !== agentId) continue
+      if (item.accountId !== accountId) continue
+      if (workspaceId && item.workspaceId && item.workspaceId !== workspaceId) continue
+      count += 1
+    }
+    return count
+  }
+
+  /** Fast O(pending) in-memory map of pending approval counts per agentId in the current tenant/workspace. */
+  pendingCountsByAgent(): Record<string, number> {
+    const counts: Record<string, number> = {}
+    for (const item of this.pending.values()) {
+      if (!this.matchesCurrentTenant(item)) continue
+      if (!item.agentId) continue
+      counts[item.agentId] = (counts[item.agentId] ?? 0) + 1
+    }
+    return counts
+  }
+
+  /** Fast O(pending) in-memory count of pending approvals for a single agentId. */
+  pendingCountForAgent(agentId: string, scope?: { accountId?: string; workspaceId?: string }): number {
+    if (!agentId) return 0
+    if (scope && (scope.accountId !== undefined || scope.workspaceId !== undefined)) {
+      return this.countForScope(scope.accountId ?? '', scope.workspaceId ?? '', agentId)
+    }
+    let count = 0
+    for (const item of this.pending.values()) {
+      if (!this.matchesCurrentTenant(item)) continue
+      if (item.agentId === agentId) count += 1
+    }
+    return count
+  }
+
   list() {
     return [...this.pending.entries()]
       .filter(([, item]) => this.matchesCurrentTenant(item))
-      .map(([id, item]) => ({ id, name: item.req.name, args: item.req.args }))
+      .map(([id, item]) => ({
+        id,
+        name: item.req.name,
+        args: item.req.args,
+        ...(item.agentId ? { agentId: item.agentId } : {}),
+      }))
   }
 
   decide(id: string, allow: boolean, opts: ApprovalDecideOptions = {}) {
@@ -324,16 +392,48 @@ export class ApprovalsService extends Service {
       allow,
       channelId: item.channelId,
       runId: item.runId,
+      agentId: item.agentId,
+      workspaceId: item.workspaceId,
       accountId: item.accountId,
       ...(scope !== 'once' && allow ? { scope } : {}),
       ...(rule ? { pattern: rule.pattern } : {}),
     })
+    this.emitResolved(id, item, allow, 'decided')
     if (rule) this.flushPendingMatching(rule)
     return { ok: true, ...(rule ? { rule } : {}) }
   }
 
   private emitDecide(payload: DecidePayload) {
     for (const fn of this.decideListeners) {
+      try {
+        fn(payload)
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  private emitResolved(
+    id: string,
+    item: PendingItem,
+    allow: boolean,
+    reason: ApprovalResolvedPayload['reason'],
+  ) {
+    const count = item.agentId
+      ? this.countForScope(item.accountId, item.workspaceId, item.agentId)
+      : undefined
+    const payload: ApprovalResolvedPayload = {
+      id,
+      allow,
+      reason,
+      ...(item.accountId ? { accountId: item.accountId } : {}),
+      ...(item.workspaceId ? { workspaceId: item.workspaceId } : {}),
+      ...(item.channelId ? { channelId: item.channelId } : {}),
+      ...(item.runId ? { runId: item.runId } : {}),
+      ...(item.agentId ? { agentId: item.agentId } : {}),
+      ...(typeof count === 'number' ? { count } : {}),
+    }
+    for (const fn of this.resolvedListeners) {
       try {
         fn(payload)
       } catch {
@@ -359,10 +459,13 @@ export class ApprovalsService extends Service {
         allow: true,
         channelId: item.channelId,
         runId: item.runId,
+        agentId: item.agentId,
+        workspaceId: item.workspaceId,
         accountId: item.accountId,
         scope: rule.scope,
         pattern: rule.pattern,
       })
+      this.emitResolved(id, item, true, 'rule')
     }
   }
 
@@ -636,7 +739,41 @@ export function apply(ctx: Context) {
   ctx.inject(['http'], (inner) => {
     approvals.setNotify((payload) => {
       inner.http.broadcast('approval', payload, payload.workspaceId, payload.accountId)
+      if (payload.agentId) {
+        const count = approvals.pendingCountForAgent(payload.agentId, {
+          accountId: payload.accountId ?? '',
+          workspaceId: payload.workspaceId ?? '',
+        })
+        inner.http.broadcast(
+          'agent/approvals',
+          {
+            agentId: payload.agentId,
+            count: count > 0 ? count : 1,
+            ...(payload.workspaceId ? { workspaceId: payload.workspaceId } : {}),
+            ...(payload.accountId ? { accountId: payload.accountId } : {}),
+          },
+          payload.workspaceId,
+          payload.accountId,
+        )
+      }
     })
+    const offResolved = approvals.onResolved((payload) => {
+      inner.http.broadcast('approval/resolved', payload, payload.workspaceId, payload.accountId)
+      if (payload.agentId) {
+        inner.http.broadcast(
+          'agent/approvals',
+          {
+            agentId: payload.agentId,
+            count: typeof payload.count === 'number' ? payload.count : 0,
+            ...(payload.workspaceId ? { workspaceId: payload.workspaceId } : {}),
+            ...(payload.accountId ? { accountId: payload.accountId } : {}),
+          },
+          payload.workspaceId,
+          payload.accountId,
+        )
+      }
+    })
+    inner.effect(() => offResolved, 'approvals.ws-resolved')
     inner.http.route('GET', '/api/approvals', (route) => {
       route.send(200, { mode: approvals.mode, pending: approvals.list(), rules: approvals.listRules() })
     })

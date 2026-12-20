@@ -1,4 +1,5 @@
 import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import { isErrorEndReason } from './agent-activity-state.ts'
 import type { ChatNode, SessionEvent } from './session-project.ts'
 import {
   applySessionEvent,
@@ -39,6 +40,12 @@ function shouldRefreshSessionsForEvent(event: SessionEvent): boolean {
   return !NON_LIST_SESSION_EVENT_TYPES.has(type)
 }
 
+function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  const next = { ...record }
+  delete next[key]
+  return next
+}
+
 export interface SessionRealtimeHost {
   getState(): SessionViewState
   setStateSilent(next: SessionViewState): void
@@ -55,6 +62,8 @@ export class SessionRealtimeController {
   busyHoldUntil = 0
   /** 本机已观察到该 session 结束；在再次看到 start/running 前，列表 busy:true 视为过期快照。 */
   private locallyIdle = new Set<string>()
+  /** 本回合已见过 turn/end：避免紧随其后的 agent/status:idle 重复触发 review 判定。 */
+  private sawTurnEnd = new Set<string>()
   /** 切会话时画面还是上一段：ingest 不能往旧 events 上叠新 session */
   private holdPreviousThread = false
   private chunkRaf: number | null = null
@@ -93,6 +102,7 @@ export class SessionRealtimeController {
       this.recordDetailTimer = null
     }
     this.locallyIdle.clear()
+    this.sawTurnEnd.clear()
     this.busyHoldUntil = 0
     this.clearBusyReconcileTimer()
     this.clearTrajRefreshTimer()
@@ -198,8 +208,10 @@ export class SessionRealtimeController {
 
   ingest(agentId: string, rawEvent: SessionEvent) {
     if (this.disposed || !rawEvent || typeof rawEvent !== 'object') return
-    if (rawEvent.type === 'turn/end' || rawEvent.type === 'turn/start') {
-      this.applyTurnBusy(agentId, rawEvent.type)
+    if (rawEvent.type === 'turn/start') {
+      this.applyTurnBusy(agentId, 'turn/start')
+    } else if (rawEvent.type === 'turn/end') {
+      this.applyTurnBusy(agentId, 'turn/end', rawEvent.reason)
     }
     const streamPreview = isStreamingPreviewEvent(rawEvent)
     const wantsSessionListRefresh = !streamPreview && shouldRefreshSessionsForEvent(rawEvent)
@@ -376,14 +388,21 @@ export class SessionRealtimeController {
         state.events.some((item) => item.type === 'turn/end')
       if (!holdOpen && (locallyIdle || currentEnded)) return
       this.markLocalRun(id)
+      if (id) this.sawTurnEnd.delete(id)
       if (!isOther && !holdOpen) this.markBusyHold()
       const alreadyBusy = Boolean(id && state.busyAgents[id])
+      const hadError = Boolean(id && state.errorAgents[id])
+      const hadReview = Boolean(id && state.reviewAgents[id])
+      const nextErrorAgents = hadError && id ? omitKey(state.errorAgents, id) : undefined
+      const nextReviewAgents = hadReview && id ? omitKey(state.reviewAgents, id) : undefined
       const sessions = patchSessionBusyList(state.sessions, id, true)
       if (isOther) {
-        // worker 步进会连发 running：busy 集合没变就别 notify，避免侧栏跟着抖
-        if ((alreadyBusy || !id) && !sessions) return
+        // worker 步进会连发 running：busy/activity 集合没变就别 notify，避免侧栏跟着抖
+        if ((alreadyBusy || !id) && !sessions && !nextErrorAgents && !nextReviewAgents) return
         this.host.replace({
           ...(alreadyBusy || !id ? {} : { busyAgents: { ...state.busyAgents, [id]: true } }),
+          ...(nextErrorAgents ? { errorAgents: nextErrorAgents } : {}),
+          ...(nextReviewAgents ? { reviewAgents: nextReviewAgents } : {}),
           ...(sessions ? { sessions } : {}),
         })
         return
@@ -397,12 +416,16 @@ export class SessionRealtimeController {
         state.pending &&
         state.agentStep === step &&
         busyAgents === state.busyAgents &&
-        !sessions
+        !sessions &&
+        !nextErrorAgents &&
+        !nextReviewAgents
       ) {
         return
       }
       this.host.replace({
         ...(busyAgents === state.busyAgents ? {} : { busyAgents }),
+        ...(nextErrorAgents ? { errorAgents: nextErrorAgents } : {}),
+        ...(nextReviewAgents ? { reviewAgents: nextReviewAgents } : {}),
         ...(sessions ? { sessions } : {}),
         agentStatus: 'running',
         agentStep: step,
@@ -413,17 +436,26 @@ export class SessionRealtimeController {
 
     // idle
     this.markLocalIdle(id)
+    const hadTurnEnd = Boolean(id && this.sawTurnEnd.has(id))
+    if (id) this.sawTurnEnd.delete(id)
     if (!isOther) {
       this.clearBusyHold()
     }
     const nextBusy = { ...state.busyAgents }
     if (id && nextBusy[id]) delete nextBusy[id]
     const busyChanged = Boolean(id && state.busyAgents[id])
+    // 后台 agent 未经 turn/end 直接由 running -> idle（例如 ACP 或单步 status 回报）：标为待审阅
+    const shouldMarkReview = Boolean(
+      isOther && id && busyChanged && !hadTurnEnd && !state.errorAgents[id],
+    )
+    const nextReviewAgents =
+      shouldMarkReview && id ? { ...state.reviewAgents, [id]: Date.now() } : undefined
     const sessions = patchSessionBusyList(state.sessions, id, false)
     if (isOther) {
-      if (!busyChanged && !sessions) return
+      if (!busyChanged && !sessions && !nextReviewAgents) return
       this.host.replace({
         ...(busyChanged ? { busyAgents: nextBusy } : {}),
+        ...(nextReviewAgents ? { reviewAgents: nextReviewAgents } : {}),
         ...(sessions ? { sessions } : {}),
       })
       return
@@ -446,18 +478,41 @@ export class SessionRealtimeController {
     })
   }
 
-  applyTurnBusy(agentId: string, type: 'turn/start' | 'turn/end') {
+  applyTurnBusy(agentId: string, type: 'turn/start' | 'turn/end', reason?: string) {
     const state = this.host.getState()
     const busyAgents = { ...state.busyAgents }
+    let errorAgents: Record<string, string> | undefined
+    let reviewAgents: Record<string, number> | undefined
+
     if (type === 'turn/start') {
       this.markLocalRun(agentId)
+      this.sawTurnEnd.delete(agentId)
       busyAgents[agentId] = true
       this.markBusyHold()
+      if (state.errorAgents[agentId]) errorAgents = omitKey(state.errorAgents, agentId)
+      if (state.reviewAgents[agentId]) reviewAgents = omitKey(state.reviewAgents, agentId)
     } else {
       this.markLocalIdle(agentId)
+      this.sawTurnEnd.add(agentId)
       delete busyAgents[agentId]
       if (agentId === state.agentId) {
         this.clearBusyHold()
+      }
+      if (isErrorEndReason(reason)) {
+        const normalizedReason = typeof reason === 'string' && reason.trim() ? reason.trim() : 'error'
+        if (state.errorAgents[agentId] !== normalizedReason) {
+          errorAgents = { ...state.errorAgents, [agentId]: normalizedReason }
+        }
+        if (state.reviewAgents[agentId]) {
+          reviewAgents = omitKey(state.reviewAgents, agentId)
+        }
+      } else {
+        if (state.errorAgents[agentId]) {
+          errorAgents = omitKey(state.errorAgents, agentId)
+        }
+        if (agentId !== state.agentId) {
+          reviewAgents = { ...state.reviewAgents, [agentId]: Date.now() }
+        }
       }
     }
     const current = agentId === state.agentId
@@ -465,6 +520,8 @@ export class SessionRealtimeController {
     const sessions = patchSessionBusyList(state.sessions, agentId, type === 'turn/start')
     this.host.replace({
       busyAgents,
+      ...(errorAgents ? { errorAgents } : {}),
+      ...(reviewAgents ? { reviewAgents } : {}),
       ...(sessions ? { sessions } : {}),
       ...(current ? { pending: running, agentStatus: running ? 'running' : 'idle' } : {}),
     })

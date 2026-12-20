@@ -25,18 +25,127 @@ import {
 } from '../session-state-helpers.ts'
 import type { SessionMutationsHost } from './types.ts'
 
+function waitingCountsEqual(a: Record<string, number>, b: Record<string, number>): boolean {
+  if (a === b) return true
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false
+  }
+  return true
+}
+
+function mergeWaitingCounts(
+  approvals: ApprovalItem[],
+  currentAgentId: string | null,
+  serverCounts: Record<string, number>,
+): Record<string, number> {
+  const fromApprovals: Record<string, number> = {}
+  for (const row of approvals) {
+    const key = row.agentId || currentAgentId || ''
+    if (!key) continue
+    fromApprovals[key] = (fromApprovals[key] ?? 0) + 1
+  }
+  const out: Record<string, number> = {}
+  for (const [id, count] of Object.entries(serverCounts)) {
+    if (count > 0) out[id] = count
+  }
+  for (const [id, count] of Object.entries(fromApprovals)) {
+    if (count > (out[id] ?? 0)) out[id] = count
+  }
+  return out
+}
+
+function pruneMapByPresentIds<T>(
+  map: Record<string, T>,
+  presentIds: ReadonlySet<string>,
+): Record<string, T> | undefined {
+  let changed = false
+  const next: Record<string, T> = {}
+  for (const [id, value] of Object.entries(map)) {
+    if (!presentIds.has(id)) {
+      changed = true
+      continue
+    }
+    next[id] = value
+  }
+  return changed ? next : undefined
+}
+
 export class SessionMutationsController {
   private inspectorPatchChain = new Map<string, Promise<void>>()
+  private serverWaitingCounts: Record<string, number> = {}
 
   constructor(private readonly host: SessionMutationsHost) {}
 
-  upsertApproval(item: ApprovalItem) {
-    const approvals = [...this.host.getState().approvals.filter((row) => row.id !== item.id), item]
-    this.host.replace({ approvals })
+  resetWorkspace() {
+    this.serverWaitingCounts = {}
   }
 
-  removeApproval(id: string) {
-    this.host.replace({ approvals: this.host.getState().approvals.filter((row) => row.id !== id) })
+  dropAgentWaiting(agentId: string) {
+    if (agentId) delete this.serverWaitingCounts[agentId]
+  }
+
+  upsertApproval(item: ApprovalItem) {
+    const state = this.host.getState()
+    const existing = state.approvals.find((row) => row.id === item.id)
+    const resolvedAgentId = item.agentId || existing?.agentId
+    const merged: ApprovalItem = resolvedAgentId ? { ...item, agentId: resolvedAgentId } : item
+    const approvals = [...state.approvals.filter((row) => row.id !== item.id), merged]
+    const waitingAgents = mergeWaitingCounts(approvals, state.agentId, this.serverWaitingCounts)
+    this.host.replace({
+      approvals,
+      ...(waitingCountsEqual(state.waitingAgents, waitingAgents) ? {} : { waitingAgents }),
+    })
+  }
+
+  removeApproval(id: string, opts?: { agentId?: string; count?: number }) {
+    const state = this.host.getState()
+    const existing = state.approvals.find((row) => row.id === id)
+    const targetAgentId =
+      opts?.agentId ?? existing?.agentId ?? (existing ? (state.agentId ?? undefined) : undefined)
+    const approvals = existing ? state.approvals.filter((row) => row.id !== id) : state.approvals
+    if (targetAgentId) {
+      if (typeof opts?.count === 'number' && Number.isFinite(opts.count)) {
+        const nextCount = Math.max(0, Math.floor(opts.count))
+        if (nextCount > 0) this.serverWaitingCounts[targetAgentId] = nextCount
+        else delete this.serverWaitingCounts[targetAgentId]
+      } else if (this.serverWaitingCounts[targetAgentId]) {
+        const decremented = this.serverWaitingCounts[targetAgentId]! - 1
+        if (decremented > 0) this.serverWaitingCounts[targetAgentId] = decremented
+        else delete this.serverWaitingCounts[targetAgentId]
+      }
+    }
+    const waitingAgents = mergeWaitingCounts(approvals, state.agentId, this.serverWaitingCounts)
+    const waitingChanged = !waitingCountsEqual(state.waitingAgents, waitingAgents)
+    if (!existing && !waitingChanged) return
+    this.host.replace({
+      ...(existing ? { approvals } : {}),
+      ...(waitingChanged ? { waitingAgents } : {}),
+    })
+  }
+
+  setAgentWaitingApprovals(agentId: string, count: number) {
+    const id = agentId.trim()
+    if (!id) return
+    const safeCount = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
+    if (safeCount > 0) this.serverWaitingCounts[id] = safeCount
+    else delete this.serverWaitingCounts[id]
+
+    const state = this.host.getState()
+    const approvals =
+      safeCount === 0 && state.approvals.some((row) => row.agentId === id)
+        ? state.approvals.filter((row) => row.agentId !== id)
+        : state.approvals
+    const waitingAgents = mergeWaitingCounts(approvals, state.agentId, this.serverWaitingCounts)
+    const approvalsChanged = approvals !== state.approvals
+    const waitingChanged = !waitingCountsEqual(state.waitingAgents, waitingAgents)
+    if (!approvalsChanged && !waitingChanged) return
+    this.host.replace({
+      ...(approvalsChanged ? { approvals } : {}),
+      ...(waitingChanged ? { waitingAgents } : {}),
+    })
   }
 
   /** 本地乐观更新指定代理的 runtime / acp 字段，使侧边栏图标与输入框 0ms 同步切换。 */
@@ -65,8 +174,21 @@ export class SessionMutationsController {
       const next = this.host.forgetStaleListBusy(fetched)
       const busyAgents = this.host.syncBusyFromSessions(next)
       const state = this.host.getState()
+      const presentIds = new Set(next.map((item) => item.id))
+      const nextServerWaiting: Record<string, number> = {}
+      for (const item of next) {
+        if (typeof item.waitingApprovals === 'number' && item.waitingApprovals > 0) {
+          nextServerWaiting[item.id] = Math.floor(item.waitingApprovals)
+        }
+      }
+      this.serverWaitingCounts = nextServerWaiting
+      const mergedWaiting = mergeWaitingCounts(state.approvals, state.agentId, this.serverWaitingCounts)
+      const prunedWaiting = pruneMapByPresentIds(mergedWaiting, presentIds) ?? mergedWaiting
+      const waitingChanged = !waitingCountsEqual(state.waitingAgents, prunedWaiting)
+      const prunedErrors = pruneMapByPresentIds(state.errorAgents, presentIds)
+      const prunedReviews = pruneMapByPresentIds(state.reviewAgents, presentIds)
       const sessionsChanged = !sessionsEqual(state.sessions, next)
-      if (!sessionsChanged && !busyAgents) return
+      if (!sessionsChanged && !busyAgents && !waitingChanged && !prunedErrors && !prunedReviews) return
       const patch: Partial<SessionViewState> = {}
       const currentId = state.agentId
       if (sessionsChanged) {
@@ -84,6 +206,9 @@ export class SessionMutationsController {
           patch.pending = running
         }
       }
+      if (waitingChanged) patch.waitingAgents = prunedWaiting
+      if (prunedErrors) patch.errorAgents = prunedErrors
+      if (prunedReviews) patch.reviewAgents = prunedReviews
       this.host.replace(patch)
       if (sessionsChanged && currentId && !next.some((item) => item.id === currentId)) {
         await this.host.leaveMissingSession(currentId)
@@ -99,14 +224,22 @@ export class SessionMutationsController {
       if (!got) return
       const { approvalMode, approvals } = got
       const state = this.host.getState()
-      if (
+      const waitingAgents = mergeWaitingCounts(approvals, state.agentId, this.serverWaitingCounts)
+      const waitingChanged = !waitingCountsEqual(state.waitingAgents, waitingAgents)
+      const approvalsSame =
         state.approvalMode === approvalMode &&
         state.approvals.length === approvals.length &&
-        state.approvals.every((item, index) => item.id === approvals[index]?.id)
-      ) {
+        state.approvals.every(
+          (item, index) => item.id === approvals[index]?.id && item.agentId === approvals[index]?.agentId,
+        )
+      if (approvalsSame && !waitingChanged) {
         return
       }
-      this.host.replace({ approvalMode, approvals })
+      this.host.replace({
+        approvalMode,
+        approvals,
+        ...(waitingChanged ? { waitingAgents } : {}),
+      })
     } catch {
       /* host 未就绪时忽略 */
     }
@@ -272,11 +405,21 @@ export class SessionMutationsController {
     const wasActive = state.agentId === id
     // 乐观更新：先从侧栏拿掉，避免等网络才「卡一下消失」
     this.host.dropCache(id)
+    delete this.serverWaitingCounts[id]
     const busyAgents = { ...state.busyAgents }
     delete busyAgents[id]
+    const waitingAgents = { ...state.waitingAgents }
+    delete waitingAgents[id]
+    const errorAgents = { ...state.errorAgents }
+    delete errorAgents[id]
+    const reviewAgents = { ...state.reviewAgents }
+    delete reviewAgents[id]
     this.host.replace({
       sessions: prevSessions.filter((item) => item.id !== id),
       busyAgents,
+      waitingAgents,
+      errorAgents,
+      reviewAgents,
       ...(wasActive
         ? {
             agentId: null,

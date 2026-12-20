@@ -1,8 +1,9 @@
+import type { AgentActivityState, AgentStatusMascot } from '@biu/web-client/agent-status'
 import { emitAppEvent, onAppEvent, type InspectorCaptionStatusDot } from '@biu/web-client/app-events'
 import { createExternalStore } from '@biu/web-client/external-store'
 import './recent-visits.ts'
 
-export type { InspectorCaptionStatusDot }
+export type { AgentActivityState, AgentStatusMascot, InspectorCaptionStatusDot }
 
 export type InspectorCaption = {
   label: string
@@ -12,6 +13,10 @@ export type InspectorCaption = {
   emoji?: string
   statusDot?: InspectorCaptionStatusDot
   subtitle?: string
+  agentId?: string
+  agentStatus?: AgentActivityState
+  agentMascot?: AgentStatusMascot
+  statusSummary?: string
 }
 
 const VALID_STATUS_DOTS: ReadonlySet<string> = new Set<InspectorCaptionStatusDot>([
@@ -22,16 +27,49 @@ const VALID_STATUS_DOTS: ReadonlySet<string> = new Set<InspectorCaptionStatusDot
   'error',
 ])
 
+const VALID_AGENT_STATUSES: ReadonlySet<string> = new Set<AgentActivityState>([
+  'idle',
+  'working',
+  'waiting',
+  'review',
+  'error',
+])
+
 function parseStatusDot(value: unknown): InspectorCaptionStatusDot | undefined {
   return typeof value === 'string' && VALID_STATUS_DOTS.has(value)
     ? (value as InspectorCaptionStatusDot)
     : undefined
 }
 
-function parseSubtitle(value: unknown): string | undefined {
+function parseAgentStatus(value: unknown): AgentActivityState | undefined {
+  return typeof value === 'string' && VALID_AGENT_STATUSES.has(value)
+    ? (value as AgentActivityState)
+    : undefined
+}
+
+function parseTrimmedString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
   return trimmed || undefined
+}
+
+function parseAgentMascot(value: unknown): AgentStatusMascot | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const raw = value as { shape?: unknown; color?: unknown; eye?: unknown }
+  const shape = typeof raw.shape === 'string' ? raw.shape.trim() : ''
+  const color = typeof raw.color === 'string' ? raw.color.trim() : ''
+  if (!shape || !color) return undefined
+  return {
+    shape,
+    color,
+    ...(typeof raw.eye === 'number' && Number.isFinite(raw.eye) ? { eye: raw.eye } : {}),
+  }
+}
+
+function sameAgentMascot(a?: AgentStatusMascot, b?: AgentStatusMascot): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.shape === b.shape && a.color === b.color && a.eye === b.eye
 }
 
 const captionsStore = createExternalStore<ReadonlyMap<string, InspectorCaption>>(new Map())
@@ -55,7 +93,11 @@ function applyCaptionDetail(detail: Record<string, unknown> | undefined) {
     icon: typeof detail?.icon === 'string' ? detail.icon : undefined,
     emoji: typeof detail?.emoji === 'string' ? detail.emoji : undefined,
     statusDot: parseStatusDot(detail?.statusDot),
-    subtitle: parseSubtitle(detail?.subtitle),
+    subtitle: parseTrimmedString(detail?.subtitle),
+    agentId: parseTrimmedString(detail?.agentId),
+    agentStatus: parseAgentStatus(detail?.agentStatus),
+    agentMascot: parseAgentMascot(detail?.agentMascot),
+    statusSummary: parseTrimmedString(detail?.statusSummary),
   }
   const prev = prevMap.get(id)
   if (
@@ -66,7 +108,11 @@ function applyCaptionDetail(detail: Record<string, unknown> | undefined) {
     prev.icon === next.icon &&
     prev.emoji === next.emoji &&
     prev.statusDot === next.statusDot &&
-    prev.subtitle === next.subtitle
+    prev.subtitle === next.subtitle &&
+    prev.agentId === next.agentId &&
+    prev.agentStatus === next.agentStatus &&
+    sameAgentMascot(prev.agentMascot, next.agentMascot) &&
+    prev.statusSummary === next.statusSummary
   ) {
     return
   }

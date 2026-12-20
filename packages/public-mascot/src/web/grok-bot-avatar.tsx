@@ -1,4 +1,6 @@
+import './agent-status-ring.css'
 import { memo, useEffect, useRef, useState } from 'react'
+import { AgentStatusRing, resolveMascotStatus, type AgentActivityState } from './agent-status-ring.tsx'
 import { loadGrokBot } from './grok-bot-loader.ts'
 import {
   applySidebarMood,
@@ -13,7 +15,8 @@ export type GrokBotAvatarProps = {
   shape: GrokShape
   color: GrokColor
   size?: number
-  /** Agent running → thinking + green status dot */
+  status?: AgentActivityState
+  /** Agent running → thinking + orbital status ring */
   busy?: boolean
   /** 刚创建：播放 intro 动画（毫秒），默认 0 表示不播 */
   introMs?: number
@@ -73,6 +76,7 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
   shape,
   color,
   size = 44,
+  status,
   busy = false,
   introMs = 0,
   dancing = false,
@@ -82,6 +86,8 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
   className,
   title = 'Session mascot',
 }: GrokBotAvatarProps) {
+  const resolved = resolveMascotStatus(status, busy)
+  const isWorking = resolved === 'working'
   const wrapRef = useRef<HTMLSpanElement>(null)
   const svgRef = useRef<SVGSVGElement>(null)
   const botRef = useRef<BotInternal | null>(null)
@@ -92,7 +98,7 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
   const shapeRef = useRef(shape)
   const colorRef = useRef(color)
   const schemeRef = useRef(scheme)
-  const busyRef = useRef(busy)
+  const workingRef = useRef(isWorking)
   const introRef = useRef(introActive)
   const danceRef = useRef(dancing)
   const pausedRef = useRef(paused)
@@ -102,12 +108,12 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
     shapeRef.current = shape
     colorRef.current = color
     schemeRef.current = scheme
-    busyRef.current = busy
+    workingRef.current = isWorking
     introRef.current = introActive
     danceRef.current = dancing
     pausedRef.current = paused
     visibleRef.current = visible
-  }, [shape, color, scheme, busy, introActive, dancing, paused, visible])
+  }, [shape, color, scheme, isWorking, introActive, dancing, paused, visible])
 
   useEffect(() => {
     if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
@@ -122,7 +128,7 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
     return () => observer.disconnect()
   }, [])
 
-  const shouldAnimate = busy || introActive || dancing
+  const shouldAnimate = isWorking || introActive || dancing
 
   useEffect(() => {
     if (introMs <= 0) {
@@ -166,7 +172,7 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
         detachSharedTicker(botRef.current)
         botRef.current.destroy()
       }
-      const mood = moodFor(busyRef.current, introRef.current, danceRef.current)
+      const mood = moodFor(workingRef.current, introRef.current, danceRef.current)
       const activeScheme = schemeRef.current
       const bot = new window.GrokCharacter(svgRef.current, {
         shape: shapeRef.current,
@@ -183,7 +189,7 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
       }) as BotInternal
       applySidebarMood(bot, mood)
       attachSharedTicker(bot)
-      const animate = busyRef.current || introRef.current || danceRef.current
+      const animate = workingRef.current || introRef.current || danceRef.current
       bot.setPaused(pausedRef.current || !visibleRef.current || !animate)
       botRef.current = bot
       setReady(true)
@@ -206,14 +212,14 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
     bot.setEyeColor?.(eyeColorForScheme(scheme))
     bot.setMeshGradient?.(buildMascotMesh(color, shape))
     suppressSidebarTricks(bot)
-    applySidebarMood(bot, moodFor(busy, introActive, dancing))
-  }, [shape, color, scheme, ready, busy, introActive, dancing])
+    applySidebarMood(bot, moodFor(isWorking, introActive, dancing))
+  }, [shape, color, scheme, ready, isWorking, introActive, dancing])
 
   useEffect(() => {
     const bot = botRef.current
     if (!bot || !ready) return
-    applySidebarMood(bot, moodFor(busy, introActive, dancing))
-  }, [busy, introActive, dancing, ready])
+    applySidebarMood(bot, moodFor(isWorking, introActive, dancing))
+  }, [isWorking, introActive, dancing, ready])
 
   useEffect(() => {
     botRef.current?.setPaused(paused || !visible || !shouldAnimate)
@@ -231,10 +237,11 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
   return (
     <span
       ref={wrapRef}
-      className={`sidebar-mascot grok-bot-avatar${busy ? ' is-busy' : ''}${className ? ` ${className}` : ''}`}
+      className={`sidebar-mascot grok-bot-avatar${isWorking ? ' is-busy' : ''}${className ? ` ${className}` : ''}`}
       style={{ width: size, height: size, display: 'inline-grid', placeItems: 'center' }}
       title={title}
-      data-busy={busy ? 'true' : undefined}
+      data-busy={isWorking ? 'true' : undefined}
+      data-agent-status={resolved}
     >
       <svg
         ref={svgRef}
@@ -251,7 +258,7 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
           transform: 'translateZ(0)',
         }}
       />
-      {busy ? <span className="sidebar-mascot-status" aria-hidden /> : null}
+      <AgentStatusRing status={resolved} size={size} />
     </span>
   )
 })

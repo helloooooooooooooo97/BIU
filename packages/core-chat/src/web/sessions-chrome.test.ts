@@ -4,12 +4,14 @@ import { createElement } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { cleanup, render, waitFor } from '@testing-library/react'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
+import { clearAgentStatusesForTests, setAgentStatuses } from '@biu/web-client/agent-status'
 import type { SessionViewService, SessionViewState } from '@biu/web-session-view'
 import { afterEach, test, vi } from 'vitest'
 import { RECORD_CHAT_FETCH_TURNS, SessionRecordChat, sessionsChrome } from './sessions-chrome.tsx'
 
 afterEach(() => {
   cleanup()
+  clearAgentStatusesForTests()
   vi.restoreAllMocks()
 })
 
@@ -30,7 +32,13 @@ test('sessionsChrome renders standalone mascot icon, plain title label, and form
   const record = { id: 'sess-1', mascot: { shape: 'blob', color: 'mint', eye: 0 } }
   const iconView = render(createElement(Icon, { record, size: 24 }))
   assert.ok(iconView.container.querySelector('.sidebar-mascot'))
+  assert.equal(iconView.container.querySelector('.agent-status-ring'), null)
   iconView.unmount()
+
+  setAgentStatuses({ 'sess-1': { state: 'waiting', waitingCount: 1 } })
+  const waitingIconView = render(createElement(Icon, { record, size: 24 }))
+  assert.ok(waitingIconView.container.querySelector('.agent-status-ring.is-waiting'))
+  waitingIconView.unmount()
 
   const titleView = render(createElement(Title, { record, label: '研发助手' }))
   const titleEl = titleView.container.querySelector('.sessions-title-label')

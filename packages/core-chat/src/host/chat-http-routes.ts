@@ -609,9 +609,17 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         })
       }
     }
+    const approvalsService =
+      typeof ctx.get === 'function'
+        ? (ctx.get('approvals' as never) as
+            | { pendingCountsByAgent?: () => Record<string, number> }
+            | undefined)
+        : undefined
+    const waitingCounts = approvalsService?.pendingCountsByAgent?.() ?? {}
     route.send(200, {
       sessions: items.map((item) => {
         const createdBy = ownerMap?.get(item.id)
+        const waitingApprovals = waitingCounts[item.id] ?? 0
         return {
           id: item.id,
           version: item.version,
@@ -620,6 +628,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           updatedAt: item.updatedAt,
           ...(item.lastMessageAt ? { lastMessageAt: item.lastMessageAt } : {}),
           busy: ctx.agents.isBusy(item.id),
+          ...(waitingApprovals > 0 ? { waitingApprovals } : {}),
           ...(item.project ? { project: item.project } : {}),
           ...(item.mascot ? { mascot: item.mascot } : {}),
           ...(item.config?.tag ? { tag: item.config.tag } : {}),

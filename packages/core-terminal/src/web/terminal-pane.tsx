@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useT } from '@biu/public-i18n/react'
-import { onAppEvent } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/web-client/app-events'
+import {
+  getAgentStatus,
+  getAgentStatusesSnapshot,
+  subscribeAgentStatuses,
+  type AgentActivityState,
+} from '@biu/web-client/agent-status'
 import { clearTerminalTakeoverByPane } from '@biu/web-client/terminal-takeover'
 import { extractTerminalSessionId, type TerminalSessionSummary } from '../shared/index.ts'
 import './locales/index.ts'
@@ -25,9 +31,16 @@ export interface TerminalWorkbenchPaneProps {
   active?: boolean
 }
 
+const REVIEW_DWELL_MS = 500
+
 export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: TerminalWorkbenchPaneProps) {
   const t = useT('terminal')
   const panesMap = useSyncExternalStore(subscribeTerminalPanes, getTerminalPanesSnapshot, getTerminalPanesSnapshot)
+  const agentStatuses = useSyncExternalStore(
+    subscribeAgentStatuses,
+    getAgentStatusesSnapshot,
+    getAgentStatusesSnapshot,
+  )
   const meta = panesMap.get(paneId)
   const sessionId = meta?.sessionId ?? extractTerminalSessionId(paneId)
   const title = meta?.title || t('title')
@@ -35,14 +48,68 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
   const cliId = meta?.cliId
   const cwd = meta?.cwd
   const takeoverAgentId = meta?.agentId
+  const agentSnap = takeoverAgentId ? agentStatuses.get(takeoverAgentId) : undefined
+  const boundAgentTitle = agentSnap?.title?.trim() || ''
+  const effectiveTitle = (takeoverAgentId ? boundAgentTitle : '') || title
+  const agentState = agentSnap?.state
+  const agentMascot = agentSnap?.mascot
+  const agentSummary = agentSnap?.summary
 
   const [connState, setConnState] = useState<TerminalConnectionState>('connecting')
   const [exitCode, setExitCode] = useState<number | undefined>(undefined)
   const controlsRef = useRef<TerminalCanvasControls | null>(null)
+  const lastSyncedRemoteTitleRef = useRef<{ sessionId: string; title: string } | null>(
+    meta?.title ? { sessionId, title: meta.title } : null,
+  )
+
+  const boundAgentStatus: AgentActivityState | undefined = takeoverAgentId
+    ? connState === 'error' || (connState === 'exited' && exitCode !== undefined && exitCode !== 0)
+      ? 'error'
+      : (agentState ?? 'idle')
+    : undefined
 
   useEffect(() => {
-    reportTerminalCaption(paneId, title, cliId, connState, cwd)
-  }, [paneId, title, cliId, connState, cwd])
+    if (!takeoverAgentId || !boundAgentTitle) return
+    if (meta?.title !== boundAgentTitle || !meta?.titleLocked) {
+      upsertTerminalPaneMeta(paneId, { title: boundAgentTitle, titleLocked: true })
+    }
+    if (
+      sessionId &&
+      connState === 'connected' &&
+      (lastSyncedRemoteTitleRef.current?.sessionId !== sessionId ||
+        lastSyncedRemoteTitleRef.current?.title !== boundAgentTitle)
+    ) {
+      lastSyncedRemoteTitleRef.current = { sessionId, title: boundAgentTitle }
+      void renameTerminalSessionRemote(sessionId, boundAgentTitle)
+    }
+  }, [paneId, sessionId, takeoverAgentId, boundAgentTitle, meta?.title, meta?.titleLocked, connState])
+
+  useEffect(() => {
+    reportTerminalCaption(
+      paneId,
+      effectiveTitle,
+      cliId,
+      takeoverAgentId ? undefined : connState,
+      cwd,
+      takeoverAgentId && boundAgentStatus
+        ? {
+            agentId: takeoverAgentId,
+            status: boundAgentStatus,
+            mascot: agentMascot,
+            summary: agentSummary,
+          }
+        : undefined,
+    )
+  }, [paneId, effectiveTitle, cliId, connState, cwd, takeoverAgentId, boundAgentStatus, agentMascot, agentSummary])
+
+  useEffect(() => {
+    if (!active || !takeoverAgentId) return
+    if (agentState !== 'review' && agentState !== 'error') return
+    const timer = setTimeout(() => {
+      emitAppEvent('biu:agent-reviewed', { agentId: takeoverAgentId })
+    }, REVIEW_DWELL_MS)
+    return () => clearTimeout(timer)
+  }, [active, takeoverAgentId, agentState])
 
   useEffect(() => {
     if (!isExternalCliTakeover(takeoverAgentId, cliId)) return
@@ -51,7 +118,7 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
       return
     }
     publishTerminalTakeoverForPane(paneId)
-  }, [paneId, takeoverAgentId, cliId, title, connState])
+  }, [paneId, takeoverAgentId, cliId, effectiveTitle, connState])
 
   const handleRename = useCallback(
     (nextTitle: string) => {
@@ -59,10 +126,28 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
       if (!trimmed) return
       upsertTerminalPaneMeta(paneId, { title: trimmed, titleLocked: true })
       const latest = getTerminalPaneMeta(paneId)
-      reportTerminalCaption(paneId, trimmed, latest?.cliId, connState, latest?.cwd)
-      void renameTerminalSessionRemote(sessionId, trimmed)
+      const latestAgentId = latest?.agentId
+      const latestSnap = latestAgentId ? getAgentStatus(latestAgentId) : null
+      const captionTitle = latestSnap?.title?.trim() || trimmed
+      reportTerminalCaption(
+        paneId,
+        captionTitle,
+        latest?.cliId,
+        latestAgentId ? undefined : connState,
+        latest?.cwd,
+        latestAgentId
+          ? {
+              agentId: latestAgentId,
+              status: boundAgentStatus ?? latestSnap?.state ?? 'idle',
+              mascot: latestSnap?.mascot,
+              summary: latestSnap?.summary,
+            }
+          : undefined,
+      )
+      lastSyncedRemoteTitleRef.current = { sessionId, title: captionTitle }
+      void renameTerminalSessionRemote(sessionId, captionTitle)
     },
-    [paneId, sessionId, connState],
+    [paneId, sessionId, connState, boundAgentStatus],
   )
 
   useEffect(() => {
@@ -80,10 +165,13 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
   const handleSessionMeta = useCallback(
     (session: TerminalSessionSummary) => {
       const current = getTerminalPaneMeta(paneId)
-      const nextTitle = current?.titleLocked ? current.title : session.title || current?.title || t('title')
+      const currentAgentId = current?.agentId
+      const boundTitle = currentAgentId ? getAgentStatus(currentAgentId)?.title?.trim() : ''
+      const locked = Boolean(currentAgentId || current?.titleLocked)
+      const nextTitle = boundTitle || (locked ? current?.title || t('title') : session.title || current?.title || t('title'))
       upsertTerminalPaneMeta(paneId, {
         title: nextTitle,
-        titleLocked: current?.titleLocked ?? session.titleLocked,
+        titleLocked: currentAgentId ? true : (current?.titleLocked ?? session.titleLocked),
         cwd: session.cwd || current?.cwd,
         cliId: current?.cliId ?? session.cliId,
       })
@@ -93,13 +181,14 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
 
   const handleRemoteTitle = useCallback(
     (remoteTitle: string) => {
+      if (takeoverAgentId) return
       const current = getTerminalPaneMeta(paneId)
-      if (current?.titleLocked) return
+      if (current?.agentId || current?.titleLocked) return
       const trimmed = remoteTitle.trim()
       if (!trimmed) return
       upsertTerminalPaneMeta(paneId, { title: trimmed, titleLocked: false })
     },
-    [paneId],
+    [paneId, takeoverAgentId],
   )
 
   const consumeCommand = useCallback(() => consumeTerminalPendingCommand(paneId), [paneId])
@@ -168,8 +257,8 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
       <TerminalCanvas
         sessionId={sessionId}
         active={active}
-        initialTitle={meta?.title}
-        initialTitleLocked={titleLocked}
+        initialTitle={takeoverAgentId ? effectiveTitle : meta?.title}
+        initialTitleLocked={Boolean(takeoverAgentId) || titleLocked}
         cliId={cliId}
         cwd={cwd}
         agentId={meta?.agentId}

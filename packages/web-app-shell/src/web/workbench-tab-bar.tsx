@@ -5,6 +5,7 @@ import { CommandLineIcon, HomeIcon, PlusIcon, Squares2X2Icon, XMarkIcon } from '
 import './locales/index.ts'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
+import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { emitAppEvent } from '@biu/web-client/app-events'
 import { chromeIcon } from './chrome-icon.ts'
 import {
@@ -250,7 +251,9 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
         const itemCaption =
           captionRev >= 0 ? (getInspectorCaption(item.id) ?? getInspectorCaption(slotTabId(item.id))) : undefined
         const itemLabel = itemCaption?.label || item.label
-        const itemTitle = itemCaption?.subtitle ? `${itemLabel} · ${itemCaption.subtitle}` : itemLabel
+        const itemTitle = [itemLabel, itemCaption?.statusSummary, itemCaption?.subtitle].filter(Boolean).join(' · ')
+        const boundAgentId = itemCaption?.agentId
+        const boundAgentStatus = boundAgentId ? (itemCaption?.agentStatus ?? 'idle') : undefined
         const isDragging = draggingTabId === item.id
         const dropPos = dropIndicator?.id === item.id ? dropIndicator.position : null
         const slotClass = `inspector-tab-drag-slot${isPinned ? ' is-pinned' : ''}${isDragging ? ' is-dragging' : ''}${
@@ -305,6 +308,8 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
             className={`inspector-tab${active ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}`}
             data-testid={`inspector-tab-${item.id}`}
             data-pinned={isPinned ? 'true' : undefined}
+            data-agent-id={boundAgentId}
+            data-agent-status={boundAgentStatus}
           >
             <button
               type="button"
@@ -335,7 +340,16 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
               }
             >
               <span className="inspector-tab-indicator" aria-hidden />
-              {itemCaption?.statusDot ? (
+              {boundAgentId ? (
+                <SidebarMascot
+                  size={15}
+                  agentId={boundAgentId}
+                  status={boundAgentStatus}
+                  identity={resolveSessionMascot(boundAgentId, itemCaption?.agentMascot)}
+                  animate={false}
+                  title=""
+                />
+              ) : itemCaption?.statusDot ? (
                 <span className="inspector-tab-icon-wrap">
                   {tabIconNode}
                   <span

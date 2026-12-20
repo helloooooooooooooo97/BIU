@@ -890,20 +890,89 @@ html.dark .fsdb-views {
   flex-shrink: 0;
   overflow: visible;
   line-height: 0;
-  /* 侧栏行 hover 时不要跟着父级背景一起重绘；禁用 contain: paint，避免裁切右下角工作绿点 */
+  /* 侧栏行 hover 时不要跟着父级背景一起重绘；禁用 contain: paint，避免裁切外圈轨道状态环 */
   contain: layout style;
   -webkit-user-drag: none;
-}.sidebar-mascot-status {
-  position: absolute;
-  right: -1px;
-  bottom: -1px;
-  z-index: 1;
-  box-sizing: border-box;
+}
+
+.app-side-bar .sidebar-mascot .agent-status-ring-svg,
+.chat-sidebar-popover .sidebar-mascot .agent-status-ring-svg {
+  color: inherit;
+}
+
+.sidebar-session-time.is-status-waiting {
+  color: var(--biu-color-warning, #f59e0b);
+}
+
+.sidebar-session-time.is-status-error {
+  color: var(--biu-color-danger, #ef4444);
+}
+
+.sidebar-agent-status-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  margin-right: 2px;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-section-head .sidebar-status-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--biu-color-text) 6%, transparent);
+  color: var(--biu-color-text-muted);
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-section-head .sidebar-status-pill-btn:hover {
+  background: color-mix(in srgb, var(--biu-color-text) 11%, transparent);
+  color: var(--biu-color-text);
+}
+
+:is(.app-side-bar, .chat-sidebar-popover) .sidebar-section-head .sidebar-status-pill-btn.is-active {
+  border-color: color-mix(in srgb, var(--biu-color-emphasis) 45%, transparent);
+  background: color-mix(in srgb, var(--biu-color-emphasis) 14%, transparent);
+  color: var(--biu-color-text);
+}
+
+.sidebar-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.sidebar-status-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
-  background: var(--biu-color-ok);
-  pointer-events: none;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  background: currentColor;
+}
+
+.sidebar-status-chip.is-waiting {
+  color: var(--biu-color-warning, #f59e0b);
+}
+
+.sidebar-status-chip.is-error {
+  color: var(--biu-color-danger, #ef4444);
+}
+
+.sidebar-status-chip.is-review {
+  color: var(--biu-color-success, #22c55e);
+}
+
+.sidebar-status-chip.is-working {
+  color: var(--biu-color-accent, #38bdf8);
 }
 
 .app-side-bar:not(.is-narrow) [data-dock-tip-at='e']::after,

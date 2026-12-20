@@ -1,0 +1,132 @@
+/* Orbital 5-state Agent Activity Status Ring (loaded with agent-status-ring.tsx) */
+@layer components {
+.sidebar-mascot-status.agent-status-ring {
+  position: absolute;
+  inset: -3px;
+  right: -3px;
+  bottom: -3px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+  pointer-events: none;
+  line-height: 0;
+}
+
+.sidebar-mascot-status.agent-status-ring.is-mini {
+  position: relative;
+  inset: auto;
+  right: auto;
+  bottom: auto;
+  display: inline-grid;
+  flex-shrink: 0;
+}
+
+.agent-status-ring-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.agent-status-ring.is-working {
+  color: var(--biu-color-accent, #38bdf8);
+}
+
+.agent-status-ring.is-waiting {
+  color: var(--biu-color-warning, #f59e0b);
+}
+
+.agent-status-ring.is-review {
+  color: var(--biu-color-success, #22c55e);
+}
+
+.agent-status-ring.is-error {
+  color: var(--biu-color-danger, #ef4444);
+}
+
+.agent-status-ring.is-working .agent-status-ring-svg {
+  transform-origin: 50% 50%;
+  animation: agent-status-ring-spin 1.15s linear infinite;
+}
+
+.agent-status-ring.is-waiting .agent-status-ring-arcs {
+  animation: agent-status-ring-breathe 1.8s ease-in-out infinite;
+}
+
+.agent-status-ring.is-waiting .agent-status-ring-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: agent-status-ring-ripple 1.8s ease-out infinite;
+}
+
+.agent-status-ring.is-review .agent-status-ring-sweep {
+  stroke-dashoffset: 0;
+  animation: agent-status-ring-sweep 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes agent-status-ring-spin {
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes agent-status-ring-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.42;
+  }
+}
+
+@keyframes agent-status-ring-ripple {
+  0% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+
+  100% {
+    transform: scale(1.26);
+    opacity: 0;
+  }
+}
+
+@keyframes agent-status-ring-sweep {
+  from {
+    stroke-dashoffset: var(--agent-ring-circumference, 66.6);
+  }
+
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-status-ring.is-working .agent-status-ring-svg,
+  .agent-status-ring.is-waiting .agent-status-ring-arcs,
+  .agent-status-ring.is-waiting .agent-status-ring-ripple,
+  .agent-status-ring.is-review .agent-status-ring-sweep {
+    animation: none;
+  }
+
+  .agent-status-ring.is-waiting .agent-status-ring-ripple {
+    opacity: 0;
+  }
+
+  .agent-status-ring.is-review .agent-status-ring-sweep {
+    stroke-dashoffset: 0;
+  }
+}
+}

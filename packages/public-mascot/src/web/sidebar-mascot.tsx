@@ -4,6 +4,7 @@ import {
   clearSidebarMascotFresh,
   remainingSidebarMascotIntroMs,
 } from '@biu/web-session-view'
+import { resolveMascotStatus, type AgentActivityState } from './agent-status-ring.tsx'
 import { GrokBotAvatar } from './grok-bot-avatar.tsx'
 import { StaticMascotMark } from './static-mascot-mark.tsx'
 import type { SessionMascotIdentity } from './grok-bot-types.ts'
@@ -13,10 +14,11 @@ export { SIDEBAR_MASCOT_INTRO_MS, markSidebarMascotFresh } from '@biu/web-sessio
 
 export type SidebarMascotProps = {
   size?: number
+  status?: AgentActivityState
   busy?: boolean
   /**
-   * 是否挂完整 GrokCharacter 动画。默认仅 busy/intro 时开。
-   * 侧栏非当前会话请传 false：只亮静态绿点，避免多 bot 抢 RAF。
+   * 是否挂完整 GrokCharacter 动画。默认仅 working/intro 时开。
+   * 侧栏非当前会话请传 false：只渲染外圈状态环，避免多 bot 抢 RAF。
    */
   animate?: boolean
   /** 彩蛋：所有 mascot 一起跳舞。即使 animate=false 也强开完整动画并进入 celebrate 循环。 */
@@ -38,6 +40,7 @@ export type SidebarMascotProps = {
  */
 export const SidebarMascot = memo(function SidebarMascot({
   size = 44,
+  status,
   busy = false,
   animate,
   dancing = false,
@@ -62,15 +65,18 @@ export const SidebarMascot = memo(function SidebarMascot({
     return () => window.clearTimeout(timer)
   }, [agentId])
 
+  const resolved = resolveMascotStatus(status, busy)
+  const isWorking = resolved === 'working'
   const allowMotion = animate !== false || dancing
-  const animated = allowMotion && (busy || introMs > 0 || dancing)
+  const animated = allowMotion && (isWorking || introMs > 0 || dancing)
 
   if (!animated) {
     return (
       <StaticMascotMark
         identity={identity}
         size={size}
-        busy={busy}
+        status={resolved}
+        busy={isWorking}
         className={className}
         title={title}
       />
@@ -82,7 +88,8 @@ export const SidebarMascot = memo(function SidebarMascot({
       shape={identity.shape}
       color={identity.color}
       size={size}
-      busy={busy}
+      status={resolved}
+      busy={isWorking}
       introMs={introMs}
       dancing={dancing}
       playNonce={playNonce}

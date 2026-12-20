@@ -90,6 +90,21 @@ export {
   syncAgentBusyMap,
   useAgentBusy,
 } from './agent-busy-store.ts'
+export {
+  REVIEW_DWELL_MS,
+  buildAgentStatusMap,
+  deriveAgentActivityState,
+  deriveAgentStatesRecord,
+  formatAgentActivitySummary,
+  isErrorEndReason,
+  readAgentReviewedAt,
+  writeAgentReviewedAt,
+  type AgentActivityState,
+  type AgentSessionIdentity,
+  type AgentStatusSnapshot,
+  type BuildAgentStatusMapInput,
+  type DeriveAgentActivityStateInput,
+} from './agent-activity-state.ts'
 export { SESSION_LOAD_TURNS }
 export function resetSessionsListGet() {
   resetRawSessionsListGet()
