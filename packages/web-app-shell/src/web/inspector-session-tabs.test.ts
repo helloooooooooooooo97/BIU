@@ -71,7 +71,7 @@ test('inspector mascot reflects live busyAgents rather than stale session list b
       renderSlot: () => null,
     }),
   )
-  const mascot1 = v1.getByTestId('inspector-mode-toggle').querySelector('.sidebar-mascot')
+  const mascot1 = v1.getByTestId('workbench-switcher-trigger').querySelector('.sidebar-mascot')
   assert.ok(mascot1, 'follow mode renders session mascot')
   assert.equal(mascot1.getAttribute('data-busy'), 'true')
   assert.equal(mascot1.classList.contains('is-busy'), true)
@@ -90,7 +90,7 @@ test('inspector mascot reflects live busyAgents rather than stale session list b
       renderSlot: () => null,
     }),
   )
-  const mascot2 = v2.getByTestId('inspector-mode-toggle').querySelector('.sidebar-mascot')
+  const mascot2 = v2.getByTestId('workbench-switcher-trigger').querySelector('.sidebar-mascot')
   assert.ok(mascot2)
   assert.equal(mascot2.getAttribute('data-busy'), null)
   assert.equal(mascot2.classList.contains('is-busy'), false)

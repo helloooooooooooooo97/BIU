@@ -52,6 +52,11 @@ type SwitcherSubPanel = 'none' | 'create' | 'save'
 function WorkbenchSwitcherMenu({
   anchor,
   inspectorMode,
+  agentId,
+  sessionIdentity,
+  sessionLabel,
+  sessionStatus,
+  sessionBusy,
   activeWorkbenchId,
   workbenches,
   onClose,
@@ -64,6 +69,11 @@ function WorkbenchSwitcherMenu({
 }: {
   anchor: { left: number; top: number }
   inspectorMode: InspectorFollowMode
+  agentId: string | null
+  sessionIdentity: ReturnType<typeof resolveSessionMascot> | null
+  sessionLabel: string
+  sessionStatus?: AgentActivityState
+  sessionBusy: boolean
   activeWorkbenchId: string
   workbenches: CustomWorkbench[]
   onClose: () => void
@@ -162,10 +172,24 @@ function WorkbenchSwitcherMenu({
         }}
       >
         <span className="workbench-switcher-row-icon" aria-hidden>
-          <LinkIcon className="size-3.5" />
+          {agentId && sessionIdentity ? (
+            <SidebarMascot
+              size={16}
+              agentId={agentId}
+              identity={sessionIdentity}
+              status={sessionStatus}
+              busy={sessionBusy}
+              animate={false}
+              title=""
+            />
+          ) : (
+            <LinkIcon className="size-3.5" />
+          )}
         </span>
         <span className="workbench-switcher-row-body">
-          <span className="workbench-switcher-row-name">{t('workbench.switcher.followAgent')}</span>
+          <span className="workbench-switcher-row-name">
+            {(agentId && sessionLabel.trim()) || t('workbench.switcher.followAgent')}
+          </span>
           <span className="workbench-switcher-row-desc">{t('workbench.switcher.followDesc')}</span>
         </span>
         {inspectorMode === 'follow' ? <CheckIcon aria-hidden className="size-3.5 shrink-0" /> : null}
@@ -411,9 +435,10 @@ export function WorkbenchTopLeftControls({
   const [anchor, setAnchor] = useState<{ left: number; top: number }>({ left: 12, top: 44 })
   const activeWb = workbenches.find((item) => item.id === activeWorkbenchId)
   const activeIcon = activeWb?.icon || (activeWb ? WORKBENCH_PRESETS[activeWb.kind]?.icon : undefined)
+  const followLabel = (agentId && sessionLabel.trim()) || t('workbench.switcher.followAgent')
   const switcherLabel =
     inspectorMode === 'follow'
-      ? t('workbench.switcher.followAgent')
+      ? followLabel
       : activeCustomWorkbenchName || activeWb?.name || t('workbench.tabs.home')
   const showSwitcher = Boolean(onSelectWorkbench && onCreateWorkbench && onSaveCurrentAsWorkbench)
 
@@ -432,38 +457,6 @@ export function WorkbenchTopLeftControls({
         </button>
       ) : null}
       <div className="workbench-switcher-group shrink-0">
-        <button
-          type="button"
-          className="chat-view-header-expand shrink-0"
-          title={
-            inspectorMode === 'follow'
-              ? t('workbench.mode.followTitle', { session: sessionLabel || t('workbench.mode.currentAgent') })
-              : t('workbench.mode.independentTitle', { name: activeCustomWorkbenchName || t('workbench.tabs.home') })
-          }
-          aria-label={inspectorMode === 'follow' ? t('workbench.mode.followAria') : t('workbench.mode.independentAria')}
-          aria-pressed={inspectorMode === 'independent'}
-          data-testid="inspector-mode-toggle"
-          data-mode={inspectorMode}
-          onClick={onToggleInspectorMode}
-        >
-          {inspectorMode === 'follow' ? (
-            agentId && sessionIdentity ? (
-              <SidebarMascot
-                size={22}
-                agentId={agentId}
-                identity={sessionIdentity}
-                status={sessionStatus}
-                busy={sessionBusy}
-                animate={false}
-                title=""
-              />
-            ) : (
-              <LinkIcon {...chromeIcon} />
-            )
-          ) : (
-            <LinkSlashIcon {...chromeIcon} />
-          )}
-        </button>
         {showSwitcher ? (
           <button
             type="button"
@@ -485,7 +478,21 @@ export function WorkbenchTopLeftControls({
               setMenuOpen(true)
             }}
           >
-            {inspectorMode === 'independent' && activeIcon ? (
+            {inspectorMode === 'follow' ? (
+              agentId && sessionIdentity ? (
+                <SidebarMascot
+                  size={16}
+                  agentId={agentId}
+                  identity={sessionIdentity}
+                  status={sessionStatus}
+                  busy={sessionBusy}
+                  animate={false}
+                  title=""
+                />
+              ) : (
+                <LinkIcon className="size-3.5 shrink-0 opacity-75" aria-hidden />
+              )
+            ) : activeIcon ? (
               <span className="workbench-switcher-pill-icon" aria-hidden>
                 {activeIcon}
               </span>
@@ -493,12 +500,50 @@ export function WorkbenchTopLeftControls({
             <span className="workbench-switcher-pill-label">{switcherLabel}</span>
             <ChevronDownIcon aria-hidden className="size-3 shrink-0 opacity-70" />
           </button>
-        ) : null}
+        ) : (
+          <button
+            type="button"
+            className="chat-view-header-expand shrink-0"
+            title={
+              inspectorMode === 'follow'
+                ? t('workbench.mode.followTitle', { session: sessionLabel || t('workbench.mode.currentAgent') })
+                : t('workbench.mode.independentTitle', { name: activeCustomWorkbenchName || t('workbench.tabs.home') })
+            }
+            aria-label={inspectorMode === 'follow' ? t('workbench.mode.followAria') : t('workbench.mode.independentAria')}
+            aria-pressed={inspectorMode === 'independent'}
+            data-testid="inspector-mode-toggle"
+            data-mode={inspectorMode}
+            onClick={onToggleInspectorMode}
+          >
+            {inspectorMode === 'follow' ? (
+              agentId && sessionIdentity ? (
+                <SidebarMascot
+                  size={22}
+                  agentId={agentId}
+                  identity={sessionIdentity}
+                  status={sessionStatus}
+                  busy={sessionBusy}
+                  animate={false}
+                  title=""
+                />
+              ) : (
+                <LinkIcon {...chromeIcon} />
+              )
+            ) : (
+              <LinkSlashIcon {...chromeIcon} />
+            )}
+          </button>
+        )}
       </div>
       {showSwitcher && menuOpen ? (
         <WorkbenchSwitcherMenu
           anchor={anchor}
           inspectorMode={inspectorMode}
+          agentId={agentId}
+          sessionIdentity={sessionIdentity}
+          sessionLabel={sessionLabel}
+          sessionStatus={sessionStatus}
+          sessionBusy={sessionBusy}
           activeWorkbenchId={activeWorkbenchId}
           workbenches={workbenches}
           onClose={() => setMenuOpen(false)}

@@ -117,14 +117,19 @@ describe('Top-Bar Multi-Workbench Switcher UI, Persistence V2, and Server Sync',
 
     const { view } = renderWorkbenchFixture()
 
-    // Initial state: follow mode
+    // Initial state: follow mode — redundant mode toggle removed, switcher pill shows current Agent mascot + name
+    expect(view.queryByTestId('inspector-mode-toggle')).toBeNull()
     const trigger = view.getByTestId('workbench-switcher-trigger')
     expect(trigger.getAttribute('data-mode')).toBe('follow')
-    expect(trigger.textContent).toContain('跟随当前代理')
+    expect(trigger.textContent).toContain('研发助手')
+    expect(trigger.querySelector('.sidebar-mascot')).toBeTruthy()
 
-    // Open popover
+    // Open popover — first follow-mode item also displays current Agent mascot + name
     fireEvent.click(trigger)
     expect(view.getByTestId('workbench-switcher-popover')).toBeTruthy()
+    const followRow = view.getByTestId('workbench-switcher-follow')
+    expect(followRow.textContent).toContain('研发助手')
+    expect(followRow.querySelector('.sidebar-mascot')).toBeTruthy()
     // Default workbench cannot be deleted
     expect(view.queryByTestId(`workbench-switcher-delete-${DEFAULT_CUSTOM_WORKBENCH_ID}`)).toBeNull()
 

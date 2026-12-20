@@ -20,6 +20,7 @@ import {
 import { createSingleLeaf, listLeaves, ROOT_LEAF_ID } from './workbench-split-tree.ts'
 import {
   DEFAULT_CUSTOM_WORKBENCH_ID,
+  createCustomWorkbench,
   getWorkbenchState,
   resetWorkbenchStoreForTests,
   setWorkbenchMode,
@@ -582,5 +583,63 @@ describe('workbench-command-executor', () => {
 
     const view = buildCurrentWorkbenchLayoutView(fixture.host)
     expect(view.panes.map((p) => p.positionHint)).toEqual(['left', 'right'])
+  })
+
+  it('update_workbench broadcast never yanks user back to a previous workbench or mode (prevents 450ms ping-pong bounce)', async () => {
+    const fixture = createTestHost()
+    cleanups.push(fixture.cleanup)
+
+    // User creates workbench B and switches to it (or switches to follow mode)
+    const wbA = getWorkbenchState().workbenches[0]!
+    const wbB = createCustomWorkbench({ name: 'Workspace B', kind: 'general', switchTo: true })
+    expect(getWorkbenchState().mode).toBe('independent')
+    expect(getWorkbenchState().activeWorkbenchId).toBe(wbB.id)
+
+    // Delayed PATCH /api/workbenches/<wbA.id> echoes back via WS with { workbenchId: wbA.id, mode: 'independent' }
+    const res1 = await executeWorkbenchCommand(
+      fixture.host,
+      makeCmd(
+        {
+          action: 'update_workbench',
+          workbench: {
+            id: wbA.id,
+            workspaceId: 'ws-1',
+            name: wbA.name,
+            kind: wbA.kind,
+            bind: {},
+            createdAt: wbA.createdAt,
+            updatedAt: Date.now() + 1000,
+          },
+        },
+        { workbenchId: wbA.id, mode: 'independent' },
+      ),
+      { skipAck: true },
+    )
+    expect(res1.ack?.ok).toBe(true)
+    expect(getWorkbenchState().activeWorkbenchId).toBe(wbB.id)
+
+    // Also when user switched to follow mode, update_workbench for wbB must NOT yank back to independent
+    setWorkbenchMode('follow')
+    const res2 = await executeWorkbenchCommand(
+      fixture.host,
+      makeCmd(
+        {
+          action: 'update_workbench',
+          workbench: {
+            id: wbB.id,
+            workspaceId: 'ws-1',
+            name: wbB.name,
+            kind: wbB.kind,
+            bind: {},
+            createdAt: wbB.createdAt,
+            updatedAt: Date.now() + 2000,
+          },
+        },
+        { workbenchId: wbB.id, mode: 'independent' },
+      ),
+      { skipAck: true },
+    )
+    expect(res2.ack?.ok).toBe(true)
+    expect(getWorkbenchState().mode).toBe('follow')
   })
 })

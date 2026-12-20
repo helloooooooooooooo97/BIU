@@ -535,6 +535,10 @@ export function saveCustomWorkbenchBind(
     !sameStringArray(prevBind.opened, normalized.opened) ||
     !sameStringArray(prevBind.pinned, normalized.pinned) ||
     (prevBind.focusedLeafId ?? '') !== (normalized.focusedLeafId ?? '')
+  const bindChanged =
+    tabsChanged ||
+    !prevBind ||
+    JSON.stringify(prevBind) !== JSON.stringify(normalized)
   if (idx >= 0) {
     workbenches = workbenches.map((item) =>
       item.id === id ? { ...item, bind: normalized, updatedAt: Date.now() } : item,
@@ -549,7 +553,7 @@ export function saveCustomWorkbenchBind(
   if (cur.activeWorkbenchId === id) {
     writeLegacyIndependentBind(normalized)
   }
-  if (opts?.syncRemote !== false) {
+  if (opts?.syncRemote !== false && bindChanged) {
     scheduleRemoteBindPatch(id, normalized)
   }
   // 当打开的标签页列表或激活标签变更时通知订阅者；仅 dbPaths 等元信息变化时仅更新 latestBindOverlay，不就地改写快照。
@@ -756,28 +760,54 @@ export function applyRemoteWorkbenchUpsert(
   const normalized = normalizeCustomWorkbenchItem(raw)
   if (!normalized) return null
   const cur = ensureState()
-  const exists = cur.workbenches.some((item) => item.id === normalized.id)
-  const workbenches = exists
-    ? cur.workbenches.map((item) => (item.id === normalized.id ? { ...item, ...normalized } : item))
-    : [...cur.workbenches, normalized]
-  if (normalized.bind) {
-    latestBindOverlay.set(normalized.id, normalized.bind)
-  }
+  const existing = cur.workbenches.find((item) => item.id === normalized.id)
+  const hasPendingLocalBind = pendingBindSyncTimers.has(normalized.id)
+  const localOverlay = latestBindOverlay.get(normalized.id)
+  const keepLocalBind = Boolean(
+    existing && (hasPendingLocalBind || (localOverlay && existing.updatedAt > normalized.updatedAt)),
+  )
+  const mergedItem: CustomWorkbench = existing
+    ? {
+        ...existing,
+        ...normalized,
+        ...(keepLocalBind
+          ? { bind: localOverlay ?? existing.bind, updatedAt: Math.max(existing.updatedAt, normalized.updatedAt) }
+          : {}),
+      }
+    : normalized
   const switchTo = opts?.switchTo === true
+  if (
+    existing &&
+    !switchTo &&
+    existing.name === mergedItem.name &&
+    existing.kind === mergedItem.kind &&
+    existing.icon === mergedItem.icon &&
+    existing.description === mergedItem.description &&
+    sameStringArray(existing.preferredWindowKinds, mergedItem.preferredWindowKinds) &&
+    JSON.stringify(existing.bind ?? null) === JSON.stringify(mergedItem.bind ?? null)
+  ) {
+    return existing
+  }
+  const workbenches = existing
+    ? cur.workbenches.map((item) => (item.id === mergedItem.id ? mergedItem : item))
+    : [...cur.workbenches, mergedItem]
+  if (mergedItem.bind && !keepLocalBind) {
+    latestBindOverlay.set(mergedItem.id, mergedItem.bind)
+  }
   commit(
     {
       ...cur,
       mode: switchTo ? 'independent' : cur.mode,
-      activeWorkbenchId: switchTo ? normalized.id : cur.activeWorkbenchId,
+      activeWorkbenchId: switchTo ? mergedItem.id : cur.activeWorkbenchId,
       workbenches,
     },
     {
       persistMode: switchTo && cur.mode !== 'independent',
       persistList: true,
-      persistActive: switchTo && cur.activeWorkbenchId !== normalized.id,
+      persistActive: switchTo && cur.activeWorkbenchId !== mergedItem.id,
     },
   )
-  return normalized
+  return mergedItem
 }
 
 /** 消费来自 Host WS 的工作台删除事件（不反向请求服务端）。 */

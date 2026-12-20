@@ -23,6 +23,7 @@ import {
   peekTerminalPendingCommand,
   consumeTerminalPendingCommand,
   getTerminalPaneMeta,
+  publishTerminalTakeoverForPane,
   reconcileTerminalSessionsFromHost,
   removeTerminalPaneMeta,
   syncAllTerminalPaneCaptions,
@@ -1117,5 +1118,40 @@ describe('core-terminal web UI', () => {
     removeTerminalPaneMeta(bgPaneId)
     removeTerminalPaneMeta('terminal::agent-ag-host-2')
     offCaption()
+  })
+
+  test('re-opening agy for an agent with a legacy random-ID live takeover focuses the legacy pane instead of spawning an empty bare-shell deterministic pane', () => {
+    // Simulate a legacy pre-deterministic live agy session hydrated from biu-pty-daemon
+    const legacyPaneId = 'terminal::mxvu7djbuwbrr3'
+    upsertTerminalPaneMeta(legacyPaneId, {
+      title: 'AI 修复专员',
+      titleLocked: true,
+      cliId: 'agy',
+      cwd: '/Users/a97/Documents/ChatGPT/cordis-web',
+      agentId: 'vpgmfebj9k1b',
+    })
+    publishTerminalTakeoverForPane(legacyPaneId)
+
+    const activatedTabs: string[] = []
+    const offTab = onAppEvent('biu:workbench-tab', (detail) => {
+      const tabId = typeof detail === 'string' ? detail : detail?.tabId
+      if (tabId) activatedTabs.push(tabId)
+    })
+
+    const returnedPane = openTerminalWorkbenchTab({
+      cliId: 'agy',
+      mode: 'interactive',
+      cwd: '/Users/a97/Documents/ChatGPT/cordis-web',
+      title: 'AI 修复专员',
+      agentId: 'vpgmfebj9k1b',
+    })
+
+    expect(returnedPane).toBe(legacyPaneId)
+    expect(activatedTabs.at(-1)).toBe(legacyPaneId)
+    // Must NOT create a bare empty deterministic pane without cliId/pendingCommand
+    expect(getTerminalPaneMeta('terminal::agent-vpgmfebj9k1b')).toBeUndefined()
+
+    offTab()
+    removeTerminalPaneMeta(legacyPaneId)
   })
 })

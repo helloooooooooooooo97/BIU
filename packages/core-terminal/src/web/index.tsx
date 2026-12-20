@@ -120,17 +120,29 @@ export function openTerminalWorkbenchTab(detail?: ExtendedOpenTerminalTabDetail)
   let nextLaunchSeq: number | undefined
   if (boundAgentId) {
     const existingTakeover = getTerminalTakeoverForAgent(boundAgentId)
-    const existingMeta = getTerminalPaneMeta(paneId)
+    const reuseTargetPaneId = existingTakeover?.paneId || paneId
+    const existingMeta = getTerminalPaneMeta(reuseTargetPaneId)
+    const deterministicMeta = reuseTargetPaneId === paneId ? existingMeta : getTerminalPaneMeta(paneId)
     const existingCliId = normalizeTerminalCliId(existingTakeover?.cliId ?? existingMeta?.cliId)
     const isSameCli = Boolean(requestedCliId && existingCliId && requestedCliId === existingCliId)
-    const isLiveOrOpen = Boolean(existingTakeover) || openedTerminalPaneIds.has(paneId)
+    const isLiveOrOpen = Boolean(existingTakeover) || openedTerminalPaneIds.has(reuseTargetPaneId)
 
-    // Same CLI already live (even if tab was closed/detached) or open -> focus/re-attach without restarting!
+    // Same CLI already live (even if tab was closed/detached or uses a legacy random sessionId) or open ->
+    // focus/re-attach the ACTUAL existing pane without spawning an empty bare shell on a new paneId!
     if (reuseExisting && isSameCli && isLiveOrOpen) {
-      openedTerminalPaneIds.add(paneId)
-      syncTerminalPaneCaption(paneId, tTerminal('title'))
-      focusTerminalTab(paneId, detail)
-      return paneId
+      if (!existingMeta?.cliId || !existingMeta?.agentId) {
+        upsertTerminalPaneMeta(reuseTargetPaneId, {
+          title: existingMeta?.title || existingTakeover?.title || detail?.title?.trim() || tTerminal('title'),
+          titleLocked: true,
+          cliId: launcher?.id ?? existingTakeover?.cliId,
+          cwd: existingMeta?.cwd ?? (detail?.cwd?.trim() || undefined),
+          agentId: boundAgentId,
+        })
+      }
+      openedTerminalPaneIds.add(reuseTargetPaneId)
+      syncTerminalPaneCaption(reuseTargetPaneId, tTerminal('title'))
+      focusTerminalTab(reuseTargetPaneId, detail)
+      return reuseTargetPaneId
     }
 
     // Switching to a different CLI while an existing live takeover (or open tab) exists for this Agent:
@@ -145,9 +157,15 @@ export function openTerminalWorkbenchTab(detail?: ExtendedOpenTerminalTabDetail)
         emitAppEvent('biu:workbench-pane-closed', existingTakeover.paneId)
       }
       void destroyTerminalSessionRemote(existingTakeover.sessionId)
-    } else if (existingMeta && existingCliId && requestedCliId && requestedCliId !== existingCliId && openedTerminalPaneIds.has(paneId)) {
+    } else if (
+      deterministicMeta &&
+      requestedCliId &&
+      (!normalizeTerminalCliId(deterministicMeta.cliId) ||
+        normalizeTerminalCliId(deterministicMeta.cliId) !== requestedCliId) &&
+      openedTerminalPaneIds.has(paneId)
+    ) {
       clearTerminalPaneRuntimeState(paneId)
-      void destroyTerminalSessionRemote(existingMeta.sessionId)
+      void destroyTerminalSessionRemote(deterministicMeta.sessionId)
     }
 
     // Always assign a strictly monotonic module-level launchSeq so releasing + immediately

@@ -320,13 +320,13 @@ export async function executeWorkbenchCommand(
   const layoutStore = host.getLayoutStore()
   let switchedToFollow = false
 
-  // Optional workbench/mode precondition on window-level commands
+  // Optional workbench/mode precondition on window-level commands only (NEVER on metadata sync actions
+  // like `update_workbench`, otherwise a debounced PATCH echo forcibly yanks the user back to the
+  // previous workbench/mode in an infinite 450ms ping-pong loop!).
   if (
     cmd.op.action !== 'switch_workbench' &&
     cmd.op.action !== 'set_mode' &&
-    cmd.op.action !== 'create_workbench' &&
-    cmd.op.action !== 'delete_workbench' &&
-    cmd.op.action !== 'sync_workbenches'
+    !isMultiWorkbenchSyncAction(cmd.op.action)
   ) {
     if (cmd.mode === 'follow' && getWorkbenchState().mode !== 'follow') {
       setWorkbenchMode('follow')
