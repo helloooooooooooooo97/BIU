@@ -606,6 +606,43 @@ export function findAcpRemoteSessionForCli(
   return undefined
 }
 
+/**
+ * 构造「外部 CLI（BIU 内置终端）已产生/续跑 remoteSessionId」的 config patch。
+ * 只写 acpRemoteSessions[引擎键]（与 findAcpRemoteSessionForCli / buildTerminalAgentHandoff 读取的键一致）；
+ * 若当前激活的 acp 即为同一引擎则同步 acp.remoteSessionId；绝不修改 runtime，也不覆盖其他引擎的记录。
+ */
+export function buildCliRemoteSessionPatch(
+  currentConfig: SessionConfig | undefined,
+  cliId: string | undefined,
+  remoteSessionId: string,
+  syncedEventSeq?: number,
+): Partial<SessionConfig> | null {
+  const targetPreset = normalizeCliPresetId(cliId)
+  const cleanSid = String(remoteSessionId ?? '').trim()
+  if (!targetPreset || !cleanSid) return null
+  const presetConfig = buildAcpConfigFromPreset(targetPreset)
+  if (!presetConfig) return null
+  const key = acpEngineSessionKey(presetConfig)
+  if (!key) return null
+  const seq = normalizeSyncedEventSeq(syncedEventSeq)
+
+  const activeAcp = currentConfig?.acp
+  const matchingActiveAcp =
+    activeAcp &&
+    (normalizeCliPresetId(activeAcp.preset) === targetPreset ||
+      inferAcpPresetForCommand(activeAcp.command, activeAcp.args) === targetPreset)
+
+  return {
+    acpRemoteSessions: {
+      ...(currentConfig?.acpRemoteSessions ?? {}),
+      [key]: { sessionId: cleanSid, ...(seq !== undefined ? { syncedEventSeq: seq } : {}) },
+    },
+    ...(matchingActiveAcp
+      ? { acp: { ...activeAcp, remoteSessionId: cleanSid, ...(seq !== undefined ? { syncedEventSeq: seq } : {}) } }
+      : {}),
+  }
+}
+
 export function buildTerminalAgentHandoff(
   record: { config?: SessionConfig; events?: readonly SessionEvent[] } | undefined | null,
   cliId: string | undefined,

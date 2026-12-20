@@ -17,6 +17,7 @@ import {
 import {
   buildBiuCliEnv,
   buildBiuMcpEnv,
+  buildBiuTerminalContextEnv,
   buildTerminalEnv,
   resolveDefaultShell,
   resolveSafeCwd,
@@ -53,6 +54,8 @@ export interface TerminalPtyPoolOptions {
   spawnFn?: PtySpawnFn
   initialCommandDelayMs?: number
   extraEnv?: Record<string, string>
+  /** Called when a PTY exits on its own (not via destroy/restart). */
+  onSessionExit?: (sessionId: string) => void
 }
 
 const DEFAULT_MAX_SESSIONS = 20
@@ -189,6 +192,7 @@ interface InternalSession {
   cwd: string
   shell: string
   cliId?: string
+  agentId?: string
   cols: number
   rows: number
   createdAt: number
@@ -214,6 +218,7 @@ export class TerminalPtyPool {
   private readonly spawnFn: PtySpawnFn
   private readonly initialCommandDelayMs: number
   private readonly defaultExtraEnv?: Record<string, string>
+  private readonly onSessionExit?: (sessionId: string) => void
 
   constructor(options?: TerminalPtyPoolOptions) {
     this.maxSessions = options?.maxSessions ?? DEFAULT_MAX_SESSIONS
@@ -221,6 +226,7 @@ export class TerminalPtyPool {
     this.spawnFn = options?.spawnFn ?? getDefaultPtySpawn()
     this.initialCommandDelayMs = options?.initialCommandDelayMs ?? DEFAULT_INITIAL_COMMAND_DELAY_MS
     this.defaultExtraEnv = options?.extraEnv
+    this.onSessionExit = options?.onSessionExit
   }
 
   get activeCount(): number {
@@ -265,6 +271,7 @@ export class TerminalPtyPool {
       title: req.title,
       titleLocked: req.titleLocked,
       cliId: req.cliId,
+      agentId: extras?.agentResume?.agentId ?? req.agentId,
       initialCommand: req.initialCommand,
       extraEnv: extras?.extraEnv,
       mcpEndpoint: extras?.mcpEndpoint,
@@ -348,6 +355,7 @@ export class TerminalPtyPool {
       title: prev.title,
       titleLocked: prev.titleLocked,
       cliId: opts.cliId !== undefined ? opts.cliId : prev.cliId,
+      agentId: extras?.agentResume?.agentId ?? opts.agentId ?? prev.agentId,
       initialCommand: opts.initialCommand,
       listeners,
       extraEnv: extras?.extraEnv,
@@ -393,7 +401,14 @@ export class TerminalPtyPool {
       }
     }
     if (victim) {
-      this.destroy(victim.id)
+      const victimId = victim.id
+      this.destroy(victimId)
+      // Evicted sessions are killed too: let the host flush any sidecar transcript sync.
+      try {
+        this.onSessionExit?.(victimId)
+      } catch {
+        /* isolate callback errors */
+      }
     }
   }
 
@@ -406,6 +421,7 @@ export class TerminalPtyPool {
       title?: string
       titleLocked?: boolean
       cliId?: string
+      agentId?: string
       initialCommand?: string
       listeners?: Set<TerminalListener>
       extraEnv?: Record<string, string>
@@ -457,10 +473,12 @@ export class TerminalPtyPool {
       })
     }
 
-    const agentResumeEnv: Record<string, string> = {}
-    const resumeAgentId = opts.agentResume?.agentId?.trim()
-    if (resumeAgentId) {
-      agentResumeEnv.BIU_AGENT_ID = resumeAgentId
+    const agentResumeEnv: Record<string, string> = {
+      ...buildBiuTerminalContextEnv({
+        agentId: opts.agentResume?.agentId ?? opts.agentId,
+        terminalId: id,
+        cliId: effectiveCliId,
+      }),
     }
     if (handoffFilePath) {
       agentResumeEnv.BIU_HANDOFF_FILE = handoffFilePath
@@ -501,6 +519,7 @@ export class TerminalPtyPool {
       cwd,
       shell: shellCmd.file,
       cliId: effectiveCliId,
+      agentId: opts.agentResume?.agentId?.trim() || opts.agentId?.trim() || undefined,
       cols,
       rows,
       createdAt: now,
@@ -569,6 +588,11 @@ export class TerminalPtyPool {
         session.pendingCommandTimer = null
       }
       this.emit(session, { type: 'exit', exitCode, signal })
+      try {
+        this.onSessionExit?.(id)
+      } catch {
+        /* isolate callback errors */
+      }
     })
 
     return session

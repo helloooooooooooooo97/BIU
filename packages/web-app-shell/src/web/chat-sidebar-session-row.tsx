@@ -206,6 +206,7 @@ export const SessionRow = memo(function SessionRow({
     event.stopPropagation()
     const cwd = item.project?.path?.trim() || undefined
     const resolvedAgentId = item.id?.trim() || undefined
+    const agentTitle = displayTitle?.trim() || undefined
     const activeAcp = item.runtime === 'acp' ? item.acp : undefined
     const acpCliId = activeAcp?.preset?.trim() || activeAcp?.command?.trim() || ''
     if (activeAcp && acpCliId) {
@@ -213,6 +214,7 @@ export const SessionRow = memo(function SessionRow({
         cliId: acpCliId,
         mode: 'interactive',
         cwd,
+        ...(agentTitle ? { title: agentTitle } : {}),
         ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
       })
       return
@@ -221,7 +223,7 @@ export const SessionRow = memo(function SessionRow({
       cliId: 'biu',
       mode: 'interactive',
       cwd,
-      title: 'BIU CLI',
+      title: agentTitle || 'BIU CLI',
       initialCommand: buildBiuCliCommand(resolvedAgentId),
       ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
     })

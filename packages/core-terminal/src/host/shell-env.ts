@@ -25,10 +25,42 @@ export interface TerminalBiuCliTarget {
   token?: string
   workspaceId?: string
   mode?: 'local' | 'cloud'
+  /** Optional identity context; injected as `BIU_AGENT_ID` / `BIU_TERMINAL_ID` / `BIU_CLI_ID` when present. */
+  agentId?: string
+  terminalId?: string
+  cliId?: string
 }
 
 /** Credential-bearing BIU CLI env keys; inherited host values are scrubbed from every PTY env. */
-export const BIU_CLI_ENV_KEYS = ['BIU_HOST_URL', 'BIU_URL', 'BIU_TOKEN', 'BIU_WORKSPACE_ID', 'BIU_CLI_PROFILE'] as const
+export const BIU_CLI_ENV_KEYS = [
+  'BIU_HOST_URL',
+  'BIU_URL',
+  'BIU_TOKEN',
+  'BIU_WORKSPACE_ID',
+  'BIU_CLI_PROFILE',
+  'BIU_AGENT_ID',
+  'BIU_TERMINAL_ID',
+  'BIU_CLI_ID',
+] as const
+
+/**
+ * Per-session identity so CLI hooks / sidecar sync know which BIU agent + terminal a PTY belongs to.
+ * Inherited host values are always scrubbed (see BIU_CLI_ENV_KEYS); only these resolved values reach the PTY.
+ */
+export function buildBiuTerminalContextEnv(ctx?: null | {
+  agentId?: string | null
+  terminalId?: string | null
+  cliId?: string | null
+}): Record<string, string> {
+  const env: Record<string, string> = {}
+  const agentId = ctx?.agentId?.trim()
+  if (agentId) env.BIU_AGENT_ID = agentId
+  const terminalId = ctx?.terminalId?.trim()
+  if (terminalId) env.BIU_TERMINAL_ID = terminalId
+  const cliId = ctx?.cliId?.trim()
+  if (cliId) env.BIU_CLI_ID = cliId
+  return env
+}
 
 /** Accept only absolute `http(s)://` origins without embedded credentials; returns the normalized origin or null. */
 export function normalizeBiuHostUrl(raw?: string | null): string | null {
@@ -49,12 +81,16 @@ export function normalizeBiuHostUrl(raw?: string | null): string | null {
 export function buildBiuCliEnv(target?: TerminalBiuCliTarget | null): Record<string, string> {
   const env: Record<string, string> = {}
   const hostUrl = normalizeBiuHostUrl(target?.hostUrl)
-  if (!hostUrl) return env
+  if (!hostUrl) {
+    Object.assign(env, buildBiuTerminalContextEnv(target))
+    return env
+  }
   env.BIU_HOST_URL = hostUrl
   const token = target?.token?.trim()
   if (token) env.BIU_TOKEN = token
   const workspaceId = target?.workspaceId?.trim()
   if (workspaceId) env.BIU_WORKSPACE_ID = workspaceId
+  Object.assign(env, buildBiuTerminalContextEnv(target))
   return env
 }
 

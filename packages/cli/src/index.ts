@@ -8,6 +8,7 @@ import { processIO, writeLine, type CliIO } from './io.ts'
 import { cmdAcp } from './commands/acp.ts'
 import { cmdAgents, cmdAttach, cmdPrompt, cmdResume } from './commands/agent.ts'
 import { cmdAction, cmdContent, cmdCreate, cmdDelete, cmdList, cmdRead, cmdStat, cmdUpdate } from './commands/db.ts'
+import { cmdHook } from './commands/hook.ts'
 import { cmdDoctor, cmdLogin, cmdLogout, cmdProfiles, cmdUse } from './commands/system.ts'
 
 export function cliVersion(): string {
@@ -62,6 +63,9 @@ Setup
   profiles                         list saved profiles (* = active) and the live desktop host
   use <profile> | use --auto       switch the active profile (--auto / auto: follow the running desktop app)
   doctor                           check config, profile, host, auth, agents API and /ws
+  hook [event]                     CLI hook entry (Claude Code / Codex / Gemini): sync the CLI session into the BIU
+                                   agent bound to this terminal ($BIU_AGENT_ID); silent no-op outside BIU, always exits 0
+  hook snippet [claude|codex|gemini]   print the hook config to register \`biu hook\` (default: claude)
 
 Global options
   -H, --host <url>       BIU host (env BIU_HOST_URL / BIU_URL, default http://127.0.0.1:3141)
@@ -108,13 +112,14 @@ const KNOWN_COMMANDS = new Set([
   'profiles',
   'use',
   'doctor',
+  'hook',
   'help',
   'version',
   'prompt',
 ])
 
 /** Commands that make sense even when `--profile` names a profile that is not saved yet. */
-const PROFILE_TOLERANT_COMMANDS = new Set(['login', 'logout', 'profiles', 'use'])
+const PROFILE_TOLERANT_COMMANDS = new Set(['login', 'logout', 'profiles', 'use', 'hook'])
 
 export async function run(argv: string[], io: CliIO): Promise<number> {
   let args: ParsedArgs
@@ -137,6 +142,12 @@ export async function run(argv: string[], io: CliIO): Promise<number> {
     io.stdout.write(HELP)
     return 0
   }
+  // Hot path for external CLI hooks: outside a BIU terminal this must be an instant, config-free no-op.
+  if (command === 'hook' && args.positionals[1] !== 'snippet' && !io.env.BIU_AGENT_ID?.trim()) {
+    io.stdout.write('{}\n')
+    return 0
+  }
+
   if (args.unknown.length) {
     writeLine(io.stderr, `biu: unknown option ${args.unknown.join(', ')} (see \`biu --help\`)`)
     return 2
@@ -200,6 +211,8 @@ export async function run(argv: string[], io: CliIO): Promise<number> {
         return await cmdUse(ctx)
       case 'doctor':
         return await cmdDoctor(ctx)
+      case 'hook':
+        return await cmdHook(ctx)
       default:
         io.stdout.write(HELP)
         return 2

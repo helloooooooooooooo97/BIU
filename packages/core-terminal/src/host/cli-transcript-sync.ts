@@ -1,0 +1,1056 @@
+/**
+ * Sidecar 增量转录同步：把 BIU 内置终端里运行的外部 CLI（Claude Code / Codex CLI / Gemini CLI）
+ * 产生的本机 transcript（.jsonl / .json）增量回写到绑定的 BIU Agent 时间线，
+ * 并同步 `acpRemoteSessions[key] = { sessionId, syncedEventSeq }`。
+ * 这样关闭终端标签不会丢任何 turn，重新打开 CLI 只需纯 `--resume <remoteSessionId>`。
+ */
+import { createHash } from 'node:crypto'
+import { existsSync, readdirSync, readSync, openSync, closeSync, realpathSync, statSync } from 'node:fs'
+import { open, stat, readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, join } from 'node:path'
+import { buildCliRemoteSessionPatch } from '@biu/host-sessions/acp'
+import type { SessionConfig, SessionEvent } from '@biu/types/session'
+
+// ───────────────────────── Public contracts ─────────────────────────
+
+export interface CliSyncSessionEventInput {
+  type: 'user/message' | 'assistant/message' | 'tool/call' | 'tool/result' | 'turn/end'
+  text?: string
+  id?: string
+  name?: string
+  arguments?: string
+  ok?: boolean
+  detail?: string
+  reason?: string
+  externalId?: string
+}
+
+export interface CliSyncContext {
+  accountId?: string
+  workspaceId?: string
+}
+
+export interface CliTranscriptSyncSink {
+  getSession(
+    agentId: string,
+    ctx: CliSyncContext,
+  ): Promise<{ config?: SessionConfig; events?: readonly SessionEvent[] } | null | undefined>
+  appendEvent(agentId: string, event: CliSyncSessionEventInput, ctx: CliSyncContext): Promise<{ seq?: number } | void>
+  patchConfig(agentId: string, patch: Partial<SessionConfig>, ctx: CliSyncContext): Promise<void>
+}
+
+export interface RegisterTerminalSyncInput {
+  terminalSessionId: string
+  agentId: string
+  cliId: string
+  cwd: string
+  workspaceId?: string
+  accountId?: string
+  initialRemoteSessionId?: string
+}
+
+export interface IngestCliHookInput {
+  agentId?: string
+  terminalSessionId?: string
+  cliId?: string
+  remoteSessionId?: string
+  transcriptPath?: string
+  cwd?: string
+  event?: string
+  workspaceId?: string
+  accountId?: string
+}
+
+export interface IngestCliHookResult {
+  ok: boolean
+  agentId?: string
+  remoteSessionId?: string
+  syncedCount: number
+}
+
+export interface TerminalCliSyncManagerOptions {
+  pollIntervalMs?: number
+  homeDir?: string
+  maxToolDetailChars?: number
+}
+
+// ───────────────────────── Incremental JSONL reader ─────────────────────────
+
+export interface JsonlCursor {
+  byteOffset: number
+  ino?: number
+}
+
+export interface IncrementalJsonlResult {
+  /** 完整（以 \n 结尾）且非空的原始行。 */
+  lines: string[]
+  /** 只推进到最后一个 \n 之后；半行留待下次。 */
+  cursor: JsonlCursor
+  /** 因 truncation / inode 变化而从 0 重读。 */
+  reset: boolean
+  exists: boolean
+}
+
+const MAX_READ_BYTES = 32 * 1024 * 1024
+
+export async function readIncrementalJsonl(
+  path: string,
+  cursor: JsonlCursor,
+  opts?: { endOffset?: number },
+): Promise<IncrementalJsonlResult> {
+  let st
+  try {
+    st = await stat(path)
+  } catch {
+    return { lines: [], cursor: { ...cursor }, reset: false, exists: false }
+  }
+  let offset = Math.max(0, cursor.byteOffset)
+  let reset = false
+  if (st.size < offset || (cursor.ino !== undefined && st.ino !== 0 && st.ino !== cursor.ino)) {
+    offset = 0
+    reset = true
+  }
+  const ino = st.ino || cursor.ino
+  const limit = typeof opts?.endOffset === 'number' ? Math.min(st.size, opts.endOffset) : st.size
+  const want = Math.min(Math.max(0, limit - offset), MAX_READ_BYTES)
+  if (want <= 0) {
+    return { lines: [], cursor: { byteOffset: offset, ...(ino !== undefined ? { ino } : {}) }, reset, exists: true }
+  }
+  const buf = Buffer.alloc(want)
+  const fh = await open(path, 'r')
+  let got = 0
+  try {
+    while (got < want) {
+      const { bytesRead } = await fh.read(buf, got, want - got, offset + got)
+      if (bytesRead <= 0) break
+      got += bytesRead
+    }
+  } finally {
+    await fh.close()
+  }
+  const lastNl = buf.subarray(0, got).lastIndexOf(0x0a)
+  if (lastNl < 0) {
+    return { lines: [], cursor: { byteOffset: offset, ...(ino !== undefined ? { ino } : {}) }, reset, exists: true }
+  }
+  const text = buf.subarray(0, lastNl + 1).toString('utf8')
+  const lines = text
+    .split('\n')
+    .map((l) => l.replace(/\r$/, ''))
+    .filter((l) => l.trim().length > 0)
+  return {
+    lines,
+    cursor: { byteOffset: offset + lastNl + 1, ...(ino !== undefined ? { ino } : {}) },
+    reset,
+    exists: true,
+  }
+}
+
+// ───────────────────────── Parsing helpers ─────────────────────────
+
+export interface TranscriptParseContext {
+  toolNames: Map<string, string>
+  maxToolDetailChars: number
+  sessionId?: string
+  /** Codex：上一条已产出的 message 指纹，用于抑制 response_item / event_msg 的成对重复。 */
+  lastMessageKey?: string
+  /** Claude：待确认的 turn/end（若紧随同 message 的 tool_use 则取消）。 */
+  pendingTurnEnd?: { externalId: string; messageId?: string }
+}
+
+export function createParseContext(maxToolDetailChars = 8000): TranscriptParseContext {
+  return { toolNames: new Map(), maxToolDetailChars }
+}
+
+const TRUNCATED_SUFFIX = '… (truncated)'
+
+function capDetail(text: string, max: number): string {
+  if (max > 0 && text.length > max) return text.slice(0, max) + TRUNCATED_SUFFIX
+  return text
+}
+
+function sha(text: string): string {
+  return createHash('sha1').update(text).digest('hex').slice(0, 16)
+}
+
+function asRecord(v: unknown): Record<string, unknown> | undefined {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
+}
+
+function asString(v: unknown): string | undefined {
+  return typeof v === 'string' ? v : undefined
+}
+
+function stringifyArgs(v: unknown): string {
+  if (typeof v === 'string') return v
+  try {
+    return JSON.stringify(v ?? {})
+  } catch {
+    return '{}'
+  }
+}
+
+function blocksToText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  const parts: string[] = []
+  for (const b of content) {
+    if (typeof b === 'string') {
+      parts.push(b)
+      continue
+    }
+    const r = asRecord(b)
+    if (!r) continue
+    const t = asString(r.text)
+    if (t && (r.type === undefined || r.type === 'text' || r.type === 'input_text' || r.type === 'output_text')) parts.push(t)
+  }
+  return parts.join('\n')
+}
+
+function parseJsonLine(line: unknown): Record<string, unknown> | undefined {
+  if (typeof line === 'string') {
+    const trimmed = line.trim()
+    if (!trimmed) return undefined
+    try {
+      return asRecord(JSON.parse(trimmed))
+    } catch {
+      return undefined
+    }
+  }
+  return asRecord(line)
+}
+
+/** Claude Code 的项目目录编码：所有非字母数字字符替换为 `-`。 */
+export function encodeClaudeProjectDir(cwd: string): string {
+  return cwd.replace(/[^a-zA-Z0-9]/g, '-')
+}
+
+const CLAUDE_NOISE_PREFIXES = ['<command-name>', '<command-message>', '<local-command-', '<system-reminder>', 'Caveat: The messages below']
+
+function isClaudeNoiseText(text: string): boolean {
+  const t = text.trimStart()
+  return CLAUDE_NOISE_PREFIXES.some((p) => t.startsWith(p))
+}
+
+function toolResultDetail(content: unknown, max: number): string {
+  let text = ''
+  if (typeof content === 'string') text = content
+  else if (Array.isArray(content)) {
+    text = content
+      .map((b) => {
+        const r = asRecord(b)
+        if (r && typeof r.text === 'string') return r.text
+        if (typeof b === 'string') return b
+        return r ? stringifyArgs(r) : ''
+      })
+      .filter(Boolean)
+      .join('\n')
+  } else if (content != null) text = stringifyArgs(content)
+  return capDetail(text, max)
+}
+
+/** 解析一行 Claude Code transcript（.jsonl）；无 ctx 时为无状态，turn/end 立即产出。 */
+export function parseClaudeTranscriptLine(line: unknown, ctx?: TranscriptParseContext): CliSyncSessionEventInput[] {
+  const rec = parseJsonLine(line)
+  const stateful = Boolean(ctx)
+  const c = ctx ?? createParseContext()
+  const out: CliSyncSessionEventInput[] = []
+  if (!rec) return out
+
+  const type = asString(rec.type)
+  const sid = asString(rec.sessionId)
+  if (sid && !c.sessionId) c.sessionId = sid
+  if (type !== 'user' && type !== 'assistant') return out
+  if (rec.isSidechain === true) return out
+
+  const message = asRecord(rec.message)
+  const uuid = asString(rec.uuid) ?? `h${sha(typeof line === 'string' ? line : JSON.stringify(rec))}`
+  const messageId = asString(message?.id)
+  const content = message?.content
+
+  // 先结算上一条待确认的 turn/end
+  const continuesSameMessage =
+    type === 'assistant' &&
+    !!c.pendingTurnEnd?.messageId &&
+    c.pendingTurnEnd.messageId === messageId &&
+    Array.isArray(content) &&
+    content.some((b) => asRecord(b)?.type === 'tool_use')
+  if (c.pendingTurnEnd) {
+    if (!continuesSameMessage) out.push({ type: 'turn/end', reason: 'end_turn', externalId: c.pendingTurnEnd.externalId })
+    c.pendingTurnEnd = undefined
+  }
+
+  if (type === 'user') {
+    if (rec.isMeta === true) return out
+    if (typeof content === 'string') {
+      if (content.trim() && !isClaudeNoiseText(content)) out.push({ type: 'user/message', text: content, externalId: `claude:${uuid}:0` })
+      return out
+    }
+    if (!Array.isArray(content)) return out
+    content.forEach((b, i) => {
+      const block = asRecord(b)
+      if (!block) return
+      if (block.type === 'text') {
+        const t = asString(block.text)
+        if (t && t.trim() && !isClaudeNoiseText(t)) out.push({ type: 'user/message', text: t, externalId: `claude:${uuid}:${i}` })
+      } else if (block.type === 'tool_result') {
+        const id = asString(block.tool_use_id) ?? `${uuid}:${i}`
+        out.push({
+          type: 'tool/result',
+          id,
+          name: c.toolNames.get(id) ?? 'tool',
+          ok: block.is_error !== true,
+          detail: toolResultDetail(block.content, c.maxToolDetailChars),
+          externalId: `claude:tool_result:${id}`,
+        })
+      }
+    })
+    return out
+  }
+
+  // assistant
+  if (!Array.isArray(content)) {
+    const t = asString(content)
+    if (t && t.trim()) out.push({ type: 'assistant/message', text: t, externalId: `claude:${uuid}:0` })
+    return out
+  }
+  let hasText = false
+  let hasToolUse = false
+  content.forEach((b, i) => {
+    const block = asRecord(b)
+    if (!block) return
+    if (block.type === 'text') {
+      const t = asString(block.text)
+      if (t && t.trim()) {
+        hasText = true
+        out.push({ type: 'assistant/message', text: t, externalId: `claude:${uuid}:${i}` })
+      }
+    } else if (block.type === 'tool_use') {
+      hasToolUse = true
+      const id = asString(block.id) ?? `${uuid}:${i}`
+      const name = asString(block.name) ?? 'tool'
+      c.toolNames.set(id, name)
+      out.push({ type: 'tool/call', id, name, arguments: stringifyArgs(block.input), externalId: `claude:tool_use:${id}` })
+    }
+  })
+  const stopReason = asString(message?.stop_reason)
+  if (hasText && !hasToolUse && stopReason !== 'tool_use') {
+    const externalId = `claude:turnend:${uuid}`
+    if (!stateful || stopReason === 'end_turn') out.push({ type: 'turn/end', reason: 'end_turn', externalId })
+    else c.pendingTurnEnd = { externalId, ...(messageId ? { messageId } : {}) }
+  }
+  return out
+}
+
+/** 强制结算 Claude 待确认的 turn/end（空闲 / Stop hook / 关闭终端时）。 */
+export function flushPendingTurnEnd(ctx: TranscriptParseContext): CliSyncSessionEventInput[] {
+  if (!ctx.pendingTurnEnd) return []
+  const ev: CliSyncSessionEventInput = { type: 'turn/end', reason: 'end_turn', externalId: ctx.pendingTurnEnd.externalId }
+  ctx.pendingTurnEnd = undefined
+  return [ev]
+}
+
+const CODEX_NOISE_PREFIXES = ['<environment_context>', '<user_instructions>', '<INSTRUCTIONS>', '# AGENTS.md', '<user_action>', '<turn_aborted>']
+
+function isCodexNoiseText(text: string): boolean {
+  const t = text.trimStart()
+  return CODEX_NOISE_PREFIXES.some((p) => t.startsWith(p))
+}
+
+function codexOutputText(output: unknown, max: number): { detail: string; ok: boolean } {
+  let ok = true
+  let text = ''
+  if (typeof output === 'string') {
+    text = output
+    const t = output.trim()
+    if (t.startsWith('{')) {
+      try {
+        const obj = asRecord(JSON.parse(t))
+        if (obj && typeof obj.output === 'string') {
+          text = obj.output
+          const meta = asRecord(obj.metadata)
+          if (typeof meta?.exit_code === 'number') ok = meta.exit_code === 0
+        }
+      } catch {
+        /* keep raw */
+      }
+    }
+  } else if (output != null) {
+    const r = asRecord(output)
+    text = typeof r?.content === 'string' ? r.content : stringifyArgs(output)
+    if (r?.success === false) ok = false
+  }
+  return { detail: capDetail(text, max), ok }
+}
+
+/** 解析一行 Codex CLI rollout（.jsonl）。 */
+export function parseCodexTranscriptLine(line: unknown, ctx?: TranscriptParseContext): CliSyncSessionEventInput[] {
+  const rec = parseJsonLine(line)
+  const c = ctx ?? createParseContext()
+  const out: CliSyncSessionEventInput[] = []
+  if (!rec) return out
+  const type = asString(rec.type)
+  const payload = asRecord(rec.payload)
+  const ts = asString(rec.timestamp) ?? ''
+  if (!payload) return out
+
+  const pushMessage = (role: 'user' | 'assistant', text: string) => {
+    if (!text.trim()) return
+    if (role === 'user' && isCodexNoiseText(text)) return
+    const key = `${role}:${text}`
+    if (c.lastMessageKey === key) return
+    c.lastMessageKey = key
+    out.push({
+      type: role === 'user' ? 'user/message' : 'assistant/message',
+      text,
+      externalId: `codex:${role}:${ts}:${sha(text)}`,
+    })
+  }
+
+  if (type === 'session_meta') {
+    const id = asString(payload.id)
+    if (id && !c.sessionId) c.sessionId = id
+    return out
+  }
+
+  if (type === 'response_item') {
+    const itemType = asString(payload.type)
+    if (itemType === 'message') {
+      const role = asString(payload.role)
+      if (role === 'user' || role === 'assistant') pushMessage(role, blocksToText(payload.content))
+    } else if (itemType === 'function_call' || itemType === 'custom_tool_call') {
+      const id = asString(payload.call_id) ?? asString(payload.id) ?? `${ts}:${sha(stringifyArgs(payload))}`
+      const name = asString(payload.name) ?? 'tool'
+      c.toolNames.set(id, name)
+      out.push({
+        type: 'tool/call',
+        id,
+        name,
+        arguments: stringifyArgs(payload.arguments ?? payload.input),
+        externalId: `codex:call:${id}`,
+      })
+    } else if (itemType === 'function_call_output' || itemType === 'custom_tool_call_output') {
+      const id = asString(payload.call_id) ?? asString(payload.id) ?? `${ts}:${sha(stringifyArgs(payload))}`
+      const { detail, ok } = codexOutputText(payload.output, c.maxToolDetailChars)
+      out.push({ type: 'tool/result', id, name: c.toolNames.get(id) ?? 'tool', ok, detail, externalId: `codex:out:${id}` })
+    }
+    return out
+  }
+
+  if (type === 'event_msg') {
+    const evType = asString(payload.type)
+    if (evType === 'user_message') pushMessage('user', asString(payload.message) ?? '')
+    else if (evType === 'agent_message') pushMessage('assistant', asString(payload.message) ?? '')
+    else if (evType === 'task_complete') {
+      const turnId = asString(payload.turn_id) ?? ts
+      out.push({ type: 'turn/end', reason: 'end_turn', externalId: `codex:turnend:${turnId}` })
+    }
+  }
+  return out
+}
+
+/** 解析 Gemini CLI chat JSON（整份文件）中 messages[from..]。 */
+export function parseGeminiTranscript(
+  json: unknown,
+  fromIndex: number,
+  ctx?: TranscriptParseContext,
+): { events: CliSyncSessionEventInput[]; messageCount: number; sessionId?: string } {
+  const c = ctx ?? createParseContext()
+  const root = asRecord(json)
+  const messages = Array.isArray(root?.messages) ? (root!.messages as unknown[]) : []
+  const sessionId = asString(root?.sessionId)
+  const events: CliSyncSessionEventInput[] = []
+  for (let i = Math.max(0, fromIndex); i < messages.length; i++) {
+    const m = asRecord(messages[i])
+    if (!m) continue
+    const mid = asString(m.id) ?? `idx${i}:${sha(JSON.stringify(m))}`
+    const kind = asString(m.type) ?? asString(m.role)
+    const text = blocksToText(m.content) || (typeof m.displayContent === 'string' ? m.displayContent : '')
+    if (kind === 'user') {
+      if (text.trim()) events.push({ type: 'user/message', text, externalId: `gemini:${mid}` })
+    } else if (kind === 'gemini' || kind === 'assistant' || kind === 'model') {
+      if (text.trim()) events.push({ type: 'assistant/message', text, externalId: `gemini:${mid}` })
+      const calls = Array.isArray(m.toolCalls) ? (m.toolCalls as unknown[]) : []
+      for (const call of calls) {
+        const cr = asRecord(call)
+        if (!cr) continue
+        const id = asString(cr.id) ?? `${mid}:${sha(JSON.stringify(cr))}`
+        const name = asString(cr.name) ?? 'tool'
+        c.toolNames.set(id, name)
+        events.push({ type: 'tool/call', id, name, arguments: stringifyArgs(cr.args), externalId: `gemini:call:${id}` })
+        if (cr.result !== undefined || cr.status !== undefined) {
+          const status = asString(cr.status)
+          if (cr.result !== undefined || status === 'error' || status === 'cancelled' || status === 'success') {
+            events.push({
+              type: 'tool/result',
+              id,
+              name,
+              ok: status !== 'error' && status !== 'cancelled',
+              detail: geminiResultDetail(cr, c.maxToolDetailChars),
+              externalId: `gemini:out:${id}`,
+            })
+          }
+        }
+      }
+      if (text.trim() && calls.length === 0) events.push({ type: 'turn/end', reason: 'end_turn', externalId: `gemini:turnend:${mid}` })
+    }
+  }
+  return { events, messageCount: messages.length, ...(sessionId ? { sessionId } : {}) }
+}
+
+function geminiResultDetail(call: Record<string, unknown>, max: number): string {
+  const pieces: string[] = []
+  const results = Array.isArray(call.result) ? (call.result as unknown[]) : call.result != null ? [call.result] : []
+  for (const r of results) {
+    const fr = asRecord(asRecord(r)?.functionResponse)
+    const resp = asRecord(fr?.response)
+    if (resp) pieces.push(typeof resp.output === 'string' ? resp.output : stringifyArgs(resp))
+    else if (typeof r === 'string') pieces.push(r)
+  }
+  if (pieces.length === 0 && typeof call.resultDisplay === 'string') pieces.push(call.resultDisplay)
+  return capDetail(pieces.join('\n'), max)
+}
+
+// ───────────────────────── Manager ─────────────────────────
+
+type Provider = 'claude' | 'codex' | 'gemini'
+
+function providerForCli(cliId: string | undefined): Provider | undefined {
+  const raw = String(cliId ?? '').trim().toLowerCase()
+  if (raw === 'claude' || raw === 'claude-code') return 'claude'
+  if (raw === 'codex') return 'codex'
+  if (raw === 'gemini') return 'gemini'
+  return undefined
+}
+
+const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
+const DEFAULT_POLL_MS = 3000
+const STOP_EVENTS = new Set(['stop', 'sessionend', 'subagentstop', 'agent-turn-complete', 'agentturncomplete'])
+
+interface GeminiCursor {
+  mtimeMs: number
+  size: number
+  messageCount: number
+}
+
+interface SyncState {
+  terminalSessionId: string
+  agentId: string
+  cliId: string
+  provider: Provider | undefined
+  cwd: string
+  ctx: CliSyncContext
+  startedAt: number
+  registered: boolean
+  remoteSessionId?: string
+  filePath?: string
+  cursor: JsonlCursor
+  gemini: GeminiCursor
+  baseline: Set<string>
+  parse: TranscriptParseContext
+  seededOffset: number
+  needsPrescan: boolean
+  persistedSid?: string
+  persistedSeq?: number
+  lastSeq?: number
+  lastAppendedType?: string
+  timer?: ReturnType<typeof setInterval>
+  chain: Promise<unknown>
+  inflight: number
+}
+
+export class TerminalCliSyncManager {
+  private readonly sink: CliTranscriptSyncSink
+  private readonly pollIntervalMs: number
+  private readonly homeDir: string
+  private readonly maxToolDetailChars: number
+  private readonly states = new Map<string, SyncState>()
+  private readonly seenByAgent = new Map<string, Set<string>>()
+  private readonly seededAgents = new Set<string>()
+  private readonly claimedFiles = new Map<string, string>()
+
+  constructor(sink: CliTranscriptSyncSink, options?: TerminalCliSyncManagerOptions) {
+    this.sink = sink
+    this.pollIntervalMs = Math.max(250, options?.pollIntervalMs ?? DEFAULT_POLL_MS)
+    this.homeDir = options?.homeDir ?? homedir()
+    this.maxToolDetailChars = options?.maxToolDetailChars ?? 8000
+  }
+
+  registerTerminal(input: RegisterTerminalSyncInput): void {
+    const existing = this.states.get(input.terminalSessionId)
+    if (existing) this.dropState(existing)
+    const provider = providerForCli(input.cliId)
+    const state = this.newState({
+      terminalSessionId: input.terminalSessionId,
+      agentId: input.agentId,
+      cliId: input.cliId,
+      provider,
+      cwd: input.cwd,
+      ctx: { accountId: input.accountId, workspaceId: input.workspaceId },
+      registered: true,
+    })
+    this.states.set(input.terminalSessionId, state)
+    if (!provider) return
+
+    try {
+      state.baseline = this.snapshotFiles(state)
+    } catch {
+      /* ignore */
+    }
+    const sid = input.initialRemoteSessionId?.trim()
+    if (sid) {
+      state.remoteSessionId = sid
+      state.persistedSid = sid
+      const file = this.locateSessionFile(state, sid)
+      if (file) {
+        try {
+          const st = statSync(file)
+          state.filePath = file
+          state.cursor = { byteOffset: st.size, ino: st.ino || undefined }
+          state.seededOffset = st.size
+          state.needsPrescan = provider !== 'gemini' && st.size > 0 && st.size <= 64 * 1024 * 1024
+          this.claimedFiles.set(file, state.terminalSessionId)
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    state.timer = setInterval(() => {
+      if (state.inflight > 0) return
+      void this.syncTerminal(state.terminalSessionId).catch(() => undefined)
+    }, this.pollIntervalMs)
+    state.timer.unref?.()
+  }
+
+  syncTerminal(terminalSessionId: string): Promise<IngestCliHookResult> {
+    const state = this.states.get(terminalSessionId)
+    if (!state) return Promise.resolve({ ok: false, syncedCount: 0 })
+    return this.enqueue(state, {})
+  }
+
+  async ingestHook(input: IngestCliHookInput): Promise<IngestCliHookResult> {
+    let state = input.terminalSessionId ? this.states.get(input.terminalSessionId) : undefined
+    if (!state && input.agentId) {
+      const provider = providerForCli(input.cliId)
+      for (const s of this.states.values()) {
+        if (s.agentId === input.agentId && (!provider || s.provider === provider)) {
+          state = s
+          break
+        }
+      }
+    }
+    if (!state) {
+      if (!input.agentId || !providerForCli(input.cliId)) return { ok: false, syncedCount: 0 }
+      const key = `hook:${input.agentId}:${providerForCli(input.cliId)}:${input.remoteSessionId ?? input.transcriptPath ?? ''}`
+      state = this.states.get(key)
+      if (!state) {
+        state = this.newState({
+          terminalSessionId: key,
+          agentId: input.agentId,
+          cliId: input.cliId!,
+          provider: providerForCli(input.cliId),
+          cwd: input.cwd ?? process.cwd(),
+          ctx: { accountId: input.accountId, workspaceId: input.workspaceId },
+          registered: false,
+        })
+        this.states.set(key, state)
+      }
+    }
+    if (input.workspaceId) state.ctx.workspaceId = input.workspaceId
+    if (input.accountId) state.ctx.accountId = input.accountId
+    if (input.cwd && !state.cwd) state.cwd = input.cwd
+    return this.enqueue(state, {
+      remoteSessionId: input.remoteSessionId?.trim() || undefined,
+      transcriptPath: input.transcriptPath?.trim() || undefined,
+      stop: STOP_EVENTS.has(String(input.event ?? '').trim().toLowerCase()),
+    })
+  }
+
+  async flushAndUnregister(terminalSessionId: string): Promise<IngestCliHookResult> {
+    const state = this.states.get(terminalSessionId)
+    if (!state) return { ok: false, syncedCount: 0 }
+    if (state.timer) clearInterval(state.timer)
+    state.timer = undefined
+    try {
+      return await this.enqueue(state, { stop: true })
+    } finally {
+      this.dropState(state)
+    }
+  }
+
+  disposeAll(): void {
+    for (const s of this.states.values()) {
+      if (s.timer) clearInterval(s.timer)
+      s.timer = undefined
+    }
+    this.states.clear()
+    this.claimedFiles.clear()
+  }
+
+  // ───────────── internals ─────────────
+
+  private newState(
+    p: Pick<SyncState, 'terminalSessionId' | 'agentId' | 'cliId' | 'provider' | 'cwd' | 'ctx' | 'registered'>,
+  ): SyncState {
+    return {
+      ...p,
+      startedAt: Date.now(),
+      cursor: { byteOffset: 0 },
+      gemini: { mtimeMs: 0, size: 0, messageCount: 0 },
+      baseline: new Set(),
+      parse: createParseContext(this.maxToolDetailChars),
+      seededOffset: 0,
+      needsPrescan: false,
+      chain: Promise.resolve(),
+      inflight: 0,
+    }
+  }
+
+  private dropState(state: SyncState): void {
+    if (state.timer) clearInterval(state.timer)
+    state.timer = undefined
+    if (this.states.get(state.terminalSessionId) === state) this.states.delete(state.terminalSessionId)
+    for (const [file, tid] of this.claimedFiles) if (tid === state.terminalSessionId) this.claimedFiles.delete(file)
+  }
+
+  private enqueue(
+    state: SyncState,
+    opts: { remoteSessionId?: string; transcriptPath?: string; stop?: boolean },
+  ): Promise<IngestCliHookResult> {
+    state.inflight++
+    const run = state.chain.then(() => this.syncNow(state, opts))
+    state.chain = run.catch(() => undefined).finally(() => {
+      state.inflight--
+    })
+    return run.catch(() => ({ ok: false, agentId: state.agentId, remoteSessionId: state.remoteSessionId, syncedCount: 0 }))
+  }
+
+  private claudeProjectsDir(): string {
+    return join(this.homeDir, '.claude', 'projects')
+  }
+
+  private codexSessionsDir(): string {
+    const envHome = process.env.CODEX_HOME?.trim()
+    return join(this.homeDir === homedir() && envHome ? envHome : join(this.homeDir, '.codex'), 'sessions')
+  }
+
+  private cwdCandidates(cwd: string): string[] {
+    const set = new Set<string>([cwd])
+    try {
+      set.add(realpathSync(cwd))
+    } catch {
+      /* ignore */
+    }
+    return [...set]
+  }
+
+  private claudeDirs(state: SyncState): string[] {
+    return this.cwdCandidates(state.cwd).map((c) => join(this.claudeProjectsDir(), encodeClaudeProjectDir(c)))
+  }
+
+  private codexDateDirs(times: number[]): string[] {
+    const set = new Set<string>()
+    for (const t of times) {
+      const d = new Date(t)
+      const yyyy = String(d.getFullYear())
+      const mm = String(d.getMonth() + 1).padStart(2, '0')
+      const dd = String(d.getDate()).padStart(2, '0')
+      set.add(join(this.codexSessionsDir(), yyyy, mm, dd))
+    }
+    return [...set]
+  }
+
+  private listJsonl(dir: string): string[] {
+    try {
+      return readdirSync(dir)
+        .filter((f) => f.endsWith('.jsonl'))
+        .map((f) => join(dir, f))
+    } catch {
+      return []
+    }
+  }
+
+  private scanDirs(state: SyncState, now: number): string[] {
+    if (state.provider === 'claude') return this.claudeDirs(state)
+    if (state.provider === 'codex') return this.codexDateDirs([state.startedAt, now])
+    return []
+  }
+
+  private snapshotFiles(state: SyncState): Set<string> {
+    const files = new Set<string>()
+    for (const dir of this.scanDirs(state, state.startedAt)) for (const f of this.listJsonl(dir)) files.add(f)
+    return files
+  }
+
+  private locateSessionFile(state: SyncState, sid: string): string | undefined {
+    if (state.provider === 'claude') {
+      for (const dir of this.claudeDirs(state)) {
+        const p = join(dir, `${sid}.jsonl`)
+        if (existsSync(p)) return p
+      }
+      try {
+        for (const d of readdirSync(this.claudeProjectsDir())) {
+          const p = join(this.claudeProjectsDir(), d, `${sid}.jsonl`)
+          if (existsSync(p)) return p
+        }
+      } catch {
+        /* ignore */
+      }
+      return undefined
+    }
+    if (state.provider === 'codex') {
+      const suffix = `-${sid}.jsonl`
+      for (const dir of this.codexDateDirs([Date.now(), state.startedAt])) {
+        const hit = this.listJsonl(dir).find((f) => f.endsWith(suffix))
+        if (hit) return hit
+      }
+      return this.walkFind(this.codexSessionsDir(), suffix, 0)
+    }
+    return undefined
+  }
+
+  private walkFind(dir: string, suffix: string, depth: number): string | undefined {
+    if (depth > 4) return undefined
+    let entries: string[]
+    try {
+      entries = readdirSync(dir).sort().reverse()
+    } catch {
+      return undefined
+    }
+    for (const e of entries) {
+      const p = join(dir, e)
+      if (e.endsWith(suffix)) return p
+      if (!e.includes('.')) {
+        const hit = this.walkFind(p, suffix, depth + 1)
+        if (hit) return hit
+      }
+    }
+    return undefined
+  }
+
+  private sessionIdFromFile(provider: Provider, file: string): string | undefined {
+    if (provider === 'claude') return basename(file, '.jsonl')
+    if (provider === 'codex') return UUID_RE.exec(basename(file))?.[1]
+    return undefined
+  }
+
+  private codexFileCwdMatches(state: SyncState, file: string): boolean {
+    let fd: number | undefined
+    try {
+      fd = openSync(file, 'r')
+      const buf = Buffer.alloc(64 * 1024)
+      const n = readSync(fd, buf, 0, buf.length, 0)
+      const nl = buf.subarray(0, n).indexOf(0x0a)
+      if (nl < 0) return false // 首行还没写完，下次再判断
+      const rec = parseJsonLine(buf.subarray(0, nl).toString('utf8'))
+      const payload = asRecord(rec?.payload)
+      const fileCwd = asString(payload?.cwd)
+      if (!fileCwd) return true
+      return this.cwdCandidates(state.cwd).some((c) => c === fileCwd) || this.cwdCandidates(fileCwd).some((c) => c === state.cwd)
+    } catch {
+      return false
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd)
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  /** 无 initialRemoteSessionId 或 CLI fork 出新会话时，发现本终端启动后新建的 transcript。 */
+  private discoverNewFile(state: SyncState): string | undefined {
+    if (!state.provider || state.provider === 'gemini') return undefined
+    const now = Date.now()
+    let best: { file: string; mtime: number } | undefined
+    for (const dir of this.scanDirs(state, now)) {
+      for (const file of this.listJsonl(dir)) {
+        if (state.baseline.has(file) || file === state.filePath) continue
+        const claimedBy = this.claimedFiles.get(file)
+        if (claimedBy && claimedBy !== state.terminalSessionId) continue
+        let mtime: number
+        try {
+          mtime = statSync(file).mtimeMs
+        } catch {
+          continue
+        }
+        if (mtime < state.startedAt - 2000) continue
+        if (state.provider === 'codex' && !this.codexFileCwdMatches(state, file)) continue
+        if (!best || mtime < best.mtime) best = { file, mtime }
+      }
+    }
+    return best?.file
+  }
+
+  private adoptFile(state: SyncState, file: string, sid?: string): void {
+    if (state.filePath) this.claimedFiles.delete(state.filePath)
+    state.filePath = file
+    state.cursor = { byteOffset: 0 }
+    state.seededOffset = 0
+    state.needsPrescan = false
+    this.claimedFiles.set(file, state.terminalSessionId)
+    const id = sid ?? (state.provider ? this.sessionIdFromFile(state.provider, file) : undefined)
+    if (id) state.remoteSessionId = id
+  }
+
+  private seenSet(agentId: string): Set<string> {
+    let seen = this.seenByAgent.get(agentId)
+    if (!seen) {
+      seen = new Set()
+      this.seenByAgent.set(agentId, seen)
+    }
+    return seen
+  }
+
+  /** 首次写入前，把时间线里已有事件的 externalId 灌入去重集合。 */
+  private async ensureAgentSeeded(state: SyncState): Promise<void> {
+    if (this.seededAgents.has(state.agentId)) return
+    const record = await this.sink.getSession(state.agentId, state.ctx)
+    const seen = this.seenSet(state.agentId)
+    for (const ev of record?.events ?? []) {
+      const ext = (ev as { externalId?: unknown }).externalId
+      if (typeof ext === 'string' && ext) seen.add(ext)
+    }
+    this.seededAgents.add(state.agentId)
+  }
+
+  private async syncNow(
+    state: SyncState,
+    opts: { remoteSessionId?: string; transcriptPath?: string; stop?: boolean },
+  ): Promise<IngestCliHookResult> {
+    const fail = (): IngestCliHookResult => ({ ok: false, agentId: state.agentId, remoteSessionId: state.remoteSessionId, syncedCount: 0 })
+    if (!state.provider) return fail()
+
+    // 1. hook 提供的 sid / transcriptPath
+    if (opts.transcriptPath && opts.transcriptPath !== state.filePath) {
+      const sid = opts.remoteSessionId ?? this.sessionIdFromFile(state.provider, opts.transcriptPath)
+      this.adoptFile(state, opts.transcriptPath, sid)
+      state.gemini = { mtimeMs: 0, size: 0, messageCount: 0 }
+    } else if (opts.remoteSessionId && opts.remoteSessionId !== state.remoteSessionId) {
+      state.remoteSessionId = opts.remoteSessionId
+      if (!state.filePath) {
+        const file = this.locateSessionFile(state, opts.remoteSessionId)
+        if (file) this.adoptFile(state, file, opts.remoteSessionId)
+      }
+    }
+
+    // 2. 发现新文件（fresh session / fork）
+    if (state.provider !== 'gemini' && state.registered) {
+      const found = this.discoverNewFile(state)
+      // 尚未追踪任何文件 ⇒ fresh session；或 --resume 种子文件至今没有任何增长而出现新文件 ⇒ CLI fork 了新会话，
+      // 改追新文件（其中回放的历史靠 externalId 去重）。
+      const untouchedSeed = state.seededOffset > 0 && state.cursor.byteOffset === state.seededOffset
+      if (found && (!state.filePath || untouchedSeed)) this.adoptFile(state, found)
+    }
+
+    if (!state.filePath) return { ok: true, agentId: state.agentId, remoteSessionId: state.remoteSessionId, syncedCount: 0 }
+
+    // 3. 读取
+    const seen = this.seenSet(state.agentId)
+    const toAppend: CliSyncSessionEventInput[] = []
+    let commit: () => void = () => undefined
+
+    if (state.provider === 'gemini' || state.filePath.endsWith('.json')) {
+      const r = await this.readGemini(state)
+      toAppend.push(...r.events)
+      commit = r.commit
+    } else {
+      if (state.needsPrescan) {
+        state.needsPrescan = false
+        const pre = await readIncrementalJsonl(state.filePath, { byteOffset: 0 }, { endOffset: state.seededOffset })
+        for (const line of pre.lines) {
+          for (const ev of this.parseLine(state, line)) if (ev.externalId) seen.add(ev.externalId)
+        }
+        state.parse.pendingTurnEnd = undefined
+        state.parse.lastMessageKey = undefined
+      }
+      const r = await readIncrementalJsonl(state.filePath, state.cursor)
+      if (r.reset) {
+        state.parse = createParseContext(this.maxToolDetailChars)
+        state.seededOffset = 0
+      }
+      for (const line of r.lines) toAppend.push(...this.parseLine(state, line))
+      if (r.lines.length === 0 || opts.stop) toAppend.push(...flushPendingTurnEnd(state.parse))
+      if (state.parse.sessionId && state.provider === 'codex' && !state.remoteSessionId) state.remoteSessionId = state.parse.sessionId
+      commit = () => {
+        state.cursor = r.cursor
+      }
+    }
+
+    // 4. 去重（需先灌入时间线已有的 externalId）
+    if (toAppend.length > 0 || opts.stop) await this.ensureAgentSeeded(state)
+    const fresh = toAppend.filter((ev) => !ev.externalId || !seen.has(ev.externalId))
+    const lastType = fresh.length ? fresh[fresh.length - 1]!.type : state.lastAppendedType
+    // Stop hook / 关闭终端：最后一条是 assistant 文本且没有 turn/end 时补一个
+    if (opts.stop && lastType === 'assistant/message') {
+      fresh.push({ type: 'turn/end', reason: 'end_turn', externalId: `stop:${state.remoteSessionId ?? state.terminalSessionId}:${state.lastSeq ?? 0}` })
+    }
+
+    // 5. 追加（失败则不提交 cursor，下次重读靠 externalId 去重）
+    let synced = 0
+    for (const ev of fresh) {
+      if (ev.externalId && seen.has(ev.externalId)) continue
+      const res = await this.sink.appendEvent(state.agentId, ev, state.ctx)
+      if (ev.externalId) seen.add(ev.externalId)
+      synced++
+      state.lastAppendedType = ev.type
+      const seq = res && typeof res === 'object' ? res.seq : undefined
+      if (typeof seq === 'number') state.lastSeq = Math.max(state.lastSeq ?? 0, seq)
+    }
+    commit()
+
+    // 6. 持久化 remoteSessionId + syncedEventSeq
+    const sid = state.remoteSessionId
+    if (sid && state.cliId && (synced > 0 || sid !== state.persistedSid)) {
+      const current = await this.sink.getSession(state.agentId, state.ctx)
+      let latest = state.lastSeq
+      if (latest === undefined) {
+        for (const ev of current?.events ?? []) latest = Math.max(latest ?? 0, ev.seq)
+        if (latest !== undefined) state.lastSeq = latest
+      }
+      if (sid !== state.persistedSid || latest !== state.persistedSeq) {
+        const patch = buildCliRemoteSessionPatch(current?.config, state.cliId, sid, latest)
+        if (patch) {
+          await this.sink.patchConfig(state.agentId, patch, state.ctx)
+          state.persistedSid = sid
+          state.persistedSeq = latest
+        }
+      }
+    }
+    return { ok: true, agentId: state.agentId, ...(sid ? { remoteSessionId: sid } : {}), syncedCount: synced }
+  }
+
+  private parseLine(state: SyncState, line: string): CliSyncSessionEventInput[] {
+    return state.provider === 'codex' ? parseCodexTranscriptLine(line, state.parse) : parseClaudeTranscriptLine(line, state.parse)
+  }
+
+  private async readGemini(
+    state: SyncState,
+  ): Promise<{ events: CliSyncSessionEventInput[]; commit: () => void }> {
+    const file = state.filePath!
+    let st
+    try {
+      st = await stat(file)
+    } catch {
+      return { events: [], commit: () => undefined }
+    }
+    if (st.mtimeMs === state.gemini.mtimeMs && st.size === state.gemini.size) return { events: [], commit: () => undefined }
+    let json: unknown
+    try {
+      json = JSON.parse(await readFile(file, 'utf8'))
+    } catch {
+      return { events: [], commit: () => undefined } // 正在写入的半份 JSON：下次再读
+    }
+    let parsed = parseGeminiTranscript(json, state.gemini.messageCount, state.parse)
+    if (parsed.messageCount < state.gemini.messageCount) parsed = parseGeminiTranscript(json, 0, state.parse)
+    if (parsed.sessionId && !state.remoteSessionId) state.remoteSessionId = parsed.sessionId
+    return {
+      events: parsed.events,
+      commit: () => {
+        state.gemini = { mtimeMs: st.mtimeMs, size: st.size, messageCount: parsed.messageCount }
+      },
+    }
+  }
+}

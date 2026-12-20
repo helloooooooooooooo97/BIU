@@ -164,6 +164,27 @@ describe('core-terminal web UI', () => {
     offCaption()
   })
 
+  test('openTerminalWorkbenchTab uses agent title (locked) over CLI label, and falls back to CLI label without it', () => {
+    const agentPaneId = openTerminalWorkbenchTab({
+      cliId: 'claude-code',
+      mode: 'interactive',
+      agentId: 'ag-7',
+      title: '测试6',
+    })
+    const agentMeta = getTerminalPaneMeta(agentPaneId)
+    expect(agentMeta?.title).toBe('测试6')
+    expect(agentMeta?.titleLocked).toBe(true)
+    expect(agentMeta?.cliId).toBe('claude-code')
+
+    const plainPaneId = openTerminalWorkbenchTab({ cliId: 'claude-code', mode: 'interactive' })
+    const plainMeta = getTerminalPaneMeta(plainPaneId)
+    expect(plainMeta?.title).toBe('Claude Code')
+    expect(plainMeta?.titleLocked).toBe(true)
+
+    removeTerminalPaneMeta(agentPaneId)
+    removeTerminalPaneMeta(plainPaneId)
+  })
+
   test('openTerminalWorkbenchTab persists agentId only for interactive mode and forwards it to TerminalCanvas', () => {
     const interactivePaneId = openTerminalWorkbenchTab({
       cliId: 'claude-code',

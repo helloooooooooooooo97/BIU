@@ -104,6 +104,8 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   projectPath?: string
   /** 当前会话 / 代理 ID；原生模式下用于 `biu attach <agentId>`，交互式打开外部 CLI 时传给终端用于会话续聊 */
   agentId?: string | null
+  /** 当前代理标题；交互式打开 CLI 终端时作为标签标题（图标已区分引擎） */
+  agentTitle?: string | null
   onOpenCliTerminal?: (
     cliId: string | undefined,
     mode: 'shell' | 'interactive' | 'install',
@@ -135,6 +137,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     onToggleApprovalMode,
     projectPath,
     agentId,
+    agentTitle,
     onOpenCliTerminal,
   } = props
   const t = useT(CHAT_I18N_NS)
@@ -266,15 +269,17 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
     initialCommand?: string,
   ) {
     const resolvedAgentId = openMode === 'interactive' ? agentId?.trim() || undefined : undefined
+    const resolvedTitle =
+      openMode === 'interactive' ? agentTitle?.trim() || title : title
     if (onOpenCliTerminal) {
-      onOpenCliTerminal(cliId, openMode, title, initialCommand, resolvedAgentId)
+      onOpenCliTerminal(cliId, openMode, resolvedTitle, initialCommand, resolvedAgentId)
       return
     }
     emitAppEvent('biu:open-terminal-tab', {
       cliId,
       mode: openMode,
       cwd: projectPath,
-      title,
+      title: resolvedTitle,
       initialCommand,
       ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
     })

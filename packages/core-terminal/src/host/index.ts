@@ -22,6 +22,12 @@ import {
   type BiuCliTargetDeps,
 } from './biu-cli-target.ts'
 import {
+  TerminalCliSyncManager,
+  type CliSyncSessionEventInput,
+  type CliTranscriptSyncSink,
+  type IngestCliHookInput,
+} from './cli-transcript-sync.ts'
+import {
   TerminalPtyPool,
   type TerminalAgentResumeExtras,
   type TerminalPtyPoolOptions,
@@ -45,7 +51,17 @@ export interface TerminalAgentResumeResult {
   handoffText?: string
 }
 
+/** CLI ids that run an external agent whose transcript is mirrored into the bound BIU agent. */
+function isExternalCliId(cliId?: string): boolean {
+  const normalized = cliId?.trim().toLowerCase()
+  return Boolean(normalized) && normalized !== 'biu'
+}
+
 export interface CoreTerminalHostConfig extends TerminalPtyPoolOptions {
+  /** 可选：注入自定义 CLI sidecar 转录同步管理器（测试用）；默认基于 sessions 服务创建。 */
+  cliSyncManager?: TerminalCliSyncManager
+  /** 可选：默认管理器的构造参数（pollIntervalMs / homeDir / maxToolDetailChars）。 */
+  cliSyncOptions?: ConstructorParameters<typeof TerminalCliSyncManager>[1]
   /** 测试可覆盖桌面端能力判断 */
   allowDesktopOverride?: () => boolean
   /** 可选：覆盖本地 BIU MCP endpoint 解析（默认读取 McpPort.getLocalEndpointAsync） */
@@ -61,6 +77,8 @@ export interface CoreTerminalHostConfig extends TerminalPtyPoolOptions {
 
 interface SessionsLookupService {
   get?: (id: string) => Promise<{ config?: SessionConfig; events?: readonly SessionEvent[] } | undefined>
+  append?: (id: string, event: CliSyncSessionEventInput) => Promise<{ seq?: number } | void>
+  patchConfig?: (id: string, patch: Partial<SessionConfig>) => Promise<unknown>
 }
 
 interface AgentLoopLookupService {
@@ -94,6 +112,10 @@ function extractWorkspaceId(request: IncomingMessage, bodyWorkspaceId?: string):
   if (trimmed) return trimmed
   const fromBody = typeof bodyWorkspaceId === 'string' ? bodyWorkspaceId.trim() : ''
   return fromBody || undefined
+}
+
+function pickString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
 
 export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
@@ -217,21 +239,80 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     requestedWorkspaceId?: string,
     agentId?: string,
     cliId?: string,
-  ): Promise<TerminalSessionSpawnExtras> => {
+  ): Promise<TerminalSessionSpawnExtras & { workspaceId?: string; accountId?: string }> => {
     // Drop non-member / stale ids (e.g. a legacy "default") before they reach MCP or the PTY env.
     const workspaceId = await resolveValidatedWorkspaceId(request, requestedWorkspaceId, buildCliTargetDeps())
     const [mcpEndpoint, biuCli] = await Promise.all([resolveLocalMcpEndpoint(workspaceId), resolveCliTarget(request, workspaceId)])
     const mcpAttached = Boolean(mcpEndpoint?.url?.trim() && mcpEndpoint?.token?.trim())
     const agentResume = await resolveAgentResume(request, agentId, cliId, workspaceId, mcpAttached)
-    return { mcpEndpoint, biuCli, agentResume }
+    const accountId = await resolveRequestAccountId(request)
+    return { mcpEndpoint, biuCli, agentResume, workspaceId, accountId }
   }
 
-  const pool = new TerminalPtyPool(config)
+  const lookupSessions = (): SessionsLookupService | undefined =>
+    (ctx as unknown as { get?: (name: string) => unknown }).get?.('sessions') as SessionsLookupService | undefined
+
+  const runInScope = <T>(scope: { accountId?: string; workspaceId?: string }, fn: () => Promise<T>): Promise<T> =>
+    runWithAccount(scope.accountId ?? '', () => runWithRequestWorkspace(scope.workspaceId ?? '', fn))
+
+  const cliSyncSink: CliTranscriptSyncSink = {
+    async getSession(agentId, scope) {
+      const sessions = lookupSessions()
+      if (!sessions?.get) return null
+      return (await runInScope(scope, () => sessions.get!(agentId))) ?? null
+    },
+    async appendEvent(agentId, event, scope) {
+      const sessions = lookupSessions()
+      if (!sessions?.append) return undefined
+      return runInScope(scope, async () => (await sessions.append!(agentId, event)) ?? undefined)
+    },
+    async patchConfig(agentId, patch, scope) {
+      const sessions = lookupSessions()
+      if (!sessions?.patchConfig) return
+      await runInScope(scope, async () => {
+        await sessions.patchConfig!(agentId, patch)
+      })
+    },
+  }
+  const syncManager = config?.cliSyncManager ?? new TerminalCliSyncManager(cliSyncSink, config?.cliSyncOptions)
+
+  const pool = new TerminalPtyPool({
+    ...config,
+    onSessionExit: (sessionId) => {
+      void syncManager.flushAndUnregister(sessionId).catch(() => undefined)
+      config?.onSessionExit?.(sessionId)
+    },
+  })
+
+  const registerCliSync = (
+    session: { id: string; cwd: string; cliId?: string },
+    agentId: string | undefined,
+    cliId: string | undefined,
+    extras: TerminalSessionSpawnExtras & { workspaceId?: string; accountId?: string },
+  ): void => {
+    const cleanAgentId = agentId?.trim()
+    const effectiveCliId = (cliId ?? session.cliId)?.trim()
+    if (!cleanAgentId || !effectiveCliId || !isExternalCliId(effectiveCliId)) return
+    try {
+      syncManager.registerTerminal({
+        terminalSessionId: session.id,
+        agentId: cleanAgentId,
+        cliId: effectiveCliId,
+        cwd: session.cwd,
+        workspaceId: extras.workspaceId,
+        accountId: extras.accountId,
+        initialRemoteSessionId: extras.agentResume?.remoteSessionId,
+      })
+    } catch {
+      /* sync is best-effort; never block terminal creation */
+    }
+  }
   const routeOpts = { scope: 'host' as const }
 
   ctx.effect(() => {
     return () => {
       pool.destroyAll()
+      syncManager.disposeAll()
     }
   }, 'core-terminal.cleanup')
 
@@ -282,7 +363,10 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       }
       try {
         const workspaceId = extractWorkspaceId(rc.req, body.workspaceId)
-        const session = pool.createOrGet(body, await resolveSpawnExtras(rc.req, workspaceId, body.agentId, body.cliId))
+        const extras = await resolveSpawnExtras(rc.req, workspaceId, body.agentId, body.cliId)
+        const existedBefore = body.id ? Boolean(pool.get(body.id.trim())) : false
+        const session = pool.createOrGet(body, extras)
+        if (!existedBefore) registerCliSync(session, body.agentId, body.cliId ?? session.cliId, extras)
         rc.send(200, { session })
       } catch (err) {
         rc.send(500, {
@@ -349,15 +433,16 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
       try {
         const workspaceId = extractWorkspaceId(rc.req, body.workspaceId)
         const effectiveCliId = body.cliId !== undefined ? body.cliId : pool.get(id)?.cliId
-        const restarted = pool.restart(
-          id,
-          body,
-          await resolveSpawnExtras(rc.req, workspaceId, body.agentId, effectiveCliId),
-        )
+        // The previous CLI process is gone after restart: flush its final turns first so the
+        // resume lookup below sees the freshest remoteSessionId, then re-register.
+        await syncManager.flushAndUnregister(id).catch(() => undefined)
+        const extras = await resolveSpawnExtras(rc.req, workspaceId, body.agentId, effectiveCliId)
+        const restarted = pool.restart(id, body, extras)
         if (!restarted) {
           rc.send(404, { error: 'terminal_not_found' })
           return
         }
+        registerCliSync(restarted, body.agentId, effectiveCliId, extras)
         rc.send(200, { session: restarted })
       } catch (err) {
         rc.send(500, {
@@ -372,7 +457,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
   ctx.http.route(
     'DELETE',
     '/api/terminal/sessions/:id',
-    (rc) => {
+    async (rc) => {
       if (!isDesktopAllowed()) {
         rc.send(403, { error: 'terminal_desktop_only' })
         return
@@ -382,8 +467,58 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         rc.send(400, { error: 'missing_session_id' })
         return
       }
+      // Closing a tab must never lose the final CLI turns: flush the sidecar sync before killing the PTY.
+      await syncManager.flushAndUnregister(id).catch(() => undefined)
       const removed = pool.destroy(id)
       rc.send(200, { ok: true, removed })
+    },
+    routeOpts,
+  )
+
+  ctx.http.route(
+    'POST',
+    '/api/terminal/cli-sync',
+    async (rc) => {
+      if (!isDesktopAllowed()) {
+        rc.send(403, { error: 'terminal_desktop_only' })
+        return
+      }
+      const accountId = await resolveRequestAccountId(rc.req)
+      if (!accountId && getAccountPort(ctx)?.store?.accountByTokenAsync) {
+        rc.send(401, { error: 'unauthorized' })
+        return
+      }
+      let body: Partial<IngestCliHookInput> = {}
+      try {
+        body = (await rc.json<Partial<IngestCliHookInput>>()) ?? {}
+      } catch {
+        body = {}
+      }
+      if (!body || typeof body !== 'object') body = {}
+      try {
+        const workspaceId = await resolveValidatedWorkspaceId(
+          rc.req,
+          extractWorkspaceId(rc.req, body.workspaceId),
+          buildCliTargetDeps(),
+        )
+        const result = await syncManager.ingestHook({
+          agentId: pickString(body.agentId),
+          terminalSessionId: pickString(body.terminalSessionId),
+          cliId: pickString(body.cliId),
+          remoteSessionId: pickString(body.remoteSessionId),
+          transcriptPath: pickString(body.transcriptPath),
+          cwd: pickString(body.cwd),
+          event: pickString(body.event),
+          workspaceId,
+          accountId: accountId || undefined,
+        })
+        rc.send(200, result)
+      } catch (err) {
+        rc.send(500, {
+          error: 'terminal_cli_sync_failed',
+          message: err instanceof Error ? err.message : String(err),
+        })
+      }
     },
     routeOpts,
   )
@@ -452,8 +587,16 @@ export {
 } from './pty-pool.ts'
 export { requestBearerToken, resolveBiuCliTarget, type BiuCliTargetDeps } from './biu-cli-target.ts'
 export {
+  TerminalCliSyncManager,
+  type CliTranscriptSyncSink,
+  type IngestCliHookInput,
+  type IngestCliHookResult,
+  type RegisterTerminalSyncInput,
+} from './cli-transcript-sync.ts'
+export {
   BIU_CLI_ENV_KEYS,
   buildBiuCliEnv,
+  buildBiuTerminalContextEnv,
   buildBiuMcpEnv,
   buildTerminalEnv,
   resolveDefaultShell,

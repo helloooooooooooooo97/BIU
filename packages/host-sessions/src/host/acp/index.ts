@@ -35,6 +35,7 @@ export {
   AcpAgentRunner,
   AcpSessionPool,
   buildAcpHandoffPrefix,
+  buildCliRemoteSessionPatch,
   buildTerminalAgentHandoff,
   extractAcpModelCatalog,
   findAcpRemoteSessionForCli,

@@ -91,6 +91,16 @@ export interface WsFrame {
   seq?: number
 }
 
+export interface CliSyncPayload {
+  agentId: string
+  terminalSessionId?: string
+  cliId?: string
+  remoteSessionId?: string
+  transcriptPath?: string
+  cwd?: string
+  event?: string
+}
+
 /** Thin HTTP client over the BIU Host REST surface (`/api/db/*`, `/api/agents/*`, `/api/account/*`). */
 export class BiuClient {
   readonly host: string
@@ -221,6 +231,17 @@ export class BiuClient {
 
   dbAction(path: string, action: string, args?: Record<string, unknown>) {
     return this.post<unknown>('/api/db/action', { path, action, ...(args && Object.keys(args).length ? { args } : {}) })
+  }
+
+  // ------------------------------------------------------------ terminal plane
+
+  /** Ask the host to sync an external CLI's (Claude/Codex/Gemini) transcript into the bound BIU agent. */
+  cliSync(payload: CliSyncPayload, signal?: AbortSignal) {
+    return this.post<{ ok?: boolean; agentId?: string; remoteSessionId?: string; syncedCount?: number }>(
+      '/api/terminal/cli-sync',
+      payload,
+      signal,
+    )
   }
 
   // --------------------------------------------------------------- agent plane
