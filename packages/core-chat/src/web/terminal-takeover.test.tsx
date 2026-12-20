@@ -100,10 +100,12 @@ test('active takeover locks the composer, shows the CLI banner and wires focus /
     renderComposer('agent-a')
 
     const banner = await screen.findByTestId('composer-takeover')
+    assert.ok(banner.classList.contains('composer-pill'))
+    assert.ok(banner.classList.contains('is-takeover'))
+    assert.equal(banner.getAttribute('aria-disabled'), 'true')
     assert.ok(banner.textContent?.includes('Antigravity CLI 终端正在接管此会话'))
-    assert.ok(banner.textContent?.includes('终端对话会实时同步至此，切回 Web 后可继续输入'))
     assert.equal(screen.queryByRole('textbox', { name: '会话输入' }), null)
-    assert.equal(document.querySelector('.composer-pill'), null)
+    assert.equal(document.querySelector('form.composer-pill'), null)
     assert.equal(document.querySelector('.composer-send'), null)
 
     fireEvent.click(screen.getByRole('button', { name: '聚焦终端' }))

@@ -640,36 +640,45 @@ const ChatComposerCore = memo(function ChatComposerCore({
       ) : null}
 
       {terminalTakeover ? (
-        <div className="composer-takeover" role="status" data-testid="composer-takeover" data-cli-id={terminalTakeover.cliId}>
-          <span className="composer-takeover-dot" aria-hidden />
-          <div className="composer-takeover-text">
-            <div className="composer-takeover-title" title={terminalTakeover.title || undefined}>
-              {t('composer.takeoverTitle', { cli: terminalTakeover.cliLabel })}
+        <div
+          className="composer-pill is-takeover"
+          role="status"
+          aria-disabled="true"
+          data-testid="composer-takeover"
+          data-cli-id={terminalTakeover.cliId}
+        >
+          <div className="composer-pill-row">
+            <span className="composer-plus is-disabled" aria-hidden>
+              <AcpCliIcon preset={terminalTakeover.cliId} size={14} />
+            </span>
+            <div className="composer-editor">
+              <div className="composer-tiptap composer-takeover-placeholder" title={t('composer.takeoverHint')}>
+                {t('composer.takeoverTitle', { cli: terminalTakeover.cliLabel })}
+              </div>
             </div>
-            <div className="composer-takeover-hint">{t('composer.takeoverHint')}</div>
-          </div>
-          <div className="composer-takeover-actions">
-            <button
-              type="button"
-              className="composer-takeover-btn"
-              data-testid="composer-takeover-focus"
-              onClick={() => emitAppEvent('biu:focus-terminal-tab', { paneId: terminalTakeover.paneId })}
-            >
-              {t('composer.takeoverFocus')}
-            </button>
-            <button
-              type="button"
-              className="composer-takeover-btn is-primary"
-              data-testid="composer-takeover-release"
-              onClick={() =>
-                emitAppEvent('biu:release-terminal-takeover', {
-                  agentId: terminalTakeover.agentId,
-                  paneId: terminalTakeover.paneId,
-                })
-              }
-            >
-              {t('composer.takeoverRelease')}
-            </button>
+            <div className="composer-pill-right">
+              <button
+                type="button"
+                className="composer-takeover-action"
+                data-testid="composer-takeover-focus"
+                onClick={() => emitAppEvent('biu:focus-terminal-tab', { paneId: terminalTakeover.paneId })}
+              >
+                {t('composer.takeoverFocus')}
+              </button>
+              <button
+                type="button"
+                className="composer-takeover-action is-release"
+                data-testid="composer-takeover-release"
+                onClick={() =>
+                  emitAppEvent('biu:release-terminal-takeover', {
+                    agentId: terminalTakeover.agentId,
+                    paneId: terminalTakeover.paneId,
+                  })
+                }
+              >
+                {t('composer.takeoverRelease')}
+              </button>
+            </div>
           </div>
         </div>
       ) : (
