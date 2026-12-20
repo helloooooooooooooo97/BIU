@@ -138,6 +138,8 @@ export interface BiuEventMap {
   'biu:workbench-pane-closed': string | Record<string, unknown> | undefined
   'biu:workbench-rename-tab': WorkbenchRenameTabEventDetail | undefined
   'biu:open-terminal-tab': OpenTerminalTabEventDetail | undefined
+  'biu:focus-terminal-tab': { paneId: string }
+  'biu:release-terminal-takeover': { agentId: string; paneId?: string }
   'biu:split-resize-end': undefined
 
   // Shell & sidebar chrome

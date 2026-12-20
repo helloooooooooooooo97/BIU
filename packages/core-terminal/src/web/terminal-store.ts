@@ -2,6 +2,7 @@ import { createExternalStore } from '@biu/web-client/external-store'
 import { readStorageJson, writeStorageJson } from '@biu/web-client/client-storage'
 import { apiJson } from '@biu/web-client/api-client'
 import { emitAppEvent } from '@biu/web-client/app-events'
+import { clearTerminalTakeoverByPane, setTerminalTakeover } from '@biu/web-client/terminal-takeover'
 import {
   extractTerminalSessionId,
   findTerminalCliLauncher,
@@ -122,6 +123,28 @@ export function removeTerminalPaneMeta(paneId: string): void {
   nextMap.delete(paneId)
   paneStore.set(nextMap)
   persistPanes(nextMap)
+}
+
+/** External CLI terminal (NOT `biu`, which supports simultaneous Web + CLI dual-view) bound to an agent. */
+export function isExternalCliTakeover(agentId?: string, cliId?: string): boolean {
+  return Boolean(agentId?.trim() && cliId?.trim() && cliId.trim() !== 'biu')
+}
+
+/** Publish (or clear) the takeover entry for a pane according to its current meta. */
+export function publishTerminalTakeoverForPane(paneId: string): void {
+  const meta = paneStore.getSnapshot().get(paneId)
+  if (!meta || !meta.agentId || !meta.cliId || !isExternalCliTakeover(meta.agentId, meta.cliId)) {
+    clearTerminalTakeoverByPane(paneId)
+    return
+  }
+  setTerminalTakeover({
+    agentId: meta.agentId,
+    paneId,
+    sessionId: meta.sessionId,
+    cliId: meta.cliId,
+    cliLabel: findTerminalCliLauncher(meta.cliId)?.label ?? meta.cliId,
+    title: meta.title,
+  })
 }
 
 export type TerminalCaptionStatusDot = 'connected' | 'connecting' | 'reconnecting' | 'exited' | 'error'

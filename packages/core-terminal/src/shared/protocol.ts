@@ -25,6 +25,7 @@ export interface TerminalSessionSummary {
   cwd: string
   shell: string
   cliId?: string
+  agentId?: string
   pid: number
   cols: number
   rows: number

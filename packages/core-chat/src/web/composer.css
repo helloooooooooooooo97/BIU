@@ -791,6 +791,106 @@ html:not(.dark) .composer-plus {
   background: var(--biu-color-bg-hover);
 }
 
+/* External CLI terminal takeover: Web input locked while a terminal owns the session */
+.composer-takeover {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 420px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: var(--biu-radius-lg);
+  padding: 10px 12px;
+  background: var(--biu-color-bg-subtle);
+}
+
+.composer-takeover-dot {
+  position: relative;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--biu-radius-full);
+  background: var(--biu-color-ok);
+}
+
+.composer-takeover-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--biu-color-ok);
+  opacity: 0.5;
+  animation: composer-takeover-pulse 1.8s ease-out infinite;
+}
+
+@keyframes composer-takeover-pulse {
+  0% { transform: scale(1); opacity: 0.5; }
+  100% { transform: scale(2.6); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-takeover-dot::after { animation: none; }
+}
+
+.composer-takeover-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.composer-takeover-title {
+  overflow: hidden;
+  color: var(--biu-color-text);
+  font-size: var(--biu-chat-ui-font-size);
+  font-weight: var(--biu-font-weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-takeover-hint {
+  overflow: hidden;
+  margin-top: 2px;
+  color: var(--biu-color-text-muted);
+  font-size: var(--biu-chat-ui-font-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-takeover-actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+.composer-takeover-btn {
+  margin: 0;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: var(--biu-radius-full);
+  padding: 4px 12px;
+  background: var(--biu-color-bg-muted);
+  color: var(--biu-color-text);
+  font-size: var(--biu-chat-ui-font-size);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.composer-takeover-btn:hover {
+  background: var(--biu-color-bg-hover);
+}
+
+.composer-takeover-btn.is-primary {
+  border-color: color-mix(in srgb, var(--biu-color-accent, var(--biu-color-icon-active)) 55%, var(--biu-color-border));
+  background: color-mix(in srgb, var(--biu-color-accent, var(--biu-color-icon-active)) 14%, transparent);
+}
+
+.composer-takeover-btn.is-primary:hover {
+  background: color-mix(in srgb, var(--biu-color-accent, var(--biu-color-icon-active)) 24%, transparent);
+}
+
+@media (max-width: 640px) {
+  .composer-takeover { min-width: 0; flex-wrap: wrap; }
+  .composer-takeover-actions { width: 100%; justify-content: flex-end; }
+}
+
 .composer-inbox-head {
   display: flex;
   align-items: center;

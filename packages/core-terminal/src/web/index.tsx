@@ -4,6 +4,11 @@ import { CommandLineIcon } from '@heroicons/react/16/solid'
 import { disposeSlot, type SlotProps } from '@biu/web-slots'
 import { emitAppEvent, onAppEvent, type OpenTerminalTabEventDetail } from '@biu/web-client/app-events'
 import {
+  clearTerminalTakeoverByAgent,
+  clearTerminalTakeoverByPane,
+  getTerminalTakeoverForAgent,
+} from '@biu/web-client/terminal-takeover'
+import {
   TERMINAL_TAB_ID,
   buildTerminalPaneId,
   extractTerminalSessionId,
@@ -16,6 +21,7 @@ import { tTerminal } from './locales/index.ts'
 import {
   clearTerminalCaption,
   destroyTerminalSessionRemote,
+  publishTerminalTakeoverForPane,
   probeTerminalSupport,
   removeTerminalPaneMeta,
   reportTerminalCaption,
@@ -61,13 +67,26 @@ export function openTerminalWorkbenchTab(detail?: OpenTerminalTabEventDetail): s
     pendingCommand: command,
   })
   reportTerminalCaption(paneId, fallbackTitle, launcher?.id)
+  // Lock the Web composer immediately (before the WS connects) for external CLI takeovers.
+  publishTerminalTakeoverForPane(paneId)
 
-  emitAppEvent('biu:workbench-open')
-  emitAppEvent('biu:workbench-tab', {
-    tabId: paneId,
-    split: detail?.split,
-  })
+  focusTerminalTab(paneId, detail?.split)
   return paneId
+}
+
+function focusTerminalTab(paneId: string, split?: OpenTerminalTabEventDetail['split']): void {
+  emitAppEvent('biu:workbench-open')
+  emitAppEvent('biu:workbench-tab', { tabId: paneId, split })
+}
+
+/** Flush & close an external CLI terminal: DELETE session (host flushes transcript), drop meta, close the tab. */
+async function releaseTerminalPane(paneId: string): Promise<void> {
+  const sessionId = extractTerminalSessionId(paneId)
+  clearTerminalTakeoverByPane(paneId)
+  removeTerminalPaneMeta(paneId)
+  clearTerminalCaption(paneId)
+  emitAppEvent('biu:workbench-pane-closed', paneId)
+  await destroyTerminalSessionRemote(sessionId)
 }
 
 export const name = 'core-terminal-web'
@@ -121,9 +140,32 @@ export function apply(ctx: Context) {
     const paneId = typeof rawId === 'string' ? rawId : ''
     if (!paneId || !isTerminalPaneId(paneId)) return
     const sessionId = extractTerminalSessionId(paneId)
+    clearTerminalTakeoverByPane(paneId)
     removeTerminalPaneMeta(paneId)
     clearTerminalCaption(paneId)
     void destroyTerminalSessionRemote(sessionId)
+  })
+
+  const offFocus = onAppEvent('biu:focus-terminal-tab', (detail) => {
+    const paneId = detail?.paneId
+    if (!paneId || !isTerminalPaneId(paneId)) return
+    // Re-activate via the real workbench tab event; title/icon come from the pane meta/caption.
+    focusTerminalTab(paneId)
+  })
+
+  const offRelease = onAppEvent('biu:release-terminal-takeover', (detail) => {
+    const agentId = detail?.agentId?.trim()
+    const paneIds = new Set<string>()
+    if (detail?.paneId) paneIds.add(detail.paneId)
+    if (agentId) {
+      const info = getTerminalTakeoverForAgent(agentId)
+      if (info) paneIds.add(info.paneId)
+    }
+    if (agentId) clearTerminalTakeoverByAgent(agentId)
+    for (const paneId of paneIds) {
+      if (!isTerminalPaneId(paneId)) continue
+      void releaseTerminalPane(paneId)
+    }
   })
 
   ctx.effect(() => {
@@ -131,6 +173,8 @@ export function apply(ctx: Context) {
       disposed = true
       offOpen()
       offClosed()
+      offFocus()
+      offRelease()
       slotDispose?.()
       slotDispose = null
     }
