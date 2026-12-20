@@ -1,5 +1,5 @@
 /**
- * Sidecar 增量转录同步：把 BIU 内置终端里运行的外部 CLI（Claude Code / Codex CLI / Gemini CLI）
+ * Sidecar 增量转录同步：把 BIU 内置终端里运行的外部 CLI（Claude Code / Codex CLI / Gemini CLI / Antigravity CLI `agy`）
  * 产生的本机 transcript（.jsonl / .json）增量回写到绑定的 BIU Agent 时间线，
  * 并同步 `acpRemoteSessions[key] = { sessionId, syncedEventSeq }`。
  * 这样关闭终端标签不会丢任何 turn，重新打开 CLI 只需纯 `--resume <remoteSessionId>`。
@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readSync, openSync, closeSync, realpathSync, statSync } from 'node:fs'
 import { open, stat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { buildCliRemoteSessionPatch } from '@biu/host-sessions/acp'
 import type { SessionConfig, SessionEvent } from '@biu/types/session'
 
@@ -156,6 +156,8 @@ export interface TranscriptParseContext {
   lastMessageKey?: string
   /** Claude：待确认的 turn/end（若紧随同 message 的 tool_use 则取消）。 */
   pendingTurnEnd?: { externalId: string; messageId?: string }
+  /** agy：已发出 tool/call、尚未配对 tool/result 的队列（按出现顺序配对）。 */
+  agyPendingTools?: Array<{ id: string; name: string }>
 }
 
 export function createParseContext(maxToolDetailChars = 8000): TranscriptParseContext {
@@ -511,20 +513,115 @@ function geminiResultDetail(call: Record<string, unknown>, max: number): string 
   return capDetail(pieces.join('\n'), max)
 }
 
+// ───────────────────────── Antigravity CLI (agy) ─────────────────────────
+
+const AGY_USER_REQUEST_RE = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/
+const AGY_BIU_HEADER_RE = /^\[BIU Workbench\][\s\S]*?\n[ \t]*\n/
+const AGY_LIVE_CONTEXT_MARKERS = ['\n\n当前界面（发送时的动态画面', '\n\nCurrent UI']
+const AGY_META_LINE_RE = /^(?:[ \t]*(?:Created At|Completed At):[^\n]*(?:\n|$))+/
+
+/** 清理 BIU 自己的包装（头部 `[BIU Workbench] …` 段 + 尾部实时界面上下文），还原用户真实 prompt。 */
+export function cleanAgyUserText(raw: string): string {
+  let text = raw
+  const m = AGY_USER_REQUEST_RE.exec(text)
+  text = m ? m[1]! : text
+  text = text.trim()
+  if (text.startsWith('[BIU Workbench]')) {
+    const stripped = text.replace(AGY_BIU_HEADER_RE, '')
+    // 整段都是头部（没有空行分隔）时保持原样，避免吞掉用户文本
+    if (stripped !== text) text = stripped
+  }
+  let cut = -1
+  for (const marker of AGY_LIVE_CONTEXT_MARKERS) {
+    const idx = text.indexOf(marker)
+    if (idx >= 0 && (cut < 0 || idx < cut)) cut = idx
+  }
+  if (cut >= 0) text = text.slice(0, cut)
+  return text.trim()
+}
+
+const AGY_IN_FLIGHT_STATUSES = new Set(['RUNNING', 'PENDING', 'GENERATING', 'IN_PROGRESS', 'STARTED'])
+
+/** 解析一行 Antigravity CLI（agy）`.system_generated/logs/transcript.jsonl`。sessionId 取自 ctx.sessionId。 */
+export function parseAgyTranscriptLine(line: unknown, ctx?: TranscriptParseContext): CliSyncSessionEventInput[] {
+  const rec = parseJsonLine(line)
+  const c = ctx ?? createParseContext()
+  const out: CliSyncSessionEventInput[] = []
+  if (!rec) return out
+  const type = asString(rec.type)
+  const source = asString(rec.source)
+  if (type === 'SYSTEM_MESSAGE' || source === 'SYSTEM') return out
+  const status = asString(rec.status)
+  if (status && AGY_IN_FLIGHT_STATUSES.has(status.toUpperCase())) return out
+  const stepRaw = rec.step_index
+  const step = typeof stepRaw === 'number' ? stepRaw : Number(stepRaw)
+  if (!Number.isFinite(step)) return out
+  const sid = c.sessionId ?? 'unknown'
+  const prefix = `agy:${sid}:${step}`
+  const content = asString(rec.content)
+  const pending = (c.agyPendingTools ??= [])
+
+  if (type === 'USER_INPUT') {
+    if (content === undefined) return out
+    const text = cleanAgyUserText(content)
+    if (text) out.push({ type: 'user/message', text, externalId: `${prefix}:user` })
+    return out
+  }
+
+  if (type === 'PLANNER_RESPONSE') {
+    const calls = Array.isArray(rec.tool_calls) ? (rec.tool_calls as unknown[]) : []
+    calls.forEach((call, i) => {
+      const cr = asRecord(call)
+      if (!cr) return
+      const id = `agy-${step}-${i}`
+      const name = asString(cr.name) ?? 'tool'
+      pending.push({ id, name })
+      out.push({ type: 'tool/call', id, name, arguments: JSON.stringify(cr.args ?? {}), externalId: `${prefix}:tc:${i}` })
+    })
+    if (content && content.trim()) out.push({ type: 'assistant/message', text: content, externalId: `${prefix}:assistant` })
+    if (calls.length === 0 && content && content.trim()) out.push({ type: 'turn/end', reason: 'complete', externalId: `${prefix}:end` })
+    return out
+  }
+
+  if (type === 'GENERIC' && source !== 'USER_EXPLICIT') {
+    const body = (content ?? '').replace(AGY_META_LINE_RE, '').replace(/^\s*\n/, '')
+    const next = pending.shift()
+    const exit = rec.exit_code
+    out.push({
+      type: 'tool/result',
+      id: next?.id ?? `agy-res-${step}`,
+      name: next?.name ?? 'tool',
+      ok: exit === undefined || exit === null || exit === 0,
+      detail: capDetail(body, c.maxToolDetailChars),
+      externalId: `${prefix}:tr`,
+    })
+  }
+  return out
+}
+
 // ───────────────────────── Manager ─────────────────────────
 
-type Provider = 'claude' | 'codex' | 'gemini'
+type Provider = 'claude' | 'codex' | 'gemini' | 'agy'
 
-function providerForCli(cliId: string | undefined): Provider | undefined {
+/** 把终端 cliId 归一为同步 provider id；不支持的返回 undefined。 */
+export function normalizeSyncCliId(cliId: string | undefined): Provider | undefined {
   const raw = String(cliId ?? '').trim().toLowerCase()
   if (raw === 'claude' || raw === 'claude-code') return 'claude'
   if (raw === 'codex') return 'codex'
   if (raw === 'gemini') return 'gemini'
+  if (raw === 'agy' || raw === 'antigravity' || raw === 'antigravity-cli') return 'agy'
   return undefined
 }
 
+function providerForCli(cliId: string | undefined): Provider | undefined {
+  return normalizeSyncCliId(cliId)
+}
+
+const AGY_DIR_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const AGY_TRANSCRIPT_REL = ['.system_generated', 'logs', 'transcript.jsonl']
+
 const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
-const DEFAULT_POLL_MS = 3000
+const DEFAULT_POLL_MS = 1200
 const STOP_EVENTS = new Set(['stop', 'sessionend', 'subagentstop', 'agent-turn-complete', 'agentturncomplete'])
 
 interface GeminiCursor {
@@ -776,8 +873,27 @@ export class TerminalCliSyncManager {
     return []
   }
 
+  private agyBrainDirs(): string[] {
+    return [join(this.homeDir, '.gemini', 'antigravity-cli', 'brain'), join(this.homeDir, '.gemini', 'antigravity', 'brain')]
+  }
+
+  private agyTranscriptCandidates(sid: string): string[] {
+    return this.agyBrainDirs().map((d) => join(d, sid, ...AGY_TRANSCRIPT_REL))
+  }
+
   private snapshotFiles(state: SyncState): Set<string> {
     const files = new Set<string>()
+    if (state.provider === 'agy') {
+      // agy：baseline 记录 brain 目录下已有的会话目录名
+      for (const dir of this.agyBrainDirs()) {
+        try {
+          for (const name of readdirSync(dir)) files.add(name)
+        } catch {
+          /* ignore */
+        }
+      }
+      return files
+    }
     for (const dir of this.scanDirs(state, state.startedAt)) for (const f of this.listJsonl(dir)) files.add(f)
     return files
   }
@@ -797,6 +913,9 @@ export class TerminalCliSyncManager {
         /* ignore */
       }
       return undefined
+    }
+    if (state.provider === 'agy') {
+      return this.agyTranscriptCandidates(sid).find((p) => existsSync(p))
     }
     if (state.provider === 'codex') {
       const suffix = `-${sid}.jsonl`
@@ -831,6 +950,11 @@ export class TerminalCliSyncManager {
   private sessionIdFromFile(provider: Provider, file: string): string | undefined {
     if (provider === 'claude') return basename(file, '.jsonl')
     if (provider === 'codex') return UUID_RE.exec(basename(file))?.[1]
+    if (provider === 'agy') {
+      const dir = dirname(dirname(dirname(file)))
+      const name = basename(dir)
+      return basename(file) === 'transcript.jsonl' && name ? name : undefined
+    }
     return undefined
   }
 
@@ -863,6 +987,7 @@ export class TerminalCliSyncManager {
   /** 无 initialRemoteSessionId 或 CLI fork 出新会话时，发现本终端启动后新建的 transcript。 */
   private discoverNewFile(state: SyncState): string | undefined {
     if (!state.provider || state.provider === 'gemini') return undefined
+    if (state.provider === 'agy') return this.discoverNewAgyFile(state)
     const now = Date.now()
     let best: { file: string; mtime: number } | undefined
     for (const dir of this.scanDirs(state, now)) {
@@ -884,6 +1009,34 @@ export class TerminalCliSyncManager {
     return best?.file
   }
 
+  private discoverNewAgyFile(state: SyncState): string | undefined {
+    let best: { file: string; mtime: number } | undefined
+    for (const brain of this.agyBrainDirs()) {
+      let names: string[]
+      try {
+        names = readdirSync(brain)
+      } catch {
+        continue
+      }
+      for (const name of names) {
+        if (name === 'tempmediaStorage' || !AGY_DIR_RE.test(name) || state.baseline.has(name)) continue
+        const file = join(brain, name, ...AGY_TRANSCRIPT_REL)
+        if (file === state.filePath) continue
+        const claimedBy = this.claimedFiles.get(file)
+        if (claimedBy && claimedBy !== state.terminalSessionId) continue
+        let mtime: number
+        try {
+          mtime = statSync(file).mtimeMs
+        } catch {
+          continue
+        }
+        if (mtime < state.startedAt - 2000) continue
+        if (!best || mtime < best.mtime) best = { file, mtime }
+      }
+    }
+    return best?.file
+  }
+
   private adoptFile(state: SyncState, file: string, sid?: string): void {
     if (state.filePath) this.claimedFiles.delete(state.filePath)
     state.filePath = file
@@ -893,6 +1046,9 @@ export class TerminalCliSyncManager {
     this.claimedFiles.set(file, state.terminalSessionId)
     const id = sid ?? (state.provider ? this.sessionIdFromFile(state.provider, file) : undefined)
     if (id) state.remoteSessionId = id
+    if (state.provider === 'agy') {
+      state.parse = createParseContext(this.maxToolDetailChars)
+    }
   }
 
   private seenSet(agentId: string): Set<string> {
@@ -965,6 +1121,7 @@ export class TerminalCliSyncManager {
         }
         state.parse.pendingTurnEnd = undefined
         state.parse.lastMessageKey = undefined
+        state.parse.agyPendingTools = undefined
       }
       const r = await readIncrementalJsonl(state.filePath, state.cursor)
       if (r.reset) {
@@ -1011,7 +1168,7 @@ export class TerminalCliSyncManager {
         if (latest !== undefined) state.lastSeq = latest
       }
       if (sid !== state.persistedSid || latest !== state.persistedSeq) {
-        const patch = buildCliRemoteSessionPatch(current?.config, state.cliId, sid, latest)
+        const patch = buildCliRemoteSessionPatch(current?.config, state.provider === 'agy' ? 'agy' : state.cliId, sid, latest)
         if (patch) {
           await this.sink.patchConfig(state.agentId, patch, state.ctx)
           state.persistedSid = sid
@@ -1023,6 +1180,10 @@ export class TerminalCliSyncManager {
   }
 
   private parseLine(state: SyncState, line: string): CliSyncSessionEventInput[] {
+    if (state.provider === 'agy') {
+      if (state.remoteSessionId) state.parse.sessionId = state.remoteSessionId
+      return parseAgyTranscriptLine(line, state.parse)
+    }
     return state.provider === 'codex' ? parseCodexTranscriptLine(line, state.parse) : parseClaudeTranscriptLine(line, state.parse)
   }
 

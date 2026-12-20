@@ -1,7 +1,8 @@
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/web-client/app-events'
+import { getTerminalTakeoversSnapshot, subscribeTerminalTakeovers } from '@biu/web-client/terminal-takeover'
 import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import './composer.css'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type FormEvent } from 'react'
 import { ArrowUpIcon, ChevronDownIcon, FlagIcon, PauseIcon, PencilSquareIcon, PlayIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { EditorContent, useEditor } from '@tiptap/react'
@@ -173,6 +174,12 @@ const ChatComposerCore = memo(function ChatComposerCore({
   const [configOpen, setConfigOpen] = useState(false)
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([])
   const { pending, inbox, agentId, goal } = target
+  const terminalTakeovers = useSyncExternalStore(
+    subscribeTerminalTakeovers,
+    getTerminalTakeoversSnapshot,
+    getTerminalTakeoversSnapshot,
+  )
+  const terminalTakeover = agentId ? terminalTakeovers.get(agentId) ?? null : null
   const { refs: pickRefs } = usePickState(pick)
   const navigate = useNavigate()
   const location = useLocation()
@@ -509,6 +516,8 @@ const ChatComposerCore = memo(function ChatComposerCore({
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault()
+    // 外部 CLI 终端接管期间硬拦截：禁止 Web 向同一 CLI 会话并发写入
+    if (terminalTakeover) return
     if (slash?.open && filtered.length) {
       const item = filtered[activeIndex] ?? filtered[0]
       if (item) pickTool(item.name)
@@ -630,6 +639,40 @@ const ChatComposerCore = memo(function ChatComposerCore({
         </div>
       ) : null}
 
+      {terminalTakeover ? (
+        <div className="composer-takeover" role="status" data-testid="composer-takeover" data-cli-id={terminalTakeover.cliId}>
+          <span className="composer-takeover-dot" aria-hidden />
+          <div className="composer-takeover-text">
+            <div className="composer-takeover-title" title={terminalTakeover.title || undefined}>
+              {t('composer.takeoverTitle', { cli: terminalTakeover.cliLabel })}
+            </div>
+            <div className="composer-takeover-hint">{t('composer.takeoverHint')}</div>
+          </div>
+          <div className="composer-takeover-actions">
+            <button
+              type="button"
+              className="composer-takeover-btn"
+              data-testid="composer-takeover-focus"
+              onClick={() => emitAppEvent('biu:focus-terminal-tab', { paneId: terminalTakeover.paneId })}
+            >
+              {t('composer.takeoverFocus')}
+            </button>
+            <button
+              type="button"
+              className="composer-takeover-btn is-primary"
+              data-testid="composer-takeover-release"
+              onClick={() =>
+                emitAppEvent('biu:release-terminal-takeover', {
+                  agentId: terminalTakeover.agentId,
+                  paneId: terminalTakeover.paneId,
+                })
+              }
+            >
+              {t('composer.takeoverRelease')}
+            </button>
+          </div>
+        </div>
+      ) : (
       <form
         ref={formRef}
         className={`composer-pill${expanded ? ' is-expanded' : ''}${pickRefs.length || picked.length || pendingImages.length ? ' has-chips' : ''}`}
@@ -768,6 +811,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
           </div>
         </div>
       </form>
+      )}
       <ModelConfigDialog open={configOpen} onClose={() => setConfigOpen(false)} />
     </div>
   )

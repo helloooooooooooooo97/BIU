@@ -667,6 +667,7 @@ export class TerminalPtyPool {
       cwd: session.cwd,
       shell: session.shell,
       cliId: session.cliId,
+      ...(session.agentId ? { agentId: session.agentId } : {}),
       pid: session.pty.pid,
       cols: session.cols,
       rows: session.rows,

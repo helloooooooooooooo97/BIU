@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useT } from '@biu/public-i18n/react'
 import { onAppEvent } from '@biu/web-client/app-events'
+import { clearTerminalTakeoverByPane } from '@biu/web-client/terminal-takeover'
 import { extractTerminalSessionId, type TerminalSessionSummary } from '../shared/index.ts'
 import './locales/index.ts'
 import './terminal.css'
@@ -10,6 +11,8 @@ import {
   consumeTerminalPendingCommand,
   getTerminalPaneMeta,
   getTerminalPanesSnapshot,
+  isExternalCliTakeover,
+  publishTerminalTakeoverForPane,
   renameTerminalSessionRemote,
   reportTerminalCaption,
   subscribeTerminalPanes,
@@ -31,6 +34,7 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
   const titleLocked = Boolean(meta?.titleLocked)
   const cliId = meta?.cliId
   const cwd = meta?.cwd
+  const takeoverAgentId = meta?.agentId
 
   const [connState, setConnState] = useState<TerminalConnectionState>('connecting')
   const [exitCode, setExitCode] = useState<number | undefined>(undefined)
@@ -39,6 +43,15 @@ export function TerminalWorkbenchPane({ paneId = 'terminal', active = true }: Te
   useEffect(() => {
     reportTerminalCaption(paneId, title, cliId, connState, cwd)
   }, [paneId, title, cliId, connState, cwd])
+
+  useEffect(() => {
+    if (!isExternalCliTakeover(takeoverAgentId, cliId)) return
+    if (connState === 'exited' || connState === 'error') {
+      clearTerminalTakeoverByPane(paneId)
+      return
+    }
+    publishTerminalTakeoverForPane(paneId)
+  }, [paneId, takeoverAgentId, cliId, title, connState])
 
   const handleRename = useCallback(
     (nextTitle: string) => {

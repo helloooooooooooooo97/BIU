@@ -11,6 +11,9 @@ import {
   encodeClaudeProjectDir,
   parseClaudeTranscriptLine,
   parseCodexTranscriptLine,
+  parseAgyTranscriptLine,
+  cleanAgyUserText,
+  normalizeSyncCliId,
   parseGeminiTranscript,
   readIncrementalJsonl,
   type CliSyncSessionEventInput,
@@ -430,6 +433,114 @@ describe('TerminalCliSyncManager', () => {
     mgr.registerTerminal({ terminalSessionId: 'tz', agentId: 'agz', cliId: 'unknown-cli', cwd })
     assert.equal((await mgr.syncTerminal('tz')).ok, false)
     assert.equal((await mgr.ingestHook({ agentId: 'x', cliId: 'nope' })).ok, false)
+    mgr.disposeAll()
+  })
+})
+
+describe('agy (Antigravity CLI)', () => {
+  const SID = '11111111-2222-3333-4444-555555555555'
+  const SID2 = '66666666-7777-8888-9999-000000000000'
+  const brain = (sub = 'antigravity-cli') => join(root, '.gemini', sub, 'brain')
+  function agyFile(sid: string, sub = 'antigravity-cli') {
+    const dir = join(brain(sub), sid, '.system_generated', 'logs')
+    mkdirSync(dir, { recursive: true })
+    return join(dir, 'transcript.jsonl')
+  }
+  const userEntry = (step: number, text: string) =>
+    j({ step_index: step, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>` })
+  const plannerEntry = (step: number, content: string, tool_calls?: unknown[]) =>
+    j({ step_index: step, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content, ...(tool_calls ? { tool_calls } : {}) })
+  const genericEntry = (step: number, content: string, exit_code?: number) =>
+    j({ step_index: step, source: 'MODEL', type: 'GENERIC', status: 'DONE', content, ...(exit_code !== undefined ? { exit_code } : {}) })
+
+  test('normalizeSyncCliId maps agy aliases', () => {
+    for (const id of ['agy', 'antigravity', 'antigravity-cli', ' AGY ']) assert.equal(normalizeSyncCliId(id), 'agy')
+    assert.equal(normalizeSyncCliId('claude-code'), 'claude')
+    assert.equal(normalizeSyncCliId('nope'), undefined)
+    const patch = buildCliRemoteSessionPatch({}, 'agy', 'sid', 4)!
+    assert.deepEqual(findAcpRemoteSessionForCli({ ...patch }, 'agy'), { sessionId: 'sid', syncedEventSeq: 4 })
+  })
+
+  test('cleanAgyUserText strips BIU wrapper and live-context trailer', () => {
+    assert.equal(cleanAgyUserText('<USER_REQUEST>\nhello\n</USER_REQUEST>\n<ADDITIONAL_METADATA>m</ADDITIONAL_METADATA>'), 'hello')
+    assert.equal(cleanAgyUserText('plain text'), 'plain text')
+    assert.equal(
+      cleanAgyUserText('<USER_REQUEST>\n[BIU Workbench] ctx a\nctx b\n\n帮我改 bug\n\n当前界面（发送时的动态画面）\nfoo\n</USER_REQUEST>'),
+      '帮我改 bug',
+    )
+    assert.equal(cleanAgyUserText('real\n\nCurrent UI snapshot\nbar'), 'real')
+  })
+
+  test('parser: user / planner tool calls / tool results / turn end', () => {
+    const ctx = createParseContext(20)
+    ctx.sessionId = 'S'
+    assert.deepEqual(parseAgyTranscriptLine(userEntry(0, 'hi'), ctx), [{ type: 'user/message', text: 'hi', externalId: 'agy:S:0:user' }])
+    const planner = parseAgyTranscriptLine(plannerEntry(4, 'searching', [{ name: 'search_web', args: { query: 'q' } }, { name: 'view' }]), ctx)
+    assert.deepEqual(planner, [
+      { type: 'tool/call', id: 'agy-4-0', name: 'search_web', arguments: '{"query":"q"}', externalId: 'agy:S:4:tc:0' },
+      { type: 'tool/call', id: 'agy-4-1', name: 'view', arguments: '{}', externalId: 'agy:S:4:tc:1' },
+      { type: 'assistant/message', text: 'searching', externalId: 'agy:S:4:assistant' },
+    ])
+    const r1 = parseAgyTranscriptLine(genericEntry(5, 'Created At: a\nCompleted At: b\n' + 'x'.repeat(50), 0), ctx)
+    assert.equal(r1.length, 1)
+    assert.equal(r1[0]!.id, 'agy-4-0')
+    assert.equal(r1[0]!.name, 'search_web')
+    assert.equal(r1[0]!.ok, true)
+    assert.equal(r1[0]!.detail, 'x'.repeat(20) + '… (truncated)')
+    const r2 = parseAgyTranscriptLine(genericEntry(6, 'Created At: a\nboom', 1), ctx)
+    assert.equal(r2[0]!.id, 'agy-4-1')
+    assert.equal(r2[0]!.ok, false)
+    assert.equal(r2[0]!.detail, 'boom')
+    const orphan = parseAgyTranscriptLine(genericEntry(7, 'z'), ctx)
+    assert.equal(orphan[0]!.id, 'agy-res-7')
+    assert.equal(orphan[0]!.name, 'tool')
+    assert.deepEqual(parseAgyTranscriptLine(plannerEntry(8, 'done'), ctx).map((e) => e.type), ['assistant/message', 'turn/end'])
+    assert.equal(parseAgyTranscriptLine(plannerEntry(8, 'done'), ctx)[1]!.reason, 'complete')
+    assert.deepEqual(parseAgyTranscriptLine(j({ step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: 'x' }), ctx), [])
+  })
+
+  test('fresh session: auto-discovers a new brain dir, ignores baseline/tempmediaStorage, tails from 0, patches acpRemoteSessions', async () => {
+    const cwd = join(root, 'agyproj')
+    mkdirSync(cwd)
+    const old = agyFile(SID2)
+    writeFileSync(old, userEntry(0, 'old session'))
+    mkdirSync(join(brain(), 'tempmediaStorage'), { recursive: true })
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({ terminalSessionId: 'ta', agentId: 'aga', cliId: 'agy', cwd })
+    assert.equal((await mgr.syncTerminal('ta')).syncedCount, 0)
+
+    const file = agyFile(SID)
+    writeFileSync(file, userEntry(0, 'hello') + plannerEntry(1, '', [{ name: 'run', args: { c: 1 } }]))
+    const r1 = await mgr.syncTerminal('ta')
+    assert.equal(r1.remoteSessionId, SID)
+    assert.deepEqual(sink.types(), ['user/message', 'tool/call'])
+    appendFileSync(file, genericEntry(2, 'Created At: t\nok', 0) + plannerEntry(3, 'all done'))
+    await mgr.syncTerminal('ta')
+    assert.deepEqual(sink.types(), ['user/message', 'tool/call', 'tool/result', 'assistant/message', 'turn/end'])
+    assert.equal(sink.events[2]!.id, 'agy-1-0')
+    const last = sink.patches.at(-1)!
+    assert.deepEqual(last.acpRemoteSessions, { 'agy acp': { sessionId: SID, syncedEventSeq: 5 } })
+    assert.equal((await mgr.syncTerminal('ta')).syncedCount, 0)
+    mgr.disposeAll()
+  })
+
+  test('resume: seeds offset + prescan (fallback path), only new turns appended', async () => {
+    const cwd = join(root, 'agyproj2')
+    mkdirSync(cwd)
+    const file = agyFile(SID, 'antigravity')
+    writeFileSync(file, userEntry(0, 'old q') + plannerEntry(1, 'old a'))
+    const sink = new MemorySink()
+    const mgr = new TerminalCliSyncManager(sink, { homeDir: root, pollIntervalMs: 60_000 })
+    mgr.registerTerminal({ terminalSessionId: 'tb', agentId: 'agb', cliId: 'antigravity', cwd, initialRemoteSessionId: SID })
+    assert.equal((await mgr.syncTerminal('tb')).syncedCount, 0)
+    assert.equal(sink.events.length, 0)
+    appendFileSync(file, userEntry(2, 'new q') + plannerEntry(3, 'new a'))
+    const res = await mgr.syncTerminal('tb')
+    assert.equal(res.syncedCount, 3)
+    assert.deepEqual(sink.types(), ['user/message', 'assistant/message', 'turn/end'])
+    assert.equal(sink.events[0]!.text, 'new q')
+    assert.deepEqual(findAcpRemoteSessionForCli(sink.config, 'agy'), { sessionId: SID, syncedEventSeq: 3 })
     mgr.disposeAll()
   })
 })
