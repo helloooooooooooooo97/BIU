@@ -2064,4 +2064,141 @@ describe('external CLI sidecar transcript sync wiring', () => {
       }
     })
   })
+
+  describe('Host 1:1 external CLI binding & message bridge', () => {
+    test('enforces single live external CLI PTY per agentId across arbitrary session ids and replaces conflicting engines', async () => {
+      const { manager } = createStubManager()
+      const host = createSyncHost({ manager })
+
+      // 1. First POST spawns `agy` for agent-uniq under custom id `custom-1`
+      const first = await host.call('POST /api/terminal/sessions', {
+        body: { id: 'custom-1', cliId: 'agy', agentId: 'agent-uniq', initialCommand: 'agy' },
+      })
+      assert.equal(first.statusCode, 200)
+      assert.equal((first.responseBody as { session: { id: string } }).session.id, 'custom-1')
+
+      // 2. Second POST with a DIFFERENT id (`custom-2`) for SAME (agent-uniq, agy) reuses `custom-1` without spawning a second PTY
+      const second = await host.call('POST /api/terminal/sessions', {
+        body: { id: 'custom-2', cliId: 'agy', agentId: 'agent-uniq', initialCommand: 'agy' },
+      })
+      assert.equal(second.statusCode, 200)
+      assert.equal((second.responseBody as { session: { id: string } }).session.id, 'custom-1')
+      const listedAfterReuse = await host.call('GET /api/terminal/sessions')
+      assert.equal((listedAfterReuse.responseBody as { sessions: unknown[] }).sessions.length, 1)
+
+      // 3. POST with a DIFFERENT external CLI (`claude-code`) for agent-uniq destroys `custom-1` and keeps only 1 live PTY
+      const switched = await host.call('POST /api/terminal/sessions', {
+        body: { id: 'agent-agent-uniq', cliId: 'claude-code', agentId: 'agent-uniq', initialCommand: 'claude' },
+      })
+      assert.equal(switched.statusCode, 200)
+      assert.equal((switched.responseBody as { session: { id: string; cliId: string } }).session.id, 'agent-agent-uniq')
+      const listedAfterSwitch = await host.call('GET /api/terminal/sessions')
+      const sessionsAfterSwitch = (listedAfterSwitch.responseBody as { sessions: Array<{ id: string; cliId: string }> }).sessions
+      assert.equal(sessionsAfterSwitch.length, 1)
+      assert.equal(sessionsAfterSwitch[0]!.id, 'agent-agent-uniq')
+      assert.equal(sessionsAfterSwitch[0]!.cliId, 'claude-code')
+
+      host.dispose()
+    })
+
+    test('registers ExternalCliAgentBridge on agents service and delivers messages via PTY bracketed paste + synced turn/end', async () => {
+      const routes = new Map<string, (rc: { params: Record<string, string>; req: { headers: Record<string, string> }; json: <T>() => Promise<T>; send: (code: number, body: unknown) => void }) => unknown>()
+      const listeners = new Map<string, Set<(payload: unknown) => void>>()
+      const cleanups: Array<() => void> = []
+      const writtenByPty: string[] = []
+      let registeredBridge: {
+        isTakenOver(id: string): boolean
+        deliver(input: { agentId: string; text: string; wait: boolean }): Promise<{ text: string; steps: unknown[] }>
+      } | null = null
+      const setBridge = (b: typeof registeredBridge) => {
+        registeredBridge = b
+      }
+
+      const fakeCtx = {
+        http: {
+          route: (method: string, path: string, handler: never) => {
+            routes.set(`${method} ${path}`, handler)
+          },
+          ws: () => {},
+        },
+        effect: (fn: () => (() => void) | void) => {
+          const dispose = fn()
+          if (typeof dispose === 'function') cleanups.push(dispose)
+        },
+        on: (event: string, fn: (payload: unknown) => void) => {
+          let set = listeners.get(event)
+          if (!set) {
+            set = new Set()
+            listeners.set(event, set)
+          }
+          set.add(fn)
+          return () => set!.delete(fn)
+        },
+        emit: (event: string, payload: unknown) => {
+          for (const fn of listeners.get(event) ?? []) fn(payload)
+        },
+        get: (name: string) => {
+          if (name === 'agents') {
+            return {
+              registerExternalCliBridge: (bridge: typeof registeredBridge) => {
+                setBridge(bridge)
+                return () => {
+                  if (registeredBridge === bridge) setBridge(null)
+                }
+              },
+            }
+          }
+          return undefined
+        },
+      }
+
+      apply(fakeCtx as unknown as Context, {
+        allowDesktopOverride: () => true,
+        spawnFn: (_file, _args, opts) => {
+          const pty = new MockPty(9100, opts.cols ?? 80, opts.rows ?? 24)
+          const origWrite = pty.write.bind(pty)
+          pty.write = (data: string) => {
+            writtenByPty.push(data)
+            origWrite(data)
+          }
+          return pty
+        },
+        initialCommandDelayMs: 0,
+        cliBridgeOptions: { submitDelayMs: 0, userInputBackoffMs: 0 },
+      })
+
+      const bridge = registeredBridge as {
+        isTakenOver(id: string): boolean
+        deliver(input: { agentId: string; text: string; wait: boolean }): Promise<{ text: string; steps: unknown[] }>
+      } | null
+      assert.ok(bridge, 'core-terminal must register ExternalCliAgentBridge on agents')
+
+      const postHandler = routes.get('POST /api/terminal/sessions')!
+      let statusCode = 0
+      await postHandler({
+        params: {},
+        req: { headers: {} },
+        json: async () => ({ id: 'agent-ag-bridge', cliId: 'agy', agentId: 'ag-bridge', initialCommand: 'agy' }) as never,
+        send: (code: number) => {
+          statusCode = code
+        },
+      })
+      assert.equal(statusCode, 200)
+      assert.equal(bridge.isTakenOver('ag-bridge'), true)
+
+      const pendingTurn = bridge.deliver({ agentId: 'ag-bridge', text: '你好 CLI', wait: true })
+      await new Promise((r) => setTimeout(r, 10))
+      assert.ok(writtenByPty.some((chunk) => chunk.includes('\x1b[200~你好 CLI\x1b[201~')))
+      assert.ok(writtenByPty.includes('\r'))
+
+      fakeCtx.emit('agent/event', { agentId: 'ag-bridge', event: { type: 'turn/start' } })
+      fakeCtx.emit('agent/event', { agentId: 'ag-bridge', event: { type: 'assistant/message', text: 'CLI 收到回复' } })
+      fakeCtx.emit('agent/event', { agentId: 'ag-bridge', event: { type: 'turn/end' } })
+
+      const turn = await pendingTurn
+      assert.equal(turn.text, 'CLI 收到回复')
+
+      for (const fn of cleanups) fn()
+    })
+  })
 })

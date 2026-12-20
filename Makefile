@@ -38,9 +38,10 @@ deploy: restart
 test:
 	npm test
 
-# Vite 生产构建。全仓 tsc 仍有历史债，不挡这条。
+# Vite 生产构建 + BIU CLI 打包。全仓 tsc 仍有历史债，不挡这条。
 build: node_modules/.package-lock.json
 	npm run build
+	npm run build:cli
 
 # 打包后同时跑云端和本机：先停，再 vite build。无 Vite，两边都直接提供 dist。
 # 3141 云端（.cloud-data），3151 本机（.local-data）。

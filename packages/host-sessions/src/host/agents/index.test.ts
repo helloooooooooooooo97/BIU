@@ -656,3 +656,62 @@ test('agent.send preserves persisted vision artifact image URLs on user/message 
     await ctx.fiber.dispose()
   }
 })
+
+test('AgentsService routes send/inject/steer/flush to ExternalCliAgentBridge when agent is taken over by external CLI', async () => {
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+  await ctx.plugin(tools)
+  await ctx.plugin(systemPrompt)
+  await ctx.plugin(llm)
+  await ctx.plugin(agentLoop)
+  await ctx.plugin(agents)
+  ctx.agents.configure({ provider: 'deepseek', apiKey: '', model: 'x' })
+
+  const delivered: Array<{ agentId: string; text: string; wait: boolean }> = []
+  let takenOverId = ''
+  const unregister = ctx.agents.registerExternalCliBridge({
+    isTakenOver: (agentId) => agentId === takenOverId,
+    deliver: async (input) => {
+      delivered.push({ agentId: input.agentId, text: input.text, wait: input.wait })
+      return { text: `cli-echo:${input.text}`, steps: [] }
+    },
+  })
+
+  try {
+    const agent = await ctx.agents.create()
+    takenOverId = agent.agentId
+    assert.equal(ctx.agents.isExternallyTakenOver(agent.agentId), true)
+
+    // send() routes to CLI bridge and never runs native/ACP agentLoop
+    const res = await agent.send('你好外部 CLI')
+    assert.equal(res.text, 'cli-echo:你好外部 CLI')
+    assert.equal(delivered.length, 1)
+    assert.deepEqual(delivered[0], { agentId: agent.agentId, text: '你好外部 CLI', wait: true })
+
+    // inject() / steer() / flush() also route into the CLI bridge
+    agent.inject('后台补充')
+    agent.steer?.('紧急提醒')
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(delivered.length, 3)
+    assert.deepEqual(delivered[1], { agentId: agent.agentId, text: '后台补充', wait: false })
+    assert.deepEqual(delivered[2], { agentId: agent.agentId, text: '紧急提醒', wait: false })
+
+    const flushRes = await agent.flush()
+    assert.equal(flushRes.flushed, false)
+    assert.equal(delivered.length, 3)
+
+    // No native/ACP turn events were written while CLI bridge owned the agent
+    const rec = await ctx.sessions.require(agent.agentId)
+    assert.equal(rec.events.filter((ev) => ev.type === 'user/message').length, 0)
+
+    // Once takeover ends, send() resumes native execution normally
+    unregister()
+    assert.equal(ctx.agents.isExternallyTakenOver(agent.agentId), false)
+    const nativeTurn = await agent.send('回到原生')
+    assert.match(nativeTurn.text, /本地回声：回到原生/)
+  } finally {
+    unregister()
+    await ctx.fiber.dispose()
+  }
+})

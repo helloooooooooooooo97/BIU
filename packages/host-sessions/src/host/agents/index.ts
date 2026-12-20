@@ -34,6 +34,19 @@ export type InboxRow = {
   text: string
 }
 
+export interface ExternalCliTurnDelivery {
+  agentId: string
+  text: string
+  wait: boolean
+  sender?: AgentSendOptions['sender']
+  images?: AgentSendOptions['images']
+}
+
+export interface ExternalCliAgentBridge {
+  isTakenOver(agentId: string): boolean
+  deliver(input: ExternalCliTurnDelivery): Promise<AgentTurn>
+}
+
 interface TurnWaiter {
   resolve: (turn: AgentTurn) => void
   reject: (error: unknown) => void
@@ -97,6 +110,7 @@ function nextInboxId() {
 export class AgentsService extends Service {
   private lives = new Map<string, LiveAgent>()
   private creating = new Map<string, Promise<AgentHandle>>()
+  private readonly externalCliBridges = new Set<ExternalCliAgentBridge>()
   private llm: LlmConfig = { provider: 'deepseek', apiKey: '', model: 'deepseek-chat' }
 
   constructor(ctx: Context) {
@@ -224,6 +238,28 @@ export class AgentsService extends Service {
 
   configure(llm: LlmConfig) {
     this.llm = llm
+  }
+
+  registerExternalCliBridge(bridge: ExternalCliAgentBridge): () => void {
+    this.externalCliBridges.add(bridge)
+    return () => {
+      this.externalCliBridges.delete(bridge)
+    }
+  }
+
+  private findExternalCliBridge(agentId: string): ExternalCliAgentBridge | undefined {
+    for (const bridge of this.externalCliBridges) {
+      try {
+        if (bridge.isTakenOver(agentId)) return bridge
+      } catch {
+        /* isolate external CLI bridge errors */
+      }
+    }
+    return undefined
+  }
+
+  isExternallyTakenOver(agentId: string): boolean {
+    return Boolean(this.findExternalCliBridge(agentId))
   }
 
   private resolveLlm(agentId: string): LlmConfig {
@@ -752,6 +788,16 @@ export class AgentsService extends Service {
         const clientRoute = traceOpts?.clientRoute || callerTrace?.clientRoute || undefined
         const extraTools = sanitizeExtraTools(opts?.extraTools)
         const wait = opts?.wait !== false
+        const cliBridge = this.findExternalCliBridge(id)
+        if (cliBridge) {
+          return await cliBridge.deliver({
+            agentId: id,
+            text: trimmed || '（图片）',
+            wait,
+            ...(opts?.sender ? { sender: opts.sender } : {}),
+            ...(images ? { images } : {}),
+          })
+        }
         const activeCallChain = currentAgentCallChain()
         const resolvedLocale =
           normalizePromptLocale(opts?.locale) ??
@@ -798,10 +844,42 @@ export class AgentsService extends Service {
         return turnPromise ?? { text: '', steps: [] }
       },
       inject: (text: string, opts?: AgentSendOptions) => {
+        const cliBridge = this.findExternalCliBridge(id)
+        if (cliBridge) {
+          const trimmed = text.trim()
+          const images = sanitizeImages(opts?.images)
+          if (!trimmed && !images?.length) return
+          void cliBridge
+            .deliver({
+              agentId: id,
+              text: trimmed || '（图片）',
+              wait: false,
+              ...(opts?.sender ? { sender: opts.sender } : {}),
+              ...(images ? { images } : {}),
+            })
+            .catch(() => undefined)
+          return
+        }
         queueSideInput('inject', text, opts)
       },
       steer: (text: string, opts?: AgentSendOptions) => {
         if (live.disposed) return
+        const cliBridge = this.findExternalCliBridge(id)
+        if (cliBridge) {
+          const trimmed = text.trim()
+          const images = sanitizeImages(opts?.images)
+          if (!trimmed && !images?.length) return
+          void cliBridge
+            .deliver({
+              agentId: id,
+              text: trimmed || '（图片）',
+              wait: false,
+              ...(opts?.sender ? { sender: opts.sender } : {}),
+              ...(images ? { images } : {}),
+            })
+            .catch(() => undefined)
+          return
+        }
         // 空闲（或刚好收尾）时没有步间可插：退化成普通 send，不让 steer 搁浅。
         if (!live.running) {
           void handle.send(text, { ...opts, wait: false }).catch(() => undefined)
@@ -819,6 +897,29 @@ export class AgentsService extends Service {
       flush: async (opts?: { wait?: boolean }) => {
         const wait = opts?.wait !== false
         if (live.disposed || live.inbox.length === 0) return { flushed: false }
+        const cliBridge = this.findExternalCliBridge(id)
+        if (cliBridge) {
+          const drained = live.inbox.splice(0, live.inbox.length)
+          this.emitInbox(id)
+          let lastResult: AgentTurn = { text: '', steps: [] }
+          for (const item of drained) {
+            try {
+              const turn = await cliBridge.deliver({
+                agentId: id,
+                text: item.text,
+                wait: wait || Boolean(item.waiter),
+                ...(item.sender ? { sender: item.sender } : {}),
+                ...(item.images ? { images: item.images } : {}),
+              })
+              lastResult = turn
+              item.waiter?.resolve(turn)
+            } catch (error) {
+              item.waiter?.reject(error)
+            }
+          }
+          void lastResult
+          return { flushed: drained.length > 0 }
+        }
         // claim 需要 wake；只剩 inject / steer 时把最早一条升级为 wake，空回车才不会无声无息。
         if (!live.inbox.some((item) => item.kind === 'wake')) {
           live.inbox[0]!.kind = 'wake'

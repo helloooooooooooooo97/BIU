@@ -208,6 +208,8 @@ export interface TranscriptParseContext {
   countedUsageMessageIds?: Set<string>
   /** agy：已发出 tool/call、尚未配对 tool/result 的队列（按出现顺序配对）。 */
   agyPendingTools?: Array<{ id: string; name: string }>
+  /** agy：每个 step_index 在当前文件里出现的次数（处理重复 step_index 避免 externalId 碰撞）。 */
+  agyStepOccurrence?: Map<number, number>
   /** 正在抑制内部 `[BIU Handoff]` 跨引擎握手回合（避免污染 Web 时间线，仍保留 remoteSessionId 落盘）。 */
   suppressHandoffTurn?: boolean
   /** Gemini：已抑制的握手回复 message.id，防止尾部重扫时被重新放出。 */
@@ -306,10 +308,16 @@ export function encodeClaudeProjectDir(cwd: string): string {
 }
 
 const CLAUDE_NOISE_PREFIXES = ['<command-name>', '<command-message>', '<local-command-', '<system-reminder>', 'Caveat: The messages below']
+const CLAUDE_INTERRUPT_RE = /^\[Request interrupted by user\b/i
+const CLAUDE_TERMINAL_STOP_REASONS = new Set(['end_turn', 'stop_sequence', 'max_tokens', 'refusal'])
 
 function isClaudeNoiseText(text: string): boolean {
   const t = text.trimStart()
   return CLAUDE_NOISE_PREFIXES.some((p) => t.startsWith(p))
+}
+
+function isClaudeInterruptText(text: string): boolean {
+  return CLAUDE_INTERRUPT_RE.test(text.trim())
 }
 
 function toolResultDetail(content: unknown, max: number): string {
@@ -363,6 +371,10 @@ export function parseClaudeTranscriptLine(line: unknown, ctx?: TranscriptParseCo
   if (type === 'user') {
     if (rec.isMeta === true) return out
     if (typeof content === 'string') {
+      if (isClaudeInterruptText(content)) {
+        out.push({ type: 'turn/end', reason: 'interrupted', externalId: `claude:interrupt:${uuid}:0` })
+        return out
+      }
       if (content.trim() && !isClaudeNoiseText(content)) out.push({ type: 'user/message', text: content, externalId: `claude:${uuid}:0` })
       return out
     }
@@ -372,7 +384,11 @@ export function parseClaudeTranscriptLine(line: unknown, ctx?: TranscriptParseCo
       if (!block) return
       if (block.type === 'text') {
         const t = asString(block.text)
-        if (t && t.trim() && !isClaudeNoiseText(t)) out.push({ type: 'user/message', text: t, externalId: `claude:${uuid}:${i}` })
+        if (t && isClaudeInterruptText(t)) {
+          out.push({ type: 'turn/end', reason: 'interrupted', externalId: `claude:interrupt:${uuid}:${i}` })
+        } else if (t && t.trim() && !isClaudeNoiseText(t)) {
+          out.push({ type: 'user/message', text: t, externalId: `claude:${uuid}:${i}` })
+        }
       } else if (block.type === 'tool_result') {
         const id = asString(block.tool_use_id) ?? `${uuid}:${i}`
         out.push({
@@ -457,8 +473,11 @@ export function parseClaudeTranscriptLine(line: unknown, ctx?: TranscriptParseCo
   const stopReason = asString(message?.stop_reason)
   if (hasText && !hasToolUse && stopReason !== 'tool_use') {
     const externalId = `claude:turnend:${uuid}`
-    if (!stateful || stopReason === 'end_turn') out.push({ type: 'turn/end', reason: 'end_turn', externalId })
-    else c.pendingTurnEnd = { externalId, ...(messageId ? { messageId } : {}) }
+    if (!stateful || (stopReason && CLAUDE_TERMINAL_STOP_REASONS.has(stopReason))) {
+      out.push({ type: 'turn/end', reason: 'end_turn', externalId })
+    } else {
+      c.pendingTurnEnd = { externalId, ...(messageId ? { messageId } : {}) }
+    }
   }
   return out
 }
@@ -613,6 +632,15 @@ export function parseCodexTranscriptLine(line: unknown, ctx?: TranscriptParseCon
       }
       const turnId = asString(payload.turn_id) ?? ts
       out.push({ type: 'turn/end', reason: 'end_turn', externalId: `codex:turnend:${turnId}` })
+    } else if (evType === 'turn_aborted') {
+      if (c.suppressHandoffTurn) {
+        c.suppressHandoffTurn = false
+        c.codexPendingUsage = undefined
+        return out
+      }
+      const turnId = asString(payload.turn_id) ?? ts
+      const reason = asString(payload.reason)?.trim() || 'interrupted'
+      out.push({ type: 'turn/end', reason, externalId: `codex:turnabort:${turnId}` })
     }
   }
   return out
@@ -759,6 +787,8 @@ export function cleanAgyUserText(raw: string): string {
 }
 
 const AGY_IN_FLIGHT_STATUSES = new Set(['RUNNING', 'PENDING', 'GENERATING', 'IN_PROGRESS', 'STARTED'])
+const AGY_CANCELLED_STATUSES = new Set(['CANCELED', 'CANCELLED', 'ABORTED', 'INTERRUPTED'])
+const AGY_ERROR_STATUSES = new Set(['ERROR', 'FAILED'])
 
 /** 解析一行 Antigravity CLI（agy）`.system_generated/logs/transcript.jsonl`。sessionId 取自 ctx.sessionId。 */
 export function parseAgyTranscriptLine(line: unknown, ctx?: TranscriptParseContext): CliSyncSessionEventInput[] {
@@ -768,14 +798,27 @@ export function parseAgyTranscriptLine(line: unknown, ctx?: TranscriptParseConte
   if (!rec) return out
   const type = asString(rec.type)
   const source = asString(rec.source)
-  if (type === 'SYSTEM_MESSAGE' || source === 'SYSTEM') return out
   const status = asString(rec.status)
-  if (status && AGY_IN_FLIGHT_STATUSES.has(status.toUpperCase())) return out
+  const upperStatus = status?.toUpperCase()
+  if (upperStatus && AGY_IN_FLIGHT_STATUSES.has(upperStatus)) return out
   const stepRaw = rec.step_index
   const step = typeof stepRaw === 'number' ? stepRaw : Number(stepRaw)
   if (!Number.isFinite(step)) return out
   const sid = c.sessionId ?? 'unknown'
-  const prefix = `agy:${sid}:${step}`
+  const occMap = (c.agyStepOccurrence ??= new Map<number, number>())
+  const occ = (occMap.get(step) ?? 0) + 1
+  occMap.set(step, occ)
+  const prefix = occ > 1 ? `agy:${sid}:${step}:dup${occ}` : `agy:${sid}:${step}`
+
+  if (type === 'ERROR_MESSAGE') {
+    if (c.suppressHandoffTurn) {
+      c.suppressHandoffTurn = false
+      return out
+    }
+    out.push({ type: 'turn/end', reason: 'error', externalId: `${prefix}:err-end` })
+    return out
+  }
+  if (type === 'SYSTEM_MESSAGE' || source === 'SYSTEM') return out
   const content = asString(rec.content)
   const pending = (c.agyPendingTools ??= [])
 
@@ -795,13 +838,31 @@ export function parseAgyTranscriptLine(line: unknown, ctx?: TranscriptParseConte
 
   if (type === 'PLANNER_RESPONSE') {
     const calls = Array.isArray(rec.tool_calls) ? (rec.tool_calls as unknown[]) : []
+    const isCancelled = Boolean(upperStatus && AGY_CANCELLED_STATUSES.has(upperStatus))
+    const isError = Boolean(upperStatus && AGY_ERROR_STATUSES.has(upperStatus))
     if (c.suppressHandoffTurn) {
-      if (calls.length === 0 && content && content.trim()) c.suppressHandoffTurn = false
+      if (isCancelled || isError || (calls.length === 0 && content && content.trim())) {
+        c.suppressHandoffTurn = false
+      }
       return out
     }
     const thinking = asString(rec.thinking)?.trim()
     if (thinking) {
       out.push({ type: 'assistant/chunk', channel: 'reasoning', text: thinking, externalId: `${prefix}:think` })
+    }
+    if (isCancelled) {
+      if (content && content.trim()) {
+        out.push({ type: 'assistant/message', text: content, externalId: `${prefix}:assistant` })
+      }
+      out.push({ type: 'turn/end', reason: 'cancelled', externalId: `${prefix}:end` })
+      return out
+    }
+    if (isError) {
+      if (content && content.trim()) {
+        out.push({ type: 'assistant/message', text: content, externalId: `${prefix}:assistant` })
+      }
+      out.push({ type: 'turn/end', reason: 'error', externalId: `${prefix}:end` })
+      return out
     }
     const rawInput = asNonNegNumber(rec.input_tokens) ?? 0
     const cacheRead = asNonNegNumber(rec.cache_read_tokens) ?? 0
@@ -824,7 +885,7 @@ export function parseAgyTranscriptLine(line: unknown, ctx?: TranscriptParseConte
     } else if (mappedCalls.length > 0 && usage) {
       out.push({ type: 'assistant/message', text: '', tool_calls: mappedCalls, usage, externalId: `${prefix}:usage` })
     }
-    if (calls.length === 0 && content && content.trim()) out.push({ type: 'turn/end', reason: 'complete', externalId: `${prefix}:end` })
+    if (calls.length === 0) out.push({ type: 'turn/end', reason: 'complete', externalId: `${prefix}:end` })
     return out
   }
 
@@ -833,11 +894,14 @@ export function parseAgyTranscriptLine(line: unknown, ctx?: TranscriptParseConte
     const body = (content ?? '').replace(AGY_META_LINE_RE, '').replace(/^\s*\n/, '')
     const next = pending.shift()
     const exit = rec.exit_code
+    const statusFailed = Boolean(
+      upperStatus && (AGY_ERROR_STATUSES.has(upperStatus) || upperStatus === 'INVALID'),
+    )
     out.push({
       type: 'tool/result',
       id: next?.id ?? `agy-res-${step}`,
       name: next?.name ?? 'tool',
-      ok: exit === undefined || exit === null || exit === 0,
+      ok: !statusFailed && (exit === undefined || exit === null || exit === 0),
       detail: capDetail(body, c.maxToolDetailChars),
       externalId: `${prefix}:tr`,
     })
@@ -1829,7 +1893,9 @@ export class TerminalCliSyncManager {
       const found = this.discoverNewFile(state)
       // 尚未追踪任何文件 ⇒ fresh session；或 --resume 种子文件至今没有任何增长而出现新文件 ⇒ CLI fork 了新会话，
       // 改追新文件（其中回放的历史靠 externalId 去重）。
-      const untouchedSeed = state.seededOffset > 0 && state.cursor.byteOffset === state.seededOffset
+      // 注意：agy 的 brain 目录全局共享且 `--resume` 永远续写原目录，禁止空闲已绑定的 agy 终端借 untouchedSeed 抢占其他终端新建的会话。
+      const untouchedSeed =
+        state.provider !== 'agy' && state.seededOffset > 0 && state.cursor.byteOffset === state.seededOffset
       if (found && (!state.filePath || untouchedSeed)) this.adoptFile(state, found)
     }
 
