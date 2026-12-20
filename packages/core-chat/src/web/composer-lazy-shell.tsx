@@ -1,9 +1,10 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import './composer.css'
 import { ArrowUpIcon, ChevronDownIcon, PlusIcon } from '@heroicons/react/16/solid'
 import { AcpCliIcon } from '@biu/biu-ui/acp-cli-icon'
 import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
-import { onAppEvents } from '@biu/web-client/app-events'
+import { emitAppEvent, onAppEvents } from '@biu/web-client/app-events'
+import { getTerminalTakeoversSnapshot, subscribeTerminalTakeovers } from '@biu/web-client/terminal-takeover'
 import type { SlotProps } from '@biu/web-slots'
 import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import { usePickState, type PickService } from '@biu/core-pick/web'
@@ -41,6 +42,12 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
     activeSession?.goal && (activeSession.goal.status === 'pursuing' || activeSession.goal.status === 'paused'),
   )
   const pickState = usePickState(pick)
+  const terminalTakeovers = useSyncExternalStore(
+    subscribeTerminalTakeovers,
+    getTerminalTakeoversSnapshot,
+    getTerminalTakeoversSnapshot,
+  )
+  const terminalTakeover = agentId ? terminalTakeovers.get(agentId) ?? null : null
 
   const [hydrated, setHydrated] = useState(
     () =>
@@ -97,7 +104,43 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
       ? resolveAcpTriggerPreview(lazyAcp)
       : (readNativeModelPreview() || 'DeepSeek Flash')
 
-  const shellFallback = (
+  const shellFallback = terminalTakeover ? (
+    <div className="composer-stack" data-biu-ignore>
+      <div
+        className="composer-pill is-takeover"
+        role="status"
+        aria-disabled="true"
+        data-testid="composer-takeover"
+        data-cli-id={terminalTakeover.cliId}
+      >
+        <div className="composer-pill-row">
+          <span className="composer-plus is-disabled" aria-hidden>
+            <AcpCliIcon preset={terminalTakeover.cliId} size={14} />
+          </span>
+          <div className="composer-editor">
+            <div className="composer-tiptap composer-takeover-placeholder" title={t('composer.takeoverHint')}>
+              {t('composer.takeoverTitle', { cli: terminalTakeover.cliLabel })}
+            </div>
+          </div>
+          <div className="composer-pill-right">
+            <button
+              type="button"
+              className="composer-takeover-action is-release"
+              data-testid="composer-takeover-release"
+              onClick={() =>
+                emitAppEvent('biu:release-terminal-takeover', {
+                  agentId: terminalTakeover.agentId,
+                  paneId: terminalTakeover.paneId,
+                })
+              }
+            >
+              {t('composer.takeoverRelease')}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  ) : (
     <div className="composer-stack" data-biu-ignore>
       <div
         className="composer-pill"

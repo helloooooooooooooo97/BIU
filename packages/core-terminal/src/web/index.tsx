@@ -133,11 +133,14 @@ async function releaseTerminalPane(paneId: string): Promise<void> {
   const sessionId = extractTerminalSessionId(paneId)
   openedTerminalPaneIds.delete(paneId)
   clearTerminalPaneRuntimeState(paneId)
-  clearTerminalTakeoverByPane(paneId)
   removeTerminalPaneMeta(paneId)
   clearTerminalCaption(paneId)
   emitAppEvent('biu:workbench-pane-closed', paneId)
-  await destroyTerminalSessionRemote(sessionId)
+  try {
+    await destroyTerminalSessionRemote(sessionId)
+  } finally {
+    clearTerminalTakeoverByPane(paneId)
+  }
 }
 
 export const name = 'core-terminal-web'
@@ -214,10 +217,15 @@ export function apply(ctx: Context) {
     const sessionId = extractTerminalSessionId(paneId)
     openedTerminalPaneIds.delete(paneId)
     clearTerminalPaneRuntimeState(paneId)
-    clearTerminalTakeoverByPane(paneId)
     removeTerminalPaneMeta(paneId)
     clearTerminalCaption(paneId)
-    void destroyTerminalSessionRemote(sessionId)
+    void (async () => {
+      try {
+        await destroyTerminalSessionRemote(sessionId)
+      } finally {
+        clearTerminalTakeoverByPane(paneId)
+      }
+    })()
   })
 
   const offFocus = onAppEvent('biu:focus-terminal-tab', (detail) => {
@@ -235,9 +243,12 @@ export function apply(ctx: Context) {
       const info = getTerminalTakeoverForAgent(agentId)
       if (info) paneIds.add(info.paneId)
     }
-    if (agentId) clearTerminalTakeoverByAgent(agentId)
-    for (const paneId of paneIds) {
-      if (!isTerminalPaneId(paneId)) continue
+    const terminalPaneIds = [...paneIds].filter(isTerminalPaneId)
+    if (terminalPaneIds.length === 0) {
+      if (agentId) clearTerminalTakeoverByAgent(agentId)
+      return
+    }
+    for (const paneId of terminalPaneIds) {
       void releaseTerminalPane(paneId)
     }
   })

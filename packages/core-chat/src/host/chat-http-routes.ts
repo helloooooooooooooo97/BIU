@@ -355,6 +355,11 @@ function resolveRoutePromptLocale(
   return normalizePromptLocale(explicit) ?? parseOptionalRequestLocale(headers) ?? currentPromptLocale() ?? null
 }
 
+function isSessionBusy(ctx: Context, id: string): boolean {
+  const sessions = ctx.sessions as (typeof ctx.sessions & { isExternalBusy?: (agentId: string) => boolean }) | undefined
+  return Boolean(ctx.agents?.isBusy?.(id)) || Boolean(sessions?.isExternalBusy?.(id))
+}
+
 export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   const { visibleSession, requireWritableSession, requireManageableSession } = createSessionAccessHelpers(ctx)
 
@@ -627,7 +632,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           title: item.title,
           updatedAt: item.updatedAt,
           ...(item.lastMessageAt ? { lastMessageAt: item.lastMessageAt } : {}),
-          busy: ctx.agents.isBusy(item.id),
+          busy: isSessionBusy(ctx, item.id),
           ...(waitingApprovals > 0 ? { waitingApprovals } : {}),
           ...(item.project ? { project: item.project } : {}),
           ...(item.mascot ? { mascot: item.mascot } : {}),
@@ -674,7 +679,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
       route.send(200, {
         id: delta.meta.id,
         version: delta.meta.version,
-        busy: Boolean(ctx.agents?.isBusy?.(delta.meta.id)),
+        busy: isSessionBusy(ctx, delta.meta.id),
         incremental: true,
         afterSeq,
         events,
@@ -695,6 +700,9 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
           ? 0
           : Math.max(0, Number(turnsRaw) || DEFAULT_TAIL_TURNS)
     const result = await openSessionHttpPayload(ctx, route.params.id, limitTurns)
+    if (result.status === 200 && result.body && typeof result.body === 'object' && 'busy' in result.body) {
+      result.body.busy = Boolean(result.body.busy) || isSessionBusy(ctx, route.params.id)
+    }
     route.send(result.status, result.body)
   })
 
