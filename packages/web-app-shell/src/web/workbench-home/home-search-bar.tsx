@@ -165,12 +165,14 @@ export const HomeSearchBar = memo(function HomeSearchBar({
 
   const handleSelectHit = useCallback(
     (hit: SearchHit, side: 'right' | 'left') => {
-      if (hit.collection && hit.id && hit.kind !== 'session' && hit.kind !== 'message' && hit.kind !== 'command') {
+      const scopeDef = SEARCH_SCOPES.find((item) => item.id === hit.kind)
+      if (scopeDef?.path && hit.id) {
         recordRecentVisit({
-          collection: hit.collection,
+          collection: scopeDef.path,
           recordId: hit.id,
           title: hit.title,
           emoji: hit.emoji,
+          collectionLabel: scopeDef.label,
         })
       }
       executeSearchHitOpen(hit, side, {
