@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
@@ -73,6 +75,8 @@ import {
   TERMINAL_LINE_HEIGHT,
   TERMINAL_SCROLLBACK,
   TerminalCanvas,
+  extractClipboardImageFile,
+  readTerminalThemeMode,
   resolveTerminalFontFamily,
 } from './terminal-canvas.tsx'
 
@@ -504,5 +508,49 @@ describe('terminal-canvas resize freeze, inactive sleep, debounce, scrollback & 
       sockets[1]!.open()
     })
     expect(resizeFrames()).toEqual([{ type: 'resize', cols: 120, rows: 40 }])
+  })
+})
+
+describe('terminal light mode, scrollbar flush-right layout, and image paste', () => {
+  test('readTerminalThemeMode honors html.light even when OS prefers dark scheme', () => {
+    const root = document.documentElement
+    root.classList.remove('dark', 'light')
+    root.removeAttribute('data-theme')
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+
+    root.classList.add('light')
+    expect(readTerminalThemeMode()).toBe('light')
+
+    root.classList.remove('light')
+    root.classList.add('dark')
+    expect(readTerminalThemeMode()).toBe('dark')
+
+    root.classList.remove('dark', 'light')
+  })
+
+  test('terminal.css keeps horizontal padding on .xterm instead of .biu-terminal-stage so scrollbar sits flush right', () => {
+    const cssPath = resolve(process.cwd(), 'packages/core-terminal/src/web/terminal.css')
+    const css = readFileSync(cssPath, 'utf8')
+    expect(css).toMatch(/\.biu-terminal-stage\s*\{[^}]*padding:\s*10px\s+0\s+12px;/)
+    expect(css).toMatch(/\.biu-terminal-xterm-host\s+\.xterm\s*\{[^}]*padding:\s*0\s+var\(--biu-pad-page,\s*24px\);/)
+  })
+
+  test('extractClipboardImageFile picks supported image files and ignores plain text/empty files', () => {
+    const png = new File(['abc'], 'clip.png', { type: 'image/png' })
+    const txt = new File(['hello'], 'note.txt', { type: 'text/plain' })
+    const fakeDataTransfer = {
+      items: [
+        { kind: 'string', type: 'text/plain', getAsFile: () => null },
+        { kind: 'file', type: 'image/png', getAsFile: () => png },
+      ],
+      files: [png],
+    } as unknown as DataTransfer
+    expect(extractClipboardImageFile(fakeDataTransfer)).toBe(png)
+
+    const textOnly = {
+      items: [{ kind: 'file', type: 'text/plain', getAsFile: () => txt }],
+      files: [txt],
+    } as unknown as DataTransfer
+    expect(extractClipboardImageFile(textOnly)).toBeNull()
   })
 })

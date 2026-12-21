@@ -17,7 +17,7 @@ export function noticesCollection(store: NoticesStore): CollectionSpec {
       inspector: false,
       sidebar: false,
       icon: 'bell',
-      blurb: '给人看的收件箱。列表 db_list /notices。未读 read=false。不要 db_create。系统不再为审批或回合写通知。',
+      blurb: '给人看的收件箱。列表 db_list /notices。未读 read=false。发送通知请使用 notify 工具，不要对 /notices 调用 db_create。',
       order: 18,
     },
     records: { update: true, create: false, delete: true },

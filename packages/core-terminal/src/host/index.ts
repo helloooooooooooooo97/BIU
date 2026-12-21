@@ -1,6 +1,7 @@
-import { realpathSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage } from 'node:http'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { Context } from 'cordis'
 import type { WebSocket } from 'ws'
@@ -331,6 +332,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     requestedWorkspaceId?: string,
     agentId?: string,
     cliId?: string,
+    theme?: 'light' | 'dark',
   ): Promise<TerminalSessionSpawnExtras & { workspaceId?: string; accountId?: string }> => {
     // Drop non-member / stale ids (e.g. a legacy "default") before they reach MCP or the PTY env.
     const workspaceId = await resolveValidatedWorkspaceId(request, requestedWorkspaceId, buildCliTargetDeps())
@@ -338,7 +340,13 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
     const mcpAttached = Boolean(mcpEndpoint?.url?.trim() && mcpEndpoint?.token?.trim())
     const agentResume = await resolveAgentResume(request, agentId, cliId, workspaceId, mcpAttached)
     const accountId = await resolveRequestAccountId(request)
-    return { mcpEndpoint, biuCli, agentResume, workspaceId, accountId }
+    const themeEnv: Record<string, string> | undefined =
+      theme === 'light'
+        ? { BIU_THEME: 'light', COLORFGBG: '0;15' }
+        : theme === 'dark'
+          ? { BIU_THEME: 'dark', COLORFGBG: '15;0' }
+          : undefined
+    return { mcpEndpoint, biuCli, agentResume, workspaceId, accountId, ...(themeEnv ? { extraEnv: themeEnv } : {}) }
   }
 
   const lookupSessions = (): SessionsLookupService | undefined =>
@@ -649,6 +657,51 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
 
   ctx.http.route(
     'POST',
+    '/api/terminal/paste-image',
+    async (rc) => {
+      if (!isDesktopAllowed()) {
+        rc.send(403, { error: 'terminal_desktop_only' })
+        return
+      }
+      let body: { name?: string; mime?: string; dataUrl?: string } = {}
+      try {
+        body = (await rc.json<{ name?: string; mime?: string; dataUrl?: string }>()) ?? {}
+      } catch {
+        body = {}
+      }
+      const match = /^data:(image\/(?:png|jpe?g|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(
+        String(body.dataUrl ?? '').trim(),
+      )
+      if (!match) {
+        rc.send(400, { error: 'invalid_image_data_url' })
+        return
+      }
+      const mime = match[1]!.toLowerCase()
+      const bytes = Buffer.from(match[2]!, 'base64')
+      const MAX_PASTE_BYTES = 20 * 1024 * 1024
+      if (!bytes.length || bytes.length > MAX_PASTE_BYTES) {
+        rc.send(413, { error: 'image_too_large' })
+        return
+      }
+      const ext = mime === 'image/jpeg' ? 'jpg' : mime === 'image/gif' ? 'gif' : mime === 'image/webp' ? 'webp' : 'png'
+      try {
+        const dir = join(tmpdir(), 'biu-terminal-paste')
+        mkdirSync(dir, { recursive: true })
+        const filePath = join(dir, `paste-${Date.now()}-${randomUUID().slice(0, 8)}.${ext}`)
+        writeFileSync(filePath, bytes, { mode: 0o600 })
+        rc.send(200, { ok: true, path: filePath, mime, bytes: bytes.length })
+      } catch (err) {
+        rc.send(500, {
+          error: 'paste_image_write_failed',
+          message: err instanceof Error ? err.message : String(err),
+        })
+      }
+    },
+    routeOpts,
+  )
+
+  ctx.http.route(
+    'POST',
     '/api/terminal/sessions',
     async (rc) => {
       if (!isDesktopAllowed()) {
@@ -692,7 +745,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
           }
 
           const workspaceId = extractWorkspaceId(rc.req, body.workspaceId)
-          const extras = await resolveSpawnExtras(rc.req, workspaceId, body.agentId, body.cliId)
+          const extras = await resolveSpawnExtras(rc.req, workspaceId, body.agentId, body.cliId, body.theme)
           const { session: createdSession, created } = await pool.createOrGet(body, extras)
           sessionScopeById.set(createdSession.id, {
             ...(createdSession.agentId
@@ -786,7 +839,7 @@ export function apply(ctx: Context, config?: CoreTerminalHostConfig) {
         // resume lookup below sees the freshest remoteSessionId, then re-register.
         messageBridge.unbindByTerminal(id, 'external CLI terminal restarted')
         await syncManager.flushAndUnregister(id).catch(() => undefined)
-        const extras = await resolveSpawnExtras(rc.req, workspaceId, effectiveAgentId, effectiveCliId)
+        const extras = await resolveSpawnExtras(rc.req, workspaceId, effectiveAgentId, effectiveCliId, body.theme)
         const launcher = effectiveCliId ? findTerminalCliLauncher(effectiveCliId) : undefined
         const isInstallTab = isInstallTerminalTitle(existing.title, launcher)
         const resolvedInitialCommand =

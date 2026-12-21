@@ -85,6 +85,24 @@ export function palette(io: Pick<CliIO, 'stdoutIsTTY' | 'env'>): Palette {
   }
 }
 
+export type TerminalThemeMode = 'light' | 'dark'
+
+/** Detect whether the host terminal uses a light or dark background from standard env hints. */
+export function detectTerminalTheme(env: Record<string, string | undefined> = process.env): TerminalThemeMode {
+  const explicit = (env.BIU_THEME ?? '').trim().toLowerCase()
+  if (explicit === 'light' || explicit === 'dark') return explicit
+  const colorFgBg = (env.COLORFGBG ?? '').trim()
+  if (colorFgBg) {
+    const parts = colorFgBg.split(';').map((part) => Number.parseInt(part.trim(), 10)).filter((n) => Number.isFinite(n))
+    const bg = parts[parts.length - 1]
+    if (bg !== undefined) {
+      // Standard ANSI COLORFGBG: 7 (white) or 9..15 (bright colors / bright white) indicate a light background.
+      return bg === 7 || (bg >= 9 && bg <= 15) ? 'light' : 'dark'
+    }
+  }
+  return 'dark'
+}
+
 /** Terminal width of stdout (falls back to 80 when not a TTY or unknown). */
 export function stdoutColumns(io: Pick<CliIO, 'stdout'>): number {
   return (io.stdout as { columns?: number }).columns || 80

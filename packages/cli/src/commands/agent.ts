@@ -6,8 +6,10 @@ import {
   type AcpPresetInfo,
   type AgentSummary,
   type ChatConfigSummary,
+  type CliMessageImage,
   type InboxItem,
 } from '../client.ts'
+import { extractInlineImagePaths, readClipboardImage, readImageFile } from '../clipboard.ts'
 import {
   formatTable,
   printJson,
@@ -23,7 +25,7 @@ import {
   type SessionEvent,
   type TurnUpdate,
 } from '../events.ts'
-import { readAll, writeLine, type CliWritable, type Palette } from '../io.ts'
+import { detectTerminalTheme, readAll, writeLine, type CliWritable, type Palette } from '../io.ts'
 import {
   historyUpdates,
   mostRecentAgentId,
@@ -169,6 +171,9 @@ export const SLASH_COMMANDS: ReadonlyArray<readonly [string, string]> = [
   ['/model [name]', 'pick or set the agent model / engine'],
   ['/thought', 'print the last collapsed thought (Ctrl+O)'],
   ['/expand', 'print the last collapsed thought / tool output (Ctrl+O)'],
+  ['/paste', 'attach an image from the OS clipboard (Ctrl+V)'],
+  ['/image <path>', 'attach a local image file (png/jpg/gif/webp)'],
+  ['/clear-images', 'remove pending attached image(s)'],
   ['/cancel', 'stop the running turn (Esc)'],
   ['/inbox', 'show queued messages waiting for the agent'],
   ['/flush', 'interrupt now and send queued messages (alias /now; empty Enter)'],
@@ -179,6 +184,7 @@ export const SLASH_COMMANDS: ReadonlyArray<readonly [string, string]> = [
 
 const ATTACH_HELP = [
   ...SLASH_COMMANDS.map(([usage, description]) => `${usage.padEnd(18)} ${description}`),
+  `${'Ctrl+V'.padEnd(18)} paste an image from clipboard (or drag/paste image path)`,
   `${'PgUp/PgDn'.padEnd(18)} scroll the transcript (also mouse wheel, Shift+↑/↓)`,
 ]
 
@@ -517,6 +523,7 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
   let closing = false
   let finished = false
   let inbox: InboxItem[] = []
+  let pendingImages: CliMessageImage[] = []
   let localInboxSeq = 0
   let lastExpandable: 'thought' | 'tool' | null = null
   let armedAt = 0
@@ -538,17 +545,19 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
           closeInput()
         },
         onExpand: () => dock?.writeLines(expandLines()),
+        onPasteImage: () => pasteClipboardImage(),
       })
     : null
   /** Everything the agent prints goes through here so it lands above the dock instead of under the cursor. */
   const sink: CliWritable = dock ? dock.output : io.stdout
   const say = (text = '') => writeLine(sink, text)
+  const terminalTheme = detectTerminalTheme(io.env)
   const renderer = new TurnRenderer(
     sink,
     pal,
     dock
-      ? { tty: true, collapseReasoning: true, renderMarkdown: true, width: columns(), onActivity: (label, detail) => dock.setActivity(label, detail) }
-      : { tty: interactive, collapseReasoning: interactive, renderMarkdown: interactive },
+      ? { tty: true, collapseReasoning: true, renderMarkdown: true, width: columns(), theme: terminalTheme, onActivity: (label, detail) => dock.setActivity(label, detail) }
+      : { tty: interactive, collapseReasoning: interactive, renderMarkdown: interactive, theme: terminalTheme },
   )
   /** stderr shares the terminal with the dock when it is a TTY, so route it through the dock too. */
   const stderrShared = Boolean((io.stderr as { isTTY?: boolean }).isTTY)
@@ -576,6 +585,18 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
   const setInbox = (items: InboxItem[]) => {
     inbox = items
     dock?.setInbox(inbox)
+  }
+  const setPendingImages = (next: CliMessageImage[]) => {
+    pendingImages = next
+    dock?.setAttachments(next.map((img) => img.name))
+  }
+  const pasteClipboardImage = () => {
+    const img = readClipboardImage()
+    if (!img) {
+      notify([pal.dim('(no image found in clipboard)')], 'err')
+      return
+    }
+    setPendingImages([...pendingImages, img])
   }
   const syncInbox = async (id = agentId) => {
     const items = await client.listInbox(id).catch(() => [] as InboxItem[])
@@ -753,28 +774,38 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
   })
 
   /** Post a message without blocking the prompt; the turn's completion is tracked so EOF can wait for it. */
-  const send = async (text: string, sendOptions: { echo?: boolean } = {}): Promise<{ wasBusy: boolean }> => {
-    const tracker = new TurnTracker({ promptText: text })
-    const waiter = { tracker, text: text.trim(), resolve: () => {} }
+  const send = async (
+    text: string,
+    sendOptions: { echo?: boolean; images?: CliMessageImage[] } = {},
+  ): Promise<{ wasBusy: boolean }> => {
+    const images = sendOptions.images ?? []
+    const displayTag = images.length ? images.map((img, i) => `[Image #${i + 1}: ${img.name}]`).join(' ') : ''
+    const displayText = [text, displayTag].filter(Boolean).join(' ')
+    const tracker = new TurnTracker({ promptText: text || displayTag })
+    const waiter = { tracker, text: (text || displayTag).trim(), resolve: () => {} }
     outstanding.push(new Promise<void>((resolve) => (waiter.resolve = resolve)))
     waiters.add(waiter)
     const wasBusy = busy
     const entry = { text: text.trim(), rendered: !interactive || sendOptions.echo === false }
     if (!entry.rendered && !wasBusy) {
-      renderer.renderUser(text, 'cli')
+      renderer.renderUser(displayText || text, 'cli')
       entry.rendered = true
     }
     echoed.push(entry)
     busy = true
     if (dock && !wasBusy) dock.setActivity('Working…')
     try {
-      const res = await client.sendMessage(agentId, { text, wait: false })
+      const res = await client.sendMessage(agentId, {
+        text,
+        wait: false,
+        ...(images.length ? { images } : {}),
+      })
       if (res?.error) throw new Error(res.error)
       if (wasBusy) {
         if (!dock) writeLine(io.stdout, pal.dim('(queued — the agent will pick it up after the current turn)'))
         // The WS `inbox` frame is the source of truth; show the item right away until it arrives.
         if (Array.isArray(res?.inbox)) setInbox(res.inbox as InboxItem[])
-        else setInbox([...inbox, { id: `local-${++localInboxSeq}`, kind: 'wake', text }])
+        else setInbox([...inbox, { id: `local-${++localInboxSeq}`, kind: 'wake', text: displayText || text }])
       } else if (Array.isArray(res?.inbox) && res.inbox.length) {
         setInbox(res.inbox as InboxItem[])
       }
@@ -1110,6 +1141,12 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
   const handleLine = async (line: string) => {
     const input = line.trim()
     if (!input) {
+      if (pendingImages.length > 0) {
+        const imgs = pendingImages
+        setPendingImages([])
+        await send('', { images: imgs })
+        return
+      }
       // Empty Enter with something queued = interrupt the running turn and send it now.
       if (inbox.length > 0) await flushNow()
       return
@@ -1209,11 +1246,39 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
         case '/expand':
           for (const out of expandLines()) say(out)
           return
+        case '/paste':
+          pasteClipboardImage()
+          return
+        case '/image': {
+          if (!argText.trim()) {
+            say(pal.yellow('usage: /image <path>'))
+            return
+          }
+          const img = readImageFile(argText)
+          if (!img) {
+            say(pal.red(`could not read image: ${argText.trim()}`))
+            return
+          }
+          setPendingImages([...pendingImages, img])
+          say(pal.dim(`attached image: ${img.name} (${pendingImages.length} pending)`))
+          return
+        }
+        case '/clear-images':
+          if (!pendingImages.length) say(pal.dim('(no attached images)'))
+          else {
+            const count = pendingImages.length
+            setPendingImages([])
+            say(pal.dim(`cleared ${count} attached image(s)`))
+          }
+          return
         default:
           break // unknown slash text goes to the agent as-is
       }
     }
-    await send(input)
+    const extracted = extractInlineImagePaths(input)
+    const images = [...pendingImages, ...extracted.images]
+    if (pendingImages.length) setPendingImages([])
+    await send(extracted.text, images.length ? { images } : undefined)
   }
 
   let chain = Promise.resolve()
