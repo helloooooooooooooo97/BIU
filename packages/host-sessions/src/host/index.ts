@@ -355,7 +355,8 @@ export class SessionsService extends Service {
   }
 
   async patchConfig(id: string, patch: SessionConfigPatch) {
-    const prev = this.cacheStore.peek(id)?.config
+    const prevRecord = this.cacheStore.peek(id) ?? (await this.lifecycle.get(id))
+    const prev = prevRecord?.config ? structuredClone(prevRecord.config) : undefined
     const updated = await this.lifecycle.patchConfig(id, patch)
     this.ctx.emit('session/config-changed', { agentId: id, prev, next: updated.config })
     return updated

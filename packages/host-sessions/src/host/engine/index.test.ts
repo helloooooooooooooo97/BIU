@@ -167,6 +167,17 @@ describe('AgentEngineCoordinator', () => {
       assert.equal(toNative.agentState.engine.provider, 'openai')
       assert.equal(toNative.agentState.engine.model, 'gpt-4o')
       assert.equal(defaultMutations, 1, 'native switch without setAsDefault must leave global default unchanged')
+
+      // 7. Clearing model override with empty string on kind:'native' removes per-session model override
+      const clearedModel = await ctx.engineCoordinator.switchEngine(rec.id, {
+        kind: 'native',
+        provider: 'deepseek',
+        model: '',
+      })
+      assert.equal(clearedModel.agentState.engine.kind, 'native')
+      assert.equal(clearedModel.agentState.engine.provider, 'deepseek')
+      assert.equal(clearedModel.agentState.engine.model, undefined)
+      assert.equal(clearedModel.config?.model, undefined)
     } finally {
       unregAdapter()
       unregProvisioner()

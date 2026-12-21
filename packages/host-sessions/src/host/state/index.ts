@@ -31,6 +31,8 @@ export interface TerminalStateReport {
   waiting?: boolean
   step?: number
   exitCode?: number
+  /** Atomically clear live terminal binding in the same revision bump (avoids transient idle before error). */
+  clearBinding?: boolean
   scope?: AgentStateScope
 }
 
@@ -424,6 +426,12 @@ export class AgentStateService extends Service {
     const cleanId = agentId.trim()
     const entry = this.getOrCreateEntry(cleanId)
     let markCompleted = false
+    if (report.clearBinding === true) {
+      entry.terminalBinding = undefined
+      entry.terminalWorking = false
+      entry.ptyWaiting = false
+      if (!entry.nativeAcpWorking) entry.step = undefined
+    }
     if (typeof report.working === 'boolean') {
       entry.terminalWorking = report.working
       if (report.working) {

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'vitest'
-import type { Context } from 'cordis'
+import { Context } from 'cordis'
 import type { IPty } from 'node-pty'
 import { buildCliRemoteSessionPatch } from '@biu/host-sessions/acp'
 import { augmentCliCommandWithResume, isSafeCliSessionId } from '../shared/index.ts'
@@ -2611,6 +2611,160 @@ describe('external CLI sidecar transcript sync wiring', () => {
       assert.equal(createdPtys[2]!.killed, false, 'bare shell terminal must NOT be destroyed')
 
       for (const fn of cleanups) fn()
+    })
+
+    test('PTY working->idle without open transcript clears working, biu/bare non-zero exit never contaminates agentState, external exit is atomic, and session/deleted + failed restart clear bindings', async () => {
+      const { AgentStateService } = await import('@biu/host-sessions/state')
+      const ctx = new Context()
+      const agentState = new AgentStateService(ctx)
+      const routes = new Map<
+        string,
+        (rc: {
+          params: Record<string, string>
+          req: { headers: Record<string, string> }
+          json: <T>() => Promise<T>
+          send: (code: number, body: unknown) => void
+        }) => unknown
+      >()
+      const createdPtys: MockPty[] = []
+      const emittedStates: Array<{ agentId: string; state: string; errorReason?: string; engineKind: string }> = []
+      ctx.on('agent/state', (snap) => {
+        emittedStates.push({
+          agentId: snap.agentId,
+          state: snap.state,
+          ...(snap.errorReason ? { errorReason: snap.errorReason } : {}),
+          engineKind: snap.engine.kind,
+        })
+      })
+      ctx.provide('http' as never)
+      ctx.set('http' as never, {
+        route: (method: string, path: string, handler: never) => {
+          routes.set(`${method} ${path}`, handler)
+        },
+        ws: () => {},
+        broadcast: () => {},
+      } as never)
+
+      let failNextSpawn = false
+      const fiber = await ctx.plugin({
+        name: 'core-terminal-verifier-test',
+        inject: ['http'],
+        apply: (inner) =>
+          apply(inner, {
+            allowDesktopOverride: () => true,
+            initialCommandDelayMs: 5_000,
+            ptySignalIdleDebounceMs: 30,
+            ptySignalWaitingDebounceMs: 20,
+            ptyActivityThrottleMs: 5,
+            spawnFn: (_file, _args, opts) => {
+              if (failNextSpawn) {
+                failNextSpawn = false
+                throw new Error('simulated spawn failure')
+              }
+              const pty = new MockPty(9500 + createdPtys.length, opts.cols ?? 80, opts.rows ?? 24)
+              createdPtys.push(pty)
+              return pty
+            },
+            cliBridgeOptions: { submitDelayMs: 0, userInputBackoffMs: 0 },
+            cliSyncOptions: { pollIntervalMs: 600_000 },
+          }),
+      })
+
+      const call = async (key: string, body?: unknown, params: Record<string, string> = {}) => {
+        let statusCode = 0
+        let responseBody: unknown = null
+        await routes.get(key)!({
+          params,
+          req: { headers: {} },
+          json: async () => (body ?? {}) as never,
+          send: (code: number, payload: unknown) => {
+            statusCode = code
+            responseBody = payload
+          },
+        })
+        return { statusCode, responseBody }
+      }
+
+      try {
+        // 1. PTY working -> idle without any open transcript turn (e.g. CLI startup spinner or /help) MUST clear working
+        await call('POST /api/terminal/sessions', {
+          id: 'term-ghost-1',
+          agentId: 'ag-ghost',
+          cliId: 'agy',
+          initialCommand: 'agy',
+        })
+        assert.equal(agentState.getSnapshot('ag-ghost').state, 'idle')
+        createdPtys[0]!.emitData('\x1b]7501;working\x07')
+        assert.equal(agentState.getSnapshot('ag-ghost').state, 'working')
+        createdPtys[0]!.emitData('\x1b]7501;idle\x07')
+        assert.equal(agentState.getSnapshot('ag-ghost').state, 'idle', 'PTY idle without open turn must clear working')
+
+        // 2. Collaborative `biu` CLI tab & bare shell non-zero exit MUST NOT contaminate Native/ACP agentState
+        await call('POST /api/terminal/sessions', {
+          id: 'term-biu-1',
+          agentId: 'ag-native',
+          cliId: 'biu',
+          initialCommand: 'biu attach ag-native',
+        })
+        await call('POST /api/terminal/sessions', {
+          id: 'term-bare-1',
+          agentId: 'ag-native',
+        })
+        emittedStates.length = 0
+        createdPtys[1]!.emitExit(137)
+        createdPtys[2]!.emitExit(1)
+        assert.equal(agentState.getSnapshot('ag-native').state, 'idle')
+        assert.equal(
+          emittedStates.some((e) => e.agentId === 'ag-native'),
+          false,
+          'biu and bare shell exits must never emit error/state updates for Native/ACP agents',
+        )
+
+        // 3. External CLI non-zero exit atomically clears binding and transitions straight to error (NO transient idle!)
+        emittedStates.length = 0
+        createdPtys[0]!.emitData('\x1b]7501;working\x07')
+        assert.equal(agentState.getSnapshot('ag-ghost').state, 'working')
+        emittedStates.length = 0
+        createdPtys[0]!.emitExit(137)
+        const ghostAfterExit = emittedStates.filter((e) => e.agentId === 'ag-ghost')
+        assert.equal(ghostAfterExit.length, 1, 'external non-zero exit must emit exactly one atomic snapshot')
+        assert.equal(ghostAfterExit[0]!.state, 'error')
+        assert.equal(ghostAfterExit[0]!.errorReason, 'exit_code_137')
+        assert.equal(ghostAfterExit[0]!.engineKind, 'native')
+
+        // 4. session/deleted destroys bound external CLI PTY cleanly
+        await call('POST /api/terminal/sessions', {
+          id: 'term-del-1',
+          agentId: 'ag-del',
+          cliId: 'claude-code',
+          initialCommand: 'claude',
+        })
+        assert.equal(agentState.getSnapshot('ag-del').engine.kind, 'terminal-cli')
+        const delPty = createdPtys.at(-1)!
+        ctx.emit('session/deleted', { agentId: 'ag-del' })
+        await new Promise((r) => setTimeout(r, 25))
+        assert.equal(delPty.killed, true, 'session/deleted must destroy bound external CLI PTY')
+
+        // 5. Failed POST /api/terminal/sessions/:id/restart clears stale terminalBinding on agentState
+        await call('POST /api/terminal/sessions', {
+          id: 'term-restart-fail',
+          agentId: 'ag-restart-fail',
+          cliId: 'claude-code',
+          initialCommand: 'claude',
+        })
+        assert.equal(agentState.getSnapshot('ag-restart-fail').engine.kind, 'terminal-cli')
+        failNextSpawn = true
+        const restartRes = await call('POST /api/terminal/sessions/:id/restart', {}, { id: 'term-restart-fail' })
+        assert.equal(restartRes.statusCode, 500)
+        assert.equal(
+          agentState.getSnapshot('ag-restart-fail').engine.kind,
+          'native',
+          'failed terminal restart must clear stale terminal-cli binding on agentState',
+        )
+      } finally {
+        await fiber.dispose()
+        await ctx.fiber.dispose()
+      }
     })
   })
 })

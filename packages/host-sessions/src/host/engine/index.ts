@@ -309,7 +309,7 @@ export class AgentEngineCoordinator extends Service {
       if (req.provider === 'deepseek' || req.provider === 'openai' || req.provider === 'anthropic') {
         patch.provider = req.provider
       }
-      if (typeof req.model === 'string' && req.model.trim()) {
+      if (typeof req.model === 'string') {
         patch.model = req.model.trim()
       }
       const updated = await sessionsSvc.patchConfig(agentId, patch)

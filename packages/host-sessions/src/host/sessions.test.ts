@@ -1181,7 +1181,9 @@ test('SessionsService.patchConfig and delete emit session/config-changed & sessi
     runtime: 'acp',
     acp: { preset: 'codex', command: 'npx', args: ['-y', '@zed-industries/codex-acp'] },
   })
-  // 2. same ACP engine, change sub-model + configOption -> hot sync via session/config-changed
+  // 2. same ACP engine, change sub-model + configOption AFTER cache eviction -> hot sync still sees true prev!
+  ctx.sessions.invalidateCache(record.id)
+  assert.equal(ctx.sessions.peek(record.id), undefined)
   await ctx.sessions.patchConfig(record.id, {
     runtime: 'acp',
     acp: {
@@ -1194,7 +1196,9 @@ test('SessionsService.patchConfig and delete emit session/config-changed & sessi
   })
   assert.deepEqual(modelUpdates, [[record.id, 'gpt-5.4']])
   assert.deepEqual(optionUpdates, [[record.id, 'thought_level', 'high']])
-  // 3. codex ACP -> claude-code ACP -> disposes old ACP process
+  // 3. codex ACP -> claude-code ACP AFTER cache eviction -> still disposes old ACP process!
+  ctx.sessions.invalidateCache(record.id)
+  assert.equal(ctx.sessions.peek(record.id), undefined)
   await ctx.sessions.patchConfig(record.id, {
     runtime: 'acp',
     acp: { preset: 'claude-code', command: 'npx', args: ['-y', '@zed-industries/claude-code-acp'] },
