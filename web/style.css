@@ -40,7 +40,7 @@
   --biu-color-icon-active: #4d4c49;
   --biu-color-icon-muted: color-mix(in srgb, var(--biu-color-icon) 80%, var(--biu-color-bg));
   --biu-color-icon-fixed: var(--biu-color-icon);
-  --biu-color-icon-dot: color-mix(in srgb, var(--biu-color-icon) 78%, black);
+  --biu-color-icon-dot: var(--biu-color-emphasis);
 
   --biu-color-border: #f0efed;
   --biu-color-border-strong: #f0efed;
@@ -429,17 +429,6 @@ textarea,
 [contenteditable=""],
 .ProseMirror {
   caret-color: var(--biu-color-emphasis);
-}
-
-/* 字体气质 */
-html[data-font="serif"],
-html[data-font="serif"] body {
-  font-family: var(--font-serif);
-}
-
-html[data-font="mono"],
-html[data-font="mono"] body {
-  font-family: var(--font-mono);
 }
 
 /* View Transitions 圆形扩散换肤动画 */

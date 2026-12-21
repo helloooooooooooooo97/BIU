@@ -2,7 +2,7 @@ import { useState, type MouseEvent } from 'react'
 import './appearance-studio.css'
 import './locales/index.ts'
 import { useT } from '@biu/public-i18n/react'
-import { ArrowPathIcon, CheckIcon, SparklesIcon } from '@heroicons/react/16/solid'
+import { ArrowPathIcon, CheckIcon, MoonIcon, SunIcon } from '@heroicons/react/16/solid'
 import {
   AMBIENT_TINTS,
   APPEARANCE_PRESETS,
@@ -10,7 +10,6 @@ import {
   THEME_ACCENTS,
   THEME_SURFACES,
   UI_DENSITIES,
-  UI_FONTS,
   activeAppearancePresetId,
   applyAppearancePreset,
   type AppearancePreset,
@@ -19,7 +18,6 @@ import {
   applyAccent,
   applyAmbientTint,
   applyDensity,
-  applyFont,
   applyLayout,
   applySurface,
   applyTheme,
@@ -33,7 +31,6 @@ import {
   type ThemeMode,
   type ThemeSurface,
   type UiDensity,
-  type UiFont,
 } from './theme-core.ts'
 
 function clickOrigin(event: MouseEvent<HTMLElement>) {
@@ -86,7 +83,6 @@ export function AppearanceStudioSection() {
   const surface = snap.surface
   const ambientTint = snap.ambientTint
   const density = snap.density
-  const font = snap.font
   const activePresetId = activeAppearancePresetId(snap)
   const isDefault = isDefaultAppearance(snap)
   const [hoveredPreset, setHoveredPreset] = useState<AppearancePreset | null>(null)
@@ -95,7 +91,6 @@ export function AppearanceStudioSection() {
   const previewSurface: ThemeSurface = hoveredPreset?.surface ?? surface
   const previewAccent: ThemeAccent = hoveredPreset?.accent ?? accent
   const previewTint: AmbientTint = hoveredPreset?.ambientTint ?? ambientTint
-  const previewFont: UiFont = hoveredPreset?.font ?? font
   const previewDensity: UiDensity = hoveredPreset?.density ?? density
   const previewColumns =
     SHELL_LAYOUTS.find((item) => item.id === layout)?.columns ?? (['sidebar', 'inspector', 'chat'] as const)
@@ -123,6 +118,10 @@ export function AppearanceStudioSection() {
   const densityLabel = densityItem
     ? t(densityItem.labelKey, undefined, { fallback: densityItem.label })
     : t('theme.density.comfortable.label')
+  const activeAccentItem = THEME_ACCENTS.find((item) => item.id === accent)
+  const activeAccentLabel = activeAccentItem
+    ? t(activeAccentItem.labelKey, undefined, { fallback: activeAccentItem.label })
+    : ''
 
   const pickTheme = (next: ThemeMode, event: MouseEvent<HTMLButtonElement>) => {
     if (next === theme) return
@@ -146,10 +145,6 @@ export function AppearanceStudioSection() {
     applyDensity(next)
   }
 
-  const pickFont = (next: UiFont) => {
-    applyFont(next)
-  }
-
   const pickLayout = (next: ShellLayoutMode) => {
     applyLayout(next)
   }
@@ -157,7 +152,7 @@ export function AppearanceStudioSection() {
   return (
     <section className="settings-account settings-studio" data-testid="settings-appearance">
       <header className="settings-account-head settings-studio-head">
-        <div>
+        <div className="settings-studio-head-copy">
           <h3 className="settings-account-title">{t('appearance.title')}</h3>
           <p className="settings-muted settings-account-lead">
             {t('appearance.lead')}
@@ -176,9 +171,9 @@ export function AppearanceStudioSection() {
         ) : null}
       </header>
 
-      {/* 实时交互式迷你三栏工作台预览 */}
+      {/* 简洁三栏工作台预览 */}
       <div
-        className={`settings-studio-stage is-density-${previewDensity} is-font-${previewFont}`}
+        className={`settings-studio-stage is-density-${previewDensity}`}
         data-testid="settings-studio-preview"
         data-preview-mode={previewMode}
         data-preview-surface={previewSurface}
@@ -188,14 +183,6 @@ export function AppearanceStudioSection() {
           color: palette.ink,
         }}
       >
-        <div
-          className="settings-studio-stage-glow"
-          aria-hidden
-          style={{
-            opacity: previewTint === 'vivid' ? 0.22 : previewTint === 'soft' ? 0.1 : 0,
-            background: `radial-gradient(circle at 18% 0%, ${accentHex}, transparent 68%)`,
-          }}
-        />
         <div className="settings-studio-stage-grid" data-layout={layout}>
           {previewColumns.map((col) => {
             if (col === 'sidebar') {
@@ -207,23 +194,22 @@ export function AppearanceStudioSection() {
                 >
                   <div className="settings-studio-mini-brand">
                     <span className="settings-studio-mini-dot" style={{ background: accentHex }} />
-                    <span className="settings-studio-mini-bar w-12" style={{ background: palette.ink, opacity: 0.55 }} />
+                    <span className="settings-studio-mini-bar w-9" style={{ background: palette.ink, opacity: 0.45 }} />
                   </div>
                   <div className="settings-studio-mini-nav">
                     <span
                       className="settings-studio-mini-nav-item is-active"
                       style={{
-                        background: `color-mix(in srgb, ${accentHex} 16%, transparent)`,
-                        color: accentHex,
+                        background: `color-mix(in srgb, ${accentHex} 14%, transparent)`,
                       }}
                     >
                       <span className="settings-studio-mini-bar w-10" style={{ background: accentHex }} />
                     </span>
                     <span className="settings-studio-mini-nav-item">
-                      <span className="settings-studio-mini-bar w-14" style={{ background: palette.ink, opacity: 0.28 }} />
+                      <span className="settings-studio-mini-bar w-12" style={{ background: palette.ink, opacity: 0.24 }} />
                     </span>
                     <span className="settings-studio-mini-nav-item">
-                      <span className="settings-studio-mini-bar w-9" style={{ background: palette.ink, opacity: 0.22 }} />
+                      <span className="settings-studio-mini-bar w-8" style={{ background: palette.ink, opacity: 0.18 }} />
                     </span>
                   </div>
                 </div>
@@ -240,13 +226,13 @@ export function AppearanceStudioSection() {
                     <span
                       className="settings-studio-mini-tab is-active"
                       style={{
-                        background: `color-mix(in srgb, ${accentHex} 14%, transparent)`,
                         color: accentHex,
+                        borderBottomColor: accentHex,
                       }}
                     >
                       {t('appearance.previewTab.workbench')}
                     </span>
-                    <span className="settings-studio-mini-tab" style={{ color: palette.ink, opacity: 0.45 }}>
+                    <span className="settings-studio-mini-tab" style={{ color: palette.ink, opacity: 0.48 }}>
                       {t('appearance.previewTab.pages')}
                     </span>
                   </div>
@@ -255,19 +241,21 @@ export function AppearanceStudioSection() {
                       {t('appearance.previewDocTitle')}
                     </div>
                     <span className="settings-studio-mini-bar w-full" style={{ background: palette.subtle }} />
-                    <span className="settings-studio-mini-bar w-4/5" style={{ background: palette.subtle }} />
+                    <span className="settings-studio-mini-bar w-3/4" style={{ background: palette.subtle }} />
                     <div className="settings-studio-mini-cards">
-                      <span className="settings-studio-mini-card" style={{ borderColor: palette.border, background: palette.sidebar }} />
+                      <span
+                        className="settings-studio-mini-card"
+                        style={{ borderColor: palette.border, background: palette.sidebar }}
+                      />
                       <span
                         className="settings-studio-mini-card"
                         style={{
-                          borderColor: `color-mix(in srgb, ${accentHex} 35%, ${palette.border})`,
-                          background: `color-mix(in srgb, ${accentHex} 9%, ${palette.canvas})`,
+                          borderColor: `color-mix(in srgb, ${accentHex} 30%, ${palette.border})`,
+                          background: `color-mix(in srgb, ${accentHex} 7%, ${palette.canvas})`,
                         }}
                       />
                     </div>
                   </div>
-                  <span className="settings-studio-mini-mascot" style={{ background: accentHex }} aria-hidden />
                 </div>
               )
             }
@@ -281,7 +269,7 @@ export function AppearanceStudioSection() {
                   <span className="settings-studio-mini-bubble is-user" style={{ background: palette.subtle }} />
                   <span
                     className="settings-studio-mini-bubble is-ai"
-                    style={{ background: `color-mix(in srgb, ${accentHex} 14%, ${palette.sidebar})` }}
+                    style={{ background: `color-mix(in srgb, ${accentHex} 12%, ${palette.sidebar})` }}
                   />
                 </div>
                 <div className="settings-studio-mini-input" style={{ borderColor: palette.border, background: palette.sidebar }}>
@@ -293,11 +281,11 @@ export function AppearanceStudioSection() {
         </div>
         <div className="settings-studio-stage-meta" style={{ borderColor: palette.border, background: sidebarBg }}>
           <span className="settings-studio-stage-badge">
-            <SparklesIcon className="size-3" style={{ color: accentHex }} aria-hidden />
-            <strong>{activePresetLabel}</strong>
-            {hoveredPreset ? <em className="settings-studio-hover-tag">{t('appearance.previewing')}</em> : null}
+            <span className="settings-studio-stage-dot" style={{ background: accentHex }} aria-hidden />
+            <span className="settings-studio-stage-name">{activePresetLabel}</span>
+            {hoveredPreset ? <span className="settings-studio-hover-tag">{t('appearance.previewing')}</span> : null}
           </span>
-          <span className="settings-studio-stage-specs" style={{ opacity: 0.72 }}>
+          <span className="settings-studio-stage-specs" style={{ opacity: 0.68 }}>
             {t('appearance.previewMeta', {
               mode: previewMode === 'dark' ? t('appearance.previewMode.dark') : t('appearance.previewMode.light'),
               surface: surfaceLabel,
@@ -308,7 +296,7 @@ export function AppearanceStudioSection() {
         </div>
       </div>
 
-      {/* 1. 设计师主题预设 */}
+      {/* 1. 主题预设 */}
       <div className="settings-account-row is-stacked">
         <div className="settings-account-copy">
           <p className="settings-account-label">{t('appearance.preset.label')}</p>
@@ -348,65 +336,9 @@ export function AppearanceStudioSection() {
                     </span>
                   ) : null}
                 </span>
-                <span className="settings-preset-name">{t(preset.labelKey, undefined, { fallback: preset.label })}</span>
-                <span className="settings-preset-tagline">{t(preset.taglineKey, undefined, { fallback: preset.tagline })}</span>
-              </button>
-            )
-          })}
-        </div>
-      </div>
-
-      {/* 2. 日间/夜间模式 + 表面材质 */}
-      <div className="settings-account-row is-stacked">
-        <div className="settings-account-copy">
-          <p className="settings-account-label">{t('appearance.mode.label')}</p>
-          <p className="settings-muted settings-account-hint">{t('appearance.mode.hint')}</p>
-        </div>
-        <div className="settings-theme-grid">
-          <button
-            type="button"
-            className={`settings-theme-card${theme === 'light' ? ' is-on' : ''}`}
-            data-theme-card="light"
-            aria-pressed={theme === 'light'}
-            data-testid="settings-theme-light"
-            onClick={(event) => pickTheme('light', event)}
-          >
-            <span className="settings-theme-preview is-light" aria-hidden />
-            {t('appearance.mode.light')}
-          </button>
-          <button
-            type="button"
-            className={`settings-theme-card${theme === 'dark' ? ' is-on' : ''}`}
-            data-theme-card="dark"
-            aria-pressed={theme === 'dark'}
-            data-testid="settings-theme-dark"
-            onClick={(event) => pickTheme('dark', event)}
-          >
-            <span className="settings-theme-preview is-dark" aria-hidden />
-            {t('appearance.mode.dark')}
-          </button>
-        </div>
-        <div className="settings-surface-grid" role="group" aria-label={t('appearance.surface.ariaLabel')} data-testid="settings-surface-grid">
-          {THEME_SURFACES.map((item) => {
-            const swatch = theme === 'dark' ? item.darkSwatch : item.lightSwatch
-            const on = surface === item.id
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={`settings-surface-chip${on ? ' is-on' : ''}`}
-                aria-pressed={on}
-                data-testid={`settings-surface-${item.id}`}
-                onClick={(event) => pickSurface(item.id, event)}
-              >
-                <span
-                  className="settings-surface-swatch"
-                  style={{ background: `linear-gradient(135deg, ${swatch[0]} 50%, ${swatch[1]} 50%)` }}
-                  aria-hidden
-                />
-                <span className="settings-surface-copy">
-                  <span className="settings-surface-name">{t(item.labelKey, undefined, { fallback: item.label })}</span>
-                  <span className="settings-surface-hint">{t(item.hintKey, undefined, { fallback: item.hint })}</span>
+                <span className="settings-preset-copy">
+                  <span className="settings-preset-name">{t(preset.labelKey, undefined, { fallback: preset.label })}</span>
+                  <span className="settings-preset-tagline">{t(preset.taglineKey, undefined, { fallback: preset.tagline })}</span>
                 </span>
               </button>
             )
@@ -414,95 +346,136 @@ export function AppearanceStudioSection() {
         </div>
       </div>
 
-      {/* 3. 主题强调色 + 侧栏氛围着色 */}
+      {/* 2. 细调外观：显示模式 / 表面材质 / 强调色 / 侧栏氛围 / 界面密度 */}
       <div className="settings-account-row is-stacked">
         <div className="settings-account-copy">
-          <p className="settings-account-label">{t('appearance.accent.label')}</p>
-          <p className="settings-muted settings-account-hint">
-            {t('appearance.accent.hint')}
-          </p>
+          <p className="settings-account-label">{t('appearance.customize.label')}</p>
+          <p className="settings-muted settings-account-hint">{t('appearance.customize.hint')}</p>
         </div>
-        <div className="settings-accent-grid" role="group" aria-label={t('appearance.accent.ariaLabel')} data-testid="settings-accent-grid">
-          {THEME_ACCENTS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`settings-accent-chip${accent === item.id ? ' is-on' : ''}`}
-              aria-pressed={accent === item.id}
-              data-testid={`settings-accent-${item.id}`}
-              onClick={() => pickAccent(item.id)}
-            >
-              <span className="settings-accent-dot" style={{ background: item.colorVar }} aria-hidden />
-              <span>{t(item.labelKey, undefined, { fallback: item.label })}</span>
-            </button>
-          ))}
-        </div>
-        <div className="settings-segment-row">
-          <span className="settings-segment-label">{t('appearance.ambient.label')}</span>
-          <div className="settings-segment" role="group" aria-label={t('appearance.ambient.label')} data-testid="settings-ambient-tint-grid">
-            {AMBIENT_TINTS.map((item) => (
+        <div className="settings-studio-controls">
+          <div className="settings-studio-control-row">
+            <span className="settings-studio-control-label">{t('appearance.mode.label')}</span>
+            <div className="settings-segment" role="group" aria-label={t('appearance.mode.label')}>
               <button
-                key={item.id}
                 type="button"
-                className={`settings-segment-btn${ambientTint === item.id ? ' is-on' : ''}`}
-                aria-pressed={ambientTint === item.id}
-                data-testid={`settings-ambient-tint-${item.id}`}
-                title={t(item.hintKey, undefined, { fallback: item.hint })}
-                onClick={() => pickAmbientTint(item.id)}
+                className={`settings-segment-btn settings-mode-btn${theme === 'light' ? ' is-on' : ''}`}
+                aria-pressed={theme === 'light'}
+                data-testid="settings-theme-light"
+                onClick={(event) => pickTheme('light', event)}
               >
-                {t(item.labelKey, undefined, { fallback: item.label })}
+                <SunIcon className="size-3.5" aria-hidden />
+                <span>{t('appearance.mode.light')}</span>
               </button>
-            ))}
+              <button
+                type="button"
+                className={`settings-segment-btn settings-mode-btn${theme === 'dark' ? ' is-on' : ''}`}
+                aria-pressed={theme === 'dark'}
+                data-testid="settings-theme-dark"
+                onClick={(event) => pickTheme('dark', event)}
+              >
+                <MoonIcon className="size-3.5" aria-hidden />
+                <span>{t('appearance.mode.dark')}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="settings-studio-control-row">
+            <span className="settings-studio-control-label">{t('appearance.surface.label')}</span>
+            <div className="settings-surface-grid" role="group" aria-label={t('appearance.surface.ariaLabel')} data-testid="settings-surface-grid">
+              {THEME_SURFACES.map((item) => {
+                const swatch = theme === 'dark' ? item.darkSwatch : item.lightSwatch
+                const on = surface === item.id
+                const label = t(item.labelKey, undefined, { fallback: item.label })
+                const hint = t(item.hintKey, undefined, { fallback: item.hint })
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`settings-surface-chip${on ? ' is-on' : ''}`}
+                    aria-pressed={on}
+                    data-testid={`settings-surface-${item.id}`}
+                    title={`${label} · ${hint}`}
+                    onClick={(event) => pickSurface(item.id, event)}
+                  >
+                    <span
+                      className="settings-surface-swatch"
+                      style={{ background: `linear-gradient(135deg, ${swatch[0]} 50%, ${swatch[1]} 50%)` }}
+                      aria-hidden
+                    />
+                    <span className="settings-surface-name">{label}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="settings-studio-control-row">
+            <span className="settings-studio-control-label">{t('appearance.accent.label')}</span>
+            <div className="settings-accent-swatches" role="group" aria-label={t('appearance.accent.ariaLabel')} data-testid="settings-accent-grid">
+              {THEME_ACCENTS.map((item) => {
+                const label = t(item.labelKey, undefined, { fallback: item.label })
+                const on = accent === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`settings-accent-swatch${on ? ' is-on' : ''}`}
+                    aria-label={label}
+                    aria-pressed={on}
+                    title={label}
+                    data-testid={`settings-accent-${item.id}`}
+                    style={{ background: item.colorVar }}
+                    onClick={() => pickAccent(item.id)}
+                  >
+                    {on ? <CheckIcon className="size-3" aria-hidden /> : null}
+                  </button>
+                )
+              })}
+              <span className="settings-accent-active-name">{activeAccentLabel}</span>
+            </div>
+          </div>
+
+          <div className="settings-studio-control-row">
+            <span className="settings-studio-control-label">{t('appearance.ambient.label')}</span>
+            <div className="settings-segment" role="group" aria-label={t('appearance.ambient.label')} data-testid="settings-ambient-tint-grid">
+              {AMBIENT_TINTS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`settings-segment-btn${ambientTint === item.id ? ' is-on' : ''}`}
+                  aria-pressed={ambientTint === item.id}
+                  data-testid={`settings-ambient-tint-${item.id}`}
+                  title={t(item.hintKey, undefined, { fallback: item.hint })}
+                  onClick={() => pickAmbientTint(item.id)}
+                >
+                  {t(item.labelKey, undefined, { fallback: item.label })}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="settings-studio-control-row">
+            <span className="settings-studio-control-label">{t('appearance.density.label')}</span>
+            <div className="settings-segment" role="group" aria-label={t('appearance.density.label')} data-testid="settings-density-grid">
+              {UI_DENSITIES.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`settings-segment-btn${density === item.id ? ' is-on' : ''}`}
+                  aria-pressed={density === item.id}
+                  data-testid={`settings-density-${item.id}`}
+                  title={t(item.hintKey, undefined, { fallback: item.hint })}
+                  onClick={() => pickDensity(item.id)}
+                >
+                  {t(item.labelKey, undefined, { fallback: item.label })}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>
 
-      {/* 4. 字体风格与界面密度 */}
-      <div className="settings-account-row is-stacked">
-        <div className="settings-account-copy">
-          <p className="settings-account-label">{t('appearance.typography.label')}</p>
-          <p className="settings-muted settings-account-hint">{t('appearance.typography.hint')}</p>
-        </div>
-        <div className="settings-font-grid" role="group" aria-label={t('appearance.font.ariaLabel')} data-testid="settings-font-grid">
-          {UI_FONTS.map((item) => {
-            const on = font === item.id
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={`settings-font-card is-font-${item.id}${on ? ' is-on' : ''}`}
-                aria-pressed={on}
-                data-testid={`settings-font-${item.id}`}
-                onClick={() => pickFont(item.id)}
-              >
-                <span className="settings-font-sample" aria-hidden>{t(item.sampleKey, undefined, { fallback: item.sample })}</span>
-                <span className="settings-font-name">{t(item.labelKey, undefined, { fallback: item.label })}</span>
-                <span className="settings-font-hint">{t(item.hintKey, undefined, { fallback: item.hint })}</span>
-              </button>
-            )
-          })}
-        </div>
-        <div className="settings-segment-row">
-          <span className="settings-segment-label">{t('appearance.density.label')}</span>
-          <div className="settings-segment" role="group" aria-label={t('appearance.density.label')} data-testid="settings-density-grid">
-            {UI_DENSITIES.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`settings-segment-btn${density === item.id ? ' is-on' : ''}`}
-                aria-pressed={density === item.id}
-                data-testid={`settings-density-${item.id}`}
-                title={t(item.hintKey, undefined, { fallback: item.hint })}
-                onClick={() => pickDensity(item.id)}
-              >
-                {t(item.labelKey, undefined, { fallback: item.label })}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* 5. 界面布局 */}
+      {/* 3. 三栏布局 */}
       <div className="settings-account-row is-stacked">
         <div className="settings-account-copy">
           <p className="settings-account-label">{t('appearance.layout.label')}</p>

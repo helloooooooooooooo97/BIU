@@ -178,31 +178,31 @@ describe('RenderBoundary error recovery & Theme / CSS Cascade Layer smoke flow',
       expect(view.getByTestId('settings-studio-preview').getAttribute('data-preview-mode')).toBe('dark')
     })
 
-    // Switch surface, density, font, accent, ambient tint
+    // Switch surface, density, accent, ambient tint (font is locked to default sans)
+    expect(view.queryByTestId('settings-font-grid')).toBeNull()
     fireEvent.click(view.getByTestId('settings-surface-oled'))
     fireEvent.click(view.getByTestId('settings-density-compact'))
-    fireEvent.click(view.getByTestId('settings-font-mono'))
     fireEvent.click(view.getByTestId('settings-accent-purple'))
     fireEvent.click(view.getByTestId('settings-ambient-tint-vivid'))
 
     await waitFor(() => {
       expect(document.documentElement.getAttribute('data-surface')).toBe('oled')
       expect(document.documentElement.getAttribute('data-density')).toBe('compact')
-      expect(document.documentElement.getAttribute('data-font')).toBe('mono')
+      expect(document.documentElement.getAttribute('data-font')).toBeNull()
       expect(document.documentElement.getAttribute('data-accent')).toBe('purple')
       expect(document.documentElement.getAttribute('data-ambient-tint')).toBe('vivid')
       expect(readSurface()).toBe('oled')
       expect(readDensity()).toBe('compact')
-      expect(readFont()).toBe('mono')
+      expect(readFont()).toBe('sans')
     })
 
-    // Apply a full appearance preset (warm-paper -> light + paper + serif + spacious)
+    // Apply a full appearance preset (warm-paper -> light + paper + default sans + spacious)
     fireEvent.click(view.getByTestId('settings-preset-warm-paper'))
     await waitFor(() => {
       expect(document.documentElement.classList.contains('dark')).toBe(false)
       expect(document.documentElement.classList.contains('light')).toBe(true)
       expect(document.documentElement.getAttribute('data-surface')).toBe('paper')
-      expect(document.documentElement.getAttribute('data-font')).toBe('serif')
+      expect(document.documentElement.getAttribute('data-font')).toBeNull()
       expect(document.documentElement.getAttribute('data-density')).toBe('spacious')
     })
 

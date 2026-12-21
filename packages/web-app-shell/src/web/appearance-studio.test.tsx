@@ -62,12 +62,14 @@ describe('AppearanceStudioSection', () => {
     assert.equal(readAmbientTint(), 'soft')
     assert.ok(view.getByTestId('settings-appearance-reset'))
 
+    // Only default font is supported; no font picker is rendered
+    assert.equal(view.queryByTestId('settings-font-grid'), null)
+
     // Fine-grained controls update individually
-    fireEvent.click(view.getByTestId('settings-font-mono'))
     fireEvent.click(view.getByTestId('settings-density-compact'))
     fireEvent.click(view.getByTestId('settings-ambient-tint-vivid'))
     fireEvent.click(view.getByTestId('settings-layout-default'))
-    assert.equal(readFont(), 'mono')
+    assert.equal(readFont(), 'sans')
     assert.equal(readDensity(), 'compact')
     assert.equal(readAmbientTint(), 'vivid')
     assert.equal(readLayout(), 'default')
