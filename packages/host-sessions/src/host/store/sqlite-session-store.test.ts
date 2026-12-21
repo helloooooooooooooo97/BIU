@@ -1017,3 +1017,126 @@ test('AsyncSqlSessionStore invalidates cache on failed save, wraps unified singl
     await baseDriver.close()
   }
 })
+
+test('lastTurnEndReason and lastTurnEndedAt survive service restart without full event-stream reads', async () => {
+  const { Context } = await import('cordis')
+  const sessionStorePlugin = await import('./index.ts')
+  const sessionsPlugin = await import('../index.ts')
+
+  const dir = mkdtempSync(join(tmpdir(), 'biu-session-restart-end-'))
+  dirs.push(dir)
+  const dbPath = join(dir, 'biu.sqlite')
+  const okEndTs = 1_700_000_010_000
+  const errEndTs = 1_700_000_020_000
+
+  // Boot #1: persist sessions with completed, errored, open, and empty timelines
+  {
+    const driver = new SqliteAsyncDriver({ path: dbPath })
+    const ctx = new Context()
+    await ctx.plugin(sessionStorePlugin, { driver: 'sqlite', sqlDriver: driver, ownsSqlDriver: false })
+    await ctx.plugin(sessionsPlugin)
+    try {
+      await ctx.sessionStore.save({
+        id: 's-ok',
+        version: SESSION_FORMAT_VERSION,
+        events: [
+          { seq: 0, ts: 1000, type: 'session/open', version: SESSION_FORMAT_VERSION },
+          { seq: 1, ts: 1001, type: 'turn/start', turn: 1 },
+          { seq: 2, ts: 1002, type: 'user/message', text: 'hello', kind: 'wake' },
+          { seq: 3, ts: 1003, type: 'assistant/message', text: 'hi' },
+          { seq: 4, ts: okEndTs, type: 'turn/end', turn: 1, reason: 'complete' },
+        ],
+      })
+      await ctx.sessionStore.save({
+        id: 's-err',
+        version: SESSION_FORMAT_VERSION,
+        events: [
+          { seq: 0, ts: 2000, type: 'session/open', version: SESSION_FORMAT_VERSION },
+          { seq: 1, ts: 2001, type: 'turn/start', turn: 1 },
+          { seq: 2, ts: 2002, type: 'user/message', text: 'boom', kind: 'wake' },
+          { seq: 3, ts: errEndTs, type: 'turn/end', turn: 1, reason: 'rate_limit' },
+        ],
+      })
+      await ctx.sessionStore.save({
+        id: 's-open',
+        version: SESSION_FORMAT_VERSION,
+        events: [
+          { seq: 0, ts: 3000, type: 'session/open', version: SESSION_FORMAT_VERSION },
+          { seq: 1, ts: 3001, type: 'turn/start', turn: 1 },
+          { seq: 2, ts: 3002, type: 'user/message', text: 'still running', kind: 'wake' },
+        ],
+      })
+      await ctx.sessionStore.save({
+        id: 's-empty',
+        version: SESSION_FORMAT_VERSION,
+        events: [{ seq: 0, ts: 4000, type: 'session/open', version: SESSION_FORMAT_VERSION }],
+      })
+    } finally {
+      await ctx.fiber.dispose()
+      await driver.close()
+    }
+  }
+
+  // Boot #2: brand-new Context / cold caches (simulating full service restart)
+  const executedSql: string[] = []
+  setSqliteObserver((ev: SqlMetricEvent) => {
+    executedSql.push(ev.sql)
+  })
+  const driver2 = new SqliteAsyncDriver({ path: dbPath })
+  const ctx2 = new Context()
+  const registeredSpecs: Array<ReturnType<typeof sessionsPlugin.sessionsCollection>> = []
+  ctx2.provide('database' as never)
+  ctx2.set('database' as never, {
+    register: (s: ReturnType<typeof sessionsPlugin.sessionsCollection>) => {
+      registeredSpecs.push(s)
+      return () => {}
+    },
+  } as never)
+  await ctx2.plugin(sessionStorePlugin, { driver: 'sqlite', sqlDriver: driver2, ownsSqlDriver: false })
+  await ctx2.plugin(sessionsPlugin)
+  try {
+    const spec = registeredSpecs[0]
+    assert.ok(spec)
+
+    // 1. Cold db_list /agents (listPage path) hydrates lastTurnEndedAt & lastTurnEndReason
+    const page = await spec.listPage?.({
+      sortField: 'updatedAt',
+      sortDir: 'desc',
+      offset: 0,
+      limit: 20,
+    })
+    assert.ok(page)
+    const pageById = new Map(page.rows.map((r) => [r.id, r]))
+    assert.equal(pageById.get('s-ok')?.lastTurnEndedAt, okEndTs)
+    assert.equal(pageById.get('s-ok')?.lastTurnEndReason, 'complete')
+    assert.equal(pageById.get('s-ok')?.activityState, 'idle')
+    assert.equal(pageById.get('s-err')?.lastTurnEndedAt, errEndTs)
+    assert.equal(pageById.get('s-err')?.lastTurnEndReason, 'rate_limit')
+    assert.equal(pageById.get('s-err')?.activityState, 'error')
+    assert.equal(pageById.get('s-open')?.lastTurnEndedAt, undefined)
+    assert.equal(pageById.get('s-open')?.lastTurnEndReason, undefined)
+    assert.equal(pageById.get('s-empty')?.lastTurnEndedAt, undefined)
+    assert.equal(pageById.get('s-empty')?.lastTurnEndReason, undefined)
+
+    // 2. Cold spec.list() (listSummaries path) matches identically
+    const listed = await spec.list()
+    const listById = new Map(listed.map((r) => [r.id, r]))
+    assert.equal(listById.get('s-ok')?.lastTurnEndReason, 'complete')
+    assert.equal(listById.get('s-err')?.lastTurnEndReason, 'rate_limit')
+    assert.equal(listById.get('s-err')?.activityState, 'error')
+
+    // 3. Cold peekSummaryAsync (db_read /agents/<id> path) matches identically
+    const readErr = await spec.get('s-err')
+    assert.equal(readErr?.lastTurnEndedAt, errEndTs)
+    assert.equal(readErr?.lastTurnEndReason, 'rate_limit')
+    assert.equal(readErr?.activityState, 'error')
+
+    // 4. Verify NO full event-stream scan (`ORDER BY seq ASC`) ever ran
+    const fullScans = executedSql.filter((sql) => /FROM\s+events.*ORDER\s+BY\s+seq\s+ASC/i.test(sql))
+    assert.equal(fullScans.length, 0, `expected zero full event-stream reads, saw: ${fullScans.join('; ')}`)
+  } finally {
+    setSqliteObserver(null)
+    await ctx2.fiber.dispose()
+    await driver2.close()
+  }
+})

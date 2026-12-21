@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
-import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
+import { REQUIRED_RECORD_FIELDS, attachRecordWarnings } from '@biu/type-file-system'
 import {
   deleteEditorContentAsync,
   mutateEditorBlockAsync,
@@ -586,6 +586,55 @@ test('db.update rolls back overlay writes when a later step in the coalesced tra
     assert.equal((await db.tags.recordMetaAsync('/pages', 'p1'))?.emoji ?? null, null, 'emoji write must roll back with the tx')
   } finally {
     tags.writeRecordTagAsync = original
+    await ctx.fiber.dispose()
+  }
+})
+
+test('db.update and db.create pass through backend attachRecordWarnings into result.warnings', async () => {
+  const ctx = new Context()
+  const db = new DatabaseService(ctx).setSqlDriver(new SqliteAsyncDriver({ path: ':memory:' }), { ownsDriver: true })
+  const rows = new Map<string, DbRecord>([['a1', { id: 'a1', title: 'Agent 1' }]])
+  db.register({
+    id: 'mock-agents',
+    path: '/mock-agents',
+    schema: {
+      fields: {
+        ...REQUIRED_RECORD_FIELDS,
+        title: { type: 'string', label: 'Title', writable: true },
+        model: { type: 'string', label: 'Model', writable: true },
+      },
+    },
+    records: { create: true, update: true, delete: false },
+    list: () => [...rows.values()],
+    get: (id) => rows.get(id) ?? null,
+    create: (inputs) =>
+      inputs.map((input, idx) => {
+        const id = `created-${idx + 1}`
+        const rec: DbRecord = { id, title: String(input.title ?? id), model: String(input.model ?? '') }
+        rows.set(id, rec)
+        return attachRecordWarnings(rec, ['use acpModel instead of model'])
+      }),
+    update: (id, patch) => {
+      const next: DbRecord = { ...(rows.get(id) ?? { id }), ...patch }
+      rows.set(id, next)
+      return attachRecordWarnings(next, ['provider ignored under acp'])
+    },
+  })
+  try {
+    const created = (await db.create('/mock-agents', [{ title: 'New', model: 'gpt-5' }])) as {
+      kind: string
+      warnings?: string[]
+    }
+    assert.equal(created.kind, 'created')
+    assert.deepEqual(created.warnings, ['use acpModel instead of model'])
+
+    const updated = (await db.update('/mock-agents/a1', { model: 'gpt-5' })) as {
+      kind: string
+      warnings?: string[]
+    }
+    assert.equal(updated.kind, 'record')
+    assert.deepEqual(updated.warnings, ['provider ignored under acp'])
+  } finally {
     await ctx.fiber.dispose()
   }
 })

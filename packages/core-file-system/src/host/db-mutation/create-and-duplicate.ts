@@ -1,5 +1,5 @@
 import { getRuntimeCapabilities } from '@biu/host-runtime/runtime'
-import { emptySchemaValue, type DbRecord } from '@biu/type-file-system'
+import { emptySchemaValue, getRecordWarnings, type DbRecord } from '@biu/type-file-system'
 import type { PageBanner } from '../../page-banner.ts'
 import {
   COMMENTS_COLLECTION_PATH,
@@ -145,8 +145,12 @@ export async function createRecordsNow(
   const personalOnly = isPersonalOnlyCollection(spec.path)
   const editorBacked = isEditorContentSpec(spec)
   const items: Array<{ kind: 'record'; path: string; value: DbRecord }> = []
+  const warnings: string[] = []
 
   const runPostCreate = async (created: DbRecord[]) => {
+    for (const rec of created) {
+      warnings.push(...getRecordWarnings(rec))
+    }
     for (const [index, record] of created.entries()) {
       const parentRecordId = parentField ? String(record[parentField] ?? '').trim() : ''
       if (spec.path !== WORKSPACE_MEMBERS_COLLECTION_PATH && spec.path !== COMMENTS_COLLECTION_PATH) {
@@ -260,10 +264,12 @@ export async function createRecordsNow(
       recordTitle: title,
     })
   }
+  const uniqueWarnings = [...new Set(warnings)]
   return {
     kind: 'created' as const,
     path: spec.path,
     items,
+    ...(uniqueWarnings.length ? { warnings: uniqueWarnings } : {}),
   }
 }
 

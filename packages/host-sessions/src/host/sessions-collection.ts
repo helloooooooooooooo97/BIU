@@ -15,7 +15,7 @@ import {
   queryNativeOrFallback,
   queryOneNativeOrFallback,
 } from '@biu/host-storage/sql-portable'
-import { recordBuiltinValues, normalizeSchemaValue } from '@biu/type-file-system'
+import { attachRecordWarnings, recordBuiltinValues, normalizeSchemaValue } from '@biu/type-file-system'
 import {
   formatAcpCommandLine,
   isAgentStateActive,
@@ -35,7 +35,7 @@ import {
 } from '@biu/types/session'
 import { buildAcpConfigFromPreset, inferAcpPreset } from './acp/presets.ts'
 import { COMPACT_GUIDE, lastUsageBeforeCompact, retrieveHistory } from './session-compact.ts'
-import { projectTrajectoryRows } from './trajectory-index.ts'
+import { findEvent, projectTrajectoryRows } from './trajectory-index.ts'
 import { GROK_COLORS, GROK_SHAPES, ensureSessionMascot, isSessionMascot, mascotFromSessionId } from './session-mascot.ts'
 import { sqlRowToSessionSummary, type SqlSessionSummaryRow } from './session-summary.ts'
 import { currentAgentId } from './session-scope.ts'
@@ -123,6 +123,9 @@ type SessionsLike = {
   isBusy?: (id: string) => boolean
   waitingApprovals?: (id: string) => number
   getLastTurnEnd?: (id: string) => { endedAt: number; reason?: string } | undefined
+  hydrateLastTurnEnds?: (
+    items: ReadonlyArray<{ id: string; eventCount: number; updatedAt: number }>,
+  ) => Promise<Map<string, { endedAt: number; reason?: string } | undefined>>
   getReviewedAt?: (id: string) => number | undefined
   inboxPending?: (id: string) => number
   /**
@@ -325,6 +328,80 @@ function hasNonEmptyAcpOptionValues(
   return false
 }
 
+function collectEngineFieldWarnings(input: {
+  effectiveRuntime: SessionRuntime
+  hasNativeModel: boolean
+  hasNativeProvider: boolean
+  hasAcpModel: boolean
+  hasAcpConfigOptions: boolean
+}): string[] {
+  const warnings: string[] = []
+  if (input.effectiveRuntime === 'acp') {
+    const nativeFields: string[] = []
+    if (input.hasNativeModel) nativeFields.push('model')
+    if (input.hasNativeProvider) nativeFields.push('provider')
+    if (nativeFields.length > 0) {
+      warnings.push(
+        `当前生效执行引擎为 acp，顶层 native 字段（${nativeFields.join('、')}）不会对 ACP 生效；请改用 acpModel 或 acpConfigOptions（例如 {"model":"gemini-helium","thought_level":"high"}）。`,
+      )
+    }
+  } else {
+    const acpFields: string[] = []
+    if (input.hasAcpModel) acpFields.push('acpModel')
+    if (input.hasAcpConfigOptions) acpFields.push('acpConfigOptions')
+    if (acpFields.length > 0) {
+      warnings.push(
+        `当前生效执行引擎为 native，ACP 字段（${acpFields.join('、')}）不会生效；如需使用 ACP，请设置 runtime="acp" 并提供 acpCommand（例如 "agy acp" 或 "gemini --acp"）。`,
+      )
+    }
+  }
+  return warnings
+}
+
+const MAX_RAW_DATA_URL_CHARS = 4096
+const MAX_RAW_STRING_CHARS = 65_536
+
+function truncateRawString(value: string, fieldPath: string, truncatedFields: string[], maxChars: number): string {
+  if (value.length <= maxChars) return value
+  truncatedFields.push(`${fieldPath} (${value.length} chars)`)
+  const previewLen = value.startsWith('data:') ? 128 : Math.min(maxChars, 16_384)
+  return `${value.slice(0, previewLen)}…[truncated from ${value.length} chars]`
+}
+
+function sanitizeRawEventValue(
+  value: unknown,
+  fieldPath: string,
+  truncatedFields: string[],
+): unknown {
+  if (typeof value === 'string') {
+    const isDataUrl = value.startsWith('data:')
+    const cap = isDataUrl ? MAX_RAW_DATA_URL_CHARS : MAX_RAW_STRING_CHARS
+    return truncateRawString(value, fieldPath, truncatedFields, cap)
+  }
+  if (Array.isArray(value)) {
+    return value.map((item, idx) => sanitizeRawEventValue(item, `${fieldPath}[${idx}]`, truncatedFields))
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v === undefined) continue
+      const nextPath = fieldPath ? `${fieldPath}.${k}` : k
+      out[k] = sanitizeRawEventValue(v, nextPath, truncatedFields)
+    }
+    return out
+  }
+  return value
+}
+
+function sanitizeRawEvent(event: SessionEvent): { event: Record<string, unknown>; truncatedFields?: string[] } {
+  const truncatedFields: string[] = []
+  const sanitized = sanitizeRawEventValue(event, '', truncatedFields) as Record<string, unknown>
+  return {
+    event: sanitized,
+    ...(truncatedFields.length ? { truncatedFields } : {}),
+  }
+}
+
 function applyAcpModelAndConfigOptions(
   base: SessionAcpConfig,
   modelPatch: ParsedAcpModelPatch,
@@ -418,6 +495,12 @@ function asRecord(row: SessionSummary, hooks?: SessionLiveActivityHooks): DbReco
     extraTools: Array.isArray(row.config?.extraTools) ? row.config.extraTools.map(String) : [],
     autoCompactInputTokens: row.config?.autoCompactInputTokens ?? 0,
     maxSteps: row.config?.maxSteps ?? 0,
+    ...(typeof row.lastTurnEndedAt === 'number' && Number.isFinite(row.lastTurnEndedAt) && row.lastTurnEndedAt > 0
+      ? { lastTurnEndedAt: row.lastTurnEndedAt }
+      : {}),
+    ...(typeof row.lastTurnEndReason === 'string' && row.lastTurnEndReason.trim()
+      ? { lastTurnEndReason: row.lastTurnEndReason.trim() }
+      : {}),
     mascot,
     mascotName: nameFromSessionMascot(mascot),
     mascotShape: mascot.shape,
@@ -774,7 +857,22 @@ function summarySortValue(row: SessionSummary, field: string): number | string {
 
 export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { peek: (id: string) => DbRecord | undefined } {
   const toRecord = (row: SessionSummary) => asRecord(row, sessions)
-  const list = async () => (await sessions.listSummaries()).map(toRecord)
+  const list = async () => {
+    const summaries = await sessions.listSummaries()
+    if (!summaries.length || typeof sessions.hydrateLastTurnEnds !== 'function') {
+      return summaries.map(toRecord)
+    }
+    const ends = await sessions.hydrateLastTurnEnds(summaries)
+    return summaries.map((row) => {
+      const end = ends.get(row.id)
+      if (!end) return toRecord(row)
+      return toRecord({
+        ...row,
+        lastTurnEndedAt: end.endedAt,
+        ...(end.reason ? { lastTurnEndReason: end.reason } : {}),
+      })
+    })
+  }
   return {
     id: 'agents',
     path: '/agents',
@@ -784,7 +882,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       route: '/db-agents',
       title: '代理',
       inspector: true,
-      blurb: '这张表的每一行是一个代理（agent）。一个代理 = 一个 session，id 就是代理 id。用户说「再开一个 agent / 叫另一个代理去做」= 在本表 db_create 新建一行（caps.create 为真时），或直接给已有代理发消息（action=send），不要去建插件。你自己也是其中一个代理。列表 db_list /agents。新建或改标题/emoji/标签/执行引擎（runtime=native|acp）/ACP 命令（acpCommand，如 gemini --acp 或 agy acp）/ACP 子模型（acpModel，写入 config.acp.model）/ACP 动态配置项（acpConfigOptions，对象或 JSON 字符串，写入 config.acp.configOptions；如 agy acp 传 {"model":"gemini-helium","thought_level":"high"}，update 时与现有项合并，单键传 null/"" 删除，整体传 null/""/{} 清空；单独改 acpModel/acpConfigOptions 或传相同 acpCommand 会保留已有 ACP 命令与会话状态）/native 模型（model）/服务商/系统提示/模式/额外工具/自动压缩输入 token/项目路径：db_create /agents 或 db_update /agents/<id>。聊天记录不在这张表，不能用 db_update 写对话。删除 db_delete 进回收站（记录还在）；彻底删除用 purge=true 或 db_action /trash/agents::<id> action=delete。本表动作（db_action path=/agents/<代理id> action=…）：fork=从这个代理复制一份独立副本（可查看权限即可）；send=直接给另一个代理发消息并驱动它回复（仅代理创建者本人可用；必填 args.text；可选 args.wait 默认 true 等待它回复，false 异步入队后再用 progress 查进度）；cancel=立即中断这个代理正在执行的当前回合（仅代理创建者本人可用，用于满标或任务完成后及时停机止损）；inspect=看这个代理的配置和最近几句对话（可选 args.limit）；query=在这一行代理的时间线里查事件（args.query 匹配类型或摘要，可再传 args.type；不传 query 返回最近若干条）；progress=看它当前回合忙不忙、在用什么工具、刚说了什么以及累计 token 消耗（轮询时把上次返回的 newestSeq 当作 afterSeq）；status=看它上下文 token 用了多少；compact=压缩它的旧上下文（第一次不传 text 会返回该怎么写摘要，第二次把摘要放进 args.text）；clear=丢掉摘要、硬切压缩点；retrieve=按关键词找回被压缩的旧内容（必填 args.query）；rename=根据用户发给这个代理的最近 100 条消息（带时间戳）给这个 agent 起准确名字。',
+      blurb: '这张表的每一行是一个代理（agent）。一个代理 = 一个 session，id 就是代理 id。用户说「再开一个 agent / 叫另一个代理去做」= 在本表 db_create 新建一行（caps.create 为真时），或直接给已有代理发消息（action=send），不要去建插件。你自己也是其中一个代理。列表 db_list /agents。新建或改标题/emoji/标签/执行引擎（runtime=native|acp）/ACP 命令（acpCommand，如 gemini --acp 或 agy acp）/ACP 子模型（acpModel，写入 config.acp.model）/ACP 动态配置项（acpConfigOptions，对象或 JSON 字符串，写入 config.acp.configOptions；如 agy acp 传 {"model":"gemini-helium","thought_level":"high"}，update 时与现有项合并，单键传 null/"" 删除，整体传 null/""/{} 清空；单独改 acpModel/acpConfigOptions 或传相同 acpCommand 会保留已有 ACP 命令与会话状态）/native 模型（model）/服务商/系统提示/模式/额外工具/自动压缩输入 token/项目路径：db_create /agents 或 db_update /agents/<id>。聊天记录不在这张表，不能用 db_update 写对话。删除 db_delete 进回收站（记录还在）；彻底删除用 purge=true 或 db_action /trash/agents::<id> action=delete。本表动作（db_action path=/agents/<代理id> action=…）：fork=从这个代理复制一份独立副本（可查看权限即可）；send=直接给另一个代理发消息并驱动它回复（仅代理创建者本人可用；必填 args.text；可选 args.wait 默认 true 等待它回复，false 异步入队后再用 progress 查进度）；cancel=立即中断这个代理正在执行的当前回合（仅代理创建者本人可用，用于满标或任务完成后及时停机止损）；inspect=看这个代理的配置和最近几句对话（可选 args.limit；传 args.seq 时按精确序号返回该条完整原始事件 JSON）；query=在这一行代理的时间线里查事件（args.query 匹配类型或摘要，可再传 args.type；传 args.seq 精确读取单条事件并默认返回完整原始事件 JSON；传 args.raw=true 返回完整原始事件对象含 images/tool_calls/参数与结果；不传 query 返回最近若干条）；progress=看它当前回合忙不忙、在用什么工具、刚说了什么以及累计 token 消耗（轮询时把上次返回的 newestSeq 当作 afterSeq）；status=看它上下文 token 用了多少；compact=压缩它的旧上下文（第一次不传 text 会返回该怎么写摘要，第二次把摘要放进 args.text）；clear=丢掉摘要、硬切压缩点；retrieve=按关键词找回被压缩的旧内容（必填 args.query）；rename=根据用户发给这个代理的最近 100 条消息（带时间戳）给这个 agent 起准确名字。',
       order: 18,
       icon: 'cursor',
     },
@@ -967,17 +1065,33 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         config.runtime = patch.runtime
       }
       const hasAcpCommand = 'acpCommand' in patch && patch.acpCommand !== undefined
+      const hasNativeModel = typeof patch.model === 'string' && patch.model.trim().length > 0
+      const hasNativeProvider = typeof patch.provider === 'string' && patch.provider.trim().length > 0
+      const hasAcpModel = acpModelPatch.present && acpModelPatch.value.length > 0
+      const hasAcpConfigOptions =
+        acpConfigOptionsPatch.present &&
+        acpConfigOptionsPatch.kind === 'merge' &&
+        Object.keys(acpConfigOptionsPatch.set).length > 0
+      let cachedCurConfig: SessionConfig | null | undefined
       const readCurrentConfig = async (): Promise<SessionConfig | undefined> => {
+        if (cachedCurConfig !== undefined) return cachedCurConfig ?? undefined
         const peeked = sessions.peekSummaryAsync ? await sessions.peekSummaryAsync(id) : sessions.peekSummary?.(id)
-        if (peeked) return peeked.config
+        if (peeked) {
+          cachedCurConfig = peeked.config ?? null
+          return peeked.config
+        }
         if (sessions.require) {
           try {
-            return (await sessions.require(id))?.config ?? undefined
+            const loaded = (await sessions.require(id))?.config ?? undefined
+            cachedCurConfig = loaded ?? null
+            return loaded
           } catch {
             /* fallback to listSummaries */
           }
         }
-        return (await sessions.listSummaries()).find((row) => row.id === id)?.config
+        const fromList = (await sessions.listSummaries()).find((row) => row.id === id)?.config
+        cachedCurConfig = fromList ?? null
+        return fromList
       }
 
       if (config.runtime === 'native') {
@@ -1021,6 +1135,21 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           )
         }
       }
+      const effectiveRuntime: SessionRuntime =
+        config.runtime === 'acp' || config.runtime === 'native'
+          ? config.runtime
+          : hasNativeModel || hasNativeProvider
+            ? (await readCurrentConfig())?.runtime === 'acp'
+              ? 'acp'
+              : 'native'
+            : 'native'
+      const warnings = collectEngineFieldWarnings({
+        effectiveRuntime,
+        hasNativeModel,
+        hasNativeProvider,
+        hasAcpModel,
+        hasAcpConfigOptions,
+      })
       if (typeof patch.model === 'string') config.model = patch.model
       if (patch.provider === 'deepseek' || patch.provider === 'openai' || patch.provider === 'anthropic') {
         config.provider = patch.provider
@@ -1046,7 +1175,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       const peeked = sessions.peekSummaryAsync ? await sessions.peekSummaryAsync(id) : sessions.peekSummary?.(id)
       const next = peeked ? toRecord(peeked) : (await list()).find((row) => row.id === id)
       if (!next) throw new Error(`unknown session: ${id}`)
-      return next
+      return attachRecordWarnings(next, warnings)
     },
     create: sessions.create
       ? async (rows) => {
@@ -1054,6 +1183,13 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           for (const fields of rows) {
             const acpModelPatch = parseAcpModelPatch(fields)
             const acpConfigOptionsPatch = parseAcpConfigOptionsPatch(fields)
+            const hasNativeModel = typeof fields.model === 'string' && fields.model.trim().length > 0
+            const hasNativeProvider = typeof fields.provider === 'string' && fields.provider.trim().length > 0
+            const hasAcpModel = acpModelPatch.present && acpModelPatch.value.length > 0
+            const hasAcpConfigOptions =
+              acpConfigOptionsPatch.present &&
+              acpConfigOptionsPatch.kind === 'merge' &&
+              Object.keys(acpConfigOptionsPatch.set).length > 0
             const initConfig: SessionConfig = {}
             if (fields.runtime === 'acp' || fields.runtime === 'native') {
               initConfig.runtime = fields.runtime
@@ -1074,11 +1210,19 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
               const defaultAcp =
                 buildAcpConfigFromPreset('gemini') ?? { preset: 'gemini', command: 'gemini', args: ['--acp'] }
               initConfig.acp = applyAcpModelAndConfigOptions(defaultAcp, acpModelPatch, acpConfigOptionsPatch)
-            } else if (hasNonEmptyAcpOptionValues(acpModelPatch, acpConfigOptionsPatch)) {
+            } else if (initConfig.runtime !== 'native' && hasNonEmptyAcpOptionValues(acpModelPatch, acpConfigOptionsPatch)) {
               throw new Error(
                 'cannot set acpModel or acpConfigOptions without an ACP command; set runtime="acp" and acpCommand first (e.g. "agy acp" or "gemini --acp")',
               )
             }
+            const effectiveRuntime: SessionRuntime = initConfig.runtime === 'acp' ? 'acp' : 'native'
+            const warnings = collectEngineFieldWarnings({
+              effectiveRuntime,
+              hasNativeModel,
+              hasNativeProvider,
+              hasAcpModel,
+              hasAcpConfigOptions,
+            })
             if (fields.provider === 'deepseek' || fields.provider === 'openai' || fields.provider === 'anthropic') {
               initConfig.provider = fields.provider
             }
@@ -1098,7 +1242,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
               : sessions.peekSummary?.(rec.id)
             const next = peeked ? toRecord(peeked) : (await list()).find((row) => row.id === rec.id)
             if (!next) throw new Error(`unknown session: ${rec.id}`)
-            out.push(next)
+            out.push(attachRecordWarnings(next, warnings))
           }
           return out
         }
@@ -1281,14 +1425,57 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         for: 'agent',
         placement: [],
         description:
-          '看这一个代理（这一行 session）的配置和最近几句对话。args.limit 默认 12、最大 40。要跟它当前回合用 progress。',
+          '看这一个代理（这一行 session）的配置和最近几句对话。args.limit 默认 12、最大 40。传入 args.seq 时按精确序号返回该条完整原始事件 JSON（含 images、tool_calls、参数与结果等）。要跟它当前回合用 progress。',
         parameters: {
           type: 'object',
-          properties: { limit: { type: 'number', description: '最近消息条数，默认 12，最大 40' } },
+          properties: {
+            limit: { type: 'number', description: '最近消息条数，默认 12，最大 40' },
+            seq: {
+              type: 'number',
+              description: '可选：按精确序号读取单条完整原始事件 JSON（含 images、tool_calls、参数与结果等字段）',
+            },
+            raw: {
+              type: 'boolean',
+              description: '可选：配合 seq 控制是否返回完整原始事件对象（传了 seq 时默认为 true）',
+            },
+          },
         },
         run: async (id, _record, args) => {
           if (!sessions.require) throw new Error('session inspect unavailable')
           const record = await sessions.require(id)
+          const hasSeq = args?.seq !== undefined && args?.seq !== null && args?.seq !== ''
+          if (hasSeq) {
+            const seq = Number(args.seq)
+            if (!Number.isInteger(seq)) throw new Error('invalid seq: expected an integer event sequence number')
+            const found = findEvent(record.events, seq)
+            if (!found) {
+              return { ok: true, id: record.id, agentId: record.id, seq, hits: 0, event: null }
+            }
+            const raw = args?.raw !== false
+            if (raw) {
+              const { event, truncatedFields } = sanitizeRawEvent(found)
+              return {
+                ok: true,
+                id: record.id,
+                agentId: record.id,
+                seq,
+                hits: 1,
+                event,
+                ...(truncatedFields ? { truncatedFields } : {}),
+              }
+            }
+            const row = projectTrajectoryRows(record.events).find((item) => item.seq === seq)
+            return {
+              ok: true,
+              id: record.id,
+              agentId: record.id,
+              seq,
+              hits: 1,
+              summary: row
+                ? { seq: row.seq, type: row.type, turn: row.turn, step: row.step, summary: row.summary }
+                : { seq: found.seq, type: found.type, turn: null, step: null, summary: found.type },
+            }
+          }
           const limit = Math.min(40, Math.max(1, Number(args?.limit) || 12))
           const agentState = sessions.getAgentState?.(id, { config: record.config ?? undefined })
           const active = agentState ? isAgentStateActive(agentState.state) : Boolean(sessions.isBusy?.(id))
@@ -1313,18 +1500,59 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         for: 'agent',
         placement: [],
         description:
-          '在这一个代理的时间线里查事件。args.query 匹配类型或摘要；args.type 可限定事件类型。不传 query 时返回最近若干条。只查这一行 session。',
+          '在这一个代理的时间线里查事件。args.query 匹配类型或摘要；args.type 可限定事件类型；args.seq 按精确序号定位单条事件（传入时默认返回完整原始事件 JSON）；args.raw=true 时返回完整原始事件对象（含 images、tool_calls、参数与结果等字段，不再截断成 summary）。不传 query 返回最近若干条。只查这一行 session。',
         parameters: {
           type: 'object',
           properties: {
             query: { type: 'string', description: '关键词，匹配类型或摘要' },
             type: { type: 'string', description: '只看这一类事件，如 tool/call、user/message' },
             limit: { type: 'number', description: '最多几条，默认 40，最大 80' },
+            seq: {
+              type: 'number',
+              description: '按精确序号定位单条事件；传入时默认返回完整原始事件 JSON（含 images、tool_calls、参数与结果等字段）',
+            },
+            raw: {
+              type: 'boolean',
+              description: '是否返回完整原始事件 JSON（默认 false 返回精简 summary；传了 seq 时默认为 true）',
+            },
           },
         },
         run: async (id, _record, args) => {
           if (!sessions.require) throw new Error('session query unavailable')
           const record = await sessions.require(id)
+          const hasSeq = args?.seq !== undefined && args?.seq !== null && args?.seq !== ''
+          const raw = args?.raw === true || (hasSeq && args?.raw !== false)
+          if (hasSeq) {
+            const seq = Number(args.seq)
+            if (!Number.isInteger(seq)) throw new Error('invalid seq: expected an integer event sequence number')
+            const found = findEvent(record.events, seq)
+            if (!found) {
+              return { ok: true, agentId: id, seq, hits: 0, results: [], ...(raw ? { event: null } : {}) }
+            }
+            if (raw) {
+              const { event, truncatedFields } = sanitizeRawEvent(found)
+              return {
+                ok: true,
+                agentId: id,
+                seq,
+                hits: 1,
+                event,
+                results: [event],
+                ...(truncatedFields ? { truncatedFields } : {}),
+              }
+            }
+            const row = projectTrajectoryRows(record.events).find((item) => item.seq === seq)
+            const compact = row
+              ? { seq: row.seq, type: row.type, turn: row.turn, step: row.step, summary: row.summary }
+              : { seq: found.seq, type: found.type, turn: null, step: null, summary: found.type }
+            return {
+              ok: true,
+              agentId: id,
+              seq,
+              hits: 1,
+              results: [compact],
+            }
+          }
           const limit = Math.min(80, Math.max(1, Number(args?.limit) || 40))
           const q = String(args?.query ?? '').trim().toLowerCase()
           const type = String(args?.type ?? '').trim()
@@ -1332,17 +1560,45 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           if (type) rows = rows.filter((row) => row.type === type)
           if (q) rows = rows.filter((row) => `${row.type} ${row.summary}`.toLowerCase().includes(q))
           const matched = rows.slice(-limit)
-          return {
-            ok: true,
-            agentId: id,
-            hits: matched.length,
-            results: matched.map((row) => ({
+          if (!raw) {
+            return {
+              ok: true,
+              agentId: id,
+              hits: matched.length,
+              results: matched.map((row) => ({
+                seq: row.seq,
+                type: row.type,
+                turn: row.turn,
+                step: row.step,
+                summary: row.summary,
+              })),
+            }
+          }
+          const allTruncatedFields: string[] = []
+          const rawResults = matched.map((row) => {
+            const found = findEvent(record.events, row.seq)
+            if (!found) {
+              return { seq: row.seq, type: row.type, turn: row.turn, step: row.step, summary: row.summary }
+            }
+            const { event, truncatedFields } = sanitizeRawEvent(found)
+            if (truncatedFields) {
+              for (const f of truncatedFields) allTruncatedFields.push(`seq:${row.seq}.${f}`)
+            }
+            return {
               seq: row.seq,
               type: row.type,
               turn: row.turn,
               step: row.step,
               summary: row.summary,
-            })),
+              event,
+            }
+          })
+          return {
+            ok: true,
+            agentId: id,
+            hits: rawResults.length,
+            results: rawResults,
+            ...(allTruncatedFields.length ? { truncatedFields: allTruncatedFields } : {}),
           }
         },
       },

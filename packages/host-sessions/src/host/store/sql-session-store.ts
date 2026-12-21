@@ -24,10 +24,12 @@ import {
   type SessionSummaryFilter,
 } from '@biu/types/session'
 import {
+  extractLastTurnEnd,
   parseSessionConfigJson as parseConfig,
   parseSessionMascotJson as parseMascot,
   parseSessionProjectJson as parseProject,
   sqlRowToSessionSummary,
+  type SessionLastTurnEnd,
   type SqlSessionSummaryRow as SessionRow,
 } from '../session-summary.ts'
 /**
@@ -94,6 +96,10 @@ export class AsyncSqlSessionStore implements SessionStore {
   private workspaceFilterResolver: (() => SessionSummaryFilter | undefined) | null = null
   private baseHasResourcePolicies: boolean | null = null
   private summaryMemo = new Map<string, SessionSummary>()
+  private lastTurnEndMemo = new Map<
+    string,
+    { eventCount: number; updatedAt: number; value: SessionLastTurnEnd | null }
+  >()
   /**
    * Bounded LRU of last persisted `(agents, events tail)` state per `(wsId, agentId)` for
    * local single-writer SQLite drivers. Avoids redundant `SELECT ... FROM agents` and
@@ -190,7 +196,186 @@ export class AsyncSqlSessionStore implements SessionStore {
 
   private forgetSummary(wsId: string, id: string) {
     this.summaryMemo.delete(this.memoKey(wsId, id))
-    if (wsId) this.summaryMemo.delete(this.memoKey('', id))
+    this.lastTurnEndMemo.delete(this.memoKey(wsId, id))
+    if (wsId) {
+      this.summaryMemo.delete(this.memoKey('', id))
+      this.lastTurnEndMemo.delete(this.memoKey('', id))
+    }
+  }
+
+  private rememberLastTurnEnd(
+    wsId: string,
+    id: string,
+    eventCount: number,
+    updatedAt: number,
+    value: SessionLastTurnEnd | null,
+  ): void {
+    if (this.lastTurnEndMemo.size > 4096) {
+      this.lastTurnEndMemo.clear()
+    }
+    this.lastTurnEndMemo.set(this.memoKey(wsId, id), {
+      eventCount,
+      updatedAt,
+      value: value ? { ...value } : null,
+    })
+  }
+
+  private parseLastTurnEndRow(row: {
+    type?: string
+    ts?: number | string | null
+    event_json?: string | null
+  }): SessionLastTurnEnd | null {
+    if (!row || row.type === 'turn/start') return null
+    if (row.type !== 'turn/end') return null
+    const rawTs = Number(row.ts)
+    let endedAt = Number.isFinite(rawTs) && rawTs > 0 ? rawTs : 0
+    let reason: string | undefined
+    if (row.event_json) {
+      try {
+        const parsed = JSON.parse(row.event_json) as { ts?: unknown; reason?: unknown }
+        if (endedAt <= 0 && typeof parsed.ts === 'number' && Number.isFinite(parsed.ts) && parsed.ts > 0) {
+          endedAt = parsed.ts
+        }
+        if (typeof parsed.reason === 'string' && parsed.reason.trim()) {
+          reason = parsed.reason.trim()
+        }
+      } catch {
+        /* ignore malformed event_json */
+      }
+    }
+    if (endedAt <= 0) return null
+    return reason ? { endedAt, reason } : { endedAt }
+  }
+
+  /**
+   * Hydrate latest completed `turn/end` metadata for a bounded set of session summaries
+   * using indexed tail lookups on `(agent_id, seq)` — never loads full event streams.
+   */
+  async hydrateLastTurnEnds(
+    items: ReadonlyArray<{ id: string; eventCount: number; updatedAt: number }>,
+    explicitWsId?: string,
+    unclaimedIds?: ReadonlySet<string>,
+  ): Promise<Map<string, SessionLastTurnEnd | undefined>> {
+    const out = new Map<string, SessionLastTurnEnd | undefined>()
+    if (!items.length) return out
+    const wsId = this.resolveWorkspaceId(explicitWsId, false)
+    const wsMisses: Array<{ id: string; eventCount: number; updatedAt: number }> = []
+    const baseMisses: Array<{ id: string; eventCount: number; updatedAt: number }> = []
+
+    for (const item of items) {
+      const id = item.id
+      if (!id) continue
+      const eventCount = Number(item.eventCount) || 0
+      const updatedAt = Number(item.updatedAt) || 0
+      if (eventCount <= 1) {
+        out.set(id, undefined)
+        continue
+      }
+      const cached = this.lastTurnEndMemo.get(this.memoKey(wsId, id))
+      if (cached && cached.eventCount === eventCount && cached.updatedAt === updatedAt) {
+        out.set(id, cached.value ? { ...cached.value } : undefined)
+        continue
+      }
+      if (unclaimedIds?.has(id)) baseMisses.push({ id, eventCount, updatedAt })
+      else wsMisses.push({ id, eventCount, updatedAt })
+    }
+
+    const fetchFromDriver = async (
+      driver: SqlDriverPort,
+      targets: Array<{ id: string; eventCount: number; updatedAt: number }>,
+    ) => {
+      if (!targets.length) return
+      const targetById = new Map(targets.map((t) => [t.id, t]))
+      const found = new Map<string, SessionLastTurnEnd | null>()
+      if (driver.dialect === 'postgres') {
+        const CHUNK = sqlBatchChunkSize(driver, { pg: 500, sqlite: 200 })
+        for (let offset = 0; offset < targets.length; offset += CHUNK) {
+          const chunkIds = targets.slice(offset, offset + CHUNK).map((t) => t.id)
+          const p = createSqlParams(driver.dialect)
+          const rows = await queryNativeOrFallback<{
+            agent_id: string
+            ts: number
+            type: string
+            event_json: string
+          }>(
+            driver,
+            `SELECT DISTINCT ON (agent_id) agent_id, ts, type, event_json
+             FROM events
+             WHERE agent_id ${p.inList(chunkIds, 'text')}
+               AND type IN ('turn/start', 'turn/end')
+             ORDER BY agent_id, seq DESC`,
+            p.params,
+          )
+          for (const row of rows) {
+            found.set(row.agent_id, this.parseLastTurnEndRow(row))
+          }
+        }
+      } else {
+        await Promise.all(
+          targets.map(async (target) => {
+            const p = createSqlParams(driver.dialect)
+            const row = await queryOneNativeOrFallback<{
+              ts: number
+              type: string
+              event_json: string
+            }>(
+              driver,
+              `SELECT ts, type, event_json
+               FROM events
+               WHERE agent_id = ${p.add(target.id)}
+                 AND type IN ('turn/start', 'turn/end')
+               ORDER BY seq DESC
+               LIMIT 1`,
+              p.params,
+            )
+            found.set(target.id, row ? this.parseLastTurnEndRow(row) : null)
+          }),
+        )
+      }
+      for (const [id, target] of targetById) {
+        const val = found.get(id) ?? null
+        this.rememberLastTurnEnd(wsId, id, target.eventCount, target.updatedAt, val)
+        out.set(id, val ? { ...val } : undefined)
+      }
+    }
+
+    if (wsMisses.length) {
+      await fetchFromDriver(this.eventsDriverForWorkspace(wsId, false), wsMisses)
+    }
+    if (baseMisses.length) {
+      await fetchFromDriver(this.eventsDriverForWorkspace('', false), baseMisses)
+    }
+    return out
+  }
+
+  private applyCachedLastTurnEnds(wsId: string, summaries: SessionSummary[]): SessionSummary[] {
+    return summaries.map((summary) => {
+      const cached = this.lastTurnEndMemo.get(this.memoKey(wsId, summary.id))
+      if (!cached || cached.eventCount !== summary.eventCount || cached.updatedAt !== summary.updatedAt) {
+        return summary
+      }
+      if (!cached.value) return summary
+      return {
+        ...summary,
+        lastTurnEndedAt: cached.value.endedAt,
+        ...(cached.value.reason ? { lastTurnEndReason: cached.value.reason } : {}),
+      }
+    })
+  }
+
+  private applyLastTurnEndMap(
+    summaries: SessionSummary[],
+    ends: Map<string, SessionLastTurnEnd | undefined>,
+  ): SessionSummary[] {
+    return summaries.map((summary) => {
+      const end = ends.get(summary.id)
+      if (!end) return summary
+      return {
+        ...summary,
+        lastTurnEndedAt: end.endedAt,
+        ...(end.reason ? { lastTurnEndReason: end.reason } : {}),
+      }
+    })
   }
 
   private isLocalSqliteCacheEligible(wsDriver: SqlDriverPort, evDriver: SqlDriverPort): boolean {
@@ -905,6 +1090,8 @@ export class AsyncSqlSessionStore implements SessionStore {
         }
       }
 
+      const lastTurnEnd = extractLastTurnEnd(record.events)
+      this.rememberLastTurnEnd(wsId, record.id, eventCount, updatedAt, lastTurnEnd ?? null)
       this.rememberSummary(
         wsId,
         sqlRowToSessionSummary({
@@ -918,6 +1105,9 @@ export class AsyncSqlSessionStore implements SessionStore {
           updated_at: updatedAt,
           last_message_at: lastMessageAt,
           first_event_at: firstEventAt,
+          ...(lastTurnEnd
+            ? { last_turn_ended_at: lastTurnEnd.endedAt, last_turn_end_reason: lastTurnEnd.reason }
+            : {}),
         }),
       )
     } catch (err) {
@@ -989,7 +1179,10 @@ export class AsyncSqlSessionStore implements SessionStore {
              ORDER BY a.updated_at DESC`,
             p.params,
           )
-      const summaries = rows.map(sqlRowToSessionSummary)
+      const rawSummaries = rows.map(sqlRowToSessionSummary)
+      // Keep listSummaries free of events-table queries (see diagnostics-fixes.test.ts);
+      // reuse already-memoized turn-end metadata and let /agents list/listPage/peekSummaryAsync hydrate cold rows.
+      const summaries = this.applyCachedLastTurnEnds(workspaceId, rawSummaries)
       for (const s of summaries) this.rememberSummary(workspaceId, s)
       return summaries
     }
@@ -1018,7 +1211,8 @@ export class AsyncSqlSessionStore implements SessionStore {
       }
       rows.sort((a, b) => Number(b.updated_at) - Number(a.updated_at))
     }
-    const summaries = rows.map(sqlRowToSessionSummary)
+    const rawSummaries = rows.map(sqlRowToSessionSummary)
+    const summaries = this.applyCachedLastTurnEnds(workspaceId, rawSummaries)
     for (const s of summaries) this.rememberSummary(workspaceId, s)
     return summaries
   }
@@ -1065,6 +1259,7 @@ export class AsyncSqlSessionStore implements SessionStore {
     const filter = this.resolveFilter()
     const wsId = this.resolveWorkspaceId(filter?.workspaceId, false)
     const wsDriver = this.sqlDriverForWorkspace(wsId, false)
+    let fromBase = false
     const p1 = createSqlParams(wsDriver.dialect)
     let row = await queryOneNativeOrFallback<SessionRow>(
       wsDriver,
@@ -1078,11 +1273,19 @@ export class AsyncSqlSessionStore implements SessionStore {
         `SELECT ${SUMMARY_SELECT_COLS} FROM agents WHERE id = ${p2.add(id)}`,
         p2.params,
       )
+      fromBase = Boolean(row)
     }
     if (!row) return undefined
-    const summary = sqlRowToSessionSummary(row)
-    this.rememberSummary(wsId, summary)
-    return summary
+    const raw = sqlRowToSessionSummary(row)
+    const ends = await this.hydrateLastTurnEnds(
+      [raw],
+      wsId,
+      fromBase ? new Set([id]) : undefined,
+    )
+    const [summary] = this.applyLastTurnEndMap([raw], ends)
+    const resolved = summary ?? raw
+    this.rememberSummary(wsId, resolved)
+    return resolved
   }
 
   /** Non-blocking synchronous cache lookup. */
@@ -1126,6 +1329,7 @@ export class AsyncSqlSessionStore implements SessionStore {
 
   close() {
     this.summaryMemo.clear()
+    this.lastTurnEndMemo.clear()
     this.persistedState.clear()
     this.activeSaves.clear()
     if (this.ownsDriver) {
