@@ -237,6 +237,7 @@ export const BIU_UI_EXPORTS = [
   'CHAT_DOCK_STACK',
   'CHAT_OVERLAY_Z',
   'CHAT_STAGE_CENTER',
+  'CHAT_STAGE_EMBED',
   'CHAT_STAGE_PANE',
   'ChatCount',
   'ChatDockStack',

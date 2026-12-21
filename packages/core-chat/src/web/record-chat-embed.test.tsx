@@ -1,5 +1,7 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
@@ -385,4 +387,188 @@ test('SessionRecordChat passes activeSession into embedded composer so ACP runti
     assert.ok(trigger.classList.contains('is-acp'), 'embedded composer should reflect ACP runtime from activeSession')
     assert.ok(trigger.querySelector('svg[data-acp-icon="claude-code"]'), 'embedded composer should render Claude ACP icon')
   })
+})
+
+test('SessionRecordChat uses embed ChatStage variant, unpins immediately on upward wheel/touchmove, and guards programmatic scrollTop writes', async () => {
+  const resizeCallbacks: Array<() => void> = []
+  class FakeResizeObserver {
+    private cb: () => void
+    constructor(cb: () => void) {
+      this.cb = cb
+      resizeCallbacks.push(cb)
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://test.local')
+      if (url.pathname === '/api/chat/config') {
+        return new Response(JSON.stringify({ provider: 'deepseek', model: 'deepseek-v4-flash', toolCatalog: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.pathname === '/api/agents/agent-scroll' && (!init?.method || init.method === 'GET')) {
+        return new Response(
+          JSON.stringify({
+            id: 'agent-scroll',
+            busy: false,
+            hasMore: false,
+            events: [
+              { type: 'user/message', text: '滚动问题一', kind: 'wake', seq: 1, ts: 1000 },
+              { type: 'assistant/message', text: '滚动回复一', seq: 2, ts: 1001 },
+              { type: 'turn/end', turn: 1, reason: 'complete', seq: 3, ts: 1002 },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
+    }),
+  )
+
+  const { service } = makeFakeSessionView('agent-sidebar')
+  const { bus, emit } = makeSnapshotBus()
+  const view = render(
+    <MemoryRouter>
+      <div className="fsdb-right-body" data-testid="embed-scroller">
+        <SessionRecordChat
+          record={{ id: 'agent-scroll', title: '滚动测试代理' }}
+          field="events"
+          spec={{ type: 'file', label: '会话' }}
+          value={null}
+          sessionView={service}
+          snapshot={bus}
+        />
+      </div>
+    </MemoryRouter>,
+  )
+
+  const scroller = view.getByTestId('embed-scroller')
+  let mockScrollHeight = 1600
+  let mockScrollTop = 0
+  let dispatchSyncScrollOnWrite = false
+  Object.defineProperty(scroller, 'scrollHeight', { get: () => mockScrollHeight, configurable: true })
+  Object.defineProperty(scroller, 'clientHeight', { value: 600, configurable: true })
+  Object.defineProperty(scroller, 'scrollTop', {
+    get: () => mockScrollTop,
+    set: (v: number) => {
+      mockScrollTop = v
+      if (dispatchSyncScrollOnWrite) {
+        scroller.dispatchEvent(new Event('scroll'))
+      }
+    },
+    configurable: true,
+  })
+
+  await waitFor(() => {
+    assert.ok(view.getByText('滚动回复一'))
+  })
+
+  // 1) ChatStage must use embed variant utilities (never overflow-y-auto / overscroll-contain / flex-1)
+  const stage = view.container.querySelector('.chat-stage') as HTMLElement | null
+  assert.ok(stage)
+  assert.match(stage.className, /\bflex-none\b/)
+  assert.match(stage.className, /\boverflow-visible\b/)
+  assert.match(stage.className, /\boverscroll-auto\b/)
+  assert.doesNotMatch(stage.className, /\bflex-1\b|\boverflow-y-auto\b|\boverflow-x-hidden\b|\boverscroll-contain\b/)
+
+  assert.equal(scroller.scrollTop, 1600)
+
+  // 2) Programmatic scrollTop shrink triggering synchronous scroll must NOT falsely unpin stickToBottomRef
+  dispatchSyncScrollOnWrite = true
+  mockScrollHeight = 1400
+  act(() => {
+    for (const cb of resizeCallbacks) cb()
+  })
+  assert.equal(scroller.scrollTop, 1400)
+  // Still pinned: growing content keeps sticking to bottom
+  mockScrollHeight = 1700
+  act(() => {
+    for (const cb of resizeCallbacks) cb()
+  })
+  assert.equal(scroller.scrollTop, 1700)
+  dispatchSyncScrollOnWrite = false
+
+  // 3) Upward wheel immediately unpins BEFORE any scroll event fires, so ResizeObserver does not yank scrollTop back
+  fireEvent.wheel(scroller, { deltaY: -40 })
+  mockScrollTop = 900
+  mockScrollHeight = 2000
+  act(() => {
+    for (const cb of resizeCallbacks) cb()
+  })
+  assert.equal(scroller.scrollTop, 900, 'upward wheel must immediately unpin stickToBottom before ResizeObserver')
+  fireEvent.scroll(scroller)
+
+  // 4) Scrolling back down to bottom re-pins stickToBottom
+  mockScrollTop = 1400 // scrollHeight(2000) - clientHeight(600) = 1400 -> distanceFromChatBottom === 0
+  fireEvent.scroll(scroller)
+  mockScrollHeight = 2200
+  act(() => {
+    for (const cb of resizeCallbacks) cb()
+  })
+  assert.equal(scroller.scrollTop, 2200, 'scrolling back to bottom must re-pin stickToBottom')
+
+  // 5) Upward touchmove (finger dragging down => clientY increases) immediately unpins before streaming/ResizeObserver
+  fireEvent.touchStart(scroller, { touches: [{ clientY: 200 }] })
+  fireEvent.touchMove(scroller, { touches: [{ clientY: 240 }] })
+  mockScrollTop = 1100
+  mockScrollHeight = 2500
+  act(() => {
+    emit('session', {
+      agentId: 'agent-scroll',
+      event: { type: 'assistant/chunk', text: '追加流式内容', seq: 10, ts: 2000 },
+    })
+    for (const cb of resizeCallbacks) cb()
+  })
+  assert.equal(scroller.scrollTop, 1100, 'upward touchmove must immediately unpin stickToBottom')
+})
+
+test('CSS cascade layers keep embedded scroll, sticky overrides, and grid stage rows unshadowed by @layer utilities', () => {
+  const root = resolve(import.meta.dirname, '../../../..')
+  const styleCss = readFileSync(resolve(root, 'web/style.css'), 'utf8')
+  const overlayCss = readFileSync(resolve(root, 'packages/web-app-shell/src/web/overlay-chat.css'), 'utf8')
+  const workbenchCss = readFileSync(resolve(root, 'packages/web-app-shell/src/web/workbench.css'), 'utf8')
+
+  const extractLayer = (css: string, layerName: string): string => {
+    const marker = `@layer ${layerName} {`
+    const start = css.indexOf(marker)
+    if (start < 0) return ''
+    let depth = 0
+    for (let i = start + marker.length - 1; i < css.length; i += 1) {
+      const ch = css[i]
+      if (ch === '{') depth += 1
+      else if (ch === '}') {
+        depth -= 1
+        if (depth === 0) return css.slice(start + marker.length, i)
+      }
+    }
+    return ''
+  }
+
+  const styleComponents = extractLayer(styleCss, 'components')
+  const styleUtilities = extractLayer(styleCss, 'utilities')
+  const overlayComponents = extractLayer(overlayCss, 'components')
+  const overlayUtilities = extractLayer(overlayCss, 'utilities')
+
+  // .sticky -> position: static overrides must live in @layer utilities so Tailwind @layer utilities .sticky cannot override them
+  assert.doesNotMatch(styleComponents, /\.chat-pane \.chat-stage \.sticky\s*\{/)
+  assert.match(styleUtilities, /\.chat-pane \.chat-stage \.sticky\s*\{[^}]*position:\s*static/s)
+  assert.match(styleUtilities, /\.chat-pane \.chat-stage \.chat-turn\.is-live\s*>\s*\[data-chat-kind='user'\]\s*\{[^}]*position:\s*sticky/s)
+
+  assert.doesNotMatch(overlayComponents, /\.chat-overlay-panel \.chat-stage \.sticky\s*\{/)
+  assert.match(overlayUtilities, /\.chat-overlay-panel \.chat-stage \.sticky\s*\{[^}]*position:\s*static/s)
+  assert.match(
+    overlayUtilities,
+    /\.chat-overlay-panel \.chat-stage \.chat-turn\.is-live\s*>\s*\[data-chat-kind='user'\]\s*\{[^}]*position:\s*sticky/s,
+  )
+
+  // Defensive grid-template-rows: minmax(0, 1fr) on stage grid wrappers
+  assert.match(styleComponents, /\.inspector-stage,\s*\.app-stage\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\)/s)
+  assert.match(workbenchCss, /\.inspector-split-leaf-stage\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\)/s)
 })

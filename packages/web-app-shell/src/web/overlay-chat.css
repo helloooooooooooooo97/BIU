@@ -157,17 +157,6 @@ html.dark .chat-overlay-panel {
   padding-bottom: 8px;
 }
 
-.chat-overlay-panel .chat-stage .sticky {
-  position: static;
-}
-
-.chat-overlay-panel .chat-stage .chat-turn.is-live>[data-chat-kind='user'] {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: transparent;
-}
-
 .chat-overlay-panel .chat-overlay-thread,
 .chat-overlay-panel .chat-pane .chat-overlay-thread {
   display: flex;
@@ -209,5 +198,18 @@ html.dark .chat-overlay-panel {
 .app-shell-module.is-inspector-open .chat-overlay-panel {
   right: var(--inspector-width, 320px);
   width: min(var(--biu-chat-width), calc(100vw - var(--inspector-width, 320px) - 40px));
+}
+}
+
+@layer utilities {
+.chat-overlay-panel .chat-stage .sticky {
+  position: static;
+}
+
+.chat-overlay-panel .chat-stage .chat-turn.is-live>[data-chat-kind='user'] {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: transparent;
 }
 }

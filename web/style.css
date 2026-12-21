@@ -688,6 +688,7 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
 .app-stage {
   position: relative;
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   min-width: 0;
   flex: 1;
@@ -1456,17 +1457,6 @@ html.dark .traj-usage-ring.is-hist {
   overflow-y: auto;
 }
 
-.chat-pane .chat-stage .sticky {
-  position: static;
-}
-
-.chat-pane .chat-stage .chat-turn.is-live>[data-chat-kind='user'] {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: transparent;
-}
-
 .chat-pane .chat-composer-dock {
   position: relative;
   z-index: 10;
@@ -2106,6 +2096,17 @@ html.dark .traj-usage-ring.is-hist {
 }
 
 @layer utilities {
+.chat-pane .chat-stage .sticky {
+  position: static;
+}
+
+.chat-pane .chat-stage .chat-turn.is-live>[data-chat-kind='user'] {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: transparent;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

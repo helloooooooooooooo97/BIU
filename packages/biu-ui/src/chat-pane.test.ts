@@ -5,6 +5,7 @@ import { afterEach, test } from 'vitest'
 import {
   CHAT_DOCK_STACK,
   CHAT_STAGE_CENTER,
+  CHAT_STAGE_EMBED,
   CHAT_STAGE_PANE,
   ChatDockStack,
   ChatPane,
@@ -53,6 +54,13 @@ test('ChatStage and ChatDockStack apply responsive token spacing classes', () =>
   assert.match(CHAT_STAGE_CENTER, /pb-72/)
   assert.doesNotMatch(CHAT_STAGE_CENTER, /px-6|md:px-8|lg:px-10/)
   assert.match(CHAT_STAGE_PANE, /px-1 py-1/)
+  assert.match(CHAT_STAGE_EMBED, /\bflex-none\b/)
+  assert.match(CHAT_STAGE_EMBED, /\boverflow-visible\b/)
+  assert.match(CHAT_STAGE_EMBED, /\boverscroll-auto\b/)
+  assert.match(CHAT_STAGE_EMBED, /\bpx-0\b/)
+  assert.match(CHAT_STAGE_EMBED, /\bpb-3\b/)
+  assert.match(CHAT_STAGE_EMBED, /\bpt-1\b/)
+  assert.doesNotMatch(CHAT_STAGE_EMBED, /\bflex-1\b|\boverflow-y-auto\b|\boverflow-x-hidden\b|\boverscroll-contain\b/)
   assert.match(CHAT_DOCK_STACK, /space-y-2/)
 
   const { container } = render(
@@ -61,12 +69,14 @@ test('ChatStage and ChatDockStack apply responsive token spacing classes', () =>
       null,
       createElement(ChatStage, { variant: 'center', className: 'extra-stage' }, 'Center'),
       createElement(ChatStage, { variant: 'pane' }, 'Pane'),
+      createElement(ChatStage, { variant: 'embed' }, 'Embed'),
       createElement(ChatDockStack, null, 'Dock'),
     ),
   )
-  const [centerEl, paneEl, dockEl] = Array.from(container.firstElementChild!.children) as HTMLElement[]
+  const [centerEl, paneEl, embedEl, dockEl] = Array.from(container.firstElementChild!.children) as HTMLElement[]
   assert.ok(centerEl!.className.includes(CHAT_STAGE_CENTER))
   assert.ok(centerEl!.classList.contains('extra-stage'))
   assert.equal(paneEl!.className, CHAT_STAGE_PANE)
+  assert.equal(embedEl!.className, CHAT_STAGE_EMBED)
   assert.equal(dockEl!.className, CHAT_DOCK_STACK)
 })

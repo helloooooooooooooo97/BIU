@@ -398,8 +398,20 @@ export function SessionRecordChat({
   const [prevTotalTurns, setPrevTotalTurns] = useState(totalTurns)
   const stickToBottomRef = useRef(true)
   const initialScrolledRef = useRef(false)
+  const adjustingScrollRef = useRef(false)
+  const lastScrollTopRef = useRef(0)
   const prependRef = useRef<{ top: number; height: number } | null>(null)
   const prefetchLockRef = useRef(false)
+
+  const setScrollerTop = useCallback((scroller: HTMLElement, nextTop: number) => {
+    adjustingScrollRef.current = true
+    try {
+      scroller.scrollTop = nextTop
+      lastScrollTopRef.current = scroller.scrollTop
+    } finally {
+      adjustingScrollRef.current = false
+    }
+  }, [])
 
   // 当会话首次拉到数据时，窗口锚定到最后 RECORD_CHAT_INITIAL_TURNS 回合
   if (prevTotalTurns !== totalTurns) {
@@ -637,15 +649,21 @@ export function SessionRecordChat({
   useEffect(() => {
     const scroller = findEmbedScroller(paneRef.current)
     if (!scroller) return
-    let lastTop = scroller.scrollTop
+    lastScrollTopRef.current = scroller.scrollTop
     const onScroll = () => {
       const top = scroller.scrollTop
-      const scrollingUp = top < lastTop - 1
-      lastTop = top
+      if (adjustingScrollRef.current) {
+        lastScrollTopRef.current = top
+        return
+      }
+      const prevTop = lastScrollTopRef.current
+      const scrollingUp = top < prevTop - 1
+      const scrollingDown = top > prevTop + 1
+      lastScrollTopRef.current = top
       const dist = distanceFromChatBottom(scroller)
       if (scrollingUp) {
         stickToBottomRef.current = false
-      } else if (dist <= CHAT_PIN_BOTTOM_PX) {
+      } else if (scrollingDown && dist <= CHAT_PIN_BOTTOM_PX) {
         stickToBottomRef.current = true
       }
       if (
@@ -660,8 +678,41 @@ export function SessionRecordChat({
         }
       }
     }
+    const onWheel = (event: WheelEvent) => {
+      // 滚轮先于 scroll；必须立刻松钉，否则 ResizeObserver / 贴底 layout 会把位移拽回去。
+      if (event.deltaY < 0) {
+        stickToBottomRef.current = false
+      } else if (event.deltaY > 0 && distanceFromChatBottom(scroller) <= CHAT_PIN_BOTTOM_PX) {
+        stickToBottomRef.current = true
+      }
+    }
+    let lastTouchY: number | null = null
+    const onTouchStart = (event: TouchEvent) => {
+      lastTouchY = event.touches[0]?.clientY ?? null
+    }
+    const onTouchMove = (event: TouchEvent) => {
+      const nextY = event.touches[0]?.clientY
+      if (nextY == null) return
+      if (lastTouchY != null && nextY > lastTouchY + 0.5) stickToBottomRef.current = false
+      lastTouchY = nextY
+    }
+    const onTouchEnd = () => {
+      lastTouchY = null
+    }
     scroller.addEventListener('scroll', onScroll, { passive: true })
-    return () => scroller.removeEventListener('scroll', onScroll)
+    scroller.addEventListener('wheel', onWheel, { passive: true })
+    scroller.addEventListener('touchstart', onTouchStart, { passive: true })
+    scroller.addEventListener('touchmove', onTouchMove, { passive: true })
+    scroller.addEventListener('touchend', onTouchEnd, { passive: true })
+    scroller.addEventListener('touchcancel', onTouchEnd, { passive: true })
+    return () => {
+      scroller.removeEventListener('scroll', onScroll)
+      scroller.removeEventListener('wheel', onWheel)
+      scroller.removeEventListener('touchstart', onTouchStart)
+      scroller.removeEventListener('touchmove', onTouchMove)
+      scroller.removeEventListener('touchend', onTouchEnd)
+      scroller.removeEventListener('touchcancel', onTouchEnd)
+    }
   }, [agentId])
 
   // 上滑加载更早消息后补偿高度，保持当前阅读位置不跳动；否则处于贴底态时自动下滚到最新消息
@@ -672,14 +723,14 @@ export function SessionRecordChat({
       const { top, height } = prependRef.current
       prependRef.current = null
       const delta = scroller.scrollHeight - height
-      if (delta > 0) scroller.scrollTop = top + delta
+      if (delta > 0) setScrollerTop(scroller, top + delta)
       return
     }
     if (mountedNodes.length > 0 && (stickToBottomRef.current || !initialScrolledRef.current)) {
-      scroller.scrollTop = scroller.scrollHeight
+      setScrollerTop(scroller, scroller.scrollHeight)
       initialScrolledRef.current = true
     }
-  }, [mountedNodes, agentId])
+  }, [mountedNodes, agentId, setScrollerTop])
 
   // 懒加载 ChatNodeList 挂上后或流式回复撑高容器时，在贴底态下持续自动下滚
   useEffect(() => {
@@ -694,7 +745,7 @@ export function SessionRecordChat({
         return
       }
       if (stickToBottomRef.current) {
-        scroller.scrollTop = scroller.scrollHeight
+        setScrollerTop(scroller, scroller.scrollHeight)
       }
     }
     const ro = new ResizeObserver(syncBottom)
@@ -709,7 +760,7 @@ export function SessionRecordChat({
       ro.disconnect()
       window.removeEventListener('biu:split-resize-end', onResizeEnd)
     }
-  }, [agentId])
+  }, [agentId, setScrollerTop])
 
   const sendToSession = useCallback(
     async (
@@ -720,7 +771,7 @@ export function SessionRecordChat({
     ) => {
       stickToBottomRef.current = true
       const scroller = findEmbedScroller(paneRef.current)
-      if (scroller) scroller.scrollTop = scroller.scrollHeight
+      if (scroller) setScrollerTop(scroller, scroller.scrollHeight)
       if (sessionView && sessionView.get().agentId === agentId) {
         await sessionView.send(text, kind, extraTools, images)
         return
@@ -792,7 +843,7 @@ export function SessionRecordChat({
         },
       })
     },
-    [agentId, sessionView, setEvents],
+    [agentId, sessionView, setEvents, setScrollerTop],
   )
 
   const controlGoalForSession = useCallback(
@@ -910,7 +961,7 @@ export function SessionRecordChat({
       embed
       paneRef={paneRef}
       thread={
-        <ChatStage variant="pane" stageRef={stageRef}>
+        <ChatStage variant="embed" stageRef={stageRef}>
           {canLoadOlder ? (
             <div className="mb-3 flex justify-center">
               <button

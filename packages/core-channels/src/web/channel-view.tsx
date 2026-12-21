@@ -454,7 +454,7 @@ export const ChannelStage = memo(function ChannelStage({
               </div>
             ) : (
               <>
-                <BiuChatStage variant={embed ? 'pane' : 'center'} stageRef={scrollRef}>
+                <BiuChatStage variant={embed ? 'embed' : 'center'} stageRef={scrollRef}>
                   {isForum && !activeThreadRootId && channel ? (
                     <ChannelForumBoard
                       channelId={channelId}
