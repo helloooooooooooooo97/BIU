@@ -15,6 +15,7 @@ import {
 import { runWithAgent } from './session-scope.ts'
 import { runWithAgentCallChain, runWithPromptLocale } from '@biu/host-runtime/data-paths'
 import { Context } from 'cordis'
+import { getRecordWarnings } from '@biu/type-file-system'
 import * as sessionStore from '@biu/host-sessions/store'
 import * as sessionsPlugin from './index.ts'
 import { deriveMessages } from './index.ts'
@@ -1052,6 +1053,239 @@ test('/agents validates invalid acpModel and acpConfigOptions inputs and rejects
   } finally {
     await ctx.fiber.dispose()
   }
+})
+
+test('/agents emits warnings for mismatched native/acp fields without breaking valid calls', async () => {
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  const registeredSpecs: Array<ReturnType<typeof sessionsCollection>> = []
+  ctx.provide('database' as never)
+  ctx.set('database' as never, {
+    register: (s: ReturnType<typeof sessionsCollection>) => {
+      registeredSpecs.push(s)
+      return () => {}
+    },
+  } as never)
+  await ctx.plugin(sessionsPlugin)
+
+  try {
+    const spec = registeredSpecs[0]
+    assert.ok(spec?.create && spec?.update)
+
+    // 1. create with runtime=acp + top-level native model/provider -> succeeds with warning
+    const [createdAcp] = await spec.create([
+      {
+        id: 'warn-acp-create',
+        runtime: 'acp',
+        acpCommand: 'agy acp',
+        model: 'gpt-5',
+        provider: 'openai',
+      },
+    ])
+    assert.ok(createdAcp)
+    const createAcpWarnings = getRecordWarnings(createdAcp)
+    assert.equal(createAcpWarnings.length, 1)
+    assert.match(createAcpWarnings[0]!, /model/)
+    assert.match(createAcpWarnings[0]!, /provider/)
+    assert.match(createAcpWarnings[0]!, /acpModel/)
+    assert.match(createAcpWarnings[0]!, /acpConfigOptions/)
+    assert.match(createAcpWarnings[0]!, /\{"model":"gemini-helium","thought_level":"high"\}/)
+
+    // 2. update existing acp agent with native model (runtime omitted) -> succeeds with warning
+    const updatedAcp = await spec.update('warn-acp-create', { model: 'deepseek-chat' })
+    const updAcpWarnings = getRecordWarnings(updatedAcp)
+    assert.equal(updAcpWarnings.length, 1)
+    assert.match(updAcpWarnings[0]!, /model/)
+    assert.match(updAcpWarnings[0]!, /acpModel/)
+
+    // 3. update switching to acp via acpCommand + native provider -> succeeds with warning
+    await ctx.sessions.create('warn-switch-acp')
+    const switchedAcp = await spec.update('warn-switch-acp', {
+      acpCommand: 'gemini --acp',
+      provider: 'anthropic',
+    })
+    const switchedWarnings = getRecordWarnings(switchedAcp)
+    assert.equal(switchedWarnings.length, 1)
+    assert.match(switchedWarnings[0]!, /provider/)
+
+    // 4. create with explicit runtime=native + acpModel/acpConfigOptions -> succeeds with warning (no throw)
+    const [createdNative] = await spec.create([
+      {
+        id: 'warn-native-create',
+        runtime: 'native',
+        acpModel: 'gemini-2.5-pro',
+        acpConfigOptions: { thought_level: 'high' },
+      },
+    ])
+    assert.ok(createdNative)
+    assert.equal(createdNative.runtime, 'native')
+    const createNativeWarnings = getRecordWarnings(createdNative)
+    assert.equal(createNativeWarnings.length, 1)
+    assert.match(createNativeWarnings[0]!, /acpModel/)
+    assert.match(createNativeWarnings[0]!, /acpConfigOptions/)
+
+    // 5. update with explicit runtime=native + acpModel/acpConfigOptions -> clears acp & warns
+    const updatedNative = await spec.update('warn-acp-create', {
+      runtime: 'native',
+      acpModel: 'gemini-helium',
+      acpConfigOptions: { model: 'gemini-helium', thought_level: 'high' },
+    })
+    assert.equal(updatedNative.runtime, 'native')
+    assert.equal(updatedNative.acpCommand, '')
+    const updNativeWarnings = getRecordWarnings(updatedNative)
+    assert.equal(updNativeWarnings.length, 1)
+    assert.match(updNativeWarnings[0]!, /acpModel/)
+    assert.match(updNativeWarnings[0]!, /acpConfigOptions/)
+
+    // 6. Valid calls and clearing empty values produce zero warnings
+    const [cleanAcp] = await spec.create([
+      { id: 'warn-clean-acp', runtime: 'acp', acpCommand: 'agy acp', acpConfigOptions: { model: 'gemini-helium' } },
+    ])
+    assert.deepEqual(getRecordWarnings(cleanAcp), [])
+    const clearedModel = await spec.update('warn-clean-acp', { model: '', provider: '' })
+    assert.deepEqual(getRecordWarnings(clearedModel), [])
+    const [cleanNative] = await spec.create([
+      { id: 'warn-clean-native', runtime: 'native', provider: 'openai', model: 'gpt-5' },
+    ])
+    assert.deepEqual(getRecordWarnings(cleanNative), [])
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('/agents query and inspect support seq and raw full event JSON with safe base64 truncation', async () => {
+  const bigBase64 = `data:image/png;base64,${'A'.repeat(6000)}`
+  const events: SessionEvent[] = [
+    {
+      type: 'user/message',
+      seq: 1,
+      ts: 1001,
+      kind: 'wake',
+      text: '请看这张截图',
+      images: [
+        {
+          name: 'shot.png',
+          mime: 'image/png',
+          url: bigBase64,
+          path: '/tmp/shot.png',
+        },
+        {
+          name: 'small.png',
+          mime: 'image/png',
+          url: 'https://example.com/small.png',
+          path: '/tmp/small.png',
+        },
+      ],
+    },
+    {
+      type: 'assistant/message',
+      seq: 2,
+      ts: 1002,
+      text: '',
+      tool_calls: [{ id: 'tc-1', name: 'db_read', arguments: '{"path":"/agents/s1"}' }],
+      usage: { inputTokens: 120, outputTokens: 30, totalTokens: 150 },
+    },
+    {
+      type: 'tool/result',
+      seq: 3,
+      ts: 1003,
+      id: 'tc-1',
+      name: 'db_read',
+      ok: true,
+      detail: JSON.stringify({ ok: true, nested: { a: 1, b: 'full-detail-kept' } }),
+    },
+  ]
+
+  const spec = sessionsCollection({
+    listSummaries: async () => [],
+    rename: async () => undefined,
+    patchConfig: async () => undefined,
+    delete: async () => true,
+    require: async (id) => ({ id, events, config: { title: 'Test' } }),
+  })
+
+  const query = spec.actions?.find((item) => item.id === 'query')
+  const inspect = spec.actions?.find((item) => item.id === 'inspect')
+  assert.ok(query?.parameters?.properties && 'seq' in (query.parameters.properties as Record<string, unknown>))
+  assert.ok(query?.parameters?.properties && 'raw' in (query.parameters.properties as Record<string, unknown>))
+  assert.ok(inspect?.parameters?.properties && 'seq' in (inspect.parameters.properties as Record<string, unknown>))
+  assert.match(spec.view?.blurb ?? '', /args\.seq/)
+  assert.match(spec.view?.blurb ?? '', /args\.raw/)
+
+  // 1. query default stays compact (no event field)
+  const compactList = (await query?.run!('s1', { id: 's1' }, { type: 'user/message' })) as {
+    hits: number
+    results: Array<Record<string, unknown>>
+  }
+  assert.equal(compactList.hits, 1)
+  assert.equal(compactList.results[0]?.event, undefined)
+
+  // 2. query with seq returns full raw event JSON and protects huge base64 while keeping image metadata
+  const bySeqImg = (await query?.run!('s1', { id: 's1' }, { seq: 1 })) as {
+    hits: number
+    seq: number
+    event: { images: Array<{ name: string; mime: string; url: string; path?: string }>; text: string }
+    truncatedFields?: string[]
+  }
+  assert.equal(bySeqImg.hits, 1)
+  assert.equal(bySeqImg.seq, 1)
+  assert.equal(bySeqImg.event.text, '请看这张截图')
+  assert.equal(bySeqImg.event.images[0]?.name, 'shot.png')
+  assert.equal(bySeqImg.event.images[0]?.mime, 'image/png')
+  assert.equal(bySeqImg.event.images[0]?.path, '/tmp/shot.png')
+  assert.match(bySeqImg.event.images[0]?.url ?? '', /truncated from 6022 chars/)
+  assert.equal(bySeqImg.event.images[1]?.url, 'https://example.com/small.png')
+  assert.ok(bySeqImg.truncatedFields?.some((f) => f.includes('images[0].url')))
+
+  // 3. query with seq on assistant/message preserves tool_calls and usage
+  const bySeqTool = (await query?.run!('s1', { id: 's1' }, { seq: 2 })) as {
+    hits: number
+    event: { tool_calls?: Array<{ id: string; name: string; arguments: string }>; usage?: { totalTokens?: number } }
+  }
+  assert.equal(bySeqTool.hits, 1)
+  assert.deepEqual(bySeqTool.event.tool_calls, [{ id: 'tc-1', name: 'db_read', arguments: '{"path":"/agents/s1"}' }])
+  assert.equal(bySeqTool.event.usage?.totalTokens, 150)
+
+  // 4. query with seq + explicit raw: false returns compact summary row
+  const bySeqCompact = (await query?.run!('s1', { id: 's1' }, { seq: 3, raw: false })) as {
+    hits: number
+    event?: unknown
+    results: Array<{ seq: number; summary: string; detail?: string }>
+  }
+  assert.equal(bySeqCompact.hits, 1)
+  assert.equal(bySeqCompact.event, undefined)
+  assert.equal(bySeqCompact.results[0]?.seq, 3)
+  assert.equal(bySeqCompact.results[0]?.detail, undefined)
+
+  // 5. query with raw: true returns full raw events alongside summaries
+  const rawList = (await query?.run!('s1', { id: 's1' }, { type: 'tool/result', raw: true })) as {
+    hits: number
+    results: Array<{ seq: number; summary: string; event: { detail: string; ok: boolean } }>
+  }
+  assert.equal(rawList.hits, 1)
+  assert.equal(rawList.results[0]?.event.ok, true)
+  assert.match(rawList.results[0]?.event.detail ?? '', /full-detail-kept/)
+
+  // 6. query with missing seq returns hits=0
+  const missing = (await query?.run!('s1', { id: 's1' }, { seq: 999 })) as { hits: number; event: unknown }
+  assert.equal(missing.hits, 0)
+  assert.equal(missing.event, null)
+
+  // 7. inspect with seq returns full raw event JSON; without seq keeps regular shape
+  const inspectedSeq = (await inspect?.run!('s1', { id: 's1' }, { seq: 2 })) as {
+    hits: number
+    event: { tool_calls?: Array<{ name: string }> }
+  }
+  assert.equal(inspectedSeq.hits, 1)
+  assert.equal(inspectedSeq.event.tool_calls?.[0]?.name, 'db_read')
+
+  const inspectedRegular = (await inspect?.run!('s1', { id: 's1' }, { limit: 2 })) as {
+    eventCount: number
+    recent: Array<{ role: string; text: string }>
+  }
+  assert.equal(inspectedRegular.eventCount, 3)
+  assert.equal(inspectedRegular.recent.length, 1)
+  assert.equal(inspectedRegular.recent[0]?.role, 'user')
 })
 
 

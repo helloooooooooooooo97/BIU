@@ -942,6 +942,10 @@ export interface SessionSummary {
   updatedAt: number
   /** 最近一条 user/message 的时间。助手回复、工具和流式片段不算。 */
   lastMessageAt?: number
+  /** 最近一次已完成回合的结束时间（若存在未闭合 turn/start 则为空）。 */
+  lastTurnEndedAt?: number
+  /** 最近一次已完成回合的结束原因（若存在未闭合 turn/start 则为空）。 */
+  lastTurnEndReason?: string
   project?: SessionProject
   mascot?: SessionMascot
   config?: SessionConfig

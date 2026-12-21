@@ -72,31 +72,10 @@ export {
 export { lastUsageBeforeCompact, retrieveHistory } from './session-compact.ts'
 export { liftToolImages, MAX_TOOL_IMAGES } from './tool-images.ts'
 
-export interface SessionLastTurnEnd {
-  endedAt: number
-  reason?: string
-}
+import { extractLastTurnEnd, type SessionLastTurnEnd } from './session-summary.ts'
+export { extractLastTurnEnd, type SessionLastTurnEnd }
 
 const MAX_LAST_TURN_END_ENTRIES = 2000
-
-/**
- * Derive the latest completed `turn/end` timestamp & reason from a session's event list.
- * Returns `undefined` if a newer `turn/start` is open or no `turn/end` exists.
- */
-export function extractLastTurnEnd(events: readonly SessionEvent[]): SessionLastTurnEnd | undefined {
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const ev = events[i]
-    if (!ev) continue
-    if (ev.type === 'turn/start') return undefined
-    if (ev.type === 'turn/end') {
-      const endedAt = typeof ev.ts === 'number' && Number.isFinite(ev.ts) && ev.ts > 0 ? ev.ts : 0
-      if (endedAt <= 0) return undefined
-      const reason = typeof ev.reason === 'string' && ev.reason.trim() ? ev.reason.trim() : undefined
-      return reason ? { endedAt, reason } : { endedAt }
-    }
-  }
-  return undefined
-}
 
 export class SessionsService extends Service {
   private disposed = false
@@ -196,6 +175,16 @@ export class SessionsService extends Service {
           listPage: (query) => this.listPage(query),
           peekSummary: (id) => this.peekSummary(id),
           peekSummaryAsync: (id) => this.peekSummaryAsync(id),
+          hydrateLastTurnEnds: (items) => {
+            const store = this.ctx.sessionStore as {
+              hydrateLastTurnEnds?: (
+                rows: ReadonlyArray<{ id: string; eventCount: number; updatedAt: number }>,
+              ) => Promise<Map<string, { endedAt: number; reason?: string } | undefined>>
+            }
+            return typeof store.hydrateLastTurnEnds === 'function'
+              ? store.hydrateLastTurnEnds(items)
+              : Promise.resolve(new Map())
+          },
           rename: (id, title) => this.rename(id, title),
           patchConfig: (id, patch) => this.patchConfig(id, patch),
           delete: (id) => this.delete(id),

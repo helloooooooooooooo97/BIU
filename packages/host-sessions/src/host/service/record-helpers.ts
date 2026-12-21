@@ -78,6 +78,8 @@ export function cloneSummary(summary: SessionSummary): SessionSummary {
     title: summary.title,
     updatedAt: summary.updatedAt,
     ...(summary.lastMessageAt ? { lastMessageAt: summary.lastMessageAt } : {}),
+    ...(summary.lastTurnEndedAt ? { lastTurnEndedAt: summary.lastTurnEndedAt } : {}),
+    ...(summary.lastTurnEndReason ? { lastTurnEndReason: summary.lastTurnEndReason } : {}),
     ...(summary.project ? { project: { ...summary.project } } : {}),
     ...(summary.mascot ? { mascot: { ...summary.mascot } } : {}),
     ...(summary.config ? { config: { ...summary.config } } : {}),

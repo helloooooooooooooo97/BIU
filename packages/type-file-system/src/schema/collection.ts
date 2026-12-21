@@ -165,6 +165,31 @@ export type CollectionUpdateOptions = { persistContent?: boolean }
 
 export type CollectionTableMode = 'standard' | 'workspace-only' | 'personal-only' | 'derived'
 
+/**
+ * 集合 update/create 返回的后端警告符号键（非枚举，不影响 JSON 序列化、字段投影或 deepEqual）。
+ * 由 File System mutation engine 读取并透传至 MCP 工具的 `warnings` 数组。
+ */
+export const RECORD_WARNINGS = Symbol.for('biu.fsdb.recordWarnings')
+
+export function attachRecordWarnings<T extends DbRecord>(record: T, warnings: readonly string[]): T {
+  const clean = [...new Set(warnings.map((w) => String(w ?? '').trim()).filter(Boolean))]
+  if (!clean.length) return record
+  Object.defineProperty(record, RECORD_WARNINGS, {
+    value: clean,
+    configurable: true,
+    enumerable: false,
+    writable: true,
+  })
+  return record
+}
+
+export function getRecordWarnings(record: unknown): string[] {
+  if (!record || typeof record !== 'object') return []
+  const raw = (record as Record<symbol, unknown>)[RECORD_WARNINGS]
+  if (!Array.isArray(raw)) return []
+  return [...new Set(raw.map((w) => String(w ?? '').trim()).filter(Boolean))]
+}
+
 export type CollectionSpec = {
   id: string
   path: string

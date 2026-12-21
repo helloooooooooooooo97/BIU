@@ -136,6 +136,22 @@ export class SessionStoreService extends Service implements SessionStore {
     return this.inner.peekSummary?.(id)
   }
 
+  async hydrateLastTurnEnds(
+    items: ReadonlyArray<{ id: string; eventCount: number; updatedAt: number }>,
+    explicitWsId?: string,
+  ): Promise<Map<string, { endedAt: number; reason?: string } | undefined>> {
+    const inner = this.inner as {
+      hydrateLastTurnEnds?: (
+        items: ReadonlyArray<{ id: string; eventCount: number; updatedAt: number }>,
+        explicitWsId?: string,
+      ) => Promise<Map<string, { endedAt: number; reason?: string } | undefined>>
+    }
+    if (typeof inner.hydrateLastTurnEnds === 'function') {
+      return inner.hydrateLastTurnEnds(items, explicitWsId)
+    }
+    return new Map()
+  }
+
   async patchMascotAsync(
     id: string,
     mascot: SessionMascot,

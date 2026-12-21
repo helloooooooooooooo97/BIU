@@ -346,10 +346,36 @@ export class SessionLifecycleController {
   async listPage(query: CollectionListPageQuery) {
     const store = this.ctx.sessionStore as {
       sqlDriverForWorkspace?: (ws?: string) => SqlDriverPort | null
+      hydrateLastTurnEnds?: (
+        items: ReadonlyArray<{ id: string; eventCount: number; updatedAt: number }>,
+        explicitWsId?: string,
+      ) => Promise<Map<string, { endedAt: number; reason?: string } | undefined>>
     }
     const driver = typeof store.sqlDriverForWorkspace === 'function' ? store.sqlDriverForWorkspace() : null
     if (!driver) return null
-    return queryAgentsListPageAsync(driver, query)
+    const page = await queryAgentsListPageAsync(driver, query)
+    if (!page || !page.rows.length || typeof store.hydrateLastTurnEnds !== 'function') {
+      return page
+    }
+    const ends = await store.hydrateLastTurnEnds(
+      page.rows.map((row) => ({
+        id: String(row.id ?? ''),
+        eventCount: Number(row.eventCount) || 0,
+        updatedAt: Number(row.updatedAt) || 0,
+      })),
+    )
+    return {
+      ...page,
+      rows: page.rows.map((row) => {
+        const end = ends.get(String(row.id ?? ''))
+        if (!end) return row
+        return {
+          ...row,
+          lastTurnEndedAt: end.endedAt,
+          ...(end.reason ? { lastTurnEndReason: end.reason } : {}),
+        }
+      }),
+    }
   }
 
   async listSummaries(): Promise<SessionSummary[]> {

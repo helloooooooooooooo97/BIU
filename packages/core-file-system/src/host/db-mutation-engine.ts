@@ -1,4 +1,5 @@
 import {
+  getRecordWarnings,
   normalizeSchemaValue,
   type CollectionListQuery,
   type DbRecord,
@@ -162,6 +163,7 @@ export class DatabaseMutationEngine {
               editorBacked && !touchesBodyInPatch ? { persistContent: false } : undefined,
             )
           : current
+      const warnings = getRecordWarnings(record)
       if (moving && resource) {
         await authorization!.moveAsync(actor!, resource, parent)
       }
@@ -207,10 +209,10 @@ export class DatabaseMutationEngine {
       if (!skipSharedMeta && Object.keys(patch).length && spec.path === PAGES_COLLECTION_PATH && beforePageFields) {
         await recordPageFieldRevisionIfChanged(this.host, driver, spec, record, decoratedRecord, beforePageFields, knownBody)
       }
-      return { record, decoratedRecord, withBannerRecord, knownBody }
+      return { record, decoratedRecord, withBannerRecord, knownBody, warnings }
     }
     const persisted = moving ? await persist() : await runInLocalWriteTx(this.host, persist)
-    const { record, withBannerRecord } = persisted
+    const { record, withBannerRecord, warnings } = persisted
     if (viewOnly) this.notifyViewCatalog(`${spec.path}/${record.id}`)
     else await broadcastStandardUpdateDelta(this.host, spec, record, patch, moving, personalEnableOnly)
     await recordStandardUpdateAudit(this.host, spec, current, record, patch, skipSharedMeta)
@@ -218,6 +220,7 @@ export class DatabaseMutationEngine {
       kind: 'record' as const,
       path: `${spec.path}/${record.id}`,
       value: withoutContent(spec, withBannerRecord),
+      ...(warnings.length ? { warnings } : {}),
     }
   }
 

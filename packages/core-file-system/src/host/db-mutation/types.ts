@@ -102,12 +102,13 @@ export type BatchUpdateOptions = {
   maxRecords?: number
 }
 
-export type UpdateRecordResult = { kind: 'record'; path: string; value: DbRecord }
+export type UpdateRecordResult = { kind: 'record'; path: string; value: DbRecord; warnings?: string[] }
 
 export type CreateRecordResult = {
   kind: 'created'
   path: string
   items: Array<{ kind: 'record'; path: string; value: DbRecord }>
+  warnings?: string[]
 }
 
 export type DeleteRecordsResult = {

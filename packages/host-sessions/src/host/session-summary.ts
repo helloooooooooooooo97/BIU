@@ -5,11 +5,36 @@ import {
   normalizeSessionConfig,
   sessionDisplayTitle,
   type SessionConfig,
+  type SessionEvent,
   type SessionMascot,
   type SessionProject,
   type SessionRecord,
   type SessionSummary,
 } from '@biu/types/session'
+
+export interface SessionLastTurnEnd {
+  endedAt: number
+  reason?: string
+}
+
+/**
+ * Derive the latest completed `turn/end` timestamp & reason from a session's event list.
+ * Returns `undefined` if a newer `turn/start` is open or no `turn/end` exists.
+ */
+export function extractLastTurnEnd(events: readonly SessionEvent[]): SessionLastTurnEnd | undefined {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]
+    if (!ev) continue
+    if (ev.type === 'turn/start') return undefined
+    if (ev.type === 'turn/end') {
+      const endedAt = typeof ev.ts === 'number' && Number.isFinite(ev.ts) && ev.ts > 0 ? ev.ts : 0
+      if (endedAt <= 0) return undefined
+      const reason = typeof ev.reason === 'string' && ev.reason.trim() ? ev.reason.trim() : undefined
+      return reason ? { endedAt, reason } : { endedAt }
+    }
+  }
+  return undefined
+}
 import {
   ensureSessionMascot,
   isSessionMascot,
@@ -88,6 +113,8 @@ export interface SessionSummaryInput {
   title?: string
   updatedAt?: number
   lastMessageAt?: number
+  lastTurnEndedAt?: number
+  lastTurnEndReason?: string
   firstEventAt?: number
   project?: SessionProject
   mascot?: SessionMascot
@@ -100,6 +127,14 @@ export function buildSessionSummary(input: SessionSummaryInput): SessionSummary 
   const eventCount = Number(input.eventCount) || 0
   const updatedAt = Number(input.updatedAt) || 0
   const lastMessageAt = Number(input.lastMessageAt) || 0
+  const lastTurnEndedAt =
+    typeof input.lastTurnEndedAt === 'number' && Number.isFinite(input.lastTurnEndedAt) && input.lastTurnEndedAt > 0
+      ? input.lastTurnEndedAt
+      : 0
+  const lastTurnEndReason =
+    typeof input.lastTurnEndReason === 'string' && input.lastTurnEndReason.trim()
+      ? input.lastTurnEndReason.trim()
+      : ''
   const firstEventAt = Number(input.firstEventAt) || 0
   const mascot =
     input.mascot && isSessionMascot(input.mascot)
@@ -126,6 +161,8 @@ export function buildSessionSummary(input: SessionSummaryInput): SessionSummary 
     title,
     updatedAt,
     ...(lastMessageAt > 0 ? { lastMessageAt } : {}),
+    ...(lastTurnEndedAt > 0 ? { lastTurnEndedAt } : {}),
+    ...(lastTurnEndedAt > 0 && lastTurnEndReason ? { lastTurnEndReason } : {}),
     ...(input.project ? { project: { ...input.project } } : {}),
     mascot: { ...mascot },
     ...(input.config || stamp > 0
@@ -138,6 +175,7 @@ export function recordToSessionSummary(record: SessionRecord, updatedAt?: number
   const persistedCount = record.events.reduce((n, ev) => (ev.seq >= 0 ? n + 1 : n), 0)
   const touched = updatedAt ?? record.events.at(-1)?.ts ?? 0
   const spoken = lastSpokenAt(record.events)
+  const lastTurnEnd = extractLastTurnEnd(record.events)
   const firstEventAt = record.events[0]?.ts ?? 0
   return buildSessionSummary({
     id: record.id,
@@ -146,6 +184,7 @@ export function recordToSessionSummary(record: SessionRecord, updatedAt?: number
     title: sessionDisplayTitle(record),
     updatedAt: touched,
     lastMessageAt: spoken,
+    ...(lastTurnEnd ? { lastTurnEndedAt: lastTurnEnd.endedAt, lastTurnEndReason: lastTurnEnd.reason } : {}),
     firstEventAt,
     project: record.project,
     mascot: record.mascot,
@@ -164,6 +203,8 @@ export type SqlSessionSummaryRow = {
   updated_at: number
   last_message_at?: number | null
   first_event_at?: number | null
+  last_turn_ended_at?: number | null
+  last_turn_end_reason?: string | null
 }
 
 export function sqlRowToSessionSummary(row: SqlSessionSummaryRow): SessionSummary {
@@ -175,6 +216,8 @@ export function sqlRowToSessionSummary(row: SqlSessionSummaryRow): SessionSummar
     updatedAt: row.updated_at,
     lastMessageAt: Number(row.last_message_at) || 0,
     firstEventAt: Number(row.first_event_at) || 0,
+    ...(row.last_turn_ended_at ? { lastTurnEndedAt: Number(row.last_turn_ended_at) } : {}),
+    ...(row.last_turn_end_reason ? { lastTurnEndReason: row.last_turn_end_reason } : {}),
     project: parseSessionProjectJson(row.project_json),
     mascot: parseSessionMascotJson(row.mascot_json),
     config: parseSessionConfigJson(row.config_json),
