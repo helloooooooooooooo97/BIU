@@ -139,7 +139,19 @@ export function groupSessionsForSidebar(
         ...sec,
         ...(sec.sessions ? { sessions: sortRows(sec.sessions) } : {}),
         ...(sec.groups
-          ? { groups: sec.groups.map((g) => ({ ...g, sessions: sortRows(g.sessions) })) }
+          ? {
+              groups: sec.groups.map((g) => ({
+                ...g,
+                sessions: sortRows(g.sessions),
+                ...(g.worktrees
+                  ? {
+                      worktrees: [...g.worktrees]
+                        .map((wt) => ({ ...wt, sessions: sortRows(wt.sessions) }))
+                        .sort((a, b) => a.label.localeCompare(b.label, loc) || a.path.localeCompare(b.path)),
+                    }
+                  : {}),
+              })),
+            }
           : {}),
       }))
     }
@@ -197,6 +209,15 @@ export function flattenRailSessions(sections: SidebarSection[]): SessionListItem
           if (seen.has(item.id)) continue
           seen.add(item.id)
           flat.push(item)
+        }
+        if (group.worktrees) {
+          for (const wt of group.worktrees) {
+            for (const item of wt.sessions) {
+              if (seen.has(item.id)) continue
+              seen.add(item.id)
+              flat.push(item)
+            }
+          }
         }
       }
     }

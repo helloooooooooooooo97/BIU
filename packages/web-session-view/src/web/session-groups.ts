@@ -8,13 +8,43 @@ export const UNGROUPED_PROJECT_KEY = '__ungrouped__'
 
 export type SidebarGroupKind = 'project' | 'ungrouped'
 
+export interface SessionWorktreeGroup {
+  /** Collapse-store key (`worktree:<repoKey>:<worktreePath>`), disjoint from top-level group keys. */
+  key: string
+  /** Display label: checked-out branch name, falling back to worktreeName. */
+  label: string
+  /** Full worktree directory path. */
+  path: string
+  /** Worktree directory/admin name when known. */
+  worktreeName?: string
+  /** Checked-out git branch when known. */
+  branch?: string
+  /** Sessions running inside this linked worktree. */
+  sessions: SessionListItem[]
+  updatedAt: number
+}
+
 export interface SessionSidebarGroup {
   key: string
   label: string
   path?: string
+  /** Direct sessions under this group (main-repo sessions for git repos with linked worktrees). */
   sessions: SessionListItem[]
+  /** Linked git worktree sub-groups under this repository (omitted when none exist). */
+  worktrees?: SessionWorktreeGroup[]
   updatedAt: number
   kind: SidebarGroupKind
+}
+
+/** 返回该分组包含的全部代理数量（含主仓代理与各 linked worktree 子分组下的代理）。 */
+export function countSidebarGroupSessions(
+  group: Pick<SessionSidebarGroup, 'sessions' | 'worktrees'>,
+): number {
+  let total = group.sessions.length
+  if (group.worktrees) {
+    for (const wt of group.worktrees) total += wt.sessions.length
+  }
+  return total
 }
 
 /** 有用户消息用那条消息的时间；还没发过消息的会话用 updatedAt。 */
@@ -48,12 +78,23 @@ export function mostRecentAgentId(sessions: Array<{ id?: unknown; updatedAt?: un
 
 function sortGroupSessions(group: SessionSidebarGroup) {
   group.sessions.sort(compareSessionRows)
-  group.updatedAt = group.sessions.reduce((max, item) => Math.max(max, sessionActivityAt(item)), 0)
+  let updatedAt = group.sessions.reduce((max, item) => Math.max(max, sessionActivityAt(item)), 0)
+  if (group.worktrees?.length) {
+    for (const wt of group.worktrees) {
+      wt.sessions.sort(compareSessionRows)
+      wt.updatedAt = wt.sessions.reduce((max, item) => Math.max(max, sessionActivityAt(item)), 0)
+      if (wt.updatedAt > updatedAt) updatedAt = wt.updatedAt
+    }
+    group.worktrees.sort((a, b) => b.updatedAt - a.updatedAt || a.label.localeCompare(b.label) || a.path.localeCompare(b.path))
+  }
+  group.updatedAt = updatedAt
 }
 
 export interface ResolvedSessionWorktreeMeta {
   /** Grouping key / main repository root (or normalized project path for non-git folders). */
   groupKey: string
+  /** Normalized bound path of this session (worktree path when isWorktree is true). */
+  worktreePath: string
   /** True when this session runs inside a linked git worktree. */
   isWorktree: boolean
   /** Worktree directory/admin name when isWorktree is true. */
@@ -82,6 +123,10 @@ function repoLabelFromPath(repoPath: string, stripBareGitSuffix = false): string
   return name
 }
 
+export function worktreeGroupKey(repoKey: string, worktreePath: string): string {
+  return `worktree:${repoKey}:${worktreePath}`
+}
+
 /**
  * 解析会话绑定的仓库分组键与 worktree 元信息：
  * 1. 优先使用 Host 侧解析并下发的 `repoRoot` / `isWorktree` / `worktreeName` / `branch`；
@@ -107,6 +152,7 @@ export function resolveSessionWorktreeMeta(
     const worktreeLabel = isWorktree ? branch || worktreeName : undefined
     return {
       groupKey,
+      worktreePath: normalizedPath,
       isWorktree,
       ...(worktreeName ? { worktreeName } : {}),
       ...(branch ? { branch } : {}),
@@ -122,6 +168,7 @@ export function resolveSessionWorktreeMeta(
       const worktreeLabel = branch || worktreeName
       return {
         groupKey,
+        worktreePath: normalizedPath,
         isWorktree: true,
         worktreeName,
         ...(branch ? { branch } : {}),
@@ -137,6 +184,7 @@ export function resolveSessionWorktreeMeta(
   const worktreeLabel = isWorktree ? branch || worktreeName : undefined
   return {
     groupKey: normalizedPath,
+    worktreePath: normalizedPath,
     isWorktree,
     ...(worktreeName ? { worktreeName } : {}),
     ...(branch ? { branch } : {}),
@@ -144,10 +192,12 @@ export function resolveSessionWorktreeMeta(
   }
 }
 
-/** 按仓库根 / 绑定文件夹 path 分组；同一仓库下的主仓与 linked worktree 归入同一分组。 */
+/** 按仓库根 / 绑定文件夹 path 分组；主仓代理直接挂在仓库下，linked worktree 归入二级目录。 */
 export function groupSessionsByProject(sessions: SessionListItem[]): SessionSidebarGroup[] {
   const map = new Map<string, SessionSidebarGroup>()
+  const worktreeMaps = new Map<string, Map<string, SessionWorktreeGroup>>()
   const hasMainLabel = new Set<string>()
+
   for (const item of sessions) {
     const meta = resolveSessionWorktreeMeta(item.project)
     const key = meta?.groupKey || UNGROUPED_PROJECT_KEY
@@ -173,11 +223,50 @@ export function groupSessionsByProject(sessions: SessionListItem[]): SessionSide
       if (mainName) group.label = mainName
       hasMainLabel.add(key)
     }
-    group.sessions.push(item)
+
+    if (meta?.isWorktree) {
+      let wtMap = worktreeMaps.get(key)
+      if (!wtMap) {
+        wtMap = new Map<string, SessionWorktreeGroup>()
+        worktreeMaps.set(key, wtMap)
+      }
+      const wtPath = meta.worktreePath
+      let wtGroup = wtMap.get(wtPath)
+      if (!wtGroup) {
+        const wtLabel = meta.worktreeLabel || folderNameFromPath(wtPath)
+        wtGroup = {
+          key: worktreeGroupKey(key, wtPath),
+          label: wtLabel,
+          path: wtPath,
+          ...(meta.worktreeName ? { worktreeName: meta.worktreeName } : {}),
+          ...(meta.branch ? { branch: meta.branch } : {}),
+          sessions: [],
+          updatedAt: 0,
+        }
+        wtMap.set(wtPath, wtGroup)
+      } else {
+        if (!wtGroup.branch && meta.branch) {
+          wtGroup.branch = meta.branch
+          wtGroup.label = meta.branch
+        }
+        if (!wtGroup.worktreeName && meta.worktreeName) {
+          wtGroup.worktreeName = meta.worktreeName
+        }
+      }
+      wtGroup.sessions.push(item)
+    } else {
+      group.sessions.push(item)
+    }
   }
 
   const groups = [...map.values()]
-  for (const group of groups) sortGroupSessions(group)
+  for (const group of groups) {
+    const wtMap = worktreeMaps.get(group.key)
+    if (wtMap && wtMap.size > 0) {
+      group.worktrees = [...wtMap.values()]
+    }
+    sortGroupSessions(group)
+  }
   groups.sort((a, b) => {
     if (a.key === UNGROUPED_PROJECT_KEY) return 1
     if (b.key === UNGROUPED_PROJECT_KEY) return -1

@@ -21,7 +21,7 @@ import { useCompilerSafeVirtualizer } from '@biu/biu-ui/virtualizer'
 import { useActiveWorkspaceLocation } from './shell-auth-gate.tsx'
 import {
   bindSessionView,
-  resolveSessionWorktreeMeta,
+  countSidebarGroupSessions,
   sessionAppPath,
   useSessionViewValue,
   useSidebarCollapseStore,
@@ -52,13 +52,13 @@ import {
   AgentSectionActions,
   GroupFoldGlyph,
   SessionRow,
+  WorktreeFoldGlyph,
 } from './chat-sidebar-session-row.tsx'
 
 export { resolveSidebarGroupProjectPath } from './chat-sidebar-helpers.ts'
 
 /** 与 web/sidebar.css 中 --biu-sidebar-row-height (32px) + margin-bottom (1px) 对齐 */
 const SESSION_ROW_PX = 33
-const SESSION_WORKTREE_ROW_PX = SESSION_ROW_PX + 14
 const SESSION_RAIL_ROW_PX = 36
 const SESSION_WINDOW_OVERSCAN = 4
 const SESSION_SUB_ROWS_PX = SESSION_ROW_PX
@@ -85,7 +85,6 @@ const WindowedSessionList = memo(function WindowedSessionList({
   dancing,
   creatorOf,
   showTime = true,
-  showWorktree = false,
   onDelete,
   onPin,
   onOpen,
@@ -102,7 +101,6 @@ const WindowedSessionList = memo(function WindowedSessionList({
   dancing: boolean
   creatorOf?: (item: SessionListItem) => ChatMemberInfo | null
   showTime?: boolean
-  showWorktree?: boolean
   onDelete: (item: SessionListItem) => void
   onPin: (item: SessionListItem) => void
   onOpen?: (item: SessionListItem) => void
@@ -126,14 +124,6 @@ const WindowedSessionList = memo(function WindowedSessionList({
     },
     [activeView, canExpand, expandedSessions, highlightId],
   )
-  const isWorktreeRow = useCallback(
-    (item: SessionListItem | undefined) => {
-      if (!showWorktree || iconRail || !item) return false
-      const meta = resolveSessionWorktreeMeta(item.project)
-      return Boolean(meta?.isWorktree && meta.worktreeLabel)
-    },
-    [iconRail, showWorktree],
-  )
   const count = sessions.length
 
   useLayoutEffect(() => {
@@ -143,13 +133,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
 
   const remeasureKey = iconRail
     ? `rail:${count}`
-    : sessions
-        .map((item) => {
-          const exp = isRowExpanded(item.id) ? '1' : '0'
-          const wt = isWorktreeRow(item) ? 'w' : ''
-          return `${item.id}:${exp}${wt}`
-        })
-        .join('|')
+    : sessions.map((item) => (isRowExpanded(item.id) ? `${item.id}:1` : `${item.id}:0`)).join('|')
 
   const { items, totalSize, scrollMargin: virtualScrollMargin } = useCompilerSafeVirtualizer({
     count,
@@ -158,9 +142,8 @@ const WindowedSessionList = memo(function WindowedSessionList({
     estimateSize: (index) => {
       if (iconRail) return SESSION_RAIL_ROW_PX
       const item = sessions[index]
-      const baseHeight = isWorktreeRow(item) ? SESSION_WORKTREE_ROW_PX : SESSION_ROW_PX
-      if (item && isRowExpanded(item.id)) return baseHeight + SESSION_SUB_ROWS_PX
-      return baseHeight
+      if (item && isRowExpanded(item.id)) return SESSION_ROW_PX + SESSION_SUB_ROWS_PX
+      return SESSION_ROW_PX
     },
     overscan: SESSION_WINDOW_OVERSCAN,
     scrollMargin,
@@ -209,7 +192,6 @@ const WindowedSessionList = memo(function WindowedSessionList({
               dancing={dancing}
               creator={creatorOf?.(item) ?? null}
               showTime={showTime}
-              showWorktree={showWorktree}
               rowMainProps={sessionRowMainProps}
               onToggleExpand={onToggleExpand}
               onDelete={onDelete}
@@ -385,16 +367,23 @@ export const ChatSidebar = memo(function ChatSidebar({
   )
   const prevRouteSessionRef = useRef<string | null>(null)
 
-  // 仅在「切到」另一会话时展开其所在组；列表刷新不会顶开用户刚折叠的组
+  // 仅在「切到」另一会话时展开其所在组（及所属 worktree 二级组）；列表刷新不会顶开用户刚折叠的组
   useLayoutEffect(() => {
     const prev = prevRouteSessionRef.current
     prevRouteSessionRef.current = routeAgentId
     if (!routeAgentId || prev === routeAgentId) return
-    const group = sections
-      .flatMap((section) => section.groups ?? [])
-      .find((item) => item.sessions.some((row) => row.id === routeAgentId))
-    if (!group) return
-    expandProjectGroup(group.key)
+    for (const group of sections.flatMap((section) => section.groups ?? [])) {
+      if (group.sessions.some((row) => row.id === routeAgentId)) {
+        expandProjectGroup(group.key)
+        return
+      }
+      const wt = group.worktrees?.find((item) => item.sessions.some((row) => row.id === routeAgentId))
+      if (wt) {
+        expandProjectGroup(group.key)
+        expandProjectGroup(wt.key)
+        return
+      }
+    }
   }, [routeAgentId, sections, expandProjectGroup])
 
   const popover = Boolean(popoverClose)
@@ -501,7 +490,6 @@ export const ChatSidebar = memo(function ChatSidebar({
       dancing={dancing}
       creatorOf={creatorOf}
       showTime={agentPrefs.showTime}
-      showWorktree={agentPrefs.groupBy === 'project'}
       onDelete={deleteChat}
       onPin={pinChat}
       onOpen={popover ? openSession : undefined}
@@ -547,7 +535,9 @@ export const ChatSidebar = memo(function ChatSidebar({
             {sections.map((section) => {
               const sectionCollapsed = Boolean(collapsedProjects[`chat.section.${section.kind}`])
               const count =
-                section.sessions?.length ?? section.groups?.reduce((sum, group) => sum + group.sessions.length, 0) ?? 0
+                section.sessions?.length ??
+                section.groups?.reduce((sum, group) => sum + countSidebarGroupSessions(group), 0) ??
+                0
               return (
                 <section key={section.kind} className="min-w-0">
                   <div className="sidebar-section-head min-w-0">
@@ -650,12 +640,13 @@ export const ChatSidebar = memo(function ChatSidebar({
                       {section.groups?.map((group) => {
                         const collapsed = Boolean(collapsedProjects[group.key])
                         const isTimeGroup = group.key.startsWith('time:')
+                        const groupTotalCount = countSidebarGroupSessions(group)
                         const addLabel =
                           group.kind === 'ungrouped'
                             ? t('sidebar.addInUngrouped')
                             : t('sidebar.addInGroup', { group: group.label })
                         return (
-                          <div key={group.key} className="min-w-0">
+                          <div key={group.key} className="min-w-0" data-sidebar-group-key={group.key}>
                             <div className="sidebar-group-head">
                               <div
                                 role="button"
@@ -688,7 +679,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                                 </span>
                                 <span className="sidebar-label min-w-0 flex-1 truncate">{group.label}</span>
                               </div>
-                              <ChatCount count={group.sessions.length} />
+                              <ChatCount count={groupTotalCount} />
                               {!isTimeGroup ? (
                                 <button
                                   type="button"
@@ -706,7 +697,72 @@ export const ChatSidebar = memo(function ChatSidebar({
                               ) : null}
                             </div>
                             <SidebarFold open={!collapsed} className="sidebar-session-list min-w-0">
-                              {!sectionCollapsed && !collapsed ? list(section, group.key, group.sessions) : null}
+                              {!sectionCollapsed && !collapsed ? (
+                                <>
+                                  {group.sessions.length > 0 ? list(section, group.key, group.sessions) : null}
+                                  {group.worktrees?.map((wt) => {
+                                    const wtCollapsed = Boolean(collapsedProjects[wt.key])
+                                    const wtAddLabel = t('sidebar.addInGroup', { group: wt.label })
+                                    const wtTooltip =
+                                      wt.branch && wt.worktreeName && wt.branch !== wt.worktreeName
+                                        ? `${wt.branch} (${wt.worktreeName}) · ${wt.path}`
+                                        : `${wt.label} · ${wt.path}`
+                                    return (
+                                      <div
+                                        key={wt.key}
+                                        className="min-w-0"
+                                        data-testid="sidebar-worktree-group"
+                                        data-worktree-key={wt.key}
+                                      >
+                                        <div className="sidebar-group-head sidebar-worktree-head">
+                                          <div
+                                            role="button"
+                                            tabIndex={0}
+                                            className="flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md text-left text-[13px] font-medium tracking-normal text-inherit outline-none hover:text-(--biu-color-text) focus-visible:ring-1 focus-visible:ring-(--biu-color-border)"
+                                            title={wtTooltip}
+                                            aria-expanded={!wtCollapsed}
+                                            data-testid="sidebar-worktree-toggle"
+                                            onClick={() => toggleProjectGroup(wt.key)}
+                                            onKeyDown={(event) => {
+                                              if (event.key !== 'Enter' && event.key !== ' ') return
+                                              event.preventDefault()
+                                              toggleProjectGroup(wt.key)
+                                            }}
+                                          >
+                                            <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
+                                              <WorktreeFoldGlyph collapsed={wtCollapsed} />
+                                            </span>
+                                            <span className="sidebar-label min-w-0 flex-1 truncate">{wt.label}</span>
+                                          </div>
+                                          <ChatCount count={wt.sessions.length} />
+                                          <button
+                                            type="button"
+                                            className="sidebar-add"
+                                            title={wtAddLabel}
+                                            aria-label={wtAddLabel}
+                                            data-testid="sidebar-worktree-add"
+                                            onClick={(event) => {
+                                              event.stopPropagation()
+                                              const projectPath = resolveSidebarGroupProjectPath(
+                                                { kind: 'project', label: wt.label, path: wt.path },
+                                                isCloudSpace,
+                                              )
+                                              createChat(
+                                                projectPath ? { projectPath, createProject: isCloudSpace } : {},
+                                              )
+                                            }}
+                                          >
+                                            <PlusIcon {...chromeIcon} />
+                                          </button>
+                                        </div>
+                                        <SidebarFold open={!wtCollapsed} className="sidebar-session-list min-w-0">
+                                          {!wtCollapsed ? list(section, wt.key, wt.sessions) : null}
+                                        </SidebarFold>
+                                      </div>
+                                    )
+                                  })}
+                                </>
+                              ) : null}
                             </SidebarFold>
                           </div>
                         )
