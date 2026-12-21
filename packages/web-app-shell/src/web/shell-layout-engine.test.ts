@@ -388,20 +388,47 @@ describe('Zero-render column drag and zero-animation instant toggle integration'
       expect(splitResizeEnds).toBe(2) // Exactly once for inspector drag!
       raf.flushNext()
 
-      // 3. Zero-animation instant sidebar collapse & expand (no .is-entering, next-rAF split-resize-end)
-      fireEvent.click(view.getByTestId('sidebar-collapse'))
-      expect(shellEl.style.getPropertyValue('--sidebar-col')).toBe('0px')
-      raf.flushNext()
-      expect(splitResizeEnds).toBe(3)
-      raf.flushNext()
+      // 3. Zero-animation instant sidebar collapse & expand (no .is-entering, next-rAF split-resize-end, deduplicated layout events)
+      const sidebarWidthEvents: number[] = []
+      const shellLayoutEvents: Array<{ left: number; inspector: number }> = []
+      const offWidth = onAppEvent('biu:shell-sidebar-width', (detail) => {
+        if (typeof detail === 'number') sidebarWidthEvents.push(detail)
+      })
+      const offLayout = onAppEvent('biu:shell-layout', (detail) => {
+        if (detail && typeof detail.left === 'number' && typeof detail.inspector === 'number') {
+          shellLayoutEvents.push({ left: detail.left, inspector: detail.inspector })
+        }
+      })
+      const setPropSpy = vi.spyOn(shellEl.style, 'setProperty')
+      try {
+        fireEvent.click(view.getByTestId('sidebar-collapse'))
+        expect(shellEl.style.getPropertyValue('--sidebar-col')).toBe('0px')
+        expect(sidebarWidthEvents).toEqual([0])
+        expect(shellLayoutEvents).toEqual([{ left: 0, inspector: 540 }])
+        expect(setPropSpy).toHaveBeenCalledTimes(4)
+        raf.flushNext()
+        expect(splitResizeEnds).toBe(3)
+        raf.flushNext()
 
-      fireEvent.click(view.getByTestId('sidebar-expand'))
-      const aside = view.container.querySelector('aside.app-side-bar')
-      expect(aside?.classList.contains('is-entering')).toBe(false)
-      expect(shellEl.style.getPropertyValue('--sidebar-col')).toBe('300px')
-      raf.flushNext()
-      expect(splitResizeEnds).toBe(4)
-      raf.flushNext()
+        setPropSpy.mockClear()
+        fireEvent.click(view.getByTestId('sidebar-expand'))
+        const aside = view.container.querySelector('aside.app-side-bar')
+        expect(aside?.classList.contains('is-entering')).toBe(false)
+        expect(shellEl.style.getPropertyValue('--sidebar-col')).toBe('300px')
+        expect(sidebarWidthEvents).toEqual([0, 300])
+        expect(shellLayoutEvents).toEqual([
+          { left: 0, inspector: 540 },
+          { left: 300, inspector: 540 },
+        ])
+        expect(setPropSpy).toHaveBeenCalledTimes(4)
+        raf.flushNext()
+        expect(splitResizeEnds).toBe(4)
+        raf.flushNext()
+      } finally {
+        offWidth()
+        offLayout()
+        setPropSpy.mockRestore()
+      }
 
       // 4. Instant inspector close & chat collapse trigger next-rAF split-resize-end
       fireEvent.click(view.getByTestId('collapse-chat'))
@@ -454,13 +481,16 @@ describe('CSS zero-animation and strict resize containment invariants', () => {
     expect(styleCss).not.toMatch(/@keyframes\s+biu-inspector-in/)
     expect(styleCss).not.toMatch(/animation:\s*biu-inspector-in/)
 
-    // No transition: rule in sidebar.css animates layout-triggering width, min-width, or padding
+    // No transition: rule in sidebar.css animates layout-triggering width, min-width, padding, or grid-template-rows
     const sidebarTransitions = [...sidebarCss.matchAll(/transition\s*:\s*([^;]+);/g)].map((m) => m[1])
     expect(sidebarTransitions.length).toBeGreaterThan(0)
     for (const value of sidebarTransitions) {
       expect(value).not.toMatch(/(?:^|[\s,])(?:min-)?width\b/i)
       expect(value).not.toMatch(/(?:^|[\s,])padding\b/i)
+      expect(value).not.toMatch(/(?:^|[\s,])grid-template-rows\b/i)
     }
+    expect(sidebarCss).toMatch(/\.sidebar-flyout-host\.is-collapsed \.app-side-bar\.is-closed\s*\{[^}]*transition:\s*none;/s)
+    expect(sidebarCss).not.toMatch(/\.sidebar-fold\.is-animating\s*\{[^}]*transition:\s*grid-template-rows/s)
 
     // Strict containment across column drag, window resize, and internal split drag
     for (const css of [styleCss, workbenchCss]) {

@@ -222,6 +222,8 @@ const DEFAULT_WINDOW_RESIZE_DEBOUNCE_MS = 160
  */
 export class ShellLayoutEngine {
   private shellEl: HTMLElement | null = null
+  private lastPaintedEl: HTMLElement | null = null
+  private lastPaintedKey = ''
   private readonly phaseController: LayoutPhaseController
   private readonly windowResizeDebounceMs: number
   private callbacks: ShellLayoutEngineCallbacks
@@ -509,6 +511,8 @@ export class ShellLayoutEngine {
       this.phaseController.end('window', this.shellEl)
     }
     this.shellEl = null
+    this.lastPaintedEl = null
+    this.lastPaintedKey = ''
   }
 
   private applyProgrammaticResize(patch: { sidebar?: number; inspector?: number }): boolean {
@@ -626,8 +630,12 @@ export class ShellLayoutEngine {
   private paintColumns(cols: ShellColumns, flyoutWidth?: number): void {
     this.paintedCols = cols
     if (!this.shellEl) return
-    applyShellColumnCssVars(this.shellEl, cols)
     const flyout = Math.max(SIDEBAR_MIN, flyoutWidth ?? this.state.sidebarWidth)
+    const key = `${cols.left}|${cols.inspector}|${cols.center}|${flyout}`
+    if (this.lastPaintedEl === this.shellEl && this.lastPaintedKey === key) return
+    this.lastPaintedEl = this.shellEl
+    this.lastPaintedKey = key
+    applyShellColumnCssVars(this.shellEl, cols)
     this.shellEl.style.setProperty('--sidebar-flyout-width', `${flyout}px`)
   }
 }

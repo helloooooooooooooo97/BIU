@@ -28,8 +28,13 @@ export function SidebarFold({
   }, [animating])
 
   function onTransitionEnd(event: TransitionEvent<HTMLDivElement>) {
-    if (event.target !== event.currentTarget) return
-    if (event.propertyName !== 'grid-template-rows') return
+    if (event.propertyName !== 'opacity') return
+    const target = event.target
+    const isOwnInner =
+      target instanceof Element &&
+      target.parentElement === event.currentTarget &&
+      target.classList.contains('sidebar-fold-inner')
+    if (target !== event.currentTarget && !isOwnInner) return
     setAnimating(false)
   }
 
