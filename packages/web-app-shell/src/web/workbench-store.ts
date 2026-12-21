@@ -683,20 +683,25 @@ export function saveCustomWorkbenchBind(
   let workbenches = cur.workbenches
   const idx = workbenches.findIndex((item) => item.id === id)
   const prevBind = latestBindOverlay.get(id) ?? (idx >= 0 ? workbenches[idx]!.bind : undefined)
-  const tabsChanged =
+  const openedOrPinnedChanged =
     !prevBind ||
-    (prevBind.tab ?? '') !== (normalized.tab ?? '') ||
     !sameStringArray(prevBind.opened, normalized.opened) ||
-    !sameStringArray(prevBind.pinned, normalized.pinned) ||
+    !sameStringArray(prevBind.pinned, normalized.pinned)
+  const tabsChanged =
+    openedOrPinnedChanged ||
+    (prevBind.tab ?? '') !== (normalized.tab ?? '') ||
     (prevBind.focusedLeafId ?? '') !== (normalized.focusedLeafId ?? '')
   const bindChanged = tabsChanged || !prevBind || !sameInspectorBind(prevBind, normalized)
   if (!bindChanged && idx >= 0) {
     return
   }
+  const addedDefault = idx < 0
   if (idx >= 0) {
-    workbenches = workbenches.map((item) =>
-      item.id === id ? { ...item, bind: normalized, updatedAt: Date.now() } : item,
-    )
+    workbenches = workbenches.map((item) => {
+      if (item.id === id) return { ...item, bind: normalized, updatedAt: Date.now() }
+      const overlay = latestBindOverlay.get(item.id)
+      return overlay && overlay !== item.bind ? { ...item, bind: overlay } : item
+    })
   } else if (id === DEFAULT_CUSTOM_WORKBENCH_ID) {
     workbenches = [...workbenches, defaultCustomWorkbench(normalized)]
   } else {
@@ -710,8 +715,10 @@ export function saveCustomWorkbenchBind(
   if (opts?.syncRemote !== false && bindChanged) {
     scheduleRemoteBindPatch(id, normalized)
   }
-  // 当打开的标签页列表或激活标签变更时通知订阅者；仅 dbPaths 等元信息变化时仅更新 latestBindOverlay，不就地改写快照。
-  if (tabsChanged) {
+  // 仅当新增默认工作台或打开/固定标签页列表发生结构变更时通知订阅者；
+  // 仅切换 active tab / focusedLeafId 或更新 dbPaths / splitTree 时仅写入 latestBindOverlay 与持久化，
+  // 避免在 layoutStore 切 tab 渲染后再触发整棵 Workbench & 侧栏二次全量重渲染。
+  if (addedDefault || openedOrPinnedChanged) {
     workbenchStore.set({ ...cur, workbenches })
   }
 }

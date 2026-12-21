@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react'
+import { memo, useCallback, useMemo } from 'react'
 import type { CollectionInfo } from '@biu/type-file-system'
 import { useT } from '@biu/public-i18n/react'
 import { FS_NAMESPACE } from './locales/index.ts'
@@ -26,7 +26,7 @@ function SourceAction(props: FsActionProps) {
   return props.renderDefault?.() ?? null
 }
 
-export function DataOverview({
+export const DataOverview = memo(function DataOverview({
   tables,
   routeViewId,
   routeRecordId,
@@ -68,6 +68,21 @@ export function DataOverview({
     (path: string, user: SavedView[]) => viewsForRegisteredCollection(path, tables, user),
     [tables],
   )
+  const handleOpenRecord = useCallback(
+    (recordId: string, viewId?: string | null, collection?: string) => {
+      const stamp = stampRowOpenTarget({ id: recordId, tablePath: collection })
+      const path = stamp?.collection ?? collection ?? DATA_COLLECTION_PATH
+      if (path !== DATA_COLLECTION_PATH) {
+        setViaDataCrumbs(true, viewId || defaultViewId(DATA_COLLECTION_PATH))
+      }
+      onOpenRecord?.(
+        path,
+        { id: defaultViewId(path) } as SavedView,
+        stamp?.recordId ?? recordId,
+      )
+    },
+    [onOpenRecord],
+  )
   return (
     <div className="fsdb-data-overview" data-testid="fsdb-data-overview">
       <CollectionBrowser
@@ -84,22 +99,11 @@ export function DataOverview({
         onOpenTable={onOpenTable}
         onOpenView={onOpenView}
         onCrumbTarget={onCrumbTarget}
-        onOpenRecord={(recordId, viewId, collection) => {
-          const stamp = stampRowOpenTarget({ id: recordId, tablePath: collection })
-          const path = stamp?.collection ?? collection ?? DATA_COLLECTION_PATH
-          if (path !== DATA_COLLECTION_PATH) {
-            setViaDataCrumbs(true, viewId || defaultViewId(DATA_COLLECTION_PATH))
-          }
-          onOpenRecord?.(
-            path,
-            { id: defaultViewId(path) } as SavedView,
-            stamp?.recordId ?? recordId,
-          )
-        }}
+        onOpenRecord={handleOpenRecord}
         resolveViews={resolveOverviewViews}
         expandedViewKey={expandedViewKey}
         onExpandedViewKeyChange={onExpandedViewKeyChange}
       />
     </div>
   )
-}
+})

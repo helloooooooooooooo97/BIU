@@ -226,6 +226,7 @@ export function CrumbTrail({
   className,
   label,
   allowMenu = true,
+  onMenuOpenChange,
   lockRootCrumb = false,
   collapseToLeaf = false,
 }: {
@@ -240,6 +241,7 @@ export function CrumbTrail({
   label?: string
   /** 收起时只激活面板，不弹出某一级的选择菜单 */
   allowMenu?: boolean
+  onMenuOpenChange?: (open: boolean) => void
   /** 右侧检查器：一级只显示类型图标；点该图标才展开父级 */
   lockRootCrumb?: boolean
   /** 宽度不够时只显示最后一级，避免顶栏挤成一排省略号 */
@@ -261,6 +263,10 @@ export function CrumbTrail({
   }, [allowMenu])
 
   useEffect(() => {
+    onMenuOpenChange?.(Boolean(allowMenu && openId))
+  }, [allowMenu, onMenuOpenChange, openId])
+
+  useEffect(() => {
     if (!openId) return
     const closeOnDrag = () => setOpenId(null)
     window.addEventListener('dragstart', closeOnDrag, true)
@@ -277,28 +283,57 @@ export function CrumbTrail({
     if (!node || !host) return
     let raf = 0
     let deferredByResize = false
+    let dirtyWhileHidden = false
+    let hasMeasured = false
+    let lastHostWidth = -1
+    let currentLeafOnly = false
     const measure = () => {
-      if (isElementInInactivePane(node)) return
+      if (isElementInInactivePane(node)) {
+        dirtyWhileHidden = true
+        return
+      }
       if (isElementInResizingSplit(node)) {
         deferredByResize = true
         return
       }
-      setLeafOnly(false)
+      const nextWidth = host.clientWidth
+      if (hasMeasured && nextWidth === lastHostWidth) {
+        dirtyWhileHidden = false
+        return
+      }
+      lastHostWidth = nextWidth
+      dirtyWhileHidden = false
+      if (currentLeafOnly) {
+        currentLeafOnly = false
+        setLeafOnly(false)
+      }
       if (raf) cancelAnimationFrame(raf)
       raf = requestAnimationFrame(() => {
         raf = 0
         if (!trailRef.current || !host.isConnected) return
+        if (isElementInInactivePane(trailRef.current)) {
+          dirtyWhileHidden = true
+          return
+        }
         if (isElementInResizingSplit(trailRef.current)) {
           deferredByResize = true
           return
         }
-        setLeafOnly(trailRef.current.scrollWidth > host.clientWidth + 1)
+        hasMeasured = true
+        lastHostWidth = host.clientWidth
+        const nextLeafOnly = trailRef.current.scrollWidth > lastHostWidth + 1
+        currentLeafOnly = nextLeafOnly
+        setLeafOnly((prev) => (prev === nextLeafOnly ? prev : nextLeafOnly))
       })
     }
     measure()
     const ro = new ResizeObserver(measure)
     ro.observe(host)
-    const stopPaneActive = observePaneActive(node, measure)
+    const stopPaneActive = observePaneActive(node, () => {
+      if (!hasMeasured || dirtyWhileHidden || host.clientWidth !== lastHostWidth) {
+        measure()
+      }
+    })
     const stopResizeEnd = subscribeSplitResizeEnd(() => {
       if (!deferredByResize) return
       deferredByResize = false

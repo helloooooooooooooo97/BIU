@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
+import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import {
   buildDbPathFromWorkbenchContent,
   type SessionViewService,
@@ -301,7 +301,9 @@ export function useWorkbenchUrlAndEvents({
       return
     }
     lastSyncedUrlRef.current = action.path
-    onNavigate(action.url, { replace: action.replace })
+    startTransition(() => {
+      onNavigate(action.url, { replace: action.replace })
+    })
   }, [
     activeWorkbenchId,
     agentId,
@@ -406,10 +408,16 @@ export function useWorkbenchUrlAndEvents({
   }, [open, splitTree, agentId, sessionView, extraTabs])
 
   useEffect(() => {
-    const activeTab = tabsRef.current?.querySelector<HTMLElement>(
+    const container = tabsRef.current
+    if (!container || container.scrollWidth <= container.clientWidth + 1) return
+    const activeTab = container.querySelector<HTMLElement>(
       '.inspector-tab.is-active, .inspector-crumb-tab.is-active',
     )
-    activeTab?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
+    if (!activeTab) return
+    const left = activeTab.offsetLeft
+    const right = left + activeTab.offsetWidth
+    if (left >= container.scrollLeft && right <= container.scrollLeft + container.clientWidth) return
+    activeTab.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
   }, [tab, tabsRef])
 
   // Bidirectional Agent ↔ Terminal view binding (Agent → Terminal direction):

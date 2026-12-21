@@ -707,6 +707,7 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
+  contain: layout style;
 }
 
 /* 中间模块可以丢掉屏外绘制。右侧检查器 tab 里经常是绘画/页面，
@@ -723,10 +724,6 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
   pointer-events: auto;
   visibility: visible;
   z-index: 1;
-}
-
-.inspector-stage-pane.is-active {
-  animation: biu-pane-enter 140ms ease-out both;
 }
 
 .inspector-stage.is-workbench-switching {

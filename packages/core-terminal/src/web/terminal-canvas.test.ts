@@ -883,6 +883,65 @@ describe('terminal-canvas resize freeze, inactive sleep, debounce, scrollback & 
     expect(sentInputs.some((d) => typeof d === 'string' && d.startsWith('\x1b[?997;'))).toBe(true)
     expect(sentInputs.some((d) => typeof d === 'string' && d.startsWith('\x1b]11;rgb:'))).toBe(true)
   })
+
+  test('TerminalCanvas is memoized and retains WebGL2 in LRU pool across tab switches until document hidden or unmount', async () => {
+    expect((TerminalCanvas as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for('react.memo'))
+
+    vi.useFakeTimers()
+    setupResizeAndWsHarness()
+    const acquireSpy = vi.spyOn(terminalWebGLPool, 'acquire')
+    const releaseSpy = vi.spyOn(terminalWebGLPool, 'release')
+
+    const renderCanvas = (active: boolean) =>
+      createElement(TerminalCanvas, {
+        sessionId: 'webgl-lru-keep-1',
+        active,
+        consumeInitialCommand: () => undefined,
+        onStateChange: vi.fn(),
+        onSessionMeta: vi.fn(),
+        onRemoteTitle: vi.fn(),
+        onRegisterControls: vi.fn(),
+      })
+
+    const view = render(renderCanvas(true))
+    await act(async () => {
+      await flushMicrotasks()
+    })
+    expect(acquireSpy.mock.calls.length).toBeGreaterThanOrEqual(1)
+    expect(releaseSpy).not.toHaveBeenCalled()
+
+    // Switching tab away (active=false) must NOT immediately release WebGL2 from the LRU pool
+    act(() => {
+      view.rerender(renderCanvas(false))
+    })
+    expect(releaseSpy).not.toHaveBeenCalled()
+
+    // Switching back (active=true) touches the LRU entry without having destroyed it
+    act(() => {
+      view.rerender(renderCanvas(true))
+    })
+    expect(releaseSpy).not.toHaveBeenCalled()
+
+    // Document becoming hidden DOES release WebGL2, and returning visible re-acquires it
+    let docVis: DocumentVisibilityState = 'hidden'
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => docVis)
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(releaseSpy).toHaveBeenCalledTimes(1)
+
+    acquireSpy.mockClear()
+    docVis = 'visible'
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(acquireSpy).toHaveBeenCalledTimes(1)
+
+    // Unmount (dispose) releases WebGL2
+    releaseSpy.mockClear()
+    view.unmount()
+    expect(releaseSpy).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('terminal light mode, scrollbar flush-right layout, and image paste', () => {

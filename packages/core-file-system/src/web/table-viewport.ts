@@ -120,13 +120,20 @@ export function useTableViewport(options: {
     setScroller(page)
     let frame = 0
     let deferredByResize = false
+    let hasMeasured = false
+    let dirtyWhileHidden = false
     const measure = () => {
       frame = 0
-      if (isElementInInactivePane(table)) return
+      if (isElementInInactivePane(table)) {
+        dirtyWhileHidden = true
+        return
+      }
       if (isElementInResizingSplit(table)) {
         deferredByResize = true
         return
       }
+      hasMeasured = true
+      dirtyWhileHidden = false
       const head = table.tHead?.offsetHeight ?? 37
       const pageRect = page.getBoundingClientRect(), tableRect = table.getBoundingClientRect()
       const toolbar = table.closest('.fsdb-main')?.querySelector<HTMLElement>(':scope > .tasks-toolbar')
@@ -135,7 +142,10 @@ export function useTableViewport(options: {
       setGeometry((prev) => Math.abs(prev.margin - margin) < 0.25 && prev.padding === padding ? prev : { margin, padding })
     }
     const schedule = () => {
-      if (isElementInInactivePane(table)) return
+      if (isElementInInactivePane(table)) {
+        dirtyWhileHidden = true
+        return
+      }
       if (isElementInResizingSplit(table)) {
         deferredByResize = true
         return
@@ -155,7 +165,9 @@ export function useTableViewport(options: {
     if (table.tHead) observer.observe(table.tHead)
     const content = page.querySelector(':scope > .app-pane-in')
     if (content) observer.observe(content)
-    const stopPaneActive = observePaneActive(table, schedule)
+    const stopPaneActive = observePaneActive(table, () => {
+      if (!hasMeasured || dirtyWhileHidden) schedule()
+    })
     const stopResizeEnd = subscribeSplitResizeEnd(() => {
       if (!deferredByResize) return
       deferredByResize = false

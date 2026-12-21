@@ -26,14 +26,29 @@ import {
 } from '../session-state-helpers.ts'
 import type { SessionMutationsHost } from './types.ts'
 
+const INSPECTOR_PATCH_DEBOUNCE_MS = 300
+
+interface PendingInspectorPatch {
+  bind: SessionInspectorBind | undefined
+  prevSessionInspector: SessionInspectorBind | undefined
+  timer: ReturnType<typeof setTimeout> | null
+  waiters: Array<{ resolve: () => void; reject: (err: unknown) => void }>
+}
+
 export class SessionMutationsController {
   private inspectorPatchChain = new Map<string, Promise<void>>()
+  private pendingInspectorPatches = new Map<string, PendingInspectorPatch>()
   private workspaceGen = 0
 
   constructor(private readonly host: SessionMutationsHost) {}
 
   resetWorkspace() {
     this.workspaceGen += 1
+    for (const pending of this.pendingInspectorPatches.values()) {
+      if (pending.timer !== null) clearTimeout(pending.timer)
+      for (const waiter of pending.waiters) waiter.resolve()
+    }
+    this.pendingInspectorPatches.clear()
   }
 
   upsertApproval(item: ApprovalItem) {
@@ -240,37 +255,82 @@ export class SessionMutationsController {
     void this.refreshSessions({ refresh: true })
   }
 
-  async patchInspector(id: string, inspector: SessionInspectorBind) {
+  private flushInspectorPatch(id: string) {
+    const pending = this.pendingInspectorPatches.get(id)
+    if (!pending) return
+    if (pending.timer !== null) {
+      clearTimeout(pending.timer)
+      pending.timer = null
+    }
+    this.pendingInspectorPatches.delete(id)
+    const { bind: nextBind, prevSessionInspector, waiters } = pending
     const state = this.host.getState()
-    const prev = state.sessions
-    const prevSessionInspector = state.sessionInspector
-    const current =
-      (state.agentId === id ? state.sessionInspector : undefined) ??
-      prev.find((item) => item.id === id)?.inspector
-    const nextBind = mergeInspectorBind(current, inspector)
-    this.host.replace({
-      sessions: prev.map((item) => (item.id === id ? { ...item, inspector: nextBind } : item)),
-      ...(state.agentId === id ? { sessionInspector: nextBind } : {}),
-    })
+    if (state.agentId === id && state.sessionInspector !== nextBind) {
+      this.host.replace({ sessionInspector: nextBind })
+    }
     const prevChain = this.inspectorPatchChain.get(id) ?? Promise.resolve()
     const run = prevChain
       .catch(() => undefined)
       .then(() => patchSessionConfigApi(id, { inspector: nextBind ?? null }, 'inspector bind failed'))
     this.inspectorPatchChain.set(id, run)
-    try {
-      await run
-    } catch (error) {
-      if (this.inspectorPatchChain.get(id) === run) {
-        this.host.replace({
-          sessions: prev,
-          ...(this.host.getState().agentId === id ? { sessionInspector: prevSessionInspector } : {}),
-          error: String(error),
+    void run
+      .then(() => {
+        for (const waiter of waiters) waiter.resolve()
+      })
+      .catch((error) => {
+        if (this.inspectorPatchChain.get(id) === run && !this.pendingInspectorPatches.has(id)) {
+          if (this.host.getState().agentId === id) {
+            this.host.replace({
+              sessionInspector: prevSessionInspector,
+              error: String(error),
+            })
+          } else {
+            this.host.replace({ error: String(error) })
+          }
+        }
+        for (const waiter of waiters) waiter.reject(error)
+      })
+      .finally(() => {
+        if (this.inspectorPatchChain.get(id) === run) this.inspectorPatchChain.delete(id)
+      })
+  }
+
+  async patchInspector(id: string, inspector: SessionInspectorBind) {
+    const state = this.host.getState()
+    const existing = this.pendingInspectorPatches.get(id)
+    const current =
+      existing?.bind ??
+      (state.agentId === id ? state.sessionInspector : undefined) ??
+      state.sessions.find((item) => item.id === id)?.inspector
+    const nextBind = mergeInspectorBind(current, inspector)
+    const isActiveSession = state.agentId === id
+
+    return new Promise<void>((resolve, reject) => {
+      if (existing) {
+        if (existing.timer !== null) {
+          clearTimeout(existing.timer)
+          existing.timer = null
+        }
+        existing.bind = nextBind
+        existing.waiters.push({ resolve, reject })
+      } else {
+        this.pendingInspectorPatches.set(id, {
+          bind: nextBind,
+          prevSessionInspector: isActiveSession ? state.sessionInspector : current,
+          timer: null,
+          waiters: [{ resolve, reject }],
         })
       }
-      throw error
-    } finally {
-      if (this.inspectorPatchChain.get(id) === run) this.inspectorPatchChain.delete(id)
-    }
+
+      if (!isActiveSession) {
+        this.flushInspectorPatch(id)
+        return
+      }
+      const entry = this.pendingInspectorPatches.get(id)!
+      entry.timer = setTimeout(() => {
+        this.flushInspectorPatch(id)
+      }, INSPECTOR_PATCH_DEBOUNCE_MS)
+    })
   }
 
   async deleteSession(id: string) {

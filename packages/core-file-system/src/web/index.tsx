@@ -471,12 +471,16 @@ export function apply(ctx: Context) {
     for (const table of wanted) {
       if (inspectorOffers.has(table.path)) continue
       const path = table.path
+      let cachedTable: CollectionInfo | undefined
+      let cachedProps: Record<string, unknown> | null = null
       const slot = slots.place('inspector-panels', DatabaseInspectorBrowse, {
         key: `fsdb-inspector:${path}`,
         order: -40 + (table.view?.order ?? 50),
         props: () => {
           const current = liveTables.find((item) => item.path === path)
-          return {
+          if (cachedProps && current === cachedTable) return cachedProps
+          cachedTable = current
+          cachedProps = {
             tabId: `database:${path}`,
             tabLabel: current?.view?.title ?? current?.label ?? path.replace(/^\//, ''),
             tabIcon: collectionTabIcon(current?.view?.icon),
@@ -487,6 +491,7 @@ export function apply(ctx: Context) {
             requiresSession: false,
             repeatable: true,
           }
+          return cachedProps
         },
       })
       inspectorOffers.set(path, () => {
