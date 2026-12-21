@@ -963,7 +963,17 @@ export class AgentsService extends Service {
       },
       flush: async (opts?: { wait?: boolean }) => {
         const wait = opts?.wait !== false
-        if (live.disposed || live.inbox.length === 0) return { flushed: false }
+        if (live.disposed) return { flushed: false }
+        if (live.flushing) {
+          if (wait) {
+            await live.flushing.catch(() => undefined)
+            if (live.running) {
+              await live.running.catch(() => undefined)
+            }
+          }
+          return { flushed: false }
+        }
+        if (live.inbox.length === 0) return { flushed: false }
         const adapter = this.resolveAdapter(id)
         if (adapter.capabilities.ownsExternalQueue) {
           const drained = live.inbox.splice(0, live.inbox.length)
@@ -995,6 +1005,7 @@ export class AgentsService extends Service {
         // Clear restartWhenIdle before aborting so the previous turn's .finally()
         // cannot race to start a turn before flush() calls startKick(wait).
         live.restartWhenIdle = false
+        let kicked: Promise<AgentTurn> | undefined
         const runFlush = (async () => {
           live.abort.abort()
           if (live.running) {
@@ -1005,7 +1016,7 @@ export class AgentsService extends Service {
             live.inbox[0]!.kind = 'wake'
             this.emitInbox(id)
           }
-          await startKick(wait)
+          kicked = startKick(wait)
           return { flushed: true }
         })()
         const flushToken = runFlush.then(
@@ -1013,11 +1024,16 @@ export class AgentsService extends Service {
           () => undefined,
         )
         live.flushing = flushToken
+        let result: { flushed: boolean }
         try {
-          return await runFlush
+          result = await runFlush
         } finally {
           if (live.flushing === flushToken) live.flushing = undefined
         }
+        if (wait && kicked) {
+          await kicked
+        }
+        return result
       },
       cancel: () => {
         live.restartWhenIdle = false
