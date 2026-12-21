@@ -95,6 +95,10 @@ export interface RegisterTerminalSyncInput {
   initialMessageCount?: number
   /** @deprecated Prefer initialFilePath + initialByteOffset; kept for compatibility, never replays from 0 without saved offset. */
   catchUpExisting?: boolean
+  /** True when the terminal was launched with an initial prompt (e.g. BIU handoff). */
+  hasInitialPrompt?: boolean
+  /** When true, drivers without per-cwd isolation (e.g. agy) wait for a user submit / initial prompt before scanning global dirs. */
+  requireInputBeforeDiscovery?: boolean
 }
 
 export interface IngestCliHookInput {
@@ -204,6 +208,9 @@ export interface DriverDiscoverContext extends DriverScanContext {
   filePath?: string
   terminalSessionId: string
   claimedFiles: ReadonlyMap<string, string>
+  now: number
+  lastUserSubmitAt?: number
+  requireInputBeforeDiscovery?: boolean
 }
 
 export interface SnapshotReadResult {

@@ -129,8 +129,12 @@ interface SyncState {
   ptySignalSource?: PtySignalSource
   lastPtyOutputAt: number
   lastPtyInterruptAt: number
+  lastUserSubmitAt: number
+  requireInputBeforeDiscovery: boolean
   ptyHasActiveSpinner: boolean
   ptyHasActiveBackgroundWorkers: boolean
+  ptyReportedWorking: boolean
+  ptyBackgroundWorkersClearedAt?: number
   backgroundBusyHold: boolean
   deferredBackgroundTurnEnd?: { reason: string; externalId?: string }
   lastCommittedCursor?: CommittedCursorInfo
@@ -182,6 +186,8 @@ export class TerminalCliSyncManager {
       ctx: { accountId: input.accountId, workspaceId: input.workspaceId },
       registered: true,
       startedAt: input.startedAt,
+      hasInitialPrompt: input.hasInitialPrompt,
+      requireInputBeforeDiscovery: input.requireInputBeforeDiscovery,
     })
     this.states.set(input.terminalSessionId, state)
     if (!provider) return
@@ -266,6 +272,18 @@ export class TerminalCliSyncManager {
   }
 
   /**
+   * Records raw user/bridge input written to a PTY so global-directory drivers (like `agy`)
+   * only scan for brand-new conversations after a real prompt submission (`\r` or `\n`).
+   */
+  notePtyInput(terminalSessionId: string, data: string, at?: number): void {
+    const state = this.states.get(terminalSessionId)
+    if (!state || !data) return
+    if (/[\r\n]/.test(data)) {
+      state.lastUserSubmitAt = at ?? this.now()
+    }
+  }
+
+  /**
    * Feeds PTY telemetry / OSC 7501 / OSC title / background worker / debounced prompt signals
    * into the multi-facet status tracker (L2 silence fallback + agy swarm worker hold).
    */
@@ -281,6 +299,23 @@ export class TerminalCliSyncManager {
     state.ptyHasActiveSpinner = signal.hasActiveSpinner
     state.ptyHasActiveBackgroundWorkers = Boolean(signal.hasActiveBackgroundWorkers)
 
+    const isExplicitWorking =
+      signal.state === 'working' &&
+      (signal.source !== 'output_activity' ||
+        signal.hasActiveSpinner ||
+        Boolean(signal.hasActiveBackgroundWorkers))
+    if (isExplicitWorking) {
+      state.ptyReportedWorking = true
+    } else if (signal.state === 'idle') {
+      state.ptyReportedWorking = false
+    }
+
+    if (state.ptyHasActiveBackgroundWorkers) {
+      state.ptyBackgroundWorkersClearedAt = undefined
+    } else if (prevBg) {
+      state.ptyBackgroundWorkersClearedAt = this.now()
+    }
+
     const driver = state.provider ? DRIVERS[state.provider] : undefined
     if (driver?.supportsBackgroundWorkers) {
       if (state.ptyHasActiveBackgroundWorkers) {
@@ -293,9 +328,22 @@ export class TerminalCliSyncManager {
         }
         return
       }
-      if (prevBg && !state.ptyHasActiveBackgroundWorkers && signal.state === 'idle') {
-        void this.syncTerminal(signal.sessionId).catch(() => undefined)
-        return
+      if (prevBg && !state.ptyHasActiveBackgroundWorkers) {
+        if (signal.state === 'idle') {
+          void this.syncTerminal(signal.sessionId).catch(() => undefined)
+          return
+        }
+        if (state.backgroundBusyHold && !state.openTurn) {
+          if (state.silenceFallbackTimer) {
+            clearTimeout(state.silenceFallbackTimer)
+            state.silenceFallbackTimer = undefined
+          }
+          state.silenceFallbackTimer = setTimeout(() => {
+            state.silenceFallbackTimer = undefined
+            void this.syncTerminal(signal.sessionId).catch(() => undefined)
+          }, this.silenceFallbackMs + 5)
+          state.silenceFallbackTimer.unref?.()
+        }
       }
     }
 
@@ -446,6 +494,9 @@ export class TerminalCliSyncManager {
       filePath: state.filePath,
       terminalSessionId: state.terminalSessionId,
       claimedFiles: this.claimedFiles,
+      now: this.now(),
+      lastUserSubmitAt: state.lastUserSubmitAt,
+      requireInputBeforeDiscovery: state.requireInputBeforeDiscovery,
     }
   }
 
@@ -502,12 +553,21 @@ export class TerminalCliSyncManager {
   private newState(
     p: Pick<SyncState, 'terminalSessionId' | 'agentId' | 'cliId' | 'provider' | 'cwd' | 'ctx' | 'registered'> & {
       startedAt?: number
+      hasInitialPrompt?: boolean
+      requireInputBeforeDiscovery?: boolean
     },
   ): SyncState {
     const now = this.now()
+    const startedAt = typeof p.startedAt === 'number' && Number.isFinite(p.startedAt) ? p.startedAt : now
     return {
-      ...p,
-      startedAt: typeof p.startedAt === 'number' && Number.isFinite(p.startedAt) ? p.startedAt : now,
+      terminalSessionId: p.terminalSessionId,
+      agentId: p.agentId,
+      cliId: p.cliId,
+      provider: p.provider,
+      cwd: p.cwd,
+      ctx: p.ctx,
+      registered: p.registered,
+      startedAt,
       lastActivityAt: now,
       lastTranscriptEventAt: now,
       cursor: { byteOffset: 0 },
@@ -518,8 +578,11 @@ export class TerminalCliSyncManager {
       needsPrescan: false,
       lastPtyOutputAt: 0,
       lastPtyInterruptAt: 0,
+      lastUserSubmitAt: p.hasInitialPrompt ? startedAt : 0,
+      requireInputBeforeDiscovery: Boolean(p.requireInputBeforeDiscovery),
       ptyHasActiveSpinner: false,
       ptyHasActiveBackgroundWorkers: false,
+      ptyReportedWorking: false,
       backgroundBusyHold: false,
       chain: Promise.resolve(),
       inflight: 0,
@@ -888,6 +951,7 @@ export class TerminalCliSyncManager {
     state.turnCounter = Math.max(state.turnCounter ?? 0, open.turn)
     state.openTurn = undefined
     state.backgroundBusyHold = false
+    state.ptyReportedWorking = false
     state.deferredBackgroundTurnEnd = undefined
     state.lastAppendedType = 'turn/end'
     if (!this.isAgentBusy(state.agentId)) {
@@ -911,8 +975,9 @@ export class TerminalCliSyncManager {
         const ext = deferred.externalId ?? `bg-idle:${state.terminalSessionId}:${state.openTurn.turn}`
         return this.appendSyntheticTurnClose(state, seen, deferred.reason, ext)
       }
-      if (state.backgroundBusyHold && !state.openTurn) {
+      if ((state.backgroundBusyHold || state.ptyReportedWorking) && !state.openTurn) {
         state.backgroundBusyHold = false
+        state.ptyReportedWorking = false
         state.deferredBackgroundTurnEnd = undefined
         if (!this.isAgentBusy(state.agentId)) {
           this.emitAgentStatusSafe(state.agentId, 'idle', state.ctx)
@@ -921,7 +986,34 @@ export class TerminalCliSyncManager {
       }
     }
 
-    if (!state.openTurn) return 0
+    // 1b. Non-openTurn stuck working/backgroundBusyHold recovery when PTY never matched IDLE_PROMPT_RE
+    if (!state.openTurn) {
+      if (state.ptyHasActiveBackgroundWorkers || state.ptyHasActiveSpinner || state.ptySignalState === 'waiting') {
+        return 0
+      }
+      if (state.backgroundBusyHold) {
+        const clearedAt = state.ptyBackgroundWorkersClearedAt ?? Math.max(state.lastPtyOutputAt, state.ptySignalAt ?? 0)
+        if (currentNow - clearedAt >= this.silenceFallbackMs) {
+          state.backgroundBusyHold = false
+          state.ptyReportedWorking = false
+          state.deferredBackgroundTurnEnd = undefined
+          if (!this.isAgentBusy(state.agentId)) {
+            this.emitAgentStatusSafe(state.agentId, 'idle', state.ctx)
+          }
+        }
+        return 0
+      }
+      if (state.ptyReportedWorking && this.staleTurnTimeoutMs > 0) {
+        const lastActivity = Math.max(state.lastTranscriptEventAt, state.lastPtyOutputAt, state.ptySignalAt ?? 0)
+        if (currentNow - lastActivity >= this.staleTurnTimeoutMs) {
+          state.ptyReportedWorking = false
+          if (!this.isAgentBusy(state.agentId)) {
+            this.emitAgentStatusSafe(state.agentId, 'idle', state.ctx)
+          }
+        }
+      }
+      return 0
+    }
     if (state.ptyHasActiveBackgroundWorkers) return 0
 
     const transcriptQuietMs = currentNow - state.lastTranscriptEventAt
@@ -982,6 +1074,7 @@ export class TerminalCliSyncManager {
     if (opts.closing) {
       state.ptyHasActiveBackgroundWorkers = false
       state.backgroundBusyHold = false
+      state.ptyReportedWorking = false
     }
 
     // 1. hook 提供的 sid / transcriptPath
@@ -1069,13 +1162,6 @@ export class TerminalCliSyncManager {
       }
     }
 
-    if (
-      observedFileSize !== undefined &&
-      state.lastTranscriptFileSize !== undefined &&
-      observedFileSize > state.lastTranscriptFileSize
-    ) {
-      state.lastTranscriptEventAt = this.now()
-    }
     if (observedFileSize !== undefined) {
       state.lastTranscriptFileSize = observedFileSize
     }
@@ -1151,18 +1237,22 @@ export class TerminalCliSyncManager {
           sawToolResultInStep: ev.type === 'tool/result',
         }
         state.turnCounter = Math.max(state.turnCounter ?? 0, resumedOpenTurn)
-        this.emitAgentStatusSafe(state.agentId, 'running', state.ctx, 0)
+        if (!opts.closing) {
+          this.emitAgentStatusSafe(state.agentId, 'running', state.ctx, 0)
+        }
       }
       if (ev.type === 'turn/start' && typeof ev.turn === 'number') {
         state.openTurn = { turn: ev.turn, step: 0, stepOpen: false, sawToolResultInStep: false }
         state.turnCounter = Math.max(state.turnCounter ?? 0, ev.turn)
-        this.emitAgentStatusSafe(state.agentId, 'running', state.ctx, 0)
+        if (!opts.closing) {
+          this.emitAgentStatusSafe(state.agentId, 'running', state.ctx, 0)
+        }
       } else if (ev.type === 'step/start') {
         if (state.openTurn) {
           state.openTurn.step = ev.step ?? state.openTurn.step
           state.openTurn.stepOpen = true
           state.openTurn.sawToolResultInStep = false
-          if (state.openTurn.step > 0) {
+          if (state.openTurn.step > 0 && !opts.closing) {
             this.emitAgentStatusSafe(state.agentId, 'running', state.ctx, state.openTurn.step)
           }
         }

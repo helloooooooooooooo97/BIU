@@ -236,23 +236,30 @@ function agyTranscriptCandidates(homeDir: string, sid: string): string[] {
   return agyBrainDirs(homeDir).map((d) => join(d, sid, ...AGY_TRANSCRIPT_REL))
 }
 
+const AGY_DISCOVERY_SUBMIT_WINDOW_MS = 60_000
+
 /** Subagent / swarm worker agy sessions always begin with `SYSTEM_MESSAGE` (`source: 'SYSTEM'`), whereas interactive CLI terminals start with `USER_INPUT`. Skip system-originated transcripts so idle terminals never hijack background worker sessions. */
-function agyFileIsInteractive(file: string): boolean {
+function inspectAgyTranscriptHead(file: string): { interactive: boolean; createdAtMs?: number } {
   let fd: number | undefined
   try {
     fd = openSync(file, 'r')
     const buf = Buffer.alloc(64 * 1024)
     const n = readSync(fd, buf, 0, buf.length, 0)
     const nl = buf.subarray(0, n).indexOf(0x0a)
-    if (nl < 0) return false
+    if (nl < 0) return { interactive: false }
     const rec = parseJsonLine(buf.subarray(0, nl).toString('utf8'))
-    if (!rec) return false
+    if (!rec) return { interactive: false }
     const type = asString(rec.type)
     const source = asString(rec.source)
-    if (type === 'SYSTEM_MESSAGE' || source === 'SYSTEM') return false
-    return true
+    if (type === 'SYSTEM_MESSAGE' || source === 'SYSTEM') return { interactive: false }
+    const createdAtRaw = asString(rec.created_at)
+    const parsedCreatedAt = createdAtRaw ? Date.parse(createdAtRaw) : NaN
+    return {
+      interactive: true,
+      ...(Number.isFinite(parsedCreatedAt) ? { createdAtMs: parsedCreatedAt } : {}),
+    }
   } catch {
-    return false
+    return { interactive: false }
   } finally {
     if (fd !== undefined) {
       try {
@@ -303,6 +310,18 @@ export const agyDriver: CliSyncDriver = {
   },
 
   discoverNewFile(ctx: DriverDiscoverContext): string | undefined {
+    const submitAt = ctx.lastUserSubmitAt ?? 0
+    if (ctx.requireInputBeforeDiscovery) {
+      if (submitAt <= 0) return undefined
+      if (ctx.now - submitAt > AGY_DISCOVERY_SUBMIT_WINDOW_MS) return undefined
+    }
+    const minMtime = ctx.requireInputBeforeDiscovery
+      ? Math.max(ctx.startedAt, submitAt) - 2000
+      : ctx.startedAt - 2000
+    const useWallCreatedWindow =
+      ctx.requireInputBeforeDiscovery &&
+      submitAt > 0 &&
+      Math.abs(ctx.now - Date.now()) < 24 * 60 * 60 * 1000
     let best: { file: string; mtime: number } | undefined
     for (const brain of agyBrainDirs(ctx.homeDir)) {
       let names: string[]
@@ -323,8 +342,16 @@ export const agyDriver: CliSyncDriver = {
         } catch {
           continue
         }
-        if (mtime < ctx.startedAt - 2000) continue
-        if (!agyFileIsInteractive(file)) continue
+        if (mtime < minMtime) continue
+        const head = inspectAgyTranscriptHead(file)
+        if (!head.interactive) continue
+        if (
+          useWallCreatedWindow &&
+          head.createdAtMs !== undefined &&
+          (head.createdAtMs < submitAt - 2000 || head.createdAtMs > submitAt + AGY_DISCOVERY_SUBMIT_WINDOW_MS)
+        ) {
+          continue
+        }
         if (!best || mtime < best.mtime) best = { file, mtime }
       }
     }
