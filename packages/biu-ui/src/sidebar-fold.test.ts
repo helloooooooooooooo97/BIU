@@ -41,32 +41,33 @@ test('SidebarFold reflects open/closed accessibility attributes, inert inner wra
   assert.equal(inner.hasAttribute('inert'), false)
 })
 
-test('SidebarFold clears is-animating only on own grid-template-rows transitionend or 260ms fallback timer', () => {
+test('SidebarFold clears is-animating only on own opacity transitionend or 260ms fallback timer', () => {
   vi.useFakeTimers()
   const { container, rerender } = render(
     createElement(SidebarFold, { open: false, children: createElement('span', null, 'Body') }),
   )
   const fold = container.firstElementChild as HTMLElement
+  const inner = fold.querySelector('.sidebar-fold-inner') as HTMLElement
   const child = fold.querySelector('span') as HTMLElement
 
   rerender(createElement(SidebarFold, { open: true, children: createElement('span', null, 'Body') }))
   assert.equal(fold.classList.contains('is-animating'), true)
 
-  // Transition events on non-matching property or nested child must not clear animating early
+  // Transition events on non-matching property or nested descendant must not clear animating early
   const wrongProp = new Event('transitionend', { bubbles: true })
-  Object.defineProperty(wrongProp, 'propertyName', { value: 'opacity' })
-  fireEvent(fold, wrongProp)
+  Object.defineProperty(wrongProp, 'propertyName', { value: 'grid-template-rows' })
+  fireEvent(inner, wrongProp)
   assert.equal(fold.classList.contains('is-animating'), true)
 
   const childEvent = new Event('transitionend', { bubbles: true })
-  Object.defineProperty(childEvent, 'propertyName', { value: 'grid-template-rows' })
+  Object.defineProperty(childEvent, 'propertyName', { value: 'opacity' })
   fireEvent(child, childEvent)
   assert.equal(fold.classList.contains('is-animating'), true)
 
-  // Matching transitionend on the fold itself clears animating immediately
+  // Matching opacity transitionend on .sidebar-fold-inner clears animating immediately
   const ownEvent = new Event('transitionend', { bubbles: true })
-  Object.defineProperty(ownEvent, 'propertyName', { value: 'grid-template-rows' })
-  fireEvent(fold, ownEvent)
+  Object.defineProperty(ownEvent, 'propertyName', { value: 'opacity' })
+  fireEvent(inner, ownEvent)
   assert.equal(fold.classList.contains('is-animating'), false)
 
   // Closing again without transitionend falls back to 260ms timer cleanup

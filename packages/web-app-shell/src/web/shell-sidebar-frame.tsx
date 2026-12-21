@@ -123,7 +123,9 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
 
     const readFlyoutWidth = () => {
       const shell = hostRef.current?.parentElement
-      const raw = shell ? getComputedStyle(shell).getPropertyValue('--sidebar-flyout-width') : ''
+      if (!shell) return 240
+      const inline = shell.style.getPropertyValue('--sidebar-flyout-width')
+      const raw = inline || getComputedStyle(shell).getPropertyValue('--sidebar-flyout-width')
       return Number.parseFloat(raw) || 240
     }
     let flyoutWidth = readFlyoutWidth()

@@ -85,6 +85,7 @@ export function useShellLayout({
   const inspectorOverlayRef = useRef(false)
   const inspectorOpenRef = useRef(inspectorOpen)
   const applyInspectorRef = useRef<(next: boolean, opts?: { resetChat?: boolean }) => void>(() => {})
+  const lastPublishedLayoutRef = useRef<{ left: number; inspector: number } | null>(null)
 
   useLayoutEffect(() => {
     sidebarCollapsedRef.current = sidebarCollapsed
@@ -136,22 +137,25 @@ export function useShellLayout({
   const persistSidebar = useCallback(
     (width: number, collapsed: boolean) => {
       if (collapsed) {
-        engine.paintImmediate({ sidebarCollapsed: true }, { publish: true })
+        const cols = engine.paintImmediate({ sidebarCollapsed: true }, { publish: true })
+        lastPublishedLayoutRef.current = { left: cols.left, inspector: cols.inspector }
         persistSidebarStorage(width, true)
         return
       }
       const next = clampSidebarWidth(width)
       if (next === 0) {
-        engine.paintImmediate({ sidebarCollapsed: true }, { publish: true })
+        const cols = engine.paintImmediate({ sidebarCollapsed: true }, { publish: true })
+        lastPublishedLayoutRef.current = { left: cols.left, inspector: cols.inspector }
         persistSidebarStorage(width, true)
         return
       }
       const wasCollapsed = sidebarCollapsedRef.current
       const prevWidth = engine.getState().sidebarWidth
-      engine.paintImmediate(
+      const cols = engine.paintImmediate(
         { sidebarCollapsed: false, sidebarWidth: next },
         { publish: true, scheduleSettle: !wasCollapsed && prevWidth !== next },
       )
+      lastPublishedLayoutRef.current = { left: cols.left, inspector: cols.inspector }
       persistSidebarStorage(next, false)
     },
     [engine, persistSidebarStorage],
@@ -162,7 +166,8 @@ export function useShellLayout({
       setLeftDrawerOpen(false)
       return
     }
-    engine.paintImmediate({ sidebarCollapsed: true }, { publish: true })
+    const cols = engine.paintImmediate({ sidebarCollapsed: true }, { publish: true })
+    lastPublishedLayoutRef.current = { left: cols.left, inspector: cols.inspector }
     setSidebarCollapsed(true)
     setSidebarPersist(SIDEBAR_PERSIST.collapsed, '1')
   }, [engine])
@@ -200,7 +205,8 @@ export function useShellLayout({
       if (next && !leftCanDockRef.current) setLeftDrawerOpen(false)
       if (!next) applyChatCollapsed(false)
       inspectorOpenRef.current = next
-      engine.paintImmediate({ inspectorOpen: next }, { publish: true })
+      const cols = engine.paintImmediate({ inspectorOpen: next }, { publish: true })
+      lastPublishedLayoutRef.current = { left: cols.left, inspector: cols.inspector }
       onSetInspectorOpen(next)
       setSidebarPersist(SIDEBAR_PERSIST.inspectorOpen, next ? '1' : '0')
     },
@@ -353,6 +359,11 @@ export function useShellLayout({
   }, [leftDrawerOpen, settingsOpen, searchOpen, configOpen])
 
   useEffect(() => {
+    const prev = lastPublishedLayoutRef.current
+    if (prev && prev.left === shellColumns.left && prev.inspector === shellColumns.inspector) {
+      return
+    }
+    lastPublishedLayoutRef.current = { left: shellColumns.left, inspector: shellColumns.inspector }
     emitAppEvent('biu:shell-sidebar-width', shellColumns.left)
     publishShellLayout({ left: shellColumns.left, inspector: shellColumns.inspector })
   }, [shellColumns.left, shellColumns.inspector])
