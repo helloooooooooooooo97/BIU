@@ -1,4 +1,10 @@
-import { emitAppEvent } from '@biu/web-client/app-events'
+import {
+  emitAppEvent,
+  LAYOUT_PHASE_EVENT,
+  SPLIT_RESIZE_END_EVENT,
+  type LayoutPhase,
+  type LayoutPhaseEventDetail,
+} from '@biu/web-client/app-events'
 import {
   allocateShellColumns,
   applyShellColumnCssVars,
@@ -12,12 +18,14 @@ import {
   type ShellColumns,
 } from './chat-overlay.ts'
 
-export type LayoutPhase = 'idle' | 'dragging' | 'settled'
+export {
+  LAYOUT_PHASE_EVENT,
+  SPLIT_RESIZE_END_EVENT,
+  type LayoutPhase,
+  type LayoutPhaseEventDetail,
+}
 export type LayoutDragKind = 'column' | 'window' | 'split'
 export type ColumnDragAxis = 'sidebar' | 'inspector'
-
-export const LAYOUT_PHASE_EVENT = 'biu:layout-phase'
-export const SPLIT_RESIZE_END_EVENT = 'biu:split-resize-end'
 
 export const LAYOUT_DRAG_CLASS: Record<LayoutDragKind, string> = {
   column: 'is-resizing',
@@ -170,9 +178,7 @@ export class LayoutPhaseController {
   private transition(next: LayoutPhase): void {
     if (this.phase === next) return
     this.phase = next
-    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-      window.dispatchEvent(new CustomEvent(LAYOUT_PHASE_EVENT, { detail: { phase: next } }))
-    }
+    emitAppEvent(LAYOUT_PHASE_EVENT, { phase: next })
   }
 
   private emitSplitResizeEnd(): void {

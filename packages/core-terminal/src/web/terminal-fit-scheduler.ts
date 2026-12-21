@@ -5,6 +5,7 @@ import {
 
 export const INACTIVE_STAGE_PANE_SELECTOR = '.inspector-stage-pane:not(.is-active)'
 
+const SESSION_INSPECTOR_SELECTOR = '.session-inspector'
 const CONTAINER_QUERY_PADDING_BREAKPOINT_PX = 960
 const MIN_FIT_COLS = 2
 const MIN_FIT_ROWS = 1
@@ -69,7 +70,18 @@ interface RegisteredFitEntry {
   forceNextFit: boolean
   lastWidth: number
   lastHeight: number
+  lastInspectorWidth: number
   cachedMetrics: CachedCellMetrics | null
+}
+
+function measureInspectorWidth(container: HTMLElement, fallbackWidth: number): number {
+  if (typeof container.closest === 'function') {
+    const inspector = container.closest(SESSION_INSPECTOR_SELECTOR)
+    if (inspector && inspector.clientWidth > 0) {
+      return inspector.clientWidth
+    }
+  }
+  return fallbackWidth
 }
 
 function scheduleAnimationFrame(cb: () => void): { id: number; kind: 'raf' | 'timeout' } {
@@ -187,6 +199,7 @@ export class TerminalFitScheduler {
       forceNextFit: true,
       lastWidth: -1,
       lastHeight: -1,
+      lastInspectorWidth: -1,
       cachedMetrics: null,
     }
     this.entries.set(target.id, entry)
@@ -245,7 +258,11 @@ export class TerminalFitScheduler {
     if (!entry) return
     const width = entry.target.container.clientWidth
     const height = entry.target.container.clientHeight
-    const sizeChanged = width !== entry.lastWidth || height !== entry.lastHeight
+    const inspectorWidth = measureInspectorWidth(entry.target.container, width)
+    const sizeChanged =
+      width !== entry.lastWidth ||
+      height !== entry.lastHeight ||
+      inspectorWidth !== entry.lastInspectorWidth
     if (options.force || entry.dirty || entry.lastWidth < 0 || sizeChanged) {
       entry.dirty = true
       entry.dirtyOrder = ++this.dirtySeq
@@ -345,11 +362,16 @@ export class TerminalFitScheduler {
       entry.forceNextFit = true
     }
 
+    const inspectorWidth = measureInspectorWidth(target.container, width)
+
     // Fast path: if we have cached cell metrics and container query padding is stable,
     // skip fitAddon.fit() when the resulting (cols, rows) grid is unchanged.
+    // `@container inspector-pane (max-width: 960px)` applies to `.session-inspector`,
+    // so padding stays constant whenever `.session-inspector` remains > 960px or unchanged.
     const paddingStable =
-      (width === entry.lastWidth && height === entry.lastHeight) ||
-      (width > CONTAINER_QUERY_PADDING_BREAKPOINT_PX && entry.lastWidth > CONTAINER_QUERY_PADDING_BREAKPOINT_PX)
+      (inspectorWidth > CONTAINER_QUERY_PADDING_BREAKPOINT_PX &&
+        entry.lastInspectorWidth > CONTAINER_QUERY_PADDING_BREAKPOINT_PX) ||
+      (entry.lastInspectorWidth >= 0 && inspectorWidth === entry.lastInspectorWidth)
 
     if (!entry.forceNextFit && entry.cachedMetrics && paddingStable) {
       const projected = computeGridFromCache(width, height, entry.cachedMetrics)
@@ -357,6 +379,7 @@ export class TerminalFitScheduler {
         entry.dirty = false
         entry.lastWidth = width
         entry.lastHeight = height
+        entry.lastInspectorWidth = inspectorWidth
         target.onFitted?.(target.terminal.cols, target.terminal.rows)
         return true
       }
@@ -372,6 +395,7 @@ export class TerminalFitScheduler {
 
     entry.lastWidth = width
     entry.lastHeight = height
+    entry.lastInspectorWidth = inspectorWidth
     entry.cachedMetrics = readCellMetrics(target.terminal)
     target.onFitted?.(target.terminal.cols, target.terminal.rows)
     return true

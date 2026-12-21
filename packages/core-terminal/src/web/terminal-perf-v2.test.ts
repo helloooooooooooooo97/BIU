@@ -1,13 +1,21 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import {
+  LAYOUT_PHASE_EVENT as APP_LAYOUT_PHASE_EVENT,
+  SPLIT_RESIZE_END_EVENT as APP_SPLIT_RESIZE_END_EVENT,
+  emitAppEvent,
+} from '@biu/web-client/app-events'
+import {
   DEFAULT_MAX_WEBGL_CONTEXTS,
   TerminalWebGLPool,
   type WebglAddonLike,
   type WebglTerminalLike,
 } from './terminal-webgl-pool.ts'
 import {
+  DEFAULT_MAX_QUEUED_BYTES,
   DEFAULT_WRITE_BUDGET_BYTES,
+  LAYOUT_PHASE_EVENT,
+  SPLIT_RESIZE_END_EVENT,
   TerminalWriteQueue,
   resetLayoutPhaseForTests,
   type TerminalWritable,
@@ -281,6 +289,119 @@ describe('TerminalWriteQueue', () => {
     expect(written).toEqual(['1234567890abcdef', 'FRESH-REPLAY'])
     queue.dispose()
   })
+
+  test('integrates with @biu/web-client/app-events emitAppEvent for biu:layout-phase and biu:split-resize-end', () => {
+    vi.useFakeTimers()
+    expect(LAYOUT_PHASE_EVENT).toBe(APP_LAYOUT_PHASE_EVENT)
+    expect(SPLIT_RESIZE_END_EVENT).toBe(APP_SPLIT_RESIZE_END_EVENT)
+
+    const written: Array<string | Uint8Array> = []
+    const terminal: TerminalWritable = {
+      write: vi.fn((data: string | Uint8Array, cb?: () => void) => {
+        written.push(data)
+        cb?.()
+      }),
+      reset: vi.fn(),
+    }
+
+    const queue = new TerminalWriteQueue(terminal)
+    emitAppEvent('biu:layout-phase', { phase: 'dragging' })
+    expect(queue.isFrozen()).toBe(true)
+
+    queue.enqueue('buffered-during-drag')
+    vi.advanceTimersByTime(100)
+    expect(written).toEqual([])
+
+    emitAppEvent('biu:layout-phase', { phase: 'settled' })
+    expect(queue.isFrozen()).toBe(false)
+    vi.advanceTimersByTime(20)
+    expect(written).toEqual(['buffered-during-drag'])
+
+    written.length = 0
+    emitAppEvent('biu:layout-phase', { phase: 'dragging' })
+    queue.enqueue('resumed-by-split-end')
+    vi.advanceTimersByTime(100)
+    expect(written).toEqual([])
+
+    emitAppEvent('biu:split-resize-end')
+    expect(queue.isFrozen()).toBe(false)
+    vi.advanceTimersByTime(20)
+    expect(written).toEqual(['resumed-by-split-end'])
+
+    queue.dispose()
+  })
+
+  test('enforces high-water maxQueuedBytes cap with head eviction, UTF-8/UTF-16-safe oversized slicing, and droppedBytes accounting', () => {
+    vi.useFakeTimers()
+    expect(DEFAULT_MAX_QUEUED_BYTES).toBe(4 * 1024 * 1024)
+
+    const written: Array<string | Uint8Array> = []
+    const terminal: TerminalWritable = {
+      write: vi.fn((data: string | Uint8Array, cb?: () => void) => {
+        written.push(data)
+        cb?.()
+      }),
+      reset: vi.fn(),
+    }
+
+    const queue = new TerminalWriteQueue(terminal, {
+      maxQueuedBytes: 10,
+      maxBytesPerFrame: 10,
+    })
+
+    emitAppEvent('biu:layout-phase', { phase: 'dragging' })
+
+    // 1) Multi-chunk head eviction while frozen
+    queue.enqueue('aaaa') // 4 bytes
+    queue.enqueue('bbbb') // 8 bytes
+    queue.enqueue('cccc') // 12 -> evicts 'aaaa' (4), keeps 'bbbb'+'cccc' (8 <= 10)
+    expect(queue.pendingBytes).toBe(8)
+    expect(queue.droppedBytes).toBe(4)
+
+    // 2) Single oversized UTF-8 chunk ('€' = 3 bytes x 10 = 30 bytes > 10)
+    // Evicts remaining 'bbbb'+'cccc' (8 bytes) and keeps newest UTF-8-safe tail (9 bytes = '€€€'), dropping 21 bytes
+    const euroBytes = new TextEncoder().encode('€'.repeat(10))
+    queue.enqueue(euroBytes)
+    expect(queue.pendingBytes).toBe(9)
+    expect(queue.pendingBytes).toBeLessThanOrEqual(10)
+    expect(queue.droppedBytes).toBe(4 + 8 + 21)
+
+    emitAppEvent('biu:layout-phase', { phase: 'settled' })
+    vi.advanceTimersByTime(20)
+    expect(written).toHaveLength(1)
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(written[0] as Uint8Array)
+    expect(decoded).toBe('€€€')
+    expect(queue.droppedBytes).toBe(33)
+
+    // clear() resets droppedBytes
+    queue.clear()
+    expect(queue.droppedBytes).toBe(0)
+
+    // 3) Single oversized UTF-16 string with surrogate pairs ('😀' = 2 UTF-16 units)
+    written.length = 0
+    emitAppEvent('biu:layout-phase', { phase: 'dragging' })
+    const smallQueue = new TerminalWriteQueue(terminal, {
+      maxQueuedBytes: 5,
+      maxBytesPerFrame: 10,
+    })
+    // '😀😀😀' has length 6; maxQueuedBytes = 5 -> start=1 lands on low surrogate, advances to 2 -> keeps '😀😀' (4 units)
+    smallQueue.enqueue('😀😀😀')
+    expect(smallQueue.pendingBytes).toBe(4)
+    expect(smallQueue.droppedBytes).toBe(2)
+
+    emitAppEvent('biu:layout-phase', { phase: 'settled' })
+    vi.advanceTimersByTime(20)
+    expect(written).toEqual(['😀😀'])
+    const firstCode = (written[0] as string).charCodeAt(0)
+    expect(firstCode < 0xdc00 || firstCode > 0xdfff).toBe(true)
+
+    // reset() resets droppedBytes
+    smallQueue.reset()
+    expect(smallQueue.droppedBytes).toBe(0)
+
+    queue.dispose()
+    smallQueue.dispose()
+  })
 })
 
 describe('TerminalFitScheduler', () => {
@@ -475,6 +596,71 @@ describe('TerminalFitScheduler', () => {
     // Font change invalidates cached metrics and forces fitAddon.fit() even at same pixel size
     item.terminal.options.fontFamily = '"Fira Code", monospace'
     scheduler.markDirty('cached-metrics')
+    vi.advanceTimersByTime(20)
+    expect(item.fitFn).toHaveBeenCalledTimes(3)
+
+    scheduler.dispose()
+  })
+
+  test('uses .session-inspector width for paddingStable fast-path in split panes and invalidates when crossing <= 960px', () => {
+    vi.useFakeTimers()
+    const scheduler = new TerminalFitScheduler()
+
+    const inspector = document.createElement('div')
+    inspector.className = 'session-inspector'
+    let inspectorWidth = 1200
+    Object.defineProperty(inspector, 'clientWidth', {
+      get: () => inspectorWidth,
+      configurable: true,
+    })
+    document.body.appendChild(inspector)
+
+    // Split pane width is 514 (<= 960px), inside a wide 1200px (> 960px) .session-inspector
+    const item = makeFitTarget({
+      id: 'split-pane-wide-inspector',
+      active: true,
+      focused: true,
+      width: 514,
+      height: 400,
+      cellWidth: 10,
+      cellHeight: 20,
+    })
+    inspector.appendChild(item.target.container.parentElement!)
+    scheduler.register(item.target)
+
+    // Initial fit: cols = floor((514 - 14) / 10) = 50, rows = 20
+    expect(scheduler.fitImmediateIfReady('split-pane-wide-inspector')).toBe(true)
+    expect(item.fitFn).toHaveBeenCalledTimes(1)
+    expect(item.terminal.cols).toBe(50)
+    expect(item.terminal.rows).toBe(20)
+
+    // Both split pane (514 -> 518, still <= 960) and inspector (1200 -> 1140, still > 960) resize slightly
+    // without changing (cols, rows): fast-path MUST hit and skip fitAddon.fit()
+    inspectorWidth = 1140
+    item.setSize(518, 405)
+    scheduler.markDirty('split-pane-wide-inspector')
+    vi.advanceTimersByTime(20)
+    expect(item.fitFn).toHaveBeenCalledTimes(1)
+
+    // .session-inspector crosses <= 960px breakpoint (1140 -> 900): @container padding may change,
+    // so fast-path MUST invalidate and call fitAddon.fit() even if projected grid is unchanged
+    inspectorWidth = 900
+    item.setSize(516, 405)
+    scheduler.markDirty('split-pane-wide-inspector')
+    vi.advanceTimersByTime(20)
+    expect(item.fitFn).toHaveBeenCalledTimes(2)
+
+    // While .session-inspector remains unchanged at 900px, an internal split drag that keeps the same
+    // (cols, rows) grid still hits the fast-path (inspectorWidth === lastInspectorWidth)
+    item.setSize(518, 405)
+    scheduler.markDirty('split-pane-wide-inspector')
+    vi.advanceTimersByTime(20)
+    expect(item.fitFn).toHaveBeenCalledTimes(2)
+
+    // Resizing .session-inspector while <= 960px (900 -> 840) changes clamp(..., 100cqi, ...) padding,
+    // so fast-path MUST invalidate and call fitAddon.fit()
+    inspectorWidth = 840
+    scheduler.markDirty('split-pane-wide-inspector')
     vi.advanceTimersByTime(20)
     expect(item.fitFn).toHaveBeenCalledTimes(3)
 
