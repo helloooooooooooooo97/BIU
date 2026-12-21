@@ -2531,3 +2531,53 @@ test('patchInspector coalesces rapid tab switches on the active session without 
   assert.equal(patchCalls.length, 2)
   assert.equal(patchCalls[1]?.url.includes('/api/agents/s2'), true)
 })
+
+test('getSessionsList attaches active tab workspaceId and Bearer token during cold-boot seed before shell interceptors load', async () => {
+  const { getSessionsList, resetSessionsListGet } = await import('./session-seed.ts')
+  const { resetWorkspaceEndpoint } = await import('@biu/web-client/workspace-transport')
+  resetWorkspaceEndpoint()
+  resetSessionsListGet()
+  const prevToken = window.localStorage.getItem('biu.account.token')
+  const prevWs = window.sessionStorage.getItem('biu.workspaceId')
+  const seen: Array<{ url: string; auth: string | null; ws: string | null }> = []
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const headers = new Headers(init?.headers)
+    seen.push({
+      url,
+      auth: headers.get('authorization'),
+      ws: headers.get('x-biu-workspace-id'),
+    })
+    const ws = headers.get('x-biu-workspace-id')
+    const sessions =
+      ws === 'ws_local_97'
+        ? [{ id: 'ag-real', title: '控制中心', eventCount: 10, updatedAt: 20 }]
+        : [{ id: 'ag-wrong', title: '墨云爱', eventCount: 1, updatedAt: 10 }]
+    return new Response(JSON.stringify({ sessions }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    window.localStorage.setItem('biu.account.token', 'tok_boot_97')
+    window.sessionStorage.setItem('biu.workspaceId', 'ws_local_97')
+    const list1 = await getSessionsList<{ id: string; title: string }>()
+    assert.equal(list1?.[0]?.id, 'ag-real')
+    assert.deepEqual(seen, [{ url: '/api/agents', auth: 'Bearer tok_boot_97', ws: 'ws_local_97' }])
+
+    // Changing workspace in storage uses a separate singleflight cache key instead of returning stale agents
+    window.sessionStorage.setItem('biu.workspaceId', 'ws_other')
+    const list2 = await getSessionsList<{ id: string; title: string }>()
+    assert.equal(list2?.[0]?.id, 'ag-wrong')
+    assert.equal(seen.length, 2)
+    assert.equal(seen[1]?.ws, 'ws_other')
+  } finally {
+    if (prevToken === null) window.localStorage.removeItem('biu.account.token')
+    else window.localStorage.setItem('biu.account.token', prevToken)
+    if (prevWs === null) window.sessionStorage.removeItem('biu.workspaceId')
+    else window.sessionStorage.setItem('biu.workspaceId', prevWs)
+    resetSessionsListGet()
+    resetWorkspaceEndpoint()
+  }
+})

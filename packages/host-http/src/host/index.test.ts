@@ -734,3 +734,76 @@ test('A7: session-bound asset tickets are immediately rejected after session rev
     else process.env.BIU_ONLINE = previous
   }
 })
+
+test('cookie-authenticated GET agent artifacts honor ?workspaceId and signed ticket workspace when account activeWorkspace differs', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'cordis-http-artifact-ws-'))
+  const publicDir = join(base, 'public')
+  await mkdir(publicDir, { recursive: true })
+  await writeFile(join(publicDir, 'index.html'), '<html></html>')
+
+  const ctx = new Context()
+  const port = await freePort()
+  const fiber = ctx.plugin(http, { port, host: '127.0.0.1', publicDir, fallbackPort: false })
+  try {
+    await new Promise<void>((resolve) => {
+      const dispose = ctx.on('http/ready', () => {
+        dispose()
+        resolve()
+      })
+    })
+    class MultiWsAccount extends Service {
+      store = {
+        accountByTokenAsync: async (t: string) => (t === 'tok-local' ? { id: 'acc-1' } : null),
+        isMemberAsync: async (acc: string, ws: string) => acc === 'acc-1' && (ws === 'ws-local' || ws === 'ws-cloud'),
+        activeWorkspaceIdAsync: async () => 'ws-cloud',
+      }
+      constructor(c: Context) {
+        super(c, 'account')
+      }
+    }
+    ctx.plugin(MultiWsAccount)
+    ctx.http.route('GET', '/api/agents/:id/artifacts/:name', (route) => {
+      route.send(200, { id: route.params.id, name: route.params.name, ws: currentRequestWorkspaceId() })
+    })
+    ctx.http.route('GET', '/api/agents', (route) => {
+      route.send(200, { ws: currentRequestWorkspaceId() })
+    })
+
+    // 1. Cookie + ?workspaceId=ws-local resolves to ws-local instead of falling back to activeWorkspaceId (ws-cloud)
+    const queryRes = await fetch(
+      `http://127.0.0.1:${port}/api/agents/ag-1/artifacts/image-3.png?workspaceId=ws-local`,
+      { headers: { Cookie: 'biu_account=tok-local' } },
+    )
+    assert.equal(queryRes.status, 200)
+    assert.deepEqual(await queryRes.json(), { id: 'ag-1', name: 'image-3.png', ws: 'ws-local' })
+
+    // 2. Non-member ?workspaceId is still rejected with 403
+    const deniedRes = await fetch(
+      `http://127.0.0.1:${port}/api/agents/ag-1/artifacts/image-3.png?workspaceId=ws-other`,
+      { headers: { Cookie: 'biu_account=tok-local' } },
+    )
+    assert.equal(deniedRes.status, 403)
+
+    // 3. Signed asset ticket workspace is honored even when biu_account cookie is also sent
+    const ticketRes = await fetch(`http://127.0.0.1:${port}/api/asset-ticket`, {
+      headers: { Authorization: 'Bearer tok-local', 'X-Biu-Workspace-Id': 'ws-local' },
+    })
+    assert.equal(ticketRes.status, 200)
+    const ticket = (await ticketRes.json()) as { uid: string; ws: string; exp: number; sig: string }
+    const signedWithCookie = await fetch(
+      `http://127.0.0.1:${port}/api/agents/ag-1/artifacts/image-3.png?uid=${ticket.uid}&ws=${ticket.ws}&exp=${ticket.exp}&sig=${ticket.sig}`,
+      { headers: { Cookie: 'biu_account=tok-local' } },
+    )
+    assert.equal(signedWithCookie.status, 200)
+    assert.deepEqual(await signedWithCookie.json(), { id: 'ag-1', name: 'image-3.png', ws: 'ws-local' })
+
+    // 4. Non-asset API routes do NOT accept ?workspaceId= query override
+    const listRes = await fetch(`http://127.0.0.1:${port}/api/agents?workspaceId=ws-local`, {
+      headers: { Cookie: 'biu_account=tok-local' },
+    })
+    assert.equal(listRes.status, 200)
+    assert.deepEqual(await listRes.json(), { ws: 'ws-cloud' })
+  } finally {
+    await fiber.dispose()
+  }
+})

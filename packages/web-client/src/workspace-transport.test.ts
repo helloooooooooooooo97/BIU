@@ -1000,4 +1000,67 @@ describe('WorkspaceTransport direct cloud routing', () => {
       ;(globalThis as { window?: unknown }).window = prevWindow
     }
   })
+
+  it('scopes local asset URLs with ?workspaceId, lazily mints local asset tickets, and injects local auth/workspace headers on early API calls', async () => {
+    resetWorkspaceEndpoint()
+    const prevFetch = globalThis.fetch
+    const prevWindow = (globalThis as { window?: unknown }).window
+    const memLocal = new Map<string, string>([['biu.account.token', 'tok_local_boot']])
+    const memSession = new Map<string, string>([['biu.workspaceId', 'ws_local_tab']])
+    const storageStub = (m: Map<string, string>) => ({
+      getItem: (k: string) => m.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        m.set(k, v)
+      },
+      removeItem: (k: string) => {
+        m.delete(k)
+      },
+    })
+    ;(globalThis as { window?: unknown }).window = {
+      location: { protocol: 'http:', host: 'localhost:5174', origin: 'http://localhost:5174', search: '' },
+      localStorage: storageStub(memLocal),
+      sessionStorage: storageStub(memSession),
+    }
+    const exp = Date.now() + 60_000
+    const ticketCalls: Array<{ url: string; auth: string | null; ws: string | null }> = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers)
+      ticketCalls.push({
+        url: String(input),
+        auth: headers.get('authorization'),
+        ws: headers.get('x-biu-workspace-id'),
+      })
+      return new Response(JSON.stringify({ uid: 'acc_local', ws: 'ws_local_tab', exp, sig: 'sig_local_1' }), {
+        status: 200,
+      })
+    }) as typeof globalThis.fetch
+
+    try {
+      // 1. Early cold-boot local API request gets Authorization + X-Biu-Workspace-Id even before shell interceptors load
+      const req = resolveApiRequest('/api/agents')
+      const reqHeaders = new Headers(req.init.headers)
+      assert.equal(req.url, '/api/agents')
+      assert.equal(reqHeaders.get('authorization'), 'Bearer tok_local_boot')
+      assert.equal(reqHeaders.get('x-biu-workspace-id'), 'ws_local_tab')
+
+      // 2. Local resolveAssetUrl scopes immediately with ?workspaceId and triggers lazy local ticket minting
+      const firstUrl = resolveAssetUrl('/api/agents/ag-1/artifacts/image-3.png')
+      assert.equal(firstUrl, '/api/agents/ag-1/artifacts/image-3.png?workspaceId=ws_local_tab')
+
+      const ticket = await ensureWorkspaceAssetTicket()
+      assert.equal(ticket?.sig, 'sig_local_1')
+      assert.deepEqual(ticketCalls, [
+        { url: '/api/asset-ticket', auth: 'Bearer tok_local_boot', ws: 'ws_local_tab' },
+      ])
+
+      // 3. Once ticket is cached, resolveAssetUrl signs local artifact URLs directly
+      assert.equal(
+        resolveAssetUrl('/api/agents/ag-1/artifacts/image-3.png'),
+        `/api/agents/ag-1/artifacts/image-3.png?uid=acc_local&ws=ws_local_tab&exp=${exp}&sig=sig_local_1`,
+      )
+    } finally {
+      globalThis.fetch = prevFetch
+      ;(globalThis as { window?: unknown }).window = prevWindow
+    }
+  })
 })

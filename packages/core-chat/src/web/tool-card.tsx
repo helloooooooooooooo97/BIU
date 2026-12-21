@@ -1,6 +1,7 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import './chat-thread.css'
 import { createPortal } from 'react-dom'
+import { getWorkspaceEndpoint, resolveAssetUrl, subscribeWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import { ImageLightbox } from './image-thumbs.tsx'
 import {
   ArrowsPointingOutIcon,
@@ -65,12 +66,21 @@ function DiffBlock({ lines, path }: { lines: DiffLine[]; path?: string }) {
 }
 
 function ArtifactGallery({ artifacts }: { artifacts: NonNullable<Extract<FormattedDetail, { kind: 'bash' }>['artifacts']> }) {
+  const workspaceEndpoint = useSyncExternalStore(
+    subscribeWorkspaceEndpoint,
+    getWorkspaceEndpoint,
+    getWorkspaceEndpoint,
+  )
   const [preview, setPreview] = useState<number | null>(null)
   if (!artifacts.length) return null
+  const resolvedArtifacts = artifacts.map((item) => ({
+    ...item,
+    url: workspaceEndpoint ? resolveAssetUrl(item.url) : item.url,
+  }))
   return (
     <>
       <div className="tool-artifacts" aria-label="Artifacts">
-        {artifacts.map((item, index) => (
+        {resolvedArtifacts.map((item, index) => (
           <div key={item.url} className="tool-artifact">
             <button
               type="button"
@@ -86,7 +96,7 @@ function ArtifactGallery({ artifacts }: { artifacts: NonNullable<Extract<Formatt
       </div>
       {preview != null ? (
         <ImageLightbox
-          images={artifacts}
+          images={resolvedArtifacts}
           index={preview}
           onClose={() => setPreview(null)}
           onIndex={setPreview}

@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { ImageLightbox as SharedImageLightbox } from '@biu/biu-ui'
 import { useT } from '@biu/public-i18n/react'
+import { getWorkspaceEndpoint, resolveAssetUrl, subscribeWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import { CHAT_I18N_NS } from './locales/index.ts'
 
 export type ChatImage = {
@@ -20,12 +21,18 @@ export function ImageLightbox({
   onClose: () => void
   onIndex: (index: number) => void
 }) {
+  const workspaceEndpoint = useSyncExternalStore(
+    subscribeWorkspaceEndpoint,
+    getWorkspaceEndpoint,
+    getWorkspaceEndpoint,
+  )
   const image = images[index]
   if (!image) return null
+  const resolvedUrl = workspaceEndpoint ? resolveAssetUrl(image.url) : image.url
   const canNavigate = images.length > 1
   return (
     <SharedImageLightbox
-      src={image.url}
+      src={resolvedUrl}
       alt={image.name}
       aria-label={image.name}
       testId="chat-image-preview"
@@ -44,12 +51,21 @@ export function ImageThumbs({
   onRemove?: (index: number) => void
 }) {
   const t = useT(CHAT_I18N_NS)
+  const workspaceEndpoint = useSyncExternalStore(
+    subscribeWorkspaceEndpoint,
+    getWorkspaceEndpoint,
+    getWorkspaceEndpoint,
+  )
   const [preview, setPreview] = useState<number | null>(null)
   if (!images.length) return null
+  const resolvedImages = images.map((image) => ({
+    ...image,
+    url: workspaceEndpoint ? resolveAssetUrl(image.url) : image.url,
+  }))
   return (
     <>
       <div className="composer-image-row" data-testid="composer-image-thumbs">
-        {images.map((image, index) => (
+        {resolvedImages.map((image, index) => (
           <div key={`${image.name}-${index}`} className="composer-image-thumb-wrap">
             <button
               type="button"
@@ -74,7 +90,7 @@ export function ImageThumbs({
         ))}
       </div>
       {preview != null ? (
-        <ImageLightbox images={images} index={preview} onClose={() => setPreview(null)} onIndex={setPreview} />
+        <ImageLightbox images={resolvedImages} index={preview} onClose={() => setPreview(null)} onIndex={setPreview} />
       ) : null}
     </>
   )

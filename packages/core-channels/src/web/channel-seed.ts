@@ -1,18 +1,40 @@
 import { apiFetch } from '@biu/web-client/api-client'
 import { BoundedMap, registerWorkspaceCache } from '@biu/web-client/cache'
-import { isStorageAvailable, readAccountToken } from '@biu/web-client/storage'
+import { isStorageAvailable, readAccountToken, readActiveWorkspaceId } from '@biu/web-client/storage'
+import { getWorkspaceEndpoint } from '@biu/web-client/workspace-transport'
 import type { ChannelDetailPayload, ChannelSummary } from '../shared/channel-types.ts'
 
 const SEED_MAX_AGE_MS = 15_000
 const MAX_SEEDED_DETAILS = 8
 
 type SeedEntry<T> = {
+  scopeKey: string
   promise: Promise<T>
   createdAt: number
 }
 
 let channelsListSeed: SeedEntry<ChannelSummary[] | null> | null = null
 const channelDetailSeeds = new BoundedMap<string, SeedEntry<ChannelDetailPayload | null>>(MAX_SEEDED_DETAILS)
+
+function currentChannelSeedScopeKey(): string {
+  const ep = getWorkspaceEndpoint()
+  const ws = ep.workspaceId || readActiveWorkspaceId()
+  return `${ep.mode}|${ep.origin}|${ws}`
+}
+
+function channelSeedHeaders(): HeadersInit | undefined {
+  if (typeof window === 'undefined') return undefined
+  const headers: Record<string, string> = {}
+  try {
+    const workspaceId = getWorkspaceEndpoint().workspaceId || readActiveWorkspaceId()
+    if (workspaceId) headers['x-biu-workspace-id'] = workspaceId
+    const token = readAccountToken()
+    if (token) headers.authorization = `Bearer ${token}`
+  } catch {
+    /* ignore */
+  }
+  return Object.keys(headers).length ? headers : undefined
+}
 
 export function resetChannelSeed() {
   channelsListSeed = null
@@ -32,7 +54,9 @@ export function clearSeededChannelDetail(channelId: string) {
 export function consumeSeededChannelsList(): Promise<ChannelSummary[] | null> | null {
   const entry = channelsListSeed
   channelsListSeed = null
-  if (!entry || Date.now() - entry.createdAt > SEED_MAX_AGE_MS) return null
+  if (!entry || entry.scopeKey !== currentChannelSeedScopeKey() || Date.now() - entry.createdAt > SEED_MAX_AGE_MS) {
+    return null
+  }
   return entry.promise
 }
 
@@ -40,34 +64,40 @@ export function consumeSeededChannelDetail(channelId: string): Promise<ChannelDe
   if (!channelId) return null
   const entry = channelDetailSeeds.get(channelId)
   channelDetailSeeds.delete(channelId)
-  if (!entry || Date.now() - entry.createdAt > SEED_MAX_AGE_MS) return null
+  if (!entry || entry.scopeKey !== currentChannelSeedScopeKey() || Date.now() - entry.createdAt > SEED_MAX_AGE_MS) {
+    return null
+  }
   return entry.promise
 }
 
 function seedChannelsListFetch() {
   const now = Date.now()
-  if (channelsListSeed && now - channelsListSeed.createdAt <= SEED_MAX_AGE_MS) return
-  const promise = apiFetch('/api/channels')
+  const scopeKey = currentChannelSeedScopeKey()
+  if (channelsListSeed && channelsListSeed.scopeKey === scopeKey && now - channelsListSeed.createdAt <= SEED_MAX_AGE_MS) return
+  const headers = channelSeedHeaders()
+  const promise = apiFetch('/api/channels', headers ? { headers } : undefined)
     .then(async (res) => {
       if (!res.ok) return null
       const body = (await res.json()) as { channels?: ChannelSummary[] }
       return Array.isArray(body.channels) ? body.channels : []
     })
     .catch(() => null)
-  channelsListSeed = { promise, createdAt: now }
+  channelsListSeed = { scopeKey, promise, createdAt: now }
 }
 
 function seedChannelDetailFetch(channelId: string) {
   const now = Date.now()
+  const scopeKey = currentChannelSeedScopeKey()
   const existing = channelDetailSeeds.get(channelId)
-  if (existing && now - existing.createdAt <= SEED_MAX_AGE_MS) return
-  const promise = apiFetch(`/api/channels/${encodeURIComponent(channelId)}`)
+  if (existing && existing.scopeKey === scopeKey && now - existing.createdAt <= SEED_MAX_AGE_MS) return
+  const headers = channelSeedHeaders()
+  const promise = apiFetch(`/api/channels/${encodeURIComponent(channelId)}`, headers ? { headers } : undefined)
     .then(async (res) => {
       if (!res.ok) return null
       return (await res.json()) as ChannelDetailPayload
     })
     .catch(() => null)
-  channelDetailSeeds.set(channelId, { promise, createdAt: now })
+  channelDetailSeeds.set(channelId, { scopeKey, promise, createdAt: now })
 }
 
 function canSeedChannels(): boolean {

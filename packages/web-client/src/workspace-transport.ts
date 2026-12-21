@@ -252,7 +252,20 @@ export function resolveApiRequest(
 ): { url: string; init: RequestInit } {
   if (!path.startsWith('/api/')) return { url: path, init }
   const ep = activeEndpoint
-  if (ep.mode !== 'cloud' || !ep.origin) return { url: path, init }
+  if (ep.mode !== 'cloud' || !ep.origin) {
+    if (isHostControlPath(path)) return { url: path, init }
+    const preview =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location?.search ?? '').get('landingPreview') === '1'
+    if (preview) return { url: path, init }
+    const token = readAccountToken()
+    const wsId = resolveLocalWorkspaceId(ep)
+    if (!token && !wsId) return { url: path, init }
+    const headers = new Headers(init.headers)
+    if (token && !headers.has('authorization')) headers.set('authorization', `Bearer ${token}`)
+    if (wsId && !headers.has('x-biu-workspace-id')) headers.set('x-biu-workspace-id', wsId)
+    return { url: path, init: { ...init, headers } }
+  }
   if (isHostControlPath(path)) return { url: path, init }
 
   const sameOrigin =
@@ -416,8 +429,14 @@ export function resolveWsUrl(
   return path
 }
 
-function hasValidAssetTicket(ep: WorkspaceEndpoint = activeEndpoint): boolean {
-  return Boolean(ep.assetTicket && ep.assetTicket.exp > Date.now())
+function resolveLocalWorkspaceId(ep: WorkspaceEndpoint = activeEndpoint): string {
+  return ep.workspaceId || readActiveWorkspaceId()
+}
+
+function hasValidAssetTicket(ep: WorkspaceEndpoint = activeEndpoint, expectedWorkspaceId?: string): boolean {
+  if (!ep.assetTicket || ep.assetTicket.exp <= Date.now()) return false
+  if (expectedWorkspaceId && ep.assetTicket.ws !== expectedWorkspaceId) return false
+  return true
 }
 
 function isAvatarAssetPath(rawUrl: string): boolean {
@@ -426,16 +445,45 @@ function isAvatarAssetPath(rawUrl: string): boolean {
 
 /**
  * Rewrite relative binary/media URLs (`/api/db/file/*`, `/api/page/file/*`, `/api/doc/file/*`,
- * `/api/agents/:id/artifacts/:name`) to direct cloud origin URLs signed with the short-lived
- * HMAC asset ticket so `<img>`, `<video>`, and downloads work cross-origin without cookies or proxy.
- * Lazily triggers on-demand ticket minting when no valid ticket is present yet.
+ * `/api/agents/:id/artifacts/:name`, `/api/channels/:id/uploads/:file`) so `<img>`, `<video>`,
+ * and downloads always carry workspace scoping and authentication:
+ * - Cloud mode: direct cloud origin URL signed with the short-lived HMAC asset ticket.
+ * - Local mode: relative URL signed with a local HMAC asset ticket when minted, or scoped with
+ *   `?workspaceId=<ws>` immediately (for multi-workspace cookie tabs) while lazily minting a
+ *   local ticket when an account Bearer token is present (for cookie-less / Safari HTTP tabs).
  */
 export function resolveAssetUrl(rawUrl: string): string {
   if (!rawUrl) return rawUrl
   if (/^(?:https?:|data:|blob:)/i.test(rawUrl)) return rawUrl
   if (!isSignedAssetPath(rawUrl)) return rawUrl
   const ep = activeEndpoint
-  if (ep.mode !== 'cloud' || !ep.origin) return rawUrl
+  if (ep.mode !== 'cloud' || !ep.origin) {
+    if (isAvatarAssetPath(rawUrl)) return rawUrl
+    const wsId = resolveLocalWorkspaceId(ep)
+    if (!wsId) return rawUrl
+    let url: URL
+    try {
+      url = new URL(rawUrl, 'http://biu.local')
+    } catch {
+      return rawUrl
+    }
+    const ticket = ep.assetTicket
+    if (ticket && ticket.exp > Date.now() && ticket.ws === wsId) {
+      url.searchParams.delete('workspaceId')
+      url.searchParams.set('uid', ticket.uid)
+      url.searchParams.set('ws', ticket.ws)
+      url.searchParams.set('exp', String(ticket.exp))
+      url.searchParams.set('sig', ticket.sig)
+    } else {
+      if (readAccountToken()) {
+        void ensureWorkspaceAssetTicket(ep)
+      }
+      if (!url.searchParams.has('workspaceId')) {
+        url.searchParams.set('workspaceId', wsId)
+      }
+    }
+    return `${url.pathname}${url.search}${url.hash}`
+  }
   let url: URL
   try {
     url = new URL(rawUrl, ep.origin)
@@ -470,11 +518,15 @@ function isCloudEndpoint(ep: WorkspaceEndpoint = activeEndpoint): boolean {
   return ep.mode === 'cloud' && Boolean(ep.origin)
 }
 
+function shouldRewriteDomAssets(ep: WorkspaceEndpoint = activeEndpoint): boolean {
+  return isCloudEndpoint(ep) || Boolean(resolveLocalWorkspaceId(ep))
+}
+
 function normalizeNonTicketSearch(url: URL): string {
   const entries: Array<[string, string]> = []
   url.searchParams.forEach((value, key) => {
     if (key === 'uid' || key === 'exp' || key === 'sig') return
-    entries.push([key, value])
+    entries.push([key === 'workspaceId' ? 'ws' : key, value])
   })
   entries.sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])))
   return entries.map(([k, v]) => `${k}=${v}`).join('&')
@@ -494,10 +546,12 @@ function isLoadedImageElement(el: Element): boolean {
 }
 
 function isSameSignedAssetTarget(current: string, next: string): boolean {
-  if (!/^https?:\/\//i.test(current) || !/^https?:\/\//i.test(next)) return false
+  const currentAbs = /^https?:\/\//i.test(current)
+  const nextAbs = /^https?:\/\//i.test(next)
+  if (currentAbs !== nextAbs) return false
   try {
-    const curUrl = new URL(current)
-    const nextUrl = new URL(next)
+    const curUrl = currentAbs ? new URL(current) : new URL(current, 'http://biu.local')
+    const nextUrl = nextAbs ? new URL(next) : new URL(next, 'http://biu.local')
     if (curUrl.origin !== nextUrl.origin || curUrl.pathname !== nextUrl.pathname) return false
     return normalizeNonTicketSearch(curUrl) === normalizeNonTicketSearch(nextUrl)
   } catch {
@@ -507,12 +561,13 @@ function isSameSignedAssetTarget(current: string, next: string): boolean {
 
 /**
  * Rewrite relative asset `src` / `href` attributes on DOM elements (`<img>`, `<video>`, `<audio>`,
- * `<source>`, `<a>`) to direct signed cloud URLs, tracking the original logical path so ticket
- * rotations can re-sign live elements transparently without busting immutable browser cache for
- * already-loaded `<img>` elements.
+ * `<source>`, `<a>`) to direct signed cloud URLs or workspace-scoped local URLs, tracking the
+ * original logical path so ticket rotations can re-sign live elements transparently without
+ * busting immutable browser cache for already-loaded `<img>` elements.
  */
 export function rewriteElementAssetUrls(root: { querySelectorAll?: (selector: string) => Iterable<Element> } | Element): void {
-  if (!isCloudEndpoint()) return
+  if (!shouldRewriteDomAssets()) return
+  const cloud = isCloudEndpoint()
   const clearAttr = (el: Element, name: string) => {
     if (typeof el.removeAttribute === 'function') {
       el.removeAttribute(name)
@@ -546,7 +601,7 @@ export function rewriteElementAssetUrls(root: { querySelectorAll?: (selector: st
       el.setAttribute(logicalAttr, logical)
       if (externallyChanged) clearAttr(el, rewrittenAttr)
     }
-    if (!isAvatarAssetPath(logical) && !hasValidAssetTicket(activeEndpoint)) {
+    if (cloud && !isAvatarAssetPath(logical) && !hasValidAssetTicket(activeEndpoint)) {
       if (activeEndpoint.token && activeEndpoint.workspaceId) {
         void ensureWorkspaceAssetTicket(activeEndpoint)
       }
@@ -595,7 +650,7 @@ function installAssetUrlObserver(): () => void {
   }
   let observing = false
   const observer = new MutationObserver((mutations) => {
-    if (!isCloudEndpoint()) return
+    if (!shouldRewriteDomAssets()) return
     for (const m of mutations) {
       if (m.type === 'attributes' && m.target instanceof Element) {
         rewriteElementAssetUrls(m.target)
@@ -607,7 +662,7 @@ function installAssetUrlObserver(): () => void {
     }
   })
   const syncObserver = (ep: WorkspaceEndpoint) => {
-    if (isCloudEndpoint(ep)) {
+    if (shouldRewriteDomAssets(ep)) {
       if (!observing && document.documentElement) {
         observer.observe(document.documentElement, {
           subtree: true,
@@ -757,10 +812,10 @@ async function fetchAssetTicket(
   token?: string,
 ): Promise<AssetTicket | null> {
   const cleanOrigin = origin.replace(/\/+$/, '')
-  if (!cleanOrigin) return null
+  const url = cleanOrigin ? `${cleanOrigin}/api/asset-ticket` : '/api/asset-ticket'
   try {
-    const tRes = await globalThis.fetch(`${cleanOrigin}/api/asset-ticket`, {
-      credentials: 'omit',
+    const tRes = await globalThis.fetch(url, {
+      ...(cleanOrigin ? { credentials: 'omit' as const } : {}),
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(workspaceId ? { 'X-Biu-Workspace-Id': workspaceId } : {}),
@@ -774,12 +829,20 @@ async function fetchAssetTicket(
   }
 }
 
+function assetTicketScopeKey(ep: WorkspaceEndpoint): string {
+  if (ep.mode === 'cloud' && ep.origin) {
+    return `cloud\0${ep.origin}\0${ep.workspaceId}\0${ep.token ?? ''}`
+  }
+  const wsId = resolveLocalWorkspaceId(ep)
+  const token = readAccountToken()
+  return `local\0${wsId}\0${token}`
+}
+
 function ensureAssetTicketRefreshTimer(scopeKey: string): void {
   if (ticketRefreshTimer) return
   ticketRefreshTimer = setInterval(() => {
     const ep = getWorkspaceEndpoint()
-    const curKey = `${ep.origin}\0${ep.workspaceId}\0${ep.token ?? ''}`
-    if (ep.mode !== 'cloud' || !ep.origin || curKey !== scopeKey) {
+    if (assetTicketScopeKey(ep) !== scopeKey) {
       if (ticketRefreshTimer) {
         clearInterval(ticketRefreshTimer)
         ticketRefreshTimer = null
@@ -791,7 +854,8 @@ function ensureAssetTicketRefreshTimer(scopeKey: string): void {
 }
 
 /**
- * Lazily mints a short-lived HMAC asset ticket on demand for protected cloud static/media assets.
+ * Lazily mints a short-lived HMAC asset ticket on demand for protected static/media assets
+ * (both cross-origin cloud workspaces and same-origin local workspaces with Bearer/multi-workspace auth).
  * Decoupled from `syncWorkspaceEndpoint()` so `/api/db/*`, `/api/agents`, and `/api/snapshot`
  * never block behind `/api/asset-ticket`.
  */
@@ -799,19 +863,28 @@ export async function ensureWorkspaceAssetTicket(
   ep: WorkspaceEndpoint = activeEndpoint,
   opts?: { force?: boolean },
 ): Promise<AssetTicket | null> {
-  if (ep.mode !== 'cloud' || !ep.origin || !ep.workspaceId) return null
-  if (!opts?.force && ep.assetTicket && ep.assetTicket.exp > Date.now() + ASSET_TICKET_REFRESH_MARGIN_MS) {
+  const isCloud = ep.mode === 'cloud' && Boolean(ep.origin)
+  const workspaceId = isCloud ? ep.workspaceId : resolveLocalWorkspaceId(ep)
+  const token = isCloud ? ep.token : readAccountToken()
+  if (!workspaceId) return null
+  if (isCloud && !ep.origin) return null
+  if (!isCloud && !token) return null
+  if (
+    !opts?.force &&
+    ep.assetTicket &&
+    ep.assetTicket.ws === workspaceId &&
+    ep.assetTicket.exp > Date.now() + ASSET_TICKET_REFRESH_MARGIN_MS
+  ) {
     return ep.assetTicket
   }
-  const scopeKey = `${ep.origin}\0${ep.workspaceId}\0${ep.token ?? ''}`
+  const scopeKey = assetTicketScopeKey(ep)
   if (!opts?.force && assetTicketInflight && assetTicketInflightKey === scopeKey) {
     return assetTicketInflight
   }
   const run = (async (): Promise<AssetTicket | null> => {
-    const ticket = await fetchAssetTicket(ep.origin, ep.workspaceId, ep.token)
+    const ticket = await fetchAssetTicket(isCloud ? ep.origin : '', workspaceId, token)
     const cur = getWorkspaceEndpoint()
-    const curKey = `${cur.origin}\0${cur.workspaceId}\0${cur.token ?? ''}`
-    if (ticket && cur.mode === 'cloud' && curKey === scopeKey) {
+    if (ticket && assetTicketScopeKey(cur) === scopeKey) {
       updateWorkspaceAssetTicket(ticket)
       ensureAssetTicketRefreshTimer(scopeKey)
     }
@@ -909,11 +982,21 @@ export async function syncWorkspaceEndpoint(
         lastSyncedAt = Date.now()
         return updated
       }
+      const prev = getWorkspaceEndpoint()
+      const nextWsId = data.workspaceId ?? ''
+      const reusableLocalTicket =
+        prev.mode === 'local' &&
+        prev.workspaceId === nextWsId &&
+        prev.assetTicket &&
+        prev.assetTicket.ws === nextWsId &&
+        prev.assetTicket.exp > Date.now()
+          ? prev.assetTicket
+          : null
       setWorkspaceEndpoint({
         mode: 'local',
         origin: '',
-        workspaceId: data.workspaceId ?? '',
-        assetTicket: null,
+        workspaceId: nextWsId,
+        assetTicket: reusableLocalTicket,
       })
       const updated = getWorkspaceEndpoint()
       persistEndpoint(updated)
