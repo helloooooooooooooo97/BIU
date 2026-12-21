@@ -86,48 +86,29 @@ let resizeStaggerCounter = 0
  * measurement, and Canvas 2D ignores CSS custom properties (`var(...)`), which
  * would otherwise cause xterm to fall back to the default monospace font.
  */
-export const ALLOWED_PASTE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
-const MAX_TERMINAL_PASTE_IMAGE_BYTES = 20 * 1024 * 1024
+const ALLOWED_PASTE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
-function quotePathForTerminal(filePath: string): string {
-  return /[\s'"\\()[\]&;$`]/.test(filePath) ? `'${filePath.replace(/'/g, "'\\''")}'` : filePath
-}
-
-function readBlobAsDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      if (typeof reader.result === 'string') resolve(reader.result)
-      else reject(new Error('unexpected FileReader result'))
-    }
-    reader.onerror = () => reject(reader.error ?? new Error('failed to read pasted image'))
-    reader.readAsDataURL(blob)
-  })
-}
-
-export function extractClipboardImageFile(clipboardData: DataTransfer | null | undefined): File | null {
-  if (!clipboardData) return null
+export function hasClipboardImageWithoutText(clipboardData: DataTransfer | null | undefined): boolean {
+  if (!clipboardData) return false
+  const plainText = typeof clipboardData.getData === 'function' ? clipboardData.getData('text/plain') : ''
+  if (plainText && plainText.length > 0) return false
   if (clipboardData.items) {
     for (let i = 0; i < clipboardData.items.length; i += 1) {
       const item = clipboardData.items[i]
-      if (!item || item.kind !== 'file') continue
-      const mime = (item.type || '').toLowerCase()
-      if (!ALLOWED_PASTE_IMAGE_MIMES.has(mime)) continue
-      const file = item.getAsFile()
-      if (file && file.size > 0 && file.size <= MAX_TERMINAL_PASTE_IMAGE_BYTES) return file
+      if (item && item.kind === 'file' && ALLOWED_PASTE_IMAGE_MIMES.has((item.type || '').toLowerCase())) {
+        return true
+      }
     }
   }
   if (clipboardData.files) {
     for (let i = 0; i < clipboardData.files.length; i += 1) {
       const file = clipboardData.files[i]
-      if (!file) continue
-      const mime = (file.type || '').toLowerCase()
-      if (ALLOWED_PASTE_IMAGE_MIMES.has(mime) && file.size > 0 && file.size <= MAX_TERMINAL_PASTE_IMAGE_BYTES) {
-        return file
+      if (file && ALLOWED_PASTE_IMAGE_MIMES.has((file.type || '').toLowerCase()) && file.size > 0) {
+        return true
       }
     }
   }
-  return null
+  return false
 }
 
 export function resolveTerminalFontFamily(): string {
@@ -313,32 +294,17 @@ function mountTerminalRuntime(
     sendFrame({ type: 'input', data })
   })
 
+  // Only forward Cmd+V image paste as Ctrl+V (\x16) for BIU CLI tabs so BIU CLI reads the OS clipboard
+  // natively and shows its media chip above the input box. Leave all other CLIs (agy/claude/codex/shell)
+  // completely untouched so their own native clipboard/media handling works unmodified.
   const handlePaste = (event: ClipboardEvent) => {
     if (disposed) return
-    const imageFile = extractClipboardImageFile(event.clipboardData)
-    if (!imageFile) return
+    if (initMetaRef.current.cliId !== 'biu') return
+    if (!hasClipboardImageWithoutText(event.clipboardData)) return
     event.preventDefault()
     event.stopPropagation()
-    void readBlobAsDataUrl(imageFile)
-      .then((dataUrl) =>
-        apiJson<{ ok?: boolean; path?: string }>('/api/terminal/paste-image', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            name: imageFile.name || 'paste.png',
-            mime: imageFile.type || 'image/png',
-            dataUrl,
-          }),
-        }),
-      )
-      .then((res) => {
-        if (disposed || !res?.path) return
-        sendFrame({ type: 'input', data: `${quotePathForTerminal(res.path)} ` })
-        term.focus()
-      })
-      .catch(() => {
-        /* ignore failed clipboard image upload */
-      })
+    sendFrame({ type: 'input', data: '\x16' })
+    term.focus()
   }
   container.addEventListener('paste', handlePaste, true)
 

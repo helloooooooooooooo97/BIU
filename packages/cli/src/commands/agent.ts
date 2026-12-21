@@ -546,6 +546,9 @@ export async function cmdAttach(ctx: CommandContext, agentIdArg?: string, option
         },
         onExpand: () => dock?.writeLines(expandLines()),
         onPasteImage: () => pasteClipboardImage(),
+        onDropLastAttachment: () => {
+          if (pendingImages.length > 0) setPendingImages(pendingImages.slice(0, -1))
+        },
       })
     : null
   /** Everything the agent prints goes through here so it lands above the dock instead of under the cursor. */
