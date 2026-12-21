@@ -174,6 +174,13 @@ export interface AccountStorePort {
   /** Pure in-memory ALS read-scope wrapper for batch background tasks. */
   runWithPolicyReadScope?<T>(fn: () => T): T
   accountByTokenAsync?(token: string): Promise<{ id: string } | null>
+  openSessionAsync?(
+    accountId: string,
+    deviceName?: string,
+    expiresAt?: number | null,
+    now?: number,
+  ): Promise<{ id: string; token: string; expiresAt: number | null }>
+  revokeSessionAsync?(token: string, now?: number): Promise<void>
   sessionIdByTokenAsync?(token: string): Promise<string | null>
   isSessionActiveAsync?(accountId: string, sessionId: string): Promise<boolean>
   isMemberAsync?(accountId: string, workspaceId: string): Promise<boolean>

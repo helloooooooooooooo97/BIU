@@ -9,7 +9,7 @@ import { cmdAcp } from './commands/acp.ts'
 import { cmdAgents, cmdAttach, cmdPrompt, cmdResume } from './commands/agent.ts'
 import { cmdAction, cmdContent, cmdCreate, cmdDelete, cmdList, cmdRead, cmdStat, cmdUpdate } from './commands/db.ts'
 import { cmdHook } from './commands/hook.ts'
-import { cmdDoctor, cmdLogin, cmdLogout, cmdProfiles, cmdUse } from './commands/system.ts'
+import { cmdDoctor, cmdLogin, cmdLogout, cmdNotify, cmdProfiles, cmdUse } from './commands/system.ts'
 
 export function cliVersion(): string {
   try {
@@ -52,6 +52,7 @@ Data plane
   update <path>                    patch fields: --set k=v...  --tag <id>...  --title  --data <json>
   delete|rm <path> [--purge]       move to trash (or purge)
   action <path> <action>           run a record action: --set k=v...  --data <json>
+  notify <title>                   push a toast/inbox notice (--body --level --channel --kind --href --duration)
 
 Protocol plane
   acp                              Agent Client Protocol server on stdio (for Zed, Neovim, JetBrains…)
@@ -112,6 +113,7 @@ const KNOWN_COMMANDS = new Set([
   'profiles',
   'use',
   'doctor',
+  'notify',
   'hook',
   'help',
   'version',
@@ -211,6 +213,8 @@ export async function run(argv: string[], io: CliIO): Promise<number> {
         return await cmdUse(ctx)
       case 'doctor':
         return await cmdDoctor(ctx)
+      case 'notify':
+        return await cmdNotify(ctx)
       case 'hook':
         return await cmdHook(ctx)
       default:

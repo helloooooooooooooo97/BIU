@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline'
-import { ArgError, flagBool, flagString } from '../args.ts'
+import { ArgError, flagBool, flagInt, flagString } from '../args.ts'
 import { BiuClient, BiuHttpError, EventStream } from '../client.ts'
 import {
   AUTO_PROFILE,
@@ -12,7 +12,7 @@ import {
   setActiveProfile,
   type ResolvedConfig,
 } from '../config.ts'
-import { authFailureHint, formatTable, printJson, type CommandContext } from '../context.ts'
+import { authFailureHint, formatTable, printJson, requirePositional, type CommandContext } from '../context.ts'
 import { isAgentStateActive } from '../events.ts'
 import { readAll, writeLine, type CliIO } from '../io.ts'
 
@@ -361,4 +361,44 @@ export async function cmdDoctor(ctx: CommandContext): Promise<number> {
     writeLine(io.stdout, `${mark} ${check.name.padEnd(10)} ${check.detail}`)
   }
   return failed ? 1 : 0
+}
+
+const VALID_NOTIFY_LEVELS = new Set(['info', 'success', 'warning', 'error'])
+const VALID_NOTIFY_CHANNELS = new Set(['both', 'toast', 'inbox'])
+const VALID_NOTIFY_KINDS = new Set(['system', 'task', 'session', 'channel'])
+
+/** `biu notify <title>`: push a toast and/or inbox notice through `POST /api/db/notices/notify`. */
+export async function cmdNotify(ctx: CommandContext): Promise<number> {
+  const title = requirePositional(ctx.args, 1, 'title').trim()
+  if (!title) throw new ArgError('title must not be empty')
+  const level = flagString(ctx.args, 'level')?.trim()
+  if (level && !VALID_NOTIFY_LEVELS.has(level)) {
+    throw new ArgError(`--level must be one of ${[...VALID_NOTIFY_LEVELS].join(', ')}`)
+  }
+  const channel = flagString(ctx.args, 'channel')?.trim()
+  if (channel && !VALID_NOTIFY_CHANNELS.has(channel)) {
+    throw new ArgError(`--channel must be one of ${[...VALID_NOTIFY_CHANNELS].join(', ')}`)
+  }
+  const kind = flagString(ctx.args, 'kind')?.trim()
+  if (kind && !VALID_NOTIFY_KINDS.has(kind)) {
+    throw new ArgError(`--kind must be one of ${[...VALID_NOTIFY_KINDS].join(', ')}`)
+  }
+  const body = flagString(ctx.args, 'body')
+  const href = flagString(ctx.args, 'href')
+  const durationMs = flagInt(ctx.args, 'duration')
+  const res = await ctx.client.notify({
+    title,
+    ...(body !== undefined ? { body } : {}),
+    ...(level ? { level: level as 'info' | 'success' | 'warning' | 'error' } : {}),
+    ...(channel ? { channel: channel as 'both' | 'toast' | 'inbox' } : {}),
+    ...(kind ? { kind: kind as 'system' | 'task' | 'session' | 'channel' } : {}),
+    ...(href !== undefined ? { href } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+  })
+  if (flagBool(ctx.args, 'json')) {
+    printJson(ctx.io, res)
+    return 0
+  }
+  writeLine(ctx.io.stdout, `${ctx.pal.green('✓')} notified: ${title}${res?.noticeId ? ` (${res.noticeId})` : ''}`)
+  return 0
 }
